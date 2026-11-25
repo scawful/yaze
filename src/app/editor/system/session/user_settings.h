@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SYSTEM_USER_SETTINGS_H_
 #define YAZE_APP_EDITOR_SYSTEM_USER_SETTINGS_H_
 
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -224,10 +225,29 @@ class UserSettings {
     // `last_theme_name` persistence pattern.
     std::string last_applied_layout_name;
 
+    struct EditorFrameSavedView {
+      int side = 0;  // 0 = left, 1 = right
+      bool open = true;
+      bool visible = true;
+      float preferred_em = 8.0f;
+    };
+
+    struct EditorFrameSavedState {
+      int version = 1;
+      float left_width_em = 18.0f;
+      float right_width_em = 22.0f;
+      bool show_left = true;
+      bool show_right = true;
+      std::map<std::string, EditorFrameSavedView> views;
+    };
+
     // Remembered ROM load options. Maps a RomLoadOptionsDialog::RomChoiceKey
     // path -> that dialog's opaque encoding. A key that decodes and matches
     // the ROM's ZSCustomOverworld byte skips the load options dialog.
     std::unordered_map<std::string, std::string> rom_load_choices;
+
+    // Versioned non-docked EditorFrame layout state keyed by editor ID.
+    std::map<std::string, EditorFrameSavedState> editor_frames;
   };
 
   UserSettings();

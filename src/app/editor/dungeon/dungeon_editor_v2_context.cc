@@ -1,6 +1,7 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 
+#include <filesystem>
 #include <string>
 #include <utility>
 
@@ -8,9 +9,12 @@
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/interaction/interaction_mode.h"
 #include "app/editor/editor_context_snapshot.h"
+#include "app/editor/editor_manager.h"
 #include "app/editor/events/core_events.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/menu/status_bar.h"
 #include "core/project.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze::editor {
@@ -31,6 +35,160 @@ DungeonEditorV2::GetRoomGraphicsUsage(int roomset) const {
                                       room_graphics_overworld_provider_
                                           ? room_graphics_overworld_provider_()
                                           : nullptr);
+}
+
+const zelda3::GraphicsKitIndex* DungeonEditorV2::GetGraphicsKitIndex() {
+  if (graphics_kit_index_.has_value()) {
+    return &(*graphics_kit_index_);
+  }
+  cached_kit_style_manifest_.reset();
+  cached_kit_wkpm_.reset();
+  if (dependencies_.project && !dependencies_.project->code_folder.empty()) {
+    const auto code_root =
+        std::filesystem::path(dependencies_.project->GetAbsolutePath(
+            dependencies_.project->code_folder));
+    for (const auto& candidate :
+         zelda3::DungeonStyleManifest::DiscoverForProject(code_root)) {
+      auto loaded = zelda3::DungeonStyleManifest::LoadFromFile(candidate);
+      if (loaded.ok() && loaded->loaded() &&
+          loaded->kind() ==
+              zelda3::DungeonStyleManifest::Kind::kWallProfileGroups) {
+        cached_kit_style_manifest_ = std::move(*loaded);
+        break;
+      }
+    }
+  }
+  if (rom_ != nullptr && rom_->is_loaded()) {
+    auto meta = zelda3::LoadWallKitMetadata(*rom_);
+    if (meta.ok() && meta->has_value()) {
+      cached_kit_wkpm_ = std::move(**meta);
+    }
+  }
+  zelda3::GraphicsKitIndex::Sources sources;
+  if (const auto& resolver = project_wall_kits_.resolver();
+      resolver.has_value()) {
+    sources.wall_kits = &(*resolver);
+  }
+  if (cached_kit_wkpm_.has_value()) {
+    sources.wkpm = &(*cached_kit_wkpm_);
+  }
+  if (const auto& cfg = abyss_gbc_.config(); cfg.has_value()) {
+    sources.alternate_styles = &(*cfg);
+  }
+  if (const auto& cov = abyss_gbc_.coverage(); cov.has_value()) {
+    sources.alternate_coverage = &(*cov);
+  }
+  if (cached_kit_style_manifest_.has_value()) {
+    sources.style_manifest = &(*cached_kit_style_manifest_);
+  }
+  sources.rom = rom_;
+  sources.game_data = game_data_;
+  graphics_kit_index_ = zelda3::GraphicsKitIndex::Build(sources);
+  return &(*graphics_kit_index_);
+}
+
+std::vector<std::string> DungeonEditorV2::ListGraphicsKits() {
+  std::vector<std::string> ids;
+  if (const auto* index = GetGraphicsKitIndex()) {
+    ids.reserve(index->ListKits().size());
+    for (const auto& kit : index->ListKits()) {
+      ids.push_back(kit.id);
+    }
+  }
+  return ids;
+}
+
+absl::Status DungeonEditorV2::ApplyGraphicsKitPreview(int room_id,
+                                                      std::string_view kit_id) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
+    return absl::OutOfRangeError("Invalid dungeon room ID");
+  }
+  auto& room = rooms_[room_id];
+  if (kit_id.empty()) {
+    ClearGraphicsKitPreview(room_id);
+    return absl::OkStatus();
+  }
+  const auto* index = GetGraphicsKitIndex();
+  const zelda3::GraphicsKitRecord* rec =
+      index ? index->FindKit(kit_id) : nullptr;
+  if (rec &&
+      rec->source_kind == zelda3::GraphicsKitSourceKind::kAlternateStyle) {
+    zelda3::ClearWallKitPreviewFromRoom(
+        room, static_cast<uint8_t>(zelda3::Room::WallKitPreviewMode::kAuto), 0,
+        std::nullopt, /*render=*/false);
+    return abyss_gbc_.ApplyNamedStylePreview(room, rec->display_name);
+  }
+  if (const auto& resolver = project_wall_kits_.resolver();
+      resolver.has_value() && rom_ != nullptr && rom_->is_loaded()) {
+    absl::StatusOr<std::optional<zelda3::WallKitRoomProfile>> resolved =
+        std::optional<zelda3::WallKitRoomProfile>(std::nullopt);
+    if (resolver->HasKit(kit_id)) {
+      resolved = resolver->ResolveForKit(kit_id, *rom_);
+    } else if (rec && !rec->profile_name.empty() &&
+               resolver->HasProfile(rec->profile_name)) {
+      resolved = resolver->ResolveForProfile(rec->profile_name, *rom_);
+    }
+    if (!resolved.ok()) {
+      return resolved.status();
+    }
+    if (resolved->has_value()) {
+      room.SetAbyssStylePreview(nullptr);
+      const auto res = zelda3::ApplyWallKitPreviewToRoom(
+          room, zelda3::WallKitRoomPreviewRequest{
+                    .profile = &(*resolved),
+                    .render = true,
+                });
+      return res.graphics_status;
+    }
+  }
+  if (rec && rec->compiled_profile_id.has_value()) {
+    room.SetAbyssStylePreview(nullptr);
+    room.SetGraphicsSheetOverrides({});
+    room.SetBackgroundPaletteOverrides({});
+    room.SetWallKitPreviewMode(zelda3::Room::WallKitPreviewMode::kForcedProfile,
+                               *rec->compiled_profile_id);
+    room.LoadRoomGraphics();
+    room.RenderRoomGraphics();
+    return room.compiled_wall_profile_status();
+  }
+  return absl::NotFoundError(
+      absl::StrFormat("Graphics kit '%s' cannot be previewed", kit_id));
+}
+
+void DungeonEditorV2::ClearGraphicsKitPreview(int room_id) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
+    return;
+  }
+  auto& room = rooms_[room_id];
+  room.SetAbyssStylePreview(nullptr);
+  zelda3::ClearWallKitPreviewFromRoom(
+      room, static_cast<uint8_t>(zelda3::Room::WallKitPreviewMode::kAuto), 0,
+      std::nullopt, /*render=*/true);
+}
+
+void DungeonEditorV2::OpenSheetInGraphicsEditor(int sheet_id,
+                                                bool open_browser) {
+  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
+    return;
+  }
+  auto* editor_manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  if (!editor_manager) {
+    return;
+  }
+  auto* editor_set = editor_manager->GetCurrentEditorSet();
+  if (!editor_set || !editor_set->GetGraphicsEditor()) {
+    return;
+  }
+  if (!editor_manager->EnsureEditorAssetsLoaded(EditorType::kGraphics).ok()) {
+    return;
+  }
+  editor_set->GetGraphicsEditor()->SelectSheet(static_cast<uint16_t>(sheet_id));
+  editor_manager->SwitchToEditor(EditorType::kGraphics, true);
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow(
+        dependencies_.session_id,
+        open_browser ? "graphics.sheet_browser_v2" : "graphics.pixel_editor");
+  }
 }
 
 void DungeonEditorV2::ContributeStatus(StatusBar* status_bar) {
@@ -69,6 +227,18 @@ void DungeonEditorV2::ContributeStatus(StatusBar* status_bar) {
         "ROM buffer.";
     status_bar->SetCustomSegment("RoomState", "Pending",
                                  std::move(current_room_opts));
+  }
+
+  DungeonCanvasViewer* current_viewer = nullptr;
+  if (IsWorkbenchWorkflowEnabled()) {
+    current_viewer = workbench_viewer_.get();
+  } else if (room_id >= 0) {
+    if (auto* viewer = room_viewers_.Get(room_id)) {
+      current_viewer = viewer->get();
+    }
+  }
+  if (current_viewer != nullptr) {
+    status_bar->SetZoom(current_viewer->canvas().global_scale());
   }
 
   StatusBarSegmentOptions mode_opts;

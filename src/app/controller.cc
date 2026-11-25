@@ -777,7 +777,6 @@ absl::Status Controller::LoadRomForTesting(const std::string& rom_path) {
 }
 
 void Controller::ProcessScreenshotRequests() const {
-#ifdef YAZE_WITH_GRPC
   std::queue<ScreenshotRequest> requests;
   {
     std::lock_guard<std::mutex> lock(screenshot_mutex_);
@@ -804,7 +803,6 @@ void Controller::ProcessScreenshotRequests() const {
       request.callback(std::move(result));
     }
   }
-#endif
 }
 
 }  // namespace yaze

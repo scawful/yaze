@@ -35,10 +35,10 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-# Screenshots need a gRPC build. mac-main is the usual one; agent_build.py
-# builds mac-ai by default, which also has gRPC.
+# Lean mac-ui builds support non-gRPC ImGui Test Engine screenshots; fall back
+# to mac-main and mac-ai when present.
 YAZE_CANDIDATES = tuple(ROOT / f"build/presets/{preset}/bin/Debug/yaze.app"
-                        for preset in ("mac-main", "mac-ai"))
+                        for preset in ("mac-ui", "mac-main", "mac-ai"))
 
 
 def default_yaze(candidates=YAZE_CANDIDATES):
@@ -570,7 +570,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--yaze", default=str(DEFAULT_YAZE),
-                        help="yaze.app or executable (default: this checkout's mac-main, else mac-ai build)")
+                        help="yaze.app or executable (default: mac-ui, else mac-main, else mac-ai build)")
     parser.add_argument("--project", default=str(DEFAULT_PROJECT),
                         help="project bundle to copy (read only)")
     parser.add_argument("--out", help="output directory (default: build/ui-snapshots/<UTC>)")

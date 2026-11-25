@@ -43,6 +43,17 @@ class DungeonAbyssGbcController {
   bool gbc_view() const { return gbc_view_; }
   void set_gbc_view(bool enabled);
 
+  const std::optional<zelda3::abyss_gbc::StyleConfig>& config() {
+    EnsureLoaded();
+    return config_;
+  }
+  const std::optional<zelda3::abyss_gbc::Coverage>& coverage() {
+    EnsureLoaded();
+    return coverage_;
+  }
+  absl::Status ApplyNamedStylePreview(zelda3::Room& room,
+                                      std::string_view style_name);
+
   // Call before compositing `room`: applies or removes the GBC substitution
   // when the wanted state differs from what this controller last applied.
   void ApplyToRoom(zelda3::Room& room);

@@ -2,12 +2,17 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/ui/window/dungeon_panel_access.h"
+#include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/sheet_image_import.h"
+#include "app/gfx/types/snes_palette.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/style_guard.h"
@@ -15,6 +20,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
+#include "util/indexed_png.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/gfx_sheet_storage.h"
 
@@ -59,6 +65,12 @@ void RoomGraphicsContent::DetachRuntimeContext() {
   renderer_ = nullptr;
   assignment_callback_ = {};
   usage_callback_ = {};
+  kit_index_provider_ = {};
+  kit_list_provider_ = {};
+  kit_apply_callback_ = {};
+  kit_clear_callback_ = {};
+  slot_open_callback_ = {};
+  slot_import_callback_ = {};
 }
 
 void RoomGraphicsContent::DrawSharedUsage(int roomset) {
@@ -122,19 +134,80 @@ void RoomGraphicsContent::DrawSharedUsage(int roomset) {
   ImGui::TreePop();
 }
 
-void RoomGraphicsContent::DrawAssignmentControls(const zelda3::Room& room) {
+void RoomGraphicsContent::DrawAssignmentControls(
+    zelda3::Room& room, const zelda3::RoomGraphicsSummary& summary) {
   auto* data = rooms_->game_data();
   const auto blocks = room.blocks();
   if (!data || selected_slot_ < 0 || selected_slot_ >= 16)
     return;
+  const auto& slot_info = summary.slots[static_cast<size_t>(selected_slot_)];
   const bool room_slot = selected_slot_ >= 3 && selected_slot_ <= 6;
   const bool editable =
       room_slot && room.blockset() < data->room_blockset_ids.size();
   ImGui::Separator();
   ImGui::Text("Slot %d / Sheet %02X", selected_slot_, blocks[selected_slot_]);
+  {
+    std::string meta = absl::StrFormat("%dbpp · %s", slot_info.bpp,
+                                       slot_info.source_label.empty()
+                                           ? "Vanilla"
+                                           : slot_info.source_label.c_str());
+    if (slot_info.shared_room_count > 0) {
+      meta +=
+          absl::StrFormat(" · shared by %d room%s", slot_info.shared_room_count,
+                          slot_info.shared_room_count == 1 ? "" : "s");
+    }
+    ImGui::TextDisabled("%s", meta.c_str());
+  }
   if (room.EffectiveBlockset() != room.blockset()) {
     ImGui::TextDisabled("Wall-kit effective blockset %02X (room %02X)",
                         room.EffectiveBlockset(), room.blockset());
+  }
+  if (slot_open_callback_ || slot_import_callback_) {
+    const int sheet_id = blocks[selected_slot_];
+    if (slot_open_callback_) {
+      if (ImGui::SmallButton(ICON_MD_EDIT " Edit Sheet")) {
+        slot_open_callback_(sheet_id);
+      }
+      gui::AutoRegisterLastItem("button", "Edit Sheet");
+    }
+    if (slot_import_callback_) {
+      if (slot_open_callback_)
+        ImGui::SameLine();
+      if (ImGui::SmallButton(ICON_MD_FILE_UPLOAD " Import Image")) {
+        slot_import_callback_(sheet_id);
+      }
+      gui::AutoRegisterLastItem("button", "Import Image");
+    }
+  }
+  if (room.HasGraphicsSheetOverride(blocks[selected_slot_]) ||
+      !room.graphics_sheet_overrides().empty()) {
+    if (slot_open_callback_ || slot_import_callback_)
+      ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CLEAR " Clear Preview Override")) {
+      auto overrides = room.graphics_sheet_overrides();
+      const uint16_t target_sheet = blocks[selected_slot_];
+      if (overrides.count(target_sheet) != 0) {
+        overrides.erase(target_sheet);
+      } else {
+        overrides.clear();
+      }
+      room.SetGraphicsSheetOverrides(std::move(overrides));
+      room.LoadRoomGraphics();
+      room.CopyRoomGraphicsToBuffer();
+      room.RenderRoomGraphics();
+      RefreshSheetPreviews(room);
+      catalog_drop_status_.clear();
+      catalog_drop_error_ = false;
+    }
+    gui::AutoRegisterLastItem("button", "Clear Preview Override");
+  }
+  if (!catalog_drop_status_.empty()) {
+    if (catalog_drop_error_) {
+      ImGui::TextColored(gui::GetErrorColor(), "%s",
+                         catalog_drop_status_.c_str());
+    } else {
+      ImGui::TextWrapped("%s", catalog_drop_status_.c_str());
+    }
   }
   if (editable) {
     const auto assigned =
@@ -175,6 +248,144 @@ void RoomGraphicsContent::DrawAssignmentControls(const zelda3::Room& room) {
     ImGui::TextWrapped("%s", assignment_error_.c_str());
   if (editable && show_picker_)
     DrawAssignmentPicker(room);
+}
+
+void RoomGraphicsContent::ApplyCatalogArtDropToSlot(
+    zelda3::Room& room, int slot, const gui::CatalogArtDragPayload& payload,
+    const zelda3::RoomGraphicsSummary& summary) {
+  if (slot < 0 || slot >= 8) {
+    return;
+  }
+  const auto preview_or = ResolveCatalogArtPayload(payload);
+  if (!preview_or.ok()) {
+    catalog_drop_status_ = std::string(preview_or.status().message());
+    catalog_drop_error_ = true;
+    return;
+  }
+  const auto& full = *preview_or;
+  if (full.width <= 0 || full.height <= 0 || full.indexed_pixels.empty()) {
+    catalog_drop_status_ = "Dropped catalog art is empty.";
+    catalog_drop_error_ = true;
+    return;
+  }
+
+  int src_x = std::clamp(payload.x, 0, full.width - 1);
+  int src_y = std::clamp(payload.y, 0, full.height - 1);
+  int crop_w = payload.width > 0 ? std::min(payload.width, full.width - src_x)
+                                 : full.width - src_x;
+  int crop_h = payload.height > 0
+                   ? std::min(payload.height, full.height - src_y)
+                   : full.height - src_y;
+  crop_w = std::clamp(crop_w, 1, 128);
+  crop_h = std::clamp(crop_h, 1, 32);
+
+  util::PngImage png;
+  png.width = crop_w;
+  png.height = crop_h;
+  png.indexed = true;
+  if (!full.palette.empty()) {
+    png.palette.resize(full.palette.size());
+    for (size_t i = 0; i < full.palette.size(); ++i) {
+      const auto rgb = gfx::ConvertSnesToRgb(full.palette[i]);
+      png.palette[i] = {static_cast<uint8_t>(rgb.red),
+                        static_cast<uint8_t>(rgb.green),
+                        static_cast<uint8_t>(rgb.blue),
+                        static_cast<uint8_t>(i == 0 ? 0 : 255)};
+    }
+  } else {
+    const int pal_count = 1 << std::clamp(full.bpp, 2, 4);
+    png.palette.resize(static_cast<size_t>(pal_count));
+    for (int i = 0; i < pal_count; ++i) {
+      const uint8_t v =
+          static_cast<uint8_t>((i * 255) / std::max(1, pal_count - 1));
+      png.palette[static_cast<size_t>(i)] = {
+          v, v, v, static_cast<uint8_t>(i == 0 ? 0 : 255)};
+    }
+  }
+  png.indices.resize(static_cast<size_t>(crop_w) * crop_h, 0);
+  for (int y = 0; y < crop_h; ++y) {
+    for (int x = 0; x < crop_w; ++x) {
+      const size_t src_idx =
+          static_cast<size_t>(src_y + y) * full.width + (src_x + x);
+      uint8_t px = src_idx < full.indexed_pixels.size()
+                       ? full.indexed_pixels[src_idx]
+                       : 0;
+      if (px >= png.palette.size()) {
+        px = 0;
+      }
+      png.indices[static_cast<size_t>(y) * crop_w + x] = px;
+    }
+  }
+
+  SheetImageReduceOptions opts;
+  opts.target_palette_bgr555.assign(8, 0);
+  const auto& rendered = room.rendered_palette();
+  const int half = room.BackgroundPaletteOffset(slot);
+  if (rendered.size() >= static_cast<size_t>(half + 8)) {
+    for (int c = 1; c < 8; ++c) {
+      const auto& col = rendered[static_cast<size_t>(half + c)];
+      opts.target_palette_bgr555[static_cast<size_t>(c)] =
+          gfx::ConvertRgbToSnes(snes_color{col.r, col.g, col.b});
+    }
+  } else {
+    for (int c = 1; c < 8; ++c) {
+      const uint16_t v = static_cast<uint16_t>((c * 31) / 7);
+      opts.target_palette_bgr555[static_cast<size_t>(c)] =
+          static_cast<uint16_t>((v << 10) | (v << 5) | v);
+    }
+  }
+
+  const auto imported_or = PrepareImportedSheetImage(
+      png, SheetImageColorMode::kTargetPalette, /*bpp=*/3, opts);
+  if (!imported_or.ok()) {
+    catalog_drop_status_ = std::string(imported_or.status().message());
+    catalog_drop_error_ = true;
+    return;
+  }
+
+  constexpr size_t kSheetBytes = 128 * 32;
+  std::vector<uint8_t> sheet_pixels(kSheetBytes, 0);
+  const auto& gfx_buffer = room.get_gfx_buffer();
+  const size_t base_offset = static_cast<size_t>(slot) * kSheetBytes;
+  if (base_offset + kSheetBytes <= gfx_buffer.size()) {
+    for (size_t idx = 0; idx < kSheetBytes; ++idx) {
+      sheet_pixels[idx] = gfx_buffer[base_offset + idx] & 0x07;
+    }
+  }
+  const int copy_w = std::min(128, imported_or->width);
+  const int copy_h = std::min(32, imported_or->height);
+  for (int y = 0; y < copy_h; ++y) {
+    for (int x = 0; x < copy_w; ++x) {
+      sheet_pixels[static_cast<size_t>(y) * 128 + x] =
+          imported_or
+              ->indices[static_cast<size_t>(y) * imported_or->width + x] &
+          0x07;
+    }
+  }
+
+  const uint16_t sheet_id = room.blocks()[static_cast<size_t>(slot)];
+  auto overrides = room.graphics_sheet_overrides();
+  overrides[sheet_id] = std::move(sheet_pixels);
+  room.SetGraphicsSheetOverrides(std::move(overrides));
+  room.LoadRoomGraphics();
+  room.CopyRoomGraphicsToBuffer();
+  room.RenderRoomGraphics();
+  RefreshSheetPreviews(room);
+
+  int shared_count = summary.slots[static_cast<size_t>(slot)].shared_room_count;
+  if (slot >= 3 && slot <= 6 && usage_callback_) {
+    if (const auto usage = usage_callback_(room.blockset()); usage.ok()) {
+      shared_count =
+          std::max(shared_count, static_cast<int>(usage->rooms.size()));
+    }
+  }
+  catalog_drop_status_ = absl::StrFormat(
+      "Preview override on Slot %02d (Sheet %02X): %s fitted to room palette "
+      "(ROM untouched; sheet shared by %d room%s).",
+      slot, sheet_id, payload.source_id, shared_count,
+      shared_count == 1 ? "" : "s");
+  catalog_drop_error_ = false;
+  selected_slot_ = slot;
 }
 
 void RoomGraphicsContent::DrawAssignmentPicker(const zelda3::Room& room) {
@@ -354,6 +565,33 @@ void RoomGraphicsContent::Draw(bool* p_open) {
       usage_callback_ = [editor = ctx.editor](int roomset) {
         return editor->GetRoomGraphicsUsage(roomset);
       };
+      if (!kit_index_provider_) {
+        kit_index_provider_ = [editor = ctx.editor]() {
+          return editor->GetGraphicsKitIndex();
+        };
+      }
+      if (!kit_list_provider_) {
+        kit_list_provider_ = [editor = ctx.editor]() {
+          return editor->ListGraphicsKits();
+        };
+        kit_apply_callback_ = [editor = ctx.editor](int room_id,
+                                                    std::string_view kit_id) {
+          return editor->ApplyGraphicsKitPreview(room_id, kit_id);
+        };
+        kit_clear_callback_ = [editor = ctx.editor](int room_id) {
+          editor->ClearGraphicsKitPreview(room_id);
+        };
+      }
+      if (!slot_open_callback_) {
+        slot_open_callback_ = [editor = ctx.editor](int sheet_id) {
+          editor->OpenSheetInGraphicsEditor(sheet_id, false);
+        };
+      }
+      if (!slot_import_callback_) {
+        slot_import_callback_ = [editor = ctx.editor](int sheet_id) {
+          editor->OpenSheetInGraphicsEditor(sheet_id, true);
+        };
+      }
     }
   }
 
@@ -372,11 +610,19 @@ void RoomGraphicsContent::Draw(bool* p_open) {
   auto& room = (*rooms_)[active_room_id];
   if (selection_room_ != active_room_id ||
       selection_group_ != room.blockset()) {
+    const bool room_changed = selection_room_ != active_room_id;
     selection_room_ = active_room_id;
     selection_group_ = room.blockset();
     show_picker_ = false;
     pending_sheet_ = -1;
     assignment_error_.clear();
+    if (room_changed) {
+      preview_kit_selected_.clear();
+      preview_kit_status_.clear();
+      preview_kit_error_ = false;
+      catalog_drop_status_.clear();
+      catalog_drop_error_ = false;
+    }
     ClearPickerPreviews();
   }
   // Rebuild pixels and palettes together when entrance/header context changes.
@@ -388,6 +634,11 @@ void RoomGraphicsContent::Draw(bool* p_open) {
     gfx::Arena::Get().ProcessTextureQueue(renderer_);
   }
   auto blocks = room.blocks();
+  const zelda3::GraphicsKitIndex* kit_index =
+      kit_index_provider_ ? kit_index_provider_() : nullptr;
+  const zelda3::RoomGraphicsSummary summary =
+      kit_index ? kit_index->SummarizeRoom(room)
+                : zelda3::GraphicsKitIndex::Build({}).SummarizeRoom(room);
 
   constexpr int kBlockWidth = 128;
   constexpr int kBlockHeight = 32;
@@ -399,6 +650,10 @@ void RoomGraphicsContent::Draw(bool* p_open) {
   ImGui::TextDisabled(tr("Main %02X | Room %02X | Sprites %02X | Palette %02X"),
                       room.resolved_main_blockset(), room.blockset(),
                       room.spriteset(), room.palette());
+  if (!summary.active_kit_ids.empty()) {
+    ImGui::TextDisabled("Active kits: %s",
+                        absl::StrJoin(summary.active_kit_ids, ", ").c_str());
+  }
   auto& asset_manager = zelda3::CustomObjectManager::Get();
   const auto patterns = asset_manager.GetTilePatterns();
   if (!patterns.ok()) {
@@ -417,6 +672,56 @@ void RoomGraphicsContent::Draw(bool* p_open) {
   ImGui::Checkbox(tr("Source Trace"), &show_source_trace_);
   ImGui::SameLine();
   DrawRoomGraphicsScaleControl(&sheet_scale_mode_);
+  if (kit_list_provider_) {
+    const auto kits = kit_list_provider_();
+    if (!kits.empty()) {
+      const char* combo_preview = preview_kit_selected_.empty()
+                                      ? "None (Room default)"
+                                      : preview_kit_selected_.c_str();
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("%s", tr("Try Kit"));
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(
+          std::max(120.0f, ImGui::GetContentRegionAvail().x));
+      if (ImGui::BeginCombo("##TryRoomKit", combo_preview)) {
+        if (ImGui::Selectable("None (Room default)",
+                              preview_kit_selected_.empty())) {
+          preview_kit_selected_.clear();
+          preview_kit_status_.clear();
+          preview_kit_error_ = false;
+          if (kit_clear_callback_) {
+            kit_clear_callback_(room.id());
+          }
+        }
+        gui::AutoRegisterLastItem("selectable", "None (Room default)");
+        for (const auto& kit_id : kits) {
+          if (ImGui::Selectable(kit_id.c_str(),
+                                preview_kit_selected_ == kit_id)) {
+            preview_kit_selected_ = kit_id;
+            if (kit_apply_callback_) {
+              const auto st = kit_apply_callback_(room.id(), kit_id);
+              preview_kit_error_ = !st.ok();
+              preview_kit_status_ =
+                  st.ok() ? absl::StrFormat("Preview only: %s (ROM unchanged)",
+                                            kit_id)
+                          : std::string(st.message());
+            }
+          }
+          gui::AutoRegisterLastItem("selectable", kit_id);
+        }
+        ImGui::EndCombo();
+      }
+      gui::AutoRegisterLastItem("combo", "Try Kit");
+      if (!preview_kit_status_.empty()) {
+        if (preview_kit_error_) {
+          ImGui::TextColored(gui::GetErrorColor(), "%s",
+                             preview_kit_status_.c_str());
+        } else {
+          ImGui::TextDisabled("%s", preview_kit_status_.c_str());
+        }
+      }
+    }
+  }
   ImGui::Separator();
   const float available_width = ImGui::GetContentRegionAvail().x;
 
@@ -496,9 +801,46 @@ void RoomGraphicsContent::Draw(bool* p_open) {
         assignment_error_.clear();
       }
       gui::AutoRegisterLastItem("button", absl::StrFormat("Slot %02d", i));
+      if (i < 8 && ImGui::BeginDragDropTarget()) {
+        draw_list->AddRect(start, end,
+                           ImGui::GetColorU32(gui::GetSuccessColor()), 0.0f, 0,
+                           2.0f);
+        if (const ImGuiPayload* payload =
+                ImGui::AcceptDragDropPayload(gui::kDragPayloadCatalogArt);
+            payload &&
+            payload->DataSize == sizeof(gui::CatalogArtDragPayload)) {
+          const auto& art_payload =
+              *static_cast<const gui::CatalogArtDragPayload*>(payload->Data);
+          ApplyCatalogArtDropToSlot(room, i, art_payload, summary);
+        }
+        ImGui::EndDragDropTarget();
+      }
       if (i == selected_slot_)
         draw_list->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_NavCursor),
                            0.0f, 2.0f);
+      if (i < static_cast<int>(summary.slots.size())) {
+        const auto& slot_info = summary.slots[static_cast<size_t>(i)];
+        const char* src_tag =
+            slot_info.source == zelda3::RoomGraphicsSlotSource::kOverride
+                ? " OVR"
+            : slot_info.source == zelda3::RoomGraphicsSlotSource::kKit ? " KIT"
+            : slot_info.source ==
+                    zelda3::RoomGraphicsSlotSource::kAlternateStyle
+                ? " STY"
+                : "";
+        const auto badge = absl::StrFormat("%dbpp%s", slot_info.bpp, src_tag);
+        const ImVec2 badge_sz = ImGui::CalcTextSize(badge.c_str());
+        if (badge_sz.x + 8.0f <= sheet_layout.item_width) {
+          const ImVec2 b_min(end.x - badge_sz.x - 6.0f, start.y + 2.0f);
+          const ImVec2 b_max(end.x - 2.0f, start.y + badge_sz.y + 4.0f);
+          ImVec4 bg_col = gui::GetSurfaceVec4();
+          bg_col.w = 0.78f;
+          draw_list->AddRectFilled(b_min, b_max, ImGui::GetColorU32(bg_col),
+                                   2.0f);
+          draw_list->AddText(ImVec2(b_min.x + 3.0f, b_min.y + 1.0f),
+                             ImGui::GetColorU32(ImGuiCol_Text), badge.c_str());
+        }
+      }
       const char* role = i < 3    ? "Main"
                          : i < 7  ? "Room"
                          : i == 7 ? "Main/anim"
@@ -512,7 +854,7 @@ void RoomGraphicsContent::Draw(bool* p_open) {
   }
 
   gui::EndCanvas(room_gfx_canvas_, rt, frame_opts);
-  DrawAssignmentControls(room);
+  DrawAssignmentControls(room, summary);
 
   if (show_source_trace_ &&
       ImGui::CollapsingHeader(ICON_MD_BUG_REPORT " Source Trace",

@@ -1264,6 +1264,49 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
     LoadStringMap(root["rom_load_choices"], &prefs->rom_load_choices);
   }
 
+  if (root.contains("editor_frames") && root["editor_frames"].is_object()) {
+    prefs->editor_frames.clear();
+    for (const auto& [editor_id, frame_json] : root["editor_frames"].items()) {
+      if (!frame_json.is_object()) {
+        continue;
+      }
+      UserSettings::Preferences::EditorFrameSavedState saved;
+      saved.version = frame_json.value("version", 1);
+      saved.left_width_em =
+          frame_json.value("left_width_em", saved.left_width_em);
+      saved.right_width_em =
+          frame_json.value("right_width_em", saved.right_width_em);
+      if (!std::isfinite(saved.left_width_em) || saved.left_width_em <= 0.0f) {
+        saved.left_width_em = 18.0f;
+      }
+      if (!std::isfinite(saved.right_width_em) ||
+          saved.right_width_em <= 0.0f) {
+        saved.right_width_em = 22.0f;
+      }
+      saved.show_left = frame_json.value("show_left", saved.show_left);
+      saved.show_right = frame_json.value("show_right", saved.show_right);
+      if (frame_json.contains("views") && frame_json["views"].is_object()) {
+        for (const auto& [view_id, view_json] : frame_json["views"].items()) {
+          if (!view_json.is_object()) {
+            continue;
+          }
+          UserSettings::Preferences::EditorFrameSavedView view;
+          const int side = view_json.value("side", 0);
+          view.side = side == 1 ? 1 : 0;
+          view.open = view_json.value("open", view.open);
+          view.visible = view_json.value("visible", view.visible);
+          view.preferred_em =
+              view_json.value("preferred_em", view.preferred_em);
+          if (!std::isfinite(view.preferred_em) || view.preferred_em <= 0.0f) {
+            view.preferred_em = 8.0f;
+          }
+          saved.views[view_id] = std::move(view);
+        }
+      }
+      prefs->editor_frames[editor_id] = std::move(saved);
+    }
+  }
+
   if (root.contains("filesystem")) {
     const auto& fs = root["filesystem"];
     if (fs.contains("project_root_paths") &&
@@ -1483,6 +1526,30 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
   };
 
   root["rom_load_choices"] = ToStringMap(prefs.rom_load_choices);
+
+  if (!prefs.editor_frames.empty()) {
+    nlohmann::json frames_json = nlohmann::json::object();
+    for (const auto& [editor_id, saved] : prefs.editor_frames) {
+      nlohmann::json views_json = nlohmann::json::object();
+      for (const auto& [view_id, view] : saved.views) {
+        views_json[view_id] = {
+            {"side", view.side},
+            {"open", view.open},
+            {"visible", view.visible},
+            {"preferred_em", view.preferred_em},
+        };
+      }
+      frames_json[editor_id] = {
+          {"version", saved.version},
+          {"left_width_em", saved.left_width_em},
+          {"right_width_em", saved.right_width_em},
+          {"show_left", saved.show_left},
+          {"show_right", saved.show_right},
+          {"views", std::move(views_json)},
+      };
+    }
+    root["editor_frames"] = std::move(frames_json);
+  }
 
   root["filesystem"] = {
       {"project_root_paths", prefs.project_root_paths},

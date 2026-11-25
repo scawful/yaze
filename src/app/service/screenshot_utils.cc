@@ -1,7 +1,5 @@
 #include "app/service/screenshot_utils.h"
 
-#ifdef YAZE_WITH_GRPC
-
 #include "app/platform/sdl_compat.h"
 
 // SDL includes Windows headers whose macros conflict with protobuf/Abseil.
@@ -623,5 +621,3 @@ absl::StatusOr<ScreenshotArtifact> CaptureWindowByName(
 }
 
 }  // namespace yaze::test
-
-#endif  // YAZE_WITH_GRPC

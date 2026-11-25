@@ -17,6 +17,7 @@
 #include "imgui/imgui_internal.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/graphics_kit_index.h"
 
 namespace yaze::editor {
 
@@ -377,6 +378,97 @@ TEST_F(RoomGraphicsContentTest,
   ::testing::NiceMock<test::MockRenderer> renderer;
   EXPECT_CALL(renderer, DestroyTexture(&texture_storage)).Times(1);
   arena.DrainRetiredBitmaps(&renderer);
+}
+
+TEST_F(RoomGraphicsContentTest,
+       KitIndexSummaryTryKitPreviewAndSlotActionCallbacksWork) {
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* context = ImGui::CreateContext();
+  const absl::Cleanup restore = [&] {
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+    gui::WidgetIdRegistry::Instance().Clear();
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 1600);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  DungeonRoomStore rooms(&rom_, &game_data_);
+  int selected_room = 0;
+  rooms[0].SetTileObjects({});
+  auto kit_index = zelda3::GraphicsKitIndex::Build({});
+  RoomGraphicsContent content(&selected_room, &rooms);
+  content.SetGraphicsKitIndexProvider([&]() { return &kit_index; });
+
+  std::string applied_kit;
+  int cleared_room = -1;
+  int opened_sheet = -1;
+  int imported_sheet = -1;
+  content.SetKitPreviewCallbacks(
+      []() { return std::vector<std::string>{"StoneKit"}; },
+      [&](int room_id, std::string_view kit_id) {
+        EXPECT_EQ(room_id, 0);
+        applied_kit = std::string(kit_id);
+        return absl::OkStatus();
+      },
+      [&](int room_id) { cleared_room = room_id; });
+  content.SetSlotActionCallbacks([&](int sheet) { opened_sheet = sheet; },
+                                 [&](int sheet) { imported_sheet = sheet; });
+
+  std::string rendered_text;
+  const auto draw = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(440, 1500), ImGuiCond_Always);
+    ImGui::Begin("RoomGraphicsKitTest", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::LogToBuffer(0);
+    content.Draw(nullptr);
+    rendered_text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+  };
+  const auto click = [&](const std::string& label) {
+    bool found = false;
+    for (const auto& [path, widget] :
+         gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+      if (widget.label != label || !widget.visible || !widget.enabled)
+        continue;
+      const auto b = widget.bounds;
+      io.AddMousePosEvent((b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2);
+      found = true;
+      break;
+    }
+    ASSERT_TRUE(found) << label;
+    draw();
+    io.AddMouseButtonEvent(0, true);
+    draw();
+    io.AddMouseButtonEvent(0, false);
+    draw();
+    draw();
+  };
+
+  draw();
+  draw();
+  EXPECT_NE(rendered_text.find("3bpp"), std::string::npos);
+
+  click("Try Kit");
+  click("StoneKit");
+  EXPECT_EQ(applied_kit, "StoneKit");
+  EXPECT_NE(rendered_text.find("Preview only: StoneKit"), std::string::npos);
+
+  click("Edit Sheet");
+  EXPECT_EQ(opened_sheet, rooms[0].blocks()[3]);
+  click("Import Image");
+  EXPECT_EQ(imported_sheet, rooms[0].blocks()[3]);
+
+  click("Try Kit");
+  click("None (Room default)");
+  EXPECT_EQ(cleared_room, 0);
 }
 
 }  // namespace

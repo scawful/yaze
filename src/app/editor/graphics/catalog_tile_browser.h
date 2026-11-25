@@ -27,6 +27,7 @@ struct CatalogTileBrowserState {
   CatalogTileBrowserState(const CatalogTileBrowserState&) = delete;
   CatalogTileBrowserState& operator=(const CatalogTileBrowserState&) = delete;
   std::string path;
+  std::string project_art_catalog_path;
   std::string loaded_path;
   std::string search;
   std::string group_filter, category_filter;

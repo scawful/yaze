@@ -160,7 +160,6 @@ absl::Status WaitReady(ImGuiTestContext* ctx, editor::EditorManager* manager,
       "Project ROM did not finish loading before the timeout");
 }
 
-#ifdef YAZE_WITH_GRPC
 absl::StatusOr<ScreenshotArtifact> Capture(ImGuiTestContext* ctx,
                                            Controller* controller,
                                            const fs::path& path,
@@ -182,7 +181,6 @@ absl::StatusOr<ScreenshotArtifact> Capture(ImGuiTestContext* ctx,
   }
   return std::move(result->value());
 }
-#endif
 
 absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
                      const UiSnapshotStep& step, Controller* controller,
@@ -280,38 +278,55 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
       return ctx->IsError() ? absl::InternalError("Click failed")
                             : absl::OkStatus();
     case Kind::kPanel: {
-      const size_t session = manager->GetCurrentSessionId();
       RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step] {
         UseReducedMotion();
         manager->OpenEditorAndPanelsFromFlags("", step.panel);
       }));
       Settle(ctx, manager, plan.settle_frames);
+      bool is_open = false;
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step, &is_open] {
+        const size_t session = manager->GetCurrentSessionId();
+        is_open = manager->window_manager().IsWindowOpen(session, step.panel);
+      }));
       (*record)["panel"] = step.panel;
-      return manager->window_manager().IsWindowOpen(session, step.panel)
-                 ? absl::OkStatus()
-                 : absl::NotFoundError("Panel \"" + step.panel +
-                                       "\" did not open");
+      return is_open ? absl::OkStatus()
+                     : absl::NotFoundError("Panel \"" + step.panel +
+                                           "\" did not open");
     }
     case Kind::kRoom: {
-      auto* editors = manager->GetCurrentEditorSet();
-      auto* dungeon = editors ? editors->GetEditorAs<editor::DungeonEditorV2>(
-                                    editor::EditorType::kDungeon)
-                              : nullptr;
-      if (dungeon == nullptr) {
+      bool has_dungeon = false;
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step, &has_dungeon] {
+        auto* editors = manager->GetCurrentEditorSet();
+        auto* dungeon = editors ? editors->GetEditorAs<editor::DungeonEditorV2>(
+                                      editor::EditorType::kDungeon)
+                                : nullptr;
+        if (dungeon != nullptr) {
+          has_dungeon = true;
+          dungeon->FocusRoom(step.room);
+        }
+      }));
+      if (!has_dungeon) {
         return absl::FailedPreconditionError(
             "\"room\" needs the Dungeon editor; add an editor step first");
       }
-      RETURN_IF_ERROR(
-          OnUiThread(ctx, [dungeon, &step] { dungeon->FocusRoom(step.room); }));
       Settle(ctx, manager, plan.settle_frames);
-      (*record)["room"] = dungeon->current_room_id();
-      return dungeon->current_room_id() == step.room
+      int current_room = -1;
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &current_room] {
+        auto* editors = manager->GetCurrentEditorSet();
+        auto* dungeon = editors ? editors->GetEditorAs<editor::DungeonEditorV2>(
+                                      editor::EditorType::kDungeon)
+                                : nullptr;
+        if (dungeon != nullptr) {
+          current_room = dungeon->current_room_id();
+        }
+      }));
+      (*record)["room"] = current_room;
+      return current_room == step.room
                  ? absl::OkStatus()
                  : absl::NotFoundError(
                        absl::StrFormat("Room 0x%03X did not open", step.room));
     }
     case Kind::kCapture: {
-#ifdef YAZE_WITH_GRPC
       const fs::path path = plan.output_dir / (step.name + ".png");
       auto artifact = Capture(ctx, controller, path, step.window);
       if (!artifact.ok())
@@ -326,9 +341,6 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
       if (!step.window.empty())
         (*record)["window"] = step.window;
       return absl::OkStatus();
-#else
-      return absl::UnimplementedError("Screenshots need a gRPC build");
-#endif
     }
   }
   return absl::InvalidArgumentError("Unknown step");

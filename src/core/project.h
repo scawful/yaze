@@ -427,6 +427,9 @@ struct YazeProject {
   // Optional read-only palette names, contextual sprite uses and provenance.
   std::string palette_catalog_file;
 
+  // Optional external art reference catalog JSON for Graphics / Room art drops.
+  std::string art_catalog_file;
+
   // Optional custom object file mapping (object_id -> filenames per subtype).
   std::unordered_map<int, std::vector<std::string>> custom_object_files;
 

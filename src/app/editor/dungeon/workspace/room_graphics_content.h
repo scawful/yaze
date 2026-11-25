@@ -6,6 +6,8 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/editor_panel.h"
@@ -14,9 +16,11 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/layout/adaptive_sheet_layout.h"
 #include "imgui/imgui.h"
+#include "zelda3/dungeon/graphics_kit_index.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/gfx_sheet_inventory.h"
 
@@ -68,6 +72,27 @@ class RoomGraphicsContent : public WindowContent {
   void SetUsageCallback(UsageCallback callback) {
     usage_callback_ = std::move(callback);
   }
+  using KitIndexProvider = std::function<const zelda3::GraphicsKitIndex*()>;
+  void SetGraphicsKitIndexProvider(KitIndexProvider provider) {
+    kit_index_provider_ = std::move(provider);
+  }
+  using KitListProvider = std::function<std::vector<std::string>()>;
+  using KitPreviewApplyCallback =
+      std::function<absl::Status(int, std::string_view)>;
+  using KitPreviewClearCallback = std::function<void(int)>;
+  void SetKitPreviewCallbacks(KitListProvider list_kits,
+                              KitPreviewApplyCallback apply_preview,
+                              KitPreviewClearCallback clear_preview) {
+    kit_list_provider_ = std::move(list_kits);
+    kit_apply_callback_ = std::move(apply_preview);
+    kit_clear_callback_ = std::move(clear_preview);
+  }
+  using SlotSheetActionCallback = std::function<void(int)>;
+  void SetSlotActionCallbacks(SlotSheetActionCallback open_in_graphics_editor,
+                              SlotSheetActionCallback import_image_for_sheet) {
+    slot_open_callback_ = std::move(open_in_graphics_editor);
+    slot_import_callback_ = std::move(import_image_for_sheet);
+  }
   // Workspace content can outlive its session during terminal teardown.
   void DetachRuntimeContext();
 
@@ -105,10 +130,14 @@ class RoomGraphicsContent : public WindowContent {
   };
 
   void RefreshSheetPreviews(const zelda3::Room& room);
-  void DrawAssignmentControls(const zelda3::Room& room);
+  void DrawAssignmentControls(zelda3::Room& room,
+                              const zelda3::RoomGraphicsSummary& summary);
   void DrawAssignmentPicker(const zelda3::Room& room);
   void DrawSharedUsage(int roomset);
   void ClearPickerPreviews();
+  void ApplyCatalogArtDropToSlot(zelda3::Room& room, int slot,
+                                 const gui::CatalogArtDragPayload& payload,
+                                 const zelda3::RoomGraphicsSummary& summary);
 
   int* current_room_id_ = nullptr;
   DungeonRoomStore* rooms_ = nullptr;
@@ -128,8 +157,19 @@ class RoomGraphicsContent : public WindowContent {
   int pending_sheet_ = -1;
   bool show_picker_ = false;
   std::string assignment_error_;
+  std::string preview_kit_selected_;
+  std::string preview_kit_status_;
+  bool preview_kit_error_ = false;
+  std::string catalog_drop_status_;
+  bool catalog_drop_error_ = false;
   AssignmentCallback assignment_callback_;
   UsageCallback usage_callback_;
+  KitIndexProvider kit_index_provider_;
+  KitListProvider kit_list_provider_;
+  KitPreviewApplyCallback kit_apply_callback_;
+  KitPreviewClearCallback kit_clear_callback_;
+  SlotSheetActionCallback slot_open_callback_;
+  SlotSheetActionCallback slot_import_callback_;
   std::map<int, gfx::Bitmap> picker_previews_;
   gui::AdaptiveSheetScaleMode sheet_scale_mode_ =
       gui::AdaptiveSheetScaleMode::kFit;

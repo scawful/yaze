@@ -118,6 +118,12 @@ absl::Status SheetBrowserPanel::Update() {
       (!inventory_.has_value() && inventory_error_.empty())) {
     RefreshInventory();
   }
+  const project::YazeProject* project =
+      project_getter_ ? project_getter_() : nullptr;
+  catalog_browser_.project_art_catalog_path =
+      (project && !project->art_catalog_file.empty())
+          ? project->GetAbsolutePath(project->art_catalog_file)
+          : std::string();
   DrawSourceContextBanner();
   DrawPendingSave();
   DrawSharedSheetWarning();

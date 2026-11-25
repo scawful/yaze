@@ -165,13 +165,20 @@ class ContactSheetTest(unittest.TestCase):
 class DefaultYazeTest(unittest.TestCase):
     def test_prefers_first_existing_build(self):
         with tempfile.TemporaryDirectory() as tmp:
+            ui = Path(tmp) / "mac-ui/yaze.app"
             main = Path(tmp) / "mac-main/yaze.app"
             ai = Path(tmp) / "mac-ai/yaze.app"
-            self.assertEqual(snap.default_yaze((main, ai)), main)
+            self.assertEqual(snap.default_yaze((ui, main, ai)), ui)
             ai.mkdir(parents=True)
-            self.assertEqual(snap.default_yaze((main, ai)), ai)
+            self.assertEqual(snap.default_yaze((ui, main, ai)), ai)
             main.mkdir(parents=True)
-            self.assertEqual(snap.default_yaze((main, ai)), main)
+            self.assertEqual(snap.default_yaze((ui, main, ai)), main)
+            ui.mkdir(parents=True)
+            self.assertEqual(snap.default_yaze((ui, main, ai)), ui)
+
+    def test_candidate_order_starts_with_mac_ui(self):
+        presets = [p.parts[-4] for p in snap.YAZE_CANDIDATES]
+        self.assertEqual(presets, ["mac-ui", "mac-main", "mac-ai"])
 
 
 if __name__ == "__main__":

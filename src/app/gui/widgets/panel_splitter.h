@@ -44,6 +44,7 @@ struct PanelSplitterResult {
   bool hovered = false;
   bool active = false;
   bool dragging = false;
+  bool deactivated = false;
   bool collapse_requested = false;
   bool reset_requested = false;
 };

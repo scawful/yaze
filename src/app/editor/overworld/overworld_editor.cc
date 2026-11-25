@@ -3788,6 +3788,7 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
                           status_hover, active_canvas.IsMouseHovering())));
   status_bar->SetCustomSegment("Tile16",
                                absl::StrFormat("0x%03X", current_tile16_));
+  status_bar->SetZoom(active_canvas.global_scale());
   (void)ContributeHoverPosToStatusBar(status_bar);
 
   const char* mode_label;

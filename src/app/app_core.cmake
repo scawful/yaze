@@ -196,6 +196,7 @@ target_link_libraries(yaze_app_core_lib PUBLIC
   yaze_util
   yaze_gfx
   yaze_gui         # Safe to include - yaze_gui doesn't link to yaze_agent
+  yaze_screenshot_support
   yaze_zelda3
   yaze_common
   yaze_rom         # Generic ROM library
@@ -291,6 +292,7 @@ function(yaze_link_app_runtime_rescan target_name)
       yaze_editor_system_panels
       yaze_editor_system_shortcuts
       yaze_app_core_lib
+      yaze_screenshot_support
       yaze_emulator
       yaze_emulator_ui
       yaze_agent

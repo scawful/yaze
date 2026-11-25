@@ -15,8 +15,6 @@ struct ScreenshotArtifact {
 };
 }  // namespace yaze::test
 
-#ifdef YAZE_WITH_GRPC
-
 #include <optional>
 
 #include "absl/status/statusor.h"
@@ -68,5 +66,4 @@ absl::StatusOr<ScreenshotArtifact> CaptureWindowByName(
 }  // namespace test
 }  // namespace yaze
 
-#endif  // YAZE_WITH_GRPC
 #endif  // YAZE_APP_CORE_SERVICE_SCREENSHOT_UTILS_H_

@@ -1261,10 +1261,17 @@ class Room {
   /// dirty so the next RenderRoomGraphics() picks them up.
   // Generated world art is the base layer beneath editable wall-kit previews.
   void SetAbyssStylePreview(std::shared_ptr<const abyss_gbc::StyleView> view);
+  const std::shared_ptr<const abyss_gbc::StyleView>& abyss_style_preview()
+      const {
+    return abyss_style_preview_;
+  }
   void SetGraphicsSheetOverrides(
       std::map<uint16_t, std::vector<uint8_t>> overrides) {
     graphics_sheet_overrides_ = std::move(overrides);
     MarkGraphicsDirty();
+  }
+  bool HasGraphicsSheetOverride(uint16_t sheet_id) const {
+    return graphics_sheet_overrides_.count(sheet_id) != 0;
   }
   const std::map<uint16_t, std::vector<uint8_t>>& graphics_sheet_overrides()
       const {

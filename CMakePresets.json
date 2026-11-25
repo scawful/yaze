@@ -217,6 +217,14 @@
       "targets": ["yaze"]
     },
     {
+      "name": "mac-ui",
+      "displayName": "macOS UI & Snapshot Build",
+      "inherits": "mac-editor",
+      "jobs": 2,
+      "configurePreset": "mac-ui",
+      "targets": ["yaze"]
+    },
+    {
       "name": "mac-editor-lab",
       "displayName": "macOS Editor Lab",
       "inherits": "mac-editor",
@@ -1321,6 +1329,22 @@
         "lhs": "${hostSystemName}"
       },
       "description": "Debug GUI editor without agent UI, AI, gRPC, z3ed, or tests; mac-ai keeps the full feature set"
+    },
+    {
+      "inherits": "mac-editor",
+      "name": "mac-ui",
+      "displayName": "macOS UI & Snapshot Editor",
+      "binaryDir": "${sourceDir}/build/presets/${presetName}",
+      "cacheVariables": {
+        "YAZE_ENABLE_IMGUI_TEST_ENGINE": "ON",
+        "YAZE_BUILD_TESTS": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "rhs": "Darwin",
+        "lhs": "${hostSystemName}"
+      },
+      "description": "Lean macOS GUI editor with ImGui Test Engine enabled for non-gRPC UI snapshots"
     },
     {
       "inherits": "mac-base",

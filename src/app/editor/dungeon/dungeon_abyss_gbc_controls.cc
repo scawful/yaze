@@ -139,6 +139,30 @@ void DungeonAbyssGbcController::ApplyToRoom(zelda3::Room& room) {
   room.SetAbyssStylePreview(applied.view);
 }
 
+absl::Status DungeonAbyssGbcController::ApplyNamedStylePreview(
+    zelda3::Room& room, std::string_view style_name) {
+  EnsureLoaded();
+  if (style_name.empty()) {
+    room.SetAbyssStylePreview(nullptr);
+    room.LoadRoomGraphics();
+    room.RenderRoomGraphics();
+    return absl::OkStatus();
+  }
+  const std::string key(style_name);
+  auto view = ViewForStyle(key);
+  if (!view) {
+    if (auto it = view_errors_.find(key); it != view_errors_.end()) {
+      return it->second;
+    }
+    return absl::NotFoundError(
+        absl::StrFormat("Style '%s' is unavailable", key));
+  }
+  room.SetAbyssStylePreview(std::move(view));
+  room.LoadRoomGraphics();
+  room.RenderRoomGraphics();
+  return absl::OkStatus();
+}
+
 void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
                                                  bool read_only) {
   EnsureLoaded();

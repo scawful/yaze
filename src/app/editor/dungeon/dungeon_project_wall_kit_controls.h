@@ -31,6 +31,13 @@ class DungeonProjectWallKitController {
   bool available();
   bool enabled() const { return enabled_; }
   void set_enabled(bool enabled);
+  const std::optional<zelda3::ProjectWallKitResolver>& resolver() {
+    EnsureLoaded();
+    return resolver_;
+  }
+  const std::optional<zelda3::ProjectWallKitResolver>& resolver() const {
+    return resolver_;
+  }
 
   void Reload();
   void ApplyToRoom(zelda3::Room& room);

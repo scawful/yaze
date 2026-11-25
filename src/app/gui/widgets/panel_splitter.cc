@@ -32,6 +32,7 @@ PanelSplitterResult DrawVerticalSplitterImpl(
   ImGui::InvisibleButton(id, ImVec2(splitter_width, safe_height));
   result.hovered = ImGui::IsItemHovered();
   result.active = ImGui::IsItemActive();
+  result.deactivated = ImGui::IsItemDeactivated();
 
   if (result.hovered || result.active) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
@@ -122,6 +123,7 @@ PanelSplitterResult DrawHorizontalPanelSplitter(
   ImGui::InvisibleButton(id, ImVec2(splitter_width, splitter_height));
   result.hovered = ImGui::IsItemHovered();
   result.active = ImGui::IsItemActive();
+  result.deactivated = ImGui::IsItemDeactivated();
 
   if (result.hovered || result.active) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);

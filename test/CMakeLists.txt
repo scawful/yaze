@@ -449,6 +449,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/room_graphics_content_test.cc
     unit/editor/dungeon_workbench_toolbar_test.cc
     unit/editor/dungeon_workbench_content_test.cc
+    unit/editor/editor_frame_test.cc
     unit/editor/room_matrix_content_test.cc
     unit/editor/object_tile_editor_panel_test.cc
     unit/editor/object_coverage_panel_test.cc
@@ -803,6 +804,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
+    unit/zelda3/graphics_kit_index_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
     unit/zelda3/dungeon/room_manipulation_test.cc
@@ -1054,6 +1056,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
+    unit/zelda3/graphics_kit_index_test.cc
     unit/core/custom_gfx_wall_kit_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc)
@@ -1097,11 +1100,11 @@ if(YAZE_BUILD_TESTS)
     ${FOCUS_PLANNING_TEST_SOURCES})
 
   yaze_add_test_suite(yaze_test_integration "stable;integration" OFF ${STABLE_INTEGRATION_TEST_SOURCES})
-  if(YAZE_WITH_GRPC AND TARGET yaze_grpc_support)
+  if(TARGET yaze_screenshot_support)
     # Match the encoder's compiled capability, not sibling-directory visibility
     # of the imported PNG target. Find it locally only when the encoder uses it.
     get_target_property(_YAZE_SCREENSHOT_ENCODER_DEFINITIONS
-      yaze_grpc_support COMPILE_DEFINITIONS)
+      yaze_screenshot_support COMPILE_DEFINITIONS)
     if("YAZE_SCREENSHOT_HAS_PNG=1" IN_LIST _YAZE_SCREENSHOT_ENCODER_DEFINITIONS)
       if(NOT TARGET PNG::PNG)
         find_package(PNG QUIET)

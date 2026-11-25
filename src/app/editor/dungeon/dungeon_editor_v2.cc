@@ -138,6 +138,7 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
   room_selector_.SetProject(deps.project);
   abyss_gbc_.SetProject(deps.project);
   project_wall_kits_.SetProject(deps.project);
+  InvalidateGraphicsKitIndex();
   if (entrance_navigator_panel_)
     entrance_navigator_panel_->SetProject(deps.project);
   if (room_matrix_panel_)
@@ -1115,6 +1116,7 @@ absl::Status DungeonEditorV2::Load() {
   RETURN_IF_ERROR(room_loader_.LoadRoomEntrances(entrances_));
   RETURN_IF_ERROR(room_loader_.LoadDungeonSpawnPoints(spawn_points_));
   InvalidateDungeonRenderContextCensus();
+  InvalidateGraphicsKitIndex();
 
   if (!game_data()) {
     return absl::FailedPreconditionError("GameData not available");
@@ -1159,6 +1161,17 @@ absl::Status DungeonEditorV2::Load() {
         });
     graphics_panel->SetUsageCallback(
         [this](int roomset) { return GetRoomGraphicsUsage(roomset); });
+    graphics_panel->SetGraphicsKitIndexProvider(
+        [this]() { return GetGraphicsKitIndex(); });
+    graphics_panel->SetKitPreviewCallbacks(
+        [this]() { return ListGraphicsKits(); },
+        [this](int room_id, std::string_view kit_id) {
+          return ApplyGraphicsKitPreview(room_id, kit_id);
+        },
+        [this](int room_id) { ClearGraphicsKitPreview(room_id); });
+    graphics_panel->SetSlotActionCallbacks(
+        [this](int sheet_id) { OpenSheetInGraphicsEditor(sheet_id, false); },
+        [this](int sheet_id) { OpenSheetInGraphicsEditor(sheet_id, true); });
     room_graphics_panel_ = graphics_panel.get();
     dependencies_.window_manager->RegisterWindowContent(
         std::move(graphics_panel), WorkbenchTool());

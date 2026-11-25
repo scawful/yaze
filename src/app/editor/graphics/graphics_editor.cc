@@ -847,6 +847,7 @@ void GraphicsEditor::ContributeStatus(StatusBar* status_bar) {
   status_bar->SetCustomSegment(
       "Sheet", absl::StrFormat("0x%02X", state_.current_sheet_id),
       std::move(sheet_opts));
+  status_bar->SetZoom(state_.zoom_level);
 
   if (!state_.selected_sheets.empty()) {
     status_bar->SetSelection(static_cast<int>(state_.selected_sheets.size()));

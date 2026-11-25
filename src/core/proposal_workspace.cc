@@ -139,6 +139,7 @@ absl::Status ValidateProposalProjectBindings(
                               &project.native_save_transfer_proof_file,
                               &project.native_save_receipt_file,
                               &project.palette_catalog_file,
+                              &project.art_catalog_file,
                               &project.output_folder,
                               &project.build_target,
                               &project.asm_entry_point,

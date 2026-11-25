@@ -816,13 +816,24 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   if (!browser.default_attempted) {
     browser.default_attempted = true;
     if (browser.sources.empty() && browser.path.empty()) {
-      const auto bundled =
-          AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
-      if (bundled.ok()) {
-        (void)LoadCatalogTileBrowser(browser, bundled->string());
-      } else {
-        browser.status =
-            "Bundled art catalog is unavailable; open a catalog JSON.";
+      bool loaded_project = false;
+      if (!browser.project_art_catalog_path.empty()) {
+        const auto status =
+            LoadCatalogTileBrowser(browser, browser.project_art_catalog_path);
+        if (status.ok()) {
+          browser.path = browser.project_art_catalog_path;
+          loaded_project = true;
+        }
+      }
+      if (!loaded_project) {
+        const auto bundled =
+            AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
+        if (bundled.ok()) {
+          (void)LoadCatalogTileBrowser(browser, bundled->string());
+        } else if (browser.status.empty()) {
+          browser.status =
+              "Bundled art catalog is unavailable; open a catalog JSON.";
+        }
       }
     }
   }
@@ -877,6 +888,22 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   ImGui::SameLine();
   if (gui::AutoButton("Load catalog"))
     (void)LoadCatalogTileBrowser(browser, browser.path);
+  if (!browser.project_art_catalog_path.empty()) {
+    ImGui::SameLine();
+    if (gui::AutoButton("Project catalog")) {
+      browser.path = browser.project_art_catalog_path;
+      (void)LoadCatalogTileBrowser(browser, browser.path);
+    }
+    if (const auto bundled =
+            AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
+        bundled.ok()) {
+      ImGui::SameLine();
+      if (gui::AutoButton("Bundled Minish")) {
+        browser.path = bundled->string();
+        (void)LoadCatalogTileBrowser(browser, browser.path);
+      }
+    }
+  }
   if (!browser.status.empty())
     ImGui::TextWrapped("%s", browser.status.c_str());
   if (browser.sources.empty()) {

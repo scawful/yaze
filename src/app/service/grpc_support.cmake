@@ -17,7 +17,6 @@ set(
   app/service/canvas_automation_service.cc
   app/service/imgui_test_harness_service.cc
   app/service/widget_discovery_service.cc
-  app/service/screenshot_utils.cc
   app/service/rom_service_impl.cc
   app/service/emulator_service_impl.cc
   app/service/visual_service_impl.cc
@@ -59,19 +58,10 @@ target_link_libraries(yaze_grpc_support PUBLIC
   yaze_util
   yaze_common
   yaze_emulator
+  yaze_screenshot_support
   ${ABSL_TARGETS}
   ${YAZE_SDL2_TARGETS}
 )
-
-# Keep screenshot encoding optional and target-local. Without libpng, PNG
-# requests fail explicitly; BMP remains available through SDL.
-if(NOT TARGET PNG::PNG)
-  find_package(PNG QUIET)
-endif()
-if(TARGET PNG::PNG)
-  target_link_libraries(yaze_grpc_support PRIVATE PNG::PNG)
-  target_compile_definitions(yaze_grpc_support PRIVATE YAZE_SCREENSHOT_HAS_PNG=1)
-endif()
 
 # The remote GUI harness must compile its real ImGui Test Engine path in
 # developer/test builds. Without this target-local definition the service

@@ -215,6 +215,7 @@ if(YAZE_PLATFORM_IOS)
 	  set(YAZE_IOS_BUNDLE_OUTPUT "${CMAKE_BINARY_DIR}/ios/libyaze_ios_bundle.a")
 	  set(YAZE_IOS_BUNDLE_TARGETS
 	    yaze_app_core_lib
+	    yaze_screenshot_support
 	    yaze_agent
 	    yaze_cli_core
 	    yaze_cli_editor_shared

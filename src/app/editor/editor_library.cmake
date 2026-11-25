@@ -265,6 +265,7 @@ set(
   app/editor/shell/coordinator/ui_coordinator.cc
   app/editor/shell/coordinator/welcome_screen.cc
   app/editor/shell/coordinator/workspace_manager.cc
+  app/editor/shell/editor_frame.cc
   app/editor/shell/dialogs/editor_selection_dialog.cc
   app/editor/shell/dialogs/new_project_dialog.cc
   app/editor/shell/dialogs/rom_load_options_dialog.cc

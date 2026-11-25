@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -40,6 +41,9 @@
 #include "util/stop_token.h"
 #include "workspace/room_graphics_content.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
+#include "zelda3/dungeon/dungeon_room_diagnostics.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/graphics_kit_index.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -493,6 +497,12 @@ class DungeonEditorV2 : public Editor {
   void OpenGraphicsEditorForObject(int room_id,
                                    const zelda3::RoomObject& object,
                                    bool stay_in_room = false);
+  void OpenSheetInGraphicsEditor(int sheet_id, bool open_browser = false);
+  const zelda3::GraphicsKitIndex* GetGraphicsKitIndex();
+  std::vector<std::string> ListGraphicsKits();
+  absl::Status ApplyGraphicsKitPreview(int room_id, std::string_view kit_id);
+  void ClearGraphicsKitPreview(int room_id);
+  void InvalidateGraphicsKitIndex() { graphics_kit_index_.reset(); }
   // Supplies the detached art-candidate preview and its source revision.
   void ConfigureStagedGraphicsPreview(
       GraphicsEditContext& context, int room_id,
@@ -587,6 +597,9 @@ class DungeonEditorV2 : public Editor {
   DungeonRoomSelector room_selector_;
   DungeonAbyssGbcController abyss_gbc_;
   DungeonProjectWallKitController project_wall_kits_;
+  std::optional<zelda3::GraphicsKitIndex> graphics_kit_index_;
+  std::optional<zelda3::DungeonStyleManifest> cached_kit_style_manifest_;
+  std::optional<zelda3::DungeonWallKitMetadata> cached_kit_wkpm_;
   static constexpr int kMaxCachedViewers = 20;
   // Shared by this editor's room panels, never by other ROM sessions.
   DungeonSelectionClipboard selection_clipboard_;

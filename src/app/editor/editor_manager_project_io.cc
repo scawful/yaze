@@ -139,6 +139,7 @@ std::map<std::string, std::string> ProjectSaveSources(
   add("dependency.sprite_catalog_file", project.sprite_catalog_file);
   add("dependency.terrain_catalog_file", project.terrain_catalog_file);
   add("dependency.palette_catalog_file", project.palette_catalog_file);
+  add("dependency.art_catalog_file", project.art_catalog_file);
   if (core::GfxSheetSource::Selected(project)) {
     add("dependency.graphics_source_spec",
         (std::filesystem::path(project.GetAbsolutePath(project.code_folder)) /

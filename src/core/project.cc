@@ -1871,6 +1871,10 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
        << "\n";
   file << "palette_catalog_file="
        << GetRelativePath(GetAbsolutePath(palette_catalog_file)) << "\n";
+  if (!art_catalog_file.empty()) {
+    file << "art_catalog_file="
+         << GetRelativePath(GetAbsolutePath(art_catalog_file)) << "\n";
+  }
   file << "terrain_catalog_file="
        << GetRelativePath(GetAbsolutePath(terrain_catalog_file)) << "\n";
   file << "lyra_terrain_file="
@@ -2314,6 +2318,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   native_save_transfer_proof_file.clear();
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
+  art_catalog_file.clear();
   overworld_shape_presets.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
@@ -2422,6 +2427,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         custom_objects_folder = value;
       else if (key == "palette_catalog_file")
         palette_catalog_file = value;
+      else if (key == "art_catalog_file")
+        art_catalog_file = value;
       else if (key == "terrain_catalog_file")
         terrain_catalog_file = value;
       else if (key == "lyra_terrain_file")
@@ -3166,6 +3173,7 @@ void YazeProject::NormalizePathsToAbsolute() {
   normalize(&native_save_transfer_proof_file);
   normalize(&native_save_receipt_file);
   normalize(&palette_catalog_file);
+  normalize(&art_catalog_file);
   for (auto& asset : sprite_assets) {
     normalize(&asset.zsm_path);
     for (auto& source : asset.graphics_sources) {
@@ -3709,6 +3717,7 @@ void YazeProject::InitializeDefaults() {
   native_save_transfer_proof_file.clear();
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
+  art_catalog_file.clear();
   overworld_shape_presets.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
@@ -4489,6 +4498,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   native_save_transfer_proof_file.clear();
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
+  art_catalog_file.clear();
   overworld_shape_presets.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
@@ -4556,6 +4566,8 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
             proj["overworld_flight_paths"].get<std::string>();
       if (proj.contains("palette_catalog_file"))
         palette_catalog_file = proj["palette_catalog_file"].get<std::string>();
+      if (proj.contains("art_catalog_file"))
+        art_catalog_file = proj["art_catalog_file"].get<std::string>();
       if (proj.contains("terrain_catalog_file"))
         terrain_catalog_file = proj["terrain_catalog_file"].get<std::string>();
       if (proj.contains("lyra_terrain_file"))
@@ -4924,6 +4936,10 @@ absl::Status YazeProject::SaveToJsonFormat() {
   }
   proj["palette_catalog_file"] =
       GetRelativePath(GetAbsolutePath(palette_catalog_file));
+  if (!art_catalog_file.empty()) {
+    proj["art_catalog_file"] =
+        GetRelativePath(GetAbsolutePath(art_catalog_file));
+  }
   proj["terrain_catalog_file"] =
       GetRelativePath(GetAbsolutePath(terrain_catalog_file));
   proj["lyra_terrain_file"] =
