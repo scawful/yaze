@@ -655,7 +655,14 @@ class DungeonEntrancesPanel : public WindowContent {
 
     const auto camera_before = spawn;
     changed = false;
-    const bool camera_open = ImGui::CollapsingHeader("Advanced camera data");
+    const float full_camera_header_w =
+        ImGui::CalcTextSize("Advanced camera data").x +
+        ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const char* camera_header_label =
+        ImGui::GetContentRegionAvail().x < full_camera_header_w
+            ? "Camera data##AdvancedCameraData"
+            : "Advanced camera data##AdvancedCameraData";
+    const bool camera_open = ImGui::CollapsingHeader(camera_header_label);
     gui::AutoRegisterLastItem("header", "AdvancedCameraData");
     if (camera_open) {
       ImGui::BeginDisabled(!properties_editable);
@@ -799,7 +806,14 @@ class DungeonEntrancesPanel : public WindowContent {
 
     const auto camera_before = entrance;
     changed = false;
-    const bool camera_open = ImGui::CollapsingHeader("Advanced camera data");
+    const float full_camera_header_w =
+        ImGui::CalcTextSize("Advanced camera data").x +
+        ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const char* camera_header_label =
+        ImGui::GetContentRegionAvail().x < full_camera_header_w
+            ? "Camera data##AdvancedCameraData"
+            : "Advanced camera data##AdvancedCameraData";
+    const bool camera_open = ImGui::CollapsingHeader(camera_header_label);
     gui::AutoRegisterLastItem("header", "AdvancedCameraData");
     if (camera_open) {
       ImGui::BeginDisabled(!properties_editable);
