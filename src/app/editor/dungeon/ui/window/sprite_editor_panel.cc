@@ -478,7 +478,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
                           can_edit_room)) {
         canvas_viewer_->object_interaction().SelectEntity(EntityType::Sprite,
                                                           i);
-        (void)canvas_viewer_->object_interaction().DeleteSelectedEntity();
+        (void)canvas_viewer_->object_interaction().HandleDeleteSelected();
       }
       ImGui::EndPopup();
     }

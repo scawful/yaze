@@ -2102,7 +2102,7 @@ void ObjectTileEditorPanel::HandleCompositeDragDrops(
       drop_ctx.owner = paint_gfx_state_.game_data;
       drop_ctx.resolve_live_source =
           [rooms = rooms_, room_id = current_room_id_,
-           is_door = is_door_session_, door_idx = door_index_,
+           is_door = is_door_session_, door_idx = current_door_index_,
            snapshot = ctx](GraphicsEditContext& out) -> absl::Status {
         if (is_door && rooms != nullptr) {
           const auto* r = rooms->GetIfLoaded(room_id);
@@ -2455,8 +2455,8 @@ void ObjectTileEditorPanel::DrawCompositePaletteStrip(
                                                          ? "High Half (8–15)"
                                                          : "Low Half (0–7)");
   ImGui::TextColored(
-      is_4bpp ? gui::ConvertColorToImVec4(theme.accent) : gui::GetInfoColor(),
-      "%s", format_badge.c_str());
+      gui::ConvertColorToImVec4(is_4bpp ? theme.accent : theme.info), "%s",
+      format_badge.c_str());
   ImGui::SameLine();
   if (ImGui::SmallButton(is_4bpp ? "Use 3BPP##BppMode" : "Use 4BPP##BppMode")) {
     SetPaintBpp(is_4bpp ? 3 : 4);
@@ -2471,7 +2471,8 @@ void ObjectTileEditorPanel::DrawCompositePaletteStrip(
   const float swatch_sz = ImGui::GetFrameHeight();
   const float spacing = 3.0f;
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  const ImU32 sel_col = ImGui::GetColorU32(gui::GetSelectedColor());
+  const ImU32 sel_col =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.accent));
   const float row_right =
       ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
 
@@ -2872,16 +2873,18 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
           continue;
         }
         const uint8_t pidx = pixels[i];
-        if (pidx == 0 || pidx >= pal.size() || pal[pidx].a == 0) {
+        if (pidx == 0 || pidx >= pal.size()) {
           continue;
         }
-        const SDL_Color& c = pal[pidx];
+        const auto c = pal[pidx].rgb();
         dl->AddRectFilled(
             ImVec2(origin.x + px * composite_zoom_,
                    origin.y + py * composite_zoom_),
             ImVec2(origin.x + (px + 1) * composite_zoom_,
                    origin.y + (py + 1) * composite_zoom_),
-            IM_COL32(c.r, c.g, c.b, c.a));  // yaze-lint: allow-color
+            IM_COL32(static_cast<uint8_t>(c.x), static_cast<uint8_t>(c.y),
+                     static_cast<uint8_t>(c.z),
+                     255));  // yaze-lint: allow-color
       }
     }
   }

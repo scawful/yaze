@@ -2490,7 +2490,7 @@ void StampTileWord48(std::vector<uint8_t>& canvas, int dst_tx, int dst_ty,
 }
 
 void DrawIndexedBitmapOrFallback(ImDrawList* draw, const gfx::Bitmap& bmp,
-                                 const std::vector<SDL_Color>& pal, ImVec2 min,
+                                 const gfx::SnesPalette& pal, ImVec2 min,
                                  ImVec2 max) {
   DrawCheckerboardBackdrop(draw, min, max, 4.0f);
   if (bmp.texture() != nullptr) {
@@ -2516,14 +2516,12 @@ void DrawIndexedBitmapOrFallback(ImDrawList* draw, const gfx::Bitmap& bmp,
       if ((idx & 0x0F) == 0 || idx >= pal.size()) {
         continue;
       }
-      const SDL_Color& c = pal[idx];
-      if (c.a == 0) {
-        continue;
-      }
+      const auto c = pal[idx].rgb();
       draw->AddRectFilled(
           ImVec2(min.x + x * sx, min.y + y * sy),
           ImVec2(min.x + (x + stride) * sx, min.y + (y + stride) * sy),
-          IM_COL32(c.r, c.g, c.b, c.a));  // yaze-lint: allow-color
+          IM_COL32(static_cast<uint8_t>(c.x), static_cast<uint8_t>(c.y),
+                   static_cast<uint8_t>(c.z), 255));  // yaze-lint: allow-color
     }
   }
 }

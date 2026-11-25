@@ -299,6 +299,7 @@ class Room {
     kCustomProfile = 3,
   };
 
+  gfx::SnesPalette ResolveActiveDungeonPalette() const;
   void LoadRoomGraphics(
       std::optional<uint8_t> entrance_blockset = std::nullopt);
   // Read-only editor preview override for compiled WKPM wall-kit profiles.
@@ -1516,7 +1517,6 @@ class Room {
   // Wall-kit palette selector that replaces the header palette, if any.
   std::optional<uint8_t> WallKitPaletteSelector() const;
   bool HasWallKitExpandedPalette() const;
-  gfx::SnesPalette ResolveActiveDungeonPalette() const;
   std::optional<CompiledWallProfile> project_wall_profile_fallback_;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;

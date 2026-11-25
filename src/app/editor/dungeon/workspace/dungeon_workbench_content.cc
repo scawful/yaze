@@ -887,7 +887,7 @@ void DungeonWorkbenchContent::DrawSidebarHeader(float button_size,
 
 void DungeonWorkbenchContent::DrawExplorerTabBar() {
   if (!ImGui::BeginTabBar("##WorkbenchExplorerTabs",
-                          ImGuiTabBarFlags_FittingPolicyResizeDown)) {
+                          ImGuiTabBarFlags_FittingPolicyMixed)) {
     return;
   }
   const auto draw_tab = [&](const char* label, ExplorerTab tab,
@@ -927,7 +927,8 @@ void DungeonWorkbenchContent::DrawExplorerTabContent() {
       if (ImGui::BeginChild("##ExplorerRooms", ImVec2(0.0f, 0.0f),
                             ImGuiChildFlags_None)) {
         if (room_selector_) {
-          room_selector_->DrawRoomBrowser(RoomSelectionIntent::kSelect);
+          room_selector_->DrawRoomBrowser(
+              RoomSelectionIntent::kFocusInWorkbench);
         } else {
           ImGui::TextDisabled(tr("Room browser unavailable"));
         }
@@ -1208,10 +1209,10 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
         desired_w, std::min(gui::ScaledPx(224.0f), max_drawer_w), max_drawer_w);
     const ImGuiID host_viewport_id = main_vp ? main_vp->ID : 0;
 
-    const auto scrim = gui::DrawOverlayScrim(
-        "##DungeonWorkbenchOverlayScrim", workspace_origin,
-        ImVec2(total_w, total_h), host_viewport_id);
-    if (scrim.clicked || scrim.dismissed_by_escape) {
+    if (gui::DrawOverlayScrim(
+            "##DungeonWorkbenchOverlayScrim", workspace_origin,
+            ImVec2(total_w, total_h),
+            gui::OverlayScrimOptions{.viewport_id = host_viewport_id})) {
       narrow_overlay_pane_ = NarrowOverlayPane::kNone;
     }
 
@@ -1604,7 +1605,7 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
 
 void DungeonWorkbenchContent::DrawRightInspectorTabBar() {
   if (!ImGui::BeginTabBar("##WorkbenchRightTabs",
-                          ImGuiTabBarFlags_FittingPolicyResizeDown)) {
+                          ImGuiTabBarFlags_FittingPolicyMixed)) {
     return;
   }
   const auto draw_tab = [&](const char* label, RightInspectorTab tab,

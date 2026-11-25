@@ -431,7 +431,7 @@ void ItemEditorPanel::DrawRoomItems() {
       if (ImGui::MenuItem(ICON_MD_DELETE " Delete", nullptr, false,
                           can_edit_room)) {
         canvas_viewer_->object_interaction().SelectEntity(EntityType::Item, i);
-        (void)canvas_viewer_->object_interaction().DeleteSelectedEntity();
+        (void)canvas_viewer_->object_interaction().HandleDeleteSelected();
       }
       ImGui::EndPopup();
     }
