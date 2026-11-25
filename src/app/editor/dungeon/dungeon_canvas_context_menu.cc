@@ -5,8 +5,10 @@
 #include <utility>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/core/content_registry.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
+#include "app/editor/events/core_events.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/platform_keys.h"
 #include "imgui/imgui.h"
@@ -472,8 +474,21 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     items.emplace_back("Edit Sheet Live...", ICON_MD_IMAGE,
                        std::move(edit_selected_graphics));
   }
-  // Hook: Door Tile editing can integrate with Lane 4 DoorTileEditor when
-  // available.
+  bool can_edit_selected_door_tiles = false;
+  if (valid_room && has_entity_selection) {
+    const auto selected_entity = interaction.GetSelectedEntity();
+    if (selected_entity.type == DungeonObjectInteraction::EntityType::Door) {
+      can_edit_selected_door_tiles = true;
+      items.emplace_back(
+          "Edit Door Tiles & Pixels...", ICON_MD_GRID_ON,
+          [this, room_id, door_index = selected_entity.index]() {
+            if (auto* bus = ContentRegistry::Context::event_bus()) {
+              bus->Publish(OpenDoorTileEditorRequestEvent::Create(
+                  room_id, door_index, rooms_));
+            }
+          });
+    }
+  }
   if (can_edit_selected_tiles) {
     items.emplace_back("Edit Object Tiles...", ICON_MD_GRID_ON,
                        std::move(edit_selected_tiles));
@@ -482,8 +497,9 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     items.emplace_back("Check in Object Coverage", ICON_MD_FACT_CHECK,
                        std::move(check_selected_coverage));
   }
-  if (!items.empty() && (can_edit_selected_graphics ||
-                         can_edit_selected_tiles || check_selected_coverage)) {
+  if (!items.empty() &&
+      (can_edit_selected_graphics || can_edit_selected_door_tiles ||
+       can_edit_selected_tiles || check_selected_coverage)) {
     items.back().separator_after = true;
   }
 

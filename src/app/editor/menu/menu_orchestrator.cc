@@ -2257,8 +2257,10 @@ void MenuOrchestrator::OnApplyBpsPatch() {
     return;
   }
 
-  // Load the patched data into the ROM
-  auto load_status = rom->LoadFromData(patched_rom);
+  // Load the patched data into the active session and refresh dependent editors.
+  const std::string target_filename = rom->filename();
+  Rom replacement_rom;
+  auto load_status = replacement_rom.LoadFromData(patched_rom);
   if (!load_status.ok()) {
     toast_manager_.Show(absl::StrFormat("Failed to load patched ROM data: %s",
                                         load_status.message()),
@@ -2266,8 +2268,20 @@ void MenuOrchestrator::OnApplyBpsPatch() {
     return;
   }
 
-  rom->set_dirty(true);
-  toast_manager_.Show("BPS patch applied successfully", ToastType::kSuccess);
+  auto replace_status = editor_manager_->ApplyPatchedRomToActiveSession(
+      std::move(replacement_rom), target_filename);
+  if (!replace_status.ok()) {
+    toast_manager_.Show(absl::StrFormat("Failed to refresh patched ROM: %s",
+                                        replace_status.message()),
+                        ToastType::kError);
+    return;
+  }
+
+  if (auto* refreshed = editor_manager_->GetCurrentRom()) {
+    refreshed->set_dirty(true);
+  }
+  toast_manager_.Show("BPS patch applied and refreshed successfully",
+                      ToastType::kSuccess);
 }
 
 }  // namespace editor

@@ -670,6 +670,27 @@ void OverworldEditor::InitTilePaintingManager() {
       dependencies_.toast_manager->Show(message, type);
     }
   };
+  callbacks.set_editing_mode = [this](EditingMode mode) {
+    SetEditingMode(mode);
+  };
+  callbacks.cancel_entity_drag = [this]() {
+    current_entity_ = nullptr;
+    dragged_entity_ = nullptr;
+    is_dragging_entity_ = false;
+    dragged_entity_free_movement_ = false;
+    editing_target_.reset();
+    if (canvas_renderer_) {
+      canvas_renderer_->CancelEntityDrag();
+    }
+  };
+  callbacks.stop_annotations = [this]() {
+    if (canvas_renderer_) {
+      canvas_renderer_->annotation_tool().Stop();
+    }
+  };
+  callbacks.sync_split_canvas_settings = [this]() {
+    SyncSplitCanvasSettings();
+  };
 
   tile_painting_ = std::make_unique<TilePaintingManager>(deps, callbacks);
 }
@@ -903,6 +924,16 @@ absl::Status OverworldEditor::Load() {
         "Lyra canvas session replacement requires a fresh editor session");
   }
   pending_entity_insertion_.reset();
+  current_entity_ = nullptr;
+  dragged_entity_ = nullptr;
+  is_dragging_entity_ = false;
+  dragged_entity_free_movement_ = false;
+  editing_target_.reset();
+  item_placement_armed_ = false;
+  if (canvas_renderer_) {
+    canvas_renderer_->CancelEntityDrag();
+    canvas_renderer_->InvalidateOverlayLayers();
+  }
   ow_map_canvas_.ClearContextMenuItems();
   split_left_canvas_.ClearContextMenuItems();
   split_right_canvas_.ClearContextMenuItems();
@@ -2928,6 +2959,15 @@ void OverworldEditor::InitMapRefreshCoordinator() {
   ctx.ensure_map_texture = [this](int map_index) {
     this->EnsureMapTexture(map_index);
   };
+  ctx.invalidate_overlay_layers = [this]() {
+    if (canvas_renderer_) {
+      canvas_renderer_->InvalidateOverlayLayers();
+    }
+  };
+  ctx.sprite_previews = &sprite_previews_;
+  ctx.refresh_sprite_previews = [this]() {
+    return LoadSpriteGraphics();
+  };
   map_refresh_ = std::make_unique<MapRefreshCoordinator>(ctx);
 }
 
@@ -3190,6 +3230,17 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
 
 absl::Status OverworldEditor::Clear() {
   CancelScreenColorEdit();
+  pending_entity_insertion_.reset();
+  current_entity_ = nullptr;
+  dragged_entity_ = nullptr;
+  is_dragging_entity_ = false;
+  dragged_entity_free_movement_ = false;
+  editing_target_.reset();
+  item_placement_armed_ = false;
+  if (canvas_renderer_) {
+    canvas_renderer_->CancelEntityDrag();
+    canvas_renderer_->InvalidateOverlayLayers();
+  }
   RetireShapePresetThumbnails();
   shape_presets_.ClearScope(ShapePresetScope::kProject);
   shape_presets_project_path_.clear();
@@ -3404,18 +3455,13 @@ void OverworldEditor::OpenMapPropertiesWindow() {
     return;
   }
   const size_t session_id = window_manager->GetActiveSessionId();
-  if (window_manager->IsWindowOpen(session_id,
-                                   OverworldPanelIds::kMapProperties)) {
-    window_manager->CloseWindow(session_id, OverworldPanelIds::kMapProperties);
-  } else {
-    window_manager->OpenWindowFloating(session_id,
-                                       OverworldPanelIds::kMapProperties);
-    window_manager->MarkWindowRecentlyUsed(OverworldPanelIds::kMapProperties);
-    const std::string window_name = window_manager->GetWorkspaceWindowName(
-        session_id, OverworldPanelIds::kMapProperties);
-    if (!window_name.empty()) {
-      ImGui::SetWindowFocus(window_name.c_str());
-    }
+  window_manager->OpenWindowFloating(session_id,
+                                     OverworldPanelIds::kMapProperties);
+  window_manager->MarkWindowRecentlyUsed(OverworldPanelIds::kMapProperties);
+  const std::string window_name = window_manager->GetWorkspaceWindowName(
+      session_id, OverworldPanelIds::kMapProperties);
+  if (!window_name.empty()) {
+    ImGui::SetWindowFocus(window_name.c_str());
   }
 }
 

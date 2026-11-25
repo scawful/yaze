@@ -94,6 +94,7 @@ void EditorManager::UpdateEditorState() {
   status_ = absl::OkStatus();
   PollProjectWorkflowTasks();
   PollExternalRomChange();
+  PollProjectAssets();
   PollProjectRegistryChange();
   PollCanvasAnnotationsChange();
   PollProposalInbox();

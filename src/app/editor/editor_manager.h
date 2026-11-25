@@ -56,6 +56,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/editor/ui/rom_load_options_dialog.h"
 #include "app/emu/emulator.h"
+#include "app/service/project_asset_watcher.h"
 #include "app/startup_flags.h"
 #include "core/gfx_sheet_source.h"
 #include "core/local_update_channel.h"
@@ -606,6 +607,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       const std::string& rom_path,
       const std::optional<std::string>& expected_sha256 = std::nullopt);
   absl::Status ReloadProjectRom();
+  absl::Status ApplyPatchedRomToActiveSession(Rom&& rom,
+                                              const std::string& filepath);
+  void SetEnsureHttpServerCallback(std::function<void(bool)> callback) {
+    ensure_http_server_callback_ = std::move(callback);
+  }
   project::YazeProject* GetCurrentProject() { return &current_project_; }
   const project::YazeProject* GetCurrentProject() const {
     return &current_project_;
@@ -788,7 +794,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void PollProjectWorkflowTasks();
   void ResetExternalRomWatch();
   void PollExternalRomChange();
+  void PollProjectAssets();
   void PollProjectRegistryChange(bool ignore_interval = false);
+  absl::Status CheckProjectSaveLeaseAllowed() const;
   void PollCanvasAnnotationsChange();
   void PollLocalUpdateChannel();
   void RecordOpenedProjectPath(const std::string& project_filepath,
@@ -1100,6 +1108,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool has_watched_rom_fingerprint_ = false;
   bool external_rom_change_noticed_ = false;
   std::chrono::steady_clock::time_point last_rom_poll_time_{};
+  app::service::ProjectAssetWatcher project_asset_watcher_;
+  std::chrono::steady_clock::time_point last_asset_poll_time_{};
+  std::function<void(bool)> ensure_http_server_callback_;
 
   bool local_update_ready_ = false;
   core::LocalUpdateStatus cached_local_update_status_;

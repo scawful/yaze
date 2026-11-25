@@ -219,6 +219,13 @@ void EditorManager::ApplyCurrentProjectRuntimeContext() {
   ContentRegistry::Context::SetCurrentProject(&current_project_);
   SyncLayoutScopeFromCurrentProject();
   RefreshHackWorkflowBackend();
+  project_asset_watcher_.BindProject(
+      current_project_.project_opened() ? &current_project_ : nullptr);
+  if (current_project_.project_opened() &&
+      current_project_.rom_metadata.editor_control &&
+      ensure_http_server_callback_) {
+    ensure_http_server_callback_(true);
+  }
   if (project_management_panel_) {
     const auto* session = session_coordinator_
                               ? session_coordinator_->GetActiveRomSession()
@@ -243,6 +250,7 @@ bool EditorManager::RestoreProjectContextForSession(RomSession* session) {
             user_settings_.prefs().font_global_scale;
       }
       RestoreProjectEditingStateForSession(nullptr);
+      project_asset_watcher_.BindProject(nullptr);
     }
     active_project_context_session_id_.reset();
     runtime_feature_flags_session_id_.reset();

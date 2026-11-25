@@ -39,6 +39,7 @@
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
+#include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/project_workflow_status.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
@@ -1340,6 +1341,9 @@ EditorManager::PrepareRomSave(
 
 absl::Status EditorManager::SaveRomInternal(
     const std::optional<std::string>& save_as_filename) {
+  if (!save_as_filename) {
+    RETURN_IF_ERROR(CheckProjectSaveLeaseAllowed());
+  }
   if (!save_as_filename && core::GfxSheetSource::Selected(current_project_))
     return SaveProject();
   ASSIGN_OR_RETURN(auto prepared, PrepareRomSave(save_as_filename));
@@ -1411,6 +1415,9 @@ absl::Status EditorManager::SaveRomInternal(
       if (popup_manager_) {
         popup_manager_->Hide(PopupID::kSaveAs);
       }
+    }
+    if (!save_as_filename.has_value()) {
+      project_asset_watcher_.RefreshBaseline();
     }
     return RecordCompletedNativeSave(
         *save_project, save_as_filename.value_or(current_rom->filename()),
@@ -2325,6 +2332,11 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
   return absl::OkStatus();
 }
 
+absl::Status EditorManager::ApplyPatchedRomToActiveSession(
+    Rom&& rom, const std::string& filepath) {
+  return ReplaceActiveSessionRom(std::move(rom), filepath);
+}
+
 absl::Status EditorManager::ReplaceActiveSessionRom(
     Rom&& rom, const std::string& filepath) {
   if (!session_coordinator_) {
@@ -2406,6 +2418,19 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
   const bool screen_was_initialized = session->editor_initialized[screen_index];
   const bool screen_assets_were_loaded =
       session->editor_assets_loaded[screen_index];
+  auto* graphics_editor = static_cast<GraphicsEditor*>(
+      session->editors.GetExistingEditor(EditorType::kGraphics));
+  const size_t graphics_index = EditorTypeIndex(EditorType::kGraphics);
+  const bool graphics_was_initialized =
+      session->editor_initialized[graphics_index];
+  const bool graphics_assets_were_loaded =
+      session->editor_assets_loaded[graphics_index];
+  auto* sprite_editor = static_cast<SpriteEditor*>(
+      session->editors.GetExistingEditor(EditorType::kSprite));
+  const size_t sprite_index = EditorTypeIndex(EditorType::kSprite);
+  const bool sprite_was_initialized = session->editor_initialized[sprite_index];
+  const bool sprite_assets_were_loaded =
+      session->editor_assets_loaded[sprite_index];
   auto restore_dungeon_asset_state = [&]() {
     if (dungeon_editor) {
       session->editor_initialized[dungeon_index] =
@@ -2424,8 +2449,33 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
           screen_assets_were_loaded;
     }
   };
+  auto restore_graphics_asset_state = [&]() {
+    if (graphics_editor) {
+      session->editor_initialized[graphics_index] =
+          session->editor_initialized[graphics_index] ||
+          graphics_was_initialized;
+      session->editor_assets_loaded[graphics_index] =
+          session->editor_assets_loaded[graphics_index] ||
+          graphics_assets_were_loaded;
+    }
+  };
+  auto restore_sprite_asset_state = [&]() {
+    if (sprite_editor) {
+      session->editor_initialized[sprite_index] =
+          session->editor_initialized[sprite_index] || sprite_was_initialized;
+      session->editor_assets_loaded[sprite_index] =
+          session->editor_assets_loaded[sprite_index] ||
+          sprite_assets_were_loaded;
+    }
+  };
 
   session->editors.InvalidateScreenRomBackedState();
+  if (graphics_editor) {
+    graphics_editor->InvalidateRomBackedState();
+  }
+  if (sprite_editor) {
+    sprite_editor->InvalidateRomBackedState();
+  }
   gfx::PaletteManager::Get().ReleaseSession(&session->game_data);
   session->rom = std::move(rom);
   session->filepath = filepath;
@@ -2447,6 +2497,18 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
   if (load_status.ok()) {
     restore_screen_asset_state();
   }
+  if (load_status.ok() && graphics_editor && graphics_assets_were_loaded) {
+    load_status = graphics_editor->RefreshRomBackedState();
+  }
+  if (load_status.ok()) {
+    restore_graphics_asset_state();
+  }
+  if (load_status.ok() && sprite_editor && sprite_assets_were_loaded) {
+    load_status = sprite_editor->RefreshRomBackedState();
+  }
+  if (load_status.ok()) {
+    restore_sprite_asset_state();
+  }
   if (load_status.ok() && dungeon_editor) {
     load_status = dungeon_editor->RefreshRomBackedState();
     if (load_status.ok()) {
@@ -2457,6 +2519,12 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     // Loading editors is fallible. Restore the prior ROM and rebuild its
     // assets so a failed reload never leaves a half-initialized live session.
     session->editors.InvalidateScreenRomBackedState();
+    if (graphics_editor) {
+      graphics_editor->InvalidateRomBackedState();
+    }
+    if (sprite_editor) {
+      sprite_editor->InvalidateRomBackedState();
+    }
     gfx::PaletteManager::Get().ReleaseSession(&session->game_data);
     session->rom = std::move(previous_rom);
     session->filepath = previous_filepath;
@@ -2486,6 +2554,28 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     } else {
       restore_screen_asset_state();
     }
+    if (graphics_editor && graphics_assets_were_loaded) {
+      auto graphics_status = graphics_editor->RefreshRomBackedState();
+      if (graphics_status.ok()) {
+        restore_graphics_asset_state();
+      }
+      if (rollback_status.ok()) {
+        rollback_status = graphics_status;
+      }
+    } else {
+      restore_graphics_asset_state();
+    }
+    if (sprite_editor && sprite_assets_were_loaded) {
+      auto sprite_status = sprite_editor->RefreshRomBackedState();
+      if (sprite_status.ok()) {
+        restore_sprite_asset_state();
+      }
+      if (rollback_status.ok()) {
+        rollback_status = sprite_status;
+      }
+    } else {
+      restore_sprite_asset_state();
+    }
     if (dungeon_editor) {
       auto dungeon_status = dungeon_editor->RefreshRomBackedState();
       if (dungeon_status.ok()) {
@@ -2505,6 +2595,7 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
   }
   CaptureCurrentRomIdentity();
   ApplyCurrentProjectRuntimeContext();
+  project_asset_watcher_.RefreshBaseline();
   return absl::OkStatus();
 }
 

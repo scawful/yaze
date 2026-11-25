@@ -648,7 +648,7 @@ void UICoordinator::DrawSessionButton() {
               : absl::StrFormat("%s Session %zu", ICON_MD_DESCRIPTION, i + 1);
 
       if (ImGui::Selectable(label.c_str(), is_current)) {
-        editor_manager_->SwitchToSession(i);
+        editor_manager_->RequestSwitchToSession(i);
       }
     }
 
@@ -2206,7 +2206,7 @@ void UICoordinator::DrawGlobalSearch() {
                                                   is_current ? "(Current)" : "")
                                       .c_str())) {
               if (!is_current) {
-                editor_manager_->SwitchToSession(i);
+                editor_manager_->RequestSwitchToSession(i);
                 SetGlobalSearchVisible(false);
               }
             }

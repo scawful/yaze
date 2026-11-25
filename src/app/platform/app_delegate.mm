@@ -1178,6 +1178,18 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   if (app.IsReady()) {
     @autoreleasepool {
       if (auto* manager = CurrentEditorManager()) {
+#if defined(YAZE_HTTP_API_ENABLED)
+        manager->SetEnsureHttpServerCallback(
+            [&api_server, &effective_config](bool editor_control) {
+              if (api_server || !editor_control) {
+                return;
+              }
+              yaze::AppConfig dynamic_config = effective_config;
+              dynamic_config.enable_api = true;
+              dynamic_config.editor_control = true;
+              api_server = yaze::app::SetupEditorHttpServer(dynamic_config);
+            });
+#endif
         [delegate startOpening:[manager](const std::string& path) {
           manager->QueueDeferredAction([manager, path]() {
             const auto status = manager->OpenRomOrProject(path);

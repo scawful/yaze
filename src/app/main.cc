@@ -679,6 +679,20 @@ int main(int argc, char** argv) {
 
   // Handle symbol loading if requested
   auto* ctrl = yaze::Application::Instance().GetController();
+#if defined(YAZE_HTTP_API_ENABLED)
+  if (ctrl && ctrl->editor_manager()) {
+    ctrl->editor_manager()->SetEnsureHttpServerCallback(
+        [&api_server, &config](bool editor_control) {
+          if (api_server || !editor_control) {
+            return;
+          }
+          yaze::AppConfig dynamic_config = config;
+          dynamic_config.enable_api = true;
+          dynamic_config.editor_control = true;
+          api_server = yaze::app::SetupEditorHttpServer(dynamic_config);
+        });
+  }
+#endif
   if (ctrl && ctrl->editor_manager()) {
     auto& symbols = ctrl->editor_manager()->emulator().symbol_provider();
 
