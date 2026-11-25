@@ -19,6 +19,8 @@ set(YAZE_TEST_SOURCES
   app/testing/failed_run_quit.cc
   app/testing/graphics_ui_tests.cc
   app/testing/overworld_ui_tests.cc
+  app/testing/ui_snapshot_plan.cc
+  app/testing/ui_snapshot_tests.cc
   app/testing/z3ed_test_suite.cc
   app/testing/ai_vision_verifier.cc
 )

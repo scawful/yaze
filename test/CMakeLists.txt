@@ -415,6 +415,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/settings_panel_test.cc
     unit/editor/shortcut_arbitration_test.cc
     unit/editor/theme_style_snapshot_test.cc
+    unit/editor/ui_snapshot_plan_test.cc
     unit/editor/theme_generator_test.cc
     unit/editor/overworld_entity_marker_color_test.cc
     unit/editor/overworld_entity_renderer_test.cc

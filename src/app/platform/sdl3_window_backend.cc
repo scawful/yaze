@@ -83,6 +83,14 @@ void RenderMainGpuWindow(SDL_GPUDevice* device, SDL_Window* window,
   if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &swapchain,
                                              nullptr, nullptr) ||
       !swapchain) {
+    // Expected for a hidden or minimized window; screenshots render
+    // offscreen (screenshot_utils.cc), so log once instead of every frame.
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      LOG_INFO("SDL3WindowBackend", "Main window has no swapchain image (%s)",
+               SDL_GetError());
+    }
     SDL_CancelGPUCommandBuffer(commands);
     return;
   }
@@ -126,6 +134,13 @@ absl::Status SDL3WindowBackend::Initialize(const WindowConfig& config) {
   if (initialized_) {
     LOG_WARN("SDL3WindowBackend", "Already initialized, shutting down first");
     RETURN_IF_ERROR(Shutdown());
+  }
+
+  if (config.hidden) {
+    // A hidden (service-mode) window must never surface: no Dock icon, and
+    // no activation if anything raises the window.
+    SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
   }
 
   // Initialize SDL3 subsystems
