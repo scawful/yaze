@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <map>
+#include <string_view>
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
@@ -28,9 +29,12 @@
 #include "app/editor/graphics/ui/image_import/image_import_view.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
+#include "app/editor/shell/editor_frame.h"
+#include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/imgui_memory_editor.h"
 #include "core/custom_gfx_manifest.h"
 #include "rom/rom.h"
@@ -41,6 +45,54 @@ namespace editor {
 
 class GraphicsEditorSaveStoplossTestPeer;
 class ProjectOpenResilienceTestPeer;
+
+struct GraphicsWorkbenchViewCallbacks {
+  std::function<void(float)> draw_sheets;
+  std::function<void(float)> draw_scratch;
+  std::function<void(float)> draw_palette;
+  std::function<void(float)> draw_import;
+  std::function<void(float)> draw_usage;
+};
+
+// Builds the 5-view EditorFrame layout specs for the unified Graphics Workbench:
+// Left stack (`sheets`, `scratch`) and Right stack (`palette`, `import`,
+// `usage`). Callbacks are optional so layout & persistence tests can run
+// without instantiating the full GraphicsEditor panel suite.
+std::vector<EditorViewSpec> BuildGraphicsWorkbenchSpecs(
+    GraphicsWorkbenchViewCallbacks callbacks = {});
+
+/**
+ * @brief Unified EditorFrame-hosted workspace window for Graphics editing.
+ */
+class GraphicsWorkbenchPanel final : public WindowContent {
+ public:
+  using DrawCallback = std::function<void()>;
+
+  explicit GraphicsWorkbenchPanel(DrawCallback draw_callback)
+      : draw_callback_(std::move(draw_callback)) {}
+
+  std::string GetId() const override { return "graphics.workbench"; }
+  std::string GetDisplayName() const override { return "Graphics Workbench"; }
+  std::string GetIcon() const override { return ICON_MD_WORKSPACES; }
+  std::string GetEditorCategory() const override { return "Graphics"; }
+  std::string GetWorkflowGroup() const override { return "Core"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
+  int GetPriority() const override { return 5; }
+  float GetPreferredWidth() const override { return 1200.0f; }
+  bool PreferAutoHideTabBar() const override { return true; }
+
+  void Draw(bool* p_open) override {
+    (void)p_open;
+    if (draw_callback_) {
+      draw_callback_();
+    }
+  }
+
+ private:
+  DrawCallback draw_callback_;
+};
 
 // Super Donkey prototype graphics offsets (from leaked dev materials)
 const std::string kSuperDonkeyTiles[] = {
@@ -81,13 +133,18 @@ class GraphicsEditor : public Editor {
  public:
   explicit GraphicsEditor(Rom* rom = nullptr) : rom_(rom) {
     type_ = EditorType::kGraphics;
+    EnsureWorkbenchFrameStateLoaded();
   }
 
   void SetDependencies(const EditorDependencies& deps) override {
+    if (dependencies_.user_settings != deps.user_settings) {
+      workbench_frame_state_loaded_ = false;
+    }
     Editor::SetDependencies(deps);
     if (gfx_group_panel_) {
       gfx_group_panel_->SetWorkspaceState(deps.gfx_group_workspace);
     }
+    EnsureWorkbenchFrameStateLoaded();
   }
 
   void SetMainGraphicsUsageCallback(
@@ -281,6 +338,14 @@ class GraphicsEditor : public Editor {
   void ToggleWorkbenchPanel(const char* window_id);
   bool IsWorkbenchPanelOpen(const char* window_id) const;
   void OpenNewGraphicModal();
+  void DrawWorkbench();
+  const EditorFrameState& workbench_frame_state() const {
+    return workbench_frame_state_;
+  }
+  EditorFrameState& mutable_workbench_frame_state_for_testing() {
+    EnsureWorkbenchFrameStateLoaded();
+    return workbench_frame_state_;
+  }
 
   // Get the ROM pointer
   Rom* rom() const { return rom_; }
@@ -317,6 +382,13 @@ class GraphicsEditor : public Editor {
   void EnsureScratchView();
   void SyncPreviewTargetToScratch(size_t target_index);
   void HandleScratchAssetMutated(uint64_t asset_id);
+  void EnsureWorkbenchFrameStateLoaded();
+  void PersistWorkbenchFrameState();
+  void RevealWorkbenchView(std::string_view view_id);
+  bool IsWorkbenchWindowOpen() const;
+
+  EditorFrameState workbench_frame_state_{};
+  bool workbench_frame_state_loaded_ = false;
 
   // Applies `edit` to the active project (the copy that is saved) and to this
   // session's project snapshot, then marks the project dirty. Fails when no

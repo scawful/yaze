@@ -14,6 +14,7 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/link_sprite_panel.h"
@@ -22,6 +23,10 @@
 #include "app/editor/graphics/sheet_browser_panel.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
+#include "app/editor/shell/editor_frame.h"
+#include "app/editor/system/session/user_settings.h"
+#include "app/editor/system/workspace/panel_admission.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
@@ -29,6 +34,7 @@
 #include "app/gui/core/icons.h"
 #include "core/project.h"
 #include "imgui/imgui_internal.h"
+#include "unique_temp_path.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/game_data.h"
 
@@ -2516,6 +2522,243 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   EXPECT_EQ(browser.FocusCustomAsset("does_not_exist").code(),
             absl::StatusCode::kNotFound);
   EXPECT_EQ(browser.selected_custom_asset_id(), "npc_beta");
+}
+
+TEST(GraphicsWorkbenchLayoutTest, DefaultFiveViewSpecsMatchContract) {
+  const auto specs = BuildGraphicsWorkbenchSpecs();
+  ASSERT_EQ(specs.size(), 5u);
+
+  EXPECT_EQ(specs[0].id, "sheets");
+  EXPECT_EQ(specs[0].title, "Sheets");
+  EXPECT_EQ(specs[0].default_side, EditorFrameSide::kLeft);
+  EXPECT_TRUE(specs[0].open);
+  EXPECT_TRUE(specs[0].fill);
+  EXPECT_FLOAT_EQ(specs[0].preferred_em, 18.0f);
+  EXPECT_FLOAT_EQ(specs[0].min_em, 7.0f);
+
+  EXPECT_EQ(specs[1].id, "scratch");
+  EXPECT_EQ(specs[1].title, "Scratch & Assets");
+  EXPECT_EQ(specs[1].default_side, EditorFrameSide::kLeft);
+  EXPECT_FALSE(specs[1].open);
+  EXPECT_FALSE(specs[1].fill);
+  EXPECT_FLOAT_EQ(specs[1].preferred_em, 12.0f);
+  EXPECT_FLOAT_EQ(specs[1].min_em, 5.0f);
+
+  EXPECT_EQ(specs[2].id, "palette");
+  EXPECT_EQ(specs[2].title, "Palette");
+  EXPECT_EQ(specs[2].default_side, EditorFrameSide::kRight);
+  EXPECT_TRUE(specs[2].open);
+  EXPECT_FALSE(specs[2].fill);
+  EXPECT_FLOAT_EQ(specs[2].preferred_em, 14.0f);
+  EXPECT_FLOAT_EQ(specs[2].min_em, 6.0f);
+
+  EXPECT_EQ(specs[3].id, "import");
+  EXPECT_EQ(specs[3].title, "Image Import");
+  EXPECT_EQ(specs[3].default_side, EditorFrameSide::kRight);
+  EXPECT_FALSE(specs[3].open);
+  EXPECT_FALSE(specs[3].fill);
+  EXPECT_FLOAT_EQ(specs[3].preferred_em, 14.0f);
+  EXPECT_FLOAT_EQ(specs[3].min_em, 6.0f);
+
+  EXPECT_EQ(specs[4].id, "usage");
+  EXPECT_EQ(specs[4].title, "Usage Preview");
+  EXPECT_EQ(specs[4].default_side, EditorFrameSide::kRight);
+  EXPECT_TRUE(specs[4].open);
+  EXPECT_TRUE(specs[4].fill);
+  EXPECT_FLOAT_EQ(specs[4].preferred_em, 14.0f);
+  EXPECT_FLOAT_EQ(specs[4].min_em, 6.0f);
+
+  EditorFrameState state;
+  state.EnsureViewsInitialized(specs);
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"sheets", "scratch"}));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+            (std::vector<std::string>{"palette", "import", "usage"}));
+}
+
+TEST(GraphicsWorkbenchLayoutTest, SupportsVerticalAndCrossSideReordering) {
+  const auto specs = BuildGraphicsWorkbenchSpecs();
+  EditorFrameState state;
+  state.EnsureViewsInitialized(specs);
+
+  EXPECT_FALSE(state.MoveViewUp("sheets"));
+  EXPECT_TRUE(state.MoveViewUp("scratch"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"scratch", "sheets"}));
+
+  EXPECT_TRUE(state.MoveViewUp("usage"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+            (std::vector<std::string>{"palette", "usage", "import"}));
+
+  EXPECT_TRUE(
+      state.MoveViewBefore("palette", EditorFrameSide::kLeft, "sheets"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"scratch", "palette", "sheets"}));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+            (std::vector<std::string>{"usage", "import"}));
+
+  EXPECT_TRUE(state.MoveViewBefore("import", EditorFrameSide::kLeft, ""));
+  EXPECT_EQ(
+      state.OrderedViewIds(EditorFrameSide::kLeft),
+      (std::vector<std::string>{"scratch", "palette", "sheets", "import"}));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+            (std::vector<std::string>{"usage"}));
+}
+
+TEST(GraphicsWorkbenchLayoutTest,
+     RegistersPanelAndPersistsFrameLayoutInUserSettings) {
+  const auto settings_path =
+      test::UniqueTempPath("graphics_workbench_settings", ".json");
+  std::error_code ec;
+  std::filesystem::remove(settings_path, ec);
+  absl::Cleanup cleanup = [&] {
+    std::error_code rm_ec;
+    std::filesystem::remove(settings_path, rm_ec);
+  };
+
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(settings_path.string());
+
+    WorkspaceWindowManager wm;
+    wm.RegisterSession(0);
+    wm.SetActiveSession(0);
+
+    GraphicsEditor editor;
+    EditorDependencies deps;
+    deps.window_manager = &wm;
+    deps.user_settings = &settings;
+    deps.session_id = 0;
+    editor.SetDependencies(deps);
+    editor.Initialize();
+
+    const auto* workbench_desc =
+        wm.GetWindowDescriptor(0, "graphics.workbench");
+    ASSERT_NE(workbench_desc, nullptr);
+    EXPECT_TRUE(workbench_desc->presentation.declared);
+    for (const char* existing_id :
+         {"graphics.sheet_browser_v2", "graphics.pixel_editor",
+          "graphics.palette_controls", "graphics.usage_preview",
+          "graphics.scratch", "graphics.image_import",
+          "graphics.gfx_group_editor", "graphics.paletteset_editor",
+          "graphics.link_sprite_editor", "graphics.trade_chains",
+          "graphics.prototype_viewer", "graphics.polyhedral"}) {
+      EXPECT_NE(wm.GetWindowDescriptor(0, existing_id), nullptr) << existing_id;
+    }
+    EXPECT_TRUE(AuditPanelAdmission(wm, 0).empty());
+
+    auto& state = editor.mutable_workbench_frame_state_for_testing();
+    EXPECT_FLOAT_EQ(state.left_width_em, 19.0f);
+    EXPECT_FLOAT_EQ(state.right_width_em, 22.0f);
+    EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+              (std::vector<std::string>{"sheets", "scratch"}));
+    EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+              (std::vector<std::string>{"palette", "import", "usage"}));
+
+    state.left_width_em = 21.5f;
+    state.right_width_em = 24.5f;
+    ASSERT_TRUE(state.MoveViewUp("scratch"));
+    ASSERT_TRUE(
+        state.MoveViewBefore("palette", EditorFrameSide::kLeft, "sheets"));
+    state.views["import"].open = true;
+    state.views["usage"].visible = false;
+    state.views["palette"].preferred_em = 16.5f;
+    SaveEditorFrameStateToSettings(&settings, "graphics", state);
+    ASSERT_TRUE(settings.Save().ok());
+  }
+
+  {
+    UserSettings reloaded;
+    reloaded.SetSettingsFilePathForTesting(settings_path.string());
+    ASSERT_TRUE(reloaded.Load().ok());
+
+    WorkspaceWindowManager wm;
+    wm.RegisterSession(0);
+    wm.SetActiveSession(0);
+
+    GraphicsEditor editor;
+    EditorDependencies deps;
+    deps.window_manager = &wm;
+    deps.user_settings = &reloaded;
+    deps.session_id = 0;
+    editor.SetDependencies(deps);
+    editor.Initialize();
+
+    const auto& restored = editor.workbench_frame_state();
+    EXPECT_FLOAT_EQ(restored.left_width_em, 21.5f);
+    EXPECT_FLOAT_EQ(restored.right_width_em, 24.5f);
+    EXPECT_EQ(restored.OrderedViewIds(EditorFrameSide::kLeft),
+              (std::vector<std::string>{"scratch", "palette", "sheets"}));
+    EXPECT_EQ(restored.OrderedViewIds(EditorFrameSide::kRight),
+              (std::vector<std::string>{"import", "usage"}));
+    EXPECT_TRUE(restored.views.at("import").open);
+    EXPECT_FALSE(restored.views.at("usage").visible);
+    EXPECT_FLOAT_EQ(restored.views.at("palette").preferred_em, 16.5f);
+  }
+}
+
+TEST_F(GraphicsWorkspaceLayoutTest,
+       DrawEditorFrameInvokesCallbacksAndWorkbenchRendersCleanly) {
+  int sheets_draws = 0;
+  int scratch_draws = 0;
+  int palette_draws = 0;
+  int import_draws = 0;
+  int usage_draws = 0;
+  int center_draws = 0;
+
+  auto specs = BuildGraphicsWorkbenchSpecs({
+      .draw_sheets = [&](float) { ++sheets_draws; },
+      .draw_scratch = [&](float) { ++scratch_draws; },
+      .draw_palette = [&](float) { ++palette_draws; },
+      .draw_import = [&](float) { ++import_draws; },
+      .draw_usage = [&](float) { ++usage_draws; },
+  });
+  EditorFrameState state;
+  state.EnsureViewsInitialized(specs);
+
+  EditorFrameConfig config;
+  config.editor_id = "graphics";
+  config.automation_prefix = "Graphics/Workbench";
+  config.default_left_width_em = 19.0f;
+  config.default_right_width_em = 22.0f;
+  config.min_sidebar_width_em = 14.0f;
+  config.max_sidebar_width_em = 36.0f;
+  config.draw_center = [&]() {
+    ++center_draws;
+  };
+
+  Frame([&] { DrawEditorFrame(config, specs, state); }, 1280.0f);
+  EXPECT_EQ(sheets_draws, 1);
+  EXPECT_EQ(scratch_draws, 0);
+  EXPECT_EQ(palette_draws, 1);
+  EXPECT_EQ(import_draws, 0);
+  EXPECT_EQ(usage_draws, 1);
+  EXPECT_EQ(center_draws, 1);
+
+  state.views["scratch"].open = true;
+  state.views["import"].open = true;
+  Frame([&] { DrawEditorFrame(config, specs, state); }, 1280.0f);
+  EXPECT_EQ(scratch_draws, 1);
+  EXPECT_EQ(import_draws, 1);
+
+  WorkspaceWindowManager wm;
+  wm.RegisterSession(0);
+  wm.SetActiveSession(0);
+  GraphicsEditor editor;
+  EditorDependencies deps;
+  deps.window_manager = &wm;
+  deps.game_data = data_.get();
+  deps.session_id = 0;
+  editor.SetDependencies(deps);
+  editor.SetGameData(data_.get());
+  editor.Initialize();
+
+  const int style_before = context_->StyleVarStack.Size;
+  const int color_before = context_->ColorStack.Size;
+  Frame([&] { editor.DrawWorkbench(); }, 1280.0f);
+  Frame([&] { editor.DrawWorkbench(); }, 1280.0f);
+  EXPECT_EQ(context_->StyleVarStack.Size, style_before);
+  EXPECT_EQ(context_->ColorStack.Size, color_before);
 }
 
 }  // namespace

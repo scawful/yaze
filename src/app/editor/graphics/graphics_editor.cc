@@ -31,6 +31,7 @@
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/debug/performance/performance_profiler.h"
@@ -95,7 +96,90 @@ bool IsOracleAsmOwnedGfxSheet(uint16_t sheet_id) {
          sheet_id == 0xFD || sheet_id == 0xFE;
 }
 
+std::optional<std::string_view> WorkbenchViewIdForPanelId(
+    std::string_view window_id) {
+  if (window_id == "graphics.sheet_browser_v2") {
+    return "sheets";
+  }
+  if (window_id == "graphics.scratch") {
+    return "scratch";
+  }
+  if (window_id == "graphics.palette_controls") {
+    return "palette";
+  }
+  if (window_id == "graphics.image_import") {
+    return "import";
+  }
+  if (window_id == "graphics.usage_preview") {
+    return "usage";
+  }
+  return std::nullopt;
+}
+
 }  // namespace
+
+std::vector<EditorViewSpec> BuildGraphicsWorkbenchSpecs(
+    GraphicsWorkbenchViewCallbacks callbacks) {
+  std::vector<EditorViewSpec> views;
+  views.reserve(5);
+  views.push_back({
+      .id = "sheets",
+      .title = "Sheets",
+      .default_side = EditorFrameSide::kLeft,
+      .open = true,
+      .fill = true,
+      .preferred_em = 18.0f,
+      .min_em = 7.0f,
+      .body_flags =
+          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse,
+      .draw_body = std::move(callbacks.draw_sheets),
+  });
+  views.push_back({
+      .id = "scratch",
+      .title = "Scratch & Assets",
+      .default_side = EditorFrameSide::kLeft,
+      .open = false,
+      .fill = false,
+      .preferred_em = 12.0f,
+      .min_em = 5.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = std::move(callbacks.draw_scratch),
+  });
+  views.push_back({
+      .id = "palette",
+      .title = "Palette",
+      .default_side = EditorFrameSide::kRight,
+      .open = true,
+      .fill = false,
+      .preferred_em = 14.0f,
+      .min_em = 6.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = std::move(callbacks.draw_palette),
+  });
+  views.push_back({
+      .id = "import",
+      .title = "Image Import",
+      .default_side = EditorFrameSide::kRight,
+      .open = false,
+      .fill = false,
+      .preferred_em = 14.0f,
+      .min_em = 6.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = std::move(callbacks.draw_import),
+  });
+  views.push_back({
+      .id = "usage",
+      .title = "Usage Preview",
+      .default_side = EditorFrameSide::kRight,
+      .open = true,
+      .fill = true,
+      .preferred_em = 14.0f,
+      .min_em = 6.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = std::move(callbacks.draw_usage),
+  });
+  return views;
+}
 
 absl::Status GraphicsEditor::BeginSaveTransaction() {
   // A floating paste has visible pixels but no committed sheet diff. Do not
@@ -226,7 +310,7 @@ void GraphicsEditor::EnsureScratchView() {
     scratch_view_->SetOpenInPixelEditorCallback([this](uint64_t asset_id) {
       FinishPixelGesture();
       state_.OpenScratchAssetInPixelEditor(asset_id);
-      if (dependencies_.window_manager) {
+      if (dependencies_.window_manager && !IsWorkbenchWindowOpen()) {
         dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
       }
     });
@@ -382,6 +466,7 @@ void GraphicsEditor::HandleScratchAssetMutated(uint64_t asset_id) {
 }
 
 void GraphicsEditor::Initialize() {
+  EnsureWorkbenchFrameStateLoaded();
   if (!dependencies_.window_manager)
     return;
   auto* window_manager = dependencies_.window_manager;
@@ -452,16 +537,11 @@ void GraphicsEditor::Initialize() {
         return ReorderSourcePalette(targets, permutation);
       });
   pixel_editor_panel_->SetSheetBrowserCallbacks(
-      [this]() {
-        return dependencies_.window_manager->IsWindowOpen(
-            "graphics.sheet_browser_v2");
-      },
+      [this]() { return IsWorkbenchPanelOpen("graphics.sheet_browser_v2"); },
       [this](bool visible) {
-        auto* workspace = dependencies_.window_manager;
-        if (visible)
-          workspace->OpenWindow("graphics.sheet_browser_v2");
-        else
-          workspace->CloseWindow("graphics.sheet_browser_v2");
+        if (visible != IsWorkbenchPanelOpen("graphics.sheet_browser_v2")) {
+          ToggleWorkbenchPanel("graphics.sheet_browser_v2");
+        }
       });
   pixel_editor_panel_->SetWorkbenchPanelCallbacks(
       [this](const char* id) { return IsWorkbenchPanelOpen(id); },
@@ -497,7 +577,9 @@ void GraphicsEditor::Initialize() {
         }
         image_import_view_->LoadFromFile(file_path);
         (void)label;
-        if (auto* workspace = dependencies_.window_manager) {
+        if (IsWorkbenchWindowOpen()) {
+          RevealWorkbenchView("import");
+        } else if (auto* workspace = dependencies_.window_manager) {
           workspace->SetWindowPinned(dependencies_.session_id,
                                      "graphics.image_import", true);
           workspace->OpenWindow(dependencies_.session_id,
@@ -509,7 +591,9 @@ void GraphicsEditor::Initialize() {
           return;
         }
         image_import_view_->LoadFromPngImage(std::move(png), label, bpp);
-        if (auto* workspace = dependencies_.window_manager) {
+        if (IsWorkbenchWindowOpen()) {
+          RevealWorkbenchView("import");
+        } else if (auto* workspace = dependencies_.window_manager) {
           workspace->SetWindowPinned(dependencies_.session_id,
                                      "graphics.image_import", true);
           workspace->OpenWindow(dependencies_.session_id,
@@ -519,7 +603,9 @@ void GraphicsEditor::Initialize() {
   pixel_editor_panel_->SetReviewPastedImage(
       [this](const std::vector<uint8_t>& png, int bpp) {
         image_import_view_->LoadPastedPng(png, bpp);
-        if (auto* workspace = dependencies_.window_manager) {
+        if (IsWorkbenchWindowOpen()) {
+          RevealWorkbenchView("import");
+        } else if (auto* workspace = dependencies_.window_manager) {
           workspace->SetWindowPinned(dependencies_.session_id,
                                      "graphics.image_import", true);
           if (!workspace->IsWindowOpen(dependencies_.session_id,
@@ -533,9 +619,11 @@ void GraphicsEditor::Initialize() {
   image_import_view_->SetUseAsDonorCallback(
       [this](const ImportedSheetImage& image) {
         pixel_editor_panel_->UseImportedDonor(image);
-        if (auto* workspace = dependencies_.window_manager) {
-          workspace->OpenWindow(dependencies_.session_id,
-                                "graphics.pixel_editor");
+        if (!IsWorkbenchWindowOpen()) {
+          if (auto* workspace = dependencies_.window_manager) {
+            workspace->OpenWindow(dependencies_.session_id,
+                                  "graphics.pixel_editor");
+          }
         }
       });
   link_sprite_panel_ = std::make_unique<LinkSpritePanel>(&state_, rom_);
@@ -576,7 +664,9 @@ void GraphicsEditor::Initialize() {
     if (usage_preview_view_) {
       usage_preview_view_->RequestAssembledTab();
     }
-    if (dependencies_.window_manager) {
+    if (IsWorkbenchWindowOpen()) {
+      RevealWorkbenchView("usage");
+    } else if (dependencies_.window_manager) {
       dependencies_.window_manager->OpenWindow("graphics.usage_preview");
       if (ImGui::GetCurrentContext() != nullptr) {
         const std::string window_name =
@@ -600,6 +690,9 @@ void GraphicsEditor::Initialize() {
   };
 
   EnsureScratchView();
+  window_manager->RegisterWindowContent(
+      std::make_unique<GraphicsWorkbenchPanel>([this]() { DrawWorkbench(); }));
+
   window_manager->RegisterWindowContent(
       std::make_unique<GraphicsScratchWindow>([this] {
         bool open = true;
@@ -2576,8 +2669,231 @@ void GraphicsEditor::CaptureSelectionToScratch() {
   }
 }
 
+void GraphicsEditor::EnsureWorkbenchFrameStateLoaded() {
+  const auto specs = BuildGraphicsWorkbenchSpecs();
+  if (workbench_frame_state_loaded_) {
+    workbench_frame_state_.EnsureViewsInitialized(specs);
+    return;
+  }
+  workbench_frame_state_.left_width_em = 19.0f;
+  workbench_frame_state_.right_width_em = 22.0f;
+  workbench_frame_state_.show_left = true;
+  workbench_frame_state_.show_right = true;
+  if (dependencies_.user_settings != nullptr) {
+    (void)LoadEditorFrameStateFromSettings(*dependencies_.user_settings,
+                                           "graphics", specs,
+                                           &workbench_frame_state_);
+  } else {
+    workbench_frame_state_.EnsureViewsInitialized(specs);
+  }
+  workbench_frame_state_loaded_ = true;
+}
+
+void GraphicsEditor::PersistWorkbenchFrameState() {
+  if (dependencies_.user_settings == nullptr) {
+    return;
+  }
+  SaveEditorFrameStateToSettings(dependencies_.user_settings, "graphics",
+                                 workbench_frame_state_);
+  dependencies_.user_settings->Save().IgnoreError();
+}
+
+void GraphicsEditor::RevealWorkbenchView(std::string_view view_id) {
+  EnsureWorkbenchFrameStateLoaded();
+  auto it = workbench_frame_state_.views.find(std::string(view_id));
+  if (it == workbench_frame_state_.views.end()) {
+    return;
+  }
+  it->second.visible = true;
+  it->second.open = true;
+  if (it->second.side == EditorFrameSide::kLeft) {
+    workbench_frame_state_.show_left = true;
+  } else {
+    workbench_frame_state_.show_right = true;
+  }
+  PersistWorkbenchFrameState();
+}
+
+bool GraphicsEditor::IsWorkbenchWindowOpen() const {
+  return dependencies_.window_manager != nullptr &&
+         dependencies_.window_manager->IsWindowOpen(dependencies_.session_id,
+                                                    "graphics.workbench");
+}
+
+void GraphicsEditor::DrawWorkbench() {
+  EnsureWorkbenchFrameStateLoaded();
+  if (scratch_view_) {
+    scratch_view_->PollSync().IgnoreError();
+    scratch_view_->FinishGesture();
+  }
+
+  auto views = BuildGraphicsWorkbenchSpecs({
+      .draw_sheets =
+          [this](float) {
+            if (sheet_browser_panel_) {
+              status_ = sheet_browser_panel_->Update();
+            }
+          },
+      .draw_scratch =
+          [this](float) {
+            if (scratch_view_) {
+              bool open = true;
+              scratch_view_->Draw(&open);
+            }
+          },
+      .draw_palette =
+          [this](float) {
+            if (palette_controls_panel_) {
+              status_ = palette_controls_panel_->Update();
+            }
+          },
+      .draw_import =
+          [this](float) {
+            if (image_import_view_) {
+              status_ = image_import_view_->Update();
+            }
+          },
+      .draw_usage =
+          [this](float) {
+            if (usage_preview_view_) {
+              const auto* current_project = project();
+              usage_preview_view_->SetHackName(
+                  current_project != nullptr
+                      ? std::string(current_project->hack_manifest.hack_name())
+                      : std::string());
+              usage_preview_view_->Draw();
+            }
+          },
+  });
+
+  EditorFrameConfig frame_config;
+  frame_config.editor_id = "graphics";
+  frame_config.automation_prefix = "Graphics/Workbench";
+  if (state_.active_scratch_asset_id.has_value() && scratch_view_) {
+    if (const auto* asset =
+            scratch_view_->AssetById(*state_.active_scratch_asset_id)) {
+      frame_config.document_title = asset->name;
+      frame_config.document_subtitle =
+          absl::StrFormat("%dbpp Scratch", asset->bpp);
+    }
+  }
+  if (frame_config.document_title.empty()) {
+    frame_config.document_title =
+        absl::StrFormat("Sheet $%02X", state_.current_sheet_id);
+    if (state_.source_context) {
+      frame_config.document_subtitle = state_.source_context->label;
+    } else if (IsSharedRomSheet(state_.current_sheet_id)) {
+      frame_config.document_subtitle = "Shared ROM (3bpp)";
+    } else if (game_data() && game_data()->gfx_sheet_source) {
+      frame_config.document_subtitle = "Source-backed";
+    }
+  }
+
+  const bool has_pending = HasPendingGraphicsChanges();
+  const bool gesture_blocking =
+      state_.selection.is_floating ||
+      (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke());
+  const bool can_save_target = (rom_ != nullptr && rom_->is_loaded()) ||
+                               HasIndependentPendingScratchChanges();
+  frame_config.has_unsaved_changes = has_pending;
+  frame_config.can_save = can_save_target && !gesture_blocking;
+  if (gesture_blocking) {
+    frame_config.save_tooltip =
+        "Finish the active stroke or commit/cancel the floating paste before "
+        "saving";
+  } else if (!can_save_target) {
+    frame_config.save_tooltip =
+        "Load a ROM or modify scratch assets before saving";
+  } else {
+    frame_config.save_tooltip = "Save graphics changes";
+  }
+  frame_config.on_save = [this]() {
+    const absl::Status save_status = Save();
+    status_ = save_status;
+    if (dependencies_.toast_manager != nullptr) {
+      dependencies_.toast_manager->Show(
+          save_status.ok() ? "Saved graphics changes"
+                           : std::string(save_status.message()),
+          save_status.ok() ? ToastType::kSuccess : ToastType::kError);
+    }
+  };
+  frame_config.draw_tools_menu = [this]() {
+    auto* wm = dependencies_.window_manager;
+    const size_t session_id =
+        wm != nullptr ? wm->GetActiveSessionId() : dependencies_.session_id;
+    auto toggle_tool = [&](const char* label, const char* panel_id) {
+      const bool open = wm != nullptr && wm->IsWindowOpen(session_id, panel_id);
+      if (ImGui::MenuItem(label, nullptr, open, wm != nullptr)) {
+        if (open) {
+          wm->CloseWindow(session_id, panel_id);
+        } else if (!wm->OpenWindowFloating(session_id, panel_id)) {
+          wm->OpenWindow(session_id, panel_id);
+        }
+      }
+    };
+    toggle_tool(ICON_MD_VIEW_MODULE " Gfx Groups", "graphics.gfx_group_editor");
+    toggle_tool(ICON_MD_COLOR_LENS " Palettesets",
+                "graphics.paletteset_editor");
+    toggle_tool(ICON_MD_PERSON " Link Sprite", "graphics.link_sprite_editor");
+    toggle_tool(ICON_MD_SWAP_HORIZ " Trade Chain", "graphics.trade_chains");
+    toggle_tool(ICON_MD_CONSTRUCTION " Prototype Viewer",
+                "graphics.prototype_viewer");
+    toggle_tool(ICON_MD_VIEW_IN_AR " Polyhedral", "graphics.polyhedral");
+  };
+  frame_config.draw_view_menu = [this]() {
+    const bool hover = show_hover_details_;
+    if (ImGui::MenuItem(tr("Hover Details"), nullptr, hover)) {
+      SetShowHoverDetails(!hover);
+    }
+    const bool grid = state_.show_grid;
+    if (ImGui::MenuItem(tr("Pixel Grid"), nullptr, grid)) {
+      ToggleGrid();
+    }
+  };
+  frame_config.draw_center = [this]() {
+    SyncArenaFromStore(state_);
+    RefreshGraphicsPreviewPalettes(state_);
+    if (pixel_editor_panel_) {
+      status_ = pixel_editor_panel_->Update();
+    }
+  };
+  frame_config.default_left_width_em = 19.0f;
+  frame_config.default_right_width_em = 22.0f;
+  frame_config.min_sidebar_width_em = 14.0f;
+  frame_config.max_sidebar_width_em = 36.0f;
+
+  const EditorFrameDrawResult frame_res =
+      DrawEditorFrame(frame_config, views, workbench_frame_state_);
+  if (frame_res.layout_dirty_on_release) {
+    PersistWorkbenchFrameState();
+  }
+}
+
 void GraphicsEditor::ToggleWorkbenchPanel(const char* window_id) {
-  if (!dependencies_.window_manager || window_id == nullptr)
+  if (window_id == nullptr)
+    return;
+  if (IsWorkbenchWindowOpen()) {
+    if (const auto view_id = WorkbenchViewIdForPanelId(window_id)) {
+      EnsureWorkbenchFrameStateLoaded();
+      auto it = workbench_frame_state_.views.find(std::string(*view_id));
+      if (it != workbench_frame_state_.views.end()) {
+        if (IsWorkbenchPanelOpen(window_id)) {
+          it->second.visible = false;
+        } else {
+          it->second.visible = true;
+          it->second.open = true;
+          if (it->second.side == EditorFrameSide::kLeft) {
+            workbench_frame_state_.show_left = true;
+          } else {
+            workbench_frame_state_.show_right = true;
+          }
+        }
+        PersistWorkbenchFrameState();
+        return;
+      }
+    }
+  }
+  if (!dependencies_.window_manager)
     return;
   if (dependencies_.window_manager->IsWindowOpen(window_id))
     dependencies_.window_manager->CloseWindow(window_id);
@@ -2586,7 +2902,21 @@ void GraphicsEditor::ToggleWorkbenchPanel(const char* window_id) {
 }
 
 bool GraphicsEditor::IsWorkbenchPanelOpen(const char* window_id) const {
-  return dependencies_.window_manager && window_id != nullptr &&
+  if (window_id == nullptr)
+    return false;
+  if (IsWorkbenchWindowOpen()) {
+    if (const auto view_id = WorkbenchViewIdForPanelId(window_id)) {
+      auto it = workbench_frame_state_.views.find(std::string(*view_id));
+      if (it == workbench_frame_state_.views.end()) {
+        return false;
+      }
+      const bool side_open = it->second.side == EditorFrameSide::kLeft
+                                 ? workbench_frame_state_.show_left
+                                 : workbench_frame_state_.show_right;
+      return it->second.visible && side_open;
+    }
+  }
+  return dependencies_.window_manager != nullptr &&
          dependencies_.window_manager->IsWindowOpen(window_id);
 }
 
@@ -2675,6 +3005,7 @@ void GraphicsEditor::DrawEditorMenu() {
       window_manager->ToggleWindow(session_id, panel_id);
     }
   };
+  toggle_panel(ICON_MD_WORKSPACES " Graphics Workbench", "graphics.workbench");
   toggle_panel(ICON_MD_BRUSH " Pixel Editor", "graphics.pixel_editor");
   toggle_panel(ICON_MD_GRID_VIEW " Sheet Browser", "graphics.sheet_browser_v2");
   toggle_panel(ICON_MD_PALETTE " Palette Controls",
