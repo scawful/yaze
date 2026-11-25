@@ -346,5 +346,43 @@ TEST_F(CustomGfxManifestTest,
           .ok());
 }
 
+TEST_F(CustomGfxManifestTest, ParsesOptionalAssociationsBlock) {
+  WriteBytes(root_ / "Data/graphics/custom/linked_tiles.bin",
+             std::string(2048, '\0'));
+  const std::string doc = R"json({
+    "schema_version": 2,
+    "assets": [{
+      "id": "linked_tiles",
+      "label": "Linked Tiles",
+      "yaze_4bpp_bin": "Data/graphics/custom/linked_tiles.bin",
+      "associations": {
+        "maps": [{"id": "0x25", "name": "South Coast"}],
+        "rooms": ["0x104", 261],
+        "sprites": [82],
+        "sheets": ["0xE0"],
+        "planning_targets": ["overworld:0x25", "room:0x104"]
+      }
+    }]
+  })json";
+
+  auto parsed = CustomGfxManifest::Parse(doc, root_ / "m.json", root_);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  ASSERT_EQ(parsed->assets.size(), 1u);
+  const auto& assoc = parsed->assets[0].associations;
+  EXPECT_FALSE(assoc.empty());
+  ASSERT_EQ(assoc.maps.size(), 1u);
+  EXPECT_EQ(assoc.maps[0].id, 0x25);
+  EXPECT_EQ(assoc.maps[0].name, "South Coast");
+  ASSERT_EQ(assoc.rooms.size(), 2u);
+  EXPECT_EQ(assoc.rooms[0].id, 0x104);
+  EXPECT_EQ(assoc.rooms[1].id, 261);
+  ASSERT_EQ(assoc.sprites.size(), 1u);
+  EXPECT_EQ(assoc.sprites[0].id, 82);
+  ASSERT_EQ(assoc.sheets.size(), 1u);
+  EXPECT_EQ(assoc.sheets[0].id, 0xE0);
+  ASSERT_EQ(assoc.planning_targets.size(), 2u);
+  EXPECT_EQ(assoc.planning_targets[0], "overworld:0x25");
+}
+
 }  // namespace
 }  // namespace yaze::core

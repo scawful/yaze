@@ -817,5 +817,38 @@ TEST_F(CatalogIndexedPageLoaderTest,
             absl::StatusCode::kInvalidArgument);
 }
 
+TEST_F(CatalogIndexedPageLoaderTest,
+       ParsesStatusAndAssociativeLinksInIndexedReferences) {
+  sheet["status"] = "approved";
+  sheet["linked_maps"] =
+      nlohmann::json::array({{{"id", "0x42"}, {"name", "South Harbor"}}, 19});
+  sheet["linked_rooms"] = nlohmann::json::array({"0x10B"});
+  sheet["linked_sheets"] = nlohmann::json::array({"0xE0", 225});
+  sheet["planning_targets"] =
+      nlohmann::json::array({"overworld:0x42", "room:0x10B"});
+  sheet["linked_sprites"] =
+      nlohmann::json::array({{{"id", "0x55"}, {"name", "Harbor NPC"}}});
+
+  auto loaded = Load();
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_FALSE(loaded->empty());
+  const auto& first = (*loaded)[0];
+  EXPECT_EQ(first.status, "approved");
+  ASSERT_EQ(first.linked_maps.size(), 2u);
+  EXPECT_EQ(first.linked_maps[0].id, 0x42);
+  EXPECT_EQ(first.linked_maps[0].name, "South Harbor");
+  EXPECT_EQ(first.linked_maps[1].id, 19);
+  ASSERT_EQ(first.linked_rooms.size(), 1u);
+  EXPECT_EQ(first.linked_rooms[0].id, 0x10B);
+  ASSERT_EQ(first.linked_sprites.size(), 1u);
+  EXPECT_EQ(first.linked_sprites[0].id, 0x55);
+  EXPECT_EQ(first.linked_sprites[0].name, "Harbor NPC");
+  ASSERT_EQ(first.linked_sheets.size(), 2u);
+  EXPECT_EQ(first.linked_sheets[0].id, 0xE0);
+  EXPECT_EQ(first.linked_sheets[1].id, 225);
+  ASSERT_EQ(first.planning_targets.size(), 2u);
+  EXPECT_EQ(first.planning_targets[0], "overworld:0x42");
+}
+
 }  // namespace
 }  // namespace yaze::editor

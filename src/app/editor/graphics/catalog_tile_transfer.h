@@ -8,6 +8,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "core/sheet_associations.h"
 
 namespace yaze::zelda3 {
 struct GameData;
@@ -55,6 +56,13 @@ struct CatalogSheetSource {
   bool color_reduction = false;
   // Planar page bytes, decoded at bpp and checked against the indexed page.
   std::string binary_path, binary_sha256;
+  // Optional workflow status and associative links.
+  std::string status;
+  std::vector<core::AssociationLink> linked_maps;
+  std::vector<core::AssociationLink> linked_rooms;
+  std::vector<core::AssociationLink> linked_sprites;
+  std::vector<core::AssociationLink> linked_sheets;
+  std::vector<std::string> planning_targets;
 };
 
 // Reads schema_version 1 references. Paths resolve relative to the catalog.

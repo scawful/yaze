@@ -107,6 +107,11 @@ struct GraphicsPaletteSelection {
   // For 16-color CGRAM rows feeding 3bpp sheets: 0 = LOW (colors 0-7),
   // 8 = HIGH (colors 8-15). Ignored when the group layout is already <= 8.
   int half_offset = 0;
+  // Optional resolved path to a custom BGR555 .pal file (used when group is
+  // empty or as companion palette metadata).
+  std::string pal_file;
+  std::string label;
+  std::optional<gfx::SnesPalette> custom_palette;
 };
 
 /**

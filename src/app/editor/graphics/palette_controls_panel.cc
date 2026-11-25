@@ -97,8 +97,12 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
   };
   const auto* selected = Selected(state, scope);
   const std::string selected_group = selected ? selected->group : "";
-  const char* label =
-      selected ? GroupLabel(selected->group) : tr("Loaded colors");
+  const std::string custom_label = selected && !selected->label.empty()
+                                       ? selected->label
+                                       : tr("Custom .pal");
+  const char* label = !selected                 ? tr("Loaded colors")
+                      : selected->group.empty() ? custom_label.c_str()
+                                                : GroupLabel(selected->group);
   if (!inline_controls)
     ImGui::TextUnformatted(tr("Preview palette"));
   {
@@ -304,11 +308,37 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
   if (!resolved.ok())
     return;
   auto choice = *selected;
-  const auto& palette =
-      state_->game_data->palette_groups.get_group(choice.group)
-          ->palette_ref(choice.palette);
+  gfx::SnesPalette custom_pal;
+  const gfx::SnesPalette* palette_ptr = nullptr;
+  std::string layout_group = choice.group;
+  if (choice.group.empty()) {
+    if (choice.custom_palette.has_value()) {
+      palette_ptr = &*choice.custom_palette;
+    } else if (!choice.pal_file.empty()) {
+      if (auto pal_or = LoadBgr555SnesPaletteFile(choice.pal_file);
+          pal_or.ok()) {
+        custom_pal = std::move(*pal_or);
+        palette_ptr = &custom_pal;
+      } else {
+        palette_ptr = &resolved->colors;
+      }
+    } else {
+      palette_ptr = &resolved->colors;
+    }
+    if (layout_group.empty()) {
+      layout_group =
+          palette_ptr->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+    }
+  } else {
+    const auto* grp = state_->game_data->palette_groups.get_group(choice.group);
+    if (!grp || choice.palette < 0 || choice.palette >= grp->size()) {
+      return;
+    }
+    palette_ptr = &grp->palette_ref(choice.palette);
+  }
+  const auto& palette = *palette_ptr;
   const auto layout =
-      internal::GetPaletteRowLayout(choice.group, palette.size());
+      internal::GetPaletteRowLayout(layout_group, palette.size());
   ImGui::TextDisabled(tr("Preview only; source colors are unchanged"));
   if (layout.colors_per_row >= 15) {
     ImGui::TextDisabled(tr("Half: %s (3bpp index 0 stays transparent)"),

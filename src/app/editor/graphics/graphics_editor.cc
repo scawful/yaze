@@ -2629,7 +2629,9 @@ void GraphicsEditor::SelectSheet(uint16_t sheet_id) {
   state_.requested_sheet_tab = sheet_id;
   if (sheet_browser_panel_) {
     ApplyUsageDefaultPaletteIfNeeded(state_, sheet_id,
-                                     sheet_browser_panel_->inventory())
+                                     sheet_browser_panel_->inventory(),
+                                     sheet_browser_panel_->sheet_associations(),
+                                     sheet_browser_panel_->palette_catalog())
         .IgnoreError();
   }
 }

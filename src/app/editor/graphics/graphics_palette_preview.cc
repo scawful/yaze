@@ -7,25 +7,23 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/platform/sdl_compat.h"
+#include "core/custom_gfx_manifest.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
+namespace {
 
-absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
-    zelda3::GameData& data, const GraphicsPaletteSelection& selection) {
-  auto* group = data.palette_groups.get_group(selection.group);
-  if (!group || selection.palette < 0 || selection.palette >= group->size()) {
-    return absl::InvalidArgumentError("Preview palette is unavailable");
-  }
-  const auto& palette = group->palette_ref(selection.palette);
+absl::StatusOr<GraphicsPalettePreview> BuildPreviewFromPalette(
+    const gfx::SnesPalette& palette, const std::string& layout_group,
+    int group_size, int row, int half_offset) {
   const auto layout =
-      internal::GetPaletteRowLayout(selection.group, palette.size());
+      internal::GetPaletteRowLayout(layout_group, palette.size());
   const int rows =
       internal::GetPaletteRowCount(palette.size(), layout.colors_per_row);
-  if (selection.row < 0 || selection.row >= rows) {
+  if (row < 0 || row >= rows) {
     return absl::InvalidArgumentError("Preview palette row is unavailable");
   }
-  if (selection.half_offset != 0 && selection.half_offset != 8) {
+  if (half_offset != 0 && half_offset != 8) {
     return absl::InvalidArgumentError(
         "Preview palette half must be LOW (0) or HIGH (8)");
   }
@@ -36,8 +34,8 @@ absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
   std::vector<gfx::SnesColor> colors(8, gfx::SnesColor(uint16_t{0}));
   colors[0].set_transparent(true);
   if (cgram16) {
-    const size_t base = static_cast<size_t>(selection.row) * 16u +
-                        static_cast<size_t>(selection.half_offset);
+    const size_t base =
+        static_cast<size_t>(row) * 16u + static_cast<size_t>(half_offset);
     for (size_t i = 1; i < 8; ++i) {
       const size_t src = base + i;
       if (src >= palette.size())
@@ -46,8 +44,8 @@ absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
       colors[i].set_transparent(false);
     }
   } else {
-    const size_t offset = selection.row * layout.colors_per_row +
-                          (layout.has_explicit_transparent ? 1 : 0);
+    const size_t offset =
+        row * layout.colors_per_row + (layout.has_explicit_transparent ? 1 : 0);
     const size_t length = std::min<size_t>(
         7, std::min<size_t>(layout.colors_per_row -
                                 (layout.has_explicit_transparent ? 1 : 0),
@@ -57,8 +55,55 @@ absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
       colors[i + 1].set_transparent(false);
     }
   }
-  return GraphicsPalettePreview{gfx::SnesPalette(colors),
-                                static_cast<int>(group->size()), rows};
+  return GraphicsPalettePreview{gfx::SnesPalette(colors), group_size, rows};
+}
+
+}  // namespace
+
+absl::StatusOr<gfx::SnesPalette> LoadBgr555SnesPaletteFile(
+    const std::filesystem::path& pal_path) {
+  auto words_or = core::LoadBgr555PaletteFile(pal_path);
+  if (!words_or.ok()) {
+    return words_or.status();
+  }
+  gfx::SnesPalette pal;
+  for (uint16_t word : *words_or) {
+    pal.AddColor(gfx::SnesColor(word));
+  }
+  return pal;
+}
+
+absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
+    zelda3::GameData& data, const GraphicsPaletteSelection& selection) {
+  if (selection.group.empty()) {
+    if (selection.custom_palette.has_value()) {
+      const auto& pal = *selection.custom_palette;
+      const std::string layout_group =
+          pal.size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      return BuildPreviewFromPalette(pal, layout_group, 1, selection.row,
+                                     selection.half_offset);
+    }
+    if (!selection.pal_file.empty()) {
+      auto pal_or = LoadBgr555SnesPaletteFile(selection.pal_file);
+      if (!pal_or.ok()) {
+        return pal_or.status();
+      }
+      const std::string layout_group =
+          pal_or->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      return BuildPreviewFromPalette(*pal_or, layout_group, 1, selection.row,
+                                     selection.half_offset);
+    }
+    return absl::InvalidArgumentError("Preview palette is unavailable");
+  }
+
+  auto* group = data.palette_groups.get_group(selection.group);
+  if (!group || selection.palette < 0 || selection.palette >= group->size()) {
+    return absl::InvalidArgumentError("Preview palette is unavailable");
+  }
+  const auto& palette = group->palette_ref(selection.palette);
+  return BuildPreviewFromPalette(palette, selection.group,
+                                 static_cast<int>(group->size()), selection.row,
+                                 selection.half_offset);
 }
 
 absl::Status SetGraphicsPreviewPalette(

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/graphics/graphics_association_links.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
@@ -327,9 +328,8 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     HOVER_HINT(
         "Drag onto Pixel Editor or Object Composite canvas (or Alt+Drag on "
         "preview)");
-    if (browser.open_png_in_image_import) {
-      ImGui::SameLine();
-      if (gui::AutoButton("Quantize / Slice...")) {
+    if (browser.open_png_in_image_import || browser.open_file_in_image_import) {
+      auto build_crop_png = [&]() {
         util::PngImage crop_png;
         crop_png.width = selected.width;
         crop_png.height = selected.height;
@@ -356,12 +356,32 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
                                  static_cast<uint8_t>(c.blue),
                                  static_cast<uint8_t>(i == 0 ? 0 : 255)};
         }
-        browser.open_png_in_image_import(std::move(crop_png), src->title,
-                                         image.bpp);
+        return crop_png;
+      };
+      if (browser.open_png_in_image_import) {
+        ImGui::SameLine();
+        if (gui::AutoButton("Quantize / Slice...")) {
+          browser.open_png_in_image_import(build_crop_png(), src->title,
+                                           image.bpp);
+        }
+        HOVER_HINT(
+            "Open this catalog crop in Image Import to quantize to an active "
+            "palette or slice into an Overworld V2 pack / Dungeon 0x6E "
+            "object.");
+      }
+      ImGui::SameLine();
+      if (gui::AutoButton("Convert to 3bpp (Image Import)")) {
+        if (browser.open_png_in_image_import) {
+          browser.open_png_in_image_import(build_crop_png(),
+                                           src->title + " (3bpp)", 3);
+        } else if (browser.open_file_in_image_import &&
+                   !src->source_path.empty()) {
+          browser.open_file_in_image_import(src->source_path, src->title);
+        }
       }
       HOVER_HINT(
-          "Open this catalog crop in Image Import to quantize to an active "
-          "palette or slice into an Overworld V2 pack / Dungeon 0x6E object.");
+          "Send this catalog art directly to Image Import quantized for a "
+          "3bpp sheet.");
     }
     if (browser.open_file_in_image_import && !src->source_path.empty()) {
       const std::string lower_path = ToLowerAscii(src->source_path);
@@ -508,7 +528,8 @@ void DrawPaletteSwatches(const std::vector<uint16_t>& palette,
   }
 }
 
-void DrawProvenance(const CatalogSheetSource& source, bool show_hover_details) {
+void DrawProvenance(const CatalogSheetSource& source, bool show_hover_details,
+                    const std::function<void(int)>& on_sheet_click = {}) {
   const auto field = [](const char* label, const std::string& value) {
     if (!value.empty())
       ImGui::TextWrapped("%s: %s", label, value.c_str());
@@ -522,6 +543,19 @@ void DrawProvenance(const CatalogSheetSource& source, bool show_hover_details) {
   if (!source.binary_path.empty()) {
     ImGui::SameLine();
     gui::StatusBadge("Planar verified", gui::ButtonType::Success);
+  }
+  if (!source.status.empty()) {
+    ImGui::SameLine();
+    const std::string lower_status = ToLowerAscii(source.status);
+    gui::ButtonType badge_type = gui::ButtonType::Info;
+    if (lower_status == "approved" || lower_status == "ready" ||
+        lower_status == "done" || lower_status == "implemented") {
+      badge_type = gui::ButtonType::Success;
+    } else if (lower_status == "draft" || lower_status == "wip" ||
+               lower_status == "staged" || lower_status == "proposed") {
+      badge_type = gui::ButtonType::Warning;
+    }
+    gui::StatusBadge(source.status.c_str(), badge_type);
   }
   ImGui::TextWrapped("%s | %s | %s",
                      CatalogResourceKindName(source.resource_kind),
@@ -547,6 +581,19 @@ void DrawProvenance(const CatalogSheetSource& source, bool show_hover_details) {
     ImGui::TextWrapped("Planar %dbpp page verified: %s", source.bpp,
                        source.binary_path.c_str());
   DrawPaletteSwatches(source.palette, show_hover_details);
+  DrawAssociationLinkPills("cat_linked_maps", "Linked Maps", source.linked_maps,
+                           AssociationLinkKind::kMap, "Jump to Overworld Map");
+  DrawAssociationLinkPills("cat_linked_rooms", "Linked Rooms",
+                           source.linked_rooms, AssociationLinkKind::kRoom,
+                           "Jump to Dungeon Room");
+  DrawAssociationLinkPills("cat_linked_sprites", "Linked Sprites",
+                           source.linked_sprites, AssociationLinkKind::kSprite,
+                           "Jump to Sprite Directory");
+  DrawAssociationLinkPills("cat_linked_sheets", "Linked Sheets",
+                           source.linked_sheets, AssociationLinkKind::kSheet,
+                           "Jump to Graphics Sheet", on_sheet_click);
+  DrawPlanningTargetPills("cat_planning_targets", "Planning Targets",
+                          source.planning_targets);
 }
 
 bool DrawMetadataFilter(const char* label, std::string& selected,
@@ -1109,7 +1156,19 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       "Preview colors only. Paste preserves pixel indices and "
       "does not replace destination palette colors.");
   const auto& source = browser.sources[browser.source];
-  DrawProvenance(source, browser.show_hover_details_);
+  const auto on_sheet_click = [&destination](int sheet_id) {
+    if (destination.game_data && sheet_id >= 0 &&
+        sheet_id < static_cast<int>(gfx::kGraphicsSheetCapacity) &&
+        destination.game_data->sheet_store.HasSheet(sheet_id) &&
+        destination.game_data->gfx_bitmaps[sheet_id].is_active()) {
+      const uint16_t sid = static_cast<uint16_t>(sheet_id);
+      destination.SelectSheet(sid);
+      destination.requested_sheet_tab = sid;
+      return;
+    }
+    PublishAssociationJump(AssociationLinkKind::kSheet, sheet_id);
+  };
+  DrawProvenance(source, browser.show_hover_details_, on_sheet_click);
   const auto rom_sheet_depth = ValidateCatalogSourceForRomSheet(source);
   if (rom_sheet_depth.ok())
     ImGui::TextWrapped(

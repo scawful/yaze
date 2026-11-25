@@ -1,4 +1,5 @@
 #include "core/palette_catalog.h"
+#include "core/sheet_associations.h"
 
 #include <algorithm>
 #include <cctype>
@@ -96,7 +97,7 @@ absl::StatusOr<PaletteCatalog> PaletteCatalog::Parse(std::string_view text) {
         throw std::runtime_error("Expected at most 256 contextual usages");
       for (const auto& usage : usages) {
         Fields(usage, {"name", "context", "use", "obj_row", "sprite_sheets",
-                       "source"});
+                       "sheets", "source"});
         PaletteCatalogUsage parsed;
         parsed.name = Text(usage, "name");
         parsed.context = Text(usage, "context");
@@ -105,11 +106,32 @@ absl::StatusOr<PaletteCatalog> PaletteCatalog::Parse(std::string_view text) {
           throw std::runtime_error("Unsupported usage category");
         parsed.obj_row = Integer(usage.at("obj_row"), 7);
         parsed.source = Text(usage, "source");
-        const auto& sheets = usage.at("sprite_sheets");
-        if (!sheets.is_array() || sheets.size() > 8)
-          throw std::runtime_error("Expected at most 8 sprite sheet values");
-        for (const auto& sheet : sheets)
-          parsed.sprite_sheets.push_back(Integer(sheet, 0x6B));
+        if (!usage.contains("sprite_sheets") && !usage.contains("sheets"))
+          throw std::runtime_error(
+              "Expected 'sprite_sheets' or 'sheets' array");
+        if (usage.contains("sprite_sheets")) {
+          const auto& sheets = usage.at("sprite_sheets");
+          if (!sheets.is_array() || sheets.size() > 8)
+            throw std::runtime_error("Expected at most 8 sprite sheet values");
+          for (const auto& sheet : sheets)
+            parsed.sprite_sheets.push_back(Integer(sheet, 0x6B));
+        }
+        if (usage.contains("sheets")) {
+          const auto& direct_sheets = usage.at("sheets");
+          if (!direct_sheets.is_array() || direct_sheets.size() > 64)
+            throw std::runtime_error("Expected at most 64 sheet values");
+          for (const auto& sheet : direct_sheets) {
+            if (sheet.is_string()) {
+              auto id_or =
+                  ParseAssociationIdString(sheet.get<std::string>(), 0xFFFF);
+              if (!id_or.ok())
+                throw std::runtime_error(std::string(id_or.status().message()));
+              parsed.sheets.push_back(*id_or);
+            } else {
+              parsed.sheets.push_back(Integer(sheet, 0xFFFF));
+            }
+          }
+        }
         entry.usages.push_back(std::move(parsed));
       }
       result.entries_.push_back(std::move(entry));

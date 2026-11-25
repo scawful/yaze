@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,7 +12,12 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/core/icons.h"
+#include "core/custom_gfx_manifest.h"
 #include "zelda3/graphics/project_graphics_asset_catalog.h"
+
+namespace yaze::project {
+struct YazeProject;
+}  // namespace yaze::project
 
 namespace yaze::editor {
 
@@ -37,6 +43,13 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
 
   void Draw(bool* p_open) override;
 
+  // Resolves a companion .pal file (<stem>_yaze_palette.pal, <stem>.pal, or
+  // matching CustomGfxManifest yaze_pal) for a raw planar asset path.
+  static std::optional<std::filesystem::path> DiscoverCompanionPalettePath(
+      const std::filesystem::path& asset_path,
+      const project::YazeProject* project = nullptr,
+      const core::CustomGfxManifest* manifest = nullptr);
+
  private:
   enum class PaletteSource {
     kGrayscale = 0,
@@ -44,6 +57,7 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
     kOverworldMain = 2,
     kGlobalSprites = 3,
     kHud = 4,
+    kCompanionPal = 5,
   };
 
   void SyncProjectRoot();
@@ -88,6 +102,10 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   int palette_row_offset_ = 0;
   int tiles_per_row_ = 16;
   int zoom_index_ = 1;  // 0=1x, 1=2x, 2=3x, 3=4x
+  std::filesystem::path companion_pal_path_;
+  std::optional<gfx::SnesPalette> companion_palette_;
+  std::optional<core::CustomGfxManifest> custom_manifest_cache_;
+  std::string custom_manifest_key_;
 };
 
 }  // namespace yaze::editor

@@ -144,5 +144,15 @@ TEST(PaletteCatalogTest, AcceptsNativeAbsolutePathsAndContainsResolvedCatalog) {
   }
   fs::remove_all(root);
 }
+
+TEST(PaletteCatalogTest, ParsesOptionalDirectSheetsField) {
+  auto doc = Document();
+  doc["entries"][0]["usages"][0]["sheets"] = {"0xDF", 225};
+  auto parsed = PaletteCatalog::Parse(doc.dump());
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  ASSERT_EQ(parsed->entries()[0].usages[0].sheets.size(), 2u);
+  EXPECT_EQ(parsed->entries()[0].usages[0].sheets[0], 0xDF);
+  EXPECT_EQ(parsed->entries()[0].usages[0].sheets[1], 225);
+}
 }  // namespace
 }  // namespace yaze::core

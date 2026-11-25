@@ -49,6 +49,7 @@ set(YAZE_CORE_LIB_SOURCES
   lyra_terrain_document.cc
   palette_catalog.cc
   palette_preset_library.cc
+  sheet_associations.cc
   story_event_graph.cc
   story_event_graph_query.cc
   trade_chain_manifest.cc

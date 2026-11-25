@@ -338,6 +338,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/lyra_terrain_document_test.cc
     unit/editor/lyra_terrain_canvas_test.cc
     unit/core/palette_catalog_test.cc
+    unit/core/sheet_associations_test.cc
     unit/core/project_paths_test.cc
     unit/core/project_bundle_path_test.cc
     unit/core/source_artifact_publisher_test.cc

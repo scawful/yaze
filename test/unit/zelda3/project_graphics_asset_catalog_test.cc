@@ -143,5 +143,34 @@ TEST(ProjectGraphicsAssetCatalogTest, DiscoversProjectGraphicsAssets) {
   EXPECT_EQ(found[3].manifest_expanded_sheet_count, 1);
 }
 
+TEST(ProjectGraphicsAssetCatalogTest,
+     DiscoversMasksItemsCoreGeneratedDirsAboveOldCap) {
+  const auto root =
+      std::filesystem::temp_directory_path() / "yaze_test_gfx_dirs_cap";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "Masks" / "gfx", ec);
+  std::filesystem::create_directories(root / "Items" / "gfx", ec);
+  std::filesystem::create_directories(root / "Core" / "Generated", ec);
+
+  auto write_bin = [](const std::filesystem::path& p, size_t n) {
+    std::ofstream f(p, std::ios::binary);
+    const std::string bytes(n, '\0');
+    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  };
+  write_bin(root / "Masks" / "gfx" / "mask_sheet.4bpp", 128);
+  write_bin(root / "Items" / "gfx" / "item_sheet.3bpp", 48);
+  for (int i = 0; i < 600; ++i) {
+    write_bin(
+        root / "Core" / "Generated" / ("gen_" + std::to_string(i) + ".2bpp"),
+        16);
+  }
+
+  const auto found = DiscoverProjectGraphicsAssets(root);
+  std::filesystem::remove_all(root, ec);
+
+  EXPECT_EQ(found.size(), 602u);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

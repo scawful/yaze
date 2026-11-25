@@ -193,6 +193,42 @@ void ReadResearchProvenance(const Json& reference, CatalogSheetSource& source) {
   source.resource_kind = ResolveResourceKind(reference, source.category);
 }
 
+absl::Status ReadCatalogAssociations(const Json& reference,
+                                     CatalogSheetSource& source) {
+  source.status = OptionalText(reference, "status");
+  if (reference.contains("linked_maps") &&
+      !reference.at("linked_maps").is_null()) {
+    ASSIGN_OR_RETURN(source.linked_maps,
+                     core::ParseAssociationLinksJsonText(
+                         reference.at("linked_maps").dump(), 0xFFFF));
+  }
+  if (reference.contains("linked_rooms") &&
+      !reference.at("linked_rooms").is_null()) {
+    ASSIGN_OR_RETURN(source.linked_rooms,
+                     core::ParseAssociationLinksJsonText(
+                         reference.at("linked_rooms").dump(), 0xFFFF));
+  }
+  if (reference.contains("linked_sprites") &&
+      !reference.at("linked_sprites").is_null()) {
+    ASSIGN_OR_RETURN(source.linked_sprites,
+                     core::ParseAssociationLinksJsonText(
+                         reference.at("linked_sprites").dump(), 0xFFFF));
+  }
+  if (reference.contains("linked_sheets") &&
+      !reference.at("linked_sheets").is_null()) {
+    ASSIGN_OR_RETURN(source.linked_sheets,
+                     core::ParseAssociationLinksJsonText(
+                         reference.at("linked_sheets").dump(), 0xFFFF));
+  }
+  if (reference.contains("planning_targets") &&
+      !reference.at("planning_targets").is_null()) {
+    ASSIGN_OR_RETURN(source.planning_targets,
+                     core::ParsePlanningTargetsJsonText(
+                         reference.at("planning_targets").dump()));
+  }
+  return absl::OkStatus();
+}
+
 absl::StatusOr<std::filesystem::path> ContainedPath(
     const std::filesystem::path& root, const std::string& name) {
   namespace fs = std::filesystem;
@@ -335,6 +371,7 @@ absl::Status LoadIndexedReference(const Json& reference,
   }
   RETURN_IF_ERROR(CheckResourcesUnbound(reference));
   ReadResearchProvenance(reference, base);
+  RETURN_IF_ERROR(ReadCatalogAssociations(reference, base));
   if (reference.contains("physical_binding") &&
       !reference.at("physical_binding").is_null() &&
       reference.at("physical_binding") != "UNBOUND")
@@ -659,6 +696,7 @@ absl::StatusOr<std::vector<CatalogSheetSource>> LoadCatalogSheetSources(
         }
       RETURN_IF_ERROR(CheckResourcesUnbound(reference));
       ReadResearchProvenance(reference, source);
+      RETURN_IF_ERROR(ReadCatalogAssociations(reference, source));
       if (reference.contains("palette_bgr555")) {
         const auto& palette = reference.at("palette_bgr555");
         if (!palette.is_array() || palette.size() != 8)

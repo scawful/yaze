@@ -17,7 +17,7 @@ namespace {
 
 constexpr int kLegacySheetCount = 223;  // 0xDF is the first expanded sheet slot
 constexpr size_t kMaxManifestBytes = 2 * 1024 * 1024;
-constexpr size_t kMaxDiscoveredAssets = 512;
+constexpr size_t kMaxDiscoveredAssets = 1024;
 constexpr int kMaxScanDepth = 4;
 
 std::string ToLowerCopy(std::string value) {
@@ -428,6 +428,12 @@ std::vector<ProjectGraphicsAsset> DiscoverProjectGraphicsAssets(
   const std::vector<std::filesystem::path> preferred_dirs = {
       root / "Menu" / "gfx",
       root / "menu" / "gfx",
+      root / "Masks" / "gfx",
+      root / "masks" / "gfx",
+      root / "Items" / "gfx",
+      root / "items" / "gfx",
+      root / "Core" / "Generated",
+      root / "core" / "generated",
       root / "Data" / "graphics",
       root / "data" / "graphics",
       root / "Graphics",

@@ -4,15 +4,18 @@
 #include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <system_error>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/registry/panel_registration.h"
 #include "app/editor/registry/window_context.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "core/custom_gfx_manifest.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/indexed_png.h"
@@ -28,7 +31,8 @@ constexpr size_t kMaxPreviewFileBytes = 4 * 1024 * 1024;
 constexpr const char* kFormatFilterLabels[] = {"All",  "4bpp",       "3bpp",
                                                "2bpp", "Sheet JSON", "PNG"};
 constexpr const char* kPaletteSourceLabels[] = {
-    "Grayscale", "Dungeon Main", "Overworld Main", "Global Sprites", "HUD"};
+    "Grayscale",      "Dungeon Main", "Overworld Main",
+    "Global Sprites", "HUD",          "Companion .pal"};
 constexpr const char* kZoomLabels[] = {"1x", "2x", "3x", "4x"};
 constexpr float kZoomScales[] = {1.0f, 2.0f, 3.0f, 4.0f};
 
@@ -188,21 +192,152 @@ void ProjectGraphicsAssetsPanel::RescanDirectory(
   }
 }
 
+std::optional<std::filesystem::path>
+ProjectGraphicsAssetsPanel::DiscoverCompanionPalettePath(
+    const std::filesystem::path& asset_path,
+    const project::YazeProject* project,
+    const core::CustomGfxManifest* manifest) {
+  if (asset_path.empty()) {
+    return std::nullopt;
+  }
+  std::error_code ec;
+  const std::filesystem::path parent = asset_path.parent_path();
+  const std::string stem = asset_path.stem().string();
+  const std::filesystem::path candidates[] = {
+      parent / (stem + "_yaze_palette.pal"),
+      parent / (stem + ".pal"),
+  };
+  for (const auto& candidate : candidates) {
+    if (std::filesystem::exists(candidate, ec) &&
+        std::filesystem::is_regular_file(candidate, ec)) {
+      return candidate;
+    }
+  }
+
+  std::optional<core::CustomGfxManifest> loaded_manifest;
+  const core::CustomGfxManifest* active_manifest = manifest;
+  if (active_manifest == nullptr && project != nullptr) {
+    auto loaded = core::CustomGfxManifest::Load(*project);
+    if (loaded.ok()) {
+      loaded_manifest = std::move(*loaded);
+      active_manifest = &*loaded_manifest;
+    }
+  }
+  if (active_manifest == nullptr || project == nullptr) {
+    return std::nullopt;
+  }
+
+  const auto same_file = [&](const std::filesystem::path& a,
+                             const std::filesystem::path& b) {
+    if (a.empty() || b.empty()) {
+      return false;
+    }
+    if (a.lexically_normal() == b.lexically_normal()) {
+      return true;
+    }
+    return std::filesystem::equivalent(a, b, ec);
+  };
+
+  std::filesystem::path code_root = active_manifest->code_root;
+  if (code_root.empty() && !project->code_folder.empty()) {
+    code_root = project->GetAbsolutePath(project->code_folder);
+  }
+  if (code_root.empty()) {
+    return std::nullopt;
+  }
+
+  for (const auto& entry : active_manifest->assets) {
+    if (entry.yaze_pal.empty()) {
+      continue;
+    }
+    bool matches = false;
+    for (const auto& rel :
+         {entry.yaze_4bpp_bin, entry.compiled_4bpp, entry.editable_png}) {
+      if (rel.empty()) {
+        continue;
+      }
+      auto resolved_or = core::ResolveCustomGfxAssetPath(code_root, rel);
+      if (resolved_or.ok() && same_file(*resolved_or, asset_path)) {
+        matches = true;
+        break;
+      }
+    }
+    if (!matches && !entry.id.empty() && stem == entry.id) {
+      matches = true;
+    }
+    if (matches) {
+      auto pal_or = core::ResolveCustomGfxAssetPath(code_root, entry.yaze_pal);
+      if (pal_or.ok() && std::filesystem::exists(*pal_or, ec) &&
+          std::filesystem::is_regular_file(*pal_or, ec)) {
+        return *pal_or;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 void ProjectGraphicsAssetsPanel::SelectAsset(int index) {
   source_page_ = 1;
   edit_error_.clear();
+  companion_pal_path_.clear();
+  companion_palette_.reset();
   if (index < 0 || index >= static_cast<int>(assets_.size())) {
     selected_index_ = -1;
     preview_width_ = 0;
     preview_height_ = 0;
     preview_error_.clear();
+    if (palette_source_ == PaletteSource::kCompanionPal) {
+      palette_source_ = PaletteSource::kGrayscale;
+    }
     return;
   }
   selected_index_ = index;
+
+  const auto& asset = assets_[selected_index_];
+  if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
+    const auto* project = ContentRegistry::Context::current_project();
+    if (project != nullptr) {
+      const std::string key =
+          absl::StrFormat("%s|%s|%s", project->filepath, project->code_folder,
+                          project->graphics_sheets.custom_gfx_manifest);
+      if (key != custom_manifest_key_) {
+        custom_manifest_key_ = key;
+        custom_manifest_cache_.reset();
+        if (auto loaded = core::CustomGfxManifest::Load(*project);
+            loaded.ok()) {
+          custom_manifest_cache_ = std::move(*loaded);
+        }
+      }
+    } else if (!custom_manifest_key_.empty()) {
+      custom_manifest_key_.clear();
+      custom_manifest_cache_.reset();
+    }
+
+    const core::CustomGfxManifest* manifest_ptr =
+        custom_manifest_cache_.has_value() ? &*custom_manifest_cache_ : nullptr;
+    if (auto companion_path =
+            DiscoverCompanionPalettePath(asset.path, project, manifest_ptr)) {
+      if (auto pal_or = LoadBgr555SnesPaletteFile(*companion_path);
+          pal_or.ok() && !pal_or->empty()) {
+        companion_pal_path_ = *companion_path;
+        companion_palette_ = std::move(*pal_or);
+        palette_source_ = PaletteSource::kCompanionPal;
+        palette_row_offset_ = 0;
+      }
+    }
+  }
+  if (!companion_palette_.has_value() &&
+      palette_source_ == PaletteSource::kCompanionPal) {
+    palette_source_ = PaletteSource::kGrayscale;
+  }
+
   RebuildPreviewBitmap(/*palette_only=*/false);
 }
 
 int ProjectGraphicsAssetsPanel::AvailablePaletteCount() const {
+  if (palette_source_ == PaletteSource::kCompanionPal) {
+    return companion_palette_.has_value() ? 1 : 0;
+  }
   const auto* group = PaletteGroupForSource(
       ContentRegistry::Context::game_data(), static_cast<int>(palette_source_));
   if (group == nullptr) {
@@ -212,12 +347,29 @@ int ProjectGraphicsAssetsPanel::AvailablePaletteCount() const {
 }
 
 int ProjectGraphicsAssetsPanel::PaletteRowStride() const {
+  if (palette_source_ == PaletteSource::kCompanionPal) {
+    if (decoded_planar_.bpp == 2)
+      return 4;
+    if (decoded_planar_.bpp == 3)
+      return 8;
+    return 16;
+  }
   if (palette_source_ == PaletteSource::kHud && decoded_planar_.bpp == 2)
     return 4;
   return palette_source_ == PaletteSource::kDungeonMain ? 15 : 16;
 }
 
 int ProjectGraphicsAssetsPanel::MaxPaletteRowOffset() const {
+  if (palette_source_ == PaletteSource::kCompanionPal) {
+    if (!companion_palette_.has_value()) {
+      return 0;
+    }
+    const int stride = PaletteRowStride();
+    if (static_cast<int>(companion_palette_->size()) <= stride) {
+      return 0;
+    }
+    return static_cast<int>((companion_palette_->size() - 1) / stride);
+  }
   const auto* group = PaletteGroupForSource(
       ContentRegistry::Context::game_data(), static_cast<int>(palette_source_));
   if (group == nullptr || group->empty()) {
@@ -236,6 +388,24 @@ int ProjectGraphicsAssetsPanel::MaxPaletteRowOffset() const {
 gfx::SnesPalette ProjectGraphicsAssetsPanel::BuildSelectedPalette() const {
   const int color_count =
       (decoded_planar_.bpp > 0) ? (1 << std::min(decoded_planar_.bpp, 4)) : 16;
+  if (palette_source_ == PaletteSource::kCompanionPal &&
+      companion_palette_.has_value() && !companion_palette_->empty()) {
+    gfx::SnesPalette result;
+    const int stride = PaletteRowStride();
+    const size_t base = static_cast<size_t>(std::max(0, palette_row_offset_)) *
+                        static_cast<size_t>(stride);
+    result.AddColor(gfx::SnesColor(24, 24, 30));
+    for (int i = 1; i < color_count; ++i) {
+      const size_t src_idx = base + static_cast<size_t>(i);
+      if (src_idx < companion_palette_->size()) {
+        result.AddColor((*companion_palette_)[src_idx]);
+      } else {
+        result.AddColor(gfx::SnesColor(0, 0, 0));
+      }
+    }
+    return result;
+  }
+
   const auto* group = PaletteGroupForSource(
       ContentRegistry::Context::game_data(), static_cast<int>(palette_source_));
   if (palette_source_ == PaletteSource::kGrayscale || group == nullptr ||
@@ -555,10 +725,15 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
   bool geometry_changed = false;
   bool palette_changed = false;
 
+  const int combo_count = companion_palette_.has_value()
+                              ? IM_ARRAYSIZE(kPaletteSourceLabels)
+                              : IM_ARRAYSIZE(kPaletteSourceLabels) - 1;
   int src_idx = static_cast<int>(palette_source_);
+  if (src_idx >= combo_count) {
+    src_idx = 0;
+  }
   ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Palette", 8.5f));
-  if (ImGui::Combo("Palette", &src_idx, kPaletteSourceLabels,
-                   IM_ARRAYSIZE(kPaletteSourceLabels))) {
+  if (ImGui::Combo("Palette", &src_idx, kPaletteSourceLabels, combo_count)) {
     palette_source_ = static_cast<PaletteSource>(src_idx);
     palette_index_ = 0;
     palette_row_offset_ = 0;
@@ -566,7 +741,22 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
   }
 
   const int pal_count = AvailablePaletteCount();
-  if (palette_source_ != PaletteSource::kGrayscale && pal_count > 0) {
+  if (palette_source_ == PaletteSource::kCompanionPal &&
+      companion_palette_.has_value()) {
+    const std::string file_note =
+        absl::StrFormat("(%s)", companion_pal_path_.filename().string());
+    SameLineIfFits(ImGui::CalcTextSize(file_note.c_str()).x);
+    ImGui::TextDisabled("%s", file_note.c_str());
+    const int max_row = MaxPaletteRowOffset();
+    if (max_row > 0) {
+      SameLineIfFits(LabeledControlWidth("Row", em * 5.5f));
+      ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Row", 5.5f));
+      if (ImGui::InputInt("Row", &palette_row_offset_)) {
+        palette_row_offset_ = std::clamp(palette_row_offset_, 0, max_row);
+        palette_changed = true;
+      }
+    }
+  } else if (palette_source_ != PaletteSource::kGrayscale && pal_count > 0) {
     SameLineIfFits(LabeledControlWidth("Idx", em * 5.5f));
     ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Idx", 5.5f));
     if (ImGui::InputInt("Idx", &palette_index_)) {
@@ -584,7 +774,8 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
         palette_changed = true;
       }
     }
-  } else if (palette_source_ != PaletteSource::kGrayscale) {
+  } else if (palette_source_ != PaletteSource::kGrayscale &&
+             palette_source_ != PaletteSource::kCompanionPal) {
     const char* rom_pal_msg = "(load ROM for ROM palettes)";
     SameLineIfFits(ImGui::CalcTextSize(rom_pal_msg).x);
     gui::TextWrapScope wrap_scope(0.0f);

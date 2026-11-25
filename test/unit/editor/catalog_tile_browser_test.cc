@@ -480,5 +480,34 @@ TEST_F(CatalogTileBrowserTest, RendererFailureLeavesNoCandidateOrPixelChanges) {
   EXPECT_FALSE(undo_.CanUndo());
   EXPECT_EQ(Pixels(), std::vector<uint8_t>(4096, 1));
 }
+
+TEST_F(CatalogTileBrowserTest,
+       ConvertTo3bppButtonInvokesImageImportAt3bppAndRendersLinks) {
+  BindObjectArt();
+  auto& src = browser_.sources[0];
+  src.bpp = 4;
+  src.status = "approved";
+  src.linked_maps.push_back({0x2A, "0x2A", "Coastal Village"});
+  src.linked_rooms.push_back({0x10B, "0x10B", "Sanctuary"});
+  src.linked_sprites.push_back({0x41, "0x41", "Guard"});
+  src.linked_sheets.push_back({0x20, "0x20", "Wall Tiles"});
+  src.planning_targets.push_back("overworld:0x2A");
+
+  int imported_bpp = 0;
+  std::string imported_label;
+  browser_.open_png_in_image_import = [&](util::PngImage png,
+                                          const std::string& label, int bpp) {
+    imported_bpp = bpp;
+    imported_label = label;
+    EXPECT_GT(png.width, 0);
+    EXPECT_GT(png.height, 0);
+  };
+
+  DrawAndCountColor(0);
+  EXPECT_TRUE(HasWidget("Convert to 3bpp (Image Import)"));
+  ClickWidget("Convert to 3bpp (Image Import)");
+  EXPECT_EQ(imported_bpp, 3);
+  EXPECT_NE(imported_label.find("(3bpp)"), std::string::npos);
+}
 }  // namespace
 }  // namespace yaze::editor

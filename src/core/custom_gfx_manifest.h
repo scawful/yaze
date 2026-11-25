@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "core/sheet_associations.h"
 
 namespace yaze::project {
 struct YazeProject;
@@ -72,6 +73,8 @@ struct CustomGfxAsset {
   std::vector<CustomGfxPreviewPose> preview_poses;
   // Optional per-asset sync command template (supports `{id}` placeholder).
   std::string sync_command;
+  // Optional associative links (maps, rooms, sprites, sheets, planning).
+  CustomGfxAssociations associations;
 };
 
 // Manifest describing custom planar graphics sheets rooted under code_folder.

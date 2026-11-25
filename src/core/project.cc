@@ -949,6 +949,8 @@ absl::Status YazeProject::UpdateDescriptorKeyOnDisk(absl::string_view section,
     graphics_sheets.source_spec_sha1 = std::string(value);
   } else if (section == "graphics_sheets" && key == "custom_gfx_manifest") {
     graphics_sheets.custom_gfx_manifest = std::string(value);
+  } else if (section == "graphics_sheets" && key == "sheet_associations_file") {
+    graphics_sheets.sheet_associations_file = std::string(value);
   }
   return absl::OkStatus();
 #endif
@@ -2096,6 +2098,9 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
     if (!graphics_sheets.custom_gfx_manifest.empty())
       file << "custom_gfx_manifest=" << graphics_sheets.custom_gfx_manifest
            << "\n";
+    if (!graphics_sheets.sheet_associations_file.empty())
+      file << "sheet_associations_file="
+           << graphics_sheets.sheet_associations_file << "\n";
     file << "reserved_sheets="
          << FormatHexUintList(graphics_sheets.reserved_sheets) << "\n";
     file << "flagged_sheets="
@@ -2319,6 +2324,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
   art_catalog_file.clear();
+  graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
@@ -2611,6 +2617,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         graphics_sheets.source_spec_sha1 = value;
       else if (key == "custom_gfx_manifest")
         graphics_sheets.custom_gfx_manifest = value;
+      else if (key == "sheet_associations_file")
+        graphics_sheets.sheet_associations_file = value;
       else if (key == "reserved_sheets")
         graphics_sheets.reserved_sheets = ParseHexUintList(value);
       else if (key == "flagged_sheets")
@@ -3718,6 +3726,7 @@ void YazeProject::InitializeDefaults() {
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
   art_catalog_file.clear();
+  graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
@@ -4499,6 +4508,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
   art_catalog_file.clear();
+  graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
@@ -4794,6 +4804,25 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
         }
       }
 
+      if (proj.contains("graphics_sheets") &&
+          proj["graphics_sheets"].is_object()) {
+        const auto& gs = proj["graphics_sheets"];
+        if (gs.contains("source_spec") && gs["source_spec"].is_string())
+          graphics_sheets.source_spec = gs["source_spec"].get<std::string>();
+        if (gs.contains("source_spec_sha1") &&
+            gs["source_spec_sha1"].is_string())
+          graphics_sheets.source_spec_sha1 =
+              gs["source_spec_sha1"].get<std::string>();
+        if (gs.contains("custom_gfx_manifest") &&
+            gs["custom_gfx_manifest"].is_string())
+          graphics_sheets.custom_gfx_manifest =
+              gs["custom_gfx_manifest"].get<std::string>();
+        if (gs.contains("sheet_associations_file") &&
+            gs["sheet_associations_file"].is_string())
+          graphics_sheets.sheet_associations_file =
+              gs["sheet_associations_file"].get<std::string>();
+      }
+
       // Map already cleared at load start so an absent JSON section cannot
       // inherit identities from a previously opened project instance.
       if (proj.contains("custom_object_asset_sha256") &&
@@ -4877,6 +4906,23 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
                         agent_settings.enable_tool_memory_inspector);
         agent_settings.builder_blueprint_path = agent.value(
             "builder_blueprint_path", agent_settings.builder_blueprint_path);
+      }
+
+      if (!graphics_sheets.empty()) {
+        auto& gs = proj["graphics_sheets"];
+        if (!graphics_sheets.source_spec.empty()) {
+          gs["source_spec"] = graphics_sheets.source_spec;
+        }
+        if (!graphics_sheets.source_spec_sha1.empty()) {
+          gs["source_spec_sha1"] = graphics_sheets.source_spec_sha1;
+        }
+        if (!graphics_sheets.custom_gfx_manifest.empty()) {
+          gs["custom_gfx_manifest"] = graphics_sheets.custom_gfx_manifest;
+        }
+        if (!graphics_sheets.sheet_associations_file.empty()) {
+          gs["sheet_associations_file"] =
+              graphics_sheets.sheet_associations_file;
+        }
       }
 
       // Build settings
@@ -5117,6 +5163,22 @@ absl::Status YazeProject::SaveToJsonFormat() {
     auto& hashes = proj["custom_object_asset_sha256"];
     for (const auto& [filename, digest] : custom_object_asset_sha256) {
       hashes[filename] = digest;
+    }
+  }
+
+  if (!graphics_sheets.empty()) {
+    auto& gs = proj["graphics_sheets"];
+    if (!graphics_sheets.source_spec.empty()) {
+      gs["source_spec"] = graphics_sheets.source_spec;
+    }
+    if (!graphics_sheets.source_spec_sha1.empty()) {
+      gs["source_spec_sha1"] = graphics_sheets.source_spec_sha1;
+    }
+    if (!graphics_sheets.custom_gfx_manifest.empty()) {
+      gs["custom_gfx_manifest"] = graphics_sheets.custom_gfx_manifest;
+    }
+    if (!graphics_sheets.sheet_associations_file.empty()) {
+      gs["sheet_associations_file"] = graphics_sheets.sheet_associations_file;
     }
   }
 

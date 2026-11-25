@@ -22,6 +22,8 @@
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "core/custom_gfx_manifest.h"
+#include "core/palette_catalog.h"
+#include "core/sheet_associations.h"
 #include "zelda3/gfx_sheet_inventory.h"
 
 namespace yaze {
@@ -176,6 +178,8 @@ class SheetBrowserPanel : public WindowContent {
   const std::optional<core::CustomGfxManifest>& custom_manifest() const {
     return custom_manifest_;
   }
+  const core::SheetAssociations* sheet_associations() const;
+  const core::PaletteCatalog* palette_catalog() const;
   // Opens a specific page of a manifest asset by ID, reloading the manifest
   // lazily if needed. Used by the Pixel Editor multi-page stepper.
   absl::Status OpenCustomAssetPage(const std::string& asset_id,
@@ -203,6 +207,7 @@ class SheetBrowserPanel : public WindowContent {
   bool IsSourceBackedSheet(int sheet_id) const;
   CustomGfxPreviewCache& PreviewCache();
   void EnsureCustomManifestLoaded();
+  void EnsureAssociationsAndCatalogLoaded() const;
   void DrawSourceContextBanner();
   void DrawActiveCustomDetails();
   void RefreshCustomManifest();
@@ -348,6 +353,10 @@ class SheetBrowserPanel : public WindowContent {
   CustomGfxPreviewCache* external_preview_cache_ = nullptr;
   std::unique_ptr<CustomGfxPreviewCache> owned_preview_cache_;
   bool show_hover_details_ = false;
+
+  mutable std::optional<core::SheetAssociations> sheet_associations_;
+  mutable std::optional<core::PaletteCatalog> palette_catalog_;
+  mutable std::string associations_project_key_;
 };
 
 }  // namespace editor

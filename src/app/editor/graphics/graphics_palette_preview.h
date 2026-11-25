@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_PALETTE_PREVIEW_H_
 #define YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_PALETTE_PREVIEW_H_
 
+#include <filesystem>
 #include <optional>
 
 #include "absl/status/status.h"
@@ -8,6 +9,10 @@
 #include "app/editor/graphics/graphics_editor_state.h"
 
 namespace yaze::editor {
+
+// Loads a 32-byte little-endian SNES BGR555 .pal file into a 16-color SnesPalette.
+absl::StatusOr<gfx::SnesPalette> LoadBgr555SnesPaletteFile(
+    const std::filesystem::path& pal_path);
 
 struct GraphicsPalettePreview {
   gfx::SnesPalette colors;  // Eight displayed indices, including transparency.

@@ -16,6 +16,7 @@
 #include "absl/time/time.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/graphics_association_links.h"
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/editor/registry/content_registry.h"
@@ -1505,21 +1506,45 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
     return;
   }
   EnsureCustomGfxCatalogFresh();
-  if (!ops_catalog_loaded_) {
+  std::string desired_project_catalog;
+  if (project() && !project()->art_catalog_file.empty()) {
+    desired_project_catalog =
+        project()->GetAbsolutePath(project()->art_catalog_file);
+  }
+  if (!ops_catalog_loaded_ ||
+      ops_catalog_project_path_ != desired_project_catalog) {
     ops_catalog_loaded_ = true;
-    const auto bundled =
-        AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
-    if (bundled.ok()) {
-      auto sources_or = LoadCatalogSheetSources(bundled->string());
+    ops_catalog_project_path_ = desired_project_catalog;
+    ops_catalog_sources_.clear();
+    ops_catalog_loaded_path_.clear();
+    ops_catalog_is_project_ = false;
+
+    bool loaded_from_project = false;
+    if (!desired_project_catalog.empty()) {
+      auto sources_or = LoadCatalogSheetSources(desired_project_catalog);
       if (sources_or.ok()) {
         ops_catalog_sources_ = std::move(*sources_or);
+        ops_catalog_loaded_path_ = desired_project_catalog;
+        ops_catalog_is_project_ = true;
+        loaded_from_project = true;
+      }
+    }
+    if (!loaded_from_project) {
+      const auto bundled =
+          AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
+      if (bundled.ok()) {
+        auto sources_or = LoadCatalogSheetSources(bundled->string());
+        if (sources_or.ok()) {
+          ops_catalog_sources_ = std::move(*sources_or);
+          ops_catalog_loaded_path_ = bundled->string();
+        }
       }
     }
   }
 
   if (ImGui::SmallButton(ICON_MD_COLLECTIONS_BOOKMARK " Open Sheet Browser")) {
-    RequestCatalogTileBrowserFocus(
-        {ops_catalog_search_, "", std::nullopt, false, ""});
+    RequestCatalogTileBrowserFocus({ops_catalog_search_, "", std::nullopt,
+                                    false, ops_catalog_loaded_path_});
     OpenWorkflowPanel("graphics.sheet_browser_v2");
   }
   ImGui::SameLine();
@@ -1583,6 +1608,25 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
               asset.id, std::nullopt, true, dependencies_.session_id));
         }
       }
+      if (!asset.associations.empty()) {
+        ImGui::Indent(12.0f);
+        DrawAssociationLinkPills("cg_maps", "Maps", asset.associations.maps,
+                                 AssociationLinkKind::kMap,
+                                 "Jump to Overworld Map", {}, 8);
+        DrawAssociationLinkPills("cg_rooms", "Rooms", asset.associations.rooms,
+                                 AssociationLinkKind::kRoom,
+                                 "Jump to Dungeon Room", {}, 8);
+        DrawAssociationLinkPills(
+            "cg_sprites", "Sprites", asset.associations.sprites,
+            AssociationLinkKind::kSprite, "Jump to Sprite Directory", {}, 8);
+        DrawAssociationLinkPills(
+            "cg_sheets", "Sheets", asset.associations.sheets,
+            AssociationLinkKind::kSheet, "Jump to Graphics Sheet", {}, 8);
+        if (!asset.associations.planning_targets.empty()) {
+          DrawTargets(asset.associations.planning_targets, "cg_plan_targets");
+        }
+        ImGui::Unindent(12.0f);
+      }
     }
     if (shown_custom == 0) {
       gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No custom GFX matches",
@@ -1612,7 +1656,10 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
         matches.push_back(&source);
       }
     }
-    ImGui::TextDisabled("Bundled Art Catalog (%zu matching)", matches.size());
+    ImGui::TextDisabled(
+        "%s (%zu matching)",
+        ops_catalog_is_project_ ? "Project Art Catalog" : "Bundled Art Catalog",
+        matches.size());
     constexpr size_t kMaxInlineCatalogRows = 25;
     for (size_t i = 0; i < std::min(matches.size(), kMaxInlineCatalogRows);
          ++i) {
@@ -1628,13 +1675,39 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
       gui::StatusBadge(source->resources_bound ? "Bound" : "Unbound",
                        source->resources_bound ? gui::ButtonType::Success
                                                : gui::ButtonType::Warning);
+      if (!source->status.empty()) {
+        ImGui::SameLine();
+        gui::StatusBadge(source->status.c_str(), gui::ButtonType::Info);
+      }
       ImGui::SameLine();
       ImGui::Text("%s [%s]", label.c_str(), source->category.c_str());
       ImGui::SameLine();
       if (ImGui::SmallButton("Catalog##open_cat_entry")) {
-        RequestCatalogTileBrowserFocus(
-            {ops_catalog_search_, target_id, source->resource_kind, false, ""});
+        RequestCatalogTileBrowserFocus({ops_catalog_search_, target_id,
+                                        source->resource_kind, false,
+                                        ops_catalog_loaded_path_});
         OpenWorkflowPanel("graphics.sheet_browser_v2");
+      }
+      if (!source->linked_maps.empty() || !source->linked_rooms.empty() ||
+          !source->linked_sprites.empty() || !source->linked_sheets.empty() ||
+          !source->planning_targets.empty()) {
+        ImGui::Indent(12.0f);
+        DrawAssociationLinkPills("cat_maps", "Maps", source->linked_maps,
+                                 AssociationLinkKind::kMap,
+                                 "Jump to Overworld Map", {}, 8);
+        DrawAssociationLinkPills("cat_rooms", "Rooms", source->linked_rooms,
+                                 AssociationLinkKind::kRoom,
+                                 "Jump to Dungeon Room", {}, 8);
+        DrawAssociationLinkPills(
+            "cat_sprites", "Sprites", source->linked_sprites,
+            AssociationLinkKind::kSprite, "Jump to Sprite Directory", {}, 8);
+        DrawAssociationLinkPills("cat_sheets", "Sheets", source->linked_sheets,
+                                 AssociationLinkKind::kSheet,
+                                 "Jump to Graphics Sheet", {}, 8);
+        if (!source->planning_targets.empty()) {
+          DrawTargets(source->planning_targets, "cat_plan_targets");
+        }
+        ImGui::Unindent(12.0f);
       }
     }
     if (matches.empty()) {

@@ -156,6 +156,9 @@ class PlanningEditor : public Editor {
   bool custom_gfx_cache_attempted_ = false;
   std::vector<CatalogSheetSource> ops_catalog_sources_;
   bool ops_catalog_loaded_ = false;
+  std::string ops_catalog_project_path_;
+  std::string ops_catalog_loaded_path_;
+  bool ops_catalog_is_project_ = false;
   std::string ops_catalog_search_;
 };
 

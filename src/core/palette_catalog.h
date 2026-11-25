@@ -18,6 +18,8 @@ struct PaletteCatalogUsage {
   int obj_row = 0;
   // Spriteset byte values, NOT Yaze gfx indices (gfx = sprite sheet + $73).
   std::vector<int> sprite_sheets;
+  // Optional direct Yaze graphics sheet indices referenced by this usage.
+  std::vector<int> sheets;
   std::string source;
 };
 

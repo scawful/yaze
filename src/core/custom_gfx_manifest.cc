@@ -668,6 +668,11 @@ absl::StatusOr<CustomGfxManifest> CustomGfxManifest::Parse(
       ASSIGN_OR_RETURN(asset.preview_poses,
                        ParsePreviewPoses(entry.at("preview_poses"), asset.id));
     }
+    if (entry.contains("associations") && !entry.at("associations").is_null()) {
+      ASSIGN_OR_RETURN(
+          asset.associations,
+          ParseCustomGfxAssociationsJsonText(entry.at("associations").dump()));
+    }
 
     manifest.assets.push_back(std::move(asset));
   }
