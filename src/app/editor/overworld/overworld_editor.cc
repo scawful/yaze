@@ -23,6 +23,7 @@
 
 // C++ standard library headers
 #include <algorithm>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -3525,9 +3526,14 @@ void OverworldEditor::DrawEditorMenu() {
   auto* window_manager = dependencies_.window_manager;
   const size_t session_id =
       window_manager ? window_manager->GetActiveSessionId() : 0;
-  const auto shortcut = [this](const char* id) -> const char* {
-    const std::string& label =
-        ShortcutLabelForAction(dependencies_.shortcut_manager, id);
+  // The labels must outlive every MenuItem call below; a deque keeps the
+  // returned pointers valid while more labels are added.
+  std::deque<std::string> shortcut_labels;
+  const auto shortcut = [this,
+                         &shortcut_labels](const char* id) -> const char* {
+    shortcut_labels.push_back(
+        ShortcutLabelForAction(dependencies_.shortcut_manager, id));
+    const std::string& label = shortcut_labels.back();
     return label.empty() ? nullptr : label.c_str();
   };
 

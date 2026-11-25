@@ -35,7 +35,18 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_YAZE = ROOT / "build/presets/mac-main/bin/Debug/yaze.app"
+# Screenshots need a gRPC build. mac-main is the usual one; agent_build.py
+# builds mac-ai by default, which also has gRPC.
+YAZE_CANDIDATES = tuple(ROOT / f"build/presets/{preset}/bin/Debug/yaze.app"
+                        for preset in ("mac-main", "mac-ai"))
+
+
+def default_yaze(candidates=YAZE_CANDIDATES):
+    """First existing build among the candidates, else the first candidate."""
+    return next((path for path in candidates if path.exists()), candidates[0])
+
+
+DEFAULT_YAZE = default_yaze()
 DEFAULT_PROJECT = Path.home() / "Zelda/Projects/Oracle-of-Secrets/Oracle-of-Secrets.yazeproj"
 DEFAULT_ROOM = 0x88  # Goron Mines big chest chamber in the Oracle project.
 THEMES = ("Pure Black", "Gallery Light", "Gallery Dark", "Yaze Charcoal")
@@ -559,7 +570,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--yaze", default=str(DEFAULT_YAZE),
-                        help="yaze.app or executable (default: this checkout's mac-main build)")
+                        help="yaze.app or executable (default: this checkout's mac-main, else mac-ai build)")
     parser.add_argument("--project", default=str(DEFAULT_PROJECT),
                         help="project bundle to copy (read only)")
     parser.add_argument("--out", help="output directory (default: build/ui-snapshots/<UTC>)")

@@ -843,6 +843,21 @@ void DungeonWorkbenchContent::DrawRoomContextRow(DungeonCanvasViewer& viewer) {
   }
 }
 
+void DungeonWorkbenchContent::DrawRoomContextSidebarBlock(
+    DungeonCanvasViewer& viewer) {
+  auto* rooms = viewer.rooms();
+  const int room_id = viewer.current_room_id();
+  if (!rooms || room_id < 0 || room_id >= static_cast<int>(rooms->size())) {
+    return;
+  }
+  gui::IdScope ctx_scope("WorkbenchRoomContextSidebar");
+  DrawRoomContextHeader(viewer);
+  DrawDungeonRoomPropertyFields(
+      viewer, (*rooms)[room_id], room_id, RoomPropertyLayout::kCoreGraphics,
+      [&]() { DrawPitDamageControls(room_id, true); });
+  ImGui::Separator();
+}
+
 void DungeonWorkbenchContent::DrawInspectorShelfRoom(
     DungeonCanvasViewer& viewer) {
   int room_id = viewer.current_room_id();

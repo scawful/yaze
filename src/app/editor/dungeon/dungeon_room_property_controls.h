@@ -22,7 +22,9 @@ enum class RoomPropertyLayout {
 
 // Both hosts edit through the viewer's validated, undoable metadata callback.
 // Navigation and surrounding layout remain owned by each host.
-// kCoreGraphicsRow appends Message and the optional pit-damage checkbox. The
+// kCoreGraphicsRow (one wide row) and kCoreGraphics (a two-pair grid sized
+// for the workbench's left column) both append Message and the optional
+// pit-damage checkbox. The
 // callback draws only the value widget; this renderer owns its label and cell.
 void DrawDungeonRoomPropertyFields(
     DungeonCanvasViewer& viewer, zelda3::Room& room, int room_id,
