@@ -438,6 +438,112 @@ absl::StatusOr<std::string> SpriteEditor::ExportCurrentSpriteDraw() {
   return sprite_authoring::ExportDrawTables(*current_custom_sprite());
 }
 
+absl::StatusOr<std::string> SpriteEditor::ExportCurrentSpriteZsmAsm() {
+  if (!current_custom_sprite() || !current_sprite_binding()) {
+    return absl::FailedPreconditionError("Select a sprite asset");
+  }
+  RETURN_IF_ERROR(sprite_authoring::ValidateDrawAdapter(
+      *current_custom_sprite(), current_sprite_binding()->draw_adapter));
+  if (!current_sprite_binding()->source_path.empty()) {
+    RETURN_IF_ERROR(CheckCurrentSpriteSource());
+  }
+  return sprite_authoring::ExportZSpriteMakerAsm(*current_custom_sprite());
+}
+
+void SpriteEditor::RefreshProjectZsmFiles(bool force) {
+  const auto* proj = project();
+  const std::string key = proj ? (proj->filepath + "|" + proj->code_folder +
+                                  "|" + proj->sprite_source_root)
+                               : std::string();
+  if (!force && project_zsm_scanned_ && key == project_zsm_scan_key_) {
+    return;
+  }
+  project_zsm_scan_key_ = key;
+  project_zsm_scanned_ = true;
+  project_zsm_files_.clear();
+  if (!proj) {
+    return;
+  }
+
+  std::vector<std::filesystem::path> roots;
+  if (!proj->sprite_source_root.empty()) {
+    roots.push_back(proj->GetAbsolutePath(proj->sprite_source_root));
+  }
+  if (!proj->code_folder.empty()) {
+    const std::filesystem::path code_root =
+        proj->GetAbsolutePath(proj->code_folder);
+    roots.push_back(code_root / "Sprites" / "Project Files");
+    roots.push_back(code_root / "Sprites");
+  }
+
+  std::vector<std::string> collected;
+  for (const auto& root : roots) {
+    auto found = sprite_authoring::ScanDirectoryForZsmFiles(root, 500, 4);
+    collected.insert(collected.end(), found.begin(), found.end());
+  }
+  std::sort(collected.begin(), collected.end());
+  collected.erase(std::unique(collected.begin(), collected.end()),
+                  collected.end());
+  if (collected.size() > 500) {
+    collected.resize(500);
+  }
+  project_zsm_files_ = std::move(collected);
+}
+
+void SpriteEditor::DrawProjectZsmBrowser() {
+  RefreshProjectZsmFiles(false);
+  if (!ImGui::CollapsingHeader("Project ZSM Files")) {
+    return;
+  }
+  const float em = ImGui::GetFontSize();
+  project_zsm_filter_.Draw(
+      "##ProjectZsmSearch",
+      std::min(ImGui::GetContentRegionAvail().x, em * 12.0f));
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_REFRESH " Rescan")) {
+    RefreshProjectZsmFiles(true);
+  }
+
+  if (project_zsm_files_.empty()) {
+    ImGui::TextDisabled("No .zsm files found in project sprite folders.");
+    return;
+  }
+
+  const auto* proj = project();
+  const std::filesystem::path base_dir =
+      proj && !proj->code_folder.empty()
+          ? std::filesystem::path(proj->GetAbsolutePath(proj->code_folder))
+          : std::filesystem::path();
+  const std::string& active_path = GetCurrentZsmPath();
+
+  const float box_h = std::clamp(ImGui::GetContentRegionAvail().y * 0.35f,
+                                 em * 5.0f, em * 10.0f);
+  if (ImGui::BeginChild("##ProjectZsmList", ImVec2(0, box_h),
+                        ImGuiChildFlags_Borders)) {
+    for (size_t i = 0; i < project_zsm_files_.size(); ++i) {
+      const std::string& full_path = project_zsm_files_[i];
+      std::string label = full_path;
+      if (!base_dir.empty()) {
+        std::error_code ec;
+        auto rel =
+            std::filesystem::path(full_path).lexically_relative(base_dir);
+        if (!rel.empty() && rel.native().find("..") != 0) {
+          label = rel.string();
+        }
+      }
+      if (!project_zsm_filter_.PassFilter(label.c_str())) {
+        continue;
+      }
+      gui::IdScope zsm_scope(static_cast<int>(i));
+      const bool selected = (!active_path.empty() && active_path == full_path);
+      if (ImGui::Selectable(label.c_str(), selected)) {
+        status_ = OpenSpriteAsset(full_path);
+      }
+    }
+  }
+  ImGui::EndChild();
+}
+
 void SpriteEditor::DrawSpriteAssetBindings() {
   DrawGraphicsSourceBindings();
   if (!asset_binding_status_.ok())

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/system/editor_panel.h"
@@ -19,6 +20,7 @@
 #include "app/gui/core/icons.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/project.h"
+#include "imgui/imgui.h"
 
 namespace yaze {
 
@@ -27,13 +29,16 @@ class Rom;
 namespace editor {
 
 /**
- * @brief Dedicated panel for viewing and editing Link & Custom Mask Form sheets
+ * @brief Dedicated panel for viewing and editing Link, Mask & Wardrobe forms
  *
  * Features:
  * - Visual form gallery: ROM player sheets (14 sheets) + all project custom
- *   mask/player forms discovered from the custom graphics manifest
+ *   masks, wardrobe, and player forms discovered from the custom graphics
+ *   manifest with category filtering (All / Masks / Wardrobe / Player)
  * - Sheet thumbnail grid (4-column layout) rendered with real ROM / .pal colors
- * - ZSPR import support for ROM Link
+ * - ZSPR v1 Library Browser with live 4-Mail + Glove preview before applying
+ * - Import .zspr to ROM Link or into an active Custom Mask/Wardrobe Form
+ * - Export ROM Link or any 14-page Custom Mask/Wardrobe Form as .zspr
  * - 1-click & double-click open in Pixel Editor with Save & Sync to Repo
  */
 class LinkSpritePanel : public WindowContent {
@@ -46,13 +51,36 @@ class LinkSpritePanel : public WindowContent {
       const core::CustomGfxManifest&, const core::CustomGfxAsset&, size_t)>;
 
   /**
-   * @brief Link sprite palette types
+   * @brief Link sprite palette types (4 ALTTPR mail rows)
    */
   enum class PaletteType {
     kGreenMail = 0,
     kBlueMail = 1,
     kRedMail = 2,
     kBunny = 3
+  };
+
+  /**
+   * @brief Category filter for the visual form gallery
+   */
+  enum class FormCategoryFilter {
+    kAll = 0,
+    kMasks = 1,
+    kWardrobe = 2,
+    kPlayer = 3
+  };
+
+  /**
+   * @brief Cached directory entry for the ZSPR Library browser
+   */
+  struct ZsprLibraryEntry {
+    std::string path;
+    std::string filename;
+    std::string display_name;
+    std::string author;
+    bool is_link_sprite = false;
+    bool valid = false;
+    std::string error;
   };
 
   LinkSpritePanel(GraphicsEditorState* state, Rom* rom);
@@ -72,9 +100,6 @@ class LinkSpritePanel : public WindowContent {
   // WindowContent Lifecycle
   // ==========================================================================
 
-  /**
-   * @brief Initialize the panel and load Link sheets
-   */
   void Initialize();
 
   void SetRom(Rom* rom, uint64_t reload_generation = 0,
@@ -97,20 +122,9 @@ class LinkSpritePanel : public WindowContent {
    */
   void NotifyCustomSheetSynced(const std::string& asset_id, size_t page_index);
 
-  /**
-   * @brief Draw the panel UI (WindowContent interface)
-   */
   void Draw(bool* p_open) override;
-
-  /**
-   * @brief Legacy Update method for backward compatibility
-   * @return Status of the render operation
-   */
   absl::Status Update();
 
-  /**
-   * @brief Check if the panel has unsaved changes
-   */
   bool HasUnsavedChanges() const { return has_unsaved_changes_; }
   void ClearUnsavedChanges() {
     has_unsaved_changes_ = false;
@@ -124,91 +138,85 @@ class LinkSpritePanel : public WindowContent {
   bool show_hover_details() const { return show_hover_details_; }
   void set_show_hover_details(bool show) { show_hover_details_ = show; }
 
+  // Form filter & library studio helpers (also testable headless)
+  FormCategoryFilter form_category_filter() const {
+    return form_category_filter_;
+  }
+  void set_form_category_filter(FormCategoryFilter filter) {
+    form_category_filter_ = filter;
+  }
+  size_t custom_form_count() const { return mask_asset_indices_.size(); }
+  std::vector<int> VisibleCustomFormIndices() const;
+  void ScanZsprLibrary(const std::string& folder_path);
+  absl::Status SelectZsprPreviewFile(const std::string& file_path);
+  absl::Status ImportZsprIntoCustomForm(const gfx::ZsprData& zspr,
+                                        const core::CustomGfxAsset& asset,
+                                        int mail_row = 0,
+                                        bool update_palette = true);
+  absl::StatusOr<gfx::ZsprData> BuildZsprFromActiveForm(
+      const gfx::ZsprMetadata& meta) const;
+  absl::Status ExportActiveFormToZsprFile(const std::string& path,
+                                          const gfx::ZsprMetadata& meta) const;
+  const std::vector<ZsprLibraryEntry>& zspr_entries() const {
+    return zspr_entries_;
+  }
+  const std::optional<gfx::ZsprData>& preview_zspr() const {
+    return preview_zspr_;
+  }
+
  private:
-  /**
-   * @brief Draw the toolbar with Import/Reset buttons
-   */
   void DrawToolbar();
   void DrawVisualFormStrip();
   void RetireLoadedSheets();
+  void RetirePreviewZsprSheets();
   CustomGfxPreviewCache& PreviewCache();
 
-  /**
-   * @brief Draw the 4x4 sheet selection grid
-   */
   void DrawSheetGrid();
-
-  /**
-   * @brief Draw a single Link sheet thumbnail
-   */
   void DrawSheetThumbnail(int sheet_index);
-
-  /**
-   * @brief Draw the preview canvas for selected sheet
-   */
   void DrawPreviewCanvas();
-
-  /**
-   * @brief Draw the palette selector dropdown
-   */
   void DrawPaletteSelector();
-
-  /**
-   * @brief Draw info panel with stats
-   */
   void DrawInfoPanel();
+  void DrawZsprLibraryTab();
+  void DrawZsprMailAndGloveSwatches(const gfx::ZsprData& zspr);
+  void DrawZsprPreviewSheetGrid();
+  void RebuildPreviewZsprSheets();
+  void UpdatePreviewZsprPalette();
+  void SeedExportMetadataFromActiveForm();
 
-  /**
-   * @brief Handle ZSPR file import
-   */
   void ImportZspr();
   void ApplyLoadedZspr();
-
-  /**
-   * @brief Reset Link sheets to vanilla ROM data
-   */
+  void ApplyZsprToRomWithBackup(const gfx::ZsprData& zspr);
   void ResetToVanilla();
-
-  /**
-   * @brief Open selected sheet in the main pixel editor
-   */
   void OpenSheetInPixelEditor();
 
-  /**
-   * @brief Load Link graphics sheets from ROM or the active custom mask form
-   */
   absl::Status LoadLinkSheets();
   absl::Status LoadCustomFormSheets(size_t form_list_index);
   void RefreshCustomForms();
   const core::CustomGfxAsset* ActiveCustomForm() const;
-
-  /**
-   * @brief Apply the selected palette to Link sheets for display
-   */
   void ApplySelectedPalette();
 
-  /**
-   * @brief Get the name of a palette type
-   */
   static const char* GetPaletteName(PaletteType type);
+  static bool IsFormAsset(const core::CustomGfxAsset& asset);
+  static bool MatchesCategoryFilter(const core::CustomGfxAsset& asset,
+                                    FormCategoryFilter filter);
 
   GraphicsEditorState* state_;
   Rom* rom_;
   ProjectGetter project_getter_;
   CustomSheetPageOpener custom_sheet_opener_;
 
-  // Loaded sheets for the currently active form (14 for ROM Link, N for masks).
   std::vector<gfx::Bitmap> link_sheets_;
   bool sheets_loaded_ = false;
   absl::Status load_status_ = absl::OkStatus();
 
-  // Custom player/mask forms discovered from yaze_editable_manifest.json.
+  // Custom player/mask/wardrobe forms discovered from yaze_editable_manifest.json.
   bool custom_manifest_loaded_ = false;
   std::string custom_manifest_key_;
   std::optional<core::CustomGfxManifest> custom_manifest_;
   std::vector<size_t> mask_asset_indices_;
-  // 0 = ROM Link (Base ROM); 1..N = custom mask/player form index + 1.
+  // 0 = ROM Link (Base ROM); 1..N = custom mask/wardrobe/player index + 1.
   int selected_form_index_ = 0;
+  FormCategoryFilter form_category_filter_ = FormCategoryFilter::kAll;
 
   // UI state
   int selected_sheet_ = 0;
@@ -221,6 +229,8 @@ class LinkSpritePanel : public WindowContent {
     std::vector<uint8_t> gfx_bytes;
     uint32_t palette_offset = 0;
     std::vector<uint8_t> palette_bytes;
+    uint32_t glove_offset = 0;
+    std::vector<uint8_t> glove_bytes;
   };
   std::optional<PreImportBackup> pre_import_backup_;
   uint64_t rom_reload_generation_ = 0;
@@ -232,12 +242,31 @@ class LinkSpritePanel : public WindowContent {
   gui::Canvas preview_canvas_;
   float preview_zoom_ = 4.0f;
 
-  // Currently loaded ZSPR (if any)
+  // Currently applied ROM ZSPR (if any)
   std::optional<gfx::ZsprData> loaded_zspr_;
+
+  // ZSPR Library Browser & Live 4-Mail Preview state
+  std::array<char, 512> zspr_library_dir_buf_{};
+  ImGuiTextFilter zspr_search_filter_;
+  std::vector<ZsprLibraryEntry> zspr_entries_;
+  int selected_zspr_entry_ = -1;
+  std::optional<gfx::ZsprData> preview_zspr_;
+  std::string preview_zspr_path_;
+  int preview_zspr_mail_index_ = 0;
+  bool zspr_import_update_palette_ = true;
+  int zspr_import_target_form_idx_ = 0;  // Index into mask_asset_indices_
+  std::vector<gfx::Bitmap> preview_zspr_sheets_;
+  std::vector<std::vector<uint8_t>> preview_zspr_sheet_pixels_;
+
+  // Export as .zspr inputs
+  std::array<char, 128> export_display_name_{};
+  std::array<char, 128> export_author_{};
+  std::array<char, 64> export_rom_name_{};
+  int last_seeded_export_form_ = -1;
+
   CustomGfxPreviewCache* external_preview_cache_ = nullptr;
   std::unique_ptr<CustomGfxPreviewCache> owned_preview_cache_;
 
-  // Thumbnail size
   static constexpr float kThumbnailSize = 64.0f;
   static constexpr float kThumbnailPadding = 4.0f;
 };

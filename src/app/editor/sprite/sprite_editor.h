@@ -157,6 +157,7 @@ class SpriteEditor : public Editor {
   absl::Status ReloadCleanOpenSpriteAssets();
   absl::Status CheckCurrentSpriteSource();
   absl::StatusOr<std::string> ExportCurrentSpriteDraw();
+  absl::StatusOr<std::string> ExportCurrentSpriteZsmAsm();
   absl::Status SetSpriteBehavior(const project::SpriteBehavior& behavior);
   absl::Status BindOracleBehaviorProfile();
   absl::StatusOr<std::string> ExportCurrentSpriteBehavior(
@@ -294,8 +295,16 @@ class SpriteEditor : public Editor {
   // User routines panel
   void DrawUserRoutinesPanel();
 
-  // Canvas rendering
+  // Project .zsm browser
+  void RefreshProjectZsmFiles(bool force = false);
+  void DrawProjectZsmBrowser();
+
+  // Canvas rendering & OAM interaction
   void RenderZSpriteFrame(int frame_index);
+  void RenderOnionSkinFrame(int frame_index);
+  void DrawCustomCanvasToolbar();
+  void HandleCanvasOamInteraction(const ImVec2& canvas_origin);
+  void HandleSelectedTileKeyboardNudge();
   void DrawZSpriteOnCanvas();
 
   // Graphics pipeline
@@ -392,10 +401,31 @@ class SpriteEditor : public Editor {
   int selected_tile_index_ = -1;
   bool show_tile_grid_ = true;
   bool show_hover_details_ = false;
+  bool snap_to_8px_grid_ = true;
+  bool show_onion_skin_ = false;
+  bool show_hitbox_overlay_ = false;
+
+  // Interactive canvas OAM drag state
+  bool dragging_oam_tile_ = false;
+  int drag_tile_index_ = -1;
+  bool drag_moved_ = false;
+  ImVec2 drag_start_mouse_{0.0f, 0.0f};
+  uint8_t drag_tile_start_x_ = 0;
+  uint8_t drag_tile_start_y_ = 0;
+  SpriteSnapshot drag_before_snapshot_;
+
+  // Project .zsm file browser cache
+  std::vector<std::string> project_zsm_files_;
+  std::string project_zsm_scan_key_;
+  bool project_zsm_scanned_ = false;
+  ImGuiTextFilter project_zsm_filter_;
 
   // Sprite preview bitmap (rendered from OAM tiles)
   gfx::Bitmap sprite_preview_bitmap_;
   bool preview_needs_update_ = true;
+  gfx::Bitmap onion_skin_bitmap_;
+  int onion_skin_frame_ = -1;
+  int onion_skin_sprite_index_ = -1;
 
   // ============================================================
   // Graphics Pipeline State

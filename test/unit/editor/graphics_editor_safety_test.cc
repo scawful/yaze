@@ -108,6 +108,16 @@ class GraphicsEditorUnitTestPeer {
   static void ResetLinkToPreImport(LinkSpritePanel& panel) {
     panel.ResetToVanilla();
   }
+  static void RefreshCustomForms(LinkSpritePanel& panel) {
+    panel.RefreshCustomForms();
+  }
+  static void SelectFormIndex(LinkSpritePanel& panel, int idx) {
+    panel.selected_form_index_ = idx;
+  }
+  static const core::CustomGfxManifest* CustomManifest(
+      const LinkSpritePanel& panel) {
+    return panel.custom_manifest_ ? &*panel.custom_manifest_ : nullptr;
+  }
 };
 
 class GfxSubsetDropTestPeer {
@@ -439,7 +449,7 @@ TEST_F(GraphicsEditorSafetyTest,
 
   gfx::ZsprData zspr;
   zspr.metadata.display_name = "TestLink";
-  zspr.metadata.sprite_type = 0;
+  zspr.metadata.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
   zspr.sprite_data.assign(gfx::ZsprLoader::kExpectedSpriteDataSize, 0x99);
   zspr.palette_data.assign(gfx::ZsprLoader::kExpectedPaletteDataSize, 0x77);
   GraphicsEditorUnitTestPeer::ApplyZsprToPanel(*link_panel, zspr);
@@ -1014,6 +1024,189 @@ TEST_F(GraphicsEditorSafetyTest,
   EXPECT_EQ(state.current_sheet_id, kMainSheet);
   EXPECT_EQ(state.current_color_index, 6);
   ASSERT_EQ(undo.UndoStackSize(), 1u);
+}
+
+TEST(LinkSpriteStudioTest,
+     DiscoversAllCategoriesAndRoundTripsZsprImportExport) {
+  namespace fs = std::filesystem;
+  const fs::path temp_root =
+      fs::temp_directory_path() / "yaze_link_studio_roundtrip_test";
+  std::error_code ec;
+  fs::remove_all(temp_root, ec);
+  fs::create_directories(temp_root / "Data/graphics/custom", ec);
+  fs::create_directories(temp_root / "zspr_lib", ec);
+
+  auto write_bin = [&](const std::string& rel, size_t bytes, uint8_t fill) {
+    std::ofstream out(temp_root / rel, std::ios::binary | std::ios::trunc);
+    std::vector<uint8_t> buf(bytes, fill);
+    out.write(reinterpret_cast<const char*>(buf.data()),
+              static_cast<std::streamsize>(buf.size()));
+  };
+  write_bin("Data/graphics/custom/mask_a.bin", 2048, 0x11);
+  write_bin("Data/graphics/custom/wardrobe_b.bin",
+            gfx::ZsprLoader::kExpectedSpriteDataSize, 0x22);
+  write_bin("Data/graphics/custom/player_c.bin",
+            gfx::ZsprLoader::kExpectedSpriteDataSize, 0x33);
+  write_bin("Data/graphics/custom/layout14_d.bin",
+            gfx::ZsprLoader::kExpectedSpriteDataSize, 0x44);
+  write_bin("Data/graphics/custom/nonform_e.bin", 2048, 0x55);
+
+  // Seed empty .pal files for wardrobe companion palettes.
+  ASSERT_TRUE(core::WriteBgr555PalFile(
+                  temp_root / "Data/graphics/custom/wardrobe_green.pal",
+                  std::vector<uint16_t>(16, 0x001F))
+                  .ok());
+  ASSERT_TRUE(core::WriteBgr555PalFile(
+                  temp_root / "Data/graphics/custom/wardrobe_blue.pal",
+                  std::vector<uint16_t>(16, 0x03E0))
+                  .ok());
+  ASSERT_TRUE(core::WriteBgr555PalFile(
+                  temp_root / "Data/graphics/custom/wardrobe_red.pal",
+                  std::vector<uint16_t>(16, 0x7C00))
+                  .ok());
+  ASSERT_TRUE(core::WriteBgr555PalFile(
+                  temp_root / "Data/graphics/custom/wardrobe_bunny.pal",
+                  std::vector<uint16_t>(16, 0x7FFF))
+                  .ok());
+
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "mask_a",
+        "label": "Mask A",
+        "category": "masks",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/mask_a.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "P0"}]}
+      },
+      {
+        "id": "wardrobe_b",
+        "label": "Wardrobe B",
+        "category": "wardrobe",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/wardrobe_b.bin",
+        "yaze_pal": "Data/graphics/custom/wardrobe_green.pal",
+        "companion_pals": {
+          "blue": "Data/graphics/custom/wardrobe_blue.pal",
+          "red": "Data/graphics/custom/wardrobe_red.pal",
+          "bunny": "Data/graphics/custom/wardrobe_bunny.pal"
+        },
+        "max_bytes": 28672,
+        "tile_layout": {"pages": []}
+      },
+      {
+        "id": "player_c",
+        "label": "Player C",
+        "category": "player",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/player_c.bin",
+        "max_bytes": 28672,
+        "tile_layout": {"pages": []}
+      },
+      {
+        "id": "layout14_d",
+        "label": "14-Page Sheet",
+        "category": "dungeon",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/layout14_d.bin",
+        "max_bytes": 28672,
+        "tile_layout": {"pages": []}
+      },
+      {
+        "id": "nonform_e",
+        "label": "Dungeon Block",
+        "category": "dungeon",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/nonform_e.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "P0"}]}
+      }
+    ]
+  })json";
+  {
+    std::ofstream mf(temp_root / core::CustomGfxManifest::kDefaultRelativePath);
+    mf << manifest_json;
+  }
+
+  project::YazeProject proj;
+  proj.filepath = (temp_root / "project.yaze").string();
+  proj.code_folder = temp_root.string();
+  proj.name = "Link Studio Test";
+  ASSERT_TRUE(proj.Save().ok());
+
+  GraphicsEditorState state;
+  Rom rom;
+  LinkSpritePanel panel(&state, &rom);
+  panel.SetProjectGetter([&]() { return &proj; });
+  GraphicsEditorUnitTestPeer::RefreshCustomForms(panel);
+
+  EXPECT_EQ(panel.custom_form_count(), 4u);
+  panel.set_form_category_filter(LinkSpritePanel::FormCategoryFilter::kAll);
+  EXPECT_EQ(panel.VisibleCustomFormIndices().size(), 4u);
+  panel.set_form_category_filter(LinkSpritePanel::FormCategoryFilter::kMasks);
+  EXPECT_EQ(panel.VisibleCustomFormIndices().size(), 1u);
+  panel.set_form_category_filter(
+      LinkSpritePanel::FormCategoryFilter::kWardrobe);
+  EXPECT_EQ(panel.VisibleCustomFormIndices().size(), 1u);
+  panel.set_form_category_filter(LinkSpritePanel::FormCategoryFilter::kPlayer);
+  EXPECT_EQ(panel.VisibleCustomFormIndices().size(), 1u);
+
+  gfx::ZsprData zspr;
+  zspr.metadata.display_name = "Studio Hero";
+  zspr.metadata.author = "Unit Test";
+  zspr.metadata.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
+  zspr.sprite_data.resize(gfx::ZsprLoader::kExpectedSpriteDataSize);
+  for (size_t i = 0; i < zspr.sprite_data.size(); ++i) {
+    zspr.sprite_data[i] = static_cast<uint8_t>((i * 19u + 5u) & 0xFFu);
+  }
+  zspr.palette_data.resize(gfx::ZsprLoader::kExpectedPaletteDataSize, 0);
+  // Seed Blue Mail (row 1, byte offset 30) color 1 = 0x2468.
+  zspr.palette_data[30] = 0x68;
+  zspr.palette_data[31] = 0x24;
+  zspr.glove_colors = {0x52F6u, 0x0376u};
+
+  const fs::path zspr_path = temp_root / "zspr_lib" / "hero.zspr";
+  ASSERT_TRUE(gfx::ZsprLoader::SaveToFile(zspr_path.string(), zspr).ok());
+
+  panel.ScanZsprLibrary((temp_root / "zspr_lib").string());
+  ASSERT_EQ(panel.zspr_entries().size(), 1u);
+  EXPECT_TRUE(panel.zspr_entries()[0].valid);
+  EXPECT_EQ(panel.zspr_entries()[0].display_name, "Studio Hero");
+
+  ASSERT_TRUE(panel.SelectZsprPreviewFile(panel.zspr_entries()[0].path).ok());
+  ASSERT_TRUE(panel.preview_zspr().has_value());
+  EXPECT_EQ(panel.preview_zspr()->sprite_data, zspr.sprite_data);
+
+  const auto* manifest = GraphicsEditorUnitTestPeer::CustomManifest(panel);
+  ASSERT_NE(manifest, nullptr);
+  ASSERT_GE(manifest->assets.size(), 2u);
+  ASSERT_TRUE(panel
+                  .ImportZsprIntoCustomForm(zspr, manifest->assets[1],
+                                            /*mail_row=*/1,
+                                            /*update_palette=*/true)
+                  .ok());
+
+  // Form index 2 corresponds to wardrobe_b (1-based after 0 = ROM Link).
+  GraphicsEditorUnitTestPeer::SelectFormIndex(panel, 2);
+  gfx::ZsprMetadata export_meta;
+  export_meta.display_name = "Exported Wardrobe";
+  export_meta.author = "Studio";
+  const fs::path exported_path = temp_root / "exported_wardrobe.zspr";
+  ASSERT_TRUE(
+      panel.ExportActiveFormToZsprFile(exported_path.string(), export_meta)
+          .ok());
+
+  auto reloaded = gfx::ZsprLoader::LoadFromFile(exported_path.string());
+  fs::remove_all(temp_root, ec);
+
+  ASSERT_TRUE(reloaded.ok()) << reloaded.status();
+  EXPECT_EQ(reloaded->metadata.display_name, "Exported Wardrobe");
+  EXPECT_EQ(reloaded->sprite_data, zspr.sprite_data);
+  EXPECT_EQ(reloaded->palette_data[0], 0x68);
+  EXPECT_EQ(reloaded->palette_data[1], 0x24);
+  // Blue companion palette (row 1 = byte offset 30) reads wardrobe_blue.pal (0x03E0).
+  EXPECT_EQ(reloaded->palette_data[30], 0xE0);
+  EXPECT_EQ(reloaded->palette_data[31], 0x03);
 }
 
 }  // namespace

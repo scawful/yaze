@@ -178,6 +178,15 @@ void SpriteEditor::InvalidateRomBackedState() {
   custom_gfx_manifest_project_ = nullptr;
   custom_gfx_manifest_key_.clear();
   custom_gfx_manifest_stamp_.clear();
+  onion_skin_bitmap_ = gfx::Bitmap();
+  onion_skin_frame_ = -1;
+  onion_skin_sprite_index_ = -1;
+  dragging_oam_tile_ = false;
+  drag_tile_index_ = -1;
+  drag_moved_ = false;
+  project_zsm_scanned_ = false;
+  project_zsm_files_.clear();
+  project_zsm_scan_key_.clear();
   sprite_directory_.Refresh({rom_,
                              game_data(),
                              project(),
@@ -464,6 +473,8 @@ void SpriteEditor::HandleEditorShortcuts() {
       preview_needs_update_ = true;
     }
   }
+
+  HandleSelectedTileKeyboardNudge();
 
   // Sprite navigation
   if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) {
@@ -1302,6 +1313,8 @@ void SpriteEditor::DrawCustomSpritesMetadata() {
   }
   ImGui::EndChild();
 
+  DrawProjectZsmBrowser();
+
   Separator();
 
   // Show properties for selected sprite
@@ -1654,6 +1667,16 @@ void SpriteEditor::DrawAnimationPanel() {
   }
   ShowHoverHint(
       "Copy a draw-table candidate. Does not register or patch a sprite.");
+  ImGui::SameLine();
+  if (ImGui::Button(tr("Export Full ZSM ASM"))) {
+    auto full_asm = ExportCurrentSpriteZsmAsm();
+    draw_export_status_ = full_asm.status();
+    if (full_asm.ok())
+      ImGui::SetClipboardText(full_asm->c_str());
+  }
+  ShowHoverHint(
+      "Copy full Zarby ZSpriteMaker ASM (!SPRID, defines, Main/Draw, and user "
+      "routines).");
   if (!draw_export_status_.ok())
     ImGui::TextWrapped("%s", draw_export_status_.ToString().c_str());
 
@@ -2337,6 +2360,67 @@ void SpriteEditor::RenderVanillaSprite(const zelda3::SpriteOamLayout& layout) {
 // Canvas Rendering
 // ============================================================
 
+namespace {
+
+void ApplyCombinedSpritePalette(const gfx::PaletteGroup& sprite_palettes,
+                                gfx::Bitmap& bitmap) {
+  if (sprite_palettes.size() == 0) {
+    return;
+  }
+  gfx::SnesPalette combined_palette;
+  for (size_t pal_idx = 0; pal_idx < 8 && pal_idx < sprite_palettes.size();
+       pal_idx++) {
+    const auto& sub_pal = sprite_palettes.palette(pal_idx);
+    for (size_t col_idx = 0; col_idx < 16 && col_idx < sub_pal.size();
+         col_idx++) {
+      combined_palette.AddColor(sub_pal[col_idx]);
+    }
+    while (combined_palette.size() < (pal_idx + 1) * 16) {
+      combined_palette.AddColor(gfx::SnesColor(0));
+    }
+  }
+  bitmap.SetPalette(combined_palette);
+}
+
+}  // namespace
+
+void SpriteEditor::RenderOnionSkinFrame(int frame_index) {
+  if (!show_onion_skin_ || frame_index <= 0 ||
+      current_custom_sprite_index_ < 0 ||
+      current_custom_sprite_index_ >=
+          static_cast<int>(custom_sprites_.size())) {
+    return;
+  }
+  const int prev_frame_idx = frame_index - 1;
+  const auto& sprite = custom_sprites_[current_custom_sprite_index_];
+  if (prev_frame_idx < 0 ||
+      prev_frame_idx >= static_cast<int>(sprite.editor.Frames.size())) {
+    return;
+  }
+
+  internal::EnsureSpritePreviewBitmapReady(onion_skin_bitmap_, 256, 256, 8,
+                                           sprite_gfx_buffer_);
+
+  if (sprite_drawer_.IsReady() &&
+      (onion_skin_frame_ != prev_frame_idx ||
+       onion_skin_sprite_index_ != current_custom_sprite_index_ ||
+       preview_needs_update_)) {
+    sprite_drawer_.ClearBitmap(onion_skin_bitmap_);
+    if (palette_binding_status_.ok() && graphics_binding_status_.ok()) {
+      sprite_drawer_.DrawFrame(onion_skin_bitmap_,
+                               sprite.editor.Frames[prev_frame_idx], 128, 128);
+    }
+    ApplyCombinedSpritePalette(sprite_palettes_, onion_skin_bitmap_);
+    internal::PublishSpritePreviewPixels(onion_skin_bitmap_);
+    onion_skin_frame_ = prev_frame_idx;
+    onion_skin_sprite_index_ = current_custom_sprite_index_;
+  }
+
+  if (onion_skin_bitmap_.is_active()) {
+    sprite_canvas_.DrawBitmap(onion_skin_bitmap_, 0, 0, 2.0f, 90);
+  }
+}
+
 void SpriteEditor::RenderZSpriteFrame(int frame_index) {
   if (current_custom_sprite_index_ < 0 ||
       current_custom_sprite_index_ >= (int)custom_sprites_.size()) {
@@ -2358,6 +2442,9 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
   // canvas surfaces (cursor hints, context-menu items) default appropriately.
   sprite_canvas_.GetConfig().role = gui::CanvasRole::kCompositeOutput;
 
+  // Render onion-skin ghost of previous frame underneath active frame.
+  RenderOnionSkinFrame(frame_index);
+
   // Initialize preview bitmap if needed. The helper also queues a CREATE
   // texture command so canvas_rendering doesn't silently skip the draw, and
   // stamps the bitmap as kCompositeOutput.
@@ -2374,22 +2461,7 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
       sprite_drawer_.DrawFrame(sprite_preview_bitmap_, frame, 128, 128);
 
     // Build combined 128-color palette and apply to bitmap
-    if (sprite_palettes_.size() > 0) {
-      gfx::SnesPalette combined_palette;
-      for (size_t pal_idx = 0; pal_idx < 8 && pal_idx < sprite_palettes_.size();
-           pal_idx++) {
-        const auto& sub_pal = sprite_palettes_.palette(pal_idx);
-        for (size_t col_idx = 0; col_idx < 16 && col_idx < sub_pal.size();
-             col_idx++) {
-          combined_palette.AddColor(sub_pal[col_idx]);
-        }
-        // Pad to 16 if sub-palette is smaller
-        while (combined_palette.size() < (pal_idx + 1) * 16) {
-          combined_palette.AddColor(gfx::SnesColor(0));
-        }
-      }
-      sprite_preview_bitmap_.SetPalette(combined_palette);
-    }
+    ApplyCombinedSpritePalette(sprite_palettes_, sprite_preview_bitmap_);
 
     // Surface pixels and palette were just mutated above; queue an UPDATE so
     // the GPU texture reflects the new frame on the next paint.
@@ -2404,35 +2476,327 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
     sprite_canvas_.DrawBitmap(sprite_preview_bitmap_, 0, 0, 2.0f);
   }
 
-  // Draw tile outlines for selection (over the bitmap)
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+
+  // Draw crisp OAM tile outlines (unselected first, selected on top).
   if (show_tile_grid_) {
+    auto draw_tile_box = [&](size_t idx, const ImVec4& color,
+                             bool double_line) {
+      const auto& tile = frame.Tiles[idx];
+      const int tile_size = tile.size ? 16 : 8;
+      const int canvas_x = 128 + sprite_authoring::OffsetX(tile);
+      const int canvas_y = 128 + sprite_authoring::OffsetY(tile);
+      sprite_canvas_.DrawOutlineWithColor(canvas_x * 2, canvas_y * 2,
+                                          tile_size * 2, tile_size * 2, color);
+      if (double_line && tile_size * 2 > 4) {
+        sprite_canvas_.DrawOutlineWithColor(canvas_x * 2 + 1, canvas_y * 2 + 1,
+                                            tile_size * 2 - 2,
+                                            tile_size * 2 - 2, color);
+      }
+    };
+    const ImVec4 idle_color =
+        gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.40f));
     for (size_t i = 0; i < frame.Tiles.size(); i++) {
-      const auto& tile = frame.Tiles[i];
-      int tile_size = tile.size ? 16 : 8;
-
-      // Convert signed tile position to canvas position
-      int signed_x = sprite_authoring::OffsetX(tile);
-      int signed_y = sprite_authoring::OffsetY(tile);
-
-      int canvas_x = 128 + signed_x;
-      int canvas_y = 128 + signed_y;
-
-      // Highlight selected tile
-      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-      ImVec4 color =
-          (selected_tile_index_ == static_cast<int>(i))
-              ? gui::ConvertColorToImVec4(theme.success.WithAlpha(0.8f))
-              : gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.3f));
-
-      // Match the 2x bitmap scale used above.
-      sprite_canvas_.DrawRect(canvas_x * 2, canvas_y * 2, tile_size * 2,
-                              tile_size * 2, color);
+      if (static_cast<int>(i) == selected_tile_index_) {
+        continue;
+      }
+      draw_tile_box(i, idle_color, false);
+    }
+    if (selected_tile_index_ >= 0 &&
+        selected_tile_index_ < static_cast<int>(frame.Tiles.size())) {
+      draw_tile_box(static_cast<size_t>(selected_tile_index_),
+                    gui::ConvertColorToImVec4(theme.success.WithAlpha(0.95f)),
+                    true);
     }
   }
+
+  // Optional vanilla ALTTP hitbox overlay ($06:F72F) relative to origin.
+  if (show_hitbox_overlay_) {
+    const int hitbox_idx =
+        std::clamp(ParseIntOrDefault(sprite.hitbox, 0), 0, 31);
+    const auto& hb = sprite_authoring::VanillaSpriteHitboxes()[hitbox_idx];
+    const int hb_x = 128 + static_cast<int>(hb.offset_x);
+    const int hb_y = 128 + static_cast<int>(hb.offset_y);
+    const int hb_w = static_cast<int>(hb.width);
+    const int hb_h = static_cast<int>(hb.height);
+    sprite_canvas_.DrawRect(
+        hb_x * 2, hb_y * 2, hb_w * 2, hb_h * 2,
+        gui::ConvertColorToImVec4(theme.error.WithAlpha(0.20f)));
+    sprite_canvas_.DrawOutlineWithColor(
+        hb_x * 2, hb_y * 2, hb_w * 2, hb_h * 2,
+        gui::ConvertColorToImVec4(theme.error.WithAlpha(0.90f)));
+  }
+}
+
+void SpriteEditor::DrawCustomCanvasToolbar() {
+  const bool has_sprite =
+      current_custom_sprite_index_ >= 0 &&
+      current_custom_sprite_index_ < static_cast<int>(custom_sprites_.size());
+  zsprite::ZSprite* sprite =
+      has_sprite ? &custom_sprites_[current_custom_sprite_index_] : nullptr;
+  zsprite::Frame* frame =
+      (sprite != nullptr && current_frame_ >= 0 &&
+       current_frame_ < static_cast<int>(sprite->editor.Frames.size()))
+          ? &sprite->editor.Frames[current_frame_]
+          : nullptr;
+  const bool has_selected_tile =
+      frame != nullptr && selected_tile_index_ >= 0 &&
+      selected_tile_index_ < static_cast<int>(frame->Tiles.size());
+
+  // Row 1: Selected OAM tile quick actions.
+  {
+    gui::DisabledScope tile_guard(!has_selected_tile);
+    const bool is_16 =
+        has_selected_tile && frame->Tiles[selected_tile_index_].size;
+    if (ImGui::Button(is_16 ? "16x16##CanvasTileSz" : "8x8##CanvasTileSz") &&
+        has_selected_tile) {
+      BeginUndoTransaction();
+      frame->Tiles[selected_tile_index_].size = !is_16;
+      MarkSpriteMutated();
+      CommitUndoTransaction();
+    }
+    ShowHoverHint("Toggle selected OAM tile size (8x8 / 16x16)");
+    ImGui::SameLine();
+    if (ImGui::Button("Flip H##CanvasFlipH") && has_selected_tile) {
+      BeginUndoTransaction();
+      frame->Tiles[selected_tile_index_].mirror_x =
+          !frame->Tiles[selected_tile_index_].mirror_x;
+      MarkSpriteMutated();
+      CommitUndoTransaction();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Flip V##CanvasFlipV") && has_selected_tile) {
+      BeginUndoTransaction();
+      frame->Tiles[selected_tile_index_].mirror_y =
+          !frame->Tiles[selected_tile_index_].mirror_y;
+      MarkSpriteMutated();
+      CommitUndoTransaction();
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope dup_guard(!has_selected_tile ||
+                                   frame->Tiles.size() >= 128);
+      if (ImGui::Button(ICON_MD_CONTENT_COPY " Dup##CanvasDup") &&
+          has_selected_tile && frame->Tiles.size() < 128) {
+        BeginUndoTransaction();
+        const auto copy = frame->Tiles[selected_tile_index_];
+        frame->Tiles.push_back(copy);
+        selected_tile_index_ = static_cast<int>(frame->Tiles.size()) - 1;
+        MarkSpriteMutated();
+        CommitUndoTransaction();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_DELETE " Del##CanvasDel") && has_selected_tile) {
+      BeginUndoTransaction();
+      frame->Tiles.erase(frame->Tiles.begin() + selected_tile_index_);
+      selected_tile_index_ = -1;
+      MarkSpriteMutated();
+      CommitUndoTransaction();
+    }
+  }
+
+  // Row 2: Canvas overlays & snap toggles.
+  ImGui::Checkbox("Snap 8px", &snap_to_8px_grid_);
+  ImGui::SameLine();
+  ImGui::Checkbox("Grid", &show_tile_grid_);
+  ImGui::SameLine();
+  ImGui::Checkbox("Onion", &show_onion_skin_);
+  ImGui::SameLine();
+  ImGui::Checkbox("Hitbox", &show_hitbox_overlay_);
+
+  // Row 3: Quick multi-tile footprint stamps into the active frame.
+  {
+    gui::DisabledScope frame_guard(frame == nullptr || animation_playing_);
+    ImGui::TextDisabled("Stamp:");
+    const uint16_t base_tile =
+        selected_sheet_tile_id_ >= 0
+            ? static_cast<uint16_t>(selected_sheet_tile_id_ & 0x1FF)
+            : 0;
+    auto stamp_btn = [&](const char* label,
+                         sprite_authoring::FootprintPreset preset) {
+      ImGui::SameLine();
+      const bool fits =
+          frame != nullptr &&
+          frame->Tiles.size() + sprite_authoring::FootprintTileCount(preset) <=
+              128;
+      gui::DisabledScope fit_guard(!fits);
+      if (ImGui::Button(label) && frame != nullptr && fits) {
+        BeginUndoTransaction();
+        const size_t first_added = frame->Tiles.size();
+        const auto st =
+            sprite_authoring::StampFootprint(*frame, preset, base_tile, 0);
+        if (st.ok() && first_added < frame->Tiles.size()) {
+          selected_tile_index_ = static_cast<int>(first_added);
+          MarkSpriteMutated();
+        } else if (!st.ok()) {
+          status_ = st;
+        }
+        CommitUndoTransaction();
+      }
+    };
+    stamp_btn("16x16##Stamp16x16", sprite_authoring::FootprintPreset::k16x16);
+    stamp_btn("16x24##Stamp16x24",
+              sprite_authoring::FootprintPreset::k16x24Npc);
+    stamp_btn("16x32##Stamp16x32",
+              sprite_authoring::FootprintPreset::k16x32Tall);
+    stamp_btn("32x32##Stamp32x32",
+              sprite_authoring::FootprintPreset::k32x32Boss);
+  }
+}
+
+void SpriteEditor::HandleCanvasOamInteraction(const ImVec2& canvas_origin) {
+  if (current_custom_sprite_index_ < 0 ||
+      current_custom_sprite_index_ >=
+          static_cast<int>(custom_sprites_.size()) ||
+      animation_playing_) {
+    dragging_oam_tile_ = false;
+    drag_tile_index_ = -1;
+    drag_moved_ = false;
+    return;
+  }
+
+  auto& sprite = custom_sprites_[current_custom_sprite_index_];
+  if (current_frame_ < 0 ||
+      current_frame_ >= static_cast<int>(sprite.editor.Frames.size())) {
+    dragging_oam_tile_ = false;
+    drag_tile_index_ = -1;
+    drag_moved_ = false;
+    return;
+  }
+
+  auto& frame = sprite.editor.Frames[current_frame_];
+  const ImGuiIO& io = ImGui::GetIO();
+
+  if (sprite_canvas_.IsMouseHovering() &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    const int bx =
+        static_cast<int>(std::floor((io.MousePos.x - canvas_origin.x) / 2.0f));
+    const int by =
+        static_cast<int>(std::floor((io.MousePos.y - canvas_origin.y) / 2.0f));
+    const int hit = sprite_authoring::HitTestOamTile(frame, bx, by, 128, 128);
+    selected_tile_index_ = hit;
+    if (hit >= 0) {
+      dragging_oam_tile_ = true;
+      drag_tile_index_ = hit;
+      drag_moved_ = false;
+      drag_start_mouse_ = io.MousePos;
+      drag_tile_start_x_ = frame.Tiles[hit].x;
+      drag_tile_start_y_ = frame.Tiles[hit].y;
+      drag_before_snapshot_ = CaptureCurrentSpriteSnapshot();
+    } else {
+      dragging_oam_tile_ = false;
+      drag_tile_index_ = -1;
+    }
+  }
+
+  if (!dragging_oam_tile_) {
+    return;
+  }
+
+  if (drag_tile_index_ < 0 ||
+      drag_tile_index_ >= static_cast<int>(frame.Tiles.size())) {
+    dragging_oam_tile_ = false;
+    drag_tile_index_ = -1;
+    drag_moved_ = false;
+    return;
+  }
+
+  auto& tile = frame.Tiles[drag_tile_index_];
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    const int delta_x = static_cast<int>(
+        std::lround((io.MousePos.x - drag_start_mouse_.x) / 2.0f));
+    const int delta_y = static_cast<int>(
+        std::lround((io.MousePos.y - drag_start_mouse_.y) / 2.0f));
+    if (drag_moved_ || std::abs(delta_x) >= 1 || std::abs(delta_y) >= 1) {
+      const auto [nx, ny] = sprite_authoring::MoveOamTileWithSnap(
+          drag_tile_start_x_, drag_tile_start_y_, delta_x, delta_y,
+          snap_to_8px_grid_);
+      if (nx != tile.x || ny != tile.y) {
+        tile.x = nx;
+        tile.y = ny;
+        drag_moved_ = true;
+        preview_needs_update_ = true;
+        onion_skin_frame_ = -1;
+        zsm_dirty_ = true;
+        dirty_sprite_indices_.insert(current_custom_sprite_index_);
+        behavior_candidate_.clear();
+      }
+    }
+  } else {
+    if (drag_moved_ &&
+        (tile.x != drag_tile_start_x_ || tile.y != drag_tile_start_y_)) {
+      auto after = CaptureCurrentSpriteSnapshot();
+      auto restore_fn = [this](const SpriteSnapshot& snapshot) {
+        RestoreFromSnapshot(snapshot);
+      };
+      undo_manager_.Push(std::make_unique<SpriteEditAction>(
+          std::move(drag_before_snapshot_), std::move(after),
+          std::move(restore_fn)));
+    }
+    dragging_oam_tile_ = false;
+    drag_tile_index_ = -1;
+    drag_moved_ = false;
+  }
+}
+
+void SpriteEditor::HandleSelectedTileKeyboardNudge() {
+  if (active_mode_ != SpriteMode::kCustom || animation_playing_ ||
+      current_custom_sprite_index_ < 0 ||
+      current_custom_sprite_index_ >=
+          static_cast<int>(custom_sprites_.size())) {
+    return;
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  if (io.KeyCtrl || io.KeyAlt || io.KeySuper) {
+    return;
+  }
+  auto& sprite = custom_sprites_[current_custom_sprite_index_];
+  if (current_frame_ < 0 ||
+      current_frame_ >= static_cast<int>(sprite.editor.Frames.size())) {
+    return;
+  }
+  auto& frame = sprite.editor.Frames[current_frame_];
+  if (selected_tile_index_ < 0 ||
+      selected_tile_index_ >= static_cast<int>(frame.Tiles.size())) {
+    return;
+  }
+
+  const int step = io.KeyShift ? 8 : 1;
+  int dx = 0;
+  int dy = 0;
+  if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)) {
+    dx -= step;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) {
+    dx += step;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
+    dy -= step;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
+    dy += step;
+  }
+  if (dx == 0 && dy == 0) {
+    return;
+  }
+
+  auto& tile = frame.Tiles[selected_tile_index_];
+  const auto [nx, ny] =
+      sprite_authoring::MoveOamTileWithSnap(tile.x, tile.y, dx, dy, false);
+  if (nx == tile.x && ny == tile.y) {
+    return;
+  }
+  BeginUndoTransaction();
+  tile.x = nx;
+  tile.y = ny;
+  MarkSpriteMutated();
+  CommitUndoTransaction();
 }
 
 void SpriteEditor::DrawZSpriteOnCanvas() {
   auto pipeline = Pipeline(true);
+  DrawCustomCanvasToolbar();
   if (ImGui::BeginChild(gui::GetID("##ZSpriteCanvas"),
                         ImGui::GetContentRegionAvail(),
                         ImGuiChildFlags_Borders)) {
@@ -2443,6 +2807,11 @@ void SpriteEditor::DrawZSpriteOnCanvas() {
     if (current_custom_sprite_index_ >= 0 &&
         current_custom_sprite_index_ < (int)custom_sprites_.size()) {
       RenderZSpriteFrame(current_frame_);
+      const ImVec2 canvas_origin(pipeline.sprite_canvas->zero_point().x +
+                                     pipeline.sprite_canvas->scrolling().x,
+                                 pipeline.sprite_canvas->zero_point().y +
+                                     pipeline.sprite_canvas->scrolling().y);
+      HandleCanvasOamInteraction(canvas_origin);
       if (!pipeline.graphics_status->ok() || !pipeline.palette_status->ok()) {
         ImGui::SetCursorPos(ImVec2(10, 34));
         const auto& error = !pipeline.graphics_status->ok()
@@ -2460,7 +2829,7 @@ void SpriteEditor::DrawZSpriteOnCanvas() {
     pipeline.sprite_canvas->DrawGrid();
     pipeline.sprite_canvas->DrawOverlay();
 
-    // Display current frame info
+    // Display current frame info & live bounding box readout
     if (current_custom_sprite_index_ >= 0 &&
         current_custom_sprite_index_ <
             static_cast<int>(custom_sprites_.size())) {
@@ -2469,15 +2838,29 @@ void SpriteEditor::DrawZSpriteOnCanvas() {
       char label[256];
       if (sprite.editor.Frames.empty()) {
         std::snprintf(label, sizeof(label), "%s", tr("No frames"));
+      } else if (current_frame_ >= 0 &&
+                 current_frame_ <
+                     static_cast<int>(sprite.editor.Frames.size())) {
+        const auto& frame = sprite.editor.Frames[current_frame_];
+        const auto bounds = sprite_authoring::ComputeFrameBounds(frame);
+        if (selected_tile_index_ >= 0 &&
+            selected_tile_index_ < static_cast<int>(frame.Tiles.size())) {
+          const auto& sel = frame.Tiles[selected_tile_index_];
+          std::snprintf(
+              label, sizeof(label),
+              "Frame: %d | Tiles: %zu | BBox: %dx%d px | Sel #%d (%d, %d)",
+              current_frame_, frame.Tiles.size(), bounds.width(),
+              bounds.height(), selected_tile_index_,
+              sprite_authoring::OffsetX(sel), sprite_authoring::OffsetY(sel));
+        } else {
+          std::snprintf(label, sizeof(label),
+                        "Frame: %d | Tiles: %zu | BBox: %dx%d px",
+                        current_frame_, frame.Tiles.size(), bounds.width(),
+                        bounds.height());
+        }
       } else {
-        std::snprintf(
-            label, sizeof(label), tr("Frame: %d | Tiles: %d"), current_frame_,
-            current_frame_ >= 0 &&
-                    current_frame_ <
-                        static_cast<int>(sprite.editor.Frames.size())
-                ? static_cast<int>(
-                      sprite.editor.Frames[current_frame_].Tiles.size())
-                : 0);
+        std::snprintf(label, sizeof(label), tr("Frame: %d | Tiles: 0"),
+                      current_frame_);
       }
       const ImVec2 position = ImGui::GetCursorScreenPos();
       const ImVec2 size = ImGui::CalcTextSize(label);
@@ -2536,8 +2919,12 @@ void SpriteEditor::RestoreFromSnapshot(const SpriteSnapshot& snapshot) {
           : std::clamp(snapshot.current_animation_index, 0,
                        static_cast<int>(restored_sprite.animations.size()) - 1);
   selected_tile_index_ = -1;
+  dragging_oam_tile_ = false;
+  drag_tile_index_ = -1;
+  drag_moved_ = false;
   ApplyCurrentSpriteBinding();
   preview_needs_update_ = true;
+  onion_skin_frame_ = -1;
   zsm_dirty_ = true;
   dirty_sprite_indices_.insert(current_custom_sprite_index_);
 }
@@ -2577,6 +2964,7 @@ void SpriteEditor::CommitUndoTransaction() {
 void SpriteEditor::MarkSpriteMutated() {
   behavior_candidate_.clear();
   preview_needs_update_ = true;
+  onion_skin_frame_ = -1;
   zsm_dirty_ = true;
   if (current_custom_sprite_index_ >= 0) {
     dirty_sprite_indices_.insert(current_custom_sprite_index_);
