@@ -19,6 +19,7 @@
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "core/custom_gfx_manifest.h"
 #include "zelda3/gfx_sheet_inventory.h"
@@ -96,6 +97,16 @@ class SheetBrowserPanel : public WindowContent {
   }
   bool show_hover_details() const { return show_hover_details_; }
   void set_show_hover_details(bool show) { show_hover_details_ = show; }
+
+  enum class ThumbnailDragMode {
+    kSheet = 0,
+    kTile8 = 1,
+    kBlock16 = 2,
+  };
+  ThumbnailDragMode thumbnail_drag_mode() const { return thumbnail_drag_mode_; }
+  void set_thumbnail_drag_mode(ThumbnailDragMode mode) {
+    thumbnail_drag_mode_ = mode;
+  }
 
   using LabelSetter =
       std::function<absl::Status(uint16_t sheet, const std::string& label)>;
@@ -225,6 +236,11 @@ class SheetBrowserPanel : public WindowContent {
    * @param fit_scale Display scale factor computed for the grid row
    */
   void DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap, float fit_scale);
+  bool BuildSheetSubsetPayload(int sheet_id, const gfx::Bitmap& bitmap,
+                               int subset_size, int origin_x, int origin_y,
+                               gui::GfxSubsetDragPayload* out) const;
+  void DrawSubsetDragTooltip(const gui::GfxSubsetDragPayload& subset,
+                             const gfx::Bitmap& bitmap) const;
 
   /**
    * @brief Draw batch operation buttons
@@ -260,6 +276,9 @@ class SheetBrowserPanel : public WindowContent {
   // Grid layout
   float thumbnail_scale_ = 3.0f;
   int columns_ = 2;
+  ThumbnailDragMode thumbnail_drag_mode_ = ThumbnailDragMode::kSheet;
+  int active_drag_sheet_id_ = -1;
+  gui::GfxSubsetDragPayload active_drag_subset_{};
 
   // Inventory (free blocks, reserved, used by), built from the ROM buffer.
   Rom* rom_ = nullptr;

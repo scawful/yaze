@@ -16,6 +16,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style.h"
@@ -433,6 +434,179 @@ absl::Status Tile16Editor::StepFilteredTile16(int step) {
   }
   RequestTileSwitch(*next);
   return absl::OkStatus();
+}
+
+absl::Status Tile16Editor::ResolveTile8DropForOverworldSheet(
+    int source_sheet_id, int pixel_x, int pixel_y,
+    const std::array<uint8_t, 8>& blockset_sheets, uint16_t* out_tile8_id) {
+  if (out_tile8_id == nullptr) {
+    return absl::InvalidArgumentError("out_tile8_id must not be null");
+  }
+  if (source_sheet_id < 0) {
+    return absl::InvalidArgumentError(
+        "Scratch/unassigned graphics (source_sheet_id < 0) cannot resolve to "
+        "a map blockset Tile8 ID");
+  }
+  if (source_sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Sheet $%02X is outside valid ROM sheet range ($00-$%02X)",
+        source_sheet_id, zelda3::kNumGfxSheets - 1));
+  }
+  if (pixel_x < 0 || pixel_x >= 128 || pixel_y < 0 || pixel_y >= 32) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Sheet pixel coordinates (%d, %d) out of bounds for 128x32 sheet",
+        pixel_x, pixel_y));
+  }
+
+  int found_slot = -1;
+  for (int slot = 0; slot < 8; ++slot) {
+    if (static_cast<int>(blockset_sheets[slot]) == source_sheet_id) {
+      found_slot = slot;
+      break;
+    }
+  }
+  if (found_slot < 0) {
+    return absl::NotFoundError(absl::StrFormat(
+        "Sheet $%02X is not in the active Overworld map's blockset "
+        "[%02X %02X %02X %02X %02X %02X %02X %02X]",
+        source_sheet_id, blockset_sheets[0], blockset_sheets[1],
+        blockset_sheets[2], blockset_sheets[3], blockset_sheets[4],
+        blockset_sheets[5], blockset_sheets[6], blockset_sheets[7]));
+  }
+
+  const int tile_x = pixel_x / 8;
+  const int tile_y = pixel_y / 8;
+  *out_tile8_id = static_cast<uint16_t>(found_slot * 64 + tile_y * 16 + tile_x);
+  return absl::OkStatus();
+}
+
+std::array<uint8_t, 8> Tile16Editor::ActiveBlocksetSheets() const {
+  std::array<uint8_t, 8> sheets{};
+  sheets.fill(0xFF);
+  for (int slot = 0; slot < 8; ++slot) {
+    const uint16_t slot_sheet = GetSlotSheetId(slot);
+    if (slot_sheet < zelda3::kNumGfxSheets) {
+      sheets[slot] = static_cast<uint8_t>(slot_sheet);
+      continue;
+    }
+    if (services_.describe_tile8) {
+      const Tile8SheetSource described =
+          services_.describe_tile8(slot * 64 + 32);
+      if (described.available && !described.animated_sheet &&
+          described.sheet_id >= 0 &&
+          described.sheet_id < static_cast<int>(zelda3::kNumGfxSheets)) {
+        sheets[slot] = static_cast<uint8_t>(described.sheet_id);
+      }
+    }
+  }
+  return sheets;
+}
+
+absl::Status Tile16Editor::ApplyGfxSubsetDrop(
+    int target_quadrant, const gui::GfxSubsetDragPayload& subset) {
+  auto fail = [this](absl::Status status) {
+    drop_feedback_ = std::string(status.message());
+    drop_feedback_is_error_ = true;
+    return status;
+  };
+
+  if (subset.source_sheet_id < 0) {
+    return fail(absl::InvalidArgumentError(
+        "Cannot assign scratch/unassigned graphics directly to Tile16 "
+        "(source_sheet_id < 0); drag from a sheet in the active map's "
+        "blockset."));
+  }
+  if (!((subset.width == 8 && subset.height == 8) ||
+        (subset.width == 16 && subset.height == 16))) {
+    return fail(absl::InvalidArgumentError(absl::StrFormat(
+        "Tile16 drop expects an 8x8 or 16x16 subset (got %dx%d)", subset.width,
+        subset.height)));
+  }
+
+  const std::array<uint8_t, 8> blockset_sheets = ActiveBlocksetSheets();
+  if (subset.width == 8 && subset.height == 8) {
+    uint16_t tile8_id = 0;
+    const absl::Status resolve_status = ResolveTile8DropForOverworldSheet(
+        subset.source_sheet_id, subset.x, subset.y, blockset_sheets, &tile8_id);
+    if (!resolve_status.ok()) {
+      return fail(resolve_status);
+    }
+    if (!session_.map_blockset_loaded() || !GetCurrentTile16Data()) {
+      return fail(absl::FailedPreconditionError(
+          "Open a ROM and Tile16 before dropping graphics"));
+    }
+    const int clamped_quadrant = std::clamp(target_quadrant, 0, 3);
+    gfx::Tile16 edited = session_.current_tile16_data();
+    zelda3::MutableTile16QuadrantInfo(edited, clamped_quadrant).id_ = tile8_id;
+    zelda3::SyncTile16TilesInfo(&edited);
+    const absl::Status apply_status = ReplaceCurrentTile(edited);
+    if (!apply_status.ok()) {
+      return fail(apply_status);
+    }
+    session_.set_active_quadrant(clamped_quadrant);
+    (void)SelectTile8(tile8_id);
+    status_ = absl::OkStatus();
+    static constexpr std::array<const char*, 4> kQuadNames = {"TL", "TR", "BL",
+                                                              "BR"};
+    drop_feedback_ = absl::StrFormat(
+        "Assigned Sheet $%02X Tile8 $%03X to %s of Tile16 0x%03X",
+        subset.source_sheet_id, tile8_id, kQuadNames[clamped_quadrant],
+        session_.current_tile16());
+    drop_feedback_is_error_ = false;
+    return absl::OkStatus();
+  }
+
+  // 16x16 drop: resolve (0,0), (8,0), (0,8), (8,8) into TL, TR, BL, BR.
+  static constexpr std::array<std::pair<int, int>, 4> kOffsets = {{
+      {0, 0},
+      {8, 0},
+      {0, 8},
+      {8, 8},
+  }};
+  std::array<uint16_t, 4> resolved_ids{};
+  for (int q = 0; q < 4; ++q) {
+    const absl::Status resolve_status = ResolveTile8DropForOverworldSheet(
+        subset.source_sheet_id, subset.x + kOffsets[q].first,
+        subset.y + kOffsets[q].second, blockset_sheets, &resolved_ids[q]);
+    if (!resolve_status.ok()) {
+      return fail(resolve_status);
+    }
+  }
+  if (!session_.map_blockset_loaded() || !GetCurrentTile16Data()) {
+    return fail(absl::FailedPreconditionError(
+        "Open a ROM and Tile16 before dropping graphics"));
+  }
+  gfx::Tile16 edited = session_.current_tile16_data();
+  for (int q = 0; q < 4; ++q) {
+    zelda3::MutableTile16QuadrantInfo(edited, q).id_ = resolved_ids[q];
+  }
+  zelda3::SyncTile16TilesInfo(&edited);
+  const absl::Status apply_status = ReplaceCurrentTile(edited);
+  if (!apply_status.ok()) {
+    return fail(apply_status);
+  }
+  session_.set_active_quadrant(0);
+  (void)SelectTile8(resolved_ids[0]);
+  status_ = absl::OkStatus();
+  drop_feedback_ = absl::StrFormat(
+      "Applied Sheet $%02X 16x16 block (Tile8 $%03X/$%03X/$%03X/$%03X) to "
+      "Tile16 0x%03X",
+      subset.source_sheet_id, resolved_ids[0], resolved_ids[1], resolved_ids[2],
+      resolved_ids[3], session_.current_tile16());
+  drop_feedback_is_error_ = false;
+  return absl::OkStatus();
+}
+
+bool Tile16Editor::HandleGfxSubsetDropTarget(int target_quadrant) {
+  bool accepted = false;
+  if (ImGui::BeginDragDropTarget()) {
+    if (gui::GfxSubsetDragPayload subset; gui::AcceptGfxSubsetDrop(&subset)) {
+      (void)ApplyGfxSubsetDrop(target_quadrant, subset);
+      accepted = true;
+    }
+    ImGui::EndDragDropTarget();
+  }
+  return accepted;
 }
 
 }  // namespace editor

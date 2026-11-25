@@ -16,6 +16,7 @@
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
@@ -82,6 +83,44 @@ void DrawPillBadge(ImDrawList* draw, ImVec2 pos, const std::string& label,
 
 float CalcPillBadgeWidth(const std::string& label) {
   return ImGui::CalcTextSize(label.c_str()).x + 10.0f;
+}
+
+int ResolveSheetSubsetSize(SheetBrowserPanel::ThumbnailDragMode mode,
+                           bool shift_held, bool alt_held) {
+  if (shift_held && !alt_held) {
+    return 8;
+  }
+  if (alt_held && !shift_held) {
+    return 16;
+  }
+  if (shift_held && alt_held) {
+    return mode == SheetBrowserPanel::ThumbnailDragMode::kTile8 ? 8 : 16;
+  }
+  switch (mode) {
+    case SheetBrowserPanel::ThumbnailDragMode::kTile8:
+      return 8;
+    case SheetBrowserPanel::ThumbnailDragMode::kBlock16:
+      return 16;
+    case SheetBrowserPanel::ThumbnailDragMode::kSheet:
+      return 0;
+  }
+  return 0;
+}
+
+std::pair<int, int> SnapSheetSubsetOrigin(ImVec2 screen_pos, ImVec2 bmp_min,
+                                          ImVec2 bmp_size, int subset_size) {
+  const int snap = subset_size == 16 ? 16 : 8;
+  const float safe_w = std::max(1.0f, bmp_size.x);
+  const float safe_h = std::max(1.0f, bmp_size.y);
+  const float norm_x =
+      std::clamp((screen_pos.x - bmp_min.x) / safe_w, 0.0f, 0.9999f);
+  const float norm_y =
+      std::clamp((screen_pos.y - bmp_min.y) / safe_h, 0.0f, 0.9999f);
+  const int raw_px = std::clamp(static_cast<int>(norm_x * 128.0f), 0, 127);
+  const int raw_py = std::clamp(static_cast<int>(norm_y * 32.0f), 0, 31);
+  const int snapped_x = std::clamp((raw_px / snap) * snap, 0, 128 - snap);
+  const int snapped_y = std::clamp((raw_py / snap) * snap, 0, 32 - snap);
+  return {snapped_x, snapped_y};
 }
 
 }  // namespace
@@ -1899,7 +1938,9 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
     ImGui::Text(tr("Preview: %s[%d] row %d"), sel->group.c_str(), sel->palette,
                 sel->row);
   }
-  ImGui::TextDisabled("%s", tr("Drag to Scratch to capture this sheet"));
+  ImGui::TextDisabled(
+      "%s",
+      tr("Drag card: sheet | Shift+drag: 8x8 tile | Alt+drag: 16x16 block"));
   ImGui::EndTooltip();
 }
 
@@ -2018,6 +2059,44 @@ void SheetBrowserPanel::DrawSearchBar() {
     draw_filter_pill(absl::StrFormat("Expanded (%d)", expanded_active_count),
                      SheetRangeFilter::kExpandedSource);
     HOVER_HINT("Expanded global sheets ($DF-$FE)");
+  }
+
+  // Compact drag mode selector: whole sheet card vs direct 8x8 / 16x16 subset.
+  {
+    const float row_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", tr("Drag:"));
+    gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding,
+                                 ImVec2(6.0f, 2.0f));
+    gui::StyleVarGuard sp_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 3.0f));
+    auto draw_drag_pill = [&](const char* label, ThumbnailDragMode target,
+                              const char* hint) {
+      const float pill_w = ImGui::CalcTextSize(label).x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
+      if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+              pill_w <=
+          row_right) {
+        ImGui::SameLine();
+      }
+      const bool active = (thumbnail_drag_mode_ == target);
+      std::optional<gui::StyleColorGuard> guard;
+      if (active) {
+        guard.emplace(ImGuiCol_Button, gui::GetSelectedColor());
+      }
+      if (ImGui::SmallButton(label)) {
+        thumbnail_drag_mode_ = target;
+      }
+      HOVER_HINT(hint);
+    };
+    draw_drag_pill("Sheet##SheetDragMode", ThumbnailDragMode::kSheet,
+                   "Drag whole sheet card (hold Shift for 8x8, Alt/Option for "
+                   "16x16)");
+    draw_drag_pill("8x8##SheetDragMode", ThumbnailDragMode::kTile8,
+                   "Drag any hovered 8x8 Tile8 tile from sheet previews");
+    draw_drag_pill("16x16##SheetDragMode", ThumbnailDragMode::kBlock16,
+                   "Drag any hovered 16x16 block (2x2 Tile8) from sheet "
+                   "previews");
   }
 }
 
@@ -2146,10 +2225,125 @@ void SheetBrowserPanel::ExportSheetPngWithDialog(uint16_t sheet_id) {
   }
 }
 
+bool SheetBrowserPanel::BuildSheetSubsetPayload(
+    int sheet_id, const gfx::Bitmap& bitmap, int subset_size, int origin_x,
+    int origin_y, gui::GfxSubsetDragPayload* out) const {
+  if (out == nullptr || sheet_id < 0 ||
+      sheet_id >= static_cast<int>(gfx::kGraphicsSheetCapacity) ||
+      (subset_size != 8 && subset_size != 16)) {
+    return false;
+  }
+  if (origin_x < 0 || origin_y < 0 || origin_x + subset_size > 128 ||
+      origin_y + subset_size > 32) {
+    return false;
+  }
+
+  absl::Span<const uint8_t> pixels;
+  if (game_data_ != nullptr &&
+      game_data_->sheet_store.HasSheet(static_cast<uint16_t>(sheet_id))) {
+    pixels = game_data_->sheet_store.Sheet(static_cast<uint16_t>(sheet_id));
+  } else if (bitmap.is_active() && bitmap.vector().size() >= 128 * 32) {
+    pixels = bitmap.vector();
+  } else {
+    const auto& arena_sheets = gfx::Arena::Get().gfx_sheets();
+    if (sheet_id < static_cast<int>(arena_sheets.size()) &&
+        arena_sheets[sheet_id].is_active() &&
+        arena_sheets[sheet_id].vector().size() >= 128 * 32) {
+      pixels = arena_sheets[sheet_id].vector();
+    }
+  }
+  if (pixels.size() < 128 * 32) {
+    return false;
+  }
+
+  gui::GfxSubsetDragPayload payload;
+  payload.source_sheet_id = sheet_id;
+  payload.x = origin_x;
+  payload.y = origin_y;
+  payload.width = subset_size;
+  payload.height = subset_size;
+  int bpp = 3;
+  if (const auto* src = state_ != nullptr ? state_->SourceTarget() : nullptr;
+      src != nullptr && src->sheet_id == sheet_id && src->is_4bpp_preview) {
+    bpp = 4;
+  }
+  for (int dy = 0; dy < subset_size; ++dy) {
+    for (int dx = 0; dx < subset_size; ++dx) {
+      const uint8_t px = pixels[static_cast<size_t>(origin_y + dy) * 128 +
+                                static_cast<size_t>(origin_x + dx)];
+      payload.pixels[static_cast<size_t>(dy) * subset_size + dx] = px;
+      if (px > 7) {
+        bpp = 4;
+      }
+    }
+  }
+  payload.bpp = bpp;
+  *out = payload;
+  return true;
+}
+
+void SheetBrowserPanel::DrawSubsetDragTooltip(
+    const gui::GfxSubsetDragPayload& subset, const gfx::Bitmap& bitmap) const {
+  const int tile_x = subset.x / 8;
+  const int tile_y = subset.y / 8;
+  const int tile_idx = tile_y * 16 + tile_x;
+  ImGui::TextDisabled("Sheet $%02X · Tile $%02X (%d,%d)",
+                      subset.source_sheet_id, tile_idx, tile_x, tile_y);
+  if (subset.width <= 0 || subset.height <= 0 ||
+      subset.width > gui::GfxSubsetDragPayload::kMaxWidth ||
+      subset.height > gui::GfxSubsetDragPayload::kMaxHeight) {
+    return;
+  }
+
+  const float zoom = subset.width <= 8 ? 3.0f : 2.0f;
+  const ImVec2 preview_sz(subset.width * zoom, subset.height * zoom);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(preview_sz);
+  auto* draw = ImGui::GetWindowDrawList();
+  if (draw == nullptr) {
+    return;
+  }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 bg_col =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.surface));
+  const ImU32 border_col =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.border));
+  const ImU32 fallback_fg = ImGui::GetColorU32(ImGuiCol_Text);
+  draw->AddRectFilled(
+      origin, ImVec2(origin.x + preview_sz.x, origin.y + preview_sz.y), bg_col);
+  const auto& palette = bitmap.palette();
+  for (int py = 0; py < subset.height; ++py) {
+    for (int px = 0; px < subset.width; ++px) {
+      const uint8_t idx =
+          subset.pixels[static_cast<size_t>(py) * subset.width + px];
+      if (idx == 0) {
+        continue;
+      }
+      ImU32 col = fallback_fg;
+      if (idx < palette.size()) {
+        col = ImGui::GetColorU32(gui::ConvertSnesColorToImVec4(palette[idx]));
+      }
+      draw->AddRectFilled(
+          ImVec2(origin.x + px * zoom, origin.y + py * zoom),
+          ImVec2(origin.x + (px + 1) * zoom, origin.y + (py + 1) * zoom), col);
+    }
+  }
+  draw->AddRect(origin,
+                ImVec2(origin.x + preview_sz.x, origin.y + preview_sz.y),
+                border_col);
+}
+
 void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
                                            float fit_scale) {
   const float thumb_width = 128.0f * fit_scale;
   const float thumb_height = 32.0f * fit_scale;
+  const ImGuiIO& io = ImGui::GetIO();
+  const ImGuiPayload* current_drag_payload = ImGui::GetDragDropPayload();
+  if (current_drag_payload == nullptr) {
+    active_drag_sheet_id_ = -1;
+  }
+  const int effective_subset_size =
+      ResolveSheetSubsetSize(thumbnail_drag_mode_, io.KeyShift, io.KeyAlt);
 
   bool is_selected =
       state_->current_sheet_id == static_cast<uint16_t>(sheet_id);
@@ -2272,11 +2466,32 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
             ImGui::GetColorU32(gui::GetOnPrimaryVec4()));
       }
     }
+    if (effective_subset_size > 0 && thumbnail_canvas_.IsMouseHovering() &&
+        (current_drag_payload == nullptr ||
+         active_drag_sheet_id_ == sheet_id) &&
+        rt.draw_list != nullptr) {
+      const ImVec2 bmp_min(rt.canvas_p0.x + preview_opts.dest_pos.x,
+                           rt.canvas_p0.y + preview_opts.dest_pos.y);
+      const auto [hover_x, hover_y] = SnapSheetSubsetOrigin(
+          io.MousePos, bmp_min, preview_opts.dest_size, effective_subset_size);
+      const float cell_w = preview_opts.dest_size.x *
+                           (static_cast<float>(effective_subset_size) / 128.0f);
+      const float cell_h = preview_opts.dest_size.y *
+                           (static_cast<float>(effective_subset_size) / 32.0f);
+      const ImVec2 rect_min(
+          bmp_min.x +
+              preview_opts.dest_size.x * (static_cast<float>(hover_x) / 128.0f),
+          bmp_min.y +
+              preview_opts.dest_size.y * (static_cast<float>(hover_y) / 32.0f));
+      rt.draw_list->AddRect(rect_min,
+                            ImVec2(rect_min.x + cell_w, rect_min.y + cell_h),
+                            ImGui::GetColorU32(gui::GetAccentColor()), 0.0f,
+                            ImDrawFlags_None, 2.0f);
+    }
     gui::EndCanvas(thumbnail_canvas_, rt, frame_opts);
   }
 
   // Defer navigation until release. A drag needs its original destination sheet.
-  const auto& io = ImGui::GetIO();
   const ImRect thumbnail(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
       thumbnail.Contains(io.MouseClickedPos[0]) &&
@@ -2304,7 +2519,42 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
     state_->open_sheets.insert(static_cast<uint16_t>(sheet_id));
   }
 
-  gui::BeginGfxSheetDragSource(static_cast<uint16_t>(sheet_id), game_data_);
+  const bool continuing_subset_drag =
+      current_drag_payload != nullptr &&
+      current_drag_payload->IsDataType(gui::kDragPayloadGfxSubset) &&
+      active_drag_sheet_id_ == sheet_id;
+  const bool continuing_sheet_drag =
+      current_drag_payload != nullptr &&
+      current_drag_payload->IsDataType(gui::kDragPayloadGfxSheet);
+  if (continuing_subset_drag) {
+    if (gui::BeginGfxSubsetDragSource(active_drag_subset_,
+                                      ImGuiDragDropFlags_SourceAllowNullID)) {
+      DrawSubsetDragTooltip(active_drag_subset_, bitmap);
+      ImGui::EndDragDropSource();
+    }
+  } else if (!continuing_sheet_drag && effective_subset_size > 0) {
+    const ImVec2 bmp_min(
+        thumbnail_canvas_.zero_point().x + preview_opts.dest_pos.x,
+        thumbnail_canvas_.zero_point().y + preview_opts.dest_pos.y);
+    const auto [snap_x, snap_y] =
+        SnapSheetSubsetOrigin(io.MouseClickedPos[0], bmp_min,
+                              preview_opts.dest_size, effective_subset_size);
+    gui::GfxSubsetDragPayload subset_payload;
+    if (BuildSheetSubsetPayload(sheet_id, bitmap, effective_subset_size, snap_x,
+                                snap_y, &subset_payload)) {
+      if (gui::BeginGfxSubsetDragSource(subset_payload,
+                                        ImGuiDragDropFlags_SourceAllowNullID)) {
+        active_drag_sheet_id_ = sheet_id;
+        active_drag_subset_ = subset_payload;
+        DrawSubsetDragTooltip(active_drag_subset_, bitmap);
+        ImGui::EndDragDropSource();
+      }
+    } else {
+      gui::BeginGfxSheetDragSource(static_cast<uint16_t>(sheet_id), game_data_);
+    }
+  } else {
+    gui::BeginGfxSheetDragSource(static_cast<uint16_t>(sheet_id), game_data_);
+  }
 
   if (ImGui::BeginPopupContextWindow("##SheetThumbCtx",
                                      ImGuiPopupFlags_MouseButtonRight)) {
@@ -2333,7 +2583,8 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
   sel_bg_guard.reset();
 
   // Tooltip with sheet info
-  if (ImGui::IsItemHovered() && ShouldShowHoverDetails()) {
+  if (ImGui::IsItemHovered() && current_drag_payload == nullptr &&
+      ShouldShowHoverDetails()) {
     DrawHoverInspector(sheet_id, bitmap);
   }
 }
