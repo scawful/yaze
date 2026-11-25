@@ -162,5 +162,17 @@ class ContactSheetTest(unittest.TestCase):
         self.assertIsNone(snap.wrap_strip(Image.new("RGB", (800, 600)), (620, 400)))
 
 
+class DefaultYazeTest(unittest.TestCase):
+    def test_prefers_first_existing_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "mac-main/yaze.app"
+            ai = Path(tmp) / "mac-ai/yaze.app"
+            self.assertEqual(snap.default_yaze((main, ai)), main)
+            ai.mkdir(parents=True)
+            self.assertEqual(snap.default_yaze((main, ai)), ai)
+            main.mkdir(parents=True)
+            self.assertEqual(snap.default_yaze((main, ai)), main)
+
+
 if __name__ == "__main__":
     unittest.main()

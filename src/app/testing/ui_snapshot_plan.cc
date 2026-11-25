@@ -126,6 +126,18 @@ absl::StatusOr<UiSnapshotStep> ParseStep(const json& step, size_t index) {
     if (!ref.ok())
       return ref.status();
     out.ref = *ref;
+  } else if (what == "panel") {
+    out.kind = UiSnapshotStep::Kind::kPanel;
+    auto id = RequiredString(step, index, "id");
+    if (!id.ok())
+      return id.status();
+    out.panel = *id;
+  } else if (what == "room") {
+    out.kind = UiSnapshotStep::Kind::kRoom;
+    auto id = RequiredInt(step, index, "id", 0, 0x3FF);
+    if (!id.ok())
+      return id.status();
+    out.room = *id;
   } else if (what == "capture") {
     out.kind = UiSnapshotStep::Kind::kCapture;
     auto name = RequiredString(step, index, "name");

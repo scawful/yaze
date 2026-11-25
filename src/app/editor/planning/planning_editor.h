@@ -28,6 +28,24 @@ std::vector<int> FilterPlanningQueueItems(
     const std::vector<core::PlanningQueueItem>& items,
     PlanningQueueFilter filter, std::string_view query = {});
 
+// One route group (for example "Act 1") with its item progress, in the order
+// the group first appears in the route. Steps with no group share "".
+struct PlanRouteGroupSummary {
+  std::string group;
+  std::vector<int> step_indices;
+  int items_total = 0;
+  int items_implemented = 0;
+};
+std::vector<PlanRouteGroupSummary> SummarizeRouteGroups(
+    const core::ProjectPlan& plan);
+// Index of the milestone whose start..end dates contain `today` (YYYY-MM-DD),
+// or -1. Unlike ProjectPlan::CurrentMilestone this ignores the status field,
+// so a milestone left "active" after its end date does not hide the real one.
+int MilestoneIndexForDate(const core::ProjectPlan& plan,
+                          std::string_view today);
+// True when the step's code, title, group, kind or note contains `query`
+// (case-insensitive). An empty query matches every step.
+bool RouteStepMatches(const core::PlanRouteStep& step, std::string_view query);
 // Checks a typed route-step Id before it replaces `current_id`. Rejects an
 // empty (or all-whitespace) Id and an Id another step already uses. Leaving
 // the Id unchanged is OK.
@@ -135,6 +153,10 @@ class PlanningEditor : public Editor {
   int selected_step_ = -1;
   int selected_item_ = -1;
   bool items_at_step_only_ = true;
+  bool editing_goal_ = false;
+  std::string step_search_;
+  std::string item_search_;
+  float route_top_height_ = 320.0f;
   RemovalKind pending_removal_ = RemovalKind::kNone;
   std::string pending_removal_id_;
   std::string pending_removal_label_;
