@@ -554,6 +554,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   int workflow_refresh_count_for_test() const {
     return workflow_refresh_count_for_test_;
   }
+  enum class ProjectViewMode { kWorkbench, kFocused };
+  static std::string ProjectViewKey(std::string_view kind, int id,
+                                    ProjectViewMode mode);
   void SaveProjectViewsOnExit();
   absl::Status CreateNewProject(
       const std::string& template_name = "Basic ROM Hack");
@@ -663,7 +666,6 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status ApplyQueuedProposal(const core::ProposalQueueEntry& entry);
   void PollProposalInbox();
   enum class ProjectViewPlacement { kDocked, kDetached };
-  enum class ProjectViewMode { kWorkbench, kFocused };
   struct ProjectView {
     std::string kind;
     int id = -1;
@@ -682,8 +684,6 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     std::string panel;
     ProjectViewMode mode = ProjectViewMode::kWorkbench;
   };
-  static std::string ProjectViewKey(std::string_view kind, int id,
-                                    ProjectViewMode mode);
   absl::Status OpenProjectView(
       const std::string& kind, int id, ProjectViewPlacement placement,
       bool focus, bool restore = false,
