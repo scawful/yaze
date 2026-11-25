@@ -334,9 +334,30 @@ void PixelEditorPanel::DrawDonorPicker() {
   if (ImGui::BeginDragDropSource()) {
     const auto status = CaptureDonorStamp();
     if (status.ok()) {
-      const auto* source = this;
-      ImGui::SetDragDropPayload(kDonorStampPayload, &source, sizeof(source));
-      ImGui::Text("%d x %d pixels", donor_.stamp.width, donor_.stamp.height);
+      gui::GfxSubsetDragPayload payload;
+      payload.source_sheet_id =
+          (donor_.scratch || donor_.use_image) ? -1 : donor_.sheet;
+      payload.x = std::min(donor_.x0, donor_.x1);
+      payload.y = std::min(donor_.y0, donor_.y1);
+      payload.width = donor_.stamp.width;
+      payload.height = donor_.stamp.height;
+      if (const auto* scratch = (donor_.scratch && scratch_view_)
+                                    ? scratch_view_->AssetById(*donor_.scratch)
+                                    : nullptr) {
+        payload.bpp = scratch->bpp;
+      } else if (donor_.use_image && donor_.image) {
+        payload.bpp = donor_.image->max_index > 7 ? 4 : 3;
+      } else {
+        payload.bpp = 3;
+      }
+      payload.skip_zero = donor_.skip_zero;
+      const size_t n =
+          std::min(donor_.stamp.pixel_data.size(), sizeof(payload.pixels));
+      std::copy_n(donor_.stamp.pixel_data.data(), n, payload.pixels);
+      ImGui::SetDragDropPayload(gui::kDragPayloadGfxSubset, &payload,
+                                sizeof(payload));
+      ImGui::Text("%d x %d pixels (%dbpp)", donor_.stamp.width,
+                  donor_.stamp.height, payload.bpp);
     } else {
       ImGui::TextUnformatted(status.message().data());
     }

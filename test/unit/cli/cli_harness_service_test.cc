@@ -40,10 +40,12 @@ class TempTestDir {
  public:
   TempTestDir() {
     static std::atomic<int> counter{0};
-    path_ = fs::temp_directory_path() /
-            absl::StrCat(
-                "yaze_subprocess_test_", counter.fetch_add(1), "_",
-                std::chrono::steady_clock::now().time_since_epoch().count());
+    path_ =
+        fs::temp_directory_path() /
+        absl::StrCat(
+            "yaze_subprocess_test_", counter.fetch_add(1), "_",
+            static_cast<int64_t>(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(path_);
   }
 

@@ -1066,7 +1066,9 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
       const auto& pal = DisplayPalette();
       constexpr auto kSwatchFlags =
           ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
-      for (int i = 0; i < static_cast<int>(pal.size()) && i < 8; ++i) {
+      const int max_colors =
+          std::min(static_cast<int>(pal.size()), ActiveMaxColors());
+      for (int i = 0; i < max_colors; ++i) {
         ImGui::SameLine(0.0f, 2.0f);
         gui::IdScope sw_id(i);
         ImVec4 col = gui::ConvertSnesColorToImVec4(pal[i]);
@@ -1083,6 +1085,9 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
               ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 1.5f);
         }
       }
+      ImGui::SameLine();
+      DrawPopoutSubsetControls(static_cast<int>(sheet_id),
+                               max_colors > 8 ? 4 : 3, "Pop");
       ImGui::SameLine();
       if (ImGui::SmallButton("Dock##PopDock")) {
         open = false;
@@ -1191,6 +1196,8 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
                 ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 1.5f);
           }
         }
+        ImGui::SameLine();
+        DrawPopoutSubsetControls(-1, asset->bpp, "PopS");
         ImGui::SameLine();
         if (ImGui::SmallButton("Dock##PopSDock")) {
           open = false;
@@ -2227,6 +2234,9 @@ void PixelEditorPanel::AcceptCanvasExternalDrops() {
     } else {
       ApplyCatalogArtDropAtCursor(*asset_or, drop);
     }
+  } else if (gui::GfxSubsetDragPayload subset_drop;
+             gui::AcceptGfxSubsetDrop(&subset_drop)) {
+    ApplyGfxSubsetDropAtCursor(subset_drop);
   }
   ImGui::EndDragDropTarget();
 }
@@ -3762,6 +3772,7 @@ void PixelEditorPanel::HandleCanvasShortcuts() {
 
 void PixelEditorPanel::BeginStroke() {
   EndStroke();  // a stroke left open ends here
+  pending_stroke_description_.clear();
   if (auto* scratch = ActiveScratchAsset()) {
     scratch_view_->BeginExternalStroke(scratch->id).IgnoreError();
     return;
@@ -3812,10 +3823,14 @@ void PixelEditorPanel::EndStroke() {
   }
   state_->MarkSheetModified(sheet);
   if (undo_manager_ != nullptr) {
+    const std::string description =
+        pending_stroke_description_.empty()
+            ? absl::StrFormat("Edit pixels on sheet %02X", sheet)
+            : pending_stroke_description_;
     undo_manager_->Push(std::make_unique<GraphicsPixelEditAction>(
-        state_, std::move(diff),
-        absl::StrFormat("Edit pixels on sheet %02X", sheet)));
+        state_, std::move(diff), description));
   }
+  pending_stroke_description_.clear();
 }
 
 bool PixelEditorPanel::HandlePanInput() {
@@ -4087,36 +4102,152 @@ void PixelEditorPanel::ClampFloatingPaste() {
       selection.y, 0, std::max(0, ActiveCanvasHeight() - selection.height));
 }
 
+absl::Status PixelEditorPanel::StampIndexedRectangle(
+    const PixelSelection& stamp, int x, int y, bool skip_zero,
+    const std::string& description) {
+  if (const auto status = CheckStampPlacement(stamp, x, y, skip_zero);
+      !status.ok()) {
+    return status;
+  }
+  BeginStroke();
+  if (!IsEditingScratch() && StrokeEdit() == nullptr) {
+    return absl::FailedPreconditionError("This sheet cannot be edited here");
+  }
+  pending_stroke_description_ = description;
+  bool changed = false;
+  for (int dy = 0; dy < stamp.height; ++dy) {
+    for (int dx = 0; dx < stamp.width; ++dx) {
+      const uint8_t pixel = stamp.pixel_data[dy * stamp.width + dx];
+      if (skip_zero && pixel == 0) {
+        continue;
+      }
+      changed |= WriteActivePixel(x + dx, y + dy, pixel);
+    }
+  }
+  ShowStrokeChanges(changed);
+  EndStroke();
+  return absl::OkStatus();
+}
+
+absl::Status PixelEditorPanel::ApplyGfxSubsetDropAt(
+    const gui::GfxSubsetDragPayload& drop, int x, int y) {
+  if (drop.width <= 0 || drop.height <= 0 ||
+      drop.width > gui::GfxSubsetDragPayload::kMaxWidth ||
+      drop.height > gui::GfxSubsetDragPayload::kMaxHeight) {
+    return absl::InvalidArgumentError("Invalid dropped graphics subset size");
+  }
+  PixelSelection stamp;
+  stamp.width = drop.width;
+  stamp.height = drop.height;
+  const size_t count = static_cast<size_t>(drop.width) * drop.height;
+  stamp.pixel_data.assign(drop.pixels, drop.pixels + count);
+  return StampIndexedRectangle(
+      stamp, x, y, drop.skip_zero,
+      absl::StrFormat("Stamp %dx%d graphics subset", drop.width, drop.height));
+}
+
+void PixelEditorPanel::ApplyGfxSubsetDropAtCursor(
+    const gui::GfxSubsetDragPayload& drop) {
+  const int canvas_w = ActiveCanvasWidth();
+  const int canvas_h = ActiveCanvasHeight();
+  if (drop.width <= 0 || drop.height <= 0 || drop.width > canvas_w ||
+      drop.height > canvas_h) {
+    clipboard_status_ = "Dropped selection is larger than the target canvas";
+    clipboard_status_is_error_ = true;
+    return;
+  }
+  const ImVec2 at = ScreenToPixel(ImGui::GetMousePos());
+  const int dst_x =
+      std::clamp(static_cast<int>(std::floor(at.x)), 0, canvas_w - drop.width);
+  const int dst_y =
+      std::clamp(static_cast<int>(std::floor(at.y)), 0, canvas_h - drop.height);
+  const absl::Status status = ApplyGfxSubsetDropAt(drop, dst_x, dst_y);
+  if (!status.ok()) {
+    clipboard_status_ = std::string(status.message());
+    clipboard_status_is_error_ = true;
+    return;
+  }
+  clipboard_status_ = absl::StrFormat("Stamped %dx%d subset at %d,%d",
+                                      drop.width, drop.height, dst_x, dst_y);
+  clipboard_status_is_error_ = false;
+}
+
+bool PixelEditorPanel::CaptureSelectionSubsetPayload(
+    int source_sheet_id, int bpp, gui::GfxSubsetDragPayload* out) const {
+  if (out == nullptr || !state_->selection.is_active ||
+      state_->selection.width <= 0 || state_->selection.height <= 0 ||
+      state_->selection.width > gui::GfxSubsetDragPayload::kMaxWidth ||
+      state_->selection.height > gui::GfxSubsetDragPayload::kMaxHeight) {
+    return false;
+  }
+  gui::GfxSubsetDragPayload payload;
+  payload.source_sheet_id = source_sheet_id;
+  payload.x = state_->selection.x;
+  payload.y = state_->selection.y;
+  payload.width = state_->selection.width;
+  payload.height = state_->selection.height;
+  payload.bpp = bpp;
+  payload.skip_zero = donor_.skip_zero;
+  for (int dy = 0; dy < payload.height; ++dy) {
+    for (int dx = 0; dx < payload.width; ++dx) {
+      payload.pixels[static_cast<size_t>(dy) * payload.width + dx] =
+          ReadActivePixel(payload.x + dx, payload.y + dy);
+    }
+  }
+  *out = payload;
+  return true;
+}
+
+void PixelEditorPanel::DrawPopoutSubsetControls(int source_sheet_id, int bpp,
+                                                const char* id_suffix) {
+  const std::string donor_btn = absl::StrFormat("Donor##%sDonor", id_suffix);
+  if (ImGui::SmallButton(donor_btn.c_str())) {
+    donor_.open = true;
+    donor_.use_image = false;
+    if (IsEditingScratch()) {
+      donor_.scratch = state_->active_scratch_asset_id;
+    } else {
+      donor_.scratch.reset();
+      donor_.sheet = source_sheet_id;
+    }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+    ImGui::SetTooltip("Use this canvas as the Donor Picker source");
+  }
+  ImGui::SameLine();
+  gui::GfxSubsetDragPayload subset;
+  const bool has_sel =
+      CaptureSelectionSubsetPayload(source_sheet_id, bpp, &subset);
+  const std::string drag_btn =
+      absl::StrFormat("Drag Sel##%sDragSel", id_suffix);
+  {
+    gui::DisabledScope disabled(!has_sel);
+    ImGui::SmallButton(drag_btn.c_str());
+  }
+  if (has_sel && gui::BeginGfxSubsetDragSource(subset)) {
+    ImGui::EndDragDropSource();
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled |
+                           ImGuiHoveredFlags_DelayNormal)) {
+    ImGui::SetTooltip(
+        has_sel
+            ? "Drag the selected pixels onto another canvas"
+            : "Select a rectangle on this canvas with the Select tool first");
+  }
+}
+
 void PixelEditorPanel::CommitFloatingPaste() {
   auto& selection = state_->selection;
   if (!selection.is_floating) {
     return;
   }
-  const auto fits = CheckStampPlacement(selection, selection.x, selection.y,
-                                        paste_skip_color0_);
-  if (!fits.ok()) {
-    clipboard_status_ = std::string(fits.message());
+  const absl::Status status = StampIndexedRectangle(
+      selection, selection.x, selection.y, paste_skip_color0_);
+  if (!status.ok()) {
+    clipboard_status_ = std::string(status.message());
     clipboard_status_is_error_ = true;
     return;
   }
-  BeginStroke();
-  if (!IsEditingScratch() && StrokeEdit() == nullptr) {
-    clipboard_status_ = "This sheet cannot be edited here";
-    clipboard_status_is_error_ = true;
-    return;
-  }
-  bool changed = false;
-  for (int dy = 0; dy < selection.height; ++dy) {
-    for (int dx = 0; dx < selection.width; ++dx) {
-      const uint8_t pixel = selection.pixel_data[dy * selection.width + dx];
-      if (paste_skip_color0_ && pixel == 0) {
-        continue;
-      }
-      changed |= WriteActivePixel(selection.x + dx, selection.y + dy, pixel);
-    }
-  }
-  ShowStrokeChanges(changed);
-  EndStroke();
   selection.is_floating = false;
   dragging_paste_ = false;
   clipboard_status_ =

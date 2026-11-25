@@ -17,14 +17,17 @@
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/link_sprite_panel.h"
+#include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/editor/graphics/polyhedral_editor_panel.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
+#include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/util/compression.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gfx/util/zspr_loader.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/project.h"
@@ -104,6 +107,20 @@ class GraphicsEditorUnitTestPeer {
   }
   static void ResetLinkToPreImport(LinkSpritePanel& panel) {
     panel.ResetToVanilla();
+  }
+};
+
+class GfxSubsetDropTestPeer {
+ public:
+  static absl::Status ApplyDrop(PixelEditorPanel& panel,
+                                const gui::GfxSubsetDragPayload& drop, int x,
+                                int y) {
+    return panel.ApplyGfxSubsetDropAt(drop, x, y);
+  }
+  static bool CaptureSelection(const PixelEditorPanel& panel,
+                               int source_sheet_id, int bpp,
+                               gui::GfxSubsetDragPayload* out) {
+    return panel.CaptureSelectionSubsetPayload(source_sheet_id, bpp, out);
   }
 };
 
@@ -551,6 +568,110 @@ TEST_F(GraphicsEditorSafetyTest,
   EXPECT_EQ(find_meta("gfx.active_scratch_bpp"), "4");
   EXPECT_EQ(find_meta("gfx.custom_asset_id"), "owl_mask");
   EXPECT_EQ(find_meta("gfx.custom_page_index"), "0");
+}
+
+TEST_F(GraphicsEditorSafetyTest,
+       GfxSubsetDropEnforces3bppBoundsOnRomAnd4bppIndicesOnScratch) {
+  constexpr uint16_t kRomSheet = 0x21;
+  constexpr size_t kSheetBytes = zelda3::GraphicsSheetStore::kSheetBytes;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto data = MakeGameDataWithSheets(&rom, 0x02);
+  std::vector<uint8_t> rom_pixels(kSheetBytes, 2);
+  ASSERT_TRUE(data->sheet_store.WriteSheet(kRomSheet, rom_pixels).ok());
+
+  BackupArenaSheet(kRomSheet);
+  gfx::Arena::Get().mutable_gfx_sheets()->at(kRomSheet).Create(128, 32, 8,
+                                                               rom_pixels);
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+
+  const auto root = MakeTempDir("yaze_subset_drop_");
+  temp_dirs_.push_back(root);
+  const auto scratch_file = (root / "test_4bpp.bin").string();
+  const auto library_file = (root / "library.json").string();
+  std::vector<uint8_t> raw_4bpp(16 * 32, 0);
+  // Seed tile 0 pixel (0,0)=5, (1,0)=9, (2,0)=15, and destination seed (8,0)=4.
+  ASSERT_TRUE(util::WriteBinaryFile(scratch_file, raw_4bpp).ok());
+
+  GraphicsEditorState state;
+  AttachSheetStore(state, data.get());
+  UndoManager undo;
+  GraphicsScratchView scratch(&state, &undo, library_file);
+  ASSERT_TRUE(scratch.OpenProjectSourcePage(scratch_file, 4, 0).ok());
+  state.OpenScratchAssetInPixelEditor(scratch.selected_id());
+  undo.Clear();
+
+  auto* active_scratch = scratch.AssetById(scratch.selected_id());
+  ASSERT_NE(active_scratch, nullptr);
+  active_scratch->pixels[0] = 5;
+  active_scratch->pixels[1] = 9;
+  active_scratch->pixels[2] = 15;
+  active_scratch->pixels[3] = 0;
+  active_scratch->pixels[8] = 4;  // Must remain preserved when skip_zero=true
+  active_scratch->pixels[11] = 3;
+
+  PixelEditorPanel panel(&state, &rom, &undo);
+  panel.SetScratchView(&scratch);
+
+  state.selection.is_active = true;
+  state.selection.x = 0;
+  state.selection.y = 0;
+  state.selection.width = 4;
+  state.selection.height = 1;
+
+  gui::GfxSubsetDragPayload drop4bpp;
+  ASSERT_TRUE(GfxSubsetDropTestPeer::CaptureSelection(panel, -1, 4, &drop4bpp));
+  EXPECT_EQ(drop4bpp.width, 4);
+  EXPECT_EQ(drop4bpp.height, 1);
+  EXPECT_EQ(drop4bpp.bpp, 4);
+  EXPECT_EQ(drop4bpp.pixels[1], 9);
+  EXPECT_EQ(drop4bpp.pixels[2], 15);
+
+  const absl::Status ok_scratch =
+      GfxSubsetDropTestPeer::ApplyDrop(panel, drop4bpp, 8, 0);
+  ASSERT_TRUE(ok_scratch.ok()) << ok_scratch;
+  EXPECT_EQ(active_scratch->pixels[8], 5);
+  EXPECT_EQ(active_scratch->pixels[9], 9);
+  EXPECT_EQ(active_scratch->pixels[10], 15);
+  EXPECT_EQ(active_scratch->pixels[11], 3);  // skip_zero left existing index 3
+  ASSERT_EQ(undo.UndoStackSize(), 1u);
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(active_scratch->pixels[8], 4);
+  EXPECT_EQ(active_scratch->pixels[9], 0);
+  EXPECT_EQ(active_scratch->pixels[10], 0);
+  EXPECT_EQ(active_scratch->pixels[11], 3);
+  undo.Clear();
+
+  // Switch to a 3bpp ROM sheet: indices >= 8 must fail closed before mutating.
+  state.active_scratch_asset_id.reset();
+  state.current_sheet_id = kRomSheet;
+  const auto before_rom =
+      std::vector<uint8_t>(data->sheet_store.Sheet(kRomSheet).begin(),
+                           data->sheet_store.Sheet(kRomSheet).end());
+  const absl::Status reject_4bpp =
+      GfxSubsetDropTestPeer::ApplyDrop(panel, drop4bpp, 0, 0);
+  EXPECT_EQ(reject_4bpp.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(std::vector<uint8_t>(data->sheet_store.Sheet(kRomSheet).begin(),
+                                 data->sheet_store.Sheet(kRomSheet).end()),
+            before_rom);
+  EXPECT_EQ(undo.UndoStackSize(), 0u);
+
+  // Valid 3bpp subset (indices 0..7) writes to ROM sheet with single Undo step.
+  gui::GfxSubsetDragPayload drop3bpp;
+  drop3bpp.source_sheet_id = kRomSheet;
+  drop3bpp.width = 2;
+  drop3bpp.height = 1;
+  drop3bpp.bpp = 3;
+  drop3bpp.skip_zero = true;
+  drop3bpp.pixels[0] = 0;
+  drop3bpp.pixels[1] = 7;
+  ASSERT_TRUE(GfxSubsetDropTestPeer::ApplyDrop(panel, drop3bpp, 4, 0).ok());
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[4], 2);
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[5], 7);
+  EXPECT_TRUE(state.modified_sheets.contains(kRomSheet));
+  ASSERT_EQ(undo.UndoStackSize(), 1u);
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[5], 2);
 }
 
 }  // namespace

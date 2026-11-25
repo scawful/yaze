@@ -356,9 +356,11 @@ TEST(DungeonStreamPlanCommandsTest, MissingManifestFailsClosed) {
   std::string output;
   const auto missing =
       std::filesystem::temp_directory_path() /
-      absl::StrCat("yaze_missing_dungeon_stream_manifest_",
-                   std::chrono::steady_clock::now().time_since_epoch().count(),
-                   ".json");
+      absl::StrCat(
+          "yaze_missing_dungeon_stream_manifest_",
+          static_cast<int64_t>(
+              std::chrono::steady_clock::now().time_since_epoch().count()),
+          ".json");
 
   const absl::Status status = handler.Run(
       {"--kind=pot_items", "--manifest=" + missing.string(), "--format=json"},

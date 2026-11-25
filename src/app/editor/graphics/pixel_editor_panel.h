@@ -26,7 +26,8 @@
 
 namespace yaze::gui {
 struct CatalogArtDragPayload;
-}
+struct GfxSubsetDragPayload;
+}  // namespace yaze::gui
 
 namespace yaze {
 namespace editor {
@@ -192,6 +193,16 @@ class PixelEditorPanel : public WindowContent {
   void AcceptCanvasExternalDrops();
   void ApplyCatalogArtDropAtCursor(const CatalogAssetPreview& asset,
                                    const gui::CatalogArtDragPayload& drop);
+  absl::Status StampIndexedRectangle(const PixelSelection& stamp, int x, int y,
+                                     bool skip_zero,
+                                     const std::string& description = {});
+  absl::Status ApplyGfxSubsetDropAt(const gui::GfxSubsetDragPayload& drop,
+                                    int x, int y);
+  void ApplyGfxSubsetDropAtCursor(const gui::GfxSubsetDragPayload& drop);
+  bool CaptureSelectionSubsetPayload(int source_sheet_id, int bpp,
+                                     gui::GfxSubsetDragPayload* out) const;
+  void DrawPopoutSubsetControls(int source_sheet_id, int bpp,
+                                const char* id_suffix);
   void PaintDonorStamp(int x, int y);
   absl::Status CaptureDonorStamp();
   absl::Status CheckStampPlacement(const PixelSelection& stamp, int x, int y,
@@ -459,6 +470,7 @@ class PixelEditorPanel : public WindowContent {
   friend class PixelEditorPanelTestPeer;
   friend class DonorStampTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
+  friend class GfxSubsetDropTestPeer;
 
   GraphicsEditorState* state_;
   Rom* rom_;
@@ -483,6 +495,7 @@ class PixelEditorPanel : public WindowContent {
 
   // The stroke in progress (mouse-down to mouse-up, or one paste or cut).
   std::optional<zelda3::GraphicsSheetStore::Edit> stroke_;
+  std::string pending_stroke_description_;
 
   // Mouse tracking for tools
   bool is_drawing_ = false;

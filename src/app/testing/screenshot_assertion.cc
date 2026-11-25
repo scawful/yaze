@@ -173,7 +173,9 @@ ComparisonResult ScreenshotAssertion::CompareRegion(
   if (config_.generate_diff_image && result.differing_pixels > 0) {
     std::string diff_path = absl::StrCat(
         config_.diff_output_dir, "/diff_",
-        std::chrono::system_clock::now().time_since_epoch().count(), ".png");
+        static_cast<int64_t>(
+            std::chrono::system_clock::now().time_since_epoch().count()),
+        ".png");
     auto gen_result = GenerateDiffImage(actual, expected, diff_path);
     if (gen_result.ok()) {
       result.diff_image_path = *gen_result;

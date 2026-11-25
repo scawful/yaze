@@ -25,6 +25,7 @@ constexpr const char* kDragPayloadPanel = "YAZE_PANEL";
 constexpr const char* kDragPayloadGfxSheet = "YAZE_GFX_SHEET";
 constexpr const char* kDragPayloadGfxTile = "YAZE_GFX_TILE";
 constexpr const char* kDragPayloadCatalogArt = "YAZE_CATALOG_ART";
+constexpr const char* kDragPayloadGfxSubset = "YAZE_GFX_SUBSET";
 
 // ============================================================================
 // Payload structs
@@ -84,6 +85,47 @@ struct CatalogArtDragPayload {
   int bpp = 3;
   const void* browser_state = nullptr;
 };
+
+struct GfxSubsetDragPayload {
+  static constexpr int kMaxWidth = 128;
+  static constexpr int kMaxHeight = 32;
+  int source_sheet_id = -1;  // >= 0 for ROM sheet, -1 for scratch/imported
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+  int bpp = 3;  // 3 (indices 0..7) or 4 (indices 0..15)
+  bool skip_zero = true;
+  unsigned char pixels[kMaxWidth * kMaxHeight]{};
+};
+
+inline bool BeginGfxSubsetDragSource(const GfxSubsetDragPayload& payload,
+                                     ImGuiDragDropFlags flags = 0) {
+  if (payload.width <= 0 || payload.height <= 0 ||
+      payload.width > GfxSubsetDragPayload::kMaxWidth ||
+      payload.height > GfxSubsetDragPayload::kMaxHeight) {
+    return false;
+  }
+  if (!ImGui::BeginDragDropSource(flags)) {
+    return false;
+  }
+  ImGui::SetDragDropPayload(kDragPayloadGfxSubset, &payload, sizeof(payload));
+  ImGui::Text("%dx%d (%dbpp)", payload.width, payload.height, payload.bpp);
+  return true;
+}
+
+inline bool AcceptGfxSubsetDrop(GfxSubsetDragPayload* out) {
+  if (out == nullptr) {
+    return false;
+  }
+  if (const ImGuiPayload* payload =
+          ImGui::AcceptDragDropPayload(kDragPayloadGfxSubset);
+      payload && payload->DataSize == sizeof(GfxSubsetDragPayload)) {
+    *out = *static_cast<const GfxSubsetDragPayload*>(payload->Data);
+    return true;
+  }
+  return false;
+}
 
 // ============================================================================
 // Drag source helpers (call inside an ImGui widget loop)
