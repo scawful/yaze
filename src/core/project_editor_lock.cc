@@ -1,5 +1,6 @@
 #include "core/project_editor_lock.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -54,18 +55,116 @@ std::string FormatLocalStart(time_t seconds) {
   return std::string(buffer, n);
 }
 
-std::string UtcNowIso() {
-  const time_t now = std::time(nullptr);
+std::string UtcIsoForTime(time_t when) {
   std::tm utc{};
 #ifdef _WIN32
-  gmtime_s(&utc, &now);
+  gmtime_s(&utc, &when);
 #else
-  gmtime_r(&now, &utc);
+  gmtime_r(&when, &utc);
 #endif
   char buffer[64];
   const size_t n =
       std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &utc);
   return std::string(buffer, n);
+}
+
+std::string UtcNowIso() {
+  return UtcIsoForTime(std::time(nullptr));
+}
+
+int64_t NowEpochMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+std::string GenerateLeaseToken(long pid) {
+  static std::atomic<uint64_t> counter{0};
+  const uint64_t seq = ++counter;
+  const uint64_t tick = static_cast<uint64_t>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  return absl::StrFormat("lease-%ld-%llx-%llu", pid,
+                         static_cast<unsigned long long>(tick),
+                         static_cast<unsigned long long>(seq));
+}
+
+std::string SerializeLease(const EditorLockLease& lease) {
+  nlohmann::ordered_json json;
+  json["token"] = lease.token;
+  json["owner"] = lease.owner;
+  json["pid"] = lease.pid;
+  json["ttl_seconds"] = lease.ttl_seconds;
+  json["granted_at"] = lease.granted_at;
+  json["expires_at"] = lease.expires_at;
+  json["expires_epoch_ms"] = lease.expires_epoch_ms;
+  return json.dump(2);
+}
+
+absl::StatusOr<EditorLockLease> ParseLease(const std::string& text) {
+  nlohmann::json json = nlohmann::json::parse(text, nullptr,
+                                              /*allow_exceptions=*/false);
+  if (json.is_discarded() || !json.is_object()) {
+    return absl::DataLossError("unreadable lock lease sidecar");
+  }
+  EditorLockLease lease;
+  if (auto it = json.find("token"); it != json.end() && it->is_string()) {
+    lease.token = it->get<std::string>();
+  }
+  if (auto it = json.find("owner"); it != json.end() && it->is_string()) {
+    lease.owner = it->get<std::string>();
+  }
+  if (auto it = json.find("pid"); it != json.end() && it->is_number_integer()) {
+    lease.pid = it->get<long>();
+  }
+  if (auto it = json.find("ttl_seconds");
+      it != json.end() && it->is_number_integer()) {
+    lease.ttl_seconds = it->get<int>();
+  }
+  if (auto it = json.find("granted_at"); it != json.end() && it->is_string()) {
+    lease.granted_at = it->get<std::string>();
+  }
+  if (auto it = json.find("expires_at"); it != json.end() && it->is_string()) {
+    lease.expires_at = it->get<std::string>();
+  }
+  if (auto it = json.find("expires_epoch_ms");
+      it != json.end() && it->is_number_integer()) {
+    lease.expires_epoch_ms = it->get<int64_t>();
+  }
+  if (lease.token.empty()) {
+    return absl::DataLossError("lock lease sidecar missing token");
+  }
+  return lease;
+}
+
+absl::Status WriteTextAtomic(const fs::path& target, const std::string& body,
+                             long pid) {
+  std::error_code ec;
+  if (target.has_parent_path()) {
+    fs::create_directories(target.parent_path(), ec);
+  }
+  const fs::path temp(absl::StrFormat("%s.tmp.%ld", target.string(), pid));
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      return absl::PermissionDeniedError(
+          absl::StrFormat("cannot write lease sidecar %s", target.string()));
+    }
+    out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    out.flush();
+    if (!out) {
+      out.close();
+      fs::remove(temp, ec);
+      return absl::DataLossError(
+          absl::StrFormat("short write to lease sidecar %s", target.string()));
+    }
+  }
+  fs::rename(temp, target, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "cannot publish lease sidecar %s: %s", target.string(), ec.message()));
+  }
+  return absl::OkStatus();
 }
 
 std::string CurrentExecutable() {
@@ -234,6 +333,7 @@ absl::Status ProjectEditorLock::Acquire(const fs::path& path,
         // A launcher took the lock for this pid and exec'd yaze; keep it and
         // leave its removal to the launcher.
         path_ = path;
+        owner_ = record->owner;
         pid_ = self;
         owns_file_ = false;
         return absl::OkStatus();
@@ -284,6 +384,7 @@ absl::Status ProjectEditorLock::Acquire(const fs::path& path,
   }
   ::close(fd);
   path_ = path;
+  owner_ = record.owner;
   pid_ = self;
   owns_file_ = true;
   if (written != body.size()) {
@@ -295,7 +396,173 @@ absl::Status ProjectEditorLock::Acquire(const fs::path& path,
 #endif
 }
 
+fs::path ProjectEditorLock::LeaseSidecarPath(const fs::path& lock_path) {
+  if (lock_path.empty()) {
+    return {};
+  }
+  return fs::path(lock_path.string() + ".lease");
+}
+
+std::optional<EditorLockLease> ProjectEditorLock::ReadActiveLease(
+    const fs::path& lock_path) {
+  const fs::path sidecar = LeaseSidecarPath(lock_path);
+  if (sidecar.empty()) {
+    return std::nullopt;
+  }
+  auto text = ReadText(sidecar);
+  if (!text.ok()) {
+    return std::nullopt;
+  }
+  auto parsed = ParseLease(*text);
+  if (!parsed.ok()) {
+    return std::nullopt;
+  }
+  if (parsed->expires_epoch_ms <= NowEpochMs()) {
+    return std::nullopt;
+  }
+  return *parsed;
+}
+
+void ProjectEditorLock::ClearExpiredOrStaleLease() const {
+  if (path_.empty()) {
+    active_lease_token_.clear();
+    active_lease_deadline_ = {};
+    return;
+  }
+  const fs::path sidecar = LeaseSidecarPath(path_);
+  auto text = ReadText(sidecar);
+  if (!text.ok()) {
+    active_lease_token_.clear();
+    active_lease_deadline_ = {};
+    return;
+  }
+  auto parsed = ParseLease(*text);
+  const int64_t now_ms = NowEpochMs();
+  const bool clock_expired =
+      !active_lease_token_.empty() &&
+      std::chrono::steady_clock::now() >= active_lease_deadline_;
+  if (!parsed.ok() || parsed->expires_epoch_ms <= now_ms || clock_expired) {
+    if (parsed.ok() && parsed->pid == pid_) {
+      std::error_code ec;
+      fs::remove(sidecar, ec);
+    }
+    active_lease_token_.clear();
+    active_lease_deadline_ = {};
+  }
+}
+
+bool ProjectEditorLock::IsLeaseActive() const {
+  if (path_.empty()) {
+    return false;
+  }
+  ClearExpiredOrStaleLease();
+  return ReadActiveLease(path_).has_value();
+}
+
+absl::Status ProjectEditorLock::CheckSaveAllowed() const {
+  if (IsLeaseActive()) {
+    return absl::FailedPreconditionError(
+        "project ROM saves are blocked while an external lock lease is active");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ProjectEditorLock::YieldLease(int ttl_seconds,
+                                           std::string* out_token) {
+  if (out_token == nullptr) {
+    return absl::InvalidArgumentError("out_token must not be null");
+  }
+  out_token->clear();
+  if (ttl_seconds <= 0) {
+    return absl::InvalidArgumentError("ttl_seconds must be positive");
+  }
+  if (path_.empty()) {
+    return absl::FailedPreconditionError("no editor lock is acquired");
+  }
+  if (IsLeaseActive()) {
+    return absl::FailedPreconditionError(
+        "an active editor lock lease is already yielded");
+  }
+
+  const time_t now_sec = std::time(nullptr);
+  const int64_t now_ms = NowEpochMs();
+  const int64_t expires_ms =
+      now_ms + static_cast<int64_t>(ttl_seconds) * 1000LL;
+  const time_t expires_sec = now_sec + static_cast<time_t>(ttl_seconds);
+
+  EditorLockLease lease;
+  lease.token = GenerateLeaseToken(pid_);
+  lease.owner = owner_.empty() ? CurrentOwner() : owner_;
+  lease.pid = pid_;
+  lease.ttl_seconds = ttl_seconds;
+  lease.granted_at = UtcIsoForTime(now_sec);
+  lease.expires_at = UtcIsoForTime(expires_sec);
+  lease.expires_epoch_ms = expires_ms;
+
+  const fs::path sidecar = LeaseSidecarPath(path_);
+  const absl::Status status =
+      WriteTextAtomic(sidecar, SerializeLease(lease), pid_);
+  if (!status.ok()) {
+    return status;
+  }
+  active_lease_token_ = lease.token;
+  active_lease_deadline_ =
+      std::chrono::steady_clock::now() + std::chrono::seconds(ttl_seconds);
+  *out_token = lease.token;
+  return absl::OkStatus();
+}
+
+absl::Status ProjectEditorLock::ReacquireLease(std::string_view token) {
+  if (path_.empty()) {
+    return absl::FailedPreconditionError("no editor lock is acquired");
+  }
+  if (token.empty()) {
+    return absl::InvalidArgumentError("lease token must not be empty");
+  }
+  const fs::path sidecar = LeaseSidecarPath(path_);
+  auto text = ReadText(sidecar);
+  if (!text.ok()) {
+    if (!active_lease_token_.empty() && active_lease_token_ == token) {
+      active_lease_token_.clear();
+      active_lease_deadline_ = {};
+      return absl::DeadlineExceededError("editor lock lease has expired");
+    }
+    return absl::NotFoundError("no active editor lock lease to reacquire");
+  }
+  auto parsed = ParseLease(*text);
+  if (!parsed.ok()) {
+    return parsed.status();
+  }
+  if (parsed->token != token) {
+    return absl::PermissionDeniedError("editor lock lease token mismatch");
+  }
+  const bool expired =
+      parsed->expires_epoch_ms <= NowEpochMs() ||
+      (!active_lease_token_.empty() &&
+       std::chrono::steady_clock::now() >= active_lease_deadline_);
+  std::error_code ec;
+  fs::remove(sidecar, ec);
+  active_lease_token_.clear();
+  active_lease_deadline_ = {};
+  if (expired) {
+    return absl::DeadlineExceededError("editor lock lease had already expired");
+  }
+  return absl::OkStatus();
+}
+
 void ProjectEditorLock::Release() {
+  if (!path_.empty()) {
+    const fs::path sidecar = LeaseSidecarPath(path_);
+    if (auto text = ReadText(sidecar); text.ok()) {
+      auto lease = ParseLease(*text);
+      if (lease.ok() && lease->pid == pid_) {
+        std::error_code ec;
+        fs::remove(sidecar, ec);
+      }
+    }
+  }
+  active_lease_token_.clear();
+  active_lease_deadline_ = {};
   if (owns_file_ && !path_.empty()) {
     if (auto text = ReadText(path_); text.ok()) {
       auto record = ParseEditorLock(*text);
@@ -306,6 +573,7 @@ void ProjectEditorLock::Release() {
     }
   }
   path_.clear();
+  owner_.clear();
   pid_ = 0;
   owns_file_ = false;
 }

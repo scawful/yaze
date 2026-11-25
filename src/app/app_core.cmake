@@ -10,11 +10,14 @@
 # Dependencies: yaze_core_lib (foundational), yaze_util, yaze_gfx, SDL2, ImGui
 # ==============================================================================
 
+include(app/service/service_core.cmake)
+
 set(
   YAZE_APP_CORE_SRC
   # Note: controller.cc is built directly into the yaze executable (not this library)
   # because it depends on yaze_editor and yaze_gui, which would create a cycle:
   # yaze_agent -> yaze_app_core_lib -> yaze_editor -> yaze_agent
+  ${YAZE_APP_SERVICE_CORE_SRC}
   app/activity_file.cc
   app/application_instance.cc
   app/controller_screenshot.cc

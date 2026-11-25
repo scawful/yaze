@@ -224,6 +224,91 @@ TEST(ProjectEditorLockTest, ReleaseKeepsALockSomeoneElseRewrote) {
   EXPECT_EQ(ReadFile(path), other);
 }
 
+TEST(ProjectEditorLockTest, YieldLeaseBlocksSavesAndReacquireRestores) {
+  ScopedDir dir(yaze::test::UniqueTempPath("editor_lock_lease"));
+  const fs::path path = dir.path() / ".rom-editor.lock";
+  ProjectEditorLock lock;
+  ASSERT_TRUE(lock.Acquire(path, "scawful").ok());
+
+  std::string token;
+  ASSERT_TRUE(lock.YieldLease(30, &token).ok());
+  EXPECT_FALSE(token.empty());
+  EXPECT_TRUE(fs::exists(ProjectEditorLock::LeaseSidecarPath(path)));
+  EXPECT_TRUE(lock.IsLeaseActive());
+  EXPECT_EQ(lock.CheckSaveAllowed().code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  const auto active = ProjectEditorLock::ReadActiveLease(path);
+  ASSERT_TRUE(active.has_value());
+  EXPECT_EQ(active->token, token);
+  EXPECT_EQ(active->owner, "scawful");
+  EXPECT_EQ(active->ttl_seconds, 30);
+
+  // Overlapping yield while active fails.
+  std::string token2;
+  EXPECT_EQ(lock.YieldLease(10, &token2).code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Wrong token cannot reacquire.
+  EXPECT_EQ(lock.ReacquireLease("wrong-token").code(),
+            absl::StatusCode::kPermissionDenied);
+  EXPECT_TRUE(lock.IsLeaseActive());
+
+  // Matching token restores exclusive lock and unblocks saves.
+  ASSERT_TRUE(lock.ReacquireLease(token).ok());
+  EXPECT_FALSE(fs::exists(ProjectEditorLock::LeaseSidecarPath(path)));
+  EXPECT_FALSE(lock.IsLeaseActive());
+  EXPECT_TRUE(lock.CheckSaveAllowed().ok());
+  EXPECT_FALSE(ProjectEditorLock::ReadActiveLease(path).has_value());
+}
+
+TEST(ProjectEditorLockTest, ExpiredLeaseStopsBlockingSavesAndAllowsNewYield) {
+  ScopedDir dir(yaze::test::UniqueTempPath("editor_lock_lease_expiry"));
+  const fs::path path = dir.path() / ".rom-editor.lock";
+  ProjectEditorLock lock;
+  ASSERT_TRUE(lock.Acquire(path, "scawful").ok());
+
+  std::string token;
+  ASSERT_TRUE(lock.YieldLease(30, &token).ok());
+  const fs::path sidecar = ProjectEditorLock::LeaseSidecarPath(path);
+  // Rewrite sidecar with past expiry so expiry behavior runs deterministically.
+  WriteFile(sidecar, absl::StrFormat(
+                         "{\"token\":\"%s\",\"owner\":\"scawful\",\"pid\":%ld,"
+                         "\"ttl_seconds\":30,\"expires_epoch_ms\":1}",
+                         token, static_cast<long>(getpid())));
+
+  EXPECT_FALSE(lock.IsLeaseActive());
+  EXPECT_TRUE(lock.CheckSaveAllowed().ok());
+  EXPECT_FALSE(fs::exists(sidecar));
+
+  // New yield can now proceed cleanly after expiry.
+  std::string fresh_token;
+  ASSERT_TRUE(lock.YieldLease(15, &fresh_token).ok());
+  EXPECT_NE(fresh_token, token);
+  EXPECT_TRUE(lock.IsLeaseActive());
+
+  lock.Release();
+  EXPECT_FALSE(fs::exists(sidecar));
+}
+
+TEST(ProjectEditorLockTest, YieldLeaseRequiresAcquiredLockAndValidArgs) {
+  ProjectEditorLock lock;
+  std::string token;
+  EXPECT_EQ(lock.YieldLease(10, &token).code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(lock.ReacquireLease("tok").code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  ScopedDir dir(yaze::test::UniqueTempPath("editor_lock_lease_args"));
+  const fs::path path = dir.path() / ".rom-editor.lock";
+  ASSERT_TRUE(lock.Acquire(path, "scawful").ok());
+  EXPECT_EQ(lock.YieldLease(0, &token).code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(lock.YieldLease(10, nullptr).code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(lock.ReacquireLease("").code(), absl::StatusCode::kInvalidArgument);
+}
+
 #endif  // __APPLE__ || __linux__
 
 TEST(ProjectEditorLockTest, DescribeMatchesScript) {

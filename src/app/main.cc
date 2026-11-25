@@ -289,6 +289,12 @@ void EnsureMacGuiPath() {
 
 }  // namespace
 
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+namespace yaze::platform {
+std::string TakeCocoaStartupPath();
+}  // namespace yaze::platform
+#endif
+
 void TickFrame() {
   yaze::Application::Instance().Tick();
 }
@@ -497,16 +503,30 @@ int main(int argc, char** argv) {
     }
     if (!cli_open_target.empty()) {
       FLAGS_rom_file->SetValue(cli_open_target);
-    } else if (std::getenv("YAZE_APP_DATA_DIR") == nullptr &&
-               !(FLAGS_startup_welcome->specified() &&
-                 FLAGS_startup_welcome->Get() == "show")) {
-      const std::string last_project =
-          yaze::project::ReadGlobalLastProjectPath();
-      if (!last_project.empty()) {
-        std::error_code ec;
-        const auto descriptor = yaze::project::ProjectFileForPath(last_project);
-        if (std::filesystem::exists(descriptor, ec) && !ec) {
-          FLAGS_rom_file->SetValue(last_project);
+    } else {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+      // Receive any Finder/Dock Apple Event path (e.g. double-clicked .yazeproj)
+      // before falling back to last-session restore, applying [workspace] env
+      // vars, or inspecting [rom] editor_control=true.
+      yaze_initialize_cocoa();
+      const std::string cocoa_open_target =
+          yaze::platform::TakeCocoaStartupPath();
+      if (!cocoa_open_target.empty()) {
+        FLAGS_rom_file->SetValue(cocoa_open_target);
+      } else
+#endif
+          if (std::getenv("YAZE_APP_DATA_DIR") == nullptr &&
+              !(FLAGS_startup_welcome->specified() &&
+                FLAGS_startup_welcome->Get() == "show")) {
+        const std::string last_project =
+            yaze::project::ReadGlobalLastProjectPath();
+        if (!last_project.empty()) {
+          std::error_code ec;
+          const auto descriptor =
+              yaze::project::ProjectFileForPath(last_project);
+          if (std::filesystem::exists(descriptor, ec) && !ec) {
+            FLAGS_rom_file->SetValue(last_project);
+          }
         }
       }
     }
