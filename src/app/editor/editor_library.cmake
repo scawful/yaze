@@ -291,6 +291,7 @@ set(
   app/editor/system/session/background_command_task.cc
   app/editor/system/session/default_editor_factories.cc
   app/editor/system/session/hack_manifest_save_validation.cc
+  app/editor/overworld/entity/overworld_door_inspector.cc
 
 )
 

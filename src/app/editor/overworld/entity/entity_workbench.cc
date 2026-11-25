@@ -2,17 +2,21 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/str_format.h"
 
 #include "app/editor/core/panel_registration.h"
+#include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/entity/entity.h"
 #include "app/editor/overworld/entity/entity_mutation_service.h"
 #include "app/editor/overworld/entity/entity_operations.h"
+#include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
 #include "app/gui/canvas/item_context_menu.h"
@@ -71,6 +75,64 @@ std::optional<size_t> FindRecordRow(const std::vector<Record>& records,
       return i;
   }
   return std::nullopt;
+}
+
+zelda3::GameEntity* ResolveWorkbenchEntity(OverworldEditor& editor,
+                                           zelda3::GameEntity* entity) {
+  if (!entity ||
+      entity->entity_type_ != zelda3::GameEntity::EntityType::kExit) {
+    return entity;
+  }
+  auto* exits = editor.overworld().mutable_exits();
+  if (!exits) {
+    return entity;
+  }
+  auto* exit_ptr = static_cast<zelda3::OverworldExit*>(entity);
+  if (FindRecordRow(*exits, exit_ptr).has_value()) {
+    return entity;
+  }
+  const int row = entity->entity_id_;
+  if (row >= 0 && static_cast<size_t>(row) < exits->size()) {
+    return &exits->at(static_cast<size_t>(row));
+  }
+  return entity;
+}
+
+std::pair<ImVec2, int> ComputeNewEntranceTarget(OverworldEditor& editor) {
+  int map_id = editor.current_map_id();
+  int world = OverworldCanvasLayout::WorldForMap(map_id);
+  const auto& canvas = editor.ActiveOverworldCanvas();
+  const auto* nav = editor.ActiveCanvasNav();
+  const auto layout = editor.GetCanvasLayout();
+
+  ImVec2 world_pos;
+  if (nav != nullptr && nav->viewport_known() && canvas.global_scale() > 0.0f) {
+    const float scale = canvas.global_scale();
+    const ImVec2 viewport = nav->viewport_size();
+    const ImVec2 scroll = canvas.scrolling();
+    const ImVec2 canvas_center((-scroll.x + viewport.x * 0.5f) / scale,
+                               (-scroll.y + viewport.y * 0.5f) / scale);
+    const ImVec2 block_origin = layout.BlockOrigin(world);
+    world_pos = ImVec2(canvas_center.x - block_origin.x,
+                       canvas_center.y - block_origin.y);
+  } else {
+    const int local_map = (map_id >= 0x80)
+                              ? (map_id - 0x80)
+                              : (map_id % zelda3::kNumMapsPerWorld);
+    world_pos = ImVec2(static_cast<float>((local_map % 8) * 512 + 256),
+                       static_cast<float>((local_map / 8) * 512 + 256));
+  }
+
+  world_pos = ClampToOverworldBounds(SnapToEntityGrid(world_pos));
+  const int tile_map_x = std::clamp(static_cast<int>(world_pos.x) / 512, 0, 7);
+  const int tile_map_y = std::clamp(static_cast<int>(world_pos.y) / 512, 0, 7);
+  const int candidate_map =
+      world * zelda3::kNumMapsPerWorld + tile_map_y * 8 + tile_map_x;
+  if (candidate_map >= 0 &&
+      candidate_map < editor.overworld().materialized_map_count()) {
+    map_id = candidate_map;
+  }
+  return {world_pos, map_id};
 }
 
 template <typename Record, typename Notify>
@@ -529,6 +591,36 @@ absl::Status OverworldEditor::ApplyExitEdit(
         "Native entity editing is unavailable in preview");
   }
   auto* records = overworld_.mutable_exits();
+  if (entity_renderer_ && target == entity_renderer_->door_overlay_proxy()) {
+    const size_t proxy_row = entity_renderer_->door_overlay_exit_index();
+    entity_renderer_->ClearDoorOverlayDrag();
+    if (!records || proxy_row >= records->size()) {
+      return absl::NotFoundError("Select a current return table row");
+    }
+    zelda3::OverworldExit* real_exit = &records->at(proxy_row);
+    const auto prev_geom =
+        zelda3::DecodeExitDoorOverlay(*real_exit, &overworld_);
+    if (!prev_geom.has_door()) {
+      return absl::FailedPreconditionError(
+          "Selected return has no active door overlay");
+    }
+    zelda3::OverworldExit after = *real_exit;
+    zelda3::SetExitDoorOverlayFromWorldPos(&after, prev_geom.style, draft.x_,
+                                           draft.y_, &overworld_);
+    ASSIGN_OR_RETURN(auto built, BuildOverworldExitEdit(overworld_, *records,
+                                                        proxy_row, after));
+    return CommitRecordEdit(
+        *records, proxy_row, built, undo_manager_,
+        [this, target](zelda3::OverworldExit* value) {
+          if (current_entity_ == target || current_entity_ == value) {
+            current_entity_ = value;
+            edit_exit_ = *value;
+          }
+          NotifyEntityModified(value);
+        },
+        "Move exit door overlay");
+  }
+
   const auto row = FindRecordRow(*records, target);
   if (!row)
     return absl::NotFoundError("Select a current return table row");
@@ -776,26 +868,147 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
     ImGui::Separator();
   }
 
-  auto* active_entity = editor->current_entity();
+  // Entrance creation toolbar: works even when no entity is selected.
+  if (editor->overworld().is_loaded()) {
+    const auto& entrances = editor->overworld().entrances();
+    size_t used_slots = 0;
+    for (const auto& ent : entrances) {
+      if (!ent.deleted) {
+        ++used_slots;
+      }
+    }
+    const bool has_free_slot =
+        zelda3::FindFirstAvailableEntranceSlot(entrances).has_value();
+    if (ImGui::Button(ICON_MD_ADD_LOCATION " New Entrance")) {
+      if (auto* mutator = editor->entity_mutation_service()) {
+        const auto [spawn_pos, target_map] = ComputeNewEntranceTarget(*editor);
+        auto res = mutator->InsertEntity("entrance", spawn_pos, target_map,
+                                         editor->game_state());
+        if (res.ok() && res.entity) {
+          editor->SetCurrentEntity(res.entity);
+          editor->NotifyEntityModified(res.entity);
+          pending_open_editor_entity_ = res.entity;
+        } else {
+          editor->insert_error() = !res.error_message.empty()
+                                       ? res.error_message
+                                       : std::string(res.status.message());
+        }
+      }
+    }
+    ImGui::SameLine();
+    if (has_free_slot) {
+      ImGui::TextDisabled("%zu / %zu slots", used_slots, entrances.size());
+    } else {
+      gui::StyleColorGuard warn_guard(ImGuiCol_Text, gui::GetWarningColor());
+      ImGui::Text("%zu / %zu slots (full)", used_slots, entrances.size());
+    }
+    ImGui::Separator();
+  }
+
+  auto* active_entity =
+      ResolveWorkbenchEntity(*editor, editor->current_entity());
+  if (active_entity != editor->current_entity()) {
+    editor->SetCurrentEntity(active_entity);
+  }
   if (active_entity == nullptr) {
     ImGui::TextDisabled(tr("No entity selected"));
-    return;
+  } else {
+    ImGui::Text(tr("Type: %s"),
+                GetEntityTypeLabel(active_entity->entity_type_));
+    ImGui::Separator();
+
+    DrawNativeEndpointBinding(*editor, active_entity);
+
+    if (active_entity->entity_type_ == zelda3::GameEntity::EntityType::kExit) {
+      auto* exit_ptr = static_cast<zelda3::OverworldExit*>(active_entity);
+      const auto geom =
+          zelda3::DecodeExitDoorOverlay(*exit_ptr, &editor->overworld());
+      gui::TextWithSeparators("Door Overlay");
+      int style_idx = static_cast<int>(geom.style);
+      const std::array<const char*, 5> kStyleNames = {
+          "None", "Wooden", "Bombable", "Sanctuary", "Castle / Palace"};
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
+      if (ImGui::Combo("Door Style", &style_idx, kStyleNames.data(),
+                       static_cast<int>(kStyleNames.size()))) {
+        zelda3::OverworldExit draft = *exit_ptr;
+        const auto target_style =
+            static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
+        if (target_style == zelda3::ExitDoorOverlayStyle::kNone) {
+          draft.door_type_1_ = 0;
+          draft.door_type_2_ = 0;
+        } else if (!geom.has_door()) {
+          zelda3::SnapExitDoorOverlayToExit(&draft, target_style,
+                                            &editor->overworld());
+        } else {
+          zelda3::EncodeExitDoorOverlay(target_style, geom.local_tile_x,
+                                        geom.local_tile_y, &draft.door_type_1_,
+                                        &draft.door_type_2_);
+        }
+        const auto status = editor->ApplyExitEdit(exit_ptr, draft);
+        if (!status.ok()) {
+          editor->insert_error() = std::string(status.message());
+        }
+      }
+
+      if (geom.has_door()) {
+        int max_x = 63;
+        int max_y = 63;
+        zelda3::GetExitAreaTileBounds(geom.parent_map_id, &editor->overworld(),
+                                      &max_x, &max_y);
+        int tile_x = geom.local_tile_x;
+        int tile_y = geom.local_tile_y;
+        bool moved = false;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        moved |= ImGui::InputInt("Door X", &tile_x);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        moved |= ImGui::InputInt("Door Y", &tile_y);
+        if (moved) {
+          zelda3::OverworldExit draft = *exit_ptr;
+          zelda3::EncodeExitDoorOverlay(
+              geom.style, std::clamp(tile_x, 0, max_x),
+              std::clamp(tile_y, 0, max_y), &draft.door_type_1_,
+              &draft.door_type_2_);
+          const auto status = editor->ApplyExitEdit(exit_ptr, draft);
+          if (!status.ok()) {
+            editor->insert_error() = std::string(status.message());
+          }
+        }
+        ImGui::TextDisabled("World px (%d, %d) · D1 $%04X · D2 $%04X",
+                            geom.world_x, geom.world_y, exit_ptr->door_type_1_,
+                            exit_ptr->door_type_2_);
+        if (ImGui::Button(ICON_MD_CENTER_FOCUS_STRONG " Locate Door")) {
+          editor->LocateOverworldTile(geom.parent_map_id, geom.world_x / 16,
+                                      geom.world_y / 16);
+        }
+        ImGui::SameLine();
+      }
+      if (ImGui::Button(ICON_MD_MY_LOCATION " Snap Door to Exit")) {
+        zelda3::OverworldExit draft = *exit_ptr;
+        zelda3::SnapExitDoorOverlayToExit(&draft,
+                                          zelda3::ExitDoorOverlayStyle::kWooden,
+                                          &editor->overworld());
+        const auto status = editor->ApplyExitEdit(exit_ptr, draft);
+        if (!status.ok()) {
+          editor->insert_error() = std::string(status.message());
+        }
+      }
+      ImGui::Separator();
+    }
+
+    if (ImGui::Button(ICON_MD_SETTINGS " Open Popup Editor")) {
+      pending_open_editor_entity_ = active_entity;
+    }
   }
 
-  ImGui::Text(tr("Type: %s"), GetEntityTypeLabel(active_entity->entity_type_));
   ImGui::Separator();
-
-  DrawNativeEndpointBinding(*editor, active_entity);
-
-  if (ImGui::Button(ICON_MD_SETTINGS " Open Popup Editor")) {
-    OpenEditorFor(active_entity);
-  }
+  door_inspector_.Draw(*editor);
 }
 
 void OverworldEntityWorkbench::SetActiveEntity(zelda3::GameEntity* entity) {
   const auto ctx = CurrentOverworldWindowContext();
   if (ctx) {
-    ctx.editor->SetCurrentEntity(entity);
+    ctx.editor->SetCurrentEntity(ResolveWorkbenchEntity(*ctx.editor, entity));
   }
 }
 
@@ -805,6 +1018,7 @@ void OverworldEntityWorkbench::OpenEditorFor(zelda3::GameEntity* entity) {
     return;
 
   auto* editor = ctx.editor;
+  entity = ResolveWorkbenchEntity(*editor, entity);
   editor->SetCurrentEntity(entity);
   editing_entity_ = entity;
 
@@ -844,7 +1058,7 @@ void OverworldEntityWorkbench::OpenContextMenuFor(zelda3::GameEntity* entity) {
   if (!ctx || !entity) {
     return;
   }
-  ctx.editor->SetCurrentEntity(entity);
+  ctx.editor->SetCurrentEntity(ResolveWorkbenchEntity(*ctx.editor, entity));
   ImGui::OpenPopup(kContextMenuPopupId);
 }
 
@@ -854,6 +1068,16 @@ void OverworldEntityWorkbench::DrawPopups() {
     return;
 
   auto* editor = ctx.editor;
+  if (pending_open_editor_entity_ != nullptr) {
+    auto* target = pending_open_editor_entity_;
+    pending_open_editor_entity_ = nullptr;
+    OpenEditorFor(target);
+  }
+  if (!editor->insert_error().empty() &&
+      !ImGui::IsPopupOpen("Entity Edit Error") &&
+      !ImGui::IsPopupOpen("Entity Insert Error")) {
+    ImGui::OpenPopup("Entity Edit Error");
+  }
   auto* editing_entity = editing_entity_;
 
   zelda3::GameEntity* entity_to_edit = nullptr;
@@ -876,7 +1100,8 @@ void OverworldEntityWorkbench::DrawPopups() {
     ImGui::EndPopup();
   }
 
-  if (DrawExitEditorPopup(editor->edit_exit(), &exit_popup_state_)) {
+  if (DrawExitEditorPopup(editor->edit_exit(), &exit_popup_state_,
+                          &editor->overworld())) {
     if (editing_entity &&
         editing_entity->entity_type_ == zelda3::GameEntity::EntityType::kExit) {
       const auto status = editor->ApplyExitEdit(
@@ -952,8 +1177,10 @@ void OverworldEntityWorkbench::DrawPopups() {
   if (ImGui::BeginPopupModal("Entity Edit Error", nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::TextWrapped("%s", editor->insert_error().c_str());
-    if (ImGui::Button(tr("OK")))
+    if (ImGui::Button(tr("OK"))) {
+      editor->insert_error().clear();
       ImGui::CloseCurrentPopup();
+    }
     ImGui::EndPopup();
   }
 

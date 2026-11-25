@@ -6,6 +6,7 @@
 #include <string>
 
 #include "app/editor/overworld/entity/entity.h"
+#include "app/editor/overworld/entity/overworld_door_inspector.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "imgui/imgui.h"
@@ -72,9 +73,11 @@ class OverworldEntityWorkbench : public WindowContent {
       "##OverworldEntityContextMenu";
 
   zelda3::GameEntity* editing_entity_ = nullptr;
+  zelda3::GameEntity* pending_open_editor_entity_ = nullptr;
   ExitEditorPopupState exit_popup_state_;
   SpriteEditorPopupState sprite_popup_state_;
   std::optional<zelda3::SpecialEntranceInspection> special_entrances_;
+  OverworldDoorInspector door_inspector_;
   const Rom* inspected_rom_ = nullptr;
   const uint8_t* inspected_rom_data_ = nullptr;
   std::string inspected_filename_;

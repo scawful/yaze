@@ -1,5 +1,6 @@
 #include "overworld_entity_renderer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -8,6 +9,7 @@
 #include "app/editor/overworld/entity/fly_location_layer.h"
 #include "app/editor/overworld/entity/overworld_entity_labels.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/canvas/canvas_draw.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
@@ -58,6 +60,46 @@ gui::CanvasRuntime OffsetRuntime(const gui::CanvasRuntime& rt,
   shifted.scrolling.y += block_origin.y * rt.scale;
   return shifted;
 }
+
+bool IsPointInWorldRect(const gui::CanvasRuntime& rt, int world_x, int world_y,
+                        int width_px, int height_px) {
+  if (!ImGui::GetCurrentContext()) {
+    return false;
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
+                      rt.canvas_p0.y + rt.scrolling.y);
+  const ImVec2 mouse_pos(io.MousePos.x - origin.x, io.MousePos.y - origin.y);
+  const float min_x = static_cast<float>(world_x) * rt.scale;
+  const float min_y = static_cast<float>(world_y) * rt.scale;
+  const float max_x = static_cast<float>(world_x + width_px) * rt.scale;
+  const float max_y = static_cast<float>(world_y + height_px) * rt.scale;
+  return mouse_pos.x >= min_x && mouse_pos.x <= max_x && mouse_pos.y >= min_y &&
+         mouse_pos.y <= max_y;
+}
+
+void DrawDashedScreenLine(ImDrawList* draw_list, ImVec2 p0, ImVec2 p1,
+                          ImU32 color, float thickness = 1.5f) {
+  if (!draw_list) {
+    return;
+  }
+  const float dx = p1.x - p0.x;
+  const float dy = p1.y - p0.y;
+  const float length = std::hypot(dx, dy);
+  if (length < 1.0f) {
+    return;
+  }
+  const float ux = dx / length;
+  const float uy = dy / length;
+  constexpr float kDashLen = 6.0f;
+  constexpr float kGapLen = 4.0f;
+  for (float dist = 0.0f; dist < length; dist += kDashLen + kGapLen) {
+    const float end = std::min(dist + kDashLen, length);
+    draw_list->AddLine(ImVec2(p0.x + ux * dist, p0.y + uy * dist),
+                       ImVec2(p0.x + ux * end, p0.y + uy * end), color,
+                       thickness);
+  }
+}
 }  // namespace
 
 // =============================================================================
@@ -85,17 +127,114 @@ void OverworldEntityRenderer::DrawEntrancesForWorld(
 
 void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
                                                 int world) {
+  if (ImGui::GetCurrentContext() &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    door_overlay_drag_candidate_ = false;
+  }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const bool allow_door_interaction =
+      canvas_ && canvas_->usage_mode() == gui::CanvasUsage::kEntityManipulation;
   const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
   int i = 0;
   for (auto& each : *overworld_->mutable_exits()) {
     if (OverworldCanvasLayout::WorldForMap(each.map_id_) == world &&
         !each.deleted_) {
+      each.entity_id_ = i;
       gui::DrawRect(rt, each.x_, each.y_, 16, 16,
                     MarkerColor(EntityType::kExit));
-      if (IsMouseHoveringOverEntity(each, rt)) {
+      const bool hovering_exit = IsMouseHoveringOverEntity(each, rt);
+      if (hovering_exit) {
         hovered_entity_ = &each;
       }
-      each.entity_id_ = i;
+
+      const auto base_geom = zelda3::DecodeExitDoorOverlay(each, overworld_);
+      if (base_geom.has_door()) {
+        zelda3::ExitDoorOverlayGeometry draw_geom = base_geom;
+        const bool is_dragging_this_door =
+            door_overlay_drag_candidate_ &&
+            static_cast<size_t>(i) == door_overlay_exit_index_ &&
+            (door_overlay_proxy_.x_ !=
+                 static_cast<int>(door_overlay_start_pos_.x) ||
+             door_overlay_proxy_.y_ !=
+                 static_cast<int>(door_overlay_start_pos_.y));
+        if (is_dragging_this_door) {
+          zelda3::OverworldExit preview_exit = each;
+          zelda3::SetExitDoorOverlayFromWorldPos(
+              &preview_exit, base_geom.style, door_overlay_proxy_.x_,
+              door_overlay_proxy_.y_, overworld_);
+          draw_geom = zelda3::DecodeExitDoorOverlay(preview_exit, overworld_);
+        }
+
+        const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
+                            rt.canvas_p0.y + rt.scrolling.y);
+        const ImVec2 exit_center(
+            origin.x + (static_cast<float>(each.x_) + 8.0f) * rt.scale,
+            origin.y + (static_cast<float>(each.y_) + 8.0f) * rt.scale);
+        const ImVec2 door_center(
+            origin.x + (static_cast<float>(draw_geom.world_x) +
+                        static_cast<float>(draw_geom.width_px) * 0.5f) *
+                           rt.scale,
+            origin.y + (static_cast<float>(draw_geom.world_y) +
+                        static_cast<float>(draw_geom.height_px) * 0.5f) *
+                           rt.scale);
+
+        ImVec4 door_fill = static_cast<ImVec4>(theme.warning);
+        door_fill.w = 0.28f;
+        ImVec4 door_line = static_cast<ImVec4>(theme.warning);
+        door_line.w = 0.92f;
+        const ImU32 door_line_u32 = ImGui::ColorConvertFloat4ToU32(door_line);
+
+        DrawDashedScreenLine(rt.draw_list, exit_center, door_center,
+                             door_line_u32, 1.5f);
+        gui::DrawRect(rt, draw_geom.world_x, draw_geom.world_y,
+                      draw_geom.width_px, draw_geom.height_px, door_fill);
+        gui::DrawOutline(rt, draw_geom.world_x, draw_geom.world_y,
+                         draw_geom.width_px, draw_geom.height_px,
+                         door_line_u32);
+
+        if (rt.draw_list) {
+          const float tab_size = std::max(4.0f, 5.0f * rt.scale);
+          const ImVec2 tab_max(
+              origin.x +
+                  static_cast<float>(draw_geom.world_x + draw_geom.width_px) *
+                      rt.scale,
+              origin.y + static_cast<float>(draw_geom.world_y) * rt.scale +
+                  tab_size);
+          const ImVec2 tab_min(tab_max.x - tab_size, tab_max.y - tab_size);
+          rt.draw_list->AddRectFilled(tab_min, tab_max, door_line_u32);
+        }
+
+        if (draw_labels) {
+          gui::DrawText(rt,
+                        absl::StrFormat("Door (%d,%d)", draw_geom.local_tile_x,
+                                        draw_geom.local_tile_y),
+                        draw_geom.world_x,
+                        draw_geom.world_y + draw_geom.height_px + 2);
+        }
+
+        const bool hovering_door =
+            !door_overlay_drag_candidate_ && rt.hovered &&
+            IsPointInWorldRect(rt, draw_geom.world_x, draw_geom.world_y,
+                               draw_geom.width_px, draw_geom.height_px);
+        const bool shift_held =
+            ImGui::GetCurrentContext() && ImGui::GetIO().KeyShift;
+        if (hovering_door && (!hovering_exit || shift_held)) {
+          door_overlay_proxy_ = each;
+          door_overlay_proxy_.entity_id_ = i;
+          door_overlay_proxy_.x_ = base_geom.world_x;
+          door_overlay_proxy_.y_ = base_geom.world_y;
+          door_overlay_exit_index_ = static_cast<size_t>(i);
+          door_overlay_start_pos_ =
+              ImVec2(static_cast<float>(base_geom.world_x),
+                     static_cast<float>(base_geom.world_y));
+          hovered_entity_ = &door_overlay_proxy_;
+          if (allow_door_interaction && ImGui::GetCurrentContext() &&
+              ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            door_overlay_drag_candidate_ = true;
+          }
+        }
+      }
+
       if (draw_labels) {
         std::string label = util::HexByte(i);
         if (const auto name = OverworldExitDisplayName(each.room_id_)) {

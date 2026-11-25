@@ -132,6 +132,7 @@ set(
   zelda3/sprite/sprite_state_graph.cc
   zelda3/zelda3_labels.cc
   zelda3/zelda3_version.cc
+  zelda3/overworld/overworld_door_catalog.cc
   # Draw routine modules (Phase 2 modularization)
 )
 

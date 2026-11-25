@@ -9,6 +9,7 @@
 #include "absl/status/statusor.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
 #include "imgui/imgui.h"
+#include "zelda3/overworld/overworld_door_catalog.h"
 #include "zelda3/overworld/overworld_item.h"
 
 namespace yaze {
@@ -70,6 +71,16 @@ class EntityMutationService {
    */
   zelda3::OverworldItem* ResolveNextSelection(
       const zelda3::OverworldItem& anchor_identity);
+
+  /**
+   * @brief Commit an undoable OverworldDoorCatalog + ROM edit.
+   */
+  absl::Status CommitDoorCatalogEdit(const zelda3::OverworldDoorCatalog& before,
+                                     const zelda3::OverworldDoorCatalog& after,
+                                     zelda3::OverworldDoorCatalog* live_catalog,
+                                     const std::string& description);
+
+  UndoManager* history() const { return history_; }
 
  private:
   zelda3::Overworld& overworld_;

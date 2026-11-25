@@ -109,8 +109,11 @@ struct ExitEditorPopupState {
   // Fancy door: None = 0, Sanctuary = 1, Palace = 2
   int fancy_door_type = 0;
 
+  int door_overlay_style = 0;
   int x_pos = 0;
   int y_pos = 0;
+  uint16_t synced_door_type_1 = 0;
+  uint16_t synced_door_type_2 = 0;
 
   // Special overworld exit properties
   int center_y = 0;
@@ -130,11 +133,21 @@ struct ExitEditorPopupState {
   bool special_exit = false;
   bool show_properties = false;
 
-  void ResetFrom(const zelda3::OverworldExit& exit) {
+  void SyncDoorOverlayFrom(const zelda3::OverworldExit& exit,
+                           const zelda3::Overworld* overworld = nullptr) {
+    const auto geom = zelda3::DecodeExitDoorOverlay(exit, overworld);
+    door_overlay_style = static_cast<int>(geom.style);
+    x_pos = geom.local_tile_x;
+    y_pos = geom.local_tile_y;
     door_type = exit.door_type_1_;
     fancy_door_type = exit.door_type_2_;
-    x_pos = 0;
-    y_pos = 0;
+    synced_door_type_1 = exit.door_type_1_;
+    synced_door_type_2 = exit.door_type_2_;
+  }
+
+  void ResetFrom(const zelda3::OverworldExit& exit,
+                 const zelda3::Overworld* overworld = nullptr) {
+    SyncDoorOverlayFrom(exit, overworld);
     center_y = 0;
     center_x = 0;
     unk1 = 0;
@@ -159,7 +172,8 @@ bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance,
                                 const char* hole_lock_reason = nullptr);
 
 bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
-                         ExitEditorPopupState* state);
+                         ExitEditorPopupState* state,
+                         const zelda3::Overworld* overworld = nullptr);
 
 bool DrawItemEditorPopup(zelda3::OverworldItem& item);
 

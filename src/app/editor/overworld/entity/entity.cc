@@ -1,6 +1,7 @@
 #include "app/editor/overworld/entity/entity.h"
 #include "util/i18n/tr.h"
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <string>
@@ -146,7 +147,8 @@ bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance,
 }
 
 bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
-                         ExitEditorPopupState* state) {
+                         ExitEditorPopupState* state,
+                         const zelda3::Overworld* overworld) {
   if (!state) {
     return false;
   }
@@ -155,7 +157,10 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
           gui::MakePopupId(gui::EditorNames::kOverworld, "Exit Editor").c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
     if (ImGui::IsWindowAppearing()) {
-      state->ResetFrom(exit);
+      state->ResetFrom(exit, overworld);
+    } else if (exit.door_type_1_ != state->synced_door_type_1 ||
+               exit.door_type_2_ != state->synced_door_type_2) {
+      state->SyncDoorOverlayFrom(exit, overworld);
     }
 
     gui::InputHexWord("Room", &exit.room_id_);
@@ -216,47 +221,78 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
       Text(tr("Game coords: (%d, %d)"), exit.game_x_, exit.game_y_);
     }
 
-    gui::TextWithSeparators("Advanced Door/Exit Controls");
+    gui::TextWithSeparators("Door Overlay Position");
 
-    int selected_door_type = static_cast<int>(GetExitDoorType(exit));
+    const auto prev_geom = zelda3::DecodeExitDoorOverlay(exit, overworld);
+    int style_idx = static_cast<int>(prev_geom.style);
     bool door_changed = false;
-    door_changed |=
-        ImGui::RadioButton(tr("None##ExitDoorType"), &selected_door_type,
-                           static_cast<int>(ExitDoorType::kNone));
+    door_changed |= ImGui::RadioButton(
+        tr("None##ExitDoorType"), &style_idx,
+        static_cast<int>(zelda3::ExitDoorOverlayStyle::kNone));
     SameLine();
-    door_changed |=
-        ImGui::RadioButton(tr("Wooden##ExitDoorType"), &selected_door_type,
-                           static_cast<int>(ExitDoorType::kWooden));
+    door_changed |= ImGui::RadioButton(
+        tr("Wooden##ExitDoorType"), &style_idx,
+        static_cast<int>(zelda3::ExitDoorOverlayStyle::kWooden));
     SameLine();
-    door_changed |=
-        ImGui::RadioButton(tr("Bombable##ExitDoorType"), &selected_door_type,
-                           static_cast<int>(ExitDoorType::kBombable));
+    door_changed |= ImGui::RadioButton(
+        tr("Bombable##ExitDoorType"), &style_idx,
+        static_cast<int>(zelda3::ExitDoorOverlayStyle::kBombable));
     SameLine();
-    door_changed |=
-        ImGui::RadioButton(tr("Sanctuary##ExitDoorType"), &selected_door_type,
-                           static_cast<int>(ExitDoorType::kSanctuary));
+    door_changed |= ImGui::RadioButton(
+        tr("Sanctuary##ExitDoorType"), &style_idx,
+        static_cast<int>(zelda3::ExitDoorOverlayStyle::kSanctuary));
     SameLine();
-    door_changed |=
-        ImGui::RadioButton(tr("Palace##ExitDoorType"), &selected_door_type,
-                           static_cast<int>(ExitDoorType::kPalace));
+    door_changed |= ImGui::RadioButton(
+        tr("Palace##ExitDoorType"), &style_idx,
+        static_cast<int>(zelda3::ExitDoorOverlayStyle::kPalace));
+
+    const auto target_style =
+        static_cast<zelda3::ExitDoorOverlayStyle>(style_idx);
     if (door_changed) {
-      SetExitDoorType(exit, static_cast<ExitDoorType>(selected_door_type));
+      if (target_style == zelda3::ExitDoorOverlayStyle::kNone) {
+        exit.door_type_1_ = 0;
+        exit.door_type_2_ = 0;
+      } else if (!prev_geom.has_door()) {
+        zelda3::SnapExitDoorOverlayToExit(&exit, target_style, overworld);
+      } else {
+        zelda3::EncodeExitDoorOverlay(target_style, state->x_pos, state->y_pos,
+                                      &exit.door_type_1_, &exit.door_type_2_);
+      }
+      state->SyncDoorOverlayFrom(exit, overworld);
     }
-    state->door_type = exit.door_type_1_;
-    state->fancy_door_type = exit.door_type_2_;
 
-    // If normal door type is not None, input positions
-    if (state->door_type != 0) {
-      gui::InputHex("Door X pos", &state->x_pos);
-      gui::InputHex("Door Y pos", &state->y_pos);
+    const auto current_geom = zelda3::DecodeExitDoorOverlay(exit, overworld);
+    if (current_geom.has_door()) {
+      int max_tile_x = 63;
+      int max_tile_y = 63;
+      zelda3::GetExitAreaTileBounds(current_geom.parent_map_id, overworld,
+                                    &max_tile_x, &max_tile_y);
+      const float field_width = ImGui::GetFontSize() * 5.5f;
+      bool pos_changed = false;
+      ImGui::SetNextItemWidth(field_width);
+      pos_changed |= ImGui::InputInt("Door Tile X", &state->x_pos);
+      SameLine();
+      ImGui::SetNextItemWidth(field_width);
+      pos_changed |= ImGui::InputInt("Door Tile Y", &state->y_pos);
+      if (pos_changed) {
+        state->x_pos = std::clamp(state->x_pos, 0, max_tile_x);
+        state->y_pos = std::clamp(state->y_pos, 0, max_tile_y);
+        zelda3::EncodeExitDoorOverlay(current_geom.style, state->x_pos,
+                                      state->y_pos, &exit.door_type_1_,
+                                      &exit.door_type_2_);
+        state->SyncDoorOverlayFrom(exit, overworld);
+      }
+      Text(tr("World px: (%d, %d)  Raw D1:$%04X D2:$%04X"),
+           current_geom.world_x, current_geom.world_y, exit.door_type_1_,
+           exit.door_type_2_);
+    } else {
+      Text(tr("Raw D1:$%04X D2:$%04X (Disabled)"), exit.door_type_1_,
+           exit.door_type_2_);
     }
-
-    // If fancy door type is not None, input positions
-    if (state->fancy_door_type != 0) {
-      // Placeholder for fancy door's X position
-      gui::InputHex("Fancy Door X pos", &state->x_pos);
-      // Placeholder for fancy door's Y position
-      gui::InputHex("Fancy Door Y pos", &state->y_pos);
+    if (Button(ICON_MD_MY_LOCATION " Snap Door to Exit")) {
+      zelda3::SnapExitDoorOverlayToExit(
+          &exit, zelda3::ExitDoorOverlayStyle::kWooden, overworld);
+      state->SyncDoorOverlayFrom(exit, overworld);
     }
 
     Checkbox(tr("Special exit"), &state->special_exit);
