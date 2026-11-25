@@ -50,6 +50,16 @@ float ButtonWidth(const char* label) {
          ImGui::GetStyle().FramePadding.x * 2.0f;
 }
 
+float CheckboxWidth(const char* label) {
+  return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+         ImGui::CalcTextSize(label, nullptr, true).x;
+}
+
+const char* ResponsiveButtonLabel(const char* full, const char* compact) {
+  const float avail = ImGui::GetContentRegionAvail().x;
+  return (avail > 1.0f && ButtonWidth(full) > avail) ? compact : full;
+}
+
 bool CanFitSameLine(float next_width, float spacing = -1.0f) {
   const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
   const float line_right =
@@ -351,7 +361,14 @@ void OracleValidationPanel::DrawOptions() {
     min_d6_track_rooms_ = 0;
   }
 
-  ImGui::SeparatorText(tr("Preflight options"));
+  const char* preflight_sep =
+      (ImGui::GetContentRegionAvail().x > 1.0f &&
+       ImGui::CalcTextSize(tr("Preflight options")).x +
+               ImGui::GetStyle().SeparatorTextPadding.x * 2.0f >
+           ImGui::GetContentRegionAvail().x)
+          ? tr("Preflight")
+          : tr("Preflight options");
+  ImGui::SeparatorText(preflight_sep);
   ImGui::SetNextItemWidth(
       ResponsiveLabeledItemWidth(tr("Required rooms"), 13.0f));
   ImGui::InputText(tr("Required rooms"), &required_collision_rooms_);
@@ -378,7 +395,14 @@ void OracleValidationPanel::DrawOptions() {
   ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Baseline"), 18.0f));
   ImGui::InputText(tr("Baseline"), &baseline_path_);
 
-  ImGui::Checkbox(tr("Write report file"), &write_report_);
+  const std::string write_report_full =
+      std::string(tr("Write report file")) + "###WriteReportFile";
+  const char* write_report_label = (ImGui::GetContentRegionAvail().x > 1.0f &&
+                                    CheckboxWidth(tr("Write report file")) >
+                                        ImGui::GetContentRegionAvail().x)
+                                       ? "Write report###WriteReportFile"
+                                       : write_report_full.c_str();
+  ImGui::Checkbox(write_report_label, &write_report_);
   if (write_report_) {
     ImGui::SetNextItemWidth(
         ResponsiveLabeledItemWidth(tr("Report path"), 18.0f));
@@ -392,15 +416,23 @@ void OracleValidationPanel::DrawActionButtons() {
       (rom == nullptr || !rom->is_loaded()) && rom_path_.empty();
   {
     gui::DisabledScope disabled(rom_missing || running_);
-    if (ImGui::Button(tr("Run Structural Smoke"))) {
+    const char* smoke_label =
+        ResponsiveButtonLabel("Run Structural Smoke###RunStructural",
+                              "Structural Smoke###RunStructural");
+    if (ImGui::Button(smoke_label)) {
       LaunchRun(oracle_validation::RunMode::kStructural);
     }
-    SameLineIfFits(ButtonWidth(tr("Run Strict Readiness")));
-    if (ImGui::Button(tr("Run Strict Readiness"))) {
+    const char* strict_label = ResponsiveButtonLabel(
+        "Run Strict Readiness###RunStrict", "Strict Readiness###RunStrict");
+    SameLineIfFits(ButtonWidth(strict_label));
+    if (ImGui::Button(strict_label)) {
       LaunchRun(oracle_validation::RunMode::kStrictReadiness);
     }
-    SameLineIfFits(ButtonWidth(tr("Run Oracle Preflight")));
-    if (ImGui::Button(tr("Run Oracle Preflight"))) {
+    const char* preflight_label =
+        ResponsiveButtonLabel("Run Oracle Preflight###RunPreflight",
+                              "Oracle Preflight###RunPreflight");
+    SameLineIfFits(ButtonWidth(preflight_label));
+    if (ImGui::Button(preflight_label)) {
       LaunchRun(oracle_validation::RunMode::kPreflight);
     }
     SameLineIfFits(ButtonWidth(tr("Run Doctor")));

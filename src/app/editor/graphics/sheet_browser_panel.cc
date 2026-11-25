@@ -2257,22 +2257,30 @@ void SheetBrowserPanel::DrawSearchBar() {
     HOVER_HINT("Expanded global sheets ($DF-$FE)");
   }
 
-  // Compact drag mode selector: whole sheet card vs direct 8x8 / 16x16 subset.
+  // Compact drag mode selector: keep inline with filter pills when space allows
+  // so narrow docks keep maximum height for the sheet grid.
   {
     const float row_right =
         ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding,
+                                 ImVec2(6.0f, 0.0f));
+    gui::StyleVarGuard sp_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 3.0f));
+    const float sp_x = ImGui::GetStyle().ItemSpacing.x;
+    const float pad_x2 = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float drag_w = ImGui::CalcTextSize(tr("Drag:")).x;
+    const float pills_min_w =
+        drag_w + sp_x + ImGui::CalcTextSize("Sheet", nullptr, true).x + pad_x2 +
+        sp_x + ImGui::CalcTextSize("8x8", nullptr, true).x + pad_x2 + sp_x +
+        ImGui::CalcTextSize("16x16", nullptr, true).x + pad_x2;
+    if (ImGui::GetItemRectMax().x + sp_x * 2.0f + pills_min_w <= row_right) {
+      ImGui::SameLine();
+    }
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", tr("Drag:"));
-    gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding,
-                                 ImVec2(6.0f, 2.0f));
-    gui::StyleVarGuard sp_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 3.0f));
     auto draw_drag_pill = [&](const char* label, ThumbnailDragMode target,
                               const char* hint) {
-      const float pill_w = ImGui::CalcTextSize(label).x +
-                           ImGui::GetStyle().FramePadding.x * 2.0f;
-      if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
-              pill_w <=
-          row_right) {
+      const float pill_w = ImGui::CalcTextSize(label, nullptr, true).x + pad_x2;
+      if (ImGui::GetItemRectMax().x + sp_x + pill_w <= row_right) {
         ImGui::SameLine();
       }
       const bool active = (thumbnail_drag_mode_ == target);

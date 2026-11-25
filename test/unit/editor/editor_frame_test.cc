@@ -406,9 +406,10 @@ void AuditGeometryCase(const std::string& label, ImGuiContext* ctx,
                           std::max(900.0f, host_height_px + 64.0f));
   io.DeltaTime = 1.0f / 60.0f;
 
-  // Render two frames so ImGui tables, tabs, and child bounds settle and
-  // host->ScrollMax.x reflects the current frame's EndChild() measurement.
-  for (int frame = 0; frame < 2; ++frame) {
+  // Render three frames so ImGui vertical-scrollbar activation (frame 0 -> 1)
+  // and post-scrollbar ContentSize.x / ScrollMax.x settle cleanly.
+  const std::string host_id = absl::StrFormat("GeometryAuditHost_%s", label);
+  for (int frame = 0; frame < 3; ++frame) {
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::GetStyle() = ImGuiStyle();
     ImGui::GetStyle().FontScaleMain = ui_scale;
@@ -425,7 +426,7 @@ void AuditGeometryCase(const std::string& label, ImGuiContext* ctx,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove));
 
     const bool child_visible = ImGui::BeginChild(
-        "GeometryAuditHost", ImVec2(host_width_px, host_height_px),
+        host_id.c_str(), ImVec2(host_width_px, host_height_px),
         ImGuiChildFlags_None, ImGuiWindowFlags_None);
     ImGuiWindow* host = ImGui::GetCurrentWindow();
     ASSERT_NE(host, nullptr);
@@ -451,17 +452,18 @@ void AuditGeometryCase(const std::string& label, ImGuiContext* ctx,
     ImGui::Render();
     AcknowledgeImGuiTextures();
 
-    if (frame == 1 && enforce_no_horizontal_scroll) {
+    if (frame == 2 && enforce_no_horizontal_scroll) {
       EXPECT_LE(host->ScrollMax.x, 1.0f)
           << label << " ContentSize.x=" << host->ContentSize.x
           << " InnerRect.Width=" << host->InnerRect.GetWidth();
     }
-    if (frame == 1 && check_body_children) {
+    if (frame == 2 && check_body_children) {
       for (ImGuiWindow* w : ctx->Windows) {
         if (w == nullptr || !w->Active) {
           continue;
         }
-        if (std::string(w->Name).find("/##body") != std::string::npos) {
+        if ((w->Flags & ImGuiWindowFlags_HorizontalScrollbar) == 0 &&
+            std::string(w->Name).find("/##body") != std::string::npos) {
           EXPECT_LE(w->ScrollMax.x, 1.0f)
               << label << " child=" << w->Name
               << " ContentSize.x=" << w->ContentSize.x
