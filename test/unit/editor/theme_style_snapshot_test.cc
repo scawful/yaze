@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -1271,6 +1272,27 @@ TEST_F(ThemeStyleSnapshotTest, EntityHelperColorsTrackActiveTheme) {
 
   mgr.ApplyClassicYazeTheme();
 }
+
+#if GTEST_HAS_DEATH_TEST
+// The editor creates its ImGui context before its first ThemeManager::Get().
+// Constructing the singleton then applies the default theme, and that apply
+// must not call Get() again: re-entering the function-local static aborts
+// (2026-11-24 startup crash). The "threadsafe" style re-runs this test in a
+// fresh process, so the singleton is built there for the first time with a
+// context already current, as in the app.
+TEST(ThemeManagerStartupTest, FirstGetWithImGuiContextDoesNotReenter) {
+  const std::string saved_style = GTEST_FLAG_GET(death_test_style);
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        ImGui::CreateContext();
+        ThemeManager::Get();
+        std::_Exit(0);
+      },
+      ::testing::ExitedWithCode(0), "");
+  GTEST_FLAG_SET(death_test_style, saved_style);
+}
+#endif
 
 }  // namespace
 }  // namespace yaze::gui

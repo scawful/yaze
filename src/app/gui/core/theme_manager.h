@@ -364,7 +364,7 @@ class ThemeManager {
   static constexpr float kMinInterfaceScale = 0.75f;
   static constexpr float kMaxInterfaceScale = 2.0f;
   void SetInterfaceScale(float scale);
-  float GetInterfaceScale() const { return interface_scale_; }
+  float GetInterfaceScale() const;
 
   // Filesystem path the current theme was loaded from (or last saved to via
   // SaveThemeToFile). Returns empty string for Classic YAZE (no file) or when
@@ -466,7 +466,6 @@ class ThemeManager {
   int pure_black_accent_rgb_ = -1;
   std::string preferred_dark_theme_ = kDefaultDarkThemeName;
   std::string preferred_light_theme_ = kDefaultLightThemeName;
-  float interface_scale_ = 1.0f;
 
   // Preview state for hover preview in theme selector
   bool preview_active_ = false;

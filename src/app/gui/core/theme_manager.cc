@@ -14,6 +14,13 @@ namespace gui {
 
 namespace {
 
+// Interface scale shared by ThemeManager and Theme. It lives outside the
+// singleton because Theme::ApplyDensitySizingToImGui() also runs while
+// ThemeManager::Get() is still constructing the instance (an ImGui context
+// already exists at startup); calling Get() there re-enters the
+// function-local static and aborts.
+float g_interface_scale = 1.0f;
+
 // Scales the spacing metrics already present in ImGui's style by `factor`.
 // Used only after ColorsYaze(), whose values are Classic YAZE's identity and
 // must be scaled in place rather than recomputed from the shared base.
@@ -179,7 +186,7 @@ void Theme::ApplyToImGui() const {
 
 void Theme::ApplyDensitySizingToImGui() const {
   ImGuiStyle* style = &ImGui::GetStyle();
-  const float scale = ThemeManager::Get().GetInterfaceScale();
+  const float scale = g_interface_scale;
   style->FontScaleDpi = scale;
   float base_spacing = 8.0f * compact_factor * scale;
   style->WindowPadding = ImVec2(base_spacing * 1.25f, base_spacing * 1.25f);
@@ -346,15 +353,19 @@ std::string ThemeManager::ResolveAppearanceTheme(bool light) const {
   return light ? kStudioLightThemeName : kCharcoalThemeName;
 }
 
+float ThemeManager::GetInterfaceScale() const {
+  return g_interface_scale;
+}
+
 void ThemeManager::SetInterfaceScale(float scale) {
   if (!(scale > 0.0f)) {
     scale = 1.0f;
   }
   scale = std::clamp(scale, kMinInterfaceScale, kMaxInterfaceScale);
-  if (scale == interface_scale_) {
+  if (scale == g_interface_scale) {
     return;
   }
-  interface_scale_ = scale;
+  g_interface_scale = scale;
   if (ImGui::GetCurrentContext() != nullptr && !current_theme_name_.empty()) {
     ReapplyTheme(current_theme_);
   }
@@ -530,8 +541,8 @@ void ThemeManager::ApplyClassicYazeTheme(std::optional<DensityPreset> density) {
   // every density — including Normal, i.e. on every startup.
   classic_theme.ApplyDensityPreset(
       density.value_or(current_theme_.density_preset));
-  ScaleCurrentStyleSpacing(classic_theme.compact_factor * interface_scale_);
-  ImGui::GetStyle().FontScaleDpi = interface_scale_;
+  ScaleCurrentStyleSpacing(classic_theme.compact_factor * g_interface_scale);
+  ImGui::GetStyle().FontScaleDpi = g_interface_scale;
   current_theme_ = classic_theme;
 
   // Mirror the bookkeeping that LoadTheme and ApplyTheme(const Theme&) do:
