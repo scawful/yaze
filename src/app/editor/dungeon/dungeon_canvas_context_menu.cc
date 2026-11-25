@@ -477,7 +477,7 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
   bool can_edit_selected_door_tiles = false;
   if (valid_room && has_entity_selection) {
     const auto selected_entity = interaction.GetSelectedEntity();
-    if (selected_entity.type == DungeonObjectInteraction::EntityType::Door) {
+    if (selected_entity.type == EntityType::Door) {
       can_edit_selected_door_tiles = true;
       items.emplace_back(
           "Edit Door Tiles & Pixels...", ICON_MD_GRID_ON,
