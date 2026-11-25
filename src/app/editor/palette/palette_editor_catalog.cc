@@ -15,6 +15,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/i18n/tr.h"
