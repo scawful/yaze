@@ -259,7 +259,7 @@ TEST(ZscreamParityTest, EntrancePropertiesFitNarrowWidthsAt1xAnd15xScale) {
     bool open = true;
     if (ImGui::Begin("ZscreamParityNarrowHost", &open,
                      ImGuiWindowFlags_NoSavedSettings)) {
-      panel.Draw(&open);
+      panel.DrawPropertiesInWorkbench();
     }
     ImGui::End();
     ImGui::Render();
