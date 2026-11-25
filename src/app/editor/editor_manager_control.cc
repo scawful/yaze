@@ -1,0 +1,1323 @@
+#include "app/editor/editor_control_json_args.h"
+#include "app/editor/editor_manager.h"
+
+#ifdef YAZE_WITH_JSON
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/agent/agent_ui_controller.h"
+#include "app/editor/agent/review_board.h"
+#include "app/editor/agent/ui/review_boards/review_boards_view.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/editor_context_snapshot.h"
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/oracle/oracle_atlas_bridge.h"
+#include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/live_proposal.h"
+#include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/sprite/sprite_editor.h"
+#include "app/editor/system/editor_registry.h"
+#include "app/editor/system/project_workflow_status.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "core/custom_gfx_manifest.h"
+#include "core/custom_gfx_wall_kit.h"
+#include "core/project.h"
+#include "core/project_editor_lock.h"
+#include "core/source_artifact_publisher.h"
+#include "imgui/imgui.h"
+#include "nlohmann/json.hpp"
+#include "rom/rom.h"
+#include "util/file_util.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/room.h"
+#endif
+
+namespace yaze {
+namespace editor {
+
+std::string EditorManager::ExecuteEditorControl(const std::string& request) {
+#ifdef YAZE_WITH_JSON
+  using nlohmann::json;
+  CaptureActiveProjectEditingState();
+  json response = {{"protocol", "yaze-editor-control/v1"},
+                   {"status", "ok"},
+                   {"http_status", 200}};
+  response["capabilities"]["commands"] = {"status",
+                                          "project.open",
+                                          "project.rom.swap",
+                                          "project.save",
+                                          "project.reload",
+                                          "project.lock.yield",
+                                          "project.lock.reacquire",
+                                          "project.build",
+                                          "project.build.cancel",
+                                          "project.run",
+                                          "dungeon.select",
+                                          "proposal.load",
+                                          "panel.hide",
+                                          "panel.open",
+                                          "editor.switch",
+                                          "overworld.select",
+                                          "graphics.select",
+                                          "sprite.select",
+                                          "wall_kit.preview",
+                                          "review.publish",
+                                          "review.list",
+                                          "review.dismiss",
+                                          "overworld.stencil.apply",
+                                          "proposal.offer",
+                                          "overworld.cells.read",
+                                          "atlas.focus",
+                                          "progression.focus"};
+  if (ImGui::GetCurrentContext() &&
+      (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) {
+    response["capabilities"]["commands"].push_back("workspace.view.open");
+  }
+#ifdef _WIN32
+  const auto pid = _getpid();
+#else
+  const auto pid = getpid();
+#endif
+  const auto rom_sha256 = [](const Rom& rom) {
+    return core::ComputeSourceArtifactSha256(std::string_view(
+        reinterpret_cast<const char*>(rom.data()), rom.size()));
+  };
+  auto fail = [&](int code, const std::string& message) {
+    response["status"] = "error";
+    response["http_status"] = code;
+    response["error"] = message;
+  };
+  try {
+    const auto body = json::parse(request);
+    const std::string command = body.at("command").get<std::string>();
+    response["command"] = command;
+    auto path_argument = [&]() -> std::string {
+      const auto path = body.at("path").get<std::string>();
+      if (path.empty() || path.find('\0') != std::string::npos ||
+          !std::filesystem::path(path).is_absolute()) {
+        throw std::invalid_argument("path must be an absolute local path");
+      }
+      return path;
+    };
+    auto dungeon_editor = [&]() -> DungeonEditorV2* {
+      auto* editors = GetCurrentEditorSet();
+      return editors
+                 ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+                 : nullptr;
+    };
+    const auto hash_argument = [](const json& value) {
+      const auto hash = value.get<std::string>();
+      if (hash.size() != 64 ||
+          !std::all_of(hash.begin(), hash.end(), [](char ch) {
+            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+          })) {
+        throw std::invalid_argument(
+            "SHA256 must contain 64 lowercase hexadecimal characters");
+      }
+      return hash;
+    };
+    // The caller names the exact editor it inspected; any other process,
+    // session, project, ROM file or ROM bytes refuses the command.
+    const auto expected_editor_matches = [&](const json& expected) {
+      for (const auto* field : {"pid", "session_id"}) {
+        if (!expected.at(field).is_number_integer() || expected.at(field) < 0 ||
+            (std::string_view(field) == "pid" && expected.at(field) == 0)) {
+          throw std::invalid_argument(
+              "expected pid and session_id must be valid nonnegative integers");
+        }
+      }
+      const auto expected_path = [&](const char* field) {
+        const auto value = expected.at(field).get<std::string>();
+        if (value.empty() || value.find('\0') != std::string::npos ||
+            !std::filesystem::path(value).is_absolute()) {
+          throw std::invalid_argument(std::string("expected ") + field +
+                                      " must be an absolute local path");
+        }
+        return value;
+      };
+      const auto project_path = expected_path("project_path");
+      const auto current_rom_path = expected_path("rom_path");
+      const auto current_sha256 = hash_argument(expected.at("rom_sha256"));
+      const auto* rom = GetCurrentRom();
+      return current_project_.project_opened() && rom && rom->is_loaded() &&
+             expected.at("pid") == pid &&
+             expected.at("session_id") == GetCurrentSessionId() &&
+             SessionCoordinator::PathsReferToSameBackingFile(
+                 project_path, current_project_.filepath) &&
+             SessionCoordinator::PathsReferToSameBackingFile(current_rom_path,
+                                                             rom->filename()) &&
+             current_sha256 == rom_sha256(*rom);
+    };
+    if (command == "status") {
+      // Read-only; usable before a ROM is opened.
+    } else if (command == "project.open") {
+      const auto path = path_argument();
+      const auto extension = std::filesystem::path(path).extension();
+      if (extension != ".yaze" && extension != ".zsproj" &&
+          extension != ".yazeproj") {
+        fail(400, "project.open requires a .yaze, .zsproj or .yazeproj path");
+      } else if (HasAnySessionPendingUnsavedWork() ||
+                 HasPendingUnsavedSessionAction()) {
+        fail(409, "Project switch blocked: " + DescribeAllPendingUnsavedWork());
+      } else if (current_project_.filepath != path) {
+        // No implicit save/discard and no repair/file picker fallback.
+        const auto status = OpenRomOrProjectInternal(path, false);
+        if (!status.ok())
+          fail(422, std::string(status.message()));
+      }
+    } else if (command == "project.save" || command == "project.build" ||
+               command == "project.build.cancel" || command == "project.run") {
+      if (!expected_editor_matches(body.at("expected"))) {
+        fail(409,
+             "Project command expected identity does not match the active "
+             "editor");
+      } else if (HasPendingUnsavedSessionAction()) {
+        fail(409, "Finish the pending session action before a project command");
+      } else if (command == "project.build") {
+        QueueBuildCurrentProject();
+        const auto queued = ContentRegistry::Context::build_workflow_status();
+        if (queued.state == ProjectWorkflowState::kFailure) {
+          fail(422, queued.detail);
+        }
+      } else if (command == "project.build.cancel") {
+        if (!project_manager_.HasActiveProjectBuildForOrigin(
+                GetCurrentSessionId(), current_project_.filepath)) {
+          fail(409, "No running build belongs to this project session");
+        } else {
+          CancelQueuedProjectBuild();
+        }
+      } else {
+        const auto status = command == "project.save"
+                                ? SaveCurrentSession(/*allow_dialogs=*/false)
+                                : RunCurrentProject();
+        if (!status.ok()) {
+          fail(422, std::string(status.message()));
+        }
+      }
+    } else if (command == "workspace.view.open") {
+      if (!expected_editor_matches(body.at("expected"))) {
+        fail(409, "View expected identity does not match the active editor");
+      } else if (HasPendingUnsavedSessionAction()) {
+        fail(409, "Finish the pending session action before opening a view");
+      } else {
+        const auto type = body.at("kind").get<std::string>();
+        const auto& id = body.at("id");
+        const auto placement = body.value("placement", std::string("docked"));
+        const auto mode_str = body.value("mode", std::string("workbench"));
+        if (!id.is_number_integer() || id < 0 || id > 0xFFFF ||
+            (placement != "docked" && placement != "detached") ||
+            (mode_str != "workbench" && mode_str != "focused")) {
+          throw std::invalid_argument(
+              "View needs an unsigned 16-bit ID, docked or detached placement, "
+              "and workbench or focused mode");
+        }
+        const ProjectViewMode mode = mode_str == "focused"
+                                         ? ProjectViewMode::kFocused
+                                         : ProjectViewMode::kWorkbench;
+        const auto status = OpenProjectView(
+            type, id.get<int>(),
+            placement == "detached" ? ProjectViewPlacement::kDetached
+                                    : ProjectViewPlacement::kDocked,
+            body.value("focus", false), /*restore=*/false, std::nullopt, mode);
+        if (!status.ok()) {
+          fail(absl::IsNotFound(status)             ? 404
+               : absl::IsInvalidArgument(status)    ? 400
+               : absl::IsFailedPrecondition(status) ? 409
+                                                    : 422,
+               std::string(status.message()));
+        } else {
+          response["requested_view"] = {
+              {"kind", type},
+              {"id", id},
+              {"placement", placement},
+              {"mode", mode_str},
+              {"key", ProjectViewKey(type, id.get<int>(), mode)}};
+        }
+      }
+    } else if (command == "project.rom.swap") {
+      const auto path = path_argument();
+      const auto candidate_sha256 = hash_argument(body.at("candidate_sha256"));
+      const bool identity_matches =
+          expected_editor_matches(body.at("expected"));
+      if (HasAnySessionPendingUnsavedWork() ||
+          HasPendingUnsavedSessionAction()) {
+        fail(409, "ROM swap blocked by pending work or action: " +
+                      DescribeAllPendingUnsavedWork());
+      } else if (!identity_matches) {
+        fail(409,
+             "ROM swap expected identity does not match the active editor");
+      } else {
+        const auto status = SwapProjectRom(path, candidate_sha256);
+        if (!status.ok()) {
+          fail(absl::IsAborted(status) ? 409 : 422,
+               std::string(status.message()));
+        }
+      }
+    } else if (command == "overworld.stencil.apply") {
+      const auto path = path_argument();
+      const auto stencil_sha256 = hash_argument(body.at("stencil_sha256"));
+      const bool identity_matches =
+          expected_editor_matches(body.at("expected"));
+      std::ifstream file(path, std::ios::binary);
+      const std::string bytes((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+      if (!file.good() && !file.eof()) {
+        fail(422, "Stencil file could not be read");
+      } else if (core::ComputeSourceArtifactSha256(bytes) != stencil_sha256) {
+        fail(409, "Stencil file does not match stencil_sha256");
+      } else if (HasAnySessionPendingUnsavedWork() ||
+                 HasPendingUnsavedSessionAction()) {
+        fail(409, "Stencil blocked by pending work or action: " +
+                      DescribeAllPendingUnsavedWork());
+      } else if (!identity_matches) {
+        fail(409, "Stencil expected identity does not match the active editor");
+      } else {
+        const auto stencil = json::parse(bytes);
+        if (stencil.at("schema").get<std::string>() !=
+            "yaze.overworld_tile16_stencil.v1") {
+          throw std::invalid_argument(
+              "Stencil schema must be yaze.overworld_tile16_stencil.v1");
+        }
+        const int map_id = stencil.at("map_id").get<int>();
+        std::vector<GuardedTileCell> cells;
+        for (const auto& cell : stencil.at("cells")) {
+          const auto tile = [&](const char* field) {
+            const int value = cell.at(field).get<int>();
+            if (value < 0 || value > 0xFFFF) {
+              throw std::invalid_argument(std::string("Stencil ") + field +
+                                          " must be a Tile16 ID");
+            }
+            return static_cast<uint16_t>(value);
+          };
+          cells.push_back({cell.at("x").get<int>(), cell.at("y").get<int>(),
+                           tile("expected"), tile("proposed")});
+        }
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
+        auto* editors = GetCurrentEditorSet();
+        auto* overworld =
+            editors
+                ? editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)
+                : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!overworld) {
+          fail(503, "Overworld editor is unavailable");
+        } else {
+          SwitchToEditor(EditorType::kOverworld, true);
+          const auto changed = overworld->ApplyTile16Stencil(map_id, cells);
+          if (!changed.ok()) {
+            fail(absl::IsFailedPrecondition(changed.status()) ? 409 : 422,
+                 std::string(changed.status().message()));
+          } else {
+            response["map_id"] = map_id;
+            response["cells"] = cells.size();
+            response["cells_changed"] = *changed;
+            response["stencil_sha256"] = stencil_sha256;
+          }
+        }
+      }
+    } else if (command == "proposal.offer") {
+      // Live overworld proposal: preview only. Nothing is written until the
+      // person at the editor accepts it in the Proposals panel, so unsaved
+      // work does not block an offer.
+      const auto path = path_argument();
+      const auto proposal_sha256 = hash_argument(body.at("proposal_sha256"));
+      const bool identity_matches =
+          expected_editor_matches(body.at("expected"));
+      std::ifstream file(path, std::ios::binary);
+      const std::string bytes((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+      if (!file.good() && !file.eof()) {
+        fail(422, "Proposal file could not be read");
+      } else if (core::ComputeSourceArtifactSha256(bytes) != proposal_sha256) {
+        fail(409, "Proposal file does not match proposal_sha256");
+      } else if (!identity_matches) {
+        fail(409,
+             "Proposal expected identity does not match the active editor");
+      } else if (json::parse(bytes).value("schema", std::string{}) ==
+                 core::kActorProposalSchema) {
+        const auto status = ReviewCharacterPacket(bytes);
+        if (!status.ok())
+          fail(absl::IsFailedPrecondition(status) ? 409 : 422,
+               std::string(status.message()));
+        else {
+          const auto actor = json::parse(bytes);
+          response["id"] = actor.at("id");
+          response["target"] = actor.at("target");
+        }
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
+        auto* editors = GetCurrentEditorSet();
+        auto* overworld =
+            editors
+                ? editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)
+                : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!overworld) {
+          fail(503, "Overworld editor is unavailable");
+        } else {
+          auto proposal = ParseLiveProposal(
+              bytes, overworld->overworld().materialized_map_count(),
+              zelda3::kNumTile16Individual);
+          absl::Status images = proposal.status();
+          if (proposal.ok()) {
+            proposal->packet_path = path;
+            proposal->packet_sha256 = proposal_sha256;
+            images = LoadLiveProposalAttachments(*proposal);
+          }
+          if (!images.ok()) {
+            fail(422, std::string(images.message()));
+          } else {
+            const std::string id = proposal->id;
+            const std::string title = proposal->title;
+            const int map_id = proposal->map_id;
+            const size_t cells = proposal->cells.size();
+            const size_t attachments = proposal->attachments.size();
+            const size_t notes = proposal->notes.size();
+            const std::vector<int> maps = LiveProposalMaps(*proposal);
+            json groups = json::array();
+            for (int g = 0; g < static_cast<int>(proposal->groups.size());
+                 ++g) {
+              groups.push_back(
+                  {{"id", proposal->groups[g].id},
+                   {"label", proposal->groups[g].label},
+                   {"cells", LiveProposalGroupCellCount(*proposal, g)}});
+            }
+            const auto offered =
+                overworld->OfferLiveProposal(*std::move(proposal));
+            if (!offered.ok()) {
+              fail(absl::IsFailedPrecondition(offered.status()) ? 409 : 422,
+                   std::string(offered.status().message()));
+            } else {
+              SwitchToEditor(EditorType::kOverworld, true);
+              window_manager_.OpenWindow(OverworldPanelIds::kLiveProposals);
+              toast_manager_.Show(
+                  absl::StrFormat("New proposal: %s (map 0x%02X)", title,
+                                  map_id),
+                  ToastType::kInfo);
+              response["id"] = id;
+              response["map_id"] = map_id;
+              response["cells"] = cells;
+              response["maps"] = maps;
+              response["groups"] = std::move(groups);
+              response["notes"] = notes;
+              response["ready"] = offered->ready;
+              response["conflicts"] = offered->conflicts;
+              response["already_applied"] = offered->already_applied;
+              response["attachments"] = attachments;
+              response["feedback_path"] =
+                  overworld->live_proposals().Selected()->feedback_path;
+            }
+          }
+        }
+      }
+    } else if (command == "overworld.cells.read") {
+      // Read-only: live Tile16 values (unsaved edits included) for a proposal
+      // author's `expected`. The response's `state` is the matching identity.
+      // Range-check before narrowing: get<int>() would wrap 2^32 + 5 to 5.
+      const auto small_int = [](const json& value, const char* field) {
+        if (!value.is_number_integer() ||
+            (value.is_number_unsigned() ? value.get<uint64_t>() > 0xFFFF
+                                        : value.get<int64_t>() < -0xFFFF ||
+                                              value.get<int64_t>() > 0xFFFF)) {
+          throw std::invalid_argument(std::string(field) +
+                                      " must be a small integer");
+        }
+        return value.get<int>();
+      };
+      const int map_id = small_int(body.at("map_id"), "map_id");
+      std::vector<std::pair<int, int>> wanted;
+      if (body.contains("cells")) {
+        if (!body.at("cells").is_array() ||
+            body.at("cells").size() > kLiveProposalMapCells) {
+          // One map per read; a multi-map proposal reads each map in turn.
+          throw std::invalid_argument("cells must be an array of at most 1024");
+        }
+        for (const auto& cell : body.at("cells")) {
+          wanted.emplace_back(small_int(cell.at("x"), "x"),
+                              small_int(cell.at("y"), "y"));
+        }
+      } else {
+        for (int y = 0; y < 32; ++y) {
+          for (int x = 0; x < 32; ++x)
+            wanted.emplace_back(x, y);
+        }
+      }
+      const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
+      auto* editors = GetCurrentEditorSet();
+      auto* overworld =
+          editors
+              ? editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)
+              : nullptr;
+      if (!loaded.ok()) {
+        fail(422, std::string(loaded.message()));
+      } else if (!overworld) {
+        fail(503, "Overworld editor is unavailable");
+      } else {
+        json cells = json::array();
+        for (const auto& [x, y] : wanted) {
+          const auto tile = overworld->ReadLiveMapCell(map_id, x, y);
+          if (!tile.ok()) {
+            fail(absl::IsFailedPrecondition(tile.status()) ? 409 : 422,
+                 std::string(tile.status().message()));
+            break;
+          }
+          cells.push_back({{"x", x}, {"y", y}, {"tile16", *tile}});
+        }
+        if (response["status"] == "ok") {
+          response["map_id"] = map_id;
+          response["cells"] = std::move(cells);
+        }
+      }
+    } else if (command == "dungeon.select" || command == "proposal.load") {
+      int room = -1;
+      std::string path;
+      std::string mode_str = "workbench";
+      std::string placement_str = "docked";
+      if (command == "dungeon.select") {
+        if (!body.at("room").is_number_integer()) {
+          throw std::invalid_argument("room must be an integer from 0 to 295");
+        }
+        room = body.at("room").get<int>();
+        if (room < 0 || room >= 296) {
+          throw std::invalid_argument("room must be an integer from 0 to 295");
+        }
+        mode_str = body.value("mode", std::string("workbench"));
+        placement_str = body.value("placement", std::string("docked"));
+        if ((mode_str != "workbench" && mode_str != "focused") ||
+            (placement_str != "docked" && placement_str != "detached")) {
+          throw std::invalid_argument(
+              "mode must be workbench or focused and placement docked or "
+              "detached");
+        }
+      } else {
+        path = path_argument();
+      }
+      if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kDungeon);
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (auto* dungeon = dungeon_editor()) {
+          if (command == "dungeon.select") {
+            if (mode_str == "focused") {
+              const auto status = OpenProjectView(
+                  "room", room,
+                  placement_str == "detached" ? ProjectViewPlacement::kDetached
+                                              : ProjectViewPlacement::kDocked,
+                  body.value("focus", false), /*restore=*/false, std::nullopt,
+                  ProjectViewMode::kFocused);
+              if (!status.ok()) {
+                fail(absl::IsNotFound(status)             ? 404
+                     : absl::IsInvalidArgument(status)    ? 400
+                     : absl::IsFailedPrecondition(status) ? 409
+                                                          : 422,
+                     std::string(status.message()));
+              } else {
+                response["room"] = room;
+                response["mode"] = mode_str;
+                response["panel"] =
+                    ProjectViewKey("room", room, ProjectViewMode::kFocused);
+              }
+            } else {
+              SwitchToEditor(EditorType::kDungeon, true);
+              dungeon->add_room(room);
+              dungeon->FocusRoom(room);
+              if (dungeon->current_room_id() != room) {
+                fail(422, "Dungeon room selection did not complete");
+              }
+            }
+          } else {
+            const auto views = GetProjectViews();
+            const bool room_is_detached =
+                std::any_of(views.begin(), views.end(), [](const auto& view) {
+                  return view.kind == "room" && view.visible && view.detached;
+                });
+            const auto status = dungeon->LoadProposalForReview(path);
+            if (!status.ok()) {
+              fail(422, std::string(status.message()));
+            } else if (!room_is_detached) {
+              SwitchToEditor(EditorType::kDungeon, true);
+            }
+          }
+        } else {
+          fail(503, "Dungeon editor is unavailable");
+        }
+      }
+    } else if (command == "panel.hide") {
+      const auto id = body.at("panel").get<std::string>();
+      if (!window_manager_.GetWindowDescriptor(GetCurrentSessionId(), id)) {
+        fail(404, "Unknown panel ID for the active session: " + id);
+      } else {
+        window_manager_.CloseWindow(id);
+        response["panel"] = id;
+        response["panel_visible"] = window_manager_.IsWindowOpen(id);
+        if (response["panel_visible"].get<bool>()) {
+          fail(409, "Panel did not close");
+        }
+      }
+    } else if (command == "panel.open") {
+      const std::string id = RequireNonEmptyStringArg(body, "panel");
+      const bool focus = OptionalBoolArg(body, "focus", false);
+      const size_t sid = GetCurrentSessionId();
+      if (!window_manager_.GetWindowDescriptor(sid, id)) {
+        window_manager_.RegisterRegistryWindowContentsForSession(sid);
+      }
+      if (!window_manager_.GetWindowDescriptor(sid, id)) {
+        fail(404, "Unknown panel ID for the active session: " + id);
+      } else {
+        window_manager_.OpenWindow(sid, id);
+        if (id == "agent.review_boards" && agent_ui_) {
+          agent_ui_->SetProjectContext(&current_project_);
+        }
+        if (focus && ImGui::GetCurrentContext() != nullptr) {
+          const std::string title =
+              window_manager_.GetWorkspaceWindowName(sid, id);
+          if (!title.empty()) {
+            ImGui::SetWindowFocus(title.c_str());
+          }
+        }
+        response["panel"] = id;
+        response["focus"] = focus;
+        response["panel_visible"] = window_manager_.IsWindowOpen(id);
+        if (!response["panel_visible"].get<bool>()) {
+          fail(409, "Panel did not open");
+        }
+      }
+    } else if (command == "editor.switch") {
+      const std::string editor_name = RequireNonEmptyStringArg(body, "editor");
+      const std::string lower = absl::AsciiStrToLower(editor_name);
+      if (lower == "oracle") {
+        SwitchToEditor(EditorType::kAgent, true);
+        const size_t sid = GetCurrentSessionId();
+        window_manager_.RegisterRegistryWindowContentsForSession(sid);
+        nlohmann::json opened = nlohmann::json::array();
+        for (const char* pid :
+             {"oracle.progression_dashboard", "oracle.item_progression",
+              "oracle.world_atlas", "oracle.story_event_graph",
+              "oracle.validation"}) {
+          if (window_manager_.GetWindowDescriptor(sid, pid)) {
+            window_manager_.OpenWindow(sid, pid);
+            opened.push_back(pid);
+            break;
+          }
+        }
+        response["editor"] = "Oracle";
+        response["category"] = "Agent";
+        response["opened_panels"] = std::move(opened);
+      } else {
+        const auto parsed = ParseEditorTypeFromString(editor_name);
+        if (!parsed.has_value()) {
+          fail(400, "Unknown editor: " + editor_name);
+        } else {
+          if (GetCurrentRom() && GetCurrentRom()->is_loaded() &&
+              *parsed != EditorType::kPlanning &&
+              *parsed != EditorType::kAgent) {
+            const auto loaded = EnsureEditorAssetsLoaded(*parsed);
+            if (!loaded.ok()) {
+              fail(422, std::string(loaded.message()));
+            }
+          }
+          if (response["status"] == "ok") {
+            SwitchToEditor(*parsed, true);
+            response["editor"] = EditorRegistry::GetEditorName(*parsed);
+            response["category"] = EditorRegistry::GetEditorCategory(*parsed);
+          }
+        }
+      }
+    } else if (command == "overworld.select") {
+      const int map_id = RequireStrictIntArg(body, "map_id");
+      const auto tile_x = OptionalStrictIntArg(body, "tile_x");
+      const auto tile_y = OptionalStrictIntArg(body, "tile_y");
+      const std::string mode_str = body.value("mode", std::string("workbench"));
+      const std::string placement_str =
+          body.value("placement", std::string("docked"));
+      if (map_id < 0 || map_id > 0xBF) {
+        fail(400, "map_id must be in 0..191 (0x00..0xBF)");
+      } else if (tile_x.has_value() != tile_y.has_value()) {
+        fail(400, "tile_x and tile_y must be provided together");
+      } else if ((mode_str != "workbench" && mode_str != "focused") ||
+                 (placement_str != "docked" && placement_str != "detached")) {
+        fail(400,
+             "mode must be workbench or focused and placement docked or "
+             "detached");
+      } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
+        auto* editor_set = GetCurrentEditorSet();
+        auto* overworld =
+            editor_set ? editor_set->GetOverworldEditor() : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!overworld) {
+          fail(503, "Overworld editor is unavailable");
+        } else if (map_id >= overworld->DisplayedMapCount()) {
+          fail(404, absl::StrFormat("Map ID %d exceeds displayed map count %d",
+                                    map_id, overworld->DisplayedMapCount()));
+        } else {
+          if (mode_str != "focused") {
+            SwitchToEditor(EditorType::kOverworld, true);
+          }
+          if (tile_x.has_value()) {
+            const auto* ow_map = overworld->overworld().overworld_map(map_id);
+            const int max_tile = (ow_map && ow_map->is_large_map()) ? 63 : 31;
+            if (*tile_x < 0 || *tile_x > max_tile || *tile_y < 0 ||
+                *tile_y > max_tile) {
+              fail(400,
+                   absl::StrFormat("tile_x/tile_y must be in 0..%d", max_tile));
+            } else {
+              const int world_x =
+                  OverworldCanvasLayout::GridX(map_id) * 32 + *tile_x;
+              const int world_y =
+                  OverworldCanvasLayout::GridY(map_id) * 32 + *tile_y;
+              overworld->LocateOverworldTile(map_id, world_x, world_y);
+              response["tile_x"] = *tile_x;
+              response["tile_y"] = *tile_y;
+              response["world_x"] = world_x;
+              response["world_y"] = world_y;
+            }
+          } else {
+            overworld->JumpToMap(map_id);
+          }
+          if (response["status"] == "ok" && mode_str == "focused") {
+            const auto status = OpenProjectView(
+                "map", map_id,
+                placement_str == "detached" ? ProjectViewPlacement::kDetached
+                                            : ProjectViewPlacement::kDocked,
+                body.value("focus", false), /*restore=*/false, std::nullopt,
+                ProjectViewMode::kFocused);
+            if (!status.ok()) {
+              fail(absl::IsNotFound(status)             ? 404
+                   : absl::IsInvalidArgument(status)    ? 400
+                   : absl::IsFailedPrecondition(status) ? 409
+                                                        : 422,
+                   std::string(status.message()));
+            } else {
+              response["mode"] = mode_str;
+              response["panel"] =
+                  ProjectViewKey("map", map_id, ProjectViewMode::kFocused);
+            }
+          }
+          if (response["status"] == "ok") {
+            response["map_id"] = map_id;
+            response["current_map_id"] = overworld->current_map_id();
+          }
+        }
+      }
+    } else if (command == "graphics.select") {
+      const auto sheet_id = OptionalStrictIntArg(body, "sheet_id");
+      std::string asset_id = OptionalStringArg(body, "asset_id");
+      absl::StripAsciiWhitespace(&asset_id);
+      const auto page = OptionalStrictIntArg(body, "page");
+      if (sheet_id.has_value() == !asset_id.empty()) {
+        fail(400,
+             "graphics.select requires exactly one of sheet_id or asset_id");
+      } else if (page.has_value() && (*page < 0 || *page > 255)) {
+        fail(400, "page must be in 0..255");
+      } else if (sheet_id.has_value() &&
+                 (*sheet_id < 0 ||
+                  *sheet_id >= static_cast<int>(zelda3::kNumGfxSheets))) {
+        fail(400, absl::StrFormat("sheet_id must be in 0..%d",
+                                  static_cast<int>(zelda3::kNumGfxSheets) - 1));
+      } else if (sheet_id.has_value()) {
+        if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+          fail(409, "No ROM loaded");
+        } else {
+          const auto loaded = EnsureEditorAssetsLoaded(EditorType::kGraphics);
+          auto* editor_set = GetCurrentEditorSet();
+          auto* graphics =
+              editor_set ? editor_set->GetGraphicsEditor() : nullptr;
+          if (!loaded.ok()) {
+            fail(422, std::string(loaded.message()));
+          } else if (!graphics) {
+            fail(503, "Graphics editor is unavailable");
+          } else if (!graphics->state().game_data ||
+                     !graphics->state().game_data->sheet_store.HasSheet(
+                         static_cast<uint16_t>(*sheet_id))) {
+            fail(404,
+                 absl::StrFormat("Graphics sheet %d is not loaded", *sheet_id));
+          } else {
+            SwitchToEditor(EditorType::kGraphics, true);
+            graphics->SelectSheet(static_cast<uint16_t>(*sheet_id));
+            response["sheet_id"] = *sheet_id;
+            response["current_sheet_id"] = graphics->state().current_sheet_id;
+          }
+        }
+      } else {
+        if (!current_project_.project_opened()) {
+          fail(409, "No project opened for custom asset lookup");
+        } else {
+          auto* editor_set = GetCurrentEditorSet();
+          auto* graphics =
+              editor_set ? editor_set->GetGraphicsEditor() : nullptr;
+          if (!graphics) {
+            fail(503, "Graphics editor is unavailable");
+          } else {
+            SwitchToEditor(EditorType::kGraphics, true);
+            const auto status = graphics->OpenCustomAssetById(
+                asset_id,
+                page.has_value()
+                    ? std::optional<size_t>(static_cast<size_t>(*page))
+                    : std::nullopt,
+                /*open_pixel_editor=*/true);
+            if (!status.ok()) {
+              fail(HttpStatusForAbsl(status), std::string(status.message()));
+            } else {
+              response["asset_id"] = asset_id;
+              if (page.has_value())
+                response["page"] = *page;
+            }
+          }
+        }
+      }
+    } else if (command == "sprite.select") {
+      const auto sprite_id = OptionalStrictIntArg(body, "sprite_id");
+      const auto actor_id = OptionalStrictIntArg(body, "actor_id");
+      if (!sprite_id.has_value() && !actor_id.has_value()) {
+        fail(400, "sprite.select requires sprite_id or actor_id");
+      } else if (sprite_id.has_value() && actor_id.has_value() &&
+                 *sprite_id != *actor_id) {
+        fail(400, "sprite_id and actor_id must match when both are provided");
+      } else {
+        const int target_id = sprite_id ? *sprite_id : *actor_id;
+        if (target_id < 0 || target_id > 255) {
+          fail(400, "sprite_id must be in 0..255");
+        } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+          fail(409, "No ROM loaded");
+        } else {
+          const auto loaded = EnsureEditorAssetsLoaded(EditorType::kSprite);
+          auto* editor_set = GetCurrentEditorSet();
+          auto* sprite = editor_set ? editor_set->GetSpriteEditor() : nullptr;
+          if (!loaded.ok()) {
+            fail(422, std::string(loaded.message()));
+          } else if (!sprite) {
+            fail(503, "Sprite editor is unavailable");
+          } else {
+            SwitchToEditor(EditorType::kSprite, true);
+            sprite->SelectDirectorySprite(target_id);
+            response["sprite_id"] = target_id;
+            response["selected_sprite_id"] =
+                sprite->selected_directory_sprite();
+          }
+        }
+      }
+    } else if (command == "wall_kit.preview") {
+      const int room_id = RequireStrictIntArg(body, "room_id");
+      std::string kit_id = OptionalStringArg(body, "kit_id");
+      absl::StripAsciiWhitespace(&kit_id);
+      const auto profile_id = OptionalStrictIntArg(body, "profile_id");
+      const bool clear = OptionalBoolArg(body, "clear", false);
+      if (room_id < 0) {
+        fail(400, "room_id must be >= 0");
+      } else if (profile_id.has_value() &&
+                 (*profile_id < 0 || *profile_id > 255)) {
+        fail(400, "profile_id must be in 0..255");
+      } else if (!clear && kit_id.empty() && !profile_id.has_value()) {
+        fail(400,
+             "wall_kit.preview requires clear=true, kit_id, or profile_id");
+      } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kDungeon);
+        auto* editor_set = GetCurrentEditorSet();
+        auto* dungeon = editor_set ? editor_set->GetDungeonEditor() : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!dungeon) {
+          fail(503, "Dungeon editor is unavailable");
+        } else if (room_id >= dungeon->TotalRoomCount()) {
+          fail(404, absl::StrFormat("Room ID %d exceeds room count %d", room_id,
+                                    dungeon->TotalRoomCount()));
+        } else {
+          SwitchToEditor(EditorType::kDungeon, true);
+          dungeon->add_room(room_id);
+          dungeon->FocusRoom(room_id);
+          zelda3::Room& room = dungeon->rooms()[room_id];
+          if (clear) {
+            zelda3::ClearWallKitPreviewFromRoom(room);
+            response["cleared"] = true;
+          } else if (!kit_id.empty()) {
+            if (!current_project_.project_opened()) {
+              fail(409, "No project opened for kit_id lookup");
+            } else {
+              auto manifest = core::CustomGfxManifest::Load(current_project_);
+              if (!manifest.ok()) {
+                fail(HttpStatusForAbsl(manifest.status()),
+                     std::string(manifest.status().message()));
+              } else {
+                const core::CustomGfxAsset* matched = nullptr;
+                for (const auto& asset : manifest->assets) {
+                  if (asset.id == kit_id) {
+                    matched = &asset;
+                    break;
+                  }
+                }
+                if (!matched) {
+                  fail(404, "Unknown wall kit_id: " + kit_id);
+                } else {
+                  auto source =
+                      core::LoadWallKitPreviewSource(*manifest, *matched);
+                  if (!source.ok()) {
+                    fail(HttpStatusForAbsl(source.status()),
+                         std::string(source.status().message()));
+                  } else {
+                    std::optional<std::array<uint16_t, 16>> variant;
+                    std::string variant_name;
+                    if (!source->palette_files.empty()) {
+                      variant = source->palette_files.front().words;
+                      variant_name = source->palette_files.front().name;
+                    }
+                    zelda3::WallKitRoomPreviewRequest request;
+                    request.pages = source->pages;
+                    request.primary_palette_variant = variant;
+                    request.variant_name = variant_name;
+                    if (source->words_file.has_value()) {
+                      auto words = zelda3::DungeonWallWordsFile::LoadFromFile(
+                          *source->words_file);
+                      if (words.ok() && words->loaded()) {
+                        request.class_words_override = words->classes();
+                      }
+                    }
+                    if (request.class_words_override.empty()) {
+                      if (profile_id.has_value()) {
+                        room.SetWallKitPreviewMode(
+                            zelda3::Room::WallKitPreviewMode::kForcedProfile,
+                            static_cast<uint8_t>(*profile_id));
+                      } else {
+                        room.SetWallKitPreviewMode(
+                            zelda3::Room::WallKitPreviewMode::kAuto, 0);
+                      }
+                    }
+                    (void)zelda3::ApplyWallKitPreviewToRoom(room, request);
+                    response["kit_id"] = kit_id;
+                    if (profile_id.has_value()) {
+                      response["profile_id"] = *profile_id;
+                    }
+                  }
+                }
+              }
+            }
+          } else {
+            zelda3::ClearWallKitPreviewFromRoom(
+                room,
+                static_cast<uint8_t>(
+                    zelda3::Room::WallKitPreviewMode::kForcedProfile),
+                static_cast<uint8_t>(*profile_id));
+            response["profile_id"] = *profile_id;
+          }
+          if (response["status"] == "ok") {
+            response["room_id"] = room_id;
+            response["read_only"] = true;
+            response["room_dirty"] = room.HasUnsavedChanges();
+          }
+        }
+      }
+    } else if (command == "review.publish") {
+      const bool open_showcase = OptionalBoolArg(body, "open_showcase", true);
+      const auto dir_or = DefaultAgentReviewsDirectory(&current_project_);
+      if (!dir_or.ok()) {
+        fail(HttpStatusForAbsl(dir_or.status()),
+             std::string(dir_or.status().message()));
+      } else {
+        json card_json = body;
+        card_json.erase("command");
+        card_json.erase("open_showcase");
+        const std::string requested_id = OptionalStringArg(body, "id");
+        std::string trimmed_id = requested_id;
+        absl::StripAsciiWhitespace(&trimmed_id);
+        const bool auto_id = trimmed_id.empty();
+        if (auto_id) {
+          card_json["id"] = "pending-auto";
+        }
+        auto parsed = ParseAgentReviewCard(card_json.dump());
+        if (!parsed.ok()) {
+          fail(HttpStatusForAbsl(parsed.status(), 400),
+               std::string(parsed.status().message()));
+        } else {
+          AgentReviewCard card = *parsed;
+          if (auto_id) {
+            card.id.clear();
+          }
+          const absl::Status wrote = WriteAgentReviewCard(*dir_or, card);
+          if (!wrote.ok()) {
+            fail(HttpStatusForAbsl(wrote), std::string(wrote.message()));
+          } else {
+            if (open_showcase && agent_ui_ &&
+                window_manager_.GetSessionCount() > 0) {
+              agent_ui_->SetProjectContext(&current_project_);
+              agent_ui_->OpenReviewShowcase(card.id, /*force_rescan=*/true);
+            }
+            response["reviews_dir"] = dir_or->string();
+            response["card"] = SerializeReviewCardForControl(card);
+          }
+        }
+      }
+    } else if (command == "review.list") {
+      const auto dir_or = DefaultAgentReviewsDirectory(&current_project_);
+      if (!dir_or.ok()) {
+        fail(HttpStatusForAbsl(dir_or.status()),
+             std::string(dir_or.status().message()));
+      } else {
+        const AgentReviewCardScan scan = ScanAgentReviewCards(*dir_or);
+        json cards = nlohmann::json::array();
+        for (const auto& card : scan.cards) {
+          cards.push_back(SerializeReviewCardForControl(card));
+        }
+        json errors = nlohmann::json::array();
+        for (const auto& err : scan.errors) {
+          errors.push_back({{"path", err.path}, {"message", err.message}});
+        }
+        response["reviews_dir"] = dir_or->string();
+        response["cards"] = std::move(cards);
+        response["errors"] = std::move(errors);
+      }
+    } else if (command == "review.dismiss") {
+      const std::string id = RequireNonEmptyStringArg(body, "id");
+      const auto dir_or = DefaultAgentReviewsDirectory(&current_project_);
+      if (!dir_or.ok()) {
+        fail(HttpStatusForAbsl(dir_or.status()),
+             std::string(dir_or.status().message()));
+      } else {
+        const absl::Status dismissed = DismissAgentReviewCard(*dir_or, id);
+        if (!dismissed.ok()) {
+          fail(HttpStatusForAbsl(dismissed), std::string(dismissed.message()));
+        } else {
+          if (window_manager_.GetSessionCount() > 0) {
+            const size_t sid = GetCurrentSessionId();
+            if (auto* view = dynamic_cast<ReviewBoardsView*>(
+                    window_manager_.GetWindowContent(sid,
+                                                     "agent.review_boards"))) {
+              view->SetProjectContext(&current_project_);
+              view->ForceRefresh();
+            }
+          }
+          response["id"] = id;
+          response["dismissed"] = true;
+          response["reviews_dir"] = dir_or->string();
+        }
+      }
+    } else if (command == "project.lock.yield") {
+      if (!expected_editor_matches(body.at("expected"))) {
+        fail(409,
+             "Lock yield expected identity does not match the active editor");
+      } else {
+        const std::string lock_path =
+            ResolveProjectEditorLockPath(current_project_);
+        auto it = project_editor_locks_.find(lock_path);
+        if (lock_path.empty() || it == project_editor_locks_.end() ||
+            !it->second) {
+          fail(409, "Active project does not hold an editor lock");
+        } else {
+          const int ttl_seconds =
+              OptionalStrictIntArg(body, "ttl_seconds").value_or(120);
+          std::string token;
+          const auto lease_status = it->second->YieldLease(ttl_seconds, &token);
+          if (!lease_status.ok()) {
+            fail(HttpStatusForAbsl(lease_status),
+                 std::string(lease_status.message()));
+          } else {
+            response["lock_path"] = lock_path;
+            response["lease_token"] = token;
+            response["ttl_seconds"] = ttl_seconds;
+          }
+        }
+      }
+    } else if (command == "project.lock.reacquire") {
+      if (!expected_editor_matches(body.at("expected"))) {
+        fail(409,
+             "Lock reacquire expected identity does not match the active "
+             "editor");
+      } else {
+        const std::string token = RequireNonEmptyStringArg(body, "token");
+        const std::string lock_path =
+            ResolveProjectEditorLockPath(current_project_);
+        auto it = project_editor_locks_.find(lock_path);
+        if (lock_path.empty() || it == project_editor_locks_.end() ||
+            !it->second) {
+          fail(409, "Active project does not hold an editor lock");
+        } else {
+          const auto lease_status = it->second->ReacquireLease(token);
+          if (!lease_status.ok()) {
+            fail(HttpStatusForAbsl(lease_status),
+                 std::string(lease_status.message()));
+          } else {
+            response["lock_path"] = lock_path;
+            response["lease_reacquired"] = true;
+          }
+        }
+      }
+    } else if (command == "project.reload") {
+      if (!expected_editor_matches(body.at("expected"))) {
+        fail(409,
+             "Project reload expected identity does not match the active "
+             "editor");
+      } else if (HasPendingUnsavedSessionAction()) {
+        fail(409, "Finish the pending session action before reloading");
+      } else {
+        const auto reload_status = ReloadProjectRom();
+        if (!reload_status.ok()) {
+          fail(absl::IsFailedPrecondition(reload_status) ? 409 : 422,
+               std::string(reload_status.message()));
+        } else {
+          project_asset_watcher_.RefreshBaseline();
+          if (const auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
+            response["rom_sha256"] = rom_sha256(*rom);
+          }
+        }
+      }
+    } else if (command == "atlas.focus" || command == "progression.focus") {
+      auto open_oracle_panel = [&](const char* panel_id, bool focus) -> bool {
+        const size_t sid = GetCurrentSessionId();
+        if (!window_manager_.GetWindowDescriptor(sid, panel_id)) {
+          window_manager_.RegisterRegistryWindowContentsForSession(sid);
+        }
+        if (!window_manager_.GetWindowDescriptor(sid, panel_id)) {
+          fail(404, std::string("Oracle panel is not registered: ") + panel_id);
+          return false;
+        }
+        if (focus) {
+          SwitchToEditor(EditorType::kAgent, true);
+        }
+        window_manager_.OpenWindow(sid, panel_id);
+        if (focus && ImGui::GetCurrentContext() != nullptr) {
+          const std::string title =
+              window_manager_.GetWorkspaceWindowName(sid, panel_id);
+          if (!title.empty()) {
+            ImGui::SetWindowFocus(title.c_str());
+          }
+        }
+        response["panel_id"] = panel_id;
+        response["focus"] = focus;
+        response["panel_visible"] = window_manager_.IsWindowOpen(panel_id);
+        return true;
+      };
+      const bool focus = OptionalBoolArg(body, "focus", false);
+      const std::string beat_id = OptionalStringArg(body, "beat_id");
+      if (command == "atlas.focus") {
+        const auto map_id = OptionalStrictIntArg(body, "map_id");
+        const auto area_id = OptionalStrictIntArg(body, "area_id");
+        const auto room_id = OptionalStrictIntArg(body, "room_id");
+        const std::string pin_id = OptionalStringArg(body, "pin_id");
+        const std::string world = OptionalStringArg(body, "world");
+        const std::string label = OptionalStringArg(body, "label");
+        const std::optional<int> target_map =
+            map_id.has_value() ? map_id : area_id;
+        if (map_id.has_value() && area_id.has_value() && *map_id != *area_id) {
+          fail(400, "map_id and area_id must match when both are provided");
+        } else if (open_oracle_panel("oracle.world_atlas", focus)) {
+          AtlasFocusRequest req;
+          req.beat_id = beat_id;
+          req.label = label;
+          if (target_map.has_value()) {
+            req.kind = AtlasFocusRequest::Kind::kOverworldMap;
+            req.numeric_id = *target_map;
+          } else if (room_id.has_value()) {
+            req.kind = AtlasFocusRequest::Kind::kDungeonRoom;
+            req.numeric_id = *room_id;
+          } else if (!pin_id.empty()) {
+            req.kind = AtlasFocusRequest::Kind::kPin;
+            req.pin_id = pin_id;
+          } else if (!world.empty()) {
+            req.kind = AtlasFocusRequest::Kind::kWorld;
+            req.world = absl::AsciiStrToLower(world);
+          } else if (!beat_id.empty()) {
+            req.kind = AtlasFocusRequest::Kind::kBeatFilter;
+          }
+          if (req.kind != AtlasFocusRequest::Kind::kNone) {
+            OracleAtlasBridge::Get().RequestAtlasFocus(std::move(req));
+          }
+          if (target_map.has_value())
+            response["map_id"] = *target_map;
+          if (room_id.has_value())
+            response["room_id"] = *room_id;
+          if (!pin_id.empty())
+            response["pin_id"] = pin_id;
+          if (!beat_id.empty())
+            response["beat_id"] = beat_id;
+          if (!world.empty())
+            response["world"] = absl::AsciiStrToLower(world);
+        }
+      } else {
+        const std::string item_id = OptionalStringArg(body, "item_id");
+        if (open_oracle_panel("oracle.item_progression", focus)) {
+          if (!item_id.empty() || !beat_id.empty()) {
+            ProgressionFocusRequest req;
+            req.item_id = item_id;
+            req.beat_id = beat_id;
+            OracleAtlasBridge::Get().RequestProgressionFocus(std::move(req));
+          }
+          if (!item_id.empty())
+            response["item_id"] = item_id;
+          if (!beat_id.empty())
+            response["beat_id"] = beat_id;
+        }
+      }
+    } else {
+      fail(400, "Unknown editor command: " + command);
+    }
+  } catch (const std::exception& error) {
+    fail(400, error.what());
+  }
+  // Report the state after completion or rejection, never the requested path.
+  json state;
+  state["pid"] = pid;
+  state["project_path"] = current_project_.filepath;
+  state["session_id"] = GetCurrentSessionId();
+  state["session_count"] =
+      session_coordinator_ ? session_coordinator_->GetTotalSessionCount() : 0;
+  state["sessions"] = json::array();
+  if (session_coordinator_) {
+    for (size_t i = 0; i < session_coordinator_->GetTotalSessionCount(); ++i) {
+      auto* session =
+          static_cast<RomSession*>(session_coordinator_->GetSession(i));
+      const auto* project =
+          IsCurrentProjectContextOwnedBySession(session->session_id())
+              ? &current_project_
+          : session->project_context.has_value() ? &*session->project_context
+                                                 : nullptr;
+      json item = {{"session_id", session->session_id()},
+                   {"active", i == GetCurrentSessionIndex()},
+                   {"loaded", session->rom.is_loaded()},
+                   {"project_path", project ? project->filepath : ""},
+                   {"rom_dirty", session->rom.dirty()},
+                   {"unsaved", SessionHasPendingUnsavedWork(i)}};
+      item["rom_path"] = session->rom.is_loaded()
+                             ? json(session->rom.filename())
+                             : json(nullptr);
+      state["sessions"].push_back(std::move(item));
+    }
+  }
+  state["unsaved"] = HasAnySessionPendingUnsavedWork();
+  state["unsaved_detail"] = DescribeAllPendingUnsavedWork();
+  state["pending_action"] = HasPendingUnsavedSessionAction();
+  if (auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
+    state["rom_path"] = rom->filename();
+    state["rom_title"] = rom->title();
+    state["rom_size"] = rom->size();
+    state["rom_dirty"] = rom->dirty();
+    state["rom_sha256"] = rom_sha256(*rom);
+  } else {
+    state["rom_path"] = nullptr;
+    state["rom_sha256"] = nullptr;
+  }
+  state["room"] = nullptr;
+  state["proposal_path"] = nullptr;
+  if (auto* editors = GetCurrentEditorSet()) {
+    if (auto* dungeon =
+            editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)) {
+      state["room"] = dungeon->current_room_id();
+      state["proposal_path"] = dungeon->proposal_review_path();
+    }
+  }
+  const auto workflow_json = [](const ProjectWorkflowStatus& workflow) {
+    return json{{"state", ProjectWorkflowStateName(workflow.state)},
+                {"summary", workflow.summary},
+                {"detail", workflow.detail},
+                {"can_cancel", workflow.can_cancel}};
+  };
+  state["workflow"] = {
+      {"presentation_only", true},
+      {"build",
+       workflow_json(ContentRegistry::Context::build_workflow_status())},
+      {"run", workflow_json(ContentRegistry::Context::run_workflow_status())}};
+  state["build_attempt"] = nullptr;
+  if (const auto attempt = project_manager_.GetBuildStatusForOwner(
+          GetCurrentSessionId(), current_project_.filepath)) {
+    const char* terminal = "running";
+    if (attempt->terminal_state == ProjectBuildTerminalState::kSucceeded)
+      terminal = "success";
+    else if (attempt->terminal_state == ProjectBuildTerminalState::kFailed)
+      terminal = "failure";
+    else if (attempt->terminal_state == ProjectBuildTerminalState::kCancelled)
+      terminal = "cancelled";
+    state["build_attempt"] = {
+        {"attempt_id", attempt->attempt_id},
+        {"session_id", attempt->origin.session_id},
+        {"project_path", attempt->origin.project_descriptor_path},
+        {"state", terminal},
+        {"run_eligible", attempt->run_eligible},
+        {"output_path", attempt->output_path},
+        {"output_sha256", attempt->output_sha256},
+        {"detail", std::string(attempt->process_status.message())}};
+  }
+  state["visible_panels"] = json::array();
+  state["workspace_views"] = json::array();
+  for (const auto& view : GetProjectViews()) {
+    const char* placement = !view.platform_window_id ? "pending"
+                            : view.detached          ? "detached"
+                            : view.dock_id           ? "docked"
+                                                     : "floating";
+    state["workspace_views"].push_back(
+        {{"kind", view.kind},
+         {"id", view.id},
+         {"key", view.key},
+         {"mode",
+          view.mode == ProjectViewMode::kFocused ? "focused" : "workbench"},
+         {"panel", view.panel},
+         {"title", view.title},
+         {"visible", view.visible},
+         {"placement", placement},
+         {"dock_id", view.dock_id},
+         {"platform_window_id", view.platform_window_id}});
+  }
+  for (const auto& id :
+       window_manager_.GetWindowsInSession(GetCurrentSessionId())) {
+    if (window_manager_.IsWindowOpen(id)) {
+      state["visible_panels"].push_back(id);
+    }
+  }
+  {
+    const std::string lock_path =
+        ResolveProjectEditorLockPath(current_project_);
+    auto it = project_editor_locks_.find(lock_path);
+    state["project_lock_lease_active"] =
+        (!lock_path.empty() && it != project_editor_locks_.end() &&
+         it->second != nullptr && it->second->IsLeaseActive());
+  }
+  const auto snapshot_to_json = [](const EditorContextSnapshot& snap) {
+    json metadata = json::object();
+    for (const auto& entry : snap.metadata) {
+      metadata[entry.id] = entry.value;
+    }
+    return json{{"title", snap.title},
+                {"subtitle", snap.subtitle},
+                {"has_pending_changes", snap.has_pending_changes},
+                {"pending_label", snap.pending_label},
+                {"metadata", std::move(metadata)}};
+  };
+  if (auto* editors = GetCurrentEditorSet()) {
+    if (auto* graphics = editors->GetExistingEditor(EditorType::kGraphics)) {
+      state["graphics"] = snapshot_to_json(graphics->BuildContextSnapshot());
+    }
+    if (auto* sprite = editors->GetExistingEditor(EditorType::kSprite)) {
+      state["sprite"] = snapshot_to_json(sprite->BuildContextSnapshot());
+    }
+  }
+  response["state"] = std::move(state);
+  return response.dump();
+#else
+  return R"({"status":"error","http_status":503,"error":"JSON support unavailable"})";
+#endif
+}
+}  // namespace editor
+}  // namespace yaze

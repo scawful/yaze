@@ -20,7 +20,7 @@ namespace {
 std::string Tile8FormatNote(const zelda3::OverworldMap& map,
                             const GraphicsEditTarget& target) {
   if (target.is_4bpp_preview) {
-    return " Edits update the live 4bpp project preview buffer [0-15].";
+    return " Edits update the live [4BPP · 0-15 · Project Preview] buffer.";
   }
   if (map.HasGraphicsPreview()) {
     return " Preview-overridden tiles on this map use [4BPP · 0-15 · Project "
