@@ -7,6 +7,7 @@
 #include <string>
 
 #include "app/gui/core/touch_input.h"
+#include "app/gui/core/ui_config.h"
 
 namespace yaze::gui {
 
@@ -77,10 +78,16 @@ const ViewportLayoutState& ViewportLayoutController::Update(
     return state_;
   }
 
+  const float ui_scale =
+      (input.ui_scale > 0.01f && std::isfinite(input.ui_scale)) ? input.ui_scale
+                                                                : 1.0f;
+  const float logical_width = input.work_size.x / ui_scale;
+  const float logical_height = input.work_size.y / ui_scale;
+
   const SizeClass prev_class =
-      initialized_ ? state_.size_class : ClassifyWidth(input.work_size.x);
-  const SizeClass next_class = ClassifyWidth(input.work_size.x);
-  const HeightClass next_height = ClassifyHeight(input.work_size.y);
+      initialized_ ? state_.size_class : ClassifyWidth(logical_width);
+  const SizeClass next_class = ClassifyWidth(logical_width);
+  const HeightClass next_height = ClassifyHeight(logical_height);
   const Orientation next_orientation =
       (input.work_size.y >
        input.work_size.x * ViewportLayoutThresholds::kPortraitAspectRatio)
@@ -98,6 +105,7 @@ const ViewportLayoutState& ViewportLayoutController::Update(
   state_.work_size = input.work_size;
   state_.work_pos = input.work_pos;
   state_.font_size = input.font_size > 0.0f ? input.font_size : 13.0f;
+  state_.ui_scale = ui_scale;
   state_.size_class_changed = initialized_ && (prev_class != next_class);
   state_.tiling_wm_mode = tiling_wm_override_set_
                               ? tiling_wm_mode_
@@ -127,6 +135,7 @@ const ViewportLayoutState& ViewportLayoutController::UpdateFromImGui(
 
     const float font_size = ImGui::GetFontSize();
     input.font_size = font_size > 0.0f ? font_size : 13.0f;
+    input.ui_scale = GetEffectiveUiScale();
     input.mouse_source = io.MouseSource;
     input.touch_screen_capability =
         ((io.ConfigFlags & ImGuiConfigFlags_IsTouchScreen) != 0) ||
@@ -312,6 +321,8 @@ ViewportLayoutState ResolveActiveViewportLayoutState(
                         ? fallback_work_size
                         : ImVec2(1280.0f, 720.0f);
   input.font_size = fallback_font_size > 0.0f ? fallback_font_size : 13.0f;
+  input.ui_scale =
+      ImGui::GetCurrentContext() != nullptr ? GetEffectiveUiScale() : 1.0f;
   input.tiling_wm_mode = holder.state.tiling_wm_mode;
   return transient.Update(input);
 }

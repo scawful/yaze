@@ -5,6 +5,8 @@
 
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/ui_config.h"
 #include "util/log.h"
 
 namespace yaze {
@@ -419,15 +421,21 @@ void DrawCanvasLabels(const CanvasRenderContext& ctx,
 
 // CanvasConfig theme-aware methods implementation
 float CanvasConfig::GetToolbarHeight() const {
+  const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
   if (!use_theme_sizing) {
-    return 32.0f;  // Legacy fixed height
+    if (!has_ctx) {
+      return 32.0f;  // Legacy fixed height without ImGui context
+    }
+    return std::max(
+        32.0f * GetEffectiveUiScale(),
+        ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f);
   }
-
-  // Use layout helpers for theme-aware sizing
-  // We need to include layout_helpers.h in the implementation file
-  // For now, return a reasonable default that respects ImGui font size
-  return ImGui::GetFontSize() *
-         0.75f;  // Will be replaced with LayoutHelpers call
+  if (!has_ctx) {
+    return 32.0f;
+  }
+  const float min_frame_toolbar =
+      ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f;
+  return std::max(LayoutHelpers::GetCanvasToolbarHeight(), min_frame_toolbar);
 }
 
 float CanvasConfig::GetGridSpacing() const {

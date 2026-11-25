@@ -19,19 +19,24 @@ namespace gui {
 
 namespace IconSize {
 inline ImVec2 Small() {
-  return {UIConfig::kIconButtonSmall, UIConfig::kIconButtonSmall};
+  return gui::ScaledSize(UIConfig::kIconButtonSmall,
+                         UIConfig::kIconButtonSmall);
 }
 inline ImVec2 Medium() {
-  return {UIConfig::kIconButtonMedium, UIConfig::kIconButtonMedium};
+  return gui::ScaledSize(UIConfig::kIconButtonMedium,
+                         UIConfig::kIconButtonMedium);
 }
 inline ImVec2 Large() {
-  return {UIConfig::kIconButtonLarge, UIConfig::kIconButtonLarge};
+  return gui::ScaledSize(UIConfig::kIconButtonLarge,
+                         UIConfig::kIconButtonLarge);
 }
 inline ImVec2 Toolbar() {
-  return {UIConfig::kIconButtonToolbar, UIConfig::kIconButtonToolbar};
+  return gui::ScaledSize(UIConfig::kIconButtonToolbar,
+                         UIConfig::kIconButtonToolbar);
 }
 inline ImVec2 ActivityBar() {
-  return {UIConfig::kActivityBarIconWidth, UIConfig::kActivityBarIconHeight};
+  return gui::ScaledSize(UIConfig::kActivityBarIconWidth,
+                         UIConfig::kActivityBarIconHeight);
 }
 }  // namespace IconSize
 

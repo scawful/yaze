@@ -73,7 +73,9 @@ set(GUI_WIDGETS_SRC
   app/gui/widgets/empty_state.cc
   app/gui/widgets/font_picker.cc
   app/gui/widgets/icon_browser.cc
+  app/gui/widgets/overlay_scrim.cc
   app/gui/widgets/palette_editor_widget.cc
+  app/gui/widgets/panel_splitter.cc
   app/gui/widgets/property_inspector.cc
   app/gui/widgets/resize_handles.cc
   app/gui/widgets/text_editor.cc

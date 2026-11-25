@@ -40,21 +40,36 @@ std::string ColumnLabel(absl::string_view text, absl::string_view stable_id) {
 
 // Core sizing functions
 float LayoutHelpers::GetStandardWidgetHeight() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 24.0f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * theme.widget_height_multiplier *
-         theme.compact_factor;
+  const float frame_h = ImGui::GetFrameHeight();
+  const float themed =
+      GetBaseFontSize() * theme.widget_height_multiplier * theme.compact_factor;
+  return std::max(frame_h, themed);
 }
 
 float LayoutHelpers::GetStandardSpacing() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 6.0f;
+  }
   const auto& theme = GetTheme();
   return GetBaseFontSize() * 0.5f * theme.spacing_multiplier *
          theme.compact_factor;
 }
 
 float LayoutHelpers::GetToolbarHeight() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 32.0f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * theme.toolbar_height_multiplier *
-         theme.compact_factor;
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float min_frame_toolbar =
+      ImGui::GetFrameHeight() + style.FramePadding.y * 2.0f;
+  const float themed = GetBaseFontSize() * theme.toolbar_height_multiplier *
+                       theme.compact_factor;
+  return std::max(min_frame_toolbar, themed);
 }
 
 float LayoutHelpers::GetPanelPadding() {
@@ -100,9 +115,16 @@ float LayoutHelpers::GetTableRowHeight() {
 }
 
 float LayoutHelpers::GetCanvasToolbarHeight() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 32.0f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * theme.canvas_toolbar_multiplier *
-         theme.compact_factor;
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float min_frame_toolbar =
+      ImGui::GetFrameHeight() + style.FramePadding.y * 2.0f;
+  const float themed = GetBaseFontSize() * theme.canvas_toolbar_multiplier *
+                       theme.compact_factor;
+  return std::max(min_frame_toolbar, themed);
 }
 
 LayoutHelpers::SafeAreaInsets LayoutHelpers::GetSafeAreaInsets() {
