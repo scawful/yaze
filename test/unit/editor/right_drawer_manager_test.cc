@@ -943,5 +943,110 @@ TEST_F(RightDrawerManagerTest, NotificationHistoryCopyButtonCopiesFullMessage) {
   }
 }
 
+TEST_F(RightDrawerManagerTest, CatalogOmitsPropertiesAndSharesWidthAcrossTabs) {
+  for (const DrawerCatalogEntry& entry : GetDrawerCatalog()) {
+    EXPECT_NE(entry.type, RightDrawerManager::DrawerType::kProperties);
+  }
+
+  RightDrawerManager manager;
+  manager.SetDrawerWidth(RightDrawerManager::DrawerType::kAgentChat, 420.0f);
+  EXPECT_FLOAT_EQ(RightDrawerManagerTestPeer::ConfiguredWidth(
+                      manager, RightDrawerManager::DrawerType::kSettings),
+                  420.0f);
+  EXPECT_FLOAT_EQ(RightDrawerManagerTestPeer::ConfiguredWidth(
+                      manager, RightDrawerManager::DrawerType::kHelp),
+                  420.0f);
+  EXPECT_FLOAT_EQ(RightDrawerManagerTestPeer::ConfiguredWidth(
+                      manager, RightDrawerManager::DrawerType::kProject),
+                  420.0f);
+}
+
+TEST_F(RightDrawerManagerTest,
+       EscapeGuardIgnoresTextInputAndPopupsAndClosesOtherwise) {
+  RightDrawerManager manager;
+  UserSettings settings;
+  SettingsPanel panel;
+  panel.SetUserSettings(&settings);
+  manager.SetSettingsPanel(&panel);
+  manager.OpenDrawer(RightDrawerManager::DrawerType::kSettings);
+  ASSERT_EQ(manager.GetActiveDrawer(),
+            RightDrawerManager::DrawerType::kSettings);
+
+  auto& io = ImGui::GetIO();
+  const auto render_frame = [&](bool open_popup, bool force_want_text) {
+    ImGui::NewFrame();
+    if (force_want_text) {
+      io.WantTextInput = true;
+    }
+    ImGui::SetNextWindowPos(ImVec2(20, 20));
+    ImGui::SetNextWindowSize(ImVec2(200, 120));
+    ImGui::Begin("EscGuardHost");
+    if (open_popup && !ImGui::IsPopupOpen("EscGuardModal")) {
+      ImGui::OpenPopup("EscGuardModal");
+    }
+    if (ImGui::BeginPopup("EscGuardModal")) {
+      if (!open_popup) {
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::TextUnformatted("Popup active");
+      ImGui::EndPopup();
+    }
+    ImGui::End();
+    manager.Draw();
+    ImGui::Render();
+  };
+
+  render_frame(/*open_popup=*/true, /*force_want_text=*/false);
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  render_frame(/*open_popup=*/true, /*force_want_text=*/false);
+  EXPECT_EQ(manager.GetActiveDrawer(),
+            RightDrawerManager::DrawerType::kSettings);
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  render_frame(/*open_popup=*/false, /*force_want_text=*/false);
+
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  render_frame(/*open_popup=*/false, /*force_want_text=*/true);
+  EXPECT_EQ(manager.GetActiveDrawer(),
+            RightDrawerManager::DrawerType::kSettings);
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  render_frame(/*open_popup=*/false, /*force_want_text=*/false);
+
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  render_frame(/*open_popup=*/false, /*force_want_text=*/false);
+  EXPECT_EQ(manager.GetActiveDrawer(), RightDrawerManager::DrawerType::kNone);
+}
+
+TEST_F(RightDrawerManagerTest, NavStripHeightScalesWithEffectiveUiScale) {
+  RightDrawerManager manager;
+  manager.OpenDrawer(RightDrawerManager::DrawerType::kSettings);
+
+  float frame_h_15x = 0.0f;
+  const auto measure_strip_height = [&](float dpi_scale, float* frame_h_out) {
+    ImGui::GetStyle().FontScaleDpi = dpi_scale;
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f));
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 240.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::Begin("ScaleNavHost", nullptr, ImGuiWindowFlags_NoDecoration);
+    if (frame_h_out != nullptr) {
+      *frame_h_out = ImGui::GetFrameHeight();
+    }
+    const float y_before = ImGui::GetCursorPosY();
+    RightDrawerManagerTestPeer::DrawNavStrip(manager);
+    const float y_after = ImGui::GetCursorPosY();
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::Render();
+    return y_after - y_before;
+  };
+
+  const float h_1x = measure_strip_height(1.0f, nullptr);
+  const float h_15x = measure_strip_height(1.5f, &frame_h_15x);
+  EXPECT_GT(h_15x, h_1x);
+  EXPECT_GE(h_15x, frame_h_15x);
+  ImGui::GetStyle().FontScaleDpi = 1.0f;
+}
+
 }  // namespace
 }  // namespace yaze::editor
