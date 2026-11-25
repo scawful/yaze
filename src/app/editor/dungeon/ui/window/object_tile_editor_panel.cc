@@ -2522,7 +2522,7 @@ void ObjectTileEditorPanel::DrawCompositePaletteStrip(
                   2.0f);
     } else if (paint_color_index_ == i) {
       dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
-                  sel_col, 2.0f, 0, 2.0f);
+                  sel_col, 2.0f, 2.0f, ImDrawFlags_None);
     } else {
       dl->AddRect(pos, end,
                   ImGui::GetColorU32(
@@ -2954,7 +2954,7 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
         const bool is_hovered_cell =
             (cell.x == hovered_map->cell_x && cell.y == hovered_map->cell_y);
         dl->AddRect(cmin, cmax, is_hovered_cell ? primary_col : shared_col,
-                    0.0f, 0, is_hovered_cell ? 2.5f : 1.5f);
+                    0.0f, is_hovered_cell ? 2.5f : 1.5f, ImDrawFlags_None);
       }
     }
     const ImVec2 pmin(origin.x + hovered_px * composite_zoom_,
@@ -2963,7 +2963,7 @@ void ObjectTileEditorPanel::DrawCompositeCanvas(
     dl->AddRect(pmin, pmax,
                 ImGui::GetColorU32(gui::ConvertColorToImVec4(
                     theme.text_primary.WithAlpha(0.9f))),
-                0.0f, 0, 1.5f);
+                0.0f, 1.5f, ImDrawFlags_None);
 
     if (!stroke_active_) {
       uint8_t cur_val = 0;

@@ -758,6 +758,7 @@ class DungeonCanvasViewer {
   // Canvas access
   gui::Canvas& canvas() { return canvas_; }
   const gui::Canvas& canvas() const { return canvas_; }
+  gfx::Bitmap* PrepareRoomCompositeBitmap(int room_id);
 
   // Object interaction access
   DungeonObjectInteraction& object_interaction() { return object_interaction_; }
@@ -1148,7 +1149,6 @@ class DungeonCanvasViewer {
   // Room graphics management
   // Load: Read from ROM, Render: Process pixels, Draw: Display on canvas
   absl::Status LoadAndRenderRoomGraphics(int room_id);
-  gfx::Bitmap* PrepareRoomCompositeBitmap(int room_id);
   gfx::Bitmap* PrepareConnectedRoomCompositeBitmap(int room_id);
   zelda3::Room* EnsureRoomLoadedForConnectedView(int room_id);
   bool RoomHasNonExitDoorInDirection(int room_id, zelda3::DoorDirection dir);

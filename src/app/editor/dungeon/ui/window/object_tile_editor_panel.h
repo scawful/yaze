@@ -16,6 +16,7 @@
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/graphics/graphics_edit_context.h"
 #include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/pixel_index_command.h"
 #include "app/editor/registry/event_bus.h"
 #include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/workspace/editor_panel.h"

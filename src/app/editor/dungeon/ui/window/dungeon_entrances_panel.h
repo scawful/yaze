@@ -865,7 +865,7 @@ class DungeonEntrancesPanel : public WindowContent {
     dl->AddRect(vp_min, vp_max,
                 ImGui::GetColorU32(
                     gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.88f))),
-                0.0f, 0, 1.5f);
+                0.0f, 1.5f, ImDrawFlags_None);
 
     // Camera trigger crosshair.
     const float trig_lx =
