@@ -1070,9 +1070,9 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
   ImGui::Separator();
 
   // Library list + Preview split
-  zspr_search_filter_.Draw(
-      "##ZsprLibSearch",
+  ImGui::SetNextItemWidth(
       std::min(ImGui::GetContentRegionAvail().x, em * 18.0f));
+  zspr_search_filter_.Draw("##ZsprLibSearch");
   ImGui::SameLine();
   ImGui::TextDisabled("%zu files", zspr_entries_.size());
 

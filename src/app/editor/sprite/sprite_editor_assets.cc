@@ -496,9 +496,9 @@ void SpriteEditor::DrawProjectZsmBrowser() {
     return;
   }
   const float em = ImGui::GetFontSize();
-  project_zsm_filter_.Draw(
-      "##ProjectZsmSearch",
+  ImGui::SetNextItemWidth(
       std::min(ImGui::GetContentRegionAvail().x, em * 12.0f));
+  project_zsm_filter_.Draw("##ProjectZsmSearch");
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_REFRESH " Rescan")) {
     RefreshProjectZsmFiles(true);
