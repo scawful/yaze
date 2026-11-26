@@ -584,6 +584,20 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
                Room::WallKitPreviewMode::kDisabled) {
       active_profile.reset();
       kit_source_kind = "vanilla";
+    } else if (!has_override && room->wall_kit_preview_mode() ==
+                                    Room::WallKitPreviewMode::kAuto) {
+      if (compiled_meta.has_value()) {
+        ASSIGN_OR_RETURN(active_profile,
+                         compiled_meta->ResolveRoom(*rom, request.room_id,
+                                                    room->blockset()));
+        kit_source_kind =
+            active_profile.has_value() ? "compiled_wkpm" : "vanilla";
+      } else if (resolver.has_value() && resolver->HasRoom(request.room_id)) {
+        ASSIGN_OR_RETURN(active_profile,
+                         resolver->ResolveForRoom(request.room_id, *rom));
+        kit_source_kind =
+            active_profile.has_value() ? "project_wall_profiles" : "vanilla";
+      }
     } else if (compiled_meta.has_value() && active_profile.has_value()) {
       kit_source_kind = "compiled_wkpm";
     } else if (active_profile.has_value()) {

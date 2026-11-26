@@ -516,9 +516,7 @@ TEST_F(DungeonWallKitStudioPanelTest,
   panel.SelectJointCell(10, 10);
   panel.OpenJointInspectorTab();
 
-  // Draw cleanly at both 1.0x and 1.5x scale.
-  for (float font_scale : {1.0f, 1.5f}) {
-    ImGui::GetStyle().FontScaleMain = font_scale;
+  auto draw_panel_frame = [&]() {
     ImGui::NewFrame();
     ImGui::SetNextWindowSize(ImVec2(520.0f, 760.0f), ImGuiCond_Always);
     if (ImGui::Begin("WallKitJointInspectorUiTest")) {
@@ -526,11 +524,23 @@ TEST_F(DungeonWallKitStudioPanelTest,
     }
     ImGui::End();
     ImGui::EndFrame();
+  };
+
+  // Dear ImGui applies ImGuiTabItemFlags_SetSelected on the frame after the
+  // tab bar is first created, so warm up one frame before asserting on tab 4.
+  draw_panel_frame();
+
+  // Draw cleanly at both 1.0x and 1.5x scale.
+  const float prev_scale = ImGui::GetStyle().FontScaleMain;
+  for (float font_scale : {1.0f, 1.5f}) {
+    ImGui::GetStyle().FontScaleMain = font_scale;
+    draw_panel_frame();
     EXPECT_TRUE(panel.joint_error().empty());
     ASSERT_TRUE(panel.joint_result().has_value());
     EXPECT_EQ(panel.joint_result()->effective_tile.word, 0x1580);
     EXPECT_EQ(panel.joint_result()->source_sheet_id, 0x33);
   }
+  ImGui::GetStyle().FontScaleMain = prev_scale;
 
   // Navigate to Pattern Editor for the inspected object.
   EXPECT_TRUE(panel.NavigateJointToPatternEditor(*room));

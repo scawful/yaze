@@ -399,6 +399,16 @@ TEST(DungeonWallJointInspectorTest,
   // another room assignment independently from measured character usage.
   const size_t pc_be = (0x44u * 0x8000u) + (0xE0BEu & 0x7FFFu);
   bytes[pc_be] = 1;
+  // Point object 0x002's subtype-1 tile table cleanly away from object 0x001
+  // so inherited vanilla object 0x002 draws non-zero word 0x0412 on BG2.
+  const size_t ptr_002 = kRoomObjectSubtype1 + (2 * 2);
+  bytes[ptr_002] = 0x20;
+  bytes[ptr_002 + 1] = 0x00;
+  for (size_t i = 0; i < 16; ++i) {
+    const size_t tile_pc = kRoomObjectTileAddress + 0x20 + (i * 2);
+    bytes[tile_pc] = 0x12;
+    bytes[tile_pc + 1] = 0x04;
+  }
 
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(bytes).ok());
@@ -438,11 +448,13 @@ TEST(DungeonWallJointInspectorTest,
   EXPECT_EQ(inspected->writers[0].list_index, 0);
   EXPECT_TRUE(inspected->writers[0].overwritten_same_layer);
   EXPECT_FALSE(inspected->writers[0].is_final_bg_writer);
-  EXPECT_EQ(inspected->writers[1].list_index, 2);
+  EXPECT_EQ(inspected->writers[1].list_index, 1);
+  EXPECT_EQ(inspected->writers[1].target_layer, "bg2");
   EXPECT_FALSE(inspected->writers[1].overwritten_same_layer);
   EXPECT_TRUE(inspected->writers[1].is_final_bg_writer);
-  EXPECT_EQ(inspected->writers[2].list_index, 1);
-  EXPECT_EQ(inspected->writers[2].target_layer, "bg2");
+  EXPECT_EQ(inspected->writers[2].list_index, 2);
+  EXPECT_EQ(inspected->writers[2].target_layer, "bg1");
+  EXPECT_FALSE(inspected->writers[2].overwritten_same_layer);
   EXPECT_TRUE(inspected->writers[2].is_final_bg_writer);
 
   EXPECT_EQ(inspected->same_layer_overwritten_count, 1);
@@ -484,8 +496,7 @@ TEST(DungeonWallJointInspectorTest,
 
   Room room = LoadRoomHeaderFromRom(&rom, 0xBD);
   room.SetLoaded(true);
-  room.bg1_buffer().EnsureBitmapInitialized();
-  room.bg1_buffer().buffer()[12 * 64 + 14] = 0x2099;
+  room.bg1_buffer().SetTileAt(14, 12, 0x2099);
   room.SetCollisionTile(14, 12, 0x08);
 
   WallJointInspectRequest req;
