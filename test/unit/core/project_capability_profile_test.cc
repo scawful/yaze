@@ -16,6 +16,7 @@
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 

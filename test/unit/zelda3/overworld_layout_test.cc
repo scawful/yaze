@@ -307,13 +307,22 @@ TEST(OverworldLayoutTest, ValidatedEaTailLoadsTailMapsEvenWhenFlagIsFalse) {
 
   Rom rom = MakeZsV3AllocationRom();
   InstallValidatedEaTail(rom);
+  const auto layout =
+      InspectOverworldLayout(rom, OverworldLayoutOptions::Defaults());
+  ASSERT_TRUE(layout.has_validated_ea_tail());
+  // Give tiles32_unique_[0].TL a non-zero tile16 so map 0xA0 (sx=0, sy=4 ->
+  // (0, 128) in special_world) proves DecompressAllMapTilesParallel() and
+  // EnsureMapBuilt(0xA0) load and build tail maps without FillBlankMapTiles().
+  ASSERT_TRUE(
+      rom.WriteByte(static_cast<int>(layout.tile32_pcs[0].value), 0x42).ok());
   Overworld overworld(&rom);
   overworld.set_layout_inspect_options(OverworldLayoutOptions::Defaults());
   ASSERT_TRUE(overworld.Load(&rom).ok());
   EXPECT_TRUE(overworld.HasExpandedPointerTables());
+  EXPECT_FALSE(overworld.overworld_map(0xA0)->is_built());
   EXPECT_TRUE(overworld.EnsureMapBuilt(0xA0).ok());
-  // Blank stream uses tile 0xE4 (not zeroed by FillBlankMapTiles).
-  EXPECT_NE(overworld.GetMapTiles(2)[0][0], 0u);
+  EXPECT_TRUE(overworld.overworld_map(0xA0)->is_built());
+  EXPECT_EQ(overworld.GetMapTiles(2)[0][128], 0x42u);
 }
 
 TEST(OverworldLayoutTest,

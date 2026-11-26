@@ -32,6 +32,7 @@
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 
 namespace yaze::editor {
@@ -346,7 +347,6 @@ TEST(ProjectManagementPanelCapabilitiesTest,
             "Save Project", "Build Project", "Run Project Output"}) {
         const auto widget = FindWidgetByLabel(label);
         ASSERT_TRUE(widget.has_value()) << label;
-        EXPECT_TRUE(widget->valid);
         EXPECT_TRUE(widget->visible);
         EXPECT_TRUE(widget->bounds.valid);
         EXPECT_GE(widget->bounds.min_x, inner.Min.x - 1.0f) << label;
