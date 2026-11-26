@@ -1033,8 +1033,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             fail(absl::IsOutOfRange(status) ? 400 : HttpStatusForAbsl(status),
                  std::string(status.message()));
           } else if (auto* panel = graphics->link_sprite_panel()) {
-            response["form_index"] = form_index;
-            response["selected_form_index"] = panel->selected_form_index();
+            const auto form = panel->selected_form();
+            response["form_index"] = form.index;
+            response["selected_form_index"] = form.index;
+            response["form_id"] = form.id;
+            response["form_label"] = form.label;
+            response["form_category"] = form.category;
             response["custom_form_count"] = panel->custom_form_count();
           }
         }

@@ -133,6 +133,13 @@ class LinkSpritePanel : public WindowContent {
   void SetHasUnsavedChanges(bool dirty) { has_unsaved_changes_ = dirty; }
   bool has_pre_import_backup() const { return pre_import_backup_.has_value(); }
   int selected_form_index() const { return selected_form_index_; }
+  struct SelectedLinkForm {
+    int index = 0;
+    std::string id;
+    std::string label;
+    std::string category;
+  };
+  SelectedLinkForm selected_form() const;
   // 0 is ROM Link. 1..custom_form_count() are mask, wardrobe, and player forms.
   // An out-of-range index leaves the current form in place.
   absl::Status SelectForm(int index);

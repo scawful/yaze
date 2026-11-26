@@ -1142,8 +1142,14 @@ TEST(LinkSpriteStudioTest,
   GraphicsEditorUnitTestPeer::RefreshCustomForms(panel);
 
   EXPECT_EQ(panel.custom_form_count(), 4u);
+  EXPECT_EQ(panel.selected_form().id, "rom_link");
+  EXPECT_EQ(panel.selected_form().label, "ROM Link");
+  EXPECT_EQ(panel.selected_form().category, "rom_link");
   EXPECT_TRUE(panel.SelectForm(1).ok());
   EXPECT_EQ(panel.selected_form_index(), 1);
+  EXPECT_EQ(panel.selected_form().id, "mask_a");
+  EXPECT_EQ(panel.selected_form().label, "Mask A");
+  EXPECT_EQ(panel.selected_form().category, "masks");
   EXPECT_FALSE(panel.sheets_loaded());
   EXPECT_TRUE(absl::IsOutOfRange(panel.SelectForm(5)));
   EXPECT_EQ(panel.selected_form_index(), 1);

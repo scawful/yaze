@@ -439,6 +439,30 @@ absl::Status LinkSpritePanel::Update() {
   return absl::OkStatus();
 }
 
+LinkSpritePanel::SelectedLinkForm LinkSpritePanel::selected_form() const {
+  SelectedLinkForm form;
+  form.index = selected_form_index_;
+  if (selected_form_index_ <= 0) {
+    form.id = "rom_link";
+    form.label = "ROM Link";
+    form.category = "rom_link";
+    return form;
+  }
+  const size_t slot = static_cast<size_t>(selected_form_index_ - 1);
+  if (!custom_manifest_.has_value() || slot >= mask_asset_indices_.size()) {
+    return form;
+  }
+  const size_t asset_index = mask_asset_indices_[slot];
+  if (asset_index >= custom_manifest_->assets.size()) {
+    return form;
+  }
+  const auto& asset = custom_manifest_->assets[asset_index];
+  form.id = asset.id;
+  form.label = asset.label.empty() ? asset.id : asset.label;
+  form.category = asset.category;
+  return form;
+}
+
 absl::Status LinkSpritePanel::SelectForm(int index) {
   const int total_forms = 1 + static_cast<int>(mask_asset_indices_.size());
   if (index < 0 || index >= total_forms) {
