@@ -1014,7 +1014,7 @@ class NativeSaveReceiptIntegrationTest : public ::testing::Test {
 class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
  protected:
   void OpenSources(bool native = false, bool headered = false,
-                   bool adopt_hash_on_open = false) {
+                   bool adopt_hash_on_open = false, bool filled_pot = false) {
     auto fixture = test::BuildGfxSheetTestRom();
     if (native) {
       test::native_overworld::NativeDirectoryFixture directory;
@@ -1027,6 +1027,18 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
       for (auto at : {tables.bank, tables.high, tables.low})
         std::copy_n(fixture.bytes.begin() + at, zelda3::kGfxSheetCount,
                     directory.bytes.begin() + at);
+      if (filled_pot) {
+        // Same room, fixed table and relocated reward bank as the Goron edit.
+        directory.bytes[zelda3::kRoomItemsBankOpcode] = 0xA9;
+        directory.Word(zelda3::kRoomItemsBankOperand, 0x005C);
+        for (int id = 0; id < zelda3::kNumberOfRooms; ++id)
+          directory.Word(zelda3::kRoomItemsPointers + 2 * id, 0xFFFE);
+        directory.Word(zelda3::kRoomItemsPointers + 2 * 0x97, 0x8526);
+        directory.Word(0x2E0526, 0x1430);
+        directory.bytes[0x2E0528] = 0x09;
+        directory.Word(0x2E0529, 0xFFFF);
+        directory.Word(0x2E7FFE, 0xFFFF);
+      }
       fixture.bytes = std::move(directory.bytes);
     }
     fixture.bytes[0x7FD9] = 1;
@@ -1503,6 +1515,41 @@ TEST_F(CoordinatedSourceSaveTest, ScratchDraftRefusesBeforeAnyWrite) {
   EXPECT_TRUE(graphics_->HasPendingScratchChanges());
   EXPECT_EQ(ReadText(scratch_path), external_scratch);
   ExpectDraft();
+}
+
+TEST_F(CoordinatedSourceSaveTest, NativeMovedPotRetriesAndReopens) {
+  ASSERT_NO_FATAL_FAILURE(OpenSources(true, false, false, /*filled_pot=*/true));
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  core::FeatureFlags::get().dungeon.kSavePotItems = true;
+  auto& room = dungeon->rooms()[0x97];
+  room.LoadPotItems();
+  ASSERT_EQ(room.GetPotItems().size(), 1u);
+  room.GetPotItems().front().position = 0x0F34;
+  room.MarkPotItemsDirty();
+
+  const auto before = ReadText(source_);
+  {
+    test::ScopedRomStagingFailure fault;
+    EXPECT_FALSE(manager_->SaveCurrentSession().ok());
+  }
+  EXPECT_TRUE(room.pot_items_dirty());
+  EXPECT_EQ(ReadText(source_), before);
+
+  ASSERT_OK(manager_->SaveCurrentSession());
+  EXPECT_FALSE(room.pot_items_dirty());
+  Rom reopened;
+  ASSERT_OK(reopened.LoadFromFile(source_.string()));
+  zelda3::Room saved(0x97, &reopened);
+  saved.LoadPotItems();
+  ASSERT_EQ(saved.GetPotItems().size(), 1u);
+  EXPECT_EQ(saved.GetPotItems().front().position, 0x0F34);
+  EXPECT_EQ(saved.GetPotItems().front().item, 0x09);
+  auto expected = before;
+  expected[0x2E0526] = 0x34;
+  expected[0x2E0527] = 0x0F;
+  EXPECT_EQ(ReadText(source_), expected);
 }
 
 TEST_F(CoordinatedSourceSaveTest, UnsupportedNativeDungeonDraftIsNotDropped) {

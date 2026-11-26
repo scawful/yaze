@@ -5331,6 +5331,66 @@ class DungeonSaveRelocatedPotTest : public DungeonSaveTest {
   }
 };
 
+TEST_F(DungeonSaveRelocatedPotTest, NativePlanReadsLegacyExpansionSentinel) {
+  SetupPackedRelocatedPots();
+  auto bytes = rom_->vector();
+  yaze::test::InstallExpandedEntranceLoader(bytes);
+  yaze::test::InstallExpandedRoomMetadata(bytes, 320, 0x09EABC, 0x0FFEA0, 255);
+  for (int id = kNumberOfRooms; id < 320; ++id) {
+    bytes[kRoomItemsPointers + id * 2] = 0xFE;
+    bytes[kRoomItemsPointers + id * 2 + 1] = 0xFF;
+  }
+  bytes[kRelocatedEnd - 2] = bytes[kRelocatedEnd - 1] = 0xFF;
+  ASSERT_TRUE(rom_->LoadFromData(bytes).ok());
+  auto layout = MakeRelocatedRepackLayout();
+  layout.data_ranges[0].end = layout.allocation_ranges[0].end =
+      kRelocatedEnd - 2;
+  Room room(0, rom_.get());
+  room.LoadPotItems();
+  ASSERT_EQ(room.GetPotItems().size(), 1u);
+  room.GetPotItems().front().position = 0x1430;
+  room.MarkPotItemsDirty();
+  const auto lookup = [&](int id) -> const Room* {
+    return id == 0 ? &room : nullptr;
+  };
+  auto writes = PlanNativePotItemWrites(*rom_, 320, lookup, &layout);
+  ASSERT_TRUE(writes.ok()) << writes.status();
+  ASSERT_EQ(writes->size(), 1u);
+  EXPECT_EQ(writes->front().address, kRelocatedBegin);
+  EXPECT_EQ(writes->front().bytes, (std::vector<uint8_t>{0x30, 0x14}));
+  bytes[kRoomItemsPointers + kNumberOfRooms * 2] = 0x00;
+  ASSERT_TRUE(rom_->LoadFromData(bytes).ok());
+  EXPECT_FALSE(PlanNativePotItemWrites(*rom_, 320, lookup, &layout).ok());
+}
+
+TEST_F(DungeonSaveRelocatedPotTest, NativePlanDetachesSharedRewardList) {
+  SetupPackedRelocatedPots();
+  SetPotRoomPointer(2, kRelocatedBegin);
+  auto layout = MakeRelocatedRepackLayout();
+  Room room(0, rom_.get());
+  room.LoadPotItems();
+  ASSERT_EQ(room.GetPotItems().size(), 1u);
+  room.GetPotItems().front().position = 0x1430;
+  room.MarkPotItemsDirty();
+  const auto writes = PlanNativePotItemWrites(
+      *rom_, kNumberOfRooms,
+      [&](int id) -> const Room* { return id == 0 ? &room : nullptr; },
+      &layout);
+  ASSERT_TRUE(writes.ok()) << writes.status();
+  ASSERT_EQ(writes->size(), 2u);
+  EXPECT_GE(writes->front().address, kRelocatedBegin + 15);
+  EXPECT_EQ(writes->back().address, kRoomItemsPointers);
+  auto candidate = rom_->vector();
+  for (const auto& write : *writes)
+    std::copy(write.bytes.begin(), write.bytes.end(),
+              candidate.begin() + write.address);
+  ASSERT_TRUE(rom_->LoadFromData(candidate).ok());
+  ASSERT_EQ(LoadRoomPotItems(0).size(), 1u);
+  EXPECT_EQ(LoadRoomPotItems(0).front().position, 0x1430);
+  ASSERT_EQ(LoadRoomPotItems(2).size(), 1u);
+  EXPECT_EQ(LoadRoomPotItems(2).front().position, 0x1234);
+}
+
 TEST_F(DungeonSaveRelocatedPotTest, LoadPotItems_ReadsBankNamedByOperand) {
   SetupPackedRelocatedPots();
 

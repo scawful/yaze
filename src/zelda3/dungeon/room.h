@@ -1786,6 +1786,11 @@ absl::Status SaveAllChests(Rom* rom, int room_count,
                            const std::function<const Room*(int)>& room_lookup);
 
 // Save pot items for all rooms. Preserves ROM data for rooms not loaded.
+absl::StatusOr<std::vector<DungeonStreamWrite>> PlanNativePotItemWrites(
+    const Rom& rom, int room_count,
+    const std::function<const Room*(int)>& room_lookup,
+    const DungeonStreamLayout* declared_layout);
+
 absl::Status SaveAllPotItems(Rom* rom, absl::Span<const Room> rooms);
 absl::Status SaveAllPotItems(Rom* rom, absl::Span<const Room> rooms,
                              const DungeonStreamLayout* repack_layout);

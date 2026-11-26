@@ -195,9 +195,25 @@ absl::Status SaveWaterFillZones(Rom* rom, DungeonRoomStore& rooms,
   return absl::OkStatus();
 }
 
-std::vector<std::pair<uint32_t, uint32_t>> CollectDirtyPotItemWriteRanges(
-    const project::YazeProject* project, const Rom* rom,
-    const DungeonRoomStore& rooms) {
+absl::StatusOr<std::optional<zelda3::DungeonStreamLayout>> PotItemLayout(
+    const project::YazeProject* project, bool native) {
+  if (project && project->hack_manifest.loaded()) {
+    const auto* layout = project->hack_manifest.GetDungeonStreamLayout(
+        core::DungeonStreamType::kPotItems);
+    if (layout && (native || layout->strategy ==
+                                 core::DungeonWriteStrategy::kRepackAll)) {
+      ASSIGN_OR_RETURN(auto resolved,
+                       core::ToDungeonStreamAllocatorLayout(
+                           core::DungeonStreamType::kPotItems, *layout));
+      return std::optional<zelda3::DungeonStreamLayout>(std::move(resolved));
+    }
+  }
+  return std::nullopt;
+}
+
+absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
+CollectDirtyPotItemWriteRanges(const project::YazeProject* project,
+                               const Rom* rom, const DungeonRoomStore& rooms) {
   std::vector<std::pair<uint32_t, uint32_t>> ranges;
   if (rom == nullptr || !rom->is_loaded()) {
     return ranges;
@@ -210,6 +226,18 @@ std::vector<std::pair<uint32_t, uint32_t>> CollectDirtyPotItemWriteRanges(
     }
   });
   if (!any_dirty) {
+    return ranges;
+  }
+
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    ASSIGN_OR_RETURN(auto layout, PotItemLayout(project, true));
+    ASSIGN_OR_RETURN(const auto writes,
+                     zelda3::PlanNativePotItemWrites(
+                         *rom, static_cast<int>(rooms.size()),
+                         [&](int id) { return rooms.GetIfMaterialized(id); },
+                         layout ? &*layout : nullptr));
+    for (const auto& write : writes)
+      ranges.emplace_back(write.address, write.address + write.bytes.size());
     return ranges;
   }
 
@@ -335,19 +363,12 @@ absl::Status SaveAllPotItemsForProject(const project::YazeProject* project,
       any_dirty = true;
     }
   });
-  if (any_dirty && project != nullptr && project->hack_manifest.loaded()) {
-    const auto* manifest_layout = project->hack_manifest.GetDungeonStreamLayout(
-        core::DungeonStreamType::kPotItems);
-    if (manifest_layout != nullptr &&
-        manifest_layout->strategy == core::DungeonWriteStrategy::kRepackAll) {
-      ASSIGN_OR_RETURN(
-          zelda3::DungeonStreamLayout allocator_layout,
-          core::ToDungeonStreamAllocatorLayout(
-              core::DungeonStreamType::kPotItems, *manifest_layout));
-      repack_layout = std::move(allocator_layout);
-    }
-  }
-
+  if (!any_dirty)
+    return absl::OkStatus();
+  ASSIGN_OR_RETURN(
+      repack_layout,
+      PotItemLayout(project, rom && rom::IsNativeSpecialOverworldLayout(
+                                        rom->InspectLyraLayout())));
   return zelda3::SaveAllPotItems(
       rom, static_cast<int>(rooms.size()),
       [&rooms](int room_id) { return rooms.GetIfMaterialized(room_id); },
@@ -358,11 +379,9 @@ absl::Status ValidatePotItemManifestConflicts(
     const project::YazeProject* project, Rom* rom,
     const DungeonRoomStore& rooms, absl::string_view save_scope,
     ToastManager* toast_manager) {
-  if (project == nullptr || !project->hack_manifest.loaded()) {
-    return absl::OkStatus();
-  }
-  const auto ranges = CollectDirtyPotItemWriteRanges(project, rom, rooms);
-  if (ranges.empty()) {
+  ASSIGN_OR_RETURN(const auto ranges,
+                   CollectDirtyPotItemWriteRanges(project, rom, rooms));
+  if (ranges.empty() || !project || !project->hack_manifest.loaded()) {
     return absl::OkStatus();
   }
   return ValidateHackManifestSaveConflicts(
@@ -711,7 +730,6 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
         unsupported.emplace_back(name);
     };
     add(pending.chests, "chests");
-    add(pending.pot_items, "pot items");
     add(pending.torches, "torches");
     add(pending.blocks, "blocks");
     add(water_fill, "water fill");
@@ -916,7 +934,7 @@ absl::Status DungeonEditorV2::Save() {
         dependencies_.toast_manager));
     chest_save_plan = std::move(plan);
   }
-  if (!native && flags.kSavePotItems) {
+  if (flags.kSavePotItems) {
     RETURN_IF_ERROR(ValidatePotItemManifestConflicts(
         dependencies_.project, rom_, rooms_, "pot items",
         dependencies_.toast_manager));
@@ -1022,7 +1040,7 @@ absl::Status DungeonEditorV2::Save() {
     }
   }
 
-  if (!native && flags.kSavePotItems) {
+  if (flags.kSavePotItems) {
     auto status =
         SaveAllPotItemsForProject(dependencies_.project, rom_, rooms_);
     if (!status.ok()) {
@@ -1168,7 +1186,8 @@ std::vector<std::pair<uint32_t, uint32_t>> DungeonEditorV2::CollectWriteRanges()
   if (flags.kSavePotItems) {
     auto pot_ranges =
         CollectDirtyPotItemWriteRanges(dependencies_.project, rom_, rooms_);
-    ranges.insert(ranges.end(), pot_ranges.begin(), pot_ranges.end());
+    if (pot_ranges.ok())
+      ranges.insert(ranges.end(), pot_ranges->begin(), pot_ranges->end());
   }
 
   return ranges;

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -200,5 +201,103 @@ TEST_F(OracleChestRecoverySaveTest,
   EXPECT_EQ(RecoveryRewards(ReadRecoveryBytes(target)), expected_rewards);
   EXPECT_EQ(ReadRecoveryBytes(fixture_path), source_bytes);
 }
+
+using OracleGoronPotSaveTest = test::HeadlessEditorTest;
+
+// The optional fixture is read-only. All project writes, including rollback
+// and the clean reopen, go to a disposable copy of the original Yaze offer.
+TEST_F(OracleGoronPotSaveTest, Goron097PairedMoveNormalSaveReopens) {
+  const char* input = std::getenv("YAZE_GORON_POT_PROJECT");
+  if (!input || !*input)
+    GTEST_SKIP()
+        << "Set YAZE_GORON_POT_PROJECT to the original $097 proposal bundle";
+  const auto source = std::filesystem::path(input);
+  const auto original = ReadRecoveryBytes(source / "rom");
+  ASSERT_EQ(RecoveryHash(original),
+            "7c0ca53b6d6f116d824ea2ca5b05346c84d947d3743572f4bb17560e4770a5f4");
+  ASSERT_EQ(
+      RecoveryHash(ReadRecoveryBytes(source / "code/Roms/hack_manifest.json")),
+      "dcf9558ec97ce1b2d5fde83b9400697c99997fd8aa0d4e89edea8a7aa606452c");
+  const auto root = test::UniqueTempPath("goron-pot") / "Draft.yazeproj";
+  std::filesystem::create_directories(root.parent_path());
+  auto cleanup = absl::MakeCleanup(
+      [&] { std::filesystem::remove_all(root.parent_path()); });
+  std::filesystem::copy(source, root, std::filesystem::copy_options::recursive);
+  auto cleanup_graphics =
+      absl::MakeCleanup([] { gfx::Arena::Get().ClearTextureQueue(); });
+  const auto old_flags = core::FeatureFlags::get();
+  auto restore_flags =
+      absl::MakeCleanup([&] { core::FeatureFlags::get() = old_flags; });
+  auto manager = std::make_unique<EditorManager>();
+  auto open = [&] {
+    test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    const auto opened =
+        manager->OpenRomOrProject((root / "project.yaze").string());
+    ASSERT_TRUE(opened.ok()) << opened;
+    ASSERT_EQ(
+        std::filesystem::weakly_canonical(manager->GetCurrentRom()->filename()),
+        std::filesystem::weakly_canonical(root / "rom"));
+    ASSERT_TRUE(manager->GetCurrentProject()->hack_manifest.loaded());
+    ASSERT_EQ(manager->GetCurrentProject()->rom_metadata.write_policy,
+              project::RomWritePolicy::kBlock);
+    const auto loaded = manager->EnsureEditorAssetsLoaded(EditorType::kDungeon);
+    ASSERT_TRUE(loaded.ok()) << loaded;
+    manager->GetCurrentEditorSet()->GetDungeonEditor()->add_room(0x97);
+  };
+  ASSERT_NO_FATAL_FAILURE(open());
+  auto& room =
+      manager->GetCurrentEditorSet()->GetDungeonEditor()->rooms()[0x97];
+  room.EnsureObjectsLoaded();
+  room.LoadPotItems();
+  ASSERT_EQ(room.GetPotItems().size(), 2u);
+  ASSERT_EQ(room.GetPotItems().front().position, 0x1430);
+  const auto& objects = room.GetTileObjects();
+  const auto pot =
+      std::find_if(objects.begin(), objects.end(), [](const auto& obj) {
+        return obj.id_ == 0xBC && obj.x_ == 24 && obj.y_ == 40;
+      });
+  ASSERT_NE(pot, objects.end());
+  const size_t index = static_cast<size_t>(pot - objects.begin());
+  DungeonSelectionEditRequest move;
+  move.kind = DungeonSelectionEditKind::kMove;
+  move.objects = {index};
+  move.entities = {{EntityType::Item, 0}};
+  move.delta_x_pixels = 16;
+  move.delta_y_pixels = -80;
+  const auto moved = PlanDungeonSelectionEdit(room, move);
+  ASSERT_TRUE(moved.ok()) << moved.status();
+  ApplyDungeonSelectionEditState(room, moved->after, moved->domains);
+  ASSERT_TRUE(room.object_stream_dirty());
+  ASSERT_TRUE(room.pot_items_dirty());
+  {
+    test::ScopedRomStagingFailure fail;
+    EXPECT_FALSE(manager->SaveCurrentSession(false).ok());
+  }
+  EXPECT_EQ(ReadRecoveryBytes(root / "rom"), original);
+  EXPECT_TRUE(room.object_stream_dirty());
+  EXPECT_TRUE(room.pot_items_dirty());
+  const auto saved = manager->SaveCurrentSession(false);
+  ASSERT_TRUE(saved.ok()) << saved;
+  gfx::Arena::Get().ClearTextureQueue();
+  manager.reset();
+  manager = std::make_unique<EditorManager>();
+  ASSERT_NO_FATAL_FAILURE(open());
+  auto& reopened =
+      manager->GetCurrentEditorSet()->GetDungeonEditor()->rooms()[0x97];
+  reopened.EnsureObjectsLoaded();
+  reopened.LoadPotItems();
+  ASSERT_EQ(reopened.GetTileObjects().size(), 123u);
+  EXPECT_EQ(reopened.GetTileObjects()[index].id_, 0xBC);
+  EXPECT_EQ(reopened.GetTileObjects()[index].x_, 26);
+  EXPECT_EQ(reopened.GetTileObjects()[index].y_, 30);
+  ASSERT_EQ(reopened.GetPotItems().size(), 2u);
+  EXPECT_EQ(reopened.GetPotItems()[0].position, 0x0F34);
+  EXPECT_EQ(reopened.GetPotItems()[0].item, 0x09);
+  EXPECT_EQ(reopened.GetPotItems()[1].position, 0x144C);
+  EXPECT_EQ(reopened.GetPotItems()[1].item, 0x0B);
+  EXPECT_EQ(ReadRecoveryBytes(source / "rom"), original);
+}
+
 }  // namespace
 }  // namespace yaze::editor

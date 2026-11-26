@@ -4717,6 +4717,139 @@ absl::StatusOr<PhysicalStreamInfo> GetPotItemStreamInfo(
 
 }  // namespace
 
+// Native ROMs publish a staged image. Keep moves in place when possible and
+// detach a stream only when its records are shared or it needs more space.
+absl::StatusOr<std::vector<DungeonStreamWrite>> PlanNativePotItemWrites(
+    const Rom& rom, int room_count,
+    const std::function<const Room*(int)>& room_lookup,
+    const DungeonStreamLayout* declared_layout) {
+  std::vector<DungeonStreamReplacement> replacements;
+  for (int id = 0; id < room_count; ++id) {
+    const Room* room = room_lookup(id);
+    if (!room || !room->pot_items_dirty())
+      continue;
+    DungeonStreamReplacement replacement{static_cast<uint32_t>(id), {}};
+    for (const auto& item : room->GetPotItems()) {
+      if (item.position == 0xFFFF)
+        return absl::InvalidArgumentError("Pot item position is a terminator");
+      replacement.encoded_stream.push_back(item.position & 0xFF);
+      replacement.encoded_stream.push_back(item.position >> 8);
+      replacement.encoded_stream.push_back(item.item);
+    }
+    replacement.encoded_stream.insert(replacement.encoded_stream.end(),
+                                      {0xFF, 0xFF});
+    replacements.push_back(std::move(replacement));
+  }
+
+  std::vector<DungeonStreamWrite> writes;
+  if (replacements.empty())
+    return writes;
+  ASSIGN_OR_RETURN(const auto rooms, ResolveDungeonRoomLayout(rom.vector()));
+  const uint32_t count = static_cast<uint32_t>(rooms.room_count);
+  const uint8_t bank = ResolveRoomItemsDataBank(rom.vector());
+  const uint32_t bank_begin = SnesToPc((bank << 16) | 0x8000);
+  const uint32_t bank_end = bank_begin + 0x8000;
+  DungeonStreamLayout layout;
+  if (declared_layout) {
+    layout = *declared_layout;
+    // Old projects declare the vanilla table and reserve the last bank word
+    // as a shared empty list for every expansion slot. Prove those aliases
+    // before extending the *read* inventory. Never extend the allocation.
+    if (layout.pointer_count == kNumberOfRooms &&
+        layout.pointer_count < count) {
+      ASSIGN_OR_RETURN(auto terminator, rom.ReadWord(bank_end - 2));
+      if (terminator != 0xFFFF)
+        return absl::FailedPreconditionError(
+            "Invalid expanded pot-list sentinel");
+      for (uint32_t id = layout.pointer_count; id < count; ++id) {
+        ASSIGN_OR_RETURN(auto word, rom.ReadWord(kRoomItemsPointers + 2 * id));
+        if (word != 0xFFFE)
+          return absl::FailedPreconditionError(
+              "Expanded pot table has live entries absent from the manifest");
+      }
+      const bool covered = std::any_of(
+          layout.data_ranges.begin(), layout.data_ranges.end(),
+          [&](auto range) {
+            return range.begin <= bank_end - 2 && range.end >= bank_end;
+          });
+      if (!covered)
+        layout.data_ranges.push_back({bank_end - 2, bank_end});
+      layout.pointer_count = count;
+    }
+    if (layout.kind != DungeonStreamKind::kPotItem ||
+        layout.pointer_count != count)
+      return absl::FailedPreconditionError(
+          "Manifest must cover the live pot-item table");
+  } else {
+    layout.kind = DungeonStreamKind::kPotItem;
+    layout.pointer_table_pc = kRoomItemsPointers;
+    layout.pointer_count = count;
+    layout.pointer_encoding = DungeonPointerEncoding::kFixedBank16;
+    layout.pointer_bank = bank;
+    if (IsVanillaRoomItemsDataBank(bank)) {
+      layout.data_ranges.push_back(
+          {kRoomItemsPointers + 2 * count, kRoomItemsDataEnd});
+    } else {
+      layout.data_ranges.push_back({bank_begin, bank_end});
+    }
+  }
+
+  ASSIGN_OR_RETURN(const auto inventory, InventoryDungeonStreams(rom, layout));
+  if (!inventory.ok()) {
+    const auto& issue = inventory.issues.front();
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Pot-item list for room 0x%03X is invalid: %s",
+                        issue.room_id, issue.message));
+  }
+  std::vector<DungeonStreamReplacement> relocate;
+  for (auto& replacement : replacements) {
+    if (replacement.room_id >= inventory.streams.size())
+      return absl::OutOfRangeError(
+          "Dirty pot-item room is outside the runtime table");
+    const auto& record = inventory.streams[replacement.room_id];
+    const auto& bytes = replacement.encoded_stream;
+    if (record.encoded_stream == bytes)
+      continue;
+    if (declared_layout &&
+        replacement.room_id >= declared_layout->pointer_count)
+      return absl::FailedPreconditionError(
+          "Pot item room is outside the manifest table");
+    const bool shared =
+        std::any_of(inventory.streams.begin(), inventory.streams.end(),
+                    [&](const auto& other) {
+                      return other.room_id != record.room_id &&
+                             record.data_pc < other.logical_end_pc &&
+                             other.data_pc < record.logical_end_pc;
+                    });
+    if (shared || bytes.size() > record.size()) {
+      relocate.push_back(std::move(replacement));
+      continue;
+    }
+    // A unique list can stay at its existing pointer. Only changed bytes
+    // enter the ROM write fence and project manifest conflict check.
+    for (size_t at = 0; at < bytes.size();) {
+      if (bytes[at] == record.encoded_stream[at]) {
+        ++at;
+        continue;
+      }
+      const size_t start = at++;
+      while (at < bytes.size() && bytes[at] != record.encoded_stream[at])
+        ++at;
+      writes.push_back({record.room_id,
+                        record.data_pc + static_cast<uint32_t>(start),
+                        {bytes.begin() + start, bytes.begin() + at}});
+    }
+  }
+  if (!relocate.empty()) {
+    ASSIGN_OR_RETURN(auto plan, PlanDungeonStreamWrites(inventory, relocate));
+    for (auto& write : plan.payload_writes)
+      writes.push_back(std::move(write));
+    for (auto& write : plan.pointer_writes)
+      writes.push_back(std::move(write));
+  }
+  return writes;
+}
+
 template <typename RoomLookup>
 absl::Status SaveAllPotItemsImpl(
     Rom* rom, int room_count, RoomLookup&& room_lookup,
@@ -4732,6 +4865,29 @@ absl::Status SaveAllPotItemsImpl(
   }
 
   const int room_limit = std::min(room_count, max_room_count);
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    ASSIGN_OR_RETURN(
+        const auto writes,
+        PlanNativePotItemWrites(*rom, room_count, room_lookup, repack_layout));
+    if (!writes.empty()) {
+      auto candidate = rom_data;
+      Room::StagedRanges ranges;
+      for (const auto& write : writes) {
+        std::copy(write.bytes.begin(), write.bytes.end(),
+                  candidate.begin() + write.address);
+        ranges.emplace_back(
+            write.address,
+            write.address + static_cast<uint32_t>(write.bytes.size()));
+      }
+      RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+          rom_data, std::move(candidate), ranges));
+    }
+    for (int id = 0; id < room_limit; ++id) {
+      if (const Room* room = room_lookup(id); room && room->pot_items_dirty())
+        const_cast<Room*>(room)->ClearPotItemsDirty();
+    }
+    return absl::OkStatus();
+  }
   if (repack_layout != nullptr) {
     std::vector<DungeonStreamReplacement> replacements;
     for (int room_id = 0; room_id < room_limit; ++room_id) {
