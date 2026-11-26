@@ -9,12 +9,10 @@
 namespace yaze::editor {
 namespace {
 bool IsStop(uint8_t value) {
-  return value >= static_cast<uint8_t>(zelda3::TrackTileType::StopNorth) &&
-         value <= static_cast<uint8_t>(zelda3::TrackTileType::StopEast);
+  return zelda3::IsMinecartStopTile(value);
 }
 bool IsSwitch(uint8_t value) {
-  return value >= static_cast<uint8_t>(zelda3::TrackTileType::SwitchTL) &&
-         value <= static_cast<uint8_t>(zelda3::TrackTileType::SwitchBR);
+  return zelda3::IsMinecartSwitchTile(value);
 }
 bool IsMovableNode(uint8_t value) {
   return IsStop(value) ||

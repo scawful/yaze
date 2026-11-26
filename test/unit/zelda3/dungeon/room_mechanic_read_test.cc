@@ -8,6 +8,14 @@ namespace yaze::zelda3 {
 namespace {
 
 TEST(RoomMechanicReadTest, ListsOnlyMinecartCollisionTiles) {
+  EXPECT_TRUE(IsMinecartStopTile(0xB7));
+  EXPECT_TRUE(IsMinecartStopTile(0xBA));
+  EXPECT_FALSE(IsMinecartStopTile(0xB6));
+  EXPECT_FALSE(IsMinecartStopTile(0xBB));
+  EXPECT_TRUE(IsMinecartSwitchTile(0xD0));
+  EXPECT_TRUE(IsMinecartSwitchTile(0xD3));
+  EXPECT_FALSE(IsMinecartSwitchTile(0xBE));
+  EXPECT_FALSE(IsMinecartSwitchTile(0xCF));
   EXPECT_TRUE(IsMinecartTrackCollisionTile(0xB0));
   EXPECT_TRUE(IsMinecartTrackCollisionTile(0xBE));
   EXPECT_TRUE(IsMinecartTrackCollisionTile(0xD0));

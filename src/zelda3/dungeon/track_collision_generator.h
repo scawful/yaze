@@ -45,11 +45,20 @@ enum class TrackTileType : uint8_t {
   SwitchBR = 0xD3,
 };
 
+inline bool IsMinecartStopTile(uint8_t value) {
+  return value >= static_cast<uint8_t>(TrackTileType::StopNorth) &&
+         value <= static_cast<uint8_t>(TrackTileType::StopEast);
+}
+
+inline bool IsMinecartSwitchTile(uint8_t value) {
+  return value >= static_cast<uint8_t>(TrackTileType::SwitchTL) &&
+         value <= static_cast<uint8_t>(TrackTileType::SwitchBR);
+}
+
 inline bool IsMinecartTrackCollisionTile(uint8_t value) {
   return (value >= static_cast<uint8_t>(TrackTileType::HorizStraight) &&
           value <= static_cast<uint8_t>(TrackTileType::TJuncWest)) ||
-         (value >= static_cast<uint8_t>(TrackTileType::SwitchTL) &&
-          value <= static_cast<uint8_t>(TrackTileType::SwitchBR));
+         IsMinecartSwitchTile(value);
 }
 
 struct MinecartTrackTileRead {

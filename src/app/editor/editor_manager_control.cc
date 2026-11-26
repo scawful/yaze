@@ -829,9 +829,22 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                std::string(map.status().message()));
         } else {
           const auto tiles = zelda3::ListMinecartTrackTiles(*map);
+          int stop_count = 0;
+          int switch_count = 0;
+          for (const auto& tile : tiles) {
+            if (zelda3::IsMinecartStopTile(tile.value)) {
+              ++stop_count;
+            } else if (zelda3::IsMinecartSwitchTile(tile.value)) {
+              ++switch_count;
+            }
+          }
           response["room_id"] = room_id;
           response["has_custom_collision_data"] = map->has_data;
           response["tile_count"] = static_cast<int>(tiles.size());
+          response["stop_count"] = stop_count;
+          response["switch_count"] = switch_count;
+          response["rail_count"] =
+              static_cast<int>(tiles.size()) - stop_count - switch_count;
           auto tile_json = json::array();
           for (const auto& tile : tiles) {
             tile_json.push_back(
