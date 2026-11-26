@@ -253,6 +253,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           fail(409, "No running build belongs to this project session");
         } else {
           CancelQueuedProjectBuild();
+          const auto queued = ContentRegistry::Context::build_workflow_status();
+          if (queued.state != ProjectWorkflowState::kRunning ||
+              queued.can_cancel) {
+            fail(422, queued.detail.empty() ? "Project build did not cancel"
+                                            : queued.detail);
+          } else {
+            response["build_state"] = "cancelling";
+          }
         }
       } else {
         const bool save = command == "project.save";

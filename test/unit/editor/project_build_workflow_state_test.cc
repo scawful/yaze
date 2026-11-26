@@ -869,6 +869,7 @@ TEST_F(ProjectBuildWorkflowStateTest, BackgroundCancelRefusesForeignOwner) {
   manager_->SwitchToSession(owner_index);
   const auto cancelled = Control("project.build.cancel", ExpectedEditor());
   ASSERT_EQ(cancelled.at("status"), "ok") << cancelled.dump();
+  EXPECT_EQ(cancelled.at("build_state"), "cancelling");
   ASSERT_TRUE(WaitFor(ProjectWorkflowState::kFailure));
   EXPECT_FALSE(manager_->RunCurrentProject().ok());
 }
