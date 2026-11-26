@@ -865,6 +865,22 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           }
         }
       }
+    } else if (command == "dungeon.custom_object.read") {
+      const int object_id = RequireStrictIntArg(body, "object_id");
+      if (object_id < 0 || object_id > 0xFF) {
+        fail(400, "object_id must be in 0..255");
+      } else {
+        const auto& manager = zelda3::CustomObjectManager::Get();
+        const auto files = manager.GetEffectiveFileList(object_id);
+        const auto state = manager.SnapshotState();
+        response["object_id"] = object_id;
+        response["runtime_count"] =
+            zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
+                object_id);
+        response["file_count"] = static_cast<int>(files.size());
+        response["filenames"] = files;
+        response["admitted"] = state.source_declared_counts.contains(object_id);
+      }
     } else if (command == "dungeon.custom_object.admit") {
       const int object_id = RequireStrictIntArg(body, "object_id");
       if (object_id < 0 || object_id > 0xFF) {

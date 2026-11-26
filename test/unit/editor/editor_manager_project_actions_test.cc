@@ -51,6 +51,7 @@
 #include "util/indexed_png.h"
 #include "util/platform_paths.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/resource_labels.h"
 
@@ -5814,6 +5815,9 @@ TEST_F(EditorControlRomSwapTest,
            {{"command", "message.read"}},
            {{"command", "message.read"}, {"message_id", -1}},
            {{"command", "message.read"}, {"message_id", true}},
+           {{"command", "dungeon.custom_object.read"}},
+           {{"command", "dungeon.custom_object.read"}, {"object_id", -1}},
+           {{"command", "dungeon.custom_object.read"}, {"object_id", 256}},
            {{"command", "dungeon.custom_object.admit"}},
            {{"command", "dungeon.custom_object.admit"}, {"object_id", -1}},
            {{"command", "dungeon.custom_object.admit"},
@@ -5842,6 +5846,20 @@ TEST_F(EditorControlRomSwapTest,
     EXPECT_EQ(resp["http_status"], 400) << bad.dump() << " -> " << resp.dump();
   }
   ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest, CustomObjectReadDoesNotAdmitSlots) {
+  const auto rom_before = manager_->GetCurrentRom()->vector();
+  const auto read =
+      Execute({{"command", "dungeon.custom_object.read"}, {"object_id", 0x6E}});
+  ASSERT_EQ(read["http_status"], 200) << read.dump();
+  EXPECT_EQ(read["object_id"], 0x6E);
+  EXPECT_EQ(read["runtime_count"], 0);
+  EXPECT_EQ(read["file_count"], 0);
+  EXPECT_FALSE(read["admitted"].get<bool>());
+  EXPECT_TRUE(read["filenames"].empty());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before);
+  EXPECT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 0);
 }
 
 TEST_F(EditorControlRomSwapTest, ProjectCapabilitiesReportsTheOpenProject) {
