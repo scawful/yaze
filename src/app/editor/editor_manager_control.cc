@@ -1311,15 +1311,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 recorded != state.source_declared_counts.end();
             const int recorded_count = was_admitted ? recorded->second : 0;
             const int declared_count = static_cast<int>(filenames.size());
+            const int runtime_count =
+                zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
+                    object_id);
             if (was_admitted && recorded_count != declared_count) {
               fail(422,
                    "Custom object admission did not record the declared "
                    "count");
+            } else if (was_admitted && runtime_count < recorded_count) {
+              fail(422,
+                   "Custom object admission did not raise the runtime count");
             } else {
               response["object_id"] = object_id;
-              response["runtime_count"] =
-                  zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
-                      object_id);
+              response["runtime_count"] = runtime_count;
               response["declared_count"] = declared_count;
               response["admitted"] = was_admitted;
               response["recorded_count"] = recorded_count;
