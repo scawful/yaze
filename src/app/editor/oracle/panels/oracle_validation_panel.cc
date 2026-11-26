@@ -153,7 +153,7 @@ void DrawSemanticBadge(const char* text, gui::ButtonType type,
     draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
                   ImGui::ColorConvertFloat4ToU32(
                       ImVec4(accent.x, accent.y, accent.z, 0.65f)),
-                  rounding, 0, 1.0f);
+                  rounding, 1.0f);
     draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
                   ImGui::ColorConvertFloat4ToU32(fg), text);
   }

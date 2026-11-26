@@ -149,7 +149,7 @@ void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
     draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
                   ImGui::ColorConvertFloat4ToU32(
                       ImVec4(accent.x, accent.y, accent.z, 0.65f)),
-                  rounding, 0, 1.0f);
+                  rounding, 1.0f);
     draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
                   ImGui::ColorConvertFloat4ToU32(fg), text);
   }
@@ -938,7 +938,7 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
         to_screen(act.rect.x + act.rect.w, act.rect.y + act.rect.h);
     const ImVec4 ac = ColorForAct(act.act);
     draw->AddRectFilled(p0, p1, ToU32(WithAlpha(ac, 0.16f)), em * 0.45f);
-    draw->AddRect(p0, p1, ToU32(WithAlpha(ac, 0.7f)), em * 0.45f, 0, 1.5f);
+    draw->AddRect(p0, p1, ToU32(WithAlpha(ac, 0.7f)), em * 0.45f, 1.5f);
     const std::string title = absl::StrCat(act.name, " — ", act.subtitle);
     const float pad_x = em * 0.6f;
     const float text_y =
@@ -970,7 +970,7 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
     draw->AddRect(c0, c1,
                   ToU32(is_beat_hl || in_item_window ? WithAlpha(act_col, 0.9f)
                                                      : border_col),
-                  em * 0.45f, 0, is_beat_hl ? 2.2f : 1.0f);
+                  em * 0.45f, is_beat_hl ? 2.2f : 1.0f);
 
     // Header
     const ImVec2 h0 = to_screen(col.header_rect.x, col.header_rect.y);
@@ -1079,7 +1079,7 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
         p0, p1,
         ToU32(is_sel ? gui::ConvertColorToImVec4(theme.selection_primary)
                      : WithAlpha(kc, dim ? 0.30f : 0.75f)),
-        em * 0.35f, 0, is_sel ? 2.2f : 1.0f);
+        em * 0.35f, is_sel ? 2.2f : 1.0f);
 
     const float card_h_px = p1.y - p0.y;
     const float pad_x = em * 0.45f;
@@ -1338,7 +1338,7 @@ void ItemProgressionPanel::DrawLaddersView() {
           p0, p1,
           ToU32(sel ? gui::ConvertColorToImVec4(theme.selection_primary)
                     : WithAlpha(kc, dim ? 0.3f : 0.85f)),
-          em * 0.35f, 0, sel ? 2.2f : 1.2f);
+          em * 0.35f, sel ? 2.2f : 1.2f);
 
       const float node_h_px = p1.y - p0.y;
       const float node_pad = em * 0.42f;
@@ -1522,7 +1522,7 @@ void ItemProgressionPanel::DrawStoryGraphView() {
     draw->AddRect(p0, p1,
                   ToU32(sel ? gui::ConvertColorToImVec4(theme.selection_primary)
                             : WithAlpha(ac, 0.85f)),
-                  em * 0.5f, 0, sel ? 2.5f : 1.4f);
+                  em * 0.5f, sel ? 2.5f : 1.4f);
 
     const float cpad_x = em * 0.55f;
     const float cpad_y = em * 0.42f;
