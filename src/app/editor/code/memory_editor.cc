@@ -6,6 +6,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
@@ -136,7 +137,7 @@ void MemoryEditor::DrawJumpToAddressPopup() {
     ImGui::Separator();
     ImGui::Spacing();
 
-    ImGui::SetNextItemWidth(200);
+    ImGui::SetNextItemWidth(gui::ScaledPx(200));
     if (ImGui::InputText("##jump_addr", jump_address_,
                          IM_ARRAYSIZE(jump_address_),
                          ImGuiInputTextFlags_CharsHexadecimal |
@@ -200,7 +201,8 @@ void MemoryEditor::DrawBookmarksPopup() {
       if (ImGui::BeginTable("##bookmarks_table", 3,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_Resizable)) {
-        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, 150);
+        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(150));
         ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed,
                                 100);
         ImGui::TableSetupColumn("Description",

@@ -31,6 +31,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/text_editor.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -1577,10 +1578,10 @@ void AssemblyEditor::DrawDisassemblyContent() {
   ImGui::Checkbox(tr("All banks"), &z3disasm_all_banks_);
   if (!z3disasm_all_banks_) {
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(70.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(70.0f));
     ImGui::InputInt(tr("Start"), &z3disasm_bank_start_);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(70.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(70.0f));
     ImGui::InputInt(tr("End"), &z3disasm_bank_end_);
     z3disasm_bank_start_ = std::clamp(z3disasm_bank_start_, 0, 0xFF);
     z3disasm_bank_end_ = std::clamp(z3disasm_bank_end_, 0, 0xFF);
@@ -1815,7 +1816,7 @@ void AssemblyEditor::DrawDisassemblyContent() {
 
   ImGui::SeparatorText(tr("Quick ROM Slice"));
   ImGui::TextDisabled(tr("Inline viewer for the currently loaded ROM buffer."));
-  ImGui::SetNextItemWidth(220.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(220.0f));
   ImGui::InputText(tr("Address or Symbol"), &disasm_query_);
   ImGui::SameLine();
   if (gui::PrimaryButton(tr("Go"))) {
@@ -1825,7 +1826,7 @@ void AssemblyEditor::DrawDisassemblyContent() {
     }
   }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(80.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(80.0f));
   ImGui::InputInt(tr("Count"), &disasm_instruction_count_);
   if (disasm_instruction_count_ < 1) {
     disasm_instruction_count_ = 1;
@@ -2152,7 +2153,8 @@ void AssemblyEditor::DrawCurrentFolder() {
                               ImGuiTableFlags_Resizable |
                               ImGuiTableFlags_Sortable)) {
       ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
-                              ImGuiTableColumnFlags_WidthFixed, 256.0f);
+                              ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(256.0f));
       ImGui::TableSetupColumn(gui::ColumnLabel(tr("Type"), "type").c_str(),
                               ImGuiTableColumnFlags_WidthStretch);
 
