@@ -148,6 +148,7 @@ TEST(ActivityBarGeometryTest, BarWidthAndFooterStayClearAcrossScaleMatrix) {
   theme_mgr.ApplyTheme(gui::kCharcoalThemeName);
 
   WorkspaceWindowManager window_manager;
+  window_manager.SetSidebarVisible(true);
   UserSettings user_settings;
   user_settings.prefs().show_status_bar = true;
   ActivityBar bar(window_manager, []() { return false; }, [](bool) {}, {});

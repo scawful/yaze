@@ -46,6 +46,12 @@ class SettingsPanelTestPeer {
     panel.ApplyDisplayDensity(preset);
   }
 
+  static void SelectCategory(SettingsPanel& panel, SettingsPanel::Scope scope,
+                             const std::string& category_id) {
+    panel.active_scope_ = scope;
+    panel.active_category_ = category_id;
+  }
+
   static void DrawGlobalShortcuts(SettingsPanel& panel) {
     panel.DrawGlobalShortcuts();
   }
@@ -552,12 +558,21 @@ TEST(SettingsPanelTest,
     const float panel_w = 480.0f * scale;
     const float panel_h = 800.0f;
 
-    click_tab("Settings/tab:Appearance", panel_w, panel_h);
+    SettingsPanelTestPeer::SelectCategory(
+        panel, SettingsPanel::Scope::kApplication, "appearance");
+    draw_host(panel_w, panel_h);
+    draw_host(panel_w, panel_h);
+    EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                    .GetWidgetInfo("Settings/tab:Application")
+                    .has_value());
     const ImGuiWindow* host = ImGui::FindWindowByName("SettingsScaleHost");
     ASSERT_NE(host, nullptr);
     EXPECT_LE(host->DC.CursorMaxPos.x, host->Pos.x + host->Size.x + 2.0f);
 
-    click_tab("Settings/tab:AI Agent", panel_w, panel_h);
+    SettingsPanelTestPeer::SelectCategory(
+        panel, SettingsPanel::Scope::kApplication, "ai_agent");
+    draw_host(panel_w, panel_h);
+    draw_host(panel_w, panel_h);
     host = ImGui::FindWindowByName("SettingsScaleHost");
     ASSERT_NE(host, nullptr);
     EXPECT_LE(host->DC.CursorMaxPos.x, host->Pos.x + host->Size.x + 2.0f);

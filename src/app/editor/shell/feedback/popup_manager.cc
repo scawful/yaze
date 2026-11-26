@@ -183,6 +183,31 @@ void PopupManager::DrawPopups() {
   }
   OpenPopup(top->name.c_str());
 
+  // Set scaled window sizing BEFORE BeginPopupModal so the modal opens with
+  // enough room for its contents and bottom actions across 0.9x-1.5x scales.
+  if (top->allow_resize) {
+    const ImGuiViewport* vp = GetMainViewport();
+    const ImVec2 max_size =
+        vp ? ImVec2(vp->WorkSize.x * 0.92f, vp->WorkSize.y * 0.92f)
+           : ImVec2(FLT_MAX, FLT_MAX);
+    float base_w = 580.0f;
+    float base_h = 460.0f;
+    float min_w = 420.0f;
+    float min_h = 300.0f;
+    if (top->name == PopupID::kDisplaySettings) {
+      base_w = 900.0f;
+      base_h = 700.0f;
+      min_w = 600.0f;
+      min_h = 400.0f;
+    }
+    const ImVec2 target_size(std::min(gui::ScaledPx(base_w), max_size.x),
+                             std::min(gui::ScaledPx(base_h), max_size.y));
+    const ImVec2 min_size(std::min(gui::ScaledPx(min_w), max_size.x),
+                          std::min(gui::ScaledPx(min_h), max_size.y));
+    SetNextWindowSize(target_size, ImGuiCond_Appearing);
+    SetNextWindowSizeConstraints(min_size, max_size);
+  }
+
   // Use allow_resize flag from popup definition
   ImGuiWindowFlags popup_flags = top->allow_resize
                                      ? ImGuiWindowFlags_None
@@ -1576,26 +1601,15 @@ void PopupManager::DrawSessionManagerPopup() {
 }
 
 void PopupManager::DrawDisplaySettingsPopup() {
-  // Set a comfortable scaled size clamped safely to the viewport work area.
-  const ImGuiViewport* viewport = GetMainViewport();
-  const ImVec2 max_size = viewport ? ImVec2(viewport->WorkSize.x * 0.92f,
-                                            viewport->WorkSize.y * 0.92f)
-                                   : ImVec2(FLT_MAX, FLT_MAX);
-  const ImVec2 target_size(std::min(gui::ScaledPx(900.0f), max_size.x),
-                           std::min(gui::ScaledPx(700.0f), max_size.y));
-  const ImVec2 min_size(std::min(gui::ScaledPx(600.0f), max_size.x),
-                        std::min(gui::ScaledPx(400.0f), max_size.y));
-  SetNextWindowSize(target_size, ImGuiCond_FirstUseEver);
-  SetNextWindowSizeConstraints(min_size, max_size);
-
   Text(tr("%s Display & Theme Settings"), ICON_MD_DISPLAY_SETTINGS);
   TextWrapped(tr("Customize your YAZE experience - accessible anytime!"));
   Separator();
 
   // Create a child window for scrollable content to avoid table conflicts
   // Use remaining space minus the close button area
-  const float close_reserved =
-      GetFrameHeightWithSpacing() + GetStyle().ItemSpacing.y * 2.0f;
+  const float close_reserved = GetFrameHeightWithSpacing() +
+                               GetStyle().ItemSpacing.y * 2.0f +
+                               GetStyle().SeparatorSize + gui::ScaledPx(2.0f);
   float available_height = std::max(gui::ScaledPx(120.0f),
                                     GetContentRegionAvail().y - close_reserved);
   if (BeginChild("DisplaySettingsContent", ImVec2(0, available_height),
@@ -1648,9 +1662,12 @@ void PopupManager::DrawFeatureFlagsPopup() {
   Text(tr("Feature Flags Configuration"));
   Separator();
 
-  const float footer_reserve =
-      GetFrameHeightWithSpacing() + GetStyle().ItemSpacing.y * 2.0f;
-  BeginChild("##FlagsContent", ImVec2(0, -footer_reserve),
+  const float footer_reserve = GetFrameHeightWithSpacing() +
+                               GetStyle().ItemSpacing.y * 2.0f +
+                               GetStyle().SeparatorSize + gui::ScaledPx(2.0f);
+  BeginChild("##FlagsContent",
+             ImVec2(0, std::max(gui::ScaledPx(120.0f),
+                                GetContentRegionAvail().y - footer_reserve)),
              ImGuiChildFlags_Borders);
 
   // Use the feature flags menu system
@@ -1690,9 +1707,12 @@ void PopupManager::DrawDataIntegrityPopup() {
   Text(tr("Data Integrity Check Results"));
   Separator();
 
-  const float footer_reserve =
-      GetFrameHeightWithSpacing() + GetStyle().ItemSpacing.y * 2.0f;
-  BeginChild("##IntegrityContent", ImVec2(0, -footer_reserve),
+  const float footer_reserve = GetFrameHeightWithSpacing() +
+                               GetStyle().ItemSpacing.y * 2.0f +
+                               GetStyle().SeparatorSize + gui::ScaledPx(2.0f);
+  BeginChild("##IntegrityContent",
+             ImVec2(0, std::max(gui::ScaledPx(120.0f),
+                                GetContentRegionAvail().y - footer_reserve)),
              ImGuiChildFlags_Borders);
 
   // Placeholder for data integrity results

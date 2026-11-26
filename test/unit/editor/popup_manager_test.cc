@@ -632,25 +632,6 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
   mgr.ApplyTheme(gui::kCharcoalThemeName);
   ImGui::GetIO().DisplaySize = ImVec2(1440.0f, 900.0f);
 
-  const auto draw_menu_frame = [&](std::function<void(ImGuiIO&)> events = {}) {
-    if (events) {
-      events(ImGui::GetIO());
-    }
-    gui::WidgetIdRegistry::Instance().Clear();
-    ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize, ImGuiCond_Always);
-    ImGui::Begin("MenuParityHost", nullptr,
-                 ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoDecoration);
-    if (ImGui::BeginMenuBar()) {
-      manager_->menu_builder().Draw();
-      ImGui::EndMenuBar();
-    }
-    ImGui::End();
-    ImGui::Render();
-  };
-
   // Populate menu_builder_ using the production DrawMainMenuBar() path first.
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
@@ -663,12 +644,34 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
   ImGui::Render();
 
   constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
-  for (float scale : kScales) {
+  for (size_t idx = 0; idx < std::size(kScales); ++idx) {
+    const float scale = kScales[idx];
     ImGui::GetStyle().FontScaleMain = scale;
     mgr.UpdateTransition();
 
-    draw_menu_frame();
-    const ImGuiWindow* host = ImGui::FindWindowByName("MenuParityHost");
+    const std::string host_name = "MenuParityHost_" + std::to_string(idx);
+    auto draw_scaled_host = [&](std::function<void(ImGuiIO&)> events = {}) {
+      if (events) {
+        events(ImGui::GetIO());
+      }
+      gui::WidgetIdRegistry::Instance().Clear();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize, ImGuiCond_Always);
+      ImGui::Begin(host_name.c_str(), nullptr,
+                   ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings |
+                       ImGuiWindowFlags_NoDecoration);
+      if (ImGui::BeginMenuBar()) {
+        manager_->menu_builder().Draw();
+        ImGui::EndMenuBar();
+      }
+      ImGui::End();
+      ImGui::Render();
+    };
+
+    draw_scaled_host(
+        [](ImGuiIO& io) { io.AddMousePosEvent(-1000.0f, -1000.0f); });
+    const ImGuiWindow* host = ImGui::FindWindowByName(host_name.c_str());
     ASSERT_NE(host, nullptr);
     const ImRect mb = host->MenuBarRect();
     const float offset_x = std::max(ImGui::GetStyle().WindowPadding.x,
@@ -677,11 +680,11 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
         mb.Min.x + offset_x + ImGui::CalcTextSize("File").x * 0.5f;
     const float click_y = (mb.Min.y + mb.Max.y) * 0.5f;
 
-    draw_menu_frame(
+    draw_scaled_host(
         [&](ImGuiIO& io) { io.AddMousePosEvent(click_x, click_y); });
-    draw_menu_frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
-    draw_menu_frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
-    draw_menu_frame();
+    draw_scaled_host([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+    draw_scaled_host([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+    draw_scaled_host();
 
     const ImGuiWindow* file_popup = nullptr;
     for (const ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
@@ -702,10 +705,12 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
                     .GetWidgetInfo("menuitem:Project Management...")
                     .has_value());
 
-    // Close the popup before next scale iteration.
-    draw_menu_frame([](ImGuiIO& io) { io.AddKeyEvent(ImGuiKey_Escape, true); });
-    draw_menu_frame(
-        [](ImGuiIO& io) { io.AddKeyEvent(ImGuiKey_Escape, false); });
+    // Close the popup cleanly by clicking outside it before the next scale.
+    draw_scaled_host(
+        [](ImGuiIO& io) { io.AddMousePosEvent(-1000.0f, -1000.0f); });
+    draw_scaled_host([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+    draw_scaled_host([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+    draw_scaled_host();
   }
 
   // Triggering font scale shortcut coherently updates style padding via
