@@ -28,6 +28,7 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_context_snapshot.h"
 #include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/message/message_editor.h"
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/entity/entity_mutation_service.h"
@@ -782,6 +783,31 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 {{"x", tile.x}, {"y", tile.y}, {"value", tile.value}});
           }
           response["tiles"] = std::move(tile_json);
+        }
+      }
+    } else if (command == "message.read") {
+      const int message_id = RequireStrictIntArg(body, "message_id");
+      if (message_id < 0) {
+        fail(400, "message_id must be >= 0");
+      } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kMessage);
+        auto* editor_set = GetCurrentEditorSet();
+        auto* messages = editor_set ? editor_set->GetMessageEditor() : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!messages) {
+          fail(503, "Message editor is unavailable");
+        } else {
+          SwitchToEditor(EditorType::kMessage, true);
+          const bool found = messages->OpenMessageById(message_id);
+          response["message_id"] = message_id;
+          response["found"] = found;
+          if (found) {
+            response["text"] =
+                std::string(messages->ContentsForDisplayId(message_id));
+          }
         }
       }
     } else if (command == "graphics.select") {
