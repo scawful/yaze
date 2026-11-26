@@ -23,7 +23,11 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   on_tail.SetOverworldArea(0xA0, 1, 2);
   zelda3::Sprite elsewhere(0x02, 1, 2, 0, 0, false);
   elsewhere.SetOverworldArea(0x01, 1, 2);
+  zelda3::Sprite removed_sprite(0x05, 1, 2, 0, 0, false);
+  removed_sprite.SetOverworldArea(0xA0, 1, 2);
+  removed_sprite.set_deleted(true);
   overworld.mutable_sprites(0)->push_back(on_tail);
+  overworld.mutable_sprites(0)->push_back(removed_sprite);
   overworld.mutable_sprites(1)->push_back(elsewhere);
 
   zelda3::OverworldEntrance entrance(16, 16, 1, 0xA0, 0, false);
@@ -34,6 +38,9 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
 
   overworld.mutable_all_items()->push_back(
       zelda3::OverworldItem(0x03, 0xA0, 8, 8, false));
+  zelda3::OverworldItem removed_item(0x06, 0xA0, 8, 8, false);
+  removed_item.deleted = true;
+  overworld.mutable_all_items()->push_back(removed_item);
   overworld.mutable_all_items()->push_back(
       zelda3::OverworldItem(0x04, 0xB0, 8, 8, false));
 
