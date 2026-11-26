@@ -60,6 +60,14 @@ TEST(RoomMechanicReadTest, FindsTheWaterZoneForOneRoom) {
   EXPECT_EQ(FindWaterFillZoneForRoom(zones, 0x30), nullptr);
 }
 
+TEST(RoomMechanicReadTest, RejectsAWaterHeaderWithMoreThanEightZones) {
+  EXPECT_FALSE(WaterFillHeaderDeclaresTooManyZones(0));
+  EXPECT_FALSE(WaterFillHeaderDeclaresTooManyZones(8));
+  EXPECT_TRUE(WaterFillHeaderDeclaresTooManyZones(9));
+  EXPECT_FALSE(WaterFillHeaderDeclaresTooManyZones(kWaterFillVersion2Bit | 2));
+  EXPECT_TRUE(WaterFillHeaderDeclaresTooManyZones(kWaterFillVersion2Bit | 9));
+}
+
 TEST(RoomMechanicReadTest, DecodesWaterFillOffsetsOntoTheRoomGrid) {
   const auto origin = WaterFillOffsetToPoint(0);
   EXPECT_EQ(origin.x, 0);

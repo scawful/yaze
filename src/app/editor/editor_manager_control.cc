@@ -51,6 +51,7 @@
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/custom_object_authoring.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
@@ -850,30 +851,38 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
         fail(409, "No ROM loaded");
       } else if (command == "dungeon.water.read") {
-        const auto zones = zelda3::LoadWaterFillTable(GetCurrentRom());
-        if (!zones.ok()) {
-          fail(absl::IsOutOfRange(zones.status())
-                   ? 400
-                   : HttpStatusForAbsl(zones.status()),
-               std::string(zones.status().message()));
-        } else if (const auto* zone =
-                       zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
-          response["room_id"] = room_id;
-          response["found"] = true;
-          response["sram_bit_mask"] = zone->sram_bit_mask;
-          response["tile_count"] = static_cast<int>(zone->fill_offsets.size());
-          auto tiles = json::array();
-          for (const uint16_t offset : zone->fill_offsets) {
-            const auto point = zelda3::WaterFillOffsetToPoint(offset);
-            tiles.push_back(
-                {{"x", point.x}, {"y", point.y}, {"offset", offset}});
-          }
-          response["tiles"] = std::move(tiles);
+        const auto& rom_bytes = GetCurrentRom()->vector();
+        if (static_cast<int>(rom_bytes.size()) >= zelda3::kWaterFillTableEnd &&
+            zelda3::WaterFillHeaderDeclaresTooManyZones(
+                rom_bytes[static_cast<size_t>(zelda3::kWaterFillTableStart)])) {
+          fail(422, "Water fill table declares more than 8 zones");
         } else {
-          response["room_id"] = room_id;
-          response["found"] = false;
-          response["tile_count"] = 0;
-          response["tiles"] = json::array();
+          const auto zones = zelda3::LoadWaterFillTable(GetCurrentRom());
+          if (!zones.ok()) {
+            fail(absl::IsOutOfRange(zones.status())
+                     ? 400
+                     : HttpStatusForAbsl(zones.status()),
+                 std::string(zones.status().message()));
+          } else if (const auto* zone =
+                         zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
+            response["room_id"] = room_id;
+            response["found"] = true;
+            response["sram_bit_mask"] = zone->sram_bit_mask;
+            response["tile_count"] =
+                static_cast<int>(zone->fill_offsets.size());
+            auto tiles = json::array();
+            for (const uint16_t offset : zone->fill_offsets) {
+              const auto point = zelda3::WaterFillOffsetToPoint(offset);
+              tiles.push_back(
+                  {{"x", point.x}, {"y", point.y}, {"offset", offset}});
+            }
+            response["tiles"] = std::move(tiles);
+          } else {
+            response["room_id"] = room_id;
+            response["found"] = false;
+            response["tile_count"] = 0;
+            response["tiles"] = json::array();
+          }
         }
       } else {
         const auto map =

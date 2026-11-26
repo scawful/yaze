@@ -31,7 +31,7 @@ namespace {
 constexpr int kRoomCount = kNumberOfRooms;
 constexpr int kWaterFillRuntimeRoomCount = 0x100;
 constexpr int kGridTiles = kWaterFillMaxTiles;
-constexpr uint8_t kWaterFillV2 = 0x80;
+constexpr uint8_t kWaterFillV2 = kWaterFillVersion2Bit;
 constexpr uint16_t kCollisionSingleTileMarker = 0xF0F0;
 constexpr uint16_t kCollisionEndMarker = 0xFFFF;
 
@@ -213,7 +213,7 @@ absl::StatusOr<std::vector<WaterFillZoneEntry>> LoadWaterFillTable(Rom* rom) {
 
   // Heuristic: we only have 8 bits in $7EF411 per current runtime design.
   // If the region contains random bytes, this avoids false-positives.
-  if (zone_count > 8) {
+  if (zone_count > kWaterFillMaxDeclaredZones) {
     return std::vector<WaterFillZoneEntry>{};
   }
 

@@ -15,6 +15,15 @@ class Rom;
 namespace yaze::zelda3 {
 
 inline constexpr int kWaterFillMaxTiles = 64 * 64;
+inline constexpr uint8_t kWaterFillVersion2Bit = 0x80;
+inline constexpr int kWaterFillMaxDeclaredZones = 8;
+
+// The loader treats a header above 8 zones as an absent table. Callers that
+// can see the ROM should report that rejection instead of "no zone".
+inline bool WaterFillHeaderDeclaresTooManyZones(uint8_t header) {
+  return static_cast<int>(header & ~kWaterFillVersion2Bit) >
+         kWaterFillMaxDeclaredZones;
+}
 
 enum class WaterFillTableFormat { kLegacy, kV2 };
 
