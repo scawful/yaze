@@ -62,6 +62,16 @@ std::string SpriteDirectoryView::SelectedDisplayName() const {
   return zelda3::ResolveSpriteName(static_cast<uint16_t>(selected_));
 }
 
+const char* SpriteDirectoryView::SelectedNameSource() const {
+  if (selected_ >= 0 && static_cast<size_t>(selected_) < entries_.size() &&
+      entries_[static_cast<size_t>(selected_)].id == selected_) {
+    return entries_[static_cast<size_t>(selected_)].project_name.empty()
+               ? "directory"
+               : "project";
+  }
+  return "vanilla";
+}
+
 namespace fs = std::filesystem;
 
 namespace {

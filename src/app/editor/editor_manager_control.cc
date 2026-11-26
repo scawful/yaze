@@ -1159,6 +1159,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["selected_sprite_id"] = selected;
               response["sprite_name"] =
                   sprite->selected_directory_sprite_name();
+              response["sprite_name_source"] =
+                  sprite->selected_directory_sprite_name_source();
             }
           }
         }

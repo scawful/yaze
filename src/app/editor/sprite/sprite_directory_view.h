@@ -75,6 +75,9 @@ class SpriteDirectoryView {
   }
   int selected() const { return selected_; }
   std::string SelectedDisplayName() const;
+  // "project" when the directory has a project label, "directory" for the
+  // loaded vanilla label, and "vanilla" before the directory is loaded.
+  const char* SelectedNameSource() const;
   bool show_hover_details() const { return show_hover_details_; }
   void set_show_hover_details(bool show) { show_hover_details_ = show; }
   void ScanPlacements(const SpriteDirectoryContext& context);

@@ -26,6 +26,7 @@ TEST(SpriteDirectoryViewTest, SelectedNameUsesTheVanillaLabelBeforeRefresh) {
   SpriteDirectoryView view;
   view.Select(0);
   EXPECT_EQ(view.SelectedDisplayName(), "Raven");
+  EXPECT_STREQ(view.SelectedNameSource(), "vanilla");
   view.Select(1);
   EXPECT_EQ(view.SelectedDisplayName(), "Vulture");
 }
