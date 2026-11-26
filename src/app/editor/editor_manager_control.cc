@@ -805,6 +805,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           const TailMapEntityCensus census =
               CensusTailMapEntities(overworld->overworld(), map_id);
           response["map_id"] = map_id;
+          response["editor_map_id"] = overworld->current_map_id();
+          response["matches_editor_map"] =
+              overworld->current_map_id() == map_id;
           response["is_tail_map"] = true;
           response["native_special_layout"] = native;
           response["limitation"] = DescribeTailMapEntityLimitation(native);
