@@ -6564,6 +6564,7 @@ TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
                                {"mode", "focused"},
                                {"placement", "docked"}});
   ASSERT_EQ(room18["http_status"], 200) << room18.dump();
+  EXPECT_EQ(room18["room"].get<int>(), 18);
   EXPECT_EQ(room18["panel"], "dungeon.room.18");
   EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
       manager_->GetCurrentSessionId(), "dungeon.workbench"));
@@ -6586,6 +6587,7 @@ TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
                              {"mode", "focused"},
                              {"placement", "docked"}});
   ASSERT_EQ(map2["http_status"], 200) << map2.dump();
+  EXPECT_EQ(map2["current_map_id"].get<int>(), 2);
   EXPECT_EQ(map2["panel"], "overworld.map.2");
   EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
       manager_->GetCurrentSessionId(), "overworld.canvas"));

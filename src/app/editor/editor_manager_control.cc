@@ -291,12 +291,37 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                                                     : 422,
                std::string(status.message()));
         } else {
-          response["requested_view"] = {
-              {"kind", type},
-              {"id", id},
-              {"placement", placement},
-              {"mode", mode_str},
-              {"key", ProjectViewKey(type, id.get<int>(), mode)}};
+          const int view_id = id.get<int>();
+          bool landed = false;
+          if (type == "room") {
+            auto* dungeon = dungeon_editor();
+            landed =
+                dungeon != nullptr && dungeon->current_room_id() == view_id;
+          } else if (type == "map") {
+            auto* editors = GetCurrentEditorSet();
+            auto* overworld = editors ? editors->GetEditorAs<OverworldEditor>(
+                                            EditorType::kOverworld)
+                                      : nullptr;
+            landed =
+                overworld != nullptr && overworld->current_map_id() == view_id;
+          } else if (type == "sheet") {
+            auto* editors = GetCurrentEditorSet();
+            auto* graphics = editors ? editors->GetGraphicsEditor() : nullptr;
+            landed =
+                graphics != nullptr && graphics->state().current_sheet_id ==
+                                           static_cast<uint16_t>(view_id);
+          }
+          if (!landed) {
+            fail(422, "Workspace view did not select the requested target");
+          } else {
+            response["requested_view"] = {
+                {"kind", type},
+                {"id", view_id},
+                {"placement", placement},
+                {"mode", mode_str},
+                {"key", ProjectViewKey(type, view_id, mode)}};
+            response["current_id"] = view_id;
+          }
         }
       }
     } else if (command == "project.rom.swap") {
@@ -580,8 +605,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                      : absl::IsFailedPrecondition(status) ? 409
                                                           : 422,
                      std::string(status.message()));
+              } else if (dungeon->current_room_id() != room) {
+                fail(422, "Dungeon room selection did not complete");
               } else {
-                response["room"] = room;
+                response["room"] = dungeon->current_room_id();
                 response["mode"] = mode_str;
                 response["panel"] =
                     ProjectViewKey("room", room, ProjectViewMode::kFocused);
@@ -788,6 +815,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                    : absl::IsFailedPrecondition(status) ? 409
                                                         : 422,
                    std::string(status.message()));
+            } else if (overworld->current_map_id() != map_id) {
+              fail(422, "Overworld map selection did not complete");
             } else {
               response["mode"] = mode_str;
               response["panel"] =
