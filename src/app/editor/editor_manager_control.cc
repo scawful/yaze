@@ -255,11 +255,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           CancelQueuedProjectBuild();
         }
       } else {
-        const auto status = command == "project.save"
-                                ? SaveCurrentSession(/*allow_dialogs=*/false)
-                                : RunCurrentProject();
+        const bool save = command == "project.save";
+        const auto status = save ? SaveCurrentSession(/*allow_dialogs=*/false)
+                                 : RunCurrentProject();
         if (!status.ok()) {
           fail(422, std::string(status.message()));
+        } else if (!save) {
+          const auto ran = ContentRegistry::Context::run_workflow_status();
+          if (ran.state != ProjectWorkflowState::kSuccess) {
+            fail(422, ran.detail.empty() ? "Project run did not finish"
+                                         : ran.detail);
+          } else {
+            response["run_state"] = "success";
+          }
         }
       }
     } else if (command == "workspace.view.open") {

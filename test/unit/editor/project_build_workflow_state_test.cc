@@ -778,6 +778,7 @@ TEST_F(ProjectBuildWorkflowStateTest,
   EXPECT_TRUE(completed.at("run_eligible").get<bool>());
   const auto ran = Control("project.run", ExpectedEditor());
   ASSERT_EQ(ran.at("status"), "ok") << ran.dump();
+  EXPECT_EQ(ran.at("run_state"), "success");
   EXPECT_EQ(ran.at("state").at("workflow").at("run").at("state"), "success");
   const auto hash = core::ComputeSourceArtifactFileSha256(files.output);
   ASSERT_TRUE(hash.ok());
