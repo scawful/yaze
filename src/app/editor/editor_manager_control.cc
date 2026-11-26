@@ -1087,18 +1087,29 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             }
             if (const auto* zone =
                     zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
-              response["room_id"] = room_id;
-              response["found"] = true;
-              response["sram_bit_mask"] = zone->sram_bit_mask;
-              response["tile_count"] =
-                  static_cast<int>(zone->fill_offsets.size());
               auto tiles = json::array();
+              bool tiles_match = true;
               for (const uint16_t offset : zone->fill_offsets) {
                 const auto point = zelda3::WaterFillOffsetToPoint(offset);
+                if (point.x < 0 || point.y < 0 || point.x >= 64 ||
+                    point.y >= 64 ||
+                    point.y * 64 + point.x != static_cast<int>(offset)) {
+                  tiles_match = false;
+                  break;
+                }
                 tiles.push_back(
                     {{"x", point.x}, {"y", point.y}, {"offset", offset}});
               }
-              response["tiles"] = std::move(tiles);
+              if (!tiles_match || tiles.size() != zone->fill_offsets.size()) {
+                fail(422, "Water fill tile does not match its offset");
+              } else {
+                response["room_id"] = room_id;
+                response["found"] = true;
+                response["sram_bit_mask"] = zone->sram_bit_mask;
+                response["tile_count"] =
+                    static_cast<int>(zone->fill_offsets.size());
+                response["tiles"] = std::move(tiles);
+              }
             } else {
               response["room_id"] = room_id;
               response["found"] = false;
