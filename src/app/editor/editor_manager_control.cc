@@ -835,6 +835,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               if (!room_is_detached &&
                   !editor_is_current(EditorType::kDungeon)) {
                 fail(422, "Dungeon editor did not become current");
+              } else if (!room_is_detached) {
+                const size_t sid = GetCurrentSessionId();
+                window_manager_.OpenWindow(sid, "dungeon.workbench");
+                if (!window_manager_.IsWindowOpen("dungeon.workbench")) {
+                  fail(422, "Dungeon workbench did not open");
+                } else {
+                  response["path"] = dungeon->proposal_review_path();
+                }
               } else {
                 response["path"] = dungeon->proposal_review_path();
               }
