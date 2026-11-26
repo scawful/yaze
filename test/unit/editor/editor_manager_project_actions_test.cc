@@ -4904,6 +4904,7 @@ TEST(EditorManagerProjectActionsTest,
       nlohmann::json({{"command", "project.open"}, {"path", project.string()}})
           .dump()));
   ASSERT_EQ(opened["status"], "ok") << opened.dump();
+  EXPECT_EQ(opened["project_path"], project.string());
   EXPECT_EQ(opened["state"]["rom_path"], rom.string());
   EXPECT_EQ(opened["state"]["project_path"], project.string());
   auto* original_rom = manager->GetCurrentRom();
@@ -5451,7 +5452,10 @@ TEST_F(EditorControlRomSwapTest, ProposalOfferLoadsImageAttachments) {
 
   const auto offered = offer("image-ok", png_sha);
   ASSERT_EQ(offered["http_status"], 200) << offered.dump();
+  EXPECT_EQ(offered["id"], "image-ok");
   EXPECT_EQ(offered["attachments"], 1);
+  ASSERT_NE(editor->live_proposals().Selected(), nullptr);
+  EXPECT_EQ(editor->live_proposals().Selected()->id, "image-ok");
   const auto* proposal = editor->live_proposals().Find("image-ok");
   ASSERT_NE(proposal, nullptr);
   ASSERT_EQ(proposal->attachments.size(), 1u);

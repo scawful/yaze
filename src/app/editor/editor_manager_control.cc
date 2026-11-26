@@ -224,11 +224,22 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       } else if (HasAnySessionPendingUnsavedWork() ||
                  HasPendingUnsavedSessionAction()) {
         fail(409, "Project switch blocked: " + DescribeAllPendingUnsavedWork());
-      } else if (current_project_.filepath != path) {
-        // No implicit save/discard and no repair/file picker fallback.
-        const auto status = OpenRomOrProjectInternal(path, false);
-        if (!status.ok())
-          fail(422, std::string(status.message()));
+      } else {
+        if (current_project_.filepath != path) {
+          // No implicit save/discard and no repair/file picker fallback.
+          const auto status = OpenRomOrProjectInternal(path, false);
+          if (!status.ok()) {
+            fail(422, std::string(status.message()));
+          }
+        }
+        if (response["status"] == "ok" &&
+            (!current_project_.project_opened() ||
+             !SessionCoordinator::PathsReferToSameBackingFile(
+                 current_project_.filepath, path))) {
+          fail(422, "Project open did not land the requested project");
+        } else if (response["status"] == "ok") {
+          response["project_path"] = current_project_.filepath;
+        }
       }
     } else if (command == "project.save" || command == "project.build" ||
                command == "project.build.cancel" || command == "project.run") {
@@ -506,24 +517,29 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               fail(absl::IsFailedPrecondition(offered.status()) ? 409 : 422,
                    std::string(offered.status().message()));
             } else {
-              SwitchToEditor(EditorType::kOverworld, true);
-              window_manager_.OpenWindow(OverworldPanelIds::kLiveProposals);
-              toast_manager_.Show(
-                  absl::StrFormat("New proposal: %s (map 0x%02X)", title,
-                                  map_id),
-                  ToastType::kInfo);
-              response["id"] = id;
-              response["map_id"] = map_id;
-              response["cells"] = cells;
-              response["maps"] = maps;
-              response["groups"] = std::move(groups);
-              response["notes"] = notes;
-              response["ready"] = offered->ready;
-              response["conflicts"] = offered->conflicts;
-              response["already_applied"] = offered->already_applied;
-              response["attachments"] = attachments;
-              response["feedback_path"] =
-                  overworld->live_proposals().Selected()->feedback_path;
+              const LiveProposal* selected =
+                  overworld->live_proposals().Selected();
+              if (selected == nullptr || selected->id != id) {
+                fail(422, "Proposal offer did not select the packet");
+              } else {
+                SwitchToEditor(EditorType::kOverworld, true);
+                window_manager_.OpenWindow(OverworldPanelIds::kLiveProposals);
+                toast_manager_.Show(
+                    absl::StrFormat("New proposal: %s (map 0x%02X)", title,
+                                    map_id),
+                    ToastType::kInfo);
+                response["id"] = id;
+                response["map_id"] = map_id;
+                response["cells"] = cells;
+                response["maps"] = maps;
+                response["groups"] = std::move(groups);
+                response["notes"] = notes;
+                response["ready"] = offered->ready;
+                response["conflicts"] = offered->conflicts;
+                response["already_applied"] = offered->already_applied;
+                response["attachments"] = attachments;
+                response["feedback_path"] = selected->feedback_path;
+              }
             }
           }
         }
@@ -1581,7 +1597,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                std::string(reload_status.message()));
         } else {
           project_asset_watcher_.RefreshBaseline();
-          if (const auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
+          const auto* rom = GetCurrentRom();
+          if (!rom || !rom->is_loaded()) {
+            fail(422, "Project reload did not leave a ROM loaded");
+          } else {
             response["rom_sha256"] = rom_sha256(*rom);
           }
         }
