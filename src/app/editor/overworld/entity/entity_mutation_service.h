@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -25,6 +26,28 @@ class Sprite;
 namespace editor {
 class UndoManager;
 
+struct TailMapEntityRef {
+  int id = 0;
+  int x = 0;
+  int y = 0;
+  // Sprite phase: 0 Beginning, 1 Pendants, 2 Crystals. -1 for other entities.
+  int phase = -1;
+  bool hole = false;
+};
+
+inline const char* TailMapSpritePhaseName(int phase) {
+  switch (phase) {
+    case 0:
+      return "beginning";
+    case 1:
+      return "pendants";
+    case 2:
+      return "crystals";
+    default:
+      return "";
+  }
+}
+
 struct TailMapEntityCensus {
   int entrances = 0;
   int sprites = 0;
@@ -33,6 +56,9 @@ struct TailMapEntityCensus {
   int sprites_beginning = 0;
   int sprites_pendants = 0;
   int sprites_crystals = 0;
+  std::vector<TailMapEntityRef> entrance_list;
+  std::vector<TailMapEntityRef> sprite_list;
+  std::vector<TailMapEntityRef> item_list;
 };
 
 // Same wording the overworld entity workbench shows for maps $A0-$BF.

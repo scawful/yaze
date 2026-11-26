@@ -32,9 +32,12 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
   TailMapEntityCensus census;
   for (const auto& entrance : overworld.entrances()) {
     if (!entrance.deleted && entrance.map_id_ == map_id) {
-      ++census.entrances;
+      census.entrance_list.push_back(TailMapEntityRef{entrance.entrance_id_,
+                                                      entrance.x_, entrance.y_,
+                                                      -1, entrance.is_hole_});
     }
   }
+  census.entrances = static_cast<int>(census.entrance_list.size());
   int* const phase_counts[] = {&census.sprites_beginning,
                                &census.sprites_pendants,
                                &census.sprites_crystals};
@@ -42,6 +45,8 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
     for (const auto& sprite : overworld.sprites(state)) {
       if (!sprite.deleted() && sprite.map_id() == map_id) {
         ++*phase_counts[state];
+        census.sprite_list.push_back(TailMapEntityRef{
+            sprite.id(), sprite.x(), sprite.y(), state, false});
       }
     }
   }
@@ -49,9 +54,11 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
                    census.sprites_crystals;
   for (const auto& item : overworld.all_items()) {
     if (!item.deleted && item.map_id_ == map_id) {
-      ++census.items;
+      census.item_list.push_back(
+          TailMapEntityRef{item.id_, item.x_, item.y_, -1, false});
     }
   }
+  census.items = static_cast<int>(census.item_list.size());
   return census;
 }
 

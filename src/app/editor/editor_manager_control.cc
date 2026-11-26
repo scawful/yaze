@@ -799,6 +799,24 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           response["sprites_pendants"] = census.sprites_pendants;
           response["sprites_crystals"] = census.sprites_crystals;
           response["items"] = census.items;
+          const auto entity_rows = [](const std::vector<TailMapEntityRef>& rows,
+                                      bool sprites) {
+            auto out = json::array();
+            for (const auto& row : rows) {
+              json item = {{"id", row.id}, {"x", row.x}, {"y", row.y}};
+              if (sprites) {
+                item["phase"] = row.phase;
+                item["phase_name"] = TailMapSpritePhaseName(row.phase);
+              } else if (row.hole) {
+                item["hole"] = true;
+              }
+              out.push_back(std::move(item));
+            }
+            return out;
+          };
+          response["entrance_list"] = entity_rows(census.entrance_list, false);
+          response["sprite_list"] = entity_rows(census.sprite_list, true);
+          response["item_list"] = entity_rows(census.item_list, false);
         }
       }
     } else if (command == "dungeon.minecart.read" ||

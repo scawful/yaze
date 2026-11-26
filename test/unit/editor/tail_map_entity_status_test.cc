@@ -54,6 +54,25 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   EXPECT_EQ(census.sprites_pendants, 0);
   EXPECT_EQ(census.sprites_crystals, 1);
   EXPECT_EQ(census.items, 1);
+  ASSERT_EQ(census.entrance_list.size(), 1u);
+  EXPECT_EQ(census.entrance_list[0].id, 1);
+  EXPECT_EQ(census.entrance_list[0].x, 16);
+  EXPECT_EQ(census.entrance_list[0].y, 16);
+  EXPECT_FALSE(census.entrance_list[0].hole);
+  ASSERT_EQ(census.sprite_list.size(), 2u);
+  EXPECT_EQ(census.sprite_list[0].id, 0x01);
+  EXPECT_EQ(census.sprite_list[0].x, 1);
+  EXPECT_EQ(census.sprite_list[0].y, 2);
+  EXPECT_EQ(census.sprite_list[0].phase, 0);
+  EXPECT_STREQ(TailMapSpritePhaseName(census.sprite_list[0].phase),
+               "beginning");
+  EXPECT_EQ(census.sprite_list[1].id, 0x07);
+  EXPECT_EQ(census.sprite_list[1].phase, 2);
+  EXPECT_STREQ(TailMapSpritePhaseName(census.sprite_list[1].phase), "crystals");
+  ASSERT_EQ(census.item_list.size(), 1u);
+  EXPECT_EQ(census.item_list[0].id, 0x03);
+  EXPECT_EQ(census.item_list[0].x, 8);
+  EXPECT_EQ(census.item_list[0].y, 8);
 }
 
 }  // namespace
