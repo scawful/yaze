@@ -666,7 +666,6 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (window_manager_.GetWindowDescriptor(sid, pid)) {
             window_manager_.OpenWindow(sid, pid);
             opened.push_back(pid);
-            break;
           }
         }
         response["editor"] = "Oracle";
