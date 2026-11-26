@@ -14,6 +14,8 @@
 namespace yaze {
 namespace zelda3 {
 
+class ExpandedEntityCatalog;
+
 enum class SpecialObjectType { Chest, BigChest, InterroomStairs };
 
 enum Sorting {
@@ -125,6 +127,19 @@ class RoomObject {
     uint8_t b3;
   };
 
+  // 5-byte expanded object encoding structure (opcode 0xF7)
+  struct ExpandedObjectBytes {
+    uint8_t b1;
+    uint8_t b2;
+    uint8_t b3;
+    uint8_t b4;
+    uint8_t b5;
+  };
+
+  static RoomObject MakeExpanded(uint16_t expanded_id, uint8_t x, uint8_t y,
+                                 uint8_t param = 0, uint8_t flags = 0,
+                                 uint8_t layer = 0);
+
   // Decode object from 3-byte ROM format
   // Type1: xxxxxxss yyyyyyss iiiiiiii (ID 0x000-0x0F7)
   // Type2: 111111xx xxxxyyyy yyiiiiii (ID 0x100-0x13F)
@@ -132,8 +147,16 @@ class RoomObject {
   static RoomObject DecodeObjectFromBytes(uint8_t b1, uint8_t b2, uint8_t b3,
                                           uint8_t layer);
 
+  // Decode 5-byte expanded object record (b3 == 0xF7)
+  static RoomObject DecodeExpandedObjectFromBytes(uint8_t b1, uint8_t b2,
+                                                  uint8_t b3, uint8_t b4,
+                                                  uint8_t b5, uint8_t layer);
+
   // Encode object to 3-byte ROM format
   ObjectBytes EncodeObjectToBytes() const;
+
+  // Encode expanded object to 5-byte ROM format
+  ExpandedObjectBytes EncodeExpandedObjectToBytes() const;
 
   // Determine object type from bytes (1, 2, or 3)
   static int DetermineObjectType(uint8_t b1, uint8_t b3);
@@ -190,6 +213,11 @@ class RoomObject {
   // layer routing from DrawRoutineRegistry instead of duplicating ID lists.
   bool all_bgs_ = false;
   bool lit_ = false;
+
+  // First-class expanded object fields (5-byte 0xF7 record).
+  bool is_expanded_ = false;
+  uint16_t expanded_id_ = 0;
+  uint8_t expanded_flags_ = 0;
 
   int16_t id_;
   uint8_t x_;
@@ -266,6 +294,8 @@ uint8_t DefaultRoomObjectSizeForPlacement(int object_id);
 // Geometric resizing is distinct from the persisted size field: active custom
 // objects use that field as a variant selector, not as width/height.
 bool IsRoomObjectResizable(int object_id);
+bool IsRoomObjectResizable(const RoomObject& object,
+                           const ExpandedEntityCatalog* catalog = nullptr);
 // Tile stride for each packed two-bit axis, or zero for scalar/fixed objects.
 int RoomObjectSizeAxisStep(int object_id);
 // Physical tile extent for a packed axis, including fixed borders. Returns zero

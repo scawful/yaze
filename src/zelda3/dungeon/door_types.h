@@ -311,6 +311,27 @@ constexpr DoorDimensions GetEditorDoorDimensions(DoorDirection dir,
   return GetEditorDoorFootprint(dir, type).dimensions();
 }
 
+/** @brief Return true when raw door type byte (0x80..0xFE) names an OOSD door. */
+constexpr bool IsExpandedDoorType(uint8_t raw_type) {
+  return raw_type >= 0x80 && raw_type <= 0xFE;
+}
+
+/** @brief Return true when a DoorType falls in the expanded 0x80..0xFE range. */
+constexpr bool IsExpandedDoorType(DoorType type) {
+  return IsExpandedDoorType(static_cast<uint8_t>(type));
+}
+
+/** @brief Zero-based OOSD table index for an expanded door byte (0x80..0xFE). */
+constexpr uint8_t ExpandedDoorIndex(uint8_t raw_type) {
+  return IsExpandedDoorType(raw_type) ? static_cast<uint8_t>(raw_type - 0x80)
+                                      : 0;
+}
+
+/** @brief Zero-based OOSD table index for an expanded DoorType. */
+constexpr uint8_t ExpandedDoorIndex(DoorType type) {
+  return ExpandedDoorIndex(static_cast<uint8_t>(type));
+}
+
 /** @brief Return true for terminal exits that do not pair with another room. */
 constexpr bool IsExitDoorType(DoorType type) {
   switch (type) {
@@ -329,6 +350,14 @@ constexpr bool IsExitDoorType(DoorType type) {
   }
 }
 
+/** @brief Return true for exits, delegating expanded door types when resolved. */
+constexpr bool IsExitDoorType(DoorType type, DoorType expanded_base_behavior) {
+  if (IsExpandedDoorType(type)) {
+    return IsExitDoorType(expanded_base_behavior);
+  }
+  return IsExitDoorType(type);
+}
+
 /** @brief Return true when a door can represent an adjacent-room connection. */
 constexpr bool IsRoomConnectionDoorType(DoorType type) {
   if (IsExitDoorType(type)) {
@@ -336,6 +365,15 @@ constexpr bool IsRoomConnectionDoorType(DoorType type) {
   }
   return type != DoorType::DungeonSwapMarker &&
          type != DoorType::LayerSwapMarker;
+}
+
+/** @brief Connection check delegating expanded types to resolved base behavior. */
+constexpr bool IsRoomConnectionDoorType(DoorType type,
+                                        DoorType expanded_base_behavior) {
+  if (IsExpandedDoorType(type)) {
+    return IsRoomConnectionDoorType(expanded_base_behavior);
+  }
+  return IsRoomConnectionDoorType(type);
 }
 
 /**

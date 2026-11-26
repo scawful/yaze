@@ -8,6 +8,7 @@
 #include "util/log.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/object_dimensions.h"
 #include "zelda3/dungeon/object_parser.h"
 
@@ -70,6 +71,14 @@ void RoomObject::EnsureTilesLoaded() {
     InvalidateTileCache();
   }
   if (tiles_loaded_) {
+    return;
+  }
+  if (is_expanded_) {
+    tiles_.clear();
+    tiles_loaded_ = true;
+    if (rom_ != nullptr) {
+      MarkTileCacheCurrent();
+    }
     return;
   }
 
@@ -187,6 +196,11 @@ void RoomObject::set_id(int16_t id) {
     return;
   }
   id_ = id;
+  if (id_ != kExpandedObjectOpcode) {
+    is_expanded_ = false;
+    expanded_id_ = 0;
+    expanded_flags_ = 0;
+  }
   // A manual/custom routing override belongs to the old object identity.
   // Built-in routing for the new ID is resolved through DrawRoutineRegistry.
   all_bgs_ = false;
@@ -261,6 +275,18 @@ int RoomObject::DetermineObjectType(uint8_t b1, uint8_t b3) {
   return 1;
 }
 
+RoomObject RoomObject::MakeExpanded(uint16_t expanded_id, uint8_t x, uint8_t y,
+                                    uint8_t param, uint8_t flags,
+                                    uint8_t layer) {
+  RoomObject obj(static_cast<int16_t>(kExpandedObjectOpcode), x, y,
+                 static_cast<uint8_t>(param & 0x0Fu), layer);
+  obj.is_expanded_ = true;
+  obj.expanded_id_ = expanded_id;
+  obj.expanded_flags_ = static_cast<uint8_t>(flags & 0x0Fu);
+  obj.all_bgs_ = (obj.expanded_flags_ & kExpandedFlagBothBgs) != 0;
+  return obj;
+}
+
 RoomObject RoomObject::DecodeObjectFromBytes(uint8_t b1, uint8_t b2, uint8_t b3,
                                              uint8_t layer) {
   uint8_t x = 0;
@@ -309,6 +335,22 @@ RoomObject RoomObject::DecodeObjectFromBytes(uint8_t b1, uint8_t b2, uint8_t b3,
   return RoomObject(static_cast<int16_t>(id), x, y, size, layer);
 }
 
+RoomObject RoomObject::DecodeExpandedObjectFromBytes(uint8_t b1, uint8_t b2,
+                                                     uint8_t b3, uint8_t b4,
+                                                     uint8_t b5,
+                                                     uint8_t layer) {
+  const uint8_t x = static_cast<uint8_t>((b1 & 0xFCu) >> 2);
+  const uint8_t y = static_cast<uint8_t>((b2 & 0xFCu) >> 2);
+  const uint8_t param =
+      static_cast<uint8_t>(((b1 & 0x03u) << 2) | (b2 & 0x03u));
+  const uint16_t expanded_id =
+      static_cast<uint16_t>(b4) | (static_cast<uint16_t>(b5 & 0x0Fu) << 8);
+  const uint8_t flags = static_cast<uint8_t>((b5 >> 4) & 0x0Fu);
+  RoomObject obj = MakeExpanded(expanded_id, x, y, param, flags, layer);
+  obj.id_ = static_cast<int16_t>(b3);
+  return obj;
+}
+
 RoomObject::ObjectBytes RoomObject::EncodeObjectToBytes() const {
   ObjectBytes bytes;
 
@@ -334,6 +376,19 @@ RoomObject::ObjectBytes RoomObject::EncodeObjectToBytes() const {
   return bytes;
 }
 
+RoomObject::ExpandedObjectBytes RoomObject::EncodeExpandedObjectToBytes()
+    const {
+  const uint8_t clamped_param = size_ > 15 ? 15 : size_;
+  ExpandedObjectBytes bytes{};
+  bytes.b1 = static_cast<uint8_t>((x_ << 2) | ((clamped_param >> 2) & 0x03u));
+  bytes.b2 = static_cast<uint8_t>((y_ << 2) | (clamped_param & 0x03u));
+  bytes.b3 = kExpandedObjectOpcode;
+  bytes.b4 = static_cast<uint8_t>(expanded_id_ & 0xFFu);
+  bytes.b5 = static_cast<uint8_t>(((expanded_flags_ & 0x0Fu) << 4) |
+                                  ((expanded_id_ >> 8) & 0x0Fu));
+  return bytes;
+}
+
 bool IsRoomObjectSizeEditable(int object_id) {
   return object_id >= 0x000 && object_id <= 0x0F7;
 }
@@ -342,6 +397,15 @@ bool IsRoomObjectResizable(int object_id) {
   return IsRoomObjectSizeEditable(object_id) &&
          !(core::FeatureFlags::get().kEnableCustomObjects &&
            CustomObjectManager::Get().GetSubtypeCount(object_id) > 0);
+}
+
+bool IsRoomObjectResizable(const RoomObject& object,
+                           const ExpandedEntityCatalog* catalog) {
+  if (object.is_expanded_) {
+    return catalog != nullptr &&
+           catalog->IsObjectResizable(object.expanded_id_);
+  }
+  return IsRoomObjectResizable(object.id_);
 }
 
 int RoomObjectSizeAxisStep(int object_id) {
@@ -453,6 +517,66 @@ absl::Status ValidateRoomObjectStreamEntryForSave(const RoomObject& object) {
         "Room object 0x%03X has out-of-range coordinates (%d, %d); "
         "expected 0..63",
         object.id_, object.x_, object.y_));
+  }
+
+  if (object.is_expanded_) {
+    if (object.id_ != kExpandedObjectOpcode) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X must use wire opcode 0x%02X (got "
+          "0x%03X)",
+          object.expanded_id_, kExpandedObjectOpcode, object.id_));
+    }
+    if (object.expanded_id_ < kMinExpandedObjectId ||
+        object.expanded_id_ > kMaxExpandedObjectId) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object ID 0x%03X out of valid range 0x%03X..0x%03X",
+          object.expanded_id_, kMinExpandedObjectId, kMaxExpandedObjectId));
+    }
+    if (object.size_ > 0x0F) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X has out-of-range param 0x%02X; "
+          "expected 0x00..0x0F",
+          object.expanded_id_, object.size_));
+    }
+    if (object.expanded_flags_ > 0x0F) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X has out-of-range flags 0x%02X; "
+          "expected 0x00..0x0F",
+          object.expanded_id_, object.expanded_flags_));
+    }
+    if (object.x_ > 62) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X at x=%d collides with Type 2 "
+          "discriminator (max x=62)",
+          object.expanded_id_, object.x_));
+    }
+    const RoomObject::ExpandedObjectBytes encoded =
+        object.EncodeExpandedObjectToBytes();
+    if ((encoded.b1 == 0xFF && encoded.b2 == 0xFF) ||
+        (encoded.b1 == 0xF0 && encoded.b2 == 0xFF)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X encodes with reserved stream-control "
+          "prefix 0x%02X 0x%02X",
+          object.expanded_id_, encoded.b1, encoded.b2));
+    }
+    if (RoomObject::DetermineObjectType(encoded.b1, encoded.b3) != 1 ||
+        encoded.b3 != kExpandedObjectOpcode) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X failed opcode discriminator check",
+          object.expanded_id_));
+    }
+    const RoomObject decoded = RoomObject::DecodeExpandedObjectFromBytes(
+        encoded.b1, encoded.b2, encoded.b3, encoded.b4, encoded.b5,
+        static_cast<uint8_t>(object.GetLayerValue()));
+    if (decoded.expanded_id_ != object.expanded_id_ ||
+        decoded.size_ != object.size_ ||
+        decoded.expanded_flags_ != object.expanded_flags_ ||
+        decoded.x_ != object.x_ || decoded.y_ != object.y_) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded room object 0x%03X failed 5-byte round-trip check",
+          object.expanded_id_));
+    }
+    return absl::OkStatus();
   }
 
   int expected_type = 0;

@@ -143,6 +143,8 @@ void ObjectDrawer::SetTraceContext(const RoomObject& object,
   trace_context_.object_id = static_cast<uint16_t>(object.id_);
   trace_context_.size = object.size_;
   trace_context_.layer = static_cast<uint8_t>(layer);
+  trace_context_.is_expanded = object.is_expanded_;
+  trace_context_.expanded_id = object.expanded_id_;
 }
 
 void ObjectDrawer::PushTrace(int tile_x, int tile_y,
@@ -167,6 +169,8 @@ void ObjectDrawer::PushTrace(int tile_x, int tile_y,
   trace.y_tile = static_cast<int16_t>(tile_y);
   trace.tile_id = tile_info.id_;
   trace.flags = flags;
+  trace.is_expanded = trace_context_.is_expanded;
+  trace.expanded_id = trace_context_.expanded_id;
   trace_collector_->push_back(trace);
 }
 
@@ -344,6 +348,19 @@ absl::Status ObjectDrawer::DrawObject(
   LOG_DEBUG("ObjectDrawer", "Object 0x%03X layer=%d -> drawing to %s buffer",
             object.id_, static_cast<int>(object.layer_),
             use_bg2 ? "BG2 (behind layout)" : "BG1 (on top of layout)");
+
+  // First-class OOSO expanded objects (5-byte 0xF7 records).
+  if (object.is_expanded_) {
+    const ExpandedEntityCatalog* catalog = ResolveExpandedCatalog();
+    if (catalog == nullptr) {
+      SetTraceContext(object, use_bg2 ? RoomObject::LayerType::BG2
+                                      : RoomObject::LayerType::BG1);
+      DrawMissingCustomObjectPlaceholder(target_bg, object.x_, object.y_);
+      return absl::FailedPreconditionError(
+          "Expanded entity catalog not available");
+    }
+    return DrawExpandedObject(object, target_bg, other_bg, *catalog);
+  }
 
   // Check for custom object override first (guarded by feature flag).
   // We check this BEFORE routine lookup to allow overriding vanilla objects.
@@ -1832,14 +1849,11 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   const auto active_patterns_ptr = ResolveActiveTilePatterns();
   const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
 
-  // RoomDraw_FlagDoorsAndGetFinalType ($01B152): an eye-watch door sets its
-  // own $068C bit at room load unless it is the door the player just came
-  // through, so it draws as a plain doorway. The editor has no player.
-  const bool always_open = door.type == DoorType::EyeWatchDoor;
-
-  auto resolve_effective_door_type = [&]() -> uint16_t {
-    const auto stored_type = static_cast<uint16_t>(door.type);
-    if (!is_door_open && !always_open) {
+  auto resolve_effective_door_type_for =
+      [&](DoorType stored_door_type) -> uint16_t {
+    const auto stored_type = static_cast<uint16_t>(stored_door_type);
+    const bool always_open_type = stored_door_type == DoorType::EyeWatchDoor;
+    if (!is_door_open && !always_open_type) {
       return stored_type;
     }
 
@@ -1847,8 +1861,8 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     // the room's shutter controller ($0468) is active, even when the persistent
     // door-open bit is set.
     const bool is_controlled_shutter =
-        door.type == DoorType::DoubleSidedShutter ||
-        door.type == DoorType::DoubleSidedShutterLower;
+        stored_door_type == DoorType::DoubleSidedShutter ||
+        stored_door_type == DoorType::DoubleSidedShutterLower;
     if (is_controlled_shutter && state != nullptr &&
         state->IsDoorSwitchActive(room_id_)) {
       return stored_type;
@@ -1858,7 +1872,7 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     // original even-valued door type as a byte offset. Keep the bounds check on
     // both bytes so malformed or undersized ROMs fall back to the stored type.
     const int replacement_addr =
-        kDoorwayReplacementDoorGfxBase + static_cast<int>(door.type);
+        kDoorwayReplacementDoorGfxBase + static_cast<int>(stored_door_type);
     if (replacement_addr < 0 ||
         replacement_addr + 1 >= static_cast<int>(rom_->size())) {
       return stored_type;
@@ -1868,7 +1882,8 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
                                  (rom_data[replacement_addr + 1] << 8));
   };
 
-  const uint16_t effective_door_type = resolve_effective_door_type();
+  const uint16_t effective_door_type =
+      resolve_effective_door_type_for(door.type);
 
   auto draw_tile_word = [&](gfx::BackgroundBuffer& target, int tile_x,
                             int tile_y, uint16_t tile_word) {
@@ -2012,10 +2027,11 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   const int position_index = std::min<int>(door.position & 0x0F, 11);
 
   const auto surround_policy = DoorSurroundPolicy::Decode(rom_->vector());
-  auto draw_auto_surround = [&](DoorDirection direction, uint8_t position,
-                                int x, int y) {
+  auto draw_auto_surround_for = [&](DoorType policy_type,
+                                    DoorDirection direction, uint8_t position,
+                                    int x, int y) {
     if (door.position >= 12 || !surround_policy ||
-        !surround_policy->Applies(room_id_, door.type, direction, position)) {
+        !surround_policy->Applies(room_id_, policy_type, direction, position)) {
       return;
     }
     switch (direction) {
@@ -2485,6 +2501,85 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
                            table_type);
   };
 
+  if (IsExpandedDoorType(door.type)) {
+    const ExpandedEntityCatalog* catalog = ResolveExpandedCatalog();
+    const ExpandedDoorDef* def =
+        catalog != nullptr ? catalog->FindDoor(static_cast<uint8_t>(door.type))
+                           : nullptr;
+    if (def == nullptr || (def->composition.has_value() &&
+                           !def->composition->SupportsFace(door.direction))) {
+      DrawDoorIndicator(bg1, tile_x, tile_y, door_width, door_height, door.type,
+                        door.direction);
+      return;
+    }
+    if (def->resident_fingerprints.has_value() && room_gfx_buffer_ != nullptr) {
+      const auto verify = ExpandedEntityCatalog::VerifyResidentGfxBuffer(
+          *def->resident_fingerprints,
+          std::span<const uint8_t>(room_gfx_buffer_, 0x10000));
+      if (!verify.ok) {
+        LOG_WARN("ObjectDrawer", "DrawDoor 0x%02X resident mismatch: %s",
+                 static_cast<unsigned>(door.type), verify.diagnostic.c_str());
+        DrawDoorIndicator(bg1, tile_x, tile_y, door_width, door_height,
+                          door.type, door.direction);
+        return;
+      }
+    }
+
+    gfx::BackgroundBuffer& expanded_target =
+        (def->flags & kExpandedDoorFlagLowerLayer) != 0 ? bg2 : bg1;
+    const uint16_t base_effective =
+        resolve_effective_door_type_for(def->base_behavior);
+    auto draw_expanded_face = [&](DoorDirection face_dir, uint8_t face_pos,
+                                  int fx, int fy) -> bool {
+      if ((def->flags & kExpandedDoorFlagDrawSurround) != 0) {
+        draw_auto_surround_for(def->base_behavior, face_dir, face_pos, fx, fy);
+      }
+      const size_t dir_idx = static_cast<size_t>(face_dir);
+      const bool use_custom_open =
+          is_door_open && def->has_open_tile_words[dir_idx];
+      const bool use_custom_closed =
+          !is_door_open && def->has_closed_tile_words[dir_idx];
+      if (use_custom_open || use_custom_closed) {
+        const auto& words = use_custom_open ? def->open_tile_words[dir_idx]
+                                            : def->closed_tile_words[dir_idx];
+        const auto fdims = GetDoorDimensions(face_dir);
+        int word_idx = 0;
+        for (int dx = 0; dx < fdims.width_tiles; ++dx) {
+          for (int dy = 0; dy < fdims.height_tiles; ++dy) {
+            draw_tile_word(expanded_target, fx + dx, fy + dy,
+                           words[word_idx++]);
+          }
+        }
+        return true;
+      }
+      if ((def->flags & kExpandedDoorFlagLowerLayer) != 0 &&
+          static_cast<int>(def->base_behavior) <
+              static_cast<int>(DoorType::NormalDoorOneSidedShutter)) {
+        return draw_table_door(bg2, face_dir, fx, fy, base_effective);
+      }
+      return draw_ranged_door(face_dir, fx, fy, def->base_behavior,
+                              base_effective);
+    };
+
+    if ((door.direction == DoorDirection::North ||
+         door.direction == DoorDirection::West) &&
+        position_index >= 6) {
+      const DoorDirection counterpart_dir =
+          door.direction == DoorDirection::North ? DoorDirection::South
+                                                 : DoorDirection::East;
+      const uint8_t counterpart_pos = static_cast<uint8_t>(position_index - 6);
+      const auto [cx, cy] = DoorPositionManager::PositionToRenderTileCoords(
+          counterpart_pos, counterpart_dir);
+      (void)draw_expanded_face(counterpart_dir, counterpart_pos, cx, cy);
+    }
+
+    if (!draw_expanded_face(door.direction, door.position, tile_x, tile_y)) {
+      DrawDoorIndicator(expanded_target, tile_x, tile_y, door_width,
+                        door_height, door.type, door.direction);
+    }
+    return;
+  }
+
   // USDASM has special north-door branches that do not follow the generic 4x3
   // ranged-door path.
   if (door.direction == DoorDirection::North &&
@@ -2670,14 +2765,15 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     const auto [counterpart_tile_x, counterpart_tile_y] =
         DoorPositionManager::PositionToRenderTileCoords(
             static_cast<uint8_t>(position_index - 6), counterpart_direction);
-    draw_auto_surround(counterpart_direction,
-                       static_cast<uint8_t>(position_index - 6),
-                       counterpart_tile_x, counterpart_tile_y);
+    draw_auto_surround_for(door.type, counterpart_direction,
+                           static_cast<uint8_t>(position_index - 6),
+                           counterpart_tile_x, counterpart_tile_y);
     (void)draw_ranged_door(counterpart_direction, counterpart_tile_x,
                            counterpart_tile_y, door.type, effective_door_type);
   }
 
-  draw_auto_surround(door.direction, door.position, tile_x, tile_y);
+  draw_auto_surround_for(door.type, door.direction, door.position, tile_x,
+                         tile_y);
   const bool drew_current = draw_ranged_door(door.direction, tile_x, tile_y,
                                              door.type, effective_door_type);
   if (!drew_current) {
@@ -3660,7 +3756,119 @@ bool ShouldDrawMissingCustomObjectPlaceholder(
 
 std::pair<int, int> yaze::zelda3::ObjectDrawer::CalculateObjectDimensions(
     const RoomObject& object) {
+  if (object.is_expanded_) {
+    if (const ExpandedEntityCatalog* catalog = ResolveExpandedCatalog();
+        catalog != nullptr &&
+        catalog->FindObject(object.expanded_id_) != nullptr) {
+      const auto [w_tiles, h_tiles] = catalog->ResolveObjectDimensionsTiles(
+          object.expanded_id_, object.size_);
+      return {std::max(1, w_tiles) * 8, std::max(1, h_tiles) * 8};
+    }
+  }
   return DimensionService::Get().GetPixelDimensions(object);
+}
+
+const yaze::zelda3::ExpandedEntityCatalog*
+yaze::zelda3::ObjectDrawer::ResolveExpandedCatalog() {
+  if (expanded_catalog_ != nullptr) {
+    return expanded_catalog_;
+  }
+  if (const ExpandedEntityCatalog* active =
+          ExpandedEntityCatalog::ActiveCatalog();
+      active != nullptr) {
+    return active;
+  }
+  if (rom_ != nullptr && rom_->is_loaded()) {
+    if (cached_expanded_rom_ != rom_ || !cached_expanded_catalog_.has_value()) {
+      ExpandedEntityCatalog catalog;
+      if (catalog.LoadFromRom(*rom_).ok() &&
+          (catalog.has_objects_table() || catalog.has_doors_table())) {
+        cached_expanded_catalog_ = std::move(catalog);
+      } else {
+        cached_expanded_catalog_.reset();
+      }
+      cached_expanded_rom_ = rom_;
+    }
+    if (cached_expanded_catalog_.has_value()) {
+      return &(*cached_expanded_catalog_);
+    }
+  }
+  return nullptr;
+}
+
+absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
+    const RoomObject& obj, gfx::BackgroundBuffer& target_bg,
+    gfx::BackgroundBuffer& other_bg, const ExpandedEntityCatalog& catalog) {
+  const RoomObject::LayerType primary_layer =
+      obj.layer_ == RoomObject::LayerType::BG2 ? RoomObject::LayerType::BG2
+                                               : RoomObject::LayerType::BG1;
+
+  auto resolved_or = catalog.ResolveObjectForDraw(obj.expanded_id_, obj.size_);
+  if (!resolved_or.ok()) {
+    SetTraceContext(obj, primary_layer);
+    DrawMissingCustomObjectPlaceholder(target_bg, obj.x_, obj.y_);
+    return resolved_or.status();
+  }
+  const ResolvedExpandedObjectDraw& resolved = *resolved_or;
+
+  if (room_gfx_buffer_ != nullptr &&
+      resolved.def->ActiveResidentFingerprints() != nullptr) {
+    const absl::Status resident_status = catalog.VerifyObjectResidentArt(
+        obj.expanded_id_, std::span<const uint8_t>(room_gfx_buffer_, 0x10000));
+    if (!resident_status.ok()) {
+      SetTraceContext(obj, primary_layer);
+      DrawMissingCustomObjectPlaceholder(target_bg, obj.x_, obj.y_);
+      return resident_status;
+    }
+  }
+
+  const bool flip_h = resolved.variant_h_flip !=
+                      ((obj.expanded_flags_ & kExpandedFlagHFlip) != 0);
+  const bool flip_v = resolved.variant_v_flip !=
+                      ((obj.expanded_flags_ & kExpandedFlagVFlip) != 0);
+  const int width_tiles = std::max(1, resolved.width_tiles);
+  const int height_tiles = std::max(1, resolved.height_tiles);
+  const bool apply_sprite_page =
+      (resolved.def->entry_flags & kExpandedEntryFlagSpritePage) != 0;
+
+  auto emit_to_layer = [&](gfx::BackgroundBuffer& dest_bg,
+                           RoomObject::LayerType trace_layer) {
+    SetTraceContext(obj, trace_layer);
+    for (const auto& entry : resolved.tilemap->tiles) {
+      if (entry.tile_data == 0) {
+        continue;
+      }
+      uint16_t runtime_word = entry.tile_data;
+      if (apply_sprite_page) {
+        runtime_word |= 0x0300u;
+      }
+      gfx::TileInfo tile_info = gfx::WordToTileInfo(runtime_word);
+      if (flip_h) {
+        tile_info.horizontal_mirror_ = !tile_info.horizontal_mirror_;
+      }
+      if (flip_v) {
+        tile_info.vertical_mirror_ = !tile_info.vertical_mirror_;
+      }
+      const int rel_x = flip_h ? (width_tiles - 1 - entry.rel_x) : entry.rel_x;
+      const int rel_y = flip_v ? (height_tiles - 1 - entry.rel_y) : entry.rel_y;
+      WriteTile8(dest_bg, obj.x_ + rel_x, obj.y_ + rel_y, tile_info);
+    }
+  };
+
+  emit_to_layer(target_bg, primary_layer);
+
+  const bool draw_both_bgs =
+      obj.all_bgs_ || ((obj.expanded_flags_ & kExpandedFlagBothBgs) != 0) ||
+      ((resolved.def->entry_flags & kExpandedEntryFlagForceBothBgs) != 0);
+  if (draw_both_bgs) {
+    const RoomObject::LayerType secondary_layer =
+        primary_layer == RoomObject::LayerType::BG2
+            ? RoomObject::LayerType::BG1
+            : RoomObject::LayerType::BG2;
+    emit_to_layer(other_bg, secondary_layer);
+  }
+
+  return absl::OkStatus();
 }
 
 void yaze::zelda3::ObjectDrawer::DrawCustomObject(

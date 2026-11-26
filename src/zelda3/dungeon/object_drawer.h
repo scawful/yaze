@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_state.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room_object.h"
 
 namespace yaze {
@@ -153,6 +155,8 @@ class ObjectDrawer {
     int16_t y_tile = 0;
     uint16_t tile_id = 0;
     uint8_t flags = 0;
+    bool is_expanded = false;
+    uint16_t expanded_id = 0;
   };
 
   // Traces all Tile8 cells drawn by `door` (relative room tile coords, tile ID,
@@ -280,6 +284,12 @@ class ObjectDrawer {
     tile_pattern_word_overrides_ = overrides;
   }
 
+  // Optional non-owning catalog for OOSO expanded objects and OOSD doors.
+  // When unset, ObjectDrawer decodes OOSO/OOSD tables from rom_ on demand.
+  void SetExpandedEntityCatalog(const ExpandedEntityCatalog* catalog) {
+    expanded_catalog_ = catalog;
+  }
+
  protected:
   // Draw routine function type
   using DrawRoutine = std::function<void(
@@ -320,6 +330,11 @@ class ObjectDrawer {
   void DrawCustomObject(const RoomObject& obj, gfx::BackgroundBuffer& bg,
                         std::span<const gfx::TileInfo> tiles,
                         const DungeonState* state = nullptr);
+  absl::Status DrawExpandedObject(const RoomObject& obj,
+                                  gfx::BackgroundBuffer& target_bg,
+                                  gfx::BackgroundBuffer& other_bg,
+                                  const ExpandedEntityCatalog& catalog);
+  const ExpandedEntityCatalog* ResolveExpandedCatalog();
   void DrawMissingCustomObjectPlaceholder(gfx::BackgroundBuffer& bg, int tile_x,
                                           int tile_y);
 
@@ -361,6 +376,8 @@ class ObjectDrawer {
     uint16_t object_id = 0;
     uint8_t size = 0;
     uint8_t layer = 0;
+    bool is_expanded = false;
+    uint16_t expanded_id = 0;
   };
 
   void SetTraceContext(const RoomObject& object, RoomObject::LayerType layer);
@@ -380,6 +397,9 @@ class ObjectDrawer {
 
   // Optional job-owned snapshot; caller keeps it alive through drawing.
   const CustomObjectRenderSnapshot* custom_objects_ = nullptr;
+  const ExpandedEntityCatalog* expanded_catalog_ = nullptr;
+  std::optional<ExpandedEntityCatalog> cached_expanded_catalog_;
+  const Rom* cached_expanded_rom_ = nullptr;
   Rom* rom_;
   int room_id_;
   bool compiled_profile_loaded_ = false;

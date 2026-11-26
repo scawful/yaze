@@ -1361,6 +1361,143 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
   return std::optional<GraphicsSheetWindowManifest>{std::move(parsed)};
 }
 
+absl::StatusOr<uint32_t> ParseExpandedLoRomAddress(const Json& object,
+                                                   const std::string& key,
+                                                   const std::string& path) {
+  if (!object.contains(key) || !object[key].is_string()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.%s must be a hexadecimal string", path, key));
+  }
+  std::string raw = object[key].get<std::string>();
+  const size_t colon = raw.find(':');
+  if (colon != std::string::npos) {
+    // Allow "$BB:OOOO" or "0xBB:OOOO" in addition to contiguous "$BBOOOO".
+    if (raw.find(':', colon + 1) != std::string::npos ||
+        raw.size() - colon - 1 != 4) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s.%s contains malformed SNES bank:offset '%s'", path, key, raw));
+    }
+    raw.erase(colon, 1);
+  }
+  Json normalized = Json::object();
+  normalized[key] = std::move(raw);
+  return ParseLoRomAddress(normalized, key, path);
+}
+
+bool IsLowercaseSha256Hex(absl::string_view value) {
+  if (value.size() != 64) {
+    return false;
+  }
+  for (const unsigned char ch : value) {
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+absl::StatusOr<std::optional<ExpandedEntityManifest>>
+ParseExpandedEntitySection(const Json& root, absl::string_view section_name,
+                           absl::string_view expected_magic,
+                           std::optional<uint8_t> expected_opcode,
+                           bool require_opcode) {
+  const std::string section_str(section_name);
+  if (!root.contains(section_str)) {
+    return std::optional<ExpandedEntityManifest>{};
+  }
+  const Json& section = root[section_str];
+  if (!section.is_object()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s must be an object", section_str));
+  }
+
+  constexpr std::array<absl::string_view, 6> kAllowedKeys = {
+      "schema_version", "header_magic", "header_snes",
+      "opcode",         "catalog_path", "catalog_sha256"};
+  for (const auto& item : section.items()) {
+    if (std::find(kAllowedKeys.begin(), kAllowedKeys.end(), item.key()) ==
+        kAllowedKeys.end()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s contains unknown key '%s'", section_str, item.key()));
+    }
+  }
+  for (absl::string_view required :
+       {"schema_version", "header_magic", "header_snes", "catalog_path",
+        "catalog_sha256"}) {
+    if (!section.contains(required)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.%s is required", section_str, required));
+    }
+  }
+  if (require_opcode && !section.contains("opcode")) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.opcode is required", section_str));
+  }
+
+  ExpandedEntityManifest parsed;
+  ASSIGN_OR_RETURN(
+      parsed.schema_version,
+      ParseBoundedNonnegativeInteger(section["schema_version"],
+                                     section_str + ".schema_version", 10));
+  if (parsed.schema_version != 1) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.schema_version must be integer 1", section_str));
+  }
+
+  if (!section["header_magic"].is_string()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.header_magic must be a string", section_str));
+  }
+  parsed.header_magic = section["header_magic"].get<std::string>();
+  if (parsed.header_magic != expected_magic) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%s.header_magic must be '%s'", section_str, expected_magic));
+  }
+
+  ASSIGN_OR_RETURN(
+      parsed.header_snes,
+      ParseExpandedLoRomAddress(section, "header_snes", section_str));
+  parsed.header_pc = SnesToPc(parsed.header_snes);
+
+  if (section.contains("opcode")) {
+    uint32_t opcode_u32 = 0;
+    const Json& op_val = section["opcode"];
+    if (op_val.is_string()) {
+      ASSIGN_OR_RETURN(opcode_u32, ParseStrictHexValue(
+                                       op_val, section_str + ".opcode", 0xFF));
+    } else {
+      ASSIGN_OR_RETURN(const int op_int,
+                       ParseBoundedNonnegativeInteger(
+                           op_val, section_str + ".opcode", 0xFF));
+      opcode_u32 = static_cast<uint32_t>(op_int);
+    }
+    if (expected_opcode.has_value() && opcode_u32 != *expected_opcode) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.opcode must be 0x%02X (got 0x%02X)", section_str,
+                          *expected_opcode, opcode_u32));
+    }
+    parsed.opcode = static_cast<uint8_t>(opcode_u32);
+    parsed.has_opcode = true;
+  }
+
+  if (!section["catalog_path"].is_string()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.catalog_path must be a string", section_str));
+  }
+  parsed.catalog_path = section["catalog_path"].get<std::string>();
+  RETURN_IF_ERROR(ValidateProjectRelativeSourcePath(
+      parsed.catalog_path, section_str + ".catalog_path"));
+
+  if (!section["catalog_sha256"].is_string() ||
+      !IsLowercaseSha256Hex(section["catalog_sha256"].get<std::string>())) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%s.catalog_sha256 must be 64 lowercase hex characters", section_str));
+  }
+  parsed.catalog_sha256 = section["catalog_sha256"].get<std::string>();
+
+  return std::optional<ExpandedEntityManifest>{std::move(parsed)};
+}
+
 }  // namespace
 
 void HackManifest::Reset() {
@@ -1383,6 +1520,8 @@ void HackManifest::Reset() {
   dungeon_stream_layouts_.clear();
   graphics_sheet_layout_ = GraphicsSheetLayout{};
   graphics_sheet_window_.reset();
+  expanded_objects_.reset();
+  expanded_doors_.reset();
   build_pipeline_ = BuildPipeline{};
   project_registry_ = ProjectRegistry{};
   oracle_progression_state_.reset();
@@ -1492,6 +1631,15 @@ absl::Status HackManifest::LoadFromString(const std::string& json_content) {
   std::optional<GraphicsSheetWindowManifest> graphics_sheet_window;
   ASSIGN_OR_RETURN(graphics_sheet_window,
                    ParseGraphicsSheetWindow(root, manifest_version_));
+  std::optional<ExpandedEntityManifest> expanded_objects;
+  ASSIGN_OR_RETURN(expanded_objects,
+                   ParseExpandedEntitySection(root, "expanded_objects", "OOSO",
+                                              0xF7, /*require_opcode=*/true));
+  std::optional<ExpandedEntityManifest> expanded_doors;
+  ASSIGN_OR_RETURN(
+      expanded_doors,
+      ParseExpandedEntitySection(root, "expanded_doors", "OOSD", std::nullopt,
+                                 /*require_opcode=*/false));
   if (graphics_sheet_window.has_value() &&
       root.contains("source_sprite_sheets")) {
     RETURN_IF_ERROR(
@@ -1774,6 +1922,8 @@ absl::Status HackManifest::LoadFromString(const std::string& json_content) {
   dungeon_stream_layouts_ = std::move(dungeon_stream_layouts);
   graphics_sheet_layout_ = std::move(graphics_sheet_layout);
   graphics_sheet_window_ = std::move(graphics_sheet_window);
+  expanded_objects_ = std::move(expanded_objects);
+  expanded_doors_ = std::move(expanded_doors);
   loaded_ = true;
   return absl::OkStatus();
 }

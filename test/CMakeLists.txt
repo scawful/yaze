@@ -810,6 +810,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/room_layer_registers_test.cc
     unit/zelda3/dungeon/room_limit_regression_test.cc
     unit/zelda3/dungeon/door_position_test.cc
+    unit/zelda3/dungeon/expanded_entity_catalog_test.cc
     unit/zelda3/dungeon/room_object_encoding_test.cc
     unit/zelda3/custom_object_test.cc
     unit/zelda3/custom_object_authoring_test.cc
@@ -1083,6 +1084,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
     unit/zelda3/dungeon/object_drawer_registry_replay_test.cc
     unit/zelda3/dungeon/object_drawing_comprehensive_test.cc
+    unit/zelda3/dungeon/expanded_entity_catalog_test.cc
     unit/zelda3/dungeon/custom_object_room_render_test.cc
     unit/dungeon_object_drawer_test.cc)
 

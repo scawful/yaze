@@ -38,6 +38,7 @@ set(
   zelda3/dungeon/split_room_edit.cc
   zelda3/dungeon/dungeon_stream_allocator.cc
   zelda3/dungeon/dungeon_validator.cc
+  zelda3/dungeon/expanded_entity_catalog.cc
   zelda3/dungeon/geometry/object_geometry.cc
   zelda3/dungeon/object_dimensions.cc
   zelda3/dungeon/game_tilemap_comparison.cc

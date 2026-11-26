@@ -33,6 +33,7 @@
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_torch_codec.h"
 #include "zelda3/dungeon/editor_dungeon_state.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/oosr2_room_inspection.h"
@@ -1168,9 +1169,16 @@ gfx::SnesPalette Room::ResolveActiveDungeonPalette() const {
     ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
     return palette;
   }
+  if (!game_data_ || game_data_->palette_groups.dungeon_main.empty()) {
+    return {};
+  }
   const int palette_id = ResolveRenderPaletteId();
-  gfx::SnesPalette palette =
-      game_data_->palette_groups.dungeon_main[palette_id];
+  const auto& dungeon_main = game_data_->palette_groups.dungeon_main;
+  if (palette_id < 0 ||
+      static_cast<size_t>(palette_id) >= dungeon_main.size()) {
+    return {};
+  }
+  gfx::SnesPalette palette = dungeon_main[palette_id];
   ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
   return palette;
 }
@@ -2067,6 +2075,9 @@ void Room::RenderObjectsToBackground() {
   // Pass the room-specific graphics buffer (current_gfx16_) so objects use
   // correct tiles
   ObjectDrawer drawer(rom_, room_id_, current_gfx16_.data());
+  if (expanded_catalog_ != nullptr) {
+    drawer.SetExpandedEntityCatalog(expanded_catalog_);
+  }
   if (has_wall_override) {
     drawer.SetCompiledWallProfileOverride(std::move(wall_override));
   }
@@ -2495,49 +2506,68 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
       continue;
     }
 
-    // Check if we have enough bytes for object data
+    if (door) {
+      pos += 2;
+      // Handle door objects
+      // ASM format (from RoomDraw_DoorObject):
+      //   b1: bits 4-7 = position index, bits 0-1 = direction
+      //   b2: door type (full byte)
+      auto decoded_door = Door::FromRomBytes(b1, b2);
+      LOG_DEBUG("Room",
+                "ParseDoor: room=%d b1=0x%02X b2=0x%02X pos=%d dir=%d type=%d",
+                room_id_, b1, b2, decoded_door.position,
+                static_cast<int>(decoded_door.direction),
+                static_cast<int>(decoded_door.type));
+      doors_.push_back(decoded_door);
+      continue;
+    }
+
+    // Check if we have enough bytes for 3-byte object data
     if (pos + 2 >= data_size) {
       break;
     }
 
     b3 = data[pos + 2];
-    if (door) {
-      pos += 2;
-    } else {
-      pos += 3;
+    if (b1 < 0xFC && b3 == kExpandedObjectOpcode) {
+      if (pos + 4 >= data_size) {
+        break;
+      }
+      const uint8_t b4 = data[pos + 3];
+      const uint8_t b5 = data[pos + 4];
+      pos += 5;
+
+      RoomObject r = RoomObject::DecodeExpandedObjectFromBytes(
+          b1, b2, b3, b4, b5, static_cast<uint8_t>(layer));
+      LOG_DEBUG("Room",
+                "Room %03X: Expanded object 0x%03X (param=%u flags=0x%X) at "
+                "(%d,%d) stream=%d",
+                room_id_, r.expanded_id_, r.size_, r.expanded_flags_, r.x_,
+                r.y_, layer);
+      r.SetRom(rom_);
+      tile_objects_.push_back(r);
+      continue;
     }
 
-    if (!door) {
-      // ASM: RoomDraw_RoomObject ($01893C)
-      // Handles Subtype 1, 2, 3 parsing based on byte values
-      RoomObject r = RoomObject::DecodeObjectFromBytes(
-          b1, b2, b3, static_cast<uint8_t>(layer));
+    pos += 3;
 
-      LOG_DEBUG("Room", "Room %03X: Object 0x%03X at (%d,%d) stream=%d (%s)",
-                room_id_, r.id_, r.x_, r.y_, layer,
-                layer == 0 ? "Primary"
-                           : (layer == 1 ? "BG2 overlay" : "BG1 overlay"));
+    // ASM: RoomDraw_RoomObject ($01893C)
+    // Handles Subtype 1, 2, 3 parsing based on byte values
+    RoomObject r = RoomObject::DecodeObjectFromBytes(
+        b1, b2, b3, static_cast<uint8_t>(layer));
 
-      // Validate object ID before adding to the room
-      // Object IDs can be up to 12-bit (0xFFF) to support Type 3 objects
-      if (r.id_ >= 0 && r.id_ <= 0xFFF) {
-        r.SetRom(rom_);
-        tile_objects_.push_back(r);
+    LOG_DEBUG(
+        "Room", "Room %03X: Object 0x%03X at (%d,%d) stream=%d (%s)", room_id_,
+        r.id_, r.x_, r.y_, layer,
+        layer == 0 ? "Primary" : (layer == 1 ? "BG2 overlay" : "BG1 overlay"));
 
-        // Handle special object types (staircases, chests, etc.)
-        HandleSpecialObjects(r.id_, r.x(), r.y(), nbr_of_staircase);
-      }
-    } else {
-      // Handle door objects
-      // ASM format (from RoomDraw_DoorObject):
-      //   b1: bits 4-7 = position index, bits 0-1 = direction
-      //   b2: door type (full byte)
-      auto door = Door::FromRomBytes(b1, b2);
-      LOG_DEBUG("Room",
-                "ParseDoor: room=%d b1=0x%02X b2=0x%02X pos=%d dir=%d type=%d",
-                room_id_, b1, b2, door.position,
-                static_cast<int>(door.direction), static_cast<int>(door.type));
-      doors_.push_back(door);
+    // Validate object ID before adding to the room
+    // Object IDs can be up to 12-bit (0xFFF) to support Type 3 objects
+    if (r.id_ >= 0 && r.id_ <= 0xFFF) {
+      r.SetRom(rom_);
+      tile_objects_.push_back(r);
+
+      // Handle special object types (staircases, chests, etc.)
+      HandleSpecialObjects(r.id_, r.x(), r.y(), nbr_of_staircase);
     }
   }
 }
@@ -2590,32 +2620,39 @@ std::vector<uint8_t> Room::EncodeObjects() const {
   // room unless its loaded stream omitted it (some ROM rooms end list 2 with a
   // bare $FFFF). Keeping that form lets an unchanged room re-encode exactly.
 
-  // Encode list index 0 (primary)
-  for (const auto& obj : layer0_objects) {
-    auto encoded = obj.EncodeObjectToBytes();
+  auto append_encoded_object = [&bytes](const RoomObject& obj) {
+    if (obj.is_expanded_) {
+      const auto encoded = obj.EncodeExpandedObjectToBytes();
+      bytes.push_back(encoded.b1);
+      bytes.push_back(encoded.b2);
+      bytes.push_back(encoded.b3);
+      bytes.push_back(encoded.b4);
+      bytes.push_back(encoded.b5);
+      return;
+    }
+    const auto encoded = obj.EncodeObjectToBytes();
     bytes.push_back(encoded.b1);
     bytes.push_back(encoded.b2);
     bytes.push_back(encoded.b3);
+  };
+
+  // Encode list index 0 (primary)
+  for (const auto& obj : layer0_objects) {
+    append_encoded_object(obj);
   }
   bytes.push_back(0xFF);
   bytes.push_back(0xFF);
 
   // Encode list index 1 (BG2 overlay)
   for (const auto& obj : layer1_objects) {
-    auto encoded = obj.EncodeObjectToBytes();
-    bytes.push_back(encoded.b1);
-    bytes.push_back(encoded.b2);
-    bytes.push_back(encoded.b3);
+    append_encoded_object(obj);
   }
   bytes.push_back(0xFF);
   bytes.push_back(0xFF);
 
   // Encode list index 2 (BG1 overlay)
   for (const auto& obj : layer2_objects) {
-    auto encoded = obj.EncodeObjectToBytes();
-    bytes.push_back(encoded.b1);
-    bytes.push_back(encoded.b2);
-    bytes.push_back(encoded.b3);
+    append_encoded_object(obj);
   }
 
   // ASM marker 0xF0 0xFF - start of door list (RoomDraw_DrawAllObjects checks
@@ -3521,6 +3558,10 @@ absl::StatusOr<size_t> Room::FindObjectAt(int x, int y, int layer) const {
 }
 
 bool Room::ValidateObject(const RoomObject& object) const {
+  if (object.is_expanded_) {
+    return ValidateRoomObjectStreamEntryForSave(object).ok();
+  }
+
   // Validate position (0-63 for both X and Y)
   if (object.x() < 0 || object.x() > 63)
     return false;

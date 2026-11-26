@@ -43,6 +43,7 @@ struct StyleView;
 }
 
 class DungeonState;
+class ExpandedEntityCatalog;
 class Room;
 class RoomLayerManager;
 struct DungeonStreamLayout;
@@ -375,6 +376,12 @@ class Room {
   // LoadGraphicsSheetsIntoArena() removed - per-room graphics instead
   void RenderRoomGraphics();
   void RenderObjectsToBackground();
+  void SetExpandedEntityCatalog(const ExpandedEntityCatalog* catalog) {
+    expanded_catalog_ = catalog;
+  }
+  const ExpandedEntityCatalog* expanded_catalog() const {
+    return expanded_catalog_;
+  }
   void LoadAnimatedGraphics();
   void LoadObjects();
   // Loads objects, doors, floors and layout from an encoded object stream
@@ -1551,6 +1558,7 @@ class Room {
   std::array<chest, 16> chest_list_;
 
   std::vector<RoomObject> tile_objects_;
+  const ExpandedEntityCatalog* expanded_catalog_ = nullptr;
   // TODO: add separate door objects list when door section (F0 FF) is parsed
   std::vector<zelda3::Sprite> sprites_;
   std::vector<staircase> z3_staircases_;

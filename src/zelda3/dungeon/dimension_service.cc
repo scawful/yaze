@@ -1,7 +1,10 @@
 #include "zelda3/dungeon/dimension_service.h"
 
 #include <algorithm>
+#include <optional>
 
+#include "rom/rom.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/object_dimensions.h"
 
@@ -16,6 +19,45 @@ bool HasMeasuredGeometry(
          geometry_result->height_tiles > 0;
 }
 
+std::optional<DimensionService::DimensionResult> ResolveExpandedDimensions(
+    const RoomObject& obj) {
+  if (!obj.is_expanded_) {
+    return std::nullopt;
+  }
+  if (const ExpandedEntityCatalog* active =
+          ExpandedEntityCatalog::ActiveCatalog();
+      active != nullptr && active->FindObject(obj.expanded_id_) != nullptr) {
+    const auto [w, h] =
+        active->ResolveObjectDimensionsTiles(obj.expanded_id_, obj.size_);
+    return DimensionService::DimensionResult{
+        .offset_x_tiles = 0,
+        .offset_y_tiles = 0,
+        .width_tiles = std::max(1, w),
+        .height_tiles = std::max(1, h),
+    };
+  }
+  if (obj.rom_ != nullptr && obj.rom_->is_loaded()) {
+    ExpandedEntityCatalog rom_catalog;
+    if (rom_catalog.LoadFromRom(*obj.rom_).ok() &&
+        rom_catalog.FindObject(obj.expanded_id_) != nullptr) {
+      const auto [w, h] =
+          rom_catalog.ResolveObjectDimensionsTiles(obj.expanded_id_, obj.size_);
+      return DimensionService::DimensionResult{
+          .offset_x_tiles = 0,
+          .offset_y_tiles = 0,
+          .width_tiles = std::max(1, w),
+          .height_tiles = std::max(1, h),
+      };
+    }
+  }
+  return DimensionService::DimensionResult{
+      .offset_x_tiles = 0,
+      .offset_y_tiles = 0,
+      .width_tiles = 2,
+      .height_tiles = 2,
+  };
+}
+
 }  // namespace
 
 DimensionService& DimensionService::Get() {
@@ -25,6 +67,11 @@ DimensionService& DimensionService::Get() {
 
 DimensionService::DimensionResult DimensionService::GetDimensions(
     const RoomObject& obj) const {
+  if (const auto expanded = ResolveExpandedDimensions(obj);
+      expanded.has_value()) {
+    return *expanded;
+  }
+
   // Try ObjectGeometry first (exact buffer-replay).
   auto geo_result = ObjectGeometry::Get().MeasureByObjectId(obj);
   if (HasMeasuredGeometry(geo_result)) {
@@ -69,6 +116,12 @@ std::pair<int, int> DimensionService::GetPixelDimensions(
 
 std::tuple<int, int, int, int> DimensionService::GetHitTestBounds(
     const RoomObject& obj) const {
+  if (obj.is_expanded_) {
+    const auto result = GetDimensions(obj);
+    return {obj.x_ + result.offset_x_tiles, obj.y_ + result.offset_y_tiles,
+            result.width_tiles, result.height_tiles};
+  }
+
   auto geo_result = ObjectGeometry::Get().MeasureByObjectId(obj);
   if (HasMeasuredGeometry(geo_result)) {
     const auto selection = geo_result->GetSelectionBounds();
@@ -83,6 +136,13 @@ std::tuple<int, int, int, int> DimensionService::GetHitTestBounds(
 
 std::tuple<int, int, int, int> DimensionService::GetSelectionBoundsPixels(
     const RoomObject& obj) const {
+  if (obj.is_expanded_) {
+    const auto result = GetDimensions(obj);
+    const int x_px = (obj.x_ + result.offset_x_tiles) * 8;
+    const int y_px = (obj.y_ + result.offset_y_tiles) * 8;
+    return {x_px, y_px, result.width_pixels(), result.height_pixels()};
+  }
+
   auto geo_result = ObjectGeometry::Get().MeasureByObjectId(obj);
   if (HasMeasuredGeometry(geo_result)) {
     const auto selection = geo_result->GetSelectionBounds();

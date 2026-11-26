@@ -275,6 +275,21 @@ struct GraphicsSheetWindowManifest {
 };
 
 /**
+ * @brief Manifest pointer and catalog metadata for OOSO/OOSD expanded
+ * dungeon objects or expanded doors.
+ */
+struct ExpandedEntityManifest {
+  int schema_version = 1;
+  std::string header_magic;
+  uint32_t header_snes = 0;
+  uint32_t header_pc = 0;
+  uint8_t opcode = 0;
+  bool has_opcode = false;
+  std::string catalog_path;
+  std::string catalog_sha256;
+};
+
+/**
  * @brief A conflict detected when yaze wants to write to an ASM-owned address.
  */
 struct WriteConflict {
@@ -535,6 +550,22 @@ class HackManifest {
     return graphics_sheet_window_;
   }
 
+  /**
+   * @brief Optional OOSO expanded dungeon object declaration when present.
+   */
+  [[nodiscard]] const std::optional<ExpandedEntityManifest>& expanded_objects()
+      const {
+    return expanded_objects_;
+  }
+
+  /**
+   * @brief Optional OOSD expanded dungeon door declaration when present.
+   */
+  [[nodiscard]] const std::optional<ExpandedEntityManifest>& expanded_doors()
+      const {
+    return expanded_doors_;
+  }
+
   // ─── Protected Regions ──────────────────────────────────
 
   [[nodiscard]] const std::vector<ProtectedRegion>& protected_regions() const {
@@ -673,6 +704,10 @@ class HackManifest {
   // Optional graphics-sheet free space and reserved sheets.
   GraphicsSheetLayout graphics_sheet_layout_{};
   std::optional<GraphicsSheetWindowManifest> graphics_sheet_window_;
+
+  // Optional OOSO expanded dungeon objects and OOSD expanded doors contracts.
+  std::optional<ExpandedEntityManifest> expanded_objects_;
+  std::optional<ExpandedEntityManifest> expanded_doors_;
 
   // Build pipeline
   BuildPipeline build_pipeline_;
