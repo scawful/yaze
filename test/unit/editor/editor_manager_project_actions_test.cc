@@ -5858,6 +5858,8 @@ TEST_F(EditorControlRomSwapTest, CustomObjectReadDoesNotAdmitSlots) {
   EXPECT_EQ(read["file_count"], 0);
   EXPECT_FALSE(read["admitted"].get<bool>());
   EXPECT_TRUE(read["filenames"].empty());
+  EXPECT_TRUE(read.contains("source_file_count"));
+  EXPECT_GE(read["source_file_count"].get<int>(), 0);
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before);
   EXPECT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 0);
 }

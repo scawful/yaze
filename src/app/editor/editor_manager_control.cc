@@ -50,6 +50,7 @@
 #include "util/file_util.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/custom_object_authoring.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
@@ -954,6 +955,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["file_count"] = static_cast<int>(files.size());
         response["filenames"] = files;
         response["admitted"] = state.source_declared_counts.contains(object_id);
+        response["source_filenames"] = json::array();
+        response["source_file_count"] = 0;
+        if (current_project_.project_opened() &&
+            !current_project_.code_folder.empty()) {
+          const auto tables = zelda3::LoadCustomObjectHandlerSource(
+              current_project_.GetAbsolutePath(current_project_.code_folder));
+          if (!tables.ok()) {
+            response["source_error"] = std::string(tables.status().message());
+          } else if (const auto* table = tables->Find(object_id)) {
+            const auto names = zelda3::CustomObjectSourceFilenames(*table);
+            response["source_filenames"] = names;
+            response["source_file_count"] = static_cast<int>(names.size());
+          }
+        }
       }
     } else if (command == "dungeon.custom_object.admit") {
       const int object_id = RequireStrictIntArg(body, "object_id");
