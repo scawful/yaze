@@ -4,8 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include "absl/status/status.h"
 
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
@@ -137,6 +141,23 @@ class DungeonRoomSelector {
     SetEntranceSelectedCallback(std::move(callback));
   }
 
+  using RoomLabelEditCallback =
+      std::function<absl::Status(int, std::optional<std::string>)>;
+  using GroupLabelEditCallback = std::function<absl::Status(
+      const std::string&, std::optional<std::string>)>;
+  using GroupColorEditCallback =
+      std::function<absl::Status(const std::string&, std::optional<ImU32>)>;
+
+  void SetRoomLabelEditCallback(RoomLabelEditCallback callback) {
+    room_label_edit_callback_ = std::move(callback);
+  }
+  void SetGroupLabelEditCallback(GroupLabelEditCallback callback) {
+    group_label_edit_callback_ = std::move(callback);
+  }
+  void SetGroupColorEditCallback(GroupColorEditCallback callback) {
+    group_color_edit_callback_ = std::move(callback);
+  }
+
   // Get dungeon name from blockset value (public utility)
   static const char* GetBlocksetGroupName(uint8_t blockset);
 
@@ -180,6 +201,23 @@ class DungeonRoomSelector {
 
   // Callback for entrance selection events
   std::function<void(int)> entrance_selected_callback_;
+  RoomLabelEditCallback room_label_edit_callback_;
+  GroupLabelEditCallback group_label_edit_callback_;
+  GroupColorEditCallback group_color_edit_callback_;
+
+  std::unordered_map<int, bool> group_open_override_;
+  int group_expand_all_request_ = 0;
+  std::string pending_group_rename_key_;
+  bool open_group_rename_popup_ = false;
+  char group_rename_buffer_[128] = {};
+  std::string group_rename_error_;
+  int pending_room_rename_id_ = -1;
+  bool open_room_rename_popup_ = false;
+  char room_rename_buffer_[128] = {};
+  std::string room_rename_error_;
+
+  void DrawRoomRowContextMenu(int room_id, const std::string& display_name);
+  void DrawRenamePopups();
 
   ImGuiTextFilter room_filter_;
   ImGuiTextFilter entrance_filter_;

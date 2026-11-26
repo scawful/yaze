@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include "app/editor/dungeon/workspace/dungeon_workbench_content.h"
+#include "app/editor/system/workspace/panel_admission.h"
 #include "core/features.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 
@@ -572,6 +573,43 @@ TEST_F(DungeonEditorV2IntegrationTest, LoadTwice) {
   // Both should succeed
   EXPECT_TRUE(status1.ok());
   EXPECT_TRUE(status2.ok());
+}
+
+TEST_F(DungeonEditorV2IntegrationTest,
+       ModularSidebarExposesOptionalPanelsAndPassesAdmission) {
+  dungeon_editor_v2_->Initialize();
+  ASSERT_TRUE(dungeon_editor_v2_->Load().ok());
+  const size_t session_id = window_manager_->GetActiveSessionId();
+
+  for (const char* modular_id : {
+           "dungeon.room_properties",
+           editor::DungeonEditorV2::kObjectSelectorId,
+           editor::DungeonEditorV2::kDoorEditorId,
+           editor::DungeonEditorV2::kRoomGraphicsId,
+           editor::DungeonEditorV2::kPaletteEditorId,
+           "dungeon.wall_kit_studio",
+           "dungeon.room_tags",
+           "dungeon.custom_collision",
+           "dungeon.water_fill",
+       }) {
+    const auto* desc =
+        window_manager_->GetWindowDescriptor(session_id, modular_id);
+    ASSERT_NE(desc, nullptr) << modular_id;
+    EXPECT_TRUE(desc->IsListedInWindowBrowser()) << modular_id;
+    EXPECT_TRUE(desc->presentation.allow_popout) << modular_id;
+  }
+
+  // Legacy room list stays omitted from window browser.
+  const auto* legacy_room_list = window_manager_->GetWindowDescriptor(
+      session_id, editor::DungeonEditorV2::kRoomSelectorId);
+  ASSERT_NE(legacy_room_list, nullptr);
+  EXPECT_FALSE(legacy_room_list->IsListedInWindowBrowser());
+
+  // All registered dungeon panels continue to satisfy panel admission.
+  const auto findings =
+      editor::AuditPanelAdmission(*window_manager_, session_id);
+  EXPECT_TRUE(findings.empty())
+      << editor::FormatPanelAdmissionFindings(findings);
 }
 
 }  // namespace test

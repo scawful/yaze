@@ -150,15 +150,15 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
   ImGui::TextDisabled(ICON_MD_ZOOM_IN);
   ImGui::SameLine(0, tight_gap);
   ImGui::Text("%d%%", state.zoom_percent);
-  // Right-aligned section: dirty indicator + room ID
+  // Right-aligned section: dirty indicator + compact room ID
   {
     char right_text[64];
     if (state.room_id >= 0) {
       if (state.room_dirty) {
-        snprintf(right_text, sizeof(right_text), ICON_MD_CIRCLE " Room 0x%03X",
-                 state.room_id);
+        snprintf(right_text, sizeof(right_text),
+                 ICON_MD_CIRCLE " Unsaved 0x%03X", state.room_id);
       } else {
-        snprintf(right_text, sizeof(right_text), "Room 0x%03X", state.room_id);
+        snprintf(right_text, sizeof(right_text), "0x%03X", state.room_id);
       }
     } else {
       snprintf(right_text, sizeof(right_text), "No room");

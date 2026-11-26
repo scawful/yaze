@@ -3931,5 +3931,184 @@ TEST_F(DungeonWorkbenchEditorFrameTest,
   EXPECT_EQ(context_->ColorStack.Size, color_before);
 }
 
+TEST_F(DungeonWorkbenchResetUiTest,
+       PlaceViewRestoresQuickRoomToolIconsAndPreservesBackToPlace) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  rooms_.SetRom(&rom);
+  DungeonWallKitStudioPanel wall_kit;
+  wall_kit.SetRom(&rom);
+  wall_kit.SetProject(&project_);
+  wall_kit.SetRooms(&rooms_);
+  wall_kit.SetCurrentRoomId(0);
+  content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_,
+                                 &wall_kit);
+
+  auto draw_place = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(360, 540), ImGuiCond_Always);
+    ImGui::Begin("PlaceHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    DungeonWorkbenchContentTestPeer::DrawPlaceViewBody(content_, &viewer_);
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto click_place = [&](const char* id) {
+    draw_place();
+    const auto widget = Find(id);
+    ASSERT_TRUE(widget.has_value()) << id;
+    ASSERT_TRUE(widget->visible) << id;
+    ASSERT_TRUE(widget->enabled) << id;
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent((widget->bounds.min_x + widget->bounds.max_x) * 0.5f,
+                        (widget->bounds.min_y + widget->bounds.max_y) * 0.5f);
+    draw_place();
+    io.AddMouseButtonEvent(0, true);
+    draw_place();
+    io.AddMouseButtonEvent(0, false);
+    draw_place();
+  };
+
+  draw_place();
+  for (const char* id :
+       {"objects", "sprites", "doors", "items", "tools", "quick_tool_wall_kit",
+        "quick_tool_palette", "quick_tool_room_graphics"}) {
+    ASSERT_TRUE(Find(id).has_value()) << id;
+  }
+
+  click_place("quick_tool_wall_kit");
+  EXPECT_TRUE(content_.IsToolInspectorActiveForTesting());
+  EXPECT_STREQ(content_.GetActiveToolIdForTesting(), "dungeon.wall_kit_studio");
+  ASSERT_TRUE(Find("back_to_inspect").has_value());
+
+  click_place("back_to_inspect");
+  EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
+  EXPECT_STREQ(content_.GetSidebarModeIdForTesting(), "objects");
+
+  content_.FocusRoomInspector();
+  wall_kit.SetCanvasViewer(nullptr);
+  wall_kit.SetRom(nullptr);
+  rooms_.SetRom(nullptr);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       RoomDocumentTabsSupportPrevNextButtonsAndMouseWheel) {
+  content_.EnsureRoomTabOpen(0x000);
+  content_.EnsureRoomTabOpen(0x001);
+  content_.EnsureRoomTabOpen(0x002);
+  room_id_ = 0x000;
+
+  auto draw_tabs = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(560, 120), ImGuiCond_Always);
+    ImGui::Begin("TabsHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    DungeonWorkbenchContentTestPeer::DrawRoomDocumentTabs(content_, &viewer_);
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto click_tabs = [&](const char* id) {
+    draw_tabs();
+    const auto widget = Find(id);
+    ASSERT_TRUE(widget.has_value()) << id;
+    ASSERT_TRUE(widget->visible) << id;
+    ASSERT_TRUE(widget->enabled) << id;
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent((widget->bounds.min_x + widget->bounds.max_x) * 0.5f,
+                        (widget->bounds.min_y + widget->bounds.max_y) * 0.5f);
+    draw_tabs();
+    io.AddMouseButtonEvent(0, true);
+    draw_tabs();
+    io.AddMouseButtonEvent(0, false);
+    draw_tabs();
+  };
+
+  draw_tabs();
+  const auto next_btn = Find("room_tab_next");
+  const auto prev_btn = Find("room_tab_prev");
+  ASSERT_TRUE(next_btn.has_value());
+  ASSERT_TRUE(prev_btn.has_value());
+
+  click_tabs("room_tab_next");
+  EXPECT_EQ(room_id_, 0x001);
+
+  click_tabs("room_tab_prev");
+  EXPECT_EQ(room_id_, 0x000);
+
+  // Mouse wheel scrolling over the tab bar steps tabs forward cleanly.
+  const ImVec2 hover_pos(
+      prev_btn->bounds.min_x - 32.0f,
+      (prev_btn->bounds.min_y + prev_btn->bounds.max_y) * 0.5f);
+  ImGui::GetIO().AddMousePosEvent(hover_pos.x, hover_pos.y);
+  ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f);
+  draw_tabs();
+  EXPECT_EQ(room_id_, 0x001);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       GroupedRoomSelectorDifferentiatesDungeonsAndSupportsCustomGroupColor) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  project_.name = "GroupedSelectorTest";
+  project_.filepath = "/tmp/grouped_selector_test.yaze";
+  ASSERT_TRUE(project_.hack_manifest
+                  .LoadFromString(R"json({
+    "version": 1,
+    "hack_name": "TestHack",
+    "project_registry": {
+      "dungeons": [
+        {"id": "D1", "name": "Mushroom Grotto", "rooms": [{"id": 0, "name": "Atrium"}]}
+      ]
+    }
+  })json")
+                  .ok());
+
+  DungeonRoomSelector selector(&rom);
+  selector.SetProject(&project_);
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+  rooms[1].SetLoaded(true);
+  rooms[1].SetBlockset(1);
+  selector.SetRooms(&rooms);
+
+  auto draw_selector = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 480), ImGuiCond_Always);
+    ImGui::Begin("GroupedSelectorHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::LogToBuffer();
+    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+    selector.DrawRoomBrowser(RoomSelectionIntent::kFocusInWorkbench);
+    const std::string log = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    return log;
+  };
+
+  const std::string initial_log = draw_selector();
+  EXPECT_NE(initial_log.find("D1 Mushroom Grotto"), std::string::npos);
+  EXPECT_NE(initial_log.find("Eastern Palace"), std::string::npos);
+
+  const size_t rebuilds_before =
+      selector.room_label_cache_rebuilds_for_testing();
+  dungeon_project_labels::SetDungeonGroupLabel(&project_, "D1",
+                                               "D1 Verdant Vault");
+  dungeon_project_labels::SetGroupColorOverride(
+      &project_, "D1", IM_COL32(0x12, 0xAB, 0xCD, 0xFF));
+  const std::string updated_log = draw_selector();
+  EXPECT_NE(updated_log.find("D1 Verdant Vault"), std::string::npos);
+  EXPECT_GT(selector.room_label_cache_rebuilds_for_testing(), rebuilds_before);
+
+  const auto custom_col =
+      dungeon_project_labels::FindGroupColorOverride(&project_, "D1");
+  ASSERT_TRUE(custom_col.has_value());
+  EXPECT_EQ(*custom_col, IM_COL32(0x12, 0xAB, 0xCD, 0xFF));
+}
+
 }  // namespace
 }  // namespace yaze::editor

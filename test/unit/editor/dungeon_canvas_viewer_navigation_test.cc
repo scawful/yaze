@@ -2751,6 +2751,60 @@ TEST(DungeonCanvasViewerContextMenuTest,
 }
 
 TEST(DungeonCanvasViewerContextMenuTest,
+     LoadedRoomContextMenuHasCleanSeparatorsAndExpandedCanvasActions) {
+  ScopedImGuiContext imgui;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+  rooms[0].GetTileObjects().push_back(
+      zelda3::RoomObject{0x01, 10, 10, 0x00, 0});
+
+  DungeonCanvasViewer viewer(&rom);
+  viewer.SetRooms(&rooms);
+  viewer.SetShowDungeonSettingsCallback([]() {});
+  viewer.SetShowPaletteEditorCallback([]() {});
+  viewer.SetShowWallKitStudioCallback([]() {});
+  viewer.SetShowCustomCollisionCallback([]() {});
+
+  const auto menu =
+      DungeonCanvasViewerTestPeer::LoadedRoomContextMenuItems(viewer, 0);
+  ASSERT_EQ(menu.size(), 6u);
+  // Inspector, View, and Export end sections; Debug does not trail a separator.
+  EXPECT_TRUE(menu[0].separator_after);
+  EXPECT_TRUE(menu[3].separator_after);
+  EXPECT_TRUE(menu[4].separator_after);
+  EXPECT_FALSE(menu[5].separator_after);
+
+  // Room menu exposes Select All Objects and Room Properties.
+  EXPECT_TRUE(std::any_of(
+      menu[1].subitems.begin(), menu[1].subitems.end(),
+      [](const auto& item) { return item.label == "Select All Objects"; }));
+  EXPECT_TRUE(std::any_of(
+      menu[1].subitems.begin(), menu[1].subitems.end(),
+      [](const auto& item) { return item.label == "Room Properties..."; }));
+
+  // View menu exposes Reset Zoom, Grid, Object Bounds, and Coordinates.
+  for (const char* expected :
+       {"Fit room", "Reset zoom (100%)", "Grid", "Object Bounds", "Coordinates",
+        "Layers", "Overlays"}) {
+    EXPECT_TRUE(
+        std::any_of(menu[3].subitems.begin(), menu[3].subitems.end(),
+                    [&](const auto& item) { return item.label == expected; }))
+        << "Missing View item: " << expected;
+  }
+
+  // Open menu exposes newly wired Palette Editor & Wall-Kit Studio shortcuts.
+  for (const char* expected :
+       {"Palette Editor", "Wall-Kit & Room Studio", "Custom Collision"}) {
+    EXPECT_TRUE(
+        std::any_of(menu[2].subitems.begin(), menu[2].subitems.end(),
+                    [&](const auto& item) { return item.label == expected; }))
+        << "Missing Open item: " << expected;
+  }
+}
+
+TEST(DungeonCanvasViewerContextMenuTest,
      ObjectTileEditorActionRequiresOneAllowlistedSelection) {
   ScopedImGuiContext imgui;
   DungeonRoomStore rooms;

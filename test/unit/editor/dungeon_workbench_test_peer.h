@@ -106,6 +106,14 @@ class DungeonWorkbenchContentTestPeer {
                                         size_t index) {
     content.DrawSelectedObjectActions(viewer, index);
   }
+  static void DrawPlaceViewBody(DungeonWorkbenchContent& content,
+                                DungeonCanvasViewer* viewer) {
+    content.DrawPlaceViewBody(viewer);
+  }
+  static void DrawRoomDocumentTabs(DungeonWorkbenchContent& content,
+                                   DungeonCanvasViewer* viewer) {
+    content.DrawRoomDocumentTabs(viewer);
+  }
 };
 
 }  // namespace yaze::editor

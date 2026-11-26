@@ -841,5 +841,61 @@ TEST_F(CustomObjectRoomRenderTest,
   }
 }
 
+TEST_F(CustomObjectRoomRenderTest,
+       UnconfiguredCustomObjectFamiliesAndOutOfRangeSubtypesDrawNothing) {
+  // 1. Feature flag enabled without a custom_objects_folder or mapping must
+  // not draw diagnostic magenta X boxes for vanilla 0x31/0x32/0x54 objects.
+  core::FeatureFlags::get().kEnableCustomObjects = true;
+  DrawRoutineRegistry::Get().RefreshFeatureFlagMappings();
+  CustomObjectManager::Get().Initialize("");
+  CustomObjectManager::Get().ClearObjectFileMap();
+
+  {
+    Room room = MakeRoomWithObjects({
+        RoomObject(/*id=*/0x31, /*x=*/2, /*y=*/2, /*size=*/0, /*layer=*/2),
+        RoomObject(/*id=*/0x32, /*x=*/5, /*y=*/2, /*size=*/0, /*layer=*/2),
+        RoomObject(/*id=*/0x54, /*x=*/8, /*y=*/2, /*size=*/0, /*layer=*/2),
+    });
+    RenderObjectBuffers(room);
+    const auto& bitmap = room.object_bg1_buffer().bitmap();
+    const auto& coverage = room.object_bg1_buffer().coverage_data();
+    ASSERT_TRUE(bitmap.is_active());
+    for (const int tx : {2, 5, 8}) {
+      const int idx = PixelIndex(bitmap, tx * 8, 2 * 8);
+      EXPECT_EQ(bitmap.data()[idx], 255);
+      EXPECT_EQ(coverage[idx], 0);
+    }
+  }
+
+  // 2. Project maps 0x31 with slot 0 valid and slot 1 intentionally unmapped.
+  // An out-of-range subtype on 0x31, the empty slot, and unconfigured 0x32/0x54
+  // families must stay invisible while the valid 0x31 slot renders normally.
+  EnableCustomObjects({"track_LR.bin", ""}, /*object_id=*/0x31);
+  WriteSingleTileCustomObjectFile("track_LR.bin", /*tile_id=0 pal=2*/ 0x0800);
+
+  Room room = MakeRoomWithObjects({
+      RoomObject(/*id=*/0x31, /*x=*/1, /*y=*/3, /*size=*/0, /*layer=*/2),
+      RoomObject(/*id=*/0x31, /*x=*/4, /*y=*/3, /*size=*/1, /*layer=*/2),
+      RoomObject(/*id=*/0x31, /*x=*/7, /*y=*/3, /*size=*/20, /*layer=*/2),
+      RoomObject(/*id=*/0x32, /*x=*/10, /*y=*/3, /*size=*/0, /*layer=*/2),
+      RoomObject(/*id=*/0x54, /*x=*/13, /*y=*/3, /*size=*/0, /*layer=*/2),
+  });
+  RenderObjectBuffers(room);
+
+  const auto& bitmap = room.object_bg1_buffer().bitmap();
+  const auto& coverage = room.object_bg1_buffer().coverage_data();
+  ASSERT_TRUE(bitmap.is_active());
+
+  const int valid_idx = PixelIndex(bitmap, 1 * 8, 3 * 8);
+  EXPECT_EQ(bitmap.data()[valid_idx], kPaletteTwoRightSlotPixel);
+  EXPECT_EQ(coverage[valid_idx], 1);
+
+  for (const int tx : {4, 7, 10, 13}) {
+    const int idx = PixelIndex(bitmap, tx * 8, 3 * 8);
+    EXPECT_EQ(bitmap.data()[idx], 255) << "Unexpected marker at x=" << tx;
+    EXPECT_EQ(coverage[idx], 0) << "Unexpected coverage at x=" << tx;
+  }
+}
+
 }  // namespace
 }  // namespace yaze::zelda3::test

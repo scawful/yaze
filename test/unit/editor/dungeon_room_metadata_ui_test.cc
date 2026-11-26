@@ -1045,5 +1045,56 @@ TEST_F(DungeonRoomMetadataUiTest, TagPanelUsesCallbackAndShowsRejectedEdit) {
             std::string::npos);
 }
 
+TEST_F(DungeonRoomMetadataUiTest,
+       CoreGraphicsRowAndKitSwitcherScaleCleanlyAcrossFontScales) {
+  std::string applied_kit;
+  int cleared_room = -1;
+  viewer_.SetGraphicsKitCallbacks(
+      []() { return std::vector<std::string>{"WallKit-A", "WallKit-B"}; },
+      [&](int room_id, std::string_view kit_id) {
+        if (room_id == 0) {
+          applied_kit = std::string(kit_id);
+        }
+        return absl::OkStatus();
+      },
+      [&](int room_id) { cleared_room = room_id; });
+
+  width_ = 1280.0f;
+  ImGui::GetIO().DisplaySize = ImVec2(1440.0f, 1200.0f);
+  float previous_kit_x = 0.0f;
+  for (const float scale : {0.9f, 1.0f, 1.25f, 1.5f}) {
+    SCOPED_TRACE(scale);
+    ImGui::GetStyle().FontScaleMain = scale;
+    DrawFrame();
+    DrawFrame();
+
+    const auto layout_w = Widget("RoomHeaderLayout");
+    const auto palette_w = Widget("RoomHeaderPalette");
+    const auto kit_w = Widget("room_kit_switcher");
+    const auto pit_w = Widget("PitDamageEnabled");
+    ASSERT_TRUE(layout_w);
+    ASSERT_TRUE(palette_w);
+    ASSERT_TRUE(kit_w);
+    ASSERT_TRUE(pit_w);
+    EXPECT_TRUE(kit_w->visible);
+    EXPECT_GE(kit_w->bounds.min_x, palette_w->bounds.max_x);
+    EXPECT_LE(pit_w->bounds.max_x, 20.0f + width_);
+    EXPECT_FLOAT_EQ(layout_w->bounds.min_y, palette_w->bounds.min_y);
+    EXPECT_FLOAT_EQ(palette_w->bounds.min_y, kit_w->bounds.min_y);
+    const float kit_width = kit_w->bounds.max_x - kit_w->bounds.min_x;
+    if (previous_kit_x > 0.0f) {
+      EXPECT_GT(kit_width, 0.0f);
+    }
+    previous_kit_x = kit_width;
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  DrawFrame();
+  Click("room_kit_switcher");
+  DrawFrame();
+  EXPECT_NE(logged_text_.find("Wall / Object Kit"), std::string::npos);
+  EXPECT_EQ(cleared_room, -1);
+}
+
 }  // namespace
 }  // namespace yaze::editor
