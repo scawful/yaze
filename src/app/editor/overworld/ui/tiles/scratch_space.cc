@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -349,14 +350,21 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const float icon_btn_w =
       std::max(GetFrameHeight(),
                CalcTextSize(ICON_MD_ADD).x + style.FramePadding.x * 2.0f);
-  const float scale_combo_w = gui::ScaledPx(76.0f);
+  const float scale_ctrl_w =
+      CalcTextSize(tr("Scale")).x + style.ItemSpacing.x + gui::ScaledPx(80.0f);
   const float full_controls_w =
-      7.0f * icon_btn_w + scale_combo_w + 8.0f * style.ItemSpacing.x;
+      7.0f * icon_btn_w + scale_ctrl_w + 8.0f * style.ItemSpacing.x;
   const bool single_row_toolbar =
       avail_toolbar >= full_controls_w + gui::ScaledPx(110.0f);
   const float row1_controls_w =
       single_row_toolbar ? full_controls_w
-                         : (4.0f * icon_btn_w + 4.0f * style.ItemSpacing.x);
+                         : (3.0f * icon_btn_w + 3.0f * style.ItemSpacing.x);
+  auto wrap_same_line = [&](float next_item_w) {
+    SameLine();
+    if (GetContentRegionAvail().x < next_item_w) {
+      NewLine();
+    }
+  };
 
   {
     gui::DisabledScope disabled(current_page_idx <= 0);
@@ -373,8 +381,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   SameLine();
 
-  SetNextItemWidth(
-      std::max(gui::ScaledPx(96.0f), avail_toolbar - row1_controls_w));
+  SetNextItemWidth(std::clamp(avail_toolbar - row1_controls_w,
+                              gui::ScaledPx(80.0f), avail_toolbar));
   if (BeginCombo("##ScratchLayout", page.name.c_str())) {
     for (const auto& p : pages) {
       gui::IdScope page_scope(std::to_string(p.id).c_str());
@@ -437,7 +445,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     SetTooltip("Capture selection from map to scratch");
   }
 
-  SameLine();
+  wrap_same_line(icon_btn_w);
 
   const bool can_save_preset = scratch_select_active_ || page.in_use;
   {
@@ -452,21 +460,19 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                    : "Draw or select a region in scratch first");
   }
 
-  SameLine();
+  wrap_same_line(icon_btn_w);
 
   auto& label_ui = LabelUiStateFor(this);
   {
-    const bool pushed = label_ui.show_labels;
-    if (pushed) {
-      PushStyleColor(ImGuiCol_Button,
-                     static_cast<ImVec4>(
-                         gui::ThemeManager::Get().GetCurrentTheme().accent));
+    std::optional<gui::StyleColorGuard> active_guard;
+    if (label_ui.show_labels) {
+      active_guard.emplace(
+          ImGuiCol_Button,
+          static_cast<ImVec4>(
+              gui::ThemeManager::Get().GetCurrentTheme().accent));
     }
     if (Button(ICON_MD_LABEL "##ScratchToggleLabels")) {
       label_ui.show_labels = !label_ui.show_labels;
-    }
-    if (pushed) {
-      PopStyleColor();
     }
   }
   if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -474,11 +480,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                                     : "Show pattern & Tile16 labels on canvas");
   }
 
-  SameLine();
+  wrap_same_line(scale_ctrl_w);
 
   DrawSheetScaleControl("##ScratchScale", &scratch_scale_mode_);
 
-  SameLine();
+  wrap_same_line(icon_btn_w);
 
   if (Button(ICON_MD_MORE_VERT "##ScratchMore")) {
     OpenPopup("ScratchMoreMenu");
@@ -595,10 +601,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   options.render_popups = false;
   options.use_child_window = false;
 
-  gui::BeginChildWithScrollbar(
-      "##ScratchSpaceScrollRegion",
-      ImVec2(0, std::max(gui::ScaledPx(150.0f),
-                         GetContentRegionAvail().y - gui::ScaledPx(28.0f))));
+  const float scroll_child_h = std::max(
+      gui::ScaledPx(150.0f),
+      GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 1.5f);
+  BeginChild("##ScratchSpaceScrollRegion", ImVec2(0.0f, scroll_child_h),
+             ImGuiChildFlags_Borders,
+             ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                 ImGuiWindowFlags_HorizontalScrollbar);
   auto canvas = gui::BeginCanvas(scratch_canvas_, options);
   scratch_canvas_.DrawBitmap(scratch_bitmap_, 2, 2, canvas.scale);
 

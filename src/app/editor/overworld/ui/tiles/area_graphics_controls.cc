@@ -459,7 +459,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
 
           const float preview_w =
-              std::max(gui::ScaledPx(80.0f), ImGui::GetContentRegionAvail().x);
+              std::max(gui::ScaledPx(80.0f),
+                       std::floor(ImGui::GetContentRegionAvail().x));
           const float preview_h = preview_w * (32.0f / 128.0f);
           auto* preview =
               SyncSlotSheetPreview(editor->game_data_, resolved, slot_palette);
@@ -610,12 +611,17 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       ImGui::Separator();
       if (ImGui::CollapsingHeader(tr("Palettes"),
                                   ImGuiTreeNodeFlags_DefaultOpen)) {
-        const float pal_byte_w = std::max(
-            gui::ScaledPx(52.0f), ImGui::CalcTextSize("FF").x +
-                                      ImGui::GetStyle().FramePadding.x * 2.0f +
-                                      gui::ScaledPx(8.0f));
+        const float pal_byte_w =
+            std::max(gui::ScaledPx(52.0f), ImGui::CalcTextSize("FF").x +
+                                               style.FramePadding.x * 2.0f +
+                                               gui::ScaledPx(8.0f));
+        const float pal_col_min_w =
+            ImGui::CalcTextSize("Spr Pal P0").x + pal_byte_w +
+            2.0f * (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x) +
+            style.ItemSpacing.x + style.CellPadding.x * 2.0f +
+            gui::ScaledPx(12.0f);
         const int pal_cols =
-            ImGui::GetContentRegionAvail().x >= gui::ScaledPx(280.0f) ? 2 : 1;
+            ImGui::GetContentRegionAvail().x >= pal_col_min_w * 2.0f ? 2 : 1;
         if (ImGui::BeginTable("##OwAreaPaletteTable", pal_cols,
                               ImGuiTableFlags_SizingStretchSame)) {
           ImGui::TableNextRow();

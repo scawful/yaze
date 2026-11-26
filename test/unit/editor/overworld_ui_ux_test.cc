@@ -92,7 +92,7 @@ class OverworldUiUxTest : public ::testing::Test {
                            float scale, const std::function<void()>& draw_fn) {
     ImGui::GetStyle().FontScaleMain = scale;
     FrameResult res;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
       gui::WidgetIdRegistry::Instance().Clear();
       ImGui::NewFrame();
       ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
@@ -274,35 +274,31 @@ TEST_F(OverworldUiUxTest, SecondaryOverworldPanelsScaleWithoutOverflow) {
     const float h = 640.0f * scale;
     bool open = true;
 
-    EXPECT_LE(RunHostFrame("ItemListHost", w, h, scale,
-                           [&]() { item_list.Draw(&open); })
-                  .host_scroll_max_x,
-              2.0f);
-    EXPECT_LE(RunHostFrame("ExpandedInspectorHost", w, h, scale,
-                           [&]() { expanded_inspector.Draw(&open); })
-                  .host_scroll_max_x,
-              2.0f);
-    EXPECT_LE(RunHostFrame("FlightPathHost", w, h, scale,
-                           [&]() { flight_paths.Draw(&open); })
-                  .host_scroll_max_x,
-              2.0f);
-    EXPECT_LE(
-        RunHostFrame("AreaGraphicsHost", w, h, scale,
-                     [&]() { DrawAreaGraphicsControls(editor_.get(), {}); })
-            .host_scroll_max_x,
-        2.0f);
-    EXPECT_LE(RunHostFrame("ShapePresetsHost", 300.0f * scale, h, scale,
-                           [&]() { (void)editor_->DrawShapePresetsPanel(); })
-                  .host_scroll_max_x,
-              2.0f);
-    EXPECT_LE(RunHostFrame("ScratchSpaceHost", 300.0f * scale, h, scale,
-                           [&]() { (void)editor_->DrawScratchSpace(); })
-                  .host_scroll_max_x,
-              2.0f);
-    EXPECT_LE(RunHostFrame("V3SettingsHost", 300.0f * scale, h, scale,
-                           [&]() { editor_->DrawV3Settings(); })
-                  .host_scroll_max_x,
-              2.0f);
+    const auto item_res = RunHostFrame("ItemListHost", w, h, scale,
+                                       [&]() { item_list.Draw(&open); });
+    EXPECT_LE(item_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    const auto exp_res =
+        RunHostFrame("ExpandedInspectorHost", w, h, scale,
+                     [&]() { expanded_inspector.Draw(&open); });
+    EXPECT_LE(exp_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    const auto fp_res = RunHostFrame("FlightPathHost", w, h, scale,
+                                     [&]() { flight_paths.Draw(&open); });
+    EXPECT_LE(fp_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    const auto ag_res = RunHostFrame("AreaGraphicsHost", w, h, scale, [&]() {
+      DrawAreaGraphicsControls(editor_.get(), {});
+    });
+    EXPECT_LE(ag_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    const auto sp_res =
+        RunHostFrame("ShapePresetsHost", 300.0f * scale, h, scale,
+                     [&]() { (void)editor_->DrawShapePresetsPanel(); });
+    EXPECT_LE(sp_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    const auto sc_res =
+        RunHostFrame("ScratchSpaceHost", 300.0f * scale, h, scale,
+                     [&]() { (void)editor_->DrawScratchSpace(); });
+    EXPECT_LE(sc_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    const auto v3_res = RunHostFrame("V3SettingsHost", 300.0f * scale, h, scale,
+                                     [&]() { editor_->DrawV3Settings(); });
+    EXPECT_LE(v3_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
   }
 }
 
