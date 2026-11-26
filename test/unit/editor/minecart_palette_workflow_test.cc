@@ -11,6 +11,7 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas_pipelines.h"
 #include "app/gui/canvas/canvas_types.h"
+#include "app/gui/core/drag_drop.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
@@ -270,8 +271,16 @@ TEST_F(MinecartPaletteWorkflowTest, DraggingExistingRailMovesOneObject) {
   frame();
   ASSERT_EQ(viewer_.object_interaction().GetSelectedObjectIndices(),
             std::vector<size_t>{0});
-  point(42);  // The source canvas starts an object-transfer payload.
-  point(41);  // The minecart tool must leave this gesture with Select.
+  point(42);
+  const auto* payload = ImGui::GetDragDropPayload();
+  ASSERT_NE(payload, nullptr);
+  ASSERT_TRUE(payload->IsDataType(gui::kDragPayloadRoomObject));
+  // This is the critical second frame. Without the source-room check the
+  // installed minecart panel interprets this $31 payload as palette artwork,
+  // takes control and cancels the ordinary move even with Tracks closed.
+  point(41);
+  EXPECT_EQ(viewer_.object_interaction().mode_manager().GetMode(),
+            InteractionMode::DraggingObjects);
   frame();
   io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
   frame();
