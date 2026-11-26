@@ -482,6 +482,18 @@ TEST_F(DungeonWallKitStudioPanelTest,
 
 TEST_F(DungeonWallKitStudioPanelTest,
        JointInspectorTabScalesInspectsAndNavigatesToPatternEditor) {
+  WriteTextFile(
+      words_path_,
+      R"({"profile":"stone_keep","classes":{"001":["$1580","$1581","$1580","$1581"],"100":["$1453","$1454"]}})");
+  WriteTextFile(wall_profiles_path_, R"({
+  "profiles": [
+    {"id": 1, "name": "stone_keep", "kit": "stone_keep", "words": "stone_keep.words.json"}
+  ],
+  "groups": [
+    {"name": "north_bastion", "profile": "stone_keep", "rooms": ["0x0AE"]}
+  ]
+})");
+
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(zelda3::test::CompiledWallProfileRom()).ok());
 
