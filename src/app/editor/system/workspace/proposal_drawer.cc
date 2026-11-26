@@ -10,6 +10,7 @@
 #include "absl/time/time.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
@@ -162,8 +163,10 @@ void ProposalDrawer::DrawProposalList() {
       ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY;
 
   if (ImGui::BeginTable("ProposalsTable", 3, flags)) {
-    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 80.0f);
+    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(60.0f));
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(80.0f));
     ImGui::TableSetupColumn("Prompt", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableHeadersRow();
@@ -289,7 +292,7 @@ void ProposalDrawer::DrawStatusFilter() {
   const char* filter_labels[] = {"All", "Pending", "Accepted", "Rejected"};
   int current_filter = static_cast<int>(status_filter_);
 
-  ImGui::SetNextItemWidth(120.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(120.0f));
   if (ImGui::Combo(tr("Filter"), &current_filter, filter_labels, 4)) {
     status_filter_ = static_cast<StatusFilter>(current_filter);
     RefreshProposals();

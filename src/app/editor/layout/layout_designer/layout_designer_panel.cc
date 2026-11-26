@@ -22,6 +22,7 @@
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -337,7 +338,7 @@ void LayoutDesignerPanel::DrawSaveAsPopup() {
     return;
   }
   ImGui::TextUnformatted(tr("Save layout as:"));
-  ImGui::SetNextItemWidth(320.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(320.0f));
   const bool submitted_via_enter =
       ImGui::InputText("##layout_designer_save_as", &save_as_buffer_,
                        ImGuiInputTextFlags_EnterReturnsTrue);
