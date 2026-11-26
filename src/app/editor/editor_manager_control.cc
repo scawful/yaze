@@ -1090,11 +1090,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           } else {
             const bool table_present = static_cast<int>(rom_bytes.size()) >=
                                        zelda3::kWaterFillTableEnd;
-            response["table_present"] = table_present;
+            std::optional<int> table_version;
             if (table_present) {
               const uint8_t header =
                   rom_bytes[static_cast<size_t>(zelda3::kWaterFillTableStart)];
-              response["table_version"] =
+              table_version =
                   (header & zelda3::kWaterFillVersion2Bit) != 0 ? 2 : 1;
             }
             if (const auto* zone =
@@ -1127,6 +1127,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["found"] = false;
               response["tile_count"] = 0;
               response["tiles"] = json::array();
+            }
+            if (response["status"] == "ok") {
+              response["table_present"] = table_present;
+              if (table_version.has_value()) {
+                response["table_version"] = *table_version;
+              }
             }
           }
         }
