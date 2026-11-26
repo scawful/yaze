@@ -273,7 +273,7 @@ TEST(LayoutPresetsTest, AssemblyDefaultIncludesSupportingToolWindows) {
   EXPECT_EQ(disassembly_pos->second, DockPosition::RightBottom);
 }
 
-TEST(LayoutPresetsTest, WriterContainsOnlyFivePositionedMessageWindows) {
+TEST(LayoutPresetsTest, WriterContainsPositionedMessageWindows) {
   const auto preset = LayoutPresets::GetWriterPreset();
   EXPECT_EQ(preset.name, "Writer");
   EXPECT_EQ(preset.editor_type, EditorType::kMessage);
@@ -282,6 +282,7 @@ TEST(LayoutPresetsTest, WriterContainsOnlyFivePositionedMessageWindows) {
       LayoutPresets::Panels::kMessageEditor,
       LayoutPresets::Panels::kMessagePreview,
       LayoutPresets::Panels::kMessageReview,
+      LayoutPresets::Panels::kMessageTools,
       LayoutPresets::Panels::kMessageDictionary,
   };
   EXPECT_EQ(preset.default_visible_panels, expected);
@@ -296,6 +297,8 @@ TEST(LayoutPresetsTest, WriterContainsOnlyFivePositionedMessageWindows) {
             DockPosition::RightTop);
   EXPECT_EQ(preset.panel_positions.at(LayoutPresets::Panels::kMessageReview),
             DockPosition::RightBottom);
+  EXPECT_EQ(preset.panel_positions.at(LayoutPresets::Panels::kMessageTools),
+            DockPosition::Bottom);
   EXPECT_EQ(
       preset.panel_positions.at(LayoutPresets::Panels::kMessageDictionary),
       DockPosition::RightBottom);

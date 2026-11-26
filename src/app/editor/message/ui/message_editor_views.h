@@ -189,6 +189,36 @@ class DictionaryPanel : public WindowContent {
 };
 
 /**
+ * @brief Commands and symbols for the current message. The dictionary table
+ * stays in DictionaryPanel.
+ */
+class MessageToolsPanel : public WindowContent {
+ public:
+  using DrawCallback = std::function<void()>;
+
+  explicit MessageToolsPanel(DrawCallback draw_callback)
+      : draw_callback_(std::move(draw_callback)) {}
+
+  std::string GetId() const override { return "message.tools"; }
+  std::string GetDisplayName() const override { return "Message Tools"; }
+  std::string GetIcon() const override { return ICON_MD_CONSTRUCTION; }
+  std::string GetEditorCategory() const override { return "Message"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
+  int GetPriority() const override { return 35; }
+
+  void Draw(bool* p_open) override {
+    if (draw_callback_) {
+      draw_callback_();
+    }
+  }
+
+ private:
+  DrawCallback draw_callback_;
+};
+
+/**
  * @brief WindowContent for side-by-side multi-version comparison and locale
  * translation workspace.
  */

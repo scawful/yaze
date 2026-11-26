@@ -164,6 +164,8 @@ constexpr LabPanelSeed kLabPanels[] = {
      "Message", nullptr, nullptr, 30, false},
     {"message.dictionary", "Dictionary", nullptr, ICON_MD_BOOK, "Message",
      nullptr, nullptr, 40, false},
+    {"message.tools", "Message Tools", nullptr, ICON_MD_CONSTRUCTION, "Message",
+     nullptr, nullptr, 35, false},
 
     // Assembly
     {"assembly.toolbar", "Toolbar", nullptr, ICON_MD_CONSTRUCTION, "Assembly",

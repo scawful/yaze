@@ -109,7 +109,9 @@ void MessageEditor::Initialize() {
   window_manager->RegisterWindowContent(std::make_unique<ExpandedSourcePanel>(
       [this]() { DrawExpandedMessageSettings(); }));
   window_manager->RegisterWindowContent(
-      std::make_unique<DictionaryPanel>([this]() { DrawMessageTools(); }));
+      std::make_unique<DictionaryPanel>([this]() { DrawDictionary(); }));
+  window_manager->RegisterWindowContent(
+      std::make_unique<MessageToolsPanel>([this]() { DrawMessageTools(); }));
 
   // Show message list by default
   window_manager->OpenWindow(session_id, "message.message_list");
@@ -2079,10 +2081,6 @@ void MessageEditor::DrawMessageTools() {
   }
   if (ImGui::BeginTabItem(tr("Symbols"))) {
     DrawSpecialCharacters();
-    ImGui::EndTabItem();
-  }
-  if (ImGui::BeginTabItem(tr("Dictionary"))) {
-    DrawDictionary();
     ImGui::EndTabItem();
   }
   ImGui::EndTabBar();

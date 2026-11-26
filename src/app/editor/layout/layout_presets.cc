@@ -229,6 +229,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
       preset.optional_panels = {
           Panels::kMessageFontAtlas,
           Panels::kMessageDictionary,
+          Panels::kMessageTools,
       };
       break;
 
@@ -452,17 +453,20 @@ PanelLayoutPreset LayoutPresets::GetWriterPreset() {
   PanelLayoutPreset preset;
   preset.name = "Writer";
   preset.description =
-      "Dialogue list, text editor, preview, review notes, and dictionary";
+      "Dialogue list, text editor, preview, review notes, tools, and "
+      "dictionary";
   preset.editor_type = EditorType::kMessage;
   preset.default_visible_panels = {
-      Panels::kMessageList, Panels::kMessageEditor, Panels::kMessagePreview,
-      Panels::kMessageReview, Panels::kMessageDictionary};
+      Panels::kMessageList,    Panels::kMessageEditor,
+      Panels::kMessagePreview, Panels::kMessageReview,
+      Panels::kMessageTools,   Panels::kMessageDictionary};
   preset.dock_only_default_visible_panels = true;
   preset.panel_positions = {
       {Panels::kMessageList, DockPosition::Left},
       {Panels::kMessageEditor, DockPosition::Center},
       {Panels::kMessagePreview, DockPosition::RightTop},
       {Panels::kMessageReview, DockPosition::RightBottom},
+      {Panels::kMessageTools, DockPosition::Bottom},
       {Panels::kMessageDictionary, DockPosition::RightBottom},
   };
   return preset;

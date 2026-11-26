@@ -273,6 +273,7 @@ class LayoutPresets {
     static constexpr const char* kMessageReview = "message.review";
     static constexpr const char* kMessageFontAtlas = "message.font_atlas";
     static constexpr const char* kMessageDictionary = "message.dictionary";
+    static constexpr const char* kMessageTools = "message.tools";
 
     // Assembly cards (assembly_editor.cc)
     static constexpr const char* kAssemblyEditor = "assembly.code_editor";
