@@ -4071,7 +4071,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
   rooms[0].SetLoaded(true);
   rooms[1].SetLoaded(true);
   rooms[1].SetBlockset(1);
-  selector.SetRooms(&rooms);
+  selector.set_rooms(&rooms);
 
   auto draw_selector = [&] {
     gui::WidgetIdRegistry::Instance().Clear();
