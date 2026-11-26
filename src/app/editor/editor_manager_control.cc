@@ -844,11 +844,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         const bool agent_current =
             GetCurrentEditor() != nullptr &&
             GetCurrentEditor()->type() == EditorType::kAgent;
-        response["editor"] = "Oracle";
-        response["category"] = "Agent";
-        response["switched"] =
+        const bool switched =
             agent_current || window_manager_.GetActiveCategory() == "Agent";
-        response["opened_panels"] = std::move(opened);
+        const ImGuiContext* imgui_ctx = ImGui::GetCurrentContext();
+        const bool frame_active =
+            imgui_ctx != nullptr && imgui_ctx->WithinFrameScope;
+        if (frame_active && !switched) {
+          fail(422, "Editor switch did not complete");
+        } else {
+          response["editor"] = "Oracle";
+          response["category"] = "Agent";
+          response["switched"] = switched;
+          response["opened_panels"] = std::move(opened);
+        }
       } else {
         const auto parsed = ParseEditorTypeFromString(editor_name);
         if (!parsed.has_value()) {
