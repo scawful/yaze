@@ -2492,9 +2492,20 @@ TEST(DungeonCanvasViewerContextMenuTest,
     ASSERT_TRUE(item.callback);
     item.callback();
   }
-  EXPECT_EQ(opened, (std::vector<std::string>{"Room List", "Room Matrix",
-                                              "Room Graphics", "Door Editor",
-                                              "Entrance List"}));
+  EXPECT_EQ(opened, (std::vector<std::string>{"Room Matrix", "Room Graphics",
+                                              "Door Editor", "Entrance List"}));
+
+  // When Room Matrix is unavailable, Open falls back to Room Explorer.
+  opened.clear();
+  viewer.SetShowRoomMatrixCallback(nullptr);
+  const auto fallback_menu =
+      DungeonCanvasViewerTestPeer::LoadedRoomContextMenuItems(viewer, 0);
+  ASSERT_EQ(fallback_menu.size(), 6u);
+  ASSERT_FALSE(fallback_menu[2].subitems.empty());
+  EXPECT_EQ(fallback_menu[2].subitems.front().label, "Room Explorer");
+  ASSERT_TRUE(fallback_menu[2].subitems.front().callback);
+  fallback_menu[2].subitems.front().callback();
+  EXPECT_EQ(opened, (std::vector<std::string>{"Room List"}));
   ASSERT_FALSE(menu[4].subitems.empty());
   EXPECT_EQ(menu[4].subitems.front().label, "Copy Room Summary");
   ASSERT_FALSE(menu[5].subitems.empty());
