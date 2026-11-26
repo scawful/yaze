@@ -1151,6 +1151,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
              "graphics.select requires exactly one of sheet_id or asset_id");
       } else if (page.has_value() && (*page < 0 || *page > 255)) {
         fail(400, "page must be in 0..255");
+      } else if (sheet_id.has_value() && page.has_value()) {
+        fail(400, "page applies only to a custom asset_id");
       } else if (sheet_id.has_value() &&
                  (*sheet_id < 0 ||
                   *sheet_id >= static_cast<int>(zelda3::kNumGfxSheets))) {
