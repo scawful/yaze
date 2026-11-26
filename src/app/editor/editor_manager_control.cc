@@ -995,9 +995,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                           messages->CurrentParseError());
           } else {
             const bool found = messages->OpenMessageById(message_id);
-            response["message_id"] = message_id;
-            response["found"] = found;
-            if (found) {
+            if (!found) {
+              response["message_id"] = message_id;
+              response["found"] = false;
+            } else if (messages->CurrentDisplayId() != message_id) {
+              fail(422, "Message navigation did not open the requested id");
+            } else {
+              response["message_id"] = message_id;
+              response["found"] = true;
               response["display_id"] = messages->CurrentDisplayId();
               response["expanded"] = messages->CurrentMessageIsExpanded();
               response["text"] =

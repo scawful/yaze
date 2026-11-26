@@ -150,17 +150,18 @@ void MessageEditor::Initialize() {
     // typical ROM. Keep the historical fallback for unusual message sets.
     size_t default_idx = list_of_texts_.size() > 1 ? 1 : 0;
     for (size_t i = 0; i < list_of_texts_.size(); ++i) {
-      const int id = list_of_texts_[i].ID;
-      if (id >= 0 && static_cast<size_t>(id) < parsed_messages_.size() &&
-          HasMultilineMessageProse(parsed_messages_[id])) {
+      if (i < parsed_messages_.size() &&
+          HasMultilineMessageProse(parsed_messages_[i])) {
         default_idx = i;
         break;
       }
     }
     current_message_ = list_of_texts_[default_idx];
-    current_message_index_ = current_message_.ID;
+    current_message_index_ = static_cast<int>(default_idx);
     current_message_is_expanded_ = false;
-    message_text_box_.text = parsed_messages_[current_message_.ID];
+    message_text_box_.text = default_idx < parsed_messages_.size()
+                                 ? parsed_messages_[default_idx]
+                                 : std::string();
     current_parse_errors_.clear();
     current_parse_warnings_.clear();
     DrawMessagePreview();
@@ -230,7 +231,7 @@ bool MessageEditor::OpenMessageById(int display_id) {
 
     const auto& message = list_of_texts_[idx];
     current_message_ = message;
-    current_message_index_ = message.ID;
+    current_message_index_ = idx;
     current_message_is_expanded_ = false;
 
     const int parsed_idx = resolved->display_id;
@@ -260,7 +261,7 @@ bool MessageEditor::OpenMessageById(int display_id) {
 
   const auto& message = expanded_messages_[idx];
   current_message_ = message;
-  current_message_index_ = message.ID;
+  current_message_index_ = idx;
   current_message_is_expanded_ = true;
 
   const int parsed_idx = resolved->display_id;
