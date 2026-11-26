@@ -105,6 +105,24 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     const auto* current = GetCurrentEditor();
     return current != nullptr && current->type() == type;
   };
+  // SetWindowFocus is a request. focused is true only after that window owns
+  // navigation, including when it is a child of the focused root.
+  auto imgui_window_is_focused = [](const std::string& title) {
+    if (title.empty()) {
+      return false;
+    }
+    const ImGuiContext* ctx = ImGui::GetCurrentContext();
+    const ImGuiWindow* window = ImGui::FindWindowByName(title.c_str());
+    if (ctx == nullptr || ctx->NavWindow == nullptr || window == nullptr) {
+      return false;
+    }
+    const ImGuiWindow* root =
+        window->RootWindow != nullptr ? window->RootWindow : window;
+    const ImGuiWindow* nav_root = ctx->NavWindow->RootWindow != nullptr
+                                      ? ctx->NavWindow->RootWindow
+                                      : ctx->NavWindow;
+    return nav_root == root;
+  };
   try {
     const auto body = json::parse(request);
     const std::string command = body.at("command").get<std::string>();
@@ -842,7 +860,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 window_manager_.GetWorkspaceWindowName(sid, id);
             if (!title.empty()) {
               ImGui::SetWindowFocus(title.c_str());
-              focused = true;
+              focused = imgui_window_is_focused(title);
             }
           }
           response["panel"] = id;
@@ -1937,7 +1955,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               window_manager_.GetWorkspaceWindowName(sid, panel_id);
           if (!title.empty()) {
             ImGui::SetWindowFocus(title.c_str());
-            focused = true;
+            focused = imgui_window_is_focused(title);
           }
         }
         response["panel_id"] = panel_id;
