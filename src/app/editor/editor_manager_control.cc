@@ -794,6 +794,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           fail(422, std::string(loaded.message()));
         } else if (!overworld) {
           fail(503, "Overworld editor is unavailable");
+        } else if (!overworld->overworld().is_loaded()) {
+          fail(422, "Overworld data is not loaded");
         } else {
           const bool native = rom::IsNativeSpecialOverworldLayout(
               overworld->overworld().resolved_layout().lyra_layout);
