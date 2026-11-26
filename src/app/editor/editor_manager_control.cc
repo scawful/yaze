@@ -1057,10 +1057,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                      : HttpStatusForAbsl(admitted),
                  std::string(admitted.message()));
           } else {
+            const auto state =
+                zelda3::CustomObjectManager::Get().SnapshotState();
+            const auto recorded = state.source_declared_counts.find(object_id);
             response["object_id"] = object_id;
             response["runtime_count"] =
                 zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
                     object_id);
+            response["declared_count"] = static_cast<int>(filenames.size());
+            response["admitted"] =
+                recorded != state.source_declared_counts.end();
+            response["recorded_count"] =
+                recorded == state.source_declared_counts.end()
+                    ? 0
+                    : recorded->second;
           }
         }
       }

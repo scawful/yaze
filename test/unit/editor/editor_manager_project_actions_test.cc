@@ -5867,6 +5867,30 @@ TEST_F(EditorControlRomSwapTest, CustomObjectReadDoesNotAdmitSlots) {
   EXPECT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 0);
 }
 
+TEST_F(EditorControlRomSwapTest, CustomObjectAdmitSaysWhenNoSlotsWereRecorded) {
+  const auto within_defaults =
+      Execute({{"command", "dungeon.custom_object.admit"},
+               {"object_id", 0x31},
+               {"filenames", {"track_LR.bin"}}});
+  ASSERT_EQ(within_defaults["http_status"], 200) << within_defaults.dump();
+  EXPECT_FALSE(within_defaults["admitted"].get<bool>());
+  EXPECT_EQ(within_defaults["declared_count"], 1);
+  EXPECT_EQ(within_defaults["recorded_count"], 0);
+  EXPECT_EQ(within_defaults["runtime_count"], 16);
+
+  const auto pair_without_files =
+      Execute({{"command", "dungeon.custom_object.admit"},
+               {"object_id", 0x6E},
+               {"filenames", {"prison_table.bin", "minish_wall_hole.bin"}}});
+  EXPECT_EQ(pair_without_files["http_status"], 409)
+      << pair_without_files.dump();
+  const auto read =
+      Execute({{"command", "dungeon.custom_object.read"}, {"object_id", 0x6E}});
+  ASSERT_EQ(read["http_status"], 200) << read.dump();
+  EXPECT_FALSE(read["admitted"].get<bool>());
+  EXPECT_EQ(read["runtime_count"], 0);
+}
+
 TEST_F(EditorControlRomSwapTest, ProjectCapabilitiesReportsTheOpenProject) {
   const auto rom_before = manager_->GetCurrentRom()->vector();
   const auto report = Execute({{"command", "project.capabilities"}});
