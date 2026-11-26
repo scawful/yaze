@@ -1341,8 +1341,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["found"] = true;
               response["display_id"] = messages->CurrentDisplayId();
               response["expanded"] = messages->CurrentMessageIsExpanded();
-              response["text"] =
-                  std::string(messages->ContentsForDisplayId(message_id));
+              response["text"] = messages->CurrentMessageText();
             }
           }
         }

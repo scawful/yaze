@@ -238,8 +238,10 @@ bool MessageEditor::OpenMessageById(int display_id) {
     if (parsed_idx >= 0 &&
         parsed_idx < static_cast<int>(parsed_messages_.size())) {
       message_text_box_.text = parsed_messages_[parsed_idx];
+    } else if (!message.ContentsParsed.empty()) {
+      message_text_box_.text = message.ContentsParsed;
     } else {
-      message_text_box_.text.clear();
+      message_text_box_.text = message.RawString;
     }
 
     current_parse_errors_.clear();
@@ -268,8 +270,10 @@ bool MessageEditor::OpenMessageById(int display_id) {
   if (parsed_idx >= 0 &&
       parsed_idx < static_cast<int>(parsed_messages_.size())) {
     message_text_box_.text = parsed_messages_[parsed_idx];
+  } else if (!message.ContentsParsed.empty()) {
+    message_text_box_.text = message.ContentsParsed;
   } else {
-    message_text_box_.text.clear();
+    message_text_box_.text = message.RawString;
   }
 
   current_parse_errors_.clear();

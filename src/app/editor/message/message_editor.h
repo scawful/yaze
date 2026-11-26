@@ -163,6 +163,9 @@ class MessageEditor : public Editor {
   // message the editor is showing, not a private draw helper.
   int CurrentDisplayId() const;
   bool CurrentMessageIsExpanded() const { return current_message_is_expanded_; }
+  const std::string& CurrentMessageText() const {
+    return message_text_box_.text;
+  }
 
  private:
   friend class AuthoringSaveWorkflowTestPeer;
