@@ -724,7 +724,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               "oracle.validation"}) {
           if (window_manager_.GetWindowDescriptor(sid, pid)) {
             window_manager_.OpenWindow(sid, pid);
-            opened.push_back(pid);
+            if (window_manager_.IsWindowOpen(pid)) {
+              opened.push_back(pid);
+            }
           }
         }
         const bool agent_current =

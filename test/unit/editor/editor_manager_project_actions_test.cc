@@ -5785,6 +5785,7 @@ TEST_F(EditorControlRomSwapTest,
   EXPECT_EQ(sw_oracle["http_status"], 200) << sw_oracle.dump();
   EXPECT_EQ(sw_oracle["editor"], "Oracle");
   EXPECT_TRUE(sw_oracle["switched"].is_boolean());
+  EXPECT_TRUE(sw_oracle["opened_panels"].is_array());
 
   EXPECT_EQ(Execute({{"command", "editor.switch"},
                      {"editor", "Bogus"}})["http_status"],
