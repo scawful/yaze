@@ -5931,6 +5931,8 @@ TEST_F(EditorControlRomSwapTest,
   ASSERT_EQ(pub["http_status"], 200) << pub.dump();
   const std::string card_id = pub["card"]["id"].get<std::string>();
   EXPECT_EQ(card_id, "room-0x12-wall-kit");
+  EXPECT_TRUE(pub["showcase_requested"].get<bool>());
+  EXPECT_TRUE(pub["showcase_opened"].is_boolean());
   EXPECT_TRUE(
       std::filesystem::exists(pub["card"]["file_path"].get<std::string>()));
 

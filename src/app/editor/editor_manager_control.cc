@@ -1379,13 +1379,24 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (!wrote.ok()) {
             fail(HttpStatusForAbsl(wrote), std::string(wrote.message()));
           } else {
+            bool showcase_opened = false;
             if (open_showcase && agent_ui_ &&
                 window_manager_.GetSessionCount() > 0) {
               agent_ui_->SetProjectContext(&current_project_);
               agent_ui_->OpenReviewShowcase(card.id, /*force_rescan=*/true);
+              const size_t sid = GetCurrentSessionId();
+              if (auto* view = dynamic_cast<ReviewBoardsView*>(
+                      window_manager_.GetWindowContent(
+                          sid, "agent.review_boards"))) {
+                showcase_opened =
+                    window_manager_.IsWindowOpen("agent.review_boards") &&
+                    view->selected_showcase_id() == card.id;
+              }
             }
             response["reviews_dir"] = dir_or->string();
             response["card"] = SerializeReviewCardForControl(card);
+            response["showcase_requested"] = open_showcase;
+            response["showcase_opened"] = showcase_opened;
           }
         }
       }

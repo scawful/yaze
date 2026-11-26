@@ -138,6 +138,9 @@ class ReviewBoardsView : public WindowContent {
   void KeepDraftEditsOnUpdatedBoard(const ReviewBoard& board);
 
   const std::string& selected_id() const { return selected_id_; }
+  const std::string& selected_showcase_id() const {
+    return selected_showcase_id_;
+  }
   ReviewBoardFilter filter() const { return filter_; }
   ReviewBoardSort sort_mode() const { return sort_; }
   const ReviewBoardScan& scan() const { return scan_; }
