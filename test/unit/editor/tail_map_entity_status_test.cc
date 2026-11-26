@@ -1,0 +1,47 @@
+#include "app/editor/overworld/entity/entity_mutation_service.h"
+
+#include "gtest/gtest.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/sprite/sprite.h"
+
+namespace yaze::editor {
+namespace {
+
+TEST(TailMapEntityStatusTest, LimitationMatchesTheWorkbenchCopy) {
+  const std::string native = DescribeTailMapEntityLimitation(true);
+  EXPECT_NE(native.find("existing table rows"), std::string::npos);
+  EXPECT_NE(native.find("native Save workflow"), std::string::npos);
+  const std::string other = DescribeTailMapEntityLimitation(false);
+  EXPECT_NE(other.find("loaded ROM layout"), std::string::npos);
+  EXPECT_EQ(native.find("loaded ROM layout"), std::string::npos);
+}
+
+TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
+  zelda3::Overworld overworld(nullptr);
+  zelda3::Sprite on_tail(0x01, 1, 2, 0, 0, false);
+  on_tail.map_id_ = 0xA0;
+  zelda3::Sprite elsewhere(0x02, 1, 2, 0, 0, false);
+  elsewhere.map_id_ = 0x01;
+  overworld.mutable_sprites(0)->push_back(on_tail);
+  overworld.mutable_sprites(1)->push_back(elsewhere);
+
+  zelda3::OverworldEntrance entrance(16, 16, 1, 0xA0, 0, false);
+  zelda3::OverworldEntrance removed(16, 32, 2, 0xA0, 0, false);
+  removed.deleted = true;
+  overworld.mutable_entrances()->push_back(entrance);
+  overworld.mutable_entrances()->push_back(removed);
+
+  overworld.mutable_all_items()->push_back(
+      zelda3::OverworldItem(0x03, 0xA0, 8, 8, false));
+  overworld.mutable_all_items()->push_back(
+      zelda3::OverworldItem(0x04, 0xB0, 8, 8, false));
+
+  const TailMapEntityCensus census = CensusTailMapEntities(overworld, 0xA0);
+  EXPECT_EQ(census.entrances, 1);
+  EXPECT_EQ(census.sprites, 1);
+  EXPECT_EQ(census.items, 1);
+}
+
+}  // namespace
+}  // namespace yaze::editor

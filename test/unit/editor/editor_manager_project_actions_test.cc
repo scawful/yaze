@@ -5804,6 +5804,9 @@ TEST_F(EditorControlRomSwapTest,
   // and wall_kit.preview.
   for (const auto& bad : std::vector<nlohmann::json>{
            {{"command", "overworld.select"}, {"map_id", 0xC0}},
+           {{"command", "overworld.tail.status"}},
+           {{"command", "overworld.tail.status"}, {"map_id", 0x10}},
+           {{"command", "overworld.tail.status"}, {"map_id", true}},
            {{"command", "overworld.select"}, {"map_id", true}},
            {{"command", "overworld.select"}, {"map_id", 0}, {"tile_x", 5}},
            {{"command", "graphics.select"}},

@@ -30,6 +30,7 @@
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/entity/entity_mutation_service.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/sprite/sprite_editor.h"
@@ -43,6 +44,7 @@
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
 #include "nlohmann/json.hpp"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
@@ -702,6 +704,35 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             response["map_id"] = map_id;
             response["current_map_id"] = overworld->current_map_id();
           }
+        }
+      }
+    } else if (command == "overworld.tail.status") {
+      const int map_id = RequireStrictIntArg(body, "map_id");
+      if (map_id < 0xA0 || map_id >= 0xC0) {
+        fail(400, "map_id must be in 0xA0..0xBF");
+      } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
+        auto* editor_set = GetCurrentEditorSet();
+        auto* overworld =
+            editor_set ? editor_set->GetOverworldEditor() : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!overworld) {
+          fail(503, "Overworld editor is unavailable");
+        } else {
+          const bool native = rom::IsNativeSpecialOverworldLayout(
+              overworld->overworld().resolved_layout().lyra_layout);
+          const TailMapEntityCensus census =
+              CensusTailMapEntities(overworld->overworld(), map_id);
+          response["map_id"] = map_id;
+          response["is_tail_map"] = true;
+          response["native_special_layout"] = native;
+          response["limitation"] = DescribeTailMapEntityLimitation(native);
+          response["entrances"] = census.entrances;
+          response["sprites"] = census.sprites;
+          response["items"] = census.items;
         }
       }
     } else if (command == "graphics.select") {

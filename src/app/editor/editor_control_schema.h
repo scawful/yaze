@@ -41,6 +41,7 @@ inline constexpr std::string_view kEditorControlCommands[] = {
     "overworld.stencil.apply",
     "proposal.offer",
     "overworld.cells.read",
+    "overworld.tail.status",
     "atlas.focus",
     "progression.focus",
 };

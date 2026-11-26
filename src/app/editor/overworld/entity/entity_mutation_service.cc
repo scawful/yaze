@@ -16,6 +16,40 @@
 namespace yaze {
 namespace editor {
 
+std::string DescribeTailMapEntityLimitation(bool native_special_layout) {
+  if (native_special_layout) {
+    return "Entrances and returns use existing table rows. Sprites and hidden "
+           "items use the native Save workflow. Pending placements need an "
+           "explicit table-row assignment before they become playable "
+           "connections.";
+  }
+  return "Entity support depends on the loaded ROM layout. Use an integrated "
+         "special-overworld project for the native Save workflow.";
+}
+
+TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
+                                          int map_id) {
+  TailMapEntityCensus census;
+  for (const auto& entrance : overworld.entrances()) {
+    if (!entrance.deleted && entrance.map_id_ == map_id) {
+      ++census.entrances;
+    }
+  }
+  for (int state = 0; state < 3; ++state) {
+    for (const auto& sprite : overworld.sprites(state)) {
+      if (sprite.map_id_ == map_id) {
+        ++census.sprites;
+      }
+    }
+  }
+  for (const auto& item : overworld.all_items()) {
+    if (item.map_id_ == map_id) {
+      ++census.items;
+    }
+  }
+  return census;
+}
+
 EntityMutationService::EntityMutationService(
     zelda3::Overworld& overworld, UndoManager* history,
     std::function<void(zelda3::Sprite*)> notify)

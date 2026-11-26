@@ -770,18 +770,11 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
       ImGui::Text(ICON_MD_INFO " Special Map $%02X Entities",
                   editor->current_map_id());
     }
-    if (rom::IsNativeSpecialOverworldLayout(
-            editor->overworld().resolved_layout().lyra_layout)) {
-      ImGui::TextWrapped(
-          "Entrances and returns use existing table rows. Sprites and hidden "
-          "items use the native Save workflow. Pending placements need an "
-          "explicit table-row assignment before they become playable "
-          "connections.");
-    } else {
-      ImGui::TextWrapped(
-          "Entity support depends on the loaded ROM layout. Use an integrated "
-          "special-overworld project for the native Save workflow.");
-    }
+    ImGui::TextWrapped(
+        "%s", DescribeTailMapEntityLimitation(
+                  rom::IsNativeSpecialOverworldLayout(
+                      editor->overworld().resolved_layout().lyra_layout))
+                  .c_str());
     ImGui::Separator();
   }
 

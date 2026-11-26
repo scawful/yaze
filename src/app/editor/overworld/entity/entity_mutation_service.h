@@ -25,6 +25,18 @@ class Sprite;
 namespace editor {
 class UndoManager;
 
+struct TailMapEntityCensus {
+  int entrances = 0;
+  int sprites = 0;
+  int items = 0;
+};
+
+// Same wording the overworld entity workbench shows for maps $A0-$BF.
+std::string DescribeTailMapEntityLimitation(bool native_special_layout);
+
+TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
+                                          int map_id);
+
 /**
  * @brief Editor-level service responsible for overworld entity mutations.
  *

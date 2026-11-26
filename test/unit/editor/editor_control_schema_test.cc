@@ -16,16 +16,19 @@ TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
   bool has_status = false;
   bool has_dungeon_select = false;
   bool has_form_select = false;
+  bool has_tail_status = false;
   for (const auto& name : doc["commands"]) {
     const auto text = name.get<std::string>();
     has_status = has_status || text == "status";
     has_dungeon_select = has_dungeon_select || text == "dungeon.select";
     has_form_select = has_form_select || text == "graphics.form.select";
+    has_tail_status = has_tail_status || text == "overworld.tail.status";
     EXPECT_EQ(text.find("rom-"), std::string::npos);
   }
   EXPECT_TRUE(has_status);
   EXPECT_TRUE(has_dungeon_select);
   EXPECT_TRUE(has_form_select);
+  EXPECT_TRUE(has_tail_status);
   ASSERT_EQ(doc["viewport_commands"].size(), 1);
   EXPECT_EQ(doc["viewport_commands"][0].get<std::string>(),
             "workspace.view.open");
