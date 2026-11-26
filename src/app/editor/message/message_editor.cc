@@ -39,6 +39,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/empty_state.h"
 #include "imgui.h"
@@ -1484,16 +1485,19 @@ void MessageEditor::DrawMessageList() {
   }
   // Bank and address stay one right-click away; the docked list is too narrow
   // for them alongside the scene and review columns.
-  TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 56);
+  TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, gui::ScaledPx(56));
   TableSetupColumn(
       "Bank",
-      ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide, 84);
+      ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide,
+      gui::ScaledPx(84));
   TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch, 0.35f);
   TableSetupColumn("Contents", ImGuiTableColumnFlags_WidthStretch, 0.65f);
-  TableSetupColumn("Review", ImGuiTableColumnFlags_WidthFixed, 40);
+  TableSetupColumn("Review", ImGuiTableColumnFlags_WidthFixed,
+                   gui::ScaledPx(40));
   TableSetupColumn(
       "Address",
-      ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide, 90);
+      ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide,
+      gui::ScaledPx(90));
   TableHeadersRow();
 
   const int current_id = CurrentDisplayId();
@@ -1974,7 +1978,8 @@ void MessageEditor::DrawTokenInserter(const std::vector<TextElement>& elements,
   if (!BeginTable("##TokenInserter", 2, kMessageTableFlags, ImVec2(0, 0))) {
     return;
   }
-  TableSetupColumn("Token", ImGuiTableColumnFlags_WidthFixed, 110);
+  TableSetupColumn("Token", ImGuiTableColumnFlags_WidthFixed,
+                   gui::ScaledPx(110));
   TableSetupColumn("Description", ImGuiTableColumnFlags_WidthStretch);
   TableHeadersRow();
   for (const auto& text_element : elements) {
@@ -2040,9 +2045,10 @@ void MessageEditor::DrawDictionary() {
                   kMessageTableFlags | ImGuiTableFlags_ScrollY, ImVec2(0, 0))) {
     return;
   }
-  TableSetupColumn("Token", ImGuiTableColumnFlags_WidthFixed, 72);
+  TableSetupColumn("Token", ImGuiTableColumnFlags_WidthFixed,
+                   gui::ScaledPx(72));
   TableSetupColumn("Text", ImGuiTableColumnFlags_WidthStretch);
-  TableSetupColumn("Len", ImGuiTableColumnFlags_WidthFixed, 40);
+  TableSetupColumn("Len", ImGuiTableColumnFlags_WidthFixed, gui::ScaledPx(40));
   TableHeadersRow();
 
   ImGuiListClipper clipper;
