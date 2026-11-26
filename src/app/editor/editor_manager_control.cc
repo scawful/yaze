@@ -589,6 +589,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               dungeon->FocusRoom(room);
               if (dungeon->current_room_id() != room) {
                 fail(422, "Dungeon room selection did not complete");
+              } else {
+                response["room"] = dungeon->current_room_id();
+                response["mode"] = mode_str;
               }
             }
           } else {

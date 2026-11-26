@@ -6542,6 +6542,12 @@ TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
                              std::filesystem::copy_options::overwrite_existing);
   ASSERT_OK(manager_->ReloadProjectRom());
 
+  const auto room18_workbench =
+      Execute({{"command", "dungeon.select"}, {"room", 18}});
+  ASSERT_EQ(room18_workbench["http_status"], 200) << room18_workbench.dump();
+  EXPECT_EQ(room18_workbench["room"].get<int>(), 18);
+  EXPECT_EQ(room18_workbench["mode"].get<std::string>(), "workbench");
+
   const auto room18 = Execute({{"command", "dungeon.select"},
                                {"room", 18},
                                {"mode", "focused"},
