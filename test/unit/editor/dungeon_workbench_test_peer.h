@@ -42,7 +42,8 @@ class DungeonWorkbenchContentTestPeer {
                                 DungeonCanvasViewer& viewer, float width,
                                 float height, bool compact = false) {
     content.right_tab_ = DungeonWorkbenchContent::RightInspectorTab::Authoring;
-    content.pending_right_tab_.reset();
+    content.pending_right_tab_ =
+        DungeonWorkbenchContent::RightInspectorTab::Authoring;
     content.DrawInspectorPane(width, height, 22, compact, &viewer);
   }
   static void SetExplorerTab(DungeonWorkbenchContent& content,

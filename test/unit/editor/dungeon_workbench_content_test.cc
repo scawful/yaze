@@ -4131,6 +4131,7 @@ namespace {
 void SeedMinimalDungeonRomAndGameData(Rom& rom, zelda3::GameData& game_data) {
   constexpr int kObjectTablePc = 0x0F8000;
   constexpr int kObjectPc = 0x100000;
+  constexpr int kRoomObjectStride = 32;
   const auto write_pointer = [&rom](int address, int destination) {
     const uint32_t snes = PcToSnes(destination);
     for (int byte = 0; byte < 3; ++byte) {
@@ -4139,11 +4140,12 @@ void SeedMinimalDungeonRomAndGameData(Rom& rom, zelda3::GameData& game_data) {
   };
   write_pointer(zelda3::kRoomObjectPointer, kObjectTablePc);
   for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
-    write_pointer(kObjectTablePc + room_id * 3, kObjectPc);
-  }
-  ASSERT_TRUE(rom.WriteVector(kObjectPc, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0,
+    const int room_pc = kObjectPc + room_id * kRoomObjectStride;
+    write_pointer(kObjectTablePc + room_id * 3, room_pc);
+    ASSERT_TRUE(rom.WriteVector(room_pc, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0,
                                           0xFF, 0xFF, 0xFF})
-                  .ok());
+                    .ok());
+  }
 
   for (auto& ids : game_data.main_blockset_ids) {
     ids.fill(0);
@@ -4366,6 +4368,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
     ImGui::DockSpace(kDockNode, ImVec2(0, 0), ImGuiDockNodeFlags_KeepAliveOnly);
     ImGui::End();
 
+    ImGui::SetNextWindowDockID(kDockNode, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(760, 540), ImGuiCond_Always);
     ImGui::Begin("DockedFocusedRoomHost", nullptr,
                  ImGuiWindowFlags_NoSavedSettings);

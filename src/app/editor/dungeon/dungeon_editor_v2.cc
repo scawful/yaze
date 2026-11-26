@@ -2291,8 +2291,7 @@ void DungeonEditorV2::DrawStandaloneRoomActionStrip(
 
   const float line_start_x = ImGui::GetCursorScreenPos().x;
   const float max_right =
-      line_start_x +
-      std::max(ImGui::GetContentRegionAvail().x, font_size * 6.0f);
+      line_start_x + std::max(ImGui::GetContentRegionAvail().x, 1.0f);
   float line_x = line_start_x;
   bool first_item = true;
   auto place_item = [&](const char* visible_label) {
@@ -3907,7 +3906,7 @@ void DungeonEditorV2::DrawFocusedRoomTab(
   const std::string room_label =
       dungeon_project_labels::GetRoomLabel(dependencies_.project, room_id);
   ImGui::AlignTextToFramePadding();
-  ImGui::Text(ICON_MD_GRID_ON " [%03X] %s", room_id, room_label.c_str());
+  ImGui::TextWrapped(ICON_MD_GRID_ON " [%03X] %s", room_id, room_label.c_str());
 
   const bool is_docked =
       ImGui::GetCurrentContext() != nullptr && ImGui::IsWindowDocked();

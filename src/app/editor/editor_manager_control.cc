@@ -34,6 +34,7 @@
 #include "app/editor/overworld/entity/entity_mutation_service.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/panels/live_proposals_panel.h"
 #include "app/editor/sprite/actor_review.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/editor_registry.h"
@@ -653,6 +654,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                             sid, OverworldPanelIds::kLiveProposals)) {
                       window_manager_.RegisterRegistryWindowContentsForSession(
                           sid);
+                    }
+                    if (!window_manager_.GetWindowDescriptor(
+                            sid, OverworldPanelIds::kLiveProposals)) {
+                      window_manager_.RegisterWindowContent(
+                          std::make_unique<LiveProposalsPanel>());
                     }
                     window_manager_.OpenWindow(
                         sid, OverworldPanelIds::kLiveProposals);

@@ -578,18 +578,29 @@ void UICoordinator::DrawCornerRootSwitcherPill(
       viewport->WorkPos.x + margin,
       viewport->WorkPos.y + viewport->WorkSize.y - safe_area.bottom - margin);
 
+  const std::string visible_label =
+      StatusBar::BuildRootSwitcherButtonLabel(config);
+  const std::string button_label = visible_label + "###CornerRootSwitcherBtn";
+  const ImVec2 btn_pad(em * 0.70f, em * 0.30f);
+  const ImVec2 text_size = ImGui::CalcTextSize(visible_label.c_str());
+  const ImVec2 pill_size(text_size.x + btn_pad.x * 2.0f,
+                         text_size.y + btn_pad.y * 2.0f);
+
   ImGui::SetNextWindowPos(anchor_pos, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+  ImGui::SetNextWindowSize(pill_size, ImGuiCond_Always);
   ImGui::SetNextWindowViewport(viewport->ID);
 
   constexpr ImGuiWindowFlags kPillFlags =
       ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
-      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing |
-      ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings |
-      ImGuiWindowFlags_NoBackground;
+      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
+      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNavFocus |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
 
-  gui::StyleVarGuard win_vars(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  gui::StyleVarGuard win_vars({
+      {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
+      {ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f)},
+  });
   if (ImGui::Begin("##CornerRootWorkspaceSwitcher", nullptr, kPillFlags)) {
     ImVec4 pill_bg = gui::GetSurfaceContainerVec4();
     pill_bg.w = std::max(pill_bg.w, 0.90f);
@@ -598,13 +609,9 @@ void UICoordinator::DrawCornerRootSwitcherPill(
     ImVec4 pill_border = gui::GetOutlineVec4();
     pill_border.w = std::max(pill_border.w, 0.60f);
 
-    const std::string button_label =
-        StatusBar::BuildRootSwitcherButtonLabel(config) +
-        "###CornerRootSwitcherBtn";
-
     {
       gui::StyleVarGuard btn_vars({
-          {ImGuiStyleVar_FramePadding, ImVec2(em * 0.70f, em * 0.30f)},
+          {ImGuiStyleVar_FramePadding, btn_pad},
           {ImGuiStyleVar_FrameRounding,
            std::max(gui::ScaledPx(12.0f), em * 0.90f)},
           {ImGuiStyleVar_FrameBorderSize, 1.0f},
@@ -617,13 +624,13 @@ void UICoordinator::DrawCornerRootSwitcherPill(
           {ImGuiCol_Text, gui::GetOnSurfaceVec4()},
       });
 
-      if (ImGui::Button(button_label.c_str())) {
+      if (ImGui::Button(button_label.c_str(), pill_size)) {
         ImGui::OpenPopup(StatusBar::kRootWorkspaceSwitcherPopupId);
       }
       gui::WidgetIdRegistry::Instance().RegisterWidget(
           "CornerRootSwitcher/Button:RootWorkspaceSwitcher", "button",
           ImGui::GetItemID(), "Corner workspace switcher pill",
-          {.label = StatusBar::BuildRootSwitcherButtonLabel(config),
+          {.label = visible_label,
            .window_name = "##CornerRootWorkspaceSwitcher"});
     }
 

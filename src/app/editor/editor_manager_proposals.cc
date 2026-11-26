@@ -63,24 +63,26 @@ std::optional<core::ProposalWorkspace> LoadActiveProposalWorkspace(
   return *loaded;
 }
 
-void SetDungeonProposalLayoutMode(EditorManager& manager,
-                                  const core::ProposalWorkspace& proposal,
-                                  bool full_workbench) {
+absl::Status SetDungeonProposalLayoutMode(
+    EditorManager& manager, const core::ProposalWorkspace& proposal,
+    bool full_workbench) {
   if (proposal.domain != "dungeon") {
-    return;
+    return absl::OkStatus();
   }
-  if (!manager.EnsureEditorAssetsLoaded(EditorType::kDungeon).ok()) {
-    return;
-  }
+  RETURN_IF_ERROR(manager.EnsureEditorAssetsLoaded(EditorType::kDungeon));
   manager.SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true,
                          /*from_dialog=*/true);
   auto* editors = manager.GetCurrentEditorSet();
   auto* dungeon_editor =
       editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
               : nullptr;
-  if (!dungeon_editor || proposal.target < 0 ||
+  if (!dungeon_editor) {
+    return absl::FailedPreconditionError("Dungeon editor is unavailable");
+  }
+  if (proposal.target < 0 ||
       proposal.target >= dungeon_editor->TotalRoomCount()) {
-    return;
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Proposal room target 0x%03X is out of range", proposal.target));
   }
 
   auto& windows = manager.window_manager();
@@ -111,6 +113,18 @@ void SetDungeonProposalLayoutMode(EditorManager& manager,
     if (!windows.IsWindowPoppedOut(sid, "proposal.workbench")) {
       windows.PopOutWindow(sid, "proposal.workbench");
     }
+  }
+  return absl::OkStatus();
+}
+
+void ApplyDungeonProposalLayoutOrNotify(EditorManager& manager,
+                                        const core::ProposalWorkspace& proposal,
+                                        bool full_workbench,
+                                        ToastManager& toast_manager) {
+  const absl::Status status =
+      SetDungeonProposalLayoutMode(manager, proposal, full_workbench);
+  if (!status.ok()) {
+    toast_manager.Show(std::string(status.message()), ToastType::kError, 5.0f);
   }
 }
 absl::StatusOr<std::string> ReadDocument(const std::filesystem::path& path,
@@ -447,7 +461,13 @@ absl::Status EditorManager::OpenProposalDraft(
   window_manager_.CloseWindow(GetCurrentSessionId(), "proposal.inbox");
   ProcessStartupActions(ProposalStartup(*draft));
   if (draft->domain == "dungeon") {
-    SetDungeonProposalLayoutMode(*this, *draft, /*full_workbench=*/false);
+    const absl::Status layout_status =
+        SetDungeonProposalLayoutMode(*this, *draft, /*full_workbench=*/false);
+    if (!layout_status.ok()) {
+      toast_manager_.Show(std::string(layout_status.message()),
+                          ToastType::kError, 5.0f);
+      return layout_status;
+    }
   }
   return absl::OkStatus();
 }
@@ -598,8 +618,9 @@ void EditorManager::InitializeProposalWorkspace() {
       [this](const core::ProposalWorkspace& proposal) {
         ProcessStartupActions(ProposalStartup(proposal));
         if (proposal.domain == "dungeon") {
-          SetDungeonProposalLayoutMode(*this, proposal,
-                                       /*full_workbench=*/false);
+          ApplyDungeonProposalLayoutOrNotify(*this, proposal,
+                                             /*full_workbench=*/false,
+                                             toast_manager_);
         }
       },
       [this]() -> absl::Status {
@@ -647,8 +668,9 @@ void EditorManager::InitializeProposalWorkspace() {
       [this]() {
         if (const auto proposal = LoadActiveProposalWorkspace(*this);
             proposal && proposal->domain == "dungeon") {
-          SetDungeonProposalLayoutMode(*this, *proposal,
-                                       /*full_workbench=*/false);
+          ApplyDungeonProposalLayoutOrNotify(*this, *proposal,
+                                             /*full_workbench=*/false,
+                                             toast_manager_);
         }
       },
       [this]() {
@@ -671,11 +693,13 @@ void EditorManager::InitializeProposalWorkspace() {
         if (needs_room_registration && ImGui::GetCurrentContext() != nullptr &&
             ImGui::GetCurrentContext()->WithinFrameScope) {
           QueueDeferredAction([this, workspace, full_workbench]() {
-            SetDungeonProposalLayoutMode(*this, workspace, full_workbench);
+            ApplyDungeonProposalLayoutOrNotify(*this, workspace, full_workbench,
+                                               toast_manager_);
           });
           return;
         }
-        SetDungeonProposalLayoutMode(*this, workspace, full_workbench);
+        ApplyDungeonProposalLayoutOrNotify(*this, workspace, full_workbench,
+                                           toast_manager_);
       },
       [this]() {
         return window_manager_.IsWindowOpen(GetCurrentSessionId(),
@@ -713,7 +737,9 @@ void EditorManager::OpenProposalWorkbench() {
     window_manager_.PopOutWindow(session_id, "proposal.workbench");
     if (const auto proposal = LoadActiveProposalWorkspace(*this);
         proposal && proposal->domain == "dungeon") {
-      SetDungeonProposalLayoutMode(*this, *proposal, /*full_workbench=*/false);
+      ApplyDungeonProposalLayoutOrNotify(*this, *proposal,
+                                         /*full_workbench=*/false,
+                                         toast_manager_);
     }
   }
 }
