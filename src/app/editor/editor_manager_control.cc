@@ -687,6 +687,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               dungeon->FocusRoom(room);
               if (dungeon->current_room_id() != room) {
                 fail(422, "Dungeon room selection did not complete");
+              } else if (!editor_is_current(EditorType::kDungeon)) {
+                fail(422, "Dungeon editor did not become current");
               } else {
                 response["room"] = dungeon->current_room_id();
                 response["mode"] = mode_str;
@@ -898,6 +900,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["panel"] =
                   ProjectViewKey("map", map_id, ProjectViewMode::kFocused);
             }
+          }
+          if (response["status"] == "ok" && mode_str != "focused" &&
+              !editor_is_current(EditorType::kOverworld)) {
+            fail(422, "Overworld editor did not become current");
           }
           if (response["status"] == "ok") {
             response["map_id"] = map_id;
@@ -1125,6 +1131,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["found"] = false;
             } else if (messages->CurrentDisplayId() != message_id) {
               fail(422, "Message navigation did not open the requested id");
+            } else if (!editor_is_current(EditorType::kMessage)) {
+              fail(422, "Message editor did not become current");
             } else {
               response["message_id"] = message_id;
               response["found"] = true;
