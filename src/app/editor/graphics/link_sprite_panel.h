@@ -149,6 +149,7 @@ class LinkSpritePanel : public WindowContent {
     form_category_filter_ = filter;
   }
   size_t custom_form_count() const { return mask_asset_indices_.size(); }
+  void RefreshCustomForms();
   std::vector<int> VisibleCustomFormIndices() const;
   void ScanZsprLibrary(const std::string& folder_path);
   absl::Status SelectZsprPreviewFile(const std::string& file_path);
@@ -194,7 +195,6 @@ class LinkSpritePanel : public WindowContent {
 
   absl::Status LoadLinkSheets();
   absl::Status LoadCustomFormSheets(size_t form_list_index);
-  void RefreshCustomForms();
   const core::CustomGfxAsset* ActiveCustomForm() const;
   void ApplySelectedPalette();
 
