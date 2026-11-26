@@ -9,9 +9,13 @@ namespace {
 
 TEST(RoomMechanicReadTest, ListsOnlyMinecartCollisionTiles) {
   EXPECT_TRUE(IsMinecartTrackCollisionTile(0xB0));
+  EXPECT_TRUE(IsMinecartTrackCollisionTile(0xBE));
+  EXPECT_TRUE(IsMinecartTrackCollisionTile(0xD0));
   EXPECT_TRUE(IsMinecartTrackCollisionTile(0xD3));
   EXPECT_FALSE(IsMinecartTrackCollisionTile(0x00));
   EXPECT_FALSE(IsMinecartTrackCollisionTile(0xAF));
+  EXPECT_FALSE(IsMinecartTrackCollisionTile(0xBF));
+  EXPECT_FALSE(IsMinecartTrackCollisionTile(0xCF));
 
   CustomCollisionMap map;
   map.has_data = true;

@@ -4,20 +4,26 @@
 #include "app/gui/canvas/canvas_types.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
+#include "zelda3/dungeon/track_collision_generator.h"
 
 namespace yaze::editor {
 namespace {
 bool IsStop(uint8_t value) {
-  return value >= 0xB7 && value <= 0xBA;
+  return value >= static_cast<uint8_t>(zelda3::TrackTileType::StopNorth) &&
+         value <= static_cast<uint8_t>(zelda3::TrackTileType::StopEast);
 }
 bool IsSwitch(uint8_t value) {
-  return value >= 0xD0 && value <= 0xD3;
+  return value >= static_cast<uint8_t>(zelda3::TrackTileType::SwitchTL) &&
+         value <= static_cast<uint8_t>(zelda3::TrackTileType::SwitchBR);
 }
 bool IsMovableNode(uint8_t value) {
-  return IsStop(value) || (value >= 0xBB && value <= 0xBE) || IsSwitch(value);
+  return IsStop(value) ||
+         (value >= static_cast<uint8_t>(zelda3::TrackTileType::TJuncNorth) &&
+          value <= static_cast<uint8_t>(zelda3::TrackTileType::TJuncWest)) ||
+         IsSwitch(value);
 }
 bool IsRail(uint8_t value) {
-  return (value >= 0xB0 && value <= 0xBE) || IsSwitch(value);
+  return zelda3::IsMinecartTrackCollisionTile(value);
 }
 bool IsInside(int x, int y, int size) {
   return (size == 1 || size == 2) && x >= 0 && y >= 0 && x <= 64 - size &&
