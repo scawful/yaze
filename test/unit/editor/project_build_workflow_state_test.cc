@@ -765,6 +765,7 @@ TEST_F(ProjectBuildWorkflowStateTest,
                                                ".native-save.json"));
   const auto queued = Control("project.build", ExpectedEditor());
   ASSERT_EQ(queued.at("status"), "ok") << queued.dump();
+  EXPECT_EQ(queued.at("build_state"), "running");
   EXPECT_EQ(queued.at("state").at("workflow").at("build").at("state"),
             "running");
   const auto attempt = queued.at("state").at("build_attempt");

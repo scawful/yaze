@@ -241,8 +241,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       } else if (command == "project.build") {
         QueueBuildCurrentProject();
         const auto queued = ContentRegistry::Context::build_workflow_status();
-        if (queued.state == ProjectWorkflowState::kFailure) {
-          fail(422, queued.detail);
+        if (queued.state != ProjectWorkflowState::kRunning) {
+          fail(422, queued.detail.empty() ? "Project build did not start"
+                                          : queued.detail);
+        } else {
+          response["build_state"] = "running";
         }
       } else if (command == "project.build.cancel") {
         if (!project_manager_.HasActiveProjectBuildForOrigin(
