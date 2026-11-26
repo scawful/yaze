@@ -6865,11 +6865,20 @@ TEST_F(EditorControlRomSwapTest,
     EXPECT_EQ(resp["map_id"].get<int>(), 0xA0);
   }
 
-  // Unsaved ROM edits block live proposal switching with 409 without switching.
+  // Unsaved dungeon or ROM edits block live proposal switching with 409.
   ASSERT_NE(manager_->GetCurrentRom(), nullptr);
   const std::string active_project = manager_->GetCurrentProject()->filepath;
-  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(
-      0x30, manager_->GetCurrentRom()->vector()[0x30] ^ 0x55));
+  DungeonEditorV2* dungeon = nullptr;
+  if (has_fixture) {
+    dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+        EditorType::kDungeon);
+    ASSERT_NE(dungeon, nullptr);
+    dungeon->rooms()[0x25].SetPalette(0x2A);
+    ASSERT_TRUE(dungeon->HasPendingDungeonChanges());
+  } else {
+    ASSERT_OK(manager_->GetCurrentRom()->WriteByte(
+        0x30, manager_->GetCurrentRom()->vector()[0x30] ^ 0x55));
+  }
   const auto blocked =
       Execute({{"command", "proposal.open_draft"},
                {"path", (temp_dir_.path / "other_prop").string()}});
@@ -6877,7 +6886,11 @@ TEST_F(EditorControlRomSwapTest,
   EXPECT_NE(blocked["error"].get<std::string>().find("Proposal switch blocked"),
             std::string::npos);
   EXPECT_EQ(manager_->GetCurrentProject()->filepath, active_project);
-  EXPECT_TRUE(manager_->GetCurrentRom()->dirty());
+  if (has_fixture) {
+    EXPECT_TRUE(dungeon->HasPendingDungeonChanges());
+  } else {
+    EXPECT_TRUE(manager_->GetCurrentRom()->dirty());
+  }
 }
 
 }  // namespace
