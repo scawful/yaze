@@ -5811,6 +5811,9 @@ TEST_F(EditorControlRomSwapTest,
            {{"command", "graphics.select"}, {"sheet_id", 255}},
            {{"command", "graphics.select"}, {"sheet_id", -1}},
            {{"command", "graphics.select"}, {"asset_id", "a"}, {"page", -1}},
+           {{"command", "graphics.form.select"}},
+           {{"command", "graphics.form.select"}, {"form_index", true}},
+           {{"command", "graphics.form.select"}, {"form_index", -1}},
            {{"command", "sprite.select"}},
            {{"command", "sprite.select"}, {"sprite_id", 1}, {"actor_id", 2}},
            {{"command", "sprite.select"}, {"sprite_id", 256}},
@@ -5824,6 +5827,19 @@ TEST_F(EditorControlRomSwapTest,
     EXPECT_EQ(resp["http_status"], 400) << bad.dump() << " -> " << resp.dump();
   }
   ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest, GraphicsFormSelectKeepsRomOnBadIndex) {
+  const auto rom_before = manager_->GetCurrentRom()->vector();
+  const auto selected =
+      Execute({{"command", "graphics.form.select"}, {"form_index", 0}});
+  ASSERT_EQ(selected["http_status"], 200) << selected.dump();
+  EXPECT_EQ(selected["selected_form_index"], 0);
+
+  const auto refused =
+      Execute({{"command", "graphics.form.select"}, {"form_index", 99}});
+  EXPECT_EQ(refused["http_status"], 400) << refused.dump();
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before);
 }
 
 TEST_F(EditorControlRomSwapTest,

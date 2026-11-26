@@ -14,14 +14,17 @@ TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
   ASSERT_TRUE(doc["commands"].is_array());
   bool has_status = false;
   bool has_dungeon_select = false;
+  bool has_form_select = false;
   for (const auto& name : doc["commands"]) {
     const auto text = name.get<std::string>();
     has_status = has_status || text == "status";
     has_dungeon_select = has_dungeon_select || text == "dungeon.select";
+    has_form_select = has_form_select || text == "graphics.form.select";
     EXPECT_EQ(text.find("rom-"), std::string::npos);
   }
   EXPECT_TRUE(has_status);
   EXPECT_TRUE(has_dungeon_select);
+  EXPECT_TRUE(has_form_select);
   ASSERT_EQ(doc["viewport_commands"].size(), 1);
   EXPECT_EQ(doc["viewport_commands"][0], "workspace.view.open");
 }

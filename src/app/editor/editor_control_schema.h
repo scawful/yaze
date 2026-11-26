@@ -32,6 +32,7 @@ inline constexpr std::string_view kEditorControlCommands[] = {
     "editor.switch",
     "overworld.select",
     "graphics.select",
+    "graphics.form.select",
     "sprite.select",
     "wall_kit.preview",
     "review.publish",

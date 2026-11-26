@@ -317,6 +317,10 @@ class GraphicsEditor : public Editor {
   void ToggleGrid();
   void PrevSheet();
   void SelectSheet(uint16_t sheet_id);
+  absl::Status SelectLinkForm(int index);
+  const LinkSpritePanel* link_sprite_panel() const {
+    return link_sprite_panel_.get();
+  }
   void FinishPixelGesture();
   // Opens only Pixel Editor and Usage Preview, retaining the source editor's
   // resolved colors and live preview for this ROM session.

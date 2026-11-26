@@ -770,6 +770,33 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           }
         }
       }
+    } else if (command == "graphics.form.select") {
+      const int form_index = RequireStrictIntArg(body, "form_index");
+      if (form_index < 0) {
+        fail(400, "form_index must be >= 0");
+      } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kGraphics);
+        auto* editor_set = GetCurrentEditorSet();
+        auto* graphics = editor_set ? editor_set->GetGraphicsEditor() : nullptr;
+        if (!loaded.ok()) {
+          fail(422, std::string(loaded.message()));
+        } else if (!graphics) {
+          fail(503, "Graphics editor is unavailable");
+        } else {
+          SwitchToEditor(EditorType::kGraphics, true);
+          const auto status = graphics->SelectLinkForm(form_index);
+          if (!status.ok()) {
+            fail(absl::IsOutOfRange(status) ? 400 : HttpStatusForAbsl(status),
+                 std::string(status.message()));
+          } else if (auto* panel = graphics->link_sprite_panel()) {
+            response["form_index"] = form_index;
+            response["selected_form_index"] = panel->selected_form_index();
+            response["custom_form_count"] = panel->custom_form_count();
+          }
+        }
+      }
     } else if (command == "sprite.select") {
       const auto sprite_id = OptionalStrictIntArg(body, "sprite_id");
       const auto actor_id = OptionalStrictIntArg(body, "actor_id");

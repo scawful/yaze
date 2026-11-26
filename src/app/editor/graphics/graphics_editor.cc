@@ -2621,6 +2621,14 @@ void GraphicsEditor::FinishPixelGesture() {
     pixel_editor_panel_->FinishGesture();
 }
 
+absl::Status GraphicsEditor::SelectLinkForm(int index) {
+  if (!link_sprite_panel_) {
+    return absl::FailedPreconditionError("Link sprite panel is unavailable");
+  }
+  link_sprite_panel_->RefreshCustomForms();
+  return link_sprite_panel_->SelectForm(index);
+}
+
 void GraphicsEditor::SelectSheet(uint16_t sheet_id) {
   if (sheet_id >= zelda3::kNumGfxSheets) {
     return;
