@@ -1204,6 +1204,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           const auto tables = zelda3::LoadCustomObjectHandlerSource(
               current_project_.GetAbsolutePath(current_project_.code_folder));
           if (!tables.ok()) {
+            // A zero count means the source was read and listed nothing.
+            // A failed read must not look like that empty list.
+            response.erase("source_filenames");
+            response.erase("source_file_count");
             response["source_error"] = std::string(tables.status().message());
           } else if (const auto* table = tables->Find(object_id)) {
             const auto names = zelda3::CustomObjectSourceFilenames(*table);
