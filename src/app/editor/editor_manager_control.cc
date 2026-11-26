@@ -1720,7 +1720,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             req.kind = AtlasFocusRequest::Kind::kBeatFilter;
           }
           if (req.kind != AtlasFocusRequest::Kind::kNone) {
+            const auto kind = req.kind;
+            const int numeric_id = req.numeric_id;
+            const std::string pin = req.pin_id;
+            const std::string world_name = req.world;
+            const std::string beat = req.beat_id;
             OracleAtlasBridge::Get().RequestAtlasFocus(std::move(req));
+            const auto pending = OracleAtlasBridge::Get().PeekAtlasFocus();
+            if (!pending.has_value() || pending->kind != kind ||
+                pending->numeric_id != numeric_id || pending->pin_id != pin ||
+                pending->world != world_name || pending->beat_id != beat) {
+              fail(422, "Atlas focus did not record the request");
+            } else {
+              response["focus_recorded"] = true;
+            }
           }
           if (target_map.has_value())
             response["map_id"] = *target_map;
@@ -1741,6 +1754,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             req.item_id = item_id;
             req.beat_id = beat_id;
             OracleAtlasBridge::Get().RequestProgressionFocus(std::move(req));
+            const auto pending =
+                OracleAtlasBridge::Get().PeekProgressionFocus();
+            if (!pending.has_value() || pending->item_id != item_id ||
+                pending->beat_id != beat_id) {
+              fail(422, "Progression focus did not record the request");
+            } else {
+              response["focus_recorded"] = true;
+            }
           }
           if (!item_id.empty())
             response["item_id"] = item_id;

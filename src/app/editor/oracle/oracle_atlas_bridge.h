@@ -56,6 +56,11 @@ class OracleAtlasBridge {
     pending_atlas_ = std::move(req);
   }
 
+  std::optional<AtlasFocusRequest> PeekAtlasFocus() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pending_atlas_;
+  }
+
   std::optional<AtlasFocusRequest> ConsumeAtlasFocus(
       uint64_t* last_seen_serial) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -113,6 +118,11 @@ class OracleAtlasBridge {
     std::lock_guard<std::mutex> lock(mutex_);
     req.serial = ++next_serial_;
     pending_progression_ = std::move(req);
+  }
+
+  std::optional<ProgressionFocusRequest> PeekProgressionFocus() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pending_progression_;
   }
 
   std::optional<ProgressionFocusRequest> ConsumeProgressionFocus(
