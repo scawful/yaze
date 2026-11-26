@@ -523,8 +523,37 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (selected == nullptr || selected->offered.id != id) {
             fail(422, "Character packet did not select the actor");
           } else {
-            response["id"] = id;
-            response["target"] = actor.at("target");
+            const bool overworld_scene =
+                actor.value("domain", std::string{}) == "overworld";
+            const int target = actor.at("target").get<int>();
+            const bool editor_current =
+                editor_is_current(overworld_scene ? EditorType::kOverworld
+                                                  : EditorType::kDungeon);
+            bool scene_selected = false;
+            if (editor_current && editors != nullptr) {
+              if (overworld_scene) {
+                if (const auto* world = editors->GetEditorAs<OverworldEditor>(
+                        EditorType::kOverworld)) {
+                  scene_selected = world->current_map_id() == target;
+                }
+              } else if (const auto* dungeon =
+                             editors->GetEditorAs<DungeonEditorV2>(
+                                 EditorType::kDungeon)) {
+                scene_selected = dungeon->current_room_id() == target;
+              }
+            }
+            if (!editor_current) {
+              fail(422, overworld_scene
+                            ? "Overworld editor did not become current"
+                            : "Dungeon editor did not become current");
+            } else if (!scene_selected) {
+              fail(422, overworld_scene
+                            ? "Character scene did not select the map"
+                            : "Character scene did not select the room");
+            } else {
+              response["id"] = id;
+              response["target"] = actor.at("target");
+            }
           }
         }
       } else {
