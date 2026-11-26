@@ -2030,6 +2030,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["panel_visible"] = true;
         return true;
       };
+      auto withhold_open_panel = [&]() {
+        response.erase("panel_id");
+        response.erase("focus");
+        response.erase("focused");
+        response.erase("panel_visible");
+      };
       const bool focus = OptionalBoolArg(body, "focus", false);
       const std::string beat_id = OptionalStringArg(body, "beat_id");
       if (command == "atlas.focus") {
@@ -2085,6 +2091,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             if (!pending.has_value() || pending->kind != kind ||
                 pending->numeric_id != numeric_id || pending->pin_id != pin ||
                 pending->world != world_name || pending->beat_id != beat) {
+              withhold_open_panel();
               fail(422, "Atlas focus did not record the request");
             } else {
               response["focus_recorded"] = true;
@@ -2115,6 +2122,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 OracleAtlasBridge::Get().PeekProgressionFocus();
             if (!pending.has_value() || pending->item_id != item_id ||
                 pending->beat_id != beat_id) {
+              withhold_open_panel();
               fail(422, "Progression focus did not record the request");
             } else {
               response["focus_recorded"] = true;
