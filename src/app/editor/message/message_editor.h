@@ -159,6 +159,10 @@ class MessageEditor : public Editor {
 
   void set_rom(Rom* rom) { rom_ = rom; }
   Rom* rom() const { return rom_; }
+  // Editor control reads these after OpenMessageById. They identify the
+  // message the editor is showing, not a private draw helper.
+  int CurrentDisplayId() const;
+  bool CurrentMessageIsExpanded() const { return current_message_is_expanded_; }
 
  private:
   friend class AuthoringSaveWorkflowTestPeer;
@@ -257,8 +261,6 @@ class MessageEditor : public Editor {
   };
 
   std::vector<MessageRow> CollectMessageRows(bool apply_filter) const;
-  int CurrentDisplayId() const;
-  bool CurrentMessageIsExpanded() const { return current_message_is_expanded_; }
   void DrawFindBar();
   void DrawMessageHeader();
   void DrawMessageStructure();
