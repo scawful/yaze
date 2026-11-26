@@ -92,6 +92,7 @@ class WorldAtlasPanel : public WindowContent {
     return pending_rooms_.contains(room_hex);
   }
   size_t pending_pin_count() const;
+  void SetViewMode(ViewMode mode, bool fit_now = true);
 
  private:
   struct CachedTile {
@@ -128,7 +129,6 @@ class WorldAtlasPanel : public WindowContent {
   void ReleaseAllTileTextures();
 
   std::string ViewModeKey() const;
-  void SetViewMode(ViewMode mode, bool fit_now = true);
   void ComputeStageBounds(ImVec2* min_out, ImVec2* max_out) const;
   void CenterOnStagePoint(float stage_x, float stage_y, float target_zoom);
   void FocusOverworldMapId(int map_id);
