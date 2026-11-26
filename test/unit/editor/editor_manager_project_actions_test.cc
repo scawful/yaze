@@ -5357,6 +5357,46 @@ TEST_F(EditorControlRomSwapTest, StencilRefusesBeforeTouchingTheEditor) {
   EXPECT_FALSE(manager_->HasPendingUnsavedSessionAction());
 }
 
+TEST_F(EditorControlRomSwapTest, StencilApplyConfirmsProposedTiles) {
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  }
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  auto* editor = manager_->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+      EditorType::kOverworld);
+  ASSERT_NE(editor, nullptr);
+  const uint16_t tile = editor->overworld().GetMapTiles(0)[2][8];
+  const uint16_t proposed = tile == 1 ? 2 : 1;
+  const auto stencil_path = temp_dir_.path / "landed-stencil.json";
+  std::ofstream(stencil_path, std::ios::binary | std::ios::trunc)
+      << nlohmann::json({{"schema", "yaze.overworld_tile16_stencil.v1"},
+                         {"map_id", 0},
+                         {"cells",
+                          {{{"x", 2},
+                            {"y", 8},
+                            {"expected", tile},
+                            {"proposed", proposed}}}}})
+             .dump();
+  const auto applied =
+      Execute({{"command", "overworld.stencil.apply"},
+               {"path", stencil_path.string()},
+               {"stencil_sha256",
+                core::ComputeSourceArtifactSha256(ReadFile(stencil_path))},
+               {"expected", State()}});
+  ASSERT_EQ(applied["http_status"], 200) << applied.dump();
+  EXPECT_EQ(applied["map_id"], 0);
+  EXPECT_EQ(applied["cells"], 1);
+  EXPECT_EQ(applied["cells_changed"], 1);
+  EXPECT_EQ(editor->current_map_id(), 0);
+  const auto landed = editor->ReadLiveMapCell(0, 2, 8);
+  ASSERT_TRUE(landed.ok()) << landed.status();
+  EXPECT_EQ(*landed, proposed);
+}
+
 TEST_F(EditorControlRomSwapTest, ProposalOfferRefusesBadRequestsWithoutWrites) {
   const auto packet_path = temp_dir_.path / "proposal.json";
   std::ofstream(packet_path, std::ios::binary | std::ios::trunc)

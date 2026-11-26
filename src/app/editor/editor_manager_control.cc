@@ -435,11 +435,25 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (!changed.ok()) {
             fail(absl::IsFailedPrecondition(changed.status()) ? 409 : 422,
                  std::string(changed.status().message()));
+          } else if (overworld->current_map_id() != map_id) {
+            fail(422, "Stencil apply did not stay on the requested map");
           } else {
-            response["map_id"] = map_id;
-            response["cells"] = cells.size();
-            response["cells_changed"] = *changed;
-            response["stencil_sha256"] = stencil_sha256;
+            bool landed = true;
+            for (const auto& cell : cells) {
+              const auto tile =
+                  overworld->ReadLiveMapCell(map_id, cell.x, cell.y);
+              if (!tile.ok() || *tile != cell.proposed) {
+                fail(422, "Stencil apply did not land the proposed tiles");
+                landed = false;
+                break;
+              }
+            }
+            if (landed) {
+              response["map_id"] = map_id;
+              response["cells"] = cells.size();
+              response["cells_changed"] = *changed;
+              response["stencil_sha256"] = stencil_sha256;
+            }
           }
         }
       }
