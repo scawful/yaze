@@ -1060,7 +1060,7 @@ TEST_F(RightDrawerManagerTest,
 
   RightDrawerManager manager;
   manager.SetToastManager(&toast_manager);
-  manager.SetActiveEditorType(EditorType::kOverworld);
+  manager.SetActiveEditor(EditorType::kOverworld);
   manager.SetToolOutput(
       "Query", "symbol Lookup",
       R"({"summary":"ok","source":{"file":"bank0.asm"},"matching_symbols":[{"name":"Link"}],"sources":[{"file":"a.asm"}],"hooks":[{"addr":"$008000"}]})");
@@ -1074,14 +1074,25 @@ TEST_F(RightDrawerManagerTest,
     mgr.UpdateTransition();
     ImGui::GetIO().DisplaySize = ImVec2(1600.0f, 900.0f);
 
-    const float header_h = RightDrawerManager::GetDrawerHeaderHeight();
+    manager.OpenDrawer(RightDrawerManager::DrawerType::kHelp);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f));
+    ImGui::SetNextWindowSize(ImVec2(320.0f * scale, 240.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::Begin("ScaleHeaderHost", nullptr, ImGuiWindowFlags_NoDecoration);
+    const float y_before = ImGui::GetCursorPosY();
+    RightDrawerManagerTestPeer::DrawHeader(manager, "Help");
+    const float header_h = ImGui::GetCursorPosY() - y_before;
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::Render();
+
     EXPECT_GT(header_h, prev_header_h);
     prev_header_h = header_h;
 
-    const float clamped_w = RightDrawerManager::GetClampedPanelWidth(
-        RightDrawerManager::DrawerType::kHelp, 1600.0f,
-        RightDrawerManagerTestPeer::ConfiguredWidth(
-            manager, RightDrawerManager::DrawerType::kHelp));
+    const float clamped_w = manager.GetClampedPanelWidth(
+        RightDrawerManager::DrawerType::kHelp, 1600.0f);
     if (scale >= 1.0f) {
       EXPECT_GE(clamped_w, prev_width);
     }

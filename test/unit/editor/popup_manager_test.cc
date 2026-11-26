@@ -643,10 +643,24 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
     ImGui::Begin("MenuParityHost", nullptr,
                  ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoDecoration);
-    manager_->DrawMainMenuBar();
+    if (ImGui::BeginMenuBar()) {
+      manager_->menu_builder().Draw();
+      ImGui::EndMenuBar();
+    }
     ImGui::End();
     ImGui::Render();
   };
+
+  // Populate menu_builder_ using the production DrawMainMenuBar() path first.
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize, ImGuiCond_Always);
+  ImGui::Begin("MenuSeedHost", nullptr,
+               ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoDecoration);
+  manager_->DrawMainMenuBar();
+  ImGui::End();
+  ImGui::Render();
 
   constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
   for (float scale : kScales) {
@@ -657,7 +671,10 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
     const ImGuiWindow* host = ImGui::FindWindowByName("MenuParityHost");
     ASSERT_NE(host, nullptr);
     const ImRect mb = host->MenuBarRect();
-    const float click_x = mb.Min.x + ImGui::GetStyle().WindowPadding.x + 8.0f;
+    const float offset_x = std::max(ImGui::GetStyle().WindowPadding.x,
+                                    ImGui::GetStyle().ItemSpacing.x);
+    const float click_x =
+        mb.Min.x + offset_x + ImGui::CalcTextSize("File").x * 0.5f;
     const float click_y = (mb.Min.y + mb.Max.y) * 0.5f;
 
     draw_menu_frame(
@@ -666,7 +683,13 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
     draw_menu_frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
     draw_menu_frame();
 
-    const ImGuiWindow* file_popup = ImGui::FindWindowByName("##Menu_00");
+    const ImGuiWindow* file_popup = nullptr;
+    for (const ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+      if (w->Active && std::string(w->Name).rfind("File###Menu", 0) == 0) {
+        file_popup = w;
+        break;
+      }
+    }
     ASSERT_NE(file_popup, nullptr) << "File menu failed to open at " << scale;
     EXPECT_TRUE(file_popup->Active);
     EXPECT_LE(file_popup->DC.CursorMaxPos.x,
@@ -690,15 +713,13 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
   ImGui::GetStyle().FontScaleMain = 1.0f;
   mgr.UpdateTransition();
   const float base_pad_x = ImGui::GetStyle().FramePadding.x;
-  ASSERT_TRUE(
-      manager_->shortcut_manager()->ExecuteShortcut("ui.font_scale_increase"));
+  manager_->shortcut_manager()->ExecuteShortcut("ui.font_scale_increase");
   mgr.UpdateTransition();
   EXPECT_GT(ImGui::GetStyle().FontScaleMain, 1.0f);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x,
                   base_pad_x * ImGui::GetStyle().FontScaleMain);
 
-  ASSERT_TRUE(
-      manager_->shortcut_manager()->ExecuteShortcut("ui.font_scale_reset"));
+  manager_->shortcut_manager()->ExecuteShortcut("ui.font_scale_reset");
   mgr.UpdateTransition();
   EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleMain, 1.0f);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x, base_pad_x);

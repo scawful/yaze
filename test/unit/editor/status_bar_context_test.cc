@@ -212,15 +212,16 @@ TEST_F(StatusBarContextClickTest,
   bar_.SetActiveEditor("Overworld");
   bar_.SetCursorPosition(128, 256);
   bar_.SetSelection(4, 16, 16);
-  bar_.SetZoomLevel(1.5f);
+  bar_.SetZoom(1.5f);
   bar_.SetEditorMode("Tile16");
-  bar_.SetAgentProvider("openai", "gpt-5", true, []() {});
+  bar_.SetAgentInfo("openai", "gpt-5", true);
+  bar_.SetAgentToggleCallback([]() {});
 
   ProjectWorkflowStatus build_status;
   build_status.visible = true;
   build_status.label = "Build";
   build_status.summary = "Ready";
-  bar_.SetBuildWorkflowStatus(build_status);
+  bar_.SetBuildStatus(build_status);
 
   constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
   float prev_height = 0.0f;
