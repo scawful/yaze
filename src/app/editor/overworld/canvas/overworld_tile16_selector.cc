@@ -154,11 +154,17 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
       tr("Copies this Tile16 into the first unused slot. One Undo restores "
          "that slot.");
   clone_item.enabled_condition = [this]() {
-    return FindFirstUnusedTile16(editor_->tile16_usage_snapshot(),
-                                 editor_->current_tile16_id())
+    const int target_id = editor_->blockset_selector_
+                              ? editor_->blockset_selector_->GetSelectedTileID()
+                              : editor_->current_tile16_id();
+    return FindFirstUnusedTile16(editor_->tile16_usage_snapshot(), target_id)
         .has_value();
   };
   clone_item.callback = [this]() {
+    if (editor_->blockset_selector_) {
+      editor_->RequestTile16Selection(
+          editor_->blockset_selector_->GetSelectedTileID());
+    }
     editor_->status_ = editor_->CloneTile16ToFirstUnused();
   };
   editor_->blockset_canvas_.AddContextMenuItem(std::move(clone_item));
@@ -398,13 +404,22 @@ void OverworldCanvasRenderer::DrawTile16RangeOverlay() {
 }
 
 void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
-  auto* selector = editor_->blockset_selector_.get();
   const bool project_terrain =
       editor_->IsProjectTerrainMap(editor_->current_map_);
   const bool ranged = tile16_range_.count() > 1;
-  const int first =
-      ranged ? tile16_range_.first() : selector->GetSelectedTileID();
-  const int count = ranged ? tile16_range_.count() : 1;
+  auto resolve_first = [this]() -> int {
+    if (tile16_range_.count() > 1) {
+      return tile16_range_.first();
+    }
+    return editor_->blockset_selector_
+               ? editor_->blockset_selector_->GetSelectedTileID()
+               : -1;
+  };
+  auto resolve_count = [this]() -> int {
+    return tile16_range_.count() > 1 ? tile16_range_.count() : 1;
+  };
+  const int initial_first = resolve_first();
+  const int initial_count = resolve_count();
   auto show_toast = [this](const std::string& message, ToastType type) {
     if (editor_->dependencies_.toast_manager) {
       editor_->dependencies_.toast_manager->Show(message, type);
@@ -413,18 +428,24 @@ void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
 
   gui::CanvasMenuItem copy_item;
   copy_item.label =
-      absl::StrFormat("%s (%d)", tr("Copy Tile16 definitions"), count);
+      ranged ? absl::StrFormat("%s (%d)", tr("Copy Tile16 definitions"),
+                               initial_count)
+             : std::string(tr("Copy Tile16 definition"));
   copy_item.icon = ICON_MD_CONTENT_COPY;
-  const bool can_copy = !project_terrain && first >= 0;
-  copy_item.enabled_condition = [can_copy]() {
-    return can_copy;
+  copy_item.enabled_condition = [project_terrain, resolve_first]() {
+    return !project_terrain && resolve_first() >= 0;
   };
   if (project_terrain) {
     copy_item.tooltip =
         tr("This map uses project terrain. Tile16 definition copy works on ROM "
            "maps.");
   }
-  copy_item.callback = [this, first, count, show_toast]() {
+  copy_item.callback = [this, resolve_first, resolve_count, show_toast]() {
+    const int first = resolve_first();
+    const int count = resolve_count();
+    if (first >= 0) {
+      editor_->RequestTile16Selection(first);
+    }
     const auto status =
         editor_->tile16_editor_.CopyTile16RangeToClipboard(first, count);
     if (!status.ok()) {
@@ -439,38 +460,56 @@ void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
 
   const auto& clipboard = editor_->tile16_editor_.range_clipboard();
   const int paste_count = clipboard.count();
-  std::string blocker =
-      clipboard.has_data()
-          ? Tile16RangePasteBlocker(paste_count, first, !IsTile16IdOrder(),
-                                    project_terrain)
-          : std::string(tr("Copy Tile16 definitions first."));
-  if (blocker.empty() && first >= 0) {
-    for (int id = first; id < first + paste_count; ++id) {
-      const auto writable = editor_->tile16_editor_.CheckWritable(id);
-      if (!writable.ok()) {
-        blocker = std::string(writable.message());
-        break;
+  auto compute_blocker = [this, project_terrain, paste_count](int dest) {
+    const auto& cb = editor_->tile16_editor_.range_clipboard();
+    std::string blocker =
+        cb.has_data()
+            ? Tile16RangePasteBlocker(paste_count, dest, !IsTile16IdOrder(),
+                                      project_terrain)
+            : std::string(tr("Copy Tile16 definitions first."));
+    if (blocker.empty() && dest >= 0) {
+      for (int id = dest; id < dest + paste_count; ++id) {
+        const auto writable = editor_->tile16_editor_.CheckWritable(id);
+        if (!writable.ok()) {
+          blocker = std::string(writable.message());
+          break;
+        }
       }
     }
-  }
+    return blocker;
+  };
+  const std::string initial_blocker = compute_blocker(initial_first);
   gui::CanvasMenuItem paste_item;
   paste_item.label =
-      clipboard.has_data()
+      (clipboard.has_data() && ranged && initial_first >= 0)
           ? absl::StrFormat("%s (%d, $%03X-$%03X)",
-                            tr("Paste Tile16 definitions"), paste_count, first,
-                            first + paste_count - 1)
-          : std::string(tr("Paste Tile16 definitions"));
+                            tr("Paste Tile16 definitions"), paste_count,
+                            initial_first, initial_first + paste_count - 1)
+          : (clipboard.has_data()
+                 ? absl::StrFormat("%s (%d)", tr("Paste Tile16 definitions"),
+                                   paste_count)
+                 : std::string(tr("Paste Tile16 definitions")));
   paste_item.icon = ICON_MD_CONTENT_PASTE;
-  const bool can_paste = blocker.empty() && first >= 0;
-  paste_item.enabled_condition = [can_paste]() {
-    return can_paste;
+  paste_item.enabled_condition = [resolve_first, compute_blocker]() {
+    const int dest = resolve_first();
+    return dest >= 0 && compute_blocker(dest).empty();
   };
   paste_item.tooltip =
-      can_paste ? std::string(tr("Overwrites these definitions, so every "
-                                 "placement of them changes. One Undo "
-                                 "restores all of them."))
-                : blocker;
-  paste_item.callback = [this, first, paste_count, show_toast]() {
+      initial_blocker.empty()
+          ? std::string(tr("Overwrites these definitions, so every placement "
+                           "of them changes. One Undo restores all of them."))
+          : initial_blocker;
+  paste_item.callback = [this, resolve_first, paste_count, compute_blocker,
+                         show_toast]() {
+    const int first = resolve_first();
+    if (first < 0) {
+      return;
+    }
+    const std::string blocker = compute_blocker(first);
+    if (!blocker.empty()) {
+      show_toast(blocker, ToastType::kWarning);
+      return;
+    }
     int placements = 0;
     for (int id = first; id < first + paste_count; ++id) {
       placements += tile16_usage_count(id);
@@ -761,8 +800,8 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
     ImGui::OpenPopup("Tile16UsageScope");
   gui::AutoRegisterLastItem("button", "tile16_usage_scope");
 
-  ImGui::SetNextWindowSizeConstraints(ImVec2(250.0f, 0.0f),
-                                      ImVec2(380.0f, 480.0f));
+  ImGui::SetNextWindowSizeConstraints(gui::ScaledSize(250.0f, 0.0f),
+                                      gui::ScaledSize(380.0f, 480.0f));
   if (ImGui::BeginPopup("Tile16UsageScope")) {
     DrawSheetScaleControl("##Tile16Scale", &tile16_scale_mode_);
     const char* sort_labels[] = {tr("Freq High -> Low"), tr("Freq Low -> High"),

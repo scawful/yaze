@@ -23,6 +23,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
@@ -54,8 +55,18 @@ void DrawPaletteStrip(const gfx::SnesPalette& palette,
 
   const int color_count = static_cast<int>(palette.size());
   const int rows = std::min(8, (color_count + 15) / 16);
-  const float cell = 14.0f;
-  const float pad = 2.0f;
+  const float pad = std::max(1.0f, gui::ScaledPx(2.0f));
+  const float label_col_w =
+      std::max(gui::ScaledPx(30.0f),
+               ImGui::CalcTextSize("R7").x + ImGui::GetStyle().ItemSpacing.x);
+  const float row_inset_y = gui::ScaledPx(2.0f);
+  const float ideal_cell = gui::ScaledPx(14.0f);
+  const float avail_for_cells =
+      std::max(0.0f, ImGui::GetContentRegionAvail().x - label_col_w);
+  const float cell = avail_for_cells > 0.0f
+                         ? std::clamp(std::floor(avail_for_cells / 16.0f) - pad,
+                                      gui::ScaledPx(6.0f), ideal_cell)
+                         : ideal_cell;
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border);
   const ImU32 hover_border = ImGui::GetColorU32(gui::GetAccentColor());
@@ -63,7 +74,7 @@ void DrawPaletteStrip(const gfx::SnesPalette& palette,
   for (int row = 0; row < rows; ++row) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("R%d", row);
-    ImGui::SameLine(30.0f);
+    ImGui::SameLine(label_col_w);
     const ImVec2 row_origin = ImGui::GetCursorScreenPos();
     int cols_in_row = 0;
     for (int col = 0; col < 16; ++col) {
@@ -72,7 +83,8 @@ void DrawPaletteStrip(const gfx::SnesPalette& palette,
         break;
       }
       cols_in_row = col + 1;
-      const ImVec2 p0(row_origin.x + col * (cell + pad), row_origin.y + 2.0f);
+      const ImVec2 p0(row_origin.x + col * (cell + pad),
+                      row_origin.y + row_inset_y);
       const ImVec2 p1(p0.x + cell, p0.y + cell);
       const auto& color = palette[idx];
       const ImVec4 rgba = gui::ConvertSnesColorToImVec4(color);
@@ -97,8 +109,8 @@ void DrawPaletteStrip(const gfx::SnesPalette& palette,
         }
       }
     }
-    ImGui::Dummy(
-        ImVec2(std::max(1, cols_in_row) * (cell + pad), cell + pad + 2.0f));
+    ImGui::Dummy(ImVec2(std::max(1, cols_in_row) * (cell + pad),
+                        cell + pad + row_inset_y));
   }
   if (has_copied_snes) {
     ImGui::TextDisabled(tr("Copied $%04X to clipboard"), last_copied_snes);
@@ -145,7 +157,10 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
   if (ImGui::IsWindowAppearing()) {
     filter_buf[0] = '\0';
   }
-  ImGui::SetNextItemWidth(300.0f);
+  const ImVec2 work_sz = ImGui::GetMainViewport()->WorkSize;
+  ImGui::SetNextItemWidth(
+      std::min(gui::ScaledPx(300.0f),
+               std::max(gui::ScaledPx(140.0f), work_sz.x * 0.45f)));
   ImGui::InputTextWithHint("##SheetPickerFilter",
                            tr("Filter sheet hex ($1A) or decimal..."),
                            filter_buf, sizeof(filter_buf));
@@ -165,7 +180,12 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
     ImGui::Separator();
   }
 
-  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(540.0f, 360.0f),
+  const ImVec2 picker_sz(
+      std::min(gui::ScaledPx(540.0f),
+               std::max(gui::ScaledPx(240.0f), work_sz.x * 0.72f)),
+      std::min(gui::ScaledPx(360.0f),
+               std::max(gui::ScaledPx(180.0f), work_sz.y * 0.60f)));
+  ImGui::BeginChild("##AreaGfxSheetPickerList", picker_sz,
                     ImGuiChildFlags_None);
   if (ImGui::BeginTable("##AreaGfxSheetPickerTable", 2,
                         ImGuiTableFlags_SizingStretchSame |
@@ -196,7 +216,12 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
       if (auto* preview = SyncSlotSheetPreview(data, static_cast<uint16_t>(id),
                                                slot_palette)) {
         if (auto* tex = preview->texture()) {
-          ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(160.0f, 40.0f));
+          const float thumb_w =
+              std::min(gui::ScaledPx(160.0f),
+                       std::max(gui::ScaledPx(80.0f),
+                                ImGui::GetContentRegionAvail().x * 0.55f));
+          ImGui::Image((ImTextureID)(intptr_t)tex,
+                       ImVec2(thumb_w, thumb_w * 0.25f));
           ImGui::SameLine();
         }
       }
@@ -347,13 +372,17 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         }
         ImGui::SameLine();
       }
+      const float gfx_byte_w =
+          std::max(gui::ScaledPx(52.0f), ImGui::CalcTextSize("FF").x +
+                                             style.FramePadding.x * 2.0f +
+                                             gui::ScaledPx(8.0f));
       if (custom_tile_gfx && !native_descriptor) {
         uint8_t anim = map->animated_gfx();
         const bool can_anim =
             can_edit(OverworldPropertyField::kAnimatedGraphics);
         {
           gui::DisabledScope disabled(!can_anim);
-          if (gui::InputHexByte(tr("Anim GFX"), &anim, 0xFF, 52.0f)) {
+          if (gui::InputHexByte(tr("Anim GFX"), &anim, 0xFF, gfx_byte_w)) {
             apply_prop(OverworldPropertyField::kAnimatedGraphics, 0, anim);
           }
         }
@@ -364,7 +393,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             can_edit(OverworldPropertyField::kAreaGraphics);
         {
           gui::DisabledScope disabled(!can_area_gfx);
-          if (gui::InputHexByte(tr("Area Group"), &area_gfx, 0xFF, 52.0f)) {
+          if (gui::InputHexByte(tr("Area Group"), &area_gfx, 0xFF,
+                                gfx_byte_w)) {
             apply_prop(OverworldPropertyField::kAreaGraphics, 0, area_gfx);
           }
         }
@@ -376,8 +406,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       ImGui::Spacing();
 
       const float grid_width = ImGui::GetContentRegionAvail().x;
-      const int columns =
-          std::clamp(static_cast<int>(grid_width / 280.0f), 1, 4);
+      const int columns = std::clamp(
+          static_cast<int>(grid_width / gui::ScaledPx(280.0f)), 1, 4);
       if (ImGui::BeginTable("##OwSheetSlotGrid", columns,
                             ImGuiTableFlags_SizingStretchSame |
                                 ImGuiTableFlags_BordersInnerV |
@@ -429,7 +459,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
 
           const float preview_w =
-              std::max(128.0f, ImGui::GetContentRegionAvail().x);
+              std::max(gui::ScaledPx(80.0f), ImGui::GetContentRegionAvail().x);
           const float preview_h = preview_w * (32.0f / 128.0f);
           auto* preview =
               SyncSlotSheetPreview(editor->game_data_, resolved, slot_palette);
@@ -464,7 +494,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               ImGui::BeginTooltip();
               if (preview && preview->texture()) {
                 ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
-                             ImVec2(256.0f, 64.0f));
+                             gui::ScaledSize(256.0f, 64.0f));
               }
               ImGui::Text(tr("Sheet $%02X, palette row %d %s"), resolved,
                           OverworldSlotPreviewRow(slot),
@@ -480,11 +510,14 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             }
           }
 
+          const float slot_step_w =
+              2.0f * (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
+          const float slot_btn_w = 2.0f * (icon_btn_size + style.ItemSpacing.x);
           if (custom_slot) {
             uint8_t raw_val = map->custom_tileset(slot);
             const float input_w = std::max(
-                36.0f, ImGui::GetContentRegionAvail().x -
-                           2.0f * (icon_btn_size + style.ItemSpacing.x));
+                gui::ScaledPx(36.0f),
+                ImGui::GetContentRegionAvail().x - slot_btn_w - slot_step_w);
             if (gui::InputHexByte("##SlotVal", &raw_val, 0xFF, input_w)) {
               apply_prop(OverworldPropertyField::kCustomTileset, slot, raw_val);
             }
@@ -519,8 +552,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             uint8_t group_val =
                 editor->game_data_->room_blockset_ids[area_gfx][slot - 3];
             const float input_w = std::max(
-                36.0f, ImGui::GetContentRegionAvail().x -
-                           2.0f * (icon_btn_size + style.ItemSpacing.x));
+                gui::ScaledPx(36.0f),
+                ImGui::GetContentRegionAvail().x - slot_btn_w - slot_step_w);
             if (gui::InputHexByte("##GroupSlotVal", &group_val, 0xFE,
                                   input_w)) {
               editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
@@ -577,6 +610,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       ImGui::Separator();
       if (ImGui::CollapsingHeader(tr("Palettes"),
                                   ImGuiTreeNodeFlags_DefaultOpen)) {
+        const float pal_byte_w = std::max(
+            gui::ScaledPx(52.0f), ImGui::CalcTextSize("FF").x +
+                                      ImGui::GetStyle().FramePadding.x * 2.0f +
+                                      gui::ScaledPx(8.0f));
         const int pal_cols =
             ImGui::GetContentRegionAvail().x >= gui::ScaledPx(280.0f) ? 2 : 1;
         if (ImGui::BeginTable("##OwAreaPaletteTable", pal_cols,
@@ -588,7 +625,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               can_edit(OverworldPropertyField::kAreaPalette);
           {
             gui::DisabledScope disabled(!can_area_pal);
-            if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
+            if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF,
+                                  pal_byte_w)) {
               apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
             }
           }
@@ -598,7 +636,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               custom_main_pal && can_edit(OverworldPropertyField::kMainPalette);
           {
             gui::DisabledScope disabled(!can_main_pal);
-            if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
+            if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF,
+                                  pal_byte_w)) {
               apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
             }
           }
@@ -622,7 +661,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             gui::DisabledScope disabled(!can_spr_pal);
             if (gui::InputHexByte(
                     absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(),
-                    &spr_pal, 0xFF, 52.0f)) {
+                    &spr_pal, 0xFF, pal_byte_w)) {
               apply_prop(OverworldPropertyField::kSpritePalette, phase,
                          spr_pal);
             }
@@ -637,8 +676,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           }
           ImGui::EndTable();
         }
-        ImGui::Spacing();
-        DrawPaletteStrip(map->current_palette(), show_hover_details);
+        if (ImGui::TreeNode(tr("Palette Swatches"))) {
+          DrawPaletteStrip(map->current_palette(), show_hover_details);
+          ImGui::TreePop();
+        }
       }
       ImGui::EndTabItem();
     }

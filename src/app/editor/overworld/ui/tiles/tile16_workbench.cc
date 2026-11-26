@@ -398,8 +398,8 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
   absl::Status draw_status;
 
   gui::StyleVarGuard header_var_guard(
-      {{ImGuiStyleVar_FramePadding, ImVec2(8, 4)},
-       {ImGuiStyleVar_ItemSpacing, ImVec2(8, 4)}});
+      {{ImGuiStyleVar_FramePadding, gui::ScaledSize(8.0f, 4.0f)},
+       {ImGuiStyleVar_ItemSpacing, gui::ScaledSize(8.0f, 4.0f)}});
 
   draw_status.Update(
       DrawCompactActionStatusRow(&show_debug_info_, &show_advanced_controls_));
@@ -410,7 +410,7 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       std::min(zelda3::ComputeTile16Count(session_.tile16_blockset()),
                session_.editable_tile16_count());
   const float layout_width = ImGui::GetContentRegionAvail().x;
-  const bool compact_layout = layout_width < 900.0f;
+  const bool compact_layout = layout_width < gui::ScaledPx(900.0f);
   const int layout_columns = compact_layout ? 1 : 2;
 
   if (ImGui::BeginTable(
@@ -439,7 +439,7 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       ImGui::TableNextColumn();
       ImGui::BeginGroup();
       gui::LayoutHelpers::SectionHeader(tr("Tile8 Source"));
-      draw_status.Update(DrawTile8SourcePanel(320.0f));
+      draw_status.Update(DrawTile8SourcePanel(gui::ScaledPx(320.0f)));
       ImGui::EndGroup();
     } else {
       ImGui::TableNextRow();
@@ -468,7 +468,8 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
 }
 
 absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
-  gui::StyleVarGuard nav_spacing_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4, 4));
+  gui::StyleVarGuard nav_spacing_guard(ImGuiStyleVar_ItemSpacing,
+                                       gui::ScaledSize(4.0f, 4.0f));
   const Tile16UsageSnapshot* snapshot =
       services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
   const Tile16UsageFilter filter = usage_filter();
@@ -534,7 +535,10 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
   }
 
   // Row 2: Direct Tile ID jump + sequential/filtered prev & next + page status.
-  ImGui::SetNextItemWidth(74.0f);
+  ImGui::SetNextItemWidth(std::max(gui::ScaledPx(74.0f),
+                                   ImGui::CalcTextSize("0x3FF").x +
+                                       ImGui::GetStyle().FramePadding.x * 2.0f +
+                                       gui::ScaledPx(8.0f)));
   if (ImGui::InputInt("##JumpToTile", session_.mutable_jump_to_tile_id(), 0,
                       0)) {
     *session_.mutable_jump_to_tile_id() =
@@ -663,8 +667,10 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
   absl::Status draw_status;
   // The four-tile stamp needs room for its full 2x2 Tile16 footprint.
   const float preview_size = session_.tile8_stamp_size() == 4 ? 128.0f : 64.0f;
+  const float frame_pad = gui::ScaledPx(26.0f);
   if (ImGui::BeginChild(
-          "##Tile16FixedCanvas", ImVec2(preview_size + 26, preview_size + 26),
+          "##Tile16FixedCanvas",
+          ImVec2(preview_size + frame_pad, preview_size + frame_pad),
           ImGuiChildFlags_Borders,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
     // Configure canvas frame options for tile16 editor
@@ -957,7 +963,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     SameLine();
     auto* tile8_texture = session_.mutable_tile8_preview_bitmap().texture();
     if (tile8_texture) {
-      ImGui::Image((ImTextureID)(intptr_t)tile8_texture, ImVec2(24, 24));
+      ImGui::Image((ImTextureID)(intptr_t)tile8_texture,
+                   gui::ScaledSize(24.0f, 24.0f));
     }
 
     Tile8SheetSource described;
@@ -1143,13 +1150,16 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     // Compact palette mapping table
     if (ImGui::CollapsingHeader(tr("Palette Map"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
-      ImGui::BeginChild("##PaletteMappingScroll", ImVec2(0, 120),
+      ImGui::BeginChild("##PaletteMappingScroll",
+                        ImVec2(0, gui::ScaledPx(120.0f)),
                         ImGuiChildFlags_Borders);
       if (ImGui::BeginTable("##PalMap", 2,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("Btn", ImGuiTableColumnFlags_WidthFixed, 30);
-        ImGui::TableSetupColumn("CGRAM", ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableSetupColumn("Btn", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(30.0f));
+        ImGui::TableSetupColumn("CGRAM", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(70.0f));
         ImGui::TableHeadersRow();
 
         for (int i = 0; i < 8; ++i) {
@@ -1179,7 +1189,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
           ImVec4 display_color = color.rgb();
 
           ImGui::ColorButton(absl::StrFormat("##c%d", i).c_str(), display_color,
-                             ImGuiColorEditFlags_NoTooltip, ImVec2(20, 20));
+                             ImGuiColorEditFlags_NoTooltip,
+                             gui::ScaledSize(20.0f, 20.0f));
           if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip(tr("%d:0x%04X"), color_index, color.snes());
           }
@@ -1489,7 +1500,8 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
     ImGui::TextDisabled("1-4");
     static constexpr std::array<const char*, 4> kQuadrantLabels = {"TL", "TR",
                                                                    "BL", "BR"};
-    const float quadrant_button_width = std::max(58.0f, button_size + 24.0f);
+    const float quadrant_button_width =
+        std::max(gui::ScaledPx(58.0f), button_size + gui::ScaledPx(24.0f));
     const gui::ButtonColorSet active_quadrant_colors =
         gui::GetPrimaryButtonColors();
     for (int q = 0; q < 4; ++q) {
@@ -1931,7 +1943,7 @@ void Tile16Editor::DrawPaletteSettings() {
             ImVec4 display_color = color.rgb();
             ImGui::ColorButton(("##analysis" + std::to_string(value)).c_str(),
                                display_color, ImGuiColorEditFlags_NoTooltip,
-                               ImVec2(16, 16));
+                               gui::ScaledSize(16.0f, 16.0f));
             if (ImGui::IsItemHovered()) {
               ImGui::SetTooltip(tr("Index %d: 0x%04X (%d pixels)"), value,
                                 color.snes(), count);
@@ -1984,11 +1996,15 @@ void Tile16Editor::DrawPaletteSettings() {
 
 void Tile16Editor::DrawScratchSpace() {
   Text(tr("Layout Scratch:"));
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float scratch_btn_w =
+      std::max(gui::ScaledPx(70.0f),
+               ImGui::CalcTextSize("S4 Load").x + style.FramePadding.x * 2.0f);
   for (int i = 0; i < 4; ++i) {
     gui::IdScope slot_id(i);
     std::string slot_name = "S" + std::to_string(i + 1);
 
-    if (Button((slot_name + " Save").c_str(), ImVec2(70, 20))) {
+    if (Button((slot_name + " Save").c_str(), ImVec2(scratch_btn_w, 0.0f))) {
       status_ = SaveLayoutToScratch(i);
     }
     SameLine();
@@ -1996,7 +2012,8 @@ void Tile16Editor::DrawScratchSpace() {
     bool can_load = session_.layout_scratch(i).in_use;
     {
       gui::DisabledScope load_disabled(!can_load);
-      if (Button((slot_name + " Load").c_str(), ImVec2(70, 20)) && can_load) {
+      if (Button((slot_name + " Load").c_str(), ImVec2(scratch_btn_w, 0.0f)) &&
+          can_load) {
         status_ = LoadLayoutFromScratch(i);
       }
     }

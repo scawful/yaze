@@ -14,6 +14,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -157,7 +158,11 @@ void UsageStatisticsCard::DrawUsageGrid() {
               {{ImGuiCol_Button, area_color},
                {ImGuiCol_ButtonHovered, area_hover},
                {ImGuiCol_ButtonActive, area_color}});
-          ImGui::Button(button_id.c_str(), ImVec2(34.0f, 0.0f));
+          const float area_btn_w =
+              std::max(gui::ScaledPx(34.0f),
+                       ImGui::CalcTextSize("FF").x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f);
+          ImGui::Button(button_id.c_str(), ImVec2(area_btn_w, 0.0f));
         }
 
         if (ImGui::IsItemHovered()) {
@@ -279,7 +284,10 @@ void UsageStatisticsCard::DrawAbstractionCatalogTab(
     RefreshCatalog();
   }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(220.0f);
+  ImGui::SetNextItemWidth(
+      std::min(gui::ScaledPx(220.0f),
+               std::max(gui::ScaledPx(100.0f),
+                        ImGui::GetContentRegionAvail().x * 0.45f)));
   ImGui::InputTextWithHint("##PresetJsonPath", tr("Optional presets JSON path"),
                            presets_path_buf_, sizeof(presets_path_buf_));
   ImGui::SameLine();
@@ -339,7 +347,10 @@ void UsageStatisticsCard::DrawAbstractionCatalogTab(
       absl::StrFormat("Current map ($%02X) only", active_map).c_str(),
       &catalog_current_map_only_);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(
+      std::min(gui::ScaledPx(160.0f),
+               std::max(gui::ScaledPx(96.0f),
+                        ImGui::GetContentRegionAvail().x * 0.45f)));
   ImGui::InputTextWithHint("##CatalogFilter", tr("Filter ID/sheet/name"),
                            catalog_search_buf_, sizeof(catalog_search_buf_));
   if (catalog_level_ == 2) {
@@ -348,7 +359,10 @@ void UsageStatisticsCard::DrawAbstractionCatalogTab(
                                   "Pinned", "PresetOnly", "T32Orphan",
                                   "Free"};
     int combo_idx = catalog_status_filter_ + 1;
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(std::max(
+        gui::ScaledPx(120.0f), ImGui::CalcTextSize("PresetOnly").x +
+                                   ImGui::GetStyle().FramePadding.x * 2.0f +
+                                   ImGui::GetFrameHeight()));
     if (ImGui::Combo("##L2Status", &combo_idx, status_items,
                      IM_ARRAYSIZE(status_items))) {
       catalog_status_filter_ = combo_idx - 1;

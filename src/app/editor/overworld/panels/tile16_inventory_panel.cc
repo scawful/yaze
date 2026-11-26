@@ -14,6 +14,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -74,6 +75,7 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
     swap_tile_a_ = std::clamp(*prefill, 0, kMaxTile16Id);
     override_safety_guard_ = false;
     swap_feedback_.clear();
+    swap_section_open_requested_ = true;
   }
 
   // Rebuild inventory only when usage generation, world, map, or catalog shifts.
@@ -143,8 +145,29 @@ void Tile16InventoryPanel::RebuildFilteredOrder() {
   filter_dirty_ = false;
 }
 
+int Tile16InventoryPanel::CountActiveAdvancedFilters() const {
+  int active = 0;
+  if (query_.scope != zelda3::Tile16InventoryScope::kGlobal) {
+    ++active;
+  }
+  if (query_.sort != zelda3::Tile16InventorySort::kUsageDesc) {
+    ++active;
+  }
+  if (!query_.category.empty()) {
+    ++active;
+  }
+  if (query_.hazard != zelda3::Tile16HazardFilter::kAll) {
+    ++active;
+  }
+  if (query_.pin != zelda3::Tile16PinFilter::kAll) {
+    ++active;
+  }
+  return active;
+}
+
 void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImGuiStyle& style = ImGui::GetStyle();
   const int world = editor->current_world_id();
   const char* world_name =
       world == 0 ? "Light World"
@@ -158,8 +181,29 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
                                 ? gui::GetSuccessVec4()
                                 : gui::ConvertColorToImVec4(theme.info);
   ImGui::TextColored(bank_color, "[%s]", bank_label.c_str());
+
+  const char* details_lbl = show_details_ ? tr("Details##Tile16InvDetails")
+                                          : tr("Details##Tile16InvDetails");
+  const char* refresh_lbl = tr("Refresh##Tile16InvRefresh");
+  const float controls_w =
+      ImGui::CalcTextSize("Details").x + ImGui::CalcTextSize("Refresh").x +
+      style.FramePadding.x * 4.0f + style.ItemSpacing.x * 2.0f;
   ImGui::SameLine();
-  if (ImGui::SmallButton(tr("Refresh##Tile16InvRefresh"))) {
+  if (ImGui::GetContentRegionAvail().x < controls_w) {
+    ImGui::NewLine();
+  }
+  {
+    std::optional<gui::StyleColorGuard> active_guard;
+    if (show_details_) {
+      active_guard.emplace(ImGuiCol_Button,
+                           ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
+    if (ImGui::SmallButton(details_lbl)) {
+      show_details_ = !show_details_;
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(refresh_lbl)) {
     editor->MarkTile16UsageDirty();
     inventory_dirty_ = true;
   }
@@ -173,28 +217,44 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   }
 
   const auto& r = *report_;
+  if (!show_details_) {
+    ImGui::TextDisabled("Used: %d · Free: %d", r.used_tiles, r.unused_tiles);
+    if (r.portal_64_tiles > 0) {
+      ImGui::SameLine();
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.accent), "$64:%d",
+                         r.portal_64_tiles);
+    }
+    if (r.minish_65_tiles > 0) {
+      ImGui::SameLine();
+      ImGui::TextColored(gui::GetWarningVec4(), "$65:%d", r.minish_65_tiles);
+    }
+    return;
+  }
+
   ImGui::TextDisabled(
       "Used: %d  |  Unused (0-ref): %d  |  1-Use: %d  |  Pinned: %d",
       r.used_tiles, r.unused_tiles, r.single_use_tiles, r.pinned_tiles);
-  ImGui::SameLine();
   if (r.portal_64_tiles > 0) {
+    ImGui::SameLine();
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.accent), "  $64:%d",
                        r.portal_64_tiles);
-    ImGui::SameLine();
   }
   if (r.minish_65_tiles > 0) {
+    ImGui::SameLine();
     ImGui::TextColored(gui::GetWarningVec4(), "  $65:%d", r.minish_65_tiles);
-  } else {
-    ImGui::NewLine();
   }
 
-  // Optional catalog loader row
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 110.0f);
+  // Optional catalog loader row (tucked under Details)
+  const char* load_label = tr("Load JSON##LoadCatalogBtn");
+  const float load_btn_w = ImGui::CalcTextSize("Load JSON").x +
+                           style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+  ImGui::SetNextItemWidth(std::max(
+      gui::ScaledPx(120.0f), ImGui::GetContentRegionAvail().x - load_btn_w));
   ImGui::InputTextWithHint("##Tile16CatalogPath",
                            tr("abyss_tile16_catalog.json path (auto-detected)"),
                            catalog_path_buf_, sizeof(catalog_path_buf_));
   ImGui::SameLine();
-  if (ImGui::Button(tr("Load JSON##LoadCatalogBtn"))) {
+  if (ImGui::Button(load_label)) {
     if (catalog_path_buf_[0] != '\0') {
       auto status = editor->LoadTile16Catalog(catalog_path_buf_);
       if (status.ok()) {
@@ -215,95 +275,156 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
 
 void Tile16InventoryPanel::DrawFilterControls(OverworldEditor* editor) {
   (void)editor;
+  const ImGuiStyle& style = ImGui::GetStyle();
   const float avail = ImGui::GetContentRegionAvail().x;
-  const float third = std::max(90.0f, (avail - 16.0f) / 3.0f);
 
-  // Row 1: Scope | Sort | Usage
-  const char* scope_items[] = {"Global", "Light World", "Eon Abyss (DW)",
-                               "Special World", "Current Map"};
-  int scope_idx = static_cast<int>(query_.scope);
-  ImGui::SetNextItemWidth(third);
-  if (ImGui::Combo("##InvScope", &scope_idx, scope_items,
-                   IM_ARRAYSIZE(scope_items))) {
-    query_.scope = static_cast<zelda3::Tile16InventoryScope>(scope_idx);
-    filter_dirty_ = true;
-  }
-  ImGui::SameLine();
-
-  const char* sort_items[] = {"Freq High -> Low", "Freq Low -> High",
-                              "Unused (0-ref) First", "Tile ID"};
-  int sort_idx = static_cast<int>(query_.sort);
-  ImGui::SetNextItemWidth(third);
-  if (ImGui::Combo("##InvSort", &sort_idx, sort_items,
-                   IM_ARRAYSIZE(sort_items))) {
-    query_.sort = static_cast<zelda3::Tile16InventorySort>(sort_idx);
-    filter_dirty_ = true;
-  }
-  ImGui::SameLine();
-
+  // Immediate row: Usage filter + Search + count + More Filters toggle
   const char* usage_items[] = {"All Usage", "Used (>0)", "Unused (0-ref)",
                                "Single-Use (1)"};
+  float usage_w = gui::ScaledPx(112.0f);
+  for (const char* item : usage_items) {
+    usage_w = std::max(usage_w, ImGui::CalcTextSize(item).x +
+                                    style.FramePadding.x * 2.0f +
+                                    ImGui::GetFrameHeight());
+  }
+  usage_w = std::min(usage_w, std::max(gui::ScaledPx(96.0f), avail * 0.36f));
+
+  const int active_adv = CountActiveAdvancedFilters();
+  const std::string filters_btn_lbl =
+      active_adv > 0
+          ? absl::StrFormat("Filters (%d)##InvMoreFiltersBtn", active_adv)
+          : std::string("Filters##InvMoreFiltersBtn");
+  const std::string shown_lbl =
+      absl::StrFormat("%zu shown", filtered_indices_.size());
+  const float tail_w =
+      ImGui::CalcTextSize(shown_lbl.c_str()).x +
+      ImGui::CalcTextSize(active_adv > 0 ? "Filters (5)" : "Filters").x +
+      style.FramePadding.x * 2.0f + style.ItemSpacing.x * 3.0f;
+
   int usage_idx = static_cast<int>(query_.usage);
-  ImGui::SetNextItemWidth(third);
+  ImGui::SetNextItemWidth(usage_w);
   if (ImGui::Combo("##InvUsage", &usage_idx, usage_items,
                    IM_ARRAYSIZE(usage_items))) {
     query_.usage = static_cast<zelda3::Tile16InventoryUsageFilter>(usage_idx);
     filter_dirty_ = true;
   }
 
-  // Row 2: Category | Hazard | Pin
-  ImGui::SetNextItemWidth(third);
-  const char* cat_preview =
-      query_.category.empty() ? "All Categories" : query_.category.c_str();
-  if (ImGui::BeginCombo("##InvCategory", cat_preview)) {
-    if (ImGui::Selectable("All Categories", query_.category.empty())) {
-      query_.category.clear();
-      filter_dirty_ = true;
-    }
-    if (report_.has_value()) {
-      for (const auto& cat : report_->available_categories) {
-        const bool selected = (query_.category == cat);
-        const int cnt = report_->category_counts.at(cat);
-        const std::string item = absl::StrFormat("%s (%d)", cat, cnt);
-        if (ImGui::Selectable(item.c_str(), selected)) {
-          query_.category = cat;
-          filter_dirty_ = true;
-        }
-      }
-    }
-    ImGui::EndCombo();
-  }
   ImGui::SameLine();
-
-  const char* hazard_items[] = {"All Hazards", "Any Hazard ($64/$65)",
-                                "$64 Portal Only", "$65 Minish Only",
-                                "Clean Only"};
-  int hazard_idx = static_cast<int>(query_.hazard);
-  ImGui::SetNextItemWidth(third);
-  if (ImGui::Combo("##InvHazard", &hazard_idx, hazard_items,
-                   IM_ARRAYSIZE(hazard_items))) {
-    query_.hazard = static_cast<zelda3::Tile16HazardFilter>(hazard_idx);
-    filter_dirty_ = true;
+  const float search_min = gui::ScaledPx(110.0f);
+  if (ImGui::GetContentRegionAvail().x < search_min + tail_w) {
+    ImGui::NewLine();
   }
-  ImGui::SameLine();
-
-  const char* pin_items[] = {"All Pins", "ASM-Pinned Only", "Unpinned Only"};
-  int pin_idx = static_cast<int>(query_.pin);
-  ImGui::SetNextItemWidth(third);
-  if (ImGui::Combo("##InvPins", &pin_idx, pin_items, IM_ARRAYSIZE(pin_items))) {
-    query_.pin = static_cast<zelda3::Tile16PinFilter>(pin_idx);
-    filter_dirty_ = true;
-  }
-
-  // Row 3: Search + match counter
-  ImGui::SetNextItemWidth(avail - 110.0f);
+  ImGui::SetNextItemWidth(
+      std::max(search_min, ImGui::GetContentRegionAvail().x - tail_w));
   if (ImGui::InputTextWithHint("##InvSearch",
                                tr("Search ID (0x330), label, category, pin..."),
                                search_buf_, sizeof(search_buf_))) {
     filter_dirty_ = true;
   }
   ImGui::SameLine();
-  ImGui::TextDisabled("%zu shown", filtered_indices_.size());
+  ImGui::TextDisabled("%s", shown_lbl.c_str());
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> active_guard;
+    if (show_more_filters_ || active_adv > 0) {
+      active_guard.emplace(ImGuiCol_Button,
+                           ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
+    if (ImGui::SmallButton(filters_btn_lbl.c_str())) {
+      show_more_filters_ = !show_more_filters_;
+    }
+  }
+
+  if (!show_more_filters_) {
+    return;
+  }
+
+  const int filter_cols = avail >= gui::ScaledPx(420.0f)
+                              ? 3
+                              : (avail >= gui::ScaledPx(240.0f) ? 2 : 1);
+  if (ImGui::BeginTable("##InvAdvancedFiltersGrid", filter_cols,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    const char* scope_items[] = {"Global", "Light World", "Eon Abyss (DW)",
+                                 "Special World", "Current Map"};
+    const char* sort_items[] = {"Freq High -> Low", "Freq Low -> High",
+                                "Unused (0-ref) First", "Tile ID"};
+    const char* hazard_items[] = {"All Hazards", "Any Hazard ($64/$65)",
+                                  "$64 Portal Only", "$65 Minish Only",
+                                  "Clean Only"};
+    const char* pin_items[] = {"All Pins", "ASM-Pinned Only", "Unpinned Only"};
+
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    int scope_idx = static_cast<int>(query_.scope);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##InvScope", &scope_idx, scope_items,
+                     IM_ARRAYSIZE(scope_items))) {
+      query_.scope = static_cast<zelda3::Tile16InventoryScope>(scope_idx);
+      filter_dirty_ = true;
+    }
+
+    ImGui::TableNextColumn();
+    int sort_idx = static_cast<int>(query_.sort);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##InvSort", &sort_idx, sort_items,
+                     IM_ARRAYSIZE(sort_items))) {
+      query_.sort = static_cast<zelda3::Tile16InventorySort>(sort_idx);
+      filter_dirty_ = true;
+    }
+
+    ImGui::TableNextColumn();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const char* cat_preview =
+        query_.category.empty() ? "All Categories" : query_.category.c_str();
+    if (ImGui::BeginCombo("##InvCategory", cat_preview)) {
+      if (ImGui::Selectable("All Categories", query_.category.empty())) {
+        query_.category.clear();
+        filter_dirty_ = true;
+      }
+      if (report_.has_value()) {
+        for (const auto& cat : report_->available_categories) {
+          const bool selected = (query_.category == cat);
+          const int cnt = report_->category_counts.at(cat);
+          const std::string item = absl::StrFormat("%s (%d)", cat, cnt);
+          if (ImGui::Selectable(item.c_str(), selected)) {
+            query_.category = cat;
+            filter_dirty_ = true;
+          }
+        }
+      }
+      ImGui::EndCombo();
+    }
+
+    ImGui::TableNextColumn();
+    int hazard_idx = static_cast<int>(query_.hazard);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##InvHazard", &hazard_idx, hazard_items,
+                     IM_ARRAYSIZE(hazard_items))) {
+      query_.hazard = static_cast<zelda3::Tile16HazardFilter>(hazard_idx);
+      filter_dirty_ = true;
+    }
+
+    ImGui::TableNextColumn();
+    int pin_idx = static_cast<int>(query_.pin);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##InvPins", &pin_idx, pin_items,
+                     IM_ARRAYSIZE(pin_items))) {
+      query_.pin = static_cast<zelda3::Tile16PinFilter>(pin_idx);
+      filter_dirty_ = true;
+    }
+
+    if (active_adv > 0 || search_buf_[0] != '\0' ||
+        query_.usage != zelda3::Tile16InventoryUsageFilter::kAll) {
+      ImGui::TableNextColumn();
+      if (ImGui::Button(tr("Reset Filters##InvResetFilters"),
+                        ImVec2(-FLT_MIN, 0.0f))) {
+        query_ = {};
+        search_buf_[0] = '\0';
+        filter_dirty_ = true;
+      }
+    }
+    ImGui::EndTable();
+  }
 }
 
 void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
@@ -311,26 +432,60 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
     return;
   }
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const float table_height =
-      std::max(160.0f, ImGui::GetContentRegionAvail().y - 235.0f);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float cell_pad = style.CellPadding.x * 2.0f;
+  const float reserved_below =
+      swap_section_open_ ? gui::ScaledPx(235.0f) : gui::ScaledPx(44.0f);
+  const float table_height = std::max(
+      gui::ScaledPx(160.0f), ImGui::GetContentRegionAvail().y - reserved_below);
 
+  const int col_count = show_details_ ? 7 : 4;
   const ImGuiTableFlags flags =
       ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
       ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY |
       ImGuiTableFlags_SizingStretchProp;
-  if (!ImGui::BeginTable("##Tile16InventoryTable", 7, flags,
+  if (!ImGui::BeginTable("##Tile16InventoryTable", col_count, flags,
                          ImVec2(0.0f, table_height))) {
     return;
   }
   ImGui::TableSetupScrollFreeze(0, 1);
-  ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-  ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-  ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 0.9f);
-  ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed, 46.0f);
-  ImGui::TableSetupColumn("LW/DW/SW", ImGuiTableColumnFlags_WidthFixed, 88.0f);
-  ImGui::TableSetupColumn("Badges", ImGuiTableColumnFlags_WidthFixed, 82.0f);
-  ImGui::TableSetupColumn("Swap", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+  const float id_col_w =
+      std::max(gui::ScaledPx(54.0f), ImGui::CalcTextSize("0x3FF").x + cell_pad);
+  const float refs_col_w =
+      std::max(gui::ScaledPx(46.0f), ImGui::CalcTextSize("9999").x + cell_pad);
+  const float flags_col_w = std::max(
+      gui::ScaledPx(82.0f), ImGui::CalcTextSize("$64 $65* PIN").x + cell_pad);
+  if (show_details_) {
+    const float world_col_w = std::max(
+        gui::ScaledPx(88.0f), ImGui::CalcTextSize("999/999/999").x + cell_pad);
+    const float swap_col_w = std::max(
+        gui::ScaledPx(76.0f),
+        ImGui::CalcTextSize("A").x + ImGui::CalcTextSize("B").x +
+            style.FramePadding.x * 4.0f + style.ItemSpacing.x + cell_pad);
+    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, id_col_w);
+    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch,
+                            0.9f);
+    ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed,
+                            refs_col_w);
+    ImGui::TableSetupColumn("LW/DW/SW", ImGuiTableColumnFlags_WidthFixed,
+                            world_col_w);
+    ImGui::TableSetupColumn("Badges", ImGuiTableColumnFlags_WidthFixed,
+                            flags_col_w);
+    ImGui::TableSetupColumn("Swap", ImGuiTableColumnFlags_WidthFixed,
+                            swap_col_w);
+  } else {
+    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, id_col_w);
+    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+    ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed,
+                            refs_col_w);
+    ImGui::TableSetupColumn("Flags", ImGuiTableColumnFlags_WidthFixed,
+                            flags_col_w);
+  }
   ImGui::TableHeadersRow();
+
+  const std::optional<int> first_unused = FindFirstUnusedTile16(
+      editor->tile16_usage_snapshot(), editor->current_tile16_id());
 
   ImGuiListClipper clipper;
   clipper.Begin(static_cast<int>(filtered_indices_.size()));
@@ -342,7 +497,7 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
       ImGui::TableNextRow();
       ImGui::PushID(static_cast<int>(e.tile_id));
 
-      // Col 0: Hex ID selectable
+      // Col 0: Hex ID selectable + row context menu
       ImGui::TableSetColumnIndex(0);
       const std::string id_str = absl::StrFormat("0x%03X", e.tile_id);
       if (ImGui::Selectable(id_str.c_str(), is_selected,
@@ -350,15 +505,78 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
                                 ImGuiSelectableFlags_AllowOverlap)) {
         editor->RequestTile16Selection(e.tile_id);
       }
-      if (ImGui::IsItemHovered() && !e.top_maps.empty()) {
+      if (ImGui::BeginPopupContextItem("##Tile16InvRowMenu")) {
+        if (ImGui::MenuItem(absl::StrFormat("%s %s (0x%03X)", ICON_MD_NEAR_ME,
+                                            tr("Select Tile16"), e.tile_id)
+                                .c_str())) {
+          editor->RequestTile16Selection(e.tile_id);
+        }
+        if (ImGui::MenuItem(absl::StrFormat("%s %s", ICON_MD_EDIT,
+                                            tr("Open in Tile16 Editor..."))
+                                .c_str())) {
+          editor->RequestTile16Selection(e.tile_id);
+          if (auto* wm = editor->dependencies_.window_manager) {
+            const size_t sid = wm->GetActiveSessionId();
+            wm->OpenWindowFloating(sid, OverworldPanelIds::kTile16Editor);
+            wm->MarkWindowRecentlyUsed(OverworldPanelIds::kTile16Editor);
+          }
+        }
+        if (ImGui::MenuItem(absl::StrFormat("%s %s", ICON_MD_CONTENT_COPY,
+                                            tr("Clone to Next Unused Tile"))
+                                .c_str(),
+                            nullptr, false, first_unused.has_value())) {
+          editor->RequestTile16Selection(e.tile_id);
+          editor->status_ = editor->CloneTile16ToFirstUnused();
+          inventory_dirty_ = true;
+        }
+        if (!e.top_maps.empty()) {
+          const int top_map_id = e.top_maps.front().first;
+          if (ImGui::MenuItem(absl::StrFormat("%s %s ($%02X)", ICON_MD_PLACE,
+                                              tr("Jump to Top Map"), top_map_id)
+                                  .c_str())) {
+            editor->JumpToMap(top_map_id);
+          }
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(absl::StrFormat("%s %s", ICON_MD_SWAP_HORIZ,
+                                            tr("Set as Swap Source A"))
+                                .c_str())) {
+          swap_tile_a_ = e.tile_id;
+          override_safety_guard_ = false;
+          swap_section_open_requested_ = true;
+        }
+        if (ImGui::MenuItem(absl::StrFormat("%s %s", ICON_MD_SWAP_HORIZ,
+                                            tr("Set as Swap Target B"))
+                                .c_str())) {
+          swap_tile_b_ = e.tile_id;
+          override_safety_guard_ = false;
+          swap_section_open_requested_ = true;
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(absl::StrFormat("%s %s (%s)", ICON_MD_CONTENT_COPY,
+                                            tr("Copy Tile ID"), id_str)
+                                .c_str())) {
+          ImGui::SetClipboardText(id_str.c_str());
+        }
+        ImGui::EndPopup();
+      }
+      if (ImGui::IsItemHovered() &&
+          (!e.top_maps.empty() || !e.category.empty() ||
+           !e.pin_sources.empty())) {
         std::vector<std::string> map_tags;
         for (const auto& [mid, cnt] : e.top_maps) {
           map_tags.push_back(absl::StrFormat("$%02X(%d)", mid, cnt));
         }
         ImGui::SetTooltip(
-            "Top maps: %s\nTileTypes: %02X %02X %02X %02X%s",
-            absl::StrJoin(map_tags, ", ").c_str(), e.tile_types[0],
-            e.tile_types[1], e.tile_types[2], e.tile_types[3],
+            "%s%sTop maps: %s\nTileTypes: %02X %02X %02X %02X%s",
+            e.category.empty()
+                ? ""
+                : absl::StrFormat("Category: %s\n", e.category).c_str(),
+            absl::StrFormat("LW/DW/SW: %d/%d/%d\n", e.world_counts[0],
+                            e.world_counts[1], e.world_counts[2])
+                .c_str(),
+            map_tags.empty() ? "none" : absl::StrJoin(map_tags, ", ").c_str(),
+            e.tile_types[0], e.tile_types[1], e.tile_types[2], e.tile_types[3],
             e.pin_sources.empty()
                 ? ""
                 : ("\nPins: " + absl::StrJoin(e.pin_sources, ", ")).c_str());
@@ -368,12 +586,14 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
       ImGui::TableSetColumnIndex(1);
       ImGui::TextUnformatted(e.label.c_str());
 
-      // Col 2: Category
-      ImGui::TableSetColumnIndex(2);
-      ImGui::TextDisabled("%s", e.category.c_str());
+      if (show_details_) {
+        // Col 2: Category
+        ImGui::TableSetColumnIndex(2);
+        ImGui::TextDisabled("%s", e.category.c_str());
+      }
 
-      // Col 3: Scoped count
-      ImGui::TableSetColumnIndex(3);
+      // Refs column (Col 2 compact / Col 3 details)
+      ImGui::TableSetColumnIndex(show_details_ ? 3 : 2);
       const int scoped = e.CountForScope(query_.scope);
       if (scoped == 0) {
         ImGui::TextDisabled("0");
@@ -381,13 +601,15 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
         ImGui::Text("%d", scoped);
       }
 
-      // Col 4: Per-world breakdown
-      ImGui::TableSetColumnIndex(4);
-      ImGui::TextDisabled("%d/%d/%d", e.world_counts[0], e.world_counts[1],
-                          e.world_counts[2]);
+      if (show_details_) {
+        // Col 4: Per-world breakdown
+        ImGui::TableSetColumnIndex(4);
+        ImGui::TextDisabled("%d/%d/%d", e.world_counts[0], e.world_counts[1],
+                            e.world_counts[2]);
+      }
 
-      // Col 5: Hazard & ASM-pin badges
-      ImGui::TableSetColumnIndex(5);
+      // Flags/Badges column (Col 3 compact / Col 5 details)
+      ImGui::TableSetColumnIndex(show_details_ ? 5 : 3);
       bool any_badge = false;
       if (e.hazard_portal_64) {
         ImGui::TextColored(gui::ConvertColorToImVec4(theme.accent), "$64");
@@ -410,16 +632,20 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
         ImGui::TextDisabled("-");
       }
 
-      // Col 6: Quick assign to Swap A / B
-      ImGui::TableSetColumnIndex(6);
-      if (ImGui::SmallButton("A##SetA")) {
-        swap_tile_a_ = e.tile_id;
-        override_safety_guard_ = false;
-      }
-      ImGui::SameLine();
-      if (ImGui::SmallButton("B##SetB")) {
-        swap_tile_b_ = e.tile_id;
-        override_safety_guard_ = false;
+      if (show_details_) {
+        // Col 6: Quick assign to Swap A / B
+        ImGui::TableSetColumnIndex(6);
+        if (ImGui::SmallButton("A##SetA")) {
+          swap_tile_a_ = e.tile_id;
+          override_safety_guard_ = false;
+          swap_section_open_requested_ = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("B##SetB")) {
+          swap_tile_b_ = e.tile_id;
+          override_safety_guard_ = false;
+          swap_section_open_requested_ = true;
+        }
       }
 
       ImGui::PopID();
@@ -429,11 +655,27 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
 }
 
 void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
-  ImGui::Text("%s %s", ICON_MD_SWAP_HORIZ,
-              tr("Safe Tile16 Swap / Replace / Relocate"));
+  if (swap_section_open_requested_) {
+    ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+    swap_section_open_requested_ = false;
+  }
+  const std::string swap_header = absl::StrFormat(
+      "%s %s (0x%03X / 0x%03X)###Tile16SwapTool", ICON_MD_SWAP_HORIZ,
+      tr("Swap / Replace / Relocate"), swap_tile_a_, swap_tile_b_);
+  swap_section_open_ = ImGui::CollapsingHeader(swap_header.c_str());
+  if (!swap_section_open_) {
+    return;
+  }
 
-  // Source A & Target B inputs
-  ImGui::SetNextItemWidth(76.0f);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const float hex_w =
+      std::max(gui::ScaledPx(76.0f), ImGui::CalcTextSize("0x3FF").x +
+                                         style.FramePadding.x * 2.0f +
+                                         gui::ScaledPx(8.0f));
+
+  // Source A & Target B inputs (wrap B onto a second line on narrow sidebars)
+  ImGui::SetNextItemWidth(hex_w);
   if (ImGui::InputInt("A (hex)##SwapA", &swap_tile_a_, 0, 0,
                       ImGuiInputTextFlags_CharsHexadecimal)) {
     swap_tile_a_ = std::clamp(swap_tile_a_, 0, kMaxTile16Id);
@@ -444,8 +686,10 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
     swap_tile_a_ = std::clamp(editor->current_tile16_id(), 0, kMaxTile16Id);
     override_safety_guard_ = false;
   }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(76.0f);
+  if (avail >= gui::ScaledPx(420.0f)) {
+    ImGui::SameLine();
+  }
+  ImGui::SetNextItemWidth(hex_w);
   if (ImGui::InputInt("B (hex)##SwapB", &swap_tile_b_, 0, 0,
                       ImGuiInputTextFlags_CharsHexadecimal)) {
     swap_tile_b_ = std::clamp(swap_tile_b_, 0, kMaxTile16Id);
@@ -470,15 +714,29 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
   const char* mode_items[] = {
       "Swap A <-> B (Defs + Map Refs)", "Swap Definitions Only (A <-> B)",
       "Remap References Only (A -> B)", "Relocate (Copy Def A->B + Remap)"};
-  ImGui::SetNextItemWidth(240.0f);
+  const char* scope_items[] = {"Current Map", "Current World", "All Worlds"};
+  float scope_w = gui::ScaledPx(130.0f);
+  for (const char* s : scope_items) {
+    scope_w = std::max(scope_w, ImGui::CalcTextSize(s).x +
+                                    style.FramePadding.x * 2.0f +
+                                    ImGui::GetFrameHeight());
+  }
+  const bool stack_mode_scope = avail < gui::ScaledPx(360.0f);
+  const float mode_w = stack_mode_scope
+                           ? avail
+                           : std::max(gui::ScaledPx(160.0f),
+                                      avail - scope_w - style.ItemSpacing.x);
+  ImGui::SetNextItemWidth(mode_w);
   if (ImGui::Combo("##SwapMode", &swap_mode_idx_, mode_items,
                    IM_ARRAYSIZE(mode_items))) {
     override_safety_guard_ = false;
   }
-  ImGui::SameLine();
-
-  const char* scope_items[] = {"Current Map", "Current World", "All Worlds"};
-  ImGui::SetNextItemWidth(130.0f);
+  if (!stack_mode_scope) {
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(scope_w);
+  } else {
+    ImGui::SetNextItemWidth(avail);
+  }
   if (ImGui::Combo("##SwapScope", &swap_scope_idx_, scope_items,
                    IM_ARRAYSIZE(scope_items))) {
     override_safety_guard_ = false;

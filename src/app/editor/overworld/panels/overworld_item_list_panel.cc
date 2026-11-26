@@ -11,6 +11,7 @@
 #include "app/editor/overworld/panels/overworld_panel_access.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
@@ -93,8 +94,16 @@ void OverworldItemListPanel::Draw(bool* p_open) {
   ImGui::SameLine();
   ImGui::Checkbox(tr("Map"), &current_map_only_);
 
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float avail = ImGui::GetContentRegionAvail().x;
   const char* sort_modes[] = {"Map + Position", "Item ID", "Name"};
-  ImGui::SetNextItemWidth(180.0f);
+  float sort_w = gui::ScaledPx(180.0f);
+  for (const char* mode : sort_modes) {
+    sort_w = std::max(sort_w, ImGui::CalcTextSize(mode).x +
+                                  style.FramePadding.x * 2.0f +
+                                  ImGui::GetFrameHeight());
+  }
+  ImGui::SetNextItemWidth(std::min(sort_w, avail));
   ImGui::Combo(tr("Sort"), &sort_mode_, sort_modes, IM_ARRAYSIZE(sort_modes));
 
   const std::string lowered_filter = ToLower(std::string(filter_buffer_));
@@ -173,19 +182,29 @@ void OverworldItemListPanel::Draw(bool* p_open) {
 
   {
     gui::DisabledScope disabled(!has_selection);
-    if (ImGui::Button(ICON_MD_CONTENT_COPY " Duplicate",
-                      ImVec2(120.0f, 0.0f))) {
+    const char* dup_lbl = ICON_MD_CONTENT_COPY " Duplicate";
+    const float dup_w =
+        std::max(gui::ScaledPx(120.0f),
+                 ImGui::CalcTextSize(dup_lbl).x + style.FramePadding.x * 2.0f);
+    if (ImGui::Button(dup_lbl, ImVec2(dup_w, 0.0f))) {
       ow_editor->DuplicateSelectedItem();
       selected_item = ow_editor->GetSelectedItem();
     }
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_DELETE " Delete", ImVec2(96.0f, 0.0f))) {
+    const char* del_lbl = ICON_MD_DELETE " Delete";
+    const float del_w =
+        std::max(gui::ScaledPx(96.0f),
+                 ImGui::CalcTextSize(del_lbl).x + style.FramePadding.x * 2.0f);
+    if (ImGui::Button(del_lbl, ImVec2(del_w, 0.0f))) {
       ow_editor->DeleteSelectedItem();
       selected_item = ow_editor->GetSelectedItem();
     }
   }
 
   ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x < gui::ScaledPx(120.0f)) {
+    ImGui::NewLine();
+  }
   if (selected_item) {
     ImGui::TextDisabled(tr("Selected: 0x%02X @ (%d,%d)"),
                         static_cast<int>(selected_item->id_), selected_item->x_,
@@ -194,10 +213,15 @@ void OverworldItemListPanel::Draw(bool* p_open) {
     ImGui::TextDisabled(tr("No item selected"));
   }
 
-  ImGui::TextDisabled(tr(
-      "Shortcuts: Ctrl+D duplicate, arrows nudge, Shift+arrows nudge by 16px"));
   ImGui::TextDisabled(tr("Total: %zu | Visible: %zu"), items->size(),
                       filtered_indices.size());
+  ImGui::SameLine();
+  ImGui::TextDisabled("(?)");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("Shortcuts: Ctrl+D duplicate, arrows nudge, Shift+arrows "
+                 "nudge by 16px"));
+  }
 
   if (ImGui::BeginTable("##OverworldItemListTable", 6,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -205,19 +229,31 @@ void OverworldItemListPanel::Draw(bool* p_open) {
                             ImGuiTableFlags_SizingStretchProp |
                             ImGuiTableFlags_ScrollY,
                         ImVec2(0.0f, 0.0f))) {
-    ImGui::TableSetupColumn(gui::ColumnLabel("", "select").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 30.0f);
+    const float cell_pad = style.CellPadding.x * 2.0f;
+    ImGui::TableSetupColumn(
+        gui::ColumnLabel("", "select").c_str(),
+        ImGuiTableColumnFlags_WidthFixed,
+        std::max(gui::ScaledPx(30.0f), ImGui::GetFrameHeight() + cell_pad));
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 42.0f);
+                            ImGuiTableColumnFlags_WidthFixed,
+                            std::max(gui::ScaledPx(42.0f),
+                                     ImGui::CalcTextSize("0xFF").x + cell_pad));
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
                             ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Map"), "map").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 54.0f);
+                            ImGuiTableColumnFlags_WidthFixed,
+                            std::max(gui::ScaledPx(54.0f),
+                                     ImGui::CalcTextSize("0xFF").x + cell_pad));
     ImGui::TableSetupColumn(
         gui::ColumnLabel(tr("World XY"), "world_xy").c_str(),
-        ImGuiTableColumnFlags_WidthFixed, 118.0f);
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Game XY"), "game_xy").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 86.0f);
+        ImGuiTableColumnFlags_WidthFixed,
+        std::max(gui::ScaledPx(118.0f),
+                 ImGui::CalcTextSize("4096, 4096").x + cell_pad));
+    ImGui::TableSetupColumn(
+        gui::ColumnLabel(tr("Game XY"), "game_xy").c_str(),
+        ImGuiTableColumnFlags_WidthFixed,
+        std::max(gui::ScaledPx(86.0f),
+                 ImGui::CalcTextSize("63, 63").x + cell_pad));
     ImGui::TableHeadersRow();
 
     for (size_t visible_row = 0; visible_row < filtered_indices.size();

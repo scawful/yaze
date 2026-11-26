@@ -37,6 +37,12 @@ class Tile16InventoryPanel : public EditorPanel {
 
   void Draw(bool* p_open) override;
 
+  bool show_details() const { return show_details_; }
+  bool show_more_filters() const { return show_more_filters_; }
+  bool swap_section_open() const { return swap_section_open_; }
+  int swap_tile_a() const { return swap_tile_a_; }
+  int swap_tile_b() const { return swap_tile_b_; }
+
  private:
   void RebuildInventory(OverworldEditor* editor);
   void RebuildFilteredOrder();
@@ -44,6 +50,7 @@ class Tile16InventoryPanel : public EditorPanel {
   void DrawFilterControls(OverworldEditor* editor);
   void DrawInventoryTable(OverworldEditor* editor);
   void DrawSwapTool(OverworldEditor* editor);
+  int CountActiveAdvancedFilters() const;
 
   // Cached report & invalidation key
   std::optional<zelda3::Tile16InventoryReport> report_;
@@ -62,6 +69,12 @@ class Tile16InventoryPanel : public EditorPanel {
   char search_buf_[96] = {};
   char catalog_path_buf_[256] = {};
   std::string catalog_status_;
+
+  // Progressive disclosure toggles
+  bool show_details_ = false;
+  bool show_more_filters_ = false;
+  bool swap_section_open_ = false;
+  bool swap_section_open_requested_ = false;
 
   // Swap / Replace / Relocate state
   int swap_tile_a_ = 0;

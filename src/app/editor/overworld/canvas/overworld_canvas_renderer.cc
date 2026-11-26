@@ -207,7 +207,10 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     ImGui::SameLine();
     ImGui::TextDisabled("Sprite lists and area overlays unavailable");
     int map_id = editor_->current_map_;
-    ImGui::SetNextItemWidth(210.0f);
+    ImGui::SetNextItemWidth(
+        std::min(gui::ScaledPx(210.0f),
+                 std::max(gui::ScaledPx(110.0f),
+                          ImGui::GetContentRegionAvail().x * 0.40f)));
     if (ImGui::SliderInt("Inspect map", &map_id, 0x80, 0xBF, "0x%02X")) {
       editor_->JumpToMap(map_id);
     }
@@ -2373,7 +2376,10 @@ void OverworldCanvasRenderer::DrawV3Settings() {
     selected_area_size_ = last_map_area_size_;
   }
   const char* area_size_labels[] = {"Small", "Wide", "Tall", "Large"};
-  ImGui::SetNextItemWidth(220.0f);
+  ImGui::SetNextItemWidth(
+      std::min(gui::ScaledPx(220.0f),
+               std::max(gui::ScaledPx(110.0f),
+                        ImGui::GetContentRegionAvail().x * 0.65f)));
   ImGui::Combo(tr("Area Size"), &selected_area_size_, area_size_labels,
                IM_ARRAYSIZE(area_size_labels));
 
