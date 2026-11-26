@@ -24,6 +24,17 @@ struct WaterFillZoneEntry {
   std::vector<uint16_t> fill_offsets;  // Each offset = Y*64 + X (0..4095)
 };
 
+struct WaterFillTilePoint {
+  int x = 0;
+  int y = 0;
+};
+
+// fill_offsets are Y*64 + X on the 64x64 room grid.
+inline WaterFillTilePoint WaterFillOffsetToPoint(uint16_t offset) {
+  return WaterFillTilePoint{static_cast<int>(offset % 64),
+                            static_cast<int>(offset / 64)};
+}
+
 // Load the editor-authored water fill table from the reserved ROM region.
 // Accepts legacy byte counts and v2 word counts (header bit 7).
 // Returns an empty list if the table is not present.

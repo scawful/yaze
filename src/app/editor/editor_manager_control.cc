@@ -818,10 +818,18 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           response["found"] = true;
           response["sram_bit_mask"] = zone->sram_bit_mask;
           response["tile_count"] = static_cast<int>(zone->fill_offsets.size());
+          auto tiles = json::array();
+          for (const uint16_t offset : zone->fill_offsets) {
+            const auto point = zelda3::WaterFillOffsetToPoint(offset);
+            tiles.push_back(
+                {{"x", point.x}, {"y", point.y}, {"offset", offset}});
+          }
+          response["tiles"] = std::move(tiles);
         } else {
           response["room_id"] = room_id;
           response["found"] = false;
           response["tile_count"] = 0;
+          response["tiles"] = json::array();
         }
       } else {
         const auto map =

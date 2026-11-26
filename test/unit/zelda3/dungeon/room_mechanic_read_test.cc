@@ -48,5 +48,17 @@ TEST(RoomMechanicReadTest, FindsTheWaterZoneForOneRoom) {
   EXPECT_EQ(FindWaterFillZoneForRoom(zones, 0x30), nullptr);
 }
 
+TEST(RoomMechanicReadTest, DecodesWaterFillOffsetsOntoTheRoomGrid) {
+  const auto origin = WaterFillOffsetToPoint(0);
+  EXPECT_EQ(origin.x, 0);
+  EXPECT_EQ(origin.y, 0);
+  const auto tile = WaterFillOffsetToPoint(2 * 64 + 3);
+  EXPECT_EQ(tile.x, 3);
+  EXPECT_EQ(tile.y, 2);
+  const auto corner = WaterFillOffsetToPoint(63 * 64 + 63);
+  EXPECT_EQ(corner.x, 63);
+  EXPECT_EQ(corner.y, 63);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3
