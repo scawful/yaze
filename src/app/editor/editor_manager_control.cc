@@ -94,6 +94,16 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     response["http_status"] = code;
     response["error"] = message;
   };
+  // Outside a frame, editor.switch can defer the visible editor. Inside a
+  // frame, a selection command has to leave that editor current.
+  auto editor_is_current = [&](EditorType type) {
+    const ImGuiContext* ctx = ImGui::GetCurrentContext();
+    if (ctx == nullptr || !ctx->WithinFrameScope) {
+      return true;
+    }
+    const auto* current = GetCurrentEditor();
+    return current != nullptr && current->type() == type;
+  };
   try {
     const auto body = json::parse(request);
     const std::string command = body.at("command").get<std::string>();
@@ -1241,6 +1251,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             if (graphics->state().current_sheet_id !=
                 static_cast<uint16_t>(*sheet_id)) {
               fail(422, "Graphics sheet selection did not complete");
+            } else if (!editor_is_current(EditorType::kGraphics)) {
+              fail(422, "Graphics editor did not become current");
             } else {
               response["sheet_id"] = *sheet_id;
               response["current_sheet_id"] = graphics->state().current_sheet_id;
@@ -1283,6 +1295,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               fail(422, "Custom asset selection did not complete");
             } else if (!page_matches) {
               fail(422, "Custom asset page did not open");
+            } else if (!editor_is_current(EditorType::kGraphics)) {
+              fail(422, "Graphics editor did not become current");
             } else {
               response["asset_id"] = asset_id;
               if (browser_matches) {
@@ -1321,6 +1335,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             const auto form = panel->selected_form();
             if (form.index != form_index) {
               fail(422, "Form selection did not complete");
+            } else if (!editor_is_current(EditorType::kGraphics)) {
+              fail(422, "Graphics editor did not become current");
             } else {
               response["form_index"] = form.index;
               response["selected_form_index"] = form.index;
@@ -1362,6 +1378,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             const int selected = sprite->selected_directory_sprite();
             if (selected != target_id) {
               fail(422, "Sprite selection did not complete");
+            } else if (!editor_is_current(EditorType::kSprite)) {
+              fail(422, "Sprite editor did not become current");
             } else {
               response["sprite_id"] = target_id;
               response["selected_sprite_id"] = selected;
