@@ -814,8 +814,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               } else if (!editor_is_current(EditorType::kDungeon)) {
                 fail(422, "Dungeon editor did not become current");
               } else {
-                response["room"] = dungeon->current_room_id();
-                response["mode"] = mode_str;
+                const size_t sid = GetCurrentSessionId();
+                window_manager_.OpenWindow(sid, "dungeon.workbench");
+                if (!window_manager_.IsWindowOpen("dungeon.workbench")) {
+                  fail(422, "Dungeon workbench did not open");
+                } else {
+                  response["room"] = dungeon->current_room_id();
+                  response["mode"] = mode_str;
+                }
               }
             }
           } else {
