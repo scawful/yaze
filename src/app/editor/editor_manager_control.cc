@@ -1336,22 +1336,24 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["file_count"] = static_cast<int>(files.size());
         response["filenames"] = files;
         response["admitted"] = state.source_declared_counts.contains(object_id);
-        response["source_filenames"] = json::array();
-        response["source_file_count"] = 0;
+        response["source_read"] = false;
         if (current_project_.project_opened() &&
             !current_project_.code_folder.empty()) {
           const auto tables = zelda3::LoadCustomObjectHandlerSource(
               current_project_.GetAbsolutePath(current_project_.code_folder));
           if (!tables.ok()) {
-            // A zero count means the source was read and listed nothing.
-            // A failed read must not look like that empty list.
-            response.erase("source_filenames");
-            response.erase("source_file_count");
             response["source_error"] = std::string(tables.status().message());
-          } else if (const auto* table = tables->Find(object_id)) {
-            const auto names = zelda3::CustomObjectSourceFilenames(*table);
-            response["source_filenames"] = names;
-            response["source_file_count"] = static_cast<int>(names.size());
+          } else {
+            response["source_read"] = true;
+            response["source_filenames"] = json::array();
+            response["source_file_count"] = 0;
+            response["source_object_found"] = false;
+            if (const auto* table = tables->Find(object_id)) {
+              const auto names = zelda3::CustomObjectSourceFilenames(*table);
+              response["source_filenames"] = names;
+              response["source_file_count"] = static_cast<int>(names.size());
+              response["source_object_found"] = true;
+            }
           }
         }
       }
