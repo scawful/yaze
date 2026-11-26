@@ -1,0 +1,40 @@
+#include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/track_collision_generator.h"
+#include "zelda3/dungeon/water_fill_zone.h"
+
+#include "gtest/gtest.h"
+
+namespace yaze::zelda3 {
+namespace {
+
+TEST(RoomMechanicReadTest, ListsOnlyMinecartCollisionTiles) {
+  EXPECT_TRUE(IsMinecartTrackCollisionTile(0xB0));
+  EXPECT_TRUE(IsMinecartTrackCollisionTile(0xD3));
+  EXPECT_FALSE(IsMinecartTrackCollisionTile(0x00));
+  EXPECT_FALSE(IsMinecartTrackCollisionTile(0xAF));
+
+  CustomCollisionMap map;
+  map.has_data = true;
+  map.tiles[2 * 64 + 3] = 0xB0;
+  map.tiles[4 * 64 + 5] = 0x01;
+  const auto tiles = ListMinecartTrackTiles(map);
+  ASSERT_EQ(tiles.size(), 1u);
+  EXPECT_EQ(tiles[0].x, 3);
+  EXPECT_EQ(tiles[0].y, 2);
+  EXPECT_EQ(tiles[0].value, 0xB0);
+}
+
+TEST(RoomMechanicReadTest, FindsTheWaterZoneForOneRoom) {
+  const std::vector<WaterFillZoneEntry> zones = {
+      {0x10, 0x01, {1, 2}},
+      {0x20, 0x02, {3}},
+  };
+  const auto* found = FindWaterFillZoneForRoom(zones, 0x20);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(found->sram_bit_mask, 0x02);
+  EXPECT_EQ(found->fill_offsets.size(), 1u);
+  EXPECT_EQ(FindWaterFillZoneForRoom(zones, 0x30), nullptr);
+}
+
+}  // namespace
+}  // namespace yaze::zelda3

@@ -45,6 +45,37 @@ enum class TrackTileType : uint8_t {
   SwitchBR = 0xD3,
 };
 
+inline bool IsMinecartTrackCollisionTile(uint8_t value) {
+  return (value >= static_cast<uint8_t>(TrackTileType::HorizStraight) &&
+          value <= static_cast<uint8_t>(TrackTileType::TJuncWest)) ||
+         (value >= static_cast<uint8_t>(TrackTileType::SwitchTL) &&
+          value <= static_cast<uint8_t>(TrackTileType::SwitchBR));
+}
+
+struct MinecartTrackTileRead {
+  int x = 0;
+  int y = 0;
+  uint8_t value = 0;
+};
+
+inline std::vector<MinecartTrackTileRead> ListMinecartTrackTiles(
+    const CustomCollisionMap& map) {
+  std::vector<MinecartTrackTileRead> tiles;
+  if (!map.has_data) {
+    return tiles;
+  }
+  constexpr int kWidth = 64;
+  for (int y = 0; y < kWidth; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      const uint8_t value = map.tiles[static_cast<size_t>(y * kWidth + x)];
+      if (IsMinecartTrackCollisionTile(value)) {
+        tiles.push_back({x, y, value});
+      }
+    }
+  }
+  return tiles;
+}
+
 struct TrackCollisionResult {
   int room_id = 0;
   CustomCollisionMap collision_map;

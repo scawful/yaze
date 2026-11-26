@@ -47,9 +47,12 @@
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
+#include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/track_collision_generator.h"
+#include "zelda3/dungeon/water_fill_zone.h"
 #endif
 
 namespace yaze {
@@ -733,6 +736,52 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           response["entrances"] = census.entrances;
           response["sprites"] = census.sprites;
           response["items"] = census.items;
+        }
+      }
+    } else if (command == "dungeon.minecart.read" ||
+               command == "dungeon.water.read") {
+      const int room_id = RequireStrictIntArg(body, "room_id");
+      if (room_id < 0) {
+        fail(400, "room_id must be >= 0");
+      } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
+        fail(409, "No ROM loaded");
+      } else if (command == "dungeon.water.read") {
+        const auto zones = zelda3::LoadWaterFillTable(GetCurrentRom());
+        if (!zones.ok()) {
+          fail(absl::IsOutOfRange(zones.status())
+                   ? 400
+                   : HttpStatusForAbsl(zones.status()),
+               std::string(zones.status().message()));
+        } else if (const auto* zone =
+                       zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
+          response["room_id"] = room_id;
+          response["found"] = true;
+          response["sram_bit_mask"] = zone->sram_bit_mask;
+          response["tile_count"] = static_cast<int>(zone->fill_offsets.size());
+        } else {
+          response["room_id"] = room_id;
+          response["found"] = false;
+          response["tile_count"] = 0;
+        }
+      } else {
+        const auto map =
+            zelda3::LoadCustomCollisionMap(GetCurrentRom(), room_id);
+        if (!map.ok()) {
+          fail(absl::IsOutOfRange(map.status())
+                   ? 400
+                   : HttpStatusForAbsl(map.status()),
+               std::string(map.status().message()));
+        } else {
+          const auto tiles = zelda3::ListMinecartTrackTiles(*map);
+          response["room_id"] = room_id;
+          response["has_custom_collision_data"] = map->has_data;
+          response["tile_count"] = static_cast<int>(tiles.size());
+          auto tile_json = json::array();
+          for (const auto& tile : tiles) {
+            tile_json.push_back(
+                {{"x", tile.x}, {"y", tile.y}, {"value", tile.value}});
+          }
+          response["tiles"] = std::move(tile_json);
         }
       }
     } else if (command == "graphics.select") {

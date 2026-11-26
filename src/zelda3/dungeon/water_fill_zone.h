@@ -29,6 +29,16 @@ struct WaterFillZoneEntry {
 // Returns an empty list if the table is not present.
 absl::StatusOr<std::vector<WaterFillZoneEntry>> LoadWaterFillTable(Rom* rom);
 
+inline const WaterFillZoneEntry* FindWaterFillZoneForRoom(
+    const std::vector<WaterFillZoneEntry>& zones, int room_id) {
+  for (const WaterFillZoneEntry& zone : zones) {
+    if (zone.room_id == room_id) {
+      return &zone;
+    }
+  }
+  return nullptr;
+}
+
 // Write the editor-authored water fill table into the reserved ROM region.
 // Defaults to legacy byte counts. V2 must be selected by a caller whose project
 // declares ENABLE_WATER_FILL_V2; it also preserves an explicitly empty zone set.

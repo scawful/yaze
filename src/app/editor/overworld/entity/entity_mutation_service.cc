@@ -37,7 +37,7 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
   }
   for (int state = 0; state < 3; ++state) {
     for (const auto& sprite : overworld.sprites(state)) {
-      if (sprite.map_id_ == map_id) {
+      if (sprite.map_id() == map_id) {
         ++census.sprites;
       }
     }

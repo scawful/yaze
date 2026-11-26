@@ -421,6 +421,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/theme_generator_test.cc
     unit/editor/overworld_entity_marker_color_test.cc
     unit/editor/tail_map_entity_status_test.cc
+    unit/zelda3/dungeon/room_mechanic_read_test.cc
     unit/editor/overworld_entity_renderer_test.cc
     unit/editor/overworld_flight_path_editor_test.cc
     unit/editor/fly_location_layer_test.cc

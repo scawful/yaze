@@ -20,9 +20,9 @@ TEST(TailMapEntityStatusTest, LimitationMatchesTheWorkbenchCopy) {
 TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   zelda3::Overworld overworld(nullptr);
   zelda3::Sprite on_tail(0x01, 1, 2, 0, 0, false);
-  on_tail.map_id_ = 0xA0;
+  on_tail.SetOverworldArea(0xA0, 1, 2);
   zelda3::Sprite elsewhere(0x02, 1, 2, 0, 0, false);
-  elsewhere.map_id_ = 0x01;
+  elsewhere.SetOverworldArea(0x01, 1, 2);
   overworld.mutable_sprites(0)->push_back(on_tail);
   overworld.mutable_sprites(1)->push_back(elsewhere);
 

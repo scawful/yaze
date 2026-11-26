@@ -365,7 +365,7 @@ absl::Status DungeonMinecartAuditCommandHandler::Execute(
 namespace {
 
 bool IsTrackTile(uint8_t v) {
-  return (v >= 0xB0 && v <= 0xBE) || (v >= 0xD0 && v <= 0xD3);
+  return zelda3::IsMinecartTrackCollisionTile(v);
 }
 
 std::string TrackTileTypeName(uint8_t v) {
