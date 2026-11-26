@@ -768,21 +768,23 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         if (id == "agent.review_boards" && agent_ui_) {
           agent_ui_->SetProjectContext(&current_project_);
         }
-        bool focused = false;
-        if (focus && ImGui::GetCurrentContext() != nullptr) {
-          const std::string title =
-              window_manager_.GetWorkspaceWindowName(sid, id);
-          if (!title.empty()) {
-            ImGui::SetWindowFocus(title.c_str());
-            focused = true;
-          }
-        }
-        response["panel"] = id;
-        response["focus"] = focus;
-        response["focused"] = focused;
-        response["panel_visible"] = window_manager_.IsWindowOpen(id);
-        if (!response["panel_visible"].get<bool>()) {
+        const bool visible = window_manager_.IsWindowOpen(id);
+        if (!visible) {
           fail(409, "Panel did not open");
+        } else {
+          bool focused = false;
+          if (focus && ImGui::GetCurrentContext() != nullptr) {
+            const std::string title =
+                window_manager_.GetWorkspaceWindowName(sid, id);
+            if (!title.empty()) {
+              ImGui::SetWindowFocus(title.c_str());
+              focused = true;
+            }
+          }
+          response["panel"] = id;
+          response["focus"] = focus;
+          response["focused"] = focused;
+          response["panel_visible"] = true;
         }
       }
     } else if (command == "editor.switch") {
