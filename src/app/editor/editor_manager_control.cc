@@ -1213,10 +1213,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                             zelda3::Room::WallKitPreviewMode::kAuto, 0);
                       }
                     }
-                    (void)zelda3::ApplyWallKitPreviewToRoom(room, request);
-                    response["kit_id"] = kit_id;
-                    if (profile_id.has_value()) {
-                      response["profile_id"] = *profile_id;
+                    const auto preview =
+                        zelda3::ApplyWallKitPreviewToRoom(room, request);
+                    if (!preview.graphics_status.ok()) {
+                      fail(HttpStatusForAbsl(preview.graphics_status),
+                           std::string(preview.graphics_status.message()));
+                    } else {
+                      response["kit_id"] = kit_id;
+                      response["applied_words"] = preview.applied_words;
+                      if (!preview.notes.empty()) {
+                        response["notes"] = preview.notes;
+                      }
+                      if (profile_id.has_value()) {
+                        response["profile_id"] = *profile_id;
+                      }
                     }
                   }
                 }
