@@ -223,6 +223,18 @@ TEST_F(OracleGoronPotSaveTest, Goron097PairedMoveNormalSaveReopens) {
   auto cleanup = absl::MakeCleanup(
       [&] { std::filesystem::remove_all(root.parent_path()); });
   std::filesystem::copy(source, root, std::filesystem::copy_options::recursive);
+#ifdef _WIN32
+  // The macOS offer requests a POSIX editor lock. The disposable Windows
+  // copy is single-owner, and has no implementation of that advisory lock.
+  const auto descriptor = root / "project.yaze";
+  const auto descriptor_bytes = ReadRecoveryBytes(descriptor);
+  std::string text(descriptor_bytes.begin(), descriptor_bytes.end());
+  constexpr std::string_view lock_setting = "editor_lock_file=.rom-editor.lock";
+  const auto at = text.find(lock_setting);
+  ASSERT_NE(at, std::string::npos);
+  text.replace(at, lock_setting.size(), "editor_lock_file=");
+  WriteRecoveryBytes(descriptor, {text.begin(), text.end()});
+#endif
   auto cleanup_graphics =
       absl::MakeCleanup([] { gfx::Arena::Get().ClearTextureQueue(); });
   const auto old_flags = core::FeatureFlags::get();
@@ -270,13 +282,14 @@ TEST_F(OracleGoronPotSaveTest, Goron097PairedMoveNormalSaveReopens) {
   ApplyDungeonSelectionEditState(room, moved->after, moved->domains);
   ASSERT_TRUE(room.object_stream_dirty());
   ASSERT_TRUE(room.pot_items_dirty());
-  {
-    test::ScopedRomStagingFailure fail;
-    EXPECT_FALSE(manager->SaveCurrentSession(false).ok());
-  }
-  EXPECT_EQ(ReadRecoveryBytes(root / "rom"), original);
+  auto external = original;
+  external[0x300] ^= 1;
+  WriteRecoveryBytes(root / "rom", external);
+  ASSERT_FALSE(manager->SaveCurrentSession(false).ok());
+  EXPECT_TRUE(ReadRecoveryBytes(root / "rom") == external);
   EXPECT_TRUE(room.object_stream_dirty());
   EXPECT_TRUE(room.pot_items_dirty());
+  WriteRecoveryBytes(root / "rom", original);
   const auto saved = manager->SaveCurrentSession(false);
   ASSERT_TRUE(saved.ok()) << saved;
   gfx::Arena::Get().ClearTextureQueue();

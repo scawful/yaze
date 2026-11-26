@@ -1529,13 +1529,16 @@ TEST_F(CoordinatedSourceSaveTest, NativeMovedPotRetriesAndReopens) {
   room.GetPotItems().front().position = 0x0F34;
   room.MarkPotItemsDirty();
 
+  // Source-backed projects publish the ROM and descriptor together. Conflict
+  // with the loaded disk baseline after the candidate has been serialized.
   const auto before = ReadText(source_);
-  {
-    test::ScopedRomStagingFailure fault;
-    EXPECT_FALSE(manager_->SaveCurrentSession().ok());
-  }
+  auto external = before;
+  external[0x300] ^= 1;
+  Write(source_, external);
+  ASSERT_FALSE(manager_->SaveCurrentSession().ok());
   EXPECT_TRUE(room.pot_items_dirty());
-  EXPECT_EQ(ReadText(source_), before);
+  EXPECT_TRUE(ReadText(source_) == external);
+  Write(source_, before);
 
   ASSERT_OK(manager_->SaveCurrentSession());
   EXPECT_FALSE(room.pot_items_dirty());
@@ -1549,7 +1552,7 @@ TEST_F(CoordinatedSourceSaveTest, NativeMovedPotRetriesAndReopens) {
   auto expected = before;
   expected[0x2E0526] = 0x34;
   expected[0x2E0527] = 0x0F;
-  EXPECT_EQ(ReadText(source_), expected);
+  EXPECT_TRUE(ReadText(source_) == expected);
 }
 
 TEST_F(CoordinatedSourceSaveTest, UnsupportedNativeDungeonDraftIsNotDropped) {
