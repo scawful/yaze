@@ -1242,6 +1242,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                         request.class_words_override = words->classes();
                       }
                     }
+                    const auto prior_mode = room.wall_kit_preview_mode();
+                    const auto prior_profile =
+                        room.forced_wall_kit_profile_id();
                     if (request.class_words_override.empty()) {
                       if (profile_id.has_value()) {
                         room.SetWallKitPreviewMode(
@@ -1255,6 +1258,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                     const auto preview =
                         zelda3::ApplyWallKitPreviewToRoom(room, request);
                     if (!preview.graphics_status.ok()) {
+                      zelda3::ClearWallKitPreviewFromRoom(
+                          room, static_cast<uint8_t>(prior_mode),
+                          prior_profile);
                       fail(HttpStatusForAbsl(preview.graphics_status),
                            std::string(preview.graphics_status.message()));
                     } else {
