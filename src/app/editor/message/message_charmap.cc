@@ -22,8 +22,10 @@ std::optional<int> ParseCharmapByte(const nlohmann::json& value) {
     return (v >= 0 && v <= 0xFF) ? std::optional<int>(v) : std::nullopt;
   }
   if (value.is_string()) {
-    std::string_view text =
-        absl::StripAsciiWhitespace(value.get<std::string>());
+    // Keep the JSON string alive. A view into get<string>()'s temporary is
+    // already gone by the next line under MSVC.
+    const std::string owned = value.get<std::string>();
+    std::string_view text = absl::StripAsciiWhitespace(owned);
     int base = 16;
     if (text.size() >= 2 && text[0] == '0' &&
         (text[1] == 'x' || text[1] == 'X')) {
