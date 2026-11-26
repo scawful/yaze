@@ -929,7 +929,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                                       bool sprites) {
             auto out = json::array();
             for (const auto& row : rows) {
-              json item = {{"id", row.id}, {"x", row.x}, {"y", row.y}};
+              json item = {{"id", row.id},
+                           {"x", row.x},
+                           {"y", row.y},
+                           {"source", row.source == nullptr ? "" : row.source}};
               if (sprites) {
                 item["phase"] = row.phase;
                 item["phase_name"] = TailMapSpritePhaseName(row.phase);

@@ -36,7 +36,7 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
       continue;
     }
     TailMapEntityRef row{entrance.entrance_id_, entrance.x_, entrance.y_, -1,
-                         entrance.is_hole_};
+                         entrance.is_hole_,     "entrance"};
     if (entrance.is_hole_) {
       census.hole_list.push_back(row);
     } else {
@@ -45,12 +45,12 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
   }
   census.entrances = static_cast<int>(census.entrance_list.size());
   // Merged layouts keep the old hole table as an unchanged source. The live
-  // holes are the entrance rows flagged above.
+  // holes are the flagged entrance and exit rows.
   if (!overworld.holes_merged_with_entrances()) {
     for (const auto& hole : overworld.holes()) {
       if (!hole.deleted && hole.map_id_ == map_id) {
-        census.hole_list.push_back(
-            TailMapEntityRef{hole.entrance_id_, hole.x_, hole.y_, -1, true});
+        census.hole_list.push_back(TailMapEntityRef{hole.entrance_id_, hole.x_,
+                                                    hole.y_, -1, true, "hole"});
       }
     }
   }
@@ -58,7 +58,8 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
     if (exit.deleted_ || exit.map_id_ != map_id) {
       continue;
     }
-    TailMapEntityRef row{exit.room_id_, exit.x_, exit.y_, -1, exit.is_hole_};
+    TailMapEntityRef row{exit.room_id_, exit.x_, exit.y_, -1,
+                         exit.is_hole_, "exit"};
     if (exit.is_hole_) {
       census.hole_list.push_back(row);
     } else {
@@ -75,7 +76,7 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
       if (!sprite.deleted() && sprite.map_id() == map_id) {
         ++*phase_counts[state];
         census.sprite_list.push_back(TailMapEntityRef{
-            sprite.id(), sprite.x(), sprite.y(), state, false});
+            sprite.id(), sprite.x(), sprite.y(), state, false, "sprite"});
       }
     }
   }
@@ -84,7 +85,7 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
   for (const auto& item : overworld.all_items()) {
     if (!item.deleted && item.map_id_ == map_id) {
       census.item_list.push_back(
-          TailMapEntityRef{item.id_, item.x_, item.y_, -1, false});
+          TailMapEntityRef{item.id_, item.x_, item.y_, -1, false, "item"});
     }
   }
   census.items = static_cast<int>(census.item_list.size());

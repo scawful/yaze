@@ -33,6 +33,9 @@ struct TailMapEntityRef {
   // Sprite phase: 0 Beginning, 1 Pendants, 2 Crystals. -1 for other entities.
   int phase = -1;
   bool hole = false;
+  // entrance, hole, exit, sprite, or item. Hole-flagged entrances and exits
+  // keep their own source while they are listed with the holes.
+  const char* source = "";
 };
 
 inline const char* TailMapSpritePhaseName(int phase) {
@@ -58,7 +61,8 @@ struct TailMapEntityCensus {
   int sprites_beginning = 0;
   int sprites_pendants = 0;
   int sprites_crystals = 0;
-  // True when live holes are entrance rows and the legacy hole table is ignored.
+  // True when live holes are flagged entrance and exit rows and the legacy
+  // hole table is ignored.
   bool holes_merged = false;
   std::vector<TailMapEntityRef> entrance_list;
   std::vector<TailMapEntityRef> hole_list;

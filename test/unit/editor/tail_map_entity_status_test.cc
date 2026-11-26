@@ -91,24 +91,29 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   EXPECT_EQ(census.entrance_list[0].x, 16);
   EXPECT_EQ(census.entrance_list[0].y, 16);
   EXPECT_FALSE(census.entrance_list[0].hole);
+  EXPECT_STREQ(census.entrance_list[0].source, "entrance");
   ASSERT_EQ(census.hole_list.size(), 3u);
   EXPECT_EQ(census.hole_list[0].id, 9);
   EXPECT_EQ(census.hole_list[0].x, 8);
   EXPECT_EQ(census.hole_list[0].y, 12);
   EXPECT_TRUE(census.hole_list[0].hole);
+  EXPECT_STREQ(census.hole_list[0].source, "entrance");
   EXPECT_EQ(census.hole_list[1].id, 3);
   EXPECT_EQ(census.hole_list[1].x, 40);
   EXPECT_EQ(census.hole_list[1].y, 48);
   EXPECT_TRUE(census.hole_list[1].hole);
+  EXPECT_STREQ(census.hole_list[1].source, "hole");
   EXPECT_EQ(census.hole_list[2].id, 0x34);
   EXPECT_EQ(census.hole_list[2].x, 4);
   EXPECT_EQ(census.hole_list[2].y, 6);
   EXPECT_TRUE(census.hole_list[2].hole);
+  EXPECT_STREQ(census.hole_list[2].source, "exit");
   ASSERT_EQ(census.exit_list.size(), 1u);
   EXPECT_EQ(census.exit_list[0].id, 0x12);
   EXPECT_EQ(census.exit_list[0].x, 24);
   EXPECT_EQ(census.exit_list[0].y, 32);
   EXPECT_FALSE(census.exit_list[0].hole);
+  EXPECT_STREQ(census.exit_list[0].source, "exit");
   ASSERT_EQ(census.sprite_list.size(), 2u);
   EXPECT_EQ(census.sprite_list[0].id, 0x01);
   EXPECT_EQ(census.sprite_list[0].x, 1);
@@ -123,6 +128,8 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   EXPECT_EQ(census.item_list[0].id, 0x03);
   EXPECT_EQ(census.item_list[0].x, 8);
   EXPECT_EQ(census.item_list[0].y, 8);
+  EXPECT_STREQ(census.item_list[0].source, "item");
+  EXPECT_STREQ(census.sprite_list[0].source, "sprite");
 }
 
 }  // namespace

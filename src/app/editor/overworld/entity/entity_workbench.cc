@@ -791,9 +791,8 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
             census.sprites_crystals);
         if (census.holes_merged) {
           ImGui::TextWrapped(
-              "%s",
-              tr("Holes are entrance rows flagged as holes. The legacy hole "
-                 "table is not counted."));
+              "%s", tr("Holes are entrance and exit rows flagged as holes. The "
+                       "legacy hole table is not counted."));
         }
       }
     }
