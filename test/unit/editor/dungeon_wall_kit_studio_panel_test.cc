@@ -535,7 +535,7 @@ TEST_F(DungeonWallKitStudioPanelTest,
   for (float font_scale : {1.0f, 1.5f}) {
     ImGui::GetStyle().FontScaleMain = font_scale;
     draw_panel_frame();
-    EXPECT_TRUE(panel.joint_error().empty());
+    EXPECT_TRUE(panel.joint_error().empty()) << panel.joint_error();
     ASSERT_TRUE(panel.joint_result().has_value());
     EXPECT_EQ(panel.joint_result()->effective_tile.word, 0x1580);
     EXPECT_EQ(panel.joint_result()->source_sheet_id, 0x33);

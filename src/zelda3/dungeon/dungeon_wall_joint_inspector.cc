@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -475,8 +476,11 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
   std::optional<ProjectWallKitResolver> resolver;
   std::optional<DungeonStyleManifest> wall_manifest;
   if (!request.code_folder.empty()) {
-    ASSIGN_OR_RETURN(resolver, ProjectWallKitResolver::LoadFromCodeFolder(
-                                   request.code_folder));
+    auto resolver_or =
+        ProjectWallKitResolver::LoadFromCodeFolder(request.code_folder);
+    if (resolver_or.ok() && resolver_or->has_value()) {
+      resolver = std::move(**resolver_or);
+    }
     for (const auto& candidate :
          DungeonStyleManifest::DiscoverForProject(request.code_folder)) {
       auto loaded = DungeonStyleManifest::LoadFromFile(candidate);
@@ -536,9 +540,30 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
             if (kit_name.empty()) {
               kit_name = p.kit;
             }
-            if (words_file.empty() && !p.words_file.empty() &&
-                resolver.has_value()) {
-              words_file = resolver->WordsFileForProfile(p.name);
+            if (words_file.empty() && !p.words_file.empty()) {
+              if (resolver.has_value()) {
+                words_file = resolver->WordsFileForProfile(p.name);
+              }
+              if (words_file.empty()) {
+                const std::filesystem::path wf_rel(p.words_file);
+                bool has_parent_ref = false;
+                for (const auto& part : wf_rel) {
+                  if (part == "..") {
+                    has_parent_ref = true;
+                    break;
+                  }
+                }
+                if (!wf_rel.empty() && !wf_rel.is_absolute() &&
+                    !has_parent_ref) {
+                  std::error_code ec;
+                  const auto candidate =
+                      std::filesystem::path(request.code_folder) / "Dungeons" /
+                      "Data" / "wall_profiles" / wf_rel;
+                  if (std::filesystem::is_regular_file(candidate, ec)) {
+                    words_file = candidate.string();
+                  }
+                }
+              }
             }
             break;
           }
