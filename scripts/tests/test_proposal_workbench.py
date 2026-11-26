@@ -195,6 +195,28 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertEqual(workbench.byte_spans(b"abc", b"ab"), [{"offset": 2, "length": 1}])
         self.assertEqual(workbench.byte_spans(b"a", b"abc"), [{"offset": 1, "length": 2}])
 
+    def test_prepare_sanitizes_external_and_equal_hack_manifest_pipeline_paths(self):
+        manifest_file = self.project / "source/hack_manifest.json"
+        manifest_file.write_text(json.dumps({
+            "manifest_version": 2,
+            "hack_name": "Zora Test",
+            "build_pipeline": {
+                "dev_rom": str(self.project / "rom"),
+                "patched_rom": str(self.project / "rom"),
+            },
+        }))
+        (self.project / "project.yaze").write_text(
+            self.text.replace(
+                "code_folder=source\n",
+                "code_folder=source\nhack_manifest_file=source/hack_manifest.json\n",
+            ))
+        self.prepare()
+        _, draft = workbench.load_packet(self.out)
+        sanitized = json.loads((draft / "source/hack_manifest.json").read_text())
+        self.assertEqual(sanitized["build_pipeline"]["dev_rom"], "rom")
+        self.assertNotEqual(sanitized["build_pipeline"]["patched_rom"], "rom")
+        self.assertFalse(Path(sanitized["build_pipeline"]["patched_rom"]).is_absolute())
+
 
 if __name__ == "__main__":
     unittest.main()

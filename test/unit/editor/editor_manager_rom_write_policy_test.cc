@@ -3108,6 +3108,68 @@ TEST_F(RomLifecycleRebindPolicyTest,
   EXPECT_EQ(project_.rom_metadata.expected_hash, "unchanged expectation");
 }
 
+TEST_F(RomLifecycleRebindPolicyTest,
+       DraftBundleNamedRomDoesNotFalseMatchForeignBuildOutput) {
+  const auto source_bundle = root_ / "Source.yazeproj";
+  const auto draft_bundle = root_ / "Draft.yazeproj";
+  std::filesystem::create_directories(source_bundle);
+  std::filesystem::create_directories(draft_bundle);
+  const auto source_rom = source_bundle / "rom";
+  const auto draft_rom = draft_bundle / "rom";
+  WriteTestRom(source_rom);
+  WriteTestRom(draft_rom);
+
+  Rom loaded_draft_rom;
+  ASSERT_OK(loaded_draft_rom.LoadFromFile(draft_rom.string()));
+
+  project::YazeProject draft_project;
+  draft_project.name = "Draft Proposal";
+  draft_project.filepath = (draft_bundle / "project.yaze").string();
+  draft_project.rom_filename = "rom";
+  draft_project.rom_metadata.write_policy = project::RomWritePolicy::kBlock;
+  ASSERT_OK(draft_project.hack_manifest.LoadFromString(absl::StrFormat(
+      R"json({
+    "manifest_version": 2,
+    "hack_name": "Draft Proposal",
+    "build_pipeline": {
+      "dev_rom": "%s",
+      "patched_rom": "%s"
+    }
+  })json",
+      source_rom.generic_string(), source_rom.generic_string())));
+
+  RomSession draft_session(std::move(loaded_draft_rom));
+  draft_project.rom_metadata.expected_hash =
+      draft_session.rom_baseline->hashes.crc32;
+  RomLifecycleManager draft_lifecycle;
+  draft_lifecycle.SetProjectContext(&draft_project);
+  draft_lifecycle.ActivateRomIdentity(&draft_session);
+
+  EXPECT_OK(draft_lifecycle.CheckRomOpenPolicy(&draft_session.rom));
+  EXPECT_OK(draft_lifecycle.CheckRomWritePolicy(&draft_session.rom));
+}
+
+TEST_F(RomLifecycleRebindPolicyTest,
+       SelfContradictoryManifestDevEqualsPatchedDoesNotBlockDevRom) {
+  project_.rom_metadata.write_policy = project::RomWritePolicy::kBlock;
+  project_.build_target.clear();
+  ASSERT_OK(project_.hack_manifest.LoadFromString(R"json({
+    "manifest_version": 2,
+    "hack_name": "Self Contradictory Pipeline",
+    "build_pipeline": {
+      "dev_rom": "Roms/dev.sfc",
+      "patched_rom": "Roms/dev.sfc"
+    }
+  })json"));
+
+  RomSession dev_session(std::move(rom_));
+  project_.rom_metadata.expected_hash = dev_session.rom_baseline->hashes.crc32;
+  lifecycle_.ActivateRomIdentity(&dev_session);
+
+  EXPECT_OK(lifecycle_.CheckRomOpenPolicy(&dev_session.rom));
+  EXPECT_OK(lifecycle_.CheckRomWritePolicy(&dev_session.rom));
+}
+
 TEST(EditorManagerBackingFileIdentityTest,
      RawRomOpenActivatesLexicalAliasOfActiveBackingFile) {
   FeatureFlagsGuard guard;

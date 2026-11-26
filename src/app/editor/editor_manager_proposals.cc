@@ -20,6 +20,7 @@
 #include "app/editor/sprite/actor_review.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "core/native_save_receipt.h"
+#include "core/project.h"
 #include "core/proposal_queue.h"
 #include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
@@ -35,7 +36,12 @@ AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
   config.jump_to_room = proposal.domain == "dungeon" ? proposal.target : -1;
   config.jump_to_map = proposal.domain == "overworld" ? proposal.target : -1;
   config.graphics_entrance = proposal.graphics_entrance_slot;
+  config.welcome_mode = StartupVisibility::kHide;
+  config.dashboard_mode = StartupVisibility::kHide;
   config.open_panels = {"proposal.workbench"};
+  if (proposal.domain == "dungeon") {
+    config.open_panels.push_back("dungeon.workbench");
+  }
   return config;
 }
 absl::StatusOr<std::string> ReadDocument(const std::filesystem::path& path,
@@ -156,14 +162,221 @@ absl::Status EditorManager::ReviewCharacterPacket(std::string_view bytes) {
   window_manager_.OpenWindow("proposal.workbench");
   return absl::OkStatus();
 }
+EditorManager::ProposalQueueOwner EditorManager::ResolveProposalQueueOwner(
+    const core::ProposalWorkspace& workspace) const {
+  namespace fs = std::filesystem;
+  const auto queue_for_project = [&](const std::string& project_file)
+      -> std::optional<ProposalQueueOwner> {
+    if (project_file.empty() || core::IsProposalDraftProject(project_file)) {
+      return std::nullopt;
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(project_file, ec)) {
+      return std::nullopt;
+    }
+    fs::path queue_dir;
+    bool found_session = false;
+    if (session_coordinator_) {
+      const size_t count = session_coordinator_->GetTotalSessionCount();
+      for (size_t i = 0; i < count; ++i) {
+        const auto* sess =
+            static_cast<const RomSession*>(session_coordinator_->GetSession(i));
+        if (!sess) {
+          continue;
+        }
+        const project::YazeProject* proj =
+            IsCurrentProjectContextOwnedBySession(sess->session_id())
+                ? &current_project_
+                : (sess->project_context.has_value() ? &*sess->project_context
+                                                     : nullptr);
+        if (proj && proj->project_opened() &&
+            SessionCoordinator::PathsReferToSameBackingFile(project_file,
+                                                            proj->filepath)) {
+          queue_dir = core::ProposalQueueDirectory(*proj);
+          found_session = true;
+          break;
+        }
+      }
+    }
+    if (!found_session) {
+      auto bytes = ReadDocument(project_file, 8 * 1024 * 1024);
+      if (!bytes.ok()) {
+        return std::nullopt;
+      }
+      project::YazeProject descriptor;
+      if (!descriptor.LoadDescriptorFromString(*bytes, project_file).ok()) {
+        return std::nullopt;
+      }
+      queue_dir = core::ProposalQueueDirectory(descriptor);
+    }
+    if (queue_dir.empty() ||
+        !fs::is_regular_file(core::ProposalQueueFile(queue_dir), ec)) {
+      return std::nullopt;
+    }
+    return ProposalQueueOwner{project_file, queue_dir};
+  };
+
+  const auto contains_proposal_id = [&](const fs::path& queue_dir) {
+    if (workspace.proposal_id.empty()) {
+      return false;
+    }
+    auto rows = core::LoadProposalQueue(queue_dir);
+    if (!rows.ok()) {
+      return false;
+    }
+    return std::any_of(rows->begin(), rows->end(), [&](const auto& row) {
+      return row.id == workspace.proposal_id;
+    });
+  };
+
+  std::vector<std::string> candidates;
+  if (!proposal_queue_origin_project_.empty()) {
+    candidates.push_back(proposal_queue_origin_project_);
+  }
+  if (!workspace.original_project.empty()) {
+    fs::path orig = workspace.original_project;
+    if (orig.extension() != ".yaze") {
+      orig /= "project.yaze";
+    }
+    candidates.push_back(orig.string());
+  }
+  if (session_coordinator_) {
+    const size_t count = session_coordinator_->GetTotalSessionCount();
+    for (size_t i = 0; i < count; ++i) {
+      const auto* sess =
+          static_cast<const RomSession*>(session_coordinator_->GetSession(i));
+      if (!sess) {
+        continue;
+      }
+      const project::YazeProject* proj =
+          IsCurrentProjectContextOwnedBySession(sess->session_id())
+              ? &current_project_
+              : (sess->project_context.has_value() ? &*sess->project_context
+                                                   : nullptr);
+      if (proj && proj->project_opened()) {
+        candidates.push_back(proj->filepath);
+      }
+    }
+  }
+  for (const auto& recent :
+       project::RecentFilesManager::GetInstance().GetRecentFiles()) {
+    fs::path path(recent);
+    if (path.extension() == ".yazeproj") {
+      path /= "project.yaze";
+    }
+    if (path.extension() == ".yaze") {
+      candidates.push_back(path.string());
+    }
+  }
+
+  std::optional<ProposalQueueOwner> fallback;
+  for (const auto& candidate : candidates) {
+    auto owner = queue_for_project(candidate);
+    if (!owner.has_value()) {
+      continue;
+    }
+    if (contains_proposal_id(owner->queue_dir)) {
+      return *owner;
+    }
+    if (!fallback.has_value()) {
+      fallback = std::move(*owner);
+    }
+  }
+  return fallback.value_or(ProposalQueueOwner{});
+}
+
+absl::Status EditorManager::OpenProposalInboxForWorkspace(
+    const core::ProposalWorkspace& workspace) {
+  const auto owner = ResolveProposalQueueOwner(workspace);
+  if (owner.project_filepath.empty()) {
+    return absl::NotFoundError(
+        "Original project with a proposals queue could not be found.");
+  }
+  CaptureActiveProjectEditingState();
+  if (HasAnySessionPendingUnsavedWork() || HasPendingUnsavedSessionAction()) {
+    return absl::FailedPreconditionError(
+        "Save or close pending edits before opening Proposals Inbox");
+  }
+  RETURN_IF_ERROR(OpenRomOrProjectInternal(owner.project_filepath, false,
+                                           LoadOptionsPrompt::kNoPrompt));
+  OpenProposalInbox();
+  return absl::OkStatus();
+}
+
+absl::Status EditorManager::OpenQueuedProposalFromWorkbench(
+    const core::ProposalWorkspace& workspace,
+    const core::ProposalQueueEntry& entry) {
+  if (entry.kind == "workbench") {
+    return OpenProposalDraft(entry.packet_path);
+  }
+  const auto owner = ResolveProposalQueueOwner(workspace);
+  if (owner.project_filepath.empty()) {
+    return absl::NotFoundError(
+        "Original project with a proposals queue could not be found.");
+  }
+  CaptureActiveProjectEditingState();
+  if (HasAnySessionPendingUnsavedWork() || HasPendingUnsavedSessionAction()) {
+    return absl::FailedPreconditionError(
+        "Save or close pending edits before switching proposals");
+  }
+  RETURN_IF_ERROR(OpenRomOrProjectInternal(owner.project_filepath, false,
+                                           LoadOptionsPrompt::kNoPrompt));
+  RETURN_IF_ERROR(OpenQueuedProposal(entry));
+  if (!owner.queue_dir.empty() &&
+      (entry.state == core::ProposalQueueState::kQueued ||
+       entry.state == core::ProposalQueueState::kLater)) {
+    core::SetProposalQueueState(owner.queue_dir, entry.kind, entry.id,
+                                core::ProposalQueueState::kInReview,
+                                entry.revision_sha256)
+        .IgnoreError();
+  }
+  return absl::OkStatus();
+}
+
 absl::Status EditorManager::OpenProposalDraft(
     const std::filesystem::path& root) {
-  if (HasAnySessionPendingUnsavedWork() || HasPendingUnsavedSessionAction())
-    return absl::FailedPreconditionError(
+  CaptureActiveProjectEditingState();
+  if (HasAnySessionPendingUnsavedWork() || HasPendingUnsavedSessionAction()) {
+    const absl::Status status = absl::FailedPreconditionError(
         "Save or close pending edits before opening a proposal project");
-  ASSIGN_OR_RETURN(auto draft, core::LoadProposalWorkspace(root));
-  RETURN_IF_ERROR(OpenRomOrProjectInternal(draft.project_file.string(), false));
-  ProcessStartupActions(ProposalStartup(draft));
+    toast_manager_.Show(std::string(status.message()), ToastType::kError, 5.0f);
+    return status;
+  }
+  const size_t outgoing_session = GetCurrentSessionId();
+  if (current_project_.project_opened() &&
+      IsCurrentProjectContextOwnedBySession(outgoing_session) &&
+      !core::IsProposalDraftProject(current_project_.filepath)) {
+    proposal_queue_origin_project_ = current_project_.filepath;
+  }
+  auto draft = core::LoadProposalWorkspace(root);
+  if (!draft.ok()) {
+    toast_manager_.Show(std::string(draft.status().message()),
+                        ToastType::kError, 5.0f);
+    return draft.status();
+  }
+  if (proposal_queue_origin_project_.empty() &&
+      !draft->original_project.empty()) {
+    std::filesystem::path candidate = draft->original_project;
+    if (candidate.extension() != ".yaze") {
+      candidate /= "project.yaze";
+    }
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      proposal_queue_origin_project_ = candidate.string();
+    }
+  }
+  const auto open_status =
+      OpenRomOrProjectInternal(draft->project_file.string(), false);
+  if (!open_status.ok()) {
+    toast_manager_.Show(std::string(open_status.message()), ToastType::kError,
+                        6.0f);
+    return open_status;
+  }
+  // Hide the full-screen Inbox dock tab on the outgoing project session so the
+  // opened room/map draft and floating workbench take focus cleanly.
+  window_manager_.CloseWindow(outgoing_session, "proposal.inbox");
+  window_manager_.CloseWindow(GetCurrentSessionId(), "proposal.inbox");
+  ProcessStartupActions(ProposalStartup(*draft));
   return absl::OkStatus();
 }
 
@@ -340,18 +553,38 @@ void EditorManager::InitializeProposalWorkspace() {
           [this](bool pinned) {
             window_manager_.SetWindowPinned(GetCurrentSessionId(),
                                             "proposal.workbench", pinned);
+          },
+          [this](const core::ProposalWorkspace& workspace) {
+            return ResolveProposalQueueOwner(workspace).queue_dir;
+          },
+          [this](const core::ProposalQueueEntry& entry) {
+            if (entry.kind == "workbench") {
+              return OpenProposalDraft(entry.packet_path);
+            }
+            const auto root = std::filesystem::path(current_project_.filepath)
+                                  .parent_path()
+                                  .parent_path();
+            auto ws = core::LoadProposalWorkspace(root);
+            return ws.ok() ? OpenQueuedProposalFromWorkbench(*ws, entry)
+                           : OpenQueuedProposal(entry);
+          },
+          [this](const core::ProposalWorkspace& workspace) {
+            return OpenProposalInboxForWorkspace(workspace);
           }));
 }
 
 void EditorManager::OpenProposalWorkbench() {
   const auto session_id = GetCurrentSessionId();
+  const bool is_draft = core::IsProposalDraftProject(current_project_.filepath);
   if (!window_manager_.OpenWindow(session_id, "proposal.workbench"))
     return;
-  // Pin across editors only for a proposal draft; on any other project the
-  // panel just offers Open proposal... in the Project category.
-  window_manager_.SetWindowPinned(
-      session_id, "proposal.workbench",
-      core::IsProposalDraftProject(current_project_.filepath));
+  // Pin across editors and pop out floating only for a proposal draft; on any
+  // other project the panel just offers Open proposal... in the Project
+  // category.
+  window_manager_.SetWindowPinned(session_id, "proposal.workbench", is_draft);
+  if (is_draft) {
+    window_manager_.PopOutWindow(session_id, "proposal.workbench");
+  }
 }
 
 absl::Status EditorManager::SaveProposalDraft() {

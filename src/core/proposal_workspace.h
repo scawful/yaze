@@ -16,6 +16,7 @@ struct ProposalWorkspace {
   std::filesystem::path root;
   std::filesystem::path project_file;
   std::filesystem::path rom_file;
+  std::filesystem::path original_project;
   std::string proposal_id;
   std::string domain;
   std::string context_note;

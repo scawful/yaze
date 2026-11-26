@@ -59,8 +59,21 @@ bool PathsMatch(const std::string& lhs, const std::string& rhs) {
   if (normalized_lhs == normalized_rhs) {
     return true;
   }
-  return Lowercase(std::filesystem::path(normalized_lhs).filename().string()) ==
-         Lowercase(std::filesystem::path(normalized_rhs).filename().string());
+  std::error_code ec;
+  if (std::filesystem::equivalent(normalized_lhs, normalized_rhs, ec) && !ec) {
+    return true;
+  }
+  // Only match by basename alone when at least one side has no parent directory
+  // (e.g. a legacy bare filename in project.rom_filename). Two distinct
+  // directory paths such as Draft.yazeproj/rom and Source.yazeproj/rom are
+  // never the same file.
+  const std::filesystem::path lhs_path(normalized_lhs);
+  const std::filesystem::path rhs_path(normalized_rhs);
+  if (!lhs_path.has_parent_path() || !rhs_path.has_parent_path()) {
+    return Lowercase(lhs_path.filename().string()) ==
+           Lowercase(rhs_path.filename().string());
+  }
+  return false;
 }
 
 struct RomTargetInfo {
@@ -88,16 +101,32 @@ std::string GetEditableProjectRomPath(const project::YazeProject* project) {
   return NormalizePath(project->GetAbsolutePath(project->rom_filename));
 }
 
-std::string GetBuildOutputProjectRomPath(const project::YazeProject* project) {
+std::string GetBuildOutputProjectRomPath(
+    const project::YazeProject* project,
+    const std::string& editable_target_path) {
   if (!project) {
     return "";
   }
   if (project->hack_manifest.loaded() &&
       !project->hack_manifest.build_pipeline().patched_rom.empty()) {
-    return NormalizePath(project->GetAbsolutePath(
+    const std::string manifest_patched = NormalizePath(project->GetAbsolutePath(
         project->hack_manifest.build_pipeline().patched_rom));
+    // Ignore self-contradictory manifests where patched_rom names dev_rom.
+    if (editable_target_path.empty() ||
+        !PathsMatch(editable_target_path, manifest_patched)) {
+      return manifest_patched;
+    }
   }
-  return NormalizePath(project->GetAbsolutePath(project->build_target));
+  if (project->build_target.empty()) {
+    return "";
+  }
+  const std::string fallback_target =
+      NormalizePath(project->GetAbsolutePath(project->build_target));
+  if (!editable_target_path.empty() &&
+      PathsMatch(editable_target_path, fallback_target)) {
+    return "";
+  }
+  return fallback_target;
 }
 
 RomTargetInfo GetRomTargetInfo(const project::YazeProject* project,
@@ -113,10 +142,14 @@ RomTargetInfo GetRomTargetInfo(const project::YazeProject* project,
       PathsMatch(info.loaded_path, info.configured_project_path);
 
   info.editable_target_path = GetEditableProjectRomPath(project);
-  info.build_output_path = GetBuildOutputProjectRomPath(project);
+  info.build_output_path =
+      GetBuildOutputProjectRomPath(project, info.editable_target_path);
   info.matches_editable_target =
       PathsMatch(info.loaded_path, info.editable_target_path);
   info.matches_build_output =
+      !info.build_output_path.empty() &&
+      (info.editable_target_path.empty() ||
+       !PathsMatch(info.editable_target_path, info.build_output_path)) &&
       PathsMatch(info.loaded_path, info.build_output_path);
   return info;
 }

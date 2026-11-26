@@ -77,7 +77,8 @@ class CanvasAutomationServiceImpl;
 
 namespace yaze::core {
 struct ProposalQueueEntry;
-}
+struct ProposalWorkspace;
+}  // namespace yaze::core
 
 namespace yaze::editor {
 struct PrivateRomDiffView;
@@ -658,8 +659,19 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status SaveProposalDraftImpl(bool export_feedback);
   absl::Status DrawRomSelector() = delete;  // Moved to UICoordinator
   void InitializeProposalWorkspace();
+  struct ProposalQueueOwner {
+    std::string project_filepath;
+    std::filesystem::path queue_dir;
+  };
+  ProposalQueueOwner ResolveProposalQueueOwner(
+      const core::ProposalWorkspace& workspace) const;
+  absl::Status OpenProposalInboxForWorkspace(
+      const core::ProposalWorkspace& workspace);
   absl::Status OpenProposalDraft(const std::filesystem::path& root);
   absl::Status OpenQueuedProposal(const core::ProposalQueueEntry& entry);
+  absl::Status OpenQueuedProposalFromWorkbench(
+      const core::ProposalWorkspace& workspace,
+      const core::ProposalQueueEntry& entry);
   bool CanApplyQueuedProposal(const core::ProposalQueueEntry& entry);
   absl::Status ApplyQueuedProposal(const core::ProposalQueueEntry& entry);
   void PollProposalInbox();
@@ -1129,6 +1141,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool was_project_editor_active_ = false;
   std::shared_ptr<PrivateRomDiffView> private_rom_diff_view_;
   ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.
+  std::string proposal_queue_origin_project_;
   struct ReviewedOverworldPacket {
     size_t session;
     std::string project;

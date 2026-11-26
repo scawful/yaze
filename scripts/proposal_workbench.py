@@ -266,7 +266,72 @@ def validate_paths(root, config):
     built = config.get("build", "build_target", fallback="")
     if built and within(root, built) == rom:
         raise ValueError("Build target must differ from the authoring ROM")
+    manifest_rel = config.get("files", "hack_manifest_file", fallback="")
+    if manifest_rel:
+        manifest_path = checked_path(root, manifest_rel)
+        if manifest_path.is_file():
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            pipeline = (manifest_data.get("build_pipeline")
+                        if isinstance(manifest_data, dict) else None)
+            if isinstance(pipeline, dict):
+                dev_val = pipeline.get("dev_rom") or ""
+                patched_val = pipeline.get("patched_rom") or ""
+                dev_resolved = checked_path(root, dev_val) if dev_val else rom
+                if patched_val:
+                    patched_resolved = checked_path(root, patched_val)
+                    if patched_resolved == dev_resolved:
+                        raise ValueError(
+                            "hack_manifest.json patched_rom must differ from dev_rom")
     return rom
+
+
+def sanitize_draft_hack_manifest(draft, rom_rel):
+    """Rewrite draft hack_manifest build_pipeline paths to stay isolated and distinct."""
+    draft_config = descriptor(draft / "project.yaze")
+    manifest_rel = draft_config.get("files", "hack_manifest_file", fallback="")
+    if not manifest_rel:
+        return
+    manifest_path = checked_path(draft, manifest_rel)
+    if not manifest_path.is_file():
+        return
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest_data, dict):
+        return
+    pipeline = manifest_data.get("build_pipeline")
+    if not isinstance(pipeline, dict):
+        return
+    pipeline["dev_rom"] = rom_rel
+    built_rel = draft_config.get("build", "build_target", fallback="")
+    fallback_patched = None
+    if built_rel:
+        try:
+            resolved_built = checked_path(draft, built_rel).relative_to(draft).as_posix()
+            if resolved_built != rom_rel:
+                fallback_patched = resolved_built
+        except ValueError:
+            fallback_patched = None
+    raw_patched = pipeline.get("patched_rom", "")
+    if raw_patched:
+        needs_rewrite = False
+        try:
+            resolved_patched = checked_path(draft, raw_patched)
+            if resolved_patched == (draft / rom_rel).resolve():
+                needs_rewrite = True
+        except ValueError:
+            needs_rewrite = True
+        if needs_rewrite:
+            if fallback_patched is None:
+                out_dir = draft_config.get("files", "output_folder", fallback="output") or "output"
+                try:
+                    out_rel = checked_path(draft, out_dir).relative_to(draft).as_posix()
+                except ValueError:
+                    out_rel = "output"
+                fallback_patched = (
+                    f"{out_rel.rstrip('/')}/patched.sfc" if out_rel else "output/patched.sfc")
+                if (draft / fallback_patched).resolve() == (draft / rom_rel).resolve():
+                    fallback_patched = "output/proposal_patched.sfc"
+            pipeline["patched_rom"] = fallback_patched
+    manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
 
 
 def replace_fields(text, changes):
@@ -339,6 +404,8 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
     changes["planning", "file"] = ""  # Do not write the live shared plan.
     changes["project", "name"] = f"{config.get('project', 'name', fallback='Project')} — {proposal_id} draft"
     (draft / "project.yaze").write_text(replace_fields(text, changes))
+    rom_rel = rom.relative_to(project).as_posix()
+    sanitize_draft_hack_manifest(draft, rom_rel)
     validate_paths(draft, descriptor(draft / "project.yaze"))
     baseline_rom = output / "baseline.rom"
     shutil.copy2(draft / rom.relative_to(project), baseline_rom)
@@ -347,7 +414,6 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
     # Retain editable source/graphics bytes, not just their hashes. Bundled
     # executables and old backups are immutable provenance, not edit baselines.
     captured = {}
-    rom_rel = rom.relative_to(project).as_posix()
     for relative, sha in baseline.items():
         if relative == rom_rel or Path(relative).parts[0] in ("tools", "backups"):
             continue

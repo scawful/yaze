@@ -2172,10 +2172,12 @@ void EditorManager::OpenEditorAndPanelsFromFlags(
         }
       }
       if (descriptor && !applied_category_from_panel &&
+          !editor_type_to_open.has_value() &&
           descriptor->category != WorkspaceWindowManager::kDashboardCategory) {
         window_manager_.SetActiveCategory(descriptor->category);
         applied_category_from_panel = true;
-      } else if (!applied_category_from_panel && descriptor &&
+      } else if (!applied_category_from_panel &&
+                 !editor_type_to_open.has_value() && descriptor &&
                  descriptor->category.empty() && !last_known_category.empty()) {
         window_manager_.SetActiveCategory(last_known_category);
       }
@@ -2291,11 +2293,13 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
   }
   OpenEditorAndPanelsFromFlags(config.startup_editor, panels_str);
   // The Proposal panel stays in Project while its target editor is active;
-  // off-category windows draw only when pinned.
+  // off-category windows draw only when pinned, and pop out so it floats over
+  // the room/map canvas without covering docked workbench panes.
   if (std::find(config.open_panels.begin(), config.open_panels.end(),
                 "proposal.workbench") != config.open_panels.end()) {
-    window_manager_.SetWindowPinned(GetCurrentSessionId(), "proposal.workbench",
-                                    true);
+    const size_t sid = GetCurrentSessionId();
+    window_manager_.SetWindowPinned(sid, "proposal.workbench", true);
+    window_manager_.PopOutWindow(sid, "proposal.workbench");
   }
 
   // Handle jump targets

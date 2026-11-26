@@ -7,9 +7,11 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "core/gfx_sheet_source.h"
 #include "core/native_save_receipt.h"
+#include "core/proposal_queue.h"
 #include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
@@ -22,6 +24,16 @@
 #include "util/rom_hash.h"
 
 namespace yaze::editor {
+struct ProposalInboxPanelTestPeer {
+  using Action = ProposalInboxPanel::Action;
+  static absl::Status Act(ProposalInboxPanel& panel,
+                          core::ProposalQueueEntry entry, Action action) {
+    panel.RunAction(entry, action);
+    return panel.action_error_.empty()
+               ? absl::OkStatus()
+               : absl::FailedPreconditionError(panel.action_error_);
+  }
+};
 namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -248,11 +260,164 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   const auto* window = ImGui::FindWindowByName(name.c_str());
   ASSERT_NE(window, nullptr) << name;
   EXPECT_TRUE(window->Active) << name;
+  EXPECT_TRUE(windows.IsWindowPinned(session, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPoppedOut(session, "proposal.workbench"));
 }
 
 INSTANTIATE_TEST_SUITE_P(TargetEditors, ProposalStartupPanelTest,
                          ::testing::Values("Overworld", "Dungeon"),
                          [](const auto& info) { return info.param; });
+
+TEST_F(ProposalWorkspaceSaveTest,
+       LoadProposalWorkspaceAcceptsProposalJsonPathAndReadsOriginalProject) {
+  auto packet = json::parse(std::ifstream(root_ / "proposal.json"));
+  const fs::path owner_bundle = root_ / "Owner.yazeproj";
+  packet["original_project"] = owner_bundle.string();
+  Write("proposal.json", packet.dump());
+
+  const auto loaded = core::LoadProposalWorkspace(root_ / "proposal.json");
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  EXPECT_EQ(loaded->root, root_);
+  EXPECT_EQ(loaded->original_project, owner_bundle);
+}
+
+TEST_F(ProposalWorkspaceSaveTest,
+       OpenProposalDraftWithForeignSelfContradictoryManifestActivatesRoom) {
+  const fs::path fixture = draft_ / "rom";
+  const fs::path owner = root_ / "Owner.yazeproj";
+  const fs::path source = root_ / "Source.yazeproj";
+  const fs::path packet_root = root_ / "zora_packet";
+  const fs::path zora_draft = packet_root / "Draft.yazeproj";
+  fs::create_directories(owner);
+  fs::create_directories(source);
+  fs::create_directories(zora_draft / "code/Roms");
+
+  fs::copy_file(fixture, owner / "rom");
+  fs::copy_file(fixture, source / "rom");
+  fs::copy_file(fixture, zora_draft / "rom");
+  fs::copy_file(fixture, packet_root / "baseline.rom");
+
+  project::YazeProject owner_project;
+  owner_project.filepath = (owner / "project.yaze").string();
+  owner_project.name = "Owner Project";
+  owner_project.metadata.project_id = "owner-project-test";
+  owner_project.rom_filename = "rom";
+  owner_project.rom_metadata.role = project::RomRole::kDev;
+  owner_project.rom_metadata.write_policy = project::RomWritePolicy::kAllow;
+  owner_project.rom_metadata.expected_hash =
+      util::ComputeFileSha1Hex((owner / "rom").string());
+  owner_project.workspace_settings.backup_on_save = false;
+  owner_project.workspace_settings.autosave_enabled = false;
+  ASSERT_TRUE(owner_project.Save().ok());
+
+  const json manifest = {{"manifest_version", 2},
+                         {"hack_name", "Zora Contradictory Test"},
+                         {"build_pipeline",
+                          {{"dev_rom", (source / "rom").string()},
+                           {"patched_rom", (source / "rom").string()}}}};
+  {
+    std::ofstream out(zora_draft / "code/Roms/hack_manifest.json",
+                      std::ios::binary);
+    out << manifest.dump(2) << "\n";
+  }
+
+  project::YazeProject zora_project;
+  zora_project.filepath = (zora_draft / "project.yaze").string();
+  zora_project.name = "Zora Draft";
+  zora_project.metadata.project_id = "zora-draft-test";
+  zora_project.rom_filename = "rom";
+  zora_project.hack_manifest_file = "code/Roms/hack_manifest.json";
+  zora_project.rom_metadata.role = project::RomRole::kDev;
+  zora_project.rom_metadata.write_policy = project::RomWritePolicy::kBlock;
+  zora_project.rom_metadata.expected_hash =
+      util::ComputeFileSha1Hex((zora_draft / "rom").string());
+  zora_project.workspace_settings.backup_on_save = false;
+  zora_project.workspace_settings.autosave_enabled = false;
+  ASSERT_TRUE(zora_project.Save().ok());
+
+  json zora_baseline = json::object();
+  json zora_sources = json::object();
+  for (const auto& entry : fs::recursive_directory_iterator(zora_draft)) {
+    if (!entry.is_regular_file())
+      continue;
+    const auto relative = fs::relative(entry.path(), zora_draft);
+    const auto hash = Hash(entry.path());
+    zora_baseline[relative.generic_string()] = hash;
+    if (relative == "rom")
+      continue;
+    const auto target = packet_root / "baseline-files" / relative;
+    fs::create_directories(target.parent_path());
+    fs::copy_file(entry.path(), target);
+    zora_sources[relative.generic_string()] = hash;
+  }
+  {
+    std::ofstream(packet_root / "baseline.json", std::ios::binary)
+        << zora_baseline.dump();
+    std::ofstream(packet_root / "baseline-files.json", std::ios::binary)
+        << zora_sources.dump();
+  }
+  const json packet = {
+      {"schema", "yaze.proposal-workbench.v1"},
+      {"proposal_id", "zora-036-test"},
+      {"domain", "dungeon"},
+      {"target", 0x36},
+      {"graphics_entrance_slot", 0x25},
+      {"original_project", owner.string()},
+      {"draft_project", "Draft.yazeproj"},
+      {"rom", "rom"},
+      {"references", json::array()},
+      {"baseline_rom_sha256", Hash(packet_root / "baseline.rom")},
+      {"baseline_inventory_sha256", Hash(packet_root / "baseline.json")},
+      {"baseline_files_inventory_sha256",
+       Hash(packet_root / "baseline-files.json")}};
+  {
+    std::ofstream(packet_root / "proposal.json", std::ios::binary)
+        << packet.dump();
+  }
+
+  const auto queue_dir = core::ProposalQueueDirectory(owner_project);
+  const auto offered = core::OfferProposalToQueue(queue_dir, packet_root);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  ASSERT_TRUE(manager_->OpenRomOrProject(owner_project.filepath).ok());
+  const size_t owner_sid = manager_->GetCurrentSessionId();
+  manager_->OpenProposalInbox();
+  ASSERT_TRUE(
+      manager_->window_manager().IsWindowOpen(owner_sid, "proposal.inbox"));
+  auto* inbox = dynamic_cast<ProposalInboxPanel*>(
+      manager_->window_manager().GetWindowContent(owner_sid, "proposal.inbox"));
+  ASSERT_NE(inbox, nullptr);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 800);
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  const auto open_status = ProposalInboxPanelTestPeer::Act(
+      *inbox, *offered, ProposalInboxPanelTestPeer::Action::kOpen);
+  ImGui::Render();
+
+  ASSERT_TRUE(open_status.ok()) << open_status;
+  EXPECT_EQ(manager_->GetCurrentProject()->filepath,
+            (zora_draft / "project.yaze").string());
+  ASSERT_NE(manager_->GetCurrentEditor(), nullptr);
+  EXPECT_EQ(manager_->GetCurrentEditor()->type(), EditorType::kDungeon);
+  EXPECT_TRUE(*manager_->GetCurrentEditor()->active());
+  EXPECT_EQ(manager_->window_manager().GetActiveCategory(), "Dungeon");
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  EXPECT_EQ(dungeon->current_room_id(), 0x36);
+  const size_t draft_sid = manager_->GetCurrentSessionId();
+  EXPECT_FALSE(
+      manager_->window_manager().IsWindowOpen(owner_sid, "proposal.inbox"));
+  EXPECT_TRUE(
+      manager_->window_manager().IsWindowOpen(draft_sid, "proposal.workbench"));
+  EXPECT_TRUE(manager_->window_manager().IsWindowPinned(draft_sid,
+                                                        "proposal.workbench"));
+  EXPECT_TRUE(manager_->window_manager().IsWindowPoppedOut(
+      draft_sid, "proposal.workbench"));
+}
 
 TEST_F(ProposalWorkspaceSaveTest, DifferentActiveRomRefusesBeforeWriting) {
   const auto before = Hash(draft_ / "project.yaze");

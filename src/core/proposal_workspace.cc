@@ -179,13 +179,23 @@ static absl::StatusOr<ProposalWorkspace> ReadProposalWorkspace(
 #if defined(YAZE_WITH_JSON)
   try {
     ProposalWorkspace result;
-    result.root = fs::canonical(packet_root);
+    fs::path normalized_root = packet_root;
+    std::error_code root_error;
+    if (normalized_root.filename() == "proposal.json" &&
+        fs::is_regular_file(normalized_root, root_error)) {
+      normalized_root = normalized_root.parent_path();
+    }
+    result.root = fs::canonical(normalized_root);
     const auto packet = ReadJson(result.root / "proposal.json");
     if (packet.at("schema") != "yaze.proposal-workbench.v1")
       return absl::InvalidArgumentError("Unsupported proposal schema");
     result.proposal_id = packet.at("proposal_id").get<std::string>();
     result.domain = packet.at("domain").get<std::string>();
     result.context_note = packet.value("context_note", std::string());
+    if (const auto origin = packet.value("original_project", std::string());
+        !origin.empty()) {
+      result.original_project = fs::path(origin);
+    }
     if (!packet.at("target").is_number_integer())
       return absl::InvalidArgumentError("Proposal target must be an integer");
     result.target = packet.at("target").get<int>();

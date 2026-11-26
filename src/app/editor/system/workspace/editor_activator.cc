@@ -375,8 +375,8 @@ void EditorActivator::JumpToDungeonRoom(int room_id) {
     }
   }
 
-  // Switch to dungeon editor
-  SwitchToEditor(EditorType::kDungeon);
+  // Navigation activates its destination even when that editor is already open.
+  SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true);
 
   // Open the room in the dungeon editor
   editor_set->GetDungeonEditor()->add_room(room_id);

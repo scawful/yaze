@@ -5,6 +5,7 @@
 
 #include "absl/strings/match.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -475,6 +476,11 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
   }
   if (header_columns)
     ImGui::EndTable();
+  if (!action_error_.empty()) {
+    gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
+    ImGui::TextWrapped("%s", action_error_.c_str());
+    ImGui::Spacing();
+  }
   const auto* decision = core::FindProposalMergeDecision(decisions_, row);
   if (!decision_error_.empty()) {
     ImGui::TextWrapped("Cannot read merge decisions: %s",
@@ -547,10 +553,14 @@ void ProposalInboxPanel::Draw(bool*) {
   ImGui::InputTextWithHint("##proposal-search", "Find a proposal…", &search_);
   ImGui::SameLine();
   DrawAddRom();
-  if (!load_error_.empty())
+  if (!load_error_.empty()) {
+    gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
     ImGui::TextWrapped("%s", load_error_.c_str());
-  if (!action_error_.empty())
+  }
+  if (!action_error_.empty()) {
+    gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
     ImGui::TextWrapped("%s", action_error_.c_str());
+  }
   ImGui::Spacing();
 
   std::vector<const Entry*> visible;
