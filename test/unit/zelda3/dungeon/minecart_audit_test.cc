@@ -663,5 +663,37 @@ TEST(MinecartAuditTopologyTest,
   EXPECT_TRUE(HasFindingAt(a97, "unterminated_track_end", 48, 20));
 }
 
+TEST(MinecartAuditTopologyTest,
+     EvenAnchorCornerAndOverlappingStraightTrackHaveZeroFalsePositives) {
+  MinecartRoomInput room;
+  room.room_id = 0x97;
+
+  // Vertical spur with 1-tile overlap at (8,41)+(8,42) running down to
+  // even-anchor CornerBL (8,48) [8..9, 48..49], then east across (10..14,48)
+  // to even-anchor StopEast (14,48), with solid bumpers at (8,39) and (16,48).
+  AddTrack31(room, 8, 41, 6);
+  AddTrack31(room, 8, 42, 6);
+  AddTrack31(room, 8, 44, 6);
+  AddTrack31(room, 8, 46, 6);
+  AddTrack31(room, 8, 48, 10);  // CornerBL (N, E)
+  AddTrack31(room, 10, 48, 7);  // floor LR
+  AddTrack31(room, 12, 48, 7);
+  AddTrack31(room, 14, 48, 7);
+  AddSolidBlock(room, 8, 39);
+  AddSolidBlock(room, 16, 48);
+
+  // Sparse collision matching real Oracle rooms: only stop + corner + stop.
+  SetTile(room, 8, 41, 0xB7);   // StopNorth
+  SetTile(room, 8, 48, 0xB3);   // CornerBL at even anchor (no col at (9,48))
+  SetTile(room, 14, 48, 0xBA);  // StopEast at even anchor
+
+  const auto report = AuditMinecartRoomInputs({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  EXPECT_EQ(report.rooms[0].track_component_count, 1);
+  EXPECT_EQ(CountFindings(report.rooms[0], "unterminated_track_end"), 0);
+  EXPECT_EQ(CountFindings(report.rooms[0], "missing_stop_visual_bumper"), 0);
+  EXPECT_TRUE(report.rooms[0].findings.empty());
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

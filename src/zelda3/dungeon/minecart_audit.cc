@@ -554,28 +554,30 @@ bool VisualPieceConnectsInDir(const RoomRailAnalysis& analysis,
     }
     switch (dir) {
       case kMinecartDirNorth:
-        if (other.y + other.h == piece.y &&
+        if (other.y < piece.y && other.y + other.h >= piece.y &&
             RangesOverlap(piece.x, piece.x + piece.w, other.x,
                           other.x + other.w)) {
           return true;
         }
         break;
       case kMinecartDirSouth:
-        if (piece.y + piece.h == other.y &&
+        if (other.y <= piece.y + piece.h &&
+            other.y + other.h > piece.y + piece.h &&
             RangesOverlap(piece.x, piece.x + piece.w, other.x,
                           other.x + other.w)) {
           return true;
         }
         break;
       case kMinecartDirWest:
-        if (other.x + other.w == piece.x &&
+        if (other.x < piece.x && other.x + other.w >= piece.x &&
             RangesOverlap(piece.y, piece.y + piece.h, other.y,
                           other.y + other.h)) {
           return true;
         }
         break;
       case kMinecartDirEast:
-        if (piece.x + piece.w == other.x &&
+        if (other.x <= piece.x + piece.w &&
+            other.x + other.w > piece.x + piece.w &&
             RangesOverlap(piece.y, piece.y + piece.h, other.y,
                           other.y + other.h)) {
           return true;
@@ -840,6 +842,21 @@ void RunIntraRoomTopologyChecks(RoomMinecartAudit& audit,
         } else if ((analysis.visual_ports[nidx] & opp) != 0) {
           // Sparse straight-run collision backed by continuous visual track.
           connected = true;
+        } else if (ntile == 0) {
+          // Even-anchor 2x2 corner/junction tile (e.g., CornerBL 0xB3 at
+          // (8,48) inside 0x31 sub=10 [8..9,48..49]): stepping east lands on
+          // (9,48), still inside the same 2x2 piece before exiting to (10,48).
+          for (size_t p_idx = 0; p_idx < analysis.visual_pieces.size();
+               ++p_idx) {
+            const auto& piece = analysis.visual_pieces[p_idx];
+            if ((piece.ports & step.dir) != 0 && piece.Contains(x, y) &&
+                piece.Contains(nx, ny) &&
+                (piece.TouchesBorder(step.dir) ||
+                 VisualPieceConnectsInDir(analysis, p_idx, step.dir))) {
+              connected = true;
+              break;
+            }
+          }
         }
         // For 2-tile-thick auto-stamped resizable tracks (0x57-0x5A), a stop
         // tile on the perpendicular partner row/col caps the whole strip end.
