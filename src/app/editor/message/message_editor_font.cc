@@ -15,6 +15,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -413,7 +414,8 @@ void MessageEditor::DrawFontAtlas() {
   if (ImGui::BeginTable(
           "##FontStudioSplit", 2,
           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
-    ImGui::TableSetupColumn("Atlas", ImGuiTableColumnFlags_WidthFixed, 276.0f);
+    ImGui::TableSetupColumn("Atlas", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(276.0f));
     ImGui::TableSetupColumn("GlyphEditor", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
@@ -447,7 +449,7 @@ void MessageEditor::DrawFontAtlas() {
     }
     gui::EndCanvas(font_gfx_canvas_);
 
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(120.0f));
     ImGui::SliderInt(tr("Slot"), &selected_font_glyph_, 0,
                      kDialogueGlyphSlotCount - 1, "0x%02X");
     ImGui::TextDisabled("%s",
@@ -570,7 +572,7 @@ void MessageEditor::DrawFontAtlas() {
 
     ImGui::Spacing();
     ImGui::TextDisabled("%s", tr("Copy from slot"));
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
     ImGui::SliderInt("##copy_src_slot", &font_copy_source_slot_, 0,
                      kDialogueGlyphSlotCount - 1, "0x%02X");
     ImGui::SameLine();
@@ -582,11 +584,11 @@ void MessageEditor::DrawFontAtlas() {
 
     ImGui::Spacing();
     ImGui::TextDisabled("%s", tr("Synthesize accent"));
-    ImGui::SetNextItemWidth(72.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(72.0f));
     ImGui::SliderInt("##synth_base", &font_synth_base_slot_, 0,
                      kDialogueGlyphSlotCount - 1, "0x%02X");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(96.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(96.0f));
     ImGui::Combo("##synth_accent", &font_synth_accent_idx_, kAccentNames.data(),
                  static_cast<int>(kAccentNames.size()));
     if (ImGui::SmallButton(ICON_MD_AUTO_FIX_HIGH " Synthesize")) {
@@ -599,7 +601,7 @@ void MessageEditor::DrawFontAtlas() {
     ImGui::Spacing();
     int editable_width =
         std::clamp<int>(message_preview_.width_array[slot], 1, 8);
-    ImGui::SetNextItemWidth(140.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(140.0f));
     if (ImGui::SliderInt(tr("Width (px)"), &editable_width, 1, 8)) {
       message_preview_.width_array[slot] = static_cast<uint8_t>(editable_width);
       if (const auto* existing = active_charmap_.EntryForByte(slot)) {
@@ -629,7 +631,7 @@ void MessageEditor::DrawFontAtlas() {
       }
       font_char_input_slot_ = selected_font_glyph_;
     }
-    ImGui::SetNextItemWidth(100.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(100.0f));
     ImGui::InputTextWithHint(tr("Mapped UTF-8"), "e.g. \xC3\xA1",
                              &font_char_input_);
     ImGui::SameLine();

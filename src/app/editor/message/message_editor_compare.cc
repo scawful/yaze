@@ -17,6 +17,7 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -235,7 +236,7 @@ void MessageEditor::DrawComparisonPanel() {
   const std::string compare_preview = ActiveCompareLayer()
                                           ? ActiveCompareLayer()->label
                                           : std::string(tr("None"));
-  ImGui::SetNextItemWidth(180.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(180.0f));
   if (ImGui::BeginCombo(tr("Compare A"), compare_preview.c_str())) {
     if (ImGui::Selectable(tr("None"), compare_layer_index_ < 0)) {
       compare_layer_index_ = -1;
@@ -264,7 +265,7 @@ void MessageEditor::DrawComparisonPanel() {
   const std::string target_preview =
       ActiveTargetLocaleLayer() ? ActiveTargetLocaleLayer()->label
                                 : std::string(tr("Live Editor (English)"));
-  ImGui::SetNextItemWidth(190.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(190.0f));
   if (ImGui::BeginCombo(tr("Target Locale"), target_preview.c_str())) {
     if (ImGui::Selectable(tr("Live Editor (English)"),
                           target_locale_index_ < 0)) {

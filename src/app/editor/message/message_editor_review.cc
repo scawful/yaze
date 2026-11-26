@@ -24,6 +24,7 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -366,7 +367,7 @@ void MessageEditor::DrawReviewListFilter() {
       tr("Placeholders and reserved"),
       tr("Lines too long"),
   };
-  ImGui::SetNextItemWidth(190.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(190.0f));
   ImGui::Combo("##message_review_filter", &list_review_filter_, labels,
                IM_ARRAYSIZE(labels));
   if (ImGui::IsItemHovered()) {
