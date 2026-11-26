@@ -390,6 +390,17 @@ struct PublishFixture {
 
 }  // namespace
 
+TEST(MessageEditorNavigationTest, ParseErrorBlocksOpeningAnotherMessage) {
+  ScopedImGuiFrame ui;
+  PublishFixture fixture;
+  MessageEditor editor(&fixture.rom, fixture.dependencies);
+  editor.UpdateCurrentMessageFromText("Hello [BAD]");
+  EXPECT_TRUE(editor.HasCurrentParseErrors());
+  EXPECT_FALSE(editor.CurrentParseError().empty());
+  EXPECT_FALSE(editor.OpenMessageById(1));
+  EXPECT_TRUE(editor.HasCurrentParseErrors());
+}
+
 TEST(MessageProjectSourceLoadTest,
      EditorLoadUsesDeclaredProjectPathWithoutWrites) {
   PublishFixture fixture(0x180100, "Dialogue/custom-canonical.json");

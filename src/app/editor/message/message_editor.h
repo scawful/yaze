@@ -109,6 +109,11 @@ class MessageEditor : public Editor {
   // Jump/navigation helper used by panels (e.g. Story Event Graph).
   // Accepts vanilla IDs (0..N) and expanded IDs (expanded_base_id..).
   bool OpenMessageById(int display_id);
+  bool HasCurrentParseErrors() const { return !current_parse_errors_.empty(); }
+  std::string CurrentParseError() const {
+    return current_parse_errors_.empty() ? std::string()
+                                         : current_parse_errors_.front();
+  }
   // Read the loaded dialogue without changing the message selection.
   std::string_view ContentsForDisplayId(int display_id) const;
 

@@ -919,14 +919,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           fail(503, "Message editor is unavailable");
         } else {
           SwitchToEditor(EditorType::kMessage, true);
-          const bool found = messages->OpenMessageById(message_id);
-          response["message_id"] = message_id;
-          response["found"] = found;
-          if (found) {
-            response["display_id"] = messages->CurrentDisplayId();
-            response["expanded"] = messages->CurrentMessageIsExpanded();
-            response["text"] =
-                std::string(messages->ContentsForDisplayId(message_id));
+          if (messages->HasCurrentParseErrors()) {
+            fail(409, "Message navigation is blocked by a parse error: " +
+                          messages->CurrentParseError());
+          } else {
+            const bool found = messages->OpenMessageById(message_id);
+            response["message_id"] = message_id;
+            response["found"] = found;
+            if (found) {
+              response["display_id"] = messages->CurrentDisplayId();
+              response["expanded"] = messages->CurrentMessageIsExpanded();
+              response["text"] =
+                  std::string(messages->ContentsForDisplayId(message_id));
+            }
           }
         }
       }
