@@ -765,10 +765,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         fail(404, "Unknown panel ID for the active session: " + id);
       } else {
         window_manager_.CloseWindow(id);
-        response["panel"] = id;
-        response["panel_visible"] = window_manager_.IsWindowOpen(id);
-        if (response["panel_visible"].get<bool>()) {
+        if (window_manager_.IsWindowOpen(id)) {
           fail(409, "Panel did not close");
+        } else {
+          response["panel"] = id;
+          response["panel_visible"] = false;
         }
       }
     } else if (command == "panel.open") {
