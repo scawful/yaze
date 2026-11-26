@@ -636,23 +636,34 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                   if (!editor_is_current(EditorType::kOverworld)) {
                     fail(422, "Overworld editor did not become current");
                   } else {
+                    const size_t sid = GetCurrentSessionId();
+                    if (!window_manager_.GetWindowDescriptor(
+                            sid, OverworldPanelIds::kLiveProposals)) {
+                      window_manager_.RegisterRegistryWindowContentsForSession(
+                          sid);
+                    }
                     window_manager_.OpenWindow(
-                        OverworldPanelIds::kLiveProposals);
-                    toast_manager_.Show(
-                        absl::StrFormat("New proposal: %s (map 0x%02X)", title,
-                                        map_id),
-                        ToastType::kInfo);
-                    response["id"] = id;
-                    response["map_id"] = map_id;
-                    response["cells"] = cells;
-                    response["maps"] = maps;
-                    response["groups"] = std::move(groups);
-                    response["notes"] = notes;
-                    response["ready"] = offered->ready;
-                    response["conflicts"] = offered->conflicts;
-                    response["already_applied"] = offered->already_applied;
-                    response["attachments"] = attachments;
-                    response["feedback_path"] = selected->feedback_path;
+                        sid, OverworldPanelIds::kLiveProposals);
+                    if (!window_manager_.IsWindowOpen(
+                            OverworldPanelIds::kLiveProposals)) {
+                      fail(422, "Live proposals panel did not open");
+                    } else {
+                      toast_manager_.Show(
+                          absl::StrFormat("New proposal: %s (map 0x%02X)",
+                                          title, map_id),
+                          ToastType::kInfo);
+                      response["id"] = id;
+                      response["map_id"] = map_id;
+                      response["cells"] = cells;
+                      response["maps"] = maps;
+                      response["groups"] = std::move(groups);
+                      response["notes"] = notes;
+                      response["ready"] = offered->ready;
+                      response["conflicts"] = offered->conflicts;
+                      response["already_applied"] = offered->already_applied;
+                      response["attachments"] = attachments;
+                      response["feedback_path"] = selected->feedback_path;
+                    }
                   }
                 }
               }
