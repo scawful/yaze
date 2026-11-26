@@ -34,6 +34,7 @@
 #include "app/editor/overworld/entity/entity_mutation_service.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/sprite/actor_review.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/project_workflow_status.h"
