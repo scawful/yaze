@@ -5523,6 +5523,28 @@ TEST_F(EditorControlRomSwapTest, ProposalOfferLoadsImageAttachments) {
   ASSERT_NE(proposal->attachments[0].rgba, nullptr);
   EXPECT_EQ(proposal->attachments[0].rgba->size(), 16u);
   EXPECT_EQ(editor->overworld().GetMapTiles(0)[2][8], tile);
+
+  const auto outside = temp_dir_.path / "images" / "cell-outside.json";
+  std::ofstream(outside, std::ios::binary | std::ios::trunc)
+      << nlohmann::json({{"schema", "yaze.overworld_live_proposal.v1"},
+                         {"id", "cell-outside"},
+                         {"title", "Outside"},
+                         {"map_id", 0},
+                         {"cells",
+                          {{{"x", 32},
+                            {"y", 0},
+                            {"expected", tile},
+                            {"proposed", tile == 1 ? 2 : 1}}}}})
+             .dump();
+  const auto refused =
+      Execute({{"command", "proposal.offer"},
+               {"path", outside.string()},
+               {"proposal_sha256",
+                core::ComputeSourceArtifactSha256(ReadFile(outside))},
+               {"expected", State()}});
+  EXPECT_EQ(refused["http_status"], 400) << refused.dump();
+  EXPECT_EQ(editor->live_proposals().Find("cell-outside"), nullptr);
+  EXPECT_EQ(editor->live_proposals().Selected()->id, "image-ok");
 }
 
 TEST_F(EditorControlRomSwapTest, RejectsCandidateChangedAfterReceipt) {
