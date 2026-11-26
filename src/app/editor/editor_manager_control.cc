@@ -1443,8 +1443,15 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             } else if (!editor_is_current(EditorType::kGraphics)) {
               fail(422, "Graphics editor did not become current");
             } else {
-              response["sheet_id"] = *sheet_id;
-              response["current_sheet_id"] = graphics->state().current_sheet_id;
+              const size_t sid = GetCurrentSessionId();
+              window_manager_.OpenWindow(sid, "graphics.sheet_browser_v2");
+              if (!window_manager_.IsWindowOpen("graphics.sheet_browser_v2")) {
+                fail(422, "Graphics sheet browser did not open");
+              } else {
+                response["sheet_id"] = *sheet_id;
+                response["current_sheet_id"] =
+                    graphics->state().current_sheet_id;
+              }
             }
           }
         }
@@ -1529,12 +1536,19 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             } else if (!editor_is_current(EditorType::kGraphics)) {
               fail(422, "Graphics editor did not become current");
             } else {
-              response["form_index"] = form.index;
-              response["selected_form_index"] = form.index;
-              response["form_id"] = form.id;
-              response["form_label"] = form.label;
-              response["form_category"] = form.category;
-              response["custom_form_count"] = panel->custom_form_count();
+              const size_t sid = GetCurrentSessionId();
+              window_manager_.OpenWindow(sid, "graphics.link_sprite_editor");
+              if (!window_manager_.IsWindowOpen(
+                      "graphics.link_sprite_editor")) {
+                fail(422, "Link sprite panel did not open");
+              } else {
+                response["form_index"] = form.index;
+                response["selected_form_index"] = form.index;
+                response["form_id"] = form.id;
+                response["form_label"] = form.label;
+                response["form_category"] = form.category;
+                response["custom_form_count"] = panel->custom_form_count();
+              }
             }
           } else {
             fail(503, "Link sprite panel is unavailable");
