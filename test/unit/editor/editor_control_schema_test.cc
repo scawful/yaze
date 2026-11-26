@@ -10,7 +10,8 @@ namespace {
 
 TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
   const auto doc = nlohmann::json::parse(EditorControlSchemaJson());
-  EXPECT_EQ(doc["protocol"], kEditorControlProtocol);
+  EXPECT_EQ(doc["protocol"].get<std::string>(),
+            std::string(kEditorControlProtocol));
   ASSERT_TRUE(doc["commands"].is_array());
   bool has_status = false;
   bool has_dungeon_select = false;
@@ -26,7 +27,8 @@ TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
   EXPECT_TRUE(has_dungeon_select);
   EXPECT_TRUE(has_form_select);
   ASSERT_EQ(doc["viewport_commands"].size(), 1);
-  EXPECT_EQ(doc["viewport_commands"][0], "workspace.view.open");
+  EXPECT_EQ(doc["viewport_commands"][0].get<std::string>(),
+            "workspace.view.open");
 }
 
 }  // namespace

@@ -1145,7 +1145,7 @@ TEST(LinkSpriteStudioTest,
   EXPECT_TRUE(panel.SelectForm(1).ok());
   EXPECT_EQ(panel.selected_form_index(), 1);
   EXPECT_FALSE(panel.sheets_loaded());
-  EXPECT_TRUE(absl::IsOutOfRange(panel.SelectForm(5).status()));
+  EXPECT_TRUE(absl::IsOutOfRange(panel.SelectForm(5)));
   EXPECT_EQ(panel.selected_form_index(), 1);
   EXPECT_TRUE(panel.SelectForm(1).ok());
   EXPECT_EQ(panel.selected_form_index(), 1);
