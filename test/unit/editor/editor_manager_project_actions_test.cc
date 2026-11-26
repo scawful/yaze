@@ -6683,6 +6683,10 @@ TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
   EXPECT_EQ(room18_workbench["room"].get<int>(), 18);
   EXPECT_EQ(room18_workbench["mode"].get<std::string>(), "workbench");
 
+  // The wall-kit preview above opens the workbench. Close it so this check
+  // proves the focused room view does not open that panel.
+  manager_->GetWindowManager()->CloseWindow(manager_->GetCurrentSessionId(),
+                                            "dungeon.workbench");
   const auto room18 = Execute({{"command", "dungeon.select"},
                                {"room", 18},
                                {"mode", "focused"},
@@ -6706,6 +6710,10 @@ TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
   EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
       manager_->GetCurrentSessionId(), "dungeon.room.20"));
 
+  // The workbench map select above opens the canvas. Close it so this check
+  // proves the focused map view does not open that panel.
+  manager_->GetWindowManager()->CloseWindow(manager_->GetCurrentSessionId(),
+                                            "overworld.canvas");
   const auto map2 = Execute({{"command", "overworld.select"},
                              {"map_id", 2},
                              {"mode", "focused"},
