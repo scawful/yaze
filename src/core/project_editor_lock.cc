@@ -541,7 +541,16 @@ absl::Status ProjectEditorLock::ReacquireLease(std::string_view token) {
       (!active_lease_token_.empty() &&
        std::chrono::steady_clock::now() >= active_lease_deadline_);
   std::error_code ec;
-  fs::remove(sidecar, ec);
+  const bool removed = fs::remove(sidecar, ec);
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    return absl::UnavailableError(
+        absl::StrFormat("Could not remove editor lock lease %s: %s",
+                        sidecar.string(), ec.message()));
+  }
+  if (!removed && !ec) {
+    return absl::UnavailableError(absl::StrFormat(
+        "Could not remove editor lock lease %s", sidecar.string()));
+  }
   active_lease_token_.clear();
   active_lease_deadline_ = {};
   if (expired) {

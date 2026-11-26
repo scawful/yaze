@@ -1580,6 +1580,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (!lease_status.ok()) {
             fail(HttpStatusForAbsl(lease_status),
                  std::string(lease_status.message()));
+          } else if (token.empty() || !it->second->IsLeaseActive()) {
+            fail(422, "Lock yield did not leave an active lease");
           } else {
             response["lock_path"] = lock_path;
             response["lease_token"] = token;
@@ -1605,6 +1607,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (!lease_status.ok()) {
             fail(HttpStatusForAbsl(lease_status),
                  std::string(lease_status.message()));
+          } else if (it->second->IsLeaseActive()) {
+            fail(422, "Lock reacquire did not clear the lease");
           } else {
             response["lock_path"] = lock_path;
             response["lease_reacquired"] = true;
