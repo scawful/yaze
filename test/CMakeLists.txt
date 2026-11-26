@@ -725,6 +725,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/layout_presets_test.cc
     unit/editor/graphics_editor_window_ids_test.cc
     unit/editor/graphics_editor_safety_test.cc
+    unit/editor/editor_control_schema_test.cc
     unit/editor/sprite_editor_safety_test.cc
     unit/editor/graphics_usage_palette_test.cc
     unit/editor/graphics_workspace_layout_test.cc

@@ -740,8 +740,10 @@ void TrackerView::HandleKeyboardInput(MusicSong* song) {
     }
   }
 
-  // Special keys
-  if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
+  // Special keys. Draw() already requires tracker-window focus. Modifiers
+  // stay out of note entry so a chord cannot also insert a rest.
+  if (ImGui::IsKeyPressed(ImGuiKey_Space) &&
+      !(io.KeyCtrl || io.KeyAlt || io.KeySuper)) {
     // Insert Key Off / Rest
     TriggerEdit();
 

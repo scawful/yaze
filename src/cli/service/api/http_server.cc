@@ -1,4 +1,5 @@
 #include "cli/service/api/http_server.h"
+#include "app/editor/editor_control_schema.h"
 
 #include <string>
 #include <utility>
@@ -154,6 +155,11 @@ void HttpServer::RegisterRoutes() {
                   [this](const httplib::Request& req, httplib::Response& res) {
                     HandleEditorControl(req, res, editor_control_);
                   });
+    server_->Get("/api/v1/editor/control/schema",
+                 [](const httplib::Request&, httplib::Response& res) {
+                   res.set_content(yaze::editor::EditorControlSchemaJson(),
+                                   "application/json");
+                 });
   }
   if (editor_control_only_) {
     // Do not expose the offline CLI/ROM handlers in a live editor session.
@@ -183,6 +189,10 @@ void HttpServer::RegisterRoutes() {
                                  req.remote_addr == "::ffff:127.0.0.1";
         if (req.method == "POST" && req.path == "/api/v1/editor/control" &&
             is_loopback) {
+          return httplib::Server::HandlerResponse::Unhandled;
+        }
+        if (req.method == "GET" &&
+            req.path == "/api/v1/editor/control/schema" && is_loopback) {
           return httplib::Server::HandlerResponse::Unhandled;
         }
         if (req.path.rfind("/api/v1/", 0) == 0 &&

@@ -53,6 +53,10 @@ constexpr ActionFlag kActionFlags[] = {
     {"--list", &GlobalOptions::list_commands},
     {"--export-schemas", &GlobalOptions::export_schemas},
     {"--export_schemas", &GlobalOptions::export_schemas},
+    {"--export-editor-control-schema",
+     &GlobalOptions::export_editor_control_schema},
+    {"--export_editor_control_schema",
+     &GlobalOptions::export_editor_control_schema},
     {"--self-test", &GlobalOptions::self_test},
     {"--selftest", &GlobalOptions::self_test},
 };

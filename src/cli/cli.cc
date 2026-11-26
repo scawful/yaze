@@ -44,6 +44,7 @@ constexpr absl::string_view kUsageText =
     "  z3ed [command] [flags]\n"
     "  z3ed help <command|category>  # Scoped help\n"
     "  z3ed --export-schemas         # JSON schemas for agents\n"
+    "  z3ed --export-editor-control-schema  # Live editor-control commands\n"
     "  z3ed --version                # Show version\n";
 
 constexpr absl::string_view kCommonFlagsText =
@@ -56,7 +57,9 @@ constexpr absl::string_view kCommonFlagsText =
     "  --version              Show version\n"
     "  --self-test            Run self-test diagnostics\n"
     "  --help <scope>         Show help for command or category\n"
-    "  --export-schemas       Export command schemas as JSON\n";
+    "  --export-schemas       Export command schemas as JSON\n"
+    "  --export-editor-control-schema\n"
+    "                         Export yaze-editor-control/v1 commands as JSON\n";
 
 constexpr absl::string_view kHttpFlagsText =
     "  --http-port=<port>     HTTP API server port (0=disabled)\n"

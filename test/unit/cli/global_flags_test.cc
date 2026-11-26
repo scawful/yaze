@@ -141,7 +141,17 @@ TEST_F(GlobalFlagsTest, ParsesActionFlags) {
   EXPECT_TRUE(options->show_version);
   EXPECT_TRUE(options->list_commands);
   EXPECT_TRUE(options->export_schemas);
+  EXPECT_FALSE(options->export_editor_control_schema);
   EXPECT_TRUE(options->self_test);
+  EXPECT_THAT(options->positional, IsEmpty());
+}
+
+TEST_F(GlobalFlagsTest, ParsesEditorControlSchemaFlagSeparately) {
+  auto options = Parse({"--export-editor-control-schema"});
+
+  ASSERT_TRUE(options.ok());
+  EXPECT_TRUE(options->export_editor_control_schema);
+  EXPECT_FALSE(options->export_schemas);
   EXPECT_THAT(options->positional, IsEmpty());
 }
 

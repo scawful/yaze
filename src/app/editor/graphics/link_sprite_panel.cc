@@ -439,23 +439,30 @@ absl::Status LinkSpritePanel::Update() {
   return absl::OkStatus();
 }
 
+absl::Status LinkSpritePanel::SelectForm(int index) {
+  const int total_forms = 1 + static_cast<int>(mask_asset_indices_.size());
+  if (index < 0 || index >= total_forms) {
+    return absl::OutOfRangeError(
+        "Form index is outside the loaded mask and wardrobe list");
+  }
+  if (selected_form_index_ == index) {
+    return absl::OkStatus();
+  }
+  selected_form_index_ = index;
+  selected_sheet_ = 0;
+  sheets_loaded_ = false;
+  load_status_ = absl::OkStatus();
+  action_status_.clear();
+  if (index > 0) {
+    zspr_import_target_form_idx_ = index - 1;
+  }
+  SeedExportMetadataFromActiveForm();
+  return absl::OkStatus();
+}
+
 void LinkSpritePanel::DrawToolbar() {
   const auto* active_custom = ActiveCustomForm();
   const int total_forms = 1 + static_cast<int>(mask_asset_indices_.size());
-
-  auto select_form = [this](int index) {
-    if (selected_form_index_ != index) {
-      selected_form_index_ = index;
-      selected_sheet_ = 0;
-      sheets_loaded_ = false;
-      load_status_ = absl::OkStatus();
-      action_status_.clear();
-      if (index > 0) {
-        zspr_import_target_form_idx_ = index - 1;
-      }
-      SeedExportMetadataFromActiveForm();
-    }
-  };
 
   if (total_forms > 1) {
     const float nav_size = ImGui::GetFrameHeight();
@@ -464,7 +471,7 @@ void LinkSpritePanel::DrawToolbar() {
       if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevForm",
                                   nav_size) &&
           selected_form_index_ > 0) {
-        select_form(selected_form_index_ - 1);
+        (void)SelectForm(selected_form_index_ - 1);
       }
       gui::AutoRegisterLastItem("button", "Previous form");
       HOVER_HINT("Previous player/mask/wardrobe form");
@@ -475,7 +482,7 @@ void LinkSpritePanel::DrawToolbar() {
       if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextForm",
                                   nav_size) &&
           selected_form_index_ + 1 < total_forms) {
-        select_form(selected_form_index_ + 1);
+        (void)SelectForm(selected_form_index_ + 1);
       }
       gui::AutoRegisterLastItem("button", "Next form");
       HOVER_HINT("Next player/mask/wardrobe form");
@@ -721,19 +728,11 @@ void LinkSpritePanel::DrawVisualFormStrip() {
       ImGui::EndTooltip();
     }
 
-    if (clicked && selected_form_index_ != form_idx) {
-      selected_form_index_ = form_idx;
-      selected_sheet_ = 0;
-      sheets_loaded_ = false;
-      load_status_ = absl::OkStatus();
-      action_status_.clear();
-      if (form_idx > 0) {
-        zspr_import_target_form_idx_ = form_idx - 1;
-      }
-      SeedExportMetadataFromActiveForm();
+    if (clicked) {
+      (void)SelectForm(form_idx);
     }
     if (double_clicked && form_idx > 0) {
-      selected_form_index_ = form_idx;
+      (void)SelectForm(form_idx);
       OpenSheetInPixelEditor();
     }
   };

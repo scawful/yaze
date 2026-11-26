@@ -1142,6 +1142,13 @@ TEST(LinkSpriteStudioTest,
   GraphicsEditorUnitTestPeer::RefreshCustomForms(panel);
 
   EXPECT_EQ(panel.custom_form_count(), 4u);
+  EXPECT_TRUE(panel.SelectForm(1).ok());
+  EXPECT_EQ(panel.selected_form_index(), 1);
+  EXPECT_FALSE(panel.sheets_loaded());
+  EXPECT_TRUE(absl::IsOutOfRange(panel.SelectForm(5).status()));
+  EXPECT_EQ(panel.selected_form_index(), 1);
+  EXPECT_TRUE(panel.SelectForm(1).ok());
+  EXPECT_EQ(panel.selected_form_index(), 1);
   panel.set_form_category_filter(LinkSpritePanel::FormCategoryFilter::kAll);
   EXPECT_EQ(panel.VisibleCustomFormIndices().size(), 4u);
   panel.set_form_category_filter(LinkSpritePanel::FormCategoryFilter::kMasks);

@@ -560,6 +560,20 @@ TEST(HttpApiHandlersTest, BearerAuthProtectsGatewayAndExemptsHealthAndControl) {
   ASSERT_TRUE(ctrl);
   EXPECT_EQ(ctrl->status, 200);
 
+  auto schema = cli.Get("/api/v1/editor/control/schema");
+  ASSERT_TRUE(schema);
+  EXPECT_EQ(schema->status, 200);
+  auto schema_json = json::parse(schema->body);
+  EXPECT_EQ(schema_json["protocol"], "yaze-editor-control/v1");
+  ASSERT_TRUE(schema_json["commands"].is_array());
+  bool schema_has_status = false;
+  for (const auto& name : schema_json["commands"]) {
+    schema_has_status = schema_has_status || name == "status";
+    EXPECT_EQ(name.get<std::string>().find("rom-"), std::string::npos);
+  }
+  EXPECT_TRUE(schema_has_status);
+  EXPECT_EQ(schema_json["viewport_commands"][0], "workspace.view.open");
+
   // 5. Valid Bearer token grants access.
   httplib::Headers auth_hdrs{{"Authorization", "Bearer " + *created_token}};
   auto authed = cli.Get("/api/v1/proposals", auth_hdrs);

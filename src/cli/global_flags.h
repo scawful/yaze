@@ -19,6 +19,7 @@ struct GlobalOptions {
   bool list_commands = false;
   bool self_test = false;
   bool export_schemas = false;
+  bool export_editor_control_schema = false;
   // Set by `--help=<target>` or `--help <target>`.
   std::optional<std::string> help_target;
 };

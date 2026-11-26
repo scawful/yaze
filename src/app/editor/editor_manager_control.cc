@@ -1,4 +1,5 @@
 #include "app/editor/editor_control_json_args.h"
+#include "app/editor/editor_control_schema.h"
 #include "app/editor/editor_manager.h"
 
 #ifdef YAZE_WITH_JSON
@@ -59,36 +60,15 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
   json response = {{"protocol", "yaze-editor-control/v1"},
                    {"status", "ok"},
                    {"http_status", 200}};
-  response["capabilities"]["commands"] = {"status",
-                                          "project.open",
-                                          "project.rom.swap",
-                                          "project.save",
-                                          "project.reload",
-                                          "project.lock.yield",
-                                          "project.lock.reacquire",
-                                          "project.build",
-                                          "project.build.cancel",
-                                          "project.run",
-                                          "dungeon.select",
-                                          "proposal.load",
-                                          "panel.hide",
-                                          "panel.open",
-                                          "editor.switch",
-                                          "overworld.select",
-                                          "graphics.select",
-                                          "sprite.select",
-                                          "wall_kit.preview",
-                                          "review.publish",
-                                          "review.list",
-                                          "review.dismiss",
-                                          "overworld.stencil.apply",
-                                          "proposal.offer",
-                                          "overworld.cells.read",
-                                          "atlas.focus",
-                                          "progression.focus"};
+  response["capabilities"]["commands"] = json::array();
+  for (const std::string_view name : kEditorControlCommands) {
+    response["capabilities"]["commands"].push_back(name);
+  }
   if (ImGui::GetCurrentContext() &&
       (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) {
-    response["capabilities"]["commands"].push_back("workspace.view.open");
+    for (const std::string_view name : kEditorControlViewportCommands) {
+      response["capabilities"]["commands"].push_back(name);
+    }
   }
 #ifdef _WIN32
   const auto pid = _getpid();

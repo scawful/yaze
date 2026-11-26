@@ -133,6 +133,9 @@ class LinkSpritePanel : public WindowContent {
   void SetHasUnsavedChanges(bool dirty) { has_unsaved_changes_ = dirty; }
   bool has_pre_import_backup() const { return pre_import_backup_.has_value(); }
   int selected_form_index() const { return selected_form_index_; }
+  // 0 is ROM Link. 1..custom_form_count() are mask, wardrobe, and player forms.
+  // An out-of-range index leaves the current form in place.
+  absl::Status SelectForm(int index);
   bool sheets_loaded() const { return sheets_loaded_; }
   const absl::Status& last_load_status() const { return load_status_; }
   bool show_hover_details() const { return show_hover_details_; }

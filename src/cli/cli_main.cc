@@ -15,6 +15,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "app/editor/editor_control_schema.h"
 #include "cli/cli.h"
 #include "cli/global_flags.h"
 #include "cli/service/command_registry.h"
@@ -489,6 +490,16 @@ int main(int argc, char* argv[]) {
     }
   }
   yaze::Rom::SetDefaultBackupKeep(backup_keep);
+
+  if (options.export_editor_control_schema && options.export_schemas) {
+    std::cerr << "z3ed: pass only one of --export-schemas or "
+                 "--export-editor-control-schema\n";
+    return EXIT_FAILURE;
+  }
+  if (options.export_editor_control_schema) {
+    std::cout << yaze::editor::EditorControlSchemaJson() << '\n';
+    return EXIT_SUCCESS;
+  }
 
   CommandRegistry& registry = CommandRegistry::Instance();
 #ifdef YAZE_ENABLE_AGENT_CLI
