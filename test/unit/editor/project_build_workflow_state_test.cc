@@ -761,6 +761,7 @@ TEST_F(ProjectBuildWorkflowStateTest,
   manager_->MarkCurrentProjectDirty();
   const auto saved = Control("project.save", ExpectedEditor());
   ASSERT_EQ(saved.at("status"), "ok") << saved.dump();
+  EXPECT_TRUE(saved.at("saved").get<bool>());
   EXPECT_TRUE(std::filesystem::is_regular_file(files.descriptor.string() +
                                                ".native-save.json"));
   const auto queued = Control("project.build", ExpectedEditor());

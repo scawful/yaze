@@ -299,6 +299,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           } else {
             response["run_state"] = "success";
           }
+        } else {
+          response["saved"] = true;
         }
       }
     } else if (command == "workspace.view.open") {
