@@ -4038,26 +4038,7 @@ class LoadOptionsDialogFrames {
 
   // Unlike ActivateItemByID, mouse input must hit the visible dialog instead
   // of an overlapping startup window. Continue is the dialog's final item.
-  bool ClickContinue() {
-    ImGuiWindow* window = ImGui::FindWindowByName(title_.c_str());
-    if (window == nullptr) {
-      return false;
-    }
-    const ImVec2 center(
-        window->DC.CursorPosPrevLine.x - 60.0f,
-        window->DC.CursorPosPrevLine.y + ImGui::GetFrameHeight() * 0.5f);
-    ImGuiIO& io = ImGui::GetIO();
-    io.AddMousePosEvent(center.x, center.y);
-    Run();
-    if (GImGui->HoveredWindow != window) {
-      return false;
-    }
-    io.AddMouseButtonEvent(0, true);
-    Run();
-    io.AddMouseButtonEvent(0, false);
-    Run();
-    return !manager_.IsRomLoadOptionsOpen();
-  }
+  bool ClickContinue();
 
  private:
   EditorManager& manager_;
@@ -6751,7 +6732,33 @@ class EditorManagerOpenPathTestPeer {
       const EditorManager& manager) {
     return manager.rom_load_options_dialog_.GetOptions();
   }
+  static std::optional<ImVec2> ContinueCenter(EditorManager& manager) {
+    return manager.rom_load_options_dialog_.ContinueButtonCenter();
+  }
 };
+
+namespace {
+
+bool LoadOptionsDialogFrames::ClickContinue() {
+  const auto center = EditorManagerOpenPathTestPeer::ContinueCenter(manager_);
+  ImGuiWindow* window = ImGui::FindWindowByName(title_.c_str());
+  if (!center.has_value() || window == nullptr) {
+    return false;
+  }
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(center->x, center->y);
+  Run();
+  if (GImGui->HoveredWindow != window) {
+    return false;
+  }
+  io.AddMouseButtonEvent(0, true);
+  Run();
+  io.AddMouseButtonEvent(0, false);
+  Run();
+  return !manager_.IsRomLoadOptionsOpen();
+}
+
+}  // namespace
 
 namespace {
 

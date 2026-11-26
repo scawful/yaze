@@ -100,6 +100,7 @@ void RomLoadOptionsDialog::Open(Rom* rom, const std::string& rom_filename,
   rom_filename_ = rom_filename;
   is_open_ = true;
   confirmed_ = false;
+  continue_button_center_.reset();
   show_advanced_ = false;
   reviewing_ = false;
   // The open ROM's overworld loaded with these flags.
@@ -494,6 +495,10 @@ void RomLoadOptionsDialog::DrawActionButtons() {
         confirm_callback_(options_);
       }
     }
+    const ImVec2 rect_min = ImGui::GetItemRectMin();
+    const ImVec2 rect_max = ImGui::GetItemRectMax();
+    continue_button_center_ = ImVec2((rect_min.x + rect_max.x) * 0.5f,
+                                     (rect_min.y + rect_max.y) * 0.5f);
   }
 }
 

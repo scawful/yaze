@@ -174,6 +174,10 @@ class RomLoadOptionsDialog {
   // not resolved, so two links to one file remember separately.
   static std::string RomChoiceKey(const std::string& rom_path);
 
+  std::optional<ImVec2> ContinueButtonCenter() const {
+    return continue_button_center_;
+  }
+
   static void ApplyToFeatureFlags(const LoadOptions& options,
                                   core::FeatureFlags::Flags& flags);
   static LoadOptions OptionsFromFeatureFlags(
@@ -197,6 +201,7 @@ class RomLoadOptionsDialog {
       zelda3::OverworldVersion::kVanilla;
   bool is_open_ = false;
   bool confirmed_ = false;
+  std::optional<ImVec2> continue_button_center_;
   bool show_advanced_ = false;
   bool reviewing_ = false;
   int zso_version_byte_ = -1;
