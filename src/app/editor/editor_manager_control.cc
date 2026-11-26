@@ -1610,6 +1610,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["focus"] = focus;
         response["focused"] = focused;
         response["panel_visible"] = window_manager_.IsWindowOpen(panel_id);
+        if (!response["panel_visible"].get<bool>()) {
+          fail(409, "Oracle panel did not open");
+          return false;
+        }
         return true;
       };
       const bool focus = OptionalBoolArg(body, "focus", false);
