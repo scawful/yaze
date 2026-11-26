@@ -598,8 +598,19 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildRoomContextMenu(int room_id) {
       !(*rooms_)[room_id].GetTileObjects().empty()) {
     room_menu.subitems.back().separator_after = true;
     room_menu.subitems.emplace_back(
-        "Select All Objects", ICON_MD_SELECT_ALL,
-        [this]() { (void)object_interaction_.HandleSelectAllObjects(); });
+        "Select All Objects", ICON_MD_SELECT_ALL, [this, room_id]() {
+          if (!rooms_ || room_id < 0 ||
+              room_id >= static_cast<int>(rooms_->size())) {
+            return;
+          }
+          const size_t count = (*rooms_)[room_id].GetTileObjects().size();
+          std::vector<size_t> indices;
+          indices.reserve(count);
+          for (size_t i = 0; i < count; ++i) {
+            indices.push_back(i);
+          }
+          object_interaction_.SetSelectedObjects(indices);
+        });
     if (object_interaction_.GetSelectionCount() > 0 ||
         object_interaction_.HasEntitySelection()) {
       room_menu.subitems.emplace_back(
