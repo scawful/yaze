@@ -159,6 +159,7 @@ set(
   app/editor/menu/recent_files_menu_model.cc
   app/editor/menu/right_drawer_manager.cc
   app/editor/menu/status_bar.cc
+  app/editor/menu/ui_area_annotator.cc
   app/editor/menu/window_browser.cc
   app/editor/menu/window_sidebar.cc
   app/editor/message/message_charmap.cc

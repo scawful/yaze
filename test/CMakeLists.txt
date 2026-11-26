@@ -712,6 +712,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/chrome_layout_solver_test.cc
     unit/editor/right_drawer_manager_test.cc
     unit/editor/status_bar_context_test.cc
+    unit/editor/ui_area_annotator_test.cc
     unit/editor/sprite_editor_undo_test.cc
     unit/editor/sprite_spriteset_preview_test.cc
     unit/zelda3/dungeon_map_serialization_test.cc
