@@ -12,6 +12,7 @@
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/registry/panel_registration.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
@@ -34,7 +35,7 @@ ImU32 ToU32(ImVec4 color, float alpha = 1.0f) {
 }
 
 bool InputHex(const char* label, int* value, int max) {
-  ImGui::SetNextItemWidth(90.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
   const bool changed = ImGui::InputInt(label, value, 1, 16,
                                        ImGuiInputTextFlags_CharsHexadecimal);
   *value = std::clamp(*value, 0, max);
@@ -42,7 +43,7 @@ bool InputHex(const char* label, int* value, int max) {
 }
 
 bool InputWorld(const char* label, int* value) {
-  ImGui::SetNextItemWidth(110.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(110.0f));
   const bool changed = ImGui::InputInt(label, value, 1, 8);
   *value = std::clamp(*value, 0, 0xFFFF);
   return changed;
@@ -256,7 +257,8 @@ void CutsceneCameraPanel::Draw(bool* p_open) {
   if (ImGui::BeginTable(
           "##cutscene_layout", 2,
           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
-    ImGui::TableSetupColumn("Shots", ImGuiTableColumnFlags_WidthFixed, 300.0f);
+    ImGui::TableSetupColumn("Shots", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(300.0f));
     ImGui::TableSetupColumn("Frame", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
@@ -319,14 +321,14 @@ void CutsceneCameraPanel::DrawShotList() {
 void CutsceneCameraPanel::DrawShotFields(zelda3::CutsceneShot& shot) {
   char name[64];
   absl::SNPrintF(name, sizeof(name), "%s", shot.name);
-  ImGui::SetNextItemWidth(200.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(200.0f));
   if (ImGui::InputText("Name", name, sizeof(name),
                        ImGuiInputTextFlags_CharsNoBlank)) {
     shot.name = name;
     dirty_ = true;
   }
   dirty_ |= InputHex("Area", &shot.area, 0x7F);
-  ImGui::SetNextItemWidth(200.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(200.0f));
   ImGui::Combo("Area size", &size_override_, kSizeLabels,
                IM_ARRAYSIZE(kSizeLabels));
 
@@ -352,7 +354,7 @@ void CutsceneCameraPanel::DrawShotFields(zelda3::CutsceneShot& shot) {
   ImGui::SeparatorText("Link");
   dirty_ |= InputWorld("X##link", &shot.link.x);
   dirty_ |= InputWorld("Y##link", &shot.link.y);
-  ImGui::SetNextItemWidth(110.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(110.0f));
   dirty_ |= ImGui::SliderInt("Facing##link", &shot.link.facing, 0, 3);
 
   ImGui::SeparatorText("Actors");
@@ -363,11 +365,11 @@ void CutsceneCameraPanel::DrawShotFields(zelda3::CutsceneShot& shot) {
     dirty_ |= InputWorld("X", &actor.x);
     ImGui::SameLine();
     dirty_ |= InputWorld("Y", &actor.y);
-    ImGui::SetNextItemWidth(110.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(110.0f));
     dirty_ |= ImGui::SliderInt("Facing", &actor.facing, 0, 3);
     char note[96];
     absl::SNPrintF(note, sizeof(note), "%s", actor.note);
-    ImGui::SetNextItemWidth(200.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(200.0f));
     if (ImGui::InputText("Note", note, sizeof(note))) {
       actor.note = note;
       dirty_ = true;
