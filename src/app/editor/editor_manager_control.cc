@@ -896,6 +896,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (mode_str != "focused") {
             SwitchToEditor(EditorType::kOverworld, true);
           }
+          std::optional<int> reported_world_x;
+          std::optional<int> reported_world_y;
           if (tile_x.has_value()) {
             const auto* ow_map = overworld->overworld().overworld_map(map_id);
             const int max_tile = (ow_map && ow_map->is_large_map()) ? 63 : 31;
@@ -912,10 +914,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               if (overworld->current_map_id() != map_id) {
                 fail(422, "Overworld map selection did not complete");
               } else {
-                response["tile_x"] = *tile_x;
-                response["tile_y"] = *tile_y;
-                response["world_x"] = world_x;
-                response["world_y"] = world_y;
+                reported_world_x = world_x;
+                reported_world_y = world_y;
               }
             }
           } else {
@@ -952,6 +952,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (response["status"] == "ok") {
             response["map_id"] = map_id;
             response["current_map_id"] = overworld->current_map_id();
+            if (reported_world_x.has_value() && reported_world_y.has_value()) {
+              response["tile_x"] = *tile_x;
+              response["tile_y"] = *tile_y;
+              response["world_x"] = *reported_world_x;
+              response["world_y"] = *reported_world_y;
+            }
           }
         }
       }
