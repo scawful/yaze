@@ -177,6 +177,7 @@ class RomLoadOptionsDialog {
   std::optional<ImVec2> ContinueButtonCenter() const {
     return continue_button_center_;
   }
+  ImGuiID ContinueButtonId() const { return continue_button_id_; }
 
   static void ApplyToFeatureFlags(const LoadOptions& options,
                                   core::FeatureFlags::Flags& flags);
@@ -202,6 +203,7 @@ class RomLoadOptionsDialog {
   bool is_open_ = false;
   bool confirmed_ = false;
   std::optional<ImVec2> continue_button_center_;
+  ImGuiID continue_button_id_ = 0;
   bool show_advanced_ = false;
   bool reviewing_ = false;
   int zso_version_byte_ = -1;

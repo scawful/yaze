@@ -6735,6 +6735,9 @@ class EditorManagerOpenPathTestPeer {
   static std::optional<ImVec2> ContinueCenter(EditorManager& manager) {
     return manager.rom_load_options_dialog_.ContinueButtonCenter();
   }
+  static ImGuiID ContinueId(EditorManager& manager) {
+    return manager.rom_load_options_dialog_.ContinueButtonId();
+  }
 };
 
 namespace {
@@ -6758,10 +6761,8 @@ bool LoadOptionsDialogFrames::ClickContinue() {
     Run();
   }
   window = ImGui::FindWindowByName(title_.c_str());
-  const std::string continue_label =
-      absl::StrFormat("%s Continue", ICON_MD_CHECK);
   const ImGuiID continue_id =
-      window != nullptr ? window->GetID(continue_label.c_str()) : 0;
+      EditorManagerOpenPathTestPeer::ContinueId(manager_);
   if (window == nullptr || GImGui->HoveredWindow != window ||
       GImGui->HoveredId != continue_id) {
     const char* hovered = GImGui->HoveredWindow != nullptr

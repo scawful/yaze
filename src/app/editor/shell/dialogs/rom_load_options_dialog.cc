@@ -102,6 +102,7 @@ void RomLoadOptionsDialog::Open(Rom* rom, const std::string& rom_filename,
   is_open_ = true;
   confirmed_ = false;
   continue_button_center_.reset();
+  continue_button_id_ = 0;
   show_advanced_ = false;
   reviewing_ = false;
   // The open ROM's overworld loaded with these flags.
@@ -498,14 +499,17 @@ void RomLoadOptionsDialog::DrawActionButtons() {
     }
     const ImVec2 rect_min = ImGui::GetItemRectMin();
     const ImVec2 rect_max = ImGui::GetItemRectMax();
-    const ImVec2 center((rect_min.x + rect_max.x) * 0.5f,
-                        (rect_min.y + rect_max.y) * 0.5f);
-    continue_button_center_ = center;
-    // A taller font clips this row inside the 500px window. Keep the click
-    // point in the visible area instead of on the clipped lower half.
+    continue_button_id_ = ImGui::GetItemID();
+    continue_button_center_ = ImVec2((rect_min.x + rect_max.x) * 0.5f,
+                                     (rect_min.y + rect_max.y) * 0.5f);
+    // A taller font clips this row inside the 500px window. Pinning it to
+    // the bottom leaves the center in the border, so the window is hovered
+    // and the button is not.
     if (const ImGuiWindow* current = ImGui::GetCurrentWindow()) {
-      if (!current->ClipRect.Contains(center)) {
-        ImGui::SetScrollHereY(1.0f);
+      const ImRect visible(current->ClipRect.Min + ImVec2(2.0f, 2.0f),
+                           current->ClipRect.Max - ImVec2(2.0f, 2.0f));
+      if (!visible.Contains(ImRect(rect_min, rect_max))) {
+        ImGui::SetScrollHereY(0.5f);
       }
     }
   }
