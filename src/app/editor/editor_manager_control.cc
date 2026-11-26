@@ -691,8 +691,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             const auto status = dungeon->LoadProposalForReview(path);
             if (!status.ok()) {
               fail(422, std::string(status.message()));
-            } else if (!room_is_detached) {
-              SwitchToEditor(EditorType::kDungeon, true);
+            } else if (!SessionCoordinator::PathsReferToSameBackingFile(
+                           dungeon->proposal_review_path(), path)) {
+              fail(422, "Proposal load did not keep the requested path");
+            } else {
+              response["path"] = dungeon->proposal_review_path();
+              if (!room_is_detached) {
+                SwitchToEditor(EditorType::kDungeon, true);
+              }
             }
           }
         } else {
