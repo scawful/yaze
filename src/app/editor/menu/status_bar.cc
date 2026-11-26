@@ -6,6 +6,10 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/events/core_events.h"
+#include "app/editor/system/editor_registry.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
@@ -341,6 +345,350 @@ void StatusBar::ClearAgentInfo() {
   agent_active_ = false;
 }
 
+void StatusBar::SetRootWorkspaceSwitcher(RootWorkspaceSwitcherConfig config) {
+  root_switcher_ = std::move(config);
+}
+
+void StatusBar::SetUiAnnotateCallback(std::function<void()> callback) {
+  ui_annotate_callback_ = std::move(callback);
+}
+
+void StatusBar::SetUiAnnotateState(bool active, int saved_count) {
+  ui_annotate_active_ = active;
+  ui_annotate_saved_count_ = std::max(0, saved_count);
+}
+
+bool StatusBar::IsCategoryRomRequired(const std::string& category) {
+  return category != "Emulator" && category != "Agent" &&
+         category != "Planning";
+}
+
+std::string StatusBar::BuildRootSwitcherButtonLabel(
+    const RootWorkspaceSwitcherConfig& config) {
+  std::string active = !config.active_editor_label.empty()
+                           ? config.active_editor_label
+                           : config.active_category;
+  if (active == WorkspaceWindowManager::kDashboardCategory) {
+    active.clear();
+  }
+  if (!active.empty()) {
+    return absl::StrFormat("%s Workspace / %s %s", ICON_MD_WORKSPACES,
+                           active.c_str(), ICON_MD_ARROW_DROP_DOWN);
+  }
+  return absl::StrFormat("%s Workspace %s", ICON_MD_WORKSPACES,
+                         ICON_MD_ARROW_DROP_DOWN);
+}
+
+void StatusBar::PrepareRootWorkspaceSwitcherPopupPosition(float anchor_min_x,
+                                                          float anchor_min_y,
+                                                          float anchor_max_x,
+                                                          float anchor_max_y) {
+  (void)anchor_max_x;
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const float em = (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
+                       ? ImGui::GetFontSize()
+                       : 13.0f;
+  const float min_w = std::max(gui::ScaledPx(260.0f), em * 20.0f);
+  const float max_w = std::max(gui::ScaledPx(380.0f), em * 28.0f);
+  const float margin = std::max(gui::ScaledPx(6.0f), em * 0.4f);
+  const float gap = std::max(gui::ScaledPx(4.0f), em * 0.25f);
+
+  float clamped_min_w = min_w;
+  float clamped_max_w = max_w;
+  float max_h = em * 36.0f;
+
+  if (viewport != nullptr) {
+    const float work_w = std::max(120.0f, viewport->WorkSize.x - margin * 2.0f);
+    const float work_h = std::max(120.0f, viewport->WorkSize.y * 0.82f);
+    clamped_max_w = std::min(clamped_max_w, work_w);
+    clamped_min_w = std::min(clamped_min_w, clamped_max_w);
+    max_h = work_h;
+
+    const float popup_x =
+        std::clamp(anchor_min_x, viewport->WorkPos.x + margin,
+                   std::max(viewport->WorkPos.x + margin,
+                            viewport->WorkPos.x + viewport->WorkSize.x -
+                                clamped_min_w - margin));
+    const float mid_y = viewport->WorkPos.y + viewport->WorkSize.y * 0.5f;
+    if (anchor_max_y > mid_y) {
+      const float popup_y =
+          std::max(viewport->WorkPos.y + margin, anchor_min_y - gap);
+      ImGui::SetNextWindowPos(ImVec2(popup_x, popup_y), ImGuiCond_Appearing,
+                              ImVec2(0.0f, 1.0f));
+    } else {
+      const float popup_y =
+          std::min(viewport->WorkPos.y + viewport->WorkSize.y - margin,
+                   anchor_max_y + gap);
+      ImGui::SetNextWindowPos(ImVec2(popup_x, popup_y), ImGuiCond_Appearing,
+                              ImVec2(0.0f, 0.0f));
+    }
+    ImGui::SetNextWindowViewport(viewport->ID);
+  }
+  ImGui::SetNextWindowSizeConstraints(ImVec2(clamped_min_w, 0.0f),
+                                      ImVec2(clamped_max_w, max_h));
+}
+
+void StatusBar::DrawRootWorkspaceSwitcherPopup(
+    const RootWorkspaceSwitcherConfig& config) {
+  const float em = (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
+                       ? ImGui::GetFontSize()
+                       : 13.0f;
+  gui::StyleVarGuard popup_style({
+      {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.75f, em * 0.6f)},
+      {ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.5f, em * 0.35f)},
+      {ImGuiStyleVar_FrameRounding, std::max(gui::ScaledPx(4.0f), em * 0.25f)},
+  });
+
+  if (!ImGui::BeginPopup(kRootWorkspaceSwitcherPopupId)) {
+    return;
+  }
+
+  gui::ColoredText(ICON_MD_WORKSPACES " Root Workspace", gui::GetPrimaryVec4());
+  if (!config.active_category.empty() &&
+      config.active_category != WorkspaceWindowManager::kDashboardCategory) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("(%s)", config.active_category.c_str());
+  }
+  ImGui::Separator();
+
+  // 1. Switch Editor
+  ImGui::TextDisabled("%s", tr("Switch Editor"));
+  const std::vector<std::string> fallback_categories =
+      EditorRegistry::GetAllEditorCategories();
+  const auto& raw_categories =
+      config.categories.empty() ? fallback_categories : config.categories;
+  std::vector<std::string> categories;
+  categories.reserve(raw_categories.size());
+  for (const auto& cat : raw_categories) {
+    if (cat.empty() || cat == WorkspaceWindowManager::kDashboardCategory) {
+      continue;
+    }
+    categories.push_back(cat);
+  }
+
+  const int columns = ImGui::GetContentRegionAvail().x >= em * 18.0f ? 2 : 1;
+  if (!categories.empty() &&
+      ImGui::BeginTable("##RootSwitcherEditorsTable", columns,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    for (const auto& cat : categories) {
+      ImGui::TableNextColumn();
+      const bool enabled = config.has_rom || !IsCategoryRomRequired(cat);
+      const bool is_active = (cat == config.active_category);
+      const std::string icon = WorkspaceWindowManager::GetCategoryIcon(cat);
+      const std::string label = absl::StrFormat(
+          "%s %s###RootSwitcherCat_%s", icon.c_str(), cat.c_str(), cat.c_str());
+
+      {
+        gui::DisabledScope disabled(!enabled);
+        std::optional<gui::StyleColorGuard> active_color;
+        if (is_active && enabled) {
+          active_color.emplace(ImGuiCol_Text, gui::GetPrimaryVec4());
+        }
+        if (ImGui::Selectable(label.c_str(), is_active)) {
+          if (enabled && config.on_select_category) {
+            config.on_select_category(cat);
+          }
+          ImGui::CloseCurrentPopup();
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("RootWorkspaceSwitcherPopup/Editor:%s",
+                            cat.c_str()),
+            "menuitem", ImGui::GetItemID(), "",
+            {.label = cat,
+             .window_name = kRootWorkspaceSwitcherPopupId,
+             .enabled = enabled});
+      }
+      if (!enabled &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("Open a ROM to use this editor"));
+      }
+    }
+    ImGui::EndTable();
+  }
+
+  // 2. Dungeon Workflow (when ROM loaded / Dungeon available)
+  if (config.dungeon_available) {
+    ImGui::Separator();
+    ImGui::TextDisabled("%s", tr("Dungeon Workflow"));
+
+    const float mode_gap = em * 0.4f;
+    const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const bool stack_modes = avail_w < em * 18.0f;
+    const float mode_btn_w =
+        stack_modes ? avail_w
+                    : std::max(em * 8.0f, (avail_w - mode_gap) * 0.5f);
+
+    auto draw_mode_btn = [&](const char* label, const char* id, bool active,
+                             bool target_mode) {
+      const ImVec4 active_bg = gui::GetPrimaryVec4();
+      const ImVec4 inactive_bg = gui::GetSurfaceContainerHighVec4();
+      const ImVec4 inactive_hover = gui::GetSurfaceContainerHighestVec4();
+      const ImVec4 text_col =
+          active ? gui::TextColorForFill(active_bg, gui::GetOnPrimaryVec4())
+                 : gui::GetOnSurfaceVec4();
+      gui::StyleColorGuard colors({
+          {ImGuiCol_Button, active ? active_bg : inactive_bg},
+          {ImGuiCol_ButtonHovered, active ? active_bg : inactive_hover},
+          {ImGuiCol_ButtonActive, active ? active_bg : inactive_hover},
+          {ImGuiCol_Text, text_col},
+      });
+      const std::string full_label = absl::StrFormat("%s###%s", label, id);
+      if (ImGui::Button(full_label.c_str(), ImVec2(mode_btn_w, 0.0f))) {
+        if (config.on_set_dungeon_workflow_mode) {
+          config.on_set_dungeon_workflow_mode(target_mode);
+        }
+        ImGui::CloseCurrentPopup();
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          absl::StrFormat("RootWorkspaceSwitcherPopup/Button:%s", id), "button",
+          ImGui::GetItemID(), "",
+          {.label = label, .window_name = kRootWorkspaceSwitcherPopupId});
+    };
+
+    draw_mode_btn(ICON_MD_WORKSPACES " Dungeon Workbench",
+                  "RootSwitcherDungeonWorkbench", config.dungeon_workbench_mode,
+                  true);
+    if (!stack_modes) {
+      ImGui::SameLine(0.0f, mode_gap);
+    }
+    draw_mode_btn(ICON_MD_VIEW_QUILT " Modular Windows",
+                  "RootSwitcherDungeonModular", !config.dungeon_workbench_mode,
+                  false);
+
+    struct DungeonToolToggle {
+      const char* window_id;
+      const char* label;
+      const char* icon;
+    };
+    static constexpr DungeonToolToggle kDungeonTools[] = {
+        {"dungeon.object_selector", "Object Selector", ICON_MD_SELECT_ALL},
+        {"dungeon.room_matrix", "Room Matrix", ICON_MD_VIEW_QUILT},
+        {"dungeon.room_graphics", "Room Graphics", ICON_MD_LAYERS},
+        {"dungeon.palette_editor", "Palette Editor", ICON_MD_PALETTE},
+    };
+    for (const auto& tool : kDungeonTools) {
+      const bool open =
+          config.is_window_open ? config.is_window_open(tool.window_id) : false;
+      const std::string item_label =
+          absl::StrFormat("%s %s###RootSwitcherToggle_%s", tool.icon,
+                          tool.label, tool.window_id);
+      if (ImGui::MenuItem(item_label.c_str(), nullptr, open)) {
+        if (config.on_toggle_window) {
+          config.on_toggle_window(tool.window_id);
+        }
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          absl::StrFormat("RootWorkspaceSwitcherPopup/Toggle:%s",
+                          tool.window_id),
+          "menuitem", ImGui::GetItemID(), "",
+          {.label = tool.label, .window_name = kRootWorkspaceSwitcherPopupId});
+    }
+  }
+
+  // 3. Proposals & Workspace
+  ImGui::Separator();
+  ImGui::TextDisabled("%s", tr("Proposals & Workspace"));
+
+  const std::string inbox_label =
+      config.proposal_inbox_count > 0
+          ? absl::StrFormat(
+                "%s Proposals Inbox (%d)###RootSwitcherProposalsInbox",
+                ICON_MD_INBOX, config.proposal_inbox_count)
+          : absl::StrFormat("%s Proposals Inbox###RootSwitcherProposalsInbox",
+                            ICON_MD_INBOX);
+  if (ImGui::MenuItem(inbox_label.c_str(), nullptr, false,
+                      config.proposal_inbox_available)) {
+    if (config.on_open_proposals_inbox) {
+      config.on_open_proposals_inbox();
+    }
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "RootWorkspaceSwitcherPopup/Action:ProposalsInbox", "menuitem",
+      ImGui::GetItemID(), "",
+      {.label = "Proposals Inbox",
+       .window_name = kRootWorkspaceSwitcherPopupId,
+       .enabled = config.proposal_inbox_available});
+  if (!config.proposal_inbox_available &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Open a project to view Proposals Inbox"));
+  }
+
+  if (config.proposal_workbench_available || config.proposal_workbench_open) {
+    const std::string workbench_label =
+        absl::StrFormat("%s Proposal Workbench###RootSwitcherProposalWorkbench",
+                        ICON_MD_RATE_REVIEW);
+    if (ImGui::MenuItem(workbench_label.c_str(), nullptr,
+                        config.proposal_workbench_open)) {
+      if (config.on_toggle_proposal_workbench) {
+        config.on_toggle_proposal_workbench();
+      }
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "RootWorkspaceSwitcherPopup/Action:ProposalWorkbench", "menuitem",
+        ImGui::GetItemID(), "",
+        {.label = "Proposal Workbench",
+         .window_name = kRootWorkspaceSwitcherPopupId});
+  }
+
+  const std::string activity_label = absl::StrFormat(
+      "%s %s###RootSwitcherToggleActivityBar", ICON_MD_VIEW_SIDEBAR,
+      config.sidebar_visible ? tr("Hide Activity Bar")
+                             : tr("Show Activity Bar"));
+  if (ImGui::MenuItem(activity_label.c_str())) {
+    if (config.on_toggle_activity_bar) {
+      config.on_toggle_activity_bar();
+    }
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "RootWorkspaceSwitcherPopup/Action:ToggleActivityBar", "menuitem",
+      ImGui::GetItemID(), "",
+      {.label =
+           config.sidebar_visible ? "Hide Activity Bar" : "Show Activity Bar",
+       .window_name = kRootWorkspaceSwitcherPopupId});
+
+  const std::string browser_label = absl::StrFormat(
+      "%s %s###RootSwitcherWindowBrowser", ICON_MD_APPS, tr("Window Browser"));
+  if (ImGui::MenuItem(browser_label.c_str())) {
+    if (config.on_open_window_browser) {
+      config.on_open_window_browser();
+    }
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "RootWorkspaceSwitcherPopup/Action:WindowBrowser", "menuitem",
+      ImGui::GetItemID(), "",
+      {.label = "Window Browser",
+       .window_name = kRootWorkspaceSwitcherPopupId});
+
+  const std::string dashboard_label =
+      absl::StrFormat("%s %s###RootSwitcherProjectDashboard", ICON_MD_DASHBOARD,
+                      tr("Project Dashboard"));
+  if (ImGui::MenuItem(dashboard_label.c_str())) {
+    if (config.on_open_project_dashboard) {
+      config.on_open_project_dashboard();
+    }
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "RootWorkspaceSwitcherPopup/Action:ProjectDashboard", "menuitem",
+      ImGui::GetItemID(), "",
+      {.label = "Project Dashboard",
+       .window_name = kRootWorkspaceSwitcherPopupId});
+
+  const std::string rom_library_label =
+      absl::StrFormat("%s %s###RootSwitcherRomLibrary", ICON_MD_LIBRARY_BOOKS,
+                      tr("ROM Library"));
+  if (ImGui::MenuItem(rom_library_label.c_str())) {
+    if (config.on_open_rom_library) {
+      config.on_open_rom_library();
+    }
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "RootWorkspaceSwitcherPopup/Action:RomLibrary", "menuitem",
+      ImGui::GetItemID(), "",
+      {.label = "ROM Library", .window_name = kRootWorkspaceSwitcherPopupId});
+
+  ImGui::EndPopup();
+}
+
 void StatusBar::Draw() {
   if (!enabled_) {
     return;
@@ -382,8 +730,23 @@ void StatusBar::Draw() {
                        .rounding = 0.0f},
                       extra_flags);
 
+  const float font_size =
+      ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f;
+  const float inner_h =
+      std::max(font_size, bar_height - panel_padding.y * 2.0f);
+  const float button_pad_y =
+      std::clamp((inner_h - font_size) * 0.5f, 0.0f, gui::ScaledPx(3.0f));
+  const float button_pad_x = std::max(gui::ScaledPx(6.0f), font_size * 0.45f);
+
   if (bar) {
-    // Left section: ROM | DirtyScope | Session | Editor | Cursor | Selection | Custom
+    // Left section: Root Switcher | ROM | DirtyScope | Session | Editor | Cursor | Selection | Custom
+    DrawRootWorkspaceSwitcherSegment(button_pad_x, button_pad_y);
+    DrawSeparator();
+    {
+      gui::StyleVarGuard align_pad(ImGuiStyleVar_FramePadding,
+                                   ImVec2(button_pad_x, button_pad_y));
+      ImGui::AlignTextToFramePadding();
+    }
     DrawRomSegment();
 
     if (has_dirty_scope_) {
@@ -427,11 +790,39 @@ void StatusBar::Draw() {
     // Custom segments (Room / Map / Drawer / …)
     DrawCustomSegments();
 
-    // Right section: Zoom, Mode (right-aligned)
+    // Right section: Workflow, Agent, Zoom, Mode, Annotate UI (right-aligned)
+    const bool show_ui_annotate = static_cast<bool>(ui_annotate_callback_) ||
+                                  ui_annotate_active_ ||
+                                  ui_annotate_saved_count_ > 0;
+    const std::string annotate_visible_label =
+        show_ui_annotate
+            ? (ui_annotate_saved_count_ > 0
+                   ? absl::StrFormat("%s Annotate UI (%d)",
+                                     ICON_MD_HIGHLIGHT_ALT,
+                                     ui_annotate_saved_count_)
+                   : std::string(ICON_MD_HIGHLIGHT_ALT " Annotate UI"))
+            : std::string{};
+    const float sep_w = ImGui::CalcTextSize("|").x + panel_spacing.x * 2.0f;
+
     float right_section_width = 0.0f;
-    std::string agent_label;
+    int right_item_count = 0;
+    auto add_right_width = [&](float w) {
+      if (right_item_count > 0) {
+        right_section_width += sep_w;
+      }
+      right_section_width += w;
+      ++right_item_count;
+    };
+
+    if (build_status_.visible) {
+      add_right_width(WorkflowStatusWidth(build_status_, ICON_MD_BUILD));
+    }
+    if (run_status_.visible) {
+      add_right_width(WorkflowStatusWidth(run_status_, ICON_MD_PLAY_ARROW));
+    }
     if (has_agent_) {
-      agent_label = agent_model_.empty() ? agent_provider_ : agent_model_;
+      std::string agent_label =
+          agent_model_.empty() ? agent_provider_ : agent_model_;
       if (agent_label.empty()) {
         agent_label = "Agent";
       }
@@ -439,71 +830,181 @@ void StatusBar::Draw() {
       if (agent_label.size() > max_len) {
         agent_label = agent_label.substr(0, max_len - 3) + "...";
       }
-      std::string label = std::string(ICON_MD_SMART_TOY " ") + agent_label;
-      right_section_width += ImGui::CalcTextSize(label.c_str()).x +
-                             ImGui::GetStyle().FramePadding.x * 2.0f +
-                             gui::ScaledPx(10.0f);
+      const std::string label =
+          std::string(ICON_MD_SMART_TOY " ") + agent_label;
+      add_right_width(ImGui::CalcTextSize(label.c_str()).x +
+                      button_pad_x * 2.0f);
     }
     if (has_zoom_) {
-      right_section_width += ImGui::CalcTextSize(ICON_MD_ZOOM_IN " 1000%").x +
-                             gui::ScaledPx(16.0f);
+      add_right_width(ImGui::CalcTextSize(ICON_MD_ZOOM_IN " 1000%").x);
     }
     if (has_mode_) {
-      right_section_width +=
-          ImGui::CalcTextSize(editor_mode_.c_str()).x + gui::ScaledPx(20.0f);
+      add_right_width(ImGui::CalcTextSize(editor_mode_.c_str()).x);
     }
-    right_section_width += WorkflowStatusWidth(build_status_, ICON_MD_BUILD);
-    right_section_width += WorkflowStatusWidth(run_status_, ICON_MD_PLAY_ARROW);
-    if (build_status_.visible) {
-      right_section_width += gui::ScaledPx(16.0f);
-    }
-    if (run_status_.visible) {
-      right_section_width += gui::ScaledPx(16.0f);
+    float annotate_btn_width = 0.0f;
+    if (show_ui_annotate) {
+      annotate_btn_width =
+          ImGui::CalcTextSize(annotate_visible_label.c_str()).x +
+          button_pad_x * 2.0f;
+      add_right_width(annotate_btn_width);
     }
 
     if (right_section_width > 0.0f) {
-      float available = ImGui::GetContentRegionAvail().x;
-      if (available > right_section_width + gui::ScaledPx(20.0f)) {
-        ImGui::SameLine(ImGui::GetWindowWidth() - right_section_width -
-                        gui::ScaledPx(16.0f));
+      const ImGuiWindow* bar_window = ImGui::GetCurrentWindow();
+      const float left_end_x =
+          bar_window ? (bar_window->DC.CursorPosPrevLine.x - bar_window->Pos.x)
+                     : 0.0f;
+      const float window_w = ImGui::GetWindowWidth();
+      const float right_margin =
+          std::max(panel_padding.x, gui::ScaledPx(12.0f));
+      const float available_after_left = window_w - left_end_x - right_margin;
 
-        if (build_status_.visible) {
-          DrawProjectWorkflowSegment(build_status_, ICON_MD_BUILD);
-          if (run_status_.visible || has_agent_ || has_zoom_ || has_mode_) {
+      if (available_after_left > right_section_width + gui::ScaledPx(12.0f)) {
+        ImGui::SameLine(window_w - right_section_width - right_margin);
+
+        bool drew_any_right = false;
+        auto draw_right_sep = [&]() {
+          if (drew_any_right) {
             DrawSeparator();
           }
+          drew_any_right = true;
+        };
+
+        if (build_status_.visible) {
+          draw_right_sep();
+          DrawProjectWorkflowSegment(build_status_, ICON_MD_BUILD);
         }
 
         if (run_status_.visible) {
+          draw_right_sep();
           DrawProjectWorkflowSegment(run_status_, ICON_MD_PLAY_ARROW);
-          if (has_agent_ || has_zoom_ || has_mode_) {
-            DrawSeparator();
-          }
         }
 
         if (has_agent_) {
-          DrawAgentSegment();
-          if (has_zoom_ || has_mode_) {
-            DrawSeparator();
-          }
+          draw_right_sep();
+          DrawAgentSegment(button_pad_x, button_pad_y);
         }
 
         if (has_zoom_) {
+          draw_right_sep();
           DrawZoomSegment();
-          if (has_mode_) {
-            DrawSeparator();
-          }
         }
 
         if (has_mode_) {
+          draw_right_sep();
           DrawModeSegment();
         }
+
+        if (show_ui_annotate) {
+          draw_right_sep();
+          DrawUiAnnotateSegment(button_pad_x, button_pad_y);
+        }
+      } else if (show_ui_annotate &&
+                 available_after_left >
+                     annotate_btn_width + gui::ScaledPx(8.0f)) {
+        ImGui::SameLine(window_w - annotate_btn_width - right_margin);
+        DrawUiAnnotateSegment(button_pad_x, button_pad_y);
       }
     }
   }
 }
 
-void StatusBar::DrawAgentSegment() {
+void StatusBar::DrawRootWorkspaceSwitcherSegment(float button_pad_x,
+                                                 float button_pad_y) {
+  const float font_size =
+      ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f;
+  const std::string visible_label =
+      BuildRootSwitcherButtonLabel(root_switcher_);
+  const std::string button_id = visible_label + "###RootWorkspaceSwitcherBtn";
+
+  {
+    gui::StyleVarGuard btn_vars({
+        {ImGuiStyleVar_FramePadding, ImVec2(button_pad_x, button_pad_y)},
+        {ImGuiStyleVar_FrameRounding,
+         std::max(gui::ScaledPx(4.0f), font_size * 0.25f)},
+    });
+    gui::StyleColorGuard btn_colors({
+        {ImGuiCol_Button, gui::GetSurfaceContainerHighVec4()},
+        {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighestVec4()},
+        {ImGuiCol_ButtonActive, gui::GetSurfaceContainerHighestVec4()},
+        {ImGuiCol_Text, gui::GetOnSurfaceVec4()},
+    });
+    if (ImGui::Button(button_id.c_str())) {
+      ImGui::OpenPopup(kRootWorkspaceSwitcherPopupId);
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "StatusBar/Button:RootWorkspaceSwitcher", "button", ImGui::GetItemID(),
+        "Root workspace switcher",
+        {.label = visible_label, .window_name = "##StatusBar"});
+  }
+
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+    ImGui::SetTooltip(
+        "%s", tr("Switch editor, dungeon workflow, or workspace tools"));
+  }
+
+  if (ImGui::IsPopupOpen(kRootWorkspaceSwitcherPopupId)) {
+    const ImVec2 btn_min = ImGui::GetItemRectMin();
+    const ImVec2 btn_max = ImGui::GetItemRectMax();
+    PrepareRootWorkspaceSwitcherPopupPosition(btn_min.x, btn_min.y, btn_max.x,
+                                              btn_max.y);
+    DrawRootWorkspaceSwitcherPopup(root_switcher_);
+  }
+}
+
+void StatusBar::DrawUiAnnotateSegment(float button_pad_x, float button_pad_y) {
+  const float font_size =
+      ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f;
+  const std::string visible_label =
+      ui_annotate_saved_count_ > 0
+          ? absl::StrFormat("%s Annotate UI (%d)", ICON_MD_HIGHLIGHT_ALT,
+                            ui_annotate_saved_count_)
+          : std::string(ICON_MD_HIGHLIGHT_ALT " Annotate UI");
+  const std::string button_id = visible_label + "###StatusBarAnnotateUi";
+
+  const ImVec4 active_bg = gui::GetPrimaryVec4();
+  const ImVec4 active_text =
+      gui::TextColorForFill(active_bg, gui::GetOnPrimaryVec4());
+  const ImVec4 idle_text = ui_annotate_saved_count_ > 0
+                               ? gui::GetOnSurfaceVec4()
+                               : gui::GetTextSecondaryVec4();
+
+  {
+    gui::StyleVarGuard btn_vars({
+        {ImGuiStyleVar_FramePadding, ImVec2(button_pad_x, button_pad_y)},
+        {ImGuiStyleVar_FrameRounding,
+         std::max(gui::ScaledPx(4.0f), font_size * 0.25f)},
+    });
+    gui::StyleColorGuard btn_colors({
+        {ImGuiCol_Button,
+         ui_annotate_active_ ? active_bg : gui::GetSurfaceContainerHighVec4()},
+        {ImGuiCol_ButtonHovered, ui_annotate_active_
+                                     ? active_bg
+                                     : gui::GetSurfaceContainerHighestVec4()},
+        {ImGuiCol_ButtonActive, ui_annotate_active_
+                                    ? active_bg
+                                    : gui::GetSurfaceContainerHighestVec4()},
+        {ImGuiCol_Text, ui_annotate_active_ ? active_text : idle_text},
+    });
+    if (ImGui::Button(button_id.c_str())) {
+      if (ui_annotate_callback_) {
+        ui_annotate_callback_();
+      }
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "StatusBar/Button:AnnotateUi", "button", ImGui::GetItemID(),
+        "Annotate a UI region",
+        {.label = visible_label, .window_name = "##StatusBar"});
+  }
+
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+    ImGui::SetTooltip(
+        "%s", tr("Annotate a UI region to copy/save structured feedback for "
+                 "agents"));
+  }
+}
+
+void StatusBar::DrawAgentSegment(float button_pad_x, float button_pad_y) {
   std::string label = agent_model_.empty() ? agent_provider_ : agent_model_;
   if (label.empty()) {
     label = "Agent";
@@ -516,6 +1017,8 @@ void StatusBar::DrawAgentSegment() {
 
   ImVec4 text_color =
       agent_active_ ? gui::GetPrimaryVec4() : gui::GetTextSecondaryVec4();
+  gui::StyleVarGuard agent_vars(ImGuiStyleVar_FramePadding,
+                                ImVec2(button_pad_x, button_pad_y));
   gui::StyleColorGuard agent_colors({
       {ImGuiCol_Text, text_color},
       {ImGuiCol_Button, gui::GetSurfaceContainerHighVec4()},

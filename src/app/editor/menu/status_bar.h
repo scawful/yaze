@@ -31,6 +31,37 @@ struct StatusBarSegmentOptions {
 };
 
 /**
+ * @brief Data and callbacks powering the always-available Root Workspace Switcher.
+ *
+ * Shared by the StatusBar button and the floating corner fallback pill when
+ * both the Activity Bar and StatusBar are hidden.
+ */
+struct RootWorkspaceSwitcherConfig {
+  std::vector<std::string> categories;
+  std::string active_category;
+  std::string active_editor_label;
+  bool has_rom = false;
+  bool dungeon_available = false;
+  bool dungeon_workbench_mode = false;
+  bool sidebar_visible = true;
+  bool proposal_inbox_available = false;
+  int proposal_inbox_count = -1;
+  bool proposal_workbench_available = false;
+  bool proposal_workbench_open = false;
+
+  std::function<void(const std::string& category)> on_select_category;
+  std::function<void(bool workbench_mode)> on_set_dungeon_workflow_mode;
+  std::function<bool(const std::string& window_id)> is_window_open;
+  std::function<void(const std::string& window_id)> on_toggle_window;
+  std::function<void()> on_open_proposals_inbox;
+  std::function<void()> on_toggle_proposal_workbench;
+  std::function<void()> on_toggle_activity_bar;
+  std::function<void()> on_open_window_browser;
+  std::function<void()> on_open_project_dashboard;
+  std::function<void()> on_open_rom_library;
+};
+
+/**
  * @class StatusBar
  * @brief A session-aware status bar displayed at the bottom of the application
  *
@@ -245,6 +276,38 @@ class StatusBar {
     proposal_inbox_action_ = std::move(action);
   }
   void SetProposalInboxCount(int count) { proposal_inbox_count_ = count; }
+  int proposal_inbox_count_for_test() const { return proposal_inbox_count_; }
+
+  // ============================================================================
+  // Root Workspace Switcher & UI Annotation Hooks
+  // ============================================================================
+
+  static constexpr const char* kRootWorkspaceSwitcherPopupId =
+      "##RootWorkspaceSwitcherPopup";
+
+  void SetRootWorkspaceSwitcher(RootWorkspaceSwitcherConfig config);
+  const RootWorkspaceSwitcherConfig& root_workspace_switcher() const {
+    return root_switcher_;
+  }
+  static bool IsCategoryRomRequired(const std::string& category);
+  static std::string BuildRootSwitcherButtonLabel(
+      const RootWorkspaceSwitcherConfig& config);
+  static void PrepareRootWorkspaceSwitcherPopupPosition(float anchor_min_x,
+                                                        float anchor_min_y,
+                                                        float anchor_max_x,
+                                                        float anchor_max_y);
+  static void DrawRootWorkspaceSwitcherPopup(
+      const RootWorkspaceSwitcherConfig& config);
+
+  void SetUiAnnotateCallback(std::function<void()> callback);
+  void SetUiAnnotateState(bool active, int saved_count);
+  bool ui_annotate_active_for_test() const { return ui_annotate_active_; }
+  int ui_annotate_saved_count_for_test() const {
+    return ui_annotate_saved_count_;
+  }
+  bool has_ui_annotate_callback_for_test() const {
+    return static_cast<bool>(ui_annotate_callback_);
+  }
 
   /**
    * @brief Get the height of the status bar
@@ -259,6 +322,7 @@ class StatusBar {
  private:
   void HandleStatusUpdate(const StatusUpdateEvent& event);
 
+  void DrawRootWorkspaceSwitcherSegment(float button_pad_x, float button_pad_y);
   void DrawRomSegment();
   void DrawSessionSegment();
   void DrawActiveEditorSegment();
@@ -268,7 +332,8 @@ class StatusBar {
   void DrawSelectionSegment();
   void DrawZoomSegment();
   void DrawModeSegment();
-  void DrawAgentSegment();
+  void DrawAgentSegment(float button_pad_x, float button_pad_y);
+  void DrawUiAnnotateSegment(float button_pad_x, float button_pad_y);
   void DrawProjectWorkflowSegment(const ProjectWorkflowStatus& status,
                                   const char* default_icon);
   void DrawCustomSegments();
@@ -337,6 +402,12 @@ class StatusBar {
   std::string agent_provider_;
   std::string agent_model_;
   std::function<void()> agent_toggle_callback_;
+
+  // Root workspace switcher & UI area annotation hook
+  RootWorkspaceSwitcherConfig root_switcher_;
+  std::function<void()> ui_annotate_callback_;
+  bool ui_annotate_active_ = false;
+  int ui_annotate_saved_count_ = 0;
 
   ProjectWorkflowStatus build_status_;
   ProjectWorkflowStatus run_status_;

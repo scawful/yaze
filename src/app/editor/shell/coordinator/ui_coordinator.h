@@ -46,6 +46,7 @@ class ToastManager;
 class WindowDelegate;
 class ShortcutManager;
 class WorkspaceWindowManager;
+struct RootWorkspaceSwitcherConfig;
 
 /**
  * @class UICoordinator
@@ -169,6 +170,10 @@ class UICoordinator {
 
   // Draw floating menu bar restore button (when menu bar is hidden)
   void DrawMenuBarRestoreButton();
+
+  // Draw floating corner Root Workspace Switcher pill when both the Activity
+  // Bar / left sidebar and StatusBar are hidden.
+  void DrawCornerRootSwitcherPill(const RootWorkspaceSwitcherConfig& config);
 
   // Window visibility management
   void ShowAllWindows();

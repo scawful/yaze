@@ -28,6 +28,7 @@
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/layout/window_delegate.h"
 #include "app/editor/menu/right_drawer_manager.h"
+#include "app/editor/menu/status_bar.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/session_types.h"
 #include "app/editor/shell/coordinator/welcome_screen.h"
@@ -40,6 +41,7 @@
 #include "app/editor/system/session/rom_file_manager.h"
 #include "app/editor/system/session/session_coordinator.h"
 #include "app/editor/system/workspace/panel_host.h"
+#include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/background_renderer.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
@@ -557,6 +559,88 @@ void UICoordinator::DrawMenuBarRestoreButton() {
       ImGui::IsKeyPressed(ImGuiKey_RightAlt)) {
     show_menu_bar_ = true;
   }
+}
+
+void UICoordinator::DrawCornerRootSwitcherPill(
+    const RootWorkspaceSwitcherConfig& config) {
+  if (!ImGui::GetCurrentContext()) {
+    return;
+  }
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  if (!viewport) {
+    return;
+  }
+
+  const float em = ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f;
+  const auto safe_area = gui::LayoutHelpers::GetSafeAreaInsets();
+  const float margin = std::max(gui::ScaledPx(8.0f), em * 0.6f);
+  const ImVec2 anchor_pos(
+      viewport->WorkPos.x + margin,
+      viewport->WorkPos.y + viewport->WorkSize.y - safe_area.bottom - margin);
+
+  ImGui::SetNextWindowPos(anchor_pos, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+  ImGui::SetNextWindowViewport(viewport->ID);
+
+  constexpr ImGuiWindowFlags kPillFlags =
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing |
+      ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings |
+      ImGuiWindowFlags_NoBackground;
+
+  gui::StyleVarGuard win_vars(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  if (ImGui::Begin("##CornerRootWorkspaceSwitcher", nullptr, kPillFlags)) {
+    ImVec4 pill_bg = gui::GetSurfaceContainerVec4();
+    pill_bg.w = std::max(pill_bg.w, 0.90f);
+    ImVec4 pill_hover = gui::GetSurfaceContainerHighVec4();
+    pill_hover.w = std::max(pill_hover.w, 0.96f);
+    ImVec4 pill_border = gui::GetOutlineVec4();
+    pill_border.w = std::max(pill_border.w, 0.60f);
+
+    const std::string button_label =
+        StatusBar::BuildRootSwitcherButtonLabel(config) +
+        "###CornerRootSwitcherBtn";
+
+    {
+      gui::StyleVarGuard btn_vars({
+          {ImGuiStyleVar_FramePadding, ImVec2(em * 0.70f, em * 0.30f)},
+          {ImGuiStyleVar_FrameRounding,
+           std::max(gui::ScaledPx(12.0f), em * 0.90f)},
+          {ImGuiStyleVar_FrameBorderSize, 1.0f},
+      });
+      gui::StyleColorGuard btn_colors({
+          {ImGuiCol_Button, pill_bg},
+          {ImGuiCol_ButtonHovered, pill_hover},
+          {ImGuiCol_ButtonActive, pill_hover},
+          {ImGuiCol_Border, pill_border},
+          {ImGuiCol_Text, gui::GetOnSurfaceVec4()},
+      });
+
+      if (ImGui::Button(button_label.c_str())) {
+        ImGui::OpenPopup(StatusBar::kRootWorkspaceSwitcherPopupId);
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "CornerRootSwitcher/Button:RootWorkspaceSwitcher", "button",
+          ImGui::GetItemID(), "Corner workspace switcher pill",
+          {.label = StatusBar::BuildRootSwitcherButtonLabel(config),
+           .window_name = "##CornerRootWorkspaceSwitcher"});
+    }
+
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+      ImGui::SetTooltip(
+          "%s", tr("Workspace Switcher (Activity Bar and Status Bar hidden)"));
+    }
+
+    if (ImGui::IsPopupOpen(StatusBar::kRootWorkspaceSwitcherPopupId)) {
+      const ImVec2 btn_min = ImGui::GetItemRectMin();
+      const ImVec2 btn_max = ImGui::GetItemRectMax();
+      StatusBar::PrepareRootWorkspaceSwitcherPopupPosition(
+          btn_min.x, btn_min.y, btn_max.x, btn_max.y);
+      StatusBar::DrawRootWorkspaceSwitcherPopup(config);
+    }
+  }
+  ImGui::End();
 }
 
 void UICoordinator::DrawNotificationBell(bool show_dirty, bool has_dirty_rom,

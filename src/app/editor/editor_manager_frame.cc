@@ -368,6 +368,155 @@ void EditorManager::DrawInterface() {
     ui_coordinator_->DrawAllUI();
   }
 
+  auto build_root_switcher_config = [&]() -> RootWorkspaceSwitcherConfig {
+    RootWorkspaceSwitcherConfig config;
+    const size_t session_id = GetCurrentSessionId();
+    auto* current_rom = GetCurrentRom();
+    const bool rom_loaded = current_rom && current_rom->is_loaded();
+    const std::string active_category = window_manager_.GetActiveCategory();
+
+    config.categories = EditorRegistry::GetAllEditorCategories();
+    if (active_category != WorkspaceWindowManager::kDashboardCategory) {
+      config.active_category = active_category;
+    }
+    if (current_editor_) {
+      config.active_editor_label =
+          EditorRegistry::GetEditorCategory(current_editor_->type());
+    } else {
+      config.active_editor_label = config.active_category;
+    }
+    if (config.active_editor_label ==
+        WorkspaceWindowManager::kDashboardCategory) {
+      config.active_editor_label.clear();
+    }
+
+    config.has_rom = rom_loaded;
+    config.dungeon_available = rom_loaded && (GetCurrentEditorSet() != nullptr);
+    if (auto* editor_set = GetCurrentEditorSet()) {
+      if (auto* dungeon_editor = static_cast<DungeonEditorV2*>(
+              editor_set->GetExistingEditor(EditorType::kDungeon))) {
+        config.dungeon_workbench_mode =
+            dungeon_editor->IsWorkbenchWorkflowEnabled();
+      } else {
+        config.dungeon_workbench_mode =
+            core::FeatureFlags::get().dungeon.kUseWorkbench &&
+            window_manager_.IsWindowOpen(session_id, "dungeon.workbench");
+      }
+    }
+    config.sidebar_visible = window_manager_.IsSidebarVisible();
+    config.proposal_inbox_available =
+        proposal_inbox_ != nullptr && current_project_.project_opened() &&
+        IsCurrentProjectContextOwnedBySession(session_id);
+    config.proposal_inbox_count = status_bar_.proposal_inbox_count_for_test();
+    config.proposal_workbench_available =
+        window_manager_.GetWindowDescriptor(session_id, "proposal.workbench") !=
+        nullptr;
+    config.proposal_workbench_open =
+        window_manager_.IsWindowOpen(session_id, "proposal.workbench");
+
+    config.on_select_category = [this](const std::string& category) {
+      if (ui_coordinator_) {
+        ui_coordinator_->SetStartupSurface(StartupSurface::kEditor);
+        ui_coordinator_->SetEditorSelectionVisible(false);
+      }
+      if (category == "Agent") {
+        window_manager_.SetActiveCategory(category);
+#ifdef YAZE_BUILD_AGENT_UI
+        ShowAIAgent();
+#endif
+        return;
+      }
+      const EditorType type =
+          EditorRegistry::GetEditorTypeFromCategory(category);
+      if (type != EditorType::kSettings && type != EditorType::kUnknown) {
+        SwitchToEditor(type, /*force_visible=*/true);
+      }
+    };
+
+    config.on_set_dungeon_workflow_mode = [this](bool workbench_mode) {
+      if (ui_coordinator_) {
+        ui_coordinator_->SetStartupSurface(StartupSurface::kEditor);
+      }
+      if (window_manager_.GetActiveCategory() != "Dungeon") {
+        SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true);
+      }
+      if (auto* editor_set = GetCurrentEditorSet()) {
+        if (auto* dungeon_editor = editor_set->GetEditorAs<DungeonEditorV2>(
+                EditorType::kDungeon)) {
+          dungeon_editor->QueueWorkbenchWorkflowMode(workbench_mode);
+        }
+      }
+    };
+
+    config.is_window_open = [this, session_id](const std::string& window_id) {
+      return window_manager_.IsWindowOpen(session_id, window_id);
+    };
+
+    config.on_toggle_window = [this, session_id](const std::string& window_id) {
+      if (ui_coordinator_) {
+        ui_coordinator_->SetStartupSurface(StartupSurface::kEditor);
+      }
+      const bool switching_to_dungeon =
+          window_id.rfind("dungeon.", 0) == 0 &&
+          window_manager_.GetActiveCategory() != "Dungeon";
+      if (switching_to_dungeon) {
+        SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true);
+        window_manager_.OpenWindow(session_id, window_id);
+      } else {
+        window_manager_.ToggleWindow(session_id, window_id);
+      }
+    };
+
+    config.on_open_proposals_inbox = [this]() {
+      OpenProposalInbox();
+    };
+
+    config.on_toggle_proposal_workbench = [this, session_id]() {
+      if (window_manager_.IsWindowOpen(session_id, "proposal.workbench")) {
+        window_manager_.CloseWindow(session_id, "proposal.workbench");
+      } else {
+        OpenProposalWorkbench();
+      }
+    };
+
+    config.on_toggle_activity_bar = [this]() {
+      window_manager_.ToggleSidebarVisibility();
+    };
+
+    config.on_open_window_browser = [this]() {
+      if (ui_coordinator_) {
+        ui_coordinator_->ShowWindowBrowser();
+      } else {
+        window_manager_.TriggerShowWindowBrowser();
+      }
+    };
+
+    config.on_open_project_dashboard = [this]() {
+      if (current_project_.project_opened()) {
+        ShowProjectManagement();
+      } else if (ui_coordinator_ && GetCurrentRom() &&
+                 GetCurrentRom()->is_loaded()) {
+        ui_coordinator_->ShowEditorSelection();
+      } else {
+        ShowProjectManagement();
+      }
+    };
+
+    config.on_open_rom_library = [this]() {
+      auto* rom = GetCurrentRom();
+      if (rom && rom->is_loaded()) {
+        if (ui_coordinator_) {
+          ui_coordinator_->ShowEditorSelection();
+        }
+      } else if (ui_coordinator_) {
+        ui_coordinator_->SetWelcomeScreenManuallyClosed(false);
+        ui_coordinator_->SetStartupSurface(StartupSurface::kWelcome);
+      }
+    };
+
+    return config;
+  };
+
   // Handle Welcome screen early-exit for rendering
   if (ui_coordinator_ && ui_coordinator_->ShouldShowWelcome()) {
     if (right_drawer_manager_) {
@@ -385,6 +534,7 @@ void EditorManager::DrawInterface() {
     }
     if (status_bar_.has_notification_for_test() &&
         user_settings_.prefs().show_status_bar) {
+      status_bar_.SetRootWorkspaceSwitcher(build_root_switcher_config());
       status_bar_.SetRom(GetCurrentRom());
       status_bar_.SetEnabled(true);
       status_bar_.Draw();
@@ -547,7 +697,18 @@ void EditorManager::DrawInterface() {
     }
   }
 
+  const RootWorkspaceSwitcherConfig root_switcher_config =
+      build_root_switcher_config();
+  status_bar_.SetRootWorkspaceSwitcher(root_switcher_config);
   status_bar_.Draw();
+
+  const bool activity_bar_hidden =
+      !activity_bar_ || !window_manager_.IsSidebarVisible() ||
+      !ui_coordinator_ || !ui_coordinator_->ShouldShowActivityBar();
+  const bool status_bar_hidden = !status_bar_.IsEnabled();
+  if (activity_bar_hidden && status_bar_hidden && ui_coordinator_) {
+    ui_coordinator_->DrawCornerRootSwitcherPill(root_switcher_config);
+  }
 
   // Check if ROM is loaded before drawing panels
   auto* current_editor_set = GetCurrentEditorSet();

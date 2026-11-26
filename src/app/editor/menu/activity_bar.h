@@ -64,6 +64,17 @@ class ActivityBar {
       const std::unordered_set<std::string>& pinned,
       const std::unordered_set<std::string>& hidden);
 
+  static bool IsCategoryRomRequired(const std::string& category);
+
+  bool IsDungeonWorkbenchMode() const {
+    return is_dungeon_workbench_mode_ ? is_dungeon_workbench_mode_() : false;
+  }
+  void SetDungeonWorkflowMode(bool enabled) const {
+    if (set_dungeon_workflow_mode_) {
+      set_dungeon_workflow_mode_(enabled);
+    }
+  }
+
  private:
   void DrawUtilityButtons(std::function<bool()> has_rom);
   void DrawActivityBarStrip(
@@ -83,6 +94,8 @@ class ActivityBar {
   void HandleReorderDragAndDrop(const std::string& category);
 
   WorkspaceWindowManager& window_manager_;
+  std::function<bool()> is_dungeon_workbench_mode_;
+  std::function<void(bool)> set_dungeon_workflow_mode_;
   WindowBrowser window_browser_;
   WindowSidebar window_sidebar_;
   UserSettings* user_settings_ = nullptr;

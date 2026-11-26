@@ -53,6 +53,8 @@ ActivityBar::ActivityBar(
     std::function<void(bool)> set_dungeon_workflow_mode,
     std::function<EditorContextSnapshot(const std::string&)> context_provider)
     : window_manager_(window_manager),
+      is_dungeon_workbench_mode_(is_dungeon_workbench_mode),
+      set_dungeon_workflow_mode_(set_dungeon_workflow_mode),
       window_browser_(window_manager),
       window_sidebar_(
           window_manager, std::move(is_dungeon_workbench_mode),
@@ -62,6 +64,10 @@ ActivityBar::ActivityBar(
       actions_registry_(std::make_unique<MoreActionsRegistry>()) {}
 
 ActivityBar::~ActivityBar() = default;
+
+bool ActivityBar::IsCategoryRomRequired(const std::string& category) {
+  return StatusBar::IsCategoryRomRequired(category);
+}
 
 float ActivityBar::GetBottomReservedHeight() const {
   if (!user_settings_ || !user_settings_->prefs().show_status_bar) {
@@ -377,8 +383,7 @@ void ActivityBar::DrawActivityBarStrip(
         bool has_active_editor = active_editor_categories.count(cat) > 0;
 
         // Emulator, Agent and Planning work without a ROM.
-        bool category_enabled = rom_loaded || (cat == "Emulator") ||
-                                (cat == "Agent") || (cat == "Planning");
+        bool category_enabled = rom_loaded || !IsCategoryRomRequired(cat);
 
         const EditorType editor_type =
             EditorRegistry::GetEditorTypeFromCategory(cat);
@@ -570,7 +575,9 @@ void ActivityBar::DrawActivityBarStrip(
     }
 
     if (ImGui::BeginPopup("ActivityBarMoreMenu")) {
-      if (actions_registry_ && !actions_registry_->empty()) {
+      const bool has_registry_actions =
+          actions_registry_ && !actions_registry_->empty();
+      if (has_registry_actions) {
         actions_registry_->ForEach([](const MoreAction& action) {
           std::string label;
           if (action.icon != nullptr) {
@@ -585,8 +592,11 @@ void ActivityBar::DrawActivityBarStrip(
               action.on_invoke();
           }
         });
-      } else {
-        ImGui::TextDisabled(tr("No actions available"));
+        ImGui::Separator();
+      }
+      if (ImGui::MenuItem(ICON_MD_VISIBILITY_OFF " Hide Activity Bar",
+                          "Ctrl+B")) {
+        window_manager_.ToggleSidebarVisibility();
       }
       ImGui::EndPopup();
     }
