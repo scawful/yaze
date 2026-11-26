@@ -4051,19 +4051,30 @@ TEST_F(DungeonWorkbenchResetUiTest,
        GroupedRoomSelectorDifferentiatesDungeonsAndSupportsCustomGroupColor) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  const auto temp_root =
+      std::filesystem::temp_directory_path() / "yaze_grouped_selector_test";
+  std::error_code ec;
+  std::filesystem::remove_all(temp_root, ec);
+  const auto planning_dir = temp_root / "Docs" / "Dev" / "Planning";
+  std::filesystem::create_directories(planning_dir, ec);
+  ASSERT_FALSE(ec);
+  absl::Cleanup cleanup = [&] {
+    std::error_code rm_ec;
+    std::filesystem::remove_all(temp_root, rm_ec);
+  };
+  {
+    std::ofstream out(planning_dir / "dungeons.json");
+    ASSERT_TRUE(out.is_open());
+    out << R"json({
+  "dungeons": [
+    {"id": "D1", "name": "Mushroom Grotto", "rooms": [{"id": "0x00", "name": "Atrium"}]}
+  ]
+})json";
+  }
   project_.name = "GroupedSelectorTest";
-  project_.filepath = "/tmp/grouped_selector_test.yaze";
-  ASSERT_TRUE(project_.hack_manifest
-                  .LoadFromString(R"json({
-    "version": 1,
-    "hack_name": "TestHack",
-    "project_registry": {
-      "dungeons": [
-        {"id": "D1", "name": "Mushroom Grotto", "rooms": [{"id": 0, "name": "Atrium"}]}
-      ]
-    }
-  })json")
-                  .ok());
+  project_.filepath = (temp_root / "grouped_selector_test.yaze").string();
+  ASSERT_TRUE(
+      project_.hack_manifest.LoadProjectRegistry(temp_root.string()).ok());
 
   DungeonRoomSelector selector(&rom);
   selector.SetProject(&project_);

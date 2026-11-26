@@ -27,6 +27,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "util/log.h"
@@ -263,7 +264,7 @@ void DrawRoomGraphicsKitPicker(DungeonCanvasViewer& viewer, int room_id,
         has_active_kit
             ? gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.35f))
             : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::SmallButton(button_label.c_str())) {
+    if (gui::SmallIconButton(button_label.c_str())) {
       ImGui::OpenPopup(popup_name.c_str());
     }
   }
@@ -658,8 +659,9 @@ void DrawDungeonRoomPropertyFields(
           ImGui::CalcTextSize("000").x + style.FramePadding.x * 2.0f;
       const float hex3_w =
           ImGui::CalcTextSize("0000").x + style.FramePadding.x * 2.0f;
-      const float icon_btn_w =
-          ImGui::CalcTextSize(ICON_MD_PALETTE).x + style.FramePadding.x * 2.0f;
+      const float icon_btn_w = std::max(
+          ImGui::GetFrameHeight(),
+          ImGui::CalcTextSize(ICON_MD_PALETTE).x + style.FramePadding.x * 2.0f);
       const float palette_extras_w =
           (style.ItemInnerSpacing.x + icon_btn_w) * 2.0f;
 
