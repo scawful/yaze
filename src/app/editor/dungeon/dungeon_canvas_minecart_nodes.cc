@@ -24,11 +24,8 @@ bool DungeonCanvasViewer::DrawMinecartNodePlacement(
   const auto* active = ImGui::GetDragDropPayload();
   bool node_drag = active && active->IsDataType(kMinecartNodeDragPayload) &&
                    active->DataSize == sizeof(MinecartToolPayload);
-  const bool rail_drag =
-      active && active->IsDataType(gui::kDragPayloadRoomObject) &&
-      active->DataSize == sizeof(gui::RoomObjectDragPayload) &&
-      static_cast<const gui::RoomObjectDragPayload*>(active->Data)->object_id ==
-          0x31;
+  const auto* object_drop = gui::RoomObjectDropFor(room);
+  const bool rail_drag = object_drop && object_drop->object_id == 0x31;
   if (!node_drag && !rail_drag && !panel->placement_brush()) {
     return false;
   }
@@ -143,9 +140,7 @@ bool DungeonCanvasViewer::DrawMinecartNodePlacement(
       absl::InvalidArgumentError("Keep the node inside this room");
   std::optional<zelda3::RoomObject> rail;
   if (rail_drag) {
-    const auto& payload =
-        *static_cast<const gui::RoomObjectDragPayload*>(active->Data);
-    rail.emplace(0x31, x, y, payload.size, 0);
+    rail.emplace(0x31, x, y, object_drop->size, 0);
     auto objects = room.GetTileObjects();
     objects.push_back(*rail);
     validity =
@@ -154,7 +149,7 @@ bool DungeonCanvasViewer::DrawMinecartNodePlacement(
                   room.GetTileObjects(), objects, room.custom_collision())
                   .status()
             : absl::OkStatus();
-    if (x < 0 || y < 0 || x > 62 || y > 62 || payload.size > 15) {
+    if (x < 0 || y < 0 || x > 62 || y > 62 || object_drop->size > 15) {
       validity =
           absl::InvalidArgumentError("Place a complete rail inside this room");
     }

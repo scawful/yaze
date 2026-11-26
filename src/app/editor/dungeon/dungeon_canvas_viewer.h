@@ -1194,6 +1194,8 @@ class DungeonCanvasViewer {
   void PrepareRoomStateForCanvas(zelda3::Room& room, int room_id);
   void DrawRoomCanvasContent(const gui::CanvasRuntime& canvas_rt,
                              zelda3::Room& room, int room_id);
+  void HandleRoomCanvasInput(const gui::CanvasRuntime& canvas_rt,
+                             zelda3::Room& room, int room_id);
   void HandleRoomCanvasDropTargets(zelda3::Room& room, int room_id);
   void DrawChangePingOverlay(const gui::CanvasRuntime& canvas_rt,
                              const zelda3::Room& room);

@@ -9,6 +9,7 @@
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/canvas/canvas_pipelines.h"
 #include "app/gui/canvas/canvas_types.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
@@ -18,6 +19,12 @@ namespace yaze::editor {
 
 class MinecartPaletteWorkflowTestPeer {
  public:
+  static void DrawRoomInput(DungeonCanvasViewer& viewer,
+                            const gui::CanvasRuntime& rt, zelda3::Room& room,
+                            int room_id) {
+    viewer.HandleRoomCanvasInput(rt, room, room_id);
+  }
+
   static bool Draw(DungeonCanvasViewer& viewer, const gui::CanvasRuntime& rt,
                    zelda3::Room& room, int room_id) {
     viewer.room_canvas_shortcut_focus_ = rt.hovered;
@@ -223,6 +230,59 @@ class MinecartPaletteWorkflowTest : public testing::Test {
   bool owns_input_ = false;
   bool canvas_hovered_ = false;
 };
+
+TEST_F(MinecartPaletteWorkflowTest, DraggingExistingRailMovesOneObject) {
+  DungeonRoomStore rooms;
+  auto& room = rooms[kRoom];
+  room.SetTileObjects({zelda3::RoomObject(0x31, 8, 43, 6)});
+  viewer_.SetRooms(&rooms);
+  viewer_.object_interaction().SetCurrentRoom(&rooms, kRoom);
+  auto& canvas = viewer_.canvas();
+  canvas.set_global_scale(1);
+  canvas.set_scrolling(ImVec2(0, 0));
+  gui::CanvasFrameOptions options;
+  options.canvas_size = ImVec2(512, 512);
+  options.viewport_size = options.canvas_size;
+  ImVec2 origin;
+  const auto frame = [&] {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(650, 650), ImGuiCond_Always);
+    ImGui::Begin("RoomRailMove", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    auto runtime = gui::BeginCanvas(canvas, options);
+    origin = ImVec2(runtime.canvas_p0.x + runtime.scrolling.x,
+                    runtime.canvas_p0.y + runtime.scrolling.y);
+    MinecartPaletteWorkflowTestPeer::DrawRoomInput(viewer_, runtime, room,
+                                                   kRoom);
+    gui::EndCanvas(canvas, runtime, options);
+    ImGui::End();
+    ImGui::Render();
+  };
+  auto& io = ImGui::GetIO();
+  frame();
+  frame();
+  const auto point = [&](int y) {
+    io.AddMousePosEvent(origin.x + 8 * 8 + 2, origin.y + y * 8 + 2);
+    frame();
+  };
+  point(43);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  frame();
+  ASSERT_EQ(viewer_.object_interaction().GetSelectedObjectIndices(),
+            std::vector<size_t>{0});
+  point(42);  // The source canvas starts an object-transfer payload.
+  point(41);  // The minecart tool must leave this gesture with Select.
+  frame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  frame();
+  frame();
+  ASSERT_EQ(room.GetTileObjects().size(), 1u);
+  EXPECT_EQ(room.GetTileObjects()[0].x_, 8);
+  EXPECT_EQ(room.GetTileObjects()[0].y_, 41);
+  EXPECT_EQ(room.GetTileObjects()[0].size_, 6);
+  viewer_.SetRooms(nullptr);
+  viewer_.object_interaction().SetCurrentRoom(nullptr, -1);
+}
 
 TEST_F(MinecartPaletteWorkflowTest,
        PaletteClickArmsSwitchAndCanvasClickUsesScrolledScaledSpriteGrid) {

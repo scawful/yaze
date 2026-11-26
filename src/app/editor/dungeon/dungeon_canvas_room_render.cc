@@ -167,7 +167,7 @@ void DungeonCanvasViewer::PrepareRoomStateForCanvas(zelda3::Room& room,
 void DungeonCanvasViewer::HandleRoomCanvasDropTargets(zelda3::Room& room,
                                                       int room_id) {
   gui::RoomObjectDragPayload obj_drop;
-  if (gui::AcceptRoomObjectDrop(&obj_drop)) {
+  if (gui::AcceptRoomObjectDrop(room, &obj_drop)) {
     const DungeonCanvasTransform transform(
         canvas_.zero_point(), canvas_.scrolling(), canvas_.global_scale());
     auto [tile_x, tile_y] = transform.ScreenToRoomTiles(
@@ -211,12 +211,10 @@ bool DungeonCanvasViewer::DrawMinecartCanvas(const gui::CanvasRuntime& rt,
   }
   auto* panel = minecart_track_panel_;
   const auto* payload = ImGui::GetDragDropPayload();
+  const auto* object_drop = gui::RoomObjectDropFor(room);
   const bool palette_drag =
-      payload && (payload->IsDataType(kMinecartNodeDragPayload) ||
-                  (payload->IsDataType(gui::kDragPayloadRoomObject) &&
-                   payload->DataSize == sizeof(gui::RoomObjectDragPayload) &&
-                   static_cast<const gui::RoomObjectDragPayload*>(payload->Data)
-                           ->object_id == 0x31));
+      (payload && payload->IsDataType(kMinecartNodeDragPayload)) ||
+      (object_drop && object_drop->object_id == 0x31);
   const bool own_actor_drag =
       payload && payload->IsDataType(kMinecartNodeDragPayload) &&
       payload->DataSize == sizeof(MinecartToolPayload) &&
@@ -338,7 +336,11 @@ void DungeonCanvasViewer::DrawRoomCanvasContent(
   }
 
   RenderEntityOverlay(canvas_rt, room);
+  HandleRoomCanvasInput(canvas_rt, room, room_id);
+}
 
+void DungeonCanvasViewer::HandleRoomCanvasInput(
+    const gui::CanvasRuntime& canvas_rt, zelda3::Room& room, int room_id) {
   // Annotations are a layer over the room. The Annotate tool takes the pointer
   // before any room tool and never writes room data.
   const bool annotation_owns_input = DrawAnnotationCanvas(canvas_rt);
@@ -360,7 +362,7 @@ void DungeonCanvasViewer::DrawRoomCanvasContent(
       if (idx < objects.size()) {
         const auto& obj = objects[idx];
         gui::BeginRoomObjectDragSource(static_cast<uint16_t>(obj.id_), room_id,
-                                       obj.x_, obj.y_, obj.size_);
+                                       obj.x_, obj.y_, obj.size_, &room);
       }
     }
 

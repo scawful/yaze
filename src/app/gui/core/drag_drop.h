@@ -11,6 +11,10 @@
 
 namespace yaze {
 
+namespace zelda3 {
+class Room;
+}
+
 namespace gui {
 
 // ============================================================================
@@ -53,6 +57,8 @@ struct RoomObjectDragPayload {
   int x;
   int y;
   uint8_t size;
+  // Palette items have no source room, even when the palette displays one.
+  const zelda3::Room* source_room = nullptr;
 };
 
 // Drag payload for the Layout Designer. Panel IDs are bounded strings
@@ -167,10 +173,12 @@ inline bool BeginPaletteDragSource(int group_idx, int palette_idx,
   return false;
 }
 
-inline bool BeginRoomObjectDragSource(uint16_t object_id, int room_id,
-                                      int pos_x, int pos_y, uint8_t size = 0) {
+inline bool BeginRoomObjectDragSource(
+    uint16_t object_id, int room_id, int pos_x, int pos_y, uint8_t size = 0,
+    const zelda3::Room* source_room = nullptr) {
   if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
-    RoomObjectDragPayload payload{object_id, room_id, pos_x, pos_y, size};
+    RoomObjectDragPayload payload{object_id, room_id, pos_x,
+                                  pos_y,     size,    source_room};
     ImGui::SetDragDropPayload(kDragPayloadRoomObject, &payload,
                               sizeof(payload));
     ImGui::Text(tr("Object 0x%04X"), object_id);
@@ -261,7 +269,23 @@ inline bool AcceptPaletteDrop(PaletteDragPayload* out) {
   return false;
 }
 
-inline bool AcceptRoomObjectDrop(RoomObjectDragPayload* out) {
+// In-room drags already move the selected object through the canvas handler.
+inline const RoomObjectDragPayload* RoomObjectDropFor(
+    const zelda3::Room& destination) {
+  const auto* active = ImGui::GetDragDropPayload();
+  if (!active || !active->IsDataType(kDragPayloadRoomObject) ||
+      active->DataSize != sizeof(RoomObjectDragPayload)) {
+    return nullptr;
+  }
+  const auto* object = static_cast<const RoomObjectDragPayload*>(active->Data);
+  return object->source_room == &destination ? nullptr : object;
+}
+
+inline bool AcceptRoomObjectDrop(const zelda3::Room& destination,
+                                 RoomObjectDragPayload* out) {
+  if (!RoomObjectDropFor(destination)) {
+    return false;
+  }
   if (ImGui::BeginDragDropTarget()) {
     if (const ImGuiPayload* payload =
             ImGui::AcceptDragDropPayload(kDragPayloadRoomObject)) {
