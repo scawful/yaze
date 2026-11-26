@@ -347,6 +347,10 @@ class Room {
   uint8_t forced_wall_kit_profile_id() const {
     return forced_wall_kit_profile_id_;
   }
+  const std::optional<CompiledWallProfile>& custom_wall_profile_override()
+      const {
+    return custom_wall_profile_override_;
+  }
   const absl::Status& compiled_wall_profile_status() const {
     return compiled_wall_profile_status_;
   }
