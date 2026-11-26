@@ -1920,16 +1920,18 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["focus_recorded"] = true;
             }
           }
-          if (target_map.has_value())
-            response["map_id"] = *target_map;
-          if (room_id.has_value())
-            response["room_id"] = *room_id;
-          if (!pin_id.empty())
-            response["pin_id"] = pin_id;
-          if (!beat_id.empty())
-            response["beat_id"] = beat_id;
-          if (!world.empty())
-            response["world"] = absl::AsciiStrToLower(world);
+          if (response["status"] == "ok") {
+            if (target_map.has_value())
+              response["map_id"] = *target_map;
+            if (room_id.has_value())
+              response["room_id"] = *room_id;
+            if (!pin_id.empty())
+              response["pin_id"] = pin_id;
+            if (!beat_id.empty())
+              response["beat_id"] = beat_id;
+            if (!world.empty())
+              response["world"] = absl::AsciiStrToLower(world);
+          }
         }
       } else {
         const std::string item_id = OptionalStringArg(body, "item_id");
@@ -1948,10 +1950,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["focus_recorded"] = true;
             }
           }
-          if (!item_id.empty())
-            response["item_id"] = item_id;
-          if (!beat_id.empty())
-            response["beat_id"] = beat_id;
+          if (response["status"] == "ok") {
+            if (!item_id.empty())
+              response["item_id"] = item_id;
+            if (!beat_id.empty())
+              response["beat_id"] = beat_id;
+          }
         }
       }
     } else {
