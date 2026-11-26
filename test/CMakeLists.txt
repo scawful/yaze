@@ -1033,7 +1033,8 @@ if(YAZE_BUILD_TESTS)
 
   if(YAZE_ENABLE_JSON)
     yaze_add_focused_test_target(yaze_test_save_receipt
-      unit/editor/editor_manager_rom_write_policy_test.cc)
+      unit/editor/editor_manager_rom_write_policy_test.cc
+      unit/editor/oracle_chest_recovery_save_test.cc)
   endif()
 
   yaze_add_focused_test_target(yaze_test_focus_project_graphics
