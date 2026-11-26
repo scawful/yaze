@@ -1014,25 +1014,36 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                      ? 400
                      : HttpStatusForAbsl(zones.status()),
                  std::string(zones.status().message()));
-          } else if (const auto* zone =
-                         zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
-            response["room_id"] = room_id;
-            response["found"] = true;
-            response["sram_bit_mask"] = zone->sram_bit_mask;
-            response["tile_count"] =
-                static_cast<int>(zone->fill_offsets.size());
-            auto tiles = json::array();
-            for (const uint16_t offset : zone->fill_offsets) {
-              const auto point = zelda3::WaterFillOffsetToPoint(offset);
-              tiles.push_back(
-                  {{"x", point.x}, {"y", point.y}, {"offset", offset}});
-            }
-            response["tiles"] = std::move(tiles);
           } else {
-            response["room_id"] = room_id;
-            response["found"] = false;
-            response["tile_count"] = 0;
-            response["tiles"] = json::array();
+            const bool table_present = static_cast<int>(rom_bytes.size()) >=
+                                       zelda3::kWaterFillTableEnd;
+            response["table_present"] = table_present;
+            if (table_present) {
+              const uint8_t header =
+                  rom_bytes[static_cast<size_t>(zelda3::kWaterFillTableStart)];
+              response["table_version"] =
+                  (header & zelda3::kWaterFillVersion2Bit) != 0 ? 2 : 1;
+            }
+            if (const auto* zone =
+                    zelda3::FindWaterFillZoneForRoom(*zones, room_id)) {
+              response["room_id"] = room_id;
+              response["found"] = true;
+              response["sram_bit_mask"] = zone->sram_bit_mask;
+              response["tile_count"] =
+                  static_cast<int>(zone->fill_offsets.size());
+              auto tiles = json::array();
+              for (const uint16_t offset : zone->fill_offsets) {
+                const auto point = zelda3::WaterFillOffsetToPoint(offset);
+                tiles.push_back(
+                    {{"x", point.x}, {"y", point.y}, {"offset", offset}});
+              }
+              response["tiles"] = std::move(tiles);
+            } else {
+              response["room_id"] = room_id;
+              response["found"] = false;
+              response["tile_count"] = 0;
+              response["tiles"] = json::array();
+            }
           }
         }
       } else {
