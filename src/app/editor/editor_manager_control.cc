@@ -1754,6 +1754,13 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               fail(422, "Wall kit preview did not force the requested profile");
             }
             if (response["status"] == "ok") {
+              const size_t sid = GetCurrentSessionId();
+              window_manager_.OpenWindow(sid, "dungeon.workbench");
+              if (!window_manager_.IsWindowOpen("dungeon.workbench")) {
+                fail(422, "Dungeon workbench did not open");
+              }
+            }
+            if (response["status"] == "ok") {
               response["room_id"] = room_id;
               response["read_only"] = true;
               response["room_dirty"] = room.HasUnsavedChanges();
