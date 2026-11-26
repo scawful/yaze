@@ -775,6 +775,12 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
                   rom::IsNativeSpecialOverworldLayout(
                       editor->overworld().resolved_layout().lyra_layout))
                   .c_str());
+    if (editor->overworld().is_loaded()) {
+      const auto census =
+          CensusTailMapEntities(editor->overworld(), editor->current_map_id());
+      ImGui::TextDisabled(tr("Entrances %d   Sprites %d   Items %d"),
+                          census.entrances, census.sprites, census.items);
+    }
     ImGui::Separator();
   }
 
