@@ -645,6 +645,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             wanted.emplace_back(x, y);
         }
       }
+      for (const auto& [x, y] : wanted) {
+        if (x < 0 || x >= 32 || y < 0 || y >= 32) {
+          throw std::invalid_argument(
+              absl::StrFormat("Cell (%d,%d) is outside the 32x32 map", x, y));
+        }
+      }
       const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
       auto* editors = GetCurrentEditorSet();
       auto* overworld =
