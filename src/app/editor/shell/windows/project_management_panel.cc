@@ -105,6 +105,14 @@ std::string BuildCapabilitySignature(const project::YazeProject* project,
   return sig;
 }
 
+void SameLineIfFits(const char* next_text) {
+  const float needed = ImGui::CalcTextSize(next_text).x;
+  ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x < needed) {
+    ImGui::NewLine();
+  }
+}
+
 }  // namespace
 
 void ProjectManagementPanel::SetProject(project::YazeProject* project,
@@ -216,20 +224,24 @@ void ProjectManagementPanel::DrawProjectOverview() {
                     ICON_MD_FOLDER_SPECIAL);
   ImGui::Spacing();
 
+  const float em = std::max(ImGui::GetFontSize(), 1.0f);
+  ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Project Format:"));
-  ImGui::SameLine();
-  ImGui::Text("%s", project_->format == project::ProjectFormat::kYazeNative
-                        ? ".yaze"
-                        : ".zsproj");
+  const char* fmt_str = project_->format == project::ProjectFormat::kYazeNative
+                            ? ".yaze"
+                            : ".zsproj";
+  SameLineIfFits(fmt_str);
+  ImGui::Text("%s", fmt_str);
 
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Project YAZE Version:"));
-  ImGui::SameLine();
   const std::string& project_version = project_->metadata.yaze_version;
   if (project_version.empty()) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    SameLineIfFits(tr("Unknown"));
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), tr("Unknown"));
   } else if (project_version != YAZE_VERSION_STRING) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    SameLineIfFits(project_version.c_str());
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), "%s",
                        project_version.c_str());
     if (ImGui::IsItemHovered()) {
@@ -237,16 +249,21 @@ void ProjectManagementPanel::DrawProjectOverview() {
                         project_version.c_str(), YAZE_VERSION_STRING);
     }
   } else {
+    SameLineIfFits(project_version.c_str());
     ImGui::Text("%s", project_version.c_str());
   }
 
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Running YAZE:"));
-  ImGui::SameLine();
+  SameLineIfFits(YAZE_VERSION_STRING);
   ImGui::Text("%s", YAZE_VERSION_STRING);
+  ImGui::PopTextWrapPos();
 
   // Project file path (read-only, click to copy)
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Path:"));
   ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x < em * 6.0f) {
+    ImGui::NewLine();
+  }
   const bool has_project_path = !project_->filepath.empty();
   {
     gui::DisabledScope disabled(!has_project_path);
@@ -320,21 +337,24 @@ void ProjectManagementPanel::DrawCapabilityProfile() {
 
   const auto current_tier =
       project::InferCapabilityTier(project_->feature_flags);
+  const char* current_tier_name = project::CapabilityTierName(current_tier);
+  const char* effective_tier_name =
+      project::CapabilityTierName(report.effective_tier);
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Opted-In Tier:"));
-  ImGui::SameLine();
-  ImGui::Text("%s", project::CapabilityTierName(current_tier));
+  SameLineIfFits(current_tier_name);
+  ImGui::Text("%s", current_tier_name);
 
   if (report.effective_tier != current_tier) {
     ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Detected Profile:"));
-    ImGui::SameLine();
+    SameLineIfFits(effective_tier_name);
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), "%s",
-                       project::CapabilityTierName(report.effective_tier));
+                       effective_tier_name);
   } else {
     ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Detected Profile:"));
-    ImGui::SameLine();
+    SameLineIfFits(effective_tier_name);
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.success), "%s",
-                       project::CapabilityTierName(report.effective_tier));
+                       effective_tier_name);
   }
   if (!report.output_rom_path.empty()) {
     const std::string output_name =
@@ -433,7 +453,9 @@ void ProjectManagementPanel::DrawCapabilityProfile() {
   }
 
   ImGui::Spacing();
+  ImGui::PushTextWrapPos(0.0f);
   ImGui::TextDisabled("Modular Expansion Opt-Ins:");
+  ImGui::PopTextWrapPos();
 
   auto& flags = project_->feature_flags;
   auto flag_checkbox = [&](const char* label, bool* value, const char* tooltip,
@@ -560,7 +582,8 @@ void ProjectManagementPanel::DrawStorageLocations() {
 
   if (ImGui::BeginTable("##storage_locations", 2,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
-                            ImGuiTableFlags_SizingStretchProp)) {
+                            ImGuiTableFlags_SizingStretchProp |
+                            ImGuiTableFlags_NoHostExtendX)) {
     const float em = std::max(ImGui::GetFontSize(), 1.0f);
     const auto& style = ImGui::GetStyle();
     float max_label_w = ImGui::CalcTextSize("Location").x;
@@ -622,20 +645,23 @@ void ProjectManagementPanel::DrawRomManagement() {
 
   // ROM status
   if (rom_ && rom_->is_loaded()) {
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Title:"));
-    ImGui::SameLine();
+    SameLineIfFits(rom_->title().c_str());
     ImGui::Text("%s", rom_->title().c_str());
 
+    const std::string size_str = absl::StrFormat(
+        tr("%.2f MB"), static_cast<float>(rom_->size()) / (1024 * 1024));
     ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Size:"));
-    ImGui::SameLine();
-    ImGui::Text(tr("%.2f MB"),
-                static_cast<float>(rom_->size()) / (1024 * 1024));
+    SameLineIfFits(size_str.c_str());
+    ImGui::Text("%s", size_str.c_str());
 
     if (rom_->dirty()) {
       const auto& theme2 = gui::ThemeManager::Get().GetCurrentTheme();
       ImGui::TextColored(gui::ConvertColorToImVec4(theme2.warning),
                          tr("%s Unsaved changes"), ICON_MD_WARNING);
     }
+    ImGui::PopTextWrapPos();
   }
 
   ImGui::Spacing();
@@ -683,7 +709,9 @@ void ProjectManagementPanel::DrawVersionControl() {
   ImGui::Spacing();
 
   if (!version_manager_) {
-    ImGui::TextDisabled(tr("Version manager not available"));
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", tr("Version manager not available"));
+    ImGui::PopTextWrapPos();
     return;
   }
 
@@ -802,8 +830,10 @@ void ProjectManagementPanel::DrawQuickActions() {
   // Show unsaved indicator
   if (project_dirty_) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning),
                        tr("%s Project has unsaved changes"), ICON_MD_EDIT);
+    ImGui::PopTextWrapPos();
     ImGui::Spacing();
   }
 

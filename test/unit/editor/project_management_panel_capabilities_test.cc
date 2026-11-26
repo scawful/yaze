@@ -158,7 +158,7 @@ std::vector<uint8_t> BuildExpandedOutputSfcBytes(
   // Expanded entrance flag != 0xB8
   out[zelda3::kOverworldEntranceExpandedFlagPos] = 0x00;
 
-  // Compiled WKPM v1 hook at 0x6636 -> JML $2C:8000 -> "WKPM"
+  // Compiled WKPM v1 hook at 0x6636 -> JML $2C:8000 -> "WKPM" + "WSR1"
   out[zelda3::DungeonWallKitMetadata::kDispatchPc + 0] = 0x5C;
   out[zelda3::DungeonWallKitMetadata::kDispatchPc + 1] = 0x00;
   out[zelda3::DungeonWallKitMetadata::kDispatchPc + 2] = 0x80;
@@ -172,8 +172,23 @@ std::vector<uint8_t> BuildExpandedOutputSfcBytes(
   out[wk_pc + 5] = 'M';
   out[wk_pc + 6] = 1;
   out[wk_pc + 7] = 0x10;
-  out[wk_pc + 8] = 0x81;
+  out[wk_pc + 8] = 0x80;
   out[wk_pc + 9] = 0x2C;
+  const size_t desc_pc = SnesToPc(0x2C8010);
+  out[desc_pc + 0] = 'W';
+  out[desc_pc + 1] = 'S';
+  out[desc_pc + 2] = 'R';
+  out[desc_pc + 3] = '1';
+  put_le16(desc_pc + 4, 296);
+  out[desc_pc + 6] = 1;
+  out[desc_pc + 7] = 1;
+  out[desc_pc + 8] = 0;
+  out[desc_pc + 9] = 0;
+  for (size_t i = 0; i < 10; ++i) {
+    out[desc_pc + 10 + i * 3 + 0] = 0x00;
+    out[desc_pc + 10 + i * 3 + 1] = 0x81;
+    out[desc_pc + 10 + i * 3 + 2] = 0x2C;
+  }
 
   // Water fill zone table header
   out[zelda3::kWaterFillTableStart] = 0x02;
@@ -450,6 +465,8 @@ TEST(ProjectManagementPanelCapabilitiesTest,
   io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
   frame();
   io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  frame();
+  // Next frame draws the synced report without the Sync button.
   frame();
 
   EXPECT_EQ(callback_count, 1);

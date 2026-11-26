@@ -171,7 +171,7 @@ TEST(ProjectCapabilityProfileTest,
   // Expanded entrance flag != 0xB8
   out_bytes[zelda3::kOverworldEntranceExpandedFlagPos] = 0x00;
 
-  // Compiled WKPM v1 dispatch hook at 0x6636 -> JML $2C:8000 -> "WKPM" header
+  // Compiled WKPM v1 dispatch hook at 0x6636 -> JML $2C:8000 -> "WKPM" + "WSR1"
   out_bytes[zelda3::DungeonWallKitMetadata::kDispatchPc + 0] = 0x5C;
   out_bytes[zelda3::DungeonWallKitMetadata::kDispatchPc + 1] = 0x00;
   out_bytes[zelda3::DungeonWallKitMetadata::kDispatchPc + 2] = 0x80;
@@ -185,8 +185,23 @@ TEST(ProjectCapabilityProfileTest,
   out_bytes[wk_pc + 5] = 'M';
   out_bytes[wk_pc + 6] = 1;
   out_bytes[wk_pc + 7] = 0x10;
-  out_bytes[wk_pc + 8] = 0x81;
+  out_bytes[wk_pc + 8] = 0x80;
   out_bytes[wk_pc + 9] = 0x2C;
+  const size_t desc_pc = SnesToPc(0x2C8010);
+  out_bytes[desc_pc + 0] = 'W';
+  out_bytes[desc_pc + 1] = 'S';
+  out_bytes[desc_pc + 2] = 'R';
+  out_bytes[desc_pc + 3] = '1';
+  put_le16(desc_pc + 4, 296);  // room_count
+  out_bytes[desc_pc + 6] = 1;  // class_count
+  out_bytes[desc_pc + 7] = 1;  // profile_count
+  out_bytes[desc_pc + 8] = 0;  // kit_row_base
+  out_bytes[desc_pc + 9] = 0;  // routed_kits
+  for (size_t i = 0; i < 10; ++i) {
+    out_bytes[desc_pc + 10 + i * 3 + 0] = 0x00;
+    out_bytes[desc_pc + 10 + i * 3 + 1] = 0x81;
+    out_bytes[desc_pc + 10 + i * 3 + 2] = 0x2C;
+  }
 
   // Water fill zone table header with 2 zones
   out_bytes[zelda3::kWaterFillTableStart] = 0x02;
