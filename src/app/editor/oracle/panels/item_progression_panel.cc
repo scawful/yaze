@@ -65,6 +65,124 @@ bool ContainsFold(std::string_view hay, std::string_view needle) {
                            absl::AsciiStrToLower(needle));
 }
 
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float ButtonWidth(const char* label) {
+  const float em = EmSize();
+  return ImGui::CalcTextSize(label, nullptr, true).x + em * 1.15f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
+bool CompactButton(const char* label) {
+  const float em = EmSize();
+  gui::StyleVarGuard vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.55f, em * 0.25f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.34f},
+  });
+  return ImGui::Button(label);
+}
+
+bool ChipButton(const char* label, bool active, const ImVec4& tint) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 surface = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 fill = active ? tint : ImVec4(tint.x, tint.y, tint.z, 0.16f);
+  const ImVec4 composite = active ? fill : gui::CompositeColor(fill, surface);
+  gui::StyleColorGuard colors({
+      {ImGuiCol_Button, active ? fill : surface},
+      {ImGuiCol_ButtonHovered,
+       ImVec4(tint.x, tint.y, tint.z, active ? 0.92f : 0.32f)},
+      {ImGuiCol_ButtonActive, tint},
+      {ImGuiCol_Border, ImVec4(tint.x, tint.y, tint.z, 0.65f)},
+      {ImGuiCol_Text, gui::TextColorForFill(composite, text_primary, bg)},
+  });
+  gui::StyleVarGuard vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.58f, em * 0.25f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.38f},
+      {ImGuiStyleVar_FrameBorderSize, 1.0f},
+  });
+  return ImGui::Button(label);
+}
+
+void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.92f)
+                            : ImVec4(accent.x, accent.y, accent.z, 0.20f);
+  const ImVec4 composite = gui::CompositeColor(fill, bg);
+  const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
+
+  const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, true);
+  const float pad_x = em * 0.50f;
+  const float pad_y = em * 0.18f;
+  const ImVec2 size(ts.x + pad_x * 2.0f, ts.y + pad_y * 2.0f);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(size);
+  if (ImGui::IsRectVisible(p0, ImVec2(p0.x + size.x, p0.y + size.y))) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float rounding = em * 0.45f;
+    draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                        ImGui::ColorConvertFloat4ToU32(fill), rounding);
+    draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                  ImGui::ColorConvertFloat4ToU32(
+                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
+                  rounding, 0, 1.0f);
+    draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
+                  ImGui::ColorConvertFloat4ToU32(fg), text);
+  }
+}
+
+ImVec4 PillColorForButtonType(gui::ButtonType type) {
+  switch (type) {
+    case gui::ButtonType::Success:
+      return gui::GetSuccessColor();
+    case gui::ButtonType::Warning:
+      return gui::GetWarningColor();
+    case gui::ButtonType::Error:
+      return gui::GetErrorColor();
+    case gui::ButtonType::Info:
+      return gui::GetInfoColor();
+    default:
+      return gui::ConvertColorToImVec4(
+          gui::ThemeManager::Get().GetCurrentTheme().text_secondary);
+  }
+}
+
+ImVec2 MeasureTextAt(float font_px, const char* text) {
+  return ImGui::GetFont()->CalcTextSizeA(font_px, FLT_MAX, 0.0f, text);
+}
+
+void DrawClippedText(ImDrawList* draw, float font_px, ImVec2 pos, ImU32 col,
+                     const char* text, const ImVec4& clip_rect) {
+  if (text == nullptr || text[0] == '\0') {
+    return;
+  }
+  draw->AddText(nullptr, font_px, pos, col, text, nullptr, 0.0f, &clip_rect);
+}
+
 void DrawBezierArrow(ImDrawList* draw, ImVec2 p1, ImVec2 p2, ImU32 color,
                      float thickness, float zoom, bool dashed = false) {
   const float dx = std::max(18.0f * zoom, std::abs(p2.x - p1.x) * 0.42f);
@@ -122,15 +240,32 @@ void ItemProgressionPanel::ReleaseIconTextures() {
   icon_bitmaps_.clear();
 }
 
+ItemProgressionPanel::BoardTypography
+ItemProgressionPanel::ComputeBoardTypography(float base_font_size, float zoom) {
+  const float em = std::max(base_font_size, 10.0f);
+  const float clamped_zoom = std::clamp(zoom, 0.72f, 1.45f);
+  BoardTypography out;
+  out.title_px = std::max(12.0f, em * 1.02f * clamped_zoom);
+  out.body_px = std::max(11.0f, em * 0.92f * clamped_zoom);
+  out.caption_px = std::max(10.0f, em * 0.80f * clamped_zoom);
+  return out;
+}
+
 void ItemProgressionPanel::LoadFromDirectory(const std::filesystem::path& dir) {
   ReleaseIconTextures();
   board_dir_ = dir;
   initialized_ = true;
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
   RebuildIconTextures();
-  phase_fit_pending_ = true;
-  ladder_fit_pending_ = true;
-  story_fit_pending_ = true;
+  phase_zoom_ = 0.95f;
+  phase_pan_ = ImVec2(16.0f, 16.0f);
+  phase_fit_pending_ = false;
+  ladder_zoom_ = 0.95f;
+  ladder_pan_ = ImVec2(16.0f, 16.0f);
+  ladder_fit_pending_ = false;
+  story_zoom_ = 0.95f;
+  story_pan_ = ImVec2(16.0f, 16.0f);
+  story_fit_pending_ = false;
 }
 
 void ItemProgressionPanel::EnsureInitialized() {
@@ -307,12 +442,15 @@ void ItemProgressionPanel::DrawIconOrGlyph(ImDrawList* draw,
   else if (icon_key == "MAGIC_QUARTER")
     glyph = "1/4";
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  draw->AddRectFilled(min, max, fallback_color, 3.0f);
-  const ImVec2 ts = ImGui::CalcTextSize(glyph);
+  const float box_h = std::max(1.0f, max.y - min.y);
+  const float glyph_fs = std::clamp(box_h * 0.62f, 9.0f, EmSize());
+  draw->AddRectFilled(min, max, fallback_color, std::max(2.0f, box_h * 0.15f));
+  const ImVec2 ts = MeasureTextAt(glyph_fs, glyph);
   const ImVec2 pos(min.x + (max.x - min.x - ts.x) * 0.5f,
-                   min.y + (max.y - min.y - ts.y) * 0.5f);
-  draw->AddText(pos, ToU32(gui::ConvertColorToImVec4(theme.text_primary)),
-                glyph);
+                   min.y + (box_h - ts.y) * 0.5f);
+  DrawClippedText(draw, glyph_fs, pos,
+                  ToU32(gui::ConvertColorToImVec4(theme.text_primary)), glyph,
+                  ImVec4(min.x, min.y, max.x, max.y));
 }
 
 void ItemProgressionPanel::DrawInlineIcon(const std::string& icon_key,
@@ -337,11 +475,9 @@ void ItemProgressionPanel::Draw(bool* /*p_open*/) {
   EnsureInitialized();
   ConsumeBridgeRequests();
 
-  DrawWorkflowPanelStrip("oracle.item_progression");
-  DrawHoverDetailsToggle(&show_hover_details_, "##ItemProgHover");
-  ImGui::Separator();
-
   if (!snapshot_.board_dir_exists) {
+    DrawToolbar();
+    ImGui::Separator();
     gui::DrawEmptyState(
         {ICON_MD_TIMELINE, "Planning Board Not Found",
          "Set ORACLE_PLANNING_BOARD_DIR or open an Oracle project to load "
@@ -361,12 +497,15 @@ void ItemProgressionPanel::Draw(bool* /*p_open*/) {
     ImGui::Separator();
   }
 
+  const float em = EmSize();
   const bool has_inspector = selection_kind_ != SelectionKind::kNone;
   const float avail_h = ImGui::GetContentRegionAvail().y;
   const float inspector_h =
-      has_inspector ? std::clamp(avail_h * 0.30f, 155.0f, 240.0f) : 0.0f;
-  const float main_h =
-      std::max(140.0f, avail_h - inspector_h - (has_inspector ? 6.0f : 0.0f));
+      has_inspector ? std::clamp(avail_h * 0.30f, em * 11.0f, em * 18.0f)
+                    : 0.0f;
+  const float main_h = std::max(
+      em * 10.0f, avail_h - inspector_h -
+                      (has_inspector ? ImGui::GetStyle().ItemSpacing.y : 0.0f));
 
   if (ImGui::BeginChild(
           "##prog_main_area", ImVec2(0.0f, main_h), false,
@@ -405,6 +544,13 @@ void ItemProgressionPanel::Draw(bool* /*p_open*/) {
 
   if (has_inspector) {
     ImGui::Separator();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    gui::StyleColorGuard insp_col(
+        {{ImGuiCol_ChildBg, gui::ConvertColorToImVec4(theme.surface)},
+         {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+    gui::StyleVarGuard insp_var(
+        {{ImGuiStyleVar_ChildRounding, em * 0.40f},
+         {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.70f, em * 0.55f)}});
     if (ImGui::BeginChild("##prog_inspector", ImVec2(0.0f, inspector_h),
                           ImGuiChildFlags_Borders)) {
       DrawDetailInspector();
@@ -413,108 +559,55 @@ void ItemProgressionPanel::Draw(bool* /*p_open*/) {
   }
 }
 
-void ItemProgressionPanel::DrawToolbar() {
+void ItemProgressionPanel::DrawWorkflowMenuPopup() {
+  if (!ImGui::BeginPopup("##prog_panels_popup")) {
+    return;
+  }
+  struct NavEntry {
+    const char* icon;
+    const char* label;
+    const char* id;
+  };
+  static constexpr NavEntry kEntries[] = {
+      {ICON_MD_ASSIGNMENT, "Plan Overview", "planning.overview"},
+      {ICON_MD_ROUTE, "Route", "planning.route"},
+      {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas"},
+      {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
+      {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
+      {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation"},
+      {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector"},
+      {ICON_MD_STICKY_NOTE_2, "Annotations", "oracle.annotations"},
+      {ICON_MD_COLLECTIONS_BOOKMARK, "Sheet Browser",
+       "graphics.sheet_browser_v2"},
+      {ICON_MD_COLLECTIONS, "Project Assets", "graphics.project_assets"},
+  };
+  for (const auto& e : kEntries) {
+    if (ImGui::MenuItem(absl::StrFormat("%s %s", e.icon, e.label).c_str())) {
+      if (std::string_view(e.id) == "oracle.world_atlas" &&
+          selection_kind_ == SelectionKind::kBeat && !selected_id_.empty()) {
+        OracleAtlasBridge::Get().FocusBeat(selected_id_);
+      } else if (std::string_view(e.id) == "graphics.sheet_browser_v2") {
+        RequestCatalogTileBrowserFocus({});
+      }
+      OpenWorkflowPanel(e.id);
+    }
+  }
+  ImGui::EndPopup();
+}
+
+void ItemProgressionPanel::DrawOptionsPopup() {
+  if (!ImGui::BeginPopup("##prog_options_popup")) {
+    return;
+  }
+  ImGui::Checkbox("Hover details (Alt)##ItemProgHover", &show_hover_details_);
+  ImGui::Checkbox("Early ghost indicators", &show_early_ghosts_);
+  ImGui::Checkbox("Show kind filter bar", &show_kind_chips_);
+  ImGui::EndPopup();
+}
+
+void ItemProgressionPanel::DrawKindChipsRow() {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
-
-  // Row 1: View style tabs + actions
-  struct TabDef {
-    ViewTab tab;
-    const char* label;
-  };
-  static constexpr TabDef kTabs[] = {
-      {ViewTab::kPhaseBeats, "Phase Beats"},
-      {ViewTab::kLanes, "Lanes"},
-      {ViewTab::kLadders, "Ladders"},
-      {ViewTab::kStoryGraph, "Story Graph"},
-      {ViewTab::kTable, "Table"},
-      {ViewTab::kQuestsAndTrading, "Quests & Trading"},
-      {ViewTab::kUses, "Uses"},
-      {ViewTab::kFocus, "Focus"},
-      {ViewTab::kUpdates, "Updates"},
-  };
-  for (size_t i = 0; i < std::size(kTabs); ++i) {
-    if (i > 0)
-      ImGui::SameLine();
-    const bool active = active_view_ == kTabs[i].tab;
-    gui::StyleColorGuard g(
-        {{ImGuiCol_Button,
-          active ? accent_col : gui::ConvertColorToImVec4(theme.surface)},
-         {ImGuiCol_Text,
-          active
-              ? gui::TextColorForFill(
-                    accent_col, gui::ConvertColorToImVec4(theme.text_primary),
-                    gui::ConvertColorToImVec4(theme.background))
-              : gui::ConvertColorToImVec4(theme.text_primary)}});
-    std::string label = kTabs[i].label;
-    if (kTabs[i].tab == ViewTab::kUpdates && !snapshot_.updates.empty()) {
-      label = absl::StrFormat("Updates (%zu)", snapshot_.updates.size());
-    }
-    if (ImGui::SmallButton(label.c_str())) {
-      active_view_ = kTabs[i].tab;
-    }
-  }
-
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(
-      std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 14.0f));
-  ImGui::InputTextWithHint("##prog_q", "Search items, rooms, updates...",
-                           &search_query_);
-  if (!search_query_.empty()) {
-    ImGui::SameLine();
-    if (gui::CenteredIconButton(ICON_MD_CLEAR "##clear_prog_q",
-                                ImGui::GetFrameHeight())) {
-      search_query_.clear();
-    }
-  }
-
-  if (active_view_ == ViewTab::kPhaseBeats ||
-      active_view_ == ViewTab::kLadders ||
-      active_view_ == ViewTab::kStoryGraph) {
-    float* zoom_ptr = &phase_zoom_;
-    bool* fit_ptr = &phase_fit_pending_;
-    if (active_view_ == ViewTab::kLadders) {
-      zoom_ptr = &ladder_zoom_;
-      fit_ptr = &ladder_fit_pending_;
-    } else if (active_view_ == ViewTab::kStoryGraph) {
-      zoom_ptr = &story_zoom_;
-      fit_ptr = &story_fit_pending_;
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("-##prog_zout")) {
-      *zoom_ptr = std::clamp(*zoom_ptr * 0.85f, 0.25f, 2.5f);
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Fit##prog_zfit")) {
-      *fit_ptr = true;
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+##prog_zin")) {
-      *zoom_ptr = std::clamp(*zoom_ptr * 1.15f, 0.25f, 2.5f);
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("%.0f%%", *zoom_ptr * 100.0f);
-  }
-
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh from Board")) {
-    RefreshFromBoard();
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(
-          absl::StrFormat("Open Calls (%zu)", snapshot_.open_calls.size())
-              .c_str())) {
-    show_open_calls_ = !show_open_calls_;
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_PUBLIC " World Atlas")) {
-    if (selection_kind_ == SelectionKind::kBeat && !selected_id_.empty()) {
-      OracleAtlasBridge::Get().FocusBeat(selected_id_);
-    }
-    OpenWorkflowPanel("oracle.world_atlas");
-  }
-
-  // Row 2: Kind filter chips
   struct FilterChipDef {
     KindFilter filter;
     const char* label;
@@ -533,38 +626,209 @@ void ItemProgressionPanel::DrawToolbar() {
       {KindFilter::kOpenOnly, "OPEN", ""},
       {KindFilter::kLandedOnly, "Landed", ""},
   };
-
   for (size_t i = 0; i < std::size(kChips); ++i) {
-    if (i > 0)
-      ImGui::SameLine();
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(kChips[i].label));
+    }
     const bool selected = kind_filter_ == kChips[i].filter;
-    ImVec4 col = kChips[i].kind_key[0] != '\0'
-                     ? ColorForKind(kChips[i].kind_key)
-                     : (kChips[i].filter == KindFilter::kOpenOnly
-                            ? gui::ConvertColorToImVec4(theme.warning)
-                            : (kChips[i].filter == KindFilter::kLandedOnly
-                                   ? gui::ConvertColorToImVec4(theme.success)
-                                   : accent_col));
-    gui::StyleColorGuard guard(
-        {{ImGuiCol_Button,
-          selected ? WithAlpha(col, 0.85f) : WithAlpha(col, 0.16f)},
-         {ImGuiCol_Border, WithAlpha(col, 0.7f)},
-         {ImGuiCol_Text,
-          selected ? gui::TextColorForFill(
-                         col, gui::ConvertColorToImVec4(theme.text_primary),
-                         gui::ConvertColorToImVec4(theme.background))
-                   : gui::ConvertColorToImVec4(theme.text_primary)}});
-    if (ImGui::SmallButton(kChips[i].label)) {
+    const ImVec4 col =
+        kChips[i].kind_key[0] != '\0'
+            ? ColorForKind(kChips[i].kind_key)
+            : (kChips[i].filter == KindFilter::kOpenOnly
+                   ? gui::ConvertColorToImVec4(theme.warning)
+                   : (kChips[i].filter == KindFilter::kLandedOnly
+                          ? gui::ConvertColorToImVec4(theme.success)
+                          : accent_col));
+    if (ChipButton(kChips[i].label, selected, col)) {
       kind_filter_ = kChips[i].filter;
     }
   }
-  if (active_view_ == ViewTab::kPhaseBeats) {
-    ImGui::SameLine();
-    ImGui::Checkbox("Early ghost indicators", &show_early_ghosts_);
+}
+
+void ItemProgressionPanel::DrawToolbar() {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+
+  // Row 1: View tabs + utility actions (wrapping cleanly)
+  struct TabDef {
+    ViewTab tab;
+    const char* label;
+  };
+  static constexpr TabDef kTabs[] = {
+      {ViewTab::kPhaseBeats, "Phase Beats"},
+      {ViewTab::kLanes, "Lanes"},
+      {ViewTab::kLadders, "Ladders"},
+      {ViewTab::kStoryGraph, "Story Graph"},
+      {ViewTab::kTable, "Table"},
+      {ViewTab::kQuestsAndTrading, "Quests"},
+      {ViewTab::kUses, "Uses"},
+      {ViewTab::kFocus, "Focus"},
+      {ViewTab::kUpdates, "Updates"},
+  };
+  for (size_t i = 0; i < std::size(kTabs); ++i) {
+    std::string label = kTabs[i].label;
+    if (kTabs[i].tab == ViewTab::kUpdates && !snapshot_.updates.empty()) {
+      label = absl::StrFormat("Updates (%zu)", snapshot_.updates.size());
+    }
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(label.c_str()));
+    }
+    const bool active = active_view_ == kTabs[i].tab;
+    if (ChipButton(label.c_str(), active, active ? accent_col : surface_col)) {
+      active_view_ = kTabs[i].tab;
+    }
   }
+
+  const std::string open_calls_lbl =
+      absl::StrFormat("Calls (%zu)", snapshot_.open_calls.size());
+  SameLineIfFits(ButtonWidth(open_calls_lbl.c_str()));
+  if (ChipButton(open_calls_lbl.c_str(), show_open_calls_,
+                 show_open_calls_ ? gui::GetWarningColor() : surface_col)) {
+    show_open_calls_ = !show_open_calls_;
+  }
+
+  SameLineIfFits(ImGui::GetFrameHeight());
+  if (gui::CenteredIconButton(ICON_MD_REFRESH "##ProgRefresh",
+                              ImGui::GetFrameHeight())) {
+    RefreshFromBoard();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Refresh from Planning Board");
+  }
+
+  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Panels"));
+  if (CompactButton(ICON_MD_APPS " Panels##ProgPanels")) {
+    ImGui::OpenPopup("##prog_panels_popup");
+  }
+  DrawWorkflowMenuPopup();
+
+  SameLineIfFits(ButtonWidth(ICON_MD_TUNE " Options"));
+  if (CompactButton(ICON_MD_TUNE " Options##ProgOptions")) {
+    ImGui::OpenPopup("##prog_options_popup");
+  }
+  DrawOptionsPopup();
+
+  // Row 2: Search + compact kind filter + camera zoom
+  const float search_w =
+      std::min(std::max(em * 9.0f, ImGui::GetContentRegionAvail().x * 0.34f),
+               em * 15.0f);
+  ImGui::SetNextItemWidth(search_w);
+  ImGui::InputTextWithHint("##prog_q", "Search items, rooms, updates...",
+                           &search_query_);
+  if (!search_query_.empty()) {
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##clear_prog_q",
+                                ImGui::GetFrameHeight())) {
+      search_query_.clear();
+    }
+  }
+
+  if (active_view_ != ViewTab::kUpdates &&
+      active_view_ != ViewTab::kQuestsAndTrading) {
+    struct KindOpt {
+      KindFilter filter;
+      const char* label;
+    };
+    static constexpr KindOpt kKindOpts[] = {
+        {KindFilter::kAll, "Kind: All"},
+        {KindFilter::kRequired, "Kind: Required"},
+        {KindFilter::kSong, "Kind: Songs"},
+        {KindFilter::kOptionalMini, "Kind: Mini-Dungeon"},
+        {KindFilter::kOptional, "Kind: Side Quest"},
+        {KindFilter::kRing, "Kind: Rings"},
+        {KindFilter::kMagic, "Kind: Magic"},
+        {KindFilter::kBottle, "Kind: Bottles"},
+        {KindFilter::kMaple, "Kind: Maple Event"},
+        {KindFilter::kOpenOnly, "Status: OPEN"},
+        {KindFilter::kLandedOnly, "Status: Landed"},
+    };
+    const char* cur_kind_lbl = "Kind: All";
+    for (const auto& opt : kKindOpts) {
+      if (opt.filter == kind_filter_) {
+        cur_kind_lbl = opt.label;
+        break;
+      }
+    }
+    const float combo_w =
+        std::min(ImGui::GetContentRegionAvail().x, em * 11.5f);
+    SameLineIfFits(combo_w);
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::BeginCombo("##prog_kind_combo", cur_kind_lbl)) {
+      for (const auto& opt : kKindOpts) {
+        if (ImGui::Selectable(opt.label, kind_filter_ == opt.filter)) {
+          kind_filter_ = opt.filter;
+        }
+      }
+      ImGui::EndCombo();
+    }
+
+    SameLineIfFits(ButtonWidth("OPEN"));
+    if (ChipButton("OPEN##QuickOpen", kind_filter_ == KindFilter::kOpenOnly,
+                   gui::GetWarningColor())) {
+      kind_filter_ = (kind_filter_ == KindFilter::kOpenOnly)
+                         ? KindFilter::kAll
+                         : KindFilter::kOpenOnly;
+    }
+    SameLineIfFits(ButtonWidth("Landed"));
+    if (ChipButton("Landed##QuickLanded",
+                   kind_filter_ == KindFilter::kLandedOnly,
+                   gui::GetSuccessColor())) {
+      kind_filter_ = (kind_filter_ == KindFilter::kLandedOnly)
+                         ? KindFilter::kAll
+                         : KindFilter::kLandedOnly;
+    }
+  }
+
+  if (active_view_ == ViewTab::kPhaseBeats ||
+      active_view_ == ViewTab::kLadders ||
+      active_view_ == ViewTab::kStoryGraph) {
+    float* zoom_ptr = &phase_zoom_;
+    ImVec2* pan_ptr = &phase_pan_;
+    bool* fit_ptr = &phase_fit_pending_;
+    if (active_view_ == ViewTab::kLadders) {
+      zoom_ptr = &ladder_zoom_;
+      pan_ptr = &ladder_pan_;
+      fit_ptr = &ladder_fit_pending_;
+    } else if (active_view_ == ViewTab::kStoryGraph) {
+      zoom_ptr = &story_zoom_;
+      pan_ptr = &story_pan_;
+      fit_ptr = &story_fit_pending_;
+    }
+    SameLineIfFits(ButtonWidth("-") + ButtonWidth("100%") + ButtonWidth("+") +
+                   ButtonWidth("Fit All") + em * 2.0f);
+    if (CompactButton("-##prog_zout")) {
+      *zoom_ptr = std::clamp(*zoom_ptr * 0.85f, 0.25f, 2.5f);
+    }
+    ImGui::SameLine(0.0f, em * 0.25f);
+    const std::string pct_lbl =
+        absl::StrFormat("%.0f%%##prog_z100", *zoom_ptr * 100.0f);
+    if (CompactButton(pct_lbl.c_str())) {
+      *zoom_ptr = 1.0f;
+      *pan_ptr = ImVec2(em, em);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Reset to 100%% readable view");
+    }
+    ImGui::SameLine(0.0f, em * 0.25f);
+    if (CompactButton("+##prog_zin")) {
+      *zoom_ptr = std::clamp(*zoom_ptr * 1.15f, 0.25f, 2.5f);
+    }
+    ImGui::SameLine(0.0f, em * 0.35f);
+    if (CompactButton("Fit All##prog_zfit")) {
+      *fit_ptr = true;
+    }
+  }
+
   if (!status_banner_.empty()) {
-    ImGui::SameLine();
+    SameLineIfFits(ImGui::CalcTextSize(status_banner_.c_str()).x);
     ImGui::TextDisabled("%s", status_banner_.c_str());
+  }
+
+  if (show_kind_chips_ && active_view_ != ViewTab::kUpdates &&
+      active_view_ != ViewTab::kQuestsAndTrading) {
+    DrawKindChipsRow();
   }
 }
 
@@ -616,14 +880,13 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
     return;
   }
 
-  const float font_scale = std::max(0.85f, ImGui::GetFontSize() / 14.0f);
+  const float em = EmSize();
   const BeatPhaseGraphLayout layout = ComputeBeatPhaseGraphLayout(
-      snapshot_, 214.0f * font_scale, 18.0f * font_scale, 44.0f * font_scale,
-      6.0f * font_scale, 68.0f * font_scale);
+      snapshot_, em * 17.5f, em * 1.4f, em * 3.8f, em * 0.50f, em * 5.4f);
 
   const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
   const ImVec2 canvas_size = ImGui::GetContentRegionAvail();
-  if (canvas_size.x < 40.0f || canvas_size.y < 40.0f)
+  if (canvas_size.x < em * 3.0f || canvas_size.y < em * 3.0f)
     return;
 
   HandleCanvasPanZoom("##phase_beats_canvas", canvas_pos, canvas_size,
@@ -643,6 +906,12 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
 
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 border_col = gui::ConvertColorToImVec4(theme.border);
+  const BoardTypography typo = ComputeBoardTypography(em, phase_zoom_);
+
   draw->PushClipRect(
       canvas_pos,
       ImVec2(canvas_pos.x + canvas_size.x, canvas_pos.y + canvas_size.y), true);
@@ -668,15 +937,15 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
     const ImVec2 p1 =
         to_screen(act.rect.x + act.rect.w, act.rect.y + act.rect.h);
     const ImVec4 ac = ColorForAct(act.act);
-    draw->AddRectFilled(p0, p1, ToU32(WithAlpha(ac, 0.16f)), 6.0f);
-    draw->AddRect(p0, p1, ToU32(WithAlpha(ac, 0.7f)), 6.0f, 1.5f);
-    const float fs = std::clamp(13.0f * phase_zoom_, 8.0f, 18.0f);
-    if (fs >= 8.5f) {
-      const std::string title = absl::StrCat(act.name, " — ", act.subtitle);
-      draw->AddText(nullptr, fs, ImVec2(p0.x + 8.0f, p0.y + 8.0f),
-                    ToU32(gui::ConvertColorToImVec4(theme.text_primary)),
-                    title.c_str());
-    }
+    draw->AddRectFilled(p0, p1, ToU32(WithAlpha(ac, 0.16f)), em * 0.45f);
+    draw->AddRect(p0, p1, ToU32(WithAlpha(ac, 0.7f)), em * 0.45f, 0, 1.5f);
+    const std::string title = absl::StrCat(act.name, " — ", act.subtitle);
+    const float pad_x = em * 0.6f;
+    const float text_y =
+        p0.y + std::max(2.0f, (p1.y - p0.y - typo.title_px) * 0.5f);
+    DrawClippedText(draw, typo.title_px, ImVec2(p0.x + pad_x, text_y),
+                    ToU32(text_primary), title.c_str(),
+                    ImVec4(p0.x, p0.y, p1.x - pad_x, p1.y));
   }
 
   // Beat columns and headers
@@ -693,42 +962,41 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
          col.beat_index <= sel_entry->beat_index);
     const ImVec4 act_col = ColorForAct(col.act);
     const ImVec4 bg =
-        is_beat_hl ? WithAlpha(act_col, 0.18f)
-                   : (in_item_window
-                          ? WithAlpha(ColorForKind(sel_entry->kind), 0.14f)
-                          : WithAlpha(gui::ConvertColorToImVec4(theme.surface),
-                                      0.55f));
-    draw->AddRectFilled(c0, c1, ToU32(bg), 6.0f);
+        is_beat_hl
+            ? WithAlpha(act_col, 0.18f)
+            : (in_item_window ? WithAlpha(ColorForKind(sel_entry->kind), 0.14f)
+                              : WithAlpha(surface_col, 0.55f));
+    draw->AddRectFilled(c0, c1, ToU32(bg), em * 0.45f);
     draw->AddRect(c0, c1,
-                  ToU32(is_beat_hl || in_item_window
-                            ? WithAlpha(act_col, 0.9f)
-                            : gui::ConvertColorToImVec4(theme.border)),
-                  6.0f, is_beat_hl ? 2.0f : 1.0f);
+                  ToU32(is_beat_hl || in_item_window ? WithAlpha(act_col, 0.9f)
+                                                     : border_col),
+                  em * 0.45f, 0, is_beat_hl ? 2.2f : 1.0f);
 
     // Header
     const ImVec2 h0 = to_screen(col.header_rect.x, col.header_rect.y);
     const ImVec2 h1 = to_screen(col.header_rect.x + col.header_rect.w,
                                 col.header_rect.y + col.header_rect.h);
-    draw->AddRectFilled(h0, h1, ToU32(WithAlpha(act_col, 0.22f)), 6.0f);
+    draw->AddRectFilled(h0, h1, ToU32(WithAlpha(act_col, 0.22f)), em * 0.45f);
     draw->AddLine(ImVec2(h0.x, h1.y), ImVec2(h1.x, h1.y),
                   ToU32(WithAlpha(act_col, 0.65f)), 1.5f);
 
-    const float h_fs = std::clamp(13.0f * phase_zoom_, 7.0f, 18.0f);
-    const float sub_fs = std::clamp(10.0f * phase_zoom_, 6.0f, 14.0f);
-    if (h_fs >= 7.5f) {
-      draw->AddText(nullptr, h_fs, ImVec2(h0.x + 7.0f, h0.y + 5.0f),
-                    ToU32(act_col), beat.short_label.c_str());
+    const float pad_x = em * 0.50f;
+    const float pad_y = em * 0.35f;
+    const ImVec4 hdr_clip(h0.x, h0.y, h1.x - pad_x, h1.y - 2.0f);
+    float cur_y = h0.y + pad_y;
+    DrawClippedText(draw, typo.title_px, ImVec2(h0.x + pad_x, cur_y),
+                    ToU32(act_col), beat.short_label.c_str(), hdr_clip);
+    cur_y +=
+        MeasureTextAt(typo.title_px, beat.short_label.c_str()).y + em * 0.15f;
+    if (cur_y + typo.body_px * 0.7f <= h1.y) {
+      DrawClippedText(draw, typo.body_px, ImVec2(h0.x + pad_x, cur_y),
+                      ToU32(text_primary), beat.label.c_str(), hdr_clip);
+      cur_y += MeasureTextAt(typo.body_px, beat.label.c_str()).y + em * 0.12f;
     }
-    if (sub_fs >= 7.0f) {
-      draw->AddText(nullptr, sub_fs,
-                    ImVec2(h0.x + 7.0f, h0.y + 22.0f * phase_zoom_),
-                    ToU32(gui::ConvertColorToImVec4(theme.text_primary)),
-                    beat.label.c_str());
+    if (!beat.needs.empty() && cur_y + typo.caption_px * 0.7f <= h1.y) {
       const std::string needs = "needs: " + beat.needs;
-      draw->AddText(nullptr, sub_fs * 0.92f,
-                    ImVec2(h0.x + 7.0f, h0.y + 39.0f * phase_zoom_),
-                    ToU32(gui::ConvertColorToImVec4(theme.text_secondary)),
-                    needs.c_str());
+      DrawClippedText(draw, typo.caption_px, ImVec2(h0.x + pad_x, cur_y),
+                      ToU32(text_secondary), needs.c_str(), hdr_clip);
     }
 
     if (left_click_release && mouse.x >= h0.x && mouse.x <= h1.x &&
@@ -756,14 +1024,14 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
     const ImVec2 e1 = to_screen(
         layout.beats.back().column_rect.x + layout.beats.back().column_rect.w,
         layout.event_band_y + layout.event_band_h);
-    draw->AddRectFilled(
-        e0, e1,
-        ToU32(WithAlpha(gui::ConvertColorToImVec4(theme.surface), 0.45f)),
-        6.0f);
-    draw->AddRect(e0, e1, ToU32(gui::ConvertColorToImVec4(theme.border)), 6.0f);
-    draw->AddText(ImVec2(e0.x + 8.0f, e0.y + 5.0f),
-                  ToU32(ColorForKind("maple")),
-                  "MAPLE STORY EVENTS (ambushes, not inventory)");
+    draw->AddRectFilled(e0, e1, ToU32(WithAlpha(surface_col, 0.45f)),
+                        em * 0.45f);
+    draw->AddRect(e0, e1, ToU32(border_col), em * 0.45f);
+    DrawClippedText(draw, typo.body_px,
+                    ImVec2(e0.x + em * 0.6f, e0.y + em * 0.35f),
+                    ToU32(ColorForKind("maple")),
+                    "MAPLE STORY EVENTS (ambushes, not inventory)",
+                    ImVec4(e0.x, e0.y, e1.x - em * 0.5f, e1.y));
   }
 
   // Collect card centers for ladder Bezier arcs when an item is selected
@@ -803,32 +1071,30 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
 
     const ImVec4 kc = ColorForKind(e->kind);
     const float alpha = dim ? 0.25f : (is_sel ? 0.42f : 0.20f);
-    draw->AddRectFilled(p0, p1, ToU32(WithAlpha(kc, alpha)), 5.0f);
-    // Left kind stripe
-    draw->AddRectFilled(p0,
-                        ImVec2(p0.x + std::max(3.0f, 4.0f * phase_zoom_), p1.y),
-                        ToU32(WithAlpha(kc, dim ? 0.35f : 0.95f)), 2.0f);
+    draw->AddRectFilled(p0, p1, ToU32(WithAlpha(kc, alpha)), em * 0.35f);
+    draw->AddRectFilled(
+        p0, ImVec2(p0.x + std::max(3.0f, em * 0.30f * phase_zoom_), p1.y),
+        ToU32(WithAlpha(kc, dim ? 0.35f : 0.95f)), 2.0f);
     draw->AddRect(
         p0, p1,
         ToU32(is_sel ? gui::ConvertColorToImVec4(theme.selection_primary)
                      : WithAlpha(kc, dim ? 0.30f : 0.75f)),
-        5.0f, is_sel ? 2.2f : 1.0f);
+        em * 0.35f, 0, is_sel ? 2.2f : 1.0f);
 
-    const float pad = 6.0f * phase_zoom_;
-    const float icon_sz = std::clamp(22.0f * phase_zoom_, 10.0f, 28.0f);
-    const ImVec2 ic0(p0.x + pad + 2.0f, p0.y + (p1.y - p0.y - icon_sz) * 0.5f);
+    const float card_h_px = p1.y - p0.y;
+    const float pad_x = em * 0.45f;
+    const float icon_sz =
+        std::clamp(em * 1.55f * phase_zoom_, em * 0.85f,
+                   std::max(em * 0.85f, card_h_px - em * 0.4f));
+    const ImVec2 ic0(p0.x + pad_x + 2.0f, p0.y + (card_h_px - icon_sz) * 0.5f);
     DrawIconOrGlyph(draw, e->icon, ic0,
                     ImVec2(ic0.x + icon_sz, ic0.y + icon_sz),
                     ToU32(WithAlpha(kc, 0.85f)));
 
-    const float fs = std::clamp(12.0f * phase_zoom_, 6.5f, 16.0f);
-    if (fs >= 7.0f) {
-      const float tx = ic0.x + icon_sz + 6.0f;
-      draw->AddText(
-          nullptr, fs, ImVec2(tx, p0.y + 4.0f * phase_zoom_),
-          ToU32(WithAlpha(gui::ConvertColorToImVec4(theme.text_primary),
-                          dim ? 0.45f : 1.0f)),
-          e->short_name.c_str());
+    const float tx = ic0.x + icon_sz + em * 0.42f;
+    const ImVec4 card_clip(tx, p0.y + 1.0f, p1.x - pad_x * 0.7f, p1.y - 1.0f);
+    const float title_h = MeasureTextAt(typo.body_px, e->short_name.c_str()).y;
+    if (card_clip.z > card_clip.x + em && card_h_px >= title_h * 0.85f) {
       std::string sub;
       if (show_early_ghosts_ && e->earliest_index < e->beat_index &&
           static_cast<size_t>(e->earliest_index) < snapshot_.beats.size()) {
@@ -841,16 +1107,27 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
         absl::StrAppend(&sub, "OPEN");
       else if (e->is_landed)
         absl::StrAppend(&sub, "LANDED");
-      if (!sub.empty()) {
+
+      const float sub_h =
+          !sub.empty() ? MeasureTextAt(typo.caption_px, sub.c_str()).y : 0.0f;
+      const bool show_sub =
+          !sub.empty() && card_h_px >= title_h + sub_h + em * 0.35f;
+      const float block_h = show_sub ? (title_h + em * 0.12f + sub_h) : title_h;
+      const float title_y = p0.y + std::max(2.0f, (card_h_px - block_h) * 0.5f);
+
+      DrawClippedText(draw, typo.body_px, ImVec2(tx, title_y),
+                      ToU32(WithAlpha(text_primary, dim ? 0.45f : 1.0f)),
+                      e->short_name.c_str(), card_clip);
+      if (show_sub) {
         const ImVec4 sub_col =
             e->is_open
                 ? gui::ConvertColorToImVec4(theme.warning)
-                : (e->is_landed
-                       ? gui::ConvertColorToImVec4(theme.success)
-                       : gui::ConvertColorToImVec4(theme.text_secondary));
-        draw->AddText(
-            nullptr, fs * 0.85f, ImVec2(tx, p0.y + 21.0f * phase_zoom_),
-            ToU32(WithAlpha(sub_col, dim ? 0.45f : 0.95f)), sub.c_str());
+                : (e->is_landed ? gui::ConvertColorToImVec4(theme.success)
+                                : text_secondary);
+        DrawClippedText(draw, typo.caption_px,
+                        ImVec2(tx, title_y + title_h + em * 0.12f),
+                        ToU32(WithAlpha(sub_col, dim ? 0.45f : 0.95f)),
+                        sub.c_str(), card_clip);
       }
     }
 
@@ -924,16 +1201,19 @@ void ItemProgressionPanel::DrawLanesView() {
     return;
   }
 
+  const float em = EmSize();
   const auto& lanes = GetTrackerLanesMetadata();
   const int cols = static_cast<int>(snapshot_.beats.size()) + 1;
   if (ImGui::BeginTable("##lanes_tbl", cols,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollX |
-                            ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg)) {
+                            ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                            ImGuiTableFlags_Resizable)) {
     ImGui::TableSetupScrollFreeze(1, 1);
-    ImGui::TableSetupColumn("Lane", ImGuiTableColumnFlags_WidthFixed, 145.0f);
+    ImGui::TableSetupColumn("Lane", ImGuiTableColumnFlags_WidthFixed,
+                            em * 11.5f);
     for (const auto& b : snapshot_.beats) {
       ImGui::TableSetupColumn(b.short_label.c_str(),
-                              ImGuiTableColumnFlags_WidthFixed, 150.0f);
+                              ImGuiTableColumnFlags_WidthFixed, em * 12.0f);
     }
     ImGui::TableHeadersRow();
 
@@ -958,7 +1238,7 @@ void ItemProgressionPanel::DrawLanesView() {
           const bool sel =
               (selection_kind_ == SelectionKind::kItem && selected_id_ == e.id);
           gui::IdScope item_scope(e.id.c_str());
-          DrawInlineIcon(e.icon, 16.0f);
+          DrawInlineIcon(e.icon, em * 1.15f);
           ImGui::SameLine();
           if (ImGui::Selectable(e.short_name.c_str(), sel)) {
             SelectItem(e.id);
@@ -971,14 +1251,13 @@ void ItemProgressionPanel::DrawLanesView() {
 }
 
 void ItemProgressionPanel::DrawLaddersView() {
-  const float font_scale = std::max(0.85f, ImGui::GetFontSize() / 14.0f);
+  const float em = EmSize();
   const UpgradeLadderLayout layout = ComputeUpgradeLadderLayout(
-      snapshot_, 156.0f * font_scale, 168.0f * font_scale, 44.0f * font_scale,
-      36.0f * font_scale, 14.0f * font_scale);
+      snapshot_, em * 11.5f, em * 13.0f, em * 3.6f, em * 2.5f, em * 1.0f);
 
   const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
   const ImVec2 canvas_size = ImGui::GetContentRegionAvail();
-  if (canvas_size.x < 40.0f || canvas_size.y < 40.0f)
+  if (canvas_size.x < em * 3.0f || canvas_size.y < em * 3.0f)
     return;
 
   HandleCanvasPanZoom("##ladders_canvas", canvas_pos, canvas_size,
@@ -998,6 +1277,11 @@ void ItemProgressionPanel::DrawLaddersView() {
 
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+  const BoardTypography typo = ComputeBoardTypography(em, ladder_zoom_);
+
   draw->PushClipRect(
       canvas_pos,
       ImVec2(canvas_pos.x + canvas_size.x, canvas_pos.y + canvas_size.y), true);
@@ -1013,22 +1297,20 @@ void ItemProgressionPanel::DrawLaddersView() {
         to_screen(track.rect.x + track.rect.w, track.rect.y + track.rect.h);
     const ImVec4 kc = ColorForKind(track.kind);
 
-    draw->AddRectFilled(
-        t0, t1,
-        ToU32(WithAlpha(gui::ConvertColorToImVec4(theme.surface), 0.50f)),
-        6.0f);
-    draw->AddRect(t0, t1, ToU32(WithAlpha(kc, 0.45f)), 6.0f);
+    draw->AddRectFilled(t0, t1, ToU32(WithAlpha(surface_col, 0.50f)),
+                        em * 0.45f);
+    draw->AddRect(t0, t1, ToU32(WithAlpha(kc, 0.45f)), em * 0.45f);
 
-    const float lbl_fs = std::clamp(13.0f * ladder_zoom_, 7.5f, 18.0f);
-    if (lbl_fs >= 7.5f) {
-      draw->AddText(nullptr, lbl_fs, ImVec2(t0.x + 10.0f, t0.y + 10.0f),
-                    ToU32(kc), track.label.c_str());
-      if (track.dashed) {
-        draw->AddText(nullptr, lbl_fs * 0.8f,
-                      ImVec2(t0.x + 10.0f, t0.y + 26.0f * ladder_zoom_),
-                      ToU32(gui::ConvertColorToImVec4(theme.text_secondary)),
-                      "separate slots");
-      }
+    const float pad_x = em * 0.65f;
+    const float pad_y = em * 0.55f;
+    const ImVec4 track_clip(t0.x, t0.y, t1.x - pad_x, t1.y - pad_y * 0.5f);
+    DrawClippedText(draw, typo.title_px, ImVec2(t0.x + pad_x, t0.y + pad_y),
+                    ToU32(kc), track.label.c_str(), track_clip);
+    if (track.dashed) {
+      const float title_h = MeasureTextAt(typo.title_px, track.label.c_str()).y;
+      DrawClippedText(draw, typo.caption_px,
+                      ImVec2(t0.x + pad_x, t0.y + pad_y + title_h + em * 0.15f),
+                      ToU32(text_secondary), "separate slots", track_clip);
     }
 
     for (const auto& link : track.links) {
@@ -1051,29 +1333,45 @@ void ItemProgressionPanel::DrawLaddersView() {
 
       draw->AddRectFilled(
           p0, p1, ToU32(WithAlpha(kc, dim ? 0.12f : (sel ? 0.40f : 0.22f))),
-          5.0f);
+          em * 0.35f);
       draw->AddRect(
           p0, p1,
           ToU32(sel ? gui::ConvertColorToImVec4(theme.selection_primary)
                     : WithAlpha(kc, dim ? 0.3f : 0.85f)),
-          5.0f, sel ? 2.2f : 1.2f);
+          em * 0.35f, 0, sel ? 2.2f : 1.2f);
 
-      const float icon_sz = std::clamp(20.0f * ladder_zoom_, 10.0f, 26.0f);
-      const ImVec2 ic0(p0.x + 6.0f * ladder_zoom_,
-                       p0.y + (p1.y - p0.y - icon_sz) * 0.5f);
+      const float node_h_px = p1.y - p0.y;
+      const float node_pad = em * 0.42f;
+      const float icon_sz =
+          std::clamp(em * 1.45f * ladder_zoom_, em * 0.85f,
+                     std::max(em * 0.85f, node_h_px - em * 0.35f));
+      const ImVec2 ic0(p0.x + node_pad, p0.y + (node_h_px - icon_sz) * 0.5f);
       DrawIconOrGlyph(draw, e->icon, ic0,
                       ImVec2(ic0.x + icon_sz, ic0.y + icon_sz),
                       ToU32(WithAlpha(kc, 0.85f)));
-      const float fs = std::clamp(11.5f * ladder_zoom_, 7.0f, 15.0f);
-      if (fs >= 7.0f) {
-        const float tx = ic0.x + icon_sz + 5.0f;
-        draw->AddText(nullptr, fs, ImVec2(tx, p0.y + 5.0f * ladder_zoom_),
-                      ToU32(gui::ConvertColorToImVec4(theme.text_primary)),
-                      e->short_name.c_str());
-        draw->AddText(nullptr, fs * 0.85f,
-                      ImVec2(tx, p0.y + 21.0f * ladder_zoom_),
-                      ToU32(gui::ConvertColorToImVec4(theme.text_secondary)),
-                      node.beat_short.c_str());
+
+      const float tx = ic0.x + icon_sz + em * 0.4f;
+      const ImVec4 node_clip(tx, p0.y + 1.0f, p1.x - node_pad * 0.6f,
+                             p1.y - 1.0f);
+      const float name_h = MeasureTextAt(typo.body_px, e->short_name.c_str()).y;
+      const float beat_h =
+          MeasureTextAt(typo.caption_px, node.beat_short.c_str()).y;
+      if (node_clip.z > node_clip.x + em && node_h_px >= name_h * 0.85f) {
+        const bool show_beat = !node.beat_short.empty() &&
+                               node_h_px >= name_h + beat_h + em * 0.3f;
+        const float block_h =
+            show_beat ? (name_h + em * 0.10f + beat_h) : name_h;
+        const float name_y =
+            p0.y + std::max(2.0f, (node_h_px - block_h) * 0.5f);
+        DrawClippedText(draw, typo.body_px, ImVec2(tx, name_y),
+                        ToU32(WithAlpha(text_primary, dim ? 0.45f : 1.0f)),
+                        e->short_name.c_str(), node_clip);
+        if (show_beat) {
+          DrawClippedText(draw, typo.caption_px,
+                          ImVec2(tx, name_y + name_h + em * 0.10f),
+                          ToU32(WithAlpha(text_secondary, dim ? 0.45f : 0.95f)),
+                          node.beat_short.c_str(), node_clip);
+        }
       }
 
       if (hovered && mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y &&
@@ -1101,18 +1399,37 @@ void ItemProgressionPanel::DrawStoryGraphView() {
     return;
   }
 
-  // Interactive Act I -> II -> III DAG connecting beats & HackManifest story_events
+  const float em = EmSize();
   const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
   const ImVec2 canvas_size = ImGui::GetContentRegionAvail();
-  if (canvas_size.x < 40.0f || canvas_size.y < 40.0f)
+  if (canvas_size.x < em * 3.0f || canvas_size.y < em * 3.0f)
     return;
 
-  constexpr float kNodeW = 210.0f;
-  constexpr float kNodeH = 92.0f;
-  constexpr float kGapX = 48.0f;
-  constexpr float kRowGapY = 128.0f;
-  const float total_w = 1320.0f;
-  const float total_h = 540.0f;
+  const float node_w = em * 16.0f;
+  const float node_h = em * 6.8f;
+  const float gap_x = em * 3.2f;
+  const float row_gap_y = em * 7.8f;
+  const float pad_x = em * 2.5f;
+  const float pad_y = em * 3.4f;
+
+  // Position beats in 3 Act tiers (Act I row 0, Act II row 1, Act III row 2)
+  std::vector<RectF> beat_rects(snapshot_.beats.size());
+  std::array<int, 3> col_per_act = {0, 0, 0};
+  int max_cols = 1;
+  for (size_t i = 0; i < snapshot_.beats.size(); ++i) {
+    const int act_idx = std::clamp(snapshot_.beats[i].act - 1, 0, 2);
+    const int col_idx = col_per_act[static_cast<size_t>(act_idx)]++;
+    max_cols = std::max(max_cols, col_per_act[static_cast<size_t>(act_idx)]);
+    beat_rects[i] = {
+        pad_x + static_cast<float>(col_idx) * (node_w + gap_x),
+        pad_y + static_cast<float>(act_idx) * (node_h + row_gap_y),
+        node_w,
+        node_h,
+    };
+  }
+  const float total_w = pad_x * 2.0f + static_cast<float>(max_cols) * node_w +
+                        static_cast<float>(std::max(0, max_cols - 1)) * gap_x;
+  const float total_h = pad_y * 2.0f + 3.0f * node_h + 2.0f * row_gap_y;
 
   HandleCanvasPanZoom("##story_dag_canvas", canvas_pos, canvas_size, total_w,
                       total_h, story_zoom_, story_pan_, &story_fit_pending_);
@@ -1128,22 +1445,12 @@ void ItemProgressionPanel::DrawStoryGraphView() {
                   canvas_pos.y + story_pan_.y + wy * story_zoom_);
   };
 
-  // Position beats in 3 Act tiers (Act I row 0, Act II row 1, Act III row 2)
-  std::vector<RectF> beat_rects(snapshot_.beats.size());
-  std::array<int, 3> col_per_act = {0, 0, 0};
-  for (size_t i = 0; i < snapshot_.beats.size(); ++i) {
-    const int act_idx = std::clamp(snapshot_.beats[i].act - 1, 0, 2);
-    const int col_idx = col_per_act[static_cast<size_t>(act_idx)]++;
-    beat_rects[i] = {
-        36.0f + static_cast<float>(col_idx) * (kNodeW + kGapX),
-        48.0f + static_cast<float>(act_idx) * (kNodeH + kRowGapY),
-        kNodeW,
-        kNodeH,
-    };
-  }
-
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
+  const BoardTypography typo = ComputeBoardTypography(em, story_zoom_);
+
   draw->PushClipRect(
       canvas_pos,
       ImVec2(canvas_pos.x + canvas_size.x, canvas_pos.y + canvas_size.y), true);
@@ -1154,11 +1461,14 @@ void ItemProgressionPanel::DrawStoryGraphView() {
 
   // Act lane labels
   for (const auto& act : GetTrackerActsMetadata()) {
-    const float wy =
-        20.0f + static_cast<float>(act.act - 1) * (kNodeH + kRowGapY);
-    const ImVec2 lp = to_screen(36.0f, wy);
-    draw->AddText(lp, ToU32(ColorForAct(act.act)),
-                  absl::StrCat(act.name, " — ", act.subtitle).c_str());
+    const float wy = pad_y - em * 1.9f +
+                     static_cast<float>(act.act - 1) * (node_h + row_gap_y);
+    const ImVec2 lp = to_screen(pad_x, wy);
+    const std::string act_lbl = absl::StrCat(act.name, " — ", act.subtitle);
+    DrawClippedText(
+        draw, typo.title_px, lp, ToU32(ColorForAct(act.act)), act_lbl.c_str(),
+        ImVec4(canvas_pos.x, canvas_pos.y, canvas_pos.x + canvas_size.x,
+               canvas_pos.y + canvas_size.y));
   }
 
   // Draw beat-to-beat DAG edges
@@ -1173,10 +1483,8 @@ void ItemProgressionPanel::DrawStoryGraphView() {
       p1 = to_screen(a.x + a.w * 0.5f, a.y + a.h);
       p2 = to_screen(b.x + b.w * 0.5f, b.y);
     }
-    DrawBezierArrow(
-        draw, p1, p2,
-        ToU32(WithAlpha(gui::ConvertColorToImVec4(theme.text_secondary), 0.7f)),
-        1.8f, story_zoom_);
+    DrawBezierArrow(draw, p1, p2, ToU32(WithAlpha(text_secondary, 0.7f)), 1.8f,
+                    story_zoom_);
   }
 
   // Draw beat cards + linked story_events count from HackManifest
@@ -1210,29 +1518,34 @@ void ItemProgressionPanel::DrawStoryGraphView() {
     }
 
     draw->AddRectFilled(p0, p1, ToU32(WithAlpha(ac, sel ? 0.34f : 0.16f)),
-                        7.0f);
+                        em * 0.5f);
     draw->AddRect(p0, p1,
                   ToU32(sel ? gui::ConvertColorToImVec4(theme.selection_primary)
                             : WithAlpha(ac, 0.85f)),
-                  7.0f, sel ? 2.5f : 1.4f);
+                  em * 0.5f, 0, sel ? 2.5f : 1.4f);
 
-    const float fs = std::clamp(13.0f * story_zoom_, 7.0f, 18.0f);
-    if (fs >= 7.5f) {
-      draw->AddText(nullptr, fs, ImVec2(p0.x + 8.0f, p0.y + 6.0f), ToU32(ac),
-                    b.short_label.c_str());
-      draw->AddText(nullptr, fs * 0.88f,
-                    ImVec2(p0.x + 8.0f, p0.y + 24.0f * story_zoom_),
-                    ToU32(gui::ConvertColorToImVec4(theme.text_primary)),
-                    b.label.c_str());
+    const float cpad_x = em * 0.55f;
+    const float cpad_y = em * 0.42f;
+    const ImVec4 card_clip(p0.x + cpad_x * 0.4f, p0.y + 2.0f,
+                           p1.x - cpad_x * 0.6f, p1.y - 2.0f);
+    float cy = p0.y + cpad_y;
+    DrawClippedText(draw, typo.title_px, ImVec2(p0.x + cpad_x, cy), ToU32(ac),
+                    b.short_label.c_str(), card_clip);
+    cy += MeasureTextAt(typo.title_px, b.short_label.c_str()).y + em * 0.15f;
+    if (cy + typo.body_px * 0.7f <= p1.y) {
+      DrawClippedText(draw, typo.body_px, ImVec2(p0.x + cpad_x, cy),
+                      ToU32(text_primary), b.label.c_str(), card_clip);
+      cy += MeasureTextAt(typo.body_px, b.label.c_str()).y + em * 0.15f;
+    }
+    if (cy + typo.caption_px * 0.7f <= p1.y) {
       std::string meta =
           absl::StrFormat("%d items | needs: %s", item_count, b.needs);
       if (manifest_events > 0) {
         absl::StrAppend(&meta,
                         absl::StrFormat(" | %d events", manifest_events));
       }
-      draw->AddText(
-          nullptr, fs * 0.78f, ImVec2(p0.x + 8.0f, p0.y + 48.0f * story_zoom_),
-          ToU32(gui::ConvertColorToImVec4(theme.text_secondary)), meta.c_str());
+      DrawClippedText(draw, typo.caption_px, ImVec2(p0.x + cpad_x, cy),
+                      ToU32(text_secondary), meta.c_str(), card_clip);
     }
 
     if (hovered && mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y &&
@@ -1329,7 +1642,7 @@ void ItemProgressionPanel::DrawTableView() {
       gui::IdScope row_scope(e->id.c_str());
 
       ImGui::TableNextColumn();
-      DrawInlineIcon(e->icon, 16.0f);
+      DrawInlineIcon(e->icon, EmSize() * 1.15f);
       ImGui::SameLine();
       const bool sel =
           (selection_kind_ == SelectionKind::kItem && selected_id_ == e->id);
@@ -1366,9 +1679,10 @@ void ItemProgressionPanel::DrawTableView() {
 
       ImGui::TableNextColumn();
       if (e->is_open) {
-        gui::StatusBadge("OPEN", gui::ButtonType::Warning);
+        DrawPillBadge("OPEN", PillColorForButtonType(gui::ButtonType::Warning));
       } else if (e->is_landed) {
-        gui::StatusBadge("LANDED", gui::ButtonType::Success);
+        DrawPillBadge("LANDED",
+                      PillColorForButtonType(gui::ButtonType::Success));
       } else {
         ImGui::TextDisabled("Planned");
       }
@@ -1411,17 +1725,25 @@ void ItemProgressionPanel::DrawQuestsAndTradingView() {
 }
 
 void ItemProgressionPanel::DrawQuestsSubTab() {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
   static constexpr const char* kCats[] = {"all",     "main",    "side",
                                           "trading", "upgrade", "minigame"};
   for (size_t i = 0; i < std::size(kCats); ++i) {
-    if (i > 0)
-      ImGui::SameLine();
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(kCats[i]));
+    }
     const bool active = quest_category_filter_ == kCats[i];
-    if (gui::ToggleButton(kCats[i], active)) {
+    if (ChipButton(kCats[i], active, active ? accent_col : surface_col)) {
       quest_category_filter_ = kCats[i];
     }
   }
-  ImGui::SameLine();
+  const float chk_w = ImGui::GetFrameHeight() +
+                      ImGui::GetStyle().ItemInnerSpacing.x +
+                      ImGui::CalcTextSize("Scheduled NPCs only").x;
+  SameLineIfFits(chk_w);
   ImGui::Checkbox("Scheduled NPCs only", &quest_scheduled_only_);
 
   if (ImGui::BeginTable("##quests_tbl", 6,
@@ -1431,8 +1753,9 @@ void ItemProgressionPanel::DrawQuestsSubTab() {
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("Quest");
     ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed,
-                            76.0f);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 74.0f);
+                            em * 6.5f);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
+                            em * 6.5f);
     ImGui::TableSetupColumn("SRAM Claim");
     ImGui::TableSetupColumn("NPCs / Stages");
     ImGui::TableSetupColumn("Maps");
@@ -1473,7 +1796,7 @@ void ItemProgressionPanel::DrawQuestsSubTab() {
               ? gui::ButtonType::Success
               : (q.status == "staged" ? gui::ButtonType::Info
                                       : gui::ButtonType::Default);
-      gui::StatusBadge(q.status.c_str(), btype);
+      DrawPillBadge(q.status.c_str(), PillColorForButtonType(btype));
 
       ImGui::TableNextColumn();
       if (!q.sram_symbol.empty()) {
@@ -1489,10 +1812,11 @@ void ItemProgressionPanel::DrawQuestsSubTab() {
 
       ImGui::TableNextColumn();
       for (size_t mi = 0; mi < std::min<size_t>(q.map_keys.size(), 3); ++mi) {
-        if (mi > 0)
-          ImGui::SameLine();
         const std::string& mk = q.map_keys[mi];
-        if (ImGui::SmallButton(mk.c_str())) {
+        if (mi > 0) {
+          SameLineIfFits(ButtonWidth(mk.c_str()));
+        }
+        if (CompactButton(mk.c_str())) {
           const auto targets = ExtractNavigationTargets(mk, manifest_);
           if (!targets.empty()) {
             (void)DispatchProjectWorkflowTargetJump(targets.front().target);
@@ -1505,6 +1829,7 @@ void ItemProgressionPanel::DrawQuestsSubTab() {
 }
 
 void ItemProgressionPanel::DrawTradingChainSubTab() {
+  const float em = EmSize();
   ImGui::TextWrapped(
       "Yoshi Doll -> Church Bottle #4 trading sequence (%zu steps). Click a "
       "step to inspect dialogue, schedule, and jump to its map.",
@@ -1512,9 +1837,10 @@ void ItemProgressionPanel::DrawTradingChainSubTab() {
   ImGui::Separator();
 
   if (ImGui::BeginChild("##trading_chain_scroll", ImVec2(0, 0), false)) {
-    const float card_w = 240.0f;
+    const float card_w = em * 18.0f;
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const int cols = std::max(1, static_cast<int>(avail_w / (card_w + 34.0f)));
+    const int cols =
+        std::max(1, static_cast<int>(avail_w / (card_w + em * 2.0f)));
     int idx = 0;
     for (const auto& step : snapshot_.trading_chain) {
       if (!search_query_.empty() &&
@@ -1531,16 +1857,18 @@ void ItemProgressionPanel::DrawTradingChainSubTab() {
                         selected_step_num_ == step.step);
       const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       gui::StyleColorGuard border_guard(
-          ImGuiCol_Border,
-          sel ? gui::ConvertColorToImVec4(theme.selection_primary)
-              : gui::ConvertColorToImVec4(theme.border));
-      if (ImGui::BeginChild("##tcard", ImVec2(card_w, 128.0f),
+          {{ImGuiCol_Border,
+            sel ? gui::ConvertColorToImVec4(theme.selection_primary)
+                : gui::ConvertColorToImVec4(theme.border)},
+           {ImGuiCol_ChildBg, gui::ConvertColorToImVec4(theme.surface)}});
+      if (ImGui::BeginChild("##tcard", ImVec2(card_w, em * 9.5f),
                             ImGuiChildFlags_Borders)) {
         ImGui::Text("Step %d  (%s)", step.step, step.hex.c_str());
         ImGui::SameLine();
-        gui::StatusBadge(step.status.c_str(), step.status == "shipped"
-                                                  ? gui::ButtonType::Success
-                                                  : gui::ButtonType::Info);
+        DrawPillBadge(step.status.c_str(),
+                      PillColorForButtonType(step.status == "shipped"
+                                                 ? gui::ButtonType::Success
+                                                 : gui::ButtonType::Info));
         gui::ColoredText(step.item_label.c_str(),
                          gui::ConvertColorToImVec4(theme.accent));
         ImGui::TextWrapped("%s", step.npc_label.c_str());
@@ -1549,14 +1877,14 @@ void ItemProgressionPanel::DrawTradingChainSubTab() {
                               step.schedule.front().start_hour,
                               step.schedule.front().end_hour);
         }
-        if (ImGui::SmallButton("Inspect")) {
+        if (CompactButton("Inspect")) {
           selection_kind_ = SelectionKind::kTradingStep;
           selected_step_num_ = step.step;
           selected_id_ = step.item_label;
         }
         if (!step.map_key.empty()) {
-          ImGui::SameLine();
-          if (ImGui::SmallButton(step.map_key.c_str())) {
+          SameLineIfFits(ButtonWidth(step.map_key.c_str()));
+          if (CompactButton(step.map_key.c_str())) {
             const auto targets =
                 ExtractNavigationTargetsForTradingStep(step, manifest_);
             if (!targets.empty()) {
@@ -1573,17 +1901,20 @@ void ItemProgressionPanel::DrawTradingChainSubTab() {
 }
 
 void ItemProgressionPanel::DrawSchedulesSubTab() {
+  const float em = EmSize();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 day_col = gui::ConvertColorToImVec4(theme.warning);
   const ImVec4 night_col = gui::ConvertColorToImVec4(theme.info);
 
   ImGui::Text("Bombers' Notebook 24-Hour Timelines (%zu NPCs)",
               snapshot_.scheduled_npc_ids.size());
-  ImGui::SameLine();
+  SameLineIfFits(
+      ImGui::CalcTextSize("06:00-17:59 Day  |  18:00-05:59 Night").x);
   ImGui::TextDisabled("06:00-17:59 Day  |  18:00-05:59 Night");
 
-  const float tl_h = std::min(240.0f, ImGui::GetContentRegionAvail().y * 0.45f);
-  if (ImGui::BeginChild("##sched_timelines", ImVec2(0, tl_h),
+  const float tl_h = std::clamp(ImGui::GetContentRegionAvail().y * 0.42f,
+                                em * 9.0f, em * 18.0f);
+  if (ImGui::BeginChild("##sched_timelines", ImVec2(0.0f, tl_h),
                         ImGuiChildFlags_Borders)) {
     for (const auto& nid : snapshot_.scheduled_npc_ids) {
       const WorldNpc* npc = snapshot_.FindNpc(nid);
@@ -1598,14 +1929,14 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
       ImGui::Text("%s (%zu slots)", npc->label.c_str(), npc->schedule.size());
       const ImVec2 bar_pos = ImGui::GetCursorScreenPos();
       const float bar_w =
-          std::max(240.0f, ImGui::GetContentRegionAvail().x - 8.0f);
-      const float bar_h = 24.0f;
+          std::max(em * 16.0f, ImGui::GetContentRegionAvail().x - em * 0.5f);
+      const float bar_h = em * 1.95f;
       ImDrawList* draw = ImGui::GetWindowDrawList();
 
       draw->AddRectFilled(
           bar_pos, ImVec2(bar_pos.x + bar_w, bar_pos.y + bar_h),
           ToU32(WithAlpha(gui::ConvertColorToImVec4(theme.surface), 0.7f)),
-          4.0f);
+          em * 0.30f);
       // Day zone 06..18
       draw->AddRectFilled(
           ImVec2(bar_pos.x + bar_w * (6.0f / 24.0f), bar_pos.y),
@@ -1629,14 +1960,16 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
               bar_pos.x + bar_w * (static_cast<float>(seg_s) / 24.0f);
           const float x1 =
               bar_pos.x + bar_w * (static_cast<float>(seg_s + seg_len) / 24.0f);
-          draw->AddRectFilled(ImVec2(x0 + 1.0f, bar_pos.y + 3.0f),
-                              ImVec2(x1 - 1.0f, bar_pos.y + bar_h - 3.0f),
-                              ToU32(WithAlpha(seg_col, 0.45f)), 3.0f);
-          draw->AddRect(ImVec2(x0 + 1.0f, bar_pos.y + 3.0f),
-                        ImVec2(x1 - 1.0f, bar_pos.y + bar_h - 3.0f),
-                        ToU32(seg_col), 3.0f);
-          if ((x1 - x0) > 28.0f) {
-            draw->AddText(ImVec2(x0 + 4.0f, bar_pos.y + 4.0f),
+          draw->AddRectFilled(ImVec2(x0 + 1.0f, bar_pos.y + 2.0f),
+                              ImVec2(x1 - 1.0f, bar_pos.y + bar_h - 2.0f),
+                              ToU32(WithAlpha(seg_col, 0.45f)), em * 0.22f);
+          draw->AddRect(ImVec2(x0 + 1.0f, bar_pos.y + 2.0f),
+                        ImVec2(x1 - 1.0f, bar_pos.y + bar_h - 2.0f),
+                        ToU32(seg_col), em * 0.22f);
+          const ImVec2 ts = ImGui::CalcTextSize(slot.area.c_str());
+          if ((x1 - x0) >= ts.x + em * 0.5f) {
+            const float text_y = bar_pos.y + (bar_h - ts.y) * 0.5f;
+            draw->AddText(ImVec2(x0 + em * 0.28f, text_y),
                           ToU32(gui::ConvertColorToImVec4(theme.text_primary)),
                           slot.area.c_str());
           }
@@ -1648,7 +1981,7 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
           draw_seg(0, e + 1);
         }
       }
-      ImGui::Dummy(ImVec2(bar_w, bar_h + 2.0f));
+      ImGui::Dummy(ImVec2(bar_w, bar_h + em * 0.15f));
       if (ImGui::IsItemHovered() &&
           ShouldShowHoverDetails(show_hover_details_)) {
         ImGui::BeginTooltip();
@@ -1666,7 +1999,9 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
   ImGui::Separator();
   ImGui::Text("Overworld Day vs. Night Sprite Swaps (%zu diff areas)",
               snapshot_.areas_with_day_night_diff.size());
-  ImGui::SameLine();
+  SameLineIfFits(ImGui::GetFrameHeight() +
+                 ImGui::GetStyle().ItemInnerSpacing.x +
+                 ImGui::CalcTextSize("Only Day/Night diffs").x);
   ImGui::Checkbox("Only Day/Night diffs", &day_night_diffs_only_);
 
   if (ImGui::BeginTable("##day_night_tbl", 4,
@@ -1674,10 +2009,13 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
                             ImGuiTableFlags_ScrollY |
                             ImGuiTableFlags_Resizable)) {
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Area", ImGuiTableColumnFlags_WidthFixed, 175.0f);
-    ImGui::TableSetupColumn("Counts", ImGuiTableColumnFlags_WidthFixed, 145.0f);
+    ImGui::TableSetupColumn("Area", ImGuiTableColumnFlags_WidthFixed,
+                            em * 13.0f);
+    ImGui::TableSetupColumn("Counts", ImGuiTableColumnFlags_WidthFixed,
+                            em * 11.0f);
     ImGui::TableSetupColumn("Night Changes (+Added / -Removed)");
-    ImGui::TableSetupColumn("Jump", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+    ImGui::TableSetupColumn("Jump", ImGuiTableColumnFlags_WidthFixed,
+                            em * 8.5f);
     ImGui::TableHeadersRow();
 
     for (const auto& m : snapshot_.world_life_maps) {
@@ -1717,11 +2055,11 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
       ImGui::TableNextColumn();
       const auto targets = ExtractNavigationTargets(m.map_key, manifest_);
       if (!targets.empty()) {
-        if (ImGui::SmallButton("OW")) {
+        if (CompactButton("OW")) {
           (void)DispatchProjectWorkflowTargetJump(targets.front().target);
         }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Atlas")) {
+        SameLineIfFits(ButtonWidth("Atlas"));
+        if (CompactButton("Atlas")) {
           OracleAtlasBridge::Get().FocusOverworldMap(targets.front().numeric_id,
                                                      m.label);
           OpenWorkflowPanel("oracle.world_atlas");
@@ -1733,7 +2071,8 @@ void ItemProgressionPanel::DrawSchedulesSubTab() {
 }
 
 void ItemProgressionPanel::DrawOpenCallsDrawer() {
-  if (ImGui::BeginChild("##open_calls_drawer", ImVec2(0.0f, 125.0f),
+  const float em = EmSize();
+  if (ImGui::BeginChild("##open_calls_drawer", ImVec2(0.0f, em * 9.0f),
                         ImGuiChildFlags_Borders)) {
     ImGui::Text("Open Design Calls (%zu)", snapshot_.open_calls.size());
     for (const auto& call : snapshot_.open_calls) {
@@ -1776,22 +2115,23 @@ void ItemProgressionPanel::DrawNavigationButtons(
   if (first_ow >= 0) {
     const std::string label =
         absl::StrFormat(ICON_MD_MAP " Edit Overworld ($%02X)", first_ow);
-    if (ImGui::SmallButton(label.c_str())) {
+    if (CompactButton(label.c_str())) {
       (void)DispatchProjectWorkflowTargetJump(
           absl::StrFormat("ow:0x%02X", first_ow));
     }
     any_btn = true;
   }
   if (first_room >= 0 || !first_dungeon_target.empty()) {
-    if (any_btn)
-      ImGui::SameLine();
     const std::string label =
         first_room >= 0
             ? absl::StrFormat(ICON_MD_VIEW_MODULE " Open Room ($%03X)",
                               first_room)
             : absl::StrCat(ICON_MD_VIEW_MODULE " Open Dungeon (",
                            first_dungeon_target, ")");
-    if (ImGui::SmallButton(label.c_str())) {
+    if (any_btn) {
+      SameLineIfFits(ButtonWidth(label.c_str()));
+    }
+    if (CompactButton(label.c_str())) {
       const std::string target =
           first_room >= 0 ? absl::StrFormat("room:0x%03X", first_room)
                           : first_dungeon_target;
@@ -1800,9 +2140,10 @@ void ItemProgressionPanel::DrawNavigationButtons(
     any_btn = true;
   }
   if (first_ow >= 0 || first_room >= 0 || !beat_hint.empty()) {
-    if (any_btn)
-      ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_PUBLIC " Locate on World Atlas")) {
+    if (any_btn) {
+      SameLineIfFits(ButtonWidth(ICON_MD_PUBLIC " Locate on World Atlas"));
+    }
+    if (CompactButton(ICON_MD_PUBLIC " Locate on World Atlas")) {
       if (first_room >= 0) {
         OracleAtlasBridge::Get().FocusDungeonRoom(first_room, context_label,
                                                   beat_hint);
@@ -1817,9 +2158,11 @@ void ItemProgressionPanel::DrawNavigationButtons(
     any_btn = true;
   }
   if (!first_story_target.empty() || !beat_hint.empty()) {
-    if (any_btn)
-      ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_ACCOUNT_TREE " Open in Story Event Graph")) {
+    if (any_btn) {
+      SameLineIfFits(
+          ButtonWidth(ICON_MD_ACCOUNT_TREE " Open in Story Event Graph"));
+    }
+    if (CompactButton(ICON_MD_ACCOUNT_TREE " Open in Story Event Graph")) {
       const std::string st_target = !first_story_target.empty()
                                         ? first_story_target
                                         : ("story:" + beat_hint);
@@ -1829,23 +2172,44 @@ void ItemProgressionPanel::DrawNavigationButtons(
 }
 
 void ItemProgressionPanel::DrawDetailInspector() {
+  const float em = EmSize();
+  // Top-right dismiss button for the inspector drawer
+  const float close_sz = ImGui::GetFrameHeight();
+  const float right_x =
+      ImGui::GetCursorPosX() +
+      std::max(0.0f, ImGui::GetContentRegionAvail().x - close_sz);
+  const float saved_x = ImGui::GetCursorPosX();
+  const float saved_y = ImGui::GetCursorPosY();
+  ImGui::SetCursorPosX(right_x);
+  if (gui::CenteredIconButton(ICON_MD_CLOSE "##CloseProgInspector", close_sz)) {
+    selection_kind_ = SelectionKind::kNone;
+    selected_id_.clear();
+    return;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Close inspector");
+  }
+  ImGui::SetCursorPos(ImVec2(saved_x, saved_y));
+
   if (selection_kind_ == SelectionKind::kItem) {
     const auto* e = snapshot_.FindEntry(selected_id_);
     if (e == nullptr) {
       ImGui::TextDisabled("Selected item not found.");
       return;
     }
-    DrawInlineIcon(e->icon, 24.0f);
+    DrawInlineIcon(e->icon, em * 1.75f);
     ImGui::SameLine();
     ImGui::Text("%s", e->name.c_str());
-    ImGui::SameLine();
-    gui::StatusBadge(KindDisplayLabel(e->kind).c_str(), gui::ButtonType::Info);
+    SameLineIfFits(ImGui::CalcTextSize(KindDisplayLabel(e->kind).c_str()).x +
+                   em * 1.1f);
+    DrawPillBadge(KindDisplayLabel(e->kind).c_str(),
+                  PillColorForButtonType(gui::ButtonType::Info));
     if (e->is_open) {
-      ImGui::SameLine();
-      gui::StatusBadge("OPEN", gui::ButtonType::Warning);
+      SameLineIfFits(ImGui::CalcTextSize("OPEN").x + em * 1.1f);
+      DrawPillBadge("OPEN", PillColorForButtonType(gui::ButtonType::Warning));
     } else if (e->is_landed) {
-      ImGui::SameLine();
-      gui::StatusBadge("LANDED", gui::ButtonType::Success);
+      SameLineIfFits(ImGui::CalcTextSize("LANDED").x + em * 1.1f);
+      DrawPillBadge("LANDED", PillColorForButtonType(gui::ButtonType::Success));
     }
 
     const auto* pb = snapshot_.FindBeat(e->beat);
@@ -1882,10 +2246,11 @@ void ItemProgressionPanel::DrawDetailInspector() {
     for (const auto& e : snapshot_.entries) {
       if (e.beat != b->id)
         continue;
-      if (shown > 0)
-        ImGui::SameLine();
+      if (shown > 0) {
+        SameLineIfFits(ButtonWidth(e.short_name.c_str()));
+      }
       gui::IdScope is(e.id.c_str());
-      if (ImGui::SmallButton(e.short_name.c_str())) {
+      if (CompactButton(e.short_name.c_str())) {
         SelectItem(e.id);
       }
       if (++shown >= 8)
@@ -1939,10 +2304,11 @@ void ItemProgressionPanel::DrawDetailInspector() {
         ImGui::TextWrapped("Open Call (%s): %s", call.key.c_str(),
                            call.text.c_str());
         for (size_t i = 0; i < call.ids.size(); ++i) {
-          if (i > 0)
-            ImGui::SameLine();
           if (const auto* e = snapshot_.FindEntry(call.ids[i])) {
-            if (ImGui::SmallButton(e->short_name.c_str())) {
+            if (i > 0) {
+              SameLineIfFits(ButtonWidth(e->short_name.c_str()));
+            }
+            if (CompactButton(e->short_name.c_str())) {
               SelectItem(e->id);
             }
           }
@@ -2166,10 +2532,11 @@ void ItemProgressionPanel::DrawUsesView() {
     uses_item_id_ = snapshot_.entries.front().id;
   }
 
-  const float list_w = std::min(ImGui::GetContentRegionAvail().x * 0.30f,
-                                ImGui::GetFontSize() * 18.0f);
+  const float em = EmSize();
+  const float list_w =
+      std::min(ImGui::GetContentRegionAvail().x * 0.30f, em * 18.0f);
   if (ImGui::BeginChild("##uses_item_list",
-                        ImVec2(std::max(150.0f, list_w), 0.0f),
+                        ImVec2(std::max(em * 11.0f, list_w), 0.0f),
                         ImGuiChildFlags_Borders)) {
     ImGui::TextDisabled("Items");
     ImGui::Separator();
@@ -2179,7 +2546,7 @@ void ItemProgressionPanel::DrawUsesView() {
       }
       const bool is_cur = e.id == uses_item_id_;
       gui::IdScope row_id(e.id.c_str());
-      DrawInlineIcon(e.icon, 16.0f);
+      DrawInlineIcon(e.icon, em * 1.15f);
       ImGui::SameLine();
       if (ImGui::Selectable(e.name.c_str(), is_cur)) {
         uses_item_id_ = e.id;
@@ -2199,17 +2566,20 @@ void ItemProgressionPanel::DrawUsesView() {
           "Select an item to inspect its dependencies and uses.");
     } else {
       const TrackerEntry& e = *summary.entry;
-      DrawInlineIcon(e.icon, 26.0f);
+      DrawInlineIcon(e.icon, em * 1.85f);
       ImGui::SameLine();
       ImGui::Text("%s", e.name.c_str());
-      ImGui::SameLine();
-      gui::StatusBadge(KindDisplayLabel(e.kind).c_str(), gui::ButtonType::Info);
+      SameLineIfFits(ImGui::CalcTextSize(KindDisplayLabel(e.kind).c_str()).x +
+                     em * 1.1f);
+      DrawPillBadge(KindDisplayLabel(e.kind).c_str(),
+                    PillColorForButtonType(gui::ButtonType::Info));
       if (e.is_open) {
-        ImGui::SameLine();
-        gui::StatusBadge("OPEN", gui::ButtonType::Warning);
+        SameLineIfFits(ImGui::CalcTextSize("OPEN").x + em * 1.1f);
+        DrawPillBadge("OPEN", PillColorForButtonType(gui::ButtonType::Warning));
       } else if (e.is_landed) {
-        ImGui::SameLine();
-        gui::StatusBadge("LANDED", gui::ButtonType::Success);
+        SameLineIfFits(ImGui::CalcTextSize("LANDED").x + em * 1.1f);
+        DrawPillBadge("LANDED",
+                      PillColorForButtonType(gui::ButtonType::Success));
       }
 
       ImGui::TextDisabled("Pickup Beat: %s  |  Receipt: %s  |  SRAM: %s",
@@ -2230,9 +2600,6 @@ void ItemProgressionPanel::DrawUsesView() {
         ImGui::TextDisabled("No explicit room/map targets extracted.");
       } else {
         for (size_t i = 0; i < summary.targets.size(); ++i) {
-          if (i > 0) {
-            ImGui::SameLine();
-          }
           const auto& t = summary.targets[i];
           gui::IdScope tid(static_cast<int>(i));
           const char* icon =
@@ -2242,12 +2609,15 @@ void ItemProgressionPanel::DrawUsesView() {
                          ? ICON_MD_MAP
                          : ICON_MD_PUBLIC);
           const std::string btn = absl::StrFormat("%s %s", icon, t.label);
-          if (ImGui::SmallButton(btn.c_str())) {
+          if (i > 0) {
+            SameLineIfFits(ButtonWidth(btn.c_str()));
+          }
+          if (CompactButton(btn.c_str())) {
             (void)DispatchProjectWorkflowTargetJump(t.target);
           }
         }
-        ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_PUBLIC " World Atlas##uses_atlas")) {
+        SameLineIfFits(ButtonWidth(ICON_MD_PUBLIC " World Atlas"));
+        if (CompactButton(ICON_MD_PUBLIC " World Atlas##uses_atlas")) {
           const auto& first = summary.targets.front();
           if (first.kind == NavigationTarget::Kind::kDungeonRoom &&
               first.numeric_id >= 0) {
@@ -2271,7 +2641,7 @@ void ItemProgressionPanel::DrawUsesView() {
       } else {
         for (const auto* b : summary.dependent_beats) {
           gui::IdScope bid(b->id.c_str());
-          if (ImGui::SmallButton(b->short_label.c_str())) {
+          if (CompactButton(b->short_label.c_str())) {
             focus_beat_id_ = b->id;
             active_view_ = ViewTab::kFocus;
             SelectBeat(b->id);
@@ -2288,12 +2658,12 @@ void ItemProgressionPanel::DrawUsesView() {
       if (!summary.upgrade_peers.empty()) {
         ImGui::SeparatorText("Upgrade Chain");
         for (size_t i = 0; i < summary.upgrade_peers.size(); ++i) {
-          if (i > 0) {
-            ImGui::SameLine();
-          }
           const auto* peer = summary.upgrade_peers[i];
+          if (i > 0) {
+            SameLineIfFits(ButtonWidth(peer->name.c_str()));
+          }
           gui::IdScope pid(peer->id.c_str());
-          if (ImGui::SmallButton(peer->name.c_str())) {
+          if (CompactButton(peer->name.c_str())) {
             uses_item_id_ = peer->id;
             SelectItem(peer->id);
           }
@@ -2304,7 +2674,7 @@ void ItemProgressionPanel::DrawUsesView() {
         ImGui::SeparatorText("Quests");
         for (const auto* q : summary.quests) {
           gui::IdScope qid(q->quest_id.c_str());
-          if (ImGui::SmallButton(q->label.c_str())) {
+          if (CompactButton(q->label.c_str())) {
             selection_kind_ = SelectionKind::kQuest;
             selected_id_ = q->quest_id;
           }
@@ -2347,17 +2717,19 @@ void ItemProgressionPanel::DrawFocusView() {
   focus_beat_id_ = snapshot_.beats[static_cast<size_t>(beat_idx)].id;
   const TrackerBeat& beat = snapshot_.beats[static_cast<size_t>(beat_idx)];
 
+  const float em = EmSize();
   // Top Beat Navigation Bar
   {
     gui::DisabledScope prev_dis(beat_idx <= 0);
-    if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT " Prev Beat")) {
+    if (CompactButton(ICON_MD_CHEVRON_LEFT " Prev Beat")) {
       focus_beat_id_ = snapshot_.beats[static_cast<size_t>(beat_idx - 1)].id;
       SelectBeat(focus_beat_id_);
     }
   }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x * 0.45f,
-                                   ImGui::GetFontSize() * 18.0f));
+  const float combo_w =
+      std::min(ImGui::GetContentRegionAvail().x * 0.45f, em * 18.0f);
+  SameLineIfFits(combo_w);
+  ImGui::SetNextItemWidth(combo_w);
   const std::string preview = absl::StrFormat("Act %d · %s (%s)", beat.act,
                                               beat.short_label, beat.label);
   if (ImGui::BeginCombo("##focus_beat_combo", preview.c_str())) {
@@ -2372,17 +2744,17 @@ void ItemProgressionPanel::DrawFocusView() {
     }
     ImGui::EndCombo();
   }
-  ImGui::SameLine();
+  SameLineIfFits(ButtonWidth("Next Beat " ICON_MD_CHEVRON_RIGHT));
   {
     gui::DisabledScope next_dis(beat_idx + 1 >=
                                 static_cast<int>(snapshot_.beats.size()));
-    if (ImGui::SmallButton("Next Beat " ICON_MD_CHEVRON_RIGHT)) {
+    if (CompactButton("Next Beat " ICON_MD_CHEVRON_RIGHT)) {
       focus_beat_id_ = snapshot_.beats[static_cast<size_t>(beat_idx + 1)].id;
       SelectBeat(focus_beat_id_);
     }
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_PUBLIC " Highlight Beat in Atlas")) {
+  SameLineIfFits(ButtonWidth(ICON_MD_PUBLIC " Highlight Beat in Atlas"));
+  if (CompactButton(ICON_MD_PUBLIC " Highlight Beat in Atlas")) {
     OracleAtlasBridge::Get().FocusBeat(beat.id);
     OpenWorkflowPanel("oracle.world_atlas");
   }
@@ -2391,20 +2763,25 @@ void ItemProgressionPanel::DrawFocusView() {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 banner_bg = gui::ConvertColorToImVec4(theme.surface);
   {
-    gui::StyleColorGuard bg_guard({{ImGuiCol_ChildBg, banner_bg}});
+    gui::StyleColorGuard bg_guard(
+        {{ImGuiCol_ChildBg, banner_bg},
+         {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+    gui::StyleVarGuard card_vars(
+        {{ImGuiStyleVar_ChildRounding, em * 0.42f},
+         {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.70f, em * 0.55f)}});
     if (ImGui::BeginChild(
             "##focus_needs_banner", ImVec2(0.0f, 0.0f),
             ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
-      gui::StatusBadge(
+      DrawPillBadge(
           absl::StrFormat("ACT %d · %s", beat.act, beat.short_label).c_str(),
-          gui::ButtonType::Info);
+          PillColorForButtonType(gui::ButtonType::Info));
       ImGui::SameLine();
       ImGui::Text("%s", beat.label.c_str());
       if (!beat.subtitle.empty()) {
-        ImGui::SameLine();
+        SameLineIfFits(ImGui::CalcTextSize(beat.subtitle.c_str()).x + em);
         ImGui::TextDisabled("(%s)", beat.subtitle.c_str());
       }
-      gui::StatusBadge("NEEDS", gui::ButtonType::Warning);
+      DrawPillBadge("NEEDS", PillColorForButtonType(gui::ButtonType::Warning));
       ImGui::SameLine();
       ImGui::TextWrapped("%s", beat.needs.empty() ? "No prerequisites recorded"
                                                   : beat.needs.c_str());
@@ -2437,26 +2814,35 @@ void ItemProgressionPanel::DrawFocusView() {
     auto draw_entry_card = [&](const TrackerEntry* ep, const char* tag) {
       const TrackerEntry& e = *ep;
       gui::IdScope card_id(absl::StrCat(tag, "_", e.id).c_str());
+      gui::StyleColorGuard card_col(
+          {{ImGuiCol_ChildBg, gui::ConvertColorToImVec4(theme.surface)},
+           {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+      gui::StyleVarGuard card_var(
+          {{ImGuiStyleVar_ChildRounding, em * 0.40f},
+           {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.65f, em * 0.50f)}});
       if (ImGui::BeginChild(
               "##card", ImVec2(0.0f, 0.0f),
               ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
-        DrawInlineIcon(e.icon, 20.0f);
+        DrawInlineIcon(e.icon, em * 1.4f);
         ImGui::SameLine();
-        if (ImGui::SmallButton(e.name.c_str())) {
+        if (CompactButton(e.name.c_str())) {
           SelectItem(e.id);
         }
-        ImGui::SameLine();
-        gui::StatusBadge(KindDisplayLabel(e.kind).c_str(),
-                         gui::ButtonType::Info);
+        SameLineIfFits(ImGui::CalcTextSize(KindDisplayLabel(e.kind).c_str()).x +
+                       em * 1.1f);
+        DrawPillBadge(KindDisplayLabel(e.kind).c_str(),
+                      PillColorForButtonType(gui::ButtonType::Info));
         if (e.is_open) {
-          ImGui::SameLine();
-          gui::StatusBadge("OPEN", gui::ButtonType::Warning);
+          SameLineIfFits(ImGui::CalcTextSize("OPEN").x + em * 1.1f);
+          DrawPillBadge("OPEN",
+                        PillColorForButtonType(gui::ButtonType::Warning));
         } else if (e.is_landed) {
-          ImGui::SameLine();
-          gui::StatusBadge("LANDED", gui::ButtonType::Success);
+          SameLineIfFits(ImGui::CalcTextSize("LANDED").x + em * 1.1f);
+          DrawPillBadge("LANDED",
+                        PillColorForButtonType(gui::ButtonType::Success));
         }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Uses")) {
+        SameLineIfFits(ButtonWidth("Uses"));
+        if (CompactButton("Uses")) {
           uses_item_id_ = e.id;
           active_view_ = ViewTab::kUses;
           SelectItem(e.id);
@@ -2466,9 +2852,6 @@ void ItemProgressionPanel::DrawFocusView() {
         }
         const auto targets = ExtractNavigationTargetsForEntry(e, manifest_);
         for (size_t i = 0; i < targets.size(); ++i) {
-          if (i > 0) {
-            ImGui::SameLine();
-          }
           gui::IdScope tid(static_cast<int>(i));
           const std::string jump_label = absl::StrFormat(
               "%s Open %s",
@@ -2476,7 +2859,10 @@ void ItemProgressionPanel::DrawFocusView() {
                   ? ICON_MD_VIEW_MODULE
                   : ICON_MD_MAP,
               targets[i].label);
-          if (ImGui::SmallButton(jump_label.c_str())) {
+          if (i > 0) {
+            SameLineIfFits(ButtonWidth(jump_label.c_str()));
+          }
+          if (CompactButton(jump_label.c_str())) {
             (void)DispatchProjectWorkflowTargetJump(targets[i].target);
           }
         }
@@ -2548,25 +2934,20 @@ void ItemProgressionPanel::DrawUpdatesView() {
     return n;
   };
 
+  const float em = EmSize();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
-  const ImVec4 text_col = gui::ConvertColorToImVec4(theme.text_primary);
-  const ImVec4 bg_col = gui::ConvertColorToImVec4(theme.background);
 
   for (size_t i = 0; i < std::size(kPills); ++i) {
-    if (i > 0) {
-      ImGui::SameLine();
-    }
-    const bool active = update_status_filter_ == kPills[i].filter;
-    gui::StyleColorGuard g(
-        {{ImGuiCol_Button, active ? accent_col : surface_col},
-         {ImGuiCol_Text,
-          active ? gui::TextColorForFill(accent_col, text_col, bg_col)
-                 : text_col}});
     const std::string pill_lbl = absl::StrFormat(
         "%s (%d)", kPills[i].label, count_status(kPills[i].status_key));
-    if (ImGui::SmallButton(pill_lbl.c_str())) {
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(pill_lbl.c_str()));
+    }
+    const bool active = update_status_filter_ == kPills[i].filter;
+    if (ChipButton(pill_lbl.c_str(), active,
+                   active ? accent_col : surface_col)) {
       update_status_filter_ = kPills[i].filter;
     }
   }
@@ -2584,6 +2965,12 @@ void ItemProgressionPanel::DrawUpdatesView() {
     for (size_t idx = 0; idx < visible.size(); ++idx) {
       const auto& u = *visible[idx];
       gui::IdScope uid(static_cast<int>(idx));
+      gui::StyleColorGuard card_col(
+          {{ImGuiCol_ChildBg, surface_col},
+           {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+      gui::StyleVarGuard card_var(
+          {{ImGuiStyleVar_ChildRounding, em * 0.40f},
+           {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.65f, em * 0.50f)}});
       if (ImGui::BeginChild(
               "##upd_card", ImVec2(0.0f, 0.0f),
               ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
@@ -2597,38 +2984,47 @@ void ItemProgressionPanel::DrawUpdatesView() {
         } else if (u.status == "done") {
           btype = gui::ButtonType::Success;
         }
-        gui::StatusBadge(u.status.empty() ? "note" : u.status.c_str(), btype);
+        DrawPillBadge(u.status.empty() ? "note" : u.status.c_str(),
+                      PillColorForButtonType(btype));
         ImGui::SameLine();
         ImGui::Text("%s", u.agent.empty() ? "agent" : u.agent.c_str());
         if (!u.ts.empty()) {
-          ImGui::SameLine();
+          SameLineIfFits(ImGui::CalcTextSize(u.ts.c_str()).x + em);
           ImGui::TextDisabled("· %s", u.ts.c_str());
         }
         if (!u.board.empty()) {
-          ImGui::SameLine();
-          gui::StatusBadge(("board:" + u.board).c_str(), gui::ButtonType::Info);
+          const std::string brd = "board:" + u.board;
+          SameLineIfFits(ImGui::CalcTextSize(brd.c_str()).x + em * 1.1f);
+          DrawPillBadge(brd.c_str(),
+                        PillColorForButtonType(gui::ButtonType::Info));
         }
         ImGui::TextWrapped("%s", u.text.c_str());
 
         if (!u.ids.empty()) {
           for (size_t j = 0; j < u.ids.size(); ++j) {
-            if (j > 0) {
-              ImGui::SameLine();
-            }
             const std::string& item_id = u.ids[j];
             gui::IdScope iid(item_id.c_str());
             if (const auto* entry = snapshot_.FindEntry(item_id)) {
-              if (ImGui::SmallButton(entry->short_name.c_str())) {
+              if (j > 0) {
+                SameLineIfFits(ButtonWidth(entry->short_name.c_str()));
+              }
+              if (CompactButton(entry->short_name.c_str())) {
                 SelectItem(entry->id);
                 uses_item_id_ = entry->id;
               }
             } else if (const auto* beat = snapshot_.FindBeat(item_id)) {
-              if (ImGui::SmallButton(beat->short_label.c_str())) {
+              if (j > 0) {
+                SameLineIfFits(ButtonWidth(beat->short_label.c_str()));
+              }
+              if (CompactButton(beat->short_label.c_str())) {
                 SelectBeat(beat->id);
                 focus_beat_id_ = beat->id;
               }
             } else {
-              if (ImGui::SmallButton(item_id.c_str())) {
+              if (j > 0) {
+                SameLineIfFits(ButtonWidth(item_id.c_str()));
+              }
+              if (CompactButton(item_id.c_str())) {
                 SelectItem(item_id);
               }
             }
@@ -2637,20 +3033,20 @@ void ItemProgressionPanel::DrawUpdatesView() {
 
         const auto targets = ExtractNavigationTargets(u.text, manifest_);
         for (size_t j = 0; j < targets.size(); ++j) {
+          const std::string lbl =
+              absl::StrCat(ICON_MD_OPEN_IN_NEW " ", targets[j].label);
           if (j > 0) {
-            ImGui::SameLine();
+            SameLineIfFits(ButtonWidth(lbl.c_str()));
           }
           gui::IdScope tid(static_cast<int>(j));
-          if (ImGui::SmallButton(
-                  absl::StrCat(ICON_MD_OPEN_IN_NEW " ", targets[j].label)
-                      .c_str())) {
+          if (CompactButton(lbl.c_str())) {
             (void)DispatchProjectWorkflowTargetJump(targets[j].target);
           }
         }
 
         if (!u.ref.empty()) {
           ImGui::TextDisabled("Ref: %s", u.ref.c_str());
-          ImGui::SameLine();
+          SameLineIfFits(ImGui::GetFrameHeight());
           if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##copy_upd_ref",
                                       ImGui::GetFrameHeight())) {
             ImGui::SetClipboardText(u.ref.c_str());

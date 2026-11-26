@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -13,8 +14,10 @@
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
@@ -107,16 +110,65 @@ const char* CheckStr(bool flag) {
   return flag ? "OK" : "X";
 }
 
+void DrawSemanticBadge(const char* text, gui::ButtonType type,
+                       bool solid = false) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 accent = gui::ConvertColorToImVec4(theme.surface);
+  switch (type) {
+    case gui::ButtonType::Success:
+      accent = gui::GetSuccessColor();
+      break;
+    case gui::ButtonType::Warning:
+      accent = gui::GetWarningColor();
+      break;
+    case gui::ButtonType::Error:
+      accent = gui::GetErrorColor();
+      break;
+    case gui::ButtonType::Info:
+      accent = gui::GetInfoColor();
+      break;
+    default:
+      accent = gui::ConvertColorToImVec4(theme.text_secondary);
+      break;
+  }
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.90f)
+                            : ImVec4(accent.x, accent.y, accent.z, 0.22f);
+  const ImVec4 composite = gui::CompositeColor(fill, bg);
+  const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
+
+  const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, true);
+  const float pad_x = em * 0.52f;
+  const float pad_y = em * 0.18f;
+  const ImVec2 size(ts.x + pad_x * 2.0f, ts.y + pad_y * 2.0f);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(size);
+  if (ImGui::IsRectVisible(p0, ImVec2(p0.x + size.x, p0.y + size.y))) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float rounding = em * 0.45f;
+    draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                        ImGui::ColorConvertFloat4ToU32(fill), rounding);
+    draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                  ImGui::ColorConvertFloat4ToU32(
+                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
+                  rounding, 0, 1.0f);
+    draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
+                  ImGui::ColorConvertFloat4ToU32(fg), text);
+  }
+}
+
 void DrawCheckBadge(const std::string& state) {
   if (state == "ran") {
-    gui::StatusBadge("ran", gui::ButtonType::Success);
+    DrawSemanticBadge("ran", gui::ButtonType::Success);
     return;
   }
   if (state == "skipped") {
-    gui::StatusBadge("skipped", gui::ButtonType::Default);
+    DrawSemanticBadge("skipped", gui::ButtonType::Default);
     return;
   }
-  gui::StatusBadge(state.c_str(), gui::ButtonType::Warning);
+  DrawSemanticBadge(state.c_str(), gui::ButtonType::Warning);
 }
 
 void DrawOptionalBool(const char* label, const std::optional<bool>& flag) {
@@ -227,15 +279,80 @@ void OracleValidationPanel::Draw(bool* p_open) {
                          GetDisabledTooltip().c_str(), nullptr, nullptr, true});
     return;
   }
-  DrawWorkflowPanelStrip("oracle.validation");
-  DrawHoverDetailsToggle(&show_hover_details_, "##ValidationHover");
-  ImGui::Separator();
   PollPendingResult();
-  DrawOptions();
+  DrawHeaderBar();
   ImGui::Separator();
   DrawActionButtons();
+  DrawOptions();
   ImGui::Separator();
   DrawResults();
+}
+
+void OracleValidationPanel::DrawHeaderBar() {
+  const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  gui::StyleVarGuard btn_vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.55f, em * 0.28f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.35f},
+  });
+
+  if (ImGui::Button(ICON_MD_APPS " Panels##ValPanels")) {
+    ImGui::OpenPopup("##val_panels_popup");
+  }
+  DrawWorkflowMenuPopup();
+
+  const std::string rom_short =
+      rom_path_.empty() ? std::string("ROM: (unset)")
+                        : std::filesystem::path(rom_path_).filename().string();
+  const std::string cfg_summary = absl::StrFormat(
+      "%s  ·  doctor: %s/%s", rom_short, doctor_profile_, doctor_mode_);
+  SameLineIfFits(ImGui::CalcTextSize(cfg_summary.c_str()).x);
+  ImGui::TextDisabled("%s", cfg_summary.c_str());
+
+  const char* opts_lbl = ICON_MD_TUNE " View##ValViewOpts";
+  const float opts_w =
+      ImGui::CalcTextSize("View").x + em * 1.3f + style.FramePadding.x * 2.0f;
+  SameLineIfFits(opts_w);
+  if (ImGui::Button(opts_lbl)) {
+    ImGui::OpenPopup("##val_view_opts");
+  }
+  if (ImGui::BeginPopup("##val_view_opts")) {
+    ImGui::Checkbox("Hover details (Alt)##ValidationHover",
+                    &show_hover_details_);
+    ImGui::EndPopup();
+  }
+}
+
+void OracleValidationPanel::DrawWorkflowMenuPopup() {
+  if (!ImGui::BeginPopup("##val_panels_popup")) {
+    return;
+  }
+  struct NavEntry {
+    const char* icon;
+    const char* label;
+    const char* id;
+  };
+  static constexpr NavEntry kEntries[] = {
+      {ICON_MD_ASSIGNMENT, "Plan Overview", "planning.overview"},
+      {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression"},
+      {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas"},
+      {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
+      {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
+      {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector"},
+      {ICON_MD_STICKY_NOTE_2, "Annotations", "oracle.annotations"},
+      {ICON_MD_COLLECTIONS_BOOKMARK, "Sheet Browser",
+       "graphics.sheet_browser_v2"},
+      {ICON_MD_COLLECTIONS, "Project Assets", "graphics.project_assets"},
+  };
+  for (const auto& e : kEntries) {
+    if (ImGui::MenuItem(absl::StrFormat("%s %s", e.icon, e.label).c_str())) {
+      if (std::string_view(e.id) == "graphics.sheet_browser_v2") {
+        RequestCatalogTileBrowserFocus({});
+      }
+      OpenWorkflowPanel(e.id);
+    }
+  }
+  ImGui::EndPopup();
 }
 
 std::string OracleValidationPanel::DefaultRomPath() {
@@ -330,7 +447,12 @@ void OracleValidationPanel::LaunchRun(oracle_validation::RunMode mode) {
 void OracleValidationPanel::DrawOptions() {
   const float em = EmSize();
   const ImGuiStyle& style = ImGui::GetStyle();
-  ImGui::SeparatorText(tr("Options"));
+  if (rom_path_.empty()) {
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+  }
+  if (!ImGui::CollapsingHeader(tr("Run Options"))) {
+    return;
+  }
 
   const char* rom_label = tr("ROM Path");
   const char* from_rom_label = tr("From ROM");
@@ -351,7 +473,7 @@ void OracleValidationPanel::DrawOptions() {
   if (rom_same_line) {
     ImGui::SameLine();
   }
-  if (ImGui::SmallButton(from_rom_label)) {
+  if (ImGui::Button(from_rom_label)) {
     rom_path_ = DefaultRomPath();
   }
 
@@ -476,9 +598,10 @@ void OracleValidationPanel::DrawResults() {
           ? result.smoke->ok
           : (result.preflight.has_value() && result.preflight->ok);
 
-  gui::StatusBadge(overall_ok ? "PASS" : "FAIL", overall_ok
-                                                     ? gui::ButtonType::Success
-                                                     : gui::ButtonType::Error);
+  DrawSemanticBadge(
+      overall_ok ? "PASS" : "FAIL",
+      overall_ok ? gui::ButtonType::Success : gui::ButtonType::Error,
+      /*solid=*/true);
   SameLineIfFits(ImGui::CalcTextSize(mode_label).x);
   ImGui::TextUnformatted(mode_label);
   const float ts_spacing = ImGui::GetStyle().ItemSpacing.x * 2.0f;
@@ -585,15 +708,16 @@ void OracleValidationPanel::JumpToFinding(
 void OracleValidationPanel::DrawDoctorResult(
     const oracle_validation::DoctorResult& doctor) {
   const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
   if (ImGui::CollapsingHeader(tr("Doctor Suites"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
     for (const auto& suite : doctor.suites) {
       const bool failed = suite.status == "fail";
       const bool skipped = suite.status == "skipped";
-      gui::StatusBadge(suite.status.c_str(), failed ? gui::ButtonType::Error
-                                             : skipped
-                                                 ? gui::ButtonType::Default
-                                                 : gui::ButtonType::Success);
+      DrawSemanticBadge(suite.status.c_str(), failed ? gui::ButtonType::Error
+                                              : skipped
+                                                  ? gui::ButtonType::Default
+                                                  : gui::ButtonType::Success);
       const std::string stats =
           absl::StrFormat("%s  %d findings  %d errors  %d warnings", suite.name,
                           suite.findings, suite.errors, suite.warnings);
@@ -611,14 +735,16 @@ void OracleValidationPanel::DrawDoctorResult(
   }
 
   const char* scope_filters[] = {"All", "New Since Baseline"};
-  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Scope"), 10.0f));
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Scope"), 10.5f));
   ImGui::Combo(tr("Scope"), &finding_filter_, scope_filters, 2);
-  const float sev_w = em * 8.5f;
+  const float sev_w = std::max(
+      em * 9.5f, ImGui::CalcTextSize("All Severities").x +
+                     ImGui::GetFrameHeight() + style.FramePadding.x * 3.0f);
   SameLineIfFits(sev_w);
   const char* sev_filters[] = {"All Severities", "Errors", "Warnings"};
   ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, sev_w));
   ImGui::Combo("##SeverityFilter", &finding_severity_filter_, sev_filters, 3);
-  const float search_w = em * 11.5f;
+  const float search_w = em * 12.0f;
   SameLineIfFits(search_w);
   ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, search_w));
   ImGui::InputTextWithHint("##FindingSearch", "Filter findings...",
@@ -655,15 +781,22 @@ void OracleValidationPanel::DrawDoctorResult(
   }
 
   const float table_avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float sev_col_w = std::min(
+      table_avail * 0.25f,
+      std::max(em * 6.5f, ImGui::CalcTextSize("CRITICAL").x + em * 1.4f));
+  const float jump_col_w =
+      std::min(table_avail * 0.20f,
+               std::max(em * 4.5f, ButtonWidth(tr("Go")) + em * 0.8f));
   if (ImGui::BeginTable("doctor_findings", 4,
-                        ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
-                        ImVec2(0.0f, em * 14.0f))) {
+                        ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                            ImGuiTableFlags_Resizable,
+                        ImVec2(0.0f, em * 16.0f))) {
     ImGui::TableSetupColumn(tr("Severity"), ImGuiTableColumnFlags_WidthFixed,
-                            std::min(table_avail * 0.25f, em * 5.5f));
+                            sev_col_w);
     ImGui::TableSetupColumn(tr("Key"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(tr("Message"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(tr("Jump"), ImGuiTableColumnFlags_WidthFixed,
-                            std::min(table_avail * 0.20f, em * 3.5f));
+                            jump_col_w);
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < filtered.size(); ++i) {
       const auto& finding = *filtered[i];
@@ -680,10 +813,10 @@ void OracleValidationPanel::DrawDoctorResult(
                           finding.severity == "critical";
       const bool is_warn =
           finding.severity == "warning" || finding.severity == "warn";
-      gui::StatusBadge(finding.severity.c_str(),
-                       is_err    ? gui::ButtonType::Error
-                       : is_warn ? gui::ButtonType::Warning
-                                 : gui::ButtonType::Default);
+      DrawSemanticBadge(finding.severity.c_str(),
+                        is_err    ? gui::ButtonType::Error
+                        : is_warn ? gui::ButtonType::Warning
+                                  : gui::ButtonType::Default);
       ImGui::TableSetColumnIndex(1);
       ImGui::TextUnformatted(finding.finding_key.c_str());
       ImGui::TableSetColumnIndex(2);
@@ -700,8 +833,7 @@ void OracleValidationPanel::DrawDoctorResult(
         ImGui::SetTooltip("Location: %s", finding.location.c_str());
       }
       ImGui::TableSetColumnIndex(3);
-      if (can_jump &&
-          ImGui::SmallButton((std::string(tr("Go")) + row_id).c_str())) {
+      if (can_jump && ImGui::Button((std::string(tr("Go")) + row_id).c_str())) {
         JumpToFinding(finding);
       }
     }
@@ -725,11 +857,11 @@ void OracleValidationPanel::DrawSmokeCards(
     DrawOptionalBool("  Rooms 0x25/0x27 have collision:",
                      smoke.d4.required_rooms_ok);
     SameLineIfFits(ButtonWidth("Room 0x25##smoke_25"));
-    if (ImGui::SmallButton("Room 0x25##smoke_25")) {
+    if (ImGui::Button("Room 0x25##smoke_25")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x25");
     }
     SameLineIfFits(ButtonWidth("Room 0x27##smoke_27"));
-    if (ImGui::SmallButton("Room 0x27##smoke_27")) {
+    if (ImGui::Button("Room 0x27##smoke_27")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x27");
     }
   }
@@ -747,7 +879,7 @@ void OracleValidationPanel::DrawSmokeCards(
     ImGui::TextColored(BoolColor(smoke.d6.ok), tr("  Audit command  %s"),
                        CheckStr(smoke.d6.ok));
     SameLineIfFits(ButtonWidth("Open D6##smoke_d6"));
-    if (ImGui::SmallButton("Open D6##smoke_d6")) {
+    if (ImGui::Button("Open D6##smoke_d6")) {
       (void)DispatchProjectWorkflowTargetJump("area:D6");
     }
   }
@@ -759,7 +891,7 @@ void OracleValidationPanel::DrawSmokeCards(
     DrawCheckBadge(smoke.d3.readiness_check);
     DrawOptionalBool("  Room 0x32 has collision:", smoke.d3.ok);
     SameLineIfFits(ButtonWidth("Room 0x32##smoke_32"));
-    if (ImGui::SmallButton("Room 0x32##smoke_32")) {
+    if (ImGui::Button("Room 0x32##smoke_32")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x32");
     }
   }
@@ -811,7 +943,7 @@ void OracleValidationPanel::DrawPreflightCards(
             const std::string btn =
                 absl::StrFormat("Room %s##pf_err_%zu", *err.room_id, i);
             SameLineIfFits(ButtonWidth(btn.c_str()));
-            if (ImGui::SmallButton(btn.c_str())) {
+            if (ImGui::Button(btn.c_str())) {
               if (auto* bus = ContentRegistry::Context::event_bus()) {
                 bus->Publish(JumpToRoomRequestEvent::Create(*room_num));
               }
@@ -897,7 +1029,7 @@ void OracleValidationPanel::DrawZ3dkArtifactSummary() {
     }
     if (!z3dk_cache_.first_lint_ref.empty()) {
       SameLineIfFits(ButtonWidth("Open ASM##z3dk_lint"));
-      if (ImGui::SmallButton("Open ASM##z3dk_lint")) {
+      if (ImGui::Button("Open ASM##z3dk_lint")) {
         (void)DispatchProjectWorkflowTargetJump("asm:" +
                                                 z3dk_cache_.first_lint_ref);
       }
@@ -906,7 +1038,7 @@ void OracleValidationPanel::DrawZ3dkArtifactSummary() {
   if (z3dk_cache_.has_annotations) {
     ImGui::Text(tr("Annotations: %d"), z3dk_cache_.annotations_count);
     SameLineIfFits(ButtonWidth("Open Notes##z3dk_ann"));
-    if (ImGui::SmallButton("Open Notes##z3dk_ann")) {
+    if (ImGui::Button("Open Notes##z3dk_ann")) {
       OpenWorkflowPanel("oracle.annotations");
     }
   }
@@ -920,7 +1052,7 @@ void OracleValidationPanel::DrawRawOutput(
   if (ImGui::CollapsingHeader(tr("Raw Output (diagnostics)"))) {
     ImGui::InputTextMultiline(
         "##raw", const_cast<char*>(result.raw_output.c_str()),
-        result.raw_output.size() + 1, ImVec2(-1.0f, 120.0f),
+        result.raw_output.size() + 1, ImVec2(-1.0f, EmSize() * 9.0f),
         ImGuiInputTextFlags_ReadOnly);
   }
 }

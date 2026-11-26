@@ -608,5 +608,282 @@ TEST(PlanningPopOutParityTest,
   EXPECT_FALSE(atlas.IsOverworldMapPending(0x00));
 }
 
+TEST(PlanningPopOutParityTest, PlanningRouteAndMilestoneHelpersWorkCleanly) {
+  auto plan = core::ProjectPlan::CreateEmpty("Oracle UX Test Plan");
+
+  core::PlanMilestone m1;
+  m1.id = "m1";
+  m1.title = "Village Intro";
+  m1.start = "2026-11-01";
+  m1.end = "2026-11-10";
+  m1.status = "done";
+
+  core::PlanMilestone m2;
+  m2.id = "m2";
+  m2.title = "Midgame";
+  m2.start = "2026-11-11";
+  m2.end = "2026-11-30";
+  m2.status = "planned";
+
+  core::PlanMilestone m3;
+  m3.id = "m3";
+  m3.title = "Beta Freeze";
+  m3.start = "2026-12-01";
+  m3.end = "2026-12-10";
+  m3.status = "active";
+
+  plan.milestones = {m1, m2, m3};
+  // Active milestone takes precedence over date range match.
+  EXPECT_EQ(MilestoneIndexForDate(plan, "2026-11-20"), 2);
+
+  plan.milestones[2].status = "planned";
+  EXPECT_EQ(MilestoneIndexForDate(plan, "2026-11-20"), 1);
+  EXPECT_EQ(MilestoneIndexForDate(plan, "2027-01-01"), -1);
+
+  core::PlanRouteStep s1;
+  s1.id = "S1";
+  s1.code = "S1";
+  s1.title = "Starter Village";
+  s1.group = "Act 1";
+  s1.kind = "story";
+
+  core::PlanRouteStep s2;
+  s2.id = "S2";
+  s2.title = "Side Cave";
+  s2.group = "";  // Falls back to "Ungrouped".
+  s2.kind = "optional";
+
+  core::PlanRouteStep s3;
+  s3.id = "S3";
+  s3.code = "D1";
+  s3.title = "Mushroom Grotto";
+  s3.note = "Boss key gate";
+  s3.group = "Act 1";
+  s3.kind = "dungeon";
+
+  plan.route_steps = {s1, s2, s3};
+  plan.route_items = {
+      {.id = "sword",
+       .name = "Hero Sword",
+       .step = "S1",
+       .category = "gear",
+       .required = true,
+       .status = "implemented"},
+      {.id = "shield",
+       .name = "Shield",
+       .step = "S1",
+       .category = "gear",
+       .required = false,
+       .status = "open"},
+      {.id = "feather",
+       .name = "Roc's Feather",
+       .step = "S3",
+       .category = "gear",
+       .required = true,
+       .status = "implemented"},
+      {.id = "hook",
+       .name = "Hookshot",
+       .step = "UNKNOWN",
+       .category = "gear",
+       .required = true,
+       .status = "open"},
+  };
+
+  const auto groups = SummarizeRouteGroups(plan);
+  ASSERT_EQ(groups.size(), 2u);
+  EXPECT_EQ(groups[0].group, "Act 1");
+  EXPECT_EQ(groups[0].step_indices, (std::vector<int>{0, 2}));
+  EXPECT_EQ(groups[0].items_total, 3);
+  EXPECT_EQ(groups[0].items_implemented, 2);
+  EXPECT_EQ(groups[1].group, "Ungrouped");
+  EXPECT_EQ(groups[1].step_indices, (std::vector<int>{1}));
+  EXPECT_EQ(groups[1].items_total, 0);
+
+  EXPECT_TRUE(RouteStepMatches(s3, ""));
+  EXPECT_TRUE(RouteStepMatches(s3, "grotto"));
+  EXPECT_TRUE(RouteStepMatches(s3, "D1"));
+  EXPECT_TRUE(RouteStepMatches(s3, "boss key"));
+  EXPECT_TRUE(RouteStepMatches(s3, "act 1"));
+  EXPECT_FALSE(RouteStepMatches(s3, "fortress"));
+}
+
+TEST(PlanningPopOutParityTest,
+     PlanningBoardsPreserveReadableTypographyAndRenderAcrossScales) {
+  // Typography helper invariants across 0.9x-1.5x text scale and extreme zooms.
+  for (float zoom : {0.30f, 0.95f, 1.25f}) {
+    const auto small_typo =
+        ItemProgressionPanel::ComputeBoardTypography(13.0f * 0.9f, zoom);
+    const auto large_typo =
+        ItemProgressionPanel::ComputeBoardTypography(13.0f * 1.5f, zoom);
+    EXPECT_GE(small_typo.title_px, 12.0f);
+    EXPECT_GE(small_typo.body_px, 11.0f);
+    EXPECT_GE(small_typo.caption_px, 10.0f);
+    EXPECT_GT(large_typo.title_px, small_typo.title_px);
+    EXPECT_GT(large_typo.body_px, small_typo.body_px);
+    EXPECT_GT(large_typo.caption_px, small_typo.caption_px);
+
+    const float small_hdr =
+        WorldAtlasPanel::ComputeCanvasHeaderFontSize(13.0f * 0.9f, zoom);
+    const float large_hdr =
+        WorldAtlasPanel::ComputeCanvasHeaderFontSize(13.0f * 1.5f, zoom);
+    EXPECT_GE(small_hdr, 10.0f);
+    EXPECT_GT(large_hdr, small_hdr);
+  }
+  const ImVec2 small_badge =
+      WorldAtlasPanel::ComputeBadgeSize(ImVec2(24.0f, 12.0f), 13.0f * 0.9f);
+  const ImVec2 large_badge =
+      WorldAtlasPanel::ComputeBadgeSize(ImVec2(36.0f, 18.0f), 13.0f * 1.5f);
+  EXPECT_GT(small_badge.x, 24.0f);
+  EXPECT_GT(small_badge.y, 12.0f);
+  EXPECT_GT(large_badge.x - 36.0f, small_badge.x - 24.0f);
+  EXPECT_GT(large_badge.y - 18.0f, small_badge.y - 12.0f);
+
+  ScopedTempDir tmp;
+  const fs::path board = tmp.path() / "board";
+  json atlas_json = {
+      {"tracker",
+       {{"updated", "2026-11-25"},
+        {"beats",
+         {{{"id", "B01_INTRO"},
+           {"act", 1},
+           {"label", "Intro"},
+           {"subtitle", "Village"}},
+          {{"id", "B02_D1"},
+           {"act", 1},
+           {"label", "D1"},
+           {"subtitle", "Grotto"}}}},
+        {"items",
+         {{{"id", "sword"},
+           {"name", "Hero Sword"},
+           {"kind", "required"},
+           {"status", "landed"},
+           {"beat", "B01_INTRO"},
+           {"where", "Village"},
+           {"map", "0x00"},
+           {"uses", {"B02_D1"}},
+           {"requires", json::array()}},
+          {{"id", "rocs_cape"},
+           {"name", "Roc's Cape"},
+           {"kind", "required"},
+           {"status", "open"},
+           {"beat", "B02_D1"},
+           {"where", "Room $12"},
+           {"room", "0x12"},
+           {"uses", json::array()},
+           {"requires", {"sword"}}}}}}},
+      {"areas",
+       {{{"id", "0x00"},
+         {"world", "light"},
+         {"label", "Village"},
+         {"x", 0},
+         {"y", 0},
+         {"w", 1},
+         {"h", 1}},
+        {{"id", "0x01"},
+         {"world", "light"},
+         {"label", "Coast"},
+         {"x", 1},
+         {"y", 0},
+         {"w", 1},
+         {"h", 1}}}},
+      {"rooms",
+       {{{"id", "0x12"},
+         {"dungeon", "D1"},
+         {"label", "Grotto Entrance"},
+         {"col", 0},
+         {"row", 0},
+         {"chests", {{{"item", "Roc's Cape"}}}}}}},
+  };
+  WriteTextFile(board / "atlas.json", atlas_json.dump(2));
+  WriteTextFile(
+      board / "pins.json",
+      R"([{"id":"pin_1","kind":"todo","world":"light","map":"0x01","wx":128,"wy":128,"text":"Check coast","author":"agent-a","ts":"2026-11-25T10:00:00Z","done":false}])");
+  WriteTextFile(
+      board / "updates.jsonl",
+      R"({"id":"u1","ts":"2026-11-25T12:00:00Z","agent":"agent-a","status":"working","text":"Testing Grotto","ids":["sword"]})"
+      "\n");
+
+  ImGuiContext* prev_ctx = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1400.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  const bool prev_reduced = gui::GetAnimator().reduced_motion();
+  const auto prev_profile = gui::GetAnimator().motion_profile();
+  gui::GetAnimator().SetMotionPreferences(true, prev_profile);
+
+  ItemProgressionPanel progression;
+  progression.LoadFromDirectory(board);
+  WorldAtlasPanel atlas;
+  atlas.LoadFromDirectory(board);
+
+  const std::vector<ItemProgressionPanel::ViewTab> prog_tabs = {
+      ItemProgressionPanel::ViewTab::kPhaseBeats,
+      ItemProgressionPanel::ViewTab::kLanes,
+      ItemProgressionPanel::ViewTab::kLadders,
+      ItemProgressionPanel::ViewTab::kStoryGraph,
+      ItemProgressionPanel::ViewTab::kTable,
+      ItemProgressionPanel::ViewTab::kQuestsAndTrading,
+      ItemProgressionPanel::ViewTab::kUses,
+      ItemProgressionPanel::ViewTab::kFocus,
+      ItemProgressionPanel::ViewTab::kUpdates,
+  };
+  const std::vector<WorldAtlasPanel::ViewMode> atlas_modes = {
+      WorldAtlasPanel::ViewMode::kIsland,
+      WorldAtlasPanel::ViewMode::kDungeons,
+  };
+
+  for (float scale : {0.9f, 1.0f, 1.25f, 1.5f}) {
+    SCOPED_TRACE(::testing::Message() << "scale=" << scale);
+    ImGui::GetStyle() = ImGuiStyle();
+    ImGui::GetStyle().FontScaleMain = scale;
+    for (const auto tab : prog_tabs) {
+      progression.SetViewTab(tab);
+      ImGui::NewFrame();
+      gui::PanelWindow::ResetFrameTracking();
+      EXPECT_GT(ImGui::GetFontSize(), 0.0f);
+      ImGui::SetNextWindowSize(ImVec2(1100.0f, 750.0f));
+      bool open = true;
+      if (ImGui::Begin("ProgressionHost")) {
+        const int vars_before = ctx->StyleVarStack.Size;
+        const int cols_before = ctx->ColorStack.Size;
+        progression.Draw(&open);
+        EXPECT_EQ(ctx->StyleVarStack.Size, vars_before);
+        EXPECT_EQ(ctx->ColorStack.Size, cols_before);
+        EXPECT_GT(ImGui::GetWindowDrawList()->VtxBuffer.Size, 0);
+      }
+      ImGui::End();
+      ImGui::EndFrame();
+      ImGui::Render();
+    }
+    for (const auto mode : atlas_modes) {
+      atlas.SetViewMode(mode, false);
+      ImGui::NewFrame();
+      gui::PanelWindow::ResetFrameTracking();
+      ImGui::SetNextWindowSize(ImVec2(1100.0f, 750.0f));
+      bool open = true;
+      if (ImGui::Begin("AtlasHost")) {
+        const int vars_before = ctx->StyleVarStack.Size;
+        const int cols_before = ctx->ColorStack.Size;
+        atlas.Draw(&open);
+        EXPECT_EQ(ctx->StyleVarStack.Size, vars_before);
+        EXPECT_EQ(ctx->ColorStack.Size, cols_before);
+        EXPECT_GT(ImGui::GetWindowDrawList()->VtxBuffer.Size, 0);
+      }
+      ImGui::End();
+      ImGui::EndFrame();
+      ImGui::Render();
+    }
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  gui::GetAnimator().SetMotionPreferences(prev_reduced, prev_profile);
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev_ctx);
+}
+
 }  // namespace
 }  // namespace yaze::editor

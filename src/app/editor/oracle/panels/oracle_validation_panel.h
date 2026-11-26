@@ -43,6 +43,8 @@ class OracleValidationPanel : public WindowContent {
   Rom* GetRom() const;
   void LaunchRun(oracle_validation::RunMode mode);
 
+  void DrawHeaderBar();
+  void DrawWorkflowMenuPopup();
   void DrawOptions();
   void DrawActionButtons();
   void DrawResults();
