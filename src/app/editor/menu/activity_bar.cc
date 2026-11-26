@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -293,8 +294,10 @@ void ActivityBar::DrawActivityBarStrip(
       std::max(0.0f, viewport->WorkSize.y - top_inset - safe_area.bottom -
                          bottom_reserved);
   const ImVec2 icon_size = gui::IconSize::ActivityBar();
-  const float bar_width =
-      std::max(gui::ScaledPx(gui::UIConfig::kActivityBarWidth), icon_size.x);
+  // Round up to whole pixels so ImGui window sizing never truncates below
+  // icon_size.x (e.g., 43.2px -> 43px at 0.9x).
+  const float bar_width = std::ceil(
+      std::max(gui::ScaledPx(gui::UIConfig::kActivityBarWidth), icon_size.x));
 
   constexpr ImGuiWindowFlags kExtraFlags =
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoFocusOnAppearing |

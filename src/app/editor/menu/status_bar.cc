@@ -94,10 +94,8 @@ float StatusBar::GetScaledHeight() {
   const float scaled_height = gui::ScaledPx(base_height);
   const float panel_padding_y = gui::ScaledPx(touch_mode ? 7.0f : 4.0f);
   const float live_font_size =
-      (ctx->WithinFrameScope && ImGui::GetFontSize() > 0.0f)
-          ? ImGui::GetFontSize()
-          : ((style.FontSizeBase > 0.0f ? style.FontSizeBase : 13.0f) *
-             gui::GetEffectiveUiScale());
+      std::round((style.FontSizeBase > 0.0f ? style.FontSizeBase : 13.0f) *
+                 gui::GetEffectiveUiScale());
   const float frame_h = live_font_size + style.FramePadding.y * 2.0f;
   const float min_content_height = std::max(
       live_font_size + panel_padding_y * 2.0f, frame_h + gui::ScaledPx(2.0f));
