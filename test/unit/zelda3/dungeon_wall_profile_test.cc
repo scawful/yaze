@@ -1,4 +1,7 @@
 #include "zelda3/dungeon/dungeon_wall_profile.h"
+#include "zelda3/dungeon/dungeon_wall_joint_inspector.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_object.h"
 
 #include <algorithm>
 #include <chrono>
@@ -387,6 +390,123 @@ TEST(CompiledWallProfileTest, VanillaDispatchHasNoMask) {
   auto result = ReadCompiledWallProfile(rom, 0xBD);
   ASSERT_TRUE(result.ok());
   EXPECT_FALSE(result->has_value());
+}
+
+TEST(DungeonWallJointInspectorTest,
+     TracesSameLayerOverwriteBgCompositionAndWordDecode) {
+  auto bytes = test::CompiledWallProfileRom();
+  // Also assign room 0xBE to compiled profile 1 so kit_assigned_rooms shows
+  // another room assignment independently from measured character usage.
+  const size_t pc_be = (0x44u * 0x8000u) + (0xE0BEu & 0x7FFFu);
+  bytes[pc_be] = 1;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  Room room = LoadRoomHeaderFromRom(&rom, 0xBD);
+  room.SetLoaded(true);
+  room.mutable_blocks()[6] = 0x33;
+
+  // Two overlapping BG1 writers (list 0 then list 2) + one inherited BG2 writer
+  // (list 1) at (10,10).
+  RoomObject bg1_first(0x001, 10, 10, 0, 0);
+  bg1_first.SetRom(&rom);
+  RoomObject bg1_second(0x001, 10, 10, 0, 2);
+  bg1_second.SetRom(&rom);
+  RoomObject bg2_writer(0x002, 10, 10, 0, 1);
+  bg2_writer.SetRom(&rom);
+
+  room.GetTileObjects() = {bg1_first, bg2_writer, bg1_second};
+  room.RenderObjectsToBackground();
+
+  WallJointInspectRequest req;
+  req.rom = &rom;
+  req.loaded_room = &room;
+  req.room_id = 0xBD;
+  req.tile_x = 10;
+  req.tile_y = 10;
+  req.layer = WallJointLayerFilter::kAuto;
+  req.neighborhood_radius = 1;
+  req.scan_character_usage = false;
+
+  auto inspected = InspectWallJoint(req);
+  ASSERT_TRUE(inspected.ok()) << inspected.status();
+
+  EXPECT_EQ(inspected->kit_source_kind, "compiled_wkpm");
+  EXPECT_EQ(inspected->profile_id, 1);
+  ASSERT_EQ(inspected->writers.size(), 3u);
+  EXPECT_EQ(inspected->writers[0].list_index, 0);
+  EXPECT_TRUE(inspected->writers[0].overwritten_same_layer);
+  EXPECT_FALSE(inspected->writers[0].is_final_bg_writer);
+  EXPECT_EQ(inspected->writers[1].list_index, 2);
+  EXPECT_FALSE(inspected->writers[1].overwritten_same_layer);
+  EXPECT_TRUE(inspected->writers[1].is_final_bg_writer);
+  EXPECT_EQ(inspected->writers[2].list_index, 1);
+  EXPECT_EQ(inspected->writers[2].target_layer, "bg2");
+  EXPECT_TRUE(inspected->writers[2].is_final_bg_writer);
+
+  EXPECT_EQ(inspected->same_layer_overwritten_count, 1);
+  EXPECT_TRUE(inspected->bg_composited);
+  EXPECT_EQ(inspected->composition_mode,
+            "same_layer_overwrite_and_bg_composition");
+  EXPECT_EQ(inspected->effective_layer, "bg1");
+  EXPECT_EQ(inspected->effective_tile.word, 0x1580);
+  EXPECT_EQ(inspected->effective_tile.tile_id, 0x180);
+  EXPECT_EQ(inspected->effective_tile.palette, 5);
+  EXPECT_FALSE(inspected->effective_tile.priority);
+  EXPECT_FALSE(inspected->effective_tile.h_flip);
+  EXPECT_FALSE(inspected->effective_tile.v_flip);
+  EXPECT_EQ(inspected->effective_tile.vram_slot, 6);
+  EXPECT_EQ(inspected->effective_tile.tile_in_sheet, 0);
+  EXPECT_EQ(inspected->source_sheet_id, 0x33);
+
+  EXPECT_EQ(inspected->provenance,
+            WallJointProvenance::kWallProfileClassOverride);
+  EXPECT_FALSE(inspected->inherited);
+  ASSERT_TRUE(inspected->final_bg2_writer.has_value());
+  EXPECT_EQ(inspected->final_bg2_writer->provenance,
+            WallJointProvenance::kInheritedVanillaRom);
+  EXPECT_TRUE(inspected->final_bg2_writer->inherited);
+
+  // Kit assignments remain separate from measured character usage.
+  ASSERT_EQ(inspected->kit_assigned_rooms.size(), 1u);
+  EXPECT_EQ(inspected->kit_assigned_rooms[0], 0xBE);
+  EXPECT_FALSE(inspected->usage_scan_performed);
+  EXPECT_TRUE(inspected->measured_character_uses.empty());
+  EXPECT_EQ(inspected->neighbors.size(), 9u);
+}
+
+TEST(DungeonWallJointInspectorTest,
+     LabelsUnmodeledLayoutBackgroundAndCustomCollision) {
+  auto bytes = test::CompiledWallProfileRom();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  Room room = LoadRoomHeaderFromRom(&rom, 0xBD);
+  room.SetLoaded(true);
+  room.bg1_buffer().EnsureBitmapInitialized();
+  room.bg1_buffer().buffer()[12 * 64 + 14] = 0x2099;
+  room.SetCollisionTile(14, 12, 0x08);
+
+  WallJointInspectRequest req;
+  req.rom = &rom;
+  req.loaded_room = &room;
+  req.room_id = 0xBD;
+  req.tile_x = 14;
+  req.tile_y = 12;
+  req.scan_character_usage = false;
+
+  auto inspected = InspectWallJoint(req);
+  ASSERT_TRUE(inspected.ok()) << inspected.status();
+  EXPECT_EQ(inspected->provenance, WallJointProvenance::kUnmodeledSource);
+  EXPECT_TRUE(inspected->unmodeled);
+  EXPECT_FALSE(inspected->unmodeled_reason.empty());
+  ASSERT_TRUE(inspected->final_bg1_writer.has_value());
+  EXPECT_EQ(inspected->final_bg1_writer->source_kind, "layout_background");
+  EXPECT_EQ(inspected->effective_tile.word, 0x2099);
+  EXPECT_TRUE(inspected->effective_tile.priority);
+  EXPECT_TRUE(inspected->has_custom_collision_override);
+  EXPECT_EQ(inspected->custom_collision_tile, 0x08);
 }
 
 }  // namespace

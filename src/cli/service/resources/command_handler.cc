@@ -238,7 +238,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   // Set symbol provider regardless of ROM loading (it might load its own symbols)
   SetSymbolProvider(context.GetSymbolProvider());
 
-  if (RequiresRom()) {
+  if (RequiresRomForArgs(parser) ||
+      (rom_context != nullptr && rom_context->is_loaded())) {
     ASSIGN_OR_RETURN(rom, context.GetRom());
     if (!rom->filename().empty()) {
       ASSIGN_OR_RETURN(
