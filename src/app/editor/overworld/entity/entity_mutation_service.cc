@@ -54,13 +54,18 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
       }
     }
   }
-  census.holes = static_cast<int>(census.hole_list.size());
   for (const auto& exit : *overworld.exits()) {
-    if (!exit.deleted_ && exit.map_id_ == map_id) {
-      census.exit_list.push_back(
-          TailMapEntityRef{exit.room_id_, exit.x_, exit.y_, -1, exit.is_hole_});
+    if (exit.deleted_ || exit.map_id_ != map_id) {
+      continue;
+    }
+    TailMapEntityRef row{exit.room_id_, exit.x_, exit.y_, -1, exit.is_hole_};
+    if (exit.is_hole_) {
+      census.hole_list.push_back(row);
+    } else {
+      census.exit_list.push_back(row);
     }
   }
+  census.holes = static_cast<int>(census.hole_list.size());
   census.exits = static_cast<int>(census.exit_list.size());
   int* const phase_counts[] = {&census.sprites_beginning,
                                &census.sprites_pendants,
