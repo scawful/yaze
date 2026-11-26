@@ -151,21 +151,6 @@ DungeonRoomSelector::ComputeRoomLabelCacheKey() const {
   return key;
 }
 
-uint64_t DungeonRoomSelector::ComputeEntityFilterSignature() const {
-  if (entity_type_filter_ == kFilterAll || !rooms_) {
-    return 0;
-  }
-  uint64_t hash = kFnvOffsetBasis;
-  const int room_count = static_cast<int>(rooms_->size());
-  hash = MixHashValue(hash, room_count);
-  for (int i = 0; i < room_count; ++i) {
-    if (PassesEntityTypeFilter(i)) {
-      hash = MixHashValue(hash, i);
-    }
-  }
-  return hash;
-}
-
 bool DungeonRoomSelector::EnsureRoomLabelCache() {
   const RoomLabelCacheKey key = ComputeRoomLabelCacheKey();
   if (room_label_cache_valid_ && key == room_label_cache_key_) {
@@ -199,34 +184,11 @@ void DungeonRoomSelector::RebuildRoomFilterCache() {
   filtered_room_indices_.reserve(room_count);
 
   for (int i = 0; i < room_count; ++i) {
-    if (room_filter_.PassFilter(cached_room_labels_[i].c_str()) &&
-        PassesEntityTypeFilter(i)) {
+    if (room_filter_.PassFilter(cached_room_labels_[i].c_str())) {
       filtered_room_indices_.push_back(i);
     }
   }
   ++room_filter_cache_rebuilds_;
-}
-
-bool DungeonRoomSelector::PassesEntityTypeFilter(int room_id) const {
-  if (entity_type_filter_ == kFilterAll)
-    return true;
-  if (!rooms_ || room_id < 0 || room_id >= static_cast<int>(rooms_->size())) {
-    return true;
-  }
-  const auto* room = rooms_->GetIfLoaded(room_id);
-  if (room == nullptr) {
-    return false;
-  }
-  switch (entity_type_filter_) {
-    case kFilterHasSprites:
-      return !room->GetSprites().empty();
-    case kFilterHasItems:
-      return !room->GetPotItems().empty();
-    case kFilterHasObjects:
-      return !room->GetTileObjects().empty();
-    default:
-      return true;
-  }
 }
 
 void DungeonRoomSelector::DrawRoomSelectorInternal(
@@ -281,49 +243,20 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
                  "peek)"));
   }
 
-  // View mode + entity-type filter row
-  {
-    // View mode toggle
-    if (ImGui::SmallButton(view_mode_ == kViewList ? ICON_MD_LIST " List"
-                                                   : ICON_MD_FOLDER
-                               " Grouped")) {
-      view_mode_ = (view_mode_ == kViewList) ? kViewGrouped : kViewList;
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("Toggle between flat list and dungeon-grouped view"));
-    }
-    ImGui::SameLine(0, gui::ScaledPx(12.0f));
-
-    // Entity-type filter chips (compact, touch-friendly)
-    const char* labels[] = {"All", "Sprites", "Items", "Objects"};
-    const EntityTypeFilter values[] = {kFilterAll, kFilterHasSprites,
-                                       kFilterHasItems, kFilterHasObjects};
-    for (int idx = 0; idx < 4; ++idx) {
-      if (idx > 0)
-        ImGui::SameLine();
-      bool selected = (entity_type_filter_ == values[idx]);
-      std::optional<gui::StyleColorGuard> selected_guard;
-      if (selected) {
-        selected_guard.emplace(ImGuiCol_Button,
-                               ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-      }
-      if (ImGui::SmallButton(labels[idx])) {
-        entity_type_filter_ = values[idx];
-      }
-    }
+  // View mode toggle
+  if (ImGui::SmallButton(view_mode_ == kViewList ? ICON_MD_LIST " List"
+                                                 : ICON_MD_FOLDER " Grouped")) {
+    view_mode_ = (view_mode_ == kViewList) ? kViewGrouped : kViewList;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Toggle between flat list and dungeon-grouped view"));
   }
 
   const bool labels_rebuilt = EnsureRoomLabelCache();
   const std::string_view current_filter(room_filter_.InputBuf);
-  const uint64_t entity_sig = ComputeEntityFilterSignature();
   if (labels_rebuilt || room_filter_cache_dirty_ ||
-      current_filter != last_room_filter_ ||
-      entity_type_filter_ != last_entity_type_filter_ ||
-      entity_sig != last_entity_filter_signature_) {
+      current_filter != last_room_filter_) {
     last_room_filter_.assign(current_filter);
-    last_entity_type_filter_ = entity_type_filter_;
-    last_entity_filter_signature_ = entity_sig;
     room_filter_cache_dirty_ = false;
     RebuildRoomFilterCache();
   }

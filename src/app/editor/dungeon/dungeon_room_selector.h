@@ -191,16 +191,6 @@ class DungeonRoomSelector {
   };
   ViewMode view_mode_ = kViewGrouped;
 
-  // Object-type filter for room list (especially useful on iOS)
-  // When enabled, only rooms containing the selected entity types are shown
-  enum EntityTypeFilter : uint8_t {
-    kFilterAll = 0,
-    kFilterHasSprites = 1,
-    kFilterHasItems = 2,
-    kFilterHasObjects = 3,
-  };
-  EntityTypeFilter entity_type_filter_ = kFilterAll;
-
   struct RoomLabelCacheKey {
     const Rom* rom = nullptr;
     uint64_t rom_revision = 0;
@@ -223,20 +213,16 @@ class DungeonRoomSelector {
   std::vector<int> filtered_entrance_indices_;
   bool room_filter_cache_dirty_ = true;
   std::string last_room_filter_;
-  EntityTypeFilter last_entity_type_filter_ = kFilterAll;
-  uint64_t last_entity_filter_signature_ = 0;
   size_t room_filter_cache_rebuilds_ = 0;
   std::string last_entrance_filter_;
   RoomCompositeOutput room_tooltip_composite_;
   bool show_hover_details_ = false;
 
   RoomLabelCacheKey ComputeRoomLabelCacheKey() const;
-  uint64_t ComputeEntityFilterSignature() const;
   bool EnsureRoomLabelCache();
   const std::string& GetCachedRoomLabel(int room_id) const;
   void RebuildRoomFilterCache();
   void RebuildEntranceFilterCache();
-  bool PassesEntityTypeFilter(int room_id) const;
   void DrawRoomHoverTooltip(int room_id, const std::string& display_name);
   void DrawRoomSelectorInternal(RoomSelectionIntent single_click_intent,
                                 bool show_room_id_input);

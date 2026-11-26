@@ -1,5 +1,6 @@
 #include "core/local_update_channel.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -17,6 +18,83 @@
 namespace yaze::core {
 
 namespace {
+
+std::filesystem::path ResolveHomeDir() {
+  const char* home = std::getenv("HOME");
+#ifdef _WIN32
+  if (home == nullptr || *home == '\0') {
+    home = std::getenv("USERPROFILE");
+  }
+#endif
+  if (home == nullptr || *home == '\0') {
+    return {};
+  }
+  return std::filesystem::path(home);
+}
+
+bool IsEnvTruthy(const char* value) {
+  if (value == nullptr) {
+    return false;
+  }
+  const std::string lower =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(value));
+  return lower == "1" || lower == "true" || lower == "yes" || lower == "on";
+}
+
+bool IsChannelDirDisabled(const char* value) {
+  if (value == nullptr) {
+    return false;
+  }
+  const std::string lower =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(value));
+  return lower == "none" || lower == "off" || lower == "disabled";
+}
+
+bool IsLocalUpdateExplicitlyDisabled() {
+  return IsEnvTruthy(std::getenv("YAZE_DISABLE_LOCAL_UPDATE")) ||
+         IsChannelDirDisabled(std::getenv("YAZE_UPDATE_CHANNEL_DIR"));
+}
+
+std::filesystem::path NormalizeComparisonPath(
+    const std::filesystem::path& path) {
+  if (path.empty()) {
+    return {};
+  }
+  std::error_code ec;
+  const auto canonical = std::filesystem::weakly_canonical(path, ec);
+  if (!ec && !canonical.empty()) {
+    return canonical.lexically_normal();
+  }
+  return path.lexically_normal();
+}
+
+bool IsPathWithinRoot(const std::filesystem::path& path,
+                      const std::filesystem::path& root) {
+  if (path.empty() || root.empty()) {
+    return false;
+  }
+  auto p_it = path.begin();
+  auto r_it = root.begin();
+  while (r_it != root.end() && r_it->empty()) {
+    ++r_it;
+  }
+  if (r_it == root.end()) {
+    return false;
+  }
+  for (; r_it != root.end(); ++r_it) {
+    if (r_it->empty()) {
+      continue;
+    }
+    while (p_it != path.end() && p_it->empty()) {
+      ++p_it;
+    }
+    if (p_it == path.end() || *p_it != *r_it) {
+      return false;
+    }
+    ++p_it;
+  }
+  return true;
+}
 
 bool IsHexDigest64(std::string_view s) {
   if (s.size() != 64) {
@@ -64,21 +142,55 @@ std::string ReadStagedLabel(const std::filesystem::path& build_info_path) {
 
 }  // namespace
 
-std::filesystem::path DefaultLocalUpdateChannelDir() {
+bool IsExecutableManagedByQualifiedChannel(
+    const std::filesystem::path& exe_path,
+    const std::filesystem::path& home_dir) {
+  const auto norm_exe = NormalizeComparisonPath(exe_path);
+  if (norm_exe.empty()) {
+    return false;
+  }
+  if (IsPathWithinRoot(norm_exe,
+                       NormalizeComparisonPath("/Applications/yaze.app"))) {
+    return true;
+  }
+  const auto resolved_home = home_dir.empty() ? ResolveHomeDir() : home_dir;
+  if (resolved_home.empty()) {
+    return false;
+  }
+  const auto qualified_root =
+      NormalizeComparisonPath(resolved_home / ".yaze" / "qualified");
+  return IsPathWithinRoot(norm_exe, qualified_root);
+}
+
+bool IsLocalUpdateChannelEnabledForCurrentProcess() {
+  if (IsLocalUpdateExplicitlyDisabled()) {
+    return false;
+  }
   if (const char* override_dir = std::getenv("YAZE_UPDATE_CHANNEL_DIR");
-      override_dir != nullptr && *override_dir != '\0') {
-    return std::filesystem::path(override_dir);
+      override_dir != nullptr &&
+      !absl::StripAsciiWhitespace(override_dir).empty()) {
+    return true;
   }
-  const char* home = std::getenv("HOME");
-#ifdef _WIN32
-  if (home == nullptr || *home == '\0') {
-    home = std::getenv("USERPROFILE");
-  }
-#endif
-  if (home == nullptr || *home == '\0') {
+  const auto exe_or = util::PlatformPaths::GetExecutablePath();
+  return exe_or.ok() && IsExecutableManagedByQualifiedChannel(*exe_or);
+}
+
+std::filesystem::path DefaultLocalUpdateChannelDir() {
+  if (IsLocalUpdateExplicitlyDisabled()) {
     return {};
   }
-  return std::filesystem::path(home) / ".yaze" / "qualified" / "latest";
+  if (const char* override_dir = std::getenv("YAZE_UPDATE_CHANNEL_DIR");
+      override_dir != nullptr) {
+    const auto trimmed = absl::StripAsciiWhitespace(override_dir);
+    if (!trimmed.empty()) {
+      return std::filesystem::path(trimmed);
+    }
+  }
+  const auto home = ResolveHomeDir();
+  if (home.empty()) {
+    return {};
+  }
+  return home / ".yaze" / "qualified" / "latest";
 }
 
 std::filesystem::path DefaultLocalUpdaterScriptPath(
@@ -91,15 +203,14 @@ std::filesystem::path DefaultLocalUpdaterScriptPath(
       return env_path;
     }
   }
-  if (const char* home = std::getenv("HOME");
-      home != nullptr && *home != '\0') {
+  if (const auto home = ResolveHomeDir(); !home.empty()) {
     const std::filesystem::path yaze_bin =
-        std::filesystem::path(home) / ".yaze" / "bin" / "yaze-update";
+        home / ".yaze" / "bin" / "yaze-update";
     if (std::filesystem::is_regular_file(yaze_bin, ec) && !ec) {
       return yaze_bin;
     }
     const std::filesystem::path local_bin =
-        std::filesystem::path(home) / ".local" / "bin" / "yaze-update";
+        home / ".local" / "bin" / "yaze-update";
     if (std::filesystem::is_regular_file(local_bin, ec) && !ec) {
       return local_bin;
     }
@@ -137,6 +248,11 @@ absl::StatusOr<LocalUpdateStatus> CheckLocalUpdateChannel(
     std::string_view running_sha256_override,
     const std::filesystem::path& updater_script_override) {
   namespace fs = std::filesystem;
+  if (channel_dir.empty() && running_sha256_override.empty() &&
+      !IsLocalUpdateChannelEnabledForCurrentProcess()) {
+    return absl::FailedPreconditionError(
+        "Local update channel disabled for non-qualified build");
+  }
   const fs::path resolved_dir =
       channel_dir.empty() ? DefaultLocalUpdateChannelDir() : channel_dir;
   if (resolved_dir.empty()) {

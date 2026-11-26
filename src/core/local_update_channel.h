@@ -20,8 +20,22 @@ struct LocalUpdateStatus {
 };
 
 // Resolves the local update channel directory:
-// $YAZE_UPDATE_CHANNEL_DIR if non-empty, else $HOME/.yaze/qualified/latest.
+// Empty if YAZE_DISABLE_LOCAL_UPDATE is truthy or YAZE_UPDATE_CHANNEL_DIR is
+// "none"/"off"/"disabled"; $YAZE_UPDATE_CHANNEL_DIR if set; else
+// $HOME/.yaze/qualified/latest.
 std::filesystem::path DefaultLocalUpdateChannelDir();
+
+// Returns true when `exe_path` resides in the qualified channel installation
+// (/Applications/yaze.app or <home>/.yaze/qualified/). Dev/Nightly/worktree
+// binaries return false so they never compare against qualified/latest.
+bool IsExecutableManagedByQualifiedChannel(
+    const std::filesystem::path& exe_path,
+    const std::filesystem::path& home_dir = {});
+
+// Returns true when local update polling/relaunch is enabled for the running
+// process (false if explicitly disabled via env or running a non-qualified binary
+// without an explicit YAZE_UPDATE_CHANNEL_DIR override).
+bool IsLocalUpdateChannelEnabledForCurrentProcess();
 
 // Resolves the local updater CLI (`yaze-update`):
 // $YAZE_UPDATE_SCRIPT if non-empty and existing, else first existing among

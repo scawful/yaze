@@ -4362,7 +4362,8 @@ void EditorManager::PollExternalRomChange() {
 
 void EditorManager::PollLocalUpdateChannel() {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
-  if (user_settings_.prefs().test_mode) {
+  if (user_settings_.prefs().test_mode ||
+      !core::IsLocalUpdateChannelEnabledForCurrentProcess()) {
     return;
   }
   const auto now = std::chrono::steady_clock::now();
@@ -4409,7 +4410,8 @@ void EditorManager::PollLocalUpdateChannel() {
 
 bool EditorManager::CanTriggerUpdateAndRelaunch() const {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
-  if (user_settings_.prefs().test_mode) {
+  if (user_settings_.prefs().test_mode ||
+      !core::IsLocalUpdateChannelEnabledForCurrentProcess()) {
     return false;
   }
   return !cached_local_update_status_.updater_script_path.empty() ||

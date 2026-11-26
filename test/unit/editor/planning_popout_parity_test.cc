@@ -290,6 +290,55 @@ TEST_F(WorkspaceWindowPopOutTest, CategoryAndGlobalDockAllControlsWorkCleanly) {
   EXPECT_TRUE(g_sheet->is_docked);
 }
 
+TEST_F(WorkspaceWindowPopOutTest,
+       DockedPanelWindowDrawsNoInContentHeaderButtonStrip) {
+  constexpr ImGuiID kDockNode = 0x7730;
+  ImGui::NewFrame();
+  gui::PanelWindow::ResetFrameTracking();
+  ImGui::DockBuilderAddNode(kDockNode, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(kDockNode, ImVec2(1000, 700));
+  ImGui::DockBuilderDockWindow("BaselineCanvas##baseline", kDockNode);
+  ImGui::DockBuilderDockWindow("Overworld Canvas##ow.canvas", kDockNode);
+  ImGui::DockBuilderFinish(kDockNode);
+
+  ImGui::SetNextWindowSize(ImVec2(1200, 800));
+  ImGui::Begin("MainHost");
+  ImGui::DockSpace(kDockNode, ImVec2(0, 0), ImGuiDockNodeFlags_KeepAliveOnly);
+  ImGui::End();
+
+  bool base_open = true;
+  gui::PanelWindow baseline("BaselineCanvas", "", &base_open);
+  baseline.SetStableId("baseline");
+  float baseline_y = -1.0f;
+  bool baseline_docked = false;
+  if (baseline.Begin(&base_open)) {
+    baseline_docked = (ImGui::GetCurrentWindow()->DockNode != nullptr);
+    baseline_y = ImGui::GetCursorPosY();
+  }
+  baseline.End();
+
+  bool ow_open = true;
+  gui::PanelWindow ow_canvas("Overworld Canvas", "", &ow_open);
+  ow_canvas.SetStableId("ow.canvas");
+  ow_canvas.SetPinnable(true);
+  ow_canvas.SetPopoutToggleable(true);
+  float docked_y = -1.0f;
+  bool ow_docked = false;
+  if (ow_canvas.Begin(&ow_open)) {
+    ow_docked = (ImGui::GetCurrentWindow()->DockNode != nullptr);
+    docked_y = ImGui::GetCursorPosY();
+  }
+  ow_canvas.End();
+
+  ImGui::EndFrame();
+  ImGui::Render();
+
+  EXPECT_TRUE(baseline_docked);
+  EXPECT_TRUE(ow_docked);
+  EXPECT_GE(baseline_y, 0.0f);
+  EXPECT_FLOAT_EQ(docked_y, baseline_y);
+}
+
 TEST(PlanningPopOutParityTest,
      ParsesUpdatesJsonlNewestFirstAndResolvesGenericBoardDir) {
   ScopedTempDir tmp;

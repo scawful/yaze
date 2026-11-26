@@ -834,9 +834,15 @@ void PanelWindow::DrawHeaderButtons() {
     return;
   }
 
-  // Docked tabs, auto-hidden tab bars, and decorated native OS viewports render
-  // an unobtrusive top-right action strip so Pin / Pop Out / Dock Back are
-  // always one click away without obscuring panel content.
+  // Docked tabs, auto-hidden tab bars (like the main Overworld/Dungeon
+  // canvases), and non-popped-out windows keep Pin / Pop Out controls in
+  // WindowSidebar so canvas toolbars never lose vertical space to an
+  // in-content button row. Only popped-out OS viewports without an ImGui
+  // title bar render the compact top-right Dock Back strip inside content.
+  if (window->DockNode != nullptr || !is_popped_out_) {
+    return;
+  }
+
   const float btn_size = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
   const float total_w =

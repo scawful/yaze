@@ -1108,6 +1108,12 @@ if(YAZE_BUILD_TESTS)
   yaze_add_focused_test_target(yaze_test_focus_planning
     ${FOCUS_PLANNING_TEST_SOURCES})
 
+  yaze_add_focused_test_target(yaze_test_focus_dev_ux
+    unit/core/local_update_channel_test.cc
+    unit/editor/planning_popout_parity_test.cc
+    unit/editor/window_sidebar_test.cc
+    unit/editor/dungeon_workbench_content_test.cc)
+
   yaze_add_test_suite(yaze_test_integration "stable;integration" OFF ${STABLE_INTEGRATION_TEST_SOURCES})
   if(TARGET yaze_screenshot_support)
     # Match the encoder's compiled capability, not sibling-directory visibility

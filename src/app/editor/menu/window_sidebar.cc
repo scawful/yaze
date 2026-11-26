@@ -410,7 +410,12 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
         window_manager_.GetWindowsInCategory(session_id, category);
     int visible_windows = 0;
     int listed_windows = 0;
+    bool has_popped_in_category = false;
     for (const auto& category_window : category_windows) {
+      if (window_manager_.IsWindowPoppedOut(session_id,
+                                            category_window.card_id)) {
+        has_popped_in_category = true;
+      }
       if (!category_window.IsListedInWindowBrowser()) {
         continue;
       }
@@ -424,6 +429,10 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     ImGui::Separator();
     if (ImGui::MenuItem(ICON_MD_APPS " Window Browser")) {
       window_manager_.TriggerShowWindowBrowser();
+    }
+    if (ImGui::MenuItem(ICON_MD_CALL_MERGE " Dock all popped windows", nullptr,
+                        false, has_popped_in_category)) {
+      window_manager_.DockCategoryToMain(session_id, category);
     }
     ImGui::Separator();
     if (ImGui::MenuItem(ICON_MD_VISIBILITY " Show all", nullptr, false,
@@ -574,7 +583,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     }
     return visible ? gui::GetOnSurfaceVec4() : gui::GetTextSecondaryVec4();
   };
-  const ImVec2 pin_button_size = gui::ScaledSize(30.0f, 30.0f);
+  const ImVec2 row_action_size = gui::ScaledSize(26.0f, 26.0f);
   auto draw_pin_toggle_button = [&](const std::string& widget_id,
                                     bool pinned) -> bool {
     gui::IdScope pin_id(widget_id.c_str());
@@ -583,10 +592,127 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     if (!pinned) {
       pin_col.w *= 0.72f;
     }
-    return gui::TransparentIconButton(ICON_MD_PUSH_PIN, pin_button_size,
+    return gui::TransparentIconButton(ICON_MD_PUSH_PIN, row_action_size,
                                       pinned ? "Unpin window" : "Pin window",
                                       pinned, pin_col, "window_sidebar",
                                       widget_id.c_str());
+  };
+  auto draw_popout_toggle_button = [&](const std::string& widget_id,
+                                       bool popped_out) -> bool {
+    gui::IdScope popout_id(widget_id.c_str());
+    ImVec4 popout_col = popped_out ? gui::ConvertColorToImVec4(theme.primary)
+                                   : gui::GetTextSecondaryVec4();
+    if (!popped_out) {
+      popout_col.w *= 0.72f;
+    }
+    return gui::TransparentIconButton(
+        popped_out ? ICON_MD_CALL_MERGE : ICON_MD_OPEN_IN_NEW, row_action_size,
+        popped_out ? "Dock back into main window"
+                   : "Pop out into separate window",
+        popped_out, popout_col, "window_sidebar", widget_id.c_str());
+  };
+
+  auto ensure_dungeon_window_mode_for_window_and_toggle =
+      [&](const WindowDescriptor& window) {
+        const bool switched_mode =
+            ensure_dungeon_window_mode_for_window(window.card_id);
+        if (switched_mode) {
+          window_manager_.OpenWindow(session_id, window.card_id);
+        } else {
+          window_manager_.ToggleWindow(session_id, window.card_id);
+        }
+
+        const bool new_visible =
+            window.visibility_flag ? *window.visibility_flag : false;
+        if (new_visible) {
+          window_manager_.MarkWindowRecentlyUsed(window.card_id);
+          window_manager_.TriggerWindowClicked(window.category);
+          const std::string window_name =
+              window_manager_.GetWorkspaceWindowName(window);
+          if (!window_name.empty()) {
+            ImGui::SetWindowFocus(window_name.c_str());
+          }
+        }
+      };
+
+  auto draw_window_row_controls = [&](const WindowDescriptor& window,
+                                      bool in_pinned_section) {
+    const bool is_pinned = window_manager_.IsWindowPinned(window.card_id);
+    const bool can_popout = window.IsAdmitted();
+    const bool popped_out = can_popout && window_manager_.IsWindowPoppedOut(
+                                              session_id, window.card_id);
+    const bool visible =
+        window.visibility_flag ? *window.visibility_flag : false;
+
+    const std::string label = absl::StrFormat("%s  %s", window.icon.c_str(),
+                                              window.display_name.c_str());
+    const int action_count = can_popout ? 2 : 1;
+    const float actions_w =
+        row_action_size.x * action_count + compact_spacing * action_count;
+    const float selectable_width =
+        std::max(1.0f, ImGui::GetContentRegionAvail().x - actions_w);
+    const char* scope_prefix =
+        in_pinned_section ? "pinned_select_" : "window_select_";
+    bool window_row_hovered = false;
+    {
+      gui::IdScope select_scope((scope_prefix + window.card_id).c_str());
+      gui::StyleColorGuard text_color(ImGuiCol_Text,
+                                      window_text_color(visible));
+      ImVec2 item_size(selectable_width, row_action_size.y);
+      if (ImGui::Selectable(label.c_str(), visible, ImGuiSelectableFlags_None,
+                            item_size)) {
+        ensure_dungeon_window_mode_for_window_and_toggle(window);
+      }
+      window_row_hovered = ImGui::IsItemHovered();
+      if (!in_pinned_section && window_row_hovered &&
+          !window.shortcut_hint.empty()) {
+        ImGui::SetTooltip("%s", window.shortcut_hint.c_str());
+      }
+      const std::string ctx_id =
+          absl::StrFormat("##WindowRowCtx_%s%s",
+                          in_pinned_section ? "pin_" : "", window.card_id);
+      if (ImGui::BeginPopupContextItem(ctx_id.c_str())) {
+        if (ImGui::MenuItem(visible ? ICON_MD_VISIBILITY_OFF " Hide"
+                                    : ICON_MD_VISIBILITY " Show")) {
+          ensure_dungeon_window_mode_for_window_and_toggle(window);
+        }
+        if (ImGui::MenuItem(is_pinned ? ICON_MD_PUSH_PIN " Unpin window"
+                                      : ICON_MD_PUSH_PIN " Pin window")) {
+          window_manager_.SetWindowPinned(session_id, window.card_id,
+                                          !is_pinned);
+        }
+        if (can_popout &&
+            ImGui::MenuItem(popped_out ? ICON_MD_CALL_MERGE
+                                " Dock back into main window"
+                                       : ICON_MD_OPEN_IN_NEW
+                                " Pop out into separate window")) {
+          if (popped_out) {
+            window_manager_.DockWindowToMain(session_id, window.card_id);
+          } else {
+            window_manager_.PopOutWindow(session_id, window.card_id);
+          }
+        }
+        ImGui::EndPopup();
+      }
+    }
+    if (can_popout) {
+      ImGui::SameLine(0.0f, compact_spacing);
+      const std::string popout_widget_id = absl::StrFormat(
+          "popout_%s%s", in_pinned_section ? "pin_" : "", window.card_id);
+      if (draw_popout_toggle_button(popout_widget_id, popped_out)) {
+        if (popped_out) {
+          window_manager_.DockWindowToMain(session_id, window.card_id);
+        } else {
+          window_manager_.PopOutWindow(session_id, window.card_id);
+        }
+      }
+    }
+    ImGui::SameLine(0.0f, compact_spacing);
+    const std::string pin_widget_id = absl::StrFormat(
+        "pin_%s%s", in_pinned_section ? "pinned_" : "", window.card_id);
+    if (draw_pin_toggle_button(pin_widget_id, is_pinned)) {
+      window_manager_.SetWindowPinned(session_id, window.card_id, !is_pinned);
+    }
   };
 
   bool pinned_section_open = false;
@@ -613,47 +739,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
               !window->IsAdmitted()) {
             continue;
           }
-
-          const bool visible =
-              window->visibility_flag ? *window->visibility_flag : false;
-
-          std::string label = absl::StrFormat("%s  %s", window->icon.c_str(),
-                                              window->display_name.c_str());
-          const float selectable_width =
-              std::max(1.0f, ImGui::GetContentRegionAvail().x -
-                                 pin_button_size.x - compact_spacing);
-          {
-            gui::IdScope pinned_row_id(
-                (std::string("pinned_select_") + window->card_id).c_str());
-            gui::StyleColorGuard text_color(ImGuiCol_Text,
-                                            window_text_color(visible));
-            ImVec2 item_size(selectable_width, pin_button_size.y);
-            if (ImGui::Selectable(label.c_str(), visible,
-                                  ImGuiSelectableFlags_None, item_size)) {
-              const bool switched_mode =
-                  ensure_dungeon_window_mode_for_window(window->card_id);
-              if (switched_mode) {
-                window_manager_.OpenWindow(session_id, window->card_id);
-              } else {
-                window_manager_.ToggleWindow(session_id, window->card_id);
-              }
-
-              const bool new_visible =
-                  window->visibility_flag ? *window->visibility_flag : false;
-              if (new_visible) {
-                window_manager_.TriggerWindowClicked(window->category);
-                const std::string window_name =
-                    window_manager_.GetWorkspaceWindowName(*window);
-                if (!window_name.empty()) {
-                  ImGui::SetWindowFocus(window_name.c_str());
-                }
-              }
-            }
-          }
-          ImGui::SameLine(0.0f, compact_spacing);
-          if (draw_pin_toggle_button("pin_" + window->card_id, true)) {
-            window_manager_.SetWindowPinned(session_id, window->card_id, false);
-          }
+          draw_window_row_controls(*window, /*in_pinned_section=*/true);
         }
         ImGui::Spacing();
         ImGui::Separator();
@@ -718,54 +804,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   }
 
   auto draw_window_row = [&](const WindowDescriptor& window) {
-    const bool is_pinned = window_manager_.IsWindowPinned(window.card_id);
-    const bool visible =
-        window.visibility_flag ? *window.visibility_flag : false;
-
-    std::string label = absl::StrFormat("%s  %s", window.icon.c_str(),
-                                        window.display_name.c_str());
-    const float selectable_width =
-        std::max(1.0f, ImGui::GetContentRegionAvail().x - pin_button_size.x -
-                           compact_spacing);
-    bool window_row_hovered = false;
-    {
-      gui::IdScope select_scope(
-          (std::string("window_select_") + window.card_id).c_str());
-      gui::StyleColorGuard text_color(ImGuiCol_Text,
-                                      window_text_color(visible));
-      ImVec2 item_size(selectable_width, pin_button_size.y);
-      if (ImGui::Selectable(label.c_str(), visible, ImGuiSelectableFlags_None,
-                            item_size)) {
-        const bool switched_mode =
-            ensure_dungeon_window_mode_for_window(window.card_id);
-        if (switched_mode) {
-          window_manager_.OpenWindow(session_id, window.card_id);
-        } else {
-          window_manager_.ToggleWindow(session_id, window.card_id);
-        }
-
-        const bool new_visible =
-            window.visibility_flag ? *window.visibility_flag : false;
-        if (new_visible) {
-          window_manager_.MarkWindowRecentlyUsed(window.card_id);
-          window_manager_.TriggerWindowClicked(window.category);
-          const std::string window_name =
-              window_manager_.GetWorkspaceWindowName(window);
-          if (!window_name.empty()) {
-            ImGui::SetWindowFocus(window_name.c_str());
-          }
-        }
-      }
-      window_row_hovered = ImGui::IsItemHovered();
-    }
-    ImGui::SameLine(0.0f, compact_spacing);
-    if (draw_pin_toggle_button("pin_" + window.card_id, is_pinned)) {
-      window_manager_.SetWindowPinned(session_id, window.card_id, !is_pinned);
-    }
-
-    if (window_row_hovered && !window.shortcut_hint.empty()) {
-      ImGui::SetTooltip("%s", window.shortcut_hint.c_str());
-    }
+    draw_window_row_controls(window, /*in_pinned_section=*/false);
   };
 
   const EditorContextSnapshot context_snapshot =

@@ -458,10 +458,6 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     ImGui::TextDisabled(tr("No active room"));
     return;
   }
-  if (inspector_mode_ == InspectorMode::Tools) {
-    DrawInspectorToolPanel(*viewer);
-    return;
-  }
 
   const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
   const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
@@ -481,6 +477,7 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
   const float max_right =
       ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
+  const bool in_tools_mode = (inspector_mode_ == InspectorMode::Tools);
   const SidebarMode effective_mode = (sidebar_mode_ == SidebarMode::Sprites ||
                                       sidebar_mode_ == SidebarMode::Doors ||
                                       sidebar_mode_ == SidebarMode::Items)
@@ -494,24 +491,65 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     if (idx > 0 && ImGui::GetItemRectMax().x + spacing_x + btn_w <= max_right) {
       ImGui::SameLine();
     }
-    gui::StyleColorGuard guard(
-        ImGuiCol_Button, effective_mode == choice.mode ? active_col : idle_col);
+    const bool selected = !in_tools_mode && effective_mode == choice.mode;
+    gui::StyleColorGuard guard(ImGuiCol_Button,
+                               selected ? active_col : idle_col);
     if (ImGui::SmallButton(choice.label)) {
       OpenTool(choice.tool);
     }
     gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
     gui::AutoRegisterLastItem("button", choice.id, choice.label);
   }
+
+  const std::string tools_label =
+      in_tools_mode ? absl::StrFormat("Tools: %s",
+                                      GetWorkbenchToolShortLabel(active_tool_))
+                    : std::string("Tools");
+  const float tools_btn_w = ImGui::CalcTextSize(tools_label.c_str()).x +
+                            ImGui::GetStyle().FramePadding.x * 2.0f;
+  if (ImGui::GetItemRectMax().x + spacing_x + tools_btn_w <= max_right) {
+    ImGui::SameLine();
+  }
+  {
+    gui::StyleColorGuard guard(ImGuiCol_Button,
+                               in_tools_mode ? active_col : idle_col);
+    if (ImGui::SmallButton(tools_label.c_str())) {
+      ImGui::OpenPopup("##PlaceToolsPickerPopup");
+    }
+    gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
+    gui::AutoRegisterLastItem("button", "tools", "Room tools");
+  }
+  if (ImGui::BeginPopup("##PlaceToolsPickerPopup")) {
+    constexpr WorkbenchTool kTools[] = {
+        WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
+        WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
+        WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
+        WorkbenchTool::ObjectCoverage, WorkbenchTool::WallKitStudio};
+    for (const auto tool : kTools) {
+      const bool available = IsWorkbenchToolAvailable(tool);
+      const bool selected = in_tools_mode && active_tool_ == tool;
+      if (ImGui::MenuItem(GetWorkbenchToolShortLabel(tool), nullptr, selected,
+                          available)) {
+        OpenTool(tool);
+      }
+    }
+    ImGui::EndPopup();
+  }
+
   ImGui::Separator();
 
-  const SidebarMode saved_mode = sidebar_mode_;
-  sidebar_mode_ = effective_mode;
   if (ImGui::BeginChild("##PlaceViewContent", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {
-    DrawAuthoringContent(viewer);
+    if (inspector_mode_ == InspectorMode::Tools) {
+      DrawInspectorToolPanel(*viewer);
+    } else {
+      const SidebarMode saved_mode = sidebar_mode_;
+      sidebar_mode_ = effective_mode;
+      DrawAuthoringContent(viewer);
+      sidebar_mode_ = saved_mode;
+    }
   }
   ImGui::EndChild();
-  sidebar_mode_ = saved_mode;
 }
 
 void DungeonWorkbenchContent::DrawSelectedViewBody(
@@ -2798,13 +2836,13 @@ void DungeonWorkbenchContent::DrawInspectorToolPicker() {
 
 void DungeonWorkbenchContent::DrawInspectorToolPanel(
     DungeonCanvasViewer& viewer) {
-  const bool back = ImGui::Button("Room");
+  const bool back = ImGui::Button("Back to Place");
   {
     gui::AutoWidgetScope scope("Dungeon/Workbench");
     gui::AutoRegisterLastItem("button", "back_to_inspect");
   }
   if (back) {
-    FocusRoomInspector();
+    CloseToolInspector();
     return;
   }
   ImGui::SameLine();

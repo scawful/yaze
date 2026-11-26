@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 #include <gmock/gmock.h>
@@ -17,6 +18,42 @@ namespace {
 
 namespace fs = std::filesystem;
 using ::testing::HasSubstr;
+
+class ScopedEnvVar {
+ public:
+  ScopedEnvVar(const char* name, const std::string& val) : name_(name) {
+    if (const char* cur = std::getenv(name)) {
+      prev_ = std::string(cur);
+    }
+    Set(val);
+  }
+  ~ScopedEnvVar() {
+    if (prev_.has_value()) {
+      Set(*prev_);
+    } else {
+      Unset();
+    }
+  }
+
+ private:
+  void Set(const std::string& val) {
+#ifdef _WIN32
+    _putenv_s(name_.c_str(), val.c_str());
+#else
+    setenv(name_.c_str(), val.c_str(), 1);
+#endif
+  }
+  void Unset() {
+#ifdef _WIN32
+    _putenv_s(name_.c_str(), "");
+#else
+    unsetenv(name_.c_str());
+#endif
+  }
+
+  std::string name_;
+  std::optional<std::string> prev_;
+};
 
 class ScopedDir {
  public:
@@ -85,6 +122,43 @@ TEST(LocalUpdateChannelTest, ComparesStagedDigestAgainstRunningBinary) {
   ASSERT_TRUE(update_ready.ok()) << update_ready.status();
   EXPECT_TRUE(update_ready->update_available);
   EXPECT_EQ(update_ready->app_path, dir.path() / "yaze.app");
+}
+
+TEST(LocalUpdateChannelTest,
+     QualifiedChannelOwnershipMatchesApplicationsAndQualifiedCacheOnly) {
+  ScopedDir fake_home(yaze::test::UniqueTempPath("local_update_home"));
+  const fs::path home = fake_home.path();
+
+  EXPECT_TRUE(IsExecutableManagedByQualifiedChannel(
+      "/Applications/yaze.app/Contents/MacOS/yaze", home));
+  EXPECT_TRUE(IsExecutableManagedByQualifiedChannel(
+      home / ".yaze" / "qualified" / "c3281ef0e" / "yaze.app" / "Contents" /
+          "MacOS" / "yaze",
+      home));
+
+  EXPECT_FALSE(IsExecutableManagedByQualifiedChannel(
+      home / ".local" / "yaze" / "dev" / "releases" / "20261125" / "yaze.app" /
+          "Contents" / "MacOS" / "yaze",
+      home));
+  EXPECT_FALSE(IsExecutableManagedByQualifiedChannel(
+      home / ".local" / "yaze" / "nightly" / "current" / "yaze.app" /
+          "Contents" / "MacOS" / "yaze",
+      home));
+  EXPECT_FALSE(IsExecutableManagedByQualifiedChannel(
+      home / "src" / "hobby" / "yaze" / "build" / "bin" / "yaze", home));
+}
+
+TEST(LocalUpdateChannelTest, DisableLocalUpdateEnvVarsClearDefaultChannelDir) {
+  {
+    ScopedEnvVar disable("YAZE_DISABLE_LOCAL_UPDATE", "1");
+    EXPECT_TRUE(DefaultLocalUpdateChannelDir().empty());
+    EXPECT_FALSE(IsLocalUpdateChannelEnabledForCurrentProcess());
+  }
+  {
+    ScopedEnvVar channel_none("YAZE_UPDATE_CHANNEL_DIR", "none");
+    EXPECT_TRUE(DefaultLocalUpdateChannelDir().empty());
+    EXPECT_FALSE(IsLocalUpdateChannelEnabledForCurrentProcess());
+  }
 }
 
 }  // namespace
