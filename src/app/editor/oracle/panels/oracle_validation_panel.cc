@@ -301,14 +301,6 @@ void OracleValidationPanel::DrawHeaderBar() {
   }
   DrawWorkflowMenuPopup();
 
-  const std::string rom_short =
-      rom_path_.empty() ? std::string("ROM: (unset)")
-                        : std::filesystem::path(rom_path_).filename().string();
-  const std::string cfg_summary = absl::StrFormat(
-      "%s  ·  doctor: %s/%s", rom_short, doctor_profile_, doctor_mode_);
-  SameLineIfFits(ImGui::CalcTextSize(cfg_summary.c_str()).x);
-  ImGui::TextDisabled("%s", cfg_summary.c_str());
-
   const char* opts_lbl = ICON_MD_TUNE " View##ValViewOpts";
   const float opts_w =
       ImGui::CalcTextSize("View").x + em * 1.3f + style.FramePadding.x * 2.0f;
@@ -320,6 +312,17 @@ void OracleValidationPanel::DrawHeaderBar() {
     ImGui::Checkbox("Hover details (Alt)##ValidationHover",
                     &show_hover_details_);
     ImGui::EndPopup();
+  }
+
+  const std::string rom_short =
+      rom_path_.empty() ? std::string("ROM: (unset)")
+                        : std::filesystem::path(rom_path_).filename().string();
+  const std::string cfg_summary = absl::StrFormat(
+      "%s  ·  doctor: %s/%s", rom_short, doctor_profile_, doctor_mode_);
+  SameLineIfFits(ImGui::CalcTextSize(cfg_summary.c_str()).x);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s", cfg_summary.c_str());
   }
 }
 
@@ -540,36 +543,53 @@ void OracleValidationPanel::DrawActionButtons() {
     gui::DisabledScope disabled(rom_missing || running_);
     const char* smoke_label =
         ResponsiveButtonLabel("Run Structural Smoke###RunStructural",
-                              "Structural Smoke###RunStructural");
+                              ButtonWidth("Structural Smoke###RunStructural") >
+                                          ImGui::GetContentRegionAvail().x &&
+                                      ImGui::GetContentRegionAvail().x > 1.0f
+                                  ? "Smoke###RunStructural"
+                                  : "Structural Smoke###RunStructural");
     if (ImGui::Button(smoke_label)) {
       LaunchRun(oracle_validation::RunMode::kStructural);
     }
-    const char* strict_label = ResponsiveButtonLabel(
-        "Run Strict Readiness###RunStrict", "Strict Readiness###RunStrict");
+    const char* strict_label =
+        ResponsiveButtonLabel("Run Strict Readiness###RunStrict",
+                              ButtonWidth("Strict Readiness###RunStrict") >
+                                          ImGui::GetContentRegionAvail().x &&
+                                      ImGui::GetContentRegionAvail().x > 1.0f
+                                  ? "Strict###RunStrict"
+                                  : "Strict Readiness###RunStrict");
     SameLineIfFits(ButtonWidth(strict_label));
     if (ImGui::Button(strict_label)) {
       LaunchRun(oracle_validation::RunMode::kStrictReadiness);
     }
     const char* preflight_label =
         ResponsiveButtonLabel("Run Oracle Preflight###RunPreflight",
-                              "Oracle Preflight###RunPreflight");
+                              ButtonWidth("Oracle Preflight###RunPreflight") >
+                                          ImGui::GetContentRegionAvail().x &&
+                                      ImGui::GetContentRegionAvail().x > 1.0f
+                                  ? "Preflight###RunPreflight"
+                                  : "Oracle Preflight###RunPreflight");
     SameLineIfFits(ButtonWidth(preflight_label));
     if (ImGui::Button(preflight_label)) {
       LaunchRun(oracle_validation::RunMode::kPreflight);
     }
-    SameLineIfFits(ButtonWidth(tr("Run Doctor")));
-    if (ImGui::Button(tr("Run Doctor"))) {
+    const char* doctor_label =
+        ResponsiveButtonLabel(tr("Run Doctor"), "Doctor###RunDoctor");
+    SameLineIfFits(ButtonWidth(doctor_label));
+    if (ImGui::Button(doctor_label)) {
       LaunchRun(oracle_validation::RunMode::kDoctor);
     }
   }
 
   if (running_) {
     SameLineIfFits(ImGui::CalcTextSize(status_message_.c_str()).x);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s", status_message_.c_str());
   }
   if (rom_missing) {
     const char* missing_msg = tr("Load a ROM first");
     SameLineIfFits(ImGui::CalcTextSize(missing_msg).x);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetErrorColor(), "%s", missing_msg);
   }
 }

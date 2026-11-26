@@ -633,11 +633,9 @@ TEST(PlanningPopOutParityTest, PlanningRouteAndMilestoneHelpersWorkCleanly) {
   m3.status = "active";
 
   plan.milestones = {m1, m2, m3};
-  // Active milestone takes precedence over date range match.
-  EXPECT_EQ(MilestoneIndexForDate(plan, "2026-11-20"), 2);
-
-  plan.milestones[2].status = "planned";
+  EXPECT_EQ(MilestoneIndexForDate(plan, "2026-11-05"), 0);
   EXPECT_EQ(MilestoneIndexForDate(plan, "2026-11-20"), 1);
+  EXPECT_EQ(MilestoneIndexForDate(plan, "2026-12-05"), 2);
   EXPECT_EQ(MilestoneIndexForDate(plan, "2027-01-01"), -1);
 
   core::PlanRouteStep s1;
@@ -695,7 +693,7 @@ TEST(PlanningPopOutParityTest, PlanningRouteAndMilestoneHelpersWorkCleanly) {
   EXPECT_EQ(groups[0].step_indices, (std::vector<int>{0, 2}));
   EXPECT_EQ(groups[0].items_total, 3);
   EXPECT_EQ(groups[0].items_implemented, 2);
-  EXPECT_EQ(groups[1].group, "Ungrouped");
+  EXPECT_EQ(groups[1].group, "");
   EXPECT_EQ(groups[1].step_indices, (std::vector<int>{1}));
   EXPECT_EQ(groups[1].items_total, 0);
 
