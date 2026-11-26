@@ -201,6 +201,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["object32_detected_slots"] = report.object32_detected_slots;
         response["has_unopted_detected_expansions"] =
             report.HasUnoptedDetectedExpansions();
+        const json editor_commands = response["capabilities"]["commands"];
         response["capabilities"] = {
             {"custom_overworld", capability(report.custom_overworld)},
             {"special_world_expansion",
@@ -214,6 +215,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             {"dungeon_collision", capability(report.dungeon_collision)},
             {"water_fill_zones", capability(report.water_fill_zones)},
         };
+        response["capabilities"]["commands"] = editor_commands;
       }
     } else if (command == "project.open") {
       const auto path = path_argument();

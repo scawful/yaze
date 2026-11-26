@@ -5961,6 +5961,10 @@ TEST_F(EditorControlRomSwapTest, ProjectCapabilitiesReportsTheOpenProject) {
                 state == "active" || state == "opted_in_only")
         << key << " " << item.dump();
   }
+  const auto& commands = report["capabilities"]["commands"];
+  ASSERT_TRUE(commands.is_array());
+  EXPECT_NE(std::find(commands.begin(), commands.end(), "project.capabilities"),
+            commands.end());
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before);
 }
 
