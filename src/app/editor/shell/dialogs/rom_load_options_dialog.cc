@@ -15,6 +15,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
@@ -197,7 +198,14 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
   if (!is_open_)
     return false;
 
-  ImGui::SetNextWindowSize(ImVec2(600, 500), ImGuiCond_FirstUseEver);
+  const ImVec2 viewport_work = ImGui::GetMainViewport()->WorkSize;
+  const ImVec2 desired_size = gui::ScaledSize(600.0f, 500.0f);
+  const ImVec2 clamped_size(
+      viewport_work.x > 0.0f ? std::min(desired_size.x, viewport_work.x * 0.9f)
+                             : desired_size.x,
+      viewport_work.y > 0.0f ? std::min(desired_size.y, viewport_work.y * 0.9f)
+                             : desired_size.y);
+  ImGui::SetNextWindowSize(clamped_size, ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
                           ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
 
@@ -207,31 +215,52 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
   if (ImGui::Begin(
           absl::StrFormat("%s ROM Load Options", ICON_MD_SETTINGS).c_str(),
           &is_open_, flags)) {
-    DrawVersionInfo();
-    if (reviewing_) {
-      ImGui::Spacing();
-      gui::StyleColorGuard note_color(ImGuiCol_Text, gui::GetInfoColor());
-      ImGui::TextWrapped(
-          "%s", tr("These are the options this session uses now. Apply "
-                   "changes what the next save writes."));
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float remember_note_h = 0.0f;
+    if (options_.remember_for_rom) {
+      const float wrap_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+      const char* note =
+          tr("Next open skips this dialog. Undo with ROM Load Options…");
+      remember_note_h = ImGui::CalcTextSize(note, nullptr, false, wrap_w).y +
+                        style.ItemSpacing.y;
     }
-    ImGui::Separator();
+    const float footer_height =
+        style.ItemSpacing.y + 1.0f +          // Footer separator
+        ImGui::GetFrameHeightWithSpacing() +  // Remember checkbox
+        remember_note_h +                     // Optional remember hint
+        style.ItemSpacing.y +                 // Spacing()
+        ImGui::GetFrameHeightWithSpacing() +  // Cancel / Continue row
+        style.WindowPadding.y * 0.25f;
 
-    DrawOverworldOptions();
-    ImGui::Separator();
-
-    DrawFeatureFlagPresets();
-
-    if (show_advanced_) {
+    if (ImGui::BeginChild("##RomLoadOptionsBody", ImVec2(0.0f, -footer_height),
+                          ImGuiChildFlags_None)) {
+      DrawVersionInfo();
+      if (reviewing_) {
+        ImGui::Spacing();
+        gui::StyleColorGuard note_color(ImGuiCol_Text, gui::GetInfoColor());
+        ImGui::TextWrapped(
+            "%s", tr("These are the options this session uses now. Apply "
+                     "changes what the next save writes."));
+      }
       ImGui::Separator();
-      DrawFeatureFlagDetails();
-    }
 
-    // The ROM already has a session; a project comes from Save Project As.
-    if (!reviewing_) {
+      DrawOverworldOptions();
       ImGui::Separator();
-      DrawProjectOptions();
+
+      DrawFeatureFlagPresets();
+
+      if (show_advanced_) {
+        ImGui::Separator();
+        DrawFeatureFlagDetails();
+      }
+
+      // The ROM already has a session; a project comes from Save Project As.
+      if (!reviewing_) {
+        ImGui::Separator();
+        DrawProjectOptions();
+      }
     }
+    ImGui::EndChild();
 
     ImGui::Separator();
     DrawActionButtons();
@@ -450,13 +479,22 @@ void RomLoadOptionsDialog::DrawActionButtons() {
   }
   ImGui::Spacing();
 
-  const float button_width = 120.0f;
-  const float spacing = 10.0f;
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const std::string confirm_label =
+      reviewing_ ? absl::StrFormat("%s Apply", ICON_MD_CHECK)
+                 : absl::StrFormat("%s Continue", ICON_MD_CHECK);
+  const float min_label_w =
+      std::max(ImGui::CalcTextSize(tr("Cancel")).x,
+               ImGui::CalcTextSize(confirm_label.c_str()).x) +
+      style.FramePadding.x * 4.0f;
+  const float button_width = std::max(gui::ScaledPx(120.0f), min_label_w);
+  const float spacing = std::max(gui::ScaledPx(10.0f), style.ItemSpacing.x);
   float total_width = button_width * 2 + spacing;
 
   // Center buttons
   float avail = ImGui::GetContentRegionAvail().x;
-  ImGui::SetCursorPosX((avail - total_width) * 0.5f + ImGui::GetCursorPosX());
+  ImGui::SetCursorPosX(std::max(0.0f, (avail - total_width) * 0.5f) +
+                       ImGui::GetCursorPosX());
 
   // Cancel button
   if (ImGui::Button(tr("Cancel"), ImVec2(button_width, 0))) {
@@ -477,9 +515,6 @@ void RomLoadOptionsDialog::DrawActionButtons() {
          {ImGuiCol_ButtonActive, accent.Darker(0.06f)}});
 
     // StrFormat needs a literal format, so pick the whole string.
-    const std::string confirm_label =
-        reviewing_ ? absl::StrFormat("%s Apply", ICON_MD_CHECK)
-                   : absl::StrFormat("%s Continue", ICON_MD_CHECK);
     if (ImGui::Button(confirm_label.c_str(), ImVec2(button_width, 0))) {
       if (apply_guard_ && !apply_guard_()) {
         Close();
@@ -502,16 +537,6 @@ void RomLoadOptionsDialog::DrawActionButtons() {
     continue_button_id_ = ImGui::GetItemID();
     continue_button_center_ = ImVec2((rect_min.x + rect_max.x) * 0.5f,
                                      (rect_min.y + rect_max.y) * 0.5f);
-    // A taller font clips this row inside the 500px window. Pinning it to
-    // the bottom leaves the center in the border, so the window is hovered
-    // and the button is not.
-    if (const ImGuiWindow* current = ImGui::GetCurrentWindow()) {
-      const ImRect visible(current->ClipRect.Min + ImVec2(2.0f, 2.0f),
-                           current->ClipRect.Max - ImVec2(2.0f, 2.0f));
-      if (!visible.Contains(ImRect(rect_min, rect_max))) {
-        ImGui::SetScrollHereY(0.5f);
-      }
-    }
   }
 }
 

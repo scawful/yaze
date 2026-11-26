@@ -6753,13 +6753,6 @@ bool LoadOptionsDialogFrames::ClickContinue() {
   ImGuiIO& io = ImGui::GetIO();
   io.AddMousePosEvent(center->x, center->y);
   Run();
-  // SetScrollHereY moves Continue on the next frame. Aim at that rect.
-  if (const auto settled =
-          EditorManagerOpenPathTestPeer::ContinueCenter(manager_)) {
-    center = settled;
-    io.AddMousePosEvent(center->x, center->y);
-    Run();
-  }
   window = ImGui::FindWindowByName(title_.c_str());
   const ImGuiID continue_id =
       EditorManagerOpenPathTestPeer::ContinueId(manager_);
