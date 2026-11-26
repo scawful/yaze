@@ -18,6 +18,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "rom/rom.h"
 
 namespace yaze {
@@ -497,8 +498,16 @@ void RomLoadOptionsDialog::DrawActionButtons() {
     }
     const ImVec2 rect_min = ImGui::GetItemRectMin();
     const ImVec2 rect_max = ImGui::GetItemRectMax();
-    continue_button_center_ = ImVec2((rect_min.x + rect_max.x) * 0.5f,
-                                     (rect_min.y + rect_max.y) * 0.5f);
+    const ImVec2 center((rect_min.x + rect_max.x) * 0.5f,
+                        (rect_min.y + rect_max.y) * 0.5f);
+    continue_button_center_ = center;
+    // A taller font clips this row inside the 500px window. Keep the click
+    // point in the visible area instead of on the clipped lower half.
+    if (const ImGuiWindow* current = ImGui::GetCurrentWindow()) {
+      if (!current->ClipRect.Contains(center)) {
+        ImGui::SetScrollHereY(1.0f);
+      }
+    }
   }
 }
 

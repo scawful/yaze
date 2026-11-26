@@ -20,6 +20,7 @@
 #include "app/gui/core/icons.h"
 #include "app/platform/timing.h"
 #include "app/testing/test_manager.h"
+#include "imgui/imgui_internal.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -316,7 +317,11 @@ void EditorManager::DrawInterface() {
     }
     const std::string title =
         absl::StrFormat("%s ROM Load Options", ICON_MD_SETTINGS);
-    ImGui::SetWindowFocus(title.c_str());
+    // Display order only. SetWindowFocus clears the button press that this
+    // frame is still handling.
+    if (ImGuiWindow* window = ImGui::FindWindowByName(title.c_str())) {
+      ImGui::BringWindowToDisplayFront(window);
+    }
   };
 
   // Draw editor selection dialog (managed by UICoordinator)

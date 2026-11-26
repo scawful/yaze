@@ -6740,7 +6740,7 @@ class EditorManagerOpenPathTestPeer {
 namespace {
 
 bool LoadOptionsDialogFrames::ClickContinue() {
-  const auto center = EditorManagerOpenPathTestPeer::ContinueCenter(manager_);
+  auto center = EditorManagerOpenPathTestPeer::ContinueCenter(manager_);
   ImGuiWindow* window = ImGui::FindWindowByName(title_.c_str());
   if (!center.has_value() || window == nullptr) {
     ADD_FAILURE() << "Continue center missing=" << !center.has_value()
@@ -6750,14 +6750,26 @@ bool LoadOptionsDialogFrames::ClickContinue() {
   ImGuiIO& io = ImGui::GetIO();
   io.AddMousePosEvent(center->x, center->y);
   Run();
-  if (GImGui->HoveredWindow != window) {
+  // SetScrollHereY moves Continue on the next frame. Aim at that rect.
+  if (const auto settled =
+          EditorManagerOpenPathTestPeer::ContinueCenter(manager_)) {
+    center = settled;
+    io.AddMousePosEvent(center->x, center->y);
+    Run();
+  }
+  window = ImGui::FindWindowByName(title_.c_str());
+  const std::string continue_label =
+      absl::StrFormat("%s Continue", ICON_MD_CHECK);
+  const ImGuiID continue_id =
+      window != nullptr ? window->GetID(continue_label.c_str()) : 0;
+  if (window == nullptr || GImGui->HoveredWindow != window ||
+      GImGui->HoveredId != continue_id) {
     const char* hovered = GImGui->HoveredWindow != nullptr
                               ? GImGui->HoveredWindow->Name
                               : "(none)";
-    ADD_FAILURE() << "hovered '" << hovered << "' at " << center->x << ","
-                  << center->y << " dialog pos " << window->Pos.x << ","
-                  << window->Pos.y << " size " << window->Size.x << "x"
-                  << window->Size.y;
+    ADD_FAILURE() << "hovered '" << hovered << "' item " << GImGui->HoveredId
+                  << " continue " << continue_id << " at " << center->x << ","
+                  << center->y;
     return false;
   }
   io.AddMouseButtonEvent(0, true);
