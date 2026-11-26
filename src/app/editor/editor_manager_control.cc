@@ -739,13 +739,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               const int world_y =
                   OverworldCanvasLayout::GridY(map_id) * 32 + *tile_y;
               overworld->LocateOverworldTile(map_id, world_x, world_y);
-              response["tile_x"] = *tile_x;
-              response["tile_y"] = *tile_y;
-              response["world_x"] = world_x;
-              response["world_y"] = world_y;
+              if (overworld->current_map_id() != map_id) {
+                fail(422, "Overworld map selection did not complete");
+              } else {
+                response["tile_x"] = *tile_x;
+                response["tile_y"] = *tile_y;
+                response["world_x"] = world_x;
+                response["world_y"] = world_y;
+              }
             }
           } else {
             overworld->JumpToMap(map_id);
+            if (overworld->current_map_id() != map_id) {
+              fail(422, "Overworld map selection did not complete");
+            }
           }
           if (response["status"] == "ok" && mode_str == "focused") {
             const auto status = OpenProjectView(
