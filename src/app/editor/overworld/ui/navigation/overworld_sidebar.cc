@@ -1047,9 +1047,14 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
 
   if (open_color_picker)
     ImGui::OpenPopup("##NativeScreenColorPicker");
-  ImGui::SetNextWindowSize(
-      gui::ConstrainToViewport(gui::ScaledSize(320.0f, 360.0f)),
-      ImGuiCond_FirstUseEver);
+  const auto picker_bounds =
+      gui::ConstrainToViewport(gui::ScaledSize(220.0f, 240.0f));
+  const ImVec2 picker_sz(
+      std::clamp(gui::ScaledPx(320.0f), picker_bounds.min_size.x,
+                 picker_bounds.max_size.x),
+      std::clamp(gui::ScaledPx(360.0f), picker_bounds.min_size.y,
+                 picker_bounds.max_size.y));
+  ImGui::SetNextWindowSize(picker_sz, ImGuiCond_FirstUseEver);
   if (ImGui::BeginPopup("##NativeScreenColorPicker",
                         ImGuiWindowFlags_NoSavedSettings)) {
     const bool context_ok = screen_color_picker_map_ == property_map &&

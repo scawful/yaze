@@ -146,20 +146,21 @@ void Tile16InventoryPanel::RebuildFilteredOrder() {
 }
 
 int Tile16InventoryPanel::CountActiveAdvancedFilters() const {
+  const zelda3::Tile16InventoryQuery defaults;
   int active = 0;
-  if (query_.scope != zelda3::Tile16InventoryScope::kGlobal) {
+  if (query_.scope != defaults.scope) {
     ++active;
   }
-  if (query_.sort != zelda3::Tile16InventorySort::kUsageDesc) {
+  if (query_.sort != defaults.sort) {
     ++active;
   }
   if (!query_.category.empty()) {
     ++active;
   }
-  if (query_.hazard != zelda3::Tile16HazardFilter::kAll) {
+  if (query_.hazard != defaults.hazard) {
     ++active;
   }
-  if (query_.pin != zelda3::Tile16PinFilter::kAll) {
+  if (query_.pin != defaults.pin) {
     ++active;
   }
   return active;
@@ -526,7 +527,11 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
                                 .c_str(),
                             nullptr, false, first_unused.has_value())) {
           editor->RequestTile16Selection(e.tile_id);
-          editor->status_ = editor->CloneTile16ToFirstUnused();
+          const auto clone_status = editor->CloneTile16ToFirstUnused();
+          if (!clone_status.ok()) {
+            swap_feedback_ = std::string(clone_status.message());
+            swap_feedback_is_error_ = true;
+          }
           inventory_dirty_ = true;
         }
         if (!e.top_maps.empty()) {

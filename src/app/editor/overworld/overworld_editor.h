@@ -900,6 +900,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   friend class NativePropertySaveTestPeer;
   friend class OverworldEditorStateTestPeer;
   friend class ShapePresetsTestPeer;
+  friend class Tile16InventoryPanel;
   friend void DrawAreaGraphicsControls(
       OverworldEditor* editor, const std::function<void()>& draw_tile8_tab);
   void DrawProjectGraphicsSource();

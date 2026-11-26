@@ -27,6 +27,7 @@
 #include "imgui/imgui_internal.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_item.h"
 
 namespace yaze::editor {
 namespace {
@@ -66,6 +67,7 @@ class OverworldUiUxTest : public ::testing::Test {
 
     rom_ = BuildMinimalOverworldTestRom();
     editor_ = std::make_unique<OverworldEditor>(&rom_);
+    editor_->Initialize();
     ASSERT_TRUE(editor_->overworld().Load(&rom_).ok());
   }
 
@@ -125,7 +127,8 @@ class OverworldUiUxTest : public ::testing::Test {
 TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
   OverworldToolbar toolbar;
   WorkspaceWindowManager window_manager;
-  OverworldCanvasLayoutMode layout_mode = OverworldCanvasLayoutMode::kSingle;
+  OverworldCanvasLayoutMode layout_mode =
+      OverworldCanvasLayoutMode::kSingleWorld;
   OverworldWorldVisibility unified_worlds;
   toolbar.get_layout_mode = [&]() {
     return layout_mode;
@@ -285,6 +288,10 @@ TEST_F(OverworldUiUxTest, SecondaryOverworldPanelsScaleWithoutOverflow) {
         2.0f);
     EXPECT_LE(RunHostFrame("ShapePresetsHost", 300.0f * scale, h, scale,
                            [&]() { (void)editor_->DrawShapePresetsPanel(); })
+                  .host_scroll_max_x,
+              2.0f);
+    EXPECT_LE(RunHostFrame("ScratchSpaceHost", 300.0f * scale, h, scale,
+                           [&]() { (void)editor_->DrawScratchSpace(); })
                   .host_scroll_max_x,
               2.0f);
     EXPECT_LE(RunHostFrame("V3SettingsHost", 300.0f * scale, h, scale,
