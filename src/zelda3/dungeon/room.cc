@@ -1168,6 +1168,11 @@ gfx::SnesPalette Room::ResolveActiveDungeonPalette() const {
     ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
     return palette;
   }
+  if (!game_data_ || game_data_->palette_groups.dungeon_main.empty()) {
+    gfx::SnesPalette palette;
+    ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
+    return palette;
+  }
   const int palette_id = ResolveRenderPaletteId();
   gfx::SnesPalette palette =
       game_data_->palette_groups.dungeon_main[palette_id];
