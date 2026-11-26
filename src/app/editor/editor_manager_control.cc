@@ -501,13 +501,25 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       } else if (json::parse(bytes).value("schema", std::string{}) ==
                  core::kActorProposalSchema) {
         const auto status = ReviewCharacterPacket(bytes);
-        if (!status.ok())
-          fail(absl::IsFailedPrecondition(status) ? 409 : 422,
+        if (!status.ok()) {
+          fail(absl::IsFailedPrecondition(status) ? 409
+               : absl::IsInvalidArgument(status) || absl::IsOutOfRange(status)
+                   ? 400
+                   : 422,
                std::string(status.message()));
-        else {
+        } else {
           const auto actor = json::parse(bytes);
-          response["id"] = actor.at("id");
-          response["target"] = actor.at("target");
+          const auto id = actor.at("id").get<std::string>();
+          auto* editors = GetCurrentEditorSet();
+          auto* sprites = editors ? editors->GetSpriteEditor() : nullptr;
+          const auto* selected =
+              sprites ? sprites->actor_review().Selected() : nullptr;
+          if (selected == nullptr || selected->offered.id != id) {
+            fail(422, "Character packet did not select the actor");
+          } else {
+            response["id"] = id;
+            response["target"] = actor.at("target");
+          }
         }
       } else {
         const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
