@@ -27,6 +27,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -943,7 +944,7 @@ void MusicEditor::DrawSongTrackerWindow(int song_index) {
   // Speed control (with mouse wheel support)
   ImGui::Text(ICON_MD_SPEED);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(55);
+  ImGui::SetNextItemWidth(gui::ScaledPx(55));
   float speed = state.playback_speed;
   if (gui::SliderFloatWheel("##Speed", &speed, 0.25f, 2.0f, "%.1fx", 0.1f)) {
     if (music_player_) {
@@ -1245,7 +1246,7 @@ void MusicEditor::DrawToolset() {
   // Speed control with visual feedback
   ImGui::Text(ICON_MD_SPEED);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(70);
+  ImGui::SetNextItemWidth(gui::ScaledPx(70));
   float speed = state.playback_speed;
   if (gui::SliderFloatWheel("##Speed", &speed, 0.25f, 2.0f, "%.2fx", 0.1f)) {
     if (music_player_) {
@@ -1258,7 +1259,7 @@ void MusicEditor::DrawToolset() {
   ImGui::SameLine();
   ImGui::Text(ICON_MD_VOLUME_UP);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(60);
+  ImGui::SetNextItemWidth(gui::ScaledPx(60));
   if (gui::SliderIntWheel("##Vol", &current_volume_, 0, 100, "%d%%", 5)) {
     if (music_player_)
       music_player_->SetVolume(current_volume_ / 100.0f);
@@ -1281,7 +1282,7 @@ void MusicEditor::DrawToolset() {
 
   // Interpolation Control
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(100);
+  ImGui::SetNextItemWidth(gui::ScaledPx(100));
   {
     const char* items[] = {"Linear", "Hermite", "Gaussian", "Cosine", "Cubic"};
     if (ImGui::Combo("##Interp", &interpolation_type_, items,
@@ -1301,7 +1302,8 @@ void MusicEditor::DrawToolset() {
           "MixerPanel", 9,
           ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
     // Channel Headers
-    ImGui::TableSetupColumn("Master", ImGuiTableColumnFlags_WidthFixed, 60.0f);
+    ImGui::TableSetupColumn("Master", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(60.0f));
     for (int i = 0; i < 8; i++) {
       ImGui::TableSetupColumn(absl::StrFormat("Ch %d", i + 1).c_str());
     }
@@ -1475,7 +1477,8 @@ void MusicEditor::DrawChannelOverview() {
   if (ImGui::BeginTable(
           "ChannelOverview", 9,
           ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Master", ImGuiTableColumnFlags_WidthFixed, 70.0f);
+    ImGui::TableSetupColumn("Master", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(70.0f));
     for (int i = 0; i < 8; i++) {
       ImGui::TableSetupColumn(absl::StrFormat("Ch %d", i + 1).c_str());
     }

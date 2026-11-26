@@ -11,6 +11,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
@@ -208,7 +209,7 @@ void PianoRollView::Draw(MusicSong* song, const MusicBank* bank) {
           ImGui::Text(tr("Velocity:"));
           ImGui::SameLine();
           int velocity = evt.note.velocity;
-          ImGui::SetNextItemWidth(120);
+          ImGui::SetNextItemWidth(gui::ScaledPx(120));
           if (ImGui::SliderInt("##velocity", &velocity, 0, 127)) {
             if (on_edit_) {
               on_edit_();
@@ -223,7 +224,7 @@ void PianoRollView::Draw(MusicSong* song, const MusicBank* bank) {
           ImGui::Text(tr("Duration:"));
           ImGui::SameLine();
           int duration = evt.note.duration;
-          ImGui::SetNextItemWidth(120);
+          ImGui::SetNextItemWidth(gui::ScaledPx(120));
           if (ImGui::SliderInt("##duration", &duration, 1, 192)) {
             if (on_edit_) {
               on_edit_();
@@ -611,7 +612,7 @@ void PianoRollView::DrawToolbar(const MusicSong* song, const MusicBank* bank) {
     ImGui::Text("%s", song->name.empty() ? "Untitled" : song->name.c_str());
 
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(100.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(100.0f));
     std::string seg_label = absl::StrFormat(
         "Seg %d/%d", active_segment_index_ + 1, (int)song->segments.size());
     if (ImGui::BeginCombo("##SegmentSelect", seg_label.c_str())) {
@@ -652,7 +653,7 @@ void PianoRollView::DrawToolbar(const MusicSong* song, const MusicBank* bank) {
 
     ImGui::TextDisabled(ICON_MD_PIANO);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(120.0f));
     const auto* inst = bank->GetInstrument(preview_instrument_index_);
     std::string preview =
         inst ? absl::StrFormat("%02X: %s", preview_instrument_index_,

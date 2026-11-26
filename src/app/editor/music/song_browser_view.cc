@@ -8,6 +8,7 @@
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
@@ -330,7 +331,7 @@ void SongBrowserView::Draw(MusicBank& bank) {
   if (ImGui::BeginPopupModal("Rename Song", nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::Text(tr("Enter a new name for the song:"));
-    ImGui::SetNextItemWidth(300);
+    ImGui::SetNextItemWidth(gui::ScaledPx(300));
 
     bool enter_pressed = ImGui::InputText("##RenameSongInput", rename_buffer_,
                                           sizeof(rename_buffer_),

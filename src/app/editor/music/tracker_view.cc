@@ -9,6 +9,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 
@@ -198,7 +199,8 @@ void TrackerView::DrawGrid(MusicSong* song, const MusicBank* bank) {
                             ImGuiTableFlags_Resizable)) {
 
     // Header
-    ImGui::TableSetupColumn("Tick", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+    ImGui::TableSetupColumn("Tick", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(50.0f));
     for (int i = 0; i < 8; ++i) {
       ImGui::TableSetupColumn(absl::StrFormat("Ch %d", i + 1).c_str());
     }

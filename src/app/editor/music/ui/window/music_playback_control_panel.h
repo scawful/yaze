@@ -16,6 +16,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
@@ -173,7 +174,7 @@ class MusicPlaybackControlPanel : public WindowContent {
 
       ImGui::Text(ICON_MD_SPEED);
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(70);
+      ImGui::SetNextItemWidth(gui::ScaledPx(70));
       float speed = state.playback_speed;
       if (gui::SliderFloatWheel("##Speed", &speed, 0.25f, 2.0f, "%.2fx",
                                 0.1f)) {
@@ -186,7 +187,7 @@ class MusicPlaybackControlPanel : public WindowContent {
       ImGui::SameLine();
       ImGui::Text(ICON_MD_VOLUME_UP);
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(60);
+      ImGui::SetNextItemWidth(gui::ScaledPx(60));
       if (gui::SliderIntWheel("##Vol", &current_volume_, 0, 100, "%d%%", 5)) {
         if (music_player_)
           music_player_->SetVolume(current_volume_ / 100.0f);
@@ -539,7 +540,8 @@ class MusicPlaybackControlPanel : public WindowContent {
       // Detailed channel info
       if (ImGui::BeginTable("ChannelDetails", 6,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("Ch", ImGuiTableColumnFlags_WidthFixed, 25);
+        ImGui::TableSetupColumn("Ch", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(25));
         ImGui::TableSetupColumn("Key");
         ImGui::TableSetupColumn("Sample");
         ImGui::TableSetupColumn("Pitch");
