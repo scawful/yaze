@@ -297,6 +297,25 @@ TEST(OverworldLayoutTest, TwoModelsRetainAddressesThroughDictionarySaves) {
   EXPECT_EQ(reopened->overworld_map(0x3E)->message_id(), 0x123);
 }
 
+TEST(OverworldLayoutTest, ValidatedEaTailLoadsTailMapsEvenWhenFlagIsFalse) {
+  const auto saved_flags = core::FeatureFlags::get();
+  struct FlagRestore {
+    core::FeatureFlags::Flags saved;
+    ~FlagRestore() { core::FeatureFlags::get() = saved; }
+  } restore{saved_flags};
+  core::FeatureFlags::get().overworld.kEnableSpecialWorldExpansion = false;
+
+  Rom rom = MakeZsV3AllocationRom();
+  InstallValidatedEaTail(rom);
+  Overworld overworld(&rom);
+  overworld.set_layout_inspect_options(OverworldLayoutOptions::Defaults());
+  ASSERT_TRUE(overworld.Load(&rom).ok());
+  EXPECT_TRUE(overworld.HasExpandedPointerTables());
+  EXPECT_TRUE(overworld.EnsureMapBuilt(0xA0).ok());
+  // Blank stream uses tile 0xE4 (not zeroed by FillBlankMapTiles).
+  EXPECT_NE(overworld.GetMapTiles(2)[0][0], 0u);
+}
+
 TEST(OverworldLayoutTest,
      EntranceWriterUsesCapturedAddressesAndChecksFullTables) {
   Rom rom = MakeZsV3AllocationRom();

@@ -1285,11 +1285,16 @@ void OverworldMap::LoadAreaGraphics() {
     const auto window_world = WindowWorldForOverworldMap(index_);
     std::string unclaimed;
     for (int slot = 0; slot < 8; ++slot) {
-      if (game_data_->IsUnclaimedGraphicsSheetForWorld(static_graphics_[slot],
-                                                       window_world)) {
+      const uint8_t sheet = static_graphics_[slot];
+      const bool sourced_for_world =
+          window_world.has_value() &&
+          !game_data_->gfx_sheet_window.has_value() &&
+          game_data_->HasSourceWorldSheetForWorld(sheet, *window_world) &&
+          !game_data_->GraphicsSheetPixels(sheet, window_world).empty();
+      if (!sourced_for_world &&
+          game_data_->IsUnclaimedGraphicsSheetForWorld(sheet, window_world)) {
         absl::StrAppendFormat(&unclaimed, "%sslot %d sheet $%02X",
-                              unclaimed.empty() ? "" : ", ", slot,
-                              static_graphics_[slot]);
+                              unclaimed.empty() ? "" : ", ", slot, sheet);
       }
     }
     if (!unclaimed.empty()) {

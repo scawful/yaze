@@ -620,9 +620,12 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
         return Bad("D4 sheet spec must preserve every standard sheet entry");
     }
     // A flagged global assembles only under its define and then replaces the
-    // unflagged entry for that (id, world scope).
+    // unflagged entry for that (id, world scope). Keep every flagged entry so
+    // an inactive first variant does not hide an active second variant.
     std::map<std::pair<int, std::string>, std::set<int>> seen_worlds;
-    std::map<uint16_t, Sheet> unflagged, flagged;
+    std::map<uint16_t, Sheet> unflagged;
+    std::vector<std::pair<uint16_t, Sheet>> flagged_list;
+    std::set<uint16_t> unscoped_flagged_ids;
     std::map<std::pair<uint8_t, uint16_t>, Sheet> world_unflagged,
         world_flagged;
     std::vector<fs::path> sources;
@@ -675,7 +678,8 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
         }
       }
       if (!flag.empty()) {
-        if (worlds.empty() && flagged.contains(id))
+        if (worlds.empty() &&
+            !unscoped_flagged_ids.insert(static_cast<uint16_t>(id)).second)
           return Bad("only one flagged variant per global sheet");
         for (uint8_t w : worlds) {
           if (world_flagged.contains({w, static_cast<uint16_t>(id)}))
@@ -742,8 +746,11 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
       sheet.worlds = worlds;
       const uint16_t sheet_id = static_cast<uint16_t>(id);
       if (worlds.empty()) {
-        (flag.empty() ? unflagged : flagged)
-            .emplace(sheet_id, std::move(sheet));
+        if (flag.empty()) {
+          unflagged.emplace(sheet_id, std::move(sheet));
+        } else {
+          flagged_list.emplace_back(sheet_id, std::move(sheet));
+        }
       } else {
         auto& dest_world = flag.empty() ? world_unflagged : world_flagged;
         for (uint8_t w : worlds) {
@@ -751,14 +758,17 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
         }
         // Retain the first global_sheet entry by ID for legacy callers that do
         // not select a world window yet.
-        (flag.empty() ? unflagged : flagged)
-            .emplace(sheet_id, std::move(sheet));
+        if (flag.empty()) {
+          unflagged.emplace(sheet_id, std::move(sheet));
+        } else {
+          flagged_list.emplace_back(sheet_id, std::move(sheet));
+        }
       }
     }
     if (!has_global)
       return Bad("no declared DF..FE source sheets");
     std::set<std::string> names{kD4Flag};
-    for (const auto& [id, sheet] : flagged)
+    for (const auto& [id, sheet] : flagged_list)
       names.insert(sheet.flag);
     for (const auto& [key, sheet] : world_flagged)
       names.insert(sheet.flag);
@@ -770,13 +780,14 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
     if ((d4_value != values.end() && *d4_value->second != 0) != d4)
       return Bad("source_spec disagrees with !" + std::string(kD4Flag));
     result.sheets_ = std::move(unflagged);
-    for (auto& [id, sheet] : flagged) {
+    std::set<uint16_t> active_flagged_ids;
+    for (auto& [id, sheet] : flagged_list) {
       const auto value = values.find(sheet.flag);
       if (value == values.end())
         return Bad("!" + sheet.flag + " is not defined");
       if (!value->second)
         return Bad("!" + sheet.flag + " is not a literal integer");
-      if (*value->second != 0)
+      if (*value->second != 0 && active_flagged_ids.insert(id).second)
         result.sheets_.insert_or_assign(id, std::move(sheet));
     }
     result.world_sheets_ = std::move(world_unflagged);

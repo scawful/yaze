@@ -3,6 +3,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,7 +43,7 @@ class ProjectManagementPanel {
   void SetVersionManager(core::VersionManager* manager) {
     version_manager_ = manager;
   }
-  void SetRom(Rom* rom) { rom_ = rom; }
+  void SetRom(Rom* rom);
   void SetToastManager(ToastManager* manager) { toast_manager_ = manager; }
 
   // Callbacks for actions that need EditorManager
@@ -53,6 +54,7 @@ class ProjectManagementPanel {
   using CancelBuildCallback = std::function<void()>;
   using RunProjectCallback = std::function<void()>;
   using BrowseFolderCallback = std::function<void(const std::string& type)>;
+  using FeatureFlagsChangedCallback = std::function<void()>;
 
   void SetSwapRomCallback(SwapRomCallback cb) { swap_rom_callback_ = cb; }
   void SetReloadRomCallback(ReloadRomCallback cb) { reload_rom_callback_ = cb; }
@@ -70,6 +72,9 @@ class ProjectManagementPanel {
   }
   void SetBrowseFolderCallback(BrowseFolderCallback cb) {
     browse_folder_callback_ = cb;
+  }
+  void SetFeatureFlagsChangedCallback(FeatureFlagsChangedCallback cb) {
+    feature_flags_changed_callback_ = std::move(cb);
   }
   void SetBuildStatus(const ProjectWorkflowStatus& status) {
     build_status_ = status;
@@ -97,6 +102,9 @@ class ProjectManagementPanel {
   void DrawSnapshotHistory();
   void DrawQuickActions();
   void ReloadProjectBuffers();
+  const project::ProjectCapabilityReport& EnsureCapabilityReport();
+  void InvalidateCapabilityReport() { capability_report_dirty_ = true; }
+  void NotifyFeatureFlagsChanged();
 
   project::YazeProject* project_ = nullptr;
   core::VersionManager* version_manager_ = nullptr;
@@ -111,6 +119,7 @@ class ProjectManagementPanel {
   CancelBuildCallback cancel_build_callback_;
   RunProjectCallback run_project_callback_;
   BrowseFolderCallback browse_folder_callback_;
+  FeatureFlagsChangedCallback feature_flags_changed_callback_;
 
   // Snapshot creation UI state
   char snapshot_message_[256] = {};
@@ -135,6 +144,12 @@ class ProjectManagementPanel {
   ProjectWorkflowStatus build_status_;
   ProjectWorkflowStatus run_status_;
   workflow::BuildLogView build_log_view_;
+
+  std::optional<project::ProjectCapabilityReport> capability_report_;
+  const project::YazeProject* capability_report_project_ = nullptr;
+  const Rom* capability_report_rom_ = nullptr;
+  std::string capability_report_signature_;
+  bool capability_report_dirty_ = true;
 };
 
 }  // namespace editor

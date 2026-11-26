@@ -29,12 +29,22 @@
 #include "core/native_save_receipt.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
+#include "rom/expanded_tables_descriptor.h"
+#include "rom/rom.h"
+#include "rom/snes.h"
 #include "util/file_util.h"
 #include "util/json.h"
 #include "util/log.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
 #include "yaze_config.h"
+#include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/custom_object_authoring.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_layout.h"
+#include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/resource_labels.h"
 
 #if defined(YAZE_WITH_Z3DK) && __has_include("z3dk_core/config.h")
@@ -3290,6 +3300,128 @@ std::string YazeProject::OverworldFlightPathsPath() const {
   return {};
 }
 
+std::string YazeProject::ResolveConfiguredOutputRomPath() const {
+  namespace fs = std::filesystem;
+  const auto is_regular_file = [](const fs::path& path) {
+    std::error_code ec;
+    return !path.empty() && fs::is_regular_file(path, ec) && !ec;
+  };
+  const auto same_file = [](const fs::path& lhs, const fs::path& rhs) {
+    if (lhs.empty() || rhs.empty()) {
+      return false;
+    }
+    if (lhs.lexically_normal() == rhs.lexically_normal()) {
+      return true;
+    }
+    std::error_code ec;
+    return fs::equivalent(lhs, rhs, ec) && !ec;
+  };
+
+  const fs::path active_rom_path =
+      rom_filename.empty() ? fs::path{}
+                           : fs::path(GetAbsolutePath(rom_filename));
+
+  auto accept_candidate = [&](const fs::path& raw_path) -> std::string {
+    fs::path candidate = raw_path.lexically_normal();
+    if (!is_regular_file(candidate)) {
+      return {};
+    }
+    if (!active_rom_path.empty() && same_file(candidate, active_rom_path)) {
+      return {};
+    }
+    candidate.make_preferred();
+    return candidate.string();
+  };
+
+  if (hack_manifest.loaded()) {
+    const auto& pipeline = hack_manifest.build_pipeline();
+    if (!pipeline.patched_rom.empty()) {
+      bool manifest_matches_project = true;
+      if (!pipeline.dev_rom.empty() && !active_rom_path.empty()) {
+        const fs::path manifest_dev(GetAbsolutePath(pipeline.dev_rom));
+        if (is_regular_file(manifest_dev) && is_regular_file(active_rom_path) &&
+            !same_file(manifest_dev, active_rom_path)) {
+          manifest_matches_project = false;
+        }
+      }
+      if (manifest_matches_project) {
+        if (auto found =
+                accept_candidate(GetAbsolutePath(pipeline.patched_rom));
+            !found.empty()) {
+          return found;
+        }
+        if (!hack_manifest_file.empty()) {
+          const fs::path manifest_dir =
+              fs::path(GetAbsolutePath(hack_manifest_file)).parent_path();
+          if (auto found =
+                  accept_candidate(manifest_dir / pipeline.patched_rom);
+              !found.empty()) {
+            return found;
+          }
+        }
+        if (!code_folder.empty()) {
+          const fs::path code_dir(GetAbsolutePath(code_folder));
+          if (auto found = accept_candidate(code_dir / pipeline.patched_rom);
+              !found.empty()) {
+            return found;
+          }
+        }
+      }
+    }
+  }
+
+  if (!build_target.empty()) {
+    if (auto found = accept_candidate(GetAbsolutePath(build_target));
+        !found.empty()) {
+      return found;
+    }
+  }
+
+  if (!output_folder.empty()) {
+    const fs::path output_dir(GetAbsolutePath(output_folder));
+    std::error_code dir_ec;
+    if (fs::is_directory(output_dir, dir_ec) && !dir_ec) {
+      if (!symbols_filename.empty()) {
+        const std::string stem = fs::path(symbols_filename).stem().string();
+        if (!stem.empty()) {
+          for (const char* ext : {".sfc", ".smc"}) {
+            if (auto found = accept_candidate(output_dir / (stem + ext));
+                !found.empty()) {
+              return found;
+            }
+          }
+        }
+      }
+      if (!name.empty()) {
+        for (const char* ext : {".sfc", ".smc"}) {
+          if (auto found = accept_candidate(output_dir / (name + ext));
+              !found.empty()) {
+            return found;
+          }
+        }
+      }
+      std::vector<std::string> rom_candidates;
+      for (const auto& entry : fs::directory_iterator(output_dir, dir_ec)) {
+        if (dir_ec || !entry.is_regular_file(dir_ec)) {
+          continue;
+        }
+        const std::string ext = ToLowerCopy(entry.path().extension().string());
+        if (ext != ".sfc" && ext != ".smc") {
+          continue;
+        }
+        if (auto found = accept_candidate(entry.path()); !found.empty()) {
+          rom_candidates.push_back(std::move(found));
+        }
+      }
+      if (rom_candidates.size() == 1) {
+        return rom_candidates.front();
+      }
+    }
+  }
+
+  return {};
+}
+
 bool YazeProject::IsEmpty() const {
   return name.empty() && rom_filename.empty() && code_folder.empty();
 }
@@ -3907,6 +4039,368 @@ void ApplyCapabilityTier(ProjectCapabilityTier tier,
     default:
       break;
   }
+}
+
+namespace {
+
+void AppendCapabilityEvidence(DetectedCapabilityStatus* status,
+                              std::string_view item) {
+  if (status == nullptr || item.empty()) {
+    return;
+  }
+  if (status->evidence.empty()) {
+    status->evidence = std::string(item);
+  } else if (status->evidence.find(item) == std::string::npos) {
+    status->evidence += "; ";
+    status->evidence += item;
+  }
+}
+
+zelda3::OverworldLayoutOptions BuildOverworldLayoutOptionsForProject(
+    const YazeProject& project) {
+  zelda3::OverworldLayoutOptions options =
+      zelda3::OverworldLayoutOptions::Defaults();
+  options.address_overrides = project.rom_address_overrides;
+  const auto& overrides = project.rom_address_overrides;
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldExpandedPtrMarker)) {
+    options.expanded_ptr_marker_pc = static_cast<int>(*v);
+  }
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldExpandedPtrMagic)) {
+    options.expanded_ptr_magic = static_cast<uint8_t>(*v);
+  }
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldExpandedPtrHigh)) {
+    options.expanded_ptr_high_pc = static_cast<int>(*v);
+  }
+  if (auto v =
+          overrides.GetAddress(core::RomAddressKey::kOverworldExpandedPtrLow)) {
+    options.expanded_ptr_low_pc = static_cast<int>(*v);
+  }
+  if (auto v =
+          overrides.GetAddress(core::RomAddressKey::kOverworldMap16Expanded)) {
+    options.map16_expanded_pc = static_cast<int>(*v);
+  }
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldMap32TrExpanded)) {
+    options.map32_tr_expanded_pc = static_cast<int>(*v);
+  }
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldMap32BlExpanded)) {
+    options.map32_bl_expanded_pc = static_cast<int>(*v);
+  }
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldMap32BrExpanded)) {
+    options.map32_br_expanded_pc = static_cast<int>(*v);
+  }
+  if (auto v = overrides.GetAddress(
+          core::RomAddressKey::kOverworldEntranceFlagExpanded)) {
+    options.entrance_expanded_flag_pc = static_cast<int>(*v);
+  }
+  return options;
+}
+
+void InspectRomCapabilitiesIntoReport(
+    const Rom& rom, bool is_output_rom, const std::string& label_prefix,
+    const YazeProject& project,
+    const zelda3::OverworldLayoutOptions& layout_options,
+    ProjectCapabilityReport* report) {
+  if (!rom.is_loaded() || report == nullptr) {
+    return;
+  }
+
+  auto mark_rom = [&](DetectedCapabilityStatus* status,
+                      std::string_view detail) {
+    if (is_output_rom) {
+      status->detected_in_output_rom = true;
+    } else {
+      status->detected_in_rom = true;
+    }
+    AppendCapabilityEvidence(
+        status, label_prefix.empty()
+                    ? std::string(detail)
+                    : absl::StrFormat("%s: %s", label_prefix, detail));
+  };
+
+  const auto ow_version = zelda3::OverworldVersionHelper::GetVersion(rom);
+  const auto ow_layout = zelda3::InspectOverworldLayout(rom, layout_options);
+  if (ow_version != zelda3::OverworldVersion::kVanilla) {
+    mark_rom(&report->custom_overworld,
+             zelda3::OverworldVersionHelper::GetVersionName(ow_version));
+  } else if (ow_layout.lyra_layout.presence ==
+             rom::LyraLayoutPresence::kValid) {
+    mark_rom(&report->custom_overworld, "native overworld descriptor");
+  }
+
+  if (ow_layout.lyra_layout.presence == rom::LyraLayoutPresence::kValid &&
+      ow_layout.lyra_layout.capacity >= zelda3::kExpandedMapCount) {
+    mark_rom(&report->special_world_expansion,
+             "192-area special overworld descriptor");
+  } else if (ow_layout.has_validated_ea_tail()) {
+    mark_rom(&report->special_world_expansion, "validated EA 192-area tail");
+  }
+
+  constexpr uint32_t kExpandedSheetReaderSnes = 0x00E78F;
+  const uint32_t sheet_reader_pc = SnesToPc(kExpandedSheetReaderSnes);
+  const auto window_or = zelda3::ResolveGfxSheetWindowLayout(rom);
+  if (window_or.ok() && window_or->has_value()) {
+    mark_rom(&report->expanded_graphics_sheets,
+             "per-world $DF-$FE window (OOSG)");
+  } else if (sheet_reader_pc < rom.size() &&
+             rom.data()[sheet_reader_pc] == 0x22) {
+    mark_rom(&report->expanded_graphics_sheets,
+             "expanded bank $23 sheet reader");
+  }
+
+  if (ow_layout.has_expanded_entrances) {
+    if (ow_layout.has_expanded_tables && ow_layout.expanded_tables &&
+        ow_layout.expanded_tables->has_ow_entrances_256()) {
+      mark_rom(&report->expanded_entrances, "OOSX 256 entrances");
+    } else {
+      mark_rom(&report->expanded_entrances, "expanded entrance table");
+    }
+  }
+
+  const auto wall_kit_or = zelda3::LoadWallKitMetadata(rom);
+  if (wall_kit_or.ok() && wall_kit_or->has_value()) {
+    mark_rom(&report->compiled_wall_kits, "WKPM dispatch metadata");
+  }
+
+  if (rom.size() >= static_cast<size_t>(zelda3::kWaterFillTableEnd)) {
+    const uint8_t header = rom.data()[zelda3::kWaterFillTableStart];
+    const uint8_t zone_count = header & 0x7Fu;
+    if (header != 0xFF && zone_count > 0 &&
+        1u + static_cast<size_t>(zone_count) * 4u <=
+            static_cast<size_t>(zelda3::kWaterFillTableReservedSize)) {
+      mark_rom(&report->water_fill_zones,
+               absl::StrFormat("%u water fill zone(s)", zone_count));
+    }
+  }
+
+  zelda3::CustomObjectManager::State obj_state;
+  if (!project.custom_objects_folder.empty()) {
+    obj_state.base_path =
+        project.GetAbsolutePath(project.custom_objects_folder);
+  }
+  obj_state.custom_file_map = project.custom_object_files;
+  const zelda3::CustomObjectManager::State* state_ptr =
+      (!obj_state.base_path.empty() && obj_state.custom_file_map.contains(0x32))
+          ? &obj_state
+          : nullptr;
+  auto obj32_or =
+      zelda3::CustomObjectManager::InspectCompiledObject32Slots(rom, state_ptr);
+  if (!obj32_or.ok() && state_ptr != nullptr) {
+    obj32_or =
+        zelda3::CustomObjectManager::InspectCompiledObject32Slots(rom, nullptr);
+  }
+  if (obj32_or.ok()) {
+    if (is_output_rom) {
+      report->object32_compiled_in_output_rom = true;
+    } else {
+      report->object32_compiled_in_rom = true;
+    }
+    report->object32_detected_slots =
+        std::max(report->object32_detected_slots, *obj32_or);
+    mark_rom(&report->custom_objects,
+             absl::StrFormat("compiled 0x32 handler (%d slots)", *obj32_or));
+  }
+}
+
+}  // namespace
+
+ProjectCapabilityReport InspectProjectCapabilities(const YazeProject& project,
+                                                   const Rom* active_rom,
+                                                   const Rom* output_rom) {
+  ProjectCapabilityReport report;
+  const auto& flags = project.feature_flags;
+  report.custom_overworld.opted_in = flags.overworld.kLoadCustomOverworld;
+  report.special_world_expansion.opted_in =
+      flags.overworld.kEnableSpecialWorldExpansion;
+  report.expanded_graphics_sheets.opted_in =
+      flags.kEnableExpandedGraphicsSheets;
+  report.expanded_entrances.opted_in = flags.kEnableExpandedEntrances;
+  report.expanded_transports.opted_in = flags.kEnableExpandedTransports;
+  report.compiled_wall_kits.opted_in = flags.kEnableCompiledWallKits;
+  report.custom_objects.opted_in = flags.kEnableCustomObjects;
+  report.dungeon_collision.opted_in = flags.dungeon.kSaveCollision;
+  report.water_fill_zones.opted_in = flags.dungeon.kSaveWaterFillZones;
+
+  if (!project.rom_filename.empty()) {
+    report.active_rom_path = project.GetAbsolutePath(project.rom_filename);
+  } else if (active_rom != nullptr && !active_rom->filename().empty()) {
+    report.active_rom_path = active_rom->filename();
+  }
+  report.output_rom_path =
+      (output_rom != nullptr && !output_rom->filename().empty())
+          ? output_rom->filename()
+          : project.ResolveConfiguredOutputRomPath();
+
+  auto mark_project = [](DetectedCapabilityStatus* status,
+                         std::string_view detail) {
+    status->detected_in_project = true;
+    AppendCapabilityEvidence(status, detail);
+  };
+
+  if (project.hack_manifest.loaded()) {
+    mark_project(&report.custom_overworld, "hack_manifest.json");
+  }
+  if (!project.overworld_shape_presets.empty()) {
+    mark_project(&report.custom_overworld, "shape_presets");
+  }
+  if (!project.lyra_terrain_file.empty()) {
+    mark_project(&report.special_world_expansion, "terrain descriptor file");
+  }
+  if (project.hack_manifest.graphics_sheet_window().has_value()) {
+    mark_project(&report.expanded_graphics_sheets, "hack_manifest OOSG window");
+  }
+  if (project.hack_manifest.graphics_sheet_layout().pointer_layout &&
+      project.hack_manifest.graphics_sheet_layout()
+              .pointer_layout->usable_sheet_count > 223) {
+    mark_project(&report.expanded_graphics_sheets,
+                 "hack_manifest >223 sheet table");
+  }
+  if (!project.graphics_sheets.source_spec.empty()) {
+    mark_project(&report.expanded_graphics_sheets, "source_sprite_sheets");
+  }
+  if (!project.overworld_graphics_preview.empty()) {
+    mark_project(&report.expanded_graphics_sheets, "graphics preview");
+  }
+  if (project.rom_address_overrides
+          .GetAddress(core::RomAddressKey::kOverworldEntranceMapExpanded)
+          .has_value() ||
+      project.rom_address_overrides
+          .GetAddress(core::RomAddressKey::kOverworldEntranceFlagExpanded)
+          .has_value()) {
+    mark_project(&report.expanded_entrances, "entrance address overrides");
+  }
+  if (!project.OverworldFlightPathsPath().empty()) {
+    mark_project(&report.expanded_transports,
+                 project.overworld_flight_paths.empty()
+                     ? "magic_bean_spots.json"
+                     : "overworld_flight_paths");
+  }
+  if (!project.dungeon_tile_patterns.empty()) {
+    mark_project(&report.compiled_wall_kits, "dungeon_tile_patterns");
+  }
+  if (!project.custom_object_files.empty() ||
+      !project.custom_objects_folder.empty()) {
+    mark_project(&report.custom_objects, "custom_objects mapping/folder");
+  }
+  if (!project.code_folder.empty()) {
+    const auto tables = zelda3::LoadCustomObjectHandlerSource(
+        project.GetAbsolutePath(project.code_folder));
+    if (tables.ok()) {
+      if (const auto* table32 = tables->Find(0x32)) {
+        const int count = static_cast<int>(table32->entries.size());
+        report.object32_detected_slots =
+            std::max(report.object32_detected_slots, count);
+        mark_project(
+            &report.custom_objects,
+            absl::StrFormat("object_handler.asm 0x32 (%d slots)", count));
+      }
+    }
+  }
+  if (!project.custom_collision_json.empty()) {
+    mark_project(&report.dungeon_collision, "custom_collision_json");
+  }
+
+  const auto layout_options = BuildOverworldLayoutOptionsForProject(project);
+  Rom loaded_active_rom;
+  const Rom* resolved_active = active_rom;
+  if (resolved_active == nullptr && !report.active_rom_path.empty()) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(report.active_rom_path, ec) && !ec) {
+      Rom::LoadOptions load_opts;
+      load_opts.load_resource_labels = false;
+      if (loaded_active_rom.LoadFromFile(report.active_rom_path, load_opts)
+              .ok()) {
+        resolved_active = &loaded_active_rom;
+      }
+    }
+  }
+  if (resolved_active != nullptr && resolved_active->is_loaded()) {
+    const std::string active_name =
+        report.active_rom_path.empty()
+            ? std::string("ROM")
+            : std::filesystem::path(report.active_rom_path).filename().string();
+    InspectRomCapabilitiesIntoReport(*resolved_active, /*is_output_rom=*/false,
+                                     active_name, project, layout_options,
+                                     &report);
+  }
+
+  Rom loaded_output_rom;
+  const Rom* resolved_output = output_rom;
+  if (resolved_output == nullptr && !report.output_rom_path.empty()) {
+    bool same_as_active = false;
+    if (!report.active_rom_path.empty()) {
+      std::error_code ec;
+      same_as_active =
+          std::filesystem::path(report.output_rom_path).lexically_normal() ==
+              std::filesystem::path(report.active_rom_path)
+                  .lexically_normal() ||
+          (std::filesystem::equivalent(report.output_rom_path,
+                                       report.active_rom_path, ec) &&
+           !ec);
+    }
+    std::error_code ec;
+    if (!same_as_active &&
+        std::filesystem::is_regular_file(report.output_rom_path, ec) && !ec) {
+      Rom::LoadOptions load_opts;
+      load_opts.load_resource_labels = false;
+      if (loaded_output_rom.LoadFromFile(report.output_rom_path, load_opts)
+              .ok()) {
+        resolved_output = &loaded_output_rom;
+      }
+    }
+  }
+  if (resolved_output != nullptr && resolved_output->is_loaded()) {
+    const std::string output_name =
+        report.output_rom_path.empty()
+            ? std::string("output ROM")
+            : std::filesystem::path(report.output_rom_path).filename().string();
+    InspectRomCapabilitiesIntoReport(*resolved_output, /*is_output_rom=*/true,
+                                     output_name, project, layout_options,
+                                     &report);
+  }
+
+  report.opted_in_tier = InferCapabilityTier(project.feature_flags);
+  core::FeatureFlags::Flags effective_flags = project.feature_flags;
+  SyncFeatureFlagsToDetectedCapabilities(report, &effective_flags);
+  report.effective_tier = InferCapabilityTier(effective_flags);
+  return report;
+}
+
+int SyncFeatureFlagsToDetectedCapabilities(
+    const ProjectCapabilityReport& report, core::FeatureFlags::Flags* flags) {
+  if (flags == nullptr) {
+    return 0;
+  }
+  int changed = 0;
+  auto enable_if_detected = [&](const DetectedCapabilityStatus& status,
+                                bool* flag) {
+    if (status.detected() && !*flag) {
+      *flag = true;
+      ++changed;
+    }
+  };
+  enable_if_detected(report.custom_overworld,
+                     &flags->overworld.kLoadCustomOverworld);
+  enable_if_detected(report.special_world_expansion,
+                     &flags->overworld.kEnableSpecialWorldExpansion);
+  enable_if_detected(report.expanded_graphics_sheets,
+                     &flags->kEnableExpandedGraphicsSheets);
+  enable_if_detected(report.expanded_entrances,
+                     &flags->kEnableExpandedEntrances);
+  enable_if_detected(report.expanded_transports,
+                     &flags->kEnableExpandedTransports);
+  enable_if_detected(report.compiled_wall_kits,
+                     &flags->kEnableCompiledWallKits);
+  enable_if_detected(report.custom_objects, &flags->kEnableCustomObjects);
+  enable_if_detected(report.dungeon_collision, &flags->dungeon.kSaveCollision);
+  enable_if_detected(report.water_fill_zones,
+                     &flags->dungeon.kSaveWaterFillZones);
+  return changed;
 }
 
 // ProjectManager Implementation

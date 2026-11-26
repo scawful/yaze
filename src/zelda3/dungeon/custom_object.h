@@ -234,6 +234,18 @@ class CustomObjectManager {
   // capacity (at least 11). On mismatch, clears any non-prison expansion.
   absl::StatusOr<int> AdmitCompiledObject32Slots(const Rom& rom);
 
+  // Inspects a ROM's compiled 0x32 dispatch handler and returns its slot count
+  // without mutating active manager state. When `state` has a 0x32 mapping and
+  // base_path, also verifies payload bytes match the configured .bin files.
+  static absl::StatusOr<int> InspectCompiledObject32Slots(
+      const Rom& rom, const State* state = nullptr);
+
+  // Source-bound admission for 0x32 subtypes beyond the 11 built-in defaults,
+  // verified against `CustomObjectHandler2` in object_handler.asm plus
+  // matching configured project entries and loadable .bin payloads.
+  absl::StatusOr<int> AdmitSourceDeclaredObject32Slots(
+      const std::vector<std::string>& source_filenames);
+
   // Source-bound admission for 0x31/0x54 subtypes beyond the built-in lists.
   // `source_filenames` is the subtype-ordered incbin list parsed from the
   // project's object_handler.asm. The active file list must match it on every
