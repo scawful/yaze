@@ -5572,6 +5572,8 @@ TEST_F(EditorControlRomSwapTest, SwapsExactBytesAndReopensPreservedProject) {
       (temp_dir_.path / "." / "current.sfc").string();
   const auto response = Execute(request);
   ASSERT_EQ(response["status"], "ok") << response.dump();
+  EXPECT_EQ(response["rom_path"], candidate_path_.string());
+  EXPECT_EQ(response["rom_sha256"], request["candidate_sha256"]);
   EXPECT_EQ(response["state"]["rom_path"], candidate_path_.string());
   EXPECT_EQ(response["state"]["rom_sha256"], request["candidate_sha256"]);
   EXPECT_EQ(response["state"]["session_id"], session_id);

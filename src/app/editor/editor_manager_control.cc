@@ -390,6 +390,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                std::string(status.message()));
         } else if (!landed) {
           fail(422, "ROM swap did not land the candidate");
+        } else {
+          response["rom_path"] = swapped->filename();
+          response["rom_sha256"] = candidate_sha256;
         }
       }
     } else if (command == "overworld.stencil.apply") {
