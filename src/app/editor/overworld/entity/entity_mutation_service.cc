@@ -30,6 +30,7 @@ std::string DescribeTailMapEntityLimitation(bool native_special_layout) {
 TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
                                           int map_id) {
   TailMapEntityCensus census;
+  census.holes_merged = overworld.holes_merged_with_entrances();
   for (const auto& entrance : overworld.entrances()) {
     if (entrance.deleted || entrance.map_id_ != map_id) {
       continue;

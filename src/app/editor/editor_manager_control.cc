@@ -878,6 +878,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           const TailMapEntityCensus census =
               CensusTailMapEntities(overworld->overworld(), map_id);
           response["map_id"] = map_id;
+          response["holes_merged"] = census.holes_merged;
           response["editor_map_id"] = overworld->current_map_id();
           response["matches_editor_map"] =
               overworld->current_map_id() == map_id;

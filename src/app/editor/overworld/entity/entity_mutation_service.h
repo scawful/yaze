@@ -58,6 +58,8 @@ struct TailMapEntityCensus {
   int sprites_beginning = 0;
   int sprites_pendants = 0;
   int sprites_crystals = 0;
+  // True when live holes are entrance rows and the legacy hole table is ignored.
+  bool holes_merged = false;
   std::vector<TailMapEntityRef> entrance_list;
   std::vector<TailMapEntityRef> hole_list;
   std::vector<TailMapEntityRef> exit_list;

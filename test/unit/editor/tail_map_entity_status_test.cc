@@ -72,6 +72,7 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   const TailMapEntityCensus census = CensusTailMapEntities(overworld, 0xA0);
   EXPECT_EQ(census.entrances, 1);
   EXPECT_EQ(census.holes, 2);
+  EXPECT_FALSE(census.holes_merged);
   EXPECT_EQ(census.exits, 1);
   EXPECT_EQ(census.sprites, 2);
   EXPECT_EQ(census.sprites_beginning, 1);

@@ -789,6 +789,12 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
             tr("Sprites: Beginning %d   Pendants %d   Crystals %d"),
             census.sprites_beginning, census.sprites_pendants,
             census.sprites_crystals);
+        if (census.holes_merged) {
+          ImGui::TextWrapped(
+              "%s",
+              tr("Holes are entrance rows flagged as holes. The legacy hole "
+                 "table is not counted."));
+        }
       }
     }
     ImGui::Separator();
