@@ -46,6 +46,7 @@
 #include "core/custom_gfx_wall_kit.h"
 #include "core/project.h"
 #include "core/project_editor_lock.h"
+#include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
