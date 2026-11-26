@@ -1033,8 +1033,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       }
     } else if (command == "message.read") {
       const int message_id = RequireStrictIntArg(body, "message_id");
-      if (message_id < 0) {
-        fail(400, "message_id must be >= 0");
+      if (message_id < 0 || message_id > 0xFFFF) {
+        fail(400, "message_id must be in 0..65535");
       } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
         fail(409, "No ROM loaded");
       } else {
