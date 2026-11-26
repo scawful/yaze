@@ -912,7 +912,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
       const bool tint_header = group.is_dungeon_group || group.has_custom_color;
       std::optional<gui::StyleColorGuard> header_guard;
       if (tint_header) {
-        header_guard.emplace(std::initializer_list<std::pair<ImGuiCol, ImVec4>>{
+        header_guard.emplace(std::initializer_list<gui::StyleColorGuard::Entry>{
             {ImGuiCol_Header,
              ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.22f)},
             {ImGuiCol_HeaderHovered,
