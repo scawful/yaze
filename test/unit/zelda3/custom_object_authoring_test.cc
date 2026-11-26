@@ -189,6 +189,37 @@ class CustomObjectAuthoringTest : public ::testing::Test {
   fs::path root_;
 };
 
+TEST_F(CustomObjectAuthoringTest, LoadsHandler3FromThePrisonObjectFile) {
+  const fs::path dungeons = code_folder() / "Dungeons";
+  ASSERT_TRUE(fs::create_directories(dungeons / "Objects"));
+  WriteString(dungeons / "Objects" / "object_handler.asm",
+              "org $01B30B\n"
+              "ExpandedObject3:\n"
+              "  JSL CustomObjectHandler3\n"
+              "  RTS\n");
+  WriteString(dungeons / "d3_prison_objects.asm",
+              "CustomObjectHandler3:\n"
+              "{\n"
+              "  RTL\n"
+              ".ObjOffset\n"
+              "  dw .PrisonTable-.ObjData\n"
+              "  dw .MinishWallHole-.ObjData\n"
+              ".ObjData\n"
+              "  .PrisonTable\n"
+              "    incbin Objects/Data/prison_table.bin\n"
+              "  .MinishWallHole\n"
+              "    incbin Objects/Data/minish_wall_hole.bin\n"
+              "}\n");
+  auto tables = LoadCustomObjectHandlerSource(code_folder());
+  ASSERT_TRUE(tables.ok()) << tables.status();
+  const auto* table = tables->Find(0x6E);
+  ASSERT_NE(table, nullptr);
+  const auto names = CustomObjectSourceFilenames(*table);
+  ASSERT_EQ(names.size(), 2u);
+  EXPECT_EQ(names[0], "prison_table.bin");
+  EXPECT_EQ(names[1], "minish_wall_hole.bin");
+}
+
 TEST(CustomObjectAuthoringParseTest, ReadsCustomObjectHandler3AsObject6E) {
   const char* source =
       "CustomObjectHandler3:\n"
@@ -218,6 +249,30 @@ TEST(CustomObjectAuthoringParseTest, ReadsCustomObjectHandler3AsObject6E) {
   EXPECT_EQ(names[0], "prison_table.bin");
   EXPECT_EQ(names[1], "minish_wall_hole.bin");
   EXPECT_EQ(names[2], "sky_crack.bin");
+}
+
+TEST(CustomObjectAuthoringParseTest, NestedIncbinsKeepTheFileName) {
+  const char* source =
+      "CustomObjectHandler3:\n"
+      "{\n"
+      ".ObjOffset\n"
+      "  dw .PrisonTable-.ObjData\n"
+      "  dw .MinishWallHole-.ObjData\n"
+      ".ObjData\n"
+      "  .PrisonTable\n"
+      "    incbin Objects/Data/prison_table.bin\n"
+      "  .MinishWallHole\n"
+      "    incbin Objects/Data/minish_wall_hole.bin\n"
+      "}\n";
+  auto tables = ParseCustomObjectHandlerSource(source);
+  ASSERT_TRUE(tables.ok()) << tables.status();
+  const auto* table = tables->Find(0x6E);
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->incbin_prefix, "Objects/Data/");
+  const auto names = CustomObjectSourceFilenames(*table);
+  ASSERT_EQ(names.size(), 2u);
+  EXPECT_EQ(names[0], "prison_table.bin");
+  EXPECT_EQ(names[1], "minish_wall_hole.bin");
 }
 
 TEST(CustomObjectAuthoringParseTest, ReadsAllThreeOracleTables) {

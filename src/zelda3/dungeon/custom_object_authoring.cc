@@ -363,7 +363,7 @@ absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
       entry.label = dws[s].label;
       entry.incbin_path = match->second;
       entry.filename = entry.incbin_path;
-      const size_t slash = entry.incbin_path.find('/');
+      const size_t slash = entry.incbin_path.rfind('/');
       if (slash != std::string::npos) {
         table.incbin_prefix = entry.incbin_path.substr(0, slash + 1);
         entry.filename = entry.incbin_path.substr(slash + 1);
@@ -731,7 +731,24 @@ absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
     const fs::path& code_folder) {
   ASSIGN_OR_RETURN(auto text,
                    ReadText(CustomObjectHandlerSourcePath(code_folder)));
-  return ParseCustomObjectHandlerSource(text);
+  ASSIGN_OR_RETURN(auto tables, ParseCustomObjectHandlerSource(text));
+  // Oracle's object 0x6E body is not in object_handler.asm. That file only
+  // JSLs to CustomObjectHandler3, whose table lives in d3_prison_objects.asm.
+  if (tables.Find(0x6E) != nullptr ||
+      text.find("CustomObjectHandler3") == std::string::npos) {
+    return tables;
+  }
+  const fs::path companion = code_folder / "Dungeons" / "d3_prison_objects.asm";
+  std::error_code ec;
+  if (!fs::is_regular_file(companion, ec) || ec) {
+    return tables;
+  }
+  ASSIGN_OR_RETURN(auto companion_text, ReadText(companion));
+  ASSIGN_OR_RETURN(auto extra, ParseCustomObjectHandlerSource(companion_text));
+  if (const auto* handler3 = extra.Find(0x6E)) {
+    tables.tables.push_back(*handler3);
+  }
+  return tables;
 }
 
 std::vector<std::string> CustomObjectSourceFilenames(

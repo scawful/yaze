@@ -210,7 +210,8 @@ struct CustomObjectSourceApplyResult {
 absl::StatusOr<CustomObjectSourceApplyResult> ApplyCustomObjectSourcePatch(
     const CustomObjectSourceApplyRequest& request);
 
-// Reads and parses <code_folder>/Dungeons/Objects/object_handler.asm.
+// Reads <code_folder>/Dungeons/Objects/object_handler.asm. When that file
+// only names CustomObjectHandler3, also reads Dungeons/d3_prison_objects.asm.
 absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
     const std::filesystem::path& code_folder);
 
