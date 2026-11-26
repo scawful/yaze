@@ -6554,6 +6554,7 @@ TEST_F(EditorControlRomSwapTest,
   const auto wk_clear = Execute(
       {{"command", "wall_kit.preview"}, {"room_id", 0x12}, {"clear", true}});
   ASSERT_EQ(wk_clear["http_status"], 200) << wk_clear.dump();
+  EXPECT_TRUE(wk_clear["cleared"].get<bool>());
   EXPECT_EQ(dungeon->rooms()[0x12].wall_kit_preview_mode(),
             zelda3::Room::WallKitPreviewMode::kAuto);
   EXPECT_EQ(wk_clear["preview_mode"], "auto");

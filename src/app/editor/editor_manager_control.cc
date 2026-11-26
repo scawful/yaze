@@ -1342,7 +1342,6 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           zelda3::Room& room = dungeon->rooms()[room_id];
           if (clear) {
             zelda3::ClearWallKitPreviewFromRoom(room);
-            response["cleared"] = true;
           } else if (!kit_id.empty()) {
             if (!current_project_.project_opened()) {
               fail(409, "No project opened for kit_id lookup");
@@ -1449,6 +1448,21 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 break;
             }
             response["preview_mode"] = preview_mode;
+            if (clear) {
+              if (room.wall_kit_preview_mode() !=
+                      zelda3::Room::WallKitPreviewMode::kAuto ||
+                  room.custom_wall_profile_override().has_value()) {
+                fail(422, "Wall kit preview did not clear");
+              } else {
+                response["cleared"] = true;
+              }
+            } else if (kit_id.empty() && profile_id.has_value() &&
+                       (room.wall_kit_preview_mode() !=
+                            zelda3::Room::WallKitPreviewMode::kForcedProfile ||
+                        room.forced_wall_kit_profile_id() !=
+                            static_cast<uint8_t>(*profile_id))) {
+              fail(422, "Wall kit preview did not force the requested profile");
+            }
           }
         }
       }
