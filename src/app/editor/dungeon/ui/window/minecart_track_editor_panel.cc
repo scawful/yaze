@@ -38,6 +38,18 @@ constexpr int kTrackSlotCount = static_cast<int>(kMinecartTrackSlotCount);
 constexpr int kDefaultTrackRoom = 0x89;
 constexpr int kDefaultTrackX = 0x1300;
 constexpr int kDefaultTrackY = 0x1100;
+
+std::vector<uint16_t> InclusiveTileRange(zelda3::TrackTileType first,
+                                         zelda3::TrackTileType last) {
+  const auto begin = static_cast<uint16_t>(first);
+  const auto end = static_cast<uint16_t>(last);
+  std::vector<uint16_t> values;
+  values.reserve(static_cast<size_t>(end - begin) + 1);
+  for (uint16_t tile = begin; tile <= end; ++tile) {
+    values.push_back(tile);
+  }
+  return values;
+}
 #if defined(__EMSCRIPTEN__)
 constexpr bool kSourcePublishingAvailable = false;
 #else
@@ -797,23 +809,24 @@ void MinecartTrackEditorPanel::RebuildAuditCache(bool include_unmaterialized) {
   if (project_ && !project_->dungeon_overlay.track_tiles.empty()) {
     apply_list(track_tiles, project_->dungeon_overlay.track_tiles);
   } else {
-    std::vector<uint16_t> default_track_tiles;
-    for (uint16_t tile = 0xB0; tile <= 0xBE; ++tile) {
-      default_track_tiles.push_back(tile);
-    }
-    apply_list(track_tiles, default_track_tiles);
+    apply_list(track_tiles,
+               InclusiveTileRange(zelda3::TrackTileType::HorizStraight,
+                                  zelda3::TrackTileType::TJuncWest));
   }
 
   if (project_ && !project_->dungeon_overlay.track_stop_tiles.empty()) {
     apply_list(stop_tiles, project_->dungeon_overlay.track_stop_tiles);
   } else {
-    apply_list(stop_tiles, {0xB7, 0xB8, 0xB9, 0xBA});
+    apply_list(stop_tiles, InclusiveTileRange(zelda3::TrackTileType::StopNorth,
+                                              zelda3::TrackTileType::StopEast));
   }
 
   if (project_ && !project_->dungeon_overlay.track_switch_tiles.empty()) {
     apply_list(switch_tiles, project_->dungeon_overlay.track_switch_tiles);
   } else {
-    apply_list(switch_tiles, {0xD0, 0xD1, 0xD2, 0xD3});
+    apply_list(switch_tiles,
+               InclusiveTileRange(zelda3::TrackTileType::SwitchTL,
+                                  zelda3::TrackTileType::SwitchBR));
   }
 
   std::vector<uint16_t> track_object_ids = {0x31};
