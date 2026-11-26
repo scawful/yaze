@@ -31,6 +31,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -762,11 +763,11 @@ bool SpriteDirectoryView::ShouldShowHoverDetails() const {
 }
 
 void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
-  ImGui::SetNextItemWidth(220.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(220.0f));
   ImGui::InputTextWithHint("##sprite_directory_filter",
                            tr("Filter: ID, name, label, note"), &filter_);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(130.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(130.0f));
   ImGui::Combo("##sprite_directory_status", &status_filter_,
                kStatusFilters.data(), static_cast<int>(kStatusFilters.size()));
   ImGui::SameLine();
@@ -833,17 +834,22 @@ void SpriteDirectoryView::DrawTable() {
     return;
   ImGui::TableSetupScrollFreeze(0, 1);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed, 36.0f);
+                          ImGuiTableColumnFlags_WidthFixed,
+                          gui::ScaledPx(36.0f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
                           ImGuiTableColumnFlags_WidthStretch);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed, 80.0f);
+                          ImGuiTableColumnFlags_WidthFixed,
+                          gui::ScaledPx(80.0f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Placed"), "placed").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed, 52.0f);
+                          ImGuiTableColumnFlags_WidthFixed,
+                          gui::ScaledPx(52.0f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Msgs"), "messages").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed, 40.0f);
+                          ImGuiTableColumnFlags_WidthFixed,
+                          gui::ScaledPx(40.0f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Notes"), "notes").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed, 44.0f);
+                          ImGuiTableColumnFlags_WidthFixed,
+                          gui::ScaledPx(44.0f));
   ImGui::TableHeadersRow();
 
   for (const auto& entry : entries_) {
@@ -1060,7 +1066,8 @@ void SpriteDirectoryView::DrawCapabilitiesAndSubtypes(
         ImGuiTableFlags_SizingStretchProp;
     if (ImGui::BeginTable("##sprite_subtype_table", 5, kSubFlags)) {
       ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "sub_id").c_str(),
-                              ImGuiTableColumnFlags_WidthFixed, 54.0f);
+                              ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(54.0f));
       ImGui::TableSetupColumn(gui::ColumnLabel(tr("Label"), "sub_lbl").c_str(),
                               ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableSetupColumn(
@@ -1068,7 +1075,7 @@ void SpriteDirectoryView::DrawCapabilitiesAndSubtypes(
           ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableSetupColumn(
           gui::ColumnLabel(tr("Scope"), "sub_scope").c_str(),
-          ImGuiTableColumnFlags_WidthFixed, 96.0f);
+          ImGuiTableColumnFlags_WidthFixed, gui::ScaledPx(96.0f));
       ImGui::TableSetupColumn(
           gui::ColumnLabel(tr("Notes"), "sub_notes").c_str(),
           ImGuiTableColumnFlags_WidthStretch);
@@ -1519,7 +1526,7 @@ void SpriteDirectoryView::DrawIdeas(int sprite_id,
       auto& idea = ideas[i];
       gui::IdScope idea_scope(static_cast<int>(i));
       ImGui::Separator();
-      ImGui::SetNextItemWidth(150.0f);
+      ImGui::SetNextItemWidth(gui::ScaledPx(150.0f));
       if (ImGui::BeginCombo("##kind", zelda3::SpriteIdeaKindLabel(idea.kind))) {
         for (const auto option : kIdeaKinds) {
           if (ImGui::Selectable(zelda3::SpriteIdeaKindLabel(option),
@@ -1538,7 +1545,7 @@ void SpriteDirectoryView::DrawIdeas(int sprite_id,
       ImGui::InputTextMultiline("##text", &idea.text,
                                 ImVec2(-1, ImGui::GetTextLineHeight() * 3));
       commit |= ImGui::IsItemDeactivatedAfterEdit();
-      ImGui::SetNextItemWidth(160.0f);
+      ImGui::SetNextItemWidth(gui::ScaledPx(160.0f));
       ImGui::InputTextWithHint("##author", tr("Author"), &idea.author);
       if (ImGui::IsItemDeactivatedAfterEdit()) {
         commit = true;
@@ -2158,13 +2165,20 @@ void SpriteDirectoryView::DrawOamReslicerTab(
       ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
       ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
   if (ImGui::BeginTable("##oam_entries_table", 7, kOamFlags)) {
-    ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 24.0f);
-    ImGui::TableSetupColumn("dx", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("dy", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("Tile", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-    ImGui::TableSetupColumn("H", ImGuiTableColumnFlags_WidthFixed, 28.0f);
-    ImGui::TableSetupColumn("Del", ImGuiTableColumnFlags_WidthFixed, 30.0f);
+    ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(24.0f));
+    ImGui::TableSetupColumn("dx", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(54.0f));
+    ImGui::TableSetupColumn("dy", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(54.0f));
+    ImGui::TableSetupColumn("Tile", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(54.0f));
+    ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(60.0f));
+    ImGui::TableSetupColumn("H", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(28.0f));
+    ImGui::TableSetupColumn("Del", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(30.0f));
     ImGui::TableHeadersRow();
 
     int remove_oam = -1;

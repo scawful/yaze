@@ -34,6 +34,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -1227,9 +1228,11 @@ void SpriteEditor::DrawCustomSprites() {
   if (BeginTable("##CustomSpritesTable", 3,
                  ImGuiTableFlags_Resizable | ImGuiTableFlags_Borders,
                  ImVec2(0, 0))) {
-    TableSetupColumn("Sprite Data", ImGuiTableColumnFlags_WidthFixed, 300);
+    TableSetupColumn("Sprite Data", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(300));
     TableSetupColumn("Canvas", ImGuiTableColumnFlags_WidthStretch);
-    TableSetupColumn("Tilesheets", ImGuiTableColumnFlags_WidthFixed, 280);
+    TableSetupColumn("Tilesheets", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(280));
 
     TableHeadersRow();
     TableNextRow();
