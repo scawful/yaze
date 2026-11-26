@@ -534,7 +534,7 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
         for (const auto& p : wall_manifest->profiles()) {
           if (p.name == *found_name) {
             if (kit_name.empty()) {
-              kit_name = p.kit_name;
+              kit_name = p.kit;
             }
             if (words_file.empty() && !p.words_file.empty() &&
                 resolver.has_value()) {
