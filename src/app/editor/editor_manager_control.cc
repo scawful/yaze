@@ -318,6 +318,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           } else {
             response["run_state"] = "success";
           }
+        } else if (IsCurrentProjectDirty()) {
+          fail(422, "Project save did not clear the dirty state");
         } else {
           response["saved"] = true;
         }
