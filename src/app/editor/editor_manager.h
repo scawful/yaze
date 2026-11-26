@@ -32,6 +32,7 @@
 #include "app/editor/menu/menu_orchestrator.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/menu/status_bar.h"
+#include "app/editor/menu/ui_area_annotator.h"
 #include "app/editor/session_types.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/shell/coordinator/workspace_manager.h"
@@ -173,6 +174,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     return right_drawer_manager_.get();
   }
   StatusBar* status_bar() { return &status_bar_; }
+  UiAreaAnnotator* ui_area_annotator() { return &ui_area_annotator_; }
   ToastManager* toast_manager() { return &toast_manager_; }
   FeatureHintManager* feature_hint_manager() { return &feature_hint_manager_; }
   PopupManager* popup_manager() { return popup_manager_.get(); }
@@ -814,6 +816,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void MaybeAdoptGraphicsSpecSha1OnOpen(size_t previous_session_count);
   void DrawInterface();
   void DrawSecondaryWindows();
+  void DrawUiAreaAnnotatorOverlay();
   void UpdateSystemUIs();
   void RunEmulator();
   void RefreshHackWorkflowBackend();
@@ -941,6 +944,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   std::unique_ptr<RightDrawerManager>
       right_drawer_manager_;  // Right-side drawer system
   StatusBar status_bar_;      // Bottom status bar
+  UiAreaAnnotator ui_area_annotator_;
   std::unique_ptr<ActivityBar> activity_bar_;
   WorkspaceManager workspace_manager_{&toast_manager_};
 

@@ -102,21 +102,8 @@ void SetDungeonProposalLayoutMode(EditorManager& manager,
       windows.CloseWindow(sid, room_panel_id);
     }
   } else {
-    // Coordinator swaps this inline modular sequence to
-    // dungeon_editor->OpenModularRoomWorkspace(proposal.target,
-    //                                          /*lightweight=*/true)
-    // during integration.
-    dungeon_editor->SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
-    windows.CloseWindow(sid, "dungeon.workbench");
-    windows.CloseWindow(sid, DungeonEditorV2::kRoomMatrixId);
-    windows.CloseWindow(sid, "dungeon.entrance_properties");
-    windows.OpenWindow(sid, room_panel_id);
-    windows.OpenWindow(sid, DungeonEditorV2::kObjectSelectorId);
-    dungeon_editor->SelectWorkspaceRoom(proposal.target);
-    if (ImGui::GetCurrentContext() != nullptr &&
-        ImGui::GetCurrentContext()->WithinFrameScope) {
-      dungeon_editor->FocusRoom(proposal.target);
-    }
+    dungeon_editor->OpenModularRoomWorkspace(proposal.target,
+                                             /*lightweight=*/true);
   }
 
   if (windows.OpenWindow(sid, "proposal.workbench")) {

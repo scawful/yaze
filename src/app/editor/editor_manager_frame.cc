@@ -13,6 +13,7 @@
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/annotation/annotation_store_registry.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/system/emulator_runtime_policy.h"
 #include "app/editor/system/shortcut_manager.h"
 #include "app/gfx/debug/performance/performance_dashboard.h"
@@ -71,6 +72,7 @@ absl::Status EditorManager::Update() {
   ProcessInput();
   UpdateEditorState();
   DrawInterface();
+  DrawUiAreaAnnotatorOverlay();
 
   return status_;
 }
@@ -700,6 +702,16 @@ void EditorManager::DrawInterface() {
   const RootWorkspaceSwitcherConfig root_switcher_config =
       build_root_switcher_config();
   status_bar_.SetRootWorkspaceSwitcher(root_switcher_config);
+  status_bar_.SetUiAnnotateCallback([this]() {
+    if (ui_area_annotator_.is_capturing()) {
+      ui_area_annotator_.CancelCapture();
+    } else {
+      ui_area_annotator_.StartCapture();
+    }
+  });
+  status_bar_.SetUiAnnotateState(
+      ui_area_annotator_.is_capturing(),
+      static_cast<int>(ui_area_annotator_.annotations().size()));
   status_bar_.Draw();
 
   const bool activity_bar_hidden =
@@ -984,6 +996,70 @@ void EditorManager::RunEmulator() {
   } else {
     emulator_.RunFrameOnly();
   }
+}
+
+void EditorManager::DrawUiAreaAnnotatorOverlay() {
+  if (ImGui::GetCurrentContext() == nullptr ||
+      !ImGui::GetCurrentContext()->WithinFrameScope) {
+    return;
+  }
+
+  UiAnnotatorContext ctx;
+  const size_t session_id = GetCurrentSessionId();
+  ctx.active_category = window_manager_.GetActiveCategory();
+  if (current_editor_) {
+    ctx.active_editor =
+        EditorRegistry::GetEditorCategory(current_editor_->type());
+    if (current_editor_->type() == EditorType::kDungeon) {
+      if (const auto* dungeon =
+              static_cast<const DungeonEditorV2*>(current_editor_)) {
+        if (dungeon->current_room_id() >= 0) {
+          ctx.detail_context =
+              absl::StrFormat("Room $%03X", dungeon->current_room_id());
+        }
+      }
+    } else if (current_editor_->type() == EditorType::kOverworld) {
+      if (const auto* ow =
+              static_cast<const OverworldEditor*>(current_editor_)) {
+        ctx.detail_context = absl::StrFormat("Map $%02X", ow->current_map_id());
+      }
+    }
+  } else {
+    ctx.active_editor = ctx.active_category;
+  }
+
+  if (current_project_.project_opened()) {
+    ctx.project_path = current_project_.filepath;
+    const auto bundle_root =
+        project::YazeProject::ResolveBundleRoot(current_project_.filepath);
+    const std::filesystem::path base_dir =
+        bundle_root.empty()
+            ? std::filesystem::path(current_project_.filepath).parent_path()
+            : std::filesystem::path(bundle_root);
+    if (!base_dir.empty()) {
+      ctx.output_dir = base_dir / "proposals" / "ui_feedback";
+    }
+  }
+  if (const auto* rom = GetCurrentRom()) {
+    ctx.rom_path = rom->filename();
+  }
+
+  ctx.resolve_panel_display_name =
+      [this, session_id](std::string_view panel_id) -> std::string {
+    if (panel_id.empty()) {
+      return {};
+    }
+    if (const auto* desc = window_manager_.GetWindowDescriptor(
+            session_id, std::string(panel_id))) {
+      return desc->display_name;
+    }
+    return {};
+  };
+  ctx.notify_toast = [this](const std::string& msg) {
+    toast_manager_.Show(msg, ToastType::kInfo);
+  };
+
+  ui_area_annotator_.DrawOverlay(ctx);
 }
 
 }  // namespace editor
