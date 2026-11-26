@@ -337,6 +337,14 @@ class DungeonEditorV2 : public Editor {
   void ToggleWorkbenchWorkflowMode(bool show_toast = true);
   bool IsWorkbenchWorkflowEnabled() const;
 
+  // Open a modular standalone editing workspace focused on `room_id`.
+  // Exits Workbench mode, opens `dungeon.room_<room_id>` + `kObjectSelectorId`,
+  // and (when `lightweight` is true) closes `kRoomMatrixId` and navigation
+  // clutter so only the room canvas, object selector, and any open proposal
+  // window remain.
+  void OpenModularRoomWorkspace(int room_id, bool lightweight = true);
+  void QueueModularRoomWorkspace(int room_id, bool lightweight = true);
+
   // ShortcutManager runs before this editor draws. Queue destructive keyboard
   // actions so the room canvas can establish ownership for the current frame
   // before the action is evaluated.
@@ -370,6 +378,12 @@ class DungeonEditorV2 : public Editor {
     return object_selector_panel_;
   }
   DoorEditorContent* door_editor_panel() const { return door_editor_panel_; }
+  // Resolve the active editable canvas viewer for `room_id`. Returns the
+  // Workbench viewer when Workbench is active (unless the room is open in a
+  // focused standalone window), otherwise the per-room standalone viewer.
+  DungeonCanvasViewer* GetViewerForRoom(int room_id);
+  // Return (creating if needed) the per-room standalone canvas viewer.
+  DungeonCanvasViewer* GetStandaloneViewerForRoom(int room_id);
 
   /**
    * @brief Get the list of recently visited room IDs
@@ -432,6 +446,12 @@ class DungeonEditorV2 : public Editor {
   // Draw the Room Panels
   void DrawRoomPanels();
   void DrawRoomTab(int room_id);
+  bool IsRoomWindowDocked(int room_id) const;
+  void DrawStandaloneRoomActionStrip(
+      int room_id, DungeonCanvasViewer* viewer, bool show_warp_button,
+      bool is_docked, const std::function<void()>& open_workbench);
+  void ApplyCurrentRoomPalette(int room_id);
+  void DetachViewerFromPanels(const DungeonCanvasViewer* viewer);
 
   // Texture processing (critical for rendering)
   void ProcessDeferredTextures();
@@ -521,11 +541,7 @@ class DungeonEditorV2 : public Editor {
   absl::Status OpenObjectTileEditorForObject(int room_id,
                                              const zelda3::RoomObject& object);
 
-  // Helper to get or create a viewer for a specific room
-  DungeonCanvasViewer* GetViewerForRoom(int room_id);
-  // An explicitly open room panel keeps its own viewer even while the
-  // Workbench is the active workflow (for example, a pinned room panel).
-  DungeonCanvasViewer* GetStandaloneViewerForRoom(int room_id);
+  // Helper to get or create the workbench viewers for the active/compare room
   DungeonCanvasViewer* GetWorkbenchViewer();
   DungeonCanvasViewer* GetWorkbenchCompareViewer(int room_id);
   void RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer, int room_id,
@@ -747,6 +763,13 @@ class DungeonEditorV2 : public Editor {
     bool pending = false;
   };
   PendingWorkflowMode pending_workflow_mode_;
+
+  struct PendingModularWorkspace {
+    int room_id = -1;
+    bool lightweight = true;
+    bool pending = false;
+  };
+  PendingModularWorkspace pending_modular_workspace_;
 
   // Opening or focusing a standalone tool mutates WorkspaceWindowManager and
   // Dear ImGui focus state. Workbench buttons are drawn inside child windows,

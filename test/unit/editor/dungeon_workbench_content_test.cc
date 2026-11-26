@@ -22,6 +22,7 @@
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
 #include "app/editor/dungeon/inspectors/door_editor_content.h"
+#include "app/editor/dungeon/selectors/object_selector_content.h"
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
@@ -35,6 +36,9 @@
 #include "app/editor/dungeon/workspace/room_matrix_content.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gfx/types/snes_palette.h"
+#include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/widgets/tile_selector_widget.h"
@@ -49,6 +53,7 @@
 #include "util/platform_paths.h"
 #include "yaze_test_paths.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/dungeon/room_entrance.h"
 
@@ -4119,6 +4124,379 @@ TEST_F(DungeonWorkbenchResetUiTest,
       dungeon_project_labels::FindGroupColorOverride(&project_, "D1");
   ASSERT_TRUE(custom_col.has_value());
   EXPECT_EQ(*custom_col, IM_COL32(0x12, 0xAB, 0xCD, 0xFF));
+}
+
+namespace {
+
+void SeedMinimalDungeonRomAndGameData(Rom& rom, zelda3::GameData& game_data) {
+  constexpr int kObjectTablePc = 0x0F8000;
+  constexpr int kObjectPc = 0x100000;
+  const auto write_pointer = [&rom](int address, int destination) {
+    const uint32_t snes = PcToSnes(destination);
+    for (int byte = 0; byte < 3; ++byte) {
+      rom.mutable_data()[address + byte] = (snes >> (8 * byte)) & 0xFF;
+    }
+  };
+  write_pointer(zelda3::kRoomObjectPointer, kObjectTablePc);
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    write_pointer(kObjectTablePc + room_id * 3, kObjectPc);
+  }
+  ASSERT_TRUE(rom.WriteVector(kObjectPc, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0,
+                                          0xFF, 0xFF, 0xFF})
+                  .ok());
+
+  for (auto& ids : game_data.main_blockset_ids) {
+    ids.fill(0);
+  }
+  for (auto& ids : game_data.room_blockset_ids) {
+    ids.fill(0);
+  }
+  for (auto& ids : game_data.spriteset_ids) {
+    ids.fill(0);
+  }
+  for (auto& ids : game_data.paletteset_ids) {
+    ids.fill(0);
+  }
+  auto seed_group = [](gfx::PaletteGroup* group, int count, int colors) {
+    for (int p = 0; p < count; ++p) {
+      gfx::SnesPalette pal;
+      for (int c = 0; c < colors; ++c) {
+        pal.AddColor(
+            gfx::SnesColor(static_cast<uint16_t>((p * 17 + c) & 0x7FFF)));
+      }
+      group->AddPalette(pal);
+    }
+  };
+  seed_group(&game_data.palette_groups.hud, 1, 32);
+  seed_group(&game_data.palette_groups.dungeon_main, 4, 90);
+}
+
+class FakeModularWindowContent : public WindowContent {
+ public:
+  explicit FakeModularWindowContent(std::string id) : id_(std::move(id)) {}
+  std::string GetId() const override { return id_; }
+  std::string GetDisplayName() const override { return id_; }
+  std::string GetIcon() const override { return ""; }
+  std::string GetEditorCategory() const override { return "Dungeon"; }
+  void Draw(bool* /*p_open*/) override {}
+
+ private:
+  std::string id_;
+};
+
+}  // namespace
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       OpenModularRoomWorkspaceBindsStandaloneViewerAndSelector) {
+  const bool prev_workbench = core::FeatureFlags::get().dungeon.kUseWorkbench;
+  core::FeatureFlags::get().dungeon.kUseWorkbench = true;
+  absl::Cleanup cleanup = [&] {
+    core::FeatureFlags::get().dungeon.kUseWorkbench = prev_workbench;
+    gfx::Arena::Get().ClearTextureQueue();
+    gfx::Arena::Get().Initialize(nullptr);
+    gfx::PaletteManager::Get().ResetForTesting();
+  };
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData game_data(&rom);
+  SeedMinimalDungeonRomAndGameData(rom, game_data);
+  gfx::PaletteManager::Get().Initialize(&game_data);
+
+  WorkspaceWindowManager windows;
+  windows.RegisterSession(0);
+  windows.SetActiveSession(0);
+  windows.RegisterWindowContent(
+      std::make_unique<FakeModularWindowContent>("proposal.review"));
+
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.game_data = &game_data;
+  deps.project = &project_;
+  deps.window_manager = &windows;
+
+  DungeonEditorV2 editor(&rom);
+  editor.SetGameData(&game_data);
+  editor.SetDependencies(deps);
+  editor.Initialize();
+  ASSERT_TRUE(editor.Load().ok());
+  ASSERT_TRUE(editor.IsWorkbenchWorkflowEnabled());
+
+  editor.rooms()[2].SetLoaded(true);
+  editor.rooms()[5].SetLoaded(true);
+
+  windows.OpenWindow(0, DungeonEditorV2::kRoomMatrixId);
+  windows.OpenWindow(0, "dungeon.entrance_properties");
+  windows.OpenWindow(0, DungeonEditorV2::kRoomSelectorId);
+  windows.OpenWindow(0, DungeonEditorV2::kEntranceListId);
+  windows.OpenWindow(0, "proposal.review");
+
+  editor.OpenModularRoomWorkspace(/*room_id=*/2, /*lightweight=*/true);
+
+  EXPECT_FALSE(editor.IsWorkbenchWorkflowEnabled());
+  EXPECT_FALSE(windows.IsWindowOpen(0, "dungeon.workbench"));
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.room_2"));
+  EXPECT_TRUE(windows.IsWindowOpen(0, DungeonEditorV2::kObjectSelectorId));
+  EXPECT_FALSE(windows.IsWindowOpen(0, DungeonEditorV2::kRoomMatrixId));
+  EXPECT_FALSE(windows.IsWindowOpen(0, "dungeon.entrance_properties"));
+  EXPECT_FALSE(windows.IsWindowOpen(0, DungeonEditorV2::kRoomSelectorId));
+  EXPECT_FALSE(windows.IsWindowOpen(0, DungeonEditorV2::kEntranceListId));
+  EXPECT_TRUE(windows.IsWindowOpen(0, "proposal.review"));
+  EXPECT_EQ(editor.current_room_id(), 2);
+
+  DungeonCanvasViewer* viewer_2 = editor.GetViewerForRoom(2);
+  DungeonCanvasViewer* standalone_2 = editor.GetStandaloneViewerForRoom(2);
+  ASSERT_NE(viewer_2, nullptr);
+  EXPECT_EQ(viewer_2, standalone_2);
+  ASSERT_NE(editor.object_selector_panel(), nullptr);
+  EXPECT_EQ(editor.object_selector_panel()->ResolveCanvasViewer(),
+            standalone_2);
+
+  // Selecting an object immediately binds preview + interaction room context on
+  // the standalone viewer even before its first DrawDungeonCanvas frame.
+  editor.object_selector_panel()->SelectObject(0x01);
+  ASSERT_NE(standalone_2->object_interaction().GetPlacementPreview(), nullptr);
+  EXPECT_EQ(standalone_2->object_interaction().GetPlacementPreview()->id_,
+            0x01);
+  ASSERT_TRUE(editor.rooms()[2].GetTileObjects().empty());
+  standalone_2->object_interaction().PlaceObjectAtPosition(12, 12);
+  ASSERT_EQ(editor.rooms()[2].GetTileObjects().size(), 1u);
+  EXPECT_EQ(editor.rooms()[2].GetTileObjects().front().id_, 0x01);
+
+  // Switching modular rooms rebinds ObjectSelectorContent cleanly to room 5.
+  editor.OpenModularRoomWorkspace(/*room_id=*/5, /*lightweight=*/true);
+  DungeonCanvasViewer* standalone_5 = editor.GetStandaloneViewerForRoom(5);
+  ASSERT_NE(standalone_5, nullptr);
+  EXPECT_NE(standalone_5, standalone_2);
+  EXPECT_EQ(editor.GetViewerForRoom(5), standalone_5);
+  EXPECT_EQ(editor.object_selector_panel()->ResolveCanvasViewer(),
+            standalone_5);
+  editor.object_selector_panel()->SelectObject(0x02);
+  ASSERT_NE(standalone_5->object_interaction().GetPlacementPreview(), nullptr);
+  EXPECT_EQ(standalone_5->object_interaction().GetPlacementPreview()->id_,
+            0x02);
+  ASSERT_TRUE(editor.rooms()[5].GetTileObjects().empty());
+  standalone_5->object_interaction().PlaceObjectAtPosition(14, 14);
+  ASSERT_EQ(editor.rooms()[5].GetTileObjects().size(), 1u);
+  EXPECT_EQ(editor.rooms()[5].GetTileObjects().front().id_, 0x02);
+  editor.object_selector_panel()->CancelPlacement();
+  EXPECT_EQ(standalone_5->object_interaction().GetPlacementPreview(), nullptr);
+
+  // Toggling back to Workbench restores the Workbench viewer binding.
+  editor.SetWorkbenchWorkflowMode(true, /*show_toast=*/false);
+  EXPECT_TRUE(editor.IsWorkbenchWorkflowEnabled());
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.workbench"));
+  EXPECT_NE(editor.GetViewerForRoom(5), standalone_5);
+  EXPECT_EQ(editor.object_selector_panel()->ResolveCanvasViewer(),
+            editor.GetViewerForRoom(5));
+
+  // Direct SetWorkbenchWorkflowMode(false) preserves its existing contract:
+  // closing object selector beforehand keeps it closed on plain mode exit.
+  windows.CloseWindow(0, DungeonEditorV2::kObjectSelectorId);
+  editor.SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
+  EXPECT_FALSE(editor.IsWorkbenchWorkflowEnabled());
+  EXPECT_FALSE(windows.IsWindowOpen(0, DungeonEditorV2::kObjectSelectorId));
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.entrance_properties"));
+
+  // QueueModularRoomWorkspace defers until Update() executes it safely.
+  editor.SetWorkbenchWorkflowMode(true, /*show_toast=*/false);
+  editor.QueueModularRoomWorkspace(/*room_id=*/2, /*lightweight=*/true);
+  EXPECT_TRUE(editor.IsWorkbenchWorkflowEnabled());
+  ASSERT_TRUE(editor.Update().ok());
+  EXPECT_FALSE(editor.IsWorkbenchWorkflowEnabled());
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.room_2"));
+  EXPECT_TRUE(windows.IsWindowOpen(0, DungeonEditorV2::kObjectSelectorId));
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       FocusedRoomTabActionStripScalesAndTogglesModularTools) {
+  const bool prev_workbench = core::FeatureFlags::get().dungeon.kUseWorkbench;
+  core::FeatureFlags::get().dungeon.kUseWorkbench = true;
+  auto& io = ImGui::GetIO();
+  const float prev_font_scale = io.FontGlobalScale;
+  const ImGuiConfigFlags prev_config_flags = io.ConfigFlags;
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  absl::Cleanup cleanup = [&] {
+    io.FontGlobalScale = prev_font_scale;
+    io.ConfigFlags = prev_config_flags;
+    core::FeatureFlags::get().dungeon.kUseWorkbench = prev_workbench;
+    gfx::Arena::Get().ClearTextureQueue();
+    gfx::Arena::Get().Initialize(nullptr);
+    gfx::PaletteManager::Get().ResetForTesting();
+  };
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData game_data(&rom);
+  SeedMinimalDungeonRomAndGameData(rom, game_data);
+  gfx::PaletteManager::Get().Initialize(&game_data);
+
+  WorkspaceWindowManager windows;
+  windows.RegisterSession(0);
+  windows.SetActiveSession(0);
+
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.game_data = &game_data;
+  deps.project = &project_;
+  deps.window_manager = &windows;
+
+  DungeonEditorV2 editor(&rom);
+  editor.SetGameData(&game_data);
+  editor.SetDependencies(deps);
+  editor.Initialize();
+  ASSERT_TRUE(editor.Load().ok());
+  editor.rooms()[2].SetLoaded(true);
+
+  int workbench_callbacks = 0;
+  for (const float scale : {0.9f, 1.0f, 1.5f}) {
+    io.FontGlobalScale = scale;
+
+    // Docked host draws Pop Out alongside Objects, Tools, Fit, Full Workbench.
+    ImGui::NewFrame();
+    constexpr ImGuiID kDockNode = 0x7791;
+    if (ImGui::DockBuilderGetNode(kDockNode) == nullptr) {
+      ImGui::DockBuilderAddNode(kDockNode, ImGuiDockNodeFlags_DockSpace);
+      ImGui::DockBuilderSetNodeSize(kDockNode, ImVec2(900, 620));
+      ImGui::DockBuilderDockWindow("DockedFocusedRoomHost", kDockNode);
+      ImGui::DockBuilderFinish(kDockNode);
+    }
+    ImGui::Begin("DockHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::DockSpace(kDockNode, ImVec2(0, 0), ImGuiDockNodeFlags_KeepAliveOnly);
+    ImGui::End();
+
+    ImGui::SetNextWindowSize(ImVec2(760, 540), ImGuiCond_Always);
+    ImGui::Begin("DockedFocusedRoomHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::LogToBuffer();
+    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+    editor.DrawFocusedRoomTab(2, [&]() { ++workbench_callbacks; });
+    const std::string docked_log =
+        ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    auto* docked_win = ImGui::GetCurrentWindow();
+    EXPECT_LE(docked_win->DC.CursorMaxPos.x, docked_win->WorkRect.Max.x + 1.0f)
+        << "scale=" << scale;
+    ImGui::End();
+    ImGui::Render();
+
+    EXPECT_NE(docked_log.find("Objects"), std::string::npos);
+    EXPECT_NE(docked_log.find("Tools"), std::string::npos);
+    EXPECT_NE(docked_log.find("Fit"), std::string::npos);
+    EXPECT_NE(docked_log.find("Pop Out"), std::string::npos);
+    EXPECT_NE(docked_log.find("Full Workbench"), std::string::npos);
+
+    // Floating host omits Pop Out and wraps cleanly without right-edge clipping.
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(30, 30), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 460), ImGuiCond_Always);
+    ImGui::Begin("FloatingFocusedRoomHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::LogToBuffer();
+    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+    editor.DrawFocusedRoomTab(2, [&]() { ++workbench_callbacks; });
+    const std::string floating_log =
+        ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    auto* floating_win = ImGui::GetCurrentWindow();
+    EXPECT_LE(floating_win->DC.CursorMaxPos.x,
+              floating_win->WorkRect.Max.x + 1.0f)
+        << "scale=" << scale;
+    ImGui::End();
+    ImGui::Render();
+
+    EXPECT_NE(floating_log.find("Objects"), std::string::npos);
+    EXPECT_NE(floating_log.find("Tools"), std::string::npos);
+    EXPECT_NE(floating_log.find("Fit"), std::string::npos);
+    EXPECT_EQ(floating_log.find("Pop Out"), std::string::npos);
+    EXPECT_NE(floating_log.find("Full Workbench"), std::string::npos);
+  }
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       ModularWindowsAndAuthoringPopOutScaleAcrossUiScales) {
+  auto& io = ImGui::GetIO();
+  const float prev_font_scale = io.FontGlobalScale;
+  absl::Cleanup restore_scale = [&] {
+    io.FontGlobalScale = prev_font_scale;
+  };
+
+  FakeWorkbenchToolContent object_selector("dungeon.object_selector");
+  content_.SetEmbeddedEditorPanels(&object_selector, &doors_, &sprites_,
+                                   &items_, nullptr, &palette_);
+
+  std::string popped_window;
+  content_.SetStandaloneToolCallbacks([](const std::string&) { return false; },
+                                      [&](const std::string& window_id) {
+                                        popped_window = window_id;
+                                        return true;
+                                      });
+
+  int modular_room_requested = -1;
+  content_.SetOpenModularWorkspaceCallback(
+      [&](int room_id) { modular_room_requested = room_id; });
+
+  // Active authoring selector in Place view pops out cleanly via PopOutActiveTool().
+  content_.OpenObjectSelectorTool();
+  EXPECT_TRUE(content_.PopOutActiveTool());
+  EXPECT_EQ(popped_window, "dungeon.object_selector");
+
+  for (const float scale : {0.9f, 1.0f, 1.5f}) {
+    io.FontGlobalScale = scale;
+    const float pane_w = 23.0f * ImGui::GetFontSize();
+
+    auto draw_place = [&]() {
+      gui::WidgetIdRegistry::Instance().Clear();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(pane_w, 540), ImGuiCond_Always);
+      ImGui::Begin("ModularPlaceHost", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings);
+      DungeonWorkbenchContentTestPeer::DrawPlaceViewBody(content_, &viewer_);
+      auto* win = ImGui::GetCurrentWindow();
+      EXPECT_LE(win->DC.CursorMaxPos.x, win->WorkRect.Max.x + 1.0f)
+          << "scale=" << scale;
+      ImGui::End();
+      ImGui::Render();
+    };
+
+    draw_place();
+    draw_place();
+    const auto pop_btn = Find("pop_out_authoring_tool");
+    const auto mod_btn = Find("modular_windows");
+    ASSERT_TRUE(pop_btn.has_value()) << "scale=" << scale;
+    ASSERT_TRUE(mod_btn.has_value()) << "scale=" << scale;
+    EXPECT_TRUE(pop_btn->visible);
+    EXPECT_TRUE(mod_btn->visible);
+
+    // Click Modular Windows and verify callback receives active room.
+    modular_room_requested = -1;
+    io.AddMousePosEvent((mod_btn->bounds.min_x + mod_btn->bounds.max_x) / 2,
+                        (mod_btn->bounds.min_y + mod_btn->bounds.max_y) / 2);
+    draw_place();
+    io.AddMouseButtonEvent(0, true);
+    draw_place();
+    io.AddMouseButtonEvent(0, false);
+    draw_place();
+    EXPECT_EQ(modular_room_requested, room_id_) << "scale=" << scale;
+  }
+
+  // Specialty Tool panel also exposes Pop out, Back to Place, Modular Windows.
+  io.FontGlobalScale = 1.5f;
+  content_.OpenPaletteTool();
+  show_explorer_ = false;
+  show_library_ = true;
+  width_ = 23.0f * ImGui::GetFontSize();
+  Frame();
+  Frame();
+  ASSERT_TRUE(Find("back_to_inspect").has_value());
+  ASSERT_TRUE(Find("pop_out_tool").has_value());
+  ASSERT_TRUE(Find("modular_windows_tool").has_value());
+
+  modular_room_requested = -1;
+  Click("modular_windows_tool");
+  EXPECT_EQ(modular_room_requested, room_id_);
+  content_.FocusRoomInspector();
 }
 
 }  // namespace

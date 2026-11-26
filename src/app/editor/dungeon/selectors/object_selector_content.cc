@@ -97,7 +97,8 @@ ObjectSelectorContent::ObjectSelectorContent(
       [this](const zelda3::RoomObject& obj) {
         // "Replace with..." on the canvas armed this pick: swap the selection
         // instead of starting placement.
-        if (auto* viewer = ResolveCanvasViewer()) {
+        DungeonCanvasViewer* viewer = ResolveCanvasViewer();
+        if (viewer) {
           auto& interaction = viewer->object_interaction();
           if (interaction.IsReplaceArmed()) {
             (void)interaction.ReplaceSelectedObjectsId(obj.id_);
@@ -106,9 +107,9 @@ ObjectSelectorContent::ObjectSelectorContent(
         }
         preview_object_ = obj;
         has_preview_object_ = true;
-        if (canvas_viewer_) {
-          canvas_viewer_->SetPreviewObject(preview_object_);
-          canvas_viewer_->SetObjectInteractionEnabled(true);
+        if (viewer) {
+          viewer->SetPreviewObject(preview_object_);
+          viewer->SetObjectInteractionEnabled(true);
         }
 
         // Sync with backend editor if available
@@ -237,6 +238,7 @@ void ObjectSelectorContent::DrawContent(bool show_placement_summary) {
 }
 
 void ObjectSelectorContent::SelectObject(int obj_id) {
+  ResolveCanvasViewer();
   object_selector_.SelectObject(obj_id);
 }
 
@@ -484,9 +486,9 @@ void ObjectSelectorContent::ActivatePlaceTool() {
 
 void ObjectSelectorContent::CancelPlacement() {
   has_preview_object_ = false;
-  if (canvas_viewer_) {
-    canvas_viewer_->ClearPreviewObject();
-    canvas_viewer_->object_interaction().CancelPlacement();
+  if (auto* viewer = ResolveCanvasViewer()) {
+    viewer->ClearPreviewObject();
+    viewer->object_interaction().CancelPlacement();
   }
 }
 

@@ -596,6 +596,80 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
 
   ImGui::Separator();
 
+  // Quick modular workspace controls (`Pop Out` active authoring tool +
+  // `Modular Windows` switch) kept compact and wrap-aware across 0.9x-1.5x.
+  if (inspector_mode_ != InspectorMode::Tools) {
+    const float font_size = ImGui::GetFontSize();
+    const ImVec2 action_pad(std::max(gui::ScaledPx(6.0f), font_size * 0.42f),
+                            std::max(gui::ScaledPx(2.0f), font_size * 0.16f));
+    const float action_spacing_x =
+        std::max(gui::ScaledPx(4.0f), font_size * 0.25f);
+    gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding, action_pad);
+    gui::StyleVarGuard spacing_guard(
+        ImGuiStyleVar_ItemSpacing,
+        ImVec2(action_spacing_x,
+               std::max(gui::ScaledPx(3.0f), font_size * 0.2f)));
+
+    const float row_start_x = ImGui::GetCursorScreenPos().x;
+    const float row_max_right =
+        row_start_x + std::max(ImGui::GetContentRegionAvail().x, font_size);
+    const char* pop_label = ICON_MD_OPEN_IN_NEW " Pop Out";
+    const char* mod_label = ICON_MD_VIEW_QUILT " Modular Windows";
+    const char* compact_mod_label = ICON_MD_VIEW_QUILT " Modular";
+    const float pop_w =
+        ImGui::CalcTextSize(pop_label, nullptr, true).x + action_pad.x * 2.0f;
+    const float full_mod_w =
+        ImGui::CalcTextSize(mod_label, nullptr, true).x + action_pad.x * 2.0f;
+    const bool use_compact_mod =
+        (pop_w + action_spacing_x + full_mod_w) >
+        std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+    const char* chosen_mod_label =
+        use_compact_mod ? compact_mod_label : mod_label;
+    const float mod_w = ImGui::CalcTextSize(chosen_mod_label, nullptr, true).x +
+                        action_pad.x * 2.0f;
+
+    const bool can_pop_out_authoring =
+        IsWorkbenchToolAvailable(ResolveActivePopOutTool()) &&
+        open_and_focus_standalone_tool_;
+    {
+      gui::DisabledScope disabled(!can_pop_out_authoring);
+      if (ImGui::Button(pop_label) && can_pop_out_authoring) {
+        (void)PopOutActiveTool();
+      }
+    }
+    {
+      gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
+      gui::AutoRegisterLastItem("button", "pop_out_authoring_tool",
+                                "Pop Out Active Tool");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", tr("Pop out the active inspector tool to a standalone window"));
+    }
+
+    const float after_pop_x = ImGui::GetItemRectMax().x;
+    if (after_pop_x + action_spacing_x + mod_w <= row_max_right) {
+      ImGui::SameLine();
+    }
+    const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
+                             static_cast<bool>(set_workflow_mode_);
+    {
+      gui::DisabledScope disabled(!can_modular);
+      if (ImGui::Button(chosen_mod_label) && can_modular) {
+        RequestModularWorkspace();
+      }
+    }
+    {
+      gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
+      gui::AutoRegisterLastItem("button", "modular_windows", "Modular Windows");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          tr("Switch to Modular Windows (room canvas + object selector)"));
+    }
+  }
+
   if (ImGui::BeginChild("##PlaceViewContent", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {
     if (inspector_mode_ == InspectorMode::Tools) {
@@ -1213,6 +1287,12 @@ void DungeonWorkbenchContent::DrawSidebarHeader(float button_size,
             gui::AutoRegisterLastItem("menu_item", "sidebar_wall_kit_studio");
           }
           ImGui::Separator();
+          const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
+                                   static_cast<bool>(set_workflow_mode_);
+          if (ImGui::MenuItem(ICON_MD_VIEW_QUILT " Modular Windows", nullptr,
+                              false, can_modular)) {
+            RequestModularWorkspace();
+          }
           if (ImGui::MenuItem("Keyboard Shortcuts", nullptr, false,
                               static_cast<bool>(open_keyboard_shortcuts_)))
             open_keyboard_shortcuts_();
@@ -1420,9 +1500,10 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     if (toolbar_changed_sidebars) {
       PersistFrameState();
     }
-    if (request_panel_workflow && set_workflow_mode_) {
+    if (request_panel_workflow &&
+        (open_modular_workspace_ || set_workflow_mode_)) {
       // Defer panel visibility mutation until toolbar child/table scopes closed.
-      set_workflow_mode_(false);
+      RequestModularWorkspace();
       return;
     }
   }
@@ -1464,6 +1545,21 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
 void DungeonWorkbenchContent::DrawLayoutOptions() {
   EnsureFrameStateLoaded(BuildFrameViews(nullptr));
   gui::AutoWidgetScope automation_scope("Dungeon/WorkbenchLayout");
+  const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
+                           static_cast<bool>(set_workflow_mode_);
+  {
+    gui::DisabledScope disabled(!can_modular);
+    if (ImGui::Button(ICON_MD_VIEW_QUILT " Switch to Modular Windows",
+                      ImVec2(-1.0f, 0.0f)) &&
+        can_modular) {
+      RequestModularWorkspace();
+      ImGui::CloseCurrentPopup();
+      return;
+    }
+    gui::AutoRegisterLastItem("button", "layout_modular_windows",
+                              "Switch to Modular Windows");
+  }
+  ImGui::Separator();
   ImGui::TextUnformatted(tr("Sidebars & Views"));
   if (ImGui::Checkbox(tr("Left sidebar"), &frame_state_.show_left)) {
     layout_state_.show_left_sidebar = frame_state_.show_left;
@@ -2085,11 +2181,56 @@ void DungeonWorkbenchContent::DrawAuthoringContent(
 
 void DungeonWorkbenchContent::DrawInspectorHeader(float button_size,
                                                   bool compact) {
+  const bool can_pop_out = CanPopOutActiveTool();
+  const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
+                           static_cast<bool>(set_workflow_mode_);
+  const float spacing_x =
+      std::max(ImGui::GetStyle().ItemSpacing.x, gui::ScaledPx(4.0f));
+  float action_width =
+      workbench::CalcIconButtonWidth(ICON_MD_CHEVRON_RIGHT, button_size);
+  if (can_pop_out) {
+    action_width +=
+        workbench::CalcIconButtonWidth(ICON_MD_OPEN_IN_NEW, button_size) +
+        spacing_x;
+  }
+  if (can_modular) {
+    action_width +=
+        workbench::CalcIconButtonWidth(ICON_MD_VIEW_QUILT, button_size) +
+        spacing_x;
+  }
+
   workbench::DrawPaneHeader(
       "##DungeonWorkbenchInspectorHeader", ICON_MD_TUNE, "Inspector",
-      "Inspector", nullptr, compact,
-      workbench::CalcIconButtonWidth(ICON_MD_CHEVRON_RIGHT, button_size),
-      [&]() {
+      "Inspector", nullptr, compact, action_width, [&]() {
+        bool drew_prev = false;
+        if (can_pop_out) {
+          if (workbench::DrawHeaderIconAction(
+                  "InspectorPopOutTool", ICON_MD_OPEN_IN_NEW, button_size,
+                  "Pop out active inspector tool")) {
+            (void)PopOutActiveTool();
+          }
+          gui::AutoWidgetScope scope("Dungeon/Workbench");
+          gui::AutoRegisterLastItem("button", "inspector_pop_out_tool",
+                                    "Pop Out Tool");
+          drew_prev = true;
+        }
+        if (can_modular) {
+          if (drew_prev) {
+            ImGui::SameLine();
+          }
+          if (workbench::DrawHeaderIconAction("InspectorModularWindows",
+                                              ICON_MD_VIEW_QUILT, button_size,
+                                              "Switch to Modular Windows")) {
+            RequestModularWorkspace();
+          }
+          gui::AutoWidgetScope scope("Dungeon/Workbench");
+          gui::AutoRegisterLastItem("button", "inspector_modular_windows",
+                                    "Modular Windows");
+          drew_prev = true;
+        }
+        if (drew_prev) {
+          ImGui::SameLine();
+        }
         if (workbench::DrawHeaderIconAction("CollapseInspector",
                                             ICON_MD_CHEVRON_RIGHT, button_size,
                                             "Hide inspector")) {
@@ -2730,8 +2871,53 @@ void DungeonWorkbenchContent::CloseToolInspector() {
     sidebar_mode_ = SidebarMode::Room;
 }
 
+void DungeonWorkbenchContent::RequestModularWorkspace() {
+  const int room_id = current_room_id_ ? *current_room_id_ : -1;
+  if (open_modular_workspace_ && room_id >= 0) {
+    open_modular_workspace_(room_id);
+    return;
+  }
+  if (set_workflow_mode_) {
+    set_workflow_mode_(false);
+  }
+}
+
+DungeonWorkbenchContent::WorkbenchTool
+DungeonWorkbenchContent::ResolveActivePopOutTool() const {
+  if (inspector_mode_ == InspectorMode::Tools) {
+    return active_tool_;
+  }
+  switch (sidebar_mode_) {
+    case SidebarMode::Objects:
+      return WorkbenchTool::ObjectSelector;
+    case SidebarMode::Sprites:
+      return WorkbenchTool::SpriteEditor;
+    case SidebarMode::Doors:
+      return WorkbenchTool::DoorEditor;
+    case SidebarMode::Items:
+      return WorkbenchTool::ItemEditor;
+    case SidebarMode::Room:
+    case SidebarMode::Entrance:
+    case SidebarMode::Tools:
+    default:
+      return active_tool_ != WorkbenchTool::None
+                 ? active_tool_
+                 : WorkbenchTool::ObjectSelector;
+  }
+}
+
+bool DungeonWorkbenchContent::CanPopOutActiveTool() const {
+  if (!open_and_focus_standalone_tool_) {
+    return false;
+  }
+  const WorkbenchTool tool = ResolveActivePopOutTool();
+  WindowContent* content = GetWorkbenchToolContent(tool);
+  return content != nullptr && !content->GetId().empty();
+}
+
 bool DungeonWorkbenchContent::PopOutActiveTool() {
-  WindowContent* content = GetWorkbenchToolContent(active_tool_);
+  const WorkbenchTool tool = ResolveActivePopOutTool();
+  WindowContent* content = GetWorkbenchToolContent(tool);
   if (!content || !open_and_focus_standalone_tool_) {
     return false;
   }
@@ -2742,7 +2928,9 @@ bool DungeonWorkbenchContent::PopOutActiveTool() {
     return false;
   }
 
-  CloseToolInspector();
+  if (inspector_mode_ == InspectorMode::Tools) {
+    CloseToolInspector();
+  }
   return true;
 }
 
@@ -2980,7 +3168,35 @@ void DungeonWorkbenchContent::DrawInspectorToolPicker() {
 
 void DungeonWorkbenchContent::DrawInspectorToolPanel(
     DungeonCanvasViewer& viewer) {
+  const float font_size = ImGui::GetFontSize();
+  const ImVec2 btn_pad(std::max(gui::ScaledPx(6.0f), font_size * 0.42f),
+                       std::max(gui::ScaledPx(3.0f), font_size * 0.2f));
+  const float spacing_x = std::max(gui::ScaledPx(4.0f), font_size * 0.25f);
+  gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding, btn_pad);
+  gui::StyleVarGuard spacing_guard(
+      ImGuiStyleVar_ItemSpacing,
+      ImVec2(spacing_x, std::max(gui::ScaledPx(3.0f), font_size * 0.2f)));
+
+  const float line_start_x = ImGui::GetCursorScreenPos().x;
+  const float max_right =
+      line_start_x +
+      std::max(ImGui::GetContentRegionAvail().x, font_size * 6.0f);
+  float line_x = line_start_x;
+  bool first_btn = true;
+  auto place_btn = [&](const char* label) {
+    const float btn_w =
+        ImGui::CalcTextSize(label, nullptr, true).x + btn_pad.x * 2.0f;
+    if (!first_btn && line_x + spacing_x + btn_w <= max_right) {
+      ImGui::SameLine();
+    } else if (!first_btn) {
+      line_x = line_start_x;
+    }
+    first_btn = false;
+  };
+
+  place_btn("Back to Place");
   const bool back = ImGui::Button("Back to Place");
+  line_x = ImGui::GetItemRectMax().x;
   {
     gui::AutoWidgetScope scope("Dungeon/Workbench");
     gui::AutoRegisterLastItem("button", "back_to_inspect");
@@ -2989,11 +3205,13 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
     CloseToolInspector();
     return;
   }
-  ImGui::SameLine();
+
   const bool can_pop_out =
       IsWorkbenchToolAvailable(active_tool_) && open_and_focus_standalone_tool_;
+  place_btn("Pop out");
   ImGui::BeginDisabled(!can_pop_out);
   const bool pop_out = ImGui::Button("Pop out");
+  line_x = ImGui::GetItemRectMax().x;
   {
     gui::AutoWidgetScope scope("Dungeon/Workbench");
     gui::AutoRegisterLastItem("button", "pop_out_tool");
@@ -3001,6 +3219,28 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
   ImGui::EndDisabled();
   if (pop_out && can_pop_out) {
     (void)PopOutActiveTool();
+    return;
+  }
+
+  const char* modular_label = ICON_MD_VIEW_QUILT " Modular Windows";
+  const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
+                           static_cast<bool>(set_workflow_mode_);
+  place_btn(modular_label);
+  ImGui::BeginDisabled(!can_modular);
+  const bool open_modular = ImGui::Button(modular_label);
+  line_x = ImGui::GetItemRectMax().x;
+  {
+    gui::AutoWidgetScope scope("Dungeon/Workbench");
+    gui::AutoRegisterLastItem("button", "modular_windows_tool",
+                              "Modular Windows");
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s", tr("Switch to Modular Windows (room canvas + object selector)"));
+  }
+  if (open_modular && can_modular) {
+    RequestModularWorkspace();
     return;
   }
   if (IsStandaloneToolOpen(active_tool_)) {

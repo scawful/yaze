@@ -1062,6 +1062,9 @@ void DungeonEditorV2::Initialize() {
         },
         [this](bool enabled) { QueueWorkbenchWorkflowMode(enabled); }, rom_);
     workbench_panel_ = workbench.get();
+    workbench_panel_->SetOpenModularWorkspaceCallback([this](int room_id) {
+      QueueModularRoomWorkspace(room_id, /*lightweight=*/true);
+    });
     workbench_panel_->SetUserSettings(dependencies_.user_settings);
     workbench_panel_->SetFocusedCallback([this] {
       if (focused_standalone_room_) {
@@ -2011,11 +2014,67 @@ void DungeonEditorV2::SetWorkbenchWorkflowMode(bool enabled, bool show_toast) {
   }
 }
 
+void DungeonEditorV2::OpenModularRoomWorkspace(int room_id, bool lightweight) {
+  if (!IsValidRoomId(room_id)) {
+    return;
+  }
+
+  focused_standalone_room_.reset();
+  if (room_id != current_room_id_ && workbench_panel_) {
+    workbench_panel_->NotifyRoomChanged(current_room_id_);
+  }
+  current_room_id_ = room_id;
+  room_selector_.set_current_room_id(static_cast<uint16_t>(room_id));
+
+  recent_rooms_.erase(
+      std::remove(recent_rooms_.begin(), recent_rooms_.end(), room_id),
+      recent_rooms_.end());
+  recent_rooms_.push_front(room_id);
+  if (recent_rooms_.size() > kMaxRecentRooms) {
+    recent_rooms_.pop_back();
+  }
+
+  if (dungeon_editor_system_) {
+    dungeon_editor_system_->SetExternalRoom(&rooms_[room_id]);
+  }
+
+  (void)EnsureRoomPreparedForCanvas(room_id);
+
+  SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
+  focused_standalone_room_.reset();
+  ShowRoomPanel(room_id);
+
+  if (auto* window_manager = dependencies_.window_manager) {
+    const size_t session_id = window_manager->GetActiveSessionId();
+    window_manager->OpenWindow(session_id, kObjectSelectorId);
+    if (lightweight) {
+      window_manager->CloseWindow(session_id, kRoomMatrixId);
+      window_manager->CloseWindow(session_id, "dungeon.entrance_properties");
+      window_manager->CloseWindow(session_id, kRoomSelectorId);
+      window_manager->CloseWindow(session_id, kEntranceListId);
+    }
+  }
+
+  ApplyCurrentRoomPalette(room_id);
+  SyncPanelsToRoom(room_id);
+  if (ImGui::GetCurrentContext() != nullptr) {
+    FocusRoom(room_id);
+  }
+}
+
 void DungeonEditorV2::QueueWorkbenchWorkflowMode(bool enabled,
                                                  bool show_toast) {
   pending_workflow_mode_.enabled = enabled;
   pending_workflow_mode_.show_toast = show_toast;
   pending_workflow_mode_.pending = true;
+  pending_modular_workspace_.pending = false;
+}
+
+void DungeonEditorV2::QueueModularRoomWorkspace(int room_id, bool lightweight) {
+  pending_modular_workspace_.room_id = room_id;
+  pending_modular_workspace_.lightweight = lightweight;
+  pending_modular_workspace_.pending = true;
+  pending_workflow_mode_.pending = false;
 }
 
 void DungeonEditorV2::ToggleWorkbenchWorkflowMode(bool show_toast) {
@@ -2036,12 +2095,17 @@ void DungeonEditorV2::DrawRoomPanels() {
       room_cards_.erase(room_id);
       active_rooms_.erase(active_rooms_.Data + i);
       ReleaseRoomPanelSlotId(room_id);
+      const DungeonCanvasViewer* closing_viewer = nullptr;
+      if (auto* existing = room_viewers_.Get(room_id)) {
+        closing_viewer = existing->get();
+      }
       // Clean up viewer
       if (focused_standalone_room_ == room_id) {
         focused_standalone_room_.reset();
         if (IsWorkbenchWorkflowEnabled())
           SyncPanelsToRoom(current_room_id_);
       }
+      DetachViewerFromPanels(closing_viewer);
       room_viewers_.Erase(room_id);
       i--;
       continue;
@@ -2113,11 +2177,16 @@ void DungeonEditorV2::DrawRoomPanels() {
 
       room_cards_.erase(room_id);
       active_rooms_.erase(active_rooms_.Data + i);
+      const DungeonCanvasViewer* closing_viewer = nullptr;
+      if (auto* existing = room_viewers_.Get(room_id)) {
+        closing_viewer = existing->get();
+      }
       if (focused_standalone_room_ == room_id) {
         focused_standalone_room_.reset();
         if (IsWorkbenchWorkflowEnabled())
           SyncPanelsToRoom(current_room_id_);
       }
+      DetachViewerFromPanels(closing_viewer);
       room_viewers_.Erase(room_id);
       ReleaseRoomPanelSlotId(room_id);
       i--;
@@ -2140,9 +2209,10 @@ void DungeonEditorV2::ReleaseRoomPanelSlotId(int room_id) {
 }
 
 bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
-    ImGui::Text(tr("Invalid room ID: %d"), room_id);
+    if (ImGui::GetCurrentContext() != nullptr) {
+      ImGui::Text(tr("Invalid room ID: %d"), room_id);
+    }
     return false;
   }
 
@@ -2150,8 +2220,14 @@ bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
   if (!room.IsLoaded()) {
     auto status = room_loader_.LoadRoom(room_id, room);
     if (!status.ok()) {
-      ImGui::TextColored(theme.error, tr("Failed to load room: %s"),
-                         status.message().data());
+      if (ImGui::GetCurrentContext() != nullptr) {
+        const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+        ImGui::TextColored(theme.error, tr("Failed to load room: %s"),
+                           status.message().data());
+      } else {
+        LOG_WARN("DungeonEditorV2", "Failed to load room %d: %s", room_id,
+                 status.message().data());
+      }
       return false;
     }
 
@@ -2186,34 +2262,209 @@ bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
   return true;
 }
 
-void DungeonEditorV2::DrawRoomTab(int room_id) {
-  if (!EnsureRoomPreparedForCanvas(room_id)) {
-    return;
+bool DungeonEditorV2::IsRoomWindowDocked(int room_id) const {
+  if (auto* window_manager = dependencies_.window_manager) {
+    const std::string card_id = absl::StrFormat("dungeon.room_%d", room_id);
+    if (window_manager->IsWindowPoppedOut(window_manager->GetActiveSessionId(),
+                                          card_id)) {
+      return false;
+    }
+  }
+  return ImGui::GetCurrentContext() != nullptr && ImGui::IsWindowDocked();
+}
+
+void DungeonEditorV2::DrawStandaloneRoomActionStrip(
+    int room_id, DungeonCanvasViewer* viewer, bool show_warp_button,
+    bool is_docked, const std::function<void()>& open_workbench) {
+  auto* window_manager = dependencies_.window_manager;
+  const size_t session_id =
+      window_manager ? window_manager->GetActiveSessionId() : 0;
+
+  const float font_size = ImGui::GetFontSize();
+  const ImVec2 pad(std::max(gui::ScaledPx(6.0f), font_size * 0.42f),
+                   std::max(gui::ScaledPx(2.0f), font_size * 0.16f));
+  const float spacing_x = std::max(gui::ScaledPx(4.0f), font_size * 0.25f);
+  gui::StyleVarGuard frame_pad_guard(ImGuiStyleVar_FramePadding, pad);
+  gui::StyleVarGuard item_spacing_guard(
+      ImGuiStyleVar_ItemSpacing,
+      ImVec2(spacing_x, std::max(gui::ScaledPx(3.0f), font_size * 0.2f)));
+
+  const float line_start_x = ImGui::GetCursorScreenPos().x;
+  const float max_right =
+      line_start_x +
+      std::max(ImGui::GetContentRegionAvail().x, font_size * 6.0f);
+  float line_x = line_start_x;
+  bool first_item = true;
+  auto place_item = [&](const char* visible_label) {
+    const float btn_w =
+        ImGui::CalcTextSize(visible_label, nullptr, true).x + pad.x * 2.0f;
+    if (!first_item && line_x + spacing_x + btn_w <= max_right) {
+      ImGui::SameLine();
+    } else if (!first_item) {
+      line_x = line_start_x;
+    }
+    first_item = false;
+  };
+  auto track_item_edge = [&]() {
+    line_x = ImGui::GetItemRectMax().x;
+  };
+
+  auto activate_room_context = [&]() {
+    if (focused_standalone_room_ != room_id || current_room_id_ != room_id) {
+      focused_standalone_room_ = room_id;
+      OnRoomSelected(room_id, /*request_focus=*/false);
+    }
+  };
+
+  // 1. Objects toggle button
+  {
+    const char* visible_label = ICON_MD_WIDGETS " Objects";
+    const std::string btn_label =
+        absl::StrFormat("%s##modular_objects_%03X", visible_label, room_id);
+    const bool objects_open =
+        window_manager &&
+        window_manager->IsWindowOpen(session_id, kObjectSelectorId);
+    place_item(visible_label);
+    const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
+    const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+    gui::StyleColorGuard color_guard(ImGuiCol_Button,
+                                     objects_open ? active_col : idle_col);
+    gui::DisabledScope disabled(window_manager == nullptr);
+    if (ImGui::Button(btn_label.c_str()) && window_manager != nullptr) {
+      activate_room_context();
+      window_manager->ToggleWindow(session_id, kObjectSelectorId);
+      if (window_manager->IsWindowOpen(session_id, kObjectSelectorId) &&
+          ImGui::GetCurrentContext() != nullptr) {
+        const std::string selector_window =
+            window_manager->GetWorkspaceWindowName(session_id,
+                                                   kObjectSelectorId);
+        if (!selector_window.empty()) {
+          ImGui::SetWindowFocus(selector_window.c_str());
+        }
+      }
+      SyncPanelsToRoom(room_id);
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Toggle Object Selector window"));
+    }
   }
 
-  if (core::FeatureFlags::get().dungeon.kUseWorkbench &&
-      !IsWorkbenchWorkflowEnabled()) {
-    const std::string return_label = absl::StrFormat(
-        ICON_MD_WORKSPACES " Workbench##return_workbench_%03X", room_id);
-    if (ImGui::SmallButton(return_label.c_str())) {
-      QueueWorkbenchWorkflowMode(true);
+  // 2. Tools popup button
+  const std::string tools_popup_id =
+      absl::StrFormat("##ModularRoomToolsPopup_%03X", room_id);
+  {
+    const char* visible_label = ICON_MD_CONSTRUCTION " Tools";
+    const std::string btn_label =
+        absl::StrFormat("%s##modular_tools_%03X", visible_label, room_id);
+    place_item(visible_label);
+    gui::DisabledScope disabled(window_manager == nullptr);
+    if (ImGui::Button(btn_label.c_str()) && window_manager != nullptr) {
+      ImGui::OpenPopup(tools_popup_id.c_str());
     }
+    track_item_edge();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Toggle standalone dungeon tool windows"));
+    }
+  }
+  if (window_manager != nullptr && ImGui::BeginPopup(tools_popup_id.c_str())) {
+    struct ModularToolEntry {
+      const char* icon;
+      const char* label;
+      const char* id;
+    };
+    constexpr ModularToolEntry kTools[] = {
+        {ICON_MD_DOOR_FRONT, "Doors", kDoorEditorId},
+        {ICON_MD_PEST_CONTROL, "Sprites", "dungeon.sprite_editor"},
+        {ICON_MD_INVENTORY_2, "Items", "dungeon.item_editor"},
+        {ICON_MD_TUNE, "Room Properties", "dungeon.room_properties"},
+        {ICON_MD_EXIT_TO_APP, "Entrances", "dungeon.entrance_properties"},
+        {ICON_MD_IMAGE, "Room Graphics", kRoomGraphicsId},
+        {ICON_MD_PALETTE, "Palette Editor", kPaletteEditorId},
+        {ICON_MD_GRID_ON, "Custom Collision", "dungeon.custom_collision"},
+        {ICON_MD_WATER_DROP, "Water Fill", "dungeon.water_fill"},
+        {ICON_MD_DIRECTIONS_RAILWAY, "Minecart Tracks", kMinecartTrackEditorId},
+        {ICON_MD_LAYERS, "Overlay Manager", "dungeon.overlay_manager"},
+    };
+    for (const auto& entry : kTools) {
+      const bool available =
+          window_manager->GetWindowDescriptor(session_id, entry.id) != nullptr;
+      const bool open =
+          available && window_manager->IsWindowOpen(session_id, entry.id);
+      const std::string item_label =
+          absl::StrFormat("%s %s", entry.icon, tr(entry.label));
+      if (ImGui::MenuItem(item_label.c_str(), nullptr, open, available)) {
+        activate_room_context();
+        window_manager->ToggleWindow(session_id, entry.id);
+        SyncPanelsToRoom(room_id);
+      }
+    }
+    ImGui::EndPopup();
+  }
+
+  // 3. Fit button
+  {
+    const char* visible_label = ICON_MD_FIT_SCREEN " Fit";
+    const std::string btn_label =
+        absl::StrFormat("%s##modular_fit_%03X", visible_label, room_id);
+    place_item(visible_label);
+    gui::DisabledScope disabled(viewer == nullptr);
+    if (ImGui::Button(btn_label.c_str()) && viewer != nullptr) {
+      if (auto* bitmap = viewer->PrepareRoomCompositeBitmap(room_id)) {
+        viewer->canvas().SetZoomToFit(*bitmap);
+      }
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Zoom room to fit canvas"));
+    }
+  }
+
+  // 4. Pop Out button (only when docked)
+  if (is_docked) {
+    const char* visible_label = ICON_MD_OPEN_IN_NEW " Pop Out";
+    const std::string btn_label =
+        absl::StrFormat("%s##modular_popout_%03X", visible_label, room_id);
+    place_item(visible_label);
+    if (ImGui::Button(btn_label.c_str())) {
+      PopOutRoomPanel(room_id);
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Pop out room into a floating window"));
+    }
+  }
+
+  // 5. Full Workbench button
+  if (core::FeatureFlags::get().dungeon.kUseWorkbench) {
+    const char* visible_label = ICON_MD_WORKSPACES " Full Workbench";
+    const std::string btn_label =
+        absl::StrFormat("%s##return_workbench_%03X", visible_label, room_id);
+    place_item(visible_label);
+    if (ImGui::Button(btn_label.c_str())) {
+      SelectWorkspaceRoom(room_id);
+      if (open_workbench) {
+        open_workbench();
+      } else {
+        QueueWorkbenchWorkflowMode(true, /*show_toast=*/true);
+      }
+    }
+    track_item_edge();
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", tr("Open Dungeon Workbench"));
     }
-    ImGui::SameLine();
   }
 
-  // Warp to Room button — sends room ID to running Mesen2 emulator
-  {
+  // 6. Warp to Room button — sends room ID to running Mesen2 emulator
+  if (show_warp_button) {
     auto client = emu::mesen::MesenClientRegistry::GetClient();
-    bool connected = client && client->IsConnected();
-    if (!connected) {
-      ImGui::BeginDisabled();
-    }
-    std::string warp_label =
-        absl::StrFormat(ICON_MD_ROCKET_LAUNCH " Warp##warp_%03X", room_id);
-    if (ImGui::SmallButton(warp_label.c_str())) {
+    const bool connected = client && client->IsConnected();
+    const char* visible_label = ICON_MD_ROCKET_LAUNCH " Warp";
+    const std::string warp_label =
+        absl::StrFormat("%s##warp_%03X", visible_label, room_id);
+    place_item(visible_label);
+    gui::DisabledScope disabled(!connected);
+    if (ImGui::Button(warp_label.c_str()) && connected) {
       auto status = client->WriteWord(0x7E00A0, static_cast<uint16_t>(room_id));
       if (status.ok()) {
         if (dependencies_.toast_manager) {
@@ -2229,8 +2480,8 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
         }
       }
     }
+    track_item_edge();
     if (!connected) {
-      ImGui::EndDisabled();
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(tr("Connect to Mesen2 first"));
       }
@@ -2240,13 +2491,24 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
       }
     }
   }
+}
+
+void DungeonEditorV2::DrawRoomTab(int room_id) {
+  if (!EnsureRoomPreparedForCanvas(room_id)) {
+    return;
+  }
+
+  auto* viewer = GetStandaloneViewerForRoom(room_id);
+  const bool is_docked = IsRoomWindowDocked(room_id);
+  DrawStandaloneRoomActionStrip(room_id, viewer, /*show_warp_button=*/true,
+                                is_docked, {});
 
   ImGui::Separator();
 
   // Use per-room viewer; reserve a bottom strip for the shared dungeon
   // status bar so this Windows-mode standalone window mirrors the Workbench
   // canvas pane's affordances.
-  if (auto* viewer = GetStandaloneViewerForRoom(room_id)) {
+  if (viewer) {
     const float status_bar_reserved =
         std::max(ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2.0f,
                  gui::UIConfig::kStatusBarHeight) +
@@ -2336,6 +2598,82 @@ void DungeonEditorV2::OnRoomSelected(int room_id, RoomSelectionIntent intent) {
   }
 }
 
+void DungeonEditorV2::DetachViewerFromPanels(
+    const DungeonCanvasViewer* viewer) {
+  if (!viewer) {
+    return;
+  }
+  if (object_selector_panel_ &&
+      object_selector_panel_->ResolveCanvasViewer() == viewer) {
+    object_selector_panel_->SetCanvasViewer(nullptr);
+  }
+  if (door_editor_panel_) {
+    door_editor_panel_->SetCanvasViewer(nullptr);
+  }
+  if (sprite_editor_panel_) {
+    sprite_editor_panel_->SetCanvasViewer(nullptr);
+  }
+  if (item_editor_panel_) {
+    item_editor_panel_->SetCanvasViewer(nullptr);
+  }
+  if (custom_collision_panel_) {
+    custom_collision_panel_->SetCanvasViewer(nullptr);
+    custom_collision_panel_->SetInteraction(nullptr);
+  }
+  if (water_fill_panel_) {
+    water_fill_panel_->SetCanvasViewer(nullptr);
+    water_fill_panel_->SetInteraction(nullptr);
+  }
+  if (wall_kit_studio_panel_) {
+    wall_kit_studio_panel_->SetCanvasViewer(nullptr);
+  }
+  if (overlay_manager_panel_) {
+    overlay_manager_panel_->SetState({});
+  }
+}
+
+void DungeonEditorV2::ApplyCurrentRoomPalette(int room_id) {
+  if (!IsValidRoomId(room_id)) {
+    return;
+  }
+  auto& room = rooms_[room_id];
+  if (!room.IsLoaded()) {
+    return;
+  }
+  ApplyEntranceRenderContext(room_id);
+  current_palette_id_ = room.ResolveDungeonPaletteId();
+  current_palette_group_id_ = current_palette_id_;
+  palette_editor_.SetCurrentPaletteId(current_palette_id_);
+
+  if (auto* viewer = GetViewerForRoom(room_id)) {
+    ConfigureViewerRenderContext(viewer, room_id);
+    viewer->SetCurrentPaletteId(current_palette_id_);
+
+    if (game_data()) {
+      auto dungeon_main_pal_group = game_data()->palette_groups.dungeon_main;
+      if (current_palette_id_ <
+          static_cast<int>(dungeon_main_pal_group.size())) {
+        current_palette_ = dungeon_main_pal_group[current_palette_id_];
+        current_palette_group_ =
+            zelda3::BuildDungeonRenderPaletteGroupFromGameData(current_palette_,
+                                                               game_data());
+        viewer->SetCurrentPaletteGroup(current_palette_group_);
+        if (object_selector_panel_) {
+          object_selector_panel_->SetCurrentPaletteGroup(
+              current_palette_group_);
+        }
+        if (room_graphics_panel_) {
+          room_graphics_panel_->SetCurrentPaletteGroup(current_palette_group_);
+        }
+        if (object_tile_editor_panel_) {
+          object_tile_editor_panel_->SetCurrentPaletteGroupForRoom(
+              room_id, current_palette_group_);
+        }
+      }
+    }
+  }
+}
+
 void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     LOG_WARN("DungeonEditorV2", "Ignoring invalid room selection: %d", room_id);
@@ -2374,51 +2712,13 @@ void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
   SyncPanelsToRoom(room_id);
 
   // Sync palette with current room (must happen before early return for focus changes)
-
-  // Sync palette with current room (must happen before early return for focus changes)
   if (room_id >= 0 && room_id < (int)rooms_.size()) {
     auto& room = rooms_[room_id];
     if (!room.IsLoaded()) {
       room_loader_.LoadRoom(room_id, room);
     }
 
-    if (room.IsLoaded()) {
-      ApplyEntranceRenderContext(room_id);
-      current_palette_id_ = room.ResolveDungeonPaletteId();
-      current_palette_group_id_ = current_palette_id_;
-      palette_editor_.SetCurrentPaletteId(current_palette_id_);
-
-      // Update viewer and object editor palette
-      if (auto* viewer = GetViewerForRoom(room_id)) {
-        ConfigureViewerRenderContext(viewer, room_id);
-        viewer->SetCurrentPaletteId(current_palette_id_);
-
-        if (game_data()) {
-          auto dungeon_main_pal_group =
-              game_data()->palette_groups.dungeon_main;
-          if (current_palette_id_ < (int)dungeon_main_pal_group.size()) {
-            current_palette_ = dungeon_main_pal_group[current_palette_id_];
-            current_palette_group_ =
-                zelda3::BuildDungeonRenderPaletteGroupFromGameData(
-                    current_palette_, game_data());
-            viewer->SetCurrentPaletteGroup(current_palette_group_);
-            if (object_selector_panel_) {
-              object_selector_panel_->SetCurrentPaletteGroup(
-                  current_palette_group_);
-            }
-            // Sync palette to graphics panel for proper sheet coloring
-            if (room_graphics_panel_) {
-              room_graphics_panel_->SetCurrentPaletteGroup(
-                  current_palette_group_);
-            }
-            if (object_tile_editor_panel_) {
-              object_tile_editor_panel_->SetCurrentPaletteGroupForRoom(
-                  room_id, current_palette_group_);
-            }
-          }
-        }
-      }
-    }
+    ApplyCurrentRoomPalette(room_id);
   }
 
   // Workbench mode uses a single stable window and does not spawn per-room
@@ -3031,6 +3331,13 @@ void DungeonEditorV2::ProcessPendingSwap() {
 }
 
 void DungeonEditorV2::ProcessPendingWorkflowMode() {
+  if (pending_modular_workspace_.pending) {
+    const int room_id = pending_modular_workspace_.room_id;
+    const bool lightweight = pending_modular_workspace_.lightweight;
+    pending_modular_workspace_.pending = false;
+    OpenModularRoomWorkspace(room_id, lightweight);
+    return;
+  }
   if (!pending_workflow_mode_.pending) {
     return;
   }
@@ -3349,6 +3656,9 @@ void DungeonEditorV2::RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer,
   if (viewer->rooms() != &rooms_) {
     viewer->SetRooms(&rooms_);
   }
+  if (IsValidRoomId(room_id)) {
+    viewer->object_interaction().SetCurrentRoom(&rooms_, room_id);
+  }
   if (viewer->game_data() != game_data_) {
     viewer->SetGameData(game_data_);
   }
@@ -3587,23 +3897,22 @@ void DungeonEditorV2::DrawFocusedRoomTab(
     return;
   }
 
+  if (ImGui::GetCurrentContext() != nullptr &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+      (current_room_id_ != room_id || focused_standalone_room_ != room_id)) {
+    focused_standalone_room_ = room_id;
+    OnRoomSelected(room_id, /*request_focus=*/false);
+  }
+
   const std::string room_label =
       dungeon_project_labels::GetRoomLabel(dependencies_.project, room_id);
   ImGui::AlignTextToFramePadding();
   ImGui::Text(ICON_MD_GRID_ON " [%03X] %s", room_id, room_label.c_str());
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_FIT_SCREEN " Fit")) {
-    if (auto* bitmap = viewer->PrepareRoomCompositeBitmap(room_id)) {
-      viewer->canvas().SetZoomToFit(*bitmap);
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_WORKSPACES " Workbench")) {
-    SelectWorkspaceRoom(room_id);
-    if (open_workbench) {
-      open_workbench();
-    }
-  }
+
+  const bool is_docked =
+      ImGui::GetCurrentContext() != nullptr && ImGui::IsWindowDocked();
+  DrawStandaloneRoomActionStrip(room_id, viewer, /*show_warp_button=*/false,
+                                is_docked, open_workbench);
   ImGui::Separator();
 
   if (ImGui::BeginChild("##FocusedRoomCanvas", ImVec2(0.0f, 0.0f),

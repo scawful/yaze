@@ -163,6 +163,10 @@ class DungeonWorkbenchContent : public WindowContent {
     is_standalone_tool_open_ = std::move(is_window_open);
     open_and_focus_standalone_tool_ = std::move(open_and_focus_window);
   }
+  void SetOpenModularWorkspaceCallback(std::function<void(int)> callback) {
+    open_modular_workspace_ = std::move(callback);
+  }
+  void RequestModularWorkspace();
   void SetOpenKeyboardShortcutsCallback(std::function<void()> callback) {
     open_keyboard_shortcuts_ = std::move(callback);
   }
@@ -332,6 +336,8 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawWorkbenchTool(DungeonCanvasViewer& viewer, WorkbenchTool tool);
   void OpenTool(WorkbenchTool tool);
   void CloseToolInspector();
+  WorkbenchTool ResolveActivePopOutTool() const;
+  bool CanPopOutActiveTool() const;
   WindowContent* GetWorkbenchToolContent(WorkbenchTool tool) const;
   bool IsStandaloneToolOpen(WorkbenchTool tool) const;
   bool IsWorkbenchToolAvailable(WorkbenchTool tool) const;
@@ -385,6 +391,7 @@ class DungeonWorkbenchContent : public WindowContent {
   std::function<void(bool)> set_workflow_mode_;
   std::function<bool(const std::string&)> is_standalone_tool_open_;
   std::function<bool(const std::string&)> open_and_focus_standalone_tool_;
+  std::function<void(int)> open_modular_workspace_;
   std::function<void()> open_keyboard_shortcuts_;
   std::function<void(DungeonCanvasViewer&)> on_primary_canvas_drawn_;
   std::function<void(int)> on_pop_out_room_;
