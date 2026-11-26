@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/events/core_events.h"
@@ -14,6 +15,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "rom/rom.h"
 
 namespace yaze {
@@ -80,25 +82,26 @@ void ApplySegmentInteraction(const StatusBarSegmentOptions& opts) {
 }  // namespace
 
 float StatusBar::GetScaledHeight() {
-  if (ImGui::GetCurrentContext() == nullptr) {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx == nullptr) {
     return kStatusBarHeight;
   }
+  const ImGuiStyle& style = ImGui::GetStyle();
   const bool touch_mode = gui::LayoutHelpers::IsTouchDevice();
   const float base_height =
       touch_mode ? std::max(kStatusBarHeight, kStatusBarTouchHeight)
                  : kStatusBarHeight;
   const float scaled_height = gui::ScaledPx(base_height);
   const float panel_padding_y = gui::ScaledPx(touch_mode ? 7.0f : 4.0f);
-  const float text_line_h = ImGui::GetTextLineHeight() > 0.0f
-                                ? ImGui::GetTextLineHeight()
-                                : 13.0f * gui::GetEffectiveUiScale();
-  const float frame_h =
-      ImGui::GetFrameHeight() > 0.0f
-          ? ImGui::GetFrameHeight()
-          : text_line_h + ImGui::GetStyle().FramePadding.y * 2.0f;
+  const float live_font_size =
+      (ctx->WithinFrameScope && ImGui::GetFontSize() > 0.0f)
+          ? ImGui::GetFontSize()
+          : ((style.FontSizeBase > 0.0f ? style.FontSizeBase : 13.0f) *
+             gui::GetEffectiveUiScale());
+  const float frame_h = live_font_size + style.FramePadding.y * 2.0f;
   const float min_content_height = std::max(
-      text_line_h + panel_padding_y * 2.0f, frame_h + gui::ScaledPx(2.0f));
-  return std::max(scaled_height, min_content_height);
+      live_font_size + panel_padding_y * 2.0f, frame_h + gui::ScaledPx(2.0f));
+  return std::ceil(std::max(scaled_height, min_content_height));
 }
 
 float StatusBar::GetHeight() const {

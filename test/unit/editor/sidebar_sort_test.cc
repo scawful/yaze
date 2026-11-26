@@ -178,8 +178,14 @@ TEST(ActivityBarGeometryTest, BarWidthAndFooterStayClearAcrossScaleMatrix) {
     }
 
     const ImGuiWindow* bar_win = ImGui::FindWindowByName("##ActivityBar");
-    const ImGuiWindow* cat_win =
-        ImGui::FindWindowByName("##ActivityBarCategories");
+    const ImGuiWindow* cat_win = nullptr;
+    for (const ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+      if (w->Active && std::string(w->Name).find("##ActivityBarCategories") !=
+                           std::string::npos) {
+        cat_win = w;
+        break;
+      }
+    }
     ASSERT_NE(bar_win, nullptr);
     ASSERT_NE(cat_win, nullptr);
 
