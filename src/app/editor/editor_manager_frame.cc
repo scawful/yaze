@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/annotation/annotation_store_registry.h"
@@ -306,6 +307,17 @@ void EditorManager::PollProjectWorkflowTasks() {
 }
 
 void EditorManager::DrawInterface() {
+  // Load options are drawn before the startup surface and workspace windows.
+  // A welcome-screen open moves that surface to the editor underneath the
+  // dialog, so bring the dialog back to the front after those windows exist.
+  absl::Cleanup keep_load_options_in_front = [this] {
+    if (!show_rom_load_options_ || ImGui::GetCurrentContext() == nullptr) {
+      return;
+    }
+    const std::string title =
+        absl::StrFormat("%s ROM Load Options", ICON_MD_SETTINGS);
+    ImGui::SetWindowFocus(title.c_str());
+  };
 
   // Draw editor selection dialog (managed by UICoordinator)
   if (ui_coordinator_ && ui_coordinator_->IsEditorSelectionVisible()) {

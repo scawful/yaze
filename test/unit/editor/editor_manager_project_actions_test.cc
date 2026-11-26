@@ -6743,19 +6743,32 @@ bool LoadOptionsDialogFrames::ClickContinue() {
   const auto center = EditorManagerOpenPathTestPeer::ContinueCenter(manager_);
   ImGuiWindow* window = ImGui::FindWindowByName(title_.c_str());
   if (!center.has_value() || window == nullptr) {
+    ADD_FAILURE() << "Continue center missing=" << !center.has_value()
+                  << " window missing=" << (window == nullptr);
     return false;
   }
   ImGuiIO& io = ImGui::GetIO();
   io.AddMousePosEvent(center->x, center->y);
   Run();
   if (GImGui->HoveredWindow != window) {
+    const char* hovered = GImGui->HoveredWindow != nullptr
+                              ? GImGui->HoveredWindow->Name
+                              : "(none)";
+    ADD_FAILURE() << "hovered '" << hovered << "' at " << center->x << ","
+                  << center->y << " dialog pos " << window->Pos.x << ","
+                  << window->Pos.y << " size " << window->Size.x << "x"
+                  << window->Size.y;
     return false;
   }
   io.AddMouseButtonEvent(0, true);
   Run();
   io.AddMouseButtonEvent(0, false);
   Run();
-  return !manager_.IsRomLoadOptionsOpen();
+  if (manager_.IsRomLoadOptionsOpen()) {
+    ADD_FAILURE() << "ROM load options stayed open after the Continue click";
+    return false;
+  }
+  return true;
 }
 
 }  // namespace
