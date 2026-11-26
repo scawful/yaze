@@ -863,7 +863,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           auto tile_json = json::array();
           for (const auto& tile : tiles) {
             tile_json.push_back(
-                {{"x", tile.x}, {"y", tile.y}, {"value", tile.value}});
+                {{"x", tile.x},
+                 {"y", tile.y},
+                 {"value", tile.value},
+                 {"kind", zelda3::MinecartTrackTileKind(tile.value)}});
           }
           response["tiles"] = std::move(tile_json);
         }

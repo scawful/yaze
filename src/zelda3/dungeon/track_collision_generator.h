@@ -61,6 +61,32 @@ inline bool IsMinecartTrackCollisionTile(uint8_t value) {
          IsMinecartSwitchTile(value);
 }
 
+// Stops sit inside the 0xB0-0xBE rail range, so they are classified first.
+inline const char* MinecartTrackTileKind(uint8_t value) {
+  if (IsMinecartStopTile(value)) {
+    return "stop";
+  }
+  if (IsMinecartSwitchTile(value)) {
+    return "switch";
+  }
+  if (value == static_cast<uint8_t>(TrackTileType::Intersection)) {
+    return "intersection";
+  }
+  if (value >= static_cast<uint8_t>(TrackTileType::TJuncNorth) &&
+      value <= static_cast<uint8_t>(TrackTileType::TJuncWest)) {
+    return "t_junction";
+  }
+  if (value >= static_cast<uint8_t>(TrackTileType::CornerTL) &&
+      value <= static_cast<uint8_t>(TrackTileType::CornerBR)) {
+    return "corner";
+  }
+  if (value == static_cast<uint8_t>(TrackTileType::HorizStraight) ||
+      value == static_cast<uint8_t>(TrackTileType::VertStraight)) {
+    return "straight";
+  }
+  return "other";
+}
+
 struct MinecartTrackTileRead {
   int x = 0;
   int y = 0;

@@ -24,6 +24,18 @@ TEST(RoomMechanicReadTest, ListsOnlyMinecartCollisionTiles) {
   EXPECT_FALSE(IsMinecartTrackCollisionTile(0xAF));
   EXPECT_FALSE(IsMinecartTrackCollisionTile(0xBF));
   EXPECT_FALSE(IsMinecartTrackCollisionTile(0xCF));
+  EXPECT_STREQ(MinecartTrackTileKind(0xB0), "straight");
+  EXPECT_STREQ(MinecartTrackTileKind(0xB1), "straight");
+  EXPECT_STREQ(MinecartTrackTileKind(0xB2), "corner");
+  EXPECT_STREQ(MinecartTrackTileKind(0xB5), "corner");
+  EXPECT_STREQ(MinecartTrackTileKind(0xB6), "intersection");
+  EXPECT_STREQ(MinecartTrackTileKind(0xB7), "stop");
+  EXPECT_STREQ(MinecartTrackTileKind(0xBA), "stop");
+  EXPECT_STREQ(MinecartTrackTileKind(0xBB), "t_junction");
+  EXPECT_STREQ(MinecartTrackTileKind(0xBE), "t_junction");
+  EXPECT_STREQ(MinecartTrackTileKind(0xD0), "switch");
+  EXPECT_STREQ(MinecartTrackTileKind(0xD3), "switch");
+  EXPECT_STREQ(MinecartTrackTileKind(0x00), "other");
 
   CustomCollisionMap map;
   map.has_data = true;
