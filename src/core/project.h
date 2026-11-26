@@ -130,6 +130,8 @@ struct ProjectCapabilityReport {
   }
 };
 
+struct YazeProject;
+
 ProjectCapabilityReport InspectProjectCapabilities(
     const YazeProject& project, const Rom* active_rom = nullptr,
     const Rom* output_rom = nullptr);
