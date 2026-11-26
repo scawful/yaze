@@ -1554,18 +1554,25 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         if (!dismissed.ok()) {
           fail(HttpStatusForAbsl(dismissed), std::string(dismissed.message()));
         } else {
-          if (window_manager_.GetSessionCount() > 0) {
-            const size_t sid = GetCurrentSessionId();
-            if (auto* view = dynamic_cast<ReviewBoardsView*>(
-                    window_manager_.GetWindowContent(sid,
-                                                     "agent.review_boards"))) {
-              view->SetProjectContext(&current_project_);
-              view->ForceRefresh();
+          const std::filesystem::path card = *dir_or / (id + ".json");
+          std::error_code ec;
+          const bool remains = std::filesystem::exists(card, ec);
+          if (remains || (ec && ec != std::errc::no_such_file_or_directory)) {
+            fail(422, "Review card file remained after dismiss");
+          } else {
+            if (window_manager_.GetSessionCount() > 0) {
+              const size_t sid = GetCurrentSessionId();
+              if (auto* view = dynamic_cast<ReviewBoardsView*>(
+                      window_manager_.GetWindowContent(
+                          sid, "agent.review_boards"))) {
+                view->SetProjectContext(&current_project_);
+                view->ForceRefresh();
+              }
             }
+            response["id"] = id;
+            response["dismissed"] = true;
+            response["reviews_dir"] = dir_or->string();
           }
-          response["id"] = id;
-          response["dismissed"] = true;
-          response["reviews_dir"] = dir_or->string();
         }
       }
     } else if (command == "project.lock.yield") {

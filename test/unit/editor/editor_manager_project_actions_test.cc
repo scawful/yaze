@@ -6037,6 +6037,8 @@ TEST_F(EditorControlRomSwapTest,
       Execute({{"command", "review.dismiss"}, {"id", card_id}});
   ASSERT_EQ(dismissed["http_status"], 200) << dismissed.dump();
   EXPECT_TRUE(dismissed["dismissed"].get<bool>());
+  EXPECT_FALSE(
+      std::filesystem::exists(pub["card"]["file_path"].get<std::string>()));
   EXPECT_EQ(
       Execute({{"command", "review.dismiss"}, {"id", card_id}})["http_status"],
       404);
