@@ -1297,6 +1297,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               fail(422, "Message navigation did not open the requested id");
             } else if (!editor_is_current(EditorType::kMessage)) {
               fail(422, "Message editor did not become current");
+            } else if (!window_manager_.IsWindowOpen(
+                           "message.message_editor")) {
+              fail(422, "Message editor panel did not open");
             } else {
               response["message_id"] = message_id;
               response["found"] = true;
@@ -1568,6 +1571,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               fail(422, "Sprite selection did not complete");
             } else if (!editor_is_current(EditorType::kSprite)) {
               fail(422, "Sprite editor did not become current");
+            } else if (!window_manager_.IsWindowOpen("sprite.directory")) {
+              fail(422, "Sprite directory did not open");
             } else {
               response["sprite_id"] = target_id;
               response["selected_sprite_id"] = selected;
