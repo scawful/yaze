@@ -25,6 +25,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/features.h"
 #include "core/project.h"
@@ -1577,7 +1578,7 @@ void ScreenEditor::DrawTitleScreenBlocksetSelector() {
     ImGui::Checkbox(tr("V Flip"), &title_v_flip_);
 
     // Palette selector (0-7 for 3BPP graphics)
-    ImGui::SetNextItemWidth(100);
+    ImGui::SetNextItemWidth(gui::ScaledPx(100));
     ImGui::SliderInt(tr("Palette"), &title_palette_, 0, 7);
   }
 }

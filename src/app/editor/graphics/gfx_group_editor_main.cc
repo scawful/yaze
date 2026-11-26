@@ -13,6 +13,7 @@
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "core/graphics_sheet_labels.h"
 #include "imgui/imgui.h"
 #include "util/macro.h"
@@ -463,7 +464,7 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
       swap_search_buf_[0] = '\0';
       ImGui::SetKeyboardFocusHere();
     }
-    ImGui::SetNextItemWidth(220.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(220.0f));
     ImGui::InputTextWithHint("##SwapFilter", "Hex ($2A) or label...",
                              swap_search_buf_, sizeof(swap_search_buf_));
 

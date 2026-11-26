@@ -8,6 +8,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/empty_state.h"
 #include "imgui/imgui.h"
 
@@ -53,7 +54,8 @@ absl::Status PalettesetEditorPanel::Update() {
   // Two-column layout: list on left, editor on right
   if (BeginTable("##PalettesetLayout", 2,
                  ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
-    TableSetupColumn("Palettesets", ImGuiTableColumnFlags_WidthFixed, 200);
+    TableSetupColumn("Palettesets", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(200));
     TableSetupColumn("Editor", ImGuiTableColumnFlags_WidthStretch);
     TableHeadersRow();
     TableNextRow();
@@ -116,7 +118,7 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
   // Dungeon Main Palette
   BeginGroup();
   Text(ICON_MD_LANDSCAPE " Dungeon Main Palette");
-  SetNextItemWidth(80.f);
+  SetNextItemWidth(gui::ScaledPx(80.f));
   gui::InputHexByte("##DungeonMainIdx", &paletteset_ids[0]);
   SameLine();
   Text(tr("Index: %d"), paletteset_ids[0]);
@@ -146,7 +148,7 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
     BeginGroup();
 
     Text("%s %s", sprite_icons[slot], sprite_labels[slot]);
-    SetNextItemWidth(80.f);
+    SetNextItemWidth(gui::ScaledPx(80.f));
     gui::InputHexByte("##SpriteAuxIdx", &paletteset_ids[slot + 1]);
     SameLine();
     Text(tr("Index: %d"), paletteset_ids[slot + 1]);

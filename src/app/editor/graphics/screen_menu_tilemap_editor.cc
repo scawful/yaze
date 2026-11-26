@@ -15,6 +15,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -165,7 +166,8 @@ void MenuTilemapEditorUI::Draw(Rom* rom, zelda3::GameData* game_data,
 
   if (ImGui::BeginTable("##MenuTilemapLayout", 2, ImGuiTableFlags_Resizable)) {
     ImGui::TableSetupColumn("Canvas", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Tools", ImGuiTableColumnFlags_WidthFixed, 220);
+    ImGui::TableSetupColumn("Tools", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(220));
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     DrawMainCanvas();
@@ -209,7 +211,7 @@ void MenuTilemapEditorUI::DrawFileBar(Rom* rom, project::YazeProject* project) {
       RefreshProjectFileList(project);
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(280);
+    ImGui::SetNextItemWidth(gui::ScaledPx(280));
     std::string preview = loaded_ ? util::GetFileName(doc_.path())
                                   : std::string(tr("Project files..."));
     if (ImGui::BeginCombo("##MenuTilemapProjectFiles", preview.c_str())) {
@@ -458,7 +460,7 @@ void MenuTilemapEditorUI::DrawSourceBar(Rom* rom, zelda3::GameData* game_data,
   const bool uses_asm = palette_source_kind_ == PaletteSourceKind::kAuto ||
                         palette_source_kind_ == PaletteSourceKind::kAsm;
   if (uses_symbol) {
-    ImGui::SetNextItemWidth(180);
+    ImGui::SetNextItemWidth(gui::ScaledPx(180));
     char buf[128];
     std::snprintf(buf, sizeof(buf), "%s", palette_label_.c_str());
     if (ImGui::InputText("##palLabel", buf, sizeof(buf))) {
@@ -756,7 +758,7 @@ void MenuTilemapEditorUI::DrawToolbar() {
   ImGui::SameLine();
   ImGui::Checkbox(tr("Tint Priority"), &show_priority_tint_);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(120);
+  ImGui::SetNextItemWidth(gui::ScaledPx(120));
   ImGui::SliderFloat("Zoom", &zoom_, 1.0f, 4.0f, "%.1fx");
 
   if (tool_ == Tool::kSelect && has_selection_) {
@@ -789,7 +791,7 @@ void MenuTilemapEditorUI::DrawToolbar() {
       RebuildRenderTextures();
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90);
+    ImGui::SetNextItemWidth(gui::ScaledPx(90));
     int erase_val = erase_word_;
     if (ImGui::InputInt("Erase word", &erase_val, 0, 0,
                         ImGuiInputTextFlags_CharsHexadecimal)) {
@@ -917,7 +919,7 @@ void MenuTilemapEditorUI::DrawTilePicker() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", tr("Scale"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(80.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(80.0f));
     if (ImGui::Combo("##MenuTilemapPickerScale", &mode_idx, kLabels,
                      IM_ARRAYSIZE(kLabels))) {
       picker_scale_mode_ = static_cast<gui::AdaptiveSheetScaleMode>(mode_idx);
@@ -949,7 +951,7 @@ void MenuTilemapEditorUI::DrawTilePicker() {
   ImGui::EndChild();
 
   ImGui::Text("%s %d", tr("Tile:"), selected_tile_id_);
-  ImGui::SetNextItemWidth(140);
+  ImGui::SetNextItemWidth(gui::ScaledPx(140));
   ImGui::SliderInt(tr("Palette"), &selected_palette_, 0, 7);
   if (ImGui::IsItemDeactivatedAfterEdit())
     RebuildRenderTextures();

@@ -16,6 +16,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
@@ -1240,11 +1241,11 @@ void GraphicsScratchView::DrawColorIdSwap(
   const int bpp = selected.bpp;
   const int last_id = (1 << bpp) - 1;
   ImGui::TextUnformatted("Swap color IDs");
-  ImGui::SetNextItemWidth(120);
+  ImGui::SetNextItemWidth(gui::ScaledPx(120));
   ImGui::InputInt("From ID##scratch_swap", &swap_from_id_, 0, 0);
   gui::AutoRegisterLastItem("input", "Scratch swap from color ID");
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(120);
+  ImGui::SetNextItemWidth(gui::ScaledPx(120));
   ImGui::InputInt("To ID##scratch_swap", &swap_to_id_, 0, 0);
   gui::AutoRegisterLastItem("input", "Scratch swap to color ID");
   swap_from_id_ = std::clamp(swap_from_id_, 1, last_id);
@@ -1350,7 +1351,7 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
   const int color_count = 1 << asset.bpp;
   const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
 
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(160.0f));
   ImGui::SliderFloat("Zoom", &zoom_, 2, 8, "%.0fx");
   ImGui::SameLine();
   ImGui::Checkbox("8x8 Grid", &show_grid_8x8_);

@@ -19,6 +19,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "app/gui/widgets/tile_selector_widget.h"
@@ -621,8 +622,10 @@ void GfxGroupEditor::DrawGroupsMatrix() {
                   ImVec2(0, GetContentRegionAvail().y))) {
     return;
   }
-  TableSetupColumn(tr("Kind"), ImGuiTableColumnFlags_WidthFixed, 90);
-  TableSetupColumn(tr("Id"), ImGuiTableColumnFlags_WidthFixed, 50);
+  TableSetupColumn(tr("Kind"), ImGuiTableColumnFlags_WidthFixed,
+                   gui::ScaledPx(90));
+  TableSetupColumn(tr("Id"), ImGuiTableColumnFlags_WidthFixed,
+                   gui::ScaledPx(50));
   TableSetupColumn(tr("Sheets"));
   TableHeadersRow();
 

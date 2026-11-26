@@ -26,6 +26,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -860,7 +861,7 @@ void PixelEditorPanel::DrawLeftToolbox() {
     HOVER_HINT("Brush / Pencil / Eraser size (1..8px, [ / ])");
     if (ImGui::BeginPopup("BrushSizePopup")) {
       int brush = state_->brush_size;
-      ImGui::SetNextItemWidth(100.0f);
+      ImGui::SetNextItemWidth(gui::ScaledPx(100.0f));
       if (ImGui::SliderInt("Size##ToolboxBrushSlider", &brush, 1, 8, "%dpx")) {
         state_->brush_size = static_cast<uint8_t>(brush);
       }
@@ -1789,7 +1790,7 @@ void PixelEditorPanel::DrawToolbar() {
       16 * button_size + 15 * ImGui::GetStyle().ItemSpacing.x +
       (uses_brush ? 60 + ImGui::GetStyle().ItemSpacing.x : 0);
   if (ImGui::GetContentRegionAvail().x < toolbar_width) {
-    ImGui::SetNextItemWidth(110);
+    ImGui::SetNextItemWidth(gui::ScaledPx(110));
     if (ImGui::BeginCombo("##PixelTool", state_->GetToolName())) {
       for (const auto& tool : tools) {
         if (ImGui::Selectable(tool.label, state_->current_tool == tool.tool)) {
@@ -1818,7 +1819,7 @@ void PixelEditorPanel::DrawToolbar() {
 
   // Brush size for pencil/brush/eraser
   if (uses_brush) {
-    ImGui::SetNextItemWidth(52);
+    ImGui::SetNextItemWidth(gui::ScaledPx(52));
     int brush = state_->brush_size;
     if (ImGui::SliderInt("##BrushSize", &brush, 1, 8, "%dpx")) {
       state_->brush_size = static_cast<uint8_t>(brush);
@@ -4715,10 +4716,12 @@ void PixelEditorPanel::DrawNewGraphicModal() {
           ImGui::TableSetupColumn(tr("Sheet"), ImGuiTableColumnFlags_WidthFixed,
                                   64);
           ImGui::TableSetupColumn(tr("Status"),
-                                  ImGuiTableColumnFlags_WidthFixed, 100);
+                                  ImGuiTableColumnFlags_WidthFixed,
+                                  gui::ScaledPx(100));
           ImGui::TableSetupColumn(tr("Free 16x16"));
           ImGui::TableSetupColumn(tr("Action"),
-                                  ImGuiTableColumnFlags_WidthFixed, 76);
+                                  ImGuiTableColumnFlags_WidthFixed,
+                                  gui::ScaledPx(76));
           ImGui::TableHeadersRow();
           const auto& sheets = (*inv)->sheets;
           for (size_t i = 0; i < sheets.size(); ++i) {

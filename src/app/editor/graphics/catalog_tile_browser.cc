@@ -23,6 +23,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
@@ -408,7 +409,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
   int crop_x = selected.x / 8, crop_y = selected.y / 8;
   int crop_width = selected.width / 8, crop_height = selected.height / 8;
   const auto edit_crop = [](const char* label, int& value) {
-    ImGui::SetNextItemWidth(140);
+    ImGui::SetNextItemWidth(gui::ScaledPx(140));
     // A scalar input retains its own item ID for keyboard focus and widget
     // discovery. Step buttons wrap InputInt in a group whose final ID is zero.
     const bool changed = ImGui::InputInt(label, &value, 0, 0,

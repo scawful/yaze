@@ -24,6 +24,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
@@ -1792,18 +1793,18 @@ void SheetBrowserPanel::DrawPngTransfer(uint16_t sheet_id) {
   const char* modes[] = {tr("Grayscale"), tr("Background row (left half)"),
                          tr("Room sprite row"), tr("Room background slot"),
                          tr("Selected source tile")};
-  ImGui::SetNextItemWidth(180.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(180.0f));
   ImGui::Combo(tr("Palette##png"), &png_palette_mode_, modes,
                IM_ARRAYSIZE(modes));
   {
     gui::DisabledScope disabled_room(png_palette_mode_ == 4);
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
     ImGui::InputInt(tr("Room##png"), &png_room_, 1, 16,
                     ImGuiInputTextFlags_CharsHexadecimal);
     png_room_ = std::clamp(png_room_, 0, 295);
     if (png_palette_mode_ != 0) {
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(90.0f);
+      ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
       ImGui::SliderInt(tr("Row##png"), &png_palette_row_, 0, 7);
     }
     HOVER_HINT(
@@ -1856,13 +1857,13 @@ void SheetBrowserPanel::DrawPngTransfer(uint16_t sheet_id) {
         "choices may differ from a particular gameplay route. PNG "
         "indices stay 0-7; slot 7's animation overlay is not included.");
   }
-  ImGui::SetNextItemWidth(320.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(320.0f));
   ImGui::InputTextWithHint("File##PngPath", tr("empty: choose in a dialog"),
                            &png_path_);
   HOVER_HINT(
       "PNG path for the export and import buttons. Leave it empty to choose "
       "the file in a dialog.");
-  ImGui::SetNextItemWidth(90.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(90.0f));
   ImGui::InputInt(tr("At block##png"), &png_first_block_);
   png_first_block_ = std::clamp(png_first_block_, 0, 15);
   HOVER_HINT(
@@ -2188,10 +2189,10 @@ void SheetBrowserPanel::DrawSearchBar() {
   gui::AutoRegisterLastItem("button", "Sheet filters");
   HOVER_HINT("Filter range, modified sheets, and thumbnail size");
   if (ImGui::BeginPopup("Sheet filters")) {
-    ImGui::SetNextItemWidth(70);
+    ImGui::SetNextItemWidth(gui::ScaledPx(70));
     ImGui::DragInt("First", &filter_min_, 1.0f, 0,
                    gfx::kGraphicsSheetCapacity - 1, "%02X");
-    ImGui::SetNextItemWidth(70);
+    ImGui::SetNextItemWidth(gui::ScaledPx(70));
     ImGui::DragInt("Last", &filter_max_, 1.0f, 0,
                    gfx::kGraphicsSheetCapacity - 1, "%02X");
     filter_min_ = std::clamp(filter_min_, 0,
