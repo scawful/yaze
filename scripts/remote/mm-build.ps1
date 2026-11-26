@@ -138,7 +138,7 @@ $env:CCACHE_DIR = Join-Path $Root 'ccache'
 # relativized CPM include paths overflow MAX_PATH in ninja's /showIncludes parsing.
 $env:CCACHE_BASEDIR = $WtRoot
 $env:CCACHE_NOHASHDIR = '1'
-$env:CCACHE_MAXSIZE = '10GiB'
+$env:CCACHE_MAXSIZE = '25GiB'
 $env:CCACHE_SLOPPINESS = 'pch_defines,time_macros'
 if ($job.ccache -eq '0') { $env:CCACHE_DISABLE = '1' }
 
@@ -215,9 +215,14 @@ if (-not (Test-Path (Join-Path $BuildDir 'build.ninja'))) {   # new dir or faile
   $sw.Restart()
   Push-Location $Wt
   # /Z7 (embedded debug info) instead of /Zi so ccache can cache RelWithDebInfo objects.
+  # Override CMake's -clang:-std=c++23 flag and disable PCH so ccache 4.14 caches clang-cl TUs.
   # OPENSSL_NO_ASM: gRPC's BoringSSL would need NASM (CI installs it with choco).
   $rc = Run $buildLog 'cmake' @('--preset', $job.preset, '-DCMAKE_POLICY_DEFAULT_CMP0141=NEW',
-    '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded', '-DOPENSSL_NO_ASM=ON')
+    '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded',
+    '-DCMAKE_CXX23_STANDARD_COMPILE_OPTION=/std:c++latest',
+    '-DCMAKE_CXX23_EXTENSION_COMPILE_OPTION=/std:c++latest',
+    '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON',
+    '-DOPENSSL_NO_ASM=ON')
   Pop-Location
   $times.configure_s = [math]::Round($sw.Elapsed.TotalSeconds, 1)
   if ($rc -ne 0) {
