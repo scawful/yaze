@@ -5,6 +5,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
+#include "zelda3/dungeon/track_collision_generator.h"
 
 namespace yaze::editor {
 
@@ -54,26 +55,33 @@ void MinecartTrackEditorPanel::DrawRailTools() {
     uint8_t value;
     const char* label;
   };
-  static constexpr Behavior kBehaviors[] = {
-      {0xB0, "Straight: horizontal"},
-      {0xB1, "Straight: vertical"},
-      {0xB2, "Corner: right / down"},
-      {0xB3, "Corner: right / up"},
-      {0xB4, "Corner: left / down"},
-      {0xB5, "Corner: left / up"},
-      {0xB6, "Crossing"},
-      {0xB7, "Stop: depart south"},
-      {0xB8, "Stop: depart north"},
-      {0xB9, "Stop: depart east"},
-      {0xBA, "Stop: depart west"},
-      {0xBB, "Junction: south / east / west"},
-      {0xBC, "Junction: north / east / west"},
-      {0xBD, "Junction: north / south / west"},
-      {0xBE, "Junction: north / south / east"},
-      {0xD0, "Switch: right / down"},
-      {0xD1, "Switch: right / up"},
-      {0xD2, "Switch: left / down"},
-      {0xD3, "Switch: left / up"},
+  const auto tile = [](zelda3::TrackTileType type) {
+    return static_cast<uint8_t>(type);
+  };
+  const Behavior kBehaviors[] = {
+      {tile(zelda3::TrackTileType::HorizStraight), "Straight: horizontal"},
+      {tile(zelda3::TrackTileType::VertStraight), "Straight: vertical"},
+      {tile(zelda3::TrackTileType::CornerTL), "Corner: right / down"},
+      {tile(zelda3::TrackTileType::CornerBL), "Corner: right / up"},
+      {tile(zelda3::TrackTileType::CornerTR), "Corner: left / down"},
+      {tile(zelda3::TrackTileType::CornerBR), "Corner: left / up"},
+      {tile(zelda3::TrackTileType::Intersection), "Crossing"},
+      {tile(zelda3::TrackTileType::StopNorth), "Stop: depart south"},
+      {tile(zelda3::TrackTileType::StopSouth), "Stop: depart north"},
+      {tile(zelda3::TrackTileType::StopWest), "Stop: depart east"},
+      {tile(zelda3::TrackTileType::StopEast), "Stop: depart west"},
+      {tile(zelda3::TrackTileType::TJuncNorth),
+       "Junction: south / east / west"},
+      {tile(zelda3::TrackTileType::TJuncSouth),
+       "Junction: north / east / west"},
+      {tile(zelda3::TrackTileType::TJuncEast),
+       "Junction: north / south / west"},
+      {tile(zelda3::TrackTileType::TJuncWest),
+       "Junction: north / south / east"},
+      {tile(zelda3::TrackTileType::SwitchTL), "Switch: right / down"},
+      {tile(zelda3::TrackTileType::SwitchBL), "Switch: right / up"},
+      {tile(zelda3::TrackTileType::SwitchTR), "Switch: left / down"},
+      {tile(zelda3::TrackTileType::SwitchBR), "Switch: left / up"},
       {0x00, "Erase rail behavior"}};
   const char* selected = kBehaviors[1].label;
   for (const auto& behavior : kBehaviors) {
@@ -146,8 +154,11 @@ void MinecartTrackEditorPanel::DrawNodeTools() {
       ImGui::SetTooltip("%s\nDrag to the room, or click then place.", help);
     }
   };
-  const auto stop = static_cast<uint8_t>(0xB7 + node_departure_);
-  const auto rotating = static_cast<uint8_t>(0xD0 + node_switch_orientation_);
+  const auto stop = static_cast<uint8_t>(
+      static_cast<uint8_t>(zelda3::TrackTileType::StopNorth) + node_departure_);
+  const auto rotating = static_cast<uint8_t>(
+      static_cast<uint8_t>(zelda3::TrackTileType::SwitchTL) +
+      node_switch_orientation_);
   row("Cart spawn", "Adds a cart, its route start and a stop.",
       {{MinecartNodeKind::kCartStart, node_id_, stop}});
   row("End stop", "Sets the cart's departure direction.", {{}, true, stop, 1});
@@ -156,7 +167,12 @@ void MinecartTrackEditorPanel::DrawNodeTools() {
   row("Switch track", "Places a rotating track and its collision.",
       {{MinecartNodeKind::kSwitchTrack, node_id_, rotating}});
   row("T junction", "Sets the three available exits. Artwork is separate.",
-      {{}, true, static_cast<uint8_t>(0xBB + node_junction_), 1});
+      {{},
+       true,
+       static_cast<uint8_t>(
+           static_cast<uint8_t>(zelda3::TrackTileType::TJuncNorth) +
+           node_junction_),
+       1});
 }
 
 }  // namespace yaze::editor
