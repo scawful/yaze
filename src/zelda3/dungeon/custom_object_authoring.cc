@@ -21,8 +21,8 @@ namespace {
 namespace fs = std::filesystem;
 
 struct Line {
-  size_t begin = 0;  // Offset of the first character.
-  size_t end = 0;    // Offset just past the newline (or end of text).
+  size_t begin = 0;       // Offset of the first character.
+  size_t end = 0;         // Offset just past the newline (or end of text).
   std::string_view text;  // Without the newline.
 };
 
@@ -36,9 +36,8 @@ std::vector<Line> SplitLines(std::string_view text) {
     if (visible_end > pos && text[visible_end - 1] == '\r') {
       --visible_end;
     }
-    lines.push_back(
-        {pos, nl == std::string_view::npos ? text.size() : nl + 1,
-         text.substr(pos, visible_end - pos)});
+    lines.push_back({pos, nl == std::string_view::npos ? text.size() : nl + 1,
+                     text.substr(pos, visible_end - pos)});
     pos = nl == std::string_view::npos ? text.size() : nl + 1;
   }
   return lines;
@@ -80,8 +79,8 @@ bool IsIdentifier(std::string_view s) {
 
 // "CustomObjectHandler:" at column 0 (optionally followed by a comment).
 std::optional<std::string_view> TopLevelLabel(std::string_view line) {
-  if (line.empty() || !(std::isalpha(static_cast<unsigned char>(line[0])) ||
-                        line[0] == '_')) {
+  if (line.empty() ||
+      !(std::isalpha(static_cast<unsigned char>(line[0])) || line[0] == '_')) {
     return std::nullopt;
   }
   const std::string_view code = Trim(StripComment(line));
@@ -96,9 +95,14 @@ std::optional<std::string_view> TopLevelLabel(std::string_view line) {
 }
 
 int ObjectIdForHandler(std::string_view label) {
-  if (label == "CustomObjectHandler") return 0x31;
-  if (label == "CustomObjectHandler2") return 0x32;
-  if (label == "SpriteObjectsDraw") return 0x54;
+  if (label == "CustomObjectHandler")
+    return 0x31;
+  if (label == "CustomObjectHandler2")
+    return 0x32;
+  if (label == "SpriteObjectsDraw")
+    return 0x54;
+  if (label == "CustomObjectHandler3")
+    return 0x6E;
   return -1;
 }
 
@@ -147,8 +151,7 @@ absl::StatusOr<ParsedDw> ParseDwLine(std::string_view line) {
 absl::StatusOr<std::string> ReadText(const fs::path& path) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
-    return absl::NotFoundError(
-        absl::StrCat("Cannot read ", path.string()));
+    return absl::NotFoundError(absl::StrCat("Cannot read ", path.string()));
   }
   return std::string(std::istreambuf_iterator<char>(input), {});
 }
@@ -169,8 +172,8 @@ absl::StatusOr<std::optional<std::vector<uint8_t>>> ReadOptionalBytes(
     return absl::PermissionDeniedError(
         absl::StrCat("Cannot read ", path.string()));
   }
-  return std::optional<std::vector<uint8_t>>(std::vector<uint8_t>(
-      std::istreambuf_iterator<char>(input), {}));
+  return std::optional<std::vector<uint8_t>>(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(input), {}));
 }
 
 bool ValidNewFilename(std::string_view filename) {
@@ -178,11 +181,10 @@ bool ValidNewFilename(std::string_view filename) {
     return false;
   }
   const std::string_view stem = filename.substr(0, filename.size() - 4);
-  return !stem.empty() &&
-         std::all_of(stem.begin(), stem.end(), [](char c) {
-           return std::islower(static_cast<unsigned char>(c)) ||
-                  std::isdigit(static_cast<unsigned char>(c)) || c == '_';
-         });
+  return !stem.empty() && std::all_of(stem.begin(), stem.end(), [](char c) {
+    return std::islower(static_cast<unsigned char>(c)) ||
+           std::isdigit(static_cast<unsigned char>(c)) || c == '_';
+  });
 }
 
 }  // namespace
@@ -195,6 +197,8 @@ std::string_view CustomObjectHandlerLabel(int object_id) {
       return "CustomObjectHandler2";
     case 0x54:
       return "SpriteObjectsDraw";
+    case 0x6E:
+      return "CustomObjectHandler3";
     default:
       return {};
   }
@@ -268,8 +272,8 @@ absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
       const std::string_view code = Trim(StripComment(text));
       if (code == ".ObjOffset") {
         if (saw_offset) {
-          return absl::InvalidArgumentError(absl::StrCat(
-              *handler, " has more than one .ObjOffset table"));
+          return absl::InvalidArgumentError(
+              absl::StrCat(*handler, " has more than one .ObjOffset table"));
         }
         section = Section::kOffset;
         saw_offset = true;
@@ -291,8 +295,8 @@ absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
         auto dw = ParseDwLine(text);
         if (!dw.ok()) {
           return absl::InvalidArgumentError(absl::StrFormat(
-              "%s .ObjOffset line %d is not `dw .Label-.ObjData`: %s",
-              *handler, static_cast<int>(j + 1), std::string(text)));
+              "%s .ObjOffset line %d is not `dw .Label-.ObjData`: %s", *handler,
+              static_cast<int>(j + 1), std::string(text)));
         }
         // Indent and comment column follow the last entry, the one a new
         // line is appended after.
@@ -346,10 +350,9 @@ absl::StatusOr<CustomObjectSourceTables> ParseCustomObjectHandlerSource(
     }
 
     for (size_t s = 0; s < dws.size(); ++s) {
-      const auto match =
-          std::find_if(data.begin(), data.end(), [&](const auto& entry) {
-            return entry.first == dws[s].label;
-          });
+      const auto match = std::find_if(
+          data.begin(), data.end(),
+          [&](const auto& entry) { return entry.first == dws[s].label; });
       if (match == data.end()) {
         return absl::InvalidArgumentError(absl::StrFormat(
             "%s .ObjOffset entry %02X names .%s, which .ObjData lacks",
@@ -420,7 +423,8 @@ absl::StatusOr<CustomObjectNames> MakeCustomObjectNames(
   for (const auto& word : words) {
     lower.push_back(absl::AsciiStrToLower(word));
     std::string part = word;
-    part[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(part[0])));
+    part[0] =
+        static_cast<char>(std::toupper(static_cast<unsigned char>(part[0])));
     names.label += part;
   }
   names.filename = absl::StrCat(absl::StrJoin(lower, "_"), ".bin");
@@ -438,8 +442,7 @@ CustomObjectSlotReport BuildCustomObjectSlotReport(
   CustomObjectSlotReport report;
   report.object_id = object_id;
   report.source_known = source != nullptr;
-  report.source_count =
-      source ? static_cast<int>(source->entries.size()) : 0;
+  report.source_count = source ? static_cast<int>(source->entries.size()) : 0;
   report.mapping_count = static_cast<int>(effective_mapping.size());
 
   const int occupied = std::max(report.source_count, report.mapping_count);
@@ -516,7 +519,8 @@ absl::StatusOr<fs::path> CreateCustomObjectFile(
         target.string()));
   }
 
-  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
   const fs::path temp =
       target.parent_path() /
       absl::StrFormat(".%s.new-%d", filename, static_cast<long long>(stamp));
@@ -547,8 +551,8 @@ absl::StatusOr<fs::path> CreateCustomObjectFile(
           "Custom object file already exists; refusing to overwrite ",
           target.string()));
     }
-    return absl::InternalError(absl::StrCat("Cannot create ", target.string(),
-                                            ": ", ec.message()));
+    return absl::InternalError(
+        absl::StrCat("Cannot create ", target.string(), ": ", ec.message()));
   }
 
   ASSIGN_OR_RETURN(auto readback, ReadOptionalBytes(target));
@@ -565,8 +569,7 @@ absl::StatusOr<std::vector<std::string>> ExtendCustomObjectMapping(
     const std::string& filename) {
   std::vector<std::string> result = effective_mapping;
   if (source != nullptr) {
-    const size_t shared =
-        std::min(result.size(), source->entries.size());
+    const size_t shared = std::min(result.size(), source->entries.size());
     for (size_t s = 0; s < shared; ++s) {
       if (result[s] != source->entries[s].filename) {
         return absl::FailedPreconditionError(absl::StrFormat(
@@ -603,7 +606,8 @@ absl::StatusOr<NewCustomObjectResult> CreateNewCustomObject(
     const std::function<absl::Status(const std::vector<std::string>&)>&
         commit_mapping) {
   if (!commit_mapping) {
-    return absl::FailedPreconditionError("No project is open to record the object");
+    return absl::FailedPreconditionError(
+        "No project is open to record the object");
   }
   ASSIGN_OR_RETURN(auto names, MakeCustomObjectNames(request.display_name));
   const CustomObjectSlotReport report = BuildCustomObjectSlotReport(
@@ -619,10 +623,9 @@ absl::StatusOr<NewCustomObjectResult> CreateNewCustomObject(
           occupant.subtype, occupant.label, occupant.filename));
     }
   }
-  ASSIGN_OR_RETURN(auto mapping,
-                   ExtendCustomObjectMapping(request.effective_mapping,
-                                             request.source, *report.next_free,
-                                             names.filename));
+  ASSIGN_OR_RETURN(auto mapping, ExtendCustomObjectMapping(
+                                     request.effective_mapping, request.source,
+                                     *report.next_free, names.filename));
   ASSIGN_OR_RETURN(fs::path created,
                    CreateCustomObjectFile(request.custom_objects_folder,
                                           names.filename, request.bytes));
@@ -646,9 +649,9 @@ absl::StatusOr<CustomObjectSourcePatch> PlanCustomObjectSourcePatch(
   ASSIGN_OR_RETURN(auto tables, ParseCustomObjectHandlerSource(asm_text));
   const CustomObjectSourceTable* table = tables.Find(object_id);
   if (table == nullptr) {
-    return absl::NotFoundError(absl::StrFormat(
-        "object_handler.asm has no %s table for object 0x%02X",
-        CustomObjectHandlerLabel(object_id), object_id));
+    return absl::NotFoundError(
+        absl::StrFormat("object_handler.asm has no %s table for object 0x%02X",
+                        CustomObjectHandlerLabel(object_id), object_id));
   }
   const int declared = static_cast<int>(table->entries.size());
   if (declared >= kCustomObjectSubtypeCapacity) {
@@ -657,9 +660,9 @@ absl::StatusOr<CustomObjectSourcePatch> PlanCustomObjectSourcePatch(
         kCustomObjectSubtypeCapacity, CustomObjectExpansionNote(object_id)));
   }
   if (subtype != declared) {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "%s declares %d subtypes; add subtype %02X before %02X",
-        table->handler, declared, declared, subtype));
+    return absl::FailedPreconditionError(
+        absl::StrFormat("%s declares %d subtypes; add subtype %02X before %02X",
+                        table->handler, declared, declared, subtype));
   }
   if (!IsIdentifier(label) ||
       !std::isupper(static_cast<unsigned char>(label.front()))) {
@@ -672,14 +675,14 @@ absl::StatusOr<CustomObjectSourcePatch> PlanCustomObjectSourcePatch(
   }
   for (const auto& entry : table->entries) {
     if (EqualsIgnoreCase(entry.label, label)) {
-      return absl::AlreadyExistsError(absl::StrFormat(
-          "%s already has label .%s (subtype %02X)", table->handler,
-          entry.label, entry.subtype));
+      return absl::AlreadyExistsError(
+          absl::StrFormat("%s already has label .%s (subtype %02X)",
+                          table->handler, entry.label, entry.subtype));
     }
     if (EqualsIgnoreCase(entry.filename, filename)) {
-      return absl::AlreadyExistsError(absl::StrFormat(
-          "%s already includes %s (subtype %02X)", table->handler,
-          entry.incbin_path, entry.subtype));
+      return absl::AlreadyExistsError(
+          absl::StrFormat("%s already includes %s (subtype %02X)",
+                          table->handler, entry.incbin_path, entry.subtype));
     }
   }
 
@@ -699,15 +702,15 @@ absl::StatusOr<CustomObjectSourcePatch> PlanCustomObjectSourcePatch(
         "; ", FormatSubtypeComment(subtype, table->comment_decimal));
   }
   const std::string label_line = absl::StrCat(table->label_indent, ".", label);
-  const std::string incbin_line = absl::StrCat(
-      table->incbin_indent, "incbin ", table->incbin_prefix, filename);
+  const std::string incbin_line = absl::StrCat(table->incbin_indent, "incbin ",
+                                               table->incbin_prefix, filename);
   patch.data_lines = absl::StrCat(label_line, "\n", incbin_line);
 
   // Insert the data block first so the earlier offset stays valid.
   std::string text(asm_text);
-  text.insert(table->data_insert_pos,
-              absl::StrCat(label_line, table->newline, incbin_line,
-                           table->newline));
+  text.insert(
+      table->data_insert_pos,
+      absl::StrCat(label_line, table->newline, incbin_line, table->newline));
   text.insert(table->offset_insert_pos,
               absl::StrCat(patch.offset_line, table->newline));
   patch.patched_text = std::move(text);
@@ -716,8 +719,7 @@ absl::StatusOr<CustomObjectSourcePatch> PlanCustomObjectSourcePatch(
   ASSIGN_OR_RETURN(auto reparsed,
                    ParseCustomObjectHandlerSource(patch.patched_text));
   const auto* after = reparsed.Find(object_id);
-  if (after == nullptr ||
-      after->entries.size() != table->entries.size() + 1 ||
+  if (after == nullptr || after->entries.size() != table->entries.size() + 1 ||
       after->entries.back().filename != patch.filename ||
       after->entries.back().label != patch.label) {
     return absl::InternalError("Planned object_handler.asm edit did not parse");
@@ -760,17 +762,15 @@ absl::StatusOr<CustomObjectSourceApplyResult> ApplyCustomObjectSourcePatch(
       CustomObjectSourceDataFolder(request.code_folder) / request.filename;
 
   ASSIGN_OR_RETURN(
-      auto lock,
-      core::AcquireSourceArtifactPublicationLock(
-          {result.handler_path, result.data_path},
-          {"custom object source", "Oracle custom object source"}));
+      auto lock, core::AcquireSourceArtifactPublicationLock(
+                     {result.handler_path, result.data_path},
+                     {"custom object source", "Oracle custom object source"}));
 
   ASSIGN_OR_RETURN(auto handler_text, ReadText(result.handler_path));
   ASSIGN_OR_RETURN(result.patch,
-                   PlanCustomObjectSourcePatch(handler_text, request.object_id,
-                                               request.subtype,
-                                               request.filename,
-                                               request.label));
+                   PlanCustomObjectSourcePatch(
+                       handler_text, request.object_id, request.subtype,
+                       request.filename, request.label));
 
   const std::string asset(request.asset_bytes.begin(),
                           request.asset_bytes.end());
@@ -796,8 +796,7 @@ absl::StatusOr<CustomObjectSourceApplyResult> ApplyCustomObjectSourcePatch(
       *lock,
       {{result.handler_path, handler_text, result.patch.patched_text},
        {result.data_path, data_before, asset}},
-      core::ComputeSourceArtifactSha256(handler_text),
-      [&]() -> absl::Status {
+      core::ComputeSourceArtifactSha256(handler_text), [&]() -> absl::Status {
         ASSIGN_OR_RETURN(auto text, ReadText(handler_path));
         ASSIGN_OR_RETURN(auto parsed, ParseCustomObjectHandlerSource(text));
         const auto* table = parsed.Find(object_id);

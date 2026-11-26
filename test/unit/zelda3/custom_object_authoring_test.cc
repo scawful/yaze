@@ -10,16 +10,16 @@
 #include <vector>
 
 #include "absl/strings/str_cat.h"
-#include "core/project.h"
-#include "rom/page_tile16_admission.h"
-#include "rom/rom.h"
-#include "zelda3/dungeon/room.h"
-#include "zelda3/dungeon/room_object.h"
 #include "absl/strings/str_format.h"
+#include "core/project.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "rom/page_tile16_admission.h"
+#include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_object.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -118,8 +118,7 @@ std::string Handler32Block() {
 std::string OracleHandlerSource() {
   return absl::StrCat("; Oracle custom object handlers\norg $2C8017\n\n",
                       Handler31Block(), "\n", kHandler54Block, "\n",
-                      Handler32Block(),
-                      "\nObjectHandler_CodeResume = pc()\n");
+                      Handler32Block(), "\nObjectHandler_CodeResume = pc()\n");
 }
 
 std::vector<uint8_t> ReadBytes(const fs::path& path) {
@@ -190,6 +189,37 @@ class CustomObjectAuthoringTest : public ::testing::Test {
   fs::path root_;
 };
 
+TEST(CustomObjectAuthoringParseTest, ReadsCustomObjectHandler3AsObject6E) {
+  const char* source =
+      "CustomObjectHandler3:\n"
+      "{\n"
+      "  RTL\n"
+      "\n"
+      ".ObjOffset\n"
+      "  dw .PrisonTable-.ObjData     ; 00\n"
+      "  dw .MinishHole-.ObjData      ; 01\n"
+      "  dw .SkyCrack-.ObjData        ; 02\n"
+      "\n"
+      ".ObjData\n"
+      "  .PrisonTable\n"
+      "    incbin Data/prison_table.bin\n"
+      "  .MinishHole\n"
+      "    incbin Data/minish_wall_hole.bin\n"
+      "  .SkyCrack\n"
+      "    incbin Data/sky_crack.bin\n"
+      "}\n";
+  auto tables = ParseCustomObjectHandlerSource(source);
+  ASSERT_TRUE(tables.ok()) << tables.status();
+  const auto* table = tables->Find(0x6E);
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->handler, "CustomObjectHandler3");
+  const auto names = CustomObjectSourceFilenames(*table);
+  ASSERT_EQ(names.size(), 3u);
+  EXPECT_EQ(names[0], "prison_table.bin");
+  EXPECT_EQ(names[1], "minish_wall_hole.bin");
+  EXPECT_EQ(names[2], "sky_crack.bin");
+}
+
 TEST(CustomObjectAuthoringParseTest, ReadsAllThreeOracleTables) {
   auto tables = ParseCustomObjectHandlerSource(OracleHandlerSource());
   ASSERT_TRUE(tables.ok()) << tables.status();
@@ -251,7 +281,8 @@ TEST(CustomObjectAuthoringParseTest, ReportsSlotsAndNextFree) {
   EXPECT_EQ(pending.next_free, 3);
 
   const auto r31 = BuildCustomObjectSlotReport(
-      0x31, tables->Find(0x31), CustomObjectSourceFilenames(*tables->Find(0x31)));
+      0x31, tables->Find(0x31),
+      CustomObjectSourceFilenames(*tables->Find(0x31)));
   EXPECT_FALSE(r31.next_free.has_value());
   EXPECT_EQ(r31.occupants.size(), 16u);
   EXPECT_EQ(r31.occupants[13].label, "WallSwordHouse");
@@ -311,9 +342,8 @@ TEST_F(CustomObjectAuthoringTest, CreateRefusesExistingFileAndNamesIt) {
   const std::vector<uint8_t> original = {0x01, 0x80, 0x21, 0x0D, 0x00, 0x00};
   WriteBytes(objects_folder() / "crystal_pillar.bin", original);
 
-  auto created = CreateCustomObjectFile(objects_folder().string(),
-                                        "crystal_pillar.bin",
-                                        BlankObjectBytes(2, 2));
+  auto created = CreateCustomObjectFile(
+      objects_folder().string(), "crystal_pillar.bin", BlankObjectBytes(2, 2));
   ASSERT_FALSE(created.ok());
   EXPECT_EQ(created.status().code(), absl::StatusCode::kAlreadyExists);
   EXPECT_THAT(created.status().message(), HasSubstr("crystal_pillar.bin"));
@@ -337,16 +367,15 @@ TEST(CustomObjectAuthoringMappingTest, ExtendsOnlyAtNextFreeSlot) {
   // An empty project mapping is seeded from source before appending.
   auto extended = ExtendCustomObjectMapping({}, t54, 2, "crystal_pillar.bin");
   ASSERT_TRUE(extended.ok()) << extended.status();
-  EXPECT_EQ(*extended,
-            (std::vector<std::string>{"kydreeok_body.bin",
-                                      "manhandla_body_1a.bin",
-                                      "crystal_pillar.bin"}));
+  EXPECT_EQ(*extended, (std::vector<std::string>{"kydreeok_body.bin",
+                                                 "manhandla_body_1a.bin",
+                                                 "crystal_pillar.bin"}));
 
-  EXPECT_FALSE(ExtendCustomObjectMapping({}, t54, 3, "crystal_pillar.bin").ok());
   EXPECT_FALSE(
-      ExtendCustomObjectMapping({}, t54, 2, "Kydreeok_Body.bin").ok());
-  auto mismatch = ExtendCustomObjectMapping({"other.bin"}, t54, 2,
-                                            "crystal_pillar.bin");
+      ExtendCustomObjectMapping({}, t54, 3, "crystal_pillar.bin").ok());
+  EXPECT_FALSE(ExtendCustomObjectMapping({}, t54, 2, "Kydreeok_Body.bin").ok());
+  auto mismatch =
+      ExtendCustomObjectMapping({"other.bin"}, t54, 2, "crystal_pillar.bin");
   ASSERT_FALSE(mismatch.ok());
   EXPECT_THAT(mismatch.status().message(), HasSubstr("subtype 00"));
 
@@ -358,9 +387,8 @@ TEST(CustomObjectAuthoringMappingTest, ExtendsOnlyAtNextFreeSlot) {
 
 TEST(CustomObjectAuthoringPatchTest, PlansExactLinesFor54) {
   const std::string source = OracleHandlerSource();
-  auto patch = PlanCustomObjectSourcePatch(source, 0x54, 2,
-                                           "crystal_pillar.bin",
-                                           "CrystalPillar");
+  auto patch = PlanCustomObjectSourcePatch(
+      source, 0x54, 2, "crystal_pillar.bin", "CrystalPillar");
   ASSERT_TRUE(patch.ok()) << patch.status();
   EXPECT_EQ(patch->offset_line, "  dw .CrystalPillar-.ObjData    ; 02");
   EXPECT_EQ(patch->data_lines,
@@ -375,9 +403,9 @@ TEST(CustomObjectAuthoringPatchTest, PlansExactLinesFor54) {
                         "    incbin Data/crystal_pillar.bin\n"
                         "}\n"));
   // Only the 0x54 block changed.
-  EXPECT_EQ(patch->patched_text.size(),
-            source.size() + patch->offset_line.size() +
-                patch->data_lines.size() + 2);
+  EXPECT_EQ(
+      patch->patched_text.size(),
+      source.size() + patch->offset_line.size() + patch->data_lines.size() + 2);
   auto reparsed = ParseCustomObjectHandlerSource(patch->patched_text);
   ASSERT_TRUE(reparsed.ok()) << reparsed.status();
   EXPECT_EQ(reparsed->Find(0x31)->entries.size(), 16u);
@@ -388,24 +416,22 @@ TEST(CustomObjectAuthoringPatchTest, PlansExactLinesFor54) {
 TEST(CustomObjectAuthoringPatchTest, RefusesFullTablesAndCollisions) {
   const std::string source = OracleHandlerSource();
   for (int id : {0x31, 0x32}) {
-    auto patch = PlanCustomObjectSourcePatch(source, id, 16,
-                                             "crystal_pillar.bin",
-                                             "CrystalPillar");
+    auto patch = PlanCustomObjectSourcePatch(
+        source, id, 16, "crystal_pillar.bin", "CrystalPillar");
     ASSERT_FALSE(patch.ok());
     EXPECT_EQ(patch.status().code(), absl::StatusCode::kResourceExhausted);
     EXPECT_THAT(patch.status().message(), HasSubstr("16 of 16"));
   }
-  EXPECT_FALSE(PlanCustomObjectSourcePatch(source, 0x54, 3,
-                                           "crystal_pillar.bin",
-                                           "CrystalPillar")
+  EXPECT_FALSE(PlanCustomObjectSourcePatch(
+                   source, 0x54, 3, "crystal_pillar.bin", "CrystalPillar")
                    .ok());
   EXPECT_EQ(PlanCustomObjectSourcePatch(source, 0x54, 2, "crystal_pillar.bin",
                                         "KydreeokBody")
                 .status()
                 .code(),
             absl::StatusCode::kAlreadyExists);
-  EXPECT_EQ(PlanCustomObjectSourcePatch(source, 0x54, 2,
-                                        "kydreeok_body.bin", "CrystalPillar")
+  EXPECT_EQ(PlanCustomObjectSourcePatch(source, 0x54, 2, "kydreeok_body.bin",
+                                        "CrystalPillar")
                 .status()
                 .code(),
             absl::StatusCode::kAlreadyExists);
@@ -415,17 +441,18 @@ TEST(CustomObjectAuthoringPatchTest, KeepsCrlfLineEndings) {
   std::string source = OracleHandlerSource();
   std::string crlf;
   for (char c : source) {
-    if (c == '\n') crlf += '\r';
+    if (c == '\n')
+      crlf += '\r';
     crlf += c;
   }
-  auto patch = PlanCustomObjectSourcePatch(crlf, 0x54, 2,
-                                           "crystal_pillar.bin",
+  auto patch = PlanCustomObjectSourcePatch(crlf, 0x54, 2, "crystal_pillar.bin",
                                            "CrystalPillar");
   ASSERT_TRUE(patch.ok()) << patch.status();
   EXPECT_THAT(patch->patched_text,
               HasSubstr("  dw .CrystalPillar-.ObjData    ; 02\r\n"));
-  EXPECT_THAT(patch->patched_text,
-              HasSubstr("  .CrystalPillar\r\n    incbin Data/crystal_pillar.bin\r\n"));
+  EXPECT_THAT(
+      patch->patched_text,
+      HasSubstr("  .CrystalPillar\r\n    incbin Data/crystal_pillar.bin\r\n"));
 }
 
 TEST_F(CustomObjectAuthoringTest, AppliesSourcePatchAndDataFile) {
@@ -540,8 +567,8 @@ TEST_F(CustomObjectAuthoringTest, NewObjectCommitsMappingOrLeavesNoFile) {
   request.effective_mapping = CustomObjectSourceFilenames(*request.source);
 
   // A failed project commit removes the just-created file.
-  auto failed = CreateNewCustomObject(
-      request, [](const std::vector<std::string>&) {
+  auto failed =
+      CreateNewCustomObject(request, [](const std::vector<std::string>&) {
         return absl::FailedPreconditionError("project closed");
       });
   EXPECT_EQ(failed.status().code(), absl::StatusCode::kFailedPrecondition);
@@ -563,7 +590,8 @@ TEST_F(CustomObjectAuthoringTest, NewObjectCommitsMappingOrLeavesNoFile) {
   // A second create with the same name refuses and never touches the file.
   request.effective_mapping = committed;
   auto again = CreateNewCustomObject(
-      request, [](const std::vector<std::string>&) { return absl::OkStatus(); });
+      request,
+      [](const std::vector<std::string>&) { return absl::OkStatus(); });
   EXPECT_EQ(again.status().code(), absl::StatusCode::kAlreadyExists);
   EXPECT_THAT(std::string(again.status().message()),
               ::testing::HasSubstr("crystal_pillar.bin"));
@@ -574,7 +602,8 @@ TEST_F(CustomObjectAuthoringTest, NewObjectCommitsMappingOrLeavesNoFile) {
   request.source = tables->Find(0x31);
   request.effective_mapping = CustomObjectSourceFilenames(*request.source);
   auto full = CreateNewCustomObject(
-      request, [](const std::vector<std::string>&) { return absl::OkStatus(); });
+      request,
+      [](const std::vector<std::string>&) { return absl::OkStatus(); });
   EXPECT_EQ(full.status().code(), absl::StatusCode::kResourceExhausted);
   EXPECT_FALSE(fs::exists(objects_folder() / "lantern.bin"));
 }
@@ -603,9 +632,8 @@ TEST(CustomObjectAuthoringOracleSourceTest, ParsesOracleHandlerWhenProvided) {
                    std::ios::binary);
   const std::string text((std::istreambuf_iterator<char>(in)),
                          std::istreambuf_iterator<char>());
-  auto plan = PlanCustomObjectSourcePatch(text, 0x54, next,
-                                          "crystal_pillar.bin",
-                                          "CrystalPillar");
+  auto plan = PlanCustomObjectSourcePatch(
+      text, 0x54, next, "crystal_pillar.bin", "CrystalPillar");
   ASSERT_TRUE(plan.ok()) << plan.status();
   std::printf("offset: %s\ndata:\n%s\n", plan->offset_line.c_str(),
               plan->data_lines.c_str());
@@ -713,8 +741,8 @@ TEST(CustomObjectAuthoringBundleTest, CreatePlaceSaveReopenWhenProvided) {
     ASSERT_LT(swap_index, room.GetTileObjects().size())
         << "room has no BG1 subtype-1 object to swap";
     const auto& swapped = room.GetTileObjects()[swap_index];
-    std::printf("swap out object 0x%03X at (%d,%d)\n", swapped.id_,
-                swapped.x_, swapped.y_);
+    std::printf("swap out object 0x%03X at (%d,%d)\n", swapped.id_, swapped.x_,
+                swapped.y_);
     ASSERT_TRUE(room.RemoveObject(swap_index).ok());
     ASSERT_TRUE(
         room.AddObject(RoomObject(kId, 20, 20,
@@ -759,9 +787,10 @@ TEST(CustomObjectAuthoringBundleTest, CreatePlaceSaveReopenWhenProvided) {
   ASSERT_TRUE(drawn.ok()) << drawn.status();
   EXPECT_EQ((*drawn)->tiles.size(), 6u);
   EXPECT_EQ((*drawn)->tiles, object->tiles);
-  std::printf("room 0x%03X: 0x%02X subtype %02X at (20,20) resolves to %zu "
-              "tiles after reopen\n",
-              room_id, kId, created->subtype, (*drawn)->tiles.size());
+  std::printf(
+      "room 0x%03X: 0x%02X subtype %02X at (20,20) resolves to %zu "
+      "tiles after reopen\n",
+      room_id, kId, created->subtype, (*drawn)->tiles.size());
   manager.ClearSourceDeclaredSlots(kId);
 }
 

@@ -74,12 +74,12 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
   }
 }
 
-// Admits 0x31/0x54 subtypes that the project's own object_handler.asm
-// declares beyond the built-in lists (for example a subtype added with
-// "New custom object"). Without a readable code folder the defaults stay.
+// Admits 0x31/0x54 subtypes, and 0x6E subtypes after the prison pair, that
+// the project's own object_handler.asm declares beyond the built-in lists.
+// Without a readable code folder the defaults stay.
 void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
                              const project::YazeProject& project) {
-  constexpr int kSourceAdmittedIds[] = {0x31, 0x54};
+  constexpr int kSourceAdmittedIds[] = {0x31, 0x54, 0x6E};
   for (int id : kSourceAdmittedIds) {
     manager.ClearSourceDeclaredSlots(id);
   }

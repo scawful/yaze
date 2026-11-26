@@ -49,6 +49,7 @@
 #include "rom/rom.h"
 #include "util/file_util.h"
 #include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
@@ -807,6 +808,41 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           if (found) {
             response["text"] =
                 std::string(messages->ContentsForDisplayId(message_id));
+          }
+        }
+      }
+    } else if (command == "dungeon.custom_object.admit") {
+      const int object_id = RequireStrictIntArg(body, "object_id");
+      if (object_id < 0 || object_id > 0xFF) {
+        fail(400, "object_id must be in 0..255");
+      } else if (!body.contains("filenames") ||
+                 !body.at("filenames").is_array()) {
+        fail(400, "filenames must be an array of strings");
+      } else {
+        std::vector<std::string> filenames;
+        filenames.reserve(body.at("filenames").size());
+        for (const auto& item : body.at("filenames")) {
+          if (!item.is_string() || item.get<std::string>().empty()) {
+            fail(400, "filenames must be non-empty strings");
+            break;
+          }
+          filenames.push_back(item.get<std::string>());
+        }
+        if (response["status"] == "ok") {
+          const auto admitted =
+              zelda3::CustomObjectManager::Get().AdmitSourceDeclaredSlots(
+                  object_id, filenames);
+          if (!admitted.ok()) {
+            fail(absl::IsOutOfRange(admitted) ||
+                         absl::IsInvalidArgument(admitted)
+                     ? 400
+                     : HttpStatusForAbsl(admitted),
+                 std::string(admitted.message()));
+          } else {
+            response["object_id"] = object_id;
+            response["runtime_count"] =
+                zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
+                    object_id);
           }
         }
       }
