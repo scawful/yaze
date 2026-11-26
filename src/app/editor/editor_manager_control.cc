@@ -1080,29 +1080,42 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           const auto tiles = zelda3::ListMinecartTrackTiles(*map);
           int stop_count = 0;
           int switch_count = 0;
+          bool tiles_classified = true;
           for (const auto& tile : tiles) {
+            if (tile.x < 0 || tile.x >= 64 || tile.y < 0 || tile.y >= 64 ||
+                std::string(zelda3::MinecartTrackTileKind(tile.value)) ==
+                    "other") {
+              tiles_classified = false;
+              break;
+            }
             if (zelda3::IsMinecartStopTile(tile.value)) {
               ++stop_count;
             } else if (zelda3::IsMinecartSwitchTile(tile.value)) {
               ++switch_count;
             }
           }
-          response["room_id"] = room_id;
-          response["has_custom_collision_data"] = map->has_data;
-          response["tile_count"] = static_cast<int>(tiles.size());
-          response["stop_count"] = stop_count;
-          response["switch_count"] = switch_count;
-          response["rail_count"] =
-              static_cast<int>(tiles.size()) - stop_count - switch_count;
-          auto tile_json = json::array();
-          for (const auto& tile : tiles) {
-            tile_json.push_back(
-                {{"x", tile.x},
-                 {"y", tile.y},
-                 {"value", tile.value},
-                 {"kind", zelda3::MinecartTrackTileKind(tile.value)}});
+          if (!tiles_classified) {
+            fail(422,
+                 "Minecart track tile was outside the room grid or "
+                 "unclassified");
+          } else {
+            response["room_id"] = room_id;
+            response["has_custom_collision_data"] = map->has_data;
+            response["tile_count"] = static_cast<int>(tiles.size());
+            response["stop_count"] = stop_count;
+            response["switch_count"] = switch_count;
+            response["rail_count"] =
+                static_cast<int>(tiles.size()) - stop_count - switch_count;
+            auto tile_json = json::array();
+            for (const auto& tile : tiles) {
+              tile_json.push_back(
+                  {{"x", tile.x},
+                   {"y", tile.y},
+                   {"value", tile.value},
+                   {"kind", zelda3::MinecartTrackTileKind(tile.value)}});
+            }
+            response["tiles"] = std::move(tile_json);
           }
-          response["tiles"] = std::move(tile_json);
         }
       }
     } else if (command == "message.read") {
