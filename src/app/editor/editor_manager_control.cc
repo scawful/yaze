@@ -911,45 +911,86 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               overworld->overworld().resolved_layout().lyra_layout);
           const TailMapEntityCensus census =
               CensusTailMapEntities(overworld->overworld(), map_id);
-          response["map_id"] = map_id;
-          response["holes_merged"] = census.holes_merged;
-          response["editor_map_id"] = overworld->current_map_id();
-          response["matches_editor_map"] =
-              overworld->current_map_id() == map_id;
-          response["is_tail_map"] = true;
-          response["native_special_layout"] = native;
-          response["limitation"] = DescribeTailMapEntityLimitation(native);
-          response["entrances"] = census.entrances;
-          response["holes"] = census.holes;
-          response["exits"] = census.exits;
-          response["sprites"] = census.sprites;
-          response["sprites_beginning"] = census.sprites_beginning;
-          response["sprites_pendants"] = census.sprites_pendants;
-          response["sprites_crystals"] = census.sprites_crystals;
-          response["items"] = census.items;
-          const auto entity_rows = [](const std::vector<TailMapEntityRef>& rows,
-                                      bool sprites) {
-            auto out = json::array();
-            for (const auto& row : rows) {
-              json item = {{"id", row.id},
-                           {"x", row.x},
-                           {"y", row.y},
-                           {"source", row.source == nullptr ? "" : row.source}};
-              if (sprites) {
-                item["phase"] = row.phase;
-                item["phase_name"] = TailMapSpritePhaseName(row.phase);
-              } else if (row.hole) {
-                item["hole"] = true;
-              }
-              out.push_back(std::move(item));
-            }
-            return out;
+          const auto named = [](const TailMapEntityRef& row,
+                                const char* source) {
+            return row.source != nullptr && std::string(row.source) == source;
           };
-          response["entrance_list"] = entity_rows(census.entrance_list, false);
-          response["hole_list"] = entity_rows(census.hole_list, false);
-          response["exit_list"] = entity_rows(census.exit_list, false);
-          response["sprite_list"] = entity_rows(census.sprite_list, true);
-          response["item_list"] = entity_rows(census.item_list, false);
+          const auto list_matches =
+              [&](const std::vector<TailMapEntityRef>& rows, int count,
+                  const char* source) {
+                return static_cast<int>(rows.size()) == count &&
+                       std::all_of(rows.begin(), rows.end(),
+                                   [&](const auto& row) {
+                                     return !row.hole && named(row, source);
+                                   });
+              };
+          const bool holes_match =
+              static_cast<int>(census.hole_list.size()) == census.holes &&
+              std::all_of(census.hole_list.begin(), census.hole_list.end(),
+                          [&](const auto& row) {
+                            return row.hole &&
+                                   (named(row, "entrance") ||
+                                    named(row, "hole") || named(row, "exit"));
+                          });
+          const bool sprites_match =
+              census.sprites == census.sprites_beginning +
+                                    census.sprites_pendants +
+                                    census.sprites_crystals &&
+              list_matches(census.sprite_list, census.sprites, "sprite") &&
+              std::all_of(census.sprite_list.begin(), census.sprite_list.end(),
+                          [](const auto& row) {
+                            return row.phase >= 0 && row.phase <= 2;
+                          });
+          if (!list_matches(census.entrance_list, census.entrances,
+                            "entrance") ||
+              !holes_match ||
+              !list_matches(census.exit_list, census.exits, "exit") ||
+              !sprites_match ||
+              !list_matches(census.item_list, census.items, "item")) {
+            fail(422, "Tail map census rows do not match their counts");
+          } else {
+            response["map_id"] = map_id;
+            response["holes_merged"] = census.holes_merged;
+            response["editor_map_id"] = overworld->current_map_id();
+            response["matches_editor_map"] =
+                overworld->current_map_id() == map_id;
+            response["is_tail_map"] = true;
+            response["native_special_layout"] = native;
+            response["limitation"] = DescribeTailMapEntityLimitation(native);
+            response["entrances"] = census.entrances;
+            response["holes"] = census.holes;
+            response["exits"] = census.exits;
+            response["sprites"] = census.sprites;
+            response["sprites_beginning"] = census.sprites_beginning;
+            response["sprites_pendants"] = census.sprites_pendants;
+            response["sprites_crystals"] = census.sprites_crystals;
+            response["items"] = census.items;
+            const auto entity_rows =
+                [](const std::vector<TailMapEntityRef>& rows, bool sprites) {
+                  auto out = json::array();
+                  for (const auto& row : rows) {
+                    json item = {
+                        {"id", row.id},
+                        {"x", row.x},
+                        {"y", row.y},
+                        {"source", row.source == nullptr ? "" : row.source}};
+                    if (sprites) {
+                      item["phase"] = row.phase;
+                      item["phase_name"] = TailMapSpritePhaseName(row.phase);
+                    } else if (row.hole) {
+                      item["hole"] = true;
+                    }
+                    out.push_back(std::move(item));
+                  }
+                  return out;
+                };
+            response["entrance_list"] =
+                entity_rows(census.entrance_list, false);
+            response["hole_list"] = entity_rows(census.hole_list, false);
+            response["exit_list"] = entity_rows(census.exit_list, false);
+            response["sprite_list"] = entity_rows(census.sprite_list, true);
+            response["item_list"] = entity_rows(census.item_list, false);
+          }
         }
       }
     } else if (command == "dungeon.minecart.read" ||
