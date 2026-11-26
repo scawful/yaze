@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <filesystem>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -75,6 +76,35 @@ void DrawWorkflowCard(const ProjectWorkflowStatus& status,
   }
 }
 
+std::string BuildCapabilitySignature(const project::YazeProject* project,
+                                     const Rom* rom) {
+  if (project == nullptr) {
+    return {};
+  }
+  const auto& f = project->feature_flags;
+  std::string sig = absl::StrFormat(
+      "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%zu|%zu|%d%d%d%d%d%d%d%d%d%d",
+      project->filepath, project->rom_filename, project->build_target,
+      project->output_folder, project->hack_manifest_file, project->code_folder,
+      project->graphics_sheets.source_spec, project->custom_objects_folder,
+      project->dungeon_tile_patterns, project->custom_collision_json,
+      project->overworld_flight_paths, project->hack_manifest.loaded() ? 1 : 0,
+      project->custom_object_files.size(),
+      rom != nullptr ? rom->size() : static_cast<size_t>(0),
+      f.overworld.kLoadCustomOverworld ? 1 : 0,
+      f.overworld.kEnableSpecialWorldExpansion ? 1 : 0,
+      f.kEnableExpandedGraphicsSheets ? 1 : 0,
+      f.kEnableExpandedEntrances ? 1 : 0, f.kEnableExpandedTransports ? 1 : 0,
+      f.kEnableCompiledWallKits ? 1 : 0, f.kEnableCustomObjects ? 1 : 0,
+      f.kEnableObject32PrisonSlots ? 1 : 0, f.dungeon.kSaveCollision ? 1 : 0,
+      f.dungeon.kSaveWaterFillZones ? 1 : 0);
+  if (rom != nullptr) {
+    sig += "|";
+    sig += rom->filename();
+  }
+  return sig;
+}
+
 }  // namespace
 
 void ProjectManagementPanel::SetProject(project::YazeProject* project,
@@ -83,7 +113,40 @@ void ProjectManagementPanel::SetProject(project::YazeProject* project,
   project_dirty_ = dirty;
   history_cache_.clear();
   history_dirty_ = true;
+  InvalidateCapabilityReport();
   ReloadProjectBuffers();
+}
+
+void ProjectManagementPanel::SetRom(Rom* rom) {
+  if (rom_ != rom) {
+    rom_ = rom;
+    InvalidateCapabilityReport();
+  }
+}
+
+void ProjectManagementPanel::NotifyFeatureFlagsChanged() {
+  if (feature_flags_changed_callback_) {
+    feature_flags_changed_callback_();
+  }
+}
+
+const project::ProjectCapabilityReport&
+ProjectManagementPanel::EnsureCapabilityReport() {
+  const std::string signature = BuildCapabilitySignature(project_, rom_);
+  if (capability_report_dirty_ || !capability_report_.has_value() ||
+      capability_report_project_ != project_ ||
+      capability_report_rom_ != rom_ ||
+      capability_report_signature_ != signature) {
+    capability_report_ =
+        project_ != nullptr
+            ? project::InspectProjectCapabilities(*project_, rom_)
+            : project::ProjectCapabilityReport{};
+    capability_report_project_ = project_;
+    capability_report_rom_ = rom_;
+    capability_report_signature_ = signature;
+    capability_report_dirty_ = false;
+  }
+  return *capability_report_;
 }
 
 void ProjectManagementPanel::ReloadProjectBuffers() {
@@ -190,9 +253,9 @@ void ProjectManagementPanel::DrawProjectOverview() {
     const std::string project_path_label =
         has_project_path ? project_->filepath + "##project_path"
                          : std::string("(no project file)##project_path");
-    if (ImGui::Selectable(project_path_label.c_str(), false,
-                          ImGuiSelectableFlags_None,
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0)) &&
+    if (ImGui::Selectable(
+            project_path_label.c_str(), false, ImGuiSelectableFlags_None,
+            ImVec2(std::max(1.0f, ImGui::GetContentRegionAvail().x), 0)) &&
         has_project_path) {
       ImGui::SetClipboardText(project_->filepath.c_str());
       if (toast_manager_) {
@@ -227,8 +290,12 @@ void ProjectManagementPanel::DrawProjectOverview() {
   // Editable Description
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Description:"));
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  const float desc_height =
+      std::max(ImGui::GetTextLineHeightWithSpacing() * 3.0f,
+               ImGui::GetFontSize() * 3.8f);
   if (ImGui::InputTextMultiline("##description", description_buffer_.data(),
-                                description_buffer_.size(), ImVec2(0, 60))) {
+                                description_buffer_.size(),
+                                ImVec2(0, desc_height))) {
     project_->metadata.description = description_buffer_.data();
     project_dirty_ = true;
   }
@@ -241,92 +308,223 @@ void ProjectManagementPanel::DrawCapabilityProfile() {
     return;
   }
 
+  const float em = std::max(ImGui::GetFontSize(), 1.0f);
+  const auto& style = ImGui::GetStyle();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const project::ProjectCapabilityReport report = EnsureCapabilityReport();
+
   gui::ColoredTextF(gui::GetPrimaryVec4(), "%s Capability Profile",
                     ICON_MD_TUNE);
   ImGui::Spacing();
 
   const auto current_tier =
       project::InferCapabilityTier(project_->feature_flags);
-  ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Active Tier:"));
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Opted-In Tier:"));
   ImGui::SameLine();
   ImGui::Text("%s", project::CapabilityTierName(current_tier));
 
+  if (report.effective_tier != current_tier) {
+    ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Detected Profile:"));
+    ImGui::SameLine();
+    ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), "%s",
+                       project::CapabilityTierName(report.effective_tier));
+  } else {
+    ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Detected Profile:"));
+    ImGui::SameLine();
+    ImGui::TextColored(gui::ConvertColorToImVec4(theme.success), "%s",
+                       project::CapabilityTierName(report.effective_tier));
+  }
+  if (!report.output_rom_path.empty()) {
+    const std::string output_name =
+        std::filesystem::path(report.output_rom_path).filename().string();
+    ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Output ROM Probed: %s"),
+                       output_name.c_str());
+  }
+  ImGui::PopTextWrapPos();
+
+  const float pad_x = style.FramePadding.x * 2.0f;
+  const float min_tier_btn_w =
+      std::max({ImGui::CalcTextSize("Vanilla").x,
+                ImGui::CalcTextSize("ZScream").x,
+                ImGui::CalcTextSize("Yaze Expanded").x}) +
+      pad_x + em * 0.5f;
+  const bool three_col_tiers =
+      avail_x >= (3.0f * min_tier_btn_w + 2.0f * style.ItemSpacing.x);
   const float btn_w =
-      std::max(84.0f, (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f);
+      three_col_tiers ? std::max(min_tier_btn_w,
+                                 (avail_x - 2.0f * style.ItemSpacing.x) / 3.0f)
+                      : avail_x;
+
   if (ImGui::Button("Vanilla##tier_vanilla", ImVec2(btn_w, 0))) {
     project::ApplyCapabilityTier(project::ProjectCapabilityTier::kVanilla,
                                  &project_->feature_flags);
     project_dirty_ = true;
+    InvalidateCapabilityReport();
+    NotifyFeatureFlagsChanged();
   }
+  gui::AutoRegisterLastItem("button", "Vanilla");
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Standard vanilla ALTTP editing (no custom ASM flags)");
   }
-  ImGui::SameLine();
+  if (three_col_tiers) {
+    ImGui::SameLine();
+  }
   if (ImGui::Button("ZScream##tier_zscream", ImVec2(btn_w, 0))) {
     project::ApplyCapabilityTier(
         project::ProjectCapabilityTier::kZScreamCompatible,
         &project_->feature_flags);
     project_dirty_ = true;
+    InvalidateCapabilityReport();
+    NotifyFeatureFlagsChanged();
   }
+  gui::AutoRegisterLastItem("button", "ZScream");
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "ZSCustomOverworld v3 compatible overworld and save flags");
   }
-  ImGui::SameLine();
+  if (three_col_tiers) {
+    ImGui::SameLine();
+  }
   if (ImGui::Button("Yaze Expanded##tier_expanded", ImVec2(btn_w, 0))) {
     project::ApplyCapabilityTier(project::ProjectCapabilityTier::kYazeExpanded,
                                  &project_->feature_flags);
     project_dirty_ = true;
+    InvalidateCapabilityReport();
+    NotifyFeatureFlagsChanged();
   }
+  gui::AutoRegisterLastItem("button", "Yaze Expanded");
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "Enable all modular Yaze Expanded features (standard 296 rooms kept)");
+  }
+
+  if (report.HasUnoptedDetectedExpansions()) {
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(
+        gui::ConvertColorToImVec4(theme.warning), "%s",
+        tr("Detected project/output ROM expansions are turned off in project "
+           "flags."));
+    ImGui::PopTextWrapPos();
+    if (ImGui::Button(ICON_MD_SYNC " Sync Detected Flags##sync_detected_caps",
+                      ImVec2(avail_x, 0))) {
+      const int updated = project::SyncFeatureFlagsToDetectedCapabilities(
+          report, &project_->feature_flags);
+      if (updated > 0) {
+        project_dirty_ = true;
+        InvalidateCapabilityReport();
+        NotifyFeatureFlagsChanged();
+        if (toast_manager_) {
+          toast_manager_->Show(
+              absl::StrFormat("Enabled %d detected capability flag(s)",
+                              updated),
+              ToastType::kSuccess);
+        }
+      }
+    }
+    gui::AutoRegisterLastItem("button", "Sync Detected Flags");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Turn on every modular flag whose expansion was detected in the "
+          "project files, active ROM, or configured output ROM.");
+    }
   }
 
   ImGui::Spacing();
   ImGui::TextDisabled("Modular Expansion Opt-Ins:");
 
   auto& flags = project_->feature_flags;
-  auto flag_checkbox = [&](const char* label, bool* value,
-                           const char* tooltip) {
-    if (ImGui::Checkbox(label, value)) {
-      project_dirty_ = true;
+  auto flag_checkbox = [&](const char* label, bool* value, const char* tooltip,
+                           const project::DetectedCapabilityStatus& status) {
+    const std::string checkbox_id = absl::StrFormat("##cap_%s", label);
+    bool toggled = ImGui::Checkbox(checkbox_id.c_str(), value);
+    bool hovered = ImGui::IsItemHovered();
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::TextWrapped("%s", label);
+    if (ImGui::IsItemClicked()) {
+      *value = !*value;
+      toggled = true;
     }
-    if (tooltip && ImGui::IsItemHovered()) {
+    hovered = hovered || ImGui::IsItemHovered();
+    if (toggled) {
+      project_dirty_ = true;
+      InvalidateCapabilityReport();
+      NotifyFeatureFlagsChanged();
+    }
+    if (tooltip && hovered) {
       ImGui::SetTooltip("%s", tooltip);
     }
+
+    ImGui::Indent(em * 1.4f);
+    ImGui::PushTextWrapPos(0.0f);
+    switch (status.state()) {
+      case project::CapabilityState::kActive:
+        ImGui::TextColored(
+            gui::ConvertColorToImVec4(theme.success), "%s %s", tr("[Active]"),
+            status.evidence.empty() ? tr("Detected") : status.evidence.c_str());
+        break;
+      case project::CapabilityState::kDetectedInProjectOrOutputRom:
+        ImGui::TextColored(
+            gui::ConvertColorToImVec4(theme.warning), "%s %s",
+            tr("[Detected in project/output ROM - flag off]"),
+            status.evidence.empty() ? "" : status.evidence.c_str());
+        break;
+      case project::CapabilityState::kOptedInOnly:
+        ImGui::TextColored(gui::ConvertColorToImVec4(theme.info), "%s",
+                           tr("[Opted in (no artifact detected)]"));
+        break;
+      case project::CapabilityState::kNotDetected:
+      default:
+        ImGui::TextDisabled("%s", tr("[Not detected]"));
+        break;
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Unindent(em * 1.4f);
   };
 
   flag_checkbox(
       "ZScream / ZSCustomOverworld (v3)", &flags.overworld.kLoadCustomOverworld,
-      "Enable resized areas, custom palettes, and ZSCustomOverworld headers.");
+      "Enable resized areas, custom palettes, and ZSCustomOverworld headers.",
+      report.custom_overworld);
   flag_checkbox(
       "Expanded Overworld (192 areas $00-$BF)",
       &flags.overworld.kEnableSpecialWorldExpansion,
       "Enable the expanded special-world area range ($A0-$BF) alongside "
-      "standard areas.");
+      "standard areas.",
+      report.special_world_expansion);
   flag_checkbox("Expanded Graphics Sheets (4bpp / >$DE)",
                 &flags.kEnableExpandedGraphicsSheets,
                 "Opt into expanded graphics sheet tables beyond legacy 223 "
-                "sheets and project 4bpp asset catalogs.");
+                "sheets and project 4bpp asset catalogs.",
+                report.expanded_graphics_sheets);
   flag_checkbox("Expanded Entrances", &flags.kEnableExpandedEntrances,
-                "Opt into expanded overworld/dungeon entrance tables.");
+                "Opt into expanded overworld/dungeon entrance tables.",
+                report.expanded_entrances);
   flag_checkbox("Expanded Transports / Flight Locations",
                 &flags.kEnableExpandedTransports,
-                "Opt into expanded bird/flute transport & whirlpool tables.");
+                "Opt into expanded bird/flute transport & whirlpool tables.",
+                report.expanded_transports);
   flag_checkbox("Compiled Wall-Kit Profiles", &flags.kEnableCompiledWallKits,
                 "Opt into compiled dungeon wall-kit profiles (WKPM/WSR1) and "
-                "style manifests.");
+                "style manifests.",
+                report.compiled_wall_kits);
   flag_checkbox("Custom Dungeon Objects", &flags.kEnableCustomObjects,
                 "Enable custom dungeon object authoring and object-tile "
-                "panels.");
+                "panels.",
+                report.custom_objects);
   flag_checkbox("Custom Dungeon Collision", &flags.dungeon.kSaveCollision,
-                "Save custom per-room dungeon collision overlays.");
+                "Save custom per-room dungeon collision overlays.",
+                report.dungeon_collision);
   flag_checkbox("Dungeon Water Fill Zones", &flags.dungeon.kSaveWaterFillZones,
-                "Save per-room dungeon water fill zone tables.");
+                "Save per-room dungeon water fill zone tables.",
+                report.water_fill_zones);
 
+  ImGui::PushTextWrapPos(0.0f);
   ImGui::TextDisabled(
       "Dungeon rooms remain the standard 296-room table ($000-$127).");
+  ImGui::PopTextWrapPos();
   ImGui::Spacing();
 }
 
@@ -363,8 +561,16 @@ void ProjectManagementPanel::DrawStorageLocations() {
   if (ImGui::BeginTable("##storage_locations", 2,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                             ImGuiTableFlags_SizingStretchProp)) {
+    const float em = std::max(ImGui::GetFontSize(), 1.0f);
+    const auto& style = ImGui::GetStyle();
+    float max_label_w = ImGui::CalcTextSize("Location").x;
+    for (const auto& entry : locations) {
+      max_label_w = std::max(max_label_w, ImGui::CalcTextSize(entry.first).x);
+    }
+    const float location_col_w = std::max(
+        em * 5.5f, max_label_w + style.CellPadding.x * 2.0f + em * 0.5f);
     ImGui::TableSetupColumn("Location", ImGuiTableColumnFlags_WidthFixed,
-                            110.0f);
+                            location_col_w);
     ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch);
     for (const auto& entry : locations) {
       ImGui::TableNextRow();
@@ -435,7 +641,16 @@ void ProjectManagementPanel::DrawRomManagement() {
   ImGui::Spacing();
 
   // Action buttons
-  float button_width = (ImGui::GetContentRegionAvail().x - 8) / 2;
+  const auto& style = ImGui::GetStyle();
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const float min_half_w =
+      std::max(ImGui::CalcTextSize(ICON_MD_SWAP_HORIZ " Swap ROM").x,
+               ImGui::CalcTextSize(ICON_MD_REFRESH " Reload").x) +
+      style.FramePadding.x * 2.0f;
+  const bool side_by_side =
+      (avail_x - style.ItemSpacing.x) * 0.5f >= min_half_w;
+  const float button_width =
+      side_by_side ? (avail_x - style.ItemSpacing.x) * 0.5f : avail_x;
 
   if (ImGui::Button(ICON_MD_SWAP_HORIZ " Swap ROM", ImVec2(button_width, 0))) {
     if (swap_rom_callback_) {
@@ -446,7 +661,9 @@ void ProjectManagementPanel::DrawRomManagement() {
     ImGui::SetTooltip(tr("Replace the ROM file for this project"));
   }
 
-  ImGui::SameLine();
+  if (side_by_side) {
+    ImGui::SameLine();
+  }
 
   if (ImGui::Button(ICON_MD_REFRESH " Reload", ImVec2(button_width, 0))) {
     if (reload_rom_callback_) {
@@ -626,10 +843,12 @@ void ProjectManagementPanel::DrawQuickActions() {
                        /*show_output_tail=*/build_log_view_.empty());
     }
     if (!build_log_view_.empty()) {
+      const float log_em = std::max(ImGui::GetFontSize(), 1.0f);
       ImGui::Spacing();
       ImGui::TextColored(gui::GetTextSecondaryVec4(), "%s %s", ICON_MD_TERMINAL,
                          tr("Build Output"));
-      build_log_view_.Draw("project_build_output", 220.0f,
+      build_log_view_.Draw("project_build_output",
+                           std::max(140.0f, log_em * 13.75f),
                            /*follow_tail=*/build_status_.state ==
                                ProjectWorkflowState::kRunning);
     }
@@ -641,13 +860,22 @@ void ProjectManagementPanel::DrawQuickActions() {
 
   ImGui::Spacing();
 
+  const float em = std::max(ImGui::GetFontSize(), 1.0f);
+  const auto& style = ImGui::GetStyle();
+  const float browse_reserved = ImGui::CalcTextSize(ICON_MD_FOLDER_OPEN).x +
+                                style.FramePadding.x * 2.0f +
+                                style.ItemSpacing.x;
+  const float folder_input_w =
+      std::max(em * 4.0f, ImGui::GetContentRegionAvail().x - browse_reserved);
+
   // Editable Code folder
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Code Folder:"));
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 32);
+  ImGui::SetNextItemWidth(folder_input_w);
   if (ImGui::InputText("##code_folder", code_buffer_.data(),
                        code_buffer_.size())) {
     project_->code_folder = code_buffer_.data();
     project_dirty_ = true;
+    InvalidateCapabilityReport();
   }
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_FOLDER_OPEN "##browse_code")) {
@@ -661,7 +889,7 @@ void ProjectManagementPanel::DrawQuickActions() {
 
   // Editable Assets folder
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Assets Folder:"));
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 32);
+  ImGui::SetNextItemWidth(folder_input_w);
   if (ImGui::InputText("##assets_folder", assets_buffer_.data(),
                        assets_buffer_.size())) {
     project_->assets_folder = assets_buffer_.data();
@@ -683,6 +911,7 @@ void ProjectManagementPanel::DrawQuickActions() {
   if (ImGui::InputText("##build_target", &build_buffer_)) {
     project_->build_target = build_buffer_;
     project_dirty_ = true;
+    InvalidateCapabilityReport();
   }
 
   // Build script
@@ -692,8 +921,6 @@ void ProjectManagementPanel::DrawQuickActions() {
     project_->build_script = script_buffer_;
     project_dirty_ = true;
   }
-
-  const float em = std::max(ImGui::GetFontSize(), 1.0f);
   const auto& launcher_presets = GetEmulatorLauncherPresets();
   EmulatorLauncherPresetKind active_preset_kind =
       MatchEmulatorLauncherPreset(run_buffer_);

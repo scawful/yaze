@@ -934,5 +934,43 @@ TEST_F(GfxSheetSourceTest,
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 }
 
+TEST_F(GfxSheetSourceTest, MultipleFlaggedVariantsExposeActiveFlaggedVariant) {
+  fs::create_directories(root / "Util");
+  fs::create_directories(root / "Config");
+  auto sky_ow = pixels;
+  sky_ow[1] = 3;
+  auto sky_room = pixels;
+  sky_room[2] = 6;
+  Write(root / "Data/graphics/sky-ow-e8.txt",
+        GfxSheetSource::EncodeText(sky_ow));
+  Write(root / "Data/graphics/sky-room-e8.txt",
+        GfxSheetSource::EncodeText(sky_room));
+
+  spec["sheets"].push_back(
+      {{"global_sheet", "0xE8"},
+       {"worlds", {2}},
+       {"source", "sky-ow-e8.txt"},
+       {"decoded_sha256", GfxSheetSource::DecodedSha256(sky_ow)},
+       {"flag", "ENABLE_SKY_OVERWORLD_GRAPHICS"},
+       {"why", "World 2 sky overworld sheet"}});
+  spec["sheets"].push_back(
+      {{"global_sheet", "0xE8"},
+       {"worlds", {3}},
+       {"source", "sky-room-e8.txt"},
+       {"decoded_sha256", GfxSheetSource::DecodedSha256(sky_room)},
+       {"flag", "ENABLE_SKY_ROOM_SKY"},
+       {"why", "World 3 sky room sheet"}});
+  Bind();
+
+  Write(root / "Config/feature_flags.asm",
+        "!ENABLE_SKY_OVERWORLD_GRAPHICS = 0\n!ENABLE_SKY_ROOM_SKY = 1\n");
+  auto source = GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  ASSERT_TRUE(source->sheets().contains(0xE8));
+  EXPECT_EQ(source->sheets().at(0xE8).pixels, sky_room);
+  ASSERT_NE(source->FindSheet(0xE8, 3), nullptr);
+  EXPECT_EQ(source->FindSheet(0xE8, 3)->pixels, sky_room);
+}
+
 }  // namespace
 }  // namespace yaze::core

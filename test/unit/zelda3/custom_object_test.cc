@@ -1451,5 +1451,62 @@ TEST_F(CustomObjectManagerTest,
   EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
 }
 
+TEST_F(CustomObjectManagerTest,
+       InspectAndSourceAdmitObject32PreserveBoundsAndUnlockSixteen) {
+  std::vector<std::string> filenames = {
+      "furnace.bin",
+      "firewood.bin",
+      "ice_chair.bin",
+      "track_floor_T_N.bin",
+      "track_floor_T_S.bin",
+      "track_floor_T_E.bin",
+      "track_floor_T_W.bin",
+      "track_T_N.bin",
+      "track_T_S.bin",
+      "track_T_E.bin",
+      "track_T_W.bin",
+      "timber_kettle.bin",
+      "sky_crack_hairline.bin",
+      "sky_crack_vent.bin",
+      "sky_crack_fissure.bin",
+      "sky_crack_diag.bin",
+  };
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < filenames.size(); ++i) {
+    std::vector<uint8_t> bin = {0x01, 0x00, static_cast<uint8_t>(0x40 + i),
+                                0x28, 0x00, 0x00};
+    WriteBinaryFile(filenames[i], bin);
+    payloads.push_back(std::move(bin));
+  }
+
+  Rom rom;
+  ASSERT_TRUE(
+      rom.LoadFromData(BuildSyntheticCompiledObject32RomBytes(payloads)).ok());
+  auto inspected = CustomObjectManager::InspectCompiledObject32Slots(rom);
+  ASSERT_TRUE(inspected.ok()) << inspected.status();
+  EXPECT_EQ(*inspected, 16);
+
+  auto& manager = CustomObjectManager::Get();
+  manager.SetObjectFileMap({{0x32, filenames}});
+  // File mapping alone still refuses slots >= 11.
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
+
+  auto admitted = manager.AdmitSourceDeclaredObject32Slots(filenames);
+  ASSERT_TRUE(admitted.ok()) << admitted.status();
+  EXPECT_EQ(*admitted, 16);
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 16);
+  EXPECT_TRUE(manager.GetObjectInternal(0x32, 0x0B).ok());
+  EXPECT_TRUE(manager.GetObjectInternal(0x32, 0x0F).ok());
+
+  // Source mismatch must reject and drop back to 11.
+  auto mismatched = filenames;
+  mismatched[15] = "other_crack.bin";
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      manager.AdmitSourceDeclaredObject32Slots(mismatched).status()));
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
+  EXPECT_TRUE(
+      absl::IsOutOfRange(manager.GetObjectInternal(0x32, 0x0B).status()));
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

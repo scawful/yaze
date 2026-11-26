@@ -22,6 +22,7 @@
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
+class Rom;
 namespace core {
 class LyraTerrainDocument;
 }
@@ -52,6 +53,88 @@ ProjectCapabilityTier InferCapabilityTier(
     const core::FeatureFlags::Flags& flags);
 void ApplyCapabilityTier(ProjectCapabilityTier tier,
                          core::FeatureFlags::Flags* flags);
+
+/**
+ * @enum CapabilityState
+ * @brief Combined detection vs opt-in state for one modular expansion.
+ */
+enum class CapabilityState {
+  kNotDetected,
+  kDetectedInProjectOrOutputRom,
+  kActive,
+  kOptedInOnly,
+};
+
+/**
+ * @struct DetectedCapabilityStatus
+ * @brief Provenance and opt-in state for a single modular capability flag.
+ */
+struct DetectedCapabilityStatus {
+  bool detected_in_rom = false;
+  bool detected_in_output_rom = false;
+  bool detected_in_project = false;
+  bool opted_in = false;
+  std::string evidence;
+
+  bool detected() const {
+    return detected_in_rom || detected_in_output_rom || detected_in_project;
+  }
+
+  CapabilityState state() const {
+    if (opted_in) {
+      return detected() ? CapabilityState::kActive
+                        : CapabilityState::kOptedInOnly;
+    }
+    return detected() ? CapabilityState::kDetectedInProjectOrOutputRom
+                      : CapabilityState::kNotDetected;
+  }
+};
+
+/**
+ * @struct ProjectCapabilityReport
+ * @brief Capability profile detected across project artifacts, active ROM,
+ *        and configured output ROM, alongside opted-in project flags.
+ */
+struct ProjectCapabilityReport {
+  DetectedCapabilityStatus custom_overworld;
+  DetectedCapabilityStatus special_world_expansion;
+  DetectedCapabilityStatus expanded_graphics_sheets;
+  DetectedCapabilityStatus expanded_entrances;
+  DetectedCapabilityStatus expanded_transports;
+  DetectedCapabilityStatus compiled_wall_kits;
+  DetectedCapabilityStatus custom_objects;
+  DetectedCapabilityStatus dungeon_collision;
+  DetectedCapabilityStatus water_fill_zones;
+
+  bool object32_compiled_in_rom = false;
+  bool object32_compiled_in_output_rom = false;
+  int object32_detected_slots = 0;
+
+  std::string active_rom_path;
+  std::string output_rom_path;
+  ProjectCapabilityTier opted_in_tier = ProjectCapabilityTier::kVanilla;
+  ProjectCapabilityTier effective_tier = ProjectCapabilityTier::kVanilla;
+
+  bool HasUnoptedDetectedExpansions() const {
+    return (!custom_overworld.opted_in && custom_overworld.detected()) ||
+           (!special_world_expansion.opted_in &&
+            special_world_expansion.detected()) ||
+           (!expanded_graphics_sheets.opted_in &&
+            expanded_graphics_sheets.detected()) ||
+           (!expanded_entrances.opted_in && expanded_entrances.detected()) ||
+           (!expanded_transports.opted_in && expanded_transports.detected()) ||
+           (!compiled_wall_kits.opted_in && compiled_wall_kits.detected()) ||
+           (!custom_objects.opted_in && custom_objects.detected()) ||
+           (!dungeon_collision.opted_in && dungeon_collision.detected()) ||
+           (!water_fill_zones.opted_in && water_fill_zones.detected());
+  }
+};
+
+ProjectCapabilityReport InspectProjectCapabilities(
+    const YazeProject& project, const Rom* active_rom = nullptr,
+    const Rom* output_rom = nullptr);
+int SyncFeatureFlagsToDetectedCapabilities(
+    const ProjectCapabilityReport& report, core::FeatureFlags::Flags* flags);
 
 /**
  * @struct ProjectMetadata
@@ -657,6 +740,10 @@ struct YazeProject {
   // `<code_folder>/Data/overworld/magic_bean_spots.json` when it exists.
   // Empty when neither is configured or present.
   std::string OverworldFlightPathsPath() const;
+  // Configured patched/output ROM path when readable on disk (resolved from
+  // hack_manifest.build_pipeline.patched_rom, build_target, or output_folder).
+  // Empty when no matching output ROM exists.
+  std::string ResolveConfiguredOutputRomPath() const;
   bool IsEmpty() const;
   std::string MakeStorageKey(absl::string_view suffix) const;
 

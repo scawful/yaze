@@ -1110,12 +1110,10 @@ absl::Status Overworld::DecompressAllMapTilesParallel() {
   int sx = 0;
   int sy = 0;
   int c = 0;
-  // Tail maps (0xA0-0xBF) require BOTH:
-  // 1. Feature flag enabled in settings
-  // 2. TailMapExpansion.asm patch applied to ROM (marker at 0x1423FF)
-  const bool allow_special_tail =
-      core::FeatureFlags::get().overworld.kEnableSpecialWorldExpansion &&
-      HasExpandedPointerTables();
+  // Tail maps (0xA0-0xBF) are enabled whenever validated EA pointer tables
+  // and ScanMapStream-checked entries are present in the ROM, even if an older
+  // project file has not synced kEnableSpecialWorldExpansion yet.
+  const bool allow_special_tail = HasExpandedPointerTables();
 
   int ptr_high_base =
       static_cast<int>(version_constants().kCompressedAllMap32PointersHigh);
@@ -1367,12 +1365,10 @@ absl::Status Overworld::EnsureMapBuilt(int map_index) {
     return absl::InvalidArgumentError("Invalid map index");
   }
 
-  // Tail maps (0xA0-0xBF) require BOTH:
-  // 1. Feature flag enabled in settings
-  // 2. TailMapExpansion.asm patch applied to ROM (marker at 0x1423FF)
-  const bool allow_special_tail =
-      core::FeatureFlags::get().overworld.kEnableSpecialWorldExpansion &&
-      HasExpandedPointerTables();
+  // Tail maps (0xA0-0xBF) are enabled whenever validated EA pointer tables
+  // and ScanMapStream-checked entries are present in the ROM, even if an older
+  // project file has not synced kEnableSpecialWorldExpansion yet.
+  const bool allow_special_tail = HasExpandedPointerTables();
   if (!descriptor_preview && !native && !allow_special_tail &&
       map_index >= kSpecialWorldMapIdStart + 0x20) {  // 0xA0-0xBF
     // Do not attempt to build disabled special-tail maps; keep them blank-safe.

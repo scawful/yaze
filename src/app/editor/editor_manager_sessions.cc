@@ -70,12 +70,53 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
   }
   manager.ClearObject32PrisonSlots();
   if (rom != nullptr && rom->is_loaded()) {
-    (void)manager.AdmitCompiledObject32Slots(*rom);
+    if (manager.AdmitCompiledObject32Slots(*rom).ok()) {
+      return;
+    }
+  }
+  const std::string output_rom_path = project.ResolveConfiguredOutputRomPath();
+  if (!output_rom_path.empty()) {
+    bool same_as_active = false;
+    if (rom != nullptr && !rom->filename().empty()) {
+      std::error_code ec;
+      same_as_active =
+          std::filesystem::path(output_rom_path).lexically_normal() ==
+              std::filesystem::path(rom->filename()).lexically_normal() ||
+          (std::filesystem::equivalent(output_rom_path, rom->filename(), ec) &&
+           !ec);
+    }
+    if (!same_as_active) {
+      Rom output_rom;
+      Rom::LoadOptions load_opts;
+      load_opts.load_resource_labels = false;
+      if (output_rom.LoadFromFile(output_rom_path, load_opts).ok() &&
+          manager.AdmitCompiledObject32Slots(output_rom).ok()) {
+        return;
+      }
+    }
+  }
+  if (project.feature_flags.kEnableCustomObjects &&
+      !project.code_folder.empty()) {
+    const auto tables = zelda3::LoadCustomObjectHandlerSource(
+        project.GetAbsolutePath(project.code_folder));
+    if (tables.ok()) {
+      if (const auto* table = tables->Find(0x32)) {
+        std::vector<std::string> source_filenames;
+        source_filenames.reserve(table->entries.size());
+        for (const auto& entry : table->entries) {
+          source_filenames.push_back(entry.filename);
+        }
+        if (source_filenames.size() > 11) {
+          (void)manager.AdmitSourceDeclaredObject32Slots(source_filenames);
+        }
+      }
+    }
   }
 }
 
 // Admits 0x31/0x54 subtypes, and 0x6E subtypes after the prison pair, that
-// the project's own object_handler.asm declares beyond the built-in lists.
+// the project source declares beyond the built-in lists. Object 0x6E is read
+// from d3_prison_objects.asm when object_handler.asm only jumps to it.
 // Without a readable code folder the defaults stay.
 void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
                              const project::YazeProject& project) {
@@ -230,6 +271,21 @@ void EditorManager::ApplyCurrentProjectRuntimeContext() {
     const auto* session = session_coordinator_
                               ? session_coordinator_->GetActiveRomSession()
                               : nullptr;
+    project_management_panel_->SetFeatureFlagsChangedCallback([this]() {
+      core::FeatureFlags::get() = current_project_.feature_flags;
+      zelda3::DrawRoutineRegistry::Get().RefreshFeatureFlagMappings();
+      if (session_coordinator_) {
+        if (auto* active_session =
+                session_coordinator_->GetActiveRomSession()) {
+          active_session->feature_flags = current_project_.feature_flags;
+          if (active_session->project_context.has_value()) {
+            active_session->project_context->feature_flags =
+                current_project_.feature_flags;
+          }
+        }
+      }
+      RefreshCurrentProjectCustomObjectSlots();
+    });
     project_management_panel_->SetProject(
         &current_project_, session != nullptr && session->project_dirty);
     project_management_panel_->SetVersionManager(version_manager_);

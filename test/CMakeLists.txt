@@ -752,6 +752,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/tile8_source_interaction_test.cc
     unit/editor/overworld_item_operations_test.cc
     unit/editor/overworld_editor_state_test.cc
+    unit/editor/project_management_panel_capabilities_test.cc
     unit/zelda3/overworld_sprite_io_test.cc
     unit/zelda3/overworld_terrain_io_test.cc
     unit/zelda3/overworld_collision_audit_test.cc
