@@ -405,6 +405,8 @@ class LayoutManager {
 
   /// Pin node under the outer root, or 0 before the first split.
   ImGuiID FindPinNode() const;
+  /// Ensures the pin node exists under the outer root and returns its ID.
+  ImGuiID EnsurePinNode();
 
   /// Side and size (pixels along the split axis) the pin node is rebuilt
   /// with. Follows the last pin node drawn; size 0 means the default share.
@@ -528,7 +530,6 @@ class LayoutManager {
   void MarkLazyDefaultDockAttempted(const std::string& panel_id);
   void StashLazyDefaultDockState();
   bool RestoreLazyDefaultDockState(EditorType type, ImGuiID dockspace_id);
-  ImGuiID EnsurePinNode();
   void RecordPinSpot();
   // Puts the pin node on side `dir` (size in pixels, 0 keeps the saved one)
   // and moves the panels already pinned there. Returns the pin node.

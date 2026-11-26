@@ -235,6 +235,56 @@ TEST_F(ProposalWorkspaceTest, RecognizesOnlyProposalDraftProjects) {
       (root_ / "baseline-files/source/project.yaze").string()));
 }
 
+TEST_F(ProposalWorkspaceTest,
+       ExportProposalFeedbackSeparatesEphemeralRuntimeFiles) {
+  EXPECT_TRUE(IsEphemeralProposalRuntimeFile(".rom-editor.lock"));
+  EXPECT_TRUE(IsEphemeralProposalRuntimeFile(".yaze-message-source-sync.lock"));
+  EXPECT_TRUE(IsEphemeralProposalRuntimeFile("manifest.json"));
+  EXPECT_TRUE(IsEphemeralProposalRuntimeFile("project.yaze.native-save.json"));
+  EXPECT_TRUE(
+      IsEphemeralProposalRuntimeFile("backups/rom_backup_1795730938.sfc"));
+  EXPECT_FALSE(IsEphemeralProposalRuntimeFile("rom"));
+  EXPECT_FALSE(IsEphemeralProposalRuntimeFile("project.yaze"));
+  EXPECT_FALSE(IsEphemeralProposalRuntimeFile("source/sheet.bin"));
+  EXPECT_FALSE(IsEphemeralProposalRuntimeFile("source/manifest.json"));
+
+  auto workspace = LoadProposalWorkspace(root_);
+  ASSERT_TRUE(workspace.ok()) << workspace.status();
+
+  // Opening and closing in the editor creates/updates ephemeral runtime state.
+  Write("Draft.yazeproj/.rom-editor.lock", "{\"pid\":123}");
+  Write("Draft.yazeproj/.yaze-message-source-sync.lock", "lock");
+  Write("Draft.yazeproj/manifest.json", "{\"version\":1}");
+  Write("Draft.yazeproj/project.yaze.native-save.json", "{\"gen\":1}");
+  fs::create_directories(root_ / "Draft.yazeproj/backups");
+  Write("Draft.yazeproj/backups/rom_backup_1.sfc", "backup");
+
+  auto clean_export = ExportProposalFeedback(*workspace, "");
+  ASSERT_TRUE(clean_export.ok()) << clean_export.status();
+  {
+    std::ifstream stream(*clean_export);
+    const auto feedback = json::parse(stream);
+    EXPECT_TRUE(feedback["changed_files"].empty());
+    EXPECT_EQ(feedback["ephemeral_changed_files"].size(), 5u);
+  }
+
+  // Real edits to rom, project.yaze, and source stay in changed_files.
+  Write("Draft.yazeproj/rom", std::string(0x8000, 'E'));
+  Write("Draft.yazeproj/project.yaze",
+        "[files]\nrom_filename=rom\n[workspace_settings]\nfont_global_scale=1."
+        "25\n");
+  Write("Draft.yazeproj/source/sheet.bin", "edited source");
+
+  auto edited_export = ExportProposalFeedback(*workspace, "Real edits");
+  ASSERT_TRUE(edited_export.ok()) << edited_export.status();
+  {
+    std::ifstream stream(*edited_export);
+    const auto feedback = json::parse(stream);
+    EXPECT_EQ(feedback["changed_files"].size(), 3u);
+    EXPECT_EQ(feedback["ephemeral_changed_files"].size(), 5u);
+  }
+}
+
 }  // namespace
 }  // namespace yaze::core
 #endif

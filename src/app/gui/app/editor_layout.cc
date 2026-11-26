@@ -24,18 +24,32 @@ namespace gui {
 
 namespace {
 
+bool IsDockNodeUsableForDocking(const ImGuiDockNode* node, int current_frame) {
+  if (node == nullptr) {
+    return false;
+  }
+  // Newly DockBuilder-split child nodes have LastFrameAlive == -1 until their
+  // next DockNodeUpdate; allow them while their root dockspace is alive.
+  const ImGuiDockNode* root =
+      node->ParentNode != nullptr
+          ? ImGui::DockNodeGetRootNode(const_cast<ImGuiDockNode*>(node))
+          : node;
+  const bool root_alive =
+      root != nullptr &&
+      (root->LastFrameAlive == 0 || root->LastFrameAlive >= current_frame - 2);
+  const bool alive =
+      node->LastFrameAlive == 0 ||
+      (node->LastFrameAlive < 0 && node->ParentNode != nullptr && root_alive) ||
+      node->LastFrameAlive >= current_frame - 2;
+  return alive && (!node->IsFloatingNode() || node->IsDockSpace());
+}
+
 bool IsUsableDockTarget(ImGuiID dock_id) {
   if (dock_id == 0 || ImGui::GetCurrentContext() == nullptr) {
     return false;
   }
-  ImGuiDockNode* node = ImGui::DockBuilderGetNode(dock_id);
-  if (node == nullptr) {
-    return false;
-  }
-  const int current_frame = ImGui::GetFrameCount();
-  const bool alive =
-      node->LastFrameAlive == 0 || node->LastFrameAlive >= current_frame - 2;
-  return alive && (!node->IsFloatingNode() || node->IsDockSpace());
+  return IsDockNodeUsableForDocking(ImGui::DockBuilderGetNode(dock_id),
+                                    ImGui::GetFrameCount());
 }
 
 ImGuiID FindFallbackMainDockId() {
@@ -49,12 +63,8 @@ ImGuiID FindFallbackMainDockId() {
   ImGuiID leaf_candidate = 0;
   for (const ImGuiStoragePair& entry : ctx->DockContext.Nodes.Data) {
     auto* node = static_cast<ImGuiDockNode*>(entry.val_p);
-    if (node == nullptr) {
-      continue;
-    }
-    const bool alive =
-        node->LastFrameAlive == 0 || node->LastFrameAlive >= current_frame - 2;
-    if (!alive || node->IsFloatingNode()) {
+    if (!IsDockNodeUsableForDocking(node, current_frame) ||
+        node->IsFloatingNode()) {
       continue;
     }
     if (node->IsDockSpace() && node->IsRootNode()) {

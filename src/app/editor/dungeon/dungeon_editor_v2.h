@@ -265,8 +265,15 @@ class DungeonEditorV2 : public Editor {
     // Reset viewers and copied room data on ROM change.
     if (rom_changed) {
       selection_clipboard_ = {};
-      automatic_entrance_preview_ = true;
-      current_entrance_id_ = zelda3::kNumDungeonSpawnPoints;
+      if (is_loaded_) {
+        pending_graphics_preview_entrance_.reset();
+      }
+      automatic_entrance_preview_ =
+          !pending_graphics_preview_entrance_.has_value() ||
+          *pending_graphics_preview_entrance_ == -1;
+      current_entrance_id_ = !automatic_entrance_preview_
+                                 ? *pending_graphics_preview_entrance_
+                                 : zelda3::kNumDungeonSpawnPoints;
       room_selector_.set_current_entrance_id(current_entrance_id_);
       rooms_.Clear();
       room_viewers_.Clear();
@@ -294,6 +301,9 @@ class DungeonEditorV2 : public Editor {
   // Select rendering context without moving the current room or changing ROM
   // data. Uses the unified spawn/regular entrance slot; -1 restores automatic.
   void SetGraphicsPreviewEntrance(int entrance_id);
+  int current_graphics_preview_entrance() const {
+    return automatic_entrance_preview_ ? -1 : current_entrance_id_;
+  }
   absl::Status LoadProposalForReview(const std::string& path);
   std::string proposal_review_path() const;
   // Reveal the preview with its current overlay and review state.
@@ -613,6 +623,7 @@ class DungeonEditorV2 : public Editor {
   // Combined slots begin with spawn points; regular Entrance 00 follows them.
   int current_entrance_id_ = zelda3::kNumDungeonSpawnPoints;
   bool automatic_entrance_preview_ = true;
+  std::optional<int> pending_graphics_preview_entrance_;
 
   // Active room tabs and card tracking for jump-to
   ImVector<int> active_rooms_;

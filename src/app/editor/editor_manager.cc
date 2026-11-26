@@ -2293,13 +2293,20 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
   }
   OpenEditorAndPanelsFromFlags(config.startup_editor, panels_str);
   // The Proposal panel stays in Project while its target editor is active;
-  // off-category windows draw only when pinned, and pop out so it floats over
-  // the room/map canvas without covering docked workbench panes.
-  if (std::find(config.open_panels.begin(), config.open_panels.end(),
-                "proposal.workbench") != config.open_panels.end()) {
+  // off-category windows draw only when pinned, and stay cleanly docked beside
+  // the room/map canvas without popping out a duplicate floating window.
+  const bool wants_proposal_workbench =
+      std::find(config.open_panels.begin(), config.open_panels.end(),
+                "proposal.workbench") != config.open_panels.end();
+  if (wants_proposal_workbench) {
     const size_t sid = GetCurrentSessionId();
-    window_manager_.SetWindowPinned(sid, "proposal.workbench", true);
-    window_manager_.PopOutWindow(sid, "proposal.workbench");
+    DockProposalWorkbench(sid, /*open_window=*/false);
+    layout_coordinator_.QueueDeferredAction([this, sid]() {
+      if (GetCurrentSessionId() == sid &&
+          window_manager_.IsWindowOpen(sid, "proposal.workbench")) {
+        DockProposalWorkbench(sid, /*open_window=*/false);
+      }
+    });
   }
 
   if (config.follow_agent_rom_updates) {
@@ -2323,25 +2330,62 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
                                            /*lightweight=*/true,
                                            /*open_selector=*/false);
       }
+      if (wants_proposal_workbench) {
+        const size_t sid = GetCurrentSessionId();
+        const std::vector<int> rooms = config.jump_to_rooms;
+        const int graphics_entrance = config.graphics_entrance;
+        DockProposalWorkbench(sid, /*open_window=*/false);
+        layout_coordinator_.QueueDeferredAction(
+            [this, sid, rooms, graphics_entrance]() {
+              EnforceProposalDungeonStartupLayout(sid, -1, rooms,
+                                                  graphics_entrance);
+            });
+      }
     } else {
       toast_manager_.Show(std::string(loaded.message()), ToastType::kError);
     }
   } else if (config.jump_to_room >= 0) {
+    const size_t sid = GetCurrentSessionId();
     if (current_project_.project_opened() &&
-        IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
-      startup_room_target_ =
-          StartupRoomTarget{{GetCurrentSessionId(), current_project_.filepath},
-                            config.jump_to_room};
+        IsCurrentProjectContextOwnedBySession(sid)) {
+      startup_room_target_ = StartupRoomTarget{{sid, current_project_.filepath},
+                                               config.jump_to_room};
     }
-    event_bus_.Publish(JumpToRoomRequestEvent::Create(config.jump_to_room,
-                                                      GetCurrentSessionId()));
     if (config.graphics_entrance >= 0) {
-      auto* editors = GetCurrentEditorSet();
-      auto* dungeon =
-          editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
-                  : nullptr;
-      if (dungeon)
-        dungeon->SetGraphicsPreviewEntrance(config.graphics_entrance);
+      if (auto* editors = GetCurrentEditorSet()) {
+        if (auto* dungeon =
+                editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)) {
+          dungeon->SetGraphicsPreviewEntrance(config.graphics_entrance);
+        }
+      }
+    }
+    if (wants_proposal_workbench) {
+      const auto loaded = EnsureEditorAssetsLoaded(EditorType::kDungeon);
+      if (loaded.ok()) {
+        const int target_room = config.jump_to_room;
+        const int graphics_entrance = config.graphics_entrance;
+        EnforceProposalDungeonStartupLayout(sid, target_room, {},
+                                            graphics_entrance);
+        layout_coordinator_.QueueDeferredAction(
+            [this, sid, target_room, graphics_entrance]() {
+              EnforceProposalDungeonStartupLayout(sid, target_room, {},
+                                                  graphics_entrance);
+            });
+      } else {
+        toast_manager_.Show(std::string(loaded.message()), ToastType::kError);
+      }
+    } else {
+      event_bus_.Publish(
+          JumpToRoomRequestEvent::Create(config.jump_to_room, sid));
+      if (config.graphics_entrance >= 0) {
+        auto* editors = GetCurrentEditorSet();
+        auto* dungeon =
+            editors
+                ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+                : nullptr;
+        if (dungeon)
+          dungeon->SetGraphicsPreviewEntrance(config.graphics_entrance);
+      }
     }
   }
   if (config.jump_to_map >= 0) {
@@ -2409,6 +2453,11 @@ void EditorManager::RestoreEditorLayoutAfterAssets(RomSession* session,
   }
 
   const std::string category = EditorRegistry::GetEditorCategory(type);
+  const bool keep_proposal_modular_layout =
+      type == EditorType::kDungeon &&
+      window_manager_.IsWindowOpen(session->session_id(),
+                                   "proposal.workbench") &&
+      !window_manager_.IsWindowOpen(session->session_id(), "dungeon.workbench");
   // Session switching can happen before a lazily loaded editor registers its
   // panels. Repeat the persisted visibility pass once those descriptors exist.
   const auto visibility_it =
@@ -2416,6 +2465,9 @@ void EditorManager::RestoreEditorLayoutAfterAssets(RomSession* session,
   if (visibility_it != user_settings_.prefs().panel_visibility_state.end()) {
     window_manager_.RestoreVisibilityState(session->session_id(),
                                            visibility_it->second);
+    if (keep_proposal_modular_layout) {
+      window_manager_.CloseWindow(session->session_id(), "dungeon.workbench");
+    }
   }
 
   // Only the active category owns the shared dock tree. A cross-category

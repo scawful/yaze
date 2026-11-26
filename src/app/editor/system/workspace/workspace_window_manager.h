@@ -321,7 +321,8 @@ class WorkspaceWindowManager {
   }
   bool OpenWindowFloating(size_t session_id, const std::string& base_window_id);
   bool PopOutWindow(size_t session_id, const std::string& base_window_id);
-  bool DockWindowToMain(size_t session_id, const std::string& base_window_id);
+  bool DockWindowToMain(size_t session_id, const std::string& base_window_id,
+                        uint32_t target_dock_id = 0);
   bool IsWindowPoppedOut(size_t session_id,
                          const std::string& base_window_id) const;
   int PopOutEditorCategory(size_t session_id, const std::string& category);
@@ -807,8 +808,9 @@ class WorkspaceWindowManager {
   bool PopOutWindow(const std::string& base_window_id) {
     return PopOutWindow(active_session_, base_window_id);
   }
-  bool DockWindowToMain(const std::string& base_window_id) {
-    return DockWindowToMain(active_session_, base_window_id);
+  bool DockWindowToMain(const std::string& base_window_id,
+                        uint32_t target_dock_id = 0) {
+    return DockWindowToMain(active_session_, base_window_id, target_dock_id);
   }
   bool IsWindowPoppedOut(const std::string& base_window_id) const {
     return IsWindowPoppedOut(active_session_, base_window_id);
