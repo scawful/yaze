@@ -361,6 +361,7 @@ class DungeonEditorV2 : public Editor {
                                  bool open_selector = false);
   void QueueModularRoomWorkspace(int room_id, bool lightweight = true,
                                  bool open_selector = true);
+  std::vector<int> BuildWingScrubberRooms(int room_id) const;
 
   // ShortcutManager runs before this editor draws. Queue destructive keyboard
   // actions so the room canvas can establish ownership for the current frame
@@ -464,7 +465,6 @@ class DungeonEditorV2 : public Editor {
   void DrawRoomPanels();
   void DrawRoomTab(int room_id);
   bool IsRoomWindowDocked(int room_id) const;
-  std::vector<int> BuildWingScrubberRooms(int room_id) const;
   void DrawStandaloneRoomActionStrip(
       int room_id, DungeonCanvasViewer* viewer, bool show_warp_button,
       bool is_docked, const std::function<void()>& open_workbench);

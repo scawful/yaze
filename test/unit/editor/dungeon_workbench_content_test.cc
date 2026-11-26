@@ -4426,6 +4426,21 @@ TEST_F(DungeonWorkbenchResetUiTest,
 
 TEST_F(DungeonWorkbenchResetUiTest,
        ModularMultiRoomAndWingScrubberScaleWithoutAutoSelector) {
+  const bool prev_workbench = core::FeatureFlags::get().dungeon.kUseWorkbench;
+  core::FeatureFlags::get().dungeon.kUseWorkbench = true;
+  absl::Cleanup cleanup = [&] {
+    core::FeatureFlags::get().dungeon.kUseWorkbench = prev_workbench;
+    gfx::Arena::Get().ClearTextureQueue();
+    gfx::Arena::Get().Initialize(nullptr);
+    gfx::PaletteManager::Get().ResetForTesting();
+  };
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData game_data(&rom);
+  SeedMinimalDungeonRomAndGameData(rom, game_data);
+  gfx::PaletteManager::Get().Initialize(&game_data);
+
   WorkspaceWindowManager window_manager;
   window_manager.RegisterSession(0);
   window_manager.SetActiveSession(0);
@@ -4444,13 +4459,20 @@ TEST_F(DungeonWorkbenchResetUiTest,
   register_tool("dungeon.entrance_properties", "Entrances");
   register_tool(DungeonEditorV2::kRoomSelectorId, "Rooms");
 
-  Rom rom;
-  std::vector<uint8_t> rom_bytes(0x200000, 0);
-  ASSERT_OK(rom.LoadFromData(rom_bytes));
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.game_data = &game_data;
+  deps.project = &project_;
+  deps.window_manager = &window_manager;
 
-  gfx::NullRenderer renderer;
   DungeonEditorV2 editor(&rom);
-  editor.Initialize(&renderer, &window_manager);
+  editor.SetGameData(&game_data);
+  editor.SetDependencies(deps);
+  editor.Initialize();
+  ASSERT_TRUE(editor.Load().ok());
+  for (int rid : {2, 5, 7, 9, 11}) {
+    editor.rooms()[rid].SetLoaded(true);
+  }
 
   editor.OpenModularRoomWorkspaces({2, 5, 2, 7, 9, 11}, /*lightweight=*/true,
                                    /*open_selector=*/false);

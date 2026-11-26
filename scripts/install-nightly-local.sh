@@ -14,6 +14,8 @@ nightly_app_name="${YAZE_NIGHTLY_APP_NAME:-Yaze Nightly.app}"
 nightly_app_link="${YAZE_NIGHTLY_APP_LINK:-$nightly_app_dir/$nightly_app_name}"
 nightly_ai_runtime="${YAZE_NIGHTLY_AI_RUNTIME:-ON}"
 nightly_ai_features="${YAZE_NIGHTLY_AI_FEATURES:-$nightly_ai_runtime}"
+nightly_agent_cli="${YAZE_NIGHTLY_AGENT_CLI:-ON}"
+nightly_http_api="${YAZE_NIGHTLY_HTTP_API:-ON}"
 nightly_prefer_system_grpc="${YAZE_NIGHTLY_PREFER_SYSTEM_GRPC:-ON}"
 nightly_skip_install_rpath="${YAZE_NIGHTLY_SKIP_INSTALL_RPATH:-AUTO}"
 nightly_build_jobs="${YAZE_BUILD_JOBS:-${CMAKE_BUILD_PARALLEL_LEVEL:-4}}"
@@ -323,6 +325,8 @@ cmake -S "$source_repo" -B "$nightly_build_dir" -G "$cmake_generator" \
   -DYAZE_PREFER_SYSTEM_GRPC="$nightly_prefer_system_grpc" \
   -DYAZE_ENABLE_AI_RUNTIME="$nightly_ai_runtime" \
   -DYAZE_ENABLE_AI="$nightly_ai_features" \
+  -DYAZE_ENABLE_AGENT_CLI="$nightly_agent_cli" \
+  -DYAZE_ENABLE_HTTP_API="$nightly_http_api" \
   -DCMAKE_SKIP_INSTALL_RPATH="$nightly_skip_install_rpath" \
   -DYAZE_BUILD_TESTS=OFF
 
