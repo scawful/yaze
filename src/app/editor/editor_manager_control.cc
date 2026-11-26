@@ -338,9 +338,16 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
              "ROM swap expected identity does not match the active editor");
       } else {
         const auto status = SwapProjectRom(path, candidate_sha256);
+        const auto* swapped = GetCurrentRom();
+        const bool landed = swapped != nullptr && swapped->is_loaded() &&
+                            rom_sha256(*swapped) == candidate_sha256 &&
+                            SessionCoordinator::PathsReferToSameBackingFile(
+                                swapped->filename(), path);
         if (!status.ok()) {
           fail(absl::IsAborted(status) ? 409 : 422,
                std::string(status.message()));
+        } else if (!landed) {
+          fail(422, "ROM swap did not land the candidate");
         }
       }
     } else if (command == "overworld.stencil.apply") {
