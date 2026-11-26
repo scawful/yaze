@@ -794,6 +794,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           response["native_special_layout"] = native;
           response["limitation"] = DescribeTailMapEntityLimitation(native);
           response["entrances"] = census.entrances;
+          response["holes"] = census.holes;
+          response["exits"] = census.exits;
           response["sprites"] = census.sprites;
           response["sprites_beginning"] = census.sprites_beginning;
           response["sprites_pendants"] = census.sprites_pendants;
@@ -815,6 +817,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             return out;
           };
           response["entrance_list"] = entity_rows(census.entrance_list, false);
+          response["hole_list"] = entity_rows(census.hole_list, false);
+          response["exit_list"] = entity_rows(census.exit_list, false);
           response["sprite_list"] = entity_rows(census.sprite_list, true);
           response["item_list"] = entity_rows(census.item_list, false);
         }

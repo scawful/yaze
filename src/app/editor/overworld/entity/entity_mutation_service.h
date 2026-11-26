@@ -50,6 +50,8 @@ inline const char* TailMapSpritePhaseName(int phase) {
 
 struct TailMapEntityCensus {
   int entrances = 0;
+  int holes = 0;
+  int exits = 0;
   int sprites = 0;
   int items = 0;
   // Overworld sprite phases: 0 Beginning, 1 Pendants, 2 Crystals.
@@ -57,6 +59,8 @@ struct TailMapEntityCensus {
   int sprites_pendants = 0;
   int sprites_crystals = 0;
   std::vector<TailMapEntityRef> entrance_list;
+  std::vector<TailMapEntityRef> hole_list;
+  std::vector<TailMapEntityRef> exit_list;
   std::vector<TailMapEntityRef> sprite_list;
   std::vector<TailMapEntityRef> item_list;
 };

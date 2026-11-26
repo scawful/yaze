@@ -38,6 +38,26 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   removed.deleted = true;
   overworld.mutable_entrances()->push_back(entrance);
   overworld.mutable_entrances()->push_back(removed);
+  zelda3::OverworldEntrance hole(40, 48, 3, 0xA0, 0, true);
+  zelda3::OverworldEntrance removed_hole(40, 64, 4, 0xA0, 0, true);
+  removed_hole.deleted = true;
+  overworld.mutable_holes()->push_back(hole);
+  overworld.mutable_holes()->push_back(removed_hole);
+  zelda3::OverworldExit exit_on_tail;
+  exit_on_tail.room_id_ = 0x12;
+  exit_on_tail.map_id_ = 0xA0;
+  exit_on_tail.x_ = 24;
+  exit_on_tail.y_ = 32;
+  zelda3::OverworldExit removed_exit;
+  removed_exit.room_id_ = 0x99;
+  removed_exit.map_id_ = 0xA0;
+  removed_exit.deleted_ = true;
+  zelda3::OverworldExit other_map;
+  other_map.room_id_ = 0x20;
+  other_map.map_id_ = 0xB0;
+  overworld.mutable_exits()->push_back(exit_on_tail);
+  overworld.mutable_exits()->push_back(removed_exit);
+  overworld.mutable_exits()->push_back(other_map);
 
   overworld.mutable_all_items()->push_back(
       zelda3::OverworldItem(0x03, 0xA0, 8, 8, false));
@@ -49,6 +69,8 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
 
   const TailMapEntityCensus census = CensusTailMapEntities(overworld, 0xA0);
   EXPECT_EQ(census.entrances, 1);
+  EXPECT_EQ(census.holes, 1);
+  EXPECT_EQ(census.exits, 1);
   EXPECT_EQ(census.sprites, 2);
   EXPECT_EQ(census.sprites_beginning, 1);
   EXPECT_EQ(census.sprites_pendants, 0);
@@ -59,6 +81,16 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   EXPECT_EQ(census.entrance_list[0].x, 16);
   EXPECT_EQ(census.entrance_list[0].y, 16);
   EXPECT_FALSE(census.entrance_list[0].hole);
+  ASSERT_EQ(census.hole_list.size(), 1u);
+  EXPECT_EQ(census.hole_list[0].id, 3);
+  EXPECT_EQ(census.hole_list[0].x, 40);
+  EXPECT_EQ(census.hole_list[0].y, 48);
+  EXPECT_TRUE(census.hole_list[0].hole);
+  ASSERT_EQ(census.exit_list.size(), 1u);
+  EXPECT_EQ(census.exit_list[0].id, 0x12);
+  EXPECT_EQ(census.exit_list[0].x, 24);
+  EXPECT_EQ(census.exit_list[0].y, 32);
+  EXPECT_FALSE(census.exit_list[0].hole);
   ASSERT_EQ(census.sprite_list.size(), 2u);
   EXPECT_EQ(census.sprite_list[0].id, 0x01);
   EXPECT_EQ(census.sprite_list[0].x, 1);
