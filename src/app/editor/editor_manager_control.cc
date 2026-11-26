@@ -877,6 +877,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           response["message_id"] = message_id;
           response["found"] = found;
           if (found) {
+            response["display_id"] = messages->CurrentDisplayId();
+            response["expanded"] = messages->CurrentMessageIsExpanded();
             response["text"] =
                 std::string(messages->ContentsForDisplayId(message_id));
           }

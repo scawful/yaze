@@ -253,6 +253,7 @@ class MessageEditor : public Editor {
 
   std::vector<MessageRow> CollectMessageRows(bool apply_filter) const;
   int CurrentDisplayId() const;
+  bool CurrentMessageIsExpanded() const { return current_message_is_expanded_; }
   void DrawFindBar();
   void DrawMessageHeader();
   void DrawMessageStructure();
