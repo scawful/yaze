@@ -1271,9 +1271,6 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                       if (!preview.notes.empty()) {
                         response["notes"] = preview.notes;
                       }
-                      if (profile_id.has_value()) {
-                        response["profile_id"] = *profile_id;
-                      }
                     }
                   }
                 }
@@ -1285,12 +1282,30 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 static_cast<uint8_t>(
                     zelda3::Room::WallKitPreviewMode::kForcedProfile),
                 static_cast<uint8_t>(*profile_id));
-            response["profile_id"] = *profile_id;
           }
           if (response["status"] == "ok") {
             response["room_id"] = room_id;
             response["read_only"] = true;
             response["room_dirty"] = room.HasUnsavedChanges();
+            const char* preview_mode = "auto";
+            switch (room.wall_kit_preview_mode()) {
+              case zelda3::Room::WallKitPreviewMode::kDisabled:
+                preview_mode = "disabled";
+                break;
+              case zelda3::Room::WallKitPreviewMode::kForcedProfile:
+                preview_mode = "forced";
+                response["profile_id"] = room.forced_wall_kit_profile_id();
+                break;
+              case zelda3::Room::WallKitPreviewMode::kCustomProfile:
+                preview_mode = "custom";
+                if (const auto& custom = room.custom_wall_profile_override()) {
+                  response["profile_id"] = custom->profile_id;
+                }
+                break;
+              case zelda3::Room::WallKitPreviewMode::kAuto:
+                break;
+            }
+            response["preview_mode"] = preview_mode;
           }
         }
       }

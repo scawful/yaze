@@ -6470,6 +6470,8 @@ TEST_F(EditorControlRomSwapTest,
   ASSERT_EQ(wk_prev["http_status"], 200) << wk_prev.dump();
   EXPECT_TRUE(wk_prev["read_only"].get<bool>());
   EXPECT_FALSE(wk_prev["room_dirty"].get<bool>());
+  EXPECT_EQ(wk_prev["preview_mode"], "forced");
+  EXPECT_EQ(wk_prev["profile_id"], 1);
 
   auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
   ASSERT_NE(dungeon, nullptr);
@@ -6481,6 +6483,8 @@ TEST_F(EditorControlRomSwapTest,
   ASSERT_EQ(wk_clear["http_status"], 200) << wk_clear.dump();
   EXPECT_EQ(dungeon->rooms()[0x12].wall_kit_preview_mode(),
             zelda3::Room::WallKitPreviewMode::kAuto);
+  EXPECT_EQ(wk_clear["preview_mode"], "auto");
+  EXPECT_FALSE(wk_clear.contains("profile_id"));
   EXPECT_FALSE(wk_clear["room_dirty"].get<bool>());
 
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_bytes_before);
