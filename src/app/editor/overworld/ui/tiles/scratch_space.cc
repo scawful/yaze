@@ -26,6 +26,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -342,7 +343,21 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
   }
 
-  // --- Compact 26px Toolbar Header ---
+  // --- Responsive Compact Toolbar Header ---
+  const ImGuiStyle& style = GetStyle();
+  const float avail_toolbar = GetContentRegionAvail().x;
+  const float icon_btn_w =
+      std::max(GetFrameHeight(),
+               CalcTextSize(ICON_MD_ADD).x + style.FramePadding.x * 2.0f);
+  const float scale_combo_w = gui::ScaledPx(76.0f);
+  const float full_controls_w =
+      7.0f * icon_btn_w + scale_combo_w + 8.0f * style.ItemSpacing.x;
+  const bool single_row_toolbar =
+      avail_toolbar >= full_controls_w + gui::ScaledPx(110.0f);
+  const float row1_controls_w =
+      single_row_toolbar ? full_controls_w
+                         : (4.0f * icon_btn_w + 4.0f * style.ItemSpacing.x);
+
   {
     gui::DisabledScope disabled(current_page_idx <= 0);
     if (Button(ICON_MD_CHEVRON_LEFT "##ScratchPrev")) {
@@ -358,7 +373,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   SameLine();
 
-  SetNextItemWidth(std::max(100.0f, GetContentRegionAvail().x - 220.0f));
+  SetNextItemWidth(
+      std::max(gui::ScaledPx(96.0f), avail_toolbar - row1_controls_w));
   if (BeginCombo("##ScratchLayout", page.name.c_str())) {
     for (const auto& p : pages) {
       gui::IdScope page_scope(std::to_string(p.id).c_str());
@@ -404,7 +420,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     SetTooltip("New layout");
   }
 
-  SameLine();
+  if (single_row_toolbar) {
+    SameLine();
+  }
 
   const auto* active_brush = selection_brush();
   const bool can_capture = (active_brush && active_brush->valid());
@@ -478,7 +496,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             std::min(scratch_name_buffer_.size() - 1, page.name.size()));
         scratch_name_id_ = page.id;
       }
-      SetNextItemWidth(140.0f);
+      SetNextItemWidth(gui::ScaledPx(140.0f));
       if (InputText("##ScratchRenameInput", scratch_name_buffer_.data(),
                     scratch_name_buffer_.size(),
                     ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -496,7 +514,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         scratch_resize_dimensions_[1] = page.height;
         scratch_resize_id_ = page.id;
       }
-      SetNextItemWidth(120.0f);
+      SetNextItemWidth(gui::ScaledPx(120.0f));
       const bool enter_pressed = InputInt2(
           "Tiles (W x H)##ScratchResize", scratch_resize_dimensions_.data(),
           ImGuiInputTextFlags_EnterReturnsTrue);
@@ -579,7 +597,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   gui::BeginChildWithScrollbar(
       "##ScratchSpaceScrollRegion",
-      ImVec2(0, std::max(150.0f, GetContentRegionAvail().y - 28)));
+      ImVec2(0, std::max(gui::ScaledPx(150.0f),
+                         GetContentRegionAvail().y - gui::ScaledPx(28.0f))));
   auto canvas = gui::BeginCanvas(scratch_canvas_, options);
   scratch_canvas_.DrawBitmap(scratch_bitmap_, 2, 2, canvas.scale);
 
@@ -844,7 +863,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                       : absl::StrFormat(" [%s]", lbl->category.c_str())
                             .c_str());
               if (!lbl->notes.empty()) {
-                ImGui::PushTextWrapPos(280.0f);
+                ImGui::PushTextWrapPos(gui::ScaledPx(280.0f));
                 ImGui::TextUnformatted(lbl->notes.c_str());
                 ImGui::PopTextWrapPos();
               }
@@ -856,7 +875,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                   pat->name.c_str(),
                   pat->role.empty() ? "pattern" : pat->role.c_str());
               if (!pat->notes.empty()) {
-                ImGui::PushTextWrapPos(280.0f);
+                ImGui::PushTextWrapPos(gui::ScaledPx(280.0f));
                 ImGui::TextDisabled("%s", pat->notes.c_str());
                 ImGui::PopTextWrapPos();
               }
@@ -882,7 +901,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                 const float uv1_y = ((tile_row + 1) * 16.0f) / atlas_h;
                 ImGui::Image(
                     (ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
-                    ImVec2(64.0f, 64.0f), ImVec2(uv0_x, uv0_y),
+                    gui::ScaledSize(64.0f, 64.0f), ImVec2(uv0_x, uv0_y),
                     ImVec2(uv1_x, uv1_y));
               }
             }
@@ -984,12 +1003,17 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      scratch_select_active_ ? rx : rw,
                      scratch_select_active_ ? ry : rh, rw, rh);
 
-        SetNextItemWidth(160.0f);
+        const float role_w = gui::ScaledPx(105.0f);
+        const float pat_name_w = std::max(
+            gui::ScaledPx(110.0f),
+            std::min(gui::ScaledPx(160.0f),
+                     GetContentRegionAvail().x - role_w - style.ItemSpacing.x));
+        SetNextItemWidth(pat_name_w);
         InputTextWithHint("##PatName", "Pattern name (e.g. sand_grass_nw)",
                           label_ui.pattern_name.data(),
                           label_ui.pattern_name.size());
         SameLine();
-        SetNextItemWidth(105.0f);
+        SetNextItemWidth(std::max(role_w, GetContentRegionAvail().x));
         Combo("##PatRole", &label_ui.pattern_role_idx, kPatternRoles, 6);
 
         SetNextItemWidth(-1.0f);
@@ -1057,7 +1081,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
         if (!page.patterns.empty()) {
           Separator();
-          if (BeginChild("##ScratchPatList", ImVec2(0.0f, 110.0f),
+          if (BeginChild("##ScratchPatList",
+                         ImVec2(0.0f, gui::ScaledPx(110.0f)),
                          ImGuiChildFlags_Borders)) {
             uint64_t pending_delete = 0;
             for (const auto& pat : page.patterns) {
@@ -1080,7 +1105,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                 CopyTextBuf(pat.notes, label_ui.pattern_notes.data(),
                             label_ui.pattern_notes.size());
               }
-              SameLine(std::max(140.0f, GetContentRegionAvail().x - 76.0f));
+              const float pat_actions_w =
+                  CalcTextSize("Brush").x + style.FramePadding.x * 2.0f +
+                  GetFrameHeight() + style.ItemSpacing.x * 2.0f;
+              SameLine(std::max(gui::ScaledPx(140.0f),
+                                GetContentRegionAvail().x - pat_actions_w));
               if (SmallButton("Brush")) {
                 SetSelectionBrush(page.PatternAsBrush(pat));
                 scratch_select_active_ = true;
@@ -1120,11 +1149,16 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         SameLine();
         TextDisabled("(right-click any scratch cell to pick)");
 
-        SetNextItemWidth(150.0f);
+        const float cat_w = gui::ScaledPx(105.0f);
+        const float tile_lbl_w = std::max(
+            gui::ScaledPx(110.0f),
+            std::min(gui::ScaledPx(150.0f),
+                     GetContentRegionAvail().x - cat_w - style.ItemSpacing.x));
+        SetNextItemWidth(tile_lbl_w);
         InputTextWithHint("##TileLblName", "Label (e.g. sand_grass_edge_n)",
                           label_ui.tile_name.data(), label_ui.tile_name.size());
         SameLine();
-        SetNextItemWidth(105.0f);
+        SetNextItemWidth(std::max(cat_w, GetContentRegionAvail().x));
         Combo("##TileLblCat", &label_ui.tile_cat_idx, kTileLabelCategories, 8);
 
         SetNextItemWidth(-1.0f);
@@ -1173,7 +1207,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               label_ui.tile_filter.data(), label_ui.tile_filter.size());
           const std::string filt = absl::AsciiStrToLower(
               std::string_view(label_ui.tile_filter.data()));
-          if (BeginChild("##ScratchTileLblList", ImVec2(0.0f, 100.0f),
+          if (BeginChild("##ScratchTileLblList",
+                         ImVec2(0.0f, gui::ScaledPx(100.0f)),
                          ImGuiChildFlags_Borders)) {
             for (const auto& [tid, lbl] :
                  scratch_workspace_.state().tile_labels) {

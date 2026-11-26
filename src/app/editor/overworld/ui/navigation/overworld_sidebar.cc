@@ -329,7 +329,7 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   }
   const float btn_w =
       ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x;
-  same_line_if_fits(btn_w, 6.0f);
+  same_line_if_fits(btn_w, gui::ScaledPx(6.0f));
   if (gui::ToolbarIconButton(
           ICON_MD_PUSH_PIN,
           current_map_lock
@@ -342,10 +342,10 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
     current_map_lock = !current_map_lock;
   }
   const char* lock_text = current_map_lock ? tr("Pinned") : tr("Unlocked");
-  same_line_if_fits(ImGui::CalcTextSize(lock_text).x, 4.0f);
+  same_line_if_fits(ImGui::CalcTextSize(lock_text).x, gui::ScaledPx(4.0f));
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s", lock_text);
-  same_line_if_fits(btn_w, 6.0f);
+  same_line_if_fits(btn_w, gui::ScaledPx(6.0f));
   {
     gui::DisabledScope disabled(project_ == nullptr);
     if (gui::ToolbarIconButton(ICON_MD_EDIT,
@@ -486,7 +486,10 @@ void OverworldSidebar::DrawLabelPopup() {
   }
   ImGui::Text("%s %s  %s", ICON_MD_LABEL, label_target_.title.c_str(),
               FormatId(label_target_.id, label_target_.hex_width).c_str());
-  ImGui::SetNextItemWidth(260.0f);
+  ImGui::SetNextItemWidth(
+      std::min(gui::ScaledPx(260.0f),
+               std::max(gui::ScaledPx(140.0f),
+                        ImGui::GetMainViewport()->WorkSize.x * 0.45f)));
   if (ImGui::IsWindowAppearing()) {
     ImGui::SetKeyboardFocusHere();
   }
@@ -705,117 +708,117 @@ void OverworldSidebar::DrawTile16ReferenceSection() {
                                   : tr("(last selection)"));
   }
 
-  const char* reload_label = tr("Reload");
-  const float reload_w = ImGui::CalcTextSize(reload_label).x +
-                         ImGui::GetStyle().FramePadding.x * 2.0f;
-  const float policy_label_w = ImGui::CalcTextSize(tr("Policy JSON")).x +
-                               ImGui::GetStyle().ItemInnerSpacing.x;
-  const float avail_w = ImGui::GetContentRegionAvail().x;
-  ImGui::SetNextItemWidth(std::max(
-      gui::ScaledPx(64.0f),
-      avail_w - reload_w - policy_label_w - ImGui::GetStyle().ItemSpacing.x));
-  const bool enter =
-      ImGui::InputText(tr("Policy JSON"), tile16_reference_policy_path_.data(),
-                       tile16_reference_policy_path_.size(),
-                       ImGuiInputTextFlags_EnterReturnsTrue);
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s",
-                      tr("Optional source-reference policy. Loaded on Enter, "
-                         "edit-commit, or Reload — not every frame."));
-  }
-  if (enter || ImGui::IsItemDeactivatedAfterEdit())
-    CommitTile16ReferencePolicyPath(false);
-  ImGui::SameLine();
-  if (ImGui::Button(reload_label))
-    CommitTile16ReferencePolicyPath(true);
-
   if (!tile16_reference_has_selection_) {
     ImGui::TextDisabled("%s", tr("Hover a map tile to inspect an occurrence."));
-    return;
-  }
-  if (!overworld_ || !overworld_->is_loaded()) {
+  } else if (!overworld_ || !overworld_->is_loaded()) {
     ImGui::TextDisabled("%s", tr("Overworld is not loaded."));
-    return;
-  }
+  } else {
+    const cli::overworld::TileReferencePolicy* policy =
+        tile16_reference_policy_ ? &*tile16_reference_policy_ : nullptr;
 
-  const cli::overworld::TileReferencePolicy* policy =
-      tile16_reference_policy_ ? &*tile16_reference_policy_ : nullptr;
-
-  auto inspection = cli::overworld::InspectTile16Reference(
-      *overworld_, tile16_reference_map_, tile16_reference_x_,
-      tile16_reference_y_, policy);
-  if (!inspection.ok()) {
-    ImGui::TextColored(gui::GetErrorColor(), "%s",
-                       std::string(inspection.status().message()).c_str());
-    return;
-  }
-
-  ImGui::Text("%s", absl::StrFormat("Map $%02X  (%d,%d)  Tile16 $%03X",
-                                    inspection->map_id, inspection->x,
-                                    inspection->y, inspection->tile16)
-                        .c_str());
-  ImGui::Text("%s", absl::StrFormat("Status: %s",
-                                    cli::overworld::TileReferenceStatusName(
-                                        inspection->status))
-                        .c_str());
-  if (!inspection->reason.empty())
-    ImGui::TextWrapped("%s", inspection->reason.c_str());
-  if (!inspection->rule_id.empty())
-    ImGui::TextDisabled("%s", inspection->rule_id.c_str());
-  if (!inspection->user_ruling.empty())
-    ImGui::TextWrapped("%s", inspection->user_ruling.c_str());
-  if (!tile16_reference_policy_error_.empty()) {
-    ImGui::TextColored(gui::GetErrorColor(), "%s",
-                       tile16_reference_policy_error_.c_str());
-  }
-
-  static constexpr const char* kCorners[] = {"TL", "TR", "BL", "BR"};
-  if (ImGui::BeginTable("##Tile16RefQuads", 5,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Q"), "quadrant").c_str());
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Tile8"), "tile8").c_str());
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Pal"), "palette").c_str());
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Flip"), "flip").c_str());
-    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Type"), "type").c_str());
-    ImGui::TableHeadersRow();
-    for (int i = 0; i < 4; ++i) {
-      const auto& q = inspection->quadrants[i];
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(kCorners[i]);
-      ImGui::TableNextColumn();
-      ImGui::Text("$%03X", q.tile8_id);
-      ImGui::TableNextColumn();
-      ImGui::Text("%d", q.palette);
-      ImGui::TableNextColumn();
-      ImGui::Text("%c%c", q.flip_x ? 'H' : '-', q.flip_y ? 'V' : '-');
-      ImGui::TableNextColumn();
-      if (q.tile_type.has_value())
-        ImGui::Text("$%02X", *q.tile_type);
-      else
-        ImGui::TextUnformatted("?");
-    }
-    ImGui::EndTable();
-  }
-
-  if (ImGui::TreeNode(tr("Neighbors (3x3)"))) {
-    if (ImGui::BeginTable("##Tile16RefNeighbors", 3,
-                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-      for (int row = 0; row < 3; ++row) {
-        ImGui::TableNextRow();
-        for (int col = 0; col < 3; ++col) {
-          ImGui::TableNextColumn();
-          const auto& n = inspection->neighbors[row * 3 + col];
-          if (!n.in_bounds || !n.tile16.has_value())
-            ImGui::TextUnformatted("--");
-          else if (n.dx == 0 && n.dy == 0)
-            ImGui::Text("[$%03X]", *n.tile16);
-          else
-            ImGui::Text("$%03X", *n.tile16);
-        }
+    auto inspection = cli::overworld::InspectTile16Reference(
+        *overworld_, tile16_reference_map_, tile16_reference_x_,
+        tile16_reference_y_, policy);
+    if (!inspection.ok()) {
+      ImGui::TextColored(gui::GetErrorColor(), "%s",
+                         std::string(inspection.status().message()).c_str());
+    } else {
+      ImGui::Text("%s", absl::StrFormat("Map $%02X  (%d,%d)  Tile16 $%03X",
+                                        inspection->map_id, inspection->x,
+                                        inspection->y, inspection->tile16)
+                            .c_str());
+      ImGui::Text("%s", absl::StrFormat("Status: %s",
+                                        cli::overworld::TileReferenceStatusName(
+                                            inspection->status))
+                            .c_str());
+      if (!inspection->reason.empty())
+        ImGui::TextWrapped("%s", inspection->reason.c_str());
+      if (!inspection->rule_id.empty())
+        ImGui::TextDisabled("%s", inspection->rule_id.c_str());
+      if (!inspection->user_ruling.empty())
+        ImGui::TextWrapped("%s", inspection->user_ruling.c_str());
+      if (!tile16_reference_policy_error_.empty()) {
+        ImGui::TextColored(gui::GetErrorColor(), "%s",
+                           tile16_reference_policy_error_.c_str());
       }
-      ImGui::EndTable();
+
+      static constexpr const char* kCorners[] = {"TL", "TR", "BL", "BR"};
+      if (ImGui::BeginTable("##Tile16RefQuads", 5,
+                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn(gui::ColumnLabel(tr("Q"), "quadrant").c_str());
+        ImGui::TableSetupColumn(gui::ColumnLabel(tr("Tile8"), "tile8").c_str());
+        ImGui::TableSetupColumn(gui::ColumnLabel(tr("Pal"), "palette").c_str());
+        ImGui::TableSetupColumn(gui::ColumnLabel(tr("Flip"), "flip").c_str());
+        ImGui::TableSetupColumn(gui::ColumnLabel(tr("Type"), "type").c_str());
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < 4; ++i) {
+          const auto& q = inspection->quadrants[i];
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(kCorners[i]);
+          ImGui::TableNextColumn();
+          ImGui::Text("$%03X", q.tile8_id);
+          ImGui::TableNextColumn();
+          ImGui::Text("%d", q.palette);
+          ImGui::TableNextColumn();
+          ImGui::Text("%c%c", q.flip_x ? 'H' : '-', q.flip_y ? 'V' : '-');
+          ImGui::TableNextColumn();
+          if (q.tile_type.has_value())
+            ImGui::Text("$%02X", *q.tile_type);
+          else
+            ImGui::TextUnformatted("?");
+        }
+        ImGui::EndTable();
+      }
+
+      if (ImGui::TreeNode(tr("Neighbors (3x3)"))) {
+        if (ImGui::BeginTable(
+                "##Tile16RefNeighbors", 3,
+                ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+          for (int row = 0; row < 3; ++row) {
+            ImGui::TableNextRow();
+            for (int col = 0; col < 3; ++col) {
+              ImGui::TableNextColumn();
+              const auto& n = inspection->neighbors[row * 3 + col];
+              if (!n.in_bounds || !n.tile16.has_value())
+                ImGui::TextUnformatted("--");
+              else if (n.dx == 0 && n.dy == 0)
+                ImGui::Text("[$%03X]", *n.tile16);
+              else
+                ImGui::Text("$%03X", *n.tile16);
+            }
+          }
+          ImGui::EndTable();
+        }
+        ImGui::TreePop();
+      }
     }
+  }
+
+  if (ImGui::TreeNode(tr("Policy JSON"))) {
+    const char* reload_label = tr("Reload");
+    const float reload_w = ImGui::CalcTextSize(reload_label).x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float policy_label_w = ImGui::CalcTextSize(tr("Policy JSON")).x +
+                                 ImGui::GetStyle().ItemInnerSpacing.x;
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::max(
+        gui::ScaledPx(64.0f),
+        avail_w - reload_w - policy_label_w - ImGui::GetStyle().ItemSpacing.x));
+    const bool enter = ImGui::InputText(tr("Policy JSON"),
+                                        tile16_reference_policy_path_.data(),
+                                        tile16_reference_policy_path_.size(),
+                                        ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",
+                        tr("Optional source-reference policy. Loaded on Enter, "
+                           "edit-commit, or Reload — not every frame."));
+    }
+    if (enter || ImGui::IsItemDeactivatedAfterEdit())
+      CommitTile16ReferencePolicyPath(false);
+    ImGui::SameLine();
+    if (ImGui::Button(reload_label))
+      CommitTile16ReferencePolicyPath(true);
     ImGui::TreePop();
   }
 }
@@ -989,7 +992,15 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
 
   constexpr int kCols = 16;
   constexpr int kRows = 8;
-  constexpr float kSwatch = 20.0f;
+  const float swatch_gap = std::max(1.0f, gui::ScaledPx(2.0f));
+  const float ideal_swatch = gui::ScaledPx(20.0f);
+  const float avail_row = std::max(0.0f, ImGui::GetContentRegionAvail().x);
+  const float swatch_px =
+      avail_row > 0.0f
+          ? std::clamp(
+                std::floor((avail_row - (kCols - 1) * swatch_gap) / kCols),
+                gui::ScaledPx(8.0f), ideal_swatch)
+          : ideal_swatch;
   const auto& row = map->native_appearance_bg_palette();
 
   if (screen_color_picker_map_ != property_map ||
@@ -1003,7 +1014,7 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
     gui::IdScope row_id(r);
     for (int c = 0; c < kCols; ++c) {
       if (c > 0) {
-        ImGui::SameLine(0.0f, 2.0f);
+        ImGui::SameLine(0.0f, swatch_gap);
       }
       const int idx = r * kCols + c;
       const std::string path = absl::StrFormat(
@@ -1016,7 +1027,7 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
       {
         gui::DisabledScope disabled(read_only_layout);
         if (gui::PaletteColorButton(
-                "##sw", snes, selected, false, ImVec2(kSwatch, kSwatch),
+                "##sw", snes, selected, false, ImVec2(swatch_px, swatch_px),
                 ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoPicker)) {
           if (!read_only_layout) {
             screen_color_picker_map_ = property_map;
@@ -1036,7 +1047,9 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
 
   if (open_color_picker)
     ImGui::OpenPopup("##NativeScreenColorPicker");
-  ImGui::SetNextWindowSize(ImVec2(320, 360), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(
+      gui::ConstrainToViewport(gui::ScaledSize(320.0f, 360.0f)),
+      ImGuiCond_FirstUseEver);
   if (ImGui::BeginPopup("##NativeScreenColorPicker",
                         ImGuiWindowFlags_NoSavedSettings)) {
     const bool context_ok = screen_color_picker_map_ == property_map &&
@@ -1074,8 +1087,12 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
                             property_map),
             "color_picker", ImGui::GetItemID());
         picker_deactivated = ImGui::IsItemDeactivatedAfterEdit();
+        const float hex_w = std::max(
+            gui::ScaledPx(90.0f), ImGui::CalcTextSize("FFFF").x +
+                                      ImGui::GetStyle().FramePadding.x * 2.0f +
+                                      gui::ScaledPx(12.0f));
         hex = gui::InputHexWordEx("SNES (BGR555)",
-                                  &screen_color_picker_draft_bgr_, 90.0f, true);
+                                  &screen_color_picker_draft_bgr_, hex_w, true);
         gui::WidgetIdRegistry::Instance().RegisterWidget(
             absl::StrFormat("OverworldSidebar/native_screen/m%02X/color_value",
                             property_map),

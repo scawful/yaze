@@ -28,6 +28,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "util/macro.h"
@@ -503,19 +504,31 @@ void OverworldEditor::DrawSaveShapePresetModal() {
               draft.width, draft.height);
   ImGui::Separator();
 
-  ImGui::SetNextItemWidth(260.0f);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float modal_field_w =
+      std::min(gui::ScaledPx(260.0f),
+               std::max(gui::ScaledPx(140.0f),
+                        ImGui::GetContentRegionAvail().x * 0.60f));
+  ImGui::SetNextItemWidth(modal_field_w);
   ImGui::InputText(tr("Name##PresetName"), draft.name_buf.data(),
                    draft.name_buf.size());
 
-  ImGui::SetNextItemWidth(260.0f);
+  ImGui::SetNextItemWidth(modal_field_w);
   ImGui::InputText(tr("Tags##PresetTags"), draft.tags_buf.data(),
                    draft.tags_buf.size());
   ImGui::SameLine();
   ImGui::TextDisabled("(comma-separated)");
 
+  const float tag_gap = gui::ScaledPx(4.0f);
   for (size_t i = 0; i < std::size(kQuickPresetTags); ++i) {
-    if (i > 0)
-      ImGui::SameLine(0.0f, 4.0f);
+    if (i > 0) {
+      const float btn_w = ImGui::CalcTextSize(kQuickPresetTags[i]).x +
+                          style.FramePadding.x * 2.0f;
+      ImGui::SameLine(0.0f, tag_gap);
+      if (ImGui::GetContentRegionAvail().x < btn_w) {
+        ImGui::NewLine();
+      }
+    }
     if (ImGui::SmallButton(kQuickPresetTags[i])) {
       auto tags = ShapePresetLibrary::ParseTagsCsv(draft.tags_buf.data());
       tags.emplace_back(kQuickPresetTags[i]);
@@ -553,19 +566,32 @@ void OverworldEditor::DrawSaveShapePresetModal() {
     ImGui::SameLine();
     static constexpr const char* kWorlds[] = {"Light World", "Dark World",
                                               "Special World"};
-    ImGui::SetNextItemWidth(130.0f);
+    float world_combo_w = gui::ScaledPx(130.0f);
+    for (const char* w : kWorlds) {
+      world_combo_w = std::max(world_combo_w, ImGui::CalcTextSize(w).x +
+                                                  style.FramePadding.x * 2.0f +
+                                                  ImGui::GetFrameHeight());
+    }
+    ImGui::SetNextItemWidth(world_combo_w);
     ImGui::Combo("##PresetCompatWorld", &draft.compat_world, kWorlds, 3);
   }
   ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x < gui::ScaledPx(120.0f)) {
+    ImGui::NewLine();
+  }
   ImGui::Checkbox(tr("Pin Area GFX"), &draft.restrict_area_gfx);
   if (draft.restrict_area_gfx) {
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(72.0f);
+    const float gfx_w =
+        std::max(gui::ScaledPx(72.0f), ImGui::CalcTextSize("FF").x +
+                                           style.FramePadding.x * 2.0f +
+                                           gui::ScaledPx(16.0f));
+    ImGui::SetNextItemWidth(gfx_w);
     ImGui::InputInt("##PresetCompatGfx", &draft.compat_area_gfx, 0, 0,
                     ImGuiInputTextFlags_CharsHexadecimal);
     draft.compat_area_gfx = std::clamp(draft.compat_area_gfx, 0, 0xFF);
   }
-  ImGui::SetNextItemWidth(260.0f);
+  ImGui::SetNextItemWidth(modal_field_w);
   ImGui::InputText(tr("Note##PresetNote"), draft.note_buf.data(),
                    draft.note_buf.size());
 
@@ -592,7 +618,11 @@ void OverworldEditor::DrawSaveShapePresetModal() {
         draft.mask_tile_idx, 0, static_cast<int>(mask_candidates.size()) - 1);
     const std::string preview_lbl =
         absl::StrFormat("0x%03X", mask_candidates[draft.mask_tile_idx]);
-    ImGui::SetNextItemWidth(100.0f);
+    const float mask_combo_w =
+        std::max(gui::ScaledPx(100.0f), ImGui::CalcTextSize("0x3FF").x +
+                                            style.FramePadding.x * 2.0f +
+                                            ImGui::GetFrameHeight());
+    ImGui::SetNextItemWidth(mask_combo_w);
     if (ImGui::BeginCombo("##MaskTileCombo", preview_lbl.c_str())) {
       for (size_t i = 0; i < mask_candidates.size(); ++i) {
         const std::string lbl = absl::StrFormat("0x%03X", mask_candidates[i]);
@@ -639,11 +669,13 @@ void OverworldEditor::DrawSaveShapePresetModal() {
                                    shape_preset_draft_revision_);
   }
 
-  const float max_preview_dim = 224.0f;
+  const float max_preview_dim = std::min(
+      gui::ScaledPx(224.0f),
+      std::max(gui::ScaledPx(96.0f), ImGui::GetContentRegionAvail().x));
   const float cell_px =
       std::clamp(std::min(max_preview_dim / std::max(1, draft.width),
                           max_preview_dim / std::max(1, draft.height)),
-                 16.0f, 36.0f);
+                 gui::ScaledPx(16.0f), gui::ScaledPx(36.0f));
   const ImVec2 canvas_sz(draft.width * cell_px, draft.height * cell_px);
   const ImVec2 top_left = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton("##PresetCellToggleGrid", canvas_sz);
@@ -676,7 +708,7 @@ void OverworldEditor::DrawSaveShapePresetModal() {
     dl->AddRect(h0, ImVec2(h0.x + cell_px, h0.y + cell_px),
                 ImGui::GetColorU32(static_cast<ImVec4>(
                     theme.selection_primary.WithAlpha(220.0f / 255.0f))),
-                0.0f, 2.0f);
+                0.0f, std::max(1.0f, gui::ScaledPx(2.0f)));
     if (TileBrush::IsTransparent(draft.tiles[idx])) {
       ImGui::SetTooltip("(%d, %d): Transparent (click to restore 0x%03X)", cx,
                         cy, draft.original_tiles[idx]);
@@ -712,7 +744,11 @@ void OverworldEditor::DrawSaveShapePresetModal() {
   }
 
   ImGui::Separator();
-  if (ImGui::Button(ICON_MD_CHECK " Save Preset", ImVec2(130.0f, 0.0f))) {
+  const char* save_label = ICON_MD_CHECK " Save Preset";
+  const float save_btn_w =
+      std::max(gui::ScaledPx(130.0f),
+               ImGui::CalcTextSize(save_label).x + style.FramePadding.x * 2.0f);
+  if (ImGui::Button(save_label, ImVec2(save_btn_w, 0.0f))) {
     TileBrush edited_brush{draft.width, draft.height, draft.tiles};
     ShapePresetCompatibility compat;
     if (draft.restrict_world)
@@ -756,7 +792,11 @@ void OverworldEditor::DrawSaveShapePresetModal() {
     }
   }
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_CLOSE " Cancel", ImVec2(110.0f, 0.0f))) {
+  const char* cancel_label = ICON_MD_CLOSE " Cancel";
+  const float cancel_btn_w =
+      std::max(gui::ScaledPx(110.0f), ImGui::CalcTextSize(cancel_label).x +
+                                          style.FramePadding.x * 2.0f);
+  if (ImGui::Button(cancel_label, ImVec2(cancel_btn_w, 0.0f))) {
     draft.open = false;
     ImGui::CloseCurrentPopup();
   }
@@ -823,12 +863,22 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   }
 
   // Scope + search filter
+  const ImGuiStyle& style = GetStyle();
   static constexpr const char* kScopeItems[] = {"All Scopes", "Project",
                                                 "Global"};
-  SetNextItemWidth(96.0f);
+  float scope_w = gui::ScaledPx(96.0f);
+  for (const char* item : kScopeItems) {
+    scope_w =
+        std::max(scope_w, CalcTextSize(item).x + style.FramePadding.x * 2.0f +
+                              GetFrameHeight());
+  }
+  SetNextItemWidth(scope_w);
   Combo("##PresetScopeFilter", &shape_preset_scope_filter_, kScopeItems, 3);
   SameLine();
-  SetNextItemWidth(std::max(80.0f, GetContentRegionAvail().x));
+  if (GetContentRegionAvail().x < gui::ScaledPx(96.0f)) {
+    NewLine();
+  }
+  SetNextItemWidth(std::max(gui::ScaledPx(80.0f), GetContentRegionAvail().x));
   InputTextWithHint("##PresetSearch", "Search name or tag...",
                     shape_preset_search_buf_.data(),
                     shape_preset_search_buf_.size());
@@ -842,6 +892,7 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   // Tag filter chips
   const auto tags = shape_presets_.CollectTags(scope_filter);
   if (!tags.empty()) {
+    const float chip_gap = gui::ScaledPx(4.0f);
     auto chip = [&](const char* label, const std::string& tag_value) {
       const bool selected = (shape_preset_tag_filter_ == tag_value);
       std::optional<gui::StyleColorGuard> selected_guard;
@@ -855,8 +906,10 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
     };
     chip("All", "");
     for (const auto& tag : tags) {
-      SameLine(0.0f, 4.0f);
-      if (GetContentRegionAvail().x < 56.0f) {
+      const float chip_w =
+          CalcTextSize(tag.c_str()).x + style.FramePadding.x * 2.0f;
+      SameLine(0.0f, chip_gap);
+      if (GetContentRegionAvail().x < chip_w) {
         NewLine();
       }
       chip(tag.c_str(), tag);
@@ -920,16 +973,24 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
         current_area_gfx < 0 ||
         preset.compatibility.Matches(current_world_, current_area_gfx);
 
-    const float thumb_max = 56.0f;
+    const float thumb_max = gui::ScaledPx(56.0f);
+    const float thumb_min = gui::ScaledPx(16.0f);
     const float scale = std::min(thumb_max / (preset.width * 16.0f),
                                  thumb_max / (preset.height * 16.0f));
     const ImVec2 thumb_sz(
-        std::max(16.0f, std::round(preset.width * 16.0f * scale)),
-        std::max(16.0f, std::round(preset.height * 16.0f * scale)));
+        std::max(thumb_min, std::round(preset.width * 16.0f * scale)),
+        std::max(thumb_min, std::round(preset.height * 16.0f * scale)));
 
-    const float row_h = std::max(thumb_sz.y + 8.0f, 48.0f);
+    const float pad_y = gui::ScaledPx(4.0f);
+    const float line_h = GetTextLineHeight();
+    const float line_gap =
+        std::max(gui::ScaledPx(2.0f), style.ItemSpacing.y * 0.5f);
+    const float min_text_row_h = pad_y * 2.0f + line_h * 2.0f + line_gap;
+    const float row_h = std::max(
+        {thumb_sz.y + pad_y * 2.0f, gui::ScaledPx(48.0f), min_text_row_h});
     const ImVec2 row_pos = GetCursorScreenPos();
-    const float avail_w = std::max(120.0f, GetContentRegionAvail().x);
+    const float avail_w =
+        std::max(gui::ScaledPx(120.0f), GetContentRegionAvail().x);
     if (Selectable("##PresetCard", is_active, ImGuiSelectableFlags_AllowOverlap,
                    ImVec2(avail_w, row_h))) {
       deferred_action = [this, scope, id = preset.id]() {
@@ -1035,15 +1096,27 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
     }
 
     // Draw thumbnail + text on top of the selectable row
-    const ImVec2 thumb_pos(row_pos.x + 4.0f,
+    const float pad_x = gui::ScaledPx(4.0f);
+    const ImVec2 thumb_pos(row_pos.x + pad_x,
                            row_pos.y + (row_h - thumb_sz.y) * 0.5f);
     gfx::Bitmap* thumb_bmp = EnsureShapePresetThumbnail(preset, cache_key);
     DrawPresetThumbnailWithTransparency(GetWindowDrawList(), preset, thumb_bmp,
                                         thumb_pos, thumb_sz);
 
-    const float text_x = row_pos.x + thumb_max + 12.0f;
+    const float text_x = row_pos.x + thumb_max + gui::ScaledPx(12.0f);
+    const float warn_w =
+        compat_matches
+            ? pad_x
+            : CalcTextSize(ICON_MD_WARNING_AMBER).x + gui::ScaledPx(8.0f);
+    const float line1_y = row_pos.y + pad_y;
+    const float line2_y = line1_y + line_h + line_gap;
     ImDrawList* dl = GetWindowDrawList();
-    dl->AddText(ImVec2(text_x, row_pos.y + 4.0f), GetColorU32(ImGuiCol_Text),
+    dl->PushClipRect(
+        ImVec2(text_x, row_pos.y),
+        ImVec2(std::max(text_x + 1.0f, row_pos.x + avail_w - warn_w),
+               row_pos.y + row_h),
+        true);
+    dl->AddText(ImVec2(text_x, line1_y), GetColorU32(ImGuiCol_Text),
                 preset.name.c_str());
 
     std::string meta =
@@ -1053,10 +1126,12 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
       absl::StrAppend(&meta, "  #",
                       ShapePresetLibrary::JoinTagsCsv(preset.tags));
     }
-    dl->AddText(ImVec2(text_x, row_pos.y + 22.0f),
-                GetColorU32(ImGuiCol_TextDisabled), meta.c_str());
+    dl->AddText(ImVec2(text_x, line2_y), GetColorU32(ImGuiCol_TextDisabled),
+                meta.c_str());
+    dl->PopClipRect();
     if (!compat_matches) {
-      dl->AddText(ImVec2(row_pos.x + avail_w - 20.0f, row_pos.y + 5.0f),
+      dl->AddText(ImVec2(row_pos.x + avail_w - warn_w + pad_x,
+                         row_pos.y + gui::ScaledPx(5.0f)),
                   GetColorU32(gui::GetWarningVec4()), ICON_MD_WARNING_AMBER);
     }
   }

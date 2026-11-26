@@ -14,6 +14,7 @@
 #include "app/editor/registry/content_registry.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld.h"
@@ -120,7 +121,12 @@ void ExpandedAreaInspectorPanel::DrawAreaPropertiesSection(
   ImGui::Spacing();
   if (ImGui::BeginTable("##ExpandedAreaProps", 2,
                         ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed, 132.0f);
+    const float prop_col_w = std::max(
+        gui::ScaledPx(132.0f), ImGui::CalcTextSize("Main Palette").x +
+                                   ImGui::GetStyle().CellPadding.x * 2.0f +
+                                   gui::ScaledPx(12.0f));
+    ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
+                            prop_col_w);
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
     // Main Palette (supports extended >= $06 palettes).
@@ -256,7 +262,10 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
   }
 
   float opacity = overlay->opacity();
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(
+      std::min(gui::ScaledPx(160.0f),
+               std::max(gui::ScaledPx(90.0f),
+                        ImGui::GetContentRegionAvail().x * 0.45f)));
   if (ImGui::SliderFloat("Opacity", &opacity, 0.10f, 0.80f, "%.2f")) {
     overlay->set_opacity(opacity);
   }
@@ -297,7 +306,8 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
                          ICON_MD_CHECK_CIRCLE
                          " No walkable/solid seam mismatches on Map $%02X.",
                          map_id);
-    } else if (ImGui::BeginChild("##SeamList", ImVec2(0.0f, 120.0f),
+    } else if (ImGui::BeginChild("##SeamList",
+                                 ImVec2(0.0f, gui::ScaledPx(120.0f)),
                                  ImGuiChildFlags_Borders)) {
       for (size_t i = 0; i < audit.seam_mismatches.size(); ++i) {
         const auto& m = audit.seam_mismatches[i];
@@ -320,7 +330,8 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
                                   : ImGuiTreeNodeFlags_None)) {
     if (audit.endpoint_audits.empty()) {
       ImGui::TextDisabled("No entrances or exits placed on Map $%02X.", map_id);
-    } else if (ImGui::BeginChild("##EndpointList", ImVec2(0.0f, 140.0f),
+    } else if (ImGui::BeginChild("##EndpointList",
+                                 ImVec2(0.0f, gui::ScaledPx(140.0f)),
                                  ImGuiChildFlags_Borders)) {
       for (size_t i = 0; i < audit.endpoint_audits.size(); ++i) {
         const auto& ep = audit.endpoint_audits[i];
@@ -433,7 +444,10 @@ void ExpandedAreaInspectorPanel::DrawCollisionRulesSection(
   // 3. TileType ($00..$FF) Reclassifier.
   ImGui::Spacing();
   ImGui::TextDisabled("Reclassify TileType Byte ($00-$FF):");
-  ImGui::SetNextItemWidth(92.0f);
+  ImGui::SetNextItemWidth(std::max(gui::ScaledPx(92.0f),
+                                   ImGui::CalcTextSize("FF").x +
+                                       ImGui::GetStyle().FramePadding.x * 2.0f +
+                                       gui::ScaledPx(18.0f)));
   if (ImGui::InputInt("TileType##HexByte", &selected_tile_type_byte_, 1, 16,
                       ImGuiInputTextFlags_CharsHexadecimal)) {
     selected_tile_type_byte_ = std::clamp(selected_tile_type_byte_, 0, 0xFF);

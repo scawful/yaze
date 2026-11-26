@@ -1,0 +1,298 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "absl/cleanup/cleanup.h"
+#include "app/editor/overworld/maps/map_properties.h"
+#include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/panels/overworld_item_list_panel.h"
+#include "app/editor/overworld/panels/tile16_inventory_panel.h"
+#include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
+#include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/overworld/ui/tiles/area_graphics_controls.h"
+#include "app/editor/overworld/ui/window/expanded_area_inspector_panel.h"
+#include "app/editor/overworld/ui/window/overworld_flight_path_panel.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/ui_config.h"
+#include "fixtures/lyra/native_directory_fixture.h"
+#include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
+#include "rom/rom.h"
+#include "zelda3/overworld/overworld.h"
+
+namespace yaze::editor {
+namespace {
+
+constexpr std::array<float, 4> kTestUiScales = {0.9f, 1.0f, 1.25f, 1.5f};
+
+Rom BuildMinimalOverworldTestRom() {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  if (fixture.bytes.size() < 0x400000) {
+    fixture.bytes.resize(0x400000, 0x00);
+  }
+  fixture.bytes[zelda3::kMap16ExpandedFlagPos] = 0x3D;
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[0x48000] = 0xFF;
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.Seal();
+
+  Rom rom;
+  EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  return rom;
+}
+
+class OverworldUiUxTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1920.0f, 1200.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.Fonts->AddFontDefault();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    rom_ = BuildMinimalOverworldTestRom();
+    editor_ = std::make_unique<OverworldEditor>(&rom_);
+    ASSERT_TRUE(editor_->overworld().Load(&rom_).ok());
+  }
+
+  void TearDown() override {
+    ContentRegistry::Context::SetEditorWindowContext("Overworld", nullptr);
+    editor_.reset();
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::DestroyContext();
+  }
+
+  struct FrameResult {
+    float row_height = 0.0f;
+    float content_max_x = 0.0f;
+    float work_max_x = 0.0f;
+    float host_scroll_max_x = 0.0f;
+    float sidebar_scroll_max_x = 0.0f;
+    std::string logged_text;
+  };
+
+  FrameResult RunHostFrame(const char* name, float width, float height,
+                           float scale, const std::function<void()>& draw_fn) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+    ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoSavedSettings);
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    ImGui::LogToBuffer();
+    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+    draw_fn();
+    FrameResult res;
+    res.logged_text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    const ImGuiWindow* host = ImGui::GetCurrentWindow();
+    res.row_height = host->DC.CursorMaxPos.y - start.y;
+    res.content_max_x = host->DC.CursorMaxPos.x;
+    res.work_max_x = host->WorkRect.Max.x;
+    res.host_scroll_max_x = host->ScrollMax.x;
+    for (const ImGuiWindow* win : ImGui::GetCurrentContext()->Windows) {
+      if (win && win != host && win->WasActive &&
+          std::string(win->Name).find("OverworldSidebar") !=
+              std::string::npos) {
+        res.sidebar_scroll_max_x =
+            std::max(res.sidebar_scroll_max_x, win->ScrollMax.x);
+      }
+    }
+    ImGui::End();
+    ImGui::EndFrame();
+    return res;
+  }
+
+  Rom rom_;
+  std::unique_ptr<OverworldEditor> editor_;
+};
+
+TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
+  OverworldToolbar toolbar;
+  WorkspaceWindowManager window_manager;
+  OverworldCanvasLayoutMode layout_mode = OverworldCanvasLayoutMode::kSingle;
+  OverworldWorldVisibility unified_worlds;
+  toolbar.get_layout_mode = [&]() {
+    return layout_mode;
+  };
+  toolbar.on_set_layout_mode = [&](OverworldCanvasLayoutMode m) {
+    layout_mode = m;
+  };
+  toolbar.get_unified_worlds = [&]() {
+    return unified_worlds;
+  };
+  toolbar.on_set_unified_worlds = [&](OverworldWorldVisibility v) {
+    unified_worlds = v;
+  };
+  toolbar.on_toggle_annotate = []() {
+  };
+  toolbar.can_annotate = []() {
+    return true;
+  };
+
+  int world = 0;
+  int map = 0;
+  bool lock = false;
+  auto mode = EditingMode::DRAW_TILE;
+  auto entity_mode = EntityEditMode::NONE;
+
+  for (const float scale : kTestUiScales) {
+    for (const float base_width : {480.0f, 680.0f, 980.0f}) {
+      const FrameResult res = RunHostFrame(
+          "ToolbarScaleHost", base_width * scale, 120.0f * scale, scale, [&]() {
+            toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager,
+                         &rom_, &editor_->overworld(), nullptr, 0);
+          });
+      EXPECT_LE(res.row_height, ImGui::GetFontSize() + 8.0f * scale)
+          << "scale=" << scale << " base_width=" << base_width;
+      EXPECT_LE(res.content_max_x, res.work_max_x + 2.0f)
+          << "scale=" << scale << " base_width=" << base_width;
+    }
+
+    // Fixed 680px dock width even at 1.5x must collapse smoothly into Tools
+    // without wrapping or overflowing horizontally.
+    const FrameResult fixed_res =
+        RunHostFrame("ToolbarFixedLaptopHost", 680.0f, 120.0f, scale, [&]() {
+          toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager,
+                       &rom_, &editor_->overworld(), nullptr, 0);
+        });
+    EXPECT_LE(fixed_res.row_height, ImGui::GetFontSize() + 8.0f * scale)
+        << "fixed 680px at scale=" << scale;
+    EXPECT_LE(fixed_res.content_max_x, fixed_res.work_max_x + 2.0f)
+        << "fixed 680px at scale=" << scale;
+  }
+
+  // Verify 1.0x laptop compatibility contract (680px keeps inline tools).
+  RunHostFrame("ToolbarLaptopContract", 680.0f, 120.0f, 1.0f, [&]() {
+    toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
+                 &editor_->overworld(), nullptr, 0);
+  });
+  for (const char* tool : {"Select", "Paint", "Fill", "Insert Item", "Annotate",
+                           "Entities", "View", "Windows"}) {
+    const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+        std::string("OverworldToolbar/button:") + tool);
+    ASSERT_TRUE(info.has_value()) << tool;
+    EXPECT_TRUE(info->bounds.valid) << tool;
+  }
+  EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                   .GetWidgetInfo("OverworldToolbar/button:Tools")
+                   .has_value());
+}
+
+TEST_F(OverworldUiUxTest, OverworldSidebarDefaultDisclosureAndScaling) {
+  MapPropertiesSystem props(&editor_->overworld(), &rom_);
+  OverworldSidebar sidebar(&editor_->overworld(), &rom_, &props);
+
+  int world = 0;
+  int map = 0;
+  bool lock = false;
+  int game_state = 0;
+  bool show_bg_picker = false;
+  bool show_overlay_editor = false;
+
+  for (const float scale : kTestUiScales) {
+    const FrameResult res =
+        RunHostFrame("SidebarScaleHost", 300.0f * scale, 900.0f, scale, [&]() {
+          sidebar.Draw(world, map, lock, game_state, show_bg_picker,
+                       show_overlay_editor, nullptr);
+        });
+    EXPECT_LE(res.sidebar_scroll_max_x, 2.0f) << "scale=" << scale;
+
+    // Primary headers stay visible; secondary sections start collapsed.
+    EXPECT_NE(res.logged_text.find("Area"), std::string::npos);
+    EXPECT_NE(res.logged_text.find("Graphics"), std::string::npos);
+    EXPECT_NE(res.logged_text.find("Palettes"), std::string::npos);
+    EXPECT_EQ(res.logged_text.find("Music: start"), std::string::npos);
+    EXPECT_EQ(res.logged_text.find("Pin occurrence"), std::string::npos);
+  }
+}
+
+TEST_F(OverworldUiUxTest, Tile16InventoryPanelProgressiveDisclosureAndPrefill) {
+  ContentRegistry::Context::SetEditorWindowContext("Overworld", editor_.get());
+  Tile16InventoryPanel panel;
+
+  EXPECT_FALSE(panel.show_details());
+  EXPECT_FALSE(panel.show_more_filters());
+  EXPECT_FALSE(panel.swap_section_open());
+
+  bool open = true;
+  for (const float scale : kTestUiScales) {
+    const FrameResult res =
+        RunHostFrame("Tile16InvScaleHost", 540.0f * scale, 640.0f * scale,
+                     scale, [&]() { panel.Draw(&open); });
+    EXPECT_LE(res.host_scroll_max_x, 2.0f) << "scale=" << scale;
+    EXPECT_FALSE(panel.swap_section_open()) << "scale=" << scale;
+    // Verbose sections stay tucked behind progressive disclosure by default.
+    EXPECT_EQ(res.logged_text.find("Load JSON"), std::string::npos);
+    EXPECT_EQ(res.logged_text.find("Apply (Undoable)"), std::string::npos);
+    EXPECT_NE(res.logged_text.find("Swap / Replace / Relocate"),
+              std::string::npos);
+  }
+
+  // Prefill from Tile16 Selector must populate Source A and open Swap tool.
+  editor_->OpenTile16InventoryManager(0x042);
+  const FrameResult prefill_res =
+      RunHostFrame("Tile16InvPrefillHost", 540.0f, 700.0f, 1.0f,
+                   [&]() { panel.Draw(&open); });
+  EXPECT_TRUE(panel.swap_section_open());
+  EXPECT_EQ(panel.swap_tile_a(), 0x042);
+  EXPECT_NE(prefill_res.logged_text.find("Apply (Undoable)"),
+            std::string::npos);
+}
+
+TEST_F(OverworldUiUxTest, SecondaryOverworldPanelsScaleWithoutOverflow) {
+  ContentRegistry::Context::SetEditorWindowContext("Overworld", editor_.get());
+  OverworldItemListPanel item_list;
+  ExpandedAreaInspectorPanel expanded_inspector;
+  OverworldFlightPathPanel flight_paths;
+
+  for (const float scale : kTestUiScales) {
+    const float w = 420.0f * scale;
+    const float h = 640.0f * scale;
+    bool open = true;
+
+    EXPECT_LE(RunHostFrame("ItemListHost", w, h, scale,
+                           [&]() { item_list.Draw(&open); })
+                  .host_scroll_max_x,
+              2.0f);
+    EXPECT_LE(RunHostFrame("ExpandedInspectorHost", w, h, scale,
+                           [&]() { expanded_inspector.Draw(&open); })
+                  .host_scroll_max_x,
+              2.0f);
+    EXPECT_LE(RunHostFrame("FlightPathHost", w, h, scale,
+                           [&]() { flight_paths.Draw(&open); })
+                  .host_scroll_max_x,
+              2.0f);
+    EXPECT_LE(
+        RunHostFrame("AreaGraphicsHost", w, h, scale,
+                     [&]() { DrawAreaGraphicsControls(editor_.get(), {}); })
+            .host_scroll_max_x,
+        2.0f);
+    EXPECT_LE(RunHostFrame("ShapePresetsHost", 300.0f * scale, h, scale,
+                           [&]() { (void)editor_->DrawShapePresetsPanel(); })
+                  .host_scroll_max_x,
+              2.0f);
+    EXPECT_LE(RunHostFrame("V3SettingsHost", 300.0f * scale, h, scale,
+                           [&]() { editor_->DrawV3Settings(); })
+                  .host_scroll_max_x,
+              2.0f);
+  }
+}
+
+}  // namespace
+}  // namespace yaze::editor

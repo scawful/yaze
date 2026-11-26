@@ -724,6 +724,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_canvas_transform_test.cc
     unit/editor/map_properties_context_menu_test.cc
     unit/editor/overworld_tile16_reference_sidebar_test.cc
+    unit/editor/overworld_ui_ux_test.cc
     unit/editor/layout_presets_test.cc
     unit/editor/graphics_editor_window_ids_test.cc
     unit/editor/graphics_editor_safety_test.cc

@@ -1,4 +1,6 @@
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+
+#include "app/gui/core/ui_config.h"
 #include "util/i18n/tr.h"
 
 #include <string>
@@ -98,10 +100,16 @@ void OverworldToolbar::DrawUnifiedWorldVisibility(bool in_menu) {
       continue;
     }
     if (world > 0) {
-      ImGui::SameLine(0, 2);
+      ImGui::SameLine(0, gui::ScaledPx(2.0f));
+    }
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float world_btn_w = gui::ScaledPx(30.0f);
+    for (const char* label : kUnifiedWorldLabels) {
+      world_btn_w = std::max(world_btn_w, ImGui::CalcTextSize(label).x +
+                                              style.FramePadding.x * 2.0f);
     }
     if (gui::ToggleButton(kUnifiedWorldLabels[world], on,
-                          ImVec2(30.0f, 0.0f))) {
+                          ImVec2(world_btn_w, 0.0f))) {
       on_set_unified_worlds(visibility.WithWorld(world, !on));
     }
     gui::WidgetIdRegistry::Instance().RegisterWidget(
@@ -118,15 +126,32 @@ void OverworldToolbar::DrawUnifiedWorldVisibility(bool in_menu) {
 
 namespace {
 
+float GroupSeparatorWidth() {
+  return 2.0f * gui::ScaledPx(6.0f) + std::max(1.0f, gui::ScaledPx(1.0f));
+}
+
+float WorldButtonWidth(const char* const* labels, int count) {
+  const ImGuiStyle& style = ImGui::GetStyle();
+  float width = gui::ScaledPx(30.0f);
+  for (int i = 0; i < count; ++i) {
+    width = std::max(
+        width, ImGui::CalcTextSize(labels[i]).x + style.FramePadding.x * 2.0f);
+  }
+  return width;
+}
+
 void GroupSeparator() {
-  ImGui::SameLine(0, 6.0f);
+  const float gap = gui::ScaledPx(6.0f);
+  const float inset_y = gui::ScaledPx(3.0f);
+  const float thickness = std::max(1.0f, gui::ScaledPx(1.0f));
+  ImGui::SameLine(0, gap);
   const ImVec2 pos = ImGui::GetCursorScreenPos();
   const float height = ImGui::GetFrameHeight();
-  ImGui::GetWindowDrawList()->AddLineV(pos.x, pos.y + 3.0f,
-                                       pos.y + height - 3.0f,
+  ImGui::GetWindowDrawList()->AddLineV(pos.x, pos.y + inset_y,
+                                       pos.y + height - inset_y,
                                        ImGui::GetColorU32(ImGuiCol_Separator));
-  ImGui::Dummy(ImVec2(1.0f, 0.0f));
-  ImGui::SameLine(0, 6.0f);
+  ImGui::Dummy(ImVec2(thickness, 0.0f));
+  ImGui::SameLine(0, gap);
 }
 
 }  // namespace
@@ -176,7 +201,7 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
     if (gui::ToolbarIconButton(icon, tip.c_str(), on())) {
       flip();
     }
-    ImGui::SameLine(0, 2);
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
   };
   const auto action = [&](const char* icon, const char* label,
                           const char* shortcut,
@@ -203,7 +228,7 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
     if (gui::ToolbarIconButton(icon, tip.c_str())) {
       run();
     }
-    ImGui::SameLine(0, 2);
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
   };
 
   if (in_menu && on_set_layout_mode) {
@@ -304,7 +329,7 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
           tr("Canvas zoom. 100% is 1:1 map pixels.\n"
              "Cmd/Ctrl+wheel zooms at the cursor; +/- uses a larger step."));
     }
-    ImGui::SameLine(0, 2);
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
   }
   action(ICON_MD_ZOOM_IN, "Zoom in\nCmd/Ctrl+wheel zooms at the cursor",
          "overworld.zoom_in", on_zoom_in);
@@ -336,8 +361,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   const bool tiny = avail < ImGui::GetFontSize() * 38.0f;
 
   gui::StyleVarGuard toolbar_style_guard(
-      {{ImGuiStyleVar_FramePadding, ImVec2(4.0f, 3.0f)},
-       {ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f)}});
+      {{ImGuiStyleVar_FramePadding, gui::ScaledSize(4.0f, 3.0f)},
+       {ImGuiStyleVar_ItemSpacing, gui::ScaledSize(4.0f, 4.0f)}});
   gui::IdScope toolbar_id("OverworldToolbar");
 
   // --- World -----------------------------------------------------------------
@@ -368,7 +393,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       gui::WidgetIdRegistry::Instance().RegisterWidget(
           "OverworldSplitView/button:PresetLwSw", "button", ImGui::GetItemID());
 
-      ImGui::SameLine(0, 2);
+      ImGui::SameLine(0, gui::ScaledPx(2.0f));
       const bool dw_sw = is_split_dw_sw && is_split_dw_sw();
       if (ToolButton("DW|SW", "Set Left = Dark World, Right = Special World",
                      dw_sw) &&
@@ -378,7 +403,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       gui::WidgetIdRegistry::Instance().RegisterWidget(
           "OverworldSplitView/button:PresetDwSw", "button", ImGui::GetItemID());
 
-      ImGui::SameLine(0, 2);
+      ImGui::SameLine(0, gui::ScaledPx(2.0f));
       const bool link_zoom = is_split_link_zoom && is_split_link_zoom();
       if (ToolButton(ICON_MD_LINK, "Link Zoom: synchronize Left and Right zoom",
                      link_zoom) &&
@@ -388,13 +413,14 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       gui::WidgetIdRegistry::Instance().RegisterWidget(
           "OverworldSplitView/toggle:LinkZoom", "button", ImGui::GetItemID());
     } else {
+      const float world_btn_w = WorldButtonWidth(kWorldButtons, 3);
       for (int world_index = 0; world_index < 3; ++world_index) {
         if (world_index > 0) {
-          ImGui::SameLine(0, 2);
+          ImGui::SameLine(0, gui::ScaledPx(2.0f));
         }
         if (gui::ToggleButton(kWorldButtons[world_index],
                               current_world == world_index,
-                              ImVec2(30.0f, 0.0f)) &&
+                              ImVec2(world_btn_w, 0.0f)) &&
             on_world_changed) {
           on_world_changed(world_index);
         }
@@ -409,13 +435,20 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       }
     }
   }
-  const bool inline_layout_toggle = avail >= 820.0f;
+  const bool inline_layout_toggle = avail >= gui::ScaledPx(820.0f);
   if (inline_layout_toggle && on_set_layout_mode) {
-    ImGui::SameLine(0, 6);
+    ImGui::SameLine(0, gui::ScaledPx(6.0f));
     static constexpr const char* kLayoutShortLabels[] = {"Single", "Unified",
                                                          "Split"};
     const int layout_idx = std::clamp(static_cast<int>(layout_mode), 0, 2);
-    ImGui::SetNextItemWidth(82.0f);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float layout_width = gui::ScaledPx(82.0f);
+    for (const char* label : kLayoutShortLabels) {
+      layout_width = std::max(layout_width, ImGui::CalcTextSize(label).x +
+                                                style.FramePadding.x * 2.0f +
+                                                ImGui::GetFrameHeight());
+    }
+    ImGui::SetNextItemWidth(layout_width);
     if (ImGui::BeginCombo("##LayoutMode", kLayoutShortLabels[layout_idx])) {
       if (ImGui::MenuItem("Single world", nullptr, single_layout)) {
         on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
@@ -463,7 +496,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         WithHint("Next", "overworld.map_right").c_str());
   }
   if (current_map >= 0xA0 && current_map < 0xC0) {
-    ImGui::SameLine(0, 2);
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
@@ -474,7 +507,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           "• Sprites: Draft state (actor compilation needed for ROM)");
     }
   }
-  ImGui::SameLine(0, 2);
+  ImGui::SameLine(0, gui::ScaledPx(2.0f));
   const std::string pin_tip =
       current_map_lock
           ? WithHint(
@@ -493,10 +526,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   // Keep frequent map properties visible even when secondary tools overflow.
   {
     gui::DisabledScope story_disabled(project_terrain);
-    ImGui::SameLine(0, 4);
+    ImGui::SameLine(0, gui::ScaledPx(4.0f));
     const std::string story_label = absl::StrFormat("Story %d", game_state);
     ImGui::SetNextItemWidth(ImGui::CalcTextSize("Story 0").x +
-                            ImGui::GetFrameHeight() + 8.0f);
+                            ImGui::GetFrameHeight() + gui::ScaledPx(8.0f));
     const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "OverworldToolbar/combo:Story", "combobox", ImGui::GetItemID());
@@ -521,7 +554,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       ImGui::EndCombo();
     }
     if (draw_appearance) {
-      ImGui::SameLine(0, 4);
+      ImGui::SameLine(0, gui::ScaledPx(4.0f));
       draw_appearance();
     }
   }
@@ -538,19 +571,21 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   };
   // Match the actual buttons and gaps below. Shorten secondary labels before
   // moving tools into overflow; input fields do not imply a narrow toolbar.
+  const float small_gap = gui::ScaledPx(2.0f);
   const auto drawing_width = [&](bool compact_labels) {
     return button_width(ICON_MD_MOUSE) + button_width(ICON_MD_DRAW) +
            button_width(ICON_MD_FORMAT_COLOR_FILL) +
            button_width(compact_labels ? ICON_MD_GRASS
                                        : ICON_MD_GRASS " Insert Item") +
-           (on_toggle_annotate ? button_width(ICON_MD_EDIT_NOTE) + 2.0f
+           (on_toggle_annotate ? button_width(ICON_MD_EDIT_NOTE) + small_gap
                                : 0.0f) +
-           3.0f * 2.0f;
+           3.0f * small_gap;
   };
   const auto tools_width = [&](bool compact_labels) {
-    return 3.0f * 13.0f + drawing_width(compact_labels) +
+    return 3.0f * GroupSeparatorWidth() + drawing_width(compact_labels) +
            button_width(compact_labels ? ICON_MD_PLACE : entity_label) +
-           button_width(compact_labels ? ICON_MD_VISIBILITY : "View") + 2.0f +
+           button_width(compact_labels ? ICON_MD_VISIBILITY : "View") +
+           small_gap +
            button_width(compact_labels ? ICON_MD_WINDOW : "Windows");
   };
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
@@ -560,7 +595,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   // Split access without forcing tools into overflow.
   const bool overflow = tiny || tools_width(true) > remaining;
   if (overflow) {
-    ImGui::SameLine(0, 4);
+    ImGui::SameLine(0, gui::ScaledPx(4.0f));
     if (ToolButton(ICON_MD_MORE_HORIZ, "Drawing tools and map options", false,
                    "Tools")) {
       ImGui::OpenPopup("ToolsOverflow");
@@ -612,7 +647,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                  current_mode == EditingMode::MOUSE, "Select")) {
     set_mode(EditingMode::MOUSE);
   }
-  ImGui::SameLine(0, 2);
+  ImGui::SameLine(0, gui::ScaledPx(2.0f));
   const std::string brush_tip = WithHint(
       "Brush (2)\nLeft-drag: paint the selected tile16\n"
       "Right-click: sample tile16 (or I)   Right-drag: capture a "
@@ -623,7 +658,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                  current_mode == EditingMode::DRAW_TILE, "Paint")) {
     set_mode(EditingMode::DRAW_TILE);
   }
-  ImGui::SameLine(0, 2);
+  ImGui::SameLine(0, gui::ScaledPx(2.0f));
   const std::string fill_tip = WithHint(
       "Fill screen\nClick fills the 32x32 screen under the cursor\n"
       "Right-click: sample tile16   Shift+Right-click: map menu",
@@ -634,7 +669,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   }
   {
     gui::DisabledScope insert_disabled(project_terrain);
-    ImGui::SameLine(0, 2);
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
     if (ToolButton(compact ? ICON_MD_GRASS : ICON_MD_GRASS " Insert Item",
                    "Pick an item from the list, then click the map to place it",
                    false, "Insert Item")) {
@@ -653,7 +688,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                   open_notes)
             : std::string("Annotate\nDraw review marks and notes on the map");
     gui::DisabledScope annotate_disabled(can_annotate && !can_annotate());
-    ImGui::SameLine(0, 2);
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
     if (ToolButton(ICON_MD_EDIT_NOTE, annotate_tip.c_str(),
                    is_annotating && is_annotating(), "Annotate")) {
       on_toggle_annotate();
@@ -722,7 +757,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     DrawViewControls(/*in_menu=*/true);
     ImGui::EndPopup();
   }
-  ImGui::SameLine(0, 2);
+  ImGui::SameLine(0, gui::ScaledPx(2.0f));
   if (ToolButton(compact ? ICON_MD_WINDOW : "Windows",
                  "Open overworld editing windows", false, "Windows")) {
     ImGui::OpenPopup("OverworldWindowsPopup");
@@ -743,8 +778,14 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         }
       }
     };
+    ImGui::SeparatorText(tr("Map & Entities"));
     item(ICON_MD_TUNE " Map Properties", OverworldPanelIds::kMapProperties,
          nullptr);
+    item(ICON_MD_LIST " Item List", OverworldPanelIds::kItemList,
+         "overworld.toggle_item_list");
+    item(ICON_MD_ALT_ROUTE " Flight Paths", OverworldPanelIds::kFlightPaths,
+         nullptr);
+    ImGui::SeparatorText(tr("Tiles & Graphics"));
     item(ICON_MD_GRID_ON " Tile16", OverworldPanelIds::kTile16Selector,
          nullptr);
     item(ICON_MD_EDIT " Tile16 Editor", OverworldPanelIds::kTile16Editor,
@@ -755,13 +796,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
          nullptr);
     item(ICON_MD_IMAGE " Graphics", OverworldPanelIds::kAreaGraphics, nullptr);
     item(ICON_MD_LAYERS " GFX Groups", OverworldPanelIds::kGfxGroups, nullptr);
-    item(ICON_MD_LIST " Item List", OverworldPanelIds::kItemList,
-         "overworld.toggle_item_list");
+    ImGui::SeparatorText(tr("Workspace & Analysis"));
     item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
          nullptr);
     item(ICON_MD_WIDGETS " Shape Presets", OverworldPanelIds::kShapePresets,
-         nullptr);
-    item(ICON_MD_ALT_ROUTE " Flight Paths", OverworldPanelIds::kFlightPaths,
          nullptr);
     item(ICON_MD_ANALYTICS " Usage Statistics", OverworldPanelIds::kUsageStats,
          nullptr);

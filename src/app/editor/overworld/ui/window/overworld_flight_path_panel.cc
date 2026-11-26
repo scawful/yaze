@@ -14,6 +14,7 @@
 #include "app/editor/registry/content_registry.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld_flight_path.h"
@@ -228,14 +229,21 @@ void OverworldFlightPathPanel::DrawSpotList(OverworldEditor& editor,
       ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
       ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
   const float table_height = std::min(
-      160.0f, 28.0f + static_cast<float>(overlay.data().spots.size()) * 22.0f);
-  if (ImGui::BeginTable("##FlightSpotsTable", 5, kSpotTableFlags,
-                        ImVec2(0.0f, std::max(72.0f, table_height)))) {
-    ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 24.0f);
+      gui::ScaledPx(160.0f),
+      gui::ScaledPx(28.0f) + static_cast<float>(overlay.data().spots.size()) *
+                                 gui::ScaledPx(22.0f));
+  if (ImGui::BeginTable(
+          "##FlightSpotsTable", 5, kSpotTableFlags,
+          ImVec2(0.0f, std::max(gui::ScaledPx(72.0f), table_height)))) {
+    ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(24.0f));
     ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-    ImGui::TableSetupColumn("Map", ImGuiTableColumnFlags_WidthFixed, 42.0f);
-    ImGui::TableSetupColumn("Land", ImGuiTableColumnFlags_WidthFixed, 42.0f);
-    ImGui::TableSetupColumn("P1/P2", ImGuiTableColumnFlags_WidthFixed, 44.0f);
+    ImGui::TableSetupColumn("Map", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(42.0f));
+    ImGui::TableSetupColumn("Land", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(42.0f));
+    ImGui::TableSetupColumn("P1/P2", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(44.0f));
     ImGui::TableHeadersRow();
 
     for (int i = 0; i < static_cast<int>(overlay.data().spots.size()); ++i) {
@@ -287,7 +295,8 @@ void OverworldFlightPathPanel::DrawSpotInspector(OverworldEditor& editor,
 
   if (ImGui::BeginTable("##SpotPropsTable", 2,
                         ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(92.0f));
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
     ImGui::TableNextRow();
@@ -308,7 +317,8 @@ void OverworldFlightPathPanel::DrawSpotInspector(OverworldEditor& editor,
     ImGui::TextUnformatted("Parent Map");
     ImGui::TableSetColumnIndex(1);
     int parent_map = static_cast<int>(spot.parent_map);
-    ImGui::SetNextItemWidth(96.0f);
+    const float num_field_w = gui::ScaledPx(96.0f);
+    ImGui::SetNextItemWidth(num_field_w);
     if (ImGui::InputInt("##ParentMap", &parent_map, 1, 8,
                         ImGuiInputTextFlags_CharsHexadecimal)) {
       spot.parent_map = static_cast<uint8_t>(
@@ -326,7 +336,7 @@ void OverworldFlightPathPanel::DrawSpotInspector(OverworldEditor& editor,
     ImGui::TextUnformatted("SRAM Low");
     ImGui::TableSetColumnIndex(1);
     int sram_low = static_cast<int>(spot.sram_low);
-    ImGui::SetNextItemWidth(96.0f);
+    ImGui::SetNextItemWidth(num_field_w);
     if (ImGui::InputInt("##SramLow", &sram_low, 1, 16,
                         ImGuiInputTextFlags_CharsHexadecimal)) {
       spot.sram_low = static_cast<uint8_t>(std::clamp(sram_low, 0, 0xFF));
@@ -340,13 +350,13 @@ void OverworldFlightPathPanel::DrawSpotInspector(OverworldEditor& editor,
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Home (X, Y)");
     ImGui::TableSetColumnIndex(1);
-    ImGui::SetNextItemWidth(96.0f);
+    ImGui::SetNextItemWidth(num_field_w);
     if (ImGui::InputInt("##HomeX", &spot.home_x, 16, 64)) {
       spot.home_x = std::clamp(spot.home_x, 0, zelda3::kMaxFlightPathCoord);
       overlay.MarkDirty();
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(96.0f);
+    ImGui::SetNextItemWidth(num_field_w);
     if (ImGui::InputInt("##HomeY", &spot.home_y, 16, 64)) {
       spot.home_y = std::clamp(spot.home_y, 0, zelda3::kMaxFlightPathCoord);
       overlay.MarkDirty();
@@ -365,11 +375,16 @@ void OverworldFlightPathPanel::DrawSpotInspector(OverworldEditor& editor,
                                              ImGuiTableFlags_RowBg |
                                              ImGuiTableFlags_SizingStretchProp;
   if (ImGui::BeginTable("##FlightLegsTable", 6, kLegTableFlags)) {
-    ImGui::TableSetupColumn("Leg", ImGuiTableColumnFlags_WidthFixed, 28.0f);
-    ImGui::TableSetupColumn("VX", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("VY", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("Timer", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("Drag", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+    ImGui::TableSetupColumn("Leg", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(28.0f));
+    ImGui::TableSetupColumn("VX", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(54.0f));
+    ImGui::TableSetupColumn("VY", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(54.0f));
+    ImGui::TableSetupColumn("Timer", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(54.0f));
+    ImGui::TableSetupColumn("Drag", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(76.0f));
     ImGui::TableSetupColumn("End", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableHeadersRow();
 
@@ -467,7 +482,8 @@ void OverworldFlightPathPanel::DrawSpotInspector(OverworldEditor& editor,
   if (ImGui::BeginTable(
           "##AnchorSpriteTable", 2,
           ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+    ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(92.0f));
     ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch);
     DrawAnchorPhaseRow(theme, "Phase 1 (P1)", spr_report.phase1);
     DrawAnchorPhaseRow(theme, "Phase 2 (P2)", spr_report.phase2);
