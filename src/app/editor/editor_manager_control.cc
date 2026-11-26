@@ -841,8 +841,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     } else if (command == "dungeon.minecart.read" ||
                command == "dungeon.water.read") {
       const int room_id = RequireStrictIntArg(body, "room_id");
-      if (room_id < 0) {
-        fail(400, "room_id must be >= 0");
+      if (room_id < 0 || (command == "dungeon.water.read" && room_id > 0xFF)) {
+        fail(400, command == "dungeon.water.read" ? "room_id must be in 0..255"
+                                                  : "room_id must be >= 0");
       } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
         fail(409, "No ROM loaded");
       } else if (command == "dungeon.water.read") {
