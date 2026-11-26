@@ -5799,7 +5799,8 @@ TEST_F(EditorControlRomSwapTest, CellsReadReportsLiveTilesWithoutWrites) {
                        {"cells", {{{"x", 32}, {"y", 0}}}}},
         nlohmann::json{{"command", "overworld.cells.read"}, {"map_id", "0"}}}) {
     const auto refused = Execute(bad);
-    EXPECT_EQ(refused["status"], "error") << bad.dump();
+    EXPECT_EQ(refused["http_status"], 400)
+        << bad.dump() << " -> " << refused.dump();
     EXPECT_FALSE(refused.contains("cells")) << refused.dump();
   }
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_bytes_before);

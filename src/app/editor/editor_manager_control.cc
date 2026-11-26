@@ -617,11 +617,16 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         for (const auto& [x, y] : wanted) {
           const auto tile = overworld->ReadLiveMapCell(map_id, x, y);
           if (!tile.ok()) {
-            fail(absl::IsFailedPrecondition(tile.status()) ? 409 : 422,
+            fail(absl::IsFailedPrecondition(tile.status()) ? 409
+                 : absl::IsOutOfRange(tile.status())       ? 400
+                                                           : 422,
                  std::string(tile.status().message()));
             break;
           }
           cells.push_back({{"x", x}, {"y", y}, {"tile16", *tile}});
+        }
+        if (response["status"] == "ok" && cells.size() != wanted.size()) {
+          fail(422, "Overworld cell read did not return every requested cell");
         }
         if (response["status"] == "ok") {
           response["map_id"] = map_id;
