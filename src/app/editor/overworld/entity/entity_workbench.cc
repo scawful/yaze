@@ -778,14 +778,18 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
     if (editor->overworld().is_loaded()) {
       const auto census =
           CensusTailMapEntities(editor->overworld(), editor->current_map_id());
-      ImGui::TextDisabled(
-          tr("Entrances %d   Holes %d   Exits %d   Sprites %d   Items %d"),
-          census.entrances, census.holes, census.exits, census.sprites,
-          census.items);
-      ImGui::TextDisabled(
-          tr("Sprites: Beginning %d   Pendants %d   Crystals %d"),
-          census.sprites_beginning, census.sprites_pendants,
-          census.sprites_crystals);
+      {
+        gui::StyleColorGuard counts(
+            ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped(
+            tr("Entrances %d   Holes %d   Exits %d   Sprites %d   Items %d"),
+            census.entrances, census.holes, census.exits, census.sprites,
+            census.items);
+        ImGui::TextWrapped(
+            tr("Sprites: Beginning %d   Pendants %d   Crystals %d"),
+            census.sprites_beginning, census.sprites_pendants,
+            census.sprites_crystals);
+      }
     }
     ImGui::Separator();
   }
