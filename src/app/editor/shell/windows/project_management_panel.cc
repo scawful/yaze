@@ -651,7 +651,7 @@ void ProjectManagementPanel::DrawRomManagement() {
     ImGui::Text("%s", rom_->title().c_str());
 
     const std::string size_str = absl::StrFormat(
-        tr("%.2f MB"), static_cast<float>(rom_->size()) / (1024 * 1024));
+        "%.2f %s", static_cast<float>(rom_->size()) / (1024 * 1024), tr("MB"));
     ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Size:"));
     SameLineIfFits(size_str.c_str());
     ImGui::Text("%s", size_str.c_str());
