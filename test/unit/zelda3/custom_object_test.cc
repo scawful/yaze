@@ -708,6 +708,39 @@ TEST_F(CustomObjectManagerTest, RuntimeSubtypeCapacityBoundsMappings) {
       CustomObjectManager::Get().GetObjectInternal(0x54, 2).status()));
 }
 
+TEST_F(CustomObjectManagerTest, Object6EMappingAloneKeepsThePairClosed) {
+  const std::vector<uint8_t> bin = {0x01, 0x00, 0x40, 0x28, 0x00, 0x00};
+  WriteBinaryFile("prison_table.bin", bin);
+  WriteBinaryFile("minish_wall_hole.bin", bin);
+  WriteBinaryFile("sky_crack.bin", bin);
+  CustomObjectManager::Get().SetObjectFileMap(
+      {{0x6E, {"prison_table.bin", "minish_wall_hole.bin", "sky_crack.bin"}}});
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 2);
+  EXPECT_TRUE(absl::IsOutOfRange(
+      CustomObjectManager::Get().GetObjectInternal(0x6E, 2).status()));
+}
+
+TEST_F(CustomObjectManagerTest, Object6EAdmissionOpensDeclaredExtraSlots) {
+  const std::vector<uint8_t> bin = {0x01, 0x00, 0x40, 0x28, 0x00, 0x00};
+  WriteBinaryFile("prison_table.bin", bin);
+  WriteBinaryFile("minish_wall_hole.bin", bin);
+  WriteBinaryFile("sky_crack.bin", bin);
+  const std::vector<std::string> names = {
+      "prison_table.bin", "minish_wall_hole.bin", "sky_crack.bin"};
+  auto& manager = CustomObjectManager::Get();
+  manager.SetObjectFileMap({{0x6E, names}});
+  ASSERT_TRUE(manager.AdmitSourceDeclaredSlots(0x6E, names).ok());
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 3);
+  EXPECT_EQ(manager.GetSubtypeCount(0x6E), 3);
+  EXPECT_TRUE(manager.GetObjectInternal(0x6E, 2).ok());
+
+  EXPECT_FALSE(manager
+                   .AdmitSourceDeclaredSlots(
+                       0x6E, {"sky_crack.bin", "minish_wall_hole.bin"})
+                   .ok());
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 2);
+}
+
 TEST_F(CustomObjectManagerTest, SpriteBodyDefaultSubtypeOrderMatchesOracleAbi) {
   const auto& defaults =
       CustomObjectManager::DefaultSubtypeFilenamesForObject(0x54);

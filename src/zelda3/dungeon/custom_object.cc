@@ -934,13 +934,25 @@ int CustomObjectManager::GetSubtypeCount(int object_id) const {
 int CustomObjectManager::RuntimeSubtypeCountForObject(int object_id) {
   if (object_id == 0x6E) {
     // This is a vanilla draw-nothing slot unless the project binds the two
-    // assets consumed by D3's CustomObjectHandler3 in this order.
+    // assets consumed by D3's CustomObjectHandler3 in this order. Extra
+    // subtypes stay closed until AdmitSourceDeclaredSlots records them.
     const auto* files = Get().ResolveFileList(object_id);
-    return files != nullptr && files->size() >= 2 &&
-                   (*files)[0] == "prison_table.bin" &&
-                   (*files)[1] == "minish_wall_hole.bin"
-               ? 2
-               : 0;
+    const bool pair = files != nullptr && files->size() >= 2 &&
+                      (*files)[0] == "prison_table.bin" &&
+                      (*files)[1] == "minish_wall_hole.bin";
+    if (!pair) {
+      return 0;
+    }
+    const auto admitted =
+        Get().ActiveContext().state.source_declared_counts.find(object_id);
+    if (admitted == Get().ActiveContext().state.source_declared_counts.end()) {
+      return 2;
+    }
+    const int declared = admitted->second;
+    if (declared < 2 || declared > static_cast<int>(files->size())) {
+      return 2;
+    }
+    return declared;
   }
   if (object_id == 0x32) {
     return Get().ActiveContext().state.object32_runtime_count;
@@ -955,6 +967,44 @@ int CustomObjectManager::RuntimeSubtypeCountForObject(int object_id) {
 absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
     int object_id, const std::vector<std::string>& source_filenames) {
   ClearSourceDeclaredSlots(object_id);
+  if (object_id == 0x6E) {
+    if (source_filenames.size() < 2 ||
+        source_filenames[0] != "prison_table.bin" ||
+        source_filenames[1] != "minish_wall_hole.bin") {
+      return absl::InvalidArgumentError(
+          "0x6E admission must start with prison_table.bin then "
+          "minish_wall_hole.bin");
+    }
+    const int declared = static_cast<int>(source_filenames.size());
+    if (declared > kObject32MaxSlots) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("0x6E declares %d subtypes; at most %d fit", declared,
+                          kObject32MaxSlots));
+    }
+    const std::vector<std::string>* list = ResolveFileList(object_id);
+    if (list == nullptr || static_cast<int>(list->size()) < declared) {
+      return absl::FailedPreconditionError(
+          "0x6E admission requires a project file list covering every "
+          "declared subtype");
+    }
+    for (int subtype = 0; subtype < declared; ++subtype) {
+      if ((*list)[static_cast<size_t>(subtype)] != source_filenames[subtype]) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "0x6E subtype %02X: project maps %s, source declares %s", subtype,
+            (*list)[static_cast<size_t>(subtype)], source_filenames[subtype]));
+      }
+    }
+    const auto& base_path = ActiveContext().state.base_path;
+    for (int subtype = 2; subtype < declared; ++subtype) {
+      RETURN_IF_ERROR(
+          LoadCustomObjectAsset(base_path, source_filenames[subtype]).status());
+    }
+    if (declared > 2) {
+      ActiveContext().state.source_declared_counts[object_id] = declared;
+      InvalidateCaches();
+    }
+    return absl::OkStatus();
+  }
   if (object_id != 0x31 && object_id != 0x54) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "Source admission covers objects 0x31 and 0x54, not 0x%02X",

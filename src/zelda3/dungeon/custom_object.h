@@ -234,7 +234,8 @@ class CustomObjectManager {
   // capacity (at least 11). On mismatch, clears any non-prison expansion.
   absl::StatusOr<int> AdmitCompiledObject32Slots(const Rom& rom);
 
-  // Source-bound admission for 0x31/0x54 subtypes beyond the built-in lists.
+  // Source-bound admission for 0x31/0x54 subtypes beyond the built-in lists,
+  // and for 0x6E subtypes after the prison_table.bin / minish_wall_hole.bin pair.
   // `source_filenames` is the subtype-ordered incbin list parsed from the
   // project's object_handler.asm. The active file list must match it on every
   // declared index and each declared file must load from base_path. A mapping
