@@ -6012,10 +6012,12 @@ TEST_F(EditorControlRomSwapTest, ProjectCapabilitiesReportsTheOpenProject) {
 
 TEST_F(EditorControlRomSwapTest, GraphicsFormSelectKeepsRomOnBadIndex) {
   // The swap fixture is 512 KiB, which ends before the bank $1B palette
-  // records. A 1 MiB sheet ROM reaches those records, so form 0 has to select
-  // and form 99 has to be rejected.
+  // records, and LoadGameData expands ROMs under 2 MiB to 2 MiB on first
+  // asset load. Pad the 1 MiB sheet fixture to 2 MiB so form 0 selects (200)
+  // and form 99 rejects (400) without changing ROM size or bytes.
   auto fixture = test::BuildGfxSheetTestRom();
   fixture.bytes[0x7FD9] = 0x01;
+  fixture.bytes.resize(0x200000, 0x00);
   {
     std::ofstream out(rom_path_, std::ios::binary | std::ios::trunc);
     ASSERT_TRUE(out.is_open());
