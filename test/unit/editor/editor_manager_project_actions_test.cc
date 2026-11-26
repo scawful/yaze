@@ -45,6 +45,7 @@
 #include "rom/rom.h"
 #include "test_utils.h"
 #include "testing.h"
+#include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/file_util.h"
 #include "util/i18n/tr.h"
 #include "util/indexed_png.h"
@@ -5844,21 +5845,30 @@ TEST_F(EditorControlRomSwapTest,
 }
 
 TEST_F(EditorControlRomSwapTest, GraphicsFormSelectKeepsRomOnBadIndex) {
+  // The swap fixture is 512 KiB, which ends before the bank $1B palette
+  // records. A 1 MiB sheet ROM reaches those records, so form 0 has to select
+  // and form 99 has to be rejected.
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 0x01;
+  {
+    std::ofstream out(rom_path_, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+              static_cast<std::streamsize>(fixture.bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(manager_->ReloadProjectRom());
   const auto rom_before = manager_->GetCurrentRom()->vector();
+  ASSERT_EQ(rom_before, fixture.bytes);
+
   const auto selected =
       Execute({{"command", "graphics.form.select"}, {"form_index", 0}});
-  const int selected_code = selected["http_status"].get<int>();
-  // This fixture is smaller than a palette table, so graphics load can refuse
-  // before a form is chosen. A real selection still reports form 0.
-  EXPECT_TRUE(selected_code == 200 || selected_code == 422) << selected.dump();
-  if (selected_code == 200) {
-    EXPECT_EQ(selected["selected_form_index"], 0);
-  }
+  ASSERT_EQ(selected["http_status"], 200) << selected.dump();
+  EXPECT_EQ(selected["selected_form_index"], 0);
 
   const auto refused =
       Execute({{"command", "graphics.form.select"}, {"form_index", 99}});
-  const int refused_code = refused["http_status"].get<int>();
-  EXPECT_TRUE(refused_code == 400 || refused_code == 422) << refused.dump();
+  ASSERT_EQ(refused["http_status"], 400) << refused.dump();
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before);
 }
 
