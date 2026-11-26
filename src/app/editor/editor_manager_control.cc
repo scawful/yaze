@@ -1016,8 +1016,13 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           } else {
             SwitchToEditor(EditorType::kGraphics, true);
             graphics->SelectSheet(static_cast<uint16_t>(*sheet_id));
-            response["sheet_id"] = *sheet_id;
-            response["current_sheet_id"] = graphics->state().current_sheet_id;
+            if (graphics->state().current_sheet_id !=
+                static_cast<uint16_t>(*sheet_id)) {
+              fail(422, "Graphics sheet selection did not complete");
+            } else {
+              response["sheet_id"] = *sheet_id;
+              response["current_sheet_id"] = graphics->state().current_sheet_id;
+            }
           }
         }
       } else {
@@ -1069,12 +1074,18 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                  std::string(status.message()));
           } else if (auto* panel = graphics->link_sprite_panel()) {
             const auto form = panel->selected_form();
-            response["form_index"] = form.index;
-            response["selected_form_index"] = form.index;
-            response["form_id"] = form.id;
-            response["form_label"] = form.label;
-            response["form_category"] = form.category;
-            response["custom_form_count"] = panel->custom_form_count();
+            if (form.index != form_index) {
+              fail(422, "Form selection did not complete");
+            } else {
+              response["form_index"] = form.index;
+              response["selected_form_index"] = form.index;
+              response["form_id"] = form.id;
+              response["form_label"] = form.label;
+              response["form_category"] = form.category;
+              response["custom_form_count"] = panel->custom_form_count();
+            }
+          } else {
+            fail(503, "Link sprite panel is unavailable");
           }
         }
       }
