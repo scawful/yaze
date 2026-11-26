@@ -4364,8 +4364,9 @@ TEST_F(DungeonWorkbenchResetUiTest,
       ImGui::DockBuilderDockWindow("DockedFocusedRoomHost", kDockNode);
       ImGui::DockBuilderFinish(kDockNode);
     }
+    ImGui::SetNextWindowSize(ImVec2(920, 640), ImGuiCond_Always);
     ImGui::Begin("DockHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
-    ImGui::DockSpace(kDockNode, ImVec2(0, 0), ImGuiDockNodeFlags_KeepAliveOnly);
+    ImGui::DockSpace(kDockNode, ImVec2(0, 0), ImGuiDockNodeFlags_None);
     ImGui::End();
 
     ImGui::SetNextWindowDockID(kDockNode, ImGuiCond_Always);

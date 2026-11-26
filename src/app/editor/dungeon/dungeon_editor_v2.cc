@@ -1698,6 +1698,11 @@ absl::Status DungeonEditorV2::Update() {
   ProcessPendingWorkflowMode();
   ProcessPendingStandaloneToolWindow();
   ExpireStaleRoomCanvasDeleteShortcut();
+  if (ImGui::GetCurrentContext() == nullptr ||
+      !ImGui::GetCurrentContext()->WithinFrameScope) {
+    ProcessPendingSwap();
+    return absl::OkStatus();
+  }
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (room_window_class_.ClassId == 0) {
