@@ -1284,17 +1284,23 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             const auto state =
                 zelda3::CustomObjectManager::Get().SnapshotState();
             const auto recorded = state.source_declared_counts.find(object_id);
-            response["object_id"] = object_id;
-            response["runtime_count"] =
-                zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
-                    object_id);
-            response["declared_count"] = static_cast<int>(filenames.size());
-            response["admitted"] =
+            const bool was_admitted =
                 recorded != state.source_declared_counts.end();
-            response["recorded_count"] =
-                recorded == state.source_declared_counts.end()
-                    ? 0
-                    : recorded->second;
+            const int recorded_count = was_admitted ? recorded->second : 0;
+            const int declared_count = static_cast<int>(filenames.size());
+            if (was_admitted && recorded_count != declared_count) {
+              fail(422,
+                   "Custom object admission did not record the declared "
+                   "count");
+            } else {
+              response["object_id"] = object_id;
+              response["runtime_count"] =
+                  zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(
+                      object_id);
+              response["declared_count"] = declared_count;
+              response["admitted"] = was_admitted;
+              response["recorded_count"] = recorded_count;
+            }
           }
         }
       }
