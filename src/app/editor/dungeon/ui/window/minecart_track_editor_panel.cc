@@ -15,6 +15,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
+#include "app/gui/core/ui_config.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -1228,17 +1229,20 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         ImGui::BeginTable("TracksTable", 7,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_Resizable)) {
-      ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 30.0f);
+      ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(30.0f));
       ImGui::TableSetupColumn("Room ID", ImGuiTableColumnFlags_WidthFixed,
-                              80.0f);
+                              gui::ScaledPx(80.0f));
       ImGui::TableSetupColumn("World X", ImGuiTableColumnFlags_WidthFixed,
-                              80.0f);
+                              gui::ScaledPx(80.0f));
       ImGui::TableSetupColumn("World Y", ImGuiTableColumnFlags_WidthFixed,
-                              80.0f);
-      ImGui::TableSetupColumn("Pick", ImGuiTableColumnFlags_WidthFixed, 50.0f);
-      ImGui::TableSetupColumn("Go", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+                              gui::ScaledPx(80.0f));
+      ImGui::TableSetupColumn("Pick", ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(50.0f));
+      ImGui::TableSetupColumn("Go", ImGuiTableColumnFlags_WidthFixed,
+                              gui::ScaledPx(40.0f));
       ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
-                              60.0f);
+                              gui::ScaledPx(60.0f));
       ImGui::TableHeadersRow();
 
       const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();

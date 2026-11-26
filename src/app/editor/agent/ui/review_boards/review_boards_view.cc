@@ -1,4 +1,5 @@
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
@@ -2901,11 +2902,11 @@ void ReviewBoardsView::DrawReply(ReviewBoard& board) {
   ImGui::TextUnformatted(tr("In-play jump"));
   static const char* kPlayKindLabels[] = {"None", "Checkpoint", "Entrance",
                                           "Area", "Savestate"};
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(160.0f));
   ImGui::Combo("##play_kind", &draft.play_kind, kPlayKindLabels,
                IM_ARRAYSIZE(kPlayKindLabels));
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(220.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(220.0f));
   ImGui::InputTextWithHint("##play_id", tr("checkpoint, warp, or savestate id"),
                            draft.play_id, sizeof(draft.play_id));
   if (draft.play_kind == 1 && !play_catalog_.checkpoints.empty()) {

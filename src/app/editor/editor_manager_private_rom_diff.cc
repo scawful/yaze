@@ -9,6 +9,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/system/session/pending_rom_model_changes.h"
+#include "app/gui/core/ui_config.h"
 #include "core/proposal_queue.h"
 #include "imgui/imgui.h"
 #include "rom/private_rom_diff.h"
@@ -229,7 +230,7 @@ void EditorManager::DrawPrivateRomDiffForReview() {
     } else {
       const char* labels[] = {"All changes", "Applicable", "Already in current",
                               "Conflict"};
-      ImGui::SetNextItemWidth(155);
+      ImGui::SetNextItemWidth(gui::ScaledPx(155));
       if (ImGui::Combo("##filter", &view->filter, labels, 4))
         view->Filter();
       ImGui::SameLine();
