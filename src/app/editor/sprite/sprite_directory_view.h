@@ -74,6 +74,7 @@ class SpriteDirectoryView {
     scroll_to_selection_ = true;
   }
   int selected() const { return selected_; }
+  std::string SelectedDisplayName() const;
   bool show_hover_details() const { return show_hover_details_; }
   void set_show_hover_details(bool show) { show_hover_details_ = show; }
   void ScanPlacements(const SpriteDirectoryContext& context);

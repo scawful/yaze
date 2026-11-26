@@ -51,6 +51,17 @@
 
 namespace yaze::editor {
 
+std::string SpriteDirectoryView::SelectedDisplayName() const {
+  if (selected_ >= 0 && static_cast<size_t>(selected_) < entries_.size() &&
+      entries_[static_cast<size_t>(selected_)].id == selected_) {
+    return entries_[static_cast<size_t>(selected_)].DisplayName();
+  }
+  if (selected_ < 0 || selected_ > 255) {
+    return {};
+  }
+  return zelda3::ResolveSpriteName(static_cast<uint16_t>(selected_));
+}
+
 namespace fs = std::filesystem;
 
 namespace {

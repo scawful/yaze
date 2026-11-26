@@ -22,6 +22,14 @@
 namespace yaze::editor {
 namespace {
 
+TEST(SpriteDirectoryViewTest, SelectedNameUsesTheVanillaLabelBeforeRefresh) {
+  SpriteDirectoryView view;
+  view.Select(0);
+  EXPECT_EQ(view.SelectedDisplayName(), "Raven");
+  view.Select(1);
+  EXPECT_EQ(view.SelectedDisplayName(), "Vulture");
+}
+
 TEST(SpriteDirectoryViewTest, ScanPlacementsIncludesExpandedDungeonRooms) {
   std::vector<uint8_t> data(0x200000, 0x00);
   yaze::test::InstallExpandedEntranceLoader(data);

@@ -1103,9 +1103,15 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           } else {
             SwitchToEditor(EditorType::kSprite, true);
             sprite->SelectDirectorySprite(target_id);
-            response["sprite_id"] = target_id;
-            response["selected_sprite_id"] =
-                sprite->selected_directory_sprite();
+            const int selected = sprite->selected_directory_sprite();
+            if (selected != target_id) {
+              fail(422, "Sprite selection did not complete");
+            } else {
+              response["sprite_id"] = target_id;
+              response["selected_sprite_id"] = selected;
+              response["sprite_name"] =
+                  sprite->selected_directory_sprite_name();
+            }
           }
         }
       }

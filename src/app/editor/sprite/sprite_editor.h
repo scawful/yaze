@@ -183,6 +183,9 @@ class SpriteEditor : public Editor {
   /** Navigate to a sprite ID in the Sprite Directory panel. */
   void SelectDirectorySprite(int sprite_id);
   int selected_directory_sprite() const { return sprite_directory_.selected(); }
+  std::string selected_directory_sprite_name() const {
+    return sprite_directory_.SelectedDisplayName();
+  }
 
   ActorReview& actor_review();
   void set_rom(Rom* rom);
