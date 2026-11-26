@@ -518,7 +518,7 @@ TEST_F(DungeonWallKitStudioPanelTest,
 
   // Draw cleanly at both 1.0x and 1.5x scale.
   for (float font_scale : {1.0f, 1.5f}) {
-    io.FontGlobalScale = font_scale;
+    ImGui::GetStyle().FontScaleMain = font_scale;
     ImGui::NewFrame();
     ImGui::SetNextWindowSize(ImVec2(520.0f, 760.0f), ImGuiCond_Always);
     if (ImGui::Begin("WallKitJointInspectorUiTest")) {
