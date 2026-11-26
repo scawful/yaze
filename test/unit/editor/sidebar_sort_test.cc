@@ -4,7 +4,14 @@
 #include <unordered_set>
 #include <vector>
 
+#include "app/editor/menu/status_bar.h"
+#include "app/editor/system/session/user_settings.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 
 namespace yaze::editor {
 namespace {
@@ -123,6 +130,72 @@ TEST(SidebarSortTest, OnlyRoomSelectorAndEntranceWindowsRequireWindowMode) {
       WindowSidebar::IsDungeonWindowModeTarget("dungeon.entrance_properties"));
   EXPECT_FALSE(
       WindowSidebar::IsDungeonWindowModeTarget("dungeon.object_tile_editor"));
+}
+
+TEST(ActivityBarGeometryTest, BarWidthAndFooterStayClearAcrossScaleMatrix) {
+  ImGuiContext* prev_ctx = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  auto& theme_mgr = gui::ThemeManager::Get();
+  theme_mgr.SetInterfaceScale(1.0f);
+  theme_mgr.ApplyTheme(gui::kCharcoalThemeName);
+
+  WorkspaceWindowManager window_manager;
+  UserSettings user_settings;
+  user_settings.prefs().show_status_bar = true;
+  ActivityBar bar(window_manager, []() { return false; }, [](bool) {}, {});
+  bar.SetUserSettings(&user_settings);
+
+  const std::vector<std::string> categories = {
+      "Overworld", "Dungeon", "Graphics", "Palette", "Sprite",
+      "Music",     "Message", "Emulator", "Agent",   "Settings"};
+  const std::unordered_set<std::string> active_categories = {"Overworld"};
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  float prev_bar_width = 0.0f;
+  float prev_status_height = 0.0f;
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    theme_mgr.UpdateTransition();
+
+    const float status_h = StatusBar::GetScaledHeight();
+    EXPECT_GT(status_h, prev_status_height);
+    prev_status_height = status_h;
+
+    for (int i = 0; i < 2; ++i) {
+      ImGui::NewFrame();
+      bar.Render(0, "Overworld", categories, active_categories,
+                 []() { return true; });
+      ImGui::Render();
+    }
+
+    const ImGuiWindow* bar_win = ImGui::FindWindowByName("##ActivityBar");
+    const ImGuiWindow* cat_win =
+        ImGui::FindWindowByName("##ActivityBarCategories");
+    ASSERT_NE(bar_win, nullptr);
+    ASSERT_NE(cat_win, nullptr);
+
+    EXPECT_GE(bar_win->Size.x, gui::IconSize::ActivityBar().x);
+    EXPECT_GT(bar_win->Size.x, prev_bar_width);
+    prev_bar_width = bar_win->Size.x;
+
+    // Categories scroll region must not collide with bottom More Actions btn.
+    EXPECT_LE(cat_win->Pos.y + cat_win->Size.y + gui::IconSize::Large().y,
+              bar_win->Pos.y + bar_win->Size.y + 1.0f);
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  theme_mgr.SetInterfaceScale(1.0f);
+  theme_mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev_ctx);
 }
 
 }  // namespace

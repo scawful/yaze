@@ -264,11 +264,16 @@ void DrawJsonObjectFields(const Json& object) {
 
 void DrawJsonObjectArraySection(
     const char* label, const Json& array,
-    const RightDrawerManager::ToolOutputActions& actions) {
+    const RightDrawerManager::ToolOutputActions& actions,
+    bool default_open = false) {
   if (!array.is_array() || array.empty()) {
     return;
   }
-  if (!ImGui::CollapsingHeader(label, ImGuiTreeNodeFlags_DefaultOpen)) {
+  const std::string header =
+      absl::StrFormat("%s (%zu)###%s", label, array.size(), label);
+  const ImGuiTreeNodeFlags flags =
+      default_open ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+  if (!ImGui::CollapsingHeader(header.c_str(), flags)) {
     return;
   }
   gui::IdScope array_id(label);
@@ -1036,9 +1041,9 @@ void RightDrawerManager::Draw() {
     DrawPanelHeader(draw_panel, panel_title, panel_icon);
     DrawDrawerNavStrip(draw_panel);
 
-    // Place the shared splitter fully inside the left 6px edge BEFORE
+    // Place the shared splitter fully inside the left scaled edge BEFORE
     // BeginContentChild so the child scroll region never steals drag hits.
-    const float handle_width = gui::UIConfig::kSplitterWidth;
+    const float handle_width = gui::ScaledPx(gui::UIConfig::kSplitterWidth);
     if (!closing_ && active_panel_ != PanelType::kNone) {
       const ImVec2 win_pos = ImGui::GetWindowPos();
       const float win_height = ImGui::GetWindowHeight();
@@ -1124,17 +1129,19 @@ void RightDrawerManager::DrawHeaderContextBadge(PanelType type,
         if (unread > 0) {
           const std::string badge = absl::StrFormat("%zu", unread);
           const ImVec2 badge_size = ImGui::CalcTextSize(badge.c_str());
-          const float pad_x = 5.0f;
+          const float pad_x = gui::ScaledPx(5.0f);
+          const float pad_y = gui::ScaledPx(1.0f);
           const float badge_w = badge_size.x + pad_x * 2.0f;
           if (badge_w > available_width) {
             break;
           }
-          const float badge_h = ImGui::GetTextLineHeight() + 2.0f;
+          const float badge_h = ImGui::GetTextLineHeight() + pad_y * 2.0f;
           const ImVec2 p = ImGui::GetCursorScreenPos();
           ImDrawList* dl = ImGui::GetWindowDrawList();
           dl->AddRectFilled(p, ImVec2(p.x + badge_w, p.y + badge_h),
-                            ImGui::GetColorU32(gui::GetPrimaryVec4()), 4.0f);
-          dl->AddText(ImVec2(p.x + pad_x, p.y + 1.0f),
+                            ImGui::GetColorU32(gui::GetPrimaryVec4()),
+                            gui::ScaledPx(4.0f));
+          dl->AddText(ImVec2(p.x + pad_x, p.y + pad_y),
                       ImGui::GetColorU32(gui::GetOnPrimaryVec4()),
                       badge.c_str());
           ImGui::Dummy(ImVec2(badge_w, badge_h));
@@ -1185,18 +1192,20 @@ void RightDrawerManager::DrawHeaderContextBadge(PanelType type,
       if (editor_name) {
         const ImVec4 tag_bg = gui::GetSurfaceContainerHighestVec4();
         const ImVec2 text_sz = ImGui::CalcTextSize(editor_name);
-        const float pad = 5.0f;
+        const float pad = gui::ScaledPx(5.0f);
+        const float pad_y = gui::ScaledPx(1.0f);
         if (text_sz.x + pad * 2.0f > available_width) {
           break;
         }
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(
-            p, ImVec2(p.x + text_sz.x + pad * 2.0f, p.y + text_sz.y + 2.0f),
-            ImGui::GetColorU32(tag_bg), 4.0f);
-        dl->AddText(ImVec2(p.x + pad, p.y + 1.0f),
+        dl->AddRectFilled(p,
+                          ImVec2(p.x + text_sz.x + pad * 2.0f,
+                                 p.y + text_sz.y + pad_y * 2.0f),
+                          ImGui::GetColorU32(tag_bg), gui::ScaledPx(4.0f));
+        dl->AddText(ImVec2(p.x + pad, p.y + pad_y),
                     ImGui::GetColorU32(gui::GetPrimaryVec4()), editor_name);
-        ImGui::Dummy(ImVec2(text_sz.x + pad * 2.0f, text_sz.y + 2.0f));
+        ImGui::Dummy(ImVec2(text_sz.x + pad * 2.0f, text_sz.y + pad_y * 2.0f));
       }
       break;
     }
@@ -1274,9 +1283,10 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 
   // Dummy() advances to the next line and resets cursor X. Measure from the
   // title's right edge instead, then require the complete badge to fit.
-  const float badge_x = title_x + drawn_title_w + 6.0f;
+  const float badge_gap = gui::ScaledPx(6.0f);
+  const float badge_x = title_x + drawn_title_w + badge_gap;
   if (badge_x < title_max_x) {
-    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::SameLine(0.0f, badge_gap);
     DrawHeaderContextBadge(type, title_max_x - badge_x);
   }
 
@@ -1467,8 +1477,8 @@ bool RightDrawerManager::BeginPanelSection(const char* label, const char* icon,
       {ImGuiCol_HeaderActive, gui::GetSurfaceContainerHighestVec4()},
   });
   gui::StyleVarGuard section_vars({
-      {ImGuiStyleVar_FramePadding, ImVec2(8.0f, 6.0f)},
-      {ImGuiStyleVar_FrameRounding, 4.0f},
+      {ImGuiStyleVar_FramePadding, gui::ScaledSize(8.0f, 6.0f)},
+      {ImGuiStyleVar_FrameRounding, gui::ScaledPx(4.0f)},
   });
 
   // Build header text with icon if provided
@@ -1490,14 +1500,14 @@ bool RightDrawerManager::BeginPanelSection(const char* label, const char* icon,
 
   if (is_open) {
     ImGui::Spacing();
-    ImGui::Indent(4.0f);
+    ImGui::Indent(gui::ScaledPx(4.0f));
   }
 
   return is_open;
 }
 
 void RightDrawerManager::EndPanelSection() {
-  ImGui::Unindent(4.0f);
+  ImGui::Unindent(gui::ScaledPx(4.0f));
   ImGui::TreePop();
   ImGui::Spacing();
 }
@@ -1587,7 +1597,8 @@ void RightDrawerManager::DrawProposalsPanel() {
     }
 
     const float avail_y = std::max(0.0f, ImGui::GetContentRegionAvail().y);
-    const float inbox_h = std::clamp(avail_y * 0.55f, 160.0f, 360.0f);
+    const float inbox_h = std::clamp(avail_y * 0.55f, gui::ScaledPx(160.0f),
+                                     gui::ScaledPx(360.0f));
     ImGui::BeginChild("##UnifiedProposalsDrawerInbox", ImVec2(0.0f, inbox_h),
                       false);
     agent_ui_->DrawEmbeddedInbox();
@@ -1636,15 +1647,21 @@ void RightDrawerManager::DrawHelpPanel() {
   // Context-aware editor header
   DrawEditorContextHeader();
 
-  // Keyboard Shortcuts section (default open)
+  // Keyboard Shortcuts section (editor-specific shortcuts open, global tucked)
   if (BeginPanelSection("Keyboard Shortcuts", ICON_MD_KEYBOARD, true)) {
-    DrawGlobalShortcuts();
     DrawEditorSpecificShortcuts();
+    ImGui::Spacing();
+    if (ImGui::TreeNodeEx(tr("Global Shortcuts"),
+                          ImGuiTreeNodeFlags_SpanAvailWidth)) {
+      DrawGlobalShortcuts();
+      ImGui::TreePop();
+    }
     EndPanelSection();
   }
 
-  // Editor-specific help (default open)
-  if (BeginPanelSection("Editor Guide", ICON_MD_HELP, true)) {
+  // Editor-specific help (expanded automatically when an editor is active)
+  const bool has_active_editor = active_editor_type_ != EditorType::kUnknown;
+  if (BeginPanelSection("Editor Guide", ICON_MD_HELP, has_active_editor)) {
     DrawEditorSpecificHelp();
     EndPanelSection();
   }
@@ -1716,8 +1733,8 @@ void RightDrawerManager::DrawEditorContextHeader() {
 
 void RightDrawerManager::DrawGlobalShortcuts() {
   const char* ctrl = gui::GetCtrlDisplayName();
-  DrawPanelLabel("Global");
-  ImGui::Indent(8.0f);
+  const float indent = gui::ScaledPx(8.0f);
+  ImGui::Indent(indent);
   DrawShortcutRow("Open", "Open ROM", absl::StrFormat("%s+O", ctrl));
   DrawShortcutRow("Save", "Save project and ROM edits",
                   absl::StrFormat("%s+S", ctrl));
@@ -1733,16 +1750,17 @@ void RightDrawerManager::DrawGlobalShortcuts() {
                   absl::StrFormat("%s+B", ctrl));
   DrawShortcutRow("Show About", "About / Help", "F1");
   DrawPanelValue("Esc", "Close Drawer");
-  ImGui::Unindent(8.0f);
+  ImGui::Unindent(indent);
   ImGui::Spacing();
 }
 
 void RightDrawerManager::DrawEditorSpecificShortcuts() {
   const char* ctrl = gui::GetCtrlDisplayName();
+  const float indent = gui::ScaledPx(8.0f);
   switch (active_editor_type_) {
     case EditorType::kOverworld:
       DrawPanelLabel("Overworld");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       DrawPanelValue("1 / 2 / 3", "Select / Paint / Entrances");
       DrawPanelValue("Alt+1 / Alt+2 / Alt+3", "Switch World (LW/DW/SP)");
       DrawPanelValue("Arrow Keys", "Navigate Maps");
@@ -1753,12 +1771,12 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       DrawShortcutRow("overworld.next_tile", "Next tile", "]");
       DrawShortcutRow("overworld.prev_tile", "Previous tile", "[");
       DrawPanelValue("Right Click", "Pick Tile");
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
 
     case EditorType::kDungeon:
       DrawPanelLabel("Dungeon");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       DrawShortcutRow("dungeon.object.select_tool", "Select tool", "S");
       DrawShortcutRow("dungeon.object.place_tool", "Place tool", "P");
       DrawShortcutRow("dungeon.object.delete_tool", "Delete tool", "D");
@@ -1768,12 +1786,12 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
                       absl::StrFormat("%s+V", ctrl));
       DrawShortcutRow("dungeon.object.delete", "Delete selection", "Delete");
       DrawPanelValue("Arrow Keys", "Move Object");
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
 
     case EditorType::kGraphics:
       DrawPanelLabel("Graphics");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       DrawShortcutRow("graphics.prev_sheet", "Previous sheet", "PageUp");
       DrawShortcutRow("graphics.next_sheet", "Next sheet", "PageDown");
       DrawShortcutRow("graphics.tool.pencil", "Pencil tool", "B");
@@ -1782,47 +1800,47 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       DrawShortcutRow("graphics.zoom_out", "Zoom out", "-");
       DrawShortcutRow("graphics.toggle_grid", "Toggle grid",
                       absl::StrFormat("%s+G", ctrl));
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
 
     case EditorType::kPalette:
       DrawPanelLabel("Palette");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       DrawPanelValue("Click", "Select Color");
       DrawPanelValue("Double Click", "Edit Color");
       DrawPanelValue("Drag", "Copy Color");
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
 
     case EditorType::kMusic:
       DrawPanelLabel("Music");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       DrawShortcutRow("music.play_pause", "Play/Pause", "Space");
       DrawShortcutRow("music.stop", "Stop", "Esc");
       DrawShortcutRow("music.speed_up", "Speed up", "+");
       DrawShortcutRow("music.speed_down", "Slow down", "-");
       DrawPanelValue("Left/Right", "Seek");
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
 
     case EditorType::kMessage:
       DrawPanelLabel("Message");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       DrawPanelValue(absl::StrFormat("%s+Enter", ctrl).c_str(),
                      "Insert Line Break");
       DrawPanelValue("Up/Down", "Navigate Messages");
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
 
     default:
       DrawPanelLabel("Editor Shortcuts");
-      ImGui::Indent(8.0f);
+      ImGui::Indent(indent);
       {
         gui::StyleColorGuard text_color(ImGuiCol_Text,
                                         gui::GetTextSecondaryVec4());
         ImGui::TextWrapped(tr("Select an editor to see specific shortcuts."));
       }
-      ImGui::Unindent(8.0f);
+      ImGui::Unindent(indent);
       break;
   }
 }
@@ -1923,8 +1941,8 @@ void RightDrawerManager::DrawQuickActionButtons() {
   const float button_width = ImGui::GetContentRegionAvail().x;
 
   gui::StyleVarGuard button_vars({
-      {ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f)},
-      {ImGuiStyleVar_FrameRounding, 6.0f},
+      {ImGuiStyleVar_FramePadding, gui::ScaledSize(10.0f, 7.0f)},
+      {ImGuiStyleVar_FrameRounding, gui::ScaledPx(6.0f)},
       {ImGuiStyleVar_FrameBorderSize, 1.0f},
   });
 
@@ -1992,13 +2010,15 @@ void RightDrawerManager::DrawNotificationsPanel() {
         {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighestVec4()},
     });
 
+    const float half_width =
+        std::max(1.0f, (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
     if (ImGui::Button(ICON_MD_DONE_ALL " Mark All Read",
-                      ImVec2(avail * 0.5f - 4.0f, 0))) {
+                      ImVec2(half_width, 0))) {
       toast_manager_->MarkAllRead();
     }
     ImGui::SameLine();
     if (ImGui::Button(ICON_MD_DELETE_SWEEP " Clear All",
-                      ImVec2(avail * 0.5f - 4.0f, 0))) {
+                      ImVec2(half_width, 0))) {
       toast_manager_->ClearHistory();
     }
   }
@@ -2019,41 +2039,45 @@ void RightDrawerManager::DrawNotificationsPanel() {
       ContentRegistry::Context::cancel_build_workflow_callback();
 
   if (build_status.visible || run_status.visible || !workflow_history.empty()) {
-    DrawPanelLabel("Workflow Activity");
-    if (build_status.visible) {
-      DrawWorkflowSummaryCard("Build", ICON_MD_BUILD, build_status,
-                              cancel_build);
-      ImGui::Spacing();
-    }
-    if (run_status.visible) {
-      DrawWorkflowSummaryCard("Run", ICON_MD_PLAY_ARROW, run_status);
-      ImGui::Spacing();
-    }
-    if (!workflow_history.empty()) {
-      DrawPanelLabel("Recent Workflow History");
-      const auto preview_entries =
-          workflow::SelectWorkflowPreviewEntries(workflow_history, 3);
-      for (size_t i = 0; i < preview_entries.size(); ++i) {
-        {
-          gui::IdScope entry_id(static_cast<int>(i));
-          DrawWorkflowPreviewEntry(preview_entries[i], workflow_callbacks);
-        }
-        if (i + 1 < preview_entries.size()) {
-          ImGui::Separator();
-        }
-      }
-      if (workflow_history.size() > preview_entries.size()) {
+    const bool workflow_active = build_status.visible || run_status.visible;
+    if (BeginPanelSection("Workflow Activity", ICON_MD_BUILD,
+                          workflow_active)) {
+      if (build_status.visible) {
+        DrawWorkflowSummaryCard("Build", ICON_MD_BUILD, build_status,
+                                cancel_build);
         ImGui::Spacing();
-        ImGui::TextDisabled(
-            tr("+%zu more entries available in Workflow Output"),
-            workflow_history.size() - preview_entries.size());
-        if (workflow_callbacks.show_output) {
-          if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW
-                                 " View Full History##workflow_view_full")) {
-            workflow_callbacks.show_output();
+      }
+      if (run_status.visible) {
+        DrawWorkflowSummaryCard("Run", ICON_MD_PLAY_ARROW, run_status);
+        ImGui::Spacing();
+      }
+      if (!workflow_history.empty()) {
+        DrawPanelLabel("Recent Workflow History");
+        const auto preview_entries =
+            workflow::SelectWorkflowPreviewEntries(workflow_history, 3);
+        for (size_t i = 0; i < preview_entries.size(); ++i) {
+          {
+            gui::IdScope entry_id(static_cast<int>(i));
+            DrawWorkflowPreviewEntry(preview_entries[i], workflow_callbacks);
+          }
+          if (i + 1 < preview_entries.size()) {
+            ImGui::Separator();
+          }
+        }
+        if (workflow_history.size() > preview_entries.size()) {
+          ImGui::Spacing();
+          ImGui::TextDisabled(
+              tr("+%zu more entries available in Workflow Output"),
+              workflow_history.size() - preview_entries.size());
+          if (workflow_callbacks.show_output) {
+            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW
+                                   " View Full History##workflow_view_full")) {
+              workflow_callbacks.show_output();
+            }
           }
         }
       }
+      EndPanelSection();
     }
     DrawPanelDivider();
   }
@@ -2250,7 +2274,7 @@ void RightDrawerManager::DrawToolOutputPanel() {
       EndPanelSection();
     }
     DrawJsonObjectArraySection("Matching Symbols", parsed["matching_symbols"],
-                               tool_output_actions_);
+                               tool_output_actions_, /*default_open=*/true);
     DrawJsonObjectArraySection("Sources", parsed["sources"],
                                tool_output_actions_);
     DrawJsonObjectArraySection("Hooks", parsed["hooks"], tool_output_actions_);
@@ -2263,7 +2287,8 @@ void RightDrawerManager::DrawToolOutputPanel() {
 
   if (ImGui::CollapsingHeader(tr("Raw Output"),
                               has_json ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::BeginChild("##tool_output_result", ImVec2(0.0f, 220.0f),
+    if (ImGui::BeginChild("##tool_output_result",
+                          ImVec2(0.0f, gui::ScaledPx(220.0f)),
                           ImGuiChildFlags_Borders)) {
       ImGui::TextUnformatted(tool_output_content_.c_str());
     }

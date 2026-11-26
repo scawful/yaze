@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -197,6 +198,52 @@ TEST_F(StatusBarContextClickTest, ReplacingSessionContextUsesNewCallbacks) {
   EXPECT_EQ(next_editor_clicks, 1);
   EXPECT_EQ(first_dirty_clicks, 0);
   EXPECT_EQ(first_editor_clicks, 0);
+}
+
+TEST_F(StatusBarContextClickTest,
+       ScalesHeightAndSegmentsWithoutOverlapAcrossScaleMatrix) {
+  auto& mgr = gui::ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyTheme(gui::kCharcoalThemeName);
+
+  ImGui::GetIO().DisplaySize = ImVec2(1440.0f, 900.0f);
+  bar_.SetDirtyScope("ROM", {[]() {}, "Unsaved ROM"});
+  bar_.SetSessionInfo(0, 2, "Session 1");
+  bar_.SetActiveEditor("Overworld");
+  bar_.SetCursorPosition(128, 256);
+  bar_.SetSelection(4, 16, 16);
+  bar_.SetZoomLevel(1.5f);
+  bar_.SetEditorMode("Tile16");
+  bar_.SetAgentProvider("openai", "gpt-5", true, []() {});
+
+  ProjectWorkflowStatus build_status;
+  build_status.visible = true;
+  build_status.label = "Build";
+  build_status.summary = "Ready";
+  bar_.SetBuildWorkflowStatus(build_status);
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  float prev_height = 0.0f;
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+    DrawFrame();
+    DrawFrame();
+
+    const float bar_height = bar_.GetHeight();
+    EXPECT_GT(bar_height, prev_height);
+    EXPECT_GT(bar_height, ImGui::GetTextLineHeight());
+    prev_height = bar_height;
+
+    const ImGuiWindow* window = ImGui::FindWindowByName("##StatusBar");
+    ASSERT_NE(window, nullptr);
+    EXPECT_FLOAT_EQ(window->Size.y, bar_height);
+    EXPECT_LE(window->DC.CursorMaxPos.x, window->Pos.x + window->Size.x + 1.0f);
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
 }
 
 }  // namespace

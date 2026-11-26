@@ -17,6 +17,7 @@
 #include "app/editor/system/commands/shortcut_manager.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "editor_test_support.h"
@@ -491,6 +492,80 @@ TEST(SettingsPanelTest,
   EXPECT_TRUE(info->bounds.valid);
   EXPECT_GT(info->bounds.min_x, 150.0f);
   EXPECT_LT(info->bounds.max_y, 700.0f);
+  gui::WidgetIdRegistry::Instance().Clear();
+}
+
+TEST(SettingsPanelTest,
+     AppearanceAndAIAgentScaleCleanlyWithoutHorizontalOverflow) {
+  ScopedImGuiContext imgui;
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1400.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  auto& mgr = gui::ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyTheme(gui::kCharcoalThemeName);
+
+  UserSettings settings;
+  SettingsPanel panel;
+  panel.SetUserSettings(&settings);
+
+  const auto draw_host = [&](float width, float height,
+                             std::function<void(ImGuiIO&)> events = {}) {
+    if (events) {
+      events(ImGui::GetIO());
+    }
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+    if (ImGui::Begin("SettingsScaleHost", nullptr,
+                     ImGuiWindowFlags_NoSavedSettings)) {
+      panel.Draw();
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  const auto click_tab = [&](const char* tab_id, float width, float height) {
+    draw_host(width, height);
+    const auto tab = gui::WidgetIdRegistry::Instance().GetWidgetInfo(tab_id);
+    ASSERT_TRUE(tab.has_value()) << tab_id;
+    ASSERT_TRUE(tab->bounds.valid) << tab_id;
+    draw_host(width, height, [&](ImGuiIO& frame_io) {
+      frame_io.AddMousePosEvent((tab->bounds.min_x + tab->bounds.max_x) * 0.5f,
+                                (tab->bounds.min_y + tab->bounds.max_y) * 0.5f);
+    });
+    draw_host(width, height,
+              [](ImGuiIO& frame_io) { frame_io.AddMouseButtonEvent(0, true); });
+    draw_host(width, height, [](ImGuiIO& frame_io) {
+      frame_io.AddMouseButtonEvent(0, false);
+    });
+    draw_host(width, height);
+  };
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+    const float panel_w = 480.0f * scale;
+    const float panel_h = 800.0f;
+
+    click_tab("Settings/tab:Appearance", panel_w, panel_h);
+    const ImGuiWindow* host = ImGui::FindWindowByName("SettingsScaleHost");
+    ASSERT_NE(host, nullptr);
+    EXPECT_LE(host->DC.CursorMaxPos.x, host->Pos.x + host->Size.x + 2.0f);
+
+    click_tab("Settings/tab:AI Agent", panel_w, panel_h);
+    host = ImGui::FindWindowByName("SettingsScaleHost");
+    ASSERT_NE(host, nullptr);
+    EXPECT_LE(host->DC.CursorMaxPos.x, host->Pos.x + host->Size.x + 2.0f);
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
   gui::WidgetIdRegistry::Instance().Clear();
 }
 

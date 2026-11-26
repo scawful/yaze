@@ -1328,5 +1328,59 @@ TEST(ThemeManagerStartupTest, FirstGetWithImGuiContextDoesNotReenter) {
 }
 #endif
 
+TEST_F(ThemeStyleSnapshotTest,
+       FontScaleMainCoherentlyScalesStyleAcrossScaleMatrix) {
+  auto& mgr = ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.ApplyTheme(kCharcoalThemeName);
+
+  const ImVec2 base_frame_pad = ImGui::GetStyle().FramePadding;
+  const ImVec2 base_item_spacing = ImGui::GetStyle().ItemSpacing;
+  const float base_grab_min = ImGui::GetStyle().GrabMinSize;
+  const float base_scrollbar = ImGui::GetStyle().ScrollbarSize;
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  float prev_frame_pad_x = 0.0f;
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+
+    EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleDpi, 1.0f);
+    EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleMain, scale);
+    EXPECT_NEAR(ImGui::GetStyle().FramePadding.x, base_frame_pad.x * scale,
+                1e-4f);
+    EXPECT_NEAR(ImGui::GetStyle().ItemSpacing.y, base_item_spacing.y * scale,
+                1e-4f);
+    EXPECT_NEAR(ImGui::GetStyle().GrabMinSize, base_grab_min * scale, 1e-4f);
+    EXPECT_NEAR(ImGui::GetStyle().ScrollbarSize, base_scrollbar * scale, 1e-4f);
+    EXPECT_GT(ImGui::GetStyle().FramePadding.x, prev_frame_pad_x);
+    prev_frame_pad_x = ImGui::GetStyle().FramePadding.x;
+  }
+
+  // Combining FontScaleDpi (1.25x) and FontScaleMain (1.2x) -> 1.5x total.
+  mgr.SetInterfaceScale(1.25f);
+  ImGui::GetStyle().FontScaleMain = 1.2f;
+  mgr.UpdateTransition();
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleDpi, 1.25f);
+  EXPECT_NEAR(ImGui::GetStyle().FramePadding.x, base_frame_pad.x * 1.5f, 1e-4f);
+  EXPECT_NEAR(ImGui::GetStyle().GrabMinSize, base_grab_min * 1.5f, 1e-4f);
+
+  // Classic YAZE also coherently scales its metrics across the matrix.
+  mgr.SetInterfaceScale(1.0f);
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+    mgr.UpdateTransition();
+    EXPECT_NEAR(ImGui::GetStyle().FramePadding.x, 6.0f * scale, 1e-4f);
+    EXPECT_NEAR(ImGui::GetStyle().WindowPadding.x, 8.0f * scale, 1e-4f);
+    EXPECT_NEAR(ImGui::GetStyle().GrabMinSize, 14.0f * scale, 1e-4f);
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
 }  // namespace
 }  // namespace yaze::gui

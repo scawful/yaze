@@ -20,6 +20,15 @@ namespace {
 // already exists at startup); calling Get() there re-enters the
 // function-local static and aborts.
 float g_interface_scale = 1.0f;
+float g_applied_font_scale_main = 1.0f;
+
+float SafeFontScaleMain() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 1.0f;
+  }
+  const float scale = ImGui::GetStyle().FontScaleMain;
+  return (scale > 0.01f && std::isfinite(scale)) ? scale : 1.0f;
+}
 
 // Scales the spacing metrics already present in ImGui's style by `factor`.
 // Used only after ColorsYaze(), whose values are Classic YAZE's identity and
@@ -171,8 +180,11 @@ void Theme::ApplyToImGui() const {
 
 void Theme::ApplyDensitySizingToImGui() const {
   ImGuiStyle* style = &ImGui::GetStyle();
-  const float scale = g_interface_scale;
-  style->FontScaleDpi = scale;
+  const float dpi_scale = g_interface_scale;
+  const float font_scale_main = SafeFontScaleMain();
+  const float scale = dpi_scale * font_scale_main;
+  g_applied_font_scale_main = font_scale_main;
+  style->FontScaleDpi = dpi_scale;
 
   // Authored rounding and borders, at the interface scale. A theme file may set
   // one to 0; that value is the authored metric and must reach ImGui.
@@ -527,6 +539,14 @@ void ThemeManager::ApplyTheme(const Theme& theme) {
 
 void ThemeManager::UpdateTransition() {
   if (!transitioning_) {
+    if (ImGui::GetCurrentContext() != nullptr && !current_theme_name_.empty() &&
+        std::abs(SafeFontScaleMain() - g_applied_font_scale_main) > 1e-4f) {
+      if (current_theme_name_ == "Classic YAZE") {
+        ApplyClassicYazeTheme(current_theme_.density_preset);
+      } else {
+        current_theme_.ApplyDensitySizingToImGui();
+      }
+    }
     return;
   }
 
@@ -585,9 +605,26 @@ void ThemeManager::ApplyClassicYazeTheme(std::optional<DensityPreset> density) {
   // Scale what ColorsYaze just wrote instead of calling the generic density
   // sizing, which would substitute that base and change Classic's look at
   // every density — including Normal, i.e. on every startup.
+  const float font_scale_main = SafeFontScaleMain();
+  const float effective_scale = g_interface_scale * font_scale_main;
+  g_applied_font_scale_main = font_scale_main;
   classic_theme.ApplyDensityPreset(
       density.value_or(current_theme_.density_preset));
-  ScaleCurrentStyleSpacing(classic_theme.compact_factor * g_interface_scale);
+  ScaleCurrentStyleSpacing(classic_theme.compact_factor * effective_scale);
+  if (effective_scale > 1.0f) {
+    ImGuiStyle sized;
+    sized.ScaleAllSizes(effective_scale);
+    ImGuiStyle* style = &ImGui::GetStyle();
+    style->WindowBorderHoverPadding = sized.WindowBorderHoverPadding;
+    style->ColumnsMinSpacing = sized.ColumnsMinSpacing;
+    style->ScrollbarPadding = sized.ScrollbarPadding;
+    style->LogSliderDeadzone = sized.LogSliderDeadzone;
+    style->SeparatorSize = sized.SeparatorSize;
+    style->SeparatorTextBorderSize = sized.SeparatorTextBorderSize;
+    style->SeparatorTextPadding = sized.SeparatorTextPadding;
+    style->DockingSeparatorSize = sized.DockingSeparatorSize;
+    style->InputTextCursorSize = sized.InputTextCursorSize;
+  }
   ImGui::GetStyle().FontScaleDpi = g_interface_scale;
   current_theme_ = classic_theme;
 

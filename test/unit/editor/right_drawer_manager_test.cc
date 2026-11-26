@@ -1048,5 +1048,66 @@ TEST_F(RightDrawerManagerTest, NavStripHeightScalesWithEffectiveUiScale) {
   ImGui::GetStyle().FontScaleDpi = 1.0f;
 }
 
+TEST_F(RightDrawerManagerTest,
+       GeometryAndDeclutteredSectionsHoldAcrossScaleMatrix) {
+  auto& mgr = gui::ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyTheme(gui::kCharcoalThemeName);
+
+  ToastManager toast_manager;
+  toast_manager.Show("First notification", ToastType::kInfo);
+  toast_manager.Show("Second notification", ToastType::kWarning);
+
+  RightDrawerManager manager;
+  manager.SetToastManager(&toast_manager);
+  manager.SetActiveEditorType(EditorType::kOverworld);
+  manager.SetToolOutput(
+      "Query", "symbol Lookup",
+      R"({"summary":"ok","source":{"file":"bank0.asm"},"matching_symbols":[{"name":"Link"}],"sources":[{"file":"a.asm"}],"hooks":[{"addr":"$008000"}]})");
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  float prev_header_h = 0.0f;
+  float prev_width = 0.0f;
+
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+    ImGui::GetIO().DisplaySize = ImVec2(1600.0f, 900.0f);
+
+    const float header_h = RightDrawerManager::GetDrawerHeaderHeight();
+    EXPECT_GT(header_h, prev_header_h);
+    prev_header_h = header_h;
+
+    const float clamped_w = RightDrawerManager::GetClampedPanelWidth(
+        RightDrawerManager::DrawerType::kHelp, 1600.0f,
+        RightDrawerManagerTestPeer::ConfiguredWidth(
+            manager, RightDrawerManager::DrawerType::kHelp));
+    if (scale >= 1.0f) {
+      EXPECT_GE(clamped_w, prev_width);
+    }
+    prev_width = clamped_w;
+
+    for (auto drawer_type : {RightDrawerManager::DrawerType::kHelp,
+                             RightDrawerManager::DrawerType::kNotifications,
+                             RightDrawerManager::DrawerType::kToolOutput}) {
+      manager.OpenDrawer(drawer_type);
+      for (int i = 0; i < 2; ++i) {
+        ImGui::NewFrame();
+        manager.Draw();
+        ImGui::Render();
+      }
+      const ImGuiWindow* drawer = ImGui::FindWindowByName("##RightPanel");
+      ASSERT_NE(drawer, nullptr);
+      EXPECT_GE(drawer->Size.x, clamped_w * 0.9f);
+      EXPECT_LE(drawer->DC.CursorMaxPos.x,
+                drawer->Pos.x + drawer->Size.x + 2.0f);
+    }
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
+}
+
 }  // namespace
 }  // namespace yaze::editor

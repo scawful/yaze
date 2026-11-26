@@ -251,6 +251,7 @@ class StatusBar {
    * @return Height in pixels (0 if disabled)
    */
   float GetHeight() const;
+  static float GetScaledHeight();
 
   static constexpr float kStatusBarHeight = 24.0f;
   static constexpr float kStatusBarTouchHeight = 44.0f;

@@ -761,7 +761,8 @@ void SettingsPanel::DrawProjectSettings() {
       BuildDungeonOverlaySummary(project_->dungeon_overlay);
   if (ImGui::BeginTable("DungeonOverlaySummary", 2,
                         ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 132.0f);
+    ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed,
+                            gui::ScaledPx(132.0f));
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
     for (size_t i = 0; i < summary.size(); ++i) {
       ImGui::TableNextRow();
@@ -978,19 +979,20 @@ void SettingsPanel::DrawAppearanceSettings() {
   const ImGuiColorEditFlags swatch_flags = ImGuiColorEditFlags_NoTooltip |
                                            ImGuiColorEditFlags_NoDragDrop |
                                            ImGuiColorEditFlags_NoPicker;
-  const float swatch_size = std::max(12.0f, ImGui::GetFrameHeight() * 0.62f);
+  const float swatch_size =
+      std::max(gui::ScaledPx(12.0f), ImGui::GetFrameHeight() * 0.62f);
   ImGui::TextDisabled("%s", tr("Palette"));
-  ImGui::SameLine(0.0f, 6.0f);
+  ImGui::SameLine(0.0f, gui::ScaledPx(6.0f));
   {
     gui::IdScope swatches_id("CurrentThemeSwatches");
     ImGui::ColorButton("Primary",
                        gui::ConvertColorToImVec4(current_theme.primary),
                        swatch_flags, ImVec2(swatch_size, swatch_size));
-    ImGui::SameLine(0.0f, 3.0f);
+    ImGui::SameLine(0.0f, gui::ScaledPx(3.0f));
     ImGui::ColorButton("Surface",
                        gui::ConvertColorToImVec4(current_theme.surface),
                        swatch_flags, ImVec2(swatch_size, swatch_size));
-    ImGui::SameLine(0.0f, 3.0f);
+    ImGui::SameLine(0.0f, gui::ScaledPx(3.0f));
     ImGui::ColorButton("Accent",
                        gui::ConvertColorToImVec4(current_theme.accent),
                        swatch_flags, ImVec2(swatch_size, swatch_size));
@@ -1005,7 +1007,8 @@ void SettingsPanel::DrawAppearanceSettings() {
     ImVec4 accent =
         gui::ConvertColorToImVec4(custom_accent.value_or(current_theme.accent));
     ImGui::TextUnformatted(tr("Accent color"));
-    ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x));
+    ImGui::SetNextItemWidth(
+        std::min(gui::ScaledPx(220.0f), ImGui::GetContentRegionAvail().x));
     if (ImGui::ColorEdit3("##PureBlackAccent", &accent.x,
                           ImGuiColorEditFlags_DisplayHex)) {
       const auto byte = [](float channel) {
@@ -1030,8 +1033,9 @@ void SettingsPanel::DrawAppearanceSettings() {
   }
 
   ImGui::Spacing();
-  ImGui::SeparatorText(tr("Light and Dark Mode"));
-  DrawAppearanceModeThemes();
+  if (ImGui::CollapsingHeader(tr("Light and Dark Mode"))) {
+    DrawAppearanceModeThemes();
+  }
 
   ImGui::Spacing();
   ImGui::SeparatorText(tr("Density"));
@@ -1053,42 +1057,7 @@ void SettingsPanel::DrawAppearanceSettings() {
   }
 
   ImGui::Spacing();
-  ImGui::SeparatorText(tr("Motion"));
-
-  auto& prefs = user_settings_->prefs();
-  bool reduced_motion = prefs.reduced_motion;
-  if (ImGui::Checkbox(tr("Reduced Motion"), &reduced_motion)) {
-    prefs.reduced_motion = reduced_motion;
-    gui::GetAnimator().SetMotionPreferences(
-        prefs.reduced_motion,
-        gui::Animator::ClampMotionProfile(prefs.switch_motion_profile));
-    user_settings_->Save();
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        tr("Disable panel/editor transition animations for a calmer editing "
-           "experience."));
-  }
-
-  int switch_profile = std::clamp(prefs.switch_motion_profile, 0, 2);
-  const char* switch_profile_labels[] = {"Snappy", "Standard", "Relaxed"};
-  if (ImGui::Combo(tr("Switch Motion Profile"), &switch_profile,
-                   switch_profile_labels,
-                   IM_ARRAYSIZE(switch_profile_labels))) {
-    prefs.switch_motion_profile = switch_profile;
-    gui::GetAnimator().SetMotionPreferences(
-        prefs.reduced_motion,
-        gui::Animator::ClampMotionProfile(prefs.switch_motion_profile));
-    user_settings_->Save();
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        tr("Controls editor/workspace switch timing and easing for panel fades "
-           "and sidebar slides."));
-  }
-
-  ImGui::Spacing();
-  ImGui::Text(tr("%s Font"), ICON_MD_TEXT_FIELDS);
+  ImGui::Text(tr("%s Font & Scaling"), ICON_MD_TEXT_FIELDS);
   ImGui::Separator();
 
   if (user_settings_) {
@@ -1105,44 +1074,76 @@ void SettingsPanel::DrawAppearanceSettings() {
       user_settings_->Save();
     }
 
-    DrawInstalledFontPicker();
-
     DrawScalingSettings();
-  }
 
-  ImGui::Spacing();
-  ImGui::Text(tr("%s Status Bar"), ICON_MD_HORIZONTAL_RULE);
-  ImGui::Separator();
-
-  bool show_status_bar = user_settings_->prefs().show_status_bar;
-  if (ImGui::Checkbox(tr("Show Status Bar"), &show_status_bar)) {
-    user_settings_->prefs().show_status_bar = show_status_bar;
-    user_settings_->Save();
-    // Immediately apply to status bar if status_bar_ is available
-    if (status_bar_) {
-      status_bar_->SetEnabled(show_status_bar);
+    if (ImGui::TreeNode(tr("Installed Custom Font"))) {
+      DrawInstalledFontPicker();
+      ImGui::TreePop();
     }
   }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        tr("Display ROM, session, cursor, and zoom info at bottom of window"));
-  }
 
   ImGui::Spacing();
-  ImGui::Text(tr("%s Editor Behavior"), ICON_MD_TUNE);
-  ImGui::Separator();
+  if (ImGui::CollapsingHeader(tr("Motion & Animations"))) {
+    auto& prefs = user_settings_->prefs();
+    bool reduced_motion = prefs.reduced_motion;
+    if (ImGui::Checkbox(tr("Reduced Motion"), &reduced_motion)) {
+      prefs.reduced_motion = reduced_motion;
+      gui::GetAnimator().SetMotionPreferences(
+          prefs.reduced_motion,
+          gui::Animator::ClampMotionProfile(prefs.switch_motion_profile));
+      user_settings_->Save();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          tr("Disable panel/editor transition animations for a calmer editing "
+             "experience."));
+    }
 
-  bool keep_emu_bg =
-      user_settings_->prefs().emulator_keep_running_in_background;
-  if (ImGui::Checkbox(tr("Keep Emulator Running in Background"),
-                      &keep_emu_bg)) {
-    user_settings_->prefs().emulator_keep_running_in_background = keep_emu_bg;
-    user_settings_->Save();
+    int switch_profile = std::clamp(prefs.switch_motion_profile, 0, 2);
+    const char* switch_profile_labels[] = {"Snappy", "Standard", "Relaxed"};
+    if (ImGui::Combo(tr("Switch Motion Profile"), &switch_profile,
+                     switch_profile_labels,
+                     IM_ARRAYSIZE(switch_profile_labels))) {
+      prefs.switch_motion_profile = switch_profile;
+      gui::GetAnimator().SetMotionPreferences(
+          prefs.reduced_motion,
+          gui::Animator::ClampMotionProfile(prefs.switch_motion_profile));
+      user_settings_->Save();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr(
+          "Controls editor/workspace switch timing and easing for panel fades "
+          "and sidebar slides."));
+    }
   }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr(
-        "When off (default), hiding emulator panels pauses the SNES tick and "
-        "audio. Music playback still drives its own frames."));
+
+  if (ImGui::CollapsingHeader(tr("Workspace Chrome & Behavior"))) {
+    bool show_status_bar = user_settings_->prefs().show_status_bar;
+    if (ImGui::Checkbox(tr("Show Status Bar"), &show_status_bar)) {
+      user_settings_->prefs().show_status_bar = show_status_bar;
+      user_settings_->Save();
+      // Immediately apply to status bar if status_bar_ is available
+      if (status_bar_) {
+        status_bar_->SetEnabled(show_status_bar);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr(
+          "Display ROM, session, cursor, and zoom info at bottom of window"));
+    }
+
+    bool keep_emu_bg =
+        user_settings_->prefs().emulator_keep_running_in_background;
+    if (ImGui::Checkbox(tr("Keep Emulator Running in Background"),
+                        &keep_emu_bg)) {
+      user_settings_->prefs().emulator_keep_running_in_background = keep_emu_bg;
+      user_settings_->Save();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr(
+          "When off (default), hiding emulator panels pauses the SNES tick and "
+          "audio. Music playback still drives its own frames."));
+    }
   }
 }
 
@@ -1330,6 +1331,19 @@ void SettingsPanel::DrawScalingSettings() {
                                "together."));
   }
 
+  auto apply_style_sizing = []() {
+    if (ImGui::GetCurrentContext() == nullptr) {
+      return;
+    }
+    auto& theme_mgr = gui::ThemeManager::Get();
+    if (theme_mgr.GetCurrentTheme().name == "Classic YAZE") {
+      theme_mgr.ApplyClassicYazeTheme(
+          theme_mgr.GetCurrentTheme().density_preset);
+    } else {
+      theme_mgr.GetCurrentTheme().ApplyDensitySizingToImGui();
+    }
+  };
+
   static const ScalePreset kTextSizes[] = {{"Small", 0.9f},
                                            {"Default", 1.0f},
                                            {"Large", 1.15f},
@@ -1341,6 +1355,7 @@ void SettingsPanel::DrawScalingSettings() {
                    IM_ARRAYSIZE(kTextSizes), &text_scale)) {
     prefs.font_global_scale = text_scale;
     ImGui::GetStyle().FontScaleMain = text_scale;
+    util::UiThreadQueue::Get().Post(apply_style_sizing);
     user_settings_->Save();
   }
   ImGui::SetNextItemWidth(-1.0f);
@@ -1349,13 +1364,14 @@ void SettingsPanel::DrawScalingSettings() {
                          "%.2fx")) {
     prefs.font_global_scale = fine_scale;
     ImGui::GetStyle().FontScaleMain = fine_scale;
+    util::UiThreadQueue::Get().Post(apply_style_sizing);
   }
   if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Text only. Interface scale also scales "
-                               "spacing and controls."));
+    ImGui::SetTooltip("%s", tr("Scales font size and recalculates widget "
+                               "padding/spacing via effective UI scale."));
   }
 }
 
@@ -1678,7 +1694,7 @@ void SettingsPanel::DrawAIAgentSettings() {
         button_size.x + ImGui::GetStyle().FramePadding.x * 2.0f;
     float input_width = ImGui::GetContentRegionAvail().x - env_button_width -
                         ImGui::GetStyle().ItemSpacing.x;
-    bool stack = input_width < 160.0f;
+    bool stack = input_width < gui::ScaledPx(160.0f);
     ImGui::SetNextItemWidth(stack ? -1.0f : input_width);
     if (ImGui::InputTextWithHint("##key", "API key...", key,
                                  ImGuiInputTextFlags_Password)) {
@@ -1706,16 +1722,7 @@ void SettingsPanel::DrawAIAgentSettings() {
                "gemini_key");
   ImGui::Spacing();
 
-  // Provider selection
-  ImGui::Text(tr("%s Provider Defaults (legacy)"), ICON_MD_CLOUD);
-  ImGui::Separator();
-
-  const char* providers[] = {"Ollama (Local)", "Gemini (Cloud)",
-                             "Mock (Testing)"};
-  if (ImGui::Combo("##Provider", &prefs.ai_provider, providers,
-                   IM_ARRAYSIZE(providers))) {
-    user_settings_->Save();
-  }
+  // Provider selection moved to collapsible Legacy Provider Defaults below.
 
   ImGui::Spacing();
   ImGui::Text(tr("%s Host Routing"), ICON_MD_STORAGE);
@@ -1967,140 +1974,140 @@ void SettingsPanel::DrawAIAgentSettings() {
   }
 
   ImGui::Spacing();
-  ImGui::Text(tr("%s Local Model Paths"), ICON_MD_FOLDER);
-  ImGui::Separator();
+  if (ImGui::CollapsingHeader(tr("Local Model Paths"))) {
+    auto& model_paths = prefs.ai_model_paths;
 
-  auto& model_paths = prefs.ai_model_paths;
+    if (model_paths.empty()) {
+      ImGui::TextDisabled(tr("No model paths configured."));
+    }
 
-  if (model_paths.empty()) {
-    ImGui::TextDisabled(tr("No model paths configured."));
-  }
+    const float model_paths_height = std::clamp(
+        ImGui::GetContentRegionAvail().y * 0.24f,
+        gui::ScaledSize(0.0f, 96.0f).y, gui::ScaledSize(0.0f, 180.0f).y);
+    if (ImGui::BeginChild("ModelPathsList", ImVec2(0, model_paths_height),
+                          ImGuiChildFlags_Borders)) {
+      for (size_t i = 0; i < model_paths.size(); ++i) {
+        std::string label =
+            util::PlatformPaths::NormalizePathForDisplay(model_paths[i]);
+        if (ImGui::Selectable(label.c_str(),
+                              selected_model_path_ == static_cast<int>(i))) {
+          selected_model_path_ = static_cast<int>(i);
+        }
+      }
+    }
+    ImGui::EndChild();
 
-  const float model_paths_height = std::clamp(
-      ImGui::GetContentRegionAvail().y * 0.24f, gui::ScaledSize(0.0f, 96.0f).y,
-      gui::ScaledSize(0.0f, 180.0f).y);
-  if (ImGui::BeginChild("ModelPathsList", ImVec2(0, model_paths_height),
-                        ImGuiChildFlags_Borders)) {
-    for (size_t i = 0; i < model_paths.size(); ++i) {
-      std::string label =
-          util::PlatformPaths::NormalizePathForDisplay(model_paths[i]);
-      if (ImGui::Selectable(label.c_str(),
-                            selected_model_path_ == static_cast<int>(i))) {
-        selected_model_path_ = static_cast<int>(i);
+    const bool has_model_selection =
+        selected_model_path_ >= 0 &&
+        selected_model_path_ < static_cast<int>(model_paths.size());
+    if (has_model_selection) {
+      if (ImGui::Button(ICON_MD_DELETE " Remove")) {
+        model_paths.erase(model_paths.begin() + selected_model_path_);
+        selected_model_path_ =
+            model_paths.empty()
+                ? -1
+                : std::min(selected_model_path_,
+                           static_cast<int>(model_paths.size() - 1));
+        user_settings_->Save();
+      }
+    }
+
+    ImGui::Spacing();
+    ImGui::InputTextWithHint("##model_path_add", "Add folder path...",
+                             &new_model_path_);
+    if (ImGui::Button(ICON_MD_ADD " Add Path")) {
+      const std::string trimmed =
+          std::string(absl::StripAsciiWhitespace(new_model_path_));
+      if (!trimmed.empty() && AddUniquePath(&model_paths, trimmed)) {
+        user_settings_->Save();
+        new_model_path_.clear();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_FOLDER_OPEN " Browse")) {
+      const std::string folder =
+          util::FileDialogWrapper::ShowOpenFolderDialog();
+      if (!folder.empty() && AddUniquePath(&model_paths, folder)) {
+        user_settings_->Save();
+      }
+    }
+
+    ImGui::Spacing();
+    ImGui::Text(tr("%s Quick Add"), ICON_MD_BOLT);
+    ImGui::Separator();
+    const auto home_dir = util::PlatformPaths::GetHomeDirectory();
+    if (ImGui::Button(ICON_MD_HOME " Add ~/models")) {
+      if (!home_dir.empty() && home_dir != ".") {
+        if (AddUniquePath(&model_paths, (home_dir / "models").string())) {
+          user_settings_->Save();
+        }
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Add ~/.lmstudio/models"))) {
+      if (!home_dir.empty() && home_dir != ".") {
+        if (AddUniquePath(&model_paths,
+                          (home_dir / ".lmstudio" / "models").string())) {
+          user_settings_->Save();
+        }
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Add ~/.ollama/models"))) {
+      if (!home_dir.empty() && home_dir != ".") {
+        if (AddUniquePath(&model_paths,
+                          (home_dir / ".ollama" / "models").string())) {
+          user_settings_->Save();
+        }
       }
     }
   }
-  ImGui::EndChild();
 
-  const bool has_model_selection =
-      selected_model_path_ >= 0 &&
-      selected_model_path_ < static_cast<int>(model_paths.size());
-  if (has_model_selection) {
-    if (ImGui::Button(ICON_MD_DELETE " Remove")) {
-      model_paths.erase(model_paths.begin() + selected_model_path_);
-      selected_model_path_ =
-          model_paths.empty()
-              ? -1
-              : std::min(selected_model_path_,
-                         static_cast<int>(model_paths.size() - 1));
+  if (ImGui::CollapsingHeader(tr("Parameters & Behavior"))) {
+    ImGui::SliderFloat(tr("Temperature"),
+                       &user_settings_->prefs().ai_temperature, 0.0f, 2.0f);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      user_settings_->Save();
+    }
+    ImGui::TextDisabled(tr("Higher = more creative"));
+
+    ImGui::SliderInt(tr("Max Tokens"), &user_settings_->prefs().ai_max_tokens,
+                     256, 8192);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      user_settings_->Save();
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Checkbox(tr("Proactive Suggestions"),
+                        &user_settings_->prefs().ai_proactive)) {
+      user_settings_->Save();
+    }
+
+    if (ImGui::Checkbox(tr("Auto-Learn Preferences"),
+                        &user_settings_->prefs().ai_auto_learn)) {
+      user_settings_->Save();
+    }
+
+    if (ImGui::Checkbox(tr("Enable Vision"),
+                        &user_settings_->prefs().ai_multimodal)) {
+      user_settings_->Save();
+    }
+
+    const char* log_levels[] = {"Debug", "Info", "Warning", "Error", "Fatal"};
+    if (ImGui::Combo(tr("Log Level"), &user_settings_->prefs().log_level,
+                     log_levels, IM_ARRAYSIZE(log_levels))) {
+      // Apply log level logic here if needed
       user_settings_->Save();
     }
   }
 
-  ImGui::Spacing();
-  ImGui::InputTextWithHint("##model_path_add", "Add folder path...",
-                           &new_model_path_);
-  if (ImGui::Button(ICON_MD_ADD " Add Path")) {
-    const std::string trimmed =
-        std::string(absl::StripAsciiWhitespace(new_model_path_));
-    if (!trimmed.empty() && AddUniquePath(&model_paths, trimmed)) {
-      user_settings_->Save();
-      new_model_path_.clear();
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_FOLDER_OPEN " Browse")) {
-    const std::string folder = util::FileDialogWrapper::ShowOpenFolderDialog();
-    if (!folder.empty() && AddUniquePath(&model_paths, folder)) {
+  if (ImGui::CollapsingHeader(tr("Legacy Provider Defaults"))) {
+    const char* providers[] = {"Ollama (Local)", "Gemini (Cloud)",
+                               "Mock (Testing)"};
+    if (ImGui::Combo("##Provider", &prefs.ai_provider, providers,
+                     IM_ARRAYSIZE(providers))) {
       user_settings_->Save();
     }
-  }
-
-  ImGui::Spacing();
-  ImGui::Text(tr("%s Quick Add"), ICON_MD_BOLT);
-  ImGui::Separator();
-  const auto home_dir = util::PlatformPaths::GetHomeDirectory();
-  if (ImGui::Button(ICON_MD_HOME " Add ~/models")) {
-    if (!home_dir.empty() && home_dir != ".") {
-      if (AddUniquePath(&model_paths, (home_dir / "models").string())) {
-        user_settings_->Save();
-      }
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(tr("Add ~/.lmstudio/models"))) {
-    if (!home_dir.empty() && home_dir != ".") {
-      if (AddUniquePath(&model_paths,
-                        (home_dir / ".lmstudio" / "models").string())) {
-        user_settings_->Save();
-      }
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(tr("Add ~/.ollama/models"))) {
-    if (!home_dir.empty() && home_dir != ".") {
-      if (AddUniquePath(&model_paths,
-                        (home_dir / ".ollama" / "models").string())) {
-        user_settings_->Save();
-      }
-    }
-  }
-
-  ImGui::Spacing();
-  ImGui::Text(tr("%s Parameters"), ICON_MD_TUNE);
-  ImGui::Separator();
-
-  ImGui::SliderFloat(tr("Temperature"), &user_settings_->prefs().ai_temperature,
-                     0.0f, 2.0f);
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    user_settings_->Save();
-  }
-  ImGui::TextDisabled(tr("Higher = more creative"));
-
-  ImGui::SliderInt(tr("Max Tokens"), &user_settings_->prefs().ai_max_tokens,
-                   256, 8192);
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    user_settings_->Save();
-  }
-
-  ImGui::Spacing();
-  ImGui::Text(tr("%s Behavior"), ICON_MD_PSYCHOLOGY);
-  ImGui::Separator();
-
-  if (ImGui::Checkbox(tr("Proactive Suggestions"),
-                      &user_settings_->prefs().ai_proactive)) {
-    user_settings_->Save();
-  }
-
-  if (ImGui::Checkbox(tr("Auto-Learn Preferences"),
-                      &user_settings_->prefs().ai_auto_learn)) {
-    user_settings_->Save();
-  }
-
-  if (ImGui::Checkbox(tr("Enable Vision"),
-                      &user_settings_->prefs().ai_multimodal)) {
-    user_settings_->Save();
-  }
-
-  ImGui::Spacing();
-  ImGui::Text(tr("%s Logging"), ICON_MD_TERMINAL);
-  ImGui::Separator();
-
-  const char* log_levels[] = {"Debug", "Info", "Warning", "Error", "Fatal"};
-  if (ImGui::Combo(tr("Log Level"), &user_settings_->prefs().log_level,
-                   log_levels, IM_ARRAYSIZE(log_levels))) {
-    // Apply log level logic here if needed
-    user_settings_->Save();
   }
 }
 
@@ -2371,7 +2378,8 @@ void SettingsPanel::DrawPanelShortcuts() {
             editing_card_id_.clear();
           }
         } else {
-          if (ImGui::Button(display_shortcut.c_str(), ImVec2(120, 0))) {
+          if (ImGui::Button(display_shortcut.c_str(),
+                            ImVec2(gui::ScaledPx(120.0f), 0.0f))) {
             is_editing_shortcut_ = true;
             editing_card_id_ = card.card_id;
             strncpy(shortcut_edit_buffer_, current_shortcut.c_str(),
@@ -2531,7 +2539,9 @@ void SettingsPanel::DrawPatchList(const std::string& folder) {
   }
 
   // Use a child region for scrolling
-  float available_height = std::min(200.0f, patches.size() * 25.0f + 10.0f);
+  float available_height =
+      std::min(gui::ScaledPx(200.0f),
+               patches.size() * gui::ScaledPx(25.0f) + gui::ScaledPx(10.0f));
   if (ImGui::BeginChild("##PatchList", ImVec2(0, available_height),
                         ImGuiChildFlags_Borders)) {
     for (auto* patch : patches) {
