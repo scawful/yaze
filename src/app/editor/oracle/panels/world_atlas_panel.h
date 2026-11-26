@@ -66,6 +66,10 @@ class WorldAtlasPanel : public WindowContent {
   void Draw(bool* p_open) override;
   void OnClose() override;
 
+  // Pure responsive sizing helpers for canvas headers and tile badges.
+  static float ComputeCanvasHeaderFontSize(float base_font_size, float zoom);
+  static ImVec2 ComputeBadgeSize(const ImVec2& text_size, float base_font_size);
+
   // Test & programmatic helpers
   void LoadFromDirectory(const std::filesystem::path& dir);
   const PlanningBoardSnapshot& snapshot() const { return snapshot_; }
@@ -138,7 +142,9 @@ class WorldAtlasPanel : public WindowContent {
                          float* sx_out, float* sy_out) const;
 
   void DrawToolbar();
-  void DrawLayerBar();
+  void DrawLayersPopover();
+  void DrawWorkflowMenuPopup();
+  void DrawOptionsPopup();
   void DrawCanvas();
   void DrawInspector();
   void DrawPinComposerModal();

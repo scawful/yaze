@@ -110,6 +110,17 @@ class ItemProgressionPanel : public WindowContent {
     std::vector<NavigationTarget> targets;
   };
 
+  struct BoardTypography {
+    float title_px = 14.0f;
+    float body_px = 13.0f;
+    float caption_px = 11.0f;
+  };
+
+  // Pure responsive font helper for canvas boards: preserves readable
+  // typography across 0.9x-1.5x UI scale and canvas zoom levels.
+  static BoardTypography ComputeBoardTypography(float base_font_size,
+                                                float zoom);
+
   // Helpers exposed for unit testing / external control
   void LoadFromDirectory(const std::filesystem::path& dir);
   const PlanningBoardSnapshot& snapshot() const { return snapshot_; }
@@ -152,6 +163,9 @@ class ItemProgressionPanel : public WindowContent {
   void DrawInlineIcon(const std::string& icon_key, float size_px) const;
 
   void DrawToolbar();
+  void DrawWorkflowMenuPopup();
+  void DrawOptionsPopup();
+  void DrawKindChipsRow();
   void DrawPhaseBeatsView();
   void DrawLanesView();
   void DrawLaddersView();
@@ -187,21 +201,22 @@ class ItemProgressionPanel : public WindowContent {
   KindFilter kind_filter_ = KindFilter::kAll;
   std::string search_query_;
   bool show_open_calls_ = false;
+  bool show_kind_chips_ = false;
   bool show_early_ghosts_ = true;
   bool show_hover_details_ = false;
 
-  // Graph view camera states
-  float phase_zoom_ = 0.85f;
-  ImVec2 phase_pan_{12.0f, 12.0f};
-  bool phase_fit_pending_ = true;
+  // Graph view camera states (readable 1.0x default; Fit zooms to all bounds)
+  float phase_zoom_ = 0.95f;
+  ImVec2 phase_pan_{16.0f, 16.0f};
+  bool phase_fit_pending_ = false;
 
-  float ladder_zoom_ = 0.90f;
-  ImVec2 ladder_pan_{12.0f, 12.0f};
-  bool ladder_fit_pending_ = true;
+  float ladder_zoom_ = 0.95f;
+  ImVec2 ladder_pan_{16.0f, 16.0f};
+  bool ladder_fit_pending_ = false;
 
   float story_zoom_ = 0.95f;
   ImVec2 story_pan_{16.0f, 16.0f};
-  bool story_fit_pending_ = true;
+  bool story_fit_pending_ = false;
 
   // Quests & Schedules filters
   std::string quest_category_filter_ = "all";

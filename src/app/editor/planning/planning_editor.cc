@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 
 #include "absl/strings/ascii.h"
@@ -30,6 +31,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
@@ -133,6 +135,123 @@ std::string DaysUntil(const std::string& date) {
   return absl::StrFormat("%d days left", days);
 }
 
+// "2026-11-16" -> "Nov 16"; anything else is returned unchanged.
+std::string ShortDate(const std::string& date) {
+  absl::Time t;
+  std::string error;
+  if (date.empty() ||
+      !absl::ParseTime("%Y-%m-%d", date, absl::UTCTimeZone(), &t, &error)) {
+    return date.empty() ? "?" : date;
+  }
+  return absl::FormatTime("%b %d", t, absl::UTCTimeZone());
+}
+
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float ButtonWidth(const char* label) {
+  const float em = EmSize();
+  return ImGui::CalcTextSize(label, nullptr, true).x + em * 1.15f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
+bool CompactButton(const char* label) {
+  const float em = EmSize();
+  gui::StyleVarGuard vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.55f, em * 0.24f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.32f},
+  });
+  return ImGui::Button(label);
+}
+
+bool ChipButton(const char* label, bool active, const ImVec4& tint) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 surface = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 fill = active ? tint : ImVec4(tint.x, tint.y, tint.z, 0.16f);
+  const ImVec4 composite = active ? fill : gui::CompositeColor(fill, surface);
+  gui::StyleColorGuard colors({
+      {ImGuiCol_Button, active ? fill : surface},
+      {ImGuiCol_ButtonHovered,
+       ImVec4(tint.x, tint.y, tint.z, active ? 0.92f : 0.30f)},
+      {ImGuiCol_ButtonActive, tint},
+      {ImGuiCol_Border, ImVec4(tint.x, tint.y, tint.z, 0.65f)},
+      {ImGuiCol_Text, gui::TextColorForFill(composite, text_primary, bg)},
+  });
+  gui::StyleVarGuard vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.58f, em * 0.24f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.38f},
+      {ImGuiStyleVar_FrameBorderSize, 1.0f},
+  });
+  return ImGui::Button(label);
+}
+
+void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.92f)
+                            : ImVec4(accent.x, accent.y, accent.z, 0.20f);
+  const ImVec4 composite = gui::CompositeColor(fill, bg);
+  const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
+
+  const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, true);
+  const float pad_x = em * 0.50f;
+  const float pad_y = em * 0.18f;
+  const ImVec2 size(ts.x + pad_x * 2.0f, ts.y + pad_y * 2.0f);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(size);
+  if (ImGui::IsRectVisible(p0, ImVec2(p0.x + size.x, p0.y + size.y))) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float rounding = em * 0.45f;
+    draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                        ImGui::ColorConvertFloat4ToU32(fill), rounding);
+    draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                  ImGui::ColorConvertFloat4ToU32(
+                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
+                  rounding, 0, 1.0f);
+    draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
+                  ImGui::ColorConvertFloat4ToU32(fg), text);
+  }
+}
+
+ImVec4 PillColorForButtonType(gui::ButtonType type) {
+  switch (type) {
+    case gui::ButtonType::Success:
+      return gui::GetSuccessColor();
+    case gui::ButtonType::Warning:
+      return gui::GetWarningColor();
+    case gui::ButtonType::Error:
+      return gui::GetErrorColor();
+    case gui::ButtonType::Info:
+      return gui::GetInfoColor();
+    default:
+      return gui::ConvertColorToImVec4(
+          gui::ThemeManager::Get().GetCurrentTheme().text_secondary);
+  }
+}
+
 std::string JoinTargets(const std::vector<std::string>& targets) {
   return absl::StrJoin(targets, ", ");
 }
@@ -225,6 +344,62 @@ std::vector<int> FilterPlanningQueueItems(
     out.push_back(static_cast<int>(i));
   }
   return out;
+}
+
+std::vector<PlanRouteGroupSummary> SummarizeRouteGroups(
+    const core::ProjectPlan& plan) {
+  std::vector<PlanRouteGroupSummary> groups;
+  std::unordered_map<std::string, size_t> group_of_step;
+  for (size_t i = 0; i < plan.route_steps.size(); ++i) {
+    const auto& step = plan.route_steps[i];
+    auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& g) {
+      return g.group == step.group;
+    });
+    if (it == groups.end()) {
+      groups.push_back({step.group, {}, 0, 0});
+      it = groups.end() - 1;
+    }
+    it->step_indices.push_back(static_cast<int>(i));
+    group_of_step[step.id] = static_cast<size_t>(it - groups.begin());
+  }
+  for (const auto& item : plan.route_items) {
+    auto it = group_of_step.find(item.step);
+    if (it == group_of_step.end()) {
+      continue;
+    }
+    auto& group = groups[it->second];
+    ++group.items_total;
+    if (item.status == "implemented") {
+      ++group.items_implemented;
+    }
+  }
+  return groups;
+}
+
+int MilestoneIndexForDate(const core::ProjectPlan& plan,
+                          std::string_view today) {
+  for (size_t i = 0; i < plan.milestones.size(); ++i) {
+    const auto& m = plan.milestones[i];
+    if (!m.start.empty() && !m.end.empty() && m.start <= today &&
+        today <= m.end) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+bool RouteStepMatches(const core::PlanRouteStep& step, std::string_view query) {
+  const std::string_view q = absl::StripAsciiWhitespace(query);
+  if (q.empty()) {
+    return true;
+  }
+  for (const std::string* field :
+       {&step.code, &step.title, &step.group, &step.kind, &step.note}) {
+    if (absl::StrContainsIgnoreCase(*field, q)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 absl::Status ValidateStepIdEdit(const core::ProjectPlan& plan,
@@ -402,19 +577,72 @@ void PlanningEditor::DrawNoPlan() {
   }
 }
 
-bool PlanningEditor::DrawPlanHeader() {
+void PlanningEditor::DrawWorkflowPanelsPopup(const char* current_id) {
+  if (!ImGui::BeginPopup("##planning_panels_popup")) {
+    return;
+  }
+  struct PanelItem {
+    const char* icon;
+    const char* label;
+    const char* window_id;
+    const char* board_display_name;
+  };
+  static constexpr PanelItem kPanels[] = {
+      {ICON_MD_DASHBOARD, "Plan Overview", "planning.overview", nullptr},
+      {ICON_MD_ROUTE, "Route", "planning.route", nullptr},
+      {ICON_MD_ASSIGNMENT, "Queue & Ops", "planning.ops", nullptr},
+      {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression",
+       "Item Progression"},
+      {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas", "World Atlas"},
+      {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph",
+       nullptr},
+      {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard",
+       nullptr},
+      {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation", nullptr},
+      {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector", nullptr},
+      {ICON_MD_STICKY_NOTE_2, "Annotations", "oracle.annotations", nullptr},
+      {ICON_MD_COLLECTIONS_BOOKMARK, "Sheet Browser",
+       "graphics.sheet_browser_v2", nullptr},
+      {ICON_MD_COLLECTIONS, "Project Assets", "graphics.project_assets",
+       nullptr},
+  };
+  for (const auto& p : kPanels) {
+    if (current_id != nullptr && std::string_view(current_id) == p.window_id) {
+      continue;
+    }
+    const std::string item_lbl = absl::StrFormat("%s %s", p.icon, p.label);
+    if (ImGui::MenuItem(item_lbl.c_str())) {
+      if (std::string_view(p.window_id) == "graphics.sheet_browser_v2") {
+        RequestCatalogTileBrowserFocus({});
+      }
+      OpenWorkflowPanel(p.window_id);
+    }
+    if (p.board_display_name != nullptr) {
+      const std::string pop_lbl =
+          absl::StrFormat("   " ICON_MD_OPEN_IN_NEW " Pop Out %s", p.label);
+      if (ImGui::MenuItem(pop_lbl.c_str())) {
+        OpenOrPopOutBoardWindow(p.board_display_name, true);
+      }
+    }
+  }
+  ImGui::EndPopup();
+}
+
+bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
   (void)SyncWithProject();
-  EnsureBoardSnapshotFresh();
-  EnsureOpsSnapshotFresh();
+  if (show_board_actions) {
+    EnsureBoardSnapshotFresh();
+    EnsureOpsSnapshotFresh();
+  }
   if (!plan_) {
     DrawNoPlan();
     return false;
   }
-  ImGui::TextDisabled("%s", plan_path_.c_str());
-  ImGui::SameLine();
+
+  const float em = EmSize();
   {
     gui::DisabledScope save_disabled(!dirty_);
-    if (ImGui::SmallButton(ICON_MD_SAVE " Save plan")) {
+    if (CompactButton(ICON_MD_SAVE " Save")) {
       absl::Status status = Save();
       if (dependencies_.toast_manager) {
         dependencies_.toast_manager->Show(
@@ -423,8 +651,12 @@ bool PlanningEditor::DrawPlanHeader() {
       }
     }
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Reload")) {
+  if (!dirty_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("No unsaved plan edits");
+  }
+
+  SameLineIfFits(ButtonWidth(ICON_MD_REFRESH " Reload"));
+  if (CompactButton(ICON_MD_REFRESH " Reload")) {
     if (dirty_) {
       ImGui::OpenPopup("Discard plan edits?");
     } else {
@@ -448,129 +680,291 @@ bool PlanningEditor::DrawPlanHeader() {
     }
     ImGui::EndPopup();
   }
-  if (dirty_) {
-    ImGui::SameLine();
-    gui::ColoredText("unsaved", gui::GetModifiedColor());
+
+  const char* status_text =
+      dirty_ ? ICON_MD_EDIT " Unsaved" : ICON_MD_CHECK " Saved";
+  SameLineIfFits(ImGui::CalcTextSize(status_text).x + em * 1.1f);
+  DrawPillBadge(status_text,
+                dirty_ ? gui::GetModifiedColor() : gui::GetSuccessColor());
+
+  SameLineIfFits(ImGui::GetFrameHeight());
+  if (gui::CenteredIconButton(ICON_MD_FOLDER_OPEN "##CopyPlanPath",
+                              ImGui::GetFrameHeight())) {
+    ImGui::SetClipboardText(plan_path_.c_str());
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show("Plan file path copied",
+                                        ToastType::kInfo);
+    }
   }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Plan file (click to copy):\n%s", plan_path_.c_str());
+  }
+
+  if (show_board_actions) {
+    SameLineIfFits(ButtonWidth(ICON_MD_TIMELINE " Progression") +
+                   ImGui::GetFrameHeight());
+    if (CompactButton(ICON_MD_TIMELINE " Progression")) {
+      OpenOrPopOutBoardWindow("Item Progression", false);
+    }
+    ImGui::SameLine(0.0f, em * 0.25f);
+    if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##PopOutProg",
+                                ImGui::GetFrameHeight())) {
+      OpenOrPopOutBoardWindow("Item Progression", true);
+    }
+    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+      ImGui::SetTooltip("Pop out Item Progression");
+    }
+
+    SameLineIfFits(ButtonWidth(ICON_MD_PUBLIC " Atlas") +
+                   ImGui::GetFrameHeight());
+    if (CompactButton(ICON_MD_PUBLIC " Atlas")) {
+      OpenOrPopOutBoardWindow("World Atlas", false);
+    }
+    ImGui::SameLine(0.0f, em * 0.25f);
+    if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##PopOutAtlas",
+                                ImGui::GetFrameHeight())) {
+      OpenOrPopOutBoardWindow("World Atlas", true);
+    }
+    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+      ImGui::SetTooltip("Pop out World Atlas");
+    }
+  }
+
+  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Panels"));
+  if (CompactButton(ICON_MD_APPS " Panels")) {
+    ImGui::OpenPopup("##planning_panels_popup");
+  }
+  DrawWorkflowPanelsPopup(show_board_actions ? "planning.overview"
+                                             : "planning.route");
+
+  if (show_board_actions) {
+    SameLineIfFits(ButtonWidth(ICON_MD_TUNE " View"));
+    if (CompactButton(ICON_MD_TUNE " View##PlanViewOpts")) {
+      ImGui::OpenPopup("##plan_view_opts");
+    }
+    if (ImGui::BeginPopup("##plan_view_opts")) {
+      ImGui::Checkbox("Hover details (Alt)##PlanningOverviewHover",
+                      &show_hover_details_);
+      ImGui::EndPopup();
+    }
+  }
+
   if (!save_error_.empty()) {
     gui::ColoredTextF(gui::GetErrorColor(), "%s", save_error_.c_str());
   }
 
-  // Quick board actions + summary counters
-  if (ImGui::SmallButton(ICON_MD_TIMELINE " Item Progression")) {
-    OpenOrPopOutBoardWindow("Item Progression", false);
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Pop Out Progression")) {
-    OpenOrPopOutBoardWindow("Item Progression", true);
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_PUBLIC " World Atlas")) {
-    OpenOrPopOutBoardWindow("World Atlas", false);
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Pop Out Atlas")) {
-    OpenOrPopOutBoardWindow("World Atlas", true);
-  }
-
-  int open_items_count = 0;
-  for (const auto& item : plan_->route_items) {
-    const std::string st = absl::AsciiStrToLower(item.status);
-    if (st != "implemented" && st != "done" && st != "dropped") {
-      ++open_items_count;
-    }
-  }
-  int open_calls_count = 0;
-  if (board_snapshot_) {
-    for (const auto& e : board_snapshot_->entries) {
-      if (e.is_open) {
+  if (show_board_actions) {
+    int open_items_count = 0;
+    for (const auto& item : plan_->route_items) {
+      const std::string st = absl::AsciiStrToLower(item.status);
+      if (st != "implemented" && st != "done" && st != "dropped") {
         ++open_items_count;
       }
     }
-    open_calls_count = static_cast<int>(board_snapshot_->open_calls.size());
-  }
-  const core::HackManifest* manifest =
-      (project() != nullptr && project()->hack_manifest.loaded())
-          ? &project()->hack_manifest
-          : nullptr;
-  const auto pending_targets = CollectPendingMapsAndRooms(
-      board_snapshot_.get(), plan_ ? &(*plan_) : nullptr,
-      ops_snapshot_ ? &(*ops_snapshot_) : nullptr, manifest);
+    int open_calls_count = 0;
+    if (board_snapshot_) {
+      for (const auto& e : board_snapshot_->entries) {
+        if (e.is_open) {
+          ++open_items_count;
+        }
+      }
+      open_calls_count = static_cast<int>(board_snapshot_->open_calls.size());
+    }
+    const core::HackManifest* manifest =
+        (project() != nullptr && project()->hack_manifest.loaded())
+            ? &project()->hack_manifest
+            : nullptr;
+    const auto pending_targets = CollectPendingMapsAndRooms(
+        board_snapshot_.get(), plan_ ? &(*plan_) : nullptr,
+        ops_snapshot_ ? &(*ops_snapshot_) : nullptr, manifest);
 
-  ImGui::SameLine();
-  gui::StatusBadge(absl::StrFormat("Open Items: %d", open_items_count).c_str(),
-                   open_items_count > 0 ? gui::ButtonType::Warning
-                                        : gui::ButtonType::Success);
-  ImGui::SameLine();
-  gui::StatusBadge(
-      absl::StrFormat("Open Calls: %d", open_calls_count).c_str(),
-      open_calls_count > 0 ? gui::ButtonType::Info : gui::ButtonType::Default);
-  ImGui::SameLine();
-  gui::StatusBadge(
-      absl::StrFormat("Pending Maps/Rooms: %zu", pending_targets.size())
-          .c_str(),
-      pending_targets.empty() ? gui::ButtonType::Success
-                              : gui::ButtonType::Warning);
+    const std::string items_lbl =
+        absl::StrFormat("Open Items: %d", open_items_count);
+    DrawPillBadge(items_lbl.c_str(), open_items_count > 0
+                                         ? gui::GetWarningColor()
+                                         : gui::GetSuccessColor());
+
+    const std::string calls_lbl =
+        absl::StrFormat("Open Calls: %d", open_calls_count);
+    SameLineIfFits(ImGui::CalcTextSize(calls_lbl.c_str()).x + em * 1.1f);
+    DrawPillBadge(calls_lbl.c_str(), open_calls_count > 0
+                                         ? gui::GetInfoColor()
+                                         : gui::GetDisabledColor());
+
+    const std::string pending_lbl = absl::StrFormat(
+        ICON_MD_MAP " Pending Targets: %zu", pending_targets.size());
+    SameLineIfFits(ButtonWidth(pending_lbl.c_str()));
+    if (ChipButton(pending_lbl.c_str(), expand_pending_hub_,
+                   pending_targets.empty() ? gui::GetSuccessColor()
+                                           : gui::GetWarningColor())) {
+      expand_pending_hub_ = !expand_pending_hub_;
+    }
+  }
 
   return plan_.has_value();
 }
 
 void PlanningEditor::DrawOverview() {
-  if (!DrawPlanHeader()) {
+  if (!DrawPlanHeader(/*show_board_actions=*/true)) {
     return;
   }
-  DrawWorkflowPanelStrip("planning.overview");
-  DrawHoverDetailsToggle(&show_hover_details_, "##PlanningOverviewHover");
   ImGui::Separator();
   if (!plan_->title.empty()) {
+    gui::FontScope title_font(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
     ImGui::TextUnformatted(plan_->title.c_str());
   }
   if (!plan_->about.empty()) {
+    gui::StyleColorGuard about_col(
+        ImGuiCol_Text,
+        gui::ConvertColorToImVec4(
+            gui::ThemeManager::Get().GetCurrentTheme().text_secondary));
     ImGui::TextWrapped("%s", plan_->about.c_str());
   }
-  ImGui::Separator();
-  DrawPendingMapsAndRoomsHub();
   DrawGoal();
   DrawMilestones();
   DrawRouteStrip();
   DrawDecisionQueue();
+  DrawPendingMapsAndRoomsHub();
   DrawAgentStatus();
   DrawReferences();
 }
 
 void PlanningEditor::DrawGoal() {
   auto& goal = plan_->goal;
+  const float em = EmSize();
   ImGui::SeparatorText(ICON_MD_FLAG " Goal");
-  ImGui::SetNextItemWidth(-1);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  gui::StyleColorGuard card_colors(
+      {{ImGuiCol_ChildBg, gui::ConvertColorToImVec4(theme.surface)},
+       {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+  gui::StyleVarGuard card_vars(
+      {{ImGuiStyleVar_ChildRounding, em * 0.45f},
+       {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.75f, em * 0.60f)}});
+  if (!ImGui::BeginChild(
+          "##goal_card", ImVec2(0.0f, 0.0f),
+          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+    ImGui::EndChild();
+    return;
+  }
+  const std::string left = DaysUntil(goal.due);
+  if (!editing_goal_) {
+    {
+      gui::FontScope goal_font(nullptr, ImGui::GetStyle().FontSizeBase * 1.15f);
+      ImGui::TextWrapped(
+          "%s", goal.title.empty() ? "No goal set" : goal.title.c_str());
+    }
+    if (!goal.due.empty()) {
+      ImGui::TextDisabled(ICON_MD_SCHEDULE " Due %s", goal.due.c_str());
+      if (!left.empty()) {
+        const ImVec4 col = absl::StrContains(left, "past")
+                               ? gui::GetErrorColor()
+                               : gui::GetInfoColor();
+        SameLineIfFits(ImGui::CalcTextSize(left.c_str()).x + em * 1.1f);
+        DrawPillBadge(left.c_str(), col);
+      }
+    }
+    if (!goal.detail.empty()) {
+      ImGui::TextWrapped("%s", goal.detail.c_str());
+    }
+    if (CompactButton(ICON_MD_EDIT " Edit goal")) {
+      editing_goal_ = true;
+    }
+    ImGui::EndChild();
+    return;
+  }
+
+  ImGui::SetNextItemWidth(-1.0f);
   if (ImGui::InputTextWithHint("##goal_title", "What this push delivers",
                                &goal.title)) {
     MarkDirty();
   }
-  ImGui::SetNextItemWidth(120);
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, em * 9.5f));
   if (ImGui::InputTextWithHint("##goal_due", "YYYY-MM-DD", &goal.due)) {
     MarkDirty();
   }
-  const std::string left = DaysUntil(goal.due);
   if (!left.empty()) {
-    ImGui::SameLine();
+    SameLineIfFits(ImGui::CalcTextSize(left.c_str()).x);
     ImGui::TextDisabled("%s", left.c_str());
   }
-  if (ImGui::InputTextMultiline("##goal_detail", &goal.detail,
-                                ImVec2(-1, ImGui::GetTextLineHeight() * 3))) {
+  if (ImGui::InputTextMultiline(
+          "##goal_detail", &goal.detail,
+          ImVec2(-1.0f, ImGui::GetTextLineHeight() * 4.5f))) {
     MarkDirty();
   }
+  if (CompactButton(ICON_MD_CHECK " Done editing")) {
+    editing_goal_ = false;
+  }
+  ImGui::EndChild();
 }
 
 void PlanningEditor::DrawMilestones() {
+  const float em = EmSize();
   ImGui::SeparatorText(ICON_MD_TIMELINE " Milestones");
-  const core::PlanMilestone* current = plan_->CurrentMilestone(Today());
-  if (current) {
-    gui::ColoredTextF(gui::GetInfoColor(), "Now: %s", current->title.c_str());
-    if (!current->detail.empty()) {
-      ImGui::TextWrapped("%s", current->detail.c_str());
+  const std::string today = Today();
+  const int now_index = MilestoneIndexForDate(*plan_, today);
+  if (!plan_->milestones.empty() &&
+      ImGui::BeginTable(
+          "##milestone_view", 3,
+          ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("milestone", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("dates", ImGuiTableColumnFlags_WidthFixed,
+                            em * 9.5f);
+    ImGui::TableSetupColumn("status", ImGuiTableColumnFlags_WidthFixed,
+                            em * 6.5f);
+    for (size_t i = 0; i < plan_->milestones.size(); ++i) {
+      const auto& m = plan_->milestones[i];
+      const bool is_now = static_cast<int>(i) == now_index;
+      const bool done = m.status == "done";
+      ImGui::TableNextRow();
+      if (is_now) {
+        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1,
+                               ImGui::GetColorU32(ImGuiCol_Header));
+      }
+      ImGui::TableNextColumn();
+      if (done) {
+        gui::ColoredText(ICON_MD_CHECK_CIRCLE, gui::GetSuccessColor());
+      } else if (is_now) {
+        gui::ColoredText(ICON_MD_PLAY_CIRCLE, gui::GetInfoColor());
+      } else {
+        ImGui::TextDisabled(ICON_MD_RADIO_BUTTON_UNCHECKED);
+      }
+      ImGui::SameLine();
+      if (done) {
+        ImGui::TextDisabled("%s", m.title.c_str());
+      } else {
+        ImGui::TextWrapped("%s", m.title.c_str());
+      }
+      if (is_now) {
+        ImGui::SameLine();
+        DrawPillBadge("now", gui::GetInfoColor());
+      }
+      ImGui::TableNextColumn();
+      ImGui::TextDisabled("%s - %s", ShortDate(m.start).c_str(),
+                          ShortDate(m.end).c_str());
+      ImGui::TableNextColumn();
+      const bool stale_active =
+          m.status == "active" && !m.end.empty() && m.end < today;
+      if (stale_active) {
+        gui::ColoredText(ICON_MD_WARNING " active", gui::GetWarningColor());
+        if (ImGui::IsItemHovered() &&
+            ShouldShowHoverDetails(show_hover_details_)) {
+          ImGui::SetTooltip(
+              "Still marked active, but ended %s.\nSet to done in Edit "
+              "milestones.",
+              m.end.c_str());
+        }
+      } else {
+        gui::ColoredText(m.status.empty() ? "-" : m.status.c_str(),
+                         StatusColor(m.status));
+      }
     }
+    ImGui::EndTable();
   }
-  if (!ImGui::TreeNode("##milestones", "All milestones (%zu)",
+  if (now_index >= 0 && !plan_->milestones[now_index].detail.empty()) {
+    ImGui::TextWrapped("%s", plan_->milestones[now_index].detail.c_str());
+  }
+  if (!ImGui::TreeNode("##milestones", ICON_MD_EDIT " Edit milestones (%zu)",
                        plan_->milestones.size())) {
     return;
   }
@@ -581,40 +975,40 @@ void PlanningEditor::DrawMilestones() {
         gui::ColumnLabel(tr("Milestone"), "milestone").c_str(),
         ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Start"), "start").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 90);
+                            ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("End"), "end").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 90);
+                            ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 110);
+                            ImGuiTableColumnFlags_WidthFixed, em * 8.5f);
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < plan_->milestones.size(); ++i) {
       auto& m = plan_->milestones[i];
       gui::IdScope row_id(static_cast<int>(i));
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
-      ImGui::SetNextItemWidth(-1);
+      ImGui::SetNextItemWidth(-1.0f);
       if (ImGui::InputText("##title", &m.title)) {
         MarkDirty();
       }
       ImGui::TableNextColumn();
-      ImGui::SetNextItemWidth(-1);
+      ImGui::SetNextItemWidth(-1.0f);
       if (ImGui::InputText("##start", &m.start)) {
         MarkDirty();
       }
       ImGui::TableNextColumn();
-      ImGui::SetNextItemWidth(-1);
+      ImGui::SetNextItemWidth(-1.0f);
       if (ImGui::InputText("##end", &m.end)) {
         MarkDirty();
       }
       ImGui::TableNextColumn();
-      ImGui::SetNextItemWidth(-1);
+      ImGui::SetNextItemWidth(-1.0f);
       if (StatusCombo("##status", &m.status, kMilestoneStatuses)) {
         MarkDirty();
       }
     }
     ImGui::EndTable();
   }
-  if (ImGui::SmallButton(ICON_MD_ADD " Milestone")) {
+  if (CompactButton(ICON_MD_ADD " Milestone")) {
     core::PlanMilestone m;
     m.id = plan_->NewMilestoneId();
     m.title = "New milestone";
@@ -626,65 +1020,121 @@ void PlanningEditor::DrawMilestones() {
 }
 
 void PlanningEditor::DrawRouteStrip() {
-  ImGui::SeparatorText(ICON_MD_ROUTE " Route");
+  const float em = EmSize();
+  ImGui::SeparatorText(ICON_MD_ROUTE " Route Progress");
   if (plan_->route_steps.empty()) {
     ImGui::TextDisabled("No route steps yet. Add them in the Route window.");
     return;
   }
-  ImGui::BeginChild("##route_strip",
-                    ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 1.6f),
-                    ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-  for (size_t i = 0; i < plan_->route_steps.size(); ++i) {
-    const auto& step = plan_->route_steps[i];
-    if (i > 0) {
-      ImGui::SameLine(0, 2);
-      ImGui::TextDisabled(ICON_MD_CHEVRON_RIGHT);
-      ImGui::SameLine(0, 2);
+
+  const auto groups = SummarizeRouteGroups(*plan_);
+  const float label_width = em * 10.5f;
+  const float count_width = em * 5.2f;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+  for (size_t g = 0; g < groups.size(); ++g) {
+    const auto& group = groups[g];
+    gui::IdScope group_id(static_cast<int>(g));
+    const bool has_selection =
+        std::find(group.step_indices.begin(), group.step_indices.end(),
+                  selected_step_) != group.step_indices.end();
+    if (has_selection) {
+      ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     }
-    gui::IdScope step_id(static_cast<int>(i));
-    const bool selected = selected_step_ == static_cast<int>(i);
-    {
-      std::optional<gui::StyleColorGuard> selected_guard;
-      if (selected) {
-        selected_guard.emplace(ImGuiCol_Button,
-                               ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    const bool open = ImGui::TreeNodeEx(
+        "##group", ImGuiTreeNodeFlags_AllowOverlap, "%s",
+        group.group.empty() ? "Ungrouped" : group.group.c_str());
+    const float bar_avail = ImGui::GetContentRegionAvail().x;
+    if (bar_avail > label_width + count_width + em * 4.0f) {
+      ImGui::SameLine(label_width);
+      ImGui::TextDisabled("%zu steps", group.step_indices.size());
+      ImGui::SameLine(label_width + count_width);
+    }
+    const float fraction =
+        group.items_total > 0
+            ? static_cast<float>(group.items_implemented) / group.items_total
+            : 0.0f;
+    const std::string overlay =
+        group.items_total > 0
+            ? absl::StrFormat("%d / %d items", group.items_implemented,
+                              group.items_total)
+            : std::string("no items");
+    ImGui::ProgressBar(fraction, ImVec2(-1.0f, 0.0f), overlay.c_str());
+    if (!open) {
+      continue;
+    }
+
+    for (size_t k = 0; k < group.step_indices.size(); ++k) {
+      const int i = group.step_indices[k];
+      const auto& step = plan_->route_steps[i];
+      gui::IdScope step_id(i);
+      const std::string label = StepLabel(step);
+      if (k > 0) {
+        SameLineIfFits(ButtonWidth(label.c_str()));
       }
-      if (ImGui::Button(StepLabel(step).c_str())) {
-        selected_step_ = static_cast<int>(i);
+      const bool selected = selected_step_ == i;
+      if (ChipButton(label.c_str(), selected,
+                     selected ? accent_col : surface_col)) {
+        selected_step_ = selected ? -1 : i;
         selected_item_ = -1;
       }
+      if (ImGui::IsItemHovered() &&
+          ShouldShowHoverDetails(show_hover_details_)) {
+        ImGui::SetTooltip("%s\n%s", step.title.c_str(), step.note.c_str());
+      }
     }
-    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
-      ImGui::SetTooltip("%s\n%s", step.title.c_str(), step.note.c_str());
-    }
+    ImGui::TreePop();
   }
-  ImGui::EndChild();
+
   if (selected_step_ >= 0 &&
       selected_step_ < static_cast<int>(plan_->route_steps.size())) {
     const auto& step = plan_->route_steps[selected_step_];
-    ImGui::Text("%s", step.title.c_str());
-    if (!step.note.empty()) {
-      ImGui::TextWrapped("%s", step.note.c_str());
+    gui::StyleColorGuard card_colors(
+        {{ImGuiCol_ChildBg, surface_col},
+         {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+    gui::StyleVarGuard card_vars(
+        {{ImGuiStyleVar_ChildRounding, em * 0.40f},
+         {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.65f, em * 0.50f)}});
+    if (ImGui::BeginChild(
+            "##selected_step_card", ImVec2(0.0f, 0.0f),
+            ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+      ImGui::Text("%s", step.title.c_str());
+      if (!step.note.empty()) {
+        ImGui::TextWrapped("%s", step.note.c_str());
+      }
+      DrawTargets(step.targets, "strip");
+      DrawAgentObservation("step:" + step.id);
+      for (const auto* item : plan_->ItemsAtStep(step.id)) {
+        ImGui::BulletText("%s", item->name.c_str());
+        SameLineIfFits(ImGui::CalcTextSize(item->status.c_str()).x);
+        gui::ColoredText(item->status.c_str(), StatusColor(item->status));
+      }
     }
-    DrawTargets(step.targets, "strip");
-    DrawAgentObservation("step:" + step.id);
-    for (const auto* item : plan_->ItemsAtStep(step.id)) {
-      ImGui::BulletText("%s", item->name.c_str());
-      ImGui::SameLine();
-      gui::ColoredText(item->status.c_str(), StatusColor(item->status));
-    }
+    ImGui::EndChild();
   }
 }
 
 void PlanningEditor::DrawDecisionQueue() {
+  const float em = EmSize();
   const auto open = plan_->OpenDecisions();
   ImGui::SeparatorText(
       absl::StrFormat(ICON_MD_CHECKLIST " Decisions (%zu open)", open.size())
           .c_str());
+  std::vector<size_t> open_indices;
+  std::vector<size_t> resolved_indices;
   for (size_t i = 0; i < plan_->decisions.size(); ++i) {
-    auto& d = plan_->decisions[i];
-    gui::IdScope decision_id(static_cast<int>(i));
-    const bool is_open = d.status.empty() || d.status == "open";
+    const auto& d = plan_->decisions[i];
+    if (d.status.empty() || d.status == "open") {
+      open_indices.push_back(i);
+    } else {
+      resolved_indices.push_back(i);
+    }
+  }
+
+  auto draw_decision_row = [&](size_t idx, bool is_open) {
+    auto& d = plan_->decisions[idx];
+    gui::IdScope decision_id(static_cast<int>(idx));
     std::string header = d.priority > 0
                              ? absl::StrFormat("%d. %s", d.priority, d.title)
                              : d.title;
@@ -703,13 +1153,14 @@ void PlanningEditor::DrawDecisionQueue() {
       if (!d.recommendation.empty()) {
         ImGui::TextWrapped("Recommendation: %s", d.recommendation.c_str());
       }
-      ImGui::SetNextItemWidth(120);
+      ImGui::SetNextItemWidth(
+          std::min(ImGui::GetContentRegionAvail().x * 0.5f, em * 9.5f));
       if (StatusCombo("Status", &d.status, kDecisionStatuses)) {
         MarkDirty();
       }
       if (ImGui::InputTextMultiline(
               "##answer", &d.answer,
-              ImVec2(-1, ImGui::GetTextLineHeight() * 3))) {
+              ImVec2(-1.0f, ImGui::GetTextLineHeight() * 3.0f))) {
         MarkDirty();
       }
       DrawTargets(d.targets, "decision");
@@ -719,8 +1170,20 @@ void PlanningEditor::DrawDecisionQueue() {
       DrawAgentObservation("decision:" + d.id);
       ImGui::TreePop();
     }
+  };
+
+  for (size_t idx : open_indices) {
+    draw_decision_row(idx, true);
   }
-  if (ImGui::SmallButton(ICON_MD_ADD " Decision")) {
+  if (!resolved_indices.empty() &&
+      ImGui::TreeNode("##resolved_decisions", "Resolved decisions (%zu)",
+                      resolved_indices.size())) {
+    for (size_t idx : resolved_indices) {
+      draw_decision_row(idx, false);
+    }
+    ImGui::TreePop();
+  }
+  if (CompactButton(ICON_MD_ADD " Decision")) {
     core::PlanDecision d;
     d.id = plan_->NewDecisionId();
     d.title = "New decision";
@@ -734,17 +1197,23 @@ void PlanningEditor::DrawReferences() {
   if (plan_->references.empty()) {
     return;
   }
-  ImGui::SeparatorText(ICON_MD_EVENT_NOTE " References");
+  const std::string header =
+      absl::StrFormat(ICON_MD_EVENT_NOTE " References (%zu)###PlanReferences",
+                      plan_->references.size());
+  if (!ImGui::CollapsingHeader(header.c_str())) {
+    return;
+  }
   for (size_t i = 0; i < plan_->references.size(); ++i) {
     const auto& r = plan_->references[i];
     gui::IdScope ref_id(static_cast<int>(i));
     ImGui::BulletText("%s", r.label.c_str());
     if (!r.author.empty() || !r.date.empty()) {
-      ImGui::SameLine();
+      SameLineIfFits(ImGui::CalcTextSize(r.author.c_str()).x +
+                     ImGui::CalcTextSize(r.date.c_str()).x + EmSize());
       ImGui::TextDisabled("%s %s", r.author.c_str(), r.date.c_str());
     }
     if (!r.path.empty()) {
-      ImGui::SameLine();
+      SameLineIfFits(ImGui::GetFrameHeight());
       if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyRefPath",
                                   ImGui::GetFrameHeight())) {
         ImGui::SetClipboardText(r.path.c_str());
@@ -758,9 +1227,12 @@ void PlanningEditor::DrawReferences() {
 }
 
 void PlanningEditor::DrawRoute() {
-  if (!DrawPlanHeader()) {
+  if (!DrawPlanHeader(/*show_board_actions=*/false)) {
     return;
   }
+  ImGui::Separator();
+  route_top_height_ = std::max(ImGui::GetFrameHeightWithSpacing() * 8.0f,
+                               ImGui::GetContentRegionAvail().y * 0.52f);
   if (ImGui::BeginTable(
           "##route_layout", 2,
           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
@@ -781,22 +1253,73 @@ void PlanningEditor::DrawRoute() {
 
 void PlanningEditor::DrawStepList() {
   auto& steps = plan_->route_steps;
-  ImGui::BeginChild("##step_list", ImVec2(0, 320));
+  const float em = EmSize();
+  ImGui::SetNextItemWidth(
+      step_search_.empty()
+          ? -1.0f
+          : std::max(em * 8.0f, ImGui::GetContentRegionAvail().x -
+                                    ImGui::GetFrameHeightWithSpacing()));
+  ImGui::InputTextWithHint("##step_search",
+                           ICON_MD_SEARCH " Filter steps (title, group, kind)",
+                           &step_search_);
+  if (!step_search_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearStepSearch",
+                                ImGui::GetFrameHeight())) {
+      step_search_.clear();
+    }
+  }
+  const bool filtering = !absl::StripAsciiWhitespace(step_search_).empty();
+  std::unordered_map<std::string, std::pair<int, int>> item_counts;
+  for (const auto& item : plan_->route_items) {
+    auto& count = item_counts[item.step];
+    count.second += 1;
+    if (item.status == "implemented") {
+      count.first += 1;
+    }
+  }
+  const float list_height =
+      std::max(ImGui::GetFrameHeightWithSpacing() * 4.5f,
+               route_top_height_ - ImGui::GetFrameHeightWithSpacing() * 2.5f);
+  ImGui::BeginChild("##step_list", ImVec2(0.0f, list_height),
+                    ImGuiChildFlags_Borders);
   std::string last_group;
   int move_from = -1;
   int move_to = -1;
+  int shown = 0;
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto& step = steps[i];
-    if (!step.group.empty() && step.group != last_group) {
+    if (!RouteStepMatches(step, step_search_)) {
+      continue;
+    }
+    ++shown;
+    if (!filtering && !step.group.empty() && step.group != last_group) {
       ImGui::SeparatorText(step.group.c_str());
       last_group = step.group;
     }
     gui::IdScope step_id(static_cast<int>(i));
-    if (ImGui::Selectable(absl::StrFormat("%zu. %s  %s", i + 1, StepLabel(step),
-                                          step.code.empty() ? "" : step.title)
-                              .c_str(),
-                          selected_step_ == static_cast<int>(i))) {
+    const float row_start = ImGui::GetCursorPosX();
+    const float row_width = ImGui::GetContentRegionAvail().x;
+    const std::string row_label = absl::StrFormat(
+        "%zu. %s%s%s", i + 1, StepLabel(step), step.code.empty() ? "" : "  ",
+        step.code.empty() ? "" : step.title);
+    if (ImGui::Selectable(row_label.c_str(),
+                          selected_step_ == static_cast<int>(i),
+                          ImGuiSelectableFlags_AllowOverlap)) {
       selected_step_ = static_cast<int>(i);
+    }
+    std::string right;
+    if (auto it = item_counts.find(step.id); it != item_counts.end()) {
+      right = absl::StrFormat("%d/%d", it->second.first, it->second.second);
+    }
+    if (!step.kind.empty()) {
+      right = right.empty() ? step.kind : step.kind + "  " + right;
+    }
+    const float right_w = ImGui::CalcTextSize(right.c_str()).x;
+    if (!right.empty() &&
+        row_width > ImGui::CalcTextSize(row_label.c_str()).x + right_w + em) {
+      ImGui::SameLine(row_start + row_width - right_w);
+      ImGui::TextDisabled("%s", right.c_str());
     }
     if (ImGui::BeginDragDropSource()) {
       const int index = static_cast<int>(i);
@@ -813,6 +1336,9 @@ void PlanningEditor::DrawStepList() {
       ImGui::EndDragDropTarget();
     }
   }
+  if (shown == 0) {
+    ImGui::TextDisabled("No steps match \"%s\"", step_search_.c_str());
+  }
   ImGui::EndChild();
   if (move_from >= 0 && move_to >= 0 && move_from != move_to) {
     auto moved = std::move(steps[move_from]);
@@ -821,7 +1347,7 @@ void PlanningEditor::DrawStepList() {
     selected_step_ = move_to;
     MarkDirty();
   }
-  if (ImGui::SmallButton(ICON_MD_ADD " Step")) {
+  if (CompactButton(ICON_MD_ADD " Step")) {
     core::PlanRouteStep step;
     step.id = plan_->NewStepId();
     step.title = "New step";
@@ -831,8 +1357,8 @@ void PlanningEditor::DrawStepList() {
     selected_step_ = static_cast<int>(at);
     MarkDirty();
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("Drag steps to reorder");
+  SameLineIfFits(ImGui::CalcTextSize("Drag to reorder").x);
+  ImGui::TextDisabled("Drag to reorder");
 }
 
 void PlanningEditor::CommitStepIdEdit(std::string step_id) {
@@ -916,6 +1442,10 @@ void PlanningEditor::DrawStepDetail() {
   }
   auto& step = steps[selected_step_];
   gui::IdScope detail_id("step_detail");
+  const float label_reserve = ImGui::CalcTextSize("Targets").x +
+                              ImGui::GetStyle().ItemInnerSpacing.x * 2.0f;
+  gui::ItemWidthScope field_width(
+      -std::min(label_reserve, ImGui::GetContentRegionAvail().x * 0.38f));
   if (step_id_edit_for_ != step.id) {
     // A different step is selected. Commit an edit still pending on the old
     // one (focus left the field by selecting another step), then reseed.
@@ -962,7 +1492,7 @@ void PlanningEditor::DrawStepDetail() {
     MarkDirty();
   }
   DrawAgentObservation("step:" + step.id);
-  if (ImGui::SmallButton(ICON_MD_DELETE " Remove step")) {
+  if (CompactButton(ICON_MD_DELETE " Remove step")) {
     RequestRemoval(
         RemovalKind::kStep, step.id,
         absl::StrFormat("step \"%s\" (Id %s)", StepLabel(step), step.id));
@@ -973,16 +1503,31 @@ void PlanningEditor::DrawStepDetail() {
 
 void PlanningEditor::DrawItems() {
   auto& items = plan_->route_items;
+  const float em = EmSize();
   const std::string step_id =
       selected_step_ >= 0 &&
               selected_step_ < static_cast<int>(plan_->route_steps.size())
           ? plan_->route_steps[selected_step_].id
           : "";
-  ImGui::Text("Items (%zu)", items.size());
-  ImGui::SameLine();
+  const std::string items_hdr = absl::StrFormat("Items (%zu)", items.size());
+  ImGui::TextUnformatted(items_hdr.c_str());
+  const float chk_w = ImGui::GetFrameHeight() +
+                      ImGui::GetStyle().ItemInnerSpacing.x +
+                      ImGui::CalcTextSize("Selected step only").x;
+  SameLineIfFits(chk_w);
   ImGui::Checkbox("Selected step only", &items_at_step_only_);
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_ADD " Item")) {
+  if (items_at_step_only_ && step_id.empty() && ImGui::IsItemHovered() &&
+      ShouldShowHoverDetails(show_hover_details_)) {
+    ImGui::SetTooltip("No step selected, so every item is shown");
+  }
+  const float search_w = std::min(ImGui::GetContentRegionAvail().x, em * 14.0f);
+  SameLineIfFits(std::max(em * 8.0f, search_w));
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, em * 14.0f));
+  ImGui::InputTextWithHint("##item_search", ICON_MD_SEARCH " Filter items",
+                           &item_search_);
+  SameLineIfFits(ButtonWidth(ICON_MD_ADD " Item"));
+  if (CompactButton(ICON_MD_ADD " Item")) {
     core::PlanRouteItem item;
     item.id = plan_->NewItemId();
     item.name = "New item";
@@ -992,26 +1537,42 @@ void PlanningEditor::DrawItems() {
     selected_item_ = static_cast<int>(items.size()) - 1;
     MarkDirty();
   }
+  const bool has_item_detail =
+      selected_item_ >= 0 && selected_item_ < static_cast<int>(items.size());
+  const float detail_reserve =
+      has_item_detail ? ImGui::GetFrameHeightWithSpacing() * 11.0f : 0.0f;
+  const float table_height =
+      std::max(ImGui::GetFrameHeightWithSpacing() * 6.0f,
+               ImGui::GetContentRegionAvail().y - detail_reserve);
+  const std::string_view item_query = absl::StripAsciiWhitespace(item_search_);
   if (ImGui::BeginTable("##items", 5,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
-                            ImGuiTableFlags_BordersInnerH,
-                        ImVec2(0, 220))) {
+                            ImGuiTableFlags_BordersInnerH |
+                            ImGuiTableFlags_Resizable,
+                        ImVec2(0.0f, table_height))) {
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Item"), "item").c_str(),
                             ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Step"), "step").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 80);
+                            ImGuiTableColumnFlags_WidthFixed, em * 6.5f);
     ImGui::TableSetupColumn(
         gui::ColumnLabel(tr("Category"), "category").c_str(),
-        ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 90);
+                            ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Where"), "where").c_str(),
                             ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < items.size(); ++i) {
       const auto& item = items[i];
       if (items_at_step_only_ && !step_id.empty() && item.step != step_id) {
+        continue;
+      }
+      if (!item_query.empty() &&
+          !absl::StrContainsIgnoreCase(item.name, item_query) &&
+          !absl::StrContainsIgnoreCase(item.category, item_query) &&
+          !absl::StrContainsIgnoreCase(item.status, item_query) &&
+          !absl::StrContainsIgnoreCase(item.where, item_query)) {
         continue;
       }
       gui::IdScope row_id(static_cast<int>(i));
@@ -1037,12 +1598,16 @@ void PlanningEditor::DrawItems() {
     ImGui::EndTable();
   }
 
-  if (selected_item_ < 0 || selected_item_ >= static_cast<int>(items.size())) {
+  if (!has_item_detail) {
     return;
   }
   auto& item = items[selected_item_];
   ImGui::SeparatorText(item.name.c_str());
   gui::IdScope item_detail_id("item_detail");
+  const float item_label_reserve = ImGui::CalcTextSize("Category").x +
+                                   ImGui::GetStyle().ItemInnerSpacing.x * 2.0f;
+  gui::ItemWidthScope item_field_width(
+      -std::min(item_label_reserve, ImGui::GetContentRegionAvail().x * 0.35f));
   if (ImGui::InputText("Name", &item.name)) {
     MarkDirty();
   }
@@ -1082,7 +1647,7 @@ void PlanningEditor::DrawItems() {
                           : need.step.c_str(),
                       need.what.c_str());
   }
-  if (ImGui::SmallButton(ICON_MD_DELETE " Remove item")) {
+  if (CompactButton(ICON_MD_DELETE " Remove item")) {
     RequestRemoval(RemovalKind::kItem, item.id,
                    absl::StrFormat("item \"%s\" (Id %s)", item.name, item.id));
     ImGui::OpenPopup(kRemoveConfirmPopupId);
@@ -1095,13 +1660,17 @@ void PlanningEditor::DrawAgentStatus() {
   if (section == nullptr) {
     return;
   }
-  ImGui::SeparatorText(ICON_MD_SMART_TOY " Agent status");
   const auto observations = section->find("observations");
   const size_t count =
       observations != section->end() && observations->is_object()
           ? observations->size()
           : 0;
-  ImGui::TextDisabled("%zu observations, updated %s by %s", count,
+  const std::string hdr = absl::StrFormat(
+      ICON_MD_SMART_TOY " Agent Status (%zu)###PlanAgentStatus", count);
+  if (!ImGui::CollapsingHeader(hdr.c_str())) {
+    return;
+  }
+  ImGui::TextDisabled("Updated %s by %s",
                       JsonString(*section, "updated_utc", "-").c_str(),
                       JsonString(*section, "agent", "-").c_str());
   const auto orphans = core::OrphanedPlanAgentObservations(*plan_);
@@ -1110,8 +1679,7 @@ void PlanningEditor::DrawAgentStatus() {
                       "%zu observations name entries no longer in the plan: %s",
                       orphans.size(), absl::StrJoin(orphans, ", ").c_str());
   }
-  if (count == 0 ||
-      !ImGui::TreeNode("##agent_observations", "Observations (%zu)", count)) {
+  if (count == 0) {
     return;
   }
   for (auto it = observations->begin(); it != observations->end(); ++it) {
@@ -1122,7 +1690,6 @@ void PlanningEditor::DrawAgentStatus() {
       gui::ColoredText(state.c_str(), gui::GetInfoColor());
     }
   }
-  ImGui::TreePop();
 }
 
 void PlanningEditor::DrawAgentObservation(const std::string& key) {
@@ -1172,9 +1739,6 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
   }
   gui::IdScope targets_id(id);
   for (size_t i = 0; i < targets.size(); ++i) {
-    if (i > 0) {
-      ImGui::SameLine();
-    }
     gui::IdScope item_id(static_cast<int>(i));
     const core::PlanTarget legacy_target = core::PlanTarget::Parse(targets[i]);
     const ResolvedWorkflowTarget workflow_target =
@@ -1182,7 +1746,10 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
     const bool clickable = legacy_target.NumericId() >= 0 ||
                            workflow_target.kind != WorkflowTargetKind::kUnknown;
     if (clickable) {
-      if (ImGui::SmallButton(targets[i].c_str())) {
+      if (i > 0) {
+        SameLineIfFits(ButtonWidth(targets[i].c_str()));
+      }
+      if (CompactButton(targets[i].c_str())) {
         OpenTarget(targets[i]);
       }
       if (ImGui::IsItemHovered() &&
@@ -1190,6 +1757,9 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
         ImGui::SetTooltip("Open target: %s", targets[i].c_str());
       }
     } else {
+      if (i > 0) {
+        SameLineIfFits(ImGui::CalcTextSize(targets[i].c_str()).x);
+      }
       ImGui::TextDisabled("%s", targets[i].c_str());
     }
   }
@@ -1647,6 +2217,7 @@ std::vector<PendingDesignTarget> FilterPendingMapsAndRooms(
 }
 
 void PlanningEditor::DrawPendingMapsAndRoomsHub() {
+  const float em = EmSize();
   const core::HackManifest* manifest =
       (project() != nullptr && project()->hack_manifest.loaded())
           ? &project()->hack_manifest
@@ -1655,10 +2226,16 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
       board_snapshot_.get(), plan_ ? &(*plan_) : nullptr,
       ops_snapshot_ ? &(*ops_snapshot_) : nullptr, manifest);
 
-  ImGui::SeparatorText(
-      absl::StrFormat(ICON_MD_MAP " Pending Design & Tasks: Maps & Rooms (%zu)",
-                      all_targets.size())
-          .c_str());
+  if (expand_pending_hub_) {
+    ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+    expand_pending_hub_ = false;
+  }
+  const std::string header = absl::StrFormat(
+      ICON_MD_MAP " Pending Maps & Rooms (%zu)###PendingMapsAndRoomsHub",
+      all_targets.size());
+  if (!ImGui::CollapsingHeader(header.c_str())) {
+    return;
+  }
   if (all_targets.empty()) {
     ImGui::TextDisabled(
         "No unresolved overworld maps or dungeon rooms detected across pins, "
@@ -1699,22 +2276,15 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
-  const ImVec4 text_col = gui::ConvertColorToImVec4(theme.text_primary);
-  const ImVec4 bg_col = gui::ConvertColorToImVec4(theme.background);
 
   for (size_t i = 0; i < std::size(pills); ++i) {
-    if (i > 0) {
-      ImGui::SameLine();
-    }
-    const bool active = pending_design_filter_ == pills[i].filter;
-    gui::StyleColorGuard g(
-        {{ImGuiCol_Button, active ? accent_col : surface_col},
-         {ImGuiCol_Text,
-          active ? gui::TextColorForFill(accent_col, text_col, bg_col)
-                 : text_col}});
     const std::string lbl =
         absl::StrFormat("%s (%d)", pills[i].label, pills[i].count);
-    if (ImGui::SmallButton(lbl.c_str())) {
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(lbl.c_str()));
+    }
+    const bool active = pending_design_filter_ == pills[i].filter;
+    if (ChipButton(lbl.c_str(), active, active ? accent_col : surface_col)) {
       pending_design_filter_ = pills[i].filter;
     }
   }
@@ -1722,9 +2292,8 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
   ImGui::SetNextItemWidth(
       pending_design_search_.empty()
           ? -1.0f
-          : std::max(ImGui::GetFontSize() * 10.0f,
-                     ImGui::GetContentRegionAvail().x -
-                         ImGui::GetFrameHeightWithSpacing()));
+          : std::max(em * 10.0f, ImGui::GetContentRegionAvail().x -
+                                     ImGui::GetFrameHeightWithSpacing()));
   ImGui::InputTextWithHint("##pending_maps_rooms_search",
                            ICON_MD_SEARCH
                            " Filter by $hex, room, map, task, source...",
@@ -1744,8 +2313,9 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
     return;
   }
 
-  const float max_list_h = std::clamp(
-      static_cast<float>(filtered.size()) * 58.0f + 12.0f, 110.0f, 260.0f);
+  const float max_list_h =
+      std::clamp(static_cast<float>(filtered.size()) * (em * 4.4f) + em,
+                 em * 8.0f, em * 18.0f);
   if (ImGui::BeginChild("##pending_maps_rooms_list", ImVec2(0.0f, max_list_h),
                         ImGuiChildFlags_Borders)) {
     auto* bus = ContentRegistry::Context::event_bus();
@@ -1753,21 +2323,25 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
       const auto& t = filtered[i];
       gui::IdScope row_id(static_cast<int>(i));
       const bool is_room = t.kind == PendingDesignKind::kDungeonRoom;
-      gui::StatusBadge(
+      DrawPillBadge(
           absl::StrFormat("%s %s", is_room ? "Room" : "Map", t.hex_label)
               .c_str(),
-          is_room ? gui::ButtonType::Info : gui::ButtonType::Success);
-      ImGui::SameLine();
-      gui::StatusBadge(t.category == PendingDesignCategory::kBugOrTodo
-                           ? "Bug/TODO"
-                           : (t.category == PendingDesignCategory::kOpenDesign
-                                  ? "Open Design"
-                                  : "Plan/Ops"),
-                       t.category == PendingDesignCategory::kBugOrTodo
-                           ? gui::ButtonType::Error
-                           : (t.category == PendingDesignCategory::kOpenDesign
-                                  ? gui::ButtonType::Warning
-                                  : gui::ButtonType::Default));
+          PillColorForButtonType(is_room ? gui::ButtonType::Info
+                                         : gui::ButtonType::Success));
+      const char* cat_lbl =
+          t.category == PendingDesignCategory::kBugOrTodo
+              ? "Bug/TODO"
+              : (t.category == PendingDesignCategory::kOpenDesign
+                     ? "Open Design"
+                     : "Plan/Ops");
+      SameLineIfFits(ImGui::CalcTextSize(cat_lbl).x + em * 1.1f);
+      DrawPillBadge(cat_lbl,
+                    PillColorForButtonType(
+                        t.category == PendingDesignCategory::kBugOrTodo
+                            ? gui::ButtonType::Error
+                            : (t.category == PendingDesignCategory::kOpenDesign
+                                   ? gui::ButtonType::Warning
+                                   : gui::ButtonType::Default)));
       ImGui::SameLine();
       ImGui::TextWrapped("%s", t.title.c_str());
 
@@ -1778,7 +2352,7 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
       const std::string jump_label = absl::StrFormat(
           "%s Open %s %s", is_room ? ICON_MD_VIEW_MODULE : ICON_MD_MAP,
           is_room ? "Room" : "Map", t.hex_label);
-      if (ImGui::SmallButton(jump_label.c_str())) {
+      if (CompactButton(jump_label.c_str())) {
         if (bus != nullptr && t.numeric_id >= 0) {
           if (is_room) {
             bus->Publish(JumpToRoomRequestEvent::Create(
@@ -1791,8 +2365,8 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
           OpenTarget(t.target);
         }
       }
-      ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_PUBLIC " Show on Atlas")) {
+      SameLineIfFits(ButtonWidth(ICON_MD_PUBLIC " Show on Atlas"));
+      if (CompactButton(ICON_MD_PUBLIC " Show on Atlas")) {
         if (!t.atlas_pin_id.empty()) {
           OracleAtlasBridge::Get().FocusPin(t.atlas_pin_id);
         } else if (is_room) {
@@ -1856,6 +2430,7 @@ void PlanningEditor::DrawOpsLocksBanner(
 
 void PlanningEditor::DrawOpsQueueTable(
     const core::PlanningOpsSnapshot& snapshot) {
+  const float em = EmSize();
   ImGui::SeparatorText(absl::StrFormat(ICON_MD_ASSIGNMENT " Work Queue (%zu)",
                                        snapshot.queue_items.size())
                            .c_str());
@@ -1896,19 +2471,17 @@ void PlanningEditor::DrawOpsQueueTable(
       {PlanningQueueFilter::kAll, "All",
        static_cast<int>(snapshot.queue_items.size())},
   };
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
   for (size_t i = 0; i < std::size(chips); ++i) {
-    if (i > 0) {
-      ImGui::SameLine();
-    }
-    const bool active = ops_queue_filter_ == chips[i].filter;
-    std::optional<gui::StyleColorGuard> active_guard;
-    if (active) {
-      active_guard.emplace(ImGuiCol_Button,
-                           ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    }
     const std::string label =
         absl::StrFormat("%s (%d)", chips[i].label, chips[i].count);
-    if (ImGui::SmallButton(label.c_str())) {
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(label.c_str()));
+    }
+    const bool active = ops_queue_filter_ == chips[i].filter;
+    if (ChipButton(label.c_str(), active, active ? accent_col : surface_col)) {
       ops_queue_filter_ = chips[i].filter;
     }
   }
@@ -1916,8 +2489,8 @@ void PlanningEditor::DrawOpsQueueTable(
   ImGui::SetNextItemWidth(
       ops_queue_search_.empty()
           ? -1.0f
-          : std::max(120.0f, ImGui::GetContentRegionAvail().x -
-                                 ImGui::GetFrameHeightWithSpacing()));
+          : std::max(em * 10.0f, ImGui::GetContentRegionAvail().x -
+                                     ImGui::GetFrameHeightWithSpacing()));
   ImGui::InputTextWithHint("##ops_queue_search",
                            ICON_MD_SEARCH
                            " Search queue ID, title, owner, target...",
@@ -1945,24 +2518,26 @@ void PlanningEditor::DrawOpsQueueTable(
     return;
   }
 
+  const float table_h = std::clamp(ImGui::GetContentRegionAvail().y * 0.44f,
+                                   em * 10.0f, em * 20.0f);
   if (ImGui::BeginTable("##ops_queue_table", 6,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
                             ImGuiTableFlags_BordersInnerH |
                             ImGuiTableFlags_Resizable,
-                        ImVec2(0.0f, 220.0f))) {
+                        ImVec2(0.0f, table_h))) {
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 72.0f);
+                            ImGuiTableColumnFlags_WidthFixed, em * 5.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Work"), "work").c_str(),
                             ImGuiTableColumnFlags_WidthStretch, 0.44f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Owner"), "owner").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 92.0f);
+                            ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 96.0f);
+                            ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Targets"), "targets").c_str(),
                             ImGuiTableColumnFlags_WidthStretch, 0.28f);
     ImGui::TableSetupColumn(gui::ColumnLabel(tr("Actions"), "actions").c_str(),
-                            ImGuiTableColumnFlags_WidthFixed, 88.0f);
+                            ImGuiTableColumnFlags_WidthFixed, em * 6.5f);
     ImGui::TableHeadersRow();
 
     for (int index : visible) {
@@ -1986,7 +2561,7 @@ void PlanningEditor::DrawOpsQueueTable(
       DrawTargets(item.targets, "queue_target");
 
       ImGui::TableNextColumn();
-      if (ImGui::SmallButton(ICON_MD_SMART_TOY " Ask")) {
+      if (CompactButton(ICON_MD_SMART_TOY " Ask")) {
         AskAgentAboutQueueItem(item);
       }
       if (ImGui::IsItemHovered() &&
@@ -2000,7 +2575,6 @@ void PlanningEditor::DrawOpsQueueTable(
 
 void PlanningEditor::DrawOpsReviewPulse(
     const core::PlanningOpsSnapshot& snapshot) {
-  ImGui::SeparatorText(ICON_MD_RATE_REVIEW " Review & Proposal Pulse");
   int waiting_boards = 0;
   for (const auto& board : snapshot.review_boards) {
     if (board.waiting_on_user) {
@@ -2013,12 +2587,21 @@ void PlanningEditor::DrawOpsReviewPulse(
       ++waiting_proposals;
     }
   }
+  if (waiting_boards > 0 || waiting_proposals > 0) {
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+  }
+  const std::string hdr = absl::StrFormat(
+      ICON_MD_RATE_REVIEW " Review & Proposal Pulse (%d waiting)###OpsPulse",
+      waiting_boards + waiting_proposals);
+  if (!ImGui::CollapsingHeader(hdr.c_str())) {
+    return;
+  }
 
   gui::ColoredTextF(
       waiting_boards > 0 ? gui::GetWarningColor() : gui::GetSuccessColor(),
       "%d waiting review boards (%zu total)", waiting_boards,
       snapshot.review_boards.size());
-  ImGui::SameLine();
+  SameLineIfFits(ImGui::CalcTextSize("|  00 waiting proposals (000 total)").x);
   ImGui::TextDisabled("|  %d waiting proposals (%zu total)", waiting_proposals,
                       snapshot.proposals.size());
 
@@ -2029,19 +2612,32 @@ void PlanningEditor::DrawOpsReviewPulse(
                         snapshot.expectations_count);
   }
 
-  if (ImGui::SmallButton(ICON_MD_INBOX " Open Agent Desk")) {
+  if (CompactButton(ICON_MD_INBOX " Open Agent Desk")) {
     OpenAgentWindow("agent.desk");
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_RATE_REVIEW " Open Review Boards")) {
+  SameLineIfFits(ButtonWidth(ICON_MD_RATE_REVIEW " Open Review Boards"));
+  if (CompactButton(ICON_MD_RATE_REVIEW " Open Review Boards")) {
     OpenAgentWindow("agent.review_boards");
   }
 }
 
 void PlanningEditor::DrawOpsPlanHealth(
     const core::PlanningOpsSnapshot& snapshot) {
-  ImGui::SeparatorText(ICON_MD_VERIFIED " Plan Health");
   const auto& val = snapshot.validation;
+  const bool healthy =
+      val.ok() && val.warning_count == 0 && snapshot.load_warnings.empty();
+  if (!healthy) {
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+  }
+  const std::string hdr =
+      healthy
+          ? std::string(ICON_MD_VERIFIED " Plan Health (Healthy)###OpsHealth")
+          : absl::StrFormat(ICON_MD_WARNING
+                            " Plan Health (%d err, %d warn)###OpsHealth",
+                            val.error_count, val.warning_count);
+  if (!ImGui::CollapsingHeader(hdr.c_str())) {
+    return;
+  }
   if (val.ok() && val.warning_count == 0) {
     gui::ColoredText(ICON_MD_CHECK_CIRCLE " Healthy (0 errors, 0 warnings)",
                      gui::GetSuccessColor());
@@ -2075,6 +2671,7 @@ void PlanningEditor::DrawOpsPlanHealth(
 }
 
 void PlanningEditor::DrawOpsCatalogAndAssets() {
+  const float em = EmSize();
   const bool catalog_open = ImGui::CollapsingHeader(
       ICON_MD_COLLECTIONS_BOOKMARK
       " Graphics Catalog & Custom Sheets###GraphicsCatalogAndCustomSheets");
@@ -2118,21 +2715,21 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
     }
   }
 
-  if (ImGui::SmallButton(ICON_MD_COLLECTIONS_BOOKMARK " Open Sheet Browser")) {
+  if (CompactButton(ICON_MD_COLLECTIONS_BOOKMARK " Open Sheet Browser")) {
     RequestCatalogTileBrowserFocus({ops_catalog_search_, "", std::nullopt,
                                     false, ops_catalog_loaded_path_});
     OpenWorkflowPanel("graphics.sheet_browser_v2");
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_COLLECTIONS " Open Project Assets")) {
+  SameLineIfFits(ButtonWidth(ICON_MD_COLLECTIONS " Open Project Assets"));
+  if (CompactButton(ICON_MD_COLLECTIONS " Open Project Assets")) {
     OpenWorkflowPanel("graphics.project_assets");
   }
 
   ImGui::SetNextItemWidth(
       ops_catalog_search_.empty()
           ? -1.0f
-          : std::max(120.0f, ImGui::GetContentRegionAvail().x -
-                                 ImGui::GetFrameHeightWithSpacing()));
+          : std::max(em * 10.0f, ImGui::GetContentRegionAvail().x -
+                                     ImGui::GetFrameHeightWithSpacing()));
   ImGui::InputTextWithHint("##ops_catalog_search",
                            ICON_MD_SEARCH
                            " Filter custom GFX assets and catalog entries...",
@@ -2165,27 +2762,27 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
       ++shown_custom;
       gui::IdScope cg_scope(static_cast<int>(i));
       const std::string depth = std::to_string(asset.bpp) + "bpp";
-      gui::StatusBadge(depth.c_str(), gui::ButtonType::Info);
+      DrawPillBadge(depth.c_str(), gui::GetInfoColor());
       ImGui::SameLine();
       ImGui::Text("%s (%s)",
                   asset.label.empty() ? asset.id.c_str() : asset.label.c_str(),
                   asset.id.c_str());
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Browse##cg_browse")) {
+      SameLineIfFits(ButtonWidth("Browse") + ButtonWidth("Pixel Edit") + em);
+      if (CompactButton("Browse##cg_browse")) {
         if (auto* bus = ContentRegistry::Context::event_bus()) {
           bus->Publish(JumpToCustomSheetRequestEvent::Create(
               asset.id, std::nullopt, false, dependencies_.session_id));
         }
       }
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Pixel Edit##cg_edit")) {
+      SameLineIfFits(ButtonWidth("Pixel Edit"));
+      if (CompactButton("Pixel Edit##cg_edit")) {
         if (auto* bus = ContentRegistry::Context::event_bus()) {
           bus->Publish(JumpToCustomSheetRequestEvent::Create(
               asset.id, std::nullopt, true, dependencies_.session_id));
         }
       }
       if (!asset.associations.empty()) {
-        ImGui::Indent(12.0f);
+        ImGui::Indent(em * 0.9f);
         DrawAssociationLinkPills("cg_maps", "Maps", asset.associations.maps,
                                  AssociationLinkKind::kMap,
                                  "Jump to Overworld Map", {}, 8);
@@ -2201,7 +2798,7 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
         if (!asset.associations.planning_targets.empty()) {
           DrawTargets(asset.associations.planning_targets, "cg_plan_targets");
         }
-        ImGui::Unindent(12.0f);
+        ImGui::Unindent(em * 0.9f);
       }
     }
     if (shown_custom == 0) {
@@ -2245,20 +2842,21 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
           source->name.empty() ? source->title : source->name;
       const std::string& target_id =
           source->asset_id.empty() ? source->id : source->asset_id;
-      gui::StatusBadge((std::to_string(source->bpp) + "bpp").c_str(),
-                       gui::ButtonType::Default);
-      ImGui::SameLine();
-      gui::StatusBadge(source->resources_bound ? "Bound" : "Unbound",
-                       source->resources_bound ? gui::ButtonType::Success
-                                               : gui::ButtonType::Warning);
+      DrawPillBadge((std::to_string(source->bpp) + "bpp").c_str(),
+                    gui::GetDisabledColor());
+      SameLineIfFits(ImGui::CalcTextSize("Unbound").x + em * 1.1f);
+      DrawPillBadge(source->resources_bound ? "Bound" : "Unbound",
+                    source->resources_bound ? gui::GetSuccessColor()
+                                            : gui::GetWarningColor());
       if (!source->status.empty()) {
-        ImGui::SameLine();
-        gui::StatusBadge(source->status.c_str(), gui::ButtonType::Info);
+        SameLineIfFits(ImGui::CalcTextSize(source->status.c_str()).x +
+                       em * 1.1f);
+        DrawPillBadge(source->status.c_str(), gui::GetInfoColor());
       }
       ImGui::SameLine();
       ImGui::Text("%s [%s]", label.c_str(), source->category.c_str());
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Catalog##open_cat_entry")) {
+      SameLineIfFits(ButtonWidth("Catalog"));
+      if (CompactButton("Catalog##open_cat_entry")) {
         RequestCatalogTileBrowserFocus({ops_catalog_search_, target_id,
                                         source->resource_kind, false,
                                         ops_catalog_loaded_path_});
@@ -2267,7 +2865,7 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
       if (!source->linked_maps.empty() || !source->linked_rooms.empty() ||
           !source->linked_sprites.empty() || !source->linked_sheets.empty() ||
           !source->planning_targets.empty()) {
-        ImGui::Indent(12.0f);
+        ImGui::Indent(em * 0.9f);
         DrawAssociationLinkPills("cat_maps", "Maps", source->linked_maps,
                                  AssociationLinkKind::kMap,
                                  "Jump to Overworld Map", {}, 8);
@@ -2283,7 +2881,7 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
         if (!source->planning_targets.empty()) {
           DrawTargets(source->planning_targets, "cat_plan_targets");
         }
-        ImGui::Unindent(12.0f);
+        ImGui::Unindent(em * 0.9f);
       }
     }
     if (matches.empty()) {
@@ -2308,16 +2906,34 @@ void PlanningEditor::DrawOps() {
 
   EnsureOpsSnapshotFresh();
 
-  DrawWorkflowPanelStrip("planning.ops");
-  DrawHoverDetailsToggle(&show_hover_details_, "##PlanningOpsHover");
-  ImGui::Separator();
-
-  ImGui::TextDisabled("%s", project()->filepath.c_str());
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
+  if (CompactButton(ICON_MD_REFRESH " Refresh")) {
     custom_gfx_cache_attempted_ = false;
     (void)RefreshOpsSnapshot();
   }
+  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Panels"));
+  if (CompactButton(ICON_MD_APPS " Panels##OpsPanels")) {
+    ImGui::OpenPopup("##planning_panels_popup");
+  }
+  DrawWorkflowPanelsPopup("planning.ops");
+
+  SameLineIfFits(ButtonWidth(ICON_MD_TUNE " View"));
+  if (CompactButton(ICON_MD_TUNE " View##OpsViewOpts")) {
+    ImGui::OpenPopup("##ops_view_opts");
+  }
+  if (ImGui::BeginPopup("##ops_view_opts")) {
+    ImGui::Checkbox("Hover details (Alt)##PlanningOpsHover",
+                    &show_hover_details_);
+    ImGui::EndPopup();
+  }
+
+  const std::string proj_name =
+      std::filesystem::path(project()->filepath).filename().string();
+  SameLineIfFits(ImGui::CalcTextSize(proj_name.c_str()).x);
+  ImGui::TextDisabled("%s", proj_name.c_str());
+  if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+    ImGui::SetTooltip("%s", project()->filepath.c_str());
+  }
+  ImGui::Separator();
 
   if (!ops_load_error_.empty()) {
     gui::ColoredTextF(gui::GetErrorColor(), "%s", ops_load_error_.c_str());

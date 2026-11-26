@@ -75,6 +75,24 @@ std::vector<int> FilterPlanningQueueItems(
     const std::vector<core::PlanningQueueItem>& items,
     PlanningQueueFilter filter, std::string_view query = {});
 
+struct PlanRouteGroupSummary {
+  std::string group;
+  std::vector<int> step_indices;
+  int items_implemented = 0;
+  int items_total = 0;
+};
+
+// Groups route steps in order and tallies implemented / total items per group.
+std::vector<PlanRouteGroupSummary> SummarizeRouteGroups(
+    const core::ProjectPlan& plan);
+
+// Returns the first milestone index covering `today` ("YYYY-MM-DD"), or -1.
+int MilestoneIndexForDate(const core::ProjectPlan& plan,
+                          std::string_view today);
+
+// Returns true when `step` matches the whitespace-trimmed search `query`.
+bool RouteStepMatches(const core::PlanRouteStep& step, std::string_view query);
+
 // Checks a typed route-step Id before it replaces `current_id`. Rejects an
 // empty (or all-whitespace) Id and an Id another step already uses. Leaving
 // the Id unchanged is OK.
@@ -132,7 +150,8 @@ class PlanningEditor : public Editor {
   // Loads the plan when the project's [planning] path changes.
   absl::Status SyncWithProject();
   absl::Status Reload(bool discard_changes = false);
-  bool DrawPlanHeader();
+  bool DrawPlanHeader(bool show_board_actions = true);
+  void DrawWorkflowPanelsPopup(const char* current_id);
   void DrawNoPlan();
   void DrawGoal();
   void DrawMilestones();
@@ -182,9 +201,14 @@ class PlanningEditor : public Editor {
   std::string new_plan_path_;
   bool dirty_ = false;
   bool panels_registered_ = false;
+  bool editing_goal_ = false;
+  bool expand_pending_hub_ = false;
   int selected_step_ = -1;
   int selected_item_ = -1;
   bool items_at_step_only_ = true;
+  float route_top_height_ = 0.0f;
+  std::string step_search_;
+  std::string item_search_;
   RemovalKind pending_removal_ = RemovalKind::kNone;
   std::string pending_removal_id_;
   std::string pending_removal_label_;

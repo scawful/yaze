@@ -45,6 +45,112 @@ bool ContainsFold(std::string_view hay, std::string_view needle) {
                            absl::AsciiStrToLower(needle));
 }
 
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float ButtonWidth(const char* label) {
+  const float em = EmSize();
+  return ImGui::CalcTextSize(label, nullptr, true).x + em * 1.15f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
+bool CompactButton(const char* label) {
+  const float em = EmSize();
+  gui::StyleVarGuard vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.55f, em * 0.25f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.34f},
+  });
+  return ImGui::Button(label);
+}
+
+bool ChipButton(const char* label, bool active, const ImVec4& tint) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 surface = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 fill = active ? tint : ImVec4(tint.x, tint.y, tint.z, 0.16f);
+  const ImVec4 composite = active ? fill : gui::CompositeColor(fill, surface);
+  gui::StyleColorGuard colors({
+      {ImGuiCol_Button, active ? fill : surface},
+      {ImGuiCol_ButtonHovered,
+       ImVec4(tint.x, tint.y, tint.z, active ? 0.92f : 0.32f)},
+      {ImGuiCol_ButtonActive, tint},
+      {ImGuiCol_Border, ImVec4(tint.x, tint.y, tint.z, 0.65f)},
+      {ImGuiCol_Text, gui::TextColorForFill(composite, text_primary, bg)},
+  });
+  gui::StyleVarGuard vars({
+      {ImGuiStyleVar_FramePadding, ImVec2(em * 0.58f, em * 0.25f)},
+      {ImGuiStyleVar_FrameRounding, em * 0.38f},
+      {ImGuiStyleVar_FrameBorderSize, 1.0f},
+  });
+  return ImGui::Button(label);
+}
+
+void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
+  const float em = EmSize();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
+  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.92f)
+                            : ImVec4(accent.x, accent.y, accent.z, 0.20f);
+  const ImVec4 composite = gui::CompositeColor(fill, bg);
+  const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
+
+  const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, true);
+  const float pad_x = em * 0.50f;
+  const float pad_y = em * 0.18f;
+  const ImVec2 size(ts.x + pad_x * 2.0f, ts.y + pad_y * 2.0f);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(size);
+  if (ImGui::IsRectVisible(p0, ImVec2(p0.x + size.x, p0.y + size.y))) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float rounding = em * 0.45f;
+    draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                        ImGui::ColorConvertFloat4ToU32(fill), rounding);
+    draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                  ImGui::ColorConvertFloat4ToU32(
+                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
+                  rounding, 0, 1.0f);
+    draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
+                  ImGui::ColorConvertFloat4ToU32(fg), text);
+  }
+}
+
+ImVec4 PillColorForButtonType(gui::ButtonType type) {
+  switch (type) {
+    case gui::ButtonType::Success:
+      return gui::GetSuccessColor();
+    case gui::ButtonType::Warning:
+      return gui::GetWarningColor();
+    case gui::ButtonType::Error:
+      return gui::GetErrorColor();
+    case gui::ButtonType::Info:
+      return gui::GetInfoColor();
+    default:
+      return gui::ConvertColorToImVec4(
+          gui::ThemeManager::Get().GetCurrentTheme().text_secondary);
+  }
+}
+
 ImVec4 LayerColor(const std::string& layer) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (layer == "heart")
@@ -91,6 +197,18 @@ bool RectsIntersect(float ax0, float ay0, float ax1, float ay1, float bx0,
 }
 
 }  // namespace
+
+float WorldAtlasPanel::ComputeCanvasHeaderFontSize(float base_font_size,
+                                                   float zoom) {
+  const float em = std::max(base_font_size, 10.0f);
+  return std::clamp(em * std::max(0.90f, 2.8f * zoom), em * 0.90f, em * 2.2f);
+}
+
+ImVec2 WorldAtlasPanel::ComputeBadgeSize(const ImVec2& text_size,
+                                         float base_font_size) {
+  const float em = std::max(base_font_size, 10.0f);
+  return ImVec2(text_size.x + em * 0.70f, text_size.y + em * 0.36f);
+}
 
 WorldAtlasPanel::~WorldAtlasPanel() {
   ReleaseAllTileTextures();
@@ -679,11 +797,9 @@ void WorldAtlasPanel::Draw(bool* /*p_open*/) {
   EnsureInitialized();
   ConsumeBridgeRequests();
 
-  DrawWorkflowPanelStrip("oracle.world_atlas");
-  DrawHoverDetailsToggle(&show_hover_details_, "##WorldAtlasHover");
-  ImGui::Separator();
-
   if (!snapshot_.board_dir_exists) {
+    DrawToolbar();
+    ImGui::Separator();
     gui::DrawEmptyState(
         {ICON_MD_PUBLIC, "Planning Board Atlas Not Found",
          "Set ORACLE_PLANNING_BOARD_DIR or open an Oracle project to load "
@@ -696,15 +812,18 @@ void WorldAtlasPanel::Draw(bool* /*p_open*/) {
   }
 
   DrawToolbar();
-  DrawLayerBar();
   ImGui::Separator();
 
+  const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
   const float avail_w = ImGui::GetContentRegionAvail().x;
-  const float inspector_w = (selection_kind_ != SelectionKind::kNone)
-                                ? std::clamp(avail_w * 0.28f, 250.0f, 340.0f)
-                                : 0.0f;
-  const float canvas_w =
-      std::max(180.0f, avail_w - inspector_w - (inspector_w > 0 ? 6.0f : 0.0f));
+  const float inspector_w =
+      (selection_kind_ != SelectionKind::kNone)
+          ? std::clamp(avail_w * 0.28f, em * 18.0f, em * 25.0f)
+          : 0.0f;
+  const float canvas_w = std::max(
+      em * 14.0f, avail_w - inspector_w -
+                      (inspector_w > 0.0f ? style.ItemSpacing.x : 0.0f));
 
   if (ImGui::BeginChild(
           "##atlas_canvas_host", ImVec2(canvas_w, 0.0f), false,
@@ -715,6 +834,13 @@ void WorldAtlasPanel::Draw(bool* /*p_open*/) {
 
   if (inspector_w > 0.0f) {
     ImGui::SameLine();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    gui::StyleColorGuard insp_col(
+        {{ImGuiCol_ChildBg, gui::ConvertColorToImVec4(theme.surface)},
+         {ImGuiCol_Border, gui::ConvertColorToImVec4(theme.border)}});
+    gui::StyleVarGuard insp_var(
+        {{ImGuiStyleVar_ChildRounding, em * 0.40f},
+         {ImGuiStyleVar_WindowPadding, ImVec2(em * 0.70f, em * 0.55f)}});
     if (ImGui::BeginChild("##atlas_inspector", ImVec2(inspector_w, 0.0f),
                           ImGuiChildFlags_Borders)) {
       DrawInspector();
@@ -725,55 +851,226 @@ void WorldAtlasPanel::Draw(bool* /*p_open*/) {
   DrawPinComposerModal();
 }
 
+void WorldAtlasPanel::DrawWorkflowMenuPopup() {
+  if (!ImGui::BeginPopup("##atlas_panels_popup")) {
+    return;
+  }
+  struct NavEntry {
+    const char* icon;
+    const char* label;
+    const char* id;
+  };
+  static constexpr NavEntry kEntries[] = {
+      {ICON_MD_ASSIGNMENT, "Plan Overview", "planning.overview"},
+      {ICON_MD_ROUTE, "Route", "planning.route"},
+      {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression"},
+      {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
+      {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
+      {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation"},
+      {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector"},
+      {ICON_MD_STICKY_NOTE_2, "Annotations", "oracle.annotations"},
+      {ICON_MD_COLLECTIONS_BOOKMARK, "Sheet Browser",
+       "graphics.sheet_browser_v2"},
+      {ICON_MD_COLLECTIONS, "Project Assets", "graphics.project_assets"},
+  };
+  for (const auto& e : kEntries) {
+    if (ImGui::MenuItem(absl::StrFormat("%s %s", e.icon, e.label).c_str())) {
+      if (std::string_view(e.id) == "graphics.sheet_browser_v2") {
+        RequestCatalogTileBrowserFocus({});
+      }
+      OpenWorkflowPanel(e.id);
+    }
+  }
+  ImGui::EndPopup();
+}
+
+void WorldAtlasPanel::DrawOptionsPopup() {
+  if (!ImGui::BeginPopup("##atlas_options_popup")) {
+    return;
+  }
+  const float em = EmSize();
+  ImGui::Checkbox("Hover details (Alt)##WorldAtlasHover", &show_hover_details_);
+  ImGui::Separator();
+  ImGui::SetNextItemWidth(em * 11.0f);
+  float slider_z = zoom_;
+  if (ImGui::SliderFloat("Zoom##atlas_zslider", &slider_z, 0.10f, 4.00f,
+                         "%.2fx")) {
+    pan_ = ComputeZoomToCursorPan(
+        zoom_, pan_,
+        ImVec2(last_canvas_size_.x * 0.5f, last_canvas_size_.y * 0.5f),
+        slider_z);
+    zoom_ = slider_z;
+  }
+  ImGui::TextDisabled("Tile cache: %zu / %zu", tile_cache_.size(),
+                      kMaxCachedTextures);
+  ImGui::EndPopup();
+}
+
+void WorldAtlasPanel::DrawLayersPopover() {
+  if (!ImGui::BeginPopup("##atlas_layers_popup")) {
+    return;
+  }
+  const float em = EmSize();
+  if (CompactButton("Show All")) {
+    layers_.pins = layers_.labels = layers_.entrances = layers_.holes =
+        layers_.warps = layers_.secrets = layers_.chests = layers_.npcs =
+            layers_.bosses = layers_.hearts = layers_.enemies =
+                layers_.objects = true;
+  }
+  ImGui::SameLine();
+  if (CompactButton("Defaults")) {
+    layers_ = LayerVisibility{};
+  }
+  ImGui::Separator();
+
+  struct LayerToggle {
+    const char* label;
+    bool* flag;
+    const char* layer_key;
+  };
+  LayerToggle toggles[] = {
+      {"Pins", &layers_.pins, "pin"},
+      {"Labels", &layers_.labels, "lbl"},
+      {"Entrances", &layers_.entrances, "entrance"},
+      {"Holes", &layers_.holes, "hole"},
+      {"Warps", &layers_.warps, "warp"},
+      {"Secrets", &layers_.secrets, "secret"},
+      {"Chests", &layers_.chests, "chest"},
+      {"NPCs", &layers_.npcs, "npc"},
+      {"Bosses", &layers_.bosses, "boss"},
+      {"Heart Pieces", &layers_.hearts, "heart"},
+      {"Enemies", &layers_.enemies, "enemy"},
+      {"Objects", &layers_.objects, "object"},
+  };
+  if (ImGui::BeginTable("##atlas_layer_grid", 2,
+                        ImGuiTableFlags_SizingFixedFit)) {
+    for (size_t i = 0; i < std::size(toggles); ++i) {
+      if ((i % 2) == 0) {
+        ImGui::TableNextRow();
+      }
+      ImGui::TableNextColumn();
+      const ImVec4 c = LayerColor(toggles[i].layer_key);
+      gui::IdScope lscope(static_cast<int>(i));
+      const ImVec2 dot_pos = ImGui::GetCursorScreenPos();
+      const float r = em * 0.28f;
+      ImGui::GetWindowDrawList()->AddCircleFilled(
+          ImVec2(dot_pos.x + r, dot_pos.y + ImGui::GetFrameHeight() * 0.5f), r,
+          ToU32(c));
+      ImGui::Dummy(ImVec2(r * 2.2f, ImGui::GetFrameHeight()));
+      ImGui::SameLine(0.0f, em * 0.25f);
+      ImGui::Checkbox(toggles[i].label, toggles[i].flag);
+    }
+    ImGui::EndTable();
+  }
+  ImGui::EndPopup();
+}
+
 void WorldAtlasPanel::DrawToolbar() {
+  const float em = EmSize();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 warn_col = gui::ConvertColorToImVec4(theme.warning);
 
+  // Row 1: Concise world tabs + Layers + Pending + Drop Pin + Panels + Options
   struct ViewDef {
     ViewMode mode;
     const char* label;
+    const char* tooltip;
   };
   static constexpr ViewDef kViews[] = {
-      {ViewMode::kIsland, "Island (Kalyxo + Lyra Sea)"},
-      {ViewMode::kKalyxo, "Kalyxo (LW)"},
-      {ViewMode::kAbyss, "Eon Abyss (DW)"},
-      {ViewMode::kSpecial, "East Kalyxo / Lyra Sea (Special)"},
-      {ViewMode::kDungeons, "Dungeons"},
+      {ViewMode::kIsland, "Island", "Island (Kalyxo + Lyra Sea)"},
+      {ViewMode::kKalyxo, "Kalyxo", "Kalyxo (Light World)"},
+      {ViewMode::kAbyss, "Abyss", "Eon Abyss (Dark World)"},
+      {ViewMode::kSpecial, "Special", "East Kalyxo / Lyra Sea (Special)"},
+      {ViewMode::kDungeons, "Dungeons", "Dungeon room clusters & grid"},
   };
   for (size_t i = 0; i < std::size(kViews); ++i) {
-    if (i > 0)
-      ImGui::SameLine();
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(kViews[i].label));
+    }
     const bool active = view_mode_ == kViews[i].mode;
-    gui::StyleColorGuard guard(
-        {{ImGuiCol_Button,
-          active ? accent_col : gui::ConvertColorToImVec4(theme.surface)},
-         {ImGuiCol_Text,
-          active
-              ? gui::TextColorForFill(
-                    accent_col, gui::ConvertColorToImVec4(theme.text_primary),
-                    gui::ConvertColorToImVec4(theme.background))
-              : gui::ConvertColorToImVec4(theme.text_primary)}});
-    if (ImGui::SmallButton(kViews[i].label)) {
+    if (ChipButton(kViews[i].label, active,
+                   active ? accent_col : surface_col)) {
       SetViewMode(kViews[i].mode, true);
+    }
+    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+      ImGui::SetTooltip("%s", kViews[i].tooltip);
     }
   }
 
+  const int enabled_layers =
+      (layers_.pins ? 1 : 0) + (layers_.labels ? 1 : 0) +
+      (layers_.entrances ? 1 : 0) + (layers_.holes ? 1 : 0) +
+      (layers_.warps ? 1 : 0) + (layers_.secrets ? 1 : 0) +
+      (layers_.chests ? 1 : 0) + (layers_.npcs ? 1 : 0) +
+      (layers_.bosses ? 1 : 0) + (layers_.hearts ? 1 : 0) +
+      (layers_.enemies ? 1 : 0) + (layers_.objects ? 1 : 0);
+  const std::string layers_lbl =
+      absl::StrFormat(ICON_MD_LAYERS " Layers (%d/12)", enabled_layers);
+  SameLineIfFits(ButtonWidth(layers_lbl.c_str()));
+  if (ChipButton(layers_lbl.c_str(), enabled_layers < 12,
+                 enabled_layers < 12 ? accent_col : surface_col)) {
+    ImGui::OpenPopup("##atlas_layers_popup");
+  }
+  DrawLayersPopover();
+
+  const std::string pending_lbl =
+      absl::StrFormat(ICON_MD_TASK_ALT " Pending (%zu)",
+                      pending_maps_.size() + pending_rooms_.size());
+  SameLineIfFits(ButtonWidth(pending_lbl.c_str()));
+  if (ChipButton(pending_lbl.c_str(), pending_work_only_,
+                 pending_work_only_ ? warn_col : surface_col)) {
+    SetPendingWorkOnly(!pending_work_only_);
+  }
+
+  SameLineIfFits(ButtonWidth(ICON_MD_PIN_DROP " Drop Pin"));
+  if (ChipButton(ICON_MD_PIN_DROP " Drop Pin", drop_pin_mode_,
+                 drop_pin_mode_ ? accent_col : surface_col)) {
+    drop_pin_mode_ = !drop_pin_mode_;
+  }
+
+  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Panels"));
+  if (CompactButton(ICON_MD_APPS " Panels##AtlasPanels")) {
+    ImGui::OpenPopup("##atlas_panels_popup");
+  }
+  DrawWorkflowMenuPopup();
+
+  SameLineIfFits(ButtonWidth(ICON_MD_TUNE " Options"));
+  if (CompactButton(ICON_MD_TUNE " Options##AtlasOptions")) {
+    ImGui::OpenPopup("##atlas_options_popup");
+  }
+  DrawOptionsPopup();
+
+  // Row 2: Dungeon mode controls (when active) + Zoom + Search + Beat Filter + Refresh
+  bool row2_started = false;
+  auto row2_same_line = [&](float w) {
+    if (row2_started) {
+      SameLineIfFits(w);
+    }
+    row2_started = true;
+  };
+
   if (view_mode_ == ViewMode::kDungeons) {
-    ImGui::SameLine();
-    if (gui::ToggleButton("Clustered", !dungeon_grid_mode_)) {
+    row2_same_line(ButtonWidth("Clustered"));
+    if (ChipButton("Clustered", !dungeon_grid_mode_,
+                   !dungeon_grid_mode_ ? accent_col : surface_col)) {
       dungeon_grid_mode_ = false;
       RebuildDungeonLayout();
       fit_pending_ = true;
     }
-    ImGui::SameLine();
-    if (gui::ToggleButton("16x20 Grid", dungeon_grid_mode_)) {
+    row2_same_line(ButtonWidth("16x20 Grid"));
+    if (ChipButton("16x20 Grid", dungeon_grid_mode_,
+                   dungeon_grid_mode_ ? accent_col : surface_col)) {
       dungeon_grid_mode_ = true;
       RebuildDungeonLayout();
       fit_pending_ = true;
     }
     if (!dungeon_grid_mode_) {
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(190.0f);
+      const float dflt_w =
+          std::min(ImGui::GetContentRegionAvail().x, em * 13.5f);
+      row2_same_line(dflt_w);
+      ImGui::SetNextItemWidth(dflt_w);
       const char* preview =
           dungeon_filter_.empty() ? "All Dungeons" : dungeon_filter_.c_str();
       if (ImGui::BeginCombo("##dungeon_filter", preview)) {
@@ -798,48 +1095,40 @@ void WorldAtlasPanel::DrawToolbar() {
     }
   }
 
-  // Row 2: Zoom, Search, Beat Filter, Drop Pin, Refresh
-  if (gui::CenteredIconButton(ICON_MD_ZOOM_OUT "##atlas_zout",
-                              ImGui::GetFrameHeight())) {
+  const std::string zoom_pct =
+      absl::StrFormat("%.0f%%##atlas_z100", zoom_ * 100.0f);
+  row2_same_line(ButtonWidth("-") + ButtonWidth("Fit") +
+                 ButtonWidth(zoom_pct.c_str()) + ButtonWidth("+") + em * 1.5f);
+  if (CompactButton("-##atlas_zout")) {
     const float next_z = std::clamp(zoom_ / 1.25f, 0.10f, 4.0f);
     pan_ = ComputeZoomToCursorPan(
         zoom_, pan_,
         ImVec2(last_canvas_size_.x * 0.5f, last_canvas_size_.y * 0.5f), next_z);
     zoom_ = next_z;
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_FIT_SCREEN " Fit View")) {
+  ImGui::SameLine(0.0f, em * 0.25f);
+  if (CompactButton("Fit##atlas_fit")) {
     fit_pending_ = true;
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton("100%")) {
+  ImGui::SameLine(0.0f, em * 0.25f);
+  if (CompactButton(zoom_pct.c_str())) {
     pan_ = ComputeZoomToCursorPan(
         zoom_, pan_,
         ImVec2(last_canvas_size_.x * 0.5f, last_canvas_size_.y * 0.5f), 1.0f);
     zoom_ = 1.0f;
   }
-  ImGui::SameLine();
-  if (gui::CenteredIconButton(ICON_MD_ZOOM_IN "##atlas_zin",
-                              ImGui::GetFrameHeight())) {
+  ImGui::SameLine(0.0f, em * 0.25f);
+  if (CompactButton("+##atlas_zin")) {
     const float next_z = std::clamp(zoom_ * 1.25f, 0.10f, 4.0f);
     pan_ = ComputeZoomToCursorPan(
         zoom_, pan_,
         ImVec2(last_canvas_size_.x * 0.5f, last_canvas_size_.y * 0.5f), next_z);
     zoom_ = next_z;
   }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(110.0f);
-  float slider_z = zoom_;
-  if (ImGui::SliderFloat("##atlas_zslider", &slider_z, 0.10f, 4.00f, "%.2fx")) {
-    pan_ = ComputeZoomToCursorPan(
-        zoom_, pan_,
-        ImVec2(last_canvas_size_.x * 0.5f, last_canvas_size_.y * 0.5f),
-        slider_z);
-    zoom_ = slider_z;
-  }
 
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(185.0f);
+  const float search_w = std::min(ImGui::GetContentRegionAvail().x, em * 13.5f);
+  row2_same_line(search_w);
+  ImGui::SetNextItemWidth(search_w);
   if (ImGui::InputTextWithHint("##atlas_search", "Jump: $23, $04B, pin...",
                                &search_query_,
                                ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -869,9 +1158,17 @@ void WorldAtlasPanel::DrawToolbar() {
       }
     }
   }
+  if (!search_query_.empty()) {
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##clear_atlas_q",
+                                ImGui::GetFrameHeight())) {
+      search_query_.clear();
+    }
+  }
 
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(175.0f);
+  const float beat_w = std::min(ImGui::GetContentRegionAvail().x, em * 12.0f);
+  row2_same_line(beat_w);
+  ImGui::SetNextItemWidth(beat_w);
   std::string beat_preview = "Beat: (All)";
   if (!beat_filter_id_.empty()) {
     if (const auto* b = snapshot_.FindBeat(beat_filter_id_)) {
@@ -893,76 +1190,17 @@ void WorldAtlasPanel::DrawToolbar() {
     ImGui::EndCombo();
   }
 
-  ImGui::SameLine();
-  if (gui::ToggleButton(ICON_MD_PIN_DROP " Drop Pin", drop_pin_mode_)) {
-    drop_pin_mode_ = !drop_pin_mode_;
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh##atlas_refresh")) {
+  row2_same_line(ImGui::GetFrameHeight());
+  if (gui::CenteredIconButton(ICON_MD_REFRESH "##atlas_refresh",
+                              ImGui::GetFrameHeight())) {
     RefreshFromBoard();
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("Cache: %zu/%zu", tile_cache_.size(), kMaxCachedTextures);
-}
-
-void WorldAtlasPanel::DrawLayerBar() {
-  struct LayerToggle {
-    const char* label;
-    bool* flag;
-    const char* layer_key;
-  };
-  LayerToggle toggles[] = {
-      {"Pins", &layers_.pins, "pin"},
-      {"Labels", &layers_.labels, "lbl"},
-      {"Entrances", &layers_.entrances, "entrance"},
-      {"Holes", &layers_.holes, "hole"},
-      {"Warps", &layers_.warps, "warp"},
-      {"Secrets", &layers_.secrets, "secret"},
-      {"Chests", &layers_.chests, "chest"},
-      {"NPCs", &layers_.npcs, "npc"},
-      {"Bosses", &layers_.bosses, "boss"},
-      {"Heart Pieces", &layers_.hearts, "heart"},
-      {"Enemies", &layers_.enemies, "enemy"},
-      {"Objects", &layers_.objects, "object"},
-  };
-
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const ImVec4 text_col = gui::ConvertColorToImVec4(theme.text_primary);
-  const ImVec4 bg_col = gui::ConvertColorToImVec4(theme.background);
-  for (size_t i = 0; i < std::size(toggles); ++i) {
-    if (i > 0)
-      ImGui::SameLine();
-    const ImVec4 c = LayerColor(toggles[i].layer_key);
-    gui::StyleColorGuard g(
-        {{ImGuiCol_Button,
-          *toggles[i].flag ? WithAlpha(c, 0.72f) : WithAlpha(c, 0.14f)},
-         {ImGuiCol_Border, WithAlpha(c, 0.65f)},
-         {ImGuiCol_Text, *toggles[i].flag
-                             ? gui::TextColorForFill(c, text_col, bg_col)
-                             : text_col}});
-    if (ImGui::SmallButton(toggles[i].label)) {
-      *toggles[i].flag = !*toggles[i].flag;
-    }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Refresh Atlas from Planning Board");
   }
-  ImGui::SameLine();
-  {
-    const ImVec4 warn_col = gui::ConvertColorToImVec4(theme.warning);
-    gui::StyleColorGuard pending_guard(
-        {{ImGuiCol_Button, pending_work_only_ ? WithAlpha(warn_col, 0.85f)
-                                              : WithAlpha(warn_col, 0.16f)},
-         {ImGuiCol_Border, WithAlpha(warn_col, 0.72f)},
-         {ImGuiCol_Text, pending_work_only_
-                             ? gui::TextColorForFill(warn_col, text_col, bg_col)
-                             : text_col}});
-    const std::string pending_lbl =
-        absl::StrFormat(ICON_MD_TASK_ALT " Pending Work Only (%zu)",
-                        pending_maps_.size() + pending_rooms_.size());
-    if (ImGui::SmallButton(pending_lbl.c_str())) {
-      SetPendingWorkOnly(!pending_work_only_);
-    }
-  }
+
   if (!status_message_.empty()) {
-    ImGui::SameLine();
+    SameLineIfFits(ImGui::CalcTextSize(status_message_.c_str()).x);
     gui::ColoredText(status_message_.c_str(), status_is_error_
                                                   ? gui::GetErrorColor()
                                                   : gui::GetSuccessColor());
@@ -1063,31 +1301,41 @@ void WorldAtlasPanel::DrawCanvas() {
   int click_marker_idx = -1;
   int click_map_id = -1;
 
+  const float em = EmSize();
   auto draw_tile_placeholder = [&](ImVec2 p0, ImVec2 p1, const char* id_str) {
     draw->AddRectFilled(p0, p1, ToU32(surf_col));
     draw->AddLine(p0, p1, ToU32(WithAlpha(border_col, 0.47f)));
-    draw->AddText(ImVec2(p0.x + 6.0f, p0.y + 6.0f),
-                  ToU32(WithAlpha(muted_col, 0.86f)), id_str);
+    const ImVec4 tile_clip(p0.x, p0.y, p1.x - em * 0.25f, p1.y - em * 0.25f);
+    draw->AddText(
+        nullptr, em * 0.95f, ImVec2(p0.x + em * 0.40f, p0.y + em * 0.35f),
+        ToU32(WithAlpha(muted_col, 0.86f)), id_str, nullptr, 0.0f, &tile_clip);
   };
 
   if (view_mode_ == ViewMode::kDungeons) {
     // Dungeon group headers
     if (!dungeon_grid_mode_ && layers_.labels) {
+      const float fs = ComputeCanvasHeaderFontSize(em, zoom_);
+      const ImVec4 warn_col = gui::ConvertColorToImVec4(theme.warning);
       for (const auto& hd : dungeon_layout_.headers) {
-        const ImVec2 hp = to_screen(hd.x, hd.y + 24.0f);
+        const ImVec2 hp = to_screen(hd.x, hd.y + 12.0f);
         if (hp.x > canvas_pos.x + canvas_size.x ||
             hp.y > canvas_pos.y + canvas_size.y) {
           continue;
         }
-        const float fs = std::clamp(44.0f * zoom_, 10.0f, 34.0f);
-        if (fs >= 10.5f) {
-          const std::string txt =
-              absl::StrFormat("%s (%d)", hd.name, hd.room_count);
-          draw->AddText(
-              nullptr, fs, hp,
-              ToU32(WithAlpha(gui::ConvertColorToImVec4(theme.warning), 0.92f)),
-              txt.c_str());
-        }
+        const std::string txt =
+            absl::StrFormat("%s (%d)", hd.name, hd.room_count);
+        const ImVec2 ts =
+            ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt.c_str());
+        const ImVec2 box_sz = ComputeBadgeSize(ts, fs);
+        const ImVec2 hp_max(hp.x + box_sz.x, hp.y + box_sz.y);
+        draw->AddRectFilled(hp, hp_max, ToU32(WithAlpha(bg_col, 0.82f)),
+                            em * 0.30f);
+        draw->AddRect(hp, hp_max, ToU32(WithAlpha(warn_col, 0.55f)),
+                      em * 0.30f);
+        draw->AddText(nullptr, fs,
+                      ImVec2(hp.x + (box_sz.x - ts.x) * 0.5f,
+                             hp.y + (box_sz.y - ts.y) * 0.5f),
+                      ToU32(WithAlpha(warn_col, 0.96f)), txt.c_str());
       }
     }
 
@@ -1131,24 +1379,35 @@ void WorldAtlasPanel::DrawCanvas() {
                     is_sel ? sel_border : (is_hl ? hl_border : grid_border),
                     0.0f, is_sel ? 3.0f : (is_hl ? 2.5f : 1.0f));
 
-      if (layers_.labels && s * zoom_ >= 80.0f) {
+      if (layers_.labels) {
         const std::string lbl = "$" + r.id;
         const ImVec2 ts = ImGui::CalcTextSize(lbl.c_str());
-        draw->AddRectFilled(p0, ImVec2(p0.x + ts.x + 8.0f, p0.y + ts.y + 4.0f),
-                            ToU32(WithAlpha(bg_col, 0.78f)));
-        draw->AddText(ImVec2(p0.x + 4.0f, p0.y + 2.0f),
-                      ToU32(WithAlpha(text_col, 0.94f)), lbl.c_str());
+        const ImVec2 bsz = ComputeBadgeSize(ts, em);
+        if (s * zoom_ >= bsz.x + em * 0.6f) {
+          draw->AddRectFilled(p0, ImVec2(p0.x + bsz.x, p0.y + bsz.y),
+                              ToU32(WithAlpha(bg_col, 0.80f)));
+          draw->AddText(ImVec2(p0.x + (bsz.x - ts.x) * 0.5f,
+                               p0.y + (bsz.y - ts.y) * 0.5f),
+                        ToU32(WithAlpha(text_col, 0.96f)), lbl.c_str());
+        }
       }
 
-      if (layers_.chests && !r.chests.empty() && s * zoom_ >= 64.0f) {
-        const ImVec2 cb(p1.x - 28.0f, p0.y + 4.0f);
-        const ImVec4 chest_fill = LayerColor("chest");
-        draw->AddRectFilled(cb, ImVec2(p1.x - 4.0f, p0.y + 20.0f),
-                            ToU32(chest_fill), 3.0f);
-        draw->AddText(
-            ImVec2(cb.x + 4.0f, cb.y + 1.0f),
-            ToU32(gui::TextColorForFill(chest_fill, text_col, bg_col)),
-            absl::StrFormat("C%zu", r.chests.size()).c_str());
+      if (layers_.chests && !r.chests.empty()) {
+        const std::string ch_lbl = absl::StrFormat("C%zu", r.chests.size());
+        const ImVec2 ts = ImGui::CalcTextSize(ch_lbl.c_str());
+        const ImVec2 bsz = ComputeBadgeSize(ts, em);
+        if (s * zoom_ >= bsz.x + em * 1.2f) {
+          const float margin = em * 0.28f;
+          const ImVec2 cb(p1.x - margin - bsz.x, p0.y + margin);
+          const ImVec4 chest_fill = LayerColor("chest");
+          draw->AddRectFilled(cb, ImVec2(cb.x + bsz.x, cb.y + bsz.y),
+                              ToU32(chest_fill), em * 0.25f);
+          draw->AddText(
+              ImVec2(cb.x + (bsz.x - ts.x) * 0.5f,
+                     cb.y + (bsz.y - ts.y) * 0.5f),
+              ToU32(gui::TextColorForFill(chest_fill, text_col, bg_col)),
+              ch_lbl.c_str());
+        }
       }
 
       if (hovered && mouse.x >= p0.x && mouse.x < p1.x && mouse.y >= p0.y &&
@@ -1231,13 +1490,17 @@ void WorldAtlasPanel::DrawCanvas() {
                     is_sel ? sel_border : (is_hl ? hl_border : grid_border),
                     0.0f, is_sel ? 3.0f : (is_hl ? 2.5f : 1.0f));
 
-      if (layers_.labels && s * zoom_ >= 75.0f) {
+      if (layers_.labels) {
         const std::string lbl = "$" + area.id;
         const ImVec2 ts = ImGui::CalcTextSize(lbl.c_str());
-        draw->AddRectFilled(p0, ImVec2(p0.x + ts.x + 8.0f, p0.y + ts.y + 4.0f),
-                            ToU32(WithAlpha(bg_col, 0.78f)));
-        draw->AddText(ImVec2(p0.x + 4.0f, p0.y + 2.0f),
-                      ToU32(WithAlpha(text_col, 0.94f)), lbl.c_str());
+        const ImVec2 bsz = ComputeBadgeSize(ts, em);
+        if (s * zoom_ >= bsz.x + em * 0.5f) {
+          draw->AddRectFilled(p0, ImVec2(p0.x + bsz.x, p0.y + bsz.y),
+                              ToU32(WithAlpha(bg_col, 0.80f)));
+          draw->AddText(ImVec2(p0.x + (bsz.x - ts.x) * 0.5f,
+                               p0.y + (bsz.y - ts.y) * 0.5f),
+                        ToU32(WithAlpha(text_col, 0.96f)), lbl.c_str());
+        }
       }
 
       if (hovered && mouse.x >= p0.x && mouse.x < p1.x && mouse.y >= p0.y &&
@@ -1332,7 +1595,7 @@ void WorldAtlasPanel::DrawCanvas() {
       const ImVec4 pc = PinColor(p.kind);
       const bool p_sel =
           (selection_kind_ == SelectionKind::kPin && selected_id_ == p.id);
-      const float rad = p_sel ? 9.5f : 7.5f;
+      const float rad = std::clamp(em * (p_sel ? 0.65f : 0.50f), 6.0f, 14.0f);
       draw->AddCircleFilled(pp, rad,
                             ToU32(WithAlpha(pc, p.done ? 0.45f : 0.95f)));
       draw->AddCircle(pp, rad + 1.5f,
@@ -1343,15 +1606,18 @@ void WorldAtlasPanel::DrawCanvas() {
             p.text.substr(0, std::min<size_t>(26, p.text.size()));
         if (p.text.size() > 26)
           short_txt += "...";
-        const ImVec2 ts = ImGui::CalcTextSize(short_txt.c_str());
-        const ImVec2 tag_p0(pp.x + 10.0f, pp.y - ts.y * 0.5f - 2.0f);
-        draw->AddRectFilled(
-            tag_p0, ImVec2(tag_p0.x + ts.x + 8.0f, tag_p0.y + ts.y + 4.0f),
-            ToU32(WithAlpha(surf_col, 0.88f)), 4.0f);
-        draw->AddRect(tag_p0,
-                      ImVec2(tag_p0.x + ts.x + 8.0f, tag_p0.y + ts.y + 4.0f),
-                      ToU32(WithAlpha(pc, 0.8f)), 4.0f);
-        draw->AddText(ImVec2(tag_p0.x + 4.0f, tag_p0.y + 2.0f),
+        const float pin_fs = std::max(11.0f, em * 0.92f);
+        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(pin_fs, FLT_MAX, 0.0f,
+                                                          short_txt.c_str());
+        const ImVec2 bsz = ComputeBadgeSize(ts, pin_fs);
+        const ImVec2 tag_p0(pp.x + rad + em * 0.30f, pp.y - bsz.y * 0.5f);
+        draw->AddRectFilled(tag_p0, ImVec2(tag_p0.x + bsz.x, tag_p0.y + bsz.y),
+                            ToU32(WithAlpha(surf_col, 0.90f)), em * 0.30f);
+        draw->AddRect(tag_p0, ImVec2(tag_p0.x + bsz.x, tag_p0.y + bsz.y),
+                      ToU32(WithAlpha(pc, 0.80f)), em * 0.30f);
+        draw->AddText(nullptr, pin_fs,
+                      ImVec2(tag_p0.x + (bsz.x - ts.x) * 0.5f,
+                             tag_p0.y + (bsz.y - ts.y) * 0.5f),
                       ToU32(WithAlpha(text_col, p.done ? 0.50f : 0.96f)),
                       short_txt.c_str());
       }
@@ -1410,6 +1676,27 @@ void WorldAtlasPanel::DrawCanvas() {
 }
 
 void WorldAtlasPanel::DrawInspector() {
+  const float em = EmSize();
+  const float close_sz = ImGui::GetFrameHeight();
+  const float right_x =
+      ImGui::GetCursorPosX() +
+      std::max(0.0f, ImGui::GetContentRegionAvail().x - close_sz);
+  const float saved_x = ImGui::GetCursorPosX();
+  const float saved_y = ImGui::GetCursorPosY();
+  ImGui::SetCursorPosX(right_x);
+  if (gui::CenteredIconButton(ICON_MD_CLOSE "##CloseAtlasInspector",
+                              close_sz)) {
+    selection_kind_ = SelectionKind::kNone;
+    selected_id_.clear();
+    selected_marker_index_ = -1;
+    selected_map_id_ = -1;
+    return;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Close inspector");
+  }
+  ImGui::SetCursorPos(ImVec2(saved_x, saved_y));
+
   if (selection_kind_ == SelectionKind::kArea) {
     const AtlasArea* area = snapshot_.FindArea(selected_id_);
     const int map_id =
@@ -1424,19 +1711,19 @@ void WorldAtlasPanel::DrawInspector() {
                   area->entrances, area->holes, area->sprites);
     }
     if (map_id >= 0) {
-      if (ImGui::SmallButton(ICON_MD_MAP " Open in Editor")) {
+      if (CompactButton(ICON_MD_MAP " Open in Editor")) {
         (void)DispatchProjectWorkflowTargetJump(
             absl::StrFormat("ow:0x%02X", map_id));
       }
     }
     if (!beat_filter_id_.empty()) {
-      if (ImGui::SmallButton(ICON_MD_TIMELINE " Open Beat in Progression")) {
+      if (CompactButton(ICON_MD_TIMELINE " Open Beat in Progression")) {
         OracleAtlasBridge::Get().FocusProgressionBeat(beat_filter_id_);
         OpenWorkflowPanel("oracle.item_progression");
       }
     }
     if (area != nullptr) {
-      if (ImGui::SmallButton(ICON_MD_PIN_DROP " Pin Here")) {
+      if (CompactButton(ICON_MD_PIN_DROP " Pin Here")) {
         const float s = static_cast<float>(std::max(1, snapshot_.screen_size));
         draft_pin_ = AtlasPin{};
         draft_pin_.world = area->world;
@@ -1459,16 +1746,16 @@ void WorldAtlasPanel::DrawInspector() {
     if (!room->gfx.empty()) {
       ImGui::TextDisabled("GFX: %s", room->gfx.c_str());
     }
-    if (ImGui::SmallButton(ICON_MD_VIEW_MODULE " Open in Editor")) {
+    if (CompactButton(ICON_MD_VIEW_MODULE " Open in Editor")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x" + room->id);
     }
     if (!beat_filter_id_.empty()) {
-      if (ImGui::SmallButton(ICON_MD_TIMELINE " Open Beat in Progression")) {
+      if (CompactButton(ICON_MD_TIMELINE " Open Beat in Progression")) {
         OracleAtlasBridge::Get().FocusProgressionBeat(beat_filter_id_);
         OpenWorkflowPanel("oracle.item_progression");
       }
     }
-    if (ImGui::SmallButton(ICON_MD_PIN_DROP " Pin Room")) {
+    if (CompactButton(ICON_MD_PIN_DROP " Pin Room")) {
       const float s = static_cast<float>(std::max(1, snapshot_.screen_size));
       draft_pin_ = AtlasPin{};
       draft_pin_.world = "dungeons";
@@ -1503,7 +1790,8 @@ void WorldAtlasPanel::DrawInspector() {
     }
     const auto& m =
         snapshot_.markers[static_cast<size_t>(selected_marker_index_)];
-    gui::StatusBadge(m.layer.c_str(), gui::ButtonType::Info);
+    DrawPillBadge(m.layer.c_str(),
+                  PillColorForButtonType(gui::ButtonType::Info));
     ImGui::TextWrapped("%s", m.label.c_str());
     ImGui::TextDisabled("World: %s  Map: $%s  (%d, %d)", m.world.c_str(),
                         m.map.c_str(), static_cast<int>(m.x),
@@ -1513,7 +1801,7 @@ void WorldAtlasPanel::DrawInspector() {
     }
     if (!m.map.empty()) {
       if (auto mid = ParseStoryEventIntLoose("0x" + m.map)) {
-        if (ImGui::SmallButton(
+        if (CompactButton(
                 absl::StrFormat(ICON_MD_MAP " Open in Editor ($%02X)", *mid)
                     .c_str())) {
           (void)DispatchProjectWorkflowTargetJump(
@@ -1522,14 +1810,14 @@ void WorldAtlasPanel::DrawInspector() {
       }
     }
     if (!m.room.empty()) {
-      if (ImGui::SmallButton(
+      if (CompactButton(
               absl::StrFormat(ICON_MD_VIEW_MODULE " Open Dest Room $%s", m.room)
                   .c_str())) {
         (void)DispatchProjectWorkflowTargetJump("room:0x" + m.room);
       }
     }
     if (!m.dest_map.empty()) {
-      if (ImGui::SmallButton(
+      if (CompactButton(
               absl::StrFormat("Go to Warp OW $%s", m.dest_map).c_str())) {
         if (auto mid = ParseStoryEventIntLoose("0x" + m.dest_map)) {
           FocusOverworldMapId(*mid);
@@ -1546,13 +1834,15 @@ void WorldAtlasPanel::DrawInspector() {
     }
     if (pin == nullptr)
       return;
-    gui::StatusBadge(pin->kind.c_str(), gui::ButtonType::Info);
-    ImGui::SameLine();
+    DrawPillBadge(pin->kind.c_str(),
+                  PillColorForButtonType(gui::ButtonType::Info));
     if (!pin->review_status.empty()) {
-      gui::StatusBadge(pin->review_status.c_str(),
-                       pin->review_status == "approved"
-                           ? gui::ButtonType::Success
-                           : gui::ButtonType::Warning);
+      SameLineIfFits(ImGui::CalcTextSize(pin->review_status.c_str()).x +
+                     em * 1.1f);
+      DrawPillBadge(pin->review_status.c_str(),
+                    PillColorForButtonType(pin->review_status == "approved"
+                                               ? gui::ButtonType::Success
+                                               : gui::ButtonType::Warning));
     }
     ImGui::TextWrapped("%s", pin->text.c_str());
     ImGui::TextDisabled("Author: %s  |  World: %s (%d, %d)",
@@ -1579,8 +1869,8 @@ void WorldAtlasPanel::DrawInspector() {
         status_is_error_ = true;
       }
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_EDIT " Edit Pin")) {
+    SameLineIfFits(ButtonWidth(ICON_MD_EDIT " Edit Pin"));
+    if (CompactButton(ICON_MD_EDIT " Edit Pin")) {
       draft_pin_ = *pin;
       show_pin_composer_ = true;
       open_pin_popup_ = true;
@@ -1588,14 +1878,14 @@ void WorldAtlasPanel::DrawInspector() {
 
     if (pin->world == "dungeons") {
       const std::string rid = RoomIdFromDungeonPixel(pin->x, pin->y);
-      if (ImGui::SmallButton(
+      if (CompactButton(
               (ICON_MD_VIEW_MODULE " Open in Editor (Room $" + rid + ")")
                   .c_str())) {
         (void)DispatchProjectWorkflowTargetJump("room:0x" + rid);
       }
     } else if (auto mid = OverworldMapIdFromWorldPixel(snapshot_, pin->world,
                                                        pin->x, pin->y)) {
-      if (ImGui::SmallButton(
+      if (CompactButton(
               absl::StrFormat(ICON_MD_MAP " Open in Editor (OW $%02X)", *mid)
                   .c_str())) {
         (void)DispatchProjectWorkflowTargetJump(
@@ -1603,9 +1893,8 @@ void WorldAtlasPanel::DrawInspector() {
       }
     } else if (const AtlasArea* area = FindAreaAtWorldPixel(
                    snapshot_, pin->world, pin->x, pin->y)) {
-      if (ImGui::SmallButton(
-              (ICON_MD_MAP " Open in Editor (Area $" + area->id + ")")
-                  .c_str())) {
+      if (CompactButton((ICON_MD_MAP " Open in Editor (Area $" + area->id + ")")
+                            .c_str())) {
         (void)DispatchProjectWorkflowTargetJump("ow:0x" + area->id);
       }
     }
@@ -1616,6 +1905,7 @@ void WorldAtlasPanel::DrawPinComposerModal() {
   if (!show_pin_composer_) {
     return;
   }
+  const float em = EmSize();
   if (open_pin_popup_) {
     ImGui::OpenPopup("Planning Pin Composer##atlas_pin_modal");
     open_pin_popup_ = false;
@@ -1628,6 +1918,7 @@ void WorldAtlasPanel::DrawPinComposerModal() {
 
     static constexpr const char* kKinds[] = {"note", "idea", "todo", "question",
                                              "bug"};
+    ImGui::SetNextItemWidth(em * 14.0f);
     if (ImGui::BeginCombo("Kind", draft_pin_.kind.c_str())) {
       for (const char* k : kKinds) {
         if (ImGui::Selectable(k, draft_pin_.kind == k)) {
@@ -1636,9 +1927,12 @@ void WorldAtlasPanel::DrawPinComposerModal() {
       }
       ImGui::EndCombo();
     }
+    ImGui::SetNextItemWidth(em * 18.0f);
     ImGui::InputText("Author", &draft_pin_.author);
+    ImGui::SetNextItemWidth(em * 18.0f);
     ImGui::InputText("Ref", &draft_pin_.ref);
-    ImGui::InputTextMultiline("Note", &draft_pin_.text, ImVec2(360.0f, 96.0f));
+    ImGui::InputTextMultiline("Note", &draft_pin_.text,
+                              ImVec2(em * 25.0f, em * 6.5f));
 
     if (ImGui::Button("Save Pin")) {
       AtlasPin saved;
