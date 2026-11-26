@@ -418,6 +418,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               "Stencil schema must be yaze.overworld_tile16_stencil.v1");
         }
         const int map_id = stencil.at("map_id").get<int>();
+        if (map_id < 0 || map_id > 0xBF) {
+          throw std::invalid_argument("Stencil map_id must be in 0..191");
+        }
         std::vector<GuardedTileCell> cells;
         for (const auto& cell : stencil.at("cells")) {
           const auto tile = [&](const char* field) {
@@ -428,8 +431,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             }
             return static_cast<uint16_t>(value);
           };
-          cells.push_back({cell.at("x").get<int>(), cell.at("y").get<int>(),
-                           tile("expected"), tile("proposed")});
+          const int cell_x = cell.at("x").get<int>();
+          const int cell_y = cell.at("y").get<int>();
+          if (cell_x < 0 || cell_x >= 32 || cell_y < 0 || cell_y >= 32) {
+            throw std::invalid_argument("Stencil cell x/y must be in 0..31");
+          }
+          cells.push_back({cell_x, cell_y, tile("expected"), tile("proposed")});
         }
         const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
         auto* editors = GetCurrentEditorSet();
@@ -445,7 +452,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           SwitchToEditor(EditorType::kOverworld, true);
           const auto changed = overworld->ApplyTile16Stencil(map_id, cells);
           if (!changed.ok()) {
-            fail(absl::IsFailedPrecondition(changed.status()) ? 409 : 422,
+            fail(absl::IsFailedPrecondition(changed.status()) ? 409
+                 : absl::IsInvalidArgument(changed.status()) ||
+                         absl::IsOutOfRange(changed.status())
+                     ? 400
+                     : 422,
                  std::string(changed.status().message()));
           } else if (overworld->current_map_id() != map_id) {
             fail(422, "Stencil apply did not stay on the requested map");

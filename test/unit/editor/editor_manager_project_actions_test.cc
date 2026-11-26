@@ -5345,6 +5345,22 @@ TEST_F(EditorControlRomSwapTest, StencilRefusesBeforeTouchingTheEditor) {
   changed = request;
   changed["path"] = (temp_dir_.path / "missing.json").string();
   EXPECT_EQ(Execute(changed)["http_status"], 422);
+  {
+    const auto bad_cell = temp_dir_.path / "stencil-cell.json";
+    std::ofstream(bad_cell, std::ios::binary | std::ios::trunc)
+        << nlohmann::json(
+               {{"schema", "yaze.overworld_tile16_stencil.v1"},
+                {"map_id", 0x98},
+                {"cells",
+                 {{{"x", 32}, {"y", 0}, {"expected", 1}, {"proposed", 2}}}}})
+               .dump();
+    changed = request;
+    changed["path"] = bad_cell.string();
+    changed["stencil_sha256"] =
+        core::ComputeSourceArtifactSha256(ReadFile(bad_cell));
+    const auto refused = Execute(changed);
+    EXPECT_EQ(refused["http_status"], 400) << refused.dump();
+  }
   changed = request;
   changed["stencil_sha256"] = write_stencil("other.schema");
   EXPECT_EQ(Execute(changed)["http_status"], 400);
