@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_connection_edit.h"
+#include "app/gui/animation/animator.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -14,7 +15,7 @@ namespace yaze::editor {
 
 namespace {
 
-constexpr double kChangePingDurationSeconds = 0.85;
+constexpr double kChangePingDurationSeconds = 0.24;
 constexpr int kDungeonCanvasPixelSize = 512;
 constexpr size_t kRecentRoomLimit = 5;
 
@@ -222,10 +223,19 @@ void DungeonCanvasViewer::TriggerObjectChangePing(
         ChangePingRect{x, y, std::max(w, 8), std::max(h, 8)});
   };
 
-  const size_t count = std::max(previous_objects.size(), next_objects.size());
+  // Inserting or removing an object shifts the indices of an unchanged tail.
+  size_t old_end = previous_objects.size();
+  size_t new_end = next_objects.size();
+  while (old_end && new_end &&
+         HasSameObjectIdentity(previous_objects[old_end - 1],
+                               next_objects[new_end - 1])) {
+    --old_end;
+    --new_end;
+  }
+  const size_t count = std::max(old_end, new_end);
   for (size_t i = 0; i < count; ++i) {
-    const bool has_previous = i < previous_objects.size();
-    const bool has_next = i < next_objects.size();
+    const bool has_previous = i < old_end;
+    const bool has_next = i < new_end;
     if (has_previous && has_next &&
         HasSameObjectIdentity(previous_objects[i], next_objects[i])) {
       continue;
@@ -622,41 +632,35 @@ void DungeonCanvasViewer::DrawChangePingOverlay(
   }
 
   if (rects.empty()) {
-    rects.push_back(
-        ChangePingRect{0, 0, kDungeonCanvasPixelSize, kDungeonCanvasPixelSize});
+    return;
   }
 
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 border = theme.dungeon.selection_primary;
   const float progress =
       static_cast<float>(elapsed / kChangePingDurationSeconds);
-  const float remaining = std::clamp(1.0f - progress, 0.0f, 1.0f);
-  const float expand = 4.0f + 12.0f * progress;
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  ImVec4 fill = theme.dungeon.selection_pulsing;
-  fill.w = 0.18f * remaining;
-  ImVec4 border = theme.dungeon.selection_primary;
-  border.w = 0.95f * remaining;
-  const ImU32 fill_color = ImGui::GetColorU32(fill);
+  border.w = 0.45f * (gui::GetAnimator().IsEnabled() ? 1.0f - progress : 1.0f);
   const ImU32 border_color = ImGui::GetColorU32(border);
 
   const ImVec2 viewport_min = canvas_rt.canvas_p0;
   const ImVec2 viewport_max(canvas_rt.canvas_p0.x + canvas_rt.canvas_sz.x,
                             canvas_rt.canvas_p0.y + canvas_rt.canvas_sz.y);
 
+  constexpr float kMargin = 1.0f;
   for (const ChangePingRect& rect : rects) {
     const ImVec2 min(canvas_rt.canvas_p0.x + canvas_rt.scrolling.x +
-                         static_cast<float>(rect.x) * canvas_rt.scale - expand,
+                         static_cast<float>(rect.x) * canvas_rt.scale - kMargin,
                      canvas_rt.canvas_p0.y + canvas_rt.scrolling.y +
-                         static_cast<float>(rect.y) * canvas_rt.scale - expand);
+                         static_cast<float>(rect.y) * canvas_rt.scale -
+                         kMargin);
     const ImVec2 max(
-        min.x + static_cast<float>(rect.w) * canvas_rt.scale + expand * 2.0f,
-        min.y + static_cast<float>(rect.h) * canvas_rt.scale + expand * 2.0f);
+        min.x + static_cast<float>(rect.w) * canvas_rt.scale + kMargin * 2.0f,
+        min.y + static_cast<float>(rect.h) * canvas_rt.scale + kMargin * 2.0f);
 
     const bool visible = max.x >= viewport_min.x && min.x <= viewport_max.x &&
                          max.y >= viewport_min.y && min.y <= viewport_max.y;
     if (visible) {
-      canvas_rt.draw_list->AddRectFilled(min, max, fill_color, 2.0f);
-      canvas_rt.draw_list->AddRect(min, max, border_color, 2.0f,
-                                   2.0f + 2.0f * remaining);
+      canvas_rt.draw_list->AddRect(min, max, border_color);
       continue;
     }
 
@@ -673,10 +677,7 @@ void DungeonCanvasViewer::DrawChangePingOverlay(
     const float marker_max_y = std::max(marker_min_y, viewport_max.y - 8.0f);
     const ImVec2 clamped(std::clamp(center.x, marker_min_x, marker_max_x),
                          std::clamp(center.y, marker_min_y, marker_max_y));
-    canvas_rt.draw_list->AddCircleFilled(clamped, 5.0f + 4.0f * remaining,
-                                         fill_color);
-    canvas_rt.draw_list->AddCircle(clamped, 7.0f + 6.0f * remaining,
-                                   border_color, 18, 2.0f);
+    canvas_rt.draw_list->AddCircle(clamped, 4.0f, border_color, 12);
   }
 }
 

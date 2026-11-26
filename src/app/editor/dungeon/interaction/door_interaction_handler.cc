@@ -352,15 +352,11 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
   const ImVec2 size = transform.RoomSizeToScreen(
       ImVec2(static_cast<float>(door_w), static_cast<float>(door_h)));
 
-  // Animated selection
-  const float pulse = static_cast<float>(ImGui::GetTime() * 3.0);
-  const float alpha = 0.5f + 0.3f * sinf(pulse);
-
   const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 color = ImGui::GetColorU32(
       static_cast<ImVec4>(ui_theme.warning.WithAlpha(180.0f / 255.0f)));
   const ImU32 fill_color = ImGui::GetColorU32(
-      static_cast<ImVec4>(ui_theme.warning.WithAlpha(alpha * 0.39f)));
+      static_cast<ImVec4>(ui_theme.warning.WithAlpha(0.10f)));
 
   draw_list->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
                            fill_color);

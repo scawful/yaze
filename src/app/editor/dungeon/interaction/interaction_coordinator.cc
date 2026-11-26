@@ -1169,8 +1169,6 @@ void InteractionCoordinator::DrawMultiEntitySelectionHighlights() {
                                          ctx_->canvas->scrolling(),
                                          ctx_->canvas->global_scale());
   const float scale = transform.scale();
-  const float pulse =
-      0.6f + 0.4f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
 
   for (size_t i = 0; i < selected_entities_.size(); ++i) {
     const auto entity = selected_entities_[i];
@@ -1193,7 +1191,7 @@ void InteractionCoordinator::DrawMultiEntitySelectionHighlights() {
 
     ImVec4 base = EntitySelectionColor(theme, entity.type);
     ImVec4 fill = base;
-    fill.w = 0.14f + 0.10f * pulse;
+    fill.w = 0.10f;
     ImVec4 border = base;
     border.w = (i == 0) ? 0.95f : 0.72f;
 

@@ -289,20 +289,12 @@ void ObjectSelection::DrawSelectionHighlights(
     // Get color based on theme
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
-    // Draw pulsing animated border
-    float pulse =
-        0.6f + 0.4f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
-    ImVec4 pulsing_color = theme.selection_primary;
-    pulsing_color.w = 0.4f + 0.4f * pulse;
-
-    ImU32 border_color = ImGui::GetColorU32(theme.selection_primary);
-    ImU32 pulse_color_u32 = ImGui::GetColorU32(pulsing_color);
-
-    draw_list->AddRect(obj_start, obj_end, border_color, 0.0f, 2.0f);
-    draw_list->AddRect(obj_start, obj_end, pulse_color_u32, 0.0f, 4.0f);
+    const ImU32 border_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.selection_primary.WithAlpha(0.8f)));
+    draw_list->AddRect(obj_start, obj_end, border_color, 0.0f, 1.5f);
 
     // Draw corner handles with theme handle color
-    float handle_size = 6.0f * std::max(1.0f, scale * 0.5f);
+    const float handle_size = 4.0f * std::max(1.0f, scale * 0.5f);
     ImU32 handle_color = ImGui::GetColorU32(theme.selection_handle);
     ImU32 handle_outline = ImGui::GetColorU32(gui::ConvertColorToImVec4(
         theme.selection_handle.Darker(0.65f).WithAlpha(0.8f)));

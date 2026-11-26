@@ -2875,6 +2875,17 @@ TEST(DungeonCanvasViewerPingTest,
   EXPECT_LT(DungeonCanvasViewerTestPeer::ChangePingStartTime(viewer), 0.0);
 }
 
+TEST(DungeonCanvasViewerPingTest, RemovingOneObjectOnlyHighlightsItsBounds) {
+  DungeonCanvasViewer viewer;
+  const std::vector<zelda3::RoomObject> before = {
+      zelda3::RoomObject{0x01, 2, 3, 0, 0},
+      zelda3::RoomObject{0x02, 4, 5, 0, 0},
+      zelda3::RoomObject{0x01, 6, 7, 0, 0},
+  };
+  viewer.TriggerObjectChangePing(before, {before[1], before[2]});
+  EXPECT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 1u);
+}
+
 TEST(DungeonCanvasViewerPingTest,
      TriggerObjectChangePingCapturesPreviousAndNextChangedBounds) {
   DungeonCanvasViewer viewer;

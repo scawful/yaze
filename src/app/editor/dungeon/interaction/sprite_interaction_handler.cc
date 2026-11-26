@@ -193,15 +193,11 @@ void SpriteInteractionHandler::DrawSelectionHighlight() {
   const ImVec2 size = transform.RoomSizeToScreen(
       ImVec2(dungeon_coords::kSpriteTileSize, dungeon_coords::kSpriteTileSize));
 
-  // Animated selection
-  const float pulse = static_cast<float>(ImGui::GetTime() * 3.0);
-  const float alpha = 0.5f + 0.3f * sinf(pulse);
-
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 color = ImGui::GetColorU32(
       gui::ConvertColorToImVec4(theme.sprite_color.WithAlpha(0.7f)));
   const ImU32 fill_color = ImGui::GetColorU32(
-      gui::ConvertColorToImVec4(theme.sprite_color.WithAlpha(alpha * 0.4f)));
+      gui::ConvertColorToImVec4(theme.sprite_color.WithAlpha(0.10f)));
 
   draw_list->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
                            fill_color);
