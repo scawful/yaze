@@ -569,8 +569,18 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                             ? "Character scene did not select the map"
                             : "Character scene did not select the room");
             } else {
-              response["id"] = id;
-              response["target"] = actor.at("target");
+              const size_t sid = GetCurrentSessionId();
+              if (!window_manager_.GetWindowDescriptor(sid,
+                                                       "proposal.workbench")) {
+                window_manager_.RegisterRegistryWindowContentsForSession(sid);
+              }
+              window_manager_.OpenWindow(sid, "proposal.workbench");
+              if (!window_manager_.IsWindowOpen("proposal.workbench")) {
+                fail(422, "Proposal workbench did not open");
+              } else {
+                response["id"] = id;
+                response["target"] = actor.at("target");
+              }
             }
           }
         }
