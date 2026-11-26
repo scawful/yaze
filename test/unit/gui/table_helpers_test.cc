@@ -1,4 +1,5 @@
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/theme_manager.h"
 
 #include <functional>
 #include <string>
@@ -275,6 +276,69 @@ TEST_F(TableHelpersFrameTest, FailedBeginWhenScrolledOutLeavesStacks) {
   EXPECT_FALSE(opened);
   EXPECT_EQ(after.colors, before.colors);
   EXPECT_EQ(after.vars, before.vars);
+}
+
+TEST(LayoutHelpersNullContextTest, SizingHelpersDoNotCrashWithoutContext) {
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  ImGui::SetCurrentContext(nullptr);
+
+  EXPECT_GT(LayoutHelpers::GetStandardWidgetHeight(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetStandardSpacing(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetToolbarHeight(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetPanelPadding(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetStandardInputWidth(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetHexInputWidth(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetComboWidth(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetSliderWidth(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetCompactInputWidth(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetButtonPadding(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetTableRowHeight(), 0.0f);
+  EXPECT_GT(LayoutHelpers::GetCanvasToolbarHeight(), 0.0f);
+  EXPECT_FALSE(LayoutHelpers::IsTouchDevice());
+  EXPECT_FLOAT_EQ(LayoutHelpers::GetMinTouchTarget(), 0.0f);
+
+  ImGui::SetCurrentContext(prev);
+}
+
+TEST_F(TableHelpersFrameTest,
+       LayoutHelpersScaleMonotonicallyAcrossScaleMatrix) {
+  auto& mgr = ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  float prev_panel_padding = 0.0f;
+  float prev_row_height = 0.0f;
+  float prev_toolbar_height = 0.0f;
+
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+
+    float panel_padding = 0.0f;
+    float row_height = 0.0f;
+    float toolbar_height = 0.0f;
+    float frame_height = 0.0f;
+    RunFrame([&]() {
+      panel_padding = LayoutHelpers::GetPanelPadding();
+      row_height = LayoutHelpers::GetTableRowHeight();
+      toolbar_height = LayoutHelpers::GetToolbarHeight();
+      frame_height = ImGui::GetFrameHeight();
+    });
+
+    EXPECT_GT(panel_padding, prev_panel_padding);
+    EXPECT_GT(row_height, prev_row_height);
+    EXPECT_GT(toolbar_height, prev_toolbar_height);
+    EXPECT_GE(row_height, frame_height);
+    EXPECT_GE(toolbar_height, frame_height);
+
+    prev_panel_padding = panel_padding;
+    prev_row_height = row_height;
+    prev_toolbar_height = toolbar_height;
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
 }
 
 }  // namespace

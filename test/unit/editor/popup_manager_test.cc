@@ -17,12 +17,13 @@
 #include "app/editor/shell/windows/settings_panel.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "editor_test_support.h"
+#include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "unique_temp_path.h"
 #include "util/rom_hash.h"
-
-#include "imgui/imgui.h"
 
 namespace yaze::editor {
 namespace {
@@ -585,6 +586,125 @@ TEST_F(SaveAsPopupTest, SettingsHashUsesAdoptPathAndKeepsSha1Format) {
   ASSERT_TRUE(session->project_context.has_value());
   EXPECT_EQ(session->project_context->rom_metadata.expected_hash,
             identity.sha1);
+}
+
+TEST_F(SaveAsPopupTest, PopupsScaleWithoutButtonCutoffAcrossScaleMatrix) {
+  auto& mgr = gui::ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyTheme(gui::kCharcoalThemeName);
+  ImGui::GetIO().DisplaySize = ImVec2(1440.0f, 900.0f);
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+
+    for (const char* popup_id :
+         {PopupID::kDisplaySettings, PopupID::kFeatureFlags,
+          PopupID::kDataIntegrity, PopupID::kSaveAs}) {
+      manager_->popup_manager()->Show(popup_id);
+      Frame();
+      Frame();
+      const ImGuiWindow* win = ImGui::FindWindowByName(popup_id);
+      ASSERT_NE(win, nullptr) << popup_id << " at scale " << scale;
+      EXPECT_LE(win->Size.x, ImGui::GetIO().DisplaySize.x + 1.0f)
+          << popup_id << " at scale " << scale;
+      EXPECT_LE(win->Size.y, ImGui::GetIO().DisplaySize.y + 1.0f)
+          << popup_id << " at scale " << scale;
+      EXPECT_LE(win->DC.CursorMaxPos.x, win->Pos.x + win->Size.x + 2.0f)
+          << popup_id << " horizontal overflow at scale " << scale;
+      EXPECT_LE(win->DC.CursorMaxPos.y, win->Pos.y + win->Size.y + 2.0f)
+          << popup_id << " vertical/footer cutoff at scale " << scale;
+      manager_->popup_manager()->Hide(popup_id);
+      Frame();
+    }
+  }
+
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
+}
+
+TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
+  auto& mgr = gui::ThemeManager::Get();
+  mgr.SetInterfaceScale(1.0f);
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.ApplyTheme(gui::kCharcoalThemeName);
+  ImGui::GetIO().DisplaySize = ImVec2(1440.0f, 900.0f);
+
+  const auto draw_menu_frame = [&](std::function<void(ImGuiIO&)> events = {}) {
+    if (events) {
+      events(ImGui::GetIO());
+    }
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize, ImGuiCond_Always);
+    ImGui::Begin("MenuParityHost", nullptr,
+                 ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoDecoration);
+    manager_->DrawMainMenuBar();
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  constexpr float kScales[] = {0.9f, 1.0f, 1.25f, 1.5f};
+  for (float scale : kScales) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    mgr.UpdateTransition();
+
+    draw_menu_frame();
+    const ImGuiWindow* host = ImGui::FindWindowByName("MenuParityHost");
+    ASSERT_NE(host, nullptr);
+    const ImRect mb = host->MenuBarRect();
+    const float click_x = mb.Min.x + ImGui::GetStyle().WindowPadding.x + 8.0f;
+    const float click_y = (mb.Min.y + mb.Max.y) * 0.5f;
+
+    draw_menu_frame(
+        [&](ImGuiIO& io) { io.AddMousePosEvent(click_x, click_y); });
+    draw_menu_frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+    draw_menu_frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+    draw_menu_frame();
+
+    const ImGuiWindow* file_popup = ImGui::FindWindowByName("##Menu_00");
+    ASSERT_NE(file_popup, nullptr) << "File menu failed to open at " << scale;
+    EXPECT_TRUE(file_popup->Active);
+    EXPECT_LE(file_popup->DC.CursorMaxPos.x,
+              file_popup->Pos.x + file_popup->Size.x + 2.0f)
+        << "File menu horizontal overflow at " << scale;
+    EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                    .GetWidgetInfo("menuitem:Save Project")
+                    .has_value());
+    EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                    .GetWidgetInfo("menuitem:Project Management...")
+                    .has_value());
+
+    // Close the popup before next scale iteration.
+    draw_menu_frame([](ImGuiIO& io) { io.AddKeyEvent(ImGuiKey_Escape, true); });
+    draw_menu_frame(
+        [](ImGuiIO& io) { io.AddKeyEvent(ImGuiKey_Escape, false); });
+  }
+
+  // Triggering font scale shortcut coherently updates style padding via
+  // ThemeManager::UpdateTransition().
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  mgr.UpdateTransition();
+  const float base_pad_x = ImGui::GetStyle().FramePadding.x;
+  ASSERT_TRUE(
+      manager_->shortcut_manager()->ExecuteShortcut("ui.font_scale_increase"));
+  mgr.UpdateTransition();
+  EXPECT_GT(ImGui::GetStyle().FontScaleMain, 1.0f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x,
+                  base_pad_x * ImGui::GetStyle().FontScaleMain);
+
+  ASSERT_TRUE(
+      manager_->shortcut_manager()->ExecuteShortcut("ui.font_scale_reset"));
+  mgr.UpdateTransition();
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleMain, 1.0f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x, base_pad_x);
+
+  mgr.SetInterfaceScale(1.0f);
+  mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
 }
 
 }  // namespace

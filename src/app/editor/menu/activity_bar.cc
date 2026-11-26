@@ -66,7 +66,7 @@ float ActivityBar::GetBottomReservedHeight() const {
   if (!user_settings_ || !user_settings_->prefs().show_status_bar) {
     return 0.0f;
   }
-  return StatusBar::kStatusBarHeight;
+  return StatusBar::GetScaledHeight();
 }
 
 std::vector<std::string> ActivityBar::SortCategories(
@@ -292,7 +292,9 @@ void ActivityBar::DrawActivityBarStrip(
   const float viewport_height =
       std::max(0.0f, viewport->WorkSize.y - top_inset - safe_area.bottom -
                          bottom_reserved);
-  const float bar_width = gui::UIConfig::kActivityBarWidth;
+  const ImVec2 icon_size = gui::IconSize::ActivityBar();
+  const float bar_width =
+      std::max(gui::ScaledPx(gui::UIConfig::kActivityBarWidth), icon_size.x);
 
   constexpr ImGuiWindowFlags kExtraFlags =
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoFocusOnAppearing |
@@ -304,8 +306,8 @@ void ActivityBar::DrawActivityBarStrip(
       ImVec2(bar_width, viewport_height),
       {.bg = gui::ConvertColorToImVec4(theme.surface),
        .border = gui::ConvertColorToImVec4(theme.text_disabled),
-       .padding = {0.0f, 6.0f},
-       .spacing = {0.0f, 4.0f},
+       .padding = {0.0f, gui::ScaledPx(6.0f)},
+       .spacing = {0.0f, gui::ScaledPx(4.0f)},
        .border_size = 0.0f,
        .rounding = 0.0f},
       kExtraFlags);
@@ -313,7 +315,7 @@ void ActivityBar::DrawActivityBarStrip(
   if (bar) {
 
     // Global Search / Command Palette at top
-    if (gui::TransparentIconButton(ICON_MD_SEARCH, gui::IconSize::ActivityBar(),
+    if (gui::TransparentIconButton(ICON_MD_SEARCH, icon_size,
                                    "Global Search (Ctrl+Shift+F)", false,
                                    ImVec4{}, "activity_bar", "search")) {
       window_manager_.TriggerShowSearch();
@@ -322,8 +324,7 @@ void ActivityBar::DrawActivityBarStrip(
     // Separator
     ImGui::Spacing();
     ImVec2 sep_p1 = ImGui::GetCursorScreenPos();
-    ImVec2 sep_p2 =
-        ImVec2(sep_p1.x + gui::UIConfig::kActivityBarWidth, sep_p1.y);
+    ImVec2 sep_p2 = ImVec2(sep_p1.x + bar_width, sep_p1.y);
     ImGui::GetWindowDrawList()->AddLine(
         sep_p1, sep_p2,
         ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.border)),
@@ -359,7 +360,8 @@ void ActivityBar::DrawActivityBarStrip(
 
     // Draw categories in a scrollable child region so short heights (e.g.
     // < 730px) never overlap the pinned bottom More Actions button.
-    const float footer_reserve = 52.0f;
+    const ImVec2 more_btn_size = gui::IconSize::Large();
+    const float footer_reserve = more_btn_size.y + gui::ScaledPx(4.0f);
     const float scroll_height = std::max(
         1.0f, viewport_height - ImGui::GetCursorPosY() - footer_reserve);
     if (ImGui::BeginChild(
@@ -392,25 +394,26 @@ void ActivityBar::DrawActivityBarStrip(
         // Active Indicator with category-specific colors
         if (is_selected && category_enabled && panel_expanded) {
           ImVec2 pos = ImGui::GetCursorScreenPos();
+          const float px1 = gui::ScaledPx(1.0f);
 
           // Outer glow shadow (subtle, category color at 15% opacity)
           ImVec4 outer_glow = glow_color;
           outer_glow.w = 0.15f;
           ImGui::GetWindowDrawList()->AddRectFilled(
-              ImVec2(pos.x - 1.0f, pos.y - 1.0f),
-              ImVec2(pos.x + 49.0f, pos.y + 41.0f),
-              ImGui::ColorConvertFloat4ToU32(outer_glow), 4.0f);
+              ImVec2(pos.x - px1, pos.y - px1),
+              ImVec2(pos.x + icon_size.x + px1, pos.y + icon_size.y + px1),
+              ImGui::ColorConvertFloat4ToU32(outer_glow), gui::ScaledPx(4.0f));
 
           // Background highlight (category glow at 30% opacity)
           ImVec4 highlight = glow_color;
           highlight.w = 0.30f;
           ImGui::GetWindowDrawList()->AddRectFilled(
-              pos, ImVec2(pos.x + 48.0f, pos.y + 40.0f),
-              ImGui::ColorConvertFloat4ToU32(highlight), 2.0f);
+              pos, ImVec2(pos.x + icon_size.x, pos.y + icon_size.y),
+              ImGui::ColorConvertFloat4ToU32(highlight), gui::ScaledPx(2.0f));
 
-          // Left accent border (4px wide, category-specific color)
+          // Left accent border (4px scaled, category-specific color)
           ImGui::GetWindowDrawList()->AddRectFilled(
-              pos, ImVec2(pos.x + 4.0f, pos.y + 40.0f),
+              pos, ImVec2(pos.x + gui::ScaledPx(4.0f), pos.y + icon_size.y),
               ImGui::ColorConvertFloat4ToU32(cat_color));
         }
 
@@ -422,12 +425,12 @@ void ActivityBar::DrawActivityBarStrip(
           ImVec4 highlight = glow_color;
           highlight.w = 0.15f;
           ImGui::GetWindowDrawList()->AddRectFilled(
-              pos, ImVec2(pos.x + 48.0f, pos.y + 40.0f),
-              ImGui::ColorConvertFloat4ToU32(highlight), 2.0f);
+              pos, ImVec2(pos.x + icon_size.x, pos.y + icon_size.y),
+              ImGui::ColorConvertFloat4ToU32(highlight), gui::ScaledPx(2.0f));
           ImVec4 accent = cat_color;
           accent.w = 0.6f;
           ImGui::GetWindowDrawList()->AddRectFilled(
-              pos, ImVec2(pos.x + 3.0f, pos.y + 40.0f),
+              pos, ImVec2(pos.x + gui::ScaledPx(3.0f), pos.y + icon_size.y),
               ImGui::ColorConvertFloat4ToU32(accent));
         }
 
@@ -438,10 +441,12 @@ void ActivityBar::DrawActivityBarStrip(
           ImVec2 pos = ImGui::GetCursorScreenPos();
           ImVec4 dim_accent = cat_color;
           dim_accent.w = 0.35f;
+          const float inset_y = gui::ScaledPx(8.0f);
+          const float bar_w = gui::ScaledPx(3.0f);
           ImGui::GetWindowDrawList()->AddRectFilled(
-              ImVec2(pos.x + 45.0f, pos.y + 8.0f),
-              ImVec2(pos.x + 48.0f, pos.y + 32.0f),
-              ImGui::ColorConvertFloat4ToU32(dim_accent), 1.5f);
+              ImVec2(pos.x + icon_size.x - bar_w, pos.y + inset_y),
+              ImVec2(pos.x + icon_size.x, pos.y + icon_size.y - inset_y),
+              ImGui::ColorConvertFloat4ToU32(dim_accent), gui::ScaledPx(1.5f));
         }
 
         // Pinned badge — small tick in the top-left corner.
@@ -452,9 +457,9 @@ void ActivityBar::DrawActivityBarStrip(
         ImVec4 icon_color = cat_color;
         {
           gui::DisabledScope disabled(!category_enabled);
-          if (gui::TransparentIconButton(
-                  icon.c_str(), gui::IconSize::ActivityBar(), nullptr,
-                  is_selected, icon_color, "activity_bar", cat.c_str())) {
+          if (gui::TransparentIconButton(icon.c_str(), icon_size, nullptr,
+                                         is_selected, icon_color,
+                                         "activity_bar", cat.c_str())) {
             if (category_enabled) {
               if (cat == active_category) {
                 // Explicit toggle only — selecting a category must not auto-open
@@ -476,9 +481,10 @@ void ActivityBar::DrawActivityBarStrip(
           ImVec2 pin_min = ImGui::GetItemRectMin();
           ImVec4 pin_color = cat_color;
           pin_color.w = 0.85f;
+          const float pin_offset = gui::ScaledPx(6.0f);
           ImGui::GetWindowDrawList()->AddCircleFilled(
-              ImVec2(pin_min.x + 6.0f, pin_min.y + 6.0f), 2.5f,
-              ImGui::ColorConvertFloat4ToU32(pin_color));
+              ImVec2(pin_min.x + pin_offset, pin_min.y + pin_offset),
+              gui::ScaledPx(2.5f), ImGui::ColorConvertFloat4ToU32(pin_color));
         }
 
         const int pending_rooms =
@@ -491,18 +497,22 @@ void ActivityBar::DrawActivityBarStrip(
         if (is_selected && category_enabled && rom_dirty) {
           ImVec2 last_min = ImGui::GetItemRectMin();
           ImVec2 last_max = ImGui::GetItemRectMax();
-          ImVec2 dot_center(last_max.x - 7.0f, last_min.y + 7.0f);
+          const float dot_offset = gui::ScaledPx(7.0f);
+          ImVec2 dot_center(last_max.x - dot_offset, last_min.y + dot_offset);
           ImVec4 dot_color = gui::ConvertColorToImVec4(theme.warning);
           ImGui::GetWindowDrawList()->AddCircleFilled(
-              dot_center, 3.5f, ImGui::ColorConvertFloat4ToU32(dot_color));
+              dot_center, gui::ScaledPx(3.5f),
+              ImGui::ColorConvertFloat4ToU32(dot_color));
         }
 
         if (category_enabled && dungeon_pending) {
           ImVec2 last_min = ImGui::GetItemRectMin();
-          ImVec2 pending_center(last_min.x + 7.0f, last_min.y + 7.0f);
+          const float dot_offset = gui::ScaledPx(7.0f);
+          ImVec2 pending_center(last_min.x + dot_offset,
+                                last_min.y + dot_offset);
           ImVec4 pending_color = gui::ConvertColorToImVec4(theme.warning);
           ImGui::GetWindowDrawList()->AddCircleFilled(
-              pending_center, 3.0f,
+              pending_center, gui::ScaledPx(3.0f),
               ImGui::ColorConvertFloat4ToU32(pending_color));
         }
 
@@ -548,10 +558,10 @@ void ActivityBar::DrawActivityBarStrip(
     ImGui::EndChild();
 
     // Draw "More Actions" button pinned at the bottom inside the bar window.
-    ImGui::SetCursorPosY(std::max(0.0f, viewport_height - 48.0f));
+    ImGui::SetCursorPosY(std::max(0.0f, viewport_height - more_btn_size.y));
 
-    if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, gui::IconSize::Large(),
-                                   nullptr, false, ImVec4{}, "activity_bar",
+    if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, more_btn_size, nullptr,
+                                   false, ImVec4{}, "activity_bar",
                                    "more_actions")) {
       ImGui::OpenPopup("ActivityBarMoreMenu");
     }

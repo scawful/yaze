@@ -25,6 +25,7 @@
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
 #include "util/hex.h"
+#include "util/ui_thread_queue.h"
 #include "yaze.h"
 #include "zelda3/overworld/overworld.h"
 
@@ -287,14 +288,14 @@ void PopupManager::DrawStatusPopup() {
     Columns(1);
     Separator();
     NewLine();
-    SameLine(128);
-    if (Button(tr("OK"), ::yaze::gui::kDefaultModalSize) ||
+    SameLine(gui::ScaledPx(128.0f));
+    if (Button(tr("OK"), ::yaze::gui::DefaultModalSize()) ||
         IsKeyPressed(ImGuiKey_Space)) {
       show_status_ = false;
       status_ = absl::OkStatus();
     }
     SameLine();
-    if (Button(ICON_MD_CONTENT_COPY, ImVec2(50, 0))) {
+    if (Button(ICON_MD_CONTENT_COPY, ImVec2(gui::ScaledPx(50.0f), 0.0f))) {
       SetClipboardText(prev_status_.ToString().c_str());
     }
     End();
@@ -309,7 +310,7 @@ void PopupManager::DrawAboutPopup() {
   Text(tr("Special Thanks: Zarby89, JaredBrian"));
   Separator();
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("About");
   }
 }
@@ -402,7 +403,7 @@ void PopupManager::DrawRomInfoPopup() {
     }
   }
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize) ||
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize()) ||
       IsKeyPressed(ImGuiKey_Escape)) {
     Hide("ROM Information");
   }
@@ -473,10 +474,10 @@ void PopupManager::DrawSaveAsPopup() {
           : tr("Writes the open ROM to a new .sfc or .smc file on disk."));
   TextUnformatted(tr("Folder:"));
   {
-    gui::TextWrapScope wrap_scope(GetCursorPosX() + 480.0f);
+    gui::TextWrapScope wrap_scope(GetCursorPosX() + gui::ScaledPx(480.0f));
     TextUnformatted(save_as_.folder.c_str());
   }
-  SetNextItemWidth(360.0f);
+  SetNextItemWidth(gui::ScaledPx(360.0f));
   InputText(tr("Filename"), &save_as_.filename);
   register_widget("Filename", "input");
   if (!save_as_.error.empty()) {
@@ -486,7 +487,7 @@ void PopupManager::DrawSaveAsPopup() {
 
   const bool browse = Button(
       absl::StrFormat("%s Browse folder...", ICON_MD_FOLDER_OPEN).c_str(),
-      ::yaze::gui::kDefaultModalSize);
+      ::yaze::gui::DefaultModalSize());
   register_widget("Browse", "button");
   if (browse) {
     auto selected = util::FileDialogWrapper::ShowOpenFolderDialog();
@@ -502,7 +503,7 @@ void PopupManager::DrawSaveAsPopup() {
 
   SameLine();
   const bool save = Button(absl::StrFormat("%s Save", ICON_MD_SAVE).c_str(),
-                           ::yaze::gui::kDefaultModalSize);
+                           ::yaze::gui::DefaultModalSize());
   register_widget("Save", "button");
   if (save) {
     fs::path filename(save_as_.filename);
@@ -532,7 +533,7 @@ void PopupManager::DrawSaveAsPopup() {
   SameLine();
   const bool cancel =
       Button(absl::StrFormat("%s Cancel", ICON_MD_CANCEL).c_str(),
-             ::yaze::gui::kDefaultModalSize);
+             ::yaze::gui::DefaultModalSize());
   register_widget("Cancel", "button");
   if (cancel || IsKeyPressed(ImGuiKey_Escape)) {
     Hide(PopupID::kSaveAs);
@@ -607,7 +608,7 @@ void PopupManager::DrawSaveScopePopup() {
   }
 
   Separator();
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kSaveScope);
   }
 }
@@ -618,7 +619,7 @@ void PopupManager::DrawRomBackupManagerPopup() {
   auto* rom = editor_manager_->GetCurrentRom();
   if (!rom || !rom->is_loaded()) {
     Text(tr("No ROM loaded."));
-    if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+    if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
       Hide(PopupID::kRomBackups);
     }
     return;
@@ -755,7 +756,7 @@ void PopupManager::DrawRomBackupManagerPopup() {
   }
 
   Separator();
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kRomBackups);
   }
 }
@@ -766,7 +767,7 @@ void PopupManager::DrawNewProjectPopup() {
   InputText(tr("Project Name"), &new_project_.project_name);
 
   if (Button(absl::StrFormat("%s Destination Folder", ICON_MD_FOLDER).c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     new_project_.project_filepath =
         util::FileDialogWrapper::ShowOpenFolderDialog();
   }
@@ -776,7 +777,7 @@ void PopupManager::DrawNewProjectPopup() {
                  : new_project_.project_filepath.c_str());
 
   if (Button(absl::StrFormat("%s ROM File", ICON_MD_VIDEOGAME_ASSET).c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     new_project_.rom_filename = util::FileDialogWrapper::ShowOpenFileDialog(
         util::MakeRomFileDialogOptions(false));
   }
@@ -786,7 +787,7 @@ void PopupManager::DrawNewProjectPopup() {
                  : new_project_.rom_filename.c_str());
 
   if (Button(absl::StrFormat("%s Labels File", ICON_MD_LABEL).c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     new_project_.labels_filename =
         util::FileDialogWrapper::ShowOpenFileDialog();
   }
@@ -796,7 +797,7 @@ void PopupManager::DrawNewProjectPopup() {
                  : new_project_.labels_filename.c_str());
 
   if (Button(absl::StrFormat("%s Code Folder", ICON_MD_CODE).c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     new_project_.code_folder = util::FileDialogWrapper::ShowOpenFolderDialog();
   }
   SameLine();
@@ -808,7 +809,7 @@ void PopupManager::DrawNewProjectPopup() {
 
   if (Button(absl::StrFormat("%s Choose Project File Location", ICON_MD_SAVE)
                  .c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     auto project_file_path = util::FileDialogWrapper::ShowSaveFileDialog(
         new_project_.project_name, "yaze");
     if (!project_file_path.empty()) {
@@ -821,7 +822,7 @@ void PopupManager::DrawNewProjectPopup() {
   }
 
   if (Button(absl::StrFormat("%s Create Project", ICON_MD_ADD).c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     if (!new_project_.project_filepath.empty() &&
         !new_project_.project_name.empty() &&
         !new_project_.rom_filename.empty()) {
@@ -854,7 +855,7 @@ void PopupManager::DrawNewProjectPopup() {
   }
   SameLine();
   if (Button(absl::StrFormat("%s Cancel", ICON_MD_CANCEL).c_str(),
-             ::yaze::gui::kDefaultModalSize)) {
+             ::yaze::gui::DefaultModalSize())) {
     new_project_ = {};
     Hide(PopupID::kNewProject);
   }
@@ -898,8 +899,10 @@ void PopupManager::DrawSupportedFeaturesPopup() {
       return;
     }
     TableSetupColumn("Feature", ImGuiTableColumnFlags_WidthStretch);
-    TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 120.0f);
-    TableSetupColumn("Save/Load", ImGuiTableColumnFlags_WidthFixed, 180.0f);
+    TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(120.0f));
+    TableSetupColumn("Save/Load", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(180.0f));
     TableSetupColumn("Notes", ImGuiTableColumnFlags_WidthStretch);
     TableHeadersRow();
 
@@ -990,7 +993,7 @@ void PopupManager::DrawSupportedFeaturesPopup() {
         });
   }
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kSupportedFeatures);
   }
 }
@@ -1006,7 +1009,7 @@ void PopupManager::DrawOpenRomHelpPopup() {
   TextWrapped(
       tr("ROM files are not bundled. Use a clean, legally obtained copy."));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Open a ROM");
   }
 }
@@ -1021,7 +1024,7 @@ void PopupManager::DrawManageProjectPopup() {
          "the View menu. Code path is set in the Code editor after opening a "
          "folder."));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Manage Project");
   }
 }
@@ -1047,7 +1050,7 @@ void PopupManager::DrawGettingStartedPopup() {
       "Configure AI providers (Ollama/Gemini/OpenAI/Anthropic) in Settings > "
       "Agent"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Getting Started");
   }
 }
@@ -1063,7 +1066,7 @@ void PopupManager::DrawAsarIntegrationPopup() {
   BulletText(tr("Assembly validation with detailed error reporting"));
   BulletText(tr("Memory-safe patch application with size checks"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Asar Integration");
   }
 }
@@ -1082,7 +1085,7 @@ void PopupManager::DrawBuildInstructionsPopup() {
   Spacing();
   TextWrapped(tr("Docs: docs/public/build/quick-reference.md"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Build Instructions");
   }
 }
@@ -1103,7 +1106,7 @@ void PopupManager::DrawCLIUsagePopup() {
   BulletText(
       tr("Agent plans/proposals live under ~/.yaze (see docs for details)"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("CLI Usage");
   }
 }
@@ -1122,7 +1125,7 @@ void PopupManager::DrawTroubleshootingPopup() {
   BulletText(tr("Crashes: Check ROM file integrity and available memory"));
   BulletText(tr("Layout issues: Reset workspace layouts from View > Layouts"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Troubleshooting");
   }
 }
@@ -1138,7 +1141,7 @@ void PopupManager::DrawContributingPopup() {
   BulletText(tr("Include tests for new features"));
   BulletText(tr("Submit pull requests for review"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Contributing");
   }
 }
@@ -1194,7 +1197,7 @@ void PopupManager::DrawWhatsNewPopup() {
     // Could trigger release notes panel opening here
   }
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kWhatsNew);
   }
 }
@@ -1272,7 +1275,7 @@ void PopupManager::DrawComingFromZScreamPopup() {
       "Tip: first-run toasts point at this guide once per tip. Reset tips in "
       "Settings → Editor Behavior if you want them again."));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kComingFromZScream);
   }
 }
@@ -1302,7 +1305,7 @@ void PopupManager::DrawWorkspaceHelpPopup() {
   BulletText(tr("Designer: Graphics, palettes, sprites"));
   BulletText(tr("Modder: All gameplay editing tools"));
 
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide("Workspace Help");
   }
 }
@@ -1314,11 +1317,11 @@ void PopupManager::DrawSessionLimitWarningPopup() {
   Spacing();
   TextWrapped(tr("Consider closing unused sessions or saving your work."));
 
-  if (Button(tr("Understood"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Understood"), ::yaze::gui::DefaultModalSize())) {
     Hide("Session Limit Warning");
   }
   SameLine();
-  if (Button(tr("Open Session Manager"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Open Session Manager"), ::yaze::gui::DefaultModalSize())) {
     Hide("Session Limit Warning");
     // This would trigger the session manager to open
   }
@@ -1331,12 +1334,12 @@ void PopupManager::DrawLayoutResetConfirmPopup() {
   Spacing();
   TextWrapped(tr("Do you want to continue?"));
 
-  if (Button(tr("Reset Layout"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Reset Layout"), ::yaze::gui::DefaultModalSize())) {
     Hide("Layout Reset Confirm");
     // This would trigger the actual reset
   }
   SameLine();
-  if (Button(tr("Cancel"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Cancel"), ::yaze::gui::DefaultModalSize())) {
     Hide("Layout Reset Confirm");
   }
 }
@@ -1496,10 +1499,13 @@ void PopupManager::DrawSessionManagerPopup() {
   // Session table
   if (BeginTable("SessionTable", 4,
                  ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-    TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 30.0f);
+    TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(30.0f));
     TableSetupColumn("ROM", ImGuiTableColumnFlags_WidthStretch);
-    TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-    TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+    TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(80.0f));
+    TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                     gui::ScaledPx(120.0f));
     TableHeadersRow();
 
     for (size_t i = 0; i < session_count; i++) {
@@ -1570,9 +1576,17 @@ void PopupManager::DrawSessionManagerPopup() {
 }
 
 void PopupManager::DrawDisplaySettingsPopup() {
-  // Set a comfortable default size with natural constraints
-  SetNextWindowSize(ImVec2(900, 700), ImGuiCond_FirstUseEver);
-  SetNextWindowSizeConstraints(ImVec2(600, 400), ImVec2(FLT_MAX, FLT_MAX));
+  // Set a comfortable scaled size clamped safely to the viewport work area.
+  const ImGuiViewport* viewport = GetMainViewport();
+  const ImVec2 max_size = viewport ? ImVec2(viewport->WorkSize.x * 0.92f,
+                                            viewport->WorkSize.y * 0.92f)
+                                   : ImVec2(FLT_MAX, FLT_MAX);
+  const ImVec2 target_size(std::min(gui::ScaledPx(900.0f), max_size.x),
+                           std::min(gui::ScaledPx(700.0f), max_size.y));
+  const ImVec2 min_size(std::min(gui::ScaledPx(600.0f), max_size.x),
+                        std::min(gui::ScaledPx(400.0f), max_size.y));
+  SetNextWindowSize(target_size, ImGuiCond_FirstUseEver);
+  SetNextWindowSizeConstraints(min_size, max_size);
 
   Text(tr("%s Display & Theme Settings"), ICON_MD_DISPLAY_SETTINGS);
   TextWrapped(tr("Customize your YAZE experience - accessible anytime!"));
@@ -1594,7 +1608,7 @@ void PopupManager::DrawDisplaySettingsPopup() {
     gui::TextWithSeparators("Font Manager");
     gui::DrawFontManager();
 
-    // Global font scale (moved from the old display settings window)
+    // Global font scale (coherently scales text + ImGui style metrics)
     ImGuiStyle& style = GetStyle();
     Separator();
     Text(tr("Global Font Scale"));
@@ -1605,6 +1619,18 @@ void PopupManager::DrawDisplaySettingsPopup() {
       } else {
         style.FontScaleMain = font_global_scale;
       }
+      util::UiThreadQueue::Get().Post([]() {
+        if (ImGui::GetCurrentContext() == nullptr) {
+          return;
+        }
+        auto& theme_mgr = gui::ThemeManager::Get();
+        if (theme_mgr.GetCurrentTheme().name == "Classic YAZE") {
+          theme_mgr.ApplyClassicYazeTheme(
+              theme_mgr.GetCurrentTheme().density_preset);
+        } else {
+          theme_mgr.GetCurrentTheme().ApplyDensitySizingToImGui();
+        }
+      });
     }
   }
   EndChild();
@@ -1622,7 +1648,10 @@ void PopupManager::DrawFeatureFlagsPopup() {
   Text(tr("Feature Flags Configuration"));
   Separator();
 
-  BeginChild("##FlagsContent", ImVec2(0, -30), ImGuiChildFlags_Borders);
+  const float footer_reserve =
+      GetFrameHeightWithSpacing() + GetStyle().ItemSpacing.y * 2.0f;
+  BeginChild("##FlagsContent", ImVec2(0, -footer_reserve),
+             ImGuiChildFlags_Borders);
 
   // Use the feature flags menu system
   gui::FlagsMenu flags_menu;
@@ -1650,7 +1679,7 @@ void PopupManager::DrawFeatureFlagsPopup() {
   EndChild();
 
   Separator();
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kFeatureFlags);
   }
 }
@@ -1661,7 +1690,10 @@ void PopupManager::DrawDataIntegrityPopup() {
   Text(tr("Data Integrity Check Results"));
   Separator();
 
-  BeginChild("##IntegrityContent", ImVec2(0, -30), ImGuiChildFlags_Borders);
+  const float footer_reserve =
+      GetFrameHeightWithSpacing() + GetStyle().ItemSpacing.y * 2.0f;
+  BeginChild("##IntegrityContent", ImVec2(0, -footer_reserve),
+             ImGuiChildFlags_Borders);
 
   // Placeholder for data integrity results
   // In a full implementation, this would show test results
@@ -1678,7 +1710,7 @@ void PopupManager::DrawDataIntegrityPopup() {
   EndChild();
 
   Separator();
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kDataIntegrity);
   }
 }
@@ -1688,7 +1720,7 @@ void PopupManager::DrawDungeonPotItemSaveConfirmPopup() {
 
   if (!editor_manager_) {
     Text(tr("Editor manager unavailable."));
-    if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+    if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
       Hide(PopupID::kDungeonPotItemSaveConfirm);
     }
     return;
@@ -1741,7 +1773,7 @@ void PopupManager::DrawRomWriteConfirmPopup() {
 
   if (!editor_manager_) {
     Text(tr("Editor manager unavailable."));
-    if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+    if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
       Hide(PopupID::kRomWriteConfirm);
     }
     return;
@@ -1809,7 +1841,7 @@ void PopupManager::DrawWriteConflictWarningPopup() {
 
   if (!editor_manager_) {
     Text(tr("Editor manager unavailable."));
-    if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+    if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
       Hide(PopupID::kWriteConflictWarning);
     }
     return;
@@ -1830,8 +1862,10 @@ void PopupManager::DrawWriteConflictWarningPopup() {
     if (BeginTable("WriteConflictTable", 3,
                    ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
                        ImGuiTableFlags_Resizable)) {
-      TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, 120.0f);
-      TableSetupColumn("Ownership", ImGuiTableColumnFlags_WidthFixed, 140.0f);
+      TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed,
+                       gui::ScaledPx(120.0f));
+      TableSetupColumn("Ownership", ImGuiTableColumnFlags_WidthFixed,
+                       gui::ScaledPx(140.0f));
       TableSetupColumn("Module", ImGuiTableColumnFlags_WidthStretch);
       TableHeadersRow();
 
@@ -1900,7 +1934,7 @@ void PopupManager::DrawUnsavedSessionChangesPopup() {
   const std::string save_label =
       editor_manager_->GetPendingUnsavedSessionActionSaveLabel();
   if (!save_label.empty()) {
-    if (Button(save_label.c_str(), ::yaze::gui::kDefaultModalSize)) {
+    if (Button(save_label.c_str(), ::yaze::gui::DefaultModalSize())) {
       editor_manager_->ConfirmPendingUnsavedSessionActionSaveAndContinue();
       return;
     }
@@ -1908,13 +1942,13 @@ void PopupManager::DrawUnsavedSessionChangesPopup() {
   }
   const std::string continue_label =
       editor_manager_->GetPendingUnsavedSessionActionContinueLabel();
-  if (Button(continue_label.c_str(), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(continue_label.c_str(), ::yaze::gui::DefaultModalSize())) {
     editor_manager_->ConfirmPendingUnsavedSessionActionDiscardAndContinue();
     return;
   }
 
   SameLine();
-  if (Button(tr("Cancel"), ::yaze::gui::kDefaultModalSize) ||
+  if (Button(tr("Cancel"), ::yaze::gui::DefaultModalSize()) ||
       IsKeyPressed(ImGuiKey_Escape)) {
     editor_manager_->CancelPendingUnsavedSessionAction();
   }
@@ -1936,7 +1970,11 @@ void PopupManager::DrawProjectNeedsAttentionPopup() {
         GetItemID());
   };
 
-  const float modal_content_width = 560.0f;
+  const ImGuiViewport* attention_vp = GetMainViewport();
+  const float max_modal_w =
+      attention_vp ? attention_vp->WorkSize.x * 0.85f : 560.0f;
+  const float modal_content_width =
+      std::min(gui::ScaledPx(560.0f), max_modal_w);
   Dummy(ImVec2(modal_content_width, 0.0f));
   TextColored(gui::GetWarningColor(), "%s %s", ICON_MD_WARNING,
               tr("Project needs attention"));
@@ -1965,7 +2003,8 @@ void PopupManager::DrawProjectNeedsAttentionPopup() {
                    ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                        ImGuiTableFlags_SizingFixedFit,
                    ImVec2(modal_content_width, 0.0f))) {
-      TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 145.0f);
+      TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed,
+                       gui::ScaledPx(145.0f));
       TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
       auto row = [](const char* label, const std::string& val) {
@@ -2003,7 +2042,8 @@ void PopupManager::DrawProjectNeedsAttentionPopup() {
                    ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                        ImGuiTableFlags_SizingFixedFit,
                    ImVec2(modal_content_width, 0.0f))) {
-      TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 145.0f);
+      TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed,
+                       gui::ScaledPx(145.0f));
       TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
       auto row = [](const char* label, const std::string& val) {
@@ -2089,7 +2129,11 @@ void PopupManager::DrawProjectDescriptorChangedPopup() {
         GetItemID());
   };
 
-  const float modal_content_width = 540.0f;
+  const ImGuiViewport* conflict_vp = GetMainViewport();
+  const float max_modal_w =
+      conflict_vp ? conflict_vp->WorkSize.x * 0.85f : 540.0f;
+  const float modal_content_width =
+      std::min(gui::ScaledPx(540.0f), max_modal_w);
   Dummy(ImVec2(modal_content_width, 0.0f));
   TextColored(gui::GetWarningColor(), "%s %s", ICON_MD_WARNING,
               tr("Project file changed on disk"));

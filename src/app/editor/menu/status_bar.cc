@@ -10,6 +10,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -57,7 +58,7 @@ float WorkflowStatusWidth(const ProjectWorkflowStatus& status,
   const std::string label =
       absl::StrFormat("%s %s", WorkflowStatusIcon(status, fallback_icon),
                       status.summary.empty() ? status.label : status.summary);
-  return ImGui::CalcTextSize(label.c_str()).x + 24.0f;
+  return ImGui::CalcTextSize(label.c_str()).x + gui::ScaledPx(24.0f);
 }
 
 // Applies interactive affordances (hand cursor, click callback, tooltip) to the
@@ -78,14 +79,33 @@ void ApplySegmentInteraction(const StatusBarSegmentOptions& opts) {
 
 }  // namespace
 
+float StatusBar::GetScaledHeight() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return kStatusBarHeight;
+  }
+  const bool touch_mode = gui::LayoutHelpers::IsTouchDevice();
+  const float base_height =
+      touch_mode ? std::max(kStatusBarHeight, kStatusBarTouchHeight)
+                 : kStatusBarHeight;
+  const float scaled_height = gui::ScaledPx(base_height);
+  const float panel_padding_y = gui::ScaledPx(touch_mode ? 7.0f : 4.0f);
+  const float text_line_h = ImGui::GetTextLineHeight() > 0.0f
+                                ? ImGui::GetTextLineHeight()
+                                : 13.0f * gui::GetEffectiveUiScale();
+  const float frame_h =
+      ImGui::GetFrameHeight() > 0.0f
+          ? ImGui::GetFrameHeight()
+          : text_line_h + ImGui::GetStyle().FramePadding.y * 2.0f;
+  const float min_content_height = std::max(
+      text_line_h + panel_padding_y * 2.0f, frame_h + gui::ScaledPx(2.0f));
+  return std::max(scaled_height, min_content_height);
+}
+
 float StatusBar::GetHeight() const {
   if (!enabled_) {
     return 0.0f;
   }
-  if (gui::LayoutHelpers::IsTouchDevice()) {
-    return std::max(kStatusBarHeight, kStatusBarTouchHeight);
-  }
-  return kStatusBarHeight;
+  return GetScaledHeight();
 }
 
 void StatusBar::Initialize(GlobalEditorContext* context) {
@@ -335,9 +355,9 @@ void StatusBar::Draw() {
       viewport->WorkPos.y + viewport->WorkSize.y - bar_height - bottom_safe;
   const bool touch_mode = gui::LayoutHelpers::IsTouchDevice();
   const ImVec2 panel_padding =
-      touch_mode ? ImVec2(14.0f, 7.0f) : ImVec2(8.0f, 4.0f);
+      touch_mode ? gui::ScaledSize(14.0f, 7.0f) : gui::ScaledSize(8.0f, 4.0f);
   const ImVec2 panel_spacing =
-      touch_mode ? ImVec2(12.0f, 0.0f) : ImVec2(8.0f, 0.0f);
+      touch_mode ? gui::ScaledSize(12.0f, 0.0f) : gui::ScaledSize(8.0f, 0.0f);
 
   // Status bar background - slightly elevated surface
   ImVec4 bar_bg = gui::GetSurfaceContainerVec4();
@@ -418,28 +438,31 @@ void StatusBar::Draw() {
       }
       std::string label = std::string(ICON_MD_SMART_TOY " ") + agent_label;
       right_section_width += ImGui::CalcTextSize(label.c_str()).x +
-                             ImGui::GetStyle().FramePadding.x * 2.0f + 10.0f;
+                             ImGui::GetStyle().FramePadding.x * 2.0f +
+                             gui::ScaledPx(10.0f);
     }
     if (has_zoom_) {
-      right_section_width += ImGui::CalcTextSize("100%").x + 20.0f;
+      right_section_width += ImGui::CalcTextSize(ICON_MD_ZOOM_IN " 1000%").x +
+                             gui::ScaledPx(16.0f);
     }
     if (has_mode_) {
       right_section_width +=
-          ImGui::CalcTextSize(editor_mode_.c_str()).x + 30.0f;
+          ImGui::CalcTextSize(editor_mode_.c_str()).x + gui::ScaledPx(20.0f);
     }
     right_section_width += WorkflowStatusWidth(build_status_, ICON_MD_BUILD);
     right_section_width += WorkflowStatusWidth(run_status_, ICON_MD_PLAY_ARROW);
     if (build_status_.visible) {
-      right_section_width += 16.0f;
+      right_section_width += gui::ScaledPx(16.0f);
     }
     if (run_status_.visible) {
-      right_section_width += 16.0f;
+      right_section_width += gui::ScaledPx(16.0f);
     }
 
     if (right_section_width > 0.0f) {
       float available = ImGui::GetContentRegionAvail().x;
-      if (available > right_section_width + 20.0f) {
-        ImGui::SameLine(ImGui::GetWindowWidth() - right_section_width - 16.0f);
+      if (available > right_section_width + gui::ScaledPx(20.0f)) {
+        ImGui::SameLine(ImGui::GetWindowWidth() - right_section_width -
+                        gui::ScaledPx(16.0f));
 
         if (build_status_.visible) {
           DrawProjectWorkflowSegment(build_status_, ICON_MD_BUILD);

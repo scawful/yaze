@@ -29,6 +29,7 @@
 #include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/platform/sdl_compat.h"
 #include "core/features.h"
 #include "core/project.h"
@@ -150,14 +151,15 @@ void MenuOrchestrator::BuildMainMenu() {
   if (ImGui::BeginPopupModal("Save Layout Snapshot##menu_orch_save_snapshot",
                              nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::TextUnformatted("Snapshot name:");
-    ImGui::SetNextItemWidth(320.0f);
+    ImGui::SetNextItemWidth(gui::ScaledPx(320.0f));
     const bool submitted =
         ImGui::InputText("##snapshot_name", save_snapshot_name_buffer_,
                          sizeof(save_snapshot_name_buffer_),
                          ImGuiInputTextFlags_EnterReturnsTrue);
     const bool has_name = save_snapshot_name_buffer_[0] != '\0';
     ImGui::Separator();
-    if ((ImGui::Button("Save", ImVec2(120, 0)) || submitted) && has_name) {
+    const ImVec2 modal_btn_size(gui::ScaledPx(120.0f), 0.0f);
+    if ((ImGui::Button("Save", modal_btn_size) || submitted) && has_name) {
       if (editor_manager_) {
         editor_manager_->SaveLayoutSnapshotAs(save_snapshot_name_buffer_);
       }
@@ -165,7 +167,7 @@ void MenuOrchestrator::BuildMainMenu() {
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+    if (ImGui::Button("Cancel", modal_btn_size)) {
       save_snapshot_name_buffer_[0] = '\0';
       ImGui::CloseCurrentPopup();
     }
@@ -220,7 +222,7 @@ void MenuOrchestrator::AddFileMenuItems() {
           })
       .Separator();
 
-  // Project Operations
+  // Project Operations (aligned with native macOS File menu)
   menu_builder_
       .Item("New Project", ICON_MD_CREATE_NEW_FOLDER,
             [this]() { OnCreateProject(); })
@@ -238,37 +240,66 @@ void MenuOrchestrator::AddFileMenuItems() {
           [this]() { OnShowProjectManagement(); }, nullptr,
           [this]() { return CanSaveProject(); })
       .Item(
-          "Edit Project File...", ICON_MD_DESCRIPTION,
-          [this]() { OnShowProjectFileEditor(); }, nullptr,
-          [this]() { return HasProjectFile(); })
+          "Build Project", ICON_MD_BUILD,
+          [this]() {
+            if (editor_manager_) {
+              editor_manager_->QueueBuildCurrentProject();
+            }
+          },
+          nullptr, [this]() { return HasActiveProject(); })
       .Item(
-          "Edit Lyra", ICON_MD_MAP, [this]() { OnCreateLyraTerrain(); },
+          "Run Project Output", ICON_MD_PLAY_ARROW,
+          [this]() {
+            if (editor_manager_) {
+              const auto status = editor_manager_->RunCurrentProject();
+              if (!status.ok()) {
+                toast_manager_.Show(
+                    absl::StrFormat("Failed to run project output: %s",
+                                    status.message()),
+                    ToastType::kError);
+              }
+            }
+          },
+          nullptr, [this]() { return HasActiveProject(); })
+      .Item(
+          "Reload Project ROM", ICON_MD_REFRESH,
+          [this]() {
+            if (editor_manager_) {
+              const auto status = editor_manager_->ReloadProjectRom();
+              if (!status.ok()) {
+                toast_manager_.Show(
+                    absl::StrFormat("Failed to reload project ROM: %s",
+                                    status.message()),
+                    ToastType::kError);
+              }
+            }
+          },
+          nullptr, [this]() { return HasActiveProject() && HasActiveRom(); })
+      .Item(
+          "Close Project", ICON_MD_CLOSE,
+          [this]() {
+            if (!editor_manager_) {
+              return;
+            }
+            if (editor_manager_->CanCloseRom()) {
+              editor_manager_->CloseRom();
+            } else if (HasMultipleSessions()) {
+              editor_manager_->CloseCurrentSession();
+            }
+          },
           nullptr,
           [this]() {
-            const auto* project = editor_manager_
-                                      ? editor_manager_->GetCurrentProject()
-                                      : nullptr;
-            return CanSaveProject() && HasActiveRom() && project &&
-                   (project->IsOracleCompatible() ||
-                    !project->lyra_terrain_file.empty());
+            return HasActiveProject() && editor_manager_ != nullptr &&
+                   (editor_manager_->CanCloseRom() || HasMultipleSessions());
           })
-      .BeginSubMenu("Advanced Lyra", ICON_MD_MORE_HORIZ)
-      .Item(
-          "Import Lyra Terrain...", ICON_MD_FOLDER_OPEN,
-          [this]() { OnOpenLyraTerrain(); }, nullptr,
-          [this]() { return CanSaveProject() && HasActiveRom(); })
-      .EndMenu()
       .Separator();
 
   // Settings and Quit (ROM analysis / backup / BPS live under Tools).
-  // Settings stays here on every platform. On macOS the native app menu
-  // (app_delegate.mm) also exposes Settings/Preferences; this entry is kept
-  // so the ImGui menu bar remains complete when the native menu is absent.
+  // Settings stays here when the ImGui menu bar is active so keyboard/mouse
+  // access remains complete alongside View > Display Settings.
   menu_builder_
       .Item(
           "Settings", ICON_MD_SETTINGS, [this]() { OnShowSettings(); },
-          // Editor-switch shortcuts are registered as "switch.<EditorType>"
-          // (Settings moves to Ctrl/Cmd+, on claude/ui-shortcuts).
           GetShortcutForAction(
               absl::StrFormat("switch.%d",
                               static_cast<int>(EditorType::kSettings)))
@@ -830,6 +861,10 @@ void MenuOrchestrator::AddDevelopmentMenuItems() {
             [this]() { OnShowAssemblyEditor(); })
       .Item("Feature Flags", ICON_MD_FLAG,
             [this]() { popup_manager_.Show(PopupID::kFeatureFlags); })
+      .Item(
+          "Edit Project File...", ICON_MD_DESCRIPTION,
+          [this]() { OnShowProjectFileEditor(); }, nullptr,
+          [this]() { return HasProjectFile(); })
       .Item("Performance Dashboard", ICON_MD_SPEED,
             [this]() { OnShowPerformanceDashboard(); })
       .EndMenu();
@@ -1623,38 +1658,56 @@ bool RunShortcutAction(const ShortcutManager* manager,
 constexpr float kMenuFontScaleStep = 0.05f;
 constexpr float kMenuFontScaleMin = 0.5f;
 constexpr float kMenuFontScaleMax = 2.0f;
+
+void SyncThemeSizingAfterScaleChange() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return;
+  }
+  auto& theme_mgr = gui::ThemeManager::Get();
+  if (theme_mgr.GetCurrentTheme().name == "Classic YAZE") {
+    theme_mgr.ApplyClassicYazeTheme(theme_mgr.GetCurrentTheme().density_preset);
+  } else {
+    theme_mgr.GetCurrentTheme().ApplyDensitySizingToImGui();
+  }
+}
 }  // namespace
 
 void MenuOrchestrator::OnZoomIn() {
-  if (RunShortcutAction(shortcut_manager_, "ui.font_scale_increase") ||
-      !editor_manager_) {
-    return;
+  if (!RunShortcutAction(shortcut_manager_, "ui.font_scale_increase")) {
+    if (!editor_manager_) {
+      return;
+    }
+    const float scale =
+        editor_manager_->user_settings().prefs().font_global_scale +
+        kMenuFontScaleStep;
+    editor_manager_->SetFontGlobalScale(
+        std::clamp(scale, kMenuFontScaleMin, kMenuFontScaleMax));
   }
-  const float scale =
-      editor_manager_->user_settings().prefs().font_global_scale +
-      kMenuFontScaleStep;
-  editor_manager_->SetFontGlobalScale(
-      std::clamp(scale, kMenuFontScaleMin, kMenuFontScaleMax));
+  SyncThemeSizingAfterScaleChange();
 }
 
 void MenuOrchestrator::OnZoomOut() {
-  if (RunShortcutAction(shortcut_manager_, "ui.font_scale_decrease") ||
-      !editor_manager_) {
-    return;
+  if (!RunShortcutAction(shortcut_manager_, "ui.font_scale_decrease")) {
+    if (!editor_manager_) {
+      return;
+    }
+    const float scale =
+        editor_manager_->user_settings().prefs().font_global_scale -
+        kMenuFontScaleStep;
+    editor_manager_->SetFontGlobalScale(
+        std::clamp(scale, kMenuFontScaleMin, kMenuFontScaleMax));
   }
-  const float scale =
-      editor_manager_->user_settings().prefs().font_global_scale -
-      kMenuFontScaleStep;
-  editor_manager_->SetFontGlobalScale(
-      std::clamp(scale, kMenuFontScaleMin, kMenuFontScaleMax));
+  SyncThemeSizingAfterScaleChange();
 }
 
 void MenuOrchestrator::OnZoomReset() {
-  if (RunShortcutAction(shortcut_manager_, "ui.font_scale_reset") ||
-      !editor_manager_) {
-    return;
+  if (!RunShortcutAction(shortcut_manager_, "ui.font_scale_reset")) {
+    if (!editor_manager_) {
+      return;
+    }
+    editor_manager_->SetFontGlobalScale(1.0f);
   }
-  editor_manager_->SetFontGlobalScale(1.0f);
+  SyncThemeSizingAfterScaleChange();
 }
 
 void MenuOrchestrator::OnToggleFullscreen() {
@@ -2069,8 +2122,12 @@ std::string MenuOrchestrator::GetProjectName() const {
 }
 
 std::string MenuOrchestrator::GetCurrentEditorName() const {
-  // TODO: Get current editor name
-  return "Unknown Editor";
+  Editor* current_editor =
+      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  if (!current_editor) {
+    return "Unknown Editor";
+  }
+  return EditorRegistry::GetEditorName(current_editor->type());
 }
 
 // Shortcut labels: read from the live ShortcutManager bindings.

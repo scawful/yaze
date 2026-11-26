@@ -154,6 +154,16 @@ inline float GetEffectiveUiScale() {
   return (scale > 0.01f && std::isfinite(scale)) ? scale : 1.0f;
 }
 
+// Clamps only the ImGui main font scale multiplier (`style.FontScaleMain`)
+// safely for computing style sizing deltas independently of `FontScaleDpi`.
+inline float GetFontScaleMain() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 1.0f;
+  }
+  const float scale = ImGui::GetStyle().FontScaleMain;
+  return (scale > 0.01f && std::isfinite(scale)) ? scale : 1.0f;
+}
+
 /**
  * @brief Scales a logical pixel scalar by GetEffectiveUiScale().
  */

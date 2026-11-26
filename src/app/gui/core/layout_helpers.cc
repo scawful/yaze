@@ -32,6 +32,20 @@ namespace {
 constexpr int kThemedTableColorCount = 5;
 constexpr int kThemedTableVarCount = 1;
 
+float LiveFontSize() {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx == nullptr) {
+    return 13.0f;
+  }
+  if (ctx->WithinFrameScope && ImGui::GetFontSize() > 0.0f) {
+    return ImGui::GetFontSize();
+  }
+  const float base = (ImGui::GetStyle().FontSizeBase > 0.0f)
+                         ? ImGui::GetStyle().FontSizeBase
+                         : 13.0f;
+  return base * GetEffectiveUiScale();
+}
+
 }  // namespace
 
 std::string ColumnLabel(absl::string_view text, absl::string_view stable_id) {
@@ -46,7 +60,7 @@ float LayoutHelpers::GetStandardWidgetHeight() {
   const auto& theme = GetTheme();
   const float frame_h = ImGui::GetFrameHeight();
   const float themed =
-      GetBaseFontSize() * theme.widget_height_multiplier * theme.compact_factor;
+      LiveFontSize() * theme.widget_height_multiplier * theme.compact_factor;
   return std::max(frame_h, themed);
 }
 
@@ -55,7 +69,7 @@ float LayoutHelpers::GetStandardSpacing() {
     return 6.0f;
   }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * 0.5f * theme.spacing_multiplier *
+  return LiveFontSize() * 0.5f * theme.spacing_multiplier *
          theme.compact_factor;
 }
 
@@ -67,51 +81,76 @@ float LayoutHelpers::GetToolbarHeight() {
   const ImGuiStyle& style = ImGui::GetStyle();
   const float min_frame_toolbar =
       ImGui::GetFrameHeight() + style.FramePadding.y * 2.0f;
-  const float themed = GetBaseFontSize() * theme.toolbar_height_multiplier *
-                       theme.compact_factor;
+  const float themed =
+      LiveFontSize() * theme.toolbar_height_multiplier * theme.compact_factor;
   return std::max(min_frame_toolbar, themed);
 }
 
 float LayoutHelpers::GetPanelPadding() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 6.5f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * 0.5f * theme.panel_padding_multiplier *
+  return LiveFontSize() * 0.5f * theme.panel_padding_multiplier *
          theme.compact_factor;
 }
 
 float LayoutHelpers::GetStandardInputWidth() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 104.0f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * 8.0f * theme.input_width_multiplier *
+  return LiveFontSize() * 8.0f * theme.input_width_multiplier *
          theme.compact_factor;
 }
 
 float LayoutHelpers::GetHexInputWidth() {
-  return GetBaseFontSize() * 4.0f * GetTheme().compact_factor;
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 52.0f;
+  }
+  return LiveFontSize() * 4.0f * GetTheme().compact_factor;
 }
 
 float LayoutHelpers::GetComboWidth() {
-  return GetBaseFontSize() * 6.0f * GetTheme().input_width_multiplier *
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 78.0f;
+  }
+  return LiveFontSize() * 6.0f * GetTheme().input_width_multiplier *
          GetTheme().compact_factor;
 }
 
 float LayoutHelpers::GetSliderWidth() {
-  return GetBaseFontSize() * 5.0f * GetTheme().input_width_multiplier *
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 65.0f;
+  }
+  return LiveFontSize() * 5.0f * GetTheme().input_width_multiplier *
          GetTheme().compact_factor;
 }
 
 float LayoutHelpers::GetCompactInputWidth() {
-  return GetBaseFontSize() * 3.0f * GetTheme().compact_factor;
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 39.0f;
+  }
+  return LiveFontSize() * 3.0f * GetTheme().compact_factor;
 }
 
 float LayoutHelpers::GetButtonPadding() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 4.0f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * 0.3f * theme.button_padding_multiplier *
+  return LiveFontSize() * 0.3f * theme.button_padding_multiplier *
          theme.compact_factor;
 }
 
 float LayoutHelpers::GetTableRowHeight() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 20.0f;
+  }
   const auto& theme = GetTheme();
-  return GetBaseFontSize() * theme.table_row_height_multiplier *
-         theme.compact_factor;
+  const float themed =
+      LiveFontSize() * theme.table_row_height_multiplier * theme.compact_factor;
+  return std::max(ImGui::GetFrameHeight(), themed);
 }
 
 float LayoutHelpers::GetCanvasToolbarHeight() {
@@ -122,8 +161,8 @@ float LayoutHelpers::GetCanvasToolbarHeight() {
   const ImGuiStyle& style = ImGui::GetStyle();
   const float min_frame_toolbar =
       ImGui::GetFrameHeight() + style.FramePadding.y * 2.0f;
-  const float themed = GetBaseFontSize() * theme.canvas_toolbar_multiplier *
-                       theme.compact_factor;
+  const float themed =
+      LiveFontSize() * theme.canvas_toolbar_multiplier * theme.compact_factor;
   return std::max(min_frame_toolbar, themed);
 }
 
@@ -152,12 +191,15 @@ float LayoutHelpers::GetTopInset() {
 }
 
 bool LayoutHelpers::IsTouchDevice() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return false;
+  }
   ImGuiIO& io = ImGui::GetIO();
   return (io.ConfigFlags & ImGuiConfigFlags_IsTouchScreen) != 0;
 }
 
 float LayoutHelpers::GetMinTouchTarget() {
-  return IsTouchDevice() ? 44.0f : 0.0f;
+  return IsTouchDevice() ? std::max(44.0f, ScaledPx(44.0f)) : 0.0f;
 }
 
 float LayoutHelpers::GetTouchSafeWidgetHeight() {
@@ -383,8 +425,8 @@ void LayoutHelpers::BeginToolbar(const char* label) {
   // Ensure the toolbar is tall enough to fit standard widgets without clipping,
   // especially at higher DPI or with larger icon glyphs. Use touch-safe height
   // so iOS toolbars meet the 44px Apple HIG minimum.
-  const float min_height =
-      (GetTouchSafeWidgetHeight() + 6.0f) + (GetButtonPadding() * 2.0f) + 2.0f;
+  const float min_height = (GetTouchSafeWidgetHeight() + ScaledPx(6.0f)) +
+                           (GetButtonPadding() * 2.0f) + ScaledPx(2.0f);
   const float height = std::max(GetToolbarHeight(), min_height);
 
   ImGui::BeginChild(

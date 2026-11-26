@@ -13,6 +13,7 @@
 
 #include "absl/strings/string_view.h"
 #include "app/gfx/types/snes_tile.h"
+#include "app/gui/core/ui_config.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -20,6 +21,12 @@ namespace gui {
 
 constexpr ImVec2 kDefaultModalSize = ImVec2(200, 0);
 constexpr ImVec2 kZeroPos = ImVec2(0, 0);
+
+// Returns kDefaultModalSize scaled by the active effective UI scale
+// (FontScaleMain * FontScaleDpi) so modal action buttons do not clip at 1.25x+.
+inline ImVec2 DefaultModalSize() {
+  return ImVec2(ScaledPx(kDefaultModalSize.x), ScaledPx(kDefaultModalSize.y));
+}
 
 IMGUI_API bool InputHex(const char* label, uint64_t* data);
 IMGUI_API bool InputHex(const char* label, int* data, int num_digits = 4,
