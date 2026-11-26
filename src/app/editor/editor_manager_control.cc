@@ -1510,6 +1510,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             const auto form = panel->selected_form();
             if (form.index != form_index) {
               fail(422, "Form selection did not complete");
+            } else if (form.index > 0 && form.id.empty()) {
+              fail(422, "Form selection did not resolve a form");
             } else if (!editor_is_current(EditorType::kGraphics)) {
               fail(422, "Graphics editor did not become current");
             } else {
