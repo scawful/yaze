@@ -12,6 +12,7 @@
 #include "app/gui/core/popup_id.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "util/hex.h"
@@ -417,7 +418,7 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
     }
   }
 
-  ImGui::SetNextItemWidth(180);
+  ImGui::SetNextItemWidth(gui::ScaledPx(180));
   state->filter.Draw("Filter");
 
   if (ImGui::BeginTable("##sprites", 2,
@@ -530,7 +531,7 @@ bool DrawDiggableTilesEditorPopup(
     ImGui::Separator();
 
     // Filter
-    ImGui::SetNextItemWidth(200);
+    ImGui::SetNextItemWidth(gui::ScaledPx(200));
     state->filter.Draw("Filter by Tile ID");
     SameLine();
     if (Button(tr("Clear Filter"))) {
