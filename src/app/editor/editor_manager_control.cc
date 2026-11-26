@@ -1079,12 +1079,35 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                     ? std::optional<size_t>(static_cast<size_t>(*page))
                     : std::nullopt,
                 /*open_pixel_editor=*/true);
+            const auto* browser = graphics->sheet_browser_panel();
+            const bool browser_matches =
+                browser != nullptr &&
+                browser->selected_custom_asset_id() == asset_id;
+            const auto* scratch = graphics->character_artwork();
+            const auto scratch_id = graphics->state().active_scratch_asset_id;
+            const auto* binding = scratch != nullptr && scratch_id.has_value()
+                                      ? scratch->BindingFor(*scratch_id)
+                                      : nullptr;
+            const bool page_matches =
+                !page.has_value() ||
+                (binding != nullptr && binding->asset_id == asset_id &&
+                 binding->page_index == static_cast<size_t>(*page));
             if (!status.ok()) {
               fail(HttpStatusForAbsl(status), std::string(status.message()));
+            } else if (browser != nullptr && !browser_matches) {
+              fail(422, "Custom asset selection did not complete");
+            } else if (!page_matches) {
+              fail(422, "Custom asset page did not open");
             } else {
               response["asset_id"] = asset_id;
-              if (page.has_value())
+              if (browser_matches) {
+                response["selected_asset_id"] =
+                    browser->selected_custom_asset_id();
+              }
+              if (page.has_value() && binding != nullptr) {
                 response["page"] = *page;
+                response["opened_page"] = static_cast<int>(binding->page_index);
+              }
             }
           }
         }
