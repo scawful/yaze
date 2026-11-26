@@ -1493,6 +1493,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               fail(422, "Custom asset page did not open");
             } else if (!editor_is_current(EditorType::kGraphics)) {
               fail(422, "Graphics editor did not become current");
+            } else if (!window_manager_.IsWindowOpen(
+                           "graphics.sheet_browser_v2") ||
+                       !window_manager_.IsWindowOpen("graphics.pixel_editor") ||
+                       !window_manager_.IsWindowOpen("graphics.scratch")) {
+              fail(422, "Custom asset panels did not open");
             } else {
               response["asset_id"] = asset_id;
               if (browser_matches) {
