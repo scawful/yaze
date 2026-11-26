@@ -5778,11 +5778,13 @@ TEST_F(EditorControlRomSwapTest,
       Execute({{"command", "editor.switch"}, {"editor", "Planning"}});
   EXPECT_EQ(sw_plan["http_status"], 200) << sw_plan.dump();
   EXPECT_EQ(sw_plan["category"], "Planning");
+  EXPECT_TRUE(sw_plan["switched"].is_boolean());
 
   const auto sw_oracle =
       Execute({{"command", "editor.switch"}, {"editor", "Oracle"}});
   EXPECT_EQ(sw_oracle["http_status"], 200) << sw_oracle.dump();
   EXPECT_EQ(sw_oracle["editor"], "Oracle");
+  EXPECT_TRUE(sw_oracle["switched"].is_boolean());
 
   EXPECT_EQ(Execute({{"command", "editor.switch"},
                      {"editor", "Bogus"}})["http_status"],

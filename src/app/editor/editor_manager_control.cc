@@ -44,6 +44,7 @@
 #include "core/project_editor_lock.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
@@ -673,8 +674,13 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             opened.push_back(pid);
           }
         }
+        const bool agent_current =
+            GetCurrentEditor() != nullptr &&
+            GetCurrentEditor()->type() == EditorType::kAgent;
         response["editor"] = "Oracle";
         response["category"] = "Agent";
+        response["switched"] =
+            agent_current || window_manager_.GetActiveCategory() == "Agent";
         response["opened_panels"] = std::move(opened);
       } else {
         const auto parsed = ParseEditorTypeFromString(editor_name);
@@ -690,9 +696,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             }
           }
           if (response["status"] == "ok") {
+            const ImGuiContext* imgui_ctx = ImGui::GetCurrentContext();
+            const bool frame_active =
+                imgui_ctx != nullptr && imgui_ctx->WithinFrameScope;
             SwitchToEditor(*parsed, true);
-            response["editor"] = EditorRegistry::GetEditorName(*parsed);
-            response["category"] = EditorRegistry::GetEditorCategory(*parsed);
+            auto* current = GetCurrentEditor();
+            const bool switched =
+                current != nullptr && current->type() == *parsed;
+            if (frame_active && !switched) {
+              fail(422, "Editor switch did not complete");
+            } else {
+              response["editor"] = EditorRegistry::GetEditorName(*parsed);
+              response["category"] = EditorRegistry::GetEditorCategory(*parsed);
+              response["switched"] = switched;
+            }
           }
         }
       }
