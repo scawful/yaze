@@ -470,6 +470,31 @@ absl::Status ValidateCustomCollisionManifestConflicts(
       save_scope, "DungeonEditorV2", toast_manager);
 }
 
+template <typename Fn>
+absl::Status ModifyAuthoritativeProjectLabels(
+    const EditorDependencies& dependencies, const char* missing_msg,
+    Fn&& mutator) {
+  auto* editor_manager = static_cast<EditorManager*>(dependencies.custom_data);
+  if (editor_manager == nullptr ||
+      !editor_manager->IsCurrentProjectContextOwnedBySession(
+          dependencies.session_id)) {
+    return absl::FailedPreconditionError(missing_msg);
+  }
+  project::YazeProject* authoritative = editor_manager->GetCurrentProject();
+  if (authoritative == nullptr || !authoritative->project_opened()) {
+    return absl::FailedPreconditionError("Labels require an open project");
+  }
+
+  mutator(authoritative);
+  if (dependencies.project != nullptr &&
+      dependencies.project != authoritative) {
+    mutator(dependencies.project);
+  }
+  editor_manager->MarkCurrentProjectDirty();
+  editor_manager->RefreshResourceLabelProvider();
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::Status DungeonEditorV2::ApplyRoomLabelEdit(
@@ -477,33 +502,44 @@ absl::Status DungeonEditorV2::ApplyRoomLabelEdit(
   // Save Project serializes EditorManager's project and then replaces the
   // session snapshot (dependencies_.project) from it, so the edit must land
   // in the authoritative project first.
-  auto* editor_manager = static_cast<EditorManager*>(dependencies_.custom_data);
-  if (editor_manager == nullptr ||
-      !editor_manager->IsCurrentProjectContextOwnedBySession(
-          dependencies_.session_id)) {
-    return absl::FailedPreconditionError(
-        "Activate this dungeon project before renaming rooms");
-  }
-  project::YazeProject* authoritative = editor_manager->GetCurrentProject();
-  if (authoritative == nullptr || !authoritative->project_opened()) {
-    return absl::FailedPreconditionError("Room names require an open project");
-  }
+  return ModifyAuthoritativeProjectLabels(
+      dependencies_, "Activate this dungeon project before renaming rooms",
+      [&](project::YazeProject* project) {
+        if (label.has_value()) {
+          dungeon_project_labels::SetRoomLabel(project, room_id, *label);
+        } else {
+          dungeon_project_labels::ClearRoomLabel(project, room_id);
+        }
+      });
+}
 
-  const auto apply = [&](project::YazeProject* project) {
-    if (label.has_value()) {
-      dungeon_project_labels::SetRoomLabel(project, room_id, *label);
-    } else {
-      dungeon_project_labels::ClearRoomLabel(project, room_id);
-    }
-  };
-  apply(authoritative);
-  if (dependencies_.project != nullptr &&
-      dependencies_.project != authoritative) {
-    apply(dependencies_.project);
-  }
-  editor_manager->MarkCurrentProjectDirty();
-  editor_manager->RefreshResourceLabelProvider();
-  return absl::OkStatus();
+absl::Status DungeonEditorV2::ApplyDungeonGroupLabelEdit(
+    const std::string& group_key, std::optional<std::string> label) {
+  return ModifyAuthoritativeProjectLabels(
+      dependencies_, "Activate this dungeon project before renaming groups",
+      [&](project::YazeProject* project) {
+        if (label.has_value()) {
+          dungeon_project_labels::SetDungeonGroupLabel(project, group_key,
+                                                       *label);
+        } else {
+          dungeon_project_labels::ClearDungeonGroupLabel(project, group_key);
+        }
+      });
+}
+
+absl::Status DungeonEditorV2::ApplyDungeonGroupColorEdit(
+    const std::string& group_key, std::optional<ImU32> color) {
+  return ModifyAuthoritativeProjectLabels(
+      dependencies_,
+      "Activate this dungeon project before changing group colors",
+      [&](project::YazeProject* project) {
+        if (color.has_value()) {
+          dungeon_project_labels::SetGroupColorOverride(project, group_key,
+                                                        *color);
+        } else {
+          dungeon_project_labels::ClearGroupColorOverride(project, group_key);
+        }
+      });
 }
 
 absl::Status DungeonEditorV2::PreflightPotItemPlacement(

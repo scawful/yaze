@@ -352,10 +352,11 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
           interaction.NudgeSelected(1, 0);
       }
 
-      ImGui::SetNextItemWidth(60);
+      const float nudge_w = ImGui::GetFontSize() * 4.6f;
+      ImGui::SetNextItemWidth(nudge_w);
       ImGui::DragInt("##BulkNudgeDx", &bulk_nudge_dx_, 0.25f, -63, 63, "Δx:%d");
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(60);
+      ImGui::SetNextItemWidth(nudge_w);
       ImGui::DragInt("##BulkNudgeDy", &bulk_nudge_dy_, 0.25f, -63, 63, "Δy:%d");
       ImGui::SameLine();
       if (ImGui::Button(tr("Apply##BulkNudgeApply")) &&
@@ -675,10 +676,40 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
     }
   }
 
-  // Room header: hex ID + copy button + room and dungeon name unified.
+  // Room header: concise dungeon/blockset context + copy/rename actions without
+  // duplicating the active room tab's [ID] Name label directly above.
   if (room_id >= 0) {
+    if (!room_dungeon_cache_built_ && rom_ && rom_->is_loaded()) {
+      BuildRoomDungeonCache();
+    }
+    std::string project_group_name =
+        dungeon_project_labels::GetDungeonNameForRoom(viewer.project(),
+                                                      room_id);
+    const char* group_name =
+        project_group_name.empty() ? nullptr : project_group_name.c_str();
+    if (!group_name) {
+      auto cache_it = room_dungeon_cache_.find(room_id);
+      if (cache_it != room_dungeon_cache_.end() && !cache_it->second.empty()) {
+        group_name = cache_it->second.c_str();
+      }
+    }
+    if (!group_name) {
+      auto* rooms = viewer.rooms();
+      if (rooms && room_id < static_cast<int>(rooms->size())) {
+        group_name = DungeonRoomSelector::GetBlocksetGroupName(
+            (*rooms)[room_id].blockset());
+      }
+    }
+
     ImGui::AlignTextToFramePadding();
-    ImGui::Text(ICON_MD_CASTLE " Room 0x%03X", room_id);
+    if (group_name != nullptr && *group_name != '\0') {
+      ImGui::Text(ICON_MD_CASTLE " %s", group_name);
+    } else {
+      ImGui::Text(ICON_MD_CASTLE " 0x%03X", room_id);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("[%03X] %s", room_id, room_label.c_str());
+    }
     ImGui::SameLine();
     if (gui::SmallIconButton(ICON_MD_CONTENT_COPY "##CopyRoomId")) {
       char buf[16];
@@ -765,46 +796,16 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
       ImGui::EndPopup();
     }
 
+    const bool is_custom_name =
+        dungeon_project_labels::HasCustomRoomLabel(viewer.project(), room_id);
+    if (is_custom_name) {
+      ImGui::SameLine();
+      ImGui::TextColored(theme.primary, "(custom)");
+    }
+
     if (room_dirty) {
       ImGui::SameLine();
       ImGui::TextColored(theme.agent.status_warning, "Unsaved");
-    }
-
-    // Dungeon group context: prefer ROM entrance-based lookup; fall back to blockset.
-    if (!room_dungeon_cache_built_ && rom_ && rom_->is_loaded()) {
-      BuildRoomDungeonCache();
-    }
-    std::string project_group_name =
-        dungeon_project_labels::GetDungeonNameForRoom(viewer.project(),
-                                                      room_id);
-    const char* group_name =
-        project_group_name.empty() ? nullptr : project_group_name.c_str();
-    if (!group_name) {
-      auto cache_it = room_dungeon_cache_.find(room_id);
-      if (cache_it != room_dungeon_cache_.end() && !cache_it->second.empty()) {
-        group_name = cache_it->second.c_str();
-      }
-    }
-    if (!group_name) {
-      auto* rooms = viewer.rooms();
-      if (rooms && room_id < static_cast<int>(rooms->size())) {
-        group_name = DungeonRoomSelector::GetBlocksetGroupName(
-            (*rooms)[room_id].blockset());
-      }
-    }
-    const bool is_custom_name =
-        dungeon_project_labels::HasCustomRoomLabel(viewer.project(), room_id);
-    {
-      gui::TextWrapScope wrap_scope(0.0f);
-      if (group_name) {
-        ImGui::TextDisabled("%s – %s", group_name, room_label.c_str());
-      } else {
-        ImGui::TextDisabled("%s", room_label.c_str());
-      }
-      if (is_custom_name) {
-        ImGui::SameLine();
-        ImGui::TextColored(theme.primary, "(custom)");
-      }
     }
   } else {
     ImGui::TextUnformatted(tr("Room: None"));
@@ -894,6 +895,14 @@ void DungeonWorkbenchContent::DrawRoomPropertiesViewBody(
     ImGui::TextDisabled(tr("No active room"));
     return;
   }
+  if (is_standalone_tool_open_ &&
+      is_standalone_tool_open_("dungeon.room_properties")) {
+    if (ImGui::Button(tr("Focus Room Properties Window")) &&
+        open_and_focus_standalone_tool_) {
+      open_and_focus_standalone_tool_("dungeon.room_properties");
+    }
+    return;
+  }
 
   const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
   const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
@@ -914,6 +923,23 @@ void DungeonWorkbenchContent::DrawRoomPropertiesViewBody(
                                                     : idle_col);
     if (ImGui::SmallButton(tr("Current##RoomPropsOrder"))) {
       use_zscream_room_props_order_ = false;
+    }
+  }
+  if (open_and_focus_standalone_tool_) {
+    const float popout_w = ImGui::GetFrameHeight();
+    const float right_x =
+        ImGui::GetCursorPosX() +
+        std::max(0.0f, ImGui::GetContentRegionAvail().x - popout_w);
+    ImGui::SameLine(right_x);
+    if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW "##PopOutRoomProps",
+                             popout_w)) {
+      open_and_focus_standalone_tool_("dungeon.room_properties");
+    }
+    gui::AutoWidgetScope scope("Dungeon/Workbench/RoomProps");
+    gui::AutoRegisterLastItem("button", "pop_out_room_props",
+                              "Pop out Room Properties");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Pop out Room Properties into standalone window"));
     }
   }
   ImGui::Separator();

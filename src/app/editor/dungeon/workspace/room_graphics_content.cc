@@ -681,8 +681,8 @@ void RoomGraphicsContent::Draw(bool* p_open) {
       ImGui::AlignTextToFramePadding();
       ImGui::TextDisabled("%s", tr("Try Kit"));
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(
-          std::max(120.0f, ImGui::GetContentRegionAvail().x));
+      ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 9.2f,
+                                       ImGui::GetContentRegionAvail().x));
       if (ImGui::BeginCombo("##TryRoomKit", combo_preview)) {
         if (ImGui::Selectable("None (Room default)",
                               preview_kit_selected_.empty())) {

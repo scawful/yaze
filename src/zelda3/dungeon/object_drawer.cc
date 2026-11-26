@@ -3617,6 +3617,52 @@ std::pair<int, int> yaze::zelda3::ObjectDrawer::CalculateObjectDimensions(
   return DimensionService::Get().GetPixelDimensions(object);
 }
 
+namespace {
+
+bool ShouldDrawMissingCustomObjectPlaceholder(
+    const RoomObject& obj, int subtype, const absl::Status& status,
+    const CustomObjectRenderSnapshot* snapshot) {
+  // Out-of-range subtypes or intentionally unmapped empty slots correspond to
+  // vanilla/no-op placements and should not draw diagnostic placeholders.
+  if (absl::IsOutOfRange(status) || absl::IsInvalidArgument(status)) {
+    return false;
+  }
+
+  if (snapshot != nullptr) {
+    if (!snapshot->enabled()) {
+      return false;
+    }
+    if (absl::IsNotFound(status) &&
+        status.message() == "Object ID not mapped to custom object") {
+      return false;
+    }
+    return true;
+  }
+
+  const auto& manager = CustomObjectManager::Get();
+  if (manager.GetBasePath().empty()) {
+    return false;
+  }
+
+  const auto binding = manager.ResolveSlotBinding(obj.id_, subtype);
+  if (!binding.ok()) {
+    return false;
+  }
+  if (binding->origin == CustomObjectMappingOrigin::kConfiguredSlotUnmapped) {
+    return false;
+  }
+  // When a project explicitly defines custom_file_map for specific object
+  // families (such as 0x31 tracks alone), unconfigured default families should
+  // silently fall back to nothing unless their default binary actually exists.
+  if (binding->origin == CustomObjectMappingOrigin::kDefaultFilename &&
+      manager.HasCustomFileMap() && absl::IsNotFound(status)) {
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 void yaze::zelda3::ObjectDrawer::DrawCustomObject(
     const RoomObject& obj, gfx::BackgroundBuffer& bg,
     [[maybe_unused]] std::span<const gfx::TileInfo> tiles,
@@ -3628,7 +3674,10 @@ void yaze::zelda3::ObjectDrawer::DrawCustomObject(
           : absl::StatusOr<std::shared_ptr<const CustomObject>>(
                 CustomObjectManager::Get().GetObjectInternal(obj.id_, subtype));
   if (!result.ok()) {
-    DrawMissingCustomObjectPlaceholder(bg, obj.x_, obj.y_);
+    if (ShouldDrawMissingCustomObjectPlaceholder(obj, subtype, result.status(),
+                                                 custom_objects_)) {
+      DrawMissingCustomObjectPlaceholder(bg, obj.x_, obj.y_);
+    }
     LOG_DEBUG("ObjectDrawer", "Custom object 0x%03X subtype %d not found: %s",
               obj.id_, subtype, result.status().message().data());
     return;

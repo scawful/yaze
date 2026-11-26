@@ -34,6 +34,7 @@
 #include "app/editor/dungeon/selectors/object_selector_content.h"
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
+#include "app/editor/dungeon/ui/window/dungeon_room_properties_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/dungeon/ui/window/item_editor_panel.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
@@ -904,7 +905,7 @@ void DungeonEditorV2::Initialize() {
        .icon = ICON_MD_IMAGE,
        .category = "Dungeon",
        .workflow_group = "Editors",
-       .presentation = WorkbenchTool(),
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
        .shortcut_hint =
            shortcut_hint("dungeon.open_room_graphics",
                          {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_G}),
@@ -921,7 +922,7 @@ void DungeonEditorV2::Initialize() {
        .icon = ICON_MD_CATEGORY,
        .category = "Dungeon",
        .workflow_group = "Editors",
-       .presentation = WorkbenchTool(),
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
        .shortcut_hint = "",
        .visibility_flag = nullptr,
        .priority = 60,
@@ -935,7 +936,7 @@ void DungeonEditorV2::Initialize() {
        .icon = ICON_MD_DOOR_FRONT,
        .category = "Dungeon",
        .workflow_group = "Editors",
-       .presentation = WorkbenchTool(),
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
        .shortcut_hint = "",
        .visibility_flag = nullptr,
        .priority = 69,
@@ -949,7 +950,7 @@ void DungeonEditorV2::Initialize() {
        .icon = ICON_MD_PALETTE,
        .category = "Dungeon",
        .workflow_group = "Editors",
-       .presentation = WorkbenchTool(),
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
        // Avoid conflicting with the global Command Palette (Ctrl/Cmd+Shift+P).
        .shortcut_hint = shortcut_hint(
            "dungeon.open_palette",
@@ -966,15 +967,32 @@ void DungeonEditorV2::Initialize() {
   SetWorkbenchWorkflowMode(core::FeatureFlags::get().dungeon.kUseWorkbench,
                            /*show_toast=*/false);
 
-  // Wire intent-aware callback for double-click / context menu
+  // Wire intent-aware callback for double-click / context menu and label/color edits
   room_selector_.SetRoomSelectedWithIntentCallback(
       [this](int room_id, RoomSelectionIntent intent) {
         OnRoomSelected(room_id, intent);
+      });
+  room_selector_.SetRoomLabelEditCallback(
+      [this](int room_id, std::optional<std::string> label) {
+        return ApplyRoomLabelEdit(room_id, std::move(label));
+      });
+  room_selector_.SetGroupLabelEditCallback(
+      [this](const std::string& group_key, std::optional<std::string> label) {
+        return ApplyDungeonGroupLabelEdit(group_key, std::move(label));
+      });
+  room_selector_.SetGroupColorEditCallback(
+      [this](const std::string& group_key, std::optional<ImU32> color) {
+        return ApplyDungeonGroupColorEdit(group_key, color);
       });
 
   // Register WindowContent instances
   window_manager->RegisterWindowContent(std::make_unique<RoomBrowserContent>(
       &room_selector_, [this](int room_id) { OnRoomSelected(room_id); }));
+  window_manager->RegisterWindowContent(
+      std::make_unique<DungeonRoomPropertiesPanel>(
+          &current_room_id_, &rooms_,
+          [this]() { return GetViewerForRoom(current_room_id_); },
+          [this]() { return rom_ != nullptr && rom_->is_loaded(); }));
 
   auto make_matrix = [this]() {
     auto matrix_panel = std::make_unique<RoomMatrixContent>(
@@ -1203,12 +1221,12 @@ absl::Status DungeonEditorV2::Load() {
         [this](int sheet_id) { OpenSheetInGraphicsEditor(sheet_id, true); });
     room_graphics_panel_ = graphics_panel.get();
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(graphics_panel), WorkbenchTool());
+        std::move(graphics_panel), WindowPresentationPolicy::OptionalPopOut());
     auto palette_panel =
         std::make_unique<PaletteEditorContent>(&palette_editor_);
     palette_editor_panel_ = palette_panel.get();
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(palette_panel), WorkbenchTool());
+        std::move(palette_panel), WindowPresentationPolicy::OptionalPopOut());
   }
 
   dungeon_editor_system_ =
@@ -1318,9 +1336,9 @@ absl::Status DungeonEditorV2::Load() {
   // Panel manager takes ownership
   if (dependencies_.window_manager) {
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(object_selector), WorkbenchTool());
-    dependencies_.window_manager->RegisterWindowContent(std::move(door_editor),
-                                                        WorkbenchTool());
+        std::move(object_selector), WindowPresentationPolicy::OptionalPopOut());
+    dependencies_.window_manager->RegisterWindowContent(
+        std::move(door_editor), WindowPresentationPolicy::OptionalPopOut());
 
     // Register sprite and item editor panels with canvas viewer = nullptr
     // They will get the viewer reference in OnRoomSelected when a room is selected
@@ -1329,29 +1347,31 @@ absl::Status DungeonEditorV2::Load() {
     sprite_panel->SetOpenSelectionInspectorCallback(
         open_workbench_selection_inspector);
     sprite_editor_panel_ = sprite_panel.get();
-    dependencies_.window_manager->RegisterWindowContent(std::move(sprite_panel),
-                                                        WorkbenchTool());
+    dependencies_.window_manager->RegisterWindowContent(
+        std::move(sprite_panel), WindowPresentationPolicy::OptionalPopOut());
 
     auto item_panel =
         std::make_unique<ItemEditorPanel>(&current_room_id_, &rooms_, nullptr);
     item_panel->SetOpenSelectionInspectorCallback(
         open_workbench_selection_inspector);
     item_editor_panel_ = item_panel.get();
-    dependencies_.window_manager->RegisterWindowContent(std::move(item_panel),
-                                                        WorkbenchTool());
+    dependencies_.window_manager->RegisterWindowContent(
+        std::move(item_panel), WindowPresentationPolicy::OptionalPopOut());
 
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(custom_collision_panel), WorkbenchTool());
+        std::move(custom_collision_panel),
+        WindowPresentationPolicy::OptionalPopOut());
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(water_fill_panel), WorkbenchTool());
+        std::move(water_fill_panel),
+        WindowPresentationPolicy::OptionalPopOut());
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(room_tag_panel), WorkbenchTool());
+        std::move(room_tag_panel), WindowPresentationPolicy::OptionalPopOut());
     dependencies_.window_manager->RegisterWindowContent(
-        std::move(wall_kit_studio_panel), WorkbenchTool());
+        std::move(wall_kit_studio_panel),
+        WindowPresentationPolicy::OptionalPopOut());
     dependencies_.window_manager->RegisterWindowContent(
         std::move(object_coverage_panel),
-        WindowPresentationPolicy::Diagnostic().WithHost(
-            "Canvas context menu > Check in Object Coverage"));
+        WindowPresentationPolicy::OptionalPopOut());
     // Object Tile Editor Panel
     {
       auto tile_editor_panel =
@@ -1388,8 +1408,7 @@ absl::Status DungeonEditorV2::Load() {
       object_tile_editor_panel_ = tile_editor_panel.get();
       dependencies_.window_manager->RegisterWindowContent(
           std::move(tile_editor_panel),
-          WorkbenchTool().WithHost(
-              "Object navigator or canvas selection menu > Edit tiles"));
+          WindowPresentationPolicy::OptionalPopOut());
     }
 
     // Wire fixed-slot custom-object management actions to their workspace
@@ -3141,6 +3160,36 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
     }
     OpenWindow("dungeon.workbench");
   });
+  viewer->SetShowPaletteEditorCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
+      workbench_panel_->OpenPaletteTool();
+      OpenWindow("dungeon.workbench");
+      return;
+    }
+    OpenWindow(kPaletteEditorId);
+  });
+  viewer->SetShowWallKitStudioCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
+      workbench_panel_->OpenWallKitStudioTool();
+      OpenWindow("dungeon.workbench");
+      return;
+    }
+    OpenWindow("dungeon.wall_kit_studio");
+  });
+  viewer->SetShowCustomCollisionCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
+      workbench_panel_->OpenCustomCollisionTool();
+      OpenWindow("dungeon.workbench");
+      return;
+    }
+    OpenWindow("dungeon.custom_collision");
+  });
+  viewer->SetGraphicsKitCallbacks(
+      [this]() { return ListGraphicsKits(); },
+      [this](int target_room_id, std::string_view kit_id) {
+        return ApplyGraphicsKitPreview(target_room_id, kit_id);
+      },
+      [this](int target_room_id) { ClearGraphicsKitPreview(target_room_id); });
   viewer->SetEditGraphicsCallback(
       [this](int target_room_id, const zelda3::RoomObject& object) {
         OpenGraphicsEditorForObject(target_room_id, object, true);

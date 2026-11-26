@@ -83,6 +83,11 @@ void DungeonCanvasViewer::AddLoadedRoomContextMenuItems(int room_id) {
       room_viewport_last_scale_ = canvas_.global_scale();
     }
   });
+  view.subitems.emplace_back("Reset zoom (100%)", ICON_MD_CENTER_FOCUS_STRONG,
+                             [this] {
+                               room_viewport_auto_fit_ = false;
+                               canvas_.set_global_scale(1.0f);
+                             });
   view.subitems.emplace_back("Zoom in", ICON_MD_ZOOM_IN, [this] {
     room_viewport_auto_fit_ = false;
     canvas_.ZoomIn();
@@ -92,10 +97,42 @@ void DungeonCanvasViewer::AddLoadedRoomContextMenuItems(int room_id) {
     canvas_.ZoomOut();
   });
   view.subitems.back().separator_after = true;
+
+  {
+    gui::CanvasMenuItem grid_item("Grid", ICON_MD_GRID_ON,
+                                  [this] { show_grid_ = !show_grid_; });
+    grid_item.checked_condition = [this] {
+      return show_grid_;
+    };
+    view.subitems.push_back(std::move(grid_item));
+  }
+  {
+    gui::CanvasMenuItem bounds_item(
+        "Object Bounds", ICON_MD_CROP_SQUARE,
+        [this] { show_object_bounds_ = !show_object_bounds_; });
+    bounds_item.checked_condition = [this] {
+      return show_object_bounds_;
+    };
+    view.subitems.push_back(std::move(bounds_item));
+  }
+  {
+    gui::CanvasMenuItem coords_item("Coordinates", ICON_MD_MY_LOCATION, [this] {
+      show_coordinate_overlay_ = !show_coordinate_overlay_;
+    });
+    coords_item.checked_condition = [this] {
+      return show_coordinate_overlay_;
+    };
+    view.subitems.push_back(std::move(coords_item));
+  }
+  view.subitems.back().separator_after = true;
   view.subitems.push_back(BuildLayerVisibilityContextMenu(room_id));
   view.subitems.push_back(BuildOverlayContextMenu());
+  view.separator_after = true;
   canvas_.AddContextMenuItem(std::move(view));
-  canvas_.AddContextMenuItem(BuildCopyExportContextMenu(room_id));
+
+  auto export_menu = BuildCopyExportContextMenu(room_id);
+  export_menu.separator_after = true;
+  canvas_.AddContextMenuItem(std::move(export_menu));
   auto debug = BuildDebugContextMenu(room_id);
   debug.subitems.back().separator_after = true;
   debug.subitems.push_back(BuildReportContextMenu(room_id));
@@ -333,7 +370,6 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
                                     }
                                   });
   sample_item.enabled_condition = enabled_if(context_object.has_value());
-  sample_item.separator_after = true;
 
   if (has_selection) {
     items.emplace_back(
@@ -503,7 +539,15 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     items.back().separator_after = true;
   }
 
-  if (!has_selection && !has_entity_selection) {
+  if (has_selection) {
+    items.emplace_back(
+        "Clear Selection", ICON_MD_DESELECT,
+        [&interaction]() {
+          interaction.ClearSelection();
+          interaction.ClearEntitySelection();
+        },
+        placing_object ? nullptr : "Esc");
+  } else if (!has_entity_selection) {
     items.push_back(paste_item());
     items.push_back(disabled_item("Delete", ICON_MD_DELETE, "Delete"));
   }
@@ -527,6 +571,11 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildRoomContextMenu(int room_id) {
   gui::CanvasMenuItem room_menu;
   room_menu.label = "Room";
   room_menu.icon = ICON_MD_HOME;
+  if (show_dungeon_settings_callback_) {
+    room_menu.subitems.emplace_back(
+        "Room Properties...", ICON_MD_TUNE,
+        [this]() { show_dungeon_settings_callback_(); });
+  }
   gui::CanvasMenuItem transfer_item(
       "Clone / Import Room...", ICON_MD_CONTENT_COPY, [this, room_id]() {
         room_transfer_state_.popup_room_id = room_id;
@@ -545,6 +594,21 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildRoomContextMenu(int room_id) {
           (*rooms_)[room_id].RenderRoomGraphics();
         }
       });
+  if (rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size()) &&
+      !(*rooms_)[room_id].GetTileObjects().empty()) {
+    room_menu.subitems.back().separator_after = true;
+    room_menu.subitems.emplace_back(
+        "Select All Objects", ICON_MD_SELECT_ALL,
+        [this]() { (void)object_interaction_.HandleSelectAllObjects(); });
+    if (object_interaction_.GetSelectionCount() > 0 ||
+        object_interaction_.HasEntitySelection()) {
+      room_menu.subitems.emplace_back(
+          "Clear Selection", ICON_MD_DESELECT, [this]() {
+            object_interaction_.ClearSelection();
+            object_interaction_.ClearEntitySelection();
+          });
+    }
+  }
   if (pop_out_room_callback_ || duplicate_room_view_callback_) {
     room_menu.subitems.back().separator_after = true;
     if (pop_out_room_callback_) {
@@ -558,7 +622,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildRoomContextMenu(int room_id) {
           [this, room_id]() { duplicate_room_view_callback_(room_id); });
     }
   }
-  if (rooms_ && !(*rooms_)[room_id].GetTileObjects().empty()) {
+  if (rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size()) &&
+      !(*rooms_)[room_id].GetTileObjects().empty()) {
     room_menu.subitems.back().separator_after = true;
     room_menu.subitems.push_back(gui::CanvasMenuItem::Destructive(
         "Delete All Objects...", ICON_MD_DELETE_FOREVER,
@@ -644,6 +709,21 @@ std::optional<gui::CanvasMenuItem> DungeonCanvasViewer::BuildOpenContextMenu() {
     open_menu.subitems.emplace_back("Entrance List", ICON_MD_LOGIN, [this]() {
       show_entrance_list_callback_();
     });
+  }
+  if (show_palette_editor_callback_) {
+    open_menu.subitems.emplace_back(
+        "Palette Editor", ICON_MD_PALETTE,
+        [this]() { show_palette_editor_callback_(); });
+  }
+  if (show_wall_kit_studio_callback_) {
+    open_menu.subitems.emplace_back(
+        "Wall-Kit & Room Studio", ICON_MD_TEXTURE,
+        [this]() { show_wall_kit_studio_callback_(); });
+  }
+  if (show_custom_collision_callback_) {
+    open_menu.subitems.emplace_back(
+        "Custom Collision", ICON_MD_GRID_ON,
+        [this]() { show_custom_collision_callback_(); });
   }
   if (open_menu.subitems.empty()) {
     return std::nullopt;
@@ -770,6 +850,17 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildLayerVisibilityContextMenu(
     return entity_visibility_.show_pot_items;
   };
   layers_menu.subitems.push_back(std::move(pot_items_item));
+  layers_menu.subitems.back().separator_after = true;
+  layers_menu.subitems.emplace_back(
+      "Show All Layers", ICON_MD_VISIBILITY, [this, room_id]() {
+        auto& mgr = GetRoomLayerManager(room_id);
+        mgr.SetLayerVisible(zelda3::LayerType::BG1_Layout, true);
+        mgr.SetLayerVisible(zelda3::LayerType::BG1_Objects, true);
+        mgr.SetLayerVisible(zelda3::LayerType::BG2_Layout, true);
+        mgr.SetLayerVisible(zelda3::LayerType::BG2_Objects, true);
+        entity_visibility_.show_sprites = true;
+        entity_visibility_.show_pot_items = true;
+      });
 
   return layers_menu;
 }

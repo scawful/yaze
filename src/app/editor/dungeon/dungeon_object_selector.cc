@@ -83,12 +83,12 @@ void DrawBrowserNameStrip(const BrowserNameStrip& strip,
 float GetObjectGridItemSize(int density) {
   switch (density) {
     case 0:
-      return 64.0f;
+      return gui::ScaledPx(64.0f);
     case 2:
-      return 112.0f;
+      return gui::ScaledPx(112.0f);
     case 1:
     default:
-      return 84.0f;
+      return gui::ScaledPx(84.0f);
   }
 }
 
@@ -690,8 +690,9 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
     const float more_btn_w = button_h;
     const float clear_btn_w = has_search ? button_h : 0.0f;
     const float search_w =
-        std::max(60.0f, toolbar_width - size_btn_w - more_btn_w - clear_btn_w -
-                            control_spacing * (has_search ? 3.0f : 2.0f));
+        std::max(ImGui::GetFontSize() * 4.6f,
+                 toolbar_width - size_btn_w - more_btn_w - clear_btn_w -
+                     control_spacing * (has_search ? 3.0f : 2.0f));
 
     ImGui::SetNextItemWidth(search_w);
     ImGui::InputTextWithHint("##ObjectSearch", "Search by name or hex ID...",
@@ -758,7 +759,7 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
         used_here_only_ = false;
       }
 
-      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
       ImGui::Combo("Object stream", &object_stream_filter_, kStreamLabels,
                    IM_ARRAYSIZE(kStreamLabels));
 
@@ -1052,7 +1053,8 @@ void DungeonObjectSelector::DrawObjectContextMenu(int object_id, int subtype) {
 
 void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() + 260.0f);
+  gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() +
+                                ImGui::GetFontSize() * 20.0f);
   if (subtype >= 0) {
     auto& manager = zelda3::CustomObjectManager::Get();
     const auto binding = manager.ResolveSlotBinding(object_id, subtype);
@@ -1105,8 +1107,10 @@ void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
         ImGui::Text("Tiles: %zu", value.cells.size());
         if (value.bounds_width > 0 && value.bounds_height > 0) {
           // Large floor/wall objects must not expand the details past the menu.
-          const float scale = std::min({4.0f, 160.0f / value.bounds_width,
-                                        120.0f / value.bounds_height});
+          const float preview_w = ImGui::GetFontSize() * 12.3f;
+          const float preview_h = ImGui::GetFontSize() * 9.2f;
+          const float scale = std::min({4.0f, preview_w / value.bounds_width,
+                                        preview_h / value.bounds_height});
           const ImVec2 origin = ImGui::GetCursorScreenPos();
           const ImVec2 size(value.bounds_width * scale,
                             value.bounds_height * scale);

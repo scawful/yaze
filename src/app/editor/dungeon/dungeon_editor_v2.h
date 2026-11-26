@@ -238,6 +238,12 @@ class DungeonEditorV2 : public Editor {
   // Rename (label) or reset (nullopt) a room's name in the active project.
   absl::Status ApplyRoomLabelEdit(int room_id,
                                   std::optional<std::string> label);
+  // Rename/reset a project dungeon group label in the active project.
+  absl::Status ApplyDungeonGroupLabelEdit(const std::string& group_key,
+                                          std::optional<std::string> label);
+  // Set/reset a custom matrix-matched group color in the active project.
+  absl::Status ApplyDungeonGroupColorEdit(const std::string& group_key,
+                                          std::optional<ImU32> color);
   bool CurrentRoomHasPendingChanges() const;
   int TotalRoomCount() const { return static_cast<int>(rooms_.size()); }
 

@@ -218,6 +218,164 @@ void DrawRoomPaletteSwatchPicker(DungeonCanvasViewer& viewer,
   ImGui::EndPopup();
 }
 
+struct KitPreviewOwner {
+  ImGuiID popup_id = 0;
+  int room_id = -1;
+  std::string baseline_kit_id;
+};
+
+KitPreviewOwner& ActiveKitPreview() {
+  static KitPreviewOwner owner;
+  return owner;
+}
+
+void RestoreKitPreviewBaseline(DungeonCanvasViewer& viewer,
+                               KitPreviewOwner& owner) {
+  if (owner.room_id < 0) {
+    owner = {};
+    return;
+  }
+  if (owner.baseline_kit_id.empty()) {
+    viewer.ClearGraphicsKitPreview(owner.room_id);
+  } else {
+    (void)viewer.ApplyGraphicsKitPreview(owner.room_id, owner.baseline_kit_id);
+  }
+  owner = {};
+}
+
+// Compact live Wall Kit / Object Kit switcher directly beside the palette
+// swatches. Hovering previews a kit live on the room; clicking pins the
+// preview; closing without clicking or pressing Escape restores the prior kit.
+void DrawRoomGraphicsKitPicker(DungeonCanvasViewer& viewer, int room_id,
+                               const char* field_id) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+  const std::string popup_name = absl::StrFormat("KitSwitcher%s", field_id + 2);
+  const ImGuiID popup_id = ImGui::GetID(popup_name.c_str());
+  const std::string active_kit = viewer.GetActiveGraphicsKitPreview(room_id);
+  const bool has_active_kit = !active_kit.empty();
+
+  const std::string button_label =
+      absl::StrFormat("%s##KitPicker%s", ICON_MD_TEXTURE, field_id + 2);
+  {
+    gui::StyleColorGuard tint_guard(
+        ImGuiCol_Button,
+        has_active_kit
+            ? gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.35f))
+            : ImGui::GetStyleColorVec4(ImGuiCol_Button));
+    if (ImGui::SmallButton(button_label.c_str())) {
+      ImGui::OpenPopup(popup_name.c_str());
+    }
+  }
+  gui::AutoWidgetScope kit_scope("Dungeon/Workbench");
+  gui::AutoRegisterLastItem("button", "room_kit_switcher",
+                            "Switch Wall / Object Kit");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (has_active_kit) {
+      ImGui::SetTooltip(tr("Wall / Object Kit preview: %s\nClick to switch "
+                           "or reset to room default."),
+                        active_kit.c_str());
+    } else {
+      ImGui::SetTooltip(
+          tr("Wall / Object Kit switcher: hover to preview, click to apply."));
+    }
+  }
+
+  auto& owner = ActiveKitPreview();
+  if (!ImGui::BeginPopup(popup_name.c_str())) {
+    if (owner.popup_id == popup_id) {
+      RestoreKitPreviewBaseline(viewer, owner);
+    }
+    return;
+  }
+  if (owner.popup_id != popup_id || owner.room_id != room_id) {
+    if (owner.popup_id != 0) {
+      RestoreKitPreviewBaseline(viewer, owner);
+    }
+    owner = {popup_id, room_id, active_kit};
+  }
+
+  ImGui::TextUnformatted(tr("Wall / Object Kit"));
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s", tr("(hover to preview, click to pin)"));
+  ImGui::Separator();
+
+  const auto kits = viewer.ListGraphicsKits();
+  std::optional<std::string> hovered_kit;
+  std::optional<std::string> clicked_kit;
+
+  if (ImGui::Selectable("None (Room default)", owner.baseline_kit_id.empty())) {
+    clicked_kit = "";
+  }
+  if (ImGui::IsItemHovered()) {
+    hovered_kit = "";
+  }
+
+  if (kits.empty()) {
+    ImGui::TextDisabled(
+        "%s", tr("No wall or object kits configured for this project."));
+  } else {
+    const float list_h =
+        std::min(ImGui::GetFontSize() * 14.0f,
+                 ImGui::GetTextLineHeightWithSpacing() *
+                     static_cast<float>(std::max<size_t>(kits.size(), 1) + 1));
+    if (ImGui::BeginChild("##RoomKitPickerList",
+                          ImVec2(ImGui::GetFontSize() * 18.0f, list_h),
+                          ImGuiChildFlags_None)) {
+      for (const auto& kit_id : kits) {
+        const bool is_selected = (owner.baseline_kit_id == kit_id);
+        if (ImGui::Selectable(kit_id.c_str(), is_selected)) {
+          clicked_kit = kit_id;
+        }
+        if (ImGui::IsItemHovered()) {
+          hovered_kit = kit_id;
+        }
+      }
+    }
+    ImGui::EndChild();
+  }
+
+  if (viewer.HasShowWallKitStudioCallback()) {
+    ImGui::Separator();
+    if (ImGui::Selectable(ICON_MD_TEXTURE " Open Wall-Kit Studio...")) {
+      RestoreKitPreviewBaseline(viewer, owner);
+      ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+      viewer.ShowWallKitStudio();
+      return;
+    }
+  }
+
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    RestoreKitPreviewBaseline(viewer, owner);
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+
+  if (clicked_kit.has_value()) {
+    const std::string chosen = *clicked_kit;
+    owner = {};
+    if (chosen.empty()) {
+      viewer.ClearGraphicsKitPreview(room_id);
+    } else {
+      (void)viewer.ApplyGraphicsKitPreview(room_id, chosen);
+    }
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+
+  if (hovered_kit.has_value()) {
+    if (hovered_kit->empty()) {
+      viewer.ClearGraphicsKitPreview(room_id);
+    } else {
+      (void)viewer.ApplyGraphicsKitPreview(room_id, *hovered_kit);
+    }
+  }
+  ImGui::EndPopup();
+}
+
 }  // namespace
 
 void DrawDungeonRoomPropertyFields(
@@ -240,7 +398,10 @@ void DrawDungeonRoomPropertyFields(
         room_id, {.field = field, .value = value, .index = index});
     inspector_storage->SetBool(error_id, !status.ok());
   };
-  auto begin_properties = [](const char* id, float label_width = 104.0f) {
+  auto begin_properties = [](const char* id, float label_width = 0.0f) {
+    if (label_width <= 0.0f) {
+      label_width = ImGui::GetFontSize() * 8.0f;
+    }
     if (!ImGui::BeginTable(
             id, 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
       return false;
@@ -292,6 +453,7 @@ void DrawDungeonRoomPropertyFields(
       DrawRoomPaletteSwatchPicker(viewer, room, room_id, id, [&](int picked) {
         apply(RoomMetadataField::kPalette, picked);
       });
+      DrawRoomGraphicsKitPicker(viewer, room_id, id);
     }
   };
   auto draw_choice = [&](const char* label, const char* id, int value,
@@ -485,65 +647,128 @@ void DrawDungeonRoomPropertyFields(
       ImGui::SeparatorText("Room properties");
     }
     const bool horizontal = layout == RoomPropertyLayout::kCoreGraphicsRow;
-    const float available = ImGui::GetContentRegionAvail().x;
-    const float property_width =
-        label_width({"Layout", "Blockset", "Floor 1", "Floor 2", "Palette",
-                     "Spriteset", "Message", "Pit damage"});
-    const float value_width =
-        ImGui::CalcTextSize("0000").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    // Only the palette value column also holds the swatch button.
-    const float swatch_width = ImGui::GetStyle().ItemInnerSpacing.x +
-                               ImGui::GetFontSize() +
-                               ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float pair_width =
-        property_width + value_width + ImGui::GetStyle().CellPadding.x * 4.0f;
-    const int field_count = 7 + (draw_pit_damage ? 1 : 0);
-    const int pairs = horizontal ? std::clamp(static_cast<int>(std::floor(
-                                                  (available - swatch_width) /
-                                                  std::max(pair_width, 1.0f))),
-                                              1, field_count)
-                                 : 2;
-    // Palette is the fifth field drawn (index 4).
-    const int palette_pair = 4 % pairs;
-    const ImGuiTableFlags graphics_flags =
-        ImGuiTableFlags_RowBg |
-        (horizontal
-             ? ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX
-             : ImGuiTableFlags_SizingStretchProp);
-    if (ImGui::BeginTable("##WorkbenchRoomGraphics", pairs * 2,
-                          graphics_flags)) {
-      for (int pair = 0; pair < pairs; ++pair) {
-        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
-                                property_width);
-        ImGui::TableSetupColumn(
-            "Value",
-            horizontal ? ImGuiTableColumnFlags_WidthFixed
-                       : ImGuiTableColumnFlags_WidthStretch,
-            horizontal
-                ? value_width + (pair == palette_pair ? swatch_width : 0.0f)
-                : 1.0f);
-      }
-      draw_hex("Layout", "##RoomHeaderLayout", room.layout_id(), 0x07,
-               RoomMetadataField::kLayout);
-      draw_hex("Blockset", "##RoomHeaderBlockset", room.blockset(), 0x51,
-               RoomMetadataField::kBlockset);
-      draw_hex("Floor 1", "##RoomHeaderFloor1", room.floor1(), 0x0F,
-               RoomMetadataField::kFloor1);
-      draw_hex("Floor 2", "##RoomHeaderFloor2", room.floor2(), 0x0F,
-               RoomMetadataField::kFloor2);
-      draw_hex("Palette", "##RoomHeaderPalette", room.palette(), 0x47,
-               RoomMetadataField::kPalette);
-      draw_hex("Spriteset", "##RoomHeaderSpriteset", room.spriteset(),
-               zelda3::kMaxDungeonSpriteset, RoomMetadataField::kSpriteset);
-      if (horizontal) {
-        draw_hex("Message", "##RoomHeaderMessage", room.message_id(), 0x0FFF,
-                 RoomMetadataField::kMessage);
-        if (draw_pit_damage) {
-          property_row("Pit damage");
-          draw_pit_damage();
+    if (horizontal) {
+      const auto& style = ImGui::GetStyle();
+      const float avail_w = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+      const float label_gap =
+          std::max(ImGui::GetFontSize() * 0.25f, style.ItemInnerSpacing.x);
+      const float field_gap =
+          std::max(ImGui::GetFontSize() * 0.55f, style.ItemSpacing.x);
+      const float hex2_w =
+          ImGui::CalcTextSize("000").x + style.FramePadding.x * 2.0f;
+      const float hex3_w =
+          ImGui::CalcTextSize("0000").x + style.FramePadding.x * 2.0f;
+      const float icon_btn_w =
+          ImGui::CalcTextSize(ICON_MD_PALETTE).x + style.FramePadding.x * 2.0f;
+      const float palette_extras_w =
+          (style.ItemInnerSpacing.x + icon_btn_w) * 2.0f;
+
+      float row_x = 0.0f;
+      auto draw_inline_hex = [&](const char* label, const char* id, int value,
+                                 int max_value, RoomMetadataField field) {
+        const float value_w = max_value > 0xFF ? hex3_w : hex2_w;
+        const float extras_w =
+            field == RoomMetadataField::kPalette ? palette_extras_w : 0.0f;
+        const float item_w =
+            ImGui::CalcTextSize(label).x + label_gap + value_w + extras_w;
+        if (row_x > 0.0f) {
+          if (row_x + field_gap + item_w <= avail_w) {
+            ImGui::SameLine(0.0f, field_gap);
+            row_x += field_gap;
+          } else {
+            row_x = 0.0f;
+          }
         }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(0.0f, label_gap);
+        ImGui::SetNextItemWidth(value_w);
+        auto target = identity;
+        target.element = static_cast<uint64_t>(field);
+        target.component = 0;
+        if (gui::InputScalarDeferred(id, ImGuiDataType_S32, &value,
+                                     max_value > 0xFF ? "%03X" : "%02X",
+                                     ImGuiInputTextFlags_CharsHexadecimal,
+                                     target)) {
+          apply(field, value, 0);
+        }
+        {
+          gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
+          gui::AutoRegisterLastItem("input_hex", id + 2, label);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          const char* description = label;
+          if (field == RoomMetadataField::kSpriteset)
+            description = "Sprite graphics set";
+          else if (field == RoomMetadataField::kFloor1)
+            description = "Background 1 floor pattern";
+          else if (field == RoomMetadataField::kFloor2)
+            description = "Background 2 floor pattern";
+          ImGui::SetTooltip(
+              "%s (hex 00-%X). Enter or leave the field to apply.", description,
+              max_value);
+        }
+        if (field == RoomMetadataField::kPalette) {
+          DrawRoomPaletteSwatchPicker(
+              viewer, room, room_id, id,
+              [&](int picked) { apply(RoomMetadataField::kPalette, picked); });
+          DrawRoomGraphicsKitPicker(viewer, room_id, id);
+        }
+        row_x += item_w;
+      };
+
+      draw_inline_hex("Layout", "##RoomHeaderLayout", room.layout_id(), 0x07,
+                      RoomMetadataField::kLayout);
+      draw_inline_hex("Blockset", "##RoomHeaderBlockset", room.blockset(), 0x51,
+                      RoomMetadataField::kBlockset);
+      draw_inline_hex("Floor 1", "##RoomHeaderFloor1", room.floor1(), 0x0F,
+                      RoomMetadataField::kFloor1);
+      draw_inline_hex("Floor 2", "##RoomHeaderFloor2", room.floor2(), 0x0F,
+                      RoomMetadataField::kFloor2);
+      draw_inline_hex("Palette", "##RoomHeaderPalette", room.palette(), 0x47,
+                      RoomMetadataField::kPalette);
+      draw_inline_hex("Spriteset", "##RoomHeaderSpriteset", room.spriteset(),
+                      zelda3::kMaxDungeonSpriteset,
+                      RoomMetadataField::kSpriteset);
+      draw_inline_hex("Message", "##RoomHeaderMessage", room.message_id(),
+                      0x0FFF, RoomMetadataField::kMessage);
+      if (draw_pit_damage) {
+        const float pit_w = ImGui::CalcTextSize("Pit damage").x + label_gap +
+                            ImGui::GetFrameHeight() * 2.5f;
+        if (row_x > 0.0f && row_x + field_gap + pit_w <= avail_w) {
+          ImGui::SameLine(0.0f, field_gap);
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Pit damage");
+        ImGui::SameLine(0.0f, label_gap);
+        draw_pit_damage();
       }
-      ImGui::EndTable();
+    } else {
+      const float property_width = label_width(
+          {"Layout", "Blockset", "Floor 1", "Floor 2", "Palette", "Spriteset"});
+      if (ImGui::BeginTable(
+              "##WorkbenchRoomGraphics", 4,
+              ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        for (int pair = 0; pair < 2; ++pair) {
+          ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
+                                  property_width);
+          ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch,
+                                  1.0f);
+        }
+        draw_hex("Layout", "##RoomHeaderLayout", room.layout_id(), 0x07,
+                 RoomMetadataField::kLayout);
+        draw_hex("Blockset", "##RoomHeaderBlockset", room.blockset(), 0x51,
+                 RoomMetadataField::kBlockset);
+        draw_hex("Floor 1", "##RoomHeaderFloor1", room.floor1(), 0x0F,
+                 RoomMetadataField::kFloor1);
+        draw_hex("Floor 2", "##RoomHeaderFloor2", room.floor2(), 0x0F,
+                 RoomMetadataField::kFloor2);
+        draw_hex("Palette", "##RoomHeaderPalette", room.palette(), 0x47,
+                 RoomMetadataField::kPalette);
+        draw_hex("Spriteset", "##RoomHeaderSpriteset", room.spriteset(),
+                 zelda3::kMaxDungeonSpriteset, RoomMetadataField::kSpriteset);
+        ImGui::EndTable();
+      }
     }
   }
 

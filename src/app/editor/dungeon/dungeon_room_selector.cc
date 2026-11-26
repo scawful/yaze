@@ -19,6 +19,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
@@ -130,6 +131,10 @@ DungeonRoomSelector::ComputeRoomLabelCacheKey() const {
     h = MixLabelBucket(h, project_->resource_labels,
                        zelda3::kRoomOverrideLabelType);
     h = MixLabelBucket(h, project_->resource_labels, "room");
+    h = MixLabelBucket(h, project_->resource_labels,
+                       dungeon_project_labels::kDungeonGroupLabelType);
+    h = MixLabelBucket(h, project_->resource_labels,
+                       dungeon_project_labels::kDungeonGroupColorLabelType);
     const bool has_registry = project_->hack_manifest.HasProjectRegistry();
     h = MixHashValue(h, has_registry);
     if (has_registry) {
@@ -332,34 +337,7 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
         }
 
         // Context menu
-        gui::ItemContextMenu(nullptr, [&, room_id]() {
-          std::vector<gui::MenuItemSpec> items;
-          items.emplace_back(tr("Open in Workbench"), ICON_MD_ARROW_FORWARD,
-                             [this, room_id]() {
-                               current_room_id_ = room_id;
-                               if (room_intent_callback_) {
-                                 room_intent_callback_(
-                                     room_id,
-                                     RoomSelectionIntent::kFocusInWorkbench);
-                               } else if (room_selected_callback_) {
-                                 room_selected_callback_(room_id);
-                               }
-                             });
-          items.emplace_back(
-              tr("Open as Panel"), ICON_MD_OPEN_IN_NEW, [this, room_id]() {
-                current_room_id_ = room_id;
-                if (room_intent_callback_) {
-                  room_intent_callback_(room_id,
-                                        RoomSelectionIntent::kOpenStandalone);
-                } else if (room_selected_callback_) {
-                  room_selected_callback_(room_id);
-                }
-              });
-          items.back().separator_after = true;
-          items.push_back(gui::CopyToClipboardItem(
-              tr("Copy Room ID"), absl::StrFormat("0x%03X", room_id)));
-          return items;
-        });
+        DrawRoomRowContextMenu(room_id, display_name);
 
         // Tooltip with room name and thumbnail
         if (ImGui::IsItemHovered()) {
@@ -373,6 +351,7 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
 
     ImGui::EndTable();
   }
+  DrawRenamePopups();
 }
 
 void DungeonRoomSelector::RebuildEntranceFilterCache() {
@@ -607,6 +586,7 @@ void DungeonRoomSelector::DrawEntranceSelectorInternal(bool show_properties) {
 
     ImGui::EndTable();
   }
+  DrawRenamePopups();
 }
 
 }  // namespace yaze::editor
@@ -675,12 +655,170 @@ const char* DungeonRoomSelector::GetBlocksetGroupName(uint8_t blockset) {
   }
 }
 
+void DungeonRoomSelector::DrawRoomRowContextMenu(
+    int room_id, const std::string& display_name) {
+  const std::string popup_id = absl::StrFormat("##RoomCtx_%d", room_id);
+  if (!ImGui::BeginPopupContextItem(popup_id.c_str())) {
+    return;
+  }
+
+  if (ImGui::MenuItem(ICON_MD_ARROW_FORWARD " Open in Workbench")) {
+    current_room_id_ = room_id;
+    if (room_intent_callback_) {
+      room_intent_callback_(room_id, RoomSelectionIntent::kFocusInWorkbench);
+    } else if (room_selected_callback_) {
+      room_selected_callback_(room_id);
+    }
+  }
+  if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Open as Panel")) {
+    current_room_id_ = room_id;
+    if (room_intent_callback_) {
+      room_intent_callback_(room_id, RoomSelectionIntent::kOpenStandalone);
+    } else if (room_selected_callback_) {
+      room_selected_callback_(room_id);
+    }
+  }
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy Room ID")) {
+    ImGui::SetClipboardText(absl::StrFormat("0x%03X", room_id).c_str());
+  }
+  if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy Room Name")) {
+    ImGui::SetClipboardText(display_name.c_str());
+  }
+  if (room_label_edit_callback_ && project_ != nullptr) {
+    ImGui::Separator();
+    if (ImGui::MenuItem(ICON_MD_EDIT " Rename Room...")) {
+      pending_room_rename_id_ = room_id;
+      snprintf(room_rename_buffer_, sizeof(room_rename_buffer_), "%s",
+               display_name.c_str());
+      room_rename_error_.clear();
+      open_room_rename_popup_ = true;
+    }
+    if (dungeon_project_labels::HasCustomRoomLabel(project_, room_id)) {
+      if (ImGui::MenuItem(ICON_MD_RESTORE " Reset Room Name")) {
+        const auto st = room_label_edit_callback_(room_id, std::nullopt);
+        if (st.ok()) {
+          InvalidateRoomLabelCache();
+        }
+      }
+    }
+  }
+  ImGui::EndPopup();
+}
+
+void DungeonRoomSelector::DrawRenamePopups() {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  if (open_group_rename_popup_) {
+    ImGui::OpenPopup("##SelectorRenameGroupModal");
+    open_group_rename_popup_ = false;
+  }
+  if (ImGui::BeginPopup("##SelectorRenameGroupModal")) {
+    const auto apply = [&](std::optional<std::string> label) {
+      const absl::Status status =
+          group_label_edit_callback_
+              ? group_label_edit_callback_(pending_group_rename_key_,
+                                           std::move(label))
+              : absl::FailedPreconditionError("Group names are read-only");
+      if (status.ok()) {
+        InvalidateRoomLabelCache();
+        ImGui::CloseCurrentPopup();
+      } else {
+        group_rename_error_ = std::string(status.message());
+      }
+    };
+    ImGui::TextUnformatted(ICON_MD_EDIT " Rename Dungeon Group");
+    ImGui::Separator();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18.0f);
+    const bool enter = ImGui::InputText(
+        "##GroupNameInput", group_rename_buffer_, sizeof(group_rename_buffer_),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool valid = group_rename_buffer_[0] != '\0';
+    {
+      gui::DisabledScope disable_save(!valid);
+      if (ImGui::Button(ICON_MD_SAVE " Save") || (valid && enter)) {
+        apply(std::string(group_rename_buffer_));
+      }
+    }
+    if (dungeon_project_labels::HasCustomDungeonGroupLabel(
+            project_, pending_group_rename_key_)) {
+      ImGui::SameLine();
+      if (ImGui::Button(ICON_MD_RESTORE " Reset")) {
+        apply(std::nullopt);
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_CANCEL " Cancel")) {
+      ImGui::CloseCurrentPopup();
+    }
+    if (!group_rename_error_.empty()) {
+      ImGui::TextColored(theme.agent.status_error, "%s",
+                         group_rename_error_.c_str());
+    }
+    ImGui::EndPopup();
+  }
+
+  if (open_room_rename_popup_) {
+    ImGui::OpenPopup("##SelectorRenameRoomModal");
+    open_room_rename_popup_ = false;
+  }
+  if (ImGui::BeginPopup("##SelectorRenameRoomModal")) {
+    const auto apply = [&](std::optional<std::string> label) {
+      const absl::Status status =
+          room_label_edit_callback_
+              ? room_label_edit_callback_(pending_room_rename_id_,
+                                          std::move(label))
+              : absl::FailedPreconditionError("Room names are read-only");
+      if (status.ok()) {
+        InvalidateRoomLabelCache();
+        ImGui::CloseCurrentPopup();
+      } else {
+        room_rename_error_ = std::string(status.message());
+      }
+    };
+    ImGui::Text(ICON_MD_EDIT " Rename Room 0x%03X", pending_room_rename_id_);
+    ImGui::Separator();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18.0f);
+    const bool enter = ImGui::InputText(
+        "##RoomSelectorNameInput", room_rename_buffer_,
+        sizeof(room_rename_buffer_), ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool valid = room_rename_buffer_[0] != '\0';
+    {
+      gui::DisabledScope disable_save(!valid);
+      if (ImGui::Button(ICON_MD_SAVE " Save") || (valid && enter)) {
+        apply(std::string(room_rename_buffer_));
+      }
+    }
+    if (dungeon_project_labels::HasCustomRoomLabel(project_,
+                                                   pending_room_rename_id_)) {
+      ImGui::SameLine();
+      if (ImGui::Button(ICON_MD_RESTORE " Reset")) {
+        apply(std::nullopt);
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_CANCEL " Cancel")) {
+      ImGui::CloseCurrentPopup();
+    }
+    if (!room_rename_error_.empty()) {
+      ImGui::TextColored(theme.agent.status_error, "%s",
+                         room_rename_error_.c_str());
+    }
+    ImGui::EndPopup();
+  }
+}
+
 void DungeonRoomSelector::DrawGroupedRoomList(
     RoomSelectionIntent single_click_intent) {
-  // Build groups from filtered rooms
-  // Group key = blockset (if rooms loaded), else "Unloaded"
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 muted_category_color =
+      ImGui::ColorConvertFloat4ToU32(theme.text_secondary);
+
   struct GroupInfo {
     std::string name;
+    std::string storage_key;
+    bool is_dungeon_group = false;
+    ImU32 accent_color = 0;
+    bool has_custom_color = false;
     std::vector<int> room_ids;
   };
   std::map<int, GroupInfo> groups;
@@ -688,50 +826,250 @@ void DungeonRoomSelector::DrawGroupedRoomList(
   for (int room_id : filtered_room_indices_) {
     int key = 255;  // Unknown/unloaded
     std::string group_name = "Unloaded";
+    std::string storage_key = "blockset_FF";
+    bool is_dungeon_group = false;
+    ImU32 accent_color = muted_category_color;
+    bool has_custom_color = false;
+
     if (rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size())) {
       size_t dungeon_index = 0;
       if (const auto* dungeon = dungeon_project_labels::FindDungeonForRoom(
               project_, room_id, &dungeon_index)) {
         key = -static_cast<int>(dungeon_index) - 1;
-        group_name = dungeon_project_labels::FormatDungeonName(*dungeon);
+        is_dungeon_group = true;
+        storage_key =
+            dungeon_project_labels::FormatDungeonGroupStorageKey(*dungeon);
+        group_name =
+            dungeon_project_labels::GetDungeonGroupLabel(project_, *dungeon);
+        accent_color = dungeon_project_labels::GetDungeonGroupColor(
+            project_, *dungeon, dungeon_index);
+        has_custom_color = dungeon_project_labels::FindGroupColorOverride(
+                               project_, storage_key)
+                               .has_value();
       } else if (auto* loaded_room = rooms_->GetIfLoaded(room_id)) {
-        key = loaded_room->blockset();
-        group_name = GetBlocksetGroupName(static_cast<uint8_t>(key));
+        const uint8_t blockset = loaded_room->blockset();
+        key = blockset;
+        group_name = GetBlocksetGroupName(blockset);
+        storage_key =
+            dungeon_project_labels::FormatBlocksetGroupStorageKey(blockset);
+        if (const auto custom = dungeon_project_labels::FindGroupColorOverride(
+                project_, storage_key);
+            custom.has_value()) {
+          accent_color = *custom;
+          has_custom_color = true;
+        }
       }
     }
     auto& g = groups[key];
     g.name = group_name;
+    g.storage_key = storage_key;
+    g.is_dungeon_group = is_dungeon_group;
+    g.accent_color = accent_color;
+    g.has_custom_color = has_custom_color;
     g.room_ids.push_back(room_id);
   }
 
   // Draw as scrollable child with collapsible tree nodes
   if (ImGui::BeginChild("##GroupedRoomList", ImVec2(0, 0), ImGuiChildFlags_None,
                         ImGuiWindowFlags_None)) {
-    for (auto& [key, group] : groups) {
-      char header[64];
-      snprintf(header, sizeof(header), "%s (%zu rooms)##grp%d",
-               group.name.c_str(), group.room_ids.size(), key);
+    const float font = ImGui::GetFontSize();
+    const float accent_w = std::max(3.0f, font * 0.25f);
+    const float badge_size = std::max(8.0f, font * 0.65f);
+    const int expand_request = group_expand_all_request_;
+    group_expand_all_request_ = 0;
 
-      // Auto-open the group that contains the currently selected room
-      bool has_current =
-          std::find(group.room_ids.begin(), group.room_ids.end(),
-                    static_cast<int>(current_room_id_)) != group.room_ids.end();
-      if (has_current) {
-        ImGui::SetNextItemOpen(
-            true, pending_scroll_room_id_ == static_cast<int>(current_room_id_)
-                      ? ImGuiCond_Always
-                      : ImGuiCond_Once);
+    for (auto& [key, group] : groups) {
+      const char* group_icon =
+          group.is_dungeon_group
+              ? ICON_MD_CASTLE
+              : (key == 255 ? ICON_MD_CLOUD_OFF : ICON_MD_FOLDER_OPEN);
+      const std::string header =
+          absl::StrFormat("  %s %s (%zu)##grp%d", group_icon, group.name,
+                          group.room_ids.size(), key);
+
+      if (expand_request != 0) {
+        ImGui::SetNextItemOpen(expand_request > 0, ImGuiCond_Always);
+      } else if (const auto it = group_open_override_.find(key);
+                 it != group_open_override_.end()) {
+        ImGui::SetNextItemOpen(it->second, ImGuiCond_Always);
+        group_open_override_.erase(it);
+      } else {
+        const bool has_current =
+            std::find(group.room_ids.begin(), group.room_ids.end(),
+                      static_cast<int>(current_room_id_)) !=
+            group.room_ids.end();
+        if (has_current) {
+          ImGui::SetNextItemOpen(
+              true,
+              pending_scroll_room_id_ == static_cast<int>(current_room_id_)
+                  ? ImGuiCond_Always
+                  : ImGuiCond_Once);
+        }
       }
 
-      if (ImGui::CollapsingHeader(header)) {
+      const ImVec4 accent_vec =
+          ImGui::ColorConvertU32ToFloat4(group.accent_color);
+      const bool tint_header = group.is_dungeon_group || group.has_custom_color;
+      std::optional<gui::StyleColorGuard> header_guard;
+      if (tint_header) {
+        header_guard.emplace(std::initializer_list<std::pair<ImGuiCol, ImVec4>>{
+            {ImGuiCol_Header,
+             ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.22f)},
+            {ImGuiCol_HeaderHovered,
+             ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.34f)},
+            {ImGuiCol_HeaderActive,
+             ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.46f)},
+        });
+      }
+
+      const bool open = ImGui::CollapsingHeader(header.c_str());
+      const ImVec2 hdr_min = ImGui::GetItemRectMin();
+      const ImVec2 hdr_max = ImGui::GetItemRectMax();
+      {
+        gui::AutoWidgetScope scope("Dungeon/RoomSelector");
+        gui::AutoRegisterLastItem("collapsing_header",
+                                  absl::StrFormat("group_%d", key), group.name);
+      }
+
+      // Draw crisp matrix color accent bar & swatch badge for dungeon groups
+      // (and custom-colored categories), vs muted hairline for plain blocksets.
+      ImDrawList* draw_list = ImGui::GetWindowDrawList();
+      if (draw_list != nullptr) {
+        const ImU32 bar_col =
+            tint_header ? group.accent_color
+                        : ImGui::GetColorU32(ImVec4(accent_vec.x, accent_vec.y,
+                                                    accent_vec.z, 0.35f));
+        draw_list->AddRectFilled(
+            hdr_min, ImVec2(hdr_min.x + accent_w, hdr_max.y), bar_col, 1.0f);
+        if (tint_header && (hdr_max.x - hdr_min.x) > font * 6.0f) {
+          const float pad_x = std::max(6.0f, font * 0.45f);
+          const float badge_y =
+              hdr_min.y + ((hdr_max.y - hdr_min.y) - badge_size) * 0.5f;
+          const ImVec2 b_min(hdr_max.x - pad_x - badge_size, badge_y);
+          const ImVec2 b_max(hdr_max.x - pad_x, badge_y + badge_size);
+          draw_list->AddRectFilled(b_min, b_max, group.accent_color, 2.0f);
+          draw_list->AddRect(
+              b_min, b_max,
+              ImGui::GetColorU32(theme.text_primary.WithAlpha(0.35f)), 2.0f);
+        }
+      }
+
+      // Right-click context menu on dungeon group / blockset category header.
+      const std::string hdr_ctx_id = absl::StrFormat("##GroupHdrCtx_%d", key);
+      if (ImGui::BeginPopupContextItem(hdr_ctx_id.c_str())) {
+        if (!group.room_ids.empty() &&
+            ImGui::MenuItem(ICON_MD_LOGIN " Open First Room")) {
+          const int first_room = group.room_ids.front();
+          current_room_id_ = first_room;
+          if (room_intent_callback_) {
+            room_intent_callback_(first_room, single_click_intent);
+          } else if (room_selected_callback_) {
+            room_selected_callback_(first_room);
+          }
+        }
+        if (group.is_dungeon_group && group_label_edit_callback_ &&
+            project_ != nullptr) {
+          if (ImGui::MenuItem(ICON_MD_EDIT " Rename Group...")) {
+            pending_group_rename_key_ = group.storage_key;
+            snprintf(group_rename_buffer_, sizeof(group_rename_buffer_), "%s",
+                     group.name.c_str());
+            group_rename_error_.clear();
+            open_group_rename_popup_ = true;
+          }
+          if (dungeon_project_labels::HasCustomDungeonGroupLabel(
+                  project_, group.storage_key)) {
+            if (ImGui::MenuItem(ICON_MD_RESTORE " Reset Group Name")) {
+              const auto st =
+                  group_label_edit_callback_(group.storage_key, std::nullopt);
+              if (st.ok()) {
+                InvalidateRoomLabelCache();
+              }
+            }
+          }
+        }
+        if (ImGui::BeginMenu(ICON_MD_PALETTE " Group Color")) {
+          const bool can_edit_color =
+              group_color_edit_callback_ && project_ != nullptr;
+          if (!can_edit_color) {
+            ImGui::TextDisabled(tr("Open a project to save custom colors"));
+          } else {
+            const auto& palette =
+                dungeon_project_labels::DungeonMatrixGroupPalette();
+            const float swatch_btn =
+                std::max(16.0f, ImGui::GetFrameHeight() * 0.9f);
+            for (size_t i = 0; i < palette.size(); ++i) {
+              if (i % 8 != 0) {
+                ImGui::SameLine();
+              }
+              const ImVec4 c = ImGui::ColorConvertU32ToFloat4(palette[i]);
+              ImGui::PushID(static_cast<int>(i));
+              if (ImGui::ColorButton("##MatrixColor", c,
+                                     ImGuiColorEditFlags_NoTooltip,
+                                     ImVec2(swatch_btn, swatch_btn))) {
+                const auto st =
+                    group_color_edit_callback_(group.storage_key, palette[i]);
+                if (st.ok()) {
+                  InvalidateRoomLabelCache();
+                }
+              }
+              ImGui::PopID();
+            }
+            ImGui::Separator();
+            static float picker_rgb[3] = {0.25f, 0.66f, 0.63f};
+            static std::string picker_key;
+            if (picker_key != group.storage_key) {
+              picker_key = group.storage_key;
+              picker_rgb[0] = accent_vec.x;
+              picker_rgb[1] = accent_vec.y;
+              picker_rgb[2] = accent_vec.z;
+            }
+            ImGui::SetNextItemWidth(font * 8.0f);
+            ImGui::ColorEdit3("##CustomGroupColor", picker_rgb,
+                              ImGuiColorEditFlags_NoInputs);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Apply"))) {
+              const ImU32 custom_col = ImGui::ColorConvertFloat4ToU32(
+                  ImVec4(picker_rgb[0], picker_rgb[1], picker_rgb[2], 1.0f));
+              const auto st =
+                  group_color_edit_callback_(group.storage_key, custom_col);
+              if (st.ok()) {
+                InvalidateRoomLabelCache();
+              }
+            }
+            if (group.has_custom_color) {
+              if (ImGui::MenuItem(ICON_MD_RESTORE " Reset Default Color")) {
+                const auto st =
+                    group_color_edit_callback_(group.storage_key, std::nullopt);
+                if (st.ok()) {
+                  InvalidateRoomLabelCache();
+                }
+              }
+            }
+          }
+          ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(open ? ICON_MD_UNFOLD_LESS " Collapse Group"
+                                 : ICON_MD_UNFOLD_MORE " Expand Group")) {
+          group_open_override_[key] = !open;
+        }
+        if (ImGui::MenuItem(ICON_MD_UNFOLD_MORE " Expand All Groups")) {
+          group_expand_all_request_ = 1;
+        }
+        if (ImGui::MenuItem(ICON_MD_UNFOLD_LESS " Collapse All Groups")) {
+          group_expand_all_request_ = -1;
+        }
+        ImGui::EndPopup();
+      }
+
+      if (open) {
         for (int room_id : group.room_ids) {
           const std::string& display_name = GetCachedRoomLabel(room_id);
-          char label[64];
-          snprintf(label, sizeof(label), "%03X  %s##r%d", room_id,
-                   display_name.c_str(), room_id);
+          const std::string label =
+              absl::StrFormat("%03X  %s##r%d", room_id, display_name, room_id);
 
           const bool is_current = current_room_id_ == room_id;
-          if (ImGui::Selectable(label, is_current,
+          if (ImGui::Selectable(label.c_str(), is_current,
                                 ImGuiSelectableFlags_AllowDoubleClick)) {
             current_room_id_ = room_id;
 
@@ -755,6 +1093,13 @@ void DungeonRoomSelector::DrawGroupedRoomList(
               }
             }
           }
+          {
+            gui::AutoWidgetScope scope("Dungeon/RoomSelector");
+            gui::AutoRegisterLastItem("selectable",
+                                      absl::StrFormat("room_%03X", room_id),
+                                      display_name);
+          }
+          DrawRoomRowContextMenu(room_id, display_name);
           if (is_current && pending_scroll_room_id_ == room_id) {
             ImGui::SetScrollHereY(0.5f);
             pending_scroll_room_id_ = -1;
@@ -767,6 +1112,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
         }
       }
     }
+    DrawRenamePopups();
   }
   ImGui::EndChild();
 }

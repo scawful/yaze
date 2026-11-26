@@ -727,6 +727,66 @@ class DungeonCanvasViewer {
   void SetShowDungeonSettingsCallback(std::function<void()> callback) {
     show_dungeon_settings_callback_ = std::move(callback);
   }
+  void SetShowPaletteEditorCallback(std::function<void()> callback) {
+    show_palette_editor_callback_ = std::move(callback);
+  }
+  void SetShowWallKitStudioCallback(std::function<void()> callback) {
+    show_wall_kit_studio_callback_ = std::move(callback);
+  }
+  bool HasShowWallKitStudioCallback() const {
+    return static_cast<bool>(show_wall_kit_studio_callback_);
+  }
+  void ShowWallKitStudio() const {
+    if (show_wall_kit_studio_callback_) {
+      show_wall_kit_studio_callback_();
+    }
+  }
+  void SetShowCustomCollisionCallback(std::function<void()> callback) {
+    show_custom_collision_callback_ = std::move(callback);
+  }
+  void SetGraphicsKitCallbacks(
+      std::function<std::vector<std::string>()> list_kits,
+      std::function<absl::Status(int, std::string_view)> apply_preview,
+      std::function<void(int)> clear_preview) {
+    list_graphics_kits_callback_ = std::move(list_kits);
+    apply_graphics_kit_preview_callback_ = std::move(apply_preview);
+    clear_graphics_kit_preview_callback_ = std::move(clear_preview);
+  }
+  bool HasGraphicsKitCallbacks() const {
+    return static_cast<bool>(list_graphics_kits_callback_) &&
+           static_cast<bool>(apply_graphics_kit_preview_callback_);
+  }
+  std::vector<std::string> ListGraphicsKits() const {
+    return list_graphics_kits_callback_ ? list_graphics_kits_callback_()
+                                        : std::vector<std::string>{};
+  }
+  absl::Status ApplyGraphicsKitPreview(int room_id, std::string_view kit_id) {
+    if (!apply_graphics_kit_preview_callback_) {
+      return absl::FailedPreconditionError(
+          "Graphics kit preview is unavailable");
+    }
+    const absl::Status status =
+        apply_graphics_kit_preview_callback_(room_id, kit_id);
+    if (status.ok()) {
+      if (kit_id.empty()) {
+        active_graphics_kit_previews_.erase(room_id);
+      } else {
+        active_graphics_kit_previews_[room_id] = std::string(kit_id);
+      }
+    }
+    return status;
+  }
+  void ClearGraphicsKitPreview(int room_id) {
+    if (clear_graphics_kit_preview_callback_) {
+      clear_graphics_kit_preview_callback_(room_id);
+    }
+    active_graphics_kit_previews_.erase(room_id);
+  }
+  std::string GetActiveGraphicsKitPreview(int room_id) const {
+    const auto it = active_graphics_kit_previews_.find(room_id);
+    return it != active_graphics_kit_previews_.end() ? it->second
+                                                     : std::string{};
+  }
   void SetSaveRoomCallback(std::function<void(int)> callback) {
     save_room_callback_ = std::move(callback);
   }
@@ -1247,6 +1307,14 @@ class DungeonCanvasViewer {
   std::function<void()> show_room_graphics_callback_;
   std::function<void()> show_door_editor_callback_;
   std::function<void()> show_dungeon_settings_callback_;
+  std::function<void()> show_palette_editor_callback_;
+  std::function<void()> show_wall_kit_studio_callback_;
+  std::function<void()> show_custom_collision_callback_;
+  std::function<std::vector<std::string>()> list_graphics_kits_callback_;
+  std::function<absl::Status(int, std::string_view)>
+      apply_graphics_kit_preview_callback_;
+  std::function<void(int)> clear_graphics_kit_preview_callback_;
+  std::map<int, std::string> active_graphics_kit_previews_;
   std::function<void(int)> save_room_callback_;
   std::function<void(int)> pop_out_room_callback_;
   std::function<void(int)> duplicate_room_view_callback_;

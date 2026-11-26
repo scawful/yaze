@@ -536,6 +536,64 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     ImGui::EndPopup();
   }
 
+  struct QuickToolChoice {
+    const char* id;
+    const char* icon;
+    const char* label;
+    WorkbenchTool tool;
+  };
+  constexpr QuickToolChoice kQuickTools[] = {
+      {"quick_tool_wall_kit", ICON_MD_TEXTURE, "Wall-Kit & Room Studio",
+       WorkbenchTool::WallKitStudio},
+      {"quick_tool_palette", ICON_MD_PALETTE, "Palette Editor",
+       WorkbenchTool::Palette},
+      {"quick_tool_room_graphics", ICON_MD_IMAGE, "Room Graphics",
+       WorkbenchTool::RoomGraphics},
+      {"quick_tool_room_tags", ICON_MD_LOCAL_OFFER, "Room Tags",
+       WorkbenchTool::RoomTags},
+      {"quick_tool_custom_collision", ICON_MD_GRID_ON, "Custom Collision",
+       WorkbenchTool::CustomCollision},
+      {"quick_tool_water_fill", ICON_MD_WATER_DROP, "Water Fill",
+       WorkbenchTool::WaterFill},
+      {"quick_tool_minecart_tracks", ICON_MD_DIRECTIONS_RAILWAY,
+       "Minecart Tracks", WorkbenchTool::MinecartTracks},
+      {"quick_tool_object_coverage", ICON_MD_ANALYTICS, "Object Coverage",
+       WorkbenchTool::ObjectCoverage},
+  };
+  const float quick_btn_size = ImGui::GetFrameHeight();
+  const float line_start_x = ImGui::GetCursorScreenPos().x;
+  const float quick_max_right = line_start_x + ImGui::GetContentRegionAvail().x;
+  float quick_line_x = line_start_x;
+  for (size_t idx = 0; idx < std::size(kQuickTools); ++idx) {
+    const auto& quick = kQuickTools[idx];
+    const bool available = IsWorkbenchToolAvailable(quick.tool);
+    const bool selected = in_tools_mode && active_tool_ == quick.tool;
+    if (idx > 0 &&
+        quick_line_x + spacing_x + quick_btn_size <= quick_max_right) {
+      ImGui::SameLine();
+    } else if (idx > 0) {
+      quick_line_x = line_start_x;
+    }
+    gui::DisabledScope disabled(!available);
+    gui::StyleColorGuard guard(ImGuiCol_Button,
+                               selected ? active_col : idle_col);
+    const std::string btn_id = absl::StrFormat("%s##%s", quick.icon, quick.id);
+    if (ImGui::Button(btn_id.c_str(), ImVec2(quick_btn_size, quick_btn_size))) {
+      if (selected) {
+        CloseToolInspector();
+      } else {
+        OpenTool(quick.tool);
+      }
+    }
+    quick_line_x = ImGui::GetItemRectMax().x;
+    gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
+    gui::AutoRegisterLastItem("button", quick.id, quick.label);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s%s", quick.label,
+                        available ? "" : " (unavailable for current project)");
+    }
+  }
+
   ImGui::Separator();
 
   if (ImGui::BeginChild("##PlaceViewContent", ImVec2(0.0f, 0.0f),
@@ -873,8 +931,11 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
   ImGui::BeginDisabled(!proposal_show_overlay_);
   for (size_t i = 0; i < overlay.layers.size(); ++i) {
     const auto& layer = overlay.layers[i];
+    const float swatch_size = std::max(10.0f, ImGui::GetFontSize() * 0.9f);
+    const float swatch_gap = std::max(3.0f, ImGui::GetFontSize() * 0.3f);
     const float layer_width =
-        12.0f + 4.0f + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+        swatch_size + swatch_gap + ImGui::GetFrameHeight() +
+        style.ItemInnerSpacing.x +
         ImGui::CalcTextSize(layer.label.c_str(), nullptr, true).x;
     if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + layer_width <=
         layer_right) {
@@ -885,8 +946,8 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
         absl::StrFormat("##ProposalLayerSwatch%d", i).c_str(),
         ImVec4(((c >> 24) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f,
                ((c >> 8) & 0xFF) / 255.0f, 1.0f),
-        ImGuiColorEditFlags_NoTooltip, ImVec2(12, 12));
-    ImGui::SameLine(0, 4);
+        ImGuiColorEditFlags_NoTooltip, ImVec2(swatch_size, swatch_size));
+    ImGui::SameLine(0, swatch_gap);
     bool visible =
         i < proposal_layer_visible_.size() && proposal_layer_visible_[i] != 0;
     if (ImGui::Checkbox(
@@ -900,7 +961,7 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
 
   ImGui::Checkbox(tr("Fit Room"), &proposal_fit_to_view_);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.3f);
   ImGui::BeginDisabled(proposal_fit_to_view_);
   ImGui::SliderFloat(tr("Zoom"), &proposal_scale_, 0.25f, 2.0f, "%.2fx");
   ImGui::EndDisabled();
@@ -918,10 +979,10 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
 
   // Rooms with the overlay. Reserve space for notes below.
   const float notes_height =
-      overlay.notes.empty()
-          ? 0.0f
-          : std::min(140.0f, ImGui::GetTextLineHeightWithSpacing() *
-                                 (overlay.notes.size() + 1.5f));
+      overlay.notes.empty() ? 0.0f
+                            : std::min(gui::ScaledPx(140.0f),
+                                       ImGui::GetTextLineHeightWithSpacing() *
+                                           (overlay.notes.size() + 1.5f));
   if (ImGui::BeginChild("##ProposalPreviewBody", ImVec2(0.0f, -notes_height),
                         ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
@@ -1498,125 +1559,206 @@ void DungeonWorkbenchContent::DrawRoomDocumentTabs(
     return;
   }
 
-  constexpr ImGuiTabBarFlags kTabBarFlags =
-      ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_FittingPolicyScroll |
-      ImGuiTabBarFlags_TabListPopupButton;
-  if (!ImGui::BeginTabBar("##WorkbenchRoomDocumentTabs", kTabBarFlags)) {
-    return;
-  }
-
   int close_tab_id = -1;
   int close_others_keep_id = -1;
   int activate_tab_id = -1;
+  int cycle_delta = 0;
   const bool can_close = open_room_tabs_.size() > 1;
   const project::YazeProject* project =
       primary_viewer ? primary_viewer->project() : nullptr;
   auto* rooms = primary_viewer ? primary_viewer->rooms() : nullptr;
 
-  for (const int tab_room_id : open_room_tabs_) {
-    const std::string room_label =
-        dungeon_project_labels::GetRoomLabel(project, tab_room_id);
-    std::string short_label = room_label;
-    if (short_label.size() > 22) {
-      short_label.resize(19);
-      short_label += "...";
-    }
-    const std::string tab_text =
-        absl::StrFormat("[%03X] %s###WorkbenchRoomTab_%d", tab_room_id,
-                        short_label, tab_room_id);
+  const auto current_it =
+      std::find(open_room_tabs_.begin(), open_room_tabs_.end(), current_room);
+  const int current_idx =
+      current_it != open_room_tabs_.end()
+          ? static_cast<int>(std::distance(open_room_tabs_.begin(), current_it))
+          : -1;
+  const bool can_prev = current_idx > 0;
+  const bool can_next =
+      current_idx >= 0 &&
+      current_idx + 1 < static_cast<int>(open_room_tabs_.size());
 
-    ImGuiTabItemFlags item_flags = ImGuiTabItemFlags_None;
-    if (pending_select_tab_room_id_ == tab_room_id) {
-      item_flags |= ImGuiTabItemFlags_SetSelected;
-    }
-    bool dirty = false;
-    if (rooms) {
-      if (const auto* room = rooms->GetIfMaterialized(tab_room_id)) {
-        dirty = room->HasUnsavedChanges();
-      }
-    }
-    if (dirty) {
-      item_flags |= ImGuiTabItemFlags_UnsavedDocument;
-    }
+  const float nav_btn_size = ImGui::GetFrameHeight();
+  const float nav_gap = ImGui::GetStyle().ItemInnerSpacing.x;
+  const float nav_strip_w = nav_btn_size * 2.0f + nav_gap;
+  bool drew_tab_bar = false;
+  ImVec2 tab_strip_min(0.0f, 0.0f);
+  ImVec2 tab_strip_max(0.0f, 0.0f);
 
-    bool tab_open = true;
-    const bool selected = ImGui::BeginTabItem(
-        tab_text.c_str(), can_close ? &tab_open : nullptr, item_flags);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("[%03X] %s%s", tab_room_id, room_label.c_str(),
-                        dirty ? " (Unsaved)" : "");
-    }
-    if (can_close && ImGui::IsItemHovered() &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
-      close_tab_id = tab_room_id;
-    }
-    if (ImGui::BeginPopupContextItem(
-            absl::StrFormat("##RoomTabCtx_%d", tab_room_id).c_str())) {
-      if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Room to Window")) {
-        if (on_pop_out_room_) {
-          on_pop_out_room_(tab_room_id);
-        } else if (on_room_selected_with_intent_) {
-          on_room_selected_with_intent_(tab_room_id,
-                                        RoomSelectionIntent::kOpenStandalone);
+  if (ImGui::BeginTable(
+          "##WorkbenchRoomTabsStrip", 2,
+          ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoBordersInBody)) {
+    ImGui::TableSetupColumn("Tabs", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Nav", ImGuiTableColumnFlags_WidthFixed,
+                            nav_strip_w);
+    ImGui::TableNextColumn();
+    tab_strip_min = ImGui::GetCursorScreenPos();
+    tab_strip_max = ImVec2(tab_strip_min.x + ImGui::GetContentRegionAvail().x,
+                           tab_strip_min.y + nav_btn_size);
+
+    constexpr ImGuiTabBarFlags kTabBarFlags =
+        ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_FittingPolicyScroll |
+        ImGuiTabBarFlags_TabListPopupButton;
+    if (ImGui::BeginTabBar("##WorkbenchRoomDocumentTabs", kTabBarFlags)) {
+      drew_tab_bar = true;
+      for (const int tab_room_id : open_room_tabs_) {
+        const std::string room_label =
+            dungeon_project_labels::GetRoomLabel(project, tab_room_id);
+        std::string short_label = room_label;
+        if (short_label.size() > 22) {
+          short_label.resize(19);
+          short_label += "...";
         }
-      }
-      if (ImGui::MenuItem(ICON_MD_FILTER_NONE " Duplicate Room View")) {
-        if (on_duplicate_room_view_) {
-          on_duplicate_room_view_(tab_room_id);
-        } else if (on_room_selected_with_intent_) {
-          on_room_selected_with_intent_(tab_room_id,
-                                        RoomSelectionIntent::kOpenStandalone);
+        const std::string tab_text =
+            absl::StrFormat("[%03X] %s###WorkbenchRoomTab_%d", tab_room_id,
+                            short_label, tab_room_id);
+
+        ImGuiTabItemFlags item_flags = ImGuiTabItemFlags_None;
+        if (pending_select_tab_room_id_ == tab_room_id) {
+          item_flags |= ImGuiTabItemFlags_SetSelected;
         }
-      }
-      if (ImGui::MenuItem(ICON_MD_COMPARE_ARROWS " Compare Side-by-Side")) {
-        if (tab_room_id != current_room) {
-          compare_room_id_ = tab_room_id;
-          split_view_enabled_ = true;
-          layout_state_.show_connected_canvas_view = false;
-        } else {
-          if (compare_room_id_ < 0 || compare_room_id_ == current_room) {
-            if (get_recent_rooms_) {
-              for (int recent : get_recent_rooms_()) {
-                if (recent != current_room) {
-                  compare_room_id_ = recent;
-                  break;
+        bool dirty = false;
+        if (rooms) {
+          if (const auto* room = rooms->GetIfMaterialized(tab_room_id)) {
+            dirty = room->HasUnsavedChanges();
+          }
+        }
+        if (dirty) {
+          item_flags |= ImGuiTabItemFlags_UnsavedDocument;
+        }
+
+        bool tab_open = true;
+        const bool selected = ImGui::BeginTabItem(
+            tab_text.c_str(), can_close ? &tab_open : nullptr, item_flags);
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("[%03X] %s%s", tab_room_id, room_label.c_str(),
+                            dirty ? " (Unsaved)" : "");
+        }
+        if (can_close && ImGui::IsItemHovered() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+          close_tab_id = tab_room_id;
+        }
+        if (ImGui::BeginPopupContextItem(
+                absl::StrFormat("##RoomTabCtx_%d", tab_room_id).c_str())) {
+          if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Room to Window")) {
+            if (on_pop_out_room_) {
+              on_pop_out_room_(tab_room_id);
+            } else if (on_room_selected_with_intent_) {
+              on_room_selected_with_intent_(
+                  tab_room_id, RoomSelectionIntent::kOpenStandalone);
+            }
+          }
+          if (ImGui::MenuItem(ICON_MD_FILTER_NONE " Duplicate Room View")) {
+            if (on_duplicate_room_view_) {
+              on_duplicate_room_view_(tab_room_id);
+            } else if (on_room_selected_with_intent_) {
+              on_room_selected_with_intent_(
+                  tab_room_id, RoomSelectionIntent::kOpenStandalone);
+            }
+          }
+          if (ImGui::MenuItem(ICON_MD_COMPARE_ARROWS " Compare Side-by-Side")) {
+            if (tab_room_id != current_room) {
+              compare_room_id_ = tab_room_id;
+              split_view_enabled_ = true;
+              layout_state_.show_connected_canvas_view = false;
+            } else {
+              if (compare_room_id_ < 0 || compare_room_id_ == current_room) {
+                if (get_recent_rooms_) {
+                  for (int recent : get_recent_rooms_()) {
+                    if (recent != current_room) {
+                      compare_room_id_ = recent;
+                      break;
+                    }
+                  }
                 }
+              }
+              if (compare_room_id_ >= 0 && compare_room_id_ != current_room) {
+                split_view_enabled_ = !split_view_enabled_;
+                layout_state_.show_connected_canvas_view = false;
               }
             }
           }
-          if (compare_room_id_ >= 0 && compare_room_id_ != current_room) {
-            split_view_enabled_ = !split_view_enabled_;
-            layout_state_.show_connected_canvas_view = false;
+          if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy Room ID / Name")) {
+            const std::string text =
+                absl::StrFormat("0x%03X %s", tab_room_id, room_label);
+            ImGui::SetClipboardText(text.c_str());
           }
+          ImGui::Separator();
+          if (ImGui::MenuItem(ICON_MD_CLOSE " Close", nullptr, false,
+                              can_close)) {
+            close_tab_id = tab_room_id;
+          }
+          if (ImGui::MenuItem("Close Others", nullptr, false, can_close)) {
+            close_others_keep_id = tab_room_id;
+          }
+          ImGui::EndPopup();
+        }
+        if (selected) {
+          if (pending_select_tab_room_id_ != tab_room_id &&
+              tab_room_id != current_room && tab_open) {
+            activate_tab_id = tab_room_id;
+          }
+          ImGui::EndTabItem();
+        }
+        if (!tab_open && can_close) {
+          close_tab_id = tab_room_id;
         }
       }
-      if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy Room ID / Name")) {
-        const std::string text =
-            absl::StrFormat("0x%03X %s", tab_room_id, room_label);
-        ImGui::SetClipboardText(text.c_str());
-      }
-      ImGui::Separator();
-      if (ImGui::MenuItem(ICON_MD_CLOSE " Close", nullptr, false, can_close)) {
-        close_tab_id = tab_room_id;
-      }
-      if (ImGui::MenuItem("Close Others", nullptr, false, can_close)) {
-        close_others_keep_id = tab_room_id;
-      }
-      ImGui::EndPopup();
+      pending_select_tab_room_id_ = -1;
+      ImGui::EndTabBar();
     }
-    if (selected) {
-      if (pending_select_tab_room_id_ != tab_room_id &&
-          tab_room_id != current_room && tab_open) {
-        activate_tab_id = tab_room_id;
+
+    ImGui::TableNextColumn();
+    {
+      gui::DisabledScope disable_prev(!can_prev);
+      if (gui::SmallIconButton(ICON_MD_CHEVRON_LEFT "##RoomTabPrev",
+                               nav_btn_size)) {
+        cycle_delta = -1;
       }
-      ImGui::EndTabItem();
+      gui::AutoWidgetScope scope("Dungeon/Workbench/Tabs");
+      gui::AutoRegisterLastItem("button", "room_tab_prev", "Previous room tab");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(tr("Previous open room tab"));
+      }
     }
-    if (!tab_open && can_close) {
-      close_tab_id = tab_room_id;
+    ImGui::SameLine(0.0f, nav_gap);
+    {
+      gui::DisabledScope disable_next(!can_next);
+      if (gui::SmallIconButton(ICON_MD_CHEVRON_RIGHT "##RoomTabNext",
+                               nav_btn_size)) {
+        cycle_delta = 1;
+      }
+      gui::AutoWidgetScope scope("Dungeon/Workbench/Tabs");
+      gui::AutoRegisterLastItem("button", "room_tab_next", "Next room tab");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(tr("Next open room tab"));
+      }
+    }
+    ImGui::EndTable();
+  }
+
+  // Allow mouse-wheel scrolling over the room tab bar to step between open tabs.
+  if (drew_tab_bar && open_room_tabs_.size() > 1 &&
+      !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool pointer_on_tabs =
+        ImGui::IsMouseHoveringRect(tab_strip_min, tab_strip_max, false);
+    const float wheel = io.MouseWheel != 0.0f ? -io.MouseWheel : io.MouseWheelH;
+    if (pointer_on_tabs && std::abs(wheel) > 0.01f) {
+      cycle_delta = (wheel > 0.0f) ? 1 : -1;
     }
   }
-  pending_select_tab_room_id_ = -1;
-  ImGui::EndTabBar();
+
+  if (cycle_delta != 0 && current_idx >= 0) {
+    const int next_idx =
+        std::clamp(current_idx + cycle_delta, 0,
+                   static_cast<int>(open_room_tabs_.size()) - 1);
+    if (next_idx != current_idx) {
+      activate_tab_id = open_room_tabs_[static_cast<size_t>(next_idx)];
+      pending_select_tab_room_id_ = activate_tab_id;
+    }
+  }
 
   if (close_others_keep_id >= 0) {
     CloseOtherRoomTabs(close_others_keep_id);
@@ -2146,7 +2288,7 @@ void DungeonWorkbenchContent::DrawApplyScopeControls(int room_id) {
   constexpr ImGuiTableFlags kFlags =
       ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX;
   if (ImGui::BeginTable("##WorkbenchSaveContentFlags", 2, kFlags,
-                        ImVec2(320.0f, 0.0f))) {
+                        ImVec2(ImGui::GetFontSize() * 24.5f, 0.0f))) {
     auto draw_checkbox = [](const char* label, bool* value) {
       ImGui::TableNextColumn();
       ImGui::Checkbox(label, value);
@@ -2296,11 +2438,12 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     }
     pit_damage_replacement_room_id_ = *membership.suggested_replacement_room;
 
+    const float pit_input_w = ImGui::GetFontSize() * 6.8f;
     ImGui::TextUnformatted(tr("Move pit damage to room:"));
-    ImGui::SetNextItemWidth(88.0f);
+    ImGui::SetNextItemWidth(pit_input_w);
     auto edit_value = pit_damage_replacement_room_id_;
     if (auto res = gui::InputHexWordEx("##PitDamageReplacementRoom",
-                                       &edit_value, 88.0f, true);
+                                       &edit_value, pit_input_w, true);
         res.ShouldApply()) {
       const int room_limit =
           table ? table->room_count_limit() : zelda3::kNumberOfRooms;
@@ -2342,11 +2485,12 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     }
     pit_damage_victim_room_id_ = *membership.suggested_victim_room;
 
+    const float pit_input_w = ImGui::GetFontSize() * 6.8f;
     ImGui::TextUnformatted(tr("Take pit damage from room:"));
-    ImGui::SetNextItemWidth(88.0f);
+    ImGui::SetNextItemWidth(pit_input_w);
     auto edit_value = pit_damage_victim_room_id_;
     if (auto res = gui::InputHexWordEx("##PitDamageVictimRoom", &edit_value,
-                                       88.0f, true);
+                                       pit_input_w, true);
         res.ShouldApply()) {
       const int room_limit =
           table ? table->room_count_limit() : zelda3::kNumberOfRooms;

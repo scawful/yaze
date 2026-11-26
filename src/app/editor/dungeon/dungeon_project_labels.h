@@ -1,11 +1,16 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_DUNGEON_PROJECT_LABELS_H
 #define YAZE_APP_EDITOR_DUNGEON_DUNGEON_PROJECT_LABELS_H
 
+#include <array>
+#include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 
 #include "absl/strings/str_format.h"
 #include "core/project.h"
+#include "imgui/imgui.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze::editor::dungeon_project_labels {
@@ -175,6 +180,182 @@ inline std::string GetRoomLabel(const project::YazeProject* project,
   }
   return LabelsForProject(project).GetLabel(zelda3::ResourceType::kRoom,
                                             room_id);
+}
+
+// Project-scoped dungeon group labels and custom matrix-matched group colors.
+inline constexpr char kDungeonGroupLabelType[] = "dungeon_group";
+inline constexpr char kDungeonGroupColorLabelType[] = "dungeon_group_color";
+
+inline std::string FormatDungeonGroupStorageKey(
+    const core::DungeonEntry& dungeon) {
+  return !dungeon.id.empty() ? dungeon.id : dungeon.name;
+}
+
+inline std::string FormatBlocksetGroupStorageKey(uint8_t blockset) {
+  return absl::StrFormat("blockset_%02X", blockset);
+}
+
+inline std::string FindDungeonGroupOverride(const project::YazeProject* project,
+                                            const std::string& group_key) {
+  if (!project || group_key.empty()) {
+    return std::string();
+  }
+  const auto type_it = project->resource_labels.find(kDungeonGroupLabelType);
+  if (type_it == project->resource_labels.end()) {
+    return std::string();
+  }
+  const auto label_it = type_it->second.find(group_key);
+  return label_it != type_it->second.end() ? label_it->second : std::string();
+}
+
+inline bool HasCustomDungeonGroupLabel(const project::YazeProject* project,
+                                       const std::string& group_key) {
+  return !FindDungeonGroupOverride(project, group_key).empty();
+}
+
+inline std::string GetDungeonGroupLabel(const project::YazeProject* project,
+                                        const core::DungeonEntry& dungeon) {
+  const std::string key = FormatDungeonGroupStorageKey(dungeon);
+  if (std::string override_label = FindDungeonGroupOverride(project, key);
+      !override_label.empty()) {
+    return override_label;
+  }
+  return FormatDungeonName(dungeon);
+}
+
+inline void SetDungeonGroupLabel(project::YazeProject* project,
+                                 const std::string& group_key,
+                                 const std::string& label) {
+  if (!project || group_key.empty() || label.empty()) {
+    return;
+  }
+  project->resource_labels[kDungeonGroupLabelType][group_key] = label;
+}
+
+inline void ClearDungeonGroupLabel(project::YazeProject* project,
+                                   const std::string& group_key) {
+  if (!project || group_key.empty()) {
+    return;
+  }
+  const auto type_it = project->resource_labels.find(kDungeonGroupLabelType);
+  if (type_it == project->resource_labels.end()) {
+    return;
+  }
+  type_it->second.erase(group_key);
+  if (type_it->second.empty()) {
+    project->resource_labels.erase(type_it);
+  }
+}
+
+inline const std::array<ImU32, 16>& DungeonMatrixGroupPalette() {
+  // Matches RoomMatrixCensusOverlay::kOwnerPalette 16-entry categorical palette
+  // so dungeon group headers align 1:1 with dungeon matrix owner colors.
+  static constexpr std::array<ImU32, 16> kPalette = {{
+      IM_COL32(64, 168, 161, 255),   // teal  // yaze-lint: allow-color
+      IM_COL32(224, 135, 59, 255),   // orange  // yaze-lint: allow-color
+      IM_COL32(209, 87, 77, 255),    // red  // yaze-lint: allow-color
+      IM_COL32(74, 128, 212, 255),   // blue  // yaze-lint: allow-color
+      IM_COL32(107, 194, 224, 255),  // ice  // yaze-lint: allow-color
+      IM_COL32(166, 120, 64, 255),   // brown  // yaze-lint: allow-color
+      IM_COL32(92, 107, 191, 255),   // indigo  // yaze-lint: allow-color
+      IM_COL32(153, 92, 199, 255),   // purple  // yaze-lint: allow-color
+      IM_COL32(212, 107, 158, 255),  // pink  // yaze-lint: allow-color
+      IM_COL32(176, 140, 107, 255),  // tan  // yaze-lint: allow-color
+      IM_COL32(122, 143, 166, 255),  // slate  // yaze-lint: allow-color
+      IM_COL32(143, 59, 69, 255),    // maroon  // yaze-lint: allow-color
+      IM_COL32(77, 133, 115, 255),   // pine  // yaze-lint: allow-color
+      IM_COL32(140, 77, 128, 255),   // plum  // yaze-lint: allow-color
+      IM_COL32(51, 102, 140, 255),   // deep blue  // yaze-lint: allow-color
+      IM_COL32(191, 102, 51, 255),   // rust  // yaze-lint: allow-color
+  }};
+  return kPalette;
+}
+
+inline std::optional<ImU32> ParseGroupColorHex(const std::string& raw) {
+  size_t offset = (!raw.empty() && raw[0] == '#') ? 1 : 0;
+  if (raw.size() - offset != 6) {
+    return std::nullopt;
+  }
+  uint32_t rgb = 0;
+  for (size_t i = offset; i < raw.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(raw[i]);
+    uint32_t nibble = 0;
+    if (c >= '0' && c <= '9') {
+      nibble = c - '0';
+    } else if (c >= 'a' && c <= 'f') {
+      nibble = 10 + (c - 'a');
+    } else if (c >= 'A' && c <= 'F') {
+      nibble = 10 + (c - 'A');
+    } else {
+      return std::nullopt;
+    }
+    rgb = (rgb << 4) | nibble;
+  }
+  const uint8_t r = static_cast<uint8_t>((rgb >> 16) & 0xFF);
+  const uint8_t g = static_cast<uint8_t>((rgb >> 8) & 0xFF);
+  const uint8_t b = static_cast<uint8_t>(rgb & 0xFF);
+  return IM_COL32(r, g, b, 255);  // yaze-lint: allow-color
+}
+
+inline std::string FormatGroupColorHex(ImU32 color) {
+  const int r = static_cast<int>((color >> IM_COL32_R_SHIFT) & 0xFF);
+  const int g = static_cast<int>((color >> IM_COL32_G_SHIFT) & 0xFF);
+  const int b = static_cast<int>((color >> IM_COL32_B_SHIFT) & 0xFF);
+  return absl::StrFormat("#%02X%02X%02X", r, g, b);
+}
+
+inline std::optional<ImU32> FindGroupColorOverride(
+    const project::YazeProject* project, const std::string& group_key) {
+  if (!project || group_key.empty()) {
+    return std::nullopt;
+  }
+  const auto type_it =
+      project->resource_labels.find(kDungeonGroupColorLabelType);
+  if (type_it == project->resource_labels.end()) {
+    return std::nullopt;
+  }
+  const auto color_it = type_it->second.find(group_key);
+  if (color_it == type_it->second.end()) {
+    return std::nullopt;
+  }
+  return ParseGroupColorHex(color_it->second);
+}
+
+inline ImU32 GetDungeonGroupColor(const project::YazeProject* project,
+                                  const core::DungeonEntry& dungeon,
+                                  size_t dungeon_index) {
+  const std::string key = FormatDungeonGroupStorageKey(dungeon);
+  if (const auto custom = FindGroupColorOverride(project, key);
+      custom.has_value()) {
+    return *custom;
+  }
+  const auto& palette = DungeonMatrixGroupPalette();
+  return palette[dungeon_index % palette.size()];
+}
+
+inline void SetGroupColorOverride(project::YazeProject* project,
+                                  const std::string& group_key, ImU32 color) {
+  if (!project || group_key.empty()) {
+    return;
+  }
+  project->resource_labels[kDungeonGroupColorLabelType][group_key] =
+      FormatGroupColorHex(color);
+}
+
+inline void ClearGroupColorOverride(project::YazeProject* project,
+                                    const std::string& group_key) {
+  if (!project || group_key.empty()) {
+    return;
+  }
+  const auto type_it =
+      project->resource_labels.find(kDungeonGroupColorLabelType);
+  if (type_it == project->resource_labels.end()) {
+    return;
+  }
+  type_it->second.erase(group_key);
+  if (type_it->second.empty()) {
+    project->resource_labels.erase(type_it);
+  }
 }
 
 }  // namespace yaze::editor::dungeon_project_labels
