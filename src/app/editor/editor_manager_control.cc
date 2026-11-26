@@ -1043,6 +1043,16 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               !editor_is_current(EditorType::kOverworld)) {
             fail(422, "Overworld editor did not become current");
           }
+          if (response["status"] == "ok" && mode_str != "focused") {
+            const size_t sid = GetCurrentSessionId();
+            if (!window_manager_.GetWindowDescriptor(sid, "overworld.canvas")) {
+              window_manager_.RegisterRegistryWindowContentsForSession(sid);
+            }
+            window_manager_.OpenWindow(sid, "overworld.canvas");
+            if (!window_manager_.IsWindowOpen("overworld.canvas")) {
+              fail(422, "Overworld canvas did not open");
+            }
+          }
           if (response["status"] == "ok") {
             response["map_id"] = map_id;
             response["current_map_id"] = overworld->current_map_id();
