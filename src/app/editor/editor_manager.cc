@@ -4911,6 +4911,7 @@ absl::Status EditorManager::SaveProject() {
       return absl::FailedPreconditionError(
           "ROM backing file differs from the loaded source project; draft "
           "retained");
+    std::string saved_rom_sha1;
     if (prepared_rom) {
       std::optional<std::string> disk_collision;
       if (!prepared_rom->collision_source.empty()) {
@@ -4931,6 +4932,7 @@ absl::Status EditorManager::SaveProject() {
                            prepared_rom->collision_source, disk_collision));
       // Match Open's adoption policy so it leaves the Save receipt valid.
       const auto& identity = artifacts.rom_identity;
+      saved_rom_sha1 = identity.sha1;
       candidate.rom_metadata.expected_hash =
           candidate.rom_metadata.adopt_hash_on_open && !identity.sha1.empty()
               ? identity.sha1
@@ -4979,6 +4981,19 @@ absl::Status EditorManager::SaveProject() {
         rom_lifecycle_.CancelRomWriteConfirm();
       }
       current_project_ = std::move(candidate);
+      if (saved_rom_sha1.size() == 40) {
+        const std::filesystem::path bundle =
+            std::filesystem::path(current_project_.filepath).parent_path();
+        if (bundle.extension() == ".yazeproj" &&
+            std::filesystem::exists(bundle / "manifest.json")) {
+          if (auto manifest_status = project::UpdateBundleManifestRomChecksum(
+                  bundle, saved_rom_sha1);
+              !manifest_status.ok()) {
+            LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
+                     std::string(manifest_status.message()).c_str());
+          }
+        }
+      }
       if (source_editor && save_session->game_data.gfx_sheet_source)
         source_editor->ProjectSourceSaveCommitted(std::move(*source_plan),
                                                   std::move(saved_descriptor));

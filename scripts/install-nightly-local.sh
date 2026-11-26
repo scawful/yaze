@@ -39,6 +39,81 @@ if [[ "$nightly_skip_install_rpath" == "AUTO" ]]; then
   fi
 fi
 
+verify_release_commit_consistency() {
+  local target_release_dir="$1"
+  local expected_commit="${2:-}"
+  local target_source_repo="${3:-}"
+  local expected_status="${4:-__UNCHECKED__}"
+
+  local build_info_path="$target_release_dir/BUILD_INFO.txt"
+  if [[ ! -f "$build_info_path" ]]; then
+    echo "[nightly-local] Missing BUILD_INFO.txt in $target_release_dir" >&2
+    return 1
+  fi
+
+  local build_commit=""
+  build_commit="$(sed -n 's/^commit=//p' "$build_info_path" | head -n 1)"
+
+  if [[ -n "$expected_commit" ]]; then
+    if [[ -n "$target_source_repo" ]] &&
+       git -C "$target_source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      local live_commit=""
+      local live_status=""
+      live_commit="$(git -C "$target_source_repo" rev-parse HEAD 2>/dev/null || true)"
+      if [[ "$live_commit" != "$expected_commit" ]]; then
+        echo "[nightly-local] Source repo HEAD drifted during build: expected=$expected_commit actual=$live_commit" >&2
+        return 1
+      fi
+      if [[ "$expected_status" != "__UNCHECKED__" ]]; then
+        live_status="$(git -C "$target_source_repo" status --porcelain 2>/dev/null || true)"
+        if [[ "$live_status" != "$expected_status" ]]; then
+          echo "[nightly-local] Source repo worktree dirtiness changed during build." >&2
+          return 1
+        fi
+      fi
+    fi
+
+    if [[ "$build_commit" != "$expected_commit" ]]; then
+      echo "[nightly-local] BUILD_INFO.txt commit mismatch: expected=$expected_commit actual=${build_commit:-<empty>}" >&2
+      return 1
+    fi
+  fi
+
+  local manifest_path="$target_release_dir/manifest.json"
+  if [[ -f "$manifest_path" ]]; then
+    local manifest_sha=""
+    if command -v python3 >/dev/null 2>&1; then
+      manifest_sha=$(python3 -c 'import json, sys; print(str(json.load(open(sys.argv[1])).get(sys.argv[2], "")).strip())' "$manifest_path" git_sha)
+    else
+      manifest_sha=$(grep 'git_sha' "$manifest_path" | head -n 1 | tr -d '\042,' | sed 's/.*git_sha[[:space:]]*:[[:space:]]*//; s/[[:space:]]//g')
+    fi
+
+    if [[ -z "$manifest_sha" || "$manifest_sha" == "unknown" ]]; then
+      echo "[nightly-local] Invalid git_sha in $manifest_path: '${manifest_sha:-<empty>}'" >&2
+      return 1
+    fi
+    if [[ -z "$build_commit" ]]; then
+      echo "[nightly-local] Missing commit= in $build_info_path to verify manifest git_sha ($manifest_sha)" >&2
+      return 1
+    fi
+    if [[ "$build_commit" != "$manifest_sha"* ]]; then
+      echo "[nightly-local] Release receipt mismatch before activating current: BUILD_INFO.txt=$build_commit manifest.json=$manifest_sha ($target_release_dir)" >&2
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
+if [[ "${1:-}" == "--verify-release" ]]; then
+  if [[ $# -lt 2 || $# -gt 4 ]]; then
+    echo "Usage: $0 --verify-release <release_dir> [expected_commit] [source_repo]" >&2
+    exit 2
+  fi
+  verify_release_commit_consistency "$2" "${3:-}" "${4:-}"
+  exit $?
+fi
+
 ensure_bin_dir() {
   if [[ -L "$nightly_bin_dir" ]]; then
     local target
@@ -201,11 +276,43 @@ fallback_install() {
   if [[ -f "$source_repo/LICENSE" ]]; then
     cp -f "$source_repo/LICENSE" "$release_dir/"
   fi
+  if [[ -f "$nightly_build_dir/manifest.json" ]]; then
+    cp -f "$nightly_build_dir/manifest.json" "$release_dir/"
+  fi
 }
 
 cmake_generator="Ninja"
 if ! command -v ninja >/dev/null 2>&1; then
   cmake_generator="Unix Makefiles"
+fi
+
+mkdir -p "$nightly_build_dir"
+nightly_lock_dir="$nightly_build_dir/.install-nightly.lock"
+if ! mkdir "$nightly_lock_dir" 2>/dev/null; then
+  lock_holder="$(cat "$nightly_lock_dir/pid" 2>/dev/null || echo unknown)"
+  echo "[nightly-local] Build directory locked by another run ($lock_holder): $nightly_lock_dir" >&2
+  exit 1
+fi
+printf 'pid=%s started_at=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$nightly_lock_dir/pid"
+cleanup_nightly_lock() {
+  rm -f "$nightly_lock_dir/pid"
+  rmdir "$nightly_lock_dir" 2>/dev/null || true
+}
+trap cleanup_nightly_lock EXIT INT TERM
+
+pre_commit=""
+pre_short_commit=""
+pre_status=""
+pre_dirty=""
+if git -C "$source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  pre_commit="$(git -C "$source_repo" rev-parse HEAD 2>/dev/null || true)"
+  pre_short_commit="$(git -C "$source_repo" rev-parse --short HEAD 2>/dev/null || true)"
+  pre_status="$(git -C "$source_repo" status --porcelain 2>/dev/null || true)"
+  if [[ -n "$pre_status" ]]; then
+    pre_dirty="true"
+  else
+    pre_dirty="false"
+  fi
 fi
 
 echo "[nightly-local] Configuring build ($cmake_generator, $nightly_build_type)"
@@ -236,19 +343,10 @@ normalize_app_bundle
 normalize_bin_layout
 validate_release
 
-commit=""
-short_commit=""
+commit="$pre_commit"
+short_commit="$pre_short_commit"
 version=""
-dirty=""
-if git -C "$source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  commit="$(git -C "$source_repo" rev-parse HEAD 2>/dev/null || true)"
-  short_commit="$(git -C "$source_repo" rev-parse --short HEAD 2>/dev/null || true)"
-  if [[ -n "$(git -C "$source_repo" status --porcelain 2>/dev/null || true)" ]]; then
-    dirty="true"
-  else
-    dirty="false"
-  fi
-fi
+dirty="$pre_dirty"
 if [[ -f "$source_repo/VERSION" ]]; then
   version="$(tr -d ' \n' < "$source_repo/VERSION")"
 fi
@@ -266,6 +364,8 @@ fi
   echo "build_type=$nightly_build_type"
   echo "installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$release_dir/BUILD_INFO.txt"
+
+verify_release_commit_consistency "$release_dir" "$pre_commit" "$source_repo" "$pre_status"
 
 ensure_bin_dir
 

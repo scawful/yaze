@@ -1141,5 +1141,52 @@ TEST_F(ProjectOpenResilienceTest, ReloadRetainsUnsavedProjectSettings) {
   EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], original[0x1234]);
 }
 
+TEST_F(ProjectOpenResilienceTest,
+       OrdinarySourceBundleSaveUpdatesManifestRomChecksumBeforeReopen) {
+  auto b = CreateSourceBundle("OrdinaryBundleSave", "",
+                              /*adopt_hash_on_open=*/true);
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+  ASSERT_EQ(manager_->GetActiveSessionCount(), 1u);
+  EXPECT_THAT(ReadText(b.manifest_path), HasSubstr(b.rom_hashes.sha1));
+
+  // Simulate an ordinary in-session ROM edit + user save confirmation, just
+  // like saving Oracle-of-Secrets.yazeproj after modifying a room or tile.
+  ASSERT_NE(manager_->GetCurrentRom(), nullptr);
+  const uint8_t before_byte = manager_->GetCurrentRom()->vector()[0x1234];
+  const uint8_t after_byte = static_cast<uint8_t>(before_byte ^ 0x3C);
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(0x1234, after_byte));
+  manager_->ConfirmRomWrite();
+  ASSERT_OK(manager_->SaveProject());
+
+  const std::string saved_disk_bytes = ReadText(b.rom_path);
+  const auto saved_hashes = util::ComputeRomIdentityHashes(
+      reinterpret_cast<const uint8_t*>(saved_disk_bytes.data()),
+      saved_disk_bytes.size());
+  ASSERT_NE(saved_hashes.sha1, b.rom_hashes.sha1);
+  EXPECT_THAT(ReadText(b.project_path),
+              HasSubstr("expected_hash=" + saved_hashes.sha1 + "\n"));
+  // Immediately after Save (before reopening), manifest.json must already
+  // record the saved ROM SHA-1 so project-bundle-verify passes 8/8.
+  EXPECT_THAT(ReadText(b.manifest_path), HasSubstr(saved_hashes.sha1));
+
+  cli::handlers::ProjectBundleVerifyCommandHandler verify_handler;
+  std::string out;
+  ASSERT_OK(verify_handler.Run({"--project=" + b.bundle_dir.string(),
+                                "--check-rom-hash", "--format=json"},
+                               nullptr, &out));
+  const auto doc = Json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+
+  // Reopen in a fresh EditorManager to confirm clean round-trip with no
+  // attention popup or hash mismatch notification.
+  ResetManager();
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+  EXPECT_FALSE(manager_->has_pending_project_open_attention());
+  EXPECT_FALSE(manager_->IsRomIdentityMismatch());
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+  ASSERT_NE(manager_->GetCurrentRom(), nullptr);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], after_byte);
+}
+
 }  // namespace
 }  // namespace yaze::editor
