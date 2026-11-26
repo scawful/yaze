@@ -40,7 +40,10 @@ struct AppConfig {
       open_panels;  // Panel IDs to show (e.g., "dungeon.room_list")
 
   // Jump targets
-  int jump_to_room = -1;       // Dungeon room ID (-1 to ignore)
+  int jump_to_room = -1;           // Dungeon room ID (-1 to ignore)
+  std::vector<int> jump_to_rooms;  // Multi-room lightweight viewport targets
+  bool follow_agent_rom_updates =
+      false;                   // Auto-reload clean external ROM writes
   int graphics_entrance = -1;  // Unified dungeon entrance slot (-1: automatic)
   int jump_to_map = -1;        // Overworld map ID (-1 to ignore)
 

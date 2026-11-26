@@ -4390,6 +4390,9 @@ TEST_F(DungeonWorkbenchResetUiTest,
     EXPECT_NE(docked_log.find("Fit"), std::string::npos);
     EXPECT_NE(docked_log.find("Pop Out"), std::string::npos);
     EXPECT_NE(docked_log.find("Full Workbench"), std::string::npos);
+    EXPECT_NE(docked_log.find("<"), std::string::npos);
+    EXPECT_NE(docked_log.find(">"), std::string::npos);
+    EXPECT_NE(docked_log.find("+ Room"), std::string::npos);
 
     // Floating host omits Pop Out and wraps cleanly without right-edge clipping.
     ImGui::NewFrame();
@@ -4415,7 +4418,60 @@ TEST_F(DungeonWorkbenchResetUiTest,
     EXPECT_NE(floating_log.find("Fit"), std::string::npos);
     EXPECT_EQ(floating_log.find("Pop Out"), std::string::npos);
     EXPECT_NE(floating_log.find("Full Workbench"), std::string::npos);
+    EXPECT_NE(floating_log.find("<"), std::string::npos);
+    EXPECT_NE(floating_log.find(">"), std::string::npos);
+    EXPECT_NE(floating_log.find("+ Room"), std::string::npos);
   }
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       ModularMultiRoomAndWingScrubberScaleWithoutAutoSelector) {
+  WorkspaceWindowManager window_manager;
+  window_manager.RegisterSession(0);
+  window_manager.SetActiveSession(0);
+
+  auto register_tool = [&](const char* card_id, const char* title) {
+    window_manager.RegisterWindow({
+        .card_id = card_id,
+        .display_name = title,
+        .window_title = title,
+        .category = "Dungeon",
+        .workflow_group = "Tools",
+    });
+  };
+  register_tool(DungeonEditorV2::kObjectSelectorId, "Objects");
+  register_tool(DungeonEditorV2::kRoomMatrixId, "Matrix");
+  register_tool("dungeon.entrance_properties", "Entrances");
+  register_tool(DungeonEditorV2::kRoomSelectorId, "Rooms");
+
+  Rom rom;
+  std::vector<uint8_t> rom_bytes(0x200000, 0);
+  ASSERT_OK(rom.LoadFromData(rom_bytes));
+
+  gfx::NullRenderer renderer;
+  DungeonEditorV2 editor(&rom);
+  editor.Initialize(&renderer, &window_manager);
+
+  editor.OpenModularRoomWorkspaces({2, 5, 2, 7, 9, 11}, /*lightweight=*/true,
+                                   /*open_selector=*/false);
+  EXPECT_FALSE(editor.IsWorkbenchWorkflowEnabled());
+  EXPECT_EQ(editor.current_room_id(), 2);
+  EXPECT_TRUE(window_manager.IsWindowOpen(0, "dungeon.room_2"));
+  EXPECT_TRUE(window_manager.IsWindowOpen(0, "dungeon.room_5"));
+  EXPECT_TRUE(window_manager.IsWindowOpen(0, "dungeon.room_7"));
+  EXPECT_TRUE(window_manager.IsWindowOpen(0, "dungeon.room_9"));
+  // Capped at 4 rooms; 5th unique room (11) is ignored.
+  EXPECT_FALSE(window_manager.IsWindowOpen(0, "dungeon.room_11"));
+  EXPECT_FALSE(
+      window_manager.IsWindowOpen(0, DungeonEditorV2::kObjectSelectorId));
+  EXPECT_FALSE(window_manager.IsWindowOpen(0, DungeonEditorV2::kRoomMatrixId));
+
+  const auto wing_rooms = editor.BuildWingScrubberRooms(2);
+  EXPECT_LE(wing_rooms.size(), 4u);
+  EXPECT_EQ(std::find(wing_rooms.begin(), wing_rooms.end(), 2),
+            wing_rooms.end());
+  EXPECT_NE(std::find(wing_rooms.begin(), wing_rooms.end(), 5),
+            wing_rooms.end());
 }
 
 TEST_F(DungeonWorkbenchResetUiTest,

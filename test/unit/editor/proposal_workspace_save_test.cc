@@ -238,7 +238,6 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
     Write("proposal.json", packet.dump());
     config.jump_to_room = 0x25;
     config.graphics_entrance = 0x25;
-    config.open_panels.push_back("dungeon.object_selector");
   } else {
     config.jump_to_map = 0xA0;
   }
@@ -249,7 +248,7 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   ASSERT_TRUE(windows.IsWindowOpen(session, "proposal.workbench"));
   if (editor == "Dungeon") {
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.workbench"));
-    EXPECT_TRUE(windows.IsWindowOpen(session, "dungeon.object_selector"));
+    EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.object_selector"));
     EXPECT_TRUE(windows.IsWindowOpen(session, "dungeon.room_37"));
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.room_matrix"));
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.entrance_properties"));
@@ -277,7 +276,7 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   EXPECT_TRUE(windows.IsWindowPoppedOut(session, "proposal.workbench"));
   if (editor == "Dungeon") {
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.workbench"));
-    EXPECT_TRUE(windows.IsWindowOpen(session, "dungeon.object_selector"));
+    EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.object_selector"));
   }
 }
 
@@ -437,8 +436,9 @@ TEST_F(ProposalWorkspaceSaveTest,
       draft_sid, "dungeon.entrance_properties"));
   EXPECT_TRUE(
       manager_->window_manager().IsWindowOpen(draft_sid, "dungeon.room_54"));
-  EXPECT_TRUE(manager_->window_manager().IsWindowOpen(
+  EXPECT_FALSE(manager_->window_manager().IsWindowOpen(
       draft_sid, "dungeon.object_selector"));
+  EXPECT_TRUE(manager_->auto_reload_clean_on_external_change());
   EXPECT_TRUE(
       manager_->window_manager().IsWindowOpen(draft_sid, "proposal.workbench"));
   EXPECT_TRUE(manager_->window_manager().IsWindowPinned(draft_sid,
@@ -475,7 +475,7 @@ TEST_F(ProposalWorkspaceSaveTest,
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_matrix"));
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.entrance_properties"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.room_54"));
-  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
@@ -501,13 +501,13 @@ TEST_F(ProposalWorkspaceSaveTest,
   ASSERT_NE(proposal_window, nullptr) << window_name;
   EXPECT_TRUE(proposal_window->Active) << window_name;
 
-  // Quick Objects toggle hides and reopens dungeon.object_selector.
-  ImGui::ActivateItemByID(proposal_window->GetID("Objects"));
-  draw();
-  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  // Quick Objects toggle opens and hides dungeon.object_selector on demand.
   ImGui::ActivateItemByID(proposal_window->GetID("Objects"));
   draw();
   EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  ImGui::ActivateItemByID(proposal_window->GetID("Objects"));
+  draw();
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
 
   // Toggle to Full Workbench.
   ImGui::ActivateItemByID(proposal_window->GetID("Full Workbench"));
@@ -520,7 +520,7 @@ TEST_F(ProposalWorkspaceSaveTest,
   EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
 
-  // Toggle back to Lightweight Frame.
+  // Toggle back to Lightweight Frame (viewport-only: Object Selector stays closed).
   ImGui::ActivateItemByID(proposal_window->GetID("Lightweight Frame"));
   draw();
   EXPECT_FALSE(dungeon->IsWorkbenchWorkflowEnabled());
@@ -528,7 +528,7 @@ TEST_F(ProposalWorkspaceSaveTest,
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_matrix"));
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.entrance_properties"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.room_54"));
-  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));

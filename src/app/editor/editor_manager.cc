@@ -2302,8 +2302,31 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
     window_manager_.PopOutWindow(sid, "proposal.workbench");
   }
 
+  if (config.follow_agent_rom_updates) {
+    auto_reload_clean_on_external_change_ = true;
+  }
+
   // Handle jump targets
-  if (config.jump_to_room >= 0) {
+  if (!config.jump_to_rooms.empty()) {
+    SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true);
+    const auto loaded = EnsureEditorAssetsLoaded(EditorType::kDungeon);
+    if (loaded.ok()) {
+      auto* editors = GetCurrentEditorSet();
+      auto* dungeon =
+          editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+                  : nullptr;
+      if (dungeon) {
+        if (config.graphics_entrance >= 0) {
+          dungeon->SetGraphicsPreviewEntrance(config.graphics_entrance);
+        }
+        dungeon->OpenModularRoomWorkspaces(config.jump_to_rooms,
+                                           /*lightweight=*/true,
+                                           /*open_selector=*/false);
+      }
+    } else {
+      toast_manager_.Show(std::string(loaded.message()), ToastType::kError);
+    }
+  } else if (config.jump_to_room >= 0) {
     if (current_project_.project_opened() &&
         IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
       startup_room_target_ =
@@ -4266,6 +4289,8 @@ void EditorManager::ResetExternalRomWatch() {
     // A staged app update can reclaim the notification on its next poll.
     local_update_ready_ = false;
   }
+  external_rom_dirty_conflict_pending_ = false;
+  suppressed_external_rom_sha256_.clear();
   watched_rom_path_.clear();
   has_watched_rom_fingerprint_ = false;
 }
@@ -4273,6 +4298,57 @@ void EditorManager::ResetExternalRomWatch() {
 void EditorManager::PollExternalRomChangeForTest() {
   last_rom_poll_time_ = std::chrono::steady_clock::time_point{};
   PollExternalRomChange();
+}
+
+void EditorManager::KeepExternalRomEdits() {
+  if (session_coordinator_) {
+    if (auto* session = session_coordinator_->GetActiveRomSession();
+        session && session->rom.is_loaded() &&
+        !session->rom.filename().empty()) {
+      std::error_code ec;
+      const std::filesystem::path rom_path(session->rom.filename());
+      auto disk_sha = core::ComputeSourceArtifactFileSha256(rom_path);
+      if (disk_sha.ok()) {
+        suppressed_external_rom_sha256_ = *disk_sha;
+      } else {
+        const auto mtime = std::filesystem::last_write_time(rom_path, ec);
+        const auto size = std::filesystem::file_size(rom_path, ec);
+        suppressed_external_rom_sha256_ = absl::StrFormat(
+            "%lld:%llu",
+            static_cast<long long>(mtime.time_since_epoch().count()),
+            static_cast<unsigned long long>(size));
+      }
+    }
+  }
+  external_rom_dirty_conflict_pending_ = false;
+  if (external_rom_change_noticed_) {
+    status_bar_.ClearNotification();
+    external_rom_change_noticed_ = false;
+  }
+}
+
+absl::Status EditorManager::ReloadExternalRomNow() {
+  std::optional<DungeonEditorV2::RoomViewportZoomSnapshot> snapshot;
+  if (auto* editors = GetCurrentEditorSet()) {
+    if (auto* dungeon =
+            editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)) {
+      snapshot = dungeon->CaptureRoomViewportSnapshot();
+    }
+  }
+  const absl::Status status = ReloadProjectRom();
+  if (!status.ok()) {
+    return status;
+  }
+  if (snapshot.has_value()) {
+    if (auto* editors = GetCurrentEditorSet()) {
+      if (auto* dungeon =
+              editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)) {
+        dungeon->RestoreRoomViewportSnapshot(*snapshot);
+      }
+    }
+  }
+  project_asset_watcher_.RefreshBaseline();
+  return absl::OkStatus();
 }
 
 void EditorManager::PollExternalRomChange() {
@@ -4315,12 +4391,16 @@ void EditorManager::PollExternalRomChange() {
   // A project can change while another tab is active, even if the publisher
   // preserves its mtime. Compare with the session's loaded bytes on activation.
   bool changed = watching;
+  std::string revision_key = absl::StrFormat(
+      "%lld:%llu", static_cast<long long>(mtime.time_since_epoch().count()),
+      static_cast<unsigned long long>(size));
   if (session->rom_baseline && !session->rom_baseline->backing_sha256.empty()) {
     auto disk_sha = core::ComputeSourceArtifactFileSha256(rom_path);
     if (!disk_sha.ok()) {
       return;
     }
     changed = *disk_sha != session->rom_baseline->backing_sha256;
+    revision_key = *disk_sha;
   }
 
   if (!changed && external_rom_change_noticed_) {
@@ -4333,17 +4413,49 @@ void EditorManager::PollExternalRomChange() {
   if (!changed) {
     return;
   }
+  if (!suppressed_external_rom_sha256_.empty() &&
+      suppressed_external_rom_sha256_ == revision_key) {
+    return;
+  }
+  suppressed_external_rom_sha256_.clear();
   external_rom_change_noticed_ = true;
 
   const bool dirty = SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
                      session->editors.HasPendingProjectDraftChanges() ||
-                     session->project_dirty;
+                     session->project_dirty || IsCurrentProjectDirty() ||
+                     HasPendingRomSaveConfirmation();
+  if (!dirty && auto_reload_clean_on_external_change_ &&
+      !HasPendingUnsavedSessionAction()) {
+    const absl::Status reload_status = ReloadExternalRomNow();
+    if (reload_status.ok()) {
+      toast_manager_.Show("Updated by agent", ToastType::kInfo);
+      return;
+    }
+  }
+
   if (dirty) {
+    external_rom_dirty_conflict_pending_ = true;
     status_bar_.SetNotification(
-        "ROM changed on disk (unsaved edits in Yaze)",
-        StatusBarSegmentOptions{.tooltip = "Save or discard your edits before "
-                                           "reloading the ROM from disk."});
+        "New agent revision on disk \u2014 [Reload] [Keep My Edits]",
+        StatusBarSegmentOptions{
+            .on_click =
+                [this, session_id = session->session_id()]() {
+                  QueueDeferredAction([this, session_id]() {
+                    if (GetCurrentSessionId() != session_id) {
+                      return;
+                    }
+                    const auto st = ReloadExternalRomNow();
+                    if (!st.ok()) {
+                      toast_manager_.Show(std::string(st.message()),
+                                          ToastType::kWarning);
+                    }
+                  });
+                },
+            .tooltip = "Agent wrote an updated ROM while you have unsaved "
+                       "edits. Save/discard edits and reload, or Keep My Edits "
+                       "in the Proposal panel."});
   } else {
+    external_rom_dirty_conflict_pending_ = false;
     status_bar_.SetNotification(
         "ROM updated on disk \u2014 Click to Reload",
         StatusBarSegmentOptions{
@@ -4353,7 +4465,7 @@ void EditorManager::PollExternalRomChange() {
                     if (GetCurrentSessionId() != session_id) {
                       return;
                     }
-                    auto st = ReloadProjectRom();
+                    auto st = ReloadExternalRomNow();
                     if (!st.ok()) {
                       toast_manager_.Show(std::string(st.message()),
                                           ToastType::kError);

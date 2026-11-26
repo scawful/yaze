@@ -82,6 +82,9 @@ DEFINE_FLAG(std::string, asset_mode, "auto",
             "Asset load mode: auto, full, or lazy.");
 
 DEFINE_FLAG(int, room, -1, "Open Dungeon Editor at specific room ID (0-295).");
+DEFINE_FLAG(std::string, rooms, "",
+            "Comma-separated dungeon room IDs to open in lightweight modular "
+            "viewports (up to 4).");
 DEFINE_FLAG(int, graphics_entrance, -1,
             "Dungeon graphics entrance slot (0-139; -1: automatic).");
 DEFINE_FLAG(std::string, proposal, "",
@@ -230,6 +233,60 @@ std::vector<std::string> ParseCommaList(const std::string& raw) {
   return tokens;
 }
 
+std::vector<int> ParseRoomIdList(const std::string& raw) {
+  std::vector<int> rooms;
+  for (absl::string_view token :
+       absl::StrSplit(raw, ',', absl::SkipWhitespace())) {
+    token = absl::StripAsciiWhitespace(token);
+    if (token.empty()) {
+      continue;
+    }
+    int base = 10;
+    if (token.size() >= 2 && token[0] == '0' &&
+        (token[1] == 'x' || token[1] == 'X')) {
+      token.remove_prefix(2);
+      base = 16;
+    } else if (token[0] == '$') {
+      token.remove_prefix(1);
+      base = 16;
+    }
+    if (token.empty()) {
+      continue;
+    }
+    int value = 0;
+    bool valid = true;
+    for (char ch : token) {
+      int digit = -1;
+      if (ch >= '0' && ch <= '9') {
+        digit = ch - '0';
+      } else if (base == 16 && ch >= 'a' && ch <= 'f') {
+        digit = 10 + (ch - 'a');
+      } else if (base == 16 && ch >= 'A' && ch <= 'F') {
+        digit = 10 + (ch - 'A');
+      }
+      if (digit < 0 || digit >= base) {
+        valid = false;
+        break;
+      }
+      value = value * base + digit;
+      if (value >= 296) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid || value < 0 || value >= 296) {
+      continue;
+    }
+    if (std::find(rooms.begin(), rooms.end(), value) == rooms.end()) {
+      rooms.push_back(value);
+      if (rooms.size() >= 4) {
+        break;
+      }
+    }
+  }
+  return rooms;
+}
+
 // Handles --help/-h and --version before normal flag parsing so they work
 // regardless of any other arguments. Returns true if handled (caller exits).
 bool HandleHelpOrVersion(int argc, char** argv) {
@@ -370,6 +427,9 @@ yaze::AppConfig BuildAppConfig(yaze::util::LogLevel log_level,
   config.log_categories = FLAGS_log_categories->Get();
   config.startup_editor = FLAGS_editor->Get();
   config.jump_to_room = FLAGS_room->Get();
+  config.jump_to_rooms = ParseRoomIdList(FLAGS_rooms->Get());
+  config.follow_agent_rom_updates =
+      !FLAGS_proposal->Get().empty() || !config.jump_to_rooms.empty();
   config.graphics_entrance = FLAGS_graphics_entrance->Get();
   config.jump_to_map = FLAGS_map->Get();
   config.api_port = FLAGS_api_port->Get();
@@ -592,14 +652,13 @@ int main(int argc, char** argv) {
     config.dashboard_mode = yaze::StartupVisibility::kHide;
     config.sidebar_mode = yaze::StartupVisibility::kHide;
     config.open_panels = {"proposal.workbench"};
-    if (proposal->domain == "dungeon")
-      config.open_panels.push_back("dungeon.object_selector");
   }
   if (config.graphics_entrance < -1 ||
       config.graphics_entrance >= yaze::zelda3::kNumDungeonEntranceSlots ||
-      (config.graphics_entrance >= 0 && config.jump_to_room < 0)) {
-    std::cerr
-        << "--graphics_entrance requires --room and a slot from 0 to 139\n";
+      (config.graphics_entrance >= 0 && config.jump_to_room < 0 &&
+       config.jump_to_rooms.empty())) {
+    std::cerr << "--graphics_entrance requires --room (or --rooms) and a "
+                 "slot from 0 to 139\n";
     return EXIT_FAILURE;
   }
 

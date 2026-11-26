@@ -244,6 +244,34 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
                                       : "Show and focus Object Selector");
     }
   }
+  if (live_reload_.is_follow_enabled && live_reload_.set_follow_enabled) {
+    bool follow = live_reload_.is_follow_enabled();
+    if (ImGui::Checkbox("Follow Agent Updates", &follow)) {
+      live_reload_.set_follow_enabled(follow);
+    }
+  }
+  if (live_reload_.has_conflict && live_reload_.has_conflict()) {
+    ImGui::Spacing();
+    ImGui::TextColored(
+        gui::GetWarningColor(),
+        "New agent revision on disk — reload or keep local edits:");
+    if (live_reload_.reload_now &&
+        ImGui::Button("Reload##ProposalDiskReload")) {
+      const auto reload_status = live_reload_.reload_now();
+      result_ = reload_status.ok() ? "Updated by agent."
+                                   : std::string(reload_status.message());
+      result_is_error_ = !reload_status.ok();
+    }
+    if (live_reload_.reload_now && live_reload_.keep_edits) {
+      ImGui::SameLine();
+    }
+    if (live_reload_.keep_edits &&
+        ImGui::Button("Keep My Edits##ProposalKeepEdits")) {
+      live_reload_.keep_edits();
+      result_ = "Kept local edits.";
+      result_is_error_ = false;
+    }
+  }
   if (workspace_.unbound_references > 0) {
     ImGui::TextWrapped(
         "%d reference images still need native graphics binding.",

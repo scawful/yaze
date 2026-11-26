@@ -477,6 +477,17 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status TriggerUpdateAndRelaunch();
   void PollExternalRomChangeForTest();
   void PollProjectRegistryChangeForTest();
+  bool auto_reload_clean_on_external_change() const {
+    return auto_reload_clean_on_external_change_;
+  }
+  void SetAutoReloadCleanOnExternalChange(bool enabled) {
+    auto_reload_clean_on_external_change_ = enabled;
+  }
+  bool external_rom_dirty_conflict_pending() const {
+    return external_rom_dirty_conflict_pending_;
+  }
+  absl::Status ReloadExternalRomNow();
+  void KeepExternalRomEdits();
 
   bool HasPendingUnsavedSessionAction() const;
   std::string GetPendingUnsavedSessionActionPrompt() const;
@@ -1121,6 +1132,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   uintmax_t watched_rom_size_ = 0;
   bool has_watched_rom_fingerprint_ = false;
   bool external_rom_change_noticed_ = false;
+  bool auto_reload_clean_on_external_change_ = false;
+  bool external_rom_dirty_conflict_pending_ = false;
+  std::string suppressed_external_rom_sha256_;
   std::chrono::steady_clock::time_point last_rom_poll_time_{};
   app::service::ProjectAssetWatcher project_asset_watcher_;
   std::chrono::steady_clock::time_point last_asset_poll_time_{};

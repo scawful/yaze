@@ -39,6 +39,7 @@
 #include "core/native_save_receipt.h"
 #include "core/palette_catalog.h"
 #include "core/project.h"
+#include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
 #include "project_management_panel_test_peer.h"
@@ -6717,6 +6718,166 @@ TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
 
   const auto views = State()["workspace_views"];
   EXPECT_GE(views.size(), 4u);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       DungeonSelectMultiRoomOpensModularWorkspacesWithoutAutoSelector) {
+  for (const auto& bad : std::vector<nlohmann::json>{
+           {{"command", "dungeon.select"}, {"rooms", nlohmann::json::array()}},
+           {{"command", "dungeon.select"}, {"rooms", {1, 2, 3, 4, 5}}},
+           {{"command", "dungeon.select"}, {"room", 1}, {"rooms", {1, 2}}},
+       }) {
+    const auto resp = Execute(bad);
+    EXPECT_EQ(resp["http_status"], 400) << bad.dump() << " -> " << resp.dump();
+  }
+
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture) {
+    return;
+  }
+
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+
+  const auto resp = Execute({{"command", "dungeon.select"},
+                             {"rooms", {2, 5, 7}},
+                             {"mode", "focused"}});
+  ASSERT_EQ(resp["http_status"], 200) << resp.dump();
+  EXPECT_EQ(resp["room"].get<int>(), 2);
+  EXPECT_EQ(resp["rooms"], nlohmann::json::array({2, 5, 7}));
+  EXPECT_EQ(resp["mode"], "focused");
+  EXPECT_FALSE(resp["open_selector"].get<bool>());
+
+  const size_t sid = manager_->GetCurrentSessionId();
+  EXPECT_FALSE(
+      manager_->GetWindowManager()->IsWindowOpen(sid, "dungeon.workbench"));
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
+      sid, "dungeon.object_selector"));
+  EXPECT_TRUE(
+      manager_->GetWindowManager()->IsWindowOpen(sid, "dungeon.room_2"));
+  EXPECT_TRUE(
+      manager_->GetWindowManager()->IsWindowOpen(sid, "dungeon.room_5"));
+  EXPECT_TRUE(
+      manager_->GetWindowManager()->IsWindowOpen(sid, "dungeon.room_7"));
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalOpenDraftSwitchesLightweightAndBlocksDirtySessionWith409) {
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  const bool has_fixture = fixture && *fixture;
+  const std::filesystem::path source_rom =
+      has_fixture ? std::filesystem::path(fixture) : rom_path_;
+
+  const std::filesystem::path prop_root = temp_dir_.path / "draft_prop";
+  const std::filesystem::path draft = prop_root / "Draft.yazeproj";
+  std::filesystem::create_directories(draft);
+  std::filesystem::create_directories(prop_root / "baseline-files");
+  std::filesystem::copy_file(source_rom, draft / "rom");
+  std::filesystem::copy_file(source_rom, prop_root / "baseline.rom");
+
+  project::YazeProject draft_proj;
+  draft_proj.filepath = (draft / "project.yaze").string();
+  draft_proj.name = "Draft Control Test";
+  draft_proj.metadata.project_id = "draft-control-test";
+  draft_proj.rom_filename = (draft / "rom").string();
+  draft_proj.rom_metadata.role = project::RomRole::kDev;
+  draft_proj.rom_metadata.write_policy = project::RomWritePolicy::kAllow;
+  draft_proj.rom_metadata.expected_hash =
+      util::ComputeFileSha1Hex(draft_proj.rom_filename);
+  draft_proj.workspace_settings.backup_on_save = false;
+  draft_proj.workspace_settings.autosave_enabled = false;
+  ASSERT_TRUE(draft_proj.Save().ok());
+
+  auto hash_file = [](const std::filesystem::path& p) {
+    auto r = core::ComputeSourceArtifactFileSha256(p);
+    EXPECT_TRUE(r.ok()) << r.status();
+    return r.ok() ? *r : "";
+  };
+
+  nlohmann::json baseline = nlohmann::json::object();
+  nlohmann::json sources = nlohmann::json::object();
+  for (const auto& entry :
+       std::filesystem::recursive_directory_iterator(draft)) {
+    if (!entry.is_regular_file()) {
+      continue;
+    }
+    const auto relative = std::filesystem::relative(entry.path(), draft);
+    const auto h = hash_file(entry.path());
+    baseline[relative.generic_string()] = h;
+    if (relative == "rom") {
+      continue;
+    }
+    const auto target = prop_root / "baseline-files" / relative;
+    std::filesystem::create_directories(target.parent_path());
+    std::filesystem::copy_file(entry.path(), target);
+    sources[relative.generic_string()] = h;
+  }
+  {
+    std::ofstream out(prop_root / "baseline.json", std::ios::binary);
+    out << baseline.dump();
+  }
+  {
+    std::ofstream out(prop_root / "baseline-files.json", std::ios::binary);
+    out << sources.dump();
+  }
+  nlohmann::json packet = {
+      {"schema", "yaze.proposal-workbench.v1"},
+      {"proposal_id", "control-draft"},
+      {"domain", has_fixture ? "dungeon" : "overworld"},
+      {"target", has_fixture ? 0x25 : 0xA0},
+      {"draft_project", "Draft.yazeproj"},
+      {"rom", "rom"},
+      {"references", nlohmann::json::array()},
+      {"baseline_rom_sha256", hash_file(prop_root / "baseline.rom")},
+      {"baseline_inventory_sha256", hash_file(prop_root / "baseline.json")},
+      {"baseline_files_inventory_sha256",
+       hash_file(prop_root / "baseline-files.json")},
+  };
+  if (has_fixture) {
+    packet["graphics_entrance_slot"] = 0x25;
+  }
+  {
+    std::ofstream out(prop_root / "proposal.json", std::ios::binary);
+    out << packet.dump();
+  }
+
+  ASSERT_TRUE(core::LoadProposalWorkspace(prop_root).ok());
+
+  const auto resp = Execute(
+      {{"command", "proposal.open_draft"}, {"path", prop_root.string()}});
+  ASSERT_EQ(resp["http_status"], 200) << resp.dump();
+  EXPECT_EQ(std::filesystem::weakly_canonical(
+                resp["proposal_root"].get<std::string>()),
+            std::filesystem::weakly_canonical(prop_root));
+  EXPECT_TRUE(manager_->auto_reload_clean_on_external_change());
+
+  const size_t sid = manager_->GetCurrentSessionId();
+  if (has_fixture) {
+    EXPECT_EQ(resp["room"].get<int>(), 0x25);
+    EXPECT_FALSE(
+        manager_->GetWindowManager()->IsWindowOpen(sid, "dungeon.workbench"));
+    EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
+        sid, "dungeon.object_selector"));
+    EXPECT_TRUE(
+        manager_->GetWindowManager()->IsWindowOpen(sid, "dungeon.room_37"));
+  } else {
+    EXPECT_EQ(resp["map_id"].get<int>(), 0xA0);
+  }
+
+  // Unsaved ROM edits block live proposal switching with 409 without switching.
+  ASSERT_NE(manager_->GetCurrentRom(), nullptr);
+  const std::string active_project = manager_->GetCurrentProject()->filepath;
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(
+      0x30, manager_->GetCurrentRom()->vector()[0x30] ^ 0x55));
+  const auto blocked =
+      Execute({{"command", "proposal.open_draft"},
+               {"path", (temp_dir_.path / "other_prop").string()}});
+  EXPECT_EQ(blocked["http_status"], 409) << blocked.dump();
+  EXPECT_NE(blocked["error"].get<std::string>().find("Proposal switch blocked"),
+            std::string::npos);
+  EXPECT_EQ(manager_->GetCurrentProject()->filepath, active_project);
+  EXPECT_TRUE(manager_->GetCurrentRom()->dirty());
 }
 
 }  // namespace

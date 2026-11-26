@@ -41,10 +41,8 @@ AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
   config.welcome_mode = StartupVisibility::kHide;
   config.dashboard_mode = StartupVisibility::kHide;
   config.sidebar_mode = StartupVisibility::kHide;
+  config.follow_agent_rom_updates = true;
   config.open_panels = {"proposal.workbench"};
-  if (proposal.domain == "dungeon") {
-    config.open_panels.push_back("dungeon.object_selector");
-  }
   return config;
 }
 
@@ -105,7 +103,8 @@ absl::Status SetDungeonProposalLayoutMode(
     }
   } else {
     dungeon_editor->OpenModularRoomWorkspace(proposal.target,
-                                             /*lightweight=*/true);
+                                             /*lightweight=*/true,
+                                             /*open_selector=*/false);
   }
 
   if (windows.OpenWindow(sid, "proposal.workbench")) {
@@ -611,8 +610,7 @@ void EditorManager::InitializeProposalWorkspace() {
     agent->SetCharacterProposalCallback([this](const std::string& path) {
       return ReviewCharacterPacket(util::LoadFile(path));
     });
-  window_manager_.RegisterWindowContent(std::make_unique<
-                                        ProposalWorkspacePanel>(
+  auto proposal_panel = std::make_unique<ProposalWorkspacePanel>(
       [this]() { return current_project_.filepath; },
       [this]() { return SaveProposalDraft(); },
       [this](const core::ProposalWorkspace& proposal) {
@@ -721,7 +719,19 @@ void EditorManager::InitializeProposalWorkspace() {
             ImGui::SetWindowFocus(title.c_str());
           }
         }
-      }));
+      });
+  proposal_panel->SetLiveReloadCallbacks(
+      {.is_follow_enabled =
+           [this]() { return auto_reload_clean_on_external_change(); },
+       .set_follow_enabled =
+           [this](bool enabled) {
+             SetAutoReloadCleanOnExternalChange(enabled);
+           },
+       .has_conflict =
+           [this]() { return external_rom_dirty_conflict_pending(); },
+       .reload_now = [this]() { return ReloadExternalRomNow(); },
+       .keep_edits = [this]() { KeepExternalRomEdits(); }});
+  window_manager_.RegisterWindowContent(std::move(proposal_panel));
 }
 
 void EditorManager::OpenProposalWorkbench() {

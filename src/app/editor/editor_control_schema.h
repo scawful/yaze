@@ -33,6 +33,7 @@ inline constexpr std::string_view kEditorControlCommands[] = {
     "dungeon.custom_object.admit",
     "message.read",
     "proposal.load",
+    "proposal.open_draft",
     "panel.hide",
     "panel.open",
     "editor.switch",

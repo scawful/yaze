@@ -19,6 +19,7 @@ TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
   bool has_tail_status = false;
   bool has_message_read = false;
   bool has_capabilities = false;
+  bool has_proposal_open_draft = false;
   for (const auto& name : doc["commands"]) {
     const auto text = name.get<std::string>();
     has_status = has_status || text == "status";
@@ -27,6 +28,8 @@ TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
     has_tail_status = has_tail_status || text == "overworld.tail.status";
     has_message_read = has_message_read || text == "message.read";
     has_capabilities = has_capabilities || text == "project.capabilities";
+    has_proposal_open_draft =
+        has_proposal_open_draft || text == "proposal.open_draft";
     EXPECT_EQ(text.find("rom-"), std::string::npos);
   }
   EXPECT_TRUE(has_status);
@@ -35,6 +38,7 @@ TEST(EditorControlSchemaTest, ListsLiveCommandsApartFromCliNames) {
   EXPECT_TRUE(has_tail_status);
   EXPECT_TRUE(has_message_read);
   EXPECT_TRUE(has_capabilities);
+  EXPECT_TRUE(has_proposal_open_draft);
   ASSERT_EQ(doc["viewport_commands"].size(), 1);
   EXPECT_EQ(doc["viewport_commands"][0].get<std::string>(),
             "workspace.view.open");

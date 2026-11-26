@@ -14,6 +14,8 @@
 #include "absl/status/status.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
@@ -36,6 +38,7 @@
 #include "core/project_workspace.h"
 #include "editor_test_support.h"
 #include "imgui/imgui.h"
+#include "oracle_rom_fixture.h"
 #include "rom/rom.h"
 #include "testing.h"
 #include "unique_temp_path.h"
@@ -1186,6 +1189,118 @@ TEST_F(ProjectOpenResilienceTest,
   EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
   ASSERT_NE(manager_->GetCurrentRom(), nullptr);
   EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], after_byte);
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       AutoReloadCleanOnExternalChangePreservesRoomAndZoom) {
+  const auto fixture = test::FindOracleRomFixture();
+  if (fixture.empty()) {
+    GTEST_SKIP() << "Oracle ROM fixture is unavailable";
+  }
+
+  auto b = CreateSourceBundle("AutoReloadRoom", "",
+                              /*adopt_hash_on_open=*/true);
+  fs::copy_file(fixture, b.rom_path, fs::copy_options::overwrite_existing);
+  const std::string rom_bytes_str = ReadText(b.rom_path);
+  const auto initial_hashes = util::ComputeRomIdentityHashes(
+      reinterpret_cast<const uint8_t*>(rom_bytes_str.data()),
+      rom_bytes_str.size());
+  ASSERT_TRUE(project::UpdateProjectDescriptorKey(
+                  b.project_path, "rom", "expected_hash", initial_hashes.sha1)
+                  .ok());
+  ASSERT_TRUE(project::UpdateBundleManifestRomChecksum(b.bundle_dir,
+                                                       initial_hashes.sha1)
+                  .ok());
+
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kDungeon));
+  manager_->SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true);
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+
+  constexpr int kRoomId = 0x12;
+  dungeon->OpenModularRoomWorkspace(kRoomId, /*lightweight=*/true,
+                                    /*open_selector=*/false);
+  auto* viewer = dungeon->GetStandaloneViewerForRoom(kRoomId);
+  ASSERT_NE(viewer, nullptr);
+  viewer->canvas().SetGlobalScale(2.0f);
+
+  manager_->SetAutoReloadCleanOnExternalChange(true);
+
+  std::vector<uint8_t> updated(rom_bytes_str.begin(), rom_bytes_str.end());
+  ASSERT_GT(updated.size(), 0x40u);
+  const size_t mutate_offset = updated.size() - 0x40u;
+  updated[mutate_offset] ^= 0x5A;
+  WriteBytes(b.rom_path, updated);
+  std::error_code ec;
+  const auto bumped =
+      fs::last_write_time(b.rom_path, ec) + std::chrono::seconds(5);
+  fs::last_write_time(b.rom_path, bumped, ec);
+
+  manager_->PollExternalRomChangeForTest();
+
+  ASSERT_NE(manager_->GetCurrentRom(), nullptr);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[mutate_offset],
+            updated[mutate_offset]);
+  EXPECT_FALSE(manager_->external_rom_dirty_conflict_pending());
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+  EXPECT_EQ(dungeon->current_room_id(), kRoomId);
+  EXPECT_TRUE(manager_->window_manager().IsWindowOpen(
+      manager_->GetCurrentSessionId(),
+      absl::StrFormat("dungeon.room_%d", kRoomId)));
+  auto* reloaded_viewer = dungeon->GetStandaloneViewerForRoom(kRoomId);
+  ASSERT_NE(reloaded_viewer, nullptr);
+  EXPECT_FLOAT_EQ(reloaded_viewer->canvas().global_scale(), 2.0f);
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       ExternalRomChangeWhileDirtySetsConflictBannerAndKeepEditsClearsIt) {
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  const std::string title = "DIRTY CONFLICT";
+  std::copy(title.begin(), title.end(), fixture.bytes.begin() + 0x7FC0);
+  const auto initial_hashes = util::ComputeRomIdentityHashes(
+      fixture.bytes.data(), fixture.bytes.size());
+
+  auto b = CreateSourceBundle("DirtyConflict", initial_hashes.sha1,
+                              /*adopt_hash_on_open=*/true);
+  WriteBytes(b.rom_path, fixture.bytes);
+  ASSERT_TRUE(project::UpdateProjectDescriptorKey(
+                  b.project_path, "rom", "expected_hash", initial_hashes.sha1)
+                  .ok());
+
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+  manager_->SetAutoReloadCleanOnExternalChange(true);
+
+  const uint8_t dirty_byte = static_cast<uint8_t>(fixture.bytes[0x1235] ^ 0x33);
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(0x1235, dirty_byte));
+
+  std::vector<uint8_t> updated = fixture.bytes;
+  updated[0x1234] ^= 0x5A;
+  WriteBytes(b.rom_path, updated);
+  std::error_code ec;
+  const auto bumped =
+      fs::last_write_time(b.rom_path, ec) + std::chrono::seconds(5);
+  fs::last_write_time(b.rom_path, bumped, ec);
+
+  manager_->PollExternalRomChangeForTest();
+  EXPECT_TRUE(manager_->external_rom_dirty_conflict_pending());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], fixture.bytes[0x1234]);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1235], dirty_byte);
+  ASSERT_TRUE(manager_->status_bar()->has_notification_for_test());
+  EXPECT_THAT(manager_->status_bar()->notification_for_test(),
+              HasSubstr("New agent revision on disk"));
+
+  manager_->KeepExternalRomEdits();
+  EXPECT_FALSE(manager_->external_rom_dirty_conflict_pending());
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1235], dirty_byte);
+
+  // Same suppressed disk revision stays dismissed across subsequent polls.
+  manager_->PollExternalRomChangeForTest();
+  EXPECT_FALSE(manager_->external_rom_dirty_conflict_pending());
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
 }
 
 }  // namespace

@@ -337,13 +337,30 @@ class DungeonEditorV2 : public Editor {
   void ToggleWorkbenchWorkflowMode(bool show_toast = true);
   bool IsWorkbenchWorkflowEnabled() const;
 
+  // Modular viewport snapshot used by safe external ROM reload (B4) to preserve
+  // active room IDs and standalone viewer zoom across ReplaceActiveSessionRom.
+  struct RoomViewportZoomSnapshot {
+    std::vector<int> rooms;
+    int primary_room = -1;
+    bool was_workbench = false;
+    bool has_focused_standalone = false;
+    std::vector<std::pair<int, float>> zoom_scales;
+  };
+  RoomViewportZoomSnapshot CaptureRoomViewportSnapshot() const;
+  void RestoreRoomViewportSnapshot(const RoomViewportZoomSnapshot& snapshot);
+
   // Open a modular standalone editing workspace focused on `room_id`.
-  // Exits Workbench mode, opens `dungeon.room_<room_id>` + `kObjectSelectorId`,
-  // and (when `lightweight` is true) closes `kRoomMatrixId` and navigation
-  // clutter so only the room canvas, object selector, and any open proposal
-  // window remain.
-  void OpenModularRoomWorkspace(int room_id, bool lightweight = true);
-  void QueueModularRoomWorkspace(int room_id, bool lightweight = true);
+  // Exits Workbench mode, opens `dungeon.room_<room_id>`, optionally opens
+  // `kObjectSelectorId` when `open_selector` is true (or closes it when
+  // `lightweight && !open_selector`), and (when `lightweight` is true) closes
+  // `kRoomMatrixId` and navigation clutter.
+  void OpenModularRoomWorkspace(int room_id, bool lightweight = true,
+                                bool open_selector = true);
+  void OpenModularRoomWorkspaces(const std::vector<int>& room_ids,
+                                 bool lightweight = true,
+                                 bool open_selector = false);
+  void QueueModularRoomWorkspace(int room_id, bool lightweight = true,
+                                 bool open_selector = true);
 
   // ShortcutManager runs before this editor draws. Queue destructive keyboard
   // actions so the room canvas can establish ownership for the current frame
@@ -447,6 +464,7 @@ class DungeonEditorV2 : public Editor {
   void DrawRoomPanels();
   void DrawRoomTab(int room_id);
   bool IsRoomWindowDocked(int room_id) const;
+  std::vector<int> BuildWingScrubberRooms(int room_id) const;
   void DrawStandaloneRoomActionStrip(
       int room_id, DungeonCanvasViewer* viewer, bool show_warp_button,
       bool is_docked, const std::function<void()>& open_workbench);
@@ -767,9 +785,11 @@ class DungeonEditorV2 : public Editor {
   struct PendingModularWorkspace {
     int room_id = -1;
     bool lightweight = true;
+    bool open_selector = true;
     bool pending = false;
   };
   PendingModularWorkspace pending_modular_workspace_;
+  char wing_picker_buf_[16] = {};
 
   // Opening or focusing a standalone tool mutates WorkspaceWindowManager and
   // Dear ImGui focus state. Workbench buttons are drawn inside child windows,

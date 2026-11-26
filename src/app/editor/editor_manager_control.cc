@@ -22,6 +22,8 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "app/application.h"
+#include "app/controller.h"
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/agent/review_board.h"
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
@@ -760,18 +762,54 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       }
     } else if (command == "dungeon.select" || command == "proposal.load") {
       int room = -1;
+      std::vector<int> rooms;
       std::string path;
       std::string mode_str = "workbench";
       std::string placement_str = "docked";
+      bool has_rooms_arg = false;
+      bool open_selector = false;
       if (command == "dungeon.select") {
-        if (!body.at("room").is_number_integer()) {
-          throw std::invalid_argument("room must be an integer from 0 to 295");
+        has_rooms_arg = body.contains("rooms");
+        const bool has_room_arg = body.contains("room");
+        if (has_rooms_arg && has_room_arg) {
+          throw std::invalid_argument("Provide either room or rooms, not both");
         }
-        room = body.at("room").get<int>();
-        if (room < 0 || room >= 296) {
-          throw std::invalid_argument("room must be an integer from 0 to 295");
+        if (has_rooms_arg) {
+          if (!body.at("rooms").is_array() || body.at("rooms").empty() ||
+              body.at("rooms").size() > 4) {
+            throw std::invalid_argument(
+                "rooms must be a non-empty array of 1 to 4 room IDs (0..295)");
+          }
+          for (const auto& entry : body.at("rooms")) {
+            if (!entry.is_number_integer()) {
+              throw std::invalid_argument(
+                  "rooms entries must be integers from 0 to 295");
+            }
+            const int candidate = entry.get<int>();
+            if (candidate < 0 || candidate >= 296) {
+              throw std::invalid_argument(
+                  "rooms entries must be integers from 0 to 295");
+            }
+            if (std::find(rooms.begin(), rooms.end(), candidate) ==
+                rooms.end()) {
+              rooms.push_back(candidate);
+            }
+          }
+          room = rooms.front();
+          mode_str = body.value("mode", std::string("focused"));
+        } else {
+          if (!body.at("room").is_number_integer()) {
+            throw std::invalid_argument(
+                "room must be an integer from 0 to 295");
+          }
+          room = body.at("room").get<int>();
+          if (room < 0 || room >= 296) {
+            throw std::invalid_argument(
+                "room must be an integer from 0 to 295");
+          }
+          rooms.push_back(room);
+          mode_str = body.value("mode", std::string("workbench"));
         }
-        mode_str = body.value("mode", std::string("workbench"));
         placement_str = body.value("placement", std::string("docked"));
         if ((mode_str != "workbench" && mode_str != "focused") ||
             (placement_str != "docked" && placement_str != "detached")) {
@@ -779,6 +817,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               "mode must be workbench or focused and placement docked or "
               "detached");
         }
+        open_selector = OptionalBoolArg(body, "open_selector", false);
       } else {
         path = path_argument();
       }
@@ -791,29 +830,64 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         } else if (auto* dungeon = dungeon_editor()) {
           if (command == "dungeon.select") {
             if (mode_str == "focused") {
-              const auto status = OpenProjectView(
-                  "room", room,
-                  placement_str == "detached" ? ProjectViewPlacement::kDetached
-                                              : ProjectViewPlacement::kDocked,
-                  body.value("focus", false), /*restore=*/false, std::nullopt,
-                  ProjectViewMode::kFocused);
-              if (!status.ok()) {
-                fail(absl::IsNotFound(status)             ? 404
-                     : absl::IsInvalidArgument(status)    ? 400
-                     : absl::IsFailedPrecondition(status) ? 409
-                                                          : 422,
-                     std::string(status.message()));
-              } else if (dungeon->current_room_id() != room) {
-                fail(422, "Dungeon room selection did not complete");
+              if (has_rooms_arg) {
+                SwitchToEditor(EditorType::kDungeon, true);
+                dungeon->OpenModularRoomWorkspaces(rooms, /*lightweight=*/true,
+                                                   open_selector);
+                if (dungeon->current_room_id() != room) {
+                  fail(422, "Dungeon room selection did not complete");
+                } else {
+                  const size_t sid = GetCurrentSessionId();
+                  nlohmann::json panels = nlohmann::json::array();
+                  for (int rid : rooms) {
+                    const std::string cid =
+                        absl::StrFormat("dungeon.room_%d", rid);
+                    if (window_manager_.IsWindowOpen(sid, cid)) {
+                      panels.push_back(cid);
+                    }
+                  }
+                  response["room"] = dungeon->current_room_id();
+                  response["rooms"] = rooms;
+                  response["mode"] = mode_str;
+                  response["open_selector"] = open_selector;
+                  response["panels"] = std::move(panels);
+                  response["panel"] = absl::StrFormat("dungeon.room_%d", room);
+                }
               } else {
-                response["room"] = dungeon->current_room_id();
-                response["mode"] = mode_str;
-                response["panel"] =
-                    ProjectViewKey("room", room, ProjectViewMode::kFocused);
+                const auto status = OpenProjectView(
+                    "room", room,
+                    placement_str == "detached"
+                        ? ProjectViewPlacement::kDetached
+                        : ProjectViewPlacement::kDocked,
+                    body.value("focus", false), /*restore=*/false, std::nullopt,
+                    ProjectViewMode::kFocused);
+                if (!status.ok()) {
+                  fail(absl::IsNotFound(status)             ? 404
+                       : absl::IsInvalidArgument(status)    ? 400
+                       : absl::IsFailedPrecondition(status) ? 409
+                                                            : 422,
+                       std::string(status.message()));
+                } else if (dungeon->current_room_id() != room) {
+                  fail(422, "Dungeon room selection did not complete");
+                } else {
+                  if (!open_selector) {
+                    window_manager_.CloseWindow(
+                        GetCurrentSessionId(),
+                        DungeonEditorV2::kObjectSelectorId);
+                  }
+                  response["room"] = dungeon->current_room_id();
+                  response["rooms"] = rooms;
+                  response["mode"] = mode_str;
+                  response["open_selector"] = open_selector;
+                  response["panel"] =
+                      ProjectViewKey("room", room, ProjectViewMode::kFocused);
+                }
               }
             } else {
               SwitchToEditor(EditorType::kDungeon, true);
-              dungeon->add_room(room);
+              for (int rid : rooms) {
+                dungeon->add_room(rid);
+              }
               dungeon->FocusRoom(room);
               if (dungeon->current_room_id() != room) {
                 fail(422, "Dungeon room selection did not complete");
@@ -826,6 +900,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                   fail(422, "Dungeon workbench did not open");
                 } else {
                   response["room"] = dungeon->current_room_id();
+                  response["rooms"] = rooms;
                   response["mode"] = mode_str;
                 }
               }
@@ -864,6 +939,59 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           }
         } else {
           fail(503, "Dungeon editor is unavailable");
+        }
+      }
+    } else if (command == "proposal.open_draft") {
+      const std::string raw_path =
+          body.contains("path")
+              ? RequireNonEmptyStringArg(body, "path")
+              : RequireNonEmptyStringArg(body, "proposal_root");
+      std::filesystem::path root(raw_path);
+      if (root.filename() == "proposal.json") {
+        root = root.parent_path();
+      }
+      CaptureActiveProjectEditingState();
+      if (HasAnySessionPendingUnsavedWork() ||
+          HasPendingUnsavedSessionAction()) {
+        fail(409,
+             "Proposal switch blocked: " + DescribeAllPendingUnsavedWork());
+      } else {
+        auto draft = core::LoadProposalWorkspace(root);
+        if (!draft.ok()) {
+          fail(HttpStatusForAbsl(draft.status()),
+               std::string(draft.status().message()));
+        } else {
+          const auto open_status = OpenProposalDraft(root);
+          if (!open_status.ok()) {
+            fail(HttpStatusForAbsl(open_status),
+                 std::string(open_status.message()));
+          } else {
+            SetAutoReloadCleanOnExternalChange(true);
+            if (draft->domain == "dungeon") {
+              if (auto* dungeon = dungeon_editor()) {
+                dungeon->OpenModularRoomWorkspace(draft->target,
+                                                  /*lightweight=*/true,
+                                                  /*open_selector=*/false);
+              }
+              response["room"] = draft->target;
+            } else if (draft->domain == "overworld") {
+              response["map_id"] = draft->target;
+            }
+            if (auto* controller =
+                    yaze::Application::Instance().GetController()) {
+              controller->ShowWindow();
+              if (SDL_Window* native_window = controller->window()) {
+                SDL_RaiseWindow(native_window);
+              }
+            }
+            response["proposal_root"] = draft->root.string();
+            response["proposal_path"] =
+                (draft->root / "proposal.json").string();
+            response["project_path"] = current_project_.filepath;
+            if (const auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
+              response["rom_path"] = rom->filename();
+            }
+          }
         }
       }
     } else if (command == "panel.hide") {

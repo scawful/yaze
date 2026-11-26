@@ -77,6 +77,17 @@ class ProposalWorkspacePanel : public WindowContent {
   void OnOpen() override;
   void Draw(bool* p_open) override;
 
+  struct LiveReloadCallbacks {
+    std::function<bool()> is_follow_enabled;
+    std::function<void(bool)> set_follow_enabled;
+    std::function<bool()> has_conflict;
+    std::function<absl::Status()> reload_now;
+    std::function<void()> keep_edits;
+  };
+  void SetLiveReloadCallbacks(LiveReloadCallbacks callbacks) {
+    live_reload_ = std::move(callbacks);
+  }
+
  private:
   void PollQueue(bool force = false);
   ProjectPath project_path_;
@@ -106,6 +117,7 @@ class ProposalWorkspacePanel : public WindowContent {
   std::optional<std::filesystem::file_time_type> queue_stamp_;
   std::chrono::steady_clock::time_point next_queue_check_{};
   std::vector<core::ProposalQueueEntry> queue_rows_;
+  LiveReloadCallbacks live_reload_;
 };
 
 }  // namespace yaze::editor

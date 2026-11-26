@@ -2019,39 +2019,73 @@ void DungeonEditorV2::SetWorkbenchWorkflowMode(bool enabled, bool show_toast) {
   }
 }
 
-void DungeonEditorV2::OpenModularRoomWorkspace(int room_id, bool lightweight) {
-  if (!IsValidRoomId(room_id)) {
+void DungeonEditorV2::OpenModularRoomWorkspace(int room_id, bool lightweight,
+                                               bool open_selector) {
+  OpenModularRoomWorkspaces({room_id}, lightweight, open_selector);
+}
+
+void DungeonEditorV2::OpenModularRoomWorkspaces(
+    const std::vector<int>& room_ids, bool lightweight, bool open_selector) {
+  std::vector<int> valid_rooms;
+  valid_rooms.reserve(4);
+  for (int room_id : room_ids) {
+    if (!IsValidRoomId(room_id)) {
+      continue;
+    }
+    if (std::find(valid_rooms.begin(), valid_rooms.end(), room_id) ==
+        valid_rooms.end()) {
+      valid_rooms.push_back(room_id);
+      if (valid_rooms.size() >= 4) {
+        break;
+      }
+    }
+  }
+  if (valid_rooms.empty()) {
     return;
   }
 
+  const int primary_room_id = valid_rooms.front();
   focused_standalone_room_.reset();
-  if (room_id != current_room_id_ && workbench_panel_) {
+  if (primary_room_id != current_room_id_ && workbench_panel_) {
     workbench_panel_->NotifyRoomChanged(current_room_id_);
   }
-  current_room_id_ = room_id;
-  room_selector_.set_current_room_id(static_cast<uint16_t>(room_id));
+  current_room_id_ = primary_room_id;
+  room_selector_.set_current_room_id(static_cast<uint16_t>(primary_room_id));
 
-  recent_rooms_.erase(
-      std::remove(recent_rooms_.begin(), recent_rooms_.end(), room_id),
-      recent_rooms_.end());
-  recent_rooms_.push_front(room_id);
-  if (recent_rooms_.size() > kMaxRecentRooms) {
-    recent_rooms_.pop_back();
+  for (auto it = valid_rooms.rbegin(); it != valid_rooms.rend(); ++it) {
+    const int rid = *it;
+    recent_rooms_.erase(
+        std::remove(recent_rooms_.begin(), recent_rooms_.end(), rid),
+        recent_rooms_.end());
+    recent_rooms_.push_front(rid);
+    if (recent_rooms_.size() > kMaxRecentRooms) {
+      recent_rooms_.pop_back();
+    }
   }
 
   if (dungeon_editor_system_) {
-    dungeon_editor_system_->SetExternalRoom(&rooms_[room_id]);
+    dungeon_editor_system_->SetExternalRoom(&rooms_[primary_room_id]);
   }
 
-  (void)EnsureRoomPreparedForCanvas(room_id);
+  for (int rid : valid_rooms) {
+    (void)EnsureRoomPreparedForCanvas(rid);
+  }
 
   SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
   focused_standalone_room_.reset();
-  ShowRoomPanel(room_id);
+  for (int rid : valid_rooms) {
+    ShowRoomPanel(rid);
+  }
+  current_room_id_ = primary_room_id;
+  room_selector_.set_current_room_id(static_cast<uint16_t>(primary_room_id));
 
   if (auto* window_manager = dependencies_.window_manager) {
     const size_t session_id = window_manager->GetActiveSessionId();
-    window_manager->OpenWindow(session_id, kObjectSelectorId);
+    if (open_selector) {
+      window_manager->OpenWindow(session_id, kObjectSelectorId);
+    } else if (lightweight) {
+      window_manager->CloseWindow(session_id, kObjectSelectorId);
+    }
     if (lightweight) {
       window_manager->CloseWindow(session_id, kRoomMatrixId);
       window_manager->CloseWindow(session_id, "dungeon.entrance_properties");
@@ -2060,10 +2094,12 @@ void DungeonEditorV2::OpenModularRoomWorkspace(int room_id, bool lightweight) {
     }
   }
 
-  ApplyCurrentRoomPalette(room_id);
-  SyncPanelsToRoom(room_id);
+  for (int rid : valid_rooms) {
+    ApplyCurrentRoomPalette(rid);
+  }
+  SyncPanelsToRoom(primary_room_id);
   if (ImGui::GetCurrentContext() != nullptr) {
-    FocusRoom(room_id);
+    FocusRoom(primary_room_id);
   }
 }
 
@@ -2075,11 +2111,65 @@ void DungeonEditorV2::QueueWorkbenchWorkflowMode(bool enabled,
   pending_modular_workspace_.pending = false;
 }
 
-void DungeonEditorV2::QueueModularRoomWorkspace(int room_id, bool lightweight) {
+void DungeonEditorV2::QueueModularRoomWorkspace(int room_id, bool lightweight,
+                                                bool open_selector) {
   pending_modular_workspace_.room_id = room_id;
   pending_modular_workspace_.lightweight = lightweight;
+  pending_modular_workspace_.open_selector = open_selector;
   pending_modular_workspace_.pending = true;
   pending_workflow_mode_.pending = false;
+}
+
+DungeonEditorV2::RoomViewportZoomSnapshot
+DungeonEditorV2::CaptureRoomViewportSnapshot() const {
+  RoomViewportZoomSnapshot snapshot;
+  snapshot.was_workbench = IsWorkbenchWorkflowEnabled();
+  snapshot.has_focused_standalone = focused_standalone_room_.has_value();
+  snapshot.primary_room = current_room_id_;
+  snapshot.rooms.reserve(active_rooms_.Size);
+  for (int i = 0; i < active_rooms_.Size; ++i) {
+    snapshot.rooms.push_back(active_rooms_[i]);
+  }
+  room_viewers_.ForEach(
+      [&snapshot](int room_id,
+                  const std::unique_ptr<DungeonCanvasViewer>& viewer) {
+        if (viewer != nullptr) {
+          snapshot.zoom_scales.emplace_back(room_id,
+                                            viewer->canvas().global_scale());
+        }
+      });
+  return snapshot;
+}
+
+void DungeonEditorV2::RestoreRoomViewportSnapshot(
+    const RoomViewportZoomSnapshot& snapshot) {
+  if (!snapshot.was_workbench && !snapshot.rooms.empty()) {
+    SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
+    for (int rid : snapshot.rooms) {
+      if (IsValidRoomId(rid)) {
+        (void)EnsureRoomPreparedForCanvas(rid);
+        ShowRoomPanel(rid);
+        ApplyCurrentRoomPalette(rid);
+      }
+    }
+    if (IsValidRoomId(snapshot.primary_room)) {
+      current_room_id_ = snapshot.primary_room;
+      room_selector_.set_current_room_id(
+          static_cast<uint16_t>(snapshot.primary_room));
+    }
+    if (snapshot.has_focused_standalone) {
+      focused_standalone_room_ = current_room_id_;
+    }
+    SyncPanelsToRoom(current_room_id_);
+  }
+  for (const auto& [rid, scale] : snapshot.zoom_scales) {
+    if (scale <= 0.0f) {
+      continue;
+    }
+    if (auto* viewer = GetStandaloneViewerForRoom(rid)) {
+      viewer->canvas().SetGlobalScale(scale);
+    }
+  }
 }
 
 void DungeonEditorV2::ToggleWorkbenchWorkflowMode(bool show_toast) {
@@ -2276,6 +2366,36 @@ bool DungeonEditorV2::IsRoomWindowDocked(int room_id) const {
     }
   }
   return ImGui::GetCurrentContext() != nullptr && ImGui::IsWindowDocked();
+}
+
+std::vector<int> DungeonEditorV2::BuildWingScrubberRooms(int room_id) const {
+  std::vector<int> result;
+  constexpr size_t kMaxWingPills = 4;
+  auto append_unique = [&](int candidate) {
+    if (candidate == room_id || !IsValidRoomId(candidate)) {
+      return;
+    }
+    if (std::find(result.begin(), result.end(), candidate) == result.end()) {
+      result.push_back(candidate);
+    }
+  };
+  if (IsValidRoomId(room_id)) {
+    const auto links =
+        CollectDungeonConnectedRoomLinks(room_id, rooms_[room_id], nullptr);
+    for (const auto& link : links) {
+      append_unique(link.to_room_id);
+      if (result.size() >= kMaxWingPills) {
+        return result;
+      }
+    }
+  }
+  for (int recent_id : recent_rooms_) {
+    append_unique(recent_id);
+    if (result.size() >= kMaxWingPills) {
+      break;
+    }
+  }
+  return result;
 }
 
 void DungeonEditorV2::DrawStandaloneRoomActionStrip(
@@ -2494,6 +2614,161 @@ void DungeonEditorV2::DrawStandaloneRoomActionStrip(
         ImGui::SetTooltip(tr("Warp to room 0x%03X in Mesen2"), room_id);
       }
     }
+  }
+
+  // 7. Wing Scrubber: [<] [>] + connected/recent room pills + [+ Room]
+  {
+    const char* prev_label = "<";
+    const std::string prev_id = absl::StrFormat("<##wing_prev_%03X", room_id);
+    place_item(prev_label);
+    gui::DisabledScope prev_dis(room_id <= 0);
+    if (ImGui::Button(prev_id.c_str()) && room_id > 0) {
+      QueueModularRoomWorkspace(room_id - 1, /*lightweight=*/true,
+                                /*open_selector=*/false);
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+        room_id > 0) {
+      ImGui::SetTooltip(tr("Previous room ($%03X)"), room_id - 1);
+    }
+  }
+  {
+    const int max_rooms = static_cast<int>(rooms_.size());
+    const bool can_next = room_id + 1 < max_rooms && IsValidRoomId(room_id + 1);
+    const char* next_label = ">";
+    const std::string next_id = absl::StrFormat(">##wing_next_%03X", room_id);
+    place_item(next_label);
+    gui::DisabledScope next_dis(!can_next);
+    if (ImGui::Button(next_id.c_str()) && can_next) {
+      QueueModularRoomWorkspace(room_id + 1, /*lightweight=*/true,
+                                /*open_selector=*/false);
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && can_next) {
+      ImGui::SetTooltip(tr("Next room ($%03X)"), room_id + 1);
+    }
+  }
+
+  const std::vector<int> wing_rooms = BuildWingScrubberRooms(room_id);
+  for (int dest_room_id : wing_rooms) {
+    const std::string visible_pill = absl::StrFormat("$%03X", dest_room_id);
+    const std::string pill_id = absl::StrFormat(
+        "%s##wing_pill_%03X_%03X", visible_pill, room_id, dest_room_id);
+    place_item(visible_pill.c_str());
+    if (ImGui::Button(pill_id.c_str())) {
+      QueueModularRoomWorkspace(dest_room_id, /*lightweight=*/true,
+                                /*open_selector=*/false);
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Open connected/recent room $%03X"), dest_room_id);
+    }
+  }
+
+  const std::string add_popup_id =
+      absl::StrFormat("##ModularWingAddRoom_%03X", room_id);
+  {
+    const char* add_label = "+ Room";
+    const std::string add_id =
+        absl::StrFormat("%s##wing_add_%03X", add_label, room_id);
+    place_item(add_label);
+    if (ImGui::Button(add_id.c_str())) {
+      wing_picker_buf_[0] = '\0';
+      ImGui::OpenPopup(add_popup_id.c_str());
+    }
+    track_item_edge();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s",
+                        tr("Open another room alongside in modular view"));
+    }
+  }
+  if (ImGui::BeginPopup(add_popup_id.c_str())) {
+    ImGui::TextUnformatted(tr("Open Room Alongside (hex 0x5F / dec 95)"));
+    bool submit = ImGui::InputTextWithHint(
+        "##WingRoomInput", "0x5F or 95", wing_picker_buf_,
+        sizeof(wing_picker_buf_), ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Open##WingAddGo"))) {
+      submit = true;
+    }
+    auto parse_wing_input = [&]() -> int {
+      std::string raw(wing_picker_buf_);
+      while (!raw.empty() &&
+             std::isspace(static_cast<unsigned char>(raw.front()))) {
+        raw.erase(raw.begin());
+      }
+      while (!raw.empty() &&
+             std::isspace(static_cast<unsigned char>(raw.back()))) {
+        raw.pop_back();
+      }
+      if (raw.empty()) {
+        return -1;
+      }
+      int base = 10;
+      if (raw.size() >= 2 && raw[0] == '0' &&
+          (raw[1] == 'x' || raw[1] == 'X')) {
+        raw = raw.substr(2);
+        base = 16;
+      } else if (raw[0] == '$') {
+        raw = raw.substr(1);
+        base = 16;
+      } else {
+        for (char c : raw) {
+          if ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            base = 16;
+            break;
+          }
+        }
+      }
+      if (raw.empty()) {
+        return -1;
+      }
+      int value = 0;
+      for (char c : raw) {
+        int d = -1;
+        if (c >= '0' && c <= '9') {
+          d = c - '0';
+        } else if (base == 16 && c >= 'a' && c <= 'f') {
+          d = 10 + (c - 'a');
+        } else if (base == 16 && c >= 'A' && c <= 'F') {
+          d = 10 + (c - 'A');
+        }
+        if (d < 0 || d >= base) {
+          return -1;
+        }
+        value = value * base + d;
+        if (value >= 296) {
+          return -1;
+        }
+      }
+      return IsValidRoomId(value) ? value : -1;
+    };
+    const int parsed_room = parse_wing_input();
+    if (wing_picker_buf_[0] != '\0') {
+      if (parsed_room >= 0) {
+        ImGui::TextDisabled(tr("Target: $%03X (%d)"), parsed_room, parsed_room);
+      } else {
+        ImGui::TextDisabled("%s",
+                            tr("Enter a valid room ID (0..295 / $000..$127)"));
+      }
+    }
+    if (submit && parsed_room >= 0) {
+      QueueModularRoomWorkspace(parsed_room, /*lightweight=*/true,
+                                /*open_selector=*/false);
+      ImGui::CloseCurrentPopup();
+    }
+    if (!wing_rooms.empty()) {
+      ImGui::Separator();
+      for (int candidate : wing_rooms) {
+        const std::string item_lbl = absl::StrFormat("Room $%03X", candidate);
+        if (ImGui::Selectable(item_lbl.c_str())) {
+          QueueModularRoomWorkspace(candidate, /*lightweight=*/true,
+                                    /*open_selector=*/false);
+          ImGui::CloseCurrentPopup();
+        }
+      }
+    }
+    ImGui::EndPopup();
   }
 }
 
@@ -3338,8 +3613,9 @@ void DungeonEditorV2::ProcessPendingWorkflowMode() {
   if (pending_modular_workspace_.pending) {
     const int room_id = pending_modular_workspace_.room_id;
     const bool lightweight = pending_modular_workspace_.lightweight;
+    const bool open_selector = pending_modular_workspace_.open_selector;
     pending_modular_workspace_.pending = false;
-    OpenModularRoomWorkspace(room_id, lightweight);
+    OpenModularRoomWorkspace(room_id, lightweight, open_selector);
     return;
   }
   if (!pending_workflow_mode_.pending) {
