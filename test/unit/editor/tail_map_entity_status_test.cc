@@ -36,8 +36,10 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   zelda3::OverworldEntrance entrance(16, 16, 1, 0xA0, 0, false);
   zelda3::OverworldEntrance removed(16, 32, 2, 0xA0, 0, false);
   removed.deleted = true;
+  zelda3::OverworldEntrance hole_entrance(8, 12, 9, 0xA0, 0, true);
   overworld.mutable_entrances()->push_back(entrance);
   overworld.mutable_entrances()->push_back(removed);
+  overworld.mutable_entrances()->push_back(hole_entrance);
   zelda3::OverworldEntrance hole(40, 48, 3, 0xA0, 0, true);
   zelda3::OverworldEntrance removed_hole(40, 64, 4, 0xA0, 0, true);
   removed_hole.deleted = true;
@@ -69,7 +71,7 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
 
   const TailMapEntityCensus census = CensusTailMapEntities(overworld, 0xA0);
   EXPECT_EQ(census.entrances, 1);
-  EXPECT_EQ(census.holes, 1);
+  EXPECT_EQ(census.holes, 2);
   EXPECT_EQ(census.exits, 1);
   EXPECT_EQ(census.sprites, 2);
   EXPECT_EQ(census.sprites_beginning, 1);
@@ -81,11 +83,15 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   EXPECT_EQ(census.entrance_list[0].x, 16);
   EXPECT_EQ(census.entrance_list[0].y, 16);
   EXPECT_FALSE(census.entrance_list[0].hole);
-  ASSERT_EQ(census.hole_list.size(), 1u);
-  EXPECT_EQ(census.hole_list[0].id, 3);
-  EXPECT_EQ(census.hole_list[0].x, 40);
-  EXPECT_EQ(census.hole_list[0].y, 48);
+  ASSERT_EQ(census.hole_list.size(), 2u);
+  EXPECT_EQ(census.hole_list[0].id, 9);
+  EXPECT_EQ(census.hole_list[0].x, 8);
+  EXPECT_EQ(census.hole_list[0].y, 12);
   EXPECT_TRUE(census.hole_list[0].hole);
+  EXPECT_EQ(census.hole_list[1].id, 3);
+  EXPECT_EQ(census.hole_list[1].x, 40);
+  EXPECT_EQ(census.hole_list[1].y, 48);
+  EXPECT_TRUE(census.hole_list[1].hole);
   ASSERT_EQ(census.exit_list.size(), 1u);
   EXPECT_EQ(census.exit_list[0].id, 0x12);
   EXPECT_EQ(census.exit_list[0].x, 24);

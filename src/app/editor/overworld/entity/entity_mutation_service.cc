@@ -31,17 +31,26 @@ TailMapEntityCensus CensusTailMapEntities(const zelda3::Overworld& overworld,
                                           int map_id) {
   TailMapEntityCensus census;
   for (const auto& entrance : overworld.entrances()) {
-    if (!entrance.deleted && entrance.map_id_ == map_id) {
-      census.entrance_list.push_back(TailMapEntityRef{entrance.entrance_id_,
-                                                      entrance.x_, entrance.y_,
-                                                      -1, entrance.is_hole_});
+    if (entrance.deleted || entrance.map_id_ != map_id) {
+      continue;
+    }
+    TailMapEntityRef row{entrance.entrance_id_, entrance.x_, entrance.y_, -1,
+                         entrance.is_hole_};
+    if (entrance.is_hole_) {
+      census.hole_list.push_back(row);
+    } else {
+      census.entrance_list.push_back(row);
     }
   }
   census.entrances = static_cast<int>(census.entrance_list.size());
-  for (const auto& hole : overworld.holes()) {
-    if (!hole.deleted && hole.map_id_ == map_id) {
-      census.hole_list.push_back(
-          TailMapEntityRef{hole.entrance_id_, hole.x_, hole.y_, -1, true});
+  // Merged layouts keep the old hole table as an unchanged source. The live
+  // holes are the entrance rows flagged above.
+  if (!overworld.holes_merged_with_entrances()) {
+    for (const auto& hole : overworld.holes()) {
+      if (!hole.deleted && hole.map_id_ == map_id) {
+        census.hole_list.push_back(
+            TailMapEntityRef{hole.entrance_id_, hole.x_, hole.y_, -1, true});
+      }
     }
   }
   census.holes = static_cast<int>(census.hole_list.size());
