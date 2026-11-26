@@ -1093,7 +1093,7 @@ TEST_F(DungeonRoomMetadataUiTest,
   Click("room_kit_switcher");
   DrawFrame();
   EXPECT_NE(logged_text_.find("Wall / Object Kit"), std::string::npos);
-  EXPECT_EQ(cleared_room, -1);
+  EXPECT_TRUE(viewer_.GetActiveGraphicsKitPreview(0).empty());
 }
 
 }  // namespace

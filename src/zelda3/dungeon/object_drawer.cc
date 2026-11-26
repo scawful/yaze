@@ -3609,14 +3609,6 @@ void ObjectDrawer::DrawLargeCanvasObject(const RoomObject& obj,
   }
 }
 
-}  // namespace zelda3
-}  // namespace yaze
-
-std::pair<int, int> yaze::zelda3::ObjectDrawer::CalculateObjectDimensions(
-    const RoomObject& object) {
-  return DimensionService::Get().GetPixelDimensions(object);
-}
-
 namespace {
 
 bool ShouldDrawMissingCustomObjectPlaceholder(
@@ -3662,6 +3654,14 @@ bool ShouldDrawMissingCustomObjectPlaceholder(
 }
 
 }  // namespace
+
+}  // namespace zelda3
+}  // namespace yaze
+
+std::pair<int, int> yaze::zelda3::ObjectDrawer::CalculateObjectDimensions(
+    const RoomObject& object) {
+  return DimensionService::Get().GetPixelDimensions(object);
+}
 
 void yaze::zelda3::ObjectDrawer::DrawCustomObject(
     const RoomObject& obj, gfx::BackgroundBuffer& bg,

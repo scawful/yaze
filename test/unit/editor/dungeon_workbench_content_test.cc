@@ -3984,7 +3984,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
 
   click_place("back_to_inspect");
   EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
-  EXPECT_STREQ(content_.GetSidebarModeIdForTesting(), "objects");
+  EXPECT_STREQ(content_.GetSidebarModeIdForTesting(), "room");
 
   content_.FocusRoomInspector();
   wall_kit.SetCanvasViewer(nullptr);
