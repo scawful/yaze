@@ -829,9 +829,18 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   const auto& scratch_page = scratch_workspace_.current();
   const bool can_save_scratch = scratch_select_active_ || scratch_page.in_use;
 
+  const ImGuiStyle& style = GetStyle();
+  const char* sel_btn = ICON_MD_BOOKMARK_ADD " Selection##PresetFromSel";
+  const char* scratch_btn = ICON_MD_ADD " Scratch##PresetFromScratch";
+  const char* reload_btn = ICON_MD_REFRESH "##ReloadPresets";
+  const float scratch_btn_w =
+      CalcTextSize(ICON_MD_ADD " Scratch").x + style.FramePadding.x * 2.0f;
+  const float reload_btn_w =
+      CalcTextSize(ICON_MD_REFRESH).x + style.FramePadding.x * 2.0f;
+
   {
     gui::DisabledScope disabled(!can_save_selection);
-    if (Button(ICON_MD_BOOKMARK_ADD " Selection##PresetFromSel")) {
+    if (Button(sel_btn)) {
       RequestSavePresetFromSelection();
     }
   }
@@ -842,9 +851,12 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   }
 
   SameLine();
+  if (GetContentRegionAvail().x < scratch_btn_w) {
+    NewLine();
+  }
   {
     gui::DisabledScope disabled(!can_save_scratch);
-    if (Button(ICON_MD_ADD " Scratch##PresetFromScratch")) {
+    if (Button(scratch_btn)) {
       RequestSavePresetFromScratch();
     }
   }
@@ -855,7 +867,10 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   }
 
   SameLine();
-  if (Button(ICON_MD_REFRESH "##ReloadPresets")) {
+  if (GetContentRegionAvail().x < reload_btn_w) {
+    NewLine();
+  }
+  if (Button(reload_btn)) {
     shape_preset_action_status_ = LoadShapePresets();
   }
   if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -863,7 +878,6 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   }
 
   // Scope + search filter
-  const ImGuiStyle& style = GetStyle();
   static constexpr const char* kScopeItems[] = {"All Scopes", "Project",
                                                 "Global"};
   float scope_w = gui::ScaledPx(96.0f);
@@ -946,7 +960,9 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   const auto filtered = shape_presets_.Filtered(
       scope_filter, shape_preset_tag_filter_, shape_preset_search_buf_.data());
   if (filtered.empty()) {
-    TextDisabled(
+    gui::StyleColorGuard disabled_text_guard(
+        ImGuiCol_Text, GetStyleColorVec4(ImGuiCol_TextDisabled));
+    TextWrapped(
         "No matching shape presets.\nRight-drag on the map (or select in "
         "Scratch) and click '+ Selection' / '+ Scratch'.");
     return absl::OkStatus();

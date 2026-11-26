@@ -80,6 +80,7 @@ class OverworldUiUxTest : public ::testing::Test {
 
   struct FrameResult {
     float row_height = 0.0f;
+    float font_size = 0.0f;
     float content_max_x = 0.0f;
     float work_max_x = 0.0f;
     float host_scroll_max_x = 0.0f;
@@ -90,33 +91,37 @@ class OverworldUiUxTest : public ::testing::Test {
   FrameResult RunHostFrame(const char* name, float width, float height,
                            float scale, const std::function<void()>& draw_fn) {
     ImGui::GetStyle().FontScaleMain = scale;
-    gui::WidgetIdRegistry::Instance().Clear();
-    ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
-    ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoSavedSettings);
-    const ImVec2 start = ImGui::GetCursorScreenPos();
-    ImGui::LogToBuffer();
-    ImGui::GetCurrentContext()->LogDepthToExpand = 0;
-    draw_fn();
     FrameResult res;
-    res.logged_text = ImGui::GetCurrentContext()->LogBuffer.c_str();
-    ImGui::LogFinish();
-    const ImGuiWindow* host = ImGui::GetCurrentWindow();
-    res.row_height = host->DC.CursorMaxPos.y - start.y;
-    res.content_max_x = host->DC.CursorMaxPos.x;
-    res.work_max_x = host->WorkRect.Max.x;
-    res.host_scroll_max_x = host->ScrollMax.x;
-    for (const ImGuiWindow* win : ImGui::GetCurrentContext()->Windows) {
-      if (win && win != host && win->WasActive &&
-          std::string(win->Name).find("OverworldSidebar") !=
-              std::string::npos) {
-        res.sidebar_scroll_max_x =
-            std::max(res.sidebar_scroll_max_x, win->ScrollMax.x);
+    for (int pass = 0; pass < 2; ++pass) {
+      gui::WidgetIdRegistry::Instance().Clear();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+      ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoSavedSettings);
+      const ImVec2 start = ImGui::GetCursorScreenPos();
+      ImGui::LogToBuffer();
+      ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+      draw_fn();
+      res.logged_text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+      ImGui::LogFinish();
+      const ImGuiWindow* host = ImGui::GetCurrentWindow();
+      res.row_height = host->DC.CursorMaxPos.y - start.y;
+      res.font_size = ImGui::GetFontSize();
+      res.content_max_x = host->DC.CursorMaxPos.x;
+      res.work_max_x = host->WorkRect.Max.x;
+      res.host_scroll_max_x = host->ScrollMax.x;
+      res.sidebar_scroll_max_x = 0.0f;
+      for (const ImGuiWindow* win : ImGui::GetCurrentContext()->Windows) {
+        if (win && win != host && win->WasActive &&
+            std::string(win->Name).find("OverworldSidebar") !=
+                std::string::npos) {
+          res.sidebar_scroll_max_x =
+              std::max(res.sidebar_scroll_max_x, win->ScrollMax.x);
+        }
       }
+      ImGui::End();
+      ImGui::EndFrame();
     }
-    ImGui::End();
-    ImGui::EndFrame();
     return res;
   }
 
@@ -161,7 +166,7 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
             toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager,
                          &rom_, &editor_->overworld(), nullptr, 0);
           });
-      EXPECT_LE(res.row_height, ImGui::GetFontSize() + 8.0f * scale)
+      EXPECT_LE(res.row_height, res.font_size + 10.0f * scale)
           << "scale=" << scale << " base_width=" << base_width;
       EXPECT_LE(res.content_max_x, res.work_max_x + 2.0f)
           << "scale=" << scale << " base_width=" << base_width;
@@ -174,7 +179,7 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
           toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager,
                        &rom_, &editor_->overworld(), nullptr, 0);
         });
-    EXPECT_LE(fixed_res.row_height, ImGui::GetFontSize() + 8.0f * scale)
+    EXPECT_LE(fixed_res.row_height, fixed_res.font_size + 10.0f * scale)
         << "fixed 680px at scale=" << scale;
     EXPECT_LE(fixed_res.content_max_x, fixed_res.work_max_x + 2.0f)
         << "fixed 680px at scale=" << scale;

@@ -2353,9 +2353,16 @@ void OverworldCanvasRenderer::DrawV3Settings() {
 
   if (asm_version == 0x00 || asm_version == 0xFF || asm_version < 0x03) {
     ImGui::Spacing();
-    ImGui::TextColored(gui::GetWarningColor(),
-                       tr("v3 controls require ZSCustomOverworld v3+"));
-    ImGui::TextDisabled(tr("Apply the v3 patch to enable map-size editing."));
+    {
+      gui::StyleColorGuard warning_guard(ImGuiCol_Text, gui::GetWarningColor());
+      ImGui::TextWrapped("%s", tr("v3 controls require ZSCustomOverworld v3+"));
+    }
+    {
+      gui::StyleColorGuard disabled_guard(
+          ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+      ImGui::TextWrapped("%s",
+                         tr("Apply the v3 patch to enable map-size editing."));
+    }
     return;
   }
 
@@ -2394,9 +2401,13 @@ void OverworldCanvasRenderer::DrawV3Settings() {
   }
 
   ImGui::Spacing();
-  ImGui::TextDisabled(
-      tr("Area-size changes update sibling map relationships for this parent "
-         "map."));
+  {
+    gui::StyleColorGuard disabled_guard(
+        ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped(
+        "%s", tr("Area-size changes update sibling map relationships for this "
+                 "parent map."));
+  }
 }
 
 void OverworldCanvasRenderer::FilterHoveredEntityByMode() {
