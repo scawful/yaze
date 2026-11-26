@@ -1681,8 +1681,20 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         const std::string label = OptionalStringArg(body, "label");
         const std::optional<int> target_map =
             map_id.has_value() ? map_id : area_id;
+        const int focus_targets =
+            (target_map.has_value() ? 1 : 0) + (room_id.has_value() ? 1 : 0) +
+            (!pin_id.empty() ? 1 : 0) + (!world.empty() ? 1 : 0);
         if (map_id.has_value() && area_id.has_value() && *map_id != *area_id) {
           fail(400, "map_id and area_id must match when both are provided");
+        } else if (target_map.has_value() &&
+                   (*target_map < 0 || *target_map > 0xBF)) {
+          fail(400, "map_id must be in 0..191");
+        } else if (room_id.has_value() && (*room_id < 0 || *room_id >= 296)) {
+          fail(400, "room_id must be in 0..295");
+        } else if (focus_targets > 1) {
+          fail(400,
+               "atlas.focus accepts only one of map_id, room_id, pin_id, or "
+               "world");
         } else if (open_oracle_panel("oracle.world_atlas", focus)) {
           AtlasFocusRequest req;
           req.beat_id = beat_id;
