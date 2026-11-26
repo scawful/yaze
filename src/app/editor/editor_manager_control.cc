@@ -177,12 +177,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                   name = "opted_in_only";
                   break;
               }
-              return json{{"state", name},
-                          {"detected", status.detected()},
-                          {"opted_in", status.opted_in},
-                          {"detected_in_rom", status.detected_in_rom},
-                          {"detected_in_project", status.detected_in_project},
-                          {"evidence", status.evidence}};
+              return json{
+                  {"state", name},
+                  {"detected", status.detected()},
+                  {"opted_in", status.opted_in},
+                  {"detected_in_rom", status.detected_in_rom},
+                  {"detected_in_output_rom", status.detected_in_output_rom},
+                  {"detected_in_project", status.detected_in_project},
+                  {"evidence", status.evidence}};
             };
         response["opted_in_tier"] =
             project::CapabilityTierName(report.opted_in_tier);
@@ -191,6 +193,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["active_rom_path"] = report.active_rom_path;
         response["output_rom_path"] = report.output_rom_path;
         response["object32_compiled_in_rom"] = report.object32_compiled_in_rom;
+        response["object32_compiled_in_output_rom"] =
+            report.object32_compiled_in_output_rom;
         response["object32_detected_slots"] = report.object32_detected_slots;
         response["has_unopted_detected_expansions"] =
             report.HasUnoptedDetectedExpansions();
