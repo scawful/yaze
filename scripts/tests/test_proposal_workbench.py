@@ -62,6 +62,13 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertIn("--room=37", plan["argv"])
         self.assertIn("--graphics_entrance=49", plan["argv"])
         self.assertIn("--editor=Dungeon", plan["argv"])
+        self.assertIn("--startup_welcome=hide", plan["argv"])
+        self.assertIn("--startup_dashboard=hide", plan["argv"])
+        self.assertIn("--startup_sidebar=hide", plan["argv"])
+        self.assertIn("--open_panels=dungeon.object_selector,proposal.workbench",
+                      plan["argv"])
+        self.assertNotIn("--open_panels=dungeon.workbench,proposal.workbench",
+                         plan["argv"])
         self.assertNotIn("--map=37", plan["argv"])
         self.assertEqual(workbench.feedback(self.out)["domain"], "dungeon")
 

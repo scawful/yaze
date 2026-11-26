@@ -5,6 +5,7 @@
 #include <system_error>
 
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -97,6 +98,20 @@ void ProposalWorkspacePanel::PollQueue(bool force) {
       [](const auto& a, const auto& b) { return a.updated_at > b.updated_at; });
 }
 
+void ProposalWorkspacePanel::OnOpen() {
+  if (on_open_) {
+    on_open_();
+  }
+}
+
+float ProposalWorkspacePanel::GetPreferredWidth() const {
+  return gui::ScaledPx(360.0f);
+}
+
+float ProposalWorkspacePanel::GetPreferredHeight() const {
+  return gui::ScaledPx(480.0f);
+}
+
 void ProposalWorkspacePanel::Draw(bool* p_open) {
   (void)p_open;
   if (characters_ && characters_() &&
@@ -176,17 +191,58 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
 
   PollQueue();
 
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto button_width = [&](const char* label) {
+    return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2.0f;
+  };
+  const auto same_line_if_fits = [&](float next_width) {
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + next_width <=
+        row_right) {
+      ImGui::SameLine();
+    }
+  };
+
   ImGui::TextUnformatted(workspace_.proposal_id.c_str());
   ImGui::TextDisabled("%s %03X",
                       workspace_.domain == "dungeon" ? "Room" : "Map",
                       workspace_.target);
   if (ImGui::Button("Edit target"))
     edit_(workspace_);
-  ImGui::SameLine();
+  same_line_if_fits(button_width("Save draft"));
   if (ImGui::Button("Save draft")) {
     const auto status = save_();
     result_ = status.ok() ? "Draft saved." : std::string(status.message());
     result_is_error_ = !status.ok();
+  }
+  if (workspace_.domain == "dungeon" && set_dungeon_workbench_) {
+    const bool full_workbench =
+        is_dungeon_workbench_ ? is_dungeon_workbench_() : false;
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Layout");
+    const char* mode_label =
+        full_workbench ? "Lightweight Frame" : "Full Workbench";
+    same_line_if_fits(button_width(mode_label));
+    if (ImGui::Button(mode_label)) {
+      set_dungeon_workbench_(workspace_, !full_workbench);
+    }
+    ImGui::SetItemTooltip(
+        "%s",
+        full_workbench
+            ? "Switch to lightweight modular room canvas and object selector"
+            : "Switch to the full integrated Dungeon Workbench");
+    if (!full_workbench && toggle_objects_) {
+      const bool objects_open = is_objects_open_ ? is_objects_open_() : false;
+      same_line_if_fits(button_width("Objects"));
+      if (gui::ToggleButton("Objects", objects_open)) {
+        toggle_objects_();
+      }
+      ImGui::SetItemTooltip("%s", objects_open
+                                      ? "Hide Object Selector"
+                                      : "Show and focus Object Selector");
+    }
   }
   if (workspace_.unbound_references > 0) {
     ImGui::TextWrapped(
@@ -228,7 +284,7 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
           result_is_error_ = true;
         }
       }
-      ImGui::SameLine();
+      same_line_if_fits(button_width("Open proposal..."));
     }
     if (ImGui::Button("Open proposal...")) {
       const auto opened = open_();
@@ -241,11 +297,13 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
       ImGui::TextDisabled("No other active proposals in queue.");
     } else if (open_queued_) {
       std::optional<core::ProposalQueueEntry> pending_open;
+      const float padding_y =
+          style.WindowPadding.y * 2.0f + gui::ScaledPx(2.0f);
       const float list_height =
           std::min(ImGui::GetTextLineHeightWithSpacing() * 6.5f,
                    ImGui::GetTextLineHeightWithSpacing() *
                            static_cast<float>(queue_rows_.size()) +
-                       ImGui::GetStyle().WindowPadding.y * 2.0f);
+                       padding_y);
       if (ImGui::BeginChild("##other-proposals", ImVec2(0, list_height),
                             ImGuiChildFlags_Borders)) {
         for (const auto& entry : queue_rows_) {
@@ -263,6 +321,9 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
           }
           if (ImGui::Selectable(label.c_str(), current) && !current) {
             pending_open = entry;
+          }
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetItemTooltip("%s", label.c_str());
           }
           ImGui::PopID();
           ImGui::PopID();

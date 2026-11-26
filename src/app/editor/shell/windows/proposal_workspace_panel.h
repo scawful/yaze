@@ -30,13 +30,23 @@ class ProposalWorkspacePanel : public WindowContent {
   using OpenQueuedEntry =
       std::function<absl::Status(const core::ProposalQueueEntry&)>;
   using OpenInbox = std::function<absl::Status(const core::ProposalWorkspace&)>;
+  using OnOpenCallback = std::function<void()>;
+  using IsDungeonWorkbenchActive = std::function<bool()>;
+  using SetDungeonWorkbenchMode =
+      std::function<void(const core::ProposalWorkspace&, bool)>;
+  using IsDungeonObjectSelectorOpen = std::function<bool()>;
+  using ToggleDungeonObjectSelector = std::function<void()>;
   ProposalWorkspacePanel(ProjectPath path, SaveDraft save, EditTarget edit,
                          OpenProposal open,
                          std::function<bool()> characters = {},
                          SetPinned set_pinned = {},
                          ResolveQueueDir resolve_queue_dir = {},
                          OpenQueuedEntry open_queued = {},
-                         OpenInbox open_inbox = {})
+                         OpenInbox open_inbox = {}, OnOpenCallback on_open = {},
+                         IsDungeonWorkbenchActive is_dungeon_workbench = {},
+                         SetDungeonWorkbenchMode set_dungeon_workbench = {},
+                         IsDungeonObjectSelectorOpen is_objects_open = {},
+                         ToggleDungeonObjectSelector toggle_objects = {})
       : project_path_(std::move(path)),
         save_(std::move(save)),
         edit_(std::move(edit)),
@@ -45,7 +55,12 @@ class ProposalWorkspacePanel : public WindowContent {
         set_pinned_(std::move(set_pinned)),
         resolve_queue_dir_(std::move(resolve_queue_dir)),
         open_queued_(std::move(open_queued)),
-        open_inbox_(std::move(open_inbox)) {}
+        open_inbox_(std::move(open_inbox)),
+        on_open_(std::move(on_open)),
+        is_dungeon_workbench_(std::move(is_dungeon_workbench)),
+        set_dungeon_workbench_(std::move(set_dungeon_workbench)),
+        is_objects_open_(std::move(is_objects_open)),
+        toggle_objects_(std::move(toggle_objects)) {}
   std::string GetId() const override { return "proposal.workbench"; }
   std::string GetDisplayName() const override { return "Proposal"; }
   std::string GetIcon() const override { return ICON_MD_EDIT; }
@@ -57,8 +72,9 @@ class ProposalWorkspacePanel : public WindowContent {
   WindowPresentationPolicy GetPresentationPolicy() const override {
     return WindowPresentationPolicy::OptionalPopOut();
   }
-  float GetPreferredWidth() const override { return 360.0f; }
-  float GetPreferredHeight() const override { return 480.0f; }
+  float GetPreferredWidth() const override;
+  float GetPreferredHeight() const override;
+  void OnOpen() override;
   void Draw(bool* p_open) override;
 
  private:
@@ -72,6 +88,11 @@ class ProposalWorkspacePanel : public WindowContent {
   ResolveQueueDir resolve_queue_dir_;
   OpenQueuedEntry open_queued_;
   OpenInbox open_inbox_;
+  OnOpenCallback on_open_;
+  IsDungeonWorkbenchActive is_dungeon_workbench_;
+  SetDungeonWorkbenchMode set_dungeon_workbench_;
+  IsDungeonObjectSelectorOpen is_objects_open_;
+  ToggleDungeonObjectSelector toggle_objects_;
   std::string loaded_project_;
   std::string error_;
   std::string result_;

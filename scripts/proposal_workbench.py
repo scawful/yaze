@@ -477,7 +477,7 @@ def launch_plan(root, executable):
     if data["domain"] == "dungeon":
         flags += [f"--room={data['target']}",
                   f"--graphics_entrance={data['graphics_entrance_slot']}",
-                  "--open_panels=dungeon.workbench,proposal.workbench"]
+                  "--open_panels=dungeon.object_selector,proposal.workbench"]
     else:
         flags += [f"--map={data['target']}", "--open_panels=proposal.workbench"]
     return {"argv": flags, "env": {"YAZE_APP_DATA_DIR": str(root.resolve() / "app-data")},

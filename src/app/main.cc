@@ -593,7 +593,7 @@ int main(int argc, char** argv) {
     config.sidebar_mode = yaze::StartupVisibility::kHide;
     config.open_panels = {"proposal.workbench"};
     if (proposal->domain == "dungeon")
-      config.open_panels.push_back("dungeon.workbench");
+      config.open_panels.push_back("dungeon.object_selector");
   }
   if (config.graphics_entrance < -1 ||
       config.graphics_entrance >= yaze::zelda3::kNumDungeonEntranceSlots ||

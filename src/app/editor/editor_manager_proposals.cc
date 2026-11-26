@@ -6,8 +6,10 @@
 #include <limits>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/str_format.h"
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/agent/review_board.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/layout/layout_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/shell/windows/proposal_document.h"
@@ -38,11 +40,91 @@ AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
   config.graphics_entrance = proposal.graphics_entrance_slot;
   config.welcome_mode = StartupVisibility::kHide;
   config.dashboard_mode = StartupVisibility::kHide;
+  config.sidebar_mode = StartupVisibility::kHide;
   config.open_panels = {"proposal.workbench"};
   if (proposal.domain == "dungeon") {
-    config.open_panels.push_back("dungeon.workbench");
+    config.open_panels.push_back("dungeon.object_selector");
   }
   return config;
+}
+
+std::optional<core::ProposalWorkspace> LoadActiveProposalWorkspace(
+    const EditorManager& manager) {
+  const auto* project = manager.GetCurrentProject();
+  if (!project || !core::IsProposalDraftProject(project->filepath)) {
+    return std::nullopt;
+  }
+  const auto root =
+      std::filesystem::path(project->filepath).parent_path().parent_path();
+  auto loaded = core::LoadProposalWorkspace(root);
+  if (!loaded.ok()) {
+    return std::nullopt;
+  }
+  return *loaded;
+}
+
+void SetDungeonProposalLayoutMode(EditorManager& manager,
+                                  const core::ProposalWorkspace& proposal,
+                                  bool full_workbench) {
+  if (proposal.domain != "dungeon") {
+    return;
+  }
+  if (!manager.EnsureEditorAssetsLoaded(EditorType::kDungeon).ok()) {
+    return;
+  }
+  manager.SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true,
+                         /*from_dialog=*/true);
+  auto* editors = manager.GetCurrentEditorSet();
+  auto* dungeon_editor =
+      editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+              : nullptr;
+  if (!dungeon_editor || proposal.target < 0 ||
+      proposal.target >= dungeon_editor->TotalRoomCount()) {
+    return;
+  }
+
+  auto& windows = manager.window_manager();
+  const size_t sid = manager.GetCurrentSessionId();
+  const std::string room_panel_id =
+      absl::StrFormat("dungeon.room_%d", proposal.target);
+
+  dungeon_editor->SelectWorkspaceRoom(proposal.target);
+  if (proposal.graphics_entrance_slot >= 0) {
+    dungeon_editor->SetGraphicsPreviewEntrance(proposal.graphics_entrance_slot);
+  }
+
+  if (full_workbench) {
+    dungeon_editor->SetWorkbenchWorkflowMode(true, /*show_toast=*/false);
+    if (!windows.IsWindowPinned(sid, DungeonEditorV2::kObjectSelectorId)) {
+      windows.CloseWindow(sid, DungeonEditorV2::kObjectSelectorId);
+    }
+    if (!windows.IsWindowPinned(sid, room_panel_id)) {
+      windows.CloseWindow(sid, room_panel_id);
+    }
+  } else {
+    // Coordinator swaps this inline modular sequence to
+    // dungeon_editor->OpenModularRoomWorkspace(proposal.target,
+    //                                          /*lightweight=*/true)
+    // during integration.
+    dungeon_editor->SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
+    windows.CloseWindow(sid, "dungeon.workbench");
+    windows.CloseWindow(sid, DungeonEditorV2::kRoomMatrixId);
+    windows.CloseWindow(sid, "dungeon.entrance_properties");
+    windows.OpenWindow(sid, room_panel_id);
+    windows.OpenWindow(sid, DungeonEditorV2::kObjectSelectorId);
+    dungeon_editor->SelectWorkspaceRoom(proposal.target);
+    if (ImGui::GetCurrentContext() != nullptr &&
+        ImGui::GetCurrentContext()->WithinFrameScope) {
+      dungeon_editor->FocusRoom(proposal.target);
+    }
+  }
+
+  if (windows.OpenWindow(sid, "proposal.workbench")) {
+    windows.SetWindowPinned(sid, "proposal.workbench", true);
+    if (!windows.IsWindowPoppedOut(sid, "proposal.workbench")) {
+      windows.PopOutWindow(sid, "proposal.workbench");
+    }
+  }
 }
 absl::StatusOr<std::string> ReadDocument(const std::filesystem::path& path,
                                          std::uintmax_t limit) {
@@ -377,6 +459,9 @@ absl::Status EditorManager::OpenProposalDraft(
   window_manager_.CloseWindow(outgoing_session, "proposal.inbox");
   window_manager_.CloseWindow(GetCurrentSessionId(), "proposal.inbox");
   ProcessStartupActions(ProposalStartup(*draft));
+  if (draft->domain == "dungeon") {
+    SetDungeonProposalLayoutMode(*this, *draft, /*full_workbench=*/false);
+  }
   return absl::OkStatus();
 }
 
@@ -519,58 +604,113 @@ void EditorManager::InitializeProposalWorkspace() {
     agent->SetCharacterProposalCallback([this](const std::string& path) {
       return ReviewCharacterPacket(util::LoadFile(path));
     });
-  window_manager_.RegisterWindowContent(
-      std::make_unique<ProposalWorkspacePanel>(
-          [this]() { return current_project_.filepath; },
-          [this]() { return SaveProposalDraft(); },
-          [this](const core::ProposalWorkspace& proposal) {
-            ProcessStartupActions(ProposalStartup(proposal));
-          },
-          [this]() -> absl::Status {
-            const auto selected = util::FileDialogWrapper::ShowOpenFileDialog(
-                util::FileDialogOptions{{{"Proposal packet", "json"}}});
-            if (selected.empty())
-              return absl::CancelledError("Open cancelled");
-            const auto bytes = util::LoadFile(selected);
-            const auto packet = nlohmann::json::parse(bytes, nullptr, false);
-            if (packet.is_object() && packet.value("schema", std::string{}) ==
-                                          core::kActorProposalSchema)
-              return ReviewCharacterPacket(bytes);
-            if (std::filesystem::path(selected).filename() != "proposal.json")
-              return absl::InvalidArgumentError(
-                  "Select the proposal.json packet");
-            return OpenProposalDraft(
-                std::filesystem::path(selected).parent_path());
-          },
-          [this]() {
-            auto* set = GetCurrentEditorSet();
-            auto* sprite =
-                set ? static_cast<SpriteEditor*>(
-                          set->GetExistingEditor(EditorType::kSprite))
-                    : nullptr;
-            return sprite && sprite->actor_review().Draw(*sprite, *this);
-          },
-          [this](bool pinned) {
-            window_manager_.SetWindowPinned(GetCurrentSessionId(),
-                                            "proposal.workbench", pinned);
-          },
-          [this](const core::ProposalWorkspace& workspace) {
-            return ResolveProposalQueueOwner(workspace).queue_dir;
-          },
-          [this](const core::ProposalQueueEntry& entry) {
-            if (entry.kind == "workbench") {
-              return OpenProposalDraft(entry.packet_path);
-            }
-            const auto root = std::filesystem::path(current_project_.filepath)
-                                  .parent_path()
-                                  .parent_path();
-            auto ws = core::LoadProposalWorkspace(root);
-            return ws.ok() ? OpenQueuedProposalFromWorkbench(*ws, entry)
-                           : OpenQueuedProposal(entry);
-          },
-          [this](const core::ProposalWorkspace& workspace) {
-            return OpenProposalInboxForWorkspace(workspace);
-          }));
+  window_manager_.RegisterWindowContent(std::make_unique<
+                                        ProposalWorkspacePanel>(
+      [this]() { return current_project_.filepath; },
+      [this]() { return SaveProposalDraft(); },
+      [this](const core::ProposalWorkspace& proposal) {
+        ProcessStartupActions(ProposalStartup(proposal));
+        if (proposal.domain == "dungeon") {
+          SetDungeonProposalLayoutMode(*this, proposal,
+                                       /*full_workbench=*/false);
+        }
+      },
+      [this]() -> absl::Status {
+        const auto selected = util::FileDialogWrapper::ShowOpenFileDialog(
+            util::FileDialogOptions{{{"Proposal packet", "json"}}});
+        if (selected.empty())
+          return absl::CancelledError("Open cancelled");
+        const auto bytes = util::LoadFile(selected);
+        const auto packet = nlohmann::json::parse(bytes, nullptr, false);
+        if (packet.is_object() &&
+            packet.value("schema", std::string{}) == core::kActorProposalSchema)
+          return ReviewCharacterPacket(bytes);
+        if (std::filesystem::path(selected).filename() != "proposal.json")
+          return absl::InvalidArgumentError("Select the proposal.json packet");
+        return OpenProposalDraft(std::filesystem::path(selected).parent_path());
+      },
+      [this]() {
+        auto* set = GetCurrentEditorSet();
+        auto* sprite = set ? static_cast<SpriteEditor*>(
+                                 set->GetExistingEditor(EditorType::kSprite))
+                           : nullptr;
+        return sprite && sprite->actor_review().Draw(*sprite, *this);
+      },
+      [this](bool pinned) {
+        window_manager_.SetWindowPinned(GetCurrentSessionId(),
+                                        "proposal.workbench", pinned);
+      },
+      [this](const core::ProposalWorkspace& workspace) {
+        return ResolveProposalQueueOwner(workspace).queue_dir;
+      },
+      [this](const core::ProposalQueueEntry& entry) {
+        if (entry.kind == "workbench") {
+          return OpenProposalDraft(entry.packet_path);
+        }
+        const auto root = std::filesystem::path(current_project_.filepath)
+                              .parent_path()
+                              .parent_path();
+        auto ws = core::LoadProposalWorkspace(root);
+        return ws.ok() ? OpenQueuedProposalFromWorkbench(*ws, entry)
+                       : OpenQueuedProposal(entry);
+      },
+      [this](const core::ProposalWorkspace& workspace) {
+        return OpenProposalInboxForWorkspace(workspace);
+      },
+      [this]() {
+        if (const auto proposal = LoadActiveProposalWorkspace(*this);
+            proposal && proposal->domain == "dungeon") {
+          SetDungeonProposalLayoutMode(*this, *proposal,
+                                       /*full_workbench=*/false);
+        }
+      },
+      [this]() {
+        auto* editors = GetCurrentEditorSet();
+        auto* dungeon =
+            editors
+                ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+                : nullptr;
+        return dungeon ? dungeon->IsWorkbenchWorkflowEnabled()
+                       : window_manager_.IsWindowOpen(GetCurrentSessionId(),
+                                                      "dungeon.workbench");
+      },
+      [this](const core::ProposalWorkspace& workspace, bool full_workbench) {
+        const size_t sid = GetCurrentSessionId();
+        const std::string room_panel_id =
+            absl::StrFormat("dungeon.room_%d", workspace.target);
+        const bool needs_room_registration =
+            !full_workbench &&
+            window_manager_.GetWindowDescriptor(sid, room_panel_id) == nullptr;
+        if (needs_room_registration && ImGui::GetCurrentContext() != nullptr &&
+            ImGui::GetCurrentContext()->WithinFrameScope) {
+          QueueDeferredAction([this, workspace, full_workbench]() {
+            SetDungeonProposalLayoutMode(*this, workspace, full_workbench);
+          });
+          return;
+        }
+        SetDungeonProposalLayoutMode(*this, workspace, full_workbench);
+      },
+      [this]() {
+        return window_manager_.IsWindowOpen(GetCurrentSessionId(),
+                                            DungeonEditorV2::kObjectSelectorId);
+      },
+      [this]() {
+        const size_t sid = GetCurrentSessionId();
+        if (window_manager_.IsWindowOpen(sid,
+                                         DungeonEditorV2::kObjectSelectorId)) {
+          window_manager_.CloseWindow(sid, DungeonEditorV2::kObjectSelectorId);
+          return;
+        }
+        if (window_manager_.OpenWindow(sid,
+                                       DungeonEditorV2::kObjectSelectorId) &&
+            ImGui::GetCurrentContext() != nullptr) {
+          const std::string title = window_manager_.GetWorkspaceWindowName(
+              sid, DungeonEditorV2::kObjectSelectorId);
+          if (!title.empty()) {
+            ImGui::SetWindowFocus(title.c_str());
+          }
+        }
+      }));
 }
 
 void EditorManager::OpenProposalWorkbench() {
@@ -584,6 +724,10 @@ void EditorManager::OpenProposalWorkbench() {
   window_manager_.SetWindowPinned(session_id, "proposal.workbench", is_draft);
   if (is_draft) {
     window_manager_.PopOutWindow(session_id, "proposal.workbench");
+    if (const auto proposal = LoadActiveProposalWorkspace(*this);
+        proposal && proposal->domain == "dungeon") {
+      SetDungeonProposalLayoutMode(*this, *proposal, /*full_workbench=*/false);
+    }
   }
 }
 

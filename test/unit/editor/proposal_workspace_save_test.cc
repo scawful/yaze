@@ -231,8 +231,14 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   config.sidebar_mode = StartupVisibility::kHide;
   config.open_panels = {"proposal.workbench"};
   if (editor == "Dungeon") {
+    auto packet = json::parse(std::ifstream(root_ / "proposal.json"));
+    packet["domain"] = "dungeon";
+    packet["target"] = 0x25;
+    packet["graphics_entrance_slot"] = 0x25;
+    Write("proposal.json", packet.dump());
     config.jump_to_room = 0x25;
-    config.open_panels.push_back("dungeon.workbench");
+    config.graphics_entrance = 0x25;
+    config.open_panels.push_back("dungeon.object_selector");
   } else {
     config.jump_to_map = 0xA0;
   }
@@ -241,6 +247,13 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   auto& windows = manager_->window_manager();
   const size_t session = manager_->GetCurrentSessionId();
   ASSERT_TRUE(windows.IsWindowOpen(session, "proposal.workbench"));
+  if (editor == "Dungeon") {
+    EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.workbench"));
+    EXPECT_TRUE(windows.IsWindowOpen(session, "dungeon.object_selector"));
+    EXPECT_TRUE(windows.IsWindowOpen(session, "dungeon.room_37"));
+    EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.room_matrix"));
+    EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.entrance_properties"));
+  }
   // Deferred editor activation leaves the target editor's category active.
   windows.SetActiveCategory(editor, /*notify=*/false);
 
@@ -262,6 +275,10 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   EXPECT_TRUE(window->Active) << name;
   EXPECT_TRUE(windows.IsWindowPinned(session, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPoppedOut(session, "proposal.workbench"));
+  if (editor == "Dungeon") {
+    EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.workbench"));
+    EXPECT_TRUE(windows.IsWindowOpen(session, "dungeon.object_selector"));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(TargetEditors, ProposalStartupPanelTest,
@@ -409,14 +426,112 @@ TEST_F(ProposalWorkspaceSaveTest,
   ASSERT_NE(dungeon, nullptr);
   EXPECT_EQ(dungeon->current_room_id(), 0x36);
   const size_t draft_sid = manager_->GetCurrentSessionId();
+  EXPECT_FALSE(dungeon->IsWorkbenchWorkflowEnabled());
   EXPECT_FALSE(
       manager_->window_manager().IsWindowOpen(owner_sid, "proposal.inbox"));
+  EXPECT_FALSE(
+      manager_->window_manager().IsWindowOpen(draft_sid, "dungeon.workbench"));
+  EXPECT_FALSE(manager_->window_manager().IsWindowOpen(draft_sid,
+                                                       "dungeon.room_matrix"));
+  EXPECT_FALSE(manager_->window_manager().IsWindowOpen(
+      draft_sid, "dungeon.entrance_properties"));
+  EXPECT_TRUE(
+      manager_->window_manager().IsWindowOpen(draft_sid, "dungeon.room_54"));
+  EXPECT_TRUE(manager_->window_manager().IsWindowOpen(
+      draft_sid, "dungeon.object_selector"));
   EXPECT_TRUE(
       manager_->window_manager().IsWindowOpen(draft_sid, "proposal.workbench"));
   EXPECT_TRUE(manager_->window_manager().IsWindowPinned(draft_sid,
                                                         "proposal.workbench"));
   EXPECT_TRUE(manager_->window_manager().IsWindowPoppedOut(
       draft_sid, "proposal.workbench"));
+}
+
+TEST_F(ProposalWorkspaceSaveTest,
+       DungeonProposalTogglesBetweenLightweightFrameAndFullWorkbench) {
+  auto packet = json::parse(std::ifstream(root_ / "proposal.json"));
+  packet["domain"] = "dungeon";
+  packet["target"] = 0x36;
+  packet["graphics_entrance_slot"] = 0x25;
+  Write("proposal.json", packet.dump());
+
+  auto& windows = manager_->window_manager();
+  const size_t sid = manager_->GetCurrentSessionId();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 800);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  ImGui::NewFrame();
+  manager_->OpenProposalWorkbench();
+  ImGui::Render();
+
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  EXPECT_EQ(dungeon->current_room_id(), 0x36);
+  EXPECT_FALSE(dungeon->IsWorkbenchWorkflowEnabled());
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.workbench"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_matrix"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.entrance_properties"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.room_54"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    windows.DrawVisibleWindows();
+    ImGui::Render();
+  };
+
+  for (const float scale : {0.9f, 1.0f, 1.25f, 1.5f}) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    draw();
+  }
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  draw();
+
+  const auto* descriptor =
+      windows.GetWindowDescriptor(sid, "proposal.workbench");
+  ASSERT_NE(descriptor, nullptr);
+  const auto window_name = windows.GetWorkspaceWindowName(*descriptor);
+  ImGuiWindow* proposal_window = ImGui::FindWindowByName(window_name.c_str());
+  ASSERT_NE(proposal_window, nullptr) << window_name;
+  EXPECT_TRUE(proposal_window->Active) << window_name;
+
+  // Quick Objects toggle hides and reopens dungeon.object_selector.
+  ImGui::ActivateItemByID(proposal_window->GetID("Objects"));
+  draw();
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  ImGui::ActivateItemByID(proposal_window->GetID("Objects"));
+  draw();
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+
+  // Toggle to Full Workbench.
+  ImGui::ActivateItemByID(proposal_window->GetID("Full Workbench"));
+  draw();
+  EXPECT_TRUE(dungeon->IsWorkbenchWorkflowEnabled());
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.workbench"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_54"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+
+  // Toggle back to Lightweight Frame.
+  ImGui::ActivateItemByID(proposal_window->GetID("Lightweight Frame"));
+  draw();
+  EXPECT_FALSE(dungeon->IsWorkbenchWorkflowEnabled());
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.workbench"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_matrix"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.entrance_properties"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.room_54"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
 }
 
 TEST_F(ProposalWorkspaceSaveTest, DifferentActiveRomRefusesBeforeWriting) {

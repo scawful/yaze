@@ -547,9 +547,10 @@ void ProposalInboxPanel::Draw(bool*) {
   }
   const float add_width = ImGui::CalcTextSize("Add private ROM…").x +
                           ImGui::GetStyle().FramePadding.x * 2;
-  ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x -
-                                              add_width -
-                                              ImGui::GetStyle().ItemSpacing.x));
+  ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 4.5f,
+                                   ImGui::GetContentRegionAvail().x -
+                                       add_width -
+                                       ImGui::GetStyle().ItemSpacing.x));
   ImGui::InputTextWithHint("##proposal-search", "Find a proposal…", &search_);
   ImGui::SameLine();
   DrawAddRom();

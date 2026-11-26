@@ -16,6 +16,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
+#include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui_internal.h"
 #include "util/macro.h"
@@ -443,6 +444,7 @@ void EditorManager::SaveProjectViewsOnExit() {
   const auto owner =
       std::make_pair(GetCurrentSessionId(), current_project_.filepath);
   if (!current_project_.project_opened() ||
+      core::IsProposalDraftProject(current_project_.filepath) ||
       !user_settings_.prefs().restore_last_session ||
       !project_views_.contains(owner)) {
     return;
@@ -520,6 +522,10 @@ void EditorManager::RestoreProjectViews() {
       std::make_pair(GetCurrentSessionId(), current_project_.filepath);
   if (project_views_.contains(owner))
     return;
+  if (core::IsProposalDraftProject(current_project_.filepath)) {
+    project_views_.try_emplace(owner);
+    return;
+  }
   auto path = WorkspaceViewPath(current_project_);
   if (!path.ok())
     return;
