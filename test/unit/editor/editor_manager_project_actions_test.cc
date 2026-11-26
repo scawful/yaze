@@ -5844,6 +5844,27 @@ TEST_F(EditorControlRomSwapTest,
   ExpectUnchanged();
 }
 
+TEST_F(EditorControlRomSwapTest, ProjectCapabilitiesReportsTheOpenProject) {
+  const auto rom_before = manager_->GetCurrentRom()->vector();
+  const auto report = Execute({{"command", "project.capabilities"}});
+  ASSERT_EQ(report["http_status"], 200) << report.dump();
+  EXPECT_FALSE(report["opted_in_tier"].get<std::string>().empty());
+  EXPECT_FALSE(report["effective_tier"].get<std::string>().empty());
+  const char* keys[] = {"custom_overworld",         "special_world_expansion",
+                        "expanded_graphics_sheets", "expanded_entrances",
+                        "expanded_transports",      "compiled_wall_kits",
+                        "custom_objects",           "dungeon_collision",
+                        "water_fill_zones"};
+  for (const char* key : keys) {
+    const auto& item = report["capabilities"].at(key);
+    const auto state = item["state"].get<std::string>();
+    EXPECT_TRUE(state == "not_detected" || state == "detected" ||
+                state == "active" || state == "opted_in_only")
+        << key << " " << item.dump();
+  }
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before);
+}
+
 TEST_F(EditorControlRomSwapTest, GraphicsFormSelectKeepsRomOnBadIndex) {
   // The swap fixture is 512 KiB, which ends before the bank $1B palette
   // records. A 1 MiB sheet ROM reaches those records, so form 0 has to select

@@ -154,6 +154,60 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     };
     if (command == "status") {
       // Read-only; usable before a ROM is opened.
+    } else if (command == "project.capabilities") {
+      if (!current_project_.project_opened()) {
+        fail(409, "No project opened");
+      } else {
+        const auto report = project::InspectProjectCapabilities(
+            current_project_, GetCurrentRom());
+        const auto capability =
+            [](const project::DetectedCapabilityStatus& status) {
+              const char* name = "not_detected";
+              switch (status.state()) {
+                case project::CapabilityState::kNotDetected:
+                  name = "not_detected";
+                  break;
+                case project::CapabilityState::kDetectedInProjectOrOutputRom:
+                  name = "detected";
+                  break;
+                case project::CapabilityState::kActive:
+                  name = "active";
+                  break;
+                case project::CapabilityState::kOptedInOnly:
+                  name = "opted_in_only";
+                  break;
+              }
+              return json{{"state", name},
+                          {"detected", status.detected()},
+                          {"opted_in", status.opted_in},
+                          {"detected_in_rom", status.detected_in_rom},
+                          {"detected_in_project", status.detected_in_project},
+                          {"evidence", status.evidence}};
+            };
+        response["opted_in_tier"] =
+            project::CapabilityTierName(report.opted_in_tier);
+        response["effective_tier"] =
+            project::CapabilityTierName(report.effective_tier);
+        response["active_rom_path"] = report.active_rom_path;
+        response["output_rom_path"] = report.output_rom_path;
+        response["object32_compiled_in_rom"] = report.object32_compiled_in_rom;
+        response["object32_detected_slots"] = report.object32_detected_slots;
+        response["has_unopted_detected_expansions"] =
+            report.HasUnoptedDetectedExpansions();
+        response["capabilities"] = {
+            {"custom_overworld", capability(report.custom_overworld)},
+            {"special_world_expansion",
+             capability(report.special_world_expansion)},
+            {"expanded_graphics_sheets",
+             capability(report.expanded_graphics_sheets)},
+            {"expanded_entrances", capability(report.expanded_entrances)},
+            {"expanded_transports", capability(report.expanded_transports)},
+            {"compiled_wall_kits", capability(report.compiled_wall_kits)},
+            {"custom_objects", capability(report.custom_objects)},
+            {"dungeon_collision", capability(report.dungeon_collision)},
+            {"water_fill_zones", capability(report.water_fill_zones)},
+        };
+      }
     } else if (command == "project.open") {
       const auto path = path_argument();
       const auto extension = std::filesystem::path(path).extension();
