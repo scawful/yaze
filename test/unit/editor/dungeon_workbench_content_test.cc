@@ -4313,11 +4313,12 @@ TEST_F(DungeonWorkbenchResetUiTest,
   const bool prev_workbench = core::FeatureFlags::get().dungeon.kUseWorkbench;
   core::FeatureFlags::get().dungeon.kUseWorkbench = true;
   auto& io = ImGui::GetIO();
-  const float prev_font_scale = io.FontGlobalScale;
+  auto& style = ImGui::GetStyle();
+  const float prev_font_scale = style.FontScaleMain;
   const ImGuiConfigFlags prev_config_flags = io.ConfigFlags;
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   absl::Cleanup cleanup = [&] {
-    io.FontGlobalScale = prev_font_scale;
+    style.FontScaleMain = prev_font_scale;
     io.ConfigFlags = prev_config_flags;
     core::FeatureFlags::get().dungeon.kUseWorkbench = prev_workbench;
     gfx::Arena::Get().ClearTextureQueue();
@@ -4350,7 +4351,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
 
   int workbench_callbacks = 0;
   for (const float scale : {0.9f, 1.0f, 1.5f}) {
-    io.FontGlobalScale = scale;
+    style.FontScaleMain = scale;
 
     // Docked host draws Pop Out alongside Objects, Tools, Fit, Full Workbench.
     ImGui::NewFrame();
@@ -4416,9 +4417,10 @@ TEST_F(DungeonWorkbenchResetUiTest,
 TEST_F(DungeonWorkbenchResetUiTest,
        ModularWindowsAndAuthoringPopOutScaleAcrossUiScales) {
   auto& io = ImGui::GetIO();
-  const float prev_font_scale = io.FontGlobalScale;
+  auto& style = ImGui::GetStyle();
+  const float prev_font_scale = style.FontScaleMain;
   absl::Cleanup restore_scale = [&] {
-    io.FontGlobalScale = prev_font_scale;
+    style.FontScaleMain = prev_font_scale;
   };
 
   FakeWorkbenchToolContent object_selector("dungeon.object_selector");
@@ -4442,12 +4444,12 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_EQ(popped_window, "dungeon.object_selector");
 
   for (const float scale : {0.9f, 1.0f, 1.5f}) {
-    io.FontGlobalScale = scale;
-    const float pane_w = 23.0f * ImGui::GetFontSize();
+    style.FontScaleMain = scale;
 
     auto draw_place = [&]() {
       gui::WidgetIdRegistry::Instance().Clear();
       ImGui::NewFrame();
+      const float pane_w = 23.0f * ImGui::GetFontSize();
       ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
       ImGui::SetNextWindowSize(ImVec2(pane_w, 540), ImGuiCond_Always);
       ImGui::Begin("ModularPlaceHost", nullptr,
@@ -4482,11 +4484,12 @@ TEST_F(DungeonWorkbenchResetUiTest,
   }
 
   // Specialty Tool panel also exposes Pop out, Back to Place, Modular Windows.
-  io.FontGlobalScale = 1.5f;
+  style.FontScaleMain = 1.5f;
   content_.OpenPaletteTool();
   show_explorer_ = false;
   show_library_ = true;
-  width_ = 23.0f * ImGui::GetFontSize();
+  width_ =
+      23.0f * (style.FontSizeBase > 0.0f ? style.FontSizeBase : 13.0f) * 1.5f;
   Frame();
   Frame();
   ASSERT_TRUE(Find("back_to_inspect").has_value());
