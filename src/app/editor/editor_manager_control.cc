@@ -1840,6 +1840,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           SwitchToEditor(EditorType::kAgent, true);
         }
         window_manager_.OpenWindow(sid, panel_id);
+        const bool visible = window_manager_.IsWindowOpen(panel_id);
+        if (!visible) {
+          fail(409, "Oracle panel did not open");
+          return false;
+        }
         bool focused = false;
         if (focus && ImGui::GetCurrentContext() != nullptr) {
           const std::string title =
@@ -1852,11 +1857,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         response["panel_id"] = panel_id;
         response["focus"] = focus;
         response["focused"] = focused;
-        response["panel_visible"] = window_manager_.IsWindowOpen(panel_id);
-        if (!response["panel_visible"].get<bool>()) {
-          fail(409, "Oracle panel did not open");
-          return false;
-        }
+        response["panel_visible"] = true;
         return true;
       };
       const bool focus = OptionalBoolArg(body, "focus", false);
