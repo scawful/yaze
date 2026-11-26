@@ -780,6 +780,10 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
           CensusTailMapEntities(editor->overworld(), editor->current_map_id());
       ImGui::TextDisabled(tr("Entrances %d   Sprites %d   Items %d"),
                           census.entrances, census.sprites, census.items);
+      ImGui::TextDisabled(
+          tr("Sprites: Beginning %d   Pendants %d   Crystals %d"),
+          census.sprites_beginning, census.sprites_pendants,
+          census.sprites_crystals);
     }
     ImGui::Separator();
   }

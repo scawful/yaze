@@ -29,6 +29,9 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
   overworld.mutable_sprites(0)->push_back(on_tail);
   overworld.mutable_sprites(0)->push_back(removed_sprite);
   overworld.mutable_sprites(1)->push_back(elsewhere);
+  zelda3::Sprite crystal_phase(0x07, 1, 2, 0, 0, false);
+  crystal_phase.SetOverworldArea(0xA0, 1, 2);
+  overworld.mutable_sprites(2)->push_back(crystal_phase);
 
   zelda3::OverworldEntrance entrance(16, 16, 1, 0xA0, 0, false);
   zelda3::OverworldEntrance removed(16, 32, 2, 0xA0, 0, false);
@@ -46,7 +49,10 @@ TEST(TailMapEntityStatusTest, CensusCountsOnlyTheRequestedMap) {
 
   const TailMapEntityCensus census = CensusTailMapEntities(overworld, 0xA0);
   EXPECT_EQ(census.entrances, 1);
-  EXPECT_EQ(census.sprites, 1);
+  EXPECT_EQ(census.sprites, 2);
+  EXPECT_EQ(census.sprites_beginning, 1);
+  EXPECT_EQ(census.sprites_pendants, 0);
+  EXPECT_EQ(census.sprites_crystals, 1);
   EXPECT_EQ(census.items, 1);
 }
 

@@ -29,6 +29,10 @@ struct TailMapEntityCensus {
   int entrances = 0;
   int sprites = 0;
   int items = 0;
+  // Overworld sprite phases: 0 Beginning, 1 Pendants, 2 Crystals.
+  int sprites_beginning = 0;
+  int sprites_pendants = 0;
+  int sprites_crystals = 0;
 };
 
 // Same wording the overworld entity workbench shows for maps $A0-$BF.

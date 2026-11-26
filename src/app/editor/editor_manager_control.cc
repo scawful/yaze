@@ -795,6 +795,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           response["limitation"] = DescribeTailMapEntityLimitation(native);
           response["entrances"] = census.entrances;
           response["sprites"] = census.sprites;
+          response["sprites_beginning"] = census.sprites_beginning;
+          response["sprites_pendants"] = census.sprites_pendants;
+          response["sprites_crystals"] = census.sprites_crystals;
           response["items"] = census.items;
         }
       }
