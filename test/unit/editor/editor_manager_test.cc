@@ -423,7 +423,7 @@ TEST_F(EditorManagerTest,
         },
         "pinned_panels": {"dungeon.object_selector": true},
         "right_panel_widths": {
-          "agent_chat": 777.0,
+          "agent_chat": 560.0,
           "dungeon.workbench": 444.0
         },
         "saved_layouts": {
@@ -478,7 +478,9 @@ TEST_F(EditorManagerTest,
   EXPECT_NE(prefs.named_layouts.at("favorite").find("dungeon.object_selector"),
             std::string::npos);
   EXPECT_EQ(prefs.right_panel_widths.count("agent_chat"), 0U);
-  EXPECT_FLOAT_EQ(prefs.right_panel_widths.at("right_sidebar.shared"), 777.0f);
+  // 560 is wider than every default drawer width and below the 48 em cap
+  // (624 px at the 13 px headless font), so migration keeps it unclamped.
+  EXPECT_FLOAT_EQ(prefs.right_panel_widths.at("right_sidebar.shared"), 560.0f);
   EXPECT_FLOAT_EQ(prefs.right_panel_widths.at("dungeon.workbench"), 444.0f);
 
   EXPECT_FALSE(editor_manager_->window_manager().IsSidebarExpanded());

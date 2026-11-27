@@ -4746,8 +4746,9 @@ TEST(EditorManagerProjectActionsTest,
   ASSERT_TRUE(gfx::PaletteManager::Get().IsSessionActive(game_data_address));
   const size_t session_count =
       manager->session_coordinator()->GetTotalSessionCount();
-  manager->MarkCurrentProjectDirty();
-  ASSERT_TRUE(manager->IsCurrentProjectDirty());
+  // Project-setting edits block reload (see ReloadRetainsUnsavedProjectSettings),
+  // so an in-place reload is exercised on a clean session.
+  ASSERT_FALSE(manager->IsCurrentProjectDirty());
   WriteRomFile(rom_path, "AFTER RELOAD");
   ASSERT_OK(manager->ReloadProjectRom());
   EXPECT_EQ(manager->GetCurrentRom(), rom_address);
@@ -4757,8 +4758,8 @@ TEST(EditorManagerProjectActionsTest,
             session_count);
   EXPECT_NE(manager->GetCurrentRom()->title().find("AFTER RELOAD"),
             std::string::npos);
-  EXPECT_TRUE(manager->IsCurrentProjectDirty());
-  EXPECT_TRUE(manager->project_management_panel()->IsProjectDirty());
+  EXPECT_FALSE(manager->IsCurrentProjectDirty());
+  EXPECT_FALSE(manager->project_management_panel()->IsProjectDirty());
 
   manager.reset();
   gfx::PaletteManager::Get().ResetForTesting();
