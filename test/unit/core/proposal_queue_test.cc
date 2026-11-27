@@ -870,6 +870,73 @@ TEST(BoardReviewListTest, DecisionPostsJsonToTheBoardDecideEndpoint) {
       board.Transport(), base, "lyra-v2", BoardDecision::kApprove)));
 }
 
+TEST(BoardReviewListTest, ParsesChoiceCountsAndRevisionDigests) {
+  const auto list = ParseBoardReviewList(R"json({"items": [
+    {"id": "multi", "updated_at": "t1",
+     "questions": [{"id": "q1"}, {"id": "q2"}],
+     "story_beats": [{"proposal_id": "p"}],
+     "tech_notes": {"board_sha256": "bb", "board_revision": 4,
+                    "proposal_revision": null}},
+    {"id": "plain", "questions": [], "story_beats": []}]})json");
+  ASSERT_TRUE(list.ok()) << list.status();
+  const auto& multi = list->items[0];
+  EXPECT_EQ(multi.question_count, 2);
+  EXPECT_EQ(multi.story_beat_count, 1);
+  EXPECT_EQ(multi.board_sha256, "bb");
+  EXPECT_EQ(multi.board_revision, 4);
+  EXPECT_EQ(multi.proposal_revision, 0);
+  EXPECT_TRUE(multi.RequiresBoardDecisionForm());
+  EXPECT_FALSE(list->items[1].RequiresBoardDecisionForm());
+
+  BoardReviewItem story_only;
+  story_only.story_beat_count = 1;
+  EXPECT_TRUE(story_only.RequiresBoardDecisionForm());
+}
+
+TEST(BoardReviewListTest, DecisionBodyCarriesPreconditions) {
+  BoardDecisionPrecondition guard;
+  guard.expected_updated_at = "2026-11-27T01:00:00Z";
+  guard.expected_board_sha256 = "abc";
+  guard.expected_candidate_sha256 = "def";
+  guard.require_explicit_answers = true;
+  EXPECT_EQ(
+      json::parse(BuildBoardDecisionBody(BoardDecision::kApprove, "", guard)),
+      json::parse(R"({"decision": "approve",
+                            "expected_updated_at": "2026-11-27T01:00:00Z",
+                            "expected_board_sha256": "abc",
+                            "expected_candidate_sha256": "def",
+                            "require_explicit_answers": true})"));
+  // Empty fields are omitted rather than sent as empty guards.
+  BoardDecisionPrecondition partial;
+  partial.require_explicit_answers = true;
+  EXPECT_EQ(
+      json::parse(BuildBoardDecisionBody(BoardDecision::kApprove, "", partial)),
+      json::parse(R"({"decision": "approve",
+                            "require_explicit_answers": true})"));
+
+  MockBoard board;
+  ASSERT_TRUE(SubmitBoardDecision(board.Transport(), "http://x/", "lyra-v2",
+                                  BoardDecision::kApprove, {}, guard)
+                  .ok());
+  ASSERT_EQ(board.bodies.size(), 1u);
+  EXPECT_EQ(json::parse(board.bodies[0])["expected_board_sha256"], "abc");
+
+  // A 409 from the board arrives as an error message and is not swallowed.
+  board.decide_response =
+      R"({"ok": false, "error": "This review changed since you opened it."})";
+  const auto refused =
+      SubmitBoardDecision(board.Transport(), "http://x", "lyra-v2",
+                          BoardDecision::kApprove, {}, guard);
+  EXPECT_TRUE(absl::IsFailedPrecondition(refused));
+}
+
+TEST(BoardReviewListTest, ReviewUrlPointsAtTheItemDecisionForm) {
+  EXPECT_EQ(BoardReviewUrl("http://127.0.0.1:55260/", "shore-board"),
+            "http://127.0.0.1:55260/reviews#item=shore-board");
+  EXPECT_EQ(BoardReviewUrl("http://b", "a b/c"),
+            "http://b/reviews#item=a%20b%2Fc");
+}
+
 TEST(BoardReviewListTest, BaseUrlHonorsEnvironmentOverride) {
   const char* previous = std::getenv("YAZE_PLANNING_BOARD_URL");
   const std::string saved = previous ? previous : "";

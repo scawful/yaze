@@ -32,6 +32,9 @@ class ProposalInboxPanel : public WindowContent {
     // Reaches the planning board (GET/POST). Null keeps the inbox on the local
     // queue; kUnavailable from it means the board is offline.
     core::ReviewHttpTransport board_http;
+    // Opens a URL in the browser (the board's decision form). Null uses the
+    // platform default; tests inject a recorder.
+    std::function<bool(const std::string&)> open_url;
   };
 
   explicit ProposalInboxPanel(Actions actions) : actions_(std::move(actions)) {}
@@ -91,7 +94,8 @@ class ProposalInboxPanel : public WindowContent {
     kLater,
     kDismiss,
     kRestore,
-    kSendBack
+    kSendBack,
+    kChooseOnBoard
   };
   struct Request {
     Entry entry;
@@ -100,6 +104,8 @@ class ProposalInboxPanel : public WindowContent {
     // Set for decisions that go straight to the board's verdict API.
     std::string board_item_id = {};
     std::string note = {};
+    // What the reviewer saw; guards a board Accept against a moved item.
+    core::BoardDecisionPrecondition precondition = {};
   };
   std::optional<Request> requested_;
   static const Entry* ComparisonForDraft(const Entry& draft,
@@ -110,9 +116,11 @@ class ProposalInboxPanel : public WindowContent {
                  const Entry* from_draft = nullptr);
   void ChangeState(const Entry& row, State state);
   void RunBoardAction(const Request& request);
-  absl::Status DecideOnBoard(const std::string& item_id,
-                             core::BoardDecision decision,
-                             const std::string& note);
+  absl::Status DecideOnBoard(
+      const std::string& item_id, core::BoardDecision decision,
+      const std::string& note,
+      const core::BoardDecisionPrecondition& precondition = {});
+  absl::Status OpenBoardDecisionForm(const std::string& item_id);
   const ReviewRow* ReviewRowForLocal(const Entry& entry) const;
 
   ProposalPreview preview_;
