@@ -144,8 +144,14 @@ absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
   metadata.kit_row_base = bytes[desc_pc + 8];
   metadata.routed_kits = bytes[desc_pc + 9];
 
-  if (metadata.room_count == 0 ||
-      metadata.room_count > DungeonWallKitMetadata::kMaxRoomCount ||
+  const auto rooms = ResolveDungeonRoomLayout(bytes);
+  if (!rooms.ok())
+    return rooms.status();
+  // Standalone WKPM tables predate OOSR and can describe up to 320 rooms.
+  // Split-room profiles require an explicit, matching OOSR v2 capacity.
+  const int room_limit =
+      rooms->is_expanded() ? rooms->room_count : kMaxOosrV1DungeonRooms;
+  if (metadata.room_count == 0 || metadata.room_count > room_limit ||
       metadata.class_count == 0 ||
       metadata.class_count > DungeonWallKitMetadata::kMaxClassCount ||
       metadata.profile_count == 0 ||

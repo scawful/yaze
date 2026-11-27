@@ -985,6 +985,22 @@ TEST(DungeonWallKitMetadataTest,
               static_cast<uint32_t>(0x3000 + w), 2);
   }
 
+  // The final WSR2 profile is backed by a declared OOSR v2 room.
+  const size_t d = kExpandedRoomMetadataPc;
+  std::copy(kExpandedRoomMetadataMagic.begin(),
+            kExpandedRoomMetadataMagic.end(), bytes.begin() + d);
+  PutLe(bytes, d + 4, 2, 2);
+  PutLe(bytes, d + 6, 0x150, 2);
+  PutLe(bytes, d + 8, kOosrV1SpritePointersSnes, 3);
+  PutLe(bytes, d + 12, kOosrV1MessageIdsSnes, 3);
+  PutLe(bytes, d + 16, 0xFF, 2);
+  PutLe(bytes, d + 18, kOosrV2RoomBase, 2);
+  PutLe(bytes, d + 20, kOosrV2HeaderPointersSnes, 3);
+  PutLe(bytes, d + 24, kOosrV2SpritePointersSnes, 3);
+  PutLe(bytes, d + 28, kOosrV2MessageIdsSnes, 3);
+  PutSnesLe(bytes, layout.descriptor() + 4, 0x150, 2);
+  PutSnesLe(bytes, layout.room_profile() + 0x14F, 2, 1);
+
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(bytes).ok());
 
@@ -1014,6 +1030,17 @@ TEST(DungeonWallKitMetadataTest,
   ASSERT_EQ((*profile2)->expanded_palette_words.size(), 90u);
   EXPECT_EQ((*profile2)->expanded_palette_words[0], 0x3000);
   EXPECT_EQ((*profile2)->expanded_palette_words[89], 0x3059);
+
+  auto last = (*meta_or)->ResolveRoom(rom, 0x14F);
+  ASSERT_TRUE(last.ok()) << last.status();
+  ASSERT_TRUE(last->has_value());
+  EXPECT_EQ((*last)->profile_id, 2);
+  EXPECT_FALSE((*meta_or)->ResolveRoom(rom, 0x150).ok());
+  auto short_layout = bytes;
+  PutLe(short_layout, d + 6, 0x14F, 2);
+  Rom short_rom;
+  ASSERT_TRUE(short_rom.LoadFromData(short_layout).ok());
+  EXPECT_FALSE(LoadWallKitMetadata(short_rom).ok());
 
   // Corrupt world >= 4 fails closed.
   std::vector<uint8_t> bad_world = bytes;
