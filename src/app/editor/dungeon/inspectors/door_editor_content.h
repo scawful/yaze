@@ -2,15 +2,18 @@
 #define YAZE_APP_EDITOR_DUNGEON_INSPECTORS_DOOR_EDITOR_CONTENT_H_
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_object_selector.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 
 namespace yaze::editor {
 
@@ -34,6 +37,11 @@ class DoorEditorContent : public WindowContent {
   }
   void SetCanvasViewer(DungeonCanvasViewer* viewer) { canvas_viewer_ = viewer; }
   void SetRooms(DungeonRoomStore* rooms) { rooms_ = rooms; }
+  // Optional catalog override for Expanded ($80..$FE) doors; without one the
+  // panel uses the active catalog or decodes OOSD from the loaded ROM.
+  void SetExpandedEntityCatalog(const zelda3::ExpandedEntityCatalog* catalog) {
+    expanded_lookup_.SetInjected(catalog);
+  }
   void SetOpenSelectionInspectorCallback(std::function<void()> callback) {
     open_selection_inspector_callback_ = std::move(callback);
   }
@@ -53,6 +61,15 @@ class DoorEditorContent : public WindowContent {
   DungeonCanvasViewer* ResolveCanvasViewer();
   void CancelPlacement();
   void OpenDoorTileEditor(size_t door_index);
+  // Resolves the Expanded door catalog and shares it with the canvas door
+  // handler so placement and edits validate the same entries.
+  const zelda3::ExpandedEntityCatalog* ResolveExpandedCatalog();
+  void StartDoorPlacement(zelda3::DoorType type);
+  void DrawExpandedDoorSummary(const zelda3::ExpandedEntityCatalog& catalog,
+                               const zelda3::ExpandedDoorDef& def,
+                               const zelda3::Room* room);
+  void DrawExpandedDoorSection(const zelda3::ExpandedEntityCatalog& catalog,
+                               bool can_edit, float height);
 
   struct CachedDoorPreview {
     std::vector<uint8_t> pixels;
@@ -71,6 +88,7 @@ class DoorEditorContent : public WindowContent {
   DungeonRoomStore* rooms_ = nullptr;
   int current_room_id_ = 0;
   workbench::DungeonBrowserState browser_state_;
+  ExpandedCatalogLookup expanded_lookup_;
   zelda3::DoorType selected_door_type_ = zelda3::DoorType::NormalDoor;
   bool door_placement_mode_ = false;
   std::function<void(int, size_t)> on_jump_to_reciprocal_door_;

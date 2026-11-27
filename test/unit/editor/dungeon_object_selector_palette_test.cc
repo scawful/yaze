@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "app/editor/dungeon/inspectors/door_editor_content.h"
+#include "app/editor/dungeon/interaction/door_interaction_handler.h"
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
@@ -47,6 +49,10 @@ struct DungeonObjectSelectorTestAccess {
   static void ShowCustomAssets(DungeonObjectSelector& selector) {
     selector.browser_mode_ = DungeonObjectSelector::BrowserMode::kCustomAssets;
     selector.browser_state_.category = 9;  // Custom assets in the workbench.
+  }
+
+  static void ShowExpanded(DungeonObjectSelector& selector) {
+    selector.browser_mode_ = DungeonObjectSelector::BrowserMode::kExpanded;
   }
 
   static void ShowSingleObject(DungeonObjectSelector& selector) {
@@ -2132,6 +2138,449 @@ TEST(DungeonObjectSelectorPaletteTest,
   EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
       selector.show_hover_details(), /*alt_held=*/false));
 }
+
+// ---------------------------------------------------------------------------
+// Expanded ($F7) objects and ($80..$FE) doors.
+// ---------------------------------------------------------------------------
+
+constexpr char kExpandedUiObjectsJson[] = R"json({
+  "objects": [
+    {
+      "id": "0x001",
+      "slug": "minecart.cart_stop",
+      "display_name": "Cart Stop",
+      "category": "minecart",
+      "tags": ["rail"],
+      "param_schema": {
+        "kind": "enum",
+        "values": [
+          {"value": 0, "name": "north"},
+          {"value": 1, "name": "south", "label": "South (flipped)"}
+        ]
+      },
+      "resident_fingerprints": {
+        "format": "oos.uw-resident-art.v1",
+        "material": "d6_goron_faceted",
+        "logical_artwork": "CartStop",
+        "sha256_by_character": {
+          "0DF": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "id": "0x010",
+      "slug": "minish.rock_portal",
+      "display_name": "Minish Rock Portal",
+      "category": "minish",
+      "draw_kind": "bytecode_tilemap",
+      "width_tiles": 4,
+      "height_tiles": 4,
+      "param_schema": {"kind": "length"}
+    }
+  ]
+})json";
+
+constexpr char kExpandedUiDoorsJson[] = R"json({
+  "doors": [
+    {
+      "door_type": "0x80",
+      "slug": "minecart.portal_open",
+      "display_name": "Minecart Portal",
+      "composition": {
+        "origin": [-1, 0],
+        "size_tiles": [6, 4],
+        "supported_faces": ["N", "S"]
+      }
+    },
+    {
+      "door_type": "0x82",
+      "slug": "estate.west_door",
+      "base_behavior": "0x18",
+      "composition": {
+        "origin": [0, -1],
+        "size_tiles": [4, 6],
+        "supported_faces": ["W", "E"]
+      }
+    }
+  ]
+})json";
+
+// Loads the shared UI fixture catalog; skips when JSON overlays are compiled
+// out of this build.
+#define LOAD_EXPANDED_UI_CATALOG(catalog)                                      \
+  do {                                                                         \
+    const absl::Status objects_status =                                        \
+        (catalog).LoadObjectsJsonFromString(kExpandedUiObjectsJson);           \
+    if (objects_status.code() == absl::StatusCode::kUnimplemented) {           \
+      GTEST_SKIP() << "JSON support is disabled in this build";                \
+    }                                                                          \
+    ASSERT_TRUE(objects_status.ok()) << objects_status;                        \
+    ASSERT_TRUE((catalog).LoadDoorsJsonFromString(kExpandedUiDoorsJson).ok()); \
+  } while (false)
+
+TEST(ExpandedObjectBrowserTest, FiltersBySlugNameCategoryTagAndHexId) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  const auto ids = [&](const ExpandedObjectFilter& filter) {
+    std::vector<int> result;
+    for (const auto* def : FilterExpandedObjects(catalog, filter)) {
+      result.push_back(def->id);
+    }
+    return result;
+  };
+
+  EXPECT_EQ(ids({}), (std::vector<int>{0x001, 0x010}));
+  EXPECT_EQ(ids({.query = "cart"}), (std::vector<int>{0x001}));
+  EXPECT_EQ(ids({.query = "Rock Portal"}), (std::vector<int>{0x010}));
+  EXPECT_EQ(ids({.query = "minish.rock"}), (std::vector<int>{0x010}));
+  EXPECT_EQ(ids({.query = "RAIL"}), (std::vector<int>{0x001}));
+  EXPECT_EQ(ids({.query = "0x010"}), (std::vector<int>{0x010}));
+  EXPECT_EQ(ids({.query = "$01"}), (std::vector<int>{0x010}));
+  EXPECT_EQ(ids({.query = "0x00"}), (std::vector<int>{0x001}));
+  EXPECT_TRUE(ids({.query = "nothing-matches"}).empty());
+  EXPECT_EQ(ids({.category = "Minish"}), (std::vector<int>{0x010}));
+  EXPECT_EQ(ids({.query = "portal", .category = "minecart"}),
+            std::vector<int>{});
+  EXPECT_EQ(ids({.sort_by_name = true}), (std::vector<int>{0x001, 0x010}));
+  EXPECT_EQ(ExpandedObjectCategories(catalog),
+            (std::vector<std::string>{"minecart", "minish"}));
+}
+
+TEST(ExpandedObjectBrowserTest, ParamChoicesSizeAndNormalization) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  const auto* cart = catalog.FindObject(0x001);
+  const auto* portal = catalog.FindObject(0x010);
+  ASSERT_NE(cart, nullptr);
+  ASSERT_NE(portal, nullptr);
+
+  const auto choices = ResolveExpandedParamChoices(*cart);
+  ASSERT_EQ(choices.size(), 2u);
+  EXPECT_EQ(choices[0].label, "north");
+  EXPECT_EQ(choices[1].label, "South (flipped)");
+  EXPECT_FALSE(ExpandedObjectUsesLengthParam(*cart));
+  EXPECT_EQ(NormalizeExpandedParam(*cart, 1), 1);
+  EXPECT_EQ(NormalizeExpandedParam(*cart, 9), cart->default_param & 0x0F)
+      << "A param outside the variant list falls back to the default "
+         "variant";
+
+  EXPECT_TRUE(ResolveExpandedParamChoices(*portal).empty());
+  EXPECT_TRUE(ExpandedObjectUsesLengthParam(*portal));
+  EXPECT_EQ(NormalizeExpandedParam(*portal, 40), 0x0F);
+  EXPECT_EQ(NormalizeExpandedParam(*portal, -3), 0);
+  EXPECT_EQ(FormatExpandedTile8Size(catalog, *portal, 0), "4x4 Tile8");
+  EXPECT_EQ(ExpandedObjectDisplayName(*portal), "Minish Rock Portal");
+}
+
+TEST(ExpandedObjectBrowserTest, PlacementObjectIsMakeExpandedWithBounds) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+
+  const auto object = MakeExpandedPlacementObject(
+      catalog, 0x001, 1,
+      zelda3::kExpandedFlagBothBgs | zelda3::kExpandedFlagHFlip);
+  ASSERT_TRUE(object.ok()) << object.status();
+  EXPECT_TRUE(object->is_expanded_);
+  EXPECT_EQ(object->expanded_id_, 0x001);
+  EXPECT_EQ(object->id_, zelda3::kExpandedObjectOpcode);
+  EXPECT_EQ(object->size_ & 0x0F, 1);
+  EXPECT_TRUE(object->all_bgs_);
+  // This entry does not declare AllowHvFlip, so the flip request is dropped.
+  EXPECT_EQ(object->expanded_flags_, zelda3::kExpandedFlagBothBgs);
+  const auto expected = zelda3::RoomObject::MakeExpanded(
+      0x001, 0, 0, 1, zelda3::kExpandedFlagBothBgs);
+  EXPECT_EQ(object->EncodeExpandedObjectToBytes().b4,
+            expected.EncodeExpandedObjectToBytes().b4);
+
+  EXPECT_EQ(MakeExpandedPlacementObject(catalog, 0x7FF, 0).status().code(),
+            absl::StatusCode::kNotFound);
+  EXPECT_EQ(MakeExpandedPlacementObject(catalog, 0x000, 0).status().code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(MakeExpandedPlacementObject(catalog, 0x1000, 0).status().code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(MakeExpandedPlacementObject(catalog, 0x001, 0x10).status().code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
+TEST(ExpandedObjectBrowserTest, ResidentArtMismatchBadgeNeedsRoomGraphics) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  const auto* cart = catalog.FindObject(0x001);
+  const auto* portal = catalog.FindObject(0x010);
+  ASSERT_NE(cart, nullptr);
+  ASSERT_NE(portal, nullptr);
+
+  using State = ExpandedResidentArtStatus::State;
+  EXPECT_EQ(CheckExpandedObjectResidentArt(catalog, *portal, nullptr).state,
+            State::kNotRequired);
+  EXPECT_EQ(CheckExpandedObjectResidentArt(catalog, *cart, nullptr).state,
+            State::kUnknown);
+
+  DungeonRoomStore rooms;
+  rooms[5].SetLoaded(true);
+  const auto mismatch =
+      CheckExpandedObjectResidentArt(catalog, *cart, &rooms[5]);
+  EXPECT_EQ(mismatch.state, State::kMismatch);
+  EXPECT_NE(mismatch.message.find("0DF"), std::string::npos);
+  EXPECT_EQ(CheckExpandedObjectResidentArt(catalog, *portal, &rooms[5]).state,
+            State::kNotRequired);
+}
+
+TEST(ExpandedObjectBrowserTest, CatalogLookupPrefersInjectedThenActive) {
+  zelda3::ExpandedEntityCatalog injected;
+  zelda3::ExpandedEntityCatalog active;
+  ExpandedCatalogLookup lookup;
+  EXPECT_EQ(lookup.Resolve(nullptr), nullptr);
+  EXPECT_FALSE(ExpandedCatalogHasObjects(nullptr));
+  EXPECT_FALSE(ExpandedCatalogHasObjects(&injected));
+  {
+    zelda3::ExpandedEntityCatalog::ScopedActiveCatalog scoped(&active);
+    EXPECT_EQ(lookup.Resolve(nullptr), &active);
+    lookup.SetInjected(&injected);
+    EXPECT_EQ(lookup.Resolve(nullptr), &injected);
+    EXPECT_EQ(lookup.ResolveShared(nullptr).get(), &injected);
+  }
+  EXPECT_EQ(lookup.Resolve(nullptr), &injected);
+  lookup.SetInjected(nullptr);
+  EXPECT_EQ(lookup.Resolve(nullptr), nullptr);
+}
+
+TEST(ExpandedObjectBrowserTest,
+     SelectorPlacesMakeExpandedObjectAndRejectsBadIds) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  DungeonObjectSelector selector;
+  std::vector<zelda3::RoomObject> placed;
+  selector.SetObjectSelectedCallback(
+      [&](const zelda3::RoomObject& object) { placed.push_back(object); });
+
+  EXPECT_EQ(selector.SelectExpandedObject(0x001).code(),
+            absl::StatusCode::kFailedPrecondition)
+      << "Without any catalog the selector must report unavailable";
+  EXPECT_TRUE(placed.empty());
+
+  selector.SetExpandedEntityCatalog(&catalog);
+  ASSERT_TRUE(selector.SelectExpandedObject(0x001, 1).ok());
+  ASSERT_EQ(placed.size(), 1u);
+  EXPECT_TRUE(placed[0].is_expanded_);
+  EXPECT_EQ(placed[0].expanded_id_, 0x001);
+  EXPECT_EQ(placed[0].size_ & 0x0F, 1);
+  EXPECT_TRUE(selector.IsObjectLoaded());
+  EXPECT_EQ(selector.selected_expanded_id_for_testing(), 0x001);
+  EXPECT_EQ(selector.selected_object_id_for_testing(), -1)
+      << "Expanded selection must not light up a vanilla object card";
+
+  EXPECT_EQ(selector.SelectExpandedObject(0x777).code(),
+            absl::StatusCode::kNotFound);
+  EXPECT_EQ(placed.size(), 1u);
+  EXPECT_EQ(selector.selected_expanded_id_for_testing(), 0x001);
+
+  // The default variant is used when no param is given.
+  ASSERT_TRUE(selector.SelectExpandedObject(0x010).ok());
+  EXPECT_EQ(placed.back().expanded_id_, 0x010);
+  EXPECT_EQ(placed.back().size_ & 0x0F, 0);
+
+  selector.DetachRuntimeContext();
+  EXPECT_EQ(selector.expanded_catalog(), nullptr);
+  EXPECT_EQ(selector.selected_expanded_id_for_testing(), -1);
+}
+
+TEST_F(DungeonObjectSelectorBrowsingTest, ExpandedTabListsCatalogAndSelects) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  selector_->SetExpandedEntityCatalog(&catalog);
+  DungeonObjectSelectorTestAccess::ShowExpanded(*selector_);
+  std::vector<zelda3::RoomObject> placed;
+  selector_->SetObjectSelectedCallback(
+      [&](const zelda3::RoomObject& object) { placed.push_back(object); });
+
+  Frame();
+  Frame();
+  const auto find_window = [&](const char* name) -> ImGuiWindow* {
+    for (auto* window : context_->Windows) {
+      if (window->Active &&
+          std::string(window->Name).find(name) != std::string::npos) {
+        return window;
+      }
+    }
+    return nullptr;
+  };
+  ImGuiWindow* list = find_window("##ExpandedObjectList");
+  ASSERT_NE(list, nullptr);
+  EXPECT_EQ(find_window("##ObjectGrid"), nullptr);
+  EXPECT_TRUE(placed.empty()) << "Browsing must not queue a placement";
+
+  ImGui::GetIO().AddMousePosEvent(list->WorkRect.Min.x + 24.0f,
+                                  list->WorkRect.Min.y + 6.0f);
+  Frame();
+  ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  Frame();
+  ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  Frame();
+  ASSERT_EQ(placed.size(), 1u);
+  EXPECT_TRUE(placed[0].is_expanded_);
+  EXPECT_EQ(placed[0].expanded_id_, 0x001);
+  Frame();  // The selection panel renders above the list, one frame later.
+  EXPECT_NE(find_window("##ExpandedSelection"), nullptr);
+}
+
+TEST_F(DungeonObjectSelectorBrowsingTest, ExpandedTabWithoutCatalogShowsNote) {
+  DungeonObjectSelectorTestAccess::ShowExpanded(*selector_);
+  Frame();
+  Frame();
+  for (auto* window : context_->Windows) {
+    EXPECT_EQ(std::string(window->Name).find("##ExpandedObjectList"),
+              std::string::npos);
+  }
+  EXPECT_FALSE(selector_->IsObjectLoaded());
+}
+
+TEST_F(DungeonObjectSelectorBrowsingTest, ExpandedTabStaysInsideAtFontScales) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  selector_->SetExpandedEntityCatalog(&catalog);
+  DungeonObjectSelectorTestAccess::ShowExpanded(*selector_);
+  ASSERT_TRUE(selector_->SelectExpandedObject(0x001).ok());
+
+  for (const float scale : {0.9f, 1.0f, 1.5f}) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    Frame();
+    Frame();
+    for (auto* window : context_->Windows) {
+      const std::string name = window->Name;
+      if (!window->Active ||
+          (name.find("##ExpandedObjectList") == std::string::npos &&
+           name.find("##ExpandedSelection") == std::string::npos)) {
+        continue;
+      }
+      EXPECT_LE(window->ScrollMax.x, 0.5f)
+          << name << " scrolls horizontally at font scale " << scale;
+    }
+  }
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+}
+
+TEST(DoorEditorExpandedTest, LabelsFacesAndEditableTypeBytes) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  const auto* portal = catalog.FindDoor(0x80);
+  const auto* west = catalog.FindDoor(0x82);
+  ASSERT_NE(portal, nullptr);
+  ASSERT_NE(west, nullptr);
+
+  EXPECT_EQ(DoorTypeDisplayName(static_cast<zelda3::DoorType>(0x80), &catalog),
+            "Minecart Portal");
+  EXPECT_EQ(DoorTypeDisplayName(static_cast<zelda3::DoorType>(0x90), &catalog),
+            "Expanded door 0x90");
+  EXPECT_EQ(DoorTypeDisplayName(zelda3::DoorType::NormalDoor, &catalog),
+            "Normal Door");
+  EXPECT_EQ(DoorTypeDisplayName(zelda3::DoorType::NormalDoor, nullptr),
+            "Normal Door");
+  EXPECT_EQ(ExpandedDoorDisplayName(*west), "estate.west_door");
+
+  EXPECT_EQ(FormatExpandedDoorComposition(*portal), "6x4 Tile8");
+  EXPECT_EQ(FormatExpandedDoorFaces(*portal), "N S");
+  EXPECT_EQ(FormatExpandedDoorFaces(*west), "W E");
+  EXPECT_NE(ExpandedDoorBaseBehaviorLabel(*west).find("(0x18)"),
+            std::string::npos);
+
+  EXPECT_TRUE(IsEditableDoorTypeByte(0x00, nullptr));
+  EXPECT_TRUE(IsEditableDoorTypeByte(0x66, nullptr));
+  EXPECT_FALSE(IsEditableDoorTypeByte(0x03, nullptr));
+  EXPECT_FALSE(IsEditableDoorTypeByte(0x68, &catalog));
+  EXPECT_FALSE(IsEditableDoorTypeByte(0x80, nullptr));
+  EXPECT_TRUE(IsEditableDoorTypeByte(0x80, &catalog));
+  EXPECT_TRUE(IsEditableDoorTypeByte(0x82, &catalog));
+  EXPECT_FALSE(IsEditableDoorTypeByte(0x99, &catalog));
+}
+
+TEST(DoorEditorExpandedTest, HandlerValidatesFacesWithoutAffectingVanilla) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  DoorInteractionHandler handler;
+  const auto portal = static_cast<zelda3::DoorType>(0x80);
+
+  EXPECT_EQ(
+      handler.ValidateDoorTypeForFace(portal, zelda3::DoorDirection::North)
+          .code(),
+      absl::StatusCode::kFailedPrecondition)
+      << "Expanded doors need a catalog entry before they can be "
+         "placed";
+  for (const auto direction :
+       {zelda3::DoorDirection::North, zelda3::DoorDirection::South,
+        zelda3::DoorDirection::West, zelda3::DoorDirection::East}) {
+    EXPECT_TRUE(
+        handler.ValidateDoorTypeForFace(zelda3::DoorType::NormalDoor, direction)
+            .ok());
+  }
+
+  handler.SetExpandedEntityCatalog(&catalog);
+  EXPECT_TRUE(
+      handler.ValidateDoorTypeForFace(portal, zelda3::DoorDirection::North)
+          .ok());
+  EXPECT_TRUE(
+      handler.ValidateDoorTypeForFace(portal, zelda3::DoorDirection::South)
+          .ok());
+  EXPECT_EQ(handler.ValidateDoorTypeForFace(portal, zelda3::DoorDirection::West)
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(handler
+                .ValidateDoorTypeForFace(static_cast<zelda3::DoorType>(0xA0),
+                                         zelda3::DoorDirection::North)
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_TRUE(handler
+                  .ValidateDoorTypeForFace(zelda3::DoorType::SmallKeyDoor,
+                                           zelda3::DoorDirection::West)
+                  .ok());
+  handler.SetDoorType(portal);
+  EXPECT_EQ(handler.GetDoorType(), portal);
+}
+
+TEST(DoorEditorExpandedTest, PanelListsExpandedDoorsAndWrapsAtFontScales) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  auto* previous_context = ImGui::GetCurrentContext();
+  auto* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1000, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.LogFilename = nullptr;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  DoorEditorContent content;
+  content.SetExpandedEntityCatalog(&catalog);
+  for (const float scale : {0.9f, 1.5f}) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    for (int frame = 0; frame < 2; ++frame) {
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(20, 20));
+      ImGui::SetNextWindowSize(ImVec2(360, 700));
+      ImGui::Begin("DoorEditorExpanded", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings);
+      content.Draw(nullptr);
+      ImGui::End();
+      ImGui::Render();
+    }
+    ImGuiWindow* grid = nullptr;
+    for (auto* window : context->Windows) {
+      if (window->Active &&
+          std::string(window->Name).find("##ExpandedDoorGrid") !=
+              std::string::npos) {
+        grid = window;
+      }
+    }
+    ASSERT_NE(grid, nullptr) << "Expanded door list missing at scale " << scale;
+    EXPECT_LE(grid->ScrollMax.x, 0.5f)
+        << "Expanded door rows overflow at font scale " << scale;
+  }
+  ImGui::DestroyContext(context);
+  ImGui::SetCurrentContext(previous_context);
+}
+
+#undef LOAD_EXPANDED_UI_CATALOG
 
 }  // namespace
 }  // namespace editor

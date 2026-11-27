@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_DUNGEON_INTERACTION_DOOR_INTERACTION_HANDLER_H_
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,10 +11,27 @@
 #include "app/editor/dungeon/interaction/base_entity_handler.h"
 #include "zelda3/dungeon/door_position.h"
 #include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze {
 namespace editor {
+
+// Door label for UI surfaces: the catalog name or slug for an Expanded
+// ($80..$FE) door type, the vanilla name for every other type.
+std::string DoorTypeDisplayName(zelda3::DoorType type,
+                                const zelda3::ExpandedEntityCatalog* catalog);
+std::string ExpandedDoorDisplayName(const zelda3::ExpandedDoorDef& def);
+// Vanilla door type this expanded door behaves as (the OOSD base behavior).
+std::string ExpandedDoorBaseBehaviorLabel(const zelda3::ExpandedDoorDef& def);
+// "6x4 Tile8", or an empty string when the door has no composition.
+std::string FormatExpandedDoorComposition(const zelda3::ExpandedDoorDef& def);
+// "N S" style face list; "Any face" when no composition limits the faces.
+std::string FormatExpandedDoorFaces(const zelda3::ExpandedDoorDef& def);
+// Door edits accept vanilla even types up to $66 and, when `catalog` knows
+// them, expanded types $80..$FE.
+bool IsEditableDoorTypeByte(uint8_t raw_type,
+                            const zelda3::ExpandedEntityCatalog* catalog);
 
 /**
  * @brief Handles door placement and interaction in the dungeon editor
@@ -29,6 +47,7 @@ class DoorInteractionHandler : public BaseEntityHandler {
     kDoorLimit,
     kInvalidPosition,
     kStorageValidation,
+    kUnsupportedFace,
   };
   enum class GhostCapacityState {
     kNormal = 0,
@@ -68,6 +87,39 @@ class DoorInteractionHandler : public BaseEntityHandler {
    * @brief Get current door type for placement
    */
   zelda3::DoorType GetDoorType() const { return preview_door_type_; }
+
+  /**
+   * @brief Catalog used to resolve Expanded ($80..$FE) door types.
+   *
+   * Falls back to the process-wide active catalog when none is injected.
+   */
+  void SetExpandedEntityCatalog(const zelda3::ExpandedEntityCatalog* catalog) {
+    expanded_catalog_shared_.reset();
+    expanded_catalog_ = catalog;
+  }
+  // Shares ownership so a ROM-decoded catalog outlives the editor panel.
+  void SetExpandedEntityCatalogShared(
+      std::shared_ptr<const zelda3::ExpandedEntityCatalog> catalog) {
+    expanded_catalog_ = nullptr;
+    expanded_catalog_shared_ = std::move(catalog);
+  }
+  const zelda3::ExpandedEntityCatalog* expanded_catalog() const {
+    if (expanded_catalog_shared_ != nullptr) {
+      return expanded_catalog_shared_.get();
+    }
+    return expanded_catalog_ != nullptr
+               ? expanded_catalog_
+               : zelda3::ExpandedEntityCatalog::ActiveCatalog();
+  }
+
+  /**
+   * @brief Check that a door type can be placed on a wall face.
+   *
+   * Vanilla types always pass. Expanded types need an OOSD entry whose
+   * composition supports the face.
+   */
+  absl::Status ValidateDoorTypeForFace(zelda3::DoorType type,
+                                       zelda3::DoorDirection direction) const;
 
   /**
    * @brief Draw snap position indicators during door drag
@@ -174,6 +226,8 @@ class DoorInteractionHandler : public BaseEntityHandler {
   bool door_placement_mode_ = false;
   PlacementBlockReason placement_block_reason_ = PlacementBlockReason::kNone;
   zelda3::DoorType preview_door_type_ = zelda3::DoorType::NormalDoor;
+  const zelda3::ExpandedEntityCatalog* expanded_catalog_ = nullptr;
+  std::shared_ptr<const zelda3::ExpandedEntityCatalog> expanded_catalog_shared_;
   zelda3::DoorDirection detected_door_direction_ = zelda3::DoorDirection::North;
   uint8_t snapped_door_position_ = 0;
 

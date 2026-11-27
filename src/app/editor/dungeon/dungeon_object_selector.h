@@ -6,12 +6,16 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 #include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "app/editor/dungeon/custom_object_create_dialog.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/editor.h"
@@ -24,6 +28,7 @@
 // object_renderer.h removed - using ObjectDrawer for production rendering
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/dungeon_object_registry.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/object_tile_editor.h"
 
 namespace yaze {
@@ -58,6 +63,90 @@ bool MatchesDungeonObjectStreamFilter(int object_id, int selected_filter);
 bool IsDungeonCustomObjectRuntimeSlot(int object_id, int subtype);
 bool IsMinecartGraphicsRuntimeSlot(int object_id, int subtype);
 std::string GetDungeonCustomObjectSlotName(int object_id, int subtype);
+
+// ---------------------------------------------------------------------------
+// Expanded ($F7) object browser helpers. Pure functions shared by the selector
+// and its unit tests; none of them touch ImGui.
+// ---------------------------------------------------------------------------
+
+// Resolves the expanded entity catalog shared by dungeon UI surfaces. Order:
+// injected catalog, process-wide active catalog, then a catalog decoded
+// lazily from the loaded ROM (OOSO/OOSD tables). Returns null when none exists.
+class ExpandedCatalogLookup {
+ public:
+  void SetInjected(const zelda3::ExpandedEntityCatalog* catalog) {
+    injected_ = catalog;
+  }
+  const zelda3::ExpandedEntityCatalog* Resolve(const Rom* rom);
+  // Same lookup, but the result keeps a ROM-decoded catalog alive for holders
+  // (such as the canvas door handler) that outlive one frame. Injected and
+  // active catalogs are returned as non-owning pointers.
+  std::shared_ptr<const zelda3::ExpandedEntityCatalog> ResolveShared(
+      const Rom* rom);
+  void Invalidate();
+
+ private:
+  const zelda3::ExpandedEntityCatalog* injected_ = nullptr;
+  std::shared_ptr<const zelda3::ExpandedEntityCatalog> owned_;
+  const Rom* owned_rom_ = nullptr;
+  bool attempted_ = false;
+};
+
+struct ExpandedObjectFilter {
+  std::string query;
+  std::string category;  // Empty means every category.
+  bool sort_by_name = false;
+};
+
+struct ExpandedParamChoice {
+  uint8_t value = 0;
+  std::string label;
+};
+
+struct ExpandedResidentArtStatus {
+  enum class State {
+    kNotRequired,  // Entry declares no resident-art fingerprints.
+    kUnknown,      // Fingerprints exist but no room graphics to compare.
+    kMatches,
+    kMismatch,
+  };
+  State state = State::kNotRequired;
+  std::string message;
+};
+
+// True when the catalog holds at least one expanded object entry.
+bool ExpandedCatalogHasObjects(const zelda3::ExpandedEntityCatalog* catalog);
+bool ExpandedCatalogHasDoors(const zelda3::ExpandedEntityCatalog* catalog);
+// Display name, falling back to the slug and then to the hex ID.
+std::string ExpandedObjectDisplayName(const zelda3::ExpandedObjectDef& def);
+// Sorted, de-duplicated, non-empty categories present in the catalog.
+std::vector<std::string> ExpandedObjectCategories(
+    const zelda3::ExpandedEntityCatalog& catalog);
+// Matches slug, name, category, tags and hex ID ("0x00A", "$00A", "00a").
+bool MatchesExpandedObjectSearch(const zelda3::ExpandedObjectDef& def,
+                                 std::string_view query);
+std::vector<const zelda3::ExpandedObjectDef*> FilterExpandedObjects(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const ExpandedObjectFilter& filter);
+// Param variants selectable at placement time (value range 0..0x0F).
+std::vector<ExpandedParamChoice> ResolveExpandedParamChoices(
+    const zelda3::ExpandedObjectDef& def);
+// True when the param is a free length rather than a fixed variant list.
+bool ExpandedObjectUsesLengthParam(const zelda3::ExpandedObjectDef& def);
+// Clamp a requested param into what this entry can place.
+uint8_t NormalizeExpandedParam(const zelda3::ExpandedObjectDef& def,
+                               int requested);
+std::string FormatExpandedTile8Size(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedObjectDef& def, uint8_t param);
+// Builds the placement object (RoomObject::MakeExpanded) for a catalog entry.
+// Rejects unknown IDs; masks user flags to what the entry allows.
+absl::StatusOr<zelda3::RoomObject> MakeExpandedPlacementObject(
+    const zelda3::ExpandedEntityCatalog& catalog, uint16_t expanded_id,
+    uint8_t param, uint8_t user_flags = 0);
+ExpandedResidentArtStatus CheckExpandedObjectResidentArt(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedObjectDef& def, const zelda3::Room* room);
 
 /**
  * @brief Handles object selection, preview, and editing UI
@@ -122,6 +211,23 @@ class DungeonObjectSelector {
   // Programmatic selection
   void SelectObject(int obj_id, int subtype = -1);
 
+  // Expanded ($F7) objects backed by the OOSO catalog. The catalog is resolved
+  // from the injected instance, the process-wide active catalog, or the loaded
+  // ROM, in that order.
+  void SetExpandedEntityCatalog(const zelda3::ExpandedEntityCatalog* catalog) {
+    expanded_lookup_.SetInjected(catalog);
+    expanded_art_cache_.clear();
+  }
+  const zelda3::ExpandedEntityCatalog* expanded_catalog() {
+    return expanded_lookup_.Resolve(rom_);
+  }
+  // Selects an expanded object for placement. Without `param` the entry's
+  // default variant is used. Fires the object-selected callback with a
+  // RoomObject::MakeExpanded object.
+  absl::Status SelectExpandedObject(
+      uint16_t expanded_id, std::optional<uint8_t> param = std::nullopt);
+  int selected_expanded_id_for_testing() const { return expanded_selected_id_; }
+
   void SetEditObjectTilesCallback(
       std::function<absl::Status(int, const zelda3::RoomObject&)> callback) {
     edit_object_tiles_callback_ = std::move(callback);
@@ -181,6 +287,7 @@ class DungeonObjectSelector {
   enum class BrowserMode {
     kObjects,
     kCustomAssets,
+    kExpanded,
   };
 
   bool MatchesObjectFilter(int obj_id, int filter_type);
@@ -201,9 +308,35 @@ class DungeonObjectSelector {
   absl::Status OpenExistingCustomObjectEditor(int16_t object_id, int subtype,
                                               int room_id);
 
+  // Expanded ($F7) browser. `search` is the active query buffer; the shared
+  // workbench controls own it there, so `draw_search` is false.
+  void DrawExpandedObjectBrowser(char* search, bool draw_search,
+                                 bool sort_by_name);
+  void DrawExpandedObjectSummary(const zelda3::ExpandedEntityCatalog& catalog,
+                                 const zelda3::ExpandedObjectDef& def,
+                                 uint8_t param);
+  void DrawExpandedObjectSelection(
+      const zelda3::ExpandedEntityCatalog& catalog);
+  ExpandedResidentArtStatus GetExpandedResidentArtStatus(
+      const zelda3::ExpandedEntityCatalog& catalog,
+      const zelda3::ExpandedObjectDef& def);
+
   BrowserMode browser_mode_ = BrowserMode::kObjects;
   int custom_asset_family_id_ = 0x31;
   int custom_asset_subtype_ = 0;
+
+  // Expanded ($F7) browser state.
+  ExpandedCatalogLookup expanded_lookup_;
+  int expanded_selected_id_ = -1;
+  int expanded_param_ = 0;
+  bool expanded_flip_h_ = false;
+  bool expanded_flip_v_ = false;
+  char expanded_search_buffer_[64] = {0};
+  std::string expanded_category_;
+  std::string expanded_error_;
+  std::map<uint16_t, ExpandedResidentArtStatus> expanded_art_cache_;
+  int expanded_art_cache_room_ = -1;
+  uint64_t expanded_art_cache_revision_ = 0;
 
   // References for custom-object management.
   std::function<absl::Status(int, const zelda3::RoomObject&)>
