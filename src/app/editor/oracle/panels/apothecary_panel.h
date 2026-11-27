@@ -9,10 +9,10 @@
 #include <string_view>
 #include <vector>
 
-#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/oracle/oracle_progression_sync.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/editor/oracle/planning_board_data.h"
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/core/icons.h"

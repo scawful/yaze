@@ -327,13 +327,12 @@ void ItemProgressionPanel::SyncWithLiveRom() {
   // Start from the board so rooms, markers and synthetic entries removed from
   // the ROM cannot survive a rescan.
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
-  auto scan = ReconcilePlanningBoardWithRom(&snapshot_, rom, ow.get(), game_data,
-                                      manifest_);
+  auto scan = ReconcilePlanningBoardWithRom(&snapshot_, rom, ow.get(),
+                                            game_data, manifest_);
   if (!scan.ok()) {
     snapshot_.rom_scan_error = std::string(scan.status().message());
     return;
   }
-
 
   // Synthesize beat & chest progression rows cleanly if board_dir_ is absent
   if (snapshot_.beats.empty()) {
@@ -749,7 +748,8 @@ void ItemProgressionPanel::DrawToolbar() {
 
   if (!snapshot_.rom_scan_error.empty()) {
     gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", snapshot_.rom_scan_error.c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", snapshot_.rom_scan_error.c_str());
   } else if (IsLiveRomActive()) {
     gui::StatusBadge("Live ROM", gui::ButtonType::Success);
   } else {

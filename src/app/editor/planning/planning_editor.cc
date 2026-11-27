@@ -666,7 +666,8 @@ void PlanningEditor::DrawQuickNavBar(std::string_view current_id) {
   EnsureBoardSnapshotFresh();
   if (board_snapshot_ && !board_snapshot_->rom_scan_error.empty()) {
     gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", board_snapshot_->rom_scan_error.c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", board_snapshot_->rom_scan_error.c_str());
   } else if (IsLiveRomActive()) {
     gui::StatusBadge("Live ROM", gui::ButtonType::Success);
   } else {
@@ -2150,9 +2151,11 @@ void PlanningEditor::EnsureBoardSnapshotFresh() {
         (project() != nullptr && project()->hack_manifest.loaded())
             ? &project()->hack_manifest
             : nullptr;
-    auto scan = ReconcilePlanningBoardWithRom(snap.get(), active_rom, nullptr,
-                                               ContentRegistry::Context::game_data(), manifest);
-    if (!scan.ok()) snap->rom_scan_error = std::string(scan.status().message());
+    auto scan = ReconcilePlanningBoardWithRom(
+        snap.get(), active_rom, nullptr, ContentRegistry::Context::game_data(),
+        manifest);
+    if (!scan.ok())
+      snap->rom_scan_error = std::string(scan.status().message());
   }
   if (board_ok || rom_loaded) {
     board_snapshot_ = std::move(snap);

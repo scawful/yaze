@@ -37,7 +37,9 @@ using nlohmann::json;
 TEST(OraclePlanningBoardTest, SameRomEditInvalidatesCachedPlacementScan) {
   Rom rom;
   auto bytes = std::vector<uint8_t>(0x8000, 0);
-  ASSERT_TRUE(rom.LoadFromData(bytes, {.strip_header = false, .load_resource_labels = false}).ok());
+  ASSERT_TRUE(rom.LoadFromData(bytes, {.strip_header = false,
+                                       .load_resource_labels = false})
+                  .ok());
   PlanningRomChangeTracker changes;
   auto now = PlanningRomChangeTracker::Clock::now();
   EXPECT_TRUE(changes.Changed(&rom, now));

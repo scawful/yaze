@@ -333,7 +333,8 @@ TEST(OracleApothecaryIndexTest, LoadsCatalogManifestQueueAndReconcilesRom) {
   EXPECT_EQ(golden->format, ApothecaryFormat::kCandidate);
 }
 
-TEST(OracleApothecaryIndexTest, ConcurrentOfflineReviewsKeepEveryVerdictAndUpdate) {
+TEST(OracleApothecaryIndexTest,
+     ConcurrentOfflineReviewsKeepEveryVerdictAndUpdate) {
   ScopedTempDir tmp("concurrent-feedback");
   std::promise<void> start;
   auto ready = start.get_future().share();
@@ -343,7 +344,8 @@ TEST(OracleApothecaryIndexTest, ConcurrentOfflineReviewsKeepEveryVerdictAndUpdat
       ready.wait();
       ApothecaryFeedbackRecord record;
       record.verdict = "audition";
-      return SubmitApothecaryFeedback(tmp.path(), "sprite-" + std::to_string(i), record);
+      return SubmitApothecaryFeedback(tmp.path(), "sprite-" + std::to_string(i),
+                                      record);
     }));
   }
   start.set_value();
@@ -351,7 +353,8 @@ TEST(OracleApothecaryIndexTest, ConcurrentOfflineReviewsKeepEveryVerdictAndUpdat
     auto result = writer.get();
     ASSERT_TRUE(result.ok) << result.message;
   }
-  auto records = LoadApothecaryFeedback(tmp.path() / "apothecary_feedback.json");
+  auto records =
+      LoadApothecaryFeedback(tmp.path() / "apothecary_feedback.json");
   ASSERT_TRUE(records.ok()) << records.status();
   std::ifstream updates(tmp.path() / "updates.jsonl");
   std::set<std::string> refs;

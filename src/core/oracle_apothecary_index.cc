@@ -1829,17 +1829,20 @@ ApothecaryFeedbackSubmitResult SubmitApothecaryFeedback(
     return res;
   }
   // board.py takes this same lock before changing the feedback store.
-  auto status = WithSourceFileLock(board_dir / ".board.lock", [&]() -> absl::Status {
-    ASSIGN_OR_RETURN(auto store, LoadApothecaryFeedback(fb_path));
-    store[eid] = res.record;
-    RETURN_IF_ERROR(SaveApothecaryFeedback(fb_path, store));
-    res.saved_local = true;
-    return AppendApothecaryUpdateJsonl(updates_path, eid, res.record);
-  });
+  auto status =
+      WithSourceFileLock(board_dir / ".board.lock", [&]() -> absl::Status {
+        ASSIGN_OR_RETURN(auto store, LoadApothecaryFeedback(fb_path));
+        store[eid] = res.record;
+        RETURN_IF_ERROR(SaveApothecaryFeedback(fb_path, store));
+        res.saved_local = true;
+        return AppendApothecaryUpdateJsonl(updates_path, eid, res.record);
+      });
   if (!status.ok()) {
-    res.message = res.saved_local
-        ? absl::StrFormat("Feedback saved. Activity log update failed: %s", status.message())
-        : std::string(status.message());
+    res.message =
+        res.saved_local
+            ? absl::StrFormat("Feedback saved. Activity log update failed: %s",
+                              status.message())
+            : std::string(status.message());
     return res;
   }
 

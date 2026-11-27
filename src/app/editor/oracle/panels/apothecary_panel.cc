@@ -508,9 +508,11 @@ void ApothecaryPanel::DrawHeaderBar() {
   }
 
   if (!index_.rom_loaded && ContentRegistry::Context::rom() &&
-      ContentRegistry::Context::rom()->is_loaded() && !index_.warnings.empty()) {
+      ContentRegistry::Context::rom()->is_loaded() &&
+      !index_.warnings.empty()) {
     gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", index_.warnings.front().c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", index_.warnings.front().c_str());
   } else if (index_.rom_loaded) {
     const std::string badge =
         absl::StrFormat("Live ROM (%s)",

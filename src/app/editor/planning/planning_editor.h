@@ -7,9 +7,9 @@
 #include <vector>
 
 #include "absl/status/status.h"
-#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/catalog_tile_transfer.h"
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/planning_ops_index.h"
 #include "core/project_plan.h"
