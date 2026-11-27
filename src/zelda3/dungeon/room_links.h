@@ -39,6 +39,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "util/stop_token.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze {
 class Rom;
@@ -49,7 +50,7 @@ class PitDamageTable;
 class Room;
 
 inline constexpr int kDungeonRoomCount = 0x128;
-inline constexpr int kMaxDungeonRoomCount = 0x140;
+inline constexpr int kMaxDungeonRoomCount = kMaxExpandedDungeonRooms;
 // Legacy regular-entrance count (IDs 0x00-0x84). Expanded layouts use
 // ActiveRegularEntranceCount (up to 0x100, or 0xFF when metadata specifies it).
 inline constexpr int kDungeonEntranceCount = 0x85;

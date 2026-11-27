@@ -344,6 +344,10 @@ inline int ResolveRoomCount(std::span<const uint8_t> data) {
   return layout.ok() ? layout->room_count : kLegacyDungeonRoomCount;
 }
 
+inline int ResolveContiguousRoomCount(std::span<const uint8_t> data) {
+  return std::min(ResolveRoomCount(data), kMaxOosrV1DungeonRooms);
+}
+
 inline bool IsValidDungeonRoomId(std::span<const uint8_t> data, int room_id) {
   return room_id >= 0 && room_id < ResolveRoomCount(data);
 }

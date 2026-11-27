@@ -18,6 +18,7 @@
 #include "rom/rom.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 
 namespace yaze::zelda3 {
@@ -157,12 +158,13 @@ OracleRomSafetyPreflightResult RunOracleRomSafetyPreflight(
   }
 
   const int room_count = ResolveRoomCount(rom->vector());
+  const int collision_room_count = ResolveContiguousRoomCount(rom->vector());
 
   if (options.validate_custom_collision_maps &&
       HasCustomCollisionWriteSupport(rom_size)) {
     const int max_errors = std::max(1, options.max_collision_errors);
     int collision_errors = 0;
-    for (int room_id = 0; room_id < room_count; ++room_id) {
+    for (int room_id = 0; room_id < collision_room_count; ++room_id) {
       auto map_or = LoadCustomCollisionMap(rom, room_id);
       if (map_or.ok()) {
         continue;

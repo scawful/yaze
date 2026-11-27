@@ -17,6 +17,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_object.h"
 
 namespace yaze {
@@ -602,8 +603,15 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
   if (room_id < 0 || room_id >= room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
+  const int collision_room_count = ResolveContiguousRoomCount(data);
+  if (room_id >= collision_room_count) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Room 0x%03X is outside custom collision pointer table range "
+        "(0x000-0x%03X)",
+        room_id, collision_room_count - 1));
+  }
 
-  const int ptrs_size = room_count * 3;
+  const int ptrs_size = collision_room_count * 3;
   if (kCustomCollisionRoomPointers + ptrs_size >
       static_cast<int>(data.size())) {
     return absl::FailedPreconditionError(
@@ -664,9 +672,9 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
                static_cast<size_t>(kCustomCollisionDataSoftEnd));
   uint32_t max_used_pc = static_cast<uint32_t>(kCustomCollisionDataPosition);
   std::vector<CollisionBlob> blobs;
-  blobs.reserve(room_count);
+  blobs.reserve(collision_room_count);
   std::vector<CollisionCellPosition> current_cells;
-  for (int r = 0; r < room_count; ++r) {
+  for (int r = 0; r < collision_room_count; ++r) {
     int ptr_offset = kCustomCollisionRoomPointers + (r * 3);
     if (ptr_offset + 2 >= static_cast<int>(data.size()))
       continue;

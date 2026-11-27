@@ -8,6 +8,7 @@
 #include "core/features.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 
@@ -181,7 +182,7 @@ absl::Status DungeonEditorV2::EnsureRoomTransferLoaded(int room_id) {
   }
   if ((!existing || !existing->AreObjectsLoaded()) &&
       zelda3::HasCustomCollisionPointerTable(
-          rom_->size(), zelda3::ResolveRoomCount(rom_->vector()))) {
+          rom_->size(), zelda3::ResolveContiguousRoomCount(rom_->vector()))) {
     RETURN_IF_ERROR(zelda3::LoadCustomCollisionMap(rom_, room_id).status());
   }
   RETURN_IF_ERROR(EnsureConnectionRoomLoaded(room_id));

@@ -53,9 +53,7 @@ namespace {
 // collision pointer tables. OOSR v2 rooms 0x140..0x14F live in separate split
 // tables, so a contiguous table must never be indexed past this count.
 int ContiguousRoomPointerCount(const std::vector<uint8_t>& rom_data) {
-  const auto layout = ResolveDungeonRoomLayout(rom_data);
-  return layout.ok() ? layout->contiguous_room_count()
-                     : kLegacyDungeonRoomCount;
+  return ResolveContiguousRoomCount(rom_data);
 }
 
 constexpr uint8_t kKeyDropSpriteId = 0xE4;
@@ -4716,6 +4714,10 @@ absl::Status SaveAllCollisionImpl(Rom* rom, int room_count,
     }
 
     const int actual_room_id = room->id();
+    if (actual_room_id < 0 || actual_room_id >= max_room_count) {
+      return absl::FailedPreconditionError(
+          "Custom collision pointer table has no slot for this room");
+    }
     const int ptr_offset = kCustomCollisionRoomPointers + (actual_room_id * 3);
     if (ptr_offset + 2 >= static_cast<int>(rom_data.size())) {
       return absl::OutOfRangeError("Custom collision pointer out of range");

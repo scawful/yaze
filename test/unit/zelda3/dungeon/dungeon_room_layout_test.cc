@@ -12,10 +12,13 @@
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/track_collision_generator.h"
+#include "zelda3/dungeon/water_fill_zone.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -425,6 +428,69 @@ TEST(DungeonRoomLayoutTest, OosrV2SplitRoomsHaveNoPotItemsOrCollisionSlots) {
   const auto pot_stream = ReadDungeonPotItemStream(fixture.rom, 0x141);
   EXPECT_FALSE(pot_stream.ok());
   EXPECT_TRUE(absl::IsOutOfRange(pot_stream.status())) << pot_stream.status();
+}
+
+TEST(DungeonRoomLayoutTest,
+     OosrV2CapsCustomCollisionAt320BeforeLivePayloadAt128450) {
+  V2RoomRom fixture;
+  // Room 0 points to a live 48-byte custom collision rectangle starting at
+  // kCustomCollisionDataPosition (0x128450..0x12847F), right where an
+  // uncapped 336-room pointer table would read/write slots 0x140..0x14F.
+  Put24(fixture.bytes, kCustomCollisionRoomPointers,
+        PcToSnes(kCustomCollisionDataPosition));
+  std::vector<uint8_t> live_blob = {0xF3, 0x09, 0x07, 0x06};
+  live_blob.insert(live_blob.end(), 42, 0x02);
+  live_blob.push_back(0xFF);
+  live_blob.push_back(0xFF);
+  ASSERT_EQ(live_blob.size(), 48u);
+  std::copy(live_blob.begin(), live_blob.end(),
+            fixture.bytes.begin() + kCustomCollisionDataPosition);
+  fixture.Load();
+
+  // (a) 0x140..0x14F return empty maps without reading 0x128450; 0x150 fails.
+  const auto split_map = LoadCustomCollisionMap(&fixture.rom, 0x140);
+  ASSERT_TRUE(split_map.ok()) << split_map.status();
+  EXPECT_FALSE(split_map->has_data);
+  const auto oob_map = LoadCustomCollisionMap(&fixture.rom, 0x150);
+  EXPECT_FALSE(oob_map.ok());
+  EXPECT_TRUE(absl::IsOutOfRange(oob_map.status())) << oob_map.status();
+
+  // (b) DumpCustomCollisionSourceFromRom succeeds and ignores 0x140..0x14F.
+  const auto dumped = DumpCustomCollisionSourceFromRom(&fixture.rom);
+  ASSERT_TRUE(dumped.ok()) << dumped.status();
+  const auto dump_json = nlohmann::json::parse(*dumped);
+  ASSERT_EQ(dump_json.at("rooms").size(), 1u);
+  EXPECT_EQ(dump_json.at("rooms")[0].at("room_id"), "0x00");
+
+  // (c) ValidateCustomCollisionDoesNotOverlapWaterFillReserved succeeds via
+  // LoadWaterFillTable without scanning 0x140..0x14F.
+  const auto water_zones = LoadWaterFillTable(&fixture.rom);
+  ASSERT_TRUE(water_zones.ok()) << water_zones.status();
+
+  // (d) WriteTrackCollision rejects 0x140 without touching 0x128450..0x12847F,
+  // and succeeds for 0x01 with fence capped at 0x128450 leaving the live
+  // payload intact.
+  CustomCollisionMap track_map;
+  track_map.SetOverride(0x0105, 0x08);
+
+  const absl::Status split_write =
+      WriteTrackCollision(&fixture.rom, 0x140, track_map);
+  EXPECT_FALSE(split_write.ok());
+  EXPECT_TRUE(absl::IsFailedPrecondition(split_write)) << split_write;
+  EXPECT_TRUE(
+      std::equal(live_blob.begin(), live_blob.end(),
+                 fixture.rom.vector().begin() + kCustomCollisionDataPosition));
+
+  const absl::Status room1_write =
+      WriteTrackCollision(&fixture.rom, 0x01, track_map);
+  ASSERT_TRUE(room1_write.ok()) << room1_write;
+  EXPECT_TRUE(
+      std::equal(live_blob.begin(), live_blob.end(),
+                 fixture.rom.vector().begin() + kCustomCollisionDataPosition));
+  const auto room1_loaded = LoadCustomCollisionMap(&fixture.rom, 0x01);
+  ASSERT_TRUE(room1_loaded.ok()) << room1_loaded.status();
+  EXPECT_TRUE(room1_loaded->has_data);
+  EXPECT_EQ(room1_loaded->tiles[0x0105], 0x08);
 }
 
 // --- dungeon-doctor on OOSR v2 ----------------------------------------------

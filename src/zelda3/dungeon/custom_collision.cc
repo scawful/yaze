@@ -16,6 +16,7 @@
 #include "absl/strings/str_format.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze {
@@ -36,6 +37,12 @@ absl::StatusOr<CustomCollisionMap> LoadCustomCollisionMap(Rom* rom,
   }
   if (room_id < 0 || room_id >= ResolveRoomCount(rom->vector())) {
     return absl::OutOfRangeError("Room id out of range");
+  }
+  if (room_id >= ResolveContiguousRoomCount(rom->vector())) {
+    // OOSR v2 rooms 0x140..0x14F have no custom collision pointer slots.
+    CustomCollisionMap empty;
+    empty.tiles.fill(0);
+    return empty;
   }
 
   const auto& data = rom->vector();
@@ -387,7 +394,7 @@ LoadCustomCollisionRoomsFromJsonString(const std::string& json_content) {
 absl::StatusOr<std::string> DumpCustomCollisionSourceFromRom(Rom* rom) {
   std::vector<CustomCollisionRoomEntry> rooms;
   const int room_count = (rom && rom->is_loaded())
-                             ? ResolveRoomCount(rom->vector())
+                             ? ResolveContiguousRoomCount(rom->vector())
                              : kNumberOfRooms;
   for (int room_id = 0; room_id < room_count; ++room_id) {
     auto map = LoadCustomCollisionMap(rom, room_id);

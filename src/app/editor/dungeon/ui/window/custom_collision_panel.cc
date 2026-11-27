@@ -17,6 +17,7 @@
 #include "util/file_util.h"
 #include "util/i18n/tr.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/zelda3_labels.h"
 
@@ -34,11 +35,12 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   }
 
   const size_t rom_size = viewer_->rom()->vector().size();
-  const int room_count = zelda3::ResolveRoomCount(viewer_->rom()->vector());
+  const int collision_room_count =
+      zelda3::ResolveContiguousRoomCount(viewer_->rom()->vector());
   const int ptr_table_end =
-      zelda3::kCustomCollisionRoomPointers + (room_count * 3);
+      zelda3::kCustomCollisionRoomPointers + (collision_room_count * 3);
   const bool collision_table_present =
-      zelda3::HasCustomCollisionPointerTable(rom_size, room_count);
+      zelda3::HasCustomCollisionPointerTable(rom_size, collision_room_count);
   const bool collision_data_region_present =
       zelda3::HasCustomCollisionDataRegion(rom_size);
   const bool collision_save_supported =
@@ -69,11 +71,22 @@ void CustomCollisionPanel::Draw(bool* p_open) {
     return;
   }
 
+  const bool room_supports_custom_collision =
+      room_id >= 0 && room_id < collision_room_count;
+  const bool can_author_room_collision =
+      collision_save_supported && room_supports_custom_collision;
   auto& room = (*rooms)[room_id];
   bool has_collision = room.has_custom_collision();
 
+  if (!room_supports_custom_collision) {
+    ImGui::TextDisabled(
+        tr("Custom collision is only supported for rooms 0x000-0x%03X "
+           "(room 0x%03X has no pointer slot)."),
+        collision_room_count - 1, room_id);
+  }
+
   {
-    gui::DisabledScope disabled(!collision_save_supported);
+    gui::DisabledScope disabled(!can_author_room_collision);
     if (ImGui::Button(has_collision ? "Disable Custom Collision"
                                     : "Enable Custom Collision")) {
       if (interaction_) {
@@ -103,7 +116,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   json_options.filters.push_back({"All Files", "*"});
 
   {
-    gui::DisabledScope disabled(!collision_save_supported);
+    gui::DisabledScope import_disabled(!can_author_room_collision);
     if (ImGui::Button(ICON_MD_UPLOAD " Import Collision...")) {
       std::string path =
           util::FileDialogWrapper::ShowOpenFileDialog(json_options);
@@ -117,7 +130,10 @@ void CustomCollisionPanel::Draw(bool* p_open) {
         }
       }
     }
-    ImGui::SameLine();
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope export_disabled(!collision_save_supported);
     if (ImGui::Button(ICON_MD_DOWNLOAD " Export Collision...")) {
       auto exported_or = CollectRoomEntries(*rooms);
       if (!exported_or.ok()) {
@@ -180,7 +196,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
     bool is_painting = (interaction_->mode_manager().GetMode() ==
                         InteractionMode::PaintCollision);
     {
-      gui::DisabledScope disabled(!collision_save_supported);
+      gui::DisabledScope disabled(!can_author_room_collision);
       if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
         if (is_painting) {
           interaction_->SetPaintMode(InteractionMode::PaintCollision);
@@ -192,7 +208,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
       gui::AutoRegisterLastItem("checkbox", "collision_paint_mode");
     }
 
-    if (is_painting) {
+    if (is_painting && can_author_room_collision) {
       ImGui::TextColored(
           theme.warning,
           tr("Left-drag paints; Alt-drag or Erase mode clears override"));
@@ -277,7 +293,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
 
     ImGui::Separator();
     {
-      gui::DisabledScope disabled(!collision_save_supported);
+      gui::DisabledScope disabled(!can_author_room_collision);
       if (ImGui::Button(tr("Clear All Custom Collision"))) {
         if (interaction_) {
           interaction_->BeginCustomCollisionMutation();
@@ -323,6 +339,8 @@ absl::Status CustomCollisionPanel::ImportCollisionRooms(
     }
   } else {
     const int active_room_id = viewer_->current_room_id();
+    const int collision_room_count =
+        zelda3::ResolveContiguousRoomCount(viewer_->rom()->vector());
     for (const auto& entry : entries) {
       if (entry.room_id < 0 ||
           entry.room_id >= static_cast<int>(rooms->size())) {
@@ -330,6 +348,14 @@ absl::Status CustomCollisionPanel::ImportCollisionRooms(
             "Collision import room 0x%03X is out of range", entry.room_id);
         last_io_status_.clear();
         return absl::OutOfRangeError(last_io_error_);
+      }
+      if (entry.room_id >= collision_room_count) {
+        last_io_error_ = absl::StrFormat(
+            "Room 0x%03X is outside custom collision pointer table range "
+            "(0x000-0x%03X)",
+            entry.room_id, collision_room_count - 1);
+        last_io_status_.clear();
+        return absl::FailedPreconditionError(last_io_error_);
       }
     }
     for (const auto& entry : entries) {
@@ -401,10 +427,16 @@ CustomCollisionPanel::CollectRoomEntries(const DungeonRoomStore& rooms) {
   std::vector<zelda3::CustomCollisionRoomEntry> out;
   out.reserve(16);
   Rom* rom = rooms.rom();
-  const bool can_read_rom =
-      rom != nullptr && rom->is_loaded() &&
-      zelda3::HasCustomCollisionPointerTable(rom->vector().size());
-  for (int rid = 0; rid < static_cast<int>(rooms.size()); ++rid) {
+  const int collision_room_count =
+      (rom != nullptr && rom->is_loaded())
+          ? zelda3::ResolveContiguousRoomCount(rom->vector())
+          : zelda3::kNumberOfRooms;
+  const bool can_read_rom = rom != nullptr && rom->is_loaded() &&
+                            zelda3::HasCustomCollisionPointerTable(
+                                rom->vector().size(), collision_room_count);
+  const int room_limit =
+      std::min(static_cast<int>(rooms.size()), collision_room_count);
+  for (int rid = 0; rid < room_limit; ++rid) {
     const zelda3::Room* materialized = rooms.GetIfMaterialized(rid);
     const zelda3::CustomCollisionMap* map_ptr = nullptr;
     zelda3::CustomCollisionMap loaded_from_rom;

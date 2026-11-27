@@ -70,6 +70,7 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_dimensions.h"
@@ -269,8 +270,9 @@ CollectDirtyPotItemWriteRanges(const project::YazeProject* project,
   if (!zelda3::IsRoomItemsDataBankReadable(data_bank)) {
     return ranges;
   }
+  const int max_pot_rooms = zelda3::ResolveContiguousRoomCount(rom_data);
   rooms.ForEachMaterialized([&](int room_id, const zelda3::Room& room) {
-    if (!room.pot_items_dirty()) {
+    if (room_id < 0 || room_id >= max_pot_rooms || !room.pot_items_dirty()) {
       return;
     }
     const int pointer_slot = zelda3::kRoomItemsPointers + room_id * 2;
@@ -330,7 +332,12 @@ std::vector<std::pair<uint32_t, uint32_t>>
 CollectDirtyCustomCollisionWriteRanges(const Rom* rom,
                                        const DungeonRoomStore& rooms) {
   std::vector<std::pair<uint32_t, uint32_t>> ranges;
-  const int room_count = static_cast<int>(rooms.size());
+  const int max_collision_rooms =
+      (rom != nullptr && rom->is_loaded())
+          ? zelda3::ResolveContiguousRoomCount(rom->vector())
+          : zelda3::kMaxOosrV1DungeonRooms;
+  const int room_count =
+      std::min(static_cast<int>(rooms.size()), max_collision_rooms);
   const int pointer_table_size = room_count * 3;
   if (rom == nullptr || !rom->is_loaded() ||
       zelda3::kCustomCollisionRoomPointers + pointer_table_size >

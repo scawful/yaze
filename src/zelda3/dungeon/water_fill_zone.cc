@@ -23,6 +23,7 @@
 #include "rom/write_fence.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze::zelda3 {
 
@@ -142,7 +143,7 @@ absl::StatusOr<uint32_t> FindCustomCollisionRoomEndPc(
 
 absl::Status ValidateCustomCollisionDoesNotOverlapWaterFillReserved(
     const std::vector<uint8_t>& rom_data) {
-  const int room_count = ResolveRoomCount(rom_data);
+  const int room_count = ResolveContiguousRoomCount(rom_data);
   const int ptrs_size = room_count * 3;
   if (kCustomCollisionRoomPointers + ptrs_size >
       static_cast<int>(rom_data.size())) {
