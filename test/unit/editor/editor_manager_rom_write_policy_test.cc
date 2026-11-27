@@ -8687,5 +8687,98 @@ TEST(EditorManagerRomWritePolicyTest,
   EXPECT_EQ(ReadByteAt(rom_path, 0x4000), 0x55);
 }
 
+TEST(EditorManagerRomWritePolicyTest,
+     ExternalWriteWhileOverwriteDialogIsOpenInvalidatesConfirmAndReprompts) {
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+
+  const auto temp_dir = MakeTempFilePath("yaze_external_dialog_race");
+  ScopedDirectoryCleanup cleanup{temp_dir};
+  std::filesystem::create_directories(temp_dir);
+  const auto rom_path = temp_dir / "external.sfc";
+  const auto save_as_other_path = temp_dir / "other.sfc";
+  const auto project_path = temp_dir / "project.yaze";
+  WriteTestRom(rom_path, "DIALOG RACE");
+  {
+    std::ofstream out(project_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out << "[project]\nname=DialogRaceTest\n\n[files]\nrom_filename="
+        << rom_path.string() << "\n\n[rom]\nwrite_policy=warn\n";
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(manager->OpenRomOrProject(project_path.string()));
+  DisableRomWritesForTest();
+  manager->GetCurrentProject()->workspace_settings.backup_on_save = false;
+
+  // Revision A is open; local edit dirty in memory.
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1234, 0xA5));
+
+  // External writer lands revision B -> SaveRom() raises dialog capturing B.
+  WriteByteAt(rom_path, 0x2000, 0x77);
+  const absl::Status dialog_for_b = manager->SaveRom();
+  EXPECT_EQ(dialog_for_b.code(), absl::StatusCode::kCancelled) << dialog_for_b;
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+
+  // External writer replaces B -> C while the warning dialog is open (before
+  // the user clicks ConfirmOverwriteExternalRomSave).
+  WriteByteAt(rom_path, 0x2000, 0x88);
+  WriteByteAt(rom_path, 0x3000, 0x66);
+  manager->ConfirmOverwriteExternalRomSave();
+
+  // SaveRom() sees disk C != dialog-captured B, refuses overwrite, preserves C,
+  // and opens a fresh confirmation prompt for C.
+  const absl::Status refused_c = manager->SaveRom();
+  EXPECT_EQ(refused_c.code(), absl::StatusCode::kCancelled) << refused_c;
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2000), 0x88);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x3000), 0x66);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0x00);
+
+  // Confirming again now binds to C and allows the save to write cleanly.
+  manager->ConfirmOverwriteExternalRomSave();
+  ASSERT_OK(manager->SaveRom());
+  EXPECT_FALSE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0xA5);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2000), 0x00);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x3000), 0x00);
+
+  // Save As path bound to dialog capture: external D->E before confirm blocks
+  // SaveRomAs(rom_path), while cancel clears state and SaveRomAs(other) keeps
+  // E on rom_path untouched.
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1236, 0xC7));
+  WriteByteAt(rom_path, 0x2500, 0x44);
+  const absl::Status dialog_for_d = manager->SaveRom();
+  EXPECT_EQ(dialog_for_d.code(), absl::StatusCode::kCancelled) << dialog_for_d;
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+
+  WriteByteAt(rom_path, 0x2500, 0x55);
+  manager->ConfirmOverwriteExternalRomSave();
+  const absl::Status save_as_refused = manager->SaveRomAs(rom_path.string());
+  EXPECT_EQ(save_as_refused.code(), absl::StatusCode::kCancelled)
+      << save_as_refused;
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2500), 0x55);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1236), 0x00);
+
+  // Confirming and then cancelling must clear both pending and approved state.
+  manager->ConfirmOverwriteExternalRomSave();
+  manager->CancelOverwriteExternalRomSave();
+  EXPECT_FALSE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(manager->SaveRom().code(), absl::StatusCode::kCancelled);
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+  manager->CancelOverwriteExternalRomSave();
+  EXPECT_FALSE(manager->pending_external_rom_save_overwrite_confirm());
+
+  ASSERT_OK(manager->SaveRomAs(save_as_other_path.string()));
+  EXPECT_EQ(ReadByteAt(save_as_other_path, 0x1236), 0xC7);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2500), 0x55);
+}
+
 }  // namespace
 }  // namespace yaze::editor

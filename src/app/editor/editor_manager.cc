@@ -4450,7 +4450,10 @@ void EditorManager::ResetExternalRomWatch() {
   kept_external_rom_overwrite_prompt_pending_ = false;
   allow_external_rom_overwrite_once_ = false;
   approved_external_rom_disk_sha256_.clear();
+  approved_external_rom_overwrite_path_.clear();
   pending_external_rom_overwrite_confirm_ = false;
+  pending_external_rom_disk_sha256_.clear();
+  pending_external_rom_overwrite_path_.clear();
   pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
   pending_external_rom_save_as_filename_.reset();
   suppressed_external_rom_sha256_.clear();
@@ -4636,7 +4639,17 @@ bool EditorManager::HasExternalRomConflictForDestination(
 bool EditorManager::IsExternalRomOverwriteApprovedForDisk(
     const std::string& path) const {
   if (!allow_external_rom_overwrite_once_ ||
-      approved_external_rom_disk_sha256_.empty()) {
+      approved_external_rom_disk_sha256_.empty() ||
+      approved_external_rom_overwrite_path_.empty() || path.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  const bool same_path =
+      path == approved_external_rom_overwrite_path_ ||
+      (std::filesystem::equivalent(path, approved_external_rom_overwrite_path_,
+                                   ec) &&
+       !ec);
+  if (!same_path) {
     return false;
   }
   const auto disk_sha = core::ComputeSourceArtifactFileSha256(path);
@@ -4665,9 +4678,18 @@ bool EditorManager::ShouldPromptBeforeExternalRomOverwrite() const {
 }
 
 absl::Status EditorManager::RequireExternalRomOverwriteConfirmation(
-    bool allow_dialogs, ExternalRomOverwriteSaveTarget target) {
+    const std::string& dest_path, bool allow_dialogs,
+    ExternalRomOverwriteSaveTarget target) {
   pending_external_rom_overwrite_confirm_ = true;
   pending_external_rom_save_target_ = target;
+  pending_external_rom_overwrite_path_ = dest_path;
+  pending_external_rom_disk_sha256_.clear();
+  if (!dest_path.empty()) {
+    if (auto disk_sha = core::ComputeSourceArtifactFileSha256(dest_path);
+        disk_sha.ok()) {
+      pending_external_rom_disk_sha256_ = *disk_sha;
+    }
+  }
   if (allow_dialogs && popup_manager_) {
     popup_manager_->Show(kExternalRomOverwriteConfirmPopupId);
     return absl::CancelledError(
@@ -4687,7 +4709,8 @@ absl::Status EditorManager::CheckExternalRomOverwriteAtDestination(
     return absl::OkStatus();
   }
   pending_external_rom_save_as_filename_ = save_as_filename;
-  return RequireExternalRomOverwriteConfirmation(allow_dialogs, target);
+  return RequireExternalRomOverwriteConfirmation(dest_path, allow_dialogs,
+                                                 target);
 }
 
 absl::Status EditorManager::CheckExternalRomOverwriteBeforeSave(
@@ -4695,25 +4718,28 @@ absl::Status EditorManager::CheckExternalRomOverwriteBeforeSave(
   if (!ShouldPromptBeforeExternalRomOverwrite()) {
     return absl::OkStatus();
   }
-  return RequireExternalRomOverwriteConfirmation(allow_dialogs, target);
+  const auto* session = session_coordinator_
+                            ? session_coordinator_->GetActiveRomSession()
+                            : nullptr;
+  const std::string dest_path =
+      (session && session->rom.is_loaded()) ? session->rom.filename() : "";
+  return RequireExternalRomOverwriteConfirmation(dest_path, allow_dialogs,
+                                                 target);
 }
 
 void EditorManager::ConfirmOverwriteExternalRomSave() {
   pending_external_rom_overwrite_confirm_ = false;
-  allow_external_rom_overwrite_once_ = true;
-  // Bind the approval to the exact disk revision the user was shown.
-  approved_external_rom_disk_sha256_.clear();
-  if (session_coordinator_) {
-    if (const auto* session = session_coordinator_->GetActiveRomSession();
-        session && session->rom.is_loaded() &&
-        !session->rom.filename().empty()) {
-      if (auto disk_sha =
-              core::ComputeSourceArtifactFileSha256(session->rom.filename());
-          disk_sha.ok()) {
-        approved_external_rom_disk_sha256_ = *disk_sha;
-      }
-    }
-  }
+  // Bind the approval to the exact destination path and disk revision captured
+  // when the overwrite dialog opened, not whatever is on disk at click time.
+  approved_external_rom_overwrite_path_ =
+      std::move(pending_external_rom_overwrite_path_);
+  approved_external_rom_disk_sha256_ =
+      std::move(pending_external_rom_disk_sha256_);
+  pending_external_rom_overwrite_path_.clear();
+  pending_external_rom_disk_sha256_.clear();
+  allow_external_rom_overwrite_once_ =
+      !approved_external_rom_overwrite_path_.empty() &&
+      !approved_external_rom_disk_sha256_.empty();
   if (popup_manager_) {
     popup_manager_->Hide(kExternalRomOverwriteConfirmPopupId);
   }
@@ -4721,6 +4747,11 @@ void EditorManager::ConfirmOverwriteExternalRomSave() {
 
 void EditorManager::CancelOverwriteExternalRomSave() {
   pending_external_rom_overwrite_confirm_ = false;
+  allow_external_rom_overwrite_once_ = false;
+  approved_external_rom_disk_sha256_.clear();
+  approved_external_rom_overwrite_path_.clear();
+  pending_external_rom_disk_sha256_.clear();
+  pending_external_rom_overwrite_path_.clear();
   pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
   pending_external_rom_save_as_filename_.reset();
   if (popup_manager_) {
@@ -4732,7 +4763,10 @@ void EditorManager::ConsumeExternalRomOverwriteApproval() {
   kept_external_rom_overwrite_prompt_pending_ = false;
   allow_external_rom_overwrite_once_ = false;
   approved_external_rom_disk_sha256_.clear();
+  approved_external_rom_overwrite_path_.clear();
   pending_external_rom_overwrite_confirm_ = false;
+  pending_external_rom_disk_sha256_.clear();
+  pending_external_rom_overwrite_path_.clear();
   pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
   pending_external_rom_save_as_filename_.reset();
   kept_external_rom_sha256_.clear();

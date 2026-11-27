@@ -854,7 +854,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool ShouldPromptBeforeExternalRomOverwrite() const;
   bool IsExternalRomOverwriteApprovedForDisk(const std::string& path) const;
   absl::Status RequireExternalRomOverwriteConfirmation(
-      bool allow_dialogs, ExternalRomOverwriteSaveTarget target);
+      const std::string& dest_path, bool allow_dialogs,
+      ExternalRomOverwriteSaveTarget target);
   absl::Status CheckExternalRomOverwriteBeforeSave(
       bool allow_dialogs, ExternalRomOverwriteSaveTarget target);
   // Re-checks the disk immediately before bytes are committed to `dest_path`.
@@ -1198,10 +1199,14 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool external_rom_dirty_conflict_pending_ = false;
   bool kept_external_rom_overwrite_prompt_pending_ = false;
   bool allow_external_rom_overwrite_once_ = false;
-  // Disk SHA-256 of the session ROM file when overwrite was confirmed. The
-  // approval only holds while the disk bytes still match it.
+  // Exact destination path and disk SHA-256 captured when the overwrite dialog
+  // was raised; confirmation promotes these to `approved_*` so external edits
+  // while the dialog is open invalidate approval and re-prompt.
   std::string approved_external_rom_disk_sha256_;
+  std::string approved_external_rom_overwrite_path_;
   bool pending_external_rom_overwrite_confirm_ = false;
+  std::string pending_external_rom_disk_sha256_;
+  std::string pending_external_rom_overwrite_path_;
   int external_rom_save_depth_ = 0;
   std::string suppressed_external_rom_sha256_;
   std::string kept_external_rom_sha256_;
