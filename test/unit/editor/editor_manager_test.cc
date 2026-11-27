@@ -1,6 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -8,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
@@ -23,8 +25,14 @@
 #include "editor_test_support.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+#include "nlohmann/json.hpp"
+#include "rom/snes.h"
+#include "testing.h"
+#include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -728,6 +736,168 @@ TEST(EditorManagerStartupFlagsTest, ParsesCategoryAliasAndFullEditorName) {
   EXPECT_EQ(*trimmed_lower, EditorType::kOverworld);
 
   EXPECT_FALSE(ParseEditorTypeFromString("No Such Editor").has_value());
+}
+
+TEST_F(EditorManagerTest,
+       EditorControlDungeonRoomCapAndHexIdsWithoutLoadedRom) {
+  ::yaze::test::InitializeWithIsolatedSettings(*editor_manager_,
+                                               renderer_.get());
+
+  const auto exec = [&](const nlohmann::json& cmd) {
+    return nlohmann::json::parse(
+        editor_manager_->ExecuteEditorControl(cmd.dump()));
+  };
+
+  // Without a loaded ROM, room cap falls back to kMaxExpandedDungeonRooms (336)
+  // and hex string IDs ($097, 0x97, $128, 0x14F) pass range checks to 409.
+  for (const auto& valid_without_rom : std::vector<nlohmann::json>{
+           {{"command", "dungeon.select"}, {"room", "$097"}},
+           {{"command", "dungeon.select"}, {"room", "0x97"}},
+           {{"command", "dungeon.select"}, {"room", "$128"}},
+           {{"command", "dungeon.select"}, {"room", "0x14F"}},
+           {{"command", "dungeon.select"}, {"room", 0x14F}},
+           {{"command", "dungeon.select"},
+            {"rooms", {"$097", "0x97", "$128", "0x14F"}}},
+       }) {
+    const auto resp = exec(valid_without_rom);
+    EXPECT_EQ(resp["http_status"], 409)
+        << valid_without_rom.dump() << " -> " << resp.dump();
+  }
+
+  for (const auto& invalid_room : std::vector<nlohmann::json>{
+           {{"command", "dungeon.select"}, {"room", "$150"}},
+           {{"command", "dungeon.select"}, {"room", 336}},
+           {{"command", "dungeon.select"}, {"room", "bogus"}},
+           {{"command", "dungeon.select"}, {"room", "$"}},
+           {{"command", "dungeon.select"}, {"room", "0x"}},
+           {{"command", "dungeon.select"}, {"rooms", {"0x97", "$150"}}},
+           {{"command", "atlas.focus"}, {"room_id", "$150"}},
+           {{"command", "atlas.focus"}, {"room_id", "not_hex"}},
+       }) {
+    const auto resp = exec(invalid_room);
+    EXPECT_EQ(resp["http_status"], 400)
+        << invalid_room.dump() << " -> " << resp.dump();
+  }
+
+  // atlas.focus accepts $128 when ROM is unset (non-400 response).
+  const auto atlas_resp =
+      exec({{"command", "atlas.focus"}, {"room_id", "$128"}});
+  EXPECT_NE(atlas_resp["http_status"], 400) << atlas_resp.dump();
+}
+
+TEST_F(EditorManagerTest,
+       EditorControlDungeonRoomCapFollowsLoadedVanillaAndExpandedRom) {
+  ::yaze::test::InitializeWithIsolatedSettings(*editor_manager_,
+                                               renderer_.get());
+  editor_manager_->SetAssetLoadMode(AssetLoadMode::kLazy);
+
+  const auto temp_dir = ::yaze::test::UniqueTempPath("yaze_ctrl_room_cap");
+  ASSERT_TRUE(std::filesystem::create_directories(temp_dir));
+  struct DirCleanup {
+    std::filesystem::path dir;
+    ~DirCleanup() {
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+    }
+  } cleanup{temp_dir};
+
+  auto write_rom = [&](const std::string& name,
+                       const std::vector<uint8_t>& bytes) {
+    const auto path = temp_dir / name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    EXPECT_TRUE(out.is_open());
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    EXPECT_TRUE(out.good());
+    return path;
+  };
+  const auto exec = [&](const nlohmann::json& cmd) {
+    return nlohmann::json::parse(
+        editor_manager_->ExecuteEditorControl(cmd.dump()));
+  };
+
+  // Legacy 296-room ROM accepts "$097" / "0x97" (151) and rejects "$128" (296).
+  auto legacy = ::yaze::test::BuildGfxSheetTestRom();
+  const auto legacy_path = write_rom("legacy.sfc", legacy.bytes);
+  ASSERT_OK(editor_manager_->OpenRomOrProject(legacy_path.string()));
+  ASSERT_EQ(zelda3::ResolveRoomCount(editor_manager_->GetCurrentRom()), 296);
+
+  const auto sel_dollar = exec(
+      {{"command", "dungeon.select"}, {"room", "$097"}, {"mode", "focused"}});
+  ASSERT_EQ(sel_dollar["http_status"], 200) << sel_dollar.dump();
+  EXPECT_EQ(sel_dollar["room"].get<int>(), 0x97);
+
+  const auto sel_hex = exec(
+      {{"command", "dungeon.select"}, {"room", "0x97"}, {"mode", "focused"}});
+  ASSERT_EQ(sel_hex["http_status"], 200) << sel_hex.dump();
+  EXPECT_EQ(sel_hex["room"].get<int>(), 0x97);
+
+  EXPECT_EQ(
+      exec({{"command", "dungeon.select"}, {"room", "$128"}})["http_status"],
+      400);
+  EXPECT_EQ(
+      exec({{"command", "atlas.focus"}, {"room_id", "$128"}})["http_status"],
+      400);
+
+  // Expanded OOSR v2 (336-room) ROM accepts "$128" (296) and "0x14F" (335).
+  std::vector<uint8_t> expanded = std::move(legacy.bytes);
+  expanded.resize(0x200000, 0x00);
+  const auto put16 = [&](size_t at, uint16_t v) {
+    expanded[at] = static_cast<uint8_t>(v & 0xFF);
+    expanded[at + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+  };
+  const auto put24 = [&](size_t at, uint32_t v) {
+    expanded[at] = static_cast<uint8_t>(v & 0xFF);
+    expanded[at + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    expanded[at + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+  };
+  const size_t d = zelda3::kExpandedRoomMetadataPc;
+  std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+            zelda3::kExpandedRoomMetadataMagic.end(), expanded.begin() + d);
+  put16(d + 0x04, zelda3::kExpandedRoomMetadataVersionV2);
+  put16(d + 0x06, zelda3::kMaxExpandedDungeonRooms);
+  put24(d + 0x08, zelda3::kOosrV1SpritePointersSnes);
+  put24(d + 0x0C, zelda3::kOosrV1MessageIdsSnes);
+  put16(d + 0x10, 0xFF);
+  put16(d + 0x12, zelda3::kOosrV2RoomBase);
+  put24(d + 0x14, zelda3::kOosrV2HeaderPointersSnes);
+  put24(d + 0x18, zelda3::kOosrV2SpritePointersSnes);
+  put24(d + 0x1C, zelda3::kOosrV2MessageIdsSnes);
+
+  // Minimal safe v2 header/object/door table pointers for room $14F (index 15).
+  const uint32_t empty_stream_pc = 0x118000;
+  expanded[empty_stream_pc + 2] = 0xFF;
+  expanded[empty_stream_pc + 3] = 0xFF;
+  expanded[empty_stream_pc + 4] = 0xFF;
+  expanded[empty_stream_pc + 5] = 0xFF;
+  put16(SnesToPc(zelda3::kOosrV2HeaderPointersSnes) + 2 * 15, 0x9100);
+  put24(SnesToPc(zelda3::kOosrV2ObjectPointersSnes) + 3 * 15,
+        PcToSnes(empty_stream_pc));
+  put24(SnesToPc(zelda3::kOosrV2DoorPointersSnes) + 3 * 15,
+        PcToSnes(empty_stream_pc + 2));
+
+  const auto expanded_path = write_rom("expanded.sfc", expanded);
+  ASSERT_OK(editor_manager_->OpenRomOrProject(expanded_path.string()));
+  ASSERT_EQ(zelda3::ResolveRoomCount(editor_manager_->GetCurrentRom()), 336);
+
+  const auto sel_128 = exec(
+      {{"command", "dungeon.select"}, {"room", "$128"}, {"mode", "focused"}});
+  ASSERT_EQ(sel_128["http_status"], 200) << sel_128.dump();
+  EXPECT_EQ(sel_128["room"].get<int>(), 296);
+
+  const auto sel_14f = exec(
+      {{"command", "dungeon.select"}, {"room", "0x14F"}, {"mode", "focused"}});
+  ASSERT_EQ(sel_14f["http_status"], 200) << sel_14f.dump();
+  EXPECT_EQ(sel_14f["room"].get<int>(), 335);
+
+  const auto sel_rooms = exec(
+      {{"command", "dungeon.select"}, {"rooms", {"$097", "0x97", "$128"}}});
+  ASSERT_EQ(sel_rooms["http_status"], 200) << sel_rooms.dump();
+  EXPECT_EQ(sel_rooms["rooms"], (nlohmann::json{0x97, 296}));
+
+  EXPECT_EQ(
+      exec({{"command", "dungeon.select"}, {"room", "$150"}})["http_status"],
+      400);
 }
 
 }  // namespace

@@ -2428,5 +2428,173 @@ TEST(EditorManagerWriteConflictTest,
   gfx::PaletteManager::Get().ResetForTesting();
 }
 
+TEST(EditorManagerWriteConflictTest,
+     DirtyExternalConflictReloadGuardAndDiscardAndReload) {
+  FeatureFlagsGuard guard;
+  ProjectRuntimeGuard runtime_guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+
+  const auto rom_path =
+      CreateMinimalRomFile("yaze_dirty_discard_reload.sfc", "DISCARD RELOAD");
+  const auto project_dir = MakeTempFilePath("yaze_dirty_discard_proj");
+  ASSERT_TRUE(std::filesystem::create_directories(project_dir));
+  const auto project_path =
+      CreateProjectFile("discard_reload", "Discard Reload Test", rom_path,
+                        project::WorkspaceSettings{}, project_dir);
+  ScopedFileCleanup cleanup_rom{rom_path};
+  ScopedFileCleanup cleanup_project{project_path};
+  ScopedDirectoryCleanup cleanup_dir{project_dir};
+
+  ASSERT_OK(manager->OpenRomOrProject(project_path.string()));
+  DisableRomWritesForTest();
+  ASSERT_NE(manager->GetCurrentProject(), nullptr);
+  manager->GetCurrentProject()->workspace_settings.backup_on_save = false;
+  manager->GetCurrentProject()->rom_metadata.expected_hash.clear();
+  manager->SetAutoReloadCleanOnExternalChange(true);
+
+  manager->PollExternalRomChangeForTest();
+  ASSERT_FALSE(manager->external_rom_dirty_conflict_pending());
+
+  Rom* rom = manager->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  const uint8_t original_disk_byte = rom->vector()[0x1234];
+  const uint8_t dirty_byte = static_cast<uint8_t>(rom->vector()[0x1235] ^ 0x33);
+  ASSERT_OK(rom->WriteByte(0x1235, dirty_byte));
+  auto* session = static_cast<RomSession*>(
+      manager->session_coordinator()->GetActiveRomSession());
+  ASSERT_NE(session, nullptr);
+  session->project_dirty = true;
+
+  std::vector<uint8_t> updated_disk = ReadBytes(rom_path);
+  updated_disk[0x1234] = static_cast<uint8_t>(original_disk_byte ^ 0x5A);
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(reinterpret_cast<const char*>(updated_disk.data()),
+              static_cast<std::streamsize>(updated_disk.size()));
+    ASSERT_TRUE(out.good());
+  }
+  std::error_code ec;
+  const auto bumped =
+      std::filesystem::last_write_time(rom_path, ec) + std::chrono::seconds(5);
+  std::filesystem::last_write_time(rom_path, bumped, ec);
+
+  manager->PollExternalRomChangeForTest();
+  EXPECT_TRUE(manager->external_rom_dirty_conflict_pending());
+  EXPECT_EQ(manager->GetCurrentRom()->vector()[0x1234], original_disk_byte);
+  EXPECT_EQ(manager->GetCurrentRom()->vector()[0x1235], dirty_byte);
+  ASSERT_TRUE(manager->status_bar()->has_notification_for_test());
+  EXPECT_THAT(manager->status_bar()->notification_for_test(),
+              ::testing::HasSubstr("New agent revision on disk"));
+
+  // Standalone ReloadProjectRom() still refuses while dirty edits exist.
+  const auto blocked_reload = manager->ReloadProjectRom();
+  EXPECT_EQ(blocked_reload.code(), absl::StatusCode::kFailedPrecondition);
+
+  // Show diff populates byte differences without discarding edits.
+  ASSERT_OK(manager->ShowExternalRomDiff());
+  EXPECT_TRUE(manager->external_rom_diff_visible());
+
+  // Explicit discard-and-reload replaces session ROM with disk bytes cleanly.
+  ASSERT_OK(manager->DiscardAndReloadExternalRomNow());
+  Rom* reloaded_rom = manager->GetCurrentRom();
+  ASSERT_NE(reloaded_rom, nullptr);
+  EXPECT_EQ(reloaded_rom->vector()[0x1234], updated_disk[0x1234]);
+  EXPECT_EQ(reloaded_rom->vector()[0x1235], updated_disk[0x1235]);
+  EXPECT_FALSE(reloaded_rom->dirty());
+  EXPECT_FALSE(manager->external_rom_dirty_conflict_pending());
+  EXPECT_FALSE(manager->external_rom_diff_visible());
+  EXPECT_FALSE(manager->status_bar()->has_notification_for_test());
+  EXPECT_FALSE(
+      manager->session_coordinator()->GetActiveRomSession()->project_dirty);
+}
+
+TEST(EditorManagerWriteConflictTest,
+     KeepExternalRomEditsSuppressesReloadAndPromptsOnceOnSave) {
+  FeatureFlagsGuard guard;
+  ProjectRuntimeGuard runtime_guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+
+  const auto rom_path =
+      CreateMinimalRomFile("yaze_keep_prompt_once.sfc", "KEEP PROMPT ONCE");
+  const auto project_dir = MakeTempFilePath("yaze_keep_prompt_proj");
+  ASSERT_TRUE(std::filesystem::create_directories(project_dir));
+  const auto project_path =
+      CreateProjectFile("keep_prompt", "Keep Prompt Test", rom_path,
+                        project::WorkspaceSettings{}, project_dir);
+  ScopedFileCleanup cleanup_rom{rom_path};
+  ScopedFileCleanup cleanup_project{project_path};
+  ScopedDirectoryCleanup cleanup_dir{project_dir};
+
+  ASSERT_OK(manager->OpenRomOrProject(project_path.string()));
+  DisableRomWritesForTest();
+  ASSERT_NE(manager->GetCurrentProject(), nullptr);
+  manager->GetCurrentProject()->workspace_settings.backup_on_save = false;
+  manager->GetCurrentProject()->rom_metadata.expected_hash.clear();
+  manager->SetAutoReloadCleanOnExternalChange(true);
+
+  manager->PollExternalRomChangeForTest();
+
+  Rom* rom = manager->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  const uint8_t dirty_byte = static_cast<uint8_t>(rom->vector()[0x1235] ^ 0x44);
+  ASSERT_OK(rom->WriteByte(0x1235, dirty_byte));
+
+  std::vector<uint8_t> updated_disk = ReadBytes(rom_path);
+  updated_disk[0x1234] ^= 0x5A;
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(reinterpret_cast<const char*>(updated_disk.data()),
+              static_cast<std::streamsize>(updated_disk.size()));
+    ASSERT_TRUE(out.good());
+  }
+  std::error_code ec;
+  const auto bumped =
+      std::filesystem::last_write_time(rom_path, ec) + std::chrono::seconds(5);
+  std::filesystem::last_write_time(rom_path, bumped, ec);
+
+  manager->PollExternalRomChangeForTest();
+  ASSERT_TRUE(manager->external_rom_dirty_conflict_pending());
+
+  manager->KeepExternalRomEdits();
+  EXPECT_FALSE(manager->external_rom_dirty_conflict_pending());
+  EXPECT_TRUE(manager->kept_external_rom_overwrite_prompt_pending());
+  EXPECT_FALSE(manager->status_bar()->has_notification_for_test());
+
+  // Suppressed disk revision stays quiet on subsequent polls.
+  manager->PollExternalRomChangeForTest();
+  EXPECT_FALSE(manager->external_rom_dirty_conflict_pending());
+
+  // Saving after Keep prompts once before overwriting the newer disk revision.
+  const auto blocked_save = manager->SaveRom();
+  EXPECT_EQ(blocked_save.code(), absl::StatusCode::kCancelled);
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1235), updated_disk[0x1235]);
+
+  manager->ConfirmOverwriteExternalRomSave();
+  EXPECT_FALSE(manager->pending_external_rom_save_overwrite_confirm());
+  ASSERT_OK(manager->SaveRom());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1235), dirty_byte);
+  EXPECT_FALSE(manager->kept_external_rom_overwrite_prompt_pending());
+
+  // Subsequent local edits save without re-prompting once acknowledged.
+  const uint8_t next_dirty_byte =
+      static_cast<uint8_t>(rom->vector()[0x1236] ^ 0x22);
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1236, next_dirty_byte));
+  ASSERT_OK(manager->SaveRom());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1236), next_dirty_byte);
+}
+
 }  // namespace
 }  // namespace yaze::editor

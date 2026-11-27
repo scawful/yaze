@@ -320,8 +320,14 @@ The packet can be a prepared Workbench directory, dungeon overlay, overworld
 proposal (v1 or v2), or actor proposal. Re-offering an identical packet keeps
 its review state. Use a stable `--id` for packets without an ID.
 
-To review a separately edited ROM, supply its original baseline and the private
-copy. Use the exact ROM the agent started from as the baseline.
+Canonical baseline rule:
+
+- Use the **live bundle `rom`** as the canonical baseline (`baseline_sha256` must match the active live `rom` SHA-256, never an older pre-rebase ROM or synthetic snapshot).
+- Do not offer no-diff Workbench proposals where `baseline_sha256 == candidate_sha256` (pass `--allow-blank-sketchpad` only when explicitly creating an empty sketchpad for scawful).
+- When the live `rom` advances, rebase stale private ROMs and Workbench packets onto the current live `rom` and re-offer cleanly.
+- Attach rendered preview PNGs via `attach_proposal_previews.py` whenever proposing art, layout, or room changes.
+
+To review a separately edited ROM, supply the live bundle `rom` baseline and the private copy:
 
 ```sh
 z3ed proposal-offer --project "$PROJECT" --queue --base-rom "$BASE_ROM" --private-rom "$PRIVATE_ROM" --title "Goron Mines draft"

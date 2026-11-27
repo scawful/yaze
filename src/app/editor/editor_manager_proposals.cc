@@ -503,6 +503,8 @@ absl::Status EditorManager::OpenQueuedProposal(
 
 bool EditorManager::CanApplyQueuedProposal(
     const core::ProposalQueueEntry& entry) {
+  if (core::InspectProposalQueueEntryHealth(entry).missing_packet)
+    return false;
   if (entry.kind != "overworld" || !reviewed_overworld_packet_ ||
       reviewed_overworld_packet_->session != GetCurrentSessionId() ||
       reviewed_overworld_packet_->project != current_project_.filepath ||
@@ -607,6 +609,21 @@ void EditorManager::InitializeProposalWorkspace() {
       .baseline = [this]() -> std::string {
         const auto* rom = GetCurrentRom();
         return rom && rom->is_loaded() ? rom->filename() : "";
+      },
+      .active_rom_sha256 = [this]() -> std::string {
+        const auto* session = session_coordinator_
+                                  ? session_coordinator_->GetActiveRomSession()
+                                  : nullptr;
+        if (!session || !session->rom.is_loaded()) {
+          return "";
+        }
+        if (!session->rom.dirty() && session->rom_baseline &&
+            !session->rom_baseline->backing_sha256.empty()) {
+          return session->rom_baseline->backing_sha256;
+        }
+        return core::ComputeSourceArtifactSha256(
+            std::string_view(reinterpret_cast<const char*>(session->rom.data()),
+                             session->rom.size()));
       },
   });
   proposal_inbox_ = inbox.get();
@@ -736,7 +753,14 @@ void EditorManager::InitializeProposalWorkspace() {
            },
        .has_conflict =
            [this]() { return external_rom_dirty_conflict_pending(); },
-       .reload_now = [this]() { return ReloadExternalRomNow(); },
+       .reload_now = [this]() -> absl::Status {
+         if (HasUnsavedWorkForExternalReload()) {
+           RequestDiscardExternalRomReload();
+           return absl::CancelledError(
+               "Confirm discarding unsaved edits to reload from disk");
+         }
+         return ReloadExternalRomNow();
+       },
        .keep_edits = [this]() { KeepExternalRomEdits(); }});
   window_manager_.RegisterWindowContent(std::move(proposal_panel));
 }

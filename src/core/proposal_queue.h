@@ -68,6 +68,15 @@ struct ProposalQueueEntry {
   ProposalQueueState state = ProposalQueueState::kQueued;
 };
 
+struct ProposalQueueEntryHealth {
+  bool missing_packet = false;
+  bool stale = false;
+  std::string detail;
+};
+
+ProposalQueueEntryHealth InspectProposalQueueEntryHealth(
+    const ProposalQueueEntry& entry, std::string_view active_rom_sha256 = {});
+
 std::filesystem::path ProposalQueueDirectory(
     const project::YazeProject& project);
 std::filesystem::path ProposalQueueFile(
