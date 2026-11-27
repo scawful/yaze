@@ -353,6 +353,7 @@ struct RomReconciliationSummary {
 };
 
 struct PlanningBoardSnapshot {
+  std::string rom_scan_error;
   std::filesystem::path board_dir;
   bool board_dir_exists = false;
   bool atlas_loaded = false;

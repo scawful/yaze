@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/catalog_tile_transfer.h"
 #include "core/custom_gfx_manifest.h"
@@ -242,8 +243,7 @@ class PlanningEditor : public Editor {
 
   std::shared_ptr<PlanningBoardSnapshot> board_snapshot_;
   std::string board_snapshot_project_path_;
-  const Rom* board_snapshot_rom_ptr_ = nullptr;
-  uint64_t board_snapshot_rom_hash_ = 0;
+  PlanningRomChangeTracker rom_changes_;
   bool board_snapshot_dirty_ = true;
   PendingDesignFilter pending_design_filter_ = PendingDesignFilter::kAll;
   std::string pending_design_search_;

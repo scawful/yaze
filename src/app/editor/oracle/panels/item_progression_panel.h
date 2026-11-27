@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/oracle/planning_board_data.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -202,8 +203,7 @@ class ItemProgressionPanel : public WindowContent {
   core::HackManifest* manifest_ = nullptr;
   bool initialized_ = false;
   uint64_t bridge_serial_ = 0;
-  const Rom* live_rom_ptr_ = nullptr;
-  uint64_t live_rom_hash_ = 0;
+  PlanningRomChangeTracker rom_changes_;
   const zelda3::GameData* live_game_data_ptr_ = nullptr;
 
   std::unordered_map<std::string, std::unique_ptr<gfx::Bitmap>> icon_bitmaps_;

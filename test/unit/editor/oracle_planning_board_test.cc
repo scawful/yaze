@@ -34,6 +34,21 @@ namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
 
+TEST(OraclePlanningBoardTest, SameRomEditInvalidatesCachedPlacementScan) {
+  Rom rom;
+  auto bytes = std::vector<uint8_t>(0x8000, 0);
+  ASSERT_TRUE(rom.LoadFromData(bytes, {.strip_header = false, .load_resource_labels = false}).ok());
+  PlanningRomChangeTracker changes;
+  auto now = PlanningRomChangeTracker::Clock::now();
+  EXPECT_TRUE(changes.Changed(&rom, now));
+  EXPECT_FALSE(changes.Changed(&rom, now));
+  rom.mutable_data()[42] = 3;
+  now += std::chrono::seconds(1);
+  EXPECT_TRUE(changes.Changed(&rom, now));
+  EXPECT_FALSE(changes.Changed(&rom, now + std::chrono::seconds(1)));
+  EXPECT_TRUE(changes.Changed(nullptr, now));
+}
+
 class ScopedEnvVar {
  public:
   ScopedEnvVar(const char* name, const std::string& val) : name_(name) {

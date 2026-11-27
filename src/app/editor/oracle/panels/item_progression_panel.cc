@@ -260,6 +260,7 @@ void ItemProgressionPanel::LoadFromDirectory(const std::filesystem::path& dir) {
   ReleaseIconTextures();
   board_dir_ = dir;
   initialized_ = true;
+  rom_changes_.Invalidate();
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
   RebuildIconTextures();
   phase_zoom_ = 0.95f;
@@ -302,23 +303,13 @@ void ItemProgressionPanel::SyncWithLiveRom() {
   auto* rom = ContentRegistry::Context::rom();
   auto* game_data = ContentRegistry::Context::game_data();
   const bool rom_loaded = (rom != nullptr && rom->is_loaded());
-  uint64_t rom_hash = 0;
-  if (rom_loaded) {
-    rom_hash =
-        static_cast<uint64_t>(rom->size()) ^
-        (static_cast<uint64_t>(std::hash<std::string>{}(rom->title())) << 1);
-  }
-  const bool changed = (rom != live_rom_ptr_) || (rom_hash != live_rom_hash_) ||
-                       (game_data != live_game_data_ptr_);
-  if (!changed)
+  if (!rom_changes_.Changed(rom) && game_data == live_game_data_ptr_)
     return;
 
-  live_rom_ptr_ = rom;
-  live_rom_hash_ = rom_hash;
   live_game_data_ptr_ = game_data;
 
   if (!rom_loaded) {
-    if (snapshot_.rom_reconciled) {
+    if (snapshot_.rom_reconciled || !snapshot_.rom_scan_error.empty()) {
       ReleaseIconTextures();
       (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
       RebuildIconTextures();
@@ -333,8 +324,16 @@ void ItemProgressionPanel::SyncWithLiveRom() {
       ow.reset();
     }
   }
-  (void)ReconcilePlanningBoardWithRom(&snapshot_, rom, ow.get(), game_data,
+  // Start from the board so rooms, markers and synthetic entries removed from
+  // the ROM cannot survive a rescan.
+  (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+  auto scan = ReconcilePlanningBoardWithRom(&snapshot_, rom, ow.get(), game_data,
                                       manifest_);
+  if (!scan.ok()) {
+    snapshot_.rom_scan_error = std::string(scan.status().message());
+    return;
+  }
+
 
   // Synthesize beat & chest progression rows cleanly if board_dir_ is absent
   if (snapshot_.beats.empty()) {
@@ -380,7 +379,7 @@ void ItemProgressionPanel::RefreshFromBoard() {
   }
   ReleaseIconTextures();
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
-  live_rom_hash_ = ~live_rom_hash_;
+  rom_changes_.Invalidate();
   SyncWithLiveRom();
   RebuildIconTextures();
   status_banner_ =
@@ -748,7 +747,10 @@ void ItemProgressionPanel::DrawToolbar() {
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
 
-  if (IsLiveRomActive()) {
+  if (!snapshot_.rom_scan_error.empty()) {
+    gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", snapshot_.rom_scan_error.c_str());
+  } else if (IsLiveRomActive()) {
     gui::StatusBadge("Live ROM", gui::ButtonType::Success);
   } else {
     gui::StatusBadge("Board Cache", snapshot_.board_dir_exists

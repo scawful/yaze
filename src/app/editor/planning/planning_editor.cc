@@ -633,7 +633,8 @@ void PlanningEditor::DrawWorkflowPanelsPopup(const char* current_id) {
 
 bool PlanningEditor::IsLiveRomActive() const {
   const Rom* active_rom = rom() ? rom() : ContentRegistry::Context::rom();
-  return active_rom != nullptr && active_rom->is_loaded();
+  return active_rom && active_rom->is_loaded() && board_snapshot_ &&
+         board_snapshot_->rom_reconciled;
 }
 
 void PlanningEditor::DrawQuickNavBar(std::string_view current_id) {
@@ -662,7 +663,11 @@ void PlanningEditor::DrawQuickNavBar(std::string_view current_id) {
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
 
-  if (IsLiveRomActive()) {
+  EnsureBoardSnapshotFresh();
+  if (board_snapshot_ && !board_snapshot_->rom_scan_error.empty()) {
+    gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", board_snapshot_->rom_scan_error.c_str());
+  } else if (IsLiveRomActive()) {
     gui::StatusBadge("Live ROM", gui::ButtonType::Success);
   } else {
     gui::StatusBadge("Board Cache", gui::ButtonType::Info);
@@ -685,7 +690,6 @@ void PlanningEditor::DrawQuickNavBar(std::string_view current_id) {
 bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
   (void)SyncWithProject();
   if (show_board_actions) {
-    EnsureBoardSnapshotFresh();
     EnsureOpsSnapshotFresh();
   }
   DrawQuickNavBar(show_board_actions ? "planning.overview" : "planning.route");
@@ -2128,15 +2132,7 @@ void PlanningEditor::EnsureBoardSnapshotFresh() {
   const std::string current_project_path = project() ? project()->filepath : "";
   Rom* active_rom = rom() ? rom() : ContentRegistry::Context::rom();
   const bool rom_loaded = (active_rom != nullptr && active_rom->is_loaded());
-  uint64_t rom_hash = 0;
-  if (rom_loaded) {
-    rom_hash =
-        static_cast<uint64_t>(active_rom->size()) ^
-        (static_cast<uint64_t>(std::hash<std::string>{}(active_rom->title()))
-         << 1);
-  }
-  const bool rom_changed = (active_rom != board_snapshot_rom_ptr_) ||
-                           (rom_hash != board_snapshot_rom_hash_);
+  const bool rom_changed = rom_changes_.Changed(active_rom);
 
   if (!board_snapshot_dirty_ && board_snapshot_ != nullptr &&
       current_project_path == board_snapshot_project_path_ && !rom_changed) {
@@ -2144,8 +2140,6 @@ void PlanningEditor::EnsureBoardSnapshotFresh() {
   }
   board_snapshot_dirty_ = false;
   board_snapshot_project_path_ = current_project_path;
-  board_snapshot_rom_ptr_ = active_rom;
-  board_snapshot_rom_hash_ = rom_hash;
 
   const std::filesystem::path board_dir = ResolvePlanningBoardDir(project());
   auto snap = std::make_shared<PlanningBoardSnapshot>();
@@ -2156,9 +2150,9 @@ void PlanningEditor::EnsureBoardSnapshotFresh() {
         (project() != nullptr && project()->hack_manifest.loaded())
             ? &project()->hack_manifest
             : nullptr;
-    (void)ReconcilePlanningBoardWithRom(snap.get(), active_rom, nullptr,
-                                        ContentRegistry::Context::game_data(),
-                                        manifest);
+    auto scan = ReconcilePlanningBoardWithRom(snap.get(), active_rom, nullptr,
+                                               ContentRegistry::Context::game_data(), manifest);
+    if (!scan.ok()) snap->rom_scan_error = std::string(scan.status().message());
   }
   if (board_ok || rom_loaded) {
     board_snapshot_ = std::move(snap);

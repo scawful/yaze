@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -329,6 +331,38 @@ TEST(OracleApothecaryIndexTest, LoadsCatalogManifestQueueAndReconcilesRom) {
   const auto* golden = idx.FindEntry("cand-golden-deku-relic");
   ASSERT_NE(golden, nullptr);
   EXPECT_EQ(golden->format, ApothecaryFormat::kCandidate);
+}
+
+TEST(OracleApothecaryIndexTest, ConcurrentOfflineReviewsKeepEveryVerdictAndUpdate) {
+  ScopedTempDir tmp("concurrent-feedback");
+  std::promise<void> start;
+  auto ready = start.get_future().share();
+  std::vector<std::future<ApothecaryFeedbackSubmitResult>> writers;
+  for (int i = 0; i < 12; ++i) {
+    writers.push_back(std::async(std::launch::async, [&, i] {
+      ready.wait();
+      ApothecaryFeedbackRecord record;
+      record.verdict = "audition";
+      return SubmitApothecaryFeedback(tmp.path(), "sprite-" + std::to_string(i), record);
+    }));
+  }
+  start.set_value();
+  for (auto& writer : writers) {
+    auto result = writer.get();
+    ASSERT_TRUE(result.ok) << result.message;
+  }
+  auto records = LoadApothecaryFeedback(tmp.path() / "apothecary_feedback.json");
+  ASSERT_TRUE(records.ok()) << records.status();
+  std::ifstream updates(tmp.path() / "updates.jsonl");
+  std::set<std::string> refs;
+  for (std::string line; std::getline(updates, line);) {
+    refs.insert(json::parse(line).at("ref").get<std::string>());
+  }
+  for (int i = 0; i < 12; ++i) {
+    auto id = "sprite-" + std::to_string(i);
+    EXPECT_TRUE(records->contains(id));
+    EXPECT_TRUE(refs.contains("/apothecary?q=" + id));
+  }
 }
 
 TEST(OracleApothecaryIndexTest, FeedbackSyncsOnlineAndFallsBackOffline) {

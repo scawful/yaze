@@ -202,15 +202,7 @@ void ApothecaryPanel::EnsureLoaded() {
   const auto board_dir = ResolvePlanningBoardDir(project);
   const auto code_root = ResolveCodeRoot(project, board_dir);
 
-  uint64_t rom_hash = 0;
-  if (rom && rom->is_loaded()) {
-    rom_hash =
-        static_cast<uint64_t>(rom->size()) ^
-        (static_cast<uint64_t>(std::hash<std::string>{}(rom->title())) << 1);
-  }
-
-  const bool rom_changed =
-      (rom != loaded_rom_ptr_) || (rom_hash != loaded_rom_hash_);
+  const bool rom_changed = rom_changes_.Changed(rom);
   const bool paths_changed = (code_root.string() != loaded_code_root_) ||
                              (board_dir.string() != loaded_board_dir_);
 
@@ -249,13 +241,6 @@ void ApothecaryPanel::RefreshIndex() {
   }
 
   loaded_ = true;
-  loaded_rom_ptr_ = rom;
-  loaded_rom_hash_ =
-      (rom && rom->is_loaded())
-          ? (static_cast<uint64_t>(rom->size()) ^
-             (static_cast<uint64_t>(std::hash<std::string>{}(rom->title()))
-              << 1))
-          : 0;
   loaded_code_root_ = code_root.string();
   loaded_board_dir_ = board_dir.string();
 
@@ -522,7 +507,11 @@ void ApothecaryPanel::DrawHeaderBar() {
     prog_initialized_ = true;
   }
 
-  if (index_.rom_loaded) {
+  if (!index_.rom_loaded && ContentRegistry::Context::rom() &&
+      ContentRegistry::Context::rom()->is_loaded() && !index_.warnings.empty()) {
+    gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", index_.warnings.front().c_str());
+  } else if (index_.rom_loaded) {
     const std::string badge =
         absl::StrFormat("Live ROM (%s)",
                         index_.rom_title.empty() ? "Loaded" : index_.rom_title);
@@ -1029,7 +1018,7 @@ void ApothecaryPanel::DrawFeedbackForm(core::ApothecaryEntry& entry) {
         board_dir, entry.id, rec, MakePlanningBoardFeedbackTransport());
     feedback_status_ok_ = res.ok;
     feedback_status_message_ = res.message;
-    if (res.ok) {
+    if (res.ok || res.saved_local) {
       index_.feedback_by_id[entry.id] = res.record;
       entry.feedback = res.record;
       index_.RecomputeCounts();

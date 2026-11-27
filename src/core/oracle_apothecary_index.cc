@@ -18,6 +18,7 @@
 #include "absl/strings/str_split.h"
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_palette.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "rom/expanded_tables_descriptor.h"
 #include "rom/rom.h"
@@ -1618,7 +1619,7 @@ LoadApothecaryFeedback(const std::filesystem::path& feedback_path) {
   try {
     json raw = json::parse(in);
     if (!raw.is_object())
-      return out;
+      return absl::DataLossError("Apothecary feedback must be a JSON object");
     for (auto it = raw.begin(); it != raw.end(); ++it) {
       if (!it.value().is_object())
         continue;
@@ -1821,20 +1822,24 @@ ApothecaryFeedbackSubmitResult SubmitApothecaryFeedback(
 
   const auto fb_path = board_dir / "apothecary_feedback.json";
   const auto updates_path = board_dir / "updates.jsonl";
-  auto store_or = LoadApothecaryFeedback(fb_path);
-  if (!store_or.ok()) {
-    res.message = std::string(store_or.status().message());
+  std::error_code ec;
+  std::filesystem::create_directories(board_dir, ec);
+  if (ec) {
+    res.message = ec.message();
     return res;
   }
-  auto store = std::move(*store_or);
-  store[eid] = res.record;
-  if (auto st = SaveApothecaryFeedback(fb_path, store); !st.ok()) {
-    res.message = std::string(st.message());
-    return res;
-  }
-  if (auto st = AppendApothecaryUpdateJsonl(updates_path, eid, res.record);
-      !st.ok()) {
-    res.message = std::string(st.message());
+  // board.py takes this same lock before changing the feedback store.
+  auto status = WithSourceFileLock(board_dir / ".board.lock", [&]() -> absl::Status {
+    ASSIGN_OR_RETURN(auto store, LoadApothecaryFeedback(fb_path));
+    store[eid] = res.record;
+    RETURN_IF_ERROR(SaveApothecaryFeedback(fb_path, store));
+    res.saved_local = true;
+    return AppendApothecaryUpdateJsonl(updates_path, eid, res.record);
+  });
+  if (!status.ok()) {
+    res.message = res.saved_local
+        ? absl::StrFormat("Feedback saved. Activity log update failed: %s", status.message())
+        : std::string(status.message());
     return res;
   }
 

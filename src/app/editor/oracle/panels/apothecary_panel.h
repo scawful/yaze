@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/oracle/oracle_progression_sync.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/editor/oracle/planning_board_data.h"
@@ -86,8 +87,7 @@ class ApothecaryPanel : public WindowContent {
   void DrawWorkflowMenuPopup();
 
   bool loaded_ = false;
-  uint64_t loaded_rom_hash_ = 0;
-  const Rom* loaded_rom_ptr_ = nullptr;
+  PlanningRomChangeTracker rom_changes_;
   std::string loaded_code_root_;
   std::string loaded_board_dir_;
 
