@@ -6,7 +6,11 @@
 #include "app/application.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/dungeon_room_edit.h"
+#include "app/editor/dungeon/dungeon_room_loader.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/layout/layout_manager.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "core/gfx_sheet_source.h"
@@ -37,6 +41,48 @@ struct ProposalInboxPanelTestPeer {
 namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+void PumpDockedEditorFrames(EditorManager& manager, const ImVec2& display_size,
+                            int count, std::string* captured_log = nullptr) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = display_size;
+  io.DeltaTime = 1.0f / 60.0f;
+  for (int i = 0; i < count; ++i) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(display_size);
+    ImGui::Begin("TestDockSpaceWindow", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoDocking |
+                     ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoSavedSettings);
+    ImGui::DockSpace(LayoutManager::OuterDockspaceId(), ImVec2(0.0f, 0.0f),
+                     ImGuiDockNodeFlags_PassthruCentralNode |
+                         ImGuiDockNodeFlags_NoDockingSplit);
+    if (auto* bus = ContentRegistry::Context::event_bus()) {
+      bus->Publish(FrameGuiBeginEvent::Create(io.DeltaTime));
+    }
+    ImGui::End();
+    if (auto* lm = ContentRegistry::Context::layout_manager()) {
+      lm->SetMainDockspaceId(LayoutManager::OuterDockspaceId());
+      lm->DrawEditorHost();
+    }
+    const bool log_this_frame = (captured_log != nullptr && i + 1 == count);
+    if (log_this_frame) {
+      ImGui::LogToBuffer();
+    }
+    const absl::Status update_status = manager.Update();
+    if (log_this_frame) {
+      *captured_log = GImGui->LogBuffer.c_str();
+      ImGui::LogFinish();
+    }
+    ASSERT_TRUE(update_status.ok()) << update_status;
+    ImGui::Render();
+  }
+}
 
 class ProposalWorkspaceSaveTest : public ::testing::Test {
  protected:
@@ -121,6 +167,7 @@ class ProposalWorkspaceSaveTest : public ::testing::Test {
     ASSERT_TRUE(workspace.ok()) << workspace.status();
     context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(context_);
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     renderer_ = std::make_unique<gfx::NullRenderer>();
     manager_ = std::make_unique<EditorManager>();
@@ -253,18 +300,11 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.room_matrix"));
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.entrance_properties"));
   }
-  // Deferred editor activation leaves the target editor's category active.
-  windows.SetActiveCategory(editor, /*notify=*/false);
+  // Pump real controller frame loop (OuterDockspace + FrameGuiBeginEvent +
+  // DrawEditorHost + Update) so deferred activation, dock tree layout, and
+  // pin-node docking run just like the GUI app.
+  PumpDockedEditorFrames(*manager_, ImVec2(1280, 800), 4);
 
-  ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = nullptr;
-  io.DisplaySize = ImVec2(1280, 800);
-  io.DeltaTime = 1.0f / 60.0f;
-  for (int i = 0; i < 3; ++i) {
-    ImGui::NewFrame();
-    windows.DrawVisibleWindows();
-    ImGui::Render();
-  }
   const auto* descriptor =
       windows.GetWindowDescriptor(session, "proposal.workbench");
   ASSERT_NE(descriptor, nullptr);
@@ -272,11 +312,22 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
   const auto* window = ImGui::FindWindowByName(name.c_str());
   ASSERT_NE(window, nullptr) << name;
   EXPECT_TRUE(window->Active) << name;
+  EXPECT_FALSE(window->SkipItems) << name;
+  EXPECT_TRUE(window->DockTabIsVisible) << name;
+  EXPECT_NE(window->DockId, 0u);
+  if (auto* lm = ContentRegistry::Context::layout_manager()) {
+    EXPECT_EQ(window->DockId, lm->FindPinNode());
+  }
   EXPECT_TRUE(windows.IsWindowPinned(session, "proposal.workbench"));
-  EXPECT_TRUE(windows.IsWindowPoppedOut(session, "proposal.workbench"));
+  EXPECT_FALSE(windows.IsWindowPoppedOut(session, "proposal.workbench"));
   if (editor == "Dungeon") {
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.workbench"));
     EXPECT_FALSE(windows.IsWindowOpen(session, "dungeon.object_selector"));
+    auto* dungeon =
+        manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+            EditorType::kDungeon);
+    ASSERT_NE(dungeon, nullptr);
+    EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 0x25);
   }
 }
 
@@ -443,7 +494,7 @@ TEST_F(ProposalWorkspaceSaveTest,
       manager_->window_manager().IsWindowOpen(draft_sid, "proposal.workbench"));
   EXPECT_TRUE(manager_->window_manager().IsWindowPinned(draft_sid,
                                                         "proposal.workbench"));
-  EXPECT_TRUE(manager_->window_manager().IsWindowPoppedOut(
+  EXPECT_FALSE(manager_->window_manager().IsWindowPoppedOut(
       draft_sid, "proposal.workbench"));
 }
 
@@ -478,14 +529,13 @@ TEST_F(ProposalWorkspaceSaveTest,
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
-  EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+  EXPECT_FALSE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
 
   const auto draw = [&]() {
-    ImGui::NewFrame();
-    windows.DrawVisibleWindows();
-    ImGui::Render();
+    PumpDockedEditorFrames(*manager_, io.DisplaySize, 1);
   };
 
+  PumpDockedEditorFrames(*manager_, io.DisplaySize, 2);
   for (const float scale : {0.9f, 1.0f, 1.25f, 1.5f}) {
     ImGui::GetStyle().FontScaleMain = scale;
     draw();
@@ -500,6 +550,21 @@ TEST_F(ProposalWorkspaceSaveTest,
   ImGuiWindow* proposal_window = ImGui::FindWindowByName(window_name.c_str());
   ASSERT_NE(proposal_window, nullptr) << window_name;
   EXPECT_TRUE(proposal_window->Active) << window_name;
+  EXPECT_FALSE(proposal_window->SkipItems);
+  EXPECT_TRUE(proposal_window->DockTabIsVisible);
+  EXPECT_NE(proposal_window->DockId, 0u);
+  if (auto* lm = ContentRegistry::Context::layout_manager()) {
+    EXPECT_EQ(proposal_window->DockId, lm->FindPinNode());
+  }
+  EXPECT_GT(proposal_window->Size.x, 100.0f);
+  EXPECT_GT(proposal_window->Size.y, 100.0f);
+
+  std::string rendered_log;
+  PumpDockedEditorFrames(*manager_, io.DisplaySize, 1, &rendered_log);
+  EXPECT_NE(rendered_log.find("Follow Agent Updates"), std::string::npos)
+      << rendered_log;
+  EXPECT_NE(rendered_log.find("Save and export feedback"), std::string::npos)
+      << rendered_log;
 
   // Quick Objects toggle opens and hides dungeon.object_selector on demand.
   ImGui::ActivateItemByID(proposal_window->GetID("Objects"));
@@ -518,10 +583,12 @@ TEST_F(ProposalWorkspaceSaveTest,
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_54"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
-  EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+  EXPECT_FALSE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
 
   // Toggle back to Lightweight Frame (viewport-only: Object Selector stays closed).
+  // Re-registering retired room_54 defers to the next frame's FrameGuiBeginEvent.
   ImGui::ActivateItemByID(proposal_window->GetID("Lightweight Frame"));
+  draw();
   draw();
   EXPECT_FALSE(dungeon->IsWorkbenchWorkflowEnabled());
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.workbench"));
@@ -531,7 +598,211 @@ TEST_F(ProposalWorkspaceSaveTest,
   EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
   EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
   EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
-  EXPECT_TRUE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+  EXPECT_FALSE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+  EXPECT_FALSE(proposal_window->SkipItems);
+  EXPECT_TRUE(proposal_window->DockTabIsVisible);
+  if (auto* lm = ContentRegistry::Context::layout_manager()) {
+    EXPECT_EQ(proposal_window->DockId, lm->FindPinNode());
+  }
+}
+
+TEST_F(ProposalWorkspaceSaveTest,
+       StartupProposalKeepsDockedLayoutAndSingleRoomAfterFrameInit) {
+  auto packet = json::parse(std::ifstream(root_ / "proposal.json"));
+  packet["domain"] = "dungeon";
+  packet["target"] = 0x59;
+  packet["graphics_entrance_slot"] = 43;
+  Write("proposal.json", packet.dump());
+
+  AppConfig config;
+  config.startup_editor = "Dungeon";
+  config.welcome_mode = StartupVisibility::kHide;
+  config.dashboard_mode = StartupVisibility::kHide;
+  config.sidebar_mode = StartupVisibility::kHide;
+  config.follow_agent_rom_updates = true;
+  config.open_panels = {"proposal.workbench"};
+  config.jump_to_room = 0x59;
+  config.graphics_entrance = 43;
+  manager_->ProcessStartupActions(config);
+
+  auto& windows = manager_->window_manager();
+  const size_t sid = manager_->GetCurrentSessionId();
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  // Pre-open another room card to verify proposal startup keeps a single canvas.
+  dungeon->OpenModularRoomWorkspace(0x25, /*lightweight=*/true,
+                                    /*open_selector=*/false);
+  manager_->ProcessStartupActions(config);
+
+  PumpDockedEditorFrames(*manager_, ImVec2(1280, 800), 4);
+
+  EXPECT_FALSE(dungeon->IsWorkbenchWorkflowEnabled());
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.workbench"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.room_37"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "dungeon.room_89"));
+  EXPECT_FALSE(windows.IsWindowOpen(sid, "dungeon.object_selector"));
+  EXPECT_TRUE(windows.IsWindowOpen(sid, "proposal.workbench"));
+  EXPECT_TRUE(windows.IsWindowPinned(sid, "proposal.workbench"));
+  EXPECT_FALSE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 43);
+
+  const auto* descriptor =
+      windows.GetWindowDescriptor(sid, "proposal.workbench");
+  ASSERT_NE(descriptor, nullptr);
+  const auto window_name = windows.GetWorkspaceWindowName(*descriptor);
+  ImGuiWindow* proposal_window = ImGui::FindWindowByName(window_name.c_str());
+  ASSERT_NE(proposal_window, nullptr) << window_name;
+  EXPECT_TRUE(proposal_window->Active);
+  EXPECT_FALSE(proposal_window->SkipItems);
+  EXPECT_TRUE(proposal_window->DockTabIsVisible);
+  EXPECT_NE(proposal_window->DockId, 0u);
+  if (auto* lm = ContentRegistry::Context::layout_manager()) {
+    EXPECT_EQ(proposal_window->DockId, lm->FindPinNode());
+  }
+}
+
+TEST_F(ProposalWorkspaceSaveTest,
+       GraphicsPreviewEntranceQueuedBeforeLoadSurvivesModularJump) {
+  const auto fresh_rom = root_ / "fresh.sfc";
+  fs::copy_file(draft_ / "rom", fresh_rom);
+
+  gfx::NullRenderer fresh_renderer;
+  EditorManager fresh_manager;
+  test::InitializeWithIsolatedSettings(fresh_manager, &fresh_renderer);
+  fresh_manager.SetAssetLoadMode(AssetLoadMode::kLazy);
+  ASSERT_TRUE(fresh_manager.OpenRomOrProject(fresh_rom.string()).ok());
+
+  auto* dungeon =
+      fresh_manager.GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+          EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  // Queue --graphics_entrance before DungeonEditorV2::Load() populates entrances_.
+  dungeon->SetGraphicsPreviewEntrance(43);
+
+  ASSERT_TRUE(
+      fresh_manager.EnsureEditorAssetsLoaded(EditorType::kDungeon).ok());
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 43);
+
+  std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> entrances;
+  DungeonRoomLoader loader(fresh_manager.GetCurrentRom());
+  ASSERT_TRUE(loader.LoadRoomEntrances(entrances).ok());
+  const uint8_t expected_blockset = entrances[43].blockset_;
+
+  dungeon->add_room(0x59);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 43);
+  EXPECT_EQ(dungeon->rooms()[0x59].render_entrance_blockset(),
+            expected_blockset);
+
+  dungeon->OpenModularRoomWorkspace(0x59, /*lightweight=*/true,
+                                    /*open_selector=*/false);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 43);
+  EXPECT_EQ(dungeon->rooms()[0x59].render_entrance_blockset(),
+            expected_blockset);
+
+  dungeon->OpenModularRoomWorkspaces({0x59, 0x25}, /*lightweight=*/true,
+                                     /*open_selector=*/false);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 43);
+  EXPECT_EQ(dungeon->rooms()[0x59].render_entrance_blockset(),
+            expected_blockset);
+}
+
+TEST_F(ProposalWorkspaceSaveTest,
+       ProposalControlsWrapAcrossScalesAndFeedbackExcludesRuntimeNoise) {
+  auto packet = json::parse(std::ifstream(root_ / "proposal.json"));
+  packet["domain"] = "dungeon";
+  packet["target"] = 0x36;
+  packet["graphics_entrance_slot"] = 0x25;
+  Write("proposal.json", packet.dump());
+
+  auto& windows = manager_->window_manager();
+  const size_t sid = manager_->GetCurrentSessionId();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 800);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  ImGui::NewFrame();
+  manager_->OpenProposalWorkbench();
+  ImGui::Render();
+
+  // Ephemeral runtime/lock files created during an open session must stay out
+  // of `changed_files` while being tracked separately.
+  Write("Draft.yazeproj/.rom-editor.lock", "{\"pid\":99}");
+  Write("Draft.yazeproj/.yaze-message-source-sync.lock", "busy");
+  Write("Draft.yazeproj/manifest.json", "{\"modified\":true}");
+  Write("Draft.yazeproj/project.yaze.native-save.json", "{\"seq\":7}");
+
+  const auto workspace = core::LoadProposalWorkspace(root_);
+  ASSERT_TRUE(workspace.ok()) << workspace.status();
+  const auto exported =
+      core::ExportProposalFeedback(*workspace, "Looked cleanly docked");
+  ASSERT_TRUE(exported.ok()) << exported.status();
+  const auto feedback = json::parse(std::ifstream(*exported));
+  EXPECT_TRUE(feedback["changed_files"].empty());
+  EXPECT_EQ(feedback["ephemeral_changed_files"].size(), 4u);
+
+  // Trigger external ROM conflict banner while local ROM is dirty + Follow is on.
+  manager_->SetAutoReloadCleanOnExternalChange(true);
+  ASSERT_TRUE(manager_->GetCurrentRom() != nullptr);
+  const auto original_bytes = manager_->GetCurrentRom()->vector();
+  ASSERT_GT(original_bytes.size(), 0x1236u);
+  manager_->GetCurrentRom()->set_dirty(true);
+  auto disk_bytes = original_bytes;
+  disk_bytes[0x1234] ^= 0x5A;
+  {
+    std::ofstream rom_out(draft_ / "rom", std::ios::binary | std::ios::trunc);
+    rom_out.write(reinterpret_cast<const char*>(disk_bytes.data()),
+                  static_cast<std::streamsize>(disk_bytes.size()));
+  }
+  std::error_code ec;
+  fs::last_write_time(
+      draft_ / "rom",
+      fs::last_write_time(draft_ / "rom", ec) + std::chrono::seconds(5), ec);
+  manager_->PollExternalRomChangeForTest();
+  ASSERT_TRUE(manager_->external_rom_dirty_conflict_pending());
+
+  const auto draw = [&]() {
+    PumpDockedEditorFrames(*manager_, io.DisplaySize, 1);
+  };
+
+  PumpDockedEditorFrames(*manager_, io.DisplaySize, 2);
+  for (const float scale : {1.0f, 1.25f, 1.5f}) {
+    ImGui::GetStyle().FontScaleMain = scale;
+    draw();
+  }
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  draw();
+
+  const auto* descriptor =
+      windows.GetWindowDescriptor(sid, "proposal.workbench");
+  ASSERT_NE(descriptor, nullptr);
+  const auto window_name = windows.GetWorkspaceWindowName(*descriptor);
+  ImGuiWindow* proposal_window = ImGui::FindWindowByName(window_name.c_str());
+  ASSERT_NE(proposal_window, nullptr);
+  EXPECT_TRUE(proposal_window->Active);
+  EXPECT_NE(proposal_window->DockId, 0u);
+  EXPECT_FALSE(windows.IsWindowPoppedOut(sid, "proposal.workbench"));
+  EXPECT_FALSE(proposal_window->SkipItems);
+  EXPECT_TRUE(proposal_window->DockTabIsVisible);
+  if (auto* lm = ContentRegistry::Context::layout_manager()) {
+    EXPECT_EQ(proposal_window->DockId, lm->FindPinNode());
+  }
+
+  std::string conflict_log;
+  PumpDockedEditorFrames(*manager_, io.DisplaySize, 1, &conflict_log);
+  EXPECT_NE(conflict_log.find("Follow Agent Updates"), std::string::npos)
+      << conflict_log;
+  EXPECT_NE(conflict_log.find("Keep My Edits"), std::string::npos)
+      << conflict_log;
+  EXPECT_NE(conflict_log.find("Save and export feedback"), std::string::npos)
+      << conflict_log;
+
+  // Conflict banner Keep My Edits button clears the pending conflict cleanly.
+  ImGui::ActivateItemByID(
+      proposal_window->GetID("Keep My Edits##ProposalKeepEdits"));
+  draw();
+  EXPECT_FALSE(manager_->external_rom_dirty_conflict_pending());
 }
 
 TEST_F(ProposalWorkspaceSaveTest, DifferentActiveRomRefusesBeforeWriting) {

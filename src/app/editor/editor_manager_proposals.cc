@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/agent/review_board.h"
@@ -88,10 +89,10 @@ absl::Status SetDungeonProposalLayoutMode(
   const std::string room_panel_id =
       absl::StrFormat("dungeon.room_%d", proposal.target);
 
-  dungeon_editor->SelectWorkspaceRoom(proposal.target);
   if (proposal.graphics_entrance_slot >= 0) {
     dungeon_editor->SetGraphicsPreviewEntrance(proposal.graphics_entrance_slot);
   }
+  dungeon_editor->SelectWorkspaceRoom(proposal.target);
 
   if (full_workbench) {
     dungeon_editor->SetWorkbenchWorkflowMode(true, /*show_toast=*/false);
@@ -102,17 +103,20 @@ absl::Status SetDungeonProposalLayoutMode(
       windows.CloseWindow(sid, room_panel_id);
     }
   } else {
+    for (const auto& descriptor :
+         windows.GetWindowsInCategory(sid, "Dungeon")) {
+      if (absl::StartsWith(descriptor.card_id, "dungeon.room_") &&
+          descriptor.card_id != room_panel_id &&
+          windows.IsWindowOpen(sid, descriptor.card_id)) {
+        windows.CloseWindow(sid, descriptor.card_id);
+      }
+    }
     dungeon_editor->OpenModularRoomWorkspace(proposal.target,
                                              /*lightweight=*/true,
                                              /*open_selector=*/false);
   }
 
-  if (windows.OpenWindow(sid, "proposal.workbench")) {
-    windows.SetWindowPinned(sid, "proposal.workbench", true);
-    if (!windows.IsWindowPoppedOut(sid, "proposal.workbench")) {
-      windows.PopOutWindow(sid, "proposal.workbench");
-    }
-  }
+  manager.DockProposalWorkbench(sid, /*open_window=*/true);
   return absl::OkStatus();
 }
 
@@ -734,17 +738,86 @@ void EditorManager::InitializeProposalWorkspace() {
   window_manager_.RegisterWindowContent(std::move(proposal_panel));
 }
 
+void EditorManager::DockProposalWorkbench(size_t session_id, bool open_window) {
+  if (open_window &&
+      !window_manager_.OpenWindow(session_id, "proposal.workbench")) {
+    return;
+  }
+  window_manager_.SetWindowPinned(session_id, "proposal.workbench", true);
+
+  ImGuiID pin_node = 0;
+  if (layout_manager_ != nullptr && ImGui::GetCurrentContext() != nullptr &&
+      ImGui::DockBuilderGetNode(LayoutManager::OuterDockspaceId()) != nullptr) {
+    pin_node = layout_manager_->EnsurePinNode();
+    if (pin_node != 0) {
+      const std::string window_name = window_manager_.GetWorkspaceWindowName(
+          session_id, "proposal.workbench");
+      if (!window_name.empty()) {
+        ImGui::DockBuilderDockWindow(window_name.c_str(), pin_node);
+      }
+    }
+  }
+
+  if (window_manager_.IsWindowPoppedOut(session_id, "proposal.workbench") ||
+      pin_node != 0) {
+    window_manager_.DockWindowToMain(session_id, "proposal.workbench",
+                                     pin_node);
+  }
+}
+
+void EditorManager::EnforceProposalDungeonStartupLayout(
+    size_t session_id, int target_room, const std::vector<int>& rooms,
+    int graphics_entrance) {
+  if (GetCurrentSessionId() != session_id ||
+      !window_manager_.IsWindowOpen(session_id, "proposal.workbench")) {
+    return;
+  }
+  auto* editors = GetCurrentEditorSet();
+  auto* dungeon =
+      editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+              : nullptr;
+  if (dungeon) {
+    if (graphics_entrance >= 0) {
+      dungeon->SetGraphicsPreviewEntrance(graphics_entrance);
+    }
+    if (!rooms.empty()) {
+      dungeon->OpenModularRoomWorkspaces(rooms, /*lightweight=*/true,
+                                         /*open_selector=*/false);
+    } else if (target_room >= 0) {
+      const std::string target_panel_id =
+          absl::StrFormat("dungeon.room_%d", target_room);
+      for (const auto& descriptor :
+           window_manager_.GetWindowsInCategory(session_id, "Dungeon")) {
+        if (absl::StartsWith(descriptor.card_id, "dungeon.room_") &&
+            descriptor.card_id != target_panel_id &&
+            window_manager_.IsWindowOpen(session_id, descriptor.card_id)) {
+          window_manager_.CloseWindow(session_id, descriptor.card_id);
+        }
+      }
+      dungeon->OpenModularRoomWorkspace(target_room, /*lightweight=*/true,
+                                        /*open_selector=*/false);
+    }
+  }
+  DockProposalWorkbench(session_id, /*open_window=*/false);
+}
+
 void EditorManager::OpenProposalWorkbench() {
   const auto session_id = GetCurrentSessionId();
   const bool is_draft = core::IsProposalDraftProject(current_project_.filepath);
   if (!window_manager_.OpenWindow(session_id, "proposal.workbench"))
     return;
-  // Pin across editors and pop out floating only for a proposal draft; on any
-  // other project the panel just offers Open proposal... in the Project
-  // category.
+  // Pin across editors and keep docked beside the active canvas for a
+  // proposal draft; on any other project the panel offers Open proposal...
+  // in the Project category.
   window_manager_.SetWindowPinned(session_id, "proposal.workbench", is_draft);
   if (is_draft) {
-    window_manager_.PopOutWindow(session_id, "proposal.workbench");
+    DockProposalWorkbench(session_id, /*open_window=*/false);
+    layout_coordinator_.QueueDeferredAction([this, session_id]() {
+      if (GetCurrentSessionId() == session_id &&
+          window_manager_.IsWindowOpen(session_id, "proposal.workbench")) {
+        DockProposalWorkbench(session_id, /*open_window=*/false);
+      }
+    });
     if (const auto proposal = LoadActiveProposalWorkspace(*this);
         proposal && proposal->domain == "dungeon") {
       ApplyDungeonProposalLayoutOrNotify(*this, *proposal,

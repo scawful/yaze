@@ -588,6 +588,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status SaveProposalDraft();
   // View > Proposal Workbench: opens the panel; pins it only on a proposal.
   void OpenProposalWorkbench();
+  void DockProposalWorkbench(size_t session_id, bool open_window = true);
   void OpenProposalInbox();
   absl::Status OpenPrivateRomDiffForReview(
       const core::ProposalQueueEntry& entry);
@@ -745,6 +746,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void MarkEditorLoaded(RomSession* session, EditorType type);
   void RestoreEditorLayoutAfterAssets(RomSession* session, EditorType type);
   void RestoreActiveEditorLayoutAfterAssets(RomSession* session);
+  void EnforceProposalDungeonStartupLayout(size_t session_id, int target_room,
+                                           const std::vector<int>& rooms,
+                                           int graphics_entrance);
   Editor* GetEditorByType(EditorType type, EditorSet* editor_set) const;
   Editor* ResolveEditorForCategory(const std::string& category);
   void SyncEditorContextForCategory(const std::string& category);

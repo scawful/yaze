@@ -1165,6 +1165,17 @@ absl::Status DungeonEditorV2::Load() {
 
   RETURN_IF_ERROR(room_loader_.LoadRoomEntrances(entrances_));
   RETURN_IF_ERROR(room_loader_.LoadDungeonSpawnPoints(spawn_points_));
+  if (pending_graphics_preview_entrance_.has_value()) {
+    const int pending_entrance = *pending_graphics_preview_entrance_;
+    pending_graphics_preview_entrance_.reset();
+    if (pending_entrance >= -1 &&
+        pending_entrance < static_cast<int>(entrances_.size())) {
+      automatic_entrance_preview_ = (pending_entrance == -1);
+      if (!automatic_entrance_preview_) {
+        current_entrance_id_ = pending_entrance;
+      }
+    }
+  }
   InvalidateDungeonRenderContextCensus();
   InvalidateGraphicsKitIndex();
 
@@ -1531,6 +1542,13 @@ absl::Status DungeonEditorV2::Load() {
   }
 
   is_loaded_ = true;
+  RefreshEntranceCameraOverlays();
+  if (!automatic_entrance_preview_ && IsValidRoomId(current_room_id_)) {
+    ApplyCurrentRoomPalette(current_room_id_);
+    if (auto& room = rooms_[current_room_id_]; room.IsLoaded()) {
+      room.PrepareForRender();
+    }
+  }
   return absl::OkStatus();
 }
 
@@ -2336,23 +2354,8 @@ bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
   }
 
   if (room.IsLoaded()) {
-    bool needs_render = false;
-
-    if (room.blocks().empty()) {
-      ApplyEntranceRenderContext(room_id);
-      room.LoadRoomGraphics();
-      needs_render = true;
-    }
-
-    if (!room.AreObjectsLoaded()) {
-      room.LoadObjects();
-      needs_render = true;
-    }
-
-    auto& bg1_bitmap = room.bg1_buffer().bitmap();
-    if (needs_render || !bg1_bitmap.is_active() || bg1_bitmap.width() == 0) {
-      room.RenderRoomGraphics();
-    }
+    ApplyEntranceRenderContext(room_id);
+    room.PrepareForRender();
   }
   return true;
 }
@@ -3075,11 +3078,34 @@ void DungeonEditorV2::OnEntranceSelected(int entrance_id) {
 void DungeonEditorV2::SetGraphicsPreviewEntrance(int entrance_id) {
   if (entrance_id < -1 || entrance_id >= static_cast<int>(entrances_.size()))
     return;
-  automatic_entrance_preview_ = entrance_id == -1;
+  if (!is_loaded_) {
+    pending_graphics_preview_entrance_ = entrance_id;
+    automatic_entrance_preview_ = (entrance_id == -1);
+    if (!automatic_entrance_preview_) {
+      current_entrance_id_ = entrance_id;
+    }
+    room_selector_.set_current_entrance_id(current_entrance_id_);
+    return;
+  }
+  pending_graphics_preview_entrance_.reset();
+  automatic_entrance_preview_ = (entrance_id == -1);
   if (!automatic_entrance_preview_)
     current_entrance_id_ = entrance_id;
+  room_selector_.set_current_entrance_id(current_entrance_id_);
   RefreshEntranceCameraOverlays();
   OnRoomSelected(current_room_id_, /*request_focus=*/false);
+  for (int i = 0; i < active_rooms_.Size; ++i) {
+    const int rid = active_rooms_[i];
+    if (rid != current_room_id_) {
+      ApplyCurrentRoomPalette(rid);
+      if (IsValidRoomId(rid) && rooms_[rid].IsLoaded()) {
+        rooms_[rid].PrepareForRender();
+      }
+    }
+  }
+  if (IsValidRoomId(current_room_id_) && rooms_[current_room_id_].IsLoaded()) {
+    rooms_[current_room_id_].PrepareForRender();
+  }
 }
 
 int DungeonEditorV2::ResolveEntranceRoomId(int entrance_id) const {

@@ -1221,8 +1221,9 @@ bool WorkspaceWindowManager::PopOutWindow(size_t session_id,
   return true;
 }
 
-bool WorkspaceWindowManager::DockWindowToMain(
-    size_t session_id, const std::string& base_window_id) {
+bool WorkspaceWindowManager::DockWindowToMain(size_t session_id,
+                                              const std::string& base_window_id,
+                                              uint32_t target_dock_id) {
   const std::string canonical_base_id = ResolveBaseWindowId(base_window_id);
   const std::string prefixed_id =
       GetPrefixedWindowId(session_id, canonical_base_id);
@@ -1240,10 +1241,12 @@ bool WorkspaceWindowManager::DockWindowToMain(
       return false;
     }
   }
-  uint32_t target_dock = 0;
-  if (auto last_it = session_state_.last_dock_ids.find(prefixed_id);
-      last_it != session_state_.last_dock_ids.end()) {
-    target_dock = last_it->second;
+  uint32_t target_dock = target_dock_id;
+  if (target_dock == 0) {
+    if (auto last_it = session_state_.last_dock_ids.find(prefixed_id);
+        last_it != session_state_.last_dock_ids.end()) {
+      target_dock = last_it->second;
+    }
   }
   session_state_.pending_dock_window_ids[prefixed_id] = target_dock;
   return true;

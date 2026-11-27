@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #include "absl/status/statusor.h"
 
@@ -54,6 +55,11 @@ absl::Status WriteProposalNoteDraft(const ProposalWorkspace& workspace,
 // True when `project_path` is the draft project of a loadable proposal
 // packet (the packet root is two folders above the descriptor).
 bool IsProposalDraftProject(const std::string& project_path);
+
+// True for transient runtime/lock files (lockfiles, native save receipts,
+// bundle manifest metadata, and automatic backups) excluded from user-facing
+// `changed_files` feedback diffs.
+bool IsEphemeralProposalRuntimeFile(std::string_view relative_path);
 
 }  // namespace yaze::core
 #endif  // YAZE_CORE_PROPOSAL_WORKSPACE_H_

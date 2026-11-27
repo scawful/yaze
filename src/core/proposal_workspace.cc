@@ -6,6 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "cli/service/ai/subprocess_runner.h"
 #include "core/project.h"
@@ -329,13 +330,19 @@ absl::StatusOr<fs::path> ExportProposalFeedback(
     for (auto it = current.begin(); it != current.end(); ++it)
       names.insert(it.key());
     auto changed = nlohmann::json::array();
+    auto ephemeral_changed = nlohmann::json::array();
     for (const auto& name : names) {
       const auto before = baseline.value(name, nlohmann::json(nullptr));
       const auto after = current.value(name, nlohmann::json(nullptr));
-      if (before != after)
-        changed.push_back({{"path", name},
-                           {"before_sha256", before},
-                           {"after_sha256", after}});
+      if (before != after) {
+        auto change = nlohmann::json{
+            {"path", name}, {"before_sha256", before}, {"after_sha256", after}};
+        if (IsEphemeralProposalRuntimeFile(name)) {
+          ephemeral_changed.push_back(std::move(change));
+        } else {
+          changed.push_back(std::move(change));
+        }
+      }
     }
     ASSIGN_OR_RETURN(auto edited_hash,
                      ComputeSourceArtifactFileSha256(fresh.rom_file));
@@ -349,6 +356,7 @@ absl::StatusOr<fs::path> ExportProposalFeedback(
         {"baseline_rom_sha256", fresh.baseline_rom_sha256},
         {"edited_rom_sha256", edited_hash},
         {"changed_files", changed},
+        {"ephemeral_changed_files", ephemeral_changed},
         {"note", note},
         {"unbound_reference_count", fresh.unbound_references},
         {"adoption", "never automatic"}};
@@ -414,6 +422,15 @@ absl::Status WriteProposalNoteDraft(const ProposalWorkspace& workspace,
     return absl::OkStatus();
   }
   return project::WriteProjectFileAtomically(path.string(), note, true);
+}
+
+bool IsEphemeralProposalRuntimeFile(std::string_view relative_path) {
+  return relative_path == ".rom-editor.lock" ||
+         relative_path == ".yaze-message-source-sync.lock" ||
+         relative_path == "manifest.json" ||
+         relative_path == "project.yaze.native-save.json" ||
+         absl::StartsWith(relative_path, "backups/") ||
+         absl::EndsWith(relative_path, ".native-save.json");
 }
 
 bool IsProposalDraftProject(const std::string& project_path) {

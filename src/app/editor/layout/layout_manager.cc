@@ -37,6 +37,16 @@ namespace {
 constexpr char kLegacyPanelsKey[] = "panels";
 constexpr char kWindowsKey[] = "windows";
 
+bool ShouldSuppressDungeonWorkbenchPreset(const WorkspaceWindowManager* wm,
+                                          EditorType type) {
+  if (type != EditorType::kDungeon || wm == nullptr) {
+    return false;
+  }
+  const size_t sid = wm->GetActiveSessionId();
+  return wm->IsWindowOpen(sid, "proposal.workbench") &&
+         !wm->IsWindowOpen(sid, "dungeon.workbench");
+}
+
 // Helper function to show default/preset windows from LayoutPresets
 void ShowPresetWindowsForEditor(WorkspaceWindowManager* registry,
                                 const PanelLayoutPreset& preset,
@@ -281,9 +291,12 @@ void LayoutManager::InitializeEditorLayout(EditorType type,
   // Build layout based on editor type using generic builder
   BuildLayoutFromPreset(type, dockspace_id);
 
-  // Show default/preset cards from LayoutPresets (single source of truth)
-  ShowPresetWindowsForEditor(window_manager_, ResolvePresetForEditor(type),
-                             type);
+  // Show default/preset cards from LayoutPresets unless a lightweight modular
+  // proposal workspace intentionally closed the Dungeon Workbench before init.
+  if (!ShouldSuppressDungeonWorkbenchPreset(window_manager_, type)) {
+    ShowPresetWindowsForEditor(window_manager_, ResolvePresetForEditor(type),
+                               type);
+  }
 
   // Finalize the layout
   ImGui::DockBuilderFinish(dockspace_id);
@@ -329,8 +342,9 @@ void LayoutManager::RebuildLayout(EditorType type, ImGuiID dockspace_id) {
   BuildLayoutFromPreset(type, dockspace_id);
 
   // Show default/preset cards from LayoutPresets unless an explicit workspace
-  // preset already configured panel visibility.
-  if (!preserve_visibility) {
+  // preset already configured panel visibility or modular proposal is active.
+  if (!preserve_visibility &&
+      !ShouldSuppressDungeonWorkbenchPreset(window_manager_, type)) {
     ShowPresetWindowsForEditor(window_manager_, ResolvePresetForEditor(type),
                                type);
   }
@@ -1525,6 +1539,29 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
         node->LocalFlags |= ImGuiDockNodeFlags_AutoHideTabBar;
         auto_hide_nodes.push_back(dock_id);
       }
+    }
+  }
+
+  // Also dock open cross-category pinned panels (such as proposal.workbench)
+  // that do not appear in this editor's own preset.panel_positions table.
+  for (const auto& panel_id : window_manager_->GetPinnedWindows(session_id)) {
+    if (preset.panel_positions.find(panel_id) != preset.panel_positions.end() ||
+        !window_manager_->IsWindowOpen(session_id, panel_id) ||
+        window_manager_->IsWindowPoppedOut(session_id, panel_id)) {
+      continue;
+    }
+    const WindowDescriptor* desc =
+        window_manager_->GetWindowDescriptor(session_id, panel_id);
+    if (!desc) {
+      continue;
+    }
+    const std::string window_title =
+        window_manager_->GetWorkspaceWindowName(*desc);
+    if (window_title.empty()) {
+      continue;
+    }
+    if (const ImGuiID pin_node = EnsurePinNode()) {
+      ImGui::DockBuilderDockWindow(window_title.c_str(), pin_node);
     }
   }
 }

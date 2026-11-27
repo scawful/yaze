@@ -204,7 +204,7 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
     }
   };
 
-  ImGui::TextUnformatted(workspace_.proposal_id.c_str());
+  ImGui::TextWrapped("%s", workspace_.proposal_id.c_str());
   ImGui::TextDisabled("%s %03X",
                       workspace_.domain == "dungeon" ? "Room" : "Map",
                       workspace_.target);
@@ -252,24 +252,30 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
   }
   if (live_reload_.has_conflict && live_reload_.has_conflict()) {
     ImGui::Spacing();
-    ImGui::TextColored(
-        gui::GetWarningColor(),
-        "New agent revision on disk — reload or keep local edits:");
-    if (live_reload_.reload_now &&
-        ImGui::Button("Reload##ProposalDiskReload")) {
-      const auto reload_status = live_reload_.reload_now();
-      result_ = reload_status.ok() ? "Updated by agent."
-                                   : std::string(reload_status.message());
-      result_is_error_ = !reload_status.ok();
+    {
+      gui::StyleColorGuard warning_color(ImGuiCol_Text, gui::GetWarningColor());
+      ImGui::TextWrapped(
+          "New agent revision on disk — reload or keep local edits:");
     }
-    if (live_reload_.reload_now && live_reload_.keep_edits) {
-      ImGui::SameLine();
+    bool drew_reload = false;
+    if (live_reload_.reload_now) {
+      if (ImGui::Button("Reload##ProposalDiskReload")) {
+        const auto reload_status = live_reload_.reload_now();
+        result_ = reload_status.ok() ? "Updated by agent."
+                                     : std::string(reload_status.message());
+        result_is_error_ = !reload_status.ok();
+      }
+      drew_reload = true;
     }
-    if (live_reload_.keep_edits &&
-        ImGui::Button("Keep My Edits##ProposalKeepEdits")) {
-      live_reload_.keep_edits();
-      result_ = "Kept local edits.";
-      result_is_error_ = false;
+    if (live_reload_.keep_edits) {
+      if (drew_reload) {
+        same_line_if_fits(button_width("Keep My Edits"));
+      }
+      if (ImGui::Button("Keep My Edits##ProposalKeepEdits")) {
+        live_reload_.keep_edits();
+        result_ = "Kept local edits.";
+        result_is_error_ = false;
+      }
     }
   }
   if (workspace_.unbound_references > 0) {
@@ -279,8 +285,11 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
   }
   if (!workspace_.context_note.empty())
     ImGui::TextWrapped("%s", workspace_.context_note.c_str());
-  ImGui::InputTextMultiline("What changed?", &note_,
-                            ImVec2(-1, ImGui::GetTextLineHeight() * 4));
+  ImGui::Separator();
+  ImGui::TextUnformatted("What changed?");
+  ImGui::InputTextMultiline(
+      "##proposal_feedback_note", &note_,
+      ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4.5f));
   if (ImGui::IsItemEdited()) {
     const auto stored = core::WriteProposalNoteDraft(workspace_, note_);
     note_error_ =
