@@ -16,6 +16,7 @@ class DungeonMinecartAuditCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-minecart-audit [--room <room_id> | --rooms <hex,hex,...> | "
            "--all] [--only-issues] [--only-matches] [--include-track-objects] "
+           "[--ignore-disconnected-rooms <hex,hex,...>] "
            "[--track-object-id <hex>] [--minecart-sprite-id <hex>] "
            "[--format <json|text>]";
   }

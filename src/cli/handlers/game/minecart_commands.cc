@@ -1,25 +1,23 @@
 #include "cli/handlers/game/minecart_commands.h"
 
-#include <array>
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
-#include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "cli/util/hex_util.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
-#include "zelda3/dungeon/room.h"
-#include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/minecart_audit.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/track_collision_generator.h"
-#include "zelda3/sprite/sprite.h"
 
 namespace yaze {
 namespace cli {
@@ -31,27 +29,6 @@ namespace {
 
 constexpr int kCollisionWidth = 64;
 constexpr int kCollisionHeight = 64;
-
-constexpr std::array<uint8_t, 11> kDefaultTrackTiles = {
-    0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xBB, 0xBC, 0xBD, 0xBE};
-constexpr std::array<uint8_t, 4> kDefaultStopTiles = {0xB7, 0xB8, 0xB9, 0xBA};
-constexpr std::array<uint8_t, 4> kDefaultSwitchTiles = {0xD0, 0xD1, 0xD2, 0xD3};
-
-std::unordered_map<uint8_t, bool> MakeTileSet(
-    const std::vector<uint8_t>& tiles) {
-  std::unordered_map<uint8_t, bool> result;
-  for (uint8_t t : tiles) {
-    result[t] = true;
-  }
-  return result;
-}
-
-std::vector<uint8_t> ToVector(const std::array<uint8_t, 11>& a) {
-  return std::vector<uint8_t>(a.begin(), a.end());
-}
-std::vector<uint8_t> ToVector(const std::array<uint8_t, 4>& a) {
-  return std::vector<uint8_t>(a.begin(), a.end());
-}
 
 absl::StatusOr<int> ParseOptionalHexArg(const resources::ArgumentParser& parser,
                                         const std::string& name,
@@ -68,13 +45,36 @@ absl::StatusOr<int> ParseOptionalHexArg(const resources::ArgumentParser& parser,
   return v;
 }
 
+absl::StatusOr<std::set<int>> ParseOptionalHexSet(
+    const resources::ArgumentParser& parser, const std::string& name) {
+  std::set<int> result;
+  auto opt = parser.GetString(name);
+  if (!opt.has_value()) {
+    return result;
+  }
+  for (absl::string_view token :
+       absl::StrSplit(opt.value(), ',', absl::SkipEmpty())) {
+    std::string t = std::string(absl::StripAsciiWhitespace(token));
+    int v = 0;
+    if (!ParseHexString(t, &v)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid hex room in --%s: %s", name, t));
+    }
+    result.insert(v);
+  }
+  return result;
+}
+
 absl::StatusOr<std::vector<int>> ParseRooms(
-    const resources::ArgumentParser& parser) {
+    const Rom* rom, const resources::ArgumentParser& parser) {
   std::vector<int> rooms;
 
   if (parser.HasFlag("all")) {
-    rooms.reserve(320);
-    for (int i = 0; i < 320; ++i) {
+    const int room_count = (rom != nullptr && rom->is_loaded())
+                               ? zelda3::ResolveRoomCount(rom->vector())
+                               : zelda3::kDungeonRoomCount;
+    rooms.reserve(static_cast<size_t>(room_count));
+    for (int i = 0; i < room_count; ++i) {
       rooms.push_back(i);
     }
     return rooms;
@@ -110,145 +110,27 @@ absl::StatusOr<std::vector<int>> ParseRooms(
   return rooms;
 }
 
-struct MinecartSpriteAudit {
-  int sprite_id = 0;
-  int x = 0;
-  int y = 0;
-  int subtype = 0;
-  int layer = 0;
-  int tile_x = 0;
-  int tile_y = 0;
-  bool on_stop_tile = false;
-};
-
-struct RoomMinecartAudit {
-  int room_id = 0;
-  bool has_custom_collision_data = false;
-  int track_collision_tiles = 0;
-  int stop_tiles = 0;
-  int switch_tiles = 0;
-  std::set<int> track_object_subtypes;
-  std::vector<MinecartSpriteAudit> minecart_sprites;
-  std::vector<std::string> issues;
-};
-
-RoomMinecartAudit AuditRoom(Rom* rom, int room_id, int track_object_id,
-                            int minecart_sprite_id,
-                            bool include_track_objects_without_collision) {
-  RoomMinecartAudit audit;
-  audit.room_id = room_id;
-
-  // Load room header, objects, sprites.
-  zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
-  room.LoadObjects();
-  room.LoadSprites();
-
-  for (const auto& obj : room.GetTileObjects()) {
-    if (static_cast<int>(obj.id_) != track_object_id) {
-      continue;
-    }
-    int subtype = obj.size_ & 0x1F;
-    if (!zelda3::IsMinecartTrackGraphicsSubtype(track_object_id, subtype)) {
-      continue;
-    }
-    audit.track_object_subtypes.insert(subtype);
+void EmitFinding(resources::OutputFormatter& formatter,
+                 const zelda3::MinecartAuditFinding& finding) {
+  formatter.BeginObject();
+  formatter.AddField("code", finding.code);
+  formatter.AddField("id", finding.code);
+  formatter.AddField("severity",
+                     zelda3::MinecartAuditSeverityName(finding.severity));
+  formatter.AddField("room_id", finding.room_id);
+  formatter.AddHexField("room_id_hex", finding.room_id, 2);
+  if (finding.neighbor_room_id >= 0) {
+    formatter.AddField("neighbor_room_id", finding.neighbor_room_id);
+    formatter.AddHexField("neighbor_room_id_hex", finding.neighbor_room_id, 2);
   }
-
-  // Collision audit.
-  std::unordered_map<uint8_t, bool> track_tiles =
-      MakeTileSet(ToVector(kDefaultTrackTiles));
-  std::unordered_map<uint8_t, bool> stop_tiles =
-      MakeTileSet(ToVector(kDefaultStopTiles));
-  std::unordered_map<uint8_t, bool> switch_tiles =
-      MakeTileSet(ToVector(kDefaultSwitchTiles));
-
-  std::unordered_set<int> stop_positions;
-  auto map_or = zelda3::LoadCustomCollisionMap(rom, room_id);
-  if (map_or.ok() && map_or.value().has_data) {
-    audit.has_custom_collision_data = true;
-    const auto& map = map_or.value().tiles;
-    for (int y = 0; y < kCollisionHeight; ++y) {
-      for (int x = 0; x < kCollisionWidth; ++x) {
-        uint8_t tile = map[static_cast<size_t>(y * kCollisionWidth + x)];
-        if (track_tiles[tile]) {
-          ++audit.track_collision_tiles;
-        }
-        if (stop_tiles[tile]) {
-          ++audit.stop_tiles;
-          stop_positions.insert(y * kCollisionWidth + x);
-        }
-        if (switch_tiles[tile]) {
-          ++audit.switch_tiles;
-        }
-      }
-    }
+  if (finding.x >= 0 && finding.y >= 0) {
+    formatter.AddField("x", finding.x);
+    formatter.AddField("y", finding.y);
   }
-
-  // Sprite audit.
-  for (const auto& sprite : room.GetSprites()) {
-    if (static_cast<int>(sprite.id()) != minecart_sprite_id) {
-      continue;
-    }
-    MinecartSpriteAudit spr;
-    spr.sprite_id = sprite.id();
-    spr.x = sprite.x();
-    spr.y = sprite.y();
-    spr.subtype = sprite.subtype();
-    spr.layer = sprite.layer();
-    spr.tile_x = spr.x * 2;
-    spr.tile_y = spr.y * 2;
-    if (spr.tile_x >= 0 && spr.tile_x < kCollisionWidth && spr.tile_y >= 0 &&
-        spr.tile_y < kCollisionHeight) {
-      spr.on_stop_tile =
-          stop_positions.find(spr.tile_y * kCollisionWidth + spr.tile_x) !=
-          stop_positions.end();
-    }
-    audit.minecart_sprites.push_back(spr);
-  }
-
-  // Issues (heuristics).
-  const bool has_track_collision =
-      (audit.track_collision_tiles + audit.stop_tiles + audit.switch_tiles) > 0;
-  const bool has_track_objects = !audit.track_object_subtypes.empty();
-  const bool has_minecart_sprites = !audit.minecart_sprites.empty();
-  const bool track_objects_signal =
-      has_track_objects && (include_track_objects_without_collision ||
-                            has_track_collision || has_minecart_sprites);
-  bool any_on_stop = false;
-  for (const auto& spr : audit.minecart_sprites) {
-    if (spr.on_stop_tile) {
-      any_on_stop = true;
-      break;
-    }
-  }
-
-  if ((track_objects_signal || has_minecart_sprites) &&
-      !audit.has_custom_collision_data) {
-    audit.issues.push_back(
-        "Room uses minecart objects/sprites but has no custom collision data.");
-  }
-  if (has_minecart_sprites && !has_track_collision) {
-    audit.issues.push_back(
-        "Minecart sprite present but room has no minecart collision tiles.");
-  }
-  if (track_objects_signal && !has_track_collision) {
-    audit.issues.push_back(
-        "Track objects present but room has no minecart collision tiles.");
-  }
-  if (has_track_collision && !has_track_objects) {
-    audit.issues.push_back(
-        "Minecart collision tiles present but no track objects (0x31) found.");
-  }
-  if (has_minecart_sprites && audit.stop_tiles > 0 && !any_on_stop) {
-    audit.issues.push_back(
-        "Minecart sprite present but none placed on a stop tile (B7-BA).");
-  }
-  if (has_track_collision && audit.stop_tiles == 0) {
-    audit.issues.push_back(
-        "Minecart collision tiles present but no stop tiles.");
-  }
-
-  return audit;
+  formatter.AddField("location", finding.location);
+  formatter.AddField("finding_key", finding.finding_key);
+  formatter.AddField("message", finding.message);
+  formatter.EndObject();
 }
 
 }  // namespace
@@ -271,16 +153,27 @@ absl::Status DungeonMinecartAuditCommandHandler::ValidateArgs(
 absl::Status DungeonMinecartAuditCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
-  ASSIGN_OR_RETURN(auto rooms, ParseRooms(parser));
+  ASSIGN_OR_RETURN(auto rooms, ParseRooms(rom, parser));
 
   ASSIGN_OR_RETURN(int track_object_id,
                    ParseOptionalHexArg(parser, "track-object-id", 0x31));
   ASSIGN_OR_RETURN(int minecart_sprite_id,
                    ParseOptionalHexArg(parser, "minecart-sprite-id", 0xA3));
+  ASSIGN_OR_RETURN(auto ignore_disconnected,
+                   ParseOptionalHexSet(parser, "ignore-disconnected-rooms"));
 
   const bool only_issues = parser.HasFlag("only-issues");
   const bool only_matches = parser.HasFlag("only-matches");
   const bool include_track_objects = parser.HasFlag("include-track-objects");
+
+  zelda3::MinecartAuditOptions options;
+  options.track_object_id = track_object_id;
+  options.minecart_sprite_id = minecart_sprite_id;
+  options.include_track_objects_without_collision = include_track_objects;
+  options.ignore_disconnected_rooms = std::move(ignore_disconnected);
+
+  const zelda3::MinecartAuditReport report =
+      zelda3::AuditMinecartRooms(rom, rooms, options);
 
   formatter.BeginObject("Dungeon Minecart Audit");
   formatter.AddField("total_rooms_requested", static_cast<int>(rooms.size()));
@@ -289,17 +182,15 @@ absl::Status DungeonMinecartAuditCommandHandler::Execute(
 
   int rooms_emitted = 0;
   int rooms_with_issues = 0;
+  std::vector<zelda3::MinecartAuditFinding> emitted_findings;
 
   formatter.BeginArray("rooms");
-  for (int room_id : rooms) {
-    RoomMinecartAudit audit =
-        AuditRoom(rom, room_id, track_object_id, minecart_sprite_id,
-                  include_track_objects);
-
+  for (const auto& audit : report.rooms) {
     const bool has_track_collision =
         (audit.track_collision_tiles + audit.stop_tiles + audit.switch_tiles) >
-        0;
-    const bool has_track_objects = !audit.track_object_subtypes.empty();
+            0 ||
+        audit.resizable_track_object_count > 0;
+    const bool has_track_objects = audit.track_object_count > 0;
     const bool has_minecart_sprites = !audit.minecart_sprites.empty();
 
     if (!audit.issues.empty()) {
@@ -322,6 +213,12 @@ absl::Status DungeonMinecartAuditCommandHandler::Execute(
     formatter.AddField("track_collision_tiles", audit.track_collision_tiles);
     formatter.AddField("stop_tiles", audit.stop_tiles);
     formatter.AddField("switch_tiles", audit.switch_tiles);
+    formatter.AddField("track_object_count", audit.track_object_count);
+    formatter.AddField("t_junction_object_count",
+                       audit.t_junction_object_count);
+    formatter.AddField("resizable_track_object_count",
+                       audit.resizable_track_object_count);
+    formatter.AddField("track_component_count", audit.track_component_count);
 
     formatter.BeginArray("track_object_subtypes");
     for (int subtype : audit.track_object_subtypes) {
@@ -350,11 +247,26 @@ absl::Status DungeonMinecartAuditCommandHandler::Execute(
     }
     formatter.EndArray();
 
+    formatter.BeginArray("findings");
+    for (const auto& finding : audit.findings) {
+      EmitFinding(formatter, finding);
+      emitted_findings.push_back(finding);
+    }
+    formatter.EndArray();
+
     formatter.EndObject();
     ++rooms_emitted;
   }
   formatter.EndArray();
 
+  formatter.BeginArray("findings");
+  for (const auto& finding : emitted_findings) {
+    EmitFinding(formatter, finding);
+  }
+  formatter.EndArray();
+
+  formatter.AddField("finding_count",
+                     static_cast<int>(emitted_findings.size()));
   formatter.AddField("rooms_emitted", rooms_emitted);
   formatter.AddField("rooms_with_issues", rooms_with_issues);
   formatter.AddField("status", "success");
