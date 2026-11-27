@@ -101,6 +101,14 @@ ObjectSelectorContent::ObjectSelectorContent(
         if (viewer) {
           auto& interaction = viewer->object_interaction();
           if (interaction.IsReplaceArmed()) {
+            if (obj.is_expanded_) {
+              // Replace swaps the object ID only; it cannot carry the expanded
+              // ID, param and flags of a $F7 record.
+              SetPlacementError(
+                  "Replace does not support expanded ($F7) objects yet - "
+                  "place one instead");
+              return;
+            }
             (void)interaction.ReplaceSelectedObjectsId(obj.id_);
             return;
           }
@@ -112,8 +120,10 @@ ObjectSelectorContent::ObjectSelectorContent(
           viewer->SetObjectInteractionEnabled(true);
         }
 
-        // Sync with backend editor if available
-        if (object_editor_) {
+        // Sync with backend editor if available. Expanded ($F7) objects are
+        // placed straight from the preview object; the backend editor only
+        // understands three-byte object IDs.
+        if (object_editor_ && !obj.is_expanded_) {
           object_editor_->SetMode(zelda3::DungeonObjectEditor::Mode::kInsert);
           object_editor_->SetCurrentObjectType(obj.id_);
         }
@@ -222,6 +232,12 @@ void ObjectSelectorContent::DrawContent(bool show_placement_summary) {
           SetPlacementError(
               std::string(door_handler.mutation_status().message()));
           break;
+        case DoorInteractionHandler::PlacementBlockReason::kUnsupportedFace:
+          SetPlacementError(
+              door_handler.mutation_status().message().empty()
+                  ? "This expanded door does not support that wall face"
+                  : std::string(door_handler.mutation_status().message()));
+          break;
         case DoorInteractionHandler::PlacementBlockReason::kNone:
         default:
           SetPlacementError("Door placement blocked");
@@ -314,9 +330,21 @@ void ObjectSelectorContent::DrawInteractionSummary(
     if (drew_primary_status) {
       ImGui::Spacing();
     }
+    std::string queued_name = zelda3::GetObjectName(preview->id_);
+    int queued_id = preview->id_;
+    if (preview->is_expanded_) {
+      queued_id = preview->expanded_id_;
+      const auto* catalog = object_selector_.expanded_catalog();
+      const auto* def = catalog != nullptr
+                            ? catalog->FindObject(preview->expanded_id_)
+                            : nullptr;
+      queued_name =
+          "expanded " + (def != nullptr ? ExpandedObjectDisplayName(*def)
+                                        : std::string("object"));
+    }
     ImGui::TextColored(theme.agent.status_warning,
-                       ICON_MD_ADD_CIRCLE " Queued 0x%03X %s", preview->id_,
-                       zelda3::GetObjectName(preview->id_).c_str());
+                       ICON_MD_ADD_CIRCLE " Queued 0x%03X %s", queued_id,
+                       queued_name.c_str());
     const char* cancel_label = ICON_MD_CANCEL " Cancel";
     const float cancel_width = ImGui::CalcTextSize(cancel_label).x +
                                ImGui::GetStyle().FramePadding.x * 2.0f;

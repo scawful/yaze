@@ -6,6 +6,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
+#include "app/editor/dungeon/interaction/door_interaction_handler.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/gfx/render/background_buffer.h"
@@ -156,7 +157,152 @@ std::string ShortDoorTypeLabel(zelda3::DoorType type) {
   return "Door";
 }
 
+std::string FormatExpandedDoorFlags(const zelda3::ExpandedDoorDef& def) {
+  struct FlagName {
+    uint8_t bit;
+    const char* name;
+  };
+  static constexpr FlagName kFlags[] = {
+      {zelda3::kExpandedDoorFlagLowerLayer, "lower layer"},
+      {zelda3::kExpandedDoorFlagDrawSurround, "draws surround"},
+      {zelda3::kExpandedDoorFlagMinecartPortal, "minecart portal"},
+      {zelda3::kExpandedDoorFlagPersistent068C, "persistent $068C"},
+      {zelda3::kExpandedDoorFlagCustomGfx, "custom graphics"},
+  };
+  std::string text;
+  for (const FlagName& flag : kFlags) {
+    if ((def.flags & flag.bit) != 0) {
+      if (!text.empty()) {
+        text += ", ";
+      }
+      text += flag.name;
+    }
+  }
+  return text.empty() ? std::string("none") : text;
+}
+
 }  // namespace
+
+const zelda3::ExpandedEntityCatalog*
+DoorEditorContent::ResolveExpandedCatalog() {
+  Rom* rom = canvas_viewer_ != nullptr ? canvas_viewer_->rom() : nullptr;
+  auto catalog = expanded_lookup_.ResolveShared(rom);
+  if (catalog != nullptr && canvas_viewer_ != nullptr) {
+    auto& handler = canvas_viewer_->object_interaction()
+                        .entity_coordinator()
+                        .door_handler();
+    if (handler.expanded_catalog() != catalog.get()) {
+      handler.SetExpandedEntityCatalogShared(catalog);
+    }
+  }
+  return catalog.get();
+}
+
+void DoorEditorContent::StartDoorPlacement(zelda3::DoorType type) {
+  selected_door_type_ = type;
+  door_placement_mode_ = true;
+  if (ResolveCanvasViewer()) {
+    ResolveExpandedCatalog();
+    canvas_viewer_->object_interaction().SetDoorPlacementMode(true, type);
+  }
+}
+
+void DoorEditorContent::DrawExpandedDoorSummary(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedDoorDef& def, const zelda3::Room* room) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  gui::TextWrapScope wrap(0.0f);
+  ImGui::TextColored(theme.selection_primary, "0x%02X  %s", def.door_type,
+                     ExpandedDoorDisplayName(def).c_str());
+  if (!def.slug.empty()) {
+    ImGui::TextColored(theme.text_secondary, "%s", def.slug.c_str());
+  }
+  ImGui::Text("Type byte: 0x%02X", def.door_type);
+  ImGui::Text("Base behavior: %s", ExpandedDoorBaseBehaviorLabel(def).c_str());
+  const std::string composition = FormatExpandedDoorComposition(def);
+  ImGui::Text("Composition: %s",
+              composition.empty() ? "none" : composition.c_str());
+  ImGui::Text("Faces: %s", FormatExpandedDoorFaces(def).c_str());
+  ImGui::Text("Flags: %s", FormatExpandedDoorFlags(def).c_str());
+  if (def.resident_fingerprints.has_value()) {
+    if (room == nullptr) {
+      ImGui::TextColored(theme.text_secondary, "%s",
+                         tr("Open a room to compare its graphics with this "
+                            "art."));
+    } else {
+      const absl::Status art =
+          catalog.VerifyDoorResidentArt(def.door_type, room->get_gfx_buffer());
+      if (art.ok()) {
+        ImGui::TextColored(gui::GetSuccessColor(),
+                           ICON_MD_CHECK_CIRCLE " Resident art verified");
+      } else {
+        ImGui::TextColored(gui::GetWarningColor(),
+                           ICON_MD_WARNING " Resident art mismatch: %s",
+                           std::string(art.message()).c_str());
+      }
+    }
+  }
+}
+
+void DoorEditorContent::DrawExpandedDoorSection(
+    const zelda3::ExpandedEntityCatalog& catalog, bool can_edit, float height) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  gui::SectionHeader(ICON_MD_DOOR_SLIDING, "Expanded Doors ($80-$FE)",
+                     theme.primary);
+  if (!ImGui::BeginChild("##ExpandedDoorGrid", ImVec2(0, height),
+                         ImGuiChildFlags_Borders)) {
+    ImGui::EndChild();
+    return;
+  }
+  gui::DisabledScope disabled_edit(!can_edit);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float line_height = ImGui::GetTextLineHeight();
+  const float pad = std::max(2.0f, style.FramePadding.y * 0.5f);
+  const float row_height = line_height * 2.0f + pad * 2.0f;
+  for (const auto& [raw_type, def] : catalog.doors()) {
+    const auto type = static_cast<zelda3::DoorType>(raw_type);
+    gui::IdScope door_scope(static_cast<int>(raw_type));
+    const bool selected = selected_door_type_ == type;
+    const bool picked = ImGui::Selectable("##ExpandedDoorRow", selected, 0,
+                                          ImVec2(0.0f, row_height));
+    gui::AutoRegisterLastItem("selectable",
+                              absl::StrFormat("place_door_%02X", raw_type));
+    if (ImGui::IsItemVisible()) {
+      const ImVec2 min = ImGui::GetItemRectMin();
+      const ImVec2 max = ImGui::GetItemRectMax();
+      const float text_width = std::max(4.0f, max.x - min.x - pad * 2.0f);
+      std::string detail = def.slug.empty() ? std::string() : def.slug + "  ";
+      const std::string composition = FormatExpandedDoorComposition(def);
+      detail += composition.empty()
+                    ? FormatExpandedDoorFaces(def)
+                    : composition + "  " + FormatExpandedDoorFaces(def);
+      auto* draw = ImGui::GetWindowDrawList();
+      draw->PushClipRect(min, max, true);
+      draw->AddText(ImVec2(min.x + pad, min.y + pad),
+                    ImGui::GetColorU32(theme.text_primary),
+                    workbench::DungeonBrowserEllipsize(
+                        absl::StrFormat("0x%02X  %s", raw_type,
+                                        ExpandedDoorDisplayName(def)),
+                        text_width)
+                        .c_str());
+      draw->AddText(
+          ImVec2(min.x + pad, min.y + pad + line_height),
+          ImGui::GetColorU32(theme.text_secondary),
+          workbench::DungeonBrowserEllipsize(detail, text_width).c_str());
+      draw->PopClipRect();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          tr("%s (0x%02X)\nBase: %s\nClick to select for placement"),
+          ExpandedDoorDisplayName(def).c_str(), raw_type,
+          ExpandedDoorBaseBehaviorLabel(def).c_str());
+    }
+    if (picked && can_edit) {
+      StartDoorPlacement(type);
+    }
+  }
+  ImGui::EndChild();
+}
 
 DungeonCanvasViewer* DoorEditorContent::ResolveCanvasViewer() {
   if (canvas_viewer_provider_) {
@@ -192,6 +338,8 @@ void DoorEditorContent::DrawInWorkbench() {
   gui::AutoWidgetScope scope("Dungeon/DoorEditor");
   ResolveCanvasViewer();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const zelda3::ExpandedEntityCatalog* expanded_catalog =
+      ResolveExpandedCatalog();
   const bool placing =
       canvas_viewer_ &&
       canvas_viewer_->object_interaction().IsDoorPlacementActive();
@@ -202,7 +350,7 @@ void DoorEditorContent::DrawInWorkbench() {
                               .GetDoorType();
     ImGui::TextColored(
         theme.agent.status_warning, ICON_MD_PLACE " Placing: %s",
-        std::string(zelda3::GetDoorTypeName(selected_door_type_)).c_str());
+        DoorTypeDisplayName(selected_door_type_, expanded_catalog).c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton("Done (Esc)##WbDoorDone") ||
         ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
@@ -211,11 +359,13 @@ void DoorEditorContent::DrawInWorkbench() {
     gui::AutoRegisterLastItem("button", "finish_door_placement");
   }
   constexpr const char* categories[] = {"All doors", "Room links", "Exits",
-                                        "Key doors"};
+                                        "Key doors", "Expanded ($80-$FE)"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
   workbench::DrawDungeonBrowserViewControls(browser_state_);
   std::vector<std::pair<int, std::string>> entries;
   for (auto type : zelda3::GetPlaceableDoorTypes()) {
+    if (browser_state_.category == 4)
+      break;  // Expanded doors only.
     if (browser_state_.category == 1 && !zelda3::IsRoomConnectionDoorType(type))
       continue;
     if (browser_state_.category == 2 && !zelda3::IsExitDoorType(type))
@@ -233,6 +383,20 @@ void DoorEditorContent::DrawInWorkbench() {
     const std::string name(zelda3::GetDoorTypeName(type));
     if (workbench::DungeonBrowserMatches(browser_state_.search, id, name))
       entries.emplace_back(id, name);
+  }
+  if (ExpandedCatalogHasDoors(expanded_catalog) &&
+      (browser_state_.category == 0 || browser_state_.category == 4)) {
+    const std::string folded_query =
+        workbench::DungeonBrowserFold(browser_state_.search);
+    for (const auto& [raw_type, def] : expanded_catalog->doors()) {
+      const std::string name = ExpandedDoorDisplayName(def);
+      if (workbench::DungeonBrowserMatches(browser_state_.search, raw_type,
+                                           name) ||
+          workbench::DungeonBrowserFold(def.slug).find(folded_query) !=
+              std::string::npos) {
+        entries.emplace_back(raw_type, name);
+      }
+    }
   }
   if (browser_state_.sort == 1)
     std::stable_sort(entries.begin(), entries.end(),
@@ -258,6 +422,20 @@ void DoorEditorContent::DrawInWorkbench() {
     const auto sel = canvas_viewer_->object_interaction().GetSelectedEntity();
     if (sel.type == EntityType::Door) {
       selected_door_index = static_cast<int>(sel.index);
+    }
+  }
+  if (expanded_catalog != nullptr &&
+      zelda3::IsExpandedDoorType(selected_door_type_)) {
+    if (const auto* expanded_def = expanded_catalog->FindDoor(
+            static_cast<uint8_t>(selected_door_type_))) {
+      const float summary_height = std::clamp(
+          ImGui::GetContentRegionAvail().y * 0.35f,
+          ImGui::GetFrameHeight() * 4.0f, ImGui::GetFontSize() * 12.0f);
+      if (ImGui::BeginChild("##ExpandedDoorSummary", ImVec2(0, summary_height),
+                            ImGuiChildFlags_Borders)) {
+        DrawExpandedDoorSummary(*expanded_catalog, *expanded_def, room);
+      }
+      ImGui::EndChild();
     }
   }
   const float footer_reserve = (room != nullptr && !room->GetDoors().empty())
@@ -309,10 +487,7 @@ void DoorEditorContent::DrawInWorkbench() {
         if (ImGui::BeginPopupContextItem("##DoorLibCtx")) {
           if (ImGui::MenuItem("Select for Placement", nullptr, false,
                               can_place)) {
-            selected_door_type_ = type;
-            door_placement_mode_ = true;
-            canvas_viewer_->object_interaction().SetDoorPlacementMode(true,
-                                                                      type);
+            StartDoorPlacement(type);
           }
           if (ImGui::MenuItem("Copy Door Type ID")) {
             const std::string hex = absl::StrFormat("0x%02X", id);
@@ -321,9 +496,7 @@ void DoorEditorContent::DrawInWorkbench() {
           ImGui::EndPopup();
         }
         if (picked && can_place) {
-          selected_door_type_ = type;
-          door_placement_mode_ = true;
-          canvas_viewer_->object_interaction().SetDoorPlacementMode(true, type);
+          StartDoorPlacement(type);
         }
       }
     }
@@ -391,6 +564,19 @@ DoorEditorContent::GetOrCreateDoorPreview(zelda3::DoorType type,
   const auto& gfx_buffer = room.get_gfx_buffer();
   if (rom && rom->is_loaded() && !gfx_buffer.empty()) {
     zelda3::ObjectDrawer drawer(rom, current_room_id_, gfx_buffer.data());
+    zelda3::DoorDirection preview_direction = zelda3::DoorDirection::North;
+    if (zelda3::IsExpandedDoorType(type)) {
+      const auto* catalog = ResolveExpandedCatalog();
+      drawer.SetExpandedEntityCatalog(catalog);
+      const auto* expanded_def =
+          catalog != nullptr ? catalog->FindDoor(static_cast<uint8_t>(type))
+                             : nullptr;
+      if (expanded_def != nullptr && expanded_def->composition.has_value() &&
+          !expanded_def->composition->supported_faces.empty() &&
+          !expanded_def->composition->SupportsFace(preview_direction)) {
+        preview_direction = expanded_def->composition->supported_faces.front();
+      }
+    }
     gfx::BackgroundBuffer bg1(512, 512);
     gfx::BackgroundBuffer bg2(512, 512);
     bg1.EnsureBitmapInitialized();
@@ -398,7 +584,7 @@ DoorEditorContent::GetOrCreateDoorPreview(zelda3::DoorType type,
 
     zelda3::ObjectDrawer::DoorDef door_def;
     door_def.type = type;
-    door_def.direction = zelda3::DoorDirection::North;
+    door_def.direction = preview_direction;
     door_def.position = 0;
 
     drawer.DrawDoor(door_def, 0, bg1, bg2, nullptr, nullptr, nullptr);
@@ -458,6 +644,8 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   gui::AutoWidgetScope automation_scope("Dungeon/DoorEditor");
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const zelda3::ExpandedEntityCatalog* expanded_catalog =
+      ResolveExpandedCatalog();
   static constexpr auto kDoorTypes = zelda3::GetPlaceableDoorTypes();
 
   const zelda3::Room* active_room =
@@ -490,6 +678,14 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
       OpenDoorTileEditor(sel_idx);
     }
     gui::AutoRegisterLastItem("button", "edit_door_tiles_pixels");
+    if (expanded_catalog != nullptr && active_room != nullptr &&
+        sel_idx < active_room->GetDoors().size() &&
+        zelda3::IsExpandedDoorType(active_room->GetDoors()[sel_idx].type)) {
+      if (const auto* expanded_def = expanded_catalog->FindDoor(
+              static_cast<uint8_t>(active_room->GetDoors()[sel_idx].type))) {
+        DrawExpandedDoorSummary(*expanded_catalog, *expanded_def, active_room);
+      }
+    }
     ImGui::Spacing();
   }
 
@@ -499,7 +695,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   if (door_placement_mode_) {
     ImGui::TextColored(
         theme.agent.status_warning, ICON_MD_PLACE " Active: %s",
-        std::string(zelda3::GetDoorTypeName(selected_door_type_)).c_str());
+        DoorTypeDisplayName(selected_door_type_, expanded_catalog).c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton("Done (Esc)") ||
         ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
@@ -511,9 +707,11 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   constexpr float kDoorCardSpacing = 6.0f;
   constexpr float kMinDoorCardWidth = 94.0f;
 
+  const bool has_expanded_doors = ExpandedCatalogHasDoors(expanded_catalog);
   const float grid_height =
       show_room_doors ? 150.0f
-                      : std::max(1.0f, ImGui::GetContentRegionAvail().y);
+                      : std::max(1.0f, ImGui::GetContentRegionAvail().y *
+                                           (has_expanded_doors ? 0.5f : 1.0f));
   ImGui::BeginChild("##DoorTypeGrid", ImVec2(0, grid_height),
                     ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
@@ -548,12 +746,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
       gui::AutoRegisterLastItem("button",
                                 absl::StrFormat("place_door_%02X", type_val));
       if (picked && can_edit) {
-        selected_door_type_ = door_type;
-        door_placement_mode_ = true;
-        if (ResolveCanvasViewer()) {
-          canvas_viewer_->object_interaction().SetDoorPlacementMode(
-              true, selected_door_type_);
-        }
+        StartDoorPlacement(door_type);
       }
 
       const ImVec2 preview_box_min(card_pos.x + 4.0f, card_pos.y + 4.0f);
@@ -612,6 +805,16 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   }
   ImGui::EndChild();
 
+  if (has_expanded_doors) {
+    ImGui::Spacing();
+    DrawExpandedDoorSection(
+        *expanded_catalog, can_edit,
+        show_room_doors ? ImGui::GetFontSize() * 9.0f
+                        : std::max(ImGui::GetFontSize() * 6.0f,
+                                   ImGui::GetContentRegionAvail().y -
+                                       ImGui::GetFrameHeightWithSpacing()));
+  }
+
   if (!show_room_doors || !rooms_ || current_room_id_ < 0 ||
       current_room_id_ >= static_cast<int>(rooms_->size())) {
     return;
@@ -669,7 +872,8 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   // Bulk type actions use the type picked in the card grid above. Each is one
   // undo step and reports its count through the bulk-edit toast.
   if (HasMatchingViewer()) {
-    const std::string type_name(zelda3::GetDoorTypeName(selected_door_type_));
+    const std::string type_name =
+        DoorTypeDisplayName(selected_door_type_, expanded_catalog);
     gui::DisabledScope disabled_bulk(!can_edit);
     const std::string all_label = absl::StrFormat(
         "%s %s##SetAllDoorsType", ICON_MD_DONE_ALL,
@@ -715,7 +919,8 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   for (size_t i = 0; i < doors.size(); ++i) {
     const auto& door = doors[i];
     const auto [tile_x, tile_y] = door.GetTileCoords();
-    const std::string type_name(zelda3::GetDoorTypeName(door.type));
+    const std::string type_name =
+        DoorTypeDisplayName(door.type, expanded_catalog);
     const std::string dir_name(zelda3::GetDoorDirectionName(door.direction));
 
     gui::IdScope door_scope(static_cast<int>(i));

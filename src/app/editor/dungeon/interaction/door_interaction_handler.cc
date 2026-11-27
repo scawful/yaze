@@ -34,6 +34,81 @@ ImVec2 EstimateBadgeTextSize(const std::string& label) {
 
 }  // namespace
 
+std::string ExpandedDoorDisplayName(const zelda3::ExpandedDoorDef& def) {
+  if (!def.display_name.empty()) {
+    return def.display_name;
+  }
+  if (!def.slug.empty()) {
+    return def.slug;
+  }
+  return absl::StrFormat("Expanded door 0x%02X", def.door_type);
+}
+
+std::string DoorTypeDisplayName(zelda3::DoorType type,
+                                const zelda3::ExpandedEntityCatalog* catalog) {
+  if (zelda3::IsExpandedDoorType(type)) {
+    const auto* def = catalog != nullptr
+                          ? catalog->FindDoor(static_cast<uint8_t>(type))
+                          : nullptr;
+    return def != nullptr
+               ? ExpandedDoorDisplayName(*def)
+               : absl::StrFormat("Expanded door 0x%02X",
+                                 static_cast<int>(static_cast<uint8_t>(type)));
+  }
+  return std::string(zelda3::GetDoorTypeName(type));
+}
+
+std::string ExpandedDoorBaseBehaviorLabel(const zelda3::ExpandedDoorDef& def) {
+  return absl::StrFormat(
+      "%s (0x%02X)", zelda3::GetDoorTypeName(def.base_behavior),
+      static_cast<int>(static_cast<uint8_t>(def.base_behavior)));
+}
+
+std::string FormatExpandedDoorComposition(const zelda3::ExpandedDoorDef& def) {
+  if (!def.composition.has_value()) {
+    return {};
+  }
+  return absl::StrFormat("%dx%d Tile8", def.composition->width_tiles,
+                         def.composition->height_tiles);
+}
+
+std::string FormatExpandedDoorFaces(const zelda3::ExpandedDoorDef& def) {
+  if (!def.composition.has_value() ||
+      def.composition->supported_faces.empty()) {
+    return "Any face";
+  }
+  std::string faces;
+  for (const zelda3::DoorDirection face : def.composition->supported_faces) {
+    if (!faces.empty()) {
+      faces += ' ';
+    }
+    faces += zelda3::GetDoorDirectionName(face).substr(0, 1);
+  }
+  return faces;
+}
+
+bool IsEditableDoorTypeByte(uint8_t raw_type,
+                            const zelda3::ExpandedEntityCatalog* catalog) {
+  if (zelda3::IsExpandedDoorType(raw_type)) {
+    return catalog != nullptr && catalog->FindDoor(raw_type) != nullptr;
+  }
+  return (raw_type & 1) == 0 && raw_type <= 0x66;
+}
+
+absl::Status DoorInteractionHandler::ValidateDoorTypeForFace(
+    zelda3::DoorType type, zelda3::DoorDirection direction) const {
+  if (!zelda3::IsExpandedDoorType(type)) {
+    return absl::OkStatus();
+  }
+  const auto* catalog = expanded_catalog();
+  const auto raw_type = static_cast<uint8_t>(type);
+  if (catalog == nullptr || catalog->FindDoor(raw_type) == nullptr) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Expanded door 0x%02X is not in the loaded OOSD table", raw_type));
+  }
+  return catalog->ValidateDoorFace(raw_type, direction);
+}
+
 void DoorInteractionHandler::BeginPlacement() {
   door_placement_mode_ = true;
   ClearSelection();
@@ -128,6 +203,16 @@ void DoorInteractionHandler::HandleRelease() {
       auto candidate = room->GetDoors();
       auto& door = candidate[*selected_door_index_];
       if (door.position != position || door.direction != direction) {
+        const absl::Status face_status =
+            ValidateDoorTypeForFace(door.type, direction);
+        if (!face_status.ok()) {
+          mutation_status_ = face_status;
+          if (mutation_error_callback_) {
+            mutation_error_callback_(mutation_status_);
+          }
+          is_dragging_ = false;
+          return;
+        }
         door.position = position;
         door.direction = direction;
 
@@ -249,8 +334,13 @@ void DoorInteractionHandler::DrawGhostPreview() {
   auto* room = GetCurrentRoom();
   const size_t current_door_count = room ? room->GetDoors().size() : 0;
 
-  const ImVec4 base_color = GetPlacementAccentColor(
-      theme, placement_state, theme.dungeon.selection_primary);
+  const bool face_supported =
+      ValidateDoorTypeForFace(preview_door_type_, detected_door_direction_)
+          .ok();
+  const ImVec4 base_color =
+      face_supported ? GetPlacementAccentColor(theme, placement_state,
+                                               theme.dungeon.selection_primary)
+                     : static_cast<ImVec4>(theme.agent.status_error);
 
   // Draw semi-transparent filled rectangle
   ImVec4 fill_vec(base_color.x, base_color.y, base_color.z, 0.31f);
@@ -263,9 +353,13 @@ void DoorInteractionHandler::DrawGhostPreview() {
                      ImGui::GetColorU32(outline_color), 0.0f, 2.0f);
 
   // Draw door type label
-  std::string type_name(zelda3::GetDoorTypeName(preview_door_type_));
+  std::string type_name =
+      DoorTypeDisplayName(preview_door_type_, expanded_catalog());
   std::string dir_name(zelda3::GetDoorDirectionName(detected_door_direction_));
   std::string label = type_name + " (" + dir_name + ")";
+  if (!face_supported) {
+    label += " - unsupported face";
+  }
 
   ImVec2 text_pos(preview_start.x, preview_start.y - 16 * scale);
   draw_list->AddText(text_pos,
@@ -364,10 +458,13 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
                      2.0f);
 
   ImVec2 label_pos(pos.x, pos.y - 14 * scale);
-  draw_list->AddText(label_pos,
-                     ImGui::GetColorU32(static_cast<ImVec4>(
-                         ui_theme.text_primary.WithAlpha(220.0f / 255.0f))),
-                     "Door");
+  draw_list->AddText(
+      label_pos,
+      ImGui::GetColorU32(static_cast<ImVec4>(
+          ui_theme.text_primary.WithAlpha(220.0f / 255.0f))),
+      zelda3::IsExpandedDoorType(door.type)
+          ? DoorTypeDisplayName(door.type, expanded_catalog()).c_str()
+          : "Door");
 
   if (auto badge = BuildPairBadgeOverlay(door, pos, size, scale)) {
     const ImVec2 badge_max(badge->screen_pos.x + badge->screen_size.x,
@@ -730,9 +827,17 @@ bool DoorInteractionHandler::UpdateDoor(size_t index, zelda3::DoorType type,
     return false;
   }
   const auto raw_type = static_cast<uint8_t>(type);
-  if ((raw_type & 1) != 0 || raw_type > 0x66 ||
+  if (!IsEditableDoorTypeByte(raw_type, expanded_catalog()) ||
       static_cast<unsigned>(direction) > 3 ||
       !zelda3::DoorPositionManager::IsValidPosition(position, direction)) {
+    return false;
+  }
+  if (const absl::Status face_status = ValidateDoorTypeForFace(type, direction);
+      !face_status.ok()) {
+    mutation_status_ = face_status;
+    if (mutation_error_callback_) {
+      mutation_error_callback_(mutation_status_);
+    }
     return false;
   }
   auto* room = GetCurrentRoom();
@@ -768,7 +873,7 @@ DoorInteractionHandler::DoorTypeBulkResult DoorInteractionHandler::SetDoorsType(
   mutation_status_ = absl::OkStatus();
   DoorTypeBulkResult result;
   const auto raw_type = static_cast<uint8_t>(new_type);
-  if ((raw_type & 1) != 0 || raw_type > 0x66) {
+  if (!IsEditableDoorTypeByte(raw_type, expanded_catalog())) {
     result.status = absl::InvalidArgumentError(
         absl::StrFormat("Door type 0x%02X is not a valid door type", raw_type));
     mutation_status_ = result.status;
@@ -795,6 +900,17 @@ DoorInteractionHandler::DoorTypeBulkResult DoorInteractionHandler::SetDoorsType(
     if (door.type == new_type) {
       ++result.unchanged;
       continue;
+    }
+    if (const absl::Status face_status =
+            ValidateDoorTypeForFace(new_type, door.direction);
+        !face_status.ok()) {
+      result.status = face_status;
+      mutation_status_ = face_status;
+      if (mutation_error_callback_) {
+        mutation_error_callback_(mutation_status_);
+      }
+      result.changed = 0;
+      return result;
     }
     door.type = new_type;
     const auto [b1, b2] = door.EncodeBytes();
@@ -865,6 +981,14 @@ void DoorInteractionHandler::PlaceDoorAtSnappedPosition(int canvas_x,
   // Validate position
   if (!zelda3::DoorPositionManager::IsValidPosition(position, direction)) {
     placement_block_reason_ = PlacementBlockReason::kInvalidPosition;
+    return;
+  }
+
+  if (const absl::Status face_status =
+          ValidateDoorTypeForFace(preview_door_type_, direction);
+      !face_status.ok()) {
+    placement_block_reason_ = PlacementBlockReason::kUnsupportedFace;
+    mutation_status_ = face_status;
     return;
   }
 

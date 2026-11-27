@@ -277,6 +277,265 @@ std::string GetDungeonCustomObjectSlotName(int object_id, int subtype) {
   return "Unknown custom runtime slot";
 }
 
+const zelda3::ExpandedEntityCatalog* ExpandedCatalogLookup::Resolve(
+    const Rom* rom) {
+  if (injected_ != nullptr) {
+    return injected_;
+  }
+  if (const auto* active = zelda3::ExpandedEntityCatalog::ActiveCatalog()) {
+    return active;
+  }
+  if (rom == nullptr || !rom->is_loaded()) {
+    return nullptr;
+  }
+  if (!attempted_ || owned_rom_ != rom) {
+    attempted_ = true;
+    owned_rom_ = rom;
+    auto catalog = std::make_shared<zelda3::ExpandedEntityCatalog>();
+    owned_ = catalog->LoadFromRom(*rom).ok() ? std::move(catalog) : nullptr;
+  }
+  return owned_.get();
+}
+
+std::shared_ptr<const zelda3::ExpandedEntityCatalog>
+ExpandedCatalogLookup::ResolveShared(const Rom* rom) {
+  const zelda3::ExpandedEntityCatalog* resolved = Resolve(rom);
+  if (resolved == nullptr) {
+    return nullptr;
+  }
+  if (resolved == owned_.get()) {
+    return owned_;
+  }
+  return std::shared_ptr<const zelda3::ExpandedEntityCatalog>(
+      std::shared_ptr<void>(), resolved);
+}
+
+void ExpandedCatalogLookup::Invalidate() {
+  owned_.reset();
+  owned_rom_ = nullptr;
+  attempted_ = false;
+}
+
+bool ExpandedCatalogHasObjects(const zelda3::ExpandedEntityCatalog* catalog) {
+  return catalog != nullptr && !catalog->objects().empty();
+}
+
+bool ExpandedCatalogHasDoors(const zelda3::ExpandedEntityCatalog* catalog) {
+  return catalog != nullptr && !catalog->doors().empty();
+}
+
+std::string ExpandedObjectDisplayName(const zelda3::ExpandedObjectDef& def) {
+  if (!def.display_name.empty()) {
+    return def.display_name;
+  }
+  if (!def.slug.empty()) {
+    return def.slug;
+  }
+  return absl::StrFormat("Expanded 0x%03X", def.id);
+}
+
+std::vector<std::string> ExpandedObjectCategories(
+    const zelda3::ExpandedEntityCatalog& catalog) {
+  std::vector<std::string> categories;
+  for (const auto& [id, def] : catalog.objects()) {
+    (void)id;
+    if (!def.category.empty() && std::find(categories.begin(), categories.end(),
+                                           def.category) == categories.end()) {
+      categories.push_back(def.category);
+    }
+  }
+  std::sort(categories.begin(), categories.end());
+  return categories;
+}
+
+bool MatchesExpandedObjectSearch(const zelda3::ExpandedObjectDef& def,
+                                 std::string_view query) {
+  const size_t first = query.find_first_not_of(" \t");
+  if (first == std::string_view::npos) {
+    return true;
+  }
+  query = query.substr(first, query.find_last_not_of(" \t") - first + 1);
+  const std::string needle = workbench::DungeonBrowserFold(query);
+  const auto contains = [&needle](std::string_view haystack) {
+    return workbench::DungeonBrowserFold(haystack).find(needle) !=
+           std::string::npos;
+  };
+  if (contains(def.slug) || contains(def.display_name) ||
+      contains(def.category)) {
+    return true;
+  }
+  for (const std::string& tag : def.tags) {
+    if (contains(tag)) {
+      return true;
+    }
+  }
+  std::string_view number = needle;
+  bool prefixed = false;
+  if (number.starts_with("0x")) {
+    number.remove_prefix(2);
+    prefixed = true;
+  } else if (number.starts_with("$")) {
+    number.remove_prefix(1);
+    prefixed = true;
+  }
+  const bool all_hex =
+      !number.empty() &&
+      std::all_of(number.begin(), number.end(),
+                  [](unsigned char c) { return std::isxdigit(c) != 0; });
+  if (!all_hex) {
+    return false;
+  }
+  const std::string hex =
+      workbench::DungeonBrowserFold(absl::StrFormat("%03X", def.id));
+  return prefixed ? std::string_view(hex).starts_with(number)
+                  : hex.find(number) != std::string::npos;
+}
+
+std::vector<const zelda3::ExpandedObjectDef*> FilterExpandedObjects(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const ExpandedObjectFilter& filter) {
+  std::vector<const zelda3::ExpandedObjectDef*> result;
+  const std::string category = workbench::DungeonBrowserFold(filter.category);
+  for (const auto& [id, def] : catalog.objects()) {
+    (void)id;
+    if (!category.empty() &&
+        workbench::DungeonBrowserFold(def.category) != category) {
+      continue;
+    }
+    if (MatchesExpandedObjectSearch(def, filter.query)) {
+      result.push_back(&def);
+    }
+  }
+  if (filter.sort_by_name) {
+    std::stable_sort(
+        result.begin(), result.end(), [](const auto* a, const auto* b) {
+          return workbench::DungeonBrowserFold(ExpandedObjectDisplayName(*a)) <
+                 workbench::DungeonBrowserFold(ExpandedObjectDisplayName(*b));
+        });
+  }
+  return result;
+}
+
+std::vector<ExpandedParamChoice> ResolveExpandedParamChoices(
+    const zelda3::ExpandedObjectDef& def) {
+  constexpr size_t kMaxChoices = 16;  // MakeExpanded keeps a 4-bit param.
+  std::vector<ExpandedParamChoice> choices;
+  if (!def.variants.empty()) {
+    for (size_t i = 0; i < def.variants.size() && i < kMaxChoices; ++i) {
+      const std::string& name = def.variants[i].name;
+      choices.push_back(
+          {static_cast<uint8_t>(i),
+           name.empty() ? absl::StrFormat("Variant %zu", i) : name});
+    }
+  } else if (!def.param_options.empty()) {
+    for (const auto& option : def.param_options) {
+      if (option.value >= kMaxChoices) {
+        continue;
+      }
+      const std::string& label =
+          !option.label.empty() ? option.label : option.name;
+      choices.push_back(
+          {option.value,
+           label.empty() ? absl::StrFormat("Param %d", option.value) : label});
+    }
+  } else if (def.variant_count > 1) {
+    for (size_t i = 0; i < def.variant_count && i < kMaxChoices; ++i) {
+      choices.push_back(
+          {static_cast<uint8_t>(i), absl::StrFormat("Variant %zu", i)});
+    }
+  }
+  return choices;
+}
+
+bool ExpandedObjectUsesLengthParam(const zelda3::ExpandedObjectDef& def) {
+  return def.param_schema_kind == "length" &&
+         ResolveExpandedParamChoices(def).empty();
+}
+
+uint8_t NormalizeExpandedParam(const zelda3::ExpandedObjectDef& def,
+                               int requested) {
+  const uint8_t clamped = static_cast<uint8_t>(std::clamp(requested, 0, 0x0F));
+  const auto choices = ResolveExpandedParamChoices(def);
+  if (!choices.empty()) {
+    for (const auto& choice : choices) {
+      if (choice.value == clamped) {
+        return clamped;
+      }
+    }
+    for (const auto& choice : choices) {
+      if (choice.value == (def.default_param & 0x0F)) {
+        return choice.value;
+      }
+    }
+    return choices.front().value;
+  }
+  if (ExpandedObjectUsesLengthParam(def)) {
+    return clamped;
+  }
+  return static_cast<uint8_t>(def.default_param & 0x0F);
+}
+
+std::string FormatExpandedTile8Size(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedObjectDef& def, uint8_t param) {
+  const auto [width, height] =
+      catalog.ResolveObjectDimensionsTiles(def.id, param);
+  return absl::StrFormat("%dx%d Tile8", width, height);
+}
+
+absl::StatusOr<zelda3::RoomObject> MakeExpandedPlacementObject(
+    const zelda3::ExpandedEntityCatalog& catalog, uint16_t expanded_id,
+    uint8_t param, uint8_t user_flags) {
+  if (expanded_id < zelda3::kMinExpandedObjectId ||
+      expanded_id > zelda3::kMaxExpandedObjectId) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Expanded object ID 0x%03X is outside 0x%03X..0x%03X", expanded_id,
+        zelda3::kMinExpandedObjectId, zelda3::kMaxExpandedObjectId));
+  }
+  const auto* def = catalog.FindObject(expanded_id);
+  if (def == nullptr) {
+    return absl::NotFoundError(
+        absl::StrFormat("Unknown expanded object ID 0x%03X", expanded_id));
+  }
+  if (param > 0x0F) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Expanded object param 0x%02X exceeds 0x0F", param));
+  }
+  uint8_t flags = user_flags & (zelda3::kExpandedFlagBothBgs |
+                                zelda3::kExpandedFlagNoCollision);
+  if ((def->entry_flags & zelda3::kExpandedEntryFlagAllowHvFlip) != 0) {
+    flags |=
+        user_flags & (zelda3::kExpandedFlagHFlip | zelda3::kExpandedFlagVFlip);
+  }
+  if ((def->entry_flags & zelda3::kExpandedEntryFlagForceBothBgs) != 0) {
+    flags |= zelda3::kExpandedFlagBothBgs;
+  }
+  return zelda3::RoomObject::MakeExpanded(expanded_id, 0, 0, param, flags, 0);
+}
+
+ExpandedResidentArtStatus CheckExpandedObjectResidentArt(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedObjectDef& def, const zelda3::Room* room) {
+  ExpandedResidentArtStatus status;
+  if (def.ActiveResidentFingerprints() == nullptr) {
+    return status;
+  }
+  if (room == nullptr) {
+    status.state = ExpandedResidentArtStatus::State::kUnknown;
+    status.message = "Open a room to compare its graphics with this art.";
+    return status;
+  }
+  const absl::Status verified =
+      catalog.VerifyObjectResidentArt(def.id, room->get_gfx_buffer());
+  if (verified.ok()) {
+    status.state = ExpandedResidentArtStatus::State::kMatches;
+    return status;
+  }
+  status.state = ExpandedResidentArtStatus::State::kMismatch;
+  status.message = std::string(verified.message());
+  return status;
+}
+
 DungeonObjectSelector::~DungeonObjectSelector() {
   RetirePreviewCache();
 }
@@ -380,6 +639,70 @@ void DungeonObjectSelector::SelectObject(int obj_id, int subtype) {
   }
 }
 
+absl::Status DungeonObjectSelector::SelectExpandedObject(
+    uint16_t expanded_id, std::optional<uint8_t> param) {
+  const zelda3::ExpandedEntityCatalog* catalog = expanded_catalog();
+  if (!ExpandedCatalogHasObjects(catalog)) {
+    return absl::FailedPreconditionError(
+        "No expanded object catalog (OOSO) is loaded");
+  }
+  const zelda3::ExpandedObjectDef* def = catalog->FindObject(expanded_id);
+  if (def == nullptr) {
+    return absl::NotFoundError(
+        absl::StrFormat("Unknown expanded object ID 0x%03X", expanded_id));
+  }
+  const uint8_t resolved_param = NormalizeExpandedParam(
+      *def, param.has_value() ? static_cast<int>(*param) : def->default_param);
+  uint8_t flags = 0;
+  if (expanded_flip_h_) {
+    flags |= zelda3::kExpandedFlagHFlip;
+  }
+  if (expanded_flip_v_) {
+    flags |= zelda3::kExpandedFlagVFlip;
+  }
+  auto object =
+      MakeExpandedPlacementObject(*catalog, expanded_id, resolved_param, flags);
+  if (!object.ok()) {
+    return object.status();
+  }
+  expanded_selected_id_ = expanded_id;
+  expanded_param_ = resolved_param;
+  selected_object_id_ = -1;
+  preview_object_ = *object;
+  preview_object_.SetRom(rom_);
+  object_loaded_ = true;
+  preview_uses_custom_override_ = false;
+  if (object_selected_callback_) {
+    object_selected_callback_(preview_object_);
+  }
+  return absl::OkStatus();
+}
+
+ExpandedResidentArtStatus DungeonObjectSelector::GetExpandedResidentArtStatus(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedObjectDef& def) {
+  if (def.ActiveResidentFingerprints() == nullptr) {
+    return {};
+  }
+  const zelda3::Room* room =
+      rooms_ != nullptr ? rooms_->GetIfLoaded(current_room_id_) : nullptr;
+  const int room_key = room != nullptr ? current_room_id_ : -1;
+  const uint64_t revision = room != nullptr ? room->graphics_revision() : 0;
+  if (room_key != expanded_art_cache_room_ ||
+      revision != expanded_art_cache_revision_) {
+    expanded_art_cache_.clear();
+    expanded_art_cache_room_ = room_key;
+    expanded_art_cache_revision_ = revision;
+  }
+  const auto cached = expanded_art_cache_.find(def.id);
+  if (cached != expanded_art_cache_.end()) {
+    return cached->second;
+  }
+  auto status = CheckExpandedObjectResidentArt(catalog, def, room);
+  expanded_art_cache_[def.id] = status;
+  return status;
+}
+
 bool DungeonObjectSelector::DrawMinecartPalette() {
   SynchronizeCustomObjectGeneration();
   if (!core::FeatureFlags::get().kEnableCustomObjects) {
@@ -459,8 +782,9 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
   }
   SynchronizeCustomObjectGeneration();
   constexpr const char* categories[] = {
-      "All objects", "Walls", "Floors", "Decorations", "Interactive",
-      "Stairs",      "Doors", "Chests", "Special",     "Custom assets"};
+      "All objects", "Walls",         "Floors",        "Decorations",
+      "Interactive", "Stairs",        "Doors",         "Chests",
+      "Special",     "Custom assets", "Expanded ($F7)"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
   workbench::DrawDungeonBrowserViewControls(browser_state_,
                                             &show_hover_details_);
@@ -470,6 +794,11 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
                                                       ImGui::GetIO().KeyAlt);
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  if (browser_state_.category == 10) {
+    DrawExpandedObjectBrowser(browser_state_.search, /*draw_search=*/false,
+                              browser_state_.sort == 1);
+    return;
+  }
   if (browser_state_.category == 9) {
     DrawReloadAssetsButton();
     if (!core::FeatureFlags::get().kEnableCustomObjects) {
@@ -652,8 +981,25 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
 
   const std::string custom_mode_label =
       absl::StrFormat("Custom Assets (%d)", custom_count);
+  const zelda3::ExpandedEntityCatalog* expanded_catalog_for_tabs =
+      expanded_catalog();
+  const std::string expanded_mode_label =
+      ExpandedCatalogHasObjects(expanded_catalog_for_tabs)
+          ? absl::StrFormat("Expanded (%zu)",
+                            expanded_catalog_for_tabs->objects().size())
+          : std::string("Expanded");
+  // Keep every tab on one row while they fit; at large font scales or narrow
+  // widths the third tab wraps to its own row instead of clipping.
+  const ImGuiStyle& tab_style = ImGui::GetStyle();
+  const float tabs_width =
+      ImGui::CalcTextSize(tr("Objects")).x +
+      ImGui::CalcTextSize(custom_mode_label.c_str()).x +
+      ImGui::CalcTextSize(expanded_mode_label.c_str()).x +
+      (tab_style.FramePadding.x * 2.0f + tab_style.ItemSpacing.x) * 3.0f;
+  const int tab_columns =
+      ImGui::GetContentRegionAvail().x >= tabs_width ? 3 : 2;
   if (ImGui::BeginTable(
-          "##ObjectBrowserMode", 2,
+          "##ObjectBrowserMode", tab_columns,
           ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
     ImGui::TableNextColumn();
     if (ImGui::Selectable(tr("Objects"), browser_mode_ == BrowserMode::kObjects,
@@ -666,11 +1012,24 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
                           ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
       browser_mode_ = BrowserMode::kCustomAssets;
     }
+    ImGui::TableNextColumn();
+    if (ImGui::Selectable(expanded_mode_label.c_str(),
+                          browser_mode_ == BrowserMode::kExpanded, 0,
+                          ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+      browser_mode_ = BrowserMode::kExpanded;
+    }
+    gui::AutoRegisterLastItem("selectable", "browser_mode_expanded");
     ImGui::EndTable();
   }
 
   if (browser_mode_ == BrowserMode::kCustomAssets) {
     DrawCustomObjectAssetBrowser();
+    return;
+  }
+  if (browser_mode_ == BrowserMode::kExpanded) {
+    ImGui::Spacing();
+    DrawExpandedObjectBrowser(expanded_search_buffer_, /*draw_search=*/true,
+                              /*sort_by_name=*/false);
     return;
   }
   ImGui::Spacing();
@@ -979,6 +1338,304 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
   DrawBrowserNameStrip(name_strip, browser_name);
 }
 
+namespace {
+
+constexpr size_t kExpandedSearchCapacity = 64;
+
+const char* ExpandedDrawKindLabel(zelda3::ExpandedObjectDrawKind kind) {
+  switch (kind) {
+    case zelda3::ExpandedObjectDrawKind::kNull:
+      return "None";
+    case zelda3::ExpandedObjectDrawKind::kBytecodeTilemap:
+      return "Bytecode tilemap";
+    case zelda3::ExpandedObjectDrawKind::kOrientedVariants:
+      return "Oriented variants";
+    case zelda3::ExpandedObjectDrawKind::kParametricRoutine:
+      return "Parametric routine";
+  }
+  return "Unknown";
+}
+
+}  // namespace
+
+void DungeonObjectSelector::DrawExpandedObjectSummary(
+    const zelda3::ExpandedEntityCatalog& catalog,
+    const zelda3::ExpandedObjectDef& def, uint8_t param) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImGui::TextColored(theme.selection_primary, "0x%03X  %s", def.id,
+                     ExpandedObjectDisplayName(def).c_str());
+  if (!def.slug.empty()) {
+    ImGui::TextColored(theme.text_secondary, "%s", def.slug.c_str());
+  }
+  if (!def.category.empty()) {
+    ImGui::Text("Category: %s", def.category.c_str());
+  }
+  ImGui::Text("Size: %s", FormatExpandedTile8Size(catalog, def, param).c_str());
+  ImGui::Text("Draw: %s", ExpandedDrawKindLabel(def.draw_kind));
+  const auto choices = ResolveExpandedParamChoices(def);
+  if (!choices.empty()) {
+    ImGui::Text("Variants: %zu", choices.size());
+  } else if (ExpandedObjectUsesLengthParam(def)) {
+    ImGui::TextUnformatted("Length parameter: 0-15");
+  }
+  if ((def.entry_flags & zelda3::kExpandedEntryFlagForceBothBgs) != 0) {
+    ImGui::TextUnformatted("Draws on both BGs");
+  }
+  ImGui::Text("Source: %s%s", def.compiled_in_rom ? "ROM table" : "manifest",
+              def.has_json_overlay ? " + JSON overlay" : "");
+  const ExpandedResidentArtStatus art =
+      GetExpandedResidentArtStatus(catalog, def);
+  switch (art.state) {
+    case ExpandedResidentArtStatus::State::kMismatch:
+      ImGui::TextColored(gui::GetWarningColor(),
+                         ICON_MD_WARNING " Resident art mismatch: %s",
+                         art.message.c_str());
+      break;
+    case ExpandedResidentArtStatus::State::kUnknown:
+      ImGui::TextColored(theme.text_secondary, "%s", art.message.c_str());
+      break;
+    case ExpandedResidentArtStatus::State::kMatches:
+      ImGui::TextColored(gui::GetSuccessColor(),
+                         ICON_MD_CHECK_CIRCLE " Resident art verified");
+      break;
+    case ExpandedResidentArtStatus::State::kNotRequired:
+      break;
+  }
+}
+
+void DungeonObjectSelector::DrawExpandedObjectSelection(
+    const zelda3::ExpandedEntityCatalog& catalog) {
+  const zelda3::ExpandedObjectDef* def =
+      expanded_selected_id_ >= 0
+          ? catalog.FindObject(static_cast<uint16_t>(expanded_selected_id_))
+          : nullptr;
+  if (def == nullptr) {
+    gui::TextWrapScope wrap(0.0f);
+    ImGui::TextDisabled("%s",
+                        tr("Pick an expanded object, then place it on the "
+                           "room canvas."));
+    return;
+  }
+
+  const float panel_height =
+      std::clamp(ImGui::GetContentRegionAvail().y * 0.45f,
+                 ImGui::GetFrameHeight() * 5.0f, ImGui::GetFontSize() * 16.0f);
+  if (!ImGui::BeginChild("##ExpandedSelection", ImVec2(0, panel_height),
+                         ImGuiChildFlags_Borders)) {
+    ImGui::EndChild();
+    return;
+  }
+  {
+    // The wrap scope must end before the child does.
+    gui::TextWrapScope wrap(0.0f);
+    bool changed = false;
+    const auto choices = ResolveExpandedParamChoices(*def);
+    if (!choices.empty()) {
+      std::string preview = "Variant";
+      for (const auto& choice : choices) {
+        if (choice.value == expanded_param_) {
+          preview = absl::StrFormat("%X  %s", choice.value, choice.label);
+        }
+      }
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::BeginCombo("##ExpandedParam", preview.c_str())) {
+        for (const auto& choice : choices) {
+          const std::string label =
+              absl::StrFormat("%X  %s", choice.value, choice.label);
+          if (ImGui::Selectable(label.c_str(),
+                                choice.value == expanded_param_)) {
+            expanded_param_ = choice.value;
+            changed = true;
+          }
+        }
+        ImGui::EndCombo();
+      }
+      gui::AutoRegisterLastItem("combo", "expanded_param");
+    } else if (ExpandedObjectUsesLengthParam(*def)) {
+      ImGui::SetNextItemWidth(-1.0f);
+      changed |= ImGui::SliderInt("##ExpandedLength", &expanded_param_, 0, 15,
+                                  "Length %d");
+      gui::AutoRegisterLastItem("slider", "expanded_length");
+    }
+    if ((def->entry_flags & zelda3::kExpandedEntryFlagAllowHvFlip) != 0) {
+      changed |= ImGui::Checkbox("H flip", &expanded_flip_h_);
+      const float next_x =
+          ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+          ImGui::GetFrameHeight() + ImGui::CalcTextSize("V flip").x +
+          ImGui::GetStyle().ItemInnerSpacing.x;
+      if (next_x <=
+          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) {
+        ImGui::SameLine();
+      }
+      changed |= ImGui::Checkbox("V flip", &expanded_flip_v_);
+    }
+    if (changed) {
+      const absl::Status status = SelectExpandedObject(
+          def->id, static_cast<uint8_t>(std::clamp(expanded_param_, 0, 0x0F)));
+      expanded_error_ =
+          status.ok() ? std::string() : std::string(status.message());
+    }
+    if (!expanded_error_.empty()) {
+      ImGui::TextColored(gui::GetErrorColor(), "%s", expanded_error_.c_str());
+    }
+    DrawExpandedObjectSummary(
+        catalog, *def,
+        static_cast<uint8_t>(std::clamp(expanded_param_, 0, 0x0F)));
+  }
+  ImGui::EndChild();
+}
+
+void DungeonObjectSelector::DrawExpandedObjectBrowser(char* search,
+                                                      bool draw_search,
+                                                      bool sort_by_name) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const zelda3::ExpandedEntityCatalog* catalog = expanded_catalog();
+  if (!ExpandedCatalogHasObjects(catalog)) {
+    gui::TextWrapScope wrap(0.0f);
+    ImGui::TextColored(
+        theme.text_secondary, "%s",
+        tr("No expanded object table (OOSO) is loaded. Expanded ($F7) objects "
+           "appear here when the ROM or project manifest provides one."));
+    return;
+  }
+
+  if (draw_search) {
+    const bool has_search = search[0] != '\0';
+    const float clear_width =
+        has_search
+            ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
+            : 0.0f;
+    ImGui::SetNextItemWidth(
+        std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_width));
+    ImGui::InputTextWithHint("##ExpandedSearch",
+                             "Search name, slug or hex ID...", search,
+                             kExpandedSearchCapacity);
+    gui::AutoRegisterLastItem("input_text", "expanded_search");
+    if (has_search) {
+      ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+      if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearExpandedSearch")) {
+        search[0] = '\0';
+      }
+    }
+  }
+
+  const std::vector<std::string> categories =
+      ExpandedObjectCategories(*catalog);
+  if (!categories.empty()) {
+    const std::string preview = expanded_category_.empty()
+                                    ? std::string(tr("All categories"))
+                                    : expanded_category_;
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##ExpandedCategory", preview.c_str())) {
+      if (ImGui::Selectable(tr("All categories"), expanded_category_.empty())) {
+        expanded_category_.clear();
+      }
+      for (const std::string& category : categories) {
+        if (ImGui::Selectable(category.c_str(),
+                              category == expanded_category_)) {
+          expanded_category_ = category;
+        }
+      }
+      ImGui::EndCombo();
+    }
+    gui::AutoRegisterLastItem("combo", "expanded_category");
+  }
+
+  DrawExpandedObjectSelection(*catalog);
+
+  const auto entries =
+      FilterExpandedObjects(*catalog, {.query = search,
+                                       .category = expanded_category_,
+                                       .sort_by_name = sort_by_name});
+  const float list_height =
+      std::max(ImGui::GetContentRegionAvail().y, ImGui::GetFontSize() * 10.0f);
+  if (ImGui::BeginChild("##ExpandedObjectList", ImVec2(0, list_height),
+                        ImGuiChildFlags_None)) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float line_height = ImGui::GetTextLineHeight();
+    const float pad = std::max(2.0f, style.FramePadding.y * 0.5f);
+    const float row_height = line_height * 2.0f + pad * 2.0f;
+    for (const zelda3::ExpandedObjectDef* def : entries) {
+      gui::IdScope entry_scope(static_cast<int>(def->id));
+      const bool selected = expanded_selected_id_ == def->id;
+      if (ImGui::Selectable("##ExpandedRow", selected, 0,
+                            ImVec2(0.0f, row_height))) {
+        const absl::Status status = SelectExpandedObject(def->id);
+        expanded_error_ =
+            status.ok() ? std::string() : std::string(status.message());
+      }
+      gui::AutoRegisterLastItem(
+          "selectable", absl::StrFormat("place_expanded_%03X", def->id));
+      if (ImGui::IsItemVisible()) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        const ExpandedResidentArtStatus art =
+            GetExpandedResidentArtStatus(*catalog, *def);
+        const bool mismatch =
+            art.state == ExpandedResidentArtStatus::State::kMismatch;
+        const float badge_width =
+            mismatch ? ImGui::CalcTextSize(ICON_MD_WARNING).x + pad : 0.0f;
+        const float text_width =
+            std::max(4.0f, max.x - min.x - pad * 2.0f - badge_width);
+        const uint8_t param = NormalizeExpandedParam(*def, def->default_param);
+        std::string detail = FormatExpandedTile8Size(*catalog, *def, param);
+        if (!def->slug.empty()) {
+          detail = def->slug + "  " + detail;
+        }
+        const auto variant_count = ResolveExpandedParamChoices(*def).size();
+        if (variant_count > 1) {
+          detail += absl::StrFormat("  %zu var", variant_count);
+        }
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(min, max, true);
+        draw->AddText(ImVec2(min.x + pad, min.y + pad),
+                      ImGui::GetColorU32(theme.text_primary),
+                      workbench::DungeonBrowserEllipsize(
+                          absl::StrFormat("0x%03X  %s", def->id,
+                                          ExpandedObjectDisplayName(*def)),
+                          text_width)
+                          .c_str());
+        draw->AddText(
+            ImVec2(min.x + pad, min.y + pad + line_height),
+            ImGui::GetColorU32(theme.text_secondary),
+            workbench::DungeonBrowserEllipsize(detail, text_width).c_str());
+        if (mismatch) {
+          draw->AddText(ImVec2(max.x - badge_width, min.y + pad),
+                        ImGui::GetColorU32(gui::GetWarningColor()),
+                        ICON_MD_WARNING);
+        }
+        draw->PopClipRect();
+      }
+      if (ImGui::IsItemHovered() &&
+          gui::TileSelectorWidget::ShouldShowHoverTooltip(
+              show_hover_details_, ImGui::GetIO().KeyAlt)) {
+        ImGui::BeginTooltip();
+        {
+          gui::TextWrapScope wrap(ImGui::GetCursorPosX() +
+                                  ImGui::GetFontSize() * 20.0f);
+          DrawExpandedObjectSummary(
+              *catalog, *def, NormalizeExpandedParam(*def, def->default_param));
+        }
+        ImGui::EndTooltip();
+      }
+      if (ImGui::BeginPopupContextItem("##ExpandedActions")) {
+        if (ImGui::MenuItem(tr("Copy hex ID"))) {
+          ImGui::SetClipboardText(absl::StrFormat("0x%03X", def->id).c_str());
+        }
+        if (ImGui::MenuItem(tr("Copy slug"), nullptr, false,
+                            !def->slug.empty())) {
+          ImGui::SetClipboardText(def->slug.c_str());
+        }
+        ImGui::EndPopup();
+      }
+    }
+    if (entries.empty()) {
+      ImGui::TextDisabled("%s", tr("No matches"));
+    }
+  }
+  ImGui::EndChild();
+}
+
 void DungeonObjectSelector::DrawNewObjectDialog() {
   if (const auto created = create_dialog_.Draw()) {
     InvalidatePreviewCache();
@@ -1239,7 +1896,7 @@ void DungeonObjectSelector::SynchronizeCustomObjectGeneration() {
   const bool exact_override_mapped_now =
       !fixed_runtime_slot &&
       !custom_object_manager.ResolveFilename(object_id, subtype).empty();
-  if (!object_loaded_ ||
+  if (!object_loaded_ || preview_object_.is_expanded_ ||
       (!fixed_runtime_slot && !preview_uses_custom_override_ &&
        !exact_override_mapped_now)) {
     return;
@@ -1299,6 +1956,11 @@ void DungeonObjectSelector::DetachRuntimeContext() {
   custom_object_action_error_.clear();
   object_loaded_ = false;
   selected_object_id_ = -1;
+  expanded_selected_id_ = -1;
+  expanded_error_.clear();
+  expanded_art_cache_.clear();
+  expanded_lookup_.SetInjected(nullptr);
+  expanded_lookup_.Invalidate();
   preview_uses_custom_override_ = false;
   placement_invalidated_callback_ = {};
   InvalidatePreviewCache();

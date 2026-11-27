@@ -106,6 +106,11 @@ class ObjectSelectorContent : public WindowContent {
   // ==========================================================================
 
   void SelectObject(int obj_id);
+  // Optional catalog override for the Expanded ($F7) browser; without one the
+  // selector uses the active catalog or decodes OOSO from the loaded ROM.
+  void SetExpandedEntityCatalog(const zelda3::ExpandedEntityCatalog* catalog) {
+    object_selector_.SetExpandedEntityCatalog(catalog);
+  }
   void SetAgentOptimizedLayout(bool enabled);
 
   // Object operations
