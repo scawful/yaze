@@ -855,15 +855,18 @@ Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
   int header_location;
   const auto& bytes = rom->vector();
   if (Oosr2RoomInspection::HasDescriptor(bytes)) {
-    const auto layout = Oosr2RoomInspection::Open(bytes);
+    const auto layout = ResolveDungeonRoomLayout(bytes);
     if (!layout.ok())
       return room;
     // OOSR2_LoadHeaderPtr replaces the operand at $01:B5DC with a JSL.
-    // For the original rooms it still loads a Bank-$22 word at $22:8000,X.
-    // Rooms 0x140..0x14F use the split table at $22:FE00; every other room
-    // indexes the contiguous Bank-$22 table.
-    const uint16_t word = internal::ReadRoomLayoutLe16(
-        bytes, Oosr2RoomInspection::HeaderSlot(room_id));
+    // Rooms 0x140..0x14F use the split table at $22:FE00; rooms 0x000..0x13F
+    // index the contiguous Bank-$22 table at $22:8000.
+    const auto v2_slot = ResolveV2RoomHeaderSlotPc(*layout, room_id);
+    const size_t slot =
+        v2_slot.has_value() ? *v2_slot : (0x110000 + 2 * room_id);
+    if (slot + 2 > bytes.size())
+      return room;
+    const uint16_t word = internal::ReadRoomLayoutLe16(bytes, slot);
     uint32_t pc;
     if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, 0x220000u | word, 14,
                                                  &pc))
@@ -2776,7 +2779,7 @@ int FindMaxUsedSpriteAddressInData(const std::vector<uint8_t>& rom_data) {
   int v2_spr_table_end = -1;
   if (room_layout.ok() && room_layout->has_v2_tables()) {
     v2_spr_table_begin = static_cast<int>(room_layout->v2_sprite_pointer_pc);
-    v2_spr_table_end = v2_spr_table_begin + (room_layout->v2_room_count() * 2);
+    v2_spr_table_end = v2_spr_table_begin + (kOosrV2ExtraRoomCount * 2);
   }
   const auto in_pointer_table = [&](int addr) {
     if (addr >= sprite_pointer && addr < sprite_table_end) {
@@ -2861,7 +2864,7 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
   int v2_spr_table_end = -1;
   if (room_layout.has_v2_tables()) {
     v2_spr_table_begin = static_cast<int>(room_layout.v2_sprite_pointer_pc);
-    v2_spr_table_end = v2_spr_table_begin + (room_layout.v2_room_count() * 2);
+    v2_spr_table_end = v2_spr_table_begin + (kOosrV2ExtraRoomCount * 2);
   }
   const auto in_pointer_table = [&](int addr) {
     if (addr >= sprite_pointer && addr < sprite_table_end) {

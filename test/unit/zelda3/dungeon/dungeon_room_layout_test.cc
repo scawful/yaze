@@ -9,6 +9,7 @@
 
 #include "absl/status/status.h"
 #include "cli/handlers/tools/dungeon_doctor_commands.h"
+#include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -322,6 +323,61 @@ TEST(DungeonRoomLayoutTest, OosrV2LoadsSplitHeadersForRooms140To14F) {
   EXPECT_EQ(outside.palette(), 0);
 }
 
+TEST(DungeonRoomLayoutTest, PartialOosrV2LoadsHeadersWithinDeclaredCount) {
+  V2RoomRom fixture;
+  WriteDescriptor(fixture.bytes, 2, 0x145);
+  Put16(fixture.bytes, 0x117E00 + 2 * 4, 0x9200);
+  const std::array<uint8_t, 14> hdr{0x00, 0x1F, 0x09, 0x12, 0, 0, 0,
+                                    0,    0,    0,    0,    0, 0, 0};
+  std::copy(hdr.begin(), hdr.end(), fixture.bytes.begin() + SnesToPc(0x229200));
+  fixture.Load();
+
+  const Room in_range = LoadRoomHeaderFromRom(&fixture.rom, 0x144);
+  EXPECT_EQ(in_range.palette(), 0x1F);
+  EXPECT_EQ(in_range.blockset(), 0x09);
+  EXPECT_EQ(in_range.spriteset(), 0x12);
+  const Room at_limit = LoadRoomHeaderFromRom(&fixture.rom, 0x145);
+  EXPECT_EQ(at_limit.palette(), 0);
+}
+
+TEST(DungeonRoomLayoutTest,
+     InventoryCapsContiguousObjectTablesAt320OnOosrV2Rom) {
+  V2RoomRom fixture;
+  // Populate all 320 contiguous slots with a valid empty stream in Bank $1F
+  // just past the 320-room door table (0x0F8780) so an unchecked 336-room door
+  // range (0x0F83C0 + 336*3 = 0x0F87B0) would falsely collide with it.
+  const uint32_t empty_stream_pc = 0x0F878A;
+  const uint32_t empty_stream_snes = PcToSnes(empty_stream_pc);
+  const std::array<uint8_t, 8> empty_objects{0x00, 0x00, 0xFF, 0xFF,
+                                             0xFF, 0xFF, 0xFF, 0xFF};
+  std::copy(empty_objects.begin(), empty_objects.end(),
+            fixture.bytes.begin() + empty_stream_pc);
+  for (int room = 0; room < kMaxOosrV1DungeonRooms; ++room) {
+    Put24(fixture.bytes, V2RoomRom::kContiguousObjectTablePc + room * 3,
+          empty_stream_snes);
+  }
+  fixture.Load();
+
+  DungeonStreamLayout layout;
+  layout.kind = DungeonStreamKind::kObject;
+  layout.pointer_encoding = DungeonPointerEncoding::kLong24;
+  layout.pointer_table_pc = V2RoomRom::kContiguousObjectTablePc;
+  layout.pointer_count = kMaxOosrV1DungeonRooms;
+  layout.data_ranges = {{empty_stream_pc, 0x100000}};
+
+  const auto inventory = InventoryDungeonStreams(fixture.rom, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  EXPECT_TRUE(inventory->ok());
+  EXPECT_EQ(inventory->streams.size(),
+            static_cast<size_t>(kMaxOosrV1DungeonRooms));
+
+  layout.pointer_count = kMaxOosrV2DungeonRooms;
+  const auto oversized = InventoryDungeonStreams(fixture.rom, layout);
+  EXPECT_FALSE(oversized.ok());
+  EXPECT_TRUE(absl::IsInvalidArgument(oversized.status()))
+      << oversized.status();
+}
+
 TEST(DungeonRoomLayoutTest, OosrV2ReadsObjectAndSpriteStreamsFromSplitTables) {
   V2RoomRom fixture;
   // Room 0x141 objects at $23:8000 (empty three-layer stream + door list).
@@ -405,7 +461,11 @@ TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
   const std::string all_stderr = testing::internal::GetCapturedStderr();
   EXPECT_TRUE(all.ok()) << all;
   EXPECT_THAT(all_stderr, testing::Not(HasSubstr("WARNING")));
-  EXPECT_THAT(output, HasSubstr("336"));
+  const auto json = nlohmann::json::parse(output).at("Dungeon Doctor");
+  EXPECT_EQ(json.at("room_layout_version"), 2);
+  EXPECT_EQ(json.at("room_capacity"), 336);
+  EXPECT_EQ(json.at("total_rooms"), 336);
+  EXPECT_EQ(json.at("error_rooms"), 0);
 }
 
 }  // namespace

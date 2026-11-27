@@ -216,7 +216,11 @@ absl::StatusOr<DungeonStreamLayout> ValidateAndNormalizeLayout(
   if (rom.size() > std::numeric_limits<uint32_t>::max()) {
     return absl::OutOfRangeError("ROM is too large for PC-native layout");
   }
-  const int max_rooms = ResolveRoomCount(rom.vector());
+  // Contiguous pointer tables never index past 0x13F (320); OOSR v2 rooms
+  // 0x140..0x14F live in separate split tables.
+  const auto room_layout = ResolveDungeonRoomLayout(rom.vector());
+  const int max_rooms = room_layout.ok() ? room_layout->contiguous_room_count()
+                                         : kLegacyDungeonRoomCount;
   if (input.pointer_count == 0 ||
       input.pointer_count > static_cast<uint32_t>(max_rooms)) {
     return absl::InvalidArgumentError(
@@ -562,10 +566,9 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
             static_cast<uint32_t>(room_layout.extra_room_count()) * 2u};
   }
   if (kind == DungeonStreamKind::kSprite && room_layout.has_v2_tables()) {
-    v2_sprite_table = {
-        room_layout.v2_sprite_pointer_pc,
-        room_layout.v2_sprite_pointer_pc +
-            static_cast<uint32_t>(room_layout.v2_room_count()) * 2u};
+    v2_sprite_table = {room_layout.v2_sprite_pointer_pc,
+                       room_layout.v2_sprite_pointer_pc +
+                           static_cast<uint32_t>(kOosrV2ExtraRoomCount) * 2u};
   }
   // Rooms past the vanilla sprite table resolve through the v1 or v2 split
   // table; the slot resolver picks the right one for each room.
@@ -1128,13 +1131,16 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
   std::vector<DungeonStreamPcRange> metadata_tables{pointer_table,
                                                     pointer_source, door_table};
   if (room_layout.ok() && room_layout->has_v2_tables()) {
-    const uint32_t count = static_cast<uint32_t>(room_layout->v2_room_count());
-    metadata_tables.push_back({room_layout->v2_header_pointer_pc,
-                               room_layout->v2_header_pointer_pc + count * 2u});
-    metadata_tables.push_back({room_layout->v2_object_pointer_pc,
-                               room_layout->v2_object_pointer_pc + count * 3u});
-    metadata_tables.push_back({room_layout->v2_door_pointer_pc,
-                               room_layout->v2_door_pointer_pc + count * 3u});
+    constexpr uint32_t kV2Count = static_cast<uint32_t>(kOosrV2ExtraRoomCount);
+    metadata_tables.push_back(
+        {room_layout->v2_header_pointer_pc,
+         room_layout->v2_header_pointer_pc + kV2Count * 2u});
+    metadata_tables.push_back(
+        {room_layout->v2_object_pointer_pc,
+         room_layout->v2_object_pointer_pc + kV2Count * 3u});
+    metadata_tables.push_back(
+        {room_layout->v2_door_pointer_pc,
+         room_layout->v2_door_pointer_pc + kV2Count * 3u});
   }
   uint32_t limit =
       std::min<uint32_t>(static_cast<uint32_t>(rom.size()),

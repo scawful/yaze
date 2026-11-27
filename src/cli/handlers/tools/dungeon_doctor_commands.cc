@@ -228,11 +228,6 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     return layout.status();
   }
   const int room_count = layout->room_count;
-  // OOSR v2 ROMs resolve 336 rooms ($0000..$014F); rooms $0140..$014F come
-  // from split tables, which LoadRoomHeaderFromRom/LoadObjects/LoadSprites
-  // read through the same layout.
-  formatter.AddField("room_layout_version", static_cast<int>(layout->version));
-  formatter.AddField("room_capacity", room_count);
 
   OutputTextBanner(is_json);
 
@@ -367,6 +362,11 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   }
 
   // Output results
+  // OOSR v2 ROMs resolve 336 rooms ($0000..$014F); rooms $0140..$014F come
+  // from split tables, which LoadRoomHeaderFromRom/LoadObjects/LoadSprites
+  // read through the same layout.
+  formatter.AddField("room_layout_version", static_cast<int>(layout->version));
+  formatter.AddField("room_capacity", room_count);
   formatter.AddField("total_rooms", static_cast<int>(diagnostics.size()));
   formatter.AddField("valid_rooms", valid_rooms);
   formatter.AddField("warning_rooms", warning_rooms);
