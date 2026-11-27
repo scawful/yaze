@@ -12,8 +12,10 @@
 #include "app/gfx/resource/arena.h"
 #include "core/features.h"
 #include "core/project.h"
+#include "fixtures/lyra/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -755,6 +757,80 @@ TEST_P(
   ASSERT_TRUE(editor_->Undo().ok());
   EXPECT_FALSE(Target().has_water_fill_zone());
   EXPECT_EQ(source.water_fill_sram_bit_mask(), 0x01);
+}
+
+// A native special-overworld (Lyra) layout repurposes the vanilla shared
+// block table. Apply Room's shadow preflight and SaveRoom must leave it alone,
+// exactly as DungeonEditorV2::Save() does.
+TEST_P(DungeonRoomTransferLifecycleTest,
+       NativeLyraLayoutRoomTransferNeverWritesSharedBlockTable) {
+  constexpr int kVanillaBlocks = 0x271DE;
+  constexpr int kBlockPages = 4;
+  const std::array<int, kBlockPages> operands{
+      zelda3::kBlocksPointer1, zelda3::kBlocksPointer2, zelda3::kBlocksPointer3,
+      zelda3::kBlocksPointer4};
+  ASSERT_TRUE(core::FeatureFlags::get().dungeon.kSaveBlocks);
+
+  // Overlay the fixture's dungeon data onto a native Lyra image and point the
+  // vanilla block loader slots at PC 0x271DE, preserving whatever native/torch
+  // bytes already occupy that range.
+  test::native_overworld::NativeDirectoryFixture native;
+  std::vector<uint8_t> merged = native.bytes;
+  const std::vector<uint8_t>& dungeon = rom_.vector();
+  ASSERT_LE(dungeon.size(), merged.size());
+  for (size_t i = 0; i < dungeon.size(); ++i) {
+    ASSERT_TRUE(dungeon[i] == 0 || merged[i] == 0 || merged[i] == dungeon[i])
+        << "fixture overlap at pc 0x" << std::hex << i;
+    if (dungeon[i] != 0)
+      merged[i] = dungeon[i];
+  }
+  for (int page = 0; page < kBlockPages; ++page) {
+    const auto snes = PcToSnes(kVanillaBlocks + page * 0x80);
+    for (int byte = 0; byte < 3; ++byte)
+      merged[operands[page] + byte] = (snes >> (8 * byte)) & 0xFF;
+  }
+  ASSERT_TRUE(rom_.LoadFromData(merged).ok());
+  ASSERT_TRUE(rom::IsNativeSpecialOverworldLayout(rom_.InspectLyraLayout()))
+      << rom_.InspectLyraLayout().error;
+
+  editor_ = std::make_unique<DungeonEditorV2>(&rom_);
+  for (int id = 0; id < 3; ++id) {
+    auto& room = editor_->rooms()[id];
+    room = zelda3::LoadRoomFromRom(&rom_, id);
+    room.LoadSprites();
+    ASSERT_TRUE(room.AreBlocksLoaded());
+    room.ClearSaveDirtyState();
+  }
+  viewer_ = DungeonRoomTransferTestPeer::Viewer(*editor_, 1);
+
+  const auto bytes_before = rom_.vector();
+  const auto block_table = [&] {
+    std::vector<uint8_t> table(
+        rom_.vector().begin() + kVanillaBlocks,
+        rom_.vector().begin() + kVanillaBlocks + kBlockPages * 0x80);
+    table.push_back(rom_.vector()[zelda3::kBlocksLength]);
+    table.push_back(rom_.vector()[zelda3::kBlocksLength + 1]);
+    return table;
+  };
+  const auto table_before = block_table();
+
+  // Transfer a domain supported on native Lyra (sprites) so ValidateSaveScope
+  // permits both shadow preflight (`SaveRoomImpl(1, true)`) and `SaveRoom(1)`
+  // while `kSaveBlocks`, `kSaveTorches`, and `kSaveChests` remain enabled.
+  const auto plan = Preview({kTransferSprites});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_TRUE(plan->changed());
+  EXPECT_EQ(rom_.vector(), bytes_before);  // Preview is detached.
+  EXPECT_EQ(block_table(), table_before);
+
+  ASSERT_TRUE(editor_->ApplyRoomTransfer(*plan).ok());
+  EXPECT_EQ(rom_.vector(), bytes_before);  // Apply edits the live model only.
+
+  const auto saved = editor_->SaveRoom(1);
+  ASSERT_TRUE(saved.ok()) << saved;
+  EXPECT_NE(rom_.vector(), bytes_before);  // Room data itself was written.
+  EXPECT_EQ(block_table(), table_before);
+  EXPECT_EQ(rom_.vector()[kVanillaBlocks], table_before[0]);
 }
 
 INSTANTIATE_TEST_SUITE_P(ViewerModes, DungeonRoomTransferLifecycleTest,

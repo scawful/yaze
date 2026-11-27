@@ -3350,14 +3350,17 @@ absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
   const bool saves_rom_or_build =
       !IsPlanningOnlyProjectSave(*session) ||
       SessionHasPendingRomWork(GetCurrentSessionIndex());
-  if (saves_rom_or_build) {
-    RETURN_IF_ERROR(CheckExternalRomOverwriteBeforeSave(
-        allow_dialogs, ExternalRomOverwriteSaveTarget::kSession));
+  if (saves_rom_or_build && !allow_dialogs) {
+    // A non-interactive save must refuse, never raise a Save Anyway toast.
+    RETURN_IF_ERROR(CheckOrPromptProjectSaveLease(/*allow_dialogs=*/false,
+                                                  /*retry_action=*/{}));
   }
   if (core::GfxSheetSource::Selected(current_project_)) {
     if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
       return CompletePendingProjectNativeSave();
-    RETURN_IF_ERROR(SaveProject());
+    RETURN_IF_ERROR(SaveProject(allow_dialogs, [this]() {
+      return SaveCurrentSession(/*allow_dialogs=*/true);
+    }));
     if (!allow_dialogs &&
         SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
       return absl::FailedPreconditionError(
@@ -3378,7 +3381,8 @@ absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
         "The active session changed while saving project work");
   }
   if (SessionHasPendingRomWork(GetCurrentSessionIndex())) {
-    RETURN_IF_ERROR(SaveRom());
+    RETURN_IF_ERROR(
+        SaveRomImpl(allow_dialogs, ExternalRomOverwriteSaveTarget::kSession));
   } else {
     RETURN_IF_ERROR(CompletePendingProjectNativeSave());
   }
@@ -3405,6 +3409,12 @@ absl::Status EditorManager::CompletePendingProjectNativeSave() {
 }
 
 absl::Status EditorManager::SaveRom() {
+  return SaveRomImpl(/*allow_dialogs=*/true,
+                     ExternalRomOverwriteSaveTarget::kRom);
+}
+
+absl::Status EditorManager::SaveRomImpl(
+    bool allow_dialogs, ExternalRomOverwriteSaveTarget overwrite_target) {
   // Do not let an autosave or an unrelated Ctrl+S replace a Save As request
   // while one of its confirmation dialogs is still open.
   if (rom_lifecycle_.HasPendingRomSave()) {
@@ -3416,12 +3426,17 @@ absl::Status EditorManager::SaveRom() {
     // ResumePendingRomSave() helper.
     return ResumePendingRomSave();
   }
-  RETURN_IF_ERROR(CheckExternalRomOverwriteBeforeSave(
-      /*allow_dialogs=*/true, ExternalRomOverwriteSaveTarget::kRom));
+  // Starting a request clears one-shot bypasses. Carry a user-confirmed
+  // lease "Save Anyway" (armed by the project save that dispatched here) into
+  // this request; its terminal outcome still clears it.
+  const bool lease_bypass_armed = rom_lifecycle_.ShouldBypassLockLease();
   ++external_rom_save_depth_;
   absl::Status status = StartPendingRomSave(std::nullopt);
   if (status.ok()) {
-    status = SaveRomInternal(std::nullopt);
+    if (lease_bypass_armed) {
+      rom_lifecycle_.ConfirmLockLeaseBypass();
+    }
+    status = SaveRomInternal(std::nullopt, allow_dialogs, overwrite_target);
     FinishPendingRomSaveAttempt(status);
   }
   --external_rom_save_depth_;
@@ -4434,8 +4449,10 @@ void EditorManager::ResetExternalRomWatch() {
   external_rom_dirty_conflict_pending_ = false;
   kept_external_rom_overwrite_prompt_pending_ = false;
   allow_external_rom_overwrite_once_ = false;
+  approved_external_rom_disk_sha256_.clear();
   pending_external_rom_overwrite_confirm_ = false;
   pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
+  pending_external_rom_save_as_filename_.reset();
   suppressed_external_rom_sha256_.clear();
   kept_external_rom_sha256_.clear();
   show_external_rom_diff_ = false;
@@ -4592,12 +4609,42 @@ absl::Status EditorManager::ShowExternalRomDiff() {
   return absl::OkStatus();
 }
 
-bool EditorManager::ShouldPromptBeforeExternalRomOverwrite() const {
-  if (!(kept_external_rom_overwrite_prompt_pending_ ||
-        external_rom_dirty_conflict_pending_) ||
-      allow_external_rom_overwrite_once_) {
+bool EditorManager::HasExternalRomConflictForDestination(
+    const std::string& dest_path) const {
+  const auto* session = session_coordinator_
+                            ? session_coordinator_->GetActiveRomSession()
+                            : nullptr;
+  if (dest_path.empty() || !session || !session->rom.is_loaded() ||
+      session->rom.filename().empty() || !session->rom_baseline ||
+      session->rom_baseline->backing_sha256.empty()) {
     return false;
   }
+  std::error_code ec;
+  if (!std::filesystem::exists(dest_path, ec) || ec) {
+    return false;  // A brand-new file cannot hide another writer's revision.
+  }
+  const bool same_file =
+      std::filesystem::equivalent(dest_path, session->rom.filename(), ec);
+  if (ec || !same_file) {
+    return false;
+  }
+  const auto disk_sha = core::ComputeSourceArtifactFileSha256(dest_path);
+  // An unreadable existing file cannot be proven unchanged.
+  return !disk_sha.ok() || *disk_sha != session->rom_baseline->backing_sha256;
+}
+
+bool EditorManager::IsExternalRomOverwriteApprovedForDisk(
+    const std::string& path) const {
+  if (!allow_external_rom_overwrite_once_ ||
+      approved_external_rom_disk_sha256_.empty()) {
+    return false;
+  }
+  const auto disk_sha = core::ComputeSourceArtifactFileSha256(path);
+  // A second external write (or unreadable disk file) voids the approval.
+  return disk_sha.ok() && *disk_sha == approved_external_rom_disk_sha256_;
+}
+
+bool EditorManager::ShouldPromptBeforeExternalRomOverwrite() const {
   const auto* session = session_coordinator_
                             ? session_coordinator_->GetActiveRomSession()
                             : nullptr;
@@ -4605,21 +4652,20 @@ bool EditorManager::ShouldPromptBeforeExternalRomOverwrite() const {
       session->rom.filename().empty()) {
     return false;
   }
-  if (session->rom_baseline && !session->rom_baseline->backing_sha256.empty()) {
-    auto disk_sha =
-        core::ComputeSourceArtifactFileSha256(session->rom.filename());
-    if (disk_sha.ok() && *disk_sha == session->rom_baseline->backing_sha256) {
-      return false;
-    }
-  }
-  return true;
+  const std::string& rom_path = session->rom.filename();
+  const bool has_baseline =
+      session->rom_baseline && !session->rom_baseline->backing_sha256.empty();
+  // With a verified baseline, the disk itself is the authority; the watcher
+  // flags may lag a write that landed after the last poll.
+  const bool conflict = has_baseline
+                            ? HasExternalRomConflictForDestination(rom_path)
+                            : (kept_external_rom_overwrite_prompt_pending_ ||
+                               external_rom_dirty_conflict_pending_);
+  return conflict && !IsExternalRomOverwriteApprovedForDisk(rom_path);
 }
 
-absl::Status EditorManager::CheckExternalRomOverwriteBeforeSave(
+absl::Status EditorManager::RequireExternalRomOverwriteConfirmation(
     bool allow_dialogs, ExternalRomOverwriteSaveTarget target) {
-  if (!ShouldPromptBeforeExternalRomOverwrite()) {
-    return absl::OkStatus();
-  }
   pending_external_rom_overwrite_confirm_ = true;
   pending_external_rom_save_target_ = target;
   if (allow_dialogs && popup_manager_) {
@@ -4632,9 +4678,42 @@ absl::Status EditorManager::CheckExternalRomOverwriteBeforeSave(
       "the editor");
 }
 
+absl::Status EditorManager::CheckExternalRomOverwriteAtDestination(
+    const std::string& dest_path, bool allow_dialogs,
+    ExternalRomOverwriteSaveTarget target,
+    const std::optional<std::string>& save_as_filename) {
+  if (!HasExternalRomConflictForDestination(dest_path) ||
+      IsExternalRomOverwriteApprovedForDisk(dest_path)) {
+    return absl::OkStatus();
+  }
+  pending_external_rom_save_as_filename_ = save_as_filename;
+  return RequireExternalRomOverwriteConfirmation(allow_dialogs, target);
+}
+
+absl::Status EditorManager::CheckExternalRomOverwriteBeforeSave(
+    bool allow_dialogs, ExternalRomOverwriteSaveTarget target) {
+  if (!ShouldPromptBeforeExternalRomOverwrite()) {
+    return absl::OkStatus();
+  }
+  return RequireExternalRomOverwriteConfirmation(allow_dialogs, target);
+}
+
 void EditorManager::ConfirmOverwriteExternalRomSave() {
   pending_external_rom_overwrite_confirm_ = false;
   allow_external_rom_overwrite_once_ = true;
+  // Bind the approval to the exact disk revision the user was shown.
+  approved_external_rom_disk_sha256_.clear();
+  if (session_coordinator_) {
+    if (const auto* session = session_coordinator_->GetActiveRomSession();
+        session && session->rom.is_loaded() &&
+        !session->rom.filename().empty()) {
+      if (auto disk_sha =
+              core::ComputeSourceArtifactFileSha256(session->rom.filename());
+          disk_sha.ok()) {
+        approved_external_rom_disk_sha256_ = *disk_sha;
+      }
+    }
+  }
   if (popup_manager_) {
     popup_manager_->Hide(kExternalRomOverwriteConfirmPopupId);
   }
@@ -4643,6 +4722,7 @@ void EditorManager::ConfirmOverwriteExternalRomSave() {
 void EditorManager::CancelOverwriteExternalRomSave() {
   pending_external_rom_overwrite_confirm_ = false;
   pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
+  pending_external_rom_save_as_filename_.reset();
   if (popup_manager_) {
     popup_manager_->Hide(kExternalRomOverwriteConfirmPopupId);
   }
@@ -4651,8 +4731,10 @@ void EditorManager::CancelOverwriteExternalRomSave() {
 void EditorManager::ConsumeExternalRomOverwriteApproval() {
   kept_external_rom_overwrite_prompt_pending_ = false;
   allow_external_rom_overwrite_once_ = false;
+  approved_external_rom_disk_sha256_.clear();
   pending_external_rom_overwrite_confirm_ = false;
   pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
+  pending_external_rom_save_as_filename_.reset();
   kept_external_rom_sha256_.clear();
   external_rom_dirty_conflict_pending_ = false;
   suppressed_external_rom_sha256_.clear();
@@ -4938,20 +5020,26 @@ void EditorManager::DrawExternalRomOverwriteConfirmPopup() {
   ImGui::Spacing();
   if (gui::ColoredButton("Overwrite disk revision", gui::ButtonType::Warning)) {
     const auto target = pending_external_rom_save_target_;
+    const auto save_as = pending_external_rom_save_as_filename_;
+    pending_external_rom_save_as_filename_.reset();
     ConfirmOverwriteExternalRomSave();
-    QueueDeferredAction([this, target]() {
+    QueueDeferredAction([this, target, save_as]() {
       absl::Status status = absl::OkStatus();
-      switch (target) {
-        case ExternalRomOverwriteSaveTarget::kProject:
-          status = SaveProject();
-          break;
-        case ExternalRomOverwriteSaveTarget::kSession:
-          status = SaveCurrentSessionImpl(/*allow_dialogs=*/true);
-          break;
-        case ExternalRomOverwriteSaveTarget::kRom:
-        case ExternalRomOverwriteSaveTarget::kNone:
-          status = SaveRom();
-          break;
+      if (save_as.has_value()) {
+        status = SaveRomAs(*save_as);
+      } else {
+        switch (target) {
+          case ExternalRomOverwriteSaveTarget::kProject:
+            status = SaveProject();
+            break;
+          case ExternalRomOverwriteSaveTarget::kSession:
+            status = SaveCurrentSessionImpl(/*allow_dialogs=*/true);
+            break;
+          case ExternalRomOverwriteSaveTarget::kRom:
+          case ExternalRomOverwriteSaveTarget::kNone:
+            status = SaveRom();
+            break;
+        }
       }
       if (!status.ok() && !absl::IsCancelled(status)) {
         toast_manager_.Show(std::string(status.message()), ToastType::kError);
@@ -5406,7 +5494,8 @@ absl::Status EditorManager::RecordProjectRomHash(const std::string& adopted) {
   return absl::OkStatus();
 }
 
-absl::Status EditorManager::CheckProjectSaveLeaseAllowed() const {
+absl::Status EditorManager::CheckOrPromptProjectSaveLease(
+    bool allow_dialogs, std::function<absl::Status()> retry_action) {
   if (!current_project_.project_opened()) {
     return absl::OkStatus();
   }
@@ -5415,13 +5504,42 @@ absl::Status EditorManager::CheckProjectSaveLeaseAllowed() const {
     return absl::OkStatus();
   }
   auto it = project_editor_locks_.find(lock_path);
-  if (it != project_editor_locks_.end() && it->second) {
-    // A user-confirmed "Save Anyway" on an active lease (armed by
-    // SaveRomInternal) also covers the project save it dispatches to when
-    // GfxSheetSource is selected.
-    return it->second->CheckSaveAllowed(rom_lifecycle_.ShouldBypassLockLease());
+  if (it == project_editor_locks_.end() || !it->second) {
+    return absl::OkStatus();
   }
-  return absl::OkStatus();
+  // A user-confirmed "Save Anyway" (single-use) also covers the project save
+  // that a GfxSheetSource-selected ROM save dispatches to.
+  const absl::Status lease_status =
+      it->second->CheckSaveAllowed(rom_lifecycle_.ShouldBypassLockLease());
+  if (lease_status.ok()) {
+    return absl::OkStatus();
+  }
+  if (!allow_dialogs) {
+    return lease_status;
+  }
+  const auto active_lease = it->second->ActiveLease();
+  const std::string lease_desc =
+      active_lease.has_value() ? core::DescribeEditorLockLease(*active_lease)
+                               : std::string(lease_status.message());
+  rom_lifecycle_.SetLockLeaseConfirmPending(lease_desc);
+  toast_manager_.Show(
+      absl::StrFormat("ROM locked by external lease (%s).", lease_desc),
+      ToastType::kWarning, 15.0f, "Save Anyway",
+      [this, retry = std::move(retry_action)]() {
+        rom_lifecycle_.ConfirmLockLeaseBypass();
+        const absl::Status resume_status = retry ? retry() : absl::OkStatus();
+        if (!resume_status.ok() && !rom_lifecycle_.HasPendingRomSave()) {
+          // No request owns the bypass: it must not outlive this attempt.
+          rom_lifecycle_.ConsumeLockLeaseBypass();
+        }
+        if (!resume_status.ok() && !absl::IsCancelled(resume_status)) {
+          toast_manager_.Show(
+              absl::StrFormat("Save failed: %s", resume_status.message()),
+              ToastType::kError);
+        }
+      });
+  return absl::CancelledError(
+      absl::StrFormat("Lock lease confirmation required (%s)", lease_desc));
 }
 
 void EditorManager::PollProjectAssets() {
@@ -5464,10 +5582,12 @@ void EditorManager::PollProjectAssets() {
   }
 }
 
-absl::Status EditorManager::SaveProject() {
+absl::Status EditorManager::SaveProject(
+    bool allow_dialogs, std::function<absl::Status()> retry_action) {
   ++external_rom_save_depth_;
   const bool lease_bypass_armed = rom_lifecycle_.ShouldBypassLockLease();
-  const absl::Status status = SaveProjectImpl();
+  const absl::Status status =
+      SaveProjectImpl(allow_dialogs, std::move(retry_action));
   --external_rom_save_depth_;
   if (status.ok() && lease_bypass_armed) {
     // The lock-lease bypass is single-use, as in SaveRomInternal.
@@ -5479,8 +5599,17 @@ absl::Status EditorManager::SaveProject() {
   return status;
 }
 
-absl::Status EditorManager::SaveProjectImpl() {
-  RETURN_IF_ERROR(CheckProjectSaveLeaseAllowed());
+absl::Status EditorManager::SaveProjectImpl(
+    bool allow_dialogs, std::function<absl::Status()> retry_action) {
+  if (!retry_action) {
+    retry_action = [this]() {
+      return rom_lifecycle_.HasPendingRomSave()
+                 ? ResumePendingRomSave()
+                 : SaveProject(/*allow_dialogs=*/true);
+    };
+  }
+  RETURN_IF_ERROR(
+      CheckOrPromptProjectSaveLease(allow_dialogs, std::move(retry_action)));
   CaptureActiveProjectEditingState();
   if (session_coordinator_) {
     if (auto* session = session_coordinator_->GetActiveRomSession();
@@ -5503,8 +5632,6 @@ absl::Status EditorManager::SaveProjectImpl() {
     // whole Save, leaving the descriptor and native receipt untouched.
     return save_session->editors.SavePlanningProjectDraft();
   }
-  RETURN_IF_ERROR(CheckExternalRomOverwriteBeforeSave(
-      /*allow_dialogs=*/true, ExternalRomOverwriteSaveTarget::kProject));
   auto* existing_gfx =
       save_session
           ? static_cast<GraphicsEditor*>(
@@ -5526,7 +5653,7 @@ absl::Status EditorManager::SaveProjectImpl() {
     if (save_session && save_session->native_save_completion_pending &&
         !SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
       return CompletePendingProjectNativeSave();
-    return SaveRom();
+    return SaveRomImpl(allow_dialogs, ExternalRomOverwriteSaveTarget::kProject);
   }
   std::optional<core::GfxSheetSource> source_without_editor;
   core::GfxSheetSource* graphics_source = nullptr;
@@ -5649,10 +5776,19 @@ absl::Status EditorManager::SaveProjectImpl() {
         identity_error)
       return absl::FailedPreconditionError(
           "Coordinated Save ROM no longer belongs to this project session");
+    if (prepared_rom != nullptr) {
+      RETURN_IF_ERROR(CheckExternalRomOverwriteAtDestination(
+          rom_path, allow_dialogs,
+          rom_lifecycle_.HasPendingRomSave()
+              ? ExternalRomOverwriteSaveTarget::kRom
+              : ExternalRomOverwriteSaveTarget::kProject));
+    }
     ASSIGN_OR_RETURN(auto disk_rom, read_input(rom_path));
     if (!save_session->rom_baseline ||
-        core::ComputeSourceArtifactSha256(disk_rom) !=
-            save_session->rom_baseline->backing_sha256)
+        (core::ComputeSourceArtifactSha256(disk_rom) !=
+             save_session->rom_baseline->backing_sha256 &&
+         !(prepared_rom != nullptr &&
+           IsExternalRomOverwriteApprovedForDisk(rom_path))))
       return absl::FailedPreconditionError(
           "ROM backing file differs from the loaded source project; draft "
           "retained");

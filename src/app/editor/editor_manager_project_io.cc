@@ -1372,42 +1372,14 @@ EditorManager::PrepareRomSave(
 }
 
 absl::Status EditorManager::SaveRomInternal(
-    const std::optional<std::string>& save_as_filename) {
-  if (!save_as_filename && current_project_.project_opened()) {
-    const std::string lock_path =
-        ResolveProjectEditorLockPath(current_project_);
-    if (!lock_path.empty()) {
-      auto it = project_editor_locks_.find(lock_path);
-      if (it != project_editor_locks_.end() && it->second) {
-        const bool bypass_lease = rom_lifecycle_.ShouldBypassLockLease();
-        const absl::Status lease_status =
-            it->second->CheckSaveAllowed(bypass_lease);
-        if (!lease_status.ok()) {
-          const auto active_lease = it->second->ActiveLease();
-          const std::string lease_desc =
-              active_lease.has_value()
-                  ? core::DescribeEditorLockLease(*active_lease)
-                  : std::string(lease_status.message());
-          rom_lifecycle_.SetLockLeaseConfirmPending(lease_desc);
-          toast_manager_.Show(
-              absl::StrFormat("ROM locked by external lease (%s).", lease_desc),
-              ToastType::kWarning, 15.0f, "Save Anyway", [this]() {
-                rom_lifecycle_.ConfirmLockLeaseBypass();
-                auto resume_status = ResumePendingRomSave();
-                if (!resume_status.ok() && !absl::IsCancelled(resume_status)) {
-                  toast_manager_.Show(absl::StrFormat("Save failed: %s",
-                                                      resume_status.message()),
-                                      ToastType::kError);
-                }
-              });
-          return absl::CancelledError(absl::StrFormat(
-              "Lock lease confirmation required (%s)", lease_desc));
-        }
-      }
-    }
+    const std::optional<std::string>& save_as_filename, bool allow_dialogs,
+    ExternalRomOverwriteSaveTarget overwrite_target) {
+  if (!save_as_filename) {
+    RETURN_IF_ERROR(CheckOrPromptProjectSaveLease(
+        allow_dialogs, [this]() { return ResumePendingRomSave(); }));
   }
   if (!save_as_filename && core::GfxSheetSource::Selected(current_project_))
-    return SaveProject();
+    return SaveProject(allow_dialogs);
   ASSIGN_OR_RETURN(auto prepared, PrepareRomSave(save_as_filename));
   auto* current_rom = prepared->rom;
   const auto* save_project = &prepared->project;
@@ -1415,6 +1387,13 @@ absl::Status EditorManager::SaveRomInternal(
       save_project->project_opened()
           ? save_project->filepath
           : save_as_filename.value_or(current_rom->filename())));
+  // Re-check the disk right before any ROM bytes are committed: another writer
+  // may have replaced the file since the save began (or since the user
+  // confirmed an overwrite), without the watcher having polled yet.
+  const std::string destination_path =
+      save_as_filename.value_or(current_rom->filename());
+  RETURN_IF_ERROR(CheckExternalRomOverwriteAtDestination(
+      destination_path, allow_dialogs, overwrite_target, save_as_filename));
   if (prepared->lyra_a0_only) {
     auto* overworld = static_cast<OverworldEditor*>(
         GetCurrentEditorSet()->GetExistingEditor(EditorType::kOverworld));
@@ -1428,6 +1407,9 @@ absl::Status EditorManager::SaveRomInternal(
     }
     rom_lifecycle_.CancelRomWriteConfirm();
     rom_lifecycle_.ConsumeLockLeaseBypass();
+    if (external_rom_save_depth_ == 0) {
+      ConsumeExternalRomOverwriteApproval();
+    }
     auto& recent = project::RecentFilesManager::GetInstance();
     recent.AddFile(*save_as_filename);
     recent.Save();
@@ -1466,6 +1448,9 @@ absl::Status EditorManager::SaveRomInternal(
     // successful save.
     rom_lifecycle_.CancelRomWriteConfirm();
     rom_lifecycle_.ConsumeLockLeaseBypass();
+    if (external_rom_save_depth_ == 0) {
+      ConsumeExternalRomOverwriteApproval();
+    }
 
     if (save_as_filename.has_value()) {
       if (session_coordinator_) {
@@ -2548,6 +2533,10 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     sprite_editor->InvalidateRomBackedState();
   }
   gfx::PaletteManager::Get().ReleaseSession(&session->game_data);
+  // Capture the on-disk ROM SHA-256 before LoadGameData() can expand a 1 MiB
+  // ROM buffer in memory without modifying the backing file on disk.
+  const std::string loaded_backing_sha256 =
+      rom.dirty() ? std::string() : ComputeRomFileBytesSha256(rom);
   session->rom = std::move(rom);
   session->filepath = filepath;
   session->game_data.Clear();
@@ -2665,6 +2654,10 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     return load_status;
   }
   CaptureCurrentRomIdentity();
+  if (!session->rom.dirty() && session->rom_baseline &&
+      !loaded_backing_sha256.empty()) {
+    session->rom_baseline->backing_sha256 = loaded_backing_sha256;
+  }
   ApplyCurrentProjectRuntimeContext();
   project_asset_watcher_.RefreshBaseline();
   return absl::OkStatus();

@@ -499,6 +499,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     return pending_external_rom_overwrite_confirm_;
   }
   void ConfirmOverwriteExternalRomSave();
+  // True when `dest_path` is the active session's ROM file and its on-disk
+  // bytes differ from the revision this session loaded or last wrote. Checked
+  // against the disk now, independent of the file-watcher flags.
+  bool HasExternalRomConflictForDestination(const std::string& dest_path) const;
   void CancelOverwriteExternalRomSave();
   void KeepExternalRomEdits();
 
@@ -597,7 +601,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status CreateLyraTerrain();
   absl::Status OpenLyraTerrain();
   absl::Status OpenLyraTerrainFromPath(const std::string& path);
-  absl::Status SaveProject();
+  // `allow_dialogs=false` refuses (never prompts) on a lock lease or newer
+  // on-disk ROM. `retry_action` re-enters the caller after "Save Anyway".
+  absl::Status SaveProject(bool allow_dialogs = true,
+                           std::function<absl::Status()> retry_action = {});
   absl::Status ReviewCharacterPacket(std::string_view bytes);
   absl::Status SaveProposalDraft();
   // View > Proposal Workbench: opens the panel; pins it only on a proposal.
@@ -845,18 +852,33 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status ReloadExternalRomNowImpl(bool discard_unsaved);
   bool HasUnsavedWorkForExternalReload() const;
   bool ShouldPromptBeforeExternalRomOverwrite() const;
+  bool IsExternalRomOverwriteApprovedForDisk(const std::string& path) const;
+  absl::Status RequireExternalRomOverwriteConfirmation(
+      bool allow_dialogs, ExternalRomOverwriteSaveTarget target);
   absl::Status CheckExternalRomOverwriteBeforeSave(
       bool allow_dialogs, ExternalRomOverwriteSaveTarget target);
+  // Re-checks the disk immediately before bytes are committed to `dest_path`.
+  absl::Status CheckExternalRomOverwriteAtDestination(
+      const std::string& dest_path, bool allow_dialogs,
+      ExternalRomOverwriteSaveTarget target,
+      const std::optional<std::string>& save_as_filename = std::nullopt);
   void ConsumeExternalRomOverwriteApproval();
   absl::Status SaveCurrentSessionBody(bool allow_dialogs);
-  absl::Status SaveProjectImpl();
+  absl::Status SaveRomImpl(bool allow_dialogs,
+                           ExternalRomOverwriteSaveTarget overwrite_target =
+                               ExternalRomOverwriteSaveTarget::kRom);
+  absl::Status SaveProjectImpl(bool allow_dialogs,
+                               std::function<absl::Status()> retry_action);
   void DrawExternalRomReloadBanner();
   void DrawExternalRomDiffWindow();
   void DrawDiscardAndReloadPopup();
   void DrawExternalRomOverwriteConfirmPopup();
   void PollProjectAssets();
   void PollProjectRegistryChange(bool ignore_interval = false);
-  absl::Status CheckProjectSaveLeaseAllowed() const;
+  // Refuses a save blocked by another editor's active lock lease. With
+  // dialogs it arms a single-use "Save Anyway" toast that runs `retry_action`.
+  absl::Status CheckOrPromptProjectSaveLease(
+      bool allow_dialogs, std::function<absl::Status()> retry_action);
   void PollCanvasAnnotationsChange();
   void PollLocalUpdateChannel();
   void RecordOpenedProjectPath(const std::string& project_filepath,
@@ -1078,7 +1100,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       const std::optional<std::string>& save_as_filename,
       RomGraphicsSaveMode graphics_mode = RomGraphicsSaveMode::kRomSheets);
   absl::Status SaveRomInternal(
-      const std::optional<std::string>& save_as_filename);
+      const std::optional<std::string>& save_as_filename,
+      bool allow_dialogs = true,
+      ExternalRomOverwriteSaveTarget overwrite_target =
+          ExternalRomOverwriteSaveTarget::kRom);
   // rom_written=false records a project-only Save: the ROM is bound as it is
   // on disk and is never rewritten.
   absl::Status RecordCompletedNativeSave(const project::YazeProject& project,
@@ -1173,12 +1198,16 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool external_rom_dirty_conflict_pending_ = false;
   bool kept_external_rom_overwrite_prompt_pending_ = false;
   bool allow_external_rom_overwrite_once_ = false;
+  // Disk SHA-256 of the session ROM file when overwrite was confirmed. The
+  // approval only holds while the disk bytes still match it.
+  std::string approved_external_rom_disk_sha256_;
   bool pending_external_rom_overwrite_confirm_ = false;
   int external_rom_save_depth_ = 0;
   std::string suppressed_external_rom_sha256_;
   std::string kept_external_rom_sha256_;
   ExternalRomOverwriteSaveTarget pending_external_rom_save_target_ =
       ExternalRomOverwriteSaveTarget::kNone;
+  std::optional<std::string> pending_external_rom_save_as_filename_;
   bool show_external_rom_diff_ = false;
   int last_external_banner_frame_ = -1;
   int last_external_diff_frame_ = -1;

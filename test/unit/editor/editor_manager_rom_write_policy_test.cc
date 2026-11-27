@@ -1266,6 +1266,72 @@ TEST_F(CoordinatedSourceSaveTest,
   EXPECT_EQ(ReadText(source_), expected);
 }
 
+// Ordinary File > Save (SaveCurrentSession -> SaveProject) must offer the same
+// single-use "Save Anyway" as SaveRom, and a non-interactive save must refuse.
+TEST_F(CoordinatedSourceSaveTest,
+       OrdinarySaveOffersSaveAnywayOnActiveLeaseAndRefusesWithoutDialogs) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "ProjectEditorLock is unimplemented on Windows by design "
+                  "(project_editor_lock.cc returns UNIMPLEMENTED)";
+#endif
+  editor_lock_file_ = ".rom-editor.lock";
+  ASSERT_NO_FATAL_FAILURE(OpenSources());
+  ASSERT_TRUE(core::GfxSheetSource::Selected(*manager_->GetCurrentProject()));
+  const auto lock_path = cleanup_.path / ".rom-editor.lock";
+  ASSERT_TRUE(std::filesystem::exists(lock_path));
+  Write(core::ProjectEditorLock::LeaseSidecarPath(lock_path),
+        "{\"token\":\"lease-source-2\",\"owner\":\"agent-harness\","
+        "\"pid\":4242,\"ttl_seconds\":60,"
+        "\"granted_at\":\"2026-11-27T00:00:00+00:00\","
+        "\"expires_at\":\"2099-01-01T12:34:56+00:00\","
+        "\"expires_epoch_ms\":4102490096000}");
+
+  const auto disk_before = ReadText(source_);
+  ASSERT_NO_FATAL_FAILURE(Edit());
+  const auto find_action_toast = [&]() -> const Toast* {
+    const Toast* found = nullptr;
+    for (size_t i = 0; i < manager_->toast_manager()->pending_count(); ++i) {
+      const Toast* candidate = manager_->toast_manager()->GetPendingToast(i);
+      if (candidate != nullptr && candidate->action_label == "Save Anyway" &&
+          candidate->on_action) {
+        found = candidate;
+      }
+    }
+    return found;
+  };
+
+  // Non-interactive: raw refusal, no dialog, nothing written.
+  const absl::Status refused = manager_->SaveCurrentSession(false);
+  EXPECT_FALSE(refused.ok());
+  EXPECT_FALSE(absl::IsCancelled(refused)) << refused;
+  EXPECT_EQ(find_action_toast(), nullptr);
+  EXPECT_EQ(ReadText(source_), disk_before);
+
+  // Interactive: Cancelled with a Save Anyway toast; disk untouched.
+  const absl::Status paused = manager_->SaveCurrentSession(true);
+  EXPECT_EQ(paused.code(), absl::StatusCode::kCancelled) << paused;
+  EXPECT_EQ(ReadText(source_), disk_before);
+  const Toast* action_toast = find_action_toast();
+  ASSERT_NE(action_toast, nullptr);
+  EXPECT_EQ(action_toast->type, ToastType::kWarning);
+  EXPECT_NE(action_toast->message.find("agent-harness"), std::string::npos);
+
+  // Save Anyway retries the save and succeeds once.
+  action_toast->on_action();
+  EXPECT_FALSE(manager_->GetCurrentRom()->dirty());
+  EXPECT_FALSE(graphics_->HasPendingSourceChanges());
+  auto expected = disk_before;
+  expected[0x200] = 0x5A;
+  EXPECT_EQ(ReadText(source_), expected);
+  EXPECT_TRUE(core::ProjectEditorLock::ReadActiveLease(lock_path).has_value());
+
+  // The bypass was consumed: the still-active lease blocks the next save.
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(0x201, 0x5B));
+  const absl::Status blocked = manager_->SaveCurrentSession(true);
+  EXPECT_EQ(blocked.code(), absl::StatusCode::kCancelled) << blocked;
+  EXPECT_EQ(ReadText(source_), expected);
+}
+
 TEST_F(CoordinatedSourceSaveTest,
        NormalSaveReceiptSurvivesColdReopenWithHashAdoption) {
   ASSERT_NO_FATAL_FAILURE(OpenSources(/*native=*/false, /*headered=*/true,
@@ -8534,6 +8600,91 @@ TEST(EditorManagerRomWritePolicyTest,
   action_toast->on_action();
   EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0xA5);
   EXPECT_TRUE(core::ProjectEditorLock::ReadActiveLease(lock_path).has_value());
+}
+
+TEST(EditorManagerRomWritePolicyTest,
+     UnpolledExternalRomWriteBlocksSaveUntilConfirmedForThatDiskRevision) {
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+
+  const auto temp_dir = MakeTempFilePath("yaze_external_overwrite_guard");
+  ScopedDirectoryCleanup cleanup{temp_dir};
+  std::filesystem::create_directories(temp_dir);
+  const auto rom_path = temp_dir / "external.sfc";
+  const auto project_path = temp_dir / "project.yaze";
+  WriteTestRom(rom_path, "EXTERNAL GUARD");
+  {
+    std::ofstream out(project_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out << "[project]\nname=ExternalGuardTest\n\n[files]\nrom_filename="
+        << rom_path.string() << "\n\n[rom]\nwrite_policy=warn\n";
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(manager->OpenRomOrProject(project_path.string()));
+  DisableRomWritesForTest();
+  manager->GetCurrentProject()->workspace_settings.backup_on_save = false;
+  const auto* session = manager->session_coordinator()->GetActiveRomSession();
+  ASSERT_NE(session, nullptr);
+  ASSERT_TRUE(session->rom_baseline.has_value());
+  ASSERT_FALSE(session->rom_baseline->backing_sha256.empty());
+
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1234, 0xA5));
+
+  // Another writer replaces the file; PollExternalRomChange() never runs, so
+  // no watcher flag is set.
+  WriteByteAt(rom_path, 0x2000, 0x77);
+  ASSERT_FALSE(manager->kept_external_rom_overwrite_prompt_pending());
+  ASSERT_FALSE(manager->external_rom_dirty_conflict_pending());
+  EXPECT_TRUE(manager->HasExternalRomConflictForDestination(rom_path.string()));
+
+  const absl::Status refused = manager->SaveCurrentSession(false);
+  EXPECT_EQ(refused.code(), absl::StatusCode::kFailedPrecondition) << refused;
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2000), 0x77);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0x00);
+
+  const absl::Status prompted = manager->SaveRom();
+  EXPECT_EQ(prompted.code(), absl::StatusCode::kCancelled) << prompted;
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2000), 0x77);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0x00);
+
+  // A second external write after the confirmation voids that confirmation.
+  manager->ConfirmOverwriteExternalRomSave();
+  WriteByteAt(rom_path, 0x3000, 0x66);
+  const absl::Status prompted_again = manager->SaveRom();
+  EXPECT_EQ(prompted_again.code(), absl::StatusCode::kCancelled)
+      << prompted_again;
+  EXPECT_TRUE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x3000), 0x66);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0x00);
+
+  // Confirming the revision now on disk lets exactly one save through.
+  manager->ConfirmOverwriteExternalRomSave();
+  ASSERT_OK(manager->SaveRom());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0xA5);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x2000), 0x00);
+
+  // The approval was single-use: a later external write prompts again.
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1235, 0xB6));
+  WriteByteAt(rom_path, 0x4000, 0x55);
+  const absl::Status third = manager->SaveRom();
+  EXPECT_EQ(third.code(), absl::StatusCode::kCancelled) << third;
+  EXPECT_EQ(ReadByteAt(rom_path, 0x4000), 0x55);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1235), 0x00);
+
+  // Policy/writability refusals must precede any overwrite confirmation.
+  manager->CancelOverwriteExternalRomSave();
+  manager->GetCurrentProject()->rom_metadata.write_policy =
+      project::RomWritePolicy::kReadOnly;
+  EXPECT_EQ(manager->SaveRom().code(), absl::StatusCode::kPermissionDenied);
+  EXPECT_FALSE(manager->pending_external_rom_save_overwrite_confirm());
+  EXPECT_EQ(ReadByteAt(rom_path, 0x4000), 0x55);
 }
 
 }  // namespace

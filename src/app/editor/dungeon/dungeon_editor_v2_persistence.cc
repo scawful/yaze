@@ -1224,6 +1224,11 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
 
     RETURN_IF_ERROR(ValidateSaveScope(room_id, room_data_only));
     const auto& flags = core::FeatureFlags::get().dungeon;
+    // Native Lyra layouts repurpose the vanilla global tables (water fill,
+    // entrances, chests, torches, pits, blocks). Their shared writers are off
+    // here exactly as in Save(); room data, collision and pot items stay on.
+    const bool native =
+        rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout());
     std::optional<zelda3::ChestSavePlan> chest_save_plan;
     if (flags.kSaveCollision) {
       RETURN_IF_ERROR(ValidateCustomCollisionManifestConflicts(
@@ -1231,13 +1236,13 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
           absl::StrFormat("custom collision for room 0x%03X", room_id),
           dependencies_.toast_manager));
     }
-    if (flags.kSaveWaterFillZones) {
+    if (!native && flags.kSaveWaterFillZones) {
       RETURN_IF_ERROR(ValidateWaterFillManifestConflicts(
           dependencies_.project, rom_, rooms_,
           absl::StrFormat("water fill zones for room 0x%03X", room_id),
           dependencies_.toast_manager));
     }
-    if (!room_data_only && flags.kSaveEntrances) {
+    if (!native && !room_data_only && flags.kSaveEntrances) {
       RETURN_IF_ERROR(ValidateDungeonEntranceSavePreflight(
           dependencies_.project, rom_, entrances_, spawn_points_,
           absl::StrFormat(
@@ -1245,7 +1250,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
               room_id),
           dependencies_.toast_manager));
     }
-    if (flags.kSaveChests) {
+    if (!native && flags.kSaveChests) {
       ASSIGN_OR_RETURN(
           auto plan, zelda3::BuildChestSavePlan(
                          rom_, static_cast<int>(rooms_.size()), [this](int id) {
@@ -1285,16 +1290,16 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
       RETURN_IF_ERROR(SaveRoomData(room_id));
     }
 
-    if (flags.kSaveTorches) {
+    if (!native && flags.kSaveTorches) {
       RETURN_IF_ERROR(zelda3::SaveAllTorches(
           rom_, static_cast<int>(rooms_.size()),
           [this](int id) { return rooms_.GetIfMaterialized(id); }));
     }
-    if (!room_data_only && flags.kSavePits) {
+    if (!native && !room_data_only && flags.kSavePits) {
       RETURN_IF_ERROR(zelda3::SaveAllPits(
           rom_, game_data_ ? &game_data_->pit_damage_table : nullptr));
     }
-    if (flags.kSaveBlocks) {
+    if (!native && flags.kSaveBlocks) {
       RETURN_IF_ERROR(zelda3::SaveAllBlocks(
           rom_, static_cast<int>(rooms_.size()),
           [this](int id) { return rooms_.GetIfMaterialized(id); }));
@@ -1304,10 +1309,10 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
           rom_, static_cast<int>(rooms_.size()),
           [this](int id) { return rooms_.GetIfMaterialized(id); }));
     }
-    if (flags.kSaveWaterFillZones) {
+    if (!native && flags.kSaveWaterFillZones) {
       RETURN_IF_ERROR(SaveWaterFillZones(rom_, rooms_, dependencies_.project));
     }
-    if (flags.kSaveChests) {
+    if (!native && flags.kSaveChests) {
       RETURN_IF_ERROR(zelda3::ApplyChestSavePlan(
           rom_, *chest_save_plan,
           [this](int id) { return rooms_.GetIfMaterialized(id); }));
@@ -1316,7 +1321,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
       RETURN_IF_ERROR(
           SaveAllPotItemsForProject(dependencies_.project, rom_, rooms_));
     }
-    if (!room_data_only && flags.kSaveEntrances) {
+    if (!native && !room_data_only && flags.kSaveEntrances) {
       RETURN_IF_ERROR(zelda3::SaveAllDungeonEntrances(rom_, entrances_));
       RETURN_IF_ERROR(zelda3::SaveAllDungeonSpawnPoints(rom_, spawn_points_));
     }
