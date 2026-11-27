@@ -7,8 +7,12 @@ LATEST_LINK="$QUAL_ROOT/latest"
 ROLLBACK_DIR="$HOME/.yaze/rollback"
 LOCAL_Z3ED="$HOME/.local/bin/z3ed"
 ORACLE_YAZE_LINK="$HOME/.yaze/oracle/yaze.app"
-ORACLE_LAUNCHER="/Users/scawful/Zelda/Projects/Oracle-of-Secrets/Open Oracle.command"
-ORACLE_LOCK_SCRIPT="/Users/scawful/src/hobby/oracle-of-secrets/Scripts/Agents/project_rom_lock.py"
+ORACLE_LAUNCHER="${YAZE_ORACLE_LAUNCHER:-$HOME/Zelda/Projects/Oracle-of-Secrets/Open Oracle.command}"
+ORACLE_LOCK_SCRIPT="${YAZE_ORACLE_LOCK_SCRIPT:-$HOME/src/hobby/oracle-of-secrets/Scripts/Agents/project_rom_lock.py}"
+CHANNEL_ROOT="${YAZE_CHANNEL_ROOT:-$HOME/.local/yaze}"
+DAILY_CURRENT="$CHANNEL_ROOT/daily/current"
+# Open Oracle.command is only rewritten when --repin is passed.
+REPIN=0
 DEFAULT_REPO="$HOME/src/hobby/yaze"
 
 usage() {
@@ -18,11 +22,14 @@ Usage:
   yaze-update --arm-dungeon [ROOM] [--project PATH] [--port PORT]
   yaze-update --stage [worktree_dir] [--bin-dir PATH] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
   yaze-update --build [worktree_dir] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
-  yaze-update [--wait-pid PID] [--relaunch [--project PATH [--room ROOM]]]
+  yaze-update [--wait-pid PID] [--relaunch [--project PATH [--room ROOM]]] [--repin]
 
 --build uses the mac-main Debug preset with native windows and stages that build's yaze and z3ed.
 --stage --bin-dir accepts the exact directory containing yaze.app; relative paths start at the worktree.
 Without --bin-dir, --stage retains its mac-ai and build/bin search order.
+An install never rewrites Open Oracle.command unless --repin is passed. Relaunching
+the Oracle project runs Open Oracle.command, which keeps its environment and hash refresh.
+A PATH z3ed that already points into ~/.local/yaze/<channel> is left on that channel.
 EOF
 }
 
@@ -151,8 +158,17 @@ print_status() {
 
   if [[ -f "$ORACLE_LAUNCHER" ]]; then
     local pinned_line
-    pinned_line=$(sed -n '7p' "$ORACLE_LAUNCHER" | sed 's/^[[:space:]]*//')
+    pinned_line=$(grep -m1 'oracle_app=' "$ORACLE_LAUNCHER" | sed 's/^[[:space:]]*//' || true)
     printf 'Oracle launch: %s\n' "$pinned_line"
+    printf 'Oracle editor: %s\n' "$(grep -m1 'ORACLE_EDITOR:-' "$ORACLE_LAUNCHER" | sed 's/^[[:space:]]*//' || true)"
+  fi
+
+  if [[ -e "$DAILY_CURRENT" ]]; then
+    printf 'Daily channel: %s -> %s\n' "$DAILY_CURRENT" "$(cd -P "$DAILY_CURRENT" && pwd)"
+    printf '  daily_commit:  %s\n' "$(sed -n 's/^commit=//p' "$DAILY_CURRENT/BUILD_INFO.txt" 2>/dev/null | head -n 1)"
+    printf '  daily_channel: %s\n' "$(sed -n 's/^channel=//p' "$DAILY_CURRENT/BUILD_INFO.txt" 2>/dev/null | head -n 1)"
+  else
+    printf 'Daily channel: <none>\n'
   fi
 }
 
@@ -318,10 +334,33 @@ PY
   rm -f "$bak"
 }
 
+oracle_bundle_path() {
+  printf '%s\n' "${YAZE_ORACLE_BUNDLE:-$(dirname "$ORACLE_LAUNCHER")/Oracle-of-Secrets.yazeproj}"
+}
+
+is_oracle_project() {
+  local project="${1%/}"
+  local bundle
+  bundle="$(oracle_bundle_path)"
+  bundle="${bundle%/}"
+  [[ -n "$project" && ( "$project" == "$bundle" || "$project" -ef "$bundle" ) ]]
+}
+
+# Open Oracle.command owns the app data, proposal and sandbox roots and the ROM
+# hash refresh; relaunching the Oracle project must go through it.
+relaunch_oracle() {
+  local room="${1:-}"
+  local args=()
+  [[ -z "$room" ]] || args+=("--room=$room")
+  ( "$ORACLE_LAUNCHER" ${args[@]+"${args[@]}"} </dev/null >/dev/null 2>&1 & )
+}
+
 relaunch_app() {
   local project_path="$1"
   local room="${2:-}"
-  if [[ -n "$room" ]]; then
+  if [[ -x "$ORACLE_LAUNCHER" ]] && is_oracle_project "$project_path"; then
+    relaunch_oracle "$room"
+  elif [[ -n "$room" ]]; then
     /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path" "--editor=Dungeon" "--room=$room" "--asset_mode=lazy"
   elif [[ -n "$project_path" ]]; then
     /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path"
@@ -433,8 +472,14 @@ install_latest() {
   fi
 
   if [[ -x "$latest_dir/z3ed" ]]; then
-    mkdir -p "$(dirname "$LOCAL_Z3ED")"
-    ln -sfn "$latest_dir/z3ed" "$LOCAL_Z3ED"
+    local z3ed_target=""
+    [[ ! -L "$LOCAL_Z3ED" ]] || z3ed_target="$(readlink "$LOCAL_Z3ED")"
+    if [[ "$z3ed_target" == "$CHANNEL_ROOT"/* ]]; then
+      printf 'Left %s on its channel (%s).\n' "$LOCAL_Z3ED" "$z3ed_target"
+    else
+      mkdir -p "$(dirname "$LOCAL_Z3ED")"
+      ln -sfn "$latest_dir/z3ed" "$LOCAL_Z3ED"
+    fi
   fi
   mkdir -p "$(dirname "$ORACLE_YAZE_LINK")"
   ln -sfn "$staged_app" "$ORACLE_YAZE_LINK"
@@ -449,7 +494,11 @@ install_latest() {
       short_sha="$info_short"
     fi
   fi
-  update_oracle_launcher "$qual_sha" "$short_sha" "$actual_sha"
+  if [[ "$REPIN" == 1 ]]; then
+    update_oracle_launcher "$qual_sha" "$short_sha" "$actual_sha"
+  else
+    printf 'Open Oracle.command left unchanged (pass --repin to repin it).\n'
+  fi
 
   printf 'Installed %s (%s)\n' "$APP_DST" "$actual_sha"
   if [[ "$do_relaunch" == "1" ]]; then
@@ -544,6 +593,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --relaunch)
       relaunch=1
+      shift
+      ;;
+    --repin)
+      REPIN=1
       shift
       ;;
     -h|--help)

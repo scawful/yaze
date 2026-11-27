@@ -4,13 +4,33 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_repo="${YAZE_NIGHTLY_SOURCE_REPO:-$repo_root}"
 
-nightly_build_dir="${YAZE_NIGHTLY_BUILD_DIR:-$HOME/.yaze/nightly/local/build-nightly}"
+# Channel: dev (daily-driver builds), daily (promoted RelWithDebInfo) or release.
+# Derived from YAZE_NIGHTLY_PREFIX's basename when YAZE_CHANNEL is unset; "dev" otherwise.
+channel="${YAZE_CHANNEL:-}"
+if [[ -z "$channel" ]]; then
+  channel="dev"
+  case "$(basename "${YAZE_NIGHTLY_PREFIX:-}")" in
+    daily) channel="daily" ;;
+    release) channel="release" ;;
+  esac
+fi
+case "$channel" in
+  dev) channel_title="Dev" ;;
+  daily) channel_title="Daily" ;;
+  release) channel_title="Release" ;;
+  *)
+    echo "[nightly-local] Unknown YAZE_CHANNEL '$channel' (expected dev, daily or release)." >&2
+    exit 2
+    ;;
+esac
+
+nightly_build_dir="${YAZE_NIGHTLY_BUILD_DIR:-$HOME/.yaze/$channel/build-$channel}"
 nightly_build_type="${YAZE_NIGHTLY_BUILD_TYPE:-RelWithDebInfo}"
-nightly_prefix="${YAZE_NIGHTLY_PREFIX:-$HOME/.local/yaze/nightly}"
+nightly_prefix="${YAZE_NIGHTLY_PREFIX:-$HOME/.local/yaze/$channel}"
 nightly_component="${YAZE_NIGHTLY_COMPONENT:-yaze}"
-nightly_bin_dir="${YAZE_NIGHTLY_BIN_DIR:-$HOME/.local/bin}"
+nightly_bin_dir="${YAZE_NIGHTLY_BIN_DIR:-$nightly_prefix/bin}"
 nightly_app_dir="${YAZE_NIGHTLY_APP_DIR:-$HOME/Applications}"
-nightly_app_name="${YAZE_NIGHTLY_APP_NAME:-Yaze Nightly.app}"
+nightly_app_name="${YAZE_NIGHTLY_APP_NAME:-Yaze $channel_title.app}"
 nightly_app_link="${YAZE_NIGHTLY_APP_LINK:-$nightly_app_dir/$nightly_app_name}"
 nightly_ai_runtime="${YAZE_NIGHTLY_AI_RUNTIME:-ON}"
 nightly_ai_features="${YAZE_NIGHTLY_AI_FEATURES:-$nightly_ai_runtime}"
@@ -40,6 +60,64 @@ if [[ "$nightly_skip_install_rpath" == "AUTO" ]]; then
     nightly_skip_install_rpath="OFF"
   fi
 fi
+
+if [[ "$channel" != "dev" && "$nightly_build_type" != "RelWithDebInfo" ]]; then
+  echo "[nightly-local] Channel '$channel' requires YAZE_NIGHTLY_BUILD_TYPE=RelWithDebInfo (got '$nightly_build_type'); refusing." >&2
+  exit 2
+fi
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+# CHANGES.txt: commits since the previous release of this channel. Falls back to
+# the last 25 commits when there is no (reachable) previous release.
+write_changes_file() {
+  local target_release_dir="$1"
+  local target_source_repo="$2"
+  local prev="${3:-}"
+  local out="$target_release_dir/CHANGES.txt"
+  local head_commit=""
+  if ! git -C "$target_source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    printf '# channel=%s\n# No git history available for %s\n' "$channel" "$target_source_repo" > "$out"
+    return 0
+  fi
+  head_commit="${4:-}"
+  if [[ -z "$head_commit" ]]; then
+    head_commit="$(git -C "$target_source_repo" rev-parse HEAD)"
+  fi
+  {
+    printf '# channel=%s\n# commit=%s\n' "$channel" "$head_commit"
+    if [[ -n "$prev" && "$prev" == "$head_commit" ]]; then
+      printf '# previous=%s\n# No changes since the previous %s release.\n' "$prev" "$channel"
+    elif [[ -n "$prev" ]] && git -C "$target_source_repo" cat-file -e "${prev}^{commit}" 2>/dev/null; then
+      printf '# previous=%s\n' "$prev"
+      git -C "$target_source_repo" log --oneline "${prev}..${head_commit}"
+    else
+      printf '# previous=none (last 25 commits)\n'
+      git -C "$target_source_repo" log -n 25 --oneline "$head_commit"
+    fi
+  } > "$out"
+}
+
+stamp_manifest_channel() {
+  local manifest_path="$1/manifest.json"
+  [[ -f "$manifest_path" ]] || return 0
+  python3 - "$manifest_path" "$channel" <<'STAMP_PY'
+import json, sys
+path, channel = sys.argv[1:3]
+with open(path) as handle:
+    data = json.load(handle)
+data["channel"] = channel
+with open(path, "w") as handle:
+    json.dump(data, handle, indent=2)
+    handle.write("\n")
+STAMP_PY
+}
 
 verify_release_commit_consistency() {
   local target_release_dir="$1"
@@ -104,8 +182,38 @@ verify_release_commit_consistency() {
     fi
   fi
 
+  local info_channel=""
+  local manifest_channel=""
+  info_channel="$(sed -n 's/^channel=//p' "$build_info_path" | head -n 1)"
+  if [[ -f "$manifest_path" ]] && command -v python3 >/dev/null 2>&1; then
+    manifest_channel=$(python3 -c 'import json, sys; print(str(json.load(open(sys.argv[1])).get("channel", "")).strip())' "$manifest_path")
+  fi
+  if [[ -n "$info_channel" && -n "$manifest_channel" && "$info_channel" != "$manifest_channel" ]]; then
+    echo "[nightly-local] Channel mismatch: BUILD_INFO.txt=$info_channel manifest.json=$manifest_channel ($target_release_dir)" >&2
+    return 1
+  fi
+  if [[ -n "${YAZE_EXPECT_CHANNEL:-}" && "$info_channel" != "$YAZE_EXPECT_CHANNEL" ]]; then
+    echo "[nightly-local] Channel mismatch: expected=$YAZE_EXPECT_CHANNEL BUILD_INFO.txt=${info_channel:-<empty>} ($target_release_dir)" >&2
+    return 1
+  fi
+
   return 0
 }
+
+if [[ "${1:-}" == "--print-config" ]]; then
+  printf 'channel=%s\nprefix=%s\nbuild_type=%s\nbuild_dir=%s\nbin_dir=%s\napp_link=%s\n' \
+    "$channel" "$nightly_prefix" "$nightly_build_type" "$nightly_build_dir" "$nightly_bin_dir" "$nightly_app_link"
+  exit 0
+fi
+
+if [[ "${1:-}" == "--write-changes" ]]; then
+  if [[ $# -lt 3 || $# -gt 5 ]]; then
+    echo "Usage: $0 --write-changes <release_dir> <source_repo> [previous_commit] [commit]" >&2
+    exit 2
+  fi
+  write_changes_file "$2" "$3" "${4:-}" "${5:-}"
+  exit $?
+fi
 
 if [[ "${1:-}" == "--verify-release" ]]; then
   if [[ $# -lt 2 || $# -gt 4 ]]; then
@@ -155,6 +263,8 @@ ensure_app_link() {
     return 1
   fi
   ln -sfn "$app_source" "$nightly_app_link"
+  mkdir -p "$nightly_prefix/Applications"
+  ln -sfn "$nightly_app_link" "$nightly_prefix/Applications/$nightly_app_name"
 }
 
 validate_release() {
@@ -302,6 +412,10 @@ cleanup_nightly_lock() {
 }
 trap cleanup_nightly_lock EXIT INT TERM
 
+prev_commit=""
+if [[ -f "$nightly_prefix/current/BUILD_INFO.txt" ]]; then
+  prev_commit="$(sed -n 's/^commit=//p' "$nightly_prefix/current/BUILD_INFO.txt" | head -n 1)"
+fi
 pre_commit=""
 pre_short_commit=""
 pre_status=""
@@ -317,7 +431,8 @@ if git -C "$source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
 fi
 
-echo "[nightly-local] Configuring build ($cmake_generator, $nightly_build_type)"
+export YAZE_BUILD_CHANNEL="$channel"
+echo "[nightly-local] Configuring build ($cmake_generator, $nightly_build_type, channel=$channel)"
 cmake -S "$source_repo" -B "$nightly_build_dir" -G "$cmake_generator" \
   -DCMAKE_BUILD_TYPE="$nightly_build_type" \
   -DYAZE_ENABLE_GRPC=ON \
@@ -328,6 +443,7 @@ cmake -S "$source_repo" -B "$nightly_build_dir" -G "$cmake_generator" \
   -DYAZE_ENABLE_AGENT_CLI="$nightly_agent_cli" \
   -DYAZE_ENABLE_HTTP_API="$nightly_http_api" \
   -DCMAKE_SKIP_INSTALL_RPATH="$nightly_skip_install_rpath" \
+  -DYAZE_BUILD_CHANNEL="$channel" \
   -DYAZE_BUILD_TESTS=OFF
 
 echo "[nightly-local] Building yaze + z3ed"
@@ -365,21 +481,36 @@ fi
   [[ -n "$version" ]] && echo "version=$version"
   [[ -n "$dirty" ]] && echo "dirty=$dirty"
   echo "source_repo=$source_repo"
+  echo "channel=$channel"
   echo "build_type=$nightly_build_type"
+  echo "binary_sha256=$(sha256_of "$release_dir/yaze.app/Contents/MacOS/yaze" 2>/dev/null || sha256_of "$release_dir/yaze")"
+  echo "cli_sha256=$(sha256_of "$release_dir/z3ed")"
   echo "installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$release_dir/BUILD_INFO.txt"
+
+stamp_manifest_channel "$release_dir"
+write_changes_file "$release_dir" "$source_repo" "$prev_commit"
+if ! "$release_dir/z3ed" --version | grep -Fq "· $channel"; then
+  echo "[nightly-local] z3ed --version does not report channel '$channel'." >&2
+  exit 1
+fi
 
 verify_release_commit_consistency "$release_dir" "$pre_commit" "$source_repo" "$pre_status"
 
 ensure_bin_dir
 
-cat > "$nightly_bin_dir/yaze-nightly" <<'EOF'
+write_wrapper() {
+  # $1 = wrapper name, $2 = exec target relative to current/ (yaze or a CLI), $3 = extra args
+  local name="$1"
+  local kind="$2"
+  local extra="${3:-}"
+  local path="$nightly_bin_dir/$name"
+  if [[ "$kind" == "app" ]]; then
+    sed -e "s|@PREFIX@|$nightly_prefix|g" -e "s|@NAME@|$name|g" -e "s|@EXTRA@|$extra|g" > "$path" <<'WRAPPER_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-prefix="${YAZE_NIGHTLY_PREFIX:-$HOME/.local/yaze/nightly}"
+prefix="${YAZE_CHANNEL_PREFIX:-@PREFIX@}"
 binary="$prefix/current/yaze"
-build_info="$prefix/current/BUILD_INFO.txt"
-
 resolve_app() {
   local candidate
   for candidate in \
@@ -393,83 +524,35 @@ resolve_app() {
   done
   return 1
 }
-
+if [[ -x "$binary" ]]; then
+  exec "$binary" @EXTRA@"$@"
+fi
+if app_bin="$(resolve_app)"; then
+  exec "$app_bin" @EXTRA@"$@"
+fi
+echo "[@NAME@] Missing install under $prefix/current. Run scripts/install-nightly-local.sh." >&2
+exit 1
+WRAPPER_EOF
+  else
+    sed -e "s|@PREFIX@|$nightly_prefix|g" -e "s|@NAME@|$name|g" -e "s|@BINARY@|$kind|g" > "$path" <<'WRAPPER_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+prefix="${YAZE_CHANNEL_PREFIX:-@PREFIX@}"
+binary="$prefix/current/@BINARY@"
 if [[ -x "$binary" ]]; then
   exec "$binary" "$@"
 fi
-
-if app_bin="$(resolve_app)"; then
-  exec "$app_bin" "$@"
-fi
-
-echo "[yaze-nightly] Missing install under $prefix/current. Run scripts/install-nightly-local.sh." >&2
+echo "[@NAME@] Missing install under $prefix/current. Run scripts/install-nightly-local.sh." >&2
 exit 1
-EOF
-
-chmod +x "$nightly_bin_dir/yaze-nightly"
-
-cat > "$nightly_bin_dir/yaze-nightly-grpc" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-prefix="${YAZE_NIGHTLY_PREFIX:-$HOME/.local/yaze/nightly}"
-binary="$prefix/current/yaze"
-build_info="$prefix/current/BUILD_INFO.txt"
-
-resolve_app() {
-  local candidate
-  for candidate in \
-    "$prefix/current/yaze.app/Contents/MacOS/yaze" \
-    "$prefix/current/Yaze.app/Contents/MacOS/yaze" \
-    "$prefix/current/Contents/MacOS/yaze"; do
-    if [[ -x "$candidate" ]]; then
-      echo "$candidate"
-      return 0
-    fi
-  done
-  return 1
+WRAPPER_EOF
+  fi
+  chmod +x "$path"
 }
 
-if [[ -x "$binary" ]]; then
-  exec "$binary" --grpc "$@"
-fi
-
-if app_bin="$(resolve_app)"; then
-  exec "$app_bin" --grpc "$@"
-fi
-
-echo "[yaze-nightly-grpc] Missing install under $prefix/current. Run scripts/install-nightly-local.sh." >&2
-exit 1
-EOF
-
-chmod +x "$nightly_bin_dir/yaze-nightly-grpc"
-
-cat > "$nightly_bin_dir/z3ed-nightly" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-prefix="${YAZE_NIGHTLY_PREFIX:-$HOME/.local/yaze/nightly}"
-binary="$prefix/current/z3ed"
-if [[ -x "$binary" ]]; then
-  exec "$binary" "$@"
-fi
-echo "[z3ed-nightly] Missing install under $prefix/current. Run scripts/install-nightly-local.sh." >&2
-exit 1
-EOF
-
-chmod +x "$nightly_bin_dir/z3ed-nightly"
-
-cat > "$nightly_bin_dir/yaze-mcp-nightly" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-prefix="${YAZE_NIGHTLY_PREFIX:-$HOME/.local/yaze/nightly}"
-binary="$prefix/current/yaze_mcp"
-if [[ -x "$binary" ]]; then
-  exec "$binary" "$@"
-fi
-echo "[yaze-mcp-nightly] Missing install under $prefix/current. Run scripts/install-nightly-local.sh." >&2
-exit 1
-EOF
-
-chmod +x "$nightly_bin_dir/yaze-mcp-nightly"
+write_wrapper "yaze-$channel" app
+write_wrapper "yaze-$channel-grpc" app "--grpc "
+write_wrapper "z3ed-$channel" z3ed
+write_wrapper "yaze-mcp-$channel" yaze_mcp
 
 ensure_app_link
 activate_release
@@ -478,7 +561,8 @@ echo "[nightly-local] Installed $describe to $release_dir"
 if [[ -n "$nightly_app_link" && -L "$nightly_app_link" ]]; then
   echo "[nightly-local] macOS app link: $nightly_app_link"
 fi
-if ! command -v yaze-nightly >/dev/null 2>&1; then
+if ! command -v "yaze-$channel" >/dev/null 2>&1; then
   echo "[nightly-local] Note: $nightly_bin_dir is not on your PATH. Add it to use wrappers."
 fi
-echo "[nightly-local] Wrappers: $nightly_bin_dir/yaze-nightly, yaze-nightly-grpc, z3ed-nightly, yaze-mcp-nightly"
+echo "[nightly-local] Channel: $channel (CHANGES.txt: $release_dir/CHANGES.txt)"
+echo "[nightly-local] Wrappers: $nightly_bin_dir/yaze-$channel, yaze-$channel-grpc, z3ed-$channel, yaze-mcp-$channel"

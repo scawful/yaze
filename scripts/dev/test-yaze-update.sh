@@ -161,6 +161,21 @@ MOCK
   install_latest "" 0 "" "" > "$fixture/install.log"
   [[ "$(cat "$fixture/registrations")" == "-f $APP_DST" ]]
 
+  # An install never rewrites Open Oracle.command without --repin, and a PATH
+  # z3ed that already lives on a channel stays there.
+  ORACLE_LAUNCHER="$fixture/Open Oracle.command"
+  printf '#!/bin/zsh\n# sentinel\n' > "$ORACLE_LAUNCHER"
+  launcher_before=$(file_sha256 "$ORACLE_LAUNCHER")
+  CHANNEL_ROOT="$fixture/channels"
+  mkdir -p "$CHANNEL_ROOT/daily/current" "$(dirname "$LOCAL_Z3ED")"
+  : > "$CHANNEL_ROOT/daily/current/z3ed"
+  ln -sfn "$CHANNEL_ROOT/daily/current/z3ed" "$LOCAL_Z3ED"
+  REPIN=0
+  install_latest "" 0 "" "" > "$fixture/install.log"
+  [[ "$(file_sha256 "$ORACLE_LAUNCHER")" == "$launcher_before" ]]
+  grep -q 'left unchanged' "$fixture/install.log"
+  [[ "$(readlink "$LOCAL_Z3ED")" == "$CHANNEL_ROOT/daily/current/z3ed" ]]
+
   [[ "$(resolve_bin_dir "$wt")" == "$legacy" ]]
   [[ "$(resolve_bin_dir "$wt" build/presets/mac-main/bin/Debug)" == "$main_bin" ]]
   if resolve_bin_dir "$wt" build/missing >/dev/null 2>&1; then exit 1; fi
@@ -174,3 +189,40 @@ MOCK
   [[ ! -s "$legacy/yaze.app/Contents/MacOS/yaze" ]]
 )
 printf 'Passed native-window build, explicit staging and legacy directory checks.\n'
+
+# Relaunching the Oracle project goes through Open Oracle.command so its app
+# data, proposal and sandbox roots and ROM hash refresh are never dropped.
+(
+  fixture=$(mktemp -d)
+  trap 'rm -rf "$fixture"' EXIT
+  ORACLE_LAUNCHER="$fixture/Open Oracle.command"
+  cat > "$ORACLE_LAUNCHER" <<'LAUNCHER'
+#!/bin/bash
+printf '%s\n' "$@" > "$(dirname "$0")/launched.tmp"
+mv "$(dirname "$0")/launched.tmp" "$(dirname "$0")/launched"
+LAUNCHER
+  chmod +x "$ORACLE_LAUNCHER"
+  mkdir -p "$fixture/Oracle-of-Secrets.yazeproj"
+  function /usr/bin/open { : > "$fixture/open-called"; }
+  wait_for_launch() {
+    local i
+    for i in $(seq 1 50); do
+      [[ -e "$fixture/launched" ]] && return 0
+      /bin/sleep 0.1
+    done
+    return 1
+  }
+
+  relaunch_app "$fixture/Oracle-of-Secrets.yazeproj" 258
+  wait_for_launch
+  [[ "$(cat "$fixture/launched")" == "--room=258" && ! -e "$fixture/open-called" ]]
+  rm -f "$fixture/launched"
+
+  relaunch_app "$fixture/Oracle-of-Secrets.yazeproj/"
+  wait_for_launch
+  [[ -z "$(cat "$fixture/launched")" && ! -e "$fixture/open-called" ]]
+
+  relaunch_app "$fixture/Other.yazeproj" 5
+  [[ -e "$fixture/open-called" ]]
+)
+printf 'Passed Oracle launcher relaunch and no-silent-repin checks.\n'
