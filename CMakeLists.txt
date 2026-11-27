@@ -175,7 +175,10 @@ add_custom_target(yaze_build_commit
 # Separate compile-time build identity (kept independent of CPack PROJECT_VERSION)
 if(DEFINED ENV{YAZE_GIT_SHA} AND NOT "$ENV{YAZE_GIT_SHA}" STREQUAL "")
   set(YAZE_GIT_SHA "$ENV{YAZE_GIT_SHA}")
-elseif(NOT DEFINED YAZE_GIT_SHA OR "${YAZE_GIT_SHA}" STREQUAL "")
+  set(YAZE_HAS_EXPLICIT_GIT_SHA ON)
+elseif(DEFINED YAZE_GIT_SHA AND NOT "${YAZE_GIT_SHA}" STREQUAL "")
+  set(YAZE_HAS_EXPLICIT_GIT_SHA ON)
+else()
   if(GIT_EXECUTABLE)
     execute_process(
       COMMAND ${GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse --short=9 HEAD
