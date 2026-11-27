@@ -21,6 +21,7 @@
 #include "cli/service/command_registry.h"
 #include "cli/util/ansi_style.h"
 #include "cli/z3ed_ascii_logo.h"
+#include "util/build_identity.h"
 #include "util/platform_paths.h"
 #include "yaze_config.h"
 
@@ -99,9 +100,12 @@ int ExitCode(const absl::Status& status, const AnsiStyle& style) {
 }
 
 void PrintVersion(const AnsiStyle& style) {
+  const auto build = yaze::util::ResolveBuildIdentity();
   std::cout << yaze::cli::RenderLogo(style) << "\n";
-  std::cout << absl::StrFormat("  Version %d.%d.%d\n", YAZE_VERSION_MAJOR,
-                               YAZE_VERSION_MINOR, YAZE_VERSION_PATCH);
+  std::cout << "  Version " << build.FormatSummary() << "\n";
+  std::cout << "  Commit:  " << build.git_sha << "\n";
+  std::cout << "  Channel: " << build.channel << "\n";
+  std::cout << "  Built:   " << build.built_at << "\n";
   std::cout << "  Yet Another Zelda3 Editor - Command Line Interface\n";
   std::cout << "  https://github.com/scawful/yaze\n\n";
 }
@@ -368,15 +372,23 @@ class HttpApiSession {
     if (!project_path_.empty()) {
       server_->SetProjectPathSource([path = project_path_] { return path; });
     }
-    if (rom_) {
-      server_->SetRomSource([rom = rom_.get()] { return rom; });
-      server_->SetRomInfoSource([title = rom_title_, sha1 = rom_sha1_] {
-        return yaze::cli::api::HttpServer::RomInfo{title, sha1};
-      });
-    }
-    if (render_service_) {
-      server_->SetRenderServiceSource(
-          [service = render_service_.get()] { return service; });
+    if (!rom_path_.empty()) {
+      // Clear any one-shot startup copy once HttpServer manages live reloads.
+      render_service_.reset();
+      game_data_.reset();
+      rom_.reset();
+      server_->SetWatchedRomPath(rom_path_);
+    } else {
+      if (rom_) {
+        server_->SetRomSource([rom = rom_.get()] { return rom; });
+        server_->SetRomInfoSource([title = rom_title_, sha1 = rom_sha1_] {
+          return yaze::cli::api::HttpServer::RomInfo{title, sha1};
+        });
+      }
+      if (render_service_) {
+        server_->SetRenderServiceSource(
+            [service = render_service_.get()] { return service; });
+      }
     }
     server_->SetCommandExecutionEnabled(allow_commands);
     server_->SetSafeCommandsEnabled(allow_safe_commands);
@@ -419,6 +431,7 @@ class HttpApiSession {
 
   // Serves headless dungeon/overworld/sheet renders for `rom_path`. Call before Start().
   absl::Status LoadRenderService(const std::string& rom_path) {
+    rom_path_ = rom_path;
     auto rom = std::make_unique<yaze::Rom>();
     RETURN_IF_ERROR(rom->LoadFromFile(rom_path));
     auto game_data = std::make_unique<yaze::zelda3::GameData>();
@@ -436,6 +449,7 @@ class HttpApiSession {
 
  private:
   std::string project_path_;
+  std::string rom_path_;
   std::string rom_title_;
   std::string rom_sha1_;
   std::unique_ptr<yaze::Rom> rom_;

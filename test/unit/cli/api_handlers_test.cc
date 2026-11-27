@@ -16,12 +16,16 @@
 //     registers: R"(/api/v1/annotations/(.+))".
 
 #include "cli/service/api/api_handlers.h"
+#include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/service/api/http_server.h"
+#include "cli/service/command_registry.h"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <regex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1075,6 +1079,145 @@ TEST_F(AnnotationHandlerTest, FullCrudRoundTrip) {
     auto body = json::parse(res.body);
     EXPECT_TRUE(body["annotations"].empty());
   }
+}
+
+TEST(ProposalOpenCommandTest, RegisteredInCommandRegistryWithoutRom) {
+  EXPECT_TRUE(CommandRegistry::Instance().HasCommand("proposal-open"));
+  const auto* metadata =
+      CommandRegistry::Instance().GetMetadata("proposal-open");
+  ASSERT_NE(metadata, nullptr);
+  EXPECT_EQ(metadata->category, "project");
+  EXPECT_FALSE(metadata->requires_rom);
+}
+
+TEST(ProposalOpenCommandTest, PostsWithControlHeaderToRunningEditor) {
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto tmp_dir = std::filesystem::temp_directory_path() /
+                       ("yaze_prop_open_http_" + std::to_string(stamp));
+  std::filesystem::create_directories(tmp_dir);
+  const auto proposal_file = tmp_dir / "proposal.json";
+  {
+    std::ofstream out(proposal_file, std::ios::binary);
+    out << R"({"schema":"yaze.proposal-workbench.v1","id":"room-36"})";
+  }
+
+  httplib::Server mock_editor;
+  std::string seen_header;
+  json seen_body;
+  mock_editor.Post("/api/v1/editor/control", [&](const httplib::Request& req,
+                                                 httplib::Response& res) {
+    seen_header = req.get_header_value("X-Yaze-Control");
+    seen_body = json::parse(req.body);
+    res.status = 200;
+    res.set_content(R"({"protocol":"yaze-editor-control/v1","status":"ok"})",
+                    "application/json");
+  });
+  const int port = mock_editor.bind_to_any_port("127.0.0.1");
+  ASSERT_GT(port, 0);
+  std::thread server_thread([&]() { mock_editor.listen_after_bind(); });
+
+  handlers::ProposalOpenCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--packet=" + proposal_file.string(),
+                   "--port=" + std::to_string(port), "--format=json"},
+                  nullptr, &output);
+
+  mock_editor.stop();
+  server_thread.join();
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(seen_header, "1");
+  EXPECT_EQ(seen_body["command"], "proposal.open_draft");
+  const json out_doc = json::parse(output);
+  EXPECT_EQ(out_doc["opened"], true);
+  EXPECT_EQ(out_doc["transport"], "http_control");
+  EXPECT_EQ(out_doc["launched"], false);
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST(ProposalOpenCommandTest, FallsBackToBackgroundLaunchWhenUnreachable) {
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto tmp_dir = std::filesystem::temp_directory_path() /
+                       ("yaze_prop_open_launch_" + std::to_string(stamp));
+  std::filesystem::create_directories(tmp_dir);
+  const auto proposal_dir = tmp_dir / "room_36_draft";
+  std::filesystem::create_directories(proposal_dir);
+  {
+    std::ofstream out(proposal_dir / "proposal.json", std::ios::binary);
+    out << R"({"schema":"yaze.proposal-workbench.v1","id":"room-36"})";
+  }
+
+  std::string seen_control_header;
+  handlers::ProposalOpenLaunchSpec captured_spec;
+  int launch_calls = 0;
+
+  handlers::ProposalOpenCommandHandler handler(
+      [&](int /*port*/, const std::string& path,
+          const std::string& /*json_body*/,
+          const std::vector<std::pair<std::string, std::string>>& headers)
+          -> absl::StatusOr<std::string> {
+        EXPECT_EQ(path, "/api/v1/editor/control");
+        for (const auto& [k, v] : headers) {
+          if (k == "X-Yaze-Control") {
+            seen_control_header = v;
+          }
+        }
+        return absl::UnavailableError("connection refused");
+      },
+      [](const std::string&) { return false; },
+      [&](const handlers::ProposalOpenLaunchSpec& spec) {
+        ++launch_calls;
+        captured_spec = spec;
+        handlers::ProposalOpenLaunchResult r;
+        r.launched = true;
+        r.method = "mock_background";
+        return r;
+      });
+
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--packet=" + proposal_dir.string(),
+                   "--app-path=/Applications/yaze.app", "--format=json"},
+                  nullptr, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(seen_control_header, "1");
+  EXPECT_EQ(launch_calls, 1);
+  EXPECT_TRUE(captured_spec.background);
+  EXPECT_TRUE(captured_spec.single_instance);
+#if defined(__APPLE__)
+  EXPECT_EQ(captured_spec.executable, "/usr/bin/open");
+  ASSERT_GE(captured_spec.args.size(), 7u);
+  EXPECT_EQ(captured_spec.args[0], "-g");
+  EXPECT_EQ(captured_spec.args[1], "-a");
+  EXPECT_EQ(captured_spec.args[2], "/Applications/yaze.app");
+  EXPECT_EQ(captured_spec.args[3], "--env");
+  EXPECT_EQ(captured_spec.args[4], "SDL_MAC_BACKGROUND_APP=1");
+  EXPECT_EQ(captured_spec.args[5], "--args");
+#else
+  EXPECT_FALSE(captured_spec.executable.empty());
+#endif
+
+  const json out_doc = json::parse(output);
+  EXPECT_EQ(out_doc["opened"], true);
+  EXPECT_EQ(out_doc["transport"], "background_launch");
+  EXPECT_EQ(out_doc["launched"], true);
+
+  // Verify --no-launch rejects without calling launch callback.
+  std::string no_launch_out;
+  const absl::Status no_launch_status =
+      handler.Run({"--packet=" + proposal_dir.string(), "--no-launch"}, nullptr,
+                  &no_launch_out);
+  EXPECT_TRUE(absl::IsUnavailable(no_launch_status));
+  EXPECT_EQ(launch_calls, 1);
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
 }
 
 }  // namespace

@@ -18,8 +18,10 @@
 #include "core/project.h"
 #include "core/proposal_merge_decision.h"
 #include "core/proposal_queue.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
+#include "util/platform_paths.h"
 
 #if !defined(__EMSCRIPTEN__) && __has_include("httplib.h")
 #define YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB 1
@@ -30,6 +32,26 @@
 #ifdef SendMessage
 #undef SendMessage
 #endif
+#endif
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef SendMessage
+#undef SendMessage
+#endif
+#else
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace yaze::cli::handlers {
@@ -1095,6 +1117,562 @@ absl::Status ProposalStateCommandHandler::Execute(
       formatter.AddRawJsonField("landed", ext["landed"].dump());
     }
   }
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// proposal-open
+// ============================================================================
+
+namespace {
+
+json BuildExpectedFromStatus(const json& status_doc) {
+  json expected = json::object();
+  const json* identity_src = &status_doc;
+  if (status_doc.contains("editor") && status_doc.at("editor").is_object()) {
+    identity_src = &status_doc.at("editor");
+  }
+  for (const char* key :
+       {"pid", "session_id", "project_path", "rom_path", "rom_sha256"}) {
+    if (identity_src->contains(key) && !identity_src->at(key).is_null()) {
+      expected[key] = identity_src->at(key);
+    } else if (status_doc.contains(key) && !status_doc.at(key).is_null()) {
+      expected[key] = status_doc.at(key);
+    }
+  }
+  return expected;
+}
+
+std::string ResolveProposalOpenPacketArg(
+    const resources::ArgumentParser& parser) {
+  if (auto p = parser.GetString("packet"); p.has_value() && !p->empty()) {
+    return *p;
+  }
+  if (auto p = parser.GetString("proposal"); p.has_value() && !p->empty()) {
+    return *p;
+  }
+  const auto positional = parser.GetPositional();
+  if (!positional.empty() && !positional[0].empty()) {
+    return positional[0];
+  }
+  return "";
+}
+
+std::string DetectProposalControlCommand(const fs::path& abs_packet,
+                                         std::string* out_sha256) {
+  std::error_code ec;
+  fs::path inspect_file = abs_packet;
+  if (fs::is_directory(abs_packet, ec)) {
+    const fs::path manifest = abs_packet / "proposal.json";
+    if (fs::is_regular_file(manifest, ec)) {
+      inspect_file = manifest;
+    } else {
+      return "proposal.open_draft";
+    }
+  }
+  if (!fs::is_regular_file(inspect_file, ec)) {
+    return "proposal.open_draft";
+  }
+  std::ifstream in(inspect_file, std::ios::binary);
+  if (!in.is_open()) {
+    return "proposal.open_draft";
+  }
+  std::string content((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+  if (out_sha256) {
+    *out_sha256 = core::ComputeSourceArtifactSha256(content);
+  }
+  const json doc = json::parse(content, nullptr, /*allow_exceptions=*/false);
+  if (!doc.is_object()) {
+    return "proposal.open_draft";
+  }
+  const std::string schema = doc.value("schema", "");
+  if (schema == "yaze-dungeon-proposal-overlay") {
+    return "proposal.load";
+  }
+  if (schema == "yaze.overworld_live_proposal.v1" ||
+      schema == "yaze.overworld_live_proposal.v2" ||
+      schema == "yaze.actor_proposal.v1") {
+    return "proposal.offer";
+  }
+  return "proposal.open_draft";
+}
+
+std::string ResolveDefaultYazeAppTarget() {
+  std::error_code ec;
+  const auto exe_path_or = ::yaze::util::PlatformPaths::GetExecutablePath();
+  const fs::path exe_dir =
+      exe_path_or.ok() ? exe_path_or->parent_path() : fs::path{};
+#if defined(__APPLE__)
+  std::vector<fs::path> candidates;
+  if (!exe_dir.empty()) {
+    candidates.push_back(exe_dir / "yaze.app");
+    candidates.push_back(exe_dir / "Yaze.app");
+    candidates.push_back(exe_dir.parent_path() / "yaze.app");
+    candidates.push_back(exe_dir.parent_path() / "Yaze.app");
+  }
+  const fs::path home = ::yaze::util::PlatformPaths::GetHomeDirectory();
+  if (!home.empty()) {
+    candidates.push_back(home / "Applications" / "yaze" / "builds" /
+                         "mac-main" / "latest" / "yaze.app");
+    candidates.push_back(home / "Applications" / "yaze.app");
+    candidates.push_back(home / "Applications" / "Yaze.app");
+  }
+  candidates.push_back("/Applications/yaze.app");
+  candidates.push_back("/Applications/Yaze.app");
+  for (const auto& candidate : candidates) {
+    if (fs::exists(candidate, ec)) {
+      return candidate.string();
+    }
+  }
+  return "yaze";
+#elif defined(_WIN32)
+  if (!exe_dir.empty()) {
+    const fs::path candidate = exe_dir / "yaze.exe";
+    if (fs::is_regular_file(candidate, ec)) {
+      return candidate.string();
+    }
+  }
+  return "yaze.exe";
+#else
+  if (!exe_dir.empty()) {
+    const fs::path candidate = exe_dir / "yaze";
+    if (fs::is_regular_file(candidate, ec)) {
+      return candidate.string();
+    }
+  }
+  return "yaze";
+#endif
+}
+
+absl::StatusOr<std::string> DefaultHttpPost(
+    int port, const std::string& path, const std::string& json_body,
+    const std::vector<std::pair<std::string, std::string>>& headers) {
+#if defined(YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB)
+  httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(2, 0);
+  client.set_read_timeout(5, 0);
+  client.set_write_timeout(5, 0);
+
+  httplib::Headers req_headers;
+  for (const auto& [k, v] : headers) {
+    req_headers.emplace(k, v);
+  }
+  auto res = client.Post(path, req_headers, json_body, "application/json");
+  if (!res) {
+    return absl::UnavailableError(
+        absl::StrFormat("Editor control unreachable at 127.0.0.1:%d (%s)", port,
+                        httplib::to_string(res.error())));
+  }
+  if (res->status >= 200 && res->status < 300) {
+    return res->body;
+  }
+  const std::string detail =
+      absl::StrFormat("Editor control HTTP %d: %s", res->status, res->body);
+  if (res->status == 409) {
+    return absl::AbortedError(detail);
+  }
+  if (res->status == 400) {
+    return absl::InvalidArgumentError(detail);
+  }
+  return absl::FailedPreconditionError(detail);
+#else
+  (void)port;
+  (void)path;
+  (void)json_body;
+  (void)headers;
+  return absl::UnimplementedError("HTTP support is not built into z3ed");
+#endif
+}
+
+bool DefaultIsYazeRunning(const std::string& app_path) {
+#ifdef _WIN32
+  (void)app_path;
+  HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\YazeSingleInstance");
+  if (mutex != nullptr) {
+    CloseHandle(mutex);
+    return true;
+  }
+  return false;
+#else
+  std::string proc_name = "yaze";
+  if (!app_path.empty()) {
+    std::string stem = fs::path(app_path).stem().string();
+    if (!stem.empty() && stem != "open") {
+      proc_name = stem;
+    }
+  }
+  const pid_t pid = fork();
+  if (pid < 0) {
+    return false;
+  }
+  if (pid == 0) {
+    const int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      dup2(devnull, STDIN_FILENO);
+      dup2(devnull, STDOUT_FILENO);
+      dup2(devnull, STDERR_FILENO);
+      if (devnull > STDERR_FILENO) {
+        close(devnull);
+      }
+    }
+    const char* argv[] = {"pgrep", "-x", proc_name.c_str(), nullptr};
+    execvp("pgrep", const_cast<char* const*>(argv));
+    _exit(127);
+  }
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) {
+    return false;
+  }
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
+
+ProposalOpenLaunchResult DefaultLaunchBackground(
+    const ProposalOpenLaunchSpec& spec) {
+  ProposalOpenLaunchResult result;
+#ifdef _WIN32
+  auto to_wide = [](const std::string& utf8) -> std::wstring {
+    if (utf8.empty()) {
+      return {};
+    }
+    const int needed =
+        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (needed <= 0) {
+      return {};
+    }
+    std::wstring wide(static_cast<size_t>(needed - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, wide.data(), needed);
+    return wide;
+  };
+  auto quote_arg = [&](const std::string& arg) -> std::wstring {
+    std::wstring w = to_wide(arg);
+    std::wstring out = L"\"";
+    for (wchar_t ch : w) {
+      if (ch == L'"') {
+        out += L"\\\"";
+      } else {
+        out.push_back(ch);
+      }
+    }
+    out += L"\"";
+    return out;
+  };
+  std::wstring cmdline = quote_arg(spec.executable);
+  for (const auto& arg : spec.args) {
+    cmdline += L" ";
+    cmdline += quote_arg(arg);
+  }
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_SHOWNOACTIVATE;
+  PROCESS_INFORMATION pi{};
+  const DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+  if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, flags,
+                      nullptr, nullptr, &si, &pi)) {
+    result.error = "CreateProcessW failed to launch yaze";
+    return result;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  result.launched = true;
+  result.method = "detached_create_process";
+  return result;
+#else
+  std::vector<std::string> argv_storage;
+  argv_storage.push_back(spec.executable);
+  argv_storage.insert(argv_storage.end(), spec.args.begin(), spec.args.end());
+  std::vector<char*> argv;
+  argv.reserve(argv_storage.size() + 1);
+  for (auto& s : argv_storage) {
+    argv.push_back(s.data());
+  }
+  argv.push_back(nullptr);
+
+  const bool is_macos_open =
+      (spec.executable == "/usr/bin/open" || spec.executable == "open");
+  if (is_macos_open) {
+    const pid_t pid = fork();
+    if (pid < 0) {
+      result.error = "fork() failed while invoking open -g -a";
+      return result;
+    }
+    if (pid == 0) {
+      const int devnull = open("/dev/null", O_RDWR);
+      if (devnull >= 0) {
+        dup2(devnull, STDIN_FILENO);
+        dup2(devnull, STDOUT_FILENO);
+        dup2(devnull, STDERR_FILENO);
+        if (devnull > STDERR_FILENO) {
+          close(devnull);
+        }
+      }
+      execvp(spec.executable.c_str(), argv.data());
+      _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 0) {
+      result.error = "open -g -a exited with failure";
+      return result;
+    }
+    result.launched = true;
+    result.method = "open -g -a";
+    return result;
+  }
+
+  // Double-fork so detached process is reparented cleanly without blocking or
+  // leaving a zombie in z3ed.
+  const pid_t first = fork();
+  if (first < 0) {
+    result.error = "fork() failed while launching detached yaze";
+    return result;
+  }
+  if (first == 0) {
+    (void)setsid();
+    const pid_t second = fork();
+    if (second < 0) {
+      _exit(127);
+    }
+    if (second > 0) {
+      _exit(0);
+    }
+    const int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      dup2(devnull, STDIN_FILENO);
+      dup2(devnull, STDOUT_FILENO);
+      dup2(devnull, STDERR_FILENO);
+      if (devnull > STDERR_FILENO) {
+        close(devnull);
+      }
+    }
+    for (const auto& [k, v] : spec.env) {
+      setenv(k.c_str(), v.c_str(), 1);
+    }
+    execvp(spec.executable.c_str(), argv.data());
+    _exit(127);
+  }
+  int status = 0;
+  if (waitpid(first, &status, 0) < 0 || !WIFEXITED(status) ||
+      WEXITSTATUS(status) != 0) {
+    result.error = "Detached child spawn failed";
+    return result;
+  }
+  result.launched = true;
+  result.method = "detached";
+  return result;
+#endif
+}
+
+}  // namespace
+
+ProposalOpenLaunchSpec ProposalOpenCommandHandler::BuildBackgroundLaunchSpec(
+    const std::string& app_path, const std::string& packet_path,
+    const std::string& project_path) {
+  ProposalOpenLaunchSpec spec;
+  spec.background = true;
+  spec.single_instance = true;
+  const std::string target =
+      app_path.empty() ? ResolveDefaultYazeAppTarget() : app_path;
+
+#if defined(__APPLE__)
+  const bool target_is_bundle_or_name =
+      absl::EndsWith(target, ".app") || (target.find('/') == std::string::npos);
+  if (target_is_bundle_or_name) {
+    spec.executable = "/usr/bin/open";
+    spec.args = {"-g",
+                 "-a",
+                 target,
+                 "--env",
+                 "SDL_MAC_BACKGROUND_APP=1",
+                 "--args",
+                 "--proposal=" + packet_path};
+    if (!project_path.empty()) {
+      spec.args.push_back("--project=" + project_path);
+    }
+    return spec;
+  }
+#endif
+
+  spec.executable = target;
+  spec.args = {"--proposal=" + packet_path};
+  if (!project_path.empty()) {
+    spec.args.push_back("--project=" + project_path);
+  }
+  spec.env = {{"SDL_MAC_BACKGROUND_APP", "1"},
+              {"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0"}};
+  return spec;
+}
+
+resources::CommandHandler::Descriptor ProposalOpenCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Proposal Open";
+  desc.summary =
+      "Open a proposal packet or workbench draft in a running yaze editor over "
+      "HTTP editor control, or launch yaze in the background without stealing "
+      "focus when unreachable.";
+  desc.entries = {
+      {"--packet", "Path to a proposal packet file or directory", ""},
+      {"--proposal", "Alias for --packet", ""},
+      {"--port", "Loopback editor control HTTP port (default 8080)", ""},
+      {"--project", "Optional .yaze project path for background launch", ""},
+      {"--app-path", "Optional yaze app bundle or executable override", ""},
+      {"--no-launch",
+       "Fail instead of spawning background yaze when editor control is "
+       "unreachable",
+       ""},
+  };
+  return desc;
+}
+
+absl::Status ProposalOpenCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  if (ResolveProposalOpenPacketArg(parser).empty()) {
+    return absl::InvalidArgumentError(
+        "proposal-open: --packet (or positional path) is required");
+  }
+  if (auto port_arg = parser.GetString("port");
+      port_arg.has_value() && !port_arg->empty()) {
+    ASSIGN_OR_RETURN(const int port, parser.GetInt("port"));
+    if (port <= 0 || port > 65535) {
+      return absl::InvalidArgumentError(
+          "proposal-open: --port must be in 1..65535");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ProposalOpenCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  const std::string raw_packet = ResolveProposalOpenPacketArg(parser);
+  std::error_code ec;
+  fs::path packet_path(raw_packet);
+  if (!fs::exists(packet_path, ec)) {
+    return absl::NotFoundError(
+        absl::StrFormat("Proposal packet not found: %s", raw_packet));
+  }
+  const fs::path canonical_packet = fs::weakly_canonical(packet_path, ec);
+  const std::string abs_packet =
+      (ec ? fs::absolute(packet_path) : canonical_packet).string();
+
+  std::string abs_project;
+  if (auto project_arg = parser.GetString("project");
+      project_arg.has_value() && !project_arg->empty()) {
+    fs::path p(*project_arg);
+    const fs::path canonical_proj = fs::weakly_canonical(p, ec);
+    abs_project = (ec ? fs::absolute(p) : canonical_proj).string();
+  }
+
+  int port = 8080;
+  if (auto port_arg = parser.GetString("port");
+      port_arg.has_value() && !port_arg->empty()) {
+    ASSIGN_OR_RETURN(port, parser.GetInt("port"));
+  }
+  const std::string app_path = parser.GetString("app-path").value_or("");
+  const bool no_launch = parser.HasFlag("no-launch");
+
+  std::string packet_sha256;
+  const std::string command =
+      DetectProposalControlCommand(abs_packet, &packet_sha256);
+
+  const auto http_post = http_post_ ? http_post_ : DefaultHttpPost;
+  const std::vector<std::pair<std::string, std::string>> headers = {
+      {"X-Yaze-Control", "1"},
+  };
+
+  absl::StatusOr<std::string> http_result;
+  if (command == "proposal.offer") {
+    auto status_res = http_post(port, "/api/v1/editor/control",
+                                R"({"command":"status"})", headers);
+    if (!status_res.ok()) {
+      http_result = status_res.status();
+    } else {
+      const json status_doc =
+          json::parse(*status_res, nullptr, /*allow_exceptions=*/false);
+      if (status_doc.is_discarded() || !status_doc.is_object()) {
+        return absl::InternalError(
+            "Editor control status returned invalid JSON");
+      }
+      const json offer_body = {
+          {"command", "proposal.offer"},
+          {"path", abs_packet},
+          {"proposal_sha256", packet_sha256},
+          {"expected", BuildExpectedFromStatus(status_doc)},
+      };
+      http_result =
+          http_post(port, "/api/v1/editor/control", offer_body.dump(), headers);
+    }
+  } else {
+    const json control_body = {
+        {"command", command},
+        {"path", abs_packet},
+    };
+    http_result =
+        http_post(port, "/api/v1/editor/control", control_body.dump(), headers);
+  }
+
+  if (http_result.ok()) {
+    formatter.AddField("opened", true);
+    formatter.AddField("transport", "http_control");
+    formatter.AddField("command", command);
+    formatter.AddField("packet", abs_packet);
+    formatter.AddField("port", port);
+    formatter.AddField("launched", false);
+    const json parsed =
+        json::parse(*http_result, nullptr, /*allow_exceptions=*/false);
+    if (!parsed.is_discarded()) {
+      formatter.AddRawJsonField("response", parsed.dump());
+    } else if (!http_result->empty()) {
+      formatter.AddField("response_body", *http_result);
+    }
+    return absl::OkStatus();
+  }
+
+  if (!absl::IsUnavailable(http_result.status())) {
+    return http_result.status();
+  }
+  if (no_launch) {
+    return http_result.status();
+  }
+
+  const ProposalOpenLaunchSpec spec =
+      BuildBackgroundLaunchSpec(app_path, abs_packet, abs_project);
+  const auto is_running = is_running_ ? is_running_ : DefaultIsYazeRunning;
+  const bool uses_macos_open =
+      (spec.executable == "/usr/bin/open" || spec.executable == "open");
+  if (!uses_macos_open && is_running(app_path)) {
+    formatter.AddField("opened", false);
+    formatter.AddField("transport", "single_instance_guard");
+    formatter.AddField("command", command);
+    formatter.AddField("packet", abs_packet);
+    formatter.AddField("port", port);
+    formatter.AddField("launched", false);
+    formatter.AddField("reused_running_instance", true);
+    formatter.AddField("method", "single_instance_guard");
+    return absl::OkStatus();
+  }
+
+  const auto launch = launch_ ? launch_ : DefaultLaunchBackground;
+  const ProposalOpenLaunchResult launch_result = launch(spec);
+  if (!launch_result.launched && !launch_result.reused_running_instance) {
+    return absl::InternalError(launch_result.error.empty()
+                                   ? "Failed to launch yaze in background"
+                                   : launch_result.error);
+  }
+
+  formatter.AddField("opened", launch_result.launched);
+  formatter.AddField("transport", "background_launch");
+  formatter.AddField("command", command);
+  formatter.AddField("packet", abs_packet);
+  formatter.AddField("port", port);
+  formatter.AddField("launched", launch_result.launched);
+  formatter.AddField("reused_running_instance",
+                     launch_result.reused_running_instance);
+  formatter.AddField("executable", spec.executable);
+  formatter.AddField("method", launch_result.method);
   return absl::OkStatus();
 }
 

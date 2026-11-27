@@ -26,7 +26,10 @@
 #ifdef ERROR
 #undef ERROR
 #endif
+#include "unit/zelda3/gfx_sheet_test_rom.h"
+#include "util/build_identity.h"
 #include "util/indexed_png.h"
+#include "util/rom_hash.h"
 
 namespace yaze::cli::api {
 namespace {
@@ -939,6 +942,131 @@ TEST(HttpApiHandlersTest, BoardProxyForwardsAndStripsOrigin) {
   EXPECT_EQ(direct_res.status, 503);
 
   server.Stop();
+}
+
+TEST(HttpApiHandlersTest, HealthEmitsBuildIdentityAndStaleMetadata) {
+  httplib::Request req;
+  httplib::Response res;
+
+  HealthContext ctx;
+  ctx.version = "0.8.0";
+  ctx.service = "z3ed";
+  ctx.rom_sha1 = "deadbeef";
+  ctx.rom_mtime = "2026-11-27T05:00:00.000Z";
+  ctx.stale = true;
+  ctx.git_sha = "abcdef123";
+  ctx.build_channel = "nightly";
+  ctx.build_timestamp = "2026-11-27T04:00:00Z";
+
+  HandleHealth(req, res, ctx);
+
+  ASSERT_EQ(res.status, 200);
+  auto body = json::parse(res.body);
+  EXPECT_EQ(body["version"], "0.8.0");
+  EXPECT_EQ(body["git_sha"], "abcdef123");
+  EXPECT_EQ(body["build_channel"], "nightly");
+  EXPECT_EQ(body["build_timestamp"], "2026-11-27T04:00:00Z");
+  EXPECT_EQ(body["build_identity"],
+            "0.8.0+gabcdef123 \xC2\xB7 nightly \xC2\xB7 2026-11-27T04:00:00Z");
+  EXPECT_EQ(body["rom_sha1"], "deadbeef");
+  EXPECT_EQ(body["rom_mtime"], "2026-11-27T05:00:00.000Z");
+  EXPECT_EQ(body["stale"], true);
+}
+
+TEST(HttpApiHandlersTest, WatchedRomAutoReloadsOnRewriteAndMarksStaleOnError) {
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto tmp_dir = std::filesystem::temp_directory_path() /
+                       ("yaze_gateway_reload_" + std::to_string(stamp));
+  std::filesystem::create_directories(tmp_dir);
+  const auto rom_path = tmp_dir / "watched.sfc";
+
+  auto rom_v1 = yaze::test::BuildGfxSheetTestRom();
+  rom_v1.bytes[0x7FD9] = 1;  // US region byte for zelda3::LoadGameData
+  const std::string sha1_v1 =
+      util::ComputeSha1Hex(rom_v1.bytes.data(), rom_v1.bytes.size());
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(rom_v1.bytes.data()),
+              static_cast<std::streamsize>(rom_v1.bytes.size()));
+  }
+
+  HttpServer server;
+  server.SetVersion("0.8.0");
+  server.SetWatchedRomPath(rom_path.string());
+  ASSERT_TRUE(server.Start(0, /*loopback_only=*/true).ok());
+
+  httplib::Client cli("127.0.0.1", server.port());
+  auto res1 = cli.Get("/api/v1/health");
+  ASSERT_TRUE(res1);
+  ASSERT_EQ(res1->status, 200);
+  const json h1 = json::parse(res1->body);
+  EXPECT_EQ(h1["version"], "0.8.0");
+  EXPECT_EQ(h1["rom_sha1"], sha1_v1);
+  EXPECT_EQ(h1["stale"], false);
+  const std::string mtime_v1 = h1["rom_mtime"].get<std::string>();
+  EXPECT_FALSE(mtime_v1.empty());
+  EXPECT_FALSE(h1["git_sha"].get<std::string>().empty());
+  EXPECT_FALSE(h1["build_identity"].get<std::string>().empty());
+
+  // Rewrite the temp ROM on disk and advance mtime to trigger atomic reload.
+  auto rom_v2 = rom_v1;
+  rom_v2.bytes[yaze::test::GfxSheetTestRom::kFreeStart + 16] ^= 0x5A;
+  const std::string sha1_v2 =
+      util::ComputeSha1Hex(rom_v2.bytes.data(), rom_v2.bytes.size());
+  ASSERT_NE(sha1_v2, sha1_v1);
+
+  const auto prev_mtime = std::filesystem::last_write_time(rom_path);
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(rom_v2.bytes.data()),
+              static_cast<std::streamsize>(rom_v2.bytes.size()));
+  }
+  std::filesystem::last_write_time(rom_path,
+                                   prev_mtime + std::chrono::seconds(2));
+
+  auto res2 = cli.Get("/api/v1/health");
+  ASSERT_TRUE(res2);
+  ASSERT_EQ(res2->status, 200);
+  const json h2 = json::parse(res2->body);
+  EXPECT_EQ(h2["rom_sha1"], sha1_v2);
+  EXPECT_EQ(h2["stale"], false);
+  EXPECT_NE(h2["rom_mtime"].get<std::string>(), mtime_v1);
+
+  // Overwrite with invalid truncated bytes: keep previous snapshot, mark stale.
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out << "not-a-valid-snes-rom";
+  }
+  std::filesystem::last_write_time(rom_path,
+                                   prev_mtime + std::chrono::seconds(4));
+
+  auto res3 = cli.Get("/api/v1/health");
+  ASSERT_TRUE(res3);
+  ASSERT_EQ(res3->status, 200);
+  const json h3 = json::parse(res3->body);
+  EXPECT_EQ(h3["stale"], true);
+  EXPECT_EQ(h3["rom_sha1"], sha1_v2);
+
+  // Restore valid ROM bytes: stale flips back to false.
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(rom_v2.bytes.data()),
+              static_cast<std::streamsize>(rom_v2.bytes.size()));
+  }
+  std::filesystem::last_write_time(rom_path,
+                                   prev_mtime + std::chrono::seconds(6));
+
+  auto res4 = cli.Get("/api/v1/health");
+  ASSERT_TRUE(res4);
+  ASSERT_EQ(res4->status, 200);
+  const json h4 = json::parse(res4->body);
+  EXPECT_EQ(h4["stale"], false);
+  EXPECT_EQ(h4["rom_sha1"], sha1_v2);
+
+  server.Stop();
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
 }
 
 }  // namespace

@@ -9,6 +9,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "cli/handlers/command_handlers.h"
+#include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/service/usage_schema.h"
 #include "nlohmann/json.hpp"
 
@@ -476,6 +477,14 @@ void CommandRegistry::RegisterHandlers(
         metadata.examples = {
             "z3ed proposal-state --project MyProject.yaze --kind workbench "
             "--id room-36 --state landed --commit abc1234 --format=json"};
+      } else if (name == "proposal-open") {
+        metadata.description =
+            "Open a proposal packet in running editor control or background "
+            "yaze";
+        metadata.examples = {
+            "z3ed proposal-open --packet proposal.json --port 8080",
+            "z3ed proposal-open path/to/proposal-dir --no-launch --format "
+            "json"};
       }
     } else if (name.find("rom-") == 0) {
       metadata.category = "rom";
@@ -901,6 +910,9 @@ bool CommandRegistry::HasCommand(const std::string& name) const {
 
 void CommandRegistry::RegisterCliCommands() {
   RegisterHandlers(handlers::CreateCliCommandHandlers());
+  std::vector<std::unique_ptr<resources::CommandHandler>> extra;
+  extra.push_back(std::make_unique<handlers::ProposalOpenCommandHandler>());
+  RegisterHandlers(std::move(extra));
 }
 
 }  // namespace cli

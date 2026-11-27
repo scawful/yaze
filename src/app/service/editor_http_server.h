@@ -85,6 +85,8 @@ inline std::unique_ptr<cli::api::HttpServer> SetupEditorHttpServer(
     if (rom && rom->is_loaded()) {
       info.title = rom->title();
       info.sha1 = util::ComputeSha1Hex(rom->data(), rom->size());
+      info.mtime = cli::api::HttpServer::ReadFileMtimeIso(rom->filename());
+      info.stale = rom->dirty();
     }
     return info;
   });

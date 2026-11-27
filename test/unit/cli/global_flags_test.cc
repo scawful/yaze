@@ -1,5 +1,8 @@
 #include "cli/global_flags.h"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -10,6 +13,7 @@
 #include "absl/flags/flag.h"
 #include "absl/flags/reflection.h"
 #include "absl/status/status.h"
+#include "util/build_identity.h"
 
 ABSL_DECLARE_FLAG(std::string, rom);
 ABSL_DECLARE_FLAG(bool, quiet);
@@ -169,6 +173,87 @@ TEST_F(GlobalFlagsTest, ForwardsGlobalFlagThatIsNotLinked) {
 
   ASSERT_TRUE(options.ok()) << options.status();
   EXPECT_THAT(options->positional, ElementsAre("--http-port=8080", "rom-info"));
+}
+
+struct ScopedBuildTestDir {
+  std::filesystem::path path;
+  explicit ScopedBuildTestDir(const std::string& tag) {
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    path = std::filesystem::temp_directory_path() /
+           ("yaze_build_id_" + tag + "_" + std::to_string(stamp));
+    std::filesystem::create_directories(path);
+  }
+  ~ScopedBuildTestDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+TEST(BuildIdentityTest, FormatsSummaryWithBuildInfoAndEnvChannelFallback) {
+  ScopedBuildTestDir tmp("info");
+  const auto bundle_bin = tmp.path / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  std::filesystem::create_directories(bundle_bin.parent_path());
+  {
+    std::ofstream bin(bundle_bin, std::ios::binary);
+    bin << "stub";
+  }
+  const auto build_info = tmp.path / "BUILD_INFO.txt";
+  {
+    std::ofstream info(build_info, std::ios::binary);
+    info << "commit=abcdef1234567890\n"
+         << "build_preset=mac-main\n"
+         << "branch=master\n"
+         << "staged_at=2026-11-27T01:02:03Z\n";
+  }
+
+  util::BuildIdentityOptions opts;
+  opts.executable_path = bundle_bin;
+  const util::BuildIdentity id = util::ResolveBuildIdentity(opts);
+  EXPECT_FALSE(id.version.empty());
+  EXPECT_FALSE(id.git_sha.empty());
+  EXPECT_FALSE(id.built_at.empty());
+  EXPECT_EQ(id.build_info_path, build_info.string());
+  EXPECT_EQ(id.branch, "master");
+
+  const std::string summary = id.FormatSummary();
+  EXPECT_NE(summary.find(id.version + "+g" + id.git_sha), std::string::npos);
+  EXPECT_NE(summary.find(id.channel), std::string::npos);
+  EXPECT_NE(summary.find(id.built_at), std::string::npos);
+
+  opts.env_channel = "nightly-override";
+  const util::BuildIdentity overridden = util::ResolveBuildIdentity(opts);
+  EXPECT_EQ(overridden.channel, "nightly-override");
+  EXPECT_NE(overridden.FormatChip().find("nightly-override"),
+            std::string::npos);
+}
+
+TEST(BuildIdentityTest, ReadsChangesTxtFromBundleResourcesAndFallsBack) {
+  ScopedBuildTestDir tmp("changes");
+  const auto resources_dir = tmp.path / "yaze.app" / "Contents" / "Resources";
+  const auto exe_path = tmp.path / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  std::filesystem::create_directories(resources_dir);
+  std::filesystem::create_directories(exe_path.parent_path());
+  {
+    std::ofstream notes(resources_dir / "CHANGES.txt", std::ios::binary);
+    notes << "- Added live gateway reload\r\n- Surfaced build identity\r\n";
+  }
+
+  util::BuildIdentityOptions opts;
+  opts.executable_path = exe_path;
+  const util::BuildChangelog found = util::ReadBuildChangelog(opts);
+  EXPECT_TRUE(found.found);
+  EXPECT_EQ(found.source_path, (resources_dir / "CHANGES.txt").string());
+  EXPECT_NE(found.text.find("Added live gateway reload"), std::string::npos);
+  EXPECT_EQ(found.text.find('\r'), std::string::npos);
+
+  ScopedBuildTestDir empty_tmp("no_changes");
+  util::BuildIdentityOptions missing_opts;
+  missing_opts.executable_path = empty_tmp.path / "bin" / "yaze";
+  const util::BuildChangelog fallback = util::ReadBuildChangelog(missing_opts);
+  EXPECT_FALSE(fallback.found);
+  EXPECT_NE(fallback.text.find("No CHANGES.txt notes file was bundled"),
+            std::string::npos);
 }
 
 }  // namespace

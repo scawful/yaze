@@ -172,6 +172,56 @@ add_custom_target(yaze_build_commit
   VERBATIM
 )
 
+# Separate compile-time build identity (kept independent of CPack PROJECT_VERSION)
+if(DEFINED ENV{YAZE_GIT_SHA} AND NOT "$ENV{YAZE_GIT_SHA}" STREQUAL "")
+  set(YAZE_GIT_SHA "$ENV{YAZE_GIT_SHA}")
+elseif(NOT DEFINED YAZE_GIT_SHA OR "${YAZE_GIT_SHA}" STREQUAL "")
+  if(GIT_EXECUTABLE)
+    execute_process(
+      COMMAND ${GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse --short=9 HEAD
+      OUTPUT_VARIABLE _yaze_git_short_sha
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+      RESULT_VARIABLE _yaze_git_sha_rc
+    )
+    if(_yaze_git_sha_rc EQUAL 0 AND NOT "${_yaze_git_short_sha}" STREQUAL "")
+      set(YAZE_GIT_SHA "${_yaze_git_short_sha}")
+    endif()
+  endif()
+endif()
+if(NOT DEFINED YAZE_GIT_SHA OR "${YAZE_GIT_SHA}" STREQUAL "")
+  set(YAZE_GIT_SHA "unknown")
+endif()
+string(REPLACE "\"" "" YAZE_GIT_SHA "${YAZE_GIT_SHA}")
+
+if(DEFINED ENV{YAZE_BUILD_CHANNEL} AND NOT "$ENV{YAZE_BUILD_CHANNEL}" STREQUAL "")
+  set(YAZE_BUILD_CHANNEL "$ENV{YAZE_BUILD_CHANNEL}")
+elseif(NOT DEFINED YAZE_BUILD_CHANNEL OR "${YAZE_BUILD_CHANNEL}" STREQUAL "")
+  if(DEFINED YAZE_VERSION_SUFFIX AND NOT "${YAZE_VERSION_SUFFIX}" STREQUAL "")
+    string(REGEX REPLACE "^[-_+.]+" "" _yaze_suffix_channel "${YAZE_VERSION_SUFFIX}")
+    if(NOT "${_yaze_suffix_channel}" STREQUAL "")
+      set(YAZE_BUILD_CHANNEL "${_yaze_suffix_channel}")
+    endif()
+  endif()
+endif()
+if(NOT DEFINED YAZE_BUILD_CHANNEL OR "${YAZE_BUILD_CHANNEL}" STREQUAL "")
+  set(YAZE_BUILD_CHANNEL "dev")
+endif()
+string(REPLACE "\"" "" YAZE_BUILD_CHANNEL "${YAZE_BUILD_CHANNEL}")
+
+if(DEFINED ENV{YAZE_BUILD_TIMESTAMP} AND NOT "$ENV{YAZE_BUILD_TIMESTAMP}" STREQUAL "")
+  set(YAZE_BUILD_TIMESTAMP "$ENV{YAZE_BUILD_TIMESTAMP}")
+elseif(NOT DEFINED YAZE_BUILD_TIMESTAMP OR "${YAZE_BUILD_TIMESTAMP}" STREQUAL "")
+  string(TIMESTAMP YAZE_BUILD_TIMESTAMP "%Y-%m-%dT%H:%M:%SZ" UTC)
+endif()
+string(REPLACE "\"" "" YAZE_BUILD_TIMESTAMP "${YAZE_BUILD_TIMESTAMP}")
+
+add_compile_definitions(
+  YAZE_GIT_SHA="${YAZE_GIT_SHA}"
+  YAZE_BUILD_CHANNEL="${YAZE_BUILD_CHANNEL}"
+  YAZE_BUILD_TIMESTAMP="${YAZE_BUILD_TIMESTAMP}"
+)
+
 # Output directories
 include(GNUInstallDirs)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})

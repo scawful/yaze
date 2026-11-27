@@ -23,6 +23,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "util/build_identity.h"
 #include "util/file_util.h"
 #include "util/hex.h"
 #include "util/ui_thread_queue.h"
@@ -328,8 +329,15 @@ void PopupManager::DrawStatusPopup() {
 }
 
 void PopupManager::DrawAboutPopup() {
-  Text(tr("Yet Another Zelda3 Editor - v%s"),
-       editor_manager_->version().c_str());
+  const auto build = util::ResolveBuildIdentity();
+  std::string version_str = build.version;
+  if (editor_manager_ && !editor_manager_->version().empty()) {
+    version_str = editor_manager_->version();
+  }
+  Text(tr("Yet Another Zelda3 Editor - v%s"), version_str.c_str());
+  ImGui::TextDisabled("Build: %s", build.FormatSummary().c_str());
+  Text(tr("Commit: %s | Channel: %s | Built: %s"), build.git_sha.c_str(),
+       build.channel.c_str(), build.built_at.c_str());
   Text(tr("Written by: scawful"));
   Spacing();
   Text(tr("Special Thanks: Zarby89, JaredBrian"));
@@ -1055,7 +1063,9 @@ void PopupManager::DrawManageProjectPopup() {
 }
 
 void PopupManager::DrawGettingStartedPopup() {
+  const auto build = util::ResolveBuildIdentity();
   TextWrapped(tr("Welcome to YAZE v%s!"), YAZE_VERSION_STRING);
+  ImGui::TextDisabled("%s", build.FormatSummary().c_str());
   TextWrapped(tr(
       "YAZE lets you modify 'The Legend of Zelda: A Link to the Past' (US or "
       "JP) ROMs with modern tooling."));
@@ -1172,56 +1182,32 @@ void PopupManager::DrawContributingPopup() {
 }
 
 void PopupManager::DrawWhatsNewPopup() {
-  TextWrapped(tr("What's New in YAZE v%s"), YAZE_VERSION_STRING);
+  const auto build = util::ResolveBuildIdentity();
+  const auto changelog = util::ReadBuildChangelog();
+
+  TextWrapped(tr("What's New in YAZE %s"), build.VersionWithSha().c_str());
+  ImGui::TextDisabled("Channel: %s | Built: %s", build.channel.c_str(),
+                      build.built_at.c_str());
+  if (changelog.found && !changelog.source_path.empty()) {
+    ImGui::TextDisabled("Notes: %s", changelog.source_path.c_str());
+  }
   Spacing();
+  Separator();
 
-  if (CollapsingHeader(
-          absl::StrFormat("%s User Interface & Theming", ICON_MD_PALETTE)
-              .c_str(),
-          ImGuiTreeNodeFlags_DefaultOpen)) {
-    BulletText(
-        tr("Feature status/persistence summaries across desktop/CLI/web"));
-    BulletText(tr("Shortcut/help panels now match configured keybindings"));
-    BulletText(tr("Refined onboarding tips and error messaging"));
-    BulletText(tr("Help text refreshed across desktop, CLI, and web"));
+  if (ImGui::BeginChild("##WhatsNewChanges",
+                        ImVec2(0.0f, ::yaze::gui::ScaledPx(220.0f)), true)) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(changelog.text.c_str());
+    ImGui::PopTextWrapPos();
   }
-
-  if (CollapsingHeader(
-          absl::StrFormat("%s Development & Build System", ICON_MD_BUILD)
-              .c_str(),
-          ImGuiTreeNodeFlags_DefaultOpen)) {
-    BulletText(tr("Asar 65816 assembler integration for ROM patching"));
-    BulletText(tr("z3ed CLI + TUI for scripting, test/doctor, and automation"));
-    BulletText(tr("Modern CMake presets for desktop, AI, and web builds"));
-    BulletText(tr("Unified version + storage references for 0.5.1"));
-  }
-
-  if (CollapsingHeader(
-          absl::StrFormat("%s Core Improvements", ICON_MD_SETTINGS).c_str())) {
-    BulletText(tr("Improved project metadata + .yaze storage alignment"));
-    BulletText(tr("Stronger error reporting and status feedback"));
-    BulletText(tr("Performance and stability improvements across editors"));
-    BulletText(tr("Expanded logging and diagnostics tooling"));
-  }
-
-  if (CollapsingHeader(
-          absl::StrFormat("%s Editor Features", ICON_MD_EDIT).c_str())) {
-    BulletText(tr("Music editor updates with SPC parsing/playback"));
-    BulletText(
-        tr("AI agent-assisted editing workflows (multi-provider + vision)"));
-    BulletText(tr("Expanded overworld/dungeon tooling and palette accuracy"));
-    BulletText(tr("Web/WASM preview with collaboration hooks"));
-  }
+  ImGui::EndChild();
 
   Spacing();
-  if (Button(
-          absl::StrFormat("%s View Release Notes", ICON_MD_DESCRIPTION).c_str(),
-          ImVec2(-1, 30))) {
-    // Close this popup and show theme settings
-    Hide(PopupID::kWhatsNew);
-    // Could trigger release notes panel opening here
+  if (Button(absl::StrFormat("%s Copy Build ID", ICON_MD_CONTENT_COPY).c_str(),
+             ::yaze::gui::DefaultModalSize())) {
+    ImGui::SetClipboardText(build.FormatSummary().c_str());
   }
-
+  ImGui::SameLine();
   if (Button(tr("Close"), ::yaze::gui::DefaultModalSize())) {
     Hide(PopupID::kWhatsNew);
   }

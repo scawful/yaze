@@ -10,6 +10,7 @@
 #include "app/editor/core/editor_context.h"
 #include "app/editor/events/ui_events.h"
 #include "app/editor/system/project_workflow_status.h"
+#include "util/build_identity.h"
 
 namespace yaze {
 
@@ -319,9 +320,23 @@ class StatusBar {
   static constexpr float kStatusBarHeight = 24.0f;
   static constexpr float kStatusBarTouchHeight = 44.0f;
 
+  // Build identity chip and "This build" popover controls (useful in tests).
+  void SetBuildIdentityOptions(util::BuildIdentityOptions options) {
+    build_identity_options_ = std::move(options);
+    build_identity_loaded_ = false;
+  }
+  void OpenThisBuildPopover() { request_this_build_popover_ = true; }
+  bool IsThisBuildPopoverOpen() const { return this_build_popover_open_; }
+  const util::BuildIdentity& resolved_build_identity() {
+    EnsureBuildIdentityLoaded();
+    return build_identity_;
+  }
+
  private:
   void HandleStatusUpdate(const StatusUpdateEvent& event);
 
+  void EnsureBuildIdentityLoaded();
+  void RefreshBuildChangelog();
   void DrawRootWorkspaceSwitcherSegment(float button_pad_x, float button_pad_y);
   void DrawRomSegment();
   void DrawSessionSegment();
@@ -334,6 +349,9 @@ class StatusBar {
   void DrawModeSegment();
   void DrawAgentSegment(float button_pad_x, float button_pad_y);
   void DrawUiAnnotateSegment(float button_pad_x, float button_pad_y);
+  void DrawBuildIdentityChip(float button_pad_x, float button_pad_y);
+  void DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
+                            float anchor_max_x, float anchor_max_y);
   void DrawProjectWorkflowSegment(const ProjectWorkflowStatus& status,
                                   const char* default_icon);
   void DrawCustomSegments();
@@ -411,6 +429,19 @@ class StatusBar {
 
   ProjectWorkflowStatus build_status_;
   ProjectWorkflowStatus run_status_;
+
+  // Build identity chip & "This build" popover state
+  util::BuildIdentityOptions build_identity_options_;
+  util::BuildIdentity build_identity_;
+  util::BuildChangelog build_changelog_;
+  bool build_identity_loaded_ = false;
+  bool build_changelog_loaded_ = false;
+  bool request_this_build_popover_ = false;
+  bool this_build_popover_open_ = false;
+  float this_build_chip_min_x_ = 0.0f;
+  float this_build_chip_min_y_ = 0.0f;
+  float this_build_chip_max_x_ = 0.0f;
+  float this_build_chip_max_y_ = 0.0f;
 };
 
 }  // namespace editor
