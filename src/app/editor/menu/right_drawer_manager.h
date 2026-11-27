@@ -89,6 +89,11 @@ class RightDrawerManager {
     agent_ui_ = controller;
   }
   void SetProposalDrawer(ProposalDrawer* drawer) { proposal_drawer_ = drawer; }
+  // Proposals have one review list: the Proposal Inbox window. While a
+  // redirect is set, opening the retired Proposals drawer calls it instead.
+  void SetProposalsRedirect(std::function<void()> redirect) {
+    proposals_redirect_ = std::move(redirect);
+  }
   void SetSettingsPanel(SettingsPanel* panel) { settings_panel_ = panel; }
   // Supplies a SettingsPanel when the drawer opens with none bound, which
   // happens on the Welcome screen before any session exists. EditorManager
@@ -377,6 +382,7 @@ class RightDrawerManager {
   // Component references (not owned)
   AgentUiController* agent_ui_ = nullptr;
   ProposalDrawer* proposal_drawer_ = nullptr;
+  std::function<void()> proposals_redirect_;
   SettingsPanel* settings_panel_ = nullptr;
   std::function<SettingsPanel*()> settings_panel_provider_;
   ShortcutManager* shortcut_manager_ = nullptr;

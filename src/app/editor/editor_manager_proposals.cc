@@ -18,6 +18,10 @@
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 
+#ifndef __EMSCRIPTEN__
+#include "app/net/network_factory.h"
+#endif
+
 #include "app/application.h"
 #include "app/editor/shell/windows/proposal_workspace_panel.h"
 #include "app/editor/sprite/actor_review.h"
@@ -32,6 +36,39 @@
 
 namespace yaze::editor {
 namespace {
+// The planning board speaks plain HTTP on localhost. Every failure to reach it
+// is reported as kUnavailable so the inbox falls back to the local queue; a
+// board that answers with an error keeps its own message.
+core::ReviewHttpTransport MakePlanningBoardTransport() {
+#ifdef __EMSCRIPTEN__
+  return {};
+#else
+  return [](std::string_view method, const std::string& url,
+            const std::string& body) -> absl::StatusOr<std::string> {
+    auto client = net::CreateHttpClient();
+    if (!client)
+      return absl::UnavailableError("No HTTP client is available.");
+    const bool post = method == "POST";
+    client->SetTimeout(post ? 10 : 2);
+    auto response =
+        post ? client->Post(url, body, {{"Content-Type", "application/json"}})
+             : client->Get(url);
+    if (!response.ok())
+      return absl::UnavailableError(response.status().message());
+    if (!response->IsSuccess()) {
+      const auto doc = nlohmann::json::parse(response->body, nullptr, false);
+      std::string message =
+          doc.is_object() && doc.contains("error") && doc["error"].is_string()
+              ? doc["error"].get<std::string>()
+              : absl::StrFormat("The planning board answered HTTP %d.",
+                                response->status_code);
+      return absl::FailedPreconditionError(message);
+    }
+    return std::move(response->body);
+  };
+#endif
+}
+
 AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
   AppConfig config;
   config.startup_editor =
@@ -625,6 +662,7 @@ void EditorManager::InitializeProposalWorkspace() {
             std::string_view(reinterpret_cast<const char*>(session->rom.data()),
                              session->rom.size()));
       },
+      .board_http = MakePlanningBoardTransport(),
   });
   proposal_inbox_ = inbox.get();
   window_manager_.RegisterWindowContent(std::move(inbox));

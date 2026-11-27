@@ -7,9 +7,12 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -61,6 +64,19 @@
 #include "nlohmann/json.hpp"
 
 namespace yaze::editor {
+
+namespace {
+// The Proposal Inbox reads the planning board when one answers on localhost.
+// Keep these tests on the local queue; the board tests set their own URL.
+void SetPlanningBoardUrl(const char* value) {
+#ifdef _WIN32
+  _putenv_s("YAZE_PLANNING_BOARD_URL", value);
+#else
+  setenv("YAZE_PLANNING_BOARD_URL", value, 1);
+#endif
+}
+const bool kPlanningBoardOff = (SetPlanningBoardUrl("off"), true);
+}  // namespace
 
 struct ProposalInboxPanelTestPeer {
   using Action = ProposalInboxPanel::Action;
@@ -6298,6 +6314,115 @@ TEST_F(EditorControlRomSwapTest,
   EXPECT_FALSE(manager_->HasPendingUnsavedSessionAction());
 }
 
+struct BoardState {
+  std::mutex mutex;
+  std::string list;
+  std::vector<std::string> posts;  // "<url> <body>"
+  bool offline = false;
+};
+
+core::ReviewHttpTransport MockBoard(const std::shared_ptr<BoardState>& state) {
+  return [state](std::string_view method, const std::string& url,
+                 const std::string& body) -> absl::StatusOr<std::string> {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->offline)
+      return absl::UnavailableError("connection refused");
+    if (method == "POST") {
+      state->posts.push_back(url + " " + body);
+      return std::string(R"({"ok": true})");
+    }
+    return state->list;
+  };
+}
+
+// Pumps the panel until the async board fetch settles.
+template <typename Done>
+bool PollUntil(ProposalInboxPanel& panel, const project::YazeProject& project,
+               Done done) {
+  for (int i = 0; i < 300; ++i) {
+    ProposalInboxPanelTestPeer::ExpirePoll(panel);
+    panel.Poll(&project);
+    if (done())
+      return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxCountsATwinOnceAndApprovesThroughTheBoard) {
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  const auto path = temp_dir_.path / "packet.json";
+  nlohmann::json bytes = {
+      {"schema", "yaze.overworld_live_proposal.v1"},
+      {"id", "shore"},
+      {"title", "Shore"},
+      {"map_id", 0},
+      {"cells", {{{"x", 2}, {"y", 8}, {"expected", 1}, {"proposed", 2}}}}};
+  std::ofstream(path) << bytes.dump();
+  auto offered = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  auto board = std::make_shared<BoardState>();
+  board->list = R"json({
+    "schema": "yaze.review_item_list.v2", "waiting": 2,
+    "items": [
+      {"id": "shore-board", "board_id": "shore-board", "title": "Shore",
+       "state": "waiting", "waiting": true, "proposal_ids": ["shore"],
+       "primary_proposal_id": "shore", "changes": ["map $00 shore"]},
+      {"id": "board-only", "board_id": "board-only", "title": "Board only",
+       "state": "waiting", "waiting": true, "proposal_ids": []}]})json";
+  SetPlanningBoardUrl("http://127.0.0.1:55260");
+  const absl::Cleanup board_off = [] {
+    SetPlanningBoardUrl("off");
+  };
+  ProposalInboxPanel::Actions actions;
+  actions.board_http = MockBoard(board);
+  ProposalInboxPanel panel(std::move(actions));
+  panel.Poll(&project, true);
+  ASSERT_TRUE(
+      PollUntil(panel, project, [&] { return panel.board_connected(); }));
+  // The queue row and its board twin are one waiting item; the board-only
+  // item is the second.
+  EXPECT_EQ(panel.pending_count(), 2);
+
+  // Approve routes to the board's verdict API, not the local ledger.
+  using Action = ProposalInboxPanelTestPeer::Action;
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(panel, *offered, Action::kApprove));
+  {
+    std::lock_guard<std::mutex> lock(board->mutex);
+    ASSERT_EQ(board->posts.size(), 1u);
+    EXPECT_EQ(board->posts[0],
+              "http://127.0.0.1:55260/api/review-items/shore-board/decide "
+              R"({"decision":"approve"})");
+  }
+  EXPECT_FALSE(core::LoadProposalMergeDecisions(directory)->count(
+      std::make_tuple(offered->kind, offered->id, offered->revision,
+                      offered->revision_sha256)));
+
+  // An unreachable board falls back to the local queue without an error.
+  {
+    std::lock_guard<std::mutex> lock(board->mutex);
+    board->offline = true;
+  }
+  panel.Poll(&project, true);
+  ASSERT_TRUE(
+      PollUntil(panel, project, [&] { return !panel.board_connected(); }));
+  EXPECT_EQ(panel.pending_count(), 1);
+}
+
+TEST_F(EditorControlRomSwapTest, ProposalsDrawerOpensTheProposalInbox) {
+  auto* drawers = manager_->right_drawer_manager();
+  ASSERT_NE(drawers, nullptr);
+  drawers->OpenDrawer(RightDrawerManager::DrawerType::kProposals);
+  EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  // No second review list: the retired drawer never becomes active.
+  EXPECT_NE(drawers->GetActiveDrawer(),
+            RightDrawerManager::DrawerType::kProposals);
+}
+
 TEST_F(EditorControlRomSwapTest,
        ProposalInboxTracksQuietOffersAndHistoryWithoutNavigation) {
   using Action = ProposalInboxPanelTestPeer::Action;
@@ -6457,7 +6582,7 @@ TEST_F(EditorControlRomSwapTest,
       whole->id.c_str(), 0, ImHashStr(whole->kind.c_str(), 0, detail->ID));
   const auto decision_file = core::ProposalMergeDecisionFile(dir);
   EXPECT_FALSE(std::filesystem::exists(decision_file));
-  ImGui::ActivateItemByID(ImHashStr("Approve for merge", 0, whole_seed));
+  ImGui::ActivateItemByID(ImHashStr("Accept", 0, whole_seed));
   draw();
   auto decisions = core::LoadProposalMergeDecisions(dir);
   ASSERT_TRUE(decisions.ok());

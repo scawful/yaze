@@ -1086,4 +1086,339 @@ ProposalQueueEntryHealth InspectProposalQueueEntryHealth(
   return health;
 }
 
+namespace {
+
+std::string JsonString(const json& object, const char* key) {
+  if (!object.is_object())
+    return {};
+  const auto it = object.find(key);
+  return it != object.end() && it->is_string() ? it->get<std::string>()
+                                               : std::string();
+}
+
+bool JsonBool(const json& object, const char* key) {
+  if (!object.is_object())
+    return false;
+  const auto it = object.find(key);
+  return it != object.end() && it->is_boolean() && it->get<bool>();
+}
+
+int JsonInt(const json& object, const char* key) {
+  if (!object.is_object())
+    return 0;
+  const auto it = object.find(key);
+  return it != object.end() && it->is_number_integer() ? it->get<int>() : 0;
+}
+
+std::vector<std::string> JsonStrings(const json& object, const char* key) {
+  std::vector<std::string> out;
+  if (!object.is_object())
+    return out;
+  const auto it = object.find(key);
+  if (it == object.end() || !it->is_array())
+    return out;
+  for (const auto& value : *it) {
+    if (value.is_string())
+      out.push_back(value.get<std::string>());
+  }
+  return out;
+}
+
+std::string TrimTrailingSlashes(std::string_view url) {
+  while (!url.empty() && url.back() == '/')
+    url.remove_suffix(1);
+  return std::string(url);
+}
+
+std::string PercentEncode(std::string_view text) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  for (const unsigned char c : text) {
+    if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 0xF]);
+    }
+  }
+  return out;
+}
+
+BoardReviewItem ParseBoardReviewItem(const json& raw) {
+  BoardReviewItem item;
+  item.id = JsonString(raw, "id");
+  item.board_id = JsonString(raw, "board_id");
+  item.title = JsonString(raw, "title");
+  item.author = JsonString(raw, "author");
+  item.group = JsonString(raw, "group");
+  item.priority = JsonString(raw, "priority");
+  item.state = JsonString(raw, "state");
+  item.verdict_status = JsonString(raw, "verdict_status");
+  item.tldr = JsonString(raw, "tldr");
+  item.ask = JsonString(raw, "ask");
+  item.updated_at = JsonString(raw, "updated_at");
+  item.primary_proposal_id = JsonString(raw, "primary_proposal_id");
+  item.changes = JsonStrings(raw, "changes");
+  item.proposal_ids = JsonStrings(raw, "proposal_ids");
+  item.waiting = JsonBool(raw, "waiting");
+  item.needs_re_review = JsonBool(raw, "needs_re_review");
+  if (const auto it = raw.find("rom_diff"); it != raw.end()) {
+    item.baseline_sha256 = JsonString(*it, "baseline_sha256");
+    item.candidate_sha256 = JsonString(*it, "candidate_sha256");
+    item.stale_vs_live = JsonBool(*it, "stale_vs_live");
+  }
+  return item;
+}
+
+std::string ReviewBoardIdOf(const ProposalQueueEntry& entry) {
+  if (entry.extra_json.empty())
+    return {};
+  return JsonString(ParseExtraObjectLenient(entry.extra_json),
+                    "review_board_id");
+}
+
+bool LocalIsHistory(ProposalQueueState state) {
+  return state == ProposalQueueState::kApplied ||
+         state == ProposalQueueState::kLanded ||
+         state == ProposalQueueState::kDismissed;
+}
+
+ReviewGroup GroupForBoardItem(const BoardReviewItem& item) {
+  if (item.waiting)
+    return ReviewGroup::kWaiting;
+  if (item.state == "later")
+    return ReviewGroup::kLater;
+  if (item.state == "applied" || item.state == "decided")
+    return ReviewGroup::kLanded;
+  if (item.state == "dismissed" || item.verdict_status == "needs_changes")
+    return ReviewGroup::kSentBack;
+  return ReviewGroup::kArchived;
+}
+
+ReviewGroup GroupForLocal(ProposalQueueState state) {
+  switch (state) {
+    case ProposalQueueState::kQueued:
+    case ProposalQueueState::kInReview:
+      return ReviewGroup::kWaiting;
+    case ProposalQueueState::kLater:
+      return ReviewGroup::kLater;
+    case ProposalQueueState::kApplied:
+    case ProposalQueueState::kLanded:
+      return ReviewGroup::kLanded;
+    case ProposalQueueState::kDismissed:
+      return ReviewGroup::kSentBack;
+  }
+  return ReviewGroup::kWaiting;
+}
+
+}  // namespace
+
+std::string PlanningBoardBaseUrl() {
+  const char* raw = std::getenv("YAZE_PLANNING_BOARD_URL");
+  std::string url =
+      raw ? std::string(absl::StripAsciiWhitespace(raw)) : std::string();
+  if (url.empty())
+    return "http://127.0.0.1:55260";
+  const std::string lowered = absl::AsciiStrToLower(url);
+  if (lowered == "off" || lowered == "none" || lowered == "0")
+    return {};
+  return TrimTrailingSlashes(url);
+}
+
+absl::StatusOr<BoardReviewList> ParseBoardReviewList(std::string_view text) {
+  const json doc = json::parse(text, nullptr, false);
+  if (!doc.is_object())
+    return absl::InvalidArgumentError("Review list is not a JSON object.");
+  const auto items = doc.find("items");
+  if (items == doc.end() || !items->is_array())
+    return absl::InvalidArgumentError("Review list has no items array.");
+  BoardReviewList list;
+  list.items.reserve(items->size());
+  for (const auto& raw : *items) {
+    if (!raw.is_object())
+      continue;
+    auto item = ParseBoardReviewItem(raw);
+    if (item.id.empty())
+      continue;
+    list.items.push_back(std::move(item));
+  }
+  list.waiting = JsonInt(doc, "waiting");
+  list.deferred = JsonInt(doc, "deferred");
+  list.live_rom_sha256 = JsonString(doc, "live_rom_sha256");
+  return list;
+}
+
+absl::StatusOr<BoardReviewList> FetchBoardReviewList(
+    const ReviewHttpTransport& http, std::string_view base_url) {
+  if (!http || base_url.empty())
+    return absl::UnavailableError("Planning board is not configured.");
+  auto body =
+      http("GET", TrimTrailingSlashes(base_url) + "/api/review-items", "");
+  if (!body.ok())
+    return body.status();
+  return ParseBoardReviewList(*body);
+}
+
+const char* BoardDecisionName(BoardDecision decision) {
+  switch (decision) {
+    case BoardDecision::kApprove:
+      return "approve";
+    case BoardDecision::kNeedsChanges:
+      return "needs_changes";
+    case BoardDecision::kLater:
+      return "later";
+    case BoardDecision::kReopen:
+      return "reopen";
+  }
+  return "approve";
+}
+
+std::string BuildBoardDecisionBody(BoardDecision decision,
+                                   std::string_view comment) {
+  json body = {{"decision", BoardDecisionName(decision)}};
+  const std::string note(absl::StripAsciiWhitespace(comment));
+  if (!note.empty())
+    body["comment"] = note;
+  return body.dump();
+}
+
+std::string BoardDecisionUrl(std::string_view base_url,
+                             std::string_view item_id) {
+  return TrimTrailingSlashes(base_url) + "/api/review-items/" +
+         PercentEncode(item_id) + "/decide";
+}
+
+absl::Status SubmitBoardDecision(const ReviewHttpTransport& http,
+                                 std::string_view base_url,
+                                 std::string_view item_id,
+                                 BoardDecision decision,
+                                 std::string_view comment) {
+  if (!http || base_url.empty())
+    return absl::UnavailableError("Planning board is not configured.");
+  if (item_id.empty())
+    return absl::InvalidArgumentError("Review item has no id.");
+  if (decision == BoardDecision::kNeedsChanges &&
+      absl::StripAsciiWhitespace(comment).empty()) {
+    return absl::InvalidArgumentError(
+        "Add a note to the agent before sending changes back.");
+  }
+  auto response = http("POST", BoardDecisionUrl(base_url, item_id),
+                       BuildBoardDecisionBody(decision, comment));
+  if (!response.ok())
+    return response.status();
+  const json doc = json::parse(*response, nullptr, false);
+  if (doc.is_object()) {
+    if (const auto error = doc.find("error");
+        error != doc.end() && error->is_string()) {
+      return absl::FailedPreconditionError(error->get<std::string>());
+    }
+    if (const auto ok = doc.find("ok");
+        ok != doc.end() && ok->is_boolean() && !ok->get<bool>()) {
+      return absl::FailedPreconditionError(
+          "The planning board did not record the decision.");
+    }
+  }
+  return absl::OkStatus();
+}
+
+const char* ReviewGroupName(ReviewGroup group) {
+  switch (group) {
+    case ReviewGroup::kWaiting:
+      return "Waiting";
+    case ReviewGroup::kLater:
+      return "Later";
+    case ReviewGroup::kLanded:
+      return "Landed";
+    case ReviewGroup::kSentBack:
+      return "Sent back";
+    case ReviewGroup::kArchived:
+      return "Archived";
+  }
+  return "";
+}
+
+ReviewList ReconcileReviewList(const std::vector<ProposalQueueEntry>& local,
+                               const BoardReviewList* board) {
+  ReviewList out;
+  out.board_connected = board != nullptr;
+  std::unordered_map<std::string, size_t> item_for_key;
+  std::vector<std::vector<size_t>> locals_for_item;
+  if (board) {
+    locals_for_item.resize(board->items.size());
+    for (size_t i = 0; i < board->items.size(); ++i) {
+      const auto& item = board->items[i];
+      for (const auto* key :
+           {&item.id, &item.board_id, &item.primary_proposal_id}) {
+        if (!key->empty())
+          item_for_key.emplace(*key, i);
+      }
+      for (const auto& pid : item.proposal_ids) {
+        if (!pid.empty())
+          item_for_key.emplace(pid, i);
+      }
+    }
+  }
+  std::vector<size_t> local_only;
+  for (size_t j = 0; j < local.size(); ++j) {
+    const auto& entry = local[j];
+    auto found = item_for_key.find(entry.id);
+    if (found == item_for_key.end()) {
+      const std::string twin = ReviewBoardIdOf(entry);
+      if (!twin.empty())
+        found = item_for_key.find(twin);
+    }
+    if (found == item_for_key.end())
+      local_only.push_back(j);
+    else
+      locals_for_item[found->second].push_back(j);
+  }
+  if (board) {
+    for (size_t i = 0; i < board->items.size(); ++i) {
+      const auto& item = board->items[i];
+      ReviewRow row;
+      row.board = item;
+      const auto& linked = locals_for_item[i];
+      row.linked_local = static_cast<int>(linked.size());
+      for (size_t j : linked)
+        row.local_keys.emplace_back(local[j].kind, local[j].id);
+      const ProposalQueueEntry* primary = nullptr;
+      for (size_t j : linked) {
+        if (local[j].id == item.primary_proposal_id) {
+          primary = &local[j];
+          break;
+        }
+      }
+      for (size_t j : linked) {
+        if (primary)
+          break;
+        if (!LocalIsHistory(local[j].state))
+          primary = &local[j];
+      }
+      if (!primary && !linked.empty())
+        primary = &local[linked.front()];
+      if (primary)
+        row.local = *primary;
+      row.group = GroupForBoardItem(item);
+      row.waiting = item.waiting;
+      if (row.waiting)
+        ++out.waiting;
+      out.rows.push_back(std::move(row));
+    }
+  }
+  for (size_t j : local_only) {
+    ReviewRow row;
+    row.local = local[j];
+    row.linked_local = 1;
+    row.local_keys.emplace_back(local[j].kind, local[j].id);
+    row.group = GroupForLocal(local[j].state);
+    row.waiting = local[j].state == ProposalQueueState::kQueued ||
+                  local[j].state == ProposalQueueState::kLater;
+    if (row.waiting)
+      ++out.waiting;
+    out.rows.push_back(std::move(row));
+  }
+  return out;
+}
+
 }  // namespace yaze::core

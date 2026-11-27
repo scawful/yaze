@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,6 +29,9 @@ class ProposalInboxPanel : public WindowContent {
     std::function<absl::Status(const Entry&)> apply;
     std::function<std::string()> baseline;
     std::function<std::string()> active_rom_sha256;
+    // Reaches the planning board (GET/POST). Null keeps the inbox on the local
+    // queue; kUnavailable from it means the board is offline.
+    core::ReviewHttpTransport board_http;
   };
 
   explicit ProposalInboxPanel(Actions actions) : actions_(std::move(actions)) {}
@@ -54,17 +58,29 @@ class ProposalInboxPanel : public WindowContent {
 
   void Poll(const project::YazeProject* project, bool force = false);
   absl::Status SelectRevision(const Entry& entry);
+  // The one waiting count: the board's waiting items plus queue rows it does
+  // not know. Without a reachable board it is the local queue alone.
   int pending_count() const { return pending_count_; }
+  bool board_connected() const { return board_.has_value(); }
   void Draw(bool* open) override;
 
  private:
   friend struct ProposalInboxPanelTestPeer;
+  using ReviewRow = core::ReviewRow;
+  using Group = core::ReviewGroup;
   void Reload();
+  void Rebuild();
   void RefreshHealth();
-  core::ProposalQueueEntryHealth HealthFor(const Entry& row) const;
-  void DrawRow(const Entry& row);
-  void DrawDetails(const Entry& row);
-  bool MatchesFilter(const Entry& row) const;
+  bool PollBoardResult();
+  void StartBoardFetch(bool force);
+  core::ProposalQueueEntryHealth HealthFor(const ReviewRow& row) const;
+  void DrawRow(const ReviewRow& row);
+  void DrawDetails(const ReviewRow& row);
+  void DrawChanges(const ReviewRow& row);
+  void DrawBoardStatus();
+  bool MatchesFilter(const ReviewRow& row) const;
+  bool RowIsSelected(const ReviewRow& row) const;
+  void SelectRow(const ReviewRow& row);
   void DrawAddRom();
   enum class Action {
     kOpen,
@@ -74,12 +90,16 @@ class ProposalInboxPanel : public WindowContent {
     kWithdraw,
     kLater,
     kDismiss,
-    kRestore
+    kRestore,
+    kSendBack
   };
   struct Request {
     Entry entry;
     Action action;
     std::optional<Entry> from_draft = std::nullopt;
+    // Set for decisions that go straight to the board's verdict API.
+    std::string board_item_id = {};
+    std::string note = {};
   };
   std::optional<Request> requested_;
   static const Entry* ComparisonForDraft(const Entry& draft,
@@ -89,6 +109,11 @@ class ProposalInboxPanel : public WindowContent {
   void RunAction(const Entry& row, Action action,
                  const Entry* from_draft = nullptr);
   void ChangeState(const Entry& row, State state);
+  void RunBoardAction(const Request& request);
+  absl::Status DecideOnBoard(const std::string& item_id,
+                             core::BoardDecision decision,
+                             const std::string& note);
+  const ReviewRow* ReviewRowForLocal(const Entry& entry) const;
 
   ProposalPreview preview_;
   Actions actions_;
@@ -99,12 +124,20 @@ class ProposalInboxPanel : public WindowContent {
   std::string decision_error_;
   std::chrono::steady_clock::time_point next_check_{};
   std::vector<Entry> rows_;
+  core::ReviewList review_;
   std::vector<core::ProposalQueueEntryHealth> row_health_;
+  std::optional<core::BoardReviewList> board_;
+  std::future<absl::StatusOr<core::BoardReviewList>> board_fetch_;
+  std::chrono::steady_clock::time_point next_board_fetch_{};
+  std::string board_error_;
+  bool board_offline_ = false;
+  bool board_refresh_requested_ = false;
+  std::string note_, note_owner_;
+  bool group_open_[5] = {true, false, false, false, false};
   std::string active_rom_sha256_;
   std::string selected_kind_, selected_id_, search_, load_error_, action_error_;
   int pending_count_ = 0;
   bool history_ = false;
-  std::optional<bool> requested_history_;
   bool reveal_selection_ = false;
   bool waiting_for_dock_ = false;
   bool refresh_requested_ = false;
