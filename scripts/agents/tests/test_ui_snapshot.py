@@ -2,9 +2,13 @@
 """ui_snapshot.py pieces that need no macOS desktop or yaze build."""
 
 import importlib.util
+import io
+import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "ui_snapshot.py"
 SPEC = importlib.util.spec_from_file_location("ui_snapshot", MODULE_PATH)
@@ -179,6 +183,92 @@ class DefaultYazeTest(unittest.TestCase):
     def test_candidate_order_starts_with_mac_ui(self):
         presets = [p.parts[-4] for p in snap.YAZE_CANDIDATES]
         self.assertEqual(presets, ["mac-ui", "mac-main", "mac-ai"])
+
+
+class FastFailGuardsTest(unittest.TestCase):
+    def _make_bundle(self, root):
+        bundle = root / "P.yazeproj"
+        bundle.mkdir(parents=True)
+        (bundle / "project.yaze").write_text(PROJECT)
+        (bundle / "rom").write_bytes(b"\x00" * 64)
+        return bundle
+
+    def _make_exec(self, path, body):
+        path.write_text(body)
+        path.chmod(0o755)
+        return path
+
+    def test_missing_snapshot_plan_runner_fails_fast_with_exit_2(self):
+        with tempfile.TemporaryDirectory() as root_str:
+            root = Path(root_str)
+            bundle = self._make_bundle(root)
+            exe = self._make_exec(root / "yaze", "#!/bin/sh\nsleep 60\n")
+            self.assertFalse(snap.supports_ui_snapshot_plan(exe))
+            err = io.StringIO()
+            with mock.patch.object(snap.sys, "platform", "darwin"), \
+                 mock.patch.object(sys, "stderr", err):
+                rc = snap.main(["--yaze", str(exe), "--project", str(bundle),
+                                "--out", str(root / "out")])
+            self.assertEqual(rc, 2)
+            self.assertIn("YAZE_UI_SNAPSHOT_PLAN", err.getvalue())
+
+    def test_detect_yaze_log_failure_matches_open_errors(self):
+        with tempfile.TemporaryDirectory() as root_str:
+            log = Path(root_str) / "yaze.log"
+            log.write_text("[INFO] Booting service\n[ERROR] Ready\n")
+            self.assertIsNone(snap.detect_yaze_log_failure(log))
+            log.write_text(
+                "[INFO] Booting\n[ERROR] Discarded provisional session 0 after failed open\n")
+            self.assertIn("Discarded provisional session",
+                          snap.detect_yaze_log_failure(log))
+            log.write_text(
+                "[ERROR] FAILED_PRECONDITION: ROM could not be opened\n")
+            self.assertIn("FAILED_PRECONDITION",
+                          snap.detect_yaze_log_failure(log))
+
+    def test_yaze_log_failure_fails_fast_with_exit_2_without_timeout_hang(self):
+        for marker in ("Discarded provisional session 0 after failed open",
+                       "FAILED_PRECONDITION: ROM load refused"):
+            with self.subTest(marker=marker):
+                with tempfile.TemporaryDirectory() as root_str:
+                    root = Path(root_str)
+                    bundle = self._make_bundle(root)
+                    exe = self._make_exec(
+                        root / "yaze",
+                        "#!/usr/bin/env python3\n"
+                        "# YAZE_UI_SNAPSHOT_PLAN support marker\n"
+                        "import sys, time\n"
+                        "if '--help' in sys.argv[1:]:\n"
+                        "    sys.exit(0)\n"
+                        "for arg in sys.argv[1:]:\n"
+                        "    if arg.startswith('--log_file='):\n"
+                        "        open(arg.split('=', 1)[1], 'w').write("
+                        f"{marker!r} + '\\n')\n"
+                        "time.sleep(60)\n",
+                    )
+                    self.assertTrue(snap.supports_ui_snapshot_plan(exe))
+                    out = root / "out"
+                    err = io.StringIO()
+                    sample = {"front": {"name": "Terminal", "pid": 1},
+                              "dock": [], "apps": [],
+                              "windows": [], "t": 0.0}
+                    with mock.patch.object(snap.sys, "platform", "darwin"), \
+                         mock.patch.object(snap, "sample_desktop",
+                                           return_value=sample), \
+                         mock.patch.object(sys, "stderr", err):
+                        rc = snap.main([
+                            "--yaze", str(exe),
+                            "--project", str(bundle),
+                            "--out", str(out),
+                            "--timeout", "30",
+                        ])
+                    self.assertEqual(rc, 2)
+                    self.assertIn(marker.split(":")[0], err.getvalue())
+                    self.assertTrue((out / "yaze.log").is_file())
+                    receipt = json.loads((out / "receipt.json").read_text())
+                    self.assertFalse(receipt["result_ok"])
+                    self.assertIn(marker, receipt["result_error"])
+                    self.assertTrue(receipt["process_gone"])
 
 
 if __name__ == "__main__":

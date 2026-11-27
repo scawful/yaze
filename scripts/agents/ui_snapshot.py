@@ -49,6 +49,11 @@ def default_yaze(candidates=YAZE_CANDIDATES):
 DEFAULT_YAZE = default_yaze()
 DEFAULT_PROJECT = Path.home() / "Zelda/Projects/Oracle-of-Secrets/Oracle-of-Secrets.yazeproj"
 DEFAULT_ROOM = 0x88  # Goron Mines big chest chamber in the Oracle project.
+SNAPSHOT_PLAN_ENV = "YAZE_UI_SNAPSHOT_PLAN"
+YAZE_LOG_FAIL_MARKERS = (
+    "Discarded provisional session",
+    "FAILED_PRECONDITION",
+)
 THEMES = ("Pure Black", "Gallery Light", "Gallery Dark", "Yaze Charcoal")
 # Bundle content a UI session does not read: history, other tools, and the
 # live workspace (logs, proposals, native saves). Layout files come separately.
@@ -301,6 +306,35 @@ def supports_test_harness_port(executable):
     return "--test_harness_port" in run_text([str(executable), "--help"])
 
 
+def supports_ui_snapshot_plan(executable):
+    """True when the binary compiles in the YAZE_UI_SNAPSHOT_PLAN runner."""
+    needle = SNAPSHOT_PLAN_ENV.encode("ascii")
+    overlap = len(needle) - 1
+    tail = b""
+    with open(executable, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                return False
+            window = tail + chunk
+            if needle in window:
+                return True
+            tail = window[-overlap:] if overlap > 0 else b""
+
+
+def detect_yaze_log_failure(log_path):
+    """Return the first fatal startup/open failure line in yaze.log, or None."""
+    path = Path(log_path)
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        for marker in YAZE_LOG_FAIL_MARKERS:
+            if marker in line:
+                return line.strip() or marker
+    return None
+
+
 def resolve_executable(path):
     path = Path(path).expanduser().resolve()
     if path.suffix == ".app":
@@ -439,6 +473,10 @@ def run(args):
     if sys.platform != "darwin":
         raise SetupError("ui_snapshot.py drives the macOS app; run it on the Mac")
     executable = resolve_executable(args.yaze)
+    if not supports_ui_snapshot_plan(executable):
+        raise SetupError(
+            f"{executable} lacks the {SNAPSHOT_PLAN_ENV} test-engine runner"
+        )
     live_bundle = Path(args.project).expanduser().resolve()
     if not (live_bundle / "project.yaze").is_file():
         raise SetupError(f"Not a project bundle: {live_bundle}")
@@ -487,6 +525,9 @@ def run(args):
         before = sample_desktop()
         monitor.start()
         started = time.monotonic()
+        yaze_log = scratch / "yaze.log"
+        log_failure = None
+        deadline = started + args.timeout
         with open(scratch / "stdout.log", "wb") as log:
             process = subprocess.Popen(command, env=env, cwd=scratch, stdout=log,
                                        stderr=subprocess.STDOUT,
@@ -494,11 +535,29 @@ def run(args):
                                        start_new_session=True)
             monitor.pid = process.pid
             receipt["pid"] = process.pid
-            try:
-                receipt["exit_code"] = process.wait(timeout=args.timeout)
-            except subprocess.TimeoutExpired:
-                stop_process(process, receipt)
-                receipt["exit_code"] = process.returncode
+            while True:
+                log_failure = detect_yaze_log_failure(yaze_log)
+                if log_failure is not None:
+                    stop_process(process, receipt)
+                    receipt["exit_code"] = process.returncode
+                    break
+                rc = process.poll()
+                if rc is not None:
+                    receipt["exit_code"] = rc
+                    log_failure = detect_yaze_log_failure(yaze_log)
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stop_process(process, receipt)
+                    receipt["exit_code"] = process.returncode
+                    break
+                try:
+                    receipt["exit_code"] = process.wait(
+                        timeout=min(0.2, remaining))
+                    log_failure = detect_yaze_log_failure(yaze_log)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
         receipt["seconds"] = round(time.monotonic() - started, 1)
         monitor.stop()
         after = sample_desktop()
@@ -509,6 +568,13 @@ def run(args):
         for name in ("yaze.log", "stdout.log"):
             if (scratch / name).is_file():
                 shutil.copy2(scratch / name, out_dir / name)
+        if log_failure is not None:
+            receipt["result_ok"] = False
+            receipt["result_error"] = log_failure
+            (out_dir / "receipt.json").write_text(
+                json.dumps(receipt, indent=2) + "\n")
+            raise SetupError(
+                f"yaze failed during startup/project open: {log_failure}")
     finally:
         if monitor.is_alive():
             monitor.stop()

@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/time/clock.h"
@@ -1010,6 +1011,79 @@ absl::Status SetProposalMergeApproval(const fs::path& dir,
        {"decided_at", Now()}});
   return project::WriteProjectFileAtomically(
       ProposalMergeDecisionFile(dir).string(), ledger.dump(2) + "\n", true);
+}
+
+ProposalQueueEntryHealth InspectProposalQueueEntryHealth(
+    const ProposalQueueEntry& entry, std::string_view active_rom_sha256) {
+  ProposalQueueEntryHealth health;
+  const auto resolve_path = [&](std::string_view raw) -> fs::path {
+    if (raw.empty()) {
+      return {};
+    }
+    fs::path p(raw);
+    if (p.is_relative() && !entry.source_anchor.empty()) {
+      p = entry.source_anchor / p;
+    }
+    return p;
+  };
+
+  std::error_code ec;
+  if (entry.kind == "private_rom") {
+    const fs::path base = resolve_path(entry.baseline_rom_path);
+    const fs::path cand = resolve_path(entry.candidate_rom_path);
+    const bool has_base = !base.empty() && fs::is_regular_file(base, ec) && !ec;
+    ec.clear();
+    const bool has_cand = !cand.empty() && fs::is_regular_file(cand, ec) && !ec;
+    health.missing_packet = !has_base || !has_cand;
+  } else if (entry.kind == "workbench") {
+    const fs::path pkt = resolve_path(entry.packet_path);
+    if (pkt.empty() || !fs::exists(pkt, ec) || ec) {
+      health.missing_packet = true;
+    } else {
+      ec.clear();
+      const bool is_dir = fs::is_directory(pkt, ec) && !ec;
+      const fs::path manifest = is_dir ? (pkt / "proposal.json") : pkt;
+      const fs::path root_dir = is_dir ? pkt : pkt.parent_path();
+      ec.clear();
+      const bool has_manifest = manifest.filename() == "proposal.json" &&
+                                fs::is_regular_file(manifest, ec) && !ec;
+      const fs::path cand = entry.candidate_rom_path.empty()
+                                ? (root_dir / "Draft.yazeproj" / "rom")
+                                : resolve_path(entry.candidate_rom_path);
+      ec.clear();
+      const bool has_cand =
+          !cand.empty() && fs::is_regular_file(cand, ec) && !ec;
+      health.missing_packet = !has_manifest || !has_cand;
+    }
+  } else {
+    const fs::path pkt = resolve_path(entry.packet_path);
+    const bool as_file = !pkt.empty() && fs::is_regular_file(pkt, ec) && !ec;
+    ec.clear();
+    const bool as_dir = !pkt.empty() && fs::is_directory(pkt, ec) && !ec &&
+                        fs::is_regular_file(pkt / "proposal.json", ec) && !ec;
+    health.missing_packet = !as_file && !as_dir;
+  }
+
+  const std::string active_sha = absl::AsciiStrToLower(active_rom_sha256);
+  const std::string baseline_sha = absl::AsciiStrToLower(entry.baseline_sha256);
+  if (!active_sha.empty() && !baseline_sha.empty() &&
+      active_sha != baseline_sha) {
+    health.stale = true;
+  }
+
+  if (health.missing_packet && health.stale) {
+    health.detail =
+        "Proposal packet or candidate ROM is missing on disk, and its "
+        "baseline SHA-256 differs from the active ROM.";
+  } else if (health.missing_packet) {
+    health.detail =
+        "Proposal packet, proposal.json, or candidate ROM is missing on disk.";
+  } else if (health.stale) {
+    health.detail =
+        "Stale baseline: proposal baseline SHA-256 differs from the active "
+        "ROM. Rebase before applying.";
+  }
+  return health;
 }
 
 }  // namespace yaze::core

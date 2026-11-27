@@ -5,7 +5,9 @@
 #ifdef YAZE_WITH_JSON
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -58,6 +60,7 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/custom_object_authoring.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
@@ -67,6 +70,69 @@
 
 namespace yaze {
 namespace editor {
+
+namespace {
+
+int ResolveControlRoomCap(const Rom* rom) {
+  return (rom != nullptr && rom->is_loaded())
+             ? zelda3::ResolveRoomCount(rom->vector())
+             : zelda3::kMaxExpandedDungeonRooms;
+}
+
+int ParseControlRoomIdValue(const nlohmann::json& value, int room_count,
+                            std::string_view label) {
+  const int cap = std::max(1, room_count);
+  const auto invalid = [&]() {
+    return std::invalid_argument(absl::StrFormat(
+        "%s must be an integer or hex room ID from 0 to %d", label, cap - 1));
+  };
+  if (value.is_number_integer() && !value.is_boolean()) {
+    const int64_t candidate = value.get<int64_t>();
+    if (candidate < 0 || candidate >= cap) {
+      throw invalid();
+    }
+    return static_cast<int>(candidate);
+  }
+  if (!value.is_string()) {
+    throw invalid();
+  }
+  std::string text = value.get<std::string>();
+  absl::StripAsciiWhitespace(&text);
+  std::string_view digits = text;
+  if (absl::StartsWith(digits, "$")) {
+    digits.remove_prefix(1);
+  } else if (absl::StartsWithIgnoreCase(digits, "0x")) {
+    digits.remove_prefix(2);
+  } else {
+    throw invalid();
+  }
+  if (digits.empty()) {
+    throw invalid();
+  }
+  for (unsigned char ch : digits) {
+    if (!std::isxdigit(ch)) {
+      throw invalid();
+    }
+  }
+  uint32_t parsed = 0;
+  const auto [ptr, ec] =
+      std::from_chars(digits.data(), digits.data() + digits.size(), parsed, 16);
+  if (ec != std::errc{} || ptr != digits.data() + digits.size() ||
+      parsed >= static_cast<uint32_t>(cap)) {
+    throw invalid();
+  }
+  return static_cast<int>(parsed);
+}
+
+std::optional<int> OptionalControlRoomIdArg(const nlohmann::json& body,
+                                            const char* field, int room_count) {
+  if (!body.contains(field) || body.at(field).is_null()) {
+    return std::nullopt;
+  }
+  return ParseControlRoomIdValue(body.at(field), room_count, field);
+}
+
+}  // namespace
 
 std::string EditorManager::ExecuteEditorControl(const std::string& request) {
 #ifdef YAZE_WITH_JSON
@@ -770,6 +836,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       bool has_rooms_arg = false;
       bool open_selector = false;
       if (command == "dungeon.select") {
+        const int room_cap = ResolveControlRoomCap(GetCurrentRom());
         has_rooms_arg = body.contains("rooms");
         const bool has_room_arg = body.contains("room");
         if (has_rooms_arg && has_room_arg) {
@@ -778,19 +845,13 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         if (has_rooms_arg) {
           if (!body.at("rooms").is_array() || body.at("rooms").empty() ||
               body.at("rooms").size() > 4) {
-            throw std::invalid_argument(
-                "rooms must be a non-empty array of 1 to 4 room IDs (0..295)");
+            throw std::invalid_argument(absl::StrFormat(
+                "rooms must be a non-empty array of 1 to 4 room IDs (0..%d)",
+                room_cap - 1));
           }
           for (const auto& entry : body.at("rooms")) {
-            if (!entry.is_number_integer()) {
-              throw std::invalid_argument(
-                  "rooms entries must be integers from 0 to 295");
-            }
-            const int candidate = entry.get<int>();
-            if (candidate < 0 || candidate >= 296) {
-              throw std::invalid_argument(
-                  "rooms entries must be integers from 0 to 295");
-            }
+            const int candidate =
+                ParseControlRoomIdValue(entry, room_cap, "rooms entries");
             if (std::find(rooms.begin(), rooms.end(), candidate) ==
                 rooms.end()) {
               rooms.push_back(candidate);
@@ -799,15 +860,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           room = rooms.front();
           mode_str = body.value("mode", std::string("focused"));
         } else {
-          if (!body.at("room").is_number_integer()) {
-            throw std::invalid_argument(
-                "room must be an integer from 0 to 295");
+          if (!has_room_arg || body.at("room").is_null()) {
+            throw std::invalid_argument(absl::StrFormat(
+                "room must be an integer or hex room ID from 0 to %d",
+                room_cap - 1));
           }
-          room = body.at("room").get<int>();
-          if (room < 0 || room >= 296) {
-            throw std::invalid_argument(
-                "room must be an integer from 0 to 295");
-          }
+          room = ParseControlRoomIdValue(body.at("room"), room_cap, "room");
           rooms.push_back(room);
           mode_str = body.value("mode", std::string("workbench"));
         }
@@ -2186,9 +2244,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       const bool focus = OptionalBoolArg(body, "focus", false);
       const std::string beat_id = OptionalStringArg(body, "beat_id");
       if (command == "atlas.focus") {
+        const int room_cap = ResolveControlRoomCap(GetCurrentRom());
         const auto map_id = OptionalStrictIntArg(body, "map_id");
         const auto area_id = OptionalStrictIntArg(body, "area_id");
-        const auto room_id = OptionalStrictIntArg(body, "room_id");
+        const auto room_id =
+            OptionalControlRoomIdArg(body, "room_id", room_cap);
         const std::string pin_id = OptionalStringArg(body, "pin_id");
         const std::string world = OptionalStringArg(body, "world");
         const std::string label = OptionalStringArg(body, "label");
@@ -2202,8 +2262,6 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         } else if (target_map.has_value() &&
                    (*target_map < 0 || *target_map > 0xBF)) {
           fail(400, "map_id must be in 0..191");
-        } else if (room_id.has_value() && (*room_id < 0 || *room_id >= 296)) {
-          fail(400, "room_id must be in 0..295");
         } else if (focus_targets > 1) {
           fail(400,
                "atlas.focus accepts only one of map_id, room_id, pin_id, or "

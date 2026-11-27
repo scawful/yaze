@@ -605,5 +605,72 @@ TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
   EXPECT_TRUE(VerifyProposalQueueEntry(*second).ok());
 }
 
+TEST_F(ProposalQueueTest, HealthDetectsMissingPacketAndStaleBaseline) {
+  const fs::path base = Write("base.sfc", "base rom bytes");
+  const fs::path cand = Write("cand.sfc", "candidate rom bytes");
+  const auto active_sha = ComputeSourceArtifactFileSha256(base);
+  ASSERT_TRUE(active_sha.ok()) << active_sha.status();
+
+  const auto private_offer =
+      OfferPrivateRomToQueue(dir, base, cand, {.id = "private-1"});
+  ASSERT_TRUE(private_offer.ok()) << private_offer.status();
+
+  const auto matching =
+      InspectProposalQueueEntryHealth(*private_offer, *active_sha);
+  EXPECT_FALSE(matching.missing_packet);
+  EXPECT_FALSE(matching.stale);
+  EXPECT_TRUE(matching.detail.empty());
+
+  const std::string other_sha(64, 'a');
+  const auto stale_private =
+      InspectProposalQueueEntryHealth(*private_offer, other_sha);
+  EXPECT_FALSE(stale_private.missing_packet);
+  EXPECT_TRUE(stale_private.stale);
+  EXPECT_FALSE(stale_private.detail.empty());
+
+  std::error_code ec;
+  fs::remove(cand, ec);
+  const auto missing_cand =
+      InspectProposalQueueEntryHealth(*private_offer, *active_sha);
+  EXPECT_TRUE(missing_cand.missing_packet);
+  EXPECT_FALSE(missing_cand.stale);
+
+  // Workbench packet missing Draft.yazeproj/rom or proposal.json is marked broken.
+  const fs::path wb_dir = root / "wb_health";
+  const fs::path wb_draft_rom =
+      Write("wb_health/Draft.yazeproj/rom", "wb draft");
+  Write("wb_health/baseline.rom", "base rom bytes");
+  Write("wb_health/Draft.yazeproj/project.yaze", "[project]\nname=wb\n");
+  Write("wb_health/proposal.json",
+        json{{"schema", "yaze.proposal-workbench.v1"},
+             {"proposal_id", "wb-health"},
+             {"title", "Workbench health"},
+             {"domain", "dungeon"},
+             {"target", 12},
+             {"baseline_rom_sha256", *active_sha},
+             {"baseline_rom", "baseline.rom"},
+             {"project_file", "Draft.yazeproj/project.yaze"},
+             {"rom_file", "Draft.yazeproj/rom"}}
+            .dump());
+  const auto wb_offer =
+      OfferProposalToQueue(dir, wb_dir, {.copy_packet = true});
+  ASSERT_TRUE(wb_offer.ok()) << wb_offer.status();
+  EXPECT_FALSE(
+      InspectProposalQueueEntryHealth(*wb_offer, *active_sha).missing_packet);
+  EXPECT_TRUE(InspectProposalQueueEntryHealth(*wb_offer, other_sha).stale);
+
+  fs::remove(fs::path(wb_offer->packet_path) / "Draft.yazeproj/rom", ec);
+  EXPECT_TRUE(
+      InspectProposalQueueEntryHealth(*wb_offer, *active_sha).missing_packet);
+
+  // Overlay packet removed from disk is marked missing_packet.
+  const fs::path overlay = Overlay("ov-health", "Health overlay");
+  const auto ov_offer = OfferProposalToQueue(dir, overlay);
+  ASSERT_TRUE(ov_offer.ok()) << ov_offer.status();
+  EXPECT_FALSE(InspectProposalQueueEntryHealth(*ov_offer).missing_packet);
+  fs::remove(overlay, ec);
+  EXPECT_TRUE(InspectProposalQueueEntryHealth(*ov_offer).missing_packet);
+}
+
 }  // namespace
 }  // namespace yaze::core

@@ -111,6 +111,9 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "app/platform/font_loader.h"
 #include "app/platform/ios/ios_platform_state.h"
 #include "app/platform/timing.h"
@@ -182,6 +185,11 @@
 namespace yaze::editor {
 
 namespace {
+
+constexpr const char* kDiscardAndReloadExternalRomPopupId =
+    "Discard Unsaved Edits & Reload ROM?";
+constexpr const char* kExternalRomOverwriteConfirmPopupId =
+    "Overwrite Newer Disk Revision?";
 
 void UpdateBuildWorkflowStatus(StatusBar* status_bar,
                                ProjectManagementPanel* project_panel,
@@ -659,6 +667,13 @@ void EditorManager::InitializeSubsystems() {
   // STEP 1: Initialize PopupManager FIRST
   popup_manager_ = std::make_unique<PopupManager>(this);
   popup_manager_->Initialize();  // Registers all popups with PopupID constants
+  popup_manager_->RegisterPopup(
+      kDiscardAndReloadExternalRomPopupId, PopupType::kConfirmation,
+      [this]() { DrawDiscardAndReloadPopup(); }, /*allow_resize=*/false);
+  popup_manager_->RegisterPopup(
+      kExternalRomOverwriteConfirmPopupId, PopupType::kConfirmation,
+      [this]() { DrawExternalRomOverwriteConfirmPopup(); },
+      /*allow_resize=*/false);
 
   // STEP 2: Initialize SessionCoordinator (independent of popups)
   session_coordinator_ = std::make_unique<SessionCoordinator>(
@@ -715,6 +730,8 @@ void EditorManager::InitializeSubsystems() {
     if (layout_manager_) {
       layout_manager_->FlushPendingPanelOpenDocks();
     }
+    DrawExternalRomReloadBanner();
+    DrawExternalRomDiffWindow();
   });
   layout_manager_->UseGlobalLayouts();
   // Expose to cross-editor panels that drive the live dockspace (Layout
@@ -3266,6 +3283,9 @@ void EditorManager::FinishPendingRomSaveAttempt(const absl::Status& status) {
   // Toasts fade; keep each save outcome in yaze.log for later diagnosis.
   if (status.ok()) {
     LOG_INFO("EditorManager", "ROM save completed");
+    if (external_rom_save_depth_ <= 1) {
+      ConsumeExternalRomOverwriteApproval();
+    }
   } else if (!absl::IsCancelled(status)) {
     LOG_ERROR("EditorManager", "ROM save failed: %s",
               std::string(status.message()).c_str());
@@ -3295,7 +3315,20 @@ absl::Status EditorManager::SaveCurrentSessionImpl(bool allow_dialogs) {
       return absl::FailedPreconditionError("A ROM save is already pending");
     return SaveRom();
   }
-  if (!session_coordinator_ || !session_coordinator_->GetActiveRomSession()) {
+  ++external_rom_save_depth_;
+  const absl::Status status = SaveCurrentSessionBody(allow_dialogs);
+  --external_rom_save_depth_;
+  if (status.ok() && external_rom_save_depth_ == 0) {
+    ConsumeExternalRomOverwriteApproval();
+  }
+  return status;
+}
+
+absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
+  auto* session = session_coordinator_
+                      ? session_coordinator_->GetActiveRomSession()
+                      : nullptr;
+  if (!session) {
     return absl::FailedPreconditionError("No active ROM session");
   }
   if (auto* message = static_cast<MessageEditor*>(
@@ -3306,6 +3339,13 @@ absl::Status EditorManager::SaveCurrentSessionImpl(bool allow_dialogs) {
         "Publish in the Message editor before saving");
   }
   CaptureActiveProjectEditingState();
+  const bool saves_rom_or_build =
+      !IsPlanningOnlyProjectSave(*session) ||
+      SessionHasPendingRomWork(GetCurrentSessionIndex());
+  if (saves_rom_or_build) {
+    RETURN_IF_ERROR(CheckExternalRomOverwriteBeforeSave(
+        allow_dialogs, ExternalRomOverwriteSaveTarget::kSession));
+  }
   if (core::GfxSheetSource::Selected(current_project_)) {
     if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
       return CompletePendingProjectNativeSave();
@@ -3368,9 +3408,18 @@ absl::Status EditorManager::SaveRom() {
     // ResumePendingRomSave() helper.
     return ResumePendingRomSave();
   }
-  RETURN_IF_ERROR(StartPendingRomSave(std::nullopt));
-  auto status = SaveRomInternal(std::nullopt);
-  FinishPendingRomSaveAttempt(status);
+  RETURN_IF_ERROR(CheckExternalRomOverwriteBeforeSave(
+      /*allow_dialogs=*/true, ExternalRomOverwriteSaveTarget::kRom));
+  ++external_rom_save_depth_;
+  absl::Status status = StartPendingRomSave(std::nullopt);
+  if (status.ok()) {
+    status = SaveRomInternal(std::nullopt);
+    FinishPendingRomSaveAttempt(status);
+  }
+  --external_rom_save_depth_;
+  if (status.ok() && external_rom_save_depth_ == 0) {
+    ConsumeExternalRomOverwriteApproval();
+  }
   return status;
 }
 
@@ -4190,27 +4239,40 @@ absl::Status EditorManager::SwapProjectRom(
 }
 
 absl::Status EditorManager::ReloadProjectRom() {
+  return ReloadProjectRomImpl(/*discard_unsaved=*/false);
+}
+
+absl::Status EditorManager::ReloadProjectRomImpl(bool discard_unsaved) {
   if (!session_coordinator_) {
     return absl::FailedPreconditionError("No session coordinator");
   }
   auto* session = session_coordinator_->GetActiveRomSession();
-  if (!session || !session->rom.is_loaded() ||
-      !current_project_.project_opened() ||
-      current_project_.rom_filename.empty()) {
+  if (!session || !session->rom.is_loaded()) {
     return absl::FailedPreconditionError("No active project ROM to reload");
   }
-  if (SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
-      session->editors.HasPendingProjectDraftChanges() ||
-      session->project_dirty) {
+  if (!discard_unsaved && (!current_project_.project_opened() ||
+                           current_project_.rom_filename.empty())) {
+    return absl::FailedPreconditionError("No active project ROM to reload");
+  }
+  const std::string reload_path = (current_project_.project_opened() &&
+                                   !current_project_.rom_filename.empty())
+                                      ? current_project_.rom_filename
+                                      : session->rom.filename();
+  if (reload_path.empty()) {
+    return absl::FailedPreconditionError("No active project ROM to reload");
+  }
+  if (!discard_unsaved && (SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
+                           session->editors.HasPendingProjectDraftChanges() ||
+                           session->project_dirty)) {
     return absl::FailedPreconditionError(
         "Save or discard ROM or project edits before reloading from disk");
   }
 
   RETURN_IF_ERROR(session_coordinator_->CheckBackingFileAvailable(
-      current_project_.rom_filename, session->session_id()));
+      reload_path, session->session_id()));
   Rom replacement_rom;
-  RETURN_IF_ERROR(rom_file_manager_.LoadRom(&replacement_rom,
-                                            current_project_.rom_filename));
+  RETURN_IF_ERROR(rom_file_manager_.LoadRom(&replacement_rom, reload_path));
+  replacement_rom.ClearDirty();
   AdmitProjectSessionPageTile16(*session, &replacement_rom);
   RETURN_IF_ERROR(rom_lifecycle_.CheckRomOpenPolicy(&replacement_rom));
 
@@ -4218,7 +4280,8 @@ absl::Status EditorManager::ReloadProjectRom() {
   std::string adopted_rom_hash;
   std::string adopted_rom_sha1;
   std::string adopted_spec_sha1;
-  if (current_project_.rom_metadata.adopt_hash_on_open) {
+  if (current_project_.project_opened() &&
+      current_project_.rom_metadata.adopt_hash_on_open) {
     project::YazeProject candidate = current_project_;
     const auto hashes = util::ComputeRomIdentityHashes(replacement_rom.data(),
                                                        replacement_rom.size());
@@ -4258,8 +4321,8 @@ absl::Status EditorManager::ReloadProjectRom() {
     }
   }
 
-  auto replace_status = ReplaceActiveSessionRom(std::move(replacement_rom),
-                                                current_project_.rom_filename);
+  auto replace_status =
+      ReplaceActiveSessionRom(std::move(replacement_rom), reload_path);
   if (!replace_status.ok()) {
     if (previous_project_context.has_value()) {
       if (auto* rollback_session =
@@ -4268,6 +4331,25 @@ absl::Status EditorManager::ReloadProjectRom() {
       }
     }
     return replace_status;
+  }
+
+  if (discard_unsaved) {
+    if (auto* reloaded_session = session_coordinator_->GetActiveRomSession()) {
+      reloaded_session->rom.ClearDirty();
+      reloaded_session->backup_restore_pending = false;
+      reloaded_session->project_dirty = false;
+      reloaded_session->editors.DiscardPlanningProjectDraft();
+      if (current_project_.project_opened()) {
+        project_file_editor_.ResetForProject(&current_project_);
+      }
+      reloaded_session->project_file_editor_state =
+          project_file_editor_.CaptureState();
+    }
+    if (project_management_panel_) {
+      project_management_panel_->SetProjectDirty(false);
+    }
+    rom_lifecycle_.ResetPendingSaveState();
+    gfx::PaletteManager::Get().DiscardAllChanges();
   }
 
   if (!adopted_rom_hash.empty() || !adopted_spec_sha1.empty()) {
@@ -4342,7 +4424,21 @@ void EditorManager::ResetExternalRomWatch() {
     local_update_ready_ = false;
   }
   external_rom_dirty_conflict_pending_ = false;
+  kept_external_rom_overwrite_prompt_pending_ = false;
+  allow_external_rom_overwrite_once_ = false;
+  pending_external_rom_overwrite_confirm_ = false;
+  pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
   suppressed_external_rom_sha256_.clear();
+  kept_external_rom_sha256_.clear();
+  show_external_rom_diff_ = false;
+  external_rom_diff_path_.clear();
+  external_rom_diff_disk_sha256_.clear();
+  external_rom_diff_error_.clear();
+  external_rom_diff_ranges_.clear();
+  external_rom_diff_total_bytes_ = 0;
+  external_rom_diff_disk_size_ = 0;
+  external_rom_diff_memory_size_ = 0;
+  external_rom_diff_disk_bytes_.clear();
   watched_rom_path_.clear();
   has_watched_rom_fingerprint_ = false;
 }
@@ -4352,7 +4448,23 @@ void EditorManager::PollExternalRomChangeForTest() {
   PollExternalRomChange();
 }
 
+bool EditorManager::HasUnsavedWorkForExternalReload() const {
+  if (!session_coordinator_) {
+    return false;
+  }
+  const auto* session = session_coordinator_->GetActiveRomSession();
+  if (!session) {
+    return false;
+  }
+  return SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
+         session->editors.HasPendingProjectDraftChanges() ||
+         session->project_dirty || IsCurrentProjectDirty() ||
+         HasPendingRomSaveConfirmation();
+}
+
 void EditorManager::KeepExternalRomEdits() {
+  const bool had_conflict =
+      external_rom_dirty_conflict_pending_ || external_rom_change_noticed_;
   if (session_coordinator_) {
     if (auto* session = session_coordinator_->GetActiveRomSession();
         session && session->rom.is_loaded() &&
@@ -4372,7 +4484,12 @@ void EditorManager::KeepExternalRomEdits() {
       }
     }
   }
+  if (had_conflict && !suppressed_external_rom_sha256_.empty()) {
+    kept_external_rom_overwrite_prompt_pending_ = true;
+    kept_external_rom_sha256_ = suppressed_external_rom_sha256_;
+  }
   external_rom_dirty_conflict_pending_ = false;
+  show_external_rom_diff_ = false;
   if (external_rom_change_noticed_) {
     status_bar_.ClearNotification();
     external_rom_change_noticed_ = false;
@@ -4380,6 +4497,14 @@ void EditorManager::KeepExternalRomEdits() {
 }
 
 absl::Status EditorManager::ReloadExternalRomNow() {
+  return ReloadExternalRomNowImpl(/*discard_unsaved=*/false);
+}
+
+absl::Status EditorManager::DiscardAndReloadExternalRomNow() {
+  return ReloadExternalRomNowImpl(/*discard_unsaved=*/true);
+}
+
+absl::Status EditorManager::ReloadExternalRomNowImpl(bool discard_unsaved) {
   std::optional<DungeonEditorV2::RoomViewportZoomSnapshot> snapshot;
   if (auto* editors = GetCurrentEditorSet()) {
     if (auto* dungeon =
@@ -4387,7 +4512,7 @@ absl::Status EditorManager::ReloadExternalRomNow() {
       snapshot = dungeon->CaptureRoomViewportSnapshot();
     }
   }
-  const absl::Status status = ReloadProjectRom();
+  const absl::Status status = ReloadProjectRomImpl(discard_unsaved);
   if (!status.ok()) {
     return status;
   }
@@ -4401,6 +4526,434 @@ absl::Status EditorManager::ReloadExternalRomNow() {
   }
   project_asset_watcher_.RefreshBaseline();
   return absl::OkStatus();
+}
+
+void EditorManager::RequestDiscardExternalRomReload() {
+  if (HasUnsavedWorkForExternalReload()) {
+    if (popup_manager_) {
+      popup_manager_->Show(kDiscardAndReloadExternalRomPopupId);
+    } else {
+      toast_manager_.Show(
+          "Save or discard unsaved edits before reloading from disk",
+          ToastType::kWarning);
+    }
+    return;
+  }
+  const absl::Status status = DiscardAndReloadExternalRomNow();
+  if (!status.ok()) {
+    toast_manager_.Show(std::string(status.message()), ToastType::kError);
+  }
+}
+
+absl::Status EditorManager::ShowExternalRomDiff() {
+  auto* session = session_coordinator_
+                      ? session_coordinator_->GetActiveRomSession()
+                      : nullptr;
+  if (!session || !session->rom.is_loaded() ||
+      session->rom.filename().empty()) {
+    return absl::FailedPreconditionError(
+        "No loaded ROM with an on-disk backing file to compare");
+  }
+  const std::string& rom_path = session->rom.filename();
+  Rom disk_rom;
+  const absl::Status load_status =
+      rom_file_manager_.LoadRom(&disk_rom, rom_path);
+  external_rom_diff_path_ = rom_path;
+  external_rom_diff_disk_sha256_.clear();
+  external_rom_diff_error_.clear();
+  external_rom_diff_ranges_.clear();
+  external_rom_diff_total_bytes_ = 0;
+  external_rom_diff_disk_size_ = 0;
+  external_rom_diff_memory_size_ = session->rom.vector().size();
+  external_rom_diff_disk_bytes_.clear();
+  if (!load_status.ok()) {
+    external_rom_diff_error_ = std::string(load_status.message());
+    return load_status;
+  }
+  if (auto disk_sha = core::ComputeSourceArtifactFileSha256(rom_path);
+      disk_sha.ok()) {
+    external_rom_diff_disk_sha256_ = *disk_sha;
+  }
+  const auto diff =
+      yaze::rom::ComputeDiffRanges(disk_rom.vector(), session->rom.vector());
+  external_rom_diff_disk_bytes_ = std::move(disk_rom.mutable_vector());
+  external_rom_diff_disk_size_ = external_rom_diff_disk_bytes_.size();
+  external_rom_diff_ranges_ = diff.ranges;
+  external_rom_diff_total_bytes_ = diff.total_bytes_changed;
+  show_external_rom_diff_ = true;
+  return absl::OkStatus();
+}
+
+bool EditorManager::ShouldPromptBeforeExternalRomOverwrite() const {
+  if (!(kept_external_rom_overwrite_prompt_pending_ ||
+        external_rom_dirty_conflict_pending_) ||
+      allow_external_rom_overwrite_once_) {
+    return false;
+  }
+  const auto* session = session_coordinator_
+                            ? session_coordinator_->GetActiveRomSession()
+                            : nullptr;
+  if (!session || !session->rom.is_loaded() ||
+      session->rom.filename().empty()) {
+    return false;
+  }
+  if (session->rom_baseline && !session->rom_baseline->backing_sha256.empty()) {
+    auto disk_sha =
+        core::ComputeSourceArtifactFileSha256(session->rom.filename());
+    if (disk_sha.ok() && *disk_sha == session->rom_baseline->backing_sha256) {
+      return false;
+    }
+  }
+  return true;
+}
+
+absl::Status EditorManager::CheckExternalRomOverwriteBeforeSave(
+    bool allow_dialogs, ExternalRomOverwriteSaveTarget target) {
+  if (!ShouldPromptBeforeExternalRomOverwrite()) {
+    return absl::OkStatus();
+  }
+  pending_external_rom_overwrite_confirm_ = true;
+  pending_external_rom_save_target_ = target;
+  if (allow_dialogs && popup_manager_) {
+    popup_manager_->Show(kExternalRomOverwriteConfirmPopupId);
+    return absl::CancelledError(
+        "Confirmation required before overwriting newer on-disk ROM revision");
+  }
+  return absl::FailedPreconditionError(
+      "Newer on-disk ROM revision would be overwritten; confirm overwrite in "
+      "the editor");
+}
+
+void EditorManager::ConfirmOverwriteExternalRomSave() {
+  pending_external_rom_overwrite_confirm_ = false;
+  allow_external_rom_overwrite_once_ = true;
+  if (popup_manager_) {
+    popup_manager_->Hide(kExternalRomOverwriteConfirmPopupId);
+  }
+}
+
+void EditorManager::CancelOverwriteExternalRomSave() {
+  pending_external_rom_overwrite_confirm_ = false;
+  pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
+  if (popup_manager_) {
+    popup_manager_->Hide(kExternalRomOverwriteConfirmPopupId);
+  }
+}
+
+void EditorManager::ConsumeExternalRomOverwriteApproval() {
+  kept_external_rom_overwrite_prompt_pending_ = false;
+  allow_external_rom_overwrite_once_ = false;
+  pending_external_rom_overwrite_confirm_ = false;
+  pending_external_rom_save_target_ = ExternalRomOverwriteSaveTarget::kNone;
+  kept_external_rom_sha256_.clear();
+  external_rom_dirty_conflict_pending_ = false;
+  suppressed_external_rom_sha256_.clear();
+  has_watched_rom_fingerprint_ = false;
+  if (external_rom_change_noticed_) {
+    status_bar_.ClearNotification();
+    external_rom_change_noticed_ = false;
+  }
+}
+
+void EditorManager::DrawExternalRomReloadBanner() {
+  if (!external_rom_change_noticed_ || !session_coordinator_) {
+    return;
+  }
+  const auto* session = session_coordinator_->GetActiveRomSession();
+  if (!session || !session->rom.is_loaded()) {
+    return;
+  }
+  if (ImGui::GetCurrentContext() == nullptr ||
+      !ImGui::GetCurrentContext()->WithinFrameScope) {
+    return;
+  }
+  const int frame = ImGui::GetFrameCount();
+  if (last_external_banner_frame_ == frame) {
+    return;
+  }
+  last_external_banner_frame_ = frame;
+
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  if (!vp) {
+    return;
+  }
+  const float left_inset = GetLeftLayoutOffset();
+  const float right_inset = GetRightLayoutOffset();
+  const float host_w =
+      std::max(gui::ScaledPx(360.0f), vp->WorkSize.x - left_inset -
+                                          right_inset - gui::ScaledPx(16.0f));
+  ImGui::SetNextWindowPos(
+      ImVec2(vp->WorkPos.x + left_inset + gui::ScaledPx(8.0f),
+             vp->WorkPos.y + gui::ScaledPx(4.0f)),
+      ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(host_w, 0.0f), ImGuiCond_Always);
+
+  constexpr ImGuiWindowFlags kHostFlags =
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
+
+  gui::StyleVarGuard host_padding(
+      ImGuiStyleVar_WindowPadding,
+      ImVec2(gui::ScaledPx(4.0f), gui::ScaledPx(4.0f)));
+  gui::StyleColorGuard host_bg(ImGuiCol_WindowBg,
+                               gui::GetSurfaceContainerHighVec4());
+  if (ImGui::Begin("##ExternalRomReloadBannerHost", nullptr, kHostFlags)) {
+    const auto accent = external_rom_dirty_conflict_pending_
+                            ? gui::GetWarningColor()
+                            : gui::GetInfoColor();
+    gui::StyleColorGuard child_colors(
+        {{ImGuiCol_ChildBg, gui::GetSurfaceContainerVec4()},
+         {ImGuiCol_Border, accent}});
+    if (ImGui::BeginChild("##ExternalRomReloadBanner", ImVec2(0.0f, 0.0f),
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
+                          ImGuiWindowFlags_NoScrollbar |
+                              ImGuiWindowFlags_NoScrollWithMouse)) {
+      gui::StatusBadge(external_rom_dirty_conflict_pending_ ? "DISK CONFLICT"
+                                                            : "DISK UPDATED",
+                       external_rom_dirty_conflict_pending_
+                           ? gui::ButtonType::Warning
+                           : gui::ButtonType::Info);
+      ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
+      gui::ColoredText(external_rom_dirty_conflict_pending_ ? ICON_MD_WARNING
+                           " New revision on disk while you have unsaved edits."
+                                                            : ICON_MD_SYNC
+                           " ROM updated on disk.",
+                       accent);
+
+      const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+      const float gap_x = ImGui::GetStyle().ItemSpacing.x;
+      const float buttons_w =
+          ImGui::CalcTextSize("Keep my edits").x + pad_x + gap_x +
+          ImGui::CalcTextSize("Discard and reload...").x + pad_x + gap_x +
+          ImGui::CalcTextSize("Show diff").x + pad_x;
+      const float row_right =
+          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+      if (ImGui::GetItemRectMax().x + gap_x + buttons_w <= row_right) {
+        ImGui::SameLine();
+      }
+
+      if (ImGui::Button("Keep my edits##ExternalBannerKeep")) {
+        QueueDeferredAction([this]() { KeepExternalRomEdits(); });
+      }
+      ImGui::SameLine();
+      if (gui::ColoredButton("Discard and reload...##ExternalBannerReload",
+                             external_rom_dirty_conflict_pending_
+                                 ? gui::ButtonType::Warning
+                                 : gui::ButtonType::Info)) {
+        QueueDeferredAction([this]() { RequestDiscardExternalRomReload(); });
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Show diff##ExternalBannerDiff")) {
+        QueueDeferredAction([this]() {
+          const absl::Status st = ShowExternalRomDiff();
+          if (!st.ok()) {
+            toast_manager_.Show(std::string(st.message()), ToastType::kError);
+          }
+        });
+      }
+    }
+    ImGui::EndChild();
+  }
+  ImGui::End();
+}
+
+void EditorManager::DrawExternalRomDiffWindow() {
+  if (!show_external_rom_diff_) {
+    return;
+  }
+  if (ImGui::GetCurrentContext() == nullptr ||
+      !ImGui::GetCurrentContext()->WithinFrameScope) {
+    return;
+  }
+  const int frame = ImGui::GetFrameCount();
+  if (last_external_diff_frame_ == frame) {
+    return;
+  }
+  last_external_diff_frame_ = frame;
+
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const float w =
+      std::min(gui::ScaledPx(680.0f), vp ? vp->WorkSize.x * 0.85f : 680.0f);
+  const float h =
+      std::min(gui::ScaledPx(420.0f), vp ? vp->WorkSize.y * 0.75f : 420.0f);
+  ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_FirstUseEver);
+  if (ImGui::Begin("On-Disk vs Session ROM Diff###ExternalRomDiffWindow",
+                   &show_external_rom_diff_,
+                   ImGuiWindowFlags_NoSavedSettings)) {
+    ImGui::TextWrapped("File: %s", external_rom_diff_path_.c_str());
+    const std::string short_sha =
+        external_rom_diff_disk_sha256_.size() > 12
+            ? external_rom_diff_disk_sha256_.substr(0, 12)
+            : external_rom_diff_disk_sha256_;
+    ImGui::TextDisabled(
+        "Disk SHA: %s  |  Disk: %zu B  |  Session: %zu B  |  Changed: %zu B "
+        "(%zu ranges)",
+        short_sha.empty() ? "unknown" : short_sha.c_str(),
+        external_rom_diff_disk_size_, external_rom_diff_memory_size_,
+        external_rom_diff_total_bytes_, external_rom_diff_ranges_.size());
+    gui::ThemedSeparator();
+    if (!external_rom_diff_error_.empty()) {
+      gui::ColoredText(external_rom_diff_error_.c_str(), gui::GetErrorColor());
+    } else if (external_rom_diff_ranges_.empty()) {
+      ImGui::TextWrapped(
+          "No byte differences between the in-memory session ROM and disk.");
+    } else {
+      const auto* session = session_coordinator_
+                                ? session_coordinator_->GetActiveRomSession()
+                                : nullptr;
+      static const std::vector<uint8_t> kEmptyRomBytes;
+      const std::vector<uint8_t>& mem_bytes =
+          session ? session->rom.vector() : kEmptyRomBytes;
+      auto format_hex = [](const std::vector<uint8_t>& bytes, uint32_t start,
+                           uint32_t end) {
+        if (start >= bytes.size()) {
+          return std::string("-");
+        }
+        const uint32_t clamped_end =
+            std::min<uint32_t>(std::min<uint32_t>(end, start + 12),
+                               static_cast<uint32_t>(bytes.size()));
+        std::string out;
+        for (uint32_t i = start; i < clamped_end; ++i) {
+          if (!out.empty()) {
+            out += ' ';
+          }
+          absl::StrAppendFormat(&out, "%02X", bytes[i]);
+        }
+        if (end > clamped_end) {
+          out += " ...";
+        }
+        return out;
+      };
+      constexpr ImGuiTableFlags kTableFlags =
+          ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+          ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable;
+      if (ImGui::BeginTable(
+              "##ExternalRomDiffRanges", 4, kTableFlags,
+              ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing() * 1.5f))) {
+        ImGui::TableSetupColumn("PC Range", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(145.0f));
+        ImGui::TableSetupColumn("Bytes", ImGuiTableColumnFlags_WidthFixed,
+                                gui::ScaledPx(72.0f));
+        ImGui::TableSetupColumn("On Disk", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("In Memory",
+                                ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableHeadersRow();
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(external_rom_diff_ranges_.size()));
+        while (clipper.Step()) {
+          for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const auto& [start, end] = external_rom_diff_ranges_[i];
+            const uint32_t length = end >= start ? (end - start) : 0;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Text("0x%06X..0x%06X", start, end);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::Text("%u", length);
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(
+                format_hex(external_rom_diff_disk_bytes_, start, end).c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextUnformatted(format_hex(mem_bytes, start, end).c_str());
+          }
+        }
+        ImGui::EndTable();
+      }
+    }
+    if (ImGui::Button("Keep my edits##DiffKeep")) {
+      QueueDeferredAction([this]() { KeepExternalRomEdits(); });
+    }
+    ImGui::SameLine();
+    if (gui::ColoredButton("Discard and reload...##DiffReload",
+                           gui::ButtonType::Warning)) {
+      QueueDeferredAction([this]() { RequestDiscardExternalRomReload(); });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Close##DiffClose")) {
+      show_external_rom_diff_ = false;
+    }
+  }
+  ImGui::End();
+}
+
+void EditorManager::DrawDiscardAndReloadPopup() {
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const float modal_w =
+      std::min(gui::ScaledPx(500.0f), vp ? vp->WorkSize.x * 0.85f : 500.0f);
+  ImGui::Dummy(ImVec2(modal_w, 0.0f));
+  gui::ColoredText(ICON_MD_WARNING " Discard unsaved edits and reload ROM?",
+                   gui::GetWarningColor());
+  gui::ThemedSeparator();
+  ImGui::Spacing();
+  ImGui::TextWrapped(
+      "You have unsaved in-memory edits, and a newer revision of the ROM is "
+      "now on disk. Reloading will discard your unsaved edits and load the "
+      "on-disk revision.");
+  ImGui::Spacing();
+  if (gui::ColoredButton("Discard and reload", gui::ButtonType::Warning)) {
+    if (popup_manager_) {
+      popup_manager_->Hide(kDiscardAndReloadExternalRomPopupId);
+    }
+    QueueDeferredAction([this]() {
+      const absl::Status status = DiscardAndReloadExternalRomNow();
+      if (!status.ok()) {
+        toast_manager_.Show(std::string(status.message()), ToastType::kError);
+      }
+    });
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (popup_manager_) {
+      popup_manager_->Hide(kDiscardAndReloadExternalRomPopupId);
+    }
+  }
+}
+
+void EditorManager::DrawExternalRomOverwriteConfirmPopup() {
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const float modal_w =
+      std::min(gui::ScaledPx(520.0f), vp ? vp->WorkSize.x * 0.85f : 520.0f);
+  ImGui::Dummy(ImVec2(modal_w, 0.0f));
+  gui::ColoredText(ICON_MD_WARNING
+                   " Newer revision on disk will be overwritten",
+                   gui::GetWarningColor());
+  gui::ThemedSeparator();
+  ImGui::Spacing();
+  ImGui::TextWrapped(
+      "You chose to keep your local edits over a newer revision on disk. "
+      "Saving now will overwrite that on-disk revision with your current "
+      "session edits.");
+  ImGui::Spacing();
+  if (gui::ColoredButton("Overwrite disk revision", gui::ButtonType::Warning)) {
+    const auto target = pending_external_rom_save_target_;
+    ConfirmOverwriteExternalRomSave();
+    QueueDeferredAction([this, target]() {
+      absl::Status status = absl::OkStatus();
+      switch (target) {
+        case ExternalRomOverwriteSaveTarget::kProject:
+          status = SaveProject();
+          break;
+        case ExternalRomOverwriteSaveTarget::kSession:
+          status = SaveCurrentSessionImpl(/*allow_dialogs=*/true);
+          break;
+        case ExternalRomOverwriteSaveTarget::kRom:
+        case ExternalRomOverwriteSaveTarget::kNone:
+          status = SaveRom();
+          break;
+      }
+      if (!status.ok() && !absl::IsCancelled(status)) {
+        toast_manager_.Show(std::string(status.message()), ToastType::kError);
+      }
+    });
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    CancelOverwriteExternalRomSave();
+  }
 }
 
 void EditorManager::PollExternalRomChange() {
@@ -4488,7 +5041,7 @@ void EditorManager::PollExternalRomChange() {
   if (dirty) {
     external_rom_dirty_conflict_pending_ = true;
     status_bar_.SetNotification(
-        "New agent revision on disk \u2014 [Reload] [Keep My Edits]",
+        "New agent revision on disk \u2014 see reload banner",
         StatusBarSegmentOptions{
             .on_click =
                 [this, session_id = session->session_id()]() {
@@ -4496,20 +5049,16 @@ void EditorManager::PollExternalRomChange() {
                     if (GetCurrentSessionId() != session_id) {
                       return;
                     }
-                    const auto st = ReloadExternalRomNow();
-                    if (!st.ok()) {
-                      toast_manager_.Show(std::string(st.message()),
-                                          ToastType::kWarning);
-                    }
+                    RequestDiscardExternalRomReload();
                   });
                 },
             .tooltip = "Agent wrote an updated ROM while you have unsaved "
-                       "edits. Save/discard edits and reload, or Keep My Edits "
-                       "in the Proposal panel."});
+                       "edits. Use the reload banner to Keep My Edits, "
+                       "Show Diff, or Discard and Reload."});
   } else {
     external_rom_dirty_conflict_pending_ = false;
     status_bar_.SetNotification(
-        "ROM updated on disk \u2014 Click to Reload",
+        "ROM updated on disk \u2014 reload ready",
         StatusBarSegmentOptions{
             .on_click =
                 [this, session_id = session->session_id()]() {
@@ -4905,6 +5454,16 @@ void EditorManager::PollProjectAssets() {
 }
 
 absl::Status EditorManager::SaveProject() {
+  ++external_rom_save_depth_;
+  const absl::Status status = SaveProjectImpl();
+  --external_rom_save_depth_;
+  if (status.ok() && external_rom_save_depth_ == 0) {
+    ConsumeExternalRomOverwriteApproval();
+  }
+  return status;
+}
+
+absl::Status EditorManager::SaveProjectImpl() {
   RETURN_IF_ERROR(CheckProjectSaveLeaseAllowed());
   CaptureActiveProjectEditingState();
   if (session_coordinator_) {
@@ -4928,6 +5487,8 @@ absl::Status EditorManager::SaveProject() {
     // whole Save, leaving the descriptor and native receipt untouched.
     return save_session->editors.SavePlanningProjectDraft();
   }
+  RETURN_IF_ERROR(CheckExternalRomOverwriteBeforeSave(
+      /*allow_dialogs=*/true, ExternalRomOverwriteSaveTarget::kProject));
   auto* existing_gfx =
       save_session
           ? static_cast<GraphicsEditor*>(

@@ -487,6 +487,19 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     return external_rom_dirty_conflict_pending_;
   }
   absl::Status ReloadExternalRomNow();
+  absl::Status DiscardAndReloadExternalRomNow();
+  void RequestDiscardExternalRomReload();
+  absl::Status ShowExternalRomDiff();
+  void DismissExternalRomDiff() { show_external_rom_diff_ = false; }
+  bool external_rom_diff_visible() const { return show_external_rom_diff_; }
+  bool kept_external_rom_overwrite_prompt_pending() const {
+    return kept_external_rom_overwrite_prompt_pending_;
+  }
+  bool pending_external_rom_save_overwrite_confirm() const {
+    return pending_external_rom_overwrite_confirm_;
+  }
+  void ConfirmOverwriteExternalRomSave();
+  void CancelOverwriteExternalRomSave();
   void KeepExternalRomEdits();
 
   bool HasPendingUnsavedSessionAction() const;
@@ -821,6 +834,25 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void PollProjectWorkflowTasks();
   void ResetExternalRomWatch();
   void PollExternalRomChange();
+  enum class ExternalRomOverwriteSaveTarget {
+    kNone,
+    kRom,
+    kProject,
+    kSession,
+  };
+  absl::Status ReloadProjectRomImpl(bool discard_unsaved);
+  absl::Status ReloadExternalRomNowImpl(bool discard_unsaved);
+  bool HasUnsavedWorkForExternalReload() const;
+  bool ShouldPromptBeforeExternalRomOverwrite() const;
+  absl::Status CheckExternalRomOverwriteBeforeSave(
+      bool allow_dialogs, ExternalRomOverwriteSaveTarget target);
+  void ConsumeExternalRomOverwriteApproval();
+  absl::Status SaveCurrentSessionBody(bool allow_dialogs);
+  absl::Status SaveProjectImpl();
+  void DrawExternalRomReloadBanner();
+  void DrawExternalRomDiffWindow();
+  void DrawDiscardAndReloadPopup();
+  void DrawExternalRomOverwriteConfirmPopup();
   void PollProjectAssets();
   void PollProjectRegistryChange(bool ignore_interval = false);
   absl::Status CheckProjectSaveLeaseAllowed() const;
@@ -1138,7 +1170,25 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool external_rom_change_noticed_ = false;
   bool auto_reload_clean_on_external_change_ = false;
   bool external_rom_dirty_conflict_pending_ = false;
+  bool kept_external_rom_overwrite_prompt_pending_ = false;
+  bool allow_external_rom_overwrite_once_ = false;
+  bool pending_external_rom_overwrite_confirm_ = false;
+  int external_rom_save_depth_ = 0;
   std::string suppressed_external_rom_sha256_;
+  std::string kept_external_rom_sha256_;
+  ExternalRomOverwriteSaveTarget pending_external_rom_save_target_ =
+      ExternalRomOverwriteSaveTarget::kNone;
+  bool show_external_rom_diff_ = false;
+  int last_external_banner_frame_ = -1;
+  int last_external_diff_frame_ = -1;
+  std::string external_rom_diff_path_;
+  std::string external_rom_diff_disk_sha256_;
+  std::string external_rom_diff_error_;
+  std::vector<std::pair<uint32_t, uint32_t>> external_rom_diff_ranges_;
+  size_t external_rom_diff_total_bytes_ = 0;
+  size_t external_rom_diff_disk_size_ = 0;
+  size_t external_rom_diff_memory_size_ = 0;
+  std::vector<uint8_t> external_rom_diff_disk_bytes_;
   std::chrono::steady_clock::time_point last_rom_poll_time_{};
   app::service::ProjectAssetWatcher project_asset_watcher_;
   std::chrono::steady_clock::time_point last_asset_poll_time_{};

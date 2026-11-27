@@ -5,6 +5,7 @@
 
 #include "absl/strings/match.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
@@ -82,6 +83,12 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
   if (!force && !project_changed && !refresh_requested_ && now < next_check_)
     return;
   next_check_ = now + std::chrono::seconds(5);
+  const std::string latest_rom_sha =
+      actions_.active_rom_sha256 ? actions_.active_rom_sha256() : std::string{};
+  const bool rom_sha_changed = latest_rom_sha != active_rom_sha256_;
+  if (rom_sha_changed) {
+    active_rom_sha256_ = latest_rom_sha;
+  }
   const auto dir = project ? core::ProposalQueueDirectory(*project)
                            : std::filesystem::path{};
   if (project_changed || directory_ != dir) {
@@ -98,6 +105,7 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
     reveal_selection_ = false;
     waiting_for_dock_ = false;
     rows_.clear();
+    row_health_.clear();
     pending_count_ = 0;
     stamp_.reset();
     decision_stamp_.reset();
@@ -118,6 +126,8 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
   if (force || stamp != stamp_ || !load_error_.empty()) {
     stamp_ = stamp;
     Reload();
+  } else if (rom_sha_changed) {
+    RefreshHealth();
   }
   auto decision_stamp = timestamp(core::ProposalMergeDecisionFile(directory_));
   if (force || decision_stamp != decision_stamp_ || !decision_error_.empty()) {
@@ -146,7 +156,36 @@ void ProposalInboxPanel::Reload() {
       std::count_if(rows_.begin(), rows_.end(), [](const Entry& row) {
         return row.state == State::kQueued || row.state == State::kLater;
       });
+  RefreshHealth();
   load_error_.clear();
+}
+
+void ProposalInboxPanel::RefreshHealth() {
+  row_health_.clear();
+  row_health_.reserve(rows_.size());
+  for (const auto& row : rows_) {
+    row_health_.push_back(
+        core::InspectProposalQueueEntryHealth(row, active_rom_sha256_));
+  }
+}
+
+core::ProposalQueueEntryHealth ProposalInboxPanel::HealthFor(
+    const Entry& row) const {
+  if (!rows_.empty() && row_health_.size() == rows_.size()) {
+    const Entry* base = rows_.data();
+    const Entry* ptr = &row;
+    if (ptr >= base && ptr < base + rows_.size()) {
+      return row_health_[static_cast<size_t>(ptr - base)];
+    }
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      if (rows_[i].kind == row.kind && rows_[i].id == row.id &&
+          rows_[i].revision == row.revision &&
+          rows_[i].revision_sha256 == row.revision_sha256) {
+        return row_health_[i];
+      }
+    }
+  }
+  return core::InspectProposalQueueEntryHealth(row, active_rom_sha256_);
 }
 
 absl::Status ProposalInboxPanel::SelectRevision(const Entry& entry) {
@@ -256,6 +295,13 @@ void ProposalInboxPanel::RunAction(const Entry& entry, Action action,
     action_error_ = "Open this revision to review its changes first.";
     return;
   }
+  const auto pre_health =
+      core::InspectProposalQueueEntryHealth(*current, active_rom_sha256_);
+  if (action == Action::kApply && pre_health.missing_packet) {
+    action_error_ = pre_health.detail;
+    refresh_requested_ = true;
+    return;
+  }
   auto status = core::VerifyProposalQueueEntry(entry);
   if (status.ok()) {
     status = action == Action::kCompare ? actions_.diff(entry)
@@ -346,6 +392,7 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
   const auto pos = ImGui::GetCursorScreenPos();
   const float width = ImGui::GetContentRegionAvail().x;
   const bool selected = row.kind == selected_kind_ && row.id == selected_id_;
+  const auto health = HealthFor(row);
   if (ImGui::Selectable("##row", selected,
                         ImGuiSelectableFlags_AllowDoubleClick,
                         ImVec2(width, 3.05f * line))) {
@@ -354,6 +401,9 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
     action_error_.clear();
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
       requested_ = {row, Action::kOpen};
+  }
+  if (!health.detail.empty()) {
+    ImGui::SetItemTooltip("%s", health.detail.c_str());
   }
 
   auto* draw = ImGui::GetWindowDrawList();
@@ -370,9 +420,33 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
   }
   const float x = cell.x + thumb + .65f * line;
   const float right = pos.x + width - ImGui::GetStyle().FramePadding.x;
+  float title_right = right;
+  const char* badge_text =
+      health.missing_packet ? "Missing" : (health.stale ? "Stale" : nullptr);
+  if (badge_text != nullptr) {
+    const ImVec2 badge_size = ImGui::CalcTextSize(badge_text);
+    const float badge_pad_x = ImGui::GetStyle().FramePadding.x * 0.8f;
+    const float badge_w = badge_size.x + badge_pad_x * 2.0f;
+    const float badge_h = line + 2.0f;
+    const float badge_x = std::max(x + 2.0f * line, right - badge_w);
+    const float badge_y = pos.y + line * .32f;
+    const ImU32 badge_border = ImGui::ColorConvertFloat4ToU32(
+        health.missing_packet ? gui::GetErrorColor() : gui::GetWarningColor());
+    const ImU32 badge_bg =
+        ImGui::ColorConvertFloat4ToU32(gui::GetSurfaceContainerHighVec4());
+    draw->AddRectFilled(ImVec2(badge_x, badge_y),
+                        ImVec2(badge_x + badge_w, badge_y + badge_h), badge_bg,
+                        4.0f);
+    draw->AddRect(ImVec2(badge_x, badge_y),
+                  ImVec2(badge_x + badge_w, badge_y + badge_h), badge_border,
+                  4.0f);
+    draw->AddText(ImVec2(badge_x + badge_pad_x, badge_y + 1.0f), badge_border,
+                  badge_text);
+    title_right = std::max(x, badge_x - ImGui::GetStyle().ItemSpacing.x);
+  }
   ImGui::RenderTextEllipsis(draw, ImVec2(x, pos.y + line * .38f),
-                            ImVec2(right, pos.y + line * 1.5f), right,
-                            row.title.c_str(), nullptr, nullptr);
+                            ImVec2(title_right, pos.y + line * 1.5f),
+                            title_right, row.title.c_str(), nullptr, nullptr);
   std::string meta = KindLabel(row.kind);
   if (!row.target.empty())
     meta += "  ·  " + row.target;
@@ -383,6 +457,8 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
     meta += "  ·  Approved for merge";
   else if (row.state != State::kQueued)
     meta += std::string("  ·  ") + StateLabel(row.state);
+  if (health.missing_packet && health.stale)
+    meta += "  ·  Missing & Stale";
   gui::StyleColorGuard metadata_color(
       ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
   ImGui::RenderTextEllipsis(draw, ImVec2(x, pos.y + line * 1.6f),
@@ -395,8 +471,11 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
 void ProposalInboxPanel::DrawDetails(const Entry& row) {
   ImGui::PushID(row.kind.c_str());
   ImGui::PushID(row.id.c_str());
+  const auto health = HealthFor(row);
   const bool can_apply =
       row.state == State::kInReview && actions_.can_apply(row);
+  const bool show_disabled_apply =
+      row.state == State::kInReview && health.missing_packet;
   const Entry* comparison = ComparisonForDraft(row, rows_);
   const bool whole_rom = comparison && comparison != &row;
   const char* compare_label =
@@ -405,9 +484,10 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
                               2 * ImGui::GetStyle().FramePadding.x;
   const float action_width =
       (comparison ? compare_width + ImGui::GetStyle().ItemSpacing.x : 0.0f) +
-      (can_apply ? ImGui::CalcTextSize("Apply").x +
-                       ImGui::GetStyle().FramePadding.x * 3
-                 : 0.0f) +
+      ((can_apply || show_disabled_apply)
+           ? ImGui::CalcTextSize("Apply").x +
+                 ImGui::GetStyle().FramePadding.x * 3
+           : 0.0f) +
       ImGui::CalcTextSize(OpenLabel(row.kind)).x + ImGui::GetFontSize() * 5;
   const bool header_columns = ImGui::GetContentRegionAvail().x >=
                                   action_width + 23.0f * ImGui::GetFontSize() &&
@@ -423,6 +503,15 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
       "%s  ·  Revision %d  ·  %s",
       row.target.empty() ? KindLabel(row.kind) : row.target.c_str(),
       row.revision, StateLabel(row.state));
+  if (health.missing_packet) {
+    gui::StatusBadge("Missing packet", gui::ButtonType::Error);
+  }
+  if (health.stale) {
+    if (health.missing_packet) {
+      ImGui::SameLine();
+    }
+    gui::StatusBadge("Stale baseline", gui::ButtonType::Warning);
+  }
   {
     gui::FontScope heading(nullptr, ImGui::GetStyle().FontSizeBase * 1.3f);
     ImGui::TextWrapped("%s", row.title.c_str());
@@ -449,11 +538,21 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
       ImGui::SetItemTooltip("Review all ROM changes in %s.",
                             comparison->title.c_str());
   }
-  if (can_apply) {
+  if (show_disabled_apply) {
+    same_line_if_fits(ImGui::CalcTextSize("Apply").x +
+                      2 * ImGui::GetStyle().FramePadding.x);
+    ImGui::BeginDisabled(true);
+    ImGui::Button("Apply");
+    ImGui::EndDisabled();
+    gui::DisabledTooltip(health.detail.c_str());
+  } else if (can_apply) {
     same_line_if_fits(ImGui::CalcTextSize("Apply").x +
                       2 * ImGui::GetStyle().FramePadding.x);
     if (ImGui::Button("Apply"))
       requested_ = {row, Action::kApply};
+    if (health.stale) {
+      ImGui::SetItemTooltip("%s", health.detail.c_str());
+    }
   }
   same_line_if_fits(ImGui::CalcTextSize(ICON_MD_MORE_HORIZ).x +
                     2 * ImGui::GetStyle().FramePadding.x);
@@ -476,6 +575,13 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
   }
   if (header_columns)
     ImGui::EndTable();
+  if (!health.detail.empty()) {
+    gui::StyleColorGuard detail_color(
+        ImGuiCol_Text,
+        health.missing_packet ? gui::GetErrorColor() : gui::GetWarningColor());
+    ImGui::TextWrapped("%s", health.detail.c_str());
+    ImGui::Spacing();
+  }
   if (!action_error_.empty()) {
     gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
     ImGui::TextWrapped("%s", action_error_.c_str());

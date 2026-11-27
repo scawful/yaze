@@ -27,6 +27,7 @@ class ProposalInboxPanel : public WindowContent {
     std::function<bool(const Entry&)> can_apply;
     std::function<absl::Status(const Entry&)> apply;
     std::function<std::string()> baseline;
+    std::function<std::string()> active_rom_sha256;
   };
 
   explicit ProposalInboxPanel(Actions actions) : actions_(std::move(actions)) {}
@@ -59,6 +60,8 @@ class ProposalInboxPanel : public WindowContent {
  private:
   friend struct ProposalInboxPanelTestPeer;
   void Reload();
+  void RefreshHealth();
+  core::ProposalQueueEntryHealth HealthFor(const Entry& row) const;
   void DrawRow(const Entry& row);
   void DrawDetails(const Entry& row);
   bool MatchesFilter(const Entry& row) const;
@@ -96,6 +99,8 @@ class ProposalInboxPanel : public WindowContent {
   std::string decision_error_;
   std::chrono::steady_clock::time_point next_check_{};
   std::vector<Entry> rows_;
+  std::vector<core::ProposalQueueEntryHealth> row_health_;
+  std::string active_rom_sha256_;
   std::string selected_kind_, selected_id_, search_, load_error_, action_error_;
   int pending_count_ = 0;
   bool history_ = false;
