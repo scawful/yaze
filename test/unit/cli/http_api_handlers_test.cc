@@ -23,6 +23,7 @@
 #include "core/source_artifact_publisher.h"
 #include "httplib.h"
 #include "nlohmann/json.hpp"
+#include "rom/rom.h"
 #ifdef ERROR
 #undef ERROR
 #endif
@@ -983,13 +984,18 @@ TEST(HttpApiHandlersTest, WatchedRomAutoReloadsOnRewriteAndMarksStaleOnError) {
 
   auto rom_v1 = yaze::test::BuildGfxSheetTestRom();
   rom_v1.bytes[0x7FD9] = 1;  // US region byte for zelda3::LoadGameData
-  const std::string sha1_v1 =
-      util::ComputeSha1Hex(rom_v1.bytes.data(), rom_v1.bytes.size());
   {
     std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char*>(rom_v1.bytes.data()),
               static_cast<std::streamsize>(rom_v1.bytes.size()));
   }
+  // The gateway reports the SHA-1 of the image as Rom::LoadFromFile loads it.
+  auto loaded_sha1 = [](const std::filesystem::path& path) {
+    Rom probe;
+    EXPECT_TRUE(probe.LoadFromFile(path.string()).ok());
+    return util::ComputeSha1Hex(probe.data(), probe.size());
+  };
+  const std::string sha1_v1 = loaded_sha1(rom_path);
 
   HttpServer server;
   server.SetVersion("0.8.0");
@@ -1012,9 +1018,6 @@ TEST(HttpApiHandlersTest, WatchedRomAutoReloadsOnRewriteAndMarksStaleOnError) {
   // Rewrite the temp ROM on disk and advance mtime to trigger atomic reload.
   auto rom_v2 = rom_v1;
   rom_v2.bytes[yaze::test::GfxSheetTestRom::kFreeStart + 16] ^= 0x5A;
-  const std::string sha1_v2 =
-      util::ComputeSha1Hex(rom_v2.bytes.data(), rom_v2.bytes.size());
-  ASSERT_NE(sha1_v2, sha1_v1);
 
   const auto prev_mtime = std::filesystem::last_write_time(rom_path);
   {
@@ -1022,6 +1025,8 @@ TEST(HttpApiHandlersTest, WatchedRomAutoReloadsOnRewriteAndMarksStaleOnError) {
     out.write(reinterpret_cast<const char*>(rom_v2.bytes.data()),
               static_cast<std::streamsize>(rom_v2.bytes.size()));
   }
+  const std::string sha1_v2 = loaded_sha1(rom_path);
+  ASSERT_NE(sha1_v2, sha1_v1);
   std::filesystem::last_write_time(rom_path,
                                    prev_mtime + std::chrono::seconds(2));
 

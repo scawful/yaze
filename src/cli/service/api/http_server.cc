@@ -158,6 +158,10 @@ absl::Status HttpServer::RefreshWatchedRom() {
     watched_stale_ = true;
     return status;
   }
+  // Hash the image as loaded from disk, before LoadGameData can normalize it,
+  // so rom_sha1 identifies the file contents.
+  const std::string loaded_sha1 =
+      ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
 
   auto game_data = std::make_unique<zelda3::GameData>();
   status = zelda3::LoadGameData(*rom, *game_data);
@@ -168,7 +172,7 @@ absl::Status HttpServer::RefreshWatchedRom() {
 
   auto next = std::make_shared<WatchedRomSnapshot>();
   next->title = rom->title();
-  next->sha1 = ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
+  next->sha1 = loaded_sha1;
   next->mtime_iso = FormatFileTimeIso(ftime);
   next->disk_mtime = ftime;
   next->disk_size = fsize;

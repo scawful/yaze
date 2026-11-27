@@ -73,6 +73,9 @@ class StatusBarContextClickTest : public ::testing::Test {
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.AddMousePosEvent(-1000.0f, -1000.0f);
     bar_.SetEnabled(true);
+    // These fixtures click the last-laid-out context chip, so keep the always-on
+    // build-identity chip out of the right-hand layout.
+    bar_.SetBuildIdentityChipVisible(false);
   }
 
   void TearDown() override {
