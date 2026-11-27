@@ -325,6 +325,13 @@ TEST_F(CustomObjectRoomRenderTest,
 }
 
 TEST_F(CustomObjectRoomRenderTest,
+       CheckedRenderReturnsMissingConfiguredObject) {
+  EnableCustomObjects({"missing.bin"});
+  Room room = MakeRoomWithObject(RoomObject(0x31, 3, 4, 0, 2));
+  EXPECT_FALSE(room.RenderRoomGraphicsChecked().ok());
+}
+
+TEST_F(CustomObjectRoomRenderTest,
        MissingCustomObjectBinDrawsDiagnosticPlaceholderOnRoomCanvas) {
   EnableCustomObjects({"missing_track.bin"});
 

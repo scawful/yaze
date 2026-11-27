@@ -116,6 +116,8 @@ struct RenderRequest {
   std::optional<int> graphics_entrance_id;
   // Suppress legacy CustomObjectManager dungeon_tile_patterns for this render.
   bool ignore_legacy_tile_patterns = false;
+  // A plan preview must not publish diagnostic placeholders as authored art.
+  bool require_drawn_objects = false;
   // Optional animated graphics sheet ID override for VRAM tiles $1B0-$1BF.
   // Preview only; does not modify the ROM animated sheet lookup table.
   std::optional<uint8_t> animated_sheet;

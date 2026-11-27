@@ -1683,6 +1683,10 @@ void Room::RenderComposite(const RoomLayerManager& layer_mgr,
 }
 
 void Room::RenderRoomGraphics() {
+  RenderRoomGraphicsChecked().IgnoreError();
+}
+
+absl::Status Room::RenderRoomGraphicsChecked() {
   // PERFORMANCE OPTIMIZATION: Check if room properties have changed
   bool properties_changed = false;
 
@@ -1720,7 +1724,7 @@ void Room::RenderRoomGraphics() {
         bg2_bmp.width() > 0) {
       LOG_DEBUG("[RenderRoomGraphics]",
                 "Room %d: No changes detected, skipping render", room_id_);
-      return;
+      return absl::OkStatus();
     }
   }
 
@@ -1748,7 +1752,7 @@ void Room::RenderRoomGraphics() {
         buffer->ClearBuffer();
       }
       MarkCompositeDirty();
-      return;
+      return compiled_wall_profile_status_;
     }
     CopyRoomGraphicsToBuffer();
     dirty_state_.graphics = false;
@@ -1813,10 +1817,10 @@ void Room::RenderRoomGraphics() {
 
   // Get and apply palette BEFORE rendering objects (so objects use correct colors)
   if (!game_data_)
-    return;
+    return absl::FailedPreconditionError("Room has no game data");
   auto& dungeon_pal_group = game_data_->palette_groups.dungeon_main;
   if (dungeon_pal_group.empty())
-    return;
+    return absl::FailedPreconditionError("Room has no dungeon palette");
 
   const int palette_id = ResolveRenderPaletteId();
   const bool palette_overridden = (dungeon_palette_override_.has_value() &&
@@ -1942,7 +1946,7 @@ void Room::RenderRoomGraphics() {
   // Render objects ON TOP of background tiles (AFTER palette is set)
   // ObjectDrawer will write indexed pixel data that uses the palette we just
   // set
-  RenderObjectsToBackground();
+  const auto object_status = RenderObjectsToBackgroundChecked();
 
   auto release_texture = [](gfx::Bitmap* bitmap) {
     if (bitmap->texture()) {
@@ -1968,6 +1972,7 @@ void Room::RenderRoomGraphics() {
   // gfx::Arena::Get().ProcessTextureQueue(nullptr);  // OLD: Caused slowdown!
   LOG_DEBUG("[RenderRoomGraphics]",
             "Texture commands queued for batch processing");
+  return object_status;
 }
 
 void Room::LoadLayoutTilesToBuffer() {
@@ -2051,12 +2056,16 @@ void Room::LoadLayoutTilesToBuffer() {
 }
 
 void Room::RenderObjectsToBackground() {
+  RenderObjectsToBackgroundChecked().IgnoreError();
+}
+
+absl::Status Room::RenderObjectsToBackgroundChecked() {
   LOG_DEBUG("[RenderObjectsToBackground]",
             "Starting object rendering for room %d", room_id_);
 
   if (!rom_ || !rom_->is_loaded()) {
     LOG_DEBUG("[RenderObjectsToBackground]", "ROM not loaded, aborting");
-    return;
+    return absl::FailedPreconditionError("Room ROM not loaded");
   }
 
   // PERFORMANCE OPTIMIZATION: Only render objects if they have changed or if
@@ -2070,7 +2079,7 @@ void Room::RenderObjectsToBackground() {
   if (!dirty_state_.objects && !dirty_state_.graphics && bitmaps_exist) {
     LOG_DEBUG("[RenderObjectsToBackground]",
               "Room %d: Objects not dirty, skipping render", room_id_);
-    return;
+    return absl::OkStatus();
   }
 
   // Handle rendering based on mode (currently using emulator-based rendering)
@@ -2079,10 +2088,10 @@ void Room::RenderObjectsToBackground() {
             "Room %d: Emulator rendering objects", room_id_);
   // Get palette group for object rendering (same lookup as other render paths).
   if (!game_data_)
-    return;
+    return absl::FailedPreconditionError("Room has no game data");
   auto& dungeon_pal_group = game_data_->palette_groups.dungeon_main;
   if (dungeon_pal_group.empty())
-    return;
+    return absl::FailedPreconditionError("Room has no dungeon palette");
 
   auto room_palette = ResolveActiveDungeonPalette();
   // Dungeon palettes are 90-color palettes for 3BPP graphics (8-color strides)
@@ -2099,7 +2108,7 @@ void Room::RenderObjectsToBackground() {
              "Room %03X: Wall-kit profile invalid: %s", room_id_,
              std::string(wall_status.message()).c_str());
     dirty_state_.objects = true;
-    return;
+    return wall_status;
   }
 
   // Use ObjectDrawer for pattern-based object rendering
@@ -2321,6 +2330,7 @@ void Room::RenderObjectsToBackground() {
     LOG_DEBUG("[RenderObjectsToBackground]",
               "Room %d: Objects rendered successfully", room_id_);
   }
+  return status;
 }
 
 // LoadGraphicsSheetsIntoArena() removed - using per-room graphics instead

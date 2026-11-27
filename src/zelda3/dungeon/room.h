@@ -375,6 +375,7 @@ class Room {
   void CopyRoomGraphicsToBuffer();
   // LoadGraphicsSheetsIntoArena() removed - per-room graphics instead
   void RenderRoomGraphics();
+  absl::Status RenderRoomGraphicsChecked();
   void RenderObjectsToBackground();
   void SetExpandedEntityCatalog(const ExpandedEntityCatalog* catalog) {
     expanded_catalog_ = catalog;
@@ -1410,6 +1411,7 @@ class Room {
   const DungeonState* GetDungeonState() const { return dungeon_state_.get(); }
 
  private:
+  absl::Status RenderObjectsToBackgroundChecked();
   struct StreamSavePlan {
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> direct_writes;
     std::optional<std::pair<uint32_t, uint32_t>> direct_long_write;

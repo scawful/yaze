@@ -490,6 +490,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
       preview.has_value() ? preview->rom.get() : rom, &game_data);
   app::service::RenderRequest req;
   req.room_id = room_id;
+  req.require_drawn_objects = preview.has_value();
   req.overlay_flags = overlay_flags;
   req.scale = scale;
   req.entrance_id = parsed_entrance_id;
