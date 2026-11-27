@@ -425,6 +425,19 @@ std::vector<std::string> ProjectWallKitResolver::ListKits() const {
   return std::vector<std::string>(kit_ids_.begin(), kit_ids_.end());
 }
 
+std::filesystem::path ProjectWallKitResolver::KitJsonPath(
+    std::string_view kit_id) const {
+  if (kit_id.empty() || kits_dir_.empty()) {
+    return {};
+  }
+  auto path_or =
+      ResolveSafeSubpath(kits_dir_, std::string(kit_id) + ".kit.json");
+  if (!path_or.ok()) {
+    return {};
+  }
+  return *path_or;
+}
+
 absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     const std::string& kit_id, CachedProfileAssets* assets) const {
   auto kit_path_or = ResolveSafeSubpath(kits_dir_, kit_id + ".kit.json");
@@ -832,11 +845,265 @@ ProjectWallKitResolver::ResolveForKit(std::string_view kit_id,
   if (!assets_or.ok()) {
     return assets_or.status();
   }
-  auto profile_or = BuildWallKitRoomProfile(**assets_or, rom);
-  if (!profile_or.ok()) {
-    return profile_or.status();
+  auto resolved = BuildWallKitRoomProfile(**assets_or, rom);
+  if (!resolved.ok()) {
+    return resolved.status();
   }
-  return std::optional<WallKitRoomProfile>(std::move(*profile_or));
+  return std::optional<WallKitRoomProfile>(std::move(*resolved));
+}
+
+namespace {
+
+absl::Status ReadRomDungeonPaletteWords(
+    const Rom& rom, std::optional<uint8_t> copy_of,
+    std::optional<uint16_t> copy_offset, uint8_t* out_copy_of,
+    uint16_t* out_copy_offset,
+    std::array<uint16_t, DungeonWallKitMetadata::kExpandedPaletteWordCount>*
+        out_words) {
+  uint8_t resolved_copy_of = copy_of.value_or(0);
+  uint16_t resolved_offset = 0;
+  if (copy_offset.has_value()) {
+    resolved_offset = *copy_offset;
+  } else {
+    auto word_or = rom.ReadWord(kDungeonPalettePointerTable + resolved_copy_of);
+    if (!word_or.ok()) {
+      return word_or.status();
+    }
+    resolved_offset = *word_or;
+  }
+
+  const size_t pal_pc =
+      static_cast<size_t>(PaletteAddress::kDungeonMain) + resolved_offset;
+  const auto& bytes = rom.vector();
+  if (pal_pc > bytes.size() ||
+      DungeonWallKitMetadata::kExpandedPaletteBytes > bytes.size() - pal_pc) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Kit base palette offset 0x%04X out of ROM bounds", resolved_offset));
+  }
+  for (size_t i = 0; i < DungeonWallKitMetadata::kExpandedPaletteWordCount;
+       ++i) {
+    (*out_words)[i] = static_cast<uint16_t>(bytes[pal_pc + i * 2]) |
+                      (static_cast<uint16_t>(bytes[pal_pc + i * 2 + 1]) << 8);
+  }
+  if (out_copy_of != nullptr) {
+    *out_copy_of = resolved_copy_of;
+  }
+  if (out_copy_offset != nullptr) {
+    *out_copy_offset = resolved_offset;
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::StatusOr<KitPaletteDocument> LoadKitPaletteDocument(
+    const std::filesystem::path& kit_json_path, const Rom& rom) {
+  if (!rom.is_loaded()) {
+    return absl::FailedPreconditionError("Load a ROM to resolve kit palettes");
+  }
+  auto text_or = ReadTextFile(kit_json_path);
+  if (!text_or.ok()) {
+    return text_or.status();
+  }
+  const auto kit_json = nlohmann::json::parse(*text_or, nullptr,
+                                              /*allow_exceptions=*/false);
+  if (kit_json.is_discarded() || !kit_json.is_object()) {
+    return absl::DataLossError(
+        absl::StrFormat("Malformed kit file: %s", kit_json_path.string()));
+  }
+
+  KitPaletteDocument doc;
+  doc.kit_json_path = kit_json_path;
+  if (HasNonNullField(kit_json, "kit") && kit_json["kit"].is_string()) {
+    doc.kit_id = kit_json["kit"].get<std::string>();
+  } else {
+    doc.kit_id = kit_json_path.stem().stem().string();
+  }
+
+  const nlohmann::json* pal_json = nullptr;
+  if (HasNonNullField(kit_json, "expanded_palette") &&
+      kit_json["expanded_palette"].is_object()) {
+    doc.target_field = "expanded_palette";
+    pal_json = &kit_json["expanded_palette"];
+  } else if (HasNonNullField(kit_json, "palette") &&
+             kit_json["palette"].is_object()) {
+    doc.target_field = "palette";
+    pal_json = &kit_json["palette"];
+  } else {
+    doc.target_field = "expanded_palette";
+  }
+
+  std::optional<uint8_t> copy_of;
+  std::optional<uint16_t> copy_offset;
+  if (pal_json != nullptr) {
+    if (HasNonNullField(*pal_json, "id")) {
+      auto id_or = ParseHexByteJson((*pal_json)["id"], "id");
+      if (!id_or.ok()) {
+        return id_or.status();
+      }
+      doc.palette_id = *id_or;
+    }
+    if (HasNonNullField(*pal_json, "copy_of")) {
+      auto cp_or = ParseHexByteJson((*pal_json)["copy_of"], "copy_of");
+      if (!cp_or.ok()) {
+        return cp_or.status();
+      }
+      copy_of = *cp_or;
+    }
+    if (HasNonNullField(*pal_json, "copy_offset")) {
+      auto off_or = ParseHexWordJson((*pal_json)["copy_offset"], "copy_offset");
+      if (!off_or.ok()) {
+        return off_or.status();
+      }
+      copy_offset = *off_or;
+    }
+  } else if (HasNonNullField(kit_json, "base_palette")) {
+    auto bp_or = ParseHexByteJson(kit_json["base_palette"], "base_palette");
+    if (!bp_or.ok()) {
+      return bp_or.status();
+    }
+    copy_of = *bp_or;
+  }
+
+  auto base_status =
+      ReadRomDungeonPaletteWords(rom, copy_of, copy_offset, &doc.copy_of,
+                                 &doc.copy_offset, &doc.base_words);
+  if (!base_status.ok()) {
+    return base_status;
+  }
+  doc.words = doc.base_words;
+
+  if (pal_json != nullptr && pal_json->contains("splices") &&
+      (*pal_json)["splices"].is_array()) {
+    for (const auto& sp : (*pal_json)["splices"]) {
+      if (!sp.is_object() || !sp.contains("first") ||
+          !sp["first"].is_number_integer() || !sp.contains("words") ||
+          !sp["words"].is_array()) {
+        return absl::DataLossError(absl::StrFormat(
+            "Malformed palette splice in %s", kit_json_path.string()));
+      }
+      const int64_t first_val = sp["first"].get<int64_t>();
+      if (first_val < 0 ||
+          first_val >= DungeonWallKitMetadata::kExpandedPaletteWordCount) {
+        return absl::DataLossError(absl::StrFormat(
+            "Palette splice start %lld out of range in %s",
+            static_cast<long long>(first_val), kit_json_path.string()));
+      }
+      const size_t first = static_cast<size_t>(first_val);
+      const auto& sp_words = sp["words"];
+      if (first + sp_words.size() >
+          DungeonWallKitMetadata::kExpandedPaletteWordCount) {
+        return absl::DataLossError(absl::StrFormat(
+            "Palette splice exceeds 90 words in %s", kit_json_path.string()));
+      }
+      for (size_t i = 0; i < sp_words.size(); ++i) {
+        auto w_or = ParseHexWordJson(sp_words[i], "splice word");
+        if (!w_or.ok()) {
+          return w_or.status();
+        }
+        doc.words[first + i] = *w_or;
+      }
+    }
+  }
+
+  return doc;
+}
+
+std::vector<KitPaletteSplice> BuildMinimalPaletteSplices(
+    const std::array<uint16_t,
+                     DungeonWallKitMetadata::kExpandedPaletteWordCount>&
+        base_words,
+    const std::array<
+        uint16_t, DungeonWallKitMetadata::kExpandedPaletteWordCount>& words) {
+  std::vector<KitPaletteSplice> splices;
+  size_t i = 0;
+  while (i < DungeonWallKitMetadata::kExpandedPaletteWordCount) {
+    if (words[i] == base_words[i]) {
+      ++i;
+      continue;
+    }
+    KitPaletteSplice splice;
+    splice.first = i;
+    while (i < DungeonWallKitMetadata::kExpandedPaletteWordCount &&
+           words[i] != base_words[i]) {
+      splice.words.push_back(words[i]);
+      ++i;
+    }
+    splices.push_back(std::move(splice));
+  }
+  return splices;
+}
+
+absl::Status SaveKitPaletteDocument(const KitPaletteDocument& doc) {
+  if (doc.kit_json_path.empty()) {
+    return absl::InvalidArgumentError("Kit JSON path is empty");
+  }
+  auto text_or = ReadTextFile(doc.kit_json_path);
+  if (!text_or.ok()) {
+    return text_or.status();
+  }
+  auto kit_json = nlohmann::json::parse(*text_or, nullptr,
+                                        /*allow_exceptions=*/false);
+  if (kit_json.is_discarded() || !kit_json.is_object()) {
+    return absl::DataLossError(
+        absl::StrFormat("Malformed kit file: %s", doc.kit_json_path.string()));
+  }
+
+  const std::string field =
+      doc.target_field.empty() ? "expanded_palette" : doc.target_field;
+  nlohmann::json& pal_obj = kit_json[field];
+  if (!pal_obj.is_object()) {
+    pal_obj = nlohmann::json::object();
+  }
+  if (doc.palette_id.has_value() && !pal_obj.contains("id")) {
+    pal_obj["id"] = absl::StrFormat("0x%02X", *doc.palette_id);
+  }
+  if (!pal_obj.contains("copy_of") || pal_obj["copy_of"].is_null()) {
+    pal_obj["copy_of"] = absl::StrFormat("0x%02X", doc.copy_of);
+  }
+  if (!pal_obj.contains("copy_offset") || pal_obj["copy_offset"].is_null()) {
+    pal_obj["copy_offset"] = absl::StrFormat("0x%04X", doc.copy_offset);
+  }
+
+  nlohmann::json splices_json = nlohmann::json::array();
+  for (const auto& sp : BuildMinimalPaletteSplices(doc.base_words, doc.words)) {
+    nlohmann::json entry = nlohmann::json::object();
+    entry["first"] = sp.first;
+    nlohmann::json words_arr = nlohmann::json::array();
+    for (uint16_t w : sp.words) {
+      words_arr.push_back(absl::StrFormat("$%04X", w));
+    }
+    entry["words"] = std::move(words_arr);
+    splices_json.push_back(std::move(entry));
+  }
+  pal_obj["splices"] = std::move(splices_json);
+
+  const std::filesystem::path tmp_path(doc.kit_json_path.string() + ".tmp");
+  {
+    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      return absl::InternalError(absl::StrFormat(
+          "Cannot open temporary kit file for write: %s", tmp_path.string()));
+    }
+    out << kit_json.dump(1) << '\n';
+    out.flush();
+    if (!out.good()) {
+      std::error_code rm_ec;
+      std::filesystem::remove(tmp_path, rm_ec);
+      return absl::InternalError(
+          absl::StrFormat("Failed writing kit file: %s", tmp_path.string()));
+    }
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp_path, doc.kit_json_path, ec);
+  if (ec) {
+    std::error_code rm_ec;
+    std::filesystem::remove(tmp_path, rm_ec);
+    return absl::InternalError(
+        absl::StrFormat("Failed replacing kit file %s: %s",
+                        doc.kit_json_path.string(), ec.message()));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace yaze::zelda3

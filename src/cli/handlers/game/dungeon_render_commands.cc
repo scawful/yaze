@@ -28,6 +28,7 @@
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/entrance_layout.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -531,6 +532,40 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   std::string project_wall_profile_name;
   std::string project_wall_kit_name;
   const Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
+  std::optional<zelda3::ExpandedEntityCatalog> expanded_catalog;
+  {
+    const core::HackManifest* active_manifest =
+        manifest_override.has_value()
+            ? &*manifest_override
+            : ((project_ != nullptr && project_->hack_manifest.loaded())
+                   ? &project_->hack_manifest
+                   : nullptr);
+    std::filesystem::path code_folder;
+    if (project_ != nullptr && !project_->code_folder.empty()) {
+      code_folder = project_->GetAbsolutePath(project_->code_folder);
+    }
+    std::filesystem::path manifest_root;
+    if (active_manifest != nullptr &&
+        active_manifest->expanded_objects().has_value() &&
+        !code_folder.empty()) {
+      std::error_code ec;
+      if (std::filesystem::exists(
+              code_folder / active_manifest->expanded_objects()->catalog_path,
+              ec)) {
+        manifest_root = code_folder;
+      }
+    }
+    if (!code_folder.empty() || active_manifest != nullptr) {
+      auto cat_or =
+          zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+              active_rom, active_manifest, manifest_root, code_folder);
+      if (cat_or.ok() &&
+          (!cat_or->objects().empty() || !cat_or->doors().empty())) {
+        expanded_catalog.emplace(std::move(*cat_or));
+        req.expanded_catalog = &*expanded_catalog;
+      }
+    }
+  }
   if (compiled == nullptr && !try_kit.has_value() && !abyss_view &&
       !parser.HasFlag("no-project-wall-kits") && project_ != nullptr &&
       !project_->code_folder.empty()) {
