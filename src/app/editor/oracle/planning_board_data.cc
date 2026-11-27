@@ -22,9 +22,18 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/oracle/story_event_graph_navigation.h"
+#include "core/oracle_apothecary_index.h"
 #include "nlohmann/json.hpp"
+#include "rom/rom.h"
 #include "util/indexed_png.h"
 #include "util/platform_paths.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/overworld/overworld_item.h"
+#include "zelda3/overworld/overworld_map.h"
+#include "zelda3/overworld/overworld_sprite_io.h"
+#include "zelda3/zelda3_labels.h"
 
 namespace yaze::editor {
 namespace {
@@ -2564,6 +2573,539 @@ ImVec2 ComputeAtlasWorldOrigin(const std::string& view_mode,
     }
   }
   return ImVec2(0.0f, 0.0f);
+}
+
+absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
+    PlanningBoardSnapshot* snapshot, Rom* rom,
+    const zelda3::Overworld* overworld, zelda3::GameData* /*game_data*/,
+    const core::HackManifest* /*manifest*/) {
+  if (!snapshot) {
+    return absl::InvalidArgumentError("PlanningBoardSnapshot pointer is null");
+  }
+  if (!rom || !rom->is_loaded()) {
+    return absl::FailedPreconditionError(
+        "ROM must be loaded to reconcile Planning Board data");
+  }
+
+  RomReconciliationSummary summary;
+  summary.rom_loaded = true;
+  summary.rom_title = rom->title();
+
+  auto world_id_for_area = [](int map_id) -> std::string {
+    if (map_id >= 0x80)
+      return "special";
+    if (map_id >= 0x40)
+      return "abyss";
+    return "kalyxo";
+  };
+
+  auto ensure_default_worlds = [&]() {
+    if (!snapshot->worlds.empty())
+      return;
+    snapshot->worlds = {
+        {"kalyxo", "Kalyxo (Light World)", "00", 0},
+        {"abyss", "Abyss (Dark World)", "40", 0x40},
+        {"special", "Special / Sky / Sea", "80", 0x80},
+    };
+  };
+  ensure_default_worlds();
+
+  // Build map lookup for existing areas
+  std::unordered_map<int, size_t> area_pos_by_int;
+  for (size_t i = 0; i < snapshot->areas.size(); ++i) {
+    if (auto id_or = ParseStoryEventIntLoose("0x" + snapshot->areas[i].id)) {
+      area_pos_by_int[*id_or] = i;
+    }
+  }
+
+  auto ensure_area = [&](int map_id) -> AtlasArea& {
+    if (auto it = area_pos_by_int.find(map_id); it != area_pos_by_int.end()) {
+      return snapshot->areas[it->second];
+    }
+    AtlasArea area;
+    area.id = absl::StrFormat("%02X", map_id);
+    area.world = world_id_for_area(map_id);
+    const int local = map_id % 0x40;
+    area.col = local % 8;
+    area.row = local / 8;
+    area.size = "small";
+    area.w = 1;
+    area.h = 1;
+    if (overworld && overworld->is_loaded()) {
+      if (const auto* ow_map = overworld->overworld_map(map_id)) {
+        switch (ow_map->area_size()) {
+          case zelda3::AreaSizeEnum::LargeArea:
+            area.size = "large";
+            area.w = 2;
+            area.h = 2;
+            break;
+          case zelda3::AreaSizeEnum::WideArea:
+            area.size = "wide";
+            area.w = 2;
+            area.h = 1;
+            break;
+          case zelda3::AreaSizeEnum::TallArea:
+            area.size = "tall";
+            area.w = 1;
+            area.h = 2;
+            break;
+          case zelda3::AreaSizeEnum::SmallArea:
+            area.size = "small";
+            area.w = 1;
+            area.h = 1;
+            break;
+        }
+      }
+    }
+    const size_t idx = snapshot->areas.size();
+    snapshot->areas.push_back(std::move(area));
+    area_pos_by_int[map_id] = idx;
+    return snapshot->areas[idx];
+  };
+
+  // Ensure all 0x00..0xBF parent/playable areas exist when no board cache
+  // populated them (or fill missing areas).
+  if (snapshot->areas.empty()) {
+    for (int map_id = 0; map_id < zelda3::kExpandedMapCount; ++map_id) {
+      if (overworld && overworld->is_loaded()) {
+        const auto* m = overworld->overworld_map(map_id);
+        if (m && m->parent() != map_id && m->parent() >= 0)
+          continue;
+      }
+      (void)ensure_area(map_id);
+    }
+  }
+
+  // Per-area live accumulators
+  std::array<int, zelda3::kExpandedMapCount> area_sprites{};
+  std::array<int, zelda3::kExpandedMapCount> area_entrances{};
+  std::array<int, zelda3::kExpandedMapCount> area_holes{};
+  std::array<int, zelda3::kExpandedMapCount> area_items{};
+
+  // Preserve non-ROM marker categories (e.g. warp, secret, heart); rebuild
+  // live sprite, entrance, hole, item markers cleanly from ROM.
+  std::vector<AtlasMarker> next_markers;
+  next_markers.reserve(snapshot->markers.size());
+  for (const auto& m : snapshot->markers) {
+    if (m.layer == "warp" || m.layer == "secret" || m.layer == "heart") {
+      next_markers.push_back(m);
+    }
+  }
+
+  const auto& sprite_names = zelda3::Zelda3Labels::GetSpriteNames();
+  auto resolve_sprite_name = [&](int sid) -> std::string {
+    if (sid >= 0 && static_cast<size_t>(sid) < sprite_names.size() &&
+        !sprite_names[static_cast<size_t>(sid)].empty()) {
+      return sprite_names[static_cast<size_t>(sid)];
+    }
+    return absl::StrFormat("Sprite $%02X", sid);
+  };
+  auto infer_marker_layer = [](std::string_view name) -> std::string {
+    const std::string low = absl::AsciiStrToLower(name);
+    if (absl::StrContains(low, "boss") || absl::StrContains(low, "kydrog") ||
+        absl::StrContains(low, "dodongo") || absl::StrContains(low, "ganon") ||
+        absl::StrContains(low, "manta") ||
+        absl::StrContains(low, "manhandla")) {
+      return "boss";
+    }
+    if (absl::StrContains(low, "switch") || absl::StrContains(low, "portal") ||
+        absl::StrContains(low, "flower") ||
+        absl::StrContains(low, "minecart")) {
+      return "object";
+    }
+    if (absl::StrContains(low, "npc") || absl::StrContains(low, "girl") ||
+        absl::StrContains(low, "maiden") || absl::StrContains(low, "man") ||
+        absl::StrContains(low, "impa") || absl::StrContains(low, "deku") ||
+        absl::StrContains(low, "salesman") || absl::StrContains(low, "cat") ||
+        absl::StrContains(low, "cucco") || absl::StrContains(low, "chicken")) {
+      return "npc";
+    }
+    return "enemy";
+  };
+
+  auto resolve_parent_area = [&](int map_id) -> int {
+    if (map_id < 0 || map_id >= zelda3::kExpandedMapCount)
+      return -1;
+    if (overworld && overworld->is_loaded()) {
+      if (const auto* m = overworld->overworld_map(map_id)) {
+        if (m->parent() >= 0 && m->parent() < zelda3::kExpandedMapCount) {
+          return m->parent();
+        }
+      }
+    }
+    return map_id;
+  };
+
+  // 1. Overworld Sprites + Day/Night phase reconciliation
+  std::map<int, std::vector<std::pair<int, std::string>>> phase1_by_area;
+  std::map<int, std::vector<std::pair<int, std::string>>> phase2_by_area;
+
+  auto record_ow_sprite = [&](int phase, int map_id, int sid, int nx, int ny,
+                              std::optional<int> world_x,
+                              std::optional<int> world_y) {
+    if (map_id < 0 || map_id >= zelda3::kExpandedMapCount)
+      return;
+    const int owner = resolve_parent_area(map_id);
+    if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+      return;
+    const std::string sname = resolve_sprite_name(sid);
+
+    if (phase == 1) {
+      ++area_sprites[owner];
+      ++summary.ow_sprites_found;
+      phase1_by_area[owner].emplace_back(sid, sname);
+    } else if (phase == 2) {
+      phase2_by_area[owner].emplace_back(sid, sname);
+    }
+
+    const int local = map_id % 0x40;
+    const float wx = world_x.has_value()
+                         ? static_cast<float>(*world_x)
+                         : static_cast<float>((local % 8) * 512 + nx * 16);
+    const float wy = world_y.has_value()
+                         ? static_cast<float>(*world_y)
+                         : static_cast<float>((local / 8) * 512 + ny * 16);
+    AtlasMarker m;
+    m.layer = infer_marker_layer(sname);
+    m.world = world_id_for_area(owner);
+    m.map = absl::StrFormat("%02X", owner);
+    m.x = wx;
+    m.y = wy;
+    m.id = absl::StrFormat("%02X", sid);
+    m.label = sname;
+    m.detail = absl::StrFormat("Live ROM $%02X · Phase %d (%d,%d)", sid, phase,
+                               nx, ny);
+    m.phase = phase;
+    m.cat = m.layer;
+    m.cat_src = "live_rom";
+    next_markers.push_back(std::move(m));
+  };
+
+  if (overworld && overworld->is_loaded()) {
+    for (int phase = 0; phase < 3; ++phase) {
+      for (const auto& sp : overworld->sprites(phase)) {
+        if (sp.deleted())
+          continue;
+        record_ow_sprite(phase, sp.map_id(), sp.id(), sp.nx(), sp.ny(),
+                         sp.map_x(), sp.map_y());
+      }
+    }
+    for (const auto& ent : overworld->entrances()) {
+      if (ent.deleted)
+        continue;
+      const int owner = resolve_parent_area(ent.map_id_);
+      if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+        continue;
+      ++area_entrances[owner];
+      ++summary.ow_entrances_found;
+      AtlasMarker m;
+      m.layer = "entrance";
+      m.world = world_id_for_area(owner);
+      m.map = absl::StrFormat("%02X", owner);
+      m.x = static_cast<float>(ent.x_);
+      m.y = static_cast<float>(ent.y_);
+      m.id = absl::StrFormat("%02X", ent.entrance_id_);
+      m.label = absl::StrFormat("Entrance $%02X", ent.entrance_id_);
+      m.detail = absl::StrFormat("Live ROM Entrance $%02X on OW $%02X",
+                                 ent.entrance_id_, ent.map_id_);
+      m.cat = "entrance";
+      m.cat_src = "live_rom";
+      next_markers.push_back(std::move(m));
+    }
+    for (const auto& hole : overworld->holes()) {
+      if (hole.deleted)
+        continue;
+      const int owner = resolve_parent_area(hole.map_id_);
+      if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+        continue;
+      ++area_holes[owner];
+      ++summary.ow_holes_found;
+      AtlasMarker m;
+      m.layer = "hole";
+      m.world = world_id_for_area(owner);
+      m.map = absl::StrFormat("%02X", owner);
+      m.x = static_cast<float>(hole.x_);
+      m.y = static_cast<float>(hole.y_);
+      m.id = absl::StrFormat("%02X", hole.entrance_id_);
+      m.label = absl::StrFormat("Hole $%02X", hole.entrance_id_);
+      m.detail = absl::StrFormat("Live ROM Hole $%02X on OW $%02X",
+                                 hole.entrance_id_, hole.map_id_);
+      m.cat = "hole";
+      m.cat_src = "live_rom";
+      next_markers.push_back(std::move(m));
+    }
+    for (const auto& item : overworld->all_items()) {
+      if (item.deleted)
+        continue;
+      const int owner = resolve_parent_area(item.room_map_id_);
+      if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+        continue;
+      ++area_items[owner];
+      ++summary.ow_items_found;
+      AtlasMarker m;
+      m.layer = "item";
+      m.world = world_id_for_area(owner);
+      m.map = absl::StrFormat("%02X", owner);
+      m.x = static_cast<float>(item.x_);
+      m.y = static_cast<float>(item.y_);
+      m.id = absl::StrFormat("%02X", item.id_);
+      const std::string item_name =
+          (item.id_ < zelda3::kSecretItemNames.size())
+              ? zelda3::kSecretItemNames[item.id_]
+              : absl::StrFormat("Secret 0x%02X", item.id_);
+      m.label = item_name;
+      m.detail = absl::StrFormat("Live ROM OW Item $%02X on OW $%02X", item.id_,
+                                 item.room_map_id_);
+      m.cat = "item";
+      m.cat_src = "live_rom";
+      next_markers.push_back(std::move(m));
+    }
+  } else {
+    const auto ow_layout = zelda3::GetOverworldSpriteLayout(*rom);
+    for (int phase = 0; phase < 3; ++phase) {
+      const int table_pc = ow_layout.tables[phase];
+      const int count =
+          std::clamp(ow_layout.counts[phase], 0, zelda3::kExpandedMapCount);
+      if (table_pc <= 0)
+        continue;
+      for (int map_id = 0; map_id < count; ++map_id) {
+        const int ptr_pc = table_pc + map_id * 2;
+        if (ptr_pc + 1 >= static_cast<int>(rom->size()))
+          break;
+        auto bytes_or = zelda3::ReadOverworldSpriteList(*rom, ptr_pc);
+        if (!bytes_or.ok())
+          continue;
+        for (size_t pos = 0; pos + 2 < bytes_or->size(); pos += 3) {
+          if ((*bytes_or)[pos] == 0xFF)
+            break;
+          record_ow_sprite(phase, map_id, (*bytes_or)[pos + 2],
+                           (*bytes_or)[pos + 1] & 0x3F, (*bytes_or)[pos] & 0x3F,
+                           std::nullopt, std::nullopt);
+        }
+      }
+    }
+    if (auto ent_or = zelda3::LoadEntrances(rom); ent_or.ok()) {
+      for (const auto& ent : *ent_or) {
+        if (ent.deleted || ent.map_id_ < 0 ||
+            ent.map_id_ >= zelda3::kExpandedMapCount) {
+          continue;
+        }
+        ++area_entrances[ent.map_id_];
+        ++summary.ow_entrances_found;
+      }
+    }
+    if (auto hole_or = zelda3::LoadHoles(rom); hole_or.ok()) {
+      for (const auto& hole : *hole_or) {
+        if (hole.deleted || hole.map_id_ < 0 ||
+            hole.map_id_ >= zelda3::kExpandedMapCount) {
+          continue;
+        }
+        ++area_holes[hole.map_id_];
+        ++summary.ow_holes_found;
+      }
+    }
+  }
+
+  for (auto& area : snapshot->areas) {
+    auto id_or = ParseStoryEventIntLoose("0x" + area.id);
+    if (!id_or.has_value() || *id_or < 0 ||
+        *id_or >= zelda3::kExpandedMapCount) {
+      continue;
+    }
+    const int aid = *id_or;
+    area.sprites = area_sprites[aid];
+    area.entrances = area_entrances[aid];
+    area.holes = area_holes[aid];
+    area.items = area_items[aid];
+    area.live_rom_reconciled = true;
+    ++summary.ow_areas_updated;
+  }
+  snapshot->markers = std::move(next_markers);
+
+  // Reconcile day (phase 1) vs night (phase 2) OW sprite diffs dynamically
+  snapshot->areas_with_day_night_diff.clear();
+  for (int map_id = 0; map_id < zelda3::kExpandedMapCount; ++map_id) {
+    const auto it1 = phase1_by_area.find(map_id);
+    const auto it2 = phase2_by_area.find(map_id);
+    const int c1 =
+        it1 == phase1_by_area.end() ? 0 : static_cast<int>(it1->second.size());
+    const int c2 =
+        it2 == phase2_by_area.end() ? 0 : static_cast<int>(it2->second.size());
+    std::map<int, int> hist1, hist2;
+    std::map<int, std::string> names_by_id;
+    if (it1 != phase1_by_area.end()) {
+      for (const auto& [sid, sname] : it1->second) {
+        ++hist1[sid];
+        names_by_id[sid] = sname;
+      }
+    }
+    if (it2 != phase2_by_area.end()) {
+      for (const auto& [sid, sname] : it2->second) {
+        ++hist2[sid];
+        names_by_id[sid] = sname;
+      }
+    }
+    if (hist1 != hist2) {
+      const std::string hex_id = absl::StrFormat("%02X", map_id);
+      snapshot->areas_with_day_night_diff.push_back(hex_id);
+      ++summary.day_night_diff_areas;
+
+      WorldLifeMapDiff* target_diff = nullptr;
+      for (auto& existing : snapshot->world_life_maps) {
+        if (absl::EqualsIgnoreCase(existing.id, hex_id) &&
+            (existing.kind.empty() || existing.kind == "ow")) {
+          target_diff = &existing;
+          break;
+        }
+      }
+      if (!target_diff) {
+        snapshot->world_life_maps.emplace_back();
+        target_diff = &snapshot->world_life_maps.back();
+        target_diff->map_key = "ow_" + hex_id;
+        target_diff->kind = "ow";
+        target_diff->id = hex_id;
+        target_diff->label = absl::StrFormat("OW $%s", hex_id);
+        target_diff->world = world_id_for_area(map_id);
+      }
+      target_diff->day_count = c1;
+      target_diff->night_count = c2;
+      target_diff->has_diff = true;
+      target_diff->added.clear();
+      target_diff->removed.clear();
+      for (const auto& [sid, name] : names_by_id) {
+        const int delta = hist2[sid] - hist1[sid];
+        if (delta > 0) {
+          target_diff->added.push_back(
+              {absl::StrFormat("%02X", sid), name, "sprite", delta});
+        } else if (delta < 0) {
+          target_diff->removed.push_back(
+              {absl::StrFormat("%02X", sid), name, "sprite", -delta});
+        }
+      }
+    }
+  }
+
+  // 2. Underworld Rooms & Chests reconciliation
+  std::map<int, std::vector<core::ApothecaryChestRecord>> chests_by_room;
+  if (auto chests_or = core::ScanRomChests(rom); chests_or.ok()) {
+    for (const auto& ch : *chests_or) {
+      chests_by_room[ch.room_id].push_back(ch);
+      ++summary.uw_chests_found;
+    }
+  }
+
+  std::unordered_map<int, size_t> room_pos_by_int;
+  for (size_t i = 0; i < snapshot->rooms.size(); ++i) {
+    room_pos_by_int[snapshot->rooms[i].id_int] = i;
+  }
+
+  const auto& room_names = zelda3::Zelda3Labels::GetRoomNames();
+  const auto& receipt_names = zelda3::Zelda3Labels::GetItemReceiptNames();
+  const int room_count = std::min(zelda3::ResolveRoomCount(rom), 0x140);
+
+  for (int room_id = 0; room_id < room_count; ++room_id) {
+    zelda3::Room room(room_id, rom);
+    room.LoadSprites(/*resolve_names=*/false);
+
+    const auto chest_it = chests_by_room.find(room_id);
+    const bool has_chests =
+        chest_it != chests_by_room.end() && !chest_it->second.empty();
+    const bool has_sprites = !room.GetSprites().empty();
+    auto existing_it = room_pos_by_int.find(room_id);
+
+    if (existing_it == room_pos_by_int.end() && !has_chests && !has_sprites &&
+        snapshot->index_loaded) {
+      continue;
+    }
+
+    AtlasRoom* target = nullptr;
+    if (existing_it != room_pos_by_int.end()) {
+      target = &snapshot->rooms[existing_it->second];
+    } else {
+      AtlasRoom created;
+      created.id = absl::StrFormat("%03X", room_id);
+      created.id_int = room_id;
+      if (static_cast<size_t>(room_id) < room_names.size() &&
+          !room_names[static_cast<size_t>(room_id)].empty()) {
+        created.label = room_names[static_cast<size_t>(room_id)];
+      } else {
+        created.label = absl::StrFormat("Room $%03X", room_id);
+      }
+      room_pos_by_int[room_id] = snapshot->rooms.size();
+      snapshot->rooms.push_back(std::move(created));
+      target = &snapshot->rooms.back();
+    }
+
+    target->sprites.clear();
+    for (const auto& sp : room.GetSprites()) {
+      if (sp.deleted())
+        continue;
+      AtlasRoomSprite rsp;
+      rsp.id = absl::StrFormat("%02X", sp.id());
+      rsp.x = sp.nx();
+      rsp.y = sp.ny();
+      rsp.name = resolve_sprite_name(sp.id());
+      rsp.cat = infer_marker_layer(rsp.name);
+      rsp.cat_src = "live_rom";
+      target->sprites.push_back(std::move(rsp));
+      ++summary.uw_sprites_found;
+    }
+
+    target->chests.clear();
+    if (has_chests) {
+      for (const auto& ch : chest_it->second) {
+        AtlasRoomChest rch;
+        rch.item = absl::StrFormat("0x%02X", ch.item_id);
+        rch.big = ch.big_chest;
+        if (ch.item_id < receipt_names.size() &&
+            !receipt_names[ch.item_id].empty()) {
+          rch.vanilla_name = receipt_names[ch.item_id];
+        } else {
+          rch.vanilla_name = absl::StrFormat("Item $%02X", ch.item_id);
+        }
+        target->chests.push_back(std::move(rch));
+      }
+    }
+    target->live_rom_reconciled = true;
+    ++summary.uw_rooms_updated;
+  }
+
+  // 3. Reconcile Tracker Entries against ROM Chest receipts
+  for (auto& entry : snapshot->entries) {
+    entry.rom_reconciled = false;
+    entry.rom_chest_room = -1;
+    if (entry.receipt.empty())
+      continue;
+    if (auto receipt_val = ParseStoryEventIntLoose(entry.receipt)) {
+      const uint8_t target_item = static_cast<uint8_t>(*receipt_val);
+      for (const auto& [rid, rchests] : chests_by_room) {
+        for (const auto& ch : rchests) {
+          if (ch.item_id == target_item) {
+            entry.rom_reconciled = true;
+            entry.rom_chest_room = rid;
+            ++summary.tracker_items_reconciled;
+            break;
+          }
+        }
+        if (entry.rom_reconciled)
+          break;
+      }
+    }
+  }
+
+  // Rebuild lookup maps
+  snapshot->area_index_by_id.clear();
+  for (size_t i = 0; i < snapshot->areas.size(); ++i) {
+    snapshot->area_index_by_id[snapshot->areas[i].id] = i;
+  }
+  snapshot->room_index_by_id.clear();
+  for (size_t i = 0; i < snapshot->rooms.size(); ++i) {
+    snapshot->room_index_by_id[snapshot->rooms[i].id] = i;
+  }
+
+  snapshot->rom_reconciled = true;
+  snapshot->rom_summary = summary;
+  return summary;
 }
 
 }  // namespace yaze::editor

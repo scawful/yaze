@@ -17,6 +17,14 @@
 #include "core/hack_manifest.h"
 #include "imgui/imgui.h"
 
+namespace yaze {
+class Rom;
+namespace zelda3 {
+struct GameData;
+class Overworld;
+}  // namespace zelda3
+}  // namespace yaze
+
 namespace yaze::editor {
 
 /**
@@ -44,7 +52,7 @@ class WorldAtlasPanel : public WindowContent {
     kPin,
   };
 
-  WorldAtlasPanel() = default;
+  WorldAtlasPanel();
   ~WorldAtlasPanel() override;
 
   std::string GetId() const override { return "oracle.world_atlas"; }
@@ -118,14 +126,22 @@ class WorldAtlasPanel : public WindowContent {
   };
 
   void EnsureInitialized();
+  void SyncWithLiveRom();
+  bool IsLiveRomActive() const;
   void RefreshFromBoard();
   void ConsumeBridgeRequests();
   void RebuildDungeonLayout();
   void RebuildBeatHighlightSets();
   void RebuildPendingWorkSets();
 
+  gfx::TextureHandle CacheBitmapInLru(const std::string& cache_key,
+                                      std::unique_ptr<gfx::Bitmap> bmp);
   gfx::TextureHandle AcquireTileTexture(const std::string& rel_path,
                                         int* decodes_remaining);
+  gfx::TextureHandle AcquireLiveOverworldTexture(int map_id,
+                                                 int* decodes_remaining);
+  gfx::TextureHandle AcquireLiveRoomTexture(int room_id,
+                                            int* decodes_remaining);
   void ReleaseAllTileTextures();
 
   std::string ViewModeKey() const;
@@ -154,6 +170,10 @@ class WorldAtlasPanel : public WindowContent {
   core::HackManifest* manifest_ = nullptr;
   bool initialized_ = false;
   uint64_t bridge_serial_ = 0;
+  std::unique_ptr<zelda3::Overworld> live_overworld_;
+  const Rom* live_rom_ptr_ = nullptr;
+  uint64_t live_rom_hash_ = 0;
+  const zelda3::GameData* live_game_data_ptr_ = nullptr;
 
   std::unordered_map<std::string, CachedTile> tile_cache_;
   std::list<std::string> lru_order_;

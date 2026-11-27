@@ -1,4 +1,5 @@
 #include "app/editor/oracle/oracle_atlas_bridge.h"
+#include "app/editor/oracle/panels/apothecary_panel.h"
 #include "app/editor/oracle/panels/item_progression_panel.h"
 #include "app/editor/oracle/panels/world_atlas_panel.h"
 #include "app/editor/oracle/planning_board_data.h"
@@ -22,7 +23,10 @@
 #include "core/hack_manifest.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
+#include "rom/rom.h"
 #include "util/indexed_png.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/overworld/overworld_sprite_io.h"
 
 namespace yaze::editor {
 namespace {
@@ -659,15 +663,20 @@ TEST(OraclePlanningBoardTest, PanelsAndBridgeMeetAdmissionAndHandoffContracts) {
 
   auto prog = std::make_unique<ItemProgressionPanel>();
   auto atlas = std::make_unique<WorldAtlasPanel>();
+  auto apothecary = std::make_unique<ApothecaryPanel>();
   EXPECT_EQ(prog->GetId(), "oracle.item_progression");
   EXPECT_EQ(prog->GetEditorCategory(), "Agent");
   EXPECT_EQ(prog->GetWindowLifecycle(), WindowLifecycle::CrossEditor);
   EXPECT_EQ(atlas->GetId(), "oracle.world_atlas");
   EXPECT_EQ(atlas->GetEditorCategory(), "Agent");
   EXPECT_EQ(atlas->GetWindowLifecycle(), WindowLifecycle::CrossEditor);
+  EXPECT_EQ(apothecary->GetId(), "oracle.apothecary");
+  EXPECT_EQ(apothecary->GetEditorCategory(), "Agent");
+  EXPECT_EQ(apothecary->GetWindowLifecycle(), WindowLifecycle::CrossEditor);
 
   wm.RegisterWindowContent(std::move(prog));
   wm.RegisterWindowContent(std::move(atlas));
+  wm.RegisterWindowContent(std::move(apothecary));
   EXPECT_TRUE(AuditPanelAdmission(wm, 0).empty());
 
   OracleAtlasBridge::Get().ClearForTest();
@@ -679,6 +688,88 @@ TEST(OraclePlanningBoardTest, PanelsAndBridgeMeetAdmissionAndHandoffContracts) {
   EXPECT_EQ(req->numeric_id, 0x04B);
   EXPECT_EQ(req->beat_id, "B02_D1");
   EXPECT_FALSE(OracleAtlasBridge::Get().ConsumeAtlasFocus(&serial).has_value());
+}
+
+TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
+  std::vector<uint8_t> data(0x200000, 0x00);
+  data[0x7FDC] = 0xFF;
+  data[0x7FDD] = 0xFF;
+  auto write_word = [&](int pc, uint16_t val) {
+    data[pc] = static_cast<uint8_t>(val & 0xFF);
+    data[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  data[0x4CB41] = 0xFF;
+  data[0x4CB50] = 0x00;
+  data[0x4CB51] = 0xFF;
+  for (int i = 0; i < 64; ++i)
+    write_word(0x4C881 + i * 2, 0xCB41);
+  for (int i = 0; i < 144; ++i)
+    write_word(0x4C901 + i * 2, 0xCB41);
+  for (int i = 0; i < 144; ++i)
+    write_word(0x4CA21 + i * 2, 0xCB41);
+
+  // Add OW sprite on area 0x05 phase 1 (absent in phase 2 -> day/night diff)
+  write_word(0x4C901 + 0x05 * 2, 0xCC00);
+  data[0x4CC00] = 0x04;
+  data[0x4CC01] = 0x06;
+  data[0x4CC02] = 0x2D;
+  data[0x4CC03] = 0xFF;
+
+  // Room sprite table pointer & room 0x001 sprite
+  write_word(zelda3::kRoomsSpritePointer, 0xD62E);
+  for (int r = 0; r < zelda3::kNumberOfRooms; ++r) {
+    write_word(0x4D62E + r * 2, 0xCB50);
+  }
+  write_word(0x4D62E + 1 * 2, 0xCE00);
+  data[0x4CE00] = 0x00;
+  data[0x4CE01] = 0x05;
+  data[0x4CE02] = 0x07;
+  data[0x4CE03] = 0x2D;
+  data[0x4CE04] = 0xFF;
+
+  // Chest table at $0A:8000 (PC 0x50000): Room 0x001 has item 0x07
+  write_word(zelda3::kChestsLengthPointer, 3);
+  data[zelda3::kChestsDataPointer1 + 0] = 0x00;
+  data[zelda3::kChestsDataPointer1 + 1] = 0x80;
+  data[zelda3::kChestsDataPointer1 + 2] = 0x0A;
+  write_word(0x50000, 0x0001);
+  data[0x50002] = 0x07;
+
+  Rom rom;
+  Rom::LoadOptions opts;
+  opts.load_resource_labels = false;
+  ASSERT_TRUE(rom.LoadFromData(data, opts).ok());
+
+  PlanningBoardSnapshot snap;
+  TrackerEntry fire_rod;
+  fire_rod.id = "fire_rod";
+  fire_rod.name = "Fire Rod";
+  fire_rod.receipt = "0x07";
+  snap.entries.push_back(fire_rod);
+
+  auto summary_or = ReconcilePlanningBoardWithRom(&snap, &rom);
+  ASSERT_TRUE(summary_or.ok()) << summary_or.status();
+  EXPECT_TRUE(snap.rom_reconciled);
+  EXPECT_TRUE(summary_or->rom_loaded);
+  EXPECT_EQ(summary_or->ow_sprites_found, 1);
+  EXPECT_EQ(summary_or->uw_sprites_found, 1);
+  EXPECT_EQ(summary_or->uw_chests_found, 1);
+  EXPECT_EQ(summary_or->tracker_items_reconciled, 1);
+  EXPECT_EQ(summary_or->day_night_diff_areas, 1);
+
+  const AtlasArea* area_05 = snap.FindArea("05");
+  ASSERT_NE(area_05, nullptr);
+  EXPECT_EQ(area_05->sprites, 1);
+  EXPECT_TRUE(area_05->live_rom_reconciled);
+
+  const AtlasRoom* room_001 = snap.FindRoom("001");
+  ASSERT_NE(room_001, nullptr);
+  EXPECT_EQ(room_001->sprites.size(), 1u);
+  EXPECT_EQ(room_001->chests.size(), 1u);
+  EXPECT_TRUE(room_001->live_rom_reconciled);
+
+  EXPECT_TRUE(snap.entries[0].rom_reconciled);
+  EXPECT_EQ(snap.entries[0].rom_chest_room, 0x001);
 }
 
 }  // namespace

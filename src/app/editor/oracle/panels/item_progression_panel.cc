@@ -15,6 +15,7 @@
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/editor/oracle/panels/apothecary_panel.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/color.h"
@@ -23,8 +24,12 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
+#include "core/oracle_apothecary_index.h"
 #include "core/project.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "rom/rom.h"
+#include "zelda3/game_data.h"
+#include "zelda3/overworld/overworld.h"
 
 namespace yaze::editor {
 namespace {
@@ -281,7 +286,90 @@ void ItemProgressionPanel::EnsureInitialized() {
     initialized_ = true;
     board_dir_ = ResolvePlanningBoardDir(project);
     (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+    SyncWithLiveRom();
     RebuildIconTextures();
+  } else {
+    SyncWithLiveRom();
+  }
+}
+
+bool ItemProgressionPanel::IsLiveRomActive() const {
+  auto* rom = ContentRegistry::Context::rom();
+  return rom != nullptr && rom->is_loaded() && snapshot_.rom_reconciled;
+}
+
+void ItemProgressionPanel::SyncWithLiveRom() {
+  auto* rom = ContentRegistry::Context::rom();
+  auto* game_data = ContentRegistry::Context::game_data();
+  const bool rom_loaded = (rom != nullptr && rom->is_loaded());
+  uint64_t rom_hash = 0;
+  if (rom_loaded) {
+    rom_hash =
+        static_cast<uint64_t>(rom->size()) ^
+        (static_cast<uint64_t>(std::hash<std::string>{}(rom->title())) << 1);
+  }
+  const bool changed = (rom != live_rom_ptr_) || (rom_hash != live_rom_hash_) ||
+                       (game_data != live_game_data_ptr_);
+  if (!changed)
+    return;
+
+  live_rom_ptr_ = rom;
+  live_rom_hash_ = rom_hash;
+  live_game_data_ptr_ = game_data;
+
+  if (!rom_loaded) {
+    if (snapshot_.rom_reconciled) {
+      ReleaseIconTextures();
+      (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+      RebuildIconTextures();
+    }
+    return;
+  }
+
+  std::unique_ptr<zelda3::Overworld> ow;
+  if (game_data != nullptr) {
+    ow = std::make_unique<zelda3::Overworld>(rom, game_data);
+    if (!ow->Load(rom).ok()) {
+      ow.reset();
+    }
+  }
+  (void)ReconcilePlanningBoardWithRom(&snapshot_, rom, ow.get(), game_data,
+                                      manifest_);
+
+  // Synthesize beat & chest progression rows cleanly if board_dir_ is absent
+  if (snapshot_.beats.empty()) {
+    const auto& canonical = core::CanonicalApothecaryBeats();
+    for (size_t i = 0; i < canonical.size(); ++i) {
+      TrackerBeat tb;
+      tb.id = canonical[i].id;
+      tb.act = (i < 3) ? 1 : ((i < 9) ? 2 : 3);
+      tb.label = canonical[i].summary;
+      tb.short_label = canonical[i].label;
+      tb.index = static_cast<int>(i);
+      snapshot_.beat_index_by_id[tb.id] = tb.index;
+      snapshot_.beats.push_back(std::move(tb));
+    }
+  }
+  if (snapshot_.entries.empty()) {
+    for (const auto& room : snapshot_.rooms) {
+      for (size_t ci = 0; ci < room.chests.size(); ++ci) {
+        const auto& ch = room.chests[ci];
+        TrackerEntry te;
+        te.id = absl::StrFormat("rom_chest_%s_%zu", room.id, ci);
+        te.name = ch.vanilla_name;
+        te.short_name = ch.vanilla_name;
+        te.act = 1;
+        te.beat = "B01_INTRO";
+        te.kind = "required";
+        te.location = absl::StrFormat("Room $%s", room.id);
+        te.receipt = ch.item;
+        te.is_landed = true;
+        te.rom_reconciled = true;
+        te.rom_chest_room = room.id_int;
+        snapshot_.entry_index_by_id[te.id] = snapshot_.entries.size();
+        snapshot_.entries.push_back(std::move(te));
+      }
+    }
   }
 }
 
@@ -292,12 +380,20 @@ void ItemProgressionPanel::RefreshFromBoard() {
   }
   ReleaseIconTextures();
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+  live_rom_hash_ = ~live_rom_hash_;
+  SyncWithLiveRom();
   RebuildIconTextures();
   status_banner_ =
-      snapshot_.atlas_loaded
-          ? absl::StrFormat("Refreshed %zu entries across %zu beats",
-                            snapshot_.entries.size(), snapshot_.beats.size())
-          : "Board refreshed (atlas.json missing)";
+      snapshot_.rom_reconciled
+          ? absl::StrFormat(
+                "Live ROM reconciled %zu entries (%d chests matched)",
+                snapshot_.entries.size(),
+                snapshot_.rom_summary.tracker_items_reconciled)
+          : (snapshot_.atlas_loaded
+                 ? absl::StrFormat("Refreshed %zu entries across %zu beats",
+                                   snapshot_.entries.size(),
+                                   snapshot_.beats.size())
+                 : "Board refreshed (atlas.json missing)");
 }
 
 void ItemProgressionPanel::RebuildIconTextures() {
@@ -475,13 +571,13 @@ void ItemProgressionPanel::Draw(bool* /*p_open*/) {
   EnsureInitialized();
   ConsumeBridgeRequests();
 
-  if (!snapshot_.board_dir_exists) {
+  if (!snapshot_.board_dir_exists && !snapshot_.rom_reconciled) {
     DrawToolbar();
     ImGui::Separator();
     gui::DrawEmptyState(
         {ICON_MD_TIMELINE, "Planning Board Not Found",
-         "Set ORACLE_PLANNING_BOARD_DIR or open an Oracle project to load "
-         "atlas.json and world_life.json.",
+         "Open a Zelda ROM for live progression inspection or set "
+         "ORACLE_PLANNING_BOARD_DIR to load atlas.json and world_life.json.",
          "Retry Lookup", [this]() {
            initialized_ = false;
            EnsureInitialized();
@@ -572,6 +668,7 @@ void ItemProgressionPanel::DrawWorkflowMenuPopup() {
       {ICON_MD_ASSIGNMENT, "Plan Overview", "planning.overview"},
       {ICON_MD_ROUTE, "Route", "planning.route"},
       {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas"},
+      {ICON_MD_SCIENCE, "Apothecary", "oracle.apothecary"},
       {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
       {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
       {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation"},
@@ -651,6 +748,15 @@ void ItemProgressionPanel::DrawToolbar() {
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
 
+  if (IsLiveRomActive()) {
+    gui::StatusBadge("Live ROM", gui::ButtonType::Success);
+  } else {
+    gui::StatusBadge("Board Cache", snapshot_.board_dir_exists
+                                        ? gui::ButtonType::Info
+                                        : gui::ButtonType::Warning);
+  }
+  ImGui::SameLine();
+
   // Row 1: View tabs + utility actions (wrapping cleanly)
   struct TabDef {
     ViewTab tab;
@@ -722,6 +828,9 @@ void ItemProgressionPanel::DrawToolbar() {
     if (gui::CenteredIconButton(ICON_MD_CLEAR "##clear_prog_q",
                                 ImGui::GetFrameHeight())) {
       search_query_.clear();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear progression search filter");
     }
   }
 
@@ -2223,6 +2332,22 @@ void ItemProgressionPanel::DrawDetailInspector() {
     ImGui::TextWrapped("Location: %s", e->location.c_str());
     if (!e->note.empty()) {
       ImGui::TextWrapped("Notes: %s", e->note.c_str());
+    }
+
+    if (e->rom_reconciled && e->rom_chest_room >= 0) {
+      gui::StatusBadge(
+          absl::StrFormat("ROM Chest: Room $%03X", e->rom_chest_room).c_str(),
+          gui::ButtonType::Success);
+      ImGui::SameLine();
+      if (CompactButton(ICON_MD_VIEW_MODULE " Jump Chest Room")) {
+        (void)DispatchProjectWorkflowTargetJump(
+            absl::StrFormat("room:0x%03X", e->rom_chest_room));
+      }
+      ImGui::SameLine();
+    }
+    if (CompactButton(ICON_MD_SCIENCE " Apothecary")) {
+      ApothecaryPanel::RequestFocusEntry("item-" + e->id);
+      OpenWorkflowPanel("oracle.apothecary");
     }
 
     const auto targets = ExtractNavigationTargetsForEntry(*e, manifest_);

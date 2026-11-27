@@ -13,9 +13,12 @@
 #include "core/planning_ops_index.h"
 #include "core/project_plan.h"
 
-namespace yaze::core {
+namespace yaze {
+class Rom;
+namespace core {
 struct HackManifest;
-}  // namespace yaze::core
+}  // namespace core
+}  // namespace yaze
 
 namespace yaze::editor {
 
@@ -150,6 +153,8 @@ class PlanningEditor : public Editor {
   // Loads the plan when the project's [planning] path changes.
   absl::Status SyncWithProject();
   absl::Status Reload(bool discard_changes = false);
+  bool IsLiveRomActive() const;
+  void DrawQuickNavBar(std::string_view current_id);
   bool DrawPlanHeader(bool show_board_actions = true);
   void DrawWorkflowPanelsPopup(const char* current_id);
   void DrawNoPlan();
@@ -237,6 +242,8 @@ class PlanningEditor : public Editor {
 
   std::shared_ptr<PlanningBoardSnapshot> board_snapshot_;
   std::string board_snapshot_project_path_;
+  const Rom* board_snapshot_rom_ptr_ = nullptr;
+  uint64_t board_snapshot_rom_hash_ = 0;
   bool board_snapshot_dirty_ = true;
   PendingDesignFilter pending_design_filter_ = PendingDesignFilter::kAll;
   std::string pending_design_search_;

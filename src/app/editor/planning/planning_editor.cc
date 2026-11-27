@@ -22,6 +22,7 @@
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/editor/oracle/panels/apothecary_panel.h"
 #include "app/editor/oracle/planning_board_data.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -40,6 +41,7 @@
 #include "core/project_plan_agent.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "rom/rom.h"
 #include "util/i18n/tr.h"
 
 namespace yaze::editor {
@@ -594,6 +596,7 @@ void PlanningEditor::DrawWorkflowPanelsPopup(const char* current_id) {
       {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression",
        "Item Progression"},
       {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas", "World Atlas"},
+      {ICON_MD_SCIENCE, "Apothecary", "oracle.apothecary", "Apothecary"},
       {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph",
        nullptr},
       {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard",
@@ -628,12 +631,64 @@ void PlanningEditor::DrawWorkflowPanelsPopup(const char* current_id) {
   ImGui::EndPopup();
 }
 
+bool PlanningEditor::IsLiveRomActive() const {
+  const Rom* active_rom = rom() ? rom() : ContentRegistry::Context::rom();
+  return active_rom != nullptr && active_rom->is_loaded();
+}
+
+void PlanningEditor::DrawQuickNavBar(std::string_view current_id) {
+  struct QuickNavItem {
+    const char* icon;
+    const char* label;
+    const char* window_id;
+    const char* tooltip;
+  };
+  static constexpr QuickNavItem kNavItems[] = {
+      {ICON_MD_DASHBOARD, "Overview", "planning.overview",
+       "Plan goal, milestones, decisions, and pending targets"},
+      {ICON_MD_ROUTE, "Route", "planning.route",
+       "Edit route steps, targets, and progression items"},
+      {ICON_MD_ASSIGNMENT, "Ops", "planning.ops",
+       "View work queue, locks, review pulse, and custom GFX catalog"},
+      {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas",
+       "Open World Atlas (live OW/UW maps & pins)"},
+      {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression",
+       "Open Item Progression (beats, quests, chest sync)"},
+      {ICON_MD_SCIENCE, "Apothecary", "oracle.apothecary",
+       "Open Apothecary (live 3BPP/4BPP sprite & item workbench)"},
+  };
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+
+  if (IsLiveRomActive()) {
+    gui::StatusBadge("Live ROM", gui::ButtonType::Success);
+  } else {
+    gui::StatusBadge("Board Cache", gui::ButtonType::Info);
+  }
+
+  for (const auto& item : kNavItems) {
+    const std::string lbl = absl::StrFormat("%s %s", item.icon, item.label);
+    SameLineIfFits(ButtonWidth(lbl.c_str()));
+    const bool active = (current_id == item.window_id);
+    if (ChipButton(lbl.c_str(), active, active ? accent_col : surface_col)) {
+      OpenWorkflowPanel(item.window_id);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", item.tooltip);
+    }
+  }
+  ImGui::Separator();
+}
+
 bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
   (void)SyncWithProject();
   if (show_board_actions) {
     EnsureBoardSnapshotFresh();
     EnsureOpsSnapshotFresh();
   }
+  DrawQuickNavBar(show_board_actions ? "planning.overview" : "planning.route");
   if (!plan_) {
     DrawNoPlan();
     return false;
@@ -651,8 +706,21 @@ bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
       }
     }
   }
-  if (!dirty_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("No unsaved plan edits");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(dirty_ ? "Save plan changes to disk"
+                             : "No unsaved plan edits");
+  }
+
+  SameLineIfFits(ButtonWidth(ICON_MD_UNDO " Revert"));
+  {
+    gui::DisabledScope revert_disabled(!dirty_);
+    if (CompactButton(ICON_MD_UNDO " Revert")) {
+      ImGui::OpenPopup("Discard plan edits?");
+    }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(dirty_ ? "Discard unsaved edits and reload from disk"
+                             : "No unsaved edits to revert");
   }
 
   SameLineIfFits(ButtonWidth(ICON_MD_REFRESH " Reload"));
@@ -665,9 +733,12 @@ bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
       (void)Reload();
     }
   }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Reload plan, planning board, and ROM data");
+  }
   if (ImGui::BeginPopupModal("Discard plan edits?", nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::TextUnformatted("Reload discards the unsaved plan edits.");
+    ImGui::TextUnformatted("Revert / Reload discards the unsaved plan edits.");
     if (ImGui::Button("Discard and reload")) {
       board_snapshot_dirty_ = true;
       ops_snapshot_dirty_ = true;
@@ -711,7 +782,7 @@ bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
                                 ImGui::GetFrameHeight())) {
       OpenOrPopOutBoardWindow("Item Progression", true);
     }
-    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+    if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Pop out Item Progression");
     }
 
@@ -725,8 +796,22 @@ bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
                                 ImGui::GetFrameHeight())) {
       OpenOrPopOutBoardWindow("World Atlas", true);
     }
-    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+    if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Pop out World Atlas");
+    }
+
+    SameLineIfFits(ButtonWidth(ICON_MD_SCIENCE " Apothecary") +
+                   ImGui::GetFrameHeight());
+    if (CompactButton(ICON_MD_SCIENCE " Apothecary")) {
+      OpenOrPopOutBoardWindow("Apothecary", false);
+    }
+    ImGui::SameLine(0.0f, em * 0.25f);
+    if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##PopOutApothecary",
+                                ImGui::GetFrameHeight())) {
+      OpenOrPopOutBoardWindow("Apothecary", true);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Pop out Apothecary");
     }
   }
 
@@ -1218,8 +1303,7 @@ void PlanningEditor::DrawReferences() {
                                   ImGui::GetFrameHeight())) {
         ImGui::SetClipboardText(r.path.c_str());
       }
-      if (ImGui::IsItemHovered() &&
-          ShouldShowHoverDetails(show_hover_details_)) {
+      if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Copy path: %s", r.path.c_str());
       }
     }
@@ -1267,6 +1351,9 @@ void PlanningEditor::DrawStepList() {
     if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearStepSearch",
                                 ImGui::GetFrameHeight())) {
       step_search_.clear();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear route step search");
     }
   }
   const bool filtering = !absl::StripAsciiWhitespace(step_search_).empty();
@@ -1442,10 +1529,6 @@ void PlanningEditor::DrawStepDetail() {
   }
   auto& step = steps[selected_step_];
   gui::IdScope detail_id("step_detail");
-  const float label_reserve = ImGui::CalcTextSize("Targets").x +
-                              ImGui::GetStyle().ItemInnerSpacing.x * 2.0f;
-  gui::ItemWidthScope field_width(
-      -std::min(label_reserve, ImGui::GetContentRegionAvail().x * 0.38f));
   if (step_id_edit_for_ != step.id) {
     // A different step is selected. Commit an edit still pending on the old
     // one (focus left the field by selecting another step), then reseed.
@@ -1458,39 +1541,70 @@ void PlanningEditor::DrawStepDetail() {
       step_id_error_.clear();
     }
   }
-  ImGui::InputText("Id", &step_id_edit_);
-  if (ImGui::IsItemActivated()) {
-    step_id_error_.clear();
-  }
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    CommitStepIdEdit(step.id);
-  }
-  if (!step_id_error_.empty()) {
-    gui::ColoredText(step_id_error_.c_str(), gui::GetErrorColor());
-  }
-  if (ImGui::InputText("Code", &step.code)) {
-    MarkDirty();
-  }
-  if (ImGui::InputText("Title", &step.title)) {
-    MarkDirty();
-  }
-  if (ImGui::InputText("Group", &step.group)) {
-    MarkDirty();
-  }
-  if (StatusCombo("Kind", &step.kind, kStepKinds)) {
-    MarkDirty();
-  }
-  std::string targets = JoinTargets(step.targets);
-  if (ImGui::InputTextWithHint("Targets", "room:0x0C, map:0x4B, area:D1",
-                               &targets)) {
-    step.targets = SplitTargets(targets);
-    MarkDirty();
+  if (ImGui::BeginTable("##step_form_grid", 2,
+                        ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed,
+                            EmSize() * 5.2f);
+    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+    auto row_label = [](const char* text) {
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("%s", text);
+      ImGui::TableSetColumnIndex(1);
+      ImGui::SetNextItemWidth(-1.0f);
+    };
+
+    row_label("Id");
+    ImGui::InputText("##step_id", &step_id_edit_);
+    if (ImGui::IsItemActivated()) {
+      step_id_error_.clear();
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      CommitStepIdEdit(step.id);
+    }
+    if (!step_id_error_.empty()) {
+      gui::ColoredText(step_id_error_.c_str(), gui::GetErrorColor());
+    }
+
+    row_label("Code");
+    if (ImGui::InputText("##step_code", &step.code)) {
+      MarkDirty();
+    }
+
+    row_label("Title");
+    if (ImGui::InputText("##step_title", &step.title)) {
+      MarkDirty();
+    }
+
+    row_label("Group");
+    if (ImGui::InputText("##step_group", &step.group)) {
+      MarkDirty();
+    }
+
+    row_label("Kind");
+    if (StatusCombo("##step_kind", &step.kind, kStepKinds)) {
+      MarkDirty();
+    }
+
+    row_label("Targets");
+    std::string targets = JoinTargets(step.targets);
+    if (ImGui::InputTextWithHint(
+            "##step_targets", "room:0x0C, ow:0x4B, sprite:0x2D, item:deku_mask",
+            &targets)) {
+      step.targets = SplitTargets(targets);
+      MarkDirty();
+    }
+
+    row_label("Notes");
+    if (ImGui::InputTextMultiline("##note", &step.note,
+                                  ImVec2(-1, ImGui::GetTextLineHeight() * 4))) {
+      MarkDirty();
+    }
+    ImGui::EndTable();
   }
   DrawTargets(step.targets, "detail");
-  if (ImGui::InputTextMultiline("##note", &step.note,
-                                ImVec2(-1, ImGui::GetTextLineHeight() * 4))) {
-    MarkDirty();
-  }
   DrawAgentObservation("step:" + step.id);
   if (CompactButton(ICON_MD_DELETE " Remove step")) {
     RequestRemoval(
@@ -1526,6 +1640,16 @@ void PlanningEditor::DrawItems() {
       std::min(ImGui::GetContentRegionAvail().x, em * 14.0f));
   ImGui::InputTextWithHint("##item_search", ICON_MD_SEARCH " Filter items",
                            &item_search_);
+  if (!item_search_.empty()) {
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearItemSearch",
+                                ImGui::GetFrameHeight())) {
+      item_search_.clear();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear route item search filter");
+    }
+  }
   SameLineIfFits(ButtonWidth(ICON_MD_ADD " Item"));
   if (CompactButton(ICON_MD_ADD " Item")) {
     core::PlanRouteItem item;
@@ -1604,39 +1728,82 @@ void PlanningEditor::DrawItems() {
   auto& item = items[selected_item_];
   ImGui::SeparatorText(item.name.c_str());
   gui::IdScope item_detail_id("item_detail");
-  const float item_label_reserve = ImGui::CalcTextSize("Category").x +
-                                   ImGui::GetStyle().ItemInnerSpacing.x * 2.0f;
-  gui::ItemWidthScope item_field_width(
-      -std::min(item_label_reserve, ImGui::GetContentRegionAvail().x * 0.35f));
-  if (ImGui::InputText("Name", &item.name)) {
-    MarkDirty();
-  }
-  if (ImGui::BeginCombo("Step", item.step.c_str())) {
-    for (const auto& step : plan_->route_steps) {
-      if (ImGui::Selectable(
-              absl::StrFormat("%s  %s", StepLabel(step), step.title).c_str(),
-              item.step == step.id)) {
-        item.step = step.id;
-        MarkDirty();
+  if (ImGui::BeginTable("##item_form_grid", 2,
+                        ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed,
+                            EmSize() * 5.2f);
+    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+    auto row_label = [](const char* text) {
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("%s", text);
+      ImGui::TableSetColumnIndex(1);
+      ImGui::SetNextItemWidth(-1.0f);
+    };
+
+    row_label("Name");
+    if (ImGui::InputText("##item_name", &item.name)) {
+      MarkDirty();
+    }
+
+    row_label("Step");
+    if (ImGui::BeginCombo("##item_step", item.step.c_str())) {
+      for (const auto& step : plan_->route_steps) {
+        if (ImGui::Selectable(
+                absl::StrFormat("%s  %s", StepLabel(step), step.title).c_str(),
+                item.step == step.id)) {
+          item.step = step.id;
+          MarkDirty();
+        }
+      }
+      ImGui::EndCombo();
+    }
+
+    row_label("Category");
+    if (ImGui::InputText("##item_category", &item.category)) {
+      MarkDirty();
+    }
+
+    row_label("Status");
+    if (StatusCombo("##item_status", &item.status, kItemStatuses)) {
+      MarkDirty();
+    }
+
+    row_label("Required");
+    if (ImGui::Checkbox("##item_required", &item.required)) {
+      MarkDirty();
+    }
+
+    row_label("Where");
+    if (ImGui::InputText("##item_where", &item.where)) {
+      MarkDirty();
+    }
+    if (!item.where.empty()) {
+      const ResolvedWorkflowTarget wres = ResolveWorkflowTarget(item.where);
+      if (wres.kind != WorkflowTargetKind::kUnknown) {
+        if (CompactButton(ICON_MD_OPEN_IN_NEW " Jump to Where")) {
+          OpenTarget(item.where);
+        }
+        ImGui::SameLine();
       }
     }
-    ImGui::EndCombo();
-  }
-  if (ImGui::InputText("Category", &item.category)) {
-    MarkDirty();
-  }
-  if (StatusCombo("Status", &item.status, kItemStatuses)) {
-    MarkDirty();
-  }
-  if (ImGui::Checkbox("Required", &item.required)) {
-    MarkDirty();
-  }
-  if (ImGui::InputText("Where", &item.where)) {
-    MarkDirty();
-  }
-  if (ImGui::InputTextMultiline("##item_note", &item.note,
-                                ImVec2(-1, ImGui::GetTextLineHeight() * 3))) {
-    MarkDirty();
+    if (CompactButton(ICON_MD_TIMELINE " Item Progression")) {
+      OracleAtlasBridge::Get().FocusProgressionItem(item.id);
+      OpenWorkflowPanel("oracle.item_progression");
+    }
+    ImGui::SameLine();
+    if (CompactButton(ICON_MD_SCIENCE " Apothecary")) {
+      ApothecaryPanel::RequestFocusSearch(item.name);
+      OpenWorkflowPanel("oracle.apothecary");
+    }
+
+    row_label("Notes");
+    if (ImGui::InputTextMultiline("##item_note", &item.note,
+                                  ImVec2(-1, ImGui::GetTextLineHeight() * 3))) {
+      MarkDirty();
+    }
+    ImGui::EndTable();
   }
   DrawAgentObservation("item:" + item.id);
   for (const auto& need : item.needs) {
@@ -1743,18 +1910,56 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
     const core::PlanTarget legacy_target = core::PlanTarget::Parse(targets[i]);
     const ResolvedWorkflowTarget workflow_target =
         ResolveWorkflowTarget(targets[i]);
-    const bool clickable = legacy_target.NumericId() >= 0 ||
-                           workflow_target.kind != WorkflowTargetKind::kUnknown;
+    const bool is_item_or_apoth =
+        absl::StartsWithIgnoreCase(targets[i], "item:") ||
+        absl::StartsWithIgnoreCase(targets[i], "apothecary:");
+    const bool clickable =
+        legacy_target.NumericId() >= 0 ||
+        workflow_target.kind != WorkflowTargetKind::kUnknown ||
+        is_item_or_apoth;
     if (clickable) {
       if (i > 0) {
-        SameLineIfFits(ButtonWidth(targets[i].c_str()));
+        SameLineIfFits(ButtonWidth(targets[i].c_str()) +
+                       ImGui::GetFrameHeight());
       }
       if (CompactButton(targets[i].c_str())) {
         OpenTarget(targets[i]);
       }
-      if (ImGui::IsItemHovered() &&
-          ShouldShowHoverDetails(show_hover_details_)) {
-        ImGui::SetTooltip("Open target: %s", targets[i].c_str());
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Jump directly to %s", targets[i].c_str());
+      }
+      if ((workflow_target.kind == WorkflowTargetKind::kOverworldMap ||
+           workflow_target.kind == WorkflowTargetKind::kDungeonRoom) &&
+          workflow_target.numeric_id >= 0) {
+        ImGui::SameLine(0.0f, 2.0f);
+        if (gui::CenteredIconButton(ICON_MD_PUBLIC "##JumpAtlas",
+                                    ImGui::GetFrameHeight())) {
+          if (workflow_target.kind == WorkflowTargetKind::kDungeonRoom) {
+            OracleAtlasBridge::Get().FocusDungeonRoom(
+                workflow_target.numeric_id);
+          } else {
+            OracleAtlasBridge::Get().FocusOverworldMap(
+                workflow_target.numeric_id);
+          }
+          OpenWorkflowPanel("oracle.world_atlas");
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Locate %s in World Atlas", targets[i].c_str());
+        }
+      } else if (workflow_target.kind == WorkflowTargetKind::kSprite ||
+                 workflow_target.kind == WorkflowTargetKind::kCustomGfxSheet ||
+                 is_item_or_apoth) {
+        ImGui::SameLine(0.0f, 2.0f);
+        if (gui::CenteredIconButton(ICON_MD_SCIENCE "##JumpApoth",
+                                    ImGui::GetFrameHeight())) {
+          ApothecaryPanel::RequestFocusSearch(is_item_or_apoth
+                                                  ? workflow_target.raw_value
+                                                  : workflow_target.raw_value);
+          OpenWorkflowPanel("oracle.apothecary");
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Inspect %s in Apothecary", targets[i].c_str());
+        }
       }
     } else {
       if (i > 0) {
@@ -1766,6 +1971,17 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
 }
 
 void PlanningEditor::OpenTarget(const std::string& text) {
+  if (absl::StartsWithIgnoreCase(text, "apothecary:")) {
+    ApothecaryPanel::RequestFocusEntry(text.substr(11));
+    OpenWorkflowPanel("oracle.apothecary");
+    return;
+  }
+  if (absl::StartsWithIgnoreCase(text, "item:")) {
+    const std::string item_id = text.substr(5);
+    OracleAtlasBridge::Get().FocusProgressionItem(item_id);
+    OpenWorkflowPanel("oracle.item_progression");
+    return;
+  }
   EnsureCustomGfxCatalogFresh();
   const core::HackManifest* manifest =
       (project() != nullptr && project()->hack_manifest.loaded())
@@ -1910,19 +2126,41 @@ void PlanningEditor::OpenOrPopOutBoardWindow(std::string_view display_name,
 
 void PlanningEditor::EnsureBoardSnapshotFresh() {
   const std::string current_project_path = project() ? project()->filepath : "";
+  Rom* active_rom = rom() ? rom() : ContentRegistry::Context::rom();
+  const bool rom_loaded = (active_rom != nullptr && active_rom->is_loaded());
+  uint64_t rom_hash = 0;
+  if (rom_loaded) {
+    rom_hash =
+        static_cast<uint64_t>(active_rom->size()) ^
+        (static_cast<uint64_t>(std::hash<std::string>{}(active_rom->title()))
+         << 1);
+  }
+  const bool rom_changed = (active_rom != board_snapshot_rom_ptr_) ||
+                           (rom_hash != board_snapshot_rom_hash_);
+
   if (!board_snapshot_dirty_ && board_snapshot_ != nullptr &&
-      current_project_path == board_snapshot_project_path_) {
+      current_project_path == board_snapshot_project_path_ && !rom_changed) {
     return;
   }
   board_snapshot_dirty_ = false;
   board_snapshot_project_path_ = current_project_path;
+  board_snapshot_rom_ptr_ = active_rom;
+  board_snapshot_rom_hash_ = rom_hash;
+
   const std::filesystem::path board_dir = ResolvePlanningBoardDir(project());
-  if (board_dir.empty()) {
-    board_snapshot_.reset();
-    return;
-  }
   auto snap = std::make_shared<PlanningBoardSnapshot>();
-  if (LoadPlanningBoardSnapshot(board_dir, snap.get()).ok()) {
+  const bool board_ok = !board_dir.empty() &&
+                        LoadPlanningBoardSnapshot(board_dir, snap.get()).ok();
+  if (rom_loaded) {
+    const core::HackManifest* manifest =
+        (project() != nullptr && project()->hack_manifest.loaded())
+            ? &project()->hack_manifest
+            : nullptr;
+    (void)ReconcilePlanningBoardWithRom(snap.get(), active_rom, nullptr,
+                                        ContentRegistry::Context::game_data(),
+                                        manifest);
+  }
+  if (board_ok || rom_loaded) {
     board_snapshot_ = std::move(snap);
   } else {
     board_snapshot_.reset();
@@ -2304,6 +2542,9 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
                                 ImGui::GetFrameHeight())) {
       pending_design_search_.clear();
     }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear pending maps & rooms filter");
+    }
   }
 
   const auto filtered = FilterPendingMapsAndRooms(
@@ -2375,6 +2616,15 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
           OracleAtlasBridge::Get().FocusOverworldMap(t.numeric_id, t.title);
         }
         OpenOrPopOutBoardWindow("World Atlas", false);
+      }
+      SameLineIfFits(ButtonWidth(ICON_MD_SCIENCE " Apothecary"));
+      if (CompactButton(ICON_MD_SCIENCE " Apothecary")) {
+        ApothecaryPanel::RequestFocusSearch(t.hex_label);
+        OpenOrPopOutBoardWindow("Apothecary", false);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Filter Apothecary sprites & items matching %s",
+                          t.hex_label.c_str());
       }
       if (i + 1 < filtered.size()) {
         ImGui::Separator();
@@ -2500,6 +2750,9 @@ void PlanningEditor::DrawOpsQueueTable(
     if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearOpsQueueSearch",
                                 ImGui::GetFrameHeight())) {
       ops_queue_search_.clear();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear ops work queue search filter");
     }
   }
 
@@ -2740,6 +2993,9 @@ void PlanningEditor::DrawOpsCatalogAndAssets() {
                                 ImGui::GetFrameHeight())) {
       ops_catalog_search_.clear();
     }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear custom GFX & catalog search filter");
+    }
   }
 
   const auto matches_query = [this](const std::string& haystack) {
@@ -2905,6 +3161,7 @@ void PlanningEditor::DrawOps() {
   }
 
   EnsureOpsSnapshotFresh();
+  DrawQuickNavBar("planning.ops");
 
   if (CompactButton(ICON_MD_REFRESH " Refresh")) {
     custom_gfx_cache_attempted_ = false;

@@ -13,6 +13,7 @@
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/editor/oracle/panels/apothecary_panel.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/color.h"
@@ -25,6 +26,12 @@
 #include "core/project.h"
 #include "core/project_plan.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "rom/rom.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_layer_manager.h"
+#include "zelda3/game_data.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
 namespace {
@@ -210,6 +217,8 @@ ImVec2 WorldAtlasPanel::ComputeBadgeSize(const ImVec2& text_size,
   return ImVec2(text_size.x + em * 0.70f, text_size.y + em * 0.36f);
 }
 
+WorldAtlasPanel::WorldAtlasPanel() = default;
+
 WorldAtlasPanel::~WorldAtlasPanel() {
   ReleaseAllTileTextures();
 }
@@ -252,11 +261,65 @@ void WorldAtlasPanel::EnsureInitialized() {
     initialized_ = true;
     board_dir_ = ResolvePlanningBoardDir(project);
     (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+    SyncWithLiveRom();
     RebuildDungeonLayout();
     RebuildBeatHighlightSets();
     RebuildPendingWorkSets();
     fit_pending_ = true;
+  } else {
+    SyncWithLiveRom();
   }
+}
+
+bool WorldAtlasPanel::IsLiveRomActive() const {
+  auto* rom = ContentRegistry::Context::rom();
+  auto* game_data = ContentRegistry::Context::game_data();
+  return rom != nullptr && rom->is_loaded() && game_data != nullptr;
+}
+
+void WorldAtlasPanel::SyncWithLiveRom() {
+  auto* rom = ContentRegistry::Context::rom();
+  auto* game_data = ContentRegistry::Context::game_data();
+  const bool rom_loaded = (rom != nullptr && rom->is_loaded());
+  uint64_t rom_hash = 0;
+  if (rom_loaded) {
+    rom_hash =
+        static_cast<uint64_t>(rom->size()) ^
+        (static_cast<uint64_t>(std::hash<std::string>{}(rom->title())) << 1);
+  }
+
+  const bool changed = (rom != live_rom_ptr_) || (rom_hash != live_rom_hash_) ||
+                       (game_data != live_game_data_ptr_);
+  if (!changed)
+    return;
+
+  live_rom_ptr_ = rom;
+  live_rom_hash_ = rom_hash;
+  live_game_data_ptr_ = game_data;
+  ReleaseAllTileTextures();
+  live_overworld_.reset();
+
+  if (!rom_loaded) {
+    if (snapshot_.rom_reconciled) {
+      (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+      RebuildDungeonLayout();
+      RebuildBeatHighlightSets();
+      RebuildPendingWorkSets();
+    }
+    return;
+  }
+
+  if (game_data != nullptr) {
+    auto ow = std::make_unique<zelda3::Overworld>(rom, game_data);
+    if (ow->Load(rom).ok()) {
+      live_overworld_ = std::move(ow);
+    }
+  }
+  (void)ReconcilePlanningBoardWithRom(&snapshot_, rom, live_overworld_.get(),
+                                      game_data, manifest_);
+  RebuildDungeonLayout();
+  RebuildBeatHighlightSets();
+  RebuildPendingWorkSets();
 }
 
 void WorldAtlasPanel::RefreshFromBoard() {
@@ -266,12 +329,15 @@ void WorldAtlasPanel::RefreshFromBoard() {
   }
   ReleaseAllTileTextures();
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+  live_rom_hash_ = ~live_rom_hash_;  // Force live ROM reconciliation + reload
+  SyncWithLiveRom();
   RebuildDungeonLayout();
   RebuildBeatHighlightSets();
   RebuildPendingWorkSets();
   status_message_ = absl::StrFormat(
-      "Loaded %zu areas, %zu rooms, %zu pins", snapshot_.areas.size(),
-      snapshot_.rooms.size(), snapshot_.pins.size());
+      "%s: %zu areas, %zu rooms, %zu pins",
+      snapshot_.rom_reconciled ? "Live ROM reconciled" : "Board cache",
+      snapshot_.areas.size(), snapshot_.rooms.size(), snapshot_.pins.size());
   status_is_error_ = false;
 }
 
@@ -496,6 +562,38 @@ void WorldAtlasPanel::ConsumeBridgeRequests() {
   }
 }
 
+gfx::TextureHandle WorldAtlasPanel::CacheBitmapInLru(
+    const std::string& cache_key, std::unique_ptr<gfx::Bitmap> bmp) {
+  while (tile_cache_.size() >= kMaxCachedTextures && !lru_order_.empty()) {
+    const std::string evict_key = lru_order_.back();
+    lru_order_.pop_back();
+    auto ev_it = tile_cache_.find(evict_key);
+    if (ev_it != tile_cache_.end()) {
+      if (ev_it->second.bitmap) {
+        gfx::Arena::Get().RetireBitmap(*ev_it->second.bitmap);
+      }
+      tile_cache_.erase(ev_it);
+    }
+  }
+
+  lru_order_.push_front(cache_key);
+  CachedTile entry;
+  entry.lru_it = lru_order_.begin();
+  if (!bmp) {
+    entry.load_failed = true;
+    tile_cache_.emplace(cache_key, std::move(entry));
+    return nullptr;
+  }
+  if (bmp->is_active() && bmp->surface() != nullptr) {
+    gfx::Arena::Get().QueueTextureCommand(
+        gfx::Arena::TextureCommandType::CREATE, bmp.get());
+  }
+  gfx::TextureHandle handle = bmp->texture();
+  entry.bitmap = std::move(bmp);
+  tile_cache_.emplace(cache_key, std::move(entry));
+  return handle;
+}
+
 gfx::TextureHandle WorldAtlasPanel::AcquireTileTexture(
     const std::string& rel_path, int* decodes_remaining) {
   if (rel_path.empty() || board_dir_.empty()) {
@@ -519,38 +617,92 @@ gfx::TextureHandle WorldAtlasPanel::AcquireTileTexture(
 
   const std::filesystem::path full_path = board_dir_ / "atlas" / rel_path;
   auto img_or = LoadPngFileToRgba(full_path);
-
-  // Evict LRU if full before inserting
-  while (tile_cache_.size() >= kMaxCachedTextures && !lru_order_.empty()) {
-    const std::string evict_key = lru_order_.back();
-    lru_order_.pop_back();
-    auto ev_it = tile_cache_.find(evict_key);
-    if (ev_it != tile_cache_.end()) {
-      if (ev_it->second.bitmap) {
-        gfx::Arena::Get().RetireBitmap(*ev_it->second.bitmap);
-      }
-      tile_cache_.erase(ev_it);
-    }
-  }
-
-  lru_order_.push_front(rel_path);
-  CachedTile entry;
-  entry.lru_it = lru_order_.begin();
   if (!img_or.ok() || img_or->width <= 0 || img_or->height <= 0 ||
       img_or->rgba.empty()) {
-    entry.load_failed = true;
-    tile_cache_.emplace(rel_path, std::move(entry));
+    return CacheBitmapInLru(rel_path, nullptr);
+  }
+  auto bmp = std::make_unique<gfx::Bitmap>();
+  bmp->Create(img_or->width, img_or->height, 32, img_or->rgba);
+  return CacheBitmapInLru(rel_path, std::move(bmp));
+}
+
+gfx::TextureHandle WorldAtlasPanel::AcquireLiveOverworldTexture(
+    int map_id, int* decodes_remaining) {
+  if (!live_overworld_ || !live_overworld_->is_loaded() || map_id < 0 ||
+      map_id >= zelda3::kExpandedMapCount) {
     return nullptr;
+  }
+  const std::string key = absl::StrFormat("live_ow:%02X", map_id);
+  if (auto it = tile_cache_.find(key); it != tile_cache_.end()) {
+    lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
+    if (it->second.load_failed || !it->second.bitmap)
+      return nullptr;
+    return it->second.bitmap->texture();
+  }
+
+  if (decodes_remaining != nullptr && *decodes_remaining <= 0) {
+    return nullptr;
+  }
+  if (decodes_remaining != nullptr) {
+    --(*decodes_remaining);
+  }
+
+  if (!live_overworld_->EnsureMapBuilt(map_id).ok()) {
+    return CacheBitmapInLru(key, nullptr);
+  }
+  const auto* ow_map = live_overworld_->overworld_map(map_id);
+  if (!ow_map || ow_map->bitmap_data().empty()) {
+    return CacheBitmapInLru(key, nullptr);
+  }
+  auto bmp = std::make_unique<gfx::Bitmap>();
+  bmp->Create(zelda3::kOverworldMapSize, zelda3::kOverworldMapSize, 8,
+              ow_map->bitmap_data());
+  bmp->SetPalette(ow_map->current_palette());
+  return CacheBitmapInLru(key, std::move(bmp));
+}
+
+gfx::TextureHandle WorldAtlasPanel::AcquireLiveRoomTexture(
+    int room_id, int* decodes_remaining) {
+  auto* rom = ContentRegistry::Context::rom();
+  auto* game_data = ContentRegistry::Context::game_data();
+  if (!rom || !rom->is_loaded() || !game_data || room_id < 0) {
+    return nullptr;
+  }
+  const std::string key = absl::StrFormat("live_room:%03X", room_id);
+  if (auto it = tile_cache_.find(key); it != tile_cache_.end()) {
+    lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru_it);
+    if (it->second.load_failed || !it->second.bitmap)
+      return nullptr;
+    return it->second.bitmap->texture();
+  }
+
+  if (decodes_remaining != nullptr && *decodes_remaining <= 0) {
+    return nullptr;
+  }
+  if (decodes_remaining != nullptr) {
+    --(*decodes_remaining);
+  }
+
+  auto room = zelda3::LoadRoomFromRom(rom, room_id);
+  room.SetGameData(game_data);
+  room.LoadSprites(/*resolve_names=*/false);
+  room.LoadChests();
+  room.LoadRoomGraphics();
+  room.RenderRoomGraphics();
+  zelda3::RoomLayerManager layer_mgr;
+  layer_mgr.ApplyLayerMerging(room.layer_merging());
+  layer_mgr.ApplyRoomEffect(room.effect());
+  layer_mgr.ApplyGameLayerRegisters(room.GameLayerRegisters());
+  auto& composite = room.GetCompositeBitmap(layer_mgr);
+  if (!composite.is_active() || composite.width() <= 0 ||
+      composite.height() <= 0 || composite.vector().empty()) {
+    return CacheBitmapInLru(key, nullptr);
   }
 
   auto bmp = std::make_unique<gfx::Bitmap>();
-  bmp->Create(img_or->width, img_or->height, 32, img_or->rgba);
-  gfx::Arena::Get().QueueTextureCommand(gfx::Arena::TextureCommandType::CREATE,
-                                        bmp.get());
-  gfx::TextureHandle handle = bmp->texture();
-  entry.bitmap = std::move(bmp);
-  tile_cache_.emplace(rel_path, std::move(entry));
-  return handle;
+  bmp->Create(composite.width(), composite.height(), 8, composite.vector());
+  bmp->SetPalette(composite.palette());
+  return CacheBitmapInLru(key, std::move(bmp));
 }
 
 std::string WorldAtlasPanel::ViewModeKey() const {
@@ -797,17 +949,16 @@ void WorldAtlasPanel::Draw(bool* /*p_open*/) {
   EnsureInitialized();
   ConsumeBridgeRequests();
 
-  if (!snapshot_.board_dir_exists) {
+  if (!snapshot_.board_dir_exists && !snapshot_.rom_reconciled) {
     DrawToolbar();
     ImGui::Separator();
-    gui::DrawEmptyState(
-        {ICON_MD_PUBLIC, "Planning Board Atlas Not Found",
-         "Set ORACLE_PLANNING_BOARD_DIR or open an Oracle project to load "
-         "atlas/index.json and pins.json.",
-         "Retry Lookup", [this]() {
-           initialized_ = false;
-           EnsureInitialized();
-         }});
+    gui::DrawEmptyState({ICON_MD_PUBLIC, "Planning Board Atlas Not Found",
+                         "Open a Zelda ROM for live atlas rendering or set "
+                         "ORACLE_PLANNING_BOARD_DIR to load board cache.",
+                         "Retry Lookup", [this]() {
+                           initialized_ = false;
+                           EnsureInitialized();
+                         }});
     return;
   }
 
@@ -864,6 +1015,7 @@ void WorldAtlasPanel::DrawWorkflowMenuPopup() {
       {ICON_MD_ASSIGNMENT, "Plan Overview", "planning.overview"},
       {ICON_MD_ROUTE, "Route", "planning.route"},
       {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression"},
+      {ICON_MD_SCIENCE, "Apothecary", "oracle.apothecary"},
       {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
       {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
       {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation"},
@@ -971,6 +1123,17 @@ void WorldAtlasPanel::DrawToolbar() {
   const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
   const ImVec4 warn_col = gui::ConvertColorToImVec4(theme.warning);
+
+  if (IsLiveRomActive()) {
+    gui::StatusBadge("Live ROM", gui::ButtonType::Success);
+  } else if (snapshot_.rom_reconciled) {
+    gui::StatusBadge("Live ROM (Scan)", gui::ButtonType::Info);
+  } else {
+    gui::StatusBadge("Board Cache", snapshot_.board_dir_exists
+                                        ? gui::ButtonType::Info
+                                        : gui::ButtonType::Warning);
+  }
+  ImGui::SameLine();
 
   // Row 1: Concise world tabs + Layers + Pending + Drop Pin + Panels + Options
   struct ViewDef {
@@ -1352,7 +1515,10 @@ void WorldAtlasPanel::DrawCanvas() {
 
       const ImVec2 p0 = to_screen(rx, ry);
       const ImVec2 p1 = to_screen(rx + s, ry + s);
-      gfx::TextureHandle tex = AcquireTileTexture(r.img, &decodes_remaining);
+      gfx::TextureHandle tex =
+          IsLiveRomActive()
+              ? AcquireLiveRoomTexture(r.id_int, &decodes_remaining)
+              : AcquireTileTexture(r.img, &decodes_remaining);
       if (tex != nullptr) {
         if (zoom_ >= 1.0f) {
           gui::ScopedNearestSampling nearest(draw);
@@ -1450,16 +1616,47 @@ void WorldAtlasPanel::DrawCanvas() {
 
       const ImVec2 p0 = to_screen(ax, ay);
       const ImVec2 p1 = to_screen(ax + aw, ay + ah);
-      gfx::TextureHandle tex = AcquireTileTexture(area.img, &decodes_remaining);
-      if (tex != nullptr) {
-        if (zoom_ >= 1.0f) {
-          gui::ScopedNearestSampling nearest(draw);
-          draw->AddImage((ImTextureID)(intptr_t)tex, p0, p1);
-        } else {
-          draw->AddImage((ImTextureID)(intptr_t)tex, p0, p1);
+      const int area_base_id =
+          ParseStoryEventIntLoose("0x" + area.id).value_or(-1);
+      if (IsLiveRomActive() && area_base_id >= 0) {
+        bool all_ok = true;
+        for (int dy = 0; dy < area.h; ++dy) {
+          for (int dx = 0; dx < area.w; ++dx) {
+            const int sub_id = area_base_id + dy * 8 + dx;
+            const ImVec2 sp0 = to_screen(ax + static_cast<float>(dx) * s,
+                                         ay + static_cast<float>(dy) * s);
+            const ImVec2 sp1 = to_screen(ax + static_cast<float>(dx + 1) * s,
+                                         ay + static_cast<float>(dy + 1) * s);
+            gfx::TextureHandle sub_tex =
+                AcquireLiveOverworldTexture(sub_id, &decodes_remaining);
+            if (sub_tex != nullptr) {
+              if (zoom_ >= 1.0f) {
+                gui::ScopedNearestSampling nearest(draw);
+                draw->AddImage((ImTextureID)(intptr_t)sub_tex, sp0, sp1);
+              } else {
+                draw->AddImage((ImTextureID)(intptr_t)sub_tex, sp0, sp1);
+              }
+            } else {
+              all_ok = false;
+            }
+          }
+        }
+        if (!all_ok) {
+          draw_tile_placeholder(p0, p1, ("$" + area.id).c_str());
         }
       } else {
-        draw_tile_placeholder(p0, p1, ("$" + area.id).c_str());
+        gfx::TextureHandle tex =
+            AcquireTileTexture(area.img, &decodes_remaining);
+        if (tex != nullptr) {
+          if (zoom_ >= 1.0f) {
+            gui::ScopedNearestSampling nearest(draw);
+            draw->AddImage((ImTextureID)(intptr_t)tex, p0, p1);
+          } else {
+            draw->AddImage((ImTextureID)(intptr_t)tex, p0, p1);
+          }
+        } else {
+          draw_tile_placeholder(p0, p1, ("$" + area.id).c_str());
+        }
       }
 
       const int base_map_id =
@@ -1780,6 +1977,18 @@ void WorldAtlasPanel::DrawInspector() {
       for (size_t i = 0; i < std::min<size_t>(room->sprites.size(), 12); ++i) {
         const auto& sp = room->sprites[i];
         ImGui::BulletText("%s (%s)", sp.name.c_str(), sp.cat.c_str());
+        ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(i));
+        if (gui::CenteredIconButton(ICON_MD_SCIENCE "##apoth_sp",
+                                    ImGui::GetFrameHeight())) {
+          ApothecaryPanel::RequestFocusEntry("sprite-$" +
+                                             absl::AsciiStrToLower(sp.id));
+          OpenWorkflowPanel("oracle.apothecary");
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Inspect sprite $%s in Apothecary", sp.id.c_str());
+        }
+        ImGui::PopID();
       }
     }
   } else if (selection_kind_ == SelectionKind::kMarker) {

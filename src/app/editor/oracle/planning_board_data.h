@@ -18,6 +18,14 @@
 #include "core/project.h"
 #include "imgui/imgui.h"
 
+namespace yaze {
+class Rom;
+namespace zelda3 {
+struct GameData;
+class Overworld;
+}  // namespace zelda3
+}  // namespace yaze
+
 namespace yaze::editor {
 
 // ============================================================================
@@ -54,6 +62,8 @@ struct TrackerEntry {
   bool is_open = false;
   bool is_landed = false;
   bool is_event = false;
+  bool rom_reconciled = false;
+  int rom_chest_room = -1;
 };
 
 struct TrackerFlag {
@@ -116,6 +126,8 @@ struct AtlasArea {
   int sprites = 0;
   int entrances = 0;
   int holes = 0;
+  int items = 0;
+  bool live_rom_reconciled = false;
 };
 
 struct AtlasMarker {
@@ -162,6 +174,7 @@ struct AtlasRoom {
   std::vector<AtlasRoomChest> chests;
   std::vector<AtlasRoomSprite> sprites;
   std::string err;
+  bool live_rom_reconciled = false;
 };
 
 struct AtlasPin {
@@ -324,6 +337,21 @@ struct PlanningBoardUpdate {
   std::string folder;
 };
 
+struct RomReconciliationSummary {
+  bool rom_loaded = false;
+  std::string rom_title;
+  int ow_areas_updated = 0;
+  int uw_rooms_updated = 0;
+  int ow_sprites_found = 0;
+  int ow_entrances_found = 0;
+  int ow_holes_found = 0;
+  int ow_items_found = 0;
+  int uw_sprites_found = 0;
+  int uw_chests_found = 0;
+  int tracker_items_reconciled = 0;
+  int day_night_diff_areas = 0;
+};
+
 struct PlanningBoardSnapshot {
   std::filesystem::path board_dir;
   bool board_dir_exists = false;
@@ -333,6 +361,8 @@ struct PlanningBoardSnapshot {
   bool regions_loaded = false;
   bool world_life_loaded = false;
   bool updates_loaded = false;
+  bool rom_reconciled = false;
+  RomReconciliationSummary rom_summary;
 
   std::string tracker_updated;
   std::string tracker_description;
@@ -610,6 +640,16 @@ void ComputeFitZoomAndPan(ImVec2 bounds_min, ImVec2 bounds_max,
 ImVec2 ComputeAtlasWorldOrigin(const std::string& view_mode,
                                const std::string& world_id,
                                float screen_size = 512.0f);
+
+// Reconciles an already-loaded PlanningBoardSnapshot (or a fresh snapshot
+// when no disk planning_board directory exists) against live open ROM /
+// Overworld / GameData / HackManifest state so sprite/entrance/hole/item/chest
+// counts, markers, and day/night diffs reflect live edits immediately.
+absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
+    PlanningBoardSnapshot* snapshot, Rom* rom,
+    const zelda3::Overworld* overworld = nullptr,
+    zelda3::GameData* game_data = nullptr,
+    const core::HackManifest* manifest = nullptr);
 
 }  // namespace yaze::editor
 

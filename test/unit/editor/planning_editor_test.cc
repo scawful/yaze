@@ -84,6 +84,9 @@ class PlanningEditorTestPeer {
   static void CancelRemoval(PlanningEditor* editor) {
     editor->CancelPendingRemoval();
   }
+  static bool IsLiveRomActive(const PlanningEditor* editor) {
+    return editor->IsLiveRomActive();
+  }
 };
 
 namespace {
@@ -789,6 +792,32 @@ TEST(CatalogTileBrowserFocusTest, FocusQueueAndSourceMatching) {
   EXPECT_EQ(FindCatalogSourceMatchIndex(sources, "minish_torch"), 1);
   EXPECT_EQ(FindCatalogSourceMatchIndex(sources, "torch"), 1);
   EXPECT_EQ(FindCatalogSourceMatchIndex(sources, "nonexistent"), -1);
+}
+
+TEST_F(PlanningEditorTest, RevertDiscardsDraftEditsAndChecksLiveRomBadge) {
+  EXPECT_FALSE(PlanningEditorTestPeer::IsLiveRomActive(editor_));
+  ASSERT_TRUE(editor_->plan().has_value());
+  const std::string original_title = editor_->plan()->goal.title;
+
+  PlanningEditorTestPeer::EditGoal(editor_, "Temporary Unsaved Edit");
+  PlanningEditorTestPeer::AddStep(editor_, "TEMP_STEP");
+  EXPECT_TRUE(editor_->dirty());
+
+  ASSERT_TRUE(PlanningEditorTestPeer::Reload(editor_, /*discard=*/true).ok());
+  EXPECT_FALSE(editor_->dirty());
+  ASSERT_TRUE(editor_->plan().has_value());
+  EXPECT_EQ(editor_->plan()->goal.title, original_title);
+  EXPECT_LT(editor_->plan()->FindStep("TEMP_STEP"), 0);
+}
+
+TEST(PlanningEditorTargetTest, ApothecaryTargetPrefixesResolveCleanly) {
+  const auto apoth = ResolveWorkflowTarget("sprite:$2d");
+  EXPECT_EQ(apoth.kind, WorkflowTargetKind::kSprite);
+  EXPECT_EQ(apoth.numeric_id, 0x2D);
+
+  const auto asset_t = ResolveWorkflowTarget("asset:deku_flower");
+  EXPECT_EQ(asset_t.kind, WorkflowTargetKind::kCustomGfxSheet);
+  EXPECT_EQ(asset_t.normalized_id, "deku_flower");
 }
 
 }  // namespace

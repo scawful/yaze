@@ -45,10 +45,11 @@ inline void DrawWorkflowPanelStrip(const char* current_window_id) {
     const char* label;
     const char* window_id;
   };
-  static constexpr std::array<WorkflowStripEntry, 10> kEntries = {{
+  static constexpr std::array<WorkflowStripEntry, 11> kEntries = {{
       {ICON_MD_ASSIGNMENT, "Plan", "planning.overview"},
       {ICON_MD_TIMELINE, "Progression", "oracle.item_progression"},
       {ICON_MD_PUBLIC, "Atlas", "oracle.world_atlas"},
+      {ICON_MD_SCIENCE, "Apothecary", "oracle.apothecary"},
       {ICON_MD_ACCOUNT_TREE, "Story", "oracle.story_event_graph"},
       {ICON_MD_DASHBOARD, "State", "oracle.progression_dashboard"},
       {ICON_MD_VERIFIED, "Validate", "oracle.validation"},
