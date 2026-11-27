@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -95,6 +96,17 @@ struct ProposalInboxPanelTestPeer {
     return panel.selected_id_ == row.id && panel.selected_kind_ == row.kind;
   }
   static void ExpirePoll(ProposalInboxPanel& panel) { panel.next_check_ = {}; }
+  static const std::string& ActionError(const ProposalInboxPanel& panel) {
+    return panel.action_error_;
+  }
+  static bool BoardRefreshRequested(const ProposalInboxPanel& panel) {
+    return panel.board_refresh_requested_;
+  }
+  static int FirstBoardQuestionCount(const ProposalInboxPanel& panel) {
+    return panel.board_ && !panel.board_->items.empty()
+               ? panel.board_->items.front().question_count
+               : -1;
+  }
 };
 namespace {
 
@@ -6395,7 +6407,7 @@ TEST_F(EditorControlRomSwapTest,
     ASSERT_EQ(board->posts.size(), 1u);
     EXPECT_EQ(board->posts[0],
               "http://127.0.0.1:55260/api/review-items/shore-board/decide "
-              R"({"decision":"approve"})");
+              R"({"decision":"approve","require_explicit_answers":true})");
   }
   EXPECT_FALSE(core::LoadProposalMergeDecisions(directory)->count(
       std::make_tuple(offered->kind, offered->id, offered->revision,
@@ -6410,6 +6422,238 @@ TEST_F(EditorControlRomSwapTest,
   ASSERT_TRUE(
       PollUntil(panel, project, [&] { return !panel.board_connected(); }));
   EXPECT_EQ(panel.pending_count(), 1);
+}
+
+// Board list with one waiting item (`shore-board`) linked to queue row
+// `shore`.
+std::string LinkedBoardList(const std::string& extra_fields,
+                            const char* state = "waiting",
+                            bool waiting = true) {
+  return std::string(R"json({
+    "schema": "yaze.review_item_list.v2", "waiting": )json") +
+         (waiting ? "1" : "0") +
+         R"json(,
+    "items": [
+      {"id": "shore-board", "board_id": "shore-board", "title": "Shore",
+       "state": ")json" +
+         state + R"json(", "waiting": )json" + (waiting ? "true" : "false") +
+         R"json(, "proposal_ids": ["shore"], "primary_proposal_id": "shore",
+       "updated_at": "2026-11-27T01:00:00Z",
+       "rom_diff": {"candidate_sha256": "cafe0000cafe0000"},
+       "tech_notes": {"board_sha256": "abcdef0123456789",
+                      "board_revision": 3, "proposal_revision": 1},
+       "changes": ["map $00 shore"])json" +
+         extra_fields + "}]}";
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxBoardAcceptGuardsChoicesAndStaleItems) {
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  const auto path = temp_dir_.path / "packet.json";
+  nlohmann::json bytes = {
+      {"schema", "yaze.overworld_live_proposal.v1"},
+      {"id", "shore"},
+      {"title", "Shore"},
+      {"map_id", 0},
+      {"cells", {{{"x", 2}, {"y", 8}, {"expected", 1}, {"proposed", 2}}}}};
+  std::ofstream(path) << bytes.dump();
+  auto offered = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  auto board = std::make_shared<BoardState>();
+  auto conflict = std::make_shared<std::atomic<bool>>(false);
+  auto opened = std::make_shared<std::vector<std::string>>();
+  board->list = LinkedBoardList(R"json(, "questions": [{"id": "q1"}])json");
+  SetPlanningBoardUrl("http://127.0.0.1:55260");
+  const absl::Cleanup board_off = [] {
+    SetPlanningBoardUrl("off");
+  };
+  ProposalInboxPanel::Actions actions;
+  const auto mock = MockBoard(board);
+  actions.board_http =
+      [mock, conflict](std::string_view method, const std::string& url,
+                       const std::string& body) -> absl::StatusOr<std::string> {
+    if (method == "POST" && conflict->load()) {
+      return absl::FailedPreconditionError(
+          "This review changed since you opened it.");
+    }
+    return mock(method, url, body);
+  };
+  actions.open_url = [opened](const std::string& url) {
+    opened->push_back(url);
+    return true;
+  };
+  ProposalInboxPanel panel(std::move(actions));
+  panel.Poll(&project, true);
+  ASSERT_TRUE(
+      PollUntil(panel, project, [&] { return panel.board_connected(); }));
+  ASSERT_OK(panel.SelectRevision(*offered));
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1024, 768);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&] {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(450, 680), ImGuiCond_Always);
+    ImGui::Begin("Queue test");
+    panel.Draw(nullptr);
+    ImGui::End();
+    ImGui::Render();
+  };
+  const auto detail_window = [&] {
+    ImGuiWindow* detail = nullptr;
+    constexpr std::string_view kPrefix = "Queue test/##proposal-detail";
+    for (auto* window : ImGui::GetCurrentContext()->Windows) {
+      const std::string_view name(window->Name);
+      if (name.find(kPrefix) == 0 &&
+          name.find('/', std::string_view("Queue test/").size()) ==
+              std::string_view::npos)
+        detail = window;
+    }
+    return detail;
+  };
+  const auto posts = [&] {
+    std::lock_guard<std::mutex> lock(board->mutex);
+    return board->posts;
+  };
+  draw();
+  const auto* detail = detail_window();
+  ASSERT_NE(detail, nullptr);
+  const auto seed = ImHashStr(offered->id.c_str(), 0,
+                              ImHashStr(offered->kind.c_str(), 0, detail->ID));
+
+  // 1. A multi-choice item never accepts in one click: Accept is replaced by
+  // "Choose on board…", which opens the decision form and posts nothing.
+  EXPECT_EQ(ProposalInboxPanelTestPeer::FirstBoardQuestionCount(panel), 1);
+  ImGui::ActivateItemByID(ImHashStr("Choose on board…", 0, seed));
+  draw();
+  ASSERT_EQ(opened->size(), 1u);
+  EXPECT_EQ(opened->front(), "http://127.0.0.1:55260/reviews#item=shore-board");
+  EXPECT_TRUE(posts().empty());
+
+  // 2. Without choices Accept carries what the reviewer saw. A 409 shows the
+  // board's message and asks for a refresh.
+  {
+    std::lock_guard<std::mutex> lock(board->mutex);
+    board->list = LinkedBoardList("");
+  }
+  panel.Poll(&project, true);
+  ASSERT_TRUE(PollUntil(panel, project, [&] {
+    return ProposalInboxPanelTestPeer::FirstBoardQuestionCount(panel) == 0;
+  }));
+  draw();
+  conflict->store(true);
+  ImGui::ActivateItemByID(ImHashStr("Accept", 0, seed));
+  draw();
+  EXPECT_NE(ProposalInboxPanelTestPeer::ActionError(panel).find("changed"),
+            std::string::npos);
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::BoardRefreshRequested(panel));
+  EXPECT_TRUE(posts().empty());  // The refused POST never reached the mock.
+  conflict->store(false);
+  ImGui::ActivateItemByID(ImHashStr("Accept", 0, seed));
+  draw();
+  const auto sent = posts();
+  ASSERT_EQ(sent.size(), 1u);
+  const std::string url_prefix =
+      "http://127.0.0.1:55260/api/review-items/shore-board/decide ";
+  ASSERT_EQ(sent[0].rfind(url_prefix, 0), 0u);
+  EXPECT_EQ(nlohmann::json::parse(sent[0].substr(url_prefix.size())),
+            nlohmann::json::parse(R"json({
+              "decision": "approve",
+              "expected_updated_at": "2026-11-27T01:00:00Z",
+              "expected_board_sha256": "abcdef0123456789",
+              "expected_candidate_sha256": "cafe0000cafe0000",
+              "require_explicit_answers": true})json"));
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxLinkedKeepForLaterRoutesThroughTheBoard) {
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  const auto path = temp_dir_.path / "packet.json";
+  nlohmann::json bytes = {
+      {"schema", "yaze.overworld_live_proposal.v1"},
+      {"id", "shore"},
+      {"title", "Shore"},
+      {"map_id", 0},
+      {"cells", {{{"x", 2}, {"y", 8}, {"expected", 1}, {"proposed", 2}}}}};
+  std::ofstream(path) << bytes.dump();
+  auto offered = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  auto board = std::make_shared<BoardState>();
+  board->list = LinkedBoardList("");
+  SetPlanningBoardUrl("http://127.0.0.1:55260");
+  const absl::Cleanup board_off = [] {
+    SetPlanningBoardUrl("off");
+  };
+  ProposalInboxPanel::Actions actions;
+  actions.board_http = MockBoard(board);
+  ProposalInboxPanel panel(std::move(actions));
+  panel.Poll(&project, true);
+  ASSERT_TRUE(
+      PollUntil(panel, project, [&] { return panel.board_connected(); }));
+  EXPECT_EQ(panel.pending_count(), 1);
+  ASSERT_OK(panel.SelectRevision(*offered));
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1024, 768);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&] {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(450, 680), ImGuiCond_Always);
+    ImGui::Begin("Queue test");
+    panel.Draw(nullptr);
+    ImGui::End();
+    ImGui::Render();
+  };
+  draw();
+  ImGuiWindow* detail = nullptr;
+  constexpr std::string_view kPrefix = "Queue test/##proposal-detail";
+  for (auto* window : ImGui::GetCurrentContext()->Windows) {
+    const std::string_view name(window->Name);
+    if (name.find(kPrefix) == 0 &&
+        name.find('/', std::string_view("Queue test/").size()) ==
+            std::string_view::npos)
+      detail = window;
+  }
+  ASSERT_NE(detail, nullptr);
+  const auto seed = ImHashStr(offered->id.c_str(), 0,
+                              ImHashStr(offered->kind.c_str(), 0, detail->ID));
+  ImGui::ActivateItemByID(ImHashStr(ICON_MD_MORE_HORIZ "##actions", 0, seed));
+  draw();
+  draw();
+  ImGuiWindow* popup = nullptr;
+  for (auto* window : ImGui::GetCurrentContext()->Windows)
+    if (window->Active && std::string_view(window->Name).find("##Popup_") == 0)
+      popup = window;
+  ASSERT_NE(popup, nullptr);
+  ImGui::ActivateItemByID(ImHashStr("Keep for later", 0, popup->ID));
+  draw();
+
+  // The linked row goes through the board's authoritative decision, not the
+  // local ledger alone.
+  {
+    std::lock_guard<std::mutex> lock(board->mutex);
+    ASSERT_EQ(board->posts.size(), 1u);
+    EXPECT_EQ(board->posts[0],
+              "http://127.0.0.1:55260/api/review-items/shore-board/decide "
+              R"({"decision":"later"})");
+  }
+  const auto local = core::LoadProposalQueue(directory);
+  ASSERT_TRUE(local.ok());
+  for (const auto& entry : *local) {
+    if (entry.id == offered->id)
+      EXPECT_EQ(entry.state, core::ProposalQueueState::kQueued);
+  }
+  // The board now reports the item as Later; the refresh drops Waiting.
+  {
+    std::lock_guard<std::mutex> lock(board->mutex);
+    board->list = LinkedBoardList("", "later", /*waiting=*/false);
+  }
+  ASSERT_TRUE(
+      PollUntil(panel, project, [&] { return panel.pending_count() == 0; }));
 }
 
 TEST_F(EditorControlRomSwapTest, ProposalsDrawerOpensTheProposalInbox) {
@@ -6533,10 +6777,16 @@ TEST_F(EditorControlRomSwapTest,
   };
   draw();
   ImGuiWindow* detail = nullptr;
-  for (auto* window : ImGui::GetCurrentContext()->Windows)
-    if (std::string_view(window->Name).find("Queue test/##proposal-detail") ==
-        0)
+  constexpr std::string_view kDetailPrefix = "Queue test/##proposal-detail";
+  for (auto* window : ImGui::GetCurrentContext()->Windows) {
+    const std::string_view name(window->Name);
+    // The detail pane itself, not a child window opened inside it (a
+    // multiline note field is named "<detail>/##note-to-agent_...").
+    if (name.find(kDetailPrefix) == 0 &&
+        name.find('/', std::string_view("Queue test/").size()) ==
+            std::string_view::npos)
       detail = window;
+  }
   ASSERT_NE(detail, nullptr);
   const auto row_seed = ImHashStr(room->id.c_str(), 0,
                                   ImHashStr(room->kind.c_str(), 0, detail->ID));

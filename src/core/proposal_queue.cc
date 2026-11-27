@@ -1163,6 +1163,18 @@ BoardReviewItem ParseBoardReviewItem(const json& raw) {
   item.proposal_ids = JsonStrings(raw, "proposal_ids");
   item.waiting = JsonBool(raw, "waiting");
   item.needs_re_review = JsonBool(raw, "needs_re_review");
+  const auto array_size = [&](const char* key) {
+    const auto it = raw.find(key);
+    return it != raw.end() && it->is_array() ? static_cast<int>(it->size()) : 0;
+  };
+  item.question_count = array_size("questions");
+  item.story_beat_count = array_size("story_beats");
+  if (const auto it = raw.find("tech_notes");
+      it != raw.end() && it->is_object()) {
+    item.board_sha256 = JsonString(*it, "board_sha256");
+    item.board_revision = JsonInt(*it, "board_revision");
+    item.proposal_revision = JsonInt(*it, "proposal_revision");
+  }
   if (const auto it = raw.find("rom_diff"); it != raw.end()) {
     item.baseline_sha256 = JsonString(*it, "baseline_sha256");
     item.candidate_sha256 = JsonString(*it, "candidate_sha256");
@@ -1274,13 +1286,28 @@ const char* BoardDecisionName(BoardDecision decision) {
   return "approve";
 }
 
-std::string BuildBoardDecisionBody(BoardDecision decision,
-                                   std::string_view comment) {
+std::string BuildBoardDecisionBody(
+    BoardDecision decision, std::string_view comment,
+    const BoardDecisionPrecondition& precondition) {
   json body = {{"decision", BoardDecisionName(decision)}};
   const std::string note(absl::StripAsciiWhitespace(comment));
   if (!note.empty())
     body["comment"] = note;
+  if (!precondition.expected_updated_at.empty())
+    body["expected_updated_at"] = precondition.expected_updated_at;
+  if (!precondition.expected_board_sha256.empty())
+    body["expected_board_sha256"] = precondition.expected_board_sha256;
+  if (!precondition.expected_candidate_sha256.empty())
+    body["expected_candidate_sha256"] = precondition.expected_candidate_sha256;
+  if (precondition.require_explicit_answers)
+    body["require_explicit_answers"] = true;
   return body.dump();
+}
+
+std::string BoardReviewUrl(std::string_view base_url,
+                           std::string_view item_id) {
+  return TrimTrailingSlashes(base_url) +
+         "/reviews#item=" + PercentEncode(item_id);
 }
 
 std::string BoardDecisionUrl(std::string_view base_url,
@@ -1289,11 +1316,10 @@ std::string BoardDecisionUrl(std::string_view base_url,
          PercentEncode(item_id) + "/decide";
 }
 
-absl::Status SubmitBoardDecision(const ReviewHttpTransport& http,
-                                 std::string_view base_url,
-                                 std::string_view item_id,
-                                 BoardDecision decision,
-                                 std::string_view comment) {
+absl::Status SubmitBoardDecision(
+    const ReviewHttpTransport& http, std::string_view base_url,
+    std::string_view item_id, BoardDecision decision, std::string_view comment,
+    const BoardDecisionPrecondition& precondition) {
   if (!http || base_url.empty())
     return absl::UnavailableError("Planning board is not configured.");
   if (item_id.empty())
@@ -1304,7 +1330,7 @@ absl::Status SubmitBoardDecision(const ReviewHttpTransport& http,
         "Add a note to the agent before sending changes back.");
   }
   auto response = http("POST", BoardDecisionUrl(base_url, item_id),
-                       BuildBoardDecisionBody(decision, comment));
+                       BuildBoardDecisionBody(decision, comment, precondition));
   if (!response.ok())
     return response.status();
   const json doc = json::parse(*response, nullptr, false);

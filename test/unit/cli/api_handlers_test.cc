@@ -1139,6 +1139,65 @@ TEST(ProposalOpenCommandTest, PostsWithControlHeaderToRunningEditor) {
   std::filesystem::remove_all(tmp_dir, ec);
 }
 
+TEST(ProposalOpenCommandTest, OfferCarriesIdentityFromRealStatusStateEnvelope) {
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto tmp_dir = std::filesystem::temp_directory_path() /
+                       ("yaze_prop_open_offer_" + std::to_string(stamp));
+  std::filesystem::create_directories(tmp_dir);
+  const auto proposal_file = tmp_dir / "proposal.json";
+  {
+    std::ofstream out(proposal_file, std::ios::binary);
+    out << R"({"schema":"yaze.actor_proposal.v1","id":"actor-1"})";
+  }
+
+  // The real EditorManager::HandleControlCommand("status") reply nests the
+  // session identity under "state".
+  const std::string status_reply =
+      R"({"status":"ok","state":{"pid":4242,"session_id":7,)"
+      R"("project_path":"/tmp/oos.yazeproj","rom_path":"/tmp/oos.sfc",)"
+      R"("rom_sha256":"abc123"}})";
+  std::vector<json> seen_commands;
+  json offer_body;
+  handlers::ProposalOpenCommandHandler handler(
+      [&](int /*port*/, const std::string& /*path*/,
+          const std::string& json_body,
+          const std::vector<std::pair<std::string, std::string>>&)
+          -> absl::StatusOr<std::string> {
+        const json body = json::parse(json_body);
+        seen_commands.push_back(body);
+        if (body.value("command", "") == "status") {
+          return status_reply;
+        }
+        offer_body = body;
+        return std::string(R"({"status":"ok"})");
+      },
+      [](const std::string&) { return false; },
+      [](const handlers::ProposalOpenLaunchSpec&) {
+        return handlers::ProposalOpenLaunchResult{};
+      });
+
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--packet=" + proposal_file.string(), "--format=json"},
+                  nullptr, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  ASSERT_EQ(seen_commands.size(), 2u);
+  EXPECT_EQ(offer_body["command"], "proposal.offer");
+  ASSERT_TRUE(offer_body.contains("expected"));
+  const json& expected = offer_body["expected"];
+  ASSERT_TRUE(expected.is_object());
+  EXPECT_FALSE(expected.empty());
+  EXPECT_EQ(expected.value("pid", -1), 4242);
+  EXPECT_EQ(expected.value("session_id", -1), 7);
+  EXPECT_EQ(expected.value("project_path", ""), "/tmp/oos.yazeproj");
+  EXPECT_EQ(expected.value("rom_path", ""), "/tmp/oos.sfc");
+  EXPECT_EQ(expected.value("rom_sha256", ""), "abc123");
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+}
+
 TEST(ProposalOpenCommandTest, FallsBackToBackgroundLaunchWhenUnreachable) {
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();

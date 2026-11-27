@@ -130,11 +130,24 @@ struct BoardReviewItem {
   std::string primary_proposal_id;
   std::string baseline_sha256;
   std::string candidate_sha256;
+  // `tech_notes` revision data: the digest of the board file the reviewer saw.
+  std::string board_sha256;
+  int board_revision = 0;
+  int proposal_revision = 0;
+  // Design choices the reviewer must answer on the board itself.
+  int question_count = 0;
+  int story_beat_count = 0;
   std::vector<std::string> changes;
   std::vector<std::string> proposal_ids;
   bool waiting = false;
   bool stale_vs_live = false;
   bool needs_re_review = false;
+
+  // An item with design choices is never accepted in one click: the board's
+  // decision form records each choice explicitly.
+  bool RequiresBoardDecisionForm() const {
+    return question_count > 0 || story_beat_count > 0;
+  }
 };
 
 struct BoardReviewList {
@@ -160,16 +173,27 @@ absl::StatusOr<BoardReviewList> FetchBoardReviewList(
 enum class BoardDecision { kApprove, kNeedsChanges, kLater, kReopen };
 // The board's wire names: approve, needs_changes, later, reopen.
 const char* BoardDecisionName(BoardDecision decision);
-std::string BuildBoardDecisionBody(BoardDecision decision,
-                                   std::string_view comment);
+// What the reviewer saw. Non-empty fields become `expected_*` guards the board
+// checks before recording anything (HTTP 409 when the item moved on).
+struct BoardDecisionPrecondition {
+  std::string expected_updated_at;
+  std::string expected_board_sha256;
+  std::string expected_candidate_sha256;
+  bool require_explicit_answers = false;
+};
+std::string BuildBoardDecisionBody(
+    BoardDecision decision, std::string_view comment,
+    const BoardDecisionPrecondition& precondition = {});
+// `<base>/reviews#item=<id>`: the board's decision form for one item.
+std::string BoardReviewUrl(std::string_view base_url, std::string_view item_id);
 std::string BoardDecisionUrl(std::string_view base_url,
                              std::string_view item_id);
 // Sending changes back requires a note, matching the board.
-absl::Status SubmitBoardDecision(const ReviewHttpTransport& http,
-                                 std::string_view base_url,
-                                 std::string_view item_id,
-                                 BoardDecision decision,
-                                 std::string_view comment = {});
+absl::Status SubmitBoardDecision(
+    const ReviewHttpTransport& http, std::string_view base_url,
+    std::string_view item_id, BoardDecision decision,
+    std::string_view comment = {},
+    const BoardDecisionPrecondition& precondition = {});
 
 enum class ReviewGroup { kWaiting, kLater, kLanded, kSentBack, kArchived };
 const char* ReviewGroupName(ReviewGroup group);

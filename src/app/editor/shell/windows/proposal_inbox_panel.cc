@@ -6,6 +6,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
@@ -54,6 +55,16 @@ bool BoardApproved(const core::BoardReviewItem& item) {
   return item.state == "decided" && (item.verdict_status == "approve" ||
                                      item.verdict_status == "looks_good" ||
                                      item.verdict_status == "canon_approval");
+}
+
+core::BoardDecisionPrecondition PreconditionFor(
+    const core::BoardReviewItem& item) {
+  return {item.updated_at, item.board_sha256, item.candidate_sha256,
+          /*require_explicit_answers=*/true};
+}
+
+std::string ShortDigest(const std::string& sha) {
+  return sha.size() > 8 ? sha.substr(0, 8) : sha;
 }
 
 const char* StateLabel(State state) {
@@ -365,11 +376,23 @@ void ProposalInboxPanel::RunAction(const Entry& entry, Action action,
     // the merge decision. The local ledger is the offline fallback.
     const auto* linked = ReviewRowForLocal(entry);
     if (linked && linked->board && board_connected()) {
-      const auto status = DecideOnBoard(linked->board->id,
-                                        action == Action::kApprove
-                                            ? core::BoardDecision::kApprove
-                                            : core::BoardDecision::kReopen,
-                                        "");
+      if (action == Action::kApprove &&
+          linked->board->RequiresBoardDecisionForm()) {
+        // Never one-click a multi-choice item: the board form records each
+        // choice explicitly.
+        action_error_ = absl::StrFormat(
+            "This item has %d design choice(s). Choose on the planning board "
+            "so your choices are recorded explicitly.",
+            linked->board->question_count + linked->board->story_beat_count);
+        return;
+      }
+      const auto status = DecideOnBoard(
+          linked->board->id,
+          action == Action::kApprove ? core::BoardDecision::kApprove
+                                     : core::BoardDecision::kReopen,
+          "",
+          action == Action::kApprove ? PreconditionFor(*linked->board)
+                                     : core::BoardDecisionPrecondition{});
       if (!absl::IsUnavailable(status)) {
         action_error_ = std::string(status.message());
         refresh_requested_ = true;
@@ -453,23 +476,39 @@ void ProposalInboxPanel::RunAction(const Entry& entry, Action action,
   refresh_requested_ = true;
 }
 
-absl::Status ProposalInboxPanel::DecideOnBoard(const std::string& item_id,
-                                               core::BoardDecision decision,
-                                               const std::string& note) {
+absl::Status ProposalInboxPanel::DecideOnBoard(
+    const std::string& item_id, core::BoardDecision decision,
+    const std::string& note,
+    const core::BoardDecisionPrecondition& precondition) {
   const std::string url = core::PlanningBoardBaseUrl();
   auto status = core::SubmitBoardDecision(actions_.board_http, url, item_id,
-                                          decision, note);
+                                          decision, note, precondition);
   if (absl::IsUnavailable(status)) {
     // The board went away mid-session: show the local queue alone.
     board_.reset();
     board_offline_ = true;
     Rebuild();
-  } else if (status.ok()) {
-    note_.clear();
+  } else {
+    // A refusal (for example a 409 because the item changed) also means the
+    // list on screen is out of date.
+    if (status.ok())
+      note_.clear();
     board_refresh_requested_ = true;
   }
   refresh_requested_ = true;
   return status;
+}
+
+absl::Status ProposalInboxPanel::OpenBoardDecisionForm(
+    const std::string& item_id) {
+  const std::string base = core::PlanningBoardBaseUrl();
+  if (base.empty() || item_id.empty())
+    return absl::UnavailableError("Planning board is not configured.");
+  const std::string url = core::BoardReviewUrl(base, item_id);
+  const bool opened =
+      actions_.open_url ? actions_.open_url(url) : gui::OpenUrl(url);
+  return opened ? absl::OkStatus()
+                : absl::UnavailableError("Could not open " + url);
 }
 
 void ProposalInboxPanel::RunBoardAction(const Request& request) {
@@ -487,12 +526,18 @@ void ProposalInboxPanel::RunBoardAction(const Request& request) {
     case Action::kWithdraw:
       decision = core::BoardDecision::kReopen;
       break;
+    case Action::kChooseOnBoard: {
+      // Opens the decision form; nothing is posted to /decide.
+      const auto opened = OpenBoardDecisionForm(request.board_item_id);
+      action_error_ = std::string(opened.message());
+      return;
+    }
     default:
       action_error_ = "This action is not available for a board item.";
       return;
   }
-  const auto status =
-      DecideOnBoard(request.board_item_id, decision, request.note);
+  const auto status = DecideOnBoard(request.board_item_id, decision,
+                                    request.note, request.precondition);
   action_error_ = absl::IsUnavailable(status)
                       ? std::string(
                             "The planning board is offline. Showing the local "
@@ -679,6 +724,29 @@ void ProposalInboxPanel::DrawChanges(const ReviewRow& row) {
     ImGui::SameLine();
     ImGui::TextWrapped("%s", board->ask.c_str());
   }
+  if (board && board->RequiresBoardDecisionForm()) {
+    gui::StyleColorGuard choice_color(ImGuiCol_Text, gui::GetWarningColor());
+    ImGui::TextWrapped(
+        "%d design choice(s) to answer on the planning board before this can "
+        "be accepted.",
+        board->question_count + board->story_beat_count);
+  }
+  if (board) {
+    std::string version;
+    const auto add = [&](const std::string& piece) {
+      version += (version.empty() ? "" : "  ·  ") + piece;
+    };
+    if (board->board_revision > 0)
+      add(absl::StrFormat("Board revision %d", board->board_revision));
+    if (!board->board_sha256.empty())
+      add("Board " + ShortDigest(board->board_sha256));
+    if (!board->candidate_sha256.empty())
+      add("ROM " + ShortDigest(board->candidate_sha256));
+    if (!board->updated_at.empty())
+      add("Updated " + board->updated_at);
+    if (!version.empty())
+      ImGui::TextDisabled("%s", version.c_str());
+  }
   ImGui::SeparatorText("Changes");
   std::vector<std::pair<std::string, std::string>> changes;
   if (board) {
@@ -722,10 +790,10 @@ void ProposalInboxPanel::DrawChanges(const ReviewRow& row) {
       note_owner_ = owner;
     }
     ImGui::SeparatorText("Note to agent");
-    // A single-line field: a multiline input opens a child window named under
-    // the detail pane, which the GUI tests mistake for the pane itself.
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##note-to-agent", "Say what to change…", &note_);
+    ImGui::TextDisabled("Say what to change. Required to send this back.");
+    ImGui::InputTextMultiline(
+        "##note-to-agent", &note_,
+        ImVec2(-FLT_MIN, 3.5f * ImGui::GetTextLineHeightWithSpacing()));
   }
 }
 
@@ -747,6 +815,8 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row) {
   const bool local_reviewable = local && local->state == State::kInReview;
   const bool can_accept = !approved && (board_open || local_reviewable);
   const bool can_send_back = board_open;
+  const bool needs_form = board_open && board->RequiresBoardDecisionForm();
+  const char* accept_label = needs_form ? "Choose on board…" : "Accept";
   const bool can_apply = local_reviewable && actions_.can_apply(*local);
   const bool show_disabled_apply = local_reviewable && health.missing_packet;
   const Entry* comparison = local ? ComparisonForDraft(*local, rows_) : nullptr;
@@ -759,7 +829,7 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row) {
            style.ItemSpacing.x;
   };
   const float action_width =
-      (can_accept ? button_width("Accept") : 0.0f) +
+      (can_accept ? button_width(accept_label) : 0.0f) +
       (can_send_back ? button_width("Send back") : 0.0f) +
       (comparison ? button_width(compare_label) : 0.0f) +
       ((can_apply || show_disabled_apply) ? button_width("Apply") : 0.0f) +
@@ -814,14 +884,28 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row) {
   };
   // Accept is the one approve action: the board verdict when connected.
   if (can_accept) {
-    place("Accept");
-    if (gui::PrimaryButton("Accept")) {
-      requested_ = board_open
-                       ? Request{local ? *local : Entry{}, Action::kApprove,
-                                 std::nullopt, board->id}
-                       : Request{*local, Action::kApprove};
+    place(accept_label);
+    if (gui::PrimaryButton(accept_label)) {
+      if (needs_form) {
+        requested_ = Request{local ? *local : Entry{}, Action::kChooseOnBoard,
+                             std::nullopt, board->id};
+      } else if (board_open) {
+        requested_ = Request{local ? *local : Entry{},
+                             Action::kApprove,
+                             std::nullopt,
+                             board->id,
+                             {},
+                             PreconditionFor(*board)};
+      } else {
+        requested_ = Request{*local, Action::kApprove};
+      }
     }
-    if (board_open) {
+    if (needs_form) {
+      ImGui::SetItemTooltip(
+          "This item has %d design choice(s). Opens the planning board "
+          "decision form so your choices are recorded explicitly.",
+          board->question_count + board->story_beat_count);
+    } else if (board_open) {
       ImGui::SetItemTooltip(
           "Record your accept on the planning board. Landing is a separate "
           "step.");
@@ -882,12 +966,17 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row) {
         !local->candidate_rom_path.empty() && ImGui::MenuItem("Compare ROMs"))
       requested_ = {*local, Action::kCompare};
     if (!IsHistoryGroup(row.group)) {
-      if (row.group != Group::kLater && local &&
-          ImGui::MenuItem("Keep for later"))
-        requested_ = {*local, Action::kLater};
-      else if (row.group != Group::kLater && !local && board_open &&
-               ImGui::MenuItem("Keep for later"))
-        requested_ = Request{Entry{}, Action::kLater, std::nullopt, board->id};
+      if (row.group != Group::kLater) {
+        // The board is the authority when it is open, even for a linked
+        // queue row: it syncs the board and every linked proposal together.
+        if (board_open) {
+          if (ImGui::MenuItem("Keep for later"))
+            requested_ = Request{local ? *local : Entry{}, Action::kLater,
+                                 std::nullopt, board->id};
+        } else if (local && ImGui::MenuItem("Keep for later")) {
+          requested_ = {*local, Action::kLater};
+        }
+      }
       if (local && ImGui::MenuItem("Dismiss"))
         requested_ = {*local, Action::kDismiss};
     } else if (local && local->state == State::kDismissed &&

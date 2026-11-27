@@ -211,18 +211,28 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   const bool inspect_v2 =
       zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector());
+  std::optional<zelda3::Oosr2RoomInspection> v2_inspection;
   if (inspect_v2) {
-    RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
-    if (req.room_id >= zelda3::kLegacyDungeonRoomCount) {
-      return absl::UnimplementedError(
-          "OOSR v2 dungeon rendering supports original rooms 0x000..0x127");
-    }
+    ASSIGN_OR_RETURN(auto opened,
+                     zelda3::Oosr2RoomInspection::Open(rom_->vector()));
+    v2_inspection.emplace(std::move(opened));
   }
-  const int room_count = inspect_v2 ? zelda3::kLegacyDungeonRoomCount
-                                    : zelda3::ResolveRoomCount(rom_->vector());
+  const int room_count = zelda3::ResolveRoomCount(rom_->vector());
   if (req.room_id < 0 || req.room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room_id 0x%02X", req.room_id));
+  }
+  if (v2_inspection.has_value() &&
+      req.room_id >= zelda3::kLegacyDungeonRoomCount) {
+    // Expanded rooms 0x128..0x14F: a null header slot means the room was never
+    // staged, which is not renderable (the loader would silently return an
+    // empty room).
+    ASSIGN_OR_RETURN(const auto info, v2_inspection->Read(req.room_id));
+    if (!info.staged) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "OOSR v2 expanded room 0x%03X is not staged (null header)",
+          req.room_id));
+    }
   }
   if (req.animated_sheet.has_value() &&
       req.sheet_overrides.count(*req.animated_sheet) == 0 &&
