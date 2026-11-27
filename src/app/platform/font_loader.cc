@@ -13,6 +13,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -21,9 +22,11 @@
 
 namespace yaze {
 
+static const char* INTER_REGULAR = gui::kUiFontFile;
+static const char* JETBRAINS_MONO = gui::kMonoFontFile;
 static const char* KARLA_REGULAR = "Karla-Regular.ttf";
 static const char* ROBOTO_MEDIUM = "Roboto-Medium.ttf";
-static const char* COUSINE_REGULAR = "Cousine-Regular.ttf";
+static const char* COUSINE_REGULAR = gui::kFallbackMonoFontFile;
 static const char* DROID_SANS = "DroidSans.ttf";
 static const char* NOTO_SANS_JP = "NotoSansJP.ttf";
 static const char* IBM_PLEX_JP = "IBMPlexSansJP-Bold.ttf";
@@ -173,12 +176,17 @@ absl::Status LoadPackageFonts() {
   if (font_registry.fonts.empty()) {
     // Initialize the font names and sizes with proper ImFontConfig
     // initialization
+    // Index 0 is the default UI font. Indices 1-4 keep their pre-Inter
+    // positions so a saved font_family_index still picks the same face;
+    // Karla (the old default) and the code font are appended.
     font_registry.fonts = {
-        FontConfig{KARLA_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
+        FontConfig{INTER_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{ROBOTO_MEDIUM, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{COUSINE_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{IBM_PLEX_JP, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{DROID_SANS, FONT_SIZE_DROID_SANS, {}, {}},
+        FontConfig{KARLA_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
+        FontConfig{JETBRAINS_MONO, FONT_SIZE_DEFAULT, {}, {}},
     };
   }
 

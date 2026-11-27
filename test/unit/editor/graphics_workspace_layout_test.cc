@@ -805,7 +805,7 @@ TEST_F(GraphicsWorkspaceLayoutTest,
 
 TEST_F(GraphicsWorkspaceLayoutTest,
        PixelToolbarCentersCompleteMaterialGlyphsAtFontScales) {
-  // Match the shipped Karla + Material merge, including its inline-text
+  // Match the shipped Inter + Material merge, including its inline-text
   // baseline offset. The default test font has no Material glyphs and cannot
   // expose the icon displacement seen in the application.
   std::filesystem::path font_dir = std::filesystem::path(__FILE__)
@@ -823,7 +823,7 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       }
     }
   }
-  const auto text_font = font_dir / "Karla-Regular.ttf";
+  const auto text_font = font_dir / "Inter-Regular.ttf";
   const auto icon_font = font_dir / "MaterialIcons-Regular.ttf";
   ASSERT_TRUE(std::filesystem::is_regular_file(text_font));
   ASSERT_TRUE(std::filesystem::is_regular_file(icon_font));

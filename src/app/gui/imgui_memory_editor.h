@@ -3,7 +3,9 @@
 #include <stdint.h>  // uint8_t, etc.
 #include <stdio.h>   // sprintf, scanf
 
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 
 #ifdef _MSC_VER
 #define _PRISizeT "I"
@@ -206,6 +208,9 @@ struct MemoryEditorWidget {
       ImGui::TextDisabled("No memory loaded");
       return;
     }
+    // Column layout measures one glyph and assumes all hex digits share its
+    // width, so draw in the fixed-width code font at the current text size.
+    FontScope mono_font(GetMonoFont());
     if (Cols < 1)
       Cols = 1;
 

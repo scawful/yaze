@@ -478,7 +478,7 @@ TEST_P(DungeonEntrancePropertiesUiTest,
     GTEST_SKIP() << "This geometry contract covers the Workbench rail host.";
   const auto font =
       std::filesystem::path(YAZE_TEST_FIXTURE_DIR).parent_path().parent_path() /
-      "assets/font/Karla-Regular.ttf";
+      "assets/font/Inter-Regular.ttf";
   ASSERT_TRUE(std::filesystem::is_regular_file(font));
   auto& io = ImGui::GetIO();
   io.Fonts->Clear();

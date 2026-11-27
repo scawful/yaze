@@ -18,6 +18,7 @@ set(GUI_CORE_SRC
   app/gui/core/background_renderer.cc
   app/gui/layout/viewport_layout_state.cc
   app/gui/core/color.cc
+  app/gui/core/font_roles.cc
   app/gui/core/icons.cc
   app/gui/core/imgui_diagnostics.cc
   app/gui/core/input.cc

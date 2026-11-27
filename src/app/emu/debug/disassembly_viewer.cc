@@ -6,7 +6,9 @@
 #include <sstream>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -168,6 +170,8 @@ void DisassemblyViewer::RenderSearchBar() {
 
 void DisassemblyViewer::RenderDisassemblyTable(
     uint32_t current_pc, const std::vector<uint32_t>& breakpoints) {
+  // Addresses, hex bytes and operands line up only in a fixed-width font.
+  gui::FontScope mono_font(gui::GetMonoFont());
   // Table flags for professional disassembly view
   ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |

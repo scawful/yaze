@@ -118,7 +118,7 @@ TEST(CenteredIconButtonTest,
     ImGui::SetCurrentContext(previous);
   };
 
-  const auto text_font = ResolveFontPath("Karla-Regular.ttf");
+  const auto text_font = ResolveFontPath("Inter-Regular.ttf");
   const auto icon_font = ResolveFontPath("MaterialIcons-Regular.ttf");
   ASSERT_TRUE(std::filesystem::is_regular_file(text_font)) << text_font;
   ASSERT_TRUE(std::filesystem::is_regular_file(icon_font)) << icon_font;

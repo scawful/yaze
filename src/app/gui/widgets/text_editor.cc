@@ -7,6 +7,7 @@
 #include <string>
 
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 // style_guard.h -> color.h -> zelda.h defines `#define Normal ZELDA3_BG2_NORMAL`,
 // which would rewrite TextEditor::SelectionMode::Normal below.
@@ -1109,6 +1110,9 @@ void TextEditor::Render(const char* aTitle, const ImVec2& aSize, bool aBorder) {
   mCursorPositionChanged = false;
 
   {
+    // Cursor and selection math assume every glyph is as wide as '#', so
+    // draw in the fixed-width code font at the user's current text size.
+    yaze::gui::FontScope mono_font(yaze::gui::GetMonoFont());
     yaze::gui::StyleColorGuard bg_color(
         ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(
                               mPalette[(int)PaletteIndex::Background]));

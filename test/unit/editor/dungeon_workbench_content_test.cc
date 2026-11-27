@@ -481,7 +481,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     return asset.ok() ? *asset : std::filesystem::path{};
 #endif
   };
-  const auto text_font = font_path("Karla-Regular.ttf");
+  const auto text_font = font_path("Inter-Regular.ttf");
   const auto icon_font = font_path("MaterialIcons-Regular.ttf");
   ASSERT_TRUE(std::filesystem::is_regular_file(text_font)) << text_font;
   ASSERT_TRUE(std::filesystem::is_regular_file(icon_font)) << icon_font;
