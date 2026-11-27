@@ -65,8 +65,9 @@ class ProposalWorkbenchTest(unittest.TestCase):
         self.assertIn("--startup_welcome=hide", plan["argv"])
         self.assertIn("--startup_dashboard=hide", plan["argv"])
         self.assertIn("--startup_sidebar=hide", plan["argv"])
-        self.assertIn("--open_panels=dungeon.object_selector,proposal.workbench",
-                      plan["argv"])
+        self.assertIn("--open_panels=proposal.workbench", plan["argv"])
+        self.assertNotIn("--open_panels=dungeon.object_selector,proposal.workbench",
+                         plan["argv"])
         self.assertNotIn("--open_panels=dungeon.workbench,proposal.workbench",
                          plan["argv"])
         self.assertNotIn("--map=37", plan["argv"])

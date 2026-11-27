@@ -3075,6 +3075,27 @@ void DungeonEditorV2::OnEntranceSelected(int entrance_id) {
   OnRoomSelected(room_id);
 }
 
+void DungeonEditorV2::SetGraphicsPreviewRegularEntrance(
+    int regular_entrance_id) {
+  if (regular_entrance_id == -1) {
+    SetGraphicsPreviewEntrance(-1);
+    return;
+  }
+  if (regular_entrance_id < 0 ||
+      regular_entrance_id >= zelda3::kMaxRegularDungeonEntrances) {
+    return;
+  }
+  SetGraphicsPreviewEntrance(zelda3::kNumDungeonSpawnPoints +
+                             regular_entrance_id);
+}
+
+void DungeonEditorV2::SetGraphicsPreviewSpawnPoint(int spawn_point) {
+  if (spawn_point < 0 || spawn_point >= zelda3::kNumDungeonSpawnPoints) {
+    return;
+  }
+  SetGraphicsPreviewEntrance(spawn_point);
+}
+
 void DungeonEditorV2::SetGraphicsPreviewEntrance(int entrance_id) {
   if (entrance_id < -1 || entrance_id >= static_cast<int>(entrances_.size()))
     return;

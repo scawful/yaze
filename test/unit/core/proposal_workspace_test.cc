@@ -77,6 +77,83 @@ TEST_F(ProposalWorkspaceTest, LoadsDungeonWithExplicitEntranceContext) {
   EXPECT_EQ(result->project_file, root_ / "Draft.yazeproj/project.yaze");
 }
 
+TEST_F(ProposalWorkspaceTest, GraphicsSlotFromRegularEntranceAddsSpawnOffset) {
+  // Regular 0x2B is castle entrance 0x02 at unified slot 50; slot 0x2B is
+  // regular entrance 0x24 (cave walls).
+  auto castle = GraphicsSlotFromRegularEntrance(0x2B);
+  ASSERT_TRUE(castle.ok()) << castle.status();
+  EXPECT_EQ(*castle, zelda3::kNumDungeonSpawnPoints + 0x2B);
+  EXPECT_EQ(*castle, 50);
+  auto cave = GraphicsSlotFromRegularEntrance(0x24);
+  ASSERT_TRUE(cave.ok()) << cave.status();
+  EXPECT_EQ(*cave, 0x2B);
+  EXPECT_NE(*castle, *cave);
+  ASSERT_TRUE(GraphicsSlotFromRegularEntrance(0).ok());
+  EXPECT_EQ(*GraphicsSlotFromRegularEntrance(0), 7);
+  EXPECT_EQ(
+      *GraphicsSlotFromRegularEntrance(zelda3::kMaxRegularDungeonEntrances - 1),
+      zelda3::kNumDungeonEntranceSlots - 1);
+  EXPECT_FALSE(GraphicsSlotFromRegularEntrance(-1).ok());
+  EXPECT_FALSE(
+      GraphicsSlotFromRegularEntrance(zelda3::kMaxRegularDungeonEntrances)
+          .ok());
+}
+
+TEST_F(ProposalWorkspaceTest, GraphicsSlotFromSpawnPointKeepsExplicitSpawns) {
+  for (int spawn = 0; spawn < zelda3::kNumDungeonSpawnPoints; ++spawn) {
+    auto slot = GraphicsSlotFromSpawnPoint(spawn);
+    ASSERT_TRUE(slot.ok()) << slot.status();
+    EXPECT_EQ(*slot, spawn);
+  }
+  EXPECT_FALSE(GraphicsSlotFromSpawnPoint(-1).ok());
+  EXPECT_FALSE(GraphicsSlotFromSpawnPoint(zelda3::kNumDungeonSpawnPoints).ok());
+}
+
+TEST_F(ProposalWorkspaceTest, PacketRegularEntranceIdNormalizesToUnifiedSlot) {
+  packet_.erase("graphics_entrance_slot");
+  packet_["graphics_entrance_id"] = 0x2B;
+  Publish();
+  auto result = LoadProposalWorkspace(root_);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->graphics_entrance_slot, 50);
+
+  packet_["graphics_entrance_id"] = 0x24;
+  Publish();
+  result = LoadProposalWorkspace(root_);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->graphics_entrance_slot, 0x2B);
+
+  // A consistent slot alongside the ID is accepted; a contradicting one is not.
+  packet_["graphics_entrance_slot"] = 0x2B;
+  Publish();
+  EXPECT_TRUE(LoadProposalWorkspace(root_).ok());
+  packet_["graphics_entrance_slot"] = 0x24;
+  Publish();
+  EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
+}
+
+TEST_F(ProposalWorkspaceTest, PacketSpawnPointsStaySpawnSlots) {
+  packet_.erase("graphics_entrance_slot");
+  for (int spawn = 0; spawn < zelda3::kNumDungeonSpawnPoints; ++spawn) {
+    packet_["graphics_spawn_point"] = spawn;
+    Publish();
+    auto result = LoadProposalWorkspace(root_);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_EQ(result->graphics_entrance_slot, spawn);
+  }
+  packet_["graphics_spawn_point"] = zelda3::kNumDungeonSpawnPoints;
+  Publish();
+  EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
+  packet_["graphics_spawn_point"] = 3;
+  packet_["graphics_entrance_id"] = 0x2B;
+  Publish();
+  EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
+  packet_.erase("graphics_entrance_id");
+  packet_["graphics_entrance_slot"] = 4;
+  Publish();
+  EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
+}
+
 TEST_F(ProposalWorkspaceTest, LoadsNativeSpecialOverworldTarget) {
   packet_["domain"] = "overworld";
   packet_["target"] = 0xBF;

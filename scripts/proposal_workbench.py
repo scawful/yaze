@@ -16,6 +16,39 @@ import subprocess
 import sys
 
 SCHEMA = "yaze.proposal-workbench.v1"
+FEEDBACK_SCHEMA = "yaze.proposal-feedback.v1"
+
+# Unified editor entrance slots: DungeonEditorV2 prepends the explicit spawn
+# points (0..6) to the regular entrances, so regular ID N is slot 7 + N.
+SPAWN_POINT_COUNT = 7
+MAX_REGULAR_ENTRANCES = 0x100
+ENTRANCE_SLOT_COUNT = SPAWN_POINT_COUNT + MAX_REGULAR_ENTRANCES
+
+
+def slot_from_regular_entrance(regular_id):
+    if not 0 <= regular_id < MAX_REGULAR_ENTRANCES:
+        raise ValueError(
+            f"Regular entrance {regular_id:#x} is outside 0x00..{MAX_REGULAR_ENTRANCES - 1:#x}")
+    return SPAWN_POINT_COUNT + regular_id
+
+
+def slot_from_spawn_point(spawn_point):
+    if not 0 <= spawn_point < SPAWN_POINT_COUNT:
+        raise ValueError(f"Spawn point {spawn_point} is outside 0..{SPAWN_POINT_COUNT - 1}")
+    return spawn_point
+
+
+def regular_entrance_from_slot(slot):
+    """Regular entrance ID for a unified slot, or None for a spawn point."""
+    return slot - SPAWN_POINT_COUNT if slot >= SPAWN_POINT_COUNT else None
+
+
+def is_ephemeral_runtime_file(relative_path):
+    """Mirror core::IsEphemeralProposalRuntimeFile (src/core/proposal_workspace.cc)."""
+    return (relative_path in (".rom-editor.lock", ".yaze-message-source-sync.lock",
+                              "manifest.json", "project.yaze.native-save.json")
+            or relative_path.startswith("backups/")
+            or relative_path.endswith(".native-save.json"))
 
 
 def digest(path):
@@ -352,7 +385,10 @@ def replace_fields(text, changes):
 
 
 def prepare(project, output, domain, target, proposal_id, entrance=None,
-            references=(), context_note="", z3ed=None):
+            references=(), context_note="", z3ed=None, regular_entrance=None,
+            spawn_point=None):
+    """`entrance` is the unified editor slot; prefer `regular_entrance` (CLI/ROM
+    entrance ID, stored as slot 7 + ID) or `spawn_point` (0..6)."""
     project, output = project.resolve(), output.resolve()
     if project.suffix != ".yazeproj" or not (project / "project.yaze").is_file():
         raise ValueError("Use an existing self-contained .yazeproj directory")
@@ -362,8 +398,18 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
         raise ValueError("Domain must be overworld or dungeon")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", proposal_id):
         raise ValueError("Proposal ID must use 1..100 letters, digits, dots, underscores or hyphens")
-    if domain == "dungeon" and (entrance is None or not 0 <= entrance < 140):
-        raise ValueError("Dungeon proposals require an explicit graphics entrance slot (0..139)")
+    named = [value is not None for value in (entrance, regular_entrance, spawn_point)]
+    if sum(named) > 1:
+        raise ValueError("Choose one graphics entrance: regular ID, spawn point, or unified slot")
+    if regular_entrance is not None:
+        entrance = slot_from_regular_entrance(regular_entrance)
+    elif spawn_point is not None:
+        entrance = slot_from_spawn_point(spawn_point)
+    elif entrance is not None and not 0 <= entrance < ENTRANCE_SLOT_COUNT:
+        raise ValueError(f"Unified graphics entrance slot must be 0..{ENTRANCE_SLOT_COUNT - 1}")
+    if domain == "dungeon" and entrance is None:
+        raise ValueError("Dungeon proposals require an explicit graphics entrance "
+                         "(regular ID, spawn point 0..6, or unified slot)")
     if domain == "overworld" and entrance is not None:
         raise ValueError("Overworld proposals cannot select dungeon graphics entrances")
     config = descriptor(checked_path(project, "project.yaze"))
@@ -436,6 +482,8 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
         raise ValueError("Source changed during preparation; incomplete draft retained")
     packet = {"schema": SCHEMA, "proposal_id": proposal_id, "domain": domain,
               "target": target, "graphics_entrance_slot": entrance,
+              "graphics_entrance_id": regular_entrance,
+              "graphics_spawn_point": spawn_point,
               "context_note": context_note,
               "original_project": str(project), "original_inventory": original,
               "draft_project": "Draft.yazeproj", "rom": str(rom.relative_to(project)),
@@ -477,7 +525,7 @@ def launch_plan(root, executable):
     if data["domain"] == "dungeon":
         flags += [f"--room={data['target']}",
                   f"--graphics_entrance={data['graphics_entrance_slot']}",
-                  "--open_panels=dungeon.object_selector,proposal.workbench"]
+                  "--open_panels=proposal.workbench"]
     else:
         flags += [f"--map={data['target']}", "--open_panels=proposal.workbench"]
     return {"argv": flags, "env": {"YAZE_APP_DATA_DIR": str(root.resolve() / "app-data")},
@@ -501,12 +549,51 @@ def byte_spans(before, after):
     return result
 
 
+def saved_feedback(root):
+    """Surface feedback-*.json exports and the unsent note draft beside proposal.json."""
+    root = root.resolve()
+    saved = []
+    for path in sorted(root.glob("feedback-*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        entry = {"path": path.name, "sha256": digest(path)}
+        try:
+            report = json.loads(path.read_text())
+        except (ValueError, OSError):
+            entry["status"] = "unreadable"
+        else:
+            if not isinstance(report, dict) or report.get("schema") != FEEDBACK_SCHEMA:
+                entry["status"] = "unrecognized"
+            else:
+                entry["status"] = "ok"
+                for key in ("note", "edited_rom_sha256", "rom_changed_bytes"):
+                    if key in report:
+                        entry[key] = report[key]
+                entry["changed_file_count"] = len(report.get("changed_files", []))
+                entry["ephemeral_file_count"] = len(report.get("ephemeral_changed_files", []))
+                entry["semantic_diff_status"] = (report.get("semantic_diff") or {}).get("status")
+        saved.append(entry)
+    draft_path = root / "note-draft.txt"
+    note_draft = None
+    if draft_path.is_symlink():
+        note_draft = {"path": draft_path.name, "status": "refused-symlink"}
+    elif draft_path.is_file():
+        note_draft = {"path": draft_path.name, "status": "ok",
+                      "text": draft_path.read_text(encoding="utf-8", errors="replace")}
+    return saved, note_draft
+
+
 def feedback(root, z3ed=None):
     data, draft = load_packet(root)
     before = json.loads((root / "baseline.json").read_text())
     after = inventory(draft)
-    files = [{"path": p, "before_sha256": before.get(p), "after_sha256": after.get(p)}
-             for p in sorted(before.keys() | after.keys()) if before.get(p) != after.get(p)]
+    files, ephemeral = [], []
+    for p in sorted(before.keys() | after.keys()):
+        if before.get(p) == after.get(p):
+            continue
+        change = {"path": p, "before_sha256": before.get(p), "after_sha256": after.get(p)}
+        (ephemeral if is_ephemeral_runtime_file(p) else files).append(change)
+    saved, note_draft = saved_feedback(root)
     spans = byte_spans((root / "baseline.rom").read_bytes(),
                       within(draft, data["rom"]).read_bytes())
     semantic = {"status": "rom_unchanged"}
@@ -516,7 +603,12 @@ def feedback(root, z3ed=None):
                 f"--rom={within(draft, data['rom'])}", f"--baseline={root / 'baseline.rom'}",
                 f"--{'room' if dungeon else 'map'}={data['target']:#x}"]
         if dungeon:
-            args.append(f"--graphics-entrance={data['graphics_entrance_slot']:#x}")
+            # z3ed takes a regular entrance ID, not the unified editor slot;
+            # an explicit spawn point has no regular ID, so z3ed uses each
+            # ROM's default for the room.
+            regular = regular_entrance_from_slot(data["graphics_entrance_slot"])
+            if regular is not None:
+                args.append(f"--graphics-entrance={regular:#x}")
         else:
             args.append("--include-children")
             if descriptor(draft / "project.yaze").getboolean(
@@ -531,13 +623,15 @@ def feedback(root, z3ed=None):
             semantic = {"status": "compared", "report": report}
         except (ValueError, OSError) as error:
             semantic = {"status": "unavailable", "reason": str(error)}
-    return {"schema": "yaze.proposal-feedback.v1", "proposal_id": data["proposal_id"],
+    return {"schema": FEEDBACK_SCHEMA, "proposal_id": data["proposal_id"],
             "domain": data["domain"], "target": data["target"],
             "context_note": data.get("context_note", ""),
             "graphics_entrance_slot": data["graphics_entrance_slot"],
             "baseline_rom_sha256": data["baseline_rom_sha256"],
             "edited_rom_sha256": digest(within(draft, data["rom"])),
-            "changed_files": files, "rom_changed_spans": spans,
+            "changed_files": files, "ephemeral_changed_files": ephemeral,
+            "saved_feedback": saved, "note_draft": note_draft,
+            "rom_changed_spans": spans,
             "rom_changed_bytes": sum(s["length"] for s in spans),
             "unbound_references": data["references"],
             "semantic_diff": semantic,
@@ -553,7 +647,13 @@ def main():
     prep.add_argument("--domain", choices=("overworld", "dungeon"), required=True)
     prep.add_argument("--target", type=lambda x: int(x, 0), required=True)
     prep.add_argument("--proposal-id", required=True)
-    prep.add_argument("--graphics-entrance", type=lambda x: int(x, 0))
+    entrance = prep.add_mutually_exclusive_group()
+    entrance.add_argument("--graphics-entrance", type=lambda x: int(x, 0),
+                          help="Regular entrance ID (0x00..0xFF, the z3ed/ROM numbering)")
+    entrance.add_argument("--graphics-spawn", type=lambda x: int(x, 0),
+                          help="Explicit spawn point 0..6")
+    entrance.add_argument("--graphics-slot", type=lambda x: int(x, 0),
+                          help="Unified editor slot (spawn points 0..6, then 7 + regular ID)")
     prep.add_argument("--z3ed", type=Path, help="Matching z3ed for expanded room metadata")
     prep.add_argument("--reference", type=Path, action="append", default=[])
     prep.add_argument("--context-note", default="")
@@ -569,8 +669,9 @@ def main():
     try:
         if args.command == "prepare":
             result = prepare(args.project, args.out, args.domain, args.target,
-                             args.proposal_id, args.graphics_entrance, args.reference,
-                             args.context_note, args.z3ed)
+                             args.proposal_id, args.graphics_slot, args.reference,
+                             args.context_note, args.z3ed, args.graphics_entrance,
+                             args.graphics_spawn)
         elif args.command == "launch-plan":
             result = launch_plan(args.packet, args.yaze)
         else:

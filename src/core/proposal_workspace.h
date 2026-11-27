@@ -22,6 +22,10 @@ struct ProposalWorkspace {
   std::string domain;
   std::string context_note;
   int target = -1;
+  // Unified editor entrance slot: 0..6 are the explicit spawn points and
+  // 7 + regular entrance ID selects regular entrance 0x00-0xFF. Packets may
+  // also name the entrance by `graphics_entrance_id` (regular ID) or
+  // `graphics_spawn_point` (0..6); both normalize to this slot on load.
   int graphics_entrance_slot = -1;
   int unbound_references = 0;
   std::string baseline_rom_sha256;
@@ -55,6 +59,14 @@ absl::Status WriteProposalNoteDraft(const ProposalWorkspace& workspace,
 // True when `project_path` is the draft project of a loadable proposal
 // packet (the packet root is two folders above the descriptor).
 bool IsProposalDraftProject(const std::string& project_path);
+
+// Regular entrance ID (the overworld/CLI numbering, 0x00-0xFF) to the unified
+// editor slot (`kNumDungeonSpawnPoints + id`). The spawn points occupy slots
+// 0..6, so slot 0x2B is regular entrance 0x24, not 0x2B.
+absl::StatusOr<int> GraphicsSlotFromRegularEntrance(int regular_entrance_id);
+
+// Explicit spawn point (0..6) to its unified editor slot (the identity).
+absl::StatusOr<int> GraphicsSlotFromSpawnPoint(int spawn_point);
 
 // True for transient runtime/lock files (lockfiles, native save receipts,
 // bundle manifest metadata, and automatic backups) excluded from user-facing

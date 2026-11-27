@@ -38,6 +38,9 @@ AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
       proposal.domain == "dungeon" ? "Dungeon" : "Overworld";
   config.jump_to_room = proposal.domain == "dungeon" ? proposal.target : -1;
   config.jump_to_map = proposal.domain == "overworld" ? proposal.target : -1;
+  // LoadProposalWorkspace already normalized regular entrance IDs and spawn
+  // points to the unified slot (7 + regular ID), which is what
+  // DungeonEditorV2::SetGraphicsPreviewEntrance and --graphics_entrance take.
   config.graphics_entrance = proposal.graphics_entrance_slot;
   config.welcome_mode = StartupVisibility::kHide;
   config.dashboard_mode = StartupVisibility::kHide;

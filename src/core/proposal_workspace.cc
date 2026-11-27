@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -206,15 +207,44 @@ static absl::StatusOr<ProposalWorkspace> ReadProposalWorkspace(
       return absl::InvalidArgumentError("Invalid proposal domain or target");
     }
     if (result.domain == "dungeon") {
-      if (!packet.at("graphics_entrance_slot").is_number_integer())
+      // The unified slot is authoritative; a regular entrance ID or spawn
+      // point may name the same context and must agree with it.
+      const auto read_optional =
+          [&](const char* key, std::optional<int>* value) -> absl::Status {
+        if (!packet.contains(key) || packet.at(key).is_null())
+          return absl::OkStatus();
+        if (!packet.at(key).is_number_integer())
+          return absl::InvalidArgumentError(
+              "Graphics entrance must be an integer");
+        *value = packet.at(key).get<int>();
+        return absl::OkStatus();
+      };
+      std::optional<int> slot, regular, spawn;
+      RETURN_IF_ERROR(read_optional("graphics_entrance_slot", &slot));
+      RETURN_IF_ERROR(read_optional("graphics_entrance_id", &regular));
+      RETURN_IF_ERROR(read_optional("graphics_spawn_point", &spawn));
+      if (!slot && !regular && !spawn)
         return absl::InvalidArgumentError(
             "Graphics entrance must be an integer");
-      result.graphics_entrance_slot =
-          packet.at("graphics_entrance_slot").get<int>();
-      if (result.graphics_entrance_slot < 0 ||
-          result.graphics_entrance_slot >= zelda3::kNumDungeonEntranceSlots) {
+      if (regular && spawn)
+        return absl::InvalidArgumentError(
+            "Proposal names both a regular entrance and a spawn point");
+      if (slot && (*slot < 0 || *slot >= zelda3::kNumDungeonEntranceSlots))
         return absl::InvalidArgumentError("Invalid proposal graphics entrance");
+      std::optional<int> named;
+      if (regular) {
+        ASSIGN_OR_RETURN(const int from_regular,
+                         GraphicsSlotFromRegularEntrance(*regular));
+        named = from_regular;
+      } else if (spawn) {
+        ASSIGN_OR_RETURN(const int from_spawn,
+                         GraphicsSlotFromSpawnPoint(*spawn));
+        named = from_spawn;
       }
+      if (slot && named && *slot != *named)
+        return absl::InvalidArgumentError(
+            "Proposal graphics entrance slot disagrees with its entrance ID");
+      result.graphics_entrance_slot = slot ? *slot : *named;
     }
     ASSIGN_OR_RETURN(
         auto draft,
@@ -422,6 +452,25 @@ absl::Status WriteProposalNoteDraft(const ProposalWorkspace& workspace,
     return absl::OkStatus();
   }
   return project::WriteProjectFileAtomically(path.string(), note, true);
+}
+
+absl::StatusOr<int> GraphicsSlotFromRegularEntrance(int regular_entrance_id) {
+  if (regular_entrance_id < 0 ||
+      regular_entrance_id >= zelda3::kMaxRegularDungeonEntrances) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Regular entrance 0x%X is outside 0x00-0x%02X", regular_entrance_id,
+        zelda3::kMaxRegularDungeonEntrances - 1));
+  }
+  return zelda3::kNumDungeonSpawnPoints + regular_entrance_id;
+}
+
+absl::StatusOr<int> GraphicsSlotFromSpawnPoint(int spawn_point) {
+  if (spawn_point < 0 || spawn_point >= zelda3::kNumDungeonSpawnPoints) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Spawn point %d is outside 0-%d", spawn_point,
+                        zelda3::kNumDungeonSpawnPoints - 1));
+  }
+  return spawn_point;
 }
 
 bool IsEphemeralProposalRuntimeFile(std::string_view relative_path) {

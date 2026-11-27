@@ -19,13 +19,17 @@ python3 scripts/proposal_workbench.py prepare \
 
 python3 scripts/proposal_workbench.py prepare \
   --project /private/WaterCandidate.yazeproj --out /private/water-review \
-  --domain dungeon --target 0x25 --graphics-entrance 0x31 \
+  --domain dungeon --target 0x25 --graphics-entrance 0x2A \
   --proposal-id water-control-03
 ```
 
-`--graphics-entrance` is the **unified editor entrance slot**, including the seven
-spawn slots, not a regular entrance ID. The proposal owner must choose the slot
-matching the intended room graphics context. The editor uses its existing
+`--graphics-entrance` is a **regular entrance ID** (0x00-0xFF, the numbering z3ed
+and the ROM use). `--graphics-spawn 0..6` selects an explicit spawn point. The
+editor's unified slot prepends the seven spawn points, so regular ID `N` is slot
+`7 + N` (regular `0x2B` is slot 50; slot `0x2B` is regular `0x24`). The packet
+stores the resolved `graphics_entrance_slot`; `--graphics-slot` sets it directly.
+The proposal owner must choose the entrance matching the intended room graphics
+context. The editor uses its existing
 entrance-aware renderer and retains all room headers, layers, objects, doors,
 actors and tags because the whole native project is copied.
 

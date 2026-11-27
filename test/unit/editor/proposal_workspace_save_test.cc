@@ -26,6 +26,7 @@
 #include "oracle_rom_fixture.h"
 #include "util/platform_paths.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/dungeon_spawn_point.h"
 
 namespace yaze::editor {
 struct ProposalInboxPanelTestPeer {
@@ -329,6 +330,31 @@ TEST_P(ProposalStartupPanelTest, DrawsAfterTargetEditorActivates) {
     ASSERT_NE(dungeon, nullptr);
     EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 0x25);
   }
+}
+
+TEST_F(ProposalWorkspaceSaveTest,
+       GraphicsPreviewSeparatesRegularEntranceFromUnifiedSlot) {
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  // Regular 0x2B is unified slot 50; unified slot 0x2B is regular 0x24.
+  dungeon->SetGraphicsPreviewRegularEntrance(0x2B);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(),
+            zelda3::kNumDungeonSpawnPoints + 0x2B);
+  dungeon->SetGraphicsPreviewRegularEntrance(0x24);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 0x2B);
+  dungeon->SetGraphicsPreviewEntrance(0x2B);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), 0x2B);
+  // Explicit spawn points keep their own 0..6 slots.
+  for (int spawn = 0; spawn < zelda3::kNumDungeonSpawnPoints; ++spawn) {
+    dungeon->SetGraphicsPreviewSpawnPoint(spawn);
+    EXPECT_EQ(dungeon->current_graphics_preview_entrance(), spawn);
+  }
+  dungeon->SetGraphicsPreviewSpawnPoint(zelda3::kNumDungeonSpawnPoints);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(),
+            zelda3::kNumDungeonSpawnPoints - 1);
+  dungeon->SetGraphicsPreviewRegularEntrance(-1);
+  EXPECT_EQ(dungeon->current_graphics_preview_entrance(), -1);
 }
 
 INSTANTIATE_TEST_SUITE_P(TargetEditors, ProposalStartupPanelTest,

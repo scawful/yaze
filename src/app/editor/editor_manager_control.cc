@@ -969,11 +969,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           } else {
             SetAutoReloadCleanOnExternalChange(true);
             if (draft->domain == "dungeon") {
-              if (auto* dungeon = dungeon_editor()) {
-                dungeon->OpenModularRoomWorkspace(draft->target,
-                                                  /*lightweight=*/true,
-                                                  /*open_selector=*/false);
-              }
+              // OpenProposalDraft already activated the target room through
+              // SetDungeonProposalLayoutMode.
               response["room"] = draft->target;
             } else if (draft->domain == "overworld") {
               response["map_id"] = draft->target;

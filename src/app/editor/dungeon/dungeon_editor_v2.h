@@ -301,6 +301,12 @@ class DungeonEditorV2 : public Editor {
   // Select rendering context without moving the current room or changing ROM
   // data. Uses the unified spawn/regular entrance slot; -1 restores automatic.
   void SetGraphicsPreviewEntrance(int entrance_id);
+  // Same, but for a regular entrance ID (0x00-0xFF, the CLI/proposal
+  // numbering). entrances_ prepends kNumDungeonSpawnPoints spawn points, so the
+  // unified slot is 7 + id; -1 restores automatic.
+  void SetGraphicsPreviewRegularEntrance(int regular_entrance_id);
+  // Same, but for an explicit spawn point (0..6).
+  void SetGraphicsPreviewSpawnPoint(int spawn_point);
   int current_graphics_preview_entrance() const {
     return automatic_entrance_preview_ ? -1 : current_entrance_id_;
   }
