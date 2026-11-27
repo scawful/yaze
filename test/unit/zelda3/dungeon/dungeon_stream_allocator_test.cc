@@ -744,6 +744,59 @@ TEST_F(DungeonStreamAllocatorTest,
   EXPECT_EQ(ReadLongPointer(kDoorPointers), relocated_pc + 6);
 }
 
+TEST_F(DungeonStreamAllocatorTest, MeasuresExpandedObjectsAcrossAllThreeLists) {
+  auto layout = ObjectLayout(1, {kObjectData, kObjectData + 0x200});
+  layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x140}};
+  WriteBytes(kObjectData, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+  SetPointer(layout, 0, kObjectData);
+  auto before = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(before.ok()) << before.status();
+  ASSERT_TRUE(before->ok());
+
+  const std::vector<uint8_t> stream = {
+      0x00, 0x00,                    // header
+      0x10, 0x20, 0xF7, 0xFF, 0xFF,  // list 0, payload resembles a terminator
+      0xFF, 0xFF, 0x20, 0x10, 0xF7, 0xF0,
+      0xFF,                          // list 1, payload resembles a door marker
+      0xFF, 0xFF, 0xFC, 0x00, 0xF7,  // ordinary three-byte Type 2
+      0xD1, 0x21, 0xF7, 0x01, 0x30,  // list 2, CartStop with flags
+      0xF0, 0xFF, 0x82, 0x38, 0xFF, 0xFF,
+  };
+  auto plan = PlanDungeonStreamWrites(*before, {{0, stream}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_TRUE(ApplyDungeonStreamWritePlan(rom_.get(), *plan).ok());
+  const uint32_t start = ReadLongPointer(kObjectTable);
+  EXPECT_EQ(ReadLongPointer(kDoorPointers), start + stream.size() - 4);
+
+  auto after = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(after.ok()) << after.status();
+  ASSERT_TRUE(after->ok());
+  ASSERT_EQ(after->streams.size(), 1);
+  EXPECT_EQ(after->streams.front().encoded_stream, stream);
+}
+
+TEST_F(DungeonStreamAllocatorTest, RejectsTruncatedExpandedPayloadInEachList) {
+  for (int list = 0; list < 3; ++list) {
+    SCOPED_TRACE(list);
+    std::vector<uint8_t> stream = {0, 0};
+    stream.insert(stream.end(), list * 2, 0xFF);
+    stream.insert(stream.end(), {0x10, 0x20, 0xF7, 0x01});
+    const auto end = kObjectData + static_cast<uint32_t>(stream.size());
+    const auto layout = ObjectLayout(1, {kObjectData, end});
+    WriteBytes(kObjectData, stream);
+    SetPointer(layout, 0, kObjectData);
+    auto inventory = InventoryDungeonStreams(*rom_, layout);
+    ASSERT_TRUE(inventory.ok()) << inventory.status();
+    ASSERT_EQ(inventory->issues.size(), 1);
+    EXPECT_EQ(inventory->issues.front().code,
+              DungeonStreamIssueCode::kMalformedStream);
+    EXPECT_NE(
+        inventory->issues.front().message.find(
+            "Object list " + std::to_string(list) + " has a truncated record"),
+        std::string::npos);
+  }
+}
+
 TEST_F(DungeonStreamAllocatorTest, ObjectDoorPointerTargetsFirstDoorByte) {
   auto layout = ObjectLayout(1, {kObjectData, kObjectData + 0x200});
   layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x140}};

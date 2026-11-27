@@ -27,6 +27,11 @@ class HackManifest;
 namespace yaze::zelda3 {
 
 inline constexpr uint8_t kExpandedObjectOpcode = 0xF7;
+// Type 2 objects keep their three-byte encoding even when byte 3 is $F7.
+inline constexpr bool IsExpandedObjectRecord(uint8_t b1, uint8_t b3) {
+  return b1 < 0xFC && b3 == kExpandedObjectOpcode;
+}
+
 inline constexpr uint16_t kMinExpandedObjectId = 0x001;
 inline constexpr uint16_t kMaxExpandedObjectId = 0xFFF;
 

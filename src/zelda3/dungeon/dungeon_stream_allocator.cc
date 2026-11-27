@@ -20,6 +20,7 @@
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze::zelda3 {
@@ -384,6 +385,19 @@ absl::StatusOr<uint32_t> ParseObjectStream(std::span<const uint8_t> bytes,
     return absl::DataLossError("Object stream is missing its two-byte header");
   }
   uint32_t cursor = start + 2;
+  auto advance_object = [&](int list) -> absl::Status {
+    const uint32_t remaining = limit - cursor;
+    if (remaining >= 3) {
+      const uint32_t size =
+          IsExpandedObjectRecord(bytes[cursor], bytes[cursor + 2]) ? 5 : 3;
+      if (remaining >= size) {
+        cursor += size;
+        return absl::OkStatus();
+      }
+    }
+    return absl::DataLossError(
+        absl::StrFormat("Object list %d has a truncated record", list));
+  };
   for (int list = 0; list < 2; ++list) {
     while (true) {
       if (cursor + 2 > limit) {
@@ -394,11 +408,7 @@ absl::StatusOr<uint32_t> ParseObjectStream(std::span<const uint8_t> bytes,
         cursor += 2;
         break;
       }
-      if (cursor + 3 > limit) {
-        return absl::DataLossError(
-            absl::StrFormat("Object list %d has a truncated record", list));
-      }
-      cursor += 3;
+      RETURN_IF_ERROR(advance_object(list));
     }
   }
 
@@ -426,10 +436,7 @@ absl::StatusOr<uint32_t> ParseObjectStream(std::span<const uint8_t> bytes,
         }
         return cursor + 2;
       }
-      if (cursor + 3 > limit) {
-        return absl::DataLossError("Object list 2 has a truncated record");
-      }
-      cursor += 3;
+      RETURN_IF_ERROR(advance_object(2));
       continue;
     }
 

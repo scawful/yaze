@@ -2528,7 +2528,7 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
     }
 
     b3 = data[pos + 2];
-    if (b1 < 0xFC && b3 == kExpandedObjectOpcode) {
+    if (IsExpandedObjectRecord(b1, b3)) {
       if (pos + 4 >= data_size) {
         break;
       }
