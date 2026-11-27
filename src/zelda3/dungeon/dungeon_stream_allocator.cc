@@ -1292,11 +1292,13 @@ absl::StatusOr<bool> KeepDetachedDungeonDoors(
   ASSIGN_OR_RETURN(const auto offset,
                    ObjectDoorListOffset(source.encoded_stream));
   const uint32_t expected = source.data_pc + offset;
-  // A slot pointing at the embedded $FFF0 delimiter is a known stale
-  // auxiliary pointer and is repaired to the following list on save.
-  const bool points_to_delimiter = offset >= 2 && pc + 2 == expected &&
-                                   source.encoded_stream[offset - 2] == 0xF0 &&
-                                   source.encoded_stream[offset - 1] == 0xFF;
+  // A slot one delimiter early is a known stale auxiliary pointer. With
+  // no explicit $FFF0 door marker, the preceding list ends in $FFFF.
+  const bool points_to_delimiter =
+      offset >= 2 && pc + 2 == expected &&
+      (source.encoded_stream[offset - 2] == 0xF0 ||
+       source.encoded_stream[offset - 2] == 0xFF) &&
+      source.encoded_stream[offset - 1] == 0xFF;
   if (pc == expected || points_to_delimiter)
     return false;
   const auto before = std::span(source.encoded_stream).subspan(offset);
