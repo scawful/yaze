@@ -472,6 +472,10 @@ class Overworld {
     set_layout_inspect_options(options);
     return Load(rom);
   }
+  // Build a detached entity model without terrain decompression or rendering.
+  static absl::StatusOr<std::unique_ptr<Overworld>> InspectEntities(
+      Rom* rom, bool sprites_only);
+  int inspected_sprite_maps() const;
   // Historical revision-1/2 inspection path. Native special overworld uses normal Load.
   absl::Status LoadLyraTerrainPreview(Rom* rom);
   bool is_lyra_preview() const {
@@ -1030,6 +1034,8 @@ class Overworld {
     map32TilesBR = 3
   };
 
+  absl::Status InitializeEntityMaps();
+  absl::Status LoadEntrancesHolesAndItems();
   void FetchLargeMaps();
   absl::StatusOr<uint16_t> GetTile16ForTile32(int index, int quadrant,
                                               int dimension,

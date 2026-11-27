@@ -7,6 +7,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 
 #include <gtest/gtest.h>
+#include "zelda3/overworld/overworld_item.h"
 
 #include <algorithm>
 #include <array>
@@ -744,6 +745,19 @@ TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
   data[0x4CE03] = 0x2D;
   data[0x4CE04] = 0xFF;
 
+  // Each map has a valid empty item list; $05 owns a single loose item.
+  data[zelda3::overworldItemsAddress + 0] = 0;
+  data[zelda3::overworldItemsAddress + 1] = 0x80;
+  data[zelda3::overworldItemsAddress + 2] = 0x1B;
+  data[zelda3::overworldItemsAddressBank] = 0x1B;
+  for (int m = 0; m < 128; ++m)
+    write_word(0xD8000 + 2 * m, 0x8200);
+  write_word(0xD8200, 0xFFFF);
+  write_word(0xD8000 + 2 * 5, 0x8210);
+  write_word(0xD8210, 0x0102);
+  data[0xD8212] = 0x07;
+  write_word(0xD8213, 0xFFFF);
+
   // Chest table at $0A:8000 (PC 0x50000): Room 0x001 has item 0x07
   write_word(zelda3::kChestsLengthPointer, 3);
   data[zelda3::kChestsDataPointer1 + 0] = 0x00;
@@ -777,6 +791,8 @@ TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
   const AtlasArea* area_05 = snap.FindArea("05");
   ASSERT_NE(area_05, nullptr);
   EXPECT_EQ(area_05->sprites, 1);
+  EXPECT_EQ(area_05->items, 1);
+  EXPECT_EQ(summary_or->ow_items_found, 1);
   EXPECT_TRUE(area_05->live_rom_reconciled);
 
   const AtlasRoom* room_001 = snap.FindRoom("001");
@@ -787,6 +803,12 @@ TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
 
   EXPECT_TRUE(snap.entries[0].rom_reconciled);
   EXPECT_EQ(snap.entries[0].rom_chest_room, 0x001);
+
+  // A failed refresh must preserve the last complete snapshot.
+  ASSERT_TRUE(rom.WriteShort(0x4D62E + 2, 0x0001).ok());
+  EXPECT_FALSE(ReconcilePlanningBoardWithRom(&snap, &rom).ok());
+  EXPECT_EQ(snap.FindRoom("001")->sprites.size(), 1u);
+  EXPECT_EQ(snap.FindArea("05")->items, 1);
 }
 
 }  // namespace

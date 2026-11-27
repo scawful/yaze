@@ -2576,10 +2576,10 @@ ImVec2 ComputeAtlasWorldOrigin(const std::string& view_mode,
 }
 
 absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
-    PlanningBoardSnapshot* snapshot, Rom* rom,
+    PlanningBoardSnapshot* destination, Rom* rom,
     const zelda3::Overworld* overworld, zelda3::GameData* /*game_data*/,
     const core::HackManifest* /*manifest*/) {
-  if (!snapshot) {
+  if (!destination) {
     return absl::InvalidArgumentError("PlanningBoardSnapshot pointer is null");
   }
   if (!rom || !rom->is_loaded()) {
@@ -2587,6 +2587,20 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
         "ROM must be loaded to reconcile Planning Board data");
   }
 
+  std::unique_ptr<zelda3::Overworld> inspected;
+  if (!overworld || !overworld->is_loaded() || overworld->rom() != rom) {
+    ASSIGN_OR_RETURN(inspected, zelda3::Overworld::InspectEntities(
+                                    rom, /*sprites_only=*/false));
+    overworld = inspected.get();
+  }
+  ASSIGN_OR_RETURN(auto room_layout,
+                   zelda3::ResolveDungeonRoomLayout(rom->vector()));
+  ASSIGN_OR_RETURN(auto chests, core::ScanRomChests(rom));
+
+  // Publish only a complete scan. An invalid room stream must leave the
+  // prior board snapshot and its indexes intact.
+  PlanningBoardSnapshot next = *destination;
+  PlanningBoardSnapshot* snapshot = &next;
   RomReconciliationSummary summary;
   summary.rom_loaded = true;
   summary.rom_title = rom->title();
@@ -2631,30 +2645,28 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
     area.size = "small";
     area.w = 1;
     area.h = 1;
-    if (overworld && overworld->is_loaded()) {
-      if (const auto* ow_map = overworld->overworld_map(map_id)) {
-        switch (ow_map->area_size()) {
-          case zelda3::AreaSizeEnum::LargeArea:
-            area.size = "large";
-            area.w = 2;
-            area.h = 2;
-            break;
-          case zelda3::AreaSizeEnum::WideArea:
-            area.size = "wide";
-            area.w = 2;
-            area.h = 1;
-            break;
-          case zelda3::AreaSizeEnum::TallArea:
-            area.size = "tall";
-            area.w = 1;
-            area.h = 2;
-            break;
-          case zelda3::AreaSizeEnum::SmallArea:
-            area.size = "small";
-            area.w = 1;
-            area.h = 1;
-            break;
-        }
+    if (const auto* ow_map = overworld->overworld_map(map_id)) {
+      switch (ow_map->area_size()) {
+        case zelda3::AreaSizeEnum::LargeArea:
+          area.size = "large";
+          area.w = 2;
+          area.h = 2;
+          break;
+        case zelda3::AreaSizeEnum::WideArea:
+          area.size = "wide";
+          area.w = 2;
+          area.h = 1;
+          break;
+        case zelda3::AreaSizeEnum::TallArea:
+          area.size = "tall";
+          area.w = 1;
+          area.h = 2;
+          break;
+        case zelda3::AreaSizeEnum::SmallArea:
+          area.size = "small";
+          area.w = 1;
+          area.h = 1;
+          break;
       }
     }
     const size_t idx = snapshot->areas.size();
@@ -2663,17 +2675,10 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
     return snapshot->areas[idx];
   };
 
-  // Ensure all 0x00..0xBF parent/playable areas exist when no board cache
-  // populated them (or fill missing areas).
-  if (snapshot->areas.empty()) {
-    for (int map_id = 0; map_id < zelda3::kExpandedMapCount; ++map_id) {
-      if (overworld && overworld->is_loaded()) {
-        const auto* m = overworld->overworld_map(map_id);
-        if (m && m->parent() != map_id && m->parent() >= 0)
-          continue;
-      }
-      (void)ensure_area(map_id);
-    }
+  for (int map_id = 0; map_id < overworld->materialized_map_count(); ++map_id) {
+    const auto* map = overworld->overworld_map(map_id);
+    if (map && map->parent() == map_id)
+      ensure_area(map_id);
   }
 
   // Per-area live accumulators
@@ -2726,11 +2731,9 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
   auto resolve_parent_area = [&](int map_id) -> int {
     if (map_id < 0 || map_id >= zelda3::kExpandedMapCount)
       return -1;
-    if (overworld && overworld->is_loaded()) {
-      if (const auto* m = overworld->overworld_map(map_id)) {
-        if (m->parent() >= 0 && m->parent() < zelda3::kExpandedMapCount) {
-          return m->parent();
-        }
+    if (const auto* m = overworld->overworld_map(map_id)) {
+      if (m->parent() >= 0 && m->parent() < zelda3::kExpandedMapCount) {
+        return m->parent();
       }
     }
     return map_id;
@@ -2781,131 +2784,84 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
     next_markers.push_back(std::move(m));
   };
 
-  if (overworld && overworld->is_loaded()) {
-    for (int phase = 0; phase < 3; ++phase) {
-      for (const auto& sp : overworld->sprites(phase)) {
-        if (sp.deleted())
-          continue;
-        record_ow_sprite(phase, sp.map_id(), sp.id(), sp.nx(), sp.ny(),
-                         sp.map_x(), sp.map_y());
-      }
-    }
-    for (const auto& ent : overworld->entrances()) {
-      if (ent.deleted)
+  for (int phase = 0; phase < 3; ++phase) {
+    for (const auto& sp : overworld->sprites(phase)) {
+      if (sp.deleted())
         continue;
-      const int owner = resolve_parent_area(ent.map_id_);
-      if (owner < 0 || owner >= zelda3::kExpandedMapCount)
-        continue;
-      ++area_entrances[owner];
-      ++summary.ow_entrances_found;
-      AtlasMarker m;
-      m.layer = "entrance";
-      m.world = world_id_for_area(owner);
-      m.map = absl::StrFormat("%02X", owner);
-      m.x = static_cast<float>(ent.x_);
-      m.y = static_cast<float>(ent.y_);
-      m.id = absl::StrFormat("%02X", ent.entrance_id_);
-      m.label = absl::StrFormat("Entrance $%02X", ent.entrance_id_);
-      m.detail = absl::StrFormat("Live ROM Entrance $%02X on OW $%02X",
-                                 ent.entrance_id_, ent.map_id_);
-      m.cat = "entrance";
-      m.cat_src = "live_rom";
-      next_markers.push_back(std::move(m));
-    }
-    for (const auto& hole : overworld->holes()) {
-      if (hole.deleted)
-        continue;
-      const int owner = resolve_parent_area(hole.map_id_);
-      if (owner < 0 || owner >= zelda3::kExpandedMapCount)
-        continue;
-      ++area_holes[owner];
-      ++summary.ow_holes_found;
-      AtlasMarker m;
-      m.layer = "hole";
-      m.world = world_id_for_area(owner);
-      m.map = absl::StrFormat("%02X", owner);
-      m.x = static_cast<float>(hole.x_);
-      m.y = static_cast<float>(hole.y_);
-      m.id = absl::StrFormat("%02X", hole.entrance_id_);
-      m.label = absl::StrFormat("Hole $%02X", hole.entrance_id_);
-      m.detail = absl::StrFormat("Live ROM Hole $%02X on OW $%02X",
-                                 hole.entrance_id_, hole.map_id_);
-      m.cat = "hole";
-      m.cat_src = "live_rom";
-      next_markers.push_back(std::move(m));
-    }
-    for (const auto& item : overworld->all_items()) {
-      if (item.deleted)
-        continue;
-      const int owner = resolve_parent_area(item.room_map_id_);
-      if (owner < 0 || owner >= zelda3::kExpandedMapCount)
-        continue;
-      ++area_items[owner];
-      ++summary.ow_items_found;
-      AtlasMarker m;
-      m.layer = "item";
-      m.world = world_id_for_area(owner);
-      m.map = absl::StrFormat("%02X", owner);
-      m.x = static_cast<float>(item.x_);
-      m.y = static_cast<float>(item.y_);
-      m.id = absl::StrFormat("%02X", item.id_);
-      const std::string item_name =
-          (item.id_ < zelda3::kSecretItemNames.size())
-              ? zelda3::kSecretItemNames[item.id_]
-              : absl::StrFormat("Secret 0x%02X", item.id_);
-      m.label = item_name;
-      m.detail = absl::StrFormat("Live ROM OW Item $%02X on OW $%02X", item.id_,
-                                 item.room_map_id_);
-      m.cat = "item";
-      m.cat_src = "live_rom";
-      next_markers.push_back(std::move(m));
-    }
-  } else {
-    const auto ow_layout = zelda3::GetOverworldSpriteLayout(*rom);
-    for (int phase = 0; phase < 3; ++phase) {
-      const int table_pc = ow_layout.tables[phase];
-      const int count =
-          std::clamp(ow_layout.counts[phase], 0, zelda3::kExpandedMapCount);
-      if (table_pc <= 0)
-        continue;
-      for (int map_id = 0; map_id < count; ++map_id) {
-        const int ptr_pc = table_pc + map_id * 2;
-        if (ptr_pc + 1 >= static_cast<int>(rom->size()))
-          break;
-        auto bytes_or = zelda3::ReadOverworldSpriteList(*rom, ptr_pc);
-        if (!bytes_or.ok())
-          continue;
-        for (size_t pos = 0; pos + 2 < bytes_or->size(); pos += 3) {
-          if ((*bytes_or)[pos] == 0xFF)
-            break;
-          record_ow_sprite(phase, map_id, (*bytes_or)[pos + 2],
-                           (*bytes_or)[pos + 1] & 0x3F, (*bytes_or)[pos] & 0x3F,
-                           std::nullopt, std::nullopt);
-        }
-      }
-    }
-    if (auto ent_or = zelda3::LoadEntrances(rom); ent_or.ok()) {
-      for (const auto& ent : *ent_or) {
-        if (ent.deleted || ent.map_id_ < 0 ||
-            ent.map_id_ >= zelda3::kExpandedMapCount) {
-          continue;
-        }
-        ++area_entrances[ent.map_id_];
-        ++summary.ow_entrances_found;
-      }
-    }
-    if (auto hole_or = zelda3::LoadHoles(rom); hole_or.ok()) {
-      for (const auto& hole : *hole_or) {
-        if (hole.deleted || hole.map_id_ < 0 ||
-            hole.map_id_ >= zelda3::kExpandedMapCount) {
-          continue;
-        }
-        ++area_holes[hole.map_id_];
-        ++summary.ow_holes_found;
-      }
+      record_ow_sprite(phase, sp.map_id(), sp.id(), sp.nx(), sp.ny(),
+                       sp.map_x(), sp.map_y());
     }
   }
-
+  for (const auto& ent : overworld->entrances()) {
+    if (ent.deleted)
+      continue;
+    const int owner = resolve_parent_area(ent.map_id_);
+    if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+      continue;
+    ++area_entrances[owner];
+    ++summary.ow_entrances_found;
+    AtlasMarker m;
+    m.layer = "entrance";
+    m.world = world_id_for_area(owner);
+    m.map = absl::StrFormat("%02X", owner);
+    m.x = static_cast<float>(ent.x_);
+    m.y = static_cast<float>(ent.y_);
+    m.id = absl::StrFormat("%02X", ent.entrance_id_);
+    m.label = absl::StrFormat("Entrance $%02X", ent.entrance_id_);
+    m.detail = absl::StrFormat("Live ROM Entrance $%02X on OW $%02X",
+                               ent.entrance_id_, ent.map_id_);
+    m.cat = "entrance";
+    m.cat_src = "live_rom";
+    next_markers.push_back(std::move(m));
+  }
+  for (const auto& hole : overworld->holes()) {
+    if (hole.deleted)
+      continue;
+    const int owner = resolve_parent_area(hole.map_id_);
+    if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+      continue;
+    ++area_holes[owner];
+    ++summary.ow_holes_found;
+    AtlasMarker m;
+    m.layer = "hole";
+    m.world = world_id_for_area(owner);
+    m.map = absl::StrFormat("%02X", owner);
+    m.x = static_cast<float>(hole.x_);
+    m.y = static_cast<float>(hole.y_);
+    m.id = absl::StrFormat("%02X", hole.entrance_id_);
+    m.label = absl::StrFormat("Hole $%02X", hole.entrance_id_);
+    m.detail = absl::StrFormat("Live ROM Hole $%02X on OW $%02X",
+                               hole.entrance_id_, hole.map_id_);
+    m.cat = "hole";
+    m.cat_src = "live_rom";
+    next_markers.push_back(std::move(m));
+  }
+  for (const auto& item : overworld->all_items()) {
+    if (item.deleted)
+      continue;
+    const int owner = resolve_parent_area(item.room_map_id_);
+    if (owner < 0 || owner >= zelda3::kExpandedMapCount)
+      continue;
+    ++area_items[owner];
+    ++summary.ow_items_found;
+    AtlasMarker m;
+    m.layer = "item";
+    m.world = world_id_for_area(owner);
+    m.map = absl::StrFormat("%02X", owner);
+    m.x = static_cast<float>(item.x_);
+    m.y = static_cast<float>(item.y_);
+    m.id = absl::StrFormat("%02X", item.id_);
+    const std::string item_name =
+        (item.id_ < zelda3::kSecretItemNames.size())
+            ? zelda3::kSecretItemNames[item.id_]
+            : absl::StrFormat("Secret 0x%02X", item.id_);
+    m.label = item_name;
+    m.detail = absl::StrFormat("Live ROM OW Item $%02X on OW $%02X", item.id_,
+                               item.room_map_id_);
+    m.cat = "item";
+    m.cat_src = "live_rom";
+    next_markers.push_back(std::move(m));
+  }
   for (auto& area : snapshot->areas) {
     auto id_or = ParseStoryEventIntLoose("0x" + area.id);
     if (!id_or.has_value() || *id_or < 0 ||
@@ -2987,11 +2943,9 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
 
   // 2. Underworld Rooms & Chests reconciliation
   std::map<int, std::vector<core::ApothecaryChestRecord>> chests_by_room;
-  if (auto chests_or = core::ScanRomChests(rom); chests_or.ok()) {
-    for (const auto& ch : *chests_or) {
-      chests_by_room[ch.room_id].push_back(ch);
-      ++summary.uw_chests_found;
-    }
+  for (const auto& ch : chests) {
+    chests_by_room[ch.room_id].push_back(ch);
+    ++summary.uw_chests_found;
   }
 
   std::unordered_map<int, size_t> room_pos_by_int;
@@ -3001,11 +2955,15 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
 
   const auto& room_names = zelda3::Zelda3Labels::GetRoomNames();
   const auto& receipt_names = zelda3::Zelda3Labels::GetItemReceiptNames();
-  const int room_count = std::min(zelda3::ResolveRoomCount(rom), 0x140);
+  const int room_count = room_layout.room_count;
 
   for (int room_id = 0; room_id < room_count; ++room_id) {
     zelda3::Room room(room_id, rom);
     room.LoadSprites(/*resolve_names=*/false);
+    if (!room.AreSpritesLoaded()) {
+      return absl::DataLossError(
+          absl::StrFormat("Invalid sprite stream in room $%03X", room_id));
+    }
 
     const auto chest_it = chests_by_room.find(room_id);
     const bool has_chests =
@@ -3105,6 +3063,7 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
 
   snapshot->rom_reconciled = true;
   snapshot->rom_summary = summary;
+  *destination = std::move(next);
   return summary;
 }
 

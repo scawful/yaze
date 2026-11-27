@@ -82,7 +82,7 @@ struct ApothecaryPlacement {
   };
 
   Kind kind = Kind::kOverworld;
-  int map_or_room_id = 0;  // OW: 0x00..0xBF, UW/Chest: 0x000..0x13F
+  int map_or_room_id = 0;  // OW: 0x00..0xBF, UW/Chest: descriptor room ID
   int phase = 0;           // OW phase 0..2, 0 for UW
   int x = 0;
   int y = 0;

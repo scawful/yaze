@@ -186,6 +186,92 @@ void Overworld::set_game_state(int state) {
   game_state_ = std::clamp(state, 0, 2);
 }
 
+int Overworld::inspected_sprite_maps() const {
+  int count = 0;
+  for (int map = 0; map < materialized_map_count(); ++map) {
+    if (sprite_maps_loaded_[0][map] || sprite_maps_loaded_[1][map] ||
+        sprite_maps_loaded_[2][map])
+      ++count;
+  }
+  return count;
+}
+
+absl::StatusOr<std::unique_ptr<Overworld>> Overworld::InspectEntities(
+    Rom* rom, bool sprites_only) {
+  if (!rom || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("Entity inspection requires a ROM");
+  }
+  auto model = std::make_unique<Overworld>(rom);
+  model->layout_inspect_options_ =
+      OverworldLayoutOptions::WithProjectRomSettings();
+  model->resolved_layout_ =
+      InspectOverworldLayout(*rom, model->layout_inspect_options_);
+  const auto& layout = model->resolved_layout_;
+  for (auto domain :
+       {OverworldLayoutDomain::kGeometry, OverworldLayoutDomain::kSprites,
+        OverworldLayoutDomain::kEntities}) {
+    RETURN_IF_ERROR(layout.CheckOperation(
+        domain, OverworldLayoutOperation::kInspect, -1, 0));
+  }
+  model->descriptor_layout_ = layout.lyra_layout;
+  model->cached_version_ = layout.version;
+  RETURN_IF_ERROR(model->InitializeEntityMaps());
+  RETURN_IF_ERROR(model->LoadSprites());
+  if (!sprites_only) {
+    RETURN_IF_ERROR(model->LoadEntrancesHolesAndItems());
+  }
+  return model;
+}
+
+absl::Status Overworld::InitializeEntityMaps() {
+  const auto& layout = descriptor_layout_;
+  const bool native = rom::IsNativeSpecialOverworldLayout(layout);
+  // Phase 3: Map Object Creation (fast)
+  {
+    gfx::ScopedTimer map_creation_timer("CreateOverworldMapObjects");
+    const int map_count = resolved_layout_.materialized_model_slots;
+    if (map_count != kNumOverworldMaps && map_count != kExpandedMapCount) {
+      return absl::FailedPreconditionError(
+          "Unsupported overworld model capacity");
+    }
+    const auto model_layout =
+        native ? std::make_shared<const rom::LyraLayoutInspection>(layout)
+               : nullptr;
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+      if (native) {
+        ASSIGN_OR_RETURN(
+            auto map, OverworldMap::CreateFromLayout(map_index, rom_,
+                                                     game_data_, model_layout));
+        overworld_maps_.push_back(std::move(map));
+      } else {
+        overworld_maps_.emplace_back(map_index, rom_, game_data_,
+                                     layout_inspect_options_.address_overrides);
+      }
+    }
+  }
+
+  // Phase 4: Map Configuration (uses cached_version_ for performance)
+  if (OverworldVersionHelper::SupportsAreaEnum(cached_version_)) {
+    AssignMapSizes(overworld_maps_);
+  } else {
+    FetchLargeMaps();
+  }
+
+  return absl::OkStatus();
+}
+
+absl::Status Overworld::LoadEntrancesHolesAndItems() {
+  ASSIGN_OR_RETURN(
+      all_entrances_,
+      LoadEntrances(rom_, layout_inspect_options_.address_overrides));
+  ASSIGN_OR_RETURN(all_holes_, LoadHoles(rom_));
+  const bool native = rom::IsNativeSpecialOverworldLayout(descriptor_layout_);
+  ASSIGN_OR_RETURN(
+      all_items_,
+      LoadItems(rom_, overworld_maps_, native ? &descriptor_layout_ : nullptr));
+  return absl::OkStatus();
+}
+
 absl::Status Overworld::Load(Rom* rom) {
   gfx::ScopedTimer timer("Overworld::Load");
 
@@ -272,36 +358,7 @@ absl::Status Overworld::Load(Rom* rom) {
     RETURN_IF_ERROR(DecompressAllMapTilesParallel());
   }
 
-  // Phase 3: Map Object Creation (fast)
-  {
-    gfx::ScopedTimer map_creation_timer("CreateOverworldMapObjects");
-    const int map_count = resolved_layout_.materialized_model_slots;
-    if (map_count != kNumOverworldMaps && map_count != kExpandedMapCount) {
-      return absl::FailedPreconditionError(
-          "Unsupported overworld model capacity");
-    }
-    const auto model_layout =
-        native ? std::make_shared<const rom::LyraLayoutInspection>(layout)
-               : nullptr;
-    for (int map_index = 0; map_index < map_count; ++map_index) {
-      if (native) {
-        ASSIGN_OR_RETURN(
-            auto map, OverworldMap::CreateFromLayout(map_index, rom_,
-                                                     game_data_, model_layout));
-        overworld_maps_.push_back(std::move(map));
-      } else {
-        overworld_maps_.emplace_back(map_index, rom_, game_data_,
-                                     layout_inspect_options_.address_overrides);
-      }
-    }
-  }
-
-  // Phase 4: Map Configuration (uses cached_version_ for performance)
-  if (OverworldVersionHelper::SupportsAreaEnum(cached_version_)) {
-    AssignMapSizes(overworld_maps_);
-  } else {
-    FetchLargeMaps();
-  }
+  RETURN_IF_ERROR(InitializeEntityMaps());
 
   // Phase 5: Data Loading (with individual timing)
   {
@@ -317,28 +374,11 @@ absl::Status Overworld::Load(Rom* rom) {
       RETURN_IF_ERROR(LoadDiggableTiles());
     }
 
-    {
-      gfx::ScopedTimer entrances_timer("LoadEntrances");
-      ASSIGN_OR_RETURN(
-          all_entrances_,
-          LoadEntrances(rom_, layout_inspect_options_.address_overrides));
-    }
-
-    {
-      gfx::ScopedTimer holes_timer("LoadHoles");
-      ASSIGN_OR_RETURN(all_holes_, LoadHoles(rom_));
-    }
+    RETURN_IF_ERROR(LoadEntrancesHolesAndItems());
 
     {
       gfx::ScopedTimer exits_timer("LoadExits");
       ASSIGN_OR_RETURN(all_exits_, LoadExits(rom_));
-    }
-
-    {
-      gfx::ScopedTimer items_timer("LoadItems");
-      ASSIGN_OR_RETURN(all_items_,
-                       LoadItems(rom_, overworld_maps_,
-                                 native ? &descriptor_layout_ : nullptr));
     }
 
     {

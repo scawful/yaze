@@ -3709,16 +3709,20 @@ void Room::LoadSprites(bool resolve_names) {
   }
 
   // First byte is the SortSprites mode (0 or 1), not sprite data.
+  const int bank_end =
+      std::min<int>(rom_data.size(), (sprite_address | 0x7FFF) + 1);
   sprite_address += 1;
 
-  while (sprite_address + 2 < static_cast<int>(rom_data.size())) {
+  while (sprite_address < bank_end) {
     uint8_t b1 = rom_data[sprite_address];
+    if (b1 == 0xFF) {
+      sprites_loaded_ = true;
+      return;
+    }
+    if (bank_end - sprite_address < 3)
+      break;
     uint8_t b2 = rom_data[sprite_address + 1];
     uint8_t b3 = rom_data[sprite_address + 2];
-
-    if (b1 == 0xFF) {
-      break;
-    }
 
     // A marker modifies its carrier. A leading marker has no carrier and
     // remains an ordinary stream entry so it can round-trip without data loss.
@@ -3734,7 +3738,7 @@ void Room::LoadSprites(bool resolve_names) {
     sprite_address += 3;
   }
 
-  sprites_loaded_ = true;
+  sprites_.clear();
 }
 
 void Room::LoadChests() {

@@ -13,10 +13,13 @@
 
 #include "core/custom_gfx_manifest.h"
 #include "core/oracle_progression.h"
+#include "fixtures/lyra/native_directory_fixture.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld_sprite_io.h"
 
 namespace yaze::core {
@@ -242,6 +245,65 @@ TEST(OracleApothecaryIndexTest, ScansLiveRomOwUwPlacementsAndChests) {
   EXPECT_EQ(scan_or->all_chests[1].room_id, 0x002);
   EXPECT_EQ(scan_or->all_chests[1].item_id, 0x34);
   EXPECT_TRUE(scan_or->all_chests[1].big_chest);
+}
+
+TEST(OracleApothecaryIndexTest, ScansNativeActorBankAndSplitLastRoom) {
+  test::native_overworld::NativeDirectoryFixture f;
+  f.SeedNativeSpritePrefix();
+  const size_t actors = f.Entry(100).pc_address;
+  f.bytes[actors + 1] = 25;
+  f.bytes[actors + 2] = 18;
+  f.bytes[actors + 3] = 0xAB;
+  f.bytes[actors + 4] = 0xFF;
+  f.Word(f.Entry(17).pc_address + 2 * 0xA4, 0x8001);
+
+  // OOSR v2 has independent sprite tables for rooms $128 and $140 onward.
+  const size_t d = zelda3::kExpandedRoomMetadataPc;
+  std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+            zelda3::kExpandedRoomMetadataMagic.end(), f.bytes.begin() + d);
+  f.Word(d + 4, 2);
+  f.Word(d + 6, 0x150);
+  f.Long(d + 8, zelda3::kOosrV1SpritePointersSnes);
+  f.Long(d + 12, zelda3::kOosrV1MessageIdsSnes);
+  f.Word(d + 16, 0xFF);
+  f.Word(d + 18, 0x140);
+  f.Long(d + 20, zelda3::kOosrV2HeaderPointersSnes);
+  f.Long(d + 24, zelda3::kOosrV2SpritePointersSnes);
+  f.Long(d + 28, zelda3::kOosrV2MessageIdsSnes);
+  f.Word(zelda3::kRoomsSpritePointer, 0xD62E);
+  const auto layout = zelda3::ResolveDungeonRoomLayout(f.bytes);
+  ASSERT_TRUE(layout.ok()) << layout.status();
+  for (int room = 0; room < layout->room_count; ++room) {
+    const auto slot =
+        zelda3::ResolveRoomSpritePointerSlot(f.bytes, 0x4D62E, room);
+    ASSERT_TRUE(slot.ok()) << slot.status();
+    f.Word(slot->slot_pc, room == 0x14F ? 0xD581 : 0xD57F);
+  }
+  f.bytes[0x4D580] = 0xFF;
+  f.bytes[0x4D582] = 1;
+  f.bytes[0x4D583] = 2;
+  f.bytes[0x4D584] = 0x53;
+  f.bytes[0x4D585] = 0xFF;
+  f.Seal();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(f.bytes).ok());
+  const auto scan = ScanRomPlacements(&rom);
+  ASSERT_TRUE(scan.ok()) << scan.status();
+  EXPECT_EQ(scan->uw_rooms_scanned, 336);
+  ASSERT_TRUE(scan->placements_by_sprite.contains(0xAB));
+  EXPECT_EQ(scan->placements_by_sprite.at(0xAB).front().target, "ow:0xA4");
+  ASSERT_TRUE(scan->placements_by_sprite.contains(0x53));
+  EXPECT_EQ(scan->placements_by_sprite.at(0x53).front().target, "room:0x14F");
+
+  // A bad checksum cannot be reported as an empty native placement list.
+  ASSERT_TRUE(rom.WriteByte(actors + 3, 0xAC).ok());
+  EXPECT_FALSE(ScanRomPlacements(&rom).ok());
+}
+
+TEST(OracleApothecaryIndexTest, UnknownItemDoesNotDisplayGenericHudSheet) {
+  zelda3::GameData game_data;
+  game_data.raw_gfx_sheets[0x6E].assign(128 * 32, 3);
+  EXPECT_FALSE(DecodeRomItemSheet(0x07, &game_data).ok());
 }
 
 TEST(OracleApothecaryIndexTest, LoadsCatalogManifestQueueAndReconcilesRom) {

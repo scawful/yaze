@@ -1252,38 +1252,10 @@ absl::StatusOr<ApothecaryPixelSheet> DecodeRomItemSheet(
     return absl::FailedPreconditionError(
         "GameData must be loaded to decode live item sheets");
   }
-  // HUD / Item / Pickups reside in vanilla sheets $6C-$6F and $36-$37.
-  for (int sheet_id : {0x6E, 0x6F, 0x6C, 0x6D, 0x36}) {
-    if (sheet_id < static_cast<int>(game_data->raw_gfx_sheets.size()) &&
-        game_data->raw_gfx_sheets[static_cast<size_t>(sheet_id)].size() >=
-            128 * 32) {
-      const auto& raw =
-          game_data->raw_gfx_sheets[static_cast<size_t>(sheet_id)];
-      ApothecaryPixelSheet out;
-      out.width = 128;
-      out.height = 32;
-      out.bpp = 3;
-      out.indexed_pixels.assign(raw.begin(), raw.begin() + 128 * 32);
-      auto fallback = BuildFallbackGrayscaleBgr555(3);
-      out.bgr555_words.assign(fallback.begin(), fallback.end());
-      if (game_data->palette_groups.hud.size() > 0) {
-        const auto& hpal = game_data->palette_groups.hud.palette(0);
-        out.bgr555_words.clear();
-        for (size_t i = 0; i < std::min<size_t>(16, hpal.size()); ++i) {
-          out.bgr555_words.push_back(hpal[i].snes());
-        }
-      }
-      out.palette_rgba.resize(16);
-      for (size_t i = 0; i < out.bgr555_words.size() && i < 16; ++i) {
-        out.palette_rgba[i] = Bgr555ToRgba(out.bgr555_words[i], i == 0);
-      }
-      out.source_label = absl::StrFormat(
-          "Live ROM Item Sheet $%02X (ID 0x%02X)", sheet_id, item_id);
-      out.palette_label = "ROM HUD Palette";
-      return out;
-    }
-  }
-  return absl::NotFoundError("ROM item graphics sheets not loaded");
+  // Receipt IDs identify pickups. A HUD sheet alone cannot identify the
+  // item's graphics, especially when a hack replaces its drawing routine.
+  return absl::NotFoundError(
+      absl::StrFormat("No verified graphics mapping for item $%02X", item_id));
 }
 
 absl::StatusOr<std::vector<ApothecaryChestRecord>> ScanRomChests(
@@ -1295,7 +1267,7 @@ absl::StatusOr<std::vector<ApothecaryChestRecord>> ScanRomChests(
   std::vector<ApothecaryChestRecord> out;
   if (zelda3::kChestsDataPointer1 + 2 >= static_cast<int>(rom_data.size()) ||
       zelda3::kChestsLengthPointer + 1 >= static_cast<int>(rom_data.size())) {
-    return out;
+    return absl::DataLossError("Chest pointer operands truncated");
   }
 
   const auto expanded = rom::InspectExpandedTables(rom_data);
@@ -1311,21 +1283,19 @@ absl::StatusOr<std::vector<ApothecaryChestRecord>> ScanRomChests(
       (static_cast<uint32_t>(rom_data[zelda3::kChestsDataPointer1 + 2]) << 16) |
       (static_cast<uint32_t>(rom_data[zelda3::kChestsDataPointer1 + 1]) << 8) |
       static_cast<uint32_t>(rom_data[zelda3::kChestsDataPointer1]);
-  if (snes_ptr == 0)
-    return out;
-  const int cpos = static_cast<int>(SnesToPc(snes_ptr));
-  if (cpos < 0 || static_cast<size_t>(cpos) >= rom_data.size()) {
-    return out;
-  }
-
   const size_t byte_length =
       (static_cast<size_t>(rom_data[zelda3::kChestsLengthPointer + 1]) << 8) |
       static_cast<size_t>(rom_data[zelda3::kChestsLengthPointer]);
-  const size_t bounded_len = std::min<size_t>(
-      byte_length, rom_data.size() - static_cast<size_t>(cpos));
-  const size_t record_count = std::min<size_t>(
-      bounded_len / zelda3::kChestTableRecordSize, capacity_records);
-
+  if (byte_length == 0)
+    return out;
+  const size_t cpos = SnesToPc(snes_ptr);
+  if ((snes_ptr & 0x8000) == 0 || cpos >= rom_data.size() ||
+      byte_length > rom_data.size() - cpos ||
+      byte_length % zelda3::kChestTableRecordSize != 0 ||
+      byte_length / zelda3::kChestTableRecordSize > capacity_records) {
+    return absl::DataLossError("Chest table address or length is invalid");
+  }
+  const size_t record_count = byte_length / zelda3::kChestTableRecordSize;
   out.reserve(record_count);
   for (size_t i = 0; i < record_count; ++i) {
     const size_t off =
@@ -1354,79 +1324,49 @@ absl::StatusOr<ApothecaryRomScanResult> ScanRomPlacements(
   result.rom_loaded = true;
   result.rom_title = rom->title();
 
-  // 1. Scan Overworld 0x00..0xBF across phases 0..2
-  if (cached_overworld && cached_overworld->is_loaded()) {
-    result.ow_maps_scanned = zelda3::kExpandedMapCount;
-    for (int phase = 0; phase < 3; ++phase) {
-      const auto& sprites = cached_overworld->sprites(phase);
-      for (const auto& sp : sprites) {
-        if (sp.deleted())
-          continue;
-        const int map_id = sp.map_id();
-        if (map_id < 0 || map_id >= zelda3::kExpandedMapCount)
-          continue;
-        ApothecaryPlacement p;
-        p.kind = ApothecaryPlacement::Kind::kOverworld;
-        p.map_or_room_id = map_id;
-        p.phase = phase;
-        p.x = sp.nx();
-        p.y = sp.ny();
-        p.sprite_id = sp.id();
-        p.subtype = sp.subtype();
-        p.world = WorldForOverworldArea(map_id);
-        p.target = absl::StrFormat("ow:0x%02X", map_id);
-        p.label =
-            absl::StrFormat("OW $%02X P%d (%d,%d)", map_id, phase, p.x, p.y);
-        result.placements_by_sprite[p.sprite_id].push_back(std::move(p));
-        ++result.total_ow_placements;
-      }
-    }
-  } else {
-    const auto ow_layout = zelda3::GetOverworldSpriteLayout(*rom);
-    int max_ow = 0;
-    for (int phase = 0; phase < 3; ++phase) {
-      const int table_pc = ow_layout.tables[phase];
-      const int count =
-          std::clamp(ow_layout.counts[phase], 0, zelda3::kExpandedMapCount);
-      max_ow = std::max(max_ow, count);
-      if (table_pc <= 0)
-        continue;
-      for (int map_id = 0; map_id < count; ++map_id) {
-        const int ptr_pc = table_pc + map_id * 2;
-        if (ptr_pc + 1 >= static_cast<int>(rom->size()))
-          break;
-        auto bytes_or = zelda3::ReadOverworldSpriteList(*rom, ptr_pc);
-        if (!bytes_or.ok())
-          continue;
-        const auto& bytes = *bytes_or;
-        for (size_t pos = 0; pos + 2 < bytes.size(); pos += 3) {
-          if (bytes[pos] == 0xFF)
-            break;
-          ApothecaryPlacement p;
-          p.kind = ApothecaryPlacement::Kind::kOverworld;
-          p.map_or_room_id = map_id;
-          p.phase = phase;
-          p.y = bytes[pos] & 0x3F;
-          p.x = bytes[pos + 1] & 0x3F;
-          p.sprite_id = bytes[pos + 2];
-          p.world = WorldForOverworldArea(map_id);
-          p.target = absl::StrFormat("ow:0x%02X", map_id);
-          p.label =
-              absl::StrFormat("OW $%02X P%d (%d,%d)", map_id, phase, p.x, p.y);
-          result.placements_by_sprite[p.sprite_id].push_back(std::move(p));
-          ++result.total_ow_placements;
-        }
-      }
-    }
-    result.ow_maps_scanned = max_ow;
+  std::unique_ptr<zelda3::Overworld> inspected;
+  if (!cached_overworld || !cached_overworld->is_loaded() ||
+      cached_overworld->rom() != rom) {
+    ASSIGN_OR_RETURN(inspected, zelda3::Overworld::InspectEntities(
+                                    rom, /*sprites_only=*/true));
+    cached_overworld = inspected.get();
   }
-
-  // 2. Scan Underworld 0x000..ResolveRoomCount(rom)-1
-  const int room_count = std::min(zelda3::ResolveRoomCount(rom), 0x140);
+  result.ow_maps_scanned = cached_overworld->inspected_sprite_maps();
+  for (int phase = 0; phase < 3; ++phase) {
+    const auto& sprites = cached_overworld->sprites(phase);
+    for (const auto& sp : sprites) {
+      if (sp.deleted())
+        continue;
+      const int map_id = sp.map_id();
+      if (map_id < 0 || map_id >= zelda3::kExpandedMapCount)
+        continue;
+      ApothecaryPlacement p;
+      p.kind = ApothecaryPlacement::Kind::kOverworld;
+      p.map_or_room_id = map_id;
+      p.phase = phase;
+      p.x = sp.nx();
+      p.y = sp.ny();
+      p.sprite_id = sp.id();
+      p.subtype = sp.subtype();
+      p.world = WorldForOverworldArea(map_id);
+      p.target = absl::StrFormat("ow:0x%02X", map_id);
+      p.label =
+          absl::StrFormat("OW $%02X P%d (%d,%d)", map_id, phase, p.x, p.y);
+      result.placements_by_sprite[p.sprite_id].push_back(std::move(p));
+      ++result.total_ow_placements;
+    }
+  }
+  ASSIGN_OR_RETURN(auto room_layout,
+                   zelda3::ResolveDungeonRoomLayout(rom->vector()));
+  const int room_count = room_layout.room_count;
   result.uw_rooms_scanned = room_count;
   for (int room_id = 0; room_id < room_count; ++room_id) {
     zelda3::Room room(room_id, rom);
     room.LoadSprites(/*resolve_names=*/false);
+    if (!room.AreSpritesLoaded()) {
+      return absl::DataLossError(
+          absl::StrFormat("Invalid sprite stream in room $%03X", room_id));
+    }
     for (const auto& sp : room.GetSprites()) {
       if (sp.deleted())
         continue;
@@ -1446,14 +1386,10 @@ absl::StatusOr<ApothecaryRomScanResult> ScanRomPlacements(
   }
 
   // 3. Scan Chest table once
-  auto chests_or = ScanRomChests(rom);
-  if (chests_or.ok()) {
-    result.all_chests = std::move(*chests_or);
-    for (const auto& chest : result.all_chests) {
-      result.chests_by_room[chest.room_id].push_back(chest);
-    }
+  ASSIGN_OR_RETURN(result.all_chests, ScanRomChests(rom));
+  for (const auto& chest : result.all_chests) {
+    result.chests_by_room[chest.room_id].push_back(chest);
   }
-
   return result;
 }
 
@@ -1945,12 +1881,8 @@ absl::StatusOr<ApothecaryIndex> ApothecaryIndex::Load(
     idx.rom_loaded = true;
     idx.rom_title = opts.rom->title();
     if (opts.scan_rom_placements) {
-      auto scan_or = ScanRomPlacements(opts.rom, opts.cached_overworld);
-      if (scan_or.ok()) {
-        rom_scan = std::move(*scan_or);
-      } else {
-        idx.warnings.push_back(std::string(scan_or.status().message()));
-      }
+      ASSIGN_OR_RETURN(rom_scan,
+                       ScanRomPlacements(opts.rom, opts.cached_overworld));
     }
   }
 
