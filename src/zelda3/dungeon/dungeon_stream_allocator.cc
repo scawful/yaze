@@ -1240,7 +1240,9 @@ absl::Status InventoryRuntimeObjectReferences(
       }
       reserve(id, start, pos + 2);
     }
-    if (static_cast<uint32_t>(id) < layout.pointer_count)
+    // A partial prefix is inspection-only; a writable layout always covers
+    // every legacy room. Only OOSR extends that physical pointer table.
+    if (id < kNumberOfRooms || static_cast<uint32_t>(id) < layout.pointer_count)
       continue;
     const uint32_t slot = split ? *ResolveV2RoomObjectSlotPc(rooms, id)
                                 : layout.pointer_table_pc + 3u * id;

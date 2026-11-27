@@ -296,7 +296,8 @@ TEST(OracleApothecaryIndexTest, ScansNativeActorBankAndSplitLastRoom) {
   EXPECT_EQ(scan->placements_by_sprite.at(0x53).front().target, "room:0x14F");
 
   // A bad checksum cannot be reported as an empty native placement list.
-  ASSERT_TRUE(rom.WriteByte(actors + 3, 0xAC).ok());
+  f.bytes[actors + 3] = 0xAC;
+  ASSERT_TRUE(rom.LoadFromData(f.bytes).ok());
   EXPECT_FALSE(ScanRomPlacements(&rom).ok());
 }
 
