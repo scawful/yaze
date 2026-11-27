@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_MENU_STATUS_BAR_H_
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -10,7 +11,6 @@
 #include "app/editor/core/editor_context.h"
 #include "app/editor/events/ui_events.h"
 #include "app/editor/system/project_workflow_status.h"
-#include "util/build_identity.h"
 
 namespace yaze {
 
@@ -89,8 +89,10 @@ struct RootWorkspaceSwitcherConfig {
  */
 class StatusBar {
  public:
-  StatusBar() = default;
-  ~StatusBar() = default;
+  StatusBar();
+  ~StatusBar();
+  StatusBar(const StatusBar&) = delete;
+  StatusBar& operator=(const StatusBar&) = delete;
 
   void Initialize(GlobalEditorContext* context);
 
@@ -321,20 +323,21 @@ class StatusBar {
   static constexpr float kStatusBarTouchHeight = 44.0f;
 
   // Build identity chip and "This build" popover controls (useful in tests).
-  void SetBuildIdentityOptions(util::BuildIdentityOptions options) {
-    build_identity_options_ = std::move(options);
-    build_identity_loaded_ = false;
-  }
+  void SetBuildIdentityOverrides(const std::string& executable_path,
+                                 const std::string& build_info_path,
+                                 const std::string& changes_path,
+                                 const std::string& env_channel = "");
   void OpenThisBuildPopover() { request_this_build_popover_ = true; }
   bool IsThisBuildPopoverOpen() const { return this_build_popover_open_; }
-  const util::BuildIdentity& resolved_build_identity() {
-    EnsureBuildIdentityLoaded();
-    return build_identity_;
-  }
+  std::string BuildIdentityChipText();
+  std::string BuildIdentitySummaryText();
 
  private:
+  struct ThisBuildState;
+
   void HandleStatusUpdate(const StatusUpdateEvent& event);
 
+  ThisBuildState& EnsureBuildState();
   void EnsureBuildIdentityLoaded();
   void RefreshBuildChangelog();
   void DrawRootWorkspaceSwitcherSegment(float button_pad_x, float button_pad_y);
@@ -430,12 +433,9 @@ class StatusBar {
   ProjectWorkflowStatus build_status_;
   ProjectWorkflowStatus run_status_;
 
-  // Build identity chip & "This build" popover state
-  util::BuildIdentityOptions build_identity_options_;
-  util::BuildIdentity build_identity_;
-  util::BuildChangelog build_changelog_;
-  bool build_identity_loaded_ = false;
-  bool build_changelog_loaded_ = false;
+  // Build identity chip & "This build" popover state (pimpl keeps build
+  // identity headers private to status_bar.cc).
+  std::unique_ptr<ThisBuildState> this_build_;
   bool request_this_build_popover_ = false;
   bool this_build_popover_open_ = false;
   float this_build_chip_min_x_ = 0.0f;

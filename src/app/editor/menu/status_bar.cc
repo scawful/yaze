@@ -21,9 +21,21 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "rom/rom.h"
+#include "util/build_identity.h"
 
 namespace yaze {
 namespace editor {
+
+struct StatusBar::ThisBuildState {
+  util::BuildIdentityOptions options;
+  util::BuildIdentity identity;
+  util::BuildChangelog changelog;
+  bool identity_loaded = false;
+  bool changelog_loaded = false;
+};
+
+StatusBar::StatusBar() = default;
+StatusBar::~StatusBar() = default;
 
 namespace {
 
@@ -850,7 +862,8 @@ void StatusBar::Draw() {
     }
 
     EnsureBuildIdentityLoaded();
-    const std::string build_chip_label = build_identity_.FormatChip();
+    const std::string build_chip_label =
+        EnsureBuildState().identity.FormatChip();
     const float build_chip_width =
         ImGui::CalcTextSize(build_chip_label.c_str()).x + button_pad_x * 2.0f;
     add_right_width(build_chip_width);
@@ -1028,24 +1041,67 @@ void StatusBar::DrawUiAnnotateSegment(float button_pad_x, float button_pad_y) {
   }
 }
 
+StatusBar::ThisBuildState& StatusBar::EnsureBuildState() {
+  if (!this_build_) {
+    this_build_ = std::make_unique<ThisBuildState>();
+  }
+  return *this_build_;
+}
+
+void StatusBar::SetBuildIdentityOverrides(const std::string& executable_path,
+                                          const std::string& build_info_path,
+                                          const std::string& changes_path,
+                                          const std::string& env_channel) {
+  auto& state = EnsureBuildState();
+  util::BuildIdentityOptions opts;
+  if (!executable_path.empty()) {
+    opts.executable_path = std::filesystem::path(executable_path);
+  }
+  if (!build_info_path.empty()) {
+    opts.build_info_path = std::filesystem::path(build_info_path);
+  }
+  if (!changes_path.empty()) {
+    opts.changes_path = std::filesystem::path(changes_path);
+  }
+  if (!env_channel.empty()) {
+    opts.env_channel = env_channel;
+  }
+  state.options = std::move(opts);
+  state.identity_loaded = false;
+  state.changelog_loaded = false;
+}
+
+std::string StatusBar::BuildIdentityChipText() {
+  EnsureBuildIdentityLoaded();
+  return EnsureBuildState().identity.FormatChip();
+}
+
+std::string StatusBar::BuildIdentitySummaryText() {
+  EnsureBuildIdentityLoaded();
+  return EnsureBuildState().identity.FormatSummary();
+}
+
 void StatusBar::EnsureBuildIdentityLoaded() {
-  if (!build_identity_loaded_) {
-    build_identity_ = util::ResolveBuildIdentity(build_identity_options_);
-    build_identity_loaded_ = true;
+  auto& state = EnsureBuildState();
+  if (!state.identity_loaded) {
+    state.identity = util::ResolveBuildIdentity(state.options);
+    state.identity_loaded = true;
   }
 }
 
 void StatusBar::RefreshBuildChangelog() {
   EnsureBuildIdentityLoaded();
-  build_changelog_ = util::ReadBuildChangelog(build_identity_options_);
-  build_changelog_loaded_ = true;
+  auto& state = EnsureBuildState();
+  state.changelog = util::ReadBuildChangelog(state.options);
+  state.changelog_loaded = true;
 }
 
 void StatusBar::DrawBuildIdentityChip(float button_pad_x, float button_pad_y) {
   EnsureBuildIdentityLoaded();
+  const auto& identity = EnsureBuildState().identity;
   const float font_size =
       ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f;
-  const std::string chip_label = build_identity_.FormatChip();
+  const std::string chip_label = identity.FormatChip();
   const std::string button_id = chip_label + "###StatusBarBuildIdentity";
 
   {
@@ -1080,7 +1136,7 @@ void StatusBar::DrawBuildIdentityChip(float button_pad_x, float button_pad_y) {
   }
 
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-    ImGui::SetTooltip("%s\n%s", build_identity_.FormatSummary().c_str(),
+    ImGui::SetTooltip("%s\n%s", identity.FormatSummary().c_str(),
                       tr("Click for build metadata and What changed notes"));
   }
 }
@@ -1088,9 +1144,12 @@ void StatusBar::DrawBuildIdentityChip(float button_pad_x, float button_pad_y) {
 void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
                                      float anchor_max_x, float anchor_max_y) {
   EnsureBuildIdentityLoaded();
-  if (!build_changelog_loaded_) {
+  auto& state = EnsureBuildState();
+  if (!state.changelog_loaded) {
     RefreshBuildChangelog();
   }
+  const auto& identity = state.identity;
+  const auto& changelog = state.changelog;
 
   const ImVec2 display = ImGui::GetIO().DisplaySize;
   const float pop_w = gui::ScaledPx(420.0f);
@@ -1130,51 +1189,51 @@ void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
   ImGui::TextUnformatted(tr("This build"));
   ImGui::SameLine();
   gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s",
-                    build_identity_.VersionWithSha().c_str());
+                    identity.VersionWithSha().c_str());
   ImGui::Separator();
 
   if (gui::BeginThemedTabBar("##ThisBuildTabs")) {
     if (ImGui::BeginTabItem(tr("Build"))) {
       ImGui::Spacing();
-      ImGui::Text(tr("Version: %s"), build_identity_.version.c_str());
-      ImGui::Text(tr("Commit: %s"), build_identity_.git_sha.c_str());
-      ImGui::Text(tr("Channel: %s"), build_identity_.channel.c_str());
-      ImGui::Text(tr("Built: %s"), build_identity_.built_at.c_str());
-      if (!build_identity_.branch.empty()) {
-        ImGui::Text(tr("Branch: %s"), build_identity_.branch.c_str());
+      ImGui::Text(tr("Version: %s"), identity.version.c_str());
+      ImGui::Text(tr("Commit: %s"), identity.git_sha.c_str());
+      ImGui::Text(tr("Channel: %s"), identity.channel.c_str());
+      ImGui::Text(tr("Built: %s"), identity.built_at.c_str());
+      if (!identity.branch.empty()) {
+        ImGui::Text(tr("Branch: %s"), identity.branch.c_str());
       }
-      if (!build_identity_.build_preset.empty()) {
-        ImGui::Text(tr("Preset: %s"), build_identity_.build_preset.c_str());
+      if (!identity.build_preset.empty()) {
+        ImGui::Text(tr("Preset: %s"), identity.build_preset.c_str());
       }
-      if (!build_identity_.dirty.empty()) {
-        ImGui::Text(tr("Dirty: %s"), build_identity_.dirty.c_str());
+      if (!identity.dirty.empty()) {
+        ImGui::Text(tr("Dirty: %s"), identity.dirty.c_str());
       }
-      if (!build_identity_.build_info_path.empty()) {
+      if (!identity.build_info_path.empty()) {
         ImGui::PushTextWrapPos(0.0f);
         gui::ColoredTextF(gui::GetTextSecondaryVec4(), "BUILD_INFO: %s",
-                          build_identity_.build_info_path.c_str());
+                          identity.build_info_path.c_str());
         ImGui::PopTextWrapPos();
       }
       ImGui::Spacing();
       if (gui::ThemedButton(tr("Copy Build ID"))) {
-        ImGui::SetClipboardText(build_identity_.FormatSummary().c_str());
+        ImGui::SetClipboardText(identity.FormatSummary().c_str());
       }
       ImGui::EndTabItem();
     }
 
     if (ImGui::BeginTabItem(tr("What changed"))) {
       ImGui::Spacing();
-      if (build_changelog_.found && !build_changelog_.source_path.empty()) {
+      if (changelog.found && !changelog.source_path.empty()) {
         ImGui::PushTextWrapPos(0.0f);
         gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s",
-                          build_changelog_.source_path.c_str());
+                          changelog.source_path.c_str());
         ImGui::PopTextWrapPos();
       }
       const float child_h = gui::ScaledPx(170.0f);
       if (ImGui::BeginChild("##ThisBuildChanges", ImVec2(0.0f, child_h),
                             true)) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(build_changelog_.text.c_str());
+        ImGui::TextUnformatted(changelog.text.c_str());
         ImGui::PopTextWrapPos();
       }
       ImGui::EndChild();

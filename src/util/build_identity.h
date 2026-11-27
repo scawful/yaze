@@ -19,17 +19,7 @@
 #endif
 #endif
 
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#elif defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
+#include "util/platform_paths.h"
 
 #ifndef YAZE_VERSION_STRING
 #define YAZE_VERSION_STRING "0.8.0"
@@ -127,38 +117,8 @@ inline std::string ReadEnvVarCopy(const char* name) {
 }
 
 inline std::filesystem::path DetectExecutablePath() {
-  std::error_code ec;
-#if defined(__APPLE__)
-  uint32_t size = 0;
-  _NSGetExecutablePath(nullptr, &size);
-  if (size > 0) {
-    std::string buffer(size, '\0');
-    if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
-      std::filesystem::path raw(buffer.c_str());
-      auto resolved = std::filesystem::weakly_canonical(raw, ec);
-      return ec ? raw : resolved;
-    }
-  }
-#elif defined(_WIN32)
-  std::vector<wchar_t> buffer(1024, L'\0');
-  for (int attempt = 0; attempt < 4; ++attempt) {
-    DWORD written = GetModuleFileNameW(nullptr, buffer.data(),
-                                       static_cast<DWORD>(buffer.size()));
-    if (written == 0) {
-      break;
-    }
-    if (written < buffer.size()) {
-      return std::filesystem::path(std::wstring_view(buffer.data(), written));
-    }
-    buffer.resize(buffer.size() * 2, L'\0');
-  }
-#elif defined(__linux__)
-  auto target = std::filesystem::read_symlink("/proc/self/exe", ec);
-  if (!ec && !target.empty()) {
-    return target;
-  }
-#endif
-  return {};
+  const auto exe_path = PlatformPaths::GetExecutablePath();
+  return exe_path.ok() ? *exe_path : std::filesystem::path{};
 }
 
 inline std::vector<std::filesystem::path> BuildCandidateRootDirs(

@@ -778,16 +778,14 @@ TEST(StatusBarBuildIdentityTest, ChipRegistersWidgetAndOpensThisBuildPopover) {
   StatusBar status_bar;
   status_bar.SetEnabled(true);
 
-  util::BuildIdentityOptions opts;
-  opts.executable_path = temp_dir / "yaze";
-  opts.build_info_path = temp_dir / "BUILD_INFO.txt";
-  opts.changes_path = temp_dir / "CHANGES.txt";
-  opts.env_channel = "beta-channel";
-  status_bar.SetBuildIdentityOptions(std::move(opts));
+  status_bar.SetBuildIdentityOverrides(
+      (temp_dir / "yaze").string(), (temp_dir / "BUILD_INFO.txt").string(),
+      (temp_dir / "CHANGES.txt").string(), "beta-channel");
 
-  const auto& id = status_bar.resolved_build_identity();
-  EXPECT_NE(id.FormatChip().find("beta-channel"), std::string::npos);
-  EXPECT_NE(id.FormatSummary().find(id.version + "+g"), std::string::npos);
+  EXPECT_NE(status_bar.BuildIdentityChipText().find("beta-channel"),
+            std::string::npos);
+  EXPECT_NE(status_bar.BuildIdentitySummaryText().find("+g"),
+            std::string::npos);
 
   status_bar.OpenThisBuildPopover();
   for (int i = 0; i < 3; ++i) {

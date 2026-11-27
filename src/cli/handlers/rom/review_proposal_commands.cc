@@ -1365,8 +1365,10 @@ ProposalOpenLaunchResult DefaultLaunchBackground(
   }
   STARTUPINFOW si{};
   si.cb = sizeof(si);
+#ifdef SW_SHOWNOACTIVATE
   si.dwFlags = STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_SHOWNOACTIVATE;
+#endif
   PROCESS_INFORMATION pi{};
   const DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
   if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, flags,
