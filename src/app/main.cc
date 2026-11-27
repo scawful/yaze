@@ -86,7 +86,8 @@ DEFINE_FLAG(std::string, rooms, "",
             "Comma-separated dungeon room IDs to open in lightweight modular "
             "viewports (up to 4).");
 DEFINE_FLAG(int, graphics_entrance, -1,
-            "Dungeon graphics entrance slot (0-139; -1: automatic).");
+            "Dungeon graphics entrance slot (0-262; 0-6: spawn points, "
+            "7 + regular entrance ID; -1: automatic).");
 DEFINE_FLAG(std::string, proposal, "",
             "Open a prepared editable proposal packet in its focused editor.");
 DEFINE_FLAG(int, map, -1,

@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,26 @@ std::string FormatExpandedDoorFaces(const zelda3::ExpandedDoorDef& def);
 // them, expanded types $80..$FE.
 bool IsEditableDoorTypeByte(uint8_t raw_type,
                             const zelda3::ExpandedEntityCatalog* catalog);
+
+// Editor footprint of a door at a snapped wall position, in room pixels.
+struct DoorGhostFootprint {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+  // OOSD inset redraw rectangle in room pixels, when the composition has one.
+  std::optional<zelda3::ExpandedTileRect> inset;
+  // False when the vanilla 4x3 / 3x4 footprint was used.
+  bool from_composition = false;
+};
+// Expanded ($80..$FE) doors whose OOSD entry has a `composition` use its
+// origin (relative to the raw position anchor) and size_tiles for the
+// supported faces. A composition authored for the other wall axis is
+// transposed for the requested face. Every other door, and any face the
+// composition does not support, keeps the vanilla footprint.
+DoorGhostFootprint ResolveDoorGhostFootprint(
+    uint8_t position, zelda3::DoorDirection direction, zelda3::DoorType type,
+    const zelda3::ExpandedEntityCatalog* catalog);
 
 /**
  * @brief Handles door placement and interaction in the dungeon editor
