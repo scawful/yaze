@@ -4964,12 +4964,14 @@ TEST(EditorManagerProjectActionsTest,
   ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
   for (const auto* request :
        {"{", R"({"command":"shell"})",
-        R"({"command":"dungeon.select","room":296})",
+        // With no ROM loaded the cap is kMaxExpandedDungeonRooms (336), so
+        // 336 is the first out-of-range room ID.
+        R"({"command":"dungeon.select","room":336})",
         R"({"command":"dungeon.select","room":-1})",
         R"({"command":"dungeon.select","room":1.5})",
         R"({"command":"project.open","path":"relative.yaze"})",
         R"({"command":"atlas.focus","map_id":999})",
-        R"({"command":"atlas.focus","room_id":296})",
+        R"({"command":"atlas.focus","room_id":336})",
         R"({"command":"atlas.focus","map_id":1,"room_id":2})"}) {
     const auto response =
         nlohmann::json::parse(manager->ExecuteEditorControl(request));

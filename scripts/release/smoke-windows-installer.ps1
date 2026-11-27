@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
@@ -295,7 +295,13 @@ try {
         -WorkingDirectory $packageRoot `
         -Label "installed yaze.exe --version" `
         -OutputDirectory $logsPath
-    if ($yazeVersionOutput.Trim() -ne "yaze $normalizedExpectedVersion") {
+    # --version may append build identity after the version, e.g.
+    # "yaze 0.8.0+g<sha> · <channel> · <built>". Accept only that suffix.
+    $expectedYazeVersion = "yaze $normalizedExpectedVersion"
+    $actualYazeVersion = $yazeVersionOutput.Trim()
+    if (-not (($actualYazeVersion -ceq $expectedYazeVersion) -or
+              $actualYazeVersion.StartsWith("$expectedYazeVersion+", [StringComparison]::Ordinal) -or
+              $actualYazeVersion.StartsWith("$expectedYazeVersion ", [StringComparison]::Ordinal))) {
         throw "Installed yaze.exe version mismatch: expected 'yaze $normalizedExpectedVersion', found '$($yazeVersionOutput.Trim())'"
     }
 

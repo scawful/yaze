@@ -230,7 +230,12 @@ if result.returncode != 0:
     raise SystemExit(f"{label} failed with status {result.returncode}")
 if not output.strip():
     raise SystemExit(f"{label} produced no output")
-if expected_output and output.strip() != expected_output:
+def matches_expected(actual, expected):
+    # --version may append build identity after the version, e.g.
+    # "yaze 0.8.0+g<sha> · <channel> · <built>". Accept only that suffix.
+    return actual == expected or actual.startswith((expected + "+", expected + " "))
+
+if expected_output and not matches_expected(output.strip(), expected_output):
     raise SystemExit(
         f"{label} output mismatch: expected {expected_output!r}, "
         f"found {output.strip()!r}"

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
@@ -14,6 +14,15 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+function Test-ExpectedOutput {
+    # --version may append build identity after the version, e.g.
+    # "yaze 0.8.0+g<sha> · <channel> · <built>". Accept only that suffix.
+    param([string]$Actual, [string]$Expected)
+    return ($Actual -ceq $Expected) -or
+        $Actual.StartsWith("$Expected+", [StringComparison]::Ordinal) -or
+        $Actual.StartsWith("$Expected ", [StringComparison]::Ordinal)
+}
 
 function Invoke-PackageCommand {
     param(
@@ -71,7 +80,7 @@ function Invoke-PackageCommand {
         throw "$Label produced no output"
     }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedOutput) -and
-        $output.Trim() -cne $ExpectedOutput) {
+        -not (Test-ExpectedOutput -Actual $output.Trim() -Expected $ExpectedOutput)) {
         throw "$Label output mismatch: expected '$ExpectedOutput', found '$($output.Trim())'"
     }
 }

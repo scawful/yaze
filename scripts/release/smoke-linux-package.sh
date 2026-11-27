@@ -75,7 +75,11 @@ run_smoke_test() {
     echo "$label produced no output"
     exit 1
   fi
-  if [[ -n "$expected_output" && "$output" != "$expected_output" ]]; then
+  # --version may append build identity after the version, e.g.
+  # "yaze 0.8.0+g<sha> · <channel> · <built>". Accept only that suffix.
+  if [[ -n "$expected_output" && "$output" != "$expected_output" &&
+        "$output" != "${expected_output}+"* &&
+        "$output" != "${expected_output} "* ]]; then
     echo "$label output mismatch: expected '$expected_output', found '$output'"
     exit 1
   fi

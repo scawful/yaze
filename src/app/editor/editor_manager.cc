@@ -5408,7 +5408,10 @@ absl::Status EditorManager::CheckProjectSaveLeaseAllowed() const {
   }
   auto it = project_editor_locks_.find(lock_path);
   if (it != project_editor_locks_.end() && it->second) {
-    return it->second->CheckSaveAllowed();
+    // A user-confirmed "Save Anyway" on an active lease (armed by
+    // SaveRomInternal) also covers the project save it dispatches to when
+    // GfxSheetSource is selected.
+    return it->second->CheckSaveAllowed(rom_lifecycle_.ShouldBypassLockLease());
   }
   return absl::OkStatus();
 }
@@ -5455,8 +5458,13 @@ void EditorManager::PollProjectAssets() {
 
 absl::Status EditorManager::SaveProject() {
   ++external_rom_save_depth_;
+  const bool lease_bypass_armed = rom_lifecycle_.ShouldBypassLockLease();
   const absl::Status status = SaveProjectImpl();
   --external_rom_save_depth_;
+  if (status.ok() && lease_bypass_armed) {
+    // The lock-lease bypass is single-use, as in SaveRomInternal.
+    rom_lifecycle_.ConsumeLockLeaseBypass();
+  }
   if (status.ok() && external_rom_save_depth_ == 0) {
     ConsumeExternalRomOverwriteApproval();
   }

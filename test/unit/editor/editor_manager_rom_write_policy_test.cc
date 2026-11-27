@@ -1079,6 +1079,9 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
     Write(spec_, spec.dump(2) + "\n");
     project.graphics_sheets.source_spec_sha1 =
         core::GfxSheetSource::SpecSha1(ReadText(spec_));
+    if (!editor_lock_file_.empty()) {
+      project.rom_metadata.editor_lock_file = editor_lock_file_;
+    }
     if (adopt_hash_on_open) {
       project.rom_metadata.adopt_hash_on_open = true;
       project.rom_metadata.expected_hash =
@@ -1166,6 +1169,8 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
   GraphicsEditor* graphics_ = nullptr;
   std::filesystem::path spec_;
   std::vector<uint8_t> original_body_;
+  // Set before OpenSources() to bind a cooperative editor lock.
+  std::string editor_lock_file_;
 };
 
 TEST_F(CoordinatedSourceSaveTest,
@@ -1205,6 +1210,56 @@ TEST_F(CoordinatedSourceSaveTest,
   EXPECT_EQ(graphics_->game_data()->sheet_store.Sheet(0xFE)[0], 2);
   ASSERT_OK(graphics_->Redo());
   EXPECT_EQ(graphics_->game_data()->sheet_store.Sheet(0xFE)[0], 7);
+}
+
+// With GfxSheetSource selected, SaveRomInternal dispatches to SaveProject().
+// The lease "Save Anyway" must cover that project save and stay single-use.
+TEST_F(CoordinatedSourceSaveTest,
+       LeaseSaveAnywayCompletesSourceSelectedProjectSaveOnce) {
+  editor_lock_file_ = ".rom-editor.lock";
+  ASSERT_NO_FATAL_FAILURE(OpenSources());
+  ASSERT_TRUE(core::GfxSheetSource::Selected(*manager_->GetCurrentProject()));
+  const auto lock_path = cleanup_.path / ".rom-editor.lock";
+  ASSERT_TRUE(std::filesystem::exists(lock_path));
+  Write(core::ProjectEditorLock::LeaseSidecarPath(lock_path),
+        "{\"token\":\"lease-source-1\",\"owner\":\"agent-harness\","
+        "\"pid\":4242,\"ttl_seconds\":60,"
+        "\"granted_at\":\"2026-11-27T00:00:00+00:00\","
+        "\"expires_at\":\"2099-01-01T12:34:56+00:00\","
+        "\"expires_epoch_ms\":4102490096000}");
+
+  const auto disk_before = ReadText(source_);
+  ASSERT_NO_FATAL_FAILURE(Edit());
+  const absl::Status paused = manager_->SaveRom();
+  EXPECT_EQ(paused.code(), absl::StatusCode::kCancelled) << paused;
+  EXPECT_EQ(ReadText(source_), disk_before);
+
+  const Toast* action_toast = nullptr;
+  for (size_t i = 0; i < manager_->toast_manager()->pending_count(); ++i) {
+    const Toast* candidate = manager_->toast_manager()->GetPendingToast(i);
+    if (candidate != nullptr && candidate->action_label == "Save Anyway" &&
+        candidate->on_action) {
+      action_toast = candidate;
+    }
+  }
+  ASSERT_NE(action_toast, nullptr);
+  action_toast->on_action();
+
+  EXPECT_FALSE(manager_->GetCurrentRom()->dirty());
+  EXPECT_FALSE(graphics_->HasPendingSourceChanges());
+  auto expected = disk_before;
+  expected[0x200] = 0x5A;
+  EXPECT_EQ(ReadText(source_), expected);
+  auto source = core::GfxSheetSource::Load(*manager_->GetCurrentProject());
+  ASSERT_TRUE(source.ok()) << source.status();
+  EXPECT_EQ(source->sheets().at(0xFE).pixels[0], 7);
+  EXPECT_TRUE(core::ProjectEditorLock::ReadActiveLease(lock_path).has_value());
+
+  // The bypass was consumed: the still-active lease blocks the next save.
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(0x201, 0x5B));
+  const absl::Status blocked = manager_->SaveRom();
+  EXPECT_EQ(blocked.code(), absl::StatusCode::kCancelled) << blocked;
+  EXPECT_EQ(ReadText(source_), expected);
 }
 
 TEST_F(CoordinatedSourceSaveTest,
