@@ -554,7 +554,9 @@ absl::Status DungeonListEntrancesCommandHandler::Execute(
 absl::Status WriteDungeonRegularEntrances(
     Rom& rom, std::optional<int> room_filter, std::optional<int> dungeon_filter,
     const std::string& section, resources::OutputFormatter& formatter) {
-  ASSIGN_OR_RETURN(auto layout, zelda3::ResolveEntranceLayout(rom.vector()));
+  ASSIGN_OR_RETURN(auto layout,
+                   zelda3::ResolveEntranceLayout(
+                       rom.vector(), zelda3::EntranceLayoutAccess::kInspect));
 
   formatter.BeginObject(section);
   formatter.AddField("layout",

@@ -31,6 +31,7 @@
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
+#include "test_utils/expanded_entrance_fixture.h"
 #include "unique_temp_path.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/door_position.h"
@@ -5323,6 +5324,7 @@ TEST(DungeonEditCommandsTest,
 
   std::vector<uint8_t> bytes = base_rom.vector();
   bytes.resize(0x240000, 0);
+  yaze::test::InstallExpandedEntranceLoader(bytes);
   const auto put16 = [&](size_t pc, uint16_t v) {
     bytes[pc] = v & 0xFF;
     bytes[pc + 1] = (v >> 8) & 0xFF;

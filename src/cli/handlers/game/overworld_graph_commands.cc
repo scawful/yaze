@@ -340,7 +340,8 @@ absl::Status OverworldExportGraphCommandHandler::Execute(
   // Collect entrance information
   std::vector<EntranceInfo> entrances;
   ASSIGN_OR_RETURN(auto entrance_layout,
-                   zelda3::ResolveEntranceLayout(rom->vector()));
+                   zelda3::ResolveEntranceLayout(
+                       rom->vector(), zelda3::EntranceLayoutAccess::kInspect));
 
   const auto& ow_entrances = overworld.entrances();
   for (size_t i = 0; i < ow_entrances.size(); ++i) {

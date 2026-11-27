@@ -41,7 +41,9 @@ namespace {
 // teleport doors and live holes are decided in one place.
 
 absl::StatusOr<int> ActiveRegularEntranceLimit(const Rom& rom) {
-  ASSIGN_OR_RETURN(auto layout, zelda3::ResolveEntranceLayout(rom.vector()));
+  ASSIGN_OR_RETURN(auto layout,
+                   zelda3::ResolveEntranceLayout(
+                       rom.vector(), zelda3::EntranceLayoutAccess::kInspect));
   return zelda3::ActiveRegularEntranceCount(layout);
 }
 

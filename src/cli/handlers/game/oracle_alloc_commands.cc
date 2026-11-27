@@ -267,7 +267,8 @@ absl::StatusOr<OracleAllocStatusReport> InspectOracleAllocStatusImpl(
   ASSIGN_OR_RETURN(const auto room_layout,
                    zelda3::ResolveDungeonRoomLayout(rom_data));
   ASSIGN_OR_RETURN(const auto entrance_layout,
-                   zelda3::ResolveEntranceLayout(rom_data));
+                   zelda3::ResolveEntranceLayout(
+                       rom_data, zelda3::EntranceLayoutAccess::kInspect));
   ASSIGN_OR_RETURN(const auto oosx, rom::InspectExpandedTables(rom_data));
   const auto ow_layout = zelda3::InspectOverworldLayout(
       *rom, zelda3::OverworldLayoutOptions::Defaults());

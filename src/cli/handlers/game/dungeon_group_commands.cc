@@ -127,7 +127,8 @@ absl::Status DungeonGroupCommandHandler::Execute(
 
   // Scan entrances to find room->dungeon mappings
   ASSIGN_OR_RETURN(const auto entrance_layout,
-                   zelda3::ResolveEntranceLayout(rom->vector()));
+                   zelda3::ResolveEntranceLayout(
+                       rom->vector(), zelda3::EntranceLayoutAccess::kInspect));
   const int entrance_count =
       zelda3::ActiveRegularEntranceCount(entrance_layout);
   std::map<int, int> room_to_dungeon;
