@@ -822,9 +822,10 @@ TEST(MessageSourcePublishGuardTest, FailedRomInspectionPreservesTheDraft) {
 
 TEST(OracleExpandedSourceAcceptance, ChangedPublishWritesOnlyTheEditedLine) {
   const char* root_env = std::getenv("YAZE_ORACLE_ACCEPTANCE_ROOT");
-  ASSERT_NE(root_env, nullptr);
-  ASSERT_NE(root_env[0], '\0')
-      << "YAZE_ORACLE_ACCEPTANCE_ROOT must name an isolated Oracle copy";
+  if (root_env == nullptr || root_env[0] == '\0') {
+    GTEST_SKIP() << "Set YAZE_ORACLE_ACCEPTANCE_ROOT to an isolated Oracle "
+                    "copy to run this acceptance phase";
+  }
   const fs::path root = fs::weakly_canonical(root_env);
   project::YazeProject project;
   const fs::path project_path = root / "Oracle-of-Secrets.yaze";
@@ -959,9 +960,10 @@ TEST(OracleExpandedSourceAcceptance, ChangedPublishWritesOnlyTheEditedLine) {
 
 TEST(OracleExpandedSourceAcceptance, ReopenedBuiltBankContainsTheEditedLine) {
   const char* root_env = std::getenv("YAZE_ORACLE_ACCEPTANCE_ROOT");
-  ASSERT_NE(root_env, nullptr);
-  ASSERT_NE(root_env[0], '\0')
-      << "YAZE_ORACLE_ACCEPTANCE_ROOT must name an isolated Oracle copy";
+  if (root_env == nullptr || root_env[0] == '\0') {
+    GTEST_SKIP() << "Set YAZE_ORACLE_ACCEPTANCE_ROOT to an isolated Oracle "
+                    "copy to run this acceptance phase";
+  }
   const fs::path root = fs::weakly_canonical(root_env);
   project::YazeProject project;
   ASSERT_TRUE(project.Open((root / "Oracle-of-Secrets.yaze").string()).ok());

@@ -5172,7 +5172,8 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
       for (size_t f = 0; f < edges.size(); ++f)
         EXPECT_EQ(edges[f],
                   rom.data()[(expanded ? 0x78200 : 0x1491D) + 8 * id + f]);
-      ASSERT_TRUE(e.Save(&rom, id).ok()) << id;
+      const auto save_status = e.Save(&rom, id);
+      ASSERT_TRUE(save_status.ok()) << id << ": " << save_status;
     }
     EXPECT_EQ(rom.vector(), original);
     for (bool x_axis : {true, false}) {
