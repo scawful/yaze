@@ -117,24 +117,26 @@ class GraphicsEditorSaveStoplossTestPeer {
   static GraphicsEditorState& State(GraphicsEditor* editor) {
     return editor->state_;
   }
-  // Lazy-mode tests put sheets in the Arena by hand; give the session's
-  // sheet store the same pixels, as a full load does. A store that is
-  // already loaded is left alone.
+  // Lazy-mode tests put sheets in the Arena by hand, and legacy test fixtures
+  // mutate Arena bitmaps directly; keep the session's sheet store aligned with
+  // the Arena sheets so GraphicsEditor save/plan sees those edits.
   static void FillStoreFromArena(GraphicsEditor* editor) {
     zelda3::GameData* data = editor->game_data();
     ASSERT_NE(data, nullptr);
     constexpr size_t kBytes = zelda3::GraphicsSheetStore::kSheetBytes;
+    const auto& sheets = gfx::Arena::Get().gfx_sheets();
     if (data->graphics_buffer.size() < 223 * kBytes) {
       data->graphics_buffer.assign(223 * kBytes, 0);
-      const auto& sheets = gfx::Arena::Get().gfx_sheets();
-      for (size_t i = 0; i < 223; ++i) {
-        if (sheets[i].is_active() && sheets[i].vector().size() == kBytes) {
-          std::copy(sheets[i].vector().begin(), sheets[i].vector().end(),
-                    data->graphics_buffer.begin() + i * kBytes);
-        }
-      }
-      data->sheet_store.MarkAllSheetsChanged();
     }
+    const size_t sheet_count =
+        std::min(sheets.size(), data->graphics_buffer.size() / kBytes);
+    for (size_t i = 0; i < sheet_count; ++i) {
+      if (sheets[i].is_active() && sheets[i].vector().size() == kBytes) {
+        std::copy(sheets[i].vector().begin(), sheets[i].vector().end(),
+                  data->graphics_buffer.begin() + i * kBytes);
+      }
+    }
+    data->sheet_store.MarkAllSheetsChanged();
     gfx::Arena::Get().set_gfx_sheets_owner(data);
     AttachSheetStore(editor->state_, data);
   }
@@ -5202,6 +5204,7 @@ TEST(GraphicsSaveStoplossTest, EnabledSaveWritesTheEditedSheetToDisk) {
   sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
                gfx::kTilesheetDepth, indexed);
   ASSERT_TRUE(sheet.is_active());
+  GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
   GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics, kSheetId);
 
   ASSERT_OK(manager->SaveRom());
@@ -5282,6 +5285,7 @@ TEST(GraphicsSaveStoplossTest, SaveRefusesForeignSheetsAndColorsAboveSeven) {
     ScopedGraphicsSheetRestore restore_sheet(&sheet);
     sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
                  gfx::kTilesheetDepth, indexed);
+    GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
     GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics, kSheetId);
 
     const void* owner = gfx::Arena::Get().gfx_sheets_owner();
@@ -5459,6 +5463,7 @@ void ExpectRelocatedSheetSurvivesSave(EditorManager* manager, uint16_t sheet_id,
   ASSERT_TRUE(sheet.is_active());
   const auto edited = WithNoisyBlock0(sheet.vector(), /*seed=*/0x5A5A);
   sheet.set_data(edited);
+  GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
   GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics, sheet_id);
 
   // Close the read handle before manager->SaveRom() replaces rom_path below:
@@ -5789,6 +5794,7 @@ TEST(GraphicsSaveStoplossTest,
                gfx::SnesTo8bppSheet(fixture.sheets.at(kSheetId), /*bpp=*/3));
   const auto edited = WithNoisyBlock0(sheet.vector(), /*seed=*/0xBEEF);
   sheet.set_data(edited);
+  GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
   GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics, kSheetId);
 
   Rom* const rom = manager->GetCurrentRom();
