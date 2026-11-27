@@ -5123,8 +5123,35 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
     SCOPED_TRACE(env);
     Rom rom;
     ASSERT_TRUE(rom.LoadFromFile(source).ok());
-    const auto original = rom.vector();
+    const auto pristine = rom.vector();
     const bool expanded = std::string(env) == "YAZE_TEST_ROM_OOS";
+    if (::yaze::rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout())) {
+      // A native special-overworld image refuses every generic write by
+      // design (dedicated native commits own those ranges), so the entrance
+      // Save contract below cannot run against it. Prove the refusal leaves
+      // the image untouched, then exercise the entrance writers on a copy
+      // whose Lyra descriptor region is blanked (an expanded-entrance image
+      // with no overworld layout attribution).
+      RoomEntrance native_entrance(&rom, 0);
+      ASSERT_TRUE(native_entrance.load_status().ok());
+      const auto refused = native_entrance.Save(&rom, 0);
+      EXPECT_EQ(refused.code(), absl::StatusCode::kFailedPrecondition)
+          << refused;
+      EXPECT_NE(std::string(refused.message()).find("inspection-only"),
+                std::string::npos)
+          << refused;
+      EXPECT_EQ(rom.vector(), pristine);
+      constexpr size_t kLyraDescriptorPc = 0x147000;
+      constexpr size_t kLyraDescriptorSize = 1024;
+      ASSERT_GE(pristine.size(), kLyraDescriptorPc + kLyraDescriptorSize);
+      auto blanked = pristine;
+      std::fill_n(blanked.begin() + kLyraDescriptorPc, kLyraDescriptorSize,
+                  uint8_t{0});
+      ASSERT_TRUE(rom.LoadFromData(blanked).ok());
+      ASSERT_EQ(rom.InspectLyraLayout().presence,
+                ::yaze::rom::LyraLayoutPresence::kAbsent);
+    }
+    const auto original = rom.vector();
     const auto layout = ResolveEntranceLayout(rom.vector());
     ASSERT_TRUE(layout.ok()) << layout.status();
     EXPECT_EQ(layout->kind, expanded ? EntranceLayoutKind::kZscreamExpanded
@@ -5172,7 +5199,8 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
       for (size_t f = 0; f < edges.size(); ++f)
         EXPECT_EQ(edges[f],
                   rom.data()[(expanded ? 0x78200 : 0x1491D) + 8 * id + f]);
-      ASSERT_TRUE(e.Save(&rom, id).ok()) << id;
+      const auto save_status = e.Save(&rom, id);
+      ASSERT_TRUE(save_status.ok()) << id << ": " << save_status;
     }
     EXPECT_EQ(rom.vector(), original);
     for (bool x_axis : {true, false}) {
@@ -5231,7 +5259,7 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
     EXPECT_EQ(result.camera_y_, edit.camera_y_);
     Rom source_again;
     ASSERT_TRUE(source_again.LoadFromFile(source).ok());
-    EXPECT_EQ(source_again.vector(), original);
+    EXPECT_EQ(source_again.vector(), pristine);
   }
 }
 
