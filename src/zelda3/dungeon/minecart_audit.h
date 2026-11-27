@@ -53,6 +53,9 @@ struct MinecartAuditOptions {
   // Rooms whose multiple disconnected rail components are intentionally
   // annotated/ignored.
   std::set<int> ignore_disconnected_rooms;
+  // Emit additive kWarning style-hygiene checks (crowded_parallel_rails,
+  // excessive_track_windiness, duplicate_track_object).
+  bool include_style_warnings = true;
   // Total dungeon room count for grid-neighbor lookup (default 0x128).
   int room_count = 0x128;
 };
@@ -80,6 +83,8 @@ struct RoomMinecartAudit {
   int t_junction_object_count = 0;
   int resizable_track_object_count = 0;
   int track_component_count = 0;
+  int min_parallel_rail_gap = -1;
+  int track_bend_count = 0;
   std::set<int> track_object_subtypes;
   std::vector<MinecartSpriteAudit> minecart_sprites;
   std::vector<std::string> issues;

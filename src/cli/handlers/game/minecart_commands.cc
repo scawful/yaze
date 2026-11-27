@@ -14,6 +14,7 @@
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/dungeon_path_audit.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/minecart_audit.h"
 #include "zelda3/dungeon/room_links.h"
@@ -165,11 +166,13 @@ absl::Status DungeonMinecartAuditCommandHandler::Execute(
   const bool only_issues = parser.HasFlag("only-issues");
   const bool only_matches = parser.HasFlag("only-matches");
   const bool include_track_objects = parser.HasFlag("include-track-objects");
+  const bool no_style_warnings = parser.HasFlag("no-style-warnings");
 
   zelda3::MinecartAuditOptions options;
   options.track_object_id = track_object_id;
   options.minecart_sprite_id = minecart_sprite_id;
   options.include_track_objects_without_collision = include_track_objects;
+  options.include_style_warnings = !no_style_warnings;
   options.ignore_disconnected_rooms = std::move(ignore_disconnected);
 
   const zelda3::MinecartAuditReport report =
@@ -219,6 +222,8 @@ absl::Status DungeonMinecartAuditCommandHandler::Execute(
     formatter.AddField("resizable_track_object_count",
                        audit.resizable_track_object_count);
     formatter.AddField("track_component_count", audit.track_component_count);
+    formatter.AddField("min_parallel_rail_gap", audit.min_parallel_rail_gap);
+    formatter.AddField("track_bend_count", audit.track_bend_count);
 
     formatter.BeginArray("track_object_subtypes");
     for (int subtype : audit.track_object_subtypes) {
@@ -494,6 +499,237 @@ absl::Status DungeonMinecartMapCommandHandler::Execute(
     formatter.EndArray();
   }
 
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+namespace {
+
+void EmitWitnessPath(resources::OutputFormatter& formatter,
+                     const std::vector<zelda3::PathWitnessStep>& path) {
+  formatter.BeginArray("witness_path");
+  for (const auto& step : path) {
+    formatter.BeginObject();
+    formatter.AddField("room_id", step.room_id);
+    formatter.AddHexField("room_id_hex", step.room_id, 2);
+    formatter.AddField("x", step.x);
+    formatter.AddField("y", step.y);
+    formatter.AddField("layer", step.layer);
+    formatter.AddField("mode", step.mode);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+}
+
+void EmitPathFinding(resources::OutputFormatter& formatter,
+                     const zelda3::DungeonPathAuditFinding& finding) {
+  formatter.BeginObject();
+  formatter.AddField("code", finding.code);
+  formatter.AddField("id", finding.code);
+  formatter.AddField("severity",
+                     zelda3::MinecartAuditSeverityName(finding.severity));
+  formatter.AddField("room_id", finding.room_id);
+  formatter.AddHexField("room_id_hex", finding.room_id, 2);
+  if (finding.target_room_id >= 0) {
+    formatter.AddField("target_room_id", finding.target_room_id);
+    formatter.AddHexField("target_room_id_hex", finding.target_room_id, 2);
+  }
+  if (finding.x >= 0 && finding.y >= 0) {
+    formatter.AddField("x", finding.x);
+    formatter.AddField("y", finding.y);
+  }
+  if (!finding.from_portal_id.empty()) {
+    formatter.AddField("from_portal_id", finding.from_portal_id);
+  }
+  if (!finding.to_portal_id.empty()) {
+    formatter.AddField("to_portal_id", finding.to_portal_id);
+  }
+  formatter.AddField("min_capability",
+                     zelda3::PathCapabilityName(finding.min_capability));
+  formatter.AddField("location", finding.location);
+  formatter.AddField("finding_key", finding.finding_key);
+  formatter.AddField("message", finding.message);
+  formatter.AddField("witness_length",
+                     static_cast<int>(finding.witness_path.size()));
+  EmitWitnessPath(formatter, finding.witness_path);
+  formatter.EndObject();
+}
+
+void EmitPortalPair(resources::OutputFormatter& formatter,
+                    const zelda3::DungeonPortalPairSummary& pair) {
+  formatter.BeginObject();
+  formatter.AddField("from_room_id", pair.from_room_id);
+  formatter.AddHexField("from_room_id_hex", pair.from_room_id, 2);
+  formatter.AddField("to_room_id", pair.to_room_id);
+  formatter.AddHexField("to_room_id_hex", pair.to_room_id, 2);
+  formatter.AddField("from_portal_id", pair.from_portal_id);
+  formatter.AddField("to_portal_id", pair.to_portal_id);
+  formatter.AddField("min_capability",
+                     zelda3::PathCapabilityName(pair.min_capability));
+  formatter.AddField("cart_connected", pair.cart_connected);
+  formatter.AddField("cart_crosses_hazard", pair.cart_crosses_hazard);
+  formatter.AddField("cart_rail_steps", pair.cart_rail_steps);
+  formatter.AddField("witness_length",
+                     static_cast<int>(pair.witness_path.size()));
+  EmitWitnessPath(formatter, pair.witness_path);
+  formatter.EndObject();
+}
+
+}  // namespace
+
+absl::Status DungeonPathAuditCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  if (auto span = parser.GetInt("feather-span"); span.ok()) {
+    if (span.value() < 0 || span.value() > 16) {
+      return absl::InvalidArgumentError(
+          "--feather-span must be an integer in [0, 16].");
+    }
+  } else if (parser.GetString("feather-span").has_value()) {
+    return absl::InvalidArgumentError(
+        "Invalid --feather-span value; expected an integer in [0, 16].");
+  }
+
+  if (parser.HasFlag("all") || parser.GetString("room").has_value() ||
+      parser.GetString("rooms").has_value() ||
+      parser.GetString("entrance").has_value()) {
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(
+      "Missing required args. Use --room, --rooms, --entrance, or --all.");
+}
+
+absl::Status DungeonPathAuditCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  zelda3::DungeonPathAuditOptions options;
+  if (auto span = parser.GetInt("feather-span"); span.ok()) {
+    options.feather_span_tiles = span.value();
+  }
+  const bool only_issues = parser.HasFlag("only-issues");
+
+  std::vector<int> rooms;
+  auto entrance_opt = parser.GetString("entrance");
+  if (entrance_opt.has_value()) {
+    int entrance_id = 0;
+    if (!ParseHexString(entrance_opt.value(), &entrance_id) ||
+        entrance_id < 0) {
+      return absl::InvalidArgumentError(
+          "Invalid --entrance format. Must be hex (e.g., 0x25).");
+    }
+    rooms =
+        zelda3::DiscoverDungeonRoomsFromEntrance(rom, entrance_id, &options);
+    if (rooms.empty()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Could not resolve dungeon rooms from entrance 0x%02X.",
+          entrance_id));
+    }
+  }
+  if (parser.HasFlag("all") || parser.GetString("room").has_value() ||
+      parser.GetString("rooms").has_value()) {
+    ASSIGN_OR_RETURN(rooms, ParseRooms(rom, parser));
+  }
+
+  const zelda3::DungeonPathAuditReport report =
+      zelda3::AuditDungeonPathsFromRom(rom, rooms, options);
+
+  formatter.BeginObject("Dungeon Path Audit");
+  formatter.AddField("total_rooms_requested", static_cast<int>(rooms.size()));
+  formatter.AddField("feather_span_tiles", report.feather_span_tiles);
+
+  int rooms_emitted = 0;
+  int rooms_with_issues = 0;
+  std::vector<zelda3::DungeonPathAuditFinding> emitted_findings;
+
+  formatter.BeginArray("rooms");
+  for (const auto& r : report.rooms) {
+    if (!r.findings.empty()) {
+      ++rooms_with_issues;
+    }
+    if (only_issues && r.findings.empty()) {
+      continue;
+    }
+    formatter.BeginObject();
+    formatter.AddField("room_id", r.room_id);
+    formatter.AddHexField("room_id_hex", r.room_id, 2);
+    formatter.AddField("has_collision_maps", r.has_collision_maps);
+    formatter.AddField("has_minecart_rails", r.has_minecart_rails);
+    formatter.AddField("walkable_cells_upper", r.walkable_cells_upper);
+    formatter.AddField("walkable_cells_lower", r.walkable_cells_lower);
+    formatter.AddField("pit_cells_upper", r.pit_cells_upper);
+    formatter.AddField("rail_cells", r.rail_cells);
+    formatter.AddField("stop_tiles", r.stop_tiles);
+
+    formatter.BeginArray("portals");
+    for (const auto& p : r.portals) {
+      formatter.BeginObject();
+      formatter.AddField("id", p.id);
+      formatter.AddField("kind", p.kind);
+      formatter.AddField("label", p.label);
+      formatter.AddField("x", p.x);
+      formatter.AddField("y", p.y);
+      formatter.AddField("layer", p.layer);
+      formatter.AddField("approach_x", p.approach_x);
+      formatter.AddField("approach_y", p.approach_y);
+      formatter.AddField("rail_x", p.rail_x);
+      formatter.AddField("rail_y", p.rail_y);
+      if (p.kind == "door") {
+        formatter.AddHexField("door_type", p.door_type, 2);
+        formatter.AddField("door_direction", p.door_direction);
+        formatter.AddField("door_position", p.door_position);
+        formatter.AddField("is_outer", p.is_outer);
+        formatter.AddField("is_minecart_portal", p.is_minecart_portal);
+        formatter.AddField("is_minecart_shutter", p.is_minecart_shutter);
+      }
+      if (p.target_room_id >= 0) {
+        formatter.AddField("target_room_id", p.target_room_id);
+        formatter.AddHexField("target_room_id_hex", p.target_room_id, 2);
+      }
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+
+    formatter.BeginArray("portal_pairs");
+    for (const auto& pair : r.portal_pairs) {
+      EmitPortalPair(formatter, pair);
+    }
+    formatter.EndArray();
+
+    formatter.BeginArray("findings");
+    for (const auto& f : r.findings) {
+      EmitPathFinding(formatter, f);
+      emitted_findings.push_back(f);
+    }
+    formatter.EndArray();
+
+    formatter.EndObject();
+    ++rooms_emitted;
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("inter_room_pairs");
+  for (const auto& pair : report.inter_room_pairs) {
+    EmitPortalPair(formatter, pair);
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("inter_room_findings");
+  for (const auto& f : report.inter_room_findings) {
+    EmitPathFinding(formatter, f);
+    emitted_findings.push_back(f);
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("findings");
+  for (const auto& f : emitted_findings) {
+    EmitPathFinding(formatter, f);
+  }
+  formatter.EndArray();
+
+  formatter.AddField("finding_count",
+                     static_cast<int>(emitted_findings.size()));
+  formatter.AddField("rooms_emitted", rooms_emitted);
+  formatter.AddField("rooms_with_issues", rooms_with_issues);
   formatter.AddField("status", "success");
   formatter.EndObject();
   return absl::OkStatus();

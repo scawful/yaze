@@ -554,28 +554,30 @@ bool VisualPieceConnectsInDir(const RoomRailAnalysis& analysis,
     }
     switch (dir) {
       case kMinecartDirNorth:
-        if (other.y + other.h == piece.y &&
+        if (other.y < piece.y && other.y + other.h >= piece.y &&
             RangesOverlap(piece.x, piece.x + piece.w, other.x,
                           other.x + other.w)) {
           return true;
         }
         break;
       case kMinecartDirSouth:
-        if (piece.y + piece.h == other.y &&
+        if (other.y <= piece.y + piece.h &&
+            other.y + other.h > piece.y + piece.h &&
             RangesOverlap(piece.x, piece.x + piece.w, other.x,
                           other.x + other.w)) {
           return true;
         }
         break;
       case kMinecartDirWest:
-        if (other.x + other.w == piece.x &&
+        if (other.x < piece.x && other.x + other.w >= piece.x &&
             RangesOverlap(piece.y, piece.y + piece.h, other.y,
                           other.y + other.h)) {
           return true;
         }
         break;
       case kMinecartDirEast:
-        if (piece.x + piece.w == other.x &&
+        if (other.x <= piece.x + piece.w &&
+            other.x + other.w > piece.x + piece.w &&
             RangesOverlap(piece.y, piece.y + piece.h, other.y,
                           other.y + other.h)) {
           return true;
@@ -625,6 +627,160 @@ bool VisualPieceConnectsInDir(const RoomRailAnalysis& analysis,
       break;
   }
   return false;
+}
+
+void RunIntraRoomStyleHygieneChecks(RoomMinecartAudit& audit,
+                                    const RoomRailAnalysis& analysis,
+                                    const MinecartAuditOptions& options) {
+  // Compute telemetry unconditionally so callers always see exact counts.
+  // 1. Track bends (corners + switches + T-junctions from collision & visual).
+  int col_bends = 0;
+  for (uint8_t tile : analysis.effective_col) {
+    if ((tile >= 0xB2 && tile <= 0xB5) || (tile >= 0xBB && tile <= 0xBE) ||
+        (tile >= 0xD0 && tile <= 0xD3)) {
+      ++col_bends;
+    }
+  }
+  int vis_bends = 0;
+  for (const auto& piece : analysis.visual_pieces) {
+    const uint8_t p = piece.ports;
+    const bool is_straight_h = (p == (kMinecartDirWest | kMinecartDirEast));
+    const bool is_straight_v = (p == (kMinecartDirNorth | kMinecartDirSouth));
+    if (!is_straight_h && !is_straight_v && p != kMinecartDirNone) {
+      ++vis_bends;
+    }
+  }
+  audit.track_bend_count = std::max(col_bends, vis_bends);
+
+  // 2. Minimum clear gap between same-axis, same-layer non-adjacent straight
+  //    visual runs with overlapping perpendicular projection (>=2 tiles).
+  struct RunSeg {
+    bool horiz = true;
+    int layer = 0;
+    int fixed_lo = 0;  // y for horiz, x for vert
+    int fixed_hi = 0;  // exclusive
+    int span_lo = 0;   // x for horiz, y for vert
+    int span_hi = 0;   // exclusive
+  };
+  std::vector<RunSeg> runs;
+  for (const auto& piece : analysis.visual_pieces) {
+    const bool is_h = (piece.ports == (kMinecartDirWest | kMinecartDirEast));
+    const bool is_v = (piece.ports == (kMinecartDirNorth | kMinecartDirSouth));
+    if (!is_h && !is_v) {
+      continue;
+    }
+    RunSeg seg;
+    seg.horiz = is_h;
+    seg.layer = piece.layer;
+    if (is_h) {
+      seg.fixed_lo = piece.y;
+      seg.fixed_hi = piece.y + piece.h;
+      seg.span_lo = piece.x;
+      seg.span_hi = piece.x + piece.w;
+    } else {
+      seg.fixed_lo = piece.x;
+      seg.fixed_hi = piece.x + piece.w;
+      seg.span_lo = piece.y;
+      seg.span_hi = piece.y + piece.h;
+    }
+    runs.push_back(seg);
+  }
+
+  int min_gap = -1;
+  int crowded_x = -1;
+  int crowded_y = -1;
+  bool crowded_horiz = true;
+  int crowded_a = 0;
+  int crowded_b = 0;
+  for (size_t i = 0; i < runs.size(); ++i) {
+    for (size_t j = i + 1; j < runs.size(); ++j) {
+      const auto& a = runs[i];
+      const auto& b = runs[j];
+      if (a.horiz != b.horiz || a.layer != b.layer) {
+        continue;
+      }
+      const int overlap_lo = std::max(a.span_lo, b.span_lo);
+      const int overlap_hi = std::min(a.span_hi, b.span_hi);
+      if (overlap_hi - overlap_lo < 2) {
+        continue;
+      }
+      // Skip identical / touching / overlapping tracks on the same line.
+      int gap = 0;
+      if (a.fixed_hi <= b.fixed_lo) {
+        gap = b.fixed_lo - a.fixed_hi;
+      } else if (b.fixed_hi <= a.fixed_lo) {
+        gap = a.fixed_lo - b.fixed_hi;
+      } else {
+        continue;
+      }
+      if (gap == 0) {
+        continue;
+      }
+      if (min_gap < 0 || gap < min_gap) {
+        min_gap = gap;
+        crowded_horiz = a.horiz;
+        crowded_a = a.fixed_lo;
+        crowded_b = b.fixed_lo;
+        crowded_x = a.horiz ? overlap_lo : std::min(a.fixed_lo, b.fixed_lo);
+        crowded_y = a.horiz ? std::min(a.fixed_lo, b.fixed_lo) : overlap_lo;
+      }
+    }
+  }
+  audit.min_parallel_rail_gap = min_gap;
+
+  if (!options.include_style_warnings) {
+    return;
+  }
+
+  // Warning A: duplicate_track_object (identical (x, y, layer) track pieces).
+  std::set<std::tuple<int, int, int>> seen_pos;
+  std::set<std::tuple<int, int, int>> reported_dup;
+  for (const auto& piece : analysis.visual_pieces) {
+    const auto key = std::make_tuple(piece.x, piece.y, piece.layer);
+    if (!seen_pos.insert(key).second && reported_dup.insert(key).second) {
+      MinecartAuditFinding f;
+      f.code = "duplicate_track_object";
+      f.severity = MinecartAuditSeverity::kWarning;
+      f.room_id = audit.room_id;
+      f.x = piece.x;
+      f.y = piece.y;
+      f.message = absl::StrFormat(
+          "Duplicate visual minecart track object at (%d,%d) on layer %d.",
+          piece.x, piece.y, piece.layer);
+      AppendFinding(audit, std::move(f));
+    }
+  }
+
+  // Warning B: crowded_parallel_rails (clear gap < 6 Tile8).
+  if (min_gap > 0 && min_gap < 6) {
+    MinecartAuditFinding f;
+    f.code = "crowded_parallel_rails";
+    f.severity = MinecartAuditSeverity::kWarning;
+    f.room_id = audit.room_id;
+    f.x = crowded_x;
+    f.y = crowded_y;
+    f.message = absl::StrFormat(
+        "Parallel %s rails at %s=%d and %s=%d have only %d Tile8 clear gap "
+        "(< 6 recommended).",
+        crowded_horiz ? "horizontal" : "vertical", crowded_horiz ? "y" : "x",
+        crowded_a, crowded_horiz ? "y" : "x", crowded_b, min_gap);
+    AppendFinding(audit, std::move(f));
+  }
+
+  // Warning C: excessive_track_windiness (bends > 6 or track objects > 40).
+  if (audit.track_bend_count > 6 || audit.track_object_count > 40) {
+    MinecartAuditFinding f;
+    f.code = "excessive_track_windiness";
+    f.severity = MinecartAuditSeverity::kWarning;
+    f.room_id = audit.room_id;
+    f.x = analysis.visual_pieces.empty() ? -1 : analysis.visual_pieces[0].x;
+    f.y = analysis.visual_pieces.empty() ? -1 : analysis.visual_pieces[0].y;
+    f.message = absl::StrFormat(
+        "Room 0x%02X has high track complexity (%d bends, %d track objects; "
+        "recommended <= 6 bends and <= 40 track objects).",
+        audit.room_id, audit.track_bend_count, audit.track_object_count);
+    AppendFinding(audit, std::move(f));
+  }
 }
 
 void RunIntraRoomTopologyChecks(RoomMinecartAudit& audit,
@@ -840,6 +996,21 @@ void RunIntraRoomTopologyChecks(RoomMinecartAudit& audit,
         } else if ((analysis.visual_ports[nidx] & opp) != 0) {
           // Sparse straight-run collision backed by continuous visual track.
           connected = true;
+        } else if (ntile == 0) {
+          // Even-anchor 2x2 corner/junction tile (e.g., CornerBL 0xB3 at
+          // (8,48) inside 0x31 sub=10 [8..9,48..49]): stepping east lands on
+          // (9,48), still inside the same 2x2 piece before exiting to (10,48).
+          for (size_t p_idx = 0; p_idx < analysis.visual_pieces.size();
+               ++p_idx) {
+            const auto& piece = analysis.visual_pieces[p_idx];
+            if ((piece.ports & step.dir) != 0 && piece.Contains(x, y) &&
+                piece.Contains(nx, ny) &&
+                (piece.TouchesBorder(step.dir) ||
+                 VisualPieceConnectsInDir(analysis, p_idx, step.dir))) {
+              connected = true;
+              break;
+            }
+          }
         }
         // For 2-tile-thick auto-stamped resizable tracks (0x57-0x5A), a stop
         // tile on the perpendicular partner row/col caps the whole strip end.
@@ -1653,6 +1824,7 @@ MinecartAuditReport AuditMinecartRoomInputs(
     // minecart tracking.
     if (has_track_collision || track_objects_signal) {
       RunIntraRoomTopologyChecks(audit, analysis);
+      RunIntraRoomStyleHygieneChecks(audit, analysis, options);
     }
 
     report.rooms.push_back(std::move(audit));
