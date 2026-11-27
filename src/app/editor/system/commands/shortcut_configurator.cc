@@ -33,6 +33,7 @@
 #include "app/editor/system/workspace/editor_registry.h"
 #include "app/editor/system/workspace/proposal_drawer.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -76,18 +77,15 @@ Editor* ResolveEditorForEditCommand(EditorManager* manager) {
 
 namespace {
 
-// Matches Global Font Scale slider in settings_panel.cc (0.5–2.0).
-constexpr float kUiFontScaleStep = 0.05f;
-constexpr float kUiFontScaleMin = 0.5f;
-constexpr float kUiFontScaleMax = 2.0f;
-
-void AdjustUiFontScaleBy(EditorManager* editor_manager, float delta) {
-  if (!editor_manager || ImGui::GetIO().WantTextInput) {
+void StepUiFontScale(EditorManager* editor_manager, int direction) {
+  if (!editor_manager ||
+      (ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput)) {
     return;
   }
-  float s = editor_manager->user_settings().prefs().font_global_scale + delta;
+  const float current =
+      editor_manager->user_settings().prefs().font_global_scale;
   editor_manager->SetFontGlobalScale(
-      std::clamp(s, kUiFontScaleMin, kUiFontScaleMax));
+      gui::StepFontScalePreset(current, direction));
 }
 
 void RegisterIfValid(ShortcutManager* shortcut_manager, const std::string& name,
@@ -326,39 +324,44 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "ui.font_scale_increase",
       {ImGuiMod_Ctrl, ImGuiKey_Equal},
-      [editor_manager]() {
-        AdjustUiFontScaleBy(editor_manager, kUiFontScaleStep);
-      },
+      [editor_manager]() { StepUiFontScale(editor_manager, 1); },
       Shortcut::Scope::kGlobal);
 
   RegisterIfValid(
       shortcut_manager, "ui.font_scale_increase_keypad",
       {ImGuiMod_Ctrl, ImGuiKey_KeypadAdd},
-      [editor_manager]() {
-        AdjustUiFontScaleBy(editor_manager, kUiFontScaleStep);
-      },
+      [editor_manager]() { StepUiFontScale(editor_manager, 1); },
       Shortcut::Scope::kGlobal);
 
   RegisterIfValid(
       shortcut_manager, "ui.font_scale_decrease",
       {ImGuiMod_Ctrl, ImGuiKey_Minus},
-      [editor_manager]() {
-        AdjustUiFontScaleBy(editor_manager, -kUiFontScaleStep);
-      },
+      [editor_manager]() { StepUiFontScale(editor_manager, -1); },
       Shortcut::Scope::kGlobal);
 
   RegisterIfValid(
       shortcut_manager, "ui.font_scale_decrease_keypad",
       {ImGuiMod_Ctrl, ImGuiKey_KeypadSubtract},
-      [editor_manager]() {
-        AdjustUiFontScaleBy(editor_manager, -kUiFontScaleStep);
-      },
+      [editor_manager]() { StepUiFontScale(editor_manager, -1); },
       Shortcut::Scope::kGlobal);
 
   RegisterIfValid(
       shortcut_manager, "ui.font_scale_reset", {ImGuiMod_Ctrl, ImGuiKey_0},
       [editor_manager]() {
-        if (!editor_manager || ImGui::GetIO().WantTextInput) {
+        if (!editor_manager || (ImGui::GetCurrentContext() != nullptr &&
+                                ImGui::GetIO().WantTextInput)) {
+          return;
+        }
+        editor_manager->SetFontGlobalScale(1.0f);
+      },
+      Shortcut::Scope::kGlobal);
+
+  RegisterIfValid(
+      shortcut_manager, "ui.font_scale_reset_keypad",
+      {ImGuiMod_Ctrl, ImGuiKey_Keypad0},
+      [editor_manager]() {
+        if (!editor_manager || (ImGui::GetCurrentContext() != nullptr &&
+                                ImGui::GetIO().WantTextInput)) {
           return;
         }
         editor_manager->SetFontGlobalScale(1.0f);

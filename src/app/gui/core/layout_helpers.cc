@@ -1,6 +1,7 @@
 #include "app/gui/core/layout_helpers.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -31,6 +33,8 @@ namespace {
 // EndTableWithTheming() can pop them without knowing the caller's flags.
 constexpr int kThemedTableColorCount = 5;
 constexpr int kThemedTableVarCount = 1;
+constexpr int kCardColorCount = 2;
+constexpr int kCardVarCount = 3;
 
 float LiveFontSize() {
   ImGuiContext* ctx = ImGui::GetCurrentContext();
@@ -326,6 +330,138 @@ bool LayoutHelpers::BeginContentChild(const char* id, const ImVec2& min_size,
       id, size, border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None, flags);
 }
 
+bool LayoutHelpers::BeginCard(const char* id, const ImVec2& size, float padding,
+                              bool border, ImGuiChildFlags extra_child_flags,
+                              ImGuiWindowFlags flags) {
+  const auto& theme = GetTheme();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float effective_padding =
+      padding >= 0.0f ? padding : std::max(GetPanelPadding(), 8.0f);
+  const float rounding = std::max(style.FrameRounding, ScaledPx(6.0f));
+  const float border_size =
+      border ? std::max(1.0f, style.ChildBorderSize) : 0.0f;
+
+  ImVec4 card_bg = ConvertColorToImVec4(theme.surface);
+  if (card_bg.w <= 0.01f) {
+    card_bg = ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
+  }
+  ImVec4 card_border = ConvertColorToImVec4(theme.agent.panel_border);
+  if (card_border.w <= 0.01f) {
+    card_border = ConvertColorToImVec4(theme.border);
+    card_border.w =
+        std::min(card_border.w > 0.0f ? card_border.w : 0.45f, 0.45f);
+  }
+
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, card_bg);
+  ImGui::PushStyleColor(ImGuiCol_Border, card_border);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                      ImVec2(effective_padding, effective_padding));
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, rounding);
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, border_size);
+
+  const ImGuiChildFlags child_flags =
+      (border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None) |
+      extra_child_flags;
+  return ImGui::BeginChild(id, size, child_flags, flags);
+}
+
+void LayoutHelpers::EndCard() {
+  ImGui::EndChild();
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx != nullptr && ctx->StyleVarStack.Size >= kCardVarCount) {
+    ImGui::PopStyleVar(kCardVarCount);
+  }
+  if (ctx != nullptr && ctx->ColorStack.Size >= kCardColorCount) {
+    ImGui::PopStyleColor(kCardColorCount);
+  }
+}
+
+LayoutBreakpoint LayoutHelpers::GetResponsiveBreakpoint(float available_width,
+                                                        float em_size) {
+  const float safe_em =
+      (std::isfinite(em_size) && em_size >= 8.0f) ? em_size : 16.0f;
+  const float safe_width =
+      (std::isfinite(available_width) && available_width > 0.0f)
+          ? available_width
+          : 0.0f;
+  if (safe_width < 42.0f * safe_em) {
+    return LayoutBreakpoint::kCompact;
+  }
+  if (safe_width < 75.0f * safe_em) {
+    return LayoutBreakpoint::kStandard;
+  }
+  return LayoutBreakpoint::kWide;
+}
+
+float LayoutHelpers::ComputeResponsiveUiScale(float viewport_width,
+                                              float viewport_height,
+                                              float dpi_scale,
+                                              float user_scale) {
+  const float safe_dpi = (std::isfinite(dpi_scale) && dpi_scale > 0.1f)
+                             ? std::clamp(dpi_scale, 0.5f, 4.0f)
+                             : 1.0f;
+  const float safe_user = (std::isfinite(user_scale) && user_scale > 0.1f)
+                              ? std::clamp(user_scale, 0.5f, 2.5f)
+                              : 1.0f;
+  float auto_factor = 1.0f;
+  // When OS DPI scaling isn't already >= 1.5x (e.g., unscaled external 4K or
+  // QHD/ultrawide displays), gently scale up UI elements so text and controls
+  // stay comfortable to read across monitors.
+  if (std::isfinite(viewport_width) && std::isfinite(viewport_height) &&
+      viewport_width > 0.0f && viewport_height > 0.0f && safe_dpi < 1.5f) {
+    if (viewport_width >= 3200.0f && viewport_height >= 1800.0f) {
+      auto_factor = std::max(1.0f, 1.35f / safe_dpi);
+    } else if (viewport_width >= 2400.0f && viewport_height >= 1300.0f) {
+      auto_factor = std::max(1.0f, 1.15f / safe_dpi);
+    }
+  }
+  return std::clamp(safe_user * auto_factor, ThemeManager::kMinInterfaceScale,
+                    ThemeManager::kMaxInterfaceScale);
+}
+
+bool LayoutHelpers::ShouldUseSplitLayout(float available_width, float em_size,
+                                         float split_threshold_em) {
+  const float safe_em =
+      (std::isfinite(em_size) && em_size >= 8.0f) ? em_size : 16.0f;
+  const float threshold =
+      (std::isfinite(split_threshold_em) && split_threshold_em > 0.0f)
+          ? split_threshold_em
+          : 42.0f;
+  return std::isfinite(available_width) &&
+         available_width >= threshold * safe_em;
+}
+
+float LayoutHelpers::ComputeMasterPaneWidth(float available_width,
+                                            float em_size, float ratio,
+                                            float min_em, float max_em,
+                                            float split_threshold_em) {
+  if (!ShouldUseSplitLayout(available_width, em_size, split_threshold_em)) {
+    return 0.0f;
+  }
+  const float safe_em =
+      (std::isfinite(em_size) && em_size >= 8.0f) ? em_size : 16.0f;
+  const float safe_ratio =
+      std::isfinite(ratio) ? std::clamp(ratio, 0.15f, 0.65f) : 0.34f;
+  const float min_w = std::max(1.0f, min_em) * safe_em;
+  const float max_w = std::max(min_w, max_em * safe_em);
+  return std::clamp(available_width * safe_ratio, min_w, max_w);
+}
+
+int LayoutHelpers::ComputeResponsiveColumns(float available_width,
+                                            float min_item_width, float spacing,
+                                            int max_columns) {
+  const int safe_max = std::max(1, max_columns);
+  if (!std::isfinite(available_width) || available_width <= 0.0f ||
+      !std::isfinite(min_item_width) || min_item_width <= 0.0f) {
+    return 1;
+  }
+  const float safe_spacing =
+      (std::isfinite(spacing) && spacing >= 0.0f) ? spacing : 0.0f;
+  const int cols = static_cast<int>((available_width + safe_spacing) /
+                                    (min_item_width + safe_spacing));
+  return std::clamp(cols, 1, safe_max);
+}
+
 // Input field helpers
 bool LayoutHelpers::AutoSizedInputField(const char* label, char* buf,
                                         size_t buf_size,
@@ -495,7 +631,7 @@ void LayoutHelpers::SectionHeader(const char* label) {
 }
 
 void LayoutHelpers::HelpMarker(const char* desc) {
-  ImGui::TextDisabled("(?)");
+  TextMutedUnformatted("(?)");
   if (ImGui::BeginItemTooltip()) {
     TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
     ImGui::TextUnformatted(desc);

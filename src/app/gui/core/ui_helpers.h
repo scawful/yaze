@@ -74,6 +74,12 @@ void ThemedText(const char* text, SemanticColor color);
 // Render formatted text with a SemanticColor from the current theme.
 void ThemedTextF(SemanticColor color, const char* fmt, ...) IM_FMTARGS(2);
 
+// Render muted secondary text using theme.text_secondary (>= 5:1 contrast).
+// Prefer these over ImGui::TextDisabled for hints, subtitles, and metadata.
+void TextMuted(const char* fmt, ...) IM_FMTARGS(1);
+void TextMutedUnformatted(const char* text);
+void TextMutedWrapped(const char* fmt, ...) IM_FMTARGS(1);
+
 // ============================================================================
 // Button Color Sets
 // ============================================================================
@@ -154,8 +160,9 @@ void HelpMarker(const char* desc);
 // Separator with text
 void SeparatorText(const char* label);
 
-// Status badge (pill-shaped colored label)
-void StatusBadge(const char* text, ButtonType type = ButtonType::Default);
+// Status badge (tinted pill with Material icon + guaranteed-contrast text)
+void StatusBadge(const char* text, ButtonType type = ButtonType::Default,
+                 const char* icon = nullptr);
 
 // ============================================================================
 // Editor-Specific Patterns

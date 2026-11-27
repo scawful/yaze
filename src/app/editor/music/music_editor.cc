@@ -907,7 +907,8 @@ void MusicEditor::DrawSongTrackerWindow(int song_index) {
   }
 
   // Keyboard shortcuts (when window is focused)
-  if (can_play && gui::EditorKeyGuard::CanProcessShortcuts()) {
+  if (can_play && gui::EditorKeyGuard::CanProcessShortcuts() &&
+      !gui::EditorKeyGuard::IsModifierHeld()) {
     // Focused-window shortcuts remain as fallbacks; also registered with ShortcutManager.
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
       TogglePlayPause();

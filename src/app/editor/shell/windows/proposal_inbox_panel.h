@@ -7,6 +7,7 @@
 #include <future>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -78,7 +79,7 @@ class ProposalInboxPanel : public WindowContent {
   void StartBoardFetch(bool force);
   core::ProposalQueueEntryHealth HealthFor(const ReviewRow& row) const;
   void DrawRow(const ReviewRow& row);
-  void DrawDetails(const ReviewRow& row);
+  void DrawDetails(const ReviewRow& row, bool compact = false);
   void DrawChanges(const ReviewRow& row);
   void DrawBoardStatus();
   bool MatchesFilter(const ReviewRow& row) const;
@@ -140,7 +141,9 @@ class ProposalInboxPanel : public WindowContent {
   std::string board_error_;
   bool board_offline_ = false;
   bool board_refresh_requested_ = false;
-  std::string note_, note_owner_;
+  std::string note_, note_owner_, note_sent_owner_;
+  std::unordered_map<std::string, std::string> note_drafts_;
+  int narrow_tab_ = 1;  // 0 = Queue, 1 = Review
   bool group_open_[5] = {true, false, false, false, false};
   std::string active_rom_sha256_;
   std::string selected_kind_, selected_id_, search_, load_error_, action_error_;
