@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "absl/status/status.h"
@@ -13,13 +14,32 @@
 
 namespace yaze::zelda3 {
 
-inline constexpr int kLegacyDungeonRoomCount = 296;   // 0x128 (0x000-0x127)
-inline constexpr int kMaxExpandedDungeonRooms = 320;  // 0x140 (0x000-0x13F)
+inline constexpr int kLegacyDungeonRoomCount = 296;  // 0x128 (0x000-0x127)
+// OOSR v1 split tables cover rooms 0x128..0x13F (up to 320 rooms total).
+inline constexpr int kMaxOosrV1DungeonRooms = 320;  // 0x140 (0x000-0x13F)
+// OOSR v2 adds a second split-table set for rooms 0x140..0x14F.
+inline constexpr int kOosrV2RoomBase = 0x140;
+inline constexpr int kOosrV2ExtraRoomCount = 16;
+inline constexpr int kMaxOosrV2DungeonRooms = 336;  // 0x150 (0x000-0x14F)
+// Largest room ID space any supported layout can resolve. Fixed per-room
+// arrays sized from this constant hold every OOSR v1 and v2 room.
+inline constexpr int kMaxExpandedDungeonRooms = kMaxOosrV2DungeonRooms;
 inline constexpr uint32_t kExpandedRoomMetadataPc = 0x07FE80;
 inline constexpr size_t kExpandedRoomMetadataSize = 32;
 inline constexpr uint16_t kExpandedRoomMetadataVersion = 1;
+inline constexpr uint16_t kExpandedRoomMetadataVersionV2 = 2;
 inline constexpr uint32_t kLegacyMessagesIdDungeonPc = 0x3F61D;
 inline constexpr uint8_t kSpritePointerTableBank = 0x09;
+
+// Canonical OOSR v2 table addresses (Dungeons/expanded_rooms.asm). The v2
+// loaders hard-code these, so the descriptor must match them exactly.
+inline constexpr uint32_t kOosrV1SpritePointersSnes = 0x09EABC;
+inline constexpr uint32_t kOosrV1MessageIdsSnes = 0x0FFEA0;
+inline constexpr uint32_t kOosrV2HeaderPointersSnes = 0x22FE00;  // 16 x 16-bit
+inline constexpr uint32_t kOosrV2ObjectPointersSnes = 0x22FE20;  // 16 x 24-bit
+inline constexpr uint32_t kOosrV2DoorPointersSnes = 0x22FE50;    // 16 x 24-bit
+inline constexpr uint32_t kOosrV2SpritePointersSnes = 0x09EC00;  // 16 x 16-bit
+inline constexpr uint32_t kOosrV2MessageIdsSnes = 0x0FFEF0;      // 16 x 16-bit
 
 // Four-byte expanded dungeon room descriptor signature at PC 0x07FE80.
 inline constexpr std::array<uint8_t, 4> kExpandedRoomMetadataMagic = {
@@ -31,26 +51,74 @@ enum class DungeonRoomLayoutKind { kLegacy, kExpanded };
 // Vanilla / unexpanded ROMs default to kLegacy (296 rooms, 0x000-0x127).
 // When the 32-byte metadata block at PC 0x07FE80 is present, malformed headers
 // or out-of-range table spans fail closed rather than silently dropping rooms.
+//
+// OOSR v1 (version 1, 296..320 rooms) stores rooms 0x128.. in one extended
+// sprite/message table pair. OOSR v2 (version 2, 296..336 rooms) keeps those
+// v1 tables for 0x128..0x13F and adds a separate header/object/door/sprite/
+// message table set for 0x140..0x14F; those rooms are never contiguous with
+// the vanilla pointer tables.
 struct DungeonRoomLayout {
   DungeonRoomLayoutKind kind = DungeonRoomLayoutKind::kLegacy;
+  // Descriptor schema version; zero for vanilla / unexpanded ROMs.
+  uint16_t version = 0;
   int room_count = kLegacyDungeonRoomCount;
   // Optional active regular dungeon entrance limit encoded at +0x10; zero
   // leaves the layout's default entrance count active.
   int regular_entrance_count = 0;
+  // v1 split tables for rooms 0x128..min(room_count, 0x140)-1.
   uint32_t extended_sprite_pointer_snes = 0;
   uint32_t extended_sprite_pointer_pc = 0;
   uint32_t extended_message_table_snes = 0;
   uint32_t extended_message_table_pc = 0;
+  // v2 split tables for rooms 0x140..room_count-1 (zero unless version 2 and
+  // room_count > 0x140). All v2 tables are indexed by (room - 0x140).
+  uint32_t v2_header_pointer_snes = 0;
+  uint32_t v2_header_pointer_pc = 0;
+  uint32_t v2_object_pointer_snes = 0;
+  uint32_t v2_object_pointer_pc = 0;
+  uint32_t v2_door_pointer_snes = 0;
+  uint32_t v2_door_pointer_pc = 0;
+  uint32_t v2_sprite_pointer_snes = 0;
+  uint32_t v2_sprite_pointer_pc = 0;
+  uint32_t v2_message_table_snes = 0;
+  uint32_t v2_message_table_pc = 0;
 
   bool is_expanded() const { return kind == DungeonRoomLayoutKind::kExpanded; }
   bool contains_room(int room_id) const {
     return room_id >= 0 && room_id < room_count;
   }
+  // Rooms served by the v1 extended sprite/message tables (0x128..0x13F).
+  // Sizes `extended_sprite_pointer_*` / `extended_message_table_*`.
   int extra_room_count() const {
+    const int v1_end = std::min(room_count, kMaxOosrV1DungeonRooms);
+    return v1_end > kLegacyDungeonRoomCount ? v1_end - kLegacyDungeonRoomCount
+                                            : 0;
+  }
+  // Rooms beyond the vanilla table, regardless of which table set serves them.
+  int total_extra_room_count() const {
     return room_count > kLegacyDungeonRoomCount
                ? room_count - kLegacyDungeonRoomCount
                : 0;
   }
+  // Rooms served by the v2 split tables (0x140..0x14F).
+  int v2_room_count() const {
+    return version >= kExpandedRoomMetadataVersionV2 &&
+                   room_count > kOosrV2RoomBase
+               ? room_count - kOosrV2RoomBase
+               : 0;
+  }
+  bool has_v2_tables() const { return v2_room_count() > 0; }
+  // True when `room_id` is addressed through the v2 split tables.
+  bool uses_v2_tables(int room_id) const {
+    return has_v2_tables() && room_id >= kOosrV2RoomBase &&
+           room_id < room_count;
+  }
+  // Pot-item pointers only exist for the contiguous 0x000..0x13F table.
+  int pot_item_room_count() const {
+    return std::min(room_count, kMaxOosrV1DungeonRooms);
+  }
+  // Contiguous vanilla-style object/door pointer tables hold 0x000..0x13F.
+  int contiguous_room_count() const { return pot_item_room_count(); }
 };
 
 struct RoomSpritePointerSlot {
@@ -138,15 +206,18 @@ inline absl::StatusOr<DungeonRoomLayout> ResolveDungeonRoomLayout(
 
   const uint16_t version =
       internal::ReadRoomLayoutLe16(data, kExpandedRoomMetadataPc + 0x04);
-  if (version != kExpandedRoomMetadataVersion) {
+  if (version != kExpandedRoomMetadataVersion &&
+      version != kExpandedRoomMetadataVersionV2) {
     return malformed("unsupported descriptor version");
   }
+  const bool is_v2 = version == kExpandedRoomMetadataVersionV2;
+  const int max_rooms = is_v2 ? kMaxOosrV2DungeonRooms : kMaxOosrV1DungeonRooms;
 
   const uint16_t room_count =
       internal::ReadRoomLayoutLe16(data, kExpandedRoomMetadataPc + 0x06);
-  if (room_count < kLegacyDungeonRoomCount ||
-      room_count > kMaxExpandedDungeonRooms) {
-    return malformed("room count outside supported range 296..320");
+  if (room_count < kLegacyDungeonRoomCount || room_count > max_rooms) {
+    return malformed(is_v2 ? "room count outside supported range 296..336"
+                           : "room count outside supported range 296..320");
   }
 
   const uint32_t ext_spr_ptr_snes =
@@ -160,12 +231,26 @@ inline absl::StatusOr<DungeonRoomLayout> ResolveDungeonRoomLayout(
   }
 
   layout.kind = DungeonRoomLayoutKind::kExpanded;
+  layout.version = version;
   layout.room_count = static_cast<int>(room_count);
   layout.regular_entrance_count = static_cast<int>(ext_ent_count);
 
-  const int extra_rooms = layout.extra_room_count();
-  if (extra_rooms > 0) {
-    const size_t table_bytes = static_cast<size_t>(extra_rooms) * 2u;
+  struct Span {
+    uint32_t pc = 0;
+    uint32_t size = 0;
+  };
+  std::array<Span, 8> spans{};
+  size_t span_count = 0;
+  spans[span_count++] = {static_cast<uint32_t>(kExpandedRoomMetadataPc),
+                         static_cast<uint32_t>(kExpandedRoomMetadataSize)};
+
+  const int v1_rooms = layout.extra_room_count();
+  if (v1_rooms > 0) {
+    const size_t table_bytes = static_cast<size_t>(v1_rooms) * 2u;
+    if (is_v2 && (ext_spr_ptr_snes != kOosrV1SpritePointersSnes ||
+                  ext_msg_tbl_snes != kOosrV1MessageIdsSnes)) {
+      return malformed("v1 split-table pointers do not match OOSR v2 layout");
+    }
     uint32_t spr_pc = 0;
     if (((ext_spr_ptr_snes >> 16) & 0x7Fu) != kSpritePointerTableBank ||
         !internal::TryResolveRoomLayoutLoRomSpan(data, ext_spr_ptr_snes,
@@ -177,21 +262,78 @@ inline absl::StatusOr<DungeonRoomLayout> ResolveDungeonRoomLayout(
                                                  table_bytes, &msg_pc)) {
       return malformed("extended message ID table invalid");
     }
-    if (internal::RoomLayoutRangesOverlap(
-            spr_pc, static_cast<uint32_t>(table_bytes), kExpandedRoomMetadataPc,
-            static_cast<uint32_t>(kExpandedRoomMetadataSize)) ||
-        internal::RoomLayoutRangesOverlap(
-            msg_pc, static_cast<uint32_t>(table_bytes), kExpandedRoomMetadataPc,
-            static_cast<uint32_t>(kExpandedRoomMetadataSize)) ||
-        internal::RoomLayoutRangesOverlap(
-            spr_pc, static_cast<uint32_t>(table_bytes), msg_pc,
-            static_cast<uint32_t>(table_bytes))) {
-      return malformed("extended table spans overlap descriptor metadata");
-    }
     layout.extended_sprite_pointer_snes = ext_spr_ptr_snes;
     layout.extended_sprite_pointer_pc = spr_pc;
     layout.extended_message_table_snes = ext_msg_tbl_snes;
     layout.extended_message_table_pc = msg_pc;
+    spans[span_count++] = {spr_pc, static_cast<uint32_t>(table_bytes)};
+    spans[span_count++] = {msg_pc, static_cast<uint32_t>(table_bytes)};
+  }
+
+  if (layout.has_v2_tables()) {
+    const uint16_t ext2_base =
+        internal::ReadRoomLayoutLe16(data, kExpandedRoomMetadataPc + 0x12);
+    if (ext2_base != kOosrV2RoomBase) {
+      return malformed("v2 room base is not 0x0140");
+    }
+    const uint32_t hdr_snes =
+        internal::ReadRoomLayoutLe32(data, kExpandedRoomMetadataPc + 0x14);
+    const uint32_t spr_snes =
+        internal::ReadRoomLayoutLe32(data, kExpandedRoomMetadataPc + 0x18);
+    const uint32_t msg_snes =
+        internal::ReadRoomLayoutLe32(data, kExpandedRoomMetadataPc + 0x1C);
+    if (hdr_snes != kOosrV2HeaderPointersSnes ||
+        spr_snes != kOosrV2SpritePointersSnes ||
+        msg_snes != kOosrV2MessageIdsSnes) {
+      return malformed("v2 split-table pointers do not match OOSR v2 layout");
+    }
+    // The v2 loaders index all five tables for the full 16-room window even
+    // when the descriptor's room count only enables a prefix of it.
+    constexpr uint32_t kHeaderBytes = kOosrV2ExtraRoomCount * 2u;
+    constexpr uint32_t kLongBytes = kOosrV2ExtraRoomCount * 3u;
+    constexpr uint32_t kWordBytes = kOosrV2ExtraRoomCount * 2u;
+    uint32_t hdr_pc = 0, obj_pc = 0, door_pc = 0, spr_pc = 0, msg_pc = 0;
+    if (!internal::TryResolveRoomLayoutLoRomSpan(
+            data, kOosrV2HeaderPointersSnes, kHeaderBytes, &hdr_pc) ||
+        !internal::TryResolveRoomLayoutLoRomSpan(
+            data, kOosrV2ObjectPointersSnes, kLongBytes, &obj_pc) ||
+        !internal::TryResolveRoomLayoutLoRomSpan(data, kOosrV2DoorPointersSnes,
+                                                 kLongBytes, &door_pc)) {
+      return malformed("v2 header/object/door pointer tables invalid");
+    }
+    if (((spr_snes >> 16) & 0x7Fu) != kSpritePointerTableBank ||
+        !internal::TryResolveRoomLayoutLoRomSpan(data, spr_snes, kWordBytes,
+                                                 &spr_pc)) {
+      return malformed("v2 sprite pointer table invalid");
+    }
+    if (!internal::TryResolveRoomLayoutLoRomSpan(data, msg_snes, kWordBytes,
+                                                 &msg_pc)) {
+      return malformed("v2 message ID table invalid");
+    }
+    layout.v2_header_pointer_snes = hdr_snes;
+    layout.v2_header_pointer_pc = hdr_pc;
+    layout.v2_object_pointer_snes = kOosrV2ObjectPointersSnes;
+    layout.v2_object_pointer_pc = obj_pc;
+    layout.v2_door_pointer_snes = kOosrV2DoorPointersSnes;
+    layout.v2_door_pointer_pc = door_pc;
+    layout.v2_sprite_pointer_snes = spr_snes;
+    layout.v2_sprite_pointer_pc = spr_pc;
+    layout.v2_message_table_snes = msg_snes;
+    layout.v2_message_table_pc = msg_pc;
+    spans[span_count++] = {hdr_pc, kHeaderBytes};
+    spans[span_count++] = {obj_pc, kLongBytes};
+    spans[span_count++] = {door_pc, kLongBytes};
+    spans[span_count++] = {spr_pc, kWordBytes};
+    spans[span_count++] = {msg_pc, kWordBytes};
+  }
+
+  for (size_t i = 0; i < span_count; ++i) {
+    for (size_t j = i + 1; j < span_count; ++j) {
+      if (internal::RoomLayoutRangesOverlap(spans[i].pc, spans[i].size,
+                                            spans[j].pc, spans[j].size)) {
+        return malformed("extended table spans overlap descriptor metadata");
+      }
+    }
   }
 
   return layout;
@@ -204,6 +346,37 @@ inline int ResolveRoomCount(std::span<const uint8_t> data) {
 
 inline bool IsValidDungeonRoomId(std::span<const uint8_t> data, int room_id) {
   return room_id >= 0 && room_id < ResolveRoomCount(data);
+}
+
+// PC address of the 16-bit Bank-$22 header pointer, 24-bit object pointer or
+// 24-bit door pointer slot for a room served by the OOSR v2 split tables.
+// Returns nullopt for rooms below 0x140 or for layouts without v2 tables; those
+// rooms use the vanilla-style contiguous tables.
+inline std::optional<uint32_t> ResolveV2RoomHeaderSlotPc(
+    const DungeonRoomLayout& layout, int room_id) {
+  if (!layout.uses_v2_tables(room_id)) {
+    return std::nullopt;
+  }
+  return layout.v2_header_pointer_pc +
+         static_cast<uint32_t>(room_id - kOosrV2RoomBase) * 2u;
+}
+
+inline std::optional<uint32_t> ResolveV2RoomObjectSlotPc(
+    const DungeonRoomLayout& layout, int room_id) {
+  if (!layout.uses_v2_tables(room_id)) {
+    return std::nullopt;
+  }
+  return layout.v2_object_pointer_pc +
+         static_cast<uint32_t>(room_id - kOosrV2RoomBase) * 3u;
+}
+
+inline std::optional<uint32_t> ResolveV2RoomDoorSlotPc(
+    const DungeonRoomLayout& layout, int room_id) {
+  if (!layout.uses_v2_tables(room_id)) {
+    return std::nullopt;
+  }
+  return layout.v2_door_pointer_pc +
+         static_cast<uint32_t>(room_id - kOosrV2RoomBase) * 3u;
 }
 
 inline absl::StatusOr<uint32_t> ResolveRoomMessageIdPc(
@@ -224,13 +397,22 @@ inline absl::StatusOr<uint32_t> ResolveRoomMessageIdPc(
   if (!layout.ok()) {
     return layout.status();
   }
-  if (!layout->is_expanded() || room_id >= layout->room_count ||
-      layout->extended_message_table_pc == 0) {
+  if (!layout->is_expanded() || room_id >= layout->room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
-  const uint64_t msg_pc =
-      static_cast<uint64_t>(layout->extended_message_table_pc) +
-      static_cast<uint64_t>(room_id - kLegacyDungeonRoomCount) * 2u;
+  uint64_t table_pc = 0;
+  uint64_t index = 0;
+  if (layout->uses_v2_tables(room_id)) {
+    table_pc = layout->v2_message_table_pc;
+    index = static_cast<uint64_t>(room_id - kOosrV2RoomBase);
+  } else {
+    table_pc = layout->extended_message_table_pc;
+    index = static_cast<uint64_t>(room_id - kLegacyDungeonRoomCount);
+  }
+  if (table_pc == 0) {
+    return absl::OutOfRangeError("Room ID out of range");
+  }
+  const uint64_t msg_pc = table_pc + index * 2u;
   if (msg_pc + 2u > rom_data.size()) {
     return absl::OutOfRangeError("Extended message ID address out of range");
   }
@@ -259,18 +441,29 @@ inline absl::StatusOr<RoomSpritePointerSlot> ResolveRoomSpritePointerSlot(
   if (!layout.ok()) {
     return layout.status();
   }
-  if (!layout->is_expanded() || room_id >= layout->room_count ||
-      layout->extended_sprite_pointer_pc == 0) {
+  if (!layout->is_expanded() || room_id >= layout->room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
-  const uint64_t slot_pc =
-      static_cast<uint64_t>(layout->extended_sprite_pointer_pc) +
-      static_cast<uint64_t>(room_id - kLegacyDungeonRoomCount) * 2u;
+  uint64_t table_pc = 0;
+  uint64_t index = 0;
+  uint32_t table_snes = 0;
+  if (layout->uses_v2_tables(room_id)) {
+    table_pc = layout->v2_sprite_pointer_pc;
+    table_snes = layout->v2_sprite_pointer_snes;
+    index = static_cast<uint64_t>(room_id - kOosrV2RoomBase);
+  } else {
+    table_pc = layout->extended_sprite_pointer_pc;
+    table_snes = layout->extended_sprite_pointer_snes;
+    index = static_cast<uint64_t>(room_id - kLegacyDungeonRoomCount);
+  }
+  if (table_pc == 0) {
+    return absl::OutOfRangeError("Room ID out of range");
+  }
+  const uint64_t slot_pc = table_pc + index * 2u;
   if (slot_pc + 2u > rom_data.size()) {
     return absl::OutOfRangeError("Extended sprite pointer slot out of range");
   }
-  const uint8_t bank = static_cast<uint8_t>(
-      (layout->extended_sprite_pointer_snes >> 16) & 0x7Fu);
+  const uint8_t bank = static_cast<uint8_t>((table_snes >> 16) & 0x7Fu);
   return RoomSpritePointerSlot{static_cast<uint32_t>(slot_pc), bank};
 }
 

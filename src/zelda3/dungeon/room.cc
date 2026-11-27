@@ -49,6 +49,15 @@ namespace zelda3 {
 
 namespace {
 
+// Rooms 0x000..0x13F share vanilla-style contiguous object/door/pot/custom
+// collision pointer tables. OOSR v2 rooms 0x140..0x14F live in separate split
+// tables, so a contiguous table must never be indexed past this count.
+int ContiguousRoomPointerCount(const std::vector<uint8_t>& rom_data) {
+  const auto layout = ResolveDungeonRoomLayout(rom_data);
+  return layout.ok() ? layout->contiguous_room_count()
+                     : kLegacyDungeonRoomCount;
+}
+
 constexpr uint8_t kKeyDropSpriteId = 0xE4;
 constexpr uint8_t kSmallKeyDropYAndFlags = 0xFE;
 constexpr uint8_t kBigKeyDropYAndFlags = 0xFD;
@@ -509,7 +518,7 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
           "D4 water room objects require an explicit runtime water state");
     }
   }
-  const int room_count = ResolveRoomCount(rom_data);
+  const int room_count = ContiguousRoomPointerCount(rom_data);
   if ((table_snes & 0xFFFF) < 0x8000 || ((table_snes >> 16) & 0x7F) >= 0x7E ||
       (table_snes & 0xFFFF) + room_count * 3 > 0x10000) {
     return absl::FailedPreconditionError(
@@ -530,7 +539,17 @@ uint32_t ReadRoomObjectAddressSnes(const std::vector<uint8_t>& rom_data,
   if (room_id < 0 || room_id >= room_count) {
     return 0;
   }
-  const int ptr_off = table_pc + (room_id * 3);
+  int ptr_off = table_pc + (room_id * 3);
+  if (room_id >= kMaxOosrV1DungeonRooms) {
+    // OOSR v2 rooms use the split object table, not the contiguous one.
+    const auto layout = ResolveDungeonRoomLayout(rom_data);
+    const auto slot = layout.ok() ? ResolveV2RoomObjectSlotPc(*layout, room_id)
+                                  : std::nullopt;
+    if (!slot.has_value()) {
+      return 0;
+    }
+    ptr_off = static_cast<int>(*slot);
+  }
   if (ptr_off < 0 || ptr_off + 2 >= static_cast<int>(rom_data.size())) {
     return 0;
   }
@@ -632,12 +651,17 @@ absl::StatusOr<PhysicalStreamInfo> GetSpriteStreamInfo(
   }
   int hard_end =
       std::min(static_cast<int>(rom_data.size()), kSpritesDataEndExclusive);
-  if (room_layout.is_expanded() && room_layout.extra_room_count() > 0 &&
-      addresses[room_id] >= 0) {
-    const int ext_spr_pc =
-        static_cast<int>(room_layout.extended_sprite_pointer_pc);
-    if (ext_spr_pc > addresses[room_id] && ext_spr_pc < hard_end) {
-      hard_end = ext_spr_pc;
+  if (room_layout.is_expanded() && addresses[room_id] >= 0) {
+    const uint32_t split_tables[] = {
+        room_layout.extra_room_count() > 0
+            ? room_layout.extended_sprite_pointer_pc
+            : 0u,
+        room_layout.has_v2_tables() ? room_layout.v2_sprite_pointer_pc : 0u};
+    for (const uint32_t table_pc_u32 : split_tables) {
+      const int ext_spr_pc = static_cast<int>(table_pc_u32);
+      if (ext_spr_pc > addresses[room_id] && ext_spr_pc < hard_end) {
+        hard_end = ext_spr_pc;
+      }
     }
   }
   PhysicalStreamInfo info = AnalyzePhysicalStream(addresses, room_id, hard_end);
@@ -836,11 +860,12 @@ Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
       return room;
     // OOSR2_LoadHeaderPtr replaces the operand at $01:B5DC with a JSL.
     // For the original rooms it still loads a Bank-$22 word at $22:8000,X.
-    const uint16_t word =
-        internal::ReadRoomLayoutLe16(bytes, 0x110000 + 2 * room_id);
+    // Rooms 0x140..0x14F use the split table at $22:FE00; every other room
+    // indexes the contiguous Bank-$22 table.
+    const uint16_t word = internal::ReadRoomLayoutLe16(
+        bytes, Oosr2RoomInspection::HeaderSlot(room_id));
     uint32_t pc;
-    if (room_id >= kLegacyDungeonRoomCount ||
-        !internal::TryResolveRoomLayoutLoRomSpan(bytes, 0x220000u | word, 14,
+    if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, 0x220000u | word, 14,
                                                  &pc))
       return room;
     header_location = pc;
@@ -2400,7 +2425,10 @@ void Room::LoadObjects() {
   // Load custom collision map if present, unless unsaved edits already exist
   // (e.g. from a multi-room collision import before the room was first opened).
   if (!custom_collision_dirty_) {
-    if (auto res = LoadCustomCollisionMap(rom_, room_id_); res.ok()) {
+    // Custom collision pointers only cover the contiguous 0x000..0x13F rooms.
+    if (room_id_ >= ContiguousRoomPointerCount(rom_->vector())) {
+      custom_collision_dirty_ = false;
+    } else if (auto res = LoadCustomCollisionMap(rom_, room_id_); res.ok()) {
       custom_collision_ = std::move(res.value());
     }
     custom_collision_dirty_ = false;
@@ -2432,7 +2460,10 @@ void Room::LoadObjectsFromEncodedStream(
                         static_cast<int>(encoded_stream.size()), 2);
 
   if (!custom_collision_dirty_) {
-    if (auto res = LoadCustomCollisionMap(rom_, room_id_); res.ok()) {
+    // Custom collision pointers only cover the contiguous 0x000..0x13F rooms.
+    if (room_id_ >= ContiguousRoomPointerCount(rom_->vector())) {
+      custom_collision_dirty_ = false;
+    } else if (auto res = LoadCustomCollisionMap(rom_, room_id_); res.ok()) {
       custom_collision_ = std::move(res.value());
     }
     custom_collision_dirty_ = false;
@@ -2741,8 +2772,18 @@ int FindMaxUsedSpriteAddressInData(const std::vector<uint8_t>& rom_data) {
     ext_spr_table_end =
         ext_spr_table_begin + (room_layout->extra_room_count() * 2);
   }
+  int v2_spr_table_begin = -1;
+  int v2_spr_table_end = -1;
+  if (room_layout.ok() && room_layout->has_v2_tables()) {
+    v2_spr_table_begin = static_cast<int>(room_layout->v2_sprite_pointer_pc);
+    v2_spr_table_end = v2_spr_table_begin + (room_layout->v2_room_count() * 2);
+  }
   const auto in_pointer_table = [&](int addr) {
     if (addr >= sprite_pointer && addr < sprite_table_end) {
+      return true;
+    }
+    if (v2_spr_table_begin >= 0 && addr >= v2_spr_table_begin &&
+        addr < v2_spr_table_end) {
       return true;
     }
     return ext_spr_table_begin >= 0 && addr >= ext_spr_table_begin &&
@@ -2753,6 +2794,10 @@ int FindMaxUsedSpriteAddressInData(const std::vector<uint8_t>& rom_data) {
   if (ext_spr_table_begin >= kSpritesDataEmptyRoom &&
       ext_spr_table_begin < hard_end) {
     max_used = std::max(max_used, std::min(hard_end, ext_spr_table_end));
+  }
+  if (v2_spr_table_begin >= kSpritesDataEmptyRoom &&
+      v2_spr_table_begin < hard_end) {
+    max_used = std::max(max_used, std::min(hard_end, v2_spr_table_end));
   }
   std::unordered_set<int> visited_addresses;
   for (int room_id = 0; room_id < room_count; ++room_id) {
@@ -2812,8 +2857,18 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
     ext_spr_table_end =
         ext_spr_table_begin + (room_layout.extra_room_count() * 2);
   }
+  int v2_spr_table_begin = -1;
+  int v2_spr_table_end = -1;
+  if (room_layout.has_v2_tables()) {
+    v2_spr_table_begin = static_cast<int>(room_layout.v2_sprite_pointer_pc);
+    v2_spr_table_end = v2_spr_table_begin + (room_layout.v2_room_count() * 2);
+  }
   const auto in_pointer_table = [&](int addr) {
     if (addr >= sprite_pointer && addr < sprite_table_end) {
+      return true;
+    }
+    if (v2_spr_table_begin >= 0 && addr >= v2_spr_table_begin &&
+        addr < v2_spr_table_end) {
       return true;
     }
     return ext_spr_table_begin >= 0 && addr >= ext_spr_table_begin &&
@@ -3086,7 +3141,17 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
   if (door_list_offset < 0) {
     return absl::FailedPreconditionError("Invalid encoded door list offset");
   }
-  const int door_pointer_slot = kDoorPointers + (room_id_ * 3);
+  int door_pointer_slot = kDoorPointers + (room_id_ * 3);
+  if (room_id_ >= kMaxOosrV1DungeonRooms) {
+    const auto door_layout = ResolveDungeonRoomLayout(rom_data);
+    const auto v2_door_slot =
+        door_layout.ok() ? ResolveV2RoomDoorSlotPc(*door_layout, room_id_)
+                         : std::nullopt;
+    if (!v2_door_slot.has_value()) {
+      return absl::OutOfRangeError("Door pointer slot is out of range");
+    }
+    door_pointer_slot = static_cast<int>(*v2_door_slot);
+  }
   if (door_pointer_slot < 0 ||
       door_pointer_slot + 2 >= static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Door pointer slot is out of range");
@@ -4590,7 +4655,9 @@ absl::Status SaveAllCollisionImpl(Rom* rom, int room_count,
   // dropping user-authored collision changes on ROMs that don't support the
   // expanded collision bank.
   const auto& rom_data = rom->vector();
-  const int max_room_count = ResolveRoomCount(rom_data);
+  // The custom collision pointer table is contiguous and holds 0x000..0x13F;
+  // OOSR v2 rooms have no slot in it.
+  const int max_room_count = ContiguousRoomPointerCount(rom_data);
   const int ptrs_size = max_room_count * 3;
   const bool has_ptr_table =
       HasCustomCollisionPointerTable(rom_data.size(), max_room_count);
@@ -4632,6 +4699,13 @@ absl::Status SaveAllCollisionImpl(Rom* rom, int room_count,
   yaze::rom::ScopedWriteFence scope(rom, &fence);
 
   const int room_limit = std::min(room_count, max_room_count);
+  for (int room_id = room_limit; room_id < room_count; ++room_id) {
+    const Room* room = room_lookup(room_id);
+    if (room != nullptr && room->custom_collision_dirty()) {
+      return absl::FailedPreconditionError(
+          "Custom collision pointer table has no slot for this room");
+    }
+  }
   for (int room_id = 0; room_id < room_limit; ++room_id) {
     const Room* room = room_lookup(room_id);
     if (room == nullptr || !room->custom_collision_dirty()) {
@@ -4703,7 +4777,7 @@ bool IsVanillaRoomItemsDataBank(uint8_t data_bank) {
 // offset outside the ROM image.
 int ReadRoomPotItemAddressPc(const std::vector<uint8_t>& rom_data, int room_id,
                              uint8_t data_bank) {
-  if (room_id < 0 || room_id >= ResolveRoomCount(rom_data)) {
+  if (room_id < 0 || room_id >= ContiguousRoomPointerCount(rom_data)) {
     return -1;
   }
   if (!IsRoomItemsDataBankReadable(data_bank)) {
@@ -4726,7 +4800,7 @@ int ReadRoomPotItemAddressPc(const std::vector<uint8_t>& rom_data, int room_id,
 
 absl::StatusOr<PhysicalStreamInfo> GetPotItemStreamInfo(
     const std::vector<uint8_t>& rom_data, int room_id) {
-  const int max_room_count = ResolveRoomCount(rom_data);
+  const int max_room_count = ContiguousRoomPointerCount(rom_data);
   if (kRoomItemsPointers + (max_room_count * 2) >
       static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Room items pointer table out of range");
@@ -4786,7 +4860,8 @@ absl::StatusOr<std::vector<DungeonStreamWrite>> PlanNativePotItemWrites(
   if (replacements.empty())
     return writes;
   ASSIGN_OR_RETURN(const auto rooms, ResolveDungeonRoomLayout(rom.vector()));
-  const uint32_t count = static_cast<uint32_t>(rooms.room_count);
+  // Pot-item pointers never cover the OOSR v2 split rooms (0x140..0x14F).
+  const uint32_t count = static_cast<uint32_t>(rooms.pot_item_room_count());
   const uint8_t bank = ResolveRoomItemsDataBank(rom.vector());
   const uint32_t bank_begin = SnesToPc((bank << 16) | 0x8000);
   const uint32_t bank_end = bank_begin + 0x8000;
@@ -4899,7 +4974,7 @@ absl::Status SaveAllPotItemsImpl(
     return absl::InvalidArgumentError("ROM not loaded");
   }
   const auto& rom_data = rom->vector();
-  const int max_room_count = ResolveRoomCount(rom_data);
+  const int max_room_count = ContiguousRoomPointerCount(rom_data);
   if (kRoomItemsPointers + (max_room_count * 2) >
       static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Room items pointer table out of range");
@@ -5167,6 +5242,13 @@ void Room::LoadPotItems() {
   //     - 2 bytes: position word (Y_hi, X_lo encoding)
   //     - 1 byte: item type
   //   - Terminated by 0xFFFF position word
+
+  // OOSR v2 split rooms (0x140..0x14F) have no pot-item pointers: the game
+  // hook resolves them to an empty list, so never index past the table.
+  if (room_id_ < 0 || room_id_ >= ContiguousRoomPointerCount(rom_data)) {
+    pot_items_loaded_ = true;
+    return;
+  }
 
   int table_addr = kRoomItemsPointers;  // PC 0xDB69
 
