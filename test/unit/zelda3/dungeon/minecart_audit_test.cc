@@ -695,5 +695,47 @@ TEST(MinecartAuditTopologyTest,
   EXPECT_TRUE(report.rooms[0].findings.empty());
 }
 
+TEST(MinecartAuditTopologyTest,
+     StyleHygieneWarningsFlagCrowdedParallelWindyAndDuplicateWithOptOut) {
+  MinecartRoomInput room;
+  room.room_id = 0x89;
+
+  // Two parallel horizontal tracks at y=40 (40..41) and y=44 (44..45) -> clear
+  // gap = 2 Tile8 (< 6 recommended) => crowded_parallel_rails.
+  for (int x = 10; x <= 20; x += 2) {
+    AddTrack31(room, x, 40, 7);
+    AddTrack31(room, x, 44, 7);
+  }
+  // Exact duplicate track object at (10,40) => duplicate_track_object.
+  AddTrack31(room, 10, 40, 7);
+
+  // Add 7 corner tiles to exceed bend threshold (>6) => excessive_track_windiness.
+  for (int i = 0; i < 7; ++i) {
+    SetTile(room, 30 + i * 2, 10, 0xB2);
+  }
+  SetTile(room, 10, 40, 0xB9);
+  SetTile(room, 20, 40, 0xBA);
+  SetTile(room, 10, 44, 0xB9);
+  SetTile(room, 20, 44, 0xBA);
+
+  const auto report = AuditMinecartRoomInputs({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  EXPECT_EQ(report.rooms[0].min_parallel_rail_gap, 2);
+  EXPECT_GE(report.rooms[0].track_bend_count, 7);
+  EXPECT_EQ(CountFindings(report.rooms[0], "crowded_parallel_rails"), 1);
+  EXPECT_EQ(CountFindings(report.rooms[0], "duplicate_track_object"), 1);
+  EXPECT_EQ(CountFindings(report.rooms[0], "excessive_track_windiness"), 1);
+
+  // Opt-out disables style warnings while preserving telemetry.
+  MinecartAuditOptions opts;
+  opts.include_style_warnings = false;
+  const auto opt_out = AuditMinecartRoomInputs({room}, opts);
+  EXPECT_EQ(opt_out.rooms[0].min_parallel_rail_gap, 2);
+  EXPECT_GE(opt_out.rooms[0].track_bend_count, 7);
+  EXPECT_EQ(CountFindings(opt_out.rooms[0], "crowded_parallel_rails"), 0);
+  EXPECT_EQ(CountFindings(opt_out.rooms[0], "duplicate_track_object"), 0);
+  EXPECT_EQ(CountFindings(opt_out.rooms[0], "excessive_track_windiness"), 0);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

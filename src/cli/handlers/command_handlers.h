@@ -57,6 +57,7 @@ class DungeonExportWaterFillJsonCommandHandler;
 class DungeonImportWaterFillJsonCommandHandler;
 class DungeonMinecartAuditCommandHandler;
 class DungeonMinecartMapCommandHandler;
+class DungeonPathAuditCommandHandler;
 class DungeonPlaceSpriteCommandHandler;
 class DungeonRemoveSpriteCommandHandler;
 class DungeonMoveSpriteCommandHandler;

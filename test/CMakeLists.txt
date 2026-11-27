@@ -836,6 +836,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dimension_service_test.cc
     unit/zelda3/dungeon/object_dimensions_test.cc
     unit/zelda3/dungeon/object_geometry_test.cc
+    unit/zelda3/dungeon/dungeon_path_audit_test.cc
     unit/zelda3/dungeon/minecart_audit_test.cc
     unit/zelda3/dungeon/track_collision_generator_test.cc
     unit/zelda3/dungeon/room_layer_manager_test.cc

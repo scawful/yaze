@@ -58,6 +58,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonGetPaletteCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMinecartAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMinecartMapCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonPathAuditCommandHandler>());
 
   // Overworld commands
   handlers.push_back(std::make_unique<OverworldGetTileCommandHandler>());
