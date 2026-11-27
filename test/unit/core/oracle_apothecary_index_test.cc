@@ -85,6 +85,12 @@ Rom BuildSyntheticTestRom() {
   data[kEmptyRoomPc] = 0x00;
   data[kEmptyRoomPc + 1] = 0xFF;
 
+  // Each vanilla light-world screen owns its sprite list. Dark-world screens
+  // share this parent table and add their own world offset.
+  std::fill_n(data.begin() + zelda3::kOverworldScreenSize, 128, 1);
+  for (int map = 0; map < 64; ++map)
+    data[zelda3::kOverworldMapParentId + map] = map;
+
   auto write_word = [&](int pc, uint16_t val) {
     data[pc] = static_cast<uint8_t>(val & 0xFF);
     data[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
@@ -299,6 +305,35 @@ TEST(OracleApothecaryIndexTest, ScansNativeActorBankAndSplitLastRoom) {
   f.bytes[actors + 3] = 0xAC;
   ASSERT_TRUE(rom.LoadFromData(f.bytes).ok());
   EXPECT_FALSE(ScanRomPlacements(&rom).ok());
+}
+
+TEST(OracleApothecaryIndexTest, InspectsNightRosterOverriddenByBuild) {
+  test::native_overworld::NativeDirectoryFixture f;
+  f.SeedNativeSpritePrefix();
+  f.UpgradeToRevision4();
+  // The night roster on a compiled Oracle image can differ from the source
+  // identity saved for that same slot. Only the runtime bytes can be counted.
+  rom::NativeOverworldAuthoringMetadata metadata;
+  metadata.next_placement_id = 2;
+  metadata.placements = {
+      {1, rom::NativePlacementState::kBound,
+       rom::NativeAuthoringSpritePlacement{2, 0x1A, 0, {17, 6, 0x45}}}};
+  f.Word(f.Entry(18).pc_address + 2 * 0x1A, 0xCF03);
+  f.Word(0x1416B8 + 2 * 0x1A, 0xCF03);
+  const std::array<uint8_t, 4> roster = {17, 6, 0xCD, 0xFF};
+  std::copy(roster.begin(), roster.end(), f.bytes.begin() + 0x4CF03);
+  f.AddAuthoringMetadata(metadata);
+
+  Rom image;
+  ASSERT_TRUE(image.LoadFromData(f.bytes).ok());
+  auto model =
+      zelda3::Overworld::InspectEntities(&image, /*sprites_only=*/true);
+  ASSERT_TRUE(model.ok()) << model.status();
+  const auto& night = (*model)->sprites(2);
+  ASSERT_EQ(night.size(), 1u);
+  EXPECT_EQ(night[0].map_id(), 0x1A);
+  EXPECT_EQ(night[0].id(), 0xCD);
+  EXPECT_FALSE(night[0].placement_id());
 }
 
 TEST(OracleApothecaryIndexTest, UnknownItemDoesNotDisplayGenericHudSheet) {

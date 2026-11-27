@@ -21,6 +21,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/strip.h"
 #include "app/editor/oracle/story_event_graph_navigation.h"
 #include "core/oracle_apothecary_index.h"
 #include "nlohmann/json.hpp"
@@ -2587,7 +2588,7 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
         "ROM must be loaded to reconcile Planning Board data");
   }
 
-  std::unique_ptr<zelda3::Overworld> inspected;
+  std::unique_ptr<const zelda3::Overworld> inspected;
   if (!overworld || !overworld->is_loaded() || overworld->rom() != rom) {
     ASSIGN_OR_RETURN(inspected, zelda3::Overworld::InspectEntities(
                                     rom, /*sprites_only=*/false));
@@ -2740,6 +2741,7 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
   };
 
   // 1. Overworld Sprites + Day/Night phase reconciliation
+  std::array<int, zelda3::kExpandedMapCount> intro_sprites{};
   std::map<int, std::vector<std::pair<int, std::string>>> phase1_by_area;
   std::map<int, std::vector<std::pair<int, std::string>>> phase2_by_area;
 
@@ -2753,7 +2755,9 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
       return;
     const std::string sname = resolve_sprite_name(sid);
 
-    if (phase == 1) {
+    if (phase == 0) {
+      ++intro_sprites[owner];
+    } else if (phase == 1) {
       ++area_sprites[owner];
       ++summary.ow_sprites_found;
       phase1_by_area[owner].emplace_back(sid, sname);
@@ -2901,42 +2905,42 @@ absl::StatusOr<RomReconciliationSummary> ReconcilePlanningBoardWithRom(
         names_by_id[sid] = sname;
       }
     }
-    if (hist1 != hist2) {
-      const std::string hex_id = absl::StrFormat("%02X", map_id);
-      snapshot->areas_with_day_night_diff.push_back(hex_id);
-      ++summary.day_night_diff_areas;
-
-      WorldLifeMapDiff* target_diff = nullptr;
-      for (auto& existing : snapshot->world_life_maps) {
-        if (absl::EqualsIgnoreCase(existing.id, hex_id) &&
-            (existing.kind.empty() || existing.kind == "ow")) {
-          target_diff = &existing;
-          break;
-        }
-      }
-      if (!target_diff) {
-        snapshot->world_life_maps.emplace_back();
-        target_diff = &snapshot->world_life_maps.back();
-        target_diff->map_key = "ow_" + hex_id;
-        target_diff->kind = "ow";
-        target_diff->id = hex_id;
-        target_diff->label = absl::StrFormat("OW $%s", hex_id);
-        target_diff->world = world_id_for_area(map_id);
-      }
-      target_diff->day_count = c1;
-      target_diff->night_count = c2;
-      target_diff->has_diff = true;
-      target_diff->added.clear();
-      target_diff->removed.clear();
-      for (const auto& [sid, name] : names_by_id) {
-        const int delta = hist2[sid] - hist1[sid];
-        if (delta > 0) {
-          target_diff->added.push_back(
-              {absl::StrFormat("%02X", sid), name, "sprite", delta});
-        } else if (delta < 0) {
-          target_diff->removed.push_back(
-              {absl::StrFormat("%02X", sid), name, "sprite", -delta});
-        }
+    const bool has_diff = hist1 != hist2;
+    const std::string hex_id = absl::StrFormat("%02X", map_id);
+    auto target = std::find_if(
+        snapshot->world_life_maps.begin(), snapshot->world_life_maps.end(),
+        [&](const auto& row) {
+          return (row.kind.empty() || row.kind == "ow") &&
+                 absl::EqualsIgnoreCase(absl::StripPrefix(row.id, "$"), hex_id);
+        });
+    if (target == snapshot->world_life_maps.end()) {
+      if (!has_diff)
+        continue;
+      target = snapshot->world_life_maps.emplace(target);
+      target->map_key = "ow_" + hex_id;
+      target->kind = "ow";
+      target->id = hex_id;
+      target->label = absl::StrFormat("OW $%s", hex_id);
+      target->world = world_id_for_area(map_id);
+    }
+    target->intro_count = intro_sprites[map_id];
+    target->day_count = c1;
+    target->night_count = c2;
+    target->has_diff = has_diff;
+    target->added.clear();
+    target->removed.clear();
+    if (!has_diff)
+      continue;
+    snapshot->areas_with_day_night_diff.push_back(hex_id);
+    ++summary.day_night_diff_areas;
+    for (const auto& [sid, name] : names_by_id) {
+      const int delta = hist2[sid] - hist1[sid];
+      if (delta > 0) {
+        target->added.push_back(
+            {absl::StrFormat("%02X", sid), name, "sprite", delta});
+      } else if (delta < 0) {
+        target->removed.push_back(
+            {absl::StrFormat("%02X", sid), name, "sprite", -delta});
       }
     }
   }

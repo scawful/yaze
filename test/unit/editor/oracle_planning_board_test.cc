@@ -27,6 +27,7 @@
 #include "rom/rom.h"
 #include "util/indexed_png.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_sprite_io.h"
 
 namespace yaze::editor {
@@ -712,6 +713,12 @@ TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
   std::vector<uint8_t> data(0x200000, 0x00);
   data[0x7FDC] = 0xFF;
   data[0x7FDD] = 0xFF;
+  // Each vanilla light-world screen owns its sprite list. Dark-world screens
+  // share this parent table and add their own world offset.
+  std::fill_n(data.begin() + zelda3::kOverworldScreenSize, 128, 1);
+  for (int map = 0; map < 64; ++map)
+    data[zelda3::kOverworldMapParentId + map] = map;
+
   auto write_word = [&](int pc, uint16_t val) {
     data[pc] = static_cast<uint8_t>(val & 0xFF);
     data[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
@@ -803,6 +810,25 @@ TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
 
   EXPECT_TRUE(snap.entries[0].rom_reconciled);
   EXPECT_EQ(snap.entries[0].rom_chest_room, 0x001);
+
+  // The board may carry a previous night override that the ROM now removes.
+  // Keep its descriptive row while clearing obsolete differences and counts.
+  ASSERT_EQ(snap.world_life_maps.size(), 1u);
+  ASSERT_TRUE(snap.world_life_maps[0].has_diff);
+  snap.world_life_maps[0].id = "$05";  // world_life.json spelling
+  snap.world_life_maps[0].label = "Village";
+  ASSERT_TRUE(rom.WriteShort(0x4CA21 + 0x05 * 2, 0xCC00).ok());
+  auto refreshed = ReconcilePlanningBoardWithRom(&snap, &rom);
+  ASSERT_TRUE(refreshed.ok()) << refreshed.status();
+  EXPECT_EQ(refreshed->day_night_diff_areas, 0);
+  ASSERT_EQ(snap.world_life_maps.size(), 1u);
+  const auto& village = snap.world_life_maps[0];
+  EXPECT_EQ(village.label, "Village");
+  EXPECT_FALSE(village.has_diff);
+  EXPECT_EQ(village.day_count, 1);
+  EXPECT_EQ(village.night_count, 1);
+  EXPECT_TRUE(village.added.empty());
+  EXPECT_TRUE(village.removed.empty());
 
   // A failed refresh must preserve the last complete snapshot.
   ASSERT_TRUE(rom.WriteShort(0x4D62E + 2, 0x0001).ok());

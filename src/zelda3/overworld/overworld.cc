@@ -196,7 +196,7 @@ int Overworld::inspected_sprite_maps() const {
   return count;
 }
 
-absl::StatusOr<std::unique_ptr<Overworld>> Overworld::InspectEntities(
+absl::StatusOr<std::unique_ptr<const Overworld>> Overworld::InspectEntities(
     Rom* rom, bool sprites_only) {
   if (!rom || !rom->is_loaded()) {
     return absl::FailedPreconditionError("Entity inspection requires a ROM");
@@ -216,7 +216,7 @@ absl::StatusOr<std::unique_ptr<Overworld>> Overworld::InspectEntities(
   model->descriptor_layout_ = layout.lyra_layout;
   model->cached_version_ = layout.version;
   RETURN_IF_ERROR(model->InitializeEntityMaps());
-  RETURN_IF_ERROR(model->LoadSprites());
+  RETURN_IF_ERROR(model->LoadSpriteLists());
   if (!sprites_only) {
     RETURN_IF_ERROR(model->LoadEntrancesHolesAndItems());
   }
@@ -1903,6 +1903,11 @@ void Overworld::InvalidateSiblingMapCaches(int map_index) {
 }
 
 absl::Status Overworld::LoadSprites() {
+  RETURN_IF_ERROR(LoadSpriteLists());
+  return BindNativeSpritePlacements();
+}
+
+absl::Status Overworld::LoadSpriteLists() {
   // Table locations and per-state map counts come from the ROM's ASM version:
   // vanilla has 64/144/144 entries; ZSCustomOverworld v3 expands every game
   // state to 160 entries (state 0 then covers the Dark World too).
@@ -1930,9 +1935,7 @@ absl::Status Overworld::LoadSprites() {
     RETURN_IF_ERROR(future.get());
   }
 #endif
-  // Bind only after all phase workers have joined. Metadata never mutates
-  // shared state from those workers, and a stale witness grants no identity.
-  return BindNativeSpritePlacements();
+  return absl::OkStatus();
 }
 
 absl::Status Overworld::LoadSpritesFromMap(int sprites_per_gamestate_ptr,

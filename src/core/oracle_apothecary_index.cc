@@ -1324,7 +1324,7 @@ absl::StatusOr<ApothecaryRomScanResult> ScanRomPlacements(
   result.rom_loaded = true;
   result.rom_title = rom->title();
 
-  std::unique_ptr<zelda3::Overworld> inspected;
+  std::unique_ptr<const zelda3::Overworld> inspected;
   if (!cached_overworld || !cached_overworld->is_loaded() ||
       cached_overworld->rom() != rom) {
     ASSIGN_OR_RETURN(inspected, zelda3::Overworld::InspectEntities(
