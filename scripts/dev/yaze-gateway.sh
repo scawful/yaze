@@ -234,11 +234,20 @@ cmd_upgrade() {
 
   sha="$(shasum -a 256 "${GATEWAY_DIR}/z3ed" | awk '{print $1}')"
   ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  cat > "${GATEWAY_DIR}/BUILD_INFO.txt" <<EOF
-updated_at=${ts}
-source_bin=${resolved_src}
-z3ed_sha256=${sha}
-EOF
+  # z3ed reads channel= from the BUILD_INFO.txt beside it at runtime, so
+  # carry the source release's channel (e.g. daily) into the gateway copy.
+  local channel_line=""
+  if [[ -f "${src_dir}/BUILD_INFO.txt" ]]; then
+    channel_line="$(grep -m1 '^channel=' "${src_dir}/BUILD_INFO.txt" || true)"
+  fi
+  {
+    echo "updated_at=${ts}"
+    echo "source_bin=${resolved_src}"
+    echo "z3ed_sha256=${sha}"
+    if [[ -n "${channel_line}" ]]; then
+      echo "${channel_line}"
+    fi
+  } > "${GATEWAY_DIR}/BUILD_INFO.txt"
 
   cmd_restart
 }
