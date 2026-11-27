@@ -1,5 +1,6 @@
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 
+#include <algorithm>
 #include <initializer_list>
 #include <set>
 #include <stdexcept>
@@ -8,14 +9,19 @@
 
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 
 namespace yaze::editor {
 namespace {
 
 using Json = nlohmann::json;
 
-void Keys(const Json& value, std::initializer_list<const char*> keys) {
-  if (!value.is_object() || value.size() != keys.size()) {
+void Keys(const Json& value, std::initializer_list<const char*> keys,
+          std::initializer_list<const char*> optional = {}) {
+  const auto present =
+      std::count_if(optional.begin(), optional.end(),
+                    [&](const char* key) { return value.contains(key); });
+  if (!value.is_object() || value.size() != keys.size() + present) {
     throw std::invalid_argument(
         "Unexpected, missing, or unknown room document fields");
   }
@@ -196,6 +202,11 @@ absl::StatusOr<std::string> SerializeDungeonRoomDocument(
            {"block_load_order", zelda3::RoomObject::kBlockLoadOrderNew},
            {"block_behavior_layer", o.block_behavior_layer()},
            {"torch_reserved_bit", o.torch_reserved_bit()}});
+      if (o.is_expanded_) {
+        auto& record = j["objects"].back();
+        record["expanded_id"] = o.expanded_id_;
+        record["expanded_flags"] = o.expanded_flags_;
+      }
     }
     for (auto chest : document.contents.chests) {
       j["chests"].push_back({{"id", chest.id}, {"big", chest.size}});
@@ -267,11 +278,23 @@ absl::StatusOr<DungeonRoomDocument> ParseDungeonRoomDocument(
          Array(j.at("objects"), kMaxDungeonRoomDocumentObjects)) {
       Keys(o,
            {"id", "x", "y", "size", "layer", "options", "all_bgs", "lit",
-            "block_load_order", "block_behavior_layer", "torch_reserved_bit"});
+            "block_load_order", "block_behavior_layer", "torch_reserved_bit"},
+           {"expanded_id", "expanded_flags"});
       zelda3::RoomObject object(
           Integer(o.at("id"), 0, 4095), Integer(o.at("x"), 0, 63),
           Integer(o.at("y"), 0, 63), Integer(o.at("size"), 0, 255),
           Integer(o.at("layer"), 0, 2));
+      if (o.contains("expanded_id") || o.contains("expanded_flags")) {
+        if (object.id_ != zelda3::kExpandedObjectOpcode) {
+          return absl::InvalidArgumentError(
+              "Expanded fields require the room object opcode 0xF7");
+        }
+        object.is_expanded_ = true;
+        object.expanded_id_ =
+            Integer(o.at("expanded_id"), zelda3::kMinExpandedObjectId,
+                    zelda3::kMaxExpandedObjectId);
+        object.expanded_flags_ = Integer(o.at("expanded_flags"), 0, 15);
+      }
       object.set_options(
           static_cast<zelda3::ObjectOption>(Integer(o.at("options"), 0, 63)));
       object.all_bgs_ = Boolean(o.at("all_bgs"));
