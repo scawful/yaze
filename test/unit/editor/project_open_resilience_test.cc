@@ -1079,7 +1079,7 @@ TEST_F(ProjectOpenResilienceTest,
   manager_->PollExternalRomChangeForTest();
   ASSERT_TRUE(manager_->status_bar()->has_notification_for_test());
   EXPECT_THAT(manager_->status_bar()->notification_for_test(),
-              HasSubstr("Click to Reload"));
+              HasSubstr("reload ready"));
 
   // Dirty ROM edits block reload.
   ASSERT_OK(manager_->GetCurrentRom()->WriteByte(0x1235, 0x77));
@@ -1116,7 +1116,7 @@ TEST_F(ProjectOpenResilienceTest,
   ASSERT_EQ(manager_->GetCurrentSessionIndex(), 0u);
   manager_->PollExternalRomChangeForTest();
   EXPECT_THAT(manager_->status_bar()->notification_for_test(),
-              HasSubstr("Click to Reload"));
+              HasSubstr("reload ready"));
   EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], original);
 
   manager_->SwitchToSession(1);
@@ -1125,7 +1125,7 @@ TEST_F(ProjectOpenResilienceTest,
   manager_->SwitchToSession(0);
   manager_->PollExternalRomChangeForTest();
   EXPECT_THAT(manager_->status_bar()->notification_for_test(),
-              HasSubstr("Click to Reload"));
+              HasSubstr("reload ready"));
   ASSERT_OK(manager_->ReloadProjectRom());
   EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], incoming[0x1234]);
 }
