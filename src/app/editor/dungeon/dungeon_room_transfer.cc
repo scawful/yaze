@@ -199,6 +199,9 @@ DungeonRoomDocument CaptureDungeonRoomDocument(const zelda3::Room& room) {
   for (auto& source : result.contents.objects) {
     zelda3::RoomObject object(source.id_, source.x_, source.y_, source.size_,
                               source.GetLayerValue());
+    object.is_expanded_ = source.is_expanded_;
+    object.expanded_id_ = source.expanded_id_;
+    object.expanded_flags_ = source.expanded_flags_;
     object.set_options(source.options());
     object.all_bgs_ = source.all_bgs_;
     object.lit_ = source.lit_;

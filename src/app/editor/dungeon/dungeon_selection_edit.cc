@@ -85,6 +85,9 @@ bool SameObjects(const std::vector<zelda3::RoomObject>& a,
   return SameVector(a, b, [](const auto& x, const auto& y) {
     return x.id_ == y.id_ && x.x_ == y.x_ && x.y_ == y.y_ &&
            x.size_ == y.size_ && x.layer_ == y.layer_ &&
+           x.is_expanded_ == y.is_expanded_ &&
+           x.expanded_id_ == y.expanded_id_ &&
+           x.expanded_flags_ == y.expanded_flags_ &&
            x.options() == y.options() && x.all_bgs_ == y.all_bgs_ &&
            x.lit_ == y.lit_ && x.block_load_order() == y.block_load_order() &&
            x.block_behavior_layer() == y.block_behavior_layer() &&

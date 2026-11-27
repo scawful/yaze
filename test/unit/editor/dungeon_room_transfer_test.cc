@@ -98,6 +98,86 @@ TEST(DungeonRoomTransferTest,
   EXPECT_EQ(legacy->collision.tiles, document.collision.tiles);
 }
 
+TEST(DungeonRoomTransferTest,
+     ExpandedCartStopPreservesWireBytesAndLegacyObjects) {
+  auto document = Document();
+  document.contents.objects.push_back(
+      zelda3::RoomObject::MakeExpanded(0x001, 52, 8, 5, 3, 2));
+  const auto text = SerializeDungeonRoomDocument(document);
+  ASSERT_TRUE(text.ok()) << text.status();
+  const Json json = Json::parse(*text);
+  EXPECT_FALSE(json["objects"][0].contains("expanded_id"));
+  EXPECT_FALSE(json["objects"][0].contains("expanded_flags"));
+  const auto parsed = ParseDungeonRoomDocument(*text);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  const auto& cart = parsed->contents.objects.back();
+  ASSERT_TRUE(cart.is_expanded_);
+  EXPECT_EQ(cart.expanded_id_, 1);
+  EXPECT_EQ(cart.expanded_flags_, 3);
+  EXPECT_EQ(cart.GetLayerValue(), 2);
+  const auto bytes = cart.EncodeExpandedObjectToBytes();
+  EXPECT_EQ(bytes.b1, 0xD1);
+  EXPECT_EQ(bytes.b2, 0x21);
+  EXPECT_EQ(bytes.b3, 0xF7);
+  EXPECT_EQ(bytes.b4, 0x01);
+  EXPECT_EQ(bytes.b5, 0x30);
+}
+
+TEST(DungeonRoomTransferTest, AppliesAndRestoresExpandedIdentityOnlyEdits) {
+  for (bool change_flags : {false, true}) {
+    zelda3::Room target(7, nullptr);
+    target.SetTileObjects(
+        {zelda3::RoomObject::MakeExpanded(1, 52, 8, 5, 0, 0)});
+    auto document = CaptureDungeonRoomDocument(target);
+    auto& object = document.contents.objects.front();
+    if (change_flags) {
+      object.expanded_flags_ = 3;
+    } else {
+      object.expanded_id_ = 0xA12;
+    }
+    const auto plan =
+        PlanDungeonRoomTransfer(target, document, {kTransferObjects});
+    ASSERT_TRUE(plan.ok()) << plan.status();
+    EXPECT_TRUE(plan->changed());
+    ApplyDungeonRoomDocument(target, plan->after);
+    EXPECT_EQ(target.GetTileObjects().front().expanded_id_,
+              object.expanded_id_);
+    EXPECT_EQ(target.GetTileObjects().front().expanded_flags_,
+              object.expanded_flags_);
+    const auto repeat =
+        PlanDungeonRoomTransfer(target, document, {kTransferObjects});
+    ASSERT_TRUE(repeat.ok()) << repeat.status();
+    EXPECT_FALSE(repeat->changed());
+    ApplyDungeonRoomDocument(target, plan->before);
+    EXPECT_EQ(target.GetTileObjects().front().expanded_id_, 1);
+    EXPECT_EQ(target.GetTileObjects().front().expanded_flags_, 0);
+  }
+}
+
+TEST(DungeonRoomTransferTest, RequiresCompleteRepresentableExpandedFields) {
+  auto json = DocumentJson();
+  auto& object = json["objects"][1];
+  object["id"] = 0xF7;
+  EXPECT_TRUE(ParseDungeonRoomDocument(json.dump()).ok());  // legacy v1
+  object["expanded_id"] = 0xFFF;
+  EXPECT_FALSE(ParseDungeonRoomDocument(json.dump()).ok());
+  object["expanded_flags"] = 15;
+  EXPECT_TRUE(ParseDungeonRoomDocument(json.dump()).ok());
+  object["expanded_id"] = 0;
+  EXPECT_FALSE(ParseDungeonRoomDocument(json.dump()).ok());
+  object["expanded_id"] = 0x1000;
+  EXPECT_FALSE(ParseDungeonRoomDocument(json.dump()).ok());
+  object["expanded_id"] = 1;
+  object["expanded_flags"] = 16;
+  EXPECT_FALSE(ParseDungeonRoomDocument(json.dump()).ok());
+  object["expanded_flags"] = 3;
+  object["id"] = 0x21;
+  EXPECT_FALSE(ParseDungeonRoomDocument(json.dump()).ok());
+  object["id"] = 0xF7;
+  object.erase("expanded_id");
+  EXPECT_FALSE(ParseDungeonRoomDocument(json.dump()).ok());
+}
+
 TEST(DungeonRoomTransferTest, PresenceOnlyTransferChangesAndRestoresFloor) {
   zelda3::Room target(7, nullptr);
   target.SetCollisionTile(8, 1, 0xFE);
