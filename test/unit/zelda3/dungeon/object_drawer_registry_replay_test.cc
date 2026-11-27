@@ -6737,21 +6737,24 @@ TEST(ObjectDrawerRegistryReplayTest, DownwardsBarUsesUsdasmTopThenBodyRows) {
 // Glacia inward-contact profile as the compiled Oracle prototype.
 void InstallDoorSurroundPolicy(
     std::vector<uint8_t>& data,
-    const std::vector<std::pair<uint16_t, uint16_t>>& exceptions = {}) {
+    const std::vector<std::pair<uint16_t, uint16_t>>& exceptions = {},
+    uint8_t version = 1) {
   const std::array<uint8_t, 7> hook{0x22, 0x00, 0xC0, 0x2C, 0xEA, 0xEA, 0xEA};
   std::copy(hook.begin(), hook.end(), data.begin() + 0x890D);
+  const uint8_t bank = version == 2 ? 0x5E : 0x2C;
   const std::array<uint8_t, 8> bridge{0x20, 0x16, 0x89, 0x6B,
-                                      0x00, 0xF0, 0x2C, 0x01};
+                                      0x00, 0xF0, bank, version};
   std::copy(bridge.begin(), bridge.end(), data.begin() + 0xB558);
-  const uint32_t kPolicy = SnesToPc(0x2CF000);
+  const uint32_t kPolicy = SnesToPc((bank << 16) | 0xF000);
+  const int rooms = version == 2 ? 0x110 : 296;
   data[kPolicy] = 'D';
   data[kPolicy + 1] = 'S';
   data[kPolicy + 2] = 'R';
-  data[kPolicy + 3] = '1';
-  WriteWord(data, kPolicy + 4, 296);
+  data[kPolicy + 3] = '0' + version;
+  WriteWord(data, kPolicy + 4, rooms);
   data[kPolicy + 6 + 0x9E] = 1;
-  WriteWord(data, kPolicy + 302, exceptions.size());
-  int entry = kPolicy + 304;
+  WriteWord(data, kPolicy + 6 + rooms, exceptions.size());
+  int entry = kPolicy + 8 + rooms;
   for (const auto& [room, face] : exceptions) {
     WriteWord(data, entry, room);
     WriteWord(data, entry + 2, face);
@@ -6789,6 +6792,33 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(bg1.GetTileAt(46, 36), 0x0300);  // Door drawn last.
   EXPECT_EQ(bg1.GetTileAt(46, 27), 0x0320);
   EXPECT_FALSE(TileHasCoverage(bg2, 45, 36));
+}
+
+TEST(ObjectDrawerRegistryReplayTest,
+     AutoSurroundV2HonorsOneSidedShuttersAndExceptions) {
+  std::vector<uint8_t> data(4 * 1024 * 1024, 0);
+  InstallDoorSurroundPolicy(data, {{0x9E, 0x80}}, 2);
+  const auto policy = DoorSurroundPolicy::Decode(data);
+  ASSERT_TRUE(policy.has_value());
+  EXPECT_FALSE(policy->Applies(0x9E, DoorType::TopSidedShutter,
+                               DoorDirection::North, 8));
+  EXPECT_TRUE(policy->Applies(0x9E, DoorType::TopSidedShutter,
+                              DoorDirection::South, 2));
+  EXPECT_TRUE(policy->Applies(0x9E, DoorType::BottomSidedShutter,
+                              DoorDirection::West, 0));
+  EXPECT_FALSE(
+      policy->Applies(0x110, DoorType::NormalDoor, DoorDirection::West, 0));
+  const auto table = SnesToPc(0x5EF000);
+  WriteWord(data, table + 6 + 0x110 + 2, 0x110);
+  EXPECT_FALSE(DoorSurroundPolicy::Decode(data).has_value());
+  InstallDoorSurroundPolicy(data, {}, 2);
+  WriteWord(data, table + 4, 296);
+  EXPECT_FALSE(DoorSurroundPolicy::Decode(data).has_value());
+  InstallDoorSurroundPolicy(data);
+  const auto legacy = DoorSurroundPolicy::Decode(data);
+  ASSERT_TRUE(legacy.has_value());
+  EXPECT_FALSE(legacy->Applies(0x9E, DoorType::TopSidedShutter,
+                               DoorDirection::South, 2));
 }
 
 TEST(ObjectDrawerRegistryReplayTest, AutoSurroundPolicyRejectsBankCrossing) {
