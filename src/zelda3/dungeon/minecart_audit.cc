@@ -1064,8 +1064,30 @@ void RunIntraRoomTopologyChecks(RoomMinecartAudit& audit,
   //     endpoints lack custom collision stops, e.g. Scawful-097 (48,20)).
   for (size_t i = 0; i < analysis.visual_pieces.size(); ++i) {
     const auto& piece = analysis.visual_pieces[i];
+    // A visual "any" piece (0x31 subtype 12/14) advertises all four ports, but
+    // when a switch/junction/corner collision tile sits on it the collision
+    // ports are authoritative (e.g. $D1 SwitchBL has no west port).
+    uint8_t piece_ports = piece.ports;
+    if (piece_ports == kMinecartDirAll) {
+      uint8_t collision_ports = kMinecartDirNone;
+      for (int gy = std::max(0, piece.y);
+           gy < std::min(kGridSize, piece.y + piece.h); ++gy) {
+        for (int gx = std::max(0, piece.x);
+             gx < std::min(kGridSize, piece.x + piece.w); ++gx) {
+          const uint8_t col =
+              analysis.effective_col[static_cast<size_t>(gy * kGridSize + gx)];
+          if (IsSwitchTileValue(col) || (col >= 0xBB && col <= 0xBE) ||
+              (col >= 0xB2 && col <= 0xB6)) {
+            collision_ports |= MinecartCollisionTileDirMask(col);
+          }
+        }
+      }
+      if (collision_ports != kMinecartDirNone) {
+        piece_ports = collision_ports;
+      }
+    }
     for (const auto& step : kDirSteps) {
-      if ((piece.ports & step.dir) == 0) {
+      if ((piece_ports & step.dir) == 0) {
         continue;
       }
       if (piece.TouchesBorder(step.dir)) {
