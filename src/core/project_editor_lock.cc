@@ -12,6 +12,7 @@
 
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
+#include "util/log.h"
 
 #if defined(__APPLE__)
 #include <fcntl.h>
@@ -308,6 +309,21 @@ std::string DescribeEditorLock(const EditorLockRecord& record) {
                          since);
 }
 
+std::string DescribeEditorLockLease(const EditorLockLease& lease) {
+  const std::string expires =
+      lease.expires_at.size() >= 16 ? lease.expires_at.substr(11, 5) : "";
+  const int64_t remaining_ms = lease.expires_epoch_ms - NowEpochMs();
+  const long long remaining_s =
+      remaining_ms > 0 ? (remaining_ms + 999) / 1000 : 0;
+  const char* owner = lease.owner.empty() ? "?" : lease.owner.c_str();
+  if (!expires.empty()) {
+    return absl::StrFormat("%s (pid %ld, expires %sZ, %llds left)", owner,
+                           lease.pid, expires, remaining_s);
+  }
+  return absl::StrFormat("%s (pid %ld, %llds left)", owner, lease.pid,
+                         remaining_s);
+}
+
 ProjectEditorLock::~ProjectEditorLock() {
   Release();
 }
@@ -452,19 +468,32 @@ void ProjectEditorLock::ClearExpiredOrStaleLease() const {
 }
 
 bool ProjectEditorLock::IsLeaseActive() const {
-  if (path_.empty()) {
-    return false;
-  }
-  ClearExpiredOrStaleLease();
-  return ReadActiveLease(path_).has_value();
+  return ActiveLease().has_value();
 }
 
-absl::Status ProjectEditorLock::CheckSaveAllowed() const {
-  if (IsLeaseActive()) {
-    return absl::FailedPreconditionError(
-        "project ROM saves are blocked while an external lock lease is active");
+std::optional<EditorLockLease> ProjectEditorLock::ActiveLease() const {
+  if (path_.empty()) {
+    return std::nullopt;
   }
-  return absl::OkStatus();
+  ClearExpiredOrStaleLease();
+  return ReadActiveLease(path_);
+}
+
+absl::Status ProjectEditorLock::CheckSaveAllowed(bool bypass_lock_lease) const {
+  const auto lease = ActiveLease();
+  if (!lease.has_value()) {
+    return absl::OkStatus();
+  }
+  if (bypass_lock_lease) {
+    LOG_WARN("ProjectEditorLock",
+             "Bypassing active external lock lease held by %s",
+             DescribeEditorLockLease(*lease).c_str());
+    return absl::OkStatus();
+  }
+  return absl::FailedPreconditionError(absl::StrFormat(
+      "project ROM saves are blocked while an external lock lease is active "
+      "(%s)",
+      DescribeEditorLockLease(*lease)));
 }
 
 absl::Status ProjectEditorLock::YieldLease(int ttl_seconds,

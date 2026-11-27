@@ -35,6 +35,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/palette/palette_editor.h"
 #include "app/editor/session_types.h"
+#include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/system/session/rom_lifecycle_manager.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gfx/resource/arena.h"
@@ -47,6 +48,7 @@
 #include "core/features.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/native_save_receipt.h"
+#include "core/project_editor_lock.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
 #include "fixtures/lyra/native_directory_fixture.h"
@@ -8154,6 +8156,321 @@ TEST_F(PaletteWorkspaceTest,
 
   EXPECT_EQ(palette->OpenGroupPanelFloating("nonexistent_group", 0).code(),
             absl::StatusCode::kInvalidArgument);
+}
+
+TEST(EditorManagerRomWritePolicyTest,
+     PrivateDraftProjectsDefaultBlockToWarnWhilePreservingReadOnly) {
+  ScopedImGuiContext imgui;
+  const auto temp_dir = MakeTempFilePath("yaze_private_draft_policy");
+  ScopedDirectoryCleanup cleanup{temp_dir};
+  std::filesystem::create_directories(temp_dir);
+
+  const auto rom_path = temp_dir / "game.sfc";
+  const auto source_yaze = temp_dir / "project.yaze";
+  const auto cloned_private = temp_dir / "project.scawful.private.yaze";
+  const auto readonly_private = temp_dir / "readonly.private.yaze";
+  WriteTestRom(rom_path, "PRIVATE DRAFT");
+
+  project::YazeProject source;
+  ASSERT_OK(source.Create("SharedBundle", temp_dir.string()));
+  source.filepath = source_yaze.string();
+  source.rom_filename = rom_path.string();
+  source.rom_metadata.write_policy = project::RomWritePolicy::kBlock;
+  ASSERT_OK(source.Save());
+
+  // Cloning or saving a kBlock descriptor as *.private.yaze defaults to kWarn.
+  ASSERT_OK(source.SaveAs(cloned_private.string()));
+  EXPECT_EQ(source.rom_metadata.write_policy, project::RomWritePolicy::kWarn);
+
+  project::YazeProject reopened_private;
+  // Simulate an external copy from a kBlock bundle descriptor.
+  {
+    std::ofstream out(cloned_private, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out << "[project]\nname=CopiedPrivate\n\n[files]\nrom_filename="
+        << rom_path.string() << "\n\n[rom]\nwrite_policy=block\n";
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(reopened_private.Open(cloned_private.string()));
+  EXPECT_EQ(reopened_private.rom_metadata.write_policy,
+            project::RomWritePolicy::kWarn);
+
+  // Explicit read_only must still be preserved on private drafts.
+  {
+    std::ofstream out(readonly_private, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out << "[project]\nname=ReadOnlyPrivate\n\n[files]\nrom_filename="
+        << rom_path.string() << "\n\n[rom]\nwrite_policy=read_only\n";
+    ASSERT_TRUE(out.good());
+  }
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ASSERT_OK(manager->OpenRomOrProject(readonly_private.string()));
+  EXPECT_EQ(manager->GetProjectRomWritePolicy(),
+            project::RomWritePolicy::kReadOnly);
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1234, 0x5A));
+  EXPECT_EQ(manager->SaveRom().code(), absl::StatusCode::kPermissionDenied);
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0x00);
+}
+
+TEST(EditorManagerRomWritePolicyTest,
+     GuiSaveRoutesBlockManifestConflictThroughSaveAnywayConfirmation) {
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+
+  const auto temp_dir = MakeTempFilePath("yaze_block_manifest_save_anyway");
+  ScopedDirectoryCleanup cleanup{temp_dir};
+  std::filesystem::create_directories(temp_dir);
+  const auto rom_path = temp_dir / "dungeon.sfc";
+  WriteDungeonHeaderTestRom(rom_path, /*room_palette=*/0x11,
+                            /*entrance_room_id=*/0x0001,
+                            /*spawn_room_id=*/0x0002);
+
+  ASSERT_OK(manager->OpenRomOrProject(rom_path.string()));
+  DisableRomWritesForTest();
+  core::FeatureFlags::get().dungeon.kSaveEntrances = true;
+
+  constexpr int kEntranceId = 3;
+  const uint32_t entrance_pc =
+      static_cast<uint32_t>(zelda3::kEntranceRoom + kEntranceId * 2);
+  const uint32_t entrance_snes = PcToSnes(entrance_pc);
+
+  auto* project = manager->GetCurrentProject();
+  ASSERT_NE(project, nullptr);
+  project->name = "BlockManifestSaveAnyway";
+  project->filepath = (temp_dir / "project.yaze").string();
+  project->workspace_settings.backup_on_save = false;
+  project->rom_metadata.write_policy = project::RomWritePolicy::kBlock;
+  project->rom_metadata.expected_hash.clear();
+  ASSERT_OK(project->hack_manifest.LoadFromString(absl::StrFormat(
+      R"json({
+        "manifest_version": 3,
+        "protected_regions": {
+          "total_hooks": 1,
+          "regions": [{
+            "start": "0x%06X",
+            "end": "0x%06X",
+            "size": 2,
+            "hook_count": 1,
+            "module": "EntranceGuard"
+          }]
+        }
+      })json",
+      entrance_snes, entrance_snes + 2)));
+
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kDungeon));
+  auto* dungeon = manager->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  auto* entrance =
+      DungeonEditorV2ReloadTestPeer::GetRegularEntrance(dungeon, kEntranceId);
+  ASSERT_NE(entrance, nullptr);
+  const uint16_t original_room = entrance->room_;
+  entrance->room_ = 0x0123;
+  entrance->MarkDirty();
+
+  const absl::Status paused = manager->SaveRom();
+  EXPECT_EQ(paused.code(), absl::StatusCode::kCancelled) << paused;
+  EXPECT_TRUE(
+      manager->popup_manager()->IsVisible(PopupID::kWriteConflictWarning));
+  ASSERT_FALSE(manager->pending_write_conflicts().empty());
+  EXPECT_EQ(manager->pending_write_conflicts()[0].address, entrance_snes);
+  EXPECT_EQ(manager->pending_write_conflicts()[0].module, "EntranceGuard");
+  EXPECT_EQ(ReadByteAt(rom_path, entrance_pc),
+            static_cast<uint8_t>(original_room & 0xFF));
+  EXPECT_TRUE(entrance->dirty());
+
+  const auto& history = manager->toast_manager()->GetHistory();
+  ASSERT_FALSE(history.empty());
+  EXPECT_EQ(history.front().type, ToastType::kWarning);
+  EXPECT_NE(
+      history.front().message.find(absl::StrFormat("$%06X", entrance_snes)),
+      std::string::npos);
+  EXPECT_NE(history.front().message.find("EntranceGuard"), std::string::npos);
+
+  // Confirming Save Anyway bypasses the manifest block once and writes disk.
+  manager->BypassWriteConflictOnce();
+  ASSERT_OK(manager->ResumePendingRomSave());
+  EXPECT_TRUE(manager->pending_write_conflicts().empty());
+  EXPECT_FALSE(entrance->dirty());
+  EXPECT_EQ(ReadByteAt(rom_path, entrance_pc), 0x23);
+  EXPECT_EQ(ReadByteAt(rom_path, entrance_pc + 1), 0x01);
+}
+
+TEST(GraphicsSaveStoplossTest,
+     BatchSaveWritesSavableSheetsAndWarnsWithRefusedSheetReasons) {
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+
+  constexpr uint16_t kSavableSheet = 0x20;
+  constexpr uint16_t kReservedSheet = 0x7B;
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  const auto rom_path = MakeTempFilePath("yaze_gfx_partial_batch.sfc");
+  ScopedFileCleanup cleanup{rom_path};
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+              static_cast<std::streamsize>(fixture.bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+
+  ASSERT_OK(manager->OpenRomOrProject(rom_path.string()));
+  DisableRomWritesForTest();
+  core::FeatureFlags::get().kSaveGraphicsSheet = true;
+
+  auto* project = manager->GetCurrentProject();
+  ASSERT_NE(project, nullptr);
+  project->name = "GraphicsPartialBatch";
+  project->filepath = (rom_path.parent_path() / "project.yaze").string();
+  project->workspace_settings.backup_on_save = false;
+  project->rom_metadata.expected_hash.clear();
+  project->graphics_sheets.reserved_sheets = {kReservedSheet};
+  ASSERT_OK(project->hack_manifest.LoadFromString(
+      R"json({"manifest_version": 3, "graphics_sheet_regions":
+          {"allocation_regions": [{"start": "0x1C8000", "end": "0x1E8000"}]}})json"));
+
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  auto* graphics = manager->GetCurrentEditorSet()->GetEditorAs<GraphicsEditor>(
+      EditorType::kGraphics);
+  ASSERT_NE(graphics, nullptr);
+  ASSERT_NE(graphics->project(), nullptr);
+  graphics->project()->graphics_sheets.reserved_sheets = {kReservedSheet};
+  ASSERT_OK(graphics->project()->hack_manifest.LoadFromString(
+      R"json({"manifest_version": 3, "graphics_sheet_regions":
+          {"allocation_regions": [{"start": "0x1C8000", "end": "0x1E8000"}]}})json"));
+
+  auto& savable_sheet =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kSavableSheet);
+  ScopedGraphicsSheetRestore restore_savable(&savable_sheet);
+  const auto savable_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kSavableSheet), /*bpp=*/3),
+      /*seed=*/0x4242);
+  savable_sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                       gfx::kTilesheetDepth, savable_edited);
+
+  auto& reserved_sheet =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kReservedSheet);
+  ScopedGraphicsSheetRestore restore_reserved(&reserved_sheet);
+  const auto reserved_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kReservedSheet), /*bpp=*/3),
+      /*seed=*/0x7B7B);
+  reserved_sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                        gfx::kTilesheetDepth, reserved_edited);
+
+  gfx::Arena::Get().set_gfx_sheets_owner(graphics->game_data());
+  GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kSavableSheet);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kReservedSheet);
+
+  ASSERT_OK(manager->SaveRom());
+
+  const auto& remaining_modified =
+      GraphicsEditorSaveStoplossTestPeer::State(graphics).modified_sheets;
+  EXPECT_EQ(remaining_modified.count(kSavableSheet), 0u);
+  EXPECT_EQ(remaining_modified.count(kReservedSheet), 1u);
+
+  Rom reopened;
+  ASSERT_OK(reopened.LoadFromFile(rom_path.string()));
+  auto decoded_savable = zelda3::ReadGfxSheetData(reopened, kSavableSheet,
+                                                  test::OracleGfxSheetTables());
+  ASSERT_TRUE(decoded_savable.ok()) << decoded_savable.status();
+  EXPECT_EQ(*decoded_savable,
+            gfx::IndexedToSnesSheet(savable_edited, /*bpp=*/3));
+
+  bool warned_reserved = false;
+  for (const auto& entry : manager->toast_manager()->GetHistory()) {
+    if (entry.type == ToastType::kWarning &&
+        entry.message.find("0x7B") != std::string::npos &&
+        entry.message.find("reserved") != std::string::npos) {
+      warned_reserved = true;
+    }
+  }
+  EXPECT_TRUE(warned_reserved);
+}
+
+TEST(EditorManagerRomWritePolicyTest,
+     GuiSaveWithActiveLockLeaseWarnsWithDetailsAndAllowsSaveAnyway) {
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+
+  const auto temp_dir = MakeTempFilePath("yaze_lock_lease_save_anyway");
+  ScopedDirectoryCleanup cleanup{temp_dir};
+  std::filesystem::create_directories(temp_dir);
+  const auto rom_path = temp_dir / "locked.sfc";
+  const auto project_path = temp_dir / "project.yaze";
+  const auto lock_path = temp_dir / ".rom-editor.lock";
+  const auto lease_path = core::ProjectEditorLock::LeaseSidecarPath(lock_path);
+  WriteTestRom(rom_path, "LOCK LEASE TEST");
+  {
+    std::ofstream out(project_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out << "[project]\nname=LockLeaseGuiTest\n\n[files]\nrom_filename="
+        << rom_path.string()
+        << "\n\n[rom]\nwrite_policy=warn\neditor_lock_file=.rom-editor.lock\n";
+    ASSERT_TRUE(out.good());
+  }
+
+  ASSERT_OK(manager->OpenRomOrProject(project_path.string()));
+  DisableRomWritesForTest();
+  manager->GetCurrentProject()->workspace_settings.backup_on_save = false;
+  ASSERT_TRUE(std::filesystem::exists(lock_path));
+
+  {
+    std::ofstream lease_out(lease_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(lease_out.is_open());
+    lease_out << "{\"token\":\"lease-gui-1\",\"owner\":\"agent-harness\","
+                 "\"pid\":4242,\"ttl_seconds\":60,"
+                 "\"granted_at\":\"2026-11-27T00:00:00+00:00\","
+                 "\"expires_at\":\"2099-01-01T12:34:56+00:00\","
+                 "\"expires_epoch_ms\":4102490096000}";
+    ASSERT_TRUE(lease_out.good());
+  }
+
+  ASSERT_OK(manager->GetCurrentRom()->WriteByte(0x1234, 0xA5));
+  const absl::Status paused = manager->SaveRom();
+  EXPECT_EQ(paused.code(), absl::StatusCode::kCancelled) << paused;
+  EXPECT_NE(std::string(paused.message()).find("agent-harness"),
+            std::string::npos)
+      << paused;
+  EXPECT_NE(std::string(paused.message()).find("4242"), std::string::npos)
+      << paused;
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0x00);
+
+  const Toast* action_toast = nullptr;
+  for (size_t i = 0; i < manager->toast_manager()->pending_count(); ++i) {
+    const Toast* candidate = manager->toast_manager()->GetPendingToast(i);
+    if (candidate != nullptr && candidate->action_label == "Save Anyway" &&
+        candidate->on_action) {
+      action_toast = candidate;
+    }
+  }
+  ASSERT_NE(action_toast, nullptr);
+  EXPECT_EQ(action_toast->type, ToastType::kWarning);
+  EXPECT_NE(action_toast->message.find("agent-harness"), std::string::npos);
+
+  action_toast->on_action();
+  EXPECT_EQ(ReadByteAt(rom_path, 0x1234), 0xA5);
+  EXPECT_TRUE(core::ProjectEditorLock::ReadActiveLease(lock_path).has_value());
 }
 
 }  // namespace

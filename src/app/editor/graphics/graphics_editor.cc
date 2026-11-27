@@ -205,6 +205,7 @@ absl::Status GraphicsEditor::BeginSaveTransaction() {
   save_transaction_polyhedral_dirty_ =
       polyhedral_panel_ && polyhedral_panel_->dirty();
   save_transaction_asm_owned_warning_.clear();
+  save_transaction_refusal_warning_.clear();
   return absl::OkStatus();
 }
 
@@ -229,19 +230,39 @@ void GraphicsEditor::RollbackSaveTransaction() {
   save_transaction_link_dirty_ = false;
   save_transaction_polyhedral_dirty_ = false;
   save_transaction_asm_owned_warning_.clear();
+  save_transaction_refusal_warning_.clear();
 }
 
 void GraphicsEditor::CommitSaveTransaction() {
-  if (!save_transaction_asm_owned_warning_.empty() &&
-      dependencies_.toast_manager != nullptr) {
-    dependencies_.toast_manager->Show(save_transaction_asm_owned_warning_,
-                                      ToastType::kWarning);
+  if (dependencies_.toast_manager != nullptr) {
+    if (!save_transaction_asm_owned_warning_.empty()) {
+      dependencies_.toast_manager->Show(save_transaction_asm_owned_warning_,
+                                        ToastType::kWarning);
+    }
+    if (!save_transaction_refusal_warning_.empty()) {
+      dependencies_.toast_manager->Show(save_transaction_refusal_warning_,
+                                        ToastType::kWarning, 7.0f);
+    }
   }
   save_transaction_modified_sheets_.reset();
   save_transaction_unclaimed_sheets_.reset();
   save_transaction_link_dirty_ = false;
   save_transaction_polyhedral_dirty_ = false;
   save_transaction_asm_owned_warning_.clear();
+  save_transaction_refusal_warning_.clear();
+}
+
+void GraphicsEditor::ReportPartialSaveWarning(std::string warning) {
+  if (warning.empty()) {
+    return;
+  }
+  LOG_WARN("GraphicsEditor", "%s", warning.c_str());
+  last_save_refusal_warning_ = warning;
+  if (save_transaction_modified_sheets_.has_value()) {
+    save_transaction_refusal_warning_ = std::move(warning);
+  } else if (dependencies_.toast_manager != nullptr) {
+    dependencies_.toast_manager->Show(warning, ToastType::kWarning, 7.0f);
+  }
 }
 
 void GraphicsEditor::InvalidateRomBackedState() {
@@ -1557,6 +1578,7 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
     return absl::FailedPreconditionError(
         "In-place sheet save needs a bound graphics source; use Save");
 
+  last_save_refusal_warning_.clear();
   std::set<uint16_t> sheet_ids;
   std::vector<std::string> refused;
   for (uint16_t id : state_.modified_sheets) {
@@ -1572,14 +1594,17 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
     return absl::OkStatus();
 
   ASSIGN_OR_RETURN(PreparedGraphicsSave prepared, PrepareGraphicsSave());
-  for (const auto& [id, reason] : prepared.refusals)
-    if (sheet_ids.contains(id))
+  for (const auto& [id, reason] : prepared.refusals) {
+    if (sheet_ids.erase(id) > 0) {
       refused.push_back(absl::StrFormat("0x%02X (%s)", id, reason));
-  if (!refused.empty())
+    }
+  }
+  if (sheet_ids.empty() && !refused.empty()) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Graphics save refused for sheet(s) %s. Discard those edits to save "
         "the rest.",
         absl::StrJoin(refused, ", ")));
+  }
 
   // Capture every readable unaffected sheet before writing so we can prove
   // sequential relocations on scratch never corrupt another sheet.
@@ -1639,6 +1664,11 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
   const auto diff = rom::ComputeDiffRanges(baseline, scratch.vector());
   if (diff.ranges.empty()) {
     state_.ClearModifiedSheets(sheet_ids);
+    if (!refused.empty()) {
+      ReportPartialSaveWarning(absl::StrFormat(
+          "Saved %zu shared ROM sheet(s); skipped unsaved sheet(s): %s",
+          sheet_ids.size(), absl::StrJoin(refused, ", ")));
+    }
     return absl::OkStatus();
   }
 
@@ -1702,6 +1732,11 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
     }
   }
   state_.ClearModifiedSheets(sheet_ids);
+  if (!refused.empty()) {
+    ReportPartialSaveWarning(absl::StrFormat(
+        "Saved %zu shared ROM sheet(s); skipped unsaved sheet(s): %s",
+        sheet_ids.size(), absl::StrJoin(refused, ", ")));
+  }
   return absl::OkStatus();
 }
 
@@ -1731,112 +1766,117 @@ absl::Status GraphicsEditor::SaveRomData() {
     return absl::OkStatus();
   }
 
+  last_save_refusal_warning_.clear();
   std::set<uint16_t> saved_sheets;
+  std::vector<std::string> refused;
   if (has_sheet_changes) {
     if (game_data() && game_data()->gfx_sheet_source)
       return absl::FailedPreconditionError(
           "Source graphics use normal Save Project; ROM bytes are unchanged");
     ASSIGN_OR_RETURN(PreparedGraphicsSave prepared, PrepareGraphicsSave());
 
-    // Refuse the whole batch before writing when any sheet cannot be saved, so
-    // a save never lands only part of the user's edits.
-    if (!prepared.refusals.empty()) {
-      std::vector<std::string> refused;
-      for (const auto& [sheet_id, reason] : prepared.refusals) {
-        refused.push_back(absl::StrFormat("0x%02X (%s)", sheet_id, reason));
-      }
+    for (const auto& [sheet_id, reason] : prepared.refusals) {
+      refused.push_back(absl::StrFormat("0x%02X (%s)", sheet_id, reason));
+    }
+    if (!refused.empty() && prepared.sheet_ids.empty() && !has_link_changes &&
+        !has_poly_changes) {
       return absl::FailedPreconditionError(absl::StrFormat(
           "Graphics save refused for sheet(s) %s. Discard those edits to save "
           "the rest.",
           absl::StrJoin(refused, ", ")));
     }
 
-    LOG_INFO("GraphicsEditor", "Saving %zu modified graphics sheets",
-             prepared.sheet_ids.size());
-    SyncArenaFromStore(state_);
-    for (uint16_t sheet_id : prepared.sheet_ids) {
-      RefreshArenaSheet(state_, sheet_id);
-    }
-
-    // Each WriteGfxSheet call restores its own bytes on failure; this snapshot
-    // also undoes sheets written earlier in the batch.
-    const std::vector<uint8_t> rom_snapshot = rom_->vector();
-    const bool rom_was_dirty = rom_->dirty();
-    auto restore = [&]() {
-      rom_->mutable_vector() = rom_snapshot;
-      // mutable_vector() does not update Rom::size_; keep them aligned.
-      rom_->Expand(static_cast<int>(rom_snapshot.size()));
-      rom_->set_dirty(rom_was_dirty);
-    };
-    std::map<uint16_t, std::vector<uint8_t>> pixels_by_id;
-    for (uint16_t sheet_id : prepared.sheet_ids) {
-      const auto stored = game_data()->sheet_store.Sheet(sheet_id);
-      std::vector<uint8_t> pixels(stored.begin(), stored.end());
-      const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
-      auto result = zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
-                                          prepared.policy, prepared.tables);
-      if (!result.ok()) {
-        restore();
-        return absl::Status(
-            result.status().code(),
-            absl::StrFormat("Graphics sheet 0x%02X not saved: %s", sheet_id,
-                            result.status().message()));
+    if (!prepared.sheet_ids.empty()) {
+      LOG_INFO("GraphicsEditor", "Saving %zu modified graphics sheets",
+               prepared.sheet_ids.size());
+      SyncArenaFromStore(state_);
+      for (uint16_t sheet_id : prepared.sheet_ids) {
+        RefreshArenaSheet(state_, sheet_id);
       }
-      // Keep the bank $23 and vanilla copies of a relocated vanilla row equal
-      // so DetectBank23TableInRomData continues to recognize the table. Never
-      // touch vanilla arrays for expanded rows $DF-$FE.
-      if (const auto& table = game_data()->gfx_sheet_table;
-          table.expanded_from_rom_data &&
-          result->placement == zelda3::GfxSheetPlacement::kRelocated &&
-          sheet_id < zelda3::kGfxSheetCount) {
-        const zelda3::GfxSheetPointerTables vanilla =
-            ResolveVanillaGfxPointerTables(game_data());
-        const bool write_to_bank23 = !game_data()->gfx_sheet_source;
-        const auto& src = write_to_bank23 ? prepared.tables : vanilla;
-        const auto& dst =
-            write_to_bank23 ? vanilla
-                            : zelda3::GfxSheetPointerTables{
-                                  table.bank_pc, table.high_pc, table.low_pc,
-                                  zelda3::kNumGfxSheets, zelda3::kMaxGfxSheets};
-        const std::pair<uint32_t, uint32_t> rows[] = {
-            {dst.bank, src.bank}, {dst.high, src.high}, {dst.low, src.low}};
-        if (auto status = CopyPointerRow(*rom_, rows, sheet_id,
-                                         prepared.policy.check_write);
-            !status.ok()) {
+
+      // Each WriteGfxSheet call restores its own bytes on failure; this
+      // snapshot also undoes sheets written earlier in the batch.
+      const std::vector<uint8_t> rom_snapshot = rom_->vector();
+      const bool rom_was_dirty = rom_->dirty();
+      auto restore = [&]() {
+        rom_->mutable_vector() = rom_snapshot;
+        // mutable_vector() does not update Rom::size_; keep them aligned.
+        rom_->Expand(static_cast<int>(rom_snapshot.size()));
+        rom_->set_dirty(rom_was_dirty);
+      };
+      std::map<uint16_t, std::vector<uint8_t>> pixels_by_id;
+      for (uint16_t sheet_id : prepared.sheet_ids) {
+        const auto stored = game_data()->sheet_store.Sheet(sheet_id);
+        std::vector<uint8_t> pixels(stored.begin(), stored.end());
+        const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
+        auto result = zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
+                                            prepared.policy, prepared.tables);
+        if (!result.ok()) {
           restore();
-          return status;
+          return absl::Status(
+              result.status().code(),
+              absl::StrFormat("Graphics sheet 0x%02X not saved: %s", sheet_id,
+                              result.status().message()));
+        }
+        // Keep the bank $23 and vanilla copies of a relocated vanilla row
+        // equal so DetectBank23TableInRomData continues to recognize the table.
+        // Never touch vanilla arrays for expanded rows $DF-$FE.
+        if (const auto& table = game_data()->gfx_sheet_table;
+            table.expanded_from_rom_data &&
+            result->placement == zelda3::GfxSheetPlacement::kRelocated &&
+            sheet_id < zelda3::kGfxSheetCount) {
+          const zelda3::GfxSheetPointerTables vanilla =
+              ResolveVanillaGfxPointerTables(game_data());
+          const bool write_to_bank23 = !game_data()->gfx_sheet_source;
+          const auto& src = write_to_bank23 ? prepared.tables : vanilla;
+          const auto& dst =
+              write_to_bank23
+                  ? vanilla
+                  : zelda3::GfxSheetPointerTables{
+                        table.bank_pc, table.high_pc, table.low_pc,
+                        zelda3::kNumGfxSheets, zelda3::kMaxGfxSheets};
+          const std::pair<uint32_t, uint32_t> rows[] = {
+              {dst.bank, src.bank}, {dst.high, src.high}, {dst.low, src.low}};
+          if (auto status = CopyPointerRow(*rom_, rows, sheet_id,
+                                           prepared.policy.check_write);
+              !status.ok()) {
+            restore();
+            return status;
+          }
+        }
+        LOG_INFO("GraphicsEditor", "Saved sheet %02X (%zu bytes, %s) at 0x%06X",
+                 sheet_id, result->new_stored_size,
+                 result->placement == zelda3::GfxSheetPlacement::kRelocated
+                     ? "relocated"
+                     : "in place",
+                 result->new_pc);
+        pixels_by_id.emplace(sheet_id, std::move(pixels));
+        saved_sheets.insert(sheet_id);
+      }
+
+      // Every written sheet must decode to the edited pixels, with the game's
+      // decoder and with the editor's loader, before the ROM goes to disk (the
+      // caller writes the file only when this returns OK).
+      for (uint16_t sheet_id : prepared.sheet_ids) {
+        const absl::Status verified = verify_written_sheet_(
+            *rom_, sheet_id, pixels_by_id.at(sheet_id), prepared.tables);
+        if (!verified.ok()) {
+          restore();
+          return absl::Status(
+              verified.code(),
+              absl::StrFormat("Graphics save stopped; nothing was written: %s",
+                              verified.message()));
         }
       }
-      LOG_INFO("GraphicsEditor", "Saved sheet %02X (%zu bytes, %s) at 0x%06X",
-               sheet_id, result->new_stored_size,
-               result->placement == zelda3::GfxSheetPlacement::kRelocated
-                   ? "relocated"
-                   : "in place",
-               result->new_pc);
-      pixels_by_id.emplace(sheet_id, std::move(pixels));
-      saved_sheets.insert(sheet_id);
-    }
 
-    // Every written sheet must decode to the edited pixels, with the game's
-    // decoder and with the editor's loader, before the ROM goes to disk (the
-    // caller writes the file only when this returns OK).
-    for (uint16_t sheet_id : prepared.sheet_ids) {
-      const absl::Status verified = verify_written_sheet_(
-          *rom_, sheet_id, pixels_by_id.at(sheet_id), prepared.tables);
-      if (!verified.ok()) {
-        restore();
-        return absl::Status(
-            verified.code(),
-            absl::StrFormat("Graphics save stopped; nothing was written: %s",
-                            verified.message()));
+      if (has_poly_changes) {
+        if (auto poly_status = polyhedral_panel_->Save(); !poly_status.ok()) {
+          restore();
+          return poly_status;
+        }
       }
-    }
-
-    if (has_poly_changes) {
-      if (auto poly_status = polyhedral_panel_->Save(); !poly_status.ok()) {
-        restore();
-        return poly_status;
-      }
+    } else if (has_poly_changes) {
+      RETURN_IF_ERROR(polyhedral_panel_->Save());
     }
   } else if (has_poly_changes) {
     RETURN_IF_ERROR(polyhedral_panel_->Save());
@@ -1846,7 +1886,7 @@ absl::Status GraphicsEditor::SaveRomData() {
     link_sprite_panel_->ClearUnsavedChanges();
   }
 
-  // Clear modified tracking after successful save
+  // Clear modified tracking only for sheets that were actually written.
   state_.ClearModifiedSheets(saved_sheets);
   if (auto* data = game_data()) {
     for (uint16_t sheet_id : saved_sheets) {
@@ -1873,6 +1913,13 @@ absl::Status GraphicsEditor::SaveRomData() {
         }
       }
     }
+  }
+  if (!refused.empty()) {
+    ReportPartialSaveWarning(absl::StrFormat(
+        "Saved %zu graphics sheet(s)%s; skipped unsaved sheet(s): %s",
+        saved_sheets.size(),
+        (has_link_changes || has_poly_changes) ? " & sprite/poly edits" : "",
+        absl::StrJoin(refused, ", ")));
   }
   return absl::OkStatus();
 }
@@ -2821,10 +2868,13 @@ void GraphicsEditor::DrawWorkbench() {
     const absl::Status save_status = Save();
     status_ = save_status;
     if (dependencies_.toast_manager != nullptr) {
-      dependencies_.toast_manager->Show(
-          save_status.ok() ? "Saved graphics changes"
-                           : std::string(save_status.message()),
-          save_status.ok() ? ToastType::kSuccess : ToastType::kError);
+      if (!save_status.ok()) {
+        dependencies_.toast_manager->Show(std::string(save_status.message()),
+                                          ToastType::kError);
+      } else if (last_save_refusal_warning_.empty()) {
+        dependencies_.toast_manager->Show("Saved graphics changes",
+                                          ToastType::kSuccess);
+      }
     }
   };
   frame_config.draw_tools_menu = [this]() {

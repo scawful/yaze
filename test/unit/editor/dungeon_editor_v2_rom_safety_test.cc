@@ -1,5 +1,8 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+
 #include "app/editor/dungeon/dungeon_room_loader.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/session/hack_manifest_save_validation.h"
 
 #include <algorithm>
 #include <array>
@@ -2994,6 +2997,89 @@ TEST(DungeonEditorV2RomSafetyTest, MalformedExpandedEntranceLoadIsAtomic) {
     EXPECT_EQ(e.blockset_, 0x17);
     EXPECT_TRUE(e.dirty());
   }
+}
+
+TEST(DungeonEditorV2RomSafetyTest,
+     ValidateHackManifestSaveConflictsSurfacesInlineDetails) {
+  auto project = MakeProjectWithManifest(R"json(
+{
+  "manifest_version": 3,
+  "protected_regions": {
+    "total_hooks": 1,
+    "regions": [
+      {
+        "start": "0x018000",
+        "end": "0x018005",
+        "size": 5,
+        "hook_count": 1,
+        "module": "PotGuard"
+      }
+    ]
+  }
+}
+)json");
+  const std::vector<std::pair<uint32_t, uint32_t>> ranges = {
+      {0x008000, 0x008004}};
+
+  ToastManager warn_toasts;
+  const absl::Status warn_status = ValidateHackManifestSaveConflicts(
+      project.hack_manifest, project::RomWritePolicy::kWarn, ranges,
+      "pot items", "DungeonSafetyTest", &warn_toasts);
+  EXPECT_TRUE(warn_status.ok()) << warn_status;
+  ASSERT_EQ(warn_toasts.pending_count(), 1u);
+  const std::string& warn_msg = warn_toasts.GetPendingToast(0)->message;
+  EXPECT_NE(warn_msg.find("$018000"), std::string::npos) << warn_msg;
+  EXPECT_NE(warn_msg.find("PotGuard"), std::string::npos) << warn_msg;
+  EXPECT_EQ(warn_msg.find("see log"), std::string::npos) << warn_msg;
+
+  ToastManager block_toasts;
+  const absl::Status block_status = ValidateHackManifestSaveConflicts(
+      project.hack_manifest, project::RomWritePolicy::kBlock, ranges,
+      "pot items", "DungeonSafetyTest", &block_toasts);
+  EXPECT_EQ(block_status.code(), absl::StatusCode::kPermissionDenied);
+  EXPECT_NE(std::string(block_status.message()).find("$018000"),
+            std::string::npos)
+      << block_status;
+  EXPECT_NE(std::string(block_status.message()).find("PotGuard"),
+            std::string::npos)
+      << block_status;
+  ASSERT_EQ(block_toasts.pending_count(), 1u);
+  EXPECT_NE(block_toasts.GetPendingToast(0)->message.find("$018000"),
+            std::string::npos);
+}
+
+TEST(DungeonEditorV2RomSafetyTest,
+     ScopedCollectorDefersBlockConflictForGuiConfirmation) {
+  auto project = MakeProjectWithManifest(R"json(
+{
+  "manifest_version": 3,
+  "protected_regions": {
+    "total_hooks": 1,
+    "regions": [
+      {
+        "start": "0x018000",
+        "end": "0x018005",
+        "size": 5,
+        "hook_count": 1,
+        "module": "PotGuard"
+      }
+    ]
+  }
+}
+)json");
+  const std::vector<std::pair<uint32_t, uint32_t>> ranges = {
+      {0x008000, 0x008004}};
+
+  ScopedHackManifestWriteConflictCollector collector;
+  ToastManager toasts;
+  const absl::Status deferred = ValidateHackManifestSaveConflicts(
+      project.hack_manifest, project::RomWritePolicy::kBlock, ranges,
+      "pot items", "DungeonSafetyTest", &toasts);
+  EXPECT_TRUE(deferred.ok()) << deferred;
+  ASSERT_EQ(collector.conflicts().size(), 1u);
+  EXPECT_EQ(collector.conflicts()[0].address, 0x018000u);
+  EXPECT_EQ(collector.conflicts()[0].module, "PotGuard");
+  EXPECT_EQ(toasts.pending_count(), 0u);
 }
 
 }  // namespace yaze::editor

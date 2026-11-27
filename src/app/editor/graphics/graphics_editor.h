@@ -386,6 +386,7 @@ class GraphicsEditor : public Editor {
   void EnsureScratchView();
   void SyncPreviewTargetToScratch(size_t target_index);
   void HandleScratchAssetMutated(uint64_t asset_id);
+  void ReportPartialSaveWarning(std::string warning);
   void EnsureWorkbenchFrameStateLoaded();
   void PersistWorkbenchFrameState();
   void RevealWorkbenchView(std::string_view view_id);
@@ -407,6 +408,8 @@ class GraphicsEditor : public Editor {
   bool save_transaction_link_dirty_ = false;
   bool save_transaction_polyhedral_dirty_ = false;
   std::string save_transaction_asm_owned_warning_;
+  std::string save_transaction_refusal_warning_;
+  std::string last_save_refusal_warning_;
   uint64_t rom_reload_generation_ = 0;
   std::unique_ptr<CustomGfxPreviewCache> custom_preview_cache_;
   std::unique_ptr<SheetBrowserPanel> sheet_browser_panel_;

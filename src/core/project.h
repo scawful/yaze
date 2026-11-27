@@ -622,6 +622,15 @@ struct YazeProject {
   // returns it as-is. Returns an empty string when no bundle root is found.
   static std::string ResolveBundleRoot(const std::string& path);
 
+  // True when `project_path` names a personal private draft descriptor
+  // (`private.yaze` or `*.private.yaze`).
+  static bool IsPrivateDraftDescriptorPath(absl::string_view project_path);
+
+  // Defaults `write_policy=block` on private draft descriptors cloned from a
+  // shared bundle to `kWarn`, while preserving explicit `kReadOnly` / `kWarn` /
+  // `kAllow`. Returns true when `write_policy` was adjusted.
+  bool NormalizePrivateDraftWritePolicy();
+
   // Methods
   absl::Status Create(const std::string& project_name,
                       const std::string& base_path);

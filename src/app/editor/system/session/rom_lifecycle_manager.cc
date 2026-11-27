@@ -379,11 +379,13 @@ absl::Status RomLifecycleManager::CheckRomWritePolicy(
   if (policy == project::RomWritePolicy::kBlock) {
     if (toast_manager_) {
       toast_manager_->Show(
-          "ROM write blocked: project expects a different ROM hash",
+          absl::StrFormat("ROM write blocked: expected hash %s, current %s",
+                          expected, current_rom_identity_.crc32),
           ToastType::kError);
     }
-    return absl::PermissionDeniedError(
-        "ROM write blocked by project write policy");
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "ROM write blocked by project write policy (expected %s, current %s)",
+        expected, current_rom_identity_.crc32));
   }
 
   if (!bypass_rom_write_confirm_once_) {
@@ -392,8 +394,12 @@ absl::Status RomLifecycleManager::CheckRomWritePolicy(
       popup_manager_->Show(PopupID::kRomWriteConfirm);
     }
     if (toast_manager_) {
-      toast_manager_->Show("ROM hash mismatch: confirmation required to save",
-                           ToastType::kWarning);
+      toast_manager_->Show(
+          absl::StrFormat(
+              "ROM hash mismatch (expected %s, current %s): confirmation "
+              "required to save",
+              expected, current_rom_identity_.crc32),
+          ToastType::kWarning);
     }
     return absl::CancelledError("ROM write confirmation required");
   }
@@ -513,6 +519,27 @@ void RomLifecycleManager::ConfirmRomWrite() {
 void RomLifecycleManager::CancelRomWriteConfirm() {
   bypass_rom_write_confirm_once_ = false;
   pending_rom_write_confirm_ = false;
+}
+
+bool RomLifecycleManager::IsLockLeaseConfirmPending() const {
+  if (!pending_lock_lease_confirm_) {
+    return false;
+  }
+  if (lock_lease_confirm_deadline_ != std::chrono::steady_clock::time_point{} &&
+      std::chrono::steady_clock::now() >= lock_lease_confirm_deadline_) {
+    return false;
+  }
+  return true;
+}
+
+void RomLifecycleManager::SetLockLeaseConfirmPending(
+    std::string details, std::chrono::seconds timeout) {
+  pending_lock_lease_confirm_ = true;
+  bypass_lock_lease_once_ = false;
+  pending_lock_lease_details_ = std::move(details);
+  lock_lease_confirm_deadline_ =
+      timeout.count() > 0 ? std::chrono::steady_clock::now() + timeout
+                          : std::chrono::steady_clock::time_point{};
 }
 
 // =============================================================================

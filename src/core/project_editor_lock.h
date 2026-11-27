@@ -52,6 +52,9 @@ struct EditorLockLease {
   int64_t expires_epoch_ms = 0;
 };
 
+// "owner (pid N, expires HH:MMZ, Ts left)" for an active cooperative lease.
+std::string DescribeEditorLockLease(const EditorLockLease& lease);
+
 class ProjectEditorLock {
  public:
   ProjectEditorLock() = default;
@@ -79,9 +82,13 @@ class ProjectEditorLock {
   // True when an unexpired cooperative lease is currently yielded.
   bool IsLeaseActive() const;
 
+  // Returns active unexpired lease metadata if present.
+  std::optional<EditorLockLease> ActiveLease() const;
+
   // Returns OkStatus unless a cooperative lease is active (in which case saves
-  // must block until ReacquireLease or expiry).
-  absl::Status CheckSaveAllowed() const;
+  // must block until ReacquireLease or expiry, unless `bypass_lock_lease` is
+  // explicitly confirmed by a human GUI save).
+  absl::Status CheckSaveAllowed(bool bypass_lock_lease = false) const;
 
   static std::filesystem::path LeaseSidecarPath(
       const std::filesystem::path& lock_path);

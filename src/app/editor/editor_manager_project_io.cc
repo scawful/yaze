@@ -42,6 +42,7 @@
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/project_workflow_status.h"
+#include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette_layout.h"
@@ -53,6 +54,7 @@
 #include "core/gfx_sheet_source.h"
 #include "core/native_save_receipt.h"
 #include "core/project.h"
+#include "core/project_editor_lock.h"
 #include "core/project_workspace.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
@@ -1101,6 +1103,15 @@ EditorManager::PrepareRomSave(
   const auto predicted_dungeon_write_ranges =
       current_editor_set->CollectDungeonWriteRanges();
 
+  // Collect manifest conflicts from editor preflights so coordinated GUI saves
+  // under `write_policy=block` route cleanly to the Write Conflict warning
+  // popup (`[Save Anyway]`) instead of aborting inside an editor serializer.
+  std::optional<ScopedHackManifestWriteConflictCollector>
+      manifest_conflict_collector;
+  if (save_project->project_opened() && save_project->hack_manifest.loaded()) {
+    manifest_conflict_collector.emplace();
+  }
+
   auto& editor_transactions = prepared->transactions->editors;
 
   auto save_editor = [&editor_transactions](Editor* editor) -> absl::Status {
@@ -1298,21 +1309,41 @@ EditorManager::PrepareRomSave(
         }
       }
 
+      std::vector<core::WriteConflict> conflicts;
       if (!write_ranges.empty()) {
-        auto conflicts =
+        conflicts =
             save_project->hack_manifest.AnalyzePcWriteRanges(write_ranges);
-        if (!conflicts.empty()) {
-          rom_lifecycle_.SetPendingWriteConflicts(std::move(conflicts));
-          if (popup_manager_) {
-            popup_manager_->Show(PopupID::kWriteConflictWarning);
+      }
+      if (manifest_conflict_collector.has_value() &&
+          (save_project->rom_metadata.write_policy ==
+               project::RomWritePolicy::kBlock ||
+           !diff_computed)) {
+        for (const auto& collected : manifest_conflict_collector->conflicts()) {
+          const bool exists =
+              std::any_of(conflicts.begin(), conflicts.end(),
+                          [&collected](const core::WriteConflict& existing) {
+                            return existing.address == collected.address &&
+                                   existing.ownership == collected.ownership &&
+                                   existing.module == collected.module;
+                          });
+          if (!exists) {
+            conflicts.push_back(collected);
           }
-          toast_manager_.Show(
-              absl::StrFormat(
-                  "Save paused: %zu write conflict(s) with ASM hooks",
-                  rom_lifecycle_.pending_write_conflicts().size()),
-              ToastType::kWarning);
-          return absl::CancelledError("Write conflict confirmation required");
         }
+      }
+      if (!conflicts.empty()) {
+        const std::string conflict_summary =
+            FormatHackManifestConflictSummary(conflicts, 2);
+        rom_lifecycle_.SetPendingWriteConflicts(std::move(conflicts));
+        if (popup_manager_) {
+          popup_manager_->Show(PopupID::kWriteConflictWarning);
+        }
+        toast_manager_.Show(
+            absl::StrFormat("Save paused (%zu conflict(s)): %s",
+                            rom_lifecycle_.pending_write_conflicts().size(),
+                            conflict_summary),
+            ToastType::kWarning, 8.0f);
+        return absl::CancelledError("Write conflict confirmation required");
       }
     } else {
       // Bypass is single-use, set by the warning popup.
@@ -1342,8 +1373,38 @@ EditorManager::PrepareRomSave(
 
 absl::Status EditorManager::SaveRomInternal(
     const std::optional<std::string>& save_as_filename) {
-  if (!save_as_filename) {
-    RETURN_IF_ERROR(CheckProjectSaveLeaseAllowed());
+  if (!save_as_filename && current_project_.project_opened()) {
+    const std::string lock_path =
+        ResolveProjectEditorLockPath(current_project_);
+    if (!lock_path.empty()) {
+      auto it = project_editor_locks_.find(lock_path);
+      if (it != project_editor_locks_.end() && it->second) {
+        const bool bypass_lease = rom_lifecycle_.ShouldBypassLockLease();
+        const absl::Status lease_status =
+            it->second->CheckSaveAllowed(bypass_lease);
+        if (!lease_status.ok()) {
+          const auto active_lease = it->second->ActiveLease();
+          const std::string lease_desc =
+              active_lease.has_value()
+                  ? core::DescribeEditorLockLease(*active_lease)
+                  : std::string(lease_status.message());
+          rom_lifecycle_.SetLockLeaseConfirmPending(lease_desc);
+          toast_manager_.Show(
+              absl::StrFormat("ROM locked by external lease (%s).", lease_desc),
+              ToastType::kWarning, 15.0f, "Save Anyway", [this]() {
+                rom_lifecycle_.ConfirmLockLeaseBypass();
+                auto resume_status = ResumePendingRomSave();
+                if (!resume_status.ok() && !absl::IsCancelled(resume_status)) {
+                  toast_manager_.Show(absl::StrFormat("Save failed: %s",
+                                                      resume_status.message()),
+                                      ToastType::kError);
+                }
+              });
+          return absl::CancelledError(absl::StrFormat(
+              "Lock lease confirmation required (%s)", lease_desc));
+        }
+      }
+    }
   }
   if (!save_as_filename && core::GfxSheetSource::Selected(current_project_))
     return SaveProject();
@@ -1366,6 +1427,7 @@ absl::Status EditorManager::SaveRomInternal(
       session->backup_restore_pending = false;
     }
     rom_lifecycle_.CancelRomWriteConfirm();
+    rom_lifecycle_.ConsumeLockLeaseBypass();
     auto& recent = project::RecentFilesManager::GetInstance();
     recent.AddFile(*save_as_filename);
     recent.Save();
@@ -1400,8 +1462,10 @@ absl::Status EditorManager::SaveRomInternal(
         session->backup_restore_pending = false;
       }
     }
-    // Write-confirm bypass is single-use. Clear it after a successful save.
+    // Write-confirm and lock-lease bypasses are single-use. Clear them after a
+    // successful save.
     rom_lifecycle_.CancelRomWriteConfirm();
+    rom_lifecycle_.ConsumeLockLeaseBypass();
 
     if (save_as_filename.has_value()) {
       if (session_coordinator_) {
@@ -1799,6 +1863,12 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
       pending_selection.has_value() ? pending_selection->previous_path
                                     : current_project_.rom_filename;
   bool persist_selected_rom = pending_selection.has_value();
+  if (current_project_.NormalizePrivateDraftWritePolicy()) {
+    LOG_INFO("EditorManager",
+             "Private draft project '%s' defaulted write_policy from block to "
+             "warn",
+             current_project_.filepath.c_str());
+  }
   // Hold the project's editor lock while it is open. Every exit reconciles:
   // a failed open leaves no session using the lock, so it is released.
   if (auto lock_status = AcquireProjectEditorLock(current_project_);

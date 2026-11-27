@@ -17,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
@@ -688,6 +689,27 @@ std::string YazeProject::ResolveBundleRoot(const std::string& path) {
   return {};
 }
 
+// static
+bool YazeProject::IsPrivateDraftDescriptorPath(absl::string_view project_path) {
+  if (project_path.empty()) {
+    return false;
+  }
+  std::string filename =
+      std::filesystem::path(std::string(project_path)).filename().string();
+  absl::AsciiStrToLower(&filename);
+  return filename == "private.yaze" ||
+         absl::EndsWith(filename, ".private.yaze");
+}
+
+bool YazeProject::NormalizePrivateDraftWritePolicy() {
+  if (IsPrivateDraftDescriptorPath(filepath) &&
+      rom_metadata.write_policy == RomWritePolicy::kBlock) {
+    rom_metadata.write_policy = RomWritePolicy::kWarn;
+    return true;
+  }
+  return false;
+}
+
 absl::Status YazeProject::Open(const std::string& project_path) {
   // Resolve bundle root: if the user opened a file *inside* a .yazeproj
   // bundle, normalize to the bundle root directory so the existing
@@ -844,6 +866,12 @@ absl::Status YazeProject::Open(const std::string& project_path) {
   // Normalize project-relative paths so downstream code never depends on the
   // process working directory (important for iOS and portable bundles).
   NormalizePathsToAbsolute();
+  if (NormalizePrivateDraftWritePolicy()) {
+    LOG_INFO("Project",
+             "Private draft descriptor '%s' defaulted write_policy from block "
+             "to warn",
+             filepath.c_str());
+  }
 
   // Auto-load z3dk project config if discoverable.
   TryLoadZ3dkConfig();
@@ -1428,11 +1456,14 @@ absl::Status YazeProject::SaveAs(const std::string& new_path) {
           "Graphics source Save As requires an independent source owner");
   }
   std::string old_filepath = filepath;
+  const RomWritePolicy old_write_policy = rom_metadata.write_policy;
   filepath = new_path;
+  NormalizePrivateDraftWritePolicy();
 
   auto status = Save();
   if (!status.ok()) {
     filepath = old_filepath;  // Restore on failure
+    rom_metadata.write_policy = old_write_policy;
   }
 
   return status;
@@ -1502,6 +1533,7 @@ absl::Status YazeProject::SaveAsWithLyraTerrain(
   destination_terrain.replace_extension(".lyra-terrain.json");
   candidate.filepath = destination.string();
   candidate.lyra_terrain_file = destination_terrain.string();
+  candidate.NormalizePrivateDraftWritePolicy();
 
   const std::vector<fs::path> targets = {destination, destination_terrain};
   std::vector<fs::path> read_only_targets = {source_project, source_terrain};

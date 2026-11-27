@@ -1357,12 +1357,13 @@ absl::Status DungeonEditorV2::SaveRoomData(int room_id) {
       if (dependencies_.toast_manager) {
         dependencies_.toast_manager->Show(
             absl::StrFormat(
-                "Save blocked: room 0x%03X failed validation (%zu error(s))",
-                room_id, result.errors.size()),
+                "Save blocked: room 0x%03X failed validation (%zu error(s): "
+                "%s)",
+                room_id, result.errors.size(), result.errors.front()),
             ToastType::kError);
       }
-      return absl::FailedPreconditionError(
-          absl::StrFormat("Room 0x%03X failed validation", room_id));
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Room 0x%03X failed validation: %s", room_id, result.errors.front()));
     }
   }
 

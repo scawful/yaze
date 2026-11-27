@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SYSTEM_ROM_LIFECYCLE_MANAGER_H_
 #define YAZE_APP_EDITOR_SYSTEM_ROM_LIFECYCLE_MANAGER_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -148,6 +149,30 @@ class RomLifecycleManager {
   }
 
   // =========================================================================
+  // Cooperative Lock Lease Override Confirmation
+  // =========================================================================
+
+  bool IsLockLeaseConfirmPending() const;
+  bool ShouldBypassLockLease() const { return bypass_lock_lease_once_; }
+  const std::string& pending_lock_lease_details() const {
+    return pending_lock_lease_details_;
+  }
+  void SetLockLeaseConfirmPending(
+      std::string details,
+      std::chrono::seconds timeout = std::chrono::seconds(15));
+  void ConfirmLockLeaseBypass() {
+    bypass_lock_lease_once_ = true;
+    pending_lock_lease_confirm_ = false;
+  }
+  void CancelLockLeaseConfirm() {
+    bypass_lock_lease_once_ = false;
+    pending_lock_lease_confirm_ = false;
+    pending_lock_lease_details_.clear();
+    lock_lease_confirm_deadline_ = {};
+  }
+  void ConsumeLockLeaseBypass() { CancelLockLeaseConfirm(); }
+
+  // =========================================================================
   // Pot Item Save Confirmation
   // =========================================================================
 
@@ -193,6 +218,7 @@ class RomLifecycleManager {
   void ResetPendingSaveState() {
     CancelRomWriteConfirm();
     CancelPotItemSaveConfirmation();
+    CancelLockLeaseConfirm();
     pending_write_conflicts_.clear();
     bypass_write_conflict_once_ = false;
   }
@@ -205,11 +231,12 @@ class RomLifecycleManager {
 
   bool HasPendingRomSaveConfirmation() const {
     return IsRomWriteConfirmPending() || HasPendingPotItemSaveConfirmation() ||
-           !pending_write_conflicts_.empty();
+           IsLockLeaseConfirmPending() || !pending_write_conflicts_.empty();
   }
 
   bool HasBlockingSaveConfirmation() const {
     return IsRomWriteConfirmPending() || HasPendingPotItemSaveConfirmation() ||
+           (IsLockLeaseConfirmPending() && !ShouldBypassLockLease()) ||
            (!pending_write_conflicts_.empty() && !ShouldBypassWriteConflict());
   }
 
@@ -358,6 +385,12 @@ class RomLifecycleManager {
   // Write conflict state (ASM-owned address protection)
   std::vector<core::WriteConflict> pending_write_conflicts_;
   bool bypass_write_conflict_once_ = false;
+
+  // Cooperative lock lease override state
+  bool pending_lock_lease_confirm_ = false;
+  bool bypass_lock_lease_once_ = false;
+  std::string pending_lock_lease_details_;
+  std::chrono::steady_clock::time_point lock_lease_confirm_deadline_{};
 
   std::optional<PendingRomSaveRequest> pending_rom_save_;
 

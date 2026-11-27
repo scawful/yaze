@@ -262,6 +262,33 @@ TEST(ProjectEditorLockTest, YieldLeaseBlocksSavesAndReacquireRestores) {
   EXPECT_FALSE(ProjectEditorLock::ReadActiveLease(path).has_value());
 }
 
+TEST(ProjectEditorLockTest,
+     ActiveLeaseDetailsAndExplicitBypassKeepLeaseIntact) {
+  ScopedDir dir(yaze::test::UniqueTempPath("editor_lock_lease_bypass"));
+  const fs::path path = dir.path() / ".rom-editor.lock";
+  ProjectEditorLock lock;
+  ASSERT_TRUE(lock.Acquire(path, "scawful").ok());
+
+  std::string token;
+  ASSERT_TRUE(lock.YieldLease(45, &token).ok());
+
+  const auto blocked = lock.CheckSaveAllowed();
+  EXPECT_EQ(blocked.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_THAT(std::string(blocked.message()), HasSubstr("scawful"));
+  EXPECT_THAT(std::string(blocked.message()), HasSubstr("pid"));
+  EXPECT_THAT(std::string(blocked.message()), HasSubstr("left"));
+
+  const auto active = lock.ActiveLease();
+  ASSERT_TRUE(active.has_value());
+  EXPECT_THAT(DescribeEditorLockLease(*active), HasSubstr("scawful"));
+
+  EXPECT_TRUE(lock.CheckSaveAllowed(/*bypass_lock_lease=*/true).ok());
+  EXPECT_TRUE(lock.IsLeaseActive());
+  EXPECT_TRUE(fs::exists(ProjectEditorLock::LeaseSidecarPath(path)));
+
+  ASSERT_TRUE(lock.ReacquireLease(token).ok());
+}
+
 TEST(ProjectEditorLockTest, ExpiredLeaseStopsBlockingSavesAndAllowsNewYield) {
   ScopedDir dir(yaze::test::UniqueTempPath("editor_lock_lease_expiry"));
   const fs::path path = dir.path() / ".rom-editor.lock";
