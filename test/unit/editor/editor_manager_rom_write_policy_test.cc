@@ -1216,6 +1216,10 @@ TEST_F(CoordinatedSourceSaveTest,
 // The lease "Save Anyway" must cover that project save and stay single-use.
 TEST_F(CoordinatedSourceSaveTest,
        LeaseSaveAnywayCompletesSourceSelectedProjectSaveOnce) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "ProjectEditorLock is unimplemented on Windows by design "
+                  "(project_editor_lock.cc returns UNIMPLEMENTED)";
+#endif
   editor_lock_file_ = ".rom-editor.lock";
   ASSERT_NO_FATAL_FAILURE(OpenSources());
   ASSERT_TRUE(core::GfxSheetSource::Selected(*manager_->GetCurrentProject()));
