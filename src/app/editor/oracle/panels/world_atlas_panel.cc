@@ -275,8 +275,7 @@ void WorldAtlasPanel::EnsureInitialized() {
 bool WorldAtlasPanel::IsLiveRomActive() const {
   auto* rom = ContentRegistry::Context::rom();
   auto* game_data = ContentRegistry::Context::game_data();
-  return rom && rom->is_loaded() && game_data && snapshot_.rom_reconciled &&
-         live_overworld_;
+  return rom && rom->is_loaded() && game_data && snapshot_.rom_reconciled;
 }
 
 void WorldAtlasPanel::SyncWithLiveRom() {
@@ -1127,7 +1126,8 @@ void WorldAtlasPanel::DrawToolbar() {
     gui::StatusBadge("ROM scan failed", gui::ButtonType::Warning);
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", snapshot_.rom_scan_error.c_str());
-  } else if (IsLiveRomActive()) {
+  } else if (IsLiveRomActive() &&
+             (view_mode_ == ViewMode::kDungeons || live_overworld_)) {
     gui::StatusBadge("Live ROM", gui::ButtonType::Success);
   } else if (snapshot_.rom_reconciled) {
     gui::StatusBadge("Live ROM (Scan)", gui::ButtonType::Info);
@@ -1621,7 +1621,7 @@ void WorldAtlasPanel::DrawCanvas() {
       const ImVec2 p1 = to_screen(ax + aw, ay + ah);
       const int area_base_id =
           ParseStoryEventIntLoose("0x" + area.id).value_or(-1);
-      if (IsLiveRomActive() && area_base_id >= 0) {
+      if (IsLiveRomActive() && live_overworld_ && area_base_id >= 0) {
         bool all_ok = true;
         for (int dy = 0; dy < area.h; ++dy) {
           for (int dx = 0; dx < area.w; ++dx) {
