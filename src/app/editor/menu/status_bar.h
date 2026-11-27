@@ -328,6 +328,9 @@ class StatusBar {
                                  const std::string& changes_path,
                                  const std::string& env_channel = "");
   void OpenThisBuildPopover() { request_this_build_popover_ = true; }
+  // The build-identity chip is on by default; fixtures that probe the layout of
+  // the context chips can hide it.
+  void SetBuildIdentityChipVisible(bool visible) { show_build_chip_ = visible; }
   bool IsThisBuildPopoverOpen() const { return this_build_popover_open_; }
   std::string BuildIdentityChipText();
   std::string BuildIdentitySummaryText();
@@ -437,6 +440,7 @@ class StatusBar {
   // identity headers private to status_bar.cc).
   std::unique_ptr<ThisBuildState> this_build_;
   bool request_this_build_popover_ = false;
+  bool show_build_chip_ = true;
   bool this_build_popover_open_ = false;
   float this_build_chip_min_x_ = 0.0f;
   float this_build_chip_min_y_ = 0.0f;

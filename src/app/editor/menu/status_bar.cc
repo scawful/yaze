@@ -862,11 +862,14 @@ void StatusBar::Draw() {
     }
 
     EnsureBuildIdentityLoaded();
-    const std::string build_chip_label =
-        EnsureBuildState().identity.FormatChip();
-    const float build_chip_width =
-        ImGui::CalcTextSize(build_chip_label.c_str()).x + button_pad_x * 2.0f;
-    add_right_width(build_chip_width);
+    float build_chip_width = 0.0f;
+    if (show_build_chip_) {
+      const std::string build_chip_label =
+          EnsureBuildState().identity.FormatChip();
+      build_chip_width =
+          ImGui::CalcTextSize(build_chip_label.c_str()).x + button_pad_x * 2.0f;
+      add_right_width(build_chip_width);
+    }
 
     if (right_section_width > 0.0f) {
       const ImGuiWindow* bar_window = ImGui::GetCurrentWindow();
@@ -919,15 +922,18 @@ void StatusBar::Draw() {
           DrawUiAnnotateSegment(button_pad_x, button_pad_y);
         }
 
-        draw_right_sep();
-        DrawBuildIdentityChip(button_pad_x, button_pad_y);
+        if (show_build_chip_) {
+          draw_right_sep();
+          DrawBuildIdentityChip(button_pad_x, button_pad_y);
+        }
       } else if (show_ui_annotate &&
                  available_after_left >
                      annotate_btn_width + gui::ScaledPx(8.0f)) {
         ImGui::SameLine(window_w - annotate_btn_width - right_margin);
         DrawUiAnnotateSegment(button_pad_x, button_pad_y);
-      } else if (available_after_left >
-                 build_chip_width + gui::ScaledPx(8.0f)) {
+      } else if (show_build_chip_ &&
+                 available_after_left >
+                     build_chip_width + gui::ScaledPx(8.0f)) {
         ImGui::SameLine(window_w - build_chip_width - right_margin);
         DrawBuildIdentityChip(button_pad_x, button_pad_y);
       }
