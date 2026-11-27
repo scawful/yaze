@@ -10,6 +10,9 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/inspectors/door_editor_content.h"
 #include "app/editor/dungeon/interaction/door_interaction_handler.h"
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
@@ -18,14 +21,18 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "core/features.h"
+#include "core/project.h"
+#include "core/source_artifact_publisher.h"
 #include "framework/mock_renderer.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui_internal.h"
 #include "rom/rom.h"
+#include "rom/snes.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_symbology.h"
 #include "zelda3/dungeon/dungeon_object_editor.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room_layer_manager.h"
 
 namespace yaze {
@@ -2575,6 +2582,377 @@ TEST(DoorEditorExpandedTest, PanelListsExpandedDoorsAndWrapsAtFontScales) {
     ASSERT_NE(grid, nullptr) << "Expanded door list missing at scale " << scale;
     EXPECT_LE(grid->ScrollMax.x, 0.5f)
         << "Expanded door rows overflow at font scale " << scale;
+  }
+  ImGui::DestroyContext(context);
+  ImGui::SetCurrentContext(previous_context);
+}
+
+// Mixed-axis door: authored 6x4 for N, also supported on W (transposed).
+constexpr char kExpandedGhostDoorsJson[] = R"json({
+  "doors": [
+    {
+      "door_type": "0x84",
+      "slug": "test.mixed_axis",
+      "composition": {
+        "origin": [-1, 0],
+        "size_tiles": [6, 4],
+        "supported_faces": ["N", "W"],
+        "inset_redraw_rect": {"origin": [0, 0], "size": [2, 1]}
+      }
+    },
+    {
+      "door_type": "0x85",
+      "slug": "test.no_composition"
+    }
+  ]
+})json";
+
+TEST(DoorGhostFootprintTest, CompositionSizesExpandedDoorGhostByFace) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  constexpr int kTile = zelda3::DoorPositionManager::kTileSize;
+  constexpr uint8_t kPos = 3;
+  const auto portal = static_cast<zelda3::DoorType>(0x80);
+  const auto west_door = static_cast<zelda3::DoorType>(0x82);
+
+  const auto [nx, ny] = zelda3::DoorPositionManager::PositionToTileCoords(
+      kPos, zelda3::DoorDirection::North);
+  const auto north = ResolveDoorGhostFootprint(
+      kPos, zelda3::DoorDirection::North, portal, &catalog);
+  EXPECT_TRUE(north.from_composition);
+  EXPECT_EQ(north.x, (nx - 1) * kTile);
+  EXPECT_EQ(north.y, ny * kTile);
+  EXPECT_EQ(north.width, 6 * kTile);
+  EXPECT_EQ(north.height, 4 * kTile);
+  EXPECT_FALSE(north.inset.has_value());
+
+  const auto [sx, sy] = zelda3::DoorPositionManager::PositionToTileCoords(
+      kPos, zelda3::DoorDirection::South);
+  const auto south = ResolveDoorGhostFootprint(
+      kPos, zelda3::DoorDirection::South, portal, &catalog);
+  EXPECT_EQ(south.x, (sx - 1) * kTile);
+  EXPECT_EQ(south.y, sy * kTile);
+  EXPECT_EQ(south.width, 6 * kTile);
+  EXPECT_EQ(south.height, 4 * kTile);
+
+  const auto west = ResolveDoorGhostFootprint(kPos, zelda3::DoorDirection::West,
+                                              west_door, &catalog);
+  const auto [wx, wy] = zelda3::DoorPositionManager::PositionToTileCoords(
+      kPos, zelda3::DoorDirection::West);
+  EXPECT_TRUE(west.from_composition);
+  EXPECT_EQ(west.x, wx * kTile);
+  EXPECT_EQ(west.y, (wy - 1) * kTile);
+  EXPECT_EQ(west.width, 4 * kTile);
+  EXPECT_EQ(west.height, 6 * kTile);
+}
+
+TEST(DoorGhostFootprintTest, VanillaFootprintKeptWithoutUsableComposition) {
+  zelda3::ExpandedEntityCatalog catalog;
+  LOAD_EXPANDED_UI_CATALOG(catalog);
+  ASSERT_TRUE(catalog.LoadDoorsJsonFromString(kExpandedGhostDoorsJson).ok());
+  constexpr uint8_t kPos = 2;
+  const auto expect_vanilla = [&](zelda3::DoorDirection dir,
+                                  zelda3::DoorType type,
+                                  const zelda3::ExpandedEntityCatalog* cat) {
+    const auto [vx, vy, vw, vh] =
+        zelda3::DoorPositionManager::GetDoorEditorBounds(kPos, dir, type);
+    const auto footprint = ResolveDoorGhostFootprint(kPos, dir, type, cat);
+    EXPECT_FALSE(footprint.from_composition);
+    EXPECT_FALSE(footprint.inset.has_value());
+    EXPECT_EQ(footprint.x, vx);
+    EXPECT_EQ(footprint.y, vy);
+    EXPECT_EQ(footprint.width, vw);
+    EXPECT_EQ(footprint.height, vh);
+  };
+
+  // Vanilla door types ignore the catalog entirely.
+  expect_vanilla(zelda3::DoorDirection::North, zelda3::DoorType::NormalDoor,
+                 &catalog);
+  expect_vanilla(zelda3::DoorDirection::East, zelda3::DoorType::SmallKeyDoor,
+                 nullptr);
+  // Expanded door without a catalog, without a composition, or on a face the
+  // composition does not support.
+  expect_vanilla(zelda3::DoorDirection::North,
+                 static_cast<zelda3::DoorType>(0x80), nullptr);
+  expect_vanilla(zelda3::DoorDirection::North,
+                 static_cast<zelda3::DoorType>(0x85), &catalog);
+  expect_vanilla(zelda3::DoorDirection::West,
+                 static_cast<zelda3::DoorType>(0x80), &catalog);
+  expect_vanilla(zelda3::DoorDirection::North,
+                 static_cast<zelda3::DoorType>(0xA0), &catalog);
+}
+
+TEST(DoorGhostFootprintTest, MixedAxisCompositionTransposesAndScalesInset) {
+  zelda3::ExpandedEntityCatalog catalog;
+  const absl::Status status =
+      catalog.LoadDoorsJsonFromString(kExpandedGhostDoorsJson);
+  if (status.code() == absl::StatusCode::kUnimplemented) {
+    GTEST_SKIP() << "JSON support is disabled in this build";
+  }
+  ASSERT_TRUE(status.ok()) << status;
+  constexpr int kTile = zelda3::DoorPositionManager::kTileSize;
+  constexpr uint8_t kPos = 1;
+  const auto type = static_cast<zelda3::DoorType>(0x84);
+
+  const auto [nx, ny] = zelda3::DoorPositionManager::PositionToTileCoords(
+      kPos, zelda3::DoorDirection::North);
+  const auto north = ResolveDoorGhostFootprint(
+      kPos, zelda3::DoorDirection::North, type, &catalog);
+  EXPECT_EQ(north.width, 6 * kTile);
+  EXPECT_EQ(north.height, 4 * kTile);
+  ASSERT_TRUE(north.inset.has_value());
+  EXPECT_EQ(north.inset->x, nx * kTile);
+  EXPECT_EQ(north.inset->y, ny * kTile);
+  EXPECT_EQ(north.inset->width, 2 * kTile);
+  EXPECT_EQ(north.inset->height, 1 * kTile);
+
+  const auto [wx, wy] = zelda3::DoorPositionManager::PositionToTileCoords(
+      kPos, zelda3::DoorDirection::West);
+  const auto west = ResolveDoorGhostFootprint(kPos, zelda3::DoorDirection::West,
+                                              type, &catalog);
+  EXPECT_EQ(west.x, wx * kTile);
+  EXPECT_EQ(west.y, (wy - 1) * kTile);
+  EXPECT_EQ(west.width, 4 * kTile);
+  EXPECT_EQ(west.height, 6 * kTile);
+  ASSERT_TRUE(west.inset.has_value());
+  EXPECT_EQ(west.inset->width, 1 * kTile);
+  EXPECT_EQ(west.inset->height, 2 * kTile);
+}
+
+TEST(DoorGhostFootprintTest, HandlerCatalogInjectionAndReset) {
+  zelda3::ExpandedEntityCatalog catalog;
+  DoorInteractionHandler handler;
+  ASSERT_EQ(zelda3::ExpandedEntityCatalog::ActiveCatalog(), nullptr);
+  EXPECT_EQ(handler.expanded_catalog(), nullptr);
+
+  handler.SetExpandedEntityCatalog(&catalog);
+  EXPECT_EQ(handler.expanded_catalog(), &catalog);
+
+  auto shared = std::make_shared<const zelda3::ExpandedEntityCatalog>();
+  handler.SetExpandedEntityCatalogShared(shared);
+  EXPECT_EQ(handler.expanded_catalog(), shared.get());
+  // A raw injection replaces a shared one, and null detaches both.
+  handler.SetExpandedEntityCatalog(&catalog);
+  EXPECT_EQ(handler.expanded_catalog(), &catalog);
+  handler.SetExpandedEntityCatalog(nullptr);
+  EXPECT_EQ(handler.expanded_catalog(), nullptr);
+}
+
+TEST(DungeonEditorV2ExpandedCatalogTest, LifecycleInjectsAndDetachesCatalog) {
+  ImGuiContext* previous_context = ImGui::GetCurrentContext();
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  ImGui::GetIO().IniFilename = nullptr;
+
+  Rom rom;
+  Rom other_rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  ASSERT_TRUE(other_rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  {
+    DungeonEditorV2 editor(&rom);
+    EXPECT_EQ(editor.expanded_entity_catalog(), nullptr)
+        << "Catalog must not be decoded before a viewer or Load() needs it";
+
+    // Materialize room 5, then open its viewer: the editor decodes the ROM's
+    // OOSO/OOSD tables once and binds room and door handler.
+    zelda3::Room& room = editor.rooms()[5];
+    DungeonCanvasViewer* viewer = editor.GetStandaloneViewerForRoom(5);
+    ASSERT_NE(viewer, nullptr);
+    const auto* catalog = editor.expanded_entity_catalog();
+    ASSERT_NE(catalog, nullptr);
+    EXPECT_EQ(room.expanded_catalog(), catalog);
+    EXPECT_EQ(viewer->object_interaction()
+                  .entity_coordinator()
+                  .door_handler()
+                  .expanded_catalog(),
+              catalog);
+
+    // Same ROM: viewer lookups keep the cached catalog.
+    editor.SetRom(&rom);
+    EXPECT_EQ(editor.expanded_entity_catalog(), catalog);
+
+    // ROM change: every consumer drops the catalog before it is destroyed.
+    editor.SetRom(&other_rom);
+    EXPECT_EQ(editor.expanded_entity_catalog(), nullptr);
+    EXPECT_EQ(zelda3::ExpandedEntityCatalog::ActiveCatalog(), nullptr);
+
+    // Rebuilds lazily for the new ROM, then detaches on teardown.
+    DungeonCanvasViewer* next_viewer = editor.GetStandaloneViewerForRoom(6);
+    ASSERT_NE(next_viewer, nullptr);
+    ASSERT_NE(editor.expanded_entity_catalog(), nullptr);
+    EXPECT_EQ(next_viewer->object_interaction()
+                  .entity_coordinator()
+                  .door_handler()
+                  .expanded_catalog(),
+              editor.expanded_entity_catalog());
+    editor.PrepareForSessionTeardown();
+    EXPECT_EQ(editor.expanded_entity_catalog(), nullptr);
+  }
+  ImGui::DestroyContext(context);
+  ImGui::SetCurrentContext(previous_context);
+}
+
+TEST(DungeonEditorV2ExpandedCatalogTest,
+     SetDependenciesLoadsAndRebindsManifestOverlay) {
+  zelda3::ExpandedEntityCatalog probe;
+  if (probe.LoadObjectsJsonFromString(R"({"objects":[]})").code() ==
+      absl::StatusCode::kUnimplemented) {
+    GTEST_SKIP() << "JSON support is disabled in this build";
+  }
+
+  ImGuiContext* previous_context = ImGui::GetCurrentContext();
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  ImGui::GetIO().IniFilename = nullptr;
+
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path root =
+      std::filesystem::temp_directory_path() /
+      ("yaze_expanded_catalog_manifest_" + std::to_string(stamp));
+  std::filesystem::create_directories(root / "Data");
+  absl::Cleanup cleanup_dir([&root]() {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+  });
+
+  const std::filesystem::path objects_path = root / "Data" / "objects.json";
+  const std::filesystem::path doors_a_path = root / "Data" / "doors_a.json";
+  const std::filesystem::path doors_b_path = root / "Data" / "doors_b.json";
+  {
+    std::ofstream(objects_path) << kExpandedUiObjectsJson;
+    std::ofstream(doors_a_path) << kExpandedUiDoorsJson;
+    std::ofstream(doors_b_path) << R"json({
+      "doors": [
+        {
+          "door_type": "0x80",
+          "slug": "rebound.portal",
+          "display_name": "Rebound Portal",
+          "composition": {
+            "origin": [-2, 0],
+            "size_tiles": [8, 5],
+            "supported_faces": ["N"]
+          }
+        }
+      ]
+    })json";
+  }
+
+  auto obj_sha = core::ComputeSourceArtifactFileSha256(objects_path);
+  auto door_a_sha = core::ComputeSourceArtifactFileSha256(doors_a_path);
+  auto door_b_sha = core::ComputeSourceArtifactFileSha256(doors_b_path);
+  ASSERT_TRUE(obj_sha.ok()) << obj_sha.status();
+  ASSERT_TRUE(door_a_sha.ok()) << door_a_sha.status();
+  ASSERT_TRUE(door_b_sha.ok()) << door_b_sha.status();
+
+  std::vector<uint8_t> rom_bytes(0x400000, 0);
+  auto write_header = [&](uint32_t snes, const char* magic, uint16_t stride) {
+    const uint32_t pc = SnesToPc(snes);
+    rom_bytes[pc + 0] = static_cast<uint8_t>(magic[0]);
+    rom_bytes[pc + 1] = static_cast<uint8_t>(magic[1]);
+    rom_bytes[pc + 2] = static_cast<uint8_t>(magic[2]);
+    rom_bytes[pc + 3] = static_cast<uint8_t>(magic[3]);
+    rom_bytes[pc + 4] = 1;
+    rom_bytes[pc + 8] = static_cast<uint8_t>(stride & 0xFF);
+  };
+  write_header(zelda3::kDefaultExpandedObjectsHeaderSnes, "OOSO", 16);
+  write_header(zelda3::kDefaultExpandedDoorsHeaderSnes, "OOSD", 32);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  auto init_project = [&](project::YazeProject& proj,
+                          const std::string& door_rel,
+                          const std::string& door_sha) {
+    proj.code_folder = root.string();
+    proj.filepath = (root / "test.yaze").string();
+    const std::string manifest_json = absl::StrFormat(
+        R"json({
+          "manifest_version": 2,
+          "hack_name": "Catalog Wiring Test",
+          "expanded_objects": {
+            "schema_version": 1,
+            "header_magic": "OOSO",
+            "header_snes": "0x739000",
+            "opcode": "0xF7",
+            "catalog_path": "Data/objects.json",
+            "catalog_sha256": "%s"
+          },
+          "expanded_doors": {
+            "schema_version": 1,
+            "header_magic": "OOSD",
+            "header_snes": "0x73D000",
+            "catalog_path": "%s",
+            "catalog_sha256": "%s"
+          }
+        })json",
+        *obj_sha, door_rel, door_sha);
+    ASSERT_TRUE(proj.hack_manifest.LoadFromString(manifest_json).ok());
+  };
+
+  project::YazeProject project_a;
+  project::YazeProject project_b;
+  init_project(project_a, "Data/doors_a.json", *door_a_sha);
+  init_project(project_b, "Data/doors_b.json", *door_b_sha);
+
+  {
+    DungeonEditorV2 editor(&rom);
+    EditorDependencies deps;
+    deps.rom = &rom;
+    deps.project = &project_a;
+    editor.SetDependencies(deps);
+
+    zelda3::Room& room = editor.rooms()[5];
+    DungeonCanvasViewer* viewer = editor.GetStandaloneViewerForRoom(5);
+    ASSERT_NE(viewer, nullptr);
+
+    const auto* cat_a = editor.expanded_entity_catalog();
+    ASSERT_NE(cat_a, nullptr);
+    ASSERT_NE(cat_a->FindObject(0x001), nullptr);
+    const auto* door_a = cat_a->FindDoor(0x80);
+    ASSERT_NE(door_a, nullptr);
+    EXPECT_EQ(door_a->slug, "minecart.portal_open");
+    ASSERT_TRUE(door_a->composition.has_value());
+    EXPECT_EQ(door_a->composition->width_tiles, 6);
+    EXPECT_EQ(room.expanded_catalog(), cat_a);
+
+    // Add a placed 0x80 North door and verify hit-testing uses its 6x4
+    // composition footprint (one tile left of the vanilla anchor).
+    zelda3::Room::Door placed;
+    placed.position = 1;
+    placed.direction = zelda3::DoorDirection::North;
+    placed.type = static_cast<zelda3::DoorType>(0x80);
+    room.AddDoor(placed);
+    const auto [nx, ny] = zelda3::DoorPositionManager::PositionToTileCoords(
+        placed.position, placed.direction);
+    constexpr int kTile = zelda3::DoorPositionManager::kTileSize;
+    auto& door_handler =
+        viewer->object_interaction().entity_coordinator().door_handler();
+    EXPECT_EQ(
+        door_handler.GetEntityAtPosition((nx - 1) * kTile + 1, ny * kTile + 1),
+        std::optional<size_t>(0));
+    EXPECT_EQ(
+        door_handler.GetEntityAtPosition((nx - 2) * kTile + 1, ny * kTile + 1),
+        std::nullopt);
+
+    // Rebinding dependencies reloads the manifest overlay into all consumers.
+    deps.project = &project_b;
+    editor.SetDependencies(deps);
+    const auto* cat_b = editor.expanded_entity_catalog();
+    ASSERT_NE(cat_b, nullptr);
+    const auto* door_b = cat_b->FindDoor(0x80);
+    ASSERT_NE(door_b, nullptr);
+    EXPECT_EQ(door_b->slug, "rebound.portal");
+    ASSERT_TRUE(door_b->composition.has_value());
+    EXPECT_EQ(door_b->composition->width_tiles, 8);
+    EXPECT_EQ(room.expanded_catalog(), cat_b);
+    EXPECT_EQ(door_handler.expanded_catalog(), cat_b);
+    EXPECT_EQ(
+        door_handler.GetEntityAtPosition((nx - 2) * kTile + 1, ny * kTile + 1),
+        std::optional<size_t>(0));
+
+    editor.PrepareForSessionTeardown();
+    EXPECT_EQ(editor.expanded_entity_catalog(), nullptr);
   }
   ImGui::DestroyContext(context);
   ImGui::SetCurrentContext(previous_context);

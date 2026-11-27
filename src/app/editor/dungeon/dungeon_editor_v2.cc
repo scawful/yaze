@@ -9,10 +9,12 @@
 // C++ standard library headers
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -159,6 +161,9 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
     ConfigureMinecartProjectCallbacks();
   }
   SyncDungeonEditorSystemStreamLayouts();
+  if (expanded_catalog_attempted_) {
+    ReloadExpandedEntityCatalog();
+  }
 }
 
 void DungeonEditorV2::SyncDungeonEditorSystemStreamLayouts() {
@@ -406,6 +411,74 @@ bool IsWorkbenchNavigationWindowId(const std::string& card_id) {
 
 }  // namespace
 
+namespace {
+
+// Directory that holds the manifest-declared catalog JSON files, searched
+// across code_folder, hack_manifest_file, and the project file directory.
+// Empty when no directory contains every declared catalog.
+std::filesystem::path FindExpandedCatalogProjectRoot(
+    const project::YazeProject& project, const core::HackManifest& manifest) {
+  std::vector<std::string> catalogs;
+  if (manifest.expanded_objects().has_value()) {
+    catalogs.push_back(manifest.expanded_objects()->catalog_path);
+  }
+  if (manifest.expanded_doors().has_value()) {
+    catalogs.push_back(manifest.expanded_doors()->catalog_path);
+  }
+  if (catalogs.empty()) {
+    return {};
+  }
+  auto has_all_catalogs = [&](const std::filesystem::path& dir) {
+    if (dir.empty()) {
+      return false;
+    }
+    return std::all_of(catalogs.begin(), catalogs.end(), [&](const auto& rel) {
+      std::error_code ec;
+      return std::filesystem::exists(dir / rel, ec);
+    });
+  };
+  auto search_upward = [&](std::filesystem::path dir) -> std::filesystem::path {
+    for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+      if (has_all_catalogs(dir)) {
+        return dir;
+      }
+      const std::filesystem::path parent = dir.parent_path();
+      if (parent == dir) {
+        break;
+      }
+      dir = parent;
+    }
+    return {};
+  };
+
+  if (!project.code_folder.empty()) {
+    const std::filesystem::path code_root(
+        project.GetAbsolutePath(project.code_folder));
+    if (has_all_catalogs(code_root)) {
+      return code_root;
+    }
+  }
+  if (!project.hack_manifest_file.empty()) {
+    const auto found =
+        search_upward(std::filesystem::path(
+                          project.GetAbsolutePath(project.hack_manifest_file))
+                          .parent_path());
+    if (!found.empty()) {
+      return found;
+    }
+  }
+  if (!project.filepath.empty()) {
+    const auto found =
+        search_upward(std::filesystem::path(project.filepath).parent_path());
+    if (!found.empty()) {
+      return found;
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
 DungeonEditorV2::DungeonEditorV2(Rom* rom)
     : rom_(rom), room_loader_(rom), room_selector_(rom), rooms_(rom) {
   type_ = EditorType::kDungeon;
@@ -438,6 +511,7 @@ void DungeonEditorV2::PrepareForSessionTeardown() {
   }
   // Clear runtime references in panels BEFORE editor-owned rooms and viewers are
   // destroyed. WorkspaceWindowManager panels may outlive this editor session.
+  DetachExpandedEntityCatalog();
   if (room_graphics_panel_) {
     room_graphics_panel_->DetachRuntimeContext();
     room_graphics_panel_ = nullptr;
@@ -483,6 +557,97 @@ void DungeonEditorV2::PrepareForSessionTeardown() {
     wall_kit_studio_panel_->SetRom(nullptr);
     wall_kit_studio_panel_ = nullptr;
   }
+}
+
+void DungeonEditorV2::ReloadExpandedEntityCatalog() {
+  DetachExpandedEntityCatalog();
+  expanded_catalog_attempted_ = true;
+  if (rom_ == nullptr || !rom_->is_loaded()) {
+    return;
+  }
+
+  const core::HackManifest* manifest =
+      dependencies_.project != nullptr &&
+              dependencies_.project->hack_manifest.loaded()
+          ? &dependencies_.project->hack_manifest
+          : nullptr;
+  absl::StatusOr<zelda3::ExpandedEntityCatalog> loaded =
+      absl::FailedPreconditionError("manifest overlay unavailable");
+  if (manifest != nullptr) {
+    const auto root =
+        FindExpandedCatalogProjectRoot(*dependencies_.project, *manifest);
+    if (!root.empty()) {
+      loaded = zelda3::ExpandedEntityCatalog::LoadFromRomAndManifest(
+          *rom_, manifest, root);
+      if (!loaded.ok()) {
+        LOG_WARN("DungeonEditorV2",
+                 "Expanded catalog overlay rejected, using ROM tables only: %s",
+                 std::string(loaded.status().message()).c_str());
+      }
+    }
+  }
+  if (!loaded.ok()) {
+    // ROM-only OOSO/OOSD decode (manifest still supplies table addresses).
+    zelda3::ExpandedEntityCatalog rom_only;
+    const absl::Status status = rom_only.LoadFromRom(*rom_, manifest);
+    if (!status.ok()) {
+      return;
+    }
+    loaded = std::move(rom_only);
+  }
+  expanded_catalog_.emplace(*std::move(loaded));
+  ApplyExpandedEntityCatalog(&*expanded_catalog_);
+}
+
+void DungeonEditorV2::EnsureExpandedEntityCatalog() {
+  if (!expanded_catalog_attempted_ && rom_ != nullptr && rom_->is_loaded()) {
+    ReloadExpandedEntityCatalog();
+  }
+}
+
+void DungeonEditorV2::DetachExpandedEntityCatalog() {
+  ApplyExpandedEntityCatalog(nullptr);
+  expanded_catalog_.reset();
+  expanded_catalog_attempted_ = false;
+}
+
+void DungeonEditorV2::ApplyExpandedEntityCatalog(
+    const zelda3::ExpandedEntityCatalog* catalog) {
+  if (object_selector_panel_) {
+    object_selector_panel_->SetExpandedEntityCatalog(catalog);
+  }
+  if (door_editor_panel_) {
+    door_editor_panel_->SetExpandedEntityCatalog(catalog);
+  }
+  rooms_.ForEachMaterialized([catalog](int, zelda3::Room& room) {
+    room.SetExpandedEntityCatalog(catalog);
+  });
+  room_viewers_.ForEach(
+      [this, catalog](int, std::unique_ptr<DungeonCanvasViewer>& viewer) {
+        ApplyExpandedEntityCatalogToViewer(viewer.get(), catalog);
+      });
+  ApplyExpandedEntityCatalogToViewer(workbench_viewer_.get(), catalog);
+  ApplyExpandedEntityCatalogToViewer(workbench_compare_viewer_.get(), catalog);
+}
+
+void DungeonEditorV2::ApplyExpandedEntityCatalogToRoom(int room_id) {
+  EnsureExpandedEntityCatalog();
+  const auto* catalog = expanded_entity_catalog();
+  auto* room = rooms_.GetIfMaterialized(room_id);
+  if (room != nullptr && room->expanded_catalog() != catalog) {
+    room->SetExpandedEntityCatalog(catalog);
+  }
+}
+
+void DungeonEditorV2::ApplyExpandedEntityCatalogToViewer(
+    DungeonCanvasViewer* viewer, const zelda3::ExpandedEntityCatalog* catalog) {
+  if (viewer == nullptr) {
+    return;
+  }
+  viewer->object_interaction()
+      .entity_coordinator()
+      .door_handler()
+      .SetExpandedEntityCatalog(catalog);
 }
 
 absl::Status DungeonEditorV2::RefreshRomBackedState() {
@@ -603,6 +768,8 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   spawn_points_ = std::move(refreshed_spawn_points);
   InvalidateDungeonRenderContextCensus();
   ReloadWaterFillZones();
+  // Refreshed rooms were move-assigned and lost their catalog pointer.
+  ReloadExpandedEntityCatalog();
 
   room_selector_.set_rooms(&rooms_);
   room_selector_.set_entrances(&entrances_);
@@ -1165,6 +1332,7 @@ absl::Status DungeonEditorV2::Load() {
 
   RETURN_IF_ERROR(room_loader_.LoadRoomEntrances(entrances_));
   RETURN_IF_ERROR(room_loader_.LoadDungeonSpawnPoints(spawn_points_));
+  ReloadExpandedEntityCatalog();
   if (pending_graphics_preview_entrance_.has_value()) {
     const int pending_entrance = *pending_graphics_preview_entrance_;
     pending_graphics_preview_entrance_.reset();
@@ -1301,6 +1469,8 @@ absl::Status DungeonEditorV2::Load() {
       open_workbench_selection_inspector);
   door_editor->SetJumpToReciprocalDoorCallback(jump_to_reciprocal_door);
   door_editor_panel_ = door_editor.get();
+  // Panels are created after the catalog was decoded above.
+  ApplyExpandedEntityCatalog(expanded_entity_catalog());
 
   // Propagate game_data to the object editor panel if available
   if (game_data()) {
@@ -2353,6 +2523,8 @@ bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
     }
   }
 
+  // LoadRoom() replaces the Room value, so bind after it.
+  ApplyExpandedEntityCatalogToRoom(room_id);
   if (room.IsLoaded()) {
     ApplyEntranceRenderContext(room_id);
     room.PrepareForRender();
@@ -2999,6 +3171,7 @@ void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
     if (!room.IsLoaded()) {
       room_loader_.LoadRoom(room_id, room);
     }
+    ApplyExpandedEntityCatalogToRoom(room_id);
 
     ApplyCurrentRoomPalette(room_id);
   }
@@ -3513,6 +3686,7 @@ absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
   if (!room.IsLoaded()) {
     RETURN_IF_ERROR(room_loader_.LoadRoom(room_id, room));
   }
+  ApplyExpandedEntityCatalogToRoom(room_id);
   ApplyEntranceRenderContext(room_id);
   room.PrepareForRender();
 
@@ -3983,6 +4157,9 @@ void DungeonEditorV2::RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer,
   if (viewer->rooms() != &rooms_) {
     viewer->SetRooms(&rooms_);
   }
+  EnsureExpandedEntityCatalog();
+  ApplyExpandedEntityCatalogToViewer(viewer, expanded_entity_catalog());
+  ApplyExpandedEntityCatalogToRoom(room_id);
   if (IsValidRoomId(room_id)) {
     viewer->object_interaction().SetCurrentRoom(&rooms_, room_id);
   }

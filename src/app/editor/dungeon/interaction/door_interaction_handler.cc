@@ -87,6 +87,61 @@ std::string FormatExpandedDoorFaces(const zelda3::ExpandedDoorDef& def) {
   return faces;
 }
 
+DoorGhostFootprint ResolveDoorGhostFootprint(
+    uint8_t position, zelda3::DoorDirection direction, zelda3::DoorType type,
+    const zelda3::ExpandedEntityCatalog* catalog) {
+  const auto [vanilla_x, vanilla_y, vanilla_w, vanilla_h] =
+      zelda3::DoorPositionManager::GetDoorEditorBounds(position, direction,
+                                                       type);
+  DoorGhostFootprint footprint{vanilla_x, vanilla_y,    vanilla_w,
+                               vanilla_h, std::nullopt, false};
+  if (catalog == nullptr || !zelda3::IsExpandedDoorType(type)) {
+    return footprint;
+  }
+  const auto* def = catalog->FindDoor(static_cast<uint8_t>(type));
+  if (def == nullptr || !def->composition.has_value()) {
+    return footprint;
+  }
+  const auto& comp = *def->composition;
+  if (comp.width_tiles <= 0 || comp.height_tiles <= 0 ||
+      !comp.SupportsFace(direction)) {
+    return footprint;
+  }
+
+  const auto is_horizontal_face = [](zelda3::DoorDirection face) {
+    return face == zelda3::DoorDirection::North ||
+           face == zelda3::DoorDirection::South;
+  };
+  // `size_tiles` is authored for the first supported face's wall axis.
+  const bool transpose = is_horizontal_face(comp.supported_faces.front()) !=
+                         is_horizontal_face(direction);
+  const int tile = zelda3::DoorPositionManager::kTileSize;
+  const auto [anchor_x, anchor_y] =
+      zelda3::DoorPositionManager::PositionToTileCoords(position, direction);
+
+  const auto place = [&](int ox, int oy, int w, int h) {
+    if (transpose) {
+      std::swap(ox, oy);
+      std::swap(w, h);
+    }
+    return zelda3::ExpandedTileRect{(anchor_x + ox) * tile,
+                                    (anchor_y + oy) * tile, w * tile, h * tile};
+  };
+
+  const auto body =
+      place(comp.origin_x, comp.origin_y, comp.width_tiles, comp.height_tiles);
+  footprint.x = body.x;
+  footprint.y = body.y;
+  footprint.width = body.width;
+  footprint.height = body.height;
+  footprint.from_composition = true;
+  if (comp.inset_redraw_rect.has_value()) {
+    const auto& inset = *comp.inset_redraw_rect;
+    footprint.inset = place(inset.x, inset.y, inset.width, inset.height);
+  }
+  return footprint;
+}
+
 bool IsEditableDoorTypeByte(uint8_t raw_type,
                             const zelda3::ExpandedEntityCatalog* catalog) {
   if (zelda3::IsExpandedDoorType(raw_type)) {
@@ -253,13 +308,14 @@ bool DoorInteractionHandler::HandleOverlayClick(int canvas_x, int canvas_y) {
   }
 
   const auto& door = doors[*selected_door_index_];
-  const auto [door_x, door_y, door_w, door_h] = door.GetEditorBounds();
+  const DoorGhostFootprint bounds = ResolveDoorGhostFootprint(
+      door.position, door.direction, door.type, expanded_catalog());
   const DungeonCanvasTransform transform = GetCanvasTransform();
   const float scale = transform.scale();
   const ImVec2 door_pos = transform.RoomPixelsToScreen(
-      ImVec2(static_cast<float>(door_x), static_cast<float>(door_y)));
-  const ImVec2 door_size = transform.RoomSizeToScreen(
-      ImVec2(static_cast<float>(door_w), static_cast<float>(door_h)));
+      ImVec2(static_cast<float>(bounds.x), static_cast<float>(bounds.y)));
+  const ImVec2 door_size = transform.RoomSizeToScreen(ImVec2(
+      static_cast<float>(bounds.width), static_cast<float>(bounds.height)));
   const auto badge = BuildPairBadgeOverlay(door, door_pos, door_size, scale);
   if (!badge.has_value() || badge->target_room_id < 0) {
     return false;
@@ -313,9 +369,13 @@ void DoorInteractionHandler::DrawGhostPreview() {
     return;  // Not near a wall
   }
 
-  const auto [snap_canvas_x, snap_canvas_y, door_width_px, door_height_px] =
-      zelda3::DoorPositionManager::GetDoorEditorBounds(
-          snapped_door_position_, detected_door_direction_, preview_door_type_);
+  const DoorGhostFootprint footprint = ResolveDoorGhostFootprint(
+      snapped_door_position_, detected_door_direction_, preview_door_type_,
+      expanded_catalog());
+  const int snap_canvas_x = footprint.x;
+  const int snap_canvas_y = footprint.y;
+  const int door_width_px = footprint.width;
+  const int door_height_px = footprint.height;
 
   // Draw ghost preview
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -351,6 +411,20 @@ void DoorInteractionHandler::DrawGhostPreview() {
   ImVec4 outline_color(base_color.x, base_color.y, base_color.z, 0.9f);
   draw_list->AddRect(preview_start, preview_end,
                      ImGui::GetColorU32(outline_color), 0.0f, 2.0f);
+
+  if (footprint.inset.has_value()) {
+    const ImVec2 inset_start = transform.RoomPixelsToScreen(
+        ImVec2(static_cast<float>(footprint.inset->x),
+               static_cast<float>(footprint.inset->y)));
+    const ImVec2 inset_size = transform.RoomSizeToScreen(
+        ImVec2(static_cast<float>(footprint.inset->width),
+               static_cast<float>(footprint.inset->height)));
+    const ImVec4 inset_color(base_color.x, base_color.y, base_color.z, 0.6f);
+    draw_list->AddRect(
+        inset_start,
+        ImVec2(inset_start.x + inset_size.x, inset_start.y + inset_size.y),
+        ImGui::GetColorU32(inset_color), 0.0f, 1.0f);
+  }
 
   // Draw door type label
   std::string type_name =
@@ -420,7 +494,8 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
     return;
 
   const auto& door = doors[*selected_door_index_];
-  auto [door_x, door_y, door_w, door_h] = door.GetEditorBounds();
+  DoorGhostFootprint bounds = ResolveDoorGhostFootprint(
+      door.position, door.direction, door.type, expanded_catalog());
 
   // If dragging, use current drag position for door preview
   if (is_dragging_) {
@@ -432,11 +507,14 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
                                                        is_inner)) {
       uint8_t snap_pos = zelda3::DoorPositionManager::SnapToNearestPosition(
           drag_x, drag_y, dir);
-      std::tie(door_x, door_y, door_w, door_h) =
-          zelda3::DoorPositionManager::GetDoorEditorBounds(snap_pos, dir,
-                                                           door.type);
+      bounds = ResolveDoorGhostFootprint(snap_pos, dir, door.type,
+                                         expanded_catalog());
     }
   }
+  const int door_x = bounds.x;
+  const int door_y = bounds.y;
+  const int door_w = bounds.width;
+  const int door_h = bounds.height;
 
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const DungeonCanvasTransform transform = GetCanvasTransform();
@@ -657,10 +735,11 @@ std::optional<size_t> DoorInteractionHandler::GetEntityAtPosition(
   for (size_t i = 0; i < doors.size(); ++i) {
     const auto& door = doors[i];
 
-    auto [door_x, door_y, door_w, door_h] = door.GetEditorBounds();
+    const DoorGhostFootprint bounds = ResolveDoorGhostFootprint(
+        door.position, door.direction, door.type, expanded_catalog());
 
-    if (canvas_x >= door_x && canvas_x < door_x + door_w &&
-        canvas_y >= door_y && canvas_y < door_y + door_h) {
+    if (canvas_x >= bounds.x && canvas_x < bounds.x + bounds.width &&
+        canvas_y >= bounds.y && canvas_y < bounds.y + bounds.height) {
       return i;
     }
   }
@@ -1072,9 +1151,12 @@ void DoorInteractionHandler::DrawSnapIndicators() {
   // Draw indicators for 6 positions in this section
   for (uint8_t i = 0; i < 6; ++i) {
     uint8_t pos = start_pos + i;
-    const auto [pixel_x, pixel_y, width, height] =
-        zelda3::DoorPositionManager::GetDoorEditorBounds(pos, direction,
-                                                         indicator_type);
+    const DoorGhostFootprint slot_footprint = ResolveDoorGhostFootprint(
+        pos, direction, indicator_type, expanded_catalog());
+    const int pixel_x = slot_footprint.x;
+    const int pixel_y = slot_footprint.y;
+    const int width = slot_footprint.width;
+    const int height = slot_footprint.height;
 
     const ImVec2 snap_start = transform.RoomPixelsToScreen(
         ImVec2(static_cast<float>(pixel_x), static_cast<float>(pixel_y)));
@@ -1089,9 +1171,10 @@ void DoorInteractionHandler::DrawSnapIndicators() {
                              theme.dungeon.selection_primary.WithAlpha(0.75f))),
                          0.0f, 2.5f);
     } else {
-      ImVec4 ghost(1.0f, 1.0f, 1.0f, 0.25f);
-      draw_list->AddRect(snap_start, snap_end, ImGui::GetColorU32(ghost), 0.0f,
-                         1.0f);
+      draw_list->AddRect(snap_start, snap_end,
+                         ImGui::GetColorU32(static_cast<ImVec4>(
+                             theme.text_primary.WithAlpha(0.25f))),
+                         0.0f, 1.0f);
     }
   }
 }

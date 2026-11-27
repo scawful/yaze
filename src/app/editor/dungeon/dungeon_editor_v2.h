@@ -43,6 +43,7 @@
 #include "zelda3/dungeon/dungeon_editor_system.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/graphics_kit_index.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
@@ -265,6 +266,9 @@ class DungeonEditorV2 : public Editor {
     // Reset viewers and copied room data on ROM change.
     if (rom_changed) {
       selection_clipboard_ = {};
+      // Rooms, viewers and panels must drop catalog pointers before the old
+      // ROM's catalog is destroyed; the next Load()/viewer refresh rebuilds it.
+      DetachExpandedEntityCatalog();
       if (is_loaded_) {
         pending_graphics_preview_entrance_.reset();
       }
@@ -280,12 +284,20 @@ class DungeonEditorV2 : public Editor {
       workbench_viewer_.reset();
       workbench_compare_viewer_.reset();
       InvalidateDungeonRenderContextCensus();
+      if (is_loaded_ && rom_ != nullptr && rom_->is_loaded()) {
+        ReloadExpandedEntityCatalog();
+      }
     }
   }
   // Reloads same-address ROM state in place so rooms, viewers, and workspace
   // panel bindings retain stable addresses.
   absl::Status RefreshRomBackedState();
   Rom* rom() const { return rom_; }
+  // Expanded ($F7 object / $80..$FE door) catalog cached for the loaded ROM,
+  // or null before Load() or when the ROM carries no OOSO/OOSD tables.
+  const zelda3::ExpandedEntityCatalog* expanded_entity_catalog() const {
+    return expanded_catalog_.has_value() ? &*expanded_catalog_ : nullptr;
+  }
 
   // Room management
   void add_room(int room_id);
@@ -490,6 +502,18 @@ class DungeonEditorV2 : public Editor {
   // Texture processing (critical for rendering)
   void ProcessDeferredTextures();
   void ReloadWaterFillZones();
+  // Expanded catalog lifecycle. Reload decodes OOSO/OOSD (plus the project's
+  // hack manifest JSON overlay when one is loaded) and rebinds every consumer;
+  // Ensure loads once per ROM; Detach nulls every consumer pointer first and
+  // then destroys the catalog.
+  void ReloadExpandedEntityCatalog();
+  void EnsureExpandedEntityCatalog();
+  void DetachExpandedEntityCatalog();
+  void ApplyExpandedEntityCatalog(const zelda3::ExpandedEntityCatalog* catalog);
+  void ApplyExpandedEntityCatalogToRoom(int room_id);
+  void ApplyExpandedEntityCatalogToViewer(
+      DungeonCanvasViewer* viewer,
+      const zelda3::ExpandedEntityCatalog* catalog);
 
   // Room selection callback
   void OnRoomSelected(int room_id, bool request_focus = true);
@@ -597,6 +621,10 @@ class DungeonEditorV2 : public Editor {
   // Data
   Rom* rom_;
   zelda3::GameData* game_data_ = nullptr;
+  // Declared before rooms_ and the viewers so it outlives every holder of its
+  // raw pointer during member destruction.
+  std::optional<zelda3::ExpandedEntityCatalog> expanded_catalog_;
+  bool expanded_catalog_attempted_ = false;
   DungeonRoomStore rooms_;
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> entrances_;
   std::array<zelda3::DungeonSpawnPoint, zelda3::kNumDungeonSpawnPoints>
