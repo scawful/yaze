@@ -503,8 +503,18 @@ TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
 
   const absl::Status room_status =
       doctor.Run({"--room=0x14F", "--format=json"}, &fixture.rom, &output);
-  EXPECT_TRUE(room_status.ok()) << room_status;
-  EXPECT_THAT(output, HasSubstr("\"room_id\":335"));
+  ASSERT_TRUE(room_status.ok()) << room_status;
+  const auto room_json = nlohmann::json::parse(output);
+  EXPECT_EQ(room_json.at("room_layout_version"), 2);
+  EXPECT_EQ(room_json.at("room_capacity"), 336);
+  EXPECT_EQ(room_json.at("total_rooms"), 1);
+  ASSERT_EQ(room_json.at("rooms").size(), 1u);
+  const auto room_diag =
+      nlohmann::json::parse(room_json.at("rooms")[0].get<std::string>());
+  EXPECT_EQ(room_diag.at("room_id"), 335);
+  EXPECT_TRUE(room_diag.at("header_valid").get<bool>());
+  EXPECT_TRUE(room_diag.at("objects_valid").get<bool>());
+  EXPECT_TRUE(room_diag.at("sprites_valid").get<bool>());
 
   output.clear();
   EXPECT_FALSE(
@@ -519,6 +529,7 @@ TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
   EXPECT_TRUE(defaulted.ok()) << defaulted;
   EXPECT_THAT(warning, HasSubstr("WARNING"));
   EXPECT_THAT(warning, HasSubstr("without --all or --room"));
+  EXPECT_EQ(nlohmann::json::parse(output).at("total_rooms"), 19);
 
   output.clear();
   testing::internal::CaptureStderr();
@@ -527,10 +538,11 @@ TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
   const std::string all_stderr = testing::internal::GetCapturedStderr();
   EXPECT_TRUE(all.ok()) << all;
   EXPECT_THAT(all_stderr, testing::Not(HasSubstr("WARNING")));
-  const auto json = nlohmann::json::parse(output).at("Dungeon Doctor");
+  const auto json = nlohmann::json::parse(output);
   EXPECT_EQ(json.at("room_layout_version"), 2);
   EXPECT_EQ(json.at("room_capacity"), 336);
   EXPECT_EQ(json.at("total_rooms"), 336);
+  EXPECT_EQ(json.at("rooms").size(), 336u);
   EXPECT_EQ(json.at("error_rooms"), 0);
 }
 
