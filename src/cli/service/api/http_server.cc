@@ -1,14 +1,24 @@
 #include "cli/service/api/http_server.h"
 #include "app/editor/editor_control_schema.h"
 
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <utility>
 
+#include "absl/status/status.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "app/service/render_service.h"
 #include "cli/service/api/api_handlers.h"
 #include "rom/rom.h"
+#include "util/build_identity.h"
 #include "util/log.h"
 #include "util/rom_hash.h"
+#include "zelda3/game_data.h"
 
 #include "httplib.h"
 #ifdef ERROR
@@ -43,7 +53,170 @@ std::vector<std::string> HttpServer::CapabilitiesList() const {
   return caps;
 }
 
-HttpServer::RomInfo HttpServer::ReadRomInfoSafe() const {
+struct HttpServer::WatchedRomSnapshot {
+  std::unique_ptr<Rom> rom;
+  std::unique_ptr<zelda3::GameData> game_data;
+  std::unique_ptr<app::service::RenderService> render_service;
+  std::string title;
+  std::string sha1;
+  std::string mtime_iso;
+  std::filesystem::file_time_type disk_mtime{};
+  std::uintmax_t disk_size = 0;
+  bool has_disk_stat = false;
+};
+
+std::string HttpServer::FormatFileTimeIso(
+    std::filesystem::file_time_type ftime) {
+  static const auto kClockDelta = []() {
+    return std::chrono::system_clock::now().time_since_epoch() -
+           std::filesystem::file_time_type::clock::now().time_since_epoch();
+  }();
+  const auto sys_dur = std::chrono::duration_cast<std::chrono::milliseconds>(
+      ftime.time_since_epoch() + kClockDelta);
+  const auto total_ms = sys_dur.count();
+  std::time_t secs = static_cast<std::time_t>(total_ms / 1000);
+  int millis = static_cast<int>(total_ms % 1000);
+  if (millis < 0) {
+    millis += 1000;
+    secs -= 1;
+  }
+  std::tm utc_tm{};
+#ifdef _WIN32
+  if (gmtime_s(&utc_tm, &secs) != 0) {
+    return "";
+  }
+#else
+  if (gmtime_r(&secs, &utc_tm) == nullptr) {
+    return "";
+  }
+#endif
+  char buf[40] = {};
+  std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+                utc_tm.tm_year + 1900, utc_tm.tm_mon + 1, utc_tm.tm_mday,
+                utc_tm.tm_hour, utc_tm.tm_min, utc_tm.tm_sec, millis);
+  return std::string(buf);
+}
+
+std::string HttpServer::ReadFileMtimeIso(const std::string& path) {
+  if (path.empty()) {
+    return "";
+  }
+  std::error_code ec;
+  const auto ftime = std::filesystem::last_write_time(path, ec);
+  if (ec) {
+    return "";
+  }
+  return FormatFileTimeIso(ftime);
+}
+
+void HttpServer::SetWatchedRomPath(const std::string& rom_path) {
+  {
+    std::lock_guard<std::mutex> lock(watched_rom_mutex_);
+    watched_rom_path_ = rom_path;
+    watched_snapshot_.reset();
+    watched_stale_ = !rom_path.empty();
+  }
+  if (!rom_path.empty()) {
+    (void)RefreshWatchedRom();
+  }
+}
+
+std::string HttpServer::watched_rom_path() const {
+  std::lock_guard<std::mutex> lock(watched_rom_mutex_);
+  return watched_rom_path_;
+}
+
+absl::Status HttpServer::RefreshWatchedRom() {
+  std::lock_guard<std::mutex> lock(watched_rom_mutex_);
+  if (watched_rom_path_.empty()) {
+    return absl::OkStatus();
+  }
+
+  std::error_code ec;
+  const auto ftime = std::filesystem::last_write_time(watched_rom_path_, ec);
+  if (ec) {
+    watched_stale_ = true;
+    return absl::NotFoundError(absl::StrFormat(
+        "Watched ROM stat failed (%s): %s", watched_rom_path_, ec.message()));
+  }
+  const auto fsize = std::filesystem::file_size(watched_rom_path_, ec);
+  if (ec) {
+    watched_stale_ = true;
+    return absl::UnavailableError(absl::StrFormat(
+        "Watched ROM size failed (%s): %s", watched_rom_path_, ec.message()));
+  }
+
+  if (watched_snapshot_ && watched_snapshot_->has_disk_stat &&
+      watched_snapshot_->disk_mtime == ftime &&
+      watched_snapshot_->disk_size == fsize && !watched_stale_) {
+    return absl::OkStatus();
+  }
+
+  auto rom = std::make_unique<Rom>();
+  absl::Status status = rom->LoadFromFile(watched_rom_path_);
+  if (!status.ok()) {
+    watched_stale_ = true;
+    return status;
+  }
+
+  auto game_data = std::make_unique<zelda3::GameData>();
+  status = zelda3::LoadGameData(*rom, *game_data);
+  if (!status.ok()) {
+    watched_stale_ = true;
+    return status;
+  }
+
+  auto next = std::make_shared<WatchedRomSnapshot>();
+  next->title = rom->title();
+  next->sha1 = ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
+  next->mtime_iso = FormatFileTimeIso(ftime);
+  next->disk_mtime = ftime;
+  next->disk_size = fsize;
+  next->has_disk_stat = true;
+  next->rom = std::move(rom);
+  next->game_data = std::move(game_data);
+  next->render_service = std::make_unique<app::service::RenderService>(
+      next->rom.get(), next->game_data.get());
+
+  // Re-stat to detect concurrent disk modification while loading.
+  std::error_code post_ec;
+  const auto post_mtime =
+      std::filesystem::last_write_time(watched_rom_path_, post_ec);
+  const auto post_size =
+      post_ec ? 0 : std::filesystem::file_size(watched_rom_path_, post_ec);
+  const bool changed_during_load =
+      post_ec || post_mtime != ftime || post_size != fsize;
+
+  watched_snapshot_ = std::move(next);
+  watched_stale_ = changed_during_load;
+  return absl::OkStatus();
+}
+
+std::shared_ptr<HttpServer::WatchedRomSnapshot>
+HttpServer::AcquireWatchedSnapshot() {
+  (void)RefreshWatchedRom();
+  std::lock_guard<std::mutex> lock(watched_rom_mutex_);
+  return watched_snapshot_;
+}
+
+HttpServer::RomInfo HttpServer::ReadRomInfoSafe() {
+  (void)RefreshWatchedRom();
+  {
+    std::lock_guard<std::mutex> lock(watched_rom_mutex_);
+    if (!watched_rom_path_.empty()) {
+      RomInfo info;
+      if (watched_snapshot_) {
+        info.title = watched_snapshot_->title;
+        info.sha1 = watched_snapshot_->sha1;
+        info.mtime = watched_snapshot_->mtime_iso;
+      } else {
+        info.mtime = ReadFileMtimeIso(watched_rom_path_);
+      }
+      info.stale = watched_stale_;
+      return info;
+    }
+  }
+
   RomInfo info;
   auto read_now = [&]() {
     if (rom_info_source_) {
@@ -54,6 +227,7 @@ HttpServer::RomInfo HttpServer::ReadRomInfoSafe() const {
       if (const Rom* rom = rom_source_(); rom && rom->is_loaded()) {
         info.title = rom->title();
         info.sha1 = ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
+        info.mtime = ReadFileMtimeIso(rom->filename());
       }
     }
   };
@@ -164,11 +338,19 @@ void HttpServer::RegisterRoutes() {
   if (editor_control_only_) {
     // Do not expose the offline CLI/ROM handlers in a live editor session.
     // They are not marshalled to the UI thread and may retain stale ROM data.
-    server_->Get("/api/v1/health", [](const httplib::Request&,
-                                      httplib::Response& res) {
-      res.set_content(R"({"status":"ok","service":"yaze-editor-control/v1"})",
-                      "application/json");
-    });
+    server_->Get("/api/v1/health",
+                 [this](const httplib::Request& req, httplib::Response& res) {
+                   const RomInfo rom_info = ReadRomInfoSafe();
+                   HealthContext ctx;
+                   ctx.bonjour = &bonjour_;
+                   ctx.version = version_;
+                   ctx.service = "yaze-editor-control/v1";
+                   ctx.rom_sha1 = rom_info.sha1;
+                   ctx.rom_mtime = rom_info.mtime;
+                   ctx.stale = rom_info.stale;
+                   ctx.capabilities = {"editor_control"};
+                   HandleHealth(req, res, ctx);
+                 });
     return;
   }
 
@@ -281,11 +463,14 @@ void HttpServer::RegisterRoutes() {
 
   server_->Get("/api/v1/health",
                [this](const httplib::Request& req, httplib::Response& res) {
+                 const RomInfo rom_info = ReadRomInfoSafe();
                  HealthContext ctx;
                  ctx.bonjour = &bonjour_;
                  ctx.version = version_;
                  ctx.service = service_name_;
-                 ctx.rom_sha1 = ReadRomInfoSafe().sha1;
+                 ctx.rom_sha1 = rom_info.sha1;
+                 ctx.rom_mtime = rom_info.mtime;
+                 ctx.stale = rom_info.stale;
                  ctx.auth_required = !auth_token_.empty();
                  ctx.board_proxy = !board_proxy_url_.empty();
                  ctx.safe_commands_enabled = safe_commands_enabled_;
@@ -327,24 +512,34 @@ void HttpServer::RegisterRoutes() {
                 });
   server_->Options("/api/v1/window/hide", HandleCorsPreflight);
 
-  server_->Get(
-      "/api/v1/render/dungeon",
-      [this, run_ui](const httplib::Request& req, httplib::Response& res) {
-        (void)run_ui(
-            [this, &req, &res]() {
-              app::service::RenderService* rs =
-                  render_source_ ? render_source_() : nullptr;
-              const std::string project_path =
-                  project_path_source_ ? project_path_source_() : std::string();
-              HandleRenderDungeon(req, res, rs, project_path);
-            },
-            res);
-      });
+  server_->Get("/api/v1/render/dungeon", [this, run_ui](
+                                             const httplib::Request& req,
+                                             httplib::Response& res) {
+    if (auto snap = AcquireWatchedSnapshot()) {
+      const std::string project_path =
+          project_path_source_ ? project_path_source_() : std::string();
+      HandleRenderDungeon(req, res, snap->render_service.get(), project_path);
+      return;
+    }
+    (void)run_ui(
+        [this, &req, &res]() {
+          app::service::RenderService* rs =
+              render_source_ ? render_source_() : nullptr;
+          const std::string project_path =
+              project_path_source_ ? project_path_source_() : std::string();
+          HandleRenderDungeon(req, res, rs, project_path);
+        },
+        res);
+  });
   server_->Options("/api/v1/render/dungeon", HandleCorsPreflight);
 
   server_->Get(
       "/api/v1/render/dungeon/metadata",
       [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+        if (auto snap = AcquireWatchedSnapshot()) {
+          HandleRenderDungeonMetadata(req, res, snap->render_service.get());
+          return;
+        }
         (void)run_ui(
             [this, &req, &res]() {
               app::service::RenderService* rs =
@@ -358,6 +553,10 @@ void HttpServer::RegisterRoutes() {
   server_->Get(
       "/api/v1/render/overworld",
       [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+        if (auto snap = AcquireWatchedSnapshot()) {
+          HandleRenderOverworld(req, res, snap->render_service.get());
+          return;
+        }
         (void)run_ui(
             [this, &req, &res]() {
               app::service::RenderService* rs =
@@ -371,6 +570,10 @@ void HttpServer::RegisterRoutes() {
   server_->Get(
       "/api/v1/render/sheet",
       [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+        if (auto snap = AcquireWatchedSnapshot()) {
+          HandleRenderSheet(req, res, snap->rom.get());
+          return;
+        }
         (void)run_ui(
             [this, &req, &res]() {
               const Rom* rom = rom_source_ ? rom_source_() : nullptr;
@@ -385,24 +588,36 @@ void HttpServer::RegisterRoutes() {
     server_->Post(
         "/api/v1/command/execute",
         [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+          if (auto snap = AcquireWatchedSnapshot()) {
+            std::lock_guard<std::mutex> exec_lock(command_rom_mutex_);
+            HandleCommandExecute(req, res, snap->rom.get());
+            return;
+          }
           (void)run_ui(
               [this, &req, &res]() {
+                std::lock_guard<std::mutex> exec_lock(command_rom_mutex_);
                 Rom* rom = rom_source_ ? rom_source_() : nullptr;
                 HandleCommandExecute(req, res, rom);
               },
               res);
         });
   } else if (safe_commands_enabled_) {
-    server_->Post(
-        "/api/v1/command/execute",
-        [this, run_ui](const httplib::Request& req, httplib::Response& res) {
-          (void)run_ui(
-              [this, &req, &res]() {
-                Rom* rom = rom_source_ ? rom_source_() : nullptr;
-                HandleCommandExecuteSafe(req, res, rom, command_allowlist_);
-              },
-              res);
-        });
+    server_->Post("/api/v1/command/execute", [this, run_ui](
+                                                 const httplib::Request& req,
+                                                 httplib::Response& res) {
+      if (auto snap = AcquireWatchedSnapshot()) {
+        std::lock_guard<std::mutex> exec_lock(command_rom_mutex_);
+        HandleCommandExecuteSafe(req, res, snap->rom.get(), command_allowlist_);
+        return;
+      }
+      (void)run_ui(
+          [this, &req, &res]() {
+            std::lock_guard<std::mutex> exec_lock(command_rom_mutex_);
+            Rom* rom = rom_source_ ? rom_source_() : nullptr;
+            HandleCommandExecuteSafe(req, res, rom, command_allowlist_);
+          },
+          res);
+    });
   } else {
     server_->Post("/api/v1/command/execute", HandleCommandExecuteDisabled);
   }
@@ -477,17 +692,24 @@ void HttpServer::RegisterRoutes() {
       [this, run_ui](const httplib::Request& req, httplib::Response& res) {
         std::string project_path;
         std::string rom_path;
-        if (!run_ui(
-                [this, &project_path, &rom_path]() {
-                  project_path = project_path_source_ ? project_path_source_()
-                                                      : std::string();
-                  if (rom_source_) {
-                    if (const Rom* rom = rom_source_()) {
-                      rom_path = rom->filename();
-                    }
-                  }
-                },
-                res)) {
+        if (auto snap = AcquireWatchedSnapshot()) {
+          project_path =
+              project_path_source_ ? project_path_source_() : std::string();
+          if (snap->rom) {
+            rom_path = snap->rom->filename();
+          }
+        } else if (!run_ui(
+                       [this, &project_path, &rom_path]() {
+                         project_path = project_path_source_
+                                            ? project_path_source_()
+                                            : std::string();
+                         if (rom_source_) {
+                           if (const Rom* rom = rom_source_()) {
+                             rom_path = rom->filename();
+                           }
+                         }
+                       },
+                       res)) {
           return;
         }
         HandleProposalFeedback(req, res, project_path, rom_path);

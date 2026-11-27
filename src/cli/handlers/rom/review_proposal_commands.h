@@ -1,6 +1,12 @@
 #ifndef YAZE_SRC_CLI_HANDLERS_ROM_REVIEW_PROPOSAL_COMMANDS_H_
 #define YAZE_SRC_CLI_HANDLERS_ROM_REVIEW_PROPOSAL_COMMANDS_H_
 
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
 
 namespace yaze::cli::handlers {
@@ -104,6 +110,63 @@ class ProposalStateCommandHandler : public resources::CommandHandler {
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;
+};
+
+struct ProposalOpenLaunchSpec {
+  std::string executable;
+  std::vector<std::string> args;
+  std::vector<std::pair<std::string, std::string>> env;
+  bool background = true;
+  bool single_instance = true;
+};
+
+struct ProposalOpenLaunchResult {
+  bool launched = false;
+  bool reused_running_instance = false;
+  std::string method;
+  std::string error;
+};
+
+// Opens a proposal packet or draft in a running yaze editor via HTTP editor
+// control (`X-Yaze-Control: 1`), or falls back to single-instance background
+// launch without focus stealing when editor control is unreachable.
+class ProposalOpenCommandHandler : public resources::CommandHandler {
+ public:
+  using HttpPostFn = std::function<absl::StatusOr<std::string>(
+      int port, const std::string& path, const std::string& json_body,
+      const std::vector<std::pair<std::string, std::string>>& headers)>;
+  using IsRunningFn = std::function<bool(const std::string& app_path)>;
+  using LaunchFn =
+      std::function<ProposalOpenLaunchResult(const ProposalOpenLaunchSpec&)>;
+
+  ProposalOpenCommandHandler() = default;
+  ProposalOpenCommandHandler(HttpPostFn http_post, IsRunningFn is_running,
+                             LaunchFn launch)
+      : http_post_(std::move(http_post)),
+        is_running_(std::move(is_running)),
+        launch_(std::move(launch)) {}
+
+  std::string GetName() const override { return "proposal-open"; }
+  std::string GetUsage() const override {
+    return "proposal-open (--packet <file_or_packet_dir> | "
+           "--proposal <file_or_packet_dir> | <path>) "
+           "[--port <port>] [--project <file.yaze>] [--app-path <path>] "
+           "[--no-launch] [--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+
+  static ProposalOpenLaunchSpec BuildBackgroundLaunchSpec(
+      const std::string& app_path, const std::string& packet_path,
+      const std::string& project_path = "");
+
+ private:
+  HttpPostFn http_post_;
+  IsRunningFn is_running_;
+  LaunchFn launch_;
 };
 
 }  // namespace yaze::cli::handlers

@@ -45,6 +45,12 @@ struct HealthContext {
   std::string version = "1.0";
   std::string service = "z3ed";
   std::string rom_sha1;
+  std::string rom_mtime;
+  bool stale = false;
+  std::string git_sha;
+  std::string build_channel;
+  std::string build_timestamp;
+  std::string build_identity;
   bool auth_required = false;
   bool board_proxy = false;
   bool safe_commands_enabled = false;

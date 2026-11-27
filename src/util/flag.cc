@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <iostream>
 
+#include "util/build_identity.h"
 #include "yaze_config.h"
 
 namespace yaze {
@@ -61,8 +62,8 @@ void FlagParser::Parse(std::vector<std::string>* tokens) {
       }
 
       if (token == "-v" || token == "-version") {
-        std::cout << "Version: " << YAZE_VERSION_MAJOR << "."
-                  << YAZE_VERSION_MINOR << "." << YAZE_VERSION_PATCH << "\n";
+        const auto build = yaze::util::ResolveBuildIdentity();
+        std::cout << "Version: " << build.FormatSummary() << "\n";
         exit(0);
       }
 

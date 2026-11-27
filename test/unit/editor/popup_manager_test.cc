@@ -1,4 +1,6 @@
 #include "app/editor/shell/feedback/popup_manager.h"
+#include "app/editor/menu/status_bar.h"
+#include "util/build_identity.h"
 
 #include <gtest/gtest.h>
 
@@ -731,6 +733,78 @@ TEST_F(SaveAsPopupTest, MainMenuAndScaleShortcutsStayCoherentAcrossScales) {
 
   mgr.SetInterfaceScale(1.0f);
   mgr.ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
+}
+
+TEST(PopupManagerTest, AboutAndWhatsNewSurfaceBuildIdentityWithoutStale051) {
+  ScopedImGuiContext imgui;
+  PopupManager popups(nullptr);
+  popups.Initialize();
+
+  popups.Show(PopupID::kAbout);
+  popups.Show(PopupID::kWhatsNew);
+  RunFrames(popups, 3);
+
+  EXPECT_TRUE(popups.IsVisible(PopupID::kAbout));
+  EXPECT_TRUE(popups.IsVisible(PopupID::kWhatsNew));
+
+  const util::BuildIdentity build = util::ResolveBuildIdentity();
+  const util::BuildChangelog changelog = util::ReadBuildChangelog();
+  EXPECT_FALSE(build.git_sha.empty());
+  EXPECT_FALSE(build.channel.empty());
+  EXPECT_FALSE(build.built_at.empty());
+  EXPECT_EQ(changelog.text.find("0.5.1"), std::string::npos);
+}
+
+TEST(StatusBarBuildIdentityTest, ChipRegistersWidgetAndOpensThisBuildPopover) {
+  ScopedImGuiContext imgui;
+  gui::ThemeManager::Get().ApplyClassicYazeTheme(gui::DensityPreset::kNormal);
+
+  const std::string temp_tag = std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  const auto temp_dir =
+      std::filesystem::temp_directory_path() / ("yaze_statusbar_" + temp_tag);
+  std::filesystem::create_directories(temp_dir);
+  {
+    std::ofstream info(temp_dir / "BUILD_INFO.txt", std::ios::binary);
+    info << "commit=123456789abcdef\n"
+         << "channel=beta-channel\n"
+         << "built_at=2026-11-27T05:00:00Z\n";
+  }
+  {
+    std::ofstream changes(temp_dir / "CHANGES.txt", std::ios::binary);
+    changes << "gateway auto-reload and proposal-open\n";
+  }
+
+  StatusBar status_bar;
+  status_bar.SetEnabled(true);
+
+  util::BuildIdentityOptions opts;
+  opts.executable_path = temp_dir / "yaze";
+  opts.build_info_path = temp_dir / "BUILD_INFO.txt";
+  opts.changes_path = temp_dir / "CHANGES.txt";
+  opts.env_channel = "beta-channel";
+  status_bar.SetBuildIdentityOptions(std::move(opts));
+
+  const auto& id = status_bar.resolved_build_identity();
+  EXPECT_NE(id.FormatChip().find("beta-channel"), std::string::npos);
+  EXPECT_NE(id.FormatSummary().find(id.version + "+g"), std::string::npos);
+
+  status_bar.OpenThisBuildPopover();
+  for (int i = 0; i < 3; ++i) {
+    gui::WidgetIdRegistry::Instance().BeginFrame();
+    ImGui::NewFrame();
+    status_bar.Draw();
+    ImGui::Render();
+    gui::WidgetIdRegistry::Instance().EndFrame();
+  }
+
+  EXPECT_TRUE(status_bar.IsThisBuildPopoverOpen());
+  EXPECT_NE(gui::WidgetIdRegistry::Instance().GetWidgetId(
+                "StatusBar/Button:BuildIdentity"),
+            0u);
+
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
 }
 
 }  // namespace

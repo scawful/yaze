@@ -38,6 +38,7 @@
 #ifdef ERROR
 #undef ERROR
 #endif
+#include "util/build_identity.h"
 #include "util/indexed_png.h"
 #include "util/log.h"
 #include "util/platform_paths.h"
@@ -110,11 +111,35 @@ void HandleHealth(const httplib::Request& req, httplib::Response& res,
 void HandleHealth(const httplib::Request& req, httplib::Response& res,
                   const HealthContext& ctx) {
   (void)req;
+  const auto build = ::yaze::util::ResolveBuildIdentity();
+  const std::string git_sha = ctx.git_sha.empty() ? build.git_sha : ctx.git_sha;
+  const std::string build_channel =
+      ctx.build_channel.empty() ? build.channel : ctx.build_channel;
+  const std::string build_timestamp =
+      ctx.build_timestamp.empty() ? build.built_at : ctx.build_timestamp;
+  std::string build_identity = ctx.build_identity;
+  if (build_identity.empty()) {
+    ::yaze::util::BuildIdentity effective = build;
+    if (!ctx.version.empty() && ctx.version != "1.0") {
+      effective.version = ctx.version;
+    }
+    effective.git_sha = git_sha;
+    effective.channel = build_channel;
+    effective.built_at = build_timestamp;
+    build_identity = effective.FormatSummary();
+  }
+
   json j;
   j["status"] = "ok";
   j["version"] = ctx.version.empty() ? std::string("1.0") : ctx.version;
   j["service"] = ctx.service.empty() ? std::string("z3ed") : ctx.service;
+  j["git_sha"] = git_sha;
+  j["build_channel"] = build_channel;
+  j["build_timestamp"] = build_timestamp;
+  j["build_identity"] = build_identity;
   j["rom_sha1"] = ctx.rom_sha1;
+  j["rom_mtime"] = ctx.rom_mtime;
+  j["stale"] = ctx.stale;
   j["auth_required"] = ctx.auth_required;
   j["board_proxy"] = ctx.board_proxy;
   j["safe_commands_enabled"] = ctx.safe_commands_enabled;

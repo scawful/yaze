@@ -2,8 +2,10 @@
 #define YAZE_SRC_CLI_SERVICE_API_HTTP_SERVER_H_
 
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -41,6 +43,8 @@ class HttpServer {
   struct RomInfo {
     std::string title;
     std::string sha1;
+    std::string mtime;
+    bool stale = false;
   };
 
   using SymbolProviderSource = std::function<emu::debug::SymbolProvider*()>;
@@ -122,6 +126,15 @@ class HttpServer {
     project_path_source_ = std::move(source);
   }
 
+  // Watch a ROM file on disk and atomically reload Rom / GameData /
+  // RenderService when its (mtime, size) changes before handling API requests.
+  void SetWatchedRomPath(const std::string& rom_path);
+  absl::Status RefreshWatchedRom();
+  std::string watched_rom_path() const;
+
+  static std::string FormatFileTimeIso(std::filesystem::file_time_type ftime);
+  static std::string ReadFileMtimeIso(const std::string& path);
+
   // Get current port.
   int port() const { return port_; }
 
@@ -138,10 +151,13 @@ class HttpServer {
   BonjourPublisher& GetBonjourPublisher() { return bonjour_; }
 
  private:
+  struct WatchedRomSnapshot;
+
   void RunServer(int port);
   void RegisterRoutes();
   std::vector<std::string> CapabilitiesList() const;
-  RomInfo ReadRomInfoSafe() const;
+  std::shared_ptr<WatchedRomSnapshot> AcquireWatchedSnapshot();
+  RomInfo ReadRomInfoSafe();
 
   std::unique_ptr<httplib::Server> server_;
   std::unique_ptr<std::thread> server_thread_;
@@ -167,6 +183,12 @@ class HttpServer {
   WindowAction window_hide_;
   EditorControl editor_control_;
   UiDispatch ui_dispatch_;
+
+  mutable std::mutex watched_rom_mutex_;
+  std::mutex command_rom_mutex_;
+  std::string watched_rom_path_;
+  std::shared_ptr<WatchedRomSnapshot> watched_snapshot_;
+  bool watched_stale_ = false;
 };
 
 }  // namespace api

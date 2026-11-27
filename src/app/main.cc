@@ -39,6 +39,7 @@
 #include "core/features.h"
 #include "core/project_workspace.h"
 #include "core/proposal_workspace.h"
+#include "util/build_identity.h"
 #include "util/crash_handler.h"
 #include "util/flag.h"
 #include "util/log.h"
@@ -294,11 +295,13 @@ bool HandleHelpOrVersion(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--version") {
-      std::cout << "yaze " << YAZE_VERSION_STRING << "\n";
+      const auto build = yaze::util::ResolveBuildIdentity();
+      std::cout << "yaze " << build.FormatSummary() << "\n";
       return true;
     }
     if (arg == "--help" || arg == "-h") {
-      std::cout << argv[0] << " (yaze " << YAZE_VERSION_STRING << ")\n"
+      const auto build = yaze::util::ResolveBuildIdentity();
+      std::cout << argv[0] << " (yaze " << build.FormatSummary() << ")\n"
                 << "Usage: " << argv[0] << " [flags]\n\nFlags:\n";
       auto flags = yaze::util::global_flag_registry()->AllFlags();
       std::sort(flags.begin(), flags.end(),
