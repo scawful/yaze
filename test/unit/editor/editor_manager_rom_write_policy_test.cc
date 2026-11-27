@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <memory>
 #include <random>
@@ -15,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
@@ -22,6 +24,7 @@
 #include "app/application.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/ui/window/overlay_manager_panel.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/events/core_events.h"
@@ -37,6 +40,7 @@
 #include "app/editor/session_types.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/system/session/rom_lifecycle_manager.h"
+#include "app/emu/emulator.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
@@ -48,6 +52,7 @@
 #include "core/features.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/native_save_receipt.h"
+#include "core/project.h"
 #include "core/project_editor_lock.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
@@ -56,6 +61,7 @@
 #include "framework/rom_save_fault.h"
 #include "gmock/gmock.h"
 #include "imgui/imgui_internal.h"
+#include "rom/rom.h"
 #include "rom/snes.h"
 #include "testing.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
@@ -65,6 +71,7 @@
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_object.h"
 #include "zelda3/gfx_sheet_png.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/graphics_sheet_store.h"
@@ -8778,6 +8785,214 @@ TEST(EditorManagerRomWritePolicyTest,
   ASSERT_OK(manager->SaveRomAs(save_as_other_path.string()));
   EXPECT_EQ(ReadByteAt(save_as_other_path, 0x1236), 0xC7);
   EXPECT_EQ(ReadByteAt(rom_path, 0x2500), 0x55);
+}
+
+TEST(EditorManagerRomWritePolicyTest,
+     Goron0DACopyRoomCartStopSaveReopenBuildAndRun) {
+  const char* root_env = std::getenv("YAZE_GORON_SCRATCH_PROJECT");
+  if (root_env == nullptr || *root_env == '\0') {
+    GTEST_SKIP() << "Set YAZE_GORON_SCRATCH_PROJECT to a scratch "
+                    "Oracle-of-Secrets.yazeproj copy";
+  }
+
+  namespace fs = std::filesystem;
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+  ScopedTextureQueueClear texture_clear;
+
+  const fs::path root(root_env);
+  const fs::path descriptor = root / "project.yaze";
+  const fs::path rom = root / "rom";
+  ASSERT_TRUE(fs::is_regular_file(descriptor)) << descriptor;
+  ASSERT_TRUE(fs::is_regular_file(rom)) << rom;
+
+  const auto read_file = [](const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    EXPECT_TRUE(file.is_open()) << path;
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
+  };
+  const auto extract_block_table = [](const std::vector<uint8_t>& bytes) {
+    constexpr size_t kBlockTablePc = 0x271DE;
+    constexpr size_t kBlockTableLen = 512;
+    EXPECT_GT(bytes.size(), kBlockTablePc + kBlockTableLen);
+    EXPECT_GT(bytes.size(), static_cast<size_t>(zelda3::kBlocksLength + 2));
+    std::vector<uint8_t> table(bytes.begin() + kBlockTablePc,
+                               bytes.begin() + kBlockTablePc + kBlockTableLen);
+    table.push_back(bytes[zelda3::kBlocksLength]);
+    table.push_back(bytes[zelda3::kBlocksLength + 1]);
+    return table;
+  };
+  const auto extract_door_bytes = [](const zelda3::Room& room) {
+    std::vector<std::pair<uint8_t, uint8_t>> doors;
+    for (const auto& door : room.GetDoors()) {
+      doors.emplace_back(door.byte1, door.byte2);
+    }
+    return doors;
+  };
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  std::unique_ptr<EditorManager> manager;
+  auto open_project = [&]() {
+    manager = std::make_unique<EditorManager>();
+    InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    manager->user_settings().prefs().backup_before_save = false;
+    ASSERT_OK(manager->OpenRomOrProject(descriptor.string()));
+    ASSERT_NE(manager->GetCurrentRom(), nullptr);
+    ASSERT_TRUE(fs::equivalent(manager->GetCurrentRom()->filename(), rom));
+    ASSERT_NE(manager->GetCurrentProject(), nullptr);
+    ASSERT_TRUE(manager->GetCurrentProject()->hack_manifest.loaded());
+    ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kDungeon));
+    auto* dungeon = manager->GetCurrentEditorSet()->GetDungeonEditor();
+    ASSERT_NE(dungeon, nullptr);
+    dungeon->add_room(0xDA);
+    auto& room = dungeon->rooms()[0xDA];
+    room.EnsureObjectsLoaded();
+  };
+
+  ASSERT_NO_FATAL_FAILURE(open_project());
+  auto* editor = manager->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(editor, nullptr);
+  auto& room = editor->rooms()[0xDA];
+
+  const std::vector<uint8_t> bytes_before = read_file(rom);
+  const auto source_sha256 = core::ComputeSourceArtifactFileSha256(rom);
+  ASSERT_TRUE(source_sha256.ok()) << source_sha256.status();
+  const auto block_table_before = extract_block_table(bytes_before);
+  const auto doors_before = extract_door_bytes(room);
+  ASSERT_EQ(doors_before.size(), 3u);
+  const std::vector<std::pair<uint8_t, uint8_t>> expected_doors = {
+      {0x82, 0x38}, {0x80, 0x00}, {0x22, 0x2E}};
+  EXPECT_EQ(doors_before, expected_doors);
+
+  const auto exported_before = editor->ExportRoomDocument(0xDA);
+  ASSERT_TRUE(exported_before.ok()) << exported_before.status();
+  DungeonRoomDocument document = CaptureDungeonRoomDocument(room);
+  const size_t initial_object_count = document.contents.objects.size();
+  ASSERT_GE(initial_object_count, 90u);
+
+  std::string mode;
+  int updated_cart_stops = 0;
+  for (auto& object : document.contents.objects) {
+    if (object.is_expanded_ && object.expanded_id_ == 1) {
+      EXPECT_EQ(object.x_, 52);
+      EXPECT_EQ(object.y_, 8);
+      object.expanded_flags_ = 3;
+      ++updated_cart_stops;
+    }
+  }
+  size_t expected_object_count = initial_object_count;
+  if (updated_cart_stops > 0) {
+    ASSERT_EQ(updated_cart_stops, 1);
+    mode = "mutate-existing";
+  } else {
+    document.contents.objects.push_back(
+        zelda3::RoomObject::MakeExpanded(1, 52, 8, 5, 3));
+    expected_object_count = initial_object_count + 1;
+    mode = "insert-new";
+  }
+
+  const auto json = SerializeDungeonRoomDocument(document);
+  ASSERT_TRUE(json.ok()) << json.status();
+
+  // Detached preview must leave both disk ROM and live room model untouched.
+  const auto preview =
+      editor->PreviewRoomTransfer(0xDA, -1, *json, {kTransferObjects});
+  EXPECT_EQ(read_file(rom), bytes_before);
+  const auto exported_after_preview = editor->ExportRoomDocument(0xDA);
+  ASSERT_TRUE(exported_after_preview.ok()) << exported_after_preview.status();
+  EXPECT_EQ(*exported_after_preview, *exported_before);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  ASSERT_TRUE(preview->changed());
+
+  // Apply only mutates the live room model; ordinary Save commits to disk.
+  ASSERT_OK(editor->ApplyRoomTransfer(*preview));
+  EXPECT_TRUE(room.object_stream_dirty());
+  EXPECT_EQ(read_file(rom), bytes_before);
+
+  ASSERT_OK(manager->SaveCurrentSession(false));
+  EXPECT_FALSE(room.object_stream_dirty());
+  const std::vector<uint8_t> saved_bytes = read_file(rom);
+  EXPECT_NE(saved_bytes, bytes_before);
+  const auto saved_sha256 = core::ComputeSourceArtifactFileSha256(rom);
+  ASSERT_TRUE(saved_sha256.ok()) << saved_sha256.status();
+  EXPECT_EQ(extract_block_table(saved_bytes), block_table_before);
+
+  // Destroy and reopen on a brand-new EditorManager to verify disk persistence.
+  manager.reset();
+  gfx::Arena::Get().ClearTextureQueue();
+  ASSERT_NO_FATAL_FAILURE(open_project());
+
+  auto* reopened = manager->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(reopened, nullptr);
+  auto& fresh = reopened->rooms()[0xDA];
+  fresh.EnsureObjectsLoaded();
+  EXPECT_EQ(fresh.GetTileObjects().size(), expected_object_count);
+  EXPECT_EQ(extract_door_bytes(fresh), doors_before);
+  bool found_saved_cart_stop = false;
+  for (const auto& obj : fresh.GetTileObjects()) {
+    if (obj.is_expanded_ && obj.expanded_id_ == 1 && obj.x_ == 52 &&
+        obj.y_ == 8 && obj.size_ == 5 && obj.expanded_flags_ == 3) {
+      found_saved_cart_stop = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_saved_cart_stop);
+  const auto idempotent_preview =
+      reopened->PreviewRoomTransfer(0xDA, -1, *json, {kTransferObjects});
+  ASSERT_TRUE(idempotent_preview.ok()) << idempotent_preview.status();
+  EXPECT_FALSE(idempotent_preview->changed());
+  EXPECT_EQ(read_file(rom), saved_bytes);
+
+  // BuildCurrentProject must keep the authoring ROM intact and produce a 4 MiB
+  // compiled output carrying the edited $0DA CartStop and all 3 doors.
+  ASSERT_OK(manager->BuildCurrentProject());
+  EXPECT_EQ(read_file(rom), saved_bytes);
+  const fs::path compiled_path = root / "source-native/Roms/oos168x.sfc";
+  ASSERT_TRUE(fs::is_regular_file(compiled_path)) << compiled_path;
+  const std::vector<uint8_t> compiled_bytes = read_file(compiled_path);
+  ASSERT_EQ(compiled_bytes.size(), 0x400000U);
+  EXPECT_NE(compiled_bytes, saved_bytes);
+  const auto compiled_sha256 =
+      core::ComputeSourceArtifactFileSha256(compiled_path);
+  ASSERT_TRUE(compiled_sha256.ok()) << compiled_sha256.status();
+
+  Rom compiled_rom;
+  ASSERT_OK(compiled_rom.LoadFromFile(compiled_path.string()));
+  zelda3::Room compiled_room = zelda3::LoadRoomFromRom(&compiled_rom, 0xDA);
+  EXPECT_EQ(compiled_room.GetTileObjects().size(), expected_object_count);
+  EXPECT_EQ(extract_door_bytes(compiled_room), doors_before);
+  bool found_compiled_cart_stop = false;
+  for (const auto& obj : compiled_room.GetTileObjects()) {
+    if (obj.is_expanded_ && obj.expanded_id_ == 1 && obj.x_ == 52 &&
+        obj.y_ == 8 && obj.size_ == 5 && obj.expanded_flags_ == 3) {
+      found_compiled_cart_stop = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_compiled_cart_stop);
+
+  // RunCurrentProject must load every compiled LoROM byte into the emulator
+  // while leaving the active editor pointed at the authoring ROM.
+  ASSERT_OK(manager->RunCurrentProject());
+  auto& memory = manager->emulator().snes().memory();
+  for (size_t offset = 0; offset < compiled_bytes.size(); ++offset) {
+    const auto bank = static_cast<uint8_t>(offset / 0x8000);
+    const auto address = static_cast<uint16_t>(0x8000 | (offset & 0x7fff));
+    ASSERT_EQ(memory.cart_read(bank, address), compiled_bytes[offset])
+        << "At PC 0x" << std::hex << offset;
+  }
+  EXPECT_TRUE(fs::equivalent(manager->GetCurrentRom()->filename(), rom));
+  EXPECT_EQ(read_file(rom), saved_bytes);
+
+  std::cout << "[GORON_0DA_RECEIPT] mode=" << mode
+            << " source_sha256=" << *source_sha256
+            << " saved_sha256=" << *saved_sha256
+            << " compiled_sha256=" << *compiled_sha256
+            << " object_count=" << expected_object_count
+            << " door_count=" << doors_before.size()
+            << " block_table_unchanged=true"
+            << " cart_read_bytes=" << compiled_bytes.size() << "\n";
 }
 
 }  // namespace
