@@ -820,6 +820,13 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
 
 absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
                                                           int room_id) {
+  // A compiled split-table loader contains a dispatch target at the legacy
+  // operand. It cannot establish ownership of any writable header.
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom.vector())) {
+    RETURN_IF_ERROR(zelda3::CheckSplitRoomAuthoringRom(rom));
+    return absl::FailedPreconditionError(
+        "Split-table room Save cannot serialize pending room header edits");
+  }
   const int room_count = zelda3::ResolveRoomCount(rom.vector());
   if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");

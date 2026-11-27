@@ -5161,6 +5161,31 @@ TEST(ExpandedEntranceLayoutTest, OracleAndVanillaSaveAsFreshReopen) {
     ASSERT_TRUE(rom.LoadFromFile(source).ok());
     const auto pristine = rom.vector();
     const bool expanded = std::string(env) == "YAZE_TEST_ROM_OOS";
+    if (expanded) {
+      // The Oracle project explicitly opts into its native Page Tile16 layout.
+      rom.EnableExperimentalPageTile16();
+    }
+    if (Oosr2RoomInspection::HasDescriptor(rom.vector())) {
+      // On a compiled v2 image the regular entrances can be inspected, but a
+      // generic entrance Save must refuse before touching either table.
+      ASSERT_TRUE(
+          ResolveEntranceLayout(rom.vector(), EntranceLayoutAccess::kInspect)
+              .ok());
+      RoomEntrance entrance(&rom, 0x29);
+      ASSERT_TRUE(entrance.load_status().ok()) << entrance.load_status();
+      EXPECT_EQ(entrance.room_, rom.ReadWord(0x78000 + 0x29 * 2).value());
+      entrance.blockset_ ^= 1;
+      entrance.MarkDirty();
+      const auto refused = entrance.Save(&rom, 0x29);
+      EXPECT_EQ(refused.code(), absl::StatusCode::kFailedPrecondition)
+          << refused;
+      EXPECT_NE(refused.message().find("explicit inspection mode"),
+                std::string_view::npos)
+          << refused;
+      EXPECT_EQ(rom.vector(), pristine);
+      EXPECT_TRUE(entrance.dirty());
+      continue;
+    }
     if (::yaze::rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout())) {
       // A native special-overworld image refuses every generic write by
       // design (dedicated native commits own those ranges), so the entrance
