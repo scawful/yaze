@@ -71,7 +71,8 @@ class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "dungeon-apply-object-plan"; }
   std::string GetUsage() const override {
     return "dungeon-apply-object-plan --room <int> --object-plan <path> "
-           "[--manifest <path>] [--write] "
+           "[--manifest <path>] [--catalog-build-receipt <path>] "
+           "[--project-root <dir>] [--write] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }
@@ -79,6 +80,11 @@ class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {
     auto descriptor = resources::CommandHandler::Describe();
     descriptor.summary = "Apply a guarded single-room native-object plan";
     descriptor.entries = {
+        {"catalog-build-receipt",
+         "Use the matched build's OOSO catalog for a base-ROM object plan; "
+         "requires its --manifest. Use --project-root to resolve catalog "
+         "slugs.",
+         ""},
         {"object-plan", "Same version 1 JSON and preimages as dungeon-render",
          ""},
         {"manifest", "Optional copy_on_write object stream manifest", ""},

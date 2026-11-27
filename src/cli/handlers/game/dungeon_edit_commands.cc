@@ -2308,9 +2308,16 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
                              : (project_ ? &project_->hack_manifest : nullptr);
   // $F7 plan entries are named against the manifest's catalog overlay when one
   // is available; otherwise the ROM-compiled OOSO table resolves hex ids.
-  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  ASSIGN_OR_RETURN(const auto catalog,
+                   LoadObjectPlanCatalog(*rom, parser, manifest));
   zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(
-      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr);
+      catalog.expanded ? &catalog.expanded->catalog : nullptr);
+  if (catalog.companion) {
+    formatter.AddField("catalog_compiled_rom_sha256",
+                       catalog.companion->output_rom_sha256);
+    formatter.AddField("catalog_build_receipt_sha256",
+                       catalog.companion->receipt_sha256);
+  }
   ASSIGN_OR_RETURN(auto staged,
                    StageDungeonRenderObjectPlan(*rom, room_id, plan, manifest));
   // The preview has already reopened the normal serializer's exact result.

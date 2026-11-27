@@ -11,6 +11,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/strip.h"
+#include "cli/service/resources/command_context.h"
 #include "cli/util/hex_util.h"
 #include "core/hack_manifest.h"
 #include "rom/rom.h"
@@ -177,6 +178,48 @@ std::optional<ExpandedCliCatalog> TryLoadExpandedCliCatalog(
     return std::nullopt;
   }
   return std::move(*loaded);
+}
+
+absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
+    const Rom& rom, const resources::ArgumentParser& parser,
+    const core::HackManifest* manifest) {
+  ObjectPlanCatalog result;
+  const auto receipt = parser.GetString("catalog-build-receipt");
+  if (!receipt && !parser.HasFlag("catalog-build-receipt")) {
+    result.expanded = TryLoadExpandedCliCatalog(rom, parser);
+    return result;
+  }
+  const auto manifest_path = parser.GetString("manifest");
+  if (!receipt || receipt->empty() || !manifest_path || !manifest ||
+      !manifest->expanded_objects()) {
+    return absl::InvalidArgumentError(
+        "--catalog-build-receipt requires a build receipt and --manifest "
+        "declaring expanded_objects");
+  }
+  if (parser.GetString("objects-json") || parser.GetString("doors-json")) {
+    return absl::InvalidArgumentError(
+        "A companion catalog uses only the manifest's checksum-bound overlays "
+        "(use --project-root)");
+  }
+  ASSIGN_OR_RETURN(const auto receipt_input,
+                   resources::ResolveStableArtifactPath(*receipt));
+  ASSIGN_OR_RETURN(const auto manifest_input,
+                   resources::ResolveStableArtifactPath(*manifest_path));
+  ASSIGN_OR_RETURN(auto build,
+                   core::VerifyCatalogBuildReceipt(receipt_input, rom.data(),
+                                                   rom.size(), manifest_input));
+  Rom compiled;
+  Rom::LoadOptions options;
+  options.strip_header = false;
+  options.load_resource_labels = false;
+  RETURN_IF_ERROR(compiled.LoadFromFile(build.output_rom_path, options));
+  RETURN_IF_ERROR(
+      core::CheckCompiledBuildBytes(build, compiled.data(), compiled.size()));
+  ASSIGN_OR_RETURN(
+      result.expanded,
+      LoadExpandedCliCatalog(compiled, parser, manifest, build.manifest_path));
+  result.companion = std::move(build);
+  return result;
 }
 
 absl::StatusOr<uint16_t> ResolveExpandedObjectId(
