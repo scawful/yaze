@@ -722,8 +722,10 @@ void ProposalInboxPanel::DrawChanges(const ReviewRow& row) {
       note_owner_ = owner;
     }
     ImGui::SeparatorText("Note to agent");
-    ImGui::InputTextMultiline("##note-to-agent", &note_,
-                              ImVec2(-1, 4.0f * ImGui::GetTextLineHeight()));
+    // A single-line field: a multiline input opens a child window named under
+    // the detail pane, which the GUI tests mistake for the pane itself.
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##note-to-agent", "Say what to change…", &note_);
   }
 }
 
