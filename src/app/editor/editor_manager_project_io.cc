@@ -117,6 +117,25 @@ bool SessionSharesGraphicsSpec(const RomSession& existing,
                                                          target_spec_path);
 }
 
+bool IsPathUnderOutputFolder(const project::YazeProject& project,
+                             const std::string& candidate_path) {
+  if (project.output_folder.empty() || candidate_path.empty()) {
+    return false;
+  }
+  const auto normalize = [](const std::string& raw) {
+    std::error_code ec;
+    const auto input = std::filesystem::u8path(raw);
+    const auto canonical = std::filesystem::weakly_canonical(input, ec);
+    return (ec ? input : canonical).lexically_normal();
+  };
+  const auto output_root =
+      normalize(project.GetAbsolutePath(project.output_folder));
+  const auto candidate = normalize(candidate_path);
+  const auto relative = candidate.lexically_relative(output_root);
+  return !relative.empty() && relative != "." && !relative.is_absolute() &&
+         *relative.begin() != "..";
+}
+
 // Declared source files only. Build outputs and the next build request are
 // consumers of the saved state, not inputs that a build may refresh in place.
 std::map<std::string, std::string> ProjectSaveSources(
@@ -126,18 +145,29 @@ std::map<std::string, std::string> ProjectSaveSources(
     if (!path.empty())
       sources.emplace(role, project.GetAbsolutePath(path));
   };
+  const auto add_unless_build_output = [&](const std::string& role,
+                                           const std::string& path) {
+    if (path.empty())
+      return;
+    const std::string resolved = project.GetAbsolutePath(path);
+    if (IsPathUnderOutputFolder(project, resolved))
+      return;
+    sources.emplace(role, resolved);
+  };
   for (size_t i = 0; i < project.additional_roms.size(); ++i)
     add("dependency.additional_roms." + std::to_string(i),
         project.additional_roms[i]);
   add("sidecar", project.lyra_terrain_file);
   add("dependency.labels_filename", project.labels_filename);
-  add("dependency.symbols_filename", project.symbols_filename);
+  add_unless_build_output("dependency.symbols_filename",
+                          project.symbols_filename);
   add("dependency.cutscene_shots", project.cutscene_shots);
   add("dependency.overworld_graphics_preview",
       project.overworld_graphics_preview);
   add("dependency.dungeon_tile_patterns", project.dungeon_tile_patterns);
   add("dependency.custom_collision_json", project.custom_collision_json);
-  add("dependency.hack_manifest_file", project.hack_manifest_file);
+  add_unless_build_output("dependency.hack_manifest_file",
+                          project.hack_manifest_file);
   add("dependency.sprite_catalog_file", project.sprite_catalog_file);
   add("dependency.terrain_catalog_file", project.terrain_catalog_file);
   add("dependency.palette_catalog_file", project.palette_catalog_file);
@@ -155,7 +185,7 @@ std::map<std::string, std::string> ProjectSaveSources(
   }
   // Planning is a live project reference, not a build input: its own CAS
   // save owns it, and agent status edits must not invalidate a native Save.
-  add("dependency.atlas_symbols", project.atlas.symbols);
+  add_unless_build_output("dependency.atlas_symbols", project.atlas.symbols);
   for (const auto& [id, files] : project.custom_object_files) {
     for (size_t i = 0; i < files.size(); ++i) {
       const auto path = std::filesystem::path(files[i]);

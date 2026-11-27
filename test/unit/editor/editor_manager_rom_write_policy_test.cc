@@ -2176,6 +2176,47 @@ TEST_F(NativeSaveReceiptIntegrationTest,
 }
 
 TEST_F(NativeSaveReceiptIntegrationTest,
+       NativeReceiptExcludesBuildOutputsInsideOutputFolder) {
+  ASSERT_NO_FATAL_FAILURE(BindProject());
+  const auto out_dir = cleanup_.path / "build_out";
+  std::filesystem::create_directories(out_dir);
+  const auto sym = out_dir / "oos168x.sym";
+  const auto manifest = out_dir / "hack_manifest.json";
+  const auto labels = cleanup_.path / "labels.json";
+  {
+    std::ofstream(sym) << "sym_v1\n";
+    std::ofstream(manifest) << "{\"version\":1}\n";
+    std::ofstream(labels) << "{}\n";
+  }
+
+  auto* project = manager_->GetCurrentProject();
+  project->output_folder = out_dir.string();
+  project->symbols_filename = sym.string();
+  project->hack_manifest_file = manifest.string();
+  project->labels_filename = labels.string();
+  manager_->MarkCurrentProjectDirty();
+  ASSERT_OK(manager_->SaveCurrentSession());
+
+  const auto receipt = ReadReceipt(receipt_);
+  ExpectArtifact(receipt, "dependency.labels_filename", labels);
+  for (const auto& artifact : receipt.at("artifacts")) {
+    const auto role = artifact.at("role").get<std::string>();
+    EXPECT_NE(role, "dependency.symbols_filename") << receipt.dump(2);
+    EXPECT_NE(role, "dependency.hack_manifest_file") << receipt.dump(2);
+  }
+
+  // Simulating a project build refreshing .sym and hack_manifest.json inside
+  // output_folder must not invalidate the committed native save receipt.
+  {
+    std::ofstream(sym) << "sym_v2_refreshed_by_build\n";
+    std::ofstream(manifest) << "{\"version\":2,\"built\":true}\n";
+  }
+  const auto verified = core::ReadVerifiedCommittedNativeSaveIdentity(
+      source_.string(), project->filepath, source_.string());
+  EXPECT_TRUE(verified.ok()) << verified.status();
+}
+
+TEST_F(NativeSaveReceiptIntegrationTest,
        HeaderedRomReceiptsBindCompleteNativeSaveAndSaveAsBytes) {
   auto body = ReadText(source_);
   ASSERT_EQ(body.size(), 512u * 1024u);
