@@ -483,4 +483,49 @@ TEST(ProjectBundlePathTest, GetRelativeAndAbsolutePathsAreSymmetric) {
       << "Round-trip GetRelativePath(GetAbsolutePath(x)) != x";
 }
 
+TEST(ProjectBundlePathTest,
+     NestedSandboxProjectYazeInsideBundleOpensItsOwnDescriptor) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_nested_sandbox_descriptor"));
+  const auto bundle = CreateFullBundle(temp.path(), "OuterBundle");
+
+  const auto sandbox_dir = bundle / ".workspace" / "dev-builds" / "compiler-1";
+  const auto sandbox_code = sandbox_dir / "source-native";
+  std::filesystem::create_directories(sandbox_code);
+  WriteTextFile(sandbox_dir / "rom.sfc", "sandbox rom");
+  const auto sandbox_project = sandbox_dir / "project.yaze";
+  WriteTextFile(sandbox_project,
+                "[project]\nname=SandboxBuild\n\n"
+                "[files]\n"
+                "rom_filename=rom.sfc\n"
+                "code_folder=source-native\n");
+
+  YazeProject sandbox;
+  ASSERT_TRUE(sandbox.Open(sandbox_project.string()).ok());
+  EXPECT_EQ(
+      sandbox.filepath,
+      std::filesystem::absolute(sandbox_project).lexically_normal().string());
+  EXPECT_EQ(sandbox.name, "SandboxBuild");
+  EXPECT_EQ(
+      sandbox.code_folder,
+      std::filesystem::absolute(sandbox_code).lexically_normal().string());
+
+  const auto sidecar_project = bundle / "draft.private.yaze";
+  WriteTextFile(sidecar_project,
+                "[project]\nname=PrivateDraft\n\n"
+                "[files]\n"
+                "rom_filename=rom\n"
+                "code_folder=project\n");
+
+  YazeProject sidecar;
+  ASSERT_TRUE(sidecar.Open(sidecar_project.string()).ok());
+  EXPECT_EQ(
+      sidecar.filepath,
+      std::filesystem::absolute(sidecar_project).lexically_normal().string());
+  EXPECT_EQ(sidecar.name, "PrivateDraft");
+
+  YazeProject outer;
+  ASSERT_TRUE(outer.Open((bundle / "project.yaze").string()).ok());
+  EXPECT_EQ(outer.name, "OuterBundle");
+}
+
 }  // namespace yaze::project

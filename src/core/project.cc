@@ -717,8 +717,35 @@ absl::Status YazeProject::Open(const std::string& project_path) {
   std::string resolved_path = project_path;
   const std::string bundle_root = ResolveBundleRoot(project_path);
   if (!bundle_root.empty() && bundle_root != project_path) {
-    // The user pointed at a file inside a bundle; redirect to the root.
-    resolved_path = bundle_root;
+    // Redirect files inside a `.yazeproj` bundle to the bundle root unless
+    // the caller explicitly opened a distinct `.yaze` descriptor file (e.g.
+    // an isolated build sandbox `<bundle>/.workspace/.../project.yaze` or a
+    // `.private.yaze` sidecar). Opening `<bundle>/project.yaze` still
+    // normalizes to `bundle_root`.
+    std::filesystem::path input_path(project_path);
+    std::filesystem::path canonical_bundle_project =
+        std::filesystem::path(bundle_root) / "project.yaze";
+#ifndef __EMSCRIPTEN__
+    std::error_code norm_ec;
+    const auto abs_input = std::filesystem::absolute(input_path, norm_ec);
+    if (!norm_ec)
+      input_path = abs_input;
+    norm_ec.clear();
+    const auto abs_canonical =
+        std::filesystem::absolute(canonical_bundle_project, norm_ec);
+    if (!norm_ec)
+      canonical_bundle_project = abs_canonical;
+#endif
+    input_path = input_path.lexically_normal();
+    canonical_bundle_project = canonical_bundle_project.lexically_normal();
+    std::error_code file_ec;
+    const bool is_distinct_yaze_descriptor =
+        absl::AsciiStrToLower(input_path.extension().string()) == ".yaze" &&
+        input_path != canonical_bundle_project &&
+        std::filesystem::is_regular_file(input_path, file_ec) && !file_ec;
+    if (!is_distinct_yaze_descriptor) {
+      resolved_path = bundle_root;
+    }
   }
 
 #ifndef __EMSCRIPTEN__
