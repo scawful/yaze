@@ -12,13 +12,26 @@ namespace gui {
 namespace {
 
 std::filesystem::path AssetFont(const char* file_name) {
-  // test/unit/gui/font_roles_test.cc -> repo root
-  return std::filesystem::path(__FILE__)
-             .parent_path()
-             .parent_path()
-             .parent_path()
-             .parent_path() /
-         "assets/font" / file_name;
+  std::error_code ec;
+  const std::filesystem::path rel =
+      std::filesystem::path("assets/font") / file_name;
+  for (std::filesystem::path dir = std::filesystem::current_path(ec);
+       !dir.empty(); dir = dir.parent_path()) {
+    const auto candidate = dir / rel;
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      return candidate;
+    }
+    if (dir == dir.parent_path()) {
+      break;
+    }
+  }
+  const auto from_file = std::filesystem::path(__FILE__)
+                             .parent_path()
+                             .parent_path()
+                             .parent_path()
+                             .parent_path() /
+                         rel;
+  return from_file;
 }
 
 ImFont* AddNamedDefaultFont(const char* name) {
@@ -106,6 +119,119 @@ TEST_F(FontRolesTest, ShippedFontsLoadAndMonoIsFixedWidth) {
   EXPECT_FLOAT_EQ(mono_narrow, mono_wide);
   EXPECT_FLOAT_EQ(mono_narrow, mono_hex);
   EXPECT_LT(ui_narrow, ui_wide);
+}
+
+TEST_F(FontRolesTest, RoleScaleOrderingAndMinimumCaptionFloor) {
+  EXPECT_LT(GetTextRoleScale(TextRole::kCaption),
+            GetTextRoleScale(TextRole::kBody));
+  EXPECT_FLOAT_EQ(GetTextRoleScale(TextRole::kBody),
+                  GetTextRoleScale(TextRole::kMono));
+  EXPECT_LT(GetTextRoleScale(TextRole::kBody),
+            GetTextRoleScale(TextRole::kSubheading));
+  EXPECT_LT(GetTextRoleScale(TextRole::kSubheading),
+            GetTextRoleScale(TextRole::kHeading));
+  EXPECT_LT(GetTextRoleScale(TextRole::kHeading),
+            GetTextRoleScale(TextRole::kTitle));
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.Fonts->AddFontDefault();
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  for (const float scale_main : {0.5f, 0.75f, 0.9f, 1.0f, 1.3f}) {
+    ImGui::GetStyle().FontScaleMain = scale_main;
+    ImGui::NewFrame();
+    EXPECT_GE(GetTextRoleEffectivePixelSize(TextRole::kCaption, 13.0f),
+              kMinCaptionEffectiveSizePx)
+        << "scale_main=" << scale_main;
+    EXPECT_GE(GetTextRoleEffectivePixelSize(TextRole::kLabel, 12.0f),
+              kMinCaptionEffectiveSizePx)
+        << "scale_main=" << scale_main;
+    {
+      TextRoleScope caption_scope(TextRole::kCaption, 13.0f);
+      EXPECT_GE(ImGui::GetFontSize(), kMinCaptionEffectiveSizePx - 0.05f)
+          << "scale_main=" << scale_main;
+    }
+    ImGui::EndFrame();
+  }
+}
+
+TEST_F(FontRolesTest, TextRoleScopeDoesNotCompoundWhenNested) {
+  const auto ui_path = AssetFont(kUiFontFile);
+  const auto mono_path = AssetFont(kMonoFontFile);
+  ASSERT_TRUE(std::filesystem::is_regular_file(ui_path));
+  ASSERT_TRUE(std::filesystem::is_regular_file(mono_path));
+
+  ImGuiIO& io = ImGui::GetIO();
+  ImFont* ui = io.Fonts->AddFontFromFileTTF(ui_path.string().c_str(), 16.0f);
+  ImFont* mono =
+      io.Fonts->AddFontFromFileTTF(mono_path.string().c_str(), 16.0f);
+  ASSERT_NE(ui, nullptr);
+  ASSERT_NE(mono, nullptr);
+  io.FontDefault = ui;
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ImGui::NewFrame();
+  const float base_size = ImGui::GetFontSize();
+  float standalone_sub = 0.0f;
+  {
+    TextRoleScope sub_scope(TextRole::kSubheading);
+    standalone_sub = ImGui::GetFontSize();
+  }
+  EXPECT_FLOAT_EQ(ImGui::GetFontSize(), base_size);
+
+  {
+    TextRoleScope heading_scope(TextRole::kHeading);
+    const float heading_size = ImGui::GetFontSize();
+    EXPECT_GT(heading_size, standalone_sub);
+    {
+      TextRoleScope nested_sub(TextRole::kSubheading);
+      EXPECT_NEAR(ImGui::GetFontSize(), standalone_sub, 0.05f);
+      {
+        TextRoleScope nested_caption(TextRole::kCaption);
+        EXPECT_GE(ImGui::GetFontSize(), kMinCaptionEffectiveSizePx - 0.05f);
+        EXPECT_LT(ImGui::GetFontSize(), standalone_sub);
+      }
+    }
+    EXPECT_NEAR(ImGui::GetFontSize(), heading_size, 0.05f);
+    {
+      TextRoleScope mono_scope(TextRole::kMono);
+      EXPECT_EQ(ImGui::GetFont(), mono);
+    }
+    EXPECT_EQ(ImGui::GetFont(), ui);
+  }
+  EXPECT_FLOAT_EQ(ImGui::GetFontSize(), base_size);
+  EXPECT_EQ(ImGui::GetFont(), ui);
+  ImGui::EndFrame();
+}
+
+TEST(FontScalePresetsTest, StepsCleanlyAcrossPresetsAndClampsOutward) {
+  EXPECT_FLOAT_EQ(StepFontScalePreset(0.9f, 1), 1.0f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.0f, 1), 1.15f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.15f, 1), 1.3f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.3f, 1), 1.5f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.5f, 1), 1.5f);
+
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.5f, -1), 1.3f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.3f, -1), 1.15f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.15f, -1), 1.0f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.0f, -1), 0.9f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(0.9f, -1), 0.9f);
+
+  // Slider-derived intermediate values snap to next preset in requested dir.
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.07f, 1), 1.15f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.07f, -1), 1.0f);
+
+  // Values outside preset bounds preserve outward edge rather than shrinking.
+  EXPECT_FLOAT_EQ(StepFontScalePreset(0.7f, -1), 0.7f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(0.7f, 1), 0.9f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.8f, 1), 1.8f);
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.8f, -1), 1.5f);
+
+  EXPECT_FLOAT_EQ(StepFontScalePreset(1.3f, 0), 1.0f);
 }
 
 }  // namespace

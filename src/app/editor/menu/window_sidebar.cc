@@ -11,6 +11,7 @@
 #include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
@@ -341,10 +342,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   }
 
   {
-    const float header_size = ImGui::GetStyle().FontSizeBase > 0.0f
-                                  ? ImGui::GetStyle().FontSizeBase * 1.15f
-                                  : 0.0f;
-    gui::FontScope header_scope(ImGui::GetFont(), header_size);
+    gui::TextRoleScope header_scope(gui::TextRole::kSubheading);
     ImGui::Text("%s", category.c_str());
   }
 
