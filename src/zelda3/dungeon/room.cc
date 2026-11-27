@@ -3179,19 +3179,25 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
   uint32_t encoded_door_pointer = PcToSnes(write_pos + door_list_offset);
   encoded_door_pointer |= source_door_pointer & 0x800000u;
 
-  // Undo can restore the original payload while leaving the stream dirty.
-  // Compare the complete bounded stream, not a prefix, and require the runtime
-  // door pointer to agree before treating this as an allocation-free no-op.
-  // Layout validation above still applies even when no bytes need writing.
-  if (source_door_pointer == encoded_door_pointer) {
-    const auto source = ReadDungeonObjectStream(*rom_, room_id_);
-    if (source.ok() &&
-        source->data_pc == static_cast<uint32_t>(stream_info.address) &&
-        source->encoded_stream.size() == encoded_bytes.size() + 2u &&
-        std::equal(encoded_bytes.begin(), encoded_bytes.end(),
-                   source->encoded_stream.begin() + 2)) {
-      return plan;
-    }
+  const auto source = ReadDungeonObjectStream(*rom_, room_id_);
+  if (!source.ok() && source_door_pointer != 0 && !layout) {
+    return source.status();
+  }
+  bool keep_detached_doors = false;
+  if (source_door_pointer != 0 && source.ok()) {
+    ASSIGN_OR_RETURN(keep_detached_doors,
+                     KeepDetachedDungeonDoors(
+                         *source, source_door_pointer,
+                         std::span(encoded_bytes).subspan(door_list_offset)));
+  }
+  if (keep_detached_doors)
+    encoded_door_pointer = source_door_pointer;
+  if (source_door_pointer == encoded_door_pointer && source.ok() &&
+      source->data_pc == static_cast<uint32_t>(stream_info.address) &&
+      source->encoded_stream.size() == encoded_bytes.size() + 2u &&
+      std::equal(encoded_bytes.begin(), encoded_bytes.end(),
+                 source->encoded_stream.begin() + 2)) {
+    return plan;
   }
   const auto relocate = [&]() -> absl::StatusOr<StreamSavePlan> {
     if (stream_info.address + 2 > static_cast<int>(rom_data.size())) {
@@ -3234,9 +3240,18 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
         static_cast<int>(encoded_bytes.size()), available_payload_size));
   }
 
+  const auto door_status = CheckDungeonObjectWriteDoors(
+      *rom_, room_id_, write_pos, encoded_bytes, keep_detached_doors);
+  if (!door_status.ok()) {
+    if (layout)
+      return relocate();
+    return door_status;
+  }
   plan.direct_writes.emplace_back(write_pos, encoded_bytes);
-  plan.direct_long_write = std::make_pair(
-      static_cast<uint32_t>(door_pointer_slot), encoded_door_pointer);
+  if (!keep_detached_doors) {
+    plan.direct_long_write = std::make_pair(
+        static_cast<uint32_t>(door_pointer_slot), encoded_door_pointer);
+  }
   return plan;
 }
 
@@ -3340,7 +3355,12 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectStreamHeaderSave(
     return plan;
   }
 
-  if (requires_copy_on_write) {
+  // Header edits never own door data, including their own independent list.
+  const auto door_status = CheckDungeonObjectWriteDoors(
+      *rom_, room_id_, stream_info.address, header, true);
+  if (!door_status.ok() && !layout)
+    return door_status;
+  if (requires_copy_on_write || !door_status.ok()) {
     if (layout == nullptr) {
       return absl::FailedPreconditionError(absl::StrFormat(
           "Room %d object stream at PC 0x%06X is shared; a copy-on-write "

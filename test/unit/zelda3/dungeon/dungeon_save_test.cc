@@ -734,6 +734,42 @@ TEST_F(DungeonSaveTest, SaveObjects_TooLarge) {
   EXPECT_EQ(status.code(), absl::StatusCode::kResourceExhausted);
 }
 
+TEST_F(DungeonSaveTest, ManifestlessWritesRespectForeignRuntimeDoors) {
+  // Room 1 independently reads room 0's header and the first terminator.
+  WriteLongPointer(kDoorPointers + 3, PcToSnes(0x100000));
+  room_->LoadObjects();
+  ASSERT_TRUE(room_->AddObject(RoomObject(0x10, 10, 10, 0, 0)).ok());
+  room_->set_floor1(5);
+  const auto before = rom_->vector();
+  EXPECT_FALSE(room_->SaveObjects().ok());
+  EXPECT_FALSE(room_->SaveObjectStreamHeader().ok());
+  EXPECT_EQ(rom_->vector(), before);
+}
+
+TEST_F(DungeonSaveTest, ObjectOnlyWriteRetainsIndependentDoorPointer) {
+  WriteLongPointer(kDoorPointers, PcToSnes(0x100080) | 0x800000u);
+  ASSERT_TRUE(rom_->WriteVector(0x100080, {0x82, 0x00, 0xFF, 0xFF}).ok());
+  room_->LoadObjects();
+  ASSERT_TRUE(room_->AddObject(RoomObject(0x10, 10, 10, 0, 0)).ok());
+  ASSERT_TRUE(room_->SaveObjects().ok());
+  EXPECT_EQ(*rom_->ReadLong(kDoorPointers), PcToSnes(0x100080) | 0x800000u);
+}
+
+TEST_F(DungeonSaveTest, CopyOnWritePreservesDoorListAliasingOwnObjectBytes) {
+  WriteEmptyObjectStream(0x100100);
+  WriteLongPointer(kDoorPointers, PcToSnes(0x100002));
+  room_->LoadObjects();
+  ASSERT_TRUE(room_->AddObject(RoomObject(0x10, 10, 10, 0, 0)).ok());
+  const auto before = rom_->vector();
+  EXPECT_FALSE(room_->SaveObjects().ok());
+  EXPECT_EQ(rom_->vector(), before);
+  const auto layout = MakeObjectLayout();
+  ASSERT_TRUE(room_->SaveObjects(&layout).ok());
+  EXPECT_NE(*rom_->ReadLong(0xF8000), PcToSnes(0x100000));
+  EXPECT_EQ(*rom_->ReadLong(kDoorPointers), PcToSnes(0x100002));
+  EXPECT_EQ(*rom_->ReadWord(0x100002), 0xFFFF);
+}
+
 TEST_F(DungeonSaveTest, SaveObjects_SharedStreamFailsWithoutMutation) {
   WriteLongPointer(0xF8000 + 3, PcToSnes(0x100000));
   ASSERT_TRUE(room_->AddObject(RoomObject(0x10, 10, 10, 0, 0)).ok());
