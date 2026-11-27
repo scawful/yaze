@@ -1,8 +1,10 @@
 #include "cli/handlers/rom/review_proposal_commands.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -1183,7 +1185,9 @@ std::string DetectProposalControlCommand(const fs::path& abs_packet,
     return "proposal.open_draft";
   }
   const std::string schema = doc.value("schema", "");
-  if (schema == "yaze-dungeon-proposal-overlay") {
+  const std::string format = doc.value("format", "");
+  if (schema == "yaze-dungeon-proposal-overlay" ||
+      format == "yaze-dungeon-proposal-overlay") {
     return "proposal.load";
   }
   if (schema == "yaze.overworld_live_proposal.v1" ||
@@ -1192,6 +1196,160 @@ std::string DetectProposalControlCommand(const fs::path& abs_packet,
     return "proposal.offer";
   }
   return "proposal.open_draft";
+}
+
+std::optional<int> ParseProposalIntOrHex(const json& value) {
+  if (value.is_number_integer()) {
+    return value.get<int>();
+  }
+  if (!value.is_string()) {
+    return std::nullopt;
+  }
+  std::string raw =
+      std::string(absl::StripAsciiWhitespace(value.get<std::string>()));
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  int base = 10;
+  if (raw[0] == '$') {
+    raw.erase(raw.begin());
+    base = 16;
+  } else if (absl::StartsWithIgnoreCase(raw, "0x")) {
+    raw.erase(0, 2);
+    base = 16;
+  }
+  try {
+    size_t consumed = 0;
+    const int parsed = std::stoi(raw, &consumed, base);
+    if (consumed == raw.size()) {
+      return parsed;
+    }
+  } catch (...) {}
+  return std::nullopt;
+}
+
+std::vector<std::string> BuildColdFallbackAppArgs(
+    const std::string& packet_path, const std::string& project_path,
+    std::string* out_fallback_mode) {
+  auto set_mode = [&](const char* mode) {
+    if (out_fallback_mode) {
+      *out_fallback_mode = mode;
+    }
+  };
+  std::error_code ec;
+  fs::path inspect_file(packet_path);
+  if (fs::is_directory(inspect_file, ec)) {
+    const fs::path manifest = inspect_file / "proposal.json";
+    if (fs::is_regular_file(manifest, ec)) {
+      inspect_file = manifest;
+    }
+  }
+  std::optional<json> doc;
+  if (fs::is_regular_file(inspect_file, ec)) {
+    std::ifstream in(inspect_file, std::ios::binary);
+    if (in.is_open()) {
+      std::string content((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+      const json parsed =
+          json::parse(content, nullptr, /*allow_exceptions=*/false);
+      if (parsed.is_object()) {
+        doc = parsed;
+      }
+    }
+  }
+
+  const std::string schema =
+      doc ? doc->value("schema", std::string()) : std::string();
+  const std::string format =
+      doc ? doc->value("format", std::string()) : std::string();
+
+  // Only `yaze.proposal-workbench.v1` is valid for yaze's `--proposal=` flag.
+  // Passing non-workbench packets to `--proposal=` or passing `--project=`
+  // (unknown flag; yaze uses `--rom_file=`) aborts cold launch.
+  if (schema == "yaze.proposal-workbench.v1") {
+    set_mode("proposal_workbench");
+    return {"--proposal=" + packet_path};
+  }
+
+  std::vector<std::string> args;
+  if (!project_path.empty()) {
+    args.push_back("--rom_file=" + project_path);
+  }
+
+  if (schema == "yaze-dungeon-proposal-overlay" ||
+      format == "yaze-dungeon-proposal-overlay") {
+    set_mode("scene_overlay_fallback");
+    args.push_back("--editor=Dungeon");
+    std::vector<int> rooms;
+    if (doc && doc->contains("rooms") && (*doc)["rooms"].is_array()) {
+      for (const auto& entry : (*doc)["rooms"]) {
+        std::optional<int> room_id;
+        if (entry.is_object() && entry.contains("room")) {
+          room_id = ParseProposalIntOrHex(entry["room"]);
+        } else {
+          room_id = ParseProposalIntOrHex(entry);
+        }
+        if (room_id.has_value() && *room_id >= 0 && *room_id < 0x150 &&
+            std::find(rooms.begin(), rooms.end(), *room_id) == rooms.end()) {
+          rooms.push_back(*room_id);
+          if (rooms.size() == 4) {
+            break;
+          }
+        }
+      }
+    }
+    if (rooms.size() == 1) {
+      args.push_back("--room=" + std::to_string(rooms[0]));
+    } else if (rooms.size() > 1) {
+      std::string joined;
+      for (size_t i = 0; i < rooms.size(); ++i) {
+        if (i > 0)
+          joined += ',';
+        joined += std::to_string(rooms[i]);
+      }
+      args.push_back("--rooms=" + joined);
+    }
+    args.push_back("--open_panels=dungeon.workbench");
+    return args;
+  }
+
+  if (schema == "yaze.overworld_live_proposal.v1" ||
+      schema == "yaze.overworld_live_proposal.v2") {
+    set_mode("scene_live_overworld_fallback");
+    args.push_back("--editor=Overworld");
+    if (doc && doc->contains("map_id")) {
+      if (const auto map_id = ParseProposalIntOrHex((*doc)["map_id"]);
+          map_id.has_value() && *map_id >= 0) {
+        args.push_back("--map=" + std::to_string(*map_id));
+      }
+    }
+    args.push_back("--open_panels=overworld.proposals");
+    return args;
+  }
+
+  if (schema == "yaze.actor_proposal.v1") {
+    set_mode("scene_actor_fallback");
+    const std::string domain = doc->value("domain", std::string());
+    const auto target = doc->contains("target")
+                            ? ParseProposalIntOrHex((*doc)["target"])
+                            : std::nullopt;
+    if (domain == "overworld") {
+      args.push_back("--editor=Overworld");
+      if (target.has_value() && *target >= 0) {
+        args.push_back("--map=" + std::to_string(*target));
+      }
+    } else {
+      args.push_back("--editor=Dungeon");
+      if (target.has_value() && *target >= 0) {
+        args.push_back("--room=" + std::to_string(*target));
+      }
+    }
+    args.push_back("--open_panels=proposal.workbench");
+    return args;
+  }
+
+  set_mode("project_fallback");
+  return args;
 }
 
 std::string ResolveDefaultYazeAppTarget() {
@@ -1473,31 +1631,25 @@ ProposalOpenLaunchSpec ProposalOpenCommandHandler::BuildBackgroundLaunchSpec(
   spec.single_instance = true;
   const std::string target =
       app_path.empty() ? ResolveDefaultYazeAppTarget() : app_path;
+  const std::vector<std::string> app_args =
+      BuildColdFallbackAppArgs(packet_path, project_path, nullptr);
 
 #if defined(__APPLE__)
   const bool target_is_bundle_or_name =
       absl::EndsWith(target, ".app") || (target.find('/') == std::string::npos);
   if (target_is_bundle_or_name) {
     spec.executable = "/usr/bin/open";
-    spec.args = {"-g",
-                 "-a",
-                 target,
-                 "--env",
-                 "SDL_MAC_BACKGROUND_APP=1",
-                 "--args",
-                 "--proposal=" + packet_path};
-    if (!project_path.empty()) {
-      spec.args.push_back("--project=" + project_path);
+    spec.args = {"-g", "-a", target, "--env", "SDL_MAC_BACKGROUND_APP=1"};
+    if (!app_args.empty()) {
+      spec.args.push_back("--args");
+      spec.args.insert(spec.args.end(), app_args.begin(), app_args.end());
     }
     return spec;
   }
 #endif
 
   spec.executable = target;
-  spec.args = {"--proposal=" + packet_path};
-  if (!project_path.empty()) {
-    spec.args.push_back("--project=" + project_path);
-  }
+  spec.args = app_args;
   spec.env = {{"SDL_MAC_BACKGROUND_APP", "1"},
               {"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0"}};
   return spec;
@@ -1636,6 +1788,8 @@ absl::Status ProposalOpenCommandHandler::Execute(
     return http_result.status();
   }
 
+  std::string cold_fallback_mode;
+  BuildColdFallbackAppArgs(abs_packet, abs_project, &cold_fallback_mode);
   const ProposalOpenLaunchSpec spec =
       BuildBackgroundLaunchSpec(app_path, abs_packet, abs_project);
   const auto is_running = is_running_ ? is_running_ : DefaultIsYazeRunning;
@@ -1645,6 +1799,7 @@ absl::Status ProposalOpenCommandHandler::Execute(
     formatter.AddField("opened", false);
     formatter.AddField("transport", "single_instance_guard");
     formatter.AddField("command", command);
+    formatter.AddField("cold_fallback", cold_fallback_mode);
     formatter.AddField("packet", abs_packet);
     formatter.AddField("port", port);
     formatter.AddField("launched", false);
@@ -1664,6 +1819,7 @@ absl::Status ProposalOpenCommandHandler::Execute(
   formatter.AddField("opened", launch_result.launched);
   formatter.AddField("transport", "background_launch");
   formatter.AddField("command", command);
+  formatter.AddField("cold_fallback", cold_fallback_mode);
   formatter.AddField("packet", abs_packet);
   formatter.AddField("port", port);
   formatter.AddField("launched", launch_result.launched);

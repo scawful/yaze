@@ -270,7 +270,9 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
   if (options.stop_token.stop_requested()) {
     return absl::CancelledError("Room census cancelled");
   }
-  ASSIGN_OR_RETURN(auto entrance_layout, ResolveEntranceLayout(rom->vector()));
+  ASSIGN_OR_RETURN(
+      auto entrance_layout,
+      ResolveEntranceLayout(rom->vector(), EntranceLayoutAccess::kInspect));
   input.expanded_entrance_tables =
       entrance_layout.kind == EntranceLayoutKind::kZscreamExpanded;
   std::set<int> placed_entrances;

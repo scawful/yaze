@@ -328,6 +328,48 @@ TEST(DungeonDesignAuditTest, DoorSeamIgnoresExitsAndExpandedPortalPairs) {
   EXPECT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 0u);
 }
 
+TEST(DungeonDesignAuditTest,
+     DoorSeamMatchesCanonicalOuterSeamPlusMinusSixOffset) {
+  // Real ROM encoding: room 0x058 east wall (dir 3, pos 8) meets room 0x059
+  // west wall (dir 2, pos 2).
+  auto west_room = Room(0x58);
+  west_room.doors.push_back({8, 3, 0x00});
+  auto east_room = Room(0x59);
+  east_room.doors.push_back({2, 2, 0x00});
+  auto report = Audit({west_room, east_room}, {0x58, 0x59});
+  EXPECT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 0u);
+
+  // Real ROM encoding: room 0x031 south wall (dir 1, pos 7) meets room 0x041
+  // north wall (dir 0, pos 1).
+  auto upper = Room(0x31);
+  upper.doors.push_back({7, 1, 0x00});
+  auto lower = Room(0x41);
+  lower.doors.push_back({1, 0, 0x00});
+  report = Audit({upper, lower}, {0x31, 0x41});
+  EXPECT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 0u);
+
+  // Shutter asymmetry still warns when paired across the +/-6 outer offset.
+  upper.doors[0].type = 0x18;
+  report = Audit({upper, lower}, {0x31, 0x41});
+  ASSERT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 1u);
+  EXPECT_EQ(report.findings[0].severity, DungeonDesignSeverity::kWarning);
+
+  // Wrong lane on an outer wall still fails as an error.
+  east_room.doors[0].position = 3;
+  report = Audit({west_room, east_room}, {0x58, 0x59});
+  ASSERT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 1u);
+  EXPECT_EQ(report.findings[0].severity, DungeonDesignSeverity::kError);
+
+  // Non-outer divider slots (South pos=2 vs North pos=8) must not pair as +/-6.
+  auto bad_upper = Room(0x31);
+  bad_upper.doors.push_back({2, 1, 0x00});
+  auto bad_lower = Room(0x41);
+  bad_lower.doors.push_back({8, 0, 0x00});
+  report = Audit({bad_upper, bad_lower}, {0x31, 0x41});
+  ASSERT_EQ(CountRule(report, kRuleDoorSeamAndDuplicateSlot), 1u);
+  EXPECT_EQ(report.findings[0].severity, DungeonDesignSeverity::kError);
+}
+
 TEST(DungeonDesignAuditTest, PotItemsPairOneToOneWithPotObjects) {
   auto room = Room(0x50);
   room.objects.push_back(Object(0xFAF, 6, 6));

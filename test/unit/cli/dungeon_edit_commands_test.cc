@@ -38,6 +38,7 @@
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_torch_codec.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
@@ -5306,6 +5307,83 @@ TEST(DungeonEditCommandsTest,
   EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
   EXPECT_NE(std::string(status.message()).find("room-header pointer"),
             std::string::npos);
+}
+
+TEST(DungeonEditCommandsTest,
+     ResolveRoomHeaderPcStrictSupportsOosrV2BehindJslAndRejectsBadLayouts) {
+  Rom base_rom;
+  InitializePotPairingRom(&base_rom);
+  base_rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  base_rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+    SetRoomSpritePointer(&base_rom, SnesToPc(0x098000), room,
+                         zelda3::kSpritesData);
+  }
+  WriteSpriteStream(&base_rom, zelda3::kSpritesData, 0, {0xFF});
+
+  std::vector<uint8_t> bytes = base_rom.vector();
+  bytes.resize(0x240000, 0);
+  const auto put16 = [&](size_t pc, uint16_t v) {
+    bytes[pc] = v & 0xFF;
+    bytes[pc + 1] = (v >> 8) & 0xFF;
+  };
+  constexpr uint8_t descriptor[] = {'O',  'O',  'S',  'R', 2,    0,    0x50, 1,
+                                    0xBC, 0xEA, 9,    0,   0xA0, 0xFE, 0x0F, 0,
+                                    0xFF, 0,    0x40, 1,   0,    0xFE, 0x22, 0,
+                                    0,    0xEC, 9,    0,   0xF0, 0xFE, 0x0F, 0};
+  std::copy(std::begin(descriptor), std::end(descriptor),
+            bytes.begin() + zelda3::kExpandedRoomMetadataPc);
+  // $01:B5DC JSL OOSR2_LoadHeaderPtr ($6C:A879) overwrites kRoomHeaderPointer.
+  constexpr std::array<uint8_t, 4> jsl_hook{0x22, 0x79, 0xA8, 0x6C};
+  std::copy(jsl_hook.begin(), jsl_hook.end(),
+            bytes.begin() + zelda3::kRoomHeaderPointer - 1);
+
+  put16(zelda3::Oosr2RoomInspection::HeaderSlot(0x065), 0x8806);
+  put16(zelda3::Oosr2RoomInspection::HeaderSlot(0x130), 0x8840);
+  put16(zelda3::Oosr2RoomInspection::HeaderSlot(0x14C), 0x9020);
+  // Leave room 0x14D unstaged (0x0000).
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  const auto orig_pc = handlers::ResolveRoomHeaderPcStrict(rom, 0x065);
+  ASSERT_TRUE(orig_pc.ok()) << orig_pc.status();
+  EXPECT_EQ(*orig_pc, 0x110806u);
+
+  const auto v1_pc = handlers::ResolveRoomHeaderPcStrict(rom, 0x130);
+  ASSERT_TRUE(v1_pc.ok()) << v1_pc.status();
+  EXPECT_EQ(*v1_pc, 0x110840u);
+
+  const auto v2_pc = handlers::ResolveRoomHeaderPcStrict(rom, 0x14C);
+  ASSERT_TRUE(v2_pc.ok()) << v2_pc.status();
+  EXPECT_EQ(*v2_pc, 0x111020u);
+
+  const auto unstaged = handlers::ResolveRoomHeaderPcStrict(rom, 0x14D);
+  EXPECT_EQ(unstaged.status().code(), absl::StatusCode::kFailedPrecondition);
+
+  handlers::DungeonDescribeRoomCommandHandler describe_handler;
+  std::string output;
+  const auto describe_status = describe_handler.Run(
+      {"--room=0x65", "--include-relationships", "--format=json"}, &rom,
+      &output);
+  ASSERT_TRUE(describe_status.ok()) << describe_status;
+  const auto report = nlohmann::json::parse(output);
+  EXPECT_EQ(report.at("inspection").at("room_header_pc"), "0x110806");
+
+  // Malformed OOSR v2 descriptor fails closed instead of using JSL operand.
+  auto bad_desc = bytes;
+  bad_desc[zelda3::kExpandedRoomMetadataPc + 0x14] = 1;
+  ASSERT_TRUE(rom.LoadFromData(bad_desc).ok());
+  EXPECT_EQ(handlers::ResolveRoomHeaderPcStrict(rom, 0x065).status().code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Bare $01:B5DC JSL without an OOSR v2 descriptor also fails strictly.
+  auto bare_jsl = bytes;
+  std::fill(bare_jsl.begin() + zelda3::kExpandedRoomMetadataPc,
+            bare_jsl.begin() + zelda3::kExpandedRoomMetadataPc + 6, 0);
+  ASSERT_TRUE(rom.LoadFromData(bare_jsl).ok());
+  EXPECT_EQ(handlers::ResolveRoomHeaderPcStrict(rom, 0x065).status().code(),
+            absl::StatusCode::kFailedPrecondition);
 }
 
 TEST(DungeonEditCommandsTest, DescribeRelationshipsRejectsUnknownObjectLoader) {

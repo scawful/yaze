@@ -20,9 +20,11 @@
 #include "cli/service/api/http_server.h"
 #include "cli/service/command_registry.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <regex>
 #include <string>
 #include <thread>
@@ -1274,6 +1276,164 @@ TEST(ProposalOpenCommandTest, FallsBackToBackgroundLaunchWhenUnreachable) {
                   &no_launch_out);
   EXPECT_TRUE(absl::IsUnavailable(no_launch_status));
   EXPECT_EQ(launch_calls, 1);
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST(ProposalOpenCommandTest,
+     ColdFallbackMapsNonWorkbenchPacketsWithoutInvalidProposalOrProjectFlags) {
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto tmp_dir = std::filesystem::temp_directory_path() /
+                       ("yaze_prop_open_cold_" + std::to_string(stamp));
+  std::filesystem::create_directories(tmp_dir);
+
+  const auto project_file = tmp_dir / "oracle.yaze";
+  {
+    std::ofstream out(project_file, std::ios::binary);
+    out << "[project]\nname=Test\n";
+  }
+
+  const auto overlay_file = tmp_dir / "dungeon_overlay.json";
+  {
+    std::ofstream out(overlay_file, std::ios::binary);
+    out << R"({"format":"yaze-dungeon-proposal-overlay","version":1,"rooms":[18,"0x59"],"layers":[]})";
+  }
+
+  const auto live_ow_file = tmp_dir / "live_ow.json";
+  {
+    std::ofstream out(live_ow_file, std::ios::binary);
+    out << R"({"schema":"yaze.overworld_live_proposal.v2","id":"ow-1","title":"Coast","map_id":"0x20"})";
+  }
+
+  const auto actor_file = tmp_dir / "actor.json";
+  {
+    std::ofstream out(actor_file, std::ios::binary);
+    out << R"({"schema":"yaze.actor_proposal.v1","id":"actor-1","domain":"dungeon","target":287})";
+  }
+
+  const auto draft_dir = tmp_dir / "workbench_draft";
+  std::filesystem::create_directories(draft_dir);
+  {
+    std::ofstream out(draft_dir / "proposal.json", std::ios::binary);
+    out << R"({"schema":"yaze.proposal-workbench.v1","id":"room-36"})";
+  }
+
+  auto extract_app_args = [](const handlers::ProposalOpenLaunchSpec& spec) {
+#if defined(__APPLE__)
+    auto it = std::find(spec.args.begin(), spec.args.end(), "--args");
+    if (it != spec.args.end()) {
+      return std::vector<std::string>(std::next(it), spec.args.end());
+    }
+#endif
+    return spec.args;
+  };
+  auto has_prefix = [](const std::vector<std::string>& args,
+                       const std::string& prefix) {
+    return std::any_of(args.begin(), args.end(), [&](const std::string& arg) {
+      return arg.rfind(prefix, 0) == 0;
+    });
+  };
+  auto has_exact = [](const std::vector<std::string>& args,
+                      const std::string& exact) {
+    return std::find(args.begin(), args.end(), exact) != args.end();
+  };
+
+  handlers::ProposalOpenLaunchSpec captured_spec;
+  handlers::ProposalOpenCommandHandler handler(
+      [](int /*port*/, const std::string& /*path*/,
+         const std::string& /*json_body*/,
+         const std::vector<std::pair<std::string, std::string>>&)
+          -> absl::StatusOr<std::string> {
+        return absl::UnavailableError("connection refused");
+      },
+      [](const std::string&) { return false; },
+      [&](const handlers::ProposalOpenLaunchSpec& spec) {
+        captured_spec = spec;
+        handlers::ProposalOpenLaunchResult r;
+        r.launched = true;
+        r.method = "mock_background";
+        return r;
+      });
+
+  // 1. Dungeon proposal overlay cold fallback uses --rom_file and scene flags.
+  {
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--packet=" + overlay_file.string(),
+                          "--project=" + project_file.string(),
+                          "--app-path=/Applications/yaze.app", "--format=json"},
+                         nullptr, &output)
+                    .ok());
+    const json out_doc = json::parse(output);
+    EXPECT_EQ(out_doc["command"], "proposal.load");
+    EXPECT_EQ(out_doc["cold_fallback"], "scene_overlay_fallback");
+    const auto app_args = extract_app_args(captured_spec);
+    EXPECT_FALSE(has_prefix(app_args, "--proposal="));
+    EXPECT_FALSE(has_prefix(app_args, "--project="));
+    EXPECT_TRUE(has_prefix(app_args, "--rom_file="));
+    EXPECT_TRUE(has_exact(app_args, "--editor=Dungeon"));
+    EXPECT_TRUE(has_exact(app_args, "--rooms=18,89"));
+    EXPECT_TRUE(has_exact(app_args, "--open_panels=dungeon.workbench"));
+  }
+
+  // 2. Live overworld proposal cold fallback uses --editor=Overworld & --map.
+  {
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--packet=" + live_ow_file.string(),
+                          "--project=" + project_file.string(),
+                          "--app-path=/Applications/yaze.app", "--format=json"},
+                         nullptr, &output)
+                    .ok());
+    const json out_doc = json::parse(output);
+    EXPECT_EQ(out_doc["command"], "proposal.offer");
+    EXPECT_EQ(out_doc["cold_fallback"], "scene_live_overworld_fallback");
+    const auto app_args = extract_app_args(captured_spec);
+    EXPECT_FALSE(has_prefix(app_args, "--proposal="));
+    EXPECT_FALSE(has_prefix(app_args, "--project="));
+    EXPECT_TRUE(has_prefix(app_args, "--rom_file="));
+    EXPECT_TRUE(has_exact(app_args, "--editor=Overworld"));
+    EXPECT_TRUE(has_exact(app_args, "--map=32"));
+    EXPECT_TRUE(has_exact(app_args, "--open_panels=overworld.proposals"));
+  }
+
+  // 3. Actor proposal cold fallback targets scene editor without --proposal=.
+  {
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--packet=" + actor_file.string(),
+                          "--app-path=/Applications/yaze.app", "--format=json"},
+                         nullptr, &output)
+                    .ok());
+    const json out_doc = json::parse(output);
+    EXPECT_EQ(out_doc["command"], "proposal.offer");
+    EXPECT_EQ(out_doc["cold_fallback"], "scene_actor_fallback");
+    const auto app_args = extract_app_args(captured_spec);
+    EXPECT_FALSE(has_prefix(app_args, "--proposal="));
+    EXPECT_FALSE(has_prefix(app_args, "--project="));
+    EXPECT_TRUE(has_exact(app_args, "--editor=Dungeon"));
+    EXPECT_TRUE(has_exact(app_args, "--room=287"));
+    EXPECT_TRUE(has_exact(app_args, "--open_panels=proposal.workbench"));
+  }
+
+  // 4. Workbench draft preserves --proposal= and never passes invalid --project=.
+  {
+    std::string output;
+    ASSERT_TRUE(handler
+                    .Run({"--packet=" + draft_dir.string(),
+                          "--project=" + project_file.string(),
+                          "--app-path=/Applications/yaze.app", "--format=json"},
+                         nullptr, &output)
+                    .ok());
+    const json out_doc = json::parse(output);
+    EXPECT_EQ(out_doc["command"], "proposal.open_draft");
+    EXPECT_EQ(out_doc["cold_fallback"], "proposal_workbench");
+    const auto app_args = extract_app_args(captured_spec);
+    EXPECT_TRUE(has_prefix(app_args, "--proposal="));
+    EXPECT_FALSE(has_prefix(app_args, "--project="));
+  }
 
   std::error_code ec;
   std::filesystem::remove_all(tmp_dir, ec);

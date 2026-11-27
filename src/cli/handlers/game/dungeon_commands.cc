@@ -40,6 +40,7 @@
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -164,26 +165,8 @@ absl::Status ValidateObjectStreamHeaderManifestConflicts(
 
 absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
 CollectRoomHeaderWriteRanges(const Rom& rom, int room_id) {
-  uint32_t header_pointer_snes = 0;
-  ASSIGN_OR_RETURN(header_pointer_snes,
-                   rom.ReadLong(zelda3::kRoomHeaderPointer));
-  const uint32_t header_pointer_pc = SnesToPc(header_pointer_snes);
-  const uint64_t table_offset = static_cast<uint64_t>(header_pointer_pc) +
-                                static_cast<uint64_t>(room_id) * 2u;
-  if (table_offset + 2u > rom.size()) {
-    return absl::OutOfRangeError(
-        "Selected room header pointer slot is outside the ROM");
-  }
-
-  uint16_t header_offset = 0;
-  ASSIGN_OR_RETURN(header_offset, rom.ReadWord(static_cast<int>(table_offset)));
-  uint8_t header_bank = 0;
-  ASSIGN_OR_RETURN(header_bank, rom.ReadByte(zelda3::kRoomHeaderPointerBank));
-  const uint32_t header_pc =
-      SnesToPc((static_cast<uint32_t>(header_bank) << 16) | header_offset);
-  if (static_cast<uint64_t>(header_pc) + 14u > rom.size()) {
-    return absl::OutOfRangeError("Selected room header is outside the ROM");
-  }
+  ASSIGN_OR_RETURN(const uint32_t header_pc,
+                   ResolveRoomHeaderPcStrict(rom, room_id));
 
   ASSIGN_OR_RETURN(const uint32_t message_pc,
                    zelda3::ResolveRoomMessageIdPc(rom.vector(), room_id));
@@ -816,7 +799,8 @@ absl::Status DungeonGetEntranceCommandHandler::Execute(
   }
 
   ASSIGN_OR_RETURN(const auto entrance_layout,
-                   zelda3::ResolveEntranceLayout(rom->vector()));
+                   zelda3::ResolveEntranceLayout(
+                       rom->vector(), zelda3::EntranceLayoutAccess::kInspect));
   const int entrance_count =
       zelda3::ActiveRegularEntranceCount(entrance_layout);
   if (entrance_id < 0 || entrance_id >= entrance_count) {
@@ -1405,6 +1389,12 @@ absl::Status DungeonRoomHeaderCommandHandler::Execute(
     return absl::InvalidArgumentError("Invalid room ID format. Must be hex.");
   }
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (room_id < 0 || room_id >= room_count) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
+  }
+
   formatter.BeginObject("Room Header Debug");
   formatter.AddField("room_id", room_id);
   formatter.AddHexField("room_id_hex", room_id, 2);
@@ -1416,23 +1406,54 @@ absl::Status DungeonRoomHeaderCommandHandler::Execute(
                         zelda3::kRoomHeaderPointerBank, 4);
   formatter.EndObject();
 
-  // Read the pointer table address
-  int header_pointer = (rom->data()[zelda3::kRoomHeaderPointer + 2] << 16) +
-                       (rom->data()[zelda3::kRoomHeaderPointer + 1] << 8) +
-                       (rom->data()[zelda3::kRoomHeaderPointer]);
-  int header_pointer_pc = SnesToPc(header_pointer);
+  int header_pointer = 0;
+  int header_pointer_pc = 0;
+  int table_offset = 0;
+  int room_header_addr = 0;
+  int room_header_pc = 0;
+
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom->vector())) {
+    ASSIGN_OR_RETURN(const auto layout,
+                     zelda3::ResolveDungeonRoomLayout(rom->vector()));
+    const auto v2_slot = zelda3::ResolveV2RoomHeaderSlotPc(layout, room_id);
+    if (v2_slot.has_value()) {
+      header_pointer = static_cast<int>(zelda3::kOosrV2HeaderPointersSnes);
+      header_pointer_pc = static_cast<int>(layout.v2_header_pointer_pc);
+      table_offset = static_cast<int>(*v2_slot);
+    } else {
+      header_pointer = 0x228000;
+      header_pointer_pc = 0x110000;
+      table_offset = header_pointer_pc + (room_id * 2);
+    }
+    if (table_offset < 0 || table_offset + 2 > static_cast<int>(rom->size())) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Dungeon room 0x%03X header pointer slot is outside the ROM",
+          room_id));
+    }
+    const uint16_t word =
+        static_cast<uint16_t>(rom->data()[table_offset]) |
+        (static_cast<uint16_t>(rom->data()[table_offset + 1]) << 8);
+    room_header_addr = 0x220000 | word;
+    room_header_pc = word >= 0x8000 ? SnesToPc(room_header_addr) : -1;
+  } else {
+    // Read the pointer table address
+    header_pointer = (rom->data()[zelda3::kRoomHeaderPointer + 2] << 16) +
+                     (rom->data()[zelda3::kRoomHeaderPointer + 1] << 8) +
+                     (rom->data()[zelda3::kRoomHeaderPointer]);
+    header_pointer_pc = SnesToPc(header_pointer);
+
+    // Read the room's specific header address from the table
+    table_offset = header_pointer_pc + (room_id * 2);
+    room_header_addr = (rom->data()[zelda3::kRoomHeaderPointerBank] << 16) +
+                       (rom->data()[table_offset + 1] << 8) +
+                       rom->data()[table_offset];
+    room_header_pc = SnesToPc(room_header_addr);
+  }
 
   formatter.BeginObject("pointer_table");
   formatter.AddHexField("snes_address", header_pointer, 6);
   formatter.AddHexField("pc_address", header_pointer_pc, 6);
   formatter.EndObject();
-
-  // Read the room's specific header address from the table
-  int table_offset = header_pointer_pc + (room_id * 2);
-  int room_header_addr = (rom->data()[zelda3::kRoomHeaderPointerBank] << 16) +
-                         (rom->data()[table_offset + 1] << 8) +
-                         rom->data()[table_offset];
-  int room_header_pc = SnesToPc(room_header_addr);
 
   formatter.BeginObject("room_header_address");
   formatter.AddHexField("table_offset_pc", table_offset, 6);

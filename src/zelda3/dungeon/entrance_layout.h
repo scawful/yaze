@@ -163,8 +163,14 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
   const bool marker = matches(0x7F000, {0x00, 0x01});
   const bool hook = matches(0x1599F, {0x22});
   const bool relocated_load = matches(0x15A74, {0xBD, 0x00, 0x96});
-  const bool inspect_v2 = access == EntranceLayoutAccess::kInspect &&
-                          Oosr2RoomInspection::HasDescriptor(data);
+  const bool has_v2_descriptor = Oosr2RoomInspection::HasDescriptor(data);
+  const bool inspect_v2 =
+      access == EntranceLayoutAccess::kInspect && has_v2_descriptor;
+  if (has_v2_descriptor && access != EntranceLayoutAccess::kInspect) {
+    return absl::FailedPreconditionError(
+        "Split-table expanded room layout requires explicit inspection mode "
+        "for entrance reads");
+  }
   if (inspect_v2) {
     const auto descriptor = Oosr2RoomInspection::Open(data);
     if (!descriptor.ok())
@@ -225,6 +231,12 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
       const auto room_layout = ResolveDungeonRoomLayout(data);
       if (!room_layout.ok())
         return room_layout.status();
+      if (room_layout->is_expanded() &&
+          room_layout->version >= kExpandedRoomMetadataVersionV2) {
+        return invalid(
+            "split-table expanded rooms require inspection mode for entrance "
+            "reads");
+      }
       if (room_layout->is_expanded() &&
           room_layout->regular_entrance_count > 0) {
         layout.regular_entrance_count = room_layout->regular_entrance_count;

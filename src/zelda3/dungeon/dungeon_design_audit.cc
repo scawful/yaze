@@ -389,6 +389,18 @@ const char* DirectionName(int direction) {
   }
 }
 
+bool IsOuterSeamPartnerPosition(int dir_a, int pos_a, int pos_b) {
+  if (pos_a < 0 || pos_a >= 12 || pos_b < 0 || pos_b >= 12) {
+    return false;
+  }
+  // Outer doors on N/W walls (slots 0..5) pair with S/E outer slots (6..11)
+  // across the room seam (+6 / -6 offset); inner divider slots do not cross.
+  if (dir_a == 0 || dir_a == 2) {
+    return pos_a < 6 && pos_b == pos_a + 6;
+  }
+  return pos_a >= 6 && pos_b == pos_a - 6;
+}
+
 void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
                    const std::set<int>& report_rooms, int room_count,
                    std::vector<DungeonDesignFinding>& out) {
@@ -427,9 +439,18 @@ void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
     }
     const DungeonDesignDoor* partner = nullptr;
     for (const auto* candidate : facing) {
-      if (candidate->position == door.position) {
+      if (IsOuterSeamPartnerPosition(door.direction, door.position,
+                                     candidate->position)) {
         partner = candidate;
         break;
+      }
+    }
+    if (partner == nullptr) {
+      for (const auto* candidate : facing) {
+        if (candidate->position == door.position) {
+          partner = candidate;
+          break;
+        }
       }
     }
     // Symmetric findings are emitted once per seam when both sides report.

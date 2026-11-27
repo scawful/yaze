@@ -48,6 +48,7 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
+#include "zelda3/dungeon/room_links.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
 
@@ -781,6 +782,10 @@ TEST_F(DungeonRenderCommandsTest,
   EXPECT_EQ(zelda3::ActiveRegularEntranceCount(*read), 255);
   EXPECT_FALSE(zelda3::ResolveEntranceLayout(bytes).ok());
   EXPECT_FALSE(zelda3::RegularDungeonEntranceWriteRanges(rom_, 0xFE).ok());
+  EXPECT_TRUE(zelda3::UsesExpandedEntranceTables(rom_));
+  const auto target = zelda3::ReadDungeonEntranceTarget(rom_, 0xFE);
+  ASSERT_TRUE(target.has_value());
+  EXPECT_TRUE(target->expanded);
   ASSERT_TRUE(
       rom_.WriteByte(read->address(zelda3::EntranceField::kBlockset, 0xFE),
                      0xFF)

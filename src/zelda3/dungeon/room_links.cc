@@ -302,14 +302,16 @@ int CheckedHeaderDestinationRoom(int source_room_id, uint8_t header_byte,
 }
 
 bool UsesExpandedEntranceTables(const Rom& rom) {
-  const auto layout = ResolveEntranceLayout(rom.vector());
+  const auto layout =
+      ResolveEntranceLayout(rom.vector(), EntranceLayoutAccess::kInspect);
   return layout.ok() && layout->kind == EntranceLayoutKind::kZscreamExpanded;
 }
 
 std::optional<DungeonEntranceTarget> ReadDungeonEntranceTarget(
     const Rom& rom, int entrance_id) {
   const auto& data = rom.vector();
-  const auto layout = ResolveEntranceLayout(data);
+  const auto layout =
+      ResolveEntranceLayout(data, EntranceLayoutAccess::kInspect);
   if (!layout.ok() || entrance_id < 0 ||
       entrance_id >= ActiveRegularEntranceCount(*layout)) {
     return std::nullopt;

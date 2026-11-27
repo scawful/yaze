@@ -36,6 +36,7 @@
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/object_draw_code.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/pot_item_position.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_collision.h"
@@ -725,32 +726,71 @@ struct DungeonPaletteRoomMapping {
 absl::StatusOr<uint32_t> ResolveRoomHeaderPcStrict(const Rom& rom,
                                                    int room_id) {
   RETURN_IF_ERROR(ValidateRoomId(room_id, &rom));
-  if (!IsValidRomRange(rom, zelda3::kRoomHeaderPointer, 3) ||
-      !IsValidRomRange(rom, zelda3::kRoomHeaderPointerBank, 1)) {
-    return absl::FailedPreconditionError(
-        "Dungeon room-header pointer metadata is outside the ROM");
-  }
-
-  uint32_t table_snes = 0;
-  ASSIGN_OR_RETURN(table_snes, rom.ReadLong(zelda3::kRoomHeaderPointer));
-  if (!IsLoRomDataPointer(table_snes)) {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Dungeon room-header pointer table is not a valid LoROM pointer: "
-        "0x%06X",
-        table_snes));
-  }
-  const uint32_t table_pc = SnesToPc(table_snes);
-  const uint64_t slot_pc =
-      static_cast<uint64_t>(table_pc) + static_cast<uint64_t>(room_id) * 2u;
-  if (!IsValidRomRange(rom, slot_pc, 2)) {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Dungeon room 0x%03X header pointer slot is outside the ROM", room_id));
-  }
-
+  const auto& bytes = rom.vector();
   uint16_t header_offset = 0;
   uint8_t header_bank = 0;
-  ASSIGN_OR_RETURN(header_offset, rom.ReadWord(static_cast<int>(slot_pc)));
-  ASSIGN_OR_RETURN(header_bank, rom.ReadByte(zelda3::kRoomHeaderPointerBank));
+
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(bytes)) {
+    ASSIGN_OR_RETURN(const auto layout,
+                     zelda3::ResolveDungeonRoomLayout(bytes));
+    if (room_id >= layout.room_count) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("Room ID out of range: 0x%X (expected 0x00-0x%02X)",
+                          room_id, layout.room_count - 1));
+    }
+    const auto v2_slot = zelda3::ResolveV2RoomHeaderSlotPc(layout, room_id);
+    const uint64_t slot_pc =
+        v2_slot.has_value()
+            ? static_cast<uint64_t>(*v2_slot)
+            : (0x110000ull + static_cast<uint64_t>(room_id) * 2u);
+    if (!IsValidRomRange(rom, slot_pc, 2)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Dungeon room 0x%03X header pointer slot is outside the ROM",
+          room_id));
+    }
+    ASSIGN_OR_RETURN(header_offset, rom.ReadWord(static_cast<int>(slot_pc)));
+    header_bank =
+        static_cast<uint8_t>((zelda3::kOosrV2HeaderPointersSnes >> 16) & 0x7Fu);
+    if (v2_slot.has_value() && header_offset == 0) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Dungeon room 0x%03X header slot is unstaged (null pointer)",
+          room_id));
+    }
+  } else {
+    if (zelda3::kRoomHeaderPointer > 0 &&
+        IsValidRomRange(rom, zelda3::kRoomHeaderPointer - 1, 1) &&
+        bytes[zelda3::kRoomHeaderPointer - 1] == 0x22) {
+      return absl::FailedPreconditionError(
+          "Dungeon room-header JSL hook at $01:B5DC requires a valid OOSR v2 "
+          "descriptor");
+    }
+    if (!IsValidRomRange(rom, zelda3::kRoomHeaderPointer, 3) ||
+        !IsValidRomRange(rom, zelda3::kRoomHeaderPointerBank, 1)) {
+      return absl::FailedPreconditionError(
+          "Dungeon room-header pointer metadata is outside the ROM");
+    }
+
+    uint32_t table_snes = 0;
+    ASSIGN_OR_RETURN(table_snes, rom.ReadLong(zelda3::kRoomHeaderPointer));
+    if (!IsLoRomDataPointer(table_snes)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Dungeon room-header pointer table is not a valid LoROM pointer: "
+          "0x%06X",
+          table_snes));
+    }
+    const uint32_t table_pc = SnesToPc(table_snes);
+    const uint64_t slot_pc =
+        static_cast<uint64_t>(table_pc) + static_cast<uint64_t>(room_id) * 2u;
+    if (!IsValidRomRange(rom, slot_pc, 2)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Dungeon room 0x%03X header pointer slot is outside the ROM",
+          room_id));
+    }
+
+    ASSIGN_OR_RETURN(header_offset, rom.ReadWord(static_cast<int>(slot_pc)));
+    ASSIGN_OR_RETURN(header_bank, rom.ReadByte(zelda3::kRoomHeaderPointerBank));
+  }
+
   const uint32_t header_snes =
       (static_cast<uint32_t>(header_bank) << 16) | header_offset;
   if (!IsLoRomDataPointer(header_snes)) {
@@ -852,8 +892,15 @@ absl::StatusOr<DungeonPaletteSelection> ResolveDungeonPaletteSelection(
   ASSIGN_OR_RETURN(selection.selected,
                    ResolveDungeonPaletteRoomMapping(rom, room_id));
   const int room_count = zelda3::ResolveRoomCount(rom);
+  std::optional<zelda3::DungeonRoomLayout> oosr_v2_layout;
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom.vector())) {
+    if (auto resolved = zelda3::ResolveDungeonRoomLayout(rom.vector());
+        resolved.ok()) {
+      oosr_v2_layout = *resolved;
+    }
+  }
   uint32_t header_table_pc = 0;
-  if (room_count > zelda3::kNumberOfRooms &&
+  if (!oosr_v2_layout.has_value() && room_count > zelda3::kNumberOfRooms &&
       IsValidRomRange(rom, zelda3::kRoomHeaderPointer, 3)) {
     if (auto table_snes = rom.ReadLong(zelda3::kRoomHeaderPointer);
         table_snes.ok() && IsLoRomDataPointer(*table_snes)) {
@@ -862,11 +909,20 @@ absl::StatusOr<DungeonPaletteSelection> ResolveDungeonPaletteSelection(
   }
   selection.affected_rooms.reserve(room_count);
   for (int candidate = 0; candidate < room_count; ++candidate) {
-    if (candidate >= zelda3::kNumberOfRooms && header_table_pc != 0) {
-      const uint64_t slot_pc = static_cast<uint64_t>(header_table_pc) +
-                               static_cast<uint64_t>(candidate) * 2u;
-      if (IsValidRomRange(rom, slot_pc, 2)) {
-        if (auto word = rom.ReadWord(static_cast<int>(slot_pc));
+    if (candidate >= zelda3::kNumberOfRooms) {
+      std::optional<uint64_t> slot_pc;
+      if (oosr_v2_layout.has_value()) {
+        const auto v2_slot =
+            zelda3::ResolveV2RoomHeaderSlotPc(*oosr_v2_layout, candidate);
+        slot_pc = v2_slot.has_value()
+                      ? static_cast<uint64_t>(*v2_slot)
+                      : (0x110000ull + static_cast<uint64_t>(candidate) * 2u);
+      } else if (header_table_pc != 0) {
+        slot_pc = static_cast<uint64_t>(header_table_pc) +
+                  static_cast<uint64_t>(candidate) * 2u;
+      }
+      if (slot_pc.has_value() && IsValidRomRange(rom, *slot_pc, 2)) {
+        if (auto word = rom.ReadWord(static_cast<int>(*slot_pc));
             word.ok() && *word < 0x8000u) {
           continue;
         }
