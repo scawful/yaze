@@ -1202,6 +1202,62 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonPotItemStream(const Rom& rom,
   return ReadFixedBankRoomStream(rom, room_id, DungeonStreamKind::kPotItem);
 }
 
+namespace {
+absl::Status InventoryRuntimeObjectReferences(
+    const Rom& rom, DungeonStreamInventory& inventory,
+    std::vector<DungeonStreamPcRange>& occupied) {
+  ASSIGN_OR_RETURN(const auto rooms, ResolveDungeonRoomLayout(rom.vector()));
+  const auto& layout = inventory.layout;
+  const auto bytes = std::span<const uint8_t>(rom.data(), rom.size());
+  const auto reserve = [&](int room_id, uint32_t start, uint32_t end) {
+    inventory.runtime_references.emplace_back(room_id,
+                                              DungeonStreamPcRange{start, end});
+    occupied.push_back({start, end});
+  };
+  // The writable table can cover fewer rooms than the current runtime.
+  // Preserve all actual pointers, including the split OOSR v2 tables.
+  DungeonStreamLayout pointer;
+  pointer.pointer_encoding = DungeonPointerEncoding::kLong24;
+  for (int id = 0; id < rooms.room_count; ++id) {
+    const bool split = rooms.uses_v2_tables(id);
+    const uint32_t door_slot =
+        split ? *ResolveV2RoomDoorSlotPc(rooms, id) : kDoorPointers + 3u * id;
+    const uint32_t bank_size = kLoRomBankSize;
+    ASSIGN_OR_RETURN(const uint32_t door, ReadLongAt(rom, door_slot));
+    if (door != 0) {
+      pointer.pointer_table_pc = door_slot;
+      ASSIGN_OR_RETURN(const uint32_t start, DecodePointer(rom, pointer, 0));
+      const auto limit =
+          std::min<uint32_t>(rom.size(), (start / bank_size + 1) * bank_size);
+      uint32_t pos = start;
+      while (pos + 2 <= limit &&
+             !(bytes[pos] == 0xFF && bytes[pos + 1] == 0xFF)) {
+        pos += 2;
+      }
+      if (pos + 2 > limit) {
+        return absl::DataLossError(
+            absl::StrFormat("Room $%03X door list lacks a terminator", id));
+      }
+      reserve(id, start, pos + 2);
+    }
+    if (static_cast<uint32_t>(id) < layout.pointer_count)
+      continue;
+    const uint32_t slot = split ? *ResolveV2RoomObjectSlotPc(rooms, id)
+                                : layout.pointer_table_pc + 3u * id;
+    ASSIGN_OR_RETURN(const uint32_t object, ReadLongAt(rom, slot));
+    if (!object)
+      continue;
+    pointer.pointer_table_pc = slot;
+    ASSIGN_OR_RETURN(const uint32_t start, DecodePointer(rom, pointer, 0));
+    const auto end =
+        std::min<uint32_t>(rom.size(), (start / bank_size + 1) * bank_size);
+    ASSIGN_OR_RETURN(auto logical_end, ParseObjectStream(bytes, start, end));
+    reserve(id, start, logical_end);
+  }
+  return absl::OkStatus();
+}
+}  // namespace
+
 absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     const Rom& rom, const DungeonStreamLayout& requested_layout) {
   auto normalized_layout = ValidateAndNormalizeLayout(rom, requested_layout);
@@ -1323,6 +1379,9 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     }
   }
 
+  if (inventory.layout.kind == DungeonStreamKind::kObject) {
+    RETURN_IF_ERROR(InventoryRuntimeObjectReferences(rom, inventory, occupied));
+  }
   inventory.occupied_intervals = UnionIntervals(std::move(occupied));
   inventory.free_intervals = ComplementIntervals(inventory.layout.data_ranges,
                                                  inventory.occupied_intervals);

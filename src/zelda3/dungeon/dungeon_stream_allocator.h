@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -116,6 +117,9 @@ struct DungeonStreamInventory {
   std::vector<DungeonStreamAliasGroup> aliases;
   std::vector<DungeonStreamOverlap> overlaps;
   std::vector<DungeonStreamIssue> issues;
+  // Door lists can be stored separately from the owning object stream.
+  // Also includes live expanded rooms beyond an older manifest's writable table.
+  std::vector<std::pair<uint32_t, DungeonStreamPcRange>> runtime_references;
   std::vector<DungeonStreamPcRange> occupied_intervals;
   std::vector<DungeonStreamPcRange> free_intervals;
   std::vector<DungeonStreamPcRange> allocatable_free_intervals;

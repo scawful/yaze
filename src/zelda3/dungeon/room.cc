@@ -750,6 +750,12 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
   const auto& record = inventory.streams[room_id];
   const uint64_t replacement_end =
       static_cast<uint64_t>(record.data_pc) + replacement_size;
+  for (const auto& [owner, range] : inventory.runtime_references) {
+    if (owner != room_id && record.data_pc < range.end &&
+        range.begin < replacement_end) {
+      return true;
+    }
+  }
   const uint32_t bank_end = ((record.data_pc / 0x8000u) + 1u) * 0x8000u;
   const bool stays_in_declared_data =
       replacement_end <= bank_end &&
