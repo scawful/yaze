@@ -426,6 +426,49 @@ TEST(DungeonPathAuditTest, DetectsDoorCartMismatchForNonPortalAndMisaligned) {
 }
 
 // ---------------------------------------------------------------------------
+// 5b. N/S paired 0x81 shutters ($097 N pos0 <-> $087 S pos6, x=16 rail)
+// ---------------------------------------------------------------------------
+
+TEST(DungeonPathAuditTest,
+     InterRoomNorthSouthPairedOosd081ShuttersAreCartOnlyAndAxisAligned) {
+  // $087 is directly north of $097. N pos0 anchor (14,4) pairs with S pos6
+  // anchor (14,58); aperture x=15..16, aligned rail x in [14..16].
+  auto r97 = MakeWalledFloorRoom(0x97);
+  r97.doors.push_back(MakeDoor(/*position=*/0, DoorDirection::North,
+                               kOosdMinecartPortalShutterDoorType));
+  AddVertRail(r97, 16, 5, 30, /*cap_north=*/false, /*cap_south=*/true);
+
+  auto r87 = MakeWalledFloorRoom(0x87);
+  r87.doors.push_back(MakeDoor(/*position=*/6, DoorDirection::South,
+                               kOosdMinecartPortalShutterDoorType));
+  AddVertRail(r87, 16, 40, 60, /*cap_north=*/true, /*cap_south=*/false);
+
+  const auto report = AuditDungeonPaths({r97, r87});
+  ASSERT_EQ(report.rooms.size(), 2u);
+  EXPECT_EQ(CountFindings(report.all_findings, "door_cart_mismatch"), 0);
+  EXPECT_EQ(CountFindings(report.all_findings, "cart_bypass_on_foot"), 0);
+  EXPECT_EQ(CountFindings(report.all_findings, "cart_bypass_with_feather"), 0);
+
+  bool found_cart_crossing = false;
+  for (const auto& pair : report.inter_room_pairs) {
+    if (pair.from_room_id == 0x97 && pair.to_room_id == 0x87 &&
+        pair.min_capability == PathCapability::kFootFeatherCart) {
+      found_cart_crossing = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_cart_crossing);
+
+  // Shifting the $087 rail to x=20 (outside the [14..16] slot) is a mismatch.
+  auto r87_bad = MakeWalledFloorRoom(0x87);
+  r87_bad.doors.push_back(MakeDoor(/*position=*/6, DoorDirection::South,
+                                   kOosdMinecartPortalShutterDoorType));
+  AddVertRail(r87_bad, 20, 40, 60, /*cap_north=*/true, /*cap_south=*/false);
+  const auto bad_report = AuditDungeonPaths({r97, r87_bad});
+  EXPECT_GE(CountFindings(bad_report.all_findings, "door_cart_mismatch"), 1);
+}
+
+// ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------
 
