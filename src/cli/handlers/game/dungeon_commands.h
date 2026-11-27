@@ -55,6 +55,7 @@ class DungeonDescribeRoomCommandHandler : public resources::CommandHandler {
     return "dungeon-describe-room --room <room_id> [--sprite-registry <path>] "
            "[--include-objects] [--include-staircase-resolution] "
            "[--include-relationships] [--project-context <project.yaze>] "
+           "[--manifest <hack_manifest.json> [--project-root <dir>]] "
            "[--format "
            "<json|text>]";
   }
@@ -142,7 +143,9 @@ class DungeonListObjectsCommandHandler : public resources::CommandHandler {
     return "List all objects in a dungeon room";
   }
   std::string GetUsage() const {
-    return "dungeon-list-objects --room <room_id> [--format <json|text>]";
+    return "dungeon-list-objects --room <room_id> "
+           "[--manifest <hack_manifest.json> [--project-root <dir>]] "
+           "[--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
@@ -167,6 +170,7 @@ class DungeonObjectExtentsCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const {
     return "dungeon-object-extents --room <room_id> [--rom <path>] "
+           "[--manifest <hack_manifest.json> [--project-root <dir>]] "
            "[--format <json|text>]";
   }
 

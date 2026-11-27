@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
 #include "core/source_artifact_publisher.h"
@@ -24,6 +25,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
 
@@ -31,7 +33,11 @@ namespace yaze::cli::handlers {
 namespace {
 
 using Json = nlohmann::json;
-using ObjectKey = std::tuple<int, int, int, int, int>;
+// (id, x, y, size, list, expanded_id, expanded_flags). The expanded fields are
+// zero for ordinary objects, so $F7 records compare by catalog id and flags.
+using ObjectKey = std::tuple<int, int, int, int, int, int, int>;
+using CatalogProvider =
+    std::function<absl::StatusOr<const zelda3::ExpandedEntityCatalog*>()>;
 
 std::string HashBytes(const std::vector<uint8_t>& bytes) {
   return core::ComputeSourceArtifactSha256(std::string_view(
@@ -84,11 +90,68 @@ absl::StatusOr<int> Integer(const Json& object, const char* key, int maximum) {
 }
 
 ObjectKey Key(const zelda3::RoomObject& object) {
-  return {object.id_, object.x(), object.y(), object.size(),
-          object.GetLayerValue()};
+  return {object.id_,
+          object.x(),
+          object.y(),
+          object.size(),
+          object.GetLayerValue(),
+          object.is_expanded_ ? object.expanded_id_ : 0,
+          object.is_expanded_ ? object.expanded_flags_ : 0};
 }
 
-absl::StatusOr<zelda3::RoomObject> ParseObject(const Json& value) {
+// A JSON id may be a hex/slug string or a plain integer.
+absl::StatusOr<std::string> TokenText(const Json& value, const char* key) {
+  if (value.is_string()) {
+    return value.get<std::string>();
+  }
+  if (value.is_number_unsigned() || value.is_number_integer()) {
+    return absl::StrFormat("0x%X", value.get<int64_t>());
+  }
+  return absl::InvalidArgumentError(absl::StrFormat(
+      "Object-plan '%s' must be a string or JSON integer", key));
+}
+
+// {"expanded": <slug|hex>, "x", "y", "list", optional "param" (name|int
+// 0..15) and "flags" (0..15)}: one 5-byte $F7 record. The id must be compiled
+// into the ROM's OOSO table.
+absl::StatusOr<zelda3::RoomObject> ParseExpandedObject(
+    const Json& value, const CatalogProvider& catalog_provider) {
+  RETURN_IF_ERROR(
+      CheckKeys(value, {"expanded", "x", "y", "list"}, {"param", "flags"}));
+  ASSIGN_OR_RETURN(const int x, Integer(value, "x", 62));
+  ASSIGN_OR_RETURN(const int y, Integer(value, "y", 63));
+  ASSIGN_OR_RETURN(const int list, Integer(value, "list", 2));
+  ASSIGN_OR_RETURN(const std::string token,
+                   TokenText(value.at("expanded"), "expanded"));
+  ASSIGN_OR_RETURN(const auto* catalog, catalog_provider());
+  ASSIGN_OR_RETURN(const uint16_t expanded_id,
+                   ResolveExpandedObjectId(*catalog, token));
+  const zelda3::ExpandedObjectDef* def = catalog->FindObject(expanded_id);
+  int param = def->default_param;
+  if (value.contains("param")) {
+    ASSIGN_OR_RETURN(const std::string param_text,
+                     TokenText(value.at("param"), "param"));
+    ASSIGN_OR_RETURN(const uint8_t resolved,
+                     ResolveExpandedParam(*def, param_text));
+    param = resolved;
+  }
+  int flags = 0;
+  if (value.contains("flags")) {
+    ASSIGN_OR_RETURN(flags, Integer(value, "flags", 15));
+  }
+  auto object = zelda3::RoomObject::MakeExpanded(
+      expanded_id, static_cast<uint8_t>(x), static_cast<uint8_t>(y),
+      static_cast<uint8_t>(param), static_cast<uint8_t>(flags),
+      static_cast<uint8_t>(list));
+  RETURN_IF_ERROR(zelda3::ValidateRoomObjectStreamEntryForSave(object));
+  return object;
+}
+
+absl::StatusOr<zelda3::RoomObject> ParseObject(
+    const Json& value, const CatalogProvider& catalog_provider) {
+  if (value.is_object() && value.contains("expanded")) {
+    return ParseExpandedObject(value, catalog_provider);
+  }
   RETURN_IF_ERROR(CheckKeys(value, {"id", "x", "y", "size", "list"}));
   ASSIGN_OR_RETURN(const int id, Integer(value, "id", 0xFFF));
   ASSIGN_OR_RETURN(const int x, Integer(value, "x", 63));
@@ -186,6 +249,21 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
     return absl::FailedPreconditionError(
         "Object-plan stream SHA-256 preimage differs");
   }
+  // $F7 plan entries resolve against the active catalog (callers install one
+  // with a JSON overlay) or, failing that, the tables compiled into the ROM.
+  std::optional<zelda3::ExpandedEntityCatalog> rom_catalog;
+  const CatalogProvider catalog_provider =
+      [&]() -> absl::StatusOr<const zelda3::ExpandedEntityCatalog*> {
+    if (const auto* active = zelda3::ExpandedEntityCatalog::ActiveCatalog()) {
+      return active;
+    }
+    if (!rom_catalog.has_value()) {
+      zelda3::ExpandedEntityCatalog loaded;
+      RETURN_IF_ERROR(loaded.LoadFromRom(source, manifest));
+      rom_catalog = std::move(loaded);
+    }
+    return &*rom_catalog;
+  };
   ASSIGN_OR_RETURN(auto scratch, DetachedRom(source.vector()));
   auto room = std::make_unique<zelda3::Room>(
       zelda3::LoadRoomFromRom(scratch.get(), room_id));
@@ -203,7 +281,8 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
     const std::string op = edit["op"].get<std::string>();
     if (op == "append") {
       RETURN_IF_ERROR(CheckKeys(edit, {"op", "object"}));
-      ASSIGN_OR_RETURN(auto object, ParseObject(edit["object"]));
+      ASSIGN_OR_RETURN(auto object,
+                       ParseObject(edit["object"], catalog_provider));
       appended.push_back(std::move(object));
       continue;
     }
@@ -218,7 +297,8 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
     }
     ASSIGN_OR_RETURN(const int index,
                      Integer(edit, "index", std::numeric_limits<int>::max()));
-    ASSIGN_OR_RETURN(const auto expected, ParseObject(edit["before"]));
+    ASSIGN_OR_RETURN(const auto expected,
+                     ParseObject(edit["before"], catalog_provider));
     if (index >= static_cast<int>(original_objects.size()) ||
         Key(original_objects[index]) != Key(expected)) {
       return absl::FailedPreconditionError(
@@ -229,7 +309,8 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
           "Object-plan edits repeat an original stream index");
     }
     if (op == "replace") {
-      ASSIGN_OR_RETURN(auto object, ParseObject(edit["object"]));
+      ASSIGN_OR_RETURN(auto object,
+                       ParseObject(edit["object"], catalog_provider));
       indexed.emplace(index, std::move(object));
     } else {
       indexed.emplace(index, std::nullopt);
