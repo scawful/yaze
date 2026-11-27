@@ -180,6 +180,39 @@ absl::StatusOr<TrackCollisionResult> GenerateTrackCollision(
 absl::Status WriteTrackCollision(Rom* rom, int room_id,
                                  const CustomCollisionMap& map);
 
+// Occupancy of the custom-collision data bank
+// [kCustomCollisionDataPosition, kCustomCollisionDataSoftEnd). The WaterFill
+// table above the soft end is never counted or touched.
+struct CustomCollisionBankStats {
+  int rooms_with_data = 0;  // rooms with a non-zero pointer
+  int unique_blobs = 0;     // distinct payload spans (aliased rooms share one)
+  uint32_t bytes_used = 0;  // union of all payload spans
+  uint32_t hole_bytes = 0;  // unused bytes below high_water_pc
+  uint32_t high_water_pc = 0;
+  uint32_t bytes_free = 0;       // kCustomCollisionDataSoftEnd - high_water_pc
+  uint32_t bytes_reclaimed = 0;  // compaction only: old - new high water
+  bool compacted = false;        // compaction only: bytes were rewritten
+};
+
+// Read-only occupancy scan of the ROM image. Fails when a room pointer is
+// outside the data region or a payload is unterminated.
+absl::StatusOr<CustomCollisionBankStats> AnalyzeCustomCollisionBank(
+    const std::vector<uint8_t>& rom_data);
+
+// Packs every room's collision payload contiguously from
+// kCustomCollisionDataPosition (ascending original address, byte-for-byte),
+// rewrites each room pointer, and zero-fills the freed span between the new and
+// old high-water marks. Any room IDs in `clear_rooms` have their pointers
+// zeroed before packing (if another room aliases the same span, the span is
+// kept for the remaining room). Rooms with a zero pointer stay zero; rooms that
+// aliased one payload still share it. Fails without writing when payload spans
+// partially overlap or a pointer/payload leaves the data region. A no-op on an
+// already packed bank when `clear_rooms` is empty. Writes stay inside the
+// pointer table and the collision data region (below
+// kCustomCollisionDataSoftEnd).
+absl::StatusOr<CustomCollisionBankStats> CompactCustomCollisionBank(
+    Rom* rom, std::span<const int> clear_rooms = {});
+
 // Generate an ASCII visualization of a collision map for debug/review.
 std::string VisualizeCollisionMap(const CustomCollisionMap& map);
 

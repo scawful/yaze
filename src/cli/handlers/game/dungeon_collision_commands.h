@@ -69,7 +69,7 @@ class DungeonImportCustomCollisionJsonCommandHandler
   }
   std::string GetUsage() const override {
     return "dungeon-import-custom-collision-json --in <path> [--replace-all] "
-           "[--force] [--dry-run [--report <path>]] "
+           "[--compact] [--force] [--dry-run [--report <path>]] "
            "[--sandbox | --mock-rom] "
            "[--format <json|text>]";
   }
