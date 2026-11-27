@@ -468,6 +468,42 @@ TEST(DungeonPathAuditTest,
   EXPECT_GE(CountFindings(bad_report.all_findings, "door_cart_mismatch"), 1);
 }
 
+TEST(DungeonPathAuditTest,
+     CrystalPegDown0x66WalkableWhilePegUp0x67BlocksFootAndWideFeather) {
+  auto make_peg_room = [](uint8_t tile_attr, int width) {
+    auto room = MakeWalledFloorRoom(0xB9);
+    room.doors.push_back(MakeDoor(/*position=*/2, DoorDirection::West, 0x00));
+    room.doors.push_back(MakeDoor(/*position=*/8, DoorDirection::East, 0x00));
+    FillRectAttr(room, 28, 4, 28 + width - 1, 59, tile_attr);
+    return room;
+  };
+
+  auto find_door_pair = [](const DungeonPathAuditReport& rep) {
+    for (const auto& pair : rep.rooms[0].portal_pairs) {
+      if (pair.from_portal_id.find("door_W") != std::string::npos &&
+          pair.to_portal_id.find("door_E") != std::string::npos) {
+        return pair.min_capability;
+      }
+    }
+    return PathCapability::kUnreachable;
+  };
+
+  DungeonPathAuditOptions opts;
+  opts.feather_span_tiles = 3;
+
+  // 0x66 (Crystal peg down / Orange 0x00B9) is lowered at entry ($7EC172 == 0)
+  // and therefore walkable on foot regardless of barrier width.
+  EXPECT_EQ(find_door_pair(AuditDungeonPaths({make_peg_room(0x66, 4)}, opts)),
+            PathCapability::kFoot);
+
+  // 0x67 (Crystal peg up / Blue 0x00B8) is raised at entry: 4 tiles exceeds
+  // feather_span_tiles=3 (unreachable), while 2 tiles is Feather-jumpable.
+  EXPECT_EQ(find_door_pair(AuditDungeonPaths({make_peg_room(0x67, 4)}, opts)),
+            PathCapability::kUnreachable);
+  EXPECT_EQ(find_door_pair(AuditDungeonPaths({make_peg_room(0x67, 2)}, opts)),
+            PathCapability::kFootFeather);
+}
+
 // ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------

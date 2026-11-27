@@ -224,8 +224,14 @@ TerrainKind ClassifyTerrainAttr(uint8_t attr) {
   if (attr == 0x20 || attr == 0x08 || attr == 0x09) {
     return TerrainKind::kJumpableHazard;
   }
-  // Raised/lowered pegs (0x66/0x67): low obstacle jumpable with Feather.
-  if (attr == 0x66 || attr == 0x67) {
+  // Crystal pegs at dungeon entry ($7EC172 == 0):
+  // - 0x66 (Crystal peg down / Orange 0x00B9) starts lowered -> walkable.
+  // - 0x67 (Crystal peg up / Blue 0x00B8) starts raised -> low obstacle
+  //   blocked on foot and jumpable only within feather_span_tiles.
+  if (attr == 0x66) {
+    return TerrainKind::kWalkable;
+  }
+  if (attr == 0x67) {
     return TerrainKind::kJumpableHazard;
   }
   // Solid walls, diagonal slopes, blocks, statues, boulders, pots, torches,
