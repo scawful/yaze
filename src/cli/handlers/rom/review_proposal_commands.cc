@@ -329,6 +329,31 @@ absl::Status StagePacketAtomically(
   return absl::OkStatus();
 }
 
+// The editor control "status" reply nests identity under "state"
+// ({"status":"ok","state":{pid,session_id,...}}). Older/other shapes put it
+// under "editor" or at the top level, so try each in that order per key.
+json BuildExpectedFromStatus(const json& status_doc) {
+  json expected = json::object();
+  std::vector<const json*> sources;
+  for (const char* container : {"state", "editor"}) {
+    if (status_doc.contains(container) &&
+        status_doc.at(container).is_object()) {
+      sources.push_back(&status_doc.at(container));
+    }
+  }
+  sources.push_back(&status_doc);
+  for (const char* key :
+       {"pid", "session_id", "project_path", "rom_path", "rom_sha256"}) {
+    for (const json* src : sources) {
+      if (src->contains(key) && !src->at(key).is_null()) {
+        expected[key] = src->at(key);
+        break;
+      }
+    }
+  }
+  return expected;
+}
+
 #if defined(YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB)
 struct LiveOfferOutcome {
   bool offered = false;
@@ -371,20 +396,8 @@ LiveOfferOutcome OfferLiveProposalOverHttp(int port,
     return outcome;
   }
 
-  // Extract expected session identity from status response if present.
-  json expected = json::object();
-  const json* identity_src = &status_doc;
-  if (status_doc.contains("editor") && status_doc.at("editor").is_object()) {
-    identity_src = &status_doc.at("editor");
-  }
-  for (const char* key :
-       {"pid", "session_id", "project_path", "rom_path", "rom_sha256"}) {
-    if (identity_src->contains(key) && !identity_src->at(key).is_null()) {
-      expected[key] = identity_src->at(key);
-    } else if (status_doc.contains(key) && !status_doc.at(key).is_null()) {
-      expected[key] = status_doc.at(key);
-    }
-  }
+  // Extract expected session identity from the status response if present.
+  const json expected = BuildExpectedFromStatus(status_doc);
 
   std::error_code ec;
   const fs::path abs_packet = fs::weakly_canonical(packet_path, ec);
@@ -1125,23 +1138,6 @@ absl::Status ProposalStateCommandHandler::Execute(
 // ============================================================================
 
 namespace {
-
-json BuildExpectedFromStatus(const json& status_doc) {
-  json expected = json::object();
-  const json* identity_src = &status_doc;
-  if (status_doc.contains("editor") && status_doc.at("editor").is_object()) {
-    identity_src = &status_doc.at("editor");
-  }
-  for (const char* key :
-       {"pid", "session_id", "project_path", "rom_path", "rom_sha256"}) {
-    if (identity_src->contains(key) && !identity_src->at(key).is_null()) {
-      expected[key] = identity_src->at(key);
-    } else if (status_doc.contains(key) && !status_doc.at(key).is_null()) {
-      expected[key] = status_doc.at(key);
-    }
-  }
-  return expected;
-}
 
 std::string ResolveProposalOpenPacketArg(
     const resources::ArgumentParser& parser) {

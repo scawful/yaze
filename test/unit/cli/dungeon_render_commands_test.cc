@@ -44,6 +44,7 @@
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -798,9 +799,14 @@ TEST_F(DungeonRenderCommandsTest,
   EXPECT_TRUE(absl::IsOutOfRange(result.status())) << result.status();
   EXPECT_NE(result.status().message().find("main blockset"),
             absl::string_view::npos);
+  // Expanded rooms are now inspected, but this fixture never staged 0x140
+  // (null header slot), so the render fails clearly instead of drawing blank.
   request.room_id = 0x140;
   result = service.RenderDungeonRoom(request);
-  EXPECT_TRUE(absl::IsUnimplemented(result.status())) << result.status();
+  EXPECT_TRUE(absl::IsFailedPrecondition(result.status())) << result.status();
+  EXPECT_NE(result.status().message().find("not staged"),
+            absl::string_view::npos)
+      << result.status();
   EXPECT_EQ(rom_.vector(), before);
   ASSERT_TRUE(rom_.WriteByte(zelda3::kExpandedRoomMetadataPc + 0x14, 1).ok());
   EXPECT_FALSE(zelda3::ResolveEntranceLayout(
@@ -2129,6 +2135,142 @@ TEST(DungeonRenderAnimatedSheetTest,
   ASSERT_TRUE(override_res.ok()) << override_res.status();
   EXPECT_EQ(override_res->resolved_animated_sheet, 0x5D);
   EXPECT_EQ(override_res->animated_frame, 2);
+}
+
+TEST(DungeonRenderOosr2Test, RendersExpandedRoomsAndRejectsUnstagedSlots) {
+  std::vector<uint8_t> bytes(0x240000, 0);
+  const auto put16 = [&](size_t pc, uint32_t v) {
+    bytes[pc] = v & 0xFF;
+    bytes[pc + 1] = (v >> 8) & 0xFF;
+  };
+  const auto put24 = [&](size_t pc, uint32_t v) {
+    put16(pc, v);
+    bytes[pc + 2] = (v >> 16) & 0xFF;
+  };
+  // Descriptor: OOSR v2, 0x150 rooms, split at 0x140.
+  constexpr uint8_t descriptor[] = {'O',  'O',  'S',  'R', 2,    0,    0x50, 1,
+                                    0xBC, 0xEA, 9,    0,   0xA0, 0xFE, 0x0F, 0,
+                                    0xFF, 0,    0x40, 1,   0,    0xFE, 0x22, 0,
+                                    0,    0xEC, 9,    0,   0xF0, 0xFE, 0x0F, 0};
+  std::copy(std::begin(descriptor), std::end(descriptor),
+            bytes.begin() + zelda3::kExpandedRoomMetadataPc);
+  // Contiguous object table (rooms 0x000..0x13F) at $1F:8000, sprite table
+  // at $09:8000.
+  put24(zelda3::kRoomObjectPointer, PcToSnes(0x0F8000));
+  put16(zelda3::kRoomsSpritePointer, 0x8000);
+  for (uint16_t i = 0; i < 20; ++i) {
+    put16(zelda3::kDungeonPalettePointerTable + i * 2,
+          i * zelda3::kDungeonPaletteBytes);
+  }
+
+  // 0x045: original; 0x130: v1 extension (contiguous object table, extended
+  // sprite table); 0x14C: high split half. 0x14D stays unstaged.
+  struct Staged {
+    int room;
+    uint8_t palette;
+    uint8_t blockset;
+    uint8_t object_x;
+  };
+  const Staged staged[] = {
+      {0x045, 2, 3, 0x08}, {0x130, 3, 4, 0x0C}, {0x14C, 4, 5, 0x10}};
+  for (size_t i = 0; i < std::size(staged); ++i) {
+    const auto& s = staged[i];
+    const bool high = s.room >= zelda3::Oosr2RoomInspection::kSplit;
+    const uint32_t header_snes = 0x9000 + 0x20 * i;
+    const uint32_t stream_pc = 0x0F9000 + 0x40 * i;
+    const uint32_t door_pc = 0x0F9800;
+    const uint32_t sprite_pc = 0x049000 + 0x10 * i;
+    put16(zelda3::Oosr2RoomInspection::HeaderSlot(s.room), header_snes);
+    const size_t header_pc = SnesToPc(0x220000 | header_snes);
+    bytes[header_pc + 1] = s.palette;
+    bytes[header_pc + 2] = s.blockset;
+    put24(zelda3::Oosr2RoomInspection::ObjectSlot(s.room), PcToSnes(stream_pc));
+    put24(zelda3::Oosr2RoomInspection::DoorSlot(s.room), PcToSnes(door_pc));
+    const size_t sprite_slot = s.room < zelda3::kLegacyDungeonRoomCount
+                                   ? 0x048000 + 2 * s.room
+                                   : (high ? 0x04EC00 + 2 * (s.room - 0x140)
+                                           : 0x04EABC + 2 * (s.room - 0x128));
+    put16(sprite_slot, 0x8000 | (sprite_pc & 0x7FFF));
+    // floor/layout, one layer-1 wall object, three layer terminators.
+    const uint8_t stream[] = {0,    0,    s.object_x, 0x08, 0x01, 0xFF,
+                              0xFF, 0xFF, 0xFF,       0xFF, 0xFF};
+    std::copy(std::begin(stream), std::end(stream), bytes.begin() + stream_pc);
+    const uint8_t sprites[] = {0x00, 0x08, 0x0A, 0x01, 0xFF};
+    std::copy(std::begin(sprites), std::end(sprites),
+              bytes.begin() + sprite_pc);
+  }
+  bytes[0x0F9800] = 0xFF;
+  bytes[0x0F9801] = 0xFF;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const auto before = rom.vector();
+
+  const auto inspection = zelda3::Oosr2RoomInspection::Open(rom.vector());
+  ASSERT_TRUE(inspection.ok()) << inspection.status();
+  for (const int room : {0x130, 0x14C}) {
+    const auto info = inspection->Read(room);
+    ASSERT_TRUE(info.ok()) << info.status();
+    EXPECT_TRUE(info->staged) << std::hex << room;
+  }
+  const auto unstaged_info = inspection->Read(0x14D);
+  ASSERT_TRUE(unstaged_info.ok()) << unstaged_info.status();
+  EXPECT_FALSE(unstaged_info->staged);
+
+  // The CPU loader reads the right header/object/sprite slot for each half.
+  for (const auto& s : staged) {
+    SCOPED_TRACE(s.room);
+    auto room = zelda3::LoadRoomFromRom(&rom, s.room);
+    room.LoadSprites();
+    EXPECT_EQ(room.palette(), s.palette);
+    EXPECT_EQ(room.blockset(), s.blockset);
+    ASSERT_EQ(room.GetTileObjects().size(), 1u);
+    EXPECT_EQ(room.GetTileObjects()[0].id_, 0x01);
+    EXPECT_EQ(room.GetSprites().size(), 1u);
+  }
+  // Unstaged and fixed-cap table rooms load as empty without failing.
+  auto unstaged_room = zelda3::LoadRoomFromRom(&rom, 0x14D);
+  unstaged_room.LoadSprites();
+  EXPECT_TRUE(unstaged_room.GetTileObjects().empty());
+  EXPECT_TRUE(unstaged_room.GetSprites().empty());
+
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 29 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  app::service::RenderService service(&rom, data.get());
+  for (const auto& s : staged) {
+    SCOPED_TRACE(s.room);
+    app::service::RenderRequest request;
+    request.room_id = s.room;
+    const auto result = service.RenderDungeonRoom(request);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_GT(result->width, 0);
+    EXPECT_FALSE(result->png_data.empty());
+  }
+
+  app::service::RenderRequest unstaged;
+  unstaged.room_id = 0x14D;
+  const auto unstaged_result = service.RenderDungeonRoom(unstaged);
+  EXPECT_TRUE(absl::IsFailedPrecondition(unstaged_result.status()))
+      << unstaged_result.status();
+  EXPECT_NE(unstaged_result.status().message().find(
+                "OOSR v2 expanded room 0x14D is not staged (null header)"),
+            absl::string_view::npos)
+      << unstaged_result.status();
+
+  app::service::RenderRequest outside;
+  outside.room_id = 0x150;
+  EXPECT_TRUE(
+      absl::IsInvalidArgument(service.RenderDungeonRoom(outside).status()));
+  EXPECT_EQ(rom.vector(), before);
 }
 
 TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
