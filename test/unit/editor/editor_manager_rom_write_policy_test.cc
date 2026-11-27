@@ -8463,6 +8463,10 @@ TEST(GraphicsSaveStoplossTest,
 
 TEST(EditorManagerRomWritePolicyTest,
      GuiSaveWithActiveLockLeaseWarnsWithDetailsAndAllowsSaveAnyway) {
+#ifdef _WIN32
+  // ProjectEditorLock::Acquire is UNIMPLEMENTED on Windows by design.
+  GTEST_SKIP() << "editor lock needs macOS or Linux";
+#endif
   FeatureFlagsGuard guard;
   ScopedImGuiContext imgui;
 
