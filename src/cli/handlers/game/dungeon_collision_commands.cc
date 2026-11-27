@@ -1267,6 +1267,7 @@ absl::Status DungeonImportCustomCollisionJsonCommandHandler::Execute(
     }
     if (bank_stats.has_value()) {
       report["bank"] = {{"bytes_used", bank_stats->bytes_used},
+                        {"reserved_bytes", bank_stats->reserved_bytes},
                         {"bytes_free", bank_stats->bytes_free},
                         {"hole_bytes", bank_stats->hole_bytes},
                         {"high_water_pc", bank_stats->high_water_pc},
@@ -1290,6 +1291,8 @@ absl::Status DungeonImportCustomCollisionJsonCommandHandler::Execute(
     if (bank_stats.has_value()) {
       formatter.AddField("bytes_used",
                          static_cast<int>(bank_stats->bytes_used));
+      formatter.AddField("reserved_bytes",
+                         static_cast<int>(bank_stats->reserved_bytes));
       formatter.AddField("bytes_free",
                          static_cast<int>(bank_stats->bytes_free));
       formatter.AddField("hole_bytes",

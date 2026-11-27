@@ -97,6 +97,7 @@ TEST(CustomCollisionCompactionTest,
   EXPECT_GT(before->hole_bytes, 0u);
   EXPECT_EQ(before->rooms_with_data, 3);
 
+  const uint32_t old_c_start = PointerPc(rom, 0x27);
   const std::vector<uint8_t> image_before = rom.vector();
   const auto stats = CompactCustomCollisionBank(&rom);
   ASSERT_TRUE(stats.ok()) << stats.status();
@@ -145,8 +146,9 @@ TEST(CustomCollisionCompactionTest,
   for (int i = kWaterFillTableStart; i < kCustomCollisionDataEnd; ++i) {
     ASSERT_EQ(after[i], image_before[i]);
   }
-  // Freed span is zero-filled.
-  for (uint32_t i = stats->high_water_pc; i < before->high_water_pc; ++i) {
+  // Vacated original collision blob span above high_water_pc is zero-filled.
+  for (uint32_t i = std::max(stats->high_water_pc, old_c_start);
+       i < before->high_water_pc; ++i) {
     ASSERT_EQ(after[i], 0) << "byte 0x" << std::hex << i;
   }
 
@@ -315,6 +317,159 @@ TEST(CustomCollisionCompactionTest,
   ASSERT_TRUE(r26.ok()) << r26.status();
   EXPECT_EQ(r26->tiles[3], 0xB1);
   EXPECT_FALSE(r26->HasOverride(10));
+}
+
+std::vector<uint8_t> MakeValidCompressedGfxSheet(int blocks_of_32) {
+  std::vector<uint8_t> stream;
+  for (int b = 0; b < blocks_of_32; ++b) {
+    stream.push_back(0x1F);  // LC-LZ2 direct copy of 32 bytes.
+    for (int i = 0; i < 32; ++i) {
+      stream.push_back(
+          static_cast<uint8_t>(((b * 37 + i * 13 + 5) & 0xFE) | 1));
+    }
+  }
+  stream.push_back(0xFF);  // LC-LZ2 end-of-stream marker.
+  return stream;
+}
+
+void PinGfxSheetPointer(Rom& rom, uint8_t sheet_id, uint32_t pc_addr) {
+  const uint32_t snes = PcToSnes(pc_addr) | 0x800000u;  // FastROM $A5:...
+  const uint8_t bank = static_cast<uint8_t>((snes >> 16) & 0xFF);
+  const uint8_t high = static_cast<uint8_t>((snes >> 8) & 0xFF);
+  const uint8_t low = static_cast<uint8_t>(snes & 0xFF);
+  // Vanilla US GFX pointer table (0x4F80/0x505F/0x513E)
+  ASSERT_TRUE(rom.WriteByte(0x004F80 + sheet_id, bank).ok());
+  ASSERT_TRUE(rom.WriteByte(0x00505F + sheet_id, high).ok());
+  ASSERT_TRUE(rom.WriteByte(0x00513E + sheet_id, low).ok());
+  // Oracle Bank $23 expanded GFX pointer table ($23:FD00/$23:FE00/$23:FF00)
+  ASSERT_TRUE(rom.WriteByte(0x11FD00 + sheet_id, bank).ok());
+  ASSERT_TRUE(rom.WriteByte(0x11FE00 + sheet_id, high).ok());
+  ASSERT_TRUE(rom.WriteByte(0x11FF00 + sheet_id, low).ok());
+}
+
+TEST(CustomCollisionCompactionTest,
+     PreservesBank25GfxSheetAndUnownedSpansAcrossCompaction) {
+  Rom rom;
+  InitBankRom(rom);
+  const CustomCollisionMap r25_map = MakeRunMap(100, 40, 0xB0);
+  const CustomCollisionMap r26_map = MakeRunMap(300, 30, 0xB1);
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x25, r25_map).ok());
+
+  // Pin compressed Graphics Sheet 0x29 at PC 0x12C800 ($A5:C800), matching
+  // Oracle of Secrets' real Bank $25 layout.
+  constexpr uint32_t kSheet29Pc = 0x12C800;
+  const std::vector<uint8_t> sheet29 = MakeValidCompressedGfxSheet(4);
+  ASSERT_TRUE(rom.WriteVector(kSheet29Pc, sheet29).ok());
+  PinGfxSheetPointer(rom, 0x29, kSheet29Pc);
+
+  // Place an unowned foreign sentinel in a gap between Sheet 0x29 and 0x12CE00.
+  constexpr uint32_t kUnownedSentinelPc = 0x12CD80;
+  ASSERT_TRUE(rom.WriteByte(kUnownedSentinelPc, 0x5A).ok());
+
+  // Place room 0x26 AFTER Sheet 0x29 at 0x12CE00 (mirroring Oracle 0x65/0x97).
+  constexpr uint32_t kAfterSheetPc = 0x12CE00;
+  std::vector<uint8_t> r26_encoded = {0xF0, 0xF0};
+  for (int i = 0; i < 30; ++i) {
+    const uint16_t off = static_cast<uint16_t>(300 + i);
+    r26_encoded.push_back(static_cast<uint8_t>(off & 0xFF));
+    r26_encoded.push_back(static_cast<uint8_t>(off >> 8));
+    r26_encoded.push_back(0xB1);
+  }
+  r26_encoded.push_back(0xFF);
+  r26_encoded.push_back(0xFF);
+  ASSERT_TRUE(rom.WriteVector(kAfterSheetPc, r26_encoded).ok());
+  const uint32_t r26_snes = PcToSnes(kAfterSheetPc);
+  const int r26_ptr = kCustomCollisionRoomPointers + 0x26 * 3;
+  ASSERT_TRUE(rom.WriteByte(r26_ptr, r26_snes & 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(r26_ptr + 1, (r26_snes >> 8) & 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(r26_ptr + 2, (r26_snes >> 16) & 0xFF).ok());
+
+  // Compact via the CLI handler (--compact --replace-all --force).
+  const auto exported = DumpCustomCollisionSourceFromRom(&rom);
+  ASSERT_TRUE(exported.ok()) << exported.status();
+  ScopedTempJsonFile in_file("custom_collision_sheet29", *exported);
+
+  cli::handlers::DungeonImportCustomCollisionJsonCommandHandler handler;
+  std::string out;
+  const absl::Status status =
+      handler.Run({"--in", in_file.path().string(), "--compact",
+                   "--replace-all", "--force", "--mock-rom", "--format=json"},
+                  &rom, &out);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_THAT(out, HasSubstr("\"compacted\": true"));
+  EXPECT_THAT(
+      out, HasSubstr("\"reserved_bytes\": " + std::to_string(sheet29.size())));
+
+  const auto after = AnalyzeCustomCollisionBank(rom.vector());
+  ASSERT_TRUE(after.ok()) << after.status();
+  EXPECT_EQ(after->reserved_bytes, sheet29.size());
+  EXPECT_EQ(after->hole_bytes, 0u);
+  EXPECT_LT(after->high_water_pc, kSheet29Pc);
+
+  // 0 bytes changed in Sheet 0x29 and unowned gap sentinel.
+  const auto& vec = rom.vector();
+  for (size_t i = 0; i < sheet29.size(); ++i) {
+    ASSERT_EQ(vec[kSheet29Pc + i], sheet29[i]) << "Sheet 0x29 byte " << i;
+  }
+  EXPECT_EQ(vec[kUnownedSentinelPc], 0x5A);
+  // Original moved room 0x26 span above high_water_pc was cleanly zeroed.
+  for (size_t i = 0; i < r26_encoded.size(); ++i) {
+    ASSERT_EQ(vec[kAfterSheetPc + i], 0) << "old 0x26 byte " << i;
+  }
+
+  // Both rooms round-trip bit-for-bit.
+  const auto loaded25 = LoadCustomCollisionMap(&rom, 0x25);
+  ASSERT_TRUE(loaded25.ok()) << loaded25.status();
+  EXPECT_EQ(*loaded25, r25_map);
+  const auto loaded26 = LoadCustomCollisionMap(&rom, 0x26);
+  ASSERT_TRUE(loaded26.ok()) << loaded26.status();
+  EXPECT_EQ(*loaded26, r26_map);
+}
+
+TEST(CustomCollisionCompactionTest,
+     SkipsOverBank25GfxSheetWhenCollisionCrossesIt) {
+  Rom rom;
+  InitBankRom(rom);
+  // Pin Sheet 0x29 close to the start of Bank $25 (0x128800, 944 bytes in).
+  constexpr uint32_t kSheetPc = 0x128800;
+  const std::vector<uint8_t> sheet = MakeValidCompressedGfxSheet(4);
+  ASSERT_TRUE(rom.WriteVector(kSheetPc, sheet).ok());
+  PinGfxSheetPointer(rom, 0x29, kSheetPc);
+
+  // Room 0x25 (~604 B) fits before 0x128800; room 0x26 (~604 B) must skip
+  // cleanly past [0x128800, 0x128800 + sheet.size()).
+  const CustomCollisionMap r25 = MakeRunMap(10, 200, 0xB0);
+  const CustomCollisionMap r26 = MakeRunMap(300, 200, 0xB1);
+  const CustomCollisionMap r27 = MakeRunMap(700, 100, 0xB2);
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x25, r25).ok());
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x26, r26).ok());
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x27, r27).ok());
+
+  EXPECT_LT(PointerPc(rom, 0x25), kSheetPc);
+  EXPECT_GE(PointerPc(rom, 0x26), kSheetPc + sheet.size());
+  for (size_t i = 0; i < sheet.size(); ++i) {
+    ASSERT_EQ(rom.vector()[kSheetPc + i], sheet[i]);
+  }
+
+  // Shrink 0x25 slightly (still leaves 0x26 too large to fit before kSheetPc)
+  // and compact: 0x26 must remain after the sheet and sheet must stay 0B diff.
+  const CustomCollisionMap r25_shrunk = MakeRunMap(10, 150, 0xB0);
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x25, r25_shrunk).ok());
+  const auto stats = CompactCustomCollisionBank(&rom);
+  ASSERT_TRUE(stats.ok()) << stats.status();
+  EXPECT_EQ(stats->reserved_bytes, sheet.size());
+  EXPECT_LT(PointerPc(rom, 0x25), kSheetPc);
+  EXPECT_GE(PointerPc(rom, 0x26), kSheetPc + sheet.size());
+  for (size_t i = 0; i < sheet.size(); ++i) {
+    ASSERT_EQ(rom.vector()[kSheetPc + i], sheet[i]);
+  }
+  for (const auto& [rid, expected] :
+       std::initializer_list<std::pair<int, const CustomCollisionMap*>>{
+           {0x25, &r25_shrunk}, {0x26, &r26}, {0x27, &r27}}) {
+    const auto loaded = LoadCustomCollisionMap(&rom, rid);
+    ASSERT_TRUE(loaded.ok()) << loaded.status();
+    EXPECT_EQ(*loaded, *expected);
+  }
 }
 
 }  // namespace
