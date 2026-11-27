@@ -657,6 +657,17 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
 
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
+    // A split-room-only cartridge can still use the matrix when its entrance
+    // tables are unavailable. Never carry preview data across a ROM reload.
+    entrances_ = {};
+    spawn_points_ = {};
+    const auto status = room_loader_.LoadRoomEntrances(entrances_);
+    if (!status.ok()) {
+      LOG_WARN("DungeonEditorV2", "Entrance previews unavailable: %s",
+               status.message().data());
+    }
+    RETURN_IF_ERROR(room_loader_.LoadDungeonSpawnPoints(spawn_points_));
+    InvalidateDungeonRenderContextCensus();
     // The expanded matrix reads each row from the current ROM. Clear history
     // captured against the pre-reload image, even when the Rom address is stable.
     undo_manager_.Clear();
@@ -1316,9 +1327,10 @@ absl::Status DungeonEditorV2::Load() {
   }
 
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
-    RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
-    // Initialize() registered both matrix surfaces. The legacy entrance and
-    // room-canvas models below require contiguous tables.
+    // Initialize() registered the split matrix. Load its ROM inspection state
+    // and the read-only entrance contexts used by proposal previews.
+    RETURN_IF_ERROR(RefreshRomBackedState());
+    pending_graphics_preview_entrance_.reset();
     is_loaded_ = true;
     return absl::OkStatus();
   }
@@ -3365,7 +3377,8 @@ void DungeonEditorV2::SelectWorkspaceRoom(int room_id) {
 void DungeonEditorV2::OpenRegularEntrance(int entrance_id) {
   int active_count = zelda3::kNumRegularDungeonEntrances;
   if (rom() && rom()->is_loaded()) {
-    if (auto layout = zelda3::ResolveEntranceLayout(rom()->vector());
+    if (auto layout = zelda3::ResolveEntranceLayout(
+            rom()->vector(), zelda3::EntranceLayoutAccess::kInspect);
         layout.ok()) {
       active_count = zelda3::ActiveRegularEntranceCount(*layout);
     }

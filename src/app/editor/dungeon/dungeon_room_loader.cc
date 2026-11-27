@@ -215,7 +215,8 @@ absl::Status DungeonRoomLoader::LoadRoomEntrances(
   // Validate before publishing any entries, including the spawn navigation
   // views, so a malformed expansion cannot leave a partially replaced array.
   ASSIGN_OR_RETURN(const auto layout,
-                   zelda3::ResolveEntranceLayout(rom_->vector()));
+                   zelda3::ResolveEntranceLayout(
+                       rom_->vector(), zelda3::EntranceLayoutAccess::kInspect));
   const int active_count = zelda3::ActiveRegularEntranceCount(layout);
   auto loaded = entrances;
   // Load entrances

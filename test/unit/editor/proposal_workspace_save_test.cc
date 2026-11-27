@@ -712,7 +712,8 @@ TEST_F(ProposalWorkspaceSaveTest,
 
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> entrances;
   DungeonRoomLoader loader(fresh_manager.GetCurrentRom());
-  ASSERT_TRUE(loader.LoadRoomEntrances(entrances).ok());
+  const auto status = loader.LoadRoomEntrances(entrances);
+  ASSERT_TRUE(status.ok()) << status;
   const uint8_t expected_blockset = entrances[43].blockset_;
 
   dungeon->add_room(0x59);

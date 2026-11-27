@@ -34,9 +34,12 @@ DungeonEditorV2::BuildDungeonRenderEntranceCandidates() const {
   }
   int active_entrances = zelda3::kNumRegularDungeonEntrances;
   if (rom_ && rom_->is_loaded()) {
-    if (auto layout = zelda3::ResolveEntranceLayout(rom_->vector());
+    if (auto layout = zelda3::ResolveEntranceLayout(
+            rom_->vector(), zelda3::EntranceLayoutAccess::kInspect);
         layout.ok()) {
       active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
+    } else {
+      active_entrances = 0;
     }
   }
   const int total_slots =
