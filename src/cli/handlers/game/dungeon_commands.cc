@@ -16,6 +16,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
+#include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/dungeon_find_commands.h"
 #include "cli/util/hex_util.h"
 #include "cli/util/sprite_label_fields.h"
@@ -29,12 +30,14 @@
 #include "zelda3/dungeon/chest_edit.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dimension_service.h"
+#include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/entrance_layout.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
@@ -457,6 +460,12 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
 
   formatter.EndObject();
 
+  // Best effort: ROM-compiled OOSO/OOSD tables name $F7 objects and 0x80+
+  // doors; --manifest/--project-root add the catalog overlay.
+  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  const zelda3::ExpandedEntityCatalog* expanded =
+      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr;
+
   if (include_objects) {
     formatter.BeginArray("objects");
     absl::Status chest_mapping;
@@ -486,6 +495,7 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
       formatter.AddField("x", static_cast<int>(object.x()));
       formatter.AddField("y", static_cast<int>(object.y()));
       formatter.AddField("size", static_cast<int>(object.size()));
+      AddExpandedObjectFields(formatter, object, expanded);
       formatter.AddField("stream_index", stream_index++);
       if (relationships) {
         formatter.AddField("decoded_object_index", static_cast<int>(index));
@@ -542,6 +552,28 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
     formatter.AddField("direction", std::string(door.GetDirectionName()));
     formatter.AddField("type", std::string(door.GetTypeName()));
     formatter.AddHexField("type_id", static_cast<uint8_t>(door.type), 2);
+    const bool expanded_door = zelda3::IsExpandedDoorType(door.type);
+    formatter.AddField("is_expanded_door", expanded_door);
+    if (expanded_door) {
+      const auto* door_def =
+          expanded != nullptr
+              ? expanded->FindDoor(static_cast<uint8_t>(door.type))
+              : nullptr;
+      formatter.AddField(
+          "expanded_door_slug",
+          door_def != nullptr
+              ? door_def->slug
+              : absl::StrFormat("expanded_door.%02X",
+                                static_cast<uint8_t>(door.type)));
+      if (door_def != nullptr) {
+        formatter.AddHexField("base_behavior",
+                              static_cast<uint8_t>(door_def->base_behavior), 2);
+        formatter.AddField(
+            "minecart_portal",
+            (door_def->flags & zelda3::kExpandedDoorFlagMinecartPortal) != 0);
+        formatter.AddField("compiled_in_rom", door_def->compiled_in_rom);
+      }
+    }
     auto [tx, ty] = door.GetTileCoords();
     formatter.AddField("tile_x", tx);
     formatter.AddField("tile_y", ty);
@@ -922,6 +954,10 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
   formatter.AddField("total_objects", static_cast<int>(objects.size()));
   formatter.AddField("status", "success");
 
+  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  const zelda3::ExpandedEntityCatalog* expanded =
+      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr;
+
   formatter.BeginArray("objects");
   for (const auto& obj : objects) {
     formatter.BeginObject("");
@@ -931,6 +967,7 @@ absl::Status DungeonListObjectsCommandHandler::Execute(
     formatter.AddField("y", obj.y_);
     formatter.AddField("size", obj.size_);
     formatter.AddField("layer", static_cast<int>(obj.layer_));
+    AddExpandedObjectFields(formatter, obj, expanded);
     // Add decoded type info if available
     int type = zelda3::RoomObject::DetermineObjectType((obj.id_ & 0xFF),
                                                        (obj.id_ >> 8));
@@ -976,6 +1013,11 @@ absl::Status DungeonObjectExtentsCommandHandler::Execute(
 
   auto& dims = zelda3::DimensionService::Get();
   auto& geometry = zelda3::ObjectGeometry::Get();
+  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  const zelda3::ExpandedEntityCatalog* expanded =
+      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr;
+  // $F7 footprints come from the catalog, not from the wire size nibble.
+  zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(expanded);
 
   formatter.BeginArray("objects");
   for (size_t index = 0; index < objects.size(); ++index) {
@@ -992,6 +1034,7 @@ absl::Status DungeonObjectExtentsCommandHandler::Execute(
     formatter.AddField("id_hex", absl::StrFormat("0x%03X", obj.id_ & 0xFFF));
     formatter.AddField("size", obj.size_);
     formatter.AddField("layer", static_cast<int>(obj.layer_));
+    AddExpandedObjectFields(formatter, obj, expanded);
     formatter.AddField("anchor_x", obj.x_);
     formatter.AddField("anchor_y", obj.y_);
     formatter.AddField("x", x);

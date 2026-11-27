@@ -11,11 +11,13 @@
 #include <utility>
 #include <vector>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "app/gfx/types/snes_palette.h"
+#include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/util/hex_util.h"
 #include "core/dungeon_stream_layout_adapter.h"
@@ -28,8 +30,10 @@
 #include "rom/write_fence.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/chest_edit.h"
+#include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/object_draw_code.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/pot_item_position.h"
@@ -605,6 +609,28 @@ absl::Status PreflightDoorRemoval(
                                       : nullptr);
 }
 
+absl::Status PreflightDoorAddition(
+    const Rom& source_rom, int room_id, const zelda3::Room::Door& door,
+    const zelda3::Room& pending_room,
+    const StreamSaveManifestContext* manifest_context) {
+  if (manifest_context != nullptr) {
+    RETURN_IF_ERROR(ValidateObjectSaveManifestConflicts(
+        source_rom, room_id, pending_room, *manifest_context));
+  }
+
+  Rom scratch_rom;
+  Rom::LoadOptions options;
+  options.strip_header = false;
+  options.load_resource_labels = false;
+  RETURN_IF_ERROR(scratch_rom.LoadFromData(source_rom.vector(), options));
+
+  zelda3::Room scratch_room = zelda3::LoadRoomFromRom(&scratch_rom, room_id);
+  scratch_room.AddDoor(door);
+  return scratch_room.SaveObjects(manifest_context != nullptr
+                                      ? &manifest_context->allocator_layout
+                                      : nullptr);
+}
+
 absl::StatusOr<int> GetRequiredHex(const resources::ArgumentParser& parser,
                                    const char* name) {
   auto value_or = GetRequiredString(parser, name);
@@ -621,9 +647,16 @@ absl::StatusOr<int> GetRequiredHex(const resources::ArgumentParser& parser,
 }
 
 absl::Status ValidateDoorType(int type, const char* argument_name) {
+  // OOSD expanded doors use the whole 0x80..0xFE byte range (any parity).
+  if (type >= zelda3::kMinExpandedDoorType &&
+      type <= zelda3::kMaxExpandedDoorType) {
+    return absl::OkStatus();
+  }
   if (type < 0 || type > 0x66 || (type & 1) != 0) {
     return absl::InvalidArgumentError(absl::StrFormat(
-        "--%s must be an even door type in range 0x00-0x66", argument_name));
+        "--%s must be an even door type in range 0x00-0x66 or an expanded "
+        "door type 0x80-0xFE",
+        argument_name));
   }
   return absl::OkStatus();
 }
@@ -2217,6 +2250,11 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
   const auto* manifest = manifest_context.has_value()
                              ? &manifest_context->manifest
                              : (project_ ? &project_->hack_manifest : nullptr);
+  // $F7 plan entries are named against the manifest's catalog overlay when one
+  // is available; otherwise the ROM-compiled OOSO table resolves hex ids.
+  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(
+      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr);
   ASSIGN_OR_RETURN(auto staged,
                    StageDungeonRenderObjectPlan(*rom, room_id, plan, manifest));
   // The preview has already reopened the normal serializer's exact result.
@@ -2583,19 +2621,36 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
   if (!room_id_str_or.ok()) {
     return room_id_str_or.status();
   }
-  auto object_id_str_or = GetRequiredString(parser, "id");
-  if (!object_id_str_or.ok()) {
-    return object_id_str_or.status();
+  // $F7 expanded objects replace --id with --expanded <slug|hex> and carry a
+  // 4-bit --param and 4-bit --flags instead of --size.
+  const bool is_expanded = parser.GetString("expanded").has_value();
+  if (is_expanded && parser.GetString("id").has_value()) {
+    return absl::InvalidArgumentError(
+        "--expanded and --id are mutually exclusive");
+  }
+  if (is_expanded && parser.GetString("size").has_value()) {
+    return absl::InvalidArgumentError(
+        "--size is not valid with --expanded; use --param");
+  }
+  if (!is_expanded && (parser.GetString("param").has_value() ||
+                       parser.GetString("flags").has_value())) {
+    return absl::InvalidArgumentError("--param and --flags require --expanded");
   }
   const std::string room_id_str = room_id_str_or.value();
-  const std::string object_id_str = object_id_str_or.value();
 
-  int room_id, object_id;
+  int room_id = 0;
+  int object_id = zelda3::kExpandedObjectOpcode;
   if (!ParseHexString(room_id_str, &room_id)) {
     return absl::InvalidArgumentError("Invalid room ID. Must be hex.");
   }
-  if (!ParseHexString(object_id_str, &object_id)) {
-    return absl::InvalidArgumentError("Invalid object ID. Must be hex.");
+  if (!is_expanded) {
+    auto object_id_str_or = GetRequiredString(parser, "id");
+    if (!object_id_str_or.ok()) {
+      return object_id_str_or.status();
+    }
+    if (!ParseHexString(object_id_str_or.value(), &object_id)) {
+      return absl::InvalidArgumentError("Invalid object ID. Must be hex.");
+    }
   }
   auto room_status = ValidateRoomId(room_id, rom);
   if (!room_status.ok()) {
@@ -2680,16 +2735,66 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
       manifest_context.has_value() ? &manifest_context->allocator_layout
                                    : nullptr;
 
+  // Resolve the expanded entity against the ROM OOSO table (+ catalog
+  // overlay) before anything is written; uncompiled ids are refused.
+  std::optional<ExpandedCliCatalog> expanded_catalog;
+  const zelda3::ExpandedObjectDef* expanded_def = nullptr;
+  int expanded_flags = 0;
+  if (is_expanded) {
+    if (manifest_context.has_value()) {
+      ASSIGN_OR_RETURN(
+          expanded_catalog,
+          LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
+                                 *parser.GetString("manifest")));
+    } else {
+      ASSIGN_OR_RETURN(expanded_catalog, LoadExpandedCliCatalog(*rom, parser));
+    }
+    uint16_t expanded_id = 0;
+    ASSIGN_OR_RETURN(expanded_id,
+                     ResolveExpandedObjectId(expanded_catalog->catalog,
+                                             *parser.GetString("expanded")));
+    expanded_def = expanded_catalog->catalog.FindObject(expanded_id);
+    int param = expanded_def->default_param;
+    if (const auto param_arg = parser.GetString("param");
+        param_arg.has_value()) {
+      ASSIGN_OR_RETURN(const uint8_t resolved,
+                       ResolveExpandedParam(*expanded_def, *param_arg));
+      param = resolved;
+    }
+    if (parser.GetString("flags").has_value()) {
+      ASSIGN_OR_RETURN(expanded_flags, GetRequiredHex(parser, "flags"));
+      if (expanded_flags < 0 || expanded_flags > 0x0F) {
+        return absl::InvalidArgumentError("--flags must be 0x0-0xF");
+      }
+    }
+    if (x > 62) {
+      return absl::InvalidArgumentError(
+          "X must be 0-62 for expanded ($F7) objects");
+    }
+    size = param;
+    object_id = zelda3::kExpandedObjectOpcode;
+  }
+
   // Load room with full objects
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  if (expanded_catalog.has_value()) {
+    room.SetExpandedEntityCatalog(&expanded_catalog->catalog);
+  }
 
   int count_before = static_cast<int>(room.GetTileObjects().size());
 
   // Create the new object
-  zelda3::RoomObject obj(static_cast<int16_t>(object_id),
-                         static_cast<uint8_t>(x), static_cast<uint8_t>(y),
-                         static_cast<uint8_t>(size),
-                         static_cast<uint8_t>(layer));
+  zelda3::RoomObject obj =
+      is_expanded
+          ? zelda3::RoomObject::MakeExpanded(
+                expanded_def->id, static_cast<uint8_t>(x),
+                static_cast<uint8_t>(y), static_cast<uint8_t>(size),
+                static_cast<uint8_t>(expanded_flags),
+                static_cast<uint8_t>(layer))
+          : zelda3::RoomObject(static_cast<int16_t>(object_id),
+                               static_cast<uint8_t>(x), static_cast<uint8_t>(y),
+                               static_cast<uint8_t>(size),
+                               static_cast<uint8_t>(layer));
 
   std::optional<std::vector<chest_data>> planned_chests;
   if (is_chest) {
@@ -2717,11 +2822,16 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
   formatter.BeginObject("Place Object");
   formatter.AddHexField("room_id", room_id, 2);
   formatter.AddHexField("object_id", object_id, 4);
-  formatter.AddField("object_name", zelda3::GetObjectName(object_id));
+  formatter.AddField("object_name", is_expanded
+                                        ? expanded_def->display_name
+                                        : zelda3::GetObjectName(object_id));
   formatter.AddField("object_type", type);
   formatter.AddField("x", x);
   formatter.AddField("y", y);
   formatter.AddField("size", size);
+  AddExpandedObjectFields(
+      formatter, obj,
+      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr);
   formatter.AddField("layer", layer);
   formatter.AddField("objects_before", count_before);
   if (const auto manifest_path = parser.GetString("manifest");
@@ -3920,6 +4030,187 @@ absl::Status DungeonRemoveDoorCommandHandler::Execute(
   const absl::Status preflight_status = PreflightDoorRemoval(
       *rom, room_id, static_cast<size_t>(target.door_index), room,
       &*manifest_context);
+  if (!preflight_status.ok()) {
+    formatter.AddField("preflight_status", "failed");
+    formatter.AddField("preflight_error",
+                       std::string(preflight_status.message()));
+    formatter.AddField("status", "error");
+    formatter.EndObject();
+    return preflight_status;
+  }
+  formatter.AddField("preflight_status", "success");
+
+  if (do_write) {
+    const zelda3::DungeonStreamLayout* layout =
+        &manifest_context->allocator_layout;
+    const absl::Status save_status = MutateAndSaveRomWithBackup(
+        rom, formatter, [&room, layout]() { return room.SaveObjects(layout); });
+    if (!save_status.ok()) {
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return save_status;
+    }
+    const absl::Status verify =
+        CheckReopenedRoomObjects(rom->vector(), room_id, room);
+    if (!verify.ok()) {
+      formatter.AddField("readback_error", std::string(verify.message()));
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return verify;
+    }
+    formatter.AddField("readback_status", "verified");
+  } else {
+    formatter.AddField("write_status", "not_requested");
+    formatter.AddField("save_status", "not_requested");
+    formatter.AddField("readback_status", "not_requested");
+  }
+
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+// ---------------------------------------------------------------------------
+// dungeon-place-door
+// ---------------------------------------------------------------------------
+
+namespace {
+
+absl::StatusOr<zelda3::DoorDirection> ParseDoorDirectionArg(
+    const std::string& text) {
+  const std::string lower = absl::AsciiStrToLower(text);
+  if (lower == "north" || lower == "n" || lower == "0") {
+    return zelda3::DoorDirection::North;
+  }
+  if (lower == "south" || lower == "s" || lower == "1") {
+    return zelda3::DoorDirection::South;
+  }
+  if (lower == "west" || lower == "w" || lower == "2") {
+    return zelda3::DoorDirection::West;
+  }
+  if (lower == "east" || lower == "e" || lower == "3") {
+    return zelda3::DoorDirection::East;
+  }
+  return absl::InvalidArgumentError("--dir must be north, south, west or east");
+}
+
+}  // namespace
+
+absl::Status DungeonPlaceDoorCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+
+  std::string dir_text;
+  ASSIGN_OR_RETURN(dir_text, GetRequiredString(parser, "dir"));
+  zelda3::DoorDirection direction = zelda3::DoorDirection::North;
+  ASSIGN_OR_RETURN(direction, ParseDoorDirectionArg(dir_text));
+
+  int position = 0;
+  ASSIGN_OR_RETURN(position, GetRequiredInt(parser, "pos"));
+  if (position < 0 || position > 11) {
+    return absl::InvalidArgumentError("--pos must be in range 0-11");
+  }
+
+  std::string type_text;
+  ASSIGN_OR_RETURN(type_text, GetRequiredString(parser, "type"));
+
+  std::optional<StreamSaveManifestContext> manifest_context;
+  ASSIGN_OR_RETURN(
+      manifest_context,
+      LoadStreamSaveManifestContext(parser, core::DungeonStreamType::kObjects));
+  if (!manifest_context.has_value()) {
+    return absl::FailedPreconditionError(
+        "--manifest is required for dungeon-place-door");
+  }
+
+  ExpandedCliCatalog expanded_catalog;
+  ASSIGN_OR_RETURN(
+      expanded_catalog,
+      LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
+                             *parser.GetString("manifest")));
+
+  // A hex type below 0x80 is a vanilla door; everything else must resolve to a
+  // compiled OOSD entry (slug or 0x80..0xFE).
+  int type = 0;
+  const bool type_is_hex = ParseHexString(type_text, &type);
+  const bool expanded = !type_is_hex || (type >= zelda3::kMinExpandedDoorType &&
+                                         type <= zelda3::kMaxExpandedDoorType);
+  const zelda3::ExpandedDoorDef* expanded_def = nullptr;
+  if (expanded) {
+    uint8_t resolved = 0;
+    ASSIGN_OR_RETURN(
+        resolved, ResolveExpandedDoorType(expanded_catalog.catalog, type_text));
+    type = resolved;
+    expanded_def = expanded_catalog.catalog.FindDoor(resolved);
+    RETURN_IF_ERROR(
+        expanded_catalog.catalog.ValidateDoorFace(resolved, direction));
+  } else {
+    RETURN_IF_ERROR(ValidateDoorType(type, "type"));
+  }
+
+  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  const int doors_before = static_cast<int>(room.GetDoors().size());
+  for (const auto& existing : room.GetDoors()) {
+    if (existing.direction == direction &&
+        existing.position == static_cast<uint8_t>(position)) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Door slot already used: %s pos=%d holds type 0x%02X",
+                          zelda3::GetDoorDirectionName(direction), position,
+                          static_cast<uint8_t>(existing.type)));
+    }
+  }
+
+  const auto [byte1, byte2] = zelda3::DoorPositionManager::EncodeDoorBytes(
+      static_cast<uint8_t>(position),
+      zelda3::DoorTypeFromRaw(static_cast<uint8_t>(type)), direction);
+  const zelda3::Room::Door door =
+      zelda3::Room::Door::FromRomBytes(byte1, byte2);
+  room.AddDoor(door);
+  const int doors_after = static_cast<int>(room.GetDoors().size());
+
+  const bool do_write = parser.HasFlag("write");
+  formatter.BeginObject("Place Door");
+  formatter.AddHexField("room_id", room_id, 3);
+  formatter.AddField("direction", std::string(door.GetDirectionName()));
+  formatter.AddField("position", position);
+  const auto [tile_x, tile_y] = door.GetTileCoords();
+  formatter.AddField("tile_x", tile_x);
+  formatter.AddField("tile_y", tile_y);
+  formatter.AddHexField("type", type, 2);
+  formatter.AddField("is_expanded_door", expanded);
+  if (expanded_def != nullptr) {
+    formatter.AddField("expanded_door_slug", expanded_def->slug);
+    formatter.AddHexField("base_behavior",
+                          static_cast<uint8_t>(expanded_def->base_behavior), 2);
+    formatter.AddField(
+        "minecart_portal",
+        (expanded_def->flags & zelda3::kExpandedDoorFlagMinecartPortal) != 0);
+  } else {
+    formatter.AddField("type_name", std::string(door.GetTypeName()));
+  }
+  formatter.AddHexField("door_byte1", byte1, 2);
+  formatter.AddHexField("door_byte2", byte2, 2);
+  formatter.AddField("doors_before", doors_before);
+  formatter.AddField("doors_after", doors_after);
+  formatter.AddField("manifest", *parser.GetString("manifest"));
+  formatter.AddField("manifest_write_policy", "block");
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.AddField("allocator_capability", "copy_on_write");
+
+  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
+  if (IsNativeDungeonLayout(*rom)) {
+    const auto status = SaveNativeRoomObjects(
+        rom, room_id, room, &*manifest_context, do_write, formatter);
+    formatter.AddField("status", status.ok() ? "success" : "error");
+    formatter.EndObject();
+    return status;
+  }
+
+  const absl::Status preflight_status =
+      PreflightDoorAddition(*rom, room_id, door, room, &*manifest_context);
   if (!preflight_status.ok()) {
     formatter.AddField("preflight_status", "failed");
     formatter.AddField("preflight_error",

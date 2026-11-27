@@ -311,6 +311,15 @@ absl::Status DungeonDoctorCommandHandler::Execute(
                                      64,  65,  66, 67,  // Tower of Hera
                                      128, 129, 130};    // Dark rooms
 
+    // Loud on stderr (JSON stdout stays parseable) so a default run is never
+    // mistaken for whole-ROM coverage of custom dungeons.
+    std::cerr << "WARNING: dungeon-doctor was run without --all or --room; "
+              << "only the " << sample_rooms.size()
+              << " default sample rooms (0x00..07, 0x20..23, 0x40..43, "
+                 "0x80..82) are checked. A '0 errors' result says nothing "
+                 "about any other room (custom dungeons included). Use --all "
+                 "or --room <hex>.\n";
+
     if (!is_json) {
       std::cout << "\nAnalyzing " << sample_rooms.size()
                 << " sample rooms...\n";

@@ -219,8 +219,11 @@ class DungeonPlaceObjectCommandHandler : public resources::CommandHandler {
     return "Place a dungeon object in a room";
   }
   std::string GetUsage() const override {
-    return "dungeon-place-object --room <hex> --id <hex> --x <int> --y <int> "
-           "[--size <int>] [--layer <0|1|2>] "
+    return "dungeon-place-object --room <hex> "
+           "(--id <hex> [--size <int>] | --expanded <slug|hex> "
+           "[--param <name|int 0..15>] [--flags <hex 0..F>]) "
+           "--x <int> --y <int> [--layer <0|1|2>] "
+           "[--objects-json <path>] [--project-root <dir>] "
            "[--chest-item <hex>] "
            "[--manifest <path> [--alloc-range <snes_begin>-<snes_end>]] "
            "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
@@ -228,6 +231,10 @@ class DungeonPlaceObjectCommandHandler : public resources::CommandHandler {
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    // $F7 expanded objects replace --id with --expanded.
+    if (parser.GetString("expanded").has_value()) {
+      return parser.RequireArgs({"room", "x", "y"});
+    }
     return parser.RequireArgs({"room", "id", "x", "y"});
   }
 
@@ -412,6 +419,34 @@ class DungeonRemoveDoorCommandHandler : public resources::CommandHandler {
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
     return parser.RequireArgs({"room", "x", "y", "expect-type", "manifest"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
+ * @brief Add one door to a room (vanilla even type or OOSD expanded 0x80+).
+ *
+ * Refuses duplicate (direction, position) slots and expanded doors that are not
+ * compiled into the ROM OOSD table. Dry-run by default; --write commits.
+ */
+class DungeonPlaceDoorCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-place-door"; }
+  std::string GetDescription() const {
+    return "Place a door (vanilla or OOSD expanded) in a dungeon room";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-place-door --room <hex> --dir <north|south|west|east> "
+           "--pos <0..11> --type <hex|expanded_slug> --manifest <path> "
+           "[--project-root <dir>] [--doors-json <path>] [--write] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"room", "dir", "pos", "type", "manifest"});
   }
 
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
