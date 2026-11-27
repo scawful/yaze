@@ -383,7 +383,7 @@ TEST_F(ExpandedCommandsTest, ListObjectsRefusesManifestDeclaringMissingTable) {
     "header_snes": "0x739000",
     "opcode": "0xF7",
     "catalog_path": "Data/dungeons/expanded_objects.json",
-    "catalog_sha256": "00"
+    "catalog_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
   }
 })json");
   handlers::DungeonListExpandedObjectsCommandHandler handler;
