@@ -548,6 +548,10 @@ void RightDrawerManager::OpenDrawer(PanelType type) {
     CloseDrawer();
     return;
   }
+  if (type == PanelType::kProposals && proposals_redirect_) {
+    proposals_redirect_();
+    return;
+  }
 
   // If we were closing, cancel the close animation
   closing_ = false;

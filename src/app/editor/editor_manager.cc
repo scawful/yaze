@@ -753,6 +753,14 @@ void EditorManager::InitializeSubsystems() {
   right_drawer_manager_->SetProposalDrawer(&proposal_drawer_);
   proposal_drawer_.SetOpenProposalInboxCallback(
       [this]() { OpenProposalInbox(); });
+  right_drawer_manager_->SetProposalsRedirect([this]() {
+    if (!current_project_.project_opened()) {
+      toast_manager_.Show("Open a project to see its proposals.",
+                          ToastType::kInfo);
+      return;
+    }
+    OpenProposalInbox();
+  });
   right_drawer_manager_->SetPropertiesPanel(&selection_properties_panel_);
   right_drawer_manager_->SetShortcutManager(&shortcut_manager_);
   right_drawer_manager_->SetSettingsPanelProvider([this]() -> SettingsPanel* {

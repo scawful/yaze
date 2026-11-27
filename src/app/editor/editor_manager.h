@@ -558,7 +558,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   AgentUiController* GetAgentUiController() { return nullptr; }
 #endif
 #ifdef YAZE_BUILD_AGENT_UI
-  void ShowProposalDrawer() { proposal_drawer_.Show(); }
+  // The Agent Proposals drawer is retired; proposals have one review list.
+  void ShowProposalDrawer() { OpenProposalInbox(); }
 #endif
 
   // ROM and Project operations (public for MenuOrchestrator)

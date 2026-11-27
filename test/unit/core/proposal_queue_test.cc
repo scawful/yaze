@@ -1,9 +1,11 @@
 #include "core/proposal_queue.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -672,6 +674,219 @@ TEST_F(ProposalQueueTest, HealthDetectsMissingPacketAndStaleBaseline) {
   EXPECT_FALSE(InspectProposalQueueEntryHealth(*ov_offer).missing_packet);
   fs::remove(overlay, ec);
   EXPECT_TRUE(InspectProposalQueueEntryHealth(*ov_offer).missing_packet);
+}
+
+// ---------------------------------------------------------------------------
+// Planning board review list
+// ---------------------------------------------------------------------------
+
+const char* kBoardList = R"json({
+  "schema": "yaze.review_item_list.v2",
+  "total": 4, "waiting": 2, "deferred": 1,
+  "live_rom_sha256": "live",
+  "items": [
+    {"schema": "yaze.review_item.v2", "id": "lyra-v2", "board_id": "lyra-v2",
+     "title": "Lyra Q245", "author": "agy", "state": "waiting", "waiting": true,
+     "verdict_status": "", "tldr": "Adds the reef.", "ask": "Accept?",
+     "changes": ["map $A0 reef", "map $A1 coast"],
+     "proposal_ids": ["lyra-q245-20261124", "lyra-extra"],
+     "primary_proposal_id": "lyra-q245-20261124",
+     "rom_diff": {"baseline_sha256": "aa", "candidate_sha256": "bb",
+                  "stale_vs_live": true}},
+    {"id": "board-only", "board_id": "board-only", "title": "Board only",
+     "state": "waiting", "waiting": true, "proposal_ids": []},
+    {"id": "deferred", "state": "later", "waiting": false,
+     "verdict_status": "later", "proposal_ids": []},
+    {"id": "sent", "state": "dismissed", "waiting": false,
+     "verdict_status": "needs_changes", "proposal_ids": []},
+    {"id": "old", "state": "archived", "waiting": false, "proposal_ids": []},
+    {"title": "no id is skipped"}
+  ]})json";
+
+ProposalQueueEntry LocalRow(std::string id, ProposalQueueState state,
+                            std::string review_board_id = {}) {
+  ProposalQueueEntry row;
+  row.kind = "overworld";
+  row.id = std::move(id);
+  row.title = row.id;
+  row.state = state;
+  if (!review_board_id.empty())
+    row.extra_json = json{{"review_board_id", review_board_id}}.dump();
+  return row;
+}
+
+struct MockBoard {
+  std::string list = kBoardList;
+  std::string decide_response = R"({"ok": true})";
+  absl::Status failure = absl::OkStatus();
+  std::vector<std::string> calls, urls, bodies;
+  ReviewHttpTransport Transport() {
+    return [this](std::string_view method, const std::string& url,
+                  const std::string& body) -> absl::StatusOr<std::string> {
+      calls.emplace_back(method);
+      urls.push_back(url);
+      bodies.push_back(body);
+      if (!failure.ok())
+        return failure;
+      return method == "GET" ? list : decide_response;
+    };
+  }
+};
+
+TEST(BoardReviewListTest, ParsesBoardSchemaAndSkipsItemsWithoutIds) {
+  const auto list = ParseBoardReviewList(kBoardList);
+  ASSERT_TRUE(list.ok()) << list.status();
+  ASSERT_EQ(list->items.size(), 5u);
+  EXPECT_EQ(list->waiting, 2);
+  EXPECT_EQ(list->deferred, 1);
+  EXPECT_EQ(list->live_rom_sha256, "live");
+  const auto& item = list->items.front();
+  EXPECT_EQ(item.id, "lyra-v2");
+  EXPECT_TRUE(item.waiting);
+  EXPECT_EQ(item.state, "waiting");
+  EXPECT_EQ(item.tldr, "Adds the reef.");
+  EXPECT_EQ(item.changes.size(), 2u);
+  EXPECT_EQ(item.primary_proposal_id, "lyra-q245-20261124");
+  EXPECT_EQ(item.proposal_ids.size(), 2u);
+  EXPECT_EQ(item.baseline_sha256, "aa");
+  EXPECT_TRUE(item.stale_vs_live);
+  EXPECT_EQ(list->items[3].verdict_status, "needs_changes");
+
+  EXPECT_FALSE(ParseBoardReviewList("not json").ok());
+  EXPECT_FALSE(ParseBoardReviewList(R"({"items": 3})").ok());
+}
+
+TEST(BoardReviewListTest, TwinIdsAreOneRowAndOneWaitingCount) {
+  MockBoard board;
+  const auto list =
+      FetchBoardReviewList(board.Transport(), "http://127.0.0.1:55260/");
+  ASSERT_TRUE(list.ok()) << list.status();
+  ASSERT_EQ(board.urls.size(), 1u);
+  EXPECT_EQ(board.urls[0], "http://127.0.0.1:55260/api/review-items");
+
+  const std::vector<ProposalQueueEntry> local = {
+      // Same id as a board proposal id.
+      LocalRow("lyra-q245-20261124", ProposalQueueState::kQueued),
+      // Different id; linked through review_board_id.
+      LocalRow("agy-lyra-20261124", ProposalQueueState::kQueued, "lyra-v2"),
+      // Unknown to the board.
+      LocalRow("local-only", ProposalQueueState::kQueued),
+      LocalRow("local-later", ProposalQueueState::kLater),
+      LocalRow("local-in-review", ProposalQueueState::kInReview)};
+  const auto merged = ReconcileReviewList(local, &*list);
+  EXPECT_TRUE(merged.board_connected);
+  // 5 board items + 3 local-only rows; the two twins fold into the board row.
+  ASSERT_EQ(merged.rows.size(), 8u);
+  const auto& twin = merged.rows.front();
+  ASSERT_TRUE(twin.board.has_value());
+  ASSERT_TRUE(twin.local.has_value());
+  EXPECT_EQ(twin.board->id, "lyra-v2");
+  EXPECT_EQ(twin.local->id, "lyra-q245-20261124");  // The board's primary.
+  EXPECT_EQ(twin.linked_local, 2);
+  // Board waiting (lyra-v2, board-only) + local-only queued and later rows.
+  EXPECT_EQ(merged.waiting, 4);
+  // The board's own `waiting` is never added on top of the rows.
+  int waiting_rows = 0;
+  for (const auto& row : merged.rows)
+    waiting_rows += row.waiting ? 1 : 0;
+  EXPECT_EQ(waiting_rows, merged.waiting);
+
+  std::map<ReviewGroup, int> groups;
+  for (const auto& row : merged.rows)
+    ++groups[row.group];
+  EXPECT_EQ(groups[ReviewGroup::kWaiting], 4);  // 2 board + 2 local-only.
+  EXPECT_EQ(groups[ReviewGroup::kLater], 2);    // board later + local later.
+  EXPECT_EQ(groups[ReviewGroup::kSentBack], 1);
+  EXPECT_EQ(groups[ReviewGroup::kArchived], 1);
+}
+
+TEST(BoardReviewListTest, UnreachableBoardFallsBackToTheLocalQueue) {
+  MockBoard board;
+  board.failure = absl::UnavailableError("connection refused");
+  const auto list = FetchBoardReviewList(board.Transport(), "http://x");
+  ASSERT_FALSE(list.ok());
+  EXPECT_TRUE(absl::IsUnavailable(list.status()));
+  EXPECT_FALSE(FetchBoardReviewList({}, "http://x").ok());
+  EXPECT_TRUE(absl::IsUnavailable(
+      FetchBoardReviewList(board.Transport(), "").status()));
+
+  const std::vector<ProposalQueueEntry> local = {
+      LocalRow("a", ProposalQueueState::kQueued),
+      LocalRow("b", ProposalQueueState::kLater),
+      LocalRow("c", ProposalQueueState::kInReview),
+      LocalRow("d", ProposalQueueState::kApplied),
+      LocalRow("e", ProposalQueueState::kDismissed)};
+  const auto offline = ReconcileReviewList(local, nullptr);
+  EXPECT_FALSE(offline.board_connected);
+  ASSERT_EQ(offline.rows.size(), 5u);
+  EXPECT_EQ(offline.waiting, 2);  // Queued and kept-for-later rows.
+  for (const auto& row : offline.rows)
+    EXPECT_FALSE(row.board.has_value());
+  EXPECT_EQ(offline.rows[3].group, ReviewGroup::kLanded);
+  EXPECT_EQ(offline.rows[4].group, ReviewGroup::kSentBack);
+}
+
+TEST(BoardReviewListTest, DecisionPostsJsonToTheBoardDecideEndpoint) {
+  MockBoard board;
+  const std::string base = "http://127.0.0.1:55260";
+  ASSERT_TRUE(SubmitBoardDecision(board.Transport(), base, "lyra-v2",
+                                  BoardDecision::kApprove)
+                  .ok());
+  ASSERT_EQ(board.calls.size(), 1u);
+  EXPECT_EQ(board.calls[0], "POST");
+  EXPECT_EQ(board.urls[0],
+            "http://127.0.0.1:55260/api/review-items/lyra-v2/decide");
+  EXPECT_EQ(json::parse(board.bodies[0]),
+            json::parse(R"({"decision": "approve"})"));
+
+  ASSERT_TRUE(SubmitBoardDecision(board.Transport(), base, "lyra v2/x",
+                                  BoardDecision::kNeedsChanges,
+                                  "  Move the reef.  ")
+                  .ok());
+  EXPECT_EQ(board.urls[1],
+            "http://127.0.0.1:55260/api/review-items/lyra%20v2%2Fx/decide");
+  EXPECT_EQ(json::parse(board.bodies[1]),
+            json::parse(R"({"decision": "needs_changes",
+                            "comment": "Move the reef."})"));
+  EXPECT_EQ(std::string(BoardDecisionName(BoardDecision::kLater)), "later");
+  EXPECT_EQ(std::string(BoardDecisionName(BoardDecision::kReopen)), "reopen");
+
+  // The board refuses empty change requests; so do we, without a request.
+  const size_t calls = board.calls.size();
+  const auto missing_note = SubmitBoardDecision(
+      board.Transport(), base, "lyra-v2", BoardDecision::kNeedsChanges, " ");
+  EXPECT_TRUE(absl::IsInvalidArgument(missing_note));
+  EXPECT_EQ(board.calls.size(), calls);
+
+  // Board refusals surface their message; an unreachable board stays
+  // kUnavailable so the caller can fall back to the local queue.
+  board.decide_response = R"({"error": "Submit review decisions locally."})";
+  const auto refused = SubmitBoardDecision(board.Transport(), base, "lyra-v2",
+                                           BoardDecision::kApprove);
+  EXPECT_TRUE(absl::IsFailedPrecondition(refused));
+  EXPECT_EQ(std::string(refused.message()), "Submit review decisions locally.");
+  board.failure = absl::UnavailableError("connection refused");
+  EXPECT_TRUE(absl::IsUnavailable(SubmitBoardDecision(
+      board.Transport(), base, "lyra-v2", BoardDecision::kApprove)));
+}
+
+TEST(BoardReviewListTest, BaseUrlHonorsEnvironmentOverride) {
+  const char* previous = std::getenv("YAZE_PLANNING_BOARD_URL");
+  const std::string saved = previous ? previous : "";
+  const auto set = [](const char* value) {
+#ifdef _WIN32
+    _putenv_s("YAZE_PLANNING_BOARD_URL", value);
+#else
+    setenv("YAZE_PLANNING_BOARD_URL", value, 1);
+#endif
+  };
+  set("");
+  EXPECT_EQ(PlanningBoardBaseUrl(), "http://127.0.0.1:55260");
+  set("http://board.local:9000/");
+  EXPECT_EQ(PlanningBoardBaseUrl(), "http://board.local:9000");
+  set("off");
+  EXPECT_EQ(PlanningBoardBaseUrl(), "");
+  set(saved.c_str());
 }
 
 }  // namespace

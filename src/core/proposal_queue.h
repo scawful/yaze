@@ -2,8 +2,11 @@
 #define YAZE_CORE_PROPOSAL_QUEUE_H_
 
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -100,6 +103,102 @@ absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
     std::string_view id, ProposalQueueState state,
     std::string_view expected_revision_sha256 = {},
     std::string_view extra_merge_json = {});
+
+// ---------------------------------------------------------------------------
+// Planning board review list (single review list)
+//
+// The planning board serves `GET <base>/api/review-items`
+// (schema `yaze.review_item_list.v2`) and accepts
+// `POST <base>/api/review-items/<id>/decide`. HTTP is injected by the caller so
+// yaze_core carries no network dependency; tests pass a mock transport.
+// ---------------------------------------------------------------------------
+
+struct BoardReviewItem {
+  std::string id;
+  std::string board_id;
+  std::string title;
+  std::string author;
+  std::string group;
+  std::string priority;
+  // waiting | later | decided | applied | dismissed | archived | draft
+  std::string state;
+  // Last verdict recorded on the board (approve, needs_changes, later, ...).
+  std::string verdict_status;
+  std::string tldr;
+  std::string ask;
+  std::string updated_at;
+  std::string primary_proposal_id;
+  std::string baseline_sha256;
+  std::string candidate_sha256;
+  std::vector<std::string> changes;
+  std::vector<std::string> proposal_ids;
+  bool waiting = false;
+  bool stale_vs_live = false;
+  bool needs_re_review = false;
+};
+
+struct BoardReviewList {
+  std::vector<BoardReviewItem> items;
+  // The board's own waiting total; kept for display, never added to local rows.
+  int waiting = 0;
+  int deferred = 0;
+  std::string live_rom_sha256;
+};
+
+// Returns the response body. kUnavailable means the board cannot be reached;
+// any other error is a refusal that should be shown to the reviewer.
+using ReviewHttpTransport = std::function<absl::StatusOr<std::string>(
+    std::string_view method, const std::string& url, const std::string& body)>;
+
+// YAZE_PLANNING_BOARD_URL overrides http://127.0.0.1:55260. The values `off`,
+// `none` and `0` disable the board and return an empty string.
+std::string PlanningBoardBaseUrl();
+absl::StatusOr<BoardReviewList> ParseBoardReviewList(std::string_view json);
+absl::StatusOr<BoardReviewList> FetchBoardReviewList(
+    const ReviewHttpTransport& http, std::string_view base_url);
+
+enum class BoardDecision { kApprove, kNeedsChanges, kLater, kReopen };
+// The board's wire names: approve, needs_changes, later, reopen.
+const char* BoardDecisionName(BoardDecision decision);
+std::string BuildBoardDecisionBody(BoardDecision decision,
+                                   std::string_view comment);
+std::string BoardDecisionUrl(std::string_view base_url,
+                             std::string_view item_id);
+// Sending changes back requires a note, matching the board.
+absl::Status SubmitBoardDecision(const ReviewHttpTransport& http,
+                                 std::string_view base_url,
+                                 std::string_view item_id,
+                                 BoardDecision decision,
+                                 std::string_view comment = {});
+
+enum class ReviewGroup { kWaiting, kLater, kLanded, kSentBack, kArchived };
+const char* ReviewGroupName(ReviewGroup group);
+
+// One reviewable thing. A board item and the queue rows that belong to it are
+// one row; twin ids (queue id vs board id) are linked through the board's
+// proposal ids and the queue's `review_board_id`.
+struct ReviewRow {
+  std::optional<ProposalQueueEntry> local;  // Primary linked queue row.
+  std::optional<BoardReviewItem> board;
+  int linked_local = 0;
+  // (kind, id) of every linked queue row, so any twin selects this row.
+  std::vector<std::pair<std::string, std::string>> local_keys;
+  ReviewGroup group = ReviewGroup::kWaiting;
+  bool waiting = false;
+};
+
+struct ReviewList {
+  std::vector<ReviewRow> rows;
+  // The one authoritative waiting count: board `waiting` items plus queue rows
+  // that the board does not know (queued or kept for later).
+  int waiting = 0;
+  bool board_connected = false;
+};
+
+// `board` is null when the board is unreachable; the result is then the local
+// queue alone.
+ReviewList ReconcileReviewList(const std::vector<ProposalQueueEntry>& local,
+                               const BoardReviewList* board);
 
 }  // namespace yaze::core
 #endif  // YAZE_CORE_PROPOSAL_QUEUE_H_
