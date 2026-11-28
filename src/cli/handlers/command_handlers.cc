@@ -23,6 +23,7 @@
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_stream_plan_commands.h"
+#include "cli/handlers/game/dungeon_tile8_catalog.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 #include "cli/handlers/game/dungeon_wall_profile_commands.h"
 #include "cli/handlers/game/message_commands.h"
@@ -226,6 +227,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<DungeonListExpandedDoorsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRenderCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonTile8CatalogCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomStatesCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationListCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationReplyCommandHandler>());
