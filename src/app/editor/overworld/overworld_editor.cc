@@ -968,6 +968,12 @@ absl::Status OverworldEditor::Load() {
     return absl::FailedPreconditionError(
         "Invalid Lyra descriptor; overworld loading refused");
   }
+  if (lyra.has_stale_crcs() && dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(
+        "Special-overworld CRCs are stale (ROM edited by another tool). "
+        "Saving will reseal them.",
+        ToastType::kWarning);
+  }
   if (overworld_.is_loaded() && overworld_.is_lyra_preview() &&
       lyra.presence == rom::LyraLayoutPresence::kValid &&
       util::ComputeSha1Hex(rom_->data(), rom_->size()) ==

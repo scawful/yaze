@@ -2014,11 +2014,44 @@ TEST(LyraLayoutDescriptorTest, NativeTerrainPublicationKeepsGuardsAndMirrors) {
   EXPECT_EQ(document.InspectLyraLayout().presence,
             rom::LyraLayoutPresence::kValid);
   const auto saved = document.vector();
+  // A stale descriptor CRC alone loads with a warning; Save reseals it.
   auto damaged_crc = saved;
   damaged_crc[0x14701C] ^= 1;
-  Rom invalid;
-  ASSERT_TRUE(invalid.LoadFromData(damaged_crc).ok());
-  EXPECT_FALSE(invalid.CheckLayoutSaveable().ok());
+  Rom stale_descriptor;
+  ASSERT_TRUE(stale_descriptor.LoadFromData(damaged_crc).ok());
+  const auto stale_layout = stale_descriptor.InspectLyraLayout();
+  EXPECT_EQ(stale_layout.presence, rom::LyraLayoutPresence::kValid)
+      << stale_layout.error;
+  EXPECT_TRUE(stale_layout.descriptor_crc_stale);
+  EXPECT_TRUE(stale_descriptor.CheckLayoutSaveable().ok());
+}
+
+TEST(LyraLayoutDescriptorTest, NativeDirectoryLoadsStaleDataCrcAndSaveReseals) {
+  NativeDirectoryFixture fixture;
+  const uint32_t pc = fixture.Entry(400).pc_address;
+  fixture.bytes[pc] ^= 1;  // Another tool edited the Tile16 table payload.
+  const auto layout =
+      rom::InspectLyraLayout(fixture.bytes.data(), fixture.bytes.size());
+  ASSERT_EQ(layout.presence, rom::LyraLayoutPresence::kValid) << layout.error;
+  EXPECT_EQ(layout.stale_crc_entry_ids, std::vector<uint16_t>{400});
+  EXPECT_FALSE(layout.descriptor_crc_stale);
+
+  Rom loaded;
+  ASSERT_TRUE(loaded.LoadFromData(fixture.bytes).ok());
+  ASSERT_TRUE(loaded.CheckLayoutSaveable().ok());
+  const auto target = yaze::test::UniqueTempPath("lyra_stale_crc", ".sfc");
+  ASSERT_TRUE(loaded.SaveToFile({.filename = target.string()}).ok());
+  const auto written = ReadBytes(target);
+  std::filesystem::remove(target);
+  ASSERT_EQ(written.size(), fixture.bytes.size());
+  EXPECT_EQ(written[pc], fixture.bytes[pc]);
+  const auto resealed = rom::InspectLyraLayout(written.data(), written.size());
+  ASSERT_EQ(resealed.presence, rom::LyraLayoutPresence::kValid)
+      << resealed.error;
+  EXPECT_FALSE(resealed.has_stale_crcs());
+  auto report = rom::CheckLyraLayoutCrcs(written.data(), written.size());
+  ASSERT_TRUE(report.ok()) << report.status();
+  EXPECT_FALSE(report->stale());
 }
 
 TEST(LyraLayoutDescriptorTest, NativeTerrainPlannerUsesCompleteDirectory) {
