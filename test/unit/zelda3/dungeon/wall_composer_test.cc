@@ -72,14 +72,25 @@ TEST(WallComposer, RejectsBadGeometry) {
                       {22, 26},
                       {10, 26}}};
   EXPECT_FALSE(ComposeDungeonWalls(narrow, {}).ok());
-  auto reversed = Stairwell();
-  std::reverse(reversed.vertices.begin(), reversed.vertices.end());
-  EXPECT_FALSE(ComposeDungeonWalls(reversed, {}).ok());
   EXPECT_FALSE(ComposeDungeonWalls({{{2, 2}, {12, 2}}, false}, {}).ok());
   EXPECT_FALSE(ComposeDungeonWalls({{{8, 12}, {15, 12}}, false}, {}).ok());
   EXPECT_FALSE(ComposeDungeonWalls(
                    {{{8, 8}, {8, 18}, {12, 18}, {12, 14}, {6, 14}}, false}, {})
                    .ok());
+}
+TEST(WallComposer, ClosedFloorSupportsBothWindingDirections) {
+  auto wall = Stairwell();
+  auto clockwise = ComposeDungeonWalls(wall, {});
+  std::reverse(wall.vertices.begin() + 1, wall.vertices.end());
+  auto reversed = ComposeDungeonWalls(wall, {});
+  ASSERT_TRUE(clockwise.ok());
+  ASSERT_TRUE(reversed.ok());
+  ASSERT_EQ(clockwise->size(), reversed->size());
+  for (size_t i = 0; i < clockwise->size(); ++i) {
+    EXPECT_EQ((*clockwise)[i].id, (*reversed)[i].id);
+    EXPECT_EQ((*clockwise)[i].bounds.x, (*reversed)[i].bounds.x);
+    EXPECT_EQ((*clockwise)[i].bounds.y, (*reversed)[i].bounds.y);
+  }
 }
 }  // namespace
 }  // namespace yaze::zelda3

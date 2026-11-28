@@ -37,7 +37,7 @@ int FaceId(const Edge& e, bool lower) {
 
 absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(
     const WallOutline& outline, const std::vector<WallObstacle>& obstacles) {
-  const auto& points = outline.vertices;
+  auto points = outline.vertices;
   if (points.size() < (outline.closed ? 4 : 2) || points.size() > 4096 ||
       outline.object_list < 0 || outline.object_list > 2) {
     return absl::InvalidArgumentError(
@@ -48,9 +48,17 @@ absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(
       return At(p.x, p.y, "floor vertex outside 64 by 64 room");
   }
 
+  if (outline.closed) {
+    int twice_area = 0;
+    for (size_t i = 0; i < points.size(); ++i) {
+      const auto a = points[i], b = points[(i + 1) % points.size()];
+      twice_area += a.x * b.y - b.x * a.y;
+    }
+    if (twice_area < 0)
+      std::reverse(points.begin() + 1, points.end());
+  }
   std::vector<Edge> edges;
   std::set<std::pair<int, int>> visited;
-  int twice_area = 0;
   for (size_t i = 0; i < points.size() - (outline.closed ? 0 : 1); ++i) {
     auto a = points[i], b = points[(i + 1) % points.size()];
     const int vx = b.x - a.x, vy = b.y - a.y;
@@ -65,11 +73,7 @@ absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(
         return At(x, y, "outline intersects itself");
     }
     edges.push_back(e);
-    twice_area += a.x * b.y - b.x * a.y;
   }
-  if (outline.closed && twice_area <= 0)
-    return absl::InvalidArgumentError(
-        "Trace the closed floor boundary clockwise in screen coordinates");
   if (!outline.closed && visited.contains({points.back().x, points.back().y}))
     return At(points.back().x, points.back().y,
               "open endpoint touches its own wall");

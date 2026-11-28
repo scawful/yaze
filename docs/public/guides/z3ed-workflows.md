@@ -22,7 +22,7 @@ This guide demonstrates practical workflows using z3ed CLI for common ROM hackin
 
 `dungeon-compose-walls` emits a version-1 native object plan on standard
 output. Give it Tile8 coordinates along the inside of the wall. Trace a
-closed floor clockwise. For an open wall, add `--open` and keep the
+closed floor in either direction. For an open wall, add `--open` and keep the
 walkable side on your right. Wall faces occupy the four tiles outside the
 edge. The composer fits native corners and splits long straight sections
 according to the chosen family's size encoding. Give a concave turn four
