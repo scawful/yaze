@@ -1,18 +1,101 @@
 # Release Notes
 
-## Unreleased development
+## v0.9.0
 
-Current development includes gameplay-area authoring, 192-map navigation,
-later Tile16 Undo/save integration, and image-import/palette-selector work.
-These are not retroactive additions to the published downloads. The
-[release/source matrix](../internal/status.md#lyra-source-and-qualification-boundaries)
-names the exact public, mainline and private sources and their remaining checks.
+**Type:** Desktop editor release
+
+**Status:** In preparation. Not tagged; the candidate SHA, Release run and
+platform checks will be recorded here before publication.
+
+Yaze 0.9.0 packages the editor work since 0.8.0: a reorganized editor shell,
+faster Tile16 and overworld authoring, dungeon authoring tools, a graphics
+workbench, a reworked message editor and many new guarded `z3ed` commands.
+Several features target ZSCustomOverworld or yaze-expanded ROMs (such as
+Oracle of Secrets) and are labeled experimental below.
+
+### Highlights
+
+- **Editor shell:** editors share one frame with responsive chrome, pop-out
+  and dock-back windows, layout presets and focused project views. Notes and
+  arrows can be drawn on rooms, maps and graphics sheets. The status bar shows
+  the build identity. Inter is the default UI font and JetBrains Mono the code
+  font.
+- **Overworld and Tile16:** the unified canvas edits across worlds and can
+  hide worlds. Tile16 ranges copy and paste with Undo; slots can be cloned,
+  classified by map/overlay use and filtered to unused ones. Shape Presets
+  paint multi-tile stamps. A Tile16 reference inspector, bird drop-off and
+  entrance-name overlays, live sheet/area palette editing from context menus,
+  and ZScream-compatible entrance, exit and room-header fields are added.
+- **Dungeon:** an explorer with room document tabs and an authoring inspector,
+  room graphics upgrades, named room-state previews, and audits for paths,
+  minecart tracks and room design.
+- **Graphics and sprites:** a Graphics Workbench with drag-and-drop from the
+  Sheet Browser into the Tile16 editor, a 4bpp asset browser, a target-palette
+  quantizer, a stamp slicer and palette presets. A Sprite Directory with notes
+  and ROM properties, and a ZSPR studio.
+- **Messages:** a Writer layout with a separate Message Preview window,
+  Dialogue Review, a message usage index, clipboard copy/paste, **New message**
+  for ROMs with an expanded message bank, a custom charmap, a 2bpp font studio
+  and a side-by-side translation workspace.
+- **z3ed:** new dry-run-by-default writers with expected-value guards, backup
+  and reload checks (chest tables, doors, pot items, object plans, overworld
+  tile batches and Tile16 definitions), and read-only audits and renderers
+  (`overworld-walk`, `overworld-board`, `overworld-tile16-refs`,
+  `dungeon-path-audit`, `dungeon-design-audit`, `sprite-render`,
+  `oracle-doctor`, `graphics-doctor --headroom` and others).
+
+### Experimental
+
+These ship in the package but are not release-qualified. Use copies.
+
+- Native special-overworld maps `$A0-$BF` (OOSOW192 directory), page-local
+  Tile16 (revision 5, off unless `YAZE_EXPERIMENTAL_PAGE_TILE16=1`) and the
+  OOST per-world Tile16 bank switcher.
+- Dungeon wall kits (WKPM/WSR1/WSR2) and Wall-Kit Studio, the New Custom Object
+  wizard, expanded objects and doors (OOSO/OOSD), Eon Abyss GBC view and stream
+  auto-relocation.
+- Source-bound graphics sheets, graphics sheet relocation, and dungeon pause-map
+  Tile16 saves (behind their Save Scope settings).
+- Review Boards, Planning Ops, Agent Desk, play checkpoints and AI harness
+  profiles.
+
+### Not in release packages
+
+The HTTP gateway, live sync, editor-control RPC, the iOS Companion and local
+self-update are developer tools. They are compiled out of, or not built for,
+the downloaded packages.
+
+### Upgrading from 0.8.0
+
+- **Font.** Inter is the new default UI font. Choose another in Settings if
+  you prefer the old look.
+- **Startup.** Yaze reopens the last project unless **Restore last session**
+  is off in Settings.
+- **`z3ed overworld-tile16-swap --write`** now keeps a backup, re-reads the
+  written file, and refuses an Oracle project checkout unless
+  `--allow-project-rom` is passed.
+- **Special-overworld CRCs.** A native OOSOW192 ROM edited by another tool
+  (ZScream, asar, a hex editor) now loads with a warning instead of being
+  refused. Saving recomputes the stale CRCs. Changed code or reader-binding
+  entries (300/301) are still refused.
+- **Expanded `$F7` objects.** Rooms decode five-byte `$F7` records only when
+  the ROM carries the OOSO table. Other ROMs keep vanilla object `$F7`.
+- **Project file writes.** ZSPR "Import into Form", palette files and the
+  dungeon-map GFX BIN are replaced atomically and keep a `.bak` copy of the
+  previous file.
+
+### Scope and remaining limits
+
+Use copies of ROMs and projects. The Dungeon completion gates (DA-1 to DA-5)
+remain open. Title-screen and overworld pause-map saves remain disabled. The
+Windows interactive Save As check (issue #107) and native platform checks are
+recorded in the release validation record.
 
 ## v0.8.0
 
 **Type:** Desktop editor release
 
-**Status:** Release candidate; package and native validation are recorded before publication.
+**Status:** Released 2026-11-03.
 
 Yaze 0.8.0 brings the Dungeon Workbench, shared editing history, graphics import
 and safer ROM/project saves to Linux, macOS and Windows. It packages the editor
@@ -70,7 +153,7 @@ existing project or script.
 
 **Type:** Experimental prerelease candidate
 
-**Status:** In preparation; packages and release validation are pending.
+**Status:** Not published; superseded by v0.8.0.
 
 This candidate covers development after v0.8.0-exp.1. Test with copies of
 your ROMs and projects. The final package contents and validation depend on
