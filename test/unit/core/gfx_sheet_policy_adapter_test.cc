@@ -357,6 +357,28 @@ TEST(GfxSheetPolicyAdapterTest, BuildsPcPolicyWithManifestWriteCheck) {
       << blocked;
 }
 
+TEST(GfxSheetPolicyAdapterTest, OnlyMirrorSynchronizationCanTouchLegacyRows) {
+  for (bool extra_owner : {false, true}) {
+    std::string json = R"({"manifest_version":3,
+      "owned_banks":{"banks":[{"bank":"0x23","bank_start":"0x238000",
+        "bank_end":"0x23FFFF","ownership":"shared"}]},
+      "protected_regions":{"regions":[{"start":"0x23FC00","end":"0x248000",
+        "module":"Core/gfx_sheet_table.asm reservation"})";
+    if (extra_owner) {
+      json += R"(,{"start":"0x23FD0F","end":"0x23FD10","module":"other"})";
+    }
+    json += "]}}";
+    HackManifest manifest;
+    ASSERT_TRUE(manifest.LoadFromString(json).ok());
+    auto policy = BuildGfxSheetWritePolicy(manifest);
+    ASSERT_TRUE(policy.ok());
+    EXPECT_FALSE(policy->check_write(0x11FD0F, 0x11FD10).ok());
+    EXPECT_EQ(policy->check_mirror_byte(0x11FD0F).ok(), !extra_owner);
+    EXPECT_FALSE(policy->check_mirror_byte(0x11FDE0).ok());
+    EXPECT_FALSE(policy->check_mirror_byte(0x11FC10).ok());
+  }
+}
+
 TEST(GfxSheetPolicyAdapterTest, UnloadedManifestAllowsOnlyInPlaceWrites) {
   HackManifest manifest;
   auto policy = BuildGfxSheetWritePolicy(manifest);

@@ -182,6 +182,32 @@ absl::StatusOr<zelda3::GfxSheetWritePolicy> BuildGfxSheetWritePolicy(
         "Graphics write [0x%06X, 0x%06X) touches ASM-owned bytes: %s", begin,
         end, absl::StrJoin(parts, ", ")));
   };
+  // Core/gfx_sheet_table.asm copies these legacy rows from bank $00 when
+  // assembling the game. Only a proven authoring mirror may synchronize a
+  // byte within that reservation. All other protection remains effective.
+  policy.check_mirror_byte = [manifest_ptr,
+                              check = policy.check_write](uint32_t pc) {
+    auto status = check(pc, pc + 1);
+    if (status.ok())
+      return status;
+    const uint32_t snes = PcToSnes(pc) & 0x7FFFFF;
+    if (snes < 0x23FD00 || snes > 0x23FFDE ||
+        (snes & 0xFF) >= zelda3::kGfxSheetCount ||
+        manifest_ptr->GetBankOwnership(0x23) != AddressOwnership::kShared) {
+      return status;
+    }
+    bool found = false;
+    for (const auto& region : manifest_ptr->protected_regions()) {
+      if (region.start > snes || snes >= region.end)
+        continue;
+      if (region.module != "Core/gfx_sheet_table.asm reservation" ||
+          region.start != 0x23FC00 || region.end != 0x248000) {
+        return status;
+      }
+      found = true;
+    }
+    return found ? absl::OkStatus() : status;
+  };
   return policy;
 }
 
