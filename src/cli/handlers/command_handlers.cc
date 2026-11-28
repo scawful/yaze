@@ -206,6 +206,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonKeyBalanceCommandHandler>());
   handlers.push_back(std::make_unique<ProgressionAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonEncounterCensusCommandHandler>());
+  handlers.push_back(std::make_unique<SpriteSheetCatalogCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSpriteLoadAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGraphCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomGraphCommandHandler>());

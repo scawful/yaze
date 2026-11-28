@@ -21,6 +21,7 @@ set(YAZE_CLI_EDITOR_SHARED_SOURCES
   cli/handlers/game/dungeon_expanded_commands.cc
   cli/handlers/game/dungeon_find_commands.cc
   cli/handlers/game/dungeon_render_object_plan.cc
+  cli/handlers/game/sprite_sheet_catalog.cc
   cli/handlers/game/dungeon_sprite_audits.cc
   cli/handlers/game/oracle_doctor_commands.cc
   cli/handlers/game/overworld_inspect.cc
