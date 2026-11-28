@@ -925,5 +925,24 @@ TEST_F(RoomLayerManagerTest, GameStackingFollowsLayerRegisters) {
   EXPECT_TRUE(on_top.LowerTilemapWinsTies());
 }
 
+TEST_F(RoomLayerManagerTest,
+       DarkRoomMergeBakesHalfBrightnessIntoCompositeRgba) {
+  Room room(/*room_id=*/0, /*rom=*/nullptr);
+  PrepareColorMathRoom(room);
+  std::vector<SDL_Color> palette(256, {0, 0, 0, 255});
+  palette[33] = {200, 100, 50, 255};
+  room.bg1_buffer().bitmap().SetPalette(palette);
+  room.bg1_buffer().bitmap().UpdateSurfacePixels();
+  room.bg1_buffer().bitmap().mutable_data()[0] = 33;
+
+  manager_.ApplyLayerMerging(LayerMerge08);
+  const gfx::Bitmap& composite = room.GetCompositeBitmap(manager_);
+  const std::vector<uint8_t> rgba = composite.ToRgba();
+  ASSERT_GE(rgba.size(), 4u);
+  EXPECT_EQ(rgba[0], 100);  // 200 * 128 / 255 = 100
+  EXPECT_EQ(rgba[1], 50);   // 100 * 128 / 255 = 50
+  EXPECT_EQ(rgba[2], 25);   // 50 * 128 / 255 = 25
+}
+
 }  // namespace zelda3
 }  // namespace yaze

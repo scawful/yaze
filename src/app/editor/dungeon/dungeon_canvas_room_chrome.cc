@@ -1078,6 +1078,8 @@ void DungeonCanvasViewer::DrawCompactLayerToggles(int room_id) {
     ImGui::EndPopup();
   }
   DrawRoomStateSwitcher(room_id);
+  ImGui::SameLine();
+  DrawDungeonAnimationControls(*this);
 }
 
 void DungeonCanvasViewer::DrawLayerControls(zelda3::Room& /*room*/,

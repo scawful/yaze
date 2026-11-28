@@ -23,10 +23,26 @@ struct WallKitTablePointer {
   bool operator==(const WallKitTablePointer&) const = default;
 };
 
+// Optional DFR1 replacement door / grand exit / spiral stair tile word frames.
+// Patterns are stored row-major; 0xFFFF means sample roomward floor tile.
+struct DoorFramePatternSet {
+  std::map<uint16_t, std::vector<uint16_t>> door_patterns;
+  std::vector<uint16_t> grand_exit_s;
+  std::vector<uint16_t> stair_up_n;
+  std::vector<uint16_t> stair_down_n;
+
+  bool empty() const {
+    return door_patterns.empty() && grand_exit_s.empty() &&
+           stair_up_n.empty() && stair_down_n.empty();
+  }
+
+  bool operator==(const DoorFramePatternSet&) const = default;
+};
+
 // Read-only runtime view resolved for a single dungeon room from a compiled
-// WKPM v1 (WSR1 / WSR2) wall-kit metadata block or project wall-kit profile.
-// Never write these resolved overrides back into room headers, object caches, or
-// source files.
+// WKPM v1 (WSR1 / WSR2 / WSR3) wall-kit metadata block or project wall-kit
+// profile. Never write these resolved overrides back into room headers,
+// object caches, or source files.
 struct WallKitRoomProfile {
   struct SheetWindowRemap {
     uint8_t target_sheet = 0;
@@ -44,18 +60,20 @@ struct WallKitRoomProfile {
   std::map<uint16_t, std::vector<uint8_t>> sheet_overrides;
   std::map<uint16_t, SheetWindowRemap> sheet_window_remaps;
   std::vector<uint16_t> expanded_palette_words;
+  std::optional<DoorFramePatternSet> door_frames;
 
   bool operator==(const WallKitRoomProfile&) const = default;
 };
 
-// Parsed header and validated table pointers for a compiled WKPM v1 (WSR1 or
-// WSR2) dungeon wall-kit render metadata block embedded in a LoROM image.
+// Parsed header and validated table pointers for a compiled WKPM v1 (WSR1, WSR2,
+// or WSR3) dungeon wall-kit render metadata block embedded in a LoROM image.
 struct DungeonWallKitMetadata {
   static constexpr uint8_t kSupportedVersion = 1;
   static constexpr size_t kDispatchPc = 0x6636;
   static constexpr size_t kHeaderBytes = 10;        // BRA +8, "WKPM", ver, dl
   static constexpr size_t kDescriptorBytes = 40;    // "WSR1", u16, 4*u8, 10*dl
   static constexpr size_t kDescriptorBytesV2 = 55;  // WSR1 + 3*u8 + 4*dl
+  static constexpr size_t kDescriptorBytesV3 = 63;  // WSR2 + 2*u8 + 2*dl
   static constexpr size_t kSub1ClassCount = 0xF8;
   static constexpr size_t kSub2ClassCount = 0x40;
   static constexpr size_t kKitHighMaskBytes = 64;
@@ -65,12 +83,18 @@ struct DungeonWallKitMetadata {
   static constexpr size_t kExpandedPaletteEntryBytes = 4;
   static constexpr size_t kExpandedPaletteWordCount = 90;
   static constexpr size_t kExpandedPaletteBytes = kExpandedPaletteWordCount * 2;
+  static constexpr size_t kSyncStreamEntryBytes = 5;
+  static constexpr size_t kDoorFrameStyleEntryBytes = 13;
+  static constexpr size_t kDoorPatternWords = 24;
+  static constexpr size_t kGrandExitPatternWords = 60;
+  static constexpr size_t kStairPatternWords = 24;
+  static constexpr size_t kMaxDoorPatternLookupEntries = 128;
   static constexpr size_t kSheet3bppBytes = 0x600;
   static constexpr size_t kSheet8bppBytes = 0x1000;
   static constexpr uint8_t kMaxWindowWorldCount = 4;
   static constexpr uint8_t kNoOverride = 0xFF;
   static constexpr uint8_t kMaxPaletteOffset = 0x26;
-  static constexpr uint16_t kMaxRoomCount = 0x140;
+  static constexpr uint16_t kMaxRoomCount = 0x150;
   static constexpr uint8_t kMaxClassCount = 128;
   static constexpr uint8_t kMaxProfileCount = 128;
   static constexpr uint16_t kMaxWordSpanBytes = 30;  // 16-word WRAM window
@@ -88,6 +112,8 @@ struct DungeonWallKitMetadata {
   uint8_t row_remap_count = 0;
   uint8_t sync_remap_count = 0;
   uint8_t expanded_palette_count = 0;
+  uint8_t sync_stream_count = 0;
+  uint8_t door_frame_style_count = 0;
 
   // All 10 WSR1 24-bit LoROM -> PC table pointers.
   WallKitTablePointer room_profile;
@@ -106,6 +132,10 @@ struct DungeonWallKitMetadata {
   WallKitTablePointer row_remap_table;
   WallKitTablePointer sync_remap_table;
   WallKitTablePointer expanded_palette_table;
+
+  // Additional WSR3 24-bit LoROM -> PC table pointers (zero in WSR1/WSR2).
+  WallKitTablePointer sync_stream_table;
+  WallKitTablePointer door_frame_style_table;
 
   // Returns the 1-based wall-kit profile ID for `room_id`, or 0 for vanilla.
   absl::StatusOr<uint8_t> EffectiveProfileId(const Rom& rom, int room_id) const;

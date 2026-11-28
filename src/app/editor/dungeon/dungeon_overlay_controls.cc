@@ -1,10 +1,13 @@
 #include "app/editor/dungeon/dungeon_overlay_controls.h"
 
 #include <array>
+#include <cstdio>
 #include <stdexcept>
 
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 
@@ -73,6 +76,45 @@ void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
     viewer.SetSpritesVisible(sprites);
 }
 
+void DrawDungeonAnimationControls(DungeonCanvasViewer& viewer) {
+  gui::IdScope anim_scope("DungeonAnimTiles");
+  gui::AutoWidgetScope scope("Dungeon/AnimTiles");
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const bool playing = viewer.animate_tiles();
+  const char* play_label =
+      playing ? ICON_MD_PAUSE "##AnimPlay" : ICON_MD_PLAY_ARROW "##AnimPlay";
+  if (ImGui::SmallButton(play_label)) {
+    viewer.SetAnimateTiles(!playing);
+  }
+  gui::AutoRegisterLastItem(
+      "button", "anim_play_pause",
+      playing ? "Pause animated tiles" : "Play animated tiles");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", playing ? tr("Pause animated tiles")
+                                    : tr("Play animated tiles (0/1/2)"));
+  }
+  const int current_frame = viewer.manual_anim_frame();
+  for (int frame = 0; frame < 3; ++frame) {
+    ImGui::SameLine(0.0f, 2.0f);
+    char label[16];
+    std::snprintf(label, sizeof(label), "%d##AnimF%d", frame, frame);
+    const bool active = current_frame == frame;
+    gui::StyleColorGuard tint(
+        ImGuiCol_Button,
+        active ? gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.40f))
+               : ImGui::GetStyleColorVec4(ImGuiCol_Button));
+    if (ImGui::SmallButton(label)) {
+      viewer.SetAnimatedFramePreview(frame);
+    }
+    char reg[16];
+    std::snprintf(reg, sizeof(reg), "Anim %d", frame);
+    gui::AutoRegisterLastItem("button", reg);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Preview animated tile frame %d"), frame);
+    }
+  }
+}
+
 void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {
   gui::AutoWidgetScope scope("Dungeon/ViewOptions");
   for (const auto& spec : GetDungeonOverlayControlSpecs()) {
@@ -89,6 +131,8 @@ void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {
   bool water_classes = viewer.show_water_class_overlay();
   if (ImGui::Checkbox(tr("Water classes"), &water_classes))
     viewer.set_show_water_class_overlay(water_classes);
+  ImGui::SeparatorText(tr("Animated Tiles"));
+  DrawDungeonAnimationControls(viewer);
 }
 
 bool GetDungeonOverlayControlEnabled(const DungeonCanvasViewer& viewer,

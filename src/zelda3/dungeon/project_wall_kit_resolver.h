@@ -84,6 +84,7 @@ class ProjectWallKitResolver {
     std::map<uint16_t, WallKitRoomProfile::SheetWindowRemap>
         sheet_window_remaps;
     std::optional<PaletteSpec> palette_spec;
+    std::optional<DoorFramePatternSet> door_frames;
   };
 
   absl::StatusOr<const CachedProfileAssets*> LoadProfileAssets(

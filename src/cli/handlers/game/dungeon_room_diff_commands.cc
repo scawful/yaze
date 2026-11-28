@@ -34,7 +34,9 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/object_parser.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -159,8 +161,15 @@ class RoomArtLoader {
   // graphics_entrance: the regular entrance whose main graphics every room is
   // drawn with (dungeon-render --graphics-entrance). Unset: each ROM's own
   // default for the room.
-  RoomArtLoader(Rom* rom, std::optional<int> graphics_entrance)
-      : rom_(rom), graphics_entrance_(graphics_entrance) {}
+  RoomArtLoader(Rom* rom, std::optional<int> graphics_entrance,
+                int animated_frame = 0,
+                const project::YazeProject* project = nullptr,
+                bool use_project_wall_kits = true)
+      : rom_(rom),
+        graphics_entrance_(graphics_entrance),
+        animated_frame_(animated_frame),
+        project_(project),
+        use_project_wall_kits_(use_project_wall_kits) {}
 
   RoomArtSnapshot Load(int room_id, const std::vector<int>& object_ids) {
     RoomArtSnapshot art;
@@ -190,6 +199,43 @@ class RoomArtLoader {
     // The same steps dungeon-render takes before it encodes the image.
     zelda3::Room room = zelda3::LoadRoomFromRom(rom_, room_id);
     room.SetGameData(game_data_.get());
+    room.SetAnimatedFrame(animated_frame_);
+    if (use_project_wall_kits_ && project_ != nullptr &&
+        !project_->code_folder.empty()) {
+      auto compiled_meta = zelda3::LoadWallKitMetadata(*rom_);
+      if (!compiled_meta.ok()) {
+        art.render_error = std::string(compiled_meta.status().message());
+        return art;
+      }
+      if (!compiled_meta->has_value()) {
+        if (!project_resolver_tried_) {
+          project_resolver_tried_ = true;
+          const auto code_folder =
+              project_->GetAbsolutePath(project_->code_folder);
+          auto resolver_or =
+              zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder);
+          if (resolver_or.ok()) {
+            project_resolver_ = std::move(*resolver_or);
+          } else {
+            project_resolver_error_ =
+                std::string(resolver_or.status().message());
+          }
+        }
+        if (!project_resolver_error_.empty()) {
+          art.render_error = project_resolver_error_;
+          return art;
+        }
+        if (project_resolver_.has_value() &&
+            project_resolver_->HasRoom(room_id)) {
+          auto fallback_or = project_resolver_->ResolveForRoom(room_id, *rom_);
+          if (!fallback_or.ok()) {
+            art.render_error = std::string(fallback_or.status().message());
+            return art;
+          }
+          room.SetProjectWallProfileFallback(std::move(*fallback_or));
+        }
+      }
+    }
     if (graphics_entrance_.has_value()) {
       const zelda3::RoomEntrance entrance(
           rom_, static_cast<uint8_t>(*graphics_entrance_), false);
@@ -296,6 +342,12 @@ class RoomArtLoader {
 
   Rom* rom_;
   std::optional<int> graphics_entrance_;
+  int animated_frame_ = 0;
+  const project::YazeProject* project_ = nullptr;
+  bool use_project_wall_kits_ = true;
+  bool project_resolver_tried_ = false;
+  std::optional<zelda3::ProjectWallKitResolver> project_resolver_;
+  std::string project_resolver_error_;
   bool tried_ = false;
   std::unique_ptr<zelda3::GameData> game_data_;
   std::string game_data_error_;
@@ -703,6 +755,24 @@ absl::StatusOr<std::optional<int>> ParseGraphicsEntrance(
     return absl::OutOfRangeError("Regular dungeon entrance ID is out of range");
   }
   return std::optional<int>(entrance_id);
+}
+
+absl::StatusOr<int> ParseOptionalAnimatedFrame(
+    const resources::ArgumentParser& parser) {
+  constexpr char kOption[] = "animated-frame";
+  if (!parser.GetString(kOption).has_value()) {
+    if (parser.HasFlag(kOption)) {
+      return absl::InvalidArgumentError(
+          "--animated-frame requires an integer frame index (0, 1, or 2)");
+    }
+    return 0;
+  }
+  ASSIGN_OR_RETURN(const int frame, parser.GetInt(kOption));
+  if (frame < 0 || frame >= 3) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Invalid --animated-frame value %d (expected 0, 1, or 2)", frame));
+  }
+  return frame;
 }
 
 }  // namespace
@@ -1419,6 +1489,7 @@ absl::Status DungeonRoomDiffCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError("Missing required --baseline argument");
   }
   RETURN_IF_ERROR(ParseGraphicsEntrance(parser).status());
+  RETURN_IF_ERROR(ParseOptionalAnimatedFrame(parser).status());
   const int selectors = (parser.GetString("room").has_value() ? 1 : 0) +
                         (parser.GetString("rooms").has_value() ? 1 : 0) +
                         (parser.HasFlag("all") ? 1 : 0);
@@ -1497,8 +1568,13 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
   // room data diff: loading game data may expand the in-memory ROM.
   ASSIGN_OR_RETURN(const std::optional<int> graphics_entrance,
                    ParseGraphicsEntrance(parser));
-  RoomArtLoader baseline_art(&baseline, graphics_entrance);
-  RoomArtLoader rom_art(rom, graphics_entrance);
+  ASSIGN_OR_RETURN(const int animated_frame,
+                   ParseOptionalAnimatedFrame(parser));
+  const bool use_project_wall_kits = !parser.HasFlag("no-project-wall-kits");
+  RoomArtLoader baseline_art(&baseline, graphics_entrance, animated_frame,
+                             project_, use_project_wall_kits);
+  RoomArtLoader rom_art(rom, graphics_entrance, animated_frame, project_,
+                        use_project_wall_kits);
   std::vector<std::string> render_not_compared;
   std::string first_render_note;
   for (size_t index = 0; index < room_ids.size(); ++index) {
@@ -1639,6 +1715,24 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
   }
   formatter.AddRawText(text);
   return absl::OkStatus();
+}
+
+absl::StatusOr<int> ParseOptionalAnimatedFrame(
+    const resources::ArgumentParser& parser) {
+  constexpr char kOption[] = "animated-frame";
+  if (!parser.GetString(kOption).has_value()) {
+    if (parser.HasFlag(kOption)) {
+      return absl::InvalidArgumentError(
+          "--animated-frame requires an integer frame index (0, 1, or 2)");
+    }
+    return 0;
+  }
+  ASSIGN_OR_RETURN(const int frame, parser.GetInt(kOption));
+  if (frame < 0 || frame >= 3) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Invalid --animated-frame value %d (expected 0, 1, or 2)", frame));
+  }
+  return frame;
 }
 
 }  // namespace yaze::cli::handlers

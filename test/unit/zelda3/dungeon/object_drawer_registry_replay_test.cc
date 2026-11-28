@@ -6887,5 +6887,78 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(bg1.GetTileAt(27, 15), 0x0320);
 }
 
+TEST(ObjectDrawerRegistryReplayTest,
+     Dfr1OverridesDoorGrandExitAndSpiralStairsWithFloorSampling) {
+  ScopedCustomObjectsFlag disable_custom(false);
+  std::vector<uint8_t> data(2 * 1024 * 1024, 0);
+  InstallDoorSurroundPolicy(data);
+  // North NormalDoor offset ($4D9E + 0) -> $1000, FancyDungeonExit ($2656) -> 80 words.
+  WriteWord(data, 0x4D9E, 0x1000);
+  WriteDoorObjectDataWords(data, 0x1000, 0x0300, 12);
+  WriteDoorObjectDataWords(data, 0x2656, 0x0310, 80);
+  // Object 0x138 (SpiralStairsGoingUpUpper) uses kRoomObjectTileAddress (0x1B52).
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  auto graphics = MakeOpaqueDoorGfx();
+
+  DoorFramePatternSet df;
+  std::vector<uint16_t> door_pat(24, 0x2801);
+  door_pat[0] = 0x2800;
+  door_pat[20] = 0xFFFF;  // Samples room floor +2 rows inside room.
+  door_pat[23] = 0x6800;
+  df.door_patterns[0x1000] = door_pat;
+  df.grand_exit_s.assign(60, 0x2900);
+  df.grand_exit_s[0] = 0x2901;
+  df.grand_exit_s[2] = 0xFFFF;
+  df.grand_exit_s[20] = 0xFFFF;  // Row 2, col 0 -> samples DFR1 row 0 at y-2.
+  df.stair_up_n.assign(24, 0x2A00);
+  df.stair_up_n[0] = 0x2A01;
+  df.stair_up_n[20] = 0xFFFF;
+
+  WallKitRoomProfile profile;
+  profile.profile_id = 1;
+  profile.door_frames = df;
+
+  ObjectDrawer drawer(&rom, 0x0CB, graphics.data());
+  drawer.SetCompiledWallProfileOverride(profile);
+
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512), layout_bg1(512, 512);
+  InitializeEmptyDoorBuffer(bg1);
+  InitializeEmptyDoorBuffer(bg2);
+  InitializeEmptyDoorBuffer(layout_bg1);
+
+  // North position 0: PositionToRenderTileCoords -> (14, 4).
+  // Floor sample for row 3 (y=7) reads y+2 = 9.
+  layout_bg1.SetTileAt(15, 9, 0x0042);
+  const ObjectDrawer::DoorDef north_door{DoorType::NormalDoor,
+                                         DoorDirection::North, 0};
+  drawer.DrawDoor(north_door, 0, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg1.GetTileAt(13, 4), 0x2800);
+  EXPECT_EQ(bg1.GetTileAt(15, 7), 0x0042);  // Sampled from layout_bg1(15, 9).
+  EXPECT_EQ(bg1.GetTileAt(18, 7), 0x6800);
+
+  // FancyDungeonExit at South pos 6: raw_tile_coords = (14, 58) -> origin (11, 56).
+  // Vanilla writes 10x8 starting at (11, 54) first, so EstateDoor_Stamp / StampDfr1Pattern
+  // reads bg1 (13, 54) == 0x0312 for row 0 col 2 and bg1 (11, 56) == 0x2901 for row 2 col 0.
+  layout_bg1.SetTileAt(13, 54, 0x0043);
+  const ObjectDrawer::DoorDef grand_exit{DoorType::FancyDungeonExit,
+                                         DoorDirection::South, 6};
+  drawer.DrawDoor(grand_exit, 1, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg1.GetTileAt(11, 56), 0x2901);
+  EXPECT_EQ(bg1.GetTileAt(13, 56), 0x0312);
+  EXPECT_EQ(bg1.GetTileAt(11, 58), 0x2901);
+
+  // Spiral stair object 0x138 at (20, 12) -> origin (19, 12), floor sample at y+2 = 17.
+  layout_bg1.SetTileAt(21, 17, 0x0044);
+  RoomObject stair(0x138, 20, 12, 0, 0);
+  gfx::PaletteGroup pal_group;
+  ASSERT_TRUE(
+      drawer
+          .DrawObject(stair, bg1, bg2, pal_group, nullptr, &layout_bg1, nullptr)
+          .ok());
+  EXPECT_EQ(bg1.GetTileAt(19, 12), 0x2A01);
+  EXPECT_EQ(bg1.GetTileAt(21, 15), 0x0044);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

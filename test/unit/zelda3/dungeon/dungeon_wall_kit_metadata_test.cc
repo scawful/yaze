@@ -1032,5 +1032,128 @@ TEST(DungeonWallKitMetadataTest,
   EXPECT_FALSE(LoadWallKitMetadata(bad_ptr_rom).ok());
 }
 
+TEST(DungeonWallKitMetadataTest,
+     DecodesWsr3SyncStreamsDoorFramesAndExpandedRoomCount) {
+  SyntheticWallKitLayout layout;
+  layout.room_count = 0x150;
+  std::vector<uint8_t> bytes = BuildSyntheticWallKitRom(layout);
+  PutSnesLe(bytes, layout.room_profile() + 0x14F, 2, 1);
+
+  // Upgrade descriptor in place from WSR1 (40 B) to WSR3 (63 B at $30:8600).
+  std::copy_n("WSR3", 4, bytes.begin() + LoRomPc(layout.descriptor()));
+  const uint32_t kSyncStylePtr = layout.addr(0x8900);
+  const uint32_t kRowRemapPtr = layout.addr(0x8910);
+  const uint32_t kSyncRemapPtr = layout.addr(0x8920);
+  const uint32_t kExpandedPalPtr = layout.addr(0x8930);
+  const uint32_t kSyncStreamPtr = layout.addr(0x8950);
+  const uint32_t kDoorFrameStylePtr = layout.addr(0x8970);
+  PutSnesLe(bytes, layout.descriptor() + 40, 0, 1);  // row_remap_count
+  PutSnesLe(bytes, layout.descriptor() + 41, 0, 1);  // sync_remap_count
+  PutSnesLe(bytes, layout.descriptor() + 42, 0, 1);  // expanded_palette_count
+  PutSnesLe(bytes, layout.descriptor() + 43, kSyncStylePtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 46, kRowRemapPtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 49, kSyncRemapPtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 52, kExpandedPalPtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 55, 1, 1);  // sync_stream_count
+  PutSnesLe(bytes, layout.descriptor() + 56, 1, 1);  // door_frame_style_count
+  PutSnesLe(bytes, layout.descriptor() + 57, kSyncStreamPtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 60, kDoorFrameStylePtr, 3);
+
+  PutSnesLe(bytes, kSyncStylePtr + 0, 0x00, 1);
+  PutSnesLe(bytes, kSyncStylePtr + 1, 0x8B, 1);
+
+  // Sync stream for $8B, animated sheet $5D at $32:8000.
+  std::vector<uint8_t> anim_3bpp(0x600);
+  for (size_t i = 0; i < anim_3bpp.size(); ++i) {
+    anim_3bpp[i] = static_cast<uint8_t>((i * 29 + 3) & 0xFF);
+  }
+  int packed_size = 0;
+  auto packed = gfx::HyruleMagicCompress(
+      anim_3bpp.data(), static_cast<int>(anim_3bpp.size()), &packed_size, 0);
+  ASSERT_GT(packed_size, 0);
+  packed.resize(static_cast<size_t>(packed_size));
+  const uint32_t kAnimStreamSnes = 0x328000;
+  std::copy(packed.begin(), packed.end(),
+            bytes.begin() + LoRomPc(kAnimStreamSnes));
+  PutSnesLe(bytes, kSyncStreamPtr + 0, 0x8B, 1);
+  PutSnesLe(bytes, kSyncStreamPtr + 1, 0x5D, 1);
+  PutSnesLe(bytes, kSyncStreamPtr + 2, kAnimStreamSnes, 3);
+
+  // DFR1 style entry for $8B in bank $33 (+ $00 terminator).
+  const uint32_t kLookupSnes = 0x338000;
+  const uint32_t kDoorPatSnes = 0x338100;
+  const uint32_t kGrandExitSnes = 0x338200;
+  const uint32_t kStairUpSnes = 0x338300;
+  const uint32_t kStairDownSnes = 0x338400;
+  PutSnesLe(bytes, kDoorFrameStylePtr + 0, 0x8B, 1);
+  PutSnesLe(bytes, kDoorFrameStylePtr + 1, kLookupSnes, 3);
+  PutSnesLe(bytes, kDoorFrameStylePtr + 4, kGrandExitSnes, 3);
+  PutSnesLe(bytes, kDoorFrameStylePtr + 7, kStairUpSnes, 3);
+  PutSnesLe(bytes, kDoorFrameStylePtr + 10, kStairDownSnes, 3);
+  PutSnesLe(bytes, kDoorFrameStylePtr + 13, 0x00, 1);
+
+  PutSnesLe(bytes, kLookupSnes + 0, 0x2716, 2);
+  PutSnesLe(bytes, kLookupSnes + 2, kDoorPatSnes & 0xFFFFu, 2);
+  PutSnesLe(bytes, kLookupSnes + 4, 0xFFFF, 2);
+  for (size_t w = 0; w < DungeonWallKitMetadata::kDoorPatternWords; ++w) {
+    PutSnesLe(bytes, kDoorPatSnes + static_cast<uint32_t>(w * 2),
+              static_cast<uint32_t>(w == 20 ? 0xFFFF : 0x2800 + w), 2);
+  }
+  for (size_t w = 0; w < DungeonWallKitMetadata::kGrandExitPatternWords; ++w) {
+    PutSnesLe(bytes, kGrandExitSnes + static_cast<uint32_t>(w * 2),
+              static_cast<uint32_t>(0x3100 + w), 2);
+  }
+  for (size_t w = 0; w < DungeonWallKitMetadata::kStairPatternWords; ++w) {
+    PutSnesLe(bytes, kStairUpSnes + static_cast<uint32_t>(w * 2),
+              static_cast<uint32_t>(0x3200 + w), 2);
+    PutSnesLe(bytes, kStairDownSnes + static_cast<uint32_t>(w * 2),
+              static_cast<uint32_t>(0x3300 + w), 2);
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto meta_or = LoadWallKitMetadata(rom);
+  ASSERT_TRUE(meta_or.ok()) << meta_or.status();
+  ASSERT_TRUE(meta_or->has_value());
+  EXPECT_EQ((*meta_or)->metadata_version, 3);
+  EXPECT_EQ((*meta_or)->room_count, 0x150);
+  EXPECT_EQ((*meta_or)->sync_stream_count, 1);
+  EXPECT_EQ((*meta_or)->door_frame_style_count, 1);
+
+  auto resolved = (*meta_or)->ResolveRoom(rom, 0x014F);
+  ASSERT_TRUE(resolved.ok()) << resolved.status();
+  ASSERT_TRUE(resolved->has_value());
+  EXPECT_EQ((*resolved)->sync_style, 0x8B);
+
+  auto expected_anim = gfx::SnesTo8bppSheet(
+      std::span<const uint8_t>(anim_3bpp.data(), anim_3bpp.size()), 3);
+  expected_anim.resize(0x1000, 0);
+  ASSERT_EQ((*resolved)->sheet_overrides.count(0x5D), 1u);
+  EXPECT_EQ((*resolved)->sheet_overrides.at(0x5D), expected_anim);
+
+  ASSERT_TRUE((*resolved)->door_frames.has_value());
+  ASSERT_EQ((*resolved)->door_frames->door_patterns.count(0x2716), 1u);
+  EXPECT_EQ((*resolved)->door_frames->door_patterns.at(0x2716).size(), 24u);
+  EXPECT_EQ((*resolved)->door_frames->door_patterns.at(0x2716)[0], 0x2800u);
+  EXPECT_EQ((*resolved)->door_frames->door_patterns.at(0x2716)[20], 0xFFFFu);
+  ASSERT_EQ((*resolved)->door_frames->grand_exit_s.size(), 60u);
+  EXPECT_EQ((*resolved)->door_frames->grand_exit_s[59], 0x313Bu);
+  ASSERT_EQ((*resolved)->door_frames->stair_up_n.size(), 24u);
+  EXPECT_EQ((*resolved)->door_frames->stair_up_n[0], 0x3200u);
+  ASSERT_EQ((*resolved)->door_frames->stair_down_n.size(), 24u);
+  EXPECT_EQ((*resolved)->door_frames->stair_down_n[23], 0x3317u);
+
+  // Unterminated door pattern lookup must fail closed.
+  std::vector<uint8_t> bad_lookup = bytes;
+  PutSnesLe(bad_lookup, kLookupSnes + 4, 0x0000, 2);
+  PutSnesLe(bad_lookup, kLookupSnes + 6, kDoorPatSnes & 0xFFFFu, 2);
+  Rom bad_lookup_rom;
+  ASSERT_TRUE(bad_lookup_rom.LoadFromData(bad_lookup).ok());
+  auto bad_meta = LoadWallKitMetadata(bad_lookup_rom);
+  ASSERT_TRUE(bad_meta.ok());
+  EXPECT_FALSE((*bad_meta)->ResolveRoom(bad_lookup_rom, 0x014F).ok());
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

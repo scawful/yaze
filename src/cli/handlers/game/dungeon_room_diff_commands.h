@@ -271,7 +271,8 @@ class DungeonRoomDiffCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-room-diff --baseline <before.sfc> [--room <hex id>] "
            "[--rooms <hex id,...>] [--all] [--emit-overlay <path.json>] "
-           "[--graphics-entrance <hex id>] "
+           "[--graphics-entrance <hex id>] [--animated-frame <0|1|2>] "
+           "[--project-context <project.yaze>] [--no-project-wall-kits] "
            "[--sprite-registry <path>] [--format <json|text>]";
   }
   std::string GetDefaultFormat() const override { return "text"; }

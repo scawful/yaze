@@ -266,6 +266,50 @@ TEST(ProjectWallKitResolverTest,
   EXPECT_FALSE(missing_kit->has_value());
 }
 
+TEST(ProjectWallKitResolverTest,
+     DecodesSyncStreams3bppAndJsonDoorFramesSafely) {
+  TempCodeFolder folder;
+  std::string raw_3bpp(DungeonWallKitMetadata::kSheet3bppBytes, '\0');
+  // Plane 0..2 byte 0 set to 0x80 -> top-left pixel in row 0 becomes palette color 7.
+  raw_3bpp[0] = '\x80';
+  raw_3bpp[1] = '\x80';
+  raw_3bpp[16] = '\x80';
+  folder.WriteFile("Data/graphics/editable/lava_anim.3bpp", raw_3bpp);
+  folder.WriteFile("Dungeons/Data/kits/lava_kit.kit.json", R"({
+    "kit": "lava_kit",
+    "sync_style": "0x8B",
+    "sync_streams": [
+      {"remap_from": "0x5D", "stream_file": "Data/graphics/editable/lava_anim.3bpp"}
+    ],
+    "door_frames": {
+      "pattern_lookup": "Oracle_CompiledSymbolOnly",
+      "stair_up_n": [
+        "0x2800", "0x2801", "0x2802", "0x2803", "0x2804", "0x2805",
+        "0x2806", "0x2807", "0x2808", "0x2809", "0x280A", "0x280B",
+        "0x280C", "0x280D", "0x280E", "0x280F", "0x2810", "0x2811",
+        "0x2812", "0x2813", "0xFFFF", "0xFFFF", "0x2816", "0x2817"
+      ]
+    }
+  })");
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+
+  auto resolver_or = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver_or.ok()) << resolver_or.status();
+  ASSERT_TRUE(resolver_or->has_value());
+  auto resolved = (*resolver_or)->ResolveForKit("lava_kit", rom);
+  ASSERT_TRUE(resolved.ok()) << resolved.status();
+  ASSERT_TRUE(resolved->has_value());
+  EXPECT_EQ((*resolved)->sync_style, 0x8B);
+  ASSERT_EQ((*resolved)->sheet_overrides.count(0x5D), 1u);
+  EXPECT_EQ((*resolved)->sheet_overrides.at(0x5D).size(), 0x1000u);
+  EXPECT_EQ((*resolved)->sheet_overrides.at(0x5D)[0], 7);
+  ASSERT_TRUE((*resolved)->door_frames.has_value());
+  ASSERT_EQ((*resolved)->door_frames->stair_up_n.size(), 24u);
+  EXPECT_EQ((*resolved)->door_frames->stair_up_n[20], 0xFFFFu);
+}
+
 TEST(ProjectWallKitResolverTest, ScansStandaloneKitJsonWithoutManifest) {
   TempCodeFolder folder;
   folder.WriteFile("Dungeons/Data/kits/standalone.slot3.txt",

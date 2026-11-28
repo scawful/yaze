@@ -157,6 +157,17 @@ void DungeonCanvasViewer::PrepareRoomStateForCanvas(zelda3::Room& room,
   if (project_wall_kits_ != nullptr) {
     project_wall_kits_->ApplyToRoom(room);
   }
+  if (animate_tiles_ && ImGui::GetCurrentContext() != nullptr) {
+    constexpr float kAnimFrameSeconds = 1.0f / 6.0f;
+    anim_timer_seconds_ += std::max(0.0f, ImGui::GetIO().DeltaTime);
+    while (anim_timer_seconds_ >= kAnimFrameSeconds) {
+      anim_timer_seconds_ -= kAnimFrameSeconds;
+      manual_anim_frame_ = (manual_anim_frame_ + 1) % 3;
+    }
+  }
+  if (room.animated_frame() != manual_anim_frame_) {
+    room.SetAnimatedFrame(manual_anim_frame_);
+  }
   room.PrepareForRender(current_entrance_blockset_);
 
   if (rom_ && rom_->is_loaded()) {

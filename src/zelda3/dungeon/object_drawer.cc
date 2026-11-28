@@ -289,6 +289,57 @@ ObjectDrawer::ResolveActiveTilePatterns() const {
   return *patterns;
 }
 
+const DoorFramePatternSet* ObjectDrawer::ResolveDoorFrames() {
+  if (!compiled_profile_loaded_ && rom_ && rom_->is_loaded()) {
+    compiled_profile_ = ReadCompiledWallProfile(*rom_, room_id_);
+    compiled_profile_loaded_ = true;
+  }
+  if (compiled_profile_.ok() && *compiled_profile_ &&
+      (*compiled_profile_)->door_frames.has_value()) {
+    return &*(*compiled_profile_)->door_frames;
+  }
+  return nullptr;
+}
+
+void ObjectDrawer::StampDfr1Pattern(gfx::BackgroundBuffer& target,
+                                    const gfx::BackgroundBuffer* layout_bg,
+                                    int origin_x, int origin_y, int width,
+                                    int height, int sample_dx, int sample_dy,
+                                    const std::vector<uint16_t>& words,
+                                    const RoomObject* trace_obj,
+                                    RoomObject::LayerType trace_layer) {
+  if (static_cast<int>(words.size()) != width * height) {
+    return;
+  }
+  auto read_floor_sample = [&](int sx, int sy) -> uint16_t {
+    if (!IsValidTilePosition(sx, sy)) {
+      return 0;
+    }
+    const uint16_t obj_word = target.GetTileAt(sx, sy);
+    if (obj_word != 0) {
+      return obj_word;
+    }
+    return layout_bg != nullptr ? layout_bg->GetTileAt(sx, sy) : 0;
+  };
+  if (trace_obj != nullptr) {
+    SetTraceContext(*trace_obj, trace_layer);
+  }
+  for (int dy = 0; dy < height; ++dy) {
+    for (int dx = 0; dx < width; ++dx) {
+      const int tx = origin_x + dx;
+      const int ty = origin_y + dy;
+      if (!IsValidTilePosition(tx, ty)) {
+        continue;
+      }
+      uint16_t word = words[static_cast<size_t>(dy * width + dx)];
+      if (word == 0xFFFFu) {
+        word = read_floor_sample(tx + sample_dx, ty + sample_dy);
+      }
+      WriteTile8(target, tx, ty, gfx::WordToTileInfo(word));
+    }
+  }
+}
+
 uint16_t ObjectDrawer::ReadObjectDataWord(
     int pc_addr, const DungeonTilePatterns* patterns) const {
   if (pc_addr < 0) {
@@ -633,6 +684,21 @@ absl::Status ObjectDrawer::DrawObject(
     for (const int tile_x : {object.x_ - 1, object.x_ + 4}) {
       PromoteTilePriorityOnOwners(priority_object_owner, priority_layout_owner,
                                   tile_x, object.y_);
+    }
+  }
+
+  if (is_upper_spiral) {
+    if (const DoorFramePatternSet* door_frames = ResolveDoorFrames()) {
+      const auto& stair_words =
+          routine_id == DrawRoutineIds::kSpiralStairsGoingUpUpper
+              ? door_frames->stair_up_n
+              : door_frames->stair_down_n;
+      if (stair_words.size() == DungeonWallKitMetadata::kStairPatternWords) {
+        StampDfr1Pattern(*dispatch_bg, registry_primary_layout_bg_,
+                         object.x_ - 1, object.y_, /*width=*/6, /*height=*/4,
+                         /*sample_dx=*/0, /*sample_dy=*/2, stair_words, &object,
+                         registry_primary_layer_);
+      }
     }
   }
 
@@ -2272,6 +2338,14 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
         draw_from_object_data_row_major(bg1, raw_tile_x - 3, raw_tile_y - 4,
                                         /*width=*/10, /*height=*/8,
                                         fancy_data_addr);
+        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
+            door_frames != nullptr &&
+            door_frames->grand_exit_s.size() ==
+                DungeonWallKitMetadata::kGrandExitPatternWords) {
+          StampDfr1Pattern(bg1, layout_bg1, raw_tile_x - 3, raw_tile_y - 2,
+                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
+                           /*sample_dy=*/-2, door_frames->grand_exit_s);
+        }
         return;
 
       case DoorType::FancyDungeonExitLower:
@@ -2286,10 +2360,27 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
                                         fancy_data_addr);
         // RoomDraw_NormalRangedDoors_South copies the final lower-layer row
         // back to the upper tilemap and forces high priority.
-        for (int dx = 0; dx < 10; ++dx) {
-          (void)draw_object_data_tile(
-              bg1, raw_tile_x - 3 + dx, raw_tile_y + 3, fancy_data_addr,
-              /*tile_idx=*/70 + dx, /*word_mask=*/0x2000);
+        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
+            door_frames != nullptr &&
+            door_frames->grand_exit_s.size() ==
+                DungeonWallKitMetadata::kGrandExitPatternWords) {
+          StampDfr1Pattern(bg2, layout_bg2, raw_tile_x - 3, raw_tile_y - 2,
+                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
+                           /*sample_dy=*/-2, door_frames->grand_exit_s);
+          for (int dx = 0; dx < 10; ++dx) {
+            const uint16_t word =
+                door_frames->grand_exit_s[static_cast<size_t>(50 + dx)];
+            if (word != 0xFFFFu) {
+              draw_tile_word(bg1, raw_tile_x - 3 + dx, raw_tile_y + 3,
+                             static_cast<uint16_t>(word | 0x2000u));
+            }
+          }
+        } else {
+          for (int dx = 0; dx < 10; ++dx) {
+            (void)draw_object_data_tile(
+                bg1, raw_tile_x - 3 + dx, raw_tile_y + 3, fancy_data_addr,
+                /*tile_idx=*/70 + dx, /*word_mask=*/0x2000);
+          }
         }
         return;
 
@@ -2371,9 +2462,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     }
   };
 
-  auto resolve_table_door_data = [&](DoorDirection render_direction,
-                                     uint16_t render_type,
-                                     int* tile_data_addr) -> bool {
+  auto resolve_table_door_data =
+      [&](DoorDirection render_direction, uint16_t render_type,
+          int* tile_data_addr, uint16_t* out_tile_offset = nullptr) -> bool {
     int offset_table_addr = 0;
     switch (render_direction) {
       case DoorDirection::North:
@@ -2402,6 +2493,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
     const uint16_t tile_offset =
         rom_data[table_entry_addr] | (rom_data[table_entry_addr + 1] << 8);
+    if (out_tile_offset != nullptr) {
+      *out_tile_offset = tile_offset;
+    }
     *tile_data_addr = kRoomDrawObjectDataBase + tile_offset;
     const auto dims = GetDoorDimensions(render_direction);
     const int data_size = dims.width_tiles * dims.height_tiles * 2;
@@ -2413,12 +2507,70 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     return true;
   };
 
+  auto maybe_stamp_dfr1_door =
+      [&](gfx::BackgroundBuffer& target, const gfx::BackgroundBuffer* layout_bg,
+          DoorDirection render_direction, int start_tile_x, int start_tile_y,
+          uint16_t tile_offset) {
+        const DoorFramePatternSet* door_frames = ResolveDoorFrames();
+        if (door_frames == nullptr) {
+          return;
+        }
+        const auto it = door_frames->door_patterns.find(tile_offset);
+        if (it == door_frames->door_patterns.end() ||
+            it->second.size() != DungeonWallKitMetadata::kDoorPatternWords) {
+          return;
+        }
+        int dfr_x = start_tile_x;
+        int dfr_y = start_tile_y;
+        int dfr_w = 6;
+        int dfr_h = 4;
+        int sample_dx = 0;
+        int sample_dy = 2;
+        switch (render_direction) {
+          case DoorDirection::North:
+            dfr_x = start_tile_x - 1;
+            dfr_y = start_tile_y;
+            dfr_w = 6;
+            dfr_h = 4;
+            sample_dx = 0;
+            sample_dy = 2;
+            break;
+          case DoorDirection::South:
+            dfr_x = start_tile_x - 1;
+            dfr_y = start_tile_y;
+            dfr_w = 6;
+            dfr_h = 4;
+            sample_dx = 0;
+            sample_dy = -2;
+            break;
+          case DoorDirection::West:
+            dfr_x = start_tile_x;
+            dfr_y = start_tile_y - 1;
+            dfr_w = 4;
+            dfr_h = 6;
+            sample_dx = 2;
+            sample_dy = 0;
+            break;
+          case DoorDirection::East:
+            dfr_x = start_tile_x - 1;
+            dfr_y = start_tile_y - 1;
+            dfr_w = 4;
+            dfr_h = 6;
+            sample_dx = -2;
+            sample_dy = 0;
+            break;
+        }
+        StampDfr1Pattern(target, layout_bg, dfr_x, dfr_y, dfr_w, dfr_h,
+                         sample_dx, sample_dy, it->second);
+      };
+
   auto draw_table_door = [&](gfx::BackgroundBuffer& target,
                              DoorDirection render_direction, int start_tile_x,
                              int start_tile_y, uint16_t render_type) -> bool {
     int tile_data_addr = 0;
-    if (!resolve_table_door_data(render_direction, render_type,
-                                 &tile_data_addr)) {
+    uint16_t tile_offset = 0;
+    if (!resolve_table_door_data(render_direction, render_type, &tile_data_addr,
+                                 &tile_offset)) {
       return false;
     }
 
@@ -2426,6 +2578,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     draw_from_object_data(target, start_tile_x, start_tile_y,
                           render_dims.width_tiles, render_dims.height_tiles,
                           tile_data_addr);
+    maybe_stamp_dfr1_door(target, (&target == &bg2) ? layout_bg2 : layout_bg1,
+                          render_direction, start_tile_x, start_tile_y,
+                          tile_offset);
     return true;
   };
 
@@ -2433,8 +2588,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
                                         int start_tile_x, int start_tile_y,
                                         uint16_t render_type) -> bool {
     int tile_data_addr = 0;
-    if (!resolve_table_door_data(render_direction, render_type,
-                                 &tile_data_addr)) {
+    uint16_t tile_offset = 0;
+    if (!resolve_table_door_data(render_direction, render_type, &tile_data_addr,
+                                 &tile_offset)) {
       return false;
     }
 
@@ -2466,6 +2622,8 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
         }
       }
     }
+    maybe_stamp_dfr1_door(bg1, layout_bg1, render_direction, start_tile_x,
+                          start_tile_y, tile_offset);
     return true;
   };
 

@@ -134,6 +134,13 @@ absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
                              &metadata.descriptor)) {
       return MalformedDescriptorError();
     }
+  } else if (MatchesMagic(bytes, desc_pc, "WSR3")) {
+    metadata.metadata_version = 3;
+    if (!TryResolveLoRomSpan(bytes, descriptor_snes,
+                             DungeonWallKitMetadata::kDescriptorBytesV3,
+                             &metadata.descriptor)) {
+      return MalformedDescriptorError();
+    }
   } else {
     return MalformedDescriptorError();
   }
@@ -222,6 +229,30 @@ absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
       if (!TryResolveLoRomSpan(bytes, snes, v2_lengths[i], v2_targets[i])) {
         return MalformedDescriptorError();
       }
+    }
+  }
+
+  if (metadata.metadata_version >= 3) {
+    metadata.sync_stream_count = bytes[desc_pc + 55];
+    metadata.door_frame_style_count = bytes[desc_pc + 56];
+
+    const size_t stream_bytes =
+        static_cast<size_t>(metadata.sync_stream_count) *
+        DungeonWallKitMetadata::kSyncStreamEntryBytes;
+    const uint32_t stream_snes = ReadLe24(bytes, desc_pc + 57);
+    if (!TryResolveLoRomSpan(bytes, stream_snes, stream_bytes,
+                             &metadata.sync_stream_table)) {
+      return MalformedDescriptorError();
+    }
+
+    const size_t df_bytes =
+        static_cast<size_t>(metadata.door_frame_style_count) *
+            DungeonWallKitMetadata::kDoorFrameStyleEntryBytes +
+        (metadata.door_frame_style_count > 0 ? 1u : 0u);
+    const uint32_t df_snes = ReadLe24(bytes, desc_pc + 60);
+    if (!TryResolveLoRomSpan(bytes, df_snes, df_bytes,
+                             &metadata.door_frame_style_table)) {
+      return MalformedDescriptorError();
     }
   }
 
@@ -438,6 +469,42 @@ DungeonWallKitMetadata::ResolveProfile(
   }
 
   const auto& bytes = rom.vector();
+  auto decode_lz2_sheet_stream =
+      [&](uint32_t stream_snes,
+          std::vector<uint8_t>* out_pixels) -> absl::Status {
+    WallKitTablePointer stream_ptr;
+    if (!TryResolveLoRomSpan(bytes, stream_snes, 1, &stream_ptr)) {
+      return MalformedDescriptorError();
+    }
+    const size_t bank_end =
+        std::min(bytes.size(), static_cast<size_t>(stream_ptr.pc) +
+                                   (0x10000u - (stream_snes & 0xFFFFu)));
+    auto decoded = gfx::lc_lz2::DecompressExact(bytes.data(), bank_end,
+                                                stream_ptr.pc, kSheet8bppBytes,
+                                                /*big_endian_copy=*/false);
+    if (!decoded.ok() || decoded->data.size() < kSheet3bppBytes) {
+      return MalformedDescriptorError();
+    }
+    *out_pixels = gfx::SnesTo8bppSheet(
+        std::span<const uint8_t>(decoded->data.data(), kSheet3bppBytes), 3);
+    out_pixels->resize(kSheet8bppBytes, 0);
+    return absl::OkStatus();
+  };
+
+  auto read_word_table = [&](uint32_t snes_addr, size_t word_count,
+                             std::vector<uint16_t>* out_words) -> absl::Status {
+    WallKitTablePointer ptr;
+    if (!TryResolveLoRomSpan(bytes, snes_addr, word_count * 2, &ptr)) {
+      return MalformedDescriptorError();
+    }
+    out_words->clear();
+    out_words->reserve(word_count);
+    for (size_t i = 0; i < word_count; ++i) {
+      out_words->push_back(ReadLe16(bytes, ptr.pc + i * 2));
+    }
+    return absl::OkStatus();
+  };
+
   if (metadata_version >= 2) {
     if (profile_id != 0) {
       if (!HasValidTableBounds(bytes, profile_sync_style, profile_count)) {
@@ -460,22 +527,12 @@ DungeonWallKitMetadata::ResolveProfile(
         if (row != effective_blockset) {
           continue;
         }
-        WallKitTablePointer stream_ptr;
-        if (!TryResolveLoRomSpan(bytes, stream_snes, 1, &stream_ptr)) {
-          return MalformedDescriptorError();
+        std::vector<uint8_t> pixels;
+        const absl::Status status =
+            decode_lz2_sheet_stream(stream_snes, &pixels);
+        if (!status.ok()) {
+          return status;
         }
-        const size_t bank_end =
-            std::min(bytes.size(), static_cast<size_t>(stream_ptr.pc) +
-                                       (0x10000u - (stream_snes & 0xFFFFu)));
-        auto decoded = gfx::lc_lz2::DecompressExact(
-            bytes.data(), bank_end, stream_ptr.pc, kSheet8bppBytes,
-            /*big_endian_copy=*/false);
-        if (!decoded.ok() || decoded->data.size() < kSheet3bppBytes) {
-          return MalformedDescriptorError();
-        }
-        auto pixels = gfx::SnesTo8bppSheet(
-            std::span<const uint8_t>(decoded->data.data(), kSheet3bppBytes), 3);
-        pixels.resize(kSheet8bppBytes, 0);
         result.sheet_overrides[remap_from] = std::move(pixels);
       }
     }
@@ -517,16 +574,116 @@ DungeonWallKitMetadata::ResolveProfile(
           continue;
         }
         const uint32_t pal_snes = ReadLe24(bytes, entry_pc + 1);
-        WallKitTablePointer pal_ptr;
-        if (!TryResolveLoRomSpan(bytes, pal_snes, kExpandedPaletteBytes,
-                                 &pal_ptr)) {
-          return MalformedDescriptorError();
+        const absl::Status status =
+            read_word_table(pal_snes, kExpandedPaletteWordCount,
+                            &result.expanded_palette_words);
+        if (!status.ok()) {
+          return status;
         }
-        result.expanded_palette_words.clear();
-        result.expanded_palette_words.reserve(kExpandedPaletteWordCount);
-        for (size_t w = 0; w < kExpandedPaletteWordCount; ++w) {
-          result.expanded_palette_words.push_back(
-              ReadLe16(bytes, pal_ptr.pc + w * 2));
+        break;
+      }
+    }
+  }
+
+  if (metadata_version >= 3 && result.sync_style != 0) {
+    if (sync_stream_count > 0) {
+      const size_t stream_bytes =
+          static_cast<size_t>(sync_stream_count) * kSyncStreamEntryBytes;
+      if (!HasValidTableBounds(bytes, sync_stream_table, stream_bytes)) {
+        return MalformedDescriptorError();
+      }
+      for (size_t i = 0; i < sync_stream_count; ++i) {
+        const size_t entry_pc =
+            sync_stream_table.pc + i * kSyncStreamEntryBytes;
+        if (bytes[entry_pc] != result.sync_style) {
+          continue;
+        }
+        const uint8_t remap_from = bytes[entry_pc + 1];
+        const uint32_t stream_snes = ReadLe24(bytes, entry_pc + 2);
+        std::vector<uint8_t> pixels;
+        const absl::Status status =
+            decode_lz2_sheet_stream(stream_snes, &pixels);
+        if (!status.ok()) {
+          return status;
+        }
+        result.sheet_overrides[remap_from] = std::move(pixels);
+      }
+    }
+
+    if (door_frame_style_count > 0) {
+      const size_t df_bytes = static_cast<size_t>(door_frame_style_count) *
+                                  kDoorFrameStyleEntryBytes +
+                              1u;
+      if (!HasValidTableBounds(bytes, door_frame_style_table, df_bytes)) {
+        return MalformedDescriptorError();
+      }
+      for (size_t i = 0; i < door_frame_style_count; ++i) {
+        const size_t entry_pc =
+            door_frame_style_table.pc + i * kDoorFrameStyleEntryBytes;
+        if (bytes[entry_pc] != result.sync_style) {
+          continue;
+        }
+        DoorFramePatternSet patterns;
+        const uint32_t lookup_snes = ReadLe24(bytes, entry_pc + 1);
+        const uint32_t grand_exit_snes = ReadLe24(bytes, entry_pc + 4);
+        const uint32_t stair_up_snes = ReadLe24(bytes, entry_pc + 7);
+        const uint32_t stair_down_snes = ReadLe24(bytes, entry_pc + 10);
+
+        if (lookup_snes != 0) {
+          const uint32_t bank_base = lookup_snes & 0xFF0000u;
+          bool terminated = false;
+          for (size_t e = 0; e < kMaxDoorPatternLookupEntries; ++e) {
+            const uint32_t rec_snes =
+                lookup_snes + static_cast<uint32_t>(e * 4);
+            WallKitTablePointer term_ptr;
+            if (!TryResolveLoRomSpan(bytes, rec_snes, 2, &term_ptr)) {
+              return MalformedDescriptorError();
+            }
+            const uint16_t vanilla_off = ReadLe16(bytes, term_ptr.pc);
+            if (vanilla_off == 0xFFFF) {
+              terminated = true;
+              break;
+            }
+            WallKitTablePointer rec_ptr;
+            if (!TryResolveLoRomSpan(bytes, rec_snes, 4, &rec_ptr)) {
+              return MalformedDescriptorError();
+            }
+            const uint16_t pat_off = ReadLe16(bytes, rec_ptr.pc + 2);
+            std::vector<uint16_t> words;
+            const absl::Status status =
+                read_word_table(bank_base | pat_off, kDoorPatternWords, &words);
+            if (!status.ok()) {
+              return status;
+            }
+            patterns.door_patterns[vanilla_off] = std::move(words);
+          }
+          if (!terminated) {
+            return MalformedDescriptorError();
+          }
+        }
+        if (grand_exit_snes != 0) {
+          const absl::Status status = read_word_table(
+              grand_exit_snes, kGrandExitPatternWords, &patterns.grand_exit_s);
+          if (!status.ok()) {
+            return status;
+          }
+        }
+        if (stair_up_snes != 0) {
+          const absl::Status status = read_word_table(
+              stair_up_snes, kStairPatternWords, &patterns.stair_up_n);
+          if (!status.ok()) {
+            return status;
+          }
+        }
+        if (stair_down_snes != 0) {
+          const absl::Status status = read_word_table(
+              stair_down_snes, kStairPatternWords, &patterns.stair_down_n);
+          if (!status.ok()) {
+            return status;
+          }
+        }
+        if (!patterns.empty()) {
+          result.door_frames = std::move(patterns);
         }
         break;
       }
@@ -534,7 +691,8 @@ DungeonWallKitMetadata::ResolveProfile(
   }
 
   if (profile_id == 0) {
-    if (in_kit_row_range || !result.sheet_overrides.empty()) {
+    if (in_kit_row_range || !result.sheet_overrides.empty() ||
+        result.door_frames.has_value()) {
       return result;
     }
     return std::nullopt;

@@ -422,8 +422,31 @@ void RoomGraphicsContent::DrawAssignmentPicker(const zelda3::Room& room) {
   if (ImGui::BeginChild("##RoomSheetPicker", ImVec2(0, 220),
                         ImGuiChildFlags_Borders)) {
     std::vector<int> candidates;
-    for (int id = 1; id < zelda3::GraphicsSheetStore::kSheetCount; ++id) {
-      if (data->sheet_store.HasSheet(id) &&
+    const bool has_dungeon_window =
+        data->gfx_sheet_window.has_value() ||
+        !data
+             ->source_world_sheet_pixels[static_cast<size_t>(
+                 zelda3::GfxSheetWindowWorld::kDungeon)]
+             .empty();
+    const int sheet_limit =
+        has_dungeon_window
+            ? std::max(
+                  static_cast<int>(zelda3::GraphicsSheetStore::kSheetCount),
+                  static_cast<int>(zelda3::kGfxSheetWindowDefaultBase +
+                                   zelda3::kGfxSheetWindowDefaultCount))
+            : static_cast<int>(zelda3::GraphicsSheetStore::kSheetCount);
+    for (int id = 1; id < sheet_limit; ++id) {
+      const bool has_global =
+          id < static_cast<int>(zelda3::GraphicsSheetStore::kSheetCount) &&
+          data->sheet_store.HasSheet(id);
+      const bool has_pixels =
+          has_global ||
+          !data->GraphicsSheetPixels(static_cast<uint16_t>(id),
+                                     zelda3::GfxSheetWindowWorld::kDungeon)
+               .empty();
+      if (has_pixels &&
+          !data->IsUnclaimedGraphicsSheetForWorld(
+              static_cast<size_t>(id), zelda3::GfxSheetWindowWorld::kDungeon) &&
           zelda3::GetGfxSheetStorageKind(id) !=
               zelda3::GfxSheetStorageKind::kCompressed2bpp)
         candidates.push_back(id);
@@ -434,7 +457,8 @@ void RoomGraphicsContent::DrawAssignmentPicker(const zelda3::Room& room) {
       for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
         const int id = candidates[row];
         auto& preview = picker_previews_[id];
-        const auto pixels = data->sheet_store.Sheet(id);
+        const auto pixels = data->GraphicsSheetPixels(
+            static_cast<uint16_t>(id), zelda3::GfxSheetWindowWorld::kDungeon);
         const std::vector<uint8_t> current(pixels.begin(), pixels.end());
         if (!preview.is_active() || preview.vector() != current) {
           preview.Create(128, 32, 8, current);

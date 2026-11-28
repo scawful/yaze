@@ -211,6 +211,16 @@ void DungeonEditorV2::RefreshRoomMetadataViews(int room_id) {
 
   // A destination edit can change a graph centered on any neighboring room.
   // Update existing viewers only: undo must not create a viewer or navigate.
+  auto resolve_room_render_palette = [&](const zelda3::Room& target_room,
+                                         int fallback_palette_id) {
+    gfx::SnesPalette active = target_room.ResolveActiveDungeonPalette();
+    if (active.empty() && game_data_ && fallback_palette_id >= 0 &&
+        fallback_palette_id <
+            static_cast<int>(game_data_->palette_groups.dungeon_main.size())) {
+      active = game_data_->palette_groups.dungeon_main[fallback_palette_id];
+    }
+    return active;
+  };
   auto refresh_viewer = [&](DungeonCanvasViewer* viewer, bool is_target) {
     if (!viewer) {
       return;
@@ -219,14 +229,14 @@ void DungeonEditorV2::RefreshRoomMetadataViews(int room_id) {
     if (!is_target) {
       return;
     }
-    const int palette_id = room->ResolveDungeonPaletteId();
+    const int palette_id = room->ResolveRenderPaletteId();
     viewer->SetCurrentPaletteId(palette_id);
-    if (game_data_ && palette_id >= 0 &&
-        palette_id <
-            static_cast<int>(game_data_->palette_groups.dungeon_main.size())) {
+    const gfx::SnesPalette active_palette =
+        resolve_room_render_palette(*room, palette_id);
+    if (game_data_ && !active_palette.empty()) {
       viewer->SetCurrentPaletteGroup(
-          zelda3::BuildDungeonRenderPaletteGroupFromGameData(
-              game_data_->palette_groups.dungeon_main[palette_id], game_data_),
+          zelda3::BuildDungeonRenderPaletteGroupFromGameData(active_palette,
+                                                             game_data_),
           /*force_refresh=*/true);
     }
     viewer->TriggerChangePing();
@@ -248,15 +258,15 @@ void DungeonEditorV2::RefreshRoomMetadataViews(int room_id) {
   if (current_room_id_ != room_id) {
     return;
   }
-  current_palette_id_ = room->ResolveDungeonPaletteId();
+  current_palette_id_ = room->ResolveRenderPaletteId();
   current_palette_group_id_ = current_palette_id_;
   palette_editor_.SetCurrentPaletteId(current_palette_id_);
-  if (!game_data_ ||
-      current_palette_id_ >= game_data_->palette_groups.dungeon_main.size()) {
+  const gfx::SnesPalette active_palette =
+      resolve_room_render_palette(*room, current_palette_id_);
+  if (!game_data_ || active_palette.empty()) {
     return;
   }
-  current_palette_ =
-      game_data_->palette_groups.dungeon_main[current_palette_id_];
+  current_palette_ = active_palette;
   current_palette_group_ = zelda3::BuildDungeonRenderPaletteGroupFromGameData(
       current_palette_, game_data_);
   if (object_selector_panel_) {
