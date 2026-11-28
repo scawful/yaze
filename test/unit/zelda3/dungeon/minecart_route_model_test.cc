@@ -197,9 +197,11 @@ TEST(MinecartRouteModelTest,
   room_b.objects.emplace_back(kMinecartLooseRubbleObjectId, 46, 4,
                               kMinecartLooseRubbleSubtype, 0);
 
-  MinecartTrackStart start{10, 0x89, (0x89 & 15) * 512 + 46 * 8,
-                           (0x89 >> 4) * 512 + 34 * 8};
-  auto network = BuildMinecartNetworkModel({room_a, room_b}, {start});
+  std::vector<MinecartTrackStart> starts = {
+      MinecartTrackStart{10, 0x89, (0x89 & 15) * 512 + 46 * 8,
+                         (0x89 >> 4) * 512 + 34 * 8},
+  };
+  auto network = BuildMinecartNetworkModel({room_a, room_b}, starts);
 
   const auto* route = network.FindRoute(10);
   ASSERT_NE(route, nullptr);
@@ -299,6 +301,54 @@ TEST(MinecartRouteModelTest, InteractiveSlotCountMatchesManipulableTable) {
   ASSERT_EQ(view->roadblocks.size(), 1u);
   EXPECT_EQ(view->roadblocks[0].interactive_slot_index, 7);
   EXPECT_TRUE(view->roadblocks[0].is_registered_rubble);
+}
+
+TEST(MinecartRouteModelTest,
+     Departing2x2PaintedStopAndArrivingHalfCellOddYStopSucceed) {
+  // Departing East from a 2x2-painted stop block (18..19, 46..47) = 0xB9 must
+  // not collide with (19,46) at step_idx == 0 and should reach (26,46) = 0xBA.
+  MinecartRoomInput room_depart;
+  room_depart.room_id = 0x78;
+  room_depart.objects.emplace_back(0x59, 18, 46, 5, 0);
+  for (int dy = 0; dy < 2; ++dy) {
+    for (int dx = 0; dx < 2; ++dx) {
+      room_depart.custom_collision.SetOverride((46 + dy) * 64 + (18 + dx),
+                                               0xB9);
+    }
+  }
+  room_depart.custom_collision.SetOverride(46 * 64 + 26, 0xBA);
+
+  // Approaching a half-cell odd-Y stop (8,41) = 0xB7 heading North from (8,42)
+  // stops cleanly at (8,41) with kReachedDock.
+  MinecartRoomInput room_half;
+  room_half.room_id = 0x97;
+  room_half.objects.emplace_back(0x5A, 8, 42, 4, 0);
+  room_half.custom_collision.SetOverride(48 * 64 + 8, 0xB8);
+  room_half.custom_collision.SetOverride(41 * 64 + 8, 0xB7);
+
+  auto network = BuildMinecartNetworkModel({room_depart, room_half});
+
+  MinecartRideTraceOptions depart_opts;
+  depart_opts.start_room_id = 0x78;
+  depart_opts.start_tile_x = 18;
+  depart_opts.start_tile_y = 46;
+  depart_opts.start_dir = kMinecartDirEast;
+  auto depart_res = TraceMinecartRide(network, depart_opts);
+  EXPECT_EQ(depart_res.outcome, MinecartRideOutcome::kReachedDock);
+  EXPECT_EQ(depart_res.end_tile_x, 26);
+  EXPECT_EQ(depart_res.end_tile_y, 46);
+  EXPECT_THAT(depart_res.issues, IsEmpty());
+
+  MinecartRideTraceOptions half_opts;
+  half_opts.start_room_id = 0x97;
+  half_opts.start_tile_x = 8;
+  half_opts.start_tile_y = 48;
+  half_opts.start_dir = kMinecartDirNorth;
+  auto half_res = TraceMinecartRide(network, half_opts);
+  EXPECT_EQ(half_res.outcome, MinecartRideOutcome::kReachedDock);
+  EXPECT_EQ(half_res.end_tile_x, 8);
+  EXPECT_EQ(half_res.end_tile_y, 41);
+  EXPECT_THAT(half_res.issues, IsEmpty());
 }
 
 }  // namespace

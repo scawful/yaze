@@ -1512,7 +1512,7 @@ MinecartRideTraceResult TraceMinecartRide(
     const int mid_y = ty + dy / 2;
     if (InGrid(mid_x, mid_y)) {
       const uint8_t mid_tile = room_view->RailTileAt(mid_x, mid_y, floor);
-      if (IsStopTile(mid_tile)) {
+      if (step_idx > 0 && IsStopTile(mid_tile)) {
         tx = mid_x;
         ty = mid_y;
         continue;
