@@ -75,7 +75,7 @@ class DungeonMinecartMapCommandHandler : public resources::CommandHandler {
 class DungeonMinecartRouteCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-minecart-route"; }
-  std::string GetDescription() const override {
+  std::string GetDescription() const {
     return "Inspect and trace passenger minecart routes, switches, and rubble";
   }
   std::string GetUsage() const override {
@@ -99,7 +99,7 @@ class DungeonMinecartAttachDockCommandHandler
   std::string GetName() const override {
     return "dungeon-minecart-attach-dock";
   }
-  std::string GetDescription() const override {
+  std::string GetDescription() const {
     return "Attach or move a minecart return dock ($A3 + $B7-$BA stop)";
   }
   std::string GetUsage() const override {
@@ -120,7 +120,7 @@ class DungeonMinecartAttachDockCommandHandler
 class DungeonMinecartDrawRailCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-minecart-draw-rail"; }
-  std::string GetDescription() const override {
+  std::string GetDescription() const {
     return "Draw a centerline minecart rail stroke with crossing checks";
   }
   std::string GetUsage() const override {
@@ -144,7 +144,7 @@ class DungeonMinecartLinkSwitchCommandHandler
   std::string GetName() const override {
     return "dungeon-minecart-link-switch";
   }
-  std::string GetDescription() const override {
+  std::string GetDescription() const {
     return "Set switch channel on a $AF lever or $B0 switch track sprite";
   }
   std::string GetUsage() const override {
