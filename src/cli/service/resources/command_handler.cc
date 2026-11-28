@@ -14,6 +14,30 @@
 ABSL_DECLARE_FLAG(bool, sandbox);
 
 namespace yaze {
+
+namespace {
+// z3ed saves refuse stale special-overworld CRCs instead of resealing them
+// (Rom::SaveToFile); restores the Rom's own setting when the command ends.
+class ScopedStrictSpecialOverworldCrcs {
+ public:
+  explicit ScopedStrictSpecialOverworldCrcs(Rom& rom)
+      : rom_(rom),
+        previous_(rom.reseal_stale_special_overworld_crcs_on_save()) {
+    rom_.SetResealStaleSpecialOverworldCrcsOnSave(false);
+  }
+  ~ScopedStrictSpecialOverworldCrcs() {
+    rom_.SetResealStaleSpecialOverworldCrcsOnSave(previous_);
+  }
+  ScopedStrictSpecialOverworldCrcs(const ScopedStrictSpecialOverworldCrcs&) =
+      delete;
+  ScopedStrictSpecialOverworldCrcs& operator=(
+      const ScopedStrictSpecialOverworldCrcs&) = delete;
+
+ private:
+  Rom& rom_;
+  bool previous_;
+};
+}  // namespace
 namespace cli {
 namespace resources {
 namespace {
@@ -231,6 +255,7 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   Rom* rom = nullptr;
   std::optional<Rom> sandbox_rom;
   std::optional<ScopedRomReadOnly> read_only_scope;
+  std::optional<ScopedStrictSpecialOverworldCrcs> strict_crc_scope;
   bool sandbox_enabled = false;
   CommandInvocationContext invocation_context;
   std::optional<core::CompiledBuildIdentity> compiled_build;
@@ -334,6 +359,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
             project::RomWritePolicy::kReadOnly) {
       read_only_scope.emplace(*rom);
     }
+
+    strict_crc_scope.emplace(*rom);
 
     // 7. Ensure labels are loaded if required
     if (RequiresLabels()) {
