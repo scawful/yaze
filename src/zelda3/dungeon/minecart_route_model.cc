@@ -303,7 +303,7 @@ uint8_t DefaultCollisionTileForVisualObject(int object_id, int subtype,
 }
 
 // How many shared `$042C` interactive slots (up to 16 = $20 bytes) this
-// dungeon object consumes at room load.
+// dungeon object consumes at room load (mirrors room_collision.cc).
 int InteractiveSlotsConsumedByObject(const RoomObject& obj) {
   const int id = obj.id_;
   const int sub = obj.size_ & 0x1F;
@@ -311,11 +311,13 @@ int InteractiveSlotsConsumedByObject(const RoomObject& obj) {
       sub == kMinecartLooseRubbleSubtype) {
     return 1;
   }
-  if (id == 0xFAF || id == 0xF96 || id == 0xFAC || id == 0xFC7 || id == 0x134 ||
-      id == 0x033) {
+  if (id == 0xF96 || id == 0xFAF || id == 0xFAB || id == 0xFB0) {
     return 1;
   }
-  if (id == 0x070 || id == 0x071 || id == 0x095 || id == 0x096) {
+  if (id == 0xFAC || id == 0xFC7) {
+    return 4;
+  }
+  if (id == 0x095 || id == 0x0BC || id == 0x096 || id == 0x0BD) {
     return (obj.size_ & 0x0F) + 1;
   }
   return 0;
@@ -329,10 +331,10 @@ bool IsSolidDecorativeObject(const RoomObject& obj) {
   }
   // Known solid props that collide on floor 0 if placed on rails:
   // pots, hammer pegs, statues, rocks, chests, blocks, braziers.
-  return id == 0x033 || id == 0x038 || id == 0x070 || id == 0x071 ||
-         id == 0x095 || id == 0x096 || id == 0x11C || id == 0x134 ||
-         id == 0xF96 || id == 0xF99 || id == 0xF9A || id == 0xFAC ||
-         id == 0xFAF || id == 0xFB1 || id == 0xFB2;
+  return id == 0x038 || id == 0x095 || id == 0x096 || id == 0x0BC ||
+         id == 0x0BD || id == 0x11C || id == 0x134 || id == 0xF96 ||
+         id == 0xF99 || id == 0xF9A || id == 0xFAB || id == 0xFAC ||
+         id == 0xFAF || id == 0xFB0 || id == 0xFB1 || id == 0xFB2;
 }
 
 bool IsMinecartRailCollisionTile(uint8_t tile) {

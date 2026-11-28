@@ -152,31 +152,40 @@ std::optional<std::pair<int, uint8_t>> VisualForPorts(uint8_t ports,
       return std::make_pair(pit ? 0x58 : 0x5A, uint8_t{0});
     case kMinecartDirSouth | kMinecartDirEast:
       *out_collision = 0xB2;
-      return std::make_pair(kMinecartTrackObjectId, uint8_t{pit ? 2 : 8});
+      return std::make_pair(kMinecartTrackObjectId,
+                            static_cast<uint8_t>(pit ? 2 : 8));
     case kMinecartDirSouth | kMinecartDirWest:
       *out_collision = 0xB4;
-      return std::make_pair(kMinecartTrackObjectId, uint8_t{pit ? 3 : 9});
+      return std::make_pair(kMinecartTrackObjectId,
+                            static_cast<uint8_t>(pit ? 3 : 9));
     case kMinecartDirNorth | kMinecartDirEast:
       *out_collision = 0xB3;
-      return std::make_pair(kMinecartTrackObjectId, uint8_t{pit ? 4 : 10});
+      return std::make_pair(kMinecartTrackObjectId,
+                            static_cast<uint8_t>(pit ? 4 : 10));
     case kMinecartDirNorth | kMinecartDirWest:
       *out_collision = 0xB5;
-      return std::make_pair(kMinecartTrackObjectId, uint8_t{pit ? 5 : 11});
+      return std::make_pair(kMinecartTrackObjectId,
+                            static_cast<uint8_t>(pit ? 5 : 11));
     case kMinecartDirNorth | kMinecartDirWest | kMinecartDirEast:
       *out_collision = 0xBC;
-      return std::make_pair(kMinecartTJunctionObjectId, uint8_t{pit ? 7 : 3});
+      return std::make_pair(kMinecartTJunctionObjectId,
+                            static_cast<uint8_t>(pit ? 7 : 3));
     case kMinecartDirSouth | kMinecartDirWest | kMinecartDirEast:
       *out_collision = 0xBB;
-      return std::make_pair(kMinecartTJunctionObjectId, uint8_t{pit ? 8 : 4});
+      return std::make_pair(kMinecartTJunctionObjectId,
+                            static_cast<uint8_t>(pit ? 8 : 4));
     case kMinecartDirNorth | kMinecartDirSouth | kMinecartDirEast:
       *out_collision = 0xBE;
-      return std::make_pair(kMinecartTJunctionObjectId, uint8_t{pit ? 9 : 5});
+      return std::make_pair(kMinecartTJunctionObjectId,
+                            static_cast<uint8_t>(pit ? 9 : 5));
     case kMinecartDirNorth | kMinecartDirSouth | kMinecartDirWest:
       *out_collision = 0xBD;
-      return std::make_pair(kMinecartTJunctionObjectId, uint8_t{pit ? 10 : 6});
+      return std::make_pair(kMinecartTJunctionObjectId,
+                            static_cast<uint8_t>(pit ? 10 : 6));
     case kMinecartDirAll:
       *out_collision = 0xB6;
-      return std::make_pair(kMinecartTrackObjectId, uint8_t{pit ? 14 : 12});
+      return std::make_pair(kMinecartTrackObjectId,
+                            static_cast<uint8_t>(pit ? 14 : 12));
     default:
       return std::nullopt;
   }

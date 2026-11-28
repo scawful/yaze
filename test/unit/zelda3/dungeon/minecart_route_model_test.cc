@@ -279,5 +279,27 @@ TEST(MinecartEditOpsTest,
   EXPECT_EQ(junc_plan->collision_after.tiles[5 * 64 + 5], 0xB7);    // preserved
 }
 
+TEST(MinecartRouteModelTest, InteractiveSlotCountMatchesManipulableTable) {
+  MinecartRoomInput input;
+  input.room_id = 0x89;
+  // 0x071 floor tiles / pits consume 0 manipulable slots.
+  input.objects.emplace_back(0x071, 4, 4, 10, 0);
+  // 0x095 size 1 -> 2 slots; 0x0BC size 0 -> 1 slot; 0xFAC -> 4 slots;
+  // 0x6E sub 2 -> 1 slot. Total = 8/16 slots.
+  input.objects.emplace_back(0x095, 10, 10, 1, 0);
+  input.objects.emplace_back(0x0BC, 14, 10, 0, 0);
+  input.objects.emplace_back(0xFAC, 20, 10, 0, 0);
+  input.objects.emplace_back(kMinecartLooseRubbleObjectId, 24, 10,
+                             kMinecartLooseRubbleSubtype, 0);
+
+  auto model = BuildMinecartNetworkModel({input});
+  const auto* view = model.FindRoom(0x89);
+  ASSERT_NE(view, nullptr);
+  EXPECT_EQ(view->interactive_slot_count, 8);
+  ASSERT_EQ(view->roadblocks.size(), 1u);
+  EXPECT_EQ(view->roadblocks[0].interactive_slot_index, 7);
+  EXPECT_TRUE(view->roadblocks[0].is_registered_rubble);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3
