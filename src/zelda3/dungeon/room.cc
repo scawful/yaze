@@ -2491,6 +2491,11 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
   z3_staircases_.clear();
   int nbr_of_staircase = 0;
 
+  // Without a ROM (tests, previews) five-byte $F7 records stay enabled; a
+  // ROM without the OOSO table keeps vanilla three-byte object $F7.
+  const bool expanded_records =
+      rom_ == nullptr || RomHasExpandedObjectTable(rom_->vector());
+
   int pos = objects_location;
   uint8_t b1 = 0;
   uint8_t b2 = 0;
@@ -2560,7 +2565,7 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
     }
 
     b3 = data[pos + 2];
-    if (IsExpandedObjectRecord(b1, b3)) {
+    if (expanded_records && IsExpandedObjectRecord(b1, b3)) {
       if (pos + 4 >= data_size) {
         break;
       }

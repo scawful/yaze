@@ -31,6 +31,20 @@ class DungeonStreamAllocatorTest : public ::testing::Test {
     ASSERT_TRUE(rom_->LoadFromData(std::vector<uint8_t>(kRomSize, 0)).ok());
   }
 
+  // Five-byte $F7 records decode only on ROMs that carry the OOSO table.
+  // Reloads a 4 MiB ROM with the header magic at $73:9000 (PC 0x399000);
+  // call before writing any test data.
+  void EnableExpandedObjectTable() {
+    std::vector<uint8_t> bytes(0x400000, 0);
+    const uint32_t header_pc = 0x399000;
+    bytes[header_pc + 0] = 'O';
+    bytes[header_pc + 1] = 'O';
+    bytes[header_pc + 2] = 'S';
+    bytes[header_pc + 3] = 'O';
+    rom_ = std::make_unique<Rom>();
+    ASSERT_TRUE(rom_->LoadFromData(bytes).ok());
+  }
+
   DungeonStreamLayout PotLayout(
       uint32_t count, std::vector<DungeonStreamPcRange> data_ranges,
       std::vector<DungeonStreamPcRange> allocation_ranges) {
@@ -745,6 +759,7 @@ TEST_F(DungeonStreamAllocatorTest,
 }
 
 TEST_F(DungeonStreamAllocatorTest, MeasuresExpandedObjectsAcrossAllThreeLists) {
+  EnableExpandedObjectTable();
   auto layout = ObjectLayout(1, {kObjectData, kObjectData + 0x200});
   layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x140}};
   WriteBytes(kObjectData, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
@@ -776,6 +791,7 @@ TEST_F(DungeonStreamAllocatorTest, MeasuresExpandedObjectsAcrossAllThreeLists) {
 }
 
 TEST_F(DungeonStreamAllocatorTest, RejectsTruncatedExpandedPayloadInEachList) {
+  EnableExpandedObjectTable();
   for (int list = 0; list < 3; ++list) {
     SCOPED_TRACE(list);
     std::vector<uint8_t> stream = {0, 0};
@@ -795,6 +811,22 @@ TEST_F(DungeonStreamAllocatorTest, RejectsTruncatedExpandedPayloadInEachList) {
             "Object list " + std::to_string(list) + " has a truncated record"),
         std::string::npos);
   }
+}
+
+TEST_F(DungeonStreamAllocatorTest, VanillaObjectF7StaysThreeBytesWithoutOoso) {
+  // Type 1 object $F7 followed by the list terminators. Read as a five-byte
+  // expanded record it would swallow the first terminator.
+  const std::vector<uint8_t> stream = {0x00, 0x00, 0x10, 0x20, 0xF7, 0xFF,
+                                       0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  const auto end = kObjectData + static_cast<uint32_t>(stream.size());
+  const auto layout = ObjectLayout(1, {kObjectData, end});
+  WriteBytes(kObjectData, stream);
+  SetPointer(layout, 0, kObjectData);
+  auto inventory = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  ASSERT_TRUE(inventory->ok());
+  ASSERT_EQ(inventory->streams.size(), 1);
+  EXPECT_EQ(inventory->streams.front().encoded_stream, stream);
 }
 
 TEST_F(DungeonStreamAllocatorTest, ObjectDoorPointerTargetsFirstDoorByte) {

@@ -41,6 +41,13 @@ inline constexpr uint8_t kMaxExpandedDoorType = 0xFE;
 inline constexpr uint32_t kDefaultExpandedObjectsHeaderSnes = 0x739000;
 inline constexpr uint32_t kDefaultExpandedDoorsHeaderSnes = 0x73D000;
 
+// Vanilla Type 1 object $F7 is also a three-byte record, so a ROM decodes
+// five-byte $F7 records only when it carries the OOSO table. Streams read
+// from a ROM without the OOSO header magic keep the vanilla encoding.
+bool RomHasExpandedObjectTable(
+    std::span<const uint8_t> rom_bytes,
+    uint32_t header_snes = kDefaultExpandedObjectsHeaderSnes);
+
 inline constexpr uint8_t kExpandedFlagHFlip = 0x01;
 inline constexpr uint8_t kExpandedFlagVFlip = 0x02;
 inline constexpr uint8_t kExpandedFlagBothBgs = 0x04;

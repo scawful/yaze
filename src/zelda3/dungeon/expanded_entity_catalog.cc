@@ -622,6 +622,13 @@ void ExpandedEntityCatalog::Clear() {
   doors_.clear();
 }
 
+bool RomHasExpandedObjectTable(std::span<const uint8_t> rom_bytes,
+                               uint32_t header_snes) {
+  auto header_pc =
+      LoRomToBoundedPc(header_snes, rom_bytes.size(), 4, "OOSO header");
+  return header_pc.ok() && HasMagic(rom_bytes, *header_pc, "OOSO");
+}
+
 absl::Status ExpandedEntityCatalog::DecodeOosoBinary(
     std::span<const uint8_t> rom_bytes, uint32_t header_snes, bool required) {
   auto header_pc_or = LoRomToBoundedPc(header_snes, rom_bytes.size(),
