@@ -118,3 +118,44 @@ Existing `room-bg:<room>:<row>` explicitly selects the **left half**. The legacy
 palette to all slots. They remain compatible with earlier indexed files but do
 not represent every slot's displayed room colors. `room-slot` applies only to
 single-sheet interchange; use the bundle for per-slot colors across a room.
+
+## Decide what a dungeon tile can replace
+
+`dungeon-tile8-catalog` traces saved room objects and known engine draws to the
+physical graphics each room loads. Start with the **room and BG character** when
+clicking a tile in an editor. Start with the **sheet and local Tile8 IDs** when
+editing a graphics sheet. A sheet contains 64 local cells, numbered `00`–`3F` in
+hex. For example, character `1EC` uses local cell `2C` in BG slot 7.
+
+```sh
+z3ed dungeon-tile8-catalog --rom "Goron Mines - Rockfall.sfc" \
+  --room=099 --character=1EC --format=text
+z3ed dungeon-tile8-catalog --rom "Goron Mines - Rockfall.sfc" \
+  --budget=discretionary_retirement_review --format=text
+z3ed dungeon-tile8-catalog --rom "Goron Mines - Rockfall.sfc" \
+  --sheet=0F --tiles=29,2A,2B,2C --format=json
+```
+
+1. Read the room coverage, skipped rooms and unresolved sources. The room filter
+   `--room` selects a tile to inspect across rooms sharing its backing graphics.
+   `--rooms` restricts the evidence itself. The room bindings record the default
+   entrance used. Pass `--project-context /path/to/project.yaze` when inspecting
+   editable data whose private kit definitions live alongside the project.
+2. Inspect the named owners. For a decorative retirement candidate, review
+   each affected room before replacing the art. A door, rail, interactive
+   statue or runtime mask can protect a tile that also appears as decoration.
+   Blank pixels and zero observed references each require further evidence.
+3. Inspect exact indexed artwork matches and where they are loaded. A match
+   in the destination room can save a graphics allocation. Compare its palette
+   and keep each object's collision, drawing and interaction behavior.
+4. Check the expanded window for claimed and unclaimed sheet rows per world.
+   A private kit can change its own cells while preserving shared art in another
+   room. A shared replacement can serve several rooms when you intend the same
+   change in all of them.
+
+`gfx-import` and `gfx-room-import` include the exact `changed_tile8_ids` in
+JSON. For each changed sheet, `dungeon_usage_argv` gives the catalog invocation
+as an argument array, including the selected graphics world and project when
+applicable. This lets agents inspect the original ROM before applying the edit.
+Coverage excludes overworld and sprite draws, alternate entrances and
+untraced runtime code.

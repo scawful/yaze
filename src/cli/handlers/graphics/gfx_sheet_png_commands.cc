@@ -423,7 +423,7 @@ std::string LocalTile8List(const std::vector<int>& changed_tiles) {
 }
 
 std::vector<std::string> DungeonUsageArgv(
-    const Rom& rom, uint16_t sheet,
+    const Rom& rom, const project::YazeProject* project, uint16_t sheet,
     std::optional<zelda3::GfxSheetWindowWorld> world,
     const std::vector<int>& changed_tiles) {
   std::vector<std::string> argv = {
@@ -434,6 +434,9 @@ std::vector<std::string> DungeonUsageArgv(
       "--format=json"};
   if (world.has_value()) {
     argv.push_back(absl::StrFormat("--world=%d", static_cast<int>(*world)));
+  }
+  if (project != nullptr && !project->filepath.empty()) {
+    argv.insert(argv.end(), {"--project-context", project->filepath});
   }
   return argv;
 }
@@ -692,8 +695,8 @@ absl::Status GfxImportCommandHandler::Execute(
                          LocalTile8List(imported.changed_tiles) + "\n");
     formatter.AddRawJsonField(
         "dungeon_usage_argv",
-        nlohmann::json(
-            DungeonUsageArgv(*rom, sheet, world, imported.changed_tiles))
+        nlohmann::json(DungeonUsageArgv(*rom, project_, sheet, world,
+                                        imported.changed_tiles))
             .dump());
   }
   formatter.AddField("sheet_byte_ranges", RangeText(imported.changed_ranges));
@@ -925,8 +928,9 @@ absl::Status GfxRoomImportCommandHandler::Execute(
       formatter.AddRawText(absl::StrFormat(
           "Sheet $%02X changed Tile8 IDs (hex): %s\n", import.sheet,
           LocalTile8List(import.result.changed_tiles)));
-      entry["dungeon_usage_argv"] = DungeonUsageArgv(
-          *rom, import.sheet, target_world, import.result.changed_tiles);
+      entry["dungeon_usage_argv"] =
+          DungeonUsageArgv(*rom, project_, import.sheet, target_world,
+                           import.result.changed_tiles);
     }
     if (written.ok()) {
       entry["placement"] =
