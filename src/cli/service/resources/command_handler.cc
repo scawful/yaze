@@ -361,6 +361,16 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
     }
 
     strict_crc_scope.emplace(*rom);
+    // Writers often stage a fresh Rom and seal their output, which would
+    // carry unchecked bytes forward. Refuse --write on stale CRCs up front;
+    // lyra-crc-check/lyra-crc-refresh (--out) remain available.
+    if ((parser.HasFlag("write") || parser.GetString("write").has_value()) &&
+        rom->is_loaded() && rom->InspectLyraLayout().has_stale_crcs()) {
+      return absl::FailedPreconditionError(
+          "Special-overworld CRCs are stale; --write refused. Run `z3ed "
+          "lyra-crc-check --rom=<image>` and `z3ed lyra-crc-refresh "
+          "--rom=<image> --out=<copy>` first.");
+    }
 
     // 7. Ensure labels are loaded if required
     if (RequiresLabels()) {

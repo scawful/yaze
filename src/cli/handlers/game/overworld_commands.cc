@@ -1408,6 +1408,13 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
       !rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout()))
     return absl::FailedPreconditionError(
         "Target must be a loaded native overworld");
+  // The staged copy below would carry unchecked bytes into a freshly sealed
+  // output. Stale CRCs must be refreshed explicitly first.
+  if (rom->InspectLyraLayout().has_stale_crcs())
+    return absl::FailedPreconditionError(
+        "Target special-overworld CRCs are stale. Run `z3ed lyra-crc-check "
+        "--rom=<image>` and `z3ed lyra-crc-refresh --rom=<image> "
+        "--out=<copy>` first.");
   ASSIGN_OR_RETURN(const auto output, resources::ResolveStableArtifactPath(
                                           *parser.GetString("output")));
   ASSIGN_OR_RETURN(const auto donor_path, resources::ResolveStableArtifactPath(
