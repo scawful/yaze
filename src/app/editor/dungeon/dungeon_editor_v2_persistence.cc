@@ -737,7 +737,6 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
         unsupported.emplace_back(name);
     };
     add(pending.chests, "chests");
-    add(pending.torches, "torches");
     add(pending.blocks, "blocks");
     add(water_fill, "water fill");
     add(game_data_ && game_data_->pit_damage_table.dirty(), "pit damage");
@@ -750,6 +749,18 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
       return absl::FailedPreconditionError(
           absl::StrCat("Native dungeon Save has no staged plan for pending ",
                        absl::StrJoin(unsupported, ", "), "; edits retained"));
+  }
+  if (pending.torches && flags.kSaveTorches && rom_ && dependencies_.project &&
+      dependencies_.project->hack_manifest.loaded()) {
+    ASSIGN_OR_RETURN(auto ranges,
+                     zelda3::GetTorchSaveWriteRanges(
+                         rom_, static_cast<int>(rooms_.size()), [this](int id) {
+                           return rooms_.GetIfMaterialized(id);
+                         }));
+    RETURN_IF_ERROR(ValidateHackManifestSaveConflicts(
+        dependencies_.project->hack_manifest,
+        dependencies_.project->rom_metadata.write_policy, ranges,
+        "dungeon torches", "DungeonEditorV2", dependencies_.toast_manager));
   }
   std::vector<std::string> excluded;
   auto check = [&](bool dirty, bool enabled, const char* label) {
@@ -984,7 +995,7 @@ absl::Status DungeonEditorV2::Save() {
     }
   }
 
-  if (!native && flags.kSaveTorches) {
+  if (flags.kSaveTorches) {
     auto status = zelda3::SaveAllTorches(
         rom_, static_cast<int>(rooms_.size()),
         [this](int room_id) { return rooms_.GetIfMaterialized(room_id); });
@@ -1225,7 +1236,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
     RETURN_IF_ERROR(ValidateSaveScope(room_id, room_data_only));
     const auto& flags = core::FeatureFlags::get().dungeon;
     // Native Lyra layouts repurpose the vanilla global tables (water fill,
-    // entrances, chests, torches, pits, blocks). Their shared writers are off
+    // entrances, chests, pits, blocks). Their shared writers are off
     // here exactly as in Save(); room data, collision and pot items stay on.
     const bool native =
         rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout());
@@ -1290,7 +1301,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
       RETURN_IF_ERROR(SaveRoomData(room_id));
     }
 
-    if (!native && flags.kSaveTorches) {
+    if (flags.kSaveTorches) {
       RETURN_IF_ERROR(zelda3::SaveAllTorches(
           rom_, static_cast<int>(rooms_.size()),
           [this](int id) { return rooms_.GetIfMaterialized(id); }));
