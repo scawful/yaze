@@ -416,6 +416,28 @@ std::string HexIds(const std::vector<int>& ids) {
   });
 }
 
+std::string LocalTile8List(const std::vector<int>& changed_tiles) {
+  return absl::StrJoin(changed_tiles, ",", [](std::string* out, int id) {
+    out->append(absl::StrFormat("%02X", id));
+  });
+}
+
+std::vector<std::string> DungeonUsageArgv(
+    const Rom& rom, uint16_t sheet,
+    std::optional<zelda3::GfxSheetWindowWorld> world,
+    const std::vector<int>& changed_tiles) {
+  std::vector<std::string> argv = {
+      "z3ed",         "dungeon-tile8-catalog",
+      "--rom",        rom.filename(),
+      "--sheet",      absl::StrFormat("0x%02X", sheet),
+      "--tiles",      LocalTile8List(changed_tiles),
+      "--format=json"};
+  if (world.has_value()) {
+    argv.push_back(absl::StrFormat("--world=%d", static_cast<int>(*world)));
+  }
+  return argv;
+}
+
 // Which CGRAM columns a room-sprite: palette read for this sheet, or nullopt
 // for other palette specs.
 std::optional<std::string> SpritePaletteHalf(
@@ -663,6 +685,17 @@ absl::Status GfxImportCommandHandler::Execute(
                      absl::StrJoin(imported.changed_blocks, " "));
   formatter.AddField("changed_tiles",
                      static_cast<int>(imported.changed_tiles.size()));
+  formatter.AddRawJsonField("changed_tile8_ids",
+                            nlohmann::json(imported.changed_tiles).dump());
+  if (!imported.changed_tiles.empty()) {
+    formatter.AddRawText("Changed Tile8 IDs (hex): " +
+                         LocalTile8List(imported.changed_tiles) + "\n");
+    formatter.AddRawJsonField(
+        "dungeon_usage_argv",
+        nlohmann::json(
+            DungeonUsageArgv(*rom, sheet, world, imported.changed_tiles))
+            .dump());
+  }
   formatter.AddField("sheet_byte_ranges", RangeText(imported.changed_ranges));
   if (const auto half = SpritePaletteHalf(parser, sheet); half.has_value())
     formatter.AddField("palette_half", *half);
@@ -886,7 +919,15 @@ absl::Status GfxRoomImportCommandHandler::Execute(
         {"slots", import.slots},
         {"changed_blocks", import.result.changed_blocks},
         {"changed_tiles", import.result.changed_tiles.size()},
+        {"changed_tile8_ids", import.result.changed_tiles},
     };
+    if (!import.result.changed_tiles.empty()) {
+      formatter.AddRawText(absl::StrFormat(
+          "Sheet $%02X changed Tile8 IDs (hex): %s\n", import.sheet,
+          LocalTile8List(import.result.changed_tiles)));
+      entry["dungeon_usage_argv"] = DungeonUsageArgv(
+          *rom, import.sheet, target_world, import.result.changed_tiles);
+    }
     if (written.ok()) {
       entry["placement"] =
           written->placement == zelda3::GfxSheetPlacement::kRelocated
