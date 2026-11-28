@@ -477,6 +477,24 @@ TEST(DungeonWallKitMetadataTest,
   }
 }
 
+TEST(DungeonWallKitMetadataTest, AcceptsOosrV2RoomCapacityAndRejectsOverflow) {
+  const SyntheticWallKitLayout layout;
+  for (int count : {kMaxOosrV2DungeonRooms, kMaxOosrV2DungeonRooms + 1}) {
+    auto bytes = BuildSyntheticWallKitRom(layout);
+    PutSnesLe(bytes, layout.descriptor() + 4, count, 2);
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+    auto metadata = LoadWallKitMetadata(rom);
+    if (count > kMaxOosrV2DungeonRooms) {
+      EXPECT_FALSE(metadata.ok());
+      continue;
+    }
+    ASSERT_TRUE(metadata.ok()) << metadata.status();
+    ASSERT_TRUE(metadata->has_value());
+    EXPECT_TRUE((*metadata)->EffectiveProfileId(rom, count - 1).ok());
+  }
+}
+
 TEST(DungeonWallKitMetadataTest, RejectsMalformedRoomEntriesAndWordSpans) {
   const SyntheticWallKitLayout layout;
   enum class Mutation {
