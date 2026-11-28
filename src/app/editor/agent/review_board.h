@@ -253,6 +253,10 @@ struct ReviewBoardImage {
   std::shared_ptr<const std::vector<uint8_t>> rgba;
 };
 
+// Decodes a local plan reference with the same file-size and PNG dimension limits.
+absl::StatusOr<ReviewBoardImage> LoadPlanReferencePng(
+    const std::filesystem::path& file);
+
 // Loads media[index] as RGBA after checking: it resolves inside the board
 // folder (symlinks followed first), is a regular file within the byte limit,
 // matches its sha256, and has a PNG header within the side limit.

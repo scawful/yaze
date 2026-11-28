@@ -17,6 +17,7 @@
 #include "absl/strings/strip.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "app/editor/agent/review_board.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_association_links.h"
@@ -28,6 +29,7 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gfx/resource/arena.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
@@ -492,8 +494,7 @@ absl::Status PlanningEditor::SyncWithProject() {
   dirty_ = false;
   selected_step_ = -1;
   selected_item_ = -1;
-  reference_path_.clear();
-  reference_text_.clear();
+  ClearReference();
   ops_snapshot_dirty_ = true;
   ops_snapshot_.reset();
   ops_snapshot_project_path_.clear();
@@ -517,8 +518,7 @@ absl::Status PlanningEditor::Reload(bool discard_changes) {
   }
   plan_ = std::move(*loaded);
   loaded_source_ = std::move(source);
-  reference_path_.clear();
-  reference_text_.clear();
+  ClearReference();
   load_error_.clear();
   save_error_.clear();
   step_id_edit_for_.clear();
@@ -1193,10 +1193,67 @@ void PlanningEditor::DrawDecisionQueue() {
   }
 }
 
+PlanningEditor::~PlanningEditor() {
+  ClearReference();
+}
+
+void PlanningEditor::ClearReference() {
+  if (reference_image_) {
+    gfx::Arena::Get().RetireBitmap(*reference_image_);
+    reference_image_.reset();
+  }
+  reference_path_.clear();
+  reference_text_.clear();
+  reference_zoom_ = 1.0f;
+}
+
+void PlanningEditor::SelectReference(const core::PlanReference& ref) {
+  ClearReference();
+  reference_path_ = ref.path;
+
+  std::filesystem::path path(ref.path);
+  if (absl::StartsWith(ref.path, "~/")) {
+    path = util::PlatformPaths::GetHomeDirectory() / ref.path.substr(2);
+  } else if (path.is_relative()) {
+    path = std::filesystem::path(plan_path_).parent_path() / path;
+  }
+  const auto ext = absl::AsciiStrToLower(path.extension().string());
+  std::error_code ec;
+  if (ext == ".png") {
+    auto image = LoadPlanReferencePng(path);
+    if (!image.ok()) {
+      reference_text_ = std::string(image.status().message());
+      return;
+    }
+    reference_image_ = std::make_unique<gfx::Bitmap>();
+    reference_image_->Create(image->width, image->height, 32, *image->rgba);
+    gfx::Arena::Get().QueueTextureCommand(
+        gfx::Arena::TextureCommandType::CREATE, reference_image_.get());
+    return;
+  }
+  if ((ext == ".md" || ext == ".txt" || ext == ".org" || ext == ".json" ||
+       ext == ".log") &&
+      std::filesystem::is_regular_file(path, ec)) {
+    std::ifstream stream(path, std::ios::binary);
+    if (stream) {
+      constexpr size_t max_bytes = 256 * 1024;
+      reference_text_.resize(max_bytes);
+      stream.read(reference_text_.data(), max_bytes);
+      reference_text_.resize(static_cast<size_t>(stream.gcount()));
+      if (stream.peek() != std::char_traits<char>::eof()) {
+        reference_text_ += "\n\n[Preview limited to 256 KiB]";
+      }
+    }
+  }
+}
+
 void PlanningEditor::DrawReferences() {
   if (plan_->references.empty()) {
     ImGui::TextDisabled("No references in this plan.");
     return;
+  }
+  if (reference_path_.empty() && !plan_->references.front().path.empty()) {
+    SelectReference(plan_->references.front());
   }
   const auto selected = std::find_if(
       plan_->references.begin(), plan_->references.end(),
@@ -1208,30 +1265,7 @@ void PlanningEditor::DrawReferences() {
     for (const auto& ref : plan_->references) {
       gui::IdScope ref_id(ref.path.c_str());
       if (ImGui::Selectable(ref.label.c_str(), ref.path == reference_path_)) {
-        reference_path_ = ref.path;
-        reference_text_.clear();
-        std::filesystem::path path(ref.path);
-        if (absl::StartsWith(ref.path, "~/")) {
-          path = util::PlatformPaths::GetHomeDirectory() / ref.path.substr(2);
-        } else if (path.is_relative()) {
-          path = std::filesystem::path(plan_path_).parent_path() / path;
-        }
-        const auto ext = absl::AsciiStrToLower(path.extension().string());
-        std::error_code ec;
-        if ((ext == ".md" || ext == ".txt" || ext == ".org" ||
-             ext == ".json") &&
-            std::filesystem::is_regular_file(path, ec)) {
-          std::ifstream stream(path, std::ios::binary);
-          if (stream) {
-            constexpr size_t max_bytes = 256 * 1024;
-            reference_text_.resize(max_bytes);
-            stream.read(reference_text_.data(), max_bytes);
-            reference_text_.resize(static_cast<size_t>(stream.gcount()));
-            if (stream.peek() != std::char_traits<char>::eof()) {
-              reference_text_ += "\n\n[Preview limited to 256 KiB]";
-            }
-          }
-        }
+        SelectReference(ref);
       }
     }
     ImGui::EndCombo();
@@ -1241,14 +1275,45 @@ void PlanningEditor::DrawReferences() {
   if (CompactButton(ICON_MD_CONTENT_COPY " Copy reference path")) {
     ImGui::SetClipboardText(reference_path_.c_str());
   }
+  if (selected != plan_->references.end() &&
+      selected->path == reference_path_ &&
+      (!selected->author.empty() || !selected->date.empty())) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s %s", selected->author.c_str(),
+                        selected->date.c_str());
+  }
   ImGui::TextWrapped("%s", reference_path_.c_str());
-  if (ImGui::BeginChild("##reference_reader", ImVec2(0, 0),
-                        ImGuiChildFlags_Borders)) {
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(reference_text_.empty()
-                               ? "No local text preview available."
-                               : reference_text_.c_str());
-    ImGui::PopTextWrapPos();
+  if (reference_image_) {
+    if (CompactButton("Fit"))
+      reference_zoom_ = 1.0f;
+    ImGui::SameLine();
+    if (CompactButton("-##zoom"))
+      reference_zoom_ = std::max(0.25f, reference_zoom_ / 1.5f);
+    ImGui::SameLine();
+    if (CompactButton("+##zoom"))
+      reference_zoom_ = std::min(8.0f, reference_zoom_ * 1.5f);
+  }
+  if (ImGui::BeginChild(
+          "##reference_reader", ImVec2(0, 0), ImGuiChildFlags_Borders,
+          reference_image_ ? ImGuiWindowFlags_HorizontalScrollbar : 0)) {
+    if (reference_image_) {
+      if (reference_image_->texture()) {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float w = reference_image_->width(),
+                    h = reference_image_->height();
+        const float scale =
+            std::max(0.01f, std::min(avail.x / w, avail.y / h)) *
+            reference_zoom_;
+        ImGui::Image((ImTextureID)(intptr_t)reference_image_->texture(),
+                     ImVec2(w * scale, h * scale));
+      }
+    } else {
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextUnformatted(reference_text_.empty()
+                                 ? "No local text preview available."
+                                 : reference_text_.c_str());
+      ImGui::PopTextWrapPos();
+    }
   }
   ImGui::EndChild();
 }
