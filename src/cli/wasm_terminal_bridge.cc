@@ -40,6 +40,7 @@
 #include "cli/util/ansi_style.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "util/hex.h"
 
 namespace yaze::app {
 extern editor::EditorManager* GetGlobalEditorManager();
@@ -144,7 +145,7 @@ std::string ErrorJson(absl::string_view message) {
 
 std::optional<int> ParseHexId(absl::string_view text) {
   int value = 0;
-  if (!absl::SimpleHexAtoi(text, &value)) {
+  if (!yaze::util::ParseHexString(text, &value)) {
     return std::nullopt;
   }
   return value;

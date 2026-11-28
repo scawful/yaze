@@ -40,6 +40,7 @@
 #include "core/project_plan_agent.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "util/hex.h"
 #include "util/i18n/tr.h"
 
 namespace yaze::editor {
@@ -2031,7 +2032,7 @@ std::vector<PendingDesignTarget> CollectPendingMapsAndRooms(
           if (const AtlasArea* area =
                   FindAreaAtWorldPixel(*board, pin.world, pin.x, pin.y)) {
             int parsed = -1;
-            if (absl::SimpleHexAtoi(area->id, &parsed)) {
+            if (util::ParseHexString(area->id, &parsed)) {
               map_id = parsed;
             }
           }

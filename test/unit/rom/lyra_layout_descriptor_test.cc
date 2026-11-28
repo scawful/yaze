@@ -3618,9 +3618,12 @@ TEST_F(NativeSpecialOverworldEditorTest, NormalSaveUndoFailureAndDiskReopen) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
   if (!path || !std::filesystem::exists(path))
     GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS for native Save/reopen";
-  for (const auto [capacity, revision] :
-       {std::pair{160, 3}, std::pair{192, 3}, std::pair{160, 5},
-        std::pair{192, 5}}) {
+  for (const auto& capacity_revision : {std::pair{160, 3}, std::pair{192, 3},
+                                        std::pair{160, 5}, std::pair{192, 5}}) {
+    // Plain locals, not a structured binding: lambdas below capture them, and
+    // the Memory Sanitizer job's clang rejects capturing a structured binding.
+    const int capacity = capacity_revision.first;
+    const int revision = capacity_revision.second;
     SCOPED_TRACE(absl::StrFormat("capacity%d revision%d", capacity, revision));
     const auto flags = core::FeatureFlags::get();
     auto restore_flags =
