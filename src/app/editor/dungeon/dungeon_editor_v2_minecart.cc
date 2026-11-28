@@ -37,24 +37,29 @@ class RailObjectsAction final : public UndoAction {
   }
 
  private:
-  class SwitchChannelAction final : public UndoAction {
-   public:
-    SwitchChannelAction(std::string description,
-                        std::function<absl::Status(bool)> restore, size_t bytes)
-        : description_(std::move(description)),
-          restore_(std::move(restore)),
-          bytes_(bytes) {}
-    absl::Status Undo() override { return restore_(false); }
-    absl::Status Redo() override { return restore_(true); }
-    std::string Description() const override { return description_; }
-    size_t MemoryUsage() const override { return bytes_; }
-    bool CanMergeWith(const UndoAction&) const override { return false; }
+  std::unique_ptr<UndoAction> objects_;
+  Restore restore_;
+  size_t collision_bytes_;
+};
 
-   private:
-    std::string description_;
-    std::function<absl::Status(bool)> restore_;
-    size_t bytes_;
-  };
+class SwitchChannelAction final : public UndoAction {
+ public:
+  SwitchChannelAction(std::string description,
+                      std::function<absl::Status(bool)> restore, size_t bytes)
+      : description_(std::move(description)),
+        restore_(std::move(restore)),
+        bytes_(bytes) {}
+  absl::Status Undo() override { return restore_(false); }
+  absl::Status Redo() override { return restore_(true); }
+  std::string Description() const override { return description_; }
+  size_t MemoryUsage() const override { return bytes_; }
+  bool CanMergeWith(const UndoAction&) const override { return false; }
+
+ private:
+  std::string description_;
+  std::function<absl::Status(bool)> restore_;
+  size_t bytes_;
+};
 }  // namespace
 
 absl::Status DungeonEditorV2::PreflightMinecartObjectCollision(
