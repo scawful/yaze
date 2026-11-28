@@ -9,6 +9,7 @@
 #include "cli/handlers/game/dungeon_census_commands.h"
 #include "cli/handlers/game/dungeon_collision_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
+#include "cli/handlers/game/dungeon_compose_walls.h"
 #include "cli/handlers/game/dungeon_design_audit_commands.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_expanded_commands.h"
@@ -228,6 +229,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonAbyssStyleCommandHandler>());
   handlers.push_back(std::make_unique<DungeonApplyObjectPlanCommandHandler>());
   handlers.push_back(std::make_unique<DungeonWallProfileCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonComposeWalls>());
   handlers.push_back(std::make_unique<DungeonStreamPlanCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonGenerateTrackCollisionCommandHandler>());

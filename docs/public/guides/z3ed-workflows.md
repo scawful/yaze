@@ -18,6 +18,49 @@ This guide demonstrates practical workflows using z3ed CLI for common ROM hackin
 
 ## Basic ROM Editing Workflow
 
+### Draw a dungeon wall from its walkable edge
+
+`dungeon-compose-walls` emits a version-1 native object plan on standard
+output. Give it Tile8 coordinates along the inside of the wall. Trace a
+closed floor clockwise. For an open wall, add `--open` and keep the
+walkable side on your right. Wall faces occupy the four tiles outside the
+edge. The composer fits native corners and splits long straight sections
+according to the chosen family's size encoding. Give a concave turn four
+tiles of clearance on each adjoining segment and use even remaining spans.
+
+This example resizes the historical Goron Mines stairwell on a private copy
+of `oos118.sfc`. The indices below belong to that revision of room `0x098`.
+Use `dungeon-describe-room --include-objects` to identify pieces in another
+revision. On a new outline, omit `--replace`.
+
+```sh
+z3ed dungeon-compose-walls --rom=workshop.sfc --room=0x098 \
+  --outline='47,16;55,16;55,22;47,22' --family=lower --bg=bg1 \
+  --stairs='north,48,12' --replace=30,31,32,33,34,35,36,37,38 \
+  --format=json > stairwell.json
+z3ed dungeon-render --rom=workshop.sfc --room=0x098 --graphics-entrance=0x27 \
+  --object-plan=stairwell.json --output=stairwell.png
+z3ed dungeon-apply-object-plan --rom=workshop.sfc --room=0x098 \
+  --object-plan=stairwell.json --write
+```
+
+`--family=upper|lower` selects the physical wall family. `--bg=bg1|bg2`
+selects the primary or overlay object list. Native wall and stair routines
+can write to both backgrounds. Use `--list=2` for the late upper list.
+`north` cuts a merged stair into a north face, and `south` cuts a
+separate-layer stair into a south face. Each mouth needs four straight
+tiles and a two-tile standing apron on each side. The diagnostic names the
+first obstructed tile. Reserve additional approaches, custom objects or
+rail clearance with `--protect='x,y,width,height;...'`.
+
+Existing layout walls, ordinary walls, recognized stairs, pots, chests,
+pit masks, door footprints and sprite spawns participate in placement
+checks. A room's custom collision, dynamic states and final sprite
+occlusion still need a room-specific check. Preview and apply use the same
+ROM and object-stream hashes. When a larger plan needs relocation, give
+the writer the project's normal allocation manifest. After applying, reopen
+the ROM in Yaze to select, resize and move individual pieces.
+
 ### Scenario: Adding a New Dungeon Room
 
 This workflow demonstrates how to create and populate a new dungeon room using z3ed commands.
