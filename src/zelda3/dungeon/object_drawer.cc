@@ -359,7 +359,8 @@ absl::Status ObjectDrawer::DrawObject(
       return absl::FailedPreconditionError(
           "Expanded entity catalog not available");
     }
-    return DrawExpandedObject(object, target_bg, other_bg, *catalog);
+    return DrawExpandedObject(object, target_bg, other_bg,
+                              use_bg2 ? layout_bg2 : layout_bg1, *catalog);
   }
 
   // Check for custom object override first (guarded by feature flag).
@@ -3798,7 +3799,9 @@ yaze::zelda3::ObjectDrawer::ResolveExpandedCatalog() {
 
 absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
     const RoomObject& obj, gfx::BackgroundBuffer& target_bg,
-    gfx::BackgroundBuffer& other_bg, const ExpandedEntityCatalog& catalog) {
+    gfx::BackgroundBuffer& other_bg,
+    const gfx::BackgroundBuffer* primary_layout_bg,
+    const ExpandedEntityCatalog& catalog) {
   const RoomObject::LayerType primary_layer =
       obj.layer_ == RoomObject::LayerType::BG2 ? RoomObject::LayerType::BG2
                                                : RoomObject::LayerType::BG1;
@@ -3830,6 +3833,29 @@ absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
   const int height_tiles = std::max(1, resolved.height_tiles);
   const bool apply_sprite_page =
       (resolved.def->entry_flags & kExpandedEntryFlagSpritePage) != 0;
+  const bool bg2_underlay =
+      !trace_only_ && primary_layer == RoomObject::LayerType::BG1 &&
+      (resolved.def->entry_flags & kExpandedEntryFlagBg2Underlay) != 0;
+
+  auto resolve_underlay_word = [&](int dest_x, int dest_y) -> uint16_t {
+    const auto& coverage = target_bg.coverage_data();
+    const auto& bmp = target_bg.bitmap();
+    if (bmp.is_active() && bmp.width() > 0 && !coverage.empty()) {
+      const size_t cov_idx =
+          static_cast<size_t>(dest_y * 8) * static_cast<size_t>(bmp.width()) +
+          static_cast<size_t>(dest_x * 8);
+      if (cov_idx < coverage.size() && coverage[cov_idx] != 0) {
+        return target_bg.GetTileAt(dest_x, dest_y);
+      }
+    }
+    const uint16_t obj_word = target_bg.GetTileAt(dest_x, dest_y);
+    if (obj_word != 0) {
+      return obj_word;
+    }
+    return primary_layout_bg != nullptr
+               ? primary_layout_bg->GetTileAt(dest_x, dest_y)
+               : 0;
+  };
 
   auto emit_to_layer = [&](gfx::BackgroundBuffer& dest_bg,
                            RoomObject::LayerType trace_layer) {
@@ -3851,7 +3877,22 @@ absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
       }
       const int rel_x = flip_h ? (width_tiles - 1 - entry.rel_x) : entry.rel_x;
       const int rel_y = flip_v ? (height_tiles - 1 - entry.rel_y) : entry.rel_y;
-      WriteTile8(dest_bg, obj.x_ + rel_x, obj.y_ + rel_y, tile_info);
+      const int dest_x = obj.x_ + rel_x;
+      const int dest_y = obj.y_ + rel_y;
+      if (!IsValidTilePosition(dest_x, dest_y)) {
+        continue;
+      }
+      if (bg2_underlay && &dest_bg == &target_bg) {
+        const uint16_t prev_word = resolve_underlay_word(dest_x, dest_y);
+        if (prev_word != 0) {
+          const gfx::TileInfo underlay =
+              gfx::WordToTileInfo(static_cast<uint16_t>(prev_word & 0xDFFF));
+          SetTraceContext(obj, RoomObject::LayerType::BG2);
+          WriteTile8(other_bg, dest_x, dest_y, underlay);
+          SetTraceContext(obj, trace_layer);
+        }
+      }
+      WriteTile8(dest_bg, dest_x, dest_y, tile_info);
     }
   };
 

@@ -571,29 +571,23 @@ void DungeonEditorV2::ReloadExpandedEntityCatalog() {
               dependencies_.project->hack_manifest.loaded()
           ? &dependencies_.project->hack_manifest
           : nullptr;
-  absl::StatusOr<zelda3::ExpandedEntityCatalog> loaded =
-      absl::FailedPreconditionError("manifest overlay unavailable");
+  std::filesystem::path manifest_root;
   if (manifest != nullptr) {
-    const auto root =
+    manifest_root =
         FindExpandedCatalogProjectRoot(*dependencies_.project, *manifest);
-    if (!root.empty()) {
-      loaded = zelda3::ExpandedEntityCatalog::LoadFromRomAndManifest(
-          *rom_, manifest, root);
-      if (!loaded.ok()) {
-        LOG_WARN("DungeonEditorV2",
-                 "Expanded catalog overlay rejected, using ROM tables only: %s",
-                 std::string(loaded.status().message()).c_str());
-      }
-    }
   }
+  std::filesystem::path code_folder;
+  if (dependencies_.project != nullptr &&
+      !dependencies_.project->code_folder.empty()) {
+    code_folder = dependencies_.project->GetAbsolutePath(
+        dependencies_.project->code_folder);
+  }
+  auto loaded = zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+      *rom_, manifest, manifest_root, code_folder);
   if (!loaded.ok()) {
-    // ROM-only OOSO/OOSD decode (manifest still supplies table addresses).
-    zelda3::ExpandedEntityCatalog rom_only;
-    const absl::Status status = rom_only.LoadFromRom(*rom_, manifest);
-    if (!status.ok()) {
-      return;
-    }
-    loaded = std::move(rom_only);
+    LOG_WARN("DungeonEditorV2", "Failed to load expanded entity catalog: %s",
+             std::string(loaded.status().message()).c_str());
+    return;
   }
   expanded_catalog_.emplace(*std::move(loaded));
   ApplyExpandedEntityCatalog(&*expanded_catalog_);
@@ -1501,6 +1495,7 @@ absl::Status DungeonEditorV2::Load() {
   auto wall_kit_studio_panel = std::make_unique<DungeonWallKitStudioPanel>();
   wall_kit_studio_panel->SetRom(rom_);
   wall_kit_studio_panel->SetProject(dependencies_.project);
+  wall_kit_studio_panel->SetProjectWallKitController(&project_wall_kits_);
   wall_kit_studio_panel->SetRooms(&rooms_);
   wall_kit_studio_panel->SetCurrentRoomId(current_room_id_);
   wall_kit_studio_panel->SetMetadataEditCallback(
