@@ -8,6 +8,7 @@
 
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
+#include "util/file_util.h"
 #include "util/macro.h"
 
 namespace yaze::core {
@@ -146,19 +147,10 @@ absl::Status WriteBgr555PalFile(const std::filesystem::path& pal_path,
     raw[i * 2] = static_cast<uint8_t>(word & 0xFF);
     raw[i * 2 + 1] = static_cast<uint8_t>((word >> 8) & 0xFF);
   }
-  std::ofstream out(pal_path, std::ios::binary | std::ios::trunc);
-  if (!out) {
-    return absl::PermissionDeniedError("Cannot write palette file: " +
-                                       pal_path.string());
-  }
-  out.write(reinterpret_cast<const char*>(raw.data()),
-            static_cast<std::streamsize>(raw.size()));
-  out.flush();
-  if (!out) {
-    return absl::DataLossError("Failed writing palette file: " +
-                               pal_path.string());
-  }
-  return absl::OkStatus();
+  // Keep the previous palette as <pal>.bak and never leave a truncated file.
+  return util::ReplaceFileWithBackup(
+      pal_path,
+      std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()));
 }
 
 std::filesystem::path PalettePresetLibrary::DefaultDirectoryForProject(

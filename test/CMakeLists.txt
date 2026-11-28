@@ -616,6 +616,7 @@ if(YAZE_BUILD_TESTS)
     unit/util/bps_test.cc
     unit/util/indexed_png_test.cc
     unit/util/i18n_test.cc
+    unit/util/file_util_test.cc
     unit/util/hex_test.cc
     unit/util/log_test.cc
     unit/util/crash_handler_test.cc

@@ -1467,19 +1467,13 @@ absl::Status LinkSpritePanel::ImportZsprIntoCustomForm(
   if (!bin_path.ok()) {
     return bin_path.status();
   }
-  std::filesystem::create_directories(bin_path->parent_path());
-  {
-    std::ofstream out(*bin_path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-      return absl::PermissionDeniedError(
-          "Cannot open custom form BIN for writing: " + bin_path->string());
-    }
-    out.write(reinterpret_cast<const char*>(zspr.sprite_data.data()),
-              static_cast<std::streamsize>(zspr.sprite_data.size()));
-    if (!out.good()) {
-      return absl::DataLossError("Failed writing custom form BIN: " +
-                                 bin_path->string());
-    }
+  // Keep the previous sheet as <bin>.bak and never leave a truncated BIN.
+  const absl::Status bin_status = util::ReplaceFileWithBackup(
+      *bin_path,
+      std::string_view(reinterpret_cast<const char*>(zspr.sprite_data.data()),
+                       zspr.sprite_data.size()));
+  if (!bin_status.ok()) {
+    return bin_status;
   }
 
   if (update_palette && !asset.yaze_pal.empty() &&
