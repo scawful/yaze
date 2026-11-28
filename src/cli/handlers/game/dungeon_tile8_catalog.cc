@@ -123,7 +123,11 @@ absl::StatusOr<Query> ParseQuery(const resources::ArgumentParser& parser,
 struct Owner {
   int object, palette;
   std::string name, role, source;
-  auto operator<= > (const Owner&) const = default;
+  bool operator<(const Owner& other) const {
+    return std::tie(object, palette, name, role, source) <
+           std::tie(other.object, other.palette, other.name, other.role,
+                    other.source);
+  }
 };
 struct ResidentSlot {
   int slot;
