@@ -1,7 +1,8 @@
 # Unified ROM Feature Model (retiring "Lyra")
 
-**Status:** PROPOSED. scawful asked for this on 2026-11-28. Scope and the
-open questions below need scawful's ruling before Phase 1.
+**Status:** PROPOSED. scawful asked for this on 2026-11-28. P0 ships in
+v0.9.0. On 2026-11-28 scawful ruled that P1-P3 land in v0.10. Open questions
+2 and 3 still need a ruling before P3.
 **Owner:** Claude-Release (yaze side). The Oracle Python side stays with
 Antigravity (AFS `20261128T154609-2dcde117`).
 **Related:** `docs/internal/agents/operating-rules.md` §7 (Zero-Leak Naming
@@ -119,9 +120,8 @@ one-time importer (Phase 3) and are then removed.
 
 ## Open questions for scawful
 
-1. **Timing.** P0 goes in v0.9.0. Should P1-P3 also go in v0.9.0, or wait for
-   v0.10? Recommendation: v0.10. P2 touches about 180 files that four open
-   branches also edit.
+1. **Timing. Decided 2026-11-28: P1-P3 land in v0.10.** P0 goes in v0.9.0.
+   P2 touches about 180 files that four open branches also edit.
 2. **Sidecar retirement.** Is a one-time importer enough, or do the offline
    A0 revisions 1/2 still have users?
 3. **On-disk magic.** Keep `OOSOW192` / `OOS*` magic as-is (recommended:
