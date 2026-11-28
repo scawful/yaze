@@ -102,6 +102,8 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
         {"--force", "Override ASM-pin or relocate-overwrite safety guards", ""},
         {"--write", "Commit changes to the ROM file (default is dry-run)", ""},
         {"--output", "Optional destination ROM path when using --write", ""},
+        {"--allow-project-rom",
+         "Allow --write to a ROM inside an Oracle of Secrets checkout", ""},
         {"--json", "Emit JSON output (equivalent to --format json)", ""},
         {"--format", "Output format: json or text", "text"},
     };
@@ -113,7 +115,8 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
            "[--mode swap-both|swap-defs|remap|relocate] "
            "[--scope map|world|all] [--world 0|1|2|lw|dw|sw] [--map <hex>] "
            "[--clear-source] [--catalog <file.json>] [--pins <file.json>] "
-           "[--force] [--write] [--output <rom.sfc>] [--json] "
+           "[--force] [--write] [--output <rom.sfc>] [--allow-project-rom] "
+           "[--json] "
            "[--format <json|text>]";
   }
 
