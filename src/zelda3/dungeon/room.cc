@@ -3805,6 +3805,53 @@ void Room::LoadDoors() {
             room_id_);
 }
 
+// The legacy torch loader has no status result and accepts a segment ending
+// at the declared table length. Verify its framing before trusting a new load.
+absl::Status ValidateDungeonTorchTable(const Rom& rom, int room_id) {
+  ASSIGN_OR_RETURN(const auto length, rom.ReadWord(kTorchesLengthPointer));
+  constexpr uint16_t kMaxTorchTableBytes = 0x120;
+  if (length > kMaxTorchTableBytes || (length & 1) != 0 ||
+      static_cast<uint64_t>(kTorchData) + length > rom.size()) {
+    return absl::FailedPreconditionError(
+        "Torch table has an invalid length or lies outside the ROM");
+  }
+  size_t offset = 0;
+  bool found_room = false;
+  while (offset < length) {
+    ASSIGN_OR_RETURN(const auto segment_room,
+                     rom.ReadWord(kTorchData + offset));
+    offset += 2;
+    // Standalone end markers are tolerated by the existing table reader.
+    if (segment_room == 0xFFFF)
+      continue;
+    if (segment_room >= ResolveRoomCount(rom.vector())) {
+      return absl::FailedPreconditionError(
+          "Torch table has an invalid room ID");
+    }
+    if (segment_room == room_id) {
+      if (found_room) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Torch table contains duplicate segments for room %03X", room_id));
+      }
+      found_room = true;
+    }
+    bool terminated = false;
+    while (offset < length) {
+      ASSIGN_OR_RETURN(const auto entry, rom.ReadWord(kTorchData + offset));
+      offset += 2;
+      if (entry == 0xFFFF) {
+        terminated = true;
+        break;
+      }
+    }
+    if (!terminated) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Torch segment for room %03X has no end marker", segment_room));
+    }
+  }
+  return absl::OkStatus();
+}
+
 void Room::LoadTorches() {
   auto rom_data = rom()->vector();
 
