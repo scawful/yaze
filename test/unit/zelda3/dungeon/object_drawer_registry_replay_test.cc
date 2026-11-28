@@ -36,16 +36,19 @@
 #include "app/gfx/types/snes_tile.h"
 #include "core/features.h"
 #include "rom/rom.h"
+#include "rom/snes.h"
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/door_surround_policy.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/dungeon_state.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/moving_wall_semantics.h"
 #include "zelda3/dungeon/object_dimensions.h"
 #include "zelda3/dungeon/object_drawer.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/dungeon/room_object.h"
-
-#include "zelda3/dungeon/door_surround_policy.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -6958,6 +6961,195 @@ TEST(ObjectDrawerRegistryReplayTest,
           .ok());
   EXPECT_EQ(bg1.GetTileAt(19, 12), 0x2A01);
   EXPECT_EQ(bg1.GetTileAt(21, 15), 0x0044);
+}
+
+TEST(ObjectDrawerRegistryReplayTest,
+     ExpandedObjectBg2UnderlayPreservesPixelsBeneathTransparentBg1) {
+  std::vector<uint8_t> rom_bytes(0x400000, 0);
+  auto write_long24 = [&](uint32_t pc_addr, uint32_t snes_val) {
+    rom_bytes[pc_addr + 0] = static_cast<uint8_t>(snes_val & 0xFF);
+    rom_bytes[pc_addr + 1] = static_cast<uint8_t>((snes_val >> 8) & 0xFF);
+    rom_bytes[pc_addr + 2] = static_cast<uint8_t>((snes_val >> 16) & 0xFF);
+  };
+  auto write_1x1_bytecode = [&](uint32_t snes_addr, uint16_t tile_word) {
+    const uint32_t pc = SnesToPc(snes_addr);
+    rom_bytes[pc + 0] = 0x01;
+    rom_bytes[pc + 1] = 0x80;
+    rom_bytes[pc + 2] = static_cast<uint8_t>(tile_word & 0xFF);
+    rom_bytes[pc + 3] = static_cast<uint8_t>(tile_word >> 8);
+    rom_bytes[pc + 4] = 0x00;
+    rom_bytes[pc + 5] = 0x00;
+  };
+
+  constexpr uint32_t kEntriesSnes = 0x739010;
+  const uint32_t ooso_pc = SnesToPc(kDefaultExpandedObjectsHeaderSnes);
+  rom_bytes[ooso_pc + 0] = 'O';
+  rom_bytes[ooso_pc + 1] = 'O';
+  rom_bytes[ooso_pc + 2] = 'S';
+  rom_bytes[ooso_pc + 3] = 'O';
+  WriteWord(rom_bytes, ooso_pc + 4, 1);        // version
+  WriteWord(rom_bytes, ooso_pc + 6, 4);        // entry_count (0..3)
+  WriteWord(rom_bytes, ooso_pc + 8, 16);       // entry_stride
+  WriteWord(rom_bytes, ooso_pc + 10, 0x0001);  // flags
+  write_long24(ooso_pc + 12, kEntriesSnes);
+
+  auto write_entry = [&](uint16_t id, uint8_t entry_flags,
+                         uint32_t payload_snes) {
+    const uint32_t pc = SnesToPc(kEntriesSnes) + id * 16;
+    rom_bytes[pc + 0] =
+        static_cast<uint8_t>(ExpandedObjectDrawKind::kBytecodeTilemap);
+    rom_bytes[pc + 1] = entry_flags;
+    rom_bytes[pc + 2] = 1;
+    rom_bytes[pc + 3] = 1;
+    rom_bytes[pc + 6] = 1;
+    write_long24(pc + 8, payload_snes);
+    WriteWord(rom_bytes, pc + 14, 0xFFFF);
+  };
+
+  // Entry 1: foreground 1x1 with kExpandedEntryFlagBg2Underlay (tile 0x001, pal 2, prio 1).
+  // Entry 2: identical foreground 1x1 without kExpandedEntryFlagBg2Underlay.
+  // Entry 3: solid underlay 1x1 (tile 0x002, pal 3, prio 1).
+  write_entry(0x001, kExpandedEntryFlagBg2Underlay, 0x739200);
+  write_entry(0x002, 0x00, 0x739210);
+  write_entry(0x003, 0x00, 0x739220);
+  write_1x1_bytecode(0x739200, 0x2801);
+  write_1x1_bytecode(0x739210, 0x2801);
+  write_1x1_bytecode(0x739220, 0x2C02);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  ExpandedEntityCatalog catalog;
+  ASSERT_TRUE(catalog.LoadFromRom(rom).ok());
+
+  std::array<uint8_t, 0x10000> gfx{};
+  for (int py = 0; py < 8; ++py) {
+    for (int px = 0; px < 8; ++px) {
+      // Tile 0x001: left half transparent (0), right half opaque (3 -> pal 2 idx 35).
+      gfx[py * 128 + 8 + px] = (px < 4) ? 0 : 3;
+      // Tile 0x002: solid underlay (5 -> pal 3 idx 53).
+      gfx[py * 128 + 16 + px] = 5;
+    }
+  }
+
+  Room room(/*room_id=*/0x059, &rom);
+  for (auto* buffer : {&room.bg1_buffer(), &room.bg2_buffer(),
+                       &room.object_bg1_buffer(), &room.object_bg2_buffer()}) {
+    InitializeEmptyDoorBuffer(*buffer);
+    buffer->ClearTileBuffer();
+    buffer->ClearBG1RevealMask();
+  }
+
+  ObjectDrawer drawer(&rom, /*room_id=*/0x059, gfx.data());
+  drawer.SetExpandedEntityCatalog(&catalog);
+  const gfx::PaletteGroup palette;
+
+  // Seed existing priority-1 BG1 tiles:
+  // - (10, 12) in object_bg1_buffer_ (earlier BG1 object)
+  // - (12, 12) and (14, 12) only in bg1_buffer_ (layout_bg1)
+  ASSERT_TRUE(drawer
+                  .DrawObject(RoomObject::MakeExpanded(0x003, 10, 12, 0, 0, 0),
+                              room.object_bg1_buffer(),
+                              room.object_bg2_buffer(), palette)
+                  .ok());
+  ASSERT_TRUE(drawer
+                  .DrawObject(RoomObject::MakeExpanded(0x003, 12, 12, 0, 0, 0),
+                              room.bg1_buffer(), room.bg2_buffer(), palette)
+                  .ok());
+  ASSERT_TRUE(drawer
+                  .DrawObject(RoomObject::MakeExpanded(0x003, 14, 12, 0, 0, 0),
+                              room.bg1_buffer(), room.bg2_buffer(), palette)
+                  .ok());
+
+  std::vector<ObjectDrawer::TileTrace> trace;
+  drawer.SetTraceCollector(&trace, /*trace_only=*/false);
+
+  // Draw foreground expanded object with BG2 underlay at (10, 12) and (12, 12),
+  // and without BG2 underlay at (14, 12), passing layout_bg1 as Room does.
+  ASSERT_TRUE(drawer
+                  .DrawObject(RoomObject::MakeExpanded(0x001, 10, 12, 0, 0, 0),
+                              room.object_bg1_buffer(),
+                              room.object_bg2_buffer(), palette, nullptr,
+                              &room.bg1_buffer(), &room.bg2_buffer())
+                  .ok());
+  ASSERT_TRUE(drawer
+                  .DrawObject(RoomObject::MakeExpanded(0x001, 12, 12, 0, 0, 0),
+                              room.object_bg1_buffer(),
+                              room.object_bg2_buffer(), palette, nullptr,
+                              &room.bg1_buffer(), &room.bg2_buffer())
+                  .ok());
+  ASSERT_TRUE(drawer
+                  .DrawObject(RoomObject::MakeExpanded(0x002, 14, 12, 0, 0, 0),
+                              room.object_bg1_buffer(),
+                              room.object_bg2_buffer(), palette, nullptr,
+                              &room.bg1_buffer(), &room.bg2_buffer())
+                  .ok());
+
+  drawer.SetTraceCollector(nullptr, /*trace_only=*/false);
+
+  // Trace records underlay writes to BG2 before BG1 foreground writes.
+  ASSERT_EQ(trace.size(), 5u);
+  EXPECT_EQ(trace[0].x_tile, 10);
+  EXPECT_EQ(trace[0].y_tile, 12);
+  EXPECT_EQ(trace[0].tile_id, 0x002);
+  EXPECT_EQ(trace[0].layer, static_cast<uint8_t>(RoomObject::LayerType::BG2));
+  EXPECT_EQ(trace[1].x_tile, 10);
+  EXPECT_EQ(trace[1].layer, static_cast<uint8_t>(RoomObject::LayerType::BG1));
+  EXPECT_EQ(trace[2].x_tile, 12);
+  EXPECT_EQ(trace[2].y_tile, 12);
+  EXPECT_EQ(trace[2].tile_id, 0x002);
+  EXPECT_EQ(trace[2].layer, static_cast<uint8_t>(RoomObject::LayerType::BG2));
+  EXPECT_EQ(trace[3].x_tile, 12);
+  EXPECT_EQ(trace[3].layer, static_cast<uint8_t>(RoomObject::LayerType::BG1));
+  EXPECT_EQ(trace[4].x_tile, 14);
+  EXPECT_EQ(trace[4].layer, static_cast<uint8_t>(RoomObject::LayerType::BG1));
+
+  // Underlay entries copied prev_word to BG2 with priority bit (0x2000) cleared.
+  EXPECT_EQ(room.object_bg1_buffer().GetTileAt(10, 12), 0x2801);
+  EXPECT_EQ(room.object_bg2_buffer().GetTileAt(10, 12), 0x0C02);
+  EXPECT_EQ(room.object_bg1_buffer().GetTileAt(12, 12), 0x2801);
+  EXPECT_EQ(room.object_bg2_buffer().GetTileAt(12, 12), 0x0C02);
+  EXPECT_EQ(room.object_bg1_buffer().GetTileAt(14, 12), 0x2801);
+  EXPECT_EQ(room.object_bg2_buffer().GetTileAt(14, 12), 0);
+
+  const int width = room.object_bg1_buffer().bitmap().width();
+  const int underlay_obj_trans_idx = (12 * 8) * width + (10 * 8 + 0);
+  const int underlay_obj_opaque_idx = (12 * 8) * width + (10 * 8 + 4);
+  const int underlay_layout_trans_idx = (12 * 8) * width + (12 * 8 + 0);
+  const int underlay_layout_opaque_idx = (12 * 8) * width + (12 * 8 + 4);
+  const int plain_trans_idx = (12 * 8) * width + (14 * 8 + 0);
+  const int plain_opaque_idx = (12 * 8) * width + (14 * 8 + 4);
+
+  EXPECT_EQ(room.object_bg1_buffer().bitmap().data()[underlay_obj_trans_idx],
+            255);
+  EXPECT_EQ(room.object_bg1_buffer().bitmap().data()[underlay_obj_opaque_idx],
+            35);
+  EXPECT_EQ(room.object_bg2_buffer().bitmap().data()[underlay_obj_trans_idx],
+            53);
+  EXPECT_EQ(room.object_bg2_buffer().priority_data()[underlay_obj_trans_idx],
+            0);
+  EXPECT_EQ(room.object_bg1_buffer().bitmap().data()[underlay_layout_trans_idx],
+            255);
+  EXPECT_EQ(room.object_bg2_buffer().bitmap().data()[underlay_layout_trans_idx],
+            53);
+  EXPECT_EQ(room.object_bg2_buffer().priority_data()[underlay_layout_trans_idx],
+            0);
+  EXPECT_EQ(room.object_bg2_buffer().bitmap().data()[plain_trans_idx], 255);
+
+  for (const int layer2_mode : {0x06, 0x00}) {
+    SCOPED_TRACE(::testing::Message() << "layer2_mode=" << layer2_mode);
+    room.SetLayer2Mode(layer2_mode);
+    RoomLayerManager layer_mgr;
+    gfx::Bitmap composite;
+    layer_mgr.CompositeToOutput(room, composite);
+    ASSERT_TRUE(composite.is_active());
+    EXPECT_EQ(composite.data()[underlay_obj_trans_idx], 53);
+    EXPECT_EQ(composite.data()[underlay_obj_opaque_idx], 35);
+    EXPECT_EQ(composite.data()[underlay_layout_trans_idx], 53);
+    EXPECT_EQ(composite.data()[underlay_layout_opaque_idx], 35);
+    EXPECT_EQ(composite.data()[plain_trans_idx], 0);
+    EXPECT_EQ(composite.data()[plain_opaque_idx], 35);
+  }
 }
 
 }  // namespace

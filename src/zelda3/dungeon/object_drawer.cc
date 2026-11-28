@@ -410,7 +410,13 @@ absl::Status ObjectDrawer::DrawObject(
       return absl::FailedPreconditionError(
           "Expanded entity catalog not available");
     }
-    return DrawExpandedObject(object, target_bg, other_bg, *catalog);
+    registry_primary_layout_bg_ =
+        use_bg2 ? static_cast<const gfx::BackgroundBuffer*>(layout_bg2)
+                : static_cast<const gfx::BackgroundBuffer*>(layout_bg1);
+    absl::Status expanded_status =
+        DrawExpandedObject(object, target_bg, other_bg, *catalog);
+    registry_primary_layout_bg_ = nullptr;
+    return expanded_status;
   }
 
   // Check for custom object override first (guarded by feature flag).
@@ -3988,6 +3994,8 @@ absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
   const int height_tiles = std::max(1, resolved.height_tiles);
   const bool apply_sprite_page =
       (resolved.def->entry_flags & kExpandedEntryFlagSpritePage) != 0;
+  const bool bg2_underlay =
+      (resolved.def->entry_flags & kExpandedEntryFlagBg2Underlay) != 0;
 
   auto emit_to_layer = [&](gfx::BackgroundBuffer& dest_bg,
                            RoomObject::LayerType trace_layer) {
@@ -4009,7 +4017,23 @@ absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
       }
       const int rel_x = flip_h ? (width_tiles - 1 - entry.rel_x) : entry.rel_x;
       const int rel_y = flip_v ? (height_tiles - 1 - entry.rel_y) : entry.rel_y;
-      WriteTile8(dest_bg, obj.x_ + rel_x, obj.y_ + rel_y, tile_info);
+      const int dest_x = obj.x_ + rel_x;
+      const int dest_y = obj.y_ + rel_y;
+      if (bg2_underlay && primary_layer == RoomObject::LayerType::BG1 &&
+          &dest_bg == &target_bg && IsValidTilePosition(dest_x, dest_y)) {
+        uint16_t prev_word = dest_bg.GetTileAt(dest_x, dest_y);
+        if (prev_word == 0 && registry_primary_layout_bg_ != nullptr) {
+          prev_word = registry_primary_layout_bg_->GetTileAt(dest_x, dest_y);
+        }
+        if (prev_word != 0) {
+          SetTraceContext(obj, RoomObject::LayerType::BG2);
+          WriteTile8(
+              other_bg, dest_x, dest_y,
+              gfx::WordToTileInfo(static_cast<uint16_t>(prev_word & 0xDFFF)));
+          SetTraceContext(obj, trace_layer);
+        }
+      }
+      WriteTile8(dest_bg, dest_x, dest_y, tile_info);
     }
   };
 

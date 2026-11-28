@@ -50,6 +50,7 @@ inline constexpr uint8_t kExpandedEntryFlagAllowHvFlip = 0x01;
 inline constexpr uint8_t kExpandedEntryFlagForceBothBgs = 0x02;
 inline constexpr uint8_t kExpandedEntryFlagSpritePage = 0x04;
 inline constexpr uint8_t kExpandedEntryFlagExt8Param = 0x08;
+inline constexpr uint8_t kExpandedEntryFlagBg2Underlay = 0x10;
 
 inline constexpr uint8_t kExpandedDoorFlagLowerLayer = 0x01;
 inline constexpr uint8_t kExpandedDoorFlagDrawSurround = 0x02;
