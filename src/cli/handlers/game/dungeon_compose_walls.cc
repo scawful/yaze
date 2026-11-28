@@ -551,6 +551,8 @@ absl::Status DungeonComposeWalls::Execute(
   }
   std::vector<zelda3::WallPiece> floor, dressing;
   if (interior) {
+    ASSIGN_OR_RETURN(auto shape,
+                     zelda3::ReadFixedLayoutShape(*rom, room.layout_id()));
     decor_obstacles.insert(decor_obstacles.end(), obstacles.begin(),
                            obstacles.end());
     for (const auto& piece : pieces)
@@ -558,6 +560,9 @@ absl::Status DungeonComposeWalls::Execute(
     for (const auto& stair : outline.stairs)
       decor_obstacles.push_back({{stair.anchor.x, stair.anchor.y - 2, 4, 8},
                                  "stair and standing aprons"});
+    auto floor_obstacles = decor_obstacles;
+    for (const auto& piece : shape.structure)
+      floor_obstacles.push_back({piece.bounds, "fixed layout structure"});
     if (parser.HasFlag("floor-fill") || parser.GetString("surface")) {
       static const std::map<std::string, int> patches = {
           {"floor1", 0xC4},     {"floor2", 0xDB},      {"floor3", 0xC5},
@@ -567,7 +572,10 @@ absl::Status DungeonComposeWalls::Execute(
       auto selected = patches.find(surface);
       if (selected == patches.end())
         return absl::InvalidArgumentError("Unknown surface: " + surface);
-      floor = zelda3::FillWallFloor(outline, decor_obstacles, selected->second);
+      const zelda3::RoomObject stamp(selected->second, 0, 0, 0);
+      const auto& reserved =
+          zelda3::IsLayoutFloor(stamp) ? floor_obstacles : decor_obstacles;
+      floor = zelda3::FillWallFloor(outline, reserved, selected->second);
       if (floor.empty())
         return absl::InvalidArgumentError(
             "No unobstructed 4x4 native floor stamp fits inside the outline");
@@ -611,7 +619,7 @@ absl::Status DungeonComposeWalls::Execute(
       ASSIGN_OR_RETURN(
           dressing,
           FitDressing(rom, donor, *theme, {b[0], b[1], b[2], b[3]}, at, outline,
-                      decor_obstacles, oracle, access, new_walls));
+                      floor_obstacles, oracle, access, new_walls));
       for (const auto& prop : dressing)
         if (!floor.empty() && prop.object_list < outline.object_list)
           return absl::InvalidArgumentError(

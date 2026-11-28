@@ -10,11 +10,13 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_path_audit.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/minecart_object_semantics.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
+#include "zelda3/dungeon/room_layout.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::zelda3 {
@@ -135,6 +137,105 @@ absl::StatusOr<PatternObject> DescribePatternObject(const RoomObject& o,
                        name,
                        {o.x() + b.min_x_tiles, o.y() + b.min_y_tiles,
                         b.width_tiles, b.height_tiles}};
+}
+
+absl::StatusOr<FixedLayoutShape> ReadFixedLayoutShape(Rom& rom, int layout_id) {
+  RoomLayout layout(&rom);
+  RETURN_IF_ERROR(layout.LoadLayout(layout_id));
+  FixedLayoutShape shape{layout_id, {}};
+  for (const auto& o : layout.GetObjects()) {
+    ASSIGN_OR_RETURN(auto d, DescribePatternObject(o, false));
+    if (d.role == "wall" || d.role == "ceiling" ||
+        (o.id_ >= 0x100 && o.id_ <= 0x10F)) {
+      shape.structure.push_back({o.id_, o.size(), o.GetLayerValue(), d.bounds});
+    }
+  }
+  return shape;
+}
+
+absl::Status FixedLayoutShape::Check(int room, WallBounds box,
+                                     bool door) const {
+  for (const auto& piece : structure) {
+    const bool ceiling = piece.id == 0 || piece.id == 0x60 || piece.id == 0xC0;
+    // A doorway cuts its wall face. Ceiling strips drawn across that face
+    // still separate the chambers, even when the wall run spans both.
+    if ((door && !ceiling) || !PatternIntersects(box, piece.bounds))
+      continue;
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Room $%03X layout %d: %s footprint (%d,%d %dx%d) crosses fixed %s "
+        "$%03X at Tile8 (%d,%d)",
+        room, layout_id, door ? "door" : "floor", box.x, box.y, box.width,
+        box.height, ceiling ? "ceiling" : "wall/corner", piece.id,
+        std::max(box.x, piece.bounds.x), std::max(box.y, piece.bounds.y)));
+  }
+  return absl::OkStatus();
+}
+
+bool IsLayoutFloor(const RoomObject& o) {
+  if (o.is_expanded_)
+    return false;
+  const auto role = Role(o.id_, GetObjectName(o.id_));
+  return role == "floor" || role == "carpet" || role == "carpet-trim" ||
+         o.id_ == 0xC8;
+}
+
+absl::Status CheckFloorLayout(Rom& rom, int room, int layout,
+                              const RoomObject& object) {
+  if (!IsLayoutFloor(object))
+    return absl::OkStatus();
+  ASSIGN_OR_RETURN(auto shape, ReadFixedLayoutShape(rom, layout));
+  ASSIGN_OR_RETURN(auto floor, DescribePatternObject(object, false));
+  return shape.Check(room, floor.bounds, false);
+}
+
+absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
+                             int slot, DoorType type) {
+  if (type == DoorType::ExitMarker || type == DoorType::DungeonSwapMarker ||
+      type == DoorType::LayerSwapMarker)
+    return absl::OkStatus();
+  auto [x, y] = DoorPositionManager::PositionToTileCoords(slot, dir);
+  auto footprint = [type](int position, DoorDirection side) {
+    auto [px, py, width, height] =
+        DoorPositionManager::GetDoorEditorBounds(position, side, type);
+    return WallBounds{px / 8, py / 8, width / 8, height / 8};
+  };
+  ASSIGN_OR_RETURN(auto shape, ReadFixedLayoutShape(rom, layout));
+  RETURN_IF_ERROR(shape.Check(room, footprint(slot, dir), true));
+  // These outer doors use the neighboring grid room. Exit/stair/expanded
+  // destinations require their own routing evidence.
+  if (type != DoorType::NormalDoor && type != DoorType::NormalDoorLower &&
+      type != DoorType::SmallKeyDoor && type != DoorType::BigKeyDoor &&
+      type != DoorType::BombableDoor && type != DoorType::DoubleSidedShutter &&
+      type != DoorType::BottomSidedShutter && type != DoorType::TopSidedShutter)
+    return absl::OkStatus();
+  int peer = room;
+  DoorDirection opposite;
+  if (dir == DoorDirection::West && x == 2 && room % 16 != 0) {
+    --peer;
+    opposite = DoorDirection::East;
+  } else if (dir == DoorDirection::East && x == 58 && room % 16 != 15) {
+    ++peer;
+    opposite = DoorDirection::West;
+  } else if (dir == DoorDirection::North && y == 4) {
+    peer -= 16;
+    opposite = DoorDirection::South;
+  } else if (dir == DoorDirection::South && y == 58) {
+    peer += 16;
+    opposite = DoorDirection::North;
+  } else {
+    return absl::OkStatus();
+  }
+  if (peer < 0 || peer >= ResolveRoomCount(rom))
+    return absl::OkStatus();
+  ASSIGN_OR_RETURN(auto neighbor, InspectDungeonObjectStream(rom, peer));
+  const int peer_layout = (neighbor.encoded_stream.at(1) >> 2) & 7;
+  ASSIGN_OR_RETURN(auto other, ReadFixedLayoutShape(rom, peer_layout));
+  auto status = other.Check(peer, footprint((slot + 6) % 12, opposite), true);
+  if (!status.ok())
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Receiving side of room $%03X door slot %d: %s", room,
+                        slot, status.message()));
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::vector<WallObstacle>> CollisionRailBounds(Rom* rom,

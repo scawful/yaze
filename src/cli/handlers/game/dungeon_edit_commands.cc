@@ -1,5 +1,7 @@
 #include "cli/handlers/game/dungeon_edit_commands.h"
 
+#include "zelda3/dungeon/room_pattern.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -2670,6 +2672,19 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
 // dungeon-place-object
 // ---------------------------------------------------------------------------
 
+namespace {
+absl::StatusOr<std::optional<std::string>> LayoutIntent(
+    const resources::ArgumentParser& parser) {
+  auto intent = parser.GetString("layout-intent");
+  if ((parser.HasFlag("layout-intent") ||
+       parser.HasExplicitValue("layout-intent")) &&
+      (!intent || intent->starts_with("--") ||
+       intent->find_first_not_of(" \t\n\r") == std::string::npos))
+    return absl::InvalidArgumentError("--layout-intent needs a written reason");
+  return intent;
+}
+}  // namespace
+
 absl::Status DungeonPlaceObjectCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
@@ -2852,6 +2867,10 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
                                static_cast<uint8_t>(size),
                                static_cast<uint8_t>(layer));
 
+  ASSIGN_OR_RETURN(auto layout_intent, LayoutIntent(parser));
+  if (!layout_intent)
+    RETURN_IF_ERROR(
+        zelda3::CheckFloorLayout(*rom, room_id, room.layout_id(), obj));
   std::optional<std::vector<chest_data>> planned_chests;
   if (is_chest) {
     const auto& original = room.GetTileObjects();
@@ -2876,6 +2895,8 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
                                                      (object_id >> 8));
 
   formatter.BeginObject("Place Object");
+  if (layout_intent)
+    formatter.AddField("layout_intent", *layout_intent);
   formatter.AddHexField("room_id", room_id, 2);
   formatter.AddHexField("object_id", object_id, 4);
   formatter.AddField("object_name", is_expanded
@@ -4224,11 +4245,17 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
       zelda3::DoorTypeFromRaw(static_cast<uint8_t>(type)), direction);
   const zelda3::Room::Door door =
       zelda3::Room::Door::FromRomBytes(byte1, byte2);
+  ASSIGN_OR_RETURN(auto layout_intent, LayoutIntent(parser));
+  if (!layout_intent)
+    RETURN_IF_ERROR(zelda3::CheckDoorLayout(*rom, room_id, room.layout_id(),
+                                            direction, position, door.type));
   room.AddDoor(door);
   const int doors_after = static_cast<int>(room.GetDoors().size());
 
   const bool do_write = parser.HasFlag("write");
   formatter.BeginObject("Place Door");
+  if (layout_intent)
+    formatter.AddField("layout_intent", *layout_intent);
   formatter.AddHexField("room_id", room_id, 3);
   formatter.AddField("direction", std::string(door.GetDirectionName()));
   formatter.AddField("position", position);

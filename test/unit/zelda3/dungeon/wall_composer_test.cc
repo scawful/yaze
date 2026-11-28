@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include "gtest/gtest.h"
+#include "zelda3/dungeon/room_pattern.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -9,6 +10,22 @@ WallOutline Stairwell() {
   WallOutline wall{{{47, 16}, {55, 16}, {55, 24}, {47, 24}}};
   wall.stairs = {{{48, 12}, true}};
   return wall;
+}
+
+TEST(WallComposer, RailheadCeilingTakesPrecedenceOverContinuousWestWall) {
+  const FixedLayoutShape split{4,
+                               {{0x61, 0, 0, {2, 6, 4, 52}},
+                                {0x02, 0, 0, {6, 26, 52, 4}},
+                                {0x01, 0, 0, {6, 36, 52, 4}},
+                                {0, 0, 0, {0, 30, 64, 2}},
+                                {0, 0, 0, {0, 32, 64, 2}},
+                                {0, 0, 0, {0, 34, 64, 2}}}};
+  EXPECT_FALSE(split.Check(0x98, {2, 31, 4, 4}, true).ok());
+  EXPECT_TRUE(split.Check(0x98, {2, 15, 4, 4}, true).ok());
+  EXPECT_FALSE(split.Check(0x98, {14, 29, 4, 8}, false).ok());
+  EXPECT_TRUE(split.Check(0x98, {6, 22, 4, 4}, false).ok());
+  const FixedLayoutShape full{7, {{0x62, 0, 0, {58, 6, 4, 52}}}};
+  EXPECT_TRUE(full.Check(0x97, {58, 31, 4, 4}, true).ok());
 }
 
 TEST(WallComposer, FitsTheRailheadStairOnItsNorthFace) {

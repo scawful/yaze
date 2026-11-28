@@ -66,6 +66,8 @@ absl::StatusOr<Json> ReadPattern(Rom* rom, int id, bool oracle, int pot_count) {
       rail_bounds.push_back(row.bounds);
     }
   }
+  ASSIGN_OR_RETURN(auto shape,
+                   zelda3::ReadFixedLayoutShape(*rom, room.layout_id()));
   Json layout_walls = Json::array(), wall_faces = Json::array();
   zelda3::RoomLayout fixed(rom);
   RETURN_IF_ERROR(fixed.LoadLayout(room.layout_id()));
@@ -115,6 +117,11 @@ absl::StatusOr<Json> ReadPattern(Rom* rom, int id, bool oracle, int pot_count) {
       continue;
     }
     const auto& d = *description;
+    if (zelda3::IsLayoutFloor(o)) {
+      const auto fit = shape.Check(id, d.bounds, false);
+      if (!fit.ok())
+        e["layout_conflict"] = std::string(fit.message());
+    }
     e["role"] = d.role;
     e["name"] = d.name;
     if (d.role == "wall")
@@ -132,13 +139,17 @@ absl::StatusOr<Json> ReadPattern(Rom* rom, int id, bool oracle, int pot_count) {
   }
   for (const auto& door : room.GetDoors()) {
     const auto [x, y, w, h] = door.GetEditorBounds();
-    add({{"role", "door"},
-         {"slot", door.position},
-         {"wall_contacts", DoorContacts(wall_faces, door)},
-         {"type", static_cast<int>(door.type)},
-         {"name", std::string(door.GetTypeName())},
-         {"facing", std::string(door.GetDirectionName())}},
-        WallBounds{x / 8, y / 8, w / 8, h / 8});
+    Json entry = {{"role", "door"},
+                  {"slot", door.position},
+                  {"wall_contacts", DoorContacts(wall_faces, door)},
+                  {"type", static_cast<int>(door.type)},
+                  {"name", std::string(door.GetTypeName())},
+                  {"facing", std::string(door.GetDirectionName())}};
+    auto fit = zelda3::CheckDoorLayout(
+        *rom, id, room.layout_id(), door.direction, door.position, door.type);
+    if (!fit.ok())
+      entry["layout_conflict"] = std::string(fit.message());
+    add(std::move(entry), WallBounds{x / 8, y / 8, w / 8, h / 8});
   }
   room.LoadSprites(false);
   for (const auto& s : room.GetSprites())

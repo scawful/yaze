@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/dungeon/wall_composer.h"
 
@@ -21,6 +22,19 @@ absl::StatusOr<PatternObject> DescribePatternObject(const RoomObject& object,
                                                     bool oracle);
 absl::StatusOr<std::vector<WallObstacle>> CollisionRailBounds(Rom* rom,
                                                               int room);
+// Geometry supplied by the ROM's fixed layout, before authored objects draw.
+struct FixedLayoutShape {
+  int layout_id;
+  std::vector<WallPiece> structure;
+  absl::Status Check(int room, WallBounds footprint, bool door) const;
+};
+absl::StatusOr<FixedLayoutShape> ReadFixedLayoutShape(Rom& rom, int layout_id);
+bool IsLayoutFloor(const RoomObject& object);
+absl::Status CheckFloorLayout(Rom& rom, int room, int layout,
+                              const RoomObject& object);
+absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
+                             int slot, DoorType type);
+
 class Room;
 struct FurnishingAccess {
   std::array<bool, 4096> walkable{};

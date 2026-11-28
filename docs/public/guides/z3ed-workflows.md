@@ -61,6 +61,25 @@ ROM and object-stream hashes. When a larger plan needs relocation, give
 the writer the project's normal allocation manifest. After applying, reopen
 the ROM in Yaze to select, resize and move individual pieces.
 
+### Check a placement against the fixed room shape
+
+`dungeon-room-patterns --rooms=97,98` annotates conflicting door and floor
+entries with `layout_conflict` in Tile8 coordinates. Read this alongside
+`wall_contacts`. In Goron Mines the west wall of layout 4 runs through both
+chambers. Its ceiling strips cover rows 30–35, including west slot 1. The
+corresponding east slot 7 in the gallery also reports the receiving-side
+conflict. West slot 0 at row 15 fits the railhead.
+
+The floor brush reserves the fixed shell when filling an outline. Direct
+placement, object-plan preview and apply check the whole new floor or carpet
+footprint. Native outer grid passages also check the receiving room's ceiling.
+These checks read the fixed layout before authored overlays. They do not
+certify authored wall alignment, collision, routing for special exits or the
+visual result. For an intentional construction across the shell, give the
+direct placement command `--layout-intent="reason"` or add a nonempty
+`layout_intent` string to that individual append or replace edit. The census
+retains original layers and records. Mixed BG1/BG2 alone produces no warning.
+
 ### Collect room patterns and furnish an accessible chamber
 
 Use `dungeon-room-patterns --rooms=...` to select comparable rooms. An
