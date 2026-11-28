@@ -35,7 +35,7 @@ revision. On a new outline, omit `--replace`.
 
 ```sh
 z3ed dungeon-compose-walls --rom=workshop.sfc --room=0x098 \
-  --outline='47,16;55,16;55,22;47,22' --family=lower --bg=bg1 \
+  --outline='46,16;54,16;54,22;46,22' --family=lower --bg=bg1 \
   --stairs='north,48,12' --replace=30,31,32,33,34,35,36,37,38 \
   --format=json > stairwell.json
 z3ed dungeon-render --rom=workshop.sfc --room=0x098 --graphics-entrance=0x27 \
