@@ -363,7 +363,9 @@ absl::StatusOr<DungeonTile8Trace> TraceDungeonTile8Room(
     tiles.clear();
     for (auto state : states)
       drawer.DrawDoor(def, static_cast<int>(i), bg1, bg2, state);
-    if (tiles.empty() && door.type != zelda3::DoorType::LayerSwapMarker) {
+    if (tiles.empty() &&
+        !zelda3::IsNonvisualDoorMarker(door.type, door.direction) &&
+        door.type != zelda3::DoorType::UnusedCaveExit) {
       out.unsupported.push_back(
           absl::StrFormat("Door %d type $%02X has no traced tiles", i,
                           static_cast<int>(door.type)));

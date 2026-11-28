@@ -358,6 +358,15 @@ constexpr bool IsExitDoorType(DoorType type, DoorType expanded_base_behavior) {
   return IsExitDoorType(type);
 }
 
+// These records only set room-transition metadata. East/west exit markers
+// have a distinct native draw path and must still be inspected for tiles.
+constexpr bool IsNonvisualDoorMarker(DoorType type, DoorDirection direction) {
+  return type == DoorType::DungeonSwapMarker ||
+         type == DoorType::LayerSwapMarker ||
+         (type == DoorType::ExitMarker && (direction == DoorDirection::North ||
+                                           direction == DoorDirection::South));
+}
+
 /** @brief Return true when a door can represent an adjacent-room connection. */
 constexpr bool IsRoomConnectionDoorType(DoorType type) {
   if (IsExitDoorType(type)) {
