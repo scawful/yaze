@@ -70,6 +70,96 @@ class DungeonMinecartMapCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+// Build shared minecart route network model and optionally trace two-wheel
+// rides across rooms, roadblocks, switches, and partner docks.
+class DungeonMinecartRouteCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-minecart-route"; }
+  std::string GetDescription() const override {
+    return "Inspect and trace passenger minecart routes, switches, and rubble";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-minecart-route [--room <hex> | --rooms <hex,hex,...> | "
+           "--all] [--starts-file <asm_path>] [--trace] "
+           "[--switch-mask <hex|int>] [--rubble-cleared <room:idx,...>] "
+           "[--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Attach or move a return dock ($A3 + $B7..$BA) in one transaction without
+// modifying .TrackStartingRooms/.TrackStartingX/.TrackStartingY.
+class DungeonMinecartAttachDockCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "dungeon-minecart-attach-dock";
+  }
+  std::string GetDescription() const override {
+    return "Attach or move a minecart return dock ($A3 + $B7-$BA stop)";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-minecart-attach-dock --room <hex> --route-id <0..31> "
+           "--x <even> --y <even> --stop <north|south|west|east|0xB7..0xBA> "
+           "[--move-from <x,y>] [--starts-file <asm_path>] "
+           "[--manifest <json>] [--write] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Plan or write a centerline minecart rail stroke preserving existing objects
+// and manual collision outside the stroke footprint.
+class DungeonMinecartDrawRailCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-minecart-draw-rail"; }
+  std::string GetDescription() const override {
+    return "Draw a centerline minecart rail stroke with crossing checks";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-minecart-draw-rail --room <hex> "
+           "--path \"x0,y0;x1,y1;...\" [--style <floor|pit>] "
+           "[--crossing <ask|junction|separate-floor>] [--cap-endpoints] "
+           "[--manifest <json>] [--write] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Update the switch channel on a $AF lever or $B0 switch track with multi-room
+// impact summary.
+class DungeonMinecartLinkSwitchCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "dungeon-minecart-link-switch";
+  }
+  std::string GetDescription() const override {
+    return "Set switch channel on a $AF lever or $B0 switch track sprite";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-minecart-link-switch --room <hex> "
+           "(--sprite-index <idx> | --x <even> --y <even>) --channel <0..31> "
+           "[--rooms <hex,hex,...>] [--starts-file <asm_path>] "
+           "[--manifest <json>] [--write] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

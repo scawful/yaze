@@ -14,6 +14,7 @@
 #include "app/editor/dungeon/inspectors/dungeon_destination_editor.h"
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
 #include "app/editor/dungeon/inspectors/dungeon_room_transfer_editor.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
 #include "app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
@@ -284,6 +285,10 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
   const bool has_entity = interaction.HasEntitySelection();
 
   if (!has_entity && obj_count == 0) {
+    if (HasMinecartRideInspectorSelection(viewer)) {
+      DrawMinecartRideInspector(viewer);
+      return;
+    }
     ImGui::TextWrapped(
         tr("Click an object, sprite, door, or item on the canvas to inspect."));
     return;
@@ -634,6 +639,10 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
             const auto current_indices = interaction.GetSelectedObjectIndices();
             if (current_indices.size() == 1) {
               DrawSelectedObjectActions(viewer, current_indices.front());
+              if (HasMinecartRideInspectorSelection(viewer)) {
+                ImGui::Separator();
+                DrawMinecartRideInspector(viewer);
+              }
             }
           }
           if (ImGui::CollapsingHeader("Details##SelectionDetails")) {

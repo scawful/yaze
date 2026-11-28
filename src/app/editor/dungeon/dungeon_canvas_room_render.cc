@@ -7,6 +7,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style_guard.h"
@@ -346,7 +347,11 @@ void DungeonCanvasViewer::HandleRoomCanvasInput(
   const bool annotation_owns_input = DrawAnnotationCanvas(canvas_rt);
   const bool crumble_owns_input =
       !annotation_owns_input && DrawCrumbleCanvas(canvas_rt);
+  const bool ride_owns_input =
+      !annotation_owns_input && !crumble_owns_input &&
+      HandleMinecartRideCanvasInput(*this, canvas_rt, room, room_id);
   const bool tool_owns_input = annotation_owns_input || crumble_owns_input ||
+                               ride_owns_input ||
                                DrawMinecartCanvas(canvas_rt, room, room_id);
   if (object_interaction_enabled_ && !tool_owns_input) {
     object_interaction_.HandleCanvasMouseInput();
@@ -379,6 +384,8 @@ void DungeonCanvasViewer::HandleRoomCanvasInput(
 
     HandleTouchLongPressContextMenu(canvas_rt, room);
   }
+
+  DrawMinecartRideCanvasOverlay(*this, canvas_rt, room, room_id);
 
   if (object_interaction_enabled_ && !tool_owns_input) {
     HandleRoomCanvasDropTargets(room, room_id);

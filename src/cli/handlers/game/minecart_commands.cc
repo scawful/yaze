@@ -11,14 +11,26 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "cli/util/hex_util.h"
+#include "core/dungeon_stream_layout_adapter.h"
+#include "core/hack_manifest.h"
 #include "rom/rom.h"
+#include "rom/transaction.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_path_audit.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/minecart_audit.h"
+#include "zelda3/dungeon/minecart_edit_ops.h"
+#include "zelda3/dungeon/minecart_route_model.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/track_collision_generator.h"
+
+#include <fstream>
+#include <map>
+#include <optional>
+#include <sstream>
 
 namespace yaze {
 namespace cli {
@@ -730,6 +742,653 @@ absl::Status DungeonPathAuditCommandHandler::Execute(
                      static_cast<int>(emitted_findings.size()));
   formatter.AddField("rooms_emitted", rooms_emitted);
   formatter.AddField("rooms_with_issues", rooms_with_issues);
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+namespace {
+
+std::string FormatRoomHex(int room_id) {
+  return absl::StrFormat("0x%03X", room_id);
+}
+
+std::string FormatByteHex(uint8_t value) {
+  return absl::StrFormat("0x%02X", value);
+}
+
+absl::StatusOr<std::vector<zelda3::MinecartTrackStart>> MaybeLoadStartsFile(
+    const resources::ArgumentParser& parser) {
+  std::vector<zelda3::MinecartTrackStart> starts;
+  auto path = parser.GetString("starts-file");
+  if (!path.has_value() || path->empty()) {
+    return starts;
+  }
+  std::ifstream in(*path);
+  if (!in.is_open()) {
+    return absl::NotFoundError(
+        absl::StrFormat("Could not open --starts-file: %s", *path));
+  }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return zelda3::ParseMinecartStartTableFromAsm(ss.str());
+}
+
+absl::StatusOr<std::optional<zelda3::DungeonStreamLayout>> MaybeLoadLayout(
+    const resources::ArgumentParser& parser, core::DungeonStreamType kind) {
+  auto manifest_path = parser.GetString("manifest");
+  if (!manifest_path.has_value() || manifest_path->empty()) {
+    return std::optional<zelda3::DungeonStreamLayout>{};
+  }
+  core::HackManifest manifest;
+  RETURN_IF_ERROR(manifest.LoadFromFile(*manifest_path));
+  const core::DungeonStreamLayout* declared =
+      manifest.GetDungeonStreamLayout(kind);
+  if (declared == nullptr) {
+    return absl::FailedPreconditionError(
+        "Manifest does not declare requested dungeon stream layout");
+  }
+  ASSIGN_OR_RETURN(auto converted,
+                   core::ToDungeonStreamAllocatorLayout(kind, *declared));
+  return converted;
+}
+
+absl::StatusOr<int> ParseTileInt(std::string_view token, const char* label) {
+  int val = 0;
+  if (!absl::SimpleAtoi(absl::StripAsciiWhitespace(token), &val)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid integer for %s: '%s'", label, token));
+  }
+  return val;
+}
+
+absl::StatusOr<uint8_t> ParseStopTileSpec(std::string_view spec) {
+  std::string lower = absl::AsciiStrToLower(absl::StripAsciiWhitespace(spec));
+  if (lower == "north" || lower == "n") {
+    return uint8_t{0xB8};  // StopSouth -> departs North
+  }
+  if (lower == "south" || lower == "s") {
+    return uint8_t{0xB7};  // StopNorth -> departs South
+  }
+  if (lower == "east" || lower == "e") {
+    return uint8_t{0xB9};  // StopWest -> departs East
+  }
+  if (lower == "west" || lower == "w") {
+    return uint8_t{0xBA};  // StopEast -> departs West
+  }
+  int tile = 0;
+  if (!cli::util::ParseHexString(spec, &tile) || tile < 0xB7 || tile > 0xBA) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Invalid --stop '%s'; use north|south|west|east or 0xB7..0xBA", spec));
+  }
+  return static_cast<uint8_t>(tile);
+}
+
+absl::Status SaveSpritesAndOptionalCollision(
+    Rom* rom, int room_id, const std::vector<zelda3::Sprite>& sprites_after,
+    const zelda3::CustomCollisionMap* collision_after,
+    const zelda3::DungeonStreamLayout* layout_ptr,
+    resources::OutputFormatter& formatter) {
+  ScopedRomTransaction tx(*rom);
+  zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  room.LoadSprites();
+  room.GetSprites() = sprites_after;
+  room.MarkSpritesDirty();
+  absl::Status sprite_status = room.SaveSprites(layout_ptr);
+  if (!sprite_status.ok() && layout_ptr == nullptr &&
+      (absl::IsFailedPrecondition(sprite_status) ||
+       absl::IsResourceExhausted(sprite_status))) {
+    // Allow relocation onto tail free space when room sprite payload grew
+    // beyond in-place slot without a HackManifest layout.
+    sprite_status =
+        zelda3::RelocateSpriteData(rom, room_id, room.EncodeSprites());
+  }
+  RETURN_IF_ERROR(sprite_status);
+
+  if (collision_after != nullptr) {
+    RETURN_IF_ERROR(
+        zelda3::WriteTrackCollision(rom, room_id, *collision_after));
+  }
+
+  // Reopen cold from mutated ROM bytes to prove persistence parity.
+  zelda3::Room reopened = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  reopened.LoadSprites();
+  if (reopened.GetSprites().size() != sprites_after.size()) {
+    return absl::InternalError("Cold reopen sprite count mismatch after write");
+  }
+  if (collision_after != nullptr) {
+    ASSIGN_OR_RETURN(const auto col_back,
+                     zelda3::LoadCustomCollisionMap(rom, room_id));
+    for (int i = 0; i < 64 * 64; ++i) {
+      if (col_back.HasOverride(i) != collision_after->HasOverride(i) ||
+          (col_back.HasOverride(i) &&
+           col_back.tiles[i] != collision_after->tiles[i])) {
+        return absl::InternalError(
+            "Cold reopen custom collision mismatch after write");
+      }
+    }
+  }
+
+  if (!rom->filename().empty()) {
+    Rom::SaveSettings settings;
+    settings.require_backup = true;
+    RETURN_IF_ERROR(rom->SaveToFile(settings));
+    formatter.AddField("saved_to_disk", true);
+  }
+  tx.Commit();
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::Status DungeonMinecartRouteCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  if (parser.HasFlag("all") || parser.GetString("room").has_value() ||
+      parser.GetString("rooms").has_value()) {
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(
+      "Missing required args. Use --room, --rooms, or --all.");
+}
+
+absl::Status DungeonMinecartRouteCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(auto rooms, ParseRooms(rom, parser));
+  ASSIGN_OR_RETURN(auto starts, MaybeLoadStartsFile(parser));
+
+  zelda3::MinecartAuditOptions opts;
+  opts.room_count = zelda3::ResolveRoomCount(rom->vector());
+  const auto inputs = zelda3::BuildMinecartRoomInputsFromRom(rom, rooms);
+  const auto network = zelda3::BuildMinecartNetworkModel(inputs, starts, opts);
+
+  uint32_t switch_mask = 0;
+  if (auto sm = parser.GetString("switch-mask"); sm.has_value()) {
+    int val = 0;
+    if (!cli::util::ParseHexString(*sm, &val)) {
+      if (!absl::SimpleAtoi(*sm, &val)) {
+        return absl::InvalidArgumentError("Invalid --switch-mask value");
+      }
+    }
+    switch_mask = static_cast<uint32_t>(val);
+  }
+  std::map<std::pair<int, size_t>, zelda3::RubbleSimState> rubble_states;
+  if (auto rc = parser.GetString("rubble-cleared"); rc.has_value()) {
+    for (std::string_view item : absl::StrSplit(*rc, ',', absl::SkipEmpty())) {
+      auto parts = absl::StrSplit(item, ':');
+      std::vector<std::string_view> vec(parts.begin(), parts.end());
+      if (vec.size() != 2) {
+        return absl::InvalidArgumentError(
+            "Expected room:object_idx in --rubble-cleared");
+      }
+      int r_id = 0;
+      int o_idx = 0;
+      if (!cli::util::ParseHexString(vec[0], &r_id) ||
+          !absl::SimpleAtoi(vec[1], &o_idx) || o_idx < 0) {
+        return absl::InvalidArgumentError(
+            "Invalid room:object_idx in --rubble-cleared");
+      }
+      rubble_states[{r_id, static_cast<size_t>(o_idx)}] =
+          zelda3::RubbleSimState::kCleared;
+    }
+  }
+
+  formatter.BeginObject("Minecart Route Network");
+  formatter.AddField("room_count", static_cast<int>(network.rooms.size()));
+  formatter.AddField("route_count", static_cast<int>(network.routes.size()));
+  formatter.AddField("channel_count",
+                     static_cast<int>(network.channels.size()));
+
+  formatter.BeginArray("rooms");
+  for (const auto& [r_id, view] : network.rooms) {
+    formatter.BeginObject();
+    formatter.AddField("room_id", FormatRoomHex(r_id));
+    formatter.AddField("interactive_slot_count", view.interactive_slot_count);
+    formatter.AddField("max_interactive_slots",
+                       zelda3::kMaxRoomInteractiveSlots);
+
+    formatter.BeginArray("docks");
+    for (const auto& d : view.docks) {
+      formatter.BeginObject();
+      formatter.AddField("sprite_index", static_cast<int>(d.sprite_index));
+      formatter.AddField("route_id", d.route_id);
+      formatter.AddField("role", zelda3::MinecartDockRoleName(d.role));
+      formatter.AddField("x", d.tile_x);
+      formatter.AddField("y", d.tile_y);
+      formatter.AddField("stop_tile", FormatByteHex(d.stop_tile));
+      formatter.AddField("depart_dir", zelda3::MinecartDirName(d.depart_dir));
+      formatter.AddField("valid_stop", d.has_valid_stop);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+
+    formatter.BeginArray("roadblocks");
+    for (const auto& rb : view.roadblocks) {
+      formatter.BeginObject();
+      formatter.AddField("object_index", static_cast<int>(rb.object_index));
+      formatter.AddField("x", rb.tile_x);
+      formatter.AddField("y", rb.tile_y);
+      formatter.AddField("layer", rb.layer);
+      formatter.AddField("interactive_slot_index", rb.interactive_slot_index);
+      formatter.AddField("registered", rb.is_registered_rubble);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+
+    formatter.BeginArray("levers");
+    for (const auto& l : view.levers) {
+      formatter.BeginObject();
+      formatter.AddField("sprite_index", static_cast<int>(l.sprite_index));
+      formatter.AddField("channel", l.channel);
+      formatter.AddField("x", l.tile_x);
+      formatter.AddField("y", l.tile_y);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+
+    formatter.BeginArray("switch_tracks");
+    for (const auto& sw : view.switch_tracks) {
+      formatter.BeginObject();
+      formatter.AddField("sprite_index", static_cast<int>(sw.sprite_index));
+      formatter.AddField("channel", sw.channel);
+      formatter.AddField("x", sw.tile_x);
+      formatter.AddField("y", sw.tile_y);
+      formatter.AddField("switch_tile", FormatByteHex(sw.switch_tile));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("routes");
+  for (const auto& [route_id, route] : network.routes) {
+    formatter.BeginObject();
+    formatter.AddField("route_id", route_id);
+    if (route.home_dock) {
+      formatter.AddField("home_room", FormatRoomHex(route.home_dock->room_id));
+      formatter.AddField("home_x", route.home_dock->tile_x);
+      formatter.AddField("home_y", route.home_dock->tile_y);
+    }
+    formatter.AddField("return_dock_count",
+                       static_cast<int>(route.return_docks.size()));
+    formatter.BeginArray("connected_rooms");
+    for (int cr : route.connected_rooms) {
+      formatter.AddArrayItem(FormatRoomHex(cr));
+    }
+    formatter.EndArray();
+    formatter.BeginArray("missing_restoration_rooms");
+    for (int mr : route.missing_restoration_rooms) {
+      formatter.AddArrayItem(FormatRoomHex(mr));
+    }
+    formatter.EndArray();
+    formatter.BeginArray("competing_route_ids");
+    for (int cid : route.competing_route_ids) {
+      formatter.AddArrayItem(absl::StrFormat("%d", cid));
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("network_findings");
+  for (const auto& f : network.network_findings) {
+    formatter.BeginObject();
+    formatter.AddField("code", f.code);
+    formatter.AddField("severity",
+                       zelda3::MinecartAuditSeverityName(f.severity));
+    formatter.AddField("room_id", FormatRoomHex(f.room_id));
+    formatter.AddField("x", f.x);
+    formatter.AddField("y", f.y);
+    formatter.AddField("message", f.message);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  if (parser.HasFlag("trace")) {
+    formatter.BeginArray("traces");
+    for (const auto& [r_id, view] : network.rooms) {
+      for (const auto& d : view.docks) {
+        zelda3::MinecartRideTraceOptions topts;
+        topts.start_room_id = r_id;
+        topts.start_tile_x = d.tile_x;
+        topts.start_tile_y = d.tile_y;
+        topts.start_dir = d.depart_dir;
+        topts.start_floor = d.layer == 1 ? 1 : 0;
+        topts.route_id = d.route_id;
+        topts.switch_channel_mask = switch_mask;
+        topts.rubble_states = rubble_states;
+        const auto tr = zelda3::TraceMinecartRide(network, topts);
+        formatter.BeginObject();
+        formatter.AddField("start_room", FormatRoomHex(r_id));
+        formatter.AddField("route_id", d.route_id);
+        formatter.AddField("role", zelda3::MinecartDockRoleName(d.role));
+        formatter.AddField("start_x", d.tile_x);
+        formatter.AddField("start_y", d.tile_y);
+        formatter.AddField("outcome",
+                           zelda3::MinecartRideOutcomeName(tr.outcome));
+        formatter.AddField("end_room", FormatRoomHex(tr.end_room_id));
+        formatter.AddField("end_x", tr.end_tile_x);
+        formatter.AddField("end_y", tr.end_tile_y);
+        formatter.AddField("step_count", static_cast<int>(tr.steps.size()));
+        if (tr.blocking_rubble) {
+          formatter.AddField("blocking_rubble_room",
+                             FormatRoomHex(tr.blocking_rubble->room_id));
+          formatter.AddField("blocking_rubble_x", tr.blocking_rubble->tile_x);
+          formatter.AddField("blocking_rubble_y", tr.blocking_rubble->tile_y);
+        }
+        formatter.BeginArray("issues");
+        for (const auto& issue : tr.issues) {
+          formatter.BeginObject();
+          formatter.AddField("code", issue.code);
+          formatter.AddField("room_id", FormatRoomHex(issue.room_id));
+          formatter.AddField("x", issue.tile_x);
+          formatter.AddField("y", issue.tile_y);
+          formatter.AddField("message", issue.message);
+          formatter.EndObject();
+        }
+        formatter.EndArray();
+        formatter.EndObject();
+      }
+    }
+    formatter.EndArray();
+  }
+
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+absl::Status DungeonMinecartAttachDockCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  return parser.RequireArgs({"room", "route-id", "x", "y", "stop"});
+}
+
+absl::Status DungeonMinecartAttachDockCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  if (!cli::util::ParseHexString(parser.GetString("room").value(), &room_id)) {
+    return absl::InvalidArgumentError("Invalid --room hex ID");
+  }
+  ASSIGN_OR_RETURN(
+      const int route_id,
+      ParseTileInt(parser.GetString("route-id").value(), "route-id"));
+  ASSIGN_OR_RETURN(const int x,
+                   ParseTileInt(parser.GetString("x").value(), "x"));
+  ASSIGN_OR_RETURN(const int y,
+                   ParseTileInt(parser.GetString("y").value(), "y"));
+  ASSIGN_OR_RETURN(const uint8_t stop_tile,
+                   ParseStopTileSpec(parser.GetString("stop").value()));
+  ASSIGN_OR_RETURN(auto starts, MaybeLoadStartsFile(parser));
+  ASSIGN_OR_RETURN(const auto layout,
+                   MaybeLoadLayout(parser, core::DungeonStreamType::kSprites));
+
+  zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  room.LoadSprites();
+  if (auto col = zelda3::LoadCustomCollisionMap(rom, room_id); col.ok()) {
+    room.custom_collision() = *col;
+  }
+
+  std::optional<std::pair<int, int>> move_from;
+  if (auto mf = parser.GetString("move-from"); mf.has_value()) {
+    std::vector<std::string_view> parts =
+        absl::StrSplit(*mf, ',', absl::SkipEmpty());
+    if (parts.size() != 2) {
+      return absl::InvalidArgumentError("Expected X,Y in --move-from");
+    }
+    ASSIGN_OR_RETURN(int sx, ParseTileInt(parts[0], "move-from.x"));
+    ASSIGN_OR_RETURN(int sy, ParseTileInt(parts[1], "move-from.y"));
+    move_from = std::make_pair(sx, sy);
+  } else if (starts.empty()) {
+    // Allow explicit single-route attach tests when --starts-file wasn't given.
+    starts.push_back(zelda3::MinecartTrackStart{route_id, 0xFFFF, 0, 0});
+  }
+
+  zelda3::MinecartDockEditPlan plan;
+  if (move_from) {
+    ASSIGN_OR_RETURN(plan, zelda3::PlanMoveReturnDock(
+                               room, move_from->first, move_from->second, x, y,
+                               route_id, stop_tile, starts));
+  } else {
+    ASSIGN_OR_RETURN(plan, zelda3::PlanAttachReturnDock(room, x, y, route_id,
+                                                        stop_tile, starts));
+  }
+
+  const bool do_write = parser.HasFlag("write");
+  formatter.BeginObject("Minecart Attach/Move Return Dock");
+  formatter.AddField("mode", move_from ? "move" : "attach");
+  formatter.AddField("room_id", FormatRoomHex(room_id));
+  formatter.AddField("route_id", route_id);
+  formatter.AddField("x", x);
+  formatter.AddField("y", y);
+  formatter.AddField("stop_tile", FormatByteHex(stop_tile));
+  formatter.AddField("sprite_count",
+                     static_cast<int>(plan.sprites_after.size()));
+  formatter.AddField("write", do_write);
+
+  if (do_write) {
+    RETURN_IF_ERROR(SaveSpritesAndOptionalCollision(
+        rom, room_id, plan.sprites_after, &plan.collision_after,
+        layout ? &(*layout) : nullptr, formatter));
+  }
+
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+absl::Status DungeonMinecartDrawRailCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  return parser.RequireArgs({"room", "path"});
+}
+
+absl::Status DungeonMinecartDrawRailCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  if (!cli::util::ParseHexString(parser.GetString("room").value(), &room_id)) {
+    return absl::InvalidArgumentError("Invalid --room hex ID");
+  }
+
+  std::vector<std::pair<int, int>> path;
+  for (std::string_view pt : absl::StrSplit(parser.GetString("path").value(),
+                                            ';', absl::SkipEmpty())) {
+    std::vector<std::string_view> coords =
+        absl::StrSplit(pt, ',', absl::SkipEmpty());
+    if (coords.size() != 2) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid path point '%s'; expected x,y", pt));
+    }
+    ASSIGN_OR_RETURN(int px, ParseTileInt(coords[0], "path.x"));
+    ASSIGN_OR_RETURN(int py, ParseTileInt(coords[1], "path.y"));
+    path.emplace_back(px, py);
+  }
+
+  zelda3::RailStrokeStyle style = zelda3::RailStrokeStyle::kFloor;
+  if (auto st = parser.GetString("style"); st.has_value()) {
+    std::string low = absl::AsciiStrToLower(*st);
+    if (low == "pit") {
+      style = zelda3::RailStrokeStyle::kPit;
+    } else if (low != "floor") {
+      return absl::InvalidArgumentError("Use --style floor|pit");
+    }
+  }
+
+  zelda3::RailCrossingPolicy crossing =
+      zelda3::RailCrossingPolicy::kAskAmbiguous;
+  if (auto cr = parser.GetString("crossing"); cr.has_value()) {
+    std::string low = absl::AsciiStrToLower(*cr);
+    if (low == "junction") {
+      crossing = zelda3::RailCrossingPolicy::kJunction;
+    } else if (low == "separate-floor") {
+      crossing = zelda3::RailCrossingPolicy::kSeparateFloor;
+    } else if (low != "ask") {
+      return absl::InvalidArgumentError(
+          "Use --crossing ask|junction|separate-floor");
+    }
+  }
+
+  const bool cap_endpoints = parser.HasFlag("cap-endpoints");
+  const bool do_write = parser.HasFlag("write");
+  ASSIGN_OR_RETURN(const auto obj_layout,
+                   MaybeLoadLayout(parser, core::DungeonStreamType::kObjects));
+
+  zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  room.LoadObjects();
+  if (auto col = zelda3::LoadCustomCollisionMap(rom, room_id); col.ok()) {
+    room.custom_collision() = *col;
+  }
+  const int objects_before = static_cast<int>(room.GetTileObjects().size());
+
+  ASSIGN_OR_RETURN(const auto plan,
+                   zelda3::PlanRailCenterlineStroke(room, path, style, crossing,
+                                                    cap_endpoints));
+
+  formatter.BeginObject("Minecart Draw Rail Stroke");
+  formatter.AddField("room_id", FormatRoomHex(room_id));
+  formatter.AddField("touched_cell_count",
+                     static_cast<int>(plan.touched_cells.size()));
+  formatter.AddField("objects_before", objects_before);
+  formatter.AddField("objects_after",
+                     static_cast<int>(plan.objects_after.size()));
+  formatter.BeginArray("ambiguous_crossings");
+  for (const auto& [cx, cy] : plan.ambiguous_crossings) {
+    formatter.BeginObject();
+    formatter.AddField("x", cx);
+    formatter.AddField("y", cy);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+  formatter.AddField("write", do_write);
+
+  if (do_write) {
+    if (!plan.ambiguous_crossings.empty()) {
+      formatter.AddField("status", "ambiguous_crossing");
+      formatter.EndObject();
+      return absl::FailedPreconditionError(
+          "Ambiguous crossing detected; specify --crossing junction or "
+          "--crossing separate-floor before --write");
+    }
+    ScopedRomTransaction tx(*rom);
+    zelda3::Room mutable_room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+    mutable_room.LoadObjects();
+    mutable_room.SetTileObjects(plan.objects_after);
+    mutable_room.MarkObjectsDirty();
+    RETURN_IF_ERROR(
+        mutable_room.SaveObjects(obj_layout ? &(*obj_layout) : nullptr));
+    RETURN_IF_ERROR(
+        zelda3::WriteTrackCollision(rom, room_id, plan.collision_after));
+    if (!rom->filename().empty()) {
+      Rom::SaveSettings settings;
+      settings.require_backup = true;
+      RETURN_IF_ERROR(rom->SaveToFile(settings));
+      formatter.AddField("saved_to_disk", true);
+    }
+    tx.Commit();
+  }
+
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+absl::Status DungeonMinecartLinkSwitchCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(parser.RequireArgs({"room", "channel"}));
+  if (parser.GetString("sprite-index").has_value() ||
+      (parser.GetString("x").has_value() &&
+       parser.GetString("y").has_value())) {
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(
+      "Specify --sprite-index <idx> or --x <even> --y <even>");
+}
+
+absl::Status DungeonMinecartLinkSwitchCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  if (!cli::util::ParseHexString(parser.GetString("room").value(), &room_id)) {
+    return absl::InvalidArgumentError("Invalid --room hex ID");
+  }
+  ASSIGN_OR_RETURN(
+      const int channel,
+      ParseTileInt(parser.GetString("channel").value(), "channel"));
+  ASSIGN_OR_RETURN(auto starts, MaybeLoadStartsFile(parser));
+  ASSIGN_OR_RETURN(const auto layout,
+                   MaybeLoadLayout(parser, core::DungeonStreamType::kSprites));
+
+  std::vector<int> scan_rooms = {room_id};
+  if (parser.GetString("rooms").has_value()) {
+    ASSIGN_OR_RETURN(scan_rooms, ParseRooms(rom, parser));
+    if (std::find(scan_rooms.begin(), scan_rooms.end(), room_id) ==
+        scan_rooms.end()) {
+      scan_rooms.push_back(room_id);
+    }
+  }
+
+  zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
+  room.LoadSprites();
+  const auto& sprites = room.GetSprites();
+
+  size_t sprite_index = 0;
+  if (auto si = parser.GetString("sprite-index"); si.has_value()) {
+    ASSIGN_OR_RETURN(int idx, ParseTileInt(*si, "sprite-index"));
+    if (idx < 0 || static_cast<size_t>(idx) >= sprites.size()) {
+      return absl::OutOfRangeError("--sprite-index out of range");
+    }
+    sprite_index = static_cast<size_t>(idx);
+  } else {
+    ASSIGN_OR_RETURN(int tx, ParseTileInt(parser.GetString("x").value(), "x"));
+    ASSIGN_OR_RETURN(int ty, ParseTileInt(parser.GetString("y").value(), "y"));
+    bool found = false;
+    for (size_t i = 0; i < sprites.size(); ++i) {
+      const auto& s = sprites[i];
+      if (s.deleted())
+        continue;
+      if (s.x() * 2 == (tx & ~1) && s.y() * 2 == (ty & ~1) &&
+          (s.id() == zelda3::kMinecartLeverSpriteId ||
+           s.id() == zelda3::kMinecartSwitchTrackSpriteId)) {
+        sprite_index = i;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return absl::NotFoundError(
+          "No lever ($AF) or switch track ($B0) found at given coordinates");
+    }
+  }
+
+  const auto inputs = zelda3::BuildMinecartRoomInputsFromRom(rom, scan_rooms);
+  const auto network = zelda3::BuildMinecartNetworkModel(inputs, starts);
+  const auto preview = zelda3::PreviewSwitchChannelChange(
+      network, room_id, sprites[sprite_index].x() * 2,
+      sprites[sprite_index].y() * 2, channel);
+  ASSIGN_OR_RETURN(const auto sprites_after, zelda3::PlanSetSpriteSwitchChannel(
+                                                 room, sprite_index, channel));
+
+  const bool do_write = parser.HasFlag("write");
+  formatter.BeginObject("Minecart Link Switch Channel");
+  formatter.AddField("room_id", FormatRoomHex(room_id));
+  formatter.AddField("sprite_index", static_cast<int>(sprite_index));
+  formatter.AddField("old_channel", preview.old_channel);
+  formatter.AddField("new_channel", preview.new_channel);
+  formatter.BeginArray("affected_rooms");
+  for (int ar : preview.affected_rooms) {
+    formatter.AddArrayItem(FormatRoomHex(ar));
+  }
+  formatter.EndArray();
+  formatter.AddField("write", do_write);
+
+  if (do_write) {
+    RETURN_IF_ERROR(SaveSpritesAndOptionalCollision(
+        rom, room_id, sprites_after, nullptr, layout ? &(*layout) : nullptr,
+        formatter));
+  }
+
   formatter.AddField("status", "success");
   formatter.EndObject();
   return absl::OkStatus();

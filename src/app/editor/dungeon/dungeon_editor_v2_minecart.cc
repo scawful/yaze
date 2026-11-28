@@ -1,9 +1,11 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 
+#include "absl/strings/str_format.h"
 #include "app/editor/dungeon/ui/minecart/minecart_canvas_tool.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "core/features.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/minecart_edit_ops.h"
 
 namespace yaze::editor {
 namespace {
@@ -35,10 +37,24 @@ class RailObjectsAction final : public UndoAction {
   }
 
  private:
-  std::unique_ptr<UndoAction> objects_;
-  Restore restore_;
-  size_t collision_bytes_;
-};
+  class SwitchChannelAction final : public UndoAction {
+   public:
+    SwitchChannelAction(std::string description,
+                        std::function<absl::Status(bool)> restore, size_t bytes)
+        : description_(std::move(description)),
+          restore_(std::move(restore)),
+          bytes_(bytes) {}
+    absl::Status Undo() override { return restore_(false); }
+    absl::Status Redo() override { return restore_(true); }
+    std::string Description() const override { return description_; }
+    size_t MemoryUsage() const override { return bytes_; }
+    bool CanMergeWith(const UndoAction&) const override { return false; }
+
+   private:
+    std::string description_;
+    std::function<absl::Status(bool)> restore_;
+    size_t bytes_;
+  };
 }  // namespace
 
 absl::Status DungeonEditorV2::PreflightMinecartObjectCollision(
@@ -204,6 +220,117 @@ absl::Status DungeonEditorV2::ApplyMinecartTrackEdit(
   };
   RETURN_IF_ERROR(restore(true));
   undo_manager_.Push(std::make_unique<CartStartAction>(std::move(restore)));
+  return absl::OkStatus();
+}
+
+absl::Status DungeonEditorV2::ApplyMinecartRailStroke(
+    int room_id, const zelda3::RailStrokePlan& plan) {
+  FinalizePendingUndoActions();
+  auto* room = rooms_.GetIfLoaded(room_id);
+  if (!room || !rom_ || !rom_->is_loaded() || room->rom() != rom_) {
+    return absl::FailedPreconditionError("Track room is not loaded");
+  }
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer && viewer->header_read_only()) {
+    return absl::FailedPreconditionError("This room is read only");
+  }
+  auto objects_before = room->GetTileObjects();
+  auto chests_before = room->GetChests();
+  auto collision_before = room->custom_collision();
+
+  auto state = CaptureDungeonSelectionEditState(*room);
+  state.objects = plan.objects_after;
+  RETURN_IF_ERROR(PreflightStreamMutation(room_id, state, kSelectionObjects));
+
+  auto* source_rom = rom_;
+  auto* panel = minecart_track_editor_panel_;
+  const uint64_t generation = minecart_collision_generation_;
+  const size_t bytes = sizeof(collision_before) + sizeof(plan.collision_after) +
+                       (objects_before.size() + plan.objects_after.size()) *
+                           sizeof(zelda3::RoomObject);
+
+  auto restore = [this, room_id, source_rom, panel, generation, objects_before,
+                  chests_before, collision_before,
+                  plan](bool forward) -> absl::Status {
+    auto* current = rooms_.GetIfLoaded(room_id);
+    if (!current || rom_ != source_rom || current->rom() != source_rom ||
+        minecart_collision_generation_ != generation) {
+      return absl::FailedPreconditionError(
+          "Rail stroke belongs to a different project session");
+    }
+    const auto& next_objects = forward ? plan.objects_after : objects_before;
+    const auto& next_collision =
+        forward ? plan.collision_after : collision_before;
+    auto check_state = CaptureDungeonSelectionEditState(*current);
+    check_state.objects = next_objects;
+    RETURN_IF_ERROR(
+        PreflightStreamMutation(room_id, check_state, kSelectionObjects));
+    RETURN_IF_ERROR(
+        RestoreRoomObjects(room_id, next_objects, {}, chests_before));
+    if (!(current->custom_collision() == next_collision)) {
+      RestoreRoomCustomCollision(room_id, next_collision);
+    }
+    if (panel) {
+      panel->InvalidateRoomAudit();
+    }
+    rom_->set_dirty(true);
+    return absl::OkStatus();
+  };
+
+  RETURN_IF_ERROR(restore(true));
+  undo_manager_.Push(std::make_unique<SwitchChannelAction>(
+      absl::StrFormat("Draw rail in room %03X", room_id), std::move(restore),
+      bytes));
+  return absl::OkStatus();
+}
+
+absl::Status DungeonEditorV2::ApplyMinecartSwitchChannel(int room_id,
+                                                         size_t sprite_index,
+                                                         int new_channel) {
+  FinalizePendingUndoActions();
+  auto* room = rooms_.GetIfLoaded(room_id);
+  if (!room || !rom_ || !rom_->is_loaded() || room->rom() != rom_) {
+    return absl::FailedPreconditionError("Switch room is not loaded");
+  }
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer && viewer->header_read_only()) {
+    return absl::FailedPreconditionError("This room is read only");
+  }
+  ASSIGN_OR_RETURN(auto sprites_after, zelda3::PlanSetSpriteSwitchChannel(
+                                           *room, sprite_index, new_channel));
+  RETURN_IF_ERROR(PreflightSpriteMutation(room_id, sprites_after));
+
+  auto sprites_before = room->GetSprites();
+  auto* source_rom = rom_;
+  auto* panel = minecart_track_editor_panel_;
+  const uint64_t generation = minecart_collision_generation_;
+  const size_t bytes =
+      (sprites_before.size() + sprites_after.size()) * sizeof(zelda3::Sprite);
+
+  auto restore = [this, room_id, source_rom, panel, generation, sprites_before,
+                  sprites_after](bool forward) -> absl::Status {
+    auto* current = rooms_.GetIfLoaded(room_id);
+    if (!current || rom_ != source_rom || current->rom() != source_rom ||
+        minecart_collision_generation_ != generation) {
+      return absl::FailedPreconditionError(
+          "Switch channel edit belongs to a different project session");
+    }
+    const auto& next_sprites = forward ? sprites_after : sprites_before;
+    RETURN_IF_ERROR(PreflightSpriteMutation(room_id, next_sprites));
+    current->GetSprites() = next_sprites;
+    current->MarkSpritesDirty();
+    if (panel) {
+      panel->InvalidateRoomAudit();
+    }
+    rom_->set_dirty(true);
+    return absl::OkStatus();
+  };
+
+  RETURN_IF_ERROR(restore(true));
+  undo_manager_.Push(std::make_unique<SwitchChannelAction>(
+      absl::StrFormat("Set switch channel %d in room %03X", new_channel,
+                      room_id),
+      std::move(restore), bytes));
   return absl::OkStatus();
 }
 }  // namespace yaze::editor

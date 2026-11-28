@@ -65,6 +65,8 @@ set(
   zelda3/dungeon/dungeon_design_audit.cc
   zelda3/dungeon/dungeon_path_audit.cc
   zelda3/dungeon/minecart_audit.cc
+  zelda3/dungeon/minecart_route_model.cc
+  zelda3/dungeon/minecart_edit_ops.cc
   zelda3/dungeon/track_collision_generator.cc
   zelda3/dungeon/room_state_manifest.cc
   zelda3/dungeon/water_fill_zone.cc

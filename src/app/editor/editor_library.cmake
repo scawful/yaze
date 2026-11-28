@@ -457,6 +457,7 @@ set_target_properties(yaze_overworld_tile16_view PROPERTIES POSITION_INDEPENDENT
 # their objects alongside the editor archive, so a view edit skips rearchiving.
 add_library(yaze_dungeon_inspectors OBJECT
   app/editor/dungeon/inspectors/dungeon_entity_inspector.cc
+  app/editor/dungeon/inspectors/minecart_ride_inspector.cc
   app/editor/dungeon/inspectors/dungeon_chest_editor.cc
   app/editor/dungeon/inspectors/dungeon_destination_editor.cc
   app/editor/dungeon/inspectors/dungeon_connection_editor.cc

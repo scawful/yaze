@@ -17,7 +17,7 @@ class Room;
 
 namespace yaze::editor {
 
-enum class MinecartNodeKind { kCartStart, kSwitch, kSwitchTrack };
+enum class MinecartNodeKind { kCartStart, kReturnDock, kSwitch, kSwitchTrack };
 
 struct MinecartNodeBrush {
   MinecartNodeKind kind = MinecartNodeKind::kCartStart;

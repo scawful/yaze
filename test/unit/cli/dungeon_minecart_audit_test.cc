@@ -546,5 +546,123 @@ TEST(DungeonMinecartMapTest, EnumeratesTrackTilesAndAsciiGrid) {
   EXPECT_THAT(out, HasSubstr("\"ascii_grid\""));
 }
 
+TEST(DungeonMinecartRouteCliTest, AttachMoveDrawAndLinkCommandsWorkEndToEnd) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(kRomSize, 0)).ok());
+  constexpr int kSpriteTablePc = 0x048000;
+  constexpr int kEmptySpritesPc = 0x049000;
+  constexpr int kRoom98SpritesPc = 0x049100;
+  constexpr int kRoom99SpritesPc = 0x049200;
+  ASSERT_TRUE(rom.WriteWord(zelda3::kRoomsSpritePointer,
+                            PcToSnes(kSpriteTablePc) & 0xFFFF)
+                  .ok());
+  for (int id = 0; id < 0x128; ++id) {
+    ASSERT_TRUE(rom.WriteWord(kSpriteTablePc + id * 2,
+                              PcToSnes(kEmptySpritesPc) & 0xFFFF)
+                    .ok());
+  }
+  ASSERT_TRUE(rom.WriteWord(kSpriteTablePc + 0x98 * 2,
+                            PcToSnes(kRoom98SpritesPc) & 0xFFFF)
+                  .ok());
+  ASSERT_TRUE(rom.WriteWord(kSpriteTablePc + 0x99 * 2,
+                            PcToSnes(kRoom99SpritesPc) & 0xFFFF)
+                  .ok());
+  ASSERT_TRUE(rom.WriteByte(kEmptySpritesPc, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kEmptySpritesPc + 1, 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom98SpritesPc, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom98SpritesPc + 1, 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom99SpritesPc, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom99SpritesPc + 1, 0xFF).ok());
+
+  // Object pointer table for room 0x99 (writeable stream slot for draw-rail).
+  constexpr int kObjPtrPc = 0x087000;
+  constexpr int kEmptyObjPc = 0x088000;
+  constexpr int kRoom99ObjPc = 0x088100;
+  ASSERT_TRUE(
+      rom.WriteLong(zelda3::kRoomObjectPointer, PcToSnes(kObjPtrPc)).ok());
+  for (int id = 0; id < 0x128; ++id) {
+    ASSERT_TRUE(rom.WriteLong(kObjPtrPc + id * 3, PcToSnes(kEmptyObjPc)).ok());
+  }
+  ASSERT_TRUE(rom.WriteLong(kObjPtrPc + 0x99 * 3, PcToSnes(kRoom99ObjPc)).ok());
+  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc + 1, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc + 2, 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc + 3, 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc + 1, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc + 2, 0xFF).ok());
+  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc + 3, 0xFF).ok());
+
+  const auto starts_path = MakeUniqueTempPath("yaze_minecart_starts");
+  {
+    std::ofstream sf(starts_path,
+                     std::ios::out | std::ios::binary | std::ios::trunc);
+    sf << ".TrackStartingRooms\n";
+    for (int i = 0; i < 8; ++i) {
+      sf << (i == 0 ? "  dw $0098, $0000, $0000, $0000\n"
+                    : "  dw $0000, $0000, $0000, $0000\n");
+    }
+    sf << ".TrackStartingRoomsEnd\n.TrackStartingX\n";
+    for (int i = 0; i < 8; ++i) {
+      sf << (i == 0 ? "  dw $1100, $0000, $0000, $0000\n"
+                    : "  dw $0000, $0000, $0000, $0000\n");
+    }
+    sf << ".TrackStartingXEnd\n.TrackStartingY\n";
+    for (int i = 0; i < 8; ++i) {
+      sf << (i == 0 ? "  dw $1280, $0000, $0000, $0000\n"
+                    : "  dw $0000, $0000, $0000, $0000\n");
+    }
+    sf << ".TrackStartingYEnd\n";
+  }
+
+  // Draw rail stroke across room 0x99: (10,16)->(16,16).
+  handlers::DungeonMinecartDrawRailCommandHandler draw_handler;
+  std::string out;
+  ASSERT_TRUE(draw_handler
+                  .Run({"--room=0x99", "--path=10,16;16,16", "--cap-endpoints",
+                        "--write", "--format=json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  EXPECT_THAT(out, HasSubstr("\"status\": \"success\""));
+
+  // Attach a return dock for route 0 in room 0x99 at (16,16) facing West.
+  handlers::DungeonMinecartAttachDockCommandHandler dock_handler;
+  out.clear();
+  ASSERT_TRUE(dock_handler
+                  .Run({"--room=0x99", "--route-id=0", "--x=16", "--y=16",
+                        "--stop=west", "--starts-file=" + starts_path.string(),
+                        "--write", "--format=json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  EXPECT_THAT(out, HasSubstr("\"mode\": \"attach\""));
+
+  // Move that return dock from (16,16) to (14,16).
+  out.clear();
+  ASSERT_TRUE(dock_handler
+                  .Run({"--room=0x99", "--route-id=0", "--move-from=16,16",
+                        "--x=14", "--y=16", "--stop=west",
+                        "--starts-file=" + starts_path.string(), "--write",
+                        "--format=json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  EXPECT_THAT(out, HasSubstr("\"mode\": \"move\""));
+
+  // Trace route in room 0x99.
+  handlers::DungeonMinecartRouteCommandHandler route_handler;
+  out.clear();
+  ASSERT_TRUE(route_handler
+                  .Run({"--room=0x99", "--starts-file=" + starts_path.string(),
+                        "--trace", "--format=json"},
+                       &rom, &out)
+                  .ok())
+      << out;
+  EXPECT_THAT(out, HasSubstr("\"outcome\": \"reached_dock\""));
+
+  std::filesystem::remove(starts_path);
+}
+
 }  // namespace
 }  // namespace yaze::cli
