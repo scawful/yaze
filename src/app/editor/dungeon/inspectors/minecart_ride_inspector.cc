@@ -953,7 +953,7 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
       ImVec2 br = tf.RoomPixelsToScreen(
           ImVec2((trace.blocking_rubble->tile_x + 2) * 8.0f,
                  (trace.blocking_rubble->tile_y + 2) * 8.0f));
-      rt.draw_list->AddRect(tl, br, ThemeColorU32(theme.warning, 1.0f), 2.0f, 0,
+      rt.draw_list->AddRect(tl, br, ThemeColorU32(theme.warning, 1.0f), 2.0f,
                             2.5f);
     }
     for (const auto& issue : trace.issues) {
@@ -1019,7 +1019,7 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
       ImU32 edge = cand.current_dock ? ThemeColorU32(theme.text_primary, 0.86f)
                                      : ThemeColorU32(theme.info, 0.94f);
       rt.draw_list->AddRectFilled(tl, br, fill);
-      rt.draw_list->AddRect(tl, br, edge, 0.0f, 0, 1.5f);
+      rt.draw_list->AddRect(tl, br, edge, 0.0f, 1.5f);
     }
   }
 
@@ -1032,7 +1032,7 @@ void DrawMinecartRideCanvasOverlay(DungeonCanvasViewer& viewer,
           tf.RoomPixelsToScreen(ImVec2((sx + 2) * 8.0f, (sy + 2) * 8.0f));
       rt.draw_list->AddRectFilled(tl, br, ThemeColorU32(theme.success, 0.39f));
       rt.draw_list->AddRect(tl, br, ThemeColorU32(theme.success, 0.94f), 0.0f,
-                            0, 1.5f);
+                            1.5f);
       if (i > 0) {
         rt.draw_list->AddLine(cell_center(state.stroke_points[i - 1].first,
                                           state.stroke_points[i - 1].second),

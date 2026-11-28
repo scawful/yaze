@@ -1507,6 +1507,18 @@ MinecartRideTraceResult TraceMinecartRide(
       }
     }
 
+    // Stop tiles can be placed on half-cell (8px) coordinates (e.g. odd Y).
+    const int mid_x = tx + dx / 2;
+    const int mid_y = ty + dy / 2;
+    if (InGrid(mid_x, mid_y)) {
+      const uint8_t mid_tile = room_view->RailTileAt(mid_x, mid_y, floor);
+      if (IsStopTile(mid_tile)) {
+        tx = mid_x;
+        ty = mid_y;
+        continue;
+      }
+    }
+
     const uint8_t next_tile = room_view->RailTileAt(ntx, nty, floor);
     if (!IsMinecartRailCollisionTile(next_tile)) {
       result.outcome = MinecartRideOutcome::kDerailOrDeadEnd;
