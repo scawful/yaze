@@ -19,6 +19,7 @@
 #include "cli/handlers/game/dungeon_map_commands.h"
 #include "cli/handlers/game/dungeon_render_commands.h"
 #include "cli/handlers/game/dungeon_room_diff_commands.h"
+#include "cli/handlers/game/dungeon_room_patterns.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_stream_plan_commands.h"
@@ -230,6 +231,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonApplyObjectPlanCommandHandler>());
   handlers.push_back(std::make_unique<DungeonWallProfileCommandHandler>());
   handlers.push_back(std::make_unique<DungeonComposeWalls>());
+  handlers.push_back(std::make_unique<DungeonRoomPatterns>());
   handlers.push_back(std::make_unique<DungeonStreamPlanCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonGenerateTrackCollisionCommandHandler>());

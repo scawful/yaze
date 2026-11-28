@@ -61,6 +61,65 @@ ROM and object-stream hashes. When a larger plan needs relocation, give
 the writer the project's normal allocation manifest. After applying, reopen
 the ROM in Yaze to select, resize and move individual pieces.
 
+### Collect room patterns and furnish an accessible chamber
+
+Use `dungeon-room-patterns --rooms=...` to select comparable rooms. An
+`--all --summary-only` census counts placements per ROM room slot, including
+shared streams. Counts and physical gaps describe that source. Choose the donor
+rooms and the part of the room that actually serves the intended purpose.
+
+```sh
+z3ed dungeon-room-patterns --rom=workshop.sfc --rooms=0x00F \
+  --assembly=46,38,6,5 --oracle-rails --format=json
+z3ed dungeon-compose-walls --rom=workshop.sfc --room=0x0F2 \
+  --outline='38,40;50,40;50,48;38,48' --interior-only \
+  --dress=bedroom --donor=0x00F --sample=46,38,6,5 \
+  --access-entrance=0x0D --oracle-rails --format=json > bedroom.json
+```
+
+This Oracle example uses the bed and chair from Bonzai House in Mushroom
+House. A donor crop reports partly intersecting objects and offsets from its
+origin. The composer translates a complete set of matching furnishings in
+their original draw lists and order. Use `--dress=rug` for carpet and trim
+or `--dress=furnishings` for other decorative groups. Set `--at=x,y` to
+place the crop origin by hand. The plan uses the ordinary preview and save
+commands above.
+
+1. **Room shape and access.** Read the fixed layout objects and each door's
+   location, facing, slot and intersecting wall records. The wall record retains
+   its source and stored draw list. `matching_face` describes orientation.
+   An author can deliberately layer a background wall behind a foreground door.
+   `--interior-only` works inside the existing shell. `--use-layout` reuses
+   a generated wall piece when its full footprint is already covered by the
+   same fixed face and list. A partial match reports the alignment issue.
+2. **Interaction.** For functional furnishing, the composer starts at a direct
+   ROM entrance or a selected ordinary door's inside approach
+   (`--access-door=<index>`, zero based). It checks a two-by-two Tile8 walking
+   footprint on the arrival plane against the reconstructed room collision,
+   proposed walls and the solid members of the new group. The diagnostic is
+   written to stderr so stdout remains an editable object plan. For explicitly
+   decorative scenery, `--scenery` accepts an unreachable display.
+3. **Surfaces and fixtures.** `--surface=floor1|floor2|floor3|floor4|ceiling|pit-mask|layer-mask|water-floor|swim-mask`
+   packs full native 4×4 stamps inside a closed outline, combines compatible
+   rectangles up to 16×16, and leaves narrow residual strips and protected
+   fixtures alone. `--floor-fill` selects floor 1. The inspection data
+   includes pot payload records, doors and sprite spawns with subtype, layer
+   and key drop. These have dependent tables and stay in their original room
+   when composing decorations.
+4. **Oracle rail clearance.** `--oracle-rails` enables Oracle stamp/subtype
+   and resizable-track decoding and reads the custom collision map. Parallel
+   railings and carpet trim have their own roles. The survey records the closest
+   rail footprint, horizontal and vertical gaps, and whether the boxes overlap.
+   Both visible tracks and collision-only track cells protect the composer.
+   Use `--rail-margin=N` when a design needs additional clearance and
+   `--protect` for a particular boarding apron. Use `dungeon-minecart-audit` to inspect track connectivity.
+
+Designer intent belongs with the example. Oracle room `0x104` uses BG2 walls
+with BG1 doors to suggest an upper floor at the back. Keep that construction
+in the raw inventory. The ordinary-house example above uses rooms `0x00F`
+and `0x0F2`. Its donor crop, recorded object bounds and selected entrance
+are the evidence for that example.
+
 ### Scenario: Adding a New Dungeon Room
 
 This workflow demonstrates how to create and populate a new dungeon room using z3ed commands.

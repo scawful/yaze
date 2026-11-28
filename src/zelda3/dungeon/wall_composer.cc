@@ -33,10 +33,7 @@ int FaceId(const Edge& e, bool lower) {
     return (e.dx > 0 ? 0x001 : 0x002) + (lower ? 2 : 0);
   return (e.dy > 0 ? 0x062 : 0x061) + (lower ? 2 : 0);
 }
-}  // namespace
-
-absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(
-    const WallOutline& outline, const std::vector<WallObstacle>& obstacles) {
+absl::StatusOr<std::vector<Edge>> OutlineEdges(const WallOutline& outline) {
   auto points = outline.vertices;
   if (points.size() < (outline.closed ? 4 : 2) || points.size() > 4096 ||
       outline.object_list < 0 || outline.object_list > 2) {
@@ -78,6 +75,17 @@ absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(
     return At(points.back().x, points.back().y,
               "open endpoint touches its own wall");
 
+  return edges;
+}
+}  // namespace
+
+absl::Status ValidateFloorOutline(const WallOutline& outline) {
+  return OutlineEdges(outline).status();
+}
+
+absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(
+    const WallOutline& outline, const std::vector<WallObstacle>& obstacles) {
+  ASSIGN_OR_RETURN(auto edges, OutlineEdges(outline));
   std::array<int, kRoomSize * kRoomSize> owner;
   owner.fill(-1);
   std::vector<WallPiece> pieces;

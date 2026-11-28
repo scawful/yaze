@@ -38,6 +38,8 @@ enum class PathCapability : uint8_t {
   kUnreachable = 3,
 };
 
+bool IsDungeonFootTerrain(uint8_t attribute);
+
 const char* PathCapabilityName(PathCapability capability);
 
 struct PathWitnessStep {

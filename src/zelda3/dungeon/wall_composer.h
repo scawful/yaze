@@ -42,6 +42,8 @@ struct WallPiece {
   WallBounds bounds;
 };
 
+absl::Status ValidateFloorOutline(const WallOutline& outline);
+
 // The result is ordered for native drawing: corners, straight faces, stairs.
 // Obstacles are explicit action clearances and/or fixtures from the target.
 absl::StatusOr<std::vector<WallPiece>> ComposeDungeonWalls(

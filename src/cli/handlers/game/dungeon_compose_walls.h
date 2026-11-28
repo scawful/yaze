@@ -11,7 +11,11 @@ class DungeonComposeWalls : public resources::CommandHandler {
     return "dungeon-compose-walls --room=<hex> --outline='x,y;x,y;...' "
            "[--open] [--family=upper|lower] [--bg=bg1|bg2 | --list=0|1|2] "
            "[--stairs='north,x,y;south,x,y'] [--protect='x,y,w,h;...'] "
-           "[--replace=i,j,...] --format=json";
+           "[--replace=i,j,...] [--oracle-rails [--rail-margin=n]] "
+           "[--surface=material|--floor-fill] [--interior-only] [--use-layout] "
+           "[--dress=bedroom|rug|furnishings --donor=hex --sample=x,y,w,h "
+           "[--at=x,y] [--access-entrance=hex|--access-door=index|--scenery]] "
+           "--format=json";
   }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
