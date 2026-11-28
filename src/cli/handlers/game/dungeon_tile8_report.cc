@@ -29,6 +29,8 @@ auto ReviewOrder(const Json* cell) {
 std::string FormatDungeonTile8Report(const Json& report) {
   const auto& coverage = report.at("coverage");
   std::ostringstream out;
+  out << "ROM " << report.at("rom_role").get_ref<const std::string&>() << "  "
+      << report.at("rom_sha256").get_ref<const std::string&>() << "\n";
   out << "Decoded " << coverage.at("rooms_decoded") << " of "
       << coverage.at("requested_rooms") << " requested rooms ("
       << coverage.at("declared_rooms") << " declared). "
@@ -67,7 +69,8 @@ std::string FormatDungeonTile8Report(const Json& report) {
         << "  " << cell.at("storage").get_ref<const std::string&>() << "  "
         << cell.at("budget").get_ref<const std::string&>() << "\n  ";
     const auto& rooms = cell.at("room_counts");
-    out << rooms.size() << " rooms with references";
+    out << rooms.size() << (rooms.size() == 1 ? " room" : " rooms")
+        << " with references";
     for (size_t r = 0; r < std::min<size_t>(8, rooms.size()); ++r) {
       out << absl::StrFormat(" $%03X", rooms[r].at("room").get<int>());
     }
