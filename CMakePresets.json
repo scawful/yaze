@@ -825,6 +825,7 @@
         "YAZE_ENABLE_LTO": "ON",
         "YAZE_ENABLE_REMOTE_AUTOMATION": "ON",
         "YAZE_MACOS_STATIC_DEPS": "ON",
+        "YAZE_ENABLE_LOCAL_UPDATE_CHANNEL": "OFF",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0"
       },
       "displayName": "Release Build",

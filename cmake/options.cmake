@@ -33,6 +33,16 @@ if(YAZE_ENABLE_HTTP_API)
   add_compile_definitions(YAZE_HTTP_API_ENABLED)
 endif()
 
+# Local "Update & Relaunch" from a qualified build channel (~/.yaze/qualified,
+# or any binary under /Applications/yaze.app). It is a developer workflow: it
+# runs a user-owned updater script and re-signs the app ad hoc, so release
+# packages turn it off.
+option(YAZE_ENABLE_LOCAL_UPDATE_CHANNEL
+       "Offer Update & Relaunch from a local qualified build channel" ON)
+if(YAZE_ENABLE_LOCAL_UPDATE_CHANNEL)
+  add_compile_definitions(YAZE_LOCAL_UPDATE_CHANNEL_ENABLED)
+endif()
+
 if(YAZE_WASM_TERMINAL)
   add_compile_definitions(YAZE_WASM_TERMINAL_MODE)
 endif()
@@ -93,6 +103,7 @@ message(STATUS "  AI Runtime: ${YAZE_ENABLE_AI_RUNTIME}")
 message(STATUS "  Agent UI Panels: ${YAZE_BUILD_AGENT_UI}")
 message(STATUS "  Agent CLI Stack: ${YAZE_ENABLE_AGENT_CLI}")
 message(STATUS "  HTTP API Server: ${YAZE_ENABLE_HTTP_API}")
+message(STATUS "  Local Update Channel: ${YAZE_ENABLE_LOCAL_UPDATE_CHANNEL}")
 message(STATUS "")
 message(STATUS "Build Options:")
 message(STATUS "  LTO: ${YAZE_ENABLE_LTO}")
