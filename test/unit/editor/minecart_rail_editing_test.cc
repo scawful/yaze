@@ -91,10 +91,10 @@ class MinecartRailEditingTest : public ::testing::Test {
     ASSERT_TRUE(rom_.WriteByte(spr_next + 1, 0xFF).ok());
 
     // Initialize valid unshared object stream for room 0x99.
-    constexpr int obj_table = 0x087000;
-    constexpr int obj_empty = 0x088000;
-    constexpr int obj_target = 0x088100;
-    constexpr int obj_next = 0x088400;
+    constexpr int obj_table = 0x070000;
+    constexpr int obj_empty = 0x060000;
+    constexpr int obj_target = 0x060100;
+    constexpr int obj_next = 0x060400;
     ASSERT_TRUE(
         rom_.WriteLong(zelda3::kRoomObjectPointer, PcToSnes(obj_table)).ok());
     for (int id = 0; id < zelda3::kNumberOfRooms; ++id) {
@@ -103,18 +103,11 @@ class MinecartRailEditingTest : public ::testing::Test {
     ASSERT_TRUE(
         rom_.WriteLong(obj_table + 0x99 * 3, PcToSnes(obj_target)).ok());
     ASSERT_TRUE(rom_.WriteLong(obj_table + 0x9A * 3, PcToSnes(obj_next)).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_empty, 0x00).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_empty + 1, 0x00).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_empty + 2, 0xFF).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_empty + 3, 0xFF).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_target, 0x00).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_target + 1, 0x00).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_target + 2, 0xFF).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_target + 3, 0xFF).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_next, 0x00).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_next + 1, 0x00).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_next + 2, 0xFF).ok());
-    ASSERT_TRUE(rom_.WriteByte(obj_next + 3, 0xFF).ok());
+    for (int addr : {obj_empty, obj_target, obj_next}) {
+      ASSERT_TRUE(rom_.WriteVector(addr, {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                          0xF0, 0xFF, 0xFF, 0xFF})
+                      .ok());
+    }
 
     const auto stamp =
         std::chrono::steady_clock::now().time_since_epoch().count();
@@ -135,7 +128,7 @@ class MinecartRailEditingTest : public ::testing::Test {
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
-      sf << ".TrackStartingRoomsEnd\n.TrackStartingX\n";
+      sf << ".TrackStartingX\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $1270, $0000\n";
@@ -144,7 +137,7 @@ class MinecartRailEditingTest : public ::testing::Test {
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
-      sf << ".TrackStartingXEnd\n.TrackStartingY\n";
+      sf << ".TrackStartingY\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $1110, $0000\n";
@@ -153,11 +146,12 @@ class MinecartRailEditingTest : public ::testing::Test {
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
       sf << "  dw $0000, $0000, $0000, $0000\n";
-      sf << ".TrackStartingYEnd\n";
     }
     original_source_ = ReadSource();
+    project_.name = "Minecart Rail Editing Test";
     project_.filepath = (root_ / "project.yaze").string();
-    project_.code_folder = root_.string();
+    project_.code_folder = (root_ / "Core").string();
+    std::ofstream(project_.filepath) << "name=Minecart Rail Editing Test\n";
     ASSERT_TRUE(project_.hack_manifest
                     .LoadFromString(R"json({
       "manifest_version":3,

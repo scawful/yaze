@@ -575,23 +575,22 @@ TEST(DungeonMinecartRouteCliTest, AttachMoveDrawAndLinkCommandsWorkEndToEnd) {
   ASSERT_TRUE(rom.WriteByte(kRoom99SpritesPc + 1, 0xFF).ok());
 
   // Object pointer table for room 0x99 (writeable stream slot for draw-rail).
-  constexpr int kObjPtrPc = 0x087000;
-  constexpr int kEmptyObjPc = 0x088000;
-  constexpr int kRoom99ObjPc = 0x088100;
+  constexpr int kObjPtrPc = 0x070000;
+  constexpr int kEmptyObjPc = 0x060000;
+  constexpr int kRoom99ObjPc = 0x060100;
+  constexpr int kNextObjPc = 0x060400;
   ASSERT_TRUE(
       rom.WriteLong(zelda3::kRoomObjectPointer, PcToSnes(kObjPtrPc)).ok());
   for (int id = 0; id < 0x128; ++id) {
     ASSERT_TRUE(rom.WriteLong(kObjPtrPc + id * 3, PcToSnes(kEmptyObjPc)).ok());
   }
   ASSERT_TRUE(rom.WriteLong(kObjPtrPc + 0x99 * 3, PcToSnes(kRoom99ObjPc)).ok());
-  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc, 0x00).ok());
-  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc + 1, 0x00).ok());
-  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc + 2, 0xFF).ok());
-  ASSERT_TRUE(rom.WriteByte(kEmptyObjPc + 3, 0xFF).ok());
-  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc, 0x00).ok());
-  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc + 1, 0x00).ok());
-  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc + 2, 0xFF).ok());
-  ASSERT_TRUE(rom.WriteByte(kRoom99ObjPc + 3, 0xFF).ok());
+  ASSERT_TRUE(rom.WriteLong(kObjPtrPc + 0x9A * 3, PcToSnes(kNextObjPc)).ok());
+  for (int addr : {kEmptyObjPc, kRoom99ObjPc, kNextObjPc}) {
+    ASSERT_TRUE(rom.WriteVector(addr, {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0,
+                                       0xFF, 0xFF, 0xFF})
+                    .ok());
+  }
 
   const auto starts_path = MakeUniqueTempPath("yaze_minecart_starts");
   {
@@ -602,17 +601,16 @@ TEST(DungeonMinecartRouteCliTest, AttachMoveDrawAndLinkCommandsWorkEndToEnd) {
       sf << (i == 0 ? "  dw $0098, $0000, $0000, $0000\n"
                     : "  dw $0000, $0000, $0000, $0000\n");
     }
-    sf << ".TrackStartingRoomsEnd\n.TrackStartingX\n";
+    sf << ".TrackStartingX\n";
     for (int i = 0; i < 8; ++i) {
       sf << (i == 0 ? "  dw $1100, $0000, $0000, $0000\n"
                     : "  dw $0000, $0000, $0000, $0000\n");
     }
-    sf << ".TrackStartingXEnd\n.TrackStartingY\n";
+    sf << ".TrackStartingY\n";
     for (int i = 0; i < 8; ++i) {
       sf << (i == 0 ? "  dw $1280, $0000, $0000, $0000\n"
                     : "  dw $0000, $0000, $0000, $0000\n");
     }
-    sf << ".TrackStartingYEnd\n";
   }
 
   // Draw rail stroke across room 0x99: (10,16)->(16,16).
