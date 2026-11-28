@@ -73,8 +73,7 @@ TEST_F(AnimatorTest, ReducedMotionDisablesAnimationsAndSnapsToTarget) {
   EXPECT_FALSE(animator.IsEnabled());
 
   animator.Animate("panel.reduced", "alpha", 0.0f, 4.0f);
-  const float value =
-      animator.Animate("panel.reduced", "alpha", 1.0f, 4.0f);
+  const float value = animator.Animate("panel.reduced", "alpha", 1.0f, 4.0f);
   EXPECT_FLOAT_EQ(value, 1.0f);
 }
 
@@ -94,8 +93,7 @@ TEST_F(AnimatorTest, MotionProfileControlsStepSpeed) {
   const float snappy = sample_step(MotionProfile::kSnappy, "panel.snappy");
   const float standard =
       sample_step(MotionProfile::kStandard, "panel.standard");
-  const float relaxed =
-      sample_step(MotionProfile::kRelaxed, "panel.relaxed");
+  const float relaxed = sample_step(MotionProfile::kRelaxed, "panel.relaxed");
 
   EXPECT_GT(snappy, standard);
   EXPECT_GT(standard, relaxed);

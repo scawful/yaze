@@ -1102,24 +1102,26 @@ std::string LayoutDesignerWindow::GenerateLayoutPresetCode() const {
 
   // Append comments about panel flags
   bool has_flags = false;
-  std::function<void(DesignerDockNode*)> check_flags = [&](DesignerDockNode*
-                                                               node) {
-    if (!node)
-      return;
-    for (const auto& panel : node->panels) {
-      if (panel.flags != ImGuiWindowFlags_None) {
-        if (!has_flags) {
-          absl::StrAppend(
-              &code, "\n// Note: The following panels require window flags:\n");
-          has_flags = true;
+  std::function<void(DesignerDockNode*)> check_flags =
+      [&](DesignerDockNode* node) {
+        if (!node)
+          return;
+        for (const auto& panel : node->panels) {
+          if (panel.flags != ImGuiWindowFlags_None) {
+            if (!has_flags) {
+              absl::StrAppend(
+                  &code,
+                  "\n// Note: The following panels require window flags:\n");
+              has_flags = true;
+            }
+            absl::StrAppend(
+                &code,
+                absl::StrFormat("// - %s: %d\n", panel.panel_id, panel.flags));
+          }
         }
-        absl::StrAppend(&code, absl::StrFormat("// - %s: %d\n", panel.panel_id,
-                                               panel.flags));
-      }
-    }
-    check_flags(node->child_left.get());
-    check_flags(node->child_right.get());
-  };
+        check_flags(node->child_left.get());
+        check_flags(node->child_right.get());
+      };
   check_flags(current_layout_->root.get());
 
   return code;

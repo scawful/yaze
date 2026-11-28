@@ -59,8 +59,7 @@ class WorkflowActivityWidgetsTest : public ::testing::Test {
   }
 
   template <typename DrawFn>
-  auto RunFrame(DrawFn&& draw,
-                std::function<void(ImGuiIO&)> inject = nullptr)
+  auto RunFrame(DrawFn&& draw, std::function<void(ImGuiIO&)> inject = nullptr)
       -> decltype(draw()) {
     ImGuiIO& io = ImGui::GetIO();
     if (inject) {
@@ -88,7 +87,8 @@ class WorkflowActivityWidgetsTest : public ::testing::Test {
   ClipboardState clipboard_;
 };
 
-TEST_F(WorkflowActivityWidgetsTest, SelectWorkflowPreviewEntriesKeepsNewestItems) {
+TEST_F(WorkflowActivityWidgetsTest,
+       SelectWorkflowPreviewEntriesKeepsNewestItems) {
   const auto now = std::chrono::system_clock::now();
   std::vector<ProjectWorkflowHistoryEntry> history = {
       {.kind = "Run", .status = {.summary = "run"}, .timestamp = now},
@@ -122,8 +122,10 @@ TEST_F(WorkflowActivityWidgetsTest,
       .timestamp = std::chrono::system_clock::now()};
 
   WorkflowActionCallbacks callbacks;
-  callbacks.start_build = []() {};
-  callbacks.show_output = []() {};
+  callbacks.start_build = []() {
+  };
+  callbacks.show_output = []() {
+  };
 
   auto draw = [&]() {
     ImGui::PushID("build_entry");
@@ -153,7 +155,8 @@ TEST_F(WorkflowActivityWidgetsTest, HistoryActionRowRendersRunAndCopyButtons) {
       .timestamp = std::chrono::system_clock::now()};
 
   WorkflowActionCallbacks callbacks;
-  callbacks.run_project = []() {};
+  callbacks.run_project = []() {
+  };
 
   auto draw = [&]() {
     ImGui::PushID("run_entry");
