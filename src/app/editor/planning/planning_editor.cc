@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -41,6 +42,7 @@
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/i18n/tr.h"
+#include "util/platform_paths.h"
 
 namespace yaze::editor {
 namespace {
@@ -71,7 +73,9 @@ class PlanningPanel : public WindowContent {
     return WindowPresentationPolicy::CoreWorkspace();
   }
   int GetPriority() const override { return priority_; }
-  bool IsVisibleByDefault() const override { return true; }
+  bool IsVisibleByDefault() const override {
+    return id_ == "planning.overview";
+  }
   float GetPreferredWidth() const override { return 640.0f; }
   void Draw(bool* /*p_open*/) override {
     if (draw_) {
@@ -488,6 +492,8 @@ absl::Status PlanningEditor::SyncWithProject() {
   dirty_ = false;
   selected_step_ = -1;
   selected_item_ = -1;
+  reference_path_.clear();
+  reference_text_.clear();
   ops_snapshot_dirty_ = true;
   ops_snapshot_.reset();
   ops_snapshot_project_path_.clear();
@@ -511,6 +517,8 @@ absl::Status PlanningEditor::Reload(bool discard_changes) {
   }
   plan_ = std::move(*loaded);
   loaded_source_ = std::move(source);
+  reference_path_.clear();
+  reference_text_.clear();
   load_error_.clear();
   save_error_.clear();
   step_id_edit_for_.clear();
@@ -577,7 +585,7 @@ void PlanningEditor::DrawNoPlan() {
   }
 }
 
-void PlanningEditor::DrawWorkflowPanelsPopup(const char* current_id) {
+void PlanningEditor::DrawWorkflowPanelsPopup() {
   if (!ImGui::BeginPopup("##planning_panels_popup")) {
     return;
   }
@@ -585,44 +593,46 @@ void PlanningEditor::DrawWorkflowPanelsPopup(const char* current_id) {
     const char* icon;
     const char* label;
     const char* window_id;
-    const char* board_display_name;
   };
   static constexpr PanelItem kPanels[] = {
-      {ICON_MD_DASHBOARD, "Plan Overview", "planning.overview", nullptr},
-      {ICON_MD_ROUTE, "Route", "planning.route", nullptr},
-      {ICON_MD_ASSIGNMENT, "Queue & Ops", "planning.ops", nullptr},
-      {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression",
-       "Item Progression"},
-      {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas", "World Atlas"},
-      {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph",
-       nullptr},
-      {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard",
-       nullptr},
-      {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation", nullptr},
-      {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector", nullptr},
-      {ICON_MD_STICKY_NOTE_2, "Annotations", "oracle.annotations", nullptr},
+      {ICON_MD_DASHBOARD, "Plan Overview", "planning.overview"},
+      {ICON_MD_ROUTE, "Route", "planning.route"},
+      {ICON_MD_ASSIGNMENT, "Queue & Ops", "planning.ops"},
+      {ICON_MD_RATE_REVIEW, "Review Boards", "agent.review_boards"},
+      {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression"},
+      {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas"},
+      {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
+      {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
+      {ICON_MD_VERIFIED, "Hack Validation", "oracle.validation"},
+      {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector"},
+      {ICON_MD_STICKY_NOTE_2, "Annotations", "oracle.annotations"},
       {ICON_MD_COLLECTIONS_BOOKMARK, "Sheet Browser",
-       "graphics.sheet_browser_v2", nullptr},
-      {ICON_MD_COLLECTIONS, "Project Assets", "graphics.project_assets",
-       nullptr},
+       "graphics.sheet_browser_v2"},
+      {ICON_MD_COLLECTIONS, "Project Assets", "graphics.project_assets"},
   };
-  for (const auto& p : kPanels) {
-    if (current_id != nullptr && std::string_view(current_id) == p.window_id) {
-      continue;
-    }
-    const std::string item_lbl = absl::StrFormat("%s %s", p.icon, p.label);
-    if (ImGui::MenuItem(item_lbl.c_str())) {
-      if (std::string_view(p.window_id) == "graphics.sheet_browser_v2") {
-        RequestCatalogTileBrowserFocus({});
+  auto* wm = dependencies_.window_manager;
+  if (wm) {
+    const size_t sid = wm->GetActiveSessionId();
+    for (const auto& panel : kPanels) {
+      const std::string label =
+          absl::StrFormat("%s %s", panel.icon, panel.label);
+      if (!ImGui::BeginMenu(label.c_str()))
+        continue;
+      if (ImGui::MenuItem(wm->IsWindowOpen(sid, panel.window_id) ? "Focus"
+                                                                 : "Open")) {
+        if (std::string_view(panel.window_id) == "graphics.sheet_browser_v2") {
+          RequestCatalogTileBrowserFocus({});
+        }
+        OpenAgentWindow(panel.window_id);
       }
-      OpenWorkflowPanel(p.window_id);
-    }
-    if (p.board_display_name != nullptr) {
-      const std::string pop_lbl =
-          absl::StrFormat("   " ICON_MD_OPEN_IN_NEW " Pop Out %s", p.label);
-      if (ImGui::MenuItem(pop_lbl.c_str())) {
-        OpenOrPopOutBoardWindow(p.board_display_name, true);
+      if (wm->IsWindowPoppedOut(sid, panel.window_id)) {
+        if (ImGui::MenuItem("Dock in main window")) {
+          wm->DockWindowToMain(sid, panel.window_id);
+        }
+      } else if (ImGui::MenuItem("Pop out")) {
+        OpenOrPopOutBoardWindow(panel.window_id, true);
       }
+      ImGui::EndMenu();
     }
   }
   ImGui::EndPopup();
@@ -700,42 +710,11 @@ bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
     ImGui::SetTooltip("Plan file (click to copy):\n%s", plan_path_.c_str());
   }
 
-  if (show_board_actions) {
-    SameLineIfFits(ButtonWidth(ICON_MD_TIMELINE " Progression") +
-                   ImGui::GetFrameHeight());
-    if (CompactButton(ICON_MD_TIMELINE " Progression")) {
-      OpenOrPopOutBoardWindow("Item Progression", false);
-    }
-    ImGui::SameLine(0.0f, em * 0.25f);
-    if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##PopOutProg",
-                                ImGui::GetFrameHeight())) {
-      OpenOrPopOutBoardWindow("Item Progression", true);
-    }
-    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
-      ImGui::SetTooltip("Pop out Item Progression");
-    }
-
-    SameLineIfFits(ButtonWidth(ICON_MD_PUBLIC " Atlas") +
-                   ImGui::GetFrameHeight());
-    if (CompactButton(ICON_MD_PUBLIC " Atlas")) {
-      OpenOrPopOutBoardWindow("World Atlas", false);
-    }
-    ImGui::SameLine(0.0f, em * 0.25f);
-    if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##PopOutAtlas",
-                                ImGui::GetFrameHeight())) {
-      OpenOrPopOutBoardWindow("World Atlas", true);
-    }
-    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
-      ImGui::SetTooltip("Pop out World Atlas");
-    }
-  }
-
-  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Panels"));
-  if (CompactButton(ICON_MD_APPS " Panels")) {
+  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Windows"));
+  if (CompactButton(ICON_MD_APPS " Windows")) {
     ImGui::OpenPopup("##planning_panels_popup");
   }
-  DrawWorkflowPanelsPopup(show_board_actions ? "planning.overview"
-                                             : "planning.route");
+  DrawWorkflowPanelsPopup();
 
   if (show_board_actions) {
     SameLineIfFits(ButtonWidth(ICON_MD_TUNE " View"));
@@ -809,24 +788,45 @@ void PlanningEditor::DrawOverview() {
     return;
   }
   ImGui::Separator();
-  if (!plan_->title.empty()) {
-    gui::FontScope title_font(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
-    ImGui::TextUnformatted(plan_->title.c_str());
+  if (!ImGui::BeginTabBar("##planning_sections",
+                          ImGuiTabBarFlags_FittingPolicyScroll)) {
+    return;
   }
-  if (!plan_->about.empty()) {
-    gui::StyleColorGuard about_col(
-        ImGuiCol_Text,
-        gui::ConvertColorToImVec4(
-            gui::ThemeManager::Get().GetCurrentTheme().text_secondary));
-    ImGui::TextWrapped("%s", plan_->about.c_str());
+  if (ImGui::BeginTabItem("Plan")) {
+    if (!plan_->title.empty()) {
+      gui::FontScope title_font(nullptr,
+                                ImGui::GetStyle().FontSizeBase * 1.35f);
+      ImGui::TextWrapped("%s", plan_->title.c_str());
+    }
+    if (!plan_->about.empty()) {
+      ImGui::TextWrapped("%s", plan_->about.c_str());
+    }
+    DrawGoal();
+    DrawMilestones();
+    DrawRouteStrip();
+    ImGui::EndTabItem();
   }
-  DrawGoal();
-  DrawMilestones();
-  DrawRouteStrip();
-  DrawDecisionQueue();
-  DrawPendingMapsAndRoomsHub();
-  DrawAgentStatus();
-  DrawReferences();
+  if (ImGui::BeginTabItem("Decisions")) {
+    DrawDecisionQueue();
+    ImGui::EndTabItem();
+  }
+  if (ImGui::BeginTabItem("Reviews")) {
+    DrawReviewWorkspace();
+    ImGui::EndTabItem();
+  }
+  if (ImGui::BeginTabItem("References")) {
+    DrawReferences();
+    ImGui::EndTabItem();
+  }
+  const ImGuiTabItemFlags work_flags = expand_pending_hub_
+                                           ? ImGuiTabItemFlags_SetSelected
+                                           : ImGuiTabItemFlags_None;
+  if (ImGui::BeginTabItem("Activity", nullptr, work_flags)) {
+    DrawPendingMapsAndRoomsHub();
+    DrawAgentStatus();
+    ImGui::EndTabItem();
+  }
+  ImGui::EndTabBar();
 }
 
 void PlanningEditor::DrawGoal() {
@@ -1195,35 +1195,62 @@ void PlanningEditor::DrawDecisionQueue() {
 
 void PlanningEditor::DrawReferences() {
   if (plan_->references.empty()) {
+    ImGui::TextDisabled("No references in this plan.");
     return;
   }
-  const std::string header =
-      absl::StrFormat(ICON_MD_EVENT_NOTE " References (%zu)###PlanReferences",
-                      plan_->references.size());
-  if (!ImGui::CollapsingHeader(header.c_str())) {
+  const auto selected = std::find_if(
+      plan_->references.begin(), plan_->references.end(),
+      [this](const auto& ref) { return ref.path == reference_path_; });
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##reference", selected == plan_->references.end()
+                                           ? "Choose a reference"
+                                           : selected->label.c_str())) {
+    for (const auto& ref : plan_->references) {
+      gui::IdScope ref_id(ref.path.c_str());
+      if (ImGui::Selectable(ref.label.c_str(), ref.path == reference_path_)) {
+        reference_path_ = ref.path;
+        reference_text_.clear();
+        std::filesystem::path path(ref.path);
+        if (absl::StartsWith(ref.path, "~/")) {
+          path = util::PlatformPaths::GetHomeDirectory() / ref.path.substr(2);
+        } else if (path.is_relative()) {
+          path = std::filesystem::path(plan_path_).parent_path() / path;
+        }
+        const auto ext = absl::AsciiStrToLower(path.extension().string());
+        std::error_code ec;
+        if ((ext == ".md" || ext == ".txt" || ext == ".org" ||
+             ext == ".json") &&
+            std::filesystem::is_regular_file(path, ec)) {
+          std::ifstream stream(path, std::ios::binary);
+          if (stream) {
+            constexpr size_t max_bytes = 256 * 1024;
+            reference_text_.resize(max_bytes);
+            stream.read(reference_text_.data(), max_bytes);
+            reference_text_.resize(static_cast<size_t>(stream.gcount()));
+            if (stream.peek() != std::char_traits<char>::eof()) {
+              reference_text_ += "\n\n[Preview limited to 256 KiB]";
+            }
+          }
+        }
+      }
+    }
+    ImGui::EndCombo();
+  }
+  if (reference_path_.empty())
     return;
+  if (CompactButton(ICON_MD_CONTENT_COPY " Copy reference path")) {
+    ImGui::SetClipboardText(reference_path_.c_str());
   }
-  for (size_t i = 0; i < plan_->references.size(); ++i) {
-    const auto& r = plan_->references[i];
-    gui::IdScope ref_id(static_cast<int>(i));
-    ImGui::BulletText("%s", r.label.c_str());
-    if (!r.author.empty() || !r.date.empty()) {
-      SameLineIfFits(ImGui::CalcTextSize(r.author.c_str()).x +
-                     ImGui::CalcTextSize(r.date.c_str()).x + EmSize());
-      ImGui::TextDisabled("%s %s", r.author.c_str(), r.date.c_str());
-    }
-    if (!r.path.empty()) {
-      SameLineIfFits(ImGui::GetFrameHeight());
-      if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyRefPath",
-                                  ImGui::GetFrameHeight())) {
-        ImGui::SetClipboardText(r.path.c_str());
-      }
-      if (ImGui::IsItemHovered() &&
-          ShouldShowHoverDetails(show_hover_details_)) {
-        ImGui::SetTooltip("Copy path: %s", r.path.c_str());
-      }
-    }
+  ImGui::TextWrapped("%s", reference_path_.c_str());
+  if (ImGui::BeginChild("##reference_reader", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders)) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(reference_text_.empty()
+                               ? "No local text preview available."
+                               : reference_text_.c_str());
+    ImGui::PopTextWrapPos();
   }
+  ImGui::EndChild();
 }
 
 void PlanningEditor::DrawRoute() {
@@ -1867,45 +1894,61 @@ void PlanningEditor::OpenAgentWindow(const std::string& window_id) {
   if (wm->GetWindowContent(sid, window_id) == nullptr) {
     wm->RegisterRegistryWindowContentsForSession(sid);
   }
-  wm->OpenWindow(sid, window_id);
+  if (!wm->OpenWindow(sid, window_id))
+    return;
+  const std::string title = wm->GetWorkspaceWindowName(sid, window_id);
+  if (!title.empty())
+    ImGui::SetWindowFocus(title.c_str());
   if (const auto* desc = wm->GetWindowDescriptor(sid, window_id);
       desc != nullptr && desc->category != wm->GetActiveCategory()) {
     wm->SetWindowPinned(sid, window_id, true);
   }
 }
 
-void PlanningEditor::OpenOrPopOutBoardWindow(std::string_view display_name,
+void PlanningEditor::OpenOrPopOutBoardWindow(const std::string& window_id,
                                              bool pop_out) {
   auto* wm = dependencies_.window_manager;
-  if (wm == nullptr) {
+  if (!wm)
     return;
-  }
   const size_t sid = wm->GetActiveSessionId();
-  wm->RegisterRegistryWindowContentsForSession(sid);
-  std::string found_id;
-  for (const auto& id : wm->GetWindowsInSession(sid)) {
-    const auto* desc = wm->GetWindowDescriptor(sid, id);
-    if (desc != nullptr && desc->display_name == display_name) {
-      found_id = id;
-      break;
-    }
+  OpenAgentWindow(window_id);
+  if (pop_out) {
+    wm->PopOutWindow(sid, window_id);
   }
-  if (found_id.empty()) {
-    for (const auto& [id, desc] : wm->GetAllWindowDescriptors()) {
-      if (desc.display_name == display_name) {
-        found_id = id;
-        break;
-      }
-    }
+}
+
+void PlanningEditor::DrawReviewWorkspace() {
+  constexpr char window_id[] = "agent.review_boards";
+  auto* wm = dependencies_.window_manager;
+  if (!wm)
+    return;
+  const size_t sid = wm->GetActiveSessionId();
+  auto* content = wm->GetWindowContent(sid, window_id);
+  if (!content) {
+    wm->RegisterRegistryWindowContentsForSession(sid);
+    content = wm->GetWindowContent(sid, window_id);
   }
-  if (found_id.empty()) {
+  if (!content) {
+    ImGui::TextWrapped("Review Boards is unavailable in this session.");
     return;
   }
-  if (pop_out) {
-    wm->PopOutWindow(sid, found_id);
-  } else {
-    OpenAgentWindow(found_id);
+  // Only one host draws a draft. Transfer the same session-owned panel so
+  // its board selection, image zoom and unsent replies survive.
+  if (wm->IsWindowOpen(sid, window_id)) {
+    if (CompactButton("Show reviews here")) {
+      wm->CloseWindow(sid, window_id);
+    }
+    return;
   }
+  if (CompactButton(ICON_MD_OPEN_IN_NEW " Open reviews in a window")) {
+    OpenOrPopOutBoardWindow(window_id, true);
+    return;
+  }
+  if (ImGui::BeginChild("##plan_reviews")) {
+    bool open = true;
+    content->Draw(&open);
+  }
+  ImGui::EndChild();
 }
 
 void PlanningEditor::EnsureBoardSnapshotFresh() {
@@ -2374,7 +2417,7 @@ void PlanningEditor::DrawPendingMapsAndRoomsHub() {
         } else {
           OracleAtlasBridge::Get().FocusOverworldMap(t.numeric_id, t.title);
         }
-        OpenOrPopOutBoardWindow("World Atlas", false);
+        OpenOrPopOutBoardWindow("oracle.world_atlas", false);
       }
       if (i + 1 < filtered.size()) {
         ImGui::Separator();
@@ -2914,7 +2957,7 @@ void PlanningEditor::DrawOps() {
   if (CompactButton(ICON_MD_APPS " Panels##OpsPanels")) {
     ImGui::OpenPopup("##planning_panels_popup");
   }
-  DrawWorkflowPanelsPopup("planning.ops");
+  DrawWorkflowPanelsPopup();
 
   SameLineIfFits(ButtonWidth(ICON_MD_TUNE " View"));
   if (CompactButton(ICON_MD_TUNE " View##OpsViewOpts")) {

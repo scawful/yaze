@@ -151,13 +151,14 @@ class PlanningEditor : public Editor {
   absl::Status SyncWithProject();
   absl::Status Reload(bool discard_changes = false);
   bool DrawPlanHeader(bool show_board_actions = true);
-  void DrawWorkflowPanelsPopup(const char* current_id);
+  void DrawWorkflowPanelsPopup();
   void DrawNoPlan();
   void DrawGoal();
   void DrawMilestones();
   void DrawRouteStrip();
   void DrawDecisionQueue();
   void DrawReferences();
+  void DrawReviewWorkspace();
   void DrawAgentStatus();
   // Read-only agent observation for "<kind>:<id>", drawn under the user's
   // editable fields for that entry.
@@ -177,7 +178,7 @@ class PlanningEditor : public Editor {
   void DrawOpsPlanHealth(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsCatalogAndAssets();
   void OpenAgentWindow(const std::string& window_id);
-  void OpenOrPopOutBoardWindow(std::string_view display_name, bool pop_out);
+  void OpenOrPopOutBoardWindow(const std::string& window_id, bool pop_out);
   void MarkDirty() { dirty_ = true; }
 
   enum class RemovalKind { kNone, kStep, kItem };
@@ -193,6 +194,8 @@ class PlanningEditor : public Editor {
   void CommitStepIdEdit(std::string step_id);
 
   std::string plan_path_;
+  std::string reference_path_;
+  std::string reference_text_;
   std::string project_path_;
   std::string loaded_source_;
   std::optional<core::ProjectPlan> plan_;
