@@ -159,6 +159,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<PlanValidateCommandHandler>());
   handlers.push_back(std::make_unique<ReviewListCommandHandler>());
   handlers.push_back(std::make_unique<ReviewShowCommandHandler>());
+  handlers.push_back(std::make_unique<EditorRoomReadCommandHandler>());
   handlers.push_back(std::make_unique<ReviewCollectCommandHandler>());
   handlers.push_back(std::make_unique<ProposalListCommandHandler>());
   handlers.push_back(std::make_unique<ProposalOfferCommandHandler>());

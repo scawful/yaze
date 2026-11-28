@@ -116,8 +116,10 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
 
 void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
                              const project::YazeProject& project) {
-  zelda3::SyncCustomObjectSourceSlots(manager, project.code_folder.empty()
-      ? std::string{} : project.GetAbsolutePath(project.code_folder));
+  zelda3::SyncCustomObjectSourceSlots(
+      manager, project.code_folder.empty()
+                   ? std::string{}
+                   : project.GetAbsolutePath(project.code_folder));
 }
 
 bool MatchesProjectCustomObjectShape(

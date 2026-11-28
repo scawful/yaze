@@ -1830,4 +1830,31 @@ absl::Status ProposalOpenCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+absl::Status EditorRoomReadCommandHandler::Execute(
+    Rom*, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const int port, parser.GetInt("port"));
+  ASSIGN_OR_RETURN(const int room, parser.GetHex("room"));
+  if (port < 1 || port > 65535 || room < 0) {
+    return absl::InvalidArgumentError("Invalid editor port or room");
+  }
+  const json request = {{"command", "dungeon.room.read"}, {"room_id", room}};
+  ASSIGN_OR_RETURN(const auto body,
+                   DefaultHttpPost(port, "/api/v1/editor/control",
+                                   request.dump(), {{"X-Yaze-Control", "1"}}));
+  const auto response = json::parse(body, nullptr, false);
+  if (!response.is_object() || response.value("status", "") != "ok" ||
+      !response.contains("room_document") ||
+      !response["room_document"].is_object() || !response.contains("state") ||
+      !response["state"].is_object()) {
+    return absl::DataLossError("Editor did not return a live room document");
+  }
+  formatter.BeginObject();
+  formatter.AddRawJsonField("session", response["state"].dump());
+  formatter.AddRawJsonField("room_document", response["room_document"].dump());
+  formatter.AddRawText(response["room_document"].dump(2));
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace yaze::cli::handlers

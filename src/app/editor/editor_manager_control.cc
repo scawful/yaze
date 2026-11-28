@@ -1375,6 +1375,24 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           }
         }
       }
+    } else if (command == "dungeon.room.read") {
+      const int room_id = RequireStrictIntArg(body, "room_id");
+      auto* dungeon = dungeon_editor();
+      auto* rom = GetCurrentRom();
+      if (!rom || !rom->is_loaded() || !dungeon) {
+        fail(409, "No active dungeon editor session");
+      } else if (room_id < 0 ||
+                 room_id >= zelda3::ResolveRoomCount(rom->vector())) {
+        fail(400, "Room outside the active ROM");
+      } else {
+        auto document = dungeon->ExportRoomDocument(room_id);
+        if (!document.ok()) {
+          fail(HttpStatusForAbsl(document.status()),
+               std::string(document.status().message()));
+        } else {
+          response["room_document"] = json::parse(*document);
+        }
+      }
     } else if (command == "dungeon.minecart.read" ||
                command == "dungeon.water.read") {
       const int room_id = RequireStrictIntArg(body, "room_id");
