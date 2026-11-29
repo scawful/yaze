@@ -662,5 +662,80 @@ TEST(OverworldAreaRenderTest,
   EXPECT_FALSE(LoadGraphics(*bad_rom, bad_data).ok());
 }
 
+TEST(OverworldAreaRenderTest,
+     BoundPaletteSetExtensionResolves0x1FPlusWithoutTouchingSpriteTable) {
+  auto bytes = MakeV3Rom();
+  bytes.resize(0x240000, 0);
+
+  // Guard bytes at kOverworldSpritePaletteGroup (PC 0x075580) stay untouched.
+  const uint32_t sprite_group_pc = 0x075580;
+  bytes[sprite_group_pc + 0] = 0xFF;
+  bytes[sprite_group_pc + 1] = 0xFF;
+  bytes[sprite_group_pc + 2] = 0x03;
+  bytes[sprite_group_pc + 3] = 0x0A;
+
+  // Extended Aux 0x15 at 0x22F900 + 1*42 -> BGR555 0x1234.
+  const uint32_t aux_ext_pc = 0x22F900 + 1 * 42;
+  bytes[aux_ext_pc + 0] = 0x34;
+  bytes[aux_ext_pc + 1] = 0x12;
+
+  // Extended PaletteSet 0x1F at 0x22FF20 -> [Aux1=0x15, Aux2=0x01, Anim=0x07, FF].
+  const uint32_t palset_ext_pc = 0x22FF20;
+  bytes[palset_ext_pc + 0] = 0x15;
+  bytes[palset_ext_pc + 1] = 0x01;
+  bytes[palset_ext_pc + 2] = 0x07;
+  bytes[palset_ext_pc + 3] = 0xFF;
+
+  auto rom = LoadRom(bytes);
+  core::RomAddressOverrides base_overrides;
+  base_overrides.addresses = {
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, 0x22F400},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionPc, 0x22FE40},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 1},
+  };
+
+  // Unbound palette_set extension still rejects 0x1F cleanly.
+  GameData unbound_data(rom.get());
+  auto unbound_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          base_overrides, rom->size());
+  ASSERT_TRUE(unbound_layout.ok()) << unbound_layout.status();
+  unbound_data.overworld_palette_layout = *unbound_layout;
+  ASSERT_TRUE(LoadPalettes(*rom, unbound_data).ok());
+  OverworldMap unbound_map(0x33, rom.get(), &unbound_data);
+  unbound_map.set_area_palette(0x1F);
+  EXPECT_EQ(unbound_map.LoadPalette().code(), absl::StatusCode::kOutOfRange);
+
+  // Binding palette_set extension admits 0x1F..0x56 and reads from 0x22FF20.
+  auto with_palset = base_overrides;
+  with_palset.addresses.insert({
+      {core::RomAddressKey::kOverworldPaletteSetExtensionPc, 0x22FF20},
+      {core::RomAddressKey::kOverworldPaletteSetExtensionCount, 56},
+      {core::RomAddressKey::kOverworldPaletteSetExtensionAbi, 1},
+  });
+  auto full_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          with_palset, rom->size());
+  ASSERT_TRUE(full_layout.ok()) << full_layout.status();
+  GameData full_data(rom.get());
+  full_data.overworld_palette_layout = *full_layout;
+  ASSERT_TRUE(LoadPalettes(*rom, full_data).ok());
+
+  OverworldMap bound_map(0x33, rom.get(), &full_data);
+  bound_map.set_area_palette(0x1F);
+  ASSERT_TRUE(bound_map.LoadPalette().ok()) << bound_map.LoadPalette();
+  EXPECT_EQ(bound_map.current_palette()[2 * 16 + 9].snes(), 0x1234);
+
+  // Selector past declared count (0x57 when count=56) still fails closed.
+  bound_map.set_area_palette(0x57);
+  EXPECT_EQ(bound_map.LoadPalette().code(), absl::StatusCode::kOutOfRange);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

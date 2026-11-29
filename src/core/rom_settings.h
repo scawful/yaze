@@ -26,6 +26,12 @@ constexpr char kOverworldAnimPaletteExtensionCount[] =
     "overworld_anim_palette_extension_count";
 constexpr char kOverworldAnimPaletteExtensionAbi[] =
     "overworld_anim_palette_extension_abi";
+constexpr char kOverworldPaletteSetExtensionPc[] =
+    "overworld_palette_set_extension_pc";
+constexpr char kOverworldPaletteSetExtensionCount[] =
+    "overworld_palette_set_extension_count";
+constexpr char kOverworldPaletteSetExtensionAbi[] =
+    "overworld_palette_set_extension_abi";
 constexpr char kExpandedMessageStart[] = "expanded_message_start";
 constexpr char kExpandedMessageEnd[] = "expanded_message_end";
 constexpr char kExpandedMusicHook[] = "expanded_music_hook";

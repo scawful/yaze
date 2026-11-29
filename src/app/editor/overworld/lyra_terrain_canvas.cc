@@ -472,7 +472,12 @@ LyraTerrainCanvas::CopyNativeGraphicsSettings(
       candidate.main_palette >= data->palette_groups.overworld_main.size())
     return absl::OutOfRangeError(absl::StrFormat(
         "Native main palette $%02X is unavailable", candidate.main_palette));
-  if (candidate.palette_set > 0xA3)
+  const int max_palette_set =
+      data->overworld_palette_layout &&
+              data->overworld_palette_layout->has_any_extension()
+          ? data->overworld_palette_layout->MaxPaletteSetSelector()
+          : 0xA3;
+  if (candidate.palette_set > max_palette_set)
     return absl::OutOfRangeError(absl::StrFormat(
         "Native area palette $%02X is unavailable", candidate.palette_set));
 
@@ -480,8 +485,15 @@ LyraTerrainCanvas::CopyNativeGraphicsSettings(
   // same context when Lyra reconstructs the settings from its $3A donor.
   const bool same_palette_context = parent_id == 0x3A;
   const auto& rom = overworld.rom()->vector();
-  const size_t area_entry = tables->second.kOverworldMapPaletteGroup +
-                            static_cast<size_t>(candidate.palette_set) * 4;
+  size_t area_entry = tables->second.kOverworldMapPaletteGroup +
+                      static_cast<size_t>(candidate.palette_set) * 4;
+  if (data->overworld_palette_layout &&
+      data->overworld_palette_layout->has_any_extension()) {
+    ASSIGN_OR_RETURN(area_entry,
+                     data->overworld_palette_layout->ResolvePaletteSetAddress(
+                         candidate.palette_set,
+                         tables->second.kOverworldMapPaletteGroup, rom.size()));
+  }
   if (area_entry + 2 >= rom.size())
     return absl::OutOfRangeError("Native area palette table is incomplete");
   for (int i = 0; i < 3; ++i) {

@@ -789,5 +789,81 @@ TEST(PaletteRecordResolverTest,
       0x4567);
 }
 
+TEST(PaletteRecordResolverTest,
+     BoundPaletteSetExtensionValidatesRangeOverlapAndAddresses) {
+  core::RomAddressOverrides with_palset = AllOverworldExtensions();
+  with_palset.addresses.insert({
+      {core::RomAddressKey::kOverworldPaletteSetExtensionPc, 0x22FF20},
+      {core::RomAddressKey::kOverworldPaletteSetExtensionCount, 56},
+      {core::RomAddressKey::kOverworldPaletteSetExtensionAbi, 1},
+  });
+  const auto layout =
+      OverworldPaletteLayout::FromOverrides(with_palset, 0x240000);
+  ASSERT_TRUE(layout.ok()) << layout.status();
+  EXPECT_TRUE(layout->has_palette_set_extension());
+  EXPECT_EQ(layout->PaletteSetCount(), 0x57);
+  EXPECT_EQ(layout->MaxPaletteSetSelector(), 0x56);
+
+  const uint32_t legacy_base = 0x075504;
+  const auto legacy =
+      layout->ResolvePaletteSetAddress(0x1E, legacy_base, 0x240000);
+  ASSERT_TRUE(legacy.ok()) << legacy.status();
+  EXPECT_EQ(*legacy, legacy_base + 0x1E * 4);
+
+  const auto first_ext =
+      layout->ResolvePaletteSetAddress(0x1F, legacy_base, 0x240000);
+  ASSERT_TRUE(first_ext.ok()) << first_ext.status();
+  EXPECT_EQ(*first_ext, 0x22FF20u);
+
+  const auto last_ext =
+      layout->ResolvePaletteSetAddress(0x56, legacy_base, 0x240000);
+  ASSERT_TRUE(last_ext.ok()) << last_ext.status();
+  EXPECT_EQ(*last_ext, 0x22FF20u + 55u * 4u);
+
+  EXPECT_FALSE(
+      layout->ResolvePaletteSetAddress(0x57, legacy_base, 0x240000).ok());
+
+  // Missing one key, bad ABI, count=0, count>97, bank overflow, or Anim overlap
+  // must fail closed.
+  for (const auto* key :
+       {core::RomAddressKey::kOverworldPaletteSetExtensionPc,
+        core::RomAddressKey::kOverworldPaletteSetExtensionCount,
+        core::RomAddressKey::kOverworldPaletteSetExtensionAbi}) {
+    auto partial = with_palset;
+    partial.addresses.erase(key);
+    EXPECT_FALSE(OverworldPaletteLayout::FromOverrides(partial, 0x240000).ok());
+  }
+  for (uint32_t bad_count : {0u, 98u}) {
+    auto bad = with_palset;
+    bad.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionCount] =
+        bad_count;
+    EXPECT_FALSE(OverworldPaletteLayout::FromOverrides(bad, 0x240000).ok());
+  }
+  {
+    auto bad_abi = with_palset;
+    bad_abi.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionAbi] =
+        2;
+    EXPECT_FALSE(OverworldPaletteLayout::FromOverrides(bad_abi, 0x240000).ok());
+  }
+  {
+    auto anim_overlap = with_palset;
+    anim_overlap
+        .addresses[core::RomAddressKey::kOverworldPaletteSetExtensionPc] =
+        0x22FF00;
+    EXPECT_FALSE(
+        OverworldPaletteLayout::FromOverrides(anim_overlap, 0x240000).ok());
+  }
+  {
+    auto bank_overflow = with_palset;
+    bank_overflow
+        .addresses[core::RomAddressKey::kOverworldPaletteSetExtensionPc] =
+        0x22FFF0;
+    EXPECT_FALSE(
+        OverworldPaletteLayout::FromOverrides(bank_overflow, 0x400000).ok());
+  }
+  EXPECT_FALSE(
+      OverworldPaletteLayout::FromOverrides(with_palset, 0x22FFFF).ok());
+}
+
 }  // namespace test
 }  // namespace yaze
