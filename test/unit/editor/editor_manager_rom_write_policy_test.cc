@@ -1504,6 +1504,12 @@ TEST_F(CoordinatedSourceSaveTest,
       }
     ]
   },
+  "owned_banks": {
+    "banks": [
+      {"bank": "0x23", "bank_start": "0x238000", "bank_end": "0x23FFFF",
+       "ownership": "shared"}
+    ]
+  },
   "graphics_sheet_regions": {
     "allocation_regions": [
       {"start": "0x238000", "end": "0x23C000"}
