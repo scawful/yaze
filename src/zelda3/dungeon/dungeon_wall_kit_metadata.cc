@@ -617,6 +617,35 @@ DungeonWallKitMetadata::ResolveProfile(
       if (!HasValidTableBounds(bytes, door_frame_style_table, df_bytes)) {
         return MalformedDescriptorError();
       }
+      const size_t terminator = door_frame_style_table.pc + df_bytes - 1;
+      if (bytes[terminator] != 0)
+        return MalformedDescriptorError();
+      std::array<bool, 256> apron_styles{};
+      if (MatchesMagic(bytes, terminator + 1, "APR1")) {
+        if (!TryResolveLoRomSpan(bytes, door_frame_style_table.snes,
+                                 df_bytes + 5, nullptr))
+          return MalformedDescriptorError();
+        size_t count = bytes[terminator + 5];
+        if (count > door_frame_style_count ||
+            !TryResolveLoRomSpan(bytes, door_frame_style_table.snes,
+                                 df_bytes + 5 + count, nullptr))
+          return MalformedDescriptorError();
+        for (size_t j = 0; j < count; ++j) {
+          uint8_t style = bytes[terminator + 6 + j];
+          if (!style || apron_styles[style])
+            return MalformedDescriptorError();
+          bool has_frame = false;
+          for (size_t n = 0; n < door_frame_style_count; ++n) {
+            size_t entry_pc =
+                door_frame_style_table.pc + n * kDoorFrameStyleEntryBytes;
+            if (bytes[entry_pc] == style && ReadLe24(bytes, entry_pc + 4))
+              has_frame = true;
+          }
+          if (!has_frame)
+            return MalformedDescriptorError();
+          apron_styles[style] = true;
+        }
+      }
       for (size_t i = 0; i < door_frame_style_count; ++i) {
         const size_t entry_pc =
             door_frame_style_table.pc + i * kDoorFrameStyleEntryBytes;
@@ -662,8 +691,13 @@ DungeonWallKitMetadata::ResolveProfile(
           }
         }
         if (grand_exit_snes != 0) {
+          // The ABI pointer still addresses the six lower rows.
+          const size_t apron_words = apron_styles[result.sync_style] ? 20u : 0u;
+          if ((grand_exit_snes & 0xFFFFu) < 0x8000u + 2u * apron_words)
+            return MalformedDescriptorError();
           const absl::Status status = read_word_table(
-              grand_exit_snes, kGrandExitPatternWords, &patterns.grand_exit_s);
+              grand_exit_snes - 2u * apron_words,
+              kGrandExitPatternWords + apron_words, &patterns.grand_exit_s);
           if (!status.ok()) {
             return status;
           }

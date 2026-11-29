@@ -15,6 +15,7 @@
 #include "app/gfx/util/compression.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/game_data.h"
 #include "zelda3/palette_constants.h"
@@ -741,15 +742,32 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
         patterns.door_patterns[*off_or] = std::move(words);
       }
     }
-    if (HasNonNullField(*df_json, "grand_exit_s") &&
-        (*df_json)["grand_exit_s"].is_array()) {
-      const absl::Status st =
-          parse_word_array((*df_json)["grand_exit_s"],
-                           DungeonWallKitMetadata::kGrandExitPatternWords,
-                           "grand_exit_s", &patterns.grand_exit_s);
-      if (!st.ok()) {
-        return st;
-      }
+    if (HasNonNullField(*df_json, "south_fancy_exit")) {
+      const auto& face = (*df_json)["south_fancy_exit"];
+      if (!face.is_object() || !face.contains("stamp") ||
+          !face["stamp"].is_string() || !face.contains("size") ||
+          !face.contains("origin") || !df_json->contains("stamps") ||
+          !df_json->at("stamps").is_object())
+        return absl::DataLossError("Invalid south fancy exit stamp reference");
+      const auto& stamps = df_json->at("stamps");
+      const auto stamp = stamps.find(face["stamp"].get<std::string>());
+      const bool tall = face["size"] == nlohmann::json::array({10, 8});
+      const int height = tall ? 8 : 6;
+      if ((!tall && face["size"] != nlohmann::json::array({10, 6})) ||
+          face["origin"] != nlohmann::json::array({-3, 4 - height}) ||
+          stamp == stamps.end() || !stamp->is_object() ||
+          !stamp->contains("width") || stamp->at("width") != 10 ||
+          !stamp->contains("height") || stamp->at("height") != height ||
+          !stamp->contains("words"))
+        return absl::DataLossError(
+            "South fancy exit dimensions, origin or stamp do not match");
+      RETURN_IF_ERROR(parse_word_array(stamp->at("words"), 10 * height,
+                                       "south_fancy_exit",
+                                       &patterns.grand_exit_s));
+    } else if (HasNonNullField(*df_json, "grand_exit_s")) {
+      const auto& words = df_json->at("grand_exit_s");
+      RETURN_IF_ERROR(parse_word_array(words, words.size() == 80 ? 80 : 60,
+                                       "grand_exit_s", &patterns.grand_exit_s));
     }
     if (HasNonNullField(*df_json, "stair_up_n") &&
         (*df_json)["stair_up_n"].is_array()) {

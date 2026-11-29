@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include "nlohmann/json.hpp"
 
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
@@ -264,6 +265,40 @@ TEST(ProjectWallKitResolverTest,
   auto missing_kit = resolver.ResolveForKit("missing_kit", rom);
   ASSERT_TRUE(missing_kit.ok()) << missing_kit.status();
   EXPECT_FALSE(missing_kit->has_value());
+}
+
+TEST(ProjectWallKitResolverTest, ReadsSouthExitStampAtItsDeclaredOrigin) {
+  TempCodeFolder folder;
+  folder.WriteFile(
+      "Dungeons/Data/kits/tall.kit.json",
+      R"({"kit":"tall","sync_style":"0x8B","door_frames":{"json":"fancy.json"}})");
+  nlohmann::json descriptor = {
+      {"south_fancy_exit",
+       {{"stamp", "T"}, {"size", {10, 8}}, {"origin", {-3, -4}}}},
+      {"stamps",
+       {{"T",
+         {{"width", 10},
+          {"height", 8},
+          {"words", std::vector<uint16_t>(80, 0x2921)}}}}}};
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto resolve = [&]() {
+    folder.WriteFile("Dungeons/Data/kits/fancy.json", descriptor.dump());
+    auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+    return resolver.value().value().ResolveForKit("tall", rom);
+  };
+  auto tall = resolve();
+  ASSERT_TRUE(tall.ok()) << tall.status();
+  ASSERT_TRUE(tall->has_value() && (*tall)->door_frames);
+  EXPECT_EQ((*tall)->door_frames->grand_exit_s.size(), 80u);
+  descriptor["south_fancy_exit"]["origin"] = {-3, -2};
+  EXPECT_FALSE(resolve().ok());
+  descriptor["south_fancy_exit"]["size"] = {10, 6};
+  descriptor["stamps"]["T"]["height"] = 6;
+  descriptor["stamps"]["T"]["words"] = std::vector<uint16_t>(60, 0x2922);
+  auto prior = resolve();
+  ASSERT_TRUE(prior.ok()) << prior.status();
+  EXPECT_EQ((*prior)->door_frames->grand_exit_s.size(), 60u);
 }
 
 TEST(ProjectWallKitResolverTest,

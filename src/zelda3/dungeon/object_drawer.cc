@@ -2335,63 +2335,42 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
     switch (door.type) {
       case DoorType::FancyDungeonExit:
-        // Match EstateDoor_GrandExit: when DFR1 owns grand_exit_s, skip the
-        // vanilla 10x8 obj2656 pre-stamp so rows 0..1 keep the room's wall.
-        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
-            door_frames != nullptr &&
-            door_frames->grand_exit_s.size() ==
-                DungeonWallKitMetadata::kGrandExitPatternWords) {
-          StampDfr1Pattern(bg1, layout_bg1, raw_tile_x - 3, raw_tile_y - 2,
-                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
-                           /*sample_dy=*/-2, door_frames->grand_exit_s);
-          return;
-        }
-        if (!has_object_words(fancy_data_addr, 80)) {
-          DrawDoorIndicator(bg1, raw_tile_x - 3, raw_tile_y - 4,
-                            /*width=*/10, /*height=*/8, door.type,
-                            door.direction);
-          return;
-        }
-        draw_from_object_data_row_major(bg1, raw_tile_x - 3, raw_tile_y - 4,
-                                        /*width=*/10, /*height=*/8,
-                                        fancy_data_addr);
-        return;
-
-      case DoorType::FancyDungeonExitLower:
-        if (!has_object_words(fancy_data_addr, 80)) {
-          DrawDoorIndicator(bg2, raw_tile_x - 3, raw_tile_y - 4,
-                            /*width=*/10, /*height=*/8, door.type,
-                            door.direction);
-          return;
-        }
-        draw_from_object_data_row_major(bg2, raw_tile_x - 3, raw_tile_y - 4,
-                                        /*width=*/10, /*height=*/8,
-                                        fancy_data_addr);
-        // RoomDraw_NormalRangedDoors_South copies the final lower-layer row
-        // back to the upper tilemap and forces high priority.
-        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
-            door_frames != nullptr &&
-            door_frames->grand_exit_s.size() ==
-                DungeonWallKitMetadata::kGrandExitPatternWords) {
-          StampDfr1Pattern(bg2, layout_bg2, raw_tile_x - 3, raw_tile_y - 2,
-                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
-                           /*sample_dy=*/-2, door_frames->grand_exit_s);
-          for (int dx = 0; dx < 10; ++dx) {
-            const uint16_t word =
-                door_frames->grand_exit_s[static_cast<size_t>(50 + dx)];
-            if (word != 0xFFFFu) {
-              draw_tile_word(bg1, raw_tile_x - 3 + dx, raw_tile_y + 3,
-                             static_cast<uint16_t>(word | 0x2000u));
-            }
-          }
+      case DoorType::FancyDungeonExitLower: {
+        const bool lower = door.type == DoorType::FancyDungeonExitLower;
+        auto& target = lower ? bg2 : bg1;
+        const auto* layout = lower ? layout_bg2 : layout_bg1;
+        // The Oracle hook intercepts $0A at $01A9DB. Type $0C enters the
+        // native lower-layer decor path separately at $01AA01.
+        const auto* frames = lower ? nullptr : ResolveDoorFrames();
+        const size_t words = frames ? frames->grand_exit_s.size() : 0;
+        if (words == 60 || words == 80) {
+          const int height = static_cast<int>(words / 10);
+          StampDfr1Pattern(target, layout, raw_tile_x - 3,
+                           raw_tile_y + 4 - height,
+                           /*width=*/10, height, /*sample_dx=*/0,
+                           /*sample_dy=*/-2, frames->grand_exit_s);
         } else {
+          if (!has_object_words(fancy_data_addr, 80)) {
+            DrawDoorIndicator(target, raw_tile_x - 3, raw_tile_y - 4, 10, 8,
+                              door.type, door.direction);
+            return;
+          }
+          draw_from_object_data_row_major(
+              target, raw_tile_x - 3, raw_tile_y - 4, 10, 8, fancy_data_addr);
+        }
+        // The lower-layer exit copies the resolved bottom row to BG1, including
+        // sampled floor tiles, and raises its priority at the player's feet.
+        if (lower) {
           for (int dx = 0; dx < 10; ++dx) {
-            (void)draw_object_data_tile(
-                bg1, raw_tile_x - 3 + dx, raw_tile_y + 3, fancy_data_addr,
-                /*tile_idx=*/70 + dx, /*word_mask=*/0x2000);
+            const int tx = raw_tile_x - 3 + dx, ty = raw_tile_y + 3;
+            if (IsValidTilePosition(tx, ty))
+              draw_tile_word(
+                  bg1, tx, ty,
+                  static_cast<uint16_t>(target.GetTileAt(tx, ty) | 0x2000u));
           }
         }
         return;
+      }
 
       case DoorType::ExitLower:
         if (!has_object_words(cave_light_data_addr, 16)) {

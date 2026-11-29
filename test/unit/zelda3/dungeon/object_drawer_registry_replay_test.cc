@@ -6957,6 +6957,23 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(bg1.GetTileAt(13, 56), 0x0043);  // Sampled from layout_bg1(13, 54).
   EXPECT_EQ(bg1.GetTileAt(11, 58), 0x2901);
 
+  // The apron occupies two additional rows; the old bottom remains anchored.
+  auto apron_profile = profile;
+  apron_profile.door_frames->grand_exit_s.insert(
+      apron_profile.door_frames->grand_exit_s.begin(), 20, 0x2930);
+  ObjectDrawer apron_drawer(&rom, 0x04A, graphics.data());
+  apron_drawer.SetCompiledWallProfileOverride(apron_profile);
+  apron_drawer.DrawDoor(grand_exit, 1, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg1.GetTileAt(11, 54), 0x2930);
+  EXPECT_EQ(bg1.GetTileAt(12, 55), 0x2930);
+  EXPECT_EQ(bg1.GetTileAt(11, 56), 0x2901);
+  EXPECT_EQ(bg1.GetTileAt(11, 61), 0x2900);
+  ObjectDrawer::DoorDef lower_exit{DoorType::FancyDungeonExitLower,
+                                   DoorDirection::South, 6};
+  apron_drawer.DrawDoor(lower_exit, 1, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg2.GetTileAt(11, 54), 0x0310);
+  EXPECT_EQ(bg1.GetTileAt(11, 61), bg2.GetTileAt(11, 61) | 0x2000u);
+
   // Vanilla fallback when no grand_exit_s override is active still draws 10x8 obj2656.
   ObjectDrawer vanilla_drawer(&rom, 0x04A, graphics.data());
   gfx::BackgroundBuffer vbg1(512, 512), vbg2(512, 512);
