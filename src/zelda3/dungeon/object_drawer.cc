@@ -2459,7 +2459,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
             break;
           case DoorDirection::South:
             dfr_x = start_tile_x - 1;
-            dfr_y = start_tile_y;
+            // The native south body starts at raw Y+1. The DFR1 trim
+            // starts at the raw door position (Bank 01 pointer stores).
+            dfr_y = start_tile_y - 1;
             dfr_w = 6;
             dfr_h = 4;
             sample_dx = 0;

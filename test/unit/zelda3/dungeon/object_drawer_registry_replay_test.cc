@@ -6897,6 +6897,7 @@ TEST(ObjectDrawerRegistryReplayTest,
   InstallDoorSurroundPolicy(data);
   // North NormalDoor offset ($4D9E + 0) -> $1000, FancyDungeonExit ($2656) -> 80 words.
   WriteWord(data, 0x4D9E, 0x1000);
+  WriteWord(data, 0x4E06, 0x1000);
   WriteDoorObjectDataWords(data, 0x1000, 0x0300, 12);
   WriteDoorObjectDataWords(data, 0x2656, 0x0310, 80);
   // Object 0x138 (SpiralStairsGoingUpUpper) uses kRoomObjectTileAddress (0x1B52).
@@ -6944,6 +6945,18 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(bg1.GetTileAt(15, 7), 0x0042);  // Sampled from layout_bg1(15, 9).
   EXPECT_EQ(bg1.GetTileAt(16, 7), 0);
   EXPECT_EQ(bg1.GetTileAt(18, 7), 0x6800);
+
+  // The south 4x3 body starts one row below the raw door. Its 6x4 trim
+  // starts on the raw row. Check the outside edges against untouched tiles.
+  gfx::BackgroundBuffer south_bg(512, 512);
+  InitializeEmptyDoorBuffer(south_bg);
+  const ObjectDrawer::DoorDef south_door{DoorType::NormalDoor,
+                                         DoorDirection::South, 6};
+  drawer.DrawDoor(south_door, 0, south_bg, bg2);
+  EXPECT_EQ(south_bg.GetTileAt(13, 57), 0);
+  EXPECT_EQ(south_bg.GetTileAt(13, 58), 0x2800);
+  EXPECT_EQ(south_bg.GetTileAt(18, 61), 0x6800);
+  EXPECT_EQ(south_bg.GetTileAt(18, 62), 0);
 
   // FancyDungeonExit at South pos 6: raw_tile_coords = (14, 58) -> origin (11, 56).
   // DFR1 skips the vanilla 10x8 obj2656 pre-stamp so rows 0..1 (11..20, 54..55) keep
