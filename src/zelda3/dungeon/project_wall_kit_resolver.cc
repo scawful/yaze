@@ -559,6 +559,7 @@ ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
           return route.expected_sheet == id;
         })) {
       GraphicsRoute global;
+      global.global_bg_sheet = true;
       global.expected_sheet = global.source_sheet = id;
       global.asset = DungeonBaseSheetPath(id).generic_string();
       routes.push_back(std::move(global));

@@ -880,6 +880,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
           continue;
         formatter.BeginObject();
         formatter.AddField("asset", route.asset);
+        formatter.AddField("global_bg_sheet", route.global_bg_sheet);
         if (route.source_sheet >= 0)
           formatter.AddHexField("source_sheet", route.source_sheet, 2);
         if (route.expected_sheet >= 0)

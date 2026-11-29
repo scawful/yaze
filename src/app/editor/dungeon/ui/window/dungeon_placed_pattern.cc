@@ -812,6 +812,7 @@ nlohmann::json DungeonWallKitStudioPanel::PlacedGraphics(
                           {"target", route.target_sheet},
                           {"world", route.world},
                           {"asset", route.asset},
+                          {"global_bg_sheet", route.global_bg_sheet},
                           {"bound", route.expected_sheet == blocks[slot]}});
     }
     slots.push_back({{"slot", slot},
@@ -1191,7 +1192,8 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
           const bool bound = std::any_of(
               p.graphics_routes.begin(), p.graphics_routes.end(),
               [&](const auto& route) {
-                return (route.slot < 0 || route.slot == page.slot) &&
+                return !route.global_bg_sheet &&
+                       (route.slot < 0 || route.slot == page.slot) &&
                        route.expected_sheet == blocks[page.slot];
               });
           if (has_slot && !bound) {

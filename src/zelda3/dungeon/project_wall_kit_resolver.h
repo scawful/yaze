@@ -51,6 +51,7 @@ class ProjectWallKitResolver {
     int target_sheet = -1;
     int world = -1;
     std::string asset;
+    bool global_bg_sheet = false;
   };
   absl::StatusOr<std::vector<GraphicsRoute>> GraphicsRoutes(
       std::string_view kit) const;
