@@ -3498,7 +3498,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_EQ(selection.at("door"), false);
   EXPECT_EQ(selection.at("x"), 5);
   EXPECT_EQ(selection.at("y"), 6);
-  Click("back_to_inspect");
+  content_.FocusRoomInspector();
   content_.FocusSelectionInspector();
   interaction.SelectEntity(EntityType::Door, 0);
   Frame();
