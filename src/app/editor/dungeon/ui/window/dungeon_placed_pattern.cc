@@ -1186,6 +1186,12 @@ void DungeonWallKitStudioPanel::DrawPlacedTiles(zelda3::Room& room) {
       p.room_copy = true;
       affected_preview_.reset();
     }
+  } else if (p.wall && p.assigned_rooms.size() == 1) {
+    ImGui::TextDisabled("Room $%03X wall profile", *p.assigned_rooms.begin());
+  } else if (p.wall || p.frame) {
+    ImGui::TextWrapped(
+        "Shared %s · %s", p.wall ? "wall profile" : "frame",
+        p.wall ? p.profile_name.c_str() : p.graphics_owner.c_str());
   } else if (p.expanded)
     ImGui::TextWrapped("Shared project asset: %s",
                        p.expanded->asset_path.filename().string().c_str());
