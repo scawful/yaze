@@ -206,6 +206,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
     bool room_copy = false;
     bool can_copy = false;
     bool wall = false;
+    int custom_subtype = -1;
     std::string binding_error;
     std::optional<zelda3::DungeonTilePatterns> native_source;
     std::filesystem::path native_build_source;
@@ -229,11 +230,17 @@ class DungeonWallKitStudioPanel : public WindowContent {
   RoomCompositeOutput affected_composite_;
 
  public:
+  using OpenCustomAsset =
+      std::function<absl::Status(int, const zelda3::RoomObject&)>;
+  void SetOpenCustomAsset(OpenCustomAsset open) {
+    open_custom_asset_ = std::move(open);
+  }
   void SetPreviewEntranceResolver(std::function<uint8_t(int)> resolve) {
     preview_entrance_ = std::move(resolve);
   }
 
  private:
+  OpenCustomAsset open_custom_asset_;
   std::function<uint8_t(int)> preview_entrance_;
   void RefreshPlacedPreview(zelda3::Room& room);
   void EndPlacedPreview();

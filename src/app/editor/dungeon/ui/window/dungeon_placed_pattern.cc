@@ -152,10 +152,16 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
       }
       return;
     }
-    if (HasActiveCustomObjectOverride(o) || IsProjectDefinedObjectSlot(o.id_)) {
-      p.binding_error =
-          "This placement uses the Custom Object Editor in the room selection "
-          "menu.";
+    if (HasActiveCustomObjectOverride(o)) {
+      p.custom_subtype = o.size_ & 0x1F;
+      auto files = CustomObjectManager::Get().GetEffectiveFileList(o.id_);
+      if (static_cast<size_t>(p.custom_subtype) < files.size())
+        p.tiles.label = files[p.custom_subtype];
+      p.binding_error = "This placement draws a project custom object.";
+      return;
+    }
+    if (IsProjectDefinedObjectSlot(o.id_)) {
+      p.binding_error = "No custom asset is loaded for this placement.";
       return;
     }
     if (o.id_ == 0x138)
@@ -683,6 +689,19 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
   }
   if (!p.binding_error.empty()) {
     ImGui::TextWrapped("%s", p.binding_error.c_str());
+    if (p.custom_subtype >= 0 && open_custom_asset_) {
+      ImGui::TextWrapped("%s", p.tiles.label.c_str());
+      if (ImGui::Button("Edit custom object tiles") &&
+          p.index < room.GetTileObjects().size()) {
+        const auto& object = room.GetTileObjects()[p.index];
+        if (object.id_ == p.object_id &&
+            (object.size_ & 0x1f) == p.custom_subtype) {
+          auto status = open_custom_asset_(room.id(), object);
+          pattern_status_ = std::string(status.message());
+          pattern_status_is_error_ = !status.ok();
+        }
+      }
+    }
     return;
   }
   if (!p.affected_rooms.empty())

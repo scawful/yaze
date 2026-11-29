@@ -85,6 +85,7 @@
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/object_dimensions.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 #include "zelda3/resource_labels.h"
@@ -1518,6 +1519,10 @@ absl::Status DungeonEditorV2::Load() {
       room.MarkGraphicsDirty();
     });
   });
+  wall_kit_studio_panel->SetOpenCustomAsset(
+      [this](int room_id, const zelda3::RoomObject& object) {
+        return OpenObjectTileEditorForObject(room_id, object);
+      });
   wall_kit_studio_panel->SetPreviewEntranceResolver([this](int room) {
     return ResolveSelectedEntranceBlocksetForRoom(room);
   });
@@ -3727,7 +3732,9 @@ absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     return absl::OutOfRangeError("Dungeon room id is outside the room store");
   }
-  if (!zelda3::ObjectTileEditor::IsEditableStandardObject(object.id_)) {
+  const bool custom = zelda3::HasActiveCustomObjectOverride(object);
+  if (!custom &&
+      !zelda3::ObjectTileEditor::IsEditableStandardObject(object.id_)) {
     return absl::UnimplementedError(
         "Tile editing is not yet supported for this object layout");
   }
@@ -3755,8 +3762,12 @@ absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
   const auto palette_group = zelda3::BuildDungeonRenderPaletteGroupFromGameData(
       room_palette, game_data_);
 
-  const absl::Status open_status = object_tile_editor_panel_->OpenForObject(
-      object.id_, room_id, &rooms_, palette_group);
+  const absl::Status open_status =
+      custom ? object_tile_editor_panel_->OpenForCustomObject(
+                   object.id_, object.size_ & 0x1F, room_id, &rooms_,
+                   palette_group)
+             : object_tile_editor_panel_->OpenForObject(object.id_, room_id,
+                                                        &rooms_, palette_group);
   if (!open_status.ok()) {
     // A modified hidden session rejects replacement to prevent data loss.
     // Surface that existing session so the user can apply, revert, or use the
