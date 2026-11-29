@@ -172,9 +172,11 @@ class DungeonCanvasViewerTestPeer {
   static auto* CachedSpritePreview(DungeonCanvasViewer& viewer,
                                    const zelda3::Room& room,
                                    const zelda3::Sprite& sprite) {
-    return viewer.sprite_preview_cache_.Peek({room.graphics_revision(),
-                                              sprite.id(), sprite.subtype(),
-                                              sprite.IsOverlord()});
+    return viewer.sprite_preview_cache_.Peek(
+        {room.graphics_revision(), sprite.id(), sprite.subtype(),
+         sprite.IsOverlord(),
+         zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
+                                                                sprite.nx())});
   }
 
   static size_t SpritePreviewCacheSize(const DungeonCanvasViewer& viewer) {
