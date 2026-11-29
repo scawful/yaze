@@ -1,6 +1,7 @@
 #include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include "absl/strings/numbers.h"
@@ -149,7 +150,7 @@ void DungeonWallKitStudioPanel::EndPlacedPreview() {
 
 void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
                                                   size_t index) {
-  focus_placed_pattern_ = true;
+  studio_page_ = StudioPage::Placement;
   affected_room_id_ = -1;
   affected_preview_.reset();
   if (HasFrameChanges() || words_file_.dirty() ||
@@ -1016,18 +1017,49 @@ void DungeonWallKitStudioPanel::DrawPlacedGraphics(zelda3::Room& room) {
 
 void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
   auto& p = *placed_;
-  ImGui::TextWrapped("Room $%03X · %s · (%d,%d)", p.room_id, p.title.c_str(),
-                     p.x, p.y);
+  ImGui::TextWrapped("%s   (%d, %d)", p.title.c_str(), p.x, p.y);
   if (p.room_id != room.id()) {
     if (ImGui::Button("Return to placement") && on_jump_to_room_)
       on_jump_to_room_(p.room_id);
     return;
   }
-  DrawPlacedGraphics(room);
   if (!placed_preview_active_ && p.binding_error.empty())
     RefreshPlacedPreview(room);
   if (!pattern_status_.empty())
     ImGui::TextWrapped("%s", pattern_status_.c_str());
+
+  const bool wide =
+      ImGui::GetContentRegionAvail().x >= 43.0f * ImGui::GetFontSize();
+  if (wide && ImGui::BeginTable("##PlacedWorkspace", 2,
+                                ImGuiTableFlags_Resizable |
+                                    ImGuiTableFlags_BordersInnerV |
+                                    ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("Room preview", ImGuiTableColumnFlags_WidthStretch,
+                            0.46f);
+    ImGui::TableSetupColumn("Pattern", ImGuiTableColumnFlags_WidthStretch,
+                            0.54f);
+    ImGui::TableNextColumn();
+    ImGui::SeparatorText("In the room");
+    DrawPlacedRoomPreview(room);
+    DrawPlacedGraphics(room);
+    if (p.binding_error.empty())
+      DrawAffectedRoom(room);
+    ImGui::TableNextColumn();
+    ImGui::SeparatorText("Tile pattern");
+    DrawPlacedTiles(room);
+    ImGui::EndTable();
+  } else if (!wide) {
+    DrawPlacedTiles(room);
+    if (ImGui::CollapsingHeader("Room preview"))
+      DrawPlacedRoomPreview(room);
+    DrawPlacedGraphics(room);
+    if (p.binding_error.empty())
+      DrawAffectedRoom(room);
+  }
+}
+
+void DungeonWallKitStudioPanel::DrawPlacedRoomPreview(zelda3::Room& room) {
+  auto& p = *placed_;
   if (canvas_viewer_) {
     auto* bitmap = canvas_viewer_->PrepareRoomCompositeBitmap(room.id());
     if (bitmap && bitmap->texture()) {
@@ -1038,11 +1070,19 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
       ImGui::SameLine();
       if (ImGui::SmallButton("+##placementZoom"))
         placed_zoom_ = std::min(4, placed_zoom_ + 1);
-      int x = std::clamp(p.x - 6, 0, 48), y = std::clamp(p.y - 5, 0, 52);
-      ImGui::Image((ImTextureID)(intptr_t)bitmap->texture(),
-                   ImVec2(128 * placed_zoom_, 96 * placed_zoom_),
-                   ImVec2(x / 64.f, y / 64.f),
-                   ImVec2((x + 16) / 64.f, (y + 12) / 64.f));
+      const float zoom = static_cast<float>(placed_zoom_);
+      const float width =
+          std::min(128.0f * zoom, ImGui::GetContentRegionAvail().x);
+      if (width > 0.0f) {
+        const float span_x = width / (zoom * 8.0f), span_y = span_x * 0.75f;
+        const float x = std::clamp(std::floor(p.x + 2.0f - span_x * 0.5f), 0.0f,
+                                   64.0f - span_x);
+        const float y = std::clamp(std::floor(p.y + 1.0f - span_y * 0.5f), 0.0f,
+                                   64.0f - span_y);
+        ImGui::Image((ImTextureID)(intptr_t)bitmap->texture(),
+                     ImVec2(width, width * 0.75f), ImVec2(x / 64.0f, y / 64.0f),
+                     ImVec2((x + span_x) / 64.0f, (y + span_y) / 64.0f));
+      }
     }
     if (bitmap && bitmap->texture() && p.object_id >= 0x100 &&
         p.object_id <= 0x10f &&
@@ -1115,6 +1155,10 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
     ImGui::Checkbox("Show collision in room",
                     canvas_viewer_->mutable_show_custom_collision_overlay());
   }
+}
+
+void DungeonWallKitStudioPanel::DrawPlacedTiles(zelda3::Room& room) {
+  auto& p = *placed_;
   if (!p.binding_error.empty()) {
     ImGui::TextWrapped("%s", p.binding_error.c_str());
     if (p.custom_subtype >= 0 && open_custom_asset_) {
@@ -1132,9 +1176,6 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
     }
     return;
   }
-  if (!p.affected_rooms.empty())
-    ImGui::TextWrapped("Rooms assigned this source:%s",
-                       p.affected_rooms.c_str());
   if (p.can_copy) {
     if (ImGui::RadioButton("Shared profile", !p.room_copy)) {
       p.room_copy = false;
@@ -1151,11 +1192,7 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
   else if (!p.wall && !p.frame)
     ImGui::TextWrapped(
         "Shared native tile words · applies wherever the game uses this table");
-  DrawAffectedRoom(room);
   const auto& grid = p.grid();
-  ImGui::TextWrapped("%s", grid.label.c_str());
-  if (!grid.note.empty())
-    ImGui::TextWrapped("%s", grid.note.c_str());
   DrawPatternMatrixAndInspector(
       room, grid.cells, grid.cols, grid.rows, grid.column_major,
       [this](size_t index, uint16_t word) {
@@ -1164,6 +1201,13 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
         pattern_status_is_error_ = !status.ok();
       },
       {}, p.frame.has_value());
+  if (!ImGui::CollapsingHeader("Source artwork and usage"))
+    return;
+  ImGui::TextWrapped("%s", grid.label.c_str());
+  if (!grid.note.empty())
+    ImGui::TextWrapped("%s", grid.note.c_str());
+  if (!p.affected_rooms.empty())
+    ImGui::TextWrapped("Assigned rooms:%s", p.affected_rooms.c_str());
   if (custom_gfx_manifest_ && !grid.cells.empty()) {
     const int character = grid.cells[selected_pattern_cell_index_].word & 0x3ff;
     if (ImGui::SmallButton("Trace placed clients of this character")) {
@@ -1213,12 +1257,6 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
         DrawKitPaletteEditor(asset);
       break;
     }
-  }
-  if (HasFrameChanges() && ImGui::Button("Save pattern")) {
-    auto status = SavePlacedFrame();
-    pattern_status_ = status.ok() ? "Saved pattern and build source."
-                                  : std::string(status.message());
-    pattern_status_is_error_ = !status.ok();
   }
 }
 }  // namespace yaze::editor

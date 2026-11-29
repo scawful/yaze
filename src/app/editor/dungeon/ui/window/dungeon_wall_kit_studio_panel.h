@@ -77,10 +77,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::string GetEditorCategory() const override { return "Dungeon"; }
   int GetPriority() const override { return 46; }
   std::string GetWorkflowGroup() const override { return "Editors"; }
-  float GetPreferredWidth() const override { return placed_ ? 560.0f : 430.0f; }
-  float GetPreferredHeight() const override {
-    return placed_ ? 740.0f : 300.0f;
-  }
+  float GetPreferredWidth() const override;
+  float GetPreferredHeight() const override;
 
   void Draw(bool* p_open) override;
   // Ends any kit try-on so a closed panel leaves no preview on the room.
@@ -241,6 +239,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   nlohmann::json PlacedGraphics(const zelda3::Room& room) const;
   void DrawPlacedGraphics(zelda3::Room& room);
   void DrawPlacedPattern(zelda3::Room& room);
+  void DrawPlacedRoomPreview(zelda3::Room& room);
+  void DrawPlacedTiles(zelda3::Room& room);
   void ApplyPlacedWords(zelda3::Room& room, bool show_changes,
                         const std::map<uint32_t, uint16_t>& native_overrides);
   void DrawAffectedRoom(zelda3::Room& room);
@@ -279,7 +279,15 @@ class DungeonWallKitStudioPanel : public WindowContent {
   const zelda3::ExpandedEntityCatalog* expanded_preview_ = nullptr;
   const zelda3::ExpandedEntityCatalog* previous_catalog_ = nullptr;
   int placed_zoom_ = 2;
-  bool focus_placed_pattern_ = false;
+  enum class StudioPage {
+    Gallery,
+    Placement,
+    Palette,
+    Patterns,
+    Stage,
+    Integrity
+  };
+  StudioPage studio_page_ = StudioPage::Gallery;
   bool placed_preview_active_ = false;
   bool placed_item_indicators_ = false;
   bool prior_item_indicators_ = true;
@@ -448,6 +456,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::vector<size_t> dungeon_kit_asset_indices_;
   std::vector<GalleryKitItem> gallery_items_;
   std::array<char, 64> kit_filter_buf_{};
+  int gallery_room_id_ = -1;
+  std::string gallery_selection_;
   KitGalleryFilter kit_gallery_filter_ = KitGalleryFilter::kAll;
   std::array<char, 64> stage_new_id_buf_{};
   std::array<char, 128> stage_label_buf_{};

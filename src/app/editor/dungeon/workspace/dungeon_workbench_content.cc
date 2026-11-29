@@ -478,6 +478,12 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     return;
   }
 
+  if (inspector_mode_ == InspectorMode::Tools &&
+      active_tool_ == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    DrawInspectorToolPanel(*viewer);
+    return;
+  }
+
   const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
   const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
   struct ModeChoice {
@@ -1891,6 +1897,23 @@ void DungeonWorkbenchContent::DrawCanvasPane(
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (canvas_open) {
     DrawRoomDocumentTabs(primary_viewer);
+    if (primary_viewer && inspector_mode_ == InspectorMode::Tools &&
+        active_tool_ == WorkbenchTool::WallKitStudio &&
+        wall_kit_studio_panel_ && !IsStandaloneToolOpen(active_tool_)) {
+      if (ImGui::Button(ICON_MD_ARROW_BACK " Back to room"))
+        CloseToolInspector();
+      if (open_and_focus_standalone_tool_) {
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_OPEN_IN_NEW " Open in window"))
+          PopOutActiveTool();
+      }
+      ImGui::Separator();
+      if (ImGui::BeginChild("##RoomArtwork", ImVec2(0, 0)))
+        DrawWorkbenchTool(*primary_viewer, WorkbenchTool::WallKitStudio);
+      ImGui::EndChild();
+      ImGui::EndChild();
+      return;
+    }
     if (primary_viewer) {
       // Reserve a fixed strip at the bottom for the status bar so neither
       // single-room, split, nor connected-mode rendering can run past it and
@@ -2784,6 +2807,13 @@ void DungeonWorkbenchContent::OpenTool(WorkbenchTool tool) {
     return;
   }
 
+  if (tool == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    inspector_mode_ = InspectorMode::Tools;
+    sidebar_mode_ = SidebarMode::Tools;
+    narrow_overlay_pane_ = NarrowOverlayPane::kNone;
+    return;
+  }
+
   if (tool == WorkbenchTool::ObjectSelector ||
       tool == WorkbenchTool::SpriteEditor ||
       tool == WorkbenchTool::DoorEditor || tool == WorkbenchTool::ItemEditor) {
@@ -3234,6 +3264,19 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
   ImGui::EndDisabled();
   if (pop_out && can_pop_out) {
     (void)PopOutActiveTool();
+    return;
+  }
+
+  if (active_tool_ == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    if (auto* room_image =
+            viewer.PrepareRoomCompositeBitmap(viewer.current_room_id());
+        room_image && room_image->texture()) {
+      const ImVec2 space = ImGui::GetContentRegionAvail();
+      const float side = std::min(space.x, space.y);
+      if (side > 0)
+        ImGui::Image((ImTextureID)(intptr_t)room_image->texture(),
+                     ImVec2(side, side));
+    }
     return;
   }
 

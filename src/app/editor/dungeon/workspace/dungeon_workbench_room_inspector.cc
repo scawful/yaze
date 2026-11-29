@@ -14,6 +14,7 @@
 #include "app/editor/dungeon/inspectors/dungeon_destination_editor.h"
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
 #include "app/editor/dungeon/inspectors/dungeon_room_transfer_editor.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
@@ -287,6 +288,21 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
     ImGui::TextWrapped(
         tr("Click an object, sprite, door, or item on the canvas to inspect."));
     return;
+  }
+
+  const auto entity = interaction.GetSelectedEntity();
+  const bool door = has_entity && entity.type == EntityType::Door;
+  if (wall_kit_studio_panel_ && (door || (!has_entity && obj_count == 1))) {
+    if (workbench::DrawActionButton(ICON_MD_GRID_ON " Edit placed pattern",
+                                    ImVec2(-1, 0))) {
+      const auto index =
+          door ? entity.index : interaction.GetSelectedObjectIndices().front();
+      wall_kit_studio_panel_->SetCanvasViewer(&viewer);
+      wall_kit_studio_panel_->OpenPlacedPattern(room_id, door, index);
+      OpenWallKitStudioTool();
+    }
+    gui::AutoWidgetScope scope("Dungeon/Workbench");
+    gui::AutoRegisterLastItem("button", "edit_placed_pattern");
   }
 
   // ── Tile Object Selection ──
