@@ -1549,12 +1549,30 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
                    primary_viewer);
   };
 
-  const EditorFrameDrawResult frame_res =
-      DrawEditorFrame(frame_config, views, frame_state_);
-  layout_state_.show_left_sidebar = frame_state_.show_left;
-  layout_state_.show_right_inspector = frame_state_.show_right;
-  if (frame_res.layout_dirty_on_release) {
-    PersistFrameState();
+  const float em = ImGui::GetFontSize();
+  const auto space = ImGui::GetContentRegionAvail();
+  const auto panes = ResolveEditorFrameSidebarWidthsPx(
+      frame_config, frame_state_, space.x, em,
+      ImGui::GetStyle().ItemSpacing.x * 4.0f, frame_state_.show_left,
+      frame_state_.show_right);
+  const bool focus_artwork =
+      primary_viewer && inspector_mode_ == InspectorMode::Tools &&
+      active_tool_ == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_ &&
+      !IsStandaloneToolOpen(active_tool_) && panes.center_px < 44.0f * em;
+  if (focus_artwork) {
+    // Borrow the document area while editing. Back to room restores the configured rails.
+    // Keep the same ImGui document/tab IDs across a resize.
+    auto artwork_frame = frame_state_;
+    artwork_frame.show_left = artwork_frame.show_right = false;
+    DrawEditorFrame(frame_config, views, artwork_frame);
+  } else {
+    const EditorFrameDrawResult frame_res =
+        DrawEditorFrame(frame_config, views, frame_state_);
+    layout_state_.show_left_sidebar = frame_state_.show_left;
+    layout_state_.show_right_inspector = frame_state_.show_right;
+    if (frame_res.layout_dirty_on_release) {
+      PersistFrameState();
+    }
   }
 
   if (primary_viewer) {
