@@ -104,7 +104,9 @@ TEST(LayoutPresetsAgentAndPlanningTest,
             DockPosition::Right);
   EXPECT_EQ(preset.panel_positions.at(LayoutPresets::Panels::kPlanningOps),
             DockPosition::Bottom);
-  for (const auto& id : expected) {
+  for (const auto& id : {LayoutPresets::Panels::kPlanningOverview,
+                         LayoutPresets::Panels::kPlanningRoute,
+                         LayoutPresets::Panels::kPlanningOps}) {
     EXPECT_NE(FindFirstClassPanelEntry(id), nullptr) << id;
   }
 }
