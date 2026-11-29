@@ -3,11 +3,16 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <list>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <numeric>
 #include <set>
 #include <utility>
 
@@ -28,7 +33,9 @@ namespace yaze::editor {
 namespace {
 
 constexpr size_t kPixels = 128 * 32;
-constexpr size_t kMaxCatalogBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxCatalogBytes = 16 * 1024 * 1024;
+constexpr size_t kMaxSheetPngBytes = 32 * 1024 * 1024;
+constexpr size_t kMaxSheetPixels = 16 * 1024 * 1024;
 constexpr size_t kMaxSources = 4096;
 constexpr int kMaxAssetPages = 256;
 constexpr int kMaxAssetDimension = 2048;
@@ -525,6 +532,1106 @@ bool ContainsFolded(std::string value, std::string needle) {
   return value.find(needle) != std::string::npos;
 }
 
+// ---------------------------------------------------------------------------
+// MCGFX & GBC Object Catalog v1 Helpers
+// ---------------------------------------------------------------------------
+
+constexpr std::array<const char*, 4> kValidSymmetryModes = {
+    "full", "mirror_h_half", "mirror_v_half", "subtile_8px"};
+constexpr std::array<const char*, 4> kEntryContainerKeys = {
+    "entries", "objects", "items", "catalog"};
+
+bool IsValidSymmetryMode(const std::string& mode) {
+  return std::find(kValidSymmetryModes.begin(), kValidSymmetryModes.end(),
+                   mode) != kValidSymmetryModes.end();
+}
+
+const char* FindEntryContainerKey(const Json& doc) {
+  if (!doc.is_object())
+    return nullptr;
+  for (const char* key : kEntryContainerKeys) {
+    if (doc.contains(key) && doc.at(key).is_array())
+      return key;
+  }
+  return nullptr;
+}
+
+template <typename JsonT>
+const char* FindOrderedEntryContainerKey(const JsonT& doc) {
+  if (!doc.is_object())
+    return nullptr;
+  for (const char* key : kEntryContainerKeys) {
+    if (doc.contains(key) && doc.at(key).is_array())
+      return key;
+  }
+  return nullptr;
+}
+
+bool IsMcgfxObjectCatalogDoc(const Json& doc) {
+  if (!doc.is_object() || doc.contains("references"))
+    return false;
+  if (FindEntryContainerKey(doc) == nullptr)
+    return false;
+  return doc.contains("sheet_inventory") || doc.contains("schema") ||
+         doc.contains("catalog_type") || doc.contains("catalog_name") ||
+         doc.contains("schema_version");
+}
+
+CatalogResourceKind InferMcgfxResourceKind(const std::string& category,
+                                           const std::string& catalog_hint) {
+  const std::string cat = [&] {
+    std::string out = category;
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    return out;
+  }();
+  if (cat.find("sprite") != std::string::npos)
+    return CatalogResourceKind::kSpritePose;
+  if (cat.find("overworld") != std::string::npos)
+    return CatalogResourceKind::kOverworldTile;
+  if (ContainsFolded(catalog_hint, "dungeon"))
+    return CatalogResourceKind::kDungeonTile;
+  if (ContainsFolded(catalog_hint, "interior") || cat == "furniture" ||
+      cat == "banners" || cat == "carpets" || cat == "bookshelves" ||
+      cat == "windows" || cat == "ladders")
+    return CatalogResourceKind::kInteriorTile;
+  if (cat == "walls" || cat == "wall_sets" || cat == "doors" ||
+      cat == "doorways" || cat == "stairs" || cat == "staircases" ||
+      cat == "switches" || cat == "blocks" || cat == "locks_blocks" ||
+      cat == "rocks" || cat == "pillars" || cat == "arches" ||
+      cat == "floors" || cat == "props")
+    return CatalogResourceKind::kDungeonTile;
+  return CatalogResourceKind::kOtherSheet;
+}
+
+struct DecodedSheetRgba {
+  int width = 0;
+  int height = 0;
+  std::vector<uint8_t> rgba;
+};
+
+struct SheetCacheKey {
+  std::string path;
+  uintmax_t size = 0;
+  int64_t mtime = 0;
+  bool operator==(const SheetCacheKey& other) const = default;
+};
+
+absl::StatusOr<std::shared_ptr<const DecodedSheetRgba>> DecodeSheetRgbaCached(
+    const std::filesystem::path& path) {
+  std::error_code ec;
+  const auto canonical = std::filesystem::weakly_canonical(path, ec);
+  const std::string key_path =
+      ec ? path.lexically_normal().string() : canonical.string();
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec || size == 0 || size > kMaxSheetPngBytes) {
+    return absl::NotFoundError("Missing or oversized sheet PNG: " +
+                               path.string());
+  }
+  const auto ftime = std::filesystem::last_write_time(path, ec);
+  const int64_t mtime = ec ? 0 : ftime.time_since_epoch().count();
+  const SheetCacheKey key{key_path, size, mtime};
+
+  struct CacheEntry {
+    SheetCacheKey key;
+    std::shared_ptr<const DecodedSheetRgba> image;
+  };
+  static auto* cache_mutex = new std::mutex();
+  static auto* cache = new std::list<CacheEntry>();
+  constexpr size_t kMaxCachedSheets = 16;
+
+  {
+    std::lock_guard<std::mutex> lock(*cache_mutex);
+    for (auto it = cache->begin(); it != cache->end(); ++it) {
+      if (it->key == key) {
+        cache->splice(cache->begin(), *cache, it);
+        return it->image;
+      }
+    }
+  }
+
+  ASSIGN_OR_RETURN(auto bytes, ReadFile(path, false, kMaxSheetPngBytes));
+  std::vector<uint8_t> raw(bytes.begin(), bytes.end());
+  ASSIGN_OR_RETURN(auto png, util::DecodePng(raw));
+  if (png.width <= 0 || png.height <= 0 ||
+      static_cast<uint64_t>(png.width) * png.height > kMaxSheetPixels) {
+    return absl::InvalidArgumentError("Invalid PNG sheet dimensions: " +
+                                      path.string());
+  }
+
+  auto decoded = std::make_shared<DecodedSheetRgba>();
+  decoded->width = png.width;
+  decoded->height = png.height;
+  decoded->rgba.resize(static_cast<size_t>(png.width) * png.height * 4, 0);
+  if (png.indexed) {
+    const size_t pixel_count = static_cast<size_t>(png.width) * png.height;
+    if (png.indices.size() != pixel_count) {
+      return absl::InvalidArgumentError("Invalid indexed PNG buffer: " +
+                                        path.string());
+    }
+    for (size_t i = 0; i < pixel_count; ++i) {
+      const uint8_t idx = png.indices[i];
+      if (idx >= png.palette.size()) {
+        return absl::InvalidArgumentError(
+            "Indexed PNG references undefined palette entry: " + path.string());
+      }
+      const auto& col = png.palette[idx];
+      decoded->rgba[i * 4 + 0] = col[0];
+      decoded->rgba[i * 4 + 1] = col[1];
+      decoded->rgba[i * 4 + 2] = col[2];
+      decoded->rgba[i * 4 + 3] = col[3];
+    }
+  } else {
+    if (png.rgba.size() != decoded->rgba.size()) {
+      return absl::InvalidArgumentError("Invalid RGBA PNG buffer: " +
+                                        path.string());
+    }
+    decoded->rgba = std::move(png.rgba);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(*cache_mutex);
+    cache->push_front({key, decoded});
+    while (cache->size() > kMaxCachedSheets) {
+      cache->pop_back();
+    }
+  }
+  return decoded;
+}
+
+struct McgfxSheetResolver {
+  std::filesystem::path catalog_dir;
+  std::vector<std::filesystem::path> search_dirs;
+  std::map<std::string, std::filesystem::path> inventory_paths;
+  std::vector<std::pair<std::string, std::filesystem::path>> source_roots;
+
+  void IndexInventoryPath(const std::string& key, const std::string& raw_path) {
+    if (raw_path.empty())
+      return;
+    std::filesystem::path p(raw_path);
+    if (p.is_relative() && !std::filesystem::exists(p)) {
+      const auto rel = (catalog_dir / p).lexically_normal();
+      if (std::filesystem::exists(rel))
+        p = rel;
+    }
+    std::error_code ec;
+    if (std::filesystem::is_directory(p, ec)) {
+      search_dirs.push_back(p);
+      return;
+    }
+    if (!key.empty())
+      inventory_paths[key] = p;
+    inventory_paths[p.string()] = p;
+    if (p.has_filename())
+      inventory_paths[p.filename().string()] = p;
+  }
+
+  void InitFromDoc(const Json& doc, const std::filesystem::path& dir) {
+    catalog_dir = dir;
+    if (doc.contains("source_roots") && doc.at("source_roots").is_object()) {
+      for (const auto& [prefix, val] : doc.at("source_roots").items()) {
+        if (val.is_string() && !val.get<std::string>().empty()) {
+          source_roots.emplace_back(
+              prefix, std::filesystem::path(val.get<std::string>()));
+          search_dirs.emplace_back(val.get<std::string>());
+        }
+      }
+    }
+    if (doc.contains("sheet_inventory")) {
+      const auto& inv = doc.at("sheet_inventory");
+      if (inv.is_object()) {
+        for (const auto& [key, val] : inv.items()) {
+          if (val.is_object() && val.contains("path") &&
+              val.at("path").is_string()) {
+            IndexInventoryPath(key, val.at("path").get<std::string>());
+          } else if (val.is_array()) {
+            for (const auto& item : val) {
+              if (item.is_object() && item.contains("path") &&
+                  item.at("path").is_string()) {
+                const std::string item_id =
+                    (item.contains("id") && item.at("id").is_string())
+                        ? item.at("id").get<std::string>()
+                        : std::string();
+                IndexInventoryPath(item_id, item.at("path").get<std::string>());
+              }
+            }
+          }
+        }
+      } else if (inv.is_array()) {
+        for (const auto& item : inv) {
+          if (item.is_object() && item.contains("path") &&
+              item.at("path").is_string()) {
+            const std::string item_id =
+                (item.contains("id") && item.at("id").is_string())
+                    ? item.at("id").get<std::string>()
+                    : std::string();
+            IndexInventoryPath(item_id, item.at("path").get<std::string>());
+          }
+        }
+      }
+    }
+    // Discover ReferenceLibrary roots from inventory paths if present.
+    std::set<std::string> seen_dirs;
+    for (const auto& [k, p] : inventory_paths) {
+      const std::string ps = p.string();
+      const auto pos = ps.find("ReferenceLibrary");
+      if (pos != std::string::npos) {
+        const auto ref_root = std::filesystem::path(ps.substr(0, pos + 16));
+        for (const auto& sub :
+             {ref_root,
+              ref_root / "sources" / "documents-zelda" / "Graphics" / "MCGFX",
+              ref_root / "sources" / "documents-zelda" / "SePH Folder" /
+                  "Christmas_Present_2" / "_MC Style",
+              ref_root / "sources" / "documents-zelda" / "Graphics" / "oracle",
+              ref_root.parent_path() / "Zelda"}) {
+          if (seen_dirs.insert(sub.string()).second &&
+              std::filesystem::is_directory(sub)) {
+            search_dirs.push_back(sub);
+          }
+        }
+      }
+    }
+  }
+
+  std::string Resolve(const std::string& sheet_ref) const {
+    if (sheet_ref.empty() || sheet_ref.rfind("oracles-disasm:", 0) == 0)
+      return {};
+    auto is_file = [](const std::filesystem::path& p) {
+      std::error_code ec;
+      return std::filesystem::is_regular_file(p, ec);
+    };
+    const std::filesystem::path ref_path(sheet_ref);
+    const std::string base = ref_path.filename().string();
+
+    if (const auto it = inventory_paths.find(sheet_ref);
+        it != inventory_paths.end() && is_file(it->second)) {
+      return it->second.lexically_normal().string();
+    }
+    if (!base.empty()) {
+      if (const auto it = inventory_paths.find(base);
+          it != inventory_paths.end() && is_file(it->second)) {
+        return it->second.lexically_normal().string();
+      }
+    }
+    for (const auto& [prefix, root] : source_roots) {
+      if (sheet_ref.rfind(prefix + "/", 0) == 0) {
+        const auto cand = root / sheet_ref.substr(prefix.size() + 1);
+        if (is_file(cand))
+          return cand.lexically_normal().string();
+      }
+    }
+    if (ref_path.is_absolute() && is_file(ref_path))
+      return ref_path.lexically_normal().string();
+
+    // Check catalog_dir and up to 4 ancestor directories (covers repo-relative
+    // Data/graphics/... paths from Data/graphics/mcgfx_catalog).
+    std::filesystem::path probe = catalog_dir;
+    for (int depth = 0; depth < 5 && !probe.empty(); ++depth) {
+      const auto cand = (probe / ref_path).lexically_normal();
+      if (is_file(cand))
+        return cand.string();
+      if (probe == probe.parent_path())
+        break;
+      probe = probe.parent_path();
+    }
+
+    // Handle ReferenceLibrary/... or basename fallback in discovered search dirs.
+    std::vector<std::string> rel_candidates;
+    if (const auto pos = sheet_ref.find("ReferenceLibrary/");
+        pos != std::string::npos) {
+      rel_candidates.push_back(sheet_ref.substr(pos + 17));
+    }
+    if (!base.empty())
+      rel_candidates.push_back(base);
+
+    for (const auto& sdir : search_dirs) {
+      for (const auto& rel : rel_candidates) {
+        const auto cand = (sdir / rel).lexically_normal();
+        if (is_file(cand))
+          return cand.string();
+      }
+      if (!base.empty()) {
+        const std::string stem = ref_path.stem().string();
+        std::error_code ec;
+        if (!stem.empty() && std::filesystem::is_directory(sdir, ec)) {
+          for (const auto& entry :
+               std::filesystem::directory_iterator(sdir, ec)) {
+            if (!entry.is_regular_file(ec))
+              continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.size() >= stem.size() + 4 &&
+                fname.compare(fname.size() - 4, 4, ".png") == 0 &&
+                fname.compare(fname.size() - 4 - stem.size(), stem.size(),
+                              stem) == 0) {
+              return entry.path().lexically_normal().string();
+            }
+          }
+        }
+      }
+    }
+    return {};
+  }
+};
+
+using RgbKey = std::array<uint8_t, 3>;
+
+bool HasRgbKey(const std::vector<RgbKey>& keys, uint8_t r, uint8_t g,
+               uint8_t b) {
+  for (const auto& k : keys) {
+    if (k[0] == r && k[1] == g && k[2] == b)
+      return true;
+  }
+  return false;
+}
+
+void FloodClearBorderRgba(std::vector<uint8_t>& rgba, int w, int h,
+                          const std::vector<RgbKey>& keys) {
+  if (w <= 0 || h <= 0)
+    return;
+  std::vector<uint8_t> seen(static_cast<size_t>(w) * h, 0);
+  std::deque<std::pair<int, int>> q;
+  for (int x = 0; x < w; ++x) {
+    q.emplace_back(x, 0);
+    q.emplace_back(x, h - 1);
+  }
+  for (int y = 0; y < h; ++y) {
+    q.emplace_back(0, y);
+    q.emplace_back(w - 1, y);
+  }
+  while (!q.empty()) {
+    const auto [x, y] = q.front();
+    q.pop_front();
+    if (x < 0 || x >= w || y < 0 || y >= h)
+      continue;
+    const size_t idx = static_cast<size_t>(y) * w + x;
+    if (seen[idx])
+      continue;
+    seen[idx] = 1;
+    uint8_t* px = &rgba[idx * 4];
+    if (px[3] > 0 && HasRgbKey(keys, px[0], px[1], px[2])) {
+      px[0] = px[1] = px[2] = px[3] = 0;
+      q.emplace_back(x + 1, y);
+      q.emplace_back(x - 1, y);
+      q.emplace_back(x, y + 1);
+      q.emplace_back(x, y - 1);
+    }
+  }
+}
+
+void StripZebraFillerTiles(std::vector<uint8_t>& rgba, int w, int h) {
+  static const std::vector<RgbKey> kFiller = {
+      {248, 248, 168}, {248, 248, 248}, {248, 0, 248}};
+  for (int ty = 0; ty + 8 <= h; ty += 8) {
+    for (int tx = 0; tx + 8 <= w; tx += 8) {
+      bool any_opaque = false;
+      bool all_filler = true;
+      for (int dy = 0; dy < 8 && all_filler; ++dy) {
+        for (int dx = 0; dx < 8; ++dx) {
+          const uint8_t* px =
+              &rgba[(static_cast<size_t>(ty + dy) * w + (tx + dx)) * 4];
+          if (px[3] > 0) {
+            any_opaque = true;
+            if (!HasRgbKey(kFiller, px[0], px[1], px[2])) {
+              all_filler = false;
+              break;
+            }
+          }
+        }
+      }
+      if (any_opaque && all_filler) {
+        for (int dy = 0; dy < 8; ++dy) {
+          for (int dx = 0; dx < 8; ++dx) {
+            uint8_t* px =
+                &rgba[(static_cast<size_t>(ty + dy) * w + (tx + dx)) * 4];
+            px[0] = px[1] = px[2] = px[3] = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+void CleanMcgfxCropRgba(std::vector<uint8_t>& rgba, int w, int h,
+                        const std::string& requested_mode,
+                        const std::vector<RgbKey>& extra_keys) {
+  if (w <= 0 || h <= 0 || rgba.size() != static_cast<size_t>(w) * h * 4)
+    return;
+
+  std::string bg_mode = requested_mode;
+  if (bg_mode.empty()) {
+    bool has_alpha_zero = false;
+    bool has_255_magenta = false;
+    bool has_248_magenta = false;
+    bool has_white = false;
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+      if (rgba[i + 3] == 0) {
+        has_alpha_zero = true;
+      } else if (rgba[i] == 255 && rgba[i + 1] == 0 && rgba[i + 2] == 255) {
+        has_255_magenta = true;
+      } else if (rgba[i] == 248 && rgba[i + 1] == 0 && rgba[i + 2] == 248) {
+        has_248_magenta = true;
+      } else if (rgba[i] == 255 && rgba[i + 1] == 255 && rgba[i + 2] == 255) {
+        has_white = true;
+      }
+    }
+    if (has_alpha_zero) {
+      bg_mode = "alpha";
+    } else if (has_255_magenta) {
+      bg_mode = "magenta_exact";
+    } else if (has_248_magenta) {
+      bg_mode = "mcgfx_exact";
+    } else if (has_white && rgba[0] == 255 && rgba[1] == 255 &&
+               rgba[2] == 255) {
+      bg_mode = "mdhc_flood";
+    } else {
+      bg_mode = "alpha";
+    }
+  }
+
+  auto strip_exact = [&](const std::vector<RgbKey>& keys) {
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+      if (rgba[i + 3] > 0 &&
+          HasRgbKey(keys, rgba[i], rgba[i + 1], rgba[i + 2])) {
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = rgba[i + 3] = 0;
+      }
+    }
+  };
+
+  if (bg_mode == "alpha") {
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({248, 0, 248});
+    strip_exact(keys);
+  } else if (bg_mode == "magenta_exact") {
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({255, 0, 255});
+    keys.push_back({248, 0, 248});
+    strip_exact(keys);
+  } else if (bg_mode == "magenta_flood") {
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({255, 0, 255});
+    keys.push_back({248, 0, 248});
+    FloodClearBorderRgba(rgba, w, h, keys);
+  } else if (bg_mode == "mdhc_flood") {
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({255, 255, 255});
+    keys.push_back({254, 254, 254});
+    keys.push_back({168, 203, 177});
+    keys.push_back({248, 248, 248});
+    keys.push_back({248, 0, 248});
+    FloodClearBorderRgba(rgba, w, h, keys);
+  } else if (bg_mode == "mdhc_white") {
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({255, 255, 255});
+    keys.push_back({254, 254, 254});
+    keys.push_back({248, 0, 248});
+    strip_exact(keys);
+  } else if (bg_mode == "mcgfx_zebra_flood") {
+    StripZebraFillerTiles(rgba, w, h);
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({248, 248, 168});
+    keys.push_back({255, 0, 255});
+    keys.push_back({248, 0, 248});
+    FloodClearBorderRgba(rgba, w, h, keys);
+    strip_exact({{248, 248, 168}, {255, 0, 255}, {248, 0, 248}});
+  } else {
+    // mcgfx_zebra_magenta, mcgfx_solid, mcgfx_exact, or unknown fallback.
+    StripZebraFillerTiles(rgba, w, h);
+    std::vector<RgbKey> keys = extra_keys;
+    keys.push_back({248, 248, 168});
+    keys.push_back({255, 0, 255});
+    keys.push_back({248, 0, 248});
+    strip_exact(keys);
+  }
+}
+
+std::vector<uint8_t> CropRgbaRect(const DecodedSheetRgba& sheet, int x, int y,
+                                  int w, int h) {
+  std::vector<uint8_t> out(static_cast<size_t>(w) * h * 4, 0);
+  const int sx0 = std::max(0, x);
+  const int sy0 = std::max(0, y);
+  const int sx1 = std::min(sheet.width, x + w);
+  const int sy1 = std::min(sheet.height, y + h);
+  for (int sy = sy0; sy < sy1; ++sy) {
+    const int dy = sy - y;
+    for (int sx = sx0; sx < sx1; ++sx) {
+      const int dx = sx - x;
+      const size_t sidx = (static_cast<size_t>(sy) * sheet.width + sx) * 4;
+      const size_t didx = (static_cast<size_t>(dy) * w + dx) * 4;
+      out[didx + 0] = sheet.rgba[sidx + 0];
+      out[didx + 1] = sheet.rgba[sidx + 1];
+      out[didx + 2] = sheet.rgba[sidx + 2];
+      out[didx + 3] = sheet.rgba[sidx + 3];
+    }
+  }
+  return out;
+}
+
+void TransformRgbaInPlace(std::vector<uint8_t>& rgba, int& w, int& h,
+                          bool hflip, bool vflip, int rotate_deg) {
+  if (w <= 0 || h <= 0)
+    return;
+  if (hflip) {
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w / 2; ++x) {
+        const size_t a = (static_cast<size_t>(y) * w + x) * 4;
+        const size_t b = (static_cast<size_t>(y) * w + (w - 1 - x)) * 4;
+        for (int c = 0; c < 4; ++c)
+          std::swap(rgba[a + c], rgba[b + c]);
+      }
+    }
+  }
+  if (vflip) {
+    for (int y = 0; y < h / 2; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const size_t a = (static_cast<size_t>(y) * w + x) * 4;
+        const size_t b = (static_cast<size_t>(h - 1 - y) * w + x) * 4;
+        for (int c = 0; c < 4; ++c)
+          std::swap(rgba[a + c], rgba[b + c]);
+      }
+    }
+  }
+  const int norm_rot = ((rotate_deg % 360) + 360) % 360;
+  if (norm_rot == 90) {
+    // Match PIL Image.rotate(90, expand=True): 90 degrees counter-clockwise.
+    std::vector<uint8_t> rotated(rgba.size(), 0);
+    const int new_w = h;
+    const int new_h = w;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const int nx = y;
+        const int ny = w - 1 - x;
+        const size_t sidx = (static_cast<size_t>(y) * w + x) * 4;
+        const size_t didx = (static_cast<size_t>(ny) * new_w + nx) * 4;
+        std::copy_n(&rgba[sidx], 4, &rotated[didx]);
+      }
+    }
+    rgba = std::move(rotated);
+    w = new_w;
+    h = new_h;
+  } else if (norm_rot == 180) {
+    TransformRgbaInPlace(rgba, w, h, true, true, 0);
+  } else if (norm_rot == 270) {
+    std::vector<uint8_t> rotated(rgba.size(), 0);
+    const int new_w = h;
+    const int new_h = w;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const int nx = h - 1 - y;
+        const int ny = x;
+        const size_t sidx = (static_cast<size_t>(y) * w + x) * 4;
+        const size_t didx = (static_cast<size_t>(ny) * new_w + nx) * 4;
+        std::copy_n(&rgba[sidx], 4, &rotated[didx]);
+      }
+    }
+    rgba = std::move(rotated);
+    w = new_w;
+    h = new_h;
+  }
+}
+
+void BlitRgbaOver(std::vector<uint8_t>& dst, int dst_w, int dst_h,
+                  const std::vector<uint8_t>& src, int src_w, int src_h, int dx,
+                  int dy, bool respect_alpha = true) {
+  for (int y = 0; y < src_h; ++y) {
+    const int ty = dy + y;
+    if (ty < 0 || ty >= dst_h)
+      continue;
+    for (int x = 0; x < src_w; ++x) {
+      const int tx = dx + x;
+      if (tx < 0 || tx >= dst_w)
+        continue;
+      const size_t sidx = (static_cast<size_t>(y) * src_w + x) * 4;
+      if (respect_alpha && src[sidx + 3] == 0)
+        continue;
+      const size_t didx = (static_cast<size_t>(ty) * dst_w + tx) * 4;
+      std::copy_n(&src[sidx], 4, &dst[didx]);
+    }
+  }
+}
+
+void QuantizePreviewRgbaTo3bpp(CatalogAssetPreview& preview) {
+  const size_t pixel_count =
+      static_cast<size_t>(preview.width) * preview.height;
+  preview.bpp = 3;
+  preview.palette.assign(8, 0);
+  preview.indexed_pixels.assign(pixel_count, 0);
+  if (!preview.is_rgba || preview.rgba_pixels.size() != pixel_count * 4 ||
+      pixel_count == 0) {
+    return;
+  }
+
+  struct WeightedColor {
+    uint8_t r, g, b;
+    uint16_t bgr555;
+    uint32_t count;
+  };
+  std::map<uint16_t, WeightedColor> hist;
+  for (size_t i = 0; i < pixel_count; ++i) {
+    const uint8_t* px = &preview.rgba_pixels[i * 4];
+    if (px[3] < 128)
+      continue;
+    const uint16_t bgr = static_cast<uint16_t>(
+        (px[0] >> 3) | ((px[1] >> 3) << 5) | ((px[2] >> 3) << 10));
+    auto it = hist.find(bgr);
+    if (it == hist.end()) {
+      hist.emplace(
+          bgr, WeightedColor{static_cast<uint8_t>((px[0] >> 3) * 8),
+                             static_cast<uint8_t>((px[1] >> 3) * 8),
+                             static_cast<uint8_t>((px[2] >> 3) * 8), bgr, 1});
+    } else {
+      ++it->second.count;
+    }
+  }
+  if (hist.empty())
+    return;
+
+  std::vector<WeightedColor> palette_colors;
+  if (hist.size() <= 7) {
+    for (const auto& [bgr, wc] : hist)
+      palette_colors.push_back(wc);
+    std::sort(palette_colors.begin(), palette_colors.end(),
+              [](const WeightedColor& a, const WeightedColor& b) {
+                return a.count != b.count ? a.count > b.count
+                                          : a.bgr555 < b.bgr555;
+              });
+  } else {
+    std::vector<std::vector<WeightedColor>> buckets(1);
+    buckets[0].reserve(hist.size());
+    for (const auto& [bgr, wc] : hist)
+      buckets[0].push_back(wc);
+    while (buckets.size() < 7) {
+      int best_idx = -1;
+      int best_range = -1;
+      int best_channel = 0;
+      for (size_t bi = 0; bi < buckets.size(); ++bi) {
+        const auto& b = buckets[bi];
+        if (b.size() < 2)
+          continue;
+        uint8_t min_c[3] = {255, 255, 255};
+        uint8_t max_c[3] = {0, 0, 0};
+        for (const auto& wc : b) {
+          min_c[0] = std::min(min_c[0], wc.r);
+          max_c[0] = std::max(max_c[0], wc.r);
+          min_c[1] = std::min(min_c[1], wc.g);
+          max_c[1] = std::max(max_c[1], wc.g);
+          min_c[2] = std::min(min_c[2], wc.b);
+          max_c[2] = std::max(max_c[2], wc.b);
+        }
+        for (int c = 0; c < 3; ++c) {
+          const int range = max_c[c] - min_c[c];
+          if (range > best_range) {
+            best_range = range;
+            best_idx = static_cast<int>(bi);
+            best_channel = c;
+          }
+        }
+      }
+      if (best_idx < 0 || best_range <= 0)
+        break;
+      auto& bucket = buckets[best_idx];
+      std::sort(bucket.begin(), bucket.end(),
+                [best_channel](const WeightedColor& a, const WeightedColor& b) {
+                  const uint8_t av = best_channel == 0   ? a.r
+                                     : best_channel == 1 ? a.g
+                                                         : a.b;
+                  const uint8_t bv = best_channel == 0   ? b.r
+                                     : best_channel == 1 ? b.g
+                                                         : b.b;
+                  return av != bv ? av < bv : a.bgr555 < b.bgr555;
+                });
+      uint64_t total_w = 0;
+      for (const auto& wc : bucket)
+        total_w += wc.count;
+      uint64_t acc = 0;
+      size_t split = 1;
+      for (; split + 1 < bucket.size(); ++split) {
+        acc += bucket[split - 1].count;
+        if (acc * 2 >= total_w)
+          break;
+      }
+      std::vector<WeightedColor> right(
+          std::make_move_iterator(bucket.begin() + split),
+          std::make_move_iterator(bucket.end()));
+      bucket.erase(bucket.begin() + split, bucket.end());
+      buckets.push_back(std::move(right));
+    }
+    for (const auto& b : buckets) {
+      uint64_t sr = 0, sg = 0, sb = 0, sw = 0;
+      for (const auto& wc : b) {
+        sr += static_cast<uint64_t>(wc.r) * wc.count;
+        sg += static_cast<uint64_t>(wc.g) * wc.count;
+        sb += static_cast<uint64_t>(wc.b) * wc.count;
+        sw += wc.count;
+      }
+      if (sw == 0)
+        continue;
+      const uint8_t r = static_cast<uint8_t>(sr / sw);
+      const uint8_t g = static_cast<uint8_t>(sg / sw);
+      const uint8_t bl = static_cast<uint8_t>(sb / sw);
+      const uint16_t bgr =
+          static_cast<uint16_t>((r >> 3) | ((g >> 3) << 5) | ((bl >> 3) << 10));
+      palette_colors.push_back(
+          WeightedColor{r, g, bl, bgr, static_cast<uint32_t>(sw)});
+    }
+  }
+
+  for (size_t i = 0; i < palette_colors.size() && i < 7; ++i) {
+    preview.palette[i + 1] = palette_colors[i].bgr555;
+  }
+  const size_t pal_count = std::min<size_t>(7, palette_colors.size());
+  for (size_t i = 0; i < pixel_count; ++i) {
+    const uint8_t* px = &preview.rgba_pixels[i * 4];
+    if (px[3] < 128)
+      continue;
+    int best_slot = 1;
+    int best_dist = std::numeric_limits<int>::max();
+    for (size_t p = 0; p < pal_count; ++p) {
+      const int dr = static_cast<int>(px[0]) - palette_colors[p].r;
+      const int dg = static_cast<int>(px[1]) - palette_colors[p].g;
+      const int db = static_cast<int>(px[2]) - palette_colors[p].b;
+      const int dist = dr * dr + dg * dg + db * db;
+      if (dist < best_dist) {
+        best_dist = dist;
+        best_slot = static_cast<int>(p + 1);
+      }
+    }
+    preview.indexed_pixels[i] = static_cast<uint8_t>(best_slot);
+  }
+}
+
+absl::Status LoadLegacyReferencesCatalog(
+    const Json& catalog, const std::filesystem::path& filename,
+    std::vector<CatalogSheetSource>& sources, std::set<std::string>& ids) {
+  if (!catalog.is_object() || !catalog.contains("schema_version") ||
+      !catalog.at("schema_version").is_number_integer() ||
+      catalog.at("schema_version") != 1 || !catalog.contains("references") ||
+      !catalog.at("references").is_array() ||
+      catalog.at("references").size() > kMaxSources) {
+    return absl::InvalidArgumentError("Expected schema_version 1 references");
+  }
+  const auto parent = std::filesystem::absolute(filename).parent_path();
+  const auto canonical_parent = std::filesystem::canonical(parent);
+  auto asset_root = canonical_parent;
+  if (catalog.contains("asset_root")) {
+    ASSIGN_OR_RETURN(auto name, Text(catalog.at("asset_root")));
+    ASSIGN_OR_RETURN(asset_root, ContainedPath(canonical_parent, name));
+    if (!std::filesystem::is_directory(asset_root))
+      return absl::InvalidArgumentError(
+          "Catalog asset_root is not a directory");
+  }
+  auto resolve = [&parent](const std::string& path) {
+    return (parent / std::filesystem::path(path)).lexically_normal();
+  };
+  std::map<std::filesystem::path, std::string> source_hashes;
+  for (const auto& reference : catalog.at("references")) {
+    if (!reference.is_object())
+      continue;
+    if (reference.contains("role") && reference.at("role") != "source-sheet")
+      continue;
+    const bool indexed =
+        reference.contains("pages") || reference.contains("indexed_path");
+    if (reference.contains("source_kind") &&
+        reference.at("source_kind") == "indexed-png" && !indexed)
+      return absl::InvalidArgumentError(
+          "Indexed catalog reference has no pages");
+    if (!reference.contains("raw_path") && !indexed)
+      continue;
+    if (reference.contains("raw_path") && indexed)
+      return absl::InvalidArgumentError(
+          "Catalog reference has ambiguous payloads");
+    ASSIGN_OR_RETURN(auto id, Text(reference.at("id")));
+    ASSIGN_OR_RETURN(auto title,
+                     Text(reference.contains("title") ? reference.at("title")
+                                                      : reference.at("name")));
+    if (!ids.insert(id).second)
+      return absl::InvalidArgumentError("Duplicate catalog asset ID");
+    if (indexed) {
+      if (!reference.contains("source_kind") ||
+          reference.at("source_kind") != "indexed-png")
+        return absl::InvalidArgumentError(
+            "Indexed catalog requires source_kind indexed-png");
+      RETURN_IF_ERROR(
+          LoadIndexedReference(reference, asset_root, id, title, sources));
+      continue;
+    }
+    if ((reference.contains("bpp") && reference.at("bpp") != 3) ||
+        (reference.contains("source_kind") &&
+         reference.at("source_kind") != "snes-3bpp"))
+      return absl::InvalidArgumentError("Raw catalog sheets require SNES 3bpp");
+    const auto raw_name = reference.at("raw_path").get<std::string>();
+    const auto source_name =
+        reference.contains("source_rom")
+            ? reference.at("source_rom").get<std::string>()
+            : reference.at("local_hint").get<std::string>();
+    if (raw_name.empty() || source_name.empty() ||
+        raw_name.find('\0') != std::string::npos ||
+        source_name.find('\0') != std::string::npos) {
+      return absl::InvalidArgumentError(
+          "Malformed catalog sheet identity/path");
+    }
+    ASSIGN_OR_RETURN(auto raw, ReadFile(resolve(raw_name), /*sheet=*/true));
+    RETURN_IF_ERROR(
+        CheckHash(raw, reference.at("decoded_sha256").get<std::string>()));
+    const auto source_path = resolve(source_name);
+    if (!source_hashes.contains(source_path)) {
+      ASSIGN_OR_RETURN(auto rom, ReadFile(source_path));
+      source_hashes.emplace(source_path,
+                            core::ComputeSourceArtifactSha256(rom));
+    }
+    auto expected = reference.at("source_sha256").get<std::string>();
+    if (expected.size() != 64 ||
+        !std::all_of(expected.begin(), expected.end(),
+                     [](unsigned char c) { return std::isxdigit(c); })) {
+      return absl::InvalidArgumentError("Invalid catalog source SHA256");
+    }
+    std::transform(expected.begin(), expected.end(), expected.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (source_hashes.at(source_path) != expected) {
+      return absl::DataLossError("Catalog source ROM SHA256 mismatch: " +
+                                 source_path.string());
+    }
+    const std::vector<uint8_t> native(raw.begin(), raw.end());
+    auto pixels = gfx::SnesTo8bppSheet(native, /*bpp=*/3);
+    RETURN_IF_ERROR(ValidatePixels(pixels));
+    CatalogSheetSource source{id, title, source_path.string(),
+                              std::move(pixels)};
+    source.asset_id = id;
+    source.name = title;
+    source.source_kind = "snes-3bpp";
+    source.source_sha256 = expected;
+    source.page_sha256 = core::ComputeSourceArtifactSha256(raw);
+    const std::pair<const char*, std::string*> metadata[] = {
+        {"group", &source.group},
+        {"name", &source.name},
+        {"category", &source.category},
+        {"material", &source.material},
+        {"game", &source.game},
+        {"credit", &source.credit},
+        {"source_origin", &source.source_origin}};
+    for (const auto& [key, target] : metadata)
+      if (reference.contains(key)) {
+        ASSIGN_OR_RETURN(*target, Text(reference.at(key)));
+      }
+    RETURN_IF_ERROR(CheckResourcesUnbound(reference));
+    ReadResearchProvenance(reference, source);
+    RETURN_IF_ERROR(ReadCatalogAssociations(reference, source));
+    if (reference.contains("palette_bgr555")) {
+      const auto& palette = reference.at("palette_bgr555");
+      if (!palette.is_array() || palette.size() != 8)
+        return absl::InvalidArgumentError(
+            "Raw catalog palette requires eight BGR555 colors");
+      for (const auto& color : palette) {
+        ASSIGN_OR_RETURN(int word, Integer(color, 0, 0x7fff));
+        source.palette.push_back(static_cast<uint16_t>(word));
+      }
+    }
+    sources.push_back(std::move(source));
+    if (sources.size() > kMaxSources)
+      return absl::ResourceExhaustedError("Catalog exceeds source page limit");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status LoadMcgfxCatalogFile(const Json& doc,
+                                  const std::filesystem::path& file_path,
+                                  std::vector<CatalogSheetSource>& sources,
+                                  std::set<std::string>& global_ids) {
+  if (doc.contains("schema_version")) {
+    if (!doc.at("schema_version").is_number_integer() ||
+        doc.at("schema_version") != 1) {
+      return absl::InvalidArgumentError(
+          "Expected mcgfx_catalog schema_version 1");
+    }
+  }
+  if (doc.contains("schema") && doc.at("schema").is_string()) {
+    const std::string schema = doc.at("schema").get<std::string>();
+    if (schema.rfind("oos.mcgfx_object_catalog.v1", 0) != 0) {
+      return absl::InvalidArgumentError("Unsupported mcgfx_catalog schema: " +
+                                        schema);
+    }
+  }
+  const char* container_key = FindEntryContainerKey(doc);
+  if (!container_key) {
+    return absl::InvalidArgumentError(
+        "MCGFX catalog requires an object entries array");
+  }
+  const auto& entries = doc.at(container_key);
+  if (sources.size() + entries.size() > kMaxSources) {
+    return absl::ResourceExhaustedError("Catalog exceeds source entry limit");
+  }
+
+  std::error_code ec;
+  const auto abs_file = std::filesystem::absolute(file_path, ec);
+  const auto canonical_file = std::filesystem::weakly_canonical(abs_file, ec);
+  const std::string catalog_path_str =
+      (ec ? abs_file.lexically_normal() : canonical_file).string();
+  const auto catalog_dir =
+      (ec ? abs_file.lexically_normal() : canonical_file).parent_path();
+
+  std::string catalog_hint = OptionalText(doc, "catalog_type");
+  if (catalog_hint.empty())
+    catalog_hint = OptionalText(doc, "catalog_name");
+  if (catalog_hint.empty())
+    catalog_hint = OptionalText(doc, "domain");
+  if (catalog_hint.empty())
+    catalog_hint = file_path.stem().string();
+
+  McgfxSheetResolver resolver;
+  resolver.InitFromDoc(doc, catalog_dir);
+
+  std::set<std::string> local_ids;
+  std::set<std::string> checked_headers;
+
+  for (const auto& entry : entries) {
+    if (!entry.is_object())
+      continue;
+    ASSIGN_OR_RETURN(auto entry_id, Text(entry.at("id")));
+    if (!local_ids.insert(entry_id).second) {
+      return absl::InvalidArgumentError("Duplicate MCGFX catalog entry ID: " +
+                                        entry_id);
+    }
+
+    CatalogSheetSource source;
+    source.is_mcgfx_entry = true;
+    source.catalog_entry_id = entry_id;
+    source.catalog_file_path = catalog_path_str;
+    std::string unique_id = entry_id;
+    if (!global_ids.insert(unique_id).second) {
+      unique_id = file_path.stem().string() + "::" + entry_id;
+      if (!global_ids.insert(unique_id).second) {
+        return absl::InvalidArgumentError("Duplicate catalog entry ID: " +
+                                          unique_id);
+      }
+    }
+    source.id = unique_id;
+    source.asset_id = unique_id;
+    source.name = OptionalText(entry, "name");
+    if (source.name.empty())
+      source.name = OptionalText(entry, "title");
+    if (source.name.empty())
+      source.name = entry_id;
+    source.title = source.name;
+
+    source.category = OptionalText(entry, "category");
+    if (source.category.empty())
+      source.category = OptionalText(entry, "class");
+
+    source.system = OptionalText(entry, "system");
+    source.group = OptionalText(entry, "group");
+    if (source.group.empty())
+      source.group = source.system.empty() ? catalog_hint : source.system;
+    source.game = "The Legend of Zelda: The Minish Cap / Oracle";
+    source.source_kind = "mcgfx-rgba";
+    source.bpp = 3;
+    source.page = 0;
+    source.page_count = 1;
+    source.resources_bound = false;
+
+    source.source_origin = OptionalText(entry, "source_sheet");
+    source.resolved_source_sheet_path = resolver.Resolve(source.source_origin);
+    source.source_path = source.resolved_source_sheet_path.empty()
+                             ? source.source_origin
+                             : source.resolved_source_sheet_path;
+
+    if (!source.resolved_source_sheet_path.empty() &&
+        checked_headers.insert(source.resolved_source_sheet_path).second) {
+      std::ifstream probe(source.resolved_source_sheet_path, std::ios::binary);
+      std::vector<uint8_t> head(32, 0);
+      if (!probe ||
+          !probe.read(reinterpret_cast<char*>(head.data()), head.size())) {
+        return absl::PermissionDeniedError("Cannot inspect MCGFX sheet PNG: " +
+                                           source.resolved_source_sheet_path);
+      }
+      int sw = 0, sh = 0;
+      if (!util::ReadPngHeaderSize(head, sw, sh) || sw <= 0 || sh <= 0) {
+        return absl::InvalidArgumentError("Invalid MCGFX sheet PNG header: " +
+                                          source.resolved_source_sheet_path);
+      }
+    }
+
+    const std::string rebuilt = OptionalText(entry, "rebuilt_png");
+    if (!rebuilt.empty()) {
+      const auto resolved_rebuilt = resolver.Resolve(rebuilt);
+      if (!resolved_rebuilt.empty())
+        source.preview_path = resolved_rebuilt;
+    }
+
+    if (!entry.contains("bbox") || !entry.at("bbox").is_array() ||
+        entry.at("bbox").size() != 4) {
+      return absl::InvalidArgumentError("MCGFX entry requires 4-int bbox: " +
+                                        entry_id);
+    }
+    const auto& bbox_json = entry.at("bbox");
+    ASSIGN_OR_RETURN(source.source_bbox.x, Integer(bbox_json[0], 0, 65535));
+    ASSIGN_OR_RETURN(source.source_bbox.y, Integer(bbox_json[1], 0, 65535));
+    ASSIGN_OR_RETURN(source.source_bbox.width,
+                     Integer(bbox_json[2], 1, kMaxAssetDimension));
+    ASSIGN_OR_RETURN(source.source_bbox.height,
+                     Integer(bbox_json[3], 1, kMaxAssetDimension));
+    source.pixel_width = source.source_bbox.width;
+    source.pixel_height = source.source_bbox.height;
+
+    source.symmetry_mode = OptionalText(entry, "symmetry_mode");
+    if (source.symmetry_mode.empty())
+      source.symmetry_mode = "full";
+    if (!IsValidSymmetryMode(source.symmetry_mode)) {
+      return absl::InvalidArgumentError("Unknown symmetry_mode '" +
+                                        source.symmetry_mode + "' in " +
+                                        entry_id);
+    }
+    source.alignment_note = OptionalText(entry, "alignment_note");
+    source.notes = OptionalText(entry, "notes");
+    if (entry.contains("h_sym") && entry.at("h_sym").is_number())
+      source.h_sym = entry.at("h_sym").get<double>();
+    if (entry.contains("v_sym") && entry.at("v_sym").is_number())
+      source.v_sym = entry.at("v_sym").get<double>();
+
+    if (entry.contains("alttp_target_classes") &&
+        entry.at("alttp_target_classes").is_array()) {
+      for (const auto& item : entry.at("alttp_target_classes")) {
+        if (item.is_string()) {
+          source.alttp_target_classes.push_back(item.get<std::string>());
+        } else if (item.is_number_integer()) {
+          source.alttp_target_classes.push_back(
+              std::to_string(item.get<int>()));
+        }
+      }
+    }
+
+    if (entry.contains("rebuild_spec") &&
+        entry.at("rebuild_spec").is_object()) {
+      source.rebuild_spec_json = entry.at("rebuild_spec").dump();
+    }
+    if (entry.contains("assembly_parts") &&
+        entry.at("assembly_parts").is_array()) {
+      Json parts = entry.at("assembly_parts");
+      for (auto& part : parts) {
+        if (part.is_object() && part.contains("sheet") &&
+            part.at("sheet").is_string()) {
+          const std::string resolved_part =
+              resolver.Resolve(part.at("sheet").get<std::string>());
+          if (!resolved_part.empty()) {
+            part["resolved_path"] = resolved_part;
+          }
+        }
+      }
+      source.assembly_parts_json = parts.dump();
+    }
+
+    source.resource_kind =
+        InferMcgfxResourceKind(source.category, catalog_hint);
+    if (source.resolved_source_sheet_path.empty() &&
+        source.preview_path.empty()) {
+      source.status = source.source_origin.rfind("oracles-disasm:", 0) == 0
+                          ? "Virtual disassembly sheet"
+                          : "Source sheet unavailable on disk";
+    }
+
+    sources.push_back(std::move(source));
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 const char* CatalogResourceKindName(CatalogResourceKind kind) {
@@ -553,11 +1660,17 @@ bool CatalogSourceMatches(const CatalogSheetSource& source,
     return false;
   if (!filter.category.empty() && source.category != filter.category)
     return false;
-  return ContainsFolded(source.title + " " + source.name + " " + source.id +
-                            " " + source.material + " " + source.game + " " +
-                            source.group + " " + source.category + " " +
-                            source.credit + " " + source.notes,
-                        filter.search);
+  std::string haystack = source.title + " " + source.name + " " + source.id +
+                         " " + source.material + " " + source.game + " " +
+                         source.group + " " + source.category + " " +
+                         source.credit + " " + source.notes + " " +
+                         source.symmetry_mode + " " + source.alignment_note +
+                         " " + source.source_origin + " " + source.system;
+  for (const auto& target : source.alttp_target_classes) {
+    haystack.push_back(' ');
+    haystack += target;
+  }
+  return ContainsFolded(std::move(haystack), filter.search);
 }
 
 absl::Status ValidateCatalogSourceForRomSheet(
@@ -574,144 +1687,87 @@ absl::StatusOr<std::vector<CatalogSheetSource>> LoadCatalogSheetSources(
     const std::string& filename) {
   if (filename.empty() || filename.find('\0') != std::string::npos)
     return absl::InvalidArgumentError("Select a catalog file");
-  ASSIGN_OR_RETURN(auto bytes, ReadFile(filename, false, kMaxCatalogBytes));
   try {
-    const auto catalog = nlohmann::json::parse(bytes);
-    if (!catalog.is_object() || !catalog.contains("schema_version") ||
-        !catalog.at("schema_version").is_number_integer() ||
-        catalog.at("schema_version") != 1 || !catalog.contains("references") ||
-        !catalog.at("references").is_array() ||
-        catalog.at("references").size() > kMaxSources) {
-      return absl::InvalidArgumentError("Expected schema_version 1 references");
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path target(filename);
+    const auto st = fs::status(target, ec);
+    if (ec || !fs::exists(st)) {
+      if (ec == std::errc::permission_denied)
+        return absl::PermissionDeniedError("Cannot inspect catalog: " +
+                                           filename);
+      return absl::NotFoundError("Catalog asset is missing: " + filename);
     }
-    const auto parent = std::filesystem::absolute(filename).parent_path();
-    const auto canonical_parent = std::filesystem::canonical(parent);
-    auto asset_root = canonical_parent;
-    if (catalog.contains("asset_root")) {
-      ASSIGN_OR_RETURN(auto name, Text(catalog.at("asset_root")));
-      ASSIGN_OR_RETURN(asset_root, ContainedPath(canonical_parent, name));
-      if (!std::filesystem::is_directory(asset_root))
-        return absl::InvalidArgumentError(
-            "Catalog asset_root is not a directory");
-    }
-    auto resolve = [&parent](const std::string& path) {
-      return (parent / std::filesystem::path(path)).lexically_normal();
-    };
+
     std::vector<CatalogSheetSource> sources;
     std::set<std::string> ids;
-    // Hash each distinct source only once, but check every reference's hash.
-    std::map<std::filesystem::path, std::string> source_hashes;
-    for (const auto& reference : catalog.at("references")) {
-      if (!reference.is_object()) {
-        continue;
-      }
-      if (reference.contains("role") &&
-          reference.at("role") != "source-sheet") {
-        continue;
-      }
-      const bool indexed =
-          reference.contains("pages") || reference.contains("indexed_path");
-      if (reference.contains("source_kind") &&
-          reference.at("source_kind") == "indexed-png" && !indexed)
-        return absl::InvalidArgumentError(
-            "Indexed catalog reference has no pages");
-      if (!reference.contains("raw_path") && !indexed)
-        continue;
-      if (reference.contains("raw_path") && indexed)
-        return absl::InvalidArgumentError(
-            "Catalog reference has ambiguous payloads");
-      ASSIGN_OR_RETURN(auto id, Text(reference.at("id")));
-      ASSIGN_OR_RETURN(
-          auto title, Text(reference.contains("title") ? reference.at("title")
-                                                       : reference.at("name")));
-      if (!ids.insert(id).second)
-        return absl::InvalidArgumentError("Duplicate catalog asset ID");
-      if (indexed) {
-        if (!reference.contains("source_kind") ||
-            reference.at("source_kind") != "indexed-png")
-          return absl::InvalidArgumentError(
-              "Indexed catalog requires source_kind indexed-png");
-        RETURN_IF_ERROR(
-            LoadIndexedReference(reference, asset_root, id, title, sources));
-        continue;
-      }
-      if ((reference.contains("bpp") && reference.at("bpp") != 3) ||
-          (reference.contains("source_kind") &&
-           reference.at("source_kind") != "snes-3bpp"))
-        return absl::InvalidArgumentError(
-            "Raw catalog sheets require SNES 3bpp");
-      const auto raw_name = reference.at("raw_path").get<std::string>();
-      const auto source_name =
-          reference.contains("source_rom")
-              ? reference.at("source_rom").get<std::string>()
-              : reference.at("local_hint").get<std::string>();
-      if (raw_name.empty() || source_name.empty() ||
-          raw_name.find('\0') != std::string::npos ||
-          source_name.find('\0') != std::string::npos) {
-        return absl::InvalidArgumentError(
-            "Malformed catalog sheet identity/path");
-      }
-      ASSIGN_OR_RETURN(auto raw, ReadFile(resolve(raw_name), /*sheet=*/true));
-      RETURN_IF_ERROR(
-          CheckHash(raw, reference.at("decoded_sha256").get<std::string>()));
-      const auto source_path = resolve(source_name);
-      if (!source_hashes.contains(source_path)) {
-        ASSIGN_OR_RETURN(auto rom, ReadFile(source_path));
-        source_hashes.emplace(source_path,
-                              core::ComputeSourceArtifactSha256(rom));
-      }
-      auto expected = reference.at("source_sha256").get<std::string>();
-      if (expected.size() != 64 ||
-          !std::all_of(expected.begin(), expected.end(),
-                       [](unsigned char c) { return std::isxdigit(c); })) {
-        return absl::InvalidArgumentError("Invalid catalog source SHA256");
-      }
-      std::transform(expected.begin(), expected.end(), expected.begin(),
-                     [](unsigned char c) { return std::tolower(c); });
-      if (source_hashes.at(source_path) != expected) {
-        return absl::DataLossError("Catalog source ROM SHA256 mismatch: " +
-                                   source_path.string());
-      }
-      const std::vector<uint8_t> native(raw.begin(), raw.end());
-      auto pixels = gfx::SnesTo8bppSheet(native, /*bpp=*/3);
-      RETURN_IF_ERROR(ValidatePixels(pixels));
-      CatalogSheetSource source{id, title, source_path.string(),
-                                std::move(pixels)};
-      source.asset_id = id;
-      source.name = title;
-      source.source_kind = "snes-3bpp";
-      source.source_sha256 = expected;
-      source.page_sha256 = core::ComputeSourceArtifactSha256(raw);
-      const std::pair<const char*, std::string*> metadata[] = {
-          {"group", &source.group},
-          {"name", &source.name},
-          {"category", &source.category},
-          {"material", &source.material},
-          {"game", &source.game},
-          {"credit", &source.credit},
-          {"source_origin", &source.source_origin}};
-      for (const auto& [key, target] : metadata)
-        if (reference.contains(key)) {
-          ASSIGN_OR_RETURN(*target, Text(reference.at(key)));
-        }
-      RETURN_IF_ERROR(CheckResourcesUnbound(reference));
-      ReadResearchProvenance(reference, source);
-      RETURN_IF_ERROR(ReadCatalogAssociations(reference, source));
-      if (reference.contains("palette_bgr555")) {
-        const auto& palette = reference.at("palette_bgr555");
-        if (!palette.is_array() || palette.size() != 8)
-          return absl::InvalidArgumentError(
-              "Raw catalog palette requires eight BGR555 colors");
-        for (const auto& color : palette) {
-          ASSIGN_OR_RETURN(int word, Integer(color, 0, 0x7fff));
-          source.palette.push_back(static_cast<uint16_t>(word));
+
+    if (fs::is_directory(st)) {
+      std::vector<fs::path> json_files;
+      for (const auto& entry : fs::directory_iterator(target, ec)) {
+        if (ec)
+          return absl::PermissionDeniedError("Cannot read catalog directory: " +
+                                             filename);
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".json") {
+          json_files.push_back(entry.path());
         }
       }
-      sources.push_back(std::move(source));
-      if (sources.size() > kMaxSources)
-        return absl::ResourceExhaustedError(
-            "Catalog exceeds source page limit");
+      std::sort(json_files.begin(), json_files.end());
+      size_t loaded_catalogs = 0;
+      for (const auto& file : json_files) {
+        ASSIGN_OR_RETURN(auto bytes, ReadFile(file, false, kMaxCatalogBytes));
+        const auto doc = nlohmann::json::parse(bytes);
+        if (doc.is_object() && doc.contains("references")) {
+          RETURN_IF_ERROR(LoadLegacyReferencesCatalog(doc, file, sources, ids));
+          ++loaded_catalogs;
+        } else if (IsMcgfxObjectCatalogDoc(doc)) {
+          RETURN_IF_ERROR(LoadMcgfxCatalogFile(doc, file, sources, ids));
+          ++loaded_catalogs;
+        }
+      }
+      if (loaded_catalogs == 0) {
+        return absl::InvalidArgumentError(
+            "No graphics catalogs found in directory: " + filename);
+      }
+      std::set<std::string> page_ids;
+      for (const auto& source : sources)
+        if (!page_ids.insert(source.id).second)
+          return absl::InvalidArgumentError("Duplicate catalog source page ID");
+      return sources;
     }
+
+    ASSIGN_OR_RETURN(auto bytes, ReadFile(target, false, kMaxCatalogBytes));
+    const auto doc = nlohmann::json::parse(bytes);
+    if (doc.is_object() && !doc.contains("references") &&
+        FindEntryContainerKey(doc) == nullptr &&
+        ((doc.contains("catalogs") && doc.at("catalogs").is_array()) ||
+         (doc.contains("files") && doc.at("files").is_array()))) {
+      const auto& list =
+          doc.contains("catalogs") ? doc.at("catalogs") : doc.at("files");
+      const auto parent = fs::canonical(fs::absolute(target).parent_path());
+      for (const auto& rel_val : list) {
+        ASSIGN_OR_RETURN(auto rel_path, Text(rel_val));
+        ASSIGN_OR_RETURN(auto sub_path, ContainedPath(parent, rel_path));
+        ASSIGN_OR_RETURN(auto sub_bytes,
+                         ReadFile(sub_path, false, kMaxCatalogBytes));
+        const auto sub_doc = nlohmann::json::parse(sub_bytes);
+        if (sub_doc.is_object() && sub_doc.contains("references")) {
+          RETURN_IF_ERROR(
+              LoadLegacyReferencesCatalog(sub_doc, sub_path, sources, ids));
+        } else if (IsMcgfxObjectCatalogDoc(sub_doc)) {
+          RETURN_IF_ERROR(
+              LoadMcgfxCatalogFile(sub_doc, sub_path, sources, ids));
+        } else {
+          return absl::InvalidArgumentError(
+              "Unsupported catalog format in index: " + sub_path.string());
+        }
+      }
+    } else if (doc.is_object() && IsMcgfxObjectCatalogDoc(doc)) {
+      RETURN_IF_ERROR(LoadMcgfxCatalogFile(doc, target, sources, ids));
+    } else {
+      RETURN_IF_ERROR(LoadLegacyReferencesCatalog(doc, target, sources, ids));
+    }
+
     std::set<std::string> page_ids;
     for (const auto& source : sources)
       if (!page_ids.insert(source.id).second)
@@ -723,6 +1779,346 @@ absl::StatusOr<std::vector<CatalogSheetSource>> LoadCatalogSheetSources(
   } catch (const std::filesystem::filesystem_error& error) {
     return absl::InvalidArgumentError(error.what());
   }
+}
+
+absl::Status SaveCatalogEntryBbox(const std::string& catalog_file_path,
+                                  const std::string& entry_id,
+                                  const CatalogArtRect& new_bbox,
+                                  const std::string& symmetry_mode) {
+  if (catalog_file_path.empty() || entry_id.empty()) {
+    return absl::InvalidArgumentError(
+        "Catalog file path and entry ID are required");
+  }
+  if (new_bbox.x < 0 || new_bbox.y < 0 || new_bbox.width <= 0 ||
+      new_bbox.height <= 0 || new_bbox.width > kMaxAssetDimension ||
+      new_bbox.height > kMaxAssetDimension) {
+    return absl::InvalidArgumentError(
+        "Catalog bbox must have non-negative origin and positive size");
+  }
+  if (!symmetry_mode.empty() && !IsValidSymmetryMode(symmetry_mode)) {
+    return absl::InvalidArgumentError("Invalid symmetry_mode: " +
+                                      symmetry_mode);
+  }
+  ASSIGN_OR_RETURN(auto bytes,
+                   ReadFile(catalog_file_path, false, kMaxCatalogBytes));
+  try {
+    auto doc = nlohmann::ordered_json::parse(bytes);
+    const char* container_key = FindOrderedEntryContainerKey(doc);
+    if (!container_key) {
+      return absl::InvalidArgumentError(
+          "Catalog file does not contain an editable object entries array");
+    }
+    bool updated = false;
+    for (auto& entry : doc.at(container_key)) {
+      if (!entry.is_object() || !entry.contains("id") ||
+          !entry.at("id").is_string()) {
+        continue;
+      }
+      if (entry.at("id").get<std::string>() != entry_id)
+        continue;
+      entry["bbox"] = nlohmann::ordered_json::array(
+          {new_bbox.x, new_bbox.y, new_bbox.width, new_bbox.height});
+      if (entry.contains("tile_dims") && entry.at("tile_dims").is_array() &&
+          new_bbox.width % 8 == 0 && new_bbox.height % 8 == 0) {
+        entry["tile_dims"] = nlohmann::ordered_json::array(
+            {new_bbox.width / 8, new_bbox.height / 8});
+      }
+      if (!symmetry_mode.empty()) {
+        entry["symmetry_mode"] = symmetry_mode;
+      }
+      updated = true;
+      break;
+    }
+    if (!updated) {
+      return absl::NotFoundError("Catalog entry not found: " + entry_id);
+    }
+
+    int indent = 2;
+    const auto nl = bytes.find('\n');
+    if (nl != std::string::npos) {
+      size_t spaces = 0;
+      while (nl + 1 + spaces < bytes.size() && bytes[nl + 1 + spaces] == ' ')
+        ++spaces;
+      if (spaces == 4)
+        indent = 4;
+    }
+    std::string serialized = doc.dump(indent);
+    if (bytes.empty() || bytes.back() == '\n')
+      serialized.push_back('\n');
+    std::ofstream out(catalog_file_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      return absl::PermissionDeniedError("Cannot write catalog file: " +
+                                         catalog_file_path);
+    }
+    out.write(serialized.data(),
+              static_cast<std::streamsize>(serialized.size()));
+    out.flush();
+    if (!out) {
+      return absl::DataLossError("Failed writing catalog file: " +
+                                 catalog_file_path);
+    }
+    return absl::OkStatus();
+  } catch (const nlohmann::json::exception& error) {
+    return absl::InvalidArgumentError(std::string("Malformed catalog JSON: ") +
+                                      error.what());
+  }
+}
+
+void ApplyCatalogPreviewMirror(CatalogAssetPreview& preview, bool mirror_h,
+                               bool mirror_v) {
+  if (preview.width <= 0 || preview.height <= 0)
+    return;
+  const size_t pixels = static_cast<size_t>(preview.width) * preview.height;
+  const bool has_rgba =
+      preview.is_rgba && preview.rgba_pixels.size() == pixels * 4;
+  const bool has_idx = preview.indexed_pixels.size() == pixels;
+
+  if (mirror_h && preview.width >= 2) {
+    const int half_w = preview.width / 2;
+    for (int y = 0; y < preview.height; ++y) {
+      for (int x = 0; x < half_w; ++x) {
+        const int dst_x = preview.width - 1 - x;
+        const size_t sidx = static_cast<size_t>(y) * preview.width + x;
+        const size_t didx = static_cast<size_t>(y) * preview.width + dst_x;
+        if (has_rgba) {
+          std::copy_n(&preview.rgba_pixels[sidx * 4], 4,
+                      &preview.rgba_pixels[didx * 4]);
+        }
+        if (has_idx) {
+          preview.indexed_pixels[didx] = preview.indexed_pixels[sidx];
+        }
+      }
+    }
+  }
+  if (mirror_v && preview.height >= 2) {
+    const int half_h = preview.height / 2;
+    for (int y = 0; y < half_h; ++y) {
+      const int dst_y = preview.height - 1 - y;
+      for (int x = 0; x < preview.width; ++x) {
+        const size_t sidx = static_cast<size_t>(y) * preview.width + x;
+        const size_t didx = static_cast<size_t>(dst_y) * preview.width + x;
+        if (has_rgba) {
+          std::copy_n(&preview.rgba_pixels[sidx * 4], 4,
+                      &preview.rgba_pixels[didx * 4]);
+        }
+        if (has_idx) {
+          preview.indexed_pixels[didx] = preview.indexed_pixels[sidx];
+        }
+      }
+    }
+  }
+}
+
+std::optional<std::pair<int, int>> InspectMcgfxSourceSheetSize(
+    const CatalogSheetSource& source) {
+  const std::string& path_str = source.resolved_source_sheet_path.empty()
+                                    ? source.preview_path
+                                    : source.resolved_source_sheet_path;
+  if (path_str.empty())
+    return std::nullopt;
+  std::ifstream input(path_str, std::ios::binary);
+  std::vector<uint8_t> head(32, 0);
+  if (!input ||
+      !input.read(reinterpret_cast<char*>(head.data()), head.size())) {
+    return std::nullopt;
+  }
+  int w = 0, h = 0;
+  if (!util::ReadPngHeaderSize(head, w, h) || w <= 0 || h <= 0)
+    return std::nullopt;
+  return std::make_pair(w, h);
+}
+
+absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
+    const CatalogSheetSource& source, const CatalogArtRect& bbox,
+    const std::string& symmetry_mode, bool use_assembly_parts) {
+  if (bbox.x < 0 || bbox.y < 0 || bbox.width <= 0 || bbox.height <= 0 ||
+      bbox.width > kMaxAssetDimension || bbox.height > kMaxAssetDimension ||
+      static_cast<size_t>(bbox.width) * bbox.height > kMaxAssetPixels) {
+    return absl::InvalidArgumentError(
+        "MCGFX preview bbox is out of valid bounds");
+  }
+  if (!symmetry_mode.empty() && !IsValidSymmetryMode(symmetry_mode)) {
+    return absl::InvalidArgumentError("Unsupported symmetry_mode: " +
+                                      symmetry_mode);
+  }
+
+  const std::string active_mode =
+      symmetry_mode.empty()
+          ? (source.symmetry_mode.empty() ? "full" : source.symmetry_mode)
+          : symmetry_mode;
+
+  CatalogAssetPreview preview;
+  preview.width = bbox.width;
+  preview.height = bbox.height;
+  preview.bpp = 3;
+  preview.is_rgba = true;
+  preview.rgba_pixels.assign(static_cast<size_t>(bbox.width) * bbox.height * 4,
+                             0);
+
+  const bool matches_original = (bbox == source.source_bbox);
+
+  // Extract optional rebuild_spec metadata (bg_mode + extra_keys) for both
+  // initial assemblies and nudged re-crops.
+  std::string bg_mode;
+  std::vector<RgbKey> extra_keys;
+  std::optional<Json> rebuild_spec;
+  if (!source.rebuild_spec_json.empty()) {
+    try {
+      rebuild_spec = Json::parse(source.rebuild_spec_json);
+      if (rebuild_spec->is_object()) {
+        if (rebuild_spec->contains("bg_mode") &&
+            rebuild_spec->at("bg_mode").is_string()) {
+          bg_mode = rebuild_spec->at("bg_mode").get<std::string>();
+        }
+        if (rebuild_spec->contains("extra_keys") &&
+            rebuild_spec->at("extra_keys").is_array()) {
+          for (const auto& k : rebuild_spec->at("extra_keys")) {
+            if (k.is_array() && k.size() >= 3 && k[0].is_number_integer() &&
+                k[1].is_number_integer() && k[2].is_number_integer()) {
+              extra_keys.push_back(
+                  {static_cast<uint8_t>(std::clamp(k[0].get<int>(), 0, 255)),
+                   static_cast<uint8_t>(std::clamp(k[1].get<int>(), 0, 255)),
+                   static_cast<uint8_t>(std::clamp(k[2].get<int>(), 0, 255))});
+            }
+          }
+        }
+      }
+    } catch (const nlohmann::json::exception&) {
+      rebuild_spec.reset();
+    }
+  }
+
+  bool assembled = false;
+  if (use_assembly_parts && matches_original &&
+      !source.assembly_parts_json.empty() &&
+      (active_mode == source.symmetry_mode || source.symmetry_mode.empty())) {
+    try {
+      const auto parts = Json::parse(source.assembly_parts_json);
+      if (parts.is_array() && !parts.empty()) {
+        bool all_parts_ok = true;
+        for (const auto& part : parts) {
+          if (!part.is_object() || !part.contains("bbox") ||
+              !part.contains("dst") || !part.at("bbox").is_array() ||
+              part.at("bbox").size() != 4 || !part.at("dst").is_array() ||
+              part.at("dst").size() != 2) {
+            all_parts_ok = false;
+            break;
+          }
+          std::string part_path;
+          if (part.contains("resolved_path") &&
+              part.at("resolved_path").is_string()) {
+            part_path = part.at("resolved_path").get<std::string>();
+          }
+          if (part_path.empty())
+            part_path = source.resolved_source_sheet_path;
+          if (part_path.empty()) {
+            all_parts_ok = false;
+            break;
+          }
+          auto sheet_or = DecodeSheetRgbaCached(part_path);
+          if (!sheet_or.ok()) {
+            all_parts_ok = false;
+            break;
+          }
+          const auto& pb = part.at("bbox");
+          int pw = std::max(1, pb[2].get<int>());
+          int ph = std::max(1, pb[3].get<int>());
+          auto patch = CropRgbaRect(*sheet_or.value(), pb[0].get<int>(),
+                                    pb[1].get<int>(), pw, ph);
+          CleanMcgfxCropRgba(patch, pw, ph, bg_mode, extra_keys);
+          const bool hflip = part.value("hflip", false);
+          const bool vflip = part.value("vflip", false);
+          const int rot = part.value("rotate", 0);
+          TransformRgbaInPlace(patch, pw, ph, hflip, vflip, rot);
+          BlitRgbaOver(preview.rgba_pixels, preview.width, preview.height,
+                       patch, pw, ph, part.at("dst")[0].get<int>(),
+                       part.at("dst")[1].get<int>(), true);
+        }
+        assembled = all_parts_ok;
+      }
+    } catch (const nlohmann::json::exception&) {
+      assembled = false;
+    }
+  }
+
+  if (!assembled && use_assembly_parts && matches_original &&
+      rebuild_spec.has_value() && rebuild_spec->is_object() &&
+      !source.resolved_source_sheet_path.empty()) {
+    const std::string assembly = rebuild_spec->value("assembly", "crop");
+    if (assembly == "subtile_center" && rebuild_spec->contains("subtile_box") &&
+        rebuild_spec->at("subtile_box").is_array() &&
+        rebuild_spec->at("subtile_box").size() == 4) {
+      ASSIGN_OR_RETURN(
+          auto sheet, DecodeSheetRgbaCached(source.resolved_source_sheet_path));
+      const auto& sb = rebuild_spec->at("subtile_box");
+      const int sw = std::max(1, sb[2].get<int>());
+      const int sh = std::max(1, sb[3].get<int>());
+      auto sub =
+          CropRgbaRect(*sheet, sb[0].get<int>(), sb[1].get<int>(), sw, sh);
+      CleanMcgfxCropRgba(sub, sw, sh, bg_mode, extra_keys);
+      const int ox = std::max(0, (preview.width - sw) / 2);
+      const int oy = std::max(0, (preview.height - sh) / 2);
+      BlitRgbaOver(preview.rgba_pixels, preview.width, preview.height, sub, sw,
+                   sh, ox, oy, true);
+      assembled = true;
+    } else if (assembly == "paste_slices" && rebuild_spec->contains("slices") &&
+               rebuild_spec->at("slices").is_array()) {
+      ASSIGN_OR_RETURN(
+          auto sheet, DecodeSheetRgbaCached(source.resolved_source_sheet_path));
+      for (const auto& sl : rebuild_spec->at("slices")) {
+        if (!sl.is_object() || !sl.contains("box") || !sl.contains("dest") ||
+            sl.at("box").size() != 4 || sl.at("dest").size() != 2) {
+          continue;
+        }
+        const auto& b = sl.at("box");
+        int sw = std::max(1, b[2].get<int>());
+        int sh = std::max(1, b[3].get<int>());
+        auto part =
+            CropRgbaRect(*sheet, b[0].get<int>(), b[1].get<int>(), sw, sh);
+        CleanMcgfxCropRgba(part, sw, sh, bg_mode, extra_keys);
+        const int rot =
+            sl.contains("rot") ? sl.value("rot", 0) : sl.value("rotate", 0);
+        TransformRgbaInPlace(part, sw, sh, sl.value("flip_h", false),
+                             sl.value("flip_v", false), rot);
+        BlitRgbaOver(preview.rgba_pixels, preview.width, preview.height, part,
+                     sw, sh, sl.at("dest")[0].get<int>(),
+                     sl.at("dest")[1].get<int>(), true);
+      }
+      assembled = true;
+    }
+  }
+
+  if (!assembled) {
+    const std::string& sheet_path = source.resolved_source_sheet_path.empty()
+                                        ? source.preview_path
+                                        : source.resolved_source_sheet_path;
+    if (!sheet_path.empty()) {
+      std::error_code ec;
+      if (std::filesystem::is_regular_file(sheet_path, ec)) {
+        ASSIGN_OR_RETURN(auto sheet, DecodeSheetRgbaCached(sheet_path));
+        if (source.resolved_source_sheet_path.empty() &&
+            !source.preview_path.empty()) {
+          // Preview fallback holds the pre-cropped rebuilt PNG directly.
+          preview.rgba_pixels =
+              CropRgbaRect(*sheet, 0, 0, preview.width, preview.height);
+        } else {
+          preview.rgba_pixels = CropRgbaRect(*sheet, bbox.x, bbox.y,
+                                             preview.width, preview.height);
+        }
+        CleanMcgfxCropRgba(preview.rgba_pixels, preview.width, preview.height,
+                           bg_mode, extra_keys);
+      }
+    }
+  }
+
+  if (active_mode == "mirror_h_half") {
+    ApplyCatalogPreviewMirror(preview, /*mirror_h=*/true, /*mirror_v=*/false);
+  } else if (active_mode == "mirror_v_half") {
+    ApplyCatalogPreviewMirror(preview, /*mirror_h=*/false, /*mirror_v=*/true);
+  }
+
+  QuantizePreviewRgbaTo3bpp(preview);
+  return preview;
 }
 
 absl::StatusOr<CatalogAssetPreview> AssembleCatalogAsset(
@@ -737,6 +2133,10 @@ absl::StatusOr<CatalogAssetPreview> AssembleCatalogAsset(
   if (selected.empty())
     return absl::NotFoundError("Catalog asset was not found");
   const auto& first = *selected.front();
+  if (first.is_mcgfx_entry) {
+    return BuildMcgfxAssetPreview(first, first.source_bbox, first.symmetry_mode,
+                                  /*use_assembly_parts=*/true);
+  }
   RETURN_IF_ERROR(ValidateAssembly(first));
   if (selected.size() != static_cast<size_t>(first.page_count))
     return absl::InvalidArgumentError("Catalog assembly is missing a page");

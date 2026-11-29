@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -86,6 +87,101 @@ const CatalogSheetSource* SelectedSource(
              : nullptr;
 }
 
+CatalogSheetSource* MutableSelectedSource(CatalogTileBrowserState& browser) {
+  return browser.source >= 0 && size_t(browser.source) < browser.sources.size()
+             ? &browser.sources[browser.source]
+             : nullptr;
+}
+
+std::mutex& PayloadCacheMutex() {
+  static auto* mutex = new std::mutex();
+  return *mutex;
+}
+
+struct PayloadCacheState {
+  std::string path;
+  int64_t mtime = 0;
+  std::vector<CatalogSheetSource> sources;
+};
+
+PayloadCacheState& SharedPayloadCache() {
+  static auto* state = new PayloadCacheState();
+  return *state;
+}
+
+void InvalidateCatalogArtPayloadCache() {
+  std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+  SharedPayloadCache().path.clear();
+  SharedPayloadCache().mtime = 0;
+  SharedPayloadCache().sources.clear();
+}
+
+std::string EffectiveSymmetryMode(const CatalogTileBrowserState& browser,
+                                  const CatalogSheetSource& source) {
+  if (browser.mirror_h_preview && !browser.mirror_v_preview)
+    return "mirror_h_half";
+  if (browser.mirror_v_preview && !browser.mirror_h_preview)
+    return "mirror_v_half";
+  if (!browser.mirror_h_preview && !browser.mirror_v_preview) {
+    if (source.symmetry_mode == "subtile_8px")
+      return "subtile_8px";
+    return "full";
+  }
+  if (source.symmetry_mode == "mirror_v_half")
+    return "mirror_v_half";
+  return "mirror_h_half";
+}
+
+absl::Status RebuildLivePreview(CatalogTileBrowserState& browser) {
+  const auto* source = SelectedSource(browser);
+  if (!source)
+    return absl::FailedPreconditionError("Select a catalog asset");
+  const auto id = source->asset_id.empty() ? source->id : source->asset_id;
+
+  CatalogAssetPreview image;
+  if (source->is_mcgfx_entry) {
+    const std::string sym = EffectiveSymmetryMode(browser, *source);
+    const bool both_mirrors =
+        browser.mirror_h_preview && browser.mirror_v_preview;
+    const std::string build_sym = both_mirrors ? "full" : sym;
+    ASSIGN_OR_RETURN(
+        image, BuildMcgfxAssetPreview(*source, browser.nudge_bbox, build_sym,
+                                      /*use_assembly_parts=*/true));
+    if (both_mirrors) {
+      ApplyCatalogPreviewMirror(image, /*mirror_h=*/true, /*mirror_v=*/true);
+    }
+    browser.nudge_symmetry_mode = sym;
+  } else {
+    ASSIGN_OR_RETURN(image, AssembleCatalogAsset(browser.sources, id));
+    if (browser.mirror_h_preview || browser.mirror_v_preview) {
+      ApplyCatalogPreviewMirror(image, browser.mirror_h_preview,
+                                browser.mirror_v_preview);
+    }
+  }
+
+  CancelCatalogArtPreview(browser);
+  browser.asset_cache_id = id;
+  browser.asset_preview = std::move(image);
+  if (source->is_mcgfx_entry) {
+    browser.art_selection = {0, 0, browser.asset_preview->width,
+                             browser.asset_preview->height};
+  } else {
+    const bool valid_sel =
+        browser.art_selection.width > 0 && browser.art_selection.height > 0 &&
+        browser.art_selection.x >= 0 && browser.art_selection.y >= 0 &&
+        browser.art_selection.x + browser.art_selection.width <=
+            browser.asset_preview->width &&
+        browser.art_selection.y + browser.art_selection.height <=
+            browser.asset_preview->height;
+    if (!valid_sel) {
+      browser.art_selection = {0, 0, browser.asset_preview->width,
+                               browser.asset_preview->height};
+    }
+  }
+  browser.art_drag_x = browser.art_drag_y = -1;
+  return absl::OkStatus();
+}
+
 absl::Status EnsureAssetPreview(CatalogTileBrowserState& browser) {
   const auto* source = SelectedSource(browser);
   if (!source)
@@ -93,14 +189,16 @@ absl::Status EnsureAssetPreview(CatalogTileBrowserState& browser) {
   const auto id = source->asset_id.empty() ? source->id : source->asset_id;
   if (browser.asset_preview && browser.asset_cache_id == id)
     return absl::OkStatus();
-  ASSIGN_OR_RETURN(auto image, AssembleCatalogAsset(browser.sources, id));
-  CancelCatalogArtPreview(browser);
-  browser.asset_cache_id = id;
-  browser.asset_preview = std::move(image);
-  browser.art_selection = {0, 0, browser.asset_preview->width,
-                           browser.asset_preview->height};
-  browser.art_drag_x = browser.art_drag_y = -1;
-  return absl::OkStatus();
+  browser.nudge_bbox =
+      source->is_mcgfx_entry ? source->source_bbox : CatalogArtRect{};
+  browser.nudge_symmetry_mode = source->symmetry_mode;
+  browser.mirror_h_preview = (source->symmetry_mode == "mirror_h_half");
+  browser.mirror_v_preview = (source->symmetry_mode == "mirror_v_half");
+  browser.active_sheet_size = source->is_mcgfx_entry
+                                  ? InspectMcgfxSourceSheetSize(*source)
+                                  : std::nullopt;
+  browser.art_selection = {};
+  return RebuildLivePreview(browser);
 }
 
 void ResetSourceSelection(CatalogTileBrowserState& browser, int source) {
@@ -110,6 +208,11 @@ void ResetSourceSelection(CatalogTileBrowserState& browser, int source) {
   browser.pending.reset();
   browser.asset_cache_id.clear();
   browser.asset_preview.reset();
+  browser.nudge_bbox = {};
+  browser.nudge_symmetry_mode.clear();
+  browser.mirror_h_preview = false;
+  browser.mirror_v_preview = false;
+  browser.active_sheet_size.reset();
   CancelCatalogArtPreview(browser);
   if (SelectedSource(browser)) {
     const auto status = EnsureAssetPreview(browser);
@@ -223,80 +326,219 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
   if (!browser.asset_preview)
     return;
   const auto& image = *browser.asset_preview;
-  ImGui::Text("Complete asset: %d x %d pixels; %d bpp", image.width,
-              image.height, image.bpp);
+  const auto* active_source = SelectedSource(browser);
+  const std::string active_sym =
+      active_source ? EffectiveSymmetryMode(browser, *active_source)
+                    : std::string();
+
+  ImGui::Text("Complete asset: %d x %d pixels; %s", image.width, image.height,
+              image.is_rgba ? "RGBA + 3bpp"
+                            : (std::to_string(image.bpp) + " bpp").c_str());
+  if (!active_sym.empty()) {
+    ImGui::SameLine();
+    gui::StatusBadge(active_sym.c_str(), active_sym == "full"
+                                             ? gui::ButtonType::Info
+                                             : gui::ButtonType::Warning);
+  }
+  if (active_source && active_source->is_mcgfx_entry &&
+      active_source->resolved_source_sheet_path.empty() &&
+      active_source->preview_path.empty()) {
+    ImGui::TextDisabled(
+        "Source sheet unavailable on disk (%s); metadata & bbox nudge active.",
+        active_source->source_origin.c_str());
+  }
+
+  const float toggle_row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto fit_same_line = [&](float item_width) {
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+            item_width <=
+        toggle_row_right) {
+      ImGui::SameLine();
+    }
+  };
+  const auto checkbox_width = [](const char* label) {
+    return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+           ImGui::CalcTextSize(label, nullptr, true).x;
+  };
+  const auto button_width = [](const char* label) {
+    return ImGui::CalcTextSize(label, nullptr, true).x +
+           ImGui::GetStyle().FramePadding.x * 2.0f;
+  };
+
+  gui::AutoCheckbox("8x8 Grid", &browser.show_grid_8x8);
+  fit_same_line(checkbox_width("16x16 Grid"));
+  gui::AutoCheckbox("16x16 Grid", &browser.show_grid_16x16);
+  bool mirror_changed = false;
+  fit_same_line(checkbox_width("H-Mirror"));
+  mirror_changed |= gui::AutoCheckbox("H-Mirror", &browser.mirror_h_preview);
+  fit_same_line(checkbox_width("V-Mirror"));
+  mirror_changed |= gui::AutoCheckbox("V-Mirror", &browser.mirror_v_preview);
+  if (mirror_changed) {
+    const auto status = RebuildLivePreview(browser);
+    if (!status.ok())
+      browser.status = std::string(status.message());
+  }
+  if (!browser.asset_preview)
+    return;
+  const auto& active_image = *browser.asset_preview;
+
   ImGui::TextUnformatted(
       "Drag an 8-pixel rectangle, or select the whole asset.");
-  const float scale =
-      std::clamp(ImGui::GetContentRegionAvail().x / image.width, 1.f, 4.f);
-  ImGui::BeginChild("CatalogLogicalAsset",
-                    ImVec2(0, std::min(330.f, image.height * scale + 16)),
-                    ImGuiChildFlags_Borders,
-                    ImGuiWindowFlags_HorizontalScrollbar);
+  const float scale = std::clamp(
+      ImGui::GetContentRegionAvail().x / active_image.width, 1.f, 4.f);
+  ImGui::BeginChild(
+      "CatalogLogicalAsset",
+      ImVec2(0, std::min(330.f, active_image.height * scale + 16)),
+      ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
   const auto origin = ImGui::GetCursorScreenPos();
-  ImGui::InvisibleButton("Logical asset pixels",
-                         ImVec2(image.width * scale, image.height * scale));
+  ImGui::InvisibleButton(
+      "Logical asset pixels",
+      ImVec2(active_image.width * scale, active_image.height * scale));
   gui::AutoRegisterLastItem("canvas", "Logical asset pixels");
   auto* draw = ImGui::GetWindowDrawList();
   const CheckerPair checker = ThemeCheckerColors();
-  for (int y = 0; y < image.height; ++y) {
-    for (int x = 0; x < image.width;) {
-      const auto index = image.indexed_pixels[y * image.width + x];
-      const auto color_at = [&](int px) {
-        return index == 0
-                   ? ((px / 4 + y / 4) % 2 ? checker.light : checker.dark)
-                   : colors[index & 15];
-      };
-      const auto color = color_at(x);
-      int end = x + 1;
-      while (end < image.width &&
-             image.indexed_pixels[y * image.width + end] == index &&
-             color_at(end) == color)
-        ++end;
-      draw->PrimReserve(6, 4);
-      draw->PrimRect(ImVec2(origin.x + x * scale, origin.y + y * scale),
-                     ImVec2(origin.x + end * scale, origin.y + (y + 1) * scale),
-                     color);
-      x = end;
+  const size_t expected_rgba_bytes =
+      static_cast<size_t>(active_image.width) * active_image.height * 4;
+  const bool draw_rgba = active_image.is_rgba &&
+                         active_image.rgba_pixels.size() == expected_rgba_bytes;
+  if (draw_rgba) {
+    for (int y = 0; y < active_image.height; ++y) {
+      for (int x = 0; x < active_image.width;) {
+        const auto color_at = [&](int px) {
+          const size_t idx =
+              (static_cast<size_t>(y) * active_image.width + px) * 4;
+          const uint8_t alpha = active_image.rgba_pixels[idx + 3];
+          if (alpha < 128) {
+            return (px / 4 + y / 4) % 2 ? checker.light : checker.dark;
+          }
+          return IM_COL32(  // yaze-lint: allow-color
+              active_image.rgba_pixels[idx + 0],
+              active_image.rgba_pixels[idx + 1],
+              active_image.rgba_pixels[idx + 2], alpha);
+        };
+        const auto color = color_at(x);
+        int end = x + 1;
+        while (end < active_image.width && color_at(end) == color)
+          ++end;
+        draw->PrimReserve(6, 4);
+        draw->PrimRect(
+            ImVec2(origin.x + x * scale, origin.y + y * scale),
+            ImVec2(origin.x + end * scale, origin.y + (y + 1) * scale), color);
+        x = end;
+      }
+    }
+  } else {
+    for (int y = 0; y < active_image.height; ++y) {
+      for (int x = 0; x < active_image.width;) {
+        const auto index =
+            active_image.indexed_pixels[y * active_image.width + x];
+        const auto color_at = [&](int px) {
+          return index == 0
+                     ? ((px / 4 + y / 4) % 2 ? checker.light : checker.dark)
+                     : colors[index & 15];
+        };
+        const auto color = color_at(x);
+        int end = x + 1;
+        while (end < active_image.width &&
+               active_image.indexed_pixels[y * active_image.width + end] ==
+                   index &&
+               color_at(end) == color)
+          ++end;
+        draw->PrimReserve(6, 4);
+        draw->PrimRect(
+            ImVec2(origin.x + x * scale, origin.y + y * scale),
+            ImVec2(origin.x + end * scale, origin.y + (y + 1) * scale), color);
+        x = end;
+      }
+    }
+  }
+  if (browser.show_grid_8x8) {
+    ImVec4 grid8_rgba = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    grid8_rgba.w = 0.28f;
+    const ImU32 grid8_col = ImGui::GetColorU32(grid8_rgba);
+    const float max_x = origin.x + active_image.width * scale;
+    const float max_y = origin.y + active_image.height * scale;
+    for (int gx = 0; gx <= active_image.width; gx += 8) {
+      const float px = origin.x + gx * scale;
+      draw->AddRectFilled(ImVec2(px, origin.y), ImVec2(px + 1.0f, max_y),
+                          grid8_col);
+    }
+    for (int gy = 0; gy <= active_image.height; gy += 8) {
+      const float py = origin.y + gy * scale;
+      draw->AddRectFilled(ImVec2(origin.x, py), ImVec2(max_x, py + 1.0f),
+                          grid8_col);
+    }
+  }
+  if (browser.show_grid_16x16) {
+    ImVec4 grid16_rgba = gui::GetSelectedColor();
+    grid16_rgba.w = 0.65f;
+    const ImU32 grid16_col = ImGui::GetColorU32(grid16_rgba);
+    const float max_x = origin.x + active_image.width * scale;
+    const float max_y = origin.y + active_image.height * scale;
+    for (int gx = 0; gx <= active_image.width; gx += 16) {
+      const float px = origin.x + gx * scale;
+      draw->AddRectFilled(ImVec2(px, origin.y), ImVec2(px + 1.5f, max_y),
+                          grid16_col);
+    }
+    for (int gy = 0; gy <= active_image.height; gy += 16) {
+      const float py = origin.y + gy * scale;
+      draw->AddRectFilled(ImVec2(origin.x, py), ImVec2(max_x, py + 1.5f),
+                          grid16_col);
     }
   }
   if (ImGui::IsItemHovered()) {
     if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
             browser.show_hover_details_, ImGui::GetIO().KeyAlt)) {
       const auto mouse = ImGui::GetMousePos();
-      const int px =
-          std::clamp(int((mouse.x - origin.x) / scale), 0, image.width - 1);
-      const int py =
-          std::clamp(int((mouse.y - origin.y) / scale), 0, image.height - 1);
-      const uint8_t idx = image.indexed_pixels[py * image.width + px];
-      ImGui::SetTooltip("Tile (%d, %d) | Pixel (%d, %d) | Index %u", px / 8,
-                        py / 8, px, py, idx);
+      const int px = std::clamp(int((mouse.x - origin.x) / scale), 0,
+                                active_image.width - 1);
+      const int py = std::clamp(int((mouse.y - origin.y) / scale), 0,
+                                active_image.height - 1);
+      if (draw_rgba) {
+        const size_t idx =
+            (static_cast<size_t>(py) * active_image.width + px) * 4;
+        ImGui::SetTooltip("Tile (%d, %d) | Pixel (%d, %d) | RGBA (%u,%u,%u,%u)",
+                          px / 8, py / 8, px, py,
+                          active_image.rgba_pixels[idx + 0],
+                          active_image.rgba_pixels[idx + 1],
+                          active_image.rgba_pixels[idx + 2],
+                          active_image.rgba_pixels[idx + 3]);
+      } else {
+        const uint8_t idx =
+            active_image.indexed_pixels[py * active_image.width + px];
+        ImGui::SetTooltip("Tile (%d, %d) | Pixel (%d, %d) | Index %u", px / 8,
+                          py / 8, px, py, idx);
+      }
     }
     if (!ImGui::GetIO().KeyAlt &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       const auto mouse = ImGui::GetMousePos();
-      browser.art_drag_x = std::clamp(int((mouse.x - origin.x) / (8 * scale)),
-                                      0, image.width / 8 - 1);
-      browser.art_drag_y = std::clamp(int((mouse.y - origin.y) / (8 * scale)),
-                                      0, image.height / 8 - 1);
+      browser.art_drag_x =
+          std::clamp(int((mouse.x - origin.x) / (8 * scale)), 0,
+                     std::max(0, active_image.width / 8 - 1));
+      browser.art_drag_y =
+          std::clamp(int((mouse.y - origin.y) / (8 * scale)), 0,
+                     std::max(0, active_image.height / 8 - 1));
     }
   }
   const auto& selected = browser.art_selection;
   if (const auto* src = SelectedSource(browser)) {
     const std::string source_key =
         src->asset_id.empty() ? src->id : src->asset_id;
-    gui::BeginCatalogArtDragSource(browser.loaded_path.c_str(),
-                                   source_key.c_str(), selected.x, selected.y,
-                                   selected.width, selected.height, image.bpp,
-                                   &browser, src->title.c_str());
+    gui::BeginCatalogArtDragSource(
+        browser.loaded_path.c_str(), source_key.c_str(), selected.x, selected.y,
+        selected.width, selected.height, active_image.bpp, &browser,
+        src->title.c_str());
   }
   if (!ImGui::GetIO().KeyAlt && browser.art_drag_x >= 0 &&
-      ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      ImGui::IsMouseDown(ImGuiMouseButton_Left) && active_image.width >= 8 &&
+      active_image.height >= 8) {
     const auto mouse = ImGui::GetMousePos();
     const int x = std::clamp(int((mouse.x - origin.x) / (8 * scale)), 0,
-                             image.width / 8 - 1);
+                             active_image.width / 8 - 1);
     const int y = std::clamp(int((mouse.y - origin.y) / (8 * scale)), 0,
-                             image.height / 8 - 1);
+                             active_image.height / 8 - 1);
     const CatalogArtRect rectangle{std::min(x, browser.art_drag_x) * 8,
                                    std::min(y, browser.art_drag_y) * 8,
                                    (std::abs(x - browser.art_drag_x) + 1) * 8,
@@ -320,12 +562,12 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
         src->asset_id.empty() ? src->id : src->asset_id;
     const std::string drag_label = absl::StrFormat(
         ICON_MD_DRAG_INDICATOR " Drag %dx%d Crop (%dbpp)##CatalogCropDrag",
-        selected.width, selected.height, image.bpp);
+        selected.width, selected.height, active_image.bpp);
     ImGui::Button(drag_label.c_str());
-    gui::BeginCatalogArtDragSource(browser.loaded_path.c_str(),
-                                   source_key.c_str(), selected.x, selected.y,
-                                   selected.width, selected.height, image.bpp,
-                                   &browser, src->title.c_str());
+    gui::BeginCatalogArtDragSource(
+        browser.loaded_path.c_str(), source_key.c_str(), selected.x, selected.y,
+        selected.width, selected.height, active_image.bpp, &browser,
+        src->title.c_str());
     HOVER_HINT(
         "Drag onto Pixel Editor or Object Composite canvas (or Alt+Drag on "
         "preview)");
@@ -334,24 +576,44 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
         util::PngImage crop_png;
         crop_png.width = selected.width;
         crop_png.height = selected.height;
+        if (draw_rgba) {
+          crop_png.indexed = false;
+          crop_png.rgba.resize(static_cast<size_t>(selected.width) *
+                               selected.height * 4);
+          for (int py = 0; py < selected.height; ++py) {
+            for (int px = 0; px < selected.width; ++px) {
+              const size_t sidx =
+                  (static_cast<size_t>(selected.y + py) * active_image.width +
+                   selected.x + px) *
+                  4;
+              const size_t didx =
+                  (static_cast<size_t>(py) * selected.width + px) * 4;
+              std::copy_n(&active_image.rgba_pixels[sidx], 4,
+                          &crop_png.rgba[didx]);
+            }
+          }
+          return crop_png;
+        }
         crop_png.indexed = true;
         crop_png.indices.resize(static_cast<size_t>(selected.width) *
                                 selected.height);
         for (int py = 0; py < selected.height; ++py) {
           for (int px = 0; px < selected.width; ++px) {
             crop_png.indices[static_cast<size_t>(py) * selected.width + px] =
-                image.indexed_pixels[static_cast<size_t>(selected.y + py) *
-                                         image.width +
-                                     selected.x + px];
+                active_image
+                    .indexed_pixels[static_cast<size_t>(selected.y + py) *
+                                        active_image.width +
+                                    selected.x + px];
           }
         }
-        const size_t pal_count = static_cast<size_t>(1 << image.bpp);
+        const size_t pal_count = static_cast<size_t>(1 << active_image.bpp);
         crop_png.palette.resize(pal_count, {0, 0, 0, 255});
         if (!crop_png.palette.empty()) {
           crop_png.palette[0] = {0, 0, 0, 0};
         }
-        for (size_t i = 0; i < pal_count && i < image.palette.size(); ++i) {
-          const auto c = gfx::ConvertSnesToRgb(image.palette[i]);
+        for (size_t i = 0; i < pal_count && i < active_image.palette.size();
+             ++i) {
+          const auto c = gfx::ConvertSnesToRgb(active_image.palette[i]);
           crop_png.palette[i] = {static_cast<uint8_t>(c.red),
                                  static_cast<uint8_t>(c.green),
                                  static_cast<uint8_t>(c.blue),
@@ -359,29 +621,18 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
         }
         return crop_png;
       };
-      const auto same_line_if_fits = [](const char* btn_label) {
-        const float btn_w = ImGui::CalcTextSize(btn_label).x +
-                            ImGui::GetStyle().FramePadding.x * 2.0f;
-        const float right =
-            ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
-                btn_w <=
-            right) {
-          ImGui::SameLine();
-        }
-      };
       if (browser.open_png_in_image_import) {
-        same_line_if_fits("Quantize / Slice...");
+        fit_same_line(button_width("Quantize / Slice..."));
         if (gui::AutoButton("Quantize / Slice...")) {
           browser.open_png_in_image_import(build_crop_png(), src->title,
-                                           image.bpp);
+                                           active_image.bpp);
         }
         HOVER_HINT(
             "Open this catalog crop in Image Import to quantize to an active "
             "palette or slice into an Overworld V2 pack / Dungeon 0x6E "
             "object.");
       }
-      same_line_if_fits("Convert to 3bpp (Image Import)");
+      fit_same_line(button_width("Convert to 3bpp (Image Import)"));
       if (gui::AutoButton("Convert to 3bpp (Image Import)")) {
         if (browser.open_png_in_image_import) {
           browser.open_png_in_image_import(build_crop_png(),
@@ -399,13 +650,115 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       const std::string lower_path = ToLowerAscii(src->source_path);
       if (lower_path.size() >= 4 &&
           lower_path.compare(lower_path.size() - 4, 4, ".png") == 0) {
-        ImGui::SameLine();
+        fit_same_line(button_width("Open Source PNG"));
         if (gui::AutoButton("Open Source PNG")) {
           browser.open_file_in_image_import(src->source_path, src->title);
         }
       }
     }
   }
+
+  if (active_source && active_source->is_mcgfx_entry) {
+    ImGui::SeparatorText("Bbox Nudge (source sheet px)");
+    bool bbox_changed = false;
+    const int sheet_w =
+        browser.active_sheet_size ? browser.active_sheet_size->first : 65535;
+    const int sheet_h =
+        browser.active_sheet_size ? browser.active_sheet_size->second : 65535;
+    const auto draw_nudge_axis = [&](const char* input_label,
+                                     const char* axis_tag, int& value,
+                                     int min_val, int max_val) {
+      ImGui::SetNextItemWidth(gui::ScaledPx(90));
+      const bool typed = ImGui::InputInt(input_label, &value, 0, 0,
+                                         ImGuiInputTextFlags_EnterReturnsTrue);
+      gui::AutoRegisterLastItem("input", input_label);
+      bbox_changed |= typed;
+      for (const int step : {-8, -4, 4, 8}) {
+        const std::string btn_label = absl::StrFormat("%s%+d", axis_tag, step);
+        fit_same_line(button_width(btn_label.c_str()));
+        if (gui::AutoButton(btn_label.c_str())) {
+          value += step;
+          bbox_changed = true;
+        }
+      }
+      value = std::clamp(value, min_val, std::max(min_val, max_val));
+    };
+
+    draw_nudge_axis("X", "X", browser.nudge_bbox.x, 0,
+                    std::max(0, sheet_w - 4));
+    draw_nudge_axis("Y", "Y", browser.nudge_bbox.y, 0,
+                    std::max(0, sheet_h - 4));
+    draw_nudge_axis(
+        "W", "W", browser.nudge_bbox.width, 4,
+        std::min(2048, std::max(4, sheet_w - browser.nudge_bbox.x)));
+    draw_nudge_axis(
+        "H", "H", browser.nudge_bbox.height, 4,
+        std::min(2048, std::max(4, sheet_h - browser.nudge_bbox.y)));
+
+    if (bbox_changed) {
+      if (browser.active_sheet_size) {
+        browser.nudge_bbox.width =
+            std::clamp(browser.nudge_bbox.width, 4,
+                       std::max(4, sheet_w - browser.nudge_bbox.x));
+        browser.nudge_bbox.height =
+            std::clamp(browser.nudge_bbox.height, 4,
+                       std::max(4, sheet_h - browser.nudge_bbox.y));
+      }
+      const auto status = RebuildLivePreview(browser);
+      if (!status.ok())
+        browser.status = std::string(status.message());
+    }
+
+    const bool can_save = !active_source->catalog_file_path.empty() &&
+                          !active_source->catalog_entry_id.empty();
+    {
+      gui::DisabledScope save_disabled(!can_save);
+      if (gui::AutoButton("Save Bbox to Catalog")) {
+        const std::string save_sym =
+            EffectiveSymmetryMode(browser, *active_source);
+        const auto saved = SaveCatalogEntryBbox(
+            active_source->catalog_file_path, active_source->catalog_entry_id,
+            browser.nudge_bbox, save_sym);
+        if (!saved.ok()) {
+          browser.status = "Save bbox failed: " + std::string(saved.message());
+        } else {
+          if (auto* mut = MutableSelectedSource(browser)) {
+            if (mut->source_bbox != browser.nudge_bbox) {
+              mut->assembly_parts_json.clear();
+            }
+            mut->source_bbox = browser.nudge_bbox;
+            mut->pixel_width = browser.nudge_bbox.width;
+            mut->pixel_height = browser.nudge_bbox.height;
+            mut->symmetry_mode = save_sym;
+          }
+          InvalidateCatalogArtPayloadCache();
+          (void)RebuildLivePreview(browser);
+          browser.status = absl::StrFormat(
+              "Saved bbox [%d, %d, %d, %d] (%s) for %s.", browser.nudge_bbox.x,
+              browser.nudge_bbox.y, browser.nudge_bbox.width,
+              browser.nudge_bbox.height, save_sym,
+              active_source->catalog_entry_id);
+        }
+      }
+    }
+    fit_same_line(button_width("Reset Bbox"));
+    if (gui::AutoButton("Reset Bbox")) {
+      browser.nudge_bbox = active_source->source_bbox;
+      browser.mirror_h_preview =
+          (active_source->symmetry_mode == "mirror_h_half");
+      browser.mirror_v_preview =
+          (active_source->symmetry_mode == "mirror_v_half");
+      const auto status = RebuildLivePreview(browser);
+      if (!status.ok())
+        browser.status = std::string(status.message());
+    }
+    ImGui::Text("Active bbox [%d, %d, %d, %d] | Crop %d,%d: %d x %d px",
+                browser.nudge_bbox.x, browser.nudge_bbox.y,
+                browser.nudge_bbox.width, browser.nudge_bbox.height, selected.x,
+                selected.y, selected.width, selected.height);
+    return;
+  }
+
   int crop_x = selected.x / 8, crop_y = selected.y / 8;
   int crop_width = selected.width / 8, crop_height = selected.height / 8;
   const auto edit_crop = [](const char* label, int& value) {
@@ -423,10 +776,10 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
   crop_changed |= edit_crop("Crop width (tiles)", crop_width);
   crop_changed |= edit_crop("Crop height (tiles)", crop_height);
   if (crop_changed) {
-    crop_x = std::clamp(crop_x, 0, image.width / 8 - 1);
-    crop_y = std::clamp(crop_y, 0, image.height / 8 - 1);
-    crop_width = std::clamp(crop_width, 1, image.width / 8 - crop_x);
-    crop_height = std::clamp(crop_height, 1, image.height / 8 - crop_y);
+    crop_x = std::clamp(crop_x, 0, active_image.width / 8 - 1);
+    crop_y = std::clamp(crop_y, 0, active_image.height / 8 - 1);
+    crop_width = std::clamp(crop_width, 1, active_image.width / 8 - crop_x);
+    crop_height = std::clamp(crop_height, 1, active_image.height / 8 - crop_y);
     const CatalogArtRect rectangle{crop_x * 8, crop_y * 8, crop_width * 8,
                                    crop_height * 8};
     if (!SameRect(rectangle, browser.art_selection)) {
@@ -435,7 +788,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     }
   }
   if (gui::AutoButton("Select whole asset")) {
-    browser.art_selection = {0, 0, image.width, image.height};
+    browser.art_selection = {0, 0, active_image.width, active_image.height};
     CancelCatalogArtPreview(browser);
   }
   ImGui::SameLine();
@@ -569,11 +922,44 @@ void DrawProvenance(const CatalogSheetSource& source, bool show_hover_details,
     }
     gui::StatusBadge(source.status.c_str(), badge_type);
   }
+  if (!source.symmetry_mode.empty()) {
+    ImGui::SameLine();
+    gui::StatusBadge(source.symmetry_mode.c_str(),
+                     source.symmetry_mode == "full" ? gui::ButtonType::Info
+                                                    : gui::ButtonType::Warning);
+  }
+  if (!source.alignment_note.empty()) {
+    ImGui::SameLine();
+    const std::string badge_text =
+        source.alignment_note.size() <= 40
+            ? source.alignment_note
+            : source.alignment_note.substr(0, 37) + "...";
+    gui::StatusBadge(badge_text.c_str(), gui::ButtonType::Success);
+  }
   ImGui::TextWrapped("%s | %s | %s",
                      CatalogResourceKindName(source.resource_kind),
                      source.group.c_str(), source.category.c_str());
   ImGui::Text("Bit depth: %dbpp (%d color IDs)%s", source.bpp, 1 << source.bpp,
               source.resources_bound ? "" : " | unbound art");
+  if (source.is_mcgfx_entry) {
+    ImGui::Text("Source bbox: [%d, %d, %d, %d] | H-sym: %.3f | V-sym: %.3f",
+                source.source_bbox.x, source.source_bbox.y,
+                source.source_bbox.width, source.source_bbox.height,
+                source.h_sym, source.v_sym);
+    field("System", source.system);
+    field("Alignment note", source.alignment_note);
+    if (!source.alttp_target_classes.empty()) {
+      std::string joined;
+      for (size_t i = 0; i < source.alttp_target_classes.size(); ++i) {
+        if (i > 0)
+          joined += ", ";
+        joined += source.alttp_target_classes[i];
+      }
+      field("Target classes", joined);
+    }
+  } else {
+    field("Alignment note", source.alignment_note);
+  }
   field("Material", source.material);
   field("Game", source.game);
   field("Credit", source.credit);
@@ -658,12 +1044,22 @@ absl::Status LoadCatalogTileBrowser(CatalogTileBrowserState& browser,
   browser.palettes = std::move(palettes);
   browser.path = browser.loaded_path = filename;
   browser.pending.reset();
+  InvalidateCatalogArtPayloadCache();
   browser.palette =
       browser.sources.empty() || browser.sources[0].palette.empty() ? -1 : -3;
   ResetSourceSelection(browser, browser.sources.empty() ? -1 : 0);
-  browser.status = "Loaded " + std::to_string(browser.sources.size()) +
-                   " verified source pages.";
-  if (!loaded_palettes.ok() &&
+  const size_t mcgfx_count =
+      std::count_if(browser.sources.begin(), browser.sources.end(),
+                    [](const auto& s) { return s.is_mcgfx_entry; });
+  if (mcgfx_count > 0) {
+    browser.status = "Loaded " + std::to_string(browser.sources.size()) +
+                     " catalog entries (" + std::to_string(mcgfx_count) +
+                     " MCGFX).";
+  } else {
+    browser.status = "Loaded " + std::to_string(browser.sources.size()) +
+                     " verified source pages.";
+  }
+  if (!loaded_palettes.ok() && mcgfx_count == 0 &&
       std::none_of(browser.sources.begin(), browser.sources.end(),
                    [](const auto& source) { return !source.palette.empty(); }))
     browser.status += " Palette preview unavailable: " +
@@ -1056,6 +1452,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
           filter.palettes_only
               ? name + " palette (" + std::to_string(source.palette.size()) +
                     " colors)"
+          : source.is_mcgfx_entry
+              ? name + " [" +
+                    (source.category.empty() ? "mcgfx" : source.category) +
+                    ", " + std::to_string(source.pixel_width) + "x" +
+                    std::to_string(source.pixel_height) + "]"
               : name + " (" + std::to_string(source.bpp) + "bpp)";
       if (ImGui::Selectable(label.c_str(), selected)) {
         ResetSourceSelection(browser, static_cast<int>(i));
@@ -1253,6 +1654,12 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   }
   if (!destination_colors_available)
     return;
+  if (source.is_mcgfx_entry || source.indexed_pixels.size() != 4096) {
+    ImGui::TextDisabled(
+        "Page-local tile copy applies to 128x32 sheets; drag crop or use "
+        "Image Import for MCGFX entries.");
+    return;
+  }
   const bool show_page_copy = ImGui::CollapsingHeader(
       "Page-local tile copy", source.source_kind == "indexed-png"
                                   ? ImGuiTreeNodeFlags_None
@@ -1452,22 +1859,26 @@ absl::StatusOr<CatalogAssetPreview> ResolveCatalogArtPayload(
         "Load a catalog JSON file before dragging catalog art");
   }
 
-  static auto* cache_mutex = new std::mutex();
-  static std::string cached_path;
-  static std::vector<CatalogSheetSource> cached_sources;
+  std::error_code ec;
+  const auto ftime = std::filesystem::last_write_time(payload.catalog_path, ec);
+  const int64_t mtime = ec ? 0 : ftime.time_since_epoch().count();
 
   std::vector<CatalogSheetSource> sources;
   {
-    std::lock_guard<std::mutex> lock(*cache_mutex);
-    if (cached_path == payload.catalog_path && !cached_sources.empty()) {
-      sources = cached_sources;
+    std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+    auto& cache = SharedPayloadCache();
+    if (cache.path == payload.catalog_path && cache.mtime == mtime &&
+        !cache.sources.empty()) {
+      sources = cache.sources;
     }
   }
   if (sources.empty()) {
     ASSIGN_OR_RETURN(sources, LoadCatalogSheetSources(payload.catalog_path));
-    std::lock_guard<std::mutex> lock(*cache_mutex);
-    cached_path = payload.catalog_path;
-    cached_sources = sources;
+    std::lock_guard<std::mutex> lock(PayloadCacheMutex());
+    auto& cache = SharedPayloadCache();
+    cache.path = payload.catalog_path;
+    cache.mtime = mtime;
+    cache.sources = sources;
   }
   return AssembleCatalogAsset(sources, payload.source_id);
 }

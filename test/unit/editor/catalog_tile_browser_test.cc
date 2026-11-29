@@ -17,6 +17,8 @@
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+#include "nlohmann/json.hpp"
+#include "util/indexed_png.h"
 #include "zelda3/game_data.h"
 #include "zelda3/graphics_sheet_store.h"
 
@@ -80,6 +82,29 @@ class CatalogTileBrowserTest : public testing::Test {
     for (const auto& vertex : vertices)
       if (vertex.col == color)
         ++count;
+    ImGui::End();
+    ImGui::Render();
+    gfx::Arena::Get().ClearTextureQueue();
+    return count;
+  }
+  int DrawAndCountChildColor(std::string_view child_suffix, ImU32 color) {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(950, 1750), ImGuiCond_Always);
+    ImGui::Begin("Catalog browser host");
+    auto* window = ImGui::GetCurrentWindow();
+    DrawCatalogTileBrowser(browser_, state_, &undo_, "");
+    int count = 0;
+    for (auto* child : window->DC.ChildWindows) {
+      if (child && child->Name &&
+          std::string_view(child->Name).find(child_suffix) !=
+              std::string_view::npos) {
+        for (const auto& vertex : child->DrawList->VtxBuffer)
+          if (vertex.col == color)
+            ++count;
+      }
+    }
     ImGui::End();
     ImGui::Render();
     gfx::Arena::Get().ClearTextureQueue();
@@ -509,6 +534,141 @@ TEST_F(CatalogTileBrowserTest,
   ClickWidget("Convert to 3bpp (Image Import)");
   EXPECT_EQ(imported_bpp, 3);
   EXPECT_NE(imported_label.find("(3bpp)"), std::string::npos);
+}
+
+TEST_F(CatalogTileBrowserTest,
+       McgfxBrowserSupportsGridMirrorTogglesInteractiveNudgeAndSave) {
+  const auto temp_dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_mcgfx_browser_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(temp_dir);
+  struct DirCleanup {
+    std::filesystem::path dir;
+    ~DirCleanup() {
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+    }
+  } cleanup{temp_dir};
+
+  // 32x16 sheet: columns [0..7] red, [8..15] green, [16..23] blue, [24..31] yellow.
+  std::vector<uint8_t> rgba(32 * 16 * 4, 255);
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 32; ++x) {
+      const size_t idx = (static_cast<size_t>(y) * 32 + x) * 4;
+      if (x < 8) {
+        rgba[idx + 0] = 240;
+        rgba[idx + 1] = 20;
+        rgba[idx + 2] = 20;
+      } else if (x < 16) {
+        rgba[idx + 0] = 20;
+        rgba[idx + 1] = 220;
+        rgba[idx + 2] = 20;
+      } else if (x < 24) {
+        rgba[idx + 0] = 20;
+        rgba[idx + 1] = 40;
+        rgba[idx + 2] = 240;
+      } else {
+        rgba[idx + 0] = 240;
+        rgba[idx + 1] = 220;
+        rgba[idx + 2] = 20;
+      }
+    }
+  }
+  const auto png = util::EncodeRgbaPng(32, 16, rgba);
+  ASSERT_TRUE(png.ok()) << png.status();
+  {
+    std::ofstream png_out(temp_dir / "sheet.png", std::ios::binary);
+    png_out.write(reinterpret_cast<const char*>(png->data()),
+                  static_cast<std::streamsize>(png->size()));
+  }
+
+  const auto cat_path = (temp_dir / "dungeons_catalog.json").string();
+  nlohmann::ordered_json doc = {
+      {"schema_version", 1},
+      {"catalog_type", "dungeons"},
+      {"sheet_inventory", {{"sheet.png", {{"path", "sheet.png"}}}}},
+      {"objects",
+       {{{"id", "nudge_door"},
+         {"source_sheet", "sheet.png"},
+         {"category", "doors"},
+         {"name", "Nudgeable Door"},
+         {"bbox", {0, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "full"},
+         {"alignment_note", "Aligned 8px tile block"}}}}};
+  {
+    std::ofstream cat_out(cat_path, std::ios::binary);
+    cat_out << doc.dump(2) << "\n";
+  }
+
+  ASSERT_TRUE(LoadCatalogTileBrowser(browser_, cat_path).ok());
+  DrawAndCountColor(0);
+
+  ASSERT_TRUE(browser_.asset_preview.has_value());
+  EXPECT_TRUE(browser_.asset_preview->is_rgba);
+  EXPECT_EQ(browser_.nudge_bbox, (CatalogArtRect{0, 0, 16, 16}));
+  EXPECT_EQ(browser_.asset_preview->rgba_pixels[0], 240);  // red at x=0
+  EXPECT_EQ(browser_.asset_preview->rgba_pixels[15 * 4 + 1],
+            220);  // green at x=15
+
+  EXPECT_TRUE(HasWidget("8x8 Grid"));
+  EXPECT_TRUE(HasWidget("16x16 Grid"));
+  EXPECT_TRUE(HasWidget("H-Mirror"));
+  EXPECT_TRUE(HasWidget("V-Mirror"));
+  EXPECT_TRUE(HasWidget("X"));
+  EXPECT_TRUE(HasWidget("Y"));
+  EXPECT_TRUE(HasWidget("W"));
+  EXPECT_TRUE(HasWidget("H"));
+  EXPECT_TRUE(HasWidget("X+8"));
+  EXPECT_TRUE(HasWidget("W+4"));
+  EXPECT_TRUE(HasWidget("Save Bbox to Catalog"));
+
+  // Enable grids and confirm grid overlay vertices render.
+  ClickWidget("8x8 Grid");
+  ClickWidget("16x16 Grid");
+  EXPECT_TRUE(browser_.show_grid_8x8);
+  EXPECT_TRUE(browser_.show_grid_16x16);
+  EXPECT_GT(DrawAndCountChildColor("CatalogLogicalAsset",
+                                   IM_COL32(255, 255, 255, 72)),
+            0);
+  EXPECT_GT(DrawAndCountChildColor("CatalogLogicalAsset",
+                                   IM_COL32(82, 199, 255, 165)),
+            0);
+
+  // Nudge X by +8px: crop shifts to [8, 0, 16, 16] (green left, blue right).
+  ClickWidget("X+8");
+  EXPECT_EQ(browser_.nudge_bbox, (CatalogArtRect{8, 0, 16, 16}));
+  EXPECT_EQ(browser_.art_selection, (CatalogArtRect{0, 0, 16, 16}));
+  EXPECT_EQ(browser_.asset_preview->rgba_pixels[0 * 4 + 1], 220);   // green
+  EXPECT_EQ(browser_.asset_preview->rgba_pixels[15 * 4 + 2], 240);  // blue
+
+  // Nudge W by +4px then +4px -> 24px wide (up to sheet edge x=8+24=32).
+  ClickWidget("W+4");
+  EXPECT_EQ(browser_.nudge_bbox, (CatalogArtRect{8, 0, 20, 16}));
+  EXPECT_EQ(browser_.art_selection.width, 20);
+  ClickWidget("W+4");
+  EXPECT_EQ(browser_.nudge_bbox, (CatalogArtRect{8, 0, 24, 16}));
+  EXPECT_EQ(browser_.art_selection.width, 24);
+
+  // Toggle H-Mirror on: right edge x=23 becomes green (mirrored from x=0).
+  ClickWidget("H-Mirror");
+  EXPECT_TRUE(browser_.mirror_h_preview);
+  EXPECT_EQ(browser_.asset_preview->rgba_pixels[23 * 4 + 1], 220);
+  EXPECT_EQ(browser_.asset_preview->rgba_pixels[23 * 4 + 2], 20);
+
+  // Save updated bbox and symmetry_mode to catalog JSON and reload.
+  ClickWidget("Save Bbox to Catalog");
+  EXPECT_NE(browser_.status.find("Saved bbox [8, 0, 24, 16]"),
+            std::string::npos)
+      << browser_.status;
+
+  CatalogTileBrowserState reloaded;
+  ASSERT_TRUE(LoadCatalogTileBrowser(reloaded, cat_path).ok());
+  ASSERT_EQ(reloaded.sources.size(), 1u);
+  EXPECT_EQ(reloaded.sources[0].source_bbox, (CatalogArtRect{8, 0, 24, 16}));
+  EXPECT_EQ(reloaded.sources[0].symmetry_mode, "mirror_h_half");
 }
 }  // namespace
 }  // namespace yaze::editor
