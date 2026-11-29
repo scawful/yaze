@@ -48,6 +48,10 @@ if(EMSCRIPTEN)
   set(YAZE_AGENT_CORE_SOURCES
     cli/service/ai/ai_service.cc
     cli/service/planning/tile16_proposal_generator.cc
+    # The web app exports the _Z3ed* terminal functions (src/app/app.cmake), so
+    # the bridge must reach yaze.html through this library. afe21eff5 dropped
+    # it and the WASM link failed on the undefined exported symbols.
+    cli/wasm_terminal_bridge.cc
   )
   add_library(yaze_agent STATIC ${YAZE_AGENT_CORE_SOURCES})
   target_link_libraries(yaze_agent PUBLIC
