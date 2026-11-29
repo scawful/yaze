@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -4053,16 +4054,33 @@ class LoadOptionsDialogFrames {
   // Activates the dialog control with this label in the next frame. Returns
   // true when the dialog drew in that frame and the control took the press,
   // which leaves it the active item when the frame ends.
+  // The options sit in the "##RomLoadOptionsBody" child and the footer
+  // (Remember, Cancel, Continue/Apply) in the dialog itself, so the body is
+  // tried first and the dialog second.
   bool Press(const std::string& label, const std::string& scope = {}) {
     ImGuiWindow* window = ImGui::FindWindowByName(title_.c_str());
     if (window == nullptr) {
       return false;
     }
-    const ImGuiID id = scope.empty() ? window->GetID(label.c_str())
-                                     : ImHashStr(label.c_str(), 0,
-                                                 window->GetID(scope.c_str()));
-    ImGui::ActivateItemByID(id);
-    return Run() && GImGui->ActiveId == id;
+    std::vector<ImGuiWindow*> hosts;
+    for (ImGuiWindow* candidate : GImGui->Windows) {
+      if (candidate->ParentWindow == window &&
+          std::string_view(candidate->Name).find("##RomLoadOptionsBody") !=
+              std::string_view::npos) {
+        hosts.push_back(candidate);
+      }
+    }
+    hosts.push_back(window);
+    for (ImGuiWindow* host : hosts) {
+      const ImGuiID id = scope.empty() ? host->GetID(label.c_str())
+                                       : ImHashStr(label.c_str(), 0,
+                                                   host->GetID(scope.c_str()));
+      ImGui::ActivateItemByID(id);
+      if (Run() && GImGui->ActiveId == id) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Unlike ActivateItemByID, mouse input must hit the visible dialog instead

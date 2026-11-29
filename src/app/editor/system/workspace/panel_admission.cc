@@ -92,6 +92,11 @@ const std::vector<PanelAdmissionEntry> kFirstClassAllowlist = {
      "Operational queue, active locks, review pulse, and plan health checks "
      "for the active project."},
 
+    // Project
+    {"proposal.inbox",
+     "Proposal review queue with its revision preview; docked in the "
+     "workspace so a review keeps the editor beside it (078655f96)."},
+
     // Shell
     {"dashboard.main", "Editor picker shown at startup and on Ctrl+E."},
 
