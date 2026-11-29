@@ -300,6 +300,7 @@ class PixelEditorPanel : public WindowContent {
   void DrawWorkbenchToggles();
   void DrawNewGraphicModal();
   void DrawScratchContextBar();
+  void DrawReplacePageButton(uint64_t id);
   void DrawSymmetryGuide(int sheet_w, int sheet_h);
   void HandleCanvasShortcuts();
   bool IsEditingScratch() const;

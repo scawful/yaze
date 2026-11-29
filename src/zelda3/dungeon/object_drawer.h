@@ -387,6 +387,13 @@ class ObjectDrawer {
                              const gfx::TileInfo& tile_info, void* user_data);
 
   std::shared_ptr<const DungeonTilePatterns> ResolveActiveTilePatterns() const;
+  const DoorFramePatternSet* ResolveDoorFrames();
+  void StampDfr1Pattern(
+      gfx::BackgroundBuffer& target, const gfx::BackgroundBuffer* layout_bg,
+      int origin_x, int origin_y, int width, int height, int sample_dx,
+      int sample_dy, const std::vector<uint16_t>& words,
+      const RoomObject* trace_obj = nullptr,
+      RoomObject::LayerType trace_layer = RoomObject::LayerType::BG1);
   uint16_t ReadObjectDataWord(
       int pc_addr, const DungeonTilePatterns* patterns = nullptr) const;
 

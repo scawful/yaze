@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -28,6 +29,16 @@ struct RoomGraphicsContentTestAccess {
 
   static gfx::Bitmap& Sheet(RoomGraphicsContent& content, size_t index) {
     return content.sheet_previews_[index];
+  }
+
+  static void DrawPicker(RoomGraphicsContent& content,
+                         const zelda3::Room& room) {
+    content.DrawAssignmentPicker(room);
+  }
+
+  static const std::map<int, gfx::Bitmap>& PickerPreviews(
+      const RoomGraphicsContent& content) {
+    return content.picker_previews_;
   }
 };
 
@@ -469,6 +480,68 @@ TEST_F(RoomGraphicsContentTest,
   click("Try Kit");
   click("None (Room default)");
   EXPECT_EQ(cleared_room, 0);
+}
+
+TEST_F(RoomGraphicsContentTest,
+       DrawAssignmentPickerUsesDungeonWindowPixelsForOosgSheets) {
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* context = ImGui::CreateContext();
+  const absl::Cleanup restore = [&] {
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+    gui::WidgetIdRegistry::Instance().Clear();
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 1600);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  game_data_.palette_groups.dungeon_main.AddPalette(gfx::SnesPalette(
+      std::vector<gfx::SnesColor>(90, gfx::SnesColor(80, 96, 112))));
+
+  zelda3::GfxSheetWindowLayout win_layout;
+  win_layout.window_base = zelda3::kGfxSheetWindowDefaultBase;
+  win_layout.window_count = zelda3::kGfxSheetWindowDefaultCount;
+  win_layout.world_count = zelda3::kGfxSheetWindowDefaultWorldCount;
+  game_data_.gfx_sheet_window = win_layout;
+  const size_t dungeon_world =
+      static_cast<size_t>(zelda3::GfxSheetWindowWorld::kDungeon);
+  game_data_.window_graphics_buffers[dungeon_world].assign(
+      static_cast<size_t>(win_layout.window_count) * 0x1000u, 6);
+
+  DungeonRoomStore rooms(&rom_, &game_data_);
+  int selected_room = 0;
+  rooms[0].SetTileObjects({});
+  rooms[0].LoadRoomGraphics();
+  rooms[0].CopyRoomGraphicsToBuffer();
+  rooms[0].RenderRoomGraphics();
+
+  RoomGraphicsContent content(&selected_room, &rooms);
+  content.SetAssignmentCallback([](int, int, int) { return absl::OkStatus(); });
+
+  for (int pass = 0; pass < 3; ++pass) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(600, 1400), ImGuiCond_Always);
+    ImGui::Begin("PickerWindow", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    RoomGraphicsContentTestAccess::DrawPicker(content, rooms[0]);
+    for (ImGuiWindow* win : ImGui::GetCurrentContext()->Windows) {
+      if (win != nullptr && win->Name != nullptr &&
+          std::strstr(win->Name, "##RoomSheetPicker") != nullptr) {
+        // Scroll to bottom of the clipped sheet list so OOSG sheet 0xFE is rendered.
+        ImGui::SetScrollY(win, win->ScrollMax.y);
+      }
+    }
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  const auto& previews = RoomGraphicsContentTestAccess::PickerPreviews(content);
+  auto it = previews.find(0xFE);
+  ASSERT_NE(it, previews.end());
+  ASSERT_FALSE(it->second.vector().empty());
+  EXPECT_EQ(it->second.vector()[0], 6);
 }
 
 }  // namespace

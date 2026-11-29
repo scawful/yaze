@@ -87,6 +87,11 @@ inline void Flag<bool>::ParseValue(const std::string& text) {
   }
 }
 
+template <>
+inline void Flag<std::string>::ParseValue(const std::string& text) {
+  SetValue(text);
+}
+
 class FlagRegistry {
  public:
   // Registers a flag in the global registry.

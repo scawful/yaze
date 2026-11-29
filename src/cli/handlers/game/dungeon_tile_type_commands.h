@@ -25,7 +25,9 @@ class DungeonTileTypesCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-tile-types --room <hex> [--layer upper|lower|both] "
-           "[--type <hex>] [--no-rows] [--format <json|text>]";
+           "[--type <hex>] [--animated-frame <0|1|2>] "
+           "[--project-context <project.yaze>] [--no-project-wall-kits] "
+           "[--no-rows] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

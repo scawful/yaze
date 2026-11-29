@@ -22,6 +22,7 @@
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
+#include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
 #include "zelda3/gfx_sheet_storage.h"
@@ -29,6 +30,21 @@
 
 namespace yaze::editor {
 namespace {
+
+absl::Status CheckReservedTiles(uint64_t editable_tiles,
+                                const std::vector<uint8_t>& before,
+                                const std::vector<uint8_t>& after) {
+  if (editable_tiles == UINT64_MAX)
+    return absl::OkStatus();
+  for (size_t i = 0; i < after.size(); ++i) {
+    const size_t tile = (i / 1024) * 16 + (i % 128) / 8;
+    if (before[i] != after[i] && !(editable_tiles & (uint64_t{1} << tile)))
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Tile $%02X is reserved by the game. Keep its existing pixels.",
+          tile));
+  }
+  return absl::OkStatus();
+}
 
 std::array<uint16_t, 16> DefaultPalette(int bpp) {
   std::array<uint16_t, 16> palette;
@@ -274,6 +290,36 @@ GraphicsScratchView::SelectedBinding() const {
   return asset ? BindingFor(asset->id) : nullptr;
 }
 
+void GraphicsScratchView::DrawReservedTiles(uint64_t id, ImDrawList* draw,
+                                            ImVec2 origin, float zoom) const {
+  const auto* binding = BindingFor(id);
+  if (binding && binding->editable_tiles != UINT64_MAX) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const auto shade = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.surface.WithAlpha(0.6f)));
+    const auto stroke = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.text_secondary.WithAlpha(0.5f)));
+    for (int tile = 0; tile < 64; ++tile) {
+      if (binding->editable_tiles & (uint64_t{1} << tile))
+        continue;
+      ImVec2 tl(origin.x + (tile % 16) * 8 * zoom,
+                origin.y + (tile / 16) * 8 * zoom);
+      ImVec2 br(tl.x + 8 * zoom, tl.y + 8 * zoom);
+      draw->AddRectFilled(tl, br, shade);
+      draw->AddLine(tl, br, stroke);
+    }
+  }
+}
+
+bool GraphicsScratchView::CanEditPixel(uint64_t asset_id, int x, int y) const {
+  const auto* asset = AssetById(asset_id);
+  if (!asset || !asset->ContainsPixel(x, y))
+    return false;
+  const auto* binding = BindingFor(asset_id);
+  return !binding ||
+         (binding->editable_tiles & (uint64_t{1} << ((y / 8) * 16 + x / 8)));
+}
+
 bool GraphicsScratchView::IsColorAllowedForAsset(uint64_t asset_id,
                                                  int index) const {
   const auto* asset = AssetById(asset_id);
@@ -459,8 +505,8 @@ absl::Status GraphicsScratchView::PaintSelectedPixel(int x, int y,
   if (!asset) {
     return absl::FailedPreconditionError("No scratch asset selected");
   }
-  if (!asset->ContainsPixel(x, y)) {
-    return absl::OutOfRangeError("Pixel is outside the source tiles");
+  if (!CanEditPixel(asset->id, x, y)) {
+    return absl::OutOfRangeError("Pixel is outside the editable source tiles");
   }
   if (color_index < 0 || color_index >= (1 << asset->bpp)) {
     return absl::InvalidArgumentError("Color index exceeds asset bit depth");
@@ -697,6 +743,53 @@ absl::Status GraphicsScratchView::RenameSelected(const std::string& new_name) {
   return Record(std::move(before), asset->id);
 }
 
+absl::Status GraphicsScratchView::PickReplacementPage(uint64_t id) {
+  const auto path = util::FileDialogWrapper::ShowOpenFileDialog(
+      {{{"Indexed PNG or planar BIN", "png,bin"}}});
+  return path.empty() ? absl::OkStatus() : ReplaceCustomPage(id, path);
+}
+
+absl::Status GraphicsScratchView::ReplaceCustomPage(uint64_t id,
+                                                    const std::string& path) {
+  RETURN_IF_ERROR(PrepareCommand());
+  auto* asset = AssetById(id);
+  if (!asset || !BindingFor(asset->id) || pending_sync_)
+    return absl::FailedPreconditionError(
+        "Select a source-bound page and finish its sync first");
+  ASSIGN_OR_RETURN(const auto bytes, util::ReadBinaryFile(path));
+  std::vector<uint8_t> pixels;
+  if (absl::EndsWithIgnoreCase(path, ".png")) {
+    int width, height;
+    if (!util::ReadPngHeaderSize(bytes, width, height) || width != 128 ||
+        height != 32)
+      return absl::InvalidArgumentError(
+          "Use a 128 x 32 indexed PNG for one page");
+    ASSIGN_OR_RETURN(auto image, util::DecodePng(bytes));
+    if (!image.indexed)
+      return absl::InvalidArgumentError(
+          "Use an indexed PNG to retain the game's color numbers");
+    pixels = std::move(image.indices);
+  } else if (absl::EndsWithIgnoreCase(path, ".bin")) {
+    ASSIGN_OR_RETURN(auto image,
+                     DecodeScratchBin(bytes, asset->bpp, asset->name));
+    pixels = std::move(image.pixels);
+  } else {
+    return absl::InvalidArgumentError("Choose a .png or .bin page");
+  }
+  for (auto color : pixels) {
+    if (!IsColorAllowedForAsset(asset->id, color))
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Color index %d is outside this page's allowed palette", color));
+  }
+  RETURN_IF_ERROR(CheckReservedTiles(BindingFor(asset->id)->editable_tiles,
+                                     asset->pixels, pixels));
+  if (pixels == asset->pixels)
+    return absl::OkStatus();
+  auto before = library_;
+  asset->pixels = std::move(pixels);
+  return Record(std::move(before), asset->id);
+}
+
 absl::Status GraphicsScratchView::ImportBin(const std::string& path, int bpp,
                                             size_t offset,
                                             const gfx::SnesPalette& palette) {
@@ -816,6 +909,11 @@ absl::Status GraphicsScratchView::OpenCustomSheetPage(
   binding.asset_id = asset.id;
   binding.asset_label = asset.label;
   binding.page_label = page.label;
+  if (!page.graphics_owner.empty())
+    absl::StrAppend(&binding.page_label,
+                    " (graphics source: ", page.graphics_owner, ")");
+  binding.editable_tiles = page.editable_tiles;
+  binding.oosg_global_sheet = page.oosg_global_sheet;
   binding.page_hex = page.hex;
   binding.page_index = page_index;
   binding.page_count = asset.pages.size();
@@ -933,6 +1031,13 @@ absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
     return absl::FailedPreconditionError(
         "A repository sync command is already running");
   }
+  if (binding->editable_tiles != UINT64_MAX) {
+    ASSIGN_OR_RETURN(
+        const auto baseline,
+        DecodeScratchBin(asset->original_chunk, asset->bpp, asset->name));
+    RETURN_IF_ERROR(CheckReservedTiles(binding->editable_tiles, baseline.pixels,
+                                       asset->pixels));
+  }
   for (size_t i = 0; i < asset->pixels.size(); ++i) {
     if (!core::IsCustomGfxIndexAllowed(binding->allowed_index_mask,
                                        asset->pixels[i])) {
@@ -946,6 +1051,14 @@ absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
     }
   }
 
+  SpecPublishCallback finish_spec_update;
+  if (binding->oosg_global_sheet) {
+    if (!spec_publish_guard_)
+      return absl::FailedPreconditionError(
+          "Open the owning project to update this global graphics sheet");
+    ASSIGN_OR_RETURN(finish_spec_update,
+                     spec_publish_guard_(*binding->oosg_global_sheet));
+  }
   auto staged_or = graphics_scratch_storage::StageCustomBinUpdate(
       *asset, binding->bin_path, path_, export_validator_);
   if (!staged_or.ok()) {
@@ -955,6 +1068,7 @@ absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
   }
 
   PendingSyncState pending;
+  pending.finish_spec_update = std::move(finish_spec_update);
   pending.scratch_asset_id = asset->id;
   pending.asset_id = binding->asset_id;
   pending.page_index = binding->page_index;
@@ -1062,6 +1176,13 @@ absl::Status GraphicsScratchView::FinalizeSucceededSync() {
     return err;
   }
 
+  // The writer has already committed source files. A pin conflict must never
+  // roll back a successfully published sheet or discard the artist's draft.
+  absl::Status spec_status;
+  if (pending.finish_spec_update) {
+    spec_status =
+        pending.finish_spec_update(sync_task_.GetSnapshot().output_tail);
+  }
   if (pending.staged_bin.same_source && !pending.source_path.empty()) {
     published_chunks_[{pending.source_path, pending.source_offset,
                        pending.bpp}] = pending.staged_bin.published_chunk;
@@ -1096,6 +1217,13 @@ absl::Status GraphicsScratchView::FinalizeSucceededSync() {
   SetStatus(absl::OkStatus());
   if (on_custom_sheet_saved_) {
     on_custom_sheet_saved_(pending.asset_id, pending.page_index);
+  }
+  if (!spec_status.ok()) {
+    sync_error_ =
+        absl::StrCat("Sheet published, project graphics pin needs attention: ",
+                     spec_status.message());
+    SetStatus(absl::FailedPreconditionError(sync_error_));
+    return spec_status;
   }
   return absl::OkStatus();
 }
@@ -1220,6 +1348,9 @@ absl::Status GraphicsScratchView::SwapColorIds(
     if (!binding) {
       continue;
     }
+    RETURN_IF_ERROR(CheckReservedTiles(binding->editable_tiles,
+                                       AssetById(candidate.id)->pixels,
+                                       candidate.pixels));
     for (uint8_t pixel : candidate.pixels) {
       if (!core::IsCustomGfxIndexAllowed(binding->allowed_index_mask, pixel)) {
         return absl::FailedPreconditionError(absl::StrFormat(
@@ -1291,12 +1422,17 @@ void GraphicsScratchView::DrawCustomSheetControls(
                           static_cast<unsigned long long>(binding->page_offset),
                           binding->page_label.c_str());
     }
+    if (binding->editable_tiles != UINT64_MAX)
+      ImGui::TextDisabled("Shaded tiles are reserved by the game.");
     if (!binding->palette_label.empty()) {
       ImGui::TextDisabled("Palette: %s", binding->palette_label.c_str());
     }
     {
       gui::DisabledScope disabled_sync(
           stroke_.has_value() || snapshot.running || pending_sync_.has_value());
+      if (ImGui::Button("Replace page..."))
+        SetStatus(PickReplacementPage(asset.id));
+      ImGui::SameLine();
       if (ImGui::Button(ICON_MD_SYNC " Save & Sync to Repo")) {
         SetStatus(SaveAndSyncSelected());
       }
@@ -1451,6 +1587,7 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
       }
     }
   }
+  DrawReservedTiles(asset.id, draw, origin, zoom_);
   if (show_grid_8x8_) {
     const ImU32 grid8_col = IM_COL32(255, 255, 255, 45);
     for (int x = 8; x < 128; x += 8) {
@@ -1503,7 +1640,8 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
                               static_cast<unsigned>(pixel))));
         }
       }
-      if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && pixel != color_) {
+      if (CanEditPixel(asset.id, x, y) &&
+          ImGui::IsMouseDown(ImGuiMouseButton_Left) && pixel != color_) {
         if (!binding || core::IsCustomGfxIndexAllowed(
                             binding->allowed_index_mask, color_)) {
           if (!stroke_) {

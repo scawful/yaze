@@ -114,14 +114,6 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
   }
 }
 
-void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
-                             const project::YazeProject& project) {
-  zelda3::SyncCustomObjectSourceSlots(
-      manager, project.code_folder.empty()
-                   ? std::string{}
-                   : project.GetAbsolutePath(project.code_folder));
-}
-
 bool MatchesProjectCustomObjectShape(
     const zelda3::CustomObjectManager::State& lhs,
     const zelda3::CustomObjectManager::State& rhs) {
@@ -164,7 +156,11 @@ void EditorManager::RefreshCurrentProjectCustomObjectSlots() {
     manager.RestoreState(state);
   }
   SyncObject32RuntimeSlots(manager, current_project_, active_rom);
-  SyncSourceDeclaredSlots(manager, current_project_);
+  zelda3::SyncSourceDeclaredSlots(
+      manager,
+      current_project_.code_folder.empty()
+          ? ""
+          : current_project_.GetAbsolutePath(current_project_.code_folder));
 }
 
 void EditorManager::BindProjectContextToSession(
@@ -397,8 +393,12 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
         }
       }
       if (!can_preserve_source_counts && session->project_context.has_value()) {
-        SyncSourceDeclaredSlots(custom_object_manager,
-                                *session->project_context);
+        zelda3::SyncSourceDeclaredSlots(
+            custom_object_manager,
+            session->project_context->code_folder.empty()
+                ? ""
+                : session->project_context->GetAbsolutePath(
+                      session->project_context->code_folder));
       }
     } else {
       runtime_feature_flags_session_id_.reset();

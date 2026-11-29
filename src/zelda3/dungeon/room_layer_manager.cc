@@ -465,6 +465,39 @@ void RoomLayerManager::CompositeToOutput(Room& room,
     }
   }
 
+  // Bake DarkRoom (merge type 0x08, 50% brightness) into the output buffer's
+  // own pixel/palette data so software Bitmap::ToRgba() / PNG export match SDL.
+  if (current_merge_type_id_ == 0x08) {
+    auto darken_channel = [](uint8_t c) -> uint8_t {
+      return static_cast<uint8_t>((static_cast<uint16_t>(c) * 128u) / 255u);
+    };
+    if (true_color) {
+      auto& rgba = output.mutable_data();
+      for (int idx = 0; idx < kPixelCount; ++idx) {
+        const size_t base = static_cast<size_t>(idx) * 4;
+        rgba[base + 0] = darken_channel(rgba[base + 0]);
+        rgba[base + 1] = darken_channel(rgba[base + 1]);
+        rgba[base + 2] = darken_channel(rgba[base + 2]);
+      }
+    } else if (output.surface()) {
+      if (SDL_Palette* pal = platform::GetSurfacePalette(output.surface());
+          pal != nullptr && pal->ncolors > 0) {
+        std::vector<SDL_Color> darkened(256, {0, 0, 0, 0});
+        const int copy_count = std::min(pal->ncolors, 256);
+        for (int i = 0; i < copy_count; ++i) {
+          SDL_Color c = pal->colors[i];
+          if (i != 255) {
+            c.r = darken_channel(c.r);
+            c.g = darken_channel(c.g);
+            c.b = darken_channel(c.b);
+          }
+          darkened[i] = c;
+        }
+        output.SetPalette(darkened);
+      }
+    }
+  }
+
   // Sync pixel data to SDL surface for texture creation
   output.UpdateSurfacePixels();
 
@@ -474,16 +507,7 @@ void RoomLayerManager::CompositeToOutput(Room& room,
     // Color key on index 255 (unused in 90-color dungeon palette)
     platform::SetSurfaceColorKey(output.surface(), !true_color, 255);
     SDL_SetSurfaceBlendMode(output.surface(), SDL_BLENDMODE_BLEND);
-
-    // Apply DarkRoom effect if merge type is 0x08
-    // This simulates the SNES master brightness reduction for unlit rooms
-    if (current_merge_type_id_ == 0x08) {
-      // Apply color modulation to darken the output (50% brightness)
-      SDL_SetSurfaceColorMod(output.surface(), 128, 128, 128);
-    } else {
-      // Reset to full brightness for non-dark rooms
-      SDL_SetSurfaceColorMod(output.surface(), 255, 255, 255);
-    }
+    SDL_SetSurfaceColorMod(output.surface(), 255, 255, 255);
   }
 
   // Mark output as modified for texture update

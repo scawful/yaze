@@ -27,6 +27,7 @@
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/hex.h"
+#include "util/file_util.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
@@ -189,6 +190,8 @@ void DungeonWallKitStudioPanel::SyncProjectManifests(bool force) {
     return;
   }
   manifest_scanned_ = true;
+  if (code_folder != bound_code_folder_)
+    kit_palette_edit_.reset();
   bound_code_folder_ = code_folder;
   ClearKitGallery();
   discovered_manifests_.clear();
@@ -283,7 +286,9 @@ void DungeonWallKitStudioPanel::BuildGalleryItems() {
       item.label = asset.label.empty() ? asset.id : asset.label;
       item.asset_index = idx;
       if (project_wall_kit_resolver_.has_value()) {
-        item.kit_name = match_resolver_kit(asset.id);
+        item.kit_name = asset.wall_kit_name.empty()
+                            ? match_resolver_kit(asset.id)
+                            : asset.wall_kit_name;
         if (!item.kit_name.empty()) {
           item.profile_name =
               project_wall_kit_resolver_->ProfileNameForKit(item.kit_name);
@@ -424,6 +429,20 @@ void DungeonWallKitStudioPanel::PollBackgroundTask() {
         ok ? absl::StrFormat("%s succeeded.", cli_task_label_.c_str())
            : absl::StrFormat("%s failed (rc=%d): %s", cli_task_label_.c_str(),
                              snap.exit_code, detail.c_str());
+    if (kit_palette_edit_ && kit_palette_edit_->publishing) {
+      kit_palette_edit_->publishing = false;
+      edit_status_ = msg;
+      edit_status_is_error_ = !ok;
+      if (ok) {
+        kit_palette_edit_.reset();
+        ClearKitGallery();
+        if (auto resolver = zelda3::ProjectWallKitResolver::LoadFromCodeFolder(
+                bound_code_folder_);
+            resolver.ok()) {
+          project_wall_kit_resolver_ = std::move(*resolver);
+        }
+      }
+    }
     stage_status_ = msg;
     stage_status_is_error_ = !ok;
     pattern_status_ = msg;
@@ -3489,14 +3508,30 @@ void DungeonWallKitStudioPanel::DrawKitCard(zelda3::Room& room,
     }
     if (!asset_ptr->pages.empty()) {
       ImGui::SameLine();
-      if (ImGui::SmallButton("Edit Pg 1")) {
-        if (auto* bus = ContentRegistry::Context::event_bus()) {
-          bus->Publish(JumpToCustomSheetRequestEvent::Create(asset_ptr->id,
-                                                             size_t{0}, true));
+      if (ImGui::SmallButton("Edit graphics"))
+        ImGui::OpenPopup("Source pages");
+      if (ImGui::BeginPopup("Source pages")) {
+        for (size_t i = 0; i < asset_ptr->pages.size(); ++i) {
+          const auto& page = asset_ptr->pages[i];
+          std::string label = page.label;
+          if (!page.graphics_owner.empty() &&
+              page.graphics_owner != asset_ptr->wall_kit_name)
+            absl::StrAppend(&label, " (shared with ", page.graphics_owner, ")");
+          if (ImGui::MenuItem(label.c_str())) {
+            if (auto* bus = ContentRegistry::Context::event_bus())
+              bus->Publish(JumpToCustomSheetRequestEvent::Create(asset_ptr->id,
+                                                                 i, true));
+          }
         }
+        ImGui::EndPopup();
       }
     }
   }
+  if (asset_ptr != nullptr && !asset_ptr->wall_kit_name.empty() &&
+      asset_ptr->editable_palette) {
+    DrawKitPaletteEditor(*asset_ptr);
+  }
+
   if (manifest_.loaded() &&
       manifest_.kind() ==
           zelda3::DungeonStyleManifest::Kind::kWallProfileGroups &&
@@ -3688,6 +3723,161 @@ void DungeonWallKitStudioPanel::StopKitTryOn(zelda3::Room& room) {
   if (on_preview_changed_) {
     on_preview_changed_(room.id());
   }
+}
+
+absl::Status DungeonWallKitStudioPanel::BeginKitPaletteEdit(
+    const core::CustomGfxAsset& asset, const std::string& key) {
+  if (!custom_gfx_manifest_ || asset.wall_kit_name.empty() ||
+      !asset.editable_palette ||
+      (asset.editable_palette_keys &&
+       std::find(asset.editable_palette_keys->begin(),
+                 asset.editable_palette_keys->end(),
+                 key) == asset.editable_palette_keys->end())) {
+    return absl::FailedPreconditionError(
+        "This palette has no editable runtime row");
+  }
+  if (key != "primary" && !asset.companion_pals.contains(key)) {
+    return absl::NotFoundError("Unknown kit palette " + key);
+  }
+  core::CustomGfxPage page;
+  page.palette_key = key;
+  auto path =
+      core::ResolveCustomGfxPalettePath(*custom_gfx_manifest_, asset, page);
+  if (!path.ok())
+    return path.status();
+  auto words = core::LoadBgr555PaletteFile(*path);
+  if (!words.ok())
+    return words.status();
+  kit_palette_edit_ = KitPaletteEdit{asset.id, key, *words, *words};
+  edit_status_.clear();
+  return absl::OkStatus();
+}
+
+absl::Status DungeonWallKitStudioPanel::SaveKitPaletteEdit() {
+  if (!kit_palette_edit_ || cli_task_active_ || bound_code_folder_.empty()) {
+    return absl::FailedPreconditionError("No kit palette is ready to publish");
+  }
+  auto& edit = *kit_palette_edit_;
+  auto encode = [](const std::array<uint16_t, 16>& words) {
+    std::string value;
+    for (uint16_t word : words) {
+      if (!value.empty())
+        value += ',';
+      absl::StrAppendFormat(&value, "%04X", word);
+    }
+    return value;
+  };
+  const std::string cmd = absl::StrCat(
+      "python3 Scripts/Generate/sync_yaze_editable_art.py --import ",
+      ShellQuoteSingle(edit.asset_id), " --palette-key ",
+      ShellQuoteSingle(edit.key), " --palette-words ", encode(edit.colors),
+      " --expected-palette-words ", encode(edit.original));
+  absl::Status status =
+      cli_task_.Start(cmd, bound_code_folder_, {},
+                      BackgroundCommandLifetime::kContainedChildTree,
+                      BackgroundCommandShell::kNonLogin);
+  if (status.ok()) {
+    cli_task_active_ = true;
+    cli_task_reload_after_ = false;
+    cli_task_label_ = "Kit palette save";
+    edit.publishing = true;
+  }
+  return status;
+}
+
+void DungeonWallKitStudioPanel::DrawKitPaletteEditor(
+    const core::CustomGfxAsset& asset) {
+  if (ImGui::SmallButton("Edit kit colors"))
+    ImGui::OpenPopup("Kit palette rows");
+  std::string selected_key;
+  if (ImGui::BeginPopup("Kit palette rows")) {
+    auto draw_key = [&](const std::string& key, const std::string& path) {
+      if (path.empty())
+        return;
+      const bool writable =
+          !asset.editable_palette_keys ||
+          std::find(asset.editable_palette_keys->begin(),
+                    asset.editable_palette_keys->end(),
+                    key) != asset.editable_palette_keys->end();
+      auto label =
+          key + " (" + std::filesystem::path(path).filename().string() + ")";
+      if (ImGui::MenuItem(label.c_str(), nullptr, false,
+                          writable && !cli_task_active_))
+        selected_key = key;
+    };
+    draw_key("primary", asset.yaze_pal);
+    for (const auto& [key, path] : asset.companion_pals)
+      draw_key(key, path);
+    ImGui::EndPopup();
+  }
+  if (!selected_key.empty()) {
+    const auto status = BeginKitPaletteEdit(asset, selected_key);
+    if (status.ok())
+      ImGui::OpenPopup("Edit kit palette");
+    else {
+      edit_status_ = std::string(status.message());
+      edit_status_is_error_ = true;
+    }
+  }
+  if (!ImGui::BeginPopupModal("Edit kit palette", nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize))
+    return;
+  if (!kit_palette_edit_ || kit_palette_edit_->asset_id != asset.id) {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  auto& edit = *kit_palette_edit_;
+  ImGui::TextWrapped("%s / %s", asset.label.c_str(), edit.key.c_str());
+  if (!asset.wall_kit_palette_owner.empty())
+    ImGui::TextDisabled("Palette source: %s",
+                        asset.wall_kit_palette_owner.c_str());
+  {
+    gui::DisabledScope busy(edit.publishing);
+    for (int i = 1; i < 16; ++i) {
+      if (!core::IsCustomGfxIndexAllowed(asset, i))
+        continue;
+      ImGui::PushID(i);
+      ImVec4 color = gfx::SnesTo8bppColor(edit.colors[i]);
+      if (ImGui::ColorEdit3(absl::StrFormat("Color %d", i).c_str(), &color.x))
+        edit.colors[i] = gfx::SnesColor(color).snes();
+      ImGui::PopID();
+    }
+    if (ImGui::Button("Import .pal")) {
+      const std::string path = util::FileDialogWrapper::ShowOpenFileDialog(
+          {{{"SNES palette", "pal"}}});
+      if (!path.empty()) {
+        const auto words = core::LoadBgr555PaletteFile(path);
+        if (words.ok()) {
+          for (int i = 1; i < 16; ++i)
+            if (core::IsCustomGfxIndexAllowed(asset, i))
+              edit.colors[i] = (*words)[i];
+        } else {
+          edit_status_ = std::string(words.status().message());
+          edit_status_is_error_ = true;
+        }
+      }
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope clean(edit.colors == edit.original ||
+                               cli_task_active_);
+      if (ImGui::Button("Save kit palette")) {
+        const auto status = SaveKitPaletteEdit();
+        edit_status_ = status.ok() ? "Saving kit palette..."
+                                   : std::string(status.message());
+        edit_status_is_error_ = !status.ok();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+      kit_palette_edit_.reset();
+      ImGui::CloseCurrentPopup();
+    }
+  }
+  if (!edit_status_.empty())
+    ImGui::TextWrapped("%s", edit_status_.c_str());
+  ImGui::EndPopup();
 }
 
 void DungeonWallKitStudioPanel::DrawKitTryOnBanner(zelda3::Room& room) {

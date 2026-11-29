@@ -15,6 +15,7 @@
 #include "app/gfx/util/compression.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/game_data.h"
 #include "zelda3/palette_constants.h"
@@ -196,10 +197,34 @@ absl::StatusOr<std::vector<uint8_t>> DecodeLz2SheetFile(
   return pixels;
 }
 
+absl::StatusOr<std::vector<uint8_t>> DecodeRaw3bppSheetFile(
+    const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return absl::NotFoundError(
+        absl::StrFormat("Cannot open 3bpp sheet: %s", path.string()));
+  }
+  const std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)),
+                                 std::istreambuf_iterator<char>());
+  if (raw.size() < DungeonWallKitMetadata::kSheet3bppBytes) {
+    return absl::DataLossError(absl::StrFormat(
+        "3bpp sheet '%s' is truncated (%zu bytes)", path.string(), raw.size()));
+  }
+  auto pixels = gfx::SnesTo8bppSheet(
+      std::span<const uint8_t>(raw.data(),
+                               DungeonWallKitMetadata::kSheet3bppBytes),
+      3);
+  pixels.resize(DungeonWallKitMetadata::kSheet8bppBytes, 0);
+  return pixels;
+}
+
 absl::StatusOr<std::vector<uint8_t>> DecodeProjectSheetFile(
     const std::filesystem::path& path) {
   if (path.extension() == ".lz2") {
     return DecodeLz2SheetFile(path);
+  }
+  if (path.extension() == ".3bpp") {
+    return DecodeRaw3bppSheetFile(path);
   }
   return DecodeTextSheetGrid(path);
 }
@@ -614,6 +639,173 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     }
   }
 
+  if (HasNonNullField(kit_json, "sync_streams") &&
+      kit_json["sync_streams"].is_array()) {
+    for (const auto& stream_entry : kit_json["sync_streams"]) {
+      if (!stream_entry.is_object() ||
+          !HasNonNullField(stream_entry, "remap_from")) {
+        continue;
+      }
+      auto rf_or = ParseHexByteJson(stream_entry["remap_from"], "remap_from");
+      if (!rf_or.ok()) {
+        return rf_or.status();
+      }
+      std::string rel_path;
+      for (const char* key : {"stream_file", "source", "file"}) {
+        if (HasNonNullField(stream_entry, key) &&
+            stream_entry[key].is_string()) {
+          rel_path = stream_entry[key].get<std::string>();
+          break;
+        }
+      }
+      if (rel_path.empty()) {
+        continue;
+      }
+      auto code_path_or = ResolveSafeSubpath(code_folder_, rel_path);
+      if (!code_path_or.ok()) {
+        return code_path_or.status();
+      }
+      std::filesystem::path target_path = *code_path_or;
+      std::error_code ec;
+      if (!std::filesystem::is_regular_file(target_path, ec)) {
+        auto kit_rel_or = ResolveSafeSubpath(kits_dir_, rel_path);
+        if (kit_rel_or.ok() &&
+            std::filesystem::is_regular_file(*kit_rel_or, ec)) {
+          target_path = *kit_rel_or;
+        }
+      }
+      auto pixels_or = DecodeProjectSheetFile(target_path);
+      if (!pixels_or.ok()) {
+        return pixels_or.status();
+      }
+      assets->sheet_overrides[*rf_or] = std::move(*pixels_or);
+    }
+  }
+
+  if (HasNonNullField(kit_json, "door_frames") &&
+      kit_json["door_frames"].is_object()) {
+    const nlohmann::json* df_json = &kit_json["door_frames"];
+    nlohmann::json loaded_df;
+    for (const char* key : {"file", "json", "patterns_json"}) {
+      if (HasNonNullField(*df_json, key) && (*df_json)[key].is_string()) {
+        const std::string rel_path = (*df_json)[key].get<std::string>();
+        auto df_path_or = ResolveSafeSubpath(kits_dir_, rel_path);
+        if (!df_path_or.ok()) {
+          return df_path_or.status();
+        }
+        std::filesystem::path resolved = *df_path_or;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(resolved, ec)) {
+          auto code_rel_or = ResolveSafeSubpath(code_folder_, rel_path);
+          if (code_rel_or.ok()) {
+            resolved = *code_rel_or;
+          }
+        }
+        auto df_text_or = ReadTextFile(resolved);
+        if (!df_text_or.ok()) {
+          return df_text_or.status();
+        }
+        loaded_df = nlohmann::json::parse(*df_text_or, nullptr,
+                                          /*allow_exceptions=*/false);
+        if (loaded_df.is_discarded() || !loaded_df.is_object()) {
+          return absl::DataLossError(absl::StrFormat(
+              "Malformed door frames JSON: %s", resolved.string()));
+        }
+        df_json = &loaded_df;
+        break;
+      }
+    }
+
+    auto parse_word_array = [&](const nlohmann::json& arr, size_t expected,
+                                std::string_view label,
+                                std::vector<uint16_t>* out) -> absl::Status {
+      if (!arr.is_array() || arr.size() != expected) {
+        return absl::DataLossError(
+            absl::StrFormat("Door frame field '%s' must have %zu words in %s",
+                            label, expected, kit_path_or->string()));
+      }
+      out->clear();
+      out->reserve(expected);
+      for (const auto& item : arr) {
+        auto w_or = ParseHexWordJson(item, label);
+        if (!w_or.ok()) {
+          return w_or.status();
+        }
+        out->push_back(*w_or);
+      }
+      return absl::OkStatus();
+    };
+
+    DoorFramePatternSet patterns;
+    if (HasNonNullField(*df_json, "door_patterns") &&
+        (*df_json)["door_patterns"].is_object()) {
+      for (const auto& [off_str, words_json] :
+           (*df_json)["door_patterns"].items()) {
+        auto off_or = ParseHexWordJson(off_str, "door_patterns key");
+        if (!off_or.ok()) {
+          return off_or.status();
+        }
+        std::vector<uint16_t> words;
+        const absl::Status st = parse_word_array(
+            words_json, DungeonWallKitMetadata::kDoorPatternWords,
+            "door_patterns", &words);
+        if (!st.ok()) {
+          return st;
+        }
+        patterns.door_patterns[*off_or] = std::move(words);
+      }
+    }
+    if (HasNonNullField(*df_json, "south_fancy_exit")) {
+      const auto& face = (*df_json)["south_fancy_exit"];
+      if (!face.is_object() || !face.contains("stamp") ||
+          !face["stamp"].is_string() || !face.contains("size") ||
+          !face.contains("origin") || !df_json->contains("stamps") ||
+          !df_json->at("stamps").is_object())
+        return absl::DataLossError("Invalid south fancy exit stamp reference");
+      const auto& stamps = df_json->at("stamps");
+      const auto stamp = stamps.find(face["stamp"].get<std::string>());
+      const bool tall = face["size"] == nlohmann::json::array({10, 8});
+      const int height = tall ? 8 : 6;
+      if ((!tall && face["size"] != nlohmann::json::array({10, 6})) ||
+          face["origin"] != nlohmann::json::array({-3, 4 - height}) ||
+          stamp == stamps.end() || !stamp->is_object() ||
+          !stamp->contains("width") || stamp->at("width") != 10 ||
+          !stamp->contains("height") || stamp->at("height") != height ||
+          !stamp->contains("words"))
+        return absl::DataLossError(
+            "South fancy exit dimensions, origin or stamp do not match");
+      RETURN_IF_ERROR(parse_word_array(stamp->at("words"), 10 * height,
+                                       "south_fancy_exit",
+                                       &patterns.grand_exit_s));
+    } else if (HasNonNullField(*df_json, "grand_exit_s")) {
+      const auto& words = df_json->at("grand_exit_s");
+      RETURN_IF_ERROR(parse_word_array(words, words.size() == 80 ? 80 : 60,
+                                       "grand_exit_s", &patterns.grand_exit_s));
+    }
+    if (HasNonNullField(*df_json, "stair_up_n") &&
+        (*df_json)["stair_up_n"].is_array()) {
+      const absl::Status st = parse_word_array(
+          (*df_json)["stair_up_n"], DungeonWallKitMetadata::kStairPatternWords,
+          "stair_up_n", &patterns.stair_up_n);
+      if (!st.ok()) {
+        return st;
+      }
+    }
+    if (HasNonNullField(*df_json, "stair_down_n") &&
+        (*df_json)["stair_down_n"].is_array()) {
+      const absl::Status st =
+          parse_word_array((*df_json)["stair_down_n"],
+                           DungeonWallKitMetadata::kStairPatternWords,
+                           "stair_down_n", &patterns.stair_down_n);
+      if (!st.ok()) {
+        return st;
+      }
+    }
+    if (!patterns.empty()) {
+      assets->door_frames = std::move(patterns);
+    }
+  }
+
   const nlohmann::json* pal_json = nullptr;
   if (HasNonNullField(kit_json, "expanded_palette") &&
       kit_json["expanded_palette"].is_object()) {
@@ -762,6 +954,7 @@ ProjectWallKitResolver::BuildWallKitRoomProfile(
   out.class_words = assets.class_words;
   out.sheet_overrides = assets.sheet_overrides;
   out.sheet_window_remaps = assets.sheet_window_remaps;
+  out.door_frames = assets.door_frames;
 
   if (assets.palette_spec.has_value()) {
     const PaletteSpec& pal_spec = *assets.palette_spec;

@@ -335,6 +335,8 @@ void GraphicsEditor::EnsureScratchView() {
         dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
       }
     });
+    scratch_view_->SetSourceSpecUpdateGuard(
+        [this](uint16_t sheet) { return PrepareKitSourceUpdate(sheet); });
     scratch_view_->SetCustomSheetSavedCallback(
         [this](const std::string& asset_id, size_t page_index) {
           if (custom_preview_cache_) {
@@ -1433,6 +1435,75 @@ absl::Status GraphicsEditor::PrepareProjectSave() {
   // No source or dirty baseline is advanced by preflight.
   RollbackSaveTransaction();
   return absl::OkStatus();
+}
+
+absl::StatusOr<GraphicsScratchView::SpecPublishCallback>
+GraphicsEditor::PrepareKitSourceUpdate(uint16_t sheet) {
+  auto* owner = project();
+  auto* data = game_data();
+  if (!owner || !data || !data->gfx_sheet_source)
+    return absl::FailedPreconditionError(
+        "Open the project with its global graphics source bound");
+  if (state_.modified_sheets.contains(sheet))
+    return absl::FailedPreconditionError(
+        "Save the pending native edit to this global sheet first");
+  RETURN_IF_ERROR(data->gfx_sheet_source->CheckBinding(*owner));
+  RETURN_IF_ERROR(data->gfx_sheet_source->CheckDisk());
+  const auto path = owner->filepath;
+  const auto pin = owner->graphics_sheets.source_spec_sha1;
+  return [this, path, pin, sheet](const std::string& output) -> absl::Status {
+    auto* owner = project();
+    auto* data = game_data();
+    if (!owner || owner->filepath != path ||
+        owner->graphics_sheets.source_spec_sha1 != pin || !data ||
+        !data->gfx_sheet_source || state_.modified_sheets.contains(sheet))
+      return absl::FailedPreconditionError(
+          "The active project's global sheet binding changed during "
+          "publication");
+    const auto* old = data->gfx_sheet_source->FindSheet(sheet);
+    const auto old_pixels = old ? old->pixels : std::vector<uint8_t>{};
+    RETURN_IF_ERROR(
+        data->gfx_sheet_source->AcceptPublishedSpec(*owner, output));
+    const auto& after = owner->graphics_sheets.source_spec_sha1;
+    if (after == pin)
+      return absl::OkStatus();
+    auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+    if (manager && manager->GetCurrentProject()->filepath == path) {
+      manager->GetCurrentProject()->graphics_sheets.source_spec_sha1 = after;
+      if (auto* coordinator = manager->session_coordinator()) {
+        if (auto* session = coordinator->GetActiveRomSession();
+            session && session->project_context &&
+            session->project_context->filepath == path)
+          session->project_context->graphics_sheets.source_spec_sha1 = after;
+      }
+      manager->MarkCurrentProjectDirty();
+    }
+    const auto* updated = data->gfx_sheet_source->FindSheet(sheet);
+    if (updated && old_pixels != updated->pixels &&
+        data->sheet_store.HasSheet(sheet)) {
+      RETURN_IF_ERROR(data->sheet_store.WriteSheet(sheet, updated->pixels, 7));
+      RefreshArenaSheet(state_, sheet);
+    }
+    for (const auto& [key, row] : data->gfx_sheet_source->world_sheets()) {
+      if (key.second != sheet)
+        continue;
+      const size_t w = key.first;
+      if (w >= data->source_world_sheet_pixels.size())
+        continue;
+      data->source_world_sheet_pixels[w][sheet] = row.pixels;
+      if (w == static_cast<size_t>(zelda3::GfxSheetWindowWorld::kSpecialWorld))
+        data->special_world_sheet_pixels[sheet] = row.pixels;
+      if (const auto& window = data->gfx_sheet_window;
+          window && window->ContainsSheet(sheet)) {
+        const size_t offset = (sheet - window->window_base) * 0x1000u;
+        auto& buffer = data->window_graphics_buffers[w];
+        if (offset + row.pixels.size() <= buffer.size())
+          std::copy(row.pixels.begin(), row.pixels.end(),
+                    buffer.begin() + offset);
+      }
+    }
+    return absl::OkStatus();
+  };
 }
 
 absl::StatusOr<core::GfxSheetSource::Plan>

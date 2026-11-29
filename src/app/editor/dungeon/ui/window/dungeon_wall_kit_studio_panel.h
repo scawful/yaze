@@ -250,6 +250,19 @@ class DungeonWallKitStudioPanel : public WindowContent {
                                  KitGalleryEntry& entry);
   void ClearKitGallery();
   void DrawKitGallery(zelda3::Room& room);
+  void DrawKitPaletteEditor(const core::CustomGfxAsset& asset);
+  absl::Status BeginKitPaletteEdit(const core::CustomGfxAsset& asset,
+                                   const std::string& key);
+  absl::Status SaveKitPaletteEdit();
+
+  struct KitPaletteEdit {
+    std::string asset_id;
+    std::string key;
+    std::array<uint16_t, 16> original;
+    std::array<uint16_t, 16> colors;
+    bool publishing = false;
+  };
+  std::optional<KitPaletteEdit> kit_palette_edit_;
   void DrawKitCard(zelda3::Room& room, size_t item_index, float width);
   void DrawKitTryOnBanner(zelda3::Room& room);
   void DrawOverlayBadge(zelda3::Room& room);

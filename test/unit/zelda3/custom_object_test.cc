@@ -889,6 +889,9 @@ TEST(CustomObjectRuntimeTileWordTest, AppliesSpriteBodyPageMaskAfterZeroCheck) {
   EXPECT_EQ(CustomObjectRuntimeTileWord(0x32, 0x1D32), 0x1D32);
   EXPECT_EQ(CustomObjectRuntimeTileWord(0x54, 0x1D32), 0x1F32);
   EXPECT_EQ(CustomObjectRuntimeTileWord(0x54, 0x0000), 0x0000);
+  EXPECT_EQ(CustomObjectRuntimeTileWord(0x54, 0x1425, 1), 0x1725);
+  EXPECT_EQ(CustomObjectRuntimeTileWord(0x54, 0x3425, 2), 0x3425);
+  EXPECT_EQ(CustomObjectRuntimeTileWord(0x54, 0x1425, 3), 0x1425);
 }
 
 TEST_F(CustomObjectManagerTest, ManagerRejectsMalformedObject) {

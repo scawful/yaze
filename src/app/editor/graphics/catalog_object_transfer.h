@@ -9,15 +9,6 @@ namespace yaze::editor {
 
 class GraphicsEditorState;
 
-// A source-art crop in pixels. The selected, tile-aligned crop is placed at
-// the current object's pattern origin; no object or room is placed here.
-struct CatalogArtRect {
-  int x = 0;
-  int y = 0;
-  int width = 0;
-  int height = 0;
-};
-
 // Pure artwork staging. Actual object cells supply physical sheet/tile IDs and
 // H/V orientation. A smaller crop preserves the other pattern cells, including
 // aliases. Conflicting demands for one physical glyph are refused rather than

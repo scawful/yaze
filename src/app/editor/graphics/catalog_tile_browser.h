@@ -5,6 +5,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "app/editor/graphics/catalog_object_transfer.h"
@@ -49,6 +50,13 @@ struct CatalogTileBrowserState {
   int destination_sheet = -1;
   bool default_attempted = false;
   bool show_hover_details_ = false;
+  bool show_grid_8x8 = false;
+  bool show_grid_16x16 = false;
+  bool mirror_h_preview = false;
+  bool mirror_v_preview = false;
+  CatalogArtRect nudge_bbox;
+  std::string nudge_symmetry_mode;
+  std::optional<std::pair<int, int>> active_sheet_size;
   std::string asset_cache_id;
   std::optional<CatalogAssetPreview> asset_preview;
   CatalogArtRect art_selection;

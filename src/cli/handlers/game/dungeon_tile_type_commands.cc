@@ -12,7 +12,9 @@
 #include "rom/snes.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/game_tilemap_comparison.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/game_data.h"
@@ -113,6 +115,16 @@ absl::Status DungeonTileTypesCommandHandler::ValidateArgs(
           "--type must be a hex byte (e.g. 0x20)");
     }
   }
+  if (parser.GetString("animated-frame").has_value()) {
+    ASSIGN_OR_RETURN(const int frame, parser.GetInt("animated-frame"));
+    if (frame < 0 || frame >= 3) {
+      return absl::OutOfRangeError(absl::StrFormat(
+          "Invalid --animated-frame value %d (expected 0, 1, or 2)", frame));
+    }
+  } else if (parser.HasFlag("animated-frame")) {
+    return absl::InvalidArgumentError(
+        "--animated-frame requires an integer frame index (0, 1, or 2)");
+  }
   return absl::OkStatus();
 }
 
@@ -137,6 +149,11 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
       absl::AsciiStrToLower(parser.GetString("layer").value_or("both"));
   const bool rows = !parser.HasFlag("no-rows");
 
+  int animated_frame = 0;
+  if (parser.GetString("animated-frame").has_value()) {
+    ASSIGN_OR_RETURN(animated_frame, parser.GetInt("animated-frame"));
+  }
+
   // The maps come from the room's drawn tilemaps, so the room is rendered the
   // way dungeon-render and the game-state parity test render it.
   auto game_data_owner = std::make_unique<zelda3::GameData>();
@@ -144,6 +161,22 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
   RETURN_IF_ERROR(zelda3::LoadGameData(*rom, game_data));
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
   room.SetGameData(&game_data);
+  room.SetAnimatedFrame(animated_frame);
+  if (!parser.HasFlag("no-project-wall-kits") && project_ != nullptr &&
+      !project_->code_folder.empty()) {
+    ASSIGN_OR_RETURN(auto compiled_meta, zelda3::LoadWallKitMetadata(*rom));
+    if (!compiled_meta.has_value()) {
+      const auto code_folder = project_->GetAbsolutePath(project_->code_folder);
+      ASSIGN_OR_RETURN(
+          auto resolver,
+          zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
+      if (resolver.has_value() && resolver->HasRoom(room_id)) {
+        ASSIGN_OR_RETURN(auto fallback,
+                         resolver->ResolveForRoom(room_id, *rom));
+        room.SetProjectWallProfileFallback(std::move(fallback));
+      }
+    }
+  }
   room.LoadRoomGraphics();
   room.RenderRoomGraphics();
 

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,9 @@ struct CustomGfxPage {
   std::string hex;
   std::string palette_key = "primary";
   std::string label;
+  std::string graphics_owner;
+  uint64_t editable_tiles = UINT64_MAX;
+  std::optional<uint16_t> oosg_global_sheet;
 };
 
 // One tile slot in an assembled preview frame for a custom graphics asset.
@@ -61,6 +65,11 @@ struct CustomGfxAsset {
   std::map<std::string, std::string> companion_pals;
   std::string palette_label;
   bool editable_palette = false;
+  // Keys backed by a writable runtime row in a dungeon kit (primary or a
+  // companion key). Older manifests without this field retain their policy.
+  std::optional<std::vector<std::string>> editable_palette_keys;
+  std::string wall_kit_name;
+  std::string wall_kit_palette_owner;
   int bpp = 4;
   int sheet_width = 128;
   int sheet_height = 32;

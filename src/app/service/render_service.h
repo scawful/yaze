@@ -145,6 +145,9 @@ struct RenderRequest {
   // Optional caller-resolved expanded object/door catalog (including
   // project-source JSON fallbacks for uncompiled ROMs).
   const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr;
+  // Optional explicit wall-kit preview mode (e.g. kDisabled for --abyss-gbc
+  // when bypassing a dual-world Light-World kit).
+  std::optional<zelda3::Room::WallKitPreviewMode> wall_kit_preview_mode;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,

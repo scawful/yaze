@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -24,6 +25,16 @@ struct CatalogAssemblyCell {
   bool h = false, v = false;
 
   bool operator==(const CatalogAssemblyCell&) const = default;
+};
+
+// A source-art crop or bounding box in pixels.
+struct CatalogArtRect {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+
+  bool operator==(const CatalogArtRect&) const = default;
 };
 
 enum class CatalogResourceKind {
@@ -63,22 +74,39 @@ struct CatalogSheetSource {
   std::vector<core::AssociationLink> linked_sprites;
   std::vector<core::AssociationLink> linked_sheets;
   std::vector<std::string> planning_targets;
+  // MCGFX / GBC object catalog metadata & editable bounding-box provenance.
+  std::string symmetry_mode;
+  std::string alignment_note;
+  CatalogArtRect source_bbox;
+  std::string catalog_entry_id;
+  std::string catalog_file_path;
+  double h_sym = 0.0;
+  double v_sym = 0.0;
+  std::string system;
+  std::vector<std::string> alttp_target_classes;
+  bool is_mcgfx_entry = false;
+  std::string resolved_source_sheet_path;
+  std::string rebuild_spec_json;
+  std::string assembly_parts_json;
 };
 
-// Reads schema_version 1 references. Paths resolve relative to the catalog.
-// Sheet bytes and their local source ROM must match their recorded hashes.
-// Existing raw_path references retain their trusted, hash-checked source paths.
-// New source_kind "indexed-png" references require checked 128x32 pages inside
-// the catalog directory (or its explicit asset_root). Each page becomes one
-// source; asset_id and page identify its logical multi-page assembly. A page
-// binary_path must be 64 SNES planar tiles at the reference bpp that decode to
-// the page's indices. resources_bound must be false when present.
-// resource_kind ("overworld-tile", "dungeon-tile", "interior-tile",
-// "sprite-pose", "other-sheet") is explicit or derives from category.
-// Unrecognized fields are ignored. Entries without sheet payloads and
-// explicitly non-sheet references are skipped.
+// Reads schema_version 1 references and mcgfx_catalog v1 object catalogs
+// (single JSON file, index JSON, or a directory containing catalog JSONs).
+// For schema_version 1 references, paths resolve relative to the catalog and
+// hashes are verified strictly. For mcgfx_catalog v1 JSONs, entries resolve
+// source_sheet via sheet_inventory / source_roots / relative paths and
+// reconstruct previews using bbox + symmetry_mode (full, mirror_h_half,
+// mirror_v_half, subtile_8px) and optional rebuild_spec / assembly_parts.
 absl::StatusOr<std::vector<CatalogSheetSource>> LoadCatalogSheetSources(
     const std::string& filename);
+
+// Updates ONLY the matching entry's bbox and symmetry_mode (and tile_dims if
+// present and 8px-aligned) inside an mcgfx_catalog v1 JSON file while
+// preserving formatting, key ordering, and all other fields/entries.
+absl::Status SaveCatalogEntryBbox(const std::string& catalog_file_path,
+                                  const std::string& entry_id,
+                                  const CatalogArtRect& new_bbox,
+                                  const std::string& symmetry_mode);
 
 struct CatalogSourceFilter {
   std::optional<CatalogResourceKind> kind;
@@ -98,13 +126,34 @@ struct CatalogAssetPreview {
   int width = 0, height = 0, bpp = 3;
   std::vector<uint8_t> indexed_pixels;
   std::vector<uint16_t> palette;
+  bool is_rgba = false;
+  std::vector<uint8_t> rgba_pixels;
 };
 
 // Reconstructs the complete logical asset from page-local 8x8 cells, including
-// H/V flips. No page-local tile number is interpreted as a ROM tile ID.
+// H/V flips (or from source_sheet + bbox + symmetry_mode for MCGFX entries).
+// No page-local tile number is interpreted as a ROM tile ID.
 absl::StatusOr<CatalogAssetPreview> AssembleCatalogAsset(
     const std::vector<CatalogSheetSource>& sources,
     const std::string& asset_id);
+
+// Reconstructs a live preview from an MCGFX catalog source using an explicit
+// source-sheet bounding box and symmetry_mode (full, mirror_h_half,
+// mirror_v_half, subtile_8px). Rebuilds both crisp RGBA pixels and quantized
+// 3bpp indexed pixels.
+absl::StatusOr<CatalogAssetPreview> BuildMcgfxAssetPreview(
+    const CatalogSheetSource& source, const CatalogArtRect& bbox,
+    const std::string& symmetry_mode, bool use_assembly_parts = true);
+
+// Applies half-canvas horizontal (left->right) and/or vertical (top->bottom)
+// mirroring in place on both RGBA and indexed pixels of a preview image.
+void ApplyCatalogPreviewMirror(CatalogAssetPreview& preview, bool mirror_h,
+                               bool mirror_v);
+
+// Returns the decoded/header width and height of an MCGFX source sheet PNG if
+// resolved on disk, or std::nullopt when unavailable.
+std::optional<std::pair<int, int>> InspectMcgfxSourceSheetSize(
+    const CatalogSheetSource& source);
 
 struct CatalogTileTransferPlan {
   uint16_t sheet_id;

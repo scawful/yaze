@@ -900,6 +900,22 @@ class DungeonCanvasViewer {
            it->second.manager.IsLayerVisible(zelda3::LayerType::BG2_Objects);
   }
 
+  // Animated background tile preview playback and manual 0/1/2 scrubber.
+  bool animate_tiles() const { return animate_tiles_; }
+  void SetAnimateTiles(bool animate) {
+    if (animate_tiles_ != animate) {
+      animate_tiles_ = animate;
+      anim_timer_seconds_ = 0.0f;
+    }
+  }
+  int manual_anim_frame() const { return manual_anim_frame_; }
+  void SetAnimatedFramePreview(int frame) {
+    const int normalized = ((frame % 3) + 3) % 3;
+    animate_tiles_ = false;
+    anim_timer_seconds_ = 0.0f;
+    manual_anim_frame_ = normalized;
+  }
+
   // Layer blend mode controls
   void SetLayerBlendMode(int room_id, zelda3::LayerType layer,
                          zelda3::LayerBlendMode mode) {
@@ -1417,6 +1433,9 @@ class DungeonCanvasViewer {
       false;  // Show camera coordinates on hover (toggle via Debug menu)
   int layout_override_ = -1;  // -1 for no override
   int custom_grid_size_ = 8;
+  bool animate_tiles_ = false;
+  float anim_timer_seconds_ = 0.0f;
+  int manual_anim_frame_ = 0;
   ObjectRenderMode object_render_mode_ =
       ObjectRenderMode::Emulator;  // Default to emulator rendering
 

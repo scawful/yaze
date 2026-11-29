@@ -1004,7 +1004,7 @@ void ObjectTileEditorPanel::RenderTile8Atlas() {
       current_layout_.is_custom
           ? std::optional<int16_t>(current_layout_.object_id)
           : std::nullopt,
-      source_attributes_);
+      source_attributes_, current_layout_.custom_subtype);
   if (status.ok()) {
     if (tile8_atlas_bmp_.texture()) {
       tile8_atlas_bmp_.UpdateTexture();

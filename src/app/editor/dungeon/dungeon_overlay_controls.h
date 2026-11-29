@@ -35,6 +35,7 @@ GetDungeonOverlayControlSpecs();
 float DungeonLayerControlsWidth();
 void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
                               float height = 0.0f);
+void DrawDungeonAnimationControls(DungeonCanvasViewer& viewer);
 void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer);
 
 bool GetDungeonOverlayControlEnabled(const DungeonCanvasViewer& viewer,

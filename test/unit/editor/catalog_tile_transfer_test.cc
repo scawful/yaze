@@ -850,5 +850,309 @@ TEST_F(CatalogIndexedPageLoaderTest,
   EXPECT_EQ(first.planning_targets[0], "overworld:0x42");
 }
 
+class McgfxCatalogTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    directory_ =
+        std::filesystem::temp_directory_path() /
+        ("yaze_mcgfx_catalog_" +
+         std::to_string(
+             std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(directory_);
+
+    // Build a 32x32 RGBA test sheet:
+    //  - [0..7,   0..15]: red   (240, 20, 20, 255), with (1,1) magenta key
+    //  - [8..15,  0..15]: blue  (20, 40, 240, 255)
+    //  - [16..31, 0..7]:  green (20, 200, 40, 255)
+    //  - [16..31, 8..15]: yellow(240, 220, 20, 255)
+    //  - [8..15, 16..23]: white (240, 240, 240, 255) for subtile_center
+    std::vector<uint8_t> rgba(32 * 32 * 4, 0);
+    auto set_px = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b,
+                      uint8_t a) {
+      const size_t idx = (static_cast<size_t>(y) * 32 + x) * 4;
+      rgba[idx + 0] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = a;
+    };
+    for (int y = 0; y < 16; ++y) {
+      for (int x = 0; x < 8; ++x)
+        set_px(x, y, 240, 20, 20, 255);
+      for (int x = 8; x < 16; ++x)
+        set_px(x, y, 20, 40, 240, 255);
+    }
+    set_px(1, 1, 248, 0, 248, 255);  // MCGFX magenta transparency key
+    for (int y = 0; y < 8; ++y)
+      for (int x = 16; x < 32; ++x)
+        set_px(x, y, 20, 200, 40, 255);
+    for (int y = 8; y < 16; ++y)
+      for (int x = 16; x < 32; ++x)
+        set_px(x, y, 240, 220, 20, 255);
+    for (int y = 16; y < 24; ++y)
+      for (int x = 8; x < 16; ++x)
+        set_px(x, y, 240, 240, 240, 255);
+
+    auto png = util::EncodeRgbaPng(32, 32, rgba);
+    ASSERT_TRUE(png.ok()) << png.status();
+    std::ofstream out(directory_ / "sheet.png", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(png->data()),
+              static_cast<std::streamsize>(png->size()));
+  }
+
+  void TearDown() override {
+    std::error_code ec;
+    std::filesystem::remove_all(directory_, ec);
+  }
+
+  void WriteText(const std::string& name, const std::string& content) {
+    std::ofstream out(directory_ / name, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+  }
+
+  std::filesystem::path directory_;
+};
+
+TEST_F(McgfxCatalogTest, LoadsDirectoryAndReconstructsAllSymmetryModes) {
+  nlohmann::ordered_json dungeons_doc = {
+      {"schema_version", 1},
+      {"catalog_type", "dungeons"},
+      {"sheet_inventory", {{"sheet.png", {{"path", "sheet.png"}}}}},
+      {"objects",
+       {{{"id", "obj_full"},
+         {"source_sheet", "sheet.png"},
+         {"category", "walls"},
+         {"name", "Full Wall"},
+         {"bbox", {0, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "full"},
+         {"alignment_note", "Exact 16x16 crop"}},
+        {{"id", "obj_mirror_h"},
+         {"source_sheet", "sheet.png"},
+         {"category", "doors"},
+         {"name", "H-Mirrored Door"},
+         {"bbox", {0, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "mirror_h_half"},
+         {"alignment_note", "Left half mirrored horizontally"}},
+        {{"id", "obj_mirror_v"},
+         {"source_sheet", "sheet.png"},
+         {"category", "walls"},
+         {"name", "V-Mirrored Trim"},
+         {"bbox", {16, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "mirror_v_half"},
+         {"alignment_note", "Top half mirrored vertically"}},
+        {{"id", "obj_virtual"},
+         {"source_sheet",
+          "oracles-disasm:ages/tilesetMappings11+paletteData4f70"},
+         {"class", "wall_sets"},
+         {"name", "Virtual Disasm Wall"},
+         {"bbox", {0, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "full"},
+         {"alignment_note", "Virtual reference"}}}}};
+
+  nlohmann::ordered_json interiors_doc = {
+      {"schema", "oos.mcgfx_object_catalog.v1"},
+      {"domain", "interiors"},
+      {"sheet_inventory", {{"sheet.png", {{"path", "sheet.png"}}}}},
+      {"objects",
+       {{{"id", "obj_subtile"},
+         {"source_sheet", "sheet.png"},
+         {"category", "props"},
+         {"name", "Subtile Centered Pot"},
+         {"bbox", {0, 16, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "subtile_8px"},
+         {"alignment_note", "8x8 subtile centered in 16x16 canvas"},
+         {"rebuild_spec",
+          {{"bg_mode", "alpha"},
+           {"assembly", "subtile_center"},
+           {"subtile_box", {8, 16, 8, 8}}}}}}}};
+
+  // Auxiliary non-catalog JSON in the same directory must be skipped cleanly.
+  WriteText("color_theory.json", R"({"schema_version": 1, "cgram": []})");
+  WriteText("dungeons_catalog.json", dungeons_doc.dump(2) + "\n");
+  WriteText("interiors_catalog.json", interiors_doc.dump(2) + "\n");
+
+  const auto loaded = LoadCatalogSheetSources(directory_.string());
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_EQ(loaded->size(), 5u);
+
+  // Full mode keeps left red, right blue, and keys (1,1) magenta to alpha=0.
+  const auto full_art = AssembleCatalogAsset(*loaded, "obj_full");
+  ASSERT_TRUE(full_art.ok()) << full_art.status();
+  EXPECT_TRUE(full_art->is_rgba);
+  EXPECT_EQ(full_art->width, 16);
+  EXPECT_EQ(full_art->height, 16);
+  EXPECT_EQ(full_art->rgba_pixels[0], 240);
+  EXPECT_EQ(full_art->rgba_pixels[2], 20);
+  EXPECT_EQ(full_art->rgba_pixels[3], 255);
+  EXPECT_EQ(full_art->rgba_pixels[(1 * 16 + 1) * 4 + 3], 0);  // keyed magenta
+  EXPECT_EQ(full_art->rgba_pixels[15 * 4 + 0], 20);
+  EXPECT_EQ(full_art->rgba_pixels[15 * 4 + 2], 240);
+  EXPECT_EQ(full_art->indexed_pixels.size(), 256u);
+  EXPECT_EQ(full_art->indexed_pixels[1 * 16 + 1], 0);
+  EXPECT_GT(full_art->indexed_pixels[0], 0);
+
+  // mirror_h_half mirrors left red half onto right half.
+  const auto h_art = AssembleCatalogAsset(*loaded, "obj_mirror_h");
+  ASSERT_TRUE(h_art.ok()) << h_art.status();
+  EXPECT_EQ(h_art->width, 16);
+  EXPECT_EQ(h_art->height, 16);
+  EXPECT_EQ(h_art->rgba_pixels[15 * 4 + 0], 240);
+  EXPECT_EQ(h_art->rgba_pixels[15 * 4 + 2], 20);
+  EXPECT_EQ(h_art->rgba_pixels[(1 * 16 + 14) * 4 + 3], 0);  // mirrored magenta
+
+  // mirror_v_half mirrors top green half onto bottom half.
+  const auto v_art = AssembleCatalogAsset(*loaded, "obj_mirror_v");
+  ASSERT_TRUE(v_art.ok()) << v_art.status();
+  EXPECT_EQ(v_art->rgba_pixels[0 * 4 + 1], 200);
+  EXPECT_EQ(v_art->rgba_pixels[(15 * 16 + 0) * 4 + 1], 200);
+  EXPECT_EQ(v_art->rgba_pixels[(15 * 16 + 0) * 4 + 0], 20);
+
+  // subtile_8px centers [8, 16, 8, 8] white square at (4, 4) in 16x16.
+  const auto sub_art = AssembleCatalogAsset(*loaded, "obj_subtile");
+  ASSERT_TRUE(sub_art.ok()) << sub_art.status();
+  EXPECT_EQ(sub_art->width, 16);
+  EXPECT_EQ(sub_art->height, 16);
+  EXPECT_EQ(sub_art->rgba_pixels[0 * 4 + 3], 0);
+  EXPECT_EQ(sub_art->rgba_pixels[(4 * 16 + 4) * 4 + 0], 240);
+  EXPECT_EQ(sub_art->rgba_pixels[(4 * 16 + 4) * 4 + 3], 255);
+
+  // Virtual disasm entry loads with metadata & class->category fallback.
+  const auto virt_it =
+      std::find_if(loaded->begin(), loaded->end(),
+                   [](const auto& s) { return s.id == "obj_virtual"; });
+  ASSERT_NE(virt_it, loaded->end());
+  EXPECT_EQ(virt_it->category, "wall_sets");
+  const auto virt_art = AssembleCatalogAsset(*loaded, "obj_virtual");
+  ASSERT_TRUE(virt_art.ok()) << virt_art.status();
+  EXPECT_EQ(virt_art->width, 16);
+  EXPECT_EQ(virt_art->height, 16);
+}
+
+TEST_F(McgfxCatalogTest, SaveCatalogEntryBboxUpdatesOnlyTargetAndReloads) {
+  nlohmann::ordered_json doc = {
+      {"schema_version", 1},
+      {"catalog_type", "dungeons"},
+      {"sheet_inventory", {{"sheet.png", {{"path", "sheet.png"}}}}},
+      {"objects",
+       {{{"id", "target_obj"},
+         {"source_sheet", "sheet.png"},
+         {"category", "doors"},
+         {"name", "Target Door"},
+         {"bbox", {0, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "full"},
+         {"alignment_note", "Initial note"},
+         {"custom_extra", 42}},
+        {{"id", "sibling_obj"},
+         {"source_sheet", "sheet.png"},
+         {"category", "walls"},
+         {"name", "Sibling Wall"},
+         {"bbox", {16, 0, 16, 16}},
+         {"tile_dims", {2, 2}},
+         {"symmetry_mode", "full"},
+         {"alignment_note", "Untouched sibling"}}}}};
+  const auto cat_path = (directory_ / "dungeons_catalog.json").string();
+  WriteText("dungeons_catalog.json", doc.dump(2) + "\n");
+
+  const auto save_status = SaveCatalogEntryBbox(
+      cat_path, "target_obj", CatalogArtRect{8, 0, 24, 16}, "mirror_h_half");
+  ASSERT_TRUE(save_status.ok()) << save_status;
+
+  // Reject missing entry or invalid symmetry without corrupting the file.
+  EXPECT_EQ(
+      SaveCatalogEntryBbox(cat_path, "missing", {0, 0, 8, 8}, "full").code(),
+      absl::StatusCode::kNotFound);
+  EXPECT_EQ(SaveCatalogEntryBbox(cat_path, "target_obj", {0, 0, 8, 8}, "bogus")
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+
+  std::ifstream in(cat_path);
+  const auto saved_json = nlohmann::ordered_json::parse(in);
+  ASSERT_EQ(saved_json["objects"].size(), 2u);
+  const auto& updated = saved_json["objects"][0];
+  EXPECT_EQ(updated["bbox"], nlohmann::ordered_json::array({8, 0, 24, 16}));
+  EXPECT_EQ(updated["tile_dims"], nlohmann::ordered_json::array({3, 2}));
+  EXPECT_EQ(updated["symmetry_mode"], "mirror_h_half");
+  EXPECT_EQ(updated["alignment_note"], "Initial note");
+  EXPECT_EQ(updated["custom_extra"], 42);
+  // Preserves key order of the untouched object.
+  std::vector<std::string> keys;
+  for (auto it = updated.begin(); it != updated.end(); ++it)
+    keys.push_back(it.key());
+  EXPECT_EQ(keys.front(), "id");
+  EXPECT_EQ(keys.back(), "custom_extra");
+  EXPECT_EQ(saved_json["objects"][1]["bbox"],
+            nlohmann::ordered_json::array({16, 0, 16, 16}));
+
+  const auto reloaded = LoadCatalogSheetSources(cat_path);
+  ASSERT_TRUE(reloaded.ok()) << reloaded.status();
+  ASSERT_EQ(reloaded->size(), 2u);
+  EXPECT_EQ((*reloaded)[0].source_bbox, (CatalogArtRect{8, 0, 24, 16}));
+  EXPECT_EQ((*reloaded)[0].pixel_width, 24);
+  EXPECT_EQ((*reloaded)[0].pixel_height, 16);
+  EXPECT_EQ((*reloaded)[0].symmetry_mode, "mirror_h_half");
+  EXPECT_EQ((*reloaded)[0].catalog_entry_id, "target_obj");
+  EXPECT_FALSE((*reloaded)[0].catalog_file_path.empty());
+}
+
+TEST_F(McgfxCatalogTest, LoadsViaCatalogIndexFile) {
+  nlohmann::ordered_json sub_doc = {
+      {"schema_version", 1},
+      {"sheet_inventory", {{"sheet.png", {{"path", "sheet.png"}}}}},
+      {"objects",
+       {{{"id", "indexed_item"},
+         {"source_sheet", "sheet.png"},
+         {"category", "props"},
+         {"name", "Indexed Item"},
+         {"bbox", {0, 0, 8, 8}},
+         {"symmetry_mode", "full"}}}}};
+  WriteText("sub.json", sub_doc.dump(2) + "\n");
+  WriteText("index.json", R"({"catalogs": ["sub.json"]})");
+
+  const auto loaded =
+      LoadCatalogSheetSources((directory_ / "index.json").string());
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_EQ(loaded->size(), 1u);
+  EXPECT_EQ(loaded->front().id, "indexed_item");
+}
+
+TEST(McgfxCatalogOptInTest, OptInRealMcgfxCatalogLoadsAllEntriesAndAssembles) {
+  const char* catalog_path = std::getenv("YAZE_TEST_MCGFX_CATALOG");
+  if (catalog_path == nullptr || *catalog_path == '\0') {
+    GTEST_SKIP()
+        << "YAZE_TEST_MCGFX_CATALOG is unset; real MCGFX catalog integration "
+           "was not exercised";
+  }
+  const auto sources = LoadCatalogSheetSources(catalog_path);
+  ASSERT_TRUE(sources.ok()) << sources.status();
+  EXPECT_GE(sources->size(), 600u);
+  int resolved_sheets = 0;
+  for (const auto& source : *sources) {
+    EXPECT_TRUE(source.is_mcgfx_entry) << source.id;
+    EXPECT_FALSE(source.catalog_entry_id.empty());
+    EXPECT_FALSE(source.catalog_file_path.empty());
+    const auto preview = AssembleCatalogAsset(*sources, source.id);
+    ASSERT_TRUE(preview.ok()) << source.id << ": " << preview.status();
+    EXPECT_GT(preview->width, 0) << source.id;
+    EXPECT_GT(preview->height, 0) << source.id;
+    EXPECT_EQ(preview->bpp, 3) << source.id;
+    EXPECT_EQ(preview->indexed_pixels.size(),
+              static_cast<size_t>(preview->width) * preview->height)
+        << source.id;
+    if (!source.resolved_source_sheet_path.empty()) {
+      ++resolved_sheets;
+      EXPECT_TRUE(preview->is_rgba) << source.id;
+      EXPECT_EQ(preview->rgba_pixels.size(),
+                static_cast<size_t>(preview->width) * preview->height * 4)
+          << source.id;
+    }
+  }
+  EXPECT_GT(resolved_sheets, 500);
+}
+
 }  // namespace
 }  // namespace yaze::editor

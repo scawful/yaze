@@ -513,6 +513,11 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
 
   // Eon Abyss view: substitute the room's GBC style sheets and palette in
   // memory. A room with no style renders unchanged, as it does in the game.
+  // When a room binds a Light-World kit in compiled WallSel metadata (e.g.
+  // dual-world rooms 0x000/0x010 under $7EF3CA == $40), disable the compiled
+  // wall kit so Abyss renders cleanly without LW blockset/palette/streams,
+  // while keeping words-only Abyss WallSel profiles (sync_style == 0).
+  const Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
   const auto abyss_style = parser.GetString("abyss-style");
   const bool abyss_view =
       parser.HasFlag("abyss-gbc") || abyss_style.has_value();
@@ -526,12 +531,35 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     if (abyss_room_view.has_value()) {
       req.sheet_overrides = abyss_room_view->view.sheet_overrides;
       req.dungeon_palette_override = abyss_room_view->view.palette;
+      if (!try_kit.has_value()) {
+        ASSIGN_OR_RETURN(const auto compiled_meta,
+                         zelda3::LoadWallKitMetadata(active_rom));
+        if (compiled_meta.has_value()) {
+          ASSIGN_OR_RETURN(const auto compiled_profile,
+                           compiled_meta->ResolveRoom(active_rom, room_id));
+          if (compiled_profile.has_value()) {
+            const bool is_light_world_kit =
+                compiled_profile->sync_style != 0 ||
+                compiled_profile->blockset !=
+                    zelda3::DungeonWallKitMetadata::kNoOverride ||
+                compiled_profile->palette !=
+                    zelda3::DungeonWallKitMetadata::kNoOverride ||
+                !compiled_profile->sheet_overrides.empty() ||
+                !compiled_profile->sheet_window_remaps.empty() ||
+                !compiled_profile->expanded_palette_words.empty() ||
+                compiled_profile->door_frames.has_value();
+            if (is_light_world_kit) {
+              req.wall_kit_preview_mode =
+                  zelda3::Room::WallKitPreviewMode::kDisabled;
+            }
+          }
+        }
+      }
     }
   }
 
   std::string project_wall_profile_name;
   std::string project_wall_kit_name;
-  const Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
   std::optional<zelda3::ExpandedEntityCatalog> expanded_catalog;
   {
     const core::HackManifest* active_manifest =
