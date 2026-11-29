@@ -205,12 +205,13 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
         auto active = resolver->ResolveForRoom(room_id, *rom_);
         if (!active.ok() || !*active ||
             !(**active).class_words.contains(p.object_id) ||
-            (**active).class_words.at(p.object_id) != p.original) {
+            (**active).class_words.at(p.object_id).size() !=
+                p.original.size()) {
           p.binding_error =
-              "This class uses relocated character IDs. Edit its mapped sheet "
-              "in the Gallery.";
+              "The assigned profile has different class geometry.";
           return;
         }
+        p.original = (**active).class_words.at(p.object_id);
         for (int i = 0; i < static_cast<int>(p.original.size()); ++i) {
           p.tiles.cells.push_back(
               {shape.column_major ? i / shape.rows : i % shape.cols,
@@ -551,12 +552,10 @@ void DungeonWallKitStudioPanel::DrawAffectedRoom(zelda3::Room& room) {
         ImGui::NewLine();
     }
     ImGui::NewLine();
-  } else {
-    // Native words may also be referenced by other draw routines and room floors.
-    if (ImGui::InputInt("Preview room (hex)", &affected_room_id_, 1, 16,
-                        ImGuiInputTextFlags_CharsHexadecimal))
-      affected_preview_.reset();
   }
+  if (ImGui::InputInt("Preview room (hex)", &affected_room_id_, 1, 16,
+                      ImGuiInputTextFlags_CharsHexadecimal))
+    affected_preview_.reset();
   if (affected_room_id_ >= 0 && affected_room_id_ < rooms_->size()) {
     if (!affected_preview_) {
       auto preview = std::make_unique<zelda3::Room>(
@@ -566,8 +565,10 @@ void DungeonWallKitStudioPanel::DrawAffectedRoom(zelda3::Room& room) {
       if (preview_entrance_)
         preview->SetRenderEntranceBlockset(
             preview_entrance_(affected_room_id_));
-      ApplyPlacedWords(*preview, !p.room_copy || preview->id() == p.room_id,
-                       {});
+      const bool uses_source =
+          p.assigned_rooms.empty() || p.assigned_rooms.contains(preview->id());
+      const bool in_scope = !p.room_copy || preview->id() == p.room_id;
+      ApplyPlacedWords(*preview, uses_source && in_scope, {});
       affected_composite_.Retire();
       affected_preview_ = std::move(preview);
     }

@@ -52,7 +52,12 @@ def prepare(code, request):
             raise ValueError("Unexpected wall words source")
         words = json.loads((stage / words_path).read_bytes())
         original = [int(v.lstrip("$"), 16) for v in words["classes"][obj]]
-        if original != request["before"]:
+        kit = json.loads((gen.KITS_DIR / (profile["kit"] + ".kit.json")).read_bytes())
+        remap = {int(a, 16): int(b, 16) for a, b in (kit.get("char_map") or {}).items()}
+        def effective(word):
+            char = word & 0x3ff
+            return (word & 0xfc00) | remap.get(char, char)
+        if [effective(word) for word in original] != request["before"]:
             raise ValueError("Wall words changed since selecting the placement")
         new_words = request["after"]
         if len(new_words) != len(original) or any(not 0 <= w <= 65535 for w in new_words):
@@ -77,7 +82,6 @@ def prepare(code, request):
             name = f'{profile["name"]}_room_{room:03x}'
             if name in by_name:
                 raise ValueError("Room profile name already in use")
-            kit = json.loads((gen.KITS_DIR / (profile["kit"]+".kit.json")).read_bytes())
             if (kit.get("private_row") is not None or kit.get("palette") or
                     kit.get("share_row_kit") or kit.get("char_map") or not kit.get("sync_style")):
                 raise ValueError("Local copy requires a sync-style kit with header-owned blockset and palette")
@@ -97,7 +101,21 @@ def prepare(code, request):
             doc["groups"].append(dict(name=name,profile=name,rooms=[f"{room:03X}"]))
             write(config,dump(doc))
             words["profile"]=name
-        words["classes"][obj]=[f"${value:04X}" for value in new_words]
+        # Preserve each raw source character when it still draws the desired
+        # tile. For a changed tile, invert the same ten-bit map the game builds.
+        encoded = []
+        for old, desired in zip(original, new_words):
+            char = desired & 0x3ff
+            if effective(old) & 0x3ff == char:
+                source_char = old & 0x3ff
+            elif remap.get(char, char) == char:
+                source_char = char
+            else:
+                source_char = next((src for src in sorted(remap) if remap[src] == char), None)
+                if source_char is None:
+                    raise ValueError(f"Character ${char:03X} is unavailable in this kit's character map")
+            encoded.append(f"${(desired & 0xfc00) | source_char:04X}")
+        words["classes"][obj] = encoded
         write(words_path,dump(words))
         write(derived,gen.render())
         if request["local"]:
