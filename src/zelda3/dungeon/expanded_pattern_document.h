@@ -15,6 +15,8 @@ struct ExpandedPatternDocument {
       const Rom& rom, const std::filesystem::path& code, uint16_t id,
       uint8_t param, uint8_t flags);
   absl::StatusOr<std::map<uint32_t, uint16_t>> PreviewWordOverrides() const;
+  bool UsesAsset(const ExpandedEntityCatalog& catalog, uint16_t id,
+                 uint8_t param) const;
   bool uses_project_catalog() const { return source_catalog_ != nullptr; }
   absl::StatusOr<const ExpandedEntityCatalog*> PreviewCatalog() const;
   absl::StatusOr<std::vector<core::SourceArtifactUpdate>> Changes() const;

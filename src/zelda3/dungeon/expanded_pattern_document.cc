@@ -94,6 +94,15 @@ absl::StatusOr<ExpandedPatternDocument> ExpandedPatternDocument::Open(
   return doc;
 }
 
+bool ExpandedPatternDocument::UsesAsset(const ExpandedEntityCatalog& catalog,
+                                        uint16_t id, uint8_t param) const {
+  auto draw = catalog.ResolveObjectForDraw(id, param);
+  if (!draw.ok())
+    return false;
+  auto file = FindExpandedObjectAsset(catalog_before_, *draw, param);
+  return file.ok() && *file == grid.label;
+}
+
 absl::StatusOr<std::vector<uint16_t>> ExpandedPatternDocument::SourceWords()
     const {
   std::vector<uint16_t> words;

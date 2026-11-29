@@ -195,6 +195,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
     std::string title;
     std::string affected_rooms;
     std::set<int> assigned_rooms;
+    std::set<int> reference_rooms;
+    std::map<int, bool> reference_cache;
+    std::set<uint32_t> source_addresses;
+    int next_reference_room = -1;
     std::vector<uint8_t> collision;
     uint64_t collision_revision = 0;
     std::string role;
@@ -225,6 +229,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void ApplyPlacedWords(zelda3::Room& room, bool show_changes,
                         const std::map<uint32_t, uint16_t>& native_overrides);
   void DrawAffectedRoom(zelda3::Room& room);
+  bool RoomReferencesPlacedPattern(const zelda3::Room& room);
   int affected_room_id_ = -1;
   std::unique_ptr<zelda3::Room> affected_preview_;
   RoomCompositeOutput affected_composite_;

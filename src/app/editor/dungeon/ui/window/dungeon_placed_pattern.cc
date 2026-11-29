@@ -541,12 +541,106 @@ void DungeonWallKitStudioPanel::AcceptFrameChanges(
       RefreshPlacedPreview(*room);
 }
 
+bool DungeonWallKitStudioPanel::RoomReferencesPlacedPattern(
+    const zelda3::Room& room) {
+  auto& p = *placed_;
+  // Cache by native table lookup or expanded (id, parameter). Hundreds of
+  // rooms share the same object types and doorway faces.
+  auto cached = [&](int key, auto lookup) {
+    auto [it, inserted] = p.reference_cache.try_emplace(key, false);
+    if (inserted)
+      it->second = lookup();
+    return it->second;
+  };
+  auto intersects = [&](const auto& result) {
+    return result.ok() &&
+           std::any_of(result->cells.begin(), result->cells.end(),
+                       [&](const auto& cell) {
+                         return p.source_addresses.contains(cell.pc_address);
+                       });
+  };
+  if (p.expanded) {
+    const auto* catalog = room.expanded_catalog();
+    if (!catalog)
+      return false;
+    for (const auto& obj : room.GetTileObjects())
+      if (obj.is_expanded_ && cached((obj.expanded_id_ << 8) | obj.size_, [&] {
+            return p.expanded->UsesAsset(*catalog, obj.expanded_id_, obj.size_);
+          }))
+        return true;
+    return false;
+  }
+  for (auto floor : {room.floor1(), room.floor2()})
+    if (cached(0x10000 | floor, [&] {
+          return intersects(zelda3::ResolveRoomFloorTilePattern(rom_, floor));
+        }))
+      return true;
+  for (const auto& obj : room.GetTileObjects()) {
+    if (!obj.is_expanded_ && obj.id_ != 0xc4 && obj.id_ != 0xdb &&
+        cached(obj.id_, [&] {
+          return intersects(
+              zelda3::ResolveObjectTilePattern(rom_, obj.id_, nullptr));
+        }))
+      return true;
+  }
+  for (const auto& door : room.GetDoors()) {
+    int key = 0x20000 | (static_cast<int>(door.direction) << 8) |
+              static_cast<int>(door.type);
+    if (cached(key, [&] {
+          for (bool open : {false, true})
+            for (bool shutter : {false, true}) {
+              std::optional<uint16_t> offset;
+              if (intersects(zelda3::ResolvePlacedDoorTilePattern(
+                      rom_, door.direction, door.type, nullptr, open, shutter,
+                      &offset)))
+                return true;
+            }
+          return false;
+        }))
+      return true;
+  }
+  return false;
+}
+
 void DungeonWallKitStudioPanel::DrawAffectedRoom(zelda3::Room& room) {
-  const auto& p = *placed_;
+  auto& p = *placed_;
   if (!ImGui::TreeNode("Preview another room"))
     return;
-  if (!p.assigned_rooms.empty()) {
-    for (int id : p.assigned_rooms) {
+  if (!p.wall && !p.frame) {
+    if (ImGui::SmallButton("Find rooms referencing this source")) {
+      p.reference_rooms.clear();
+      p.reference_cache.clear();
+      p.source_addresses.clear();
+      for (const auto& cell : p.grid().cells)
+        p.source_addresses.insert(cell.pc_address);
+      p.next_reference_room = 0;
+    }
+    if (p.next_reference_room >= 0) {
+      const int end =
+          std::min(static_cast<int>(rooms_->size()), p.next_reference_room + 4);
+      while (p.next_reference_room < end) {
+        const int id = p.next_reference_room++;
+        const auto* loaded = rooms_->GetIfLoaded(id);
+        bool found = loaded
+                         ? RoomReferencesPlacedPattern(*loaded)
+                         : RoomReferencesPlacedPattern(zelda3::LoadRoomFromRom(
+                               rom_, id, previous_catalog_));
+        if (found)
+          p.reference_rooms.insert(id);
+      }
+      ImGui::Text("%zu rooms reference the pattern (%d/%zu checked)",
+                  p.reference_rooms.size(), p.next_reference_room,
+                  rooms_->size());
+    }
+    if (!p.expanded)
+      ImGui::TextWrapped(
+          "Native references include open and closed doors. A kit can replace "
+          "the native draw.");
+  }
+  const auto& choices =
+      p.assigned_rooms.empty() ? p.reference_rooms : p.assigned_rooms;
+  if (!choices.empty()) {
+    for (int id : choices) {
       if (id == room.id())
         continue;
       if (ImGui::SmallButton(absl::StrFormat("$%03X", id).c_str())) {
