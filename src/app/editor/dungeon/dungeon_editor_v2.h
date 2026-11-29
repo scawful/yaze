@@ -854,7 +854,7 @@ class DungeonEditorV2 : public Editor {
 
   // Two-phase undo capture: BeginUndoSnapshot saves state before mutation,
   // FinalizeUndoAction captures state after mutation and pushes the action.
-  absl::Status ApplyExpandedRoomPatch(zelda3::SplitRoomPatch patch,
+  absl::Status ApplyExpandedRoomPatch(int room, zelda3::SplitRoomPatch patch,
                                       std::string description);
   void BeginUndoSnapshot(int room_id);
   void FinalizeUndoAction(int room_id);

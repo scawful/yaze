@@ -1442,8 +1442,7 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     ImGui::TextDisabled(ICON_MD_INFO " Load a ROM to edit dungeon rooms.");
     return;
   }
-  if (room_matrix_content_ &&
-      zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+  if (room_matrix_content_ && zelda3::IsCompiledSplitTableRom(rom_->vector())) {
     room_matrix_content_->Draw(p_open);
     return;
   }

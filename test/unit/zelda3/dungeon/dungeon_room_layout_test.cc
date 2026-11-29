@@ -546,5 +546,94 @@ TEST(DungeonRoomLayoutTest, DungeonDoctorAcceptsOosrV2AndWarnsOnDefaultScope) {
   EXPECT_EQ(json.at("error_rooms"), 0);
 }
 
+// Staged authoring ROMs keep the vanilla `LDA long,X` loader operands. Asar's
+// OOSR v2 build replaces them with JSL dispatchers.
+void WriteStagedLoaderOperands(std::vector<uint8_t>& rom) {
+  rom[0xB5DC] = 0xBF;
+  Put24(rom, 0xB5DD, 0x228000);
+  rom[0xB5E7] = 0x22;
+  rom[0x874B] = 0xBF;
+  Put24(rom, 0x874C, 0x1F8000);
+  rom[0xB6CB] = 0xBF;
+  Put24(rom, 0xB6CC, 0x1F83C0);
+}
+
+TEST(DungeonRoomLayoutTest, StagedOosrV2IsAnAuthoringRomNotCompiledOutput) {
+  auto staged = MakeRom(2, 336);
+  WriteStagedLoaderOperands(staged);
+  EXPECT_TRUE(HasStagedSplitRoomLoaderOperands(staged));
+  EXPECT_FALSE(IsCompiledSplitTableRom(staged));
+
+  auto compiled = MakeRom(2, 336);
+  WriteStagedLoaderOperands(compiled);
+  // JSL OOSR2_LoadHeaderPtr in place of LDA $228000,X.
+  compiled[0xB5DC] = 0x22;
+  Put24(compiled, 0xB5DD, 0x6CA879);
+  EXPECT_FALSE(HasStagedSplitRoomLoaderOperands(compiled));
+  EXPECT_TRUE(IsCompiledSplitTableRom(compiled));
+
+  // v1 and vanilla ROMs are never compiled split-table output.
+  EXPECT_FALSE(IsCompiledSplitTableRom(MakeRom(1, 320)));
+  EXPECT_FALSE(IsCompiledSplitTableRom(std::vector<uint8_t>(kRomSize, 0)));
+}
+
+TEST(DungeonRoomLayoutTest, RoomHeaderSlotsFollowTheTableThatServesTheRoom) {
+  auto staged = MakeRom(2, 336);
+  WriteStagedLoaderOperands(staged);
+  auto low = ResolveRoomHeaderSlot(staged, 0x010);
+  ASSERT_TRUE(low.ok()) << low.status();
+  EXPECT_EQ(low->slot_pc, 0x110000u + 0x20u);
+  EXPECT_EQ(low->bank, 0x22);
+  auto split = ResolveRoomHeaderSlot(staged, 0x14B);
+  ASSERT_TRUE(split.ok()) << split.status();
+  EXPECT_EQ(split->slot_pc, 0x117E00u + 0x16u);
+  EXPECT_EQ(split->bank, 0x22);
+  EXPECT_FALSE(ResolveRoomHeaderSlot(staged, 0x150).ok());
+
+  // Compiled output has no table operand at $01:B5DD; the loader hard-codes
+  // $22:8000 for rooms below 0x140.
+  auto compiled = staged;
+  compiled[0xB5DC] = 0x22;
+  Put24(compiled, 0xB5DD, 0x6CA879);
+  auto compiled_low = ResolveRoomHeaderSlot(compiled, 0x010);
+  ASSERT_TRUE(compiled_low.ok()) << compiled_low.status();
+  EXPECT_EQ(compiled_low->slot_pc, 0x110000u + 0x20u);
+}
+
+TEST(DungeonRoomLayoutTest, StagedOosrV2RoomHeadersSaveInPlace) {
+  auto bytes = MakeRom(2, 336);
+  WriteStagedLoaderOperands(bytes);
+  Put16(bytes, 0x110000 + 2 * 0x10, 0x9200);
+  Put16(bytes, 0x117E00 + 2 * 0x0B, 0x9300);
+  bytes[SnesToPc(0x229200) + 1] = 0x05;  // palette
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  EXPECT_EQ(*ResolveRoomHeaderPc(rom.vector(), 0x010), SnesToPc(0x229200));
+  EXPECT_EQ(*ResolveRoomHeaderPc(rom.vector(), 0x14B), SnesToPc(0x229300));
+
+  Room low = LoadRoomHeaderFromRom(&rom, 0x010);
+  EXPECT_EQ(low.palette(), 0x05);
+  auto plan = low.PlanRoomHeaderSave();
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_FALSE(plan->direct_writes.empty());
+  EXPECT_EQ(plan->direct_writes.front().first, SnesToPc(0x229200));
+
+  Room split = LoadRoomHeaderFromRom(&rom, 0x14B);
+  auto split_plan = split.PlanRoomHeaderSave();
+  ASSERT_TRUE(split_plan.ok()) << split_plan.status();
+  EXPECT_EQ(split_plan->direct_writes.front().first, SnesToPc(0x229300));
+
+  auto compiled_bytes = bytes;
+  compiled_bytes[0xB5DC] = 0x22;
+  Put24(compiled_bytes, 0xB5DD, 0x6CA879);
+  Rom compiled;
+  ASSERT_TRUE(compiled.LoadFromData(compiled_bytes).ok());
+  Room compiled_room = LoadRoomHeaderFromRom(&compiled, 0x010);
+  EXPECT_THAT(
+      std::string(compiled_room.PlanRoomHeaderSave().status().message()),
+      HasSubstr("compiled headers are read-only"));
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

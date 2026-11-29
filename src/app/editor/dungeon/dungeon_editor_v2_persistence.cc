@@ -824,37 +824,16 @@ absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
   if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
-  ASSIGN_OR_RETURN(const auto table_snes,
-                   rom.ReadLong(zelda3::kRoomHeaderPointer));
-  ASSIGN_OR_RETURN(const auto bank,
-                   rom.ReadByte(zelda3::kRoomHeaderPointerBank));
-  const auto table_bank = (table_snes >> 16) & 0xFF;
-  if ((table_snes & 0xFFFF) < 0x8000 || table_bank == 0x7E ||
-      table_bank == 0x7F || table_bank == 0xFE || table_bank == 0xFF ||
-      bank == 0x7E || bank == 0x7F || bank == 0xFE || bank == 0xFF) {
-    return absl::FailedPreconditionError("Invalid room header pointer table");
-  }
-  const auto table_pc = SnesToPc(table_snes);
-  if (static_cast<uint64_t>(table_pc) + room_count * 2 > rom.size()) {
-    return absl::FailedPreconditionError(
-        "Room header pointer table is truncated");
-  }
-  ASSIGN_OR_RETURN(const auto header, rom.ReadWord(table_pc + room_id * 2));
-  const auto header_pc = SnesToPc((bank << 16) | header);
-  if (header < 0x8000 || static_cast<uint64_t>(header_pc) + 14 > rom.size()) {
-    return absl::FailedPreconditionError(
-        absl::StrFormat("Room %03X header pointer is invalid", room_id));
-  }
+  const auto& bytes = rom.vector();
+  ASSIGN_OR_RETURN(const auto header_pc,
+                   zelda3::ResolveRoomHeaderPc(bytes, room_id));
   for (int other_id = 0; other_id < room_count; ++other_id) {
     if (other_id == room_id)
       continue;
-    ASSIGN_OR_RETURN(const auto other_header,
-                     rom.ReadWord(table_pc + other_id * 2));
-    const auto other_pc = SnesToPc((bank << 16) | other_header);
-    if (other_header < 0x8000 ||
-        static_cast<uint64_t>(other_pc) + 14 > rom.size())
+    const auto other_pc = zelda3::ResolveRoomHeaderPc(bytes, other_id);
+    if (!other_pc.ok())
       continue;
-    if (header_pc < other_pc + 14 && other_pc < header_pc + 14) {
+    if (header_pc < *other_pc + 14 && *other_pc < header_pc + 14) {
       auto status = absl::FailedPreconditionError(absl::StrFormat(
           "Room %03X header overlaps room %03X; writing its room properties "
           "would also change that room. Undo or exclude the room property "
@@ -887,15 +866,11 @@ absl::Status DungeonEditorV2::Save() {
   // A sprite/item drag can first become dirty when the gesture is released.
   // Direct Save callers need the same post-finalization check as File > Save.
   RETURN_IF_ERROR(ValidateSaveScope());
-  // Split-room commands already updated the ROM buffer. The legacy
-  // serializers cannot address both pointer blocks on this format.
-  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+  // Compiled split-table ROMs route their loaders through JSL dispatchers
+  // that the legacy serializers cannot address. Staged authoring ROMs keep
+  // the vanilla loader operands and save through the normal path below.
+  if (zelda3::IsCompiledSplitTableRom(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::CheckSplitRoomAuthoringRom(*rom_));
-    if (HasPendingDungeonChanges() ||
-        gfx::PaletteManager::Get().HasUnsavedChanges(game_data_))
-      return absl::FailedPreconditionError(
-          "Split-table room Save cannot serialize pending dungeon or palette "
-          "model edits. Their drafts have been retained.");
     return absl::OkStatus();
   }
   const auto& flags = core::FeatureFlags::get().dungeon;
@@ -1165,21 +1140,9 @@ std::vector<std::pair<uint32_t, uint32_t>> DungeonEditorV2::CollectWriteRanges()
 
     // Header range
     if (flags.kSaveRoomHeaders && room.header_dirty()) {
-      if (zelda3::kRoomHeaderPointer + 2 < static_cast<int>(rom_data.size())) {
-        int header_ptr_table =
-            (rom_data[zelda3::kRoomHeaderPointer + 2] << 16) |
-            (rom_data[zelda3::kRoomHeaderPointer + 1] << 8) |
-            rom_data[zelda3::kRoomHeaderPointer];
-        header_ptr_table = yaze::SnesToPc(header_ptr_table);
-        int table_offset = header_ptr_table + (room_id * 2);
-
-        if (table_offset + 1 < static_cast<int>(rom_data.size())) {
-          int address = (rom_data[zelda3::kRoomHeaderPointerBank] << 16) |
-                        (rom_data[table_offset + 1] << 8) |
-                        rom_data[table_offset];
-          int header_location = yaze::SnesToPc(address);
-          ranges.emplace_back(header_location, header_location + 14);
-        }
+      if (auto header_pc = zelda3::ResolveRoomHeaderPc(rom_data, room_id);
+          header_pc.ok()) {
+        ranges.emplace_back(*header_pc, *header_pc + 14);
       }
       if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
           message_pc.ok()) {
@@ -1419,21 +1382,9 @@ absl::Status DungeonEditorV2::SaveRoomData(int room_id) {
 
     // 1. Validate Header Range
     if (flags.kSaveRoomHeaders && room.header_dirty()) {
-      if (zelda3::kRoomHeaderPointer + 2 < static_cast<int>(rom_data.size())) {
-        int header_ptr_table =
-            (rom_data[zelda3::kRoomHeaderPointer + 2] << 16) |
-            (rom_data[zelda3::kRoomHeaderPointer + 1] << 8) |
-            rom_data[zelda3::kRoomHeaderPointer];
-        header_ptr_table = yaze::SnesToPc(header_ptr_table);
-        int table_offset = header_ptr_table + (room_id * 2);
-
-        if (table_offset + 1 < static_cast<int>(rom_data.size())) {
-          int address = (rom_data[zelda3::kRoomHeaderPointerBank] << 16) |
-                        (rom_data[table_offset + 1] << 8) |
-                        rom_data[table_offset];
-          int header_location = yaze::SnesToPc(address);
-          ranges.emplace_back(header_location, header_location + 14);
-        }
+      if (auto header_pc = zelda3::ResolveRoomHeaderPc(rom_data, room_id);
+          header_pc.ok()) {
+        ranges.emplace_back(*header_pc, *header_pc + 14);
       }
       if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
           message_pc.ok()) {

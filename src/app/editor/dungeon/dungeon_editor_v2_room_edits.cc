@@ -66,12 +66,18 @@ class RoomMetadataAction final : public UndoAction {
 }  // namespace
 
 absl::Status DungeonEditorV2::ApplyExpandedRoomPatch(
-    zelda3::SplitRoomPatch patch, std::string description) {
-  auto apply = [this, owner = rom_,
+    int room, zelda3::SplitRoomPatch patch, std::string description) {
+  auto apply = [this, room, owner = rom_,
                 patch = std::move(patch)](bool undo) -> absl::Status {
     if (!owner || owner != rom_)
       return absl::FailedPreconditionError(
           "Room belongs to a different ROM session");
+    // Split commands write the ROM directly. On an authoring ROM the canvas
+    // may hold room models too; a later Save would overwrite these bytes with
+    // a stale model, so require the canvas edits to be saved first.
+    if (HasPendingRoomChanges())
+      return absl::FailedPreconditionError(
+          "Save or undo room edits before changing expanded rooms");
     if (const auto* project = dependencies_.project) {
       if (project->rom_metadata.write_policy ==
           project::RomWritePolicy::kReadOnly)
@@ -90,7 +96,12 @@ absl::Status DungeonEditorV2::ApplyExpandedRoomPatch(
             dependencies_.toast_manager));
       }
     }
-    return patch.Apply(*owner, undo);
+    RETURN_IF_ERROR(patch.Apply(*owner, undo));
+    if (auto* loaded = rooms_.GetIfLoaded(room)) {
+      loaded->LoadObjects();
+      loaded->MarkGraphicsDirty();
+    }
+    return absl::OkStatus();
   };
   RETURN_IF_ERROR(apply(false));
   undo_manager_.Push(std::make_unique<ExpandedRoomAction>(
@@ -115,7 +126,7 @@ absl::Status DungeonEditorV2::CreateExpandedRoom(int room) {
               absl::StrCat("Room already belongs to ", dungeon.name));
   }
   ASSIGN_OR_RETURN(auto patch, zelda3::PlanSplitRoomCreation(*rom_, room));
-  return ApplyExpandedRoomPatch(std::move(patch),
+  return ApplyExpandedRoomPatch(room, std::move(patch),
                                 absl::StrFormat("Create room $%03X", room));
 }
 
@@ -129,7 +140,8 @@ absl::Status DungeonEditorV2::PlaceExpandedRoomObject(
   ASSIGN_OR_RETURN(auto patch,
                    zelda3::PlanSplitRoomObjectPlacement(*rom_, room, object));
   return ApplyExpandedRoomPatch(
-      std::move(patch), absl::StrFormat("Place object in room $%03X", room));
+      room, std::move(patch),
+      absl::StrFormat("Place object in room $%03X", room));
 }
 
 absl::Status DungeonEditorV2::EditRoomMetadata(int room_id,

@@ -149,11 +149,7 @@ void SealPatch(SplitRoomPatch& patch, const Rom& rom) {
 bool HasStagedSplitRoomLoaders(const Rom& rom) {
   // Asar replaces these loads with JSL dispatchers. Only the staged form
   // exposes the authoring tables through their original loader operands.
-  const auto& b = rom.vector();
-  return b.size() > 0xB6CE && b[0xB5DC] == 0xBF &&
-         ReadLong(b, 0xB5DD) == 0x228000 && b[0xB5E7] == 0x22 &&
-         b[0x874B] == 0xBF && ReadLong(b, 0x874C) == 0x1F8000 &&
-         b[0xB6CB] == 0xBF && ReadLong(b, 0xB6CC) == 0x1F83C0;
+  return HasStagedSplitRoomLoaderOperands(rom.vector());
 }
 
 absl::Status CheckSplitRoomAuthoringRom(const Rom& rom) {

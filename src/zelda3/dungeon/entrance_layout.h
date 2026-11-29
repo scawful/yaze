@@ -166,7 +166,11 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
   const bool has_v2_descriptor = Oosr2RoomInspection::HasDescriptor(data);
   const bool inspect_v2 =
       access == EntranceLayoutAccess::kInspect && has_v2_descriptor;
-  if (has_v2_descriptor && access != EntranceLayoutAccess::kInspect) {
+  // A staged authoring ROM keeps the vanilla room loaders, so its entrance
+  // tables stay editable. Compiled v2 output is inspection-only.
+  const bool compiled_v2 =
+      has_v2_descriptor && !HasStagedSplitRoomLoaderOperands(data);
+  if (compiled_v2 && access != EntranceLayoutAccess::kInspect) {
     return absl::FailedPreconditionError(
         "Split-table expanded room layout requires explicit inspection mode "
         "for entrance reads");
@@ -232,7 +236,8 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
       if (!room_layout.ok())
         return room_layout.status();
       if (room_layout->is_expanded() &&
-          room_layout->version >= kExpandedRoomMetadataVersionV2) {
+          room_layout->version >= kExpandedRoomMetadataVersionV2 &&
+          !HasStagedSplitRoomLoaderOperands(data)) {
         return invalid(
             "split-table expanded rooms require inspection mode for entrance "
             "reads");
