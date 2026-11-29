@@ -3,16 +3,22 @@
 #include <algorithm>
 #include <fstream>
 #include <set>
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/registry/undo_action.h"
+#include "app/editor/session_types.h"
+#include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
+#include "core/source_artifact_publisher.h"
 #include "imgui/imgui.h"
+#include "util/file_util.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
+#include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/overworld_entrance_context.h"
 #include "zelda3/dungeon/room_collision.h"
@@ -20,6 +26,87 @@
 
 namespace yaze::editor {
 namespace {
+std::string CharacterClients(Rom& rom, const zelda3::Room& room,
+                             int character) {
+  const auto* game = room.game_data();
+  const int pal = room.ResolveDungeonPaletteId();
+  if (!game || pal < 0 ||
+      static_cast<size_t>(pal) >= game->palette_groups.dungeon_main.size())
+    return "Room palette unavailable";
+  auto colors = zelda3::BuildDungeonRenderPaletteGroupFromGameData(
+      game->palette_groups.dungeon_main[pal], game);
+  zelda3::ObjectDrawer drawer(&rom, room.id(), room.get_gfx_buffer().data());
+  bool override = false;
+  std::optional<zelda3::CompiledWallProfile> profile;
+  const auto status =
+      room.ResolveWallProfileOverrideForDraw(&override, &profile);
+  if (!status.ok())
+    return std::string(status.message());
+  if (override)
+    drawer.SetCompiledWallProfileOverride(profile);
+  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  drawer.SetTilePatternWordOverrides(&room.tile_pattern_word_overrides());
+  drawer.SetExpandedEntityCatalog(room.expanded_catalog());
+  drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512), layout1(512, 512),
+      layout2(512, 512);
+  for (auto* bg : {&bg1, &bg2}) {
+    bg->EnsureBitmapInitialized();
+    bg->bitmap().Fill(255);
+    bg->ClearBuffer();
+  }
+  layout1.buffer() = room.bg1_buffer().buffer();
+  layout2.buffer() = room.bg2_buffer().buffer();
+  auto draws_character = [&](const auto& writes) {
+    return std::any_of(writes.begin(), writes.end(), [&](const auto& write) {
+      return write.tile_id == character;
+    });
+  };
+  std::string report;
+  int errors = 0;
+  const auto& objects = room.GetTileObjects();
+  for (int pass = 0; pass < 3; ++pass)
+    for (size_t index = 0; index < objects.size(); ++index) {
+      auto obj = objects[index];
+      if (!zelda3::UsesRoomObjectStream(obj) ||
+          std::min<int>(obj.GetLayerValue(), 2) != pass)
+        continue;
+      obj.layer_ = zelda3::MapRoomObjectListIndexToDrawLayer(pass);
+      std::vector<zelda3::ObjectDrawer::TileTrace> writes;
+      drawer.SetTraceCollector(&writes, false);
+      auto draw = drawer.DrawObject(obj, bg1, bg2, colors,
+                                    room.GetDungeonState(), &layout1, &layout2);
+      drawer.ClearTraceCollector();
+      if (!draw.ok())
+        ++errors;
+      if (draws_character(writes)) {
+        const char* kind =
+            obj.is_expanded_                                    ? "expanded"
+            : zelda3::HasActiveCustomObjectOverride(obj)        ? "custom"
+            : profile && profile->class_words.contains(obj.id_) ? "kit class"
+                                                                : "native";
+        report += absl::StrFormat("%s $%03X · #%d (%d,%d)\n", kind,
+                                  obj.is_expanded_ ? obj.expanded_id_ : obj.id_,
+                                  index, obj.x_, obj.y_);
+      }
+    }
+  const auto& doors = room.GetDoors();
+  for (size_t i = 0; i < doors.size(); ++i) {
+    const auto& d = doors[i];
+    if (draws_character(drawer.TraceDoorTiles({d.type, d.direction, d.position},
+                                              i, room.GetDungeonState())))
+      report += absl::StrFormat("door #%d · %s\n", i,
+                                zelda3::GetDoorTypeName(d.type));
+  }
+  gfx::Arena::Get().RetireBitmap(bg1.bitmap());
+  gfx::Arena::Get().RetireBitmap(bg2.bitmap());
+  if (report.empty())
+    report = "No matching placed-object or door writes in this view.\n";
+  if (errors)
+    report += absl::StrFormat("%d object draws could not be replayed.", errors);
+  return report;
+}
+
 class PatternWordAction final : public UndoAction {
  public:
   PatternWordAction(std::function<absl::Status(uint16_t)> write,
@@ -747,7 +834,10 @@ nlohmann::json DungeonWallKitStudioPanel::PlacedGraphics(
           {"selection", origin},
           {"placement_maps", maps},
           {"table_checked", placed_->entrance_maps_loaded},
-          {"controller_proof", "unverified"},
+          {"native_observation", placed_->native_review},
+          {"controller_proof", placed_->native_review.is_object()
+                                   ? "see_native_observation_identity_and_view"
+                                   : "unverified"},
           {"main_blockset", room.resolved_main_blockset()},
           {"header_blockset", room.blockset()},
           {"palette", room.ResolveDungeonPaletteId()},
@@ -755,6 +845,57 @@ nlohmann::json DungeonWallKitStudioPanel::PlacedGraphics(
           {"world_view", room.abyss_style_preview() ? "abyss" : "primary"},
           {"owner", placed_->graphics_owner},
           {"slots", std::move(slots)}};
+}
+
+absl::Status DungeonWallKitStudioPanel::LoadPlacedNativeReview(
+    const std::string& path) {
+  if (!placed_ || !rom_)
+    return absl::FailedPreconditionError("Select a room placement first");
+  try {
+    std::ifstream input(path);
+    auto review = nlohmann::json::parse(input);
+    const auto& native = review.at("native");
+    auto obs = native.at("observation");
+    const int room = obs.at("room").get<int>(),
+              main = obs.at("main_blockset").get<int>();
+    const auto hash = obs.at("rom_sha256").get<std::string>();
+    if (room != placed_->room_id || hash.size() != 64 ||
+        review.at("after").at("rom_sha256") != hash ||
+        obs.at("case").get<std::string>().empty() || main < 0 || main > 255 ||
+        !obs.at("scroll").is_array() || obs.at("scroll").size() != 2 ||
+        !obs.at("scroll").at(0).is_number_integer() ||
+        !obs.at("scroll").at(1).is_number_integer())
+      return absl::FailedPreconditionError(
+          "Expected a settled native observation of the selected room");
+    auto png = std::filesystem::path(native.at("png").get<std::string>());
+    if (png.is_relative())
+      png = std::filesystem::path(path).parent_path() / png;
+    ASSIGN_OR_RETURN(auto pixels, core::ComputeSourceArtifactFileSha256(png));
+    if (native.at("png_sha256") != pixels)
+      return absl::FailedPreconditionError(
+          "Native frame differs from the review manifest");
+    auto entrance = review.at("after").value("entrance_id", std::string{});
+    if (entrance.empty() && review.contains("graphics_entrance") &&
+        review["graphics_entrance"].is_object())
+      entrance = review["graphics_entrance"].value("id", std::string{});
+    int id = -1;
+    if (!entrance.empty() && !absl::SimpleHexAtoi(entrance, &id))
+      return absl::InvalidArgumentError("Invalid review entrance");
+    obs["render_entrance"] = id;
+    obs["identity"] = "Reference cartridge only";
+    if (ComputeRomFileBytesSha256(*rom_) == hash)
+      obs["identity"] = "Matches current ROM";
+    else if (project_ && !project_->build_target.empty()) {
+      auto built = core::ComputeSourceArtifactFileSha256(
+          project_->GetAbsolutePath(project_->build_target));
+      if (built.ok() && *built == hash)
+        obs["identity"] = "Matches saved Build output";
+    }
+    placed_->native_review = std::move(obs);
+    return absl::OkStatus();
+  } catch (const std::exception& ex) {
+    return absl::InvalidArgumentError(ex.what());
+  }
 }
 
 void DungeonWallKitStudioPanel::DrawPlacedGraphics(zelda3::Room& room) {
@@ -799,6 +940,33 @@ void DungeonWallKitStudioPanel::DrawPlacedGraphics(zelda3::Room& room) {
     return;
   ImGui::TextDisabled(
       "Controller traversal and scripted routes require a route receipt.");
+  if (ImGui::SmallButton("Open native review manifest")) {
+    util::FileDialogOptions options;
+    options.filters.push_back({"Room review manifest", "json"});
+    auto path = util::FileDialogWrapper::ShowOpenFileDialog(options);
+    if (!path.empty()) {
+      auto status = LoadPlacedNativeReview(path);
+      if (!status.ok()) {
+        placed_->native_review = nullptr;
+        pattern_status_ = std::string(status.message());
+        pattern_status_is_error_ = true;
+      }
+    }
+  }
+  if (placed_->native_review.is_object()) {
+    const auto& obs = placed_->native_review;
+    const bool same_view =
+        room.resolved_main_blockset() == obs.at("main_blockset").get<int>() &&
+        regular == obs.at("render_entrance").get<int>();
+    ImGui::TextWrapped(
+        "Mesen2 case %s · room $%03X · set $%02X · scroll (%d,%d)",
+        obs.at("case").get_ref<const std::string&>().c_str(), room.id(),
+        obs.at("main_blockset").get<int>(), obs.at("scroll").at(0).get<int>(),
+        obs.at("scroll").at(1).get<int>());
+    ImGui::TextWrapped(
+        "%s · %s", obs.at("identity").get_ref<const std::string&>().c_str(),
+        same_view ? "reviewed graphics view" : "different entrance view");
+  }
   if (set_graphics_entrance_ && room.game_data() &&
       static_cast<size_t>(room.id()) <
           room.game_data()->room_default_entrances.size()) {
@@ -988,6 +1156,14 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
       {}, p.frame.has_value());
   if (custom_gfx_manifest_ && !grid.cells.empty()) {
     const int character = grid.cells[selected_pattern_cell_index_].word & 0x3ff;
+    if (ImGui::SmallButton("Trace placed clients of this character")) {
+      p.usage_revision = room.composite_source_revision();
+      p.usage_character = character;
+      p.usage_report = CharacterClients(*rom_, room, character);
+    }
+    if (p.usage_character == character &&
+        p.usage_revision == room.composite_source_revision())
+      ImGui::TextWrapped("%s", p.usage_report.c_str());
     for (size_t i = 0; i < gallery_items_.size(); ++i) {
       const auto& item = gallery_items_[i];
       if (!item.asset_index || item.kit_name != p.graphics_owner)

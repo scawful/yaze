@@ -352,6 +352,8 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
                           {"room", step.room},
                           {"door", step.door},
                           {"index", step.placement}};
+          if (!step.native_review.empty())
+            request["native_review"] = step.native_review;
           if (step.regular_entrance >= -1)
             request["regular_entrance"] = step.regular_entrance;
           result = json::parse(manager->ExecuteEditorControl(request.dump()));

@@ -154,6 +154,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetUndoManager(UndoManager* manager) { undo_manager_ = manager; }
   void OpenPlacedPattern(int room_id, bool door, size_t index);
   nlohmann::json DescribePlacedPattern() const;
+  absl::Status LoadPlacedNativeReview(const std::string& path);
   absl::Status ChangePlacedCell(int room, bool door, size_t placement,
                                 size_t cell, uint16_t expected, uint16_t word,
                                 bool local);
@@ -216,6 +217,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
     std::string graphics_error;
     std::map<int, std::set<int>> entrance_maps;
     bool entrance_maps_loaded = false;
+    nlohmann::json native_review;
+    uint64_t usage_revision = 0;
+    int usage_character = -1;
+    std::string usage_report;
     std::string binding_error;
     std::optional<zelda3::DungeonTilePatterns> native_source;
     std::filesystem::path native_build_source;

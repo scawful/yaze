@@ -155,6 +155,11 @@ absl::StatusOr<UiSnapshotStep> ParseStep(const json& step, size_t index) {
       if (!placement.ok())
         return placement.status();
       out.placement = *placement;
+      if (step.contains("native_review")) {
+        if (!step.at("native_review").is_string())
+          return StepError(index, "native_review requires a manifest path");
+        out.native_review = step.at("native_review").get<std::string>();
+      }
       if (step.contains("regular_entrance")) {
         auto entrance = RequiredInt(step, index, "regular_entrance", -1, 255);
         if (!entrance.ok())

@@ -1886,6 +1886,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 (door ? r.GetDoors().size() : r.GetTileObjects().size()))
               throw std::invalid_argument("Placement does not exist");
             dungeon->OpenPlacedPattern(room, door, index);
+            if (body.contains("native_review"))
+              status = studio->LoadPlacedNativeReview(
+                  body.at("native_review").get<std::string>());
             auto selected = studio->DescribePlacedPattern();
             if (selected.is_null() || selected["room"] != room ||
                 selected["index"] != index || selected["door"] != door)

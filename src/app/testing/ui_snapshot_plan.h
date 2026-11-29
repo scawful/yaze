@@ -69,6 +69,7 @@ struct UiSnapshotStep {
   std::string panel;  // Panel: window id, e.g. "dungeon.workbench".
   int sheet = -1;     // Sheet: graphics sheet id (0-0xFF).
   int room = -1;      // Room: dungeon room id.
+  std::string native_review;
   int regular_entrance =
       -2;  // Omitted unless a room view explicitly selects an entrance.
   int placement = -1;  // Optional placed object or door index for a room.
