@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_EDITOR_V2_H
 #define YAZE_APP_EDITOR_DUNGEON_EDITOR_V2_H
 
+#include "core/source_artifact_publisher.h"
+
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -58,6 +60,7 @@ namespace editor {
 
 class CustomCollisionPanel;
 class DungeonEntrancesPanel;
+class DungeonWallKitStudioPanel;
 struct GraphicsEditContext;
 class DungeonEditorPaletteRefreshTestPeer;
 class DungeonEditorV2MinecartTrackTestPeer;
@@ -236,6 +239,11 @@ class DungeonEditorV2 : public Editor {
   bool HasUnpublishedMinecartTrackChanges() const;
   bool HasPendingProjectDraftChanges() const;
   absl::Status PrepareProjectSave();
+  absl::StatusOr<std::vector<core::SourceArtifactUpdate>> PrepareFrameChanges()
+      const;
+  void AcceptFrameChanges(
+      const std::vector<core::SourceArtifactUpdate>& updates);
+  bool HasIndependentProjectDraftChanges() const;
   // Rename (label) or reset (nullopt) a room's name in the active project.
   absl::Status ApplyRoomLabelEdit(int room_id,
                                   std::optional<std::string> label);
@@ -414,6 +422,10 @@ class DungeonEditorV2 : public Editor {
   const ImVector<int>& active_rooms() const {
     return room_selector_.active_rooms();
   }
+  DungeonWallKitStudioPanel* placed_pattern_studio() {
+    return wall_kit_studio_panel_;
+  }
+  void OpenPlacedPattern(int room_id, bool door, size_t index);
   DungeonRoomStore& rooms() { return rooms_; }
   const DungeonRoomStore& rooms() const { return rooms_; }
   gfx::IRenderer* renderer() const { return renderer_; }

@@ -16,6 +16,7 @@ set(
   zelda3/dungeon/custom_object.cc
   zelda3/dungeon/custom_object_authoring.cc
   zelda3/dungeon/dungeon_room_diagnostics.cc
+  zelda3/dungeon/door_frame_document.cc
   zelda3/dungeon/dungeon_tile_patterns.cc
   zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
@@ -39,6 +40,7 @@ set(
   zelda3/dungeon/dungeon_stream_allocator.cc
   zelda3/dungeon/dungeon_validator.cc
   zelda3/dungeon/expanded_entity_catalog.cc
+  zelda3/dungeon/expanded_pattern_document.cc
   zelda3/dungeon/geometry/object_geometry.cc
   zelda3/dungeon/object_dimensions.cc
   zelda3/dungeon/game_tilemap_comparison.cc

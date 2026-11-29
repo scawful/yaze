@@ -87,17 +87,12 @@ std::array<ImU32, 16> BuildRoomPaletteColors(const zelda3::Room& room,
   if (gd == nullptr || gd->palette_groups.dungeon_main.empty()) {
     return out;
   }
-  const int pal_id =
-      std::clamp(room.ResolveDungeonPaletteId(), 0,
-                 static_cast<int>(gd->palette_groups.dungeon_main.size()) - 1);
-  const auto& full_pal = gd->palette_groups.dungeon_main.palette_ref(pal_id);
-  const int row_idx = std::clamp(pal_row - 2, 0, 5);
-  const size_t base = static_cast<size_t>(row_idx) * 15;
+  const auto& palette = room.rendered_palette();
   for (int i = 1; i < 16; ++i) {
-    const size_t src = base + static_cast<size_t>(i - 1);
-    if (src < full_pal.size()) {
-      out[static_cast<size_t>(i)] =
-          ImGui::GetColorU32(gui::ConvertSnesColorToImVec4(full_pal[src]));
+    const size_t index = pal_row * 16 + i;
+    if (index < palette.size()) {
+      const auto color = palette[index];
+      out[i] = ImColor(color.r, color.g, color.b);
     }
   }
   return out;
@@ -154,6 +149,7 @@ DungeonWallKitStudioPanel::~DungeonWallKitStudioPanel() {
 }
 
 void DungeonWallKitStudioPanel::OnClose() {
+  EndPlacedPreview();
   if (rooms_ != nullptr) {
     if (try_on_item_.has_value()) {
       if (auto* room = rooms_->GetIfMaterialized(try_on_room_id_)) {
@@ -182,8 +178,11 @@ void DungeonWallKitStudioPanel::SyncProjectManifests(bool force) {
     return;
   }
   manifest_scanned_ = true;
-  if (code_folder != bound_code_folder_)
+  if (code_folder != bound_code_folder_) {
+    EndPlacedPreview();
+    placed_.reset();
     kit_palette_edit_.reset();
+  }
   bound_code_folder_ = code_folder;
   ClearKitGallery();
   discovered_manifests_.clear();
@@ -992,6 +991,15 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
 
   if (ImGui::BeginTabBar("##WallKitStudioTabs",
                          ImGuiTabBarFlags_FittingPolicyScroll)) {
+    if (placed_) {
+      const auto flags =
+          focus_placed_pattern_ ? ImGuiTabItemFlags_SetSelected : 0;
+      focus_placed_pattern_ = false;
+      if (ImGui::BeginTabItem("Placed Pattern", nullptr, flags)) {
+        DrawPlacedPattern(*room);
+        ImGui::EndTabItem();
+      }
+    }
     if (ImGui::BeginTabItem(ICON_MD_PALETTE
                             " Wall-Kit & Styles###WallKitTab")) {
       DrawWallKitTab(*room);
@@ -1493,7 +1501,8 @@ void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
     int rows, bool column_major,
     const std::function<void(size_t cell_idx, uint16_t next_word)>&
         on_word_changed,
-    const std::function<void(size_t cell_idx)>& on_revert_cell) {
+    const std::function<void(size_t cell_idx)>& on_revert_cell,
+    bool reserve_floor) {
   if (cells.empty() || cols <= 0 || rows <= 0) {
     ImGui::TextDisabled("No tile cells resolved.");
     return;
@@ -1546,7 +1555,11 @@ void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
     const uint16_t word = effective_word(cell, &is_staged);
     const ImVec2 cell_pos(origin.x + 2.0f + cell.col * (kTilePx + kGap),
                           origin.y + 2.0f + cell.row * (kTilePx + kGap));
-    DrawRoomTile8(dl, room, word, cell_pos, kTilePx);
+    if (reserve_floor && word == 0xffff) {
+      dl->AddText(cell_pos, border_col, "floor");
+    } else {
+      DrawRoomTile8(dl, room, word, cell_pos, kTilePx);
+    }
     const bool is_sel = static_cast<int>(idx) == selected_pattern_cell_index_;
     const ImU32 rect_col =
         is_sel      ? sel_col
@@ -1584,6 +1597,10 @@ void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
   bool sel_staged = false;
   uint16_t cur_word = effective_word(sel_cell, &sel_staged);
 
+  if (reserve_floor && cur_word == 0xffff) {
+    ImGui::TextDisabled("Reserved cell samples the neighboring room floor.");
+    return;
+  }
   int tile_id = cur_word & 0x03FF;
   int pal = (cur_word >> 10) & 0x07;
   bool pri = (cur_word & 0x2000) != 0;

@@ -15,22 +15,14 @@ namespace yaze::gfx {
 std::optional<std::array<TileInfo, 8>> DecodeDungeonFloorTilePattern(
     const std::vector<uint8_t>& rom_data, int tile_address,
     int tile_address_floor, uint8_t floor_graphics) {
-  const int floor_offset = static_cast<int>(floor_graphics & 0x0F) << 4;
-  const auto table_is_readable = [&](int address) {
-    return address >= 0 && static_cast<size_t>(address + 7) < rom_data.size();
-  };
-  if (!table_is_readable(tile_address + floor_offset) ||
-      !table_is_readable(tile_address_floor + floor_offset)) {
-    return std::nullopt;
-  }
-
   std::array<TileInfo, 8> tiles;
-  for (int index = 0; index < 4; ++index) {
-    const int main_address = tile_address + floor_offset + index * 2;
-    const int floor_address = tile_address_floor + floor_offset + index * 2;
-    tiles[index] = TileInfo(rom_data[main_address], rom_data[main_address + 1]);
-    tiles[index + 4] =
-        TileInfo(rom_data[floor_address], rom_data[floor_address + 1]);
+  for (int index = 0; index < 8; ++index) {
+    const int pc = DungeonFloorWordAddress(tile_address, tile_address_floor,
+                                           floor_graphics, index);
+    if (pc < 0 || static_cast<size_t>(pc) + 1 >= rom_data.size()) {
+      return std::nullopt;
+    }
+    tiles[index] = TileInfo(rom_data[pc], rom_data[pc + 1]);
   }
   return tiles;
 }
@@ -365,21 +357,6 @@ void BackgroundBuffer::DrawBackground(std::span<uint8_t> gfx16_data) {
 void BackgroundBuffer::DrawFloor(const std::vector<uint8_t>& rom_data,
                                  int tile_address, int tile_address_floor,
                                  uint8_t floor_graphics) {
-  // Create bitmap ONCE at the start if it doesn't exist
-  // IMPORTANT: Use 255 (transparent fill), NOT 0! Pixel value 0 = palette[0] (actual color)
-  if (!bitmap_.is_active() || bitmap_.width() == 0) {
-    LOG_DEBUG("[DrawFloor]", "Creating bitmap: %dx%d, active=%d, width=%d",
-              width_, height_, bitmap_.is_active(), bitmap_.width());
-    bitmap_.Create(width_, height_, 8,
-                   std::vector<uint8_t>(width_ * height_, 255));
-    LOG_DEBUG("[DrawFloor]", "After Create: active=%d, width=%d, height=%d",
-              bitmap_.is_active(), bitmap_.width(), bitmap_.height());
-  } else {
-    LOG_DEBUG("[DrawFloor]",
-              "Bitmap already exists: active=%d, width=%d, height=%d",
-              bitmap_.is_active(), bitmap_.width(), bitmap_.height());
-  }
-
   const auto floor_tiles = DecodeDungeonFloorTilePattern(
       rom_data, tile_address, tile_address_floor, floor_graphics);
   if (!floor_tiles.has_value()) {
@@ -396,6 +373,25 @@ void BackgroundBuffer::DrawFloor(const std::vector<uint8_t>& rom_data,
   std::array<uint16_t, 8> words;
   std::transform(floor_tiles->begin(), floor_tiles->end(), words.begin(),
                  [](const TileInfo& tile) { return TileInfoToWord(tile); });
+  DrawFloor(words);
+}
+
+void BackgroundBuffer::DrawFloor(const std::array<uint16_t, 8>& words) {
+  // Create bitmap ONCE at the start if it doesn't exist
+  // IMPORTANT: Use 255 (transparent fill), NOT 0! Pixel value 0 = palette[0] (actual color)
+  if (!bitmap_.is_active() || bitmap_.width() == 0) {
+    LOG_DEBUG("[DrawFloor]", "Creating bitmap: %dx%d, active=%d, width=%d",
+              width_, height_, bitmap_.is_active(), bitmap_.width());
+    bitmap_.Create(width_, height_, 8,
+                   std::vector<uint8_t>(width_ * height_, 255));
+    LOG_DEBUG("[DrawFloor]", "After Create: active=%d, width=%d, height=%d",
+              bitmap_.is_active(), bitmap_.width(), bitmap_.height());
+  } else {
+    LOG_DEBUG("[DrawFloor]",
+              "Bitmap already exists: active=%d, width=%d, height=%d",
+              bitmap_.is_active(), bitmap_.width(), bitmap_.height());
+  }
+
   for (int xx = 0; xx < 16; xx++) {
     for (int yy = 0; yy < 32; yy++) {
       for (int column = 0; column < 4; ++column) {

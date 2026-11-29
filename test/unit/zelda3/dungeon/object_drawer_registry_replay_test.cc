@@ -6908,6 +6908,7 @@ TEST(ObjectDrawerRegistryReplayTest,
   std::vector<uint16_t> door_pat(24, 0x2801);
   door_pat[0] = 0x2800;
   door_pat[20] = 0xFFFF;  // Samples room floor +2 rows inside room.
+  door_pat[21] = 0xFFFF;
   door_pat[23] = 0x6800;
   df.door_patterns[0x1000] = door_pat;
   df.grand_exit_s.assign(60, 0x2900);
@@ -6933,11 +6934,15 @@ TEST(ObjectDrawerRegistryReplayTest,
   // North position 0: PositionToRenderTileCoords -> (14, 4).
   // Floor sample for row 3 (y=7) reads y+2 = 9.
   layout_bg1.SetTileAt(15, 9, 0x0042);
+  layout_bg1.SetTileAt(16, 9, 0x0081);
+  // A later object explicitly painted word zero over the layout at (16, 9).
+  bg1.mutable_coverage_data()[(9 * 8) * 512 + 16 * 8] = 1;
   const ObjectDrawer::DoorDef north_door{DoorType::NormalDoor,
                                          DoorDirection::North, 0};
   drawer.DrawDoor(north_door, 0, bg1, bg2, nullptr, &layout_bg1, nullptr);
   EXPECT_EQ(bg1.GetTileAt(13, 4), 0x2800);
   EXPECT_EQ(bg1.GetTileAt(15, 7), 0x0042);  // Sampled from layout_bg1(15, 9).
+  EXPECT_EQ(bg1.GetTileAt(16, 7), 0);
   EXPECT_EQ(bg1.GetTileAt(18, 7), 0x6800);
 
   // FancyDungeonExit at South pos 6: raw_tile_coords = (14, 58) -> origin (11, 56).

@@ -153,6 +153,8 @@ class GraphicsScratchView : public WindowContent {
   bool CanEditPixel(uint64_t asset_id, int x, int y) const;
   bool IsColorAllowedForAsset(uint64_t asset_id, int index) const;
   bool IsColorAllowedForSelected(int index) const;
+  absl::Status CopyTileFrom(uint64_t source_id, int source_tile,
+                            int target_tile);
   absl::Status PaintSelectedPixel(int x, int y, int color_index);
   // External stroke bridge for unified PixelEditorPanel editing of 2/3/4bpp
   // scratch and custom manifest assets (single undo step per gesture).

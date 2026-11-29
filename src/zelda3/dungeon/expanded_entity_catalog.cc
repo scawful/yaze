@@ -71,12 +71,12 @@ absl::StatusOr<uint32_t> LoRomToBoundedPc(uint32_t snes_addr, size_t rom_size,
   return pc;
 }
 
-absl::StatusOr<CustomObject> DecodeTerminatedCustomObjectFromRom(
-    std::span<const uint8_t> rom_bytes, uint32_t snes_addr,
-    absl::string_view label) {
-  ASSIGN_OR_RETURN(const uint32_t start_pc,
-                   LoRomToBoundedPc(snes_addr, rom_bytes.size(), 2, label));
-
+absl::StatusOr<size_t> ScanExpandedBytecode(std::span<const uint8_t> rom_bytes,
+                                            uint32_t start_pc,
+                                            std::vector<uint32_t>* addresses) {
+  if (start_pc > rom_bytes.size()) {
+    return absl::OutOfRangeError("Expanded bytecode starts outside ROM");
+  }
   size_t cursor = start_pc;
   const size_t scan_limit =
       std::min(rom_bytes.size(), start_pc + kMaxExpandedObjectBytecodeBytes);
@@ -92,15 +92,30 @@ absl::StatusOr<CustomObject> DecodeTerminatedCustomObjectFromRom(
     const size_t count = encoded_count == 0 ? 0x20 : encoded_count;
     if (cursor + count * 2 > scan_limit) {
       return absl::DataLossError(absl::StrFormat(
-          "%s ($%06X) bytecode truncated inside segment", label, snes_addr));
+          "Expanded bytecode at PC $%06X truncated inside segment", start_pc));
+    }
+    if (addresses) {
+      for (size_t i = 0; i < count; ++i)
+        addresses->push_back(static_cast<uint32_t>(cursor + i * 2));
     }
     cursor += count * 2;
   }
   if (!found_terminator) {
     return absl::DataLossError(absl::StrFormat(
-        "%s ($%06X) bytecode missing 0x0000 terminator", label, snes_addr));
+        "Expanded bytecode at PC $%06X missing terminator", start_pc));
   }
 
+  return cursor;
+}
+
+absl::StatusOr<CustomObject> DecodeTerminatedCustomObjectFromRom(
+    std::span<const uint8_t> rom_bytes, uint32_t snes_addr,
+    absl::string_view label) {
+  ASSIGN_OR_RETURN(const uint32_t start_pc,
+                   LoRomToBoundedPc(snes_addr, rom_bytes.size(), 2, label));
+
+  ASSIGN_OR_RETURN(const size_t cursor,
+                   ScanExpandedBytecode(rom_bytes, start_pc, nullptr));
   std::vector<uint8_t> slice(rom_bytes.begin() + start_pc,
                              rom_bytes.begin() + cursor);
   return DecodeCustomObjectBinary(slice);
@@ -1007,6 +1022,12 @@ absl::Status ExpandedEntityCatalog::LoadObjectsJsonFromString(
                        ParseDrawKind(entry["draw_kind"]));
       (void)json_draw_kind;
     }
+    if (!def.compiled_in_rom && entry.contains("entry_flags")) {
+      ASSIGN_OR_RETURN(
+          const auto flags,
+          ParseJsonHexOrUint(entry.at("entry_flags"), "entry_flags", 0, 255));
+      def.entry_flags = static_cast<uint8_t>(flags);
+    }
     if (entry.contains("width_tiles")) {
       ASSIGN_OR_RETURN(
           const uint32_t w,
@@ -1398,6 +1419,116 @@ std::pair<int, int> ExpandedEntityCatalog::ResolveObjectDimensionsTiles(
     return {resolved->width_tiles, resolved->height_tiles};
   }
   return {2, 2};
+}
+
+absl::StatusOr<std::string> FindExpandedObjectAsset(
+    std::string_view catalog_json, const ResolvedExpandedObjectDraw& draw,
+    uint8_t param) {
+#if !defined(YAZE_WITH_JSON)
+  return absl::UnimplementedError(
+      "Expanded object assets require JSON support");
+#else
+  if (!draw.def)
+    return absl::InvalidArgumentError("Missing expanded definition");
+  try {
+    const auto catalog = Json::parse(catalog_json);
+    for (const auto& entry : catalog.at("objects")) {
+      ASSIGN_OR_RETURN(
+          const auto id,
+          ParseJsonHexOrUint(entry.at("id"), "objects[].id",
+                             kMinExpandedObjectId, kMaxExpandedObjectId));
+      if (id != draw.def->id)
+        continue;
+      const auto& assets = entry.at("assets");
+      if (draw.def->draw_kind == ExpandedObjectDrawKind::kBytecodeTilemap)
+        return assets.at("default").get<std::string>();
+      if (draw.def->draw_kind != ExpandedObjectDrawKind::kOrientedVariants)
+        return absl::FailedPreconditionError(
+            "Expanded draw routine owns its tiles");
+
+      const size_t index = param < draw.def->variants.size() ? param : 0;
+      const auto& variants = assets.at("variants");
+      auto selected = variants.end();
+      if (entry.contains("param_schema") &&
+          entry.at("param_schema").contains("values")) {
+        for (const auto& option : entry.at("param_schema").at("values")) {
+          ASSIGN_OR_RETURN(
+              const auto value,
+              ParseJsonHexOrUint(option.at("value"),
+                                 "param_schema.values[].value", 0, 15));
+          if (value == index) {
+            selected = variants.find(option.at("name").get<std::string>());
+            break;
+          }
+        }
+      } else if (index < variants.size()) {
+        selected = std::next(variants.begin(), index);
+      }
+      if (selected == variants.end())
+        return absl::NotFoundError("No source asset for selected variant");
+      return (selected->is_string() ? *selected : selected->at("file"))
+          .get<std::string>();
+    }
+    return absl::NotFoundError("Expanded definition has no project source");
+  } catch (const std::exception& e) {
+    return absl::DataLossError(
+        absl::StrFormat("Invalid expanded object catalog: %s", e.what()));
+  }
+#endif
+}
+
+absl::StatusOr<std::vector<CustomObject*>>
+ExpandedEntityCatalog::FindProjectAssetTilemaps(std::string_view catalog_json,
+                                                std::string_view filename) {
+#if !defined(YAZE_WITH_JSON)
+  return absl::UnimplementedError(
+      "Expanded object assets require JSON support");
+#else
+  std::vector<CustomObject*> owners;
+  const auto catalog = Json::parse(catalog_json, nullptr, false);
+  if (catalog.is_discarded() || !catalog.contains("objects"))
+    return absl::DataLossError("Invalid expanded object catalog");
+  for (const auto& entry : catalog.at("objects")) {
+    ASSIGN_OR_RETURN(auto id, ParseJsonHexOrUint(entry.at("id"), "objects[].id",
+                                                 kMinExpandedObjectId,
+                                                 kMaxExpandedObjectId));
+    auto it = objects_.find(id);
+    if (it == objects_.end() || it->second.compiled_in_rom)
+      continue;
+    auto& def = it->second;
+    if (def.default_tilemap && entry.contains("assets") &&
+        entry.at("assets").value("default", std::string{}) == filename)
+      owners.push_back(&*def.default_tilemap);
+    for (auto& variant : def.variants)
+      if (variant.asset_path == filename)
+        owners.push_back(&variant.decoded_tilemap);
+  }
+  if (owners.empty())
+    return absl::NotFoundError("No tilemap uses the project binary");
+  return owners;
+#endif
+}
+
+uint32_t ResolvedExpandedObjectDraw::BytecodePc(uint8_t param) const {
+  if (!def || !def->compiled_in_rom)
+    return 0;
+  if (def->draw_kind == ExpandedObjectDrawKind::kOrientedVariants &&
+      !def->variants.empty()) {
+    const auto& variant =
+        def->variants[param < def->variants.size() ? param : 0];
+    if (tilemap == &variant.decoded_tilemap)
+      return variant.bytecode_pc;
+  }
+  return def->draw_kind == ExpandedObjectDrawKind::kBytecodeTilemap
+             ? def->payload_pc
+             : 0;
+}
+
+absl::StatusOr<std::vector<uint32_t>> ExpandedBytecodeWordAddresses(
+    std::span<const uint8_t> bytes, uint32_t start_pc) {
+  std::vector<uint32_t> addresses;
+  RETURN_IF_ERROR(ScanExpandedBytecode(bytes, start_pc, &addresses).status());
+  return addresses;
 }
 
 absl::StatusOr<ResolvedExpandedObjectDraw>

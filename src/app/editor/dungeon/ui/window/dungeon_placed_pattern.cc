@@ -1,0 +1,705 @@
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
+
+#include <algorithm>
+#include <fstream>
+#include <set>
+#include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/registry/undo_action.h"
+#include "app/gfx/resource/bitmap_texture_queue.h"
+#include "imgui/imgui.h"
+#include "util/macro.h"
+#include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/room_object.h"
+
+namespace yaze::editor {
+namespace {
+class PatternWordAction final : public UndoAction {
+ public:
+  PatternWordAction(std::function<absl::Status(uint16_t)> write,
+                    uint16_t before, uint16_t after)
+      : write_(std::move(write)), before_(before), after_(after) {}
+  absl::Status Undo() override { return write_(before_); }
+  absl::Status Redo() override { return write_(after_); }
+  std::string Description() const override { return "Edit placed frame cell"; }
+
+ private:
+  std::function<absl::Status(uint16_t)> write_;
+  uint16_t before_, after_;
+};
+}  // namespace
+
+void DungeonWallKitStudioPanel::EndPlacedPreview() {
+  if (!placed_preview_active_)
+    return;
+  placed_preview_active_ = false;
+  if (!rooms_ || !placed_)
+    return;
+  if (auto* room = rooms_->GetIfMaterialized(placed_->room_id)) {
+    if (expanded_preview_) {
+      room->SetExpandedEntityCatalog(previous_catalog_);
+      room->MarkObjectsDirty();
+    }
+    expanded_preview_ = previous_catalog_ = nullptr;
+    room->SetTilePatternWordOverrides(prior_tile_overrides_);
+    if (previous_custom_profile_)
+      room->SetCustomWallProfilePreview(*previous_custom_profile_);
+    else
+      room->SetWallKitPreviewMode(previous_mode_, previous_profile_id_);
+    room->PrepareForRender();
+    if (on_preview_changed_)
+      on_preview_changed_(room->id());
+  }
+  previous_custom_profile_.reset();
+}
+
+void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
+                                                  size_t index) {
+  focus_placed_pattern_ = true;
+  affected_room_id_ = -1;
+  affected_preview_.reset();
+  if (HasFrameChanges() || words_file_.dirty() ||
+      !live_pattern_word_overrides_.empty()) {
+    pattern_status_ =
+        "Save or revert the open pattern before selecting a different "
+        "placement.";
+    pattern_status_is_error_ = true;
+    return;
+  }
+  if (!rooms_ || !rom_ || room_id < 0 || room_id >= rooms_->size())
+    return;
+  auto* room = rooms_->TryEnsureRoom(room_id);
+  if (!room || (door ? index >= room->GetDoors().size()
+                     : index >= room->GetTileObjects().size()))
+    return;
+  EndPlacedPreview();
+  SetCurrentRoomId(room_id);
+  SyncProjectManifests();
+  auto& p = *(placed_ = std::make_shared<PlacedPattern>());
+  p.room_id = room_id;
+  p.door = door;
+  p.index = index;
+  pattern_status_.clear();
+  selected_pattern_cell_index_ = 0;
+  namespace fs = std::filesystem;
+  using namespace zelda3;
+  const fs::path code(bound_code_folder_);
+  auto resolver =
+      project_wall_kit_resolver_ ? &*project_wall_kit_resolver_ : nullptr;
+  std::string physical_kit;
+  if (resolver) {
+    p.kit_name = resolver->KitNameForRoom(room_id);
+    p.profile_name = resolver->ProfileNameForRoom(room_id);
+    auto owner = resolver->GraphicsSourceKitName(p.kit_name);
+    if (owner.ok())
+      physical_kit = *owner;
+  }
+  p.graphics_owner = physical_kit;
+  if (room->abyss_style_preview()) {
+    p.title = "Alternate-world placement";
+    p.binding_error = "Alternate-world pattern source is unresolved.";
+    return;
+  }
+  if (project_ && !project_->dungeon_tile_patterns.empty()) {
+    const auto source =
+        project_->GetAbsolutePath(project_->dungeon_tile_patterns);
+    auto asm_source = LoadDungeonTilePatterns(source);
+    if (!asm_source.ok()) {
+      p.binding_error = std::string(asm_source.status().message());
+      return;
+    }
+    p.native_source = std::move(*asm_source);
+  }
+  const auto* patterns = p.native_source ? &*p.native_source : nullptr;
+  absl::StatusOr<ResolvedTilePatternGrid> native =
+      absl::NotFoundError("No native tile span");
+  if (door) {
+    const auto& d = room->GetDoors()[index];
+    std::tie(p.x, p.y) = d.GetTileCoords();
+    p.title = absl::StrFormat("%s %s · position $%02X",
+                              GetDoorDirectionName(d.direction),
+                              GetDoorTypeName(d.type), d.position);
+    if (d.direction == DoorDirection::South &&
+        d.type == DoorType::FancyDungeonExit)
+      p.role = "grand_exit_s";
+    const auto* state = room->GetDungeonState();
+    native = ResolvePlacedDoorTilePattern(
+        rom_, d.direction, d.type, patterns,
+        state && state->IsDoorOpen(room_id, index),
+        state && state->IsDoorSwitchActive(room_id), &p.native_offset);
+  } else {
+    const auto& o = room->GetTileObjects()[index];
+    p.x = o.x_;
+    p.y = o.y_;
+    p.object_id = o.id_;
+    p.title = absl::StrFormat("$%03X %s · layer %d · size %d", o.id_,
+                              GetObjectName(o.id_), static_cast<int>(o.layer_),
+                              o.size_);
+    if (o.is_expanded_) {
+      p.title = absl::StrFormat("Expanded $%03X · variant %d · flags $%02X",
+                                o.expanded_id_, o.size_, o.expanded_flags_);
+      auto expanded = ExpandedPatternDocument::Open(*rom_, code, o.expanded_id_,
+                                                    o.size_, o.expanded_flags_);
+      if (!expanded.ok())
+        p.binding_error = std::string(expanded.status().message());
+      else {
+        p.expanded = std::move(*expanded);
+        RefreshPlacedPreview(*room);
+      }
+      return;
+    }
+    if (HasActiveCustomObjectOverride(o) || IsProjectDefinedObjectSlot(o.id_)) {
+      p.binding_error =
+          "This placement uses the Custom Object Editor in the room selection "
+          "menu.";
+      return;
+    }
+    if (o.id_ == 0x138)
+      p.role = "stair_up_n";
+    if (o.id_ == 0x139)
+      p.role = "stair_down_n";
+    if (o.id_ == 0xc4 || o.id_ == 0xdb)
+      native = ResolveRoomFloorTilePattern(
+          rom_, o.id_ == 0xc4 ? room->floor1() : room->floor2(), patterns);
+    else
+      native = ResolveObjectTilePattern(rom_, o.id_, patterns);
+  }
+  auto manifest = DungeonStyleManifest::LoadFromFile(
+      code / "Dungeons/Data/wall_profiles/wall_profiles.json");
+  if (!physical_kit.empty() && (!p.role.empty() || p.native_offset)) {
+    auto frame =
+        DoorFrameDocument::Open(code, physical_kit, p.role, p.native_offset);
+    if (frame.ok())
+      p.frame = std::move(*frame);
+    else if (!absl::IsNotFound(frame.status())) {
+      p.binding_error = std::string(frame.status().message());
+      return;
+    }
+  }
+  std::set<std::string> consumers;
+  if (manifest.ok() && resolver) {
+    std::string words_name;
+    for (const auto& spec : manifest->profiles())
+      if (spec.name == p.profile_name)
+        words_name = spec.words_file;
+    if (!door && !p.frame && !words_name.empty()) {
+      auto path = fs::path(manifest->source_path()).parent_path() / words_name;
+      auto words = DungeonWallWordsFile::LoadFromFile(path);
+      if (!words.ok()) {
+        p.binding_error = std::string(words.status().message());
+        return;
+      }
+      if (auto* registered = words->FindClass(p.object_id)) {
+        p.wall = true;
+        p.original = *registered;
+        const auto shape =
+            DescribeWallClassGrid(p.object_id, p.original.size());
+        p.tiles.label = words_name;
+        p.tiles.cols = shape.cols;
+        p.tiles.rows = shape.rows;
+        p.tiles.column_major = shape.column_major;
+        auto active = resolver->ResolveForRoom(room_id, *rom_);
+        if (!active.ok() || !*active ||
+            !(**active).class_words.contains(p.object_id) ||
+            (**active).class_words.at(p.object_id) != p.original) {
+          p.binding_error =
+              "This class uses relocated character IDs. Edit its mapped sheet "
+              "in the Gallery.";
+          return;
+        }
+        for (int i = 0; i < static_cast<int>(p.original.size()); ++i) {
+          p.tiles.cells.push_back(
+              {shape.column_major ? i / shape.rows : i % shape.cols,
+               shape.column_major ? i % shape.rows : i / shape.cols, 0,
+               p.original[i], false});
+        }
+      }
+    }
+    for (const auto& spec : manifest->profiles()) {
+      if (p.wall && spec.words_file == words_name)
+        consumers.insert(spec.name);
+      if (!p.frame || spec.kit.empty())
+        continue;
+      auto owner = resolver->GraphicsSourceKitName(spec.kit);
+      if (!owner.ok())
+        continue;
+      if (*owner == physical_kit) {
+        consumers.insert(spec.name);
+        continue;
+      }
+      std::ifstream stream(code / "Dungeons/Data/kits" /
+                           (*owner + ".kit.json"));
+      auto desc = nlohmann::json::parse(stream, nullptr, false);
+      if (!desc.contains("door_frames"))
+        continue;
+      auto ref = desc["door_frames"].value("json", std::string{});
+      std::error_code ec;
+      if (!ref.empty() && fs::equivalent(code / ref, p.frame->json_path, ec))
+        consumers.insert(spec.name);
+    }
+    std::set<int> rooms;
+    for (const auto& group : manifest->entries())
+      if (consumers.contains(group.profile_name))
+        rooms.insert(group.rooms.begin(), group.rooms.end());
+    p.assigned_rooms = rooms;
+    for (int id : rooms)
+      p.affected_rooms += absl::StrFormat(" $%03X", id);
+    if (p.wall && rooms.size() > 1 && !physical_kit.empty()) {
+      auto k =
+          nlohmann::json::parse(std::ifstream(code / "Dungeons/Data/kits" /
+                                              (physical_kit + ".kit.json")),
+                                nullptr, false);
+      p.can_copy = k.contains("sync_style") && !k["sync_style"].is_null() &&
+                   k["private_row"].is_null() && k["palette"].is_null() &&
+                   k["char_map"].empty() && k["share_row_kit"].is_null();
+    }
+  }
+  if (!p.wall && !p.frame) {
+    if (!native.ok()) {
+      p.binding_error = std::string(native.status().message());
+      return;
+    }
+    p.tiles = std::move(*native);
+    for (const auto& c : p.tiles.cells)
+      p.original.push_back(c.word);
+    if (p.native_source) {
+      const fs::path editor_path(p.native_source->source_path);
+      const auto build_path = code / "Dungeons" / editor_path.filename();
+      std::error_code ec;
+      if (!fs::equivalent(build_path, editor_path, ec)) {
+        auto build_source = LoadDungeonTilePatterns(build_path.string());
+        if (!build_source.ok() ||
+            build_source->source_text != p.native_source->source_text) {
+          p.binding_error = "The build and editor pattern sources differ.";
+          return;
+        }
+        p.native_build_source = build_path;
+      }
+    } else
+      p.binding_error = "The project has no native tile-pattern source.";
+    if (p.tiles.read_only_non_bank00)
+      p.binding_error =
+          "This draw routine uses tile words outside the editable object "
+          "table.";
+  }
+  RefreshPlacedPreview(*room);
+}
+
+void DungeonWallKitStudioPanel::RefreshPlacedPreview(zelda3::Room& room) {
+  if (!placed_ || placed_->room_id != room.id() || !rom_ ||
+      !project_wall_kit_resolver_)
+    return;
+  if (!placed_preview_active_) {
+    previous_catalog_ = room.expanded_catalog();
+    prior_tile_overrides_ = room.tile_pattern_word_overrides();
+    previous_mode_ = room.wall_kit_preview_mode();
+    previous_profile_id_ = room.forced_wall_kit_profile_id();
+    previous_custom_profile_ = room.custom_wall_profile_override();
+    placed_preview_active_ = true;
+  }
+  ApplyPlacedWords(room, true, prior_tile_overrides_);
+  affected_preview_.reset();
+  room.PrepareForRender();
+  if (on_preview_changed_)
+    on_preview_changed_(room.id());
+}
+
+void DungeonWallKitStudioPanel::ApplyPlacedWords(
+    zelda3::Room& room, bool show_changes,
+    const std::map<uint32_t, uint16_t>& native_overrides) {
+  // Load fresh source after Save, and start every audition from the assigned
+  // kit so adjacent walls, floor, resident sheets and colors stay together.
+  auto resolved = project_wall_kit_resolver_->ResolveForRoom(room.id(), *rom_);
+  if (!resolved.ok())
+    return;
+  auto profile = resolved->value_or(zelda3::CompiledWallProfile{});
+  auto& p = *placed_;
+  if (show_changes && p.frame && profile.door_frames) {
+    std::vector<uint16_t> words;
+    for (const auto& cell : p.frame->grid.cells)
+      words.push_back(cell.word);
+    auto& frames = *profile.door_frames;
+    if (p.native_offset) {
+      // All native lookup aliases of this stamp share one assembly label.
+      auto json = nlohmann::json::parse(p.frame->json_before);
+      for (const auto& [key, label] : json["native_patterns"].items())
+        if (label == p.frame->label)
+          frames.door_patterns[std::stoul(key, nullptr, 16)] = words;
+    } else if (p.role == "grand_exit_s")
+      frames.grand_exit_s = words;
+    else if (p.role == "stair_up_n")
+      frames.stair_up_n = words;
+    else if (p.role == "stair_down_n")
+      frames.stair_down_n = words;
+  }
+
+  if (show_changes && p.wall) {
+    auto& words = profile.class_words[p.object_id];
+    words.clear();
+    for (const auto& cell : p.tiles.cells)
+      words.push_back(cell.word);
+  } else if (show_changes && !p.frame && !p.wall) {
+    auto overrides = native_overrides;
+    if (p.expanded) {
+      if (p.expanded->uses_project_catalog()) {
+        auto catalog = p.expanded->PreviewCatalog();
+        if (!catalog.ok())
+          return;
+        if (room.id() == p.room_id)
+          expanded_preview_ = *catalog;
+        room.SetExpandedEntityCatalog(*catalog);
+        room.MarkObjectsDirty();
+      }
+      auto words = p.expanded->PreviewWordOverrides();
+      if (!words.ok())
+        return;
+      for (auto [pc, word] : *words)
+        overrides[pc] = word;
+    } else
+      for (const auto& cell : p.tiles.cells)
+        overrides[cell.pc_address] = cell.word;
+    room.SetTilePatternWordOverrides(std::move(overrides));
+  }
+  if (*resolved)
+    room.SetCustomWallProfilePreview(std::move(profile));
+}
+
+bool DungeonWallKitStudioPanel::HasFrameChanges() const {
+  if (!placed_ || placed_->grid().cells.size() != placed_->baseline().size())
+    return false;
+  for (size_t i = 0; i < placed_->baseline().size(); ++i)
+    if (placed_->baseline()[i] != placed_->grid().cells[i].word)
+      return true;
+  return false;
+}
+
+nlohmann::json DungeonWallKitStudioPanel::DescribePlacedPattern() const {
+  if (!placed_)
+    return nullptr;
+  const auto& p = *placed_;
+  const auto& grid = placed_->grid();
+  std::vector<uint16_t> words;
+  for (const auto& cell : grid.cells)
+    words.push_back(cell.word);
+  return {{"room", p.room_id},
+          {"door", p.door},
+          {"index", p.index},
+          {"x", p.x},
+          {"y", p.y},
+          {"title", p.title},
+          {"source", grid.label},
+          {"binding_error", p.binding_error},
+          {"profile", p.profile_name},
+          {"kit", p.kit_name},
+          {"width", grid.cols},
+          {"height", grid.rows},
+          {"words", words},
+          {"local_available", p.can_copy},
+          {"affected_rooms", p.affected_rooms},
+          {"dirty", HasFrameChanges()}};
+}
+
+absl::Status DungeonWallKitStudioPanel::ChangePlacedCell(
+    int room, bool door, size_t placement, size_t cell, uint16_t expected,
+    uint16_t word, bool local) {
+  if (!placed_ || placed_->room_id != room || placed_->door != door ||
+      placed_->index != placement || current_room_id_ != room)
+    return absl::FailedPreconditionError("Placement selection changed");
+  auto& p = *placed_;
+  if (!p.binding_error.empty())
+    return absl::FailedPreconditionError(p.binding_error);
+  if (cell >= p.grid().cells.size())
+    return absl::OutOfRangeError("Cell outside the pattern");
+  if (local && !p.can_copy)
+    return absl::FailedPreconditionError(
+        "This source has no room-copy adapter");
+  if (p.grid().cells[cell].word != expected)
+    return absl::AbortedError("Pattern cell changed");
+  if (p.frame && (expected == 0xffff || word == 0xffff))
+    return absl::InvalidArgumentError("Reserved floor sample");
+  p.room_copy = local;
+  SetFrameWord(cell, word);
+  return absl::OkStatus();
+}
+
+void DungeonWallKitStudioPanel::SetFrameWord(size_t index, uint16_t word) {
+  if (!placed_ || !placed_->binding_error.empty())
+    return;
+  auto& grid = placed_->grid();
+  if (index >= grid.cells.size() ||
+      (placed_->frame &&
+       (placed_->baseline()[index] == 0xffff || word == 0xffff)) ||
+      grid.cells[index].word == word)
+    return;
+  uint16_t old = grid.cells[index].word;
+  auto write = [this, doc = placed_, index](uint16_t value) -> absl::Status {
+    if (placed_ != doc && HasFrameChanges())
+      return absl::FailedPreconditionError("Save the active frame draft first");
+    if (placed_ != doc)
+      EndPlacedPreview();
+    placed_ = doc;
+    const auto pc = doc->grid().cells[index].pc_address;
+    for (auto& cell : doc->grid().cells)
+      if ((&cell == &doc->grid().cells[index]) || (pc && cell.pc_address == pc))
+        cell.word = value;
+    if (rooms_ && current_room_id_ == doc->room_id)
+      if (auto* room = rooms_->GetIfMaterialized(doc->room_id))
+        RefreshPlacedPreview(*room);
+    return absl::OkStatus();
+  };
+  if (write(word).ok() && undo_manager_)
+    undo_manager_->Push(
+        std::make_unique<PatternWordAction>(std::move(write), old, word));
+}
+
+absl::Status DungeonWallKitStudioPanel::SavePlacedFrame() {
+  if (!HasFrameChanges())
+    return absl::OkStatus();
+  ASSIGN_OR_RETURN(auto changes, FrameChanges());
+  RETURN_IF_ERROR(zelda3::PublishFrameChanges(changes));
+  AcceptFrameChanges(changes);
+  return absl::OkStatus();
+}
+
+void DungeonWallKitStudioPanel::AcceptFrameChanges(
+    const std::vector<core::SourceArtifactUpdate>& changes) {
+  if (!placed_ || changes.empty())
+    return;
+  auto& p = *placed_;
+  if (p.expanded) {
+    for (const auto& change : changes)
+      if (change.target == p.expanded->asset_path)
+        p.expanded->asset_before = change.after;
+    for (size_t i = 0; i < p.expanded->original.size(); ++i)
+      p.expanded->original[i] = p.expanded->grid.cells[i].word;
+  } else if (p.frame) {
+    auto& frame = *p.frame;
+    for (const auto& change : changes) {
+      if (change.target == frame.json_path)
+        frame.json_before = change.after;
+      if (change.target == frame.asm_path)
+        frame.asm_before = change.after;
+    }
+    for (size_t i = 0; i < frame.original.size(); ++i)
+      frame.original[i] = frame.grid.cells[i].word;
+  } else {
+    for (size_t i = 0; i < p.original.size(); ++i)
+      p.original[i] = p.tiles.cells[i].word;
+    if (p.wall && p.room_copy) {
+      p.profile_name += absl::StrFormat("_room_%03x", p.room_id);
+      p.affected_rooms = absl::StrFormat(" $%03X", p.room_id);
+      p.assigned_rooms = {p.room_id};
+      p.room_copy = p.can_copy = false;
+      p.tiles.label = p.profile_name + ".words.json";
+    }
+    if (!p.wall && p.native_source) {
+      auto fresh =
+          zelda3::LoadDungeonTilePatterns(p.native_source->source_path);
+      if (fresh.ok())
+        p.native_source = std::move(*fresh);
+      zelda3::CustomObjectManager::Get().SetTilePatternsSource(
+          p.native_source->source_path);
+    }
+  }
+  auto resolver =
+      zelda3::ProjectWallKitResolver::LoadFromCodeFolder(bound_code_folder_);
+  if (resolver.ok())
+    project_wall_kit_resolver_ = std::move(*resolver);
+  EndPlacedPreview();
+  if (on_source_published_)
+    on_source_published_();
+  if (rooms_ && current_room_id_ == p.room_id)
+    if (auto* room = rooms_->GetIfLoaded(p.room_id))
+      RefreshPlacedPreview(*room);
+}
+
+void DungeonWallKitStudioPanel::DrawAffectedRoom(zelda3::Room& room) {
+  const auto& p = *placed_;
+  if (!ImGui::TreeNode("Preview another room"))
+    return;
+  if (!p.assigned_rooms.empty()) {
+    for (int id : p.assigned_rooms) {
+      if (id == room.id())
+        continue;
+      if (ImGui::SmallButton(absl::StrFormat("$%03X", id).c_str())) {
+        affected_room_id_ = id;
+        affected_preview_.reset();
+      }
+      ImGui::SameLine();
+      if (ImGui::GetContentRegionAvail().x < 55)
+        ImGui::NewLine();
+    }
+    ImGui::NewLine();
+  } else {
+    // Native words may also be referenced by other draw routines and room floors.
+    if (ImGui::InputInt("Preview room (hex)", &affected_room_id_, 1, 16,
+                        ImGuiInputTextFlags_CharsHexadecimal))
+      affected_preview_.reset();
+  }
+  if (affected_room_id_ >= 0 && affected_room_id_ < rooms_->size()) {
+    if (!affected_preview_) {
+      auto preview = std::make_unique<zelda3::Room>(
+          zelda3::LoadRoomFromRom(rom_, affected_room_id_));
+      preview->SetGameData(room.game_data());
+      preview->SetExpandedEntityCatalog(previous_catalog_);
+      if (preview_entrance_)
+        preview->SetRenderEntranceBlockset(
+            preview_entrance_(affected_room_id_));
+      ApplyPlacedWords(*preview, !p.room_copy || preview->id() == p.room_id,
+                       {});
+      affected_composite_.Retire();
+      affected_preview_ = std::move(preview);
+    }
+    auto& image =
+        PrepareCanonicalRoomComposite(*affected_preview_, affected_composite_);
+    gfx::EnsureCompositeBitmapTextureQueued(image);
+    if (image.texture()) {
+      ImGui::Text("Room $%03X", affected_room_id_);
+      float size = std::min(384.f, ImGui::GetContentRegionAvail().x);
+      ImGui::Image((ImTextureID)(intptr_t)image.texture(), ImVec2(size, size));
+    }
+  }
+  ImGui::TreePop();
+}
+
+void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
+  auto& p = *placed_;
+  ImGui::TextWrapped("Room $%03X · %s · (%d,%d)", p.room_id, p.title.c_str(),
+                     p.x, p.y);
+  if (p.room_id != room.id()) {
+    if (ImGui::Button("Return to placement") && on_jump_to_room_)
+      on_jump_to_room_(p.room_id);
+    return;
+  }
+  if (!placed_preview_active_ && p.binding_error.empty())
+    RefreshPlacedPreview(room);
+  if (!pattern_status_.empty())
+    ImGui::TextWrapped("%s", pattern_status_.c_str());
+  if (canvas_viewer_) {
+    auto* bitmap = canvas_viewer_->PrepareRoomCompositeBitmap(room.id());
+    if (bitmap && bitmap->texture()) {
+      if (ImGui::SmallButton("-##placementZoom"))
+        placed_zoom_ = std::max(1, placed_zoom_ - 1);
+      ImGui::SameLine();
+      ImGui::Text("%dx", placed_zoom_);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("+##placementZoom"))
+        placed_zoom_ = std::min(4, placed_zoom_ + 1);
+      int x = std::clamp(p.x - 6, 0, 48), y = std::clamp(p.y - 5, 0, 52);
+      ImGui::Image((ImTextureID)(intptr_t)bitmap->texture(),
+                   ImVec2(128 * placed_zoom_, 96 * placed_zoom_),
+                   ImVec2(x / 64.f, y / 64.f),
+                   ImVec2((x + 16) / 64.f, (y + 12) / 64.f));
+    }
+    if (bitmap && bitmap->texture() && p.object_id >= 0x100 &&
+        p.object_id <= 0x10f &&
+        ImGui::TreeNode("Inside and outside corners in this room")) {
+      const int base = p.object_id < 0x108 ? 0x100 : 0x108;
+      const auto& objects = room.GetTileObjects();
+      if (ImGui::BeginTable("cornerTurns", 4,
+                            ImGuiTableFlags_SizingStretchSame)) {
+        for (int group = 0; group < 2; ++group) {
+          for (int turn : {0, 2, 1, 3}) {
+            ImGui::TableNextColumn();
+            const int id = base + 4 * group + turn;
+            ImGui::Text("%s %s", group ? "Inside" : "Outside",
+                        turn == 0   ? "NW"
+                        : turn == 1 ? "SW"
+                        : turn == 2 ? "NE"
+                                    : "SE");
+            auto item = std::find_if(
+                objects.begin(), objects.end(),
+                [id](const auto& o) { return !o.is_expanded_ && o.id_ == id; });
+            if (item == objects.end()) {
+              ImGui::TextDisabled("Absent");
+              continue;
+            }
+            const int x = std::clamp(int(item->x_) - 2, 0, 56),
+                      y = std::clamp(int(item->y_) - 2, 0, 56);
+            const float side =
+                std::min(64.f * placed_zoom_, ImGui::GetContentRegionAvail().x);
+            ImGui::Image((ImTextureID)(intptr_t)bitmap->texture(),
+                         ImVec2(side, side), ImVec2(x / 64.f, y / 64.f),
+                         ImVec2((x + 8) / 64.f, (y + 8) / 64.f));
+          }
+        }
+        ImGui::EndTable();
+      }
+      ImGui::TreePop();
+    }
+    if (room.HasCollisionOverride(p.x, p.y))
+      ImGui::Text("Collision at anchor: $%02X",
+                  room.GetCollisionTile(p.x, p.y));
+    ImGui::Checkbox("Show collision in room",
+                    canvas_viewer_->mutable_show_custom_collision_overlay());
+  }
+  if (!p.binding_error.empty()) {
+    ImGui::TextWrapped("%s", p.binding_error.c_str());
+    return;
+  }
+  if (!p.affected_rooms.empty())
+    ImGui::TextWrapped("Rooms assigned this source:%s",
+                       p.affected_rooms.c_str());
+  if (p.can_copy) {
+    if (ImGui::RadioButton("Shared profile", !p.room_copy)) {
+      p.room_copy = false;
+      affected_preview_.reset();
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Copy for this room", p.room_copy)) {
+      p.room_copy = true;
+      affected_preview_.reset();
+    }
+  } else if (p.expanded)
+    ImGui::TextWrapped("Shared project asset: %s",
+                       p.expanded->asset_path.filename().string().c_str());
+  else if (!p.wall && !p.frame)
+    ImGui::TextWrapped(
+        "Shared native tile words · applies wherever the game uses this table");
+  DrawAffectedRoom(room);
+  const auto& grid = p.grid();
+  ImGui::TextWrapped("%s", grid.label.c_str());
+  if (!grid.note.empty())
+    ImGui::TextWrapped("%s", grid.note.c_str());
+  DrawPatternMatrixAndInspector(
+      room, grid.cells, grid.cols, grid.rows, grid.column_major,
+      [this](size_t index, uint16_t word) { SetFrameWord(index, word); }, {},
+      p.frame.has_value());
+  if (custom_gfx_manifest_ && !grid.cells.empty()) {
+    const int character = grid.cells[selected_pattern_cell_index_].word & 0x3ff;
+    for (size_t i = 0; i < gallery_items_.size(); ++i) {
+      const auto& item = gallery_items_[i];
+      if (!item.asset_index || item.kit_name != p.graphics_owner)
+        continue;
+      const auto& asset = custom_gfx_manifest_->assets[*item.asset_index];
+      const auto& entry = GalleryEntry(i);
+      if (entry.source) {
+        for (size_t j = 0; j < entry.source->pages.size(); ++j) {
+          const auto& page = entry.source->pages[j];
+          if (page.slot != character / 64 || page.pixels.size() != 4096)
+            continue;
+          ImGui::Text("Source page %s · tile $%02X",
+                      asset.pages[j].label.c_str(), character % 64);
+          if (ImGui::Button("Open tile source page"))
+            if (auto* bus = ContentRegistry::Context::event_bus())
+              bus->Publish(
+                  JumpToCustomSheetRequestEvent::Create(asset.id, j, true));
+          break;
+        }
+      }
+      if (asset.editable_palette)
+        DrawKitPaletteEditor(asset);
+      break;
+    }
+  }
+  if (HasFrameChanges() && ImGui::Button("Save pattern")) {
+    auto status = SavePlacedFrame();
+    pattern_status_ = status.ok() ? "Saved pattern and build source."
+                                  : std::string(status.message());
+    pattern_status_is_error_ = !status.ok();
+  }
+}
+}  // namespace yaze::editor

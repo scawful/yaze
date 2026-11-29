@@ -276,6 +276,31 @@ TEST_F(GraphicsScratchFileTest,
   EXPECT_EQ(reopened.library().assets.back().pixels, pixels);
 }
 
+TEST_F(GraphicsScratchFileTest, CopiesOneTileAcrossPagesAndUndoesTheWholeTile) {
+  auto fixture = BuildTwoPageCustomSheetFixture("true");
+  auto& asset = fixture.manifest.assets.front();
+  asset.pages[1].editable_tiles = 2;
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  ASSERT_TRUE(view.OpenCustomSheetPage(fixture.manifest, asset, 0).ok());
+  const auto donor = view.selected_id();
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 12).ok());
+  ASSERT_TRUE(view.OpenCustomSheetPage(fixture.manifest, asset, 1).ok());
+  const auto target = view.selected_id();
+  const auto before = view.AssetById(target)->pixels;
+  EXPECT_FALSE(view.CopyTileFrom(donor, 0, 0).ok());
+  EXPECT_EQ(view.AssetById(target)->pixels, before);
+  ASSERT_TRUE(view.CopyTileFrom(donor, 0, 1).ok());
+  auto expected = before;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x)
+      expected[y * 128 + 8 + x] = view.AssetById(donor)->pixels[y * 128 + x];
+  EXPECT_EQ(view.AssetById(target)->pixels, expected);
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(view.AssetById(target)->pixels, before);
+  ASSERT_TRUE(history_.Redo().ok());
+  EXPECT_EQ(view.AssetById(target)->pixels, expected);
+}
+
 TEST_F(GraphicsScratchFileTest, ImportsSavesReopensAndUndoesDetachedAssets) {
   GraphicsScratchView view(&state_, &history_, path_.string());
   ASSERT_TRUE(view.ImportBin(bin_.string(), 3, 0).ok());

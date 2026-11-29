@@ -29,8 +29,10 @@
 #include "rom/transaction.h"
 #include "rom/write_fence.h"
 #include "util/log.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
+#include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_torch_codec.h"
 #include "zelda3/dungeon/editor_dungeon_state.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
@@ -1777,10 +1779,18 @@ void Room::RenderRoomGraphics() {
       buffer->bitmap().Fill(255);
       buffer->ClearBuffer();
     }
-    bg1_buffer_.DrawFloor(rom()->vector(), kTileAddress, kTileAddressFloor,
-                          floor1_graphics_);
-    bg2_buffer_.DrawFloor(rom()->vector(), kTileAddress, kTileAddressFloor,
-                          floor2_graphics_);
+    const auto patterns = CustomObjectManager::Get().GetTilePatterns();
+    const auto* source = patterns.ok() && !ignore_tile_patterns_preview_
+                             ? patterns->get()
+                             : nullptr;
+    auto draw_floor = [&](gfx::BackgroundBuffer& buffer, uint8_t graphics) {
+      const auto words = ReadRoomFloorTileWords(rom(), graphics, source,
+                                                &tile_pattern_word_overrides_);
+      if (words.ok())
+        buffer.DrawFloor(*words);
+    };
+    draw_floor(bg1_buffer_, floor1_graphics_);
+    draw_floor(bg2_buffer_, floor2_graphics_);
     // STEP 0 already consumed the graphics dirty flag. Keep its dependent
     // object pixels and priority/reveal writes dirty until they are replayed.
     dirty_state_.objects = true;

@@ -309,6 +309,114 @@ TEST(DungeonTilePatternsTest,
   EXPECT_EQ(render_top_left_pixel(&live, /*ignore_patterns=*/false), 3);
 }
 
+TEST(DungeonTilePatternsTest, FloorPreviewUsesHeaderWordsForBaseAndCopy) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  constexpr int kFloor = 6;
+  constexpr uint32_t kRow2 = kTileAddressFloor + kFloor * 16;
+  ASSERT_TRUE(rom.WriteShort(kRow2, 0x2A12).ok());
+  DungeonTilePatterns patterns;
+  patterns.words[kRow2] = 0xCA89;
+  const auto grid = ResolveRoomFloorTilePattern(&rom, kFloor, &patterns);
+  ASSERT_TRUE(grid.ok()) << grid.status();
+  ASSERT_EQ(grid->cells.size(), 8);
+  EXPECT_EQ(grid->cols, 4);
+  EXPECT_EQ(grid->rows, 2);
+  const auto& cell = grid->cells[4];
+  EXPECT_EQ(cell.col, 0);
+  EXPECT_EQ(cell.row, 1);
+  EXPECT_EQ(cell.pc_address, kRow2);
+  EXPECT_EQ(cell.word, 0xCA89);
+  EXPECT_TRUE(cell.overridden_by_patterns);
+
+  const std::map<uint32_t, uint16_t> staged = {{kRow2, 0xF945}};
+  const auto words = ReadRoomFloorTileWords(&rom, kFloor, &patterns, &staged);
+  ASSERT_TRUE(words.ok()) << words.status();
+  gfx::BackgroundBuffer base(512, 512), bg1(512, 512), bg2(512, 512);
+  base.DrawFloor(*words);
+  EXPECT_EQ(base.GetTileAt(0, 1), 0xF945);
+  EXPECT_EQ(base.GetTileAt(12, 9), 0xF945);
+
+  ObjectDrawer drawer(&rom, 0x059);
+  drawer.SetCompiledWallProfileOverride(std::nullopt);
+  drawer.SetTilePatternWordOverrides(&staged);
+  for (int16_t id : {0x0C4, 0x0DB}) {
+    SCOPED_TRACE(id);
+    drawer.SetRoomFloorGraphics(id == 0x0C4 ? kFloor : 0,
+                                id == 0x0DB ? kFloor : 0);
+    RoomObject obj(id, 8, 12, 0);
+    obj.SetRom(&rom);
+    std::vector<ObjectDrawer::TileTrace> raster;
+    drawer.SetTraceCollector(&raster, true);
+    ASSERT_TRUE(drawer.DrawObject(obj, bg1, bg2, gfx::PaletteGroup{}).ok());
+    drawer.ClearTraceCollector();
+    ASSERT_EQ(raster.size(), 16);
+    for (const auto& tile : raster) {
+      EXPECT_EQ(tile.tile_id,
+                base.GetTileAt(tile.x_tile, tile.y_tile) & 0x03FF);
+    }
+  }
+  EXPECT_EQ(*rom.ReadWord(kRow2), 0x2A12);
+}
+
+TEST(DungeonTilePatternsTest, WallDecorationCellsMatchTheirPlacedRaster) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  ObjectDrawer drawer(&rom, 0x59);
+  drawer.SetCompiledWallProfileOverride(std::nullopt);
+  gfx::BackgroundBuffer bg1(512, 512);
+  gfx::BackgroundBuffer bg2(512, 512);
+  for (const int16_t id : {0x03A, 0x03B, 0x076, 0x077, 0x081, 0x082}) {
+    SCOPED_TRACE(id);
+    ASSERT_TRUE(rom.WriteShort(kRoomObjectSubtype1 + id * 2, 0x02E8).ok());
+    const auto grid = ResolveObjectTilePattern(&rom, id);
+    ASSERT_TRUE(grid.ok()) << grid.status();
+    ASSERT_EQ(grid->cells.size(), 12u);
+    EXPECT_EQ(grid->cols, id < 0x076 ? 4 : 3);
+    EXPECT_EQ(grid->rows, id < 0x076 ? 3 : 4);
+
+    std::map<uint32_t, uint16_t> markers;
+    for (size_t i = 0; i < grid->cells.size(); ++i) {
+      const auto& cell = grid->cells[i];
+      EXPECT_EQ(cell.pc_address, kRoomObjectTileAddress + 0x02E8 + i * 2);
+      markers[cell.pc_address] = static_cast<uint16_t>(0x0200 + i);
+    }
+    drawer.SetTilePatternWordOverrides(&markers);
+    RoomObject placed(id, 8, 12, 0);
+    placed.SetRom(&rom);
+    std::vector<ObjectDrawer::TileTrace> raster;
+    drawer.SetTraceCollector(&raster, true);
+    ASSERT_TRUE(drawer.DrawObject(placed, bg1, bg2, gfx::PaletteGroup{}).ok());
+    drawer.ClearTraceCollector();
+    ASSERT_EQ(raster.size(), grid->cells.size());
+    for (const auto& tile : raster) {
+      ASSERT_GE(tile.tile_id, 0x0200);
+      const size_t idx = tile.tile_id - 0x0200;
+      ASSERT_LT(idx, grid->cells.size());
+      EXPECT_EQ(tile.x_tile, placed.x_ + grid->cells[idx].col);
+      EXPECT_EQ(tile.y_tile, placed.y_ + grid->cells[idx].row);
+    }
+    drawer.SetTilePatternWordOverrides(nullptr);
+  }
+}
+
+TEST(DungeonTilePatternsTest, FloorLightWordsFollowThePlacedBlockOrder) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  for (const int16_t id : {0xFF0, 0xFF1, 0xFF4}) {
+    SCOPED_TRACE(id);
+    const auto grid = ResolveObjectTilePattern(&rom, id);
+    ASSERT_TRUE(grid.ok()) << grid.status();
+    EXPECT_EQ(grid->cols, id == 0xFF0 ? 4 : 8);
+    EXPECT_EQ(grid->rows, 8);
+    for (const auto& cell : grid->cells) {
+      const int block = (cell.row / 4) * (grid->cols / 4) + cell.col / 4;
+      EXPECT_EQ(cell.pc_address, kRoomObjectTileAddress + block * 32 +
+                                     (cell.col % 4) * 8 + (cell.row % 4) * 2);
+    }
+  }
+}
+
 TEST(DungeonTilePatternsTest,
      ResolvesDoorAndObjectGridsAndSerializesRoundTripAsm) {
   Rom rom;
@@ -354,6 +462,31 @@ TEST(DungeonTilePatternsTest,
   EXPECT_EQ(north_grid->cells[0].word, 0xC822);
   EXPECT_TRUE(north_grid->cells[0].overridden_by_patterns);
   EXPECT_FALSE(north_grid->cells[1].overridden_by_patterns);
+
+  // Open art is selected before the direction-dependent shutter coercion.
+  // Eye-watch doors take the open replacement even with a clear state bit.
+  std::optional<uint16_t> frame_key;
+  rom.mutable_data()[0x1A02 + static_cast<uint16_t>(DoorType::EyeWatchDoor)] =
+      0;
+  rom.mutable_data()[0x1A03 + static_cast<uint16_t>(DoorType::EyeWatchDoor)] =
+      0;
+  auto eye = ResolvePlacedDoorTilePattern(&rom, DoorDirection::North,
+                                          DoorType::EyeWatchDoor, nullptr,
+                                          false, false, &frame_key);
+  ASSERT_TRUE(eye.ok()) << eye.status();
+  EXPECT_EQ(eye->cells[0].pc_address, north_grid->cells[0].pc_address);
+  EXPECT_EQ(frame_key,
+            north_grid->cells[0].pc_address - kRoomObjectTileAddress);
+  auto lower = ResolvePlacedDoorTilePattern(&rom, DoorDirection::South,
+                                            DoorType::FancyDungeonExitLower,
+                                            nullptr, false, false, &frame_key);
+  ASSERT_TRUE(lower.ok());
+  EXPECT_FALSE(frame_key);
+  EXPECT_FALSE(ResolvePlacedDoorTilePattern(&rom, DoorDirection::North,
+                                            DoorType::SmallKeyStairsUp, nullptr,
+                                            true, false, &frame_key)
+                   .ok());
+  EXPECT_FALSE(frame_key);
 
   const auto fancy_grid = ResolveDoorTilePattern(
       &rom, DoorDirection::South, DoorType::FancyDungeonExit, nullptr);

@@ -16,6 +16,7 @@
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/game_data.h"
 #include "zelda3/palette_constants.h"
@@ -249,6 +250,50 @@ bool HasNonNullField(const nlohmann::json& obj, const char* key) {
   return obj.is_object() && obj.contains(key) && !obj[key].is_null();
 }
 
+struct KitSource {
+  std::string name;
+  std::filesystem::path path;
+  nlohmann::json definition;
+};
+
+absl::StatusOr<KitSource> ReadKit(const std::filesystem::path& directory,
+                                  const std::string& name) {
+  if (name.empty() || std::filesystem::path(name).filename() != name ||
+      name == "." || name == "..")
+    return absl::InvalidArgumentError("Invalid wall kit name");
+  KitSource source{name, directory / (name + ".kit.json"), {}};
+  ASSIGN_OR_RETURN(auto text, ReadTextFile(source.path));
+  source.definition = nlohmann::json::parse(text, nullptr, false);
+  if (!source.definition.is_object())
+    return absl::DataLossError("Malformed kit file: " + source.path.string());
+  return source;
+}
+
+absl::StatusOr<KitSource> ResolveKitGraphicsSource(
+    const std::filesystem::path& directory, const std::string& name) {
+  ASSIGN_OR_RETURN(auto kit, ReadKit(directory, name));
+  const auto alias = kit.definition.find("graphics_source_kit");
+  if (alias == kit.definition.end())
+    return kit;
+  if (!alias->is_string() || !HasNonNullField(kit.definition, "sync_style"))
+    return absl::DataLossError(
+        "Graphics source alias needs a kit name and sync_style");
+  ASSIGN_OR_RETURN(auto owner, ReadKit(directory, alias->get<std::string>()));
+  if (owner.definition.contains("graphics_source_kit") ||
+      !HasNonNullField(owner.definition, "sync_style"))
+    return absl::DataLossError(
+        "Graphics source must be a physical kit with a sync_style");
+  ASSIGN_OR_RETURN(auto style, ParseHexByteJson(kit.definition.at("sync_style"),
+                                                "sync_style"));
+  ASSIGN_OR_RETURN(
+      auto owner_style,
+      ParseHexByteJson(owner.definition.at("sync_style"), "sync_style"));
+  if (!style || style != owner_style)
+    return absl::FailedPreconditionError(
+        "Graphics source must have the same nonzero sync_style");
+  return owner;
+}
+
 }  // namespace
 
 absl::StatusOr<std::optional<ProjectWallKitResolver>>
@@ -406,6 +451,13 @@ std::string ProjectWallKitResolver::KitNameForProfile(
   return prof_it->second.kit;
 }
 
+absl::StatusOr<std::string> ProjectWallKitResolver::GraphicsSourceKitName(
+    std::string_view kit_id) const {
+  ASSIGN_OR_RETURN(auto owner,
+                   ResolveKitGraphicsSource(kits_dir_, std::string(kit_id)));
+  return std::move(owner.name);
+}
+
 std::string ProjectWallKitResolver::ProfileNameForKit(
     std::string_view kit_id) const {
   if (kit_id.empty()) {
@@ -452,23 +504,13 @@ std::vector<std::string> ProjectWallKitResolver::ListKits() const {
 
 absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     const std::string& kit_id, CachedProfileAssets* assets) const {
-  auto kit_path_or = ResolveSafeSubpath(kits_dir_, kit_id + ".kit.json");
-  if (!kit_path_or.ok()) {
-    return kit_path_or.status();
-  }
-  auto kit_text_or = ReadTextFile(*kit_path_or);
-  if (!kit_text_or.ok()) {
-    return kit_text_or.status();
-  }
-  const auto kit_json = nlohmann::json::parse(*kit_text_or, nullptr,
-                                              /*allow_exceptions=*/false);
-  if (kit_json.is_discarded() || !kit_json.is_object()) {
-    return absl::DataLossError(
-        absl::StrFormat("Malformed kit file: %s", kit_path_or->string()));
-  }
+  ASSIGN_OR_RETURN(auto owner, ResolveKitGraphicsSource(kits_dir_, kit_id));
+  const auto& kit_json = owner.definition;
+  const auto& kit_path = owner.path;
+  const bool local_words = kit_id != owner.name;
 
-  if (assets->class_words.empty() && HasNonNullField(kit_json, "profile") &&
-      kit_json["profile"].is_string()) {
+  if (!local_words && assets->class_words.empty() &&
+      HasNonNullField(kit_json, "profile") && kit_json["profile"].is_string()) {
     const auto prof_it = profiles_.find(kit_json["profile"].get<std::string>());
     if (prof_it != profiles_.end()) {
       assets->profile_id = prof_it->second.id;
@@ -493,7 +535,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     assets->sync_style = *sync_or;
   }
 
-  if (HasNonNullField(kit_json, "char_map") &&
+  if (!local_words && HasNonNullField(kit_json, "char_map") &&
       kit_json["char_map"].is_object()) {
     std::unordered_map<uint16_t, uint16_t> char_map;
     for (const auto& [src_str, dst_json] : kit_json["char_map"].items()) {
@@ -617,7 +659,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
           if (!w_or.ok() ||
               *w_or >= DungeonWallKitMetadata::kMaxWindowWorldCount) {
             return absl::DataLossError(absl::StrFormat(
-                "Invalid window world in %s", kit_path_or->string()));
+                "Invalid window world in %s", kit_path.string()));
           }
           world = *w_or;
         }
@@ -673,6 +715,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
       kit_json["door_frames"].is_object()) {
     const nlohmann::json* df_json = &kit_json["door_frames"];
     nlohmann::json loaded_df;
+    std::filesystem::path frame_source;
     for (const char* key : {"file", "json", "patterns_json"}) {
       if (HasNonNullField(*df_json, key) && (*df_json)[key].is_string()) {
         const std::string rel_path = (*df_json)[key].get<std::string>();
@@ -699,95 +742,14 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
               "Malformed door frames JSON: %s", resolved.string()));
         }
         df_json = &loaded_df;
+        frame_source = resolved;
         break;
       }
     }
 
-    auto parse_word_array = [&](const nlohmann::json& arr, size_t expected,
-                                std::string_view label,
-                                std::vector<uint16_t>* out) -> absl::Status {
-      if (!arr.is_array() || arr.size() != expected) {
-        return absl::DataLossError(
-            absl::StrFormat("Door frame field '%s' must have %zu words in %s",
-                            label, expected, kit_path_or->string()));
-      }
-      out->clear();
-      out->reserve(expected);
-      for (const auto& item : arr) {
-        auto w_or = ParseHexWordJson(item, label);
-        if (!w_or.ok()) {
-          return w_or.status();
-        }
-        out->push_back(*w_or);
-      }
-      return absl::OkStatus();
-    };
-
-    DoorFramePatternSet patterns;
-    if (HasNonNullField(*df_json, "door_patterns") &&
-        (*df_json)["door_patterns"].is_object()) {
-      for (const auto& [off_str, words_json] :
-           (*df_json)["door_patterns"].items()) {
-        auto off_or = ParseHexWordJson(off_str, "door_patterns key");
-        if (!off_or.ok()) {
-          return off_or.status();
-        }
-        std::vector<uint16_t> words;
-        const absl::Status st = parse_word_array(
-            words_json, DungeonWallKitMetadata::kDoorPatternWords,
-            "door_patterns", &words);
-        if (!st.ok()) {
-          return st;
-        }
-        patterns.door_patterns[*off_or] = std::move(words);
-      }
-    }
-    if (HasNonNullField(*df_json, "south_fancy_exit")) {
-      const auto& face = (*df_json)["south_fancy_exit"];
-      if (!face.is_object() || !face.contains("stamp") ||
-          !face["stamp"].is_string() || !face.contains("size") ||
-          !face.contains("origin") || !df_json->contains("stamps") ||
-          !df_json->at("stamps").is_object())
-        return absl::DataLossError("Invalid south fancy exit stamp reference");
-      const auto& stamps = df_json->at("stamps");
-      const auto stamp = stamps.find(face["stamp"].get<std::string>());
-      const bool tall = face["size"] == nlohmann::json::array({10, 8});
-      const int height = tall ? 8 : 6;
-      if ((!tall && face["size"] != nlohmann::json::array({10, 6})) ||
-          face["origin"] != nlohmann::json::array({-3, 4 - height}) ||
-          stamp == stamps.end() || !stamp->is_object() ||
-          !stamp->contains("width") || stamp->at("width") != 10 ||
-          !stamp->contains("height") || stamp->at("height") != height ||
-          !stamp->contains("words"))
-        return absl::DataLossError(
-            "South fancy exit dimensions, origin or stamp do not match");
-      RETURN_IF_ERROR(parse_word_array(stamp->at("words"), 10 * height,
-                                       "south_fancy_exit",
-                                       &patterns.grand_exit_s));
-    } else if (HasNonNullField(*df_json, "grand_exit_s")) {
-      const auto& words = df_json->at("grand_exit_s");
-      RETURN_IF_ERROR(parse_word_array(words, words.size() == 80 ? 80 : 60,
-                                       "grand_exit_s", &patterns.grand_exit_s));
-    }
-    if (HasNonNullField(*df_json, "stair_up_n") &&
-        (*df_json)["stair_up_n"].is_array()) {
-      const absl::Status st = parse_word_array(
-          (*df_json)["stair_up_n"], DungeonWallKitMetadata::kStairPatternWords,
-          "stair_up_n", &patterns.stair_up_n);
-      if (!st.ok()) {
-        return st;
-      }
-    }
-    if (HasNonNullField(*df_json, "stair_down_n") &&
-        (*df_json)["stair_down_n"].is_array()) {
-      const absl::Status st =
-          parse_word_array((*df_json)["stair_down_n"],
-                           DungeonWallKitMetadata::kStairPatternWords,
-                           "stair_down_n", &patterns.stair_down_n);
-      if (!st.ok()) {
-        return st;
-      }
-    }
+    ASSIGN_OR_RETURN(auto patterns,
+                     ReadProjectDoorFrameSet(kit_json["door_frames"], *df_json,
+                                             frame_source));
     if (!patterns.empty()) {
       assets->door_frames = std::move(patterns);
     }
@@ -824,14 +786,14 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
             !sp["first"].is_number_integer() || !sp.contains("words") ||
             !sp["words"].is_array()) {
           return absl::DataLossError(absl::StrFormat(
-              "Malformed palette splice in %s", kit_path_or->string()));
+              "Malformed palette splice in %s", kit_path.string()));
         }
         const int64_t first_val = sp["first"].get<int64_t>();
         if (first_val < 0 ||
             first_val >= DungeonWallKitMetadata::kExpandedPaletteWordCount) {
           return absl::DataLossError(absl::StrFormat(
               "Palette splice start %lld out of range in %s",
-              static_cast<long long>(first_val), kit_path_or->string()));
+              static_cast<long long>(first_val), kit_path.string()));
         }
         PaletteSplice splice;
         splice.first = static_cast<size_t>(first_val);
@@ -845,7 +807,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
         if (splice.first + splice.words.size() >
             DungeonWallKitMetadata::kExpandedPaletteWordCount) {
           return absl::DataLossError(absl::StrFormat(
-              "Palette splice exceeds 90 words in %s", kit_path_or->string()));
+              "Palette splice exceeds 90 words in %s", kit_path.string()));
         }
         pal_spec.splices.push_back(std::move(splice));
       }

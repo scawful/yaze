@@ -1,9 +1,11 @@
 #ifndef YAZE_ZELDA3_DUNGEON_DUNGEON_TILE_PATTERNS_H_
 #define YAZE_ZELDA3_DUNGEON_DUNGEON_TILE_PATTERNS_H_
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -71,6 +73,26 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
     const Rom* rom, DoorDirection direction, DoorType type,
     const DungeonTilePatterns* patterns = nullptr);
 
+// The regular frame offset is populated only for a native door-table draw.
+// Dedicated cave exits, curtains, and state markers bypass that lookup.
+absl::StatusOr<ResolvedTilePatternGrid> ResolvePlacedDoorTilePattern(
+    const Rom* rom, DoorDirection direction, DoorType type,
+    const DungeonTilePatterns* patterns, bool is_open, bool shutter_active,
+    std::optional<uint16_t>* regular_frame_offset);
+
+uint16_t ResolveDoorReplacementType(const Rom& rom, DoorType stored_type,
+                                    bool is_open, bool shutter_active);
+uint16_t ResolveDoorTableRenderType(DoorDirection direction, uint16_t raw_type);
+
+// Room base floors and native $C4/$DB use the floor-graphics nibble in
+// the room header. The eight row-major source words repeat in a 4x2 stamp.
+absl::StatusOr<std::array<uint16_t, 8>> ReadRoomFloorTileWords(
+    const Rom* rom, uint8_t floor_graphics, const DungeonTilePatterns* patterns,
+    const std::map<uint32_t, uint16_t>* live_overrides = nullptr);
+absl::StatusOr<ResolvedTilePatternGrid> ResolveRoomFloorTilePattern(
+    const Rom* rom, uint8_t floor_graphics,
+    const DungeonTilePatterns* patterns = nullptr);
+
 // Resolves a dungeon room object's tile pattern matrix in ROM (with optional
 // pattern overlay) using ObjectParser / ObjectDrawer semantics.
 absl::StatusOr<ResolvedTilePatternGrid> ResolveObjectTilePattern(
@@ -85,6 +107,10 @@ std::string SerializeDungeonTilePatternsAsm(
 // Updates an existing .asm pattern file in place (preserving existing comments
 // and assertions for owned addresses, appending new `org`/`dw`/`assert` blocks
 // for unowned addresses) or creates a new valid pattern ASM file atomically.
+absl::StatusOr<std::string> PrepareStagedDungeonTilePatterns(
+    const DungeonTilePatterns& current,
+    const std::map<uint32_t, uint16_t>& overrides,
+    std::string_view header_comment = "");
 absl::Status SaveStagedDungeonTilePatterns(
     const std::filesystem::path& target_path,
     const std::map<uint32_t, uint16_t>& overrides,

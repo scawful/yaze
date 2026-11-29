@@ -730,6 +730,10 @@ class DungeonCanvasViewer {
   void SetShowPaletteEditorCallback(std::function<void()> callback) {
     show_palette_editor_callback_ = std::move(callback);
   }
+  void SetPlacedPatternCallback(
+      std::function<void(int, bool, size_t)> callback) {
+    placed_pattern_callback_ = std::move(callback);
+  }
   void SetShowWallKitStudioCallback(std::function<void()> callback) {
     show_wall_kit_studio_callback_ = std::move(callback);
   }
@@ -1326,6 +1330,7 @@ class DungeonCanvasViewer {
   std::function<void()> show_door_editor_callback_;
   std::function<void()> show_dungeon_settings_callback_;
   std::function<void()> show_palette_editor_callback_;
+  std::function<void(int, bool, size_t)> placed_pattern_callback_;
   std::function<void()> show_wall_kit_studio_callback_;
   std::function<void()> show_custom_collision_callback_;
   std::function<std::vector<std::string>()> list_graphics_kits_callback_;

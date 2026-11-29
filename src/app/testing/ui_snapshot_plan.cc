@@ -150,6 +150,15 @@ absl::StatusOr<UiSnapshotStep> ParseStep(const json& step, size_t index) {
     if (!id.ok())
       return id.status();
     out.room = *id;
+    if (step.contains("placement")) {
+      auto placement = RequiredInt(step, index, "placement", 0, 65535);
+      if (!placement.ok())
+        return placement.status();
+      out.placement = *placement;
+      if (!step.contains("door") || !step["door"].is_boolean())
+        return StepError(index, "room placement requires boolean door");
+      out.door = step.at("door").get<bool>();
+    }
   } else if (what == "capture") {
     out.kind = UiSnapshotStep::Kind::kCapture;
     auto name = RequiredString(step, index, "name");

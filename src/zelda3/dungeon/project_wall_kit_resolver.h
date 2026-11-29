@@ -42,6 +42,8 @@ class ProjectWallKitResolver {
   bool HasKit(std::string_view kit_id) const;
   std::string ProfileNameForRoom(int room_id) const;
   std::string KitNameForRoom(int room_id) const;
+  absl::StatusOr<std::string> GraphicsSourceKitName(
+      std::string_view kit_id) const;
   std::string KitNameForProfile(std::string_view profile_name) const;
   std::string ProfileNameForKit(std::string_view kit_id) const;
   std::vector<std::string> ListProfiles() const;

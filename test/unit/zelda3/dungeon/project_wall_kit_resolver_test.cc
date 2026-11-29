@@ -12,6 +12,7 @@
 #include "nlohmann/json.hpp"
 
 #include "rom/rom.h"
+#include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/game_data.h"
 #include "zelda3/palette_constants.h"
@@ -265,6 +266,137 @@ TEST(ProjectWallKitResolverTest,
   auto missing_kit = resolver.ResolveForKit("missing_kit", rom);
   ASSERT_TRUE(missing_kit.ok()) << missing_kit.status();
   EXPECT_FALSE(missing_kit->has_value());
+}
+
+TEST(ProjectWallKitResolverTest, ResolvesNamedDoorAndStairStampsInRoomOrder) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/kits/stone.kit.json", R"({
+    "kit":"stone", "sync_style":"85", "door_frames":{
+      "json":"stone_door_frames.json", "stair_up_n":"Game_Stone_Up",
+      "stair_down_n":"Game_Stone_Down"
+    }
+  })");
+  std::vector<uint16_t> up(24, 0x2963), down(24, 0xA94F);
+  up[3] = 0xFFFF;
+  const nlohmann::json rows(
+      6, nlohmann::json::array({"8001", "2423", "FFFF", "C804"}));
+  nlohmann::json doc = {
+      {"native_patterns", {{"2C6A", "west"}, {"2E02", "west"}}},
+      {"stamps",
+       {{"west", rows},
+        {"Stone_Up", {{"width", 6}, {"height", 4}, {"words", up}}},
+        {"Stone_Down", {{"width", 6}, {"height", 4}, {"words", down}}}}}};
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto resolve = [&]() {
+    folder.WriteFile("Dungeons/Data/kits/stone_door_frames.json", doc.dump());
+    auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+    return resolver.value().value().ResolveForKit("stone", rom);
+  };
+  auto profile = resolve();
+  ASSERT_TRUE(profile.ok()) << profile.status();
+  ASSERT_TRUE(profile->has_value() && (*profile)->door_frames);
+  const auto& frames = *(*profile)->door_frames;
+  ASSERT_EQ(frames.door_patterns.size(), 2u);
+  const auto& west = frames.door_patterns.at(0x2C6A);
+  EXPECT_EQ(west, frames.door_patterns.at(0x2E02));
+  ASSERT_EQ(west.size(), 24u);
+  EXPECT_EQ(west[2], 0xFFFF);
+  EXPECT_EQ(west[3], 0xC804);
+  EXPECT_EQ(west[4], 0x8001);
+  EXPECT_EQ(frames.stair_up_n, up);
+  EXPECT_EQ(frames.stair_down_n, down);
+
+  doc["stamps"]["west"][1].erase(3);
+  EXPECT_FALSE(resolve().ok());
+  doc["stamps"]["west"] = rows;
+  doc["stamps"]["Stone_Up"]["width"] = 4;
+  EXPECT_FALSE(resolve().ok());
+
+  // Legacy manifests reference a staircase stored only as literal assembler
+  // data in the sibling pattern file.
+  doc["stamps"].erase("Stone_Up");
+  doc["stair_up_n"] = {
+      {"stamp", "Stone_Up"}, {"size", {6, 4}}, {"origin", {-1, 0}}};
+  const std::string row =
+      "  dw $FFFF, $8123, $4123, $2123, $0123, $0123 ; row\n";
+  folder.WriteFile("Dungeons/Data/kits/stone_door_patterns.asm",
+                   "Stone_Up:\n" + row + row + row + row + "Another_Label:\n");
+  profile = resolve();
+  ASSERT_TRUE(profile.ok()) << profile.status();
+  EXPECT_EQ((*profile)->door_frames->stair_up_n[0], 0xFFFF);
+  EXPECT_EQ((*profile)->door_frames->stair_up_n[1], 0x8123);
+  EXPECT_EQ((*profile)->door_frames->stair_up_n[23], 0x0123);
+  folder.WriteFile("Dungeons/Data/kits/stone_door_patterns.asm",
+                   "Stone_Up:\n" + row);
+  EXPECT_FALSE(resolve().ok());
+}
+
+TEST(ProjectWallKitResolverTest, EditsAnAssemblerOwnedStairThroughItsKit) {
+  TempCodeFolder folder;
+  const std::filesystem::path dir = "Dungeons/Data/kits";
+  const std::string fields = R"({"stamps":{},"stair_up_n":{
+     "stamp":"Stone_Up","size":[6,4],"origin":[-1,0]}})";
+  folder.WriteFile(dir / "stone.kit.json", R"({"door_frames":{
+      "json":"frames.json","stair_up_n":"Game_Stone_Up"}})");
+  folder.WriteFile(dir / "frames.json", fields);
+  const std::string row = "dw $FFFF, $8123, $4003, $2123, $1123, $0123\n";
+  const auto input =
+      "Stone_Up:\n" + row + row + row + row + "Next:\n  dw $0001\n";
+  folder.WriteFile(dir / "stairs.asm", input);
+  auto edit = DoorFrameDocument::Open(folder.path(), "stone", "stair_up_n",
+                                      std::nullopt);
+  ASSERT_TRUE(edit.ok()) << edit.status();
+  edit->grid.cells[0].word = 0x3210;
+  EXPECT_FALSE(edit->Changes().ok());
+  edit->grid.cells[0].word = 0xFFFF;
+  edit->grid.cells[1].word = 0xE005;
+  auto updates = edit->Changes();
+  ASSERT_TRUE(updates.ok()) << updates.status();
+  EXPECT_EQ((*updates)[0].after, fields);
+  auto expected = input;
+  expected.replace(expected.find("8123"), 4, "E005");
+  EXPECT_EQ((*updates)[1].after, expected);
+  ASSERT_TRUE(PublishFrameChanges(*updates).ok());
+  auto fresh = DoorFrameDocument::Open(folder.path(), "stone", "stair_up_n",
+                                       std::nullopt);
+  ASSERT_TRUE(fresh.ok()) << fresh.status();
+  EXPECT_EQ(fresh->original[1], 0xE005);
+  EXPECT_FALSE(PublishFrameChanges(*updates).ok());
+}
+
+TEST(ProjectWallKitResolverTest, LocalProfileKeepsItsWordsAndInheritsGraphics) {
+  TempCodeFolder folder;
+  const std::filesystem::path dir = "Dungeons/Data/kits";
+  const std::filesystem::path profiles = "Dungeons/Data/wall_profiles";
+  folder.WriteFile(profiles / "wall_profiles.json", R"({"profiles":[
+    {"id":1,"name":"local","words":"local.words.json","kit":"local"}],
+    "groups":[{"name":"local","profile":"local","rooms":["054"]}]})");
+  folder.WriteFile(profiles / "local.words.json",
+                   R"({"profile":"local","classes":{"001":["$1242"]}})");
+  folder.WriteFile(dir / "local.kit.json",
+                   R"({"sync_style":"85","graphics_source_kit":"shared"})");
+  folder.WriteFile(dir / "shared.kit.json",
+                   R"({"sync_style":"85","char_map":{"242":"180"},
+    "sheets":[{"slot":0,"remap_from":"02","source":"shared.txt"}]})");
+  folder.WriteFile(dir / "shared.txt", MakeUniformTextGrid('6'));
+  auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver.ok() && resolver->has_value());
+  EXPECT_EQ((**resolver).GraphicsSourceKitName("local").value(), "shared");
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  const auto profile = (**resolver).ResolveForRoom(0x54, rom);
+  ASSERT_TRUE(profile.ok()) << profile.status();
+  ASSERT_TRUE(profile->has_value());
+  EXPECT_EQ((**profile).class_words.at(1).front(), 0x1242);
+  EXPECT_EQ((**profile).profile_id, 1);
+  EXPECT_EQ((**profile).sync_style, 0x85);
+  EXPECT_EQ((**profile).sheet_overrides.at(2)[0], 6);
+  folder.WriteFile(dir / "shared.kit.json", R"({"sync_style":"83"})");
+  EXPECT_FALSE((**resolver).GraphicsSourceKitName("local").ok());
+  folder.WriteFile(dir / "shared.kit.json",
+                   R"({"sync_style":"85","graphics_source_kit":"local"})");
+  EXPECT_FALSE((**resolver).GraphicsSourceKitName("local").ok());
 }
 
 TEST(ProjectWallKitResolverTest, ReadsSouthExitStampAtItsDeclaredOrigin) {

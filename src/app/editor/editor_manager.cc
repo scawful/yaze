@@ -5693,14 +5693,20 @@ absl::Status EditorManager::SaveProjectImpl(
   core::GfxSheetSource* graphics_source = nullptr;
   GraphicsEditor* source_editor = nullptr;
   std::optional<core::GfxSheetSource::Plan> source_plan;
+  DungeonEditorV2* frame_editor = nullptr;
+  std::vector<core::SourceArtifactUpdate> frame_updates;
   std::unique_ptr<PreparedRomSave> prepared_rom;
   if (source_selected) {
     if (!save_session)
       return absl::FailedPreconditionError(
           "Source save needs its owning session");
     auto& editors = save_session->editors;
-    const auto* dungeon = static_cast<DungeonEditorV2*>(
+    auto* dungeon = static_cast<DungeonEditorV2*>(
         editors.GetExistingEditor(EditorType::kDungeon));
+    frame_editor = dungeon;
+    if (dungeon) {
+      ASSIGN_OR_RETURN(frame_updates, dungeon->PrepareFrameChanges());
+    }
     const auto* overworld = static_cast<OverworldEditor*>(
         editors.GetExistingEditor(EditorType::kOverworld));
     const auto* message = static_cast<MessageEditor*>(
@@ -5713,7 +5719,7 @@ absl::Status EditorManager::SaveProjectImpl(
         editors.HasPendingPlanningProjectDraftChanges() ||
         (save_session->project_file_editor_state.initialized &&
          save_session->project_file_editor_state.modified) ||
-        (dungeon && dungeon->HasPendingProjectDraftChanges()) ||
+        (dungeon && dungeon->HasIndependentProjectDraftChanges()) ||
         (overworld && overworld->HasPendingProjectDraftChanges()) ||
         (source_editor &&
          source_editor->HasIndependentPendingScratchChanges()) ||
@@ -5787,6 +5793,7 @@ absl::Status EditorManager::SaveProjectImpl(
     ApplyProjectSaveSettings(&candidate, /*include_recent_files=*/true);
     candidate.graphics_sheets.source_spec_sha1 = source_plan->sha1;
     auto updates = source_plan->updates;
+    updates.insert(updates.end(), frame_updates.begin(), frame_updates.end());
     const auto read_input =
         [](const std::filesystem::path& path) -> absl::StatusOr<std::string> {
       std::error_code error;
@@ -5888,6 +5895,8 @@ absl::Status EditorManager::SaveProjectImpl(
                  ? source_editor->SaveScratchAssets(save_project)
                  : save_project();
     if (status.ok()) {
+      if (frame_editor)
+        frame_editor->AcceptFrameChanges(frame_updates);
       if (prepared_rom) {
         prepared_rom->rom->set_dirty(false);
         prepared_rom->Commit();

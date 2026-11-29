@@ -69,6 +69,8 @@ struct UiSnapshotStep {
   std::string panel;   // Panel: window id, e.g. "dungeon.workbench".
   int sheet = -1;      // Sheet: graphics sheet id (0-0xFF).
   int room = -1;       // Room: dungeon room id.
+  int placement = -1;  // Optional placed object or door index for a room.
+  bool door = false;
   std::string window;  // Capture: optional ImGui window to crop to.
 };
 

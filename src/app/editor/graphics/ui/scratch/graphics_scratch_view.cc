@@ -499,6 +499,40 @@ absl::Status GraphicsScratchView::ApplyCharacterPixels(
   return Record(std::move(before), id);
 }
 
+absl::Status GraphicsScratchView::CopyTileFrom(uint64_t source_id,
+                                               int source_tile,
+                                               int target_tile) {
+  RETURN_IF_ERROR(PrepareCommand());
+  auto* target = Selected();
+  const auto* source = AssetById(source_id);
+  if (!source || !target || source_tile < 0 || target_tile < 0 ||
+      source_tile >= source->TileCount() || target_tile >= target->TileCount())
+    return absl::InvalidArgumentError("Select a source and destination tile");
+  if (IsAssetSyncing(target->id))
+    return absl::FailedPreconditionError("Wait for the page sync to finish");
+  const int sx = 8 * (source_tile % 16), sy = 8 * (source_tile / 16);
+  const int tx = 8 * (target_tile % 16), ty = 8 * (target_tile / 16);
+  std::array<uint8_t, 64> pixels;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x) {
+      auto color = source->pixels[(sy + y) * 128 + sx + x];
+      if (!CanEditPixel(target->id, tx + x, ty + y) ||
+          color >= (1 << target->bpp) || !IsColorAllowedForSelected(color))
+        return absl::FailedPreconditionError(
+            "Destination tile or palette index is reserved");
+      pixels[y * 8 + x] = color;
+    }
+  auto before = library_;
+  bool changed = false;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x) {
+      auto& dest = target->pixels[(ty + y) * 128 + tx + x];
+      changed |= dest != pixels[y * 8 + x];
+      dest = pixels[y * 8 + x];
+    }
+  return changed ? Record(std::move(before), target->id) : absl::OkStatus();
+}
+
 absl::Status GraphicsScratchView::PaintSelectedPixel(int x, int y,
                                                      int color_index) {
   auto* asset = Selected();
@@ -1440,6 +1474,41 @@ void GraphicsScratchView::DrawCustomSheetControls(
           "Stage this page into its .bin file, run the configured repository "
           "sync command, and roll back the .bin cleanly if sync fails or is "
           "canceled");
+    }
+    if (ImGui::TreeNode("Copy tile from another page")) {
+      auto* storage = ImGui::GetStateStorage();
+      const auto source_key = ImGui::GetID("donorIndex");
+      const auto from_key = ImGui::GetID("fromTile"),
+                 to_key = ImGui::GetID("toTile");
+      int donor_index = storage->GetInt(source_key, -1);
+      int from = storage->GetInt(from_key), to = storage->GetInt(to_key);
+      const auto* donor =
+          donor_index >= 0 && donor_index < library_.assets.size()
+              ? &library_.assets[donor_index]
+              : nullptr;
+      if (ImGui::BeginCombo("Source page", donor ? donor->name.c_str()
+                                                 : "Choose an open page")) {
+        for (const auto& item : library_.assets) {
+          ImGui::PushID(static_cast<int>(item.id));
+          if (ImGui::Selectable(item.name.c_str(),
+                                donor && item.id == donor->id)) {
+            donor = &item;
+            storage->SetInt(source_key,
+                            static_cast<int>(&item - library_.assets.data()));
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndCombo();
+      }
+      if (ImGui::InputInt("Source tile (hex)", &from, 1, 16,
+                          ImGuiInputTextFlags_CharsHexadecimal))
+        storage->SetInt(from_key, from);
+      if (ImGui::InputInt("Destination tile (hex)", &to, 1, 16,
+                          ImGuiInputTextFlags_CharsHexadecimal))
+        storage->SetInt(to_key, to);
+      if (ImGui::Button("Copy 8x8 tile"))
+        SetStatus(CopyTileFrom(donor ? donor->id : 0, from, to));
+      ImGui::TreePop();
     }
     if (snapshot.running) {
       ImGui::SameLine();
