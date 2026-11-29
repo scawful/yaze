@@ -212,6 +212,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
     bool can_copy = false;
     bool wall = false;
     int custom_subtype = -1;
+    std::vector<zelda3::ProjectWallKitResolver::GraphicsRoute> graphics_routes;
+    std::string graphics_error;
+    std::map<int, std::set<int>> entrance_maps;
+    bool entrance_maps_loaded = false;
     std::string binding_error;
     std::optional<zelda3::DungeonTilePatterns> native_source;
     std::filesystem::path native_build_source;
@@ -226,6 +230,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
       return expanded ? expanded->original : frame ? frame->original : original;
     }
   };
+  nlohmann::json PlacedGraphics(const zelda3::Room& room) const;
+  void DrawPlacedGraphics(zelda3::Room& room);
   void DrawPlacedPattern(zelda3::Room& room);
   void ApplyPlacedWords(zelda3::Room& room, bool show_changes,
                         const std::map<uint32_t, uint16_t>& native_overrides);
@@ -236,6 +242,11 @@ class DungeonWallKitStudioPanel : public WindowContent {
   RoomCompositeOutput affected_composite_;
 
  public:
+  void SetGraphicsEntranceCallbacks(std::function<int()> current,
+                                    std::function<void(int)> set) {
+    current_graphics_entrance_ = std::move(current);
+    set_graphics_entrance_ = std::move(set);
+  }
   using OpenCustomAsset =
       std::function<absl::Status(int, const zelda3::RoomObject&)>;
   void SetOpenCustomAsset(OpenCustomAsset open) {
@@ -246,6 +257,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
   }
 
  private:
+  std::function<int()> current_graphics_entrance_;
+  std::function<void(int)> set_graphics_entrance_;
+  int requested_graphics_entrance_ = -1;
   OpenCustomAsset open_custom_asset_;
   std::function<uint8_t(int)> preview_entrance_;
   void RefreshPlacedPreview(zelda3::Room& room);

@@ -451,6 +451,51 @@ std::string ProjectWallKitResolver::KitNameForProfile(
   return prof_it->second.kit;
 }
 
+absl::StatusOr<std::vector<ProjectWallKitResolver::GraphicsRoute>>
+ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
+  ASSIGN_OR_RETURN(auto owner,
+                   ResolveKitGraphicsSource(kits_dir_, std::string(kit)));
+  std::vector<GraphicsRoute> routes;
+  for (const char* field : {"sheets", "oosg_remaps", "sync_streams"}) {
+    auto rows = owner.definition.find(field);
+    if (rows == owner.definition.end() || rows->is_null())
+      continue;
+    if (!rows->is_array())
+      return absl::DataLossError("Malformed graphics routes");
+    for (const auto& row : *rows) {
+      if (!row.is_object())
+        return absl::DataLossError("Malformed graphics route");
+      GraphicsRoute route;
+      for (auto [key, dest] :
+           std::initializer_list<std::pair<const char*, int*>>{
+               {"slot", &route.slot},
+               {"remap_from", &route.expected_sheet},
+               {"copy_of", &route.source_sheet},
+               {"world", &route.world},
+               {"oosg_sheet", &route.target_sheet}}) {
+        if (HasNonNullField(row, key)) {
+          ASSIGN_OR_RETURN(auto value, ParseHexByteJson(row.at(key), key));
+          *dest = value;
+        }
+      }
+      if (HasNonNullField(row, "sheet")) {
+        ASSIGN_OR_RETURN(auto sheet,
+                         ParseHexByteJson(row.at("sheet"), "sheet"));
+        route.expected_sheet = sheet;
+      }
+      if (route.source_sheet < 0)
+        route.source_sheet = route.expected_sheet;
+      const auto asset = row.find("source"), symbol = row.find("symbol");
+      if (asset != row.end() && asset->is_string())
+        route.asset = asset->get<std::string>();
+      else if (symbol != row.end() && symbol->is_string())
+        route.asset = symbol->get<std::string>();
+      routes.push_back(std::move(route));
+    }
+  }
+  return routes;
+}
+
 absl::StatusOr<std::string> ProjectWallKitResolver::GraphicsSourceKitName(
     std::string_view kit_id) const {
   ASSIGN_OR_RETURN(auto owner,

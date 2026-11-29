@@ -12,7 +12,9 @@
 #include "imgui/imgui.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/dungeon_spawn_point.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/overworld_entrance_context.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_object.h"
 
@@ -100,7 +102,20 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
     if (owner.ok())
       physical_kit = *owner;
   }
+  auto placements = zelda3::ReadEntrancePlacementMaps(*rom_);
+  if (placements.ok()) {
+    p.entrance_maps_loaded = true;
+    p.entrance_maps = std::move(*placements);
+  }
   p.graphics_owner = physical_kit;
+  if (resolver && !physical_kit.empty()) {
+    auto routes = resolver->GraphicsRoutes(physical_kit);
+    if (routes.ok())
+      p.graphics_routes = std::move(*routes);
+    else
+      p.graphics_error = std::string(routes.status().message());
+  }
+  requested_graphics_entrance_ = -1;
   if (room->abyss_style_preview()) {
     p.title = "Alternate-world placement";
     p.binding_error = "Alternate-world pattern source is unresolved.";
@@ -404,6 +419,9 @@ nlohmann::json DungeonWallKitStudioPanel::DescribePlacedPattern() const {
           {"binding_error", p.binding_error},
           {"profile", p.profile_name},
           {"kit", p.kit_name},
+          {"graphics", rooms_ && rooms_->GetIfLoaded(p.room_id)
+                           ? PlacedGraphics(*rooms_->GetIfLoaded(p.room_id))
+                           : nlohmann::json(nullptr)},
           {"width", grid.cols},
           {"height", grid.rows},
           {"words", words},
@@ -686,6 +704,141 @@ void DungeonWallKitStudioPanel::DrawAffectedRoom(zelda3::Room& room) {
   ImGui::TreePop();
 }
 
+nlohmann::json DungeonWallKitStudioPanel::PlacedGraphics(
+    const zelda3::Room& room) const {
+  nlohmann::json slots = nlohmann::json::array();
+  const auto blocks = room.blocks();
+  for (int slot = 0; slot < 8; ++slot) {
+    nlohmann::json bindings = nlohmann::json::array();
+    for (const auto& route : placed_->graphics_routes) {
+      if (route.slot != slot &&
+          !(route.slot < 0 && route.expected_sheet == blocks[slot]))
+        continue;
+      bindings.push_back({{"source", route.source_sheet},
+                          {"expected", route.expected_sheet},
+                          {"target", route.target_sheet},
+                          {"world", route.world},
+                          {"asset", route.asset},
+                          {"bound", route.expected_sheet == blocks[slot]}});
+    }
+    slots.push_back({{"slot", slot},
+                     {"installed", blocks[slot]},
+                     {"bindings", std::move(bindings)}});
+  }
+  int entrance = current_graphics_entrance_ ? current_graphics_entrance_() : -1;
+  int regular = entrance >= zelda3::kNumDungeonSpawnPoints
+                    ? entrance - zelda3::kNumDungeonSpawnPoints
+                    : -1;
+  std::string origin = entrance < 0  ? "automatic"
+                       : regular < 0 ? "spawn"
+                                     : "explicit";
+  if (entrance < 0 && room.game_data() && room.id() >= 0 &&
+      static_cast<size_t>(room.id()) <
+          room.game_data()->room_default_entrances.size()) {
+    const auto& record = room.game_data()->room_default_entrances[room.id()];
+    regular = record.entrance_id;
+    origin = zelda3::RoomEntranceSourceName(record.source);
+  }
+  const auto match = placed_->entrance_maps.find(regular);
+  std::set<int> maps;
+  if (match != placed_->entrance_maps.end())
+    maps = match->second;
+  return {{"regular_entrance", regular},
+          {"selection", origin},
+          {"placement_maps", maps},
+          {"table_checked", placed_->entrance_maps_loaded},
+          {"controller_proof", "unverified"},
+          {"main_blockset", room.resolved_main_blockset()},
+          {"header_blockset", room.blockset()},
+          {"palette", room.ResolveDungeonPaletteId()},
+          {"entrance_index", entrance},
+          {"world_view", room.abyss_style_preview() ? "abyss" : "primary"},
+          {"owner", placed_->graphics_owner},
+          {"slots", std::move(slots)}};
+}
+
+void DungeonWallKitStudioPanel::DrawPlacedGraphics(zelda3::Room& room) {
+  const auto data = PlacedGraphics(room);
+  const int id = data.at("entrance_index");
+  std::string entrance = "Automatic";
+  if (id >= zelda3::kNumDungeonSpawnPoints)
+    entrance =
+        absl::StrFormat("Entrance $%02X", id - zelda3::kNumDungeonSpawnPoints);
+  else if (id >= 0)
+    entrance = absl::StrFormat("Spawn $%02X", id);
+  ImGui::TextWrapped("%s · main $%02X · room set $%02X · palette $%02X",
+                     entrance.c_str(), room.resolved_main_blockset(),
+                     room.blockset(), room.ResolveDungeonPaletteId());
+  int regular = data.at("regular_entrance");
+  if (regular >= 0) {
+    if (data.at("placement_maps").empty()) {
+      ImGui::TextWrapped(
+          "Entrance record $%02X · %s", regular,
+          placed_->entrance_maps_loaded
+              ? "no overworld placement found; hypothetical or scripted route"
+              : "placement table unavailable");
+    } else {
+      std::string where;
+      for (const auto& map : data.at("placement_maps"))
+        where += absl::StrFormat(" $%02X", map.get<int>());
+      ImGui::TextWrapped("Entrance record $%02X · placed on map%s", regular,
+                         where.c_str());
+    }
+  }
+  if (!placed_->graphics_error.empty())
+    ImGui::TextWrapped("%s", placed_->graphics_error.c_str());
+  for (const auto& row : data.at("slots"))
+    for (const auto& route : row.at("bindings")) {
+      if (!route.at("bound").get<bool>())
+        ImGui::TextWrapped("Unbound slot %d: loaded $%02X, kit expects $%02X",
+                           row.at("slot").get<int>(),
+                           row.at("installed").get<int>(),
+                           route.at("expected").get<int>());
+    }
+  if (!ImGui::TreeNode("Entrance and graphics sheets"))
+    return;
+  ImGui::TextDisabled(
+      "Controller traversal and scripted routes require a route receipt.");
+  if (set_graphics_entrance_ && room.game_data() &&
+      static_cast<size_t>(room.id()) <
+          room.game_data()->room_default_entrances.size()) {
+    const auto& defaults = room.game_data()->room_default_entrances[room.id()];
+    for (const auto& alt : defaults.candidates) {
+      const auto label = absl::StrFormat(
+          "$%02X · set $%02X · %s", alt.entrance_id, alt.main_blockset,
+          placed_->entrance_maps.contains(alt.entrance_id) ? "OW placement"
+                                                           : "entrance record");
+      if (ImGui::SmallButton(label.c_str()))
+        set_graphics_entrance_(alt.entrance_id);
+    }
+  }
+  if (set_graphics_entrance_) {
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+    ImGui::InputInt("Regular entrance (hex)", &requested_graphics_entrance_, 0,
+                    0, ImGuiInputTextFlags_CharsHexadecimal);
+    if (ImGui::Button("Use entrance") && requested_graphics_entrance_ >= 0 &&
+        requested_graphics_entrance_ < zelda3::kMaxRegularDungeonEntrances)
+      set_graphics_entrance_(requested_graphics_entrance_);
+    ImGui::SameLine();
+    if (ImGui::Button("Use room default"))
+      set_graphics_entrance_(-1);
+  }
+  for (const auto& row : data.at("slots")) {
+    ImGui::Text("Slot %d · loaded $%02X", row.at("slot").get<int>(),
+                row.at("installed").get<int>());
+    for (const auto& route : row.at("bindings")) {
+      ImGui::TextWrapped(
+          "  source $%02X · expects $%02X · %s", route.at("source").get<int>(),
+          route.at("expected").get<int>(),
+          route.at("asset").get_ref<const std::string&>().c_str());
+      if (route.at("target").get<int>() >= 0)
+        ImGui::Text("  remap $%02X · world %d", route.at("target").get<int>(),
+                    route.at("world").get<int>());
+    }
+  }
+  ImGui::TreePop();
+}
+
 void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
   auto& p = *placed_;
   ImGui::TextWrapped("Room $%03X · %s · (%d,%d)", p.room_id, p.title.c_str(),
@@ -695,6 +848,7 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
       on_jump_to_room_(p.room_id);
     return;
   }
+  DrawPlacedGraphics(room);
   if (!placed_preview_active_ && p.binding_error.empty())
     RefreshPlacedPreview(room);
   if (!pattern_status_.empty())
@@ -845,6 +999,17 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
           const auto& page = entry.source->pages[j];
           if (page.slot != character / 64 || page.pixels.size() != 4096)
             continue;
+          const auto blocks = room.blocks();
+          const bool unbound = std::any_of(
+              p.graphics_routes.begin(), p.graphics_routes.end(),
+              [&](const auto& route) {
+                return route.slot == page.slot && route.expected_sheet >= 0 &&
+                       route.expected_sheet != blocks[page.slot];
+              });
+          if (unbound) {
+            ImGui::TextDisabled("Kit page is unbound in this entrance view");
+            continue;
+          }
           ImGui::Text("Source page %s · tile $%02X",
                       asset.pages[j].label.c_str(), character % 64);
           if (ImGui::Button("Open tile source page"))

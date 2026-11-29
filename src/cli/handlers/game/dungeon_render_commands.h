@@ -63,6 +63,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--annotations=<annotations.json>] "
            "[--scale=<float>] "
            "[--entrance=<hex_id>|--graphics-entrance=<hex_id>] "
+           "[--kit-source-root=<dir>] "
            "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
            "[--project-context=<project.yaze>] "
            "[--ignore-legacy-tile-patterns] "

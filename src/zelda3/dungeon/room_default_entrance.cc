@@ -6,11 +6,14 @@
 #include <utility>
 
 #include "rom/rom.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
+#include "zelda3/dungeon/overworld_entrance_context.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/game_data.h"
+#include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/screen/dungeon_map.h"
 
 namespace yaze::zelda3 {
@@ -82,6 +85,17 @@ RoomMainBlocksetResolution ResolveRoomMainBlockset(
   return {0, RoomMainBlocksetSource::kZeroFallback};
 }
 
+absl::StatusOr<EntrancePlacementMaps> ReadEntrancePlacementMaps(Rom& rom) {
+  ASSIGN_OR_RETURN(auto entrances, LoadEntrances(&rom));
+  ASSIGN_OR_RETURN(auto holes, LoadHoles(&rom));
+  EntrancePlacementMaps maps;
+  for (const auto* list : {&entrances, &holes})
+    for (const auto& row : *list)
+      if (!row.deleted)
+        maps[row.entrance_id_].insert(row.map_id_);
+  return maps;
+}
+
 std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
   const int room_count =
       rom.is_loaded() ? ResolveRoomCount(rom.vector()) : kNumberOfRooms;
@@ -114,13 +128,18 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
         {id, entrance.room_, entrance.blockset_, entrance.dungeon_id_});
   }
 
-  // 1. Direct entrances.
+  const auto placements = ReadEntrancePlacementMaps(rom);
+  auto placed = [&](int id) {
+    return placements.ok() && placements->contains(id);
+  };
+  // Prefer a placed direct entrance when multiple records point here.
   for (const EntranceInfo& entrance : entrances) {
     if (entrance.room < 0 || entrance.room >= room_count) {
       continue;
     }
     RoomDefaultEntrance& slot = result[static_cast<size_t>(entrance.room)];
-    if (slot.source == RoomEntranceSource::kNone) {
+    if (slot.source == RoomEntranceSource::kNone ||
+        (!placed(slot.entrance_id) && placed(entrance.id))) {
       slot.entrance_id = entrance.id;
       slot.main_blockset = entrance.main_blockset;
       slot.source = RoomEntranceSource::kDirect;
@@ -180,25 +199,40 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
   }
   for (auto& [room, candidates] : map_candidates) {
     RoomDefaultEntrance& slot = result[static_cast<size_t>(room)];
-    if (slot.source != RoomEntranceSource::kNone || candidates.empty()) {
+    if (slot.source != RoomEntranceSource::kNone && placed(slot.entrance_id))
+      continue;
+    auto eligible = candidates;
+    std::erase_if(eligible, [&](const auto& candidate) {
+      return !placed(candidate.entrance_id);
+    });
+    if (eligible.empty() && slot.source != RoomEntranceSource::kNone)
+      continue;
+    if (eligible.empty())
+      eligible = candidates;
+    if (eligible.empty()) {
       continue;
     }
-    const uint8_t first_blockset = candidates.front().main_blockset;
+    const uint8_t first_blockset = eligible.front().main_blockset;
     const bool same_blockset =
-        std::all_of(candidates.begin(), candidates.end(),
+        std::all_of(eligible.begin(), eligible.end(),
                     [first_blockset](const auto& candidate) {
                       return candidate.main_blockset == first_blockset;
                     });
     // The header is read only when it can change the outcome.
     const uint8_t header_blockset =
-        same_blockset ? candidates.front().main_blockset
+        same_blockset ? eligible.front().main_blockset
                       : LoadRoomHeaderFromRom(&rom, room).blockset();
     const auto& chosen =
-        candidates[SelectRoomEntranceCandidate(candidates, header_blockset)];
+        eligible[SelectRoomEntranceCandidate(eligible, header_blockset)];
     slot.entrance_id = chosen.entrance_id;
     slot.main_blockset = chosen.main_blockset;
     slot.source = RoomEntranceSource::kDungeonMap;
-    slot.candidates = std::move(candidates);
+    for (const auto& row : candidates)
+      if (std::none_of(slot.candidates.begin(), slot.candidates.end(),
+                       [&](const auto& known) {
+                         return known.entrance_id == row.entrance_id;
+                       }))
+        slot.candidates.push_back(row);
   }
 
   // 3. Neighbours in the 16-wide room grid, until nothing changes.

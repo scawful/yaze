@@ -155,6 +155,12 @@ absl::StatusOr<UiSnapshotStep> ParseStep(const json& step, size_t index) {
       if (!placement.ok())
         return placement.status();
       out.placement = *placement;
+      if (step.contains("regular_entrance")) {
+        auto entrance = RequiredInt(step, index, "regular_entrance", -1, 255);
+        if (!entrance.ok())
+          return entrance.status();
+        out.regular_entrance = *entrance;
+      }
       if (!step.contains("door") || !step["door"].is_boolean())
         return StepError(index, "room placement requires boolean door");
       out.door = step.at("door").get<bool>();

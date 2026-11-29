@@ -29,6 +29,7 @@
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
+#include "zelda3/dungeon/overworld_entrance_context.h"
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -517,7 +518,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   // dual-world rooms 0x000/0x010 under $7EF3CA == $40), disable the compiled
   // wall kit so Abyss renders cleanly without LW blockset/palette/streams,
   // while keeping words-only Abyss WallSel profiles (sync_style == 0).
-  const Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
+  Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
   const auto abyss_style = parser.GetString("abyss-style");
   const bool abyss_view =
       parser.HasFlag("abyss-gbc") || abyss_style.has_value();
@@ -618,6 +619,21 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     return result_or.status();
   const auto& result = *result_or;
 
+  std::vector<zelda3::ProjectWallKitResolver::GraphicsRoute> routes;
+  auto source_root = parser.GetString("kit-source-root");
+  if (!source_root && project_ && !project_->code_folder.empty())
+    source_root = project_->GetAbsolutePath(project_->code_folder);
+  if (source_root && !abyss_view) {
+    ASSIGN_OR_RETURN(
+        auto resolver,
+        zelda3::ProjectWallKitResolver::LoadFromCodeFolder(*source_root));
+    if (resolver && resolver->HasRoom(room_id)) {
+      auto kit = resolver->KitNameForRoom(room_id);
+      if (!kit.empty()) {
+        ASSIGN_OR_RETURN(routes, resolver->GraphicsRoutes(kit));
+      }
+    }
+  }
   // Write PNG to disk.
   // Recheck identity after rendering, before opening a truncating stream. Use
   // the resolved path, not a caller-supplied parent symlink a second time.
@@ -821,6 +837,28 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   formatter.AddField("legacy_tile_patterns_ignored",
                      result.legacy_tile_patterns_ignored);
   AddDefaultEntranceReport(formatter, game_data, room_id);
+  int entrance =
+      req.graphics_entrance_id.value_or(req.entrance_id.value_or(-1));
+  if (!req.graphics_entrance_id && !req.entrance_id &&
+      room_id < game_data.room_default_entrances.size())
+    entrance = game_data.room_default_entrances[room_id].entrance_id;
+  if (entrance >= 0) {
+    auto maps = zelda3::ReadEntrancePlacementMaps(active_rom);
+    formatter.AddField("entrance_placement", !maps.ok() ? "unknown"
+                                             : maps->contains(entrance)
+                                                 ? "overworld_placed"
+                                                 : "table_record_only");
+    if (maps.ok() && maps->contains(entrance)) {
+      formatter.BeginArray("overworld_placements");
+      for (int map : maps->at(entrance)) {
+        formatter.BeginObject();
+        formatter.AddHexField("map", map, 2);
+        formatter.EndObject();
+      }
+      formatter.EndArray();
+    }
+    formatter.AddField("controller_traversal", "unverified");
+  }
   formatter.AddField("project_objects_without_data",
                      result.project_objects_without_data);
   if (result.project_objects_without_data > 0) {
@@ -832,7 +870,30 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   for (size_t slot = 0; slot < result.graphics_sheets.size(); ++slot) {
     formatter.BeginObject();
     formatter.AddField("slot", static_cast<int>(slot));
-    formatter.AddHexField("sheet", result.graphics_sheets[slot], 2);
+    const auto installed = result.graphics_sheets[slot];
+    formatter.AddHexField("sheet", installed, 2);
+    if (!routes.empty() && slot < 8) {
+      formatter.BeginArray("kit_routes");
+      for (const auto& route : routes) {
+        if (route.slot != static_cast<int>(slot) &&
+            !(route.slot < 0 && route.expected_sheet == installed))
+          continue;
+        formatter.BeginObject();
+        formatter.AddField("asset", route.asset);
+        if (route.source_sheet >= 0)
+          formatter.AddHexField("source_sheet", route.source_sheet, 2);
+        if (route.expected_sheet >= 0)
+          formatter.AddHexField("expects_sheet", route.expected_sheet, 2);
+        if (route.target_sheet >= 0)
+          formatter.AddHexField("remap_target", route.target_sheet, 2);
+        if (route.world >= 0)
+          formatter.AddField("remap_world", route.world);
+        formatter.AddField(
+            "binding", route.expected_sheet == installed ? "bound" : "unbound");
+        formatter.EndObject();
+      }
+      formatter.EndArray();
+    }
     formatter.EndObject();
   }
   formatter.EndArray();

@@ -1858,7 +1858,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                   : nullptr;
       auto* studio = dungeon ? dungeon->placed_pattern_studio() : nullptr;
       if (!loaded.ok())
-        fail(HttpStatusForAbsl(loaded),std::string(loaded.message()));
+        fail(HttpStatusForAbsl(loaded), std::string(loaded.message()));
       else if (!current_project_.project_opened() || !studio)
         fail(409, "The active project has no editable dungeon workspace");
       else {
@@ -1873,6 +1873,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             SwitchToEditor(EditorType::kDungeon, true);
             dungeon->add_room(room);
             dungeon->FocusRoom(room);
+            if (body.contains("regular_entrance")) {
+              const int entrance =
+                  RequireStrictIntArg(body, "regular_entrance");
+              if (entrance < -1 ||
+                  entrance >= zelda3::kMaxRegularDungeonEntrances)
+                throw std::invalid_argument("Invalid regular entrance");
+              dungeon->SetGraphicsPreviewRegularEntrance(entrance);
+            }
             auto& r = dungeon->rooms()[room];
             if (index >=
                 (door ? r.GetDoors().size() : r.GetTileObjects().size()))

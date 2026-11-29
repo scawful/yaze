@@ -1523,6 +1523,9 @@ absl::Status DungeonEditorV2::Load() {
       [this](int room_id, const zelda3::RoomObject& object) {
         return OpenObjectTileEditorForObject(room_id, object);
       });
+  wall_kit_studio_panel->SetGraphicsEntranceCallbacks(
+      [this] { return current_graphics_preview_entrance(); },
+      [this](int entrance) { SetGraphicsPreviewRegularEntrance(entrance); });
   wall_kit_studio_panel->SetPreviewEntranceResolver([this](int room) {
     return ResolveSelectedEntranceBlocksetForRoom(room);
   });

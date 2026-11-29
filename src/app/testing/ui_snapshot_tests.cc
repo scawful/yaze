@@ -347,11 +347,13 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
       if (step.placement >= 0) {
         json result;
         RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step, &result] {
-          const json request = {{"command", "dungeon.pattern"},
-                                {"action", "select"},
-                                {"room", step.room},
-                                {"door", step.door},
-                                {"index", step.placement}};
+          json request = {{"command", "dungeon.pattern"},
+                          {"action", "select"},
+                          {"room", step.room},
+                          {"door", step.door},
+                          {"index", step.placement}};
+          if (step.regular_entrance >= -1)
+            request["regular_entrance"] = step.regular_entrance;
           result = json::parse(manager->ExecuteEditorControl(request.dump()));
         }));
         if (result.value("status", std::string{}) != "ok")

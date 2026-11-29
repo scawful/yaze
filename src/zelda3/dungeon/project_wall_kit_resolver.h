@@ -44,6 +44,16 @@ class ProjectWallKitResolver {
   bool HasKit(std::string_view kit_id) const;
   std::string ProfileNameForRoom(int room_id) const;
   std::string KitNameForRoom(int room_id) const;
+  struct GraphicsRoute {
+    int slot = -1;
+    int source_sheet = -1;
+    int expected_sheet = -1;
+    int target_sheet = -1;
+    int world = -1;
+    std::string asset;
+  };
+  absl::StatusOr<std::vector<GraphicsRoute>> GraphicsRoutes(
+      std::string_view kit) const;
   absl::StatusOr<std::string> GraphicsSourceKitName(
       std::string_view kit_id) const;
   std::string KitNameForProfile(std::string_view profile_name) const;
