@@ -32,6 +32,10 @@ for highlights and the experimental and package-excluded features.
 - Native special-overworld (OOSOW192) ROMs with stale data or descriptor
   CRCs load with a warning instead of being refused; Save reseals them.
   Code and reader-binding entries (300/301) stay strict.
+- Staged OOSR v2 authoring ROMs open in the Dungeon Workbench canvas and
+  save rooms `$000`-`$13F` again; only compiled v2 output stays matrix-only.
+  Object, door, sprite and entity saves for split rooms `$140`-`$14F` are
+  refused with a message until that path is verified.
 - Five-byte expanded `$F7` object records decode only on ROMs that carry the
   OOSO table; other ROMs keep vanilla object `$F7`.
 - ZSPR "Import into Form", palette files and the dungeon-map GFX BIN are
