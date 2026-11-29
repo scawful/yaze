@@ -477,6 +477,33 @@ TEST(ProjectWallKitResolverTest,
   EXPECT_EQ((*resolved)->door_frames->stair_up_n[20], 0xFFFFu);
 }
 
+TEST(ProjectWallKitResolverTest, ImportedStreamUsesThePhysicalDonorPage) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/kits/source.slot2.txt",
+                   MakeUniformTextGrid('6'));
+  folder.WriteFile("Dungeons/Data/kits/source.kit.json", R"({
+    "kit":"source","sheets":[{"slot":2,"remap_from":"0x10","copy_of":"0x10","source":"source.slot2.txt"}]
+  })");
+  folder.WriteFile("Dungeons/Data/kits/consumer.kit.json", R"({
+    "kit":"consumer","sync_style":"0x8A","sync_streams":[
+      {"remap_from":"0x13","symbol":"WallSel_KitRemap_source_slot2"}]
+  })");
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto resolver = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver.ok() && resolver->has_value());
+  auto profile = (*resolver)->ResolveForKit("consumer", rom);
+  ASSERT_TRUE(profile.ok() && profile->has_value()) << profile.status();
+  ASSERT_EQ((*profile)->sheet_overrides.count(0x13), 1u);
+  EXPECT_EQ((*profile)->sheet_overrides.at(0x13).at(0), 6);
+  auto routes = (*resolver)->GraphicsRoutes("consumer");
+  ASSERT_TRUE(routes.ok());
+  ASSERT_EQ(routes->size(), 1u);
+  EXPECT_EQ(routes->front().source_sheet, 0x10);
+  EXPECT_EQ(routes->front().expected_sheet, 0x13);
+  EXPECT_EQ(routes->front().asset, "source.slot2.txt");
+}
+
 TEST(ProjectWallKitResolverTest, ScansStandaloneKitJsonWithoutManifest) {
   TempCodeFolder folder;
   folder.WriteFile("Dungeons/Data/kits/standalone.slot3.txt",

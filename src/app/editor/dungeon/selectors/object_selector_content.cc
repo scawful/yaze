@@ -521,9 +521,11 @@ void ObjectSelectorContent::CancelPlacement() {
 }
 
 void ObjectSelectorContent::DetachRuntimeContext() {
+  // The cached viewer still owns the placement. Resolving a new one here
+  // can reload rooms after the session has released its project.
+  canvas_viewer_provider_ = {};
   CancelPlacement();
   canvas_viewer_ = nullptr;
-  canvas_viewer_provider_ = {};
   open_object_editor_callback_ = {};
   rom_ = nullptr;
   object_editor_.reset();

@@ -448,13 +448,16 @@ void DungeonWallKitStudioPanel::ApplyPlacedWords(
       frames.stair_down_n = words;
   }
 
+  auto overrides = native_overrides;
+  if (p.native_source)
+    overrides.insert(p.native_source->words.begin(),
+                     p.native_source->words.end());
   if (show_changes && p.wall) {
     auto& words = profile.class_words[p.object_id];
     words.clear();
     for (const auto& cell : p.tiles.cells)
       words.push_back(cell.word);
   } else if (show_changes && !p.frame && !p.wall) {
-    auto overrides = native_overrides;
     if (p.expanded) {
       if (p.expanded->uses_project_catalog()) {
         auto catalog = p.expanded->PreviewCatalog();
@@ -473,8 +476,8 @@ void DungeonWallKitStudioPanel::ApplyPlacedWords(
     } else
       for (const auto& cell : p.tiles.cells)
         overrides[cell.pc_address] = cell.word;
-    room.SetTilePatternWordOverrides(std::move(overrides));
   }
+  room.SetTilePatternWordOverrides(std::move(overrides));
   if (*resolved)
     room.SetCustomWallProfilePreview(std::move(profile));
 }
@@ -1176,13 +1179,16 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
           if (page.slot != character / 64 || page.pixels.size() != 4096)
             continue;
           const auto blocks = room.blocks();
-          const bool unbound = std::any_of(
+          const bool has_slot = std::any_of(
+              p.graphics_routes.begin(), p.graphics_routes.end(),
+              [&](const auto& route) { return route.slot == page.slot; });
+          const bool bound = std::any_of(
               p.graphics_routes.begin(), p.graphics_routes.end(),
               [&](const auto& route) {
-                return route.slot == page.slot && route.expected_sheet >= 0 &&
-                       route.expected_sheet != blocks[page.slot];
+                return (route.slot < 0 || route.slot == page.slot) &&
+                       route.expected_sheet == blocks[page.slot];
               });
-          if (unbound) {
+          if (has_slot && !bound) {
             ImGui::TextDisabled("Kit page is unbound in this entrance view");
             continue;
           }

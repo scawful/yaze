@@ -269,6 +269,32 @@ absl::StatusOr<KitSource> ReadKit(const std::filesystem::path& directory,
   return source;
 }
 
+// The generator names each kit-owned remap stream from its kit and slot.
+// Resolve the donor's editable source so fresh drafts and compiled streams
+// use the same pixels even when a different room kit imports that symbol.
+absl::StatusOr<nlohmann::json> ResolveNamedKitSheet(
+    const std::filesystem::path& directory, const std::string& symbol) {
+  constexpr std::string_view prefix = "WallSel_KitRemap_";
+  const auto split = symbol.rfind("_slot");
+  if (!symbol.starts_with(prefix) || split == std::string::npos ||
+      split <= prefix.size() || split + 6 != symbol.size() ||
+      symbol.back() < '0' || symbol.back() > '7')
+    return absl::NotFoundError("No graphics source bound for stream " + symbol);
+  ASSIGN_OR_RETURN(
+      auto donor,
+      ReadKit(directory, symbol.substr(prefix.size(), split - prefix.size())));
+  if (donor.definition.contains("sheets")) {
+    for (const auto& sheet : donor.definition.at("sheets")) {
+      if (sheet.is_object() && sheet.contains("slot") &&
+          sheet["slot"].is_number_integer() &&
+          sheet["slot"] == symbol.back() - '0' &&
+          HasNonNullField(sheet, "source") && sheet.at("source").is_string())
+        return sheet;
+    }
+  }
+  return absl::NotFoundError("Missing editable sheet for stream " + symbol);
+}
+
 absl::StatusOr<KitSource> ResolveKitGraphicsSource(
     const std::filesystem::path& directory, const std::string& name) {
   ASSIGN_OR_RETURN(auto kit, ReadKit(directory, name));
@@ -488,8 +514,19 @@ ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
       const auto asset = row.find("source"), symbol = row.find("symbol");
       if (asset != row.end() && asset->is_string())
         route.asset = asset->get<std::string>();
-      else if (symbol != row.end() && symbol->is_string())
-        route.asset = symbol->get<std::string>();
+      else if (HasNonNullField(row, "stream_file"))
+        route.asset = row.at("stream_file").get<std::string>();
+      else if (symbol != row.end() && symbol->is_string()) {
+        ASSIGN_OR_RETURN(
+            auto donor,
+            ResolveNamedKitSheet(kits_dir_, symbol->get<std::string>()));
+        route.asset = donor["source"].get<std::string>();
+        if (HasNonNullField(donor, "copy_of")) {
+          ASSIGN_OR_RETURN(auto source,
+                           ParseHexByteJson(donor.at("copy_of"), "copy_of"));
+          route.source_sheet = source;
+        }
+      }
       routes.push_back(std::move(route));
     }
   }
@@ -746,6 +783,15 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
         }
       }
       if (rel_path.empty()) {
+        ASSIGN_OR_RETURN(
+            auto sheet,
+            ResolveNamedKitSheet(kits_dir_,
+                                 stream_entry.value("symbol", std::string{})));
+        ASSIGN_OR_RETURN(
+            auto file,
+            ResolveSafeSubpath(kits_dir_, sheet["source"].get<std::string>()));
+        ASSIGN_OR_RETURN(assets->sheet_overrides[*rf_or],
+                         DecodeProjectSheetFile(file));
         continue;
       }
       auto code_path_or = ResolveSafeSubpath(code_folder_, rel_path);
