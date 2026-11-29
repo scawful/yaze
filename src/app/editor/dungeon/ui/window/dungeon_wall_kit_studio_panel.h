@@ -278,6 +278,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   int placed_zoom_ = 2;
   bool focus_placed_pattern_ = false;
   bool placed_preview_active_ = false;
+  bool placed_item_indicators_ = false;
+  bool prior_item_indicators_ = true;
   zelda3::Room::WallKitPreviewMode previous_mode_ =
       zelda3::Room::WallKitPreviewMode::kAuto;
   std::map<uint32_t, uint16_t> prior_tile_overrides_;

@@ -134,6 +134,7 @@ void DungeonWallKitStudioPanel::EndPlacedPreview() {
       room->MarkObjectsDirty();
     }
     expanded_preview_ = previous_catalog_ = nullptr;
+    room->SetDrawItemIndicators(prior_item_indicators_);
     room->SetTilePatternWordOverrides(prior_tile_overrides_);
     if (previous_custom_profile_)
       room->SetCustomWallProfilePreview(*previous_custom_profile_);
@@ -404,6 +405,7 @@ void DungeonWallKitStudioPanel::RefreshPlacedPreview(zelda3::Room& room) {
   if (!placed_ || placed_->room_id != room.id() || !rom_)
     return;
   if (!placed_preview_active_) {
+    prior_item_indicators_ = room.draw_item_indicators();
     previous_catalog_ = room.expanded_catalog();
     prior_tile_overrides_ = room.tile_pattern_word_overrides();
     previous_mode_ = room.wall_kit_preview_mode();
@@ -411,6 +413,7 @@ void DungeonWallKitStudioPanel::RefreshPlacedPreview(zelda3::Room& room) {
     previous_custom_profile_ = room.custom_wall_profile_override();
     placed_preview_active_ = true;
   }
+  room.SetDrawItemIndicators(placed_item_indicators_);
   ApplyPlacedWords(room, true, prior_tile_overrides_);
   affected_preview_.reset();
   room.PrepareForRender();
@@ -1105,6 +1108,9 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
     if (room.HasCollisionOverride(p.x, p.y))
       ImGui::Text("Collision at anchor: $%02X",
                   room.GetCollisionTile(p.x, p.y));
+    if (placed_preview_active_ &&
+        ImGui::Checkbox("Show hidden item markers", &placed_item_indicators_))
+      RefreshPlacedPreview(room);
     ImGui::Checkbox("Show collision in room",
                     canvas_viewer_->mutable_show_custom_collision_overlay());
   }
