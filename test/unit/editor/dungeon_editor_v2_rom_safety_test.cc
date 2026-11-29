@@ -3090,6 +3090,7 @@ TEST(DungeonEditorV2RomSafetyTest,
   auto& flags = core::FeatureFlags::get().dungeon;
   flags.kSaveObjects = true;
   flags.kSaveSprites = true;
+  flags.kSaveRoomHeaders = true;
   // A staged OOSR v2 authoring ROM: 336 rooms, vanilla loader operands.
   std::vector<uint8_t> bytes(0x200000, 0);
   auto put = [&](size_t at, uint32_t value, int width) {
@@ -3125,9 +3126,10 @@ TEST(DungeonEditorV2RomSafetyTest,
   // Room properties on a split room have a verified writer.
   auto& split = editor->rooms()[0x14B];
   split.SetPalette(3);
-  EXPECT_TRUE(editor->ValidateSaveScope(0x14B).ok());
+  const auto header_only = editor->ValidateSaveScope(0x14B);
+  EXPECT_TRUE(header_only.ok()) << header_only;
 
-  split.MarkObjectsDirty();
+  split.MarkObjectStreamDirty();
   split.MarkSpritesDirty();
   const auto before = rom.vector();
   const auto status = editor->ValidateSaveScope(0x14B);
@@ -3138,8 +3140,9 @@ TEST(DungeonEditorV2RomSafetyTest,
   EXPECT_EQ(rom.vector(), before);
 
   // Rooms below 0x140 use the v1 tables and are not affected.
-  editor->rooms()[0x13F].MarkObjectsDirty();
-  EXPECT_TRUE(editor->ValidateSaveScope(0x13F).ok());
+  editor->rooms()[0x13F].MarkObjectStreamDirty();
+  const auto low = editor->ValidateSaveScope(0x13F);
+  EXPECT_TRUE(low.ok()) << low;
 }
 
 }  // namespace yaze::editor
