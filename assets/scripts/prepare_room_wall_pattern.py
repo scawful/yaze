@@ -7,6 +7,7 @@ them alongside other pending project files under its ordinary transaction.
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import sys
@@ -120,6 +121,29 @@ def prepare(code, request):
         write(derived,gen.render())
         if request["local"]:
             write(kits/"kits.asm",gen.render_kits())
+            # Older Oracle projects reject duplicate sync IDs even for an
+            # asset-free reference. Run the same kit gate as their normal Build
+            # before publishing any part of a proposed room copy.
+            checker = code / "Scripts/Build/check_vram_layout.py"
+            if checker.is_file():
+                check = runpy.run_path(str(checker)).get("check_kits_and_wall_profiles")
+                if not callable(check):
+                    raise ValueError("Cannot verify room-local graphics ownership with the project kit checker")
+                # Some kits source their OOSG sheets outside Dungeons/Data.
+                for definition in (stage / kits).glob("*.kit.json"):
+                    for remap in json.loads(definition.read_bytes()).get("oosg_remaps", []):
+                        relative = Path(remap["source"])
+                        if relative.is_absolute() or ".." in relative.parts:
+                            raise ValueError(f"Invalid kit graphics source {relative}")
+                        dest = stage / relative
+                        if not dest.exists():
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(code / relative, dest)
+                violations = []
+                check(stage, violations)
+                if violations:
+                    details = "\n".join(item["message"] for item in violations)
+                    raise ValueError("The project kit checker rejected the room copy:\n" + details)
         return sorted(changes, key=lambda change: change["before"] is None)
 
 
