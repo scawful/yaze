@@ -498,15 +498,10 @@ target_link_libraries(yaze_editor PUBLIC
 target_precompile_headers(yaze_editor PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/src/yaze_pch.h>"
 )
-# CMake 4.x + Ninja on AppleClang leaks OBJECT-library cmake_pch.hxx.pch into
-# $<TARGET_OBJECTS:...>, making the link step invoke clang on the .pch without
-# -std=c++23. Emscripten's wasm-ld gets the same .pch and rejects it. Keep PCH
-# on yaze_dungeon_inspectors for the other toolchains.
-if(NOT APPLE AND NOT EMSCRIPTEN)
-  target_precompile_headers(yaze_dungeon_inspectors PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/src/yaze_pch.h>"
-  )
-endif()
+# No PCH on the yaze_dungeon_inspectors OBJECT library: CMake 4.x + Ninja leaks
+# its cmake_pch.hxx.pch/.gch into $<TARGET_OBJECTS:...>, and the link step then
+# fails (AppleClang without -std=c++23, wasm-ld, and GNU ld "file format not
+# recognized" on the Ubuntu Release job).
 
 target_include_directories(yaze_editor PUBLIC
   ${CMAKE_SOURCE_DIR}/src
