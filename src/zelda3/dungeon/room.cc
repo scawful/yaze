@@ -3495,9 +3495,49 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
   if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_data)) {
     return absl::OutOfRangeError("Room ID out of range");
   }
-  ASSIGN_OR_RETURN(const uint32_t header_pc,
-                   ResolveRoomHeaderPc(rom_data, room_id_));
-  const int header_location = static_cast<int>(header_pc);
+  int header_location = 0;
+  const auto room_layout = ResolveDungeonRoomLayout(rom_data);
+  if (room_layout.ok() &&
+      room_layout->version >= kExpandedRoomMetadataVersionV2) {
+    // Staged OOSR v2: rooms 0x140.. index the split header table.
+    ASSIGN_OR_RETURN(const uint32_t header_pc,
+                     ResolveRoomHeaderPc(rom_data, room_id_));
+    header_location = static_cast<int>(header_pc);
+  } else {
+    if (kRoomHeaderPointer < 0 ||
+        kRoomHeaderPointer + 2 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header pointer out of range");
+    }
+    if (kRoomHeaderPointerBank < 0 ||
+        kRoomHeaderPointerBank >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header pointer bank out of range");
+    }
+
+    int header_pointer = (rom_data[kRoomHeaderPointer + 2] << 16) +
+                         (rom_data[kRoomHeaderPointer + 1] << 8) +
+                         rom_data[kRoomHeaderPointer];
+    header_pointer = SnesToPc(header_pointer);
+
+    int table_offset = header_pointer + (room_id_ * 2);
+    if (table_offset < 0 ||
+        table_offset + 1 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header table offset out of range");
+    }
+
+    const uint16_t header_word =
+        static_cast<uint16_t>(rom_data[table_offset]) |
+        (static_cast<uint16_t>(rom_data[table_offset + 1]) << 8);
+    if (room_id_ >= kNumberOfRooms && header_word < 0x8000) {
+      return absl::OutOfRangeError("Room header pointer is null or invalid");
+    }
+    int address = (rom_data[kRoomHeaderPointerBank] << 16) + header_word;
+    header_location = SnesToPc(address);
+
+    if (header_location < 0 ||
+        header_location + 13 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header location out of range");
+    }
+  }
 
   // Build 14-byte header to match LoadRoomHeaderFromRom layout. The high
   // three bits are the BG2/layer mode; bit 0 is the dark-room flag. DarkRoom

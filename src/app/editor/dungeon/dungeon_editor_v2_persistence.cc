@@ -83,6 +83,31 @@ namespace yaze::editor {
 
 namespace {
 
+// Header PC used to predict header write ranges. OOSR v2 resolves rooms
+// 0x140.. through the split table; other layouts keep the original lookup.
+std::optional<int> PredictRoomHeaderPc(const std::vector<uint8_t>& rom_data,
+                                       int room_id) {
+  const auto layout = zelda3::ResolveDungeonRoomLayout(rom_data);
+  if (layout.ok() &&
+      layout->version >= zelda3::kExpandedRoomMetadataVersionV2) {
+    const auto pc = zelda3::ResolveRoomHeaderPc(rom_data, room_id);
+    return pc.ok() ? std::optional<int>(static_cast<int>(*pc)) : std::nullopt;
+  }
+  if (zelda3::kRoomHeaderPointer + 2 >= static_cast<int>(rom_data.size())) {
+    return std::nullopt;
+  }
+  const int table =
+      yaze::SnesToPc((rom_data[zelda3::kRoomHeaderPointer + 2] << 16) |
+                     (rom_data[zelda3::kRoomHeaderPointer + 1] << 8) |
+                     rom_data[zelda3::kRoomHeaderPointer]);
+  const int offset = table + (room_id * 2);
+  if (offset + 1 >= static_cast<int>(rom_data.size())) {
+    return std::nullopt;
+  }
+  return yaze::SnesToPc((rom_data[zelda3::kRoomHeaderPointerBank] << 16) |
+                        (rom_data[offset + 1] << 8) | rom_data[offset]);
+}
+
 constexpr char kMinecartDraftSaveBlockMessage[] =
     "Minecart Track Editor has unpublished drafts. ROM Save/Apply never "
     "publishes ASM source; use Publish Tracks in the Minecart Track Editor "
@@ -877,16 +902,62 @@ absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
   if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
-  const auto& bytes = rom.vector();
-  ASSIGN_OR_RETURN(const auto header_pc,
-                   zelda3::ResolveRoomHeaderPc(bytes, room_id));
+  const auto room_layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+  if (room_layout.ok() &&
+      room_layout->version >= zelda3::kExpandedRoomMetadataVersionV2) {
+    // OOSR v2: rooms 0x140.. index the split header table.
+    const auto& bytes = rom.vector();
+    ASSIGN_OR_RETURN(const auto header_pc,
+                     zelda3::ResolveRoomHeaderPc(bytes, room_id));
+    for (int other_id = 0; other_id < room_count; ++other_id) {
+      if (other_id == room_id)
+        continue;
+      const auto other_pc = zelda3::ResolveRoomHeaderPc(bytes, other_id);
+      if (!other_pc.ok())
+        continue;
+      if (header_pc < *other_pc + 14 && *other_pc < header_pc + 14) {
+        auto status = absl::FailedPreconditionError(absl::StrFormat(
+            "Room %03X header overlaps room %03X; writing its room properties "
+            "would also change that room. Undo or exclude the room property "
+            "edits and retry.",
+            room_id, other_id));
+        status.SetPayload(kRoomTransferSharedHeaderPayload, absl::Cord("1"));
+        return status;
+      }
+    }
+    return absl::OkStatus();
+  }
+  ASSIGN_OR_RETURN(const auto table_snes,
+                   rom.ReadLong(zelda3::kRoomHeaderPointer));
+  ASSIGN_OR_RETURN(const auto bank,
+                   rom.ReadByte(zelda3::kRoomHeaderPointerBank));
+  const auto table_bank = (table_snes >> 16) & 0xFF;
+  if ((table_snes & 0xFFFF) < 0x8000 || table_bank == 0x7E ||
+      table_bank == 0x7F || table_bank == 0xFE || table_bank == 0xFF ||
+      bank == 0x7E || bank == 0x7F || bank == 0xFE || bank == 0xFF) {
+    return absl::FailedPreconditionError("Invalid room header pointer table");
+  }
+  const auto table_pc = SnesToPc(table_snes);
+  if (static_cast<uint64_t>(table_pc) + room_count * 2 > rom.size()) {
+    return absl::FailedPreconditionError(
+        "Room header pointer table is truncated");
+  }
+  ASSIGN_OR_RETURN(const auto header, rom.ReadWord(table_pc + room_id * 2));
+  const auto header_pc = SnesToPc((bank << 16) | header);
+  if (header < 0x8000 || static_cast<uint64_t>(header_pc) + 14 > rom.size()) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Room %03X header pointer is invalid", room_id));
+  }
   for (int other_id = 0; other_id < room_count; ++other_id) {
     if (other_id == room_id)
       continue;
-    const auto other_pc = zelda3::ResolveRoomHeaderPc(bytes, other_id);
-    if (!other_pc.ok())
+    ASSIGN_OR_RETURN(const auto other_header,
+                     rom.ReadWord(table_pc + other_id * 2));
+    const auto other_pc = SnesToPc((bank << 16) | other_header);
+    if (other_header < 0x8000 ||
+        static_cast<uint64_t>(other_pc) + 14 > rom.size())
       continue;
-    if (header_pc < *other_pc + 14 && *other_pc < header_pc + 14) {
+    if (header_pc < other_pc + 14 && other_pc < header_pc + 14) {
       auto status = absl::FailedPreconditionError(absl::StrFormat(
           "Room %03X header overlaps room %03X; writing its room properties "
           "would also change that room. Undo or exclude the room property "
@@ -1193,8 +1264,7 @@ std::vector<std::pair<uint32_t, uint32_t>> DungeonEditorV2::CollectWriteRanges()
 
     // Header range
     if (flags.kSaveRoomHeaders && room.header_dirty()) {
-      if (auto header_pc = zelda3::ResolveRoomHeaderPc(rom_data, room_id);
-          header_pc.ok()) {
+      if (const auto header_pc = PredictRoomHeaderPc(rom_data, room_id)) {
         ranges.emplace_back(*header_pc, *header_pc + 14);
       }
       if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
@@ -1435,8 +1505,7 @@ absl::Status DungeonEditorV2::SaveRoomData(int room_id) {
 
     // 1. Validate Header Range
     if (flags.kSaveRoomHeaders && room.header_dirty()) {
-      if (auto header_pc = zelda3::ResolveRoomHeaderPc(rom_data, room_id);
-          header_pc.ok()) {
+      if (const auto header_pc = PredictRoomHeaderPc(rom_data, room_id)) {
         ranges.emplace_back(*header_pc, *header_pc + 14);
       }
       if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);

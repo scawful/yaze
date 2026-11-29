@@ -21,8 +21,30 @@ absl::Status ValidateConnectionRoomSource(const Rom& rom, int room_id) {
         absl::StrFormat("Cannot load connection room %03X: %s", room_id,
                         stream.status().message()));
   }
-  if (auto header = zelda3::ResolveRoomHeaderPc(rom.vector(), room_id);
-      !header.ok()) {
+  const auto room_layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+  if (room_layout.ok() &&
+      room_layout->version >= zelda3::kExpandedRoomMetadataVersionV2) {
+    // OOSR v2: rooms 0x140.. index the split header table.
+    if (!zelda3::ResolveRoomHeaderPc(rom.vector(), room_id).ok()) {
+      return absl::FailedPreconditionError("Invalid connection room header");
+    }
+    return absl::OkStatus();
+  }
+  ASSIGN_OR_RETURN(const auto header_table,
+                   rom.ReadLong(zelda3::kRoomHeaderPointer));
+  const auto header_table_bank = (header_table >> 16) & 0xFF;
+  if ((header_table & 0xFFFF) < 0x8000 || header_table_bank == 0x7E ||
+      header_table_bank == 0x7F || header_table_bank == 0xFE ||
+      header_table_bank == 0xFF) {
+    return absl::FailedPreconditionError("Invalid room header pointer table");
+  }
+  ASSIGN_OR_RETURN(const auto header,
+                   rom.ReadWord(SnesToPc(header_table) + room_id * 2));
+  ASSIGN_OR_RETURN(const auto bank,
+                   rom.ReadByte(zelda3::kRoomHeaderPointerBank));
+  const auto header_pc = SnesToPc((bank << 16) | header);
+  if (header < 0x8000 || bank == 0x7E || bank == 0x7F || bank == 0xFE ||
+      bank == 0xFF || static_cast<size_t>(header_pc) + 14 > rom.size()) {
     return absl::FailedPreconditionError("Invalid connection room header");
   }
   return absl::OkStatus();
