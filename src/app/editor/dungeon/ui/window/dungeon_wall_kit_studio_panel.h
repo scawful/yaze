@@ -204,6 +204,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
     std::string role;
     std::optional<uint16_t> native_offset;
     std::string profile_name, kit_name, graphics_owner;
+    std::string project_file, project_code_folder;
     int object_id = -1;
     bool door = false;
     size_t index = 0;

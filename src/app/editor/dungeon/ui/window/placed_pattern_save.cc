@@ -73,6 +73,10 @@ DungeonWallKitStudioPanel::FrameChanges() const {
   if (!HasFrameChanges())
     return std::vector<core::SourceArtifactUpdate>{};
   auto& p = *placed_;
+  if (!project_ || project_->filepath != p.project_file ||
+      project_->GetAbsolutePath(project_->code_folder) != p.project_code_folder)
+    return absl::FailedPreconditionError(
+        "The selected pattern belongs to a different project source");
   if (p.expanded)
     return p.expanded->Changes();
   if (p.frame)

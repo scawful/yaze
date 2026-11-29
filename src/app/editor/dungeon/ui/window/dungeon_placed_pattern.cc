@@ -81,6 +81,8 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
   SyncProjectManifests();
   auto& p = *(placed_ = std::make_shared<PlacedPattern>());
   p.room_id = room_id;
+  p.project_file = project_ ? project_->filepath : "";
+  p.project_code_folder = bound_code_folder_;
   p.door = door;
   p.index = index;
   pattern_status_.clear();
@@ -453,10 +455,10 @@ absl::Status DungeonWallKitStudioPanel::SetFrameWord(size_t index,
     grid.cells[index].word = old;
     RETURN_IF_ERROR(check.status());
   }
-  auto write = [this, doc = placed_, index, owner = project_,
-                descriptor = project_ ? project_->filepath
-                                      : ""](uint16_t value) -> absl::Status {
-    if (project_ != owner || !project_ || project_->filepath != descriptor)
+  auto write = [this, doc = placed_, index](uint16_t value) -> absl::Status {
+    if (!project_ || project_->filepath != doc->project_file ||
+        project_->GetAbsolutePath(project_->code_folder) !=
+            doc->project_code_folder)
       return absl::FailedPreconditionError(
           "Project changed since this pattern edit");
     if (placed_ != doc && HasFrameChanges())
