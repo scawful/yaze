@@ -77,7 +77,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::string GetEditorCategory() const override { return "Dungeon"; }
   int GetPriority() const override { return 46; }
   std::string GetWorkflowGroup() const override { return "Editors"; }
-  float GetPreferredWidth() const override { return 430.0f; }
+  float GetPreferredWidth() const override { return placed_ ? 560.0f : 430.0f; }
+  float GetPreferredHeight() const override {
+    return placed_ ? 740.0f : 300.0f;
+  }
 
   void Draw(bool* p_open) override;
   // Ends any kit try-on so a closed panel leaves no preview on the room.
