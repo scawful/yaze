@@ -27,6 +27,7 @@
 #include "test_utils/expanded_entrance_fixture.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/object_stream_ordering.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/water_fill_zone.h"
@@ -3080,6 +3081,65 @@ TEST(DungeonEditorV2RomSafetyTest,
   EXPECT_EQ(collector.conflicts()[0].address, 0x018000u);
   EXPECT_EQ(collector.conflicts()[0].module, "PotGuard");
   EXPECT_EQ(toasts.pending_count(), 0u);
+}
+
+TEST(DungeonEditorV2RomSafetyTest,
+     SplitTableRoomsRefuseUnverifiedSavesBeforeWriting) {
+  DungeonSaveFlagsGuard guard;
+  ConfigureMinimalDungeonSave();
+  auto& flags = core::FeatureFlags::get().dungeon;
+  flags.kSaveObjects = true;
+  flags.kSaveSprites = true;
+  // A staged OOSR v2 authoring ROM: 336 rooms, vanilla loader operands.
+  std::vector<uint8_t> bytes(0x200000, 0);
+  auto put = [&](size_t at, uint32_t value, int width) {
+    for (int i = 0; i < width; ++i)
+      bytes[at + i] = static_cast<uint8_t>(value >> (8 * i));
+  };
+  const size_t d = zelda3::kExpandedRoomMetadataPc;
+  std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+            zelda3::kExpandedRoomMetadataMagic.end(), bytes.begin() + d);
+  put(d + 0x04, 2, 2);
+  put(d + 0x06, 336, 2);
+  put(d + 0x08, zelda3::kOosrV1SpritePointersSnes, 3);
+  put(d + 0x0C, zelda3::kOosrV1MessageIdsSnes, 3);
+  put(d + 0x10, 0xFF, 2);
+  put(d + 0x12, zelda3::kOosrV2RoomBase, 2);
+  put(d + 0x14, zelda3::kOosrV2HeaderPointersSnes, 3);
+  put(d + 0x18, zelda3::kOosrV2SpritePointersSnes, 3);
+  put(d + 0x1C, zelda3::kOosrV2MessageIdsSnes, 3);
+  bytes[0xB5DC] = 0xBF;
+  put(0xB5DD, 0x228000, 3);
+  bytes[0xB5E7] = 0x22;
+  bytes[0x874B] = 0xBF;
+  put(0x874C, 0x1F8000, 3);
+  bytes[0xB6CB] = 0xBF;
+  put(0xB6CC, 0x1F83C0, 3);
+  ASSERT_FALSE(zelda3::IsCompiledSplitTableRom(bytes));
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  auto editor = std::make_unique<DungeonEditorV2>(&rom);
+  ASSERT_GE(editor->rooms().size(), 0x150u);
+
+  // Room properties on a split room have a verified writer.
+  auto& split = editor->rooms()[0x14B];
+  split.SetPalette(3);
+  EXPECT_TRUE(editor->ValidateSaveScope(0x14B).ok());
+
+  split.MarkObjectsDirty();
+  split.MarkSpritesDirty();
+  const auto before = rom.vector();
+  const auto status = editor->ValidateSaveScope(0x14B);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              testing::HasSubstr("$14B (objects/doors, sprites)"));
+  EXPECT_TRUE(absl::IsFailedPrecondition(editor->SaveRoom(0x14B)));
+  EXPECT_EQ(rom.vector(), before);
+
+  // Rooms below 0x140 use the v1 tables and are not affected.
+  editor->rooms()[0x13F].MarkObjectsDirty();
+  EXPECT_TRUE(editor->ValidateSaveScope(0x13F).ok());
 }
 
 }  // namespace yaze::editor

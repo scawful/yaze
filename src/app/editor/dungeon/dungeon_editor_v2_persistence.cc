@@ -730,6 +730,48 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
     collision |= room.custom_collision_dirty();
     water_fill |= room.water_fill_dirty();
   });
+  // OOSR v2 split rooms (0x140..0x14F) have a verified header writer only.
+  // Object/door relocation, sprites and the room-keyed tables still assume
+  // the contiguous 0x000..0x13F layout, so refuse those edits before any byte
+  // is written. Expanded-room objects can be placed through the Room Matrix.
+  if (rom_) {
+    const auto split_layout = zelda3::ResolveDungeonRoomLayout(rom_->vector());
+    if (split_layout.ok() && split_layout->has_v2_tables()) {
+      std::vector<std::string> blocked;
+      rooms_.ForEachMaterialized([&](int id, const zelda3::Room& room) {
+        if ((only_room >= 0 && only_room != id) ||
+            !split_layout->uses_v2_tables(id))
+          return;
+        std::vector<std::string> kinds;
+        if (room.object_stream_dirty() || room.object_stream_header_dirty())
+          kinds.emplace_back("objects/doors");
+        if (room.sprites_dirty())
+          kinds.emplace_back("sprites");
+        if (room.chests_dirty())
+          kinds.emplace_back("chests");
+        if (room.pot_items_dirty())
+          kinds.emplace_back("pot items");
+        if (room.torches_dirty())
+          kinds.emplace_back("torches");
+        if (room.blocks_dirty())
+          kinds.emplace_back("blocks");
+        if (room.custom_collision_dirty())
+          kinds.emplace_back("collision");
+        if (room.water_fill_dirty())
+          kinds.emplace_back("water fill");
+        if (!kinds.empty())
+          blocked.push_back(
+              absl::StrFormat("$%03X (%s)", id, absl::StrJoin(kinds, ", ")));
+      });
+      if (!blocked.empty())
+        return absl::FailedPreconditionError(absl::StrCat(
+            "Save blocked: split-table rooms $140-$14F cannot save these "
+            "edits yet: ",
+            absl::StrJoin(blocked, "; "),
+            ". Room properties save normally. Undo these edits, "
+            "or place expanded-room objects from the Room Matrix."));
+    }
+  }
   if (rom_ && rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
     std::vector<std::string> unsupported;
     const auto add = [&](bool dirty, const char* name) {
