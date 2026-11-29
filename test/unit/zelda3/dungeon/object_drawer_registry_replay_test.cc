@@ -6941,15 +6941,31 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(bg1.GetTileAt(18, 7), 0x6800);
 
   // FancyDungeonExit at South pos 6: raw_tile_coords = (14, 58) -> origin (11, 56).
-  // Vanilla writes 10x8 starting at (11, 54) first, so EstateDoor_Stamp / StampDfr1Pattern
-  // reads bg1 (13, 54) == 0x0312 for row 0 col 2 and bg1 (11, 56) == 0x2901 for row 2 col 0.
+  // DFR1 skips the vanilla 10x8 obj2656 pre-stamp so rows 0..1 (11..20, 54..55) keep
+  // existing room wall tiles instead of leaking remapped vanilla tiles above the 10x6
+  // frame; StampDfr1Pattern samples bg1 (else layout_bg1) at y-2 for 0xFFFF sentinels.
+  bg1.SetTileAt(11, 54, 0x0240);
+  bg1.SetTileAt(12, 55, 0x0241);
   layout_bg1.SetTileAt(13, 54, 0x0043);
   const ObjectDrawer::DoorDef grand_exit{DoorType::FancyDungeonExit,
                                          DoorDirection::South, 6};
   drawer.DrawDoor(grand_exit, 1, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg1.GetTileAt(11, 54),
+            0x0240);  // Vanilla 0x0310 did not stomp row 0.
+  EXPECT_EQ(bg1.GetTileAt(12, 55), 0x0241);  // Vanilla row 1 untouched.
   EXPECT_EQ(bg1.GetTileAt(11, 56), 0x2901);
-  EXPECT_EQ(bg1.GetTileAt(13, 56), 0x0312);
+  EXPECT_EQ(bg1.GetTileAt(13, 56), 0x0043);  // Sampled from layout_bg1(13, 54).
   EXPECT_EQ(bg1.GetTileAt(11, 58), 0x2901);
+
+  // Vanilla fallback when no grand_exit_s override is active still draws 10x8 obj2656.
+  ObjectDrawer vanilla_drawer(&rom, 0x04A, graphics.data());
+  gfx::BackgroundBuffer vbg1(512, 512), vbg2(512, 512);
+  InitializeEmptyDoorBuffer(vbg1);
+  InitializeEmptyDoorBuffer(vbg2);
+  vanilla_drawer.DrawDoor(grand_exit, 1, vbg1, vbg2, nullptr, &layout_bg1,
+                          nullptr);
+  EXPECT_EQ(vbg1.GetTileAt(11, 54), 0x0310);
+  EXPECT_EQ(vbg1.GetTileAt(13, 56), 0x0310 + 2 * 10 + 2);
 
   // Spiral stair object 0x138 at (20, 12) -> origin (19, 12), floor sample at y+2 = 17.
   layout_bg1.SetTileAt(21, 17, 0x0044);

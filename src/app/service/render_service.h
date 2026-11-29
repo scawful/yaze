@@ -138,6 +138,9 @@ struct RenderRequest {
   // Read-only fallback profile from project files for uncompiled ROMs.
   // Ignored when the ROM carries compiled WKPM metadata.
   std::optional<zelda3::WallKitRoomProfile> project_wall_profile_fallback;
+  // Optional explicit wall-kit preview mode (e.g. kDisabled for --abyss-gbc
+  // when bypassing a dual-world Light-World kit).
+  std::optional<zelda3::Room::WallKitPreviewMode> wall_kit_preview_mode;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,

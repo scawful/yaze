@@ -2554,6 +2554,108 @@ TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
     EXPECT_TRUE(json.at("wall_kit_profile").at("expanded_palette"));
   }
   EXPECT_NE(read_file(png_wsr2), read_file(png_disabled));
+
+  // Under --abyss-gbc, Light-World kits (sync_style != 0 / blockset / palette /
+  // sheet remaps) are bypassed like runtime $7EF3CA==$40, while words-only
+  // Abyss profiles (sync_style == 0, blockset/palette == 0xFF) remain active.
+  const auto abyss_dir = dir / "abyss_gbc";
+  std::filesystem::create_directories(abyss_dir);
+  {
+    std::ofstream out(abyss_dir / "styles.json");
+    out << R"({"schema_version": 1, "styles": [{"name": "house", "rooms": ["0x005"]}]})";
+  }
+  {
+    std::vector<uint8_t> raw_abyss(0x600, 0x33);
+    int abyss_packed_size = 0;
+    auto abyss_packed = gfx::HyruleMagicCompress(
+        raw_abyss.data(), static_cast<int>(raw_abyss.size()),
+        &abyss_packed_size, /*flag=*/0);
+    ASSERT_GT(abyss_packed_size, 0);
+    std::ofstream lz_out(abyss_dir / "house.0E.lz2", std::ios::binary);
+    lz_out.write(reinterpret_cast<const char*>(abyss_packed.data()),
+                 abyss_packed_size);
+  }
+  {
+    std::string pal_json = "[";
+    for (int i = 0; i < 90; ++i) {
+      if (i > 0)
+        pal_json += ",";
+      pal_json += absl::StrFormat("\"%04X\"", ((i + 3) * 0x0211) & 0x7FFF);
+    }
+    pal_json += "]";
+    std::ofstream out(abyss_dir / "coverage.json");
+    out << "{\"styles\": {\"house\": {\"rooms\": [\"005\"], \"palette_words\": "
+        << pal_json
+        << ", \"sheets\": {\"0E\": {\"slot\": 3, \"remapped\": true, "
+           "\"stream\": \"house.0E\"}}}}}";
+  }
+
+  const auto png_base_abyss = dir / "base_abyss.png";
+  const auto png_wsr2_abyss = dir / "wsr2_abyss.png";
+  {
+    std::string out;
+    const auto st =
+        handler.Run({"--rom=" + base_rom_path.string(), "--room=0x05",
+                     "--abyss-gbc", "--abyss-dir=" + abyss_dir.string(),
+                     "--output=" + png_base_abyss.string(), "--format=json"},
+                    nullptr, &out);
+    ASSERT_TRUE(st.ok()) << st << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "vanilla");
+  }
+  {
+    std::string out;
+    const auto st =
+        handler.Run({"--rom=" + wsr2_rom_path.string(), "--room=0x05",
+                     "--abyss-gbc", "--abyss-dir=" + abyss_dir.string(),
+                     "--output=" + png_wsr2_abyss.string(), "--format=json"},
+                    nullptr, &out);
+    ASSERT_TRUE(st.ok()) << st << "\n" << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "vanilla");
+    EXPECT_FALSE(json.contains("wall_kit_profile"));
+  }
+  EXPECT_EQ(read_file(png_wsr2_abyss), read_file(png_base_abyss));
+
+  // Words-only Abyss WallSel profile (sync_style == 0, no kit overrides)
+  // remains active under --abyss-gbc.
+  auto abyss_words_bytes = wsr2_bytes;
+  auto put_words = [&](uint32_t snes, uint32_t val, int n) {
+    const uint32_t offset = pc(snes);
+    for (int i = 0; i < n; ++i) {
+      abyss_words_bytes[offset + i] =
+          static_cast<uint8_t>((val >> (8 * i)) & 0xFF);
+    }
+  };
+  put_words(0x44E609, 0, 1);       // routed_kits = 0
+  put_words(0x44E600 + 40, 0, 1);  // row_remap_count = 0
+  put_words(0x44E600 + 42, 0, 1);  // expanded_palette_count = 0
+  put_words(0x44E440, 0xFF, 1);    // profile_blockset[0] = kNoOverride
+  put_words(0x44E450, 0xFF, 1);    // profile_palette[0] = kNoOverride
+  put_words(0x44E800, 0, 1);       // sync_style = 0
+  const auto abyss_words_rom_path = dir / "wsr2_abyss_words.sfc";
+  {
+    std::ofstream out(abyss_words_rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(abyss_words_bytes.data()),
+              static_cast<std::streamsize>(abyss_words_bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+  {
+    std::string out;
+    ASSERT_TRUE(
+        handler
+            .Run({"--rom=" + abyss_words_rom_path.string(), "--room=0x05",
+                  "--abyss-gbc", "--abyss-dir=" + abyss_dir.string(),
+                  "--output=" + (dir / "abyss_words.png").string(),
+                  "--format=json"},
+                 nullptr, &out)
+            .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "compiled_wall_kit");
+    EXPECT_EQ(json.at("wall_kit_profile").at("profile_id"), 1);
+    EXPECT_EQ(json.at("wall_kit_profile").at("class_word_overrides"), 1);
+  }
 }
 
 }  // namespace

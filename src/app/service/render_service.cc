@@ -338,6 +338,9 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     compiled_wall_kit_present = compiled_meta->has_value();
     room.SetProjectWallProfileFallback(req.project_wall_profile_fallback);
   }
+  if (req.wall_kit_preview_mode.has_value()) {
+    room.SetWallKitPreviewMode(*req.wall_kit_preview_mode);
+  }
   room.SetDrawItemIndicators((req.overlay_flags & RenderOverlay::kItems) != 0);
 
   // Load sprites (requires ROM, game_data not needed here).

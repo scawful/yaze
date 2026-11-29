@@ -2335,6 +2335,17 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
     switch (door.type) {
       case DoorType::FancyDungeonExit:
+        // Match EstateDoor_GrandExit: when DFR1 owns grand_exit_s, skip the
+        // vanilla 10x8 obj2656 pre-stamp so rows 0..1 keep the room's wall.
+        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
+            door_frames != nullptr &&
+            door_frames->grand_exit_s.size() ==
+                DungeonWallKitMetadata::kGrandExitPatternWords) {
+          StampDfr1Pattern(bg1, layout_bg1, raw_tile_x - 3, raw_tile_y - 2,
+                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
+                           /*sample_dy=*/-2, door_frames->grand_exit_s);
+          return;
+        }
         if (!has_object_words(fancy_data_addr, 80)) {
           DrawDoorIndicator(bg1, raw_tile_x - 3, raw_tile_y - 4,
                             /*width=*/10, /*height=*/8, door.type,
@@ -2344,14 +2355,6 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
         draw_from_object_data_row_major(bg1, raw_tile_x - 3, raw_tile_y - 4,
                                         /*width=*/10, /*height=*/8,
                                         fancy_data_addr);
-        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
-            door_frames != nullptr &&
-            door_frames->grand_exit_s.size() ==
-                DungeonWallKitMetadata::kGrandExitPatternWords) {
-          StampDfr1Pattern(bg1, layout_bg1, raw_tile_x - 3, raw_tile_y - 2,
-                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
-                           /*sample_dy=*/-2, door_frames->grand_exit_s);
-        }
         return;
 
       case DoorType::FancyDungeonExitLower:
