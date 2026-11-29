@@ -4089,9 +4089,11 @@ struct TorchSavePlan {
   bool needs_write = false;
 };
 
-template <typename RoomLookup>
-absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
-                                                 RoomLookup&& room_lookup) {
+// Not a template: AppleClang 17 rejects absl errors built inside range-for
+// loops of a function template instantiation (absl SourceLocation PrivateTag).
+absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(
+    const Rom* rom, int room_count,
+    const std::function<const Room*(int)>& room_lookup) {
   if (!rom || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }

@@ -1113,6 +1113,8 @@ ParsedFile ParseFile(const AsmSourceFile& source,
     if (raw.empty())
       continue;
     auto [code, comment] = SplitComment(raw);
+    // C++17 lambdas cannot capture structured bindings (Clang < 16).
+    const auto comment_text = comment;
     code = Trim(code);
     if (code.empty())
       continue;
@@ -1147,7 +1149,7 @@ ParsedFile ParseFile(const AsmSourceFile& source,
       stmt.kind = kind;
       stmt.line = line_no;
       stmt.text = std::string(text);
-      stmt.comment = std::string(comment);
+      stmt.comment = std::string(comment_text);
       stmt.raw = std::string(raw);
       target.push_back(std::move(stmt));
     };
