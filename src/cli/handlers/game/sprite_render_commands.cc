@@ -172,7 +172,10 @@ class SpritePreviewWriter {
 
   absl::StatusOr<const RenderedSprite*> Render(const SpriteContext& context,
                                                const zelda3::Sprite& sprite) {
-    const CacheKey cache_key{context.key, sprite.id(), sprite.IsOverlord()};
+    const CacheKey cache_key{
+        context.key, sprite.id(), sprite.IsOverlord(),
+        zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
+                                                               sprite.nx())};
     if (const auto it = cache_.find(cache_key); it != cache_.end()) {
       return &it->second;
     }
@@ -266,7 +269,7 @@ class SpritePreviewWriter {
   size_t unsupported_count() const { return unsupported_.size(); }
 
  private:
-  using CacheKey = std::tuple<std::string, int, bool>;
+  using CacheKey = std::tuple<std::string, int, bool, bool>;
 
   static void AddUnique(Json& array, const std::string& value) {
     for (const auto& item : array) {

@@ -330,10 +330,11 @@ class ObjectDrawer {
   void DrawCustomObject(const RoomObject& obj, gfx::BackgroundBuffer& bg,
                         std::span<const gfx::TileInfo> tiles,
                         const DungeonState* state = nullptr);
-  absl::Status DrawExpandedObject(const RoomObject& obj,
-                                  gfx::BackgroundBuffer& target_bg,
-                                  gfx::BackgroundBuffer& other_bg,
-                                  const ExpandedEntityCatalog& catalog);
+  absl::Status DrawExpandedObject(
+      const RoomObject& obj, gfx::BackgroundBuffer& target_bg,
+      gfx::BackgroundBuffer& other_bg,
+      const gfx::BackgroundBuffer* primary_layout_bg,
+      const ExpandedEntityCatalog& catalog);
   const ExpandedEntityCatalog* ResolveExpandedCatalog();
   void DrawMissingCustomObjectPlaceholder(gfx::BackgroundBuffer& bg, int tile_x,
                                           int tile_y);

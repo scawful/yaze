@@ -1014,6 +1014,12 @@ absl::Status ExpandedEntityCatalog::LoadObjectsJsonFromString(
                        ParseDrawKind(entry["draw_kind"]));
       (void)json_draw_kind;
     }
+    if (entry.contains("entry_flags") && !def.compiled_in_rom) {
+      ASSIGN_OR_RETURN(
+          const uint32_t ef,
+          ParseJsonHexOrUint(entry["entry_flags"], "entry_flags", 0, 0xFF));
+      def.entry_flags = static_cast<uint8_t>(ef);
+    }
     if (entry.contains("width_tiles")) {
       ASSIGN_OR_RETURN(
           const uint32_t w,
@@ -1351,6 +1357,71 @@ ExpandedEntityCatalog::LoadFromRomAndManifest(
   }
 
   return catalog;
+}
+
+absl::StatusOr<std::optional<ExpandedEntityCatalog>>
+ExpandedEntityCatalog::LoadFromCodeFolder(const fs::path& code_folder) {
+  if (code_folder.empty()) {
+    return std::nullopt;
+  }
+  std::error_code ec;
+  const fs::path objects_path =
+      code_folder / "Data" / "dungeons" / "expanded_objects.json";
+  const fs::path doors_path =
+      code_folder / "Data" / "dungeons" / "expanded_doors.json";
+  const bool has_objects = fs::is_regular_file(objects_path, ec);
+  ec.clear();
+  const bool has_doors = fs::is_regular_file(doors_path, ec);
+  if (!has_objects && !has_doors) {
+    return std::nullopt;
+  }
+
+  ExpandedEntityCatalog catalog;
+  if (has_objects) {
+    RETURN_IF_ERROR(catalog.LoadObjectsJsonFromFile(objects_path, code_folder));
+  }
+  if (has_doors) {
+    RETURN_IF_ERROR(catalog.LoadDoorsJsonFromFile(doors_path, code_folder));
+  }
+  return catalog;
+}
+
+absl::StatusOr<ExpandedEntityCatalog>
+ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+    const Rom& rom, const core::HackManifest* manifest,
+    const fs::path& manifest_root, const fs::path& code_folder) {
+  absl::StatusOr<ExpandedEntityCatalog> loaded =
+      absl::FailedPreconditionError("manifest overlay unavailable");
+  if (manifest != nullptr && manifest->loaded() && !manifest_root.empty()) {
+    loaded = LoadFromRomAndManifest(rom, manifest, manifest_root);
+  }
+  if (!loaded.ok()) {
+    ExpandedEntityCatalog rom_only;
+    RETURN_IF_ERROR(rom_only.LoadFromRom(rom, manifest));
+    loaded = std::move(rom_only);
+  }
+
+  if (!code_folder.empty()) {
+    std::error_code ec;
+    if (!loaded->has_objects_table() && loaded->objects().empty()) {
+      const fs::path objects_path =
+          code_folder / "Data" / "dungeons" / "expanded_objects.json";
+      if (fs::is_regular_file(objects_path, ec)) {
+        RETURN_IF_ERROR(
+            loaded->LoadObjectsJsonFromFile(objects_path, code_folder));
+      }
+    }
+    ec.clear();
+    if (!loaded->has_doors_table() && loaded->doors().empty()) {
+      const fs::path doors_path =
+          code_folder / "Data" / "dungeons" / "expanded_doors.json";
+      if (fs::is_regular_file(doors_path, ec)) {
+        RETURN_IF_ERROR(loaded->LoadDoorsJsonFromFile(doors_path, code_folder));
+      }
+    }
+  }
+
+  return loaded;
 }
 
 const ExpandedObjectDef* ExpandedEntityCatalog::FindObject(

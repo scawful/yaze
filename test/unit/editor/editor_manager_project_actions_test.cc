@@ -1048,6 +1048,35 @@ TEST(EditorManagerProjectActionsTest,
 }
 
 TEST(EditorManagerProjectActionsTest,
+     DistinguishesProjectBundlesWithIdenticallyNamedCartridges) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ScopedTempDir directory(MakeTempDir("yaze_session_labels"));
+  auto* sessions = manager->session_coordinator();
+  for (const auto& folder : {"original", "revision"}) {
+    const auto bundle = directory.path / folder / "Rubble.yazeproj";
+    std::filesystem::create_directories(bundle);
+    WriteRomFile(bundle / "rom");
+    WriteProjectFile(bundle / "project.yaze", "Mine", bundle / "rom");
+    ASSERT_OK(manager->OpenRomOrProject((bundle / "project.yaze").string()));
+    if (sessions->GetActiveSessionCount() == 1) {
+      EXPECT_EQ(sessions->GetSessionDisplayName(0), "Session 0 (rom)");
+    }
+  }
+  ASSERT_EQ(sessions->GetActiveSessionCount(), 2u);
+  EXPECT_EQ(sessions->GetSessionDisplayName(0),
+            "Session 0 (Rubble / original)");
+  EXPECT_EQ(sessions->GetSessionDisplayName(1),
+            "Session 1 (Rubble / revision)");
+  sessions->RenameSession(0, "My saved draft");
+  EXPECT_EQ(sessions->GetSessionDisplayName(0), "My saved draft");
+  EXPECT_EQ(sessions->GetSessionDisplayName(1), "Session 1 (Rubble)");
+}
+
+TEST(EditorManagerProjectActionsTest,
      ReopenInactiveProjectActivatesOwnerAndKeepsDistinctProjects) {
   ScopedImGuiContext imgui;
   auto renderer = std::make_unique<gfx::NullRenderer>();

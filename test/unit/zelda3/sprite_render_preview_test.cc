@@ -392,7 +392,7 @@ uint8_t StalfosSourcePixel(const std::vector<uint8_t>& graphics, int tile,
 TEST(SpriteRenderPreviewTest, StalfosUsesSourceBodyAndHeadFirstOverlap) {
   const auto graphics = MakeStalfosPreviewGraphics();
   // $0DC0F3 frame0, head direction2: 16x16 CHR00 at (0,-10), then two
-  // identical 16x16 CHR06 entries at (0,0). OBJ palette4 remains unchanged.
+  // identical 16x16 CHR06 entries at (0,0). Odd spawn columns select OBJ palette 3.
   for (const auto position :
        {std::array<uint8_t, 2>{8, 26}, {0, 0}, {31, 31}}) {
     Sprite sprite(0xA7, position[0], position[1], 0, 1);
@@ -411,7 +411,8 @@ TEST(SpriteRenderPreviewTest, StalfosUsesSourceBodyAndHeadFirstOverlap) {
         if (pixel == 0 && sx >= 0 && sx < 16 && sy >= 0 && sy < 16) {
           pixel = StalfosSourcePixel(graphics, 0x306, sx, sy);
         }
-        ASSERT_EQ(preview[y * kPreviewSize + x], pixel ? 0xC0 + pixel : 0)
+        const int base = (position[0] & 1) ? 0xB0 : 0xC0;
+        ASSERT_EQ(preview[y * kPreviewSize + x], pixel ? base + pixel : 0)
             << "pixel " << x << "," << y;
       }
     }
@@ -491,6 +492,8 @@ TEST(SpriteRenderPreviewTest, ExpandedRomRetainsStalfosStaticPoseSources) {
   expect_bytes(0x6C213, {0x02, 0x02, 0x00, 0x04});
   expect_bytes(0x6C26A, {0x70, 0x30, 0x30, 0x30});
   expect_bytes(0x6B359 + 0xA7, {0x19});
+  expect_bytes(0x310E0, {0xBD, 0x10, 0x0D, 0x29, 0x10, 0x9D, 0x30, 0x0E, 0xF0,
+                         0x05, 0xA9, 0x07, 0x9D, 0x50, 0x0F, 0x60});
   expect_bytes(0xF2CEC,
                {0xFC, 0xFF, 0xF8, 0xFF, 0x64, 0x00, 0x00, 0x00, 0xFC, 0xFF,
                 0x00, 0x00, 0x61, 0x00, 0x00, 0x02, 0x04, 0x00, 0x00, 0x00,

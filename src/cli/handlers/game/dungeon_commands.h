@@ -119,7 +119,8 @@ class DungeonExportRoomCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const { return "dungeon-export-room"; }
   std::string GetDescription() const {
-    return "Export room data to JSON format";
+    return "Read saved dungeon objects, special tables, doors, sprites, items, "
+           "and room properties";
   }
   std::string GetUsage() const {
     return "dungeon-export-room --room <room_id> [--format <json|text>]";

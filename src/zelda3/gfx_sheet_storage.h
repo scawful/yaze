@@ -157,6 +157,9 @@ struct GfxSheetWritePolicy {
   // Returns an error when [begin, end) must not be written (for example a
   // hack-manifest protected region). Unset means no extra check.
   std::function<absl::Status(uint32_t begin, uint32_t end)> check_write;
+  // Called only to synchronize a proven mirror of a relocated legacy pointer.
+  // Defaults to check_write when unset.
+  std::function<absl::Status(uint32_t pc)> check_mirror_byte;
 };
 
 enum class GfxSheetPlacement { kInPlace, kRelocated };

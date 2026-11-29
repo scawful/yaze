@@ -42,6 +42,22 @@ class ReviewShowCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+// Reads a live room from the running editor without applying or saving edits.
+class EditorRoomReadCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "editor-room-read"; }
+  std::string GetUsage() const override {
+    return "editor-room-read --room=<hex> --port=<editor-control-port> "
+           "[--format=json]";
+  }
+  bool RequiresRom() const override { return false; }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"room", "port"});
+  }
+  absl::Status Execute(Rom*, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 // Collects review board feedback entries newer than a timestamp or watermark
 // file, optionally advancing the watermark atomically with --mark-seen.
 class ReviewCollectCommandHandler : public resources::CommandHandler {

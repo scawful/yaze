@@ -10,6 +10,7 @@
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
+#include "zelda3/dungeon/dungeon_torch_codec.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 
 namespace yaze::editor {
@@ -58,55 +59,6 @@ absl::Status CheckTransferSaveFlags(const zelda3::Room& changed) {
     return absl::FailedPreconditionError(
         "A changed room domain has saving disabled; enable it before "
         "replacement");
-  }
-  return absl::OkStatus();
-}
-
-// The legacy torch loader has no status result and accepts a segment ending
-// at the declared table length. Verify its framing before trusting a new load.
-absl::Status ValidateTransferTorchSource(const Rom& rom, int room_id) {
-  ASSIGN_OR_RETURN(const auto length,
-                   rom.ReadWord(zelda3::kTorchesLengthPointer));
-  constexpr uint16_t kMaxTorchTableBytes = 0x120;
-  if (length > kMaxTorchTableBytes || (length & 1) != 0 ||
-      static_cast<uint64_t>(zelda3::kTorchData) + length > rom.size()) {
-    return absl::FailedPreconditionError(
-        "Torch table has an invalid length or lies outside the ROM");
-  }
-  size_t offset = 0;
-  bool found_room = false;
-  while (offset < length) {
-    ASSIGN_OR_RETURN(const auto segment_room,
-                     rom.ReadWord(zelda3::kTorchData + offset));
-    offset += 2;
-    // Standalone end markers are tolerated by the existing table reader.
-    if (segment_room == 0xFFFF)
-      continue;
-    if (segment_room >= zelda3::ResolveRoomCount(rom.vector())) {
-      return absl::FailedPreconditionError(
-          "Torch table has an invalid room ID");
-    }
-    if (segment_room == room_id) {
-      if (found_room) {
-        return absl::FailedPreconditionError(absl::StrFormat(
-            "Torch table contains duplicate segments for room %03X", room_id));
-      }
-      found_room = true;
-    }
-    bool terminated = false;
-    while (offset < length) {
-      ASSIGN_OR_RETURN(const auto entry,
-                       rom.ReadWord(zelda3::kTorchData + offset));
-      offset += 2;
-      if (entry == 0xFFFF) {
-        terminated = true;
-        break;
-      }
-    }
-    if (!terminated) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Torch segment for room %03X has no end marker", segment_room));
-    }
   }
   return absl::OkStatus();
 }
@@ -164,7 +116,7 @@ absl::Status DungeonEditorV2::EnsureRoomTransferLoaded(int room_id) {
   // Validate before invoking the legacy void loaders. Empty/truncated streams
   // must not become apparently valid empty source collections.
   if (!existing || !existing->AreTorchesLoaded()) {
-    RETURN_IF_ERROR(ValidateTransferTorchSource(*rom_, room_id));
+    RETURN_IF_ERROR(zelda3::ValidateDungeonTorchTable(*rom_, room_id));
   }
   if (!existing || !existing->AreSpritesLoaded()) {
     if (existing && existing->sprites_dirty()) {

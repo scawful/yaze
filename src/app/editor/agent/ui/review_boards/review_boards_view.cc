@@ -1805,24 +1805,54 @@ void ReviewBoardsView::Draw(bool* /*p_open*/) {
     return;
   }
 
-  const float list_width = std::max(260.0f, ImGui::GetFontSize() * 21.0f);
-  if (ImGui::BeginChild("##boards_list", ImVec2(list_width, 0),
-                        ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
-    DrawList();
+  const float em = ImGui::GetFontSize();
+  const float width = ImGui::GetContentRegionAvail().x;
+  const bool compact = width < em * 48.0f;
+  if (compact) {
+    if (ImGui::SmallButton(tr("Choose board"))) {
+      ImGui::OpenPopup("##review_board_picker");
+    }
+    ImGui::SetNextWindowSize(ImVec2(std::min(width, em * 27.0f), em * 20.0f),
+                             ImGuiCond_Appearing);
+    if (ImGui::BeginPopup("##review_board_picker")) {
+      const std::string previous = selected_id_;
+      DrawList();
+      if (previous != selected_id_)
+        ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+  } else if (ImGui::SmallButton(hide_board_list_ ? tr("Show board list")
+                                                 : tr("Hide board list"))) {
+    hide_board_list_ = !hide_board_list_;
   }
-  ImGui::EndChild();
-  ImGui::SameLine();
-
+  auto* board = Selected();
+  if (board) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(show_reply_ ? tr("Hide reply")
+                                       : tr("Write reply"))) {
+      show_reply_ = !show_reply_;
+    }
+  }
+  if (!compact && !hide_board_list_) {
+    const float list_width = std::min(width * 0.30f, em * 21.0f);
+    if (ImGui::BeginChild("##boards_list", ImVec2(list_width, 0),
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
+      DrawList();
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    board = Selected();
+  }
   ImGui::BeginGroup();
-  ReviewBoard* board = Selected();
   const ImGuiStyle& style = ImGui::GetStyle();
   const float reply_height =
-      board ? style.ItemSpacing.y + 1.0f +
-                  ImGui::GetFrameHeightWithSpacing() * 2.25f +
-                  ImGui::GetTextLineHeight() * 2.6f +
-                  style.FramePadding.y * 2.0f + style.ItemSpacing.y +
-                  ImGui::GetTextLineHeightWithSpacing()
-            : 0.0f;
+      board && show_reply_
+          ? style.ItemSpacing.y + 1.0f +
+                ImGui::GetFrameHeightWithSpacing() * 2.25f +
+                ImGui::GetTextLineHeight() * 2.6f +
+                style.FramePadding.y * 2.0f + style.ItemSpacing.y +
+                ImGui::GetTextLineHeightWithSpacing()
+          : 0.0f;
   if (ImGui::BeginChild("##board_detail", ImVec2(0, -reply_height))) {
     if (board) {
       DrawDetail(*board);
@@ -1832,7 +1862,8 @@ void ReviewBoardsView::Draw(bool* /*p_open*/) {
   }
   ImGui::EndChild();
   if (board) {
-    DrawReply(*board);
+    if (show_reply_)
+      DrawReply(*board);
     DrawImageViewerModal(*board);
   }
   ImGui::EndGroup();

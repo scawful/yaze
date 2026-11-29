@@ -114,39 +114,12 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
   }
 }
 
-// Admits 0x31/0x54 subtypes, and 0x6E subtypes after the prison pair, that
-// the project source declares beyond the built-in lists. Object 0x6E is read
-// from d3_prison_objects.asm when object_handler.asm only jumps to it.
-// Without a readable code folder the defaults stay.
 void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
                              const project::YazeProject& project) {
-  constexpr int kSourceAdmittedIds[] = {0x31, 0x54, 0x6E};
-  for (int id : kSourceAdmittedIds) {
-    manager.ClearSourceDeclaredSlots(id);
-  }
-  if (project.code_folder.empty()) {
-    return;
-  }
-  const auto tables = zelda3::LoadCustomObjectHandlerSource(
-      project.GetAbsolutePath(project.code_folder));
-  if (!tables.ok()) {
-    LOG_WARN("CustomObjectManager", "object_handler.asm not admitted: %s",
-             std::string(tables.status().message()).c_str());
-    return;
-  }
-  for (int id : kSourceAdmittedIds) {
-    const auto* table = tables->Find(id);
-    if (table == nullptr) {
-      continue;
-    }
-    const auto admitted = manager.AdmitSourceDeclaredSlots(
-        id, zelda3::CustomObjectSourceFilenames(*table));
-    if (!admitted.ok()) {
-      LOG_WARN("CustomObjectManager",
-               "Source-declared 0x%02X subtypes not admitted: %s", id,
-               std::string(admitted.message()).c_str());
-    }
-  }
+  zelda3::SyncCustomObjectSourceSlots(
+      manager, project.code_folder.empty()
+                   ? std::string{}
+                   : project.GetAbsolutePath(project.code_folder));
 }
 
 bool MatchesProjectCustomObjectShape(

@@ -760,11 +760,13 @@ void UICoordinator::DrawSessionButton() {
         current_guard.emplace(ImGuiCol_Text, gui::GetPrimaryVec4());
       }
 
-      std::string label =
-          rom->is_loaded()
-              ? absl::StrFormat("%s %s", ICON_MD_DESCRIPTION,
-                                rom->short_name().c_str())
-              : absl::StrFormat("%s Session %zu", ICON_MD_DESCRIPTION, i + 1);
+      std::string name = rom->is_loaded()
+                             ? rom->short_name()
+                             : absl::StrFormat("Session %zu", i + 1);
+      if (session_coordinator_.GetActiveSessionCount() > 1) {
+        name = session_coordinator_.GetSessionDisplayName(i);
+      }
+      std::string label = absl::StrFormat("%s %s", ICON_MD_DESCRIPTION, name);
 
       if (ImGui::Selectable(label.c_str(), is_current)) {
         editor_manager_->RequestSwitchToSession(i);

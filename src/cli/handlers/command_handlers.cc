@@ -9,6 +9,7 @@
 #include "cli/handlers/game/dungeon_census_commands.h"
 #include "cli/handlers/game/dungeon_collision_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
+#include "cli/handlers/game/dungeon_compose_walls.h"
 #include "cli/handlers/game/dungeon_design_audit_commands.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_expanded_commands.h"
@@ -18,6 +19,7 @@
 #include "cli/handlers/game/dungeon_map_commands.h"
 #include "cli/handlers/game/dungeon_render_commands.h"
 #include "cli/handlers/game/dungeon_room_diff_commands.h"
+#include "cli/handlers/game/dungeon_room_patterns.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_stream_plan_commands.h"
@@ -157,6 +159,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<PlanValidateCommandHandler>());
   handlers.push_back(std::make_unique<ReviewListCommandHandler>());
   handlers.push_back(std::make_unique<ReviewShowCommandHandler>());
+  handlers.push_back(std::make_unique<EditorRoomReadCommandHandler>());
   handlers.push_back(std::make_unique<ReviewCollectCommandHandler>());
   handlers.push_back(std::make_unique<ProposalListCommandHandler>());
   handlers.push_back(std::make_unique<ProposalOfferCommandHandler>());
@@ -204,6 +207,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonKeyBalanceCommandHandler>());
   handlers.push_back(std::make_unique<ProgressionAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonEncounterCensusCommandHandler>());
+  handlers.push_back(std::make_unique<SpriteSheetCatalogCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSpriteLoadAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGraphCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomGraphCommandHandler>());
@@ -228,6 +232,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonAbyssStyleCommandHandler>());
   handlers.push_back(std::make_unique<DungeonApplyObjectPlanCommandHandler>());
   handlers.push_back(std::make_unique<DungeonWallProfileCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonComposeWalls>());
+  handlers.push_back(std::make_unique<DungeonRoomPatterns>());
   handlers.push_back(std::make_unique<DungeonStreamPlanCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonGenerateTrackCollisionCommandHandler>());

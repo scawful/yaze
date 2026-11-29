@@ -57,6 +57,7 @@ inline constexpr uint8_t kExpandedEntryFlagAllowHvFlip = 0x01;
 inline constexpr uint8_t kExpandedEntryFlagForceBothBgs = 0x02;
 inline constexpr uint8_t kExpandedEntryFlagSpritePage = 0x04;
 inline constexpr uint8_t kExpandedEntryFlagExt8Param = 0x08;
+inline constexpr uint8_t kExpandedEntryFlagBg2Underlay = 0x10;
 
 inline constexpr uint8_t kExpandedDoorFlagLowerLayer = 0x01;
 inline constexpr uint8_t kExpandedDoorFlagDrawSurround = 0x02;
@@ -286,6 +287,17 @@ class ExpandedEntityCatalog {
   static absl::StatusOr<ExpandedEntityCatalog> LoadFromRomAndManifest(
       const Rom& rom, const core::HackManifest* manifest = nullptr,
       const std::filesystem::path& project_root = {});
+
+  static absl::StatusOr<std::optional<ExpandedEntityCatalog>>
+  LoadFromCodeFolder(const std::filesystem::path& code_folder);
+
+  // Loads from ROM + manifest overlay when available, falling back to
+  // `<code_folder>/Data/dungeons/expanded_{objects,doors}.json` for any table
+  // absent from the ROM (for example on uncompiled base ROMs).
+  static absl::StatusOr<ExpandedEntityCatalog> LoadFromRomWithProjectFallback(
+      const Rom& rom, const core::HackManifest* manifest = nullptr,
+      const std::filesystem::path& manifest_root = {},
+      const std::filesystem::path& code_folder = {});
 
   const ExpandedObjectDef* FindObject(uint16_t expanded_id) const;
   const ExpandedObjectDef* FindObjectBySlug(std::string_view slug) const;

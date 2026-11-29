@@ -1,6 +1,8 @@
 #ifndef YAZE_ZELDA3_DUNGEON_PROJECT_WALL_KIT_RESOLVER_H_
 #define YAZE_ZELDA3_DUNGEON_PROJECT_WALL_KIT_RESOLVER_H_
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -54,6 +56,7 @@ class ProjectWallKitResolver {
   absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveForKit(
       std::string_view kit_id, const Rom& rom) const;
 
+  std::filesystem::path KitJsonPath(std::string_view kit_id) const;
   const std::filesystem::path& code_folder() const { return code_folder_; }
 
  private:
@@ -104,6 +107,36 @@ class ProjectWallKitResolver {
   mutable std::unordered_map<std::string, CachedProfileAssets> cache_;
   mutable std::unordered_map<std::string, CachedProfileAssets> kit_cache_;
 };
+
+struct KitPaletteSplice {
+  size_t first = 0;
+  std::vector<uint16_t> words;
+};
+
+struct KitPaletteDocument {
+  std::string kit_id;
+  std::filesystem::path kit_json_path;
+  std::string target_field = "expanded_palette";
+  std::optional<uint8_t> palette_id;
+  uint8_t copy_of = 0;
+  uint16_t copy_offset = 0;
+  std::array<uint16_t, DungeonWallKitMetadata::kExpandedPaletteWordCount>
+      base_words{};
+  std::array<uint16_t, DungeonWallKitMetadata::kExpandedPaletteWordCount>
+      words{};
+};
+
+absl::StatusOr<KitPaletteDocument> LoadKitPaletteDocument(
+    const std::filesystem::path& kit_json_path, const Rom& rom);
+
+std::vector<KitPaletteSplice> BuildMinimalPaletteSplices(
+    const std::array<uint16_t,
+                     DungeonWallKitMetadata::kExpandedPaletteWordCount>&
+        base_words,
+    const std::array<uint16_t,
+                     DungeonWallKitMetadata::kExpandedPaletteWordCount>& words);
+
+absl::Status SaveKitPaletteDocument(const KitPaletteDocument& doc);
 
 }  // namespace yaze::zelda3
 

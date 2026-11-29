@@ -83,7 +83,38 @@ void DungeonProjectWallKitController::ApplyToRoom(zelda3::Room& room) {
     applied.generation = generation_;
     applied.rom = room.rom();
   }
-  room.SetProjectWallProfileFallback(enabled_ ? applied.profile : std::nullopt);
+
+  std::optional<zelda3::WallKitRoomProfile> effective;
+  if (enabled_) {
+    if (applied.profile.has_value()) {
+      effective = *applied.profile;
+    }
+    if (auto ov_it = live_palette_overrides_.find(room.id());
+        ov_it != live_palette_overrides_.end() &&
+        ov_it->second.size() ==
+            zelda3::DungeonWallKitMetadata::kExpandedPaletteWordCount) {
+      if (!effective.has_value()) {
+        effective.emplace();
+        effective->blockset = zelda3::DungeonWallKitMetadata::kNoOverride;
+        effective->palette = zelda3::DungeonWallKitMetadata::kNoOverride;
+      }
+      effective->expanded_palette_words = ov_it->second;
+    }
+  }
+  room.SetProjectWallProfileFallback(std::move(effective));
+}
+
+void DungeonProjectWallKitController::SetLivePaletteOverride(
+    int room_id, std::optional<std::vector<uint16_t>> expanded_palette_words) {
+  if (!expanded_palette_words.has_value()) {
+    live_palette_overrides_.erase(room_id);
+    return;
+  }
+  live_palette_overrides_[room_id] = std::move(*expanded_palette_words);
+}
+
+void DungeonProjectWallKitController::ClearAllLivePaletteOverrides() {
+  live_palette_overrides_.clear();
 }
 
 void DungeonProjectWallKitController::DrawRoomControls(zelda3::Room& room) {

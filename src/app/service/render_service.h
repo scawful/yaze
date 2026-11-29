@@ -21,6 +21,10 @@
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/graphics_preview.h"
 
+namespace zelda3 {
+class ExpandedEntityCatalog;
+}
+
 namespace yaze {
 namespace app {
 namespace service {
@@ -138,6 +142,9 @@ struct RenderRequest {
   // Read-only fallback profile from project files for uncompiled ROMs.
   // Ignored when the ROM carries compiled WKPM metadata.
   std::optional<zelda3::WallKitRoomProfile> project_wall_profile_fallback;
+  // Optional caller-resolved expanded object/door catalog (including
+  // project-source JSON fallbacks for uncompiled ROMs).
+  const zelda3::ExpandedEntityCatalog* expanded_catalog = nullptr;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,

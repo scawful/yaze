@@ -13,6 +13,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "core/source_artifact_publisher.h"
+#include "util/log.h"
 #include "util/macro.h"
 
 namespace yaze::zelda3 {
@@ -749,6 +750,36 @@ absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
     tables.tables.push_back(*handler3);
   }
   return tables;
+}
+
+void SyncCustomObjectSourceSlots(CustomObjectManager& manager,
+                                 const std::filesystem::path& code_folder) {
+  constexpr int kSourceAdmittedIds[] = {0x31, 0x54, 0x6E};
+  for (int id : kSourceAdmittedIds) {
+    manager.ClearSourceDeclaredSlots(id);
+  }
+  if (code_folder.empty()) {
+    return;
+  }
+  const auto tables = LoadCustomObjectHandlerSource(code_folder);
+  if (!tables.ok()) {
+    LOG_WARN("CustomObjectManager", "object_handler.asm not admitted: %s",
+             std::string(tables.status().message()).c_str());
+    return;
+  }
+  for (int id : kSourceAdmittedIds) {
+    const auto* table = tables->Find(id);
+    if (table == nullptr) {
+      continue;
+    }
+    const auto admitted = manager.AdmitSourceDeclaredSlots(
+        id, CustomObjectSourceFilenames(*table));
+    if (!admitted.ok()) {
+      LOG_WARN("CustomObjectManager",
+               "Source-declared 0x%02X subtypes not admitted: %s", id,
+               std::string(admitted.message()).c_str());
+    }
+  }
 }
 
 std::vector<std::string> CustomObjectSourceFilenames(
