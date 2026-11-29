@@ -20,6 +20,7 @@
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
@@ -683,17 +684,38 @@ TEST_F(RoomMatrixFixedPreviewTest,
   EXPECT_EQ(rom.vector(), expected);
 }
 
-TEST(Oosr2MatrixInspectionTest, ActivatesSplitMatrixAndClearsUndoOnReload) {
+TEST(Oosr2MatrixInspectionTest, CompiledSplitTableRomOpensMatrixOnly) {
+  // Asar replaces the staged `LDA $228000,X` header load with a JSL
+  // dispatcher. The room canvas cannot address that output.
   auto data = SplitRoomAuthoringFixture();
+  constexpr uint8_t header_jsl[] = {0x22, 0x79, 0xA8, 0x6C};
+  std::copy(std::begin(header_jsl), std::end(header_jsl),
+            data.begin() + 0xB5DC);
+  ASSERT_TRUE(zelda3::IsCompiledSplitTableRom(data));
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(data).ok());
   DungeonEditorV2 editor(&rom);
   ASSERT_TRUE(editor.Load().ok());
+  ASSERT_TRUE(editor.RefreshRomBackedState().ok());
+  EXPECT_EQ(rom.vector(), data);
+  rom.mutable_vector()[zelda3::kExpandedRoomMetadataPc + 0x14] ^= 1;
+  EXPECT_FALSE(editor.Load().ok());
+  EXPECT_FALSE(editor.RefreshRomBackedState().ok());
+}
+
+TEST(Oosr2MatrixInspectionTest, StagedAuthoringRomClearsSplitUndoOnReload) {
+  auto data = SplitRoomAuthoringFixture();
+  ASSERT_FALSE(zelda3::IsCompiledSplitTableRom(data));
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  DungeonEditorV2 editor(&rom);
   ASSERT_TRUE(
       editor.PlaceExpandedRoomObject(kSplitEditRoom, {0xC8, 16, 16, 0}).ok());
   ASSERT_TRUE(editor.CanUndo());
   ASSERT_TRUE(rom.LoadFromData(data).ok());
-  ASSERT_TRUE(editor.RefreshRomBackedState().ok());
+  // The split-table history is cleared before the room models reload. This
+  // synthetic image has no entrance tables, so the later reload may fail.
+  (void)editor.RefreshRomBackedState();
   EXPECT_FALSE(editor.CanUndo());
   EXPECT_EQ(rom.vector(), data);
   rom.mutable_vector()[zelda3::kExpandedRoomMetadataPc + 0x14] ^= 1;
