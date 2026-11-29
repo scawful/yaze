@@ -250,6 +250,11 @@ bool HasNonNullField(const nlohmann::json& obj, const char* key) {
   return obj.is_object() && obj.contains(key) && !obj[key].is_null();
 }
 
+std::filesystem::path DungeonBaseSheetPath(int sheet) {
+  return absl::StrFormat("Core/Generated/dungeon_bg_sheets/sheets/bg%02X.bin",
+                         sheet);
+}
+
 struct KitSource {
   std::string name;
   std::filesystem::path path;
@@ -364,6 +369,25 @@ ProjectWallKitResolver::LoadFromCodeFolder(
   resolver.wall_profiles_dir_ = wall_profiles_dir;
   resolver.kits_dir_ = kits_dir;
   resolver.kit_ids_ = std::move(discovered_kits);
+
+  const auto bg_spec = code_folder / "Data/graphics/dungeon_bg_sheets.json";
+  if (std::filesystem::is_regular_file(bg_spec, ec)) {
+    ASSIGN_OR_RETURN(auto contents, ReadTextFile(bg_spec));
+    const auto spec = nlohmann::json::parse(contents, nullptr, false);
+    if (!spec.contains("sheets") || !spec["sheets"].is_array())
+      return absl::DataLossError("Invalid dungeon BG sheet list: " +
+                                 bg_spec.string());
+    for (const auto& sheet : spec["sheets"]) {
+      if (!HasNonNullField(sheet, "global_sheet"))
+        return absl::DataLossError("Missing global_sheet in " +
+                                   bg_spec.string());
+      ASSIGN_OR_RETURN(auto id,
+                       ParseHexByteJson(sheet["global_sheet"], "global_sheet"));
+      ASSIGN_OR_RETURN(
+          resolver.dungeon_base_sheets_[id],
+          DecodeLz2SheetFile(code_folder / DungeonBaseSheetPath(id)));
+    }
+  }
 
   if (has_manifest) {
     auto text_or = ReadTextFile(manifest_path);
@@ -528,6 +552,16 @@ ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
         }
       }
       routes.push_back(std::move(route));
+    }
+  }
+  for (const auto& [id, pixels] : dungeon_base_sheets_) {
+    if (std::none_of(routes.begin(), routes.end(), [id](const auto& route) {
+          return route.expected_sheet == id;
+        })) {
+      GraphicsRoute global;
+      global.expected_sheet = global.source_sheet = id;
+      global.asset = DungeonBaseSheetPath(id).generic_string();
+      routes.push_back(std::move(global));
     }
   }
   return routes;
@@ -1007,6 +1041,10 @@ ProjectWallKitResolver::BuildWallKitRoomProfile(
   out.class_words = assets.class_words;
   out.sheet_overrides = assets.sheet_overrides;
   out.sheet_window_remaps = assets.sheet_window_remaps;
+  // The build installs shared BG sheets before applying room-specific remaps.
+  for (const auto& [id, pixels] : dungeon_base_sheets_)
+    if (!out.sheet_window_remaps.contains(id))
+      out.sheet_overrides.try_emplace(id, pixels);
   out.door_frames = assets.door_frames;
 
   if (assets.palette_spec.has_value()) {

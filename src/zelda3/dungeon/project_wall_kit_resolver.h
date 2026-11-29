@@ -114,6 +114,7 @@ class ProjectWallKitResolver {
   std::filesystem::path code_folder_;
   std::filesystem::path wall_profiles_dir_;
   std::filesystem::path kits_dir_;
+  std::map<uint16_t, std::vector<uint8_t>> dungeon_base_sheets_;
   std::unordered_map<std::string, ProfileSpec> profiles_;
   std::set<std::string> kit_ids_;
   std::unordered_map<int, std::string> room_to_profile_;
