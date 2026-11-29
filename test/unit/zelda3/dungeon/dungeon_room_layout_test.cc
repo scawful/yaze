@@ -614,15 +614,16 @@ TEST(DungeonRoomLayoutTest, StagedOosrV2RoomHeadersSaveInPlace) {
 
   Room low = LoadRoomHeaderFromRom(&rom, 0x010);
   EXPECT_EQ(low.palette(), 0x05);
-  auto plan = low.PlanRoomHeaderSave();
-  ASSERT_TRUE(plan.ok()) << plan.status();
-  ASSERT_FALSE(plan->direct_writes.empty());
-  EXPECT_EQ(plan->direct_writes.front().first, SnesToPc(0x229200));
+  low.SetPalette(0x07);
+  ASSERT_TRUE(low.SaveRoomHeader().ok());
+  EXPECT_EQ(rom.vector()[SnesToPc(0x229200) + 1], 0x07);
 
   Room split = LoadRoomHeaderFromRom(&rom, 0x14B);
-  auto split_plan = split.PlanRoomHeaderSave();
-  ASSERT_TRUE(split_plan.ok()) << split_plan.status();
-  EXPECT_EQ(split_plan->direct_writes.front().first, SnesToPc(0x229300));
+  split.SetPalette(0x09);
+  ASSERT_TRUE(split.SaveRoomHeader().ok());
+  EXPECT_EQ(rom.vector()[SnesToPc(0x229300) + 1], 0x09);
+  // The contiguous slot a stale table index would hit stays untouched.
+  EXPECT_EQ(rom.vector()[0x110000 + 2 * 0x14B], 0);
 
   auto compiled_bytes = bytes;
   compiled_bytes[0xB5DC] = 0x22;
@@ -630,9 +631,12 @@ TEST(DungeonRoomLayoutTest, StagedOosrV2RoomHeadersSaveInPlace) {
   Rom compiled;
   ASSERT_TRUE(compiled.LoadFromData(compiled_bytes).ok());
   Room compiled_room = LoadRoomHeaderFromRom(&compiled, 0x010);
-  EXPECT_THAT(
-      std::string(compiled_room.PlanRoomHeaderSave().status().message()),
-      HasSubstr("compiled headers are read-only"));
+  compiled_room.SetPalette(0x07);
+  const auto status = compiled_room.SaveRoomHeader();
+  EXPECT_FALSE(status.ok());
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("compiled headers are read-only"));
+  EXPECT_EQ(compiled.vector()[SnesToPc(0x229200) + 1], 0x05);
 }
 
 }  // namespace
