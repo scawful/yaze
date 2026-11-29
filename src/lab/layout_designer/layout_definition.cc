@@ -23,17 +23,17 @@ void DesignerDockNode::Split(ImGuiDir direction, float ratio) {
     // Already split
     return;
   }
-  
+
   type = DockNodeType::Split;
   split_dir = direction;
   split_ratio = ratio;
-  
+
   // Move existing panels to left child
   child_left = std::make_unique<DesignerDockNode>();
   child_left->type = DockNodeType::Leaf;
   child_left->panels = std::move(panels);
   panels.clear();
-  
+
   // Create empty right child
   child_right = std::make_unique<DesignerDockNode>();
   child_right->type = DockNodeType::Leaf;
@@ -48,7 +48,7 @@ LayoutPanel* DesignerDockNode::FindPanel(const std::string& panel_id) {
     }
     return nullptr;
   }
-  
+
   // Search children
   if (child_left) {
     if (auto* found = child_left->FindPanel(panel_id)) {
@@ -60,7 +60,7 @@ LayoutPanel* DesignerDockNode::FindPanel(const std::string& panel_id) {
       return found;
     }
   }
-  
+
   return nullptr;
 }
 
@@ -68,7 +68,7 @@ size_t DesignerDockNode::CountPanels() const {
   if (type == DockNodeType::Leaf || type == DockNodeType::Root) {
     return panels.size();
   }
-  
+
   size_t count = 0;
   if (child_left) {
     count += child_left->CountPanels();
@@ -87,14 +87,14 @@ std::unique_ptr<DesignerDockNode> DesignerDockNode::Clone() const {
   clone->split_ratio = split_ratio;
   clone->flags = flags;
   clone->panels = panels;
-  
+
   if (child_left) {
     clone->child_left = child_left->Clone();
   }
   if (child_right) {
     clone->child_right = child_right->Clone();
   }
-  
+
   return clone;
 }
 
@@ -108,12 +108,13 @@ LayoutDefinition LayoutDefinition::CreateEmpty(const std::string& name) {
   layout.description = "Empty layout";
   layout.root = std::make_unique<DesignerDockNode>();
   layout.root->type = DockNodeType::Root;
-  
+
   auto now = std::chrono::system_clock::now();
-  layout.created_timestamp = std::chrono::duration_cast<std::chrono::seconds>(
-      now.time_since_epoch()).count();
+  layout.created_timestamp =
+      std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch())
+          .count();
   layout.modified_timestamp = layout.created_timestamp;
-  
+
   return layout;
 }
 
@@ -127,11 +128,11 @@ std::unique_ptr<LayoutDefinition> LayoutDefinition::Clone() const {
   clone->version = version;
   clone->created_timestamp = created_timestamp;
   clone->modified_timestamp = modified_timestamp;
-  
+
   if (root) {
     clone->root = root->Clone();
   }
-  
+
   return clone;
 }
 
@@ -144,16 +145,16 @@ LayoutPanel* LayoutDefinition::FindPanel(const std::string& panel_id) const {
 
 std::vector<LayoutPanel*> LayoutDefinition::GetAllPanels() const {
   std::vector<LayoutPanel*> result;
-  
+
   if (!root) {
     return result;
   }
-  
+
   // Recursive helper to collect panels
   std::function<void(DesignerDockNode*)> collect = [&](DesignerDockNode* node) {
     if (!node)
       return;
-    
+
     if (node->type == DockNodeType::Leaf) {
       for (auto& panel : node->panels) {
         result.push_back(&panel);
@@ -175,14 +176,14 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
     }
     return false;
   }
-  
+
   if (!root) {
     if (error_message) {
       *error_message = "Layout must have a root node";
     }
     return false;
   }
-  
+
   // Validate that split nodes have both children
   std::function<bool(const DesignerDockNode*)> validate_node =
       [&](const DesignerDockNode* node) -> bool {
@@ -192,7 +193,7 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
       }
       return false;
     }
-    
+
     if (node->type == DockNodeType::Split) {
       if (!node->child_left || !node->child_right) {
         if (error_message) {
@@ -200,14 +201,14 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
         }
         return false;
       }
-      
+
       if (node->split_ratio <= 0.0f || node->split_ratio >= 1.0f) {
         if (error_message) {
           *error_message = "Split ratio must be between 0.0 and 1.0";
         }
         return false;
       }
-      
+
       if (!validate_node(node->child_left.get())) {
         return false;
       }
@@ -215,7 +216,7 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
         return false;
       }
     }
-    
+
     return true;
   };
 
@@ -224,8 +225,9 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
 
 void LayoutDefinition::Touch() {
   auto now = std::chrono::system_clock::now();
-  modified_timestamp = std::chrono::duration_cast<std::chrono::seconds>(
-      now.time_since_epoch()).count();
+  modified_timestamp =
+      std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch())
+          .count();
 }
 
 }  // namespace layout_designer

@@ -2291,6 +2291,10 @@ bool HasNonZeroTileAttributes(const Rom& rom, uint8_t blockset) {
 
 }  // namespace
 
+bool IsDungeonFootTerrain(uint8_t attribute) {
+  return ClassifyTerrainAttr(attribute) == TerrainKind::kWalkable;
+}
+
 const char* PathCapabilityName(PathCapability capability) {
   switch (capability) {
     case PathCapability::kFoot:

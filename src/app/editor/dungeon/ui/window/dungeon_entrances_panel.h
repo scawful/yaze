@@ -214,11 +214,12 @@ class DungeonEntrancesPanel : public WindowContent {
       DrawSelectedProperties();
   }
 
-  // Navigation-only embedding: reuse the list and selection callback without
-  // duplicating the entrance property editor in the Workbench inspector.
-  void DrawInWorkbench() {
+  // Workbench embedding: the list and its selection callback. The Workbench
+  // draws DrawPropertiesInWorkbench() under it, so list_height leaves room
+  // (0 fills the remaining height).
+  void DrawInWorkbench(float list_height = 0.0f) {
     if (PrepareNavigation())
-      DrawEntranceList();
+      DrawEntranceList(list_height);
   }
 
   // ==========================================================================
@@ -550,7 +551,7 @@ class DungeonEntrancesPanel : public WindowContent {
     return changed;
   }
 
-  void DrawEntranceList() {
+  void DrawEntranceList(float list_height = 0.0f) {
     ImGui::SetNextItemWidth(-1.0f);
     entrance_filter_.DrawWithHint(
         "##EntranceFilter", ICON_MD_SEARCH " Filter entrances or room ID...");
@@ -567,7 +568,7 @@ class DungeonEntrancesPanel : public WindowContent {
     }
     const int kTotalEntries = kNumSpawnPoints + active_entrances;
 
-    if (ImGui::BeginChild("##EntrancesList", ImVec2(0, 0),
+    if (ImGui::BeginChild("##EntrancesList", ImVec2(0, list_height),
                           ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
       for (int i = 0; i < kTotalEntries; i++) {

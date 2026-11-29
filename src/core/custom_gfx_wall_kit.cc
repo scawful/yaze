@@ -10,6 +10,7 @@
 #include <system_error>
 
 #include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
 #include "zelda3/graphics/project_graphics_asset_catalog.h"
@@ -110,7 +111,7 @@ std::optional<fs::path> FindMatchingKitJson(const CustomGfxManifest& manifest,
     }
     auto path_or = ResolveCustomGfxAssetPath(
         manifest.code_root,
-        absl::StrFormat("Dungeons/Data/kits/%s.kit.json", kit_id));
+        absl::StrCat("Dungeons/Data/kits/", kit_id, ".kit.json"));
     if (path_or.ok() && fs::is_regular_file(*path_or, ec)) {
       return *path_or;
     }

@@ -38,14 +38,14 @@ const SpriteOamLayout kOracleManhandlaPreview = {
 
 // usdasm bank_0D SpriteDraw_Stalfos .oam_groups frame 0 ($0D:C0F3): CHR $00
 // at (0,-10) and CHR $06 at (0,0), both 16x16. SpriteData_OAMProp[$A7] = $19
-// selects OBJ page 1 and palette 1, so the tiles are OAM 0x100/0x106: the
+// selects OBJ page 1 and palette 4, so the tiles are OAM 0x100/0x106: the
 // first spriteset slot. required_sheets stays empty; the preview draws from
 // the current spriteset slots (Sprite Editor > Spriteset preview).
 const SpriteOamLayout kStalfosLayout = {
     .sprite_id = 0xA7,
     .name = "Stalfos",
-    .tiles = {{0, 0, 0x106, 1, true, false, false},     // Body
-              {0, -10, 0x100, 1, true, false, false}},  // Head
+    .tiles = {{0, -10, 0x100, 4, true, false, false},  // Head, first in OAM
+              {0, 0, 0x106, 4, true, false, false}},   // Body
     .required_sheets = {0, 0, 0, 0}};
 
 // Static registry of all sprite layouts

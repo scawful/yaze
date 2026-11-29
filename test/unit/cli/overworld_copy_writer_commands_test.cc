@@ -190,8 +190,10 @@ TEST(LyraCrcTest, CheckFlagsStaleEntryAndRefreshFixesItAndTheDescriptor) {
     // Change one tile16 word (entry 400) without resealing, as a remap does.
     const size_t table = fixture->Entry(400).pc_address;
     bytes[table + 3] ^= 0x01;
-    EXPECT_EQ(rom::InspectLyraLayout(bytes.data(), bytes.size()).presence,
-              rom::LyraLayoutPresence::kInvalid);
+    // A stale data CRC loads (with a warning) and is recorded by entry id.
+    const auto loaded = rom::InspectLyraLayout(bytes.data(), bytes.size());
+    EXPECT_EQ(loaded.presence, rom::LyraLayoutPresence::kValid) << loaded.error;
+    EXPECT_EQ(loaded.stale_crc_entry_ids, std::vector<uint16_t>{400});
     const auto stale = rom::CheckLyraLayoutCrcs(bytes.data(), bytes.size());
     ASSERT_TRUE(stale.ok()) << stale.status();
     EXPECT_TRUE(stale->stale());

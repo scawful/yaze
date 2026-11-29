@@ -213,10 +213,23 @@ set(YAZE_TEST_SRC
 
 
 def _self_test_discovery_naming_patterns() -> None:
-    """Discovery must include *_tests.cc and test_*.cc, not only *_test.cc."""
-    discovered = {str(p).replace("\\", "/") for p in discover_test_sources(TEST_ROOT)}
-    assert any(p.endswith("_tests.cc") for p in discovered), discovered
-    assert any(Path(p).name.startswith("test_") for p in discovered), discovered
+    """Discovery must include *_tests.cc and test_*.cc, not only *_test.cc.
+
+    Checked against a synthetic tree: the repository has had no test_*.cc
+    sources since afe21eff5, so asserting on the real tree tested its contents
+    rather than the discovery globs.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for rel in ("unit/foo_test.cc", "e2e/bar_tests.cc", "integration/test_baz.cc",
+                    "build/ignored_test.cc", "unit/helper.cc"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("", encoding="utf-8")
+        discovered = {str(p).replace("\\", "/") for p in discover_test_sources(root)}
+    expected = {"unit/foo_test.cc", "e2e/bar_tests.cc", "integration/test_baz.cc"}
+    assert discovered == expected, discovered
     print("  [PASS] discovery includes *_tests.cc and test_*.cc")
 
 

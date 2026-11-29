@@ -5891,7 +5891,7 @@ TEST(ExpandedRoomLayoutTest, MalformedExpandedRoomDescriptorFailsClosed) {
 
   {
     auto bad = base;
-    bad[0x07FE84] = 2;  // unsupported version
+    bad[0x07FE84] = 3;  // unsupported version (OOSR v1 and v2 are valid)
     check_invalid(bad);
   }
   {

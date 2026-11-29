@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -974,6 +976,120 @@ TEST(ExpandedEntityCatalogTest,
   InitializeTestBg(bg1);
   drawer.DrawDoor(door, 0, bg1, bg2, &state);
   EXPECT_EQ(bg1.GetTileAt(dx, dy), 0x0600);
+}
+
+TEST(ExpandedEntityCatalogTest,
+     CodeFolderFallbackParsesEntryFlagsVariantsAndBg2Underlay) {
+  namespace fs = std::filesystem;
+  const fs::path temp_root =
+      fs::temp_directory_path() /
+      ("yaze-ooso-fallback-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  struct CleanupGuard {
+    fs::path dir;
+    ~CleanupGuard() {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  } cleanup{temp_root};
+
+  const fs::path assets_dir = temp_root / "Dungeons" / "Objects" / "Data";
+  const fs::path data_dir = temp_root / "Data" / "dungeons";
+  fs::create_directories(assets_dir);
+  fs::create_directories(data_dir);
+
+  auto write_bin = [](const fs::path& p, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(p, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ASSERT_TRUE(out.good());
+  };
+  // Custom object bytecode: 2x1 row of tile $14DF, $14EB -> terminated by $0000.
+  write_bin(assets_dir / "arch_upper.bin",
+            {0x02, 0x80, 0xDF, 0x14, 0xEB, 0x14, 0x00, 0x00});
+  // Lower variant uses tile $14F5, $14FB.
+  write_bin(assets_dir / "arch_lower.bin",
+            {0x02, 0x80, 0xF5, 0x14, 0xFB, 0x14, 0x00, 0x00});
+
+  {
+    std::ofstream out(data_dir / "expanded_objects.json", std::ios::binary);
+    out << R"({
+      "schema_version": 1,
+      "opcode": "0xF7",
+      "objects": [
+        {
+          "id": "0x002",
+          "slug": "test.paired_arch",
+          "display_name": "Paired Arch",
+          "draw_kind": "oriented_variants",
+          "width_tiles": 2,
+          "height_tiles": 1,
+          "entry_flags": 17,
+          "param_schema": {
+            "kind": "enum",
+            "values": [
+              {"value": 0, "name": "upper"},
+              {"value": 1, "name": "lower"}
+            ]
+          },
+          "assets": {
+            "default": "Dungeons/Objects/Data/arch_upper.bin",
+            "variants": {
+              "upper": {"file": "Dungeons/Objects/Data/arch_upper.bin"},
+              "lower": {"file": "Dungeons/Objects/Data/arch_lower.bin"}
+            }
+          }
+        }
+      ]
+    })";
+    ASSERT_TRUE(out.good());
+  }
+
+  // Empty/uncompiled ROM has no OOSO header.
+  Rom uncompiled_rom;
+  ASSERT_TRUE(
+      uncompiled_rom.LoadFromData(std::vector<uint8_t>(0x400000, 0)).ok());
+
+  auto loaded = ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+      uncompiled_rom, nullptr, {}, temp_root);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  EXPECT_FALSE(loaded->has_objects_table());
+  const ExpandedObjectDef* arch = loaded->FindObject(0x002);
+  ASSERT_NE(arch, nullptr);
+  EXPECT_EQ(arch->entry_flags,
+            kExpandedEntryFlagAllowHvFlip | kExpandedEntryFlagBg2Underlay);
+
+  auto resolved_lower = loaded->ResolveObjectForDraw(0x002, /*param=*/1);
+  ASSERT_TRUE(resolved_lower.ok()) << resolved_lower.status();
+  ASSERT_FALSE(resolved_lower->tilemap->tiles.empty());
+  EXPECT_EQ(resolved_lower->tilemap->tiles[0].tile_data, 0x14F5);
+
+  // BG2_UNDERLAY copies prior layout_bg1 (col 8) and bg1 object (col 9) tiles
+  // to bg2 with priority bit ($2000) cleared before overwriting bg1.
+  auto gfx = MakeOpaqueTestGfx();
+  ObjectDrawer drawer(&uncompiled_rom, 0x059, gfx.data());
+  drawer.SetExpandedEntityCatalog(&*loaded);
+  gfx::BackgroundBuffer layout_bg1(512, 512), layout_bg2(512, 512);
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
+  InitializeTestBg(layout_bg1);
+  InitializeTestBg(layout_bg2);
+  InitializeTestBg(bg1);
+  InitializeTestBg(bg2);
+  layout_bg1.SetTileAt(8, 10, 0x2C15);  // high-priority floor tile ($2000 set)
+  bg1.SetTileAt(9, 10, 0x3C16);         // high-priority prior object tile
+
+  const gfx::PaletteGroup palette;
+  const RoomObject obj = RoomObject::MakeExpanded(0x002, 8, 10, /*param=*/0);
+  ASSERT_TRUE(
+      drawer
+          .DrawObject(obj, bg1, bg2, palette, nullptr, &layout_bg1, &layout_bg2)
+          .ok());
+
+  EXPECT_EQ(bg1.GetTileAt(8, 10), 0x14DF);
+  EXPECT_EQ(bg1.GetTileAt(9, 10), 0x14EB);
+  EXPECT_EQ(bg2.GetTileAt(8, 10), 0x0C15);  // priority bit cleared
+  EXPECT_EQ(bg2.GetTileAt(9, 10), 0x1C16);  // priority bit cleared
 }
 
 }  // namespace

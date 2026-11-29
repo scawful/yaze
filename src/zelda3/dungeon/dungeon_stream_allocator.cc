@@ -385,7 +385,8 @@ const DungeonStreamPcRange* FindContainingRange(
 
 absl::StatusOr<uint32_t> ParseObjectStream(std::span<const uint8_t> bytes,
                                            uint32_t start, uint32_t limit,
-                                           uint32_t* door_list_pc = nullptr) {
+                                           uint32_t* door_list_pc = nullptr,
+                                           bool expanded_records = true) {
   if (start + 2 > limit) {
     return absl::DataLossError("Object stream is missing its two-byte header");
   }
@@ -394,7 +395,10 @@ absl::StatusOr<uint32_t> ParseObjectStream(std::span<const uint8_t> bytes,
     const uint32_t remaining = limit - cursor;
     if (remaining >= 3) {
       const uint32_t size =
-          IsExpandedObjectRecord(bytes[cursor], bytes[cursor + 2]) ? 5 : 3;
+          expanded_records &&
+                  IsExpandedObjectRecord(bytes[cursor], bytes[cursor + 2])
+              ? 5
+              : 3;
       if (remaining >= size) {
         cursor += size;
         return absl::OkStatus();
@@ -487,15 +491,18 @@ absl::StatusOr<uint32_t> ParsePotItemStream(std::span<const uint8_t> bytes,
   }
 }
 
+// `expanded_records` is false for bytes read from a ROM without the OOSO
+// table (see RomHasExpandedObjectTable). Encoded buffers built by yaze keep it.
 absl::StatusOr<uint32_t> ParseStream(std::span<const uint8_t> bytes,
                                      DungeonStreamKind kind, uint32_t start,
-                                     uint32_t limit) {
+                                     uint32_t limit,
+                                     bool expanded_records = true) {
   if (limit > bytes.size() || start >= limit) {
     return absl::OutOfRangeError("Dungeon stream parse bounds are invalid");
   }
   switch (kind) {
     case DungeonStreamKind::kObject:
-      return ParseObjectStream(bytes, start, limit);
+      return ParseObjectStream(bytes, start, limit, nullptr, expanded_records);
     case DungeonStreamKind::kSprite:
       return ParseSpriteStream(bytes, start, limit);
     case DungeonStreamKind::kPotItem:
@@ -635,7 +642,9 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
       bytes[limit] == 0xFF && bytes[limit + 1] == 0xFF) {
     limit += 2;
   }
-  ASSIGN_OR_RETURN(const uint32_t end, ParseStream(bytes, kind, start, limit));
+  ASSIGN_OR_RETURN(
+      const uint32_t end,
+      ParseStream(bytes, kind, start, limit, RomHasExpandedObjectTable(bytes)));
   DungeonStreamRecord record;
   record.room_id = room_id;
   if (kind == DungeonStreamKind::kSprite && room_id >= kNumberOfRooms) {
@@ -1165,7 +1174,9 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
     }
   }
   const std::span<const uint8_t> bytes(rom.data(), rom.size());
-  ASSIGN_OR_RETURN(const uint32_t end, ParseObjectStream(bytes, start, limit));
+  ASSIGN_OR_RETURN(const uint32_t end,
+                   ParseObjectStream(bytes, start, limit, nullptr,
+                                     RomHasExpandedObjectTable(bytes)));
   DungeonStreamRecord record;
   record.room_id = room_id;
   record.pointer_slot_pc =
@@ -1221,6 +1232,7 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
   std::map<uint32_t, std::vector<size_t>> valid_by_start;
   std::vector<DungeonStreamPcRange> occupied;
   const std::span<const uint8_t> bytes(rom.data(), rom.size());
+  const bool expanded_records = RomHasExpandedObjectTable(bytes);
   for (uint32_t room_id = 0; room_id < inventory.layout.pointer_count;
        ++room_id) {
     DungeonStreamRecord record;
@@ -1263,8 +1275,8 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     const uint32_t bank_end =
         ((record.data_pc / kLoRomBankSize) + 1) * kLoRomBankSize;
     const uint32_t parse_limit = std::min(data_range->end, bank_end);
-    auto logical_end =
-        ParseStream(bytes, inventory.layout.kind, record.data_pc, parse_limit);
+    auto logical_end = ParseStream(bytes, inventory.layout.kind, record.data_pc,
+                                   parse_limit, expanded_records);
     if (!logical_end.ok()) {
       inventory.issues.push_back(
           {DungeonStreamIssueCode::kMalformedStream, room_id, record.data_pc,

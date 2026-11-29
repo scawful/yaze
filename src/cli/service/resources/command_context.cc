@@ -274,10 +274,10 @@ absl::Status CommandContext::ApplyProjectRuntimeContext() {
           ? ""
           : active_project.GetAbsolutePath(
                 active_project.dungeon_tile_patterns));
-  zelda3::SyncSourceDeclaredSlots(
+  zelda3::SyncCustomObjectSourceSlots(
       zelda3::CustomObjectManager::Get(),
       active_project.code_folder.empty()
-          ? ""
+          ? std::string{}
           : active_project.GetAbsolutePath(active_project.code_folder));
   project_runtime_applied_ = true;
   if (active_project.feature_flags.kEnableObject32PrisonSlots) {

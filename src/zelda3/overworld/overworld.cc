@@ -200,6 +200,13 @@ absl::Status Overworld::Load(Rom* rom) {
     return absl::FailedPreconditionError(
         "Invalid Lyra descriptor; overworld loading refused");
   }
+  if (layout.has_stale_crcs()) {
+    LOG_WARN("Overworld",
+             "Special-overworld directory has %zu stale entry CRC(s)%s; "
+             "another tool edited the ROM. Saving reseals them.",
+             layout.stale_crc_entry_ids.size(),
+             layout.descriptor_crc_stale ? " and a stale descriptor CRC" : "");
+  }
   const bool native = layout.presence == rom::LyraLayoutPresence::kValid &&
                       rom::IsNativeSpecialOverworldLayout(layout);
   if (layout.presence == yaze::rom::LyraLayoutPresence::kValid && !native) {

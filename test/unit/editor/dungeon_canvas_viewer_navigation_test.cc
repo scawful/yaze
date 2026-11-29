@@ -172,9 +172,11 @@ class DungeonCanvasViewerTestPeer {
   static auto* CachedSpritePreview(DungeonCanvasViewer& viewer,
                                    const zelda3::Room& room,
                                    const zelda3::Sprite& sprite) {
-    return viewer.sprite_preview_cache_.Peek({room.graphics_revision(),
-                                              sprite.id(), sprite.subtype(),
-                                              sprite.IsOverlord()});
+    return viewer.sprite_preview_cache_.Peek(
+        {room.graphics_revision(), sprite.id(), sprite.subtype(),
+         sprite.IsOverlord(),
+         zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
+                                                                sprite.nx())});
   }
 
   static size_t SpritePreviewCacheSize(const DungeonCanvasViewer& viewer) {
@@ -1251,15 +1253,17 @@ TEST_F(DungeonCanvasWheelRoutingTest,
   for (bool browser : {true, false}) {
     SCOPED_TRACE(browser ? "Browser width" : "Inspector width");
     const char* label = browser ? "Browser width" : "Inspector width";
-    const char* pane =
-        browser ? "##DungeonWorkbenchSidebar" : "##DungeonWorkbenchInspector";
+    // The product host draws the panes through EditorFrame (392ec4237).
+    const char* pane = browser ? "##EditorFrameLeft" : "##EditorFrameRight";
     const auto slider = widget(label);
     ASSERT_TRUE(slider.has_value());
     ASSERT_TRUE(slider->visible);
+    // Layout A sliders write the EditorFrame widths in em (392ec4237).
     const auto stored_width = [&]() {
-      const auto& layout =
-          DungeonWorkbenchContentTestPeer::LayoutState(*content_);
-      return browser ? layout.left_width : layout.right_width;
+      const auto& frame_state = content_->frame_state();
+      return (browser ? frame_state.left_width_em
+                      : frame_state.right_width_em) *
+             ImGui::GetFontSize();
     };
     const float before = stored_width();
     const float pane_before = pane_width(pane);

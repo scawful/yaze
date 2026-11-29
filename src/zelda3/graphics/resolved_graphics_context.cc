@@ -346,12 +346,20 @@ ResolvedGraphicsContext DescribeOverworldGraphicsContext(
       map.has_inherited_area_properties(),
   });
   const int area_palette = map.area_palette();
-  const uint8_t aux1 =
-      rom[constants.kOverworldMapPaletteGroup + (area_palette * 4)];
-  const uint8_t aux2 =
-      rom[constants.kOverworldMapPaletteGroup + (area_palette * 4) + 1];
-  const uint8_t animated =
-      rom[constants.kOverworldMapPaletteGroup + (area_palette * 4) + 2];
+  uint32_t area_pal_pc =
+      constants.kOverworldMapPaletteGroup + (area_palette * 4);
+  if (map.game_data_ && map.game_data_->overworld_palette_layout &&
+      map.game_data_->overworld_palette_layout->has_palette_set_extension()) {
+    if (const auto resolved =
+            map.game_data_->overworld_palette_layout->ResolvePaletteSetAddress(
+                area_palette, constants.kOverworldMapPaletteGroup, rom.size());
+        resolved.ok()) {
+      area_pal_pc = *resolved;
+    }
+  }
+  const uint8_t aux1 = rom[area_pal_pc];
+  const uint8_t aux2 = rom[area_pal_pc + 1];
+  const uint8_t animated = rom[area_pal_pc + 2];
   context.palettes.push_back({"aux1", "overworld_aux", aux1, aux1 == 0xFF});
   context.palettes.push_back({"aux2", "overworld_aux", aux2, aux2 == 0xFF});
   context.palettes.push_back(

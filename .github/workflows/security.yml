@@ -60,7 +60,7 @@ jobs:
 
     - name: Configure (no gRPC for security scan)
       run: |
-        cmake --preset ci-linux -DYAZE_ENABLE_GRPC=OFF -DYAZE_ENABLE_REMOTE_AUTOMATION=OFF -DYAZE_USE_COMPILER_CACHE=OFF
+        cmake --preset ci-linux -DYAZE_ENABLE_GRPC=OFF -DYAZE_ENABLE_REMOTE_AUTOMATION=OFF -DYAZE_USE_COMPILER_CACHE=OFF -DYAZE_FORCE_BUNDLED_ABSL=ON
 
     - name: Refuse to build through a compiler cache
       # ccache is installed on every Linux runner (linux-ci-packages.txt), so

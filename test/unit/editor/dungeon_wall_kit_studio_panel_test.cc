@@ -8,6 +8,7 @@
 #include <string>
 
 #include "absl/cleanup/cleanup.h"
+#include "app/editor/dungeon/dungeon_project_wall_kit_controls.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/session/background_command_task.h"
 #include "core/project.h"
@@ -17,6 +18,7 @@
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/palette_constants.h"
 
 namespace yaze::editor {
 
@@ -109,6 +111,18 @@ struct DungeonWallKitStudioPanelTestPeer {
         DungeonWallKitStudioPanel::PatternStudioTarget::kObjects;
     panel.DrawObjectsPatternSubtab(room);
     panel.DrawStageKitTab(room);
+  }
+  static void DrawKitPaletteTab(DungeonWallKitStudioPanel& panel,
+                                zelda3::Room& room) {
+    panel.DrawKitPaletteTab(room);
+  }
+  static void MutatePaletteWordAndPreview(DungeonWallKitStudioPanel& panel,
+                                          zelda3::Room& room, size_t idx,
+                                          uint16_t word) {
+    ASSERT_TRUE(panel.kit_palette_doc_.has_value());
+    panel.kit_palette_doc_->words[idx] = word;
+    panel.kit_palette_dirty_ = true;
+    panel.ApplyLiveKitPalettePreview(room);
   }
 };
 
@@ -529,6 +543,101 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 4u);
   draw_frame();
   EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 4u);
+
+  panel.OnClose();
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       LoadsPreviewsAndSavesKitPaletteDocCleanly) {
+  WriteTextFile(wall_profiles_path_, R"({
+  "profiles": [
+    {"id": 1, "name": "stone_keep", "kit": "stone_keep", "words": "stone_keep.words.json"}
+  ],
+  "groups": [
+    {"name": "north_bastion", "profile": "stone_keep", "rooms": ["0x0AE"]}
+  ]
+})");
+  const fs::path kits_dir = code_dir_ / "Dungeons" / "Data" / "kits";
+  fs::create_directories(kits_dir);
+  const fs::path kit_path = kits_dir / "stone_keep.kit.json";
+  WriteTextFile(kit_path, R"({
+ "kit": "stone_keep",
+ "profile": "stone_keep",
+ "rooms": ["0AE"],
+ "palette": null,
+ "expanded_palette": {
+  "copy_of": "0x00",
+  "copy_offset": "0x0000",
+  "splices": [
+   {"first": 5, "words": ["$5EAF"]}
+  ]
+ }
+}
+)");
+
+  std::vector<uint8_t> rom_bytes(0x200000, 0);
+  for (size_t i = 0;
+       i < zelda3::DungeonWallKitMetadata::kExpandedPaletteWordCount; ++i) {
+    const uint16_t val = static_cast<uint16_t>(0x1000 + i);
+    const size_t pc = zelda3::PaletteAddress::kDungeonMain + i * 2;
+    rom_bytes[pc] = static_cast<uint8_t>(val & 0xFF);
+    rom_bytes[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  DungeonRoomStore rooms(&rom);
+  auto& room = rooms[0x0AE];
+  DungeonProjectWallKitController wall_kit_controller;
+  wall_kit_controller.SetProject(&project_);
+  wall_kit_controller.ApplyToRoom(room);
+
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup = [&] {
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  DungeonWallKitStudioPanel panel;
+  panel.SetProject(&project_);
+  panel.SetRom(&rom);
+  panel.SetRooms(&rooms);
+  panel.SetProjectWallKitController(&wall_kit_controller);
+  panel.SetCurrentRoomId(0x0AE);
+  DungeonWallKitStudioPanelTestPeer::SyncManifests(panel);
+
+  ASSERT_TRUE(panel.LoadKitPaletteById("stone_keep").ok());
+  ASSERT_TRUE(panel.kit_palette_doc().has_value());
+  EXPECT_EQ(panel.kit_palette_doc()->words[5], 0x5EAF);
+
+  ImGui::NewFrame();
+  if (ImGui::Begin("KitPaletteTabTest")) {
+    DungeonWallKitStudioPanelTestPeer::DrawKitPaletteTab(panel, room);
+  }
+  ImGui::End();
+  ImGui::EndFrame();
+
+  DungeonWallKitStudioPanelTestPeer::MutatePaletteWordAndPreview(panel, room,
+                                                                 12, 0x2468);
+  EXPECT_TRUE(panel.kit_palette_dirty());
+  ASSERT_TRUE(room.project_wall_profile_fallback().has_value());
+  ASSERT_EQ(room.project_wall_profile_fallback()->expanded_palette_words.size(),
+            90u);
+  EXPECT_EQ(room.project_wall_profile_fallback()->expanded_palette_words[12],
+            0x2468);
+
+  ASSERT_TRUE(panel.SaveKitPalette().ok()) << panel.kit_palette_status();
+  EXPECT_FALSE(panel.kit_palette_dirty());
+  EXPECT_FALSE(panel.kit_palette_status_is_error());
+  EXPECT_NE(ReadTextFile(kit_path).find("$2468"), std::string::npos);
 
   panel.OnClose();
 }

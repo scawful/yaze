@@ -1319,6 +1319,7 @@ bool EditorManager::SessionHasPendingUnsavedWork(size_t session_index) const {
   return session != nullptr &&
          (SessionHasPendingRomWork(session_index) ||
           session->editors.HasPendingSpriteChanges() ||
+          session->editors.HasPendingScreenFileChanges() ||
           session->project_dirty ||
           session->editors.HasPendingProjectDraftChanges() ||
           (session->project_file_editor_state.initialized &&
@@ -1448,6 +1449,8 @@ std::string EditorManager::DescribePendingUnsavedWork(
       session != nullptr && session->HasPendingGfxGroupChanges();
   const bool pending_screen_changes =
       session != nullptr && session->editors.HasPendingScreenChanges();
+  const bool pending_screen_file_changes =
+      session != nullptr && session->editors.HasPendingScreenFileChanges();
   const int pending_rooms = PendingDungeonRoomCountForSession(session_index);
   const size_t pending_palette_colors =
       PendingPaletteColorCountForSession(session_index);
@@ -1480,6 +1483,9 @@ std::string EditorManager::DescribePendingUnsavedWork(
   }
   if (pending_screen_changes) {
     work.emplace_back("unapplied Screen Editor edits");
+  }
+  if (pending_screen_file_changes) {
+    work.emplace_back("an unsaved dungeon map GFX BIN");
   }
   if (rom_dirty) {
     work.emplace_back("unsaved ROM-buffer changes");
@@ -1517,6 +1523,8 @@ std::string EditorManager::CompactPendingUnsavedWorkLabel(
       session != nullptr && session->HasPendingGfxGroupChanges();
   const bool pending_screen_changes =
       session != nullptr && session->editors.HasPendingScreenChanges();
+  const bool pending_screen_file_changes =
+      session != nullptr && session->editors.HasPendingScreenFileChanges();
   const int pending_rooms = PendingDungeonRoomCountForSession(session_index);
   const size_t pending_palette_colors =
       PendingPaletteColorCountForSession(session_index);
@@ -1544,7 +1552,7 @@ std::string EditorManager::CompactPendingUnsavedWorkLabel(
   if (pending_gfx_group_changes) {
     tags.push_back("GfxGroups");
   }
-  if (pending_screen_changes) {
+  if (pending_screen_changes || pending_screen_file_changes) {
     tags.push_back("Screen");
   }
   if (rom_dirty) {

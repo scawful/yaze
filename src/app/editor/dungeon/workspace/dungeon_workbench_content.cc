@@ -446,11 +446,30 @@ void DungeonWorkbenchContent::DrawEntrancesViewBody() {
       open_and_focus_standalone_tool_(entrance_navigator_content_->GetId());
     }
   } else {
-    entrance_navigator_content_->DrawGraphicsContext(
-        ImGui::GetContentRegionAvail().x);
-    ImGui::Separator();
-    entrance_navigator_content_->DrawInWorkbench();
+    DrawEntranceRail();
   }
+}
+
+void DungeonWorkbenchContent::DrawEntranceRail() {
+  entrance_navigator_content_->DrawGraphicsContext(
+      ImGui::GetContentRegionAvail().x);
+  ImGui::Separator();
+  // Entrance records are global per entrance slot, so they are edited beside
+  // the list that selects them rather than in the room inspector.
+  // About eight rows of list, so the selected record's fields stay in view.
+  const float list_height =
+      std::clamp(ImGui::GetContentRegionAvail().y * 0.3f, gui::ScaledPx(120.0f),
+                 ImGui::GetFrameHeightWithSpacing() * 8.0f);
+  entrance_navigator_content_->DrawInWorkbench(list_height);
+  DungeonCanvasViewer* viewer = get_viewer_ ? get_viewer_() : nullptr;
+  ImGui::BeginDisabled(viewer && (viewer->header_read_only() ||
+                                  !viewer->IsObjectInteractionEnabled()));
+  if (ImGui::BeginChild("##EntranceProperties", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
+    entrance_navigator_content_->DrawPropertiesInWorkbench();
+  }
+  ImGui::EndChild();
+  ImGui::EndDisabled();
 }
 
 void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
@@ -1402,10 +1421,7 @@ void DungeonWorkbenchContent::DrawExplorerTabContent() {
                 entrance_navigator_content_->GetId());
           }
         } else {
-          entrance_navigator_content_->DrawGraphicsContext(
-              ImGui::GetContentRegionAvail().x);
-          ImGui::Separator();
-          entrance_navigator_content_->DrawInWorkbench();
+          DrawEntranceRail();
         }
       }
       ImGui::EndChild();
@@ -1426,8 +1442,7 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     ImGui::TextDisabled(ICON_MD_INFO " Load a ROM to edit dungeon rooms.");
     return;
   }
-  if (room_matrix_content_ &&
-      zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+  if (room_matrix_content_ && zelda3::IsCompiledSplitTableRom(rom_->vector())) {
     room_matrix_content_->Draw(p_open);
     return;
   }

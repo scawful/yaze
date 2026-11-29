@@ -247,6 +247,11 @@ inline const SpriteOamLayout kLargeMagicLayout = {
  */
 class SpriteOamRegistry {
  public:
+  // SpritePrep_Stalfos ($06:90E0) assigns OBJ palette 3 on odd tile16 columns.
+  static constexpr bool UsesAlternateStalfosPalette(uint8_t id, int tile16_x) {
+    return id == 0xA7 && (tile16_x & 1) != 0;
+  }
+
   /**
    * @brief Get the OAM layout for a sprite ID
    * @param sprite_id The sprite type ID

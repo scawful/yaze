@@ -1444,8 +1444,16 @@ absl::StatusOr<gfx::SnesPalette> OverworldMap::GetPalette(
     const gfx::PaletteGroup& palette_group, int index, int previous_index,
     int limit, int* resolved_index) {
   if (index == 255) {
-    index = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                    (previous_index * 4)];
+    uint32_t pc =
+        version_constants().kOverworldMapPaletteGroup + (previous_index * 4);
+    if (game_data_ && game_data_->overworld_palette_layout &&
+        game_data_->overworld_palette_layout->has_any_extension()) {
+      ASSIGN_OR_RETURN(
+          pc, game_data_->overworld_palette_layout->ResolvePaletteSetAddress(
+                  previous_index, version_constants().kOverworldMapPaletteGroup,
+                  rom_->size()));
+    }
+    index = (*rom_)[pc];
   }
   if (index < 0 || index >= limit || index >= palette_group.size()) {
     return absl::OutOfRangeError(
@@ -1524,19 +1532,30 @@ absl::Status OverworldMap::LoadPalette() {
   const bool bound_anim =
       game_data_->overworld_palette_layout &&
       game_data_->overworld_palette_layout->has_anim_extension();
-  if (bound_any_ext && area_palette_ > 0x1E) {
-    return absl::OutOfRangeError("Oracle palette set must be in 00–1E");
+  const int max_pal_set =
+      bound_any_ext
+          ? game_data_->overworld_palette_layout->MaxPaletteSetSelector()
+          : 0xA3;
+  if (bound_any_ext && area_palette_ > max_pal_set) {
+    return absl::OutOfRangeError(
+        absl::StrFormat("Oracle palette set must be in 00–%02X", max_pal_set));
   }
-  const int render_area_palette = std::min((int)area_palette_, 0xA3);
+  const int render_area_palette = std::min<int>(area_palette_, max_pal_set);
 
   uint8_t pal0 = 0;
-  uint8_t pal1 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                         (render_area_palette * 4)];
-  uint8_t pal2 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                         (render_area_palette * 4) + 1];
-  uint8_t pal3 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                         (render_area_palette * 4) + 2];
-  if (bound_any_ext && previous_pal_id > 0x1E &&
+  uint32_t area_pal_pc =
+      version_constants().kOverworldMapPaletteGroup + (render_area_palette * 4);
+  if (bound_any_ext) {
+    ASSIGN_OR_RETURN(
+        area_pal_pc,
+        game_data_->overworld_palette_layout->ResolvePaletteSetAddress(
+            render_area_palette, version_constants().kOverworldMapPaletteGroup,
+            rom_->size()));
+  }
+  uint8_t pal1 = (*rom_)[area_pal_pc];
+  uint8_t pal2 = (*rom_)[area_pal_pc + 1];
+  uint8_t pal3 = (*rom_)[area_pal_pc + 2];
+  if (bound_any_ext && previous_pal_id > max_pal_set &&
       (pal1 == 0xFF || pal2 == 0xFF || pal3 == 0xFF)) {
     return absl::OutOfRangeError("Inherited Oracle palette set is unavailable");
   }
@@ -1549,19 +1568,25 @@ absl::Status OverworldMap::LoadPalette() {
   auto bgr = grass_pal_group[0][0];
 
   // Handle 0xFF palette references (use previous palette)
-  if (pal1 == 0xFF) {
-    pal1 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                   (previous_pal_id * 4)];
-  }
-
-  if (pal2 == 0xFF) {
-    pal2 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                   (previous_pal_id * 4) + 1];
-  }
-
-  if (pal3 == 0xFF) {
-    pal3 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
-                   (previous_pal_id * 4) + 2];
+  if (pal1 == 0xFF || pal2 == 0xFF || pal3 == 0xFF) {
+    uint32_t prev_pal_pc =
+        version_constants().kOverworldMapPaletteGroup + (previous_pal_id * 4);
+    if (bound_any_ext) {
+      ASSIGN_OR_RETURN(
+          prev_pal_pc,
+          game_data_->overworld_palette_layout->ResolvePaletteSetAddress(
+              previous_pal_id, version_constants().kOverworldMapPaletteGroup,
+              rom_->size()));
+    }
+    if (pal1 == 0xFF) {
+      pal1 = (*rom_)[prev_pal_pc];
+    }
+    if (pal2 == 0xFF) {
+      pal2 = (*rom_)[prev_pal_pc + 1];
+    }
+    if (pal3 == 0xFF) {
+      pal3 = (*rom_)[prev_pal_pc + 2];
+    }
   }
 
   std::array<int, 3>

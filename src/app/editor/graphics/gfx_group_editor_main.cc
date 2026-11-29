@@ -423,7 +423,6 @@ void GfxGroupEditor::DrawSheetPicker() {
     }
   }
   ImGui::EndChild();
-  ImGui::EndChild();
 }
 
 void GfxGroupEditor::AcceptSlotSheetDrop(GroupKind kind, int group, int slot) {

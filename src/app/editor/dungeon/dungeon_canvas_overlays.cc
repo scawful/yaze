@@ -180,8 +180,11 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
 
       const auto* preview_layout =
           zelda3::SpriteOamRegistry::GetPreviewOverride(sprite.id(), hack_name);
-      const SpritePreviewKey preview_key{room.graphics_revision(), sprite.id(),
-                                         sprite.subtype(), sprite.IsOverlord()};
+      const SpritePreviewKey preview_key{
+          room.graphics_revision(), sprite.id(), sprite.subtype(),
+          sprite.IsOverlord(),
+          zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
+                                                                 sprite.nx())};
       // Revision zero means the room has not assembled its graphics yet and
       // is not a reusable graphics identity.
       auto* preview = room.graphics_revision() != 0

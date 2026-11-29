@@ -11,6 +11,7 @@
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "unique_temp_path.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_item.h"
 #include "zelda3/overworld/overworld_tile16_bank.h"
@@ -195,6 +196,63 @@ TEST(OverworldTile16InventoryCommandsTest, ValidateAndDoctorReportOost) {
   ASSERT_TRUE(doc_handler.Run({"--format=json"}, &bad_rom, &doc_out).ok())
       << doc_out;
   EXPECT_NE(doc_out.find("oost_header_invalid"), std::string::npos) << doc_out;
+}
+
+TEST(OverworldTile16InventoryCommandsTest,
+     SwapWriteInPlaceKeepsBackupAndRefusesOracleCheckout) {
+  const std::vector<std::string> args = {
+      "--tile-a=0x695", "--tile-b=0x800", "--mode=swap-defs",
+      "--scope=world",  "--world=dw",     "--write",
+      "--json"};
+  const auto root = yaze::test::UniqueTempPath("tile16_swap_inplace", "");
+  std::filesystem::create_directories(root / "Roms");
+  const auto rom_path = root / "Roms" / "work.sfc";
+  {
+    Rom built = BuildOostNativeRom();
+    std::ofstream(rom_path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(built.vector().data()),
+               static_cast<std::streamsize>(built.vector().size()));
+  }
+  handlers::OverworldTile16SwapCommandHandler swap_handler;
+
+  // In place (no --output) outside an Oracle checkout: the replaced file is
+  // backed up and the reopened file matches the swapped image.
+  {
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+    std::string out;
+    const auto status = swap_handler.Run(args, &rom, &out);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out;
+    const auto doc = nlohmann::json::parse(out, nullptr, false);
+    ASSERT_FALSE(doc.is_discarded()) << out;
+    EXPECT_TRUE(doc["written"].get<bool>());
+    EXPECT_TRUE(doc["verified_reload"].get<bool>());
+    int backups = 0;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(root / "Roms")) {
+      backups +=
+          entry.path().filename().string().find("_backup_") != std::string::npos
+              ? 1
+              : 0;
+    }
+    EXPECT_EQ(backups, 1);
+  }
+
+  // The same ROM inside an Oracle checkout is refused without
+  // --allow-project-rom, and the file is left unchanged.
+  std::ofstream(root / "Oracle_main.asm") << "; checkout marker\n";
+  {
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+    const auto before = rom.vector();
+    std::string out;
+    const auto status = swap_handler.Run(args, &rom, &out);
+    EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(rom_path.string()).ok());
+    EXPECT_EQ(reopened.vector(), before);
+  }
+  std::filesystem::remove_all(root);
 }
 
 }  // namespace

@@ -822,6 +822,8 @@ Rom::Rom(const Rom& other)
       filename_(other.filename_),
       short_name_(other.short_name_),
       rom_data_(other.rom_data_),
+      reseal_stale_special_overworld_crcs_(
+          other.reseal_stale_special_overworld_crcs_),
       lyra_terrain_baseline_(other.lyra_terrain_baseline_),
       copier_header_(other.copier_header_),
       copier_header_reason_(other.copier_header_reason_),
@@ -1148,6 +1150,24 @@ int Rom::DefaultBackupKeep() {
 absl::Status Rom::SaveToFile(const SaveSettings& settings) {
   RETURN_IF_ERROR(CheckLayoutSaveable());
   RETURN_IF_ERROR(ValidateLyraPrivateReservation());
+  // A native special-overworld ROM edited by another tool loads with stale
+  // CRCs. Reseal them here so the saved file passes the strict check that
+  // the game build and other readers use. Only the 4-byte CRC fields change.
+  const auto layout = InspectLyraLayout();
+  if (rom::IsNativeSpecialOverworldLayout(layout) && layout.has_stale_crcs()) {
+    if (!reseal_stale_special_overworld_crcs_) {
+      return absl::FailedPreconditionError(
+          "Special-overworld CRCs are stale; save refused. Run `z3ed "
+          "lyra-crc-check --rom=<image>` and `z3ed lyra-crc-refresh "
+          "--rom=<image> --out=<copy>` first.");
+    }
+    ASSIGN_OR_RETURN(auto resealed, rom::RefreshLyraLayoutCrcs(rom_data_));
+    LOG_WARN("Rom",
+             "Resealed %zu stale special-overworld entry CRC(s)%s on save",
+             layout.stale_crc_entry_ids.size(),
+             layout.descriptor_crc_stale ? " and the descriptor CRC" : "");
+    rom_data_ = std::move(resealed);
+  }
   return SaveToFileUnchecked(settings);
 }
 

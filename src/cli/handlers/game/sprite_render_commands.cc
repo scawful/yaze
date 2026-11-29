@@ -19,6 +19,7 @@
 #include "core/project.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "util/hex.h"
 #include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
@@ -171,7 +172,10 @@ class SpritePreviewWriter {
 
   absl::StatusOr<const RenderedSprite*> Render(const SpriteContext& context,
                                                const zelda3::Sprite& sprite) {
-    const CacheKey cache_key{context.key, sprite.id(), sprite.IsOverlord()};
+    const CacheKey cache_key{
+        context.key, sprite.id(), sprite.IsOverlord(),
+        zelda3::SpriteOamRegistry::UsesAlternateStalfosPalette(sprite.id(),
+                                                               sprite.nx())};
     if (const auto it = cache_.find(cache_key); it != cache_.end()) {
       return &it->second;
     }
@@ -265,7 +269,7 @@ class SpritePreviewWriter {
   size_t unsupported_count() const { return unsupported_.size(); }
 
  private:
-  using CacheKey = std::tuple<std::string, int, bool>;
+  using CacheKey = std::tuple<std::string, int, bool, bool>;
 
   static void AddUnique(Json& array, const std::string& value) {
     for (const auto& item : array) {
@@ -308,8 +312,8 @@ absl::StatusOr<std::pair<int, int>> ParseRoomRange(
   const std::vector<std::string> parts = absl::StrSplit(*text, '-');
   int lo = 0;
   int hi = 0;
-  if (parts.size() != 2 || !absl::SimpleHexAtoi(parts[0], &lo) ||
-      !absl::SimpleHexAtoi(parts[1], &hi) || lo < 0 || hi < lo ||
+  if (parts.size() != 2 || !yaze::util::ParseHexString(parts[0], &lo) ||
+      !yaze::util::ParseHexString(parts[1], &hi) || lo < 0 || hi < lo ||
       hi >= room_count) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "--rooms must be <lo>-<hi> in hex within this ROM's rooms 0x000-0x%03X",

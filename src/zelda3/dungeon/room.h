@@ -1592,6 +1592,7 @@ class Room {
 
 // Loads a room from the ROM.
 Room LoadRoomFromRom(Rom* rom, int room_id);
+Room LoadRoomFromRom(Rom* rom, int room_id, const ExpandedEntityCatalog* catalog);
 
 // Loads the saved room, then replaces its object stream with `encoded_stream`
 // (two header bytes first). The returned room has no unsaved changes and must

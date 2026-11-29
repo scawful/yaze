@@ -101,6 +101,7 @@ class EditorSet {
   bool HasPendingGraphicsChanges() const;
   bool HasPendingSpriteChanges() const;
   bool HasPendingScreenChanges() const;
+  bool HasPendingScreenFileChanges() const;
   // Reset cached Screen Editor models only when that lazy editor already
   // exists. ROM replacement must not materialize an otherwise-unused editor.
   void InvalidateScreenRomBackedState();

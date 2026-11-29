@@ -1,10 +1,14 @@
 #ifndef YAZE_UTIL_FILE_UTIL_H_
 #define YAZE_UTIL_FILE_UTIL_H_
 
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "absl/status/status.h"
 
 namespace yaze {
 namespace util {
@@ -129,6 +133,17 @@ std::string LoadFile(const std::string& filename);
  * @return The contents of the file, or an empty string if not found.
  */
 std::string LoadFileFromConfigDir(const std::string& filename);
+
+/**
+ * @brief Replaces a file through a sibling temp file and a rename.
+ *
+ * A failed write never leaves `path` truncated. When `path` already exists
+ * and `backup_suffix` is not empty, its old bytes are first copied to
+ * `path + backup_suffix`, replacing an older backup.
+ */
+absl::Status ReplaceFileWithBackup(const std::filesystem::path& path,
+                                   std::string_view contents,
+                                   std::string_view backup_suffix = ".bak");
 
 }  // namespace util
 }  // namespace yaze

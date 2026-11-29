@@ -204,16 +204,16 @@ TEST(OverworldStructureAuditTest, PlacementAuditFlagsGroundHazardsAndOob) {
   catalog.base_quadrants[0x070] = {0x27, 0x27, 0x01, 0x01};
 
   const std::vector<SpritePlacementInput> sprites = {
-      {0x2D, 32, 32, 1, 0, 2, 2, 0x52},     // open grass -> ok
-      {0x2D, 32, 32, 1, 1, 5, 5, 0x52},     // solid_embedded -> error
-      {0x2D, 32, 32, 1, 2, 6, 5, 0x52},     // solid_edge -> warning
-      {0x2D, 32, 32, 1, 3, 7, 5, 0x52},     // deep_water -> error
-      {0x2D, 32, 32, 1, 4, 8, 5, 0x52},     // pit -> error
-      {0x2D, 32, 32, 1, 5, 9, 5, 0x52},     // ledge -> error
-      {0x2D, 32, 32, 1, 6, 10, 5, 0x52},    // interactive_blocker -> warning
-      {0x2D, 32, 32, 1, 7, 11, 5, 0x52},    // doorway -> ok
-      {0x2D, 32, 32, 1, 8, 20, 20, 0x52},   // trapped pocket -> warning
-      {0x2D, 32, 32, 2, 0, 40, 40, 0x52},   // oob -> error
+      {0x2D, 32, 32, 1, 0, 2, 2, 0x52},    // open grass -> ok
+      {0x2D, 32, 32, 1, 1, 5, 5, 0x52},    // solid_embedded -> error
+      {0x2D, 32, 32, 1, 2, 6, 5, 0x52},    // solid_edge -> warning
+      {0x2D, 32, 32, 1, 3, 7, 5, 0x52},    // deep_water -> error
+      {0x2D, 32, 32, 1, 4, 8, 5, 0x52},    // pit -> error
+      {0x2D, 32, 32, 1, 5, 9, 5, 0x52},    // ledge -> error
+      {0x2D, 32, 32, 1, 6, 10, 5, 0x52},   // interactive_blocker -> warning
+      {0x2D, 32, 32, 1, 7, 11, 5, 0x52},   // doorway -> ok
+      {0x2D, 32, 32, 1, 8, 20, 20, 0x52},  // trapped pocket -> warning
+      {0x2D, 32, 32, 2, 0, 40, 40, 0x52},  // oob -> error
   };
 
   const PlacementAuditReport report =
@@ -228,7 +228,8 @@ TEST(OverworldStructureAuditTest, PlacementAuditFlagsGroundHazardsAndOob) {
   auto count_kind = [&](const std::string& kind) {
     int n = 0;
     for (const auto& f : report.findings) {
-      if (f.kind == kind) ++n;
+      if (f.kind == kind)
+        ++n;
     }
     return n;
   };

@@ -20,12 +20,12 @@ namespace cli {
 namespace overworld {
 namespace {
 
-absl::StatusOr<uint16_t> ParseHexU16(std::string_view text) {
+absl::StatusOr<uint16_t> ParseHexU16(absl::string_view text) {
   std::string cleaned(absl::StripAsciiWhitespace(text));
   if (absl::StartsWithIgnoreCase(cleaned, "0x"))
     cleaned = cleaned.substr(2);
   uint32_t value = 0;
-  if (cleaned.empty() || !absl::SimpleHexAtoi(cleaned, &value) ||
+  if (cleaned.empty() || !yaze::util::ParseHexString(cleaned, &value) ||
       value > 0xFFFF) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid hex u16: %s", text));
@@ -87,7 +87,7 @@ absl::StatusOr<TileReferenceRuleCell> ParseCell(const nlohmann::json& cell) {
   return out;
 }
 
-absl::StatusOr<TileReferenceStatus> ParseStatus(std::string_view text) {
+absl::StatusOr<TileReferenceStatus> ParseStatus(absl::string_view text) {
   const std::string value = absl::AsciiStrToLower(std::string(text));
   if (value == "observed")
     return TileReferenceStatus::kObserved;

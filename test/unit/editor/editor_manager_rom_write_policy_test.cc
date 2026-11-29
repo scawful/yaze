@@ -1504,6 +1504,12 @@ TEST_F(CoordinatedSourceSaveTest,
       }
     ]
   },
+  "owned_banks": {
+    "banks": [
+      {"bank": "0x23", "bank_start": "0x238000", "bank_end": "0x23FFFF",
+       "ownership": "shared"}
+    ]
+  },
   "graphics_sheet_regions": {
     "allocation_regions": [
       {"start": "0x238000", "end": "0x23C000"}
@@ -1691,6 +1697,49 @@ TEST_F(CoordinatedSourceSaveTest, NativeMovedPotRetriesAndReopens) {
   EXPECT_TRUE(ReadText(source_) == expected);
 }
 
+TEST_F(CoordinatedSourceSaveTest, NativeTorchRetriesAndReopens) {
+  ASSERT_NO_FATAL_FAILURE(OpenSources(/*native=*/true));
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  core::FeatureFlags::get().dungeon.kSaveTorches = true;
+  auto& room = dungeon->rooms()[0x99];
+  room.LoadTorches();
+  zelda3::RoomObject torch(0x150, 10, 20, 0, 1);
+  torch.set_options(zelda3::ObjectOption::Torch);
+  torch.set_torch_reserved_bit(1);
+  torch.lit_ = true;
+  room.AddTileObject(torch);
+  const auto before = ReadText(source_);
+  auto external = before;
+  external[0x300] ^= 1;
+  Write(source_, external);
+  EXPECT_FALSE(manager_->SaveCurrentSession().ok());
+  EXPECT_TRUE(room.torches_dirty());
+  EXPECT_TRUE(ReadText(source_) == external);
+
+  Write(source_, before);
+  ASSERT_OK(manager_->SaveCurrentSession());
+  EXPECT_FALSE(room.torches_dirty());
+  auto expected = before;
+  expected[zelda3::kTorchesLengthPointer] = 6;
+  const unsigned char record[] = {0x99, 0, 0x14, 0xEA, 0xFF, 0xFF};
+  std::copy(std::begin(record), std::end(record),
+            expected.begin() + zelda3::kTorchData);
+  EXPECT_TRUE(ReadText(source_) == expected);
+  Rom reopened;
+  ASSERT_OK(reopened.LoadFromFile(source_.string()));
+  zelda3::Room saved(0x99, &reopened);
+  saved.LoadTorches();
+  const auto& objects = saved.GetTileObjects();
+  ASSERT_EQ(objects.size(), 1u);
+  EXPECT_EQ(objects[0].x(), 10);
+  EXPECT_EQ(objects[0].y(), 20);
+  EXPECT_EQ(objects[0].GetLayerValue(), 1);
+  EXPECT_TRUE(objects[0].lit_);
+  EXPECT_EQ(objects[0].torch_reserved_bit(), 1);
+}
+
 TEST_F(CoordinatedSourceSaveTest, UnsupportedNativeDungeonDraftIsNotDropped) {
   ASSERT_NO_FATAL_FAILURE(OpenSources(/*native=*/true));
   const auto before = ReadText(source_);
@@ -1699,14 +1748,14 @@ TEST_F(CoordinatedSourceSaveTest, UnsupportedNativeDungeonDraftIsNotDropped) {
   auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
       EditorType::kDungeon);
   ASSERT_NE(dungeon, nullptr);
-  dungeon->rooms()[0].MarkTorchesDirty();
+  dungeon->rooms()[0].MarkBlocksDirty();
   const auto status = manager_->SaveCurrentSession();
   EXPECT_FALSE(status.ok());
-  EXPECT_THAT(std::string(status.message()), ::testing::HasSubstr("torches"));
+  EXPECT_THAT(std::string(status.message()), ::testing::HasSubstr("blocks"));
   EXPECT_EQ(ReadText(source_), before);
   EXPECT_EQ(ReadText(spec_), spec);
   EXPECT_FALSE(std::filesystem::exists(receipt_));
-  EXPECT_TRUE(dungeon->rooms()[0].torches_dirty());
+  EXPECT_TRUE(dungeon->rooms()[0].blocks_dirty());
   EXPECT_TRUE(graphics_->HasPendingSourceChanges());
 }
 

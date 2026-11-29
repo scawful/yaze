@@ -18,6 +18,127 @@ This guide demonstrates practical workflows using z3ed CLI for common ROM hackin
 
 ## Basic ROM Editing Workflow
 
+### Draw a dungeon wall from its walkable edge
+
+`dungeon-compose-walls` emits a version-1 native object plan on standard
+output. Give it Tile8 coordinates along the inside of the wall. Trace a
+closed floor in either direction. For an open wall, add `--open` and keep the
+walkable side on your right. Wall faces occupy the four tiles outside the
+edge. The composer fits native corners and splits long straight sections
+according to the chosen family's size encoding. Give a concave turn four
+tiles of clearance on each adjoining segment and use even remaining spans.
+
+This example resizes the historical Goron Mines stairwell on a private copy
+of `oos118.sfc`. The indices below belong to that revision of room `0x098`.
+Use `dungeon-describe-room --include-objects` to identify pieces in another
+revision. On a new outline, omit `--replace`.
+
+```sh
+z3ed dungeon-compose-walls --rom=workshop.sfc --room=0x098 \
+  --outline='46,16;54,16;54,22;46,22' --family=lower --bg=bg1 \
+  --stairs='north,48,12' --replace=30,31,32,33,34,35,36,37,38 \
+  --format=json > stairwell.json
+z3ed dungeon-render --rom=workshop.sfc --room=0x098 --graphics-entrance=0x27 \
+  --object-plan=stairwell.json --output=stairwell.png
+z3ed dungeon-apply-object-plan --rom=workshop.sfc --room=0x098 \
+  --object-plan=stairwell.json --write
+```
+
+`--family=upper|lower` selects the physical wall family. `--bg=bg1|bg2`
+selects the primary or overlay object list. Native wall and stair routines
+can write to both backgrounds. Use `--list=2` for the late upper list.
+`north` cuts a merged stair into a north face, and `south` cuts a
+separate-layer stair into a south face. Each mouth needs four straight
+tiles and a two-tile standing apron on each side. The diagnostic names the
+first obstructed tile. Reserve additional approaches, custom objects or
+rail clearance with `--protect='x,y,width,height;...'`.
+
+Existing layout walls, ordinary walls, recognized stairs, pots, chests,
+pit masks, door footprints and sprite spawns participate in placement
+checks. A room's custom collision, dynamic states and final sprite
+occlusion still need a room-specific check. Preview and apply use the same
+ROM and object-stream hashes. When a larger plan needs relocation, give
+the writer the project's normal allocation manifest. After applying, reopen
+the ROM in Yaze to select, resize and move individual pieces.
+
+### Check a placement against the fixed room shape
+
+`dungeon-room-patterns --rooms=97,98` annotates conflicting door and floor
+entries with `layout_conflict` in Tile8 coordinates. Read this alongside
+`wall_contacts`. In Goron Mines the west wall of layout 4 runs through both
+chambers. Its ceiling strips cover rows 30–35, including west slot 1. The
+corresponding east slot 7 in the gallery also reports the receiving-side
+conflict. West slot 0 at row 15 fits the railhead.
+
+The floor brush reserves the fixed shell when filling an outline. Direct
+placement, object-plan preview and apply check the whole new floor or carpet
+footprint. Native outer grid passages also check the receiving room's ceiling.
+These checks read the fixed layout before authored overlays. They do not
+certify authored wall alignment, collision, routing for special exits or the
+visual result. For an intentional construction across the shell, give the
+direct placement command `--layout-intent="reason"` or add a nonempty
+`layout_intent` string to that individual append or replace edit. The census
+retains original layers and records. Mixed BG1/BG2 alone produces no warning.
+
+### Collect room patterns and furnish an accessible chamber
+
+Use `dungeon-room-patterns --rooms=...` to select comparable rooms. An
+`--all --summary-only` census counts placements per ROM room slot, including
+shared streams. Counts and physical gaps describe that source. Choose the donor
+rooms and the part of the room that actually serves the intended purpose.
+
+```sh
+z3ed dungeon-room-patterns --rom=workshop.sfc --rooms=0x00F \
+  --assembly=46,38,6,5 --oracle-rails --format=json
+z3ed dungeon-compose-walls --rom=workshop.sfc --room=0x0F2 \
+  --outline='38,40;50,40;50,48;38,48' --interior-only \
+  --dress=bedroom --donor=0x00F --sample=46,38,6,5 \
+  --access-entrance=0x0D --oracle-rails --format=json > bedroom.json
+```
+
+This Oracle example uses the bed and chair from Bonzai House in Mushroom
+House. A donor crop reports partly intersecting objects and offsets from its
+origin. The composer translates a complete set of matching furnishings in
+their original draw lists and order. Use `--dress=rug` for carpet and trim
+or `--dress=furnishings` for other decorative groups. Set `--at=x,y` to
+place the crop origin by hand. The plan uses the ordinary preview and save
+commands above.
+
+1. **Room shape and access.** Read the fixed layout objects and each door's
+   location, facing, slot and intersecting wall records. The wall record retains
+   its source and stored draw list. `matching_face` describes orientation.
+   An author can deliberately layer a background wall behind a foreground door.
+   `--interior-only` works inside the existing shell. `--use-layout` reuses
+   a generated wall piece when its full footprint is already covered by the
+   same fixed face and list. A partial match reports the alignment issue.
+2. **Interaction.** For functional furnishing, the composer starts at a direct
+   ROM entrance or a selected ordinary door's inside approach
+   (`--access-door=<index>`, zero based). It checks a two-by-two Tile8 walking
+   footprint on the arrival plane against the reconstructed room collision,
+   proposed walls and the solid members of the new group. The diagnostic is
+   written to stderr so stdout remains an editable object plan. For explicitly
+   decorative scenery, `--scenery` accepts an unreachable display.
+3. **Surfaces and fixtures.** `--surface=floor1|floor2|floor3|floor4|ceiling|pit-mask|layer-mask|water-floor|swim-mask`
+   packs full native 4×4 stamps inside a closed outline, combines compatible
+   rectangles up to 16×16, and leaves narrow residual strips and protected
+   fixtures alone. `--floor-fill` selects floor 1. The inspection data
+   includes pot payload records, doors and sprite spawns with subtype, layer
+   and key drop. These have dependent tables and stay in their original room
+   when composing decorations.
+4. **Oracle rail clearance.** `--oracle-rails` enables Oracle stamp/subtype
+   and resizable-track decoding and reads the custom collision map. Parallel
+   railings and carpet trim have their own roles. The survey records the closest
+   rail footprint, horizontal and vertical gaps, and whether the boxes overlap.
+   Both visible tracks and collision-only track cells protect the composer.
+   Use `--rail-margin=N` when a design needs additional clearance and
+   `--protect` for a particular boarding apron. Use `dungeon-minecart-audit` to inspect track connectivity.
+
+Designer intent belongs with the example. Oracle room `0x104` uses BG2 walls
+with BG1 doors to suggest an upper floor at the back. Keep that construction
+in the raw inventory. The ordinary-house example above uses rooms `0x00F`
+and `0x0F2`. Its donor crop, recorded object bounds and selected entrance
+are the evidence for that example.
+
 ### Scenario: Adding a New Dungeon Room
 
 This workflow demonstrates how to create and populate a new dungeon room using z3ed commands.

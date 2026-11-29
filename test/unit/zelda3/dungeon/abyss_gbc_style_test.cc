@@ -186,7 +186,7 @@ TEST(AbyssGbcSetRoomStyleTest, RefusesUnknownStyleAndLastVoter) {
   auto last = SetRoomStyleInText(kStyles, 0x104, "", false);
   EXPECT_EQ(last.status().code(), absl::StatusCode::kFailedPrecondition);
 
-  auto range = SetRoomStyleInText(kStyles, 0x140, "house", false);
+  auto range = SetRoomStyleInText(kStyles, kRoomCount, "house", false);
   EXPECT_EQ(range.status().code(), absl::StatusCode::kInvalidArgument);
 }
 

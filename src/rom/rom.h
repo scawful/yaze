@@ -246,6 +246,15 @@ class Rom {
   // Explicit session-local source prototype admission. A project persists only
   // its opt-in; every load resets this until its owner admits the bytes again.
   // This does not admit Build, Run, installation, or runtime format migration.
+  // The editor reseals stale special-overworld CRCs on SaveToFile (another
+  // tool edited the ROM). z3ed turns this off so a writer never blesses bytes
+  // it did not check; `z3ed lyra-crc-refresh` is the explicit path there.
+  void SetResealStaleSpecialOverworldCrcsOnSave(bool reseal) {
+    reseal_stale_special_overworld_crcs_ = reseal;
+  }
+  bool reseal_stale_special_overworld_crcs_on_save() const {
+    return reseal_stale_special_overworld_crcs_;
+  }
   void EnableExperimentalPageTile16() { experimental_page_tile16_ = true; }
   bool experimental_page_tile16() const { return experimental_page_tile16_; }
   // Scratch images inherit admission only while their bytes equal `source`.
@@ -340,6 +349,7 @@ class Rom {
 
   // Full contiguous rom space
   std::vector<uint8_t> rom_data_;
+  bool reseal_stale_special_overworld_crcs_ = true;
   // Held only for the explicit revision-2 terrain capability. Direct mutable
   // access must not smuggle unrelated bytes through the dedicated Save As.
   std::vector<uint8_t> lyra_terrain_baseline_;

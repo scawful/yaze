@@ -315,11 +315,8 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
       preset.name = "Planning";
       preset.description =
           "Goal, milestones, decisions, play route, and operational queue";
-      preset.default_visible_panels = {
-          Panels::kPlanningOverview,
-          Panels::kPlanningRoute,
-          Panels::kPlanningOps,
-      };
+      preset.default_visible_panels = {Panels::kPlanningOverview};
+      preset.optional_panels = {Panels::kPlanningRoute, Panels::kPlanningOps};
       preset.panel_positions = {
           {Panels::kPlanningOverview, DockPosition::Center},
           {Panels::kPlanningRoute, DockPosition::Right},

@@ -28,6 +28,7 @@ inline constexpr std::string_view kEditorControlCommands[] = {
     "project.capabilities",
     "dungeon.select",
     "dungeon.pattern",
+    "dungeon.room.read",
     "dungeon.minecart.read",
     "dungeon.water.read",
     "dungeon.custom_object.read",

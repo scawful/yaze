@@ -502,8 +502,9 @@ target_precompile_headers(yaze_editor PRIVATE
 )
 # CMake 4.x + Ninja on AppleClang leaks OBJECT-library cmake_pch.hxx.pch into
 # $<TARGET_OBJECTS:...>, making the link step invoke clang on the .pch without
-# -std=c++23. Keep PCH on yaze_dungeon_inspectors for non-Apple toolchains.
-if(NOT APPLE)
+# -std=c++23. Emscripten's wasm-ld gets the same .pch and rejects it. Keep PCH
+# on yaze_dungeon_inspectors for the other toolchains.
+if(NOT APPLE AND NOT EMSCRIPTEN)
   target_precompile_headers(yaze_dungeon_inspectors PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/src/yaze_pch.h>"
   )

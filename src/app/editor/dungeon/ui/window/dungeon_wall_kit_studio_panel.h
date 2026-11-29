@@ -41,6 +41,7 @@ namespace editor {
 
 class CustomGfxPreviewCache;
 class DungeonCanvasViewer;
+class DungeonProjectWallKitController;
 struct DungeonWallKitStudioPanelTestPeer;
 
 // Unified Dungeon Wall-Kit Preview, Pattern Manipulation, Kit Staging & Room
@@ -89,6 +90,12 @@ class DungeonWallKitStudioPanel : public WindowContent {
       audit_dirty_ = true;
       InvalidateWallKitMetadataCache();
       InvalidateKitProfileCache();
+      ClearLiveKitPalettePreview(nullptr);
+      kit_palette_doc_.reset();
+      kit_palette_dirty_ = false;
+      kit_palette_room_id_ = -1;
+      selected_palette_kit_id_.clear();
+      kit_palette_status_.clear();
     }
   }
   void SetProject(project::YazeProject* project) {
@@ -96,6 +103,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
       project_ = project;
       manifest_scanned_ = false;
     }
+  }
+  void SetProjectWallKitController(
+      DungeonProjectWallKitController* controller) {
+    project_wall_kits_ = controller;
   }
   void SetRooms(DungeonRoomStore* rooms) {
     rooms_ = rooms;
@@ -152,6 +163,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void AcceptFrameChanges(
       const std::vector<core::SourceArtifactUpdate>& changes);
   absl::Status SaveWordsFile();
+  absl::Status LoadKitPaletteById(std::string_view kit_id);
+  absl::Status SaveKitPalette();
   absl::Status RebuildProfiles();
   absl::Status StageWallKit();
   absl::StatusOr<std::optional<zelda3::DungeonStyleManifest::RoomAssignment>>
@@ -162,6 +175,14 @@ class DungeonWallKitStudioPanel : public WindowContent {
   const zelda3::DungeonWallWordsFile& words_file() const { return words_file_; }
   const std::string& pattern_status() const { return pattern_status_; }
   bool pattern_status_is_error() const { return pattern_status_is_error_; }
+  const std::optional<zelda3::KitPaletteDocument>& kit_palette_doc() const {
+    return kit_palette_doc_;
+  }
+  bool kit_palette_dirty() const { return kit_palette_dirty_; }
+  const std::string& kit_palette_status() const { return kit_palette_status_; }
+  bool kit_palette_status_is_error() const {
+    return kit_palette_status_is_error_;
+  }
   const std::string& stage_status() const { return stage_status_; }
   bool stage_status_is_error() const { return stage_status_is_error_; }
   bool cli_task_active() const { return cli_task_active_; }
@@ -262,6 +283,11 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void ClearLiveTilePatternOverrides(zelda3::Room& room);
 
   void DrawWallKitTab(zelda3::Room& room);
+  void DrawKitPaletteTab(zelda3::Room& room);
+  void SyncKitPaletteForRoom(int room_id);
+  void ApplyLiveKitPalettePreview(zelda3::Room& room);
+  void ClearLiveKitPalettePreview(zelda3::Room* room);
+  void SetSelectedPaletteWordIndex(int index);
   void DrawPatternEditorTab(zelda3::Room& room);
   void DrawWallsPatternSubtab(zelda3::Room& room);
   void DrawDoorsPatternSubtab(zelda3::Room& room);
@@ -447,6 +473,17 @@ class DungeonWallKitStudioPanel : public WindowContent {
   zelda3::RoomStairAuditReport stair_audit_;
   zelda3::RoomPitAuditReport pit_audit_;
   int custom_collision_count_ = 0;
+
+  DungeonProjectWallKitController* project_wall_kits_ = nullptr;
+  std::optional<zelda3::KitPaletteDocument> kit_palette_doc_;
+  std::string selected_palette_kit_id_;
+  bool kit_palette_dirty_ = false;
+  int kit_palette_room_id_ = -1;
+  int kit_palette_live_preview_room_id_ = -1;
+  int selected_palette_word_index_ = 0;
+  std::array<char, 16> kit_palette_hex_buf_{};
+  std::string kit_palette_status_;
+  bool kit_palette_status_is_error_ = false;
 
   std::string edit_status_;
   bool edit_status_is_error_ = false;

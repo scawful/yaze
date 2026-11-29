@@ -14,6 +14,7 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
+#include "zelda3/game_data.h"
 
 namespace yaze::zelda3 {
 
@@ -370,9 +371,6 @@ struct OtherSheetExtents {
 
 constexpr size_t kOracleExpandedSheetCount = 255;
 constexpr size_t kOracleExpandedTableRows = 256;
-constexpr uint32_t kVanillaBankTablePc = 0x4F80;
-constexpr uint32_t kVanillaHighTablePc = 0x505F;
-constexpr uint32_t kVanillaLowTablePc = 0x513E;
 
 bool HasOracleBank23Table(const Rom& rom, const GfxSheetPointerTables& tables) {
   const uint32_t bank23 = SnesToPc(0x23FD00);
@@ -406,6 +404,33 @@ bool HasOracleBank23Table(const Rom& rom, const GfxSheetPointerTables& tables) {
     }
   }
   return matches >= 0xC0;
+}
+
+// In unbuilt Oracle projects the legacy readers and the expanded table in
+// ROM data both own the first 223 rows. Determine this before editing either.
+std::optional<GfxSheetPointerTables> RelocationMirror(
+    const Rom& rom, const GfxSheetPointerTables& tables, uint16_t id) {
+  const uint32_t bg_hook = SnesToPc(0x00E78F);
+  if (id >= kGfxSheetCount || rom.size() <= bg_hook ||
+      UsesJapaneseGfxSheetTables(rom) || rom.data()[bg_hook] == 0x22 ||
+      rom.data()[SnesToPc(0x00E772)] == 0x22) {
+    return std::nullopt;
+  }
+  const GfxSheetPointerTables legacy;
+  const GfxSheetPointerTables expanded = {
+      SnesToPc(0x23FD00), SnesToPc(0x23FE00), SnesToPc(0x23FF00),
+      kOracleExpandedSheetCount, kOracleExpandedTableRows};
+  if (tables.bank == expanded.bank && tables.high == expanded.high &&
+      tables.low == expanded.low) {
+    return legacy;
+  }
+  if (tables.bank == legacy.bank && tables.high == legacy.high &&
+      tables.low == legacy.low &&
+      ResolveGfxSheetPointerTable(rom, tables.bank, tables.high, tables.low)
+          .expanded_from_rom_data) {
+    return expanded;
+  }
+  return std::nullopt;
 }
 
 absl::StatusOr<uint32_t> ReadWorldSlotPcAt(const Rom& rom,
@@ -562,8 +587,8 @@ OtherSheetExtents CollectOtherExtents(
 absl::StatusOr<uint32_t> FindFreeSpace(
     const Rom& rom, const GfxSheetWritePolicy& policy,
     const OtherSheetExtents& others, const GfxSheetPointerTables& tables,
-    size_t size,
-    const std::optional<GfxSheetWindowLayout>& window = std::nullopt) {
+    size_t size, const std::optional<GfxSheetPointerTables>& mirror,
+    const std::optional<GfxSheetWindowLayout>& window) {
   std::vector<GfxSheetPcRange> occupied;
   occupied.reserve(others.extents.size() + 8);
   for (const auto& extent : others.extents) {
@@ -578,6 +603,12 @@ absl::StatusOr<uint32_t> FindFreeSpace(
           : 0);
   for (uint32_t table : {tables.bank, tables.high, tables.low}) {
     occupied.push_back({table, static_cast<uint32_t>(table + physical)});
+  }
+  if (mirror) {
+    for (uint32_t table : {mirror->bank, mirror->high, mirror->low}) {
+      occupied.push_back(
+          {table, static_cast<uint32_t>(table + TablePhysicalRows(*mirror))});
+    }
   }
   if (window.has_value()) {
     occupied.push_back({kGfxSheetWindowHeaderPc,
@@ -964,6 +995,7 @@ absl::StatusOr<GfxSheetWriteResult> WriteCompressedOrRawSheetInternal(
     }
   }
 
+  std::optional<GfxSheetPointerTables> mirror;
   uint32_t target = old_pc;
   if (!fits_in_place) {
     if (policy.allocation_regions.empty()) {
@@ -982,8 +1014,10 @@ absl::StatusOr<GfxSheetWriteResult> WriteCompressedOrRawSheetInternal(
           "Cannot compute graphics free space: sheet(s) %s do not decode",
           absl::StrJoin(ids, ", ")));
     }
+    if (!writing_world_window)
+      mirror = RelocationMirror(rom, tables, sheet_id);
     ASSIGN_OR_RETURN(target, FindFreeSpace(rom, policy, others, tables,
-                                           encoded.size(), window));
+                                           encoded.size(), mirror, window));
   }
 
   RETURN_IF_ERROR(CheckPolicyWrite(
@@ -1028,26 +1062,15 @@ absl::StatusOr<GfxSheetWriteResult> WriteCompressedOrRawSheetInternal(
       RETURN_IF_ERROR(CheckPolicyWrite(policy, pc, pc + 1));
       RETURN_IF_ERROR(journal.Write(pc, {value}));
     }
-    if (!writing_world_window) {
-      // Sync Bank $00 mirror rows when the expanded reader JSL hooks are absent.
-      const uint32_t oracle_bank_pc = SnesToPc(0x23FD00);
-      const uint32_t oracle_high_pc = SnesToPc(0x23FE00);
-      const uint32_t oracle_low_pc = SnesToPc(0x23FF00);
-      const uint32_t spr_reader_pc = SnesToPc(0x00E772);
-      const uint32_t bg_reader_pc = SnesToPc(0x00E78F);
-      if (sheet_id < kGfxSheetCount && tables.bank == oracle_bank_pc &&
-          tables.high == oracle_high_pc && tables.low == oracle_low_pc &&
-          !UsesJapaneseGfxSheetTables(rom) && rom.size() > bg_reader_pc &&
-          rom.data()[spr_reader_pc] != 0x22 &&
-          rom.data()[bg_reader_pc] != 0x22) {
-        const std::pair<uint32_t, uint8_t> vanilla_bytes[] = {
-            {kVanillaBankTablePc + sheet_id, bank},
-            {kVanillaHighTablePc + sheet_id, static_cast<uint8_t>(addr >> 8)},
-            {kVanillaLowTablePc + sheet_id, static_cast<uint8_t>(addr & 0xFF)}};
-        for (const auto& [pc, value] : vanilla_bytes) {
-          RETURN_IF_ERROR(CheckPolicyWrite(policy, pc, pc + 1));
-          RETURN_IF_ERROR(journal.Write(pc, {value}));
-        }
+    if (mirror) {
+      const std::array<uint32_t, 3> rows = {mirror->bank, mirror->high,
+                                            mirror->low};
+      for (size_t i = 0; i < rows.size(); ++i) {
+        const uint32_t pc = rows[i] + sheet_id;
+        RETURN_IF_ERROR(policy.check_mirror_byte
+                            ? policy.check_mirror_byte(pc)
+                            : CheckPolicyWrite(policy, pc, pc + 1));
+        RETURN_IF_ERROR(journal.Write(pc, {pointer_bytes[i].second}));
       }
     }
     result.placement = GfxSheetPlacement::kRelocated;

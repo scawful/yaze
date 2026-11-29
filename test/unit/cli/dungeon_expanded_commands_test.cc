@@ -103,6 +103,10 @@ std::vector<uint8_t> BuildRomBytes(
     const std::vector<std::pair<uint8_t, uint8_t>>& doors = {},
     bool with_tables = true) {
   std::vector<uint8_t> rom(kRomSize, 0);
+  // Door and floor placement read the room's fixed layout. Give every layout
+  // an empty body ($FF $FF) so those checks see no structure.
+  for (const int layout : zelda3::kRoomLayoutPointers)
+    WriteBytes(rom, SnesToPc(layout), {0xFF, 0xFF});
 
   if (with_tables) {
     // CartStop bytecode, variant table, OOSO header + entries 0 and 1.

@@ -1369,7 +1369,7 @@ class DungeonCanvasViewer {
   zelda3::SpritePreviewResourceCache sprite_preview_resources_;
   // Room graphics revisions are globally unique. Retain indexed pixels across
   // connected-room draws; presentation (palette, position, zoom) stays live.
-  using SpritePreviewKey = std::tuple<uint64_t, uint8_t, int, bool>;
+  using SpritePreviewKey = std::tuple<uint64_t, uint8_t, int, bool, bool>;
   using ItemPreviewKey = std::pair<uint64_t, uint8_t>;
   struct CachedSpritePreview {
     std::vector<uint8_t> pixels;

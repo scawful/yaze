@@ -50,6 +50,9 @@ absl::StatusOr<ResolvedPaletteRecord> ResolvePaletteRecord(
 // Proposed capacity describes unbound slots, never an active native directory.
 class OverworldPaletteLayout {
  public:
+  static constexpr int kLegacyPaletteSetCount = 0x1F;
+  static constexpr int kMaxPaletteSetCount = 0x80;
+
   static OverworldPaletteLayout Legacy();
   static OverworldPaletteLayout ProposedUnbound();
   // Explicit project binding for the extended overworld palette ABI.
@@ -59,11 +62,15 @@ class OverworldPaletteLayout {
   bool has_main_extension() const { return main_extension_pc_.has_value(); }
   bool has_aux_extension() const { return aux_extension_pc_.has_value(); }
   bool has_anim_extension() const { return anim_extension_pc_.has_value(); }
+  bool has_palette_set_extension() const {
+    return palette_set_extension_pc_.has_value();
+  }
   bool has_extension(OverworldPaletteKind kind) const {
     return extension_pc(kind).has_value();
   }
   bool has_any_extension() const {
-    return has_main_extension() || has_aux_extension() || has_anim_extension();
+    return has_main_extension() || has_aux_extension() ||
+           has_anim_extension() || has_palette_set_extension();
   }
   std::optional<uint32_t> extension_pc(OverworldPaletteKind kind) const {
     switch (kind) {
@@ -76,6 +83,19 @@ class OverworldPaletteLayout {
     }
     return std::nullopt;
   }
+  std::optional<uint32_t> palette_set_extension_pc() const {
+    return palette_set_extension_pc_;
+  }
+  uint32_t palette_set_extension_count() const {
+    return palette_set_extension_count_;
+  }
+  int PaletteSetCount() const {
+    return kLegacyPaletteSetCount +
+           static_cast<int>(palette_set_extension_count_);
+  }
+  int MaxPaletteSetSelector() const { return PaletteSetCount() - 1; }
+  absl::StatusOr<uint32_t> ResolvePaletteSetAddress(
+      int selector, uint32_t legacy_table_pc, size_t normalized_rom_size) const;
   // Includes unbound declared slots; Resolve is required before any use.
   int RecordCount(OverworldPaletteKind kind) const;
   absl::StatusOr<ResolvedPaletteRecord> Resolve(
@@ -88,6 +108,8 @@ class OverworldPaletteLayout {
   std::optional<uint32_t> main_extension_pc_;
   std::optional<uint32_t> aux_extension_pc_;
   std::optional<uint32_t> anim_extension_pc_;
+  std::optional<uint32_t> palette_set_extension_pc_;
+  uint32_t palette_set_extension_count_ = 0;
 };
 
 absl::StatusOr<uint32_t> ResolvePaletteColorAddress(

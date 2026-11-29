@@ -542,7 +542,7 @@ void DungeonWallKitStudioPanel::DrawAffectedRoom(zelda3::Room& room) {
   if (affected_room_id_ >= 0 && affected_room_id_ < rooms_->size()) {
     if (!affected_preview_) {
       auto preview = std::make_unique<zelda3::Room>(
-          zelda3::LoadRoomFromRom(rom_, affected_room_id_));
+          zelda3::LoadRoomFromRom(rom_, affected_room_id_, previous_catalog_));
       preview->SetGameData(room.game_data());
       preview->SetExpandedEntityCatalog(previous_catalog_);
       if (preview_entrance_)

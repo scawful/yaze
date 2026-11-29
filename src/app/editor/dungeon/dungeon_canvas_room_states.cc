@@ -48,8 +48,7 @@ void DungeonCanvasViewer::DrawRoomStateSwitcher(int room_id) {
   const ImVec4 status_warning = gui::ConvertColorToImVec4(theme.warning);
   if (!room_state_preview_.manifest_error().empty()) {
     ImGui::SameLine();
-    ImGui::TextColored(status_error, "%s",
-                       tr("Room states: manifest error"));
+    ImGui::TextColored(status_error, "%s", tr("Room states: manifest error"));
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s\n%s",
                         room_state_preview_.manifest_path().string().c_str(),
@@ -214,8 +213,7 @@ void DungeonCanvasViewer::DrawRoomStatePreviewContent(
   rt.draw_list->AddRect(badge_min, badge_max,
                         ImGui::GetColorU32(status_warning), 4.0f);
   rt.draw_list->AddText(ImVec2(badge_min.x + 6.0f, badge_min.y + 4.0f),
-                        ImGui::GetColorU32(status_warning),
-                        badge.c_str());
+                        ImGui::GetColorU32(status_warning), badge.c_str());
 }
 
 void DungeonCanvasViewer::DrawRoomWaterClassOverlay(

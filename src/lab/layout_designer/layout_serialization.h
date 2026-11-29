@@ -3,8 +3,8 @@
 
 #include <string>
 
-#include "lab/layout_designer/layout_definition.h"
 #include "absl/status/statusor.h"
+#include "lab/layout_designer/layout_definition.h"
 
 namespace yaze {
 namespace editor {
@@ -22,14 +22,14 @@ class LayoutSerializer {
    * @return JSON string representation
    */
   static std::string ToJson(const LayoutDefinition& layout);
-  
+
   /**
    * @brief Deserialize a layout from JSON string
    * @param json_str The JSON string
    * @return LayoutDefinition or error status
    */
   static absl::StatusOr<LayoutDefinition> FromJson(const std::string& json_str);
-  
+
   /**
    * @brief Save layout to JSON file
    * @param layout The layout to save
@@ -37,14 +37,15 @@ class LayoutSerializer {
    * @return Success status
    */
   static absl::Status SaveToFile(const LayoutDefinition& layout,
-                                  const std::string& filepath);
-  
+                                 const std::string& filepath);
+
   /**
    * @brief Load layout from JSON file
    * @param filepath Path to load from
    * @return LayoutDefinition or error status
    */
-  static absl::StatusOr<LayoutDefinition> LoadFromFile(const std::string& filepath);
+  static absl::StatusOr<LayoutDefinition> LoadFromFile(
+      const std::string& filepath);
 
  private:
   // Helper methods for converting individual components
@@ -61,4 +62,3 @@ class LayoutSerializer {
 }  // namespace yaze
 
 #endif  // YAZE_APP_EDITOR_LAYOUT_DESIGNER_LAYOUT_SERIALIZATION_H_
-

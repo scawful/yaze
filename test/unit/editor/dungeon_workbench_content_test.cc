@@ -589,8 +589,10 @@ TEST(DungeonWorkbenchNavigatorUiTest,
         ASSERT_TRUE(button);
         ASSERT_TRUE(button->visible);
         const auto& bounds = button->bounds;
+        // The rail is ScaledPx(8) wider than the frame height and each button
+        // ScaledPx(4) wider, so the inset scales with the interface (53ca3313b).
         EXPECT_NEAR(rail->WorkRect.GetWidth() - (bounds.max_x - bounds.min_x),
-                    4.0f, 0.5f);
+                    4.0f * scale, 0.5f);
         EXPECT_NEAR((bounds.min_x + bounds.max_x) * 0.5f,
                     rail->WorkRect.GetCenter().x, 0.5f);
         unsigned int codepoint = 0;
@@ -664,9 +666,11 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   ImVector<int> active_rooms;
   RoomMatrixContent matrix(&room_id, &active_rooms, [](int) {});
   RoomMatrixContent floating_matrix(&room_id, &active_rooms, [](int) {});
-  content.SetStandaloneToolCallbacks(
-      [](const std::string& id) { return id == "dungeon.room_matrix"; },
-      [](const std::string&) { return true; });
+  // The standalone matrix reports closed: an open standalone tool owns the
+  // presentation and the embedded pane shows only a focus button (392ec4237).
+  // floating_matrix still draws in its own window to check distinct cell IDs.
+  content.SetStandaloneToolCallbacks([](const std::string&) { return false; },
+                                     [](const std::string&) { return true; });
   FakeWorkbenchToolContent objects("dungeon.object_selector");
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> records{};
   std::array<zelda3::DungeonSpawnPoint, zelda3::kNumDungeonSpawnPoints>
@@ -1134,6 +1138,9 @@ class DungeonWorkbenchObjectSizeUiTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    // The SDL renderer and SDL GPU backends both honor VtxOffset; a full room
+    // canvas frame passes 64k vertices in one draw list.
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
   }
 
   void TearDown() override {
@@ -3649,8 +3656,10 @@ TEST_F(DungeonWorkbenchResetUiTest,
 
 TEST(DungeonWorkbenchContentLayoutTest,
      CompactRightFloorRemainsBoundedBelowSidebarMinimum) {
+  // 900 is too narrow for a full-width right pane beside the compact left
+  // pane (420 + 221 + 260 + 12 = 913), so both panes go compact.
   const auto layout = ResolveDungeonWorkbenchPaneLayout(
-      950.0f, 420.0f, 260.0f, 6.0f, 260.0f, 260.0f, true, true);
+      900.0f, 420.0f, 260.0f, 6.0f, 260.0f, 260.0f, true, true);
   EXPECT_TRUE(layout.responsive.show_left);
   EXPECT_TRUE(layout.responsive.show_right);
   EXPECT_TRUE(layout.responsive.compact_left);
@@ -3663,12 +3672,15 @@ TEST(DungeonWorkbenchContentLayoutTest,
 
 TEST(DungeonWorkbenchContentLayoutTest,
      CompactModeHonorsExplicitSplitterWidthWhileProtectingCanvas) {
+  // Both panes are compact at 980 (420 + 230.4 + 320 + 16 = 986.4). Dragged
+  // widths above the compact floors (230.4 left, 272 right) are kept while the
+  // canvas still gets its 420 minimum (980 - 250 - 280 - 16 = 434).
   const auto dragged = ResolveDungeonWorkbenchPaneLayout(
-      1020.0f, 420.0f, 320.0f, 8.0f, 290.0f, 300.0f, true, true, true, true);
+      980.0f, 420.0f, 320.0f, 8.0f, 250.0f, 280.0f, true, true, true, true);
   EXPECT_TRUE(dragged.responsive.compact_left);
   EXPECT_TRUE(dragged.responsive.compact_right);
-  EXPECT_FLOAT_EQ(dragged.left_width, 290.0f);
-  EXPECT_FLOAT_EQ(dragged.right_width, 294.0f);
+  EXPECT_FLOAT_EQ(dragged.left_width, 250.0f);
+  EXPECT_FLOAT_EQ(dragged.right_width, 280.0f);
   EXPECT_GE(dragged.center_width, 420.0f);
 }
 
@@ -3772,6 +3784,8 @@ class DungeonWorkbenchEditorFrameTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    // Matches the SDL renderer and SDL GPU backends (large room canvases).
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
 
     temp_root_ = MakeTempProjectRoot();
     std::filesystem::create_directories(temp_root_);

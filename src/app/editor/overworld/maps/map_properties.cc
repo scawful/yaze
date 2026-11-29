@@ -155,9 +155,13 @@ absl::Status CheckFieldSupported(const Rom* rom,
   const auto* data = map ? map->game_data() : nullptr;
   if (data && data->overworld_palette_layout &&
       data->overworld_palette_layout->has_any_extension()) {
-    if (edit.field == OverworldPropertyField::kAreaPalette &&
-        (edit.value < 0 || edit.value > 0x1E)) {
-      return absl::OutOfRangeError("Oracle palette set must be in 00–1E");
+    if (edit.field == OverworldPropertyField::kAreaPalette) {
+      const int max_pal_set =
+          data->overworld_palette_layout->MaxPaletteSetSelector();
+      if (edit.value < 0 || edit.value > max_pal_set) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "Oracle palette set must be in 00–%02X", max_pal_set));
+      }
     }
     if (edit.field == OverworldPropertyField::kMainPalette) {
       const int max_main = data->overworld_palette_layout->RecordCount(

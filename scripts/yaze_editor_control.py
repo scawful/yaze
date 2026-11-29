@@ -758,6 +758,9 @@ def main():
     swap.add_argument("--sha256", required=True)
     swap.add_argument("--expected-state", type=Path, required=True,
                       help="Saved status JSON containing the expected editor identity")
+    save = sub.add_parser("project-save", help="Save pending changes in the identified session")
+    save.add_argument("--expected-state", type=Path, required=True,
+                      help="Status receipt for the project being saved")
     room = sub.add_parser("dungeon-select")
     room.add_argument("room", type=parse_int_auto)
     view = sub.add_parser("workspace-view-open",
@@ -868,6 +871,13 @@ def main():
         commands = status.get("capabilities", {}).get("commands")
         if swap_body and "project.rom.swap" not in (commands or []):
             raise RuntimeError("This editor does not support guarded project.rom.swap")
+        if args.action == "project-save":
+            if "project.save" not in (commands or []):
+                raise RuntimeError("This editor does not support project.save")
+            result = command(args.port, {"command": "project.save",
+                                         "expected": read_expected_identity(args.expected_state)})
+            print(json.dumps(result, indent=2))
+            return 0 if result.get("status") == "ok" else 1
         if args.action == "workspace-view-open":
             if "workspace.view.open" not in (commands or []):
                 raise RuntimeError("This editor does not support native workspace views")
