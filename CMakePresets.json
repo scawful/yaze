@@ -996,11 +996,11 @@
         "YAZE_ENABLE_JSON": "ON",
         "YAZE_ENABLE_AI_RUNTIME": "OFF",
         "YAZE_BUILD_QUICK_TESTS": "OFF",
-        "YAZE_PREFER_SYSTEM_GRPC": "ON"
+        "YAZE_PREFER_SYSTEM_GRPC": "OFF"
       },
       "displayName": "CI Build - Linux",
       "name": "ci-linux",
-      "description": "CI build with gRPC enabled (uses caching for speed)"
+      "description": "CI build with bundled gRPC and Abseil, as the release preset builds them. Ubuntu's libabsl-dev predates std::string_view support."
     },
     {
       "inherits": "mac-base",

@@ -116,8 +116,12 @@ DoorGhostFootprint ResolveDoorGhostFootprint(
   const bool transpose = is_horizontal_face(comp.supported_faces.front()) !=
                          is_horizontal_face(direction);
   const int tile = zelda3::DoorPositionManager::kTileSize;
-  const auto [anchor_x, anchor_y] =
+  // Plain ints, not a structured binding: Clang before 16 cannot capture a
+  // binding in the lambda below (the MSan job's toolchain).
+  const auto anchor =
       zelda3::DoorPositionManager::PositionToTileCoords(position, direction);
+  const int anchor_x = anchor.first;
+  const int anchor_y = anchor.second;
 
   const auto place = [&](int ox, int oy, int w, int h) {
     if (transpose) {
