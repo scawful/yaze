@@ -88,6 +88,10 @@ class GfxSheetSource {
   const std::string& spec_sha1() const { return spec_sha1_; }
   absl::Status CheckBinding(const project::YazeProject& project) const;
   absl::Status CheckDisk() const;
+  // Refresh after the source compiler atomically publishes a global sheet.
+  // Advance only the project and source named by its before/after SHA1 receipt.
+  absl::Status AcceptPublishedSpec(project::YazeProject& project,
+                                   const std::string& output);
   absl::StatusOr<Plan> Prepare(
       const project::YazeProject& project,
       const std::map<uint16_t, std::vector<uint8_t>>& pixels) const;

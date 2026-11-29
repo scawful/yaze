@@ -219,6 +219,9 @@ absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
 std::vector<std::string> CustomObjectSourceFilenames(
     const CustomObjectSourceTable& table);
 
+void SyncSourceDeclaredSlots(CustomObjectManager& manager,
+                             const std::filesystem::path& code_folder);
+
 }  // namespace yaze::zelda3
 
 #endif  // YAZE_ZELDA3_DUNGEON_CUSTOM_OBJECT_AUTHORING_H_

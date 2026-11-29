@@ -21,6 +21,24 @@
 namespace yaze::editor {
 
 struct DungeonWallKitStudioPanelTestPeer {
+  static absl::Status OpenPalette(DungeonWallKitStudioPanel& panel,
+                                  const core::CustomGfxManifest& manifest,
+                                  const std::string& key) {
+    panel.custom_gfx_manifest_ = manifest;
+    panel.bound_code_folder_ = manifest.code_root;
+    return panel.BeginKitPaletteEdit(manifest.assets.front(), key);
+  }
+  static absl::Status PublishColor(DungeonWallKitStudioPanel& panel,
+                                   uint16_t color) {
+    panel.kit_palette_edit_->colors[3] = color;
+    auto result = panel.SaveKitPaletteEdit();
+    if (!result.ok())
+      return result;
+    return panel.WaitForBackgroundTask();
+  }
+  static uint16_t PaletteColor(const DungeonWallKitStudioPanel& panel) {
+    return panel.kit_palette_edit_->colors[3];
+  }
   static void SyncManifests(DungeonWallKitStudioPanel& panel,
                             bool force = false) {
     panel.SyncProjectManifests(force);
@@ -169,6 +187,42 @@ class DungeonWallKitStudioPanelTest : public ::testing::Test {
   fs::path wall_profiles_path_;
   project::YazeProject project_;
 };
+
+TEST_F(DungeonWallKitStudioPanelTest, PaletteRowReopensAndRefusesAStaleEditor) {
+  if (!CanExecutePython3InChildShell())
+    GTEST_SKIP() << "Requires Python";
+  core::CustomGfxAsset asset;
+  asset.id = asset.wall_kit_name = "castle";
+  asset.yaze_pal = "castle.pal";
+  asset.companion_pals["doors"] = "doors.pal";
+  asset.editable_palette = true;
+  asset.editable_palette_keys = std::vector<std::string>{"doors"};
+  core::CustomGfxManifest manifest;
+  manifest.code_root = code_dir_.string();
+  manifest.assets.push_back(asset);
+  WriteTextFile(code_dir_ / "doors.pal", std::string(32, 0));
+  WriteTextFile(code_dir_ / "Scripts/Generate/sync_yaze_editable_art.py", R"py(
+import pathlib, struct, sys
+a = sys.argv
+assert a[a.index('--import') + 1] == 'castle'
+assert a[a.index('--palette-key') + 1] == 'doors'
+def words(flag):
+    return struct.pack('<16H', *(int(w, 16) for w in a[a.index(flag) + 1].split(',')))
+p = pathlib.Path('doors.pal')
+assert p.read_bytes() == words('--expected-palette-words'), 'stale palette'
+p.write_bytes(words('--palette-words'))
+)py");
+  using Peer = DungeonWallKitStudioPanelTestPeer;
+  DungeonWallKitStudioPanel current, stale, reopened;
+  EXPECT_FALSE(Peer::OpenPalette(current, manifest, "primary").ok());
+  ASSERT_TRUE(Peer::OpenPalette(current, manifest, "doors").ok());
+  ASSERT_TRUE(Peer::OpenPalette(stale, manifest, "doors").ok());
+  ASSERT_TRUE(Peer::PublishColor(current, 0x1234).ok());
+  EXPECT_FALSE(Peer::PublishColor(stale, 0x3333).ok());
+  EXPECT_EQ(Peer::PaletteColor(stale), 0x3333);
+  ASSERT_TRUE(Peer::OpenPalette(reopened, manifest, "doors").ok());
+  EXPECT_EQ(Peer::PaletteColor(reopened), 0x1234);
+}
 
 TEST_F(DungeonWallKitStudioPanelTest,
        RebuildProfilesRetainsDirtyFlagAndSurfacesErrorOnSaveFailure) {

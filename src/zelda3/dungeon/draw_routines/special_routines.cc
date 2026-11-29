@@ -418,8 +418,8 @@ void CustomDraw(const DrawContext& ctx) {
       continue;
     }
 
-    const uint16_t runtime_word =
-        CustomObjectRuntimeTileWord(ctx.object.id_, entry.tile_data);
+    const uint16_t runtime_word = CustomObjectRuntimeTileWord(
+        ctx.object.id_, entry.tile_data, ctx.object.size_);
     gfx::TileInfo tile_info = gfx::WordToTileInfo(runtime_word);
 
     // rel_x/rel_y are already decoded as object-relative coordinates from the

@@ -13,6 +13,7 @@
 #include "cli/handlers/rom/mock_rom.h"
 #include "cli/util/hex_util.h"
 #include "core/project.h"
+#include "zelda3/dungeon/custom_object_authoring.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/zelda3_labels.h"
@@ -273,6 +274,11 @@ absl::Status CommandContext::ApplyProjectRuntimeContext() {
           ? ""
           : active_project.GetAbsolutePath(
                 active_project.dungeon_tile_patterns));
+  zelda3::SyncSourceDeclaredSlots(
+      zelda3::CustomObjectManager::Get(),
+      active_project.code_folder.empty()
+          ? ""
+          : active_project.GetAbsolutePath(active_project.code_folder));
   project_runtime_applied_ = true;
   if (active_project.feature_flags.kEnableObject32PrisonSlots) {
     const auto admitted =

@@ -226,6 +226,8 @@ class GraphicsEditor : public Editor {
   bool HasPendingRomGraphicsChanges() const;
   absl::Status PrepareProjectSave();
   absl::StatusOr<core::GfxSheetSource::Plan> PrepareSourceProjectSave();
+  absl::StatusOr<GraphicsScratchView::SpecPublishCallback>
+  PrepareKitSourceUpdate(uint16_t sheet);
   void ProjectSourceSaveCommitted(core::GfxSheetSource::Plan plan,
                                   std::string descriptor);
   // With a graphics source bound, edits to vanilla sheets (IDs below the

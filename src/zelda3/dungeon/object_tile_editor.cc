@@ -612,7 +612,8 @@ absl::Status ObjectTileEditor::RenderLayoutToBitmap(
     gfx::TileInfo preview_tile = cell.tile_info;
     if (layout.is_custom) {
       const uint16_t runtime_word = CustomObjectRuntimeTileWord(
-          layout.object_id, gfx::TileInfoToWord(cell.tile_info));
+          layout.object_id, gfx::TileInfoToWord(cell.tile_info),
+          layout.custom_subtype);
       if (runtime_word == 0) {
         continue;
       }
@@ -631,7 +632,8 @@ absl::Status ObjectTileEditor::RenderLayoutToBitmap(
 absl::Status ObjectTileEditor::BuildTile8Atlas(
     gfx::Bitmap& atlas, const uint8_t* room_gfx_buffer,
     const gfx::PaletteGroup& palette, int display_palette,
-    std::optional<int16_t> custom_object_id, uint16_t retained_attributes) {
+    std::optional<int16_t> custom_object_id, uint16_t retained_attributes,
+    int custom_subtype) {
   if (!room_gfx_buffer) {
     return absl::FailedPreconditionError("No room graphics buffer");
   }
@@ -669,8 +671,8 @@ absl::Status ObjectTileEditor::BuildTile8Atlas(
       const uint16_t source_word =
           static_cast<uint16_t>(tile_id | ((display_palette & 7) << 10) |
                                 (retained_attributes & 0xE000));
-      const uint16_t runtime_word =
-          CustomObjectRuntimeTileWord(*custom_object_id, source_word);
+      const uint16_t runtime_word = CustomObjectRuntimeTileWord(
+          *custom_object_id, source_word, custom_subtype);
       if (runtime_word == 0) {
         continue;
       }

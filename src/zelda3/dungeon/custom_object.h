@@ -119,7 +119,8 @@ absl::StatusOr<std::vector<uint8_t>> PublishCustomObjectBinary(
 // Applies the per-family tilemap transform used by Oracle at draw time while
 // preserving zero payload words as transparent/no-op entries. Source assets
 // and editor write-back deliberately retain their untransformed words.
-uint16_t CustomObjectRuntimeTileWord(int object_id, uint16_t source_word);
+uint16_t CustomObjectRuntimeTileWord(int object_id, uint16_t source_word,
+                                     int subtype = 0);
 
 enum class CustomObjectMappingOrigin {
   kDefaultFilename,

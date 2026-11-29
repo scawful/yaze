@@ -121,7 +121,7 @@ uint8_t PixelEditorPanel::ReadActivePixel(int x, int y) const {
 
 bool PixelEditorPanel::WriteActivePixel(int x, int y, uint8_t color) {
   if (auto* scratch = ActiveScratchAsset()) {
-    if (!scratch->ContainsPixel(x, y))
+    if (!scratch_view_->CanEditPixel(scratch->id, x, y))
       return false;
     if (!IsColorAllowed(color))
       return false;
@@ -446,6 +446,8 @@ void PixelEditorPanel::DrawActiveContextBar() {
     place_inline(sync_w);
     {
       gui::DisabledScope disabled_sync(HasActiveStroke() || sync_snap.running);
+      DrawReplacePageButton(scratch->id);
+      ImGui::SameLine();
       if (ImGui::SmallButton(ICON_MD_SYNC " Save & Sync")) {
         const auto st = scratch_view_->SaveAndSyncAsset(scratch->id);
         scratch_action_status_ =
@@ -1517,6 +1519,18 @@ void PixelEditorPanel::DrawSourceContext() {
   }
 }
 
+void PixelEditorPanel::DrawReplacePageButton(uint64_t id) {
+  if (ImGui::SmallButton("Replace page...")) {
+    const auto status = scratch_view_->PickReplacementPage(id);
+    scratch_action_status_ = status.ok() ? "" : std::string(status.message());
+    scratch_action_is_error_ = !status.ok();
+  }
+  gui::AutoRegisterLastItem("button", "Replace page");
+  HOVER_HINT(
+      "Import a 128 x 32 indexed PNG or 64-tile BIN into this page. Shaded "
+      "tiles are reserved by the game.");
+}
+
 void PixelEditorPanel::DrawScratchContextBar() {
   const auto* scratch = ActiveScratchAsset();
   if (!scratch || !scratch_view_)
@@ -1619,6 +1633,8 @@ void PixelEditorPanel::DrawScratchContextBar() {
     }
     {
       gui::DisabledScope disabled_sync(HasActiveStroke() || sync_snap.running);
+      DrawReplacePageButton(scratch->id);
+      ImGui::SameLine();
       if (ImGui::SmallButton(ICON_MD_SYNC " Save & Sync")) {
         const auto st = scratch_view_->SaveAndSyncAsset(scratch->id);
         scratch_action_status_ =
@@ -2025,6 +2041,9 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
   if (state_->show_grid) {
     ActiveCanvas().DrawGrid(8.0f * zoom);
   }
+  if (const auto* scratch = ActiveScratchAsset())
+    scratch_view_->DrawReservedTiles(scratch->id, ActiveCanvas().draw_list(),
+                                     ActiveCanvas().zero_point(), zoom);
   DrawPixelGrids(canvas_width, canvas_height);
 
   // Draw transient tile highlight (e.g., from "Edit Graphics" jump)
@@ -3460,7 +3479,8 @@ void PixelEditorPanel::ApplyFill(int x, int y) {
   if (x < 0 || x >= width || y < 0 || y >= height)
     return;
   const auto* scratch = ActiveScratchAsset();
-  if (scratch ? !scratch->ContainsPixel(x, y) : StrokeEdit() == nullptr)
+  if (scratch ? !scratch_view_->CanEditPixel(scratch->id, x, y)
+              : StrokeEdit() == nullptr)
     return;
 
   uint8_t target_color = ReadActivePixel(x, y);
@@ -3493,7 +3513,8 @@ void PixelEditorPanel::ApplyFill(int x, int y) {
 
       if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
         int idx = ny * width + nx;
-        if (!visited[idx] && (!scratch || scratch->ContainsPixel(nx, ny)) &&
+        if (!visited[idx] &&
+            (!scratch || scratch_view_->CanEditPixel(scratch->id, nx, ny)) &&
             ReadActivePixel(nx, ny) == target_color) {
           visited[idx] = true;
           queue.push({nx, ny});

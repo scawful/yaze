@@ -4092,7 +4092,7 @@ void yaze::zelda3::ObjectDrawer::DrawCustomObject(
     // entry.tile_data is the raw vhopppcc cccccccc source word. Resolve the
     // effective runtime word here so source editing remains lossless.
     const uint16_t runtime_word =
-        CustomObjectRuntimeTileWord(obj.id_, entry.tile_data);
+        CustomObjectRuntimeTileWord(obj.id_, entry.tile_data, subtype);
     // Convert to TileInfo and render using WriteTile8 (not SetTileAt which
     // only stores to buffer without rendering)
     gfx::TileInfo tile_info = gfx::WordToTileInfo(runtime_word);
