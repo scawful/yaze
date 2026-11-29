@@ -111,6 +111,15 @@ class RoomMatrixFixedPreviewTest : public ::testing::Test {
     Frame();
   }
 
+  void SelectExpandedTab() {
+    ASSERT_EQ(context_->TabBars.GetAliveCount(), 1);
+    auto* tabs = context_->TabBars.GetByIndex(0);
+    ASSERT_EQ(tabs->Tabs.Size, 2);
+    ImGui::TabBarQueueFocus(tabs, &tabs->Tabs[1]);
+    Frame();
+    Frame();
+  }
+
   ImGuiWindow* Child(const char* id) {
     const std::string name = std::string("/") + id + "_";
     for (auto* window : context_->Windows) {
@@ -457,12 +466,7 @@ TEST_F(RoomMatrixFixedPreviewTest,
   Frame();
   ASSERT_TRUE(Cell(0x127));
   EXPECT_FALSE(Cell(0x128));
-  ASSERT_EQ(context_->TabBars.GetAliveCount(), 1);
-  auto* tabs = context_->TabBars.GetByIndex(0);
-  ASSERT_EQ(tabs->Tabs.Size, 2);
-  ImGui::TabBarQueueFocus(tabs, &tabs->Tabs[1]);
-  Frame();
-  Frame();
+  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
   EXPECT_FALSE(Cell(0x127));
   ASSERT_TRUE(Cell(0x128));
   auto last = Cell(0x13F);
@@ -500,6 +504,11 @@ TEST_F(RoomMatrixFixedPreviewTest,
   matrix_->SetRooms(&store);
   Frame();
   Frame();
+  ASSERT_TRUE(Cell(0x000));
+  ASSERT_TRUE(Cell(0x127));
+  ASSERT_NO_FATAL_FAILURE(Click("Room 0x056"));
+  EXPECT_EQ(clicked_, 0x056);
+  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
   std::vector<int> ids;
   for (const auto& [_, widget] :
        gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
@@ -641,6 +650,7 @@ TEST_F(RoomMatrixFixedPreviewTest,
 
   Frame();
   Frame();
+  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
   ASSERT_NO_FATAL_FAILURE(Click("Inspect room 0x140"));
   EXPECT_EQ(clicked_, -1);
   EXPECT_EQ(rom.vector(), original);
@@ -839,6 +849,7 @@ TEST_F(RoomMatrixFixedPreviewTest,
 
   Frame();
   Frame();
+  ASSERT_NO_FATAL_FAILURE(SelectExpandedTab());
   ASSERT_NO_FATAL_FAILURE(Click("Inspect room 0x13F"));
   EXPECT_EQ(clicked_, -1);
   EXPECT_EQ(rom.vector(), original);
