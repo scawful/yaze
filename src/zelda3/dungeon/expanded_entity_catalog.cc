@@ -1338,11 +1338,15 @@ absl::Status ExpandedEntityCatalog::LoadDoorsJsonFromFile(
 namespace {
 absl::Status LoadVerifiedCatalogOverlays(ExpandedEntityCatalog& catalog,
                                          const core::HackManifest* manifest,
-                                         const fs::path& project_root) {
+                                         const fs::path& project_root,
+                                         bool bound_code = false) {
   if (manifest != nullptr && manifest->loaded() && !project_root.empty()) {
     if (manifest->expanded_objects().has_value()) {
       const auto& section = *manifest->expanded_objects();
-      const fs::path json_path = project_root / section.catalog_path;
+      const fs::path json_path =
+          project_root / (bound_code
+                              ? fs::path("Data/dungeons/expanded_objects.json")
+                              : fs::path(section.catalog_path));
       ASSIGN_OR_RETURN(const std::string actual_sha,
                        core::ComputeSourceArtifactFileSha256(json_path));
       if (actual_sha != section.catalog_sha256) {
@@ -1355,7 +1359,10 @@ absl::Status LoadVerifiedCatalogOverlays(ExpandedEntityCatalog& catalog,
     }
     if (manifest->expanded_doors().has_value()) {
       const auto& section = *manifest->expanded_doors();
-      const fs::path json_path = project_root / section.catalog_path;
+      const fs::path json_path =
+          project_root / (bound_code
+                              ? fs::path("Data/dungeons/expanded_doors.json")
+                              : fs::path(section.catalog_path));
       ASSIGN_OR_RETURN(const std::string actual_sha,
                        core::ComputeSourceArtifactFileSha256(json_path));
       if (actual_sha != section.catalog_sha256) {
@@ -1418,11 +1425,13 @@ ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
       absl::FailedPreconditionError("manifest overlay unavailable");
   if (manifest != nullptr && manifest->loaded() && !manifest_root.empty()) {
     loaded = LoadFromRomAndManifest(rom, manifest, manifest_root);
-    // Editable room streams can already contain five-byte placements while
-    // their compiled tables exist only in the separate Build output.
-    if (!loaded.ok() && absl::IsNotFound(loaded.status()) &&
-        !code_folder.empty() && manifest_root == code_folder) {
-      ExpandedEntityCatalog source;
+  }
+  if (!loaded.ok()) {
+    ExpandedEntityCatalog source;
+    auto status = source.LoadFromRom(rom, manifest);
+    // The transferable project may name a bundle-relative catalog and bind
+    // its actual assets through code_folder. Check that copy's declared digest.
+    if (absl::IsNotFound(status) && manifest && !code_folder.empty()) {
       const auto& objects = manifest->expanded_objects();
       const auto& doors = manifest->expanded_doors();
       RETURN_IF_ERROR(source.DecodeOosoBinary(
@@ -1433,14 +1442,11 @@ ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
           rom.vector(),
           doors ? doors->header_snes : kDefaultExpandedDoorsHeaderSnes, false));
       RETURN_IF_ERROR(
-          LoadVerifiedCatalogOverlays(source, manifest, code_folder));
-      loaded = std::move(source);
+          LoadVerifiedCatalogOverlays(source, manifest, code_folder, true));
+    } else {
+      RETURN_IF_ERROR(status);
     }
-  }
-  if (!loaded.ok()) {
-    ExpandedEntityCatalog rom_only;
-    RETURN_IF_ERROR(rom_only.LoadFromRom(rom, manifest));
-    loaded = std::move(rom_only);
+    loaded = std::move(source);
   }
 
   if (!code_folder.empty()) {
