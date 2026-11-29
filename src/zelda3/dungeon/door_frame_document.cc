@@ -332,6 +332,12 @@ absl::StatusOr<DoorFrameDocument> DoorFrameDocument::Open(
       }
       if (doc.label.empty())
         return absl::NotFoundError("No replacement for this door");
+      for (const auto& [key, label] : json.at("native_patterns").items()) {
+        if (label != doc.label)
+          continue;
+        ASSIGN_OR_RETURN(auto offset, ParseHexWordJson(key, "native_patterns"));
+        doc.native_offsets.push_back(offset);
+      }
       const auto& stamp = json.at("stamps").at(doc.label);
       const bool horizontal =
           stamp.is_array() ? stamp.size() == 4 : stamp.at("width") == 6;

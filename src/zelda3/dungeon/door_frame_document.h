@@ -32,6 +32,7 @@ struct DoorFrameDocument {
   std::string json_before;
   std::string asm_before;
   std::vector<size_t> asm_digits;
+  std::vector<uint16_t> native_offsets;
   std::vector<uint16_t> original;
 };
 

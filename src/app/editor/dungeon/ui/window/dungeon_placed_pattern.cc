@@ -13,6 +13,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_object.h"
 
 namespace yaze::editor {
@@ -289,8 +290,7 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
 }
 
 void DungeonWallKitStudioPanel::RefreshPlacedPreview(zelda3::Room& room) {
-  if (!placed_ || placed_->room_id != room.id() || !rom_ ||
-      !project_wall_kit_resolver_)
+  if (!placed_ || placed_->room_id != room.id() || !rom_)
     return;
   if (!placed_preview_active_) {
     previous_catalog_ = room.expanded_catalog();
@@ -312,7 +312,10 @@ void DungeonWallKitStudioPanel::ApplyPlacedWords(
     const std::map<uint32_t, uint16_t>& native_overrides) {
   // Load fresh source after Save, and start every audition from the assigned
   // kit so adjacent walls, floor, resident sheets and colors stay together.
-  auto resolved = project_wall_kit_resolver_->ResolveForRoom(room.id(), *rom_);
+  absl::StatusOr<std::optional<zelda3::CompiledWallProfile>> resolved =
+      std::optional<zelda3::CompiledWallProfile>{};
+  if (project_wall_kit_resolver_)
+    resolved = project_wall_kit_resolver_->ResolveForRoom(room.id(), *rom_);
   if (!resolved.ok())
     return;
   auto profile = resolved->value_or(zelda3::CompiledWallProfile{});
@@ -324,10 +327,8 @@ void DungeonWallKitStudioPanel::ApplyPlacedWords(
     auto& frames = *profile.door_frames;
     if (p.native_offset) {
       // All native lookup aliases of this stamp share one assembly label.
-      auto json = nlohmann::json::parse(p.frame->json_before);
-      for (const auto& [key, label] : json["native_patterns"].items())
-        if (label == p.frame->label)
-          frames.door_patterns[std::stoul(key, nullptr, 16)] = words;
+      for (uint16_t offset : p.frame->native_offsets)
+        frames.door_patterns[offset] = words;
     } else if (p.role == "grand_exit_s")
       frames.grand_exit_s = words;
     else if (p.role == "stair_up_n")
@@ -420,22 +421,37 @@ absl::Status DungeonWallKitStudioPanel::ChangePlacedCell(
     return absl::AbortedError("Pattern cell changed");
   if (p.frame && (expected == 0xffff || word == 0xffff))
     return absl::InvalidArgumentError("Reserved floor sample");
+  RETURN_IF_ERROR(SetFrameWord(cell, word));
   p.room_copy = local;
-  SetFrameWord(cell, word);
+  affected_preview_.reset();
   return absl::OkStatus();
 }
 
-void DungeonWallKitStudioPanel::SetFrameWord(size_t index, uint16_t word) {
+absl::Status DungeonWallKitStudioPanel::SetFrameWord(size_t index,
+                                                     uint16_t word) {
   if (!placed_ || !placed_->binding_error.empty())
-    return;
+    return absl::FailedPreconditionError("No writable placement selected");
   auto& grid = placed_->grid();
-  if (index >= grid.cells.size() ||
-      (placed_->frame &&
-       (placed_->baseline()[index] == 0xffff || word == 0xffff)) ||
-      grid.cells[index].word == word)
-    return;
-  uint16_t old = grid.cells[index].word;
-  auto write = [this, doc = placed_, index](uint16_t value) -> absl::Status {
+  if (index >= grid.cells.size())
+    return absl::OutOfRangeError("Cell outside the pattern");
+  if (placed_->frame &&
+      (placed_->baseline()[index] == 0xffff || word == 0xffff))
+    return absl::InvalidArgumentError("Reserved floor sample");
+  const uint16_t old = grid.cells[index].word;
+  if (old == word)
+    return absl::OkStatus();
+  if (placed_->expanded) {
+    grid.cells[index].word = word;
+    auto check = placed_->expanded->Changes();
+    grid.cells[index].word = old;
+    RETURN_IF_ERROR(check.status());
+  }
+  auto write = [this, doc = placed_, index, owner = project_,
+                descriptor = project_ ? project_->filepath
+                                      : ""](uint16_t value) -> absl::Status {
+    if (project_ != owner || !project_ || project_->filepath != descriptor)
+      return absl::FailedPreconditionError(
+          "Project changed since this pattern edit");
     if (placed_ != doc && HasFrameChanges())
       return absl::FailedPreconditionError("Save the active frame draft first");
     if (placed_ != doc)
@@ -450,9 +466,11 @@ void DungeonWallKitStudioPanel::SetFrameWord(size_t index, uint16_t word) {
         RefreshPlacedPreview(*room);
     return absl::OkStatus();
   };
-  if (write(word).ok() && undo_manager_)
+  RETURN_IF_ERROR(write(word));
+  if (undo_manager_)
     undo_manager_->Push(
         std::make_unique<PatternWordAction>(std::move(write), old, word));
+  return absl::OkStatus();
 }
 
 absl::Status DungeonWallKitStudioPanel::SavePlacedFrame() {
@@ -630,6 +648,32 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
       }
       ImGui::TreePop();
     }
+    if (ImGui::TreeNode("Collision around placement (fresh room)")) {
+      if (p.collision.empty() ||
+          p.collision_revision != room.composite_source_revision()) {
+        auto map = zelda3::ComputeRoomCollisionMaps(
+            *rom_, zelda3::MakeRoomCollisionInput(room));
+        p.collision.assign(map.attributes.begin(), map.attributes.end());
+        p.collision_revision = room.composite_source_revision();
+      }
+      ImGui::TextDisabled("Upper / lower attribute; * marks a custom override");
+      const int left = std::clamp(p.x - 2, 0, 57),
+                top = std::clamp(p.y - 2, 0, 57);
+      if (ImGui::BeginTable("attributes", 7, ImGuiTableFlags_SizingFixedFit)) {
+        for (int y = top; y < top + 7; ++y)
+          for (int x = left; x < left + 7; ++x) {
+            ImGui::TableNextColumn();
+            const int index = y * 64 + x;
+            if (room.HasCollisionOverride(x, y))
+              ImGui::Text("*%02X", room.GetCollisionTile(x, y));
+            else
+              ImGui::Text("%02X/%02X", p.collision[index],
+                          p.collision[4096 + index]);
+          }
+        ImGui::EndTable();
+      }
+      ImGui::TreePop();
+    }
     if (room.HasCollisionOverride(p.x, p.y))
       ImGui::Text("Collision at anchor: $%02X",
                   room.GetCollisionTile(p.x, p.y));
@@ -666,8 +710,12 @@ void DungeonWallKitStudioPanel::DrawPlacedPattern(zelda3::Room& room) {
     ImGui::TextWrapped("%s", grid.note.c_str());
   DrawPatternMatrixAndInspector(
       room, grid.cells, grid.cols, grid.rows, grid.column_major,
-      [this](size_t index, uint16_t word) { SetFrameWord(index, word); }, {},
-      p.frame.has_value());
+      [this](size_t index, uint16_t word) {
+        auto status = SetFrameWord(index, word);
+        pattern_status_ = std::string(status.message());
+        pattern_status_is_error_ = !status.ok();
+      },
+      {}, p.frame.has_value());
   if (custom_gfx_manifest_ && !grid.cells.empty()) {
     const int character = grid.cells[selected_pattern_cell_index_].word & 0x3ff;
     for (size_t i = 0; i < gallery_items_.size(); ++i) {

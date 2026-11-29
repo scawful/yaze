@@ -195,6 +195,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
     std::string title;
     std::string affected_rooms;
     std::set<int> assigned_rooms;
+    std::vector<uint8_t> collision;
+    uint64_t collision_revision = 0;
     std::string role;
     std::optional<uint16_t> native_offset;
     std::string profile_name, kit_name, graphics_owner;
@@ -235,7 +237,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::function<uint8_t(int)> preview_entrance_;
   void RefreshPlacedPreview(zelda3::Room& room);
   void EndPlacedPreview();
-  void SetFrameWord(size_t index, uint16_t word);
+  absl::Status SetFrameWord(size_t index, uint16_t word);
   std::shared_ptr<PlacedPattern> placed_;
   UndoManager* undo_manager_ = nullptr;
   std::function<void()> on_source_published_;
