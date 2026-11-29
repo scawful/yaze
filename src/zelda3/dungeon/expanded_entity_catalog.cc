@@ -1335,13 +1335,10 @@ absl::Status ExpandedEntityCatalog::LoadDoorsJsonFromFile(
 #endif
 }
 
-absl::StatusOr<ExpandedEntityCatalog>
-ExpandedEntityCatalog::LoadFromRomAndManifest(
-    const Rom& rom, const core::HackManifest* manifest,
-    const fs::path& project_root) {
-  ExpandedEntityCatalog catalog;
-  RETURN_IF_ERROR(catalog.LoadFromRom(rom, manifest));
-
+namespace {
+absl::Status LoadVerifiedCatalogOverlays(ExpandedEntityCatalog& catalog,
+                                         const core::HackManifest* manifest,
+                                         const fs::path& project_root) {
   if (manifest != nullptr && manifest->loaded() && !project_root.empty()) {
     if (manifest->expanded_objects().has_value()) {
       const auto& section = *manifest->expanded_objects();
@@ -1371,6 +1368,18 @@ ExpandedEntityCatalog::LoadFromRomAndManifest(
     }
   }
 
+  return absl::OkStatus();
+}
+}  // namespace
+
+absl::StatusOr<ExpandedEntityCatalog>
+ExpandedEntityCatalog::LoadFromRomAndManifest(
+    const Rom& rom, const core::HackManifest* manifest,
+    const fs::path& project_root) {
+  ExpandedEntityCatalog catalog;
+  RETURN_IF_ERROR(catalog.LoadFromRom(rom, manifest));
+
+  RETURN_IF_ERROR(LoadVerifiedCatalogOverlays(catalog, manifest, project_root));
   return catalog;
 }
 
@@ -1409,6 +1418,24 @@ ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
       absl::FailedPreconditionError("manifest overlay unavailable");
   if (manifest != nullptr && manifest->loaded() && !manifest_root.empty()) {
     loaded = LoadFromRomAndManifest(rom, manifest, manifest_root);
+    // Editable room streams can already contain five-byte placements while
+    // their compiled tables exist only in the separate Build output.
+    if (!loaded.ok() && absl::IsNotFound(loaded.status()) &&
+        !code_folder.empty() && manifest_root == code_folder) {
+      ExpandedEntityCatalog source;
+      const auto& objects = manifest->expanded_objects();
+      const auto& doors = manifest->expanded_doors();
+      RETURN_IF_ERROR(source.DecodeOosoBinary(
+          rom.vector(),
+          objects ? objects->header_snes : kDefaultExpandedObjectsHeaderSnes,
+          false));
+      RETURN_IF_ERROR(source.DecodeOosdBinary(
+          rom.vector(),
+          doors ? doors->header_snes : kDefaultExpandedDoorsHeaderSnes, false));
+      RETURN_IF_ERROR(
+          LoadVerifiedCatalogOverlays(source, manifest, code_folder));
+      loaded = std::move(source);
+    }
   }
   if (!loaded.ok()) {
     ExpandedEntityCatalog rom_only;
