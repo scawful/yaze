@@ -5074,6 +5074,95 @@ TEST(DungeonEditCommandsTest,
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
 }
 
+// OOSR v1 descriptor (320 rooms): the runtime object/door tables also serve
+// rooms 0x128..0x13F, which a dev-ROM manifest (296 rooms) does not list.
+void AddOosrV1Descriptor(Rom* rom, int extra_room_object_pc) {
+  auto* bytes = rom->mutable_data();
+  const uint32_t d = zelda3::kExpandedRoomMetadataPc;
+  std::fill(bytes + d, bytes + d + zelda3::kExpandedRoomMetadataSize, 0);
+  std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+            zelda3::kExpandedRoomMetadataMagic.end(), bytes + d);
+  bytes[d + 4] = 0x01;
+  bytes[d + 6] = zelda3::kMaxOosrV1DungeonRooms & 0xFF;
+  bytes[d + 7] = zelda3::kMaxOosrV1DungeonRooms >> 8;
+  WriteLong(rom, d + 0x08, zelda3::kOosrV1SpritePointersSnes);
+  WriteLong(rom, d + 0x0C, zelda3::kOosrV1MessageIdsSnes);
+  for (int room_id = zelda3::kNumberOfRooms;
+       room_id < zelda3::kMaxOosrV1DungeonRooms; ++room_id) {
+    SetRoomObjectPointer(rom, room_id, extra_room_object_pc);
+  }
+  rom->set_dirty(false);
+}
+
+TEST(DungeonEditCommandsTest,
+     RemoveDoorAcceptsLegacyManifestOnOosrRomAndGuardsReservedRooms) {
+  for (const bool reserved_room_aliases_target : {false, true}) {
+    SCOPED_TRACE(reserved_room_aliases_target);
+    Rom rom;
+    InitializeTwoDoorTypeRom(&rom);
+    // Rooms 0x128..0x13F share the empty stream after room 0's, or room
+    // 0x12F shares room 0's stream, which an in-place edit would change.
+    AddOosrV1Descriptor(&rom, kObjectDataPc + 0x20);
+    if (reserved_room_aliases_target) {
+      SetRoomObjectPointer(&rom, 0x12F, kObjectDataPc);
+      rom.set_dirty(false);
+    }
+    ASSERT_EQ(zelda3::ResolveRoomCount(rom.vector()),
+              zelda3::kMaxOosrV1DungeonRooms);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                       ".manifest.json");
+    WriteRomFile(rom, cleanup.rom_path);
+    WriteObjectCowManifest(manifest_cleanup.file_path);
+    rom.set_filename(cleanup.rom_path.string());
+    rom.set_dirty(false);
+
+    const auto target = zelda3::LoadRoomFromRom(&rom, 0).GetDoors()[1];
+    const auto [tx, ty] = target.GetTileCoords();
+    const std::vector<uint8_t> before = rom.vector();
+    handlers::DungeonRemoveDoorCommandHandler handler;
+    std::string output;
+    const absl::Status status = handler.Run(
+        {"--room=0x00", absl::StrFormat("--x=%d", tx),
+         absl::StrFormat("--y=%d", ty), "--expect-type=0x02",
+         absl::StrFormat("--manifest=%s", manifest_cleanup.file_path.string()),
+         "--format=json"},
+        &rom, &output);
+    EXPECT_EQ(rom.vector(), before);
+    if (reserved_room_aliases_target) {
+      EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+      EXPECT_THAT(std::string(status.message()),
+                  HasSubstr("shared by 2 rooms"));
+      continue;
+    }
+    ASSERT_TRUE(status.ok()) << status << "\n" << output;
+    EXPECT_THAT(output, HasSubstr("\"doors_after\": 1"));
+  }
+}
+
+TEST(DungeonEditCommandsTest, RemoveDoorRejectsManifestOfAnotherTableSize) {
+  Rom rom;
+  InitializeTwoDoorTypeRom(&rom);
+  AddOosrV1Descriptor(&rom, kObjectDataPc + 0x20);
+  ScopedFileCleanup manifest_cleanup(MakeUniqueTempRomPath().string() +
+                                     ".manifest.json");
+  WriteObjectCowManifest(manifest_cleanup.file_path, false, -1,
+                         zelda3::kNumberOfRooms - 1);
+  const auto target = zelda3::LoadRoomFromRom(&rom, 0).GetDoors()[1];
+  const auto [tx, ty] = target.GetTileCoords();
+  handlers::DungeonRemoveDoorCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", absl::StrFormat("--x=%d", tx),
+       absl::StrFormat("--y=%d", ty), "--expect-type=0x02",
+       absl::StrFormat("--manifest=%s", manifest_cleanup.file_path.string()),
+       "--format=json"},
+      &rom, &output);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("pointer_count must equal 296 or 320 rooms (got 295)"));
+}
+
 TEST(DungeonEditCommandsTest,
      RemoveDoorRejectsStaleExpectedTypeWithoutMutation) {
   Rom rom;
@@ -6129,6 +6218,71 @@ TEST(DungeonEditCommandsTest,
   zelda3::Room peer(2, &reopened);
   peer.LoadPotItems();
   EXPECT_TRUE(peer.GetPotItems().empty());
+}
+
+TEST(DungeonEditCommandsTest,
+     LegacyPotManifestOnOosrRomGuardsUncoveredLiveLists) {
+  // Room 0x131 sits past a 296-room manifest: the $FFFE sentinel, a live
+  // list elsewhere, or a live list inside room 0's stream.
+  struct Case {
+    uint16_t room_131_word;
+    bool set_ok;
+  };
+  for (const Case c :
+       {Case{0xFFFE, true}, Case{0xE040, true}, Case{0xE003, false}}) {
+    SCOPED_TRACE(absl::StrFormat("0x%04X", c.room_131_word));
+    Rom rom;
+    InitializePotItemRom(&rom);
+    AddOosrV1Descriptor(&rom, kObjectDataPc);
+    for (int room_id = zelda3::kNumberOfRooms;
+         room_id < zelda3::kMaxOosrV1DungeonRooms; ++room_id) {
+      const uint16_t word = room_id == 0x131 ? c.room_131_word : 0xFFFE;
+      rom.mutable_data()[zelda3::kRoomItemsPointers + room_id * 2] =
+          word & 0xFF;
+      rom.mutable_data()[zelda3::kRoomItemsPointers + room_id * 2 + 1] =
+          word >> 8;
+    }
+    rom.set_dirty(false);
+    ScopedFileCleanup manifest_cleanup(MakeUniqueTempRomPath().string() +
+                                       ".manifest.json");
+    WritePotItemManifest(manifest_cleanup.file_path);
+    const std::vector<uint8_t> before = rom.vector();
+
+    // An in-place set may run beside an uncovered list it does not touch.
+    handlers::DungeonSetPotItemCommandHandler set_handler;
+    std::string output;
+    const absl::Status set = set_handler.Run(
+        {"--room=0x00", "--index=0", "--expect-position=0x1234",
+         "--expect-item=0x56", "--item=0x06",
+         absl::StrFormat("--manifest=%s", manifest_cleanup.file_path.string()),
+         "--format=json"},
+        &rom, &output);
+    EXPECT_EQ(rom.vector(), before);
+    if (c.set_ok) {
+      EXPECT_TRUE(set.ok()) << set << "\n" << output;
+    } else {
+      EXPECT_TRUE(absl::IsFailedPrecondition(set)) << set;
+      EXPECT_THAT(std::string(set.message()),
+                  HasSubstr("overlaps the live list of room 0x131"));
+    }
+
+    // Append allocates, so any uncovered live list refuses it.
+    handlers::DungeonAppendPotItemCommandHandler append_handler;
+    const absl::Status append = append_handler.Run(
+        {"--room=0x01", "--x=56", "--y=24", "--item=0x0B", "--expect-count=0",
+         absl::StrFormat("--expect-stream-sha256=%s", kEmptyPotStreamSha256),
+         absl::StrFormat("--manifest=%s", manifest_cleanup.file_path.string()),
+         "--format=json"},
+        &rom, &output);
+    EXPECT_EQ(rom.vector(), before);
+    if (c.room_131_word == 0xFFFE) {
+      EXPECT_TRUE(append.ok()) << append << "\n" << output;
+    } else {
+      EXPECT_TRUE(absl::IsFailedPrecondition(append)) << append;
+      EXPECT_THAT(std::string(append.message()),
+                  HasSubstr("room 0x131 has a live list"));
+    }
+  }
 }
 
 TEST(DungeonEditCommandsTest, AppendPotItemStaysInsideRelocatedBank) {

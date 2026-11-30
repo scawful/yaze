@@ -821,6 +821,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/wall_composer_test.cc
+    unit/zelda3/dungeon/pit_platform_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
     unit/zelda3/graphics_kit_index_test.cc

@@ -1154,6 +1154,36 @@ TEST_F(DungeonRenderObjectPlanTest,
   ExpectSourceUnchanged();
 }
 
+TEST_F(DungeonRenderObjectPlanTest, ReportsAppendedPitMaskOverEarlierFloor) {
+  const nlohmann::json intent = "test floor on an empty layout";
+  auto plan = Plan(nlohmann::json::array(
+      {{{"op", "append"},
+        {"object", Object(0x0C4, 8, 8, 15)},
+        {"layout_intent", intent}},
+       {{"op", "append"}, {"object", Object(0x0C2, 12, 12, 0)}}}));
+  auto preview = handlers::StageDungeonRenderObjectPlan(rom_, 0, plan);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  ASSERT_EQ(preview->pit_mask_warnings.size(), 1u);
+  const auto& warning = preview->pit_mask_warnings[0];
+  EXPECT_EQ(warning.mask_index, 2);
+  EXPECT_EQ(warning.floor_index, 1);
+  EXPECT_EQ(warning.mask_id, 0x0C2);
+  EXPECT_EQ(warning.floor_id, 0x0C4);
+  EXPECT_EQ(warning.x, 12);
+  EXPECT_EQ(warning.width, 4);
+
+  // A mask clear of the floor erases nothing.
+  plan = Plan(nlohmann::json::array(
+      {{{"op", "append"},
+        {"object", Object(0x0C4, 8, 8, 15)},
+        {"layout_intent", intent}},
+       {{"op", "append"}, {"object", Object(0x0C2, 40, 40, 0)}}}));
+  preview = handlers::StageDungeonRenderObjectPlan(rom_, 0, plan);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  EXPECT_TRUE(preview->pit_mask_warnings.empty());
+  ExpectSourceUnchanged();
+}
+
 TEST_F(DungeonRenderObjectPlanTest, RemoveAndReplaceUseOriginalIndices) {
   auto plan = Plan(nlohmann::json::array(
       {{{"op", "remove"}, {"index", 0}, {"before", Object(5, 10, 3)}},

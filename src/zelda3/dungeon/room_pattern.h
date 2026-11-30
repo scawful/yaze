@@ -4,8 +4,10 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "absl/status/statusor.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/dungeon/wall_composer.h"
@@ -50,6 +52,40 @@ bool CanApproachFurnishings(const FurnishingAccess& access,
                             const std::vector<WallBounds>& goals);
 bool PatternIntersects(WallBounds a, WallBounds b);
 bool InsideWallFloor(const std::vector<WallPoint>& polygon, WallBounds rect);
+
+// A pit mask ($0C2/$0C3) clears BG1 floor that an earlier object in the same
+// list drew. `mask_index`/`floor_index` index `after`; the floor comes first.
+struct PitMaskFloorErasure {
+  int mask_index = -1;
+  int floor_index = -1;
+  WallBounds overlap{0, 0, 0, 0};
+};
+// Mask-after-floor overlaps in `after` (one room's stream-ordered tile
+// objects) that `before` lacks. Pairs compare by object id, position, size and
+// list, so an edit that appends, moves or resizes a mask, or moves a floor
+// ahead of one, reports each floor area it newly erases.
+absl::StatusOr<std::vector<PitMaskFloorErasure>> FindNewPitMaskFloorErasures(
+    const std::vector<RoomObject>& before,
+    const std::vector<RoomObject>& after);
+
+// Floor rectangle of a sunken-pit platform (Tile8 units) and the rim sides
+// left open where it joins other floor. `gaps` are inclusive tile ranges
+// along a closed side (x for north/south, y for east/west) with no rim.
+struct PitPlatformSpec {
+  enum Side { kNorth = 0, kSouth = 1, kWest = 2, kEast = 3 };
+  int x = 0, y = 0, width = 0, height = 0;
+  std::array<bool, 4> open{};
+  std::array<std::vector<std::pair<int, int>>, 4> gaps;
+  int list = 0;
+  int floor_id = 0x0C4;
+};
+// Vanilla $2A / Oracle $C6 platform recipe: `floor_id` tiled into <=16x16
+// 4x4-block objects, then one sized rim per closed side, one tile outside
+// the floor: $029 above and $02A below (width size+3, runs of 3..18, corners
+// included when the adjoining side is closed), $06B left and $06A right
+// (height size+1, runs of 1..16). Width and height must be multiples of 4.
+absl::StatusOr<std::vector<RoomObject>> BuildPitPlatformObjects(
+    const PitPlatformSpec& spec);
 
 // Build native 4x4 super-square patches inside a closed orthogonal outline. Leave
 // occupied cells and border fragments smaller than a native stamp alone.

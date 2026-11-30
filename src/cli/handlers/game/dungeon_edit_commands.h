@@ -64,6 +64,40 @@ absl::Status CheckReopenedRoomObjects(const std::vector<uint8_t>& image,
 absl::Status CheckReopenedRoomChests(const std::vector<uint8_t>& image,
                                      int room_id, const zelda3::Room& expected);
 
+// Emits one sunken-pit platform as object-plan append edits (no ROM needed):
+// a 4x4-block floor plus sized rims, with open sides and rim gaps where the
+// platform joins other floor.
+class DungeonPitPlatformCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-pit-platform"; }
+  std::string GetUsage() const override {
+    return "dungeon-pit-platform --x <int> --y <int> --width <int> "
+           "--height <int> [--open <north,south,west,east>] "
+           "[--gap <side:begin-end>[,...]] [--list <0-2>] "
+           "[--floor-id <hex>] [--format <json|text>]";
+  }
+  Descriptor Describe() const override {
+    auto descriptor = resources::CommandHandler::Describe();
+    descriptor.summary =
+        "Emit a pit platform (floor + rims) as object-plan append edits";
+    descriptor.entries = {
+        {"x/y", "Floor top-left in Tile8 units", ""},
+        {"width/height", "Floor size in Tile8 units, multiples of 4", ""},
+        {"open", "Sides with no rim, where the platform meets other floor", ""},
+        {"gap",
+         "Tile ranges with no rim on a closed side, e.g. south:30-33 "
+         "(x for north/south, y for west/east)",
+         ""},
+        {"list", "Object list (layer) for every object; default 0", ""},
+        {"floor-id", "Floor object; default 0x0C4", ""}};
+    return descriptor;
+  }
+  bool RequiresRom() const override { return false; }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 // Applies the same guarded single-room plan as dungeon-render. Dry-run is
 // default; --write uses one normal transaction, required backup and reopen.
 class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {

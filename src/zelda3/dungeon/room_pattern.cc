@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string_view>
+#include <tuple>
 
 #include "absl/strings/str_format.h"
 #include "util/macro.h"
@@ -449,5 +451,179 @@ std::vector<WallPiece> FillWallFloor(const WallOutline& outline,
                         {left + 4 * i, top + 4 * j, 4 * w, 4 * h}});
     }
   return result;
+}
+}  // namespace yaze::zelda3
+
+namespace yaze::zelda3 {
+namespace {
+using PitObjectKey = std::tuple<int, int, int, int, int>;
+PitObjectKey PitKey(const RoomObject& o) {
+  return {o.id_, o.x(), o.y(), o.size(), o.GetLayerValue()};
+}
+bool IsPitMask(const RoomObject& o) {
+  return !o.is_expanded_ && (o.id_ == 0xC2 || o.id_ == 0xC3);
+}
+WallBounds Intersection(WallBounds a, WallBounds b) {
+  const int x0 = std::max(a.x, b.x), y0 = std::max(a.y, b.y);
+  const int x1 = std::min(a.x + a.width, b.x + b.width);
+  const int y1 = std::min(a.y + a.height, b.y + b.height);
+  return {x0, y0, x1 - x0, y1 - y0};
+}
+// Overlapping (floor, mask) key pairs with the floor earlier in its list.
+absl::StatusOr<std::vector<PitMaskFloorErasure>> MaskFloorPairs(
+    const std::vector<RoomObject>& objects) {
+  std::vector<PitMaskFloorErasure> pairs;
+  std::vector<std::optional<WallBounds>> bounds(objects.size());
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (!IsPitMask(objects[i]) && !IsLayoutFloor(objects[i]))
+      continue;
+    ASSIGN_OR_RETURN(auto described, DescribePatternObject(objects[i], false));
+    bounds[i] = described.bounds;
+  }
+  for (size_t m = 0; m < objects.size(); ++m) {
+    if (!IsPitMask(objects[m]))
+      continue;
+    for (size_t f = 0; f < m; ++f) {
+      if (!bounds[f] || IsPitMask(objects[f]) ||
+          objects[f].GetLayerValue() != objects[m].GetLayerValue() ||
+          !PatternIntersects(*bounds[f], *bounds[m]))
+        continue;
+      pairs.push_back({static_cast<int>(m), static_cast<int>(f),
+                       Intersection(*bounds[f], *bounds[m])});
+    }
+  }
+  return pairs;
+}
+}  // namespace
+
+absl::StatusOr<std::vector<PitMaskFloorErasure>> FindNewPitMaskFloorErasures(
+    const std::vector<RoomObject>& before,
+    const std::vector<RoomObject>& after) {
+  ASSIGN_OR_RETURN(const auto old_pairs, MaskFloorPairs(before));
+  std::map<std::pair<PitObjectKey, PitObjectKey>, int> existing;
+  for (const auto& pair : old_pairs)
+    ++existing[{PitKey(before[pair.floor_index]),
+                PitKey(before[pair.mask_index])}];
+  ASSIGN_OR_RETURN(auto pairs, MaskFloorPairs(after));
+  std::vector<PitMaskFloorErasure> added;
+  for (const auto& pair : pairs) {
+    auto it = existing.find(
+        {PitKey(after[pair.floor_index]), PitKey(after[pair.mask_index])});
+    if (it != existing.end() && it->second > 0) {
+      --it->second;
+      continue;
+    }
+    added.push_back(pair);
+  }
+  return added;
+}
+
+absl::StatusOr<std::vector<RoomObject>> BuildPitPlatformObjects(
+    const PitPlatformSpec& spec) {
+  using Side = PitPlatformSpec::Side;
+  if (spec.width < 4 || spec.height < 4 || spec.width % 4 != 0 ||
+      spec.height % 4 != 0)
+    return absl::InvalidArgumentError(
+        "Pit platform width and height must be positive multiples of 4");
+  if (spec.list < 0 || spec.list > 2 || spec.floor_id < 0 ||
+      spec.floor_id > 0xF7)
+    return absl::InvalidArgumentError("Pit platform list or floor id invalid");
+  const int left = spec.x - 1, right = spec.x + spec.width;
+  const int top = spec.y - 1, bottom = spec.y + spec.height;
+  auto closed = [&](Side side) {
+    return !spec.open[side];
+  };
+  // Rims sit one tile outside the floor; only closed sides need that room.
+  const int min_x = closed(Side::kWest) ? left : spec.x;
+  const int max_x = closed(Side::kEast) ? right : right - 1;
+  const int min_y = closed(Side::kNorth) ? top : spec.y;
+  const int max_y = closed(Side::kSouth) ? bottom : bottom - 1;
+  if (min_x < 0 || min_y < 0 || max_x > 63 || max_y > 63)
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Pit platform with its rims spans Tile8 (%d,%d)-(%d,%d), outside "
+        "0..63",
+        min_x, min_y, max_x, max_y));
+
+  std::vector<RoomObject> objects;
+  for (int yy = spec.y; yy < bottom; yy += 16) {
+    const int h = std::min(16, bottom - yy);
+    for (int xx = spec.x; xx < right; xx += 16) {
+      const int w = std::min(16, right - xx);
+      objects.emplace_back(spec.floor_id, xx, yy,
+                           ((w / 4 - 1) << 2) | (h / 4 - 1), spec.list);
+    }
+  }
+
+  // Inclusive [begin, end] runs of `first..last` minus the side's gaps.
+  auto runs =
+      [&](Side side, int first,
+          int last) -> absl::StatusOr<std::vector<std::pair<int, int>>> {
+    std::vector<bool> rim(64, false);
+    for (int t = first; t <= last; ++t)
+      rim[t] = true;
+    for (const auto& [begin, end] : spec.gaps[side]) {
+      if (begin > end || begin < first || end > last)
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Pit platform gap %d-%d is outside its side's rim %d-%d", begin,
+            end, first, last));
+      for (int t = begin; t <= end; ++t)
+        rim[t] = false;
+    }
+    std::vector<std::pair<int, int>> out;
+    for (int t = first; t <= last;) {
+      if (!rim[t]) {
+        ++t;
+        continue;
+      }
+      int end = t;
+      while (end + 1 <= last && rim[end + 1])
+        ++end;
+      out.push_back({t, end});
+      t = end + 1;
+    }
+    return out;
+  };
+  auto horizontal = [&](Side side, int id, int row) -> absl::Status {
+    if (!closed(side))
+      return absl::OkStatus();
+    ASSIGN_OR_RETURN(const auto spans,
+                     runs(side, closed(Side::kWest) ? left : spec.x,
+                          closed(Side::kEast) ? right : right - 1));
+    for (auto [begin, end] : spans) {
+      int remaining = end - begin + 1;
+      if (remaining < 3)
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Pit platform rim run %d-%d at row %d is shorter than the "
+            "3-tile minimum of $%03X",
+            begin, end, row, id));
+      while (remaining > 0) {
+        // Keep every piece in 3..18 tiles: never leave a 1-2 tile tail.
+        int n = std::min(18, remaining);
+        if (remaining - n > 0 && remaining - n < 3)
+          n = remaining - 3;
+        objects.emplace_back(id, begin, row, n - 3, spec.list);
+        begin += n;
+        remaining -= n;
+      }
+    }
+    return absl::OkStatus();
+  };
+  auto vertical = [&](Side side, int id, int column) -> absl::Status {
+    if (!closed(side))
+      return absl::OkStatus();
+    ASSIGN_OR_RETURN(const auto spans, runs(side, spec.y, bottom - 1));
+    for (auto [begin, end] : spans) {
+      for (int at = begin; at <= end; at += 16) {
+        const int n = std::min(16, end - at + 1);
+        objects.emplace_back(id, column, at, n - 1, spec.list);
+      }
+    }
+    return absl::OkStatus();
+  };
+  RETURN_IF_ERROR(horizontal(Side::kNorth, 0x029, top));
+  RETURN_IF_ERROR(horizontal(Side::kSouth, 0x02A, bottom));
+  RETURN_IF_ERROR(vertical(Side::kWest, 0x06B, left));
+  RETURN_IF_ERROR(vertical(Side::kEast, 0x06A, right));
+  return objects;
 }
 }  // namespace yaze::zelda3

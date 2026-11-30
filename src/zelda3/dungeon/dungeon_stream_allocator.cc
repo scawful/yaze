@@ -21,6 +21,7 @@
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room.h"
 
@@ -1229,7 +1230,8 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
 
   const uint32_t pointer_width =
       PointerWidth(inventory.layout.pointer_encoding);
-  std::map<uint32_t, std::vector<size_t>> valid_by_start;
+  // Stream start -> (room ID, logical end) for every parsed stream.
+  std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> valid_by_start;
   std::vector<DungeonStreamPcRange> occupied;
   const std::span<const uint8_t> bytes(rom.data(), rom.size());
   const bool expanded_records = RomHasExpandedObjectTable(bytes);
@@ -1291,9 +1293,126 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     record.encoded_stream.assign(bytes.begin() + record.data_pc,
                                  bytes.begin() + record.logical_end_pc);
     inventory.streams.push_back(record);
-    const size_t index = inventory.streams.size() - 1;
-    valid_by_start[record.data_pc].push_back(index);
+    valid_by_start[record.data_pc].push_back(
+        {record.room_id, record.logical_end_pc});
     occupied.push_back({record.data_pc, record.logical_end_pc});
+  }
+
+  // Reserved rooms (see DungeonStreamInventory::reserved_streams). Only
+  // their occupancy matters, so a stream outside the declared data ranges is
+  // parsed to its bank end. A reserved pointer into allocation space that
+  // does not parse would make that space unsafe to allocate. The OOSR split
+  // pointer tables are occupied too: the sprite ones sit inside bank $09's
+  // sprite data.
+  const bool reserves_rooms =
+      (inventory.layout.kind == DungeonStreamKind::kObject &&
+       inventory.layout.pointer_encoding == DungeonPointerEncoding::kLong24) ||
+      (inventory.layout.kind == DungeonStreamKind::kSprite &&
+       inventory.layout.pointer_encoding ==
+           DungeonPointerEncoding::kFixedBank16);
+  if (reserves_rooms) {
+    struct ReservedSlot {
+      uint32_t room_id = 0;
+      uint32_t table_index = 0;
+      DungeonStreamLayout table;
+    };
+    std::vector<ReservedSlot> reserved_slots;
+    const auto rooms = ResolveDungeonRoomLayout(bytes);
+    if (inventory.layout.kind == DungeonStreamKind::kObject) {
+      const int contiguous = ResolveContiguousRoomCount(bytes);
+      for (uint32_t room_id = inventory.layout.pointer_count;
+           room_id < static_cast<uint32_t>(contiguous); ++room_id) {
+        reserved_slots.push_back({room_id, room_id, inventory.layout});
+      }
+      if (rooms.ok() && rooms->has_v2_tables()) {
+        DungeonStreamLayout v2_table = inventory.layout;
+        v2_table.pointer_table_pc = rooms->v2_object_pointer_pc;
+        for (int room_id = kOosrV2RoomBase; room_id < rooms->room_count;
+             ++room_id) {
+          reserved_slots.push_back(
+              {static_cast<uint32_t>(room_id),
+               static_cast<uint32_t>(room_id - kOosrV2RoomBase), v2_table});
+        }
+        for (uint32_t table_pc :
+             {rooms->v2_header_pointer_pc, rooms->v2_object_pointer_pc,
+              rooms->v2_door_pointer_pc}) {
+          const uint32_t width =
+              table_pc == rooms->v2_header_pointer_pc ? 2u : 3u;
+          occupied.push_back(
+              {table_pc, table_pc + width * static_cast<uint32_t>(
+                                                kOosrV2ExtraRoomCount)});
+        }
+      }
+    } else if (rooms.ok()) {
+      // Rooms 0x128.. resolve through the v1 or v2 split sprite tables.
+      for (int room_id = static_cast<int>(inventory.layout.pointer_count);
+           room_id < rooms->room_count; ++room_id) {
+        auto slot = ResolveRoomSpritePointerSlot(
+            bytes, static_cast<int>(inventory.layout.pointer_table_pc),
+            room_id);
+        if (!slot.ok()) {
+          continue;
+        }
+        DungeonStreamLayout table = inventory.layout;
+        table.pointer_table_pc = slot->slot_pc;
+        table.pointer_bank = slot->bank;
+        reserved_slots.push_back({static_cast<uint32_t>(room_id), 0, table});
+      }
+      if (rooms->extra_room_count() > 0) {
+        occupied.push_back(
+            {rooms->extended_sprite_pointer_pc,
+             rooms->extended_sprite_pointer_pc +
+                 static_cast<uint32_t>(rooms->extra_room_count()) * 2u});
+      }
+      if (rooms->has_v2_tables()) {
+        occupied.push_back(
+            {rooms->v2_sprite_pointer_pc,
+             rooms->v2_sprite_pointer_pc +
+                 static_cast<uint32_t>(kOosrV2ExtraRoomCount) * 2u});
+      }
+    }
+    for (const auto& [room_id, table_index, table] : reserved_slots) {
+      DungeonStreamRecord record;
+      record.room_id = room_id;
+      record.pointer_slot_pc =
+          table.pointer_table_pc +
+          table_index * PointerWidth(table.pointer_encoding);
+      auto pointer = DecodePointer(rom, table, table_index);
+      if (!pointer.ok()) {
+        continue;
+      }
+      record.data_pc = *pointer;
+      const auto* data_range =
+          FindContainingRange(inventory.layout.data_ranges, record.data_pc);
+      const uint32_t bank_end =
+          ((record.data_pc / kLoRomBankSize) + 1) * kLoRomBankSize;
+      const uint32_t parse_limit =
+          std::min(data_range != nullptr ? data_range->end : bank_end,
+                   std::min(bank_end, static_cast<uint32_t>(rom.size())));
+      auto logical_end =
+          ParseStream(bytes, inventory.layout.kind, record.data_pc, parse_limit,
+                      expanded_records);
+      if (!logical_end.ok()) {
+        if (FindContainingRange(inventory.layout.allocation_ranges,
+                                record.data_pc) != nullptr) {
+          inventory.issues.push_back(
+              {DungeonStreamIssueCode::kMalformedStream, room_id,
+               record.data_pc,
+               absl::StrCat("Reserved room stream inside allocation space is "
+                            "malformed: ",
+                            logical_end.status().message())});
+        }
+        continue;
+      }
+      record.logical_end_pc = *logical_end;
+      record.valid = true;
+      record.encoded_stream.assign(bytes.begin() + record.data_pc,
+                                   bytes.begin() + record.logical_end_pc);
+      valid_by_start[record.data_pc].push_back(
+          {record.room_id, record.logical_end_pc});
+      occupied.push_back({record.data_pc, record.logical_end_pc});
+      inventory.reserved_streams.push_back(std::move(record));
+    }
   }
 
   struct UniqueStream {
@@ -1303,12 +1422,12 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
   };
   std::vector<UniqueStream> unique;
   unique.reserve(valid_by_start.size());
-  for (const auto& [start, indices] : valid_by_start) {
+  for (const auto& [start, owners] : valid_by_start) {
     UniqueStream stream;
     stream.begin = start;
-    stream.end = inventory.streams[indices.front()].logical_end_pc;
-    for (size_t index : indices) {
-      stream.room_ids.push_back(inventory.streams[index].room_id);
+    stream.end = owners.front().second;
+    for (const auto& [room_id, end] : owners) {
+      stream.room_ids.push_back(room_id);
     }
     if (stream.room_ids.size() > 1) {
       inventory.aliases.push_back({start, stream.room_ids});
