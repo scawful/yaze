@@ -142,6 +142,9 @@ class DungeonObjectInteraction {
 
   // State management
   void SetCurrentRoom(DungeonRoomStore* rooms, int room_id);
+  bool IsBoundTo(const DungeonRoomStore* rooms) const {
+    return rooms_ != nullptr && rooms_ == rooms;
+  }
   void SetPreviewObject(const zelda3::RoomObject& object, bool loaded);
   using PlacementPolicy = TileObjectHandler::PlacementPolicy;
   void SetPlacementPolicy(PlacementPolicy policy) {
