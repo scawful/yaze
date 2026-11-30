@@ -3903,6 +3903,169 @@ TEST(OverworldSetMosaicCommandTest, WriteRefusesExistingOutput) {
   EXPECT_EQ(text, "keep");
 }
 
+nlohmann::json RunGfxSlotJson(const std::vector<std::string>& args, Rom* rom,
+                              absl::Status* status) {
+  handlers::OverworldSetGfxSlotCommandHandler handler;
+  std::string output;
+  auto all = args;
+  all.push_back("--format=json");
+  *status = handler.Run(all, rom, &output);
+  auto json = nlohmann::json::parse(output, nullptr, false);
+  return json;
+}
+
+std::vector<uint8_t> ReadAll(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+}
+
+constexpr size_t kGfxPoolPc = 0x140480;
+constexpr size_t kDescriptorBegin = 0x147000;
+constexpr size_t kDescriptorEnd = 0x147000 + 1024;
+
+// Map $22 slot 5: directory entry 6 and the legacy pool row both get the
+// sheet; the pool's other bytes (slot 4 differs on purpose) stay; only the two
+// slot bytes and descriptor CRC fields change; CRCs stay valid.
+TEST(OverworldSetGfxSlotCommandTest, WriteMainMapSetsBothTablesOnlySlot) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.UpgradeToRevision4();
+  fixture.AddPageTile16();
+  const size_t dir_row = fixture.Entry(6).pc_address + 0x22 * 8;
+  const size_t pool_row = kGfxPoolPc + 0x22 * 8;
+  fixture.bytes[dir_row + 4] = 0x64;
+  fixture.bytes[dir_row + 5] = 0x2E;
+  fixture.Seal();
+  fixture.bytes[pool_row + 4] = 0xF6;
+  fixture.bytes[pool_row + 5] = 0x2E;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("gfx_slot_main", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  absl::Status status;
+  const auto json = RunGfxSlotJson(
+      {"--map=22", "--slot=5", "--sheet=54", "--output=" + out.string(),
+       "--allow-lyra-layout-writes", "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Gfx Slot Write"];
+  EXPECT_EQ(body["status"], "written");
+  EXPECT_EQ(body["before"], "0x2E");
+  EXPECT_EQ(body["after"], "0x54");
+  EXPECT_EQ(body["pool_slot"], true);
+  EXPECT_EQ(body["pool_before"], "0x2E");
+  EXPECT_EQ(body["pool_after"], "0x54");
+  EXPECT_EQ(body["game_reads_pc"], absl::StrFormat("0x%06X", pool_row + 5));
+  EXPECT_EQ(rom.vector(), before);
+
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), before.size());
+  EXPECT_EQ(written[dir_row + 5], 0x54);
+  EXPECT_EQ(written[pool_row + 5], 0x54);
+  EXPECT_EQ(written[dir_row + 4], 0x64);
+  EXPECT_EQ(written[pool_row + 4], 0xF6);
+  int outside_descriptor = 0;
+  for (size_t pc = 0; pc < before.size(); ++pc) {
+    if (written[pc] == before[pc])
+      continue;
+    if (pc >= kDescriptorBegin && pc < kDescriptorEnd)
+      continue;
+    ++outside_descriptor;
+    EXPECT_TRUE(pc == dir_row + 5 || pc == pool_row + 5)
+        << absl::StrFormat("unexpected change at 0x%06X", pc);
+  }
+  EXPECT_EQ(outside_descriptor, 2);
+  const auto sealed = rom::InspectLyraLayout(written.data(), written.size());
+  ASSERT_EQ(sealed.presence, rom::LyraLayoutPresence::kValid) << sealed.error;
+  EXPECT_FALSE(sealed.has_stale_crcs());
+}
+
+// Tail maps $A0-$BF have no legacy pool row; the pool range stays untouched.
+TEST(OverworldSetGfxSlotCommandTest, WriteTailMapTouchesDirectoryOnly) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const size_t dir_at = fixture.Entry(6).pc_address + 0xB0 * 8 + 2;
+  const auto out = test::UniqueTempPath("gfx_slot_tail", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  absl::Status status;
+  const auto json = RunGfxSlotJson(
+      {"--map=B0", "--slot=2", "--sheet=0x41", "--output=" + out.string(),
+       "--allow-lyra-layout-writes", "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Gfx Slot Write"];
+  EXPECT_EQ(body["pool_slot"], false);
+  EXPECT_FALSE(body.contains("pool_pc"));
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), before.size());
+  EXPECT_EQ(written[dir_at], 0x41);
+  for (size_t pc = kGfxPoolPc; pc < kGfxPoolPc + 160 * 8; ++pc) {
+    EXPECT_EQ(written[pc], before[pc]) << "pool altered at " << pc;
+  }
+  for (size_t pc = 0; pc < before.size(); ++pc) {
+    if (written[pc] == before[pc] || pc == dir_at ||
+        (pc >= kDescriptorBegin && pc < kDescriptorEnd))
+      continue;
+    ADD_FAILURE() << absl::StrFormat("unexpected change at 0x%06X", pc);
+  }
+  EXPECT_FALSE(
+      rom::InspectLyraLayout(written.data(), written.size()).has_stale_crcs());
+}
+
+TEST(OverworldSetGfxSlotCommandTest, DryRunReportsAndWritesNothing) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("gfx_slot_dry", ".sfc");
+  absl::Status status;
+  const auto json =
+      RunGfxSlotJson({"--map=22", "--slot=5", "--sheet=54",
+                      "--output=" + out.string(), "--allow-lyra-layout-writes"},
+                     &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Gfx Slot Write"];
+  EXPECT_EQ(body["status"], "dry-run");
+  EXPECT_EQ(body["write"], false);
+  EXPECT_EQ(body["after"], "0x54");
+  EXPECT_EQ(rom.vector(), before);
+  std::error_code ec;
+  EXPECT_FALSE(std::filesystem::exists(out, ec));
+}
+
+TEST(OverworldSetGfxSlotCommandTest, RefusesOutOfRangeInput) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("gfx_slot_bad", ".sfc");
+  const std::vector<std::vector<std::string>> bad = {
+      {"--map=22", "--slot=8", "--sheet=54"},
+      {"--map=22", "--slot=-1", "--sheet=54"},
+      {"--map=22", "--slot=x", "--sheet=54"},
+      {"--map=C0", "--slot=5", "--sheet=54"},
+      {"--map=22", "--slot=5", "--sheet=100"},
+  };
+  for (auto args : bad) {
+    args.push_back("--output=" + out.string());
+    args.push_back("--allow-lyra-layout-writes");
+    args.push_back("--write");
+    absl::Status status;
+    RunGfxSlotJson(args, &rom, &status);
+    EXPECT_TRUE(absl::IsInvalidArgument(status))
+        << absl::StrJoin(args, " ") << " -> " << status;
+  }
+  EXPECT_EQ(rom.vector(), before);
+  std::error_code ec;
+  EXPECT_FALSE(std::filesystem::exists(out, ec));
+}
+
 TEST_F(OverworldTileRomTest, DefineAutoAllocatesTheIdsRefsFreeReports) {
   handlers::OverworldTile16RefsCommandHandler refs;
   auto free_json = RunJson(refs, {"--free"}, &rom_);
