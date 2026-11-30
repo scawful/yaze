@@ -12,6 +12,7 @@
 #include "rom/snes.h"
 #include "rom/write_fence.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 
 namespace yaze::zelda3::test {
@@ -827,6 +828,110 @@ TEST_F(DungeonStreamAllocatorTest, VanillaObjectF7StaysThreeBytesWithoutOoso) {
   ASSERT_TRUE(inventory->ok());
   ASSERT_EQ(inventory->streams.size(), 1);
   EXPECT_EQ(inventory->streams.front().encoded_stream, stream);
+}
+
+TEST_F(DungeonStreamAllocatorTest,
+       LegacyObjectTableOnOosrRomReservesRoomsItDoesNotList) {
+  // OOSR v1 descriptor: the runtime table serves rooms 0x000..0x13F, while a
+  // manifest made from the dev ROM lists only the legacy 296.
+  const uint32_t d = kExpandedRoomMetadataPc;
+  WriteBytes(d, {'O', 'O', 'S', 'R', 0x01, 0x00, kMaxOosrV1DungeonRooms & 0xFF,
+                 kMaxOosrV1DungeonRooms >> 8});
+  WriteLong(d + 0x08, kOosrV1SpritePointersSnes);
+  WriteLong(d + 0x0C, kOosrV1MessageIdsSnes);
+  ASSERT_EQ(ResolveContiguousRoomCount(rom_->vector()), kMaxOosrV1DungeonRooms);
+
+  auto layout =
+      ObjectLayout(kNumberOfRooms, {kObjectData, kObjectData + 0x200});
+  layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x140}};
+  const std::vector<uint8_t> empty = {0x00, 0x00, 0xFF, 0xFF,
+                                      0xFF, 0xFF, 0xFF, 0xFF};
+  WriteBytes(kObjectData, empty);
+  WriteBytes(kObjectData + 0x110, empty);
+  for (uint32_t room = 0; room < kMaxOosrV1DungeonRooms; ++room) {
+    SetPointer(layout, room, kObjectData);
+  }
+  // Room 0x12F lives inside allocation space, unseen by the 296-room table.
+  SetPointer(layout, 0x12F, kObjectData + 0x110);
+
+  auto inventory = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  ASSERT_TRUE(inventory->ok());
+  EXPECT_EQ(inventory->streams.size(), static_cast<size_t>(kNumberOfRooms));
+  ASSERT_EQ(inventory->reserved_streams.size(),
+            static_cast<size_t>(kMaxOosrV1DungeonRooms - kNumberOfRooms));
+  EXPECT_EQ(inventory->allocatable_free_intervals,
+            (std::vector<DungeonStreamPcRange>{
+                {kObjectData + 0x100, kObjectData + 0x110},
+                {kObjectData + 0x118, kObjectData + 0x140}}));
+  ASSERT_EQ(inventory->aliases.size(), 1u);
+  EXPECT_EQ(inventory->aliases[0].room_ids.size(),
+            static_cast<size_t>(kMaxOosrV1DungeonRooms - 1));
+  EXPECT_EQ(inventory->aliases[0].room_ids.back(),
+            static_cast<uint32_t>(kMaxOosrV1DungeonRooms - 1));
+
+  // A 26-byte stream for room 0 skips the reserved room's 8 bytes.
+  std::vector<uint8_t> grown = {0x00, 0x00};
+  for (int i = 0; i < 6; ++i) {
+    grown.insert(grown.end(), {0x10, static_cast<uint8_t>(0x10 + 4 * i), 0x00});
+  }
+  grown.insert(grown.end(), {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+  auto plan = PlanDungeonStreamWrites(*inventory, {{0, grown}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->payload_writes[0].address, kObjectData + 0x118);
+  // Reserved rooms are never written.
+  EXPECT_FALSE(PlanDungeonStreamWrites(*inventory, {{0x12F, empty}}).ok());
+}
+
+TEST_F(DungeonStreamAllocatorTest,
+       LegacySpriteTableOnOosrRomReservesSplitTableLists) {
+  const uint32_t d = kExpandedRoomMetadataPc;
+  WriteBytes(d, {'O', 'O', 'S', 'R', 0x01, 0x00, kMaxOosrV1DungeonRooms & 0xFF,
+                 kMaxOosrV1DungeonRooms >> 8});
+  WriteLong(d + 0x08, kOosrV1SpritePointersSnes);
+  WriteLong(d + 0x0C, kOosrV1MessageIdsSnes);
+  const uint32_t split_pc = SnesToPc(kOosrV1SpritePointersSnes);
+
+  // Two ranges skip the live sprite-pointer operand at kRoomsSpritePointer;
+  // the second holds the split table, as bank $09's sprite data does.
+  auto layout = SpriteLayout(kNumberOfRooms, {kSpriteData, 0x04C000});
+  layout.data_ranges.push_back({0x04D000, 0x04F000});
+  layout.allocation_ranges = {{kSpriteData + 0x40, kSpriteData + 0x60}};
+  WriteBytes(kSpriteData, {0x00, 0xFF});
+  WriteBytes(kSpriteData + 0x48, {0x00, 0x11, 0x22, 0x33, 0xFF});
+  for (uint32_t room = 0; room < kNumberOfRooms; ++room) {
+    SetPointer(layout, room, kSpriteData);
+  }
+  // Split-table rooms 0x128..0x13F; room 0x131's list sits in allocation
+  // space where a 296-entry table cannot see it.
+  for (uint32_t room = kNumberOfRooms; room < kMaxOosrV1DungeonRooms; ++room) {
+    const uint32_t target = room == 0x131 ? kSpriteData + 0x48 : kSpriteData;
+    WriteWord(split_pc + (room - kNumberOfRooms) * 2,
+              PcToSnes(target) & 0xFFFF);
+  }
+
+  auto inventory = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  ASSERT_TRUE(inventory->ok());
+  EXPECT_EQ(inventory->reserved_streams.size(),
+            static_cast<size_t>(kMaxOosrV1DungeonRooms - kNumberOfRooms));
+  EXPECT_EQ(inventory->allocatable_free_intervals,
+            (std::vector<DungeonStreamPcRange>{
+                {kSpriteData + 0x40, kSpriteData + 0x48},
+                {kSpriteData + 0x4D, kSpriteData + 0x60}}));
+  // The split pointer table itself is occupied.
+  EXPECT_TRUE(std::any_of(
+      inventory->occupied_intervals.begin(),
+      inventory->occupied_intervals.end(), [&](const auto& range) {
+        return range.begin <= split_pc &&
+               split_pc + (kMaxOosrV1DungeonRooms - kNumberOfRooms) * 2 <=
+                   range.end;
+      }));
+  EXPECT_TRUE(
+      std::none_of(inventory->free_intervals.begin(),
+                   inventory->free_intervals.end(), [&](const auto& range) {
+                     return range.begin <= split_pc && split_pc < range.end;
+                   }));
 }
 
 TEST_F(DungeonStreamAllocatorTest, ObjectDoorPointerTargetsFirstDoorByte) {

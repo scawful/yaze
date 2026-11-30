@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1136,16 +1137,38 @@ struct DoorTypeTarget {
 absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
     Rom* rom, int room_id, int x, int y,
     const StreamSaveManifestContext& manifest_context) {
-  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  // The runtime object and door pointer tables are contiguous through 0x13F.
+  // OOSR v2 rooms 0x140..0x14F use split tables this path does not edit.
+  const int room_count = zelda3::ResolveContiguousRoomCount(rom->vector());
   if (manifest_context.allocator_layout.pointer_encoding !=
       zelda3::DungeonPointerEncoding::kLong24) {
     return absl::FailedPreconditionError(
         "Dungeon object manifest pointer encoding must be long24");
   }
-  if (manifest_context.allocator_layout.pointer_count != room_count) {
+  if (room_id >= room_count) {
     return absl::FailedPreconditionError(absl::StrFormat(
-        "Dungeon object manifest pointer_count must equal %d rooms",
-        room_count));
+        "Room 0x%03X uses the OOSR v2 split door tables; door edits cover "
+        "rooms 0x000-0x%03X",
+        room_id, room_count - 1));
+  }
+  // A manifest made from the editable dev ROM declares the legacy 296-room
+  // table; the patched ROM's table also serves OOSR rooms 0x128..0x13F. The
+  // inventory reads those rooms as reserved, so either size is complete.
+  const uint32_t declared = manifest_context.allocator_layout.pointer_count;
+  if (declared != static_cast<uint32_t>(room_count) &&
+      declared != static_cast<uint32_t>(zelda3::kLegacyDungeonRoomCount)) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Dungeon object manifest pointer_count must equal %s rooms (got %u)",
+        room_count == zelda3::kLegacyDungeonRoomCount
+            ? absl::StrFormat("%d", room_count)
+            : absl::StrFormat("%d or %d", zelda3::kLegacyDungeonRoomCount,
+                              room_count),
+        declared));
+  }
+  if (static_cast<uint32_t>(room_id) >= declared) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Room 0x%03X is outside the manifest's %u-room object table", room_id,
+        declared));
   }
 
   uint32_t runtime_pointer_table_snes = 0;
@@ -1199,7 +1222,10 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
           overlap.intersection.begin, overlap.intersection.end));
     }
   }
-  for (const auto& other_stream : inventory.streams) {
+  std::vector<zelda3::DungeonStreamRecord> other_streams = inventory.streams;
+  other_streams.insert(other_streams.end(), inventory.reserved_streams.begin(),
+                       inventory.reserved_streams.end());
+  for (const auto& other_stream : other_streams) {
     if (other_stream.room_id == static_cast<uint32_t>(room_id)) {
       continue;
     }
@@ -1694,6 +1720,78 @@ LiftablePairing PairLiftables(Rom* rom, int room_id,
   return pairing;
 }
 
+// The runtime pot table covers rooms 0x000..0x13F on OOSR ROMs. A manifest
+// made from the dev ROM declares the legacy 296 entries. Rows past the
+// manifest hold the shared $FFFE bank-end sentinel or a live list the
+// manifest does not cover. Live lists are returned as reserved [begin, end)
+// ranges: an in-place edit must not touch them, and an allocating edit
+// (allow_uncovered_live_lists = false) is refused, because the manifest's
+// allocation space could cover them.
+struct UncoveredPotList {
+  int room_id = 0;
+  uint32_t begin = 0;
+  uint32_t end = 0;
+};
+
+absl::StatusOr<std::vector<UncoveredPotList>> CheckPotItemManifestCoversTable(
+    const Rom& rom, const zelda3::DungeonStreamLayout& layout, int room_id,
+    bool allow_uncovered_live_lists) {
+  const int runtime = zelda3::ResolveContiguousRoomCount(rom.vector());
+  const uint32_t declared = layout.pointer_count;
+  const bool legacy = declared == static_cast<uint32_t>(zelda3::kNumberOfRooms);
+  if (declared != static_cast<uint32_t>(runtime) && !legacy) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Dungeon pot-item manifest pointer_count must equal %s rooms (got %u)",
+        runtime == zelda3::kNumberOfRooms
+            ? absl::StrFormat("%d", runtime)
+            : absl::StrFormat("%d or %d", zelda3::kNumberOfRooms, runtime),
+        declared));
+  }
+  if (room_id < 0 || static_cast<uint32_t>(room_id) >= declared) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Room 0x%03X is outside the manifest's %u-room pot-item table", room_id,
+        declared));
+  }
+  std::vector<UncoveredPotList> uncovered;
+  for (int id = static_cast<int>(declared); id < runtime; ++id) {
+    ASSIGN_OR_RETURN(const uint16_t word,
+                     rom.ReadWord(zelda3::kRoomItemsPointers + 2 * id));
+    if (word == 0xFFFE) {
+      continue;
+    }
+    if (!allow_uncovered_live_lists) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Pot-item table room 0x%03X has a live list (pointer 0x%04X) the "
+          "manifest does not cover; an allocating edit could overwrite it",
+          id, word));
+    }
+    if (word < 0x8000) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Pot-item table room 0x%03X has an invalid pointer 0x%04X", id,
+          word));
+    }
+    const uint32_t begin =
+        SnesToPc((static_cast<uint32_t>(layout.pointer_bank) << 16) | word);
+    const uint32_t bank_end = (begin / 0x8000 + 1) * 0x8000;
+    uint32_t pc = begin;
+    while (true) {
+      if (pc + 2 > bank_end || pc + 2 > rom.size()) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Pot-item list for uncovered room 0x%03X at PC 0x%06X has no "
+            "terminator",
+            id, begin));
+      }
+      ASSIGN_OR_RETURN(const uint16_t position, rom.ReadWord(pc));
+      if (position == 0xFFFF) {
+        break;
+      }
+      pc += 3;
+    }
+    uncovered.push_back({id, begin, pc + 2});
+  }
+  return uncovered;
+}
+
 struct PotItemTarget {
   PotItemEntryView entry;
   uint32_t pointer_slot_pc = 0;
@@ -1704,12 +1802,10 @@ struct PotItemTarget {
 absl::StatusOr<PotItemTarget> ResolvePotItemTarget(
     Rom* rom, int room_id, int index,
     const PotItemManifestContext& manifest_context) {
-  const int room_count = zelda3::ResolveRoomCount(rom->vector());
-  if (manifest_context.layout.pointer_count != room_count) {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Dungeon pot-item manifest pointer_count must equal %d rooms",
-        room_count));
-  }
+  std::vector<UncoveredPotList> uncovered;
+  ASSIGN_OR_RETURN(uncovered, CheckPotItemManifestCoversTable(
+                                  *rom, manifest_context.layout, room_id,
+                                  /*allow_uncovered_live_lists=*/true));
 
   zelda3::DungeonStreamInventory inventory;
   ASSIGN_OR_RETURN(inventory, zelda3::InventoryDungeonStreams(
@@ -1742,6 +1838,16 @@ absl::StatusOr<PotItemTarget> ResolvePotItemTarget(
       return absl::FailedPreconditionError(absl::StrFormat(
           "Selected pot-item stream overlaps PC range [0x%06X, 0x%06X)",
           overlap.intersection.begin, overlap.intersection.end));
+    }
+  }
+  for (const auto& list : uncovered) {
+    if (list.begin < stream.logical_end_pc && stream.data_pc < list.end) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Selected pot-item stream [0x%06X, 0x%06X) overlaps the live list "
+          "of room 0x%03X [0x%06X, 0x%06X), which the manifest does not "
+          "cover",
+          stream.data_pc, stream.logical_end_pc, list.room_id, list.begin,
+          list.end));
     }
   }
   for (const auto& other_stream : inventory.streams) {
@@ -1828,12 +1934,10 @@ absl::StatusOr<AppendPotItemContext> PrepareAppendPotItemContext(
   AppendPotItemContext context;
   ASSIGN_OR_RETURN(context.manifest_context,
                    LoadPotItemManifestContext(parser));
-  const int room_count = zelda3::ResolveRoomCount(rom->vector());
-  if (context.manifest_context.layout.pointer_count != room_count) {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Dungeon pot-item manifest pointer_count must equal %d rooms",
-        room_count));
-  }
+  RETURN_IF_ERROR(CheckPotItemManifestCoversTable(
+                      *rom, context.manifest_context.layout, room_id,
+                      /*allow_uncovered_live_lists=*/false)
+                      .status());
   ASSIGN_OR_RETURN(
       context.inventory,
       zelda3::InventoryDungeonStreams(*rom, context.manifest_context.layout));
@@ -2324,6 +2428,7 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
   formatter.AddField("edit_count", staged.edit_count);
   formatter.AddField("objects_before", staged.objects_before);
   formatter.AddField("objects_after", staged.objects_after);
+  AddPitMaskWarnings(staged.pit_mask_warnings, formatter);
   formatter.AddField("rom_file_written", false);
   if (do_write) {
     // Recheck the clean file preimage after planning, immediately before Save.
@@ -2368,6 +2473,91 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
   if (do_write) {
     formatter.AddField("rom_file_written", true);
   }
+  return absl::OkStatus();
+}
+
+// ---------------------------------------------------------------------------
+// dungeon-pit-platform
+// ---------------------------------------------------------------------------
+
+absl::Status DungeonPitPlatformCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  return parser.RequireArgs({"x", "y", "width", "height"});
+}
+
+absl::Status DungeonPitPlatformCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  using Side = zelda3::PitPlatformSpec::Side;
+  zelda3::PitPlatformSpec spec;
+  ASSIGN_OR_RETURN(spec.x, parser.GetInt("x"));
+  ASSIGN_OR_RETURN(spec.y, parser.GetInt("y"));
+  ASSIGN_OR_RETURN(spec.width, parser.GetInt("width"));
+  ASSIGN_OR_RETURN(spec.height, parser.GetInt("height"));
+  ASSIGN_OR_RETURN(spec.list, GetOptionalInt(parser, "list", 0));
+  if (const auto floor_id = parser.GetString("floor-id")) {
+    if (!ParseHexString(*floor_id, &spec.floor_id)) {
+      return absl::InvalidArgumentError("--floor-id must be hex");
+    }
+  }
+  const auto side_of = [](std::string_view name) -> absl::StatusOr<Side> {
+    if (name == "north")
+      return Side::kNorth;
+    if (name == "south")
+      return Side::kSouth;
+    if (name == "west")
+      return Side::kWest;
+    if (name == "east")
+      return Side::kEast;
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Unknown side '%s' (use north, south, west or east)", name));
+  };
+  if (const auto open = parser.GetString("open")) {
+    for (absl::string_view name :
+         absl::StrSplit(*open, ',', absl::SkipEmpty())) {
+      ASSIGN_OR_RETURN(const Side side, side_of(std::string(name)));
+      spec.open[side] = true;
+    }
+  }
+  if (const auto gaps = parser.GetString("gap")) {
+    for (absl::string_view gap :
+         absl::StrSplit(*gaps, ',', absl::SkipEmpty())) {
+      const std::vector<std::string> parts = absl::StrSplit(gap, ':');
+      std::vector<std::string> range;
+      if (parts.size() == 2) {
+        range = absl::StrSplit(parts[1], '-');
+      }
+      int begin = 0;
+      int end = 0;
+      if (range.size() != 2 || !absl::SimpleAtoi(range[0], &begin) ||
+          !absl::SimpleAtoi(range[1], &end)) {
+        return absl::InvalidArgumentError(
+            "--gap entries must be <side>:<begin>-<end>, e.g. south:30-33");
+      }
+      ASSIGN_OR_RETURN(const Side side, side_of(parts[0]));
+      spec.gaps[side].push_back({begin, end});
+    }
+  }
+  ASSIGN_OR_RETURN(const auto objects, zelda3::BuildPitPlatformObjects(spec));
+  int floors = 0;
+  formatter.BeginArray("edits");
+  for (const auto& object : objects) {
+    floors += object.id_ == spec.floor_id ? 1 : 0;
+    formatter.BeginObject();
+    formatter.AddField("op", "append");
+    formatter.BeginObject("object");
+    formatter.AddField("id", object.id_);
+    formatter.AddField("x", object.x());
+    formatter.AddField("y", object.y());
+    formatter.AddField("size", object.size());
+    formatter.AddField("list", object.GetLayerValue());
+    formatter.EndObject();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+  formatter.AddField("floor_objects", floors);
+  formatter.AddField("rim_objects", static_cast<int>(objects.size()) - floors);
   return absl::OkStatus();
 }
 

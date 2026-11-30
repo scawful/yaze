@@ -231,6 +231,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<AnnotationReplyCommandHandler>());
   handlers.push_back(std::make_unique<DungeonAbyssStyleCommandHandler>());
   handlers.push_back(std::make_unique<DungeonApplyObjectPlanCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonPitPlatformCommandHandler>());
   handlers.push_back(std::make_unique<DungeonWallProfileCommandHandler>());
   handlers.push_back(std::make_unique<DungeonComposeWalls>());
   handlers.push_back(std::make_unique<DungeonRoomPatterns>());

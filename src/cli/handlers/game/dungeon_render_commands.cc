@@ -675,6 +675,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.AddField("edit_count", preview->edit_count);
     formatter.AddField("objects_before", preview->objects_before);
     formatter.AddField("objects_after", preview->objects_after);
+    AddPitMaskWarnings(preview->pit_mask_warnings, formatter);
     formatter.AddField("rom_file_written", false);
     formatter.EndObject();
   }

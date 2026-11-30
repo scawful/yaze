@@ -19,6 +19,7 @@
 
 #include "absl/strings/str_format.h"
 #include "cli/handlers/game/dungeon_expanded_commands.h"
+#include "cli/service/resources/command_context.h"
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
 #include "core/source_artifact_publisher.h"
@@ -389,6 +390,18 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
         "Object preview does not preserve object/header/door readback");
   }
   DungeonRenderObjectPreview result;
+  const auto& saved_objects = reopened->GetTileObjects();
+  ASSIGN_OR_RETURN(const auto erasures, zelda3::FindNewPitMaskFloorErasures(
+                                            original_objects, saved_objects));
+  for (const auto& erasure : erasures) {
+    const auto& mask = saved_objects[erasure.mask_index];
+    const auto& floor = saved_objects[erasure.floor_index];
+    result.pit_mask_warnings.push_back(
+        {erasure.mask_index, erasure.floor_index, mask.id_, mask.x(), mask.y(),
+         mask.size(), mask.GetLayerValue(), floor.id_, floor.x(), floor.y(),
+         floor.size(), erasure.overlap.x, erasure.overlap.y,
+         erasure.overlap.width, erasure.overlap.height});
+  }
   result.rom = std::move(scratch);
   result.source_stream_sha256 = stream_hash;
   result.write_ranges = ranges;
@@ -396,6 +409,47 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
   result.objects_after = static_cast<int>(reopened->GetTileObjects().size());
   result.edit_count = static_cast<int>(plan["edits"].size());
   return result;
+}
+
+void AddPitMaskWarnings(
+    const std::vector<DungeonObjectPlanPitMaskWarning>& warnings,
+    resources::OutputFormatter& formatter) {
+  formatter.AddField("pit_mask_warning_count",
+                     static_cast<int>(warnings.size()));
+  if (warnings.empty()) {
+    return;
+  }
+  formatter.BeginArray("pit_mask_warnings");
+  for (const auto& warning : warnings) {
+    formatter.BeginObject();
+    formatter.AddField(
+        "message",
+        absl::StrFormat(
+            "Pit mask $%03X at (%d,%d) index %d erases floor $%03X at (%d,%d) "
+            "index %d over Tile8 (%d,%d) %dx%d; move the mask ahead of the "
+            "floor in list %d to keep that floor",
+            warning.mask_id, warning.mask_x, warning.mask_y, warning.mask_index,
+            warning.floor_id, warning.floor_x, warning.floor_y,
+            warning.floor_index, warning.x, warning.y, warning.width,
+            warning.height, warning.list));
+    formatter.AddField("mask_index", warning.mask_index);
+    formatter.AddHexField("mask_id", warning.mask_id, 3);
+    formatter.AddField("mask_x", warning.mask_x);
+    formatter.AddField("mask_y", warning.mask_y);
+    formatter.AddField("mask_size", warning.mask_size);
+    formatter.AddField("list", warning.list);
+    formatter.AddField("floor_index", warning.floor_index);
+    formatter.AddHexField("floor_id", warning.floor_id, 3);
+    formatter.AddField("floor_x", warning.floor_x);
+    formatter.AddField("floor_y", warning.floor_y);
+    formatter.AddField("floor_size", warning.floor_size);
+    formatter.AddField("x", warning.x);
+    formatter.AddField("y", warning.y);
+    formatter.AddField("width", warning.width);
+    formatter.AddField("height", warning.height);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
 }
 
 }  // namespace yaze::cli::handlers
