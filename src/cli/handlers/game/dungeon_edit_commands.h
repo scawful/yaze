@@ -227,7 +227,7 @@ class DungeonPlaceObjectCommandHandler : public resources::CommandHandler {
            "[--chest-item <hex>] "
            "[--manifest <path> [--alloc-range <snes_begin>-<snes_end>]] "
            "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
-           "[--format <json|text>]";
+           "[--layout-intent <reason>] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
@@ -442,7 +442,7 @@ class DungeonPlaceDoorCommandHandler : public resources::CommandHandler {
            "--pos <0..11> --type <hex|expanded_slug> --manifest <path> "
            "[--project-root <dir>] [--doors-json <path>] [--write] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
-           "[--format <json|text>]";
+           "[--layout-intent <reason>] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {

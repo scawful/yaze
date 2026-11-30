@@ -7,6 +7,45 @@ They take precedence over broad parity or completion claims in historical
 entries below. Historical entries record changes at their original scope;
 they do not establish current end-to-end or release qualification.
 
+## 0.9.0 (in preparation)
+
+Development line after v0.8.0. See `docs/public/release-notes.md` (v0.9.0)
+for highlights and the experimental and package-excluded features.
+
+- Editor shell: shared editor frame, responsive chrome, pop-out/dock-back
+  windows, layout presets, focused project views, annotations, project
+  capability profiles, build identity in the status bar, and Inter /
+  JetBrains Mono as the default UI / code fonts.
+- Overworld: unified-canvas cross-world writes and world visibility, Tile16
+  range copy/paste, clone, classify and unused filter, Shape Presets, Tile16
+  reference inspector, bird drop-off and entrance-name overlays, live
+  palette context menus, Collision Studio, and ZScream entrance/exit/header
+  parity.
+- Dungeon: explorer with room document tabs and authoring inspector, named
+  room states, path/minecart/design audits, and (experimental) wall kits,
+  Wall-Kit Studio, the New Custom Object wizard and expanded objects/doors.
+- Graphics, sprites and messages: Graphics Workbench, 4bpp asset browser,
+  quantizer, stamp slicer, palette presets, Sprite Directory, ZSPR studio,
+  Writer layout, Message Preview window, Dialogue Review, usage index,
+  New message, charmap, Font Studio and translation workspace.
+- z3ed: guarded writers and read-only audits listed in the release notes.
+- **`gfx-import` and `gfx-room-import` dry runs exit nonzero when the write
+  would be refused.** They still print the full preview. Before, a refused dry
+  run exited 0. `gfx-import` also reports `shared_by` (who loads the sheet),
+  writes `--diff-png`, and reads the high palette half for the seven sprite
+  sheets vanilla loads there when given `room-sprite:`.
+- Native special-overworld (OOSOW192) ROMs with stale data or descriptor
+  CRCs load with a warning instead of being refused; Save reseals them.
+  Code and reader-binding entries (300/301) stay strict.
+- Five-byte expanded `$F7` object records decode only on ROMs that carry the
+  OOSO table; other ROMs keep vanilla object `$F7`.
+- ZSPR "Import into Form", palette files and the dungeon-map GFX BIN are
+  replaced atomically with a `.bak` copy. An unsaved map GFX BIN now appears
+  in the close prompt.
+- `z3ed overworld-tile16-swap --write` keeps a backup, verifies the written
+  file and refuses an Oracle project checkout without `--allow-project-rom`.
+- Release packages compile out local self-update and the HTTP API.
+
 ## 0.8.0
 
 The unsuffixed release adds the Workbench updates below and nonthrowing
@@ -25,9 +64,9 @@ following historical entries retain their original scope; the current
   existing entrance list. Matrix and entrances can collapse independently, and
   their split can be resized. Room settings stay in their existing controls.
 
-## Unreleased (after v0.8.0-exp.1)
+## Included in 0.8.0 (after v0.8.0-exp.1)
 
-These source changes are not in the published prerelease downloads.
+These changes shipped in 0.8.0; they are not in the v0.8.0-exp.1 downloads.
 
 - **The z3ed HTTP API listens on localhost and refuses commands by default.**
   `z3ed --http-port` now binds `--http-host`, which defaults to `localhost`, so
@@ -37,11 +76,6 @@ These source changes are not in the published prerelease downloads.
   every interface, served that endpoint unconditionally, and used
   `--http-host` only in printed URLs. The desktop app's API server is
   unchanged.
-- **`gfx-import` and `gfx-room-import` dry runs exit nonzero when the write
-  would be refused.** They still print the full preview. Before, a refused dry
-  run exited 0. `gfx-import` also reports `shared_by` (who loads the sheet),
-  writes `--diff-png`, and reads the high palette half for the seven sprite
-  sheets vanilla loads there when given `room-sprite:`.
 
 ## 0.8.0 (experimental prerelease: v0.8.0-exp.1)
 

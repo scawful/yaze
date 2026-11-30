@@ -11,6 +11,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "nlohmann/json.hpp"
+#include "util/hex.h"
 #include "util/macro.h"
 #include "zelda3/overworld/tile16_metadata.h"
 
@@ -49,7 +50,7 @@ bool ParseHexOrIntU16(const nlohmann::json& val, uint16_t* out) {
       s = s.substr(2);
     }
     uint32_t parsed = 0;
-    if (!absl::SimpleHexAtoi(s, &parsed) || parsed > 0xFFFFu) {
+    if (!util::ParseHexString(s, &parsed) || parsed > 0xFFFFu) {
       return false;
     }
     *out = static_cast<uint16_t>(parsed);

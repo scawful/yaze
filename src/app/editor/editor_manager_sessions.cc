@@ -114,39 +114,12 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
   }
 }
 
-// Admits 0x31/0x54 subtypes, and 0x6E subtypes after the prison pair, that
-// the project source declares beyond the built-in lists. Object 0x6E is read
-// from d3_prison_objects.asm when object_handler.asm only jumps to it.
-// Without a readable code folder the defaults stay.
 void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
                              const project::YazeProject& project) {
-  constexpr int kSourceAdmittedIds[] = {0x31, 0x54, 0x6E};
-  for (int id : kSourceAdmittedIds) {
-    manager.ClearSourceDeclaredSlots(id);
-  }
-  if (project.code_folder.empty()) {
-    return;
-  }
-  const auto tables = zelda3::LoadCustomObjectHandlerSource(
-      project.GetAbsolutePath(project.code_folder));
-  if (!tables.ok()) {
-    LOG_WARN("CustomObjectManager", "object_handler.asm not admitted: %s",
-             std::string(tables.status().message()).c_str());
-    return;
-  }
-  for (int id : kSourceAdmittedIds) {
-    const auto* table = tables->Find(id);
-    if (table == nullptr) {
-      continue;
-    }
-    const auto admitted = manager.AdmitSourceDeclaredSlots(
-        id, zelda3::CustomObjectSourceFilenames(*table));
-    if (!admitted.ok()) {
-      LOG_WARN("CustomObjectManager",
-               "Source-declared 0x%02X subtypes not admitted: %s", id,
-               std::string(admitted.message()).c_str());
-    }
-  }
+  zelda3::SyncCustomObjectSourceSlots(
+      manager, project.code_folder.empty()
+                   ? std::string{}
+                   : project.GetAbsolutePath(project.code_folder));
 }
 
 bool MatchesProjectCustomObjectShape(
@@ -1346,6 +1319,7 @@ bool EditorManager::SessionHasPendingUnsavedWork(size_t session_index) const {
   return session != nullptr &&
          (SessionHasPendingRomWork(session_index) ||
           session->editors.HasPendingSpriteChanges() ||
+          session->editors.HasPendingScreenFileChanges() ||
           session->project_dirty ||
           session->editors.HasPendingProjectDraftChanges() ||
           (session->project_file_editor_state.initialized &&
@@ -1475,6 +1449,8 @@ std::string EditorManager::DescribePendingUnsavedWork(
       session != nullptr && session->HasPendingGfxGroupChanges();
   const bool pending_screen_changes =
       session != nullptr && session->editors.HasPendingScreenChanges();
+  const bool pending_screen_file_changes =
+      session != nullptr && session->editors.HasPendingScreenFileChanges();
   const int pending_rooms = PendingDungeonRoomCountForSession(session_index);
   const size_t pending_palette_colors =
       PendingPaletteColorCountForSession(session_index);
@@ -1507,6 +1483,9 @@ std::string EditorManager::DescribePendingUnsavedWork(
   }
   if (pending_screen_changes) {
     work.emplace_back("unapplied Screen Editor edits");
+  }
+  if (pending_screen_file_changes) {
+    work.emplace_back("an unsaved dungeon map GFX BIN");
   }
   if (rom_dirty) {
     work.emplace_back("unsaved ROM-buffer changes");
@@ -1544,6 +1523,8 @@ std::string EditorManager::CompactPendingUnsavedWorkLabel(
       session != nullptr && session->HasPendingGfxGroupChanges();
   const bool pending_screen_changes =
       session != nullptr && session->editors.HasPendingScreenChanges();
+  const bool pending_screen_file_changes =
+      session != nullptr && session->editors.HasPendingScreenFileChanges();
   const int pending_rooms = PendingDungeonRoomCountForSession(session_index);
   const size_t pending_palette_colors =
       PendingPaletteColorCountForSession(session_index);
@@ -1571,7 +1552,7 @@ std::string EditorManager::CompactPendingUnsavedWorkLabel(
   if (pending_gfx_group_changes) {
     tags.push_back("GfxGroups");
   }
-  if (pending_screen_changes) {
+  if (pending_screen_changes || pending_screen_file_changes) {
     tags.push_back("Screen");
   }
   if (rom_dirty) {

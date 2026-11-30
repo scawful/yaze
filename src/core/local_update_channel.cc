@@ -163,7 +163,13 @@ bool IsExecutableManagedByQualifiedChannel(
 }
 
 bool IsLocalUpdateChannelEnabledForCurrentProcess() {
-  if (IsLocalUpdateExplicitlyDisabled()) {
+#ifdef YAZE_LOCAL_UPDATE_CHANNEL_ENABLED
+  constexpr bool kCompiledIn = true;
+#else
+  // Built without YAZE_ENABLE_LOCAL_UPDATE_CHANNEL (release packages).
+  constexpr bool kCompiledIn = false;
+#endif
+  if (!kCompiledIn || IsLocalUpdateExplicitlyDisabled()) {
     return false;
   }
   if (const char* override_dir = std::getenv("YAZE_UPDATE_CHANNEL_DIR");

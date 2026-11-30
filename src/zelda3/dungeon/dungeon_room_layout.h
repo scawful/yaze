@@ -383,6 +383,101 @@ inline std::optional<uint32_t> ResolveV2RoomDoorSlotPc(
          static_cast<uint32_t>(room_id - kOosrV2RoomBase) * 3u;
 }
 
+// True when the dungeon loaders at $01:B5DC (header), $01:874B (objects) and
+// $01:B6CB (doors) still carry their vanilla `LDA long,X` operands pointing at
+// the contiguous authoring tables. Asar's OOSR v2 build replaces them with JSL
+// dispatchers, so a v2 ROM without these operands is compiled output.
+inline bool HasStagedSplitRoomLoaderOperands(std::span<const uint8_t> b) {
+  const auto long_at = [&](size_t at) {
+    return static_cast<uint32_t>(b[at]) |
+           (static_cast<uint32_t>(b[at + 1]) << 8) |
+           (static_cast<uint32_t>(b[at + 2]) << 16);
+  };
+  return b.size() > 0xB6CE && b[0xB5DC] == 0xBF &&
+         long_at(0xB5DD) == 0x228000 && b[0xB5E7] == 0x22 &&
+         b[0x874B] == 0xBF && long_at(0x874C) == 0x1F8000 &&
+         b[0xB6CB] == 0xBF && long_at(0xB6CC) == 0x1F83C0;
+}
+
+// A ROM with an OOSR v2 descriptor whose loaders were rewritten by the build.
+// Its room tables are read-only: edits belong in the staged authoring ROM.
+inline bool IsCompiledSplitTableRom(std::span<const uint8_t> b) {
+  const auto layout = ResolveDungeonRoomLayout(b);
+  return layout.ok() && layout->version >= kExpandedRoomMetadataVersionV2 &&
+         !HasStagedSplitRoomLoaderOperands(b);
+}
+
+// PC of the 16-bit room header pointer slot and the bank its value lives in.
+// Rooms 0x140.. use the OOSR v2 split table. Every other room indexes the
+// contiguous table named by the long operand at $01:B5DD (bank at $01:B5E7);
+// compiled v2 ROMs hard-code that table at $22:8000.
+struct RoomHeaderSlot {
+  uint32_t slot_pc = 0;
+  uint8_t bank = 0;
+};
+
+inline absl::StatusOr<RoomHeaderSlot> ResolveRoomHeaderSlot(
+    std::span<const uint8_t> b, int room_id) {
+  constexpr size_t kTablePointerPc = 0xB5DD;
+  constexpr size_t kBankPc = 0xB5E7;
+  const auto resolved = ResolveDungeonRoomLayout(b);
+  if (!resolved.ok()) {
+    return resolved.status();
+  }
+  const DungeonRoomLayout& layout = *resolved;
+  if (!layout.contains_room(room_id)) {
+    return absl::OutOfRangeError(
+        absl::StrFormat("Room ID out of range: 0x%03X", room_id));
+  }
+  RoomHeaderSlot slot;
+  const bool v2 = layout.version >= kExpandedRoomMetadataVersionV2;
+  if (const auto v2_slot = ResolveV2RoomHeaderSlotPc(layout, room_id)) {
+    slot.slot_pc = *v2_slot;
+    slot.bank = static_cast<uint8_t>((kOosrV2HeaderPointersSnes >> 16) & 0x7F);
+  } else if (v2 && !HasStagedSplitRoomLoaderOperands(b)) {
+    slot.slot_pc = 0x110000u + static_cast<uint32_t>(room_id) * 2u;
+    slot.bank = static_cast<uint8_t>((kOosrV2HeaderPointersSnes >> 16) & 0x7F);
+  } else {
+    if (b.size() < kTablePointerPc + 3 || b.size() <= kBankPc) {
+      return absl::OutOfRangeError("Room header pointer out of range");
+    }
+    const uint32_t table_snes = static_cast<uint32_t>(b[kTablePointerPc]) |
+                                (b[kTablePointerPc + 1] << 8) |
+                                (b[kTablePointerPc + 2] << 16);
+    uint32_t table_pc = 0;
+    if (!internal::TryResolveRoomLayoutLoRomSpan(
+            b, table_snes, static_cast<size_t>(room_id + 1) * 2u, &table_pc)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Invalid room header pointer table: 0x%06X", table_snes));
+    }
+    slot.slot_pc = table_pc + static_cast<uint32_t>(room_id) * 2u;
+    slot.bank = b[kBankPc];
+  }
+  if (static_cast<size_t>(slot.slot_pc) + 2u > b.size()) {
+    return absl::OutOfRangeError("Room header pointer slot out of range");
+  }
+  return slot;
+}
+
+// PC of a room's 14-byte header. Fails for null or out-of-ROM pointers.
+inline absl::StatusOr<uint32_t> ResolveRoomHeaderPc(std::span<const uint8_t> b,
+                                                    int room_id) {
+  const auto resolved = ResolveRoomHeaderSlot(b, room_id);
+  if (!resolved.ok()) {
+    return resolved.status();
+  }
+  const RoomHeaderSlot& slot = *resolved;
+  const uint16_t word = internal::ReadRoomLayoutLe16(b, slot.slot_pc);
+  uint32_t pc = 0;
+  if (word < 0x8000 ||
+      !internal::TryResolveRoomLayoutLoRomSpan(
+          b, (static_cast<uint32_t>(slot.bank) << 16) | word, 14, &pc)) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Room 0x%03X header pointer is invalid", room_id));
+  }
+  return pc;
+}
+
 inline absl::StatusOr<uint32_t> ResolveRoomMessageIdPc(
     std::span<const uint8_t> rom_data, int room_id) {
   if (room_id < 0) {

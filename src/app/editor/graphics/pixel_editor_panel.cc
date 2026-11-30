@@ -37,6 +37,7 @@
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
+#include "util/hex.h"
 #include "util/image_clipboard.h"
 #include "zelda3/game_data.h"
 
@@ -3330,8 +3331,8 @@ bool PixelEditorPanel::ApplyPopoutTarget(const std::string& popout_key) {
   constexpr absl::string_view kScratchPrefix = "scratch_";
   if (popout_key.starts_with(kSheetPrefix)) {
     uint32_t sheet_id = 0;
-    if (!absl::SimpleHexAtoi(popout_key.substr(kSheetPrefix.size()),
-                             &sheet_id)) {
+    if (!util::ParseHexString(popout_key.substr(kSheetPrefix.size()),
+                              &sheet_id)) {
       return false;
     }
     state_->active_scratch_asset_id.reset();

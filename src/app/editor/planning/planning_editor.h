@@ -9,6 +9,7 @@
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/catalog_tile_transfer.h"
+#include "app/gfx/core/bitmap.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/planning_ops_index.h"
 #include "core/project_plan.h"
@@ -108,6 +109,7 @@ class PlanningEditor : public Editor {
 
  public:
   PlanningEditor() { type_ = EditorType::kPlanning; }
+  ~PlanningEditor() override;
 
   void Initialize() override;
   absl::Status Load() override { return absl::OkStatus(); }
@@ -151,13 +153,16 @@ class PlanningEditor : public Editor {
   absl::Status SyncWithProject();
   absl::Status Reload(bool discard_changes = false);
   bool DrawPlanHeader(bool show_board_actions = true);
-  void DrawWorkflowPanelsPopup(const char* current_id);
+  void DrawWorkflowPanelsPopup();
   void DrawNoPlan();
   void DrawGoal();
   void DrawMilestones();
   void DrawRouteStrip();
   void DrawDecisionQueue();
   void DrawReferences();
+  void DrawReviewWorkspace();
+  void ClearReference();
+  void SelectReference(const core::PlanReference& ref);
   void DrawAgentStatus();
   // Read-only agent observation for "<kind>:<id>", drawn under the user's
   // editable fields for that entry.
@@ -177,7 +182,7 @@ class PlanningEditor : public Editor {
   void DrawOpsPlanHealth(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsCatalogAndAssets();
   void OpenAgentWindow(const std::string& window_id);
-  void OpenOrPopOutBoardWindow(std::string_view display_name, bool pop_out);
+  void OpenOrPopOutBoardWindow(const std::string& window_id, bool pop_out);
   void MarkDirty() { dirty_ = true; }
 
   enum class RemovalKind { kNone, kStep, kItem };
@@ -193,6 +198,10 @@ class PlanningEditor : public Editor {
   void CommitStepIdEdit(std::string step_id);
 
   std::string plan_path_;
+  std::string reference_path_;
+  std::string reference_text_;
+  std::unique_ptr<gfx::Bitmap> reference_image_;
+  float reference_zoom_ = 1.0f;
   std::string project_path_;
   std::string loaded_source_;
   std::optional<core::ProjectPlan> plan_;

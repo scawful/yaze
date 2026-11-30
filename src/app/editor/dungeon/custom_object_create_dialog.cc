@@ -106,9 +106,8 @@ void CustomObjectCreateDialog::Refresh() {
       copy_choices_.push_back({id, s, files[s]});
     }
   }
-  copy_index_ =
-      std::clamp(copy_index_, 0,
-                 std::max(0, static_cast<int>(copy_choices_.size()) - 1));
+  copy_index_ = std::clamp(
+      copy_index_, 0, std::max(0, static_cast<int>(copy_choices_.size()) - 1));
 }
 
 void CustomObjectCreateDialog::PlanSource() {
@@ -152,11 +151,13 @@ absl::StatusOr<std::vector<uint8_t>> CustomObjectCreateDialog::BuildPayload()
     const auto& choice = copy_choices_[copy_index_];
     auto asset = zelda3::LoadCustomObjectAsset(paths_->custom_objects_folder,
                                                choice.filename);
-    if (!asset.ok()) return asset.status();
+    if (!asset.ok())
+      return asset.status();
     return asset->source_bytes;
   }
   auto blank = zelda3::MakeBlankCustomObject(width_, height_);
-  if (!blank.ok()) return blank.status();
+  if (!blank.ok())
+    return blank.status();
   return zelda3::EncodeCustomObjectBinary(*blank);
 }
 
@@ -232,7 +233,8 @@ void CustomObjectCreateDialog::DrawOccupants() {
       "%s (%d of %d)###occupants", tr("Subtypes in use"),
       static_cast<int>(report_.occupants.size()), report_.capacity);
   ImGui::SetNextItemOpen(!report_.next_free.has_value(), ImGuiCond_Appearing);
-  if (!ImGui::CollapsingHeader(header.c_str())) return;
+  if (!ImGui::CollapsingHeader(header.c_str()))
+    return;
   if (report_.occupants.empty()) {
     ImGui::TextDisabled("%s", tr("No subtypes yet"));
     return;
@@ -286,8 +288,10 @@ void CustomObjectCreateDialog::DrawOccupants() {
 
 void CustomObjectCreateDialog::DrawConfigure() {
   if (!paths_.ok()) {
-    WrappedColored(gui::GetErrorColor(), std::string(paths_.status().message()));
-    if (ImGui::Button(tr("Close"))) ImGui::CloseCurrentPopup();
+    WrappedColored(gui::GetErrorColor(),
+                   std::string(paths_.status().message()));
+    if (ImGui::Button(tr("Close")))
+      ImGui::CloseCurrentPopup();
     return;
   }
 
@@ -330,7 +334,8 @@ void CustomObjectCreateDialog::DrawConfigure() {
     gui::DisabledScope disabled(full);
     // 2. Name.
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    if (ImGui::IsWindowAppearing())
+      ImGui::SetKeyboardFocusHere();
     ImGui::InputTextWithHint(tr("Name"), tr("e.g. Crystal Pillar"),
                              name_buffer_, sizeof(name_buffer_));
   }
@@ -389,7 +394,8 @@ void CustomObjectCreateDialog::DrawConfigure() {
   }
 
   ImGui::Separator();
-  if (!error_.empty()) WrappedColored(gui::GetErrorColor(), error_);
+  if (!error_.empty())
+    WrappedColored(gui::GetErrorColor(), error_);
 
   std::string blocked;
   if (full) {
@@ -399,7 +405,8 @@ void CustomObjectCreateDialog::DrawConfigure() {
   }
   {
     gui::DisabledScope disabled(!blocked.empty());
-    if (ImGui::Button(tr("Create"))) Create();
+    if (ImGui::Button(tr("Create")))
+      Create();
   }
   if (!blocked.empty() &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -412,16 +419,18 @@ void CustomObjectCreateDialog::DrawConfigure() {
                                 .c_str());
   }
   ImGui::SameLine();
-  if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+  if (ImGui::Button(tr("Cancel")))
+    ImGui::CloseCurrentPopup();
 }
 
 std::optional<std::pair<int, int>> CustomObjectCreateDialog::DrawSource() {
   std::optional<std::pair<int, int>> result;
-  if (!status_.empty()) WrappedColored(gui::GetSuccessColor(), status_);
-  ImGui::Text("%s", absl::StrFormat("Object 0x%02X subtype %02X  .%s  (%s)",
-                                    object_id_, pending_subtype_,
-                                    pending_label_, pending_filename_)
-                        .c_str());
+  if (!status_.empty())
+    WrappedColored(gui::GetSuccessColor(), status_);
+  ImGui::Text(
+      "%s", absl::StrFormat("Object 0x%02X subtype %02X  .%s  (%s)", object_id_,
+                            pending_subtype_, pending_label_, pending_filename_)
+                .c_str());
 
   const bool admitted = SubtypeAdmitted();
   if (admitted) {
@@ -446,12 +455,12 @@ std::optional<std::pair<int, int>> CustomObjectCreateDialog::DrawSource() {
          pending_filename_)
             .string();
     ImGui::SeparatorText(tr("Oracle source lines"));
-    ImGui::TextDisabled("%s", absl::StrFormat("1. In %s, after the last dw "
-                                              "line of %s.ObjOffset:",
-                                              handler,
-                                              zelda3::CustomObjectHandlerLabel(
-                                                  object_id_))
-                                  .c_str());
+    ImGui::TextDisabled(
+        "%s",
+        absl::StrFormat("1. In %s, after the last dw "
+                        "line of %s.ObjOffset:",
+                        handler, zelda3::CustomObjectHandlerLabel(object_id_))
+            .c_str());
     CopyableBlock("offset", plan_->offset_line);
     ImGui::TextDisabled("%s", tr("2. After the last incbin of the same "
                                  "handler:"));
@@ -471,8 +480,8 @@ std::optional<std::pair<int, int>> CustomObjectCreateDialog::DrawSource() {
                      "rebuild and reload the ROM after adding the source.");
     }
 
-    const std::string button = absl::StrFormat(
-        "Add to %s and Data/%s", handler, pending_filename_);
+    const std::string button =
+        absl::StrFormat("Add to %s and Data/%s", handler, pending_filename_);
     if (ImGui::Button(button.c_str())) {
       error_.clear();
       auto asset = zelda3::LoadCustomObjectAsset(paths_->custom_objects_folder,
@@ -519,7 +528,8 @@ std::optional<std::pair<int, int>> CustomObjectCreateDialog::DrawSource() {
                    absl::StrCat("Source lines unavailable: ", plan_error_));
   }
 
-  if (!error_.empty()) WrappedColored(gui::GetErrorColor(), error_);
+  if (!error_.empty())
+    WrappedColored(gui::GetErrorColor(), error_);
 
   ImGui::Separator();
   {
@@ -539,7 +549,8 @@ std::optional<std::pair<int, int>> CustomObjectCreateDialog::DrawSource() {
     Refresh();
   }
   ImGui::SameLine();
-  if (ImGui::Button(tr("Close"))) ImGui::CloseCurrentPopup();
+  if (ImGui::Button(tr("Close")))
+    ImGui::CloseCurrentPopup();
   return result;
 }
 

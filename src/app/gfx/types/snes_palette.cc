@@ -279,7 +279,77 @@ absl::StatusOr<OverworldPaletteLayout> OverworldPaletteLayout::FromOverrides(
         break;
     }
   }
+
+  const auto pset_pc = overrides.GetAddress(kOverworldPaletteSetExtensionPc);
+  const auto pset_count =
+      overrides.GetAddress(kOverworldPaletteSetExtensionCount);
+  const auto pset_abi = overrides.GetAddress(kOverworldPaletteSetExtensionAbi);
+  if (pset_pc || pset_count || pset_abi) {
+    constexpr uint32_t kMaxExtensionCount =
+        static_cast<uint32_t>(kMaxPaletteSetCount - kLegacyPaletteSetCount);
+    if (!pset_pc || !pset_count || !pset_abi || *pset_abi != 1 ||
+        *pset_count == 0 || *pset_count > kMaxExtensionCount) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "PaletteSet palette extension requires PC, count 1..%u and ABI 1",
+          kMaxExtensionCount));
+    }
+    const uint32_t ext_bytes = *pset_count * 4u;
+    if (*pset_pc < 0x200000u || *pset_pc >= 0x3F0000u ||
+        (*pset_pc & 0x7FFFu) + ext_bytes > 0x8000u ||
+        *pset_pc > normalized_rom_size ||
+        ext_bytes > normalized_rom_size - *pset_pc) {
+      return absl::OutOfRangeError(
+          "PaletteSet palette extension exceeds its ROM bank or body");
+    }
+    const uint64_t end = static_cast<uint64_t>(*pset_pc) + ext_bytes;
+    for (const auto& [key, bytes] : relocated_spans) {
+      const auto other = overrides.GetAddress(key);
+      if (other && *pset_pc < static_cast<uint64_t>(*other) + bytes &&
+          *other < end) {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("PaletteSet palette storage overlaps '%s'", key));
+      }
+    }
+    for (const auto& prev : bound_spans) {
+      if (*pset_pc < prev.end && prev.pc < end) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "PaletteSet palette storage overlaps %s palette storage",
+            prev.label));
+      }
+    }
+    bound_spans.push_back({"PaletteSet", *pset_pc, end});
+    layout.palette_set_extension_pc_ = *pset_pc;
+    layout.palette_set_extension_count_ = *pset_count;
+  }
   return layout;
+}
+
+absl::StatusOr<uint32_t> OverworldPaletteLayout::ResolvePaletteSetAddress(
+    int selector, uint32_t legacy_table_pc, size_t normalized_rom_size) const {
+  if (selector < 0 || selector >= PaletteSetCount()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Overworld palette set must be in 00–%02X", MaxPaletteSetSelector()));
+  }
+  uint32_t pc = 0;
+  if (selector < kLegacyPaletteSetCount) {
+    pc = legacy_table_pc + static_cast<uint32_t>(selector) * 4u;
+  } else {
+    if (!palette_set_extension_pc_.has_value()) {
+      return absl::OutOfRangeError("Palette set extension is not bound");
+    }
+    const uint32_t ext_bytes = palette_set_extension_count_ * 4u;
+    if (*palette_set_extension_pc_ > normalized_rom_size ||
+        ext_bytes > normalized_rom_size - *palette_set_extension_pc_) {
+      return absl::OutOfRangeError(
+          "PaletteSet palette extension was truncated");
+    }
+    pc = *palette_set_extension_pc_ +
+         static_cast<uint32_t>(selector - kLegacyPaletteSetCount) * 4u;
+  }
+  if (pc > normalized_rom_size || 4u > normalized_rom_size - pc) {
+    return absl::OutOfRangeError("Palette set entry exceeds ROM body");
+  }
+  return pc;
 }
 
 int OverworldPaletteLayout::RecordCount(OverworldPaletteKind kind) const {

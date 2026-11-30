@@ -189,7 +189,7 @@ class RoomMatrixContent : public WindowContent {
       return;
     }
     if (ImGui::BeginTabBar("##RoomMatrixScope")) {
-      if (!v2 && ImGui::BeginTabItem(tr("Original Rooms"))) {
+      if (ImGui::BeginTabItem(tr("Original Rooms"))) {
         DrawGrid(rom, 0, std::min(count, base_count));
         ImGui::EndTabItem();
       }

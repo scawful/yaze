@@ -340,5 +340,95 @@ TEST(ProjectWallKitResolverTest, ScansStandaloneKitJsonWithoutManifest) {
   EXPECT_EQ((*resolved)->sheet_overrides.at(0xE1)[0], 4);
 }
 
+TEST(ProjectWallKitResolverTest,
+     LoadsBuildsMinimalSplicesAndSavesKitPaletteRoundTrip) {
+  TempCodeFolder folder;
+  const std::string original_kit = R"({
+ "kit": "throne_test",
+ "inventory_id": "THT",
+ "verdict": "routed",
+ "sync_style": "0x8A",
+ "rooms": ["059"],
+ "in_place": ["0C1", "0D2"],
+ "tile_types": {"0C1": "0x00"},
+ "palette": null,
+ "expanded_palette": {
+  "copy_of": "0x00",
+  "copy_offset": "0x0000",
+  "splices": [
+   {"first": 5, "words": ["$5EAF", "$4DE8"]},
+   {"first": 24, "words": ["$4E32"]}
+  ]
+ }
+}
+)";
+  const auto kit_path =
+      folder.path() / "Dungeons/Data/kits/throne_test.kit.json";
+  folder.WriteFile("Dungeons/Data/kits/throne_test.kit.json", original_kit);
+
+  std::vector<uint8_t> rom_bytes(0x200000, 0);
+  for (size_t i = 0; i < DungeonWallKitMetadata::kExpandedPaletteWordCount;
+       ++i) {
+    const uint16_t val = static_cast<uint16_t>(0x1000 + i);
+    const size_t pc = PaletteAddress::kDungeonMain + i * 2;
+    rom_bytes[pc] = static_cast<uint8_t>(val & 0xFF);
+    rom_bytes[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  auto doc_or = LoadKitPaletteDocument(kit_path, rom);
+  ASSERT_TRUE(doc_or.ok()) << doc_or.status();
+  KitPaletteDocument doc = std::move(*doc_or);
+  EXPECT_EQ(doc.kit_id, "throne_test");
+  EXPECT_EQ(doc.target_field, "expanded_palette");
+  EXPECT_EQ(doc.copy_of, 0x00);
+  EXPECT_EQ(doc.copy_offset, 0x0000);
+  EXPECT_EQ(doc.base_words[0], 0x1000);
+  EXPECT_EQ(doc.words[5], 0x5EAF);
+  EXPECT_EQ(doc.words[6], 0x4DE8);
+  EXPECT_EQ(doc.words[24], 0x4E32);
+  EXPECT_EQ(doc.words[25], 0x1019);
+
+  // Edit index 6, clear index 24 back to base, add contiguous pair 40..41.
+  doc.words[6] = 0x2222;
+  doc.words[24] = doc.base_words[24];
+  doc.words[40] = 0x3333;
+  doc.words[41] = 0x4444;
+
+  const auto splices = BuildMinimalPaletteSplices(doc.base_words, doc.words);
+  ASSERT_EQ(splices.size(), 2u);
+  EXPECT_EQ(splices[0].first, 5u);
+  EXPECT_EQ(splices[0].words, (std::vector<uint16_t>{0x5EAF, 0x2222}));
+  EXPECT_EQ(splices[1].first, 40u);
+  EXPECT_EQ(splices[1].words, (std::vector<uint16_t>{0x3333, 0x4444}));
+
+  ASSERT_TRUE(SaveKitPaletteDocument(doc).ok());
+
+  auto reloaded_or = LoadKitPaletteDocument(kit_path, rom);
+  ASSERT_TRUE(reloaded_or.ok()) << reloaded_or.status();
+  EXPECT_EQ(reloaded_or->words, doc.words);
+
+  auto resolver_or = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver_or.ok()) << resolver_or.status();
+  ASSERT_TRUE(resolver_or->has_value());
+  EXPECT_EQ((*resolver_or)->KitJsonPath("throne_test"), kit_path);
+  auto profile_or = (*resolver_or)->ResolveForKit("throne_test", rom);
+  ASSERT_TRUE(profile_or.ok()) << profile_or.status();
+  ASSERT_TRUE(profile_or->has_value());
+  ASSERT_EQ((*profile_or)->expanded_palette_words.size(), 90u);
+  EXPECT_EQ((*profile_or)->expanded_palette_words[6], 0x2222);
+  EXPECT_EQ((*profile_or)->expanded_palette_words[24], 0x1018);
+  EXPECT_EQ((*profile_or)->expanded_palette_words[41], 0x4444);
+
+  // Unrelated metadata keys must survive save verbatim.
+  std::ifstream in(kit_path);
+  std::string saved_text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+  EXPECT_NE(saved_text.find("\"inventory_id\""), std::string::npos);
+  EXPECT_NE(saved_text.find("\"in_place\""), std::string::npos);
+  EXPECT_NE(saved_text.find("\"tile_types\""), std::string::npos);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

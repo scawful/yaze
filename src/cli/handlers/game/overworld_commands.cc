@@ -408,6 +408,27 @@ absl::StatusOr<int> ImportPaletteSetIndex(const zelda3::Overworld& world,
   return static_cast<int>(offset / 4);
 }
 
+absl::StatusOr<std::array<uint8_t, 4>> ImportPaletteSetBytes(
+    const zelda3::Overworld& world, const zelda3::GameData& data, int row) {
+  if (data.overworld_palette_layout &&
+      data.overworld_palette_layout->has_palette_set_extension() &&
+      row >= gfx::palette_group_internal::OverworldPaletteLayout::
+                 kLegacyPaletteSetCount) {
+    ASSIGN_OR_RETURN(
+        const uint32_t pc,
+        data.overworld_palette_layout->ResolvePaletteSetAddress(
+            row, world.version_constants().kOverworldMapPaletteGroup,
+            world.rom()->size()));
+    std::array<uint8_t, 4> bytes{};
+    for (int i = 0; i < 4; ++i) {
+      bytes[i] = (*world.rom())[pc + i];
+    }
+    return bytes;
+  }
+  ASSIGN_OR_RETURN(const int index, ImportPaletteSetIndex(world, data, row));
+  return data.paletteset_ids[index];
+}
+
 // LoadPalette reads the preceding physical raw row, not that page's inherited
 // parent profile. Native per-screen appearance also changes the preceding ID.
 absl::StatusOr<int> ImportPreviousPaletteRow(const zelda3::Overworld& world,
@@ -439,9 +460,8 @@ absl::StatusOr<std::set<int>> ImportPaletteRows(const zelda3::Overworld& world,
                                                 int map) {
   const auto* page = world.overworld_map(map);
   std::set<int> rows = {page->area_palette()};
-  ASSIGN_OR_RETURN(const int index,
-                   ImportPaletteSetIndex(world, data, page->area_palette()));
-  const auto& selectors = data.paletteset_ids[index];
+  ASSIGN_OR_RETURN(const auto selectors,
+                   ImportPaletteSetBytes(world, data, page->area_palette()));
   if (page->area_render_properties().main_palette == 0xFF ||
       std::find(selectors.begin(), selectors.begin() + 3, 0xFF) !=
           selectors.begin() + 3) {
@@ -455,25 +475,24 @@ absl::StatusOr<std::set<ImportPaletteKey>> ImportPaletteDependencies(
     const zelda3::Overworld& world, const zelda3::GameData& data, int map) {
   std::set<ImportPaletteKey> result;
   const auto* page = world.overworld_map(map);
-  ASSIGN_OR_RETURN(const int index,
-                   ImportPaletteSetIndex(world, data, page->area_palette()));
-  auto selectors = data.paletteset_ids[index];
+  ASSIGN_OR_RETURN(auto selectors,
+                   ImportPaletteSetBytes(world, data, page->area_palette()));
   int main = page->area_render_properties().main_palette;
   if (main == 0xFF || std::find(selectors.begin(), selectors.begin() + 3,
                                 0xFF) != selectors.begin() + 3) {
     ASSIGN_OR_RETURN(const int row, ImportPreviousPaletteRow(world, map));
-    ASSIGN_OR_RETURN(const int previous,
-                     ImportPaletteSetIndex(world, data, row));
+    ASSIGN_OR_RETURN(const auto previous_selectors,
+                     ImportPaletteSetBytes(world, data, row));
     for (int slot = 0; slot < 3; ++slot)
       if (selectors[slot] == 0xFF)
-        selectors[slot] = data.paletteset_ids[previous][slot];
+        selectors[slot] = previous_selectors[slot];
     // GetPalette applies the first selector of the previous row to any
     // remaining $FF auxiliary/main selector.
     for (int slot = 0; slot < 2; ++slot)
       if (selectors[slot] == 0xFF)
-        selectors[slot] = data.paletteset_ids[previous][0];
+        selectors[slot] = previous_selectors[0];
     if (main == 0xFF)
-      main = data.paletteset_ids[previous][0];
+      main = previous_selectors[0];
   }
   result.emplace("ow_main", main);
   for (int slot = 0; slot < 2; ++slot)
@@ -1408,6 +1427,13 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
       !rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout()))
     return absl::FailedPreconditionError(
         "Target must be a loaded native overworld");
+  // The staged copy below would carry unchecked bytes into a freshly sealed
+  // output. Stale CRCs must be refreshed explicitly first.
+  if (rom->InspectLyraLayout().has_stale_crcs())
+    return absl::FailedPreconditionError(
+        "Target special-overworld CRCs are stale. Run `z3ed lyra-crc-check "
+        "--rom=<image>` and `z3ed lyra-crc-refresh --rom=<image> "
+        "--out=<copy>` first.");
   ASSIGN_OR_RETURN(const auto output, resources::ResolveStableArtifactPath(
                                           *parser.GetString("output")));
   ASSIGN_OR_RETURN(const auto donor_path, resources::ResolveStableArtifactPath(

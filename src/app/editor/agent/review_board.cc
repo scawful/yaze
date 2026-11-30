@@ -1321,6 +1321,41 @@ absl::Status WriteReviewBoardFeedback(ReviewBoard& board,
   return absl::OkStatus();
 }
 
+namespace {
+absl::StatusOr<ReviewBoardImage> ReadLocalReviewPng(
+    const fs::path& file, std::string_view label,
+    std::optional<std::string_view> expected_sha256) {
+  std::error_code error;
+  if (!fs::is_regular_file(file, error) || error) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Image %s is not a regular file", label));
+  }
+  const auto size = fs::file_size(file, error);
+  if (error || size > kReviewBoardMaxImageBytes) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Image %s is unreadable or larger than %d MiB", label,
+                        static_cast<int>(kReviewBoardMaxImageBytes >> 20)));
+  }
+  auto bytes = util::ReadBinaryFile(file.string());
+  if (!bytes.ok() || bytes->size() > kReviewBoardMaxImageBytes) {
+    return absl::NotFoundError(
+        absl::StrFormat("Image %s could not be read", label));
+  }
+  const std::string_view view(reinterpret_cast<const char*>(bytes->data()),
+                              bytes->size());
+  if (expected_sha256 &&
+      core::ComputeSourceArtifactSha256(view) != *expected_sha256) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Image %s does not match its sha256", label));
+  }
+  return DecodePngBytesToReviewBoardImage(*bytes, label);
+}
+}  // namespace
+
+absl::StatusOr<ReviewBoardImage> LoadPlanReferencePng(const fs::path& file) {
+  return ReadLocalReviewPng(file, file.string(), std::nullopt);
+}
+
 absl::StatusOr<ReviewBoardImage> LoadReviewBoardImage(const ReviewBoard& board,
                                                       size_t index) {
   if (index >= board.media.size())
@@ -1348,28 +1383,7 @@ absl::StatusOr<ReviewBoardImage> LoadReviewBoardImage(const ReviewBoard& board,
     return absl::InvalidArgumentError(absl::StrFormat(
         "Image %s resolves outside the board folder", media.path));
   }
-  if (!fs::is_regular_file(file, error) || error) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Image %s is not a regular file", media.path));
-  }
-  const auto size = fs::file_size(file, error);
-  if (error || size > kReviewBoardMaxImageBytes) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Image %s is unreadable or larger than %d MiB", media.path,
-        static_cast<int>(kReviewBoardMaxImageBytes >> 20)));
-  }
-  auto bytes = util::ReadBinaryFile(file.string());
-  if (!bytes.ok() || bytes->size() > kReviewBoardMaxImageBytes) {
-    return absl::NotFoundError(
-        absl::StrFormat("Image %s could not be read", media.path));
-  }
-  const std::string_view view(reinterpret_cast<const char*>(bytes->data()),
-                              bytes->size());
-  if (core::ComputeSourceArtifactSha256(view) != media.sha256) {
-    return absl::FailedPreconditionError(
-        absl::StrFormat("Image %s does not match its sha256", media.path));
-  }
-  return DecodePngBytesToReviewBoardImage(*bytes, media.path);
+  return ReadLocalReviewPng(file, media.path, media.sha256);
 }
 
 absl::StatusOr<fs::path> DefaultReviewBoardsDirectory() {

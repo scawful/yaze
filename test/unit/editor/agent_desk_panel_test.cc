@@ -89,21 +89,24 @@ TEST(LayoutPresetsAgentAndPlanningTest,
             nullptr);
 }
 
-TEST(LayoutPresetsAgentAndPlanningTest, PlanningPresetIncludesOpsPanel) {
+TEST(LayoutPresetsAgentAndPlanningTest,
+     PlanningOpensOverviewWithOptionalTools) {
   const auto preset = LayoutPresets::GetDefaultPreset(EditorType::kPlanning);
-  const std::vector<std::string> expected = {
-      LayoutPresets::Panels::kPlanningOverview,
-      LayoutPresets::Panels::kPlanningRoute,
-      LayoutPresets::Panels::kPlanningOps,
-  };
-  EXPECT_EQ(preset.default_visible_panels, expected);
+  EXPECT_EQ(
+      preset.default_visible_panels,
+      (std::vector<std::string>{LayoutPresets::Panels::kPlanningOverview}));
+  EXPECT_EQ(preset.optional_panels,
+            (std::vector<std::string>{LayoutPresets::Panels::kPlanningRoute,
+                                      LayoutPresets::Panels::kPlanningOps}));
   EXPECT_EQ(preset.panel_positions.at(LayoutPresets::Panels::kPlanningOverview),
             DockPosition::Center);
   EXPECT_EQ(preset.panel_positions.at(LayoutPresets::Panels::kPlanningRoute),
             DockPosition::Right);
   EXPECT_EQ(preset.panel_positions.at(LayoutPresets::Panels::kPlanningOps),
             DockPosition::Bottom);
-  for (const auto& id : expected) {
+  for (const auto& id : {LayoutPresets::Panels::kPlanningOverview,
+                         LayoutPresets::Panels::kPlanningRoute,
+                         LayoutPresets::Panels::kPlanningOps}) {
     EXPECT_NE(FindFirstClassPanelEntry(id), nullptr) << id;
   }
 }

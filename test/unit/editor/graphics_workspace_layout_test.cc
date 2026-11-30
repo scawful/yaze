@@ -885,6 +885,8 @@ TEST_F(GraphicsWorkspaceLayoutTest,
     ASSERT_NE(rendered_font, nullptr);
     for (const auto& [label, icon] : controls) {
       SCOPED_TRACE(label);
+      // C++17 lambdas cannot capture structured bindings (Clang < 16).
+      const std::string label_text(label);
       const auto widget = FindWidget(label);
       ASSERT_TRUE(widget);
       unsigned int codepoint = 0;
@@ -916,8 +918,7 @@ TEST_F(GraphicsWorkspaceLayoutTest,
           EXPECT_LE(c.pos.x, bounds.max_x - scale);
           EXPECT_LE(c.pos.y, bounds.max_y - scale);
           // Disabled history buttons retain the standard disabled alpha.
-          const bool disabled =
-              std::string(label).find("pixels") != std::string::npos;
+          const bool disabled = label_text.find("pixels") != std::string::npos;
           const int expected_alpha = static_cast<int>(
               255 * (disabled ? ImGui::GetStyle().DisabledAlpha : 1) + 0.5f);
           EXPECT_NEAR((a.col >> IM_COL32_A_SHIFT) & 255, expected_alpha, 1);

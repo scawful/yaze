@@ -1122,10 +1122,9 @@ PlacementAuditReport AuditSpritePlacements(
       continue;
     }
 
-    const bool oob = sp.area_x < 0 || sp.area_y < 0 ||
-                     sp.area_x >= sp.area_width ||
-                     sp.area_y >= sp.area_height || sp.area_x >= 64 ||
-                     sp.area_y >= 64;
+    const bool oob =
+        sp.area_x < 0 || sp.area_y < 0 || sp.area_x >= sp.area_width ||
+        sp.area_y >= sp.area_height || sp.area_x >= 64 || sp.area_y >= 64;
     const int phys_map =
         oob ? sp.parent_map
             : PhysicalScreenForAreaTile(sp.parent_map, sp.area_x, sp.area_y);
@@ -1151,10 +1150,10 @@ PlacementAuditReport AuditSpritePlacements(
     if (oob) {
       finding.severity = "error";
       finding.kind = "oob";
-      finding.detail = absl::StrFormat(
-          "sprite %s at (%d,%d) is outside %dx%d area %s",
-          HexByte(sp.sprite_id), sp.area_x, sp.area_y, sp.area_width,
-          sp.area_height, HexMap(sp.parent_map));
+      finding.detail =
+          absl::StrFormat("sprite %s at (%d,%d) is outside %dx%d area %s",
+                          HexByte(sp.sprite_id), sp.area_x, sp.area_y,
+                          sp.area_width, sp.area_height, HexMap(sp.parent_map));
       ++report.error_count;
       report.findings.push_back(std::move(finding));
       continue;
@@ -1166,8 +1165,8 @@ PlacementAuditReport AuditSpritePlacements(
                         &tid)) {
       finding.severity = "error";
       finding.kind = "missing_map";
-      finding.detail = absl::StrFormat("screen %s is not loaded",
-                                       HexMap(phys_map));
+      finding.detail =
+          absl::StrFormat("screen %s is not loaded", HexMap(phys_map));
       ++report.error_count;
       report.findings.push_back(std::move(finding));
       continue;
@@ -1257,23 +1256,23 @@ PlacementAuditReport AuditSpritePlacements(
       if (n_deep + n_shallow == 0) {
         finding.severity = "error";
         finding.kind = "water_required";
-        finding.detail = absl::StrFormat(
-            "water-only sprite %s placed on dry tile %s",
-            HexByte(sp.sprite_id), HexTile(tid));
+        finding.detail =
+            absl::StrFormat("water-only sprite %s placed on dry tile %s",
+                            HexByte(sp.sprite_id), HexTile(tid));
       }
     } else {
       if (n_pit > 0) {
         finding.severity = "error";
         finding.kind = "pit";
-        finding.detail = absl::StrFormat(
-            "ground sprite %s stands on pit tile %s", HexByte(sp.sprite_id),
-            HexTile(tid));
+        finding.detail =
+            absl::StrFormat("ground sprite %s stands on pit tile %s",
+                            HexByte(sp.sprite_id), HexTile(tid));
       } else if (n_ledge > 0) {
         finding.severity = "error";
         finding.kind = "ledge";
-        finding.detail = absl::StrFormat(
-            "ground sprite %s stands on ledge tile %s", HexByte(sp.sprite_id),
-            HexTile(tid));
+        finding.detail =
+            absl::StrFormat("ground sprite %s stands on ledge tile %s",
+                            HexByte(sp.sprite_id), HexTile(tid));
       } else if (!has_door && n_solid >= 3) {
         finding.severity = "error";
         finding.kind = "solid_embedded";
@@ -1283,9 +1282,9 @@ PlacementAuditReport AuditSpritePlacements(
       } else if (n_deep >= 2 || (n_deep >= 1 && n_walkable == 0)) {
         finding.severity = "error";
         finding.kind = "deep_water";
-        finding.detail = absl::StrFormat(
-            "ground sprite %s placed on deep-water tile %s",
-            HexByte(sp.sprite_id), HexTile(tid));
+        finding.detail =
+            absl::StrFormat("ground sprite %s placed on deep-water tile %s",
+                            HexByte(sp.sprite_id), HexTile(tid));
       } else if (!has_door && n_solid > 0) {
         finding.severity = "warning";
         finding.kind = "solid_edge";
@@ -1324,10 +1323,14 @@ PlacementAuditReport AuditSpritePlacements(
 
   std::sort(report.findings.begin(), report.findings.end(),
             [](const PlacementFinding& a, const PlacementFinding& b) {
-              if (a.map_id != b.map_id) return a.map_id < b.map_id;
-              if (a.phase != b.phase) return a.phase < b.phase;
-              if (a.y != b.y) return a.y < b.y;
-              if (a.x != b.x) return a.x < b.x;
+              if (a.map_id != b.map_id)
+                return a.map_id < b.map_id;
+              if (a.phase != b.phase)
+                return a.phase < b.phase;
+              if (a.y != b.y)
+                return a.y < b.y;
+              if (a.x != b.x)
+                return a.x < b.x;
               return a.sprite_id < b.sprite_id;
             });
   return report;

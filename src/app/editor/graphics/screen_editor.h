@@ -96,6 +96,11 @@ class ScreenEditor : public Editor {
     return pending_overworld_map_changes_ ||
            pending_overworld_map_palette_changes_;
   }
+  // The project dungeon-map GFX BIN is a file, not ROM data: ROM Save does
+  // not write it, so it is tracked apart from HasPendingScreenChanges().
+  bool HasPendingMapGfxBinChanges() const {
+    return pending_map_gfx_bin_changes_;
+  }
   bool HasPendingScreenChanges() const {
     return HasPendingDungeonMapChanges() ||
            HasPendingDungeonMapTile16Changes() ||

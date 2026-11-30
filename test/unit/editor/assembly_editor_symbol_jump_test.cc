@@ -45,7 +45,8 @@ std::filesystem::path MakeTempDir(const std::string& basename) {
          (basename + "_" + std::to_string(nonce));
 }
 
-TEST(AssemblyEditorSymbolJumpTest, JumpToSymbolDefinitionOpensFileAndMovesCursor) {
+TEST(AssemblyEditorSymbolJumpTest,
+     JumpToSymbolDefinitionOpensFileAndMovesCursor) {
   ScopedImGuiContext imgui;
 
   const std::filesystem::path code_dir = MakeTempDir("yaze_asm_jump");
@@ -86,7 +87,8 @@ TEST(AssemblyEditorSymbolJumpTest, JumpToSymbolDefinitionOpensFileAndMovesCursor
   EXPECT_EQ(editor.active_cursor_position().mColumn, 0);
 }
 
-TEST(AssemblyEditorSymbolJumpTest, JumpToReferenceParsesFileLineAndMovesCursor) {
+TEST(AssemblyEditorSymbolJumpTest,
+     JumpToReferenceParsesFileLineAndMovesCursor) {
   ScopedImGuiContext imgui;
 
   const std::filesystem::path code_dir = MakeTempDir("yaze_asm_ref");
@@ -173,7 +175,8 @@ TEST(AssemblyEditorSymbolJumpTest,
   EXPECT_EQ(editor.active_cursor_position().mColumn, 0);
 }
 
-TEST(AssemblyEditorSymbolJumpTest, JumpToSymbolDefinitionReturnsNotFoundForUnknown) {
+TEST(AssemblyEditorSymbolJumpTest,
+     JumpToSymbolDefinitionReturnsNotFoundForUnknown) {
   ScopedImGuiContext imgui;
 
   const std::filesystem::path code_dir = MakeTempDir("yaze_asm_jump_nf");

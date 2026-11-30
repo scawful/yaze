@@ -111,8 +111,12 @@ void DrawWorkflowActivityWidgetWindows(ImGuiTestContext* ctx) {
   ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
   if (ImGui::Begin("Workflow Build History")) {
     WorkflowActionCallbacks callbacks;
-    callbacks.show_output = [&state]() { ++state.build_output_clicks; };
-    callbacks.start_build = [&state]() { ++state.build_rebuild_clicks; };
+    callbacks.show_output = [&state]() {
+      ++state.build_output_clicks;
+    };
+    callbacks.start_build = [&state]() {
+      ++state.build_rebuild_clicks;
+    };
     ImGui::PushID("build_entry");
     const WorkflowActionRowResult build_row =
         DrawHistoryActionRow(MakeBuildEntry(), callbacks,
@@ -131,11 +135,13 @@ void DrawWorkflowActivityWidgetWindows(ImGuiTestContext* ctx) {
   ImGui::SetNextWindowPos(ImVec2(20.0f, 180.0f), ImGuiCond_Always);
   if (ImGui::Begin("Workflow Run History")) {
     WorkflowActionCallbacks callbacks;
-    callbacks.run_project = [&state]() { ++state.run_again_clicks; };
+    callbacks.run_project = [&state]() {
+      ++state.run_again_clicks;
+    };
     ImGui::PushID("run_entry");
-    const WorkflowActionRowResult run_row =
-        DrawHistoryActionRow(MakeRunEntry(), callbacks,
-                             {.show_open_output = false, .show_copy_log = true});
+    const WorkflowActionRowResult run_row = DrawHistoryActionRow(
+        MakeRunEntry(), callbacks,
+        {.show_open_output = false, .show_copy_log = true});
     ImGui::PopID();
     state.run_again_button = run_row.primary_action;
     state.run_copy_button = run_row.copy_log;

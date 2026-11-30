@@ -19,6 +19,7 @@
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/rom_hash.h"
+#include "zelda3/game_data.h"
 
 namespace yaze::test {
 namespace {
@@ -753,6 +754,28 @@ TEST(GfxSheetStorageTest,
     EXPECT_NE(rom.data()[bank23.low + 0x20], patched_bytes[bank23.low + 0x20]);
     EXPECT_EQ(*zelda3::ReadGfxSheetData(rom, 0x20, bank23), edited);
   }
+}
+
+TEST(GfxSheetStorageTest, DefaultImportKeepsExpandedAuthoringTableReadable) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  Rom rom = LoadTestRom(fixture.bytes);
+  const zelda3::GfxSheetPointerTables vanilla;
+  auto layout = [&] {
+    return zelda3::ResolveGfxSheetPointerTable(rom, vanilla.bank, vanilla.high,
+                                               vanilla.low);
+  };
+  ASSERT_TRUE(layout().expanded_from_rom_data);
+  GfxSheetWritePolicy policy;
+  policy.allocation_regions.push_back({0x118000, 0x11C000});
+  const auto edited = IncompressibleSheet(0x1020);
+  auto status =
+      zelda3::WriteGfxSheetForWorld(rom, 0x0F, std::nullopt, edited, policy);
+  ASSERT_TRUE(status.ok()) << status.status();
+  EXPECT_EQ(status->placement, GfxSheetPlacement::kRelocated);
+  EXPECT_TRUE(layout().expanded_from_rom_data);
+  EXPECT_EQ(*zelda3::ReadGfxSheetData(rom, 0x0F, OracleGfxSheetTables()),
+            edited);
+  EXPECT_EQ(*zelda3::ReadGfxSheetData(rom, 0x0F, vanilla), edited);
 }
 
 TEST(GfxSheetStorageTest,

@@ -57,7 +57,7 @@ binary="$(basename "$0")"
 [[ "${1:-}" == "--version" ]] || exit 8
 echo "$binary" >>"$TEST_LOAD_LOG"
 [[ "${TEST_LOAD_FAIL:-}" != "$binary" ]] || exit 7
-echo "$binary fixture version"
+echo "$binary fixture version · dev"
 BIN
   chmod +x "$1"
 }
@@ -251,7 +251,7 @@ TEST_PLATFORM=Darwin run_installer
 [[ -f "$nightly_prefix/current/yaze.app/signed-fixture" ]] ||
   fail "activated app was not signed"
 [[ -L "$TMP_ROOT/apps/yaze.app" ]] || fail "app link was not installed"
-[[ "$(tr '\n' ' ' <"$TMP_ROOT/load.log")" == "yaze z3ed " ]] ||
+[[ "$(tr '\n' ' ' <"$TMP_ROOT/load.log")" == "yaze z3ed z3ed " ]] ||
   fail "validated installation did not load both executables"
 
 echo "PASS: nightly provenance, signing, loader checks, and failure-safe activation"

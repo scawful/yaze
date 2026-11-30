@@ -42,6 +42,9 @@ class DungeonProjectWallKitController {
   void Reload();
   void ApplyToRoom(zelda3::Room& room);
   void DrawRoomControls(zelda3::Room& room);
+  void SetLivePaletteOverride(
+      int room_id, std::optional<std::vector<uint16_t>> expanded_palette_words);
+  void ClearAllLivePaletteOverrides();
 
  private:
   struct Applied {
@@ -61,6 +64,7 @@ class DungeonProjectWallKitController {
   bool enabled_ = true;
   uint64_t generation_ = 1;
   std::unordered_map<int, Applied> applied_;
+  std::unordered_map<int, std::vector<uint16_t>> live_palette_overrides_;
 };
 
 }  // namespace editor

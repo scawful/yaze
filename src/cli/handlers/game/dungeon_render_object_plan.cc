@@ -1,5 +1,7 @@
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 
+#include "zelda3/dungeon/room_pattern.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -274,15 +276,30 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
   const bool original_marker = room->door_marker();
   std::map<int, std::optional<zelda3::RoomObject>, std::greater<int>> indexed;
   std::vector<zelda3::RoomObject> appended;
+  auto check_floor = [&](const Json& edit,
+                         const zelda3::RoomObject& object) -> absl::Status {
+    if (edit.contains("layout_intent")) {
+      const auto& reason = edit["layout_intent"];
+      if (!reason.is_string() ||
+          reason.get_ref<const std::string&>().find_first_not_of(" \t\r\n") ==
+              std::string::npos)
+        return absl::InvalidArgumentError(
+            "layout_intent needs a written reason");
+      return absl::OkStatus();
+    }
+    return zelda3::CheckFloorLayout(*scratch, room_id, room->layout_id(),
+                                    object);
+  };
   for (const auto& edit : plan["edits"]) {
     if (!edit.is_object() || !edit.contains("op") || !edit["op"].is_string()) {
       return absl::InvalidArgumentError("Object edit requires a string 'op'");
     }
     const std::string op = edit["op"].get<std::string>();
     if (op == "append") {
-      RETURN_IF_ERROR(CheckKeys(edit, {"op", "object"}));
+      RETURN_IF_ERROR(CheckKeys(edit, {"op", "object"}, {"layout_intent"}));
       ASSIGN_OR_RETURN(auto object,
                        ParseObject(edit["object"], catalog_provider));
+      RETURN_IF_ERROR(check_floor(edit, object));
       appended.push_back(std::move(object));
       continue;
     }
@@ -291,7 +308,8 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
           "Object-plan op must be append, replace or remove");
     }
     if (op == "replace") {
-      RETURN_IF_ERROR(CheckKeys(edit, {"op", "index", "before", "object"}));
+      RETURN_IF_ERROR(CheckKeys(edit, {"op", "index", "before", "object"},
+                                {"layout_intent"}));
     } else {
       RETURN_IF_ERROR(CheckKeys(edit, {"op", "index", "before"}));
     }
@@ -311,6 +329,7 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
     if (op == "replace") {
       ASSIGN_OR_RETURN(auto object,
                        ParseObject(edit["object"], catalog_provider));
+      RETURN_IF_ERROR(check_floor(edit, object));
       indexed.emplace(index, std::move(object));
     } else {
       indexed.emplace(index, std::nullopt);

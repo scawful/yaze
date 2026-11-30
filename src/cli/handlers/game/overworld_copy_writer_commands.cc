@@ -198,6 +198,13 @@ absl::StatusOr<Tile16Table> ResolveTile16Table(
         "--out=<copy>` writes a copy to edit instead.",
         layout.error));
   }
+  // The table CRC refresh below assumes every stale CRC comes from this edit.
+  if (layout.has_stale_crcs()) {
+    return absl::FailedPreconditionError(
+        "Lyra layout has stale CRCs. Run `z3ed lyra-crc-check --rom=<image>`, "
+        "then `z3ed lyra-crc-refresh --rom=<image> --out=<copy>` and edit the "
+        "copy.");
+  }
   Tile16Table table;
   table.lyra = layout.presence == rom::LyraLayoutPresence::kValid;
   if (rom::IsNativeSpecialOverworldLayout(layout)) {

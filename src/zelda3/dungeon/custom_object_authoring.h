@@ -215,6 +215,10 @@ absl::StatusOr<CustomObjectSourceApplyResult> ApplyCustomObjectSourcePatch(
 absl::StatusOr<CustomObjectSourceTables> LoadCustomObjectHandlerSource(
     const std::filesystem::path& code_folder);
 
+// Admit project-declared subtypes into the active custom-object context.
+void SyncCustomObjectSourceSlots(CustomObjectManager& manager,
+                                 const std::filesystem::path& code_folder);
+
 // Filenames declared by source for one ID, in subtype order.
 std::vector<std::string> CustomObjectSourceFilenames(
     const CustomObjectSourceTable& table);

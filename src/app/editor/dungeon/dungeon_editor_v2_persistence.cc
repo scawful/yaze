@@ -83,6 +83,31 @@ namespace yaze::editor {
 
 namespace {
 
+// Header PC used to predict header write ranges. OOSR v2 resolves rooms
+// 0x140.. through the split table; other layouts keep the original lookup.
+std::optional<int> PredictRoomHeaderPc(const std::vector<uint8_t>& rom_data,
+                                       int room_id) {
+  const auto layout = zelda3::ResolveDungeonRoomLayout(rom_data);
+  if (layout.ok() &&
+      layout->version >= zelda3::kExpandedRoomMetadataVersionV2) {
+    const auto pc = zelda3::ResolveRoomHeaderPc(rom_data, room_id);
+    return pc.ok() ? std::optional<int>(static_cast<int>(*pc)) : std::nullopt;
+  }
+  if (zelda3::kRoomHeaderPointer + 2 >= static_cast<int>(rom_data.size())) {
+    return std::nullopt;
+  }
+  const int table =
+      yaze::SnesToPc((rom_data[zelda3::kRoomHeaderPointer + 2] << 16) |
+                     (rom_data[zelda3::kRoomHeaderPointer + 1] << 8) |
+                     rom_data[zelda3::kRoomHeaderPointer]);
+  const int offset = table + (room_id * 2);
+  if (offset + 1 >= static_cast<int>(rom_data.size())) {
+    return std::nullopt;
+  }
+  return yaze::SnesToPc((rom_data[zelda3::kRoomHeaderPointerBank] << 16) |
+                        (rom_data[offset + 1] << 8) | rom_data[offset]);
+}
+
 constexpr char kMinecartDraftSaveBlockMessage[] =
     "Minecart Track Editor has unpublished drafts. ROM Save/Apply never "
     "publishes ASM source; use Publish Tracks in the Minecart Track Editor "
@@ -730,6 +755,48 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
     collision |= room.custom_collision_dirty();
     water_fill |= room.water_fill_dirty();
   });
+  // OOSR v2 split rooms (0x140..0x14F) have a verified header writer only.
+  // Object/door relocation, sprites and the room-keyed tables still assume
+  // the contiguous 0x000..0x13F layout, so refuse those edits before any byte
+  // is written. Expanded-room objects can be placed through the Room Matrix.
+  if (rom_) {
+    const auto split_layout = zelda3::ResolveDungeonRoomLayout(rom_->vector());
+    if (split_layout.ok() && split_layout->has_v2_tables()) {
+      std::vector<std::string> blocked;
+      rooms_.ForEachMaterialized([&](int id, const zelda3::Room& room) {
+        if ((only_room >= 0 && only_room != id) ||
+            !split_layout->uses_v2_tables(id))
+          return;
+        std::vector<std::string> kinds;
+        if (room.object_stream_dirty() || room.object_stream_header_dirty())
+          kinds.emplace_back("objects/doors");
+        if (room.sprites_dirty())
+          kinds.emplace_back("sprites");
+        if (room.chests_dirty())
+          kinds.emplace_back("chests");
+        if (room.pot_items_dirty())
+          kinds.emplace_back("pot items");
+        if (room.torches_dirty())
+          kinds.emplace_back("torches");
+        if (room.blocks_dirty())
+          kinds.emplace_back("blocks");
+        if (room.custom_collision_dirty())
+          kinds.emplace_back("collision");
+        if (room.water_fill_dirty())
+          kinds.emplace_back("water fill");
+        if (!kinds.empty())
+          blocked.push_back(
+              absl::StrFormat("$%03X (%s)", id, absl::StrJoin(kinds, ", ")));
+      });
+      if (!blocked.empty())
+        return absl::FailedPreconditionError(absl::StrCat(
+            "Save blocked: split-table rooms $140-$14F cannot save these "
+            "edits yet: ",
+            absl::StrJoin(blocked, "; "),
+            ". Room properties save normally. Undo these edits, "
+            "or place expanded-room objects from the Room Matrix."));
+    }
+  }
   if (rom_ && rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
     std::vector<std::string> unsupported;
     const auto add = [&](bool dirty, const char* name) {
@@ -737,7 +804,6 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
         unsupported.emplace_back(name);
     };
     add(pending.chests, "chests");
-    add(pending.torches, "torches");
     add(pending.blocks, "blocks");
     add(water_fill, "water fill");
     add(game_data_ && game_data_->pit_damage_table.dirty(), "pit damage");
@@ -750,6 +816,18 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
       return absl::FailedPreconditionError(
           absl::StrCat("Native dungeon Save has no staged plan for pending ",
                        absl::StrJoin(unsupported, ", "), "; edits retained"));
+  }
+  if (pending.torches && flags.kSaveTorches && rom_ && dependencies_.project &&
+      dependencies_.project->hack_manifest.loaded()) {
+    ASSIGN_OR_RETURN(auto ranges,
+                     zelda3::GetTorchSaveWriteRanges(
+                         rom_, static_cast<int>(rooms_.size()), [this](int id) {
+                           return rooms_.GetIfMaterialized(id);
+                         }));
+    RETURN_IF_ERROR(ValidateHackManifestSaveConflicts(
+        dependencies_.project->hack_manifest,
+        dependencies_.project->rom_metadata.write_policy, ranges,
+        "dungeon torches", "DungeonEditorV2", dependencies_.toast_manager));
   }
   std::vector<std::string> excluded;
   auto check = [&](bool dirty, bool enabled, const char* label) {
@@ -824,6 +902,31 @@ absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
   if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
+  const auto room_layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+  if (room_layout.ok() &&
+      room_layout->version >= zelda3::kExpandedRoomMetadataVersionV2) {
+    // OOSR v2: rooms 0x140.. index the split header table.
+    const auto& bytes = rom.vector();
+    ASSIGN_OR_RETURN(const auto header_pc,
+                     zelda3::ResolveRoomHeaderPc(bytes, room_id));
+    for (int other_id = 0; other_id < room_count; ++other_id) {
+      if (other_id == room_id)
+        continue;
+      const auto other_pc = zelda3::ResolveRoomHeaderPc(bytes, other_id);
+      if (!other_pc.ok())
+        continue;
+      if (header_pc < *other_pc + 14 && *other_pc < header_pc + 14) {
+        auto status = absl::FailedPreconditionError(absl::StrFormat(
+            "Room %03X header overlaps room %03X; writing its room properties "
+            "would also change that room. Undo or exclude the room property "
+            "edits and retry.",
+            room_id, other_id));
+        status.SetPayload(kRoomTransferSharedHeaderPayload, absl::Cord("1"));
+        return status;
+      }
+    }
+    return absl::OkStatus();
+  }
   ASSIGN_OR_RETURN(const auto table_snes,
                    rom.ReadLong(zelda3::kRoomHeaderPointer));
   ASSIGN_OR_RETURN(const auto bank,
@@ -887,15 +990,11 @@ absl::Status DungeonEditorV2::Save() {
   // A sprite/item drag can first become dirty when the gesture is released.
   // Direct Save callers need the same post-finalization check as File > Save.
   RETURN_IF_ERROR(ValidateSaveScope());
-  // Split-room commands already updated the ROM buffer. The legacy
-  // serializers cannot address both pointer blocks on this format.
-  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+  // Compiled split-table ROMs route their loaders through JSL dispatchers
+  // that the legacy serializers cannot address. Staged authoring ROMs keep
+  // the vanilla loader operands and save through the normal path below.
+  if (zelda3::IsCompiledSplitTableRom(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::CheckSplitRoomAuthoringRom(*rom_));
-    if (HasPendingDungeonChanges() ||
-        gfx::PaletteManager::Get().HasUnsavedChanges(game_data_))
-      return absl::FailedPreconditionError(
-          "Split-table room Save cannot serialize pending dungeon or palette "
-          "model edits. Their drafts have been retained.");
     return absl::OkStatus();
   }
   const auto& flags = core::FeatureFlags::get().dungeon;
@@ -984,7 +1083,7 @@ absl::Status DungeonEditorV2::Save() {
     }
   }
 
-  if (!native && flags.kSaveTorches) {
+  if (flags.kSaveTorches) {
     auto status = zelda3::SaveAllTorches(
         rom_, static_cast<int>(rooms_.size()),
         [this](int room_id) { return rooms_.GetIfMaterialized(room_id); });
@@ -1165,21 +1264,8 @@ std::vector<std::pair<uint32_t, uint32_t>> DungeonEditorV2::CollectWriteRanges()
 
     // Header range
     if (flags.kSaveRoomHeaders && room.header_dirty()) {
-      if (zelda3::kRoomHeaderPointer + 2 < static_cast<int>(rom_data.size())) {
-        int header_ptr_table =
-            (rom_data[zelda3::kRoomHeaderPointer + 2] << 16) |
-            (rom_data[zelda3::kRoomHeaderPointer + 1] << 8) |
-            rom_data[zelda3::kRoomHeaderPointer];
-        header_ptr_table = yaze::SnesToPc(header_ptr_table);
-        int table_offset = header_ptr_table + (room_id * 2);
-
-        if (table_offset + 1 < static_cast<int>(rom_data.size())) {
-          int address = (rom_data[zelda3::kRoomHeaderPointerBank] << 16) |
-                        (rom_data[table_offset + 1] << 8) |
-                        rom_data[table_offset];
-          int header_location = yaze::SnesToPc(address);
-          ranges.emplace_back(header_location, header_location + 14);
-        }
+      if (const auto header_pc = PredictRoomHeaderPc(rom_data, room_id)) {
+        ranges.emplace_back(*header_pc, *header_pc + 14);
       }
       if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
           message_pc.ok()) {
@@ -1225,7 +1311,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
     RETURN_IF_ERROR(ValidateSaveScope(room_id, room_data_only));
     const auto& flags = core::FeatureFlags::get().dungeon;
     // Native Lyra layouts repurpose the vanilla global tables (water fill,
-    // entrances, chests, torches, pits, blocks). Their shared writers are off
+    // entrances, chests, pits, blocks). Their shared writers are off
     // here exactly as in Save(); room data, collision and pot items stay on.
     const bool native =
         rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout());
@@ -1290,7 +1376,7 @@ absl::Status DungeonEditorV2::SaveRoomImpl(int room_id, bool room_data_only) {
       RETURN_IF_ERROR(SaveRoomData(room_id));
     }
 
-    if (!native && flags.kSaveTorches) {
+    if (flags.kSaveTorches) {
       RETURN_IF_ERROR(zelda3::SaveAllTorches(
           rom_, static_cast<int>(rooms_.size()),
           [this](int id) { return rooms_.GetIfMaterialized(id); }));
@@ -1419,21 +1505,8 @@ absl::Status DungeonEditorV2::SaveRoomData(int room_id) {
 
     // 1. Validate Header Range
     if (flags.kSaveRoomHeaders && room.header_dirty()) {
-      if (zelda3::kRoomHeaderPointer + 2 < static_cast<int>(rom_data.size())) {
-        int header_ptr_table =
-            (rom_data[zelda3::kRoomHeaderPointer + 2] << 16) |
-            (rom_data[zelda3::kRoomHeaderPointer + 1] << 8) |
-            rom_data[zelda3::kRoomHeaderPointer];
-        header_ptr_table = yaze::SnesToPc(header_ptr_table);
-        int table_offset = header_ptr_table + (room_id * 2);
-
-        if (table_offset + 1 < static_cast<int>(rom_data.size())) {
-          int address = (rom_data[zelda3::kRoomHeaderPointerBank] << 16) |
-                        (rom_data[table_offset + 1] << 8) |
-                        rom_data[table_offset];
-          int header_location = yaze::SnesToPc(address);
-          ranges.emplace_back(header_location, header_location + 14);
-        }
+      if (const auto header_pc = PredictRoomHeaderPc(rom_data, room_id)) {
+        ranges.emplace_back(*header_pc, *header_pc + 14);
       }
       if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
           message_pc.ok()) {

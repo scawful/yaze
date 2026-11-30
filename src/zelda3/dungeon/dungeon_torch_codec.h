@@ -3,7 +3,14 @@
 
 #include <cstdint>
 
+#include "absl/status/status.h"
+
+namespace yaze {
+class Rom;
+}
 namespace yaze::zelda3 {
+
+absl::Status ValidateDungeonTorchTable(const Rom& rom, int room_id);
 
 // Pure encode/decode helpers for entries in the lightable-torch table at
 // `kTorchData`. `RoomDraw_LightableTorch` ($01:B509) tests bit 15 to select

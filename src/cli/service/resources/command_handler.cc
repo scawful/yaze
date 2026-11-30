@@ -14,6 +14,30 @@
 ABSL_DECLARE_FLAG(bool, sandbox);
 
 namespace yaze {
+
+namespace {
+// z3ed saves refuse stale special-overworld CRCs instead of resealing them
+// (Rom::SaveToFile); restores the Rom's own setting when the command ends.
+class ScopedStrictSpecialOverworldCrcs {
+ public:
+  explicit ScopedStrictSpecialOverworldCrcs(Rom& rom)
+      : rom_(rom),
+        previous_(rom.reseal_stale_special_overworld_crcs_on_save()) {
+    rom_.SetResealStaleSpecialOverworldCrcsOnSave(false);
+  }
+  ~ScopedStrictSpecialOverworldCrcs() {
+    rom_.SetResealStaleSpecialOverworldCrcsOnSave(previous_);
+  }
+  ScopedStrictSpecialOverworldCrcs(const ScopedStrictSpecialOverworldCrcs&) =
+      delete;
+  ScopedStrictSpecialOverworldCrcs& operator=(
+      const ScopedStrictSpecialOverworldCrcs&) = delete;
+
+ private:
+  Rom& rom_;
+  bool previous_;
+};
+}  // namespace
 namespace cli {
 namespace resources {
 namespace {
@@ -231,6 +255,7 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   Rom* rom = nullptr;
   std::optional<Rom> sandbox_rom;
   std::optional<ScopedRomReadOnly> read_only_scope;
+  std::optional<ScopedStrictSpecialOverworldCrcs> strict_crc_scope;
   bool sandbox_enabled = false;
   CommandInvocationContext invocation_context;
   std::optional<core::CompiledBuildIdentity> compiled_build;
@@ -333,6 +358,18 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
         active_project->rom_metadata.write_policy ==
             project::RomWritePolicy::kReadOnly) {
       read_only_scope.emplace(*rom);
+    }
+
+    strict_crc_scope.emplace(*rom);
+    // Writers often stage a fresh Rom and seal their output, which would
+    // carry unchecked bytes forward. Refuse --write on stale CRCs up front;
+    // lyra-crc-check/lyra-crc-refresh (--out) remain available.
+    if ((parser.HasFlag("write") || parser.GetString("write").has_value()) &&
+        rom->is_loaded() && rom->InspectLyraLayout().has_stale_crcs()) {
+      return absl::FailedPreconditionError(
+          "Special-overworld CRCs are stale; --write refused. Run `z3ed "
+          "lyra-crc-check --rom=<image>` and `z3ed lyra-crc-refresh "
+          "--rom=<image> --out=<copy>` first.");
     }
 
     // 7. Ensure labels are loaded if required

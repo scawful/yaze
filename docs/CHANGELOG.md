@@ -3,6 +3,48 @@
 High-level release summary. For detailed notes, see
 `docs/public/reference/changelog.md`.
 
+## 0.9.0 (in preparation)
+
+Development line after v0.8.0. See `docs/public/release-notes.md` (v0.9.0)
+for highlights and the experimental and package-excluded features.
+
+- Editor shell: shared editor frame, responsive chrome, pop-out/dock-back
+  windows, layout presets, focused project views, annotations, project
+  capability profiles, build identity in the status bar, and Inter /
+  JetBrains Mono as the default UI / code fonts.
+- Overworld: unified-canvas cross-world writes and world visibility, Tile16
+  range copy/paste, clone, classify and unused filter, Shape Presets, Tile16
+  reference inspector, bird drop-off and entrance-name overlays, live
+  palette context menus, Collision Studio, and ZScream entrance/exit/header
+  parity.
+- Dungeon: explorer with room document tabs and authoring inspector, named
+  room states, path/minecart/design audits, and (experimental) wall kits,
+  Wall-Kit Studio, the New Custom Object wizard and expanded objects/doors.
+- Graphics, sprites and messages: Graphics Workbench, 4bpp asset browser,
+  quantizer, stamp slicer, palette presets, Sprite Directory, ZSPR studio,
+  Writer layout, Message Preview window, Dialogue Review, usage index,
+  New message, charmap, Font Studio and translation workspace.
+- z3ed: guarded writers and read-only audits listed in the release notes.
+- On ROMs without expanded Tile16 storage, the Tile16 selector and editor stop
+  at tile `0xEA7`. Save writes only the first 3752 definitions there, so edits
+  to `0xEA8`-`0xFFF` (including stamp spill-over) were previously lost on
+  save without a message ([#33](https://github.com/scawful/yaze/issues/33)).
+- Native special-overworld (OOSOW192) ROMs with stale data or descriptor
+  CRCs load with a warning instead of being refused; Save reseals them.
+  Code and reader-binding entries (300/301) stay strict.
+- Staged OOSR v2 authoring ROMs open in the Dungeon Workbench canvas and
+  save rooms `$000`-`$13F` again; only compiled v2 output stays matrix-only.
+  Object, door, sprite and entity saves for split rooms `$140`-`$14F` are
+  refused with a message until that path is verified.
+- Five-byte expanded `$F7` object records decode only on ROMs that carry the
+  OOSO table; other ROMs keep vanilla object `$F7`.
+- ZSPR "Import into Form", palette files and the dungeon-map GFX BIN are
+  replaced atomically with a `.bak` copy. An unsaved map GFX BIN now appears
+  in the close prompt.
+- `z3ed overworld-tile16-swap --write` keeps a backup, verifies the written
+  file and refuses an Oracle project checkout without `--allow-project-rom`.
+- Release packages compile out local self-update and the HTTP API.
+
 ## 0.8.0
 
 - Prepared the unsuffixed desktop release with fixes made after the first
@@ -19,19 +61,15 @@ High-level release summary. For detailed notes, see
 - Kept the remaining Dungeon completion roadmap and Oracle expanded-map
   Build/Test qualification separate from the 0.8.0 package release.
 
-## Unreleased (after v0.8.0-exp.1)
+## Included in 0.8.0 (after v0.8.0-exp.1)
 
-These changes are on the development line after the published prerelease;
-they are not part of its existing downloads. See the
+These changes landed after the published prerelease and shipped in the
+0.8.0 release; they are not part of the v0.8.0-exp.1 downloads. See the
 [release/source matrix](internal/status.md#lyra-source-and-qualification-boundaries).
 
 - Lyra gameplay-area documents (schema 5), 192-map navigation, and later
   Tile16 stroke/Undo integration are development work after the schema-3
   prerelease. Full expanded-map Oracle Build/Test is not release-qualified.
-- On ROMs without expanded Tile16 storage, the Tile16 selector and editor stop
-  at tile `0xEA7`. Save writes only the first 3752 definitions there, so edits
-  to `0xEA8`-`0xFFF` (including stamp spill-over) were previously lost on
-  save without a message ([#33](https://github.com/scawful/yaze/issues/33)).
 - PNG/palette-strip import and the Sheet Browser palette selector are later
   graphics work. The release-hardening patch keeps the existing import window
   and moves its drawing component into the graphics feature-view module.

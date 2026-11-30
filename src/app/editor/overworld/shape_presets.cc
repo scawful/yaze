@@ -19,6 +19,7 @@
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
+#include "util/hex.h"
 #include "util/macro.h"
 
 namespace yaze::editor {
@@ -110,7 +111,7 @@ absl::StatusOr<int> ParseTileCell(const Json& cell) {
       return TileBrush::kTransparentTile;
     int parsed = 0;
     if (absl::StartsWithIgnoreCase(text, "0x")) {
-      if (absl::SimpleHexAtoi(text.substr(2), &parsed) && parsed >= 0 &&
+      if (util::ParseHexString(text.substr(2), &parsed) && parsed >= 0 &&
           parsed <= 0xFFFF) {
         return parsed;
       }
@@ -218,7 +219,7 @@ absl::StatusOr<ShapePreset> ParsePresetObject(const Json& obj) {
             compat["area_gfx"].get_ref<const std::string&>()));
         int parsed = -1;
         const bool ok = absl::StartsWithIgnoreCase(text, "0x")
-                            ? absl::SimpleHexAtoi(text.substr(2), &parsed)
+                            ? util::ParseHexString(text.substr(2), &parsed)
                             : absl::SimpleAtoi(text, &parsed);
         if (!ok || parsed < 0 || parsed > 0xFF)
           return InvalidPresets("compatibility.area_gfx must be 0..0xFF");

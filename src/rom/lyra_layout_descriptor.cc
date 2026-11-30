@@ -332,10 +332,9 @@ LyraLayoutInspection InspectNativeLayout(const uint8_t* image, size_t size,
   std::copy_n(d, checked.size(), checked.begin());
   std::fill_n(checked.begin() + 0x1C, 4, 0);
   const uint32_t descriptor_crc = Crc32(checked.data(), checked.size());
-  if ((crcs == nullptr && descriptor_crc != U32(d + 0x1C)) ||
-      std::any_of(d + kUsedSize, d + kDescriptorSize,
+  if (std::any_of(d + kUsedSize, d + kDescriptorSize,
                   [](uint8_t byte) { return byte != 0; })) {
-    return bad("Native special-overworld descriptor CRC or padding invalid");
+    return bad("Native special-overworld descriptor padding invalid");
   }
   if (crcs != nullptr) {
     crcs->revision = revision;
@@ -350,6 +349,10 @@ LyraLayoutInspection InspectNativeLayout(const uint8_t* image, size_t size,
   result.tail_actor_bank = d[0x14];
   result.write_supported = false;
   result.offline_only = revision == 5;
+  // Every header field is checked structurally above, so a stale descriptor
+  // CRC only means another tool rewrote entry CRC fields or payloads.
+  result.descriptor_crc_stale =
+      crcs == nullptr && descriptor_crc != U32(d + 0x1C);
   result.entries.reserve(kNativeEntryCount);
   for (size_t i = 0; i < kNativeEntryCount; ++i) {
     const uint8_t* p = d + kHeaderSize + i * kEntrySize;
@@ -391,8 +394,12 @@ LyraLayoutInspection InspectNativeLayout(const uint8_t* image, size_t size,
     if (crcs != nullptr)
       crcs->entries.push_back(
           {i, e.id, e.pc_address, length, e.crc32, data_crc});
-    else if (data_crc != e.crc32)
-      return bad("Native special-overworld data CRC mismatch");
+    else if (data_crc != e.crc32) {
+      // Code and reader bindings must match what the producer compiled.
+      if (e.id == 300 || e.id == 301)
+        return bad("Native special-overworld data CRC mismatch");
+      result.stale_crc_entry_ids.push_back(e.id);
+    }
     result.entries.push_back(e);
   }
   // The exact capability-specific set of unique IDs is required; directory
@@ -643,6 +650,23 @@ absl::StatusOr<std::vector<NativePageTile16Definition>> DecodeNativePageTile16(
   return rows;
 }
 
+namespace {
+// Inspection accepts stale data CRCs so another tool's edits can load. A
+// sealer may keep CRCs that were already stale in its baseline, but every
+// CRC it wrote must match.
+bool SealerAddedNoStaleCrc(const LyraLayoutInspection& baseline,
+                           const LyraLayoutInspection& sealed) {
+  for (const uint16_t id : sealed.stale_crc_entry_ids) {
+    if (std::find(baseline.stale_crc_entry_ids.begin(),
+                  baseline.stale_crc_entry_ids.end(),
+                  id) == baseline.stale_crc_entry_ids.end()) {
+      return false;
+    }
+  }
+  return !sealed.descriptor_crc_stale;
+}
+}  // namespace
+
 absl::StatusOr<std::vector<uint8_t>> PlanNativePageTile16Initialization(
     const std::vector<uint8_t>& baseline,
     const NativePageTile16Initialization& initialization,
@@ -721,7 +745,8 @@ absl::StatusOr<std::vector<uint8_t>> PlanNativePageTile16Initialization(
   put32(kDescriptorPc + 28,
         Crc32(candidate.data() + kDescriptorPc, kDescriptorSize));
   const auto checked = InspectLyraLayout(candidate.data(), candidate.size());
-  if (checked.presence != LyraLayoutPresence::kValid || checked.revision != 5)
+  if (checked.presence != LyraLayoutPresence::kValid || checked.revision != 5 ||
+      !SealerAddedNoStaleCrc(layout, checked))
     return absl::FailedPreconditionError(
         "Native page Tile16 initialized image is invalid: " + checked.error);
   return candidate;
@@ -1556,7 +1581,8 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
         Crc32(candidate.data() + kDescriptorPc, kDescriptorSize));
   const auto checked = InspectLyraLayout(candidate.data(), candidate.size());
   if (checked.presence != LyraLayoutPresence::kValid ||
-      !IsNativeSpecialOverworldLayout(checked))
+      !IsNativeSpecialOverworldLayout(checked) ||
+      !SealerAddedNoStaleCrc(layout, checked))
     return absl::FailedPreconditionError(
         "Native terrain candidate is invalid: " + checked.error);
   if (saved_endpoint_metadata)
@@ -1726,7 +1752,8 @@ absl::StatusOr<TailMapGraphicsSealResult> SealTailMapGraphicsProperties(
 
   const auto verified = InspectLyraLayout(sealed.data(), sealed.size());
   if (verified.presence != LyraLayoutPresence::kValid ||
-      !IsNativeSpecialOverworldLayout(verified)) {
+      !IsNativeSpecialOverworldLayout(verified) ||
+      !SealerAddedNoStaleCrc(layout, verified)) {
     return absl::FailedPreconditionError(
         "Resealed tail graphics image failed descriptor validation: " +
         verified.error);

@@ -55,8 +55,7 @@ class ScopedTempDir {
   std::filesystem::path path_;
 };
 
-void WriteTextFile(const std::filesystem::path& path,
-                   const std::string& data) {
+void WriteTextFile(const std::filesystem::path& path, const std::string& data) {
   std::filesystem::create_directories(path.parent_path());
   std::ofstream file(path, std::ios::out | std::ios::trunc);
   ASSERT_TRUE(file.is_open())
@@ -251,9 +250,11 @@ TEST(ProjectBundlePathTest, SerializedPathsAreRelativeAfterBundleOpen) {
 
   // The relative entries must still be present.
   EXPECT_TRUE(Contains(saved, "rom_filename=rom"))
-      << "Expected relative rom_filename in saved file.\nSaved:\n" << saved;
+      << "Expected relative rom_filename in saved file.\nSaved:\n"
+      << saved;
   EXPECT_TRUE(Contains(saved, "code_folder=project"))
-      << "Expected relative code_folder in saved file.\nSaved:\n" << saved;
+      << "Expected relative code_folder in saved file.\nSaved:\n"
+      << saved;
 }
 
 // ===========================================================================
@@ -292,17 +293,17 @@ TEST(ProjectBundlePathTest, RoundTripDoesNotAccumulateAbsolutePrefixes) {
     std::istringstream ss(content);
     std::string line;
     while (std::getline(ss, line)) {
-      if (line.rfind(key + "=", 0) == 0) return line;
+      if (line.rfind(key + "=", 0) == 0)
+        return line;
     }
     return "";
   };
 
   const std::string rom_line_1 = ExtractLine(after_first_save, "rom_filename");
-  const std::string rom_line_2 =
-      ExtractLine(after_second_save, "rom_filename");
+  const std::string rom_line_2 = ExtractLine(after_second_save, "rom_filename");
 
-  EXPECT_FALSE(rom_line_1.empty())
-      << "rom_filename key absent in first save:\n" << after_first_save;
+  EXPECT_FALSE(rom_line_1.empty()) << "rom_filename key absent in first save:\n"
+                                   << after_first_save;
   EXPECT_EQ(rom_line_1, rom_line_2)
       << "rom_filename changed between save cycles (absolute prefix "
          "accumulation?).\n"
@@ -310,11 +311,10 @@ TEST(ProjectBundlePathTest, RoundTripDoesNotAccumulateAbsolutePrefixes) {
       << "After second save: " << rom_line_2;
 
   const std::string code_line_1 = ExtractLine(after_first_save, "code_folder");
-  const std::string code_line_2 =
-      ExtractLine(after_second_save, "code_folder");
+  const std::string code_line_2 = ExtractLine(after_second_save, "code_folder");
 
-  EXPECT_FALSE(code_line_1.empty())
-      << "code_folder key absent in first save:\n" << after_first_save;
+  EXPECT_FALSE(code_line_1.empty()) << "code_folder key absent in first save:\n"
+                                    << after_first_save;
   EXPECT_EQ(code_line_1, code_line_2)
       << "code_folder changed between save cycles.\n"
       << "After first save:  " << code_line_1 << "\n"
@@ -358,10 +358,9 @@ TEST(ProjectBundlePathTest, OpenArbitraryFileReturnsError) {
 
 // Opening a path that does not exist should return a clear error.
 TEST(ProjectBundlePathTest, OpenNonExistentPathReturnsError) {
-  const std::string non_existent =
-      (std::filesystem::temp_directory_path() /
-       "yaze_does_not_exist_xyzzy.yazeproj")
-          .string();
+  const std::string non_existent = (std::filesystem::temp_directory_path() /
+                                    "yaze_does_not_exist_xyzzy.yazeproj")
+                                       .string();
 
   YazeProject project;
   const auto status = project.Open(non_existent);

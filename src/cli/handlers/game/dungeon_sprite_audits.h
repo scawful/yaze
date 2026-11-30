@@ -198,6 +198,20 @@ class DungeonEncounterCensusCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+class SpriteSheetCatalogCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "sprite-sheet-catalog"; }
+  std::string GetOutputTitle() const override { return "Sprite Sheet Catalog"; }
+  std::string GetUsage() const override {
+    return "sprite-sheet-catalog --oracle-root <checkout> "
+           "[--room <hex> | --map <hex>] [--strict]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser&) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 class DungeonSpriteLoadAuditCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-sprite-load-audit"; }

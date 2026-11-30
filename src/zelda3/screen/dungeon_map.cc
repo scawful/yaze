@@ -439,18 +439,10 @@ absl::Status SaveDungeonMapGfxToPath(const std::vector<uint8_t>& gfx_8bpp,
         absl::StrFormat("Packed dungeon map GFX is %zu bytes; expected %d",
                         snes.size(), kDungeonMapGfxSnesBytes));
   }
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  if (!out.is_open()) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to write dungeon map GFX '%s'", path));
-  }
-  out.write(reinterpret_cast<const char*>(snes.data()),
-            static_cast<std::streamsize>(snes.size()));
-  if (!out) {
-    return absl::InternalError(
-        absl::StrFormat("Failed while writing dungeon map GFX '%s'", path));
-  }
-  return absl::OkStatus();
+  // Keep the previous BIN as <path>.bak and never leave a truncated file.
+  return util::ReplaceFileWithBackup(
+      path, std::string_view(reinterpret_cast<const char*>(snes.data()),
+                             snes.size()));
 }
 
 absl::Status LoadDungeonMapGfxFromBinary(Rom& rom, GameData* game_data,

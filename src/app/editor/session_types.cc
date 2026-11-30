@@ -373,6 +373,14 @@ bool EditorSet::HasPendingScreenChanges() const {
   return false;
 }
 
+bool EditorSet::HasPendingScreenFileChanges() const {
+  if (auto* editor =
+          static_cast<ScreenEditor*>(FindEditor(EditorType::kScreen))) {
+    return editor->HasPendingMapGfxBinChanges();
+  }
+  return false;
+}
+
 void EditorSet::InvalidateScreenRomBackedState() {
   if (auto* editor =
           static_cast<ScreenEditor*>(FindEditor(EditorType::kScreen))) {

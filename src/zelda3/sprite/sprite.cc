@@ -1111,9 +1111,11 @@ void Sprite::Draw() {
     DrawSpriteTile((x * 16) + 4, (y * 16) - 8, 0, 24, 8);
   } else if (id_ == 0xA7) {  // Stalfos, grounded front-facing static pose
     // USDASM $0DC0F3 frame 0, head direction 2. The body entry is duplicated
-    // in OAM; draw it once, then the higher-priority head. OBJ palette 4 stays.
-    DrawSpriteTile((x * 16), (y * 16), 6, 16, 10);
-    DrawSpriteTile((x * 16), (y * 16) - 10, 0, 16, 10);
+    // in OAM; draw it once, then the higher-priority head.
+    const int palette =
+        SpriteOamRegistry::UsesAlternateStalfosPalette(id_, x) ? 8 : 10;
+    DrawSpriteTile((x * 16), (y * 16), 6, 16, palette);
+    DrawSpriteTile((x * 16), (y * 16) - 10, 0, 16, palette);
   } else if (id_ == 0xAC) {
     DrawSpriteTile((x * 16), (y * 16), 5, 14, 4);
   } else if (id_ == 0xAD) {
@@ -1241,6 +1243,15 @@ void Sprite::RenderPreviewGraphics(std::span<const uint8_t> graphics,
   ny_ = 0;
   x_ = 0;
   y_ = 0;
+  const bool placed_stalfos =
+      id_ == 0xA7 && (layout_override == nullptr ||
+                      layout_override == SpriteOamRegistry::GetLayout(id_));
+  if (placed_stalfos) {
+    layout_override = SpriteOamRegistry::GetLayout(id_);
+  }
+  const bool alternate_palette =
+      placed_stalfos &&
+      SpriteOamRegistry::UsesAlternateStalfosPalette(id_, old_nx);
   const auto draw_preview = [&]() {
     if (layout_override != nullptr && layout_override->sprite_id == id_) {
       // Layout entries are in OAM order: the first entry has highest priority.
@@ -1253,8 +1264,9 @@ void Sprite::RenderPreviewGraphics(std::span<const uint8_t> graphics,
         // Convert the OBJ palette to its CGRAM row using DrawSpriteTile's
         // half-palette selectors with base 112.
         DrawSpriteTile(tile->x_offset, tile->y_offset, tile->tile_id % 16,
-                       tile->tile_id / 16, 2 + tile->palette * 2, tile->flip_x,
-                       tile->flip_y, size, size);
+                       tile->tile_id / 16,
+                       2 + (alternate_palette ? 3 : tile->palette) * 2,
+                       tile->flip_x, tile->flip_y, size, size);
       }
     } else {
       Draw();

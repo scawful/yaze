@@ -332,6 +332,37 @@ TEST_F(OverworldPropertyEditTest,
   EXPECT_FALSE(main_limit_err.ok());
   EXPECT_NE(main_limit_err.message().find("00–15"), std::string::npos)
       << main_limit_err;
+
+  // Without palette_set extension, area_palette > 0x1E fails with 00–1E.
+  const auto pset_unbound_err = properties.ApplyPropertyEditDirect(
+      {0x05, OverworldPropertyField::kAreaPalette, 0, 0x1F});
+  EXPECT_FALSE(pset_unbound_err.ok());
+  EXPECT_NE(pset_unbound_err.message().find("00–1E"), std::string::npos)
+      << pset_unbound_err;
+
+  // With palette_set extension (count=56 -> 00..56), 0x1F..0x56 succeed and 0x57 fails.
+  core::RomAddressOverrides with_palset = with_main;
+  with_palset.addresses.insert({
+      {core::RomAddressKey::kOverworldPaletteSetExtensionPc, 0x22FF20},
+      {core::RomAddressKey::kOverworldPaletteSetExtensionCount, 56},
+      {core::RomAddressKey::kOverworldPaletteSetExtensionAbi, 1},
+  });
+  auto pset_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          with_palset, rom_->size());
+  ASSERT_TRUE(pset_layout.ok()) << pset_layout.status();
+  game_data.overworld_palette_layout = *pset_layout;
+
+  ASSERT_TRUE(properties
+                  .ApplyPropertyEditDirect(
+                      {0x05, OverworldPropertyField::kAreaPalette, 0, 0x56})
+                  .ok());
+  EXPECT_EQ(overworld_->overworld_map(0x05)->area_palette(), 0x56);
+  const auto pset_limit_err = properties.ApplyPropertyEditDirect(
+      {0x05, OverworldPropertyField::kAreaPalette, 0, 0x57});
+  EXPECT_FALSE(pset_limit_err.ok());
+  EXPECT_NE(pset_limit_err.message().find("00–56"), std::string::npos)
+      << pset_limit_err;
 }
 
 }  // namespace

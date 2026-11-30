@@ -571,29 +571,23 @@ void DungeonEditorV2::ReloadExpandedEntityCatalog() {
               dependencies_.project->hack_manifest.loaded()
           ? &dependencies_.project->hack_manifest
           : nullptr;
-  absl::StatusOr<zelda3::ExpandedEntityCatalog> loaded =
-      absl::FailedPreconditionError("manifest overlay unavailable");
+  std::filesystem::path manifest_root;
   if (manifest != nullptr) {
-    const auto root =
+    manifest_root =
         FindExpandedCatalogProjectRoot(*dependencies_.project, *manifest);
-    if (!root.empty()) {
-      loaded = zelda3::ExpandedEntityCatalog::LoadFromRomAndManifest(
-          *rom_, manifest, root);
-      if (!loaded.ok()) {
-        LOG_WARN("DungeonEditorV2",
-                 "Expanded catalog overlay rejected, using ROM tables only: %s",
-                 std::string(loaded.status().message()).c_str());
-      }
-    }
   }
+  std::filesystem::path code_folder;
+  if (dependencies_.project != nullptr &&
+      !dependencies_.project->code_folder.empty()) {
+    code_folder = dependencies_.project->GetAbsolutePath(
+        dependencies_.project->code_folder);
+  }
+  auto loaded = zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+      *rom_, manifest, manifest_root, code_folder);
   if (!loaded.ok()) {
-    // ROM-only OOSO/OOSD decode (manifest still supplies table addresses).
-    zelda3::ExpandedEntityCatalog rom_only;
-    const absl::Status status = rom_only.LoadFromRom(*rom_, manifest);
-    if (!status.ok()) {
-      return;
-    }
-    loaded = std::move(rom_only);
+    LOG_WARN("DungeonEditorV2", "Failed to load expanded entity catalog: %s",
+             std::string(loaded.status().message()).c_str());
+    return;
   }
   expanded_catalog_.emplace(*std::move(loaded));
   ApplyExpandedEntityCatalog(&*expanded_catalog_);
@@ -664,7 +658,10 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
       room_matrix_panel_->InvalidatePreviewCache();
     if (workbench_matrix_)
       workbench_matrix_->InvalidatePreviewCache();
-    return absl::OkStatus();
+    // Compiled output is inspection-only. A staged authoring ROM keeps the
+    // vanilla loaders, so its rooms reload through the normal path below.
+    if (zelda3::IsCompiledSplitTableRom(rom_->vector()))
+      return absl::OkStatus();
   }
 
   room_loader_.SetRom(rom_);
@@ -1317,10 +1314,13 @@ absl::Status DungeonEditorV2::Load() {
 
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
-    // Initialize() registered both matrix surfaces. The legacy entrance and
-    // room-canvas models below require contiguous tables.
-    is_loaded_ = true;
-    return absl::OkStatus();
+    // Compiled output routes its loaders through JSL dispatchers that the
+    // entrance and room-canvas models cannot address: Initialize() registered
+    // both matrix surfaces for it. A staged authoring ROM loads normally.
+    if (zelda3::IsCompiledSplitTableRom(rom_->vector())) {
+      is_loaded_ = true;
+      return absl::OkStatus();
+    }
   }
 
   // Initialize ObjectDimensionTable so DimensionService's fallback path works.
@@ -1501,6 +1501,7 @@ absl::Status DungeonEditorV2::Load() {
   auto wall_kit_studio_panel = std::make_unique<DungeonWallKitStudioPanel>();
   wall_kit_studio_panel->SetRom(rom_);
   wall_kit_studio_panel->SetProject(dependencies_.project);
+  wall_kit_studio_panel->SetProjectWallKitController(&project_wall_kits_);
   wall_kit_studio_panel->SetRooms(&rooms_);
   wall_kit_studio_panel->SetCurrentRoomId(current_room_id_);
   wall_kit_studio_panel->SetMetadataEditCallback(
@@ -1879,8 +1880,7 @@ void DungeonEditorV2::InvalidateDungeonPaletteUsers(
 }
 
 absl::Status DungeonEditorV2::Update() {
-  if (is_loaded_ && rom_ &&
-      zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector()))
+  if (is_loaded_ && rom_ && zelda3::IsCompiledSplitTableRom(rom_->vector()))
     return absl::OkStatus();  // The window manager draws the split matrix.
   SynchronizeCustomObjectAssets();
   ProcessPendingWorkflowMode();

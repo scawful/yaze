@@ -364,6 +364,7 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawMatrixViewBody();
   void DrawDungeonsViewBody();
   void DrawEntrancesViewBody();
+  void DrawEntranceRail();
   void DrawRoomPropertiesViewBody(DungeonCanvasViewer* viewer);
   void DrawPlaceViewBody(DungeonCanvasViewer* viewer);
   void DrawSelectedViewBody(DungeonCanvasViewer* viewer);

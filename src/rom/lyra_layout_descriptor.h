@@ -92,6 +92,14 @@ struct LyraLayoutInspection {
   // Structural codec validation only; actual sprite-list binding and metadata
   // mutation are separate capabilities, not admitted by this inspection.
   bool has_authoring_metadata = false;
+  // Native revisions only. A stale CRC on a data entry or on the descriptor
+  // loads with a warning (another tool edited the bytes) and Rom::SaveToFile
+  // reseals it. Code (300) and reader-binding (301) entries stay strict.
+  std::vector<uint16_t> stale_crc_entry_ids;
+  bool descriptor_crc_stale = false;
+  bool has_stale_crcs() const {
+    return descriptor_crc_stale || !stale_crc_entry_ids.empty();
+  }
 };
 
 inline bool IsNativeSpecialOverworldLayout(const LyraLayoutInspection& layout) {

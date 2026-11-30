@@ -191,7 +191,8 @@ struct GfxSheetAssetBrowser {
   bool Initialized = false;
   bool FilterType[4] = {true, true, true, true};
 
-  void Initialize(const std::array<gfx::Bitmap, zelda3::kNumGfxSheets>& bmp_manager) {
+  void Initialize(
+      const std::array<gfx::Bitmap, zelda3::kNumGfxSheets>& bmp_manager) {
     // Load the assets
     for (int i = 0; i < zelda3::kNumGfxSheets; i++) {
       Items.push_back(UnsortedAsset(i));

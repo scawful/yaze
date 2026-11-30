@@ -40,6 +40,25 @@ namespace editor {
 
 namespace {
 
+// Project copies often keep their editing cartridge under the literal name
+// "rom". Use the bundle for that backing file's label, without touching paths
+// used for opening, saving or switching sessions.
+std::filesystem::path SessionLabelPath(const RomSession& session) {
+  std::filesystem::path path(session.filepath);
+  if (path.filename() != "rom") {
+    return path;
+  }
+  if (session.project_context && !session.project_context->filepath.empty()) {
+    path = session.project_context->filepath;
+  }
+  const auto parent = path.parent_path();
+  if (parent.extension() == ".yazeproj" || path.filename() == "rom" ||
+      path.filename() == "project.yaze") {
+    return parent.empty() ? path : parent;
+  }
+  return path;
+}
+
 std::filesystem::path NormalizeBackingFilePath(const std::string& filepath) {
   std::filesystem::path path(filepath);
   if (path.empty()) {
@@ -723,9 +742,26 @@ std::string SessionCoordinator::GetSessionDisplayName(size_t index) const {
   }
 
   if (session->rom.is_loaded()) {
-    return absl::StrFormat(
-        "Session %zu (%s)", index,
-        std::filesystem::path(session->filepath).stem().string());
+    const std::filesystem::path backing(session->filepath);
+    std::string label = backing.stem().string();
+    if (GetActiveSessionCount() > 1 && backing.filename() == "rom") {
+      const auto source = SessionLabelPath(*session);
+      label = source.stem().string();
+      for (const auto& other : sessions_) {
+        if (!other || other == session || !other->rom.is_loaded() ||
+            !other->custom_name.empty()) {
+          continue;
+        }
+        if (SessionLabelPath(*other).stem() == source.stem()) {
+          const auto folder = source.parent_path().filename().string();
+          if (!folder.empty()) {
+            label += " / " + folder;
+          }
+          break;
+        }
+      }
+    }
+    return absl::StrFormat("Session %zu (%s)", index, label);
   }
 
   return absl::StrFormat("Session %zu (Empty)", index);

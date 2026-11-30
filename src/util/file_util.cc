@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "absl/strings/str_cat.h"
+
 #include "core/features.h"
 #include "util/platform_paths.h"
 
@@ -139,6 +141,58 @@ FileDialogOptions MakeRomFileDialogOptions(bool include_all_files) {
 // Note: FileDialogWrapper implementations are in
 // src/app/platform/file_dialog.mm (platform-specific implementations to avoid
 // duplicate symbols)
+
+absl::Status ReplaceFileWithBackup(const fs::path& path,
+                                   std::string_view contents,
+                                   std::string_view backup_suffix) {
+  if (path.empty()) {
+    return absl::InvalidArgumentError("Replace target path is empty");
+  }
+  std::error_code ec;
+  if (!path.parent_path().empty()) {
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) {
+      return absl::PermissionDeniedError(
+          absl::StrCat("Cannot create directory ", path.parent_path().string(),
+                       ": ", ec.message()));
+    }
+  }
+  if (!backup_suffix.empty() && fs::is_regular_file(path, ec)) {
+    fs::path backup = path;
+    backup += std::string(backup_suffix);
+    fs::copy_file(path, backup, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      return absl::PermissionDeniedError(
+          absl::StrCat("Cannot back up ", path.string(), " to ",
+                       backup.string(), ": ", ec.message()));
+    }
+  }
+  fs::path tmp = path;
+  tmp += ".yaze-tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+      return absl::PermissionDeniedError(
+          absl::StrCat("Cannot open temp file ", tmp.string()));
+    }
+    out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    out.flush();
+    if (!out.good()) {
+      out.close();
+      fs::remove(tmp, ec);
+      return absl::DataLossError(
+          absl::StrCat("Failed writing temp file ", tmp.string()));
+    }
+  }
+  fs::rename(tmp, path, ec);
+  if (ec) {
+    std::error_code remove_ec;
+    fs::remove(tmp, remove_ec);
+    return absl::DataLossError(
+        absl::StrCat("Cannot replace ", path.string(), ": ", ec.message()));
+  }
+  return absl::OkStatus();
+}
 
 }  // namespace util
 }  // namespace yaze

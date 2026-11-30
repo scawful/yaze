@@ -14,6 +14,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/util/hex_util.h"
 #include "core/features.h"
@@ -575,6 +576,19 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
     return absl::OkStatus();
   }
 
+  // Same guard as the other overworld writers: never write a ROM inside an
+  // Oracle of Secrets checkout unless the caller opts in explicitly.
+  const std::string dest_path =
+      parser.GetString("output").value_or(rom->filename());
+  if (!dest_path.empty() && !parser.HasFlag("allow-project-rom") &&
+      IsOracleProjectRomPath(std::filesystem::path(dest_path))) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Refusing --write to %s: it is inside an Oracle of Secrets checkout. "
+        "Write a copy with --output, or pass --allow-project-rom "
+        "deliberately.",
+        dest_path));
+  }
+
   ASSIGN_OR_RETURN(const auto undo_record,
                    zelda3::ApplyTile16Swap(&overworld, req));
 
@@ -614,14 +628,21 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
     tx.Commit();
   }
 
-  const std::string dest_path =
-      parser.GetString("output").value_or(rom->filename());
   if (!dest_path.empty()) {
+    // A strict backup protects the file being replaced (none is made for a
+    // new --output path), and the reopened file must match the image.
     Rom::SaveSettings settings;
     settings.filename = dest_path;
-    settings.backup = false;
+    settings.require_backup = true;
     RETURN_IF_ERROR(rom->SaveToFile(settings));
     formatter.AddField("output_file", dest_path);
+    Rom reopened;
+    RETURN_IF_ERROR(reopened.LoadFromFile(dest_path));
+    if (reopened.vector() != rom->vector()) {
+      return absl::DataLossError(
+          "Saved ROM file differs from the swapped image");
+    }
+    formatter.AddField("verified_reload", true);
   }
   formatter.AddField("written", true);
   formatter.AddField("summary", undo_record.description);

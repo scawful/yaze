@@ -17,13 +17,13 @@ bool g_platform_initialized = false;
 
 #ifdef __EMSCRIPTEN__
 // JavaScript function to detect macOS in browser
-EM_JS(bool, js_is_mac_platform, (), {
-  return navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-});
+EM_JS(bool, js_is_mac_platform, (),
+      { return navigator.platform.toUpperCase().indexOf('MAC') >= 0; });
 #endif
 
 void InitializePlatform() {
-  if (g_platform_initialized) return;
+  if (g_platform_initialized)
+    return;
 
 #ifdef __EMSCRIPTEN__
   g_cached_platform =
@@ -55,7 +55,9 @@ const char* GetCtrlDisplayName() {
   return IsMacPlatform() ? "Cmd" : "Ctrl";
 }
 
-const char* GetAltDisplayName() { return IsMacPlatform() ? "Opt" : "Alt"; }
+const char* GetAltDisplayName() {
+  return IsMacPlatform() ? "Opt" : "Alt";
+}
 
 const char* GetKeyName(ImGuiKey key) {
   // Handle special keys
@@ -223,7 +225,8 @@ const char* GetKeyName(ImGuiKey key) {
 }
 
 std::string FormatShortcut(const std::vector<ImGuiKey>& keys) {
-  if (keys.empty()) return "";
+  if (keys.empty())
+    return "";
 
   std::string result;
   bool has_primary = false;
@@ -236,10 +239,14 @@ std::string FormatShortcut(const std::vector<ImGuiKey>& keys) {
   for (ImGuiKey key : keys) {
     int key_value = static_cast<int>(key);
     if (key_value & ImGuiMod_Mask_) {
-      if (key_value & ImGuiMod_Ctrl) has_primary = true;
-      if (key_value & ImGuiMod_Shift) has_shift = true;
-      if (key_value & ImGuiMod_Alt) has_alt = true;
-      if (key_value & ImGuiMod_Super) has_super = true;
+      if (key_value & ImGuiMod_Ctrl)
+        has_primary = true;
+      if (key_value & ImGuiMod_Shift)
+        has_shift = true;
+      if (key_value & ImGuiMod_Alt)
+        has_alt = true;
+      if (key_value & ImGuiMod_Super)
+        has_super = true;
       continue;
     }
     if (key == ImGuiMod_Shift) {

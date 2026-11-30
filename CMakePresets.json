@@ -825,6 +825,8 @@
         "YAZE_ENABLE_LTO": "ON",
         "YAZE_ENABLE_REMOTE_AUTOMATION": "ON",
         "YAZE_MACOS_STATIC_DEPS": "ON",
+        "YAZE_ENABLE_LOCAL_UPDATE_CHANNEL": "OFF",
+        "YAZE_ENABLE_HTTP_API": "OFF",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0"
       },
       "displayName": "Release Build",
@@ -994,11 +996,11 @@
         "YAZE_ENABLE_JSON": "ON",
         "YAZE_ENABLE_AI_RUNTIME": "OFF",
         "YAZE_BUILD_QUICK_TESTS": "OFF",
-        "YAZE_PREFER_SYSTEM_GRPC": "ON"
+        "YAZE_PREFER_SYSTEM_GRPC": "OFF"
       },
       "displayName": "CI Build - Linux",
       "name": "ci-linux",
-      "description": "CI build with gRPC enabled (uses caching for speed)"
+      "description": "CI build with bundled gRPC and Abseil, as the release preset builds them. Ubuntu's libabsl-dev predates std::string_view support."
     },
     {
       "inherits": "mac-base",

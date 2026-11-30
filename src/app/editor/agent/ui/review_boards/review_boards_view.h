@@ -253,6 +253,8 @@ class ReviewBoardsView : public WindowContent {
   std::string showcase_status_;
   bool showcase_status_is_error_ = false;
   bool show_hover_details_ = false;
+  bool hide_board_list_ = false;
+  bool show_reply_ = false;
 
   // Cached per-scan metadata & relative ages (rebuilt only on scan/30s).
   std::array<int, 5> cached_filter_counts_{};

@@ -508,7 +508,7 @@ TEST_P(DungeonEntrancePropertiesUiTest,
         ImGuiWindow* properties = nullptr;
         for (auto* window : ImGui::GetCurrentContext()->Windows)
           if (window->Active &&
-              std::string(window->Name).find("/##NavigatorTools_") !=
+              std::string(window->Name).find("/##EntranceProperties_") !=
                   std::string::npos)
             properties = window;
         ASSERT_NE(properties, nullptr);

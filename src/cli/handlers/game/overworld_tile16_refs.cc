@@ -15,6 +15,7 @@
 #include "core/project.h"
 #include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"
+#include "util/hex.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
 
@@ -185,7 +186,7 @@ absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path) {
   Tile16Users pins;
   for (const auto& [key, pin] : root["tile16"].items()) {
     uint32_t id = 0;
-    if (!absl::SimpleHexAtoi(key, &id) || id >= kExpandedTile16Count ||
+    if (!yaze::util::ParseHexString(key, &id) || id >= kExpandedTile16Count ||
         !pin.is_object() || !pin.contains("def") || !pin["def"].is_string()) {
       return absl::InvalidArgumentError(
           absl::StrFormat("Invalid Tile16 pin: %s", key));

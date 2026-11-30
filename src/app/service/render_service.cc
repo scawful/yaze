@@ -17,6 +17,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/entrance_layout.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/game_tilemap_comparison.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
@@ -328,6 +329,9 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   if (req.dungeon_palette_override.has_value()) {
     room.SetDungeonPaletteOverride(req.dungeon_palette_override);
+  }
+  if (req.expanded_catalog != nullptr) {
+    room.SetExpandedEntityCatalog(req.expanded_catalog);
   }
   bool compiled_wall_kit_present = false;
   if (req.project_wall_profile_fallback.has_value()) {

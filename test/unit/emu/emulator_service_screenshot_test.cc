@@ -3,10 +3,12 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "app/emu/emulator.h"
 #include "app/emu/internal_emulator_adapter.h"
 #include "app/service/emulator_service_impl.h"
+#include "rom/rom.h"
 #include "unique_temp_path.h"
 
 namespace yaze::net {
@@ -17,6 +19,16 @@ namespace {
 // itself: that raced Emulator::Run's texture update and aborted in Metal.
 class EmulatorServiceScreenshotTest : public ::testing::Test {
  protected:
+  // GetGameState refuses until the SNES is initialized, so give it a blank
+  // 512 KiB LoROM.
+  void SetUp() override {
+    std::vector<uint8_t> rom_data(512 * 1024, 0x00);
+    rom_data[0x7FC0 + 0x17] = 9;  // 0x400 << 9 = 512 KiB
+    ASSERT_TRUE(rom_.LoadFromData(rom_data).ok());
+    ASSERT_TRUE(emulator_.EnsureInitialized(&rom_));
+  }
+
+  Rom rom_;
   emu::Emulator emulator_;
   emu::InternalEmulatorAdapter adapter_{&emulator_};
   EmulatorServiceImpl service_{&adapter_};

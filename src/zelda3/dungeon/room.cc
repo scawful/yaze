@@ -2491,6 +2491,11 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
   z3_staircases_.clear();
   int nbr_of_staircase = 0;
 
+  // Without a ROM (tests, previews) five-byte $F7 records stay enabled; a
+  // ROM without the OOSO table keeps vanilla three-byte object $F7.
+  const bool expanded_records =
+      rom_ == nullptr || RomHasExpandedObjectTable(rom_->vector());
+
   int pos = objects_location;
   uint8_t b1 = 0;
   uint8_t b2 = 0;
@@ -2560,7 +2565,7 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
     }
 
     b3 = data[pos + 2];
-    if (IsExpandedObjectRecord(b1, b3)) {
+    if (expanded_records && IsExpandedObjectRecord(b1, b3)) {
       if (pos + 4 >= data_size) {
         break;
       }
@@ -3482,7 +3487,7 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
   }
 
   const auto& rom_data = rom()->vector();
-  if (Oosr2RoomInspection::HasDescriptor(rom_data)) {
+  if (IsCompiledSplitTableRom(rom_data)) {
     return absl::FailedPreconditionError(
         "OOSR v2 compiled headers are read-only; edit the project's authoring "
         "ROM");
@@ -3490,38 +3495,48 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
   if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_data)) {
     return absl::OutOfRangeError("Room ID out of range");
   }
-  if (kRoomHeaderPointer < 0 ||
-      kRoomHeaderPointer + 2 >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Room header pointer out of range");
-  }
-  if (kRoomHeaderPointerBank < 0 ||
-      kRoomHeaderPointerBank >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Room header pointer bank out of range");
-  }
+  int header_location = 0;
+  const auto room_layout = ResolveDungeonRoomLayout(rom_data);
+  if (room_layout.ok() &&
+      room_layout->version >= kExpandedRoomMetadataVersionV2) {
+    // Staged OOSR v2: rooms 0x140.. index the split header table.
+    ASSIGN_OR_RETURN(const uint32_t header_pc,
+                     ResolveRoomHeaderPc(rom_data, room_id_));
+    header_location = static_cast<int>(header_pc);
+  } else {
+    if (kRoomHeaderPointer < 0 ||
+        kRoomHeaderPointer + 2 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header pointer out of range");
+    }
+    if (kRoomHeaderPointerBank < 0 ||
+        kRoomHeaderPointerBank >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header pointer bank out of range");
+    }
 
-  int header_pointer = (rom_data[kRoomHeaderPointer + 2] << 16) +
-                       (rom_data[kRoomHeaderPointer + 1] << 8) +
-                       rom_data[kRoomHeaderPointer];
-  header_pointer = SnesToPc(header_pointer);
+    int header_pointer = (rom_data[kRoomHeaderPointer + 2] << 16) +
+                         (rom_data[kRoomHeaderPointer + 1] << 8) +
+                         rom_data[kRoomHeaderPointer];
+    header_pointer = SnesToPc(header_pointer);
 
-  int table_offset = header_pointer + (room_id_ * 2);
-  if (table_offset < 0 ||
-      table_offset + 1 >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Room header table offset out of range");
-  }
+    int table_offset = header_pointer + (room_id_ * 2);
+    if (table_offset < 0 ||
+        table_offset + 1 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header table offset out of range");
+    }
 
-  const uint16_t header_word =
-      static_cast<uint16_t>(rom_data[table_offset]) |
-      (static_cast<uint16_t>(rom_data[table_offset + 1]) << 8);
-  if (room_id_ >= kNumberOfRooms && header_word < 0x8000) {
-    return absl::OutOfRangeError("Room header pointer is null or invalid");
-  }
-  int address = (rom_data[kRoomHeaderPointerBank] << 16) + header_word;
-  int header_location = SnesToPc(address);
+    const uint16_t header_word =
+        static_cast<uint16_t>(rom_data[table_offset]) |
+        (static_cast<uint16_t>(rom_data[table_offset + 1]) << 8);
+    if (room_id_ >= kNumberOfRooms && header_word < 0x8000) {
+      return absl::OutOfRangeError("Room header pointer is null or invalid");
+    }
+    int address = (rom_data[kRoomHeaderPointerBank] << 16) + header_word;
+    header_location = SnesToPc(address);
 
-  if (header_location < 0 ||
-      header_location + 13 >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Room header location out of range");
+    if (header_location < 0 ||
+        header_location + 13 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Room header location out of range");
+    }
   }
 
   // Build 14-byte header to match LoadRoomHeaderFromRom layout. The high
@@ -3805,6 +3820,53 @@ void Room::LoadDoors() {
             room_id_);
 }
 
+// The legacy torch loader has no status result and accepts a segment ending
+// at the declared table length. Verify its framing before trusting a new load.
+absl::Status ValidateDungeonTorchTable(const Rom& rom, int room_id) {
+  ASSIGN_OR_RETURN(const auto length, rom.ReadWord(kTorchesLengthPointer));
+  constexpr uint16_t kMaxTorchTableBytes = 0x120;
+  if (length > kMaxTorchTableBytes || (length & 1) != 0 ||
+      static_cast<uint64_t>(kTorchData) + length > rom.size()) {
+    return absl::FailedPreconditionError(
+        "Torch table has an invalid length or lies outside the ROM");
+  }
+  size_t offset = 0;
+  bool found_room = false;
+  while (offset < length) {
+    ASSIGN_OR_RETURN(const auto segment_room,
+                     rom.ReadWord(kTorchData + offset));
+    offset += 2;
+    // Standalone end markers are tolerated by the existing table reader.
+    if (segment_room == 0xFFFF)
+      continue;
+    if (segment_room >= ResolveRoomCount(rom.vector())) {
+      return absl::FailedPreconditionError(
+          "Torch table has an invalid room ID");
+    }
+    if (segment_room == room_id) {
+      if (found_room) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Torch table contains duplicate segments for room %03X", room_id));
+      }
+      found_room = true;
+    }
+    bool terminated = false;
+    while (offset < length) {
+      ASSIGN_OR_RETURN(const auto entry, rom.ReadWord(kTorchData + offset));
+      offset += 2;
+      if (entry == 0xFFFF) {
+        terminated = true;
+        break;
+      }
+    }
+    if (!terminated) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Torch segment for room %03X has no end marker", segment_room));
+    }
+  }
+  return absl::OkStatus();
+}
+
 void Room::LoadTorches() {
   auto rom_data = rom()->vector();
 
@@ -4011,20 +4073,42 @@ struct TorchSavePlan {
   bool needs_write = false;
 };
 
-template <typename RoomLookup>
-absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
-                                                 RoomLookup&& room_lookup) {
+// Not a template: AppleClang 17 rejects absl errors built inside range-for
+// loops of a function template instantiation (absl SourceLocation PrivateTag).
+absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(
+    const Rom* rom, int room_count,
+    const std::function<const Room*(int)>& room_lookup) {
   if (!rom || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
 
+  const bool native =
+      rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout());
   const auto& rom_data = rom->vector();
+  const int max_room_count = ResolveRoomCount(rom_data);
+  const int room_limit = std::clamp(room_count, 0, max_room_count);
+  if (native) {
+    bool dirty = false;
+    for (int id = 0; id < room_limit; ++id) {
+      const Room* room = room_lookup(id);
+      if (room && room->torches_dirty()) {
+        dirty = true;
+        break;
+      }
+    }
+    if (!dirty)
+      return TorchSavePlan{};
+  }
   if (kTorchesLengthPointer < 0 ||
       kTorchesLengthPointer + 1 >= static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Torch length pointer is out of range");
   }
   int existing_count = (rom_data[kTorchesLengthPointer + 1] << 8) |
                        rom_data[kTorchesLengthPointer];
+  if (native && (existing_count > kTorchesMaxSize || existing_count % 2)) {
+    return absl::DataLossError(
+        "Native dungeon torch table has an invalid length");
+  }
   if (existing_count > kTorchesMaxSize) {
     existing_count = kTorchesMaxSize;
   }
@@ -4032,13 +4116,11 @@ absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
       static_cast<uint64_t>(kTorchData) + existing_count > rom_data.size()) {
     return absl::OutOfRangeError("Torch data is out of range");
   }
-  const int max_room_count = ResolveRoomCount(rom_data);
   auto rom_segments =
       ParseRomTorchSegments(rom_data, existing_count, max_room_count);
 
   TorchSavePlan plan;
   auto& bytes = plan.bytes;
-  const int room_limit = std::clamp(room_count, 0, max_room_count);
   plan.room_limit = room_limit;
   std::vector<bool> owned_rooms(room_limit, false);
   std::vector<bool> seen_original_room(room_limit, false);
@@ -4048,7 +4130,8 @@ absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
   for (int room_id = 0; room_id < room_limit; ++room_id) {
     const Room* room = room_lookup(room_id);
     const bool room_owned =
-        room != nullptr && (room->AreTorchesLoaded() || room->torches_dirty());
+        room != nullptr &&
+        (room->torches_dirty() || (!native && room->AreTorchesLoaded()));
     if (!room_owned) {
       continue;
     }
@@ -4067,8 +4150,30 @@ absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
   }
   plan.any_owned_room = true;
 
+  if (native) {
+    size_t parsed = 0;
+    for (const auto& segment : rom_segments) {
+      const auto& data = segment.bytes;
+      if (data.size() < 2 || data[data.size() - 2] != 0xFF ||
+          data.back() != 0xFF) {
+        return absl::DataLossError(
+            "Native dungeon torch table has an unterminated segment");
+      }
+      parsed += data.size();
+    }
+    if (parsed != static_cast<size_t>(existing_count)) {
+      return absl::DataLossError(
+          "Native dungeon torch table contains an invalid room");
+    }
+  }
+
   for (const auto& segment : rom_segments) {
     if (segment.room_id < room_limit) {
+      if (native && owned_rooms[segment.room_id] &&
+          seen_original_room[segment.room_id]) {
+        return absl::DataLossError(
+            "Edited room has duplicate torch table segments");
+      }
       seen_original_room[segment.room_id] = true;
       if (owned_rooms[segment.room_id]) {
         if (!emitted_owned_room[segment.room_id]) {
@@ -4108,6 +4213,32 @@ absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
   return plan;
 }
 
+// Compare both fields independently so an unrelated protected byte in the
+// shared table cannot block a torch edit. Shrinking the table leaves its
+// inactive tail untouched, just as the runtime length operand specifies.
+Room::StagedRanges NativeTorchWriteRanges(const Rom& rom,
+                                          const TorchSavePlan& plan) {
+  Room::StagedRanges ranges;
+  auto compare = [&](uint32_t offset, auto bytes) {
+    for (size_t i = 0; i < bytes.size();) {
+      if (rom.data()[offset + i] == bytes[i]) {
+        ++i;
+        continue;
+      }
+      const size_t begin = i++;
+      while (i < bytes.size() && rom.data()[offset + i] != bytes[i])
+        ++i;
+      ranges.emplace_back(offset + begin, offset + i);
+    }
+  };
+  const std::array<uint8_t, 2> length{
+      static_cast<uint8_t>(plan.bytes.size()),
+      static_cast<uint8_t>(plan.bytes.size() >> 8)};
+  compare(kTorchesLengthPointer, length);
+  compare(kTorchData, absl::MakeConstSpan(plan.bytes));
+  return ranges;
+}
+
 template <typename RoomLookup>
 absl::Status SaveAllTorchesImpl(Rom* rom, int room_count,
                                 RoomLookup&& room_lookup) {
@@ -4117,9 +4248,22 @@ absl::Status SaveAllTorchesImpl(Rom* rom, int room_count,
   }
 
   if (plan.needs_write) {
-    RETURN_IF_ERROR(rom->WriteWord(kTorchesLengthPointer,
-                                   static_cast<uint16_t>(plan.bytes.size())));
-    RETURN_IF_ERROR(rom->WriteVector(kTorchData, plan.bytes));
+    if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+      auto candidate = rom->vector();
+      std::copy(plan.bytes.begin(), plan.bytes.end(),
+                candidate.begin() + kTorchData);
+      candidate[kTorchesLengthPointer] =
+          static_cast<uint8_t>(plan.bytes.size());
+      candidate[kTorchesLengthPointer + 1] =
+          static_cast<uint8_t>(plan.bytes.size() >> 8);
+      RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+          rom->vector(), std::move(candidate),
+          NativeTorchWriteRanges(*rom, plan)));
+    } else {
+      RETURN_IF_ERROR(rom->WriteWord(kTorchesLengthPointer,
+                                     static_cast<uint16_t>(plan.bytes.size())));
+      RETURN_IF_ERROR(rom->WriteVector(kTorchData, plan.bytes));
+    }
   }
   for (int room_id = 0; room_id < plan.room_limit; ++room_id) {
     if (const Room* room = room_lookup(room_id);
@@ -4150,6 +4294,9 @@ GetTorchSaveWriteRanges(const Rom* rom, int room_count,
                    BuildTorchSavePlan(rom, room_count, room_lookup));
   if (!plan.needs_write) {
     return std::vector<std::pair<uint32_t, uint32_t>>{};
+  }
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    return NativeTorchWriteRanges(*rom, plan);
   }
   return std::vector<std::pair<uint32_t, uint32_t>>{
       {kTorchesLengthPointer, kTorchesLengthPointer + 2},

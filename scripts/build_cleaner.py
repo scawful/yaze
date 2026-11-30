@@ -223,6 +223,38 @@ def _sources_in_set_blocks(cmake_path: Path, variables: Sequence[str]) -> Set[Pa
     return sources
 
 
+def _sources_in_cmake_calls(cmake_path: Path, commands: Sequence[str],
+                            base: Optional[Path] = None) -> Set[Path]:
+    """Source paths listed in add_library()/target_sources() style calls.
+
+    Editors split some views into their own OBJECT/STATIC targets (and the core
+    library compiles a few editor files directly). Those files are registered,
+    just not in the variable being maintained, so they must not be re-added.
+    Paths are returned relative to SOURCE_ROOT; `base` is the directory the
+    CMake file's relative paths resolve against (defaults to SOURCE_ROOT).
+    """
+    if not cmake_path.exists():
+        return set()
+    text = re.sub(r"#[^\n]*", "", cmake_path.read_text(encoding="utf-8"))
+    base = base or SOURCE_ROOT
+    sources: Set[Path] = set()
+    for command in commands:
+        for match in re.finditer(rf"\b{re.escape(command)}\s*\(", text):
+            depth, i = 1, match.end()
+            while i < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                i += 1
+            for entry in text[match.end():i - 1].split():
+                if not entry.endswith((".cc", ".cpp", ".mm")) or "$" in entry:
+                    continue
+                resolved = (base / entry).resolve()
+                try:
+                    sources.add(resolved.relative_to(SOURCE_ROOT.resolve()))
+                except ValueError:
+                    continue
+    return sources
+
+
 # Static configuration for all library source lists
 # The script now auto-maintains all libraries while preserving conditional sections
 STATIC_CONFIG: Sequence[CMakeSourceBlock] = (
@@ -261,7 +293,17 @@ STATIC_CONFIG: Sequence[CMakeSourceBlock] = (
         exclude=_sources_in_set_blocks(
             SOURCE_ROOT / "app/editor/editor_library.cmake",
             ("YAZE_EDITOR_SYSTEM_PANELS_SRC", "YAZE_EDITOR_SYSTEM_SESSION_SRC",
-             "YAZE_EDITOR_SYSTEM_SHORTCUTS_SRC")),
+             "YAZE_EDITOR_SYSTEM_SHORTCUTS_SRC"))
+        # Split view targets (yaze_tile16_selector, yaze_sprite_directory,
+        # yaze_dungeon_inspectors, agent desk target_sources, ...) and editor
+        # files compiled into the core library.
+        | _sources_in_cmake_calls(
+            SOURCE_ROOT / "app/editor/editor_library.cmake",
+            ("add_library", "target_sources"))
+        | _sources_in_cmake_calls(
+            SOURCE_ROOT / "core/CMakeLists.txt",
+            ("add_library", "target_sources", "set"),
+            base=SOURCE_ROOT / "core"),
     ),
     CMakeSourceBlock(
         variable="YAZE_APP_ZELDA3_SRC",
