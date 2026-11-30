@@ -44,6 +44,9 @@ for highlights and the experimental and package-excluded features.
 - `z3ed overworld-tile16-swap --write` keeps a backup, verifies the written
   file and refuses an Oracle project checkout without `--allow-project-rom`.
 - Release packages compile out local self-update and the HTTP API.
+- Undo and viewer lookups no longer rebind a Dungeon viewer that shows
+  another room, which cleared its selection and finished in-progress drags.
+- Release packages report the `release` build channel instead of `dev`.
 
 ## 0.8.0
 
