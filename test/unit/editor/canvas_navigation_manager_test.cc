@@ -983,8 +983,8 @@ TEST(CanvasNavigationZoomToFitTest,
     auto rt =
         gui::BeginCanvas(canvas, gui::CanvasFrameOptions{
                                      .canvas_size = ImVec2(8224.0f, 8224.0f),
-                                     .draw_grid = false,
                                      .draw_context_menu = false,
+                                     .draw_grid = false,
                                      .draw_overlay = false,
                                      .render_popups = false,
                                      .use_child_window = false,
