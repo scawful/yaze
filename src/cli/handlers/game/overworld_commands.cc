@@ -3044,6 +3044,205 @@ absl::Status OverworldSetMosaicCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+namespace {
+
+std::string HexRow(const uint8_t* row, size_t n) {
+  std::string out;
+  for (size_t i = 0; i < n; ++i) {
+    absl::StrAppendFormat(&out, "%s%02X", i == 0 ? "" : " ", row[i]);
+  }
+  return out;
+}
+
+}  // namespace
+
+absl::Status OverworldSetGfxSlotCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr) {
+    return absl::InvalidArgumentError("ROM is required");
+  }
+  uint32_t map_id = 0;
+  uint32_t sheet = 0;
+  int slot = -1;
+  if (!ParseHexString(parser.GetString("map").value(), &map_id)) {
+    return absl::InvalidArgumentError("Invalid --map hex value");
+  }
+  if (!ParseHexString(parser.GetString("sheet").value(), &sheet)) {
+    return absl::InvalidArgumentError("Invalid --sheet hex value");
+  }
+  const std::string slot_text = parser.GetString("slot").value();
+  if (!absl::SimpleAtoi(slot_text, &slot) || slot < 0 || slot > 7) {
+    return absl::InvalidArgumentError("--slot must be a decimal 0-7");
+  }
+  if (map_id > 0xBF) {
+    return absl::InvalidArgumentError("map must be $00-$BF");
+  }
+  if (sheet > 0xFF) {
+    return absl::InvalidArgumentError(
+        "sheet must be $00-$FF ($FF = inherit world default)");
+  }
+  const std::string output_path = parser.GetString("output").value();
+  const bool write = parser.HasFlag("write");
+  const auto layout = rom->InspectLyraLayout();
+  if (layout.presence != rom::LyraLayoutPresence::kValid ||
+      !rom::IsNativeSpecialOverworldLayout(layout)) {
+    if (layout.error.find("explicit source-only prototype admission") !=
+        std::string::npos) {
+      return absl::FailedPreconditionError(
+          "Revision5 graphics slot requires --allow-lyra-layout-writes (or "
+          "--experimental-page-tile16)");
+    }
+    return absl::FailedPreconditionError(
+        "Native special-overworld descriptor required for graphics slot "
+        "writes");
+  }
+  constexpr uint16_t kGfxTableId = 6;
+  constexpr size_t kGfxStride = 8;
+  const rom::LyraLayoutEntry* gfx = nullptr;
+  for (const auto& e : layout.entries) {
+    if (e.id == kGfxTableId) {
+      gfx = &e;
+      break;
+    }
+  }
+  if (gfx == nullptr || gfx->count < map_id + 1 || gfx->stride != kGfxStride) {
+    return absl::FailedPreconditionError(
+        "Directory entry id=6 (graphics) missing, too small or not stride 8");
+  }
+  // Maps $00-$9F: the game reads the legacy ZS pool table
+  // (Pool_..._GfxTable, PC 0x140480, 8 bytes per map). Tail maps $A0-$BF
+  // read directory entry id=6 only.
+  constexpr size_t kZsGfxPoolPc = 0x140480;
+  constexpr uint32_t kZsGfxPoolCount = 0xA0;
+  const bool pool_has_slot = map_id < kZsGfxPoolCount;
+  const size_t row_at = gfx->pc_address + map_id * kGfxStride;
+  const size_t at = row_at + slot;
+  const size_t pool_row_at = kZsGfxPoolPc + map_id * kGfxStride;
+  const size_t pool_at = pool_row_at + slot;
+  if (row_at + kGfxStride > rom->size() ||
+      (pool_has_slot && pool_row_at + kGfxStride > rom->size())) {
+    return absl::OutOfRangeError("graphics row is outside the ROM");
+  }
+  if (write) {
+    if (!rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(
+          "Revision5 graphics slot writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    if (std::filesystem::exists(output_path)) {
+      return absl::InvalidArgumentError(
+          "--output must be a new file path (refusing overwrite)");
+    }
+  }
+  const auto baseline = rom->vector();
+  std::vector<uint8_t> row(baseline.begin() + row_at,
+                           baseline.begin() + row_at + kGfxStride);
+  row[slot] = static_cast<uint8_t>(sheet);
+  std::vector<rom::NativeOverworldPropertyEdit> edits = {
+      {kGfxTableId, static_cast<uint16_t>(map_id), row}};
+  ASSIGN_OR_RETURN(auto sealed,
+                   rom::SealNativeOverworldTerrain(
+                       baseline, baseline, edits, /*sprites=*/{},
+                       /*baseline_metadata=*/nullptr,
+                       /*publish_metadata=*/nullptr, /*palettes=*/nullptr,
+                       /*endpoints=*/nullptr, /*page_tile16=*/nullptr,
+                       /*allow_experimental_page_tile16=*/true));
+  if (sealed.size() != baseline.size()) {
+    return absl::InternalError("sealed image changed size");
+  }
+  if (pool_has_slot) {
+    // The sealer mirrors the whole directory row into the pool. Keep the
+    // other seven pool bytes as they were: the two tables may differ on
+    // purpose, and this command owns one slot only.
+    std::copy_n(baseline.begin() + pool_row_at, kGfxStride,
+                sealed.begin() + pool_row_at);
+    sealed[pool_at] = static_cast<uint8_t>(sheet);
+  }
+  // Ownership proof: only the slot byte(s) and the descriptor block (entry 6
+  // CRC + descriptor CRC) may differ from the input.
+  constexpr size_t kDescriptorPc = 0x147000;
+  constexpr size_t kDescriptorSize = 1024;
+  std::vector<size_t> changed;
+  for (size_t pc = 0; pc < baseline.size(); ++pc) {
+    if (baseline[pc] == sealed[pc]) {
+      continue;
+    }
+    const bool owned =
+        pc == at || (pool_has_slot && pc == pool_at) ||
+        (pc >= kDescriptorPc && pc < kDescriptorPc + kDescriptorSize);
+    if (!owned) {
+      return absl::InternalError(absl::StrFormat(
+          "graphics slot seal changed an unowned byte at PC 0x%06X", pc));
+    }
+    changed.push_back(pc);
+  }
+  const auto sealed_layout =
+      rom::InspectLyraLayout(sealed.data(), sealed.size());
+  if (sealed_layout.presence != rom::LyraLayoutPresence::kValid) {
+    return absl::InternalError("sealed image fails descriptor inspection: " +
+                               sealed_layout.error);
+  }
+  for (uint16_t id : sealed_layout.stale_crc_entry_ids) {
+    if (std::find(layout.stale_crc_entry_ids.begin(),
+                  layout.stale_crc_entry_ids.end(),
+                  id) == layout.stale_crc_entry_ids.end()) {
+      return absl::InternalError(
+          absl::StrFormat("sealed image left entry %d CRC stale", id));
+    }
+  }
+  if (sealed_layout.descriptor_crc_stale) {
+    return absl::InternalError("sealed image left the descriptor CRC stale");
+  }
+  const char* status_text = "dry-run";
+  if (write) {
+    std::ofstream out(output_path, std::ios::binary);
+    if (!out) {
+      return absl::InternalError("failed to open --output for write");
+    }
+    out.write(reinterpret_cast<const char*>(sealed.data()),
+              static_cast<std::streamsize>(sealed.size()));
+    if (!out) {
+      return absl::InternalError("failed to write --output");
+    }
+    status_text = "written";
+  }
+  formatter.BeginObject("Overworld Gfx Slot Write");
+  formatter.AddHexField("map", map_id, 2);
+  formatter.AddField("slot", slot);
+  formatter.AddHexField("sheet", sheet, 2);
+  formatter.AddHexField("table_pc", gfx->pc_address, 6);
+  formatter.AddHexField("entry_pc", at, 6);
+  formatter.AddHexField("before", baseline[at], 2);
+  formatter.AddHexField("after", sealed[at], 2);
+  formatter.AddField("row_before",
+                     HexRow(baseline.data() + row_at, kGfxStride));
+  formatter.AddField("row_after", HexRow(sealed.data() + row_at, kGfxStride));
+  formatter.AddHexField("game_reads_pc", pool_has_slot ? pool_at : at, 6);
+  formatter.AddField("pool_slot", pool_has_slot);
+  if (pool_has_slot) {
+    formatter.AddHexField("pool_pc", kZsGfxPoolPc, 6);
+    formatter.AddHexField("pool_entry_pc", pool_at, 6);
+    formatter.AddHexField("pool_before", baseline[pool_at], 2);
+    formatter.AddHexField("pool_after", sealed[pool_at], 2);
+    formatter.AddField("pool_row_before",
+                       HexRow(baseline.data() + pool_row_at, kGfxStride));
+    formatter.AddField("pool_row_after",
+                       HexRow(sealed.data() + pool_row_at, kGfxStride));
+  }
+  formatter.AddField("changed_byte_count", static_cast<int>(changed.size()));
+  formatter.BeginArray("changed_bytes");
+  for (size_t pc : changed) {
+    formatter.AddArrayItem(absl::StrFormat("0x%06X", pc));
+  }
+  formatter.EndArray();
+  formatter.AddField("write", write);
+  formatter.AddField("output", output_path);
+  formatter.AddField("status", status_text);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

@@ -357,6 +357,35 @@ class OverworldSetMosaicCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Set one static graphics-group slot (directory table id 6) for one
+ * overworld map. Maps $00-$9F also update the matching byte of the legacy
+ * ZS pool table (PC 0x140480, the one the game reads); the rest of that pool
+ * row is left as it was. Dry-run by default. --write requires --output as a
+ * new ROM path and seals via SealNativeOverworldTerrain (entry 6 + CRCs).
+ */
+class OverworldSetGfxSlotCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "overworld-set-gfx-slot"; }
+  std::string GetDescription() const {
+    return "Set one overworld map's static graphics-group slot (0-7) to a "
+           "sheet id. Updates directory table id 6 and, for maps $00-$9F, the "
+           "same slot of the legacy pool table; CRC-safe seal. Dry-run unless "
+           "--write; --output must be a new file";
+  }
+  std::string GetUsage() const {
+    return "overworld-set-gfx-slot --map <hex> --slot <0-7> --sheet <hex> "
+           "--output <new-rom> [--write] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"map", "slot", "sheet", "output"});
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze
