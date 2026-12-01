@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "app/gfx/render/background_buffer.h"
@@ -20,10 +21,12 @@
 #include "core/source_artifact_publisher.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "unique_temp_path.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/door_surround_policy.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_state.h"
+#include "zelda3/dungeon/expanded_pattern_document.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
@@ -523,6 +526,109 @@ TEST(ExpandedObjectEncodingTest, RoomStreamRoundTripsMixedVanillaAndExpanded) {
 
   // ResolveActiveDungeonPalette null guard when game_data_ is unset
   EXPECT_TRUE(room.ResolveActiveDungeonPalette().empty());
+}
+
+TEST(ExpandedEntityCatalogTest, EditsPlacedVariantWordAndPreservesBytecode) {
+  const auto folder = test::UniqueTempPath("expanded_pattern");
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(folder);
+  };
+  std::filesystem::create_directories(folder / "Data/dungeons");
+  std::ofstream(folder / "Data/dungeons/expanded_objects.json") << R"({
+    "objects":[{"id":"0x001","param_schema":{"values":[{"value":1,"name":"south"}]},
+    "assets":{"variants":{"south":{"file":"cart.bin"}}}}]})";
+  const auto bytes = CartStopBytecode();
+  std::ofstream(folder / "cart.bin", std::ios::binary)
+      .write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(BuildSyntheticOosoOosdRom()).ok());
+  auto doc =
+      ExpandedPatternDocument::Open(rom, folder, 1, 1, kExpandedFlagHFlip);
+  ASSERT_TRUE(doc.ok()) << doc.status();
+  ASSERT_EQ(doc->grid.cells.size(), 4u);
+  auto& cell = doc->grid.cells[0];
+  EXPECT_EQ(cell.col, 1);
+  EXPECT_EQ(cell.row, 1);
+  EXPECT_EQ(cell.word, 0xD4DFu);
+  cell.word = 0x8642;
+  auto changes = doc->Changes();
+  ASSERT_TRUE(changes.ok()) << changes.status();
+  auto edited = bytes;
+  edited[2] = 0x42;
+  edited[3] = 0x46;
+  EXPECT_EQ(changes->front().after, std::string(edited.begin(), edited.end()));
+
+  auto overrides = doc->PreviewWordOverrides();
+  ASSERT_TRUE(overrides.ok()) << overrides.status();
+  ObjectDrawer drawer(&rom, 0);
+  drawer.SetTilePatternWordOverrides(&*overrides);
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
+  std::vector<ObjectDrawer::TileTrace> trace;
+  drawer.SetTraceCollector(&trace, true);
+  const auto placed =
+      RoomObject::MakeExpanded(1, 8, 12, 1, kExpandedFlagHFlip, 0);
+  ASSERT_TRUE(drawer.DrawObject(placed, bg1, bg2, gfx::PaletteGroup{}).ok());
+  ASSERT_EQ(trace.size(), 4u);
+  EXPECT_EQ(trace[0].x_tile, 9);
+  EXPECT_EQ(trace[0].y_tile, 13);
+  EXPECT_EQ(trace[0].tile_id, 0x242);
+  auto lock = core::AcquireSourceArtifactPublicationLock(
+      {doc->asset_path, folder / "Data/dungeons/expanded_objects.json"});
+  ASSERT_TRUE(lock.ok()) << lock.status();
+  ASSERT_TRUE(core::PublishSourceArtifacts(
+                  **lock, *changes,
+                  core::ComputeSourceArtifactSha256(doc->asset_before))
+                  .ok());
+  const auto reopened =
+      ExpandedPatternDocument::Open(rom, folder, 1, 1, kExpandedFlagHFlip);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(reopened->grid.cells[0].word, cell.word);
+  EXPECT_FALSE(core::PublishSourceArtifacts(
+                   **lock, *changes,
+                   core::ComputeSourceArtifactSha256(doc->asset_before))
+                   .ok());
+}
+
+TEST(ExpandedEntityCatalogTest, SourceOnlyEditRomPreviewsTheBoundAsset) {
+  const auto folder = test::UniqueTempPath("expanded_source_only");
+  const absl::Cleanup cleanup = [&] {
+    std::filesystem::remove_all(folder);
+  };
+  std::filesystem::create_directories(folder / "Data/dungeons");
+  std::ofstream(folder / "Data/dungeons/expanded_objects.json") << R"({
+    "objects":[{"id":"0x003","draw_kind":"bytecode_tilemap",
+      "width_tiles":2,"height_tiles":2,"entry_flags":17,
+      "assets":{"default":"crest.bin"}}]})";
+  auto bytes = CartStopBytecode();
+  bytes[2] = 0;
+  bytes[3] = 0;
+  std::ofstream(folder / "crest.bin", std::ios::binary)
+      .write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  Rom edit_rom;
+  ASSERT_TRUE(edit_rom.LoadFromData(std::vector<uint8_t>(0x400000, 0)).ok());
+  auto doc = ExpandedPatternDocument::Open(edit_rom, folder, 3, 0, 8);
+  ASSERT_TRUE(doc.ok()) << doc.status();
+  EXPECT_TRUE(doc->uses_project_catalog());
+  auto& cell = doc->grid.cells.front();
+  EXPECT_EQ(cell.pc_address, 0u);
+  EXPECT_EQ(cell.word, 0u);
+  cell.word = 0xAFF2;
+  const auto catalog = doc->PreviewCatalog();
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  ASSERT_NE((*catalog)->FindObject(3), nullptr);
+  EXPECT_EQ((*catalog)->FindObject(3)->entry_flags, 17);
+  ObjectDrawer drawer(&edit_rom, 0x059);
+  drawer.SetExpandedEntityCatalog(*catalog);
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512);
+  std::vector<ObjectDrawer::TileTrace> trace;
+  drawer.SetTraceCollector(&trace, true);
+  const auto object = RoomObject::MakeExpanded(3, 26, 3, 0, 8);
+  ASSERT_TRUE(drawer.DrawObject(object, bg1, bg2, gfx::PaletteGroup{}).ok());
+  ASSERT_EQ(trace.size(), 4u);
+  EXPECT_EQ(trace[0].x_tile, 26);
+  EXPECT_EQ(trace[0].y_tile, 3);
+  EXPECT_EQ(trace[0].tile_id, 0x3F2);
+  EXPECT_EQ(trace[0].flags, 0x1E);  // palette 3, priority, V flip
 }
 
 TEST(ExpandedEntityCatalogTest, DecodesOosoAndOosdFromRomWithBoundsChecks) {

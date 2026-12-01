@@ -79,6 +79,8 @@ set(
   app/editor/dungeon/object_selection.cc
   app/editor/dungeon/selectors/object_selector_content.cc
   app/editor/dungeon/ui/reporting/dungeon_issue_report_storage.cc
+  app/editor/dungeon/ui/window/dungeon_placed_pattern.cc
+  app/editor/dungeon/ui/window/placed_pattern_save.cc
   app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.cc
   app/editor/dungeon/ui/window/minecart_track_editor_panel.cc
   app/editor/dungeon/ui/window/object_tile_editor_panel.cc

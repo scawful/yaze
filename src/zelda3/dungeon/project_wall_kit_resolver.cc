@@ -15,6 +15,8 @@
 #include "app/gfx/util/compression.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "util/macro.h"
+#include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/game_data.h"
 #include "zelda3/palette_constants.h"
@@ -248,6 +250,81 @@ bool HasNonNullField(const nlohmann::json& obj, const char* key) {
   return obj.is_object() && obj.contains(key) && !obj[key].is_null();
 }
 
+std::filesystem::path DungeonBaseSheetPath(int sheet) {
+  return absl::StrFormat("Core/Generated/dungeon_bg_sheets/sheets/bg%02X.bin",
+                         sheet);
+}
+
+struct KitSource {
+  std::string name;
+  std::filesystem::path path;
+  nlohmann::json definition;
+};
+
+absl::StatusOr<KitSource> ReadKit(const std::filesystem::path& directory,
+                                  const std::string& name) {
+  if (name.empty() || std::filesystem::path(name).filename() != name ||
+      name == "." || name == "..")
+    return absl::InvalidArgumentError("Invalid wall kit name");
+  KitSource source{name, directory / (name + ".kit.json"), {}};
+  ASSIGN_OR_RETURN(auto text, ReadTextFile(source.path));
+  source.definition = nlohmann::json::parse(text, nullptr, false);
+  if (!source.definition.is_object())
+    return absl::DataLossError("Malformed kit file: " + source.path.string());
+  return source;
+}
+
+// The generator names each kit-owned remap stream from its kit and slot.
+// Resolve the donor's editable source so fresh drafts and compiled streams
+// use the same pixels even when a different room kit imports that symbol.
+absl::StatusOr<nlohmann::json> ResolveNamedKitSheet(
+    const std::filesystem::path& directory, const std::string& symbol) {
+  constexpr std::string_view prefix = "WallSel_KitRemap_";
+  const auto split = symbol.rfind("_slot");
+  if (!symbol.starts_with(prefix) || split == std::string::npos ||
+      split <= prefix.size() || split + 6 != symbol.size() ||
+      symbol.back() < '0' || symbol.back() > '7')
+    return absl::NotFoundError("No graphics source bound for stream " + symbol);
+  ASSIGN_OR_RETURN(
+      auto donor,
+      ReadKit(directory, symbol.substr(prefix.size(), split - prefix.size())));
+  if (donor.definition.contains("sheets")) {
+    for (const auto& sheet : donor.definition.at("sheets")) {
+      if (sheet.is_object() && sheet.contains("slot") &&
+          sheet["slot"].is_number_integer() &&
+          sheet["slot"] == symbol.back() - '0' &&
+          HasNonNullField(sheet, "source") && sheet.at("source").is_string())
+        return sheet;
+    }
+  }
+  return absl::NotFoundError("Missing editable sheet for stream " + symbol);
+}
+
+absl::StatusOr<KitSource> ResolveKitGraphicsSource(
+    const std::filesystem::path& directory, const std::string& name) {
+  ASSIGN_OR_RETURN(auto kit, ReadKit(directory, name));
+  const auto alias = kit.definition.find("graphics_source_kit");
+  if (alias == kit.definition.end())
+    return kit;
+  if (!alias->is_string() || !HasNonNullField(kit.definition, "sync_style"))
+    return absl::DataLossError(
+        "Graphics source alias needs a kit name and sync_style");
+  ASSIGN_OR_RETURN(auto owner, ReadKit(directory, alias->get<std::string>()));
+  if (owner.definition.contains("graphics_source_kit") ||
+      !HasNonNullField(owner.definition, "sync_style"))
+    return absl::DataLossError(
+        "Graphics source must be a physical kit with a sync_style");
+  ASSIGN_OR_RETURN(auto style, ParseHexByteJson(kit.definition.at("sync_style"),
+                                                "sync_style"));
+  ASSIGN_OR_RETURN(
+      auto owner_style,
+      ParseHexByteJson(owner.definition.at("sync_style"), "sync_style"));
+  if (!style || style != owner_style)
+    return absl::FailedPreconditionError(
+        "Graphics source must have the same nonzero sync_style");
+  return owner;
+}
+
 }  // namespace
 
 absl::StatusOr<std::optional<ProjectWallKitResolver>>
@@ -292,6 +369,25 @@ ProjectWallKitResolver::LoadFromCodeFolder(
   resolver.wall_profiles_dir_ = wall_profiles_dir;
   resolver.kits_dir_ = kits_dir;
   resolver.kit_ids_ = std::move(discovered_kits);
+
+  const auto bg_spec = code_folder / "Data/graphics/dungeon_bg_sheets.json";
+  if (std::filesystem::is_regular_file(bg_spec, ec)) {
+    ASSIGN_OR_RETURN(auto contents, ReadTextFile(bg_spec));
+    const auto spec = nlohmann::json::parse(contents, nullptr, false);
+    if (!spec.contains("sheets") || !spec["sheets"].is_array())
+      return absl::DataLossError("Invalid dungeon BG sheet list: " +
+                                 bg_spec.string());
+    for (const auto& sheet : spec["sheets"]) {
+      if (!HasNonNullField(sheet, "global_sheet"))
+        return absl::DataLossError("Missing global_sheet in " +
+                                   bg_spec.string());
+      ASSIGN_OR_RETURN(auto id,
+                       ParseHexByteJson(sheet["global_sheet"], "global_sheet"));
+      ASSIGN_OR_RETURN(
+          resolver.dungeon_base_sheets_[id],
+          DecodeLz2SheetFile(code_folder / DungeonBaseSheetPath(id)));
+    }
+  }
 
   if (has_manifest) {
     auto text_or = ReadTextFile(manifest_path);
@@ -405,6 +501,80 @@ std::string ProjectWallKitResolver::KitNameForProfile(
   return prof_it->second.kit;
 }
 
+absl::StatusOr<std::vector<ProjectWallKitResolver::GraphicsRoute>>
+ProjectWallKitResolver::GraphicsRoutes(std::string_view kit) const {
+  ASSIGN_OR_RETURN(auto owner,
+                   ResolveKitGraphicsSource(kits_dir_, std::string(kit)));
+  std::vector<GraphicsRoute> routes;
+  for (const char* field : {"sheets", "oosg_remaps", "sync_streams"}) {
+    auto rows = owner.definition.find(field);
+    if (rows == owner.definition.end() || rows->is_null())
+      continue;
+    if (!rows->is_array())
+      return absl::DataLossError("Malformed graphics routes");
+    for (const auto& row : *rows) {
+      if (!row.is_object())
+        return absl::DataLossError("Malformed graphics route");
+      GraphicsRoute route;
+      for (auto [key, dest] :
+           std::initializer_list<std::pair<const char*, int*>>{
+               {"slot", &route.slot},
+               {"remap_from", &route.expected_sheet},
+               {"copy_of", &route.source_sheet},
+               {"world", &route.world},
+               {"oosg_sheet", &route.target_sheet}}) {
+        if (HasNonNullField(row, key)) {
+          ASSIGN_OR_RETURN(auto value, ParseHexByteJson(row.at(key), key));
+          *dest = value;
+        }
+      }
+      if (HasNonNullField(row, "sheet")) {
+        ASSIGN_OR_RETURN(auto sheet,
+                         ParseHexByteJson(row.at("sheet"), "sheet"));
+        route.expected_sheet = sheet;
+      }
+      if (route.source_sheet < 0)
+        route.source_sheet = route.expected_sheet;
+      const auto asset = row.find("source"), symbol = row.find("symbol");
+      if (asset != row.end() && asset->is_string())
+        route.asset = asset->get<std::string>();
+      else if (HasNonNullField(row, "stream_file"))
+        route.asset = row.at("stream_file").get<std::string>();
+      else if (symbol != row.end() && symbol->is_string()) {
+        ASSIGN_OR_RETURN(
+            auto donor,
+            ResolveNamedKitSheet(kits_dir_, symbol->get<std::string>()));
+        route.asset = donor["source"].get<std::string>();
+        if (HasNonNullField(donor, "copy_of")) {
+          ASSIGN_OR_RETURN(auto source,
+                           ParseHexByteJson(donor.at("copy_of"), "copy_of"));
+          route.source_sheet = source;
+        }
+      }
+      routes.push_back(std::move(route));
+    }
+  }
+  for (const auto& [id, pixels] : dungeon_base_sheets_) {
+    if (std::none_of(routes.begin(), routes.end(), [id](const auto& route) {
+          return route.expected_sheet == id;
+        })) {
+      GraphicsRoute global;
+      global.global_bg_sheet = true;
+      global.expected_sheet = global.source_sheet = id;
+      global.asset = DungeonBaseSheetPath(id).generic_string();
+      routes.push_back(std::move(global));
+    }
+  }
+  return routes;
+}
+
+absl::StatusOr<std::string> ProjectWallKitResolver::GraphicsSourceKitName(
+    std::string_view kit_id) const {
+  ASSIGN_OR_RETURN(auto owner,
+                   ResolveKitGraphicsSource(kits_dir_, std::string(kit_id)));
+  return std::move(owner.name);
+}
+
 std::string ProjectWallKitResolver::ProfileNameForKit(
     std::string_view kit_id) const {
   if (kit_id.empty()) {
@@ -464,23 +634,13 @@ std::filesystem::path ProjectWallKitResolver::KitJsonPath(
 
 absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     const std::string& kit_id, CachedProfileAssets* assets) const {
-  auto kit_path_or = ResolveSafeSubpath(kits_dir_, kit_id + ".kit.json");
-  if (!kit_path_or.ok()) {
-    return kit_path_or.status();
-  }
-  auto kit_text_or = ReadTextFile(*kit_path_or);
-  if (!kit_text_or.ok()) {
-    return kit_text_or.status();
-  }
-  const auto kit_json = nlohmann::json::parse(*kit_text_or, nullptr,
-                                              /*allow_exceptions=*/false);
-  if (kit_json.is_discarded() || !kit_json.is_object()) {
-    return absl::DataLossError(
-        absl::StrFormat("Malformed kit file: %s", kit_path_or->string()));
-  }
+  ASSIGN_OR_RETURN(auto owner, ResolveKitGraphicsSource(kits_dir_, kit_id));
+  const auto& kit_json = owner.definition;
+  const auto& kit_path = owner.path;
+  const bool local_words = kit_id != owner.name;
 
-  if (assets->class_words.empty() && HasNonNullField(kit_json, "profile") &&
-      kit_json["profile"].is_string()) {
+  if (!local_words && assets->class_words.empty() &&
+      HasNonNullField(kit_json, "profile") && kit_json["profile"].is_string()) {
     const auto prof_it = profiles_.find(kit_json["profile"].get<std::string>());
     if (prof_it != profiles_.end()) {
       assets->profile_id = prof_it->second.id;
@@ -505,7 +665,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
     assets->sync_style = *sync_or;
   }
 
-  if (HasNonNullField(kit_json, "char_map") &&
+  if (!local_words && HasNonNullField(kit_json, "char_map") &&
       kit_json["char_map"].is_object()) {
     std::unordered_map<uint16_t, uint16_t> char_map;
     for (const auto& [src_str, dst_json] : kit_json["char_map"].items()) {
@@ -629,7 +789,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
           if (!w_or.ok() ||
               *w_or >= DungeonWallKitMetadata::kMaxWindowWorldCount) {
             return absl::DataLossError(absl::StrFormat(
-                "Invalid window world in %s", kit_path_or->string()));
+                "Invalid window world in %s", kit_path.string()));
           }
           world = *w_or;
         }
@@ -658,6 +818,15 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
         }
       }
       if (rel_path.empty()) {
+        ASSIGN_OR_RETURN(
+            auto sheet,
+            ResolveNamedKitSheet(kits_dir_,
+                                 stream_entry.value("symbol", std::string{})));
+        ASSIGN_OR_RETURN(
+            auto file,
+            ResolveSafeSubpath(kits_dir_, sheet["source"].get<std::string>()));
+        ASSIGN_OR_RETURN(assets->sheet_overrides[*rf_or],
+                         DecodeProjectSheetFile(file));
         continue;
       }
       auto code_path_or = ResolveSafeSubpath(code_folder_, rel_path);
@@ -685,6 +854,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
       kit_json["door_frames"].is_object()) {
     const nlohmann::json* df_json = &kit_json["door_frames"];
     nlohmann::json loaded_df;
+    std::filesystem::path frame_source;
     for (const char* key : {"file", "json", "patterns_json"}) {
       if (HasNonNullField(*df_json, key) && (*df_json)[key].is_string()) {
         const std::string rel_path = (*df_json)[key].get<std::string>();
@@ -711,78 +881,14 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
               "Malformed door frames JSON: %s", resolved.string()));
         }
         df_json = &loaded_df;
+        frame_source = resolved;
         break;
       }
     }
 
-    auto parse_word_array = [&](const nlohmann::json& arr, size_t expected,
-                                std::string_view label,
-                                std::vector<uint16_t>* out) -> absl::Status {
-      if (!arr.is_array() || arr.size() != expected) {
-        return absl::DataLossError(
-            absl::StrFormat("Door frame field '%s' must have %zu words in %s",
-                            label, expected, kit_path_or->string()));
-      }
-      out->clear();
-      out->reserve(expected);
-      for (const auto& item : arr) {
-        auto w_or = ParseHexWordJson(item, label);
-        if (!w_or.ok()) {
-          return w_or.status();
-        }
-        out->push_back(*w_or);
-      }
-      return absl::OkStatus();
-    };
-
-    DoorFramePatternSet patterns;
-    if (HasNonNullField(*df_json, "door_patterns") &&
-        (*df_json)["door_patterns"].is_object()) {
-      for (const auto& [off_str, words_json] :
-           (*df_json)["door_patterns"].items()) {
-        auto off_or = ParseHexWordJson(off_str, "door_patterns key");
-        if (!off_or.ok()) {
-          return off_or.status();
-        }
-        std::vector<uint16_t> words;
-        const absl::Status st = parse_word_array(
-            words_json, DungeonWallKitMetadata::kDoorPatternWords,
-            "door_patterns", &words);
-        if (!st.ok()) {
-          return st;
-        }
-        patterns.door_patterns[*off_or] = std::move(words);
-      }
-    }
-    if (HasNonNullField(*df_json, "grand_exit_s") &&
-        (*df_json)["grand_exit_s"].is_array()) {
-      const absl::Status st =
-          parse_word_array((*df_json)["grand_exit_s"],
-                           DungeonWallKitMetadata::kGrandExitPatternWords,
-                           "grand_exit_s", &patterns.grand_exit_s);
-      if (!st.ok()) {
-        return st;
-      }
-    }
-    if (HasNonNullField(*df_json, "stair_up_n") &&
-        (*df_json)["stair_up_n"].is_array()) {
-      const absl::Status st = parse_word_array(
-          (*df_json)["stair_up_n"], DungeonWallKitMetadata::kStairPatternWords,
-          "stair_up_n", &patterns.stair_up_n);
-      if (!st.ok()) {
-        return st;
-      }
-    }
-    if (HasNonNullField(*df_json, "stair_down_n") &&
-        (*df_json)["stair_down_n"].is_array()) {
-      const absl::Status st =
-          parse_word_array((*df_json)["stair_down_n"],
-                           DungeonWallKitMetadata::kStairPatternWords,
-                           "stair_down_n", &patterns.stair_down_n);
-      if (!st.ok()) {
-        return st;
-      }
-    }
+    ASSIGN_OR_RETURN(auto patterns,
+                     ReadProjectDoorFrameSet(kit_json["door_frames"], *df_json,
+                                             frame_source));
     if (!patterns.empty()) {
       assets->door_frames = std::move(patterns);
     }
@@ -819,14 +925,14 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
             !sp["first"].is_number_integer() || !sp.contains("words") ||
             !sp["words"].is_array()) {
           return absl::DataLossError(absl::StrFormat(
-              "Malformed palette splice in %s", kit_path_or->string()));
+              "Malformed palette splice in %s", kit_path.string()));
         }
         const int64_t first_val = sp["first"].get<int64_t>();
         if (first_val < 0 ||
             first_val >= DungeonWallKitMetadata::kExpandedPaletteWordCount) {
           return absl::DataLossError(absl::StrFormat(
               "Palette splice start %lld out of range in %s",
-              static_cast<long long>(first_val), kit_path_or->string()));
+              static_cast<long long>(first_val), kit_path.string()));
         }
         PaletteSplice splice;
         splice.first = static_cast<size_t>(first_val);
@@ -840,7 +946,7 @@ absl::Status ProjectWallKitResolver::ApplyKitFileToAssets(
         if (splice.first + splice.words.size() >
             DungeonWallKitMetadata::kExpandedPaletteWordCount) {
           return absl::DataLossError(absl::StrFormat(
-              "Palette splice exceeds 90 words in %s", kit_path_or->string()));
+              "Palette splice exceeds 90 words in %s", kit_path.string()));
         }
         pal_spec.splices.push_back(std::move(splice));
       }
@@ -936,6 +1042,10 @@ ProjectWallKitResolver::BuildWallKitRoomProfile(
   out.class_words = assets.class_words;
   out.sheet_overrides = assets.sheet_overrides;
   out.sheet_window_remaps = assets.sheet_window_remaps;
+  // The build installs shared BG sheets before applying room-specific remaps.
+  for (const auto& [id, pixels] : dungeon_base_sheets_)
+    if (!out.sheet_window_remaps.contains(id))
+      out.sheet_overrides.try_emplace(id, pixels);
   out.door_frames = assets.door_frames;
 
   if (assets.palette_spec.has_value()) {

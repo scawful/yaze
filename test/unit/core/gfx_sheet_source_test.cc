@@ -101,6 +101,29 @@ class GfxSheetSourceTest : public testing::Test {
   Json spec;
   std::vector<uint8_t> pixels;
 };
+TEST_F(GfxSheetSourceTest,
+       PublishedSourcePinRequiresTheExactWriterReceiptAndCurrentSpec) {
+  auto source = GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  const auto before = project.graphics_sheets.source_spec_sha1;
+  const auto path = root / project.graphics_sheets.source_spec;
+  auto bytes = Read(path) + "\n";
+  Write(path, bytes);
+  const auto after = GfxSheetSource::SpecSha1(bytes);
+  const auto prefix = std::string("OOSG source_spec_sha1 ");
+  EXPECT_FALSE(
+      source->AcceptPublishedSpec(project, prefix + after + " " + before).ok());
+  EXPECT_FALSE(
+      source->AcceptPublishedSpec(project, prefix + before + " " + before)
+          .ok());
+  EXPECT_EQ(project.graphics_sheets.source_spec_sha1, before);
+  ASSERT_TRUE(
+      source->AcceptPublishedSpec(project, prefix + before + " " + after).ok());
+  EXPECT_EQ(project.graphics_sheets.source_spec_sha1, after);
+  EXPECT_TRUE(source->CheckBinding(project).ok());
+  EXPECT_TRUE(source->CheckDisk().ok());
+}
+
 TEST_F(GfxSheetSourceTest, TextRoundTripMatchesPlanarHashAndTileOrder) {
   const auto decoded =
       GfxSheetSource::DecodeText(GfxSheetSource::EncodeText(pixels));

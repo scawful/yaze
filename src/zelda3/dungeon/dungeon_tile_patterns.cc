@@ -13,6 +13,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
+#include "app/gfx/render/background_buffer.h"
 #include "core/source_artifact_publisher.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
@@ -126,38 +127,6 @@ uint16_t ResolveWordFromRomAndPatterns(const std::vector<uint8_t>& rom_data,
   return word;
 }
 
-uint16_t ResolveDoorTableRenderType(DoorDirection direction,
-                                    uint16_t raw_type) {
-  switch (raw_type) {
-    case static_cast<uint16_t>(DoorType::BigKeyDoor):
-      return direction == DoorDirection::South
-                 ? static_cast<uint16_t>(DoorType::NormalDoor)
-                 : raw_type;
-    case static_cast<uint16_t>(DoorType::BottomSidedShutter):
-      return (direction == DoorDirection::North ||
-              direction == DoorDirection::West)
-                 ? static_cast<uint16_t>(DoorType::DoubleSidedShutter)
-                 : static_cast<uint16_t>(DoorType::NormalDoor);
-    case static_cast<uint16_t>(DoorType::TopSidedShutter):
-      return (direction == DoorDirection::North ||
-              direction == DoorDirection::West)
-                 ? static_cast<uint16_t>(DoorType::NormalDoor)
-                 : static_cast<uint16_t>(DoorType::DoubleSidedShutter);
-    case static_cast<uint16_t>(DoorType::BottomShutterLower):
-      return (direction == DoorDirection::North ||
-              direction == DoorDirection::West)
-                 ? static_cast<uint16_t>(DoorType::DoubleSidedShutterLower)
-                 : static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter);
-    case static_cast<uint16_t>(DoorType::TopShutterLower):
-      return (direction == DoorDirection::North ||
-              direction == DoorDirection::West)
-                 ? static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter)
-                 : static_cast<uint16_t>(DoorType::DoubleSidedShutterLower);
-    default:
-      return raw_type;
-  }
-}
-
 const char* DoorDirectionLabel(DoorDirection dir) {
   switch (dir) {
     case DoorDirection::North:
@@ -267,6 +236,15 @@ void DetermineObjectGridShape(int16_t object_id, size_t word_count, int* cols,
       *rows = 3;
       *column_major = true;
       return;
+    case 0xFF0:
+      *cols = 4;
+      *rows = 8;
+      *column_major = true;
+      *note =
+          "The top 4×4 stamp repeats two tiles lower. The lower 4×4 "
+          "stamp starts six tiles below the placement.";
+      return;
+    case 0xFF1:
     case 0xFF4:
       *cols = 8;
       *rows = 8;
@@ -368,6 +346,54 @@ std::string SerializeBlocksOnly(const std::map<uint32_t, uint16_t>& overrides) {
 }
 
 }  // namespace
+
+uint16_t ResolveDoorTableRenderType(DoorDirection direction,
+                                    uint16_t raw_type) {
+  switch (raw_type) {
+    case static_cast<uint16_t>(DoorType::BigKeyDoor):
+      return direction == DoorDirection::South
+                 ? static_cast<uint16_t>(DoorType::NormalDoor)
+                 : raw_type;
+    case static_cast<uint16_t>(DoorType::BottomSidedShutter):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::DoubleSidedShutter)
+                 : static_cast<uint16_t>(DoorType::NormalDoor);
+    case static_cast<uint16_t>(DoorType::TopSidedShutter):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::NormalDoor)
+                 : static_cast<uint16_t>(DoorType::DoubleSidedShutter);
+    case static_cast<uint16_t>(DoorType::BottomShutterLower):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::DoubleSidedShutterLower)
+                 : static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter);
+    case static_cast<uint16_t>(DoorType::TopShutterLower):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter)
+                 : static_cast<uint16_t>(DoorType::DoubleSidedShutterLower);
+    default:
+      return raw_type;
+  }
+}
+
+uint16_t ResolveDoorReplacementType(const Rom& rom, DoorType stored_type,
+                                    bool is_open, bool shutter_active) {
+  const uint16_t raw = static_cast<uint16_t>(stored_type);
+  if (!is_open && stored_type != DoorType::EyeWatchDoor)
+    return raw;
+  if (shutter_active && (stored_type == DoorType::DoubleSidedShutter ||
+                         stored_type == DoorType::DoubleSidedShutterLower))
+    return raw;
+  // DoorwayReplacementDoorGFX is indexed by the original byte offset.
+  constexpr size_t kReplacementTablePc = 0x1A02;
+  const auto address = kReplacementTablePc + raw;
+  if (address + 1 >= rom.size())
+    return raw;
+  return ReadRomWordRaw(rom.vector(), address);
+}
 
 absl::StatusOr<DungeonTilePatterns> ParseDungeonTilePatterns(
     absl::string_view source) {
@@ -535,6 +561,16 @@ absl::Status PublishDungeonTilePatterns(
 absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
     const Rom* rom, DoorDirection direction, DoorType type,
     const DungeonTilePatterns* patterns) {
+  return ResolvePlacedDoorTilePattern(rom, direction, type, patterns, false,
+                                      false, nullptr);
+}
+
+absl::StatusOr<ResolvedTilePatternGrid> ResolvePlacedDoorTilePattern(
+    const Rom* rom, DoorDirection direction, DoorType type,
+    const DungeonTilePatterns* patterns, bool is_open, bool shutter_active,
+    std::optional<uint16_t>* regular_frame_offset) {
+  if (regular_frame_offset)
+    regular_frame_offset->reset();
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -554,6 +590,11 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
         " is non-visual or priority-only and has no tile pattern table");
   }
 
+  if (IsExpandedDoorType(type))
+    return absl::FailedPreconditionError(
+        "Expanded door uses its catalog frame");
+  const auto effective_type =
+      ResolveDoorReplacementType(*rom, type, is_open, shutter_active);
   ResolvedTilePatternGrid grid;
   grid.label = door_label;
 
@@ -603,6 +644,14 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
   };
 
   if (direction == DoorDirection::North && type == DoorType::CurtainDoor) {
+    if (is_open) {
+      const auto entry = kDoorGfxUp + effective_type;
+      if (entry + 1 >= rom_data.size())
+        return absl::OutOfRangeError("North curtain replacement out of range");
+      grid.note = "Open north curtain uses its replacement 4x4 table";
+      return populate(kRoomObjectTileAddress + ReadRomWordRaw(rom_data, entry),
+                      4, 4, true);
+    }
     grid.note = "Closed north curtain uses fixed 4x4 table obj078A";
     return populate(kRoomObjectTileAddress + kNorthCurtainClosedOffset, 4, 4,
                     true);
@@ -637,6 +686,18 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
     }
   }
 
+  if (is_open && direction == DoorDirection::North &&
+      (type == DoorType::SmallKeyStairsUp ||
+       type == DoorType::SmallKeyStairsDown ||
+       type == DoorType::SmallKeyStairsUpLower ||
+       type == DoorType::SmallKeyStairsDownLower))
+    return absl::NotFoundError("Open key stairs draw no frame");
+  if (static_cast<uint16_t>(type) <
+          static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter) &&
+      (effective_type == static_cast<uint16_t>(DoorType::WaterfallDoor) ||
+       effective_type == static_cast<uint16_t>(DoorType::CurtainDoor)))
+    return absl::NotFoundError("Door has no visible frame in this state");
+
   int offset_table_addr = kDoorGfxUp;
   switch (direction) {
     case DoorDirection::North:
@@ -653,7 +714,7 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
       break;
   }
   const uint16_t resolved_type =
-      ResolveDoorTableRenderType(direction, static_cast<uint16_t>(type));
+      ResolveDoorTableRenderType(direction, effective_type);
   const int table_entry_addr = offset_table_addr + resolved_type;
   if (table_entry_addr < 0 ||
       table_entry_addr + 1 >= static_cast<int>(rom_data.size())) {
@@ -663,7 +724,56 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
   const uint16_t tile_offset = ReadRomWordRaw(rom_data, table_entry_addr);
   const int tile_data_addr = kRoomObjectTileAddress + tile_offset;
   const DoorDimensions dims = GetDoorDimensions(direction);
-  return populate(tile_data_addr, dims.width_tiles, dims.height_tiles, true);
+  auto result =
+      populate(tile_data_addr, dims.width_tiles, dims.height_tiles, true);
+  if (result.ok() && regular_frame_offset) {
+    *regular_frame_offset = tile_offset;
+  }
+  return result;
+}
+
+absl::StatusOr<std::array<uint16_t, 8>> ReadRoomFloorTileWords(
+    const Rom* rom, uint8_t floor_graphics, const DungeonTilePatterns* patterns,
+    const std::map<uint32_t, uint16_t>* live_overrides) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  const auto& data = rom->vector();
+  std::array<uint16_t, 8> words;
+  for (int i = 0; i < words.size(); ++i) {
+    const int pc = gfx::DungeonFloorWordAddress(kTileAddress, kTileAddressFloor,
+                                                floor_graphics, i);
+    if (static_cast<size_t>(pc) + 1 >= data.size()) {
+      return absl::OutOfRangeError("Room floor pattern outside ROM");
+    }
+    words[i] = ResolveWordFromRomAndPatterns(data, pc, patterns, nullptr);
+    if (live_overrides) {
+      const auto it = live_overrides->find(pc);
+      if (it != live_overrides->end())
+        words[i] = it->second;
+    }
+  }
+  return words;
+}
+
+absl::StatusOr<ResolvedTilePatternGrid> ResolveRoomFloorTilePattern(
+    const Rom* rom, uint8_t floor_graphics,
+    const DungeonTilePatterns* patterns) {
+  ASSIGN_OR_RETURN(const auto words,
+                   ReadRoomFloorTileWords(rom, floor_graphics, patterns));
+  ResolvedTilePatternGrid grid;
+  grid.label = absl::StrFormat("Room floor $%X", floor_graphics & 0x0F);
+  grid.cols = 4;
+  grid.rows = 2;
+  grid.column_major = false;
+  grid.note = "The room header selects this repeating floor stamp.";
+  for (int i = 0; i < words.size(); ++i) {
+    const uint32_t pc = gfx::DungeonFloorWordAddress(
+        kTileAddress, kTileAddressFloor, floor_graphics, i);
+    grid.cells.push_back(
+        {i % 4, i / 4, pc, words[i], patterns && patterns->words.contains(pc)});
+  }
+  return grid;
 }
 
 absl::StatusOr<ResolvedTilePatternGrid> ResolveObjectTilePattern(
@@ -721,11 +831,18 @@ absl::StatusOr<ResolvedTilePatternGrid> ResolveObjectTilePattern(
   grid.cells.reserve(addrs.size());
 
   for (size_t idx = 0; idx < addrs.size(); ++idx) {
-    const uint32_t pc = addrs[idx];
+    // Floor light routines consume one 4x4 column-major stamp at a time,
+    // traversing complete blocks before moving across or down.
     const int col = grid.column_major ? static_cast<int>(idx / grid.rows)
                                       : static_cast<int>(idx % grid.cols);
     const int row = grid.column_major ? static_cast<int>(idx % grid.rows)
                                       : static_cast<int>(idx / grid.cols);
+    size_t source_index = idx;
+    if (uid == 0xFF0 || uid == 0xFF1 || uid == 0xFF4) {
+      const int block = (row / 4) * (grid.cols / 4) + col / 4;
+      source_index = block * 16 + (col % 4) * 4 + row % 4;
+    }
+    const uint32_t pc = addrs[source_index];
     bool over = false;
     uint16_t w = 0;
     if (static_cast<size_t>(pc) + 1 < rom_data.size()) {
@@ -752,6 +869,57 @@ std::string SerializeDungeonTilePatternsAsm(
   out += "lorom\n\n";
   out += SerializeBlocksOnly(overrides);
   return out;
+}
+
+absl::StatusOr<std::string> PrepareStagedDungeonTilePatterns(
+    const DungeonTilePatterns& current,
+    const std::map<uint32_t, uint16_t>& overrides,
+    std::string_view header_comment) {
+  for (const auto& [pc, word] : overrides)
+    if (!IsValidBank00PatternPc(pc))
+      return absl::OutOfRangeError(
+          "Tile word is outside editable bank-00 data");
+  std::map<size_t, std::pair<size_t, uint16_t>, std::greater<size_t>> edits;
+  std::map<uint32_t, uint16_t> new_blocks;
+  for (const auto& [pc, word] : overrides) {
+    const auto tok = current.tokens.find(pc);
+    if (tok != current.tokens.end()) {
+      edits.emplace(tok->second.offset,
+                    std::make_pair(tok->second.length, word));
+    } else {
+      new_blocks.emplace(pc, word);
+    }
+  }
+
+  std::string after = current.source_text;
+  for (const auto& [offset, edit] : edits) {
+    after.replace(offset, edit.first, absl::StrFormat("$%04X", edit.second));
+  }
+  if (!new_blocks.empty()) {
+    if (!after.empty() && after.back() != '\n') {
+      after.push_back('\n');
+    }
+    after += "\n";
+    if (!header_comment.empty()) {
+      for (absl::string_view line : absl::StrSplit(header_comment, '\n')) {
+        absl::StrAppend(&after, "; ", line, "\n");
+      }
+    }
+    after += SerializeBlocksOnly(new_blocks);
+  }
+
+  auto parsed = ParseDungeonTilePatterns(after);
+  if (!parsed.ok()) {
+    return parsed.status();
+  }
+  auto expected_words = current.words;
+  for (const auto& [pc, word] : overrides) {
+    expected_words[pc] = word;
+  }
+  if (parsed->words != expected_words) {
+    return absl::DataLossError("Staged pattern save changed unrelated words");
+  }
+  return after;
 }
 
 absl::Status SaveStagedDungeonTilePatterns(
@@ -833,46 +1001,8 @@ absl::Status SaveStagedDungeonTilePatterns(
     return current.status();
   }
 
-  std::map<size_t, std::pair<size_t, uint16_t>, std::greater<size_t>> edits;
-  std::map<uint32_t, uint16_t> new_blocks;
-  for (const auto& [pc, word] : overrides) {
-    const auto tok = current->tokens.find(pc);
-    if (tok != current->tokens.end()) {
-      edits.emplace(tok->second.offset,
-                    std::make_pair(tok->second.length, word));
-    } else {
-      new_blocks.emplace(pc, word);
-    }
-  }
-
-  std::string after = current->source_text;
-  for (const auto& [offset, edit] : edits) {
-    after.replace(offset, edit.first, absl::StrFormat("$%04X", edit.second));
-  }
-  if (!new_blocks.empty()) {
-    if (!after.empty() && after.back() != '\n') {
-      after.push_back('\n');
-    }
-    after += "\n";
-    if (!header_comment.empty()) {
-      for (absl::string_view line : absl::StrSplit(header_comment, '\n')) {
-        absl::StrAppend(&after, "; ", line, "\n");
-      }
-    }
-    after += SerializeBlocksOnly(new_blocks);
-  }
-
-  auto parsed = ParseDungeonTilePatterns(after);
-  if (!parsed.ok()) {
-    return parsed.status();
-  }
-  auto expected_words = current->words;
-  for (const auto& [pc, word] : overrides) {
-    expected_words[pc] = word;
-  }
-  if (parsed->words != expected_words) {
-    return absl::DataLossError("Staged pattern save changed unrelated words");
-  }
+  ASSIGN_OR_RETURN(auto after, PrepareStagedDungeonTilePatterns(
+                                   *current, overrides, header_comment));
   return core::PublishSourceArtifacts(
       **lock,
       {{.target = target_path, .before = current->source_text, .after = after}},

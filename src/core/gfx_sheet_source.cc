@@ -814,6 +814,32 @@ absl::Status GfxSheetSource::CheckBinding(
     return Bad("project source binding changed; draft retained");
   return absl::OkStatus();
 }
+absl::Status GfxSheetSource::AcceptPublishedSpec(project::YazeProject& project,
+                                                 const std::string& output) {
+  RETURN_IF_ERROR(CheckBinding(project));
+  std::istringstream lines(output);
+  std::string line, before, after, extra;
+  const std::string prefix = "OOSG source_spec_sha1 ";
+  while (std::getline(lines, line)) {
+    if (!line.starts_with(prefix))
+      continue;
+    if (!before.empty())
+      return Bad("duplicate OOSG source pin receipt");
+    std::istringstream row(line.substr(prefix.size()));
+    if (!(row >> before >> after) || row >> extra || !Hex(before, 40) ||
+        !Hex(after, 40))
+      return Bad("invalid OOSG source pin receipt");
+  }
+  if (before != spec_sha1_)
+    return Bad("missing or stale OOSG source pin receipt");
+  auto candidate = project;
+  candidate.graphics_sheets.source_spec_sha1 = after;
+  ASSIGN_OR_RETURN(auto refreshed, Load(candidate));
+  *this = std::move(refreshed);
+  project.graphics_sheets.source_spec_sha1 = after;
+  return absl::OkStatus();
+}
+
 absl::Status GfxSheetSource::CheckDisk() const {
   std::error_code spec_error;
   if (fs::canonical(spec_path_, spec_error) != fs::path(spec_path_) ||

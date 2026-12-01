@@ -17,6 +17,12 @@ enum class BG1RevealMaskSource : uint8_t {
   kBG2Objects = 1 << 1,
 };
 
+constexpr int DungeonFloorWordAddress(int main_table, int floor_table,
+                                      uint8_t floor_graphics, int index) {
+  return (index < 4 ? main_table : floor_table) + (floor_graphics & 0x0F) * 16 +
+         (index % 4) * 2;
+}
+
 // Decode the eight 8x8 tiles selected by a dungeon room's floor-graphics
 // nibble. The first four words live in the main table and the second four in
 // the adjacent floor table, matching RoomDraw_DrawFloors in the game.
@@ -42,6 +48,8 @@ class BackgroundBuffer {
   // Floor drawing methods
   void DrawFloor(const std::vector<uint8_t>& rom_data, int tile_address,
                  int tile_address_floor, uint8_t floor_graphics);
+
+  void DrawFloor(const std::array<uint16_t, 8>& words);
 
   // Ensure bitmap is initialized before accessing
   // Call this before using bitmap() if the buffer was created standalone

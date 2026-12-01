@@ -9,13 +9,17 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
+#include "app/editor/dungeon/dungeon_room_composite.h"
+#include "zelda3/dungeon/expanded_pattern_document.h"
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/session/background_command_task.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -23,6 +27,7 @@
 #include "core/custom_gfx_manifest.h"
 #include "core/custom_gfx_wall_kit.h"
 #include "core/project.h"
+#include "zelda3/dungeon/door_frame_document.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
@@ -72,7 +77,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::string GetEditorCategory() const override { return "Dungeon"; }
   int GetPriority() const override { return 46; }
   std::string GetWorkflowGroup() const override { return "Editors"; }
-  float GetPreferredWidth() const override { return 430.0f; }
+  float GetPreferredWidth() const override;
+  float GetPreferredHeight() const override;
 
   void Draw(bool* p_open) override;
   // Ends any kit try-on so a closed panel leaves no preview on the room.
@@ -110,6 +116,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   DungeonRoomStore* rooms() const { return rooms_; }
   void SetCurrentRoomId(int room_id) {
     if (current_room_id_ != room_id) {
+      EndPlacedPreview();
       current_room_id_ = room_id;
       audit_dirty_ = true;
       edit_status_.clear();
@@ -137,6 +144,26 @@ class DungeonWallKitStudioPanel : public WindowContent {
     return wall_kit_metadata_load_count_;
   }
 
+  const zelda3::ExpandedEntityCatalog* ExpandedPreviewForRoom(int room) const {
+    return placed_preview_active_ && placed_ && placed_->room_id == room
+               ? expanded_preview_
+               : nullptr;
+  }
+  void SetSourcePublishedCallback(std::function<void()> callback) {
+    on_source_published_ = std::move(callback);
+  }
+  void SetUndoManager(UndoManager* manager) { undo_manager_ = manager; }
+  void OpenPlacedPattern(int room_id, bool door, size_t index);
+  nlohmann::json DescribePlacedPattern() const;
+  absl::Status LoadPlacedNativeReview(const std::string& path);
+  absl::Status ChangePlacedCell(int room, bool door, size_t placement,
+                                size_t cell, uint16_t expected, uint16_t word,
+                                bool local);
+  bool HasFrameChanges() const;
+  absl::Status SavePlacedFrame();
+  absl::StatusOr<std::vector<core::SourceArtifactUpdate>> FrameChanges() const;
+  void AcceptFrameChanges(
+      const std::vector<core::SourceArtifactUpdate>& changes);
   absl::Status SaveWordsFile();
   absl::Status LoadKitPaletteById(std::string_view kit_id);
   absl::Status SaveKitPalette();
@@ -163,6 +190,112 @@ class DungeonWallKitStudioPanel : public WindowContent {
   bool cli_task_active() const { return cli_task_active_; }
 
  private:
+  struct PlacedPattern {
+    int room_id = -1;
+    int x = 0;
+    int y = 0;
+    std::string title;
+    std::string affected_rooms;
+    std::set<int> assigned_rooms;
+    std::set<int> reference_rooms;
+    std::map<int, bool> reference_cache;
+    std::set<uint32_t> source_addresses;
+    int next_reference_room = -1;
+    std::vector<uint8_t> collision;
+    uint64_t collision_revision = 0;
+    std::string role;
+    std::optional<uint16_t> native_offset;
+    std::string profile_name, kit_name, graphics_owner;
+    std::string project_file, project_code_folder;
+    int object_id = -1;
+    bool door = false;
+    size_t index = 0;
+    bool room_copy = false;
+    bool can_copy = false;
+    bool wall = false;
+    int custom_subtype = -1;
+    std::vector<zelda3::ProjectWallKitResolver::GraphicsRoute> graphics_routes;
+    std::string graphics_error;
+    std::map<int, std::set<int>> entrance_maps;
+    bool entrance_maps_loaded = false;
+    nlohmann::json native_review;
+    uint64_t usage_revision = 0;
+    int usage_character = -1;
+    std::string usage_report;
+    std::string binding_error;
+    std::optional<zelda3::DungeonTilePatterns> native_source;
+    std::filesystem::path native_build_source;
+    std::optional<zelda3::DoorFrameDocument> frame;
+    std::optional<zelda3::ExpandedPatternDocument> expanded;
+    zelda3::ResolvedTilePatternGrid tiles;
+    std::vector<uint16_t> original;
+    zelda3::ResolvedTilePatternGrid& grid() {
+      return expanded ? expanded->grid : frame ? frame->grid : tiles;
+    }
+    const std::vector<uint16_t>& baseline() const {
+      return expanded ? expanded->original : frame ? frame->original : original;
+    }
+  };
+  nlohmann::json PlacedGraphics(const zelda3::Room& room) const;
+  void DrawPlacedGraphics(zelda3::Room& room);
+  void DrawPlacedPattern(zelda3::Room& room);
+  void DrawPlacedRoomPreview(zelda3::Room& room);
+  void DrawPlacedTiles(zelda3::Room& room);
+  void ApplyPlacedWords(zelda3::Room& room, bool show_changes,
+                        const std::map<uint32_t, uint16_t>& native_overrides);
+  void DrawAffectedRoom(zelda3::Room& room);
+  bool RoomReferencesPlacedPattern(const zelda3::Room& room);
+  int affected_room_id_ = -1;
+  std::unique_ptr<zelda3::Room> affected_preview_;
+  RoomCompositeOutput affected_composite_;
+
+ public:
+  void SetGraphicsEntranceCallbacks(std::function<int()> current,
+                                    std::function<void(int)> set) {
+    current_graphics_entrance_ = std::move(current);
+    set_graphics_entrance_ = std::move(set);
+  }
+  using OpenCustomAsset =
+      std::function<absl::Status(int, const zelda3::RoomObject&)>;
+  void SetOpenCustomAsset(OpenCustomAsset open) {
+    open_custom_asset_ = std::move(open);
+  }
+  void SetPreviewEntranceResolver(std::function<uint8_t(int)> resolve) {
+    preview_entrance_ = std::move(resolve);
+  }
+
+ private:
+  std::function<int()> current_graphics_entrance_;
+  std::function<void(int)> set_graphics_entrance_;
+  int requested_graphics_entrance_ = -1;
+  OpenCustomAsset open_custom_asset_;
+  std::function<uint8_t(int)> preview_entrance_;
+  void RefreshPlacedPreview(zelda3::Room& room);
+  void EndPlacedPreview();
+  absl::Status SetFrameWord(size_t index, uint16_t word);
+  std::shared_ptr<PlacedPattern> placed_;
+  UndoManager* undo_manager_ = nullptr;
+  std::function<void()> on_source_published_;
+  const zelda3::ExpandedEntityCatalog* expanded_preview_ = nullptr;
+  const zelda3::ExpandedEntityCatalog* previous_catalog_ = nullptr;
+  int placed_zoom_ = 2;
+  enum class StudioPage {
+    Gallery,
+    Placement,
+    Palette,
+    Patterns,
+    Stage,
+    Integrity
+  };
+  StudioPage studio_page_ = StudioPage::Gallery;
+  bool placed_preview_active_ = false;
+  bool placed_item_indicators_ = false;
+  bool prior_item_indicators_ = true;
+  zelda3::Room::WallKitPreviewMode previous_mode_ =
+      zelda3::Room::WallKitPreviewMode::kAuto;
+  std::map<uint32_t, uint16_t> prior_tile_overrides_;
+  uint8_t previous_profile_id_ = 0;
+  std::optional<zelda3::CompiledWallProfile> previous_custom_profile_;
   enum class PatternStudioTarget : uint8_t {
     kWalls = 0,
     kDoors = 1,
@@ -213,7 +346,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
       int rows, bool column_major,
       const std::function<void(size_t cell_idx, uint16_t next_word)>&
           on_word_changed,
-      const std::function<void(size_t cell_idx)>& on_revert_cell = {});
+      const std::function<void(size_t cell_idx)>& on_revert_cell = {},
+      bool reserve_floor = false);
   void DrawStageKitTab(zelda3::Room& room);
   void DrawIntegrityTab(zelda3::Room& room);
   void DrawRoomTilePickerPopup(
@@ -250,6 +384,19 @@ class DungeonWallKitStudioPanel : public WindowContent {
                                  KitGalleryEntry& entry);
   void ClearKitGallery();
   void DrawKitGallery(zelda3::Room& room);
+  void DrawKitPaletteEditor(const core::CustomGfxAsset& asset);
+  absl::Status BeginKitPaletteEdit(const core::CustomGfxAsset& asset,
+                                   const std::string& key);
+  absl::Status SaveKitPaletteEdit();
+
+  struct KitPaletteEdit {
+    std::string asset_id;
+    std::string key;
+    std::array<uint16_t, 16> original;
+    std::array<uint16_t, 16> colors;
+    bool publishing = false;
+  };
+  std::optional<KitPaletteEdit> kit_palette_edit_;
   void DrawKitCard(zelda3::Room& room, size_t item_index, float width);
   void DrawKitTryOnBanner(zelda3::Room& room);
   void DrawOverlayBadge(zelda3::Room& room);
@@ -309,6 +456,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::vector<size_t> dungeon_kit_asset_indices_;
   std::vector<GalleryKitItem> gallery_items_;
   std::array<char, 64> kit_filter_buf_{};
+  int gallery_room_id_ = -1;
+  std::string gallery_selection_;
   KitGalleryFilter kit_gallery_filter_ = KitGalleryFilter::kAll;
   std::array<char, 64> stage_new_id_buf_{};
   std::array<char, 128> stage_label_buf_{};

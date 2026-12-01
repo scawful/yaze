@@ -478,6 +478,12 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     return;
   }
 
+  if (inspector_mode_ == InspectorMode::Tools &&
+      active_tool_ == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    DrawInspectorToolPanel(*viewer);
+    return;
+  }
+
   const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
   const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
   struct ModeChoice {
@@ -1543,12 +1549,30 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
                    primary_viewer);
   };
 
-  const EditorFrameDrawResult frame_res =
-      DrawEditorFrame(frame_config, views, frame_state_);
-  layout_state_.show_left_sidebar = frame_state_.show_left;
-  layout_state_.show_right_inspector = frame_state_.show_right;
-  if (frame_res.layout_dirty_on_release) {
-    PersistFrameState();
+  const float em = ImGui::GetFontSize();
+  const auto space = ImGui::GetContentRegionAvail();
+  const auto panes = ResolveEditorFrameSidebarWidthsPx(
+      frame_config, frame_state_, space.x, em,
+      ImGui::GetStyle().ItemSpacing.x * 4.0f, frame_state_.show_left,
+      frame_state_.show_right);
+  const bool focus_artwork =
+      primary_viewer && inspector_mode_ == InspectorMode::Tools &&
+      active_tool_ == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_ &&
+      !IsStandaloneToolOpen(active_tool_) && panes.center_px < 44.0f * em;
+  if (focus_artwork) {
+    // Borrow the document area while editing. Back to room restores the configured rails.
+    // Keep the same ImGui document/tab IDs across a resize.
+    auto artwork_frame = frame_state_;
+    artwork_frame.show_left = artwork_frame.show_right = false;
+    DrawEditorFrame(frame_config, views, artwork_frame);
+  } else {
+    const EditorFrameDrawResult frame_res =
+        DrawEditorFrame(frame_config, views, frame_state_);
+    layout_state_.show_left_sidebar = frame_state_.show_left;
+    layout_state_.show_right_inspector = frame_state_.show_right;
+    if (frame_res.layout_dirty_on_release) {
+      PersistFrameState();
+    }
   }
 
   if (primary_viewer) {
@@ -1891,6 +1915,23 @@ void DungeonWorkbenchContent::DrawCanvasPane(
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (canvas_open) {
     DrawRoomDocumentTabs(primary_viewer);
+    if (primary_viewer && inspector_mode_ == InspectorMode::Tools &&
+        active_tool_ == WorkbenchTool::WallKitStudio &&
+        wall_kit_studio_panel_ && !IsStandaloneToolOpen(active_tool_)) {
+      if (ImGui::Button(ICON_MD_ARROW_BACK " Back to room"))
+        CloseToolInspector();
+      if (open_and_focus_standalone_tool_) {
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_OPEN_IN_NEW " Open in window"))
+          PopOutActiveTool();
+      }
+      ImGui::Separator();
+      if (ImGui::BeginChild("##RoomArtwork", ImVec2(0, 0)))
+        DrawWorkbenchTool(*primary_viewer, WorkbenchTool::WallKitStudio);
+      ImGui::EndChild();
+      ImGui::EndChild();
+      return;
+    }
     if (primary_viewer) {
       // Reserve a fixed strip at the bottom for the status bar so neither
       // single-room, split, nor connected-mode rendering can run past it and
@@ -2784,6 +2825,13 @@ void DungeonWorkbenchContent::OpenTool(WorkbenchTool tool) {
     return;
   }
 
+  if (tool == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    inspector_mode_ = InspectorMode::Tools;
+    sidebar_mode_ = SidebarMode::Tools;
+    narrow_overlay_pane_ = NarrowOverlayPane::kNone;
+    return;
+  }
+
   if (tool == WorkbenchTool::ObjectSelector ||
       tool == WorkbenchTool::SpriteEditor ||
       tool == WorkbenchTool::DoorEditor || tool == WorkbenchTool::ItemEditor) {
@@ -3234,6 +3282,19 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
   ImGui::EndDisabled();
   if (pop_out && can_pop_out) {
     (void)PopOutActiveTool();
+    return;
+  }
+
+  if (active_tool_ == WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    if (auto* room_image =
+            viewer.PrepareRoomCompositeBitmap(viewer.current_room_id());
+        room_image && room_image->texture()) {
+      const ImVec2 space = ImGui::GetContentRegionAvail();
+      const float side = std::min(space.x, space.y);
+      if (side > 0)
+        ImGui::Image((ImTextureID)(intptr_t)room_image->texture(),
+                     ImVec2(side, side));
+    }
     return;
   }
 

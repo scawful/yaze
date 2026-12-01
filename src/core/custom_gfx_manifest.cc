@@ -584,6 +584,24 @@ absl::StatusOr<CustomGfxManifest> CustomGfxManifest::Parse(
       if (pspec.contains("label") && pspec.at("label").is_string()) {
         asset.palette_label = pspec.at("label").get<std::string>();
       }
+      if (pspec.contains("editable_keys")) {
+        const auto& keys = pspec.at("editable_keys");
+        if (!keys.is_array())
+          return BadManifest("editable_keys must be an array: " + asset.id);
+        asset.editable_palette_keys.emplace();
+        for (const auto& key : keys) {
+          if (!key.is_string())
+            return BadManifest("editable_keys must contain strings: " +
+                               asset.id);
+          auto name = key.get<std::string>();
+          if (name == "primary" ? asset.yaze_pal.empty()
+                                : !asset.companion_pals.contains(name)) {
+            return BadManifest("editable_keys names an unconfigured palette: " +
+                               asset.id + "/" + name);
+          }
+          asset.editable_palette_keys->push_back(std::move(name));
+        }
+      }
       if (pspec.contains("editable_palette") &&
           pspec.at("editable_palette").is_boolean()) {
         asset.editable_palette = pspec.at("editable_palette").get<bool>();
@@ -645,6 +663,53 @@ absl::StatusOr<CustomGfxManifest> CustomGfxManifest::Parse(
         page.palette_key = "primary";
         page.label = absl::StrFormat("Page %d (%s)", p, page.hex);
         asset.pages.push_back(std::move(page));
+      }
+    }
+    if (entry.contains("wall_kit")) {
+      const auto& binding = entry.at("wall_kit");
+      if (!binding.is_object() || !binding.contains("name") ||
+          !binding.at("name").is_string() ||
+          !binding.contains("palette_owner") ||
+          !binding.at("palette_owner").is_string() ||
+          !binding.contains("pages") || !binding.at("pages").is_array() ||
+          binding.at("pages").size() != asset.pages.size()) {
+        return BadManifest("Invalid wall_kit descriptor or page count: " +
+                           asset.id);
+      }
+      asset.wall_kit_name = binding.at("name").get<std::string>();
+      asset.wall_kit_palette_owner =
+          binding.at("palette_owner").get<std::string>();
+      for (size_t i = 0; i < asset.pages.size(); ++i) {
+        const auto& page = binding.at("pages")[i];
+        if (!page.is_object() || !page.contains("owner") ||
+            !page.at("owner").is_string())
+          return BadManifest("Missing wall_kit page owner: " + asset.id);
+        asset.pages[i].graphics_owner = page.at("owner").get<std::string>();
+        if (page.contains("provider") && !page.at("provider").is_string())
+          return BadManifest("wall_kit page provider must be a string: " +
+                             asset.id);
+        if (page.value("provider", std::string{}) == "oosg") {
+          if (!page.contains("global_sheet") ||
+              !page.at("global_sheet").is_number_unsigned() ||
+              page.at("global_sheet").get<uint64_t>() > 255)
+            return BadManifest("Missing OOSG global sheet number: " + asset.id);
+          asset.pages[i].oosg_global_sheet =
+              page.at("global_sheet").get<uint16_t>();
+        }
+        if (page.contains("editable_tiles")) {
+          const auto& tiles = page.at("editable_tiles");
+          if (!tiles.is_array())
+            return BadManifest("editable_tiles must be an array: " + asset.id);
+          uint64_t mask = 0;
+          for (const auto& tile : tiles) {
+            if (!tile.is_number_unsigned() || tile.get<uint64_t>() >= 64)
+              return BadManifest(
+                  "editable_tiles must contain page indices 0..63: " +
+                  asset.id);
+            mask |= uint64_t{1} << tile.get<unsigned>();
+          }
+          asset.pages[i].editable_tiles = mask;
+        }
       }
     }
     asset.allowed_index_mask = CustomGfxFullIndexMask(asset.bpp);

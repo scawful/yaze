@@ -38,7 +38,7 @@ absl::Status DungeonRoomLoader::LoadRoom(int room_id, zelda3::Room& room) {
     pending_collision = room.custom_collision();
   }
 
-  room = zelda3::LoadRoomFromRom(rom_, room_id);
+  room = zelda3::LoadRoomFromRom(rom_, room_id, room.expanded_catalog());
   room.SetGameData(game_data_);  // Ensure room has access to GameData
   if (pending_collision.has_value()) {
     room.custom_collision() = std::move(*pending_collision);

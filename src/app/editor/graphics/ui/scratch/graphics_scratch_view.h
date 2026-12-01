@@ -87,6 +87,8 @@ class GraphicsScratchView : public WindowContent {
     std::string bin_path;
     uint64_t page_offset = 0;
     uint16_t allowed_index_mask = 0xFFFF;
+    uint64_t editable_tiles = UINT64_MAX;
+    std::optional<uint16_t> oosg_global_sheet;
     std::string sync_command;
     std::string sync_working_dir;
   };
@@ -98,6 +100,10 @@ class GraphicsScratchView : public WindowContent {
                                 const std::string& source = "New blank");
   absl::Status DuplicateSelected();
   absl::Status RenameSelected(const std::string& new_name);
+  absl::Status ReplaceCustomPage(uint64_t id, const std::string& path);
+  absl::Status PickReplacementPage(uint64_t id);
+  void DrawReservedTiles(uint64_t id, ImDrawList* draw, ImVec2 origin,
+                         float zoom) const;
   absl::Status ImportBin(const std::string& path, int bpp, size_t offset,
                          const gfx::SnesPalette& palette = {});
   absl::Status OpenProjectSourcePage(const std::string& path, int bpp,
@@ -144,8 +150,11 @@ class GraphicsScratchView : public WindowContent {
   GraphicsScratchAsset* AssetById(uint64_t asset_id);
   const GraphicsScratchAsset* AssetById(uint64_t asset_id) const;
   bool SelectAsset(uint64_t asset_id);
+  bool CanEditPixel(uint64_t asset_id, int x, int y) const;
   bool IsColorAllowedForAsset(uint64_t asset_id, int index) const;
   bool IsColorAllowedForSelected(int index) const;
+  absl::Status CopyTileFrom(uint64_t source_id, int source_tile,
+                            int target_tile);
   absl::Status PaintSelectedPixel(int x, int y, int color_index);
   // External stroke bridge for unified PixelEditorPanel editing of 2/3/4bpp
   // scratch and custom manifest assets (single undo step per gesture).
@@ -165,6 +174,12 @@ class GraphicsScratchView : public WindowContent {
   void SetAssociatedPreview(std::string label, ScratchPreviewCallback callback);
   void SetOpenInPixelEditorCallback(std::function<void(uint64_t)> callback) {
     open_in_pixel_editor_ = std::move(callback);
+  }
+  using SpecPublishCallback = std::function<absl::Status(const std::string&)>;
+  using SpecPublishGuard =
+      std::function<absl::StatusOr<SpecPublishCallback>(uint16_t)>;
+  void SetSourceSpecUpdateGuard(SpecPublishGuard guard) {
+    spec_publish_guard_ = std::move(guard);
   }
   void SetCustomSheetSavedCallback(
       std::function<void(const std::string&, size_t)> callback) {
@@ -196,6 +211,7 @@ class GraphicsScratchView : public WindowContent {
     std::string source_path;
     size_t source_offset = 0;
     graphics_scratch_storage::StagedBinPublication staged_bin;
+    SpecPublishCallback finish_spec_update;
   };
   class LibraryEdit;
   void Load();
@@ -266,6 +282,7 @@ class GraphicsScratchView : public WindowContent {
   std::string sync_error_;
   std::function<void(uint64_t)> open_in_pixel_editor_;
   std::function<void(const std::string&, size_t)> on_custom_sheet_saved_;
+  SpecPublishGuard spec_publish_guard_;
   std::function<void(uint64_t)> on_asset_mutated_;
   std::set<uint64_t> preview_bridge_assets_;
   std::function<absl::Status(uint16_t)> apply_validator_;

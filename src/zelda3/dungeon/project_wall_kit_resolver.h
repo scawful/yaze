@@ -44,6 +44,19 @@ class ProjectWallKitResolver {
   bool HasKit(std::string_view kit_id) const;
   std::string ProfileNameForRoom(int room_id) const;
   std::string KitNameForRoom(int room_id) const;
+  struct GraphicsRoute {
+    int slot = -1;
+    int source_sheet = -1;
+    int expected_sheet = -1;
+    int target_sheet = -1;
+    int world = -1;
+    std::string asset;
+    bool global_bg_sheet = false;
+  };
+  absl::StatusOr<std::vector<GraphicsRoute>> GraphicsRoutes(
+      std::string_view kit) const;
+  absl::StatusOr<std::string> GraphicsSourceKitName(
+      std::string_view kit_id) const;
   std::string KitNameForProfile(std::string_view profile_name) const;
   std::string ProfileNameForKit(std::string_view kit_id) const;
   std::vector<std::string> ListProfiles() const;
@@ -102,6 +115,7 @@ class ProjectWallKitResolver {
   std::filesystem::path code_folder_;
   std::filesystem::path wall_profiles_dir_;
   std::filesystem::path kits_dir_;
+  std::map<uint16_t, std::vector<uint8_t>> dungeon_base_sheets_;
   std::unordered_map<std::string, ProfileSpec> profiles_;
   std::set<std::string> kit_ids_;
   std::unordered_map<int, std::string> room_to_profile_;

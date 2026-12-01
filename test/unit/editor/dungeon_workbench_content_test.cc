@@ -3468,6 +3468,48 @@ TEST_F(
 }
 
 TEST_F(DungeonWorkbenchResetUiTest,
+       SelectedObjectAndDoorOpenTheirPlacedPattern) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  rooms_.SetRom(&rom);
+  rooms_[0] = zelda3::Room(0, &rom);
+  rooms_[0].SetLoaded(true);
+  rooms_[0].SetTileObjects({zelda3::RoomObject(0x100, 5, 6, 0, 0)});
+  rooms_[0].GetDoors().push_back(zelda3::Room::Door::FromRomBytes(0x10, 0x00));
+  viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, 0);
+  DungeonWallKitStudioPanel studio;
+  studio.SetRom(&rom);
+  studio.SetRooms(&rooms_);
+  content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_, &studio);
+  absl::Cleanup cleanup = [&] {
+    content_.FocusRoomInspector();
+    content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_);
+    studio.SetCanvasViewer(nullptr);
+    studio.SetRooms(nullptr);
+    studio.SetRom(nullptr);
+    rooms_.SetRom(nullptr);
+  };
+  auto& interaction = viewer_.object_interaction();
+  interaction.SetSelectedObjects({0});
+  Frame();
+  Click("edit_placed_pattern");
+  auto selection = studio.DescribePlacedPattern();
+  ASSERT_FALSE(selection.is_null());
+  EXPECT_EQ(selection.at("door"), false);
+  EXPECT_EQ(selection.at("x"), 5);
+  EXPECT_EQ(selection.at("y"), 6);
+  content_.FocusRoomInspector();
+  content_.FocusSelectionInspector();
+  interaction.SelectEntity(EntityType::Door, 0);
+  Frame();
+  Click("edit_placed_pattern");
+  selection = studio.DescribePlacedPattern();
+  ASSERT_FALSE(selection.is_null());
+  EXPECT_EQ(selection.at("door"), true);
+  EXPECT_EQ(selection.at("index"), 0);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
        WallKitStudioSurfacesInRailQuickActionsAndPicker) {
   // Backward-compatible 4-arg call keeps WallKitStudio safely unavailable.
   content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_);

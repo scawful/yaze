@@ -344,6 +344,27 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
                        "Sheet 0x%02X did not select", step.sheet));
     }
     case Kind::kRoom: {
+      if (step.placement >= 0) {
+        json result;
+        RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step, &result] {
+          json request = {{"command", "dungeon.pattern"},
+                          {"action", "select"},
+                          {"room", step.room},
+                          {"door", step.door},
+                          {"index", step.placement}};
+          if (!step.native_review.empty())
+            request["native_review"] = step.native_review;
+          if (step.regular_entrance >= -1)
+            request["regular_entrance"] = step.regular_entrance;
+          result = json::parse(manager->ExecuteEditorControl(request.dump()));
+        }));
+        if (result.value("status", std::string{}) != "ok")
+          return absl::FailedPreconditionError(
+              result.value("error", std::string("Selection failed")));
+        (*record)["pattern"] = result.at("pattern");
+        Settle(ctx, manager, plan.settle_frames);
+        return absl::OkStatus();
+      }
       bool has_dungeon = false;
       RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step, &has_dungeon] {
         auto* editors = manager->GetCurrentEditorSet();

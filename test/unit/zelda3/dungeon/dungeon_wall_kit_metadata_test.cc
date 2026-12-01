@@ -1144,6 +1144,27 @@ TEST(DungeonWallKitMetadataTest,
   ASSERT_EQ((*resolved)->door_frames->stair_down_n.size(), 24u);
   EXPECT_EQ((*resolved)->door_frames->stair_down_n[23], 0x3317u);
 
+  // APR1 follows the 13-byte records and their zero terminator. The ABI
+  // pointer still addresses the lower six rows; the top two precede it.
+  auto expanded = bytes;
+  for (size_t i = 0; i < 4; ++i)
+    PutSnesLe(expanded, kDoorFrameStylePtr + 14 + i, "APR1"[i], 1);
+  PutSnesLe(expanded, kDoorFrameStylePtr + 18, 1, 1);
+  PutSnesLe(expanded, kDoorFrameStylePtr + 19, 0x8B, 1);
+  PutSnesLe(expanded, kGrandExitSnes - 40, 0x1234, 2);
+  Rom tall_rom;
+  ASSERT_TRUE(tall_rom.LoadFromData(expanded).ok());
+  auto tall = (*meta_or)->ResolveRoom(tall_rom, 0x014F);
+  ASSERT_TRUE(tall.ok()) << tall.status();
+  ASSERT_EQ((*tall)->door_frames->grand_exit_s.size(), 80u);
+  EXPECT_EQ((*tall)->door_frames->grand_exit_s.front(), 0x1234u);
+  EXPECT_EQ((*tall)->door_frames->grand_exit_s[20], 0x3100u);
+  EXPECT_EQ((*tall)->door_frames->grand_exit_s.back(), 0x313Bu);
+  PutSnesLe(expanded, kDoorFrameStylePtr + 19, 0x77, 1);
+  Rom bad_apron;
+  ASSERT_TRUE(bad_apron.LoadFromData(expanded).ok());
+  EXPECT_FALSE((*meta_or)->ResolveRoom(bad_apron, 0x014F).ok());
+
   // Unterminated door pattern lookup must fail closed.
   std::vector<uint8_t> bad_lookup = bytes;
   PutSnesLe(bad_lookup, kLookupSnes + 4, 0x0000, 2);

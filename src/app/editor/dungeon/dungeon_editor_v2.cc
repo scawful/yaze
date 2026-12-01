@@ -85,6 +85,7 @@
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/object_dimensions.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 #include "zelda3/resource_labels.h"
@@ -627,6 +628,9 @@ void DungeonEditorV2::ApplyExpandedEntityCatalog(
 void DungeonEditorV2::ApplyExpandedEntityCatalogToRoom(int room_id) {
   EnsureExpandedEntityCatalog();
   const auto* catalog = expanded_entity_catalog();
+  if (wall_kit_studio_panel_ &&
+      wall_kit_studio_panel_->ExpandedPreviewForRoom(room_id))
+    catalog = wall_kit_studio_panel_->ExpandedPreviewForRoom(room_id);
   auto* room = rooms_.GetIfMaterialized(room_id);
   if (room != nullptr && room->expanded_catalog() != catalog) {
     room->SetExpandedEntityCatalog(catalog);
@@ -1503,6 +1507,28 @@ absl::Status DungeonEditorV2::Load() {
   wall_kit_studio_panel->SetProject(dependencies_.project);
   wall_kit_studio_panel->SetProjectWallKitController(&project_wall_kits_);
   wall_kit_studio_panel->SetRooms(&rooms_);
+  wall_kit_studio_panel->SetUndoManager(&undo_manager_);
+  wall_kit_studio_panel->SetSourcePublishedCallback([this] {
+    project_wall_kits_.Reload();
+    ReloadExpandedEntityCatalog();
+    rooms_.ForEachMaterialized([this](int, zelda3::Room& room) {
+      if (!room.IsLoaded())
+        return;
+      project_wall_kits_.ApplyToRoom(room);
+      room.MarkObjectsDirty();
+      room.MarkGraphicsDirty();
+    });
+  });
+  wall_kit_studio_panel->SetOpenCustomAsset(
+      [this](int room_id, const zelda3::RoomObject& object) {
+        return OpenObjectTileEditorForObject(room_id, object);
+      });
+  wall_kit_studio_panel->SetGraphicsEntranceCallbacks(
+      [this] { return current_graphics_preview_entrance(); },
+      [this](int entrance) { SetGraphicsPreviewRegularEntrance(entrance); });
+  wall_kit_studio_panel->SetPreviewEntranceResolver([this](int room) {
+    return ResolveSelectedEntranceBlocksetForRoom(room);
+  });
   wall_kit_studio_panel->SetCurrentRoomId(current_room_id_);
   wall_kit_studio_panel->SetMetadataEditCallback(
       [this](int room_id, const RoomMetadataEdit& edit) {
@@ -2114,11 +2140,32 @@ bool DungeonEditorV2::HasPendingDungeonChanges() const {
 }
 
 bool DungeonEditorV2::HasPendingProjectDraftChanges() const {
-  return minecart_track_editor_panel_ != nullptr &&
+  return (wall_kit_studio_panel_ &&
+          wall_kit_studio_panel_->HasFrameChanges()) ||
+         HasIndependentProjectDraftChanges();
+}
+
+bool DungeonEditorV2::HasIndependentProjectDraftChanges() const {
+  return minecart_track_editor_panel_ &&
          minecart_track_editor_panel_->HasPendingProjectDraftChanges();
 }
 
+absl::StatusOr<std::vector<core::SourceArtifactUpdate>>
+DungeonEditorV2::PrepareFrameChanges() const {
+  if (wall_kit_studio_panel_)
+    return wall_kit_studio_panel_->FrameChanges();
+  return std::vector<core::SourceArtifactUpdate>{};
+}
+
+void DungeonEditorV2::AcceptFrameChanges(
+    const std::vector<core::SourceArtifactUpdate>& updates) {
+  if (wall_kit_studio_panel_)
+    wall_kit_studio_panel_->AcceptFrameChanges(updates);
+}
+
 absl::Status DungeonEditorV2::PrepareProjectSave() {
+  if (wall_kit_studio_panel_)
+    RETURN_IF_ERROR(wall_kit_studio_panel_->SavePlacedFrame());
   return minecart_track_editor_panel_ != nullptr
              ? minecart_track_editor_panel_->PrepareProjectSave()
              : absl::OkStatus();
@@ -2501,6 +2548,7 @@ bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
 
   auto& room = rooms_[room_id];
   if (!room.IsLoaded()) {
+    ApplyExpandedEntityCatalogToRoom(room_id);
     auto status = room_loader_.LoadRoom(room_id, room);
     if (!status.ok()) {
       if (ImGui::GetCurrentContext() != nullptr) {
@@ -3169,6 +3217,7 @@ void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
   if (room_id >= 0 && room_id < (int)rooms_.size()) {
     auto& room = rooms_[room_id];
     if (!room.IsLoaded()) {
+      ApplyExpandedEntityCatalogToRoom(room_id);
       room_loader_.LoadRoom(room_id, room);
     }
     ApplyExpandedEntityCatalogToRoom(room_id);
@@ -3657,6 +3706,19 @@ void DungeonEditorV2::OpenGraphicsEditorForObject(
   }
 }
 
+void DungeonEditorV2::OpenPlacedPattern(int room_id, bool door, size_t index) {
+  if (!wall_kit_studio_panel_)
+    return;
+  OnRoomSelected(room_id);
+  auto* viewer = GetViewerForRoom(room_id);
+  wall_kit_studio_panel_->SetCanvasViewer(viewer);
+  wall_kit_studio_panel_->OpenPlacedPattern(room_id, door, index);
+  if (viewer)
+    viewer->ShowWallKitStudio();
+  else
+    OpenWindow("dungeon.wall_kit_studio");
+}
+
 absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
     int room_id, const zelda3::RoomObject& object) {
   if (object_tile_editor_panel_ == nullptr) {
@@ -3673,7 +3735,9 @@ absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     return absl::OutOfRangeError("Dungeon room id is outside the room store");
   }
-  if (!zelda3::ObjectTileEditor::IsEditableStandardObject(object.id_)) {
+  const bool custom = zelda3::HasActiveCustomObjectOverride(object);
+  if (!custom &&
+      !zelda3::ObjectTileEditor::IsEditableStandardObject(object.id_)) {
     return absl::UnimplementedError(
         "Tile editing is not yet supported for this object layout");
   }
@@ -3701,8 +3765,12 @@ absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
   const auto palette_group = zelda3::BuildDungeonRenderPaletteGroupFromGameData(
       room_palette, game_data_);
 
-  const absl::Status open_status = object_tile_editor_panel_->OpenForObject(
-      object.id_, room_id, &rooms_, palette_group);
+  const absl::Status open_status =
+      custom ? object_tile_editor_panel_->OpenForCustomObject(
+                   object.id_, object.size_ & 0x1F, room_id, &rooms_,
+                   palette_group)
+             : object_tile_editor_panel_->OpenForObject(object.id_, room_id,
+                                                        &rooms_, palette_group);
   if (!open_status.ok()) {
     // A modified hidden session rejects replacement to prevent data loss.
     // Surface that existing session so the user can apply, revert, or use the
@@ -3976,6 +4044,10 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
     }
     OpenWindow(kPaletteEditorId);
   });
+  viewer->SetPlacedPatternCallback(
+      [this](int room_id, bool door, size_t index) {
+        OpenPlacedPattern(room_id, door, index);
+      });
   viewer->SetShowWallKitStudioCallback([this, viewer]() {
     if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenWallKitStudioTool();

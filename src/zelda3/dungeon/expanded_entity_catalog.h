@@ -249,11 +249,27 @@ struct ResolvedExpandedObjectDraw {
   bool variant_v_flip = false;
   int width_tiles = 0;
   int height_tiles = 0;
+  uint32_t BytecodePc(uint8_t param) const;
 };
+
+// Addresses of the literal words in segment order, excluding headers and
+// the terminator. A source binary uses start_pc=0.
+absl::StatusOr<std::vector<uint32_t>> ExpandedBytecodeWordAddresses(
+    std::span<const uint8_t> bytes, uint32_t start_pc);
+
+// Selects the same variant as the ROM renderer, using catalog parameter values
+// and project-relative binary asset names.
+absl::StatusOr<std::string> FindExpandedObjectAsset(
+    std::string_view catalog_json, const ResolvedExpandedObjectDraw& draw,
+    uint8_t param);
 
 class ExpandedEntityCatalog {
  public:
   void Clear();
+  // Source-only catalogs can share a binary across definitions and facings.
+  // Returned pointers remain valid for the lifetime of this unchanged catalog.
+  absl::StatusOr<std::vector<CustomObject*>> FindProjectAssetTilemaps(
+      std::string_view catalog_json, std::string_view filename);
 
   bool has_objects_table() const { return has_objects_table_; }
   bool has_doors_table() const { return has_doors_table_; }

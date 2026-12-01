@@ -506,6 +506,18 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     items.push_back(std::move(select_type));
   }
 
+  if (valid_room && placed_pattern_callback_) {
+    const auto entity = interaction.GetSelectedEntity();
+    const bool door = has_entity_selection && entity.type == EntityType::Door;
+    if (door || single_selection) {
+      items.emplace_back(
+          "Edit Placed Pattern...", ICON_MD_GRID_ON,
+          [this, room_id, door, index = door ? entity.index : selected[0]]() {
+            placed_pattern_callback_(room_id, door, index);
+          });
+    }
+  }
+
   if (can_edit_selected_graphics) {
     items.emplace_back("Edit Sheet Live...", ICON_MD_IMAGE,
                        std::move(edit_selected_graphics));

@@ -6897,6 +6897,7 @@ TEST(ObjectDrawerRegistryReplayTest,
   InstallDoorSurroundPolicy(data);
   // North NormalDoor offset ($4D9E + 0) -> $1000, FancyDungeonExit ($2656) -> 80 words.
   WriteWord(data, 0x4D9E, 0x1000);
+  WriteWord(data, 0x4E06, 0x1000);
   WriteDoorObjectDataWords(data, 0x1000, 0x0300, 12);
   WriteDoorObjectDataWords(data, 0x2656, 0x0310, 80);
   // Object 0x138 (SpiralStairsGoingUpUpper) uses kRoomObjectTileAddress (0x1B52).
@@ -6908,6 +6909,7 @@ TEST(ObjectDrawerRegistryReplayTest,
   std::vector<uint16_t> door_pat(24, 0x2801);
   door_pat[0] = 0x2800;
   door_pat[20] = 0xFFFF;  // Samples room floor +2 rows inside room.
+  door_pat[21] = 0xFFFF;
   door_pat[23] = 0x6800;
   df.door_patterns[0x1000] = door_pat;
   df.grand_exit_s.assign(60, 0x2900);
@@ -6933,12 +6935,28 @@ TEST(ObjectDrawerRegistryReplayTest,
   // North position 0: PositionToRenderTileCoords -> (14, 4).
   // Floor sample for row 3 (y=7) reads y+2 = 9.
   layout_bg1.SetTileAt(15, 9, 0x0042);
+  layout_bg1.SetTileAt(16, 9, 0x0081);
+  // A later object explicitly painted word zero over the layout at (16, 9).
+  bg1.mutable_coverage_data()[(9 * 8) * 512 + 16 * 8] = 1;
   const ObjectDrawer::DoorDef north_door{DoorType::NormalDoor,
                                          DoorDirection::North, 0};
   drawer.DrawDoor(north_door, 0, bg1, bg2, nullptr, &layout_bg1, nullptr);
   EXPECT_EQ(bg1.GetTileAt(13, 4), 0x2800);
   EXPECT_EQ(bg1.GetTileAt(15, 7), 0x0042);  // Sampled from layout_bg1(15, 9).
+  EXPECT_EQ(bg1.GetTileAt(16, 7), 0);
   EXPECT_EQ(bg1.GetTileAt(18, 7), 0x6800);
+
+  // The south 4x3 body starts one row below the raw door. Its 6x4 trim
+  // starts on the raw row. Check the outside edges against untouched tiles.
+  gfx::BackgroundBuffer south_bg(512, 512);
+  InitializeEmptyDoorBuffer(south_bg);
+  const ObjectDrawer::DoorDef south_door{DoorType::NormalDoor,
+                                         DoorDirection::South, 6};
+  drawer.DrawDoor(south_door, 0, south_bg, bg2);
+  EXPECT_EQ(south_bg.GetTileAt(13, 57), 0);
+  EXPECT_EQ(south_bg.GetTileAt(13, 58), 0x2800);
+  EXPECT_EQ(south_bg.GetTileAt(18, 61), 0x6800);
+  EXPECT_EQ(south_bg.GetTileAt(18, 62), 0);
 
   // FancyDungeonExit at South pos 6: raw_tile_coords = (14, 58) -> origin (11, 56).
   // DFR1 skips the vanilla 10x8 obj2656 pre-stamp so rows 0..1 (11..20, 54..55) keep
@@ -6956,6 +6974,23 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(bg1.GetTileAt(11, 56), 0x2901);
   EXPECT_EQ(bg1.GetTileAt(13, 56), 0x0043);  // Sampled from layout_bg1(13, 54).
   EXPECT_EQ(bg1.GetTileAt(11, 58), 0x2901);
+
+  // The apron occupies two additional rows; the old bottom remains anchored.
+  auto apron_profile = profile;
+  apron_profile.door_frames->grand_exit_s.insert(
+      apron_profile.door_frames->grand_exit_s.begin(), 20, 0x2930);
+  ObjectDrawer apron_drawer(&rom, 0x04A, graphics.data());
+  apron_drawer.SetCompiledWallProfileOverride(apron_profile);
+  apron_drawer.DrawDoor(grand_exit, 1, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg1.GetTileAt(11, 54), 0x2930);
+  EXPECT_EQ(bg1.GetTileAt(12, 55), 0x2930);
+  EXPECT_EQ(bg1.GetTileAt(11, 56), 0x2901);
+  EXPECT_EQ(bg1.GetTileAt(11, 61), 0x2900);
+  ObjectDrawer::DoorDef lower_exit{DoorType::FancyDungeonExitLower,
+                                   DoorDirection::South, 6};
+  apron_drawer.DrawDoor(lower_exit, 1, bg1, bg2, nullptr, &layout_bg1, nullptr);
+  EXPECT_EQ(bg2.GetTileAt(11, 54), 0x0310);
+  EXPECT_EQ(bg1.GetTileAt(11, 61), bg2.GetTileAt(11, 61) | 0x2000u);
 
   // Vanilla fallback when no grand_exit_s override is active still draws 10x8 obj2656.
   ObjectDrawer vanilla_drawer(&rom, 0x04A, graphics.data());

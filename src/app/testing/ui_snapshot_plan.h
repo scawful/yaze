@@ -63,12 +63,17 @@ struct UiSnapshotStep {
   int width = 0;
   int height = 0;
   float value = 0.0f;
-  bool show = false;   // Status bar: shown or hidden.
-  std::string name;    // Theme, editor, drawer, preset or capture name.
-  std::string ref;     // Click: ImGui test engine reference.
-  std::string panel;   // Panel: window id, e.g. "dungeon.workbench".
-  int sheet = -1;      // Sheet: graphics sheet id (0-0xFF).
-  int room = -1;       // Room: dungeon room id.
+  bool show = false;  // Status bar: shown or hidden.
+  std::string name;   // Theme, editor, drawer, preset or capture name.
+  std::string ref;    // Click: ImGui test engine reference.
+  std::string panel;  // Panel: window id, e.g. "dungeon.workbench".
+  int sheet = -1;     // Sheet: graphics sheet id (0-0xFF).
+  int room = -1;      // Room: dungeon room id.
+  std::string native_review;
+  int regular_entrance =
+      -2;  // Omitted unless a room view explicitly selects an entrance.
+  int placement = -1;  // Optional placed object or door index for a room.
+  bool door = false;
   std::string window;  // Capture: optional ImGui window to crop to.
 };
 

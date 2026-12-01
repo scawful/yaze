@@ -161,6 +161,31 @@ ProjectManager::PrepareProjectBuildRequest(
   request.origin.rom_baseline = inputs.rom_baseline;
   request.project = project;
   request.command = command;
+  // Dungeon Materials builds run the project-owned generator's read-only
+  // comparison first. A stale table must not replace the last tested ROM.
+  if (!project.code_folder.empty() &&
+      command.find("dev_project_build.py") != std::string::npos) {
+    const auto code =
+        std::filesystem::path(project.GetAbsolutePath(project.code_folder));
+    if (std::filesystem::is_regular_file(
+            code / "Scripts/Generate/gen_wall_profiles.py") &&
+        std::filesystem::is_regular_file(
+            code / "Dungeons/Data/wall_profiles/wall_profiles.json")) {
+#ifdef _WIN32
+      request.command =
+          "python "
+          "\"%YAZE_PROJECT_CODE_FOLDER%/Scripts/Generate/"
+          "gen_wall_profiles.py\" build --check && " +
+          command;
+#else
+      request.command =
+          "python3 "
+          "\"$YAZE_PROJECT_CODE_FOLDER/Scripts/Generate/gen_wall_profiles.py\" "
+          "build --check && " +
+          command;
+#endif
+    }
+  }
   request.project_root =
       std::filesystem::path(project.filepath).parent_path().string();
   request.environment = std::move(environment);

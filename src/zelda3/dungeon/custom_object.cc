@@ -477,14 +477,15 @@ absl::StatusOr<std::vector<uint8_t>> PublishCustomObjectBinary(
 #endif
 }
 
-uint16_t CustomObjectRuntimeTileWord(int object_id, uint16_t source_word) {
+uint16_t CustomObjectRuntimeTileWord(int object_id, uint16_t source_word,
+                                     int subtype) {
   if (source_word == 0) {
     return 0;
   }
 
-  // Oracle's SpriteObjectsDraw handler forces Kydreeok/Manhandla body tiles
-  // into character page 0x300 after checking for a zero/no-op source word.
-  if (object_id == 0x54) {
+  // Mushroom Grotto uses BG characters for the two wall passage faces.
+  // Boss body pieces still resolve through the OBJ character page.
+  if (object_id == 0x54 && subtype != 2 && subtype != 3) {
     return source_word | 0x0300;
   }
   return source_word;

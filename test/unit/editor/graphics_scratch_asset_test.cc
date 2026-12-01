@@ -15,6 +15,7 @@
 #include "app/editor/system/session/background_command_task.h"
 #include "app/gfx/resource/arena.h"
 #include "gtest/gtest.h"
+#include "util/indexed_png.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
@@ -237,6 +238,68 @@ class GraphicsScratchFileTest : public ::testing::Test {
   GraphicsEditorState state_;
   UndoManager history_;
 };
+
+TEST_F(GraphicsScratchFileTest,
+       ReplacesBoundPageFromIndexedPngAndPreservesNeighbor) {
+  auto fixture = BuildTwoPageCustomSheetFixture("true");
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  fixture.manifest.assets.front().pages[1].editable_tiles = 1;
+  const auto& asset = fixture.manifest.assets.front();
+  ASSERT_TRUE(view.OpenCustomSheetPage(fixture.manifest, asset, 1).ok());
+  const auto replacement = (folder_ / "replace.png").string();
+  auto pixels = view.library().assets.back().pixels;
+  const std::vector<std::array<uint8_t, 4>> palette(16, {0, 0, 0, 255});
+  auto write = [&](uint8_t color) {
+    pixels[0] = color;
+    auto png = util::EncodeIndexedPng(128, 32, pixels, palette);
+    ASSERT_TRUE(png.ok());
+    ASSERT_TRUE(util::WriteBinaryFile(replacement, *png).ok());
+  };
+  write(1);
+  ASSERT_FALSE(view.ReplaceCustomPage(view.selected_id(), replacement).ok());
+  EXPECT_FALSE(view.IsAssetDirty(view.selected_id()));
+  pixels[8] = 11;
+  write(12);
+  EXPECT_FALSE(view.ReplaceCustomPage(view.selected_id(), replacement).ok());
+  EXPECT_FALSE(view.PaintSelectedPixel(8, 0, 11).ok());
+  pixels[8] = 0;
+  write(12);
+  ASSERT_TRUE(view.ReplaceCustomPage(view.selected_id(), replacement).ok());
+  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
+  ASSERT_TRUE(view.WaitForSync().ok());
+  const auto saved = ReadBinaryFile(fixture.bin_path);
+  EXPECT_TRUE(std::equal(fixture.page0_bytes.begin(), fixture.page0_bytes.end(),
+                         saved.begin()));
+  GraphicsScratchView reopened(&state_, &history_,
+                               (folder_ / "reopened.json").string());
+  ASSERT_TRUE(reopened.OpenCustomSheetPage(fixture.manifest, asset, 1).ok());
+  EXPECT_EQ(reopened.library().assets.back().pixels, pixels);
+}
+
+TEST_F(GraphicsScratchFileTest, CopiesOneTileAcrossPagesAndUndoesTheWholeTile) {
+  auto fixture = BuildTwoPageCustomSheetFixture("true");
+  auto& asset = fixture.manifest.assets.front();
+  asset.pages[1].editable_tiles = 2;
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  ASSERT_TRUE(view.OpenCustomSheetPage(fixture.manifest, asset, 0).ok());
+  const auto donor = view.selected_id();
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 12).ok());
+  ASSERT_TRUE(view.OpenCustomSheetPage(fixture.manifest, asset, 1).ok());
+  const auto target = view.selected_id();
+  const auto before = view.AssetById(target)->pixels;
+  EXPECT_FALSE(view.CopyTileFrom(donor, 0, 0).ok());
+  EXPECT_EQ(view.AssetById(target)->pixels, before);
+  ASSERT_TRUE(view.CopyTileFrom(donor, 0, 1).ok());
+  auto expected = before;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x)
+      expected[y * 128 + 8 + x] = view.AssetById(donor)->pixels[y * 128 + x];
+  EXPECT_EQ(view.AssetById(target)->pixels, expected);
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(view.AssetById(target)->pixels, before);
+  ASSERT_TRUE(history_.Redo().ok());
+  EXPECT_EQ(view.AssetById(target)->pixels, expected);
+}
 
 TEST_F(GraphicsScratchFileTest, ImportsSavesReopensAndUndoesDetachedAssets) {
   GraphicsScratchView view(&state_, &history_, path_.string());

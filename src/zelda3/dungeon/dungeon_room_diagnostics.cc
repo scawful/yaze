@@ -940,17 +940,17 @@ WallClassGridLayout DescribeWallClassGrid(uint16_t class_id,
     case 0x014:
       return {1, 5, true, "45-Deg Diagonals", "$014 Diag SE (Lower)"};
     case 0x03A:
-      return {2, 6, true, "Trim & Dividers", "$03A Horiz Divider N"};
+      return {4, 3, true, "Trim & Dividers", "$03A Horiz Divider N"};
     case 0x03B:
-      return {2, 6, true, "Trim & Dividers", "$03B Horiz Divider S"};
+      return {4, 3, true, "Trim & Dividers", "$03B Horiz Divider S"};
     case 0x076:
-      return {4, 3, false, "Trim & Dividers", "$076 Vert Divider W"};
+      return {3, 4, true, "Trim & Dividers", "$076 Vert Divider W"};
     case 0x077:
-      return {4, 3, false, "Trim & Dividers", "$077 Vert Divider E"};
+      return {3, 4, true, "Trim & Dividers", "$077 Vert Divider E"};
     case 0x081:
-      return {4, 3, false, "Trim & Dividers", "$081 Vert Edge W"};
+      return {3, 4, true, "Trim & Dividers", "$081 Vert Edge W"};
     case 0x082:
-      return {4, 3, false, "Trim & Dividers", "$082 Vert Edge E"};
+      return {3, 4, true, "Trim & Dividers", "$082 Vert Edge E"};
     default:
       break;
   }

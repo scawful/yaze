@@ -30,6 +30,7 @@
 #include "app/editor/agent/review_board.h"
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/editor_context_snapshot.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/message/message_editor.h"
@@ -1847,6 +1848,72 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             }
           }
         }
+      }
+    } else if (command == "dungeon.pattern") {
+      const auto action = body.value("action", std::string("read"));
+      auto loaded = EnsureEditorAssetsLoaded(EditorType::kDungeon);
+      auto* editors = GetCurrentEditorSet();
+      auto* dungeon =
+          editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+                  : nullptr;
+      auto* studio = dungeon ? dungeon->placed_pattern_studio() : nullptr;
+      if (!loaded.ok())
+        fail(HttpStatusForAbsl(loaded), std::string(loaded.message()));
+      else if (!current_project_.project_opened() || !studio)
+        fail(409, "The active project has no editable dungeon workspace");
+      else {
+        absl::Status status;
+        if (action == "select" || action == "cell") {
+          int room = RequireStrictIntArg(body, "room"),
+              index = RequireStrictIntArg(body, "index");
+          bool door = body.at("door").get<bool>();
+          if (room < 0 || room >= dungeon->TotalRoomCount() || index < 0)
+            throw std::invalid_argument("Invalid placement");
+          if (action == "select") {
+            SwitchToEditor(EditorType::kDungeon, true);
+            dungeon->add_room(room);
+            dungeon->FocusRoom(room);
+            if (body.contains("regular_entrance")) {
+              const int entrance =
+                  RequireStrictIntArg(body, "regular_entrance");
+              if (entrance < -1 ||
+                  entrance >= zelda3::kMaxRegularDungeonEntrances)
+                throw std::invalid_argument("Invalid regular entrance");
+              dungeon->SetGraphicsPreviewRegularEntrance(entrance);
+            }
+            auto& r = dungeon->rooms()[room];
+            if (index >=
+                (door ? r.GetDoors().size() : r.GetTileObjects().size()))
+              throw std::invalid_argument("Placement does not exist");
+            dungeon->OpenPlacedPattern(room, door, index);
+            if (body.contains("native_review"))
+              status = studio->LoadPlacedNativeReview(
+                  body.at("native_review").get<std::string>());
+            auto selected = studio->DescribePlacedPattern();
+            if (selected.is_null() || selected["room"] != room ||
+                selected["index"] != index || selected["door"] != door)
+              status = absl::FailedPreconditionError(
+                  "The active draft retained its selection");
+          } else {
+            int cell = RequireStrictIntArg(body, "cell"),
+                expected = RequireStrictIntArg(body, "expected"),
+                word = RequireStrictIntArg(body, "word");
+            if (cell < 0 || expected < 0 || expected > 65535 || word < 0 ||
+                word > 65535)
+              throw std::invalid_argument("Invalid pattern cell or tile word");
+            status = studio->ChangePlacedCell(room, door, index, cell, expected,
+                                              word, body.value("local", false));
+          }
+        } else if (action == "undo")
+          status = dungeon->Undo();
+        else if (action == "redo")
+          status = dungeon->Redo();
+        else if (action != "read")
+          throw std::invalid_argument("Unknown dungeon pattern action");
+        if (!status.ok())
+          fail(HttpStatusForAbsl(status), std::string(status.message()));
+        else
+          response["pattern"] = studio->DescribePlacedPattern();
       }
     } else if (command == "wall_kit.preview") {
       const int room_id = RequireStrictIntArg(body, "room_id");

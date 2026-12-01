@@ -857,4 +857,13 @@ absl::StatusOr<CustomObjectSourceApplyResult> ApplyCustomObjectSourcePatch(
   return result;
 }
 
+// Admits 0x31/0x54 subtypes, and 0x6E subtypes after the prison pair, that
+// the project source declares beyond the built-in lists. Object 0x6E is read
+// from d3_prison_objects.asm when object_handler.asm only jumps to it.
+// Without a readable code folder the defaults stay.
+void SyncSourceDeclaredSlots(CustomObjectManager& manager,
+                             const std::filesystem::path& code_folder) {
+  SyncCustomObjectSourceSlots(manager, code_folder);
+}
+
 }  // namespace yaze::zelda3

@@ -18,6 +18,7 @@
 #include "zelda3/dungeon/draw_routines/draw_routine_types.h"
 #include "zelda3/dungeon/draw_routines/special_routines.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/object_dimensions.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/object_parser.h"
@@ -316,7 +317,8 @@ void ObjectDrawer::StampDfr1Pattern(gfx::BackgroundBuffer& target,
       return 0;
     }
     const uint16_t obj_word = target.GetTileAt(sx, sy);
-    if (obj_word != 0) {
+    if (obj_word != 0 ||
+        DrawRoutineUtils::TileHasObjectCoverage(target, sx, sy)) {
       return obj_word;
     }
     return layout_bg != nullptr ? layout_bg->GetTileAt(sx, sy) : 0;
@@ -524,15 +526,14 @@ absl::Status ObjectDrawer::DrawObject(
       (object.id_ == 0x00C4 || object.id_ == 0x00DB)) {
     const uint8_t floor_graphics =
         object.id_ == 0x00C4 ? floor1_graphics_ : floor2_graphics_;
-    const auto decoded = gfx::DecodeDungeonFloorTilePattern(
-        rom_->vector(), kRoomObjectTileAddress, kRoomObjectTileAddressFloor,
-        floor_graphics);
-    if (!decoded.has_value()) {
-      return absl::DataLossError(
-          absl::StrFormat("Object 0x%03X cannot read room floor pattern %d",
-                          object.id_, static_cast<int>(floor_graphics)));
-    }
-    room_floor_tiles = *decoded;
+    ASSIGN_OR_RETURN(
+        const auto words,
+        ReadRoomFloorTileWords(
+            rom_, floor_graphics,
+            (!ignore_tile_patterns_ && *patterns) ? patterns->get() : nullptr,
+            tile_pattern_word_overrides_));
+    std::transform(words.begin(), words.end(), room_floor_tiles.begin(),
+                   gfx::WordToTileInfo);
     render_tiles = room_floor_tiles;
   }
 
@@ -1906,7 +1907,6 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
             tile_y, door_width, door_height);
 
   constexpr int kRoomDrawObjectDataBase = 0x1B52;
-  constexpr int kDoorwayReplacementDoorGfxBase = 0x1A02;
   constexpr int kExplodingWallTilemapPositionBase = 0x19DE;
   constexpr int kExplodingWallOpenReplacementType = 0x54;
   constexpr int kNorthCurtainClosedOffset = 0x078A;
@@ -1916,37 +1916,10 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   const auto active_patterns_ptr = ResolveActiveTilePatterns();
   const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
 
-  auto resolve_effective_door_type_for =
-      [&](DoorType stored_door_type) -> uint16_t {
-    const auto stored_type = static_cast<uint16_t>(stored_door_type);
-    const bool always_open_type = stored_door_type == DoorType::EyeWatchDoor;
-    if (!is_door_open && !always_open_type) {
-      return stored_type;
-    }
-
-    // RoomDraw_FlagDoorsAndGetFinalType leaves shutter graphics closed while
-    // the room's shutter controller ($0468) is active, even when the persistent
-    // door-open bit is set.
-    const bool is_controlled_shutter =
-        stored_door_type == DoorType::DoubleSidedShutter ||
-        stored_door_type == DoorType::DoubleSidedShutterLower;
-    if (is_controlled_shutter && state != nullptr &&
-        state->IsDoorSwitchActive(room_id_)) {
-      return stored_type;
-    }
-
-    // USDASM performs a 16-bit read from DoorwayReplacementDoorGFX using the
-    // original even-valued door type as a byte offset. Keep the bounds check on
-    // both bytes so malformed or undersized ROMs fall back to the stored type.
-    const int replacement_addr =
-        kDoorwayReplacementDoorGfxBase + static_cast<int>(stored_door_type);
-    if (replacement_addr < 0 ||
-        replacement_addr + 1 >= static_cast<int>(rom_->size())) {
-      return stored_type;
-    }
-
-    return static_cast<uint16_t>(rom_data[replacement_addr] |
-                                 (rom_data[replacement_addr + 1] << 8));
+  const bool shutter_active = state && state->IsDoorSwitchActive(room_id_);
+  auto resolve_effective_door_type_for = [&](DoorType stored_type) {
+    return ResolveDoorReplacementType(*rom_, stored_type, is_door_open,
+                                      shutter_active);
   };
 
   const uint16_t effective_door_type =
@@ -2330,63 +2303,42 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
     switch (door.type) {
       case DoorType::FancyDungeonExit:
-        // Match EstateDoor_GrandExit: when DFR1 owns grand_exit_s, skip the
-        // vanilla 10x8 obj2656 pre-stamp so rows 0..1 keep the room's wall.
-        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
-            door_frames != nullptr &&
-            door_frames->grand_exit_s.size() ==
-                DungeonWallKitMetadata::kGrandExitPatternWords) {
-          StampDfr1Pattern(bg1, layout_bg1, raw_tile_x - 3, raw_tile_y - 2,
-                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
-                           /*sample_dy=*/-2, door_frames->grand_exit_s);
-          return;
-        }
-        if (!has_object_words(fancy_data_addr, 80)) {
-          DrawDoorIndicator(bg1, raw_tile_x - 3, raw_tile_y - 4,
-                            /*width=*/10, /*height=*/8, door.type,
-                            door.direction);
-          return;
-        }
-        draw_from_object_data_row_major(bg1, raw_tile_x - 3, raw_tile_y - 4,
-                                        /*width=*/10, /*height=*/8,
-                                        fancy_data_addr);
-        return;
-
-      case DoorType::FancyDungeonExitLower:
-        if (!has_object_words(fancy_data_addr, 80)) {
-          DrawDoorIndicator(bg2, raw_tile_x - 3, raw_tile_y - 4,
-                            /*width=*/10, /*height=*/8, door.type,
-                            door.direction);
-          return;
-        }
-        draw_from_object_data_row_major(bg2, raw_tile_x - 3, raw_tile_y - 4,
-                                        /*width=*/10, /*height=*/8,
-                                        fancy_data_addr);
-        // RoomDraw_NormalRangedDoors_South copies the final lower-layer row
-        // back to the upper tilemap and forces high priority.
-        if (const DoorFramePatternSet* door_frames = ResolveDoorFrames();
-            door_frames != nullptr &&
-            door_frames->grand_exit_s.size() ==
-                DungeonWallKitMetadata::kGrandExitPatternWords) {
-          StampDfr1Pattern(bg2, layout_bg2, raw_tile_x - 3, raw_tile_y - 2,
-                           /*width=*/10, /*height=*/6, /*sample_dx=*/0,
-                           /*sample_dy=*/-2, door_frames->grand_exit_s);
-          for (int dx = 0; dx < 10; ++dx) {
-            const uint16_t word =
-                door_frames->grand_exit_s[static_cast<size_t>(50 + dx)];
-            if (word != 0xFFFFu) {
-              draw_tile_word(bg1, raw_tile_x - 3 + dx, raw_tile_y + 3,
-                             static_cast<uint16_t>(word | 0x2000u));
-            }
-          }
+      case DoorType::FancyDungeonExitLower: {
+        const bool lower = door.type == DoorType::FancyDungeonExitLower;
+        auto& target = lower ? bg2 : bg1;
+        const auto* layout = lower ? layout_bg2 : layout_bg1;
+        // The Oracle hook intercepts $0A at $01A9DB. Type $0C enters the
+        // native lower-layer decor path separately at $01AA01.
+        const auto* frames = lower ? nullptr : ResolveDoorFrames();
+        const size_t words = frames ? frames->grand_exit_s.size() : 0;
+        if (words == 60 || words == 80) {
+          const int height = static_cast<int>(words / 10);
+          StampDfr1Pattern(target, layout, raw_tile_x - 3,
+                           raw_tile_y + 4 - height,
+                           /*width=*/10, height, /*sample_dx=*/0,
+                           /*sample_dy=*/-2, frames->grand_exit_s);
         } else {
+          if (!has_object_words(fancy_data_addr, 80)) {
+            DrawDoorIndicator(target, raw_tile_x - 3, raw_tile_y - 4, 10, 8,
+                              door.type, door.direction);
+            return;
+          }
+          draw_from_object_data_row_major(
+              target, raw_tile_x - 3, raw_tile_y - 4, 10, 8, fancy_data_addr);
+        }
+        // The lower-layer exit copies the resolved bottom row to BG1, including
+        // sampled floor tiles, and raises its priority at the player's feet.
+        if (lower) {
           for (int dx = 0; dx < 10; ++dx) {
-            (void)draw_object_data_tile(
-                bg1, raw_tile_x - 3 + dx, raw_tile_y + 3, fancy_data_addr,
-                /*tile_idx=*/70 + dx, /*word_mask=*/0x2000);
+            const int tx = raw_tile_x - 3 + dx, ty = raw_tile_y + 3;
+            if (IsValidTilePosition(tx, ty))
+              draw_tile_word(
+                  bg1, tx, ty,
+                  static_cast<uint16_t>(target.GetTileAt(tx, ty) | 0x2000u));
           }
         }
         return;
+      }
 
       case DoorType::ExitLower:
         if (!has_object_words(cave_light_data_addr, 16)) {
@@ -2432,40 +2384,6 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     }
   }
 
-  auto resolve_render_type = [](DoorDirection render_direction,
-                                uint16_t render_type) -> uint16_t {
-    switch (render_type) {
-      case static_cast<uint16_t>(DoorType::BigKeyDoor):
-        // South's closed big-key door is coerced to the normal-door table
-        // entry by RoomDraw_OneSidedShutters_South.
-        return render_direction == DoorDirection::South
-                   ? static_cast<uint16_t>(DoorType::NormalDoor)
-                   : render_type;
-      case static_cast<uint16_t>(DoorType::BottomSidedShutter):
-        return (render_direction == DoorDirection::North ||
-                render_direction == DoorDirection::West)
-                   ? static_cast<uint16_t>(DoorType::DoubleSidedShutter)
-                   : static_cast<uint16_t>(DoorType::NormalDoor);
-      case static_cast<uint16_t>(DoorType::TopSidedShutter):
-        return (render_direction == DoorDirection::North ||
-                render_direction == DoorDirection::West)
-                   ? static_cast<uint16_t>(DoorType::NormalDoor)
-                   : static_cast<uint16_t>(DoorType::DoubleSidedShutter);
-      case static_cast<uint16_t>(DoorType::BottomShutterLower):
-        return (render_direction == DoorDirection::North ||
-                render_direction == DoorDirection::West)
-                   ? static_cast<uint16_t>(DoorType::DoubleSidedShutterLower)
-                   : static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter);
-      case static_cast<uint16_t>(DoorType::TopShutterLower):
-        return (render_direction == DoorDirection::North ||
-                render_direction == DoorDirection::West)
-                   ? static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter)
-                   : static_cast<uint16_t>(DoorType::DoubleSidedShutterLower);
-      default:
-        return render_type;
-    }
-  };
-
   auto resolve_table_door_data =
       [&](DoorDirection render_direction, uint16_t render_type,
           int* tile_data_addr, uint16_t* out_tile_offset = nullptr) -> bool {
@@ -2486,7 +2404,7 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     }
 
     const uint16_t resolved_type =
-        resolve_render_type(render_direction, render_type);
+        ResolveDoorTableRenderType(render_direction, render_type);
     // DoorGFXDataOffset_* is an absolute-indexed word table and Y is already
     // the byte offset. Do not divide/re-multiply: hacked replacement tables may
     // intentionally supply an odd or wider offset.
@@ -2541,7 +2459,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
             break;
           case DoorDirection::South:
             dfr_x = start_tile_x - 1;
-            dfr_y = start_tile_y;
+            // The native south body starts at raw Y+1. The DFR1 trim
+            // starts at the raw door position (Bank 01 pointer stores).
+            dfr_y = start_tile_y - 1;
             dfr_w = 6;
             dfr_h = 4;
             sample_dx = 0;
@@ -3998,6 +3918,17 @@ absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
       !trace_only_ && primary_layer == RoomObject::LayerType::BG1 &&
       (resolved.def->entry_flags & kExpandedEntryFlagBg2Underlay) != 0;
 
+  std::vector<uint32_t> pcs;
+  const uint32_t bytecode = resolved.BytecodePc(obj.size_);
+  if (bytecode && tile_pattern_word_overrides_ &&
+      tile_pattern_word_overrides_->lower_bound(bytecode) !=
+          tile_pattern_word_overrides_->end()) {
+    ASSIGN_OR_RETURN(pcs,
+                     ExpandedBytecodeWordAddresses(rom_->vector(), bytecode));
+    if (pcs.size() != resolved.tilemap->tiles.size())
+      return absl::DataLossError(
+          "Expanded bytecode and catalog geometry differ");
+  }
   auto resolve_underlay_word = [&](int dest_x, int dest_y) -> uint16_t {
     const auto& coverage = target_bg.coverage_data();
     const auto& bmp = target_bg.bitmap();
@@ -4021,11 +3952,16 @@ absl::Status yaze::zelda3::ObjectDrawer::DrawExpandedObject(
   auto emit_to_layer = [&](gfx::BackgroundBuffer& dest_bg,
                            RoomObject::LayerType trace_layer) {
     SetTraceContext(obj, trace_layer);
-    for (const auto& entry : resolved.tilemap->tiles) {
-      if (entry.tile_data == 0) {
-        continue;
-      }
+    for (size_t i = 0; i < resolved.tilemap->tiles.size(); ++i) {
+      const auto& entry = resolved.tilemap->tiles[i];
       uint16_t runtime_word = entry.tile_data;
+      if (!pcs.empty()) {
+        const auto it = tile_pattern_word_overrides_->find(pcs[i]);
+        if (it != tile_pattern_word_overrides_->end())
+          runtime_word = it->second;
+      }
+      if (runtime_word == 0)
+        continue;
       if (apply_sprite_page) {
         runtime_word |= 0x0300u;
       }
@@ -4109,7 +4045,7 @@ void yaze::zelda3::ObjectDrawer::DrawCustomObject(
     // entry.tile_data is the raw vhopppcc cccccccc source word. Resolve the
     // effective runtime word here so source editing remains lossless.
     const uint16_t runtime_word =
-        CustomObjectRuntimeTileWord(obj.id_, entry.tile_data);
+        CustomObjectRuntimeTileWord(obj.id_, entry.tile_data, subtype);
     // Convert to TileInfo and render using WriteTile8 (not SetTileAt which
     // only stores to buffer without rendering)
     gfx::TileInfo tile_info = gfx::WordToTileInfo(runtime_word);
