@@ -316,6 +316,7 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
       sprite->deleted())
     return absl::FailedPreconditionError(
         "Load the owning sprite list before inserting a placement");
+  RETURN_IF_ERROR(native_sprite_witness_status_);
   RETURN_IF_ERROR(rom_->CheckLayoutSaveable());
   ASSIGN_OR_RETURN(auto draft,
                    ProposeNativeAuthoringMetadataForSave(true, false, false));
@@ -385,6 +386,8 @@ Overworld::ProposeNativeAuthoringMetadataForSave(bool save_sprites,
       !native_authoring_metadata_draft_ || !native_authoring_metadata_baseline_)
     return absl::FailedPreconditionError(
         "Native authoring metadata is not loaded");
+  if (save_sprites)
+    RETURN_IF_ERROR(native_sprite_witness_status_);
   auto out = save_sprites ? *native_authoring_metadata_draft_
                           : *native_authoring_metadata_baseline_;
   for (auto& p : out.placements) {

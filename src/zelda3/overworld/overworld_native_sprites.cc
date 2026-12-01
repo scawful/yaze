@@ -3,12 +3,26 @@
 #include <algorithm>
 #include <map>
 
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
+#include "util/log.h"
 #include "util/macro.h"
 
 namespace yaze::zelda3 {
+// A sprite stream changed outside yaze (an ASM build patch, a hex edit) no
+// longer matches its saved witness. Reading stays available; no identity is
+// bound, and sprite saves refuse with this reason until the metadata agrees.
+absl::Status Overworld::MarkNativeSpriteWitnessStale(std::string reason) {
+  native_sprite_witness_status_ = absl::FailedPreconditionError(
+      absl::StrCat(reason, "; sprite placements are read-only on this ROM"));
+  LOG_WARN("Overworld", "%s", native_sprite_witness_status_.message().data());
+  return absl::OkStatus();
+}
+
 absl::Status Overworld::BindNativeSpritePlacements() {
+  native_sprite_witness_status_ = absl::OkStatus();
   if (!descriptor_layout_.has_authoring_metadata)
     return absl::OkStatus();
   // Metadata is one bounded block, not an indexed property row supported by
@@ -58,16 +72,24 @@ absl::Status Overworld::BindNativeSpritePlacements() {
         loaded.find({value->phase, value->owner_map, value->ordinal});
     if (found == loaded.end() ||
         overworld_maps_[value->owner_map].parent() != value->owner_map)
-      return absl::FailedPreconditionError(
-          "Native sprite placement references an unloaded owner or row");
+      return MarkNativeSpriteWitnessStale(absl::StrFormat(
+          "Native sprite placement references an unloaded owner or row "
+          "(id %u, phase %u, map $%02X, ordinal %u, parent $%02X)",
+          placement.id, value->phase, value->owner_map, value->ordinal,
+          overworld_maps_[value->owner_map].parent()));
     const Sprite& sprite = *found->second;
     const std::array<uint8_t, 3> packed = {
         static_cast<uint8_t>(sprite.ny() | sprite.overworld_y_flags()),
         static_cast<uint8_t>(sprite.nx() | sprite.overworld_x_flags()),
         sprite.id()};
     if (packed != value->packed)
-      return absl::FailedPreconditionError(
-          "Native sprite placement witness differs from its saved row");
+      return MarkNativeSpriteWitnessStale(absl::StrFormat(
+          "Native sprite placement witness differs from its saved row "
+          "(id %u, phase %u, map $%02X, ordinal %u: saved %02X %02X %02X, "
+          "loaded %02X %02X %02X)",
+          placement.id, value->phase, value->owner_map, value->ordinal,
+          value->packed[0], value->packed[1], value->packed[2], packed[0],
+          packed[1], packed[2]));
     bindings.emplace_back(found->second, placement.id);
   }
   // Validate the complete set before assigning any identity. Tombstones and

@@ -2463,14 +2463,15 @@ TEST_F(NativeSpecialOverworldEditorTest,
 }
 
 TEST_F(NativeSpecialOverworldEditorTest,
-       AuthoringSpriteLoadRequiresExactSavedWitness) {
+       AuthoringSpriteBindingRequiresExactSavedWitness) {
   const char* path = std::getenv("YAZE_TEST_ROM_OOS");
   if (!path || !std::filesystem::exists(path))
     GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS for placement model binding";
   Rom legacy;
   ASSERT_TRUE(legacy.LoadFromData(ReadBytes(path)).ok());
   zelda3::Overworld reference(&legacy);
-  ASSERT_TRUE(reference.Load(&legacy).ok());
+  const auto reference_loaded = reference.Load(&legacy);
+  ASSERT_TRUE(reference_loaded.ok()) << reference_loaded;
   for (int variant = 0; variant < 6; ++variant) {
     SCOPED_TRACE(variant);
     NativeDirectoryFixture fixture;
@@ -2505,14 +2506,23 @@ TEST_F(NativeSpecialOverworldEditorTest,
     zelda3::Overworld world(&document);
     const auto loaded = world.Load(&document);
     if (variant != 0 && variant != 4) {
-      ASSERT_FALSE(loaded.ok());
-      EXPECT_NE(loaded.message().find("Native sprite placement"),
+      // A stale witness (for example a build patch that rewrote sprite IDs)
+      // keeps the ROM readable, binds no identity and refuses sprite saves.
+      ASSERT_TRUE(loaded.ok()) << loaded;
+      const auto& stale = world.native_sprite_witness_status();
+      EXPECT_EQ(stale.code(), absl::StatusCode::kFailedPrecondition);
+      EXPECT_NE(stale.message().find("Native sprite placement"),
                 absl::string_view::npos)
-          << loaded;
+          << stale;
+      EXPECT_NE(stale.message().find("id 20484"), absl::string_view::npos)
+          << stale;
       for (const auto& sprite : world.sprites(1))
         EXPECT_FALSE(sprite.placement_id().has_value());
+      const auto proposal = world.ProposeNativeAuthoringMetadataForSave();
+      EXPECT_EQ(proposal.status(), stale);
     } else {
       ASSERT_TRUE(loaded.ok()) << loaded;
+      EXPECT_TRUE(world.native_sprite_witness_status().ok());
       std::vector<uint32_t> identities;
       for (const auto& sprite : world.sprites(1)) {
         if (sprite.placement_id())
