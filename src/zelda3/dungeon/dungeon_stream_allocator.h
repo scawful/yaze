@@ -183,7 +183,7 @@ struct DungeonObjectStreamExtent {
   uint32_t door_offset;
 };
 absl::StatusOr<DungeonObjectStreamExtent> InspectDungeonObjectBytes(
-    std::span<const uint8_t> bytes);
+    std::span<const uint8_t> bytes, bool expanded_records = true);
 
 // Offset from the start of an encoded object stream (header included) to the
 // first door byte, or to the final terminator of a doorless stream. The

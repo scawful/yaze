@@ -1106,6 +1106,26 @@ class DungeonRenderObjectPlanTest : public ::testing::Test {
             {"edits", std::move(edits)}};
   }
 
+  void InstallCompiledObjectHook(uint32_t table_snes = PcToSnes(kTable)) {
+    auto data = rom_.vector();
+    data.resize(0x400000);
+    ASSERT_TRUE(rom_.LoadFromData(data).ok());
+    ASSERT_TRUE(rom_.WriteVector(0x8745, {0x22, 0x00, 0x80, 0x50, 0xEA, 0xEA,
+                                          0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA})
+                    .ok());
+    ASSERT_TRUE(
+        rom_.WriteVector(0x280000,
+                         {0xAF, 0xA0, 0x00, 0x7E, 0xC9, 0x25, 0x00, 0xF0, 0x12,
+                          0xC9, 0x37, 0x00, 0xF0, 0x35, 0xBF, 0x01, 0x80, 0x1F,
+                          0x85, 0xB8, 0xBF, 0x00, 0x80, 0x1F, 0x85, 0xB7, 0x6B})
+            .ok());
+    Long(0x28000F, table_snes + 1);
+    Long(0x280015, table_snes);
+    rom_.set_dirty(false);
+    rom_.set_filename("read-only-source.sfc");
+    baseline_ = rom_.vector();
+  }
+
   void ExpectSourceUnchanged() {
     EXPECT_EQ(rom_.vector(), baseline_);
     EXPECT_FALSE(rom_.dirty());
@@ -1322,6 +1342,132 @@ TEST_F(DungeonRenderObjectPlanTest,
   EXPECT_TRUE(absl::IsPermissionDenied(handlers::StageDungeonRenderObjectPlan(
                                            rom_, 0, plan, &protected_allocation)
                                            .status()));
+  ExpectSourceUnchanged();
+}
+
+TEST_F(DungeonRenderObjectPlanTest,
+       CompiledHookRefusesStageAndAllowsReadOnlyPreview) {
+  InstallCompiledObjectHook();
+  const auto inspected = zelda3::InspectDungeonObjectStream(rom_, 0);
+  ASSERT_TRUE(inspected.ok()) << inspected.status();
+  const nlohmann::json plan = {
+      {"version", 1},
+      {"room", 0},
+      {"rom_sha256", Hash(rom_.vector())},
+      {"object_stream_sha256", Hash(inspected->encoded_stream)},
+      {"edits",
+       nlohmann::json::array(
+           {{{"op", "replace"},
+             {"index", 0},
+             {"before", Object(5, 10, 3)},
+             {"object", Object(5, 14, 5, 2, 0)}},
+            {{"op", "append"}, {"object", Object(0x100, 12, 14, 0, 2)}}})}};
+
+  // Persisted/authoring staging must still refuse compiled hooks with a clear
+  // read-only error instead of decoding 0xEAEAEA as a LoROM pointer table.
+  const auto staged = handlers::StageDungeonRenderObjectPlan(rom_, 0, plan);
+  EXPECT_TRUE(absl::IsFailedPrecondition(staged.status())) << staged.status();
+  EXPECT_NE(staged.status().message().find("read-only"), std::string_view::npos)
+      << staged.status();
+
+  // Read-only preview encodes and verifies the edited stream in memory without
+  // mutating ROM bytes, both without and with a manifest.
+  const auto preview = handlers::PreviewDungeonRenderObjectPlan(rom_, 0, plan);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  EXPECT_EQ(preview->rom, nullptr);
+  EXPECT_TRUE(preview->write_ranges.empty());
+  ASSERT_TRUE(preview->encoded_object_stream.has_value());
+  EXPECT_EQ(preview->objects_before, 2);
+  EXPECT_EQ(preview->objects_after, 3);
+  EXPECT_EQ(preview->edit_count, 2);
+
+  auto reloaded =
+      std::make_unique<zelda3::Room>(zelda3::LoadRoomHeaderFromRom(&rom_, 0));
+  reloaded->LoadObjectsFromEncodedStream(*preview->encoded_object_stream);
+  ASSERT_EQ(reloaded->GetTileObjects().size(), 3u);
+  EXPECT_EQ(reloaded->GetTileObjects()[0].x(), 14);
+  EXPECT_EQ(reloaded->GetTileObjects()[0].y(), 5);
+  EXPECT_EQ(reloaded->GetTileObjects()[0].size(), 2);
+  EXPECT_EQ(reloaded->GetTileObjects()[2].id_, 0x100);
+  EXPECT_EQ(reloaded->GetTileObjects()[2].GetLayerValue(), 2);
+  ASSERT_EQ(reloaded->GetDoors().size(), 1u);
+  EXPECT_EQ(reloaded->GetDoors()[0].byte1, 0x20);
+  EXPECT_EQ(reloaded->GetDoors()[0].byte2, 0x38);
+
+  const auto snes = [](int pc) {
+    return absl::StrFormat("0x%06X", PcToSnes(pc));
+  };
+  core::HackManifest manifest;
+  ASSERT_TRUE(
+      manifest
+          .LoadFromString(nlohmann::json{
+              {"manifest_version", 3},
+              {"dungeon_stream_regions",
+               {{"objects",
+                 {{"pointer_table", snes(kTable)},
+                  {"pointer_count", zelda3::kNumberOfRooms},
+                  {"pointer_encoding", "long24"},
+                  {"strategy", "copy_on_write"},
+                  {"data_regions",
+                   {{{"start", snes(kData)}, {"end", snes(kData + 0x1000)}}}},
+                  {"allocation_regions",
+                   {{{"start", snes(kData + 0x200)},
+                     {"end", snes(kData + 0x300)}}}}}}}}}
+                              .dump())
+          .ok());
+  const auto with_manifest =
+      handlers::PreviewDungeonRenderObjectPlan(rom_, 0, plan, &manifest);
+  ASSERT_TRUE(with_manifest.ok()) << with_manifest.status();
+  EXPECT_EQ(with_manifest->encoded_object_stream,
+            preview->encoded_object_stream);
+
+  // RenderService accepts the read-only override stream and rejects combining
+  // it with a room_state.
+  auto game_data = std::make_unique<zelda3::GameData>();
+  game_data->graphics_buffer.assign(256 * 4096, 0);
+  game_data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 29 + c) & 0x7FFF)));
+    }
+    game_data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  app::service::RenderService render_service(&rom_, game_data.get());
+  app::service::RenderRequest render_req;
+  render_req.room_id = 0;
+  render_req.object_stream_override = *preview->encoded_object_stream;
+  const auto rendered = render_service.RenderDungeonRoom(render_req);
+  ASSERT_TRUE(rendered.ok()) << rendered.status();
+  EXPECT_FALSE(rendered->png_data.empty());
+  render_req.room_state = zelda3::ResolvedRoomState{};
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      render_service.RenderDungeonRoom(render_req).status()));
+
+  // Runtime-dispatched state rooms still require an explicit runtime state.
+  const nlohmann::json state_room_plan = {{"version", 1},
+                                          {"room", 0x25},
+                                          {"rom_sha256", Hash(rom_.vector())},
+                                          {"edits", nlohmann::json::array()}};
+  const auto state_room =
+      handlers::PreviewDungeonRenderObjectPlan(rom_, 0x25, state_room_plan);
+  EXPECT_TRUE(absl::IsFailedPrecondition(state_room.status()))
+      << state_room.status();
+  EXPECT_NE(state_room.status().message().find("explicit runtime water state"),
+            std::string_view::npos)
+      << state_room.status();
+
+  // Corrupted fallback helper still fails closed.
+  auto malformed_bytes = rom_.vector();
+  malformed_bytes[0x28000F] ^= 1;
+  Rom malformed;
+  ASSERT_TRUE(malformed.LoadFromData(malformed_bytes).ok());
+  nlohmann::json malformed_plan = plan;
+  malformed_plan["rom_sha256"] = Hash(malformed.vector());
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      handlers::PreviewDungeonRenderObjectPlan(malformed, 0, malformed_plan)
+          .status()));
   ExpectSourceUnchanged();
 }
 

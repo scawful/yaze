@@ -307,15 +307,24 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
 
   // Load room data from ROM (header, objects, pots, torches, blocks, pits).
-  // A room state replaces only the object stream; nothing is written.
+  // A room state or object stream override replaces only the object stream;
+  // nothing is written.
+  if (req.room_state.has_value() && req.object_stream_override.has_value()) {
+    return absl::InvalidArgumentError(
+        "Room state and object stream override are mutually exclusive");
+  }
   if (req.room_state.has_value() && req.room_state->room_id != req.room_id) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "Room state '%s' belongs to room 0x%02X, not requested room 0x%02X",
         req.room_state->definition.name, req.room_state->room_id, req.room_id));
   }
-  zelda3::Room room = req.room_state.has_value()
-                          ? zelda3::LoadRoomForState(rom_, *req.room_state)
-                          : zelda3::LoadRoomFromRom(rom_, req.room_id);
+  zelda3::Room room =
+      req.room_state.has_value()
+          ? zelda3::LoadRoomForState(rom_, *req.room_state)
+          : (req.object_stream_override.has_value()
+                 ? zelda3::LoadRoomFromRomWithObjectStream(
+                       rom_, req.room_id, *req.object_stream_override)
+                 : zelda3::LoadRoomFromRom(rom_, req.room_id));
   room.SetGameData(game_data_);
   if (entrance_blockset.has_value()) {
     room.SetRenderEntranceBlockset(*entrance_blockset);

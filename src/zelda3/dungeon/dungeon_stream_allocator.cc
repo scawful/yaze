@@ -136,6 +136,10 @@ absl::Status ValidateKnownPointerTableSource(
         return absl::InvalidArgumentError(
             "Object streams require 24-bit long pointers");
       }
+      if (HasCompiledRoomObjectHook(rom.vector())) {
+        return absl::FailedPreconditionError(
+            "Compiled room-object hooks are read-only inspection inputs");
+      }
       auto raw = ReadLongAt(rom, kRoomObjectPointer);
       if (!raw.ok()) {
         return raw.status();
@@ -1069,13 +1073,14 @@ absl::Status ValidatePlanAgainstInventory(
 }  // namespace
 
 absl::StatusOr<DungeonObjectStreamExtent> InspectDungeonObjectBytes(
-    std::span<const uint8_t> bytes) {
+    std::span<const uint8_t> bytes, bool expanded_records) {
   // A single LoROM stream cannot cross a 32 KiB bank.
   if (bytes.size() > 0x8000)
     return absl::OutOfRangeError("Dungeon object slice crosses a bank");
   uint32_t door_offset = 0;
   ASSIGN_OR_RETURN(uint32_t size,
-                   ParseObjectStream(bytes, 0, bytes.size(), &door_offset));
+                   ParseObjectStream(bytes, 0, bytes.size(), &door_offset,
+                                     expanded_records));
   return DungeonObjectStreamExtent{size, door_offset};
 }
 
@@ -1098,8 +1103,8 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
     ASSIGN_OR_RETURN(layout.pointer_table_pc,
                      ResolveRoomObjectTableForInspection(rom, room_id));
   } else {
-    layout.pointer_table_pc = kRoomObjectPointer;
-    ASSIGN_OR_RETURN(layout.pointer_table_pc, DecodePointer(rom, layout, 0));
+    ASSIGN_OR_RETURN(layout.pointer_table_pc,
+                     ResolveRoomObjectTableForAuthoring(rom, room_id));
   }
   // The contiguous table holds rooms 0x000..0x13F; OOSR v2 rooms 0x140..0x14F
   // live in a separate split table at their own slots.
