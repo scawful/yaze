@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -1606,6 +1607,16 @@ struct RoomSize {
   int64_t room_size_pointer;
   int64_t room_size;
 };
+
+// Returns true when the room-object loader at PC 0x8745 carries a compiled
+// JSL hook or NOP-overwritten pointer operand (0xEAEAEA) instead of an
+// editable pointer-table operand.
+bool HasCompiledRoomObjectHook(std::span<const uint8_t> rom_data);
+
+// Resolve the room-object pointer table for authoring/save paths. Refuses
+// compiled room-object loader hooks instead of decoding overwritten NOP bytes.
+absl::StatusOr<uint32_t> ResolveRoomObjectTableForAuthoring(const Rom& rom,
+                                                            int room_id);
 
 // Resolve the selected room's ordinary object table for read-only inspection.
 // Known compiled water-state dispatchers require an explicit state for their

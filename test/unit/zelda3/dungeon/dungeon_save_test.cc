@@ -573,6 +573,10 @@ TEST_F(DungeonSaveTest, TwoRoomD4ReservoirLetsSpillwayUseTheOrdinaryTable) {
 
 TEST_F(DungeonSaveTest, CompiledD4InspectionDoesNotAuthorizeObjectWrites) {
   InstallCompiledD4ObjectHook();
+  // Even if PC 0x356AEA (SnesToPc(0xEAEAEA) from the NOP-overwritten operand)
+  // happens to hold bytes that decode as a valid pointer, authoring reads must
+  // reject the compiled hook instead of treating 0xEAEAEA as a pointer table.
+  WriteLongPointer(0x356AEA, PcToSnes(0x100000));
   Room room(0, rom_.get());
   room.LoadObjects();
   ASSERT_TRUE(room.AddObject(RoomObject(5, 49, 3, 0, 0)).ok());
@@ -582,7 +586,16 @@ TEST_F(DungeonSaveTest, CompiledD4InspectionDoesNotAuthorizeObjectWrites) {
   EXPECT_FALSE(plan.ok());
   EXPECT_NE(plan.status().message().find("read-only"), std::string::npos);
   EXPECT_FALSE(room.SaveObjects(&layout).ok());
-  EXPECT_FALSE(ReadDungeonObjectStream(*rom_, 0).ok());
+  const auto read_stream = ReadDungeonObjectStream(*rom_, 0);
+  EXPECT_FALSE(read_stream.ok());
+  EXPECT_NE(read_stream.status().message().find("read-only"),
+            std::string_view::npos)
+      << read_stream.status();
+  const auto inventory = InventoryDungeonStreams(*rom_, layout);
+  EXPECT_FALSE(inventory.ok());
+  EXPECT_NE(inventory.status().message().find("read-only"),
+            std::string_view::npos)
+      << inventory.status();
   EXPECT_EQ(rom_->vector(), before);
 }
 

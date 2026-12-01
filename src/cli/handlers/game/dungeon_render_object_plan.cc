@@ -216,9 +216,11 @@ absl::StatusOr<Json> LoadDungeonObjectPlanFile(
   return plan;
 }
 
-absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
+namespace {
+
+absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlanImpl(
     const Rom& source, int room_id, const Json& plan,
-    const core::HackManifest* manifest) {
+    const core::HackManifest* manifest, bool allow_compiled_preview) {
   const int room_count = source.is_loaded()
                              ? zelda3::ResolveRoomCount(source.vector())
                              : zelda3::kNumberOfRooms;
@@ -243,8 +245,22 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
     return absl::InvalidArgumentError(
         "Object-plan edits must be an array of at most 4096 entries");
   }
-  ASSIGN_OR_RETURN(const auto stream,
-                   zelda3::ReadDungeonObjectStream(source, room_id));
+  bool compiled_read_only = false;
+  zelda3::DungeonStreamRecord stream;
+  if (allow_compiled_preview) {
+    auto editable = zelda3::ReadDungeonObjectStream(source, room_id);
+    if (editable.ok()) {
+      stream = std::move(*editable);
+    } else if (zelda3::HasCompiledRoomObjectHook(source.vector())) {
+      ASSIGN_OR_RETURN(stream,
+                       zelda3::InspectDungeonObjectStream(source, room_id));
+      compiled_read_only = true;
+    } else {
+      return editable.status();
+    }
+  } else {
+    ASSIGN_OR_RETURN(stream, zelda3::ReadDungeonObjectStream(source, room_id));
+  }
   const auto stream_hash = HashBytes(stream.encoded_stream);
   if (plan.contains("object_stream_sha256") &&
       (!plan["object_stream_sha256"].is_string() ||
@@ -348,46 +364,83 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
   }
   const auto expected_lists = Lists(*room);
 
-  std::optional<zelda3::DungeonStreamLayout> layout;
-  if (manifest != nullptr) {
-    if (const auto* declared = manifest->GetDungeonStreamLayout(
-            core::DungeonStreamType::kObjects)) {
-      if (declared->strategy != core::DungeonWriteStrategy::kCopyOnWrite) {
-        return absl::FailedPreconditionError(
-            "Object preview requires copy_on_write stream planning");
-      }
-      ASSIGN_OR_RETURN(layout,
-                       core::ToDungeonStreamAllocatorLayout(
-                           core::DungeonStreamType::kObjects, *declared));
+  std::unique_ptr<zelda3::Room> reopened;
+  std::vector<std::pair<uint32_t, uint32_t>> ranges;
+  std::optional<std::vector<uint8_t>> encoded_object_stream;
+  if (compiled_read_only) {
+    std::vector<uint8_t> encoded_stream;
+    const auto encoded_objects = room->EncodeObjects();
+    encoded_stream.reserve(2 + encoded_objects.size());
+    encoded_stream.push_back(stream.encoded_stream[0]);
+    encoded_stream.push_back(stream.encoded_stream[1]);
+    encoded_stream.insert(encoded_stream.end(), encoded_objects.begin(),
+                          encoded_objects.end());
+    const auto* active_catalog = zelda3::ExpandedEntityCatalog::ActiveCatalog();
+    const bool expanded_records =
+        zelda3::RomHasExpandedObjectTable(source.vector()) ||
+        (active_catalog != nullptr && !active_catalog->objects().empty());
+    ASSIGN_OR_RETURN(const auto extent, zelda3::InspectDungeonObjectBytes(
+                                            encoded_stream, expanded_records));
+    if (extent.size != encoded_stream.size()) {
+      return absl::FailedPreconditionError(
+          "Object preview encoded stream has trailing bytes");
     }
-  }
-  auto candidate = source.vector();
-  ASSIGN_OR_RETURN(
-      const auto ranges,
-      room->StageObjectSave(layout ? &*layout : nullptr, candidate));
-  if (manifest != nullptr && !manifest->AnalyzePcWriteRanges(ranges).empty()) {
-    return absl::PermissionDeniedError(
-        "Object preview conflicts with Hack Manifest");
-  }
-  room.reset();
-  if (rom::IsNativeSpecialOverworldLayout(scratch->InspectLyraLayout())) {
-    RETURN_IF_ERROR(scratch->CommitNativeNonOverworldImage(
-        source.vector(), std::move(candidate), ranges));
+    room.reset();
+    reopened = std::make_unique<zelda3::Room>(
+        zelda3::LoadRoomHeaderFromRom(scratch.get(), room_id));
+    reopened->SetExpandedEntityCatalog(active_catalog);
+    reopened->LoadObjectsFromEncodedStream(encoded_stream);
+    if (Lists(*reopened) != expected_lists ||
+        Doors(*reopened) != original_doors ||
+        reopened->door_marker() != original_marker ||
+        encoded_stream[0] != stream.encoded_stream[0] ||
+        encoded_stream[1] != stream.encoded_stream[1]) {
+      return absl::FailedPreconditionError(
+          "Object preview does not preserve object/header/door readback");
+    }
+    encoded_object_stream = std::move(encoded_stream);
   } else {
-    ASSIGN_OR_RETURN(scratch, DetachedRom(candidate));
-  }
-  auto reopened = std::make_unique<zelda3::Room>(
-      zelda3::LoadRoomFromRom(scratch.get(), room_id));
-  reopened->LoadObjects();
-  ASSIGN_OR_RETURN(const auto saved,
-                   zelda3::ReadDungeonObjectStream(*scratch, room_id));
-  if (Lists(*reopened) != expected_lists ||
-      Doors(*reopened) != original_doors ||
-      reopened->door_marker() != original_marker ||
-      saved.encoded_stream[0] != stream.encoded_stream[0] ||
-      saved.encoded_stream[1] != stream.encoded_stream[1]) {
-    return absl::FailedPreconditionError(
-        "Object preview does not preserve object/header/door readback");
+    std::optional<zelda3::DungeonStreamLayout> layout;
+    if (manifest != nullptr) {
+      if (const auto* declared = manifest->GetDungeonStreamLayout(
+              core::DungeonStreamType::kObjects)) {
+        if (declared->strategy != core::DungeonWriteStrategy::kCopyOnWrite) {
+          return absl::FailedPreconditionError(
+              "Object preview requires copy_on_write stream planning");
+        }
+        ASSIGN_OR_RETURN(layout,
+                         core::ToDungeonStreamAllocatorLayout(
+                             core::DungeonStreamType::kObjects, *declared));
+      }
+    }
+    auto candidate = source.vector();
+    ASSIGN_OR_RETURN(
+        ranges, room->StageObjectSave(layout ? &*layout : nullptr, candidate));
+    if (manifest != nullptr &&
+        !manifest->AnalyzePcWriteRanges(ranges).empty()) {
+      return absl::PermissionDeniedError(
+          "Object preview conflicts with Hack Manifest");
+    }
+    room.reset();
+    if (rom::IsNativeSpecialOverworldLayout(scratch->InspectLyraLayout())) {
+      RETURN_IF_ERROR(scratch->CommitNativeNonOverworldImage(
+          source.vector(), std::move(candidate), ranges));
+    } else {
+      ASSIGN_OR_RETURN(scratch, DetachedRom(candidate));
+    }
+    reopened = std::make_unique<zelda3::Room>(
+        zelda3::LoadRoomFromRom(scratch.get(), room_id));
+    reopened->LoadObjects();
+    ASSIGN_OR_RETURN(const auto saved,
+                     zelda3::ReadDungeonObjectStream(*scratch, room_id));
+    if (Lists(*reopened) != expected_lists ||
+        Doors(*reopened) != original_doors ||
+        reopened->door_marker() != original_marker ||
+        saved.encoded_stream[0] != stream.encoded_stream[0] ||
+        saved.encoded_stream[1] != stream.encoded_stream[1]) {
+      return absl::FailedPreconditionError(
+          "Object preview does not preserve object/header/door readback");
+    }
   }
   DungeonRenderObjectPreview result;
   const auto& saved_objects = reopened->GetTileObjects();
@@ -402,13 +455,33 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
          floor.size(), erasure.overlap.x, erasure.overlap.y,
          erasure.overlap.width, erasure.overlap.height});
   }
-  result.rom = std::move(scratch);
+  if (compiled_read_only) {
+    result.encoded_object_stream = std::move(encoded_object_stream);
+  } else {
+    result.rom = std::move(scratch);
+  }
   result.source_stream_sha256 = stream_hash;
   result.write_ranges = ranges;
   result.objects_before = static_cast<int>(original_objects.size());
   result.objects_after = static_cast<int>(reopened->GetTileObjects().size());
   result.edit_count = static_cast<int>(plan["edits"].size());
   return result;
+}
+
+}  // namespace
+
+absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
+    const Rom& source, int room_id, const Json& plan,
+    const core::HackManifest* manifest) {
+  return StageDungeonRenderObjectPlanImpl(source, room_id, plan, manifest,
+                                          /*allow_compiled_preview=*/false);
+}
+
+absl::StatusOr<DungeonRenderObjectPreview> PreviewDungeonRenderObjectPlan(
+    const Rom& source, int room_id, const Json& plan,
+    const core::HackManifest* manifest) {
+  return StageDungeonRenderObjectPlanImpl(source, room_id, plan, manifest,
+                                          /*allow_compiled_preview=*/true);
 }
 
 void AddPitMaskWarnings(

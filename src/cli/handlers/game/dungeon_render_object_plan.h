@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,10 @@ struct DungeonObjectPlanPitMaskWarning {
 
 struct DungeonRenderObjectPreview {
   std::unique_ptr<Rom> rom;
+  // Populated instead of `rom` when previewing edits against a read-only
+  // compiled ROM whose object-loader hook cannot be written back to a ROM
+  // image. Callers pass this stream directly to RenderRequest::object_stream_override.
+  std::optional<std::vector<uint8_t>> encoded_object_stream;
   std::string source_stream_sha256;
   std::vector<std::pair<uint32_t, uint32_t>> write_ranges;
   int objects_before = 0;
@@ -54,7 +59,17 @@ absl::StatusOr<nlohmann::json> LoadDungeonObjectPlanFile(
 
 // Uses the normal room model, object-save plan and decoder on detached RAM.
 // The source ROM, its filename/dirty state and all files remain untouched.
+// Refuses compiled room-object loader hooks; used by persisted apply paths.
 absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
+    const Rom& source, int room_id, const nlohmann::json& plan,
+    const core::HackManifest* manifest = nullptr);
+
+// Read-only render preview of an object plan. Editable ROMs run the full
+// StageDungeonRenderObjectPlan path (checking allocation and manifest
+// boundaries). ROMs with a validated compiled room-object loader hook encode
+// and round-trip the edited stream in memory without modifying ROM bytes
+// (`encoded_object_stream` is populated and `rom` stays null).
+absl::StatusOr<DungeonRenderObjectPreview> PreviewDungeonRenderObjectPlan(
     const Rom& source, int room_id, const nlohmann::json& plan,
     const core::HackManifest* manifest = nullptr);
 

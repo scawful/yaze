@@ -130,6 +130,9 @@ struct RenderRequest {
   // from memory and its collision run list is applied to a copy of the maps.
   // With a state, the collision overlay shows the state's effective collision.
   std::optional<zelda3::ResolvedRoomState> room_state;
+  // Render-only replacement object stream (two header bytes first), drawn from
+  // memory without modifying any ROM image. Mutually exclusive with room_state.
+  std::optional<std::vector<uint8_t>> object_stream_override;
   // Outlines drawn on top when overlay_flags has kAnnotations. The caller
   // supplies them (z3ed reads the project's annotations.json), so the render
   // service needs no annotation model.
