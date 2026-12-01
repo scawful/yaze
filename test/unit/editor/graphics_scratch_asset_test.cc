@@ -241,7 +241,7 @@ class GraphicsScratchFileTest : public ::testing::Test {
 
 TEST_F(GraphicsScratchFileTest,
        ReplacesBoundPageFromIndexedPngAndPreservesNeighbor) {
-  auto fixture = BuildTwoPageCustomSheetFixture("true");
+  auto fixture = BuildTwoPageCustomSheetFixture("exit 0");
   GraphicsScratchView view(&state_, &history_, path_.string());
   fixture.manifest.assets.front().pages[1].editable_tiles = 1;
   const auto& asset = fixture.manifest.assets.front();
@@ -265,8 +265,10 @@ TEST_F(GraphicsScratchFileTest,
   pixels[8] = 0;
   write(12);
   ASSERT_TRUE(view.ReplaceCustomPage(view.selected_id(), replacement).ok());
-  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
-  ASSERT_TRUE(view.WaitForSync().ok());
+  const auto saved_status = view.SaveAndSyncSelected();
+  ASSERT_TRUE(saved_status.ok()) << saved_status;
+  const auto sync_status = view.WaitForSync();
+  ASSERT_TRUE(sync_status.ok()) << sync_status;
   const auto saved = ReadBinaryFile(fixture.bin_path);
   EXPECT_TRUE(std::equal(fixture.page0_bytes.begin(), fixture.page0_bytes.end(),
                          saved.begin()));
@@ -277,7 +279,7 @@ TEST_F(GraphicsScratchFileTest,
 }
 
 TEST_F(GraphicsScratchFileTest, CopiesOneTileAcrossPagesAndUndoesTheWholeTile) {
-  auto fixture = BuildTwoPageCustomSheetFixture("true");
+  auto fixture = BuildTwoPageCustomSheetFixture("exit 0");
   auto& asset = fixture.manifest.assets.front();
   asset.pages[1].editable_tiles = 2;
   GraphicsScratchView view(&state_, &history_, path_.string());
