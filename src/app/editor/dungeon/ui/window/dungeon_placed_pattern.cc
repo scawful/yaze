@@ -608,6 +608,17 @@ absl::Status DungeonWallKitStudioPanel::SavePlacedFrame() {
   return absl::OkStatus();
 }
 
+absl::Status DungeonWallKitStudioPanel::PublishConfirmedFrameSave(
+    const std::vector<core::SourceArtifactUpdate>& changes) {
+  // Same order as the coordinated Save: the native receipt owner check and
+  // transfer retirement run before any build-owned source bytes change.
+  if (before_source_publish_)
+    RETURN_IF_ERROR(before_source_publish_());
+  RETURN_IF_ERROR(zelda3::PublishFrameChanges(changes));
+  AcceptFrameChanges(changes);
+  return absl::OkStatus();
+}
+
 std::string DungeonWallKitStudioPanel::DescribeFrameSave(
     const std::vector<core::SourceArtifactUpdate>& changes) const {
   std::string message;

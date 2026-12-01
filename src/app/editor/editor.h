@@ -197,6 +197,11 @@ struct EditorDependencies {
   // Resolve the descriptor that normal Project Save actually writes. Editors
   // with detached assets must not mutate only the session's captured snapshot.
   std::function<project::YazeProject*()> project_context_provider;
+  // Run before an editor publishes build-owned source artifacts outside the
+  // coordinated Save (for example Wall Kit Studio "Save pattern"). Checks the
+  // native save receipt owner and retires the prior native transfer, as the
+  // coordinated Save does. Unset in tests and headless tools.
+  std::function<absl::Status()> before_source_publish;
 
   // Extract sub-structs for passing to components that only need a subset.
   CoreDependencies GetCoreDeps() const {

@@ -689,5 +689,45 @@ TEST(DungeonWallKitStudioSavePatternTest, ConfirmationNamesRoomsAndFiles) {
             std::string::npos);
 }
 
+// The confirmed "Save pattern" runs the native-save receipt hook first (owner
+// check + transfer retirement). A refusal leaves the code checkout untouched.
+TEST(DungeonWallKitStudioSavePatternTest, ReceiptHookGatesConfirmedPublish) {
+  const fs::path dir = test::UniqueTempPath("wall_kit_save_receipt");
+  fs::create_directories(dir);
+  const absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  };
+  const fs::path target = dir / "wall_profiles.json";
+  { std::ofstream(target) << "before"; }
+  auto read = [&] {
+    std::ifstream in(target);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  const std::vector<core::SourceArtifactUpdate> changes = {
+      {target, std::string("before"), "after"}};
+
+  DungeonWallKitStudioPanel panel;
+  int calls = 0;
+  panel.SetBeforeSourcePublish([&]() -> absl::Status {
+    ++calls;
+    return absl::FailedPreconditionError("receipt owned by another project");
+  });
+  const auto refused = panel.PublishConfirmedFrameSave(changes);
+  EXPECT_TRUE(absl::IsFailedPrecondition(refused)) << refused;
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(read(), "before");
+
+  std::string order;
+  panel.SetBeforeSourcePublish([&]() -> absl::Status {
+    order += read() == "before" ? "hook-before-write;" : "hook-after-write;";
+    return absl::OkStatus();
+  });
+  const auto saved = panel.PublishConfirmedFrameSave(changes);
+  ASSERT_TRUE(saved.ok()) << saved;
+  EXPECT_EQ(order, "hook-before-write;");
+  EXPECT_EQ(read(), "after");
+}
+
 }  // namespace
 }  // namespace yaze::editor

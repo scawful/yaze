@@ -1508,6 +1508,11 @@ absl::Status DungeonEditorV2::Load() {
   wall_kit_studio_panel->SetProjectWallKitController(&project_wall_kits_);
   wall_kit_studio_panel->SetRooms(&rooms_);
   wall_kit_studio_panel->SetUndoManager(&undo_manager_);
+  wall_kit_studio_panel->SetBeforeSourcePublish([this]() -> absl::Status {
+    return dependencies_.before_source_publish
+               ? dependencies_.before_source_publish()
+               : absl::OkStatus();
+  });
   wall_kit_studio_panel->SetSourcePublishedCallback([this] {
     project_wall_kits_.Reload();
     ReloadExpandedEntityCatalog();

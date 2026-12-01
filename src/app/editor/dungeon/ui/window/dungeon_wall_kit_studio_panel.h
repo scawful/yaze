@@ -149,6 +149,11 @@ class DungeonWallKitStudioPanel : public WindowContent {
                ? expanded_preview_
                : nullptr;
   }
+  // Called before "Save pattern" publishes to the code checkout; a non-OK
+  // status cancels the publish and is shown in the pattern status line.
+  void SetBeforeSourcePublish(std::function<absl::Status()> callback) {
+    before_source_publish_ = std::move(callback);
+  }
   void SetSourcePublishedCallback(std::function<void()> callback) {
     on_source_published_ = std::move(callback);
   }
@@ -161,6 +166,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
                                 bool local);
   bool HasFrameChanges() const;
   absl::Status SavePlacedFrame();
+  // Publishes staged "Save pattern" updates after the before-publish check.
+  absl::Status PublishConfirmedFrameSave(
+      const std::vector<core::SourceArtifactUpdate>& changes);
   // Describes which rooms and code-checkout files a pattern save changes.
   std::string DescribeFrameSave(
       const std::vector<core::SourceArtifactUpdate>& changes) const;
@@ -279,6 +287,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::shared_ptr<PlacedPattern> placed_;
   UndoManager* undo_manager_ = nullptr;
   std::function<void()> on_source_published_;
+  std::function<absl::Status()> before_source_publish_;
   const zelda3::ExpandedEntityCatalog* expanded_preview_ = nullptr;
   const zelda3::ExpandedEntityCatalog* previous_catalog_ = nullptr;
   int placed_zoom_ = 2;

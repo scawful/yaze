@@ -1072,9 +1072,7 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
             pending_frame_save_message_.c_str(), "Save pattern", "Cancel")) {
       auto changes = std::move(*pending_frame_save_);
       pending_frame_save_.reset();
-      auto status = zelda3::PublishFrameChanges(changes);
-      if (status.ok())
-        AcceptFrameChanges(changes);
+      const auto status = PublishConfirmedFrameSave(changes);
       pattern_status_ =
           status.ok() ? "Pattern saved." : std::string(status.message());
       pattern_status_is_error_ = !status.ok();

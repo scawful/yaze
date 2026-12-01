@@ -7084,6 +7084,12 @@ void EditorManager::ConfigureEditorDependencies(EditorSet* editor_set, Rom* rom,
     return IsCurrentProjectContextOwnedBySession(session_id) ? &current_project_
                                                              : nullptr;
   };
+  deps.before_source_publish = [this]() -> absl::Status {
+    if (current_project_.project_opened())
+      RETURN_IF_ERROR(
+          core::CheckNativeSaveReceiptOwner(current_project_.filepath));
+    return RetireNativeSaveTransfer("rebound");
+  };
   deps.gfx_group_workspace = editor_set->gfx_group_workspace();
 
   editor_set->ApplyDependencies(deps);
