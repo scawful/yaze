@@ -448,13 +448,18 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         manifest_override.has_value()
             ? &*manifest_override
             : (project_ ? &project_->hack_manifest : nullptr);
-    ASSIGN_OR_RETURN(preview, StageDungeonRenderObjectPlan(
+    ASSIGN_OR_RETURN(preview, PreviewDungeonRenderObjectPlan(
                                   *rom, room_id, *object_plan, manifest));
   }
-  app::service::RenderService render_service(
-      preview.has_value() ? preview->rom.get() : rom, &game_data);
+  Rom* render_rom = (preview.has_value() && preview->rom != nullptr)
+                        ? preview->rom.get()
+                        : rom;
+  app::service::RenderService render_service(render_rom, &game_data);
   app::service::RenderRequest req;
   req.room_id = room_id;
+  if (preview.has_value() && preview->encoded_object_stream.has_value()) {
+    req.object_stream_override = *preview->encoded_object_stream;
+  }
   req.overlay_flags = overlay_flags;
   req.scale = scale;
   req.entrance_id = parsed_entrance_id;
@@ -518,7 +523,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   // dual-world rooms 0x000/0x010 under $7EF3CA == $40), disable the compiled
   // wall kit so Abyss renders cleanly without LW blockset/palette/streams,
   // while keeping words-only Abyss WallSel profiles (sync_style == 0).
-  Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
+  Rom& active_rom =
+      (preview.has_value() && preview->rom != nullptr) ? *preview->rom : *rom;
   const auto abyss_style = parser.GetString("abyss-style");
   const bool abyss_view =
       parser.HasFlag("abyss-gbc") || abyss_style.has_value();

@@ -765,6 +765,28 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
 
 }  // namespace
 
+bool HasCompiledRoomObjectHook(std::span<const uint8_t> rom_data) {
+  constexpr size_t kObjectLoaderHookPc = 0x8745;
+  if (kRoomObjectPointer + 2 >= static_cast<int>(rom_data.size())) {
+    return false;
+  }
+  const uint8_t loader_opcode = rom_data[kObjectLoaderHookPc];
+  const uint32_t table_snes =
+      static_cast<uint32_t>(rom_data[kRoomObjectPointer]) |
+      (static_cast<uint32_t>(rom_data[kRoomObjectPointer + 1]) << 8) |
+      (static_cast<uint32_t>(rom_data[kRoomObjectPointer + 2]) << 16);
+  return loader_opcode == 0x22 || table_snes == 0xEAEAEA;
+}
+
+absl::StatusOr<uint32_t> ResolveRoomObjectTableForAuthoring(const Rom& rom,
+                                                            int room_id) {
+  int table_pc = 0;
+  RETURN_IF_ERROR(GetObjectPointerTablePc(rom.vector(), &table_pc,
+                                          /*allow_compiled_inspection=*/false,
+                                          room_id));
+  return static_cast<uint32_t>(table_pc);
+}
+
 absl::StatusOr<uint32_t> ResolveRoomObjectTableForInspection(const Rom& rom,
                                                              int room_id) {
   int table_pc = 0;
