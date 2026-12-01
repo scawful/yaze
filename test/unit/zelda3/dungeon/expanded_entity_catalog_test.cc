@@ -528,6 +528,48 @@ TEST(ExpandedObjectEncodingTest, RoomStreamRoundTripsMixedVanillaAndExpanded) {
   EXPECT_TRUE(room.ResolveActiveDungeonPalette().empty());
 }
 
+// A ROM without the OOSO table (an Oracle edit ROM before the ASM build) reads
+// $F7 as vanilla three-byte object $F7 unless the room was given a non-empty
+// expanded catalog (bound code folder), which makes $F7 the five-byte escape.
+TEST(ExpandedObjectEncodingTest, OosoLessRomUsesCatalogToSelectF7Width) {
+  Rom edit_rom;
+  ASSERT_TRUE(edit_rom.LoadFromData(std::vector<uint8_t>(0x400000, 0)).ok());
+  ASSERT_FALSE(RomHasExpandedObjectTable(edit_rom.vector()));
+  const auto b = RoomObject::MakeExpanded(0x003, 8, 12, 0, 0, 0)
+                     .EncodeExpandedObjectToBytes();
+  ASSERT_EQ(b.b3, 0xF7);
+  const std::vector<uint8_t> stream = {b.b1, b.b2, b.b3, b.b4, b.b5, 0xFF,
+                                       0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+  Room vanilla(0, &edit_rom);
+  vanilla.ParseObjectsFromBytes(stream.data(), static_cast<int>(stream.size()),
+                                0);
+  ASSERT_FALSE(vanilla.GetTileObjects().empty());
+  EXPECT_FALSE(vanilla.GetTileObjects()[0].is_expanded_);
+  EXPECT_EQ(vanilla.GetTileObjects()[0].id_, 0xF7);
+
+  ExpandedEntityCatalog empty_catalog;
+  Room still_vanilla(0, &edit_rom);
+  still_vanilla.SetExpandedEntityCatalog(&empty_catalog);
+  still_vanilla.ParseObjectsFromBytes(stream.data(),
+                                      static_cast<int>(stream.size()), 0);
+  ASSERT_FALSE(still_vanilla.GetTileObjects().empty());
+  EXPECT_FALSE(still_vanilla.GetTileObjects()[0].is_expanded_);
+
+  ExpandedEntityCatalog catalog;
+  ASSERT_TRUE(
+      catalog.LoadObjectsJsonFromString(R"({"objects":[{"id":"0x003"}]})")
+          .ok());
+  ASSERT_FALSE(catalog.objects().empty());
+  Room bound(0, &edit_rom);
+  bound.SetExpandedEntityCatalog(&catalog);
+  bound.ParseObjectsFromBytes(stream.data(), static_cast<int>(stream.size()),
+                              0);
+  ASSERT_EQ(bound.GetTileObjects().size(), 1u);
+  EXPECT_TRUE(bound.GetTileObjects()[0].is_expanded_);
+  EXPECT_EQ(bound.GetTileObjects()[0].expanded_id_, 0x003);
+}
+
 TEST(ExpandedEntityCatalogTest, EditsPlacedVariantWordAndPreservesBytecode) {
   const auto folder = test::UniqueTempPath("expanded_pattern");
   const absl::Cleanup cleanup = [&] {

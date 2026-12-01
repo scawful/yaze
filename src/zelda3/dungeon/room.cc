@@ -803,7 +803,8 @@ Room LoadRoomFromRom(Rom* rom, int room_id) {
   return LoadRoomFromRom(rom, room_id, nullptr);
 }
 
-Room LoadRoomFromRom(Rom* rom, int room_id, const ExpandedEntityCatalog* catalog) {
+Room LoadRoomFromRom(Rom* rom, int room_id,
+                     const ExpandedEntityCatalog* catalog) {
   // Use the header loader to get the base room with properties
   // ASM: JSR Underworld_LoadHeader ($01873A)
   Room room = LoadRoomHeaderFromRom(rom, room_id);
@@ -2506,8 +2507,11 @@ void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
   z3_staircases_.clear();
   int nbr_of_staircase = 0;
 
-  // Without a ROM (tests, previews) five-byte $F7 records stay enabled; a
-  // ROM without the OOSO table keeps vanilla three-byte object $F7.
+  // Without a ROM (tests, previews) five-byte $F7 records stay enabled. A ROM
+  // with the OOSO table uses them. A ROM without it (an Oracle edit ROM before
+  // the ASM build installs OOSO at $73:9000) uses them only when the room was
+  // given a non-empty expanded catalog (bound code folder or manifest);
+  // otherwise it keeps vanilla three-byte object $F7.
   const bool expanded_records =
       rom_ == nullptr || RomHasExpandedObjectTable(rom_->vector()) ||
       (expanded_catalog_ && !expanded_catalog_->objects().empty());

@@ -347,9 +347,13 @@ void DungeonWallKitStudioPanel::OpenPlacedPattern(int room_id, bool door,
       std::ifstream stream(code / "Dungeons/Data/kits" /
                            (*owner + ".kit.json"));
       auto desc = nlohmann::json::parse(stream, nullptr, false);
-      if (!desc.contains("door_frames"))
+      // A malformed kit file must not throw inside the ImGui frame.
+      if (!desc.is_object() || !desc.contains("door_frames") ||
+          !desc["door_frames"].is_object() ||
+          !desc["door_frames"].contains("json") ||
+          !desc["door_frames"]["json"].is_string())
         continue;
-      auto ref = desc["door_frames"].value("json", std::string{});
+      const auto ref = desc["door_frames"]["json"].get<std::string>();
       std::error_code ec;
       if (!ref.empty() && fs::equivalent(code / ref, p.frame->json_path, ec))
         consumers.insert(spec.name);
