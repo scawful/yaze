@@ -2,11 +2,20 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
 
 #include "cli/service/command_registry.h"
+#include "oracle_rom_fixture.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/room_links.h"
 
 namespace yaze::cli::handlers {
 namespace {
@@ -54,6 +63,40 @@ TEST(DungeonSpriteAuditTest, EncounterCensusRoomRangeFollowsRomLayout) {
   const auto past_end = handler.Run(
       {"--room=0x140", "--no-overworld", "--format=json"}, &expanded, &out);
   EXPECT_TRUE(absl::IsInvalidArgument(past_end)) << past_end;
+}
+
+// Regression for the 2026-12-01 crash (SIGBUS/SIGSEGV, also infinite spin)
+// on the Oracle edit ROM: the full census must finish on an expanded ROM and
+// report rooms past the vanilla 296-room table. Skips without a fixture; set
+// YAZE_TEST_ROM_OOS (mm-test.sh --oos-rom does this on the build box).
+TEST(DungeonSpriteAuditTest, EncounterCensusFinishesOnOracleRom) {
+  const std::string rom_path = test::FindOracleRomFixture();
+  if (rom_path.empty()) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a copy of an Oracle ROM";
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path).ok());
+  auto layout = zelda3::ResolveDungeonRoomLayout(rom.vector());
+  ASSERT_TRUE(layout.ok()) << layout.status();
+  if (layout->room_count <= zelda3::kDungeonRoomCount) {
+    GTEST_SKIP() << "Fixture is not an expanded-room ROM";
+  }
+
+  DungeonEncounterCensusCommandHandler handler;
+  std::string out;
+  const auto status =
+      handler.Run({"--no-overworld", "--format=json"}, &rom, &out);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto json = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(json.is_discarded()) << out.substr(0, 400);
+  ASSERT_TRUE(json.contains("rooms"));
+  int max_room = -1;
+  for (const auto& room : json["rooms"]) {
+    max_room = std::max(
+        max_room, std::stoi(room["room"].get<std::string>(), nullptr, 16));
+  }
+  EXPECT_LT(max_room, layout->room_count);
+  EXPECT_GT(json["room_count"].get<int>(), 0);
 }
 
 TEST(DungeonSpriteAuditTest, EncounterSpikesByCountAndDungeonHp) {
