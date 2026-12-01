@@ -542,6 +542,10 @@ TEST_F(ObjectParserTest,
        "ZScream's 0->8 fallback under-fetched and TileAtWrapped "
        "substituted wrong tiles for index>=8 (commits e9938002/c12c3178)."},
       {0x48, 9, "DrawWaterfall48 reads tiles[0..8]; same pattern as 0x47."},
+      {0x76, 12,
+       "DrawDownwardsDecor3x4spaced4_1to16 (downwards_routines.cc) reads "
+       "tiles[0..11] (3 columns x 4 rows); ZScream's 16 over-fetches."},
+      {0x77, 12, "Same routine as 0x76."},
       {0x8F, 4,
        "RoomDraw_DownwardsBar2x5_1to16 ($0197B5) reads four words from "
        "obj09B0 ($00A502..$00A508); six crosses into obj09B8."},
