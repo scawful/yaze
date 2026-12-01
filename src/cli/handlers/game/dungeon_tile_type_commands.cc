@@ -202,6 +202,11 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
       zelda3::ResolveCustomTileTypeTable(*rom);
   formatter.AddField("custom_tile_types",
                      zelda3::CustomTileTypeSourceName(custom_types.source));
+  // A hook yaze cannot decode (Oracle wall kits) is run on the 65816 core.
+  bool tile_types_replayed = false;
+  (void)zelda3::LoadRoomTileAttributeTable(*rom, room_id, room.blockset(),
+                                           &tile_types_replayed);
+  formatter.AddField("tile_types_replayed", tile_types_replayed);
   const zelda3::TileTypeNameSet names = zelda3::DetectTileTypeNameSet(*rom);
   formatter.AddField("tile_type_names",
                      names == zelda3::TileTypeNameSet::kCustomHook

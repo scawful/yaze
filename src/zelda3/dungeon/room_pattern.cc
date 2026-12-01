@@ -326,7 +326,7 @@ absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
   auto maps = ComputeRoomCollisionMaps(
       rom, MakeRoomCollisionInput(room, ComposeYazeRoomTilemaps(room)));
   room.SetGameData(nullptr);
-  auto attributes = LoadUnderworldTileAttributeTable(rom, room.blockset());
+  auto attributes = LoadRoomTileAttributeTable(rom, room.id(), room.blockset());
   if (std::none_of(attributes.begin(), attributes.end(),
                    [](auto v) { return v != 0; }))
     return absl::FailedPreconditionError(

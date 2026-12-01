@@ -32,6 +32,7 @@ set(
   app/emu/render/emulator_render_service.cc
   app/emu/render/render_context.cc
   app/emu/render/save_state_manager.cc
+  app/emu/render/underworld_tile_type_replay.cc
   app/emu/snes.cc
   app/emu/video/ppu.cc
 )

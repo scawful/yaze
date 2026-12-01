@@ -108,6 +108,35 @@ bool InFootBounds(int x, int y) {
   return x >= 0 && x <= kGrid - 2 && y >= 0 && y <= kGrid - 2;
 }
 
+// The outer two rows/columns of the 64x64 grid. Their cells are often attr
+// 0x00 (nothing drawn outside the walls), but in game Link reaching the room
+// edge starts a transition, so Link never walks along that ring. A 2x2
+// footprint touching a band may be entered or left across the edge (border
+// seams, open doorways) but not moved along it.
+constexpr int kEdgeBand = 2;
+
+bool FootprintInLowBand(int v) {
+  return v < kEdgeBand;
+}
+bool FootprintInHighBand(int v) {
+  return v + 1 >= kGrid - kEdgeBand;
+}
+
+// True when a step (walk or jump) from footprint (x,y) to (nx,ny) moves along
+// an edge band, i.e. both footprints touch the same band and the step has a
+// component parallel to it.
+bool StepRunsAlongEdge(int x, int y, int nx, int ny) {
+  if (nx != x && ((FootprintInLowBand(y) && FootprintInLowBand(ny)) ||
+                  (FootprintInHighBand(y) && FootprintInHighBand(ny)))) {
+    return true;
+  }
+  if (ny != y && ((FootprintInLowBand(x) && FootprintInLowBand(nx)) ||
+                  (FootprintInHighBand(x) && FootprintInHighBand(nx)))) {
+    return true;
+  }
+  return false;
+}
+
 uint8_t RawDoorType(const Room::Door& door) {
   const uint8_t t = static_cast<uint8_t>(door.type);
   if (t == 0 && door.byte2 != 0) {
@@ -1100,7 +1129,17 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
         fx = kGrid - 2;
         fy = along;
       }
-      if (room.FootWalkable(0, fx, fy)) {
+      // Link cannot walk along the edge band (StepRunsAlongEdge), so a run
+      // is an opening only where the footprints straight in from the edge
+      // to the first one past the band are walkable. The 0x00 ring outside
+      // a room's walls is not.
+      const int in_dx = (dir == kDirW) ? 1 : (dir == kDirE) ? -1 : 0;
+      const int in_dy = (dir == kDirN) ? 1 : (dir == kDirS) ? -1 : 0;
+      bool open = true;
+      for (int depth = 0; depth <= kEdgeBand && open; ++depth) {
+        open = room.FootWalkable(0, fx + in_dx * depth, fy + in_dy * depth);
+      }
+      if (open) {
         open_coords.push_back(along);
       }
     }
@@ -1738,7 +1777,8 @@ BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
       for (const auto& d : kDirs) {
         const int nx = x + d.dx;
         const int ny = y + d.dy;
-        if (room.FootWalkable(layer, nx, ny)) {
+        if (room.FootWalkable(layer, nx, ny) &&
+            !StepRunsAlongEdge(x, y, nx, ny)) {
           try_visit(cur, EncodeFootState(ri, layer, nx, ny), "foot");
         }
       }
@@ -1781,7 +1821,8 @@ BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
               if (room.FootprintTouchesHazard(layer, nx, ny)) {
                 saw_hazard = true;
               }
-              if (k >= 2 && saw_hazard && room.FootWalkable(layer, nx, ny)) {
+              if (k >= 2 && saw_hazard && room.FootWalkable(layer, nx, ny) &&
+                  !StepRunsAlongEdge(x, y, nx, ny)) {
                 try_visit(cur, EncodeFootState(ri, layer, nx, ny),
                           "feather_jump");
               }

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -127,6 +128,38 @@ std::array<uint8_t, kTileAttributeTableSize> LoadUnderworldTileAttributeTable(
     const Rom& rom, uint8_t blockset);
 std::array<uint8_t, kTileAttributeTableSize> LoadUnderworldTileAttributeTable(
     const Rom& rom, uint8_t blockset, const CustomTileTypeTable& custom);
+
+// Some ROMs hook the room-load code that decides TILEATTR with logic yaze
+// cannot decode as tables. Oracle of Secrets' WallSel_HeaderGfx ($01:B641)
+// moves $0AA2 to a per-room wall-kit row, and WallSel_LoadTileAttr ($0E:942A)
+// loads the kit's base group, then patches chars per kit and per room sync
+// style. A replayer runs that code (an emulator lives outside zelda3, so the
+// app and z3ed register one) and returns the table the game builds at
+// $7EFE00, or nullopt to keep the static table.
+struct UnderworldTileTypeReplayRequest {
+  int room_id = 0;
+  uint8_t blockset = 0;  // room header byte 2 (Room::blockset())
+  // The static table (LoadUnderworldTileAttributeTable), which the replay
+  // starts from as LoadDefaultTileTypes left it.
+  std::array<uint8_t, kTileAttributeTableSize> defaults{};
+};
+using UnderworldTileTypeReplayer =
+    std::function<std::optional<std::array<uint8_t, kTileAttributeTableSize>>(
+        const Rom& rom, const UnderworldTileTypeReplayRequest& request)>;
+
+// Registers (or, with nullptr, clears) the process-wide replayer.
+void SetUnderworldTileTypeReplayer(UnderworldTileTypeReplayer replayer);
+
+// True when `rom` hooks the header blockset load ($01:B641) or has a
+// $0E:942A hook ResolveCustomTileTypeTable cannot decode, so only a replay
+// gives the room's real TILEATTR.
+bool UnderworldTileTypesNeedReplay(const Rom& rom);
+
+// TILEATTR for one room: the replayer's table when the ROM needs a replay and
+// a replayer is registered and succeeds, else LoadUnderworldTileAttributeTable.
+// `replayed` (optional) reports which one was used.
+std::array<uint8_t, kTileAttributeTableSize> LoadRoomTileAttributeTable(
+    const Rom& rom, int room_id, uint8_t blockset, bool* replayed = nullptr);
 
 // Pass 1 only: the attribute of each tile word in `tilemaps`.
 RoomCollisionMaps ComputeBasicCollisionMaps(

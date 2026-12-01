@@ -354,6 +354,7 @@ if(YAZE_BUILD_TESTS)
     unit/rom/private_lyra_reservation_test.cc
     unit/emu/emulator_test.cc
     unit/emu/cpu_flags_test.cc
+    unit/emu/underworld_tile_type_replay_test.cc
     unit/emu/snes_io_reset_test.cc
     unit/emu/mesen_socket_client_test.cc
     unit/gfx/sheet_role_palette_table_test.cc

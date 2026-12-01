@@ -1620,7 +1620,8 @@ bool LoadUpperLayerTileAttributes(Rom* rom, const Room& room,
   if (rom == nullptr || !rom->is_loaded() || out_attrs == nullptr) {
     return false;
   }
-  const auto table = LoadUnderworldTileAttributeTable(*rom, room.blockset());
+  const auto table =
+      LoadRoomTileAttributeTable(*rom, room.id(), room.blockset());
   bool any_nonzero = false;
   for (uint8_t v : table) {
     if (v != 0) {

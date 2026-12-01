@@ -426,6 +426,93 @@ TEST(DungeonPathAuditTest, DetectsDoorCartMismatchForNonPortalAndMisaligned) {
 }
 
 // ---------------------------------------------------------------------------
+// 5b. Room edge ring (Z2): attr 0x00 outside a room's walls is not a walkway
+// ---------------------------------------------------------------------------
+
+const DungeonPortalPairSummary* FindPair(const RoomPathAudit& audit,
+                                         const std::string& a,
+                                         const std::string& b) {
+  for (const auto& pair : audit.portal_pairs) {
+    const bool ab = pair.from_portal_id.find(a) != std::string::npos &&
+                    pair.to_portal_id.find(b) != std::string::npos;
+    const bool ba = pair.from_portal_id.find(b) != std::string::npos &&
+                    pair.to_portal_id.find(a) != std::string::npos;
+    if (ab || ba) {
+      return &pair;
+    }
+  }
+  return nullptr;
+}
+
+TEST(DungeonPathAuditTest, EdgeRingOutsideWallsDoesNotJoinPockets) {
+  // Two pockets split by a wall from the N wall to the S wall. Each has a
+  // gap in the S wall down to the room edge. Rows/cols 0-1 and 62-63 are
+  // attr 0x00 (nothing drawn outside the walls), so a witness used to walk
+  // out of pocket A's gap, along rows 62-63 and in through pocket B's gap.
+  // In game the edge starts a transition, so the pockets must stay apart.
+  DungeonPathRoomInput room;
+  room.room_id = 0x4A;
+  room.has_collision_maps = true;
+  room.upper_collision.fill(0x00);
+  room.lower_collision.fill(0x01);
+  FillRectAttr(room, 2, 2, 61, 3, 0x01);           // N wall
+  FillRectAttr(room, 2, 60, 61, 61, 0x01);         // S wall
+  FillRectAttr(room, 2, 2, 3, 61, 0x01);           // W wall
+  FillRectAttr(room, 60, 2, 61, 61, 0x01);         // E wall
+  FillRectAttr(room, 30, 2, 33, 61, 0x01);         // divider
+  FillRectAttr(room, 8, 60, 11, 61, 0x00);         // pocket A gap
+  FillRectAttr(room, 44, 60, 47, 61, 0x00);        // pocket B gap
+  room.objects.emplace_back(0xF99, 16, 30, 0, 0);  // chest_0 in A
+  room.objects.emplace_back(0xF99, 48, 30, 0, 0);  // chest_1 in B
+
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  const auto& audit = report.rooms[0];
+
+  const auto* chests = FindPair(audit, "chest_0", "chest_1");
+  ASSERT_NE(chests, nullptr);
+  EXPECT_EQ(chests->min_capability, PathCapability::kUnreachable);
+
+  // The gaps stay real exits, each only from its own pocket. The 0x00 ring
+  // elsewhere on the edges is not an opening.
+  const auto* a_exit = FindPair(audit, "chest_0", "border_S[8..11]");
+  ASSERT_NE(a_exit, nullptr);
+  EXPECT_EQ(a_exit->min_capability, PathCapability::kFoot);
+  const auto* b_exit = FindPair(audit, "chest_1", "border_S[44..47]");
+  ASSERT_NE(b_exit, nullptr);
+  EXPECT_EQ(b_exit->min_capability, PathCapability::kFoot);
+  const auto* cross = FindPair(audit, "chest_0", "border_S[44..47]");
+  ASSERT_NE(cross, nullptr);
+  EXPECT_EQ(cross->min_capability, PathCapability::kUnreachable);
+  for (const auto& portal : audit.portals) {
+    if (portal.kind == "border_opening") {
+      EXPECT_TRUE(portal.id.find("border_S[8..11]") != std::string::npos ||
+                  portal.id.find("border_S[44..47]") != std::string::npos)
+          << portal.id;
+    }
+  }
+
+  // No witness moves along the edge band.
+  for (const auto& pair : audit.portal_pairs) {
+    for (size_t i = 1; i < pair.witness_path.size(); ++i) {
+      const auto& p0 = pair.witness_path[i - 1];
+      const auto& p1 = pair.witness_path[i];
+      if (p0.room_id != p1.room_id) {
+        continue;
+      }
+      const bool both_low_y = p0.y < 2 && p1.y < 2;
+      const bool both_high_y = p0.y >= 61 && p1.y >= 61;
+      const bool both_low_x = p0.x < 2 && p1.x < 2;
+      const bool both_high_x = p0.x >= 61 && p1.x >= 61;
+      EXPECT_FALSE((p0.x != p1.x && (both_low_y || both_high_y)) ||
+                   (p0.y != p1.y && (both_low_x || both_high_x)))
+          << pair.from_portal_id << " -> " << pair.to_portal_id << " step "
+          << i;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------
 
