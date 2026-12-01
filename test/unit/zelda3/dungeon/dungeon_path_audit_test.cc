@@ -512,6 +512,44 @@ TEST(DungeonPathAuditTest, EdgeRingOutsideWallsDoesNotJoinPockets) {
   }
 }
 
+TEST(DungeonPathAuditTest, KitDoorFrameRowAndLockedDoorApproachFromInside) {
+  // Shaped like $4A/$DB: a grand exit whose doorway (8E) rows 59-63 sit
+  // under a one-row kit frame wall (row 58, attr 01), and a locked N key
+  // door (F0 rows 5-6) with the 0x00 ring outside it. In game Link walks
+  // from the exit through row 58 (LakeSnes $DB) and reaches the key door
+  // from the room side.
+  DungeonPathRoomInput room;
+  room.room_id = 0x4A;
+  room.has_collision_maps = true;
+  room.upper_collision.fill(0x00);
+  room.lower_collision.fill(0x01);
+  FillRectAttr(room, 2, 4, 61, 6, 0x01);    // N wall
+  FillRectAttr(room, 2, 58, 61, 61, 0x01);  // S wall incl. frame row 58
+  FillRectAttr(room, 2, 4, 4, 61, 0x01);    // W wall
+  FillRectAttr(room, 59, 4, 61, 61, 0x01);  // E wall
+  FillRectAttr(room, 31, 5, 32, 6, 0xF0);   // locked key door
+  FillRectAttr(room, 31, 4, 32, 4, 0x00);
+  FillRectAttr(room, 31, 59, 32, 63, 0x8E);  // grand exit doorway
+  room.doors.push_back(MakeDoor(/*position=*/7, DoorDirection::South, 0x0A));
+  room.doors.push_back(MakeDoor(/*position=*/1, DoorDirection::North, 0x1C));
+
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  const auto& audit = report.rooms[0];
+  const DungeonPathPortal* north = nullptr;
+  for (const auto& portal : audit.portals) {
+    if (portal.id.find("door_N") != std::string::npos) {
+      north = &portal;
+    }
+  }
+  ASSERT_NE(north, nullptr);
+  EXPECT_GE(north->approach_y, 7) << "approach must be inside the room";
+
+  const auto* pair = FindPair(audit, "door_S", "door_N");
+  ASSERT_NE(pair, nullptr);
+  EXPECT_EQ(pair->min_capability, PathCapability::kFoot);
+}
+
 // ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------

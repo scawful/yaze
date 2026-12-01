@@ -456,7 +456,7 @@ void RecomputeFootWalkable(PreparedRoom& room) {
 
 std::optional<std::pair<int, int>> FindNearestWalkableFootprint(
     const PreparedRoom& room, int layer, int cx, int cy, int max_radius,
-    int bias_dx = 0, int bias_dy = 0) {
+    int bias_dx = 0, int bias_dy = 0, bool inward_only = false) {
   int best_dist = std::numeric_limits<int>::max();
   std::optional<std::pair<int, int>> best;
   for (int dy = -max_radius; dy <= max_radius; ++dy) {
@@ -469,6 +469,9 @@ std::optional<std::pair<int, int>> FindNearestWalkableFootprint(
       // Prefer footprints in the interior bias direction when equidistant.
       const int manhattan = std::abs(dx) + std::abs(dy);
       const int dot = dx * bias_dx + dy * bias_dy;
+      if (inward_only && dot < 0) {
+        continue;
+      }
       const int score = manhattan * 4 - dot;
       if (score < best_dist) {
         best_dist = score;
@@ -791,6 +794,68 @@ void ApplyOosdDoorOverrides(PreparedRoom& room) {
   }
 }
 
+// Doorway tile types written by Underworld_LoadSingleDoorAttribute.
+bool IsOpenDoorwayAttr(uint8_t attr) {
+  return attr >= 0x80 && attr <= 0x8F;
+}
+
+// Kit door frames (Oracle EstateDoor_RestoreTerrain) keep the wall's own tile
+// type under the frame, so one solid row can sit between a door's doorway
+// run and the room floor (e.g. $DB grand exit: 8E rows 59-63, 01 at row 58).
+// In game Link walks through that row in the doorway (LakeSnes, d32de420
+// $DB: entrance spawn at tile (31,59) walks north to row 45). Treat one
+// solid cell straight inward of the doorway run as passable when both
+// aperture lanes show it and the next cell inward is walkable.
+void ApplyDoorFrameThroats(PreparedRoom& room) {
+  for (const auto& door : room.doors) {
+    if (door.is_minecart_portal) {
+      continue;
+    }
+    auto& attr = door.layer == 0 ? room.attr_upper : room.attr_lower;
+    auto& terrain = door.layer == 0 ? room.terrain_upper : room.terrain_lower;
+    const bool ns = door.direction == kDirN || door.direction == kDirS;
+    // Inward step along the door axis.
+    const int step =
+        (door.direction == kDirN || door.direction == kDirW) ? 1 : -1;
+    const int anchor = ns ? door.anchor_y : door.anchor_x;
+    // Window that holds the doorway run (N: +1..+6, S: +1..+5, W/E alike).
+    const int lo = std::max(0, anchor - 2);
+    const int hi = std::min(kGrid - 1, anchor + 8);
+    const int lane0 = ns ? door.ap_x0 : door.ap_y0;
+    const int lane1 = ns ? door.ap_x1 : door.ap_y1;
+    auto cell = [&](int lane, int along) {
+      return ns ? static_cast<size_t>(along * kGrid + lane)
+                : static_cast<size_t>(lane * kGrid + along);
+    };
+    std::vector<size_t> carve;
+    bool ok = true;
+    for (int lane = lane0; lane <= lane1 && ok; ++lane) {
+      // Inward-most doorway cell in the window.
+      int last = -1;
+      for (int i = 0; i <= hi - lo; ++i) {
+        const int along = step > 0 ? lo + i : hi - i;
+        if (IsOpenDoorwayAttr(attr[cell(lane, along)])) {
+          last = along;
+        }
+      }
+      const int wall = last + step;
+      const int floor = last + 2 * step;
+      ok = last >= 0 && floor >= 0 && floor < kGrid &&
+           terrain[cell(lane, wall)] == TerrainKind::kSolid &&
+           terrain[cell(lane, floor)] == TerrainKind::kWalkable;
+      if (ok) {
+        carve.push_back(cell(lane, wall));
+      }
+    }
+    if (!ok) {
+      continue;
+    }
+    for (size_t idx : carve) {
+      terrain[idx] = TerrainKind::kWalkable;
+    }
+  }
+}
+
 PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
                          const DungeonPathAuditOptions& options, int room_idx) {
   PreparedRoom room;
@@ -972,6 +1037,7 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     room.doors.push_back(BuildDoorSpec(i, input.doors[i]));
   }
   ApplyOosdDoorOverrides(room);
+  ApplyDoorFrameThroats(room);
   RecomputeFootWalkable(room);
 
   // 5. Build intra-room cart bridges for inner 0x80/0x81 doors.
@@ -1059,8 +1125,19 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     // enter or traverse it on foot or with Roc's Feather, so it exposes only
     // its on-axis rail connection (no foot approach).
     if (!door.is_minecart_shutter) {
-      if (auto app = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8,
-                                                  in_dx, in_dy)) {
+      // A door is approached from the side it faces into (its own room or
+      // quadrant). For N/W doors the nearest footprint is often the 0x00
+      // ring outside the walls or the far side of an inner door, where
+      // Link never stands to use it (a locked door's or closed shutter's
+      // F0+ cells block the throat until opened).
+      auto app = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8,
+                                              in_dx, in_dy,
+                                              /*inward_only=*/true);
+      if (!app) {
+        app = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8, in_dx,
+                                           in_dy);
+      }
+      if (app) {
         p.approach_x = app->first;
         p.approach_y = app->second;
       } else if (door.layer == 1) {
