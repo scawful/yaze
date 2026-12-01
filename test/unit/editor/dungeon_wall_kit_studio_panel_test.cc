@@ -5,9 +5,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_project_wall_kit_controls.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/session/background_command_task.h"
@@ -23,6 +28,21 @@
 namespace yaze::editor {
 
 struct DungeonWallKitStudioPanelTestPeer {
+  static void SetPlaced(DungeonWallKitStudioPanel& panel, int room_id,
+                        std::set<int> rooms, const std::string& code_folder) {
+    auto placed = std::make_shared<DungeonWallKitStudioPanel::PlacedPattern>();
+    placed->room_id = room_id;
+    placed->assigned_rooms = rooms;
+    for (int id : rooms)
+      placed->affected_rooms += absl::StrFormat(" $%03X", id);
+    placed->project_code_folder = code_folder;
+    panel.placed_ = std::move(placed);
+  }
+  static std::string DescribeSave(
+      const DungeonWallKitStudioPanel& panel,
+      const std::vector<core::SourceArtifactUpdate>& changes) {
+    return panel.DescribeFrameSave(changes);
+  }
   static absl::Status OpenPalette(DungeonWallKitStudioPanel& panel,
                                   const core::CustomGfxManifest& manifest,
                                   const std::string& key) {
@@ -640,6 +660,33 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_NE(ReadTextFile(kit_path).find("$2468"), std::string::npos);
 
   panel.OnClose();
+}
+
+// "Save pattern" confirms before it publishes to the code checkout. The
+// message names every room that shares the pattern and each file it writes.
+TEST(DungeonWallKitStudioSavePatternTest, ConfirmationNamesRoomsAndFiles) {
+  using Peer = DungeonWallKitStudioPanelTestPeer;
+  const fs::path code = fs::path("oracle") / "code";
+  const std::vector<core::SourceArtifactUpdate> changes = {
+      {code / "Dungeons/Data/wall_profiles.json", std::string("{}"), "{ }"},
+      {code / "Dungeons/Data/kits/room_028.kit.json", std::nullopt, "{}"}};
+  DungeonWallKitStudioPanel shared;
+  Peer::SetPlaced(shared, 0x028, {0x028, 0x054, 0x059}, code.string());
+  const auto message = Peer::DescribeSave(shared, changes);
+  EXPECT_NE(message.find("shared"), std::string::npos) << message;
+  EXPECT_NE(message.find("3 rooms: $028 $054 $059"), std::string::npos)
+      << message;
+  EXPECT_NE(message.find("Dungeons/Data/wall_profiles.json"), std::string::npos)
+      << message;
+  EXPECT_NE(message.find("Dungeons/Data/kits/room_028.kit.json (new)"),
+            std::string::npos)
+      << message;
+  EXPECT_EQ(message.find("oracle/code"), std::string::npos) << message;
+
+  DungeonWallKitStudioPanel single;
+  Peer::SetPlaced(single, 0x054, {0x054}, code.string());
+  EXPECT_NE(Peer::DescribeSave(single, changes).find("changes room $054"),
+            std::string::npos);
 }
 
 }  // namespace

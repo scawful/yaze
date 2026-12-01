@@ -39,6 +39,9 @@
 namespace yaze::editor {
 namespace {
 
+constexpr char kSavePatternPopupId[] =
+    "Save pattern?##WallKitStudioSavePattern";
+
 void CopyToBuffer(const std::string& src, char* dst, size_t dst_size) {
   if (dst_size == 0) {
     return;
@@ -1045,10 +1048,38 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
     if (toolbar_width >= chooser_width + ImGui::GetFontSize() * 13.2f)
       ImGui::SameLine();
     if (ImGui::Button("Save pattern")) {
-      const auto status = SavePlacedFrame();
+      auto changes = FrameChanges();
+      if (!changes.ok()) {
+        pattern_status_ = std::string(changes.status().message());
+        pattern_status_is_error_ = true;
+      } else if (changes->empty()) {
+        pattern_status_ = "No pattern changes to save.";
+        pattern_status_is_error_ = false;
+      } else {
+        pending_frame_save_message_ = DescribeFrameSave(*changes);
+        pending_frame_save_ = std::move(*changes);
+        ImGui::OpenPopup(kSavePatternPopupId);
+      }
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Writes the pattern into the project's code checkout. Every room "
+          "that uses it changes.");
+  }
+  if (pending_frame_save_.has_value()) {
+    if (gui::ConfirmationDialog(
+            kSavePatternPopupId, "Save pattern to the code checkout?",
+            pending_frame_save_message_.c_str(), "Save pattern", "Cancel")) {
+      auto changes = std::move(*pending_frame_save_);
+      pending_frame_save_.reset();
+      auto status = zelda3::PublishFrameChanges(changes);
+      if (status.ok())
+        AcceptFrameChanges(changes);
       pattern_status_ =
           status.ok() ? "Pattern saved." : std::string(status.message());
       pattern_status_is_error_ = !status.ok();
+    } else if (!ImGui::IsPopupOpen(kSavePatternPopupId)) {
+      pending_frame_save_.reset();
     }
   }
   DrawKitTryOnBanner(*room);

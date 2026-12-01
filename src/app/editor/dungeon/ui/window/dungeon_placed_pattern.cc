@@ -5,6 +5,7 @@
 #include <fstream>
 #include <set>
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/events/core_events.h"
@@ -605,6 +606,39 @@ absl::Status DungeonWallKitStudioPanel::SavePlacedFrame() {
   RETURN_IF_ERROR(zelda3::PublishFrameChanges(changes));
   AcceptFrameChanges(changes);
   return absl::OkStatus();
+}
+
+std::string DungeonWallKitStudioPanel::DescribeFrameSave(
+    const std::vector<core::SourceArtifactUpdate>& changes) const {
+  std::string message;
+  if (placed_ && placed_->assigned_rooms.size() > 1) {
+    message = absl::StrFormat(
+        "This pattern is shared. Saving changes %d rooms:%s\n\n",
+        static_cast<int>(placed_->assigned_rooms.size()),
+        placed_->affected_rooms);
+  } else if (placed_) {
+    message =
+        absl::StrFormat("Saving changes room $%03X.\n\n", placed_->room_id);
+  }
+  const std::filesystem::path code =
+      placed_ ? std::filesystem::path(placed_->project_code_folder)
+              : std::filesystem::path();
+  absl::StrAppend(&message, "Files written in the code checkout:");
+  for (const auto& change : changes) {
+    std::error_code ec;
+    std::filesystem::path shown = change.target;
+    if (!code.empty()) {
+      const auto relative = std::filesystem::relative(change.target, code, ec);
+      if (!ec && !relative.empty() && *relative.begin() != "..")
+        shown = relative;
+    }
+    absl::StrAppend(&message, "\n  ", shown.generic_string(),
+                    change.before.has_value() ? "" : " (new)");
+  }
+  absl::StrAppend(&message,
+                  "\n\nUndo will not revert these files. Rebuild the ROM to "
+                  "see the change in game.");
+  return message;
 }
 
 void DungeonWallKitStudioPanel::AcceptFrameChanges(

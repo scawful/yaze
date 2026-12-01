@@ -161,6 +161,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
                                 bool local);
   bool HasFrameChanges() const;
   absl::Status SavePlacedFrame();
+  // Describes which rooms and code-checkout files a pattern save changes.
+  std::string DescribeFrameSave(
+      const std::vector<core::SourceArtifactUpdate>& changes) const;
   absl::StatusOr<std::vector<core::SourceArtifactUpdate>> FrameChanges() const;
   void AcceptFrameChanges(
       const std::vector<core::SourceArtifactUpdate>& changes);
@@ -439,6 +442,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
   int tile_picker_slot_ = 6;
   std::string pattern_status_;
   bool pattern_status_is_error_ = false;
+  // "Save pattern" stages the exact source updates, asks for confirmation,
+  // then publishes those same updates.
+  std::optional<std::vector<core::SourceArtifactUpdate>> pending_frame_save_;
+  std::string pending_frame_save_message_;
   PatternStudioTarget pattern_target_ = PatternStudioTarget::kWalls;
   zelda3::DoorDirection selected_door_dir_ = zelda3::DoorDirection::North;
   zelda3::DoorType selected_door_type_ = zelda3::DoorType::NormalDoor;
