@@ -1135,7 +1135,9 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
       // a room's walls is not.
       const int in_dx = (dir == kDirW) ? 1 : (dir == kDirE) ? -1 : 0;
       const int in_dy = (dir == kDirN) ? 1 : (dir == kDirS) ? -1 : 0;
-      bool open = true;
+      // A corner footprint lies in the perpendicular band too, so moving
+      // inward from it would run along that band.
+      bool open = !FootprintInLowBand(along) && !FootprintInHighBand(along);
       for (int depth = 0; depth <= kEdgeBand && open; ++depth) {
         open = room.FootWalkable(0, fx + in_dx * depth, fy + in_dy * depth);
       }
