@@ -226,6 +226,14 @@ std::vector<ManipulableSlot> ResolveVanillaManipulables(
     const Rom& rom, const RoomCollisionInput& input,
     const UnderworldRoomLoadState& state = {});
 
+// Oracle EstateDoor_RestoreTerrain: a kit (DFR1) door stamp changes a door's
+// art, not the room. Where the stamp is still BG1's last writer (a grand exit
+// always), the cell's collision comes from the word under the stamp, so this
+// puts that word back into `tilemaps->bg1`. MakeRoomCollisionInput applies it
+// with Room::door_frame_terrain_cells().
+void ApplyDoorFrameTerrain(const std::vector<Room::DoorFrameTerrainCell>& cells,
+                           RoomTilemaps* tilemaps);
+
 // Convenience for a loaded, rendered room: its objects, doors and header, and
 // the tilemaps yaze composed (ComposeYazeRoomTilemaps) unless `tilemaps` is
 // given.

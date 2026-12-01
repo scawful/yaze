@@ -302,13 +302,12 @@ const DoorFramePatternSet* ObjectDrawer::ResolveDoorFrames() {
   return nullptr;
 }
 
-void ObjectDrawer::StampDfr1Pattern(gfx::BackgroundBuffer& target,
-                                    const gfx::BackgroundBuffer* layout_bg,
-                                    int origin_x, int origin_y, int width,
-                                    int height, int sample_dx, int sample_dy,
-                                    const std::vector<uint16_t>& words,
-                                    const RoomObject* trace_obj,
-                                    RoomObject::LayerType trace_layer) {
+void ObjectDrawer::StampDfr1Pattern(
+    gfx::BackgroundBuffer& target, const gfx::BackgroundBuffer* layout_bg,
+    int origin_x, int origin_y, int width, int height, int sample_dx,
+    int sample_dy, const std::vector<uint16_t>& words,
+    const RoomObject* trace_obj, RoomObject::LayerType trace_layer,
+    bool door_terrain, bool door_terrain_always) {
   if (static_cast<int>(words.size()) != width * height) {
     return;
   }
@@ -334,10 +333,26 @@ void ObjectDrawer::StampDfr1Pattern(gfx::BackgroundBuffer& target,
         continue;
       }
       uint16_t word = words[static_cast<size_t>(dy * width + dx)];
+      // EstateDoor_RestoreTerrain skips a grand exit's $FFFF (floor) cells.
+      const bool record =
+          door_terrain && !(door_terrain_always && word == 0xFFFFu);
       if (word == 0xFFFFu) {
         word = read_floor_sample(tx + sample_dx, ty + sample_dy);
       }
+      uint16_t original = 0;
+      if (record) {
+        // The word the game's tilemap held here: object over layout.
+        original = target.GetTileAt(tx, ty);
+        if (original == 0 && layout_bg != nullptr) {
+          original = layout_bg->GetTileAt(tx, ty);
+        }
+      }
       WriteTile8(target, tx, ty, gfx::WordToTileInfo(word));
+      if (record) {
+        dfr1_stamped_cells_.push_back({&target, tx, ty, original,
+                                       target.GetTileAt(tx, ty),
+                                       door_terrain_always});
+      }
     }
   }
 }
@@ -2316,7 +2331,10 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
           StampDfr1Pattern(target, layout, raw_tile_x - 3,
                            raw_tile_y + 4 - height,
                            /*width=*/10, height, /*sample_dx=*/0,
-                           /*sample_dy=*/-2, frames->grand_exit_s);
+                           /*sample_dy=*/-2, frames->grand_exit_s,
+                           /*trace_obj=*/nullptr, RoomObject::LayerType::BG1,
+                           /*door_terrain=*/true,
+                           /*door_terrain_always=*/true);
         } else {
           if (!has_object_words(fancy_data_addr, 80)) {
             DrawDoorIndicator(target, raw_tile_x - 3, raw_tile_y - 4, 10, 8,
@@ -2485,7 +2503,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
             break;
         }
         StampDfr1Pattern(target, layout_bg, dfr_x, dfr_y, dfr_w, dfr_h,
-                         sample_dx, sample_dy, it->second);
+                         sample_dx, sample_dy, it->second,
+                         /*trace_obj=*/nullptr, RoomObject::LayerType::BG1,
+                         /*door_terrain=*/true);
       };
 
   auto draw_table_door = [&](gfx::BackgroundBuffer& target,

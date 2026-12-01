@@ -1664,6 +1664,22 @@ std::vector<ManipulableSlot> ResolveVanillaManipulables(
   return slots;
 }
 
+void ApplyDoorFrameTerrain(const std::vector<Room::DoorFrameTerrainCell>& cells,
+                           RoomTilemaps* tilemaps) {
+  if (tilemaps == nullptr || tilemaps->bg1.size() != kCollisionMapTiles) {
+    return;
+  }
+  for (const auto& cell : cells) {
+    if (cell.x < 0 || cell.x >= 64 || cell.y < 0 || cell.y >= 64) {
+      continue;
+    }
+    auto& word = tilemaps->bg1[static_cast<size_t>(cell.y * 64 + cell.x)];
+    if (cell.always || word == cell.stamp_word) {
+      word = cell.original_word;
+    }
+  }
+}
+
 RoomCollisionInput MakeRoomCollisionInput(const Room& room,
                                           const RoomTilemaps& tilemaps) {
   RoomCollisionInput input;
@@ -1674,6 +1690,7 @@ RoomCollisionInput MakeRoomCollisionInput(const Room& room,
   input.objects = room.GetTileObjects();
   input.doors = room.GetDoors();
   input.tilemaps = tilemaps;
+  ApplyDoorFrameTerrain(room.door_frame_terrain_cells(), &input.tilemaps);
   return input;
 }
 

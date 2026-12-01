@@ -1397,6 +1397,20 @@ class Room {
   auto& object_bg2_buffer() { return object_bg2_buffer_; }
   const auto& object_bg2_buffer() const { return object_bg2_buffer_; }
 
+  // BG1 cells drawn by a kit door stamp (DFR1) in the last object render,
+  // with the word under the stamp. Collision reads that word where the stamp
+  // is still the cell's last writer (Oracle EstateDoor_RestoreTerrain).
+  struct DoorFrameTerrainCell {
+    int x = 0;
+    int y = 0;
+    uint16_t original_word = 0;
+    uint16_t stamp_word = 0;
+    bool always = false;
+  };
+  const std::vector<DoorFrameTerrainCell>& door_frame_terrain_cells() const {
+    return door_frame_terrain_cells_;
+  }
+
   /// Get a composite bitmap of all layers merged
   gfx::Bitmap& GetCompositeBitmap(RoomLayerManager& layer_mgr);
   /// Compose into storage owned by the caller. Live editor views use this path
@@ -1464,6 +1478,7 @@ class Room {
   gfx::BackgroundBuffer bg2_buffer_{512, 512};
   gfx::BackgroundBuffer object_bg1_buffer_{512, 512};
   gfx::BackgroundBuffer object_bg2_buffer_{512, 512};
+  std::vector<DoorFrameTerrainCell> door_frame_terrain_cells_;
 
   struct DirtyState {
     bool graphics = true;
