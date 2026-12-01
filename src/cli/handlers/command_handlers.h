@@ -59,6 +59,7 @@ class DungeonMinecartAuditCommandHandler;
 class DungeonMinecartMapCommandHandler;
 class DungeonPathAuditCommandHandler;
 class DungeonDesignAuditCommandHandler;
+class DungeonFunScoreCommandHandler;
 class DungeonListExpandedObjectsCommandHandler;
 class DungeonListExpandedDoorsCommandHandler;
 class DungeonPlaceDoorCommandHandler;
