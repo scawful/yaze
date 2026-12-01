@@ -175,6 +175,8 @@ absl::Status ApplyNativeSpriteOp(zelda3::Overworld& overworld,
                               static_cast<uint8_t>(op.x),
                               static_cast<uint8_t>(op.y));
       sprite.UpdateCoordinates(world_x, world_y);
+      if (sprite.id() != op.id)
+        sprite.set_id(static_cast<uint8_t>(op.id));
       break;
     }
     case OverworldSpriteEditAction::kRemove:
@@ -323,7 +325,7 @@ std::string OverworldSpriteEditCommandHandler::GetUsage() const {
              common;
     case OverworldSpriteEditAction::kMove:
       return "overworld-move-sprite --screen <hex> --phase <0|1|2> --index <n> "
-             "--x <tile> --y <tile> [--expect-id <hex>]" +
+             "--x <tile> --y <tile> [--id <hex>] [--expect-id <hex>]" +
              common;
     case OverworldSpriteEditAction::kRemove:
       return "overworld-remove-sprite --screen <hex> --phase <0|1|2> --index "
@@ -514,6 +516,16 @@ absl::Status OverworldSpriteEditCommandHandler::ExecuteWithContext(
       RETURN_IF_ERROR(check_tile(x, y));
       after[index].x = static_cast<uint8_t>((after[index].x & 0xC0) | x);
       after[index].y = static_cast<uint8_t>((after[index].y & 0xC0) | y);
+      // --id changes the sprite in place; the row keeps its placement
+      // identity and list position (unlike --replace-index on add).
+      if (auto new_id = parser.GetString("id"); new_id.has_value()) {
+        int id = 0;
+        if (!util::ParseHexString(*new_id, &id) || id < 0 || id > 0xFF)
+          return absl::InvalidArgumentError("--id must be hex 0x00-0xFF");
+        after[index].id = static_cast<uint8_t>(id);
+        formatter.AddField("sprite_id", absl::StrFormat("0x%02X", id));
+        formatter.AddField("sprite_name", zelda3::ResolveSpriteName(id));
+      }
       formatter.AddField("index", index);
       op = {index, x, y, after[index].id};
       break;

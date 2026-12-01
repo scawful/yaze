@@ -437,7 +437,7 @@ commands that name the flag explicitly, such as `--native-source` imports and
 - `overworld-tile16-refs [--overlay-asm <file.asm>] [--free [--asm-root <dir>]] [--pins <pins.json>]`
 - `overworld-render --screen <hex> --out <file.png> [--overlays <list>] [--phase <0|1|2>] [--scale <float>]`
 - `overworld-add-sprite --screen <hex> --phase <0|1|2> --id <hex> --x <tile> --y <tile> [--replace-index <n>] [--write]`
-- `overworld-move-sprite --screen <hex> --phase <0|1|2> --index <n> --x <tile> --y <tile> [--expect-id <hex>] [--write]`
+- `overworld-move-sprite --screen <hex> --phase <0|1|2> --index <n> --x <tile> --y <tile> [--id <hex>] [--expect-id <hex>] [--write]` (`--id` changes the sprite in place and keeps its placement identity)
 - `overworld-remove-sprite --screen <hex> --phase <0|1|2> --index <n> [--expect-id <hex>] [--write]`
 
 Example:
