@@ -6314,6 +6314,11 @@ TEST(ScreenSaveStoplossTest,
 
   constexpr uint8_t kReplacementFloorByte = 0x10;
   const auto screen_index = static_cast<size_t>(EditorType::kScreen);
+  // Full loading preloads every visible editor. This synthetic ROM has no
+  // valid overworld, so limit the preload to the Screen editor under test.
+  AppConfig screen_only_config;
+  screen_only_config.startup_editor = "screen";
+  manager->SetStartupLoadHints(screen_only_config);
   for (const auto mode : {AssetLoadMode::kLazy, AssetLoadMode::kFull}) {
     SCOPED_TRACE(mode == AssetLoadMode::kLazy ? "lazy replacement"
                                               : "full replacement");

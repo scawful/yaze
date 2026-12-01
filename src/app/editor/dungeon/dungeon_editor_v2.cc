@@ -4160,7 +4160,11 @@ void DungeonEditorV2::RefreshViewerRuntimeContext(DungeonCanvasViewer* viewer,
   EnsureExpandedEntityCatalog();
   ApplyExpandedEntityCatalogToViewer(viewer, expanded_entity_catalog());
   ApplyExpandedEntityCatalogToRoom(room_id);
-  if (IsValidRoomId(room_id)) {
+  // Bind only a viewer that has no room yet (or on a project rebind). Viewer
+  // lookups such as Undo's must not rebind a viewer that is showing another
+  // room: SetCurrentRoom clears selections and finishes gestures on a change.
+  if (IsValidRoomId(room_id) &&
+      (rebind_project || !viewer->object_interaction().IsBoundTo(&rooms_))) {
     viewer->object_interaction().SetCurrentRoom(&rooms_, room_id);
   }
   if (viewer->game_data() != game_data_) {

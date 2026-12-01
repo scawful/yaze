@@ -1,5 +1,25 @@
 # Editor and release status
 
+## 0.9.0 release candidate
+
+Release dry run [46347815165](https://github.com/scawful/yaze/actions/runs/46347815165)
+(`v0.9.0`, `publish=false`) passed Preflight, Build and `stable` Release tests
+on Linux, macOS and Windows at `2b13cca5f`. Packages print
+`yaze 0.9.0+g2b13cca5f` and configure with `HTTP API Server: OFF`. The commit
+after it sets `YAZE_BUILD_CHANNEL=release` for final tags and records this
+note; the publish run rebuilds and reruns the same tests before creating the
+release.
+
+Fixed for this cut: designator order in `canvas_navigation_manager_test.cc`
+(GCC), Dungeon viewer rebinding on Undo (`671354521` regression), zeroed SNES
+WRAM before `Init()`, path-identity checks in the companion palette test, and a
+screen-only preload in the screen save stop-loss test.
+
+Not release gates and still failing on `master`: Code Quality (ImGui literal
+audit, mega-file growth), `yaze_test_gui` link (E2E visual verification
+symbols) and Memory Sanitizer. The Oracle wall-art branch and Codex Dev
+candidate `ff815ec2c` are not in 0.9.0.
+
 ## 0.8.0 release candidate
 
 The clean release cut combines application baseline
