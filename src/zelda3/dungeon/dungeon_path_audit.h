@@ -65,6 +65,10 @@ struct DungeonPathPortal {
   int approach_x = -1;
   int approach_y = -1;
   int approach_layer = 0;
+  // An inner door's other face (-1 if none). The door is reached, and left,
+  // at either face: route legs chain through it once it is opened.
+  int far_approach_x = -1;
+  int far_approach_y = -1;
   // Connected minecart rail tile coordinate (-1 if none).
   int rail_x = -1;
   int rail_y = -1;

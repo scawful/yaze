@@ -1140,6 +1140,15 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
       if (app) {
         p.approach_x = app->first;
         p.approach_y = app->second;
+        if (!door.is_outer) {
+          auto far = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8,
+                                                  -in_dx, -in_dy,
+                                                  /*inward_only=*/true);
+          if (far && *far != *app) {
+            p.far_approach_x = far->first;
+            p.far_approach_y = far->second;
+          }
+        }
       } else if (door.layer == 1) {
         // Lower-layer doors in rooms without a walkable BG2 apron are
         // approached on BG1 (e.g. merged/split-layer dungeon doors).
@@ -2095,6 +2104,10 @@ std::vector<int> PortalEntryStates(int room_idx, const DungeonPathPortal& p,
   if (p.approach_x >= 0 && p.approach_y >= 0) {
     states.push_back(EncodeFootState(room_idx, p.approach_layer, p.approach_x,
                                      p.approach_y));
+  }
+  if (p.far_approach_x >= 0 && p.far_approach_y >= 0) {
+    states.push_back(EncodeFootState(room_idx, p.approach_layer,
+                                     p.far_approach_x, p.far_approach_y));
   }
   if (include_cart && p.rail_x >= 0 && p.rail_y >= 0) {
     states.push_back(EncodeCartState(room_idx, p.rail_x, p.rail_y));

@@ -550,6 +550,40 @@ TEST(DungeonPathAuditTest, KitDoorFrameRowAndLockedDoorApproachFromInside) {
   EXPECT_EQ(pair->min_capability, PathCapability::kFoot);
 }
 
+TEST(DungeonPathAuditTest, InnerShutterIsReachedAndLeftAtEitherFace) {
+  // A closed inner N shutter (F0) splits the room at row 36 (cf. $4B/$BC).
+  // Route legs reach it from below and continue from it above, so the door
+  // is a portal at both faces, while the shutter itself stays solid.
+  DungeonPathRoomInput room;
+  room.room_id = 0x4B;
+  room.has_collision_maps = true;
+  room.upper_collision.fill(0x00);
+  room.lower_collision.fill(0x01);
+  FillRectAttr(room, 0, 0, 63, 3, 0x01);
+  FillRectAttr(room, 0, 60, 63, 63, 0x01);
+  FillRectAttr(room, 0, 0, 3, 63, 0x01);
+  FillRectAttr(room, 60, 0, 63, 63, 0x01);
+  FillRectAttr(room, 4, 34, 59, 39, 0x01);   // dividing wall
+  FillRectAttr(room, 15, 34, 16, 39, 0x80);  // doorway
+  FillRectAttr(room, 15, 37, 16, 38, 0xF0);  // closed shutter
+  room.doors.push_back(MakeDoor(/*position=*/6, DoorDirection::North, 0x36));
+  room.objects.emplace_back(0xF99, 16, 20, 0, 0);  // chest_0 above
+  room.objects.emplace_back(0xF99, 40, 50, 0, 0);  // chest_1 below
+
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  const auto& audit = report.rooms[0];
+  const auto* above = FindPair(audit, "door_N", "chest_0");
+  ASSERT_NE(above, nullptr);
+  EXPECT_EQ(above->min_capability, PathCapability::kFoot);
+  const auto* below = FindPair(audit, "door_N", "chest_1");
+  ASSERT_NE(below, nullptr);
+  EXPECT_EQ(below->min_capability, PathCapability::kFoot);
+  const auto* across = FindPair(audit, "chest_0", "chest_1");
+  ASSERT_NE(across, nullptr);
+  EXPECT_EQ(across->min_capability, PathCapability::kUnreachable);
+}
+
 // ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------
