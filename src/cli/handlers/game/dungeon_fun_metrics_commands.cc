@@ -327,7 +327,9 @@ absl::Status DungeonFunScoreCommandHandler::Execute(
   std::vector<const zelda3::Room*> room_ptrs;
   room_ptrs.reserve(target_rooms.size());
   for (int room_id : target_rooms) {
-    loaded_rooms.push_back(zelda3::LoadRoomFromRom(rom, room_id));
+    zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+    room.LoadSprites(/*resolve_names=*/false);
+    loaded_rooms.push_back(std::move(room));
   }
   for (const auto& room : loaded_rooms) {
     room_ptrs.push_back(&room);
