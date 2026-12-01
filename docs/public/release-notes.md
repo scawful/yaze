@@ -4,8 +4,11 @@
 
 **Type:** Desktop editor release
 
-**Status:** In preparation. Not tagged; the candidate SHA, Release run and
-platform checks will be recorded here before publication.
+**Status:** Release candidate. Release dry run
+[46347815165](https://github.com/scawful/yaze/actions/runs/46347815165) built
+and passed the `stable` tests on Linux, macOS and Windows at `2b13cca5f`
+(packages report `yaze 0.9.0`, HTTP API off). The tagged commit adds only
+these notes and the `release` build channel label.
 
 Yaze 0.9.0 packages the editor work since 0.8.0: a reorganized editor shell,
 faster Tile16 and overworld authoring, dungeon authoring tools, a graphics
@@ -80,6 +83,8 @@ the downloaded packages.
   entries (300/301) are still refused.
 - **Expanded `$F7` objects.** Rooms decode five-byte `$F7` records only when
   the ROM carries the OOSO table. Other ROMs keep vanilla object `$F7`.
+- **Dungeon Undo.** Undoing an edit in another room no longer clears the
+  selection or cancels a drag in the room you are viewing.
 - **Project file writes.** ZSPR "Import into Form", palette files and the
   dungeon-map GFX BIN are replaced atomically and keep a `.bak` copy of the
   previous file.
@@ -90,6 +95,10 @@ Use copies of ROMs and projects. The Dungeon completion gates (DA-1 to DA-5)
 remain open. Title-screen and overworld pause-map saves remain disabled. The
 Windows interactive Save As check (issue #107) and native platform checks are
 recorded in the release validation record.
+
+Known CI gaps outside the Release gate: the Code Quality job (ImGui literal
+audit, file-size growth), the `yaze_test_gui` link and the Memory Sanitizer job
+still fail on `master`. They do not affect the packaged binaries.
 
 ## v0.8.0
 

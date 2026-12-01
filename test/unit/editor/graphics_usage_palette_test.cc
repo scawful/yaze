@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,16 @@
 
 namespace yaze::editor {
 namespace {
+
+// The manifest path resolves symlinks and Windows 8.3 names (/var vs
+// /private/var, RUNNER~1), so compare file identity, not spelling.
+void ExpectSamePalettePath(const std::optional<std::filesystem::path>& actual,
+                           const std::filesystem::path& expected) {
+  ASSERT_TRUE(actual.has_value()) << expected;
+  std::error_code ec;
+  EXPECT_TRUE(std::filesystem::equivalent(*actual, expected, ec))
+      << *actual << " vs " << expected << " " << ec.message();
+}
 
 gfx::SnesPalette MakeTestPalette(size_t count, uint16_t base_color) {
   std::vector<gfx::SnesColor> colors;
@@ -240,13 +251,13 @@ TEST(ProjectGraphicsAssetsPanelTest,
   proj.code_folder = ".";
   proj.graphics_sheets.custom_gfx_manifest = "Data/graphics/manifest.json";
 
-  EXPECT_EQ(
+  ExpectSamePalettePath(
       ProjectGraphicsAssetsPanel::DiscoverCompanionPalettePath(bin_a, &proj),
       pal_a);
-  EXPECT_EQ(
+  ExpectSamePalettePath(
       ProjectGraphicsAssetsPanel::DiscoverCompanionPalettePath(bin_b, &proj),
       pal_b);
-  EXPECT_EQ(
+  ExpectSamePalettePath(
       ProjectGraphicsAssetsPanel::DiscoverCompanionPalettePath(bin_c, &proj),
       pal_c);
 
