@@ -36,6 +36,7 @@
 #include "app/editor/dungeon/selectors/object_selector_content.h"
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
+#include "app/editor/dungeon/ui/window/dungeon_fun_metrics_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_room_properties_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/dungeon/ui/window/item_editor_panel.h"
@@ -358,6 +359,7 @@ absl::Status DungeonEditorV2::EnsureMinecartTrackEditorPanel() {
         room_tag_editor_panel_, custom_collision_panel_, water_fill_panel_,
         minecart_track_editor_panel_, wall_kit_studio_panel_);
     workbench_panel_->SetObjectCoverageContent(object_coverage_panel_);
+    workbench_panel_->SetFunMetricsContent(fun_metrics_panel_);
   }
 
   return absl::OkStatus();
@@ -557,6 +559,13 @@ void DungeonEditorV2::PrepareForSessionTeardown() {
     wall_kit_studio_panel_->SetCanvasViewer(nullptr);
     wall_kit_studio_panel_->SetRom(nullptr);
     wall_kit_studio_panel_ = nullptr;
+  }
+  if (fun_metrics_panel_) {
+    fun_metrics_panel_->SetRom(nullptr);
+    fun_metrics_panel_->SetProject(nullptr);
+    fun_metrics_panel_->SetRooms(nullptr);
+    fun_metrics_panel_->SetJumpToRoomCallback({});
+    fun_metrics_panel_ = nullptr;
   }
 }
 
@@ -853,6 +862,12 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   if (object_coverage_panel_) {
     object_coverage_panel_->SetProject(dependencies_.project);
     object_coverage_panel_->SetRooms(&rooms_);
+  }
+  if (fun_metrics_panel_) {
+    fun_metrics_panel_->SetRom(rom_);
+    fun_metrics_panel_->SetProject(dependencies_.project);
+    fun_metrics_panel_->SetRooms(&rooms_);
+    fun_metrics_panel_->SetCurrentRoomId(current_room_id_);
   }
   if (minecart_track_editor_panel_) {
     minecart_track_editor_panel_->SetRooms(&rooms_);
@@ -1548,6 +1563,15 @@ absl::Status DungeonEditorV2::Load() {
   auto object_coverage_panel = CreateObjectCoveragePanel();
   object_coverage_panel_ = object_coverage_panel.get();
 
+  auto fun_metrics_panel = std::make_unique<DungeonFunMetricsPanel>();
+  fun_metrics_panel->SetRom(rom_);
+  fun_metrics_panel->SetProject(dependencies_.project);
+  fun_metrics_panel->SetRooms(&rooms_);
+  fun_metrics_panel->SetCurrentRoomId(current_room_id_);
+  fun_metrics_panel->SetJumpToRoomCallback(
+      [this](int room_id) { OnRoomSelected(room_id, true); });
+  fun_metrics_panel_ = fun_metrics_panel.get();
+
   // Register the ObjectSelectorContent directly (it inherits from WindowContent)
   // Panel manager takes ownership
   if (dependencies_.window_manager) {
@@ -1587,6 +1611,9 @@ absl::Status DungeonEditorV2::Load() {
         WindowPresentationPolicy::OptionalPopOut());
     dependencies_.window_manager->RegisterWindowContent(
         std::move(object_coverage_panel),
+        WindowPresentationPolicy::OptionalPopOut());
+    dependencies_.window_manager->RegisterWindowContent(
+        std::move(fun_metrics_panel),
         WindowPresentationPolicy::OptionalPopOut());
     // Object Tile Editor Panel
     {
@@ -1718,6 +1745,7 @@ absl::Status DungeonEditorV2::Load() {
     owned_room_tag_editor_panel_ = std::move(room_tag_panel);
     owned_wall_kit_studio_panel_ = std::move(wall_kit_studio_panel);
     owned_object_coverage_panel_ = std::move(object_coverage_panel);
+    owned_fun_metrics_panel_ = std::move(fun_metrics_panel);
   }
 
   if (ProjectAdvertisesMinecartTracks(dependencies_.project)) {
@@ -1738,6 +1766,7 @@ absl::Status DungeonEditorV2::Load() {
         room_tag_editor_panel_, custom_collision_panel_, water_fill_panel_,
         minecart_track_editor_panel_, wall_kit_studio_panel_);
     workbench_panel_->SetObjectCoverageContent(object_coverage_panel_);
+    workbench_panel_->SetFunMetricsContent(fun_metrics_panel_);
     workbench_panel_->SetEmbeddedEditorPanels(
         object_selector_panel_, door_editor_panel_, sprite_editor_panel_,
         item_editor_panel_, room_graphics_panel_, palette_editor_panel_);
@@ -4347,6 +4376,9 @@ void DungeonEditorV2::SyncPanelsToRoom(int room_id) {
 
   if (room_tag_editor_panel_) {
     room_tag_editor_panel_->SetCurrentRoomId(room_id);
+  }
+  if (fun_metrics_panel_) {
+    fun_metrics_panel_->SetCurrentRoomId(room_id);
   }
   if (wall_kit_studio_panel_) {
     wall_kit_studio_panel_->SetCurrentRoomId(room_id);

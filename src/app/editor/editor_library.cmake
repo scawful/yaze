@@ -87,6 +87,7 @@ set(
   app/editor/dungeon/ui/window/room_tag_editor_panel.cc
   app/editor/dungeon/ui/window/sprite_editor_panel.cc
   app/editor/dungeon/ui/window/object_coverage_panel.cc
+  app/editor/dungeon/ui/window/dungeon_fun_metrics_panel.cc
   app/editor/dungeon/widgets/dungeon_status_bar.cc
   app/editor/dungeon/widgets/dungeon_workbench_toolbar.cc
   app/editor/dungeon/workspace/dungeon_pit_damage_view_model.cc

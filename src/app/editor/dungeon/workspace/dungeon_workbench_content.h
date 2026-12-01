@@ -123,6 +123,9 @@ class DungeonWorkbenchContent : public WindowContent {
   void SetObjectCoverageContent(WindowContent* object_coverage) {
     object_coverage_content_ = object_coverage;
   }
+  void SetFunMetricsContent(WindowContent* fun_metrics) {
+    fun_metrics_content_ = fun_metrics;
+  }
   void SetEmbeddedEditorPanels(WindowContent* object_selector,
                                WindowContent* door_editor,
                                WindowContent* sprite_editor,
@@ -204,6 +207,7 @@ class DungeonWorkbenchContent : public WindowContent {
   void OpenWaterFillTool();
   void OpenMinecartTool();
   void OpenObjectCoverageTool();
+  void OpenFunMetricsTool();
   void OpenWallKitStudioTool();
   bool PopOutActiveTool();
 
@@ -298,6 +302,7 @@ class DungeonWorkbenchContent : public WindowContent {
     WaterFill,
     MinecartTracks,
     ObjectCoverage,
+    FunMetrics,
     WallKitStudio,
     ObjectSelector,
     DoorEditor,
@@ -478,6 +483,7 @@ class DungeonWorkbenchContent : public WindowContent {
   MinecartTrackEditorPanel* minecart_track_panel_ = nullptr;
   DungeonWallKitStudioPanel* wall_kit_studio_panel_ = nullptr;
   WindowContent* object_coverage_content_ = nullptr;
+  WindowContent* fun_metrics_content_ = nullptr;
   WindowContent* object_selector_content_ = nullptr;
   WindowContent* door_editor_content_ = nullptr;
   WindowContent* sprite_editor_content_ = nullptr;
