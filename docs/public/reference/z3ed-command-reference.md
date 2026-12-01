@@ -425,6 +425,7 @@ commands that name the flag explicitly, such as `--native-source` imports and
 - `overworld-get-tile --map <hex> --x <area_tile_x> --y <area_tile_y>`
 - `overworld-set-tile --map <hex> --x <area_tile_x> --y <area_tile_y> --tile <hex> [--write] [--allow-project-rom]`
 - `overworld-set-tiles --changes <file.json|json> [--write] [--allow-project-rom]`
+- `overworld-set-gfx-slot --map <hex> --slot <0-7> --sheet <hex> --output <new-rom> [--write] [--allow-lyra-layout-writes]` (one static graphics-group slot; maps $00-$9F also update the same byte of the legacy pool table at PC 0x140480; dry-run unless `--write`, `--output` must be a new file)
 - `overworld-tile16-define --rom=<image> --defs=<file.json|json> [--out=<copy.sfc>] [--asm-root=<dir>] [--alloc-from=<hex>]`
 - `overworld-walk --map=<hex> [--walkable=00,22,48,64,65] [--bushes] [--min-cells=40] [--points=<file.json|json>] [--from=<name,...>] [--png=<out.png>]`
 - `overworld-board --maps=<hex,...> (--before=<rom> | --before-maps=<hex,...>) --out=<board.png> [--crop=x,y,w,h] [--labels=BEFORE,AFTER] [--highlight=outline|fill|none] [--max-changes=256]`

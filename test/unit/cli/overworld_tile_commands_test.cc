@@ -1882,6 +1882,84 @@ TEST(OverworldSpriteAdmissionTest,
   EXPECT_EQ(add_dry["list_after"][0]["bytes"], "14 10 EB");
 }
 
+// overworld-move-sprite --id rewrites the sprite code in place: the row keeps
+// its list position (no remove + append) and an out-of-range id is refused.
+TEST(OverworldSpriteAdmissionTest, MoveSpriteIdChangesCodeInPlace) {
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  fixture.SeedNativeSpritePrefix();
+  // Two phase-1 sprites on map $00 so an append would visibly reorder them.
+  const uint8_t rows[] = {0x14, 0x10, 0xEB, 0x08, 0x06, 0xE3, 0xFF};
+  std::copy(std::begin(rows), std::end(rows), fixture.bytes.begin() + 0x4C881);
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map)
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  fixture.UpgradeToRevision4();
+  const auto dir = test::UniqueTempPath("ow_native_sprite_move_id");
+  std::filesystem::create_directories(dir);
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  });
+  const auto path = dir / "edit.sfc";
+  {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+               fixture.bytes.size());
+  }
+  auto run_json = [](resources::CommandHandler& handler,
+                     const std::vector<std::string>& args, Rom* rom,
+                     absl::Status* status_out) {
+    std::string output;
+    auto all_args = args;
+    all_args.push_back("--format=json");
+    *status_out = handler.Run(all_args, rom, &output);
+    return nlohmann::json::parse(output, nullptr, /*allow_exceptions=*/false);
+  };
+  handlers::OverworldSpriteEditCommandHandler move(
+      handlers::OverworldSpriteEditAction::kMove);
+  absl::Status status;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+  const auto initial = rom.vector();
+  const auto bad = run_json(move,
+                            {"--screen=0x00", "--phase=1", "--index=0",
+                             "--x=16", "--y=20", "--id=0x100"},
+                            &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status << bad.dump();
+  EXPECT_EQ(rom.vector(), initial);
+
+  const std::vector<std::string> args = {
+      "--screen=0x00", "--phase=1", "--index=0",       "--x=16",
+      "--y=20",        "--id=0x0F", "--expect-id=0xEB"};
+  const auto dry = run_json(move, args, &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << dry.dump();
+  EXPECT_EQ(dry["write_status"], "dry-run");
+  EXPECT_EQ(dry["sprite_id"], "0x0F");
+  EXPECT_EQ(dry["list_after"][0]["bytes"], "14 10 0F");
+  EXPECT_EQ(dry["list_after"][1]["bytes"], "08 06 E3");
+  EXPECT_EQ(rom.vector(), initial);
+
+  auto write_args = args;
+  write_args.push_back("--write");
+  const auto saved = run_json(move, write_args, &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << saved.dump();
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(path.string()).ok());
+  zelda3::Overworld world(&reopened);
+  ASSERT_TRUE(world.Load(&reopened).ok());
+  std::vector<zelda3::Sprite> live;
+  for (const auto& sprite : *world.mutable_sprites(1))
+    if (!sprite.deleted() && sprite.map_id() == 0x00)
+      live.push_back(sprite);
+  ASSERT_EQ(live.size(), 2u);
+  EXPECT_EQ(live[0].id(), 0x0F);
+  EXPECT_EQ(live[0].x() / 16, 16);
+  EXPECT_EQ(live[0].y() / 16, 20);
+  EXPECT_EQ(live[1].id(), 0xE3);
+}
+
 TEST_F(OverworldTileRomTest,
        SelectedImportStagesNative192AndPublishesOnlyNewVerifiedOutput) {
   test::native_overworld::NativeDirectoryFixture fixture(192);
