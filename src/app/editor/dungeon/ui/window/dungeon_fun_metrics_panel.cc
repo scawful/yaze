@@ -539,8 +539,10 @@ const zelda3::Room* DungeonFunMetricsPanel::GetOrLoadRoomSnapshot(int room_id) {
   }
   auto it = rom_snapshot_cache_.find(room_id);
   if (it == rom_snapshot_cache_.end()) {
-    auto [inserted, _] = rom_snapshot_cache_.emplace(
-        room_id, zelda3::LoadRoomFromRom(rom_, room_id));
+    zelda3::Room snapshot = zelda3::LoadRoomFromRom(rom_, room_id);
+    snapshot.LoadSprites(/*resolve_names=*/false);
+    auto [inserted, _] =
+        rom_snapshot_cache_.emplace(room_id, std::move(snapshot));
     it = inserted;
   }
   return &it->second;
