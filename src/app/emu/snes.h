@@ -130,7 +130,7 @@ class Snes {
       false;  // Skip PPU rendering for audio-focused playback
 
   // ram
-  uint8_t ram[0x20000];
+  uint8_t ram[0x20000] = {};  // Zeroed so reads before Init() are defined.
   uint32_t ram_adr_;
 
   // Frame timing

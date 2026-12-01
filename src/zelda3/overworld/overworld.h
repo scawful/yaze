@@ -970,6 +970,11 @@ class Overworld {
     return holes_merged_with_entrances_;
   }
   bool has_tail_map_expansion() const { return has_tail_map_expansion_; }
+  // OK unless a saved sprite witness disagrees with the loaded sprite stream
+  // (for example an ASM build patched sprite IDs). Sprite saves then refuse.
+  const absl::Status& native_sprite_witness_status() const {
+    return native_sprite_witness_status_;
+  }
   void set_has_tail_map_expansion(bool v) { has_tail_map_expansion_ = v; }
   const OverworldLayout& resolved_layout() const { return resolved_layout_; }
   const OverworldLayoutOptions& layout_inspect_options() const {
@@ -1093,6 +1098,9 @@ class Overworld {
   absl::StatusOr<rom::NativeOverworldItemEdits> PrepareNativeItemSave() const;
   std::vector<int64_t> CaptureNativeSpriteState() const;
   absl::Status BindNativeSpritePlacements();
+  absl::Status MarkNativeSpriteWitnessStale(std::string reason);
+  // Not OK when a bound sprite witness disagrees with the loaded stream.
+  absl::Status native_sprite_witness_status_;
   absl::Status BindNativeEndpointPlacements();
   absl::Status ProposeNativeEndpointPlacements(
       rom::NativeOverworldAuthoringMetadata* metadata, bool save_entrances,

@@ -72,6 +72,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       YAZE_VERSION_SUFFIX: ${{ needs.release-preflight.outputs.version_suffix }}
+      # Final tags report "release"; prerelease tags leave this empty so CMake
+      # derives the channel from the suffix (v0.9.0-rc1 -> "rc1").
+      YAZE_BUILD_CHANNEL: ${{ needs.release-preflight.outputs.version_suffix == '' && 'release' || '' }}
     strategy:
       fail-fast: false
       matrix:
