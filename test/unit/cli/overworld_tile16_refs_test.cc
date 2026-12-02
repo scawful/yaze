@@ -210,5 +210,116 @@ TEST(OverworldTile16RefsTest, ReadsTile16DefinitionFromLyraEntry400) {
   EXPECT_EQ(*hex, "1122334455667788");
 }
 
+TEST(OverworldTile16RefsTest, DecodesIndexedOverlayStreamsWithLdxRepSepAndRts) {
+  auto data = BuildOverlayRom();
+  data[0x77676] = 0x6B;  // Custom 24-bit overlay table active
+  const std::vector<uint8_t> indexed_stream = {
+      0xC2, 0x30,        // REP #$30 (16-bit A/X)
+      0xA9, 0x26, 0x01,  // LDA #$0126
+      0xA2, 0x40, 0x00,  // LDX #$0040
+      0x9D, 0x00, 0x21,  // STA $2100,X -> $2140 (Map16 buffer)
+      0x1A,              // INC A -> #$0127
+      0x9D, 0x02, 0x21,  // STA $2102,X -> $2142 (Map16 buffer)
+      0xE2, 0x30,        // SEP #$30 (8-bit A/X)
+      0xA9, 0x15,        // LDA #$15 (8-bit SFX byte, NOT Tile16)
+      0x8D, 0x2F, 0x01,  // STA $012F (SFX register outside $2000..$3FFE)
+      0x60,              // RTS
+  };
+  std::copy(indexed_stream.begin(), indexed_stream.end(),
+            data.begin() + kStreamPc + 0x80);
+  PutPointer(data, 0x04, 0x0F8080);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  auto refs = overworld::CollectOverlayStreamTile16Refs(rom);
+  ASSERT_TRUE(refs.ok()) << refs.status();
+  EXPECT_THAT(refs->at(0x126), ElementsAre("ov04"));
+  EXPECT_THAT(refs->at(0x127), ElementsAre("ov04"));
+  EXPECT_FALSE(refs->contains(0x015));
+  EXPECT_FALSE(refs->contains(0x115));
+
+  // Vanilla bank-$0E 16-bit pointer table at $077664 also decodes indexed RTS.
+  std::vector<uint8_t> vanilla(kRomSize, 0);
+  vanilla[0x77676] = 0x00;
+  vanilla[0x77664 + 0x04 * 2] = 0x00;
+  vanilla[0x77664 + 0x04 * 2 + 1] = 0x82;  // $0E:8200 -> PC $070200
+  std::copy(indexed_stream.begin(), indexed_stream.end(),
+            vanilla.begin() + 0x070200);
+  Rom vanilla_rom;
+  ASSERT_TRUE(vanilla_rom.LoadFromData(vanilla).ok());
+  auto vanilla_refs = overworld::CollectOverlayStreamTile16Refs(vanilla_rom);
+  ASSERT_TRUE(vanilla_refs.ok()) << vanilla_refs.status();
+  EXPECT_THAT(vanilla_refs->at(0x126), ElementsAre("ov04"));
+  EXPECT_THAT(vanilla_refs->at(0x127), ElementsAre("ov04"));
+}
+
+TEST(OverworldTile16RefsTest,
+     AsmScannerExtractsScopedTile16DefinesAndDwTablesWithoutFalsePositives) {
+  const std::string asm_source =
+      "; Commented-out #$0999 and dw $0998 must be ignored\n"
+      "!Boat_IslandOpenTile = $085E\n"
+      "!Gate_OpenLeft = $0FAE\n"
+      "!Gate_SealTile = $08AC\n"
+      "!Dig_CustomTile16 = $0FF2\n"
+      "!Gate_OffLeft = $04EA ; buffer offset, not a Tile16 ID\n"
+      "!QuestIndoorX = $0178 ; pixel coordinate, not a door Tile16\n"
+      "OverworldDoorStyles:\n"
+      "  dw $00FB, $00FC, $0126, $01A9\n"
+      "OverworldDoorStyles_end:\n"
+      "PaletteColors:\n"
+      "  dw $0C04, $048D\n"
+      "HorseFenceTile16s:\n"
+      "  dw $0EF2, $0EF4\n"
+      "HorseFenceTile16s_End:\n"
+      "MawOffsets:\n"
+      "  dw $03A4, $03A6\n"
+      "Custom_MawTiles:\n"
+      "  dw $0818, $0DAB\n"
+      "  LDA.b $10\n"
+      "org $02AD0A ; @hook module=Overworld name=GraveyardReveals kind=patch\n"
+      "  dw $0756, $0758\n"
+      "assert pc() == $02AD0E\n";
+
+  const auto ids = overworld::CollectAsmTile16Constants(asm_source);
+  EXPECT_TRUE(ids.contains(0x85E));
+  EXPECT_TRUE(ids.contains(0xFAE));
+  EXPECT_TRUE(ids.contains(0x8AC));
+  EXPECT_TRUE(ids.contains(0xFF2));
+  EXPECT_TRUE(ids.contains(0x0FB));
+  EXPECT_TRUE(ids.contains(0x0FC));
+  EXPECT_TRUE(ids.contains(0x126));
+  EXPECT_TRUE(ids.contains(0x1A9));
+  EXPECT_TRUE(ids.contains(0xEF2));
+  EXPECT_TRUE(ids.contains(0xEF4));
+  EXPECT_TRUE(ids.contains(0x818));
+  EXPECT_TRUE(ids.contains(0xDAB));
+  EXPECT_TRUE(ids.contains(0x756));
+  EXPECT_TRUE(ids.contains(0x758));
+
+  // Unrelated offsets, coordinates, colors, and comments stay excluded.
+  EXPECT_FALSE(ids.contains(0x999));
+  EXPECT_FALSE(ids.contains(0x998));
+  EXPECT_FALSE(ids.contains(0x4EA));
+  EXPECT_FALSE(ids.contains(0x178));
+  EXPECT_FALSE(ids.contains(0xC04));
+  EXPECT_FALSE(ids.contains(0x48D));
+  EXPECT_FALSE(ids.contains(0x3A4));
+  EXPECT_FALSE(ids.contains(0x3A6));
+}
+
+TEST(OverworldTile16RefsTest, ResolveProtectionSurfacesCorruptOverlayStreams) {
+  auto data = BuildOverlayRom();
+  data[kStreamPc + 6] = 0xEA;  // Corrupt opcode in ov1B
+  Rom bad_rom;
+  ASSERT_TRUE(bad_rom.LoadFromData(data).ok());
+
+  auto resolved = overworld::ResolveTile16Protection(
+      bad_rom, /*project_context=*/nullptr, /*project_arg=*/std::nullopt,
+      /*asm_root=*/std::nullopt, /*raw_pin_args=*/{});
+  EXPECT_FALSE(resolved.ok());
+  EXPECT_THAT(std::string(resolved.status().message()),
+              HasSubstr("unexpected opcode $EA"));
+}
+
 }  // namespace
 }  // namespace yaze::cli

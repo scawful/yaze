@@ -202,10 +202,33 @@ int ResolveSwapWorldBank(const Overworld& ow, const Tile16SwapRequest& req) {
   return ow.HasDedicatedWorldTile16(req.target_world) ? req.target_world : 0;
 }
 
+std::map<uint16_t, std::set<std::string>> CollectBankEventOverlayPins(
+    const Overworld& ow, int world_bank) {
+  std::map<uint16_t, std::set<std::string>> refs;
+  const int map_count = static_cast<int>(ow.overworld_maps().size());
+  for (int map_id = 0; map_id < map_count; ++map_id) {
+    const int world = WorldForOverworldMap(map_id);
+    const int map_bank = ow.HasDedicatedWorldTile16(world) ? world : 0;
+    if (map_bank != world_bank) {
+      continue;
+    }
+    const auto* map = ow.overworld_map(map_id);
+    if (map == nullptr) {
+      continue;
+    }
+    const std::string tag = absl::StrFormat("ov%02X", map_id);
+    for (const auto& ov_tile : map->event_overlay().tiles) {
+      refs[ov_tile.tile_id].insert(tag);
+    }
+  }
+  return refs;
+}
+
 void InspectTileHazardsAndPins(
     const Overworld& ow, int world_bank, uint16_t tile_id,
     const Tile16Catalog* catalog,
     const std::map<uint16_t, std::set<std::string>>& external_pins,
+    const std::map<uint16_t, std::set<std::string>>& overlay_pins,
     bool* out_pinned, bool* out_portal64, bool* out_minish65,
     std::vector<std::string>* out_pin_sources) {
   bool pinned = false;
@@ -227,6 +250,10 @@ void InspectTileHazardsAndPins(
     }
   }
   if (auto it = external_pins.find(tile_id); it != external_pins.end()) {
+    pinned = true;
+    sources.insert(it->second.begin(), it->second.end());
+  }
+  if (auto it = overlay_pins.find(tile_id); it != overlay_pins.end()) {
     pinned = true;
     sources.insert(it->second.begin(), it->second.end());
   }
@@ -482,6 +509,9 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
   }
 
   const auto tile_types = overworld.all_tiles_types();
+  const int target_bank =
+      overworld.HasDedicatedWorldTile16(target_world) ? target_world : 0;
+  const auto overlay_pins = CollectBankEventOverlayPins(overworld, target_bank);
   const bool apply_catalog_to_world =
       options.catalog != nullptr &&
       (options.catalog->world_scope.empty() ||
@@ -506,10 +536,14 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
     }
     entry.hazard_minish_mixed = (count_65 > 0 && count_65 < 4);
 
-    // Merge external ASM/overlay pins
+    // Merge external ASM/overlay pins and live MapEventOverlay references
     std::set<std::string> merged_pins;
     if (auto it = options.external_pins.find(entry.tile_id);
         it != options.external_pins.end()) {
+      entry.asm_pinned = true;
+      merged_pins.insert(it->second.begin(), it->second.end());
+    }
+    if (auto it = overlay_pins.find(entry.tile_id); it != overlay_pins.end()) {
       entry.asm_pinned = true;
       merged_pins.insert(it->second.begin(), it->second.end());
     }
@@ -756,15 +790,16 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
   preview.modifies_definitions = modifies_defs;
   preview.modifies_map_cells = modifies_cells;
 
+  const auto overlay_pins = CollectBankEventOverlayPins(overworld, world_bank);
   std::vector<std::string> pin_a_sources, pin_b_sources;
-  InspectTileHazardsAndPins(overworld, world_bank, request.tile_a,
-                            request.catalog, request.external_pins,
-                            &preview.tile_a_pinned, &preview.tile_a_hazard_64,
-                            &preview.tile_a_hazard_65, &pin_a_sources);
-  InspectTileHazardsAndPins(overworld, world_bank, request.tile_b,
-                            request.catalog, request.external_pins,
-                            &preview.tile_b_pinned, &preview.tile_b_hazard_64,
-                            &preview.tile_b_hazard_65, &pin_b_sources);
+  InspectTileHazardsAndPins(
+      overworld, world_bank, request.tile_a, request.catalog,
+      request.external_pins, overlay_pins, &preview.tile_a_pinned,
+      &preview.tile_a_hazard_64, &preview.tile_a_hazard_65, &pin_a_sources);
+  InspectTileHazardsAndPins(
+      overworld, world_bank, request.tile_b, request.catalog,
+      request.external_pins, overlay_pins, &preview.tile_b_pinned,
+      &preview.tile_b_hazard_64, &preview.tile_b_hazard_65, &pin_b_sources);
 
   // Count global target-B references in the same bank (to warn on Relocate
   // overwrite of an in-use slot).
@@ -826,34 +861,32 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
   }
 
   // Warnings & safety guards
-  const bool mutates_a_def =
-      (request.mode == Tile16SwapMode::kSwapBoth ||
-       request.mode == Tile16SwapMode::kSwapDefinitionsOnly ||
-       (request.mode == Tile16SwapMode::kRelocate &&
-        request.clear_source_on_relocate));
-  const bool mutates_b_def =
+  // Every swap mode mutates Tile16 A (either changing its definition or
+  // remapping/relocating its map cells without rewriting event_overlay streams
+  // or ASM pins). Modes that write Tile16 B's definition also mutate B.
+  const bool mutates_a = true;
+  const bool mutates_b =
       (request.mode == Tile16SwapMode::kSwapBoth ||
        request.mode == Tile16SwapMode::kSwapDefinitionsOnly ||
        request.mode == Tile16SwapMode::kRelocate);
 
-  if (preview.tile_a_pinned && mutates_a_def) {
+  if (preview.tile_a_pinned && mutates_a) {
     preview.has_pin_warning = true;
     preview.requires_force = true;
     preview.warnings.push_back(absl::StrFormat(
-        "ASM-PINNED: Tile16 0x%03X definition would be modified (pinned by: "
-        "%s)",
+        "ASM-PINNED: Tile16 0x%03X would be mutated (pinned by: %s)",
         request.tile_a,
-        pin_a_sources.empty() ? "ASM/overlay"
+        pin_a_sources.empty() ? "ASM/event_overlay"
                               : absl::StrJoin(pin_a_sources, ", ")));
   }
-  if (preview.tile_b_pinned && mutates_b_def) {
+  if (preview.tile_b_pinned && mutates_b) {
     preview.has_pin_warning = true;
     preview.requires_force = true;
     preview.warnings.push_back(absl::StrFormat(
         "ASM-PINNED: Tile16 0x%03X definition would be modified (pinned by: "
         "%s)",
         request.tile_b,
-        pin_b_sources.empty() ? "ASM/overlay"
+        pin_b_sources.empty() ? "ASM/event_overlay"
                               : absl::StrJoin(pin_b_sources, ", ")));
   }
   if (request.mode == Tile16SwapMode::kRelocate &&
@@ -903,8 +936,8 @@ absl::StatusOr<Tile16SwapUndoRecord> ApplyTile16Swap(
   ASSIGN_OR_RETURN(const auto preview, PreviewTile16Swap(*overworld, request));
   if (preview.has_pin_warning && !request.allow_pinned) {
     return absl::FailedPreconditionError(
-        "Refused: operation modifies an ASM-pinned Tile16 definition "
-        "(pass allow_pinned / --force to override)");
+        "Refused: operation mutates a pinned or event-overlay Tile16 "
+        "(pass allow_pinned / --allow-pinned to override)");
   }
   if (preview.has_overwrite_warning && !request.allow_overwrite_used_target) {
     return absl::FailedPreconditionError(

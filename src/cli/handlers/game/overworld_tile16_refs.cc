@@ -8,9 +8,11 @@
 #include <sstream>
 #include <system_error>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/str_split.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
@@ -18,6 +20,7 @@
 #include "util/hex.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/resource_labels.h"
 
 namespace yaze {
 namespace cli {
@@ -25,13 +28,62 @@ namespace overworld {
 
 namespace {
 
-constexpr uint8_t kOpLdaImm = 0xA9;
-constexpr uint8_t kOpStaAbs = 0x8D;
-constexpr uint8_t kOpStaAbsX = 0x9D;
 constexpr uint8_t kOpIncA = 0x1A;
+constexpr uint8_t kOpRts = 0x60;
 constexpr uint8_t kOpRtl = 0x6B;
+constexpr uint8_t kOpStaAbs = 0x8D;
+constexpr uint8_t kOpStaLong = 0x8F;
+constexpr uint8_t kOpStaAbsX = 0x9D;
+constexpr uint8_t kOpLdxImm = 0xA2;
+constexpr uint8_t kOpLdaImm = 0xA9;
+constexpr uint8_t kOpRep = 0xC2;
+constexpr uint8_t kOpSep = 0xE2;
 
-// LoROM, mirror bit ignored: the same mapping the Oracle build check uses.
+constexpr size_t kVanillaOverlayPointersPc = 0x77664;
+constexpr size_t kCustomOverlayDispatchPc = 0x77676;
+constexpr int kVanillaOverlayMapCount = 0x80;
+constexpr uint32_t kVanillaOverlayBank = 0x0E;
+constexpr uint16_t kOverlayWramBase = 0x2000;
+constexpr uint16_t kOverlayWramEnd = 0x3FFE;
+
+class ScopedLabelManifestRestore {
+ public:
+  explicit ScopedLabelManifestRestore(zelda3::ResourceLabelProvider& provider)
+      : provider_(provider), previous_(provider.hack_manifest()) {}
+  ~ScopedLabelManifestRestore() { provider_.SetHackManifest(previous_); }
+  ScopedLabelManifestRestore(const ScopedLabelManifestRestore&) = delete;
+  ScopedLabelManifestRestore& operator=(const ScopedLabelManifestRestore&) =
+      delete;
+
+ private:
+  zelda3::ResourceLabelProvider& provider_;
+  const core::HackManifest* previous_ = nullptr;
+};
+
+void MergeUsers(const Tile16Users& src, Tile16Users* dst) {
+  for (const auto& [id, users] : src) {
+    (*dst)[id].insert(users.begin(), users.end());
+  }
+}
+
+absl::StatusOr<bool> LoadPinLedgersInDataDir(
+    const std::filesystem::path& data_dir, Tile16Users* out_pins) {
+  bool found_ledger = false;
+  for (const char* name : {"tile16_pins.json", "overlay_tile16_pins.json"}) {
+    const auto path = data_dir / name;
+    std::error_code error;
+    const bool present = std::filesystem::exists(path, error);
+    if (!present && !error) {
+      continue;
+    }
+    ASSIGN_OR_RETURN(const auto ledger, LoadTile16Pins(path.string()));
+    found_ledger = true;
+    MergeUsers(ledger, out_pins);
+  }
+  return found_ledger;
+}
+
+// LoROM, mirror bit ignored: the same mapping the build check uses.
 uint32_t LoRomToPc(uint32_t snes) {
   return ((snes & 0x7F0000) >> 1) | (snes & 0x7FFF);
 }
@@ -63,13 +115,53 @@ absl::StatusOr<Tile16Users> CollectOverlayStreamTile16Refs(const Rom& rom) {
     return absl::FailedPreconditionError(
         "ROM is too small for the overlay stream pointer table");
   }
+
+  bool use_vanilla_table = false;
+  if (data[kCustomOverlayDispatchPc] != kOpRtl) {
+    for (size_t p = kVanillaOverlayPointersPc; p <= kCustomOverlayDispatchPc;
+         ++p) {
+      if (data[p] != 0) {
+        use_vanilla_table = true;
+        break;
+      }
+    }
+  }
+
+  const int map_count =
+      use_vanilla_table ? kVanillaOverlayMapCount : kOverlayStreamMapCount;
   Tile16Users refs;
-  for (int map = 0; map < kOverlayStreamMapCount; ++map) {
-    const size_t ptr = kOverlayStreamPointerPc + map * 3;
-    const uint32_t snes =
-        data[ptr] | (data[ptr + 1] << 8) | (data[ptr + 2] << 16);
+  for (int map = 0; map < map_count; ++map) {
+    uint32_t snes = 0;
+    if (use_vanilla_table) {
+      const size_t ptr =
+          kVanillaOverlayPointersPc + static_cast<size_t>(map) * 2;
+      const uint16_t addr16 =
+          static_cast<uint16_t>(data[ptr] | (data[ptr + 1] << 8));
+      if (addr16 == 0) {
+        continue;
+      }
+      snes = (kVanillaOverlayBank << 16) | addr16;
+    } else {
+      const size_t ptr = static_cast<size_t>(kOverlayStreamPointerPc) +
+                         static_cast<size_t>(map) * 3;
+      snes = static_cast<uint32_t>(data[ptr]) |
+             (static_cast<uint32_t>(data[ptr + 1]) << 8) |
+             (static_cast<uint32_t>(data[ptr + 2]) << 16);
+      if (snes == 0) {
+        continue;
+      }
+    }
+    if ((snes & 0x8000u) == 0) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "overlay stream %s: pointer $%06X is not in LoROM ($8000-$FFFF)",
+          OverlayUser(map), snes));
+    }
+
     size_t pc = LoRomToPc(snes);
     uint16_t value = 0;
+    uint16_t x_reg = 0;
+    bool m_8bit = false;
+    bool x_8bit = false;
     int stores = 0;
     while (true) {
       if (pc >= size) {
@@ -79,29 +171,83 @@ absl::StatusOr<Tile16Users> CollectOverlayStreamTile16Refs(const Rom& rom) {
             OverlayUser(map), pc, snes));
       }
       const uint8_t op = data[pc];
-      if (op == kOpRtl)
+      if (op == kOpRtl || op == kOpRts) {
         break;
-      const size_t operand_end = pc + (op == kOpIncA ? 1 : 3);
+      }
+      size_t instr_len = 0;
+      if (op == kOpIncA) {
+        instr_len = 1;
+      } else if (op == kOpRep || op == kOpSep) {
+        instr_len = 2;
+      } else if (op == kOpLdaImm) {
+        instr_len = m_8bit ? 2 : 3;
+      } else if (op == kOpLdxImm) {
+        instr_len = x_8bit ? 2 : 3;
+      } else if (op == kOpStaAbs || op == kOpStaAbsX) {
+        instr_len = 3;
+      } else if (op == kOpStaLong) {
+        instr_len = 4;
+      } else {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "overlay stream %s: unexpected opcode $%02X at PC $%06X",
+            OverlayUser(map), op, pc));
+      }
+
+      const size_t operand_end = pc + instr_len;
       if (operand_end > size) {
         return absl::OutOfRangeError(absl::StrFormat(
             "overlay stream %s: operand past the ROM end at PC $%06X",
             OverlayUser(map), pc));
       }
+
       if (op == kOpLdaImm) {
-        value = static_cast<uint16_t>(data[pc + 1] | (data[pc + 2] << 8));
-      } else if (op == kOpStaAbs || op == kOpStaAbsX) {
-        refs[value].insert(OverlayUser(map));
+        if (m_8bit) {
+          value = static_cast<uint16_t>((value & 0xFF00u) | data[pc + 1]);
+        } else {
+          value = static_cast<uint16_t>(data[pc + 1] | (data[pc + 2] << 8));
+        }
+      } else if (op == kOpLdxImm) {
+        if (x_8bit) {
+          x_reg = data[pc + 1];
+        } else {
+          x_reg = static_cast<uint16_t>(data[pc + 1] | (data[pc + 2] << 8));
+        }
+      } else if (op == kOpIncA) {
+        if (m_8bit) {
+          value = static_cast<uint16_t>((value & 0xFF00u) |
+                                        ((value + 1) & 0x00FFu));
+        } else {
+          value = static_cast<uint16_t>(value + 1);
+        }
+      } else if (op == kOpRep) {
+        const uint8_t mask = data[pc + 1];
+        if ((mask & 0x20u) != 0)
+          m_8bit = false;
+        if ((mask & 0x10u) != 0)
+          x_8bit = false;
+      } else if (op == kOpSep) {
+        const uint8_t mask = data[pc + 1];
+        if ((mask & 0x20u) != 0)
+          m_8bit = true;
+        if ((mask & 0x10u) != 0)
+          x_8bit = true;
+      } else if (op == kOpStaAbs || op == kOpStaAbsX || op == kOpStaLong) {
         if (++stores > kOverlayStreamMaxStores) {
           return absl::FailedPreconditionError(
               absl::StrFormat("overlay stream %s: no RTL after %d stores",
                               OverlayUser(map), kOverlayStreamMaxStores));
         }
-      } else if (op == kOpIncA) {
-        value = static_cast<uint16_t>(value + 1);
-      } else {
-        return absl::FailedPreconditionError(absl::StrFormat(
-            "overlay stream %s: unexpected opcode $%02X at PC $%06X",
-            OverlayUser(map), op, pc));
+        const uint16_t base_addr =
+            static_cast<uint16_t>(data[pc + 1] | (data[pc + 2] << 8));
+        const bool bank_ok = (op != kOpStaLong) || (data[pc + 3] == 0x7Eu);
+        const uint16_t eff_addr = (op == kOpStaAbsX)
+                                      ? static_cast<uint16_t>(base_addr + x_reg)
+                                      : base_addr;
+        if (bank_ok && !m_8bit && eff_addr >= kOverlayWramBase &&
+            eff_addr <= kOverlayWramEnd && (eff_addr & 1u) == 0 &&
+            value < kExpandedTile16Count) {
+          refs[value].insert(OverlayUser(map));
+        }
       }
       pc = operand_end;
     }
@@ -134,12 +280,98 @@ void AddOverlayAsmTile16Refs(const std::string& asm_text,
 }
 
 std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
-  static const std::regex kConstant(R"(#\$0([0-9A-Fa-f]{3}))");
+  static const std::regex kImmediate(R"(#\$0([0-9A-Fa-f]{3})\b)");
+  static const std::regex kDefine(
+      R"(^\s*!([A-Za-z0-9_]+)\s*=\s*\$0([0-9A-Fa-f]{3})\b)");
+  static const std::regex kDefineTileName(
+      R"((Tile16|Map16|(?:Open|Water|Seal|Closed)Tile|(?:Open|Closed)(?:Left|Right|TL|TR|BL|BR)|DoorStyle|Reveal|Overlay|FenceTile|GapTile|MawTile))",
+      std::regex::ECMAScript | std::regex::icase);
+  static const std::regex kDefineExclude(
+      R"((Off(?:set|TL|TR|BL|BR|Left|Right)?$|Indoor|Room|Msg|Span|Size|Addr|Oam|Pal))",
+      std::regex::ECMAScript | std::regex::icase);
+  static const std::regex kLabel(R"(^\s*#?([A-Za-z_][A-Za-z0-9_]*):)");
+  static const std::regex kTableLabel(
+      R"((Tile16|Map16|DoorStyles|UpdateTiles|FenceTile16|GapTile16|MawTiles|Boat_(?:Open|Closed)Tiles|Reveal|Overlay))",
+      std::regex::ECMAScript | std::regex::icase);
+  static const std::regex kTableExclude(
+      R"((_(?:end|End)\b|Offsets|Colors|Caches|Faces))");
+  static const std::regex kOrgPatch(
+      R"(^\s*org\s+\$[0-9A-Fa-f]+.*?(UpdateTiles|Door|Reveal|RockImprint|Tile16|Map16|Overlay))",
+      std::regex::ECMAScript | std::regex::icase);
+  static const std::regex kDwWord(R"(\bdw\b)",
+                                  std::regex::ECMAScript | std::regex::icase);
+  static const std::regex kDwLine(R"(^\s*dw\b)",
+                                  std::regex::ECMAScript | std::regex::icase);
+  static const std::regex kHexTile(R"(\$0([0-9A-Fa-f]{3})\b)");
+
   std::set<uint16_t> ids;
-  for (auto it =
-           std::sregex_iterator(asm_text.begin(), asm_text.end(), kConstant);
-       it != std::sregex_iterator(); ++it) {
-    ids.insert(static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+  std::istringstream stream(asm_text);
+  std::string raw_line;
+  bool in_tile_table = false;
+  while (std::getline(stream, raw_line)) {
+    const size_t comment_pos = raw_line.find(';');
+    const std::string code = comment_pos == std::string::npos
+                                 ? raw_line
+                                 : raw_line.substr(0, comment_pos);
+
+    for (auto it = std::sregex_iterator(code.begin(), code.end(), kImmediate);
+         it != std::sregex_iterator(); ++it) {
+      ids.insert(static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+    }
+
+    std::smatch def_match;
+    if (std::regex_search(code, def_match, kDefine)) {
+      const std::string sym = def_match[1].str();
+      if (std::regex_search(sym, kDefineTileName) &&
+          !std::regex_search(sym, kDefineExclude)) {
+        ids.insert(
+            static_cast<uint16_t>(std::stoi(def_match[2].str(), nullptr, 16)));
+      }
+    }
+
+    if (std::regex_search(raw_line, kOrgPatch)) {
+      in_tile_table = true;
+      continue;
+    }
+
+    std::smatch label_match;
+    if (std::regex_search(code, label_match, kLabel)) {
+      const std::string lbl = label_match[1].str();
+      if (std::regex_search(lbl, kTableExclude)) {
+        in_tile_table = false;
+      } else {
+        in_tile_table = std::regex_search(lbl, kTableLabel);
+      }
+      const size_t colon = code.find(':');
+      if (in_tile_table && colon != std::string::npos) {
+        const std::string rest = code.substr(colon + 1);
+        if (std::regex_search(rest, kDwWord)) {
+          for (auto it =
+                   std::sregex_iterator(rest.begin(), rest.end(), kHexTile);
+               it != std::sregex_iterator(); ++it) {
+            ids.insert(
+                static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+          }
+        }
+      }
+      continue;
+    }
+
+    if (in_tile_table) {
+      if (std::regex_search(code, kDwLine)) {
+        for (auto it = std::sregex_iterator(code.begin(), code.end(), kHexTile);
+             it != std::sregex_iterator(); ++it) {
+          ids.insert(
+              static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+        }
+      } else {
+        const absl::string_view trimmed = absl::StripAsciiWhitespace(code);
+        if (!trimmed.empty() &&
+            !absl::StartsWithIgnoreCase(trimmed, "assert")) {
+          in_tile_table = false;
+        }
+      }
+    }
   }
   return ids;
 }
@@ -208,6 +440,45 @@ absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path) {
   return pins;
 }
 
+absl::StatusOr<Tile16Users> LoadTile16PinFiles(
+    const std::vector<std::string>& raw_pin_args) {
+  Tile16Users merged;
+  for (const auto& raw_arg : raw_pin_args) {
+    for (absl::string_view token : absl::StrSplit(raw_arg, ',')) {
+      const absl::string_view trimmed = absl::StripAsciiWhitespace(token);
+      if (trimmed.empty()) {
+        continue;
+      }
+      ASSIGN_OR_RETURN(const auto ledger, LoadTile16Pins(std::string(trimmed)));
+      MergeUsers(ledger, &merged);
+    }
+  }
+  return merged;
+}
+
+absl::StatusOr<Tile16Users> DiscoverTile16PinsNearPath(
+    const std::filesystem::path& path) {
+  Tile16Users pins;
+  if (path.empty()) {
+    return pins;
+  }
+  const std::filesystem::path normalized = path.lexically_normal();
+  ASSIGN_OR_RETURN(const bool found_in_child,
+                   LoadPinLedgersInDataDir(normalized / "Data", &pins));
+  if (!found_in_child) {
+    const std::string leaf =
+        absl::AsciiStrToLower(normalized.filename().string());
+    if (leaf == "data") {
+      RETURN_IF_ERROR(LoadPinLedgersInDataDir(normalized, &pins).status());
+    } else if (leaf == "overworld" && normalized.has_parent_path()) {
+      RETURN_IF_ERROR(
+          LoadPinLedgersInDataDir(normalized.parent_path() / "Data", &pins)
+              .status());
+    }
+  }
+  return pins;
+}
+
 absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
     const project::YazeProject& project, const Rom& rom) {
   if (project.code_folder.empty()) {
@@ -217,32 +488,71 @@ absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
       std::filesystem::path(project.GetAbsolutePath(project.code_folder)) /
       "Data";
   Tile16Users pins;
-  bool found_ledger = false;
-  for (const char* name : {"tile16_pins.json", "overlay_tile16_pins.json"}) {
-    const auto path = data_dir / name;
-    std::error_code error;
-    const bool present = std::filesystem::exists(path, error);
-    if (!present && !error) {
-      continue;
-    }
-    ASSIGN_OR_RETURN(const auto ledger, LoadTile16Pins(path.string()));
-    found_ledger = true;
-    for (const auto& [id, users] : ledger) {
-      pins[id].insert(users.begin(), users.end());
-    }
-  }
+  ASSIGN_OR_RETURN(const bool found_ledger,
+                   LoadPinLedgersInDataDir(data_dir, &pins));
   if (!found_ledger) {
     return pins;
   }
-  // The ledger remains authoritative even on images whose compiled overlay
-  // stream encoding is not supported by the usage reader.
-  if (const auto overlays = CollectOverlayStreamTile16Refs(rom);
-      overlays.ok()) {
-    for (const auto& [id, users] : *overlays) {
-      pins[id].insert(users.begin(), users.end());
+  ASSIGN_OR_RETURN(const auto overlays, CollectOverlayStreamTile16Refs(rom));
+  MergeUsers(overlays, &pins);
+  return pins;
+}
+
+absl::StatusOr<Tile16Users> ResolveTile16Protection(
+    const Rom& rom, const project::YazeProject* project_context,
+    const std::optional<std::string>& project_arg,
+    const std::optional<std::string>& asm_root,
+    const std::vector<std::string>& raw_pin_args) {
+  ASSIGN_OR_RETURN(Tile16Users protected_ids,
+                   CollectOverlayStreamTile16Refs(rom));
+
+  if (project_context != nullptr) {
+    ASSIGN_OR_RETURN(const auto proj_pins,
+                     LoadProjectTile16Protection(*project_context, rom));
+    MergeUsers(proj_pins, &protected_ids);
+  }
+
+  if (project_arg.has_value() && !project_arg->empty()) {
+    const std::filesystem::path p(*project_arg);
+    std::error_code ec;
+    const std::string ext = absl::AsciiStrToLower(p.extension().string());
+    const bool is_plain_code_dir =
+        std::filesystem::is_directory(p, ec) && !ec && ext != ".yazeproj" &&
+        !std::filesystem::exists(p / "project.yaze", ec);
+    if (is_plain_code_dir) {
+      ASSIGN_OR_RETURN(const auto dir_pins, DiscoverTile16PinsNearPath(p));
+      MergeUsers(dir_pins, &protected_ids);
+    } else {
+      ScopedLabelManifestRestore restore_labels(zelda3::GetResourceLabels());
+      project::YazeProject opened;
+      absl::Status open_status;
+      try {
+        open_status = opened.Open(*project_arg);
+      } catch (const std::exception& error) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Cannot load project '%s': %s", *project_arg, error.what()));
+      }
+      RETURN_IF_ERROR(open_status);
+      ASSIGN_OR_RETURN(const auto proj_pins,
+                       LoadProjectTile16Protection(opened, rom));
+      MergeUsers(proj_pins, &protected_ids);
     }
   }
-  return pins;
+
+  if (asm_root.has_value() && !asm_root->empty()) {
+    ASSIGN_OR_RETURN(
+        const auto asm_pins,
+        DiscoverTile16PinsNearPath(std::filesystem::path(*asm_root)));
+    MergeUsers(asm_pins, &protected_ids);
+  }
+
+  if (!raw_pin_args.empty()) {
+    ASSIGN_OR_RETURN(const auto explicit_pins,
+                     LoadTile16PinFiles(raw_pin_args));
+    MergeUsers(explicit_pins, &protected_ids);
+  }
+
+  return protected_ids;
 }
 
 absl::StatusOr<Tile16PinReport> CompareTile16Pins(
@@ -324,8 +634,7 @@ absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
     FreeTile16Stats* stats) {
   ASSIGN_OR_RETURN(Tile16Users refs, CollectOverlayStreamTile16Refs(*rom));
   const int stream_ids = static_cast<int>(refs.size());
-  for (const auto& [id, users] : extra_refs)
-    refs[id].insert(users.begin(), users.end());
+  MergeUsers(extra_refs, &refs);
   zelda3::Overworld ow(rom);
   RETURN_IF_ERROR(ow.Load(rom));
   ASSIGN_OR_RETURN(const auto usage, CollectTileUsage(ow, TileUsageQuery{}));
@@ -336,9 +645,13 @@ absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
   }
   std::set<uint16_t> asm_constants;
   int asm_files = 0;
-  if (asm_root.has_value()) {
+  if (asm_root.has_value() && !asm_root->empty()) {
     ASSIGN_OR_RETURN(asm_constants,
                      CollectAsmTile16ConstantsFromDir(*asm_root, &asm_files));
+    ASSIGN_OR_RETURN(
+        const auto discovered_pins,
+        DiscoverTile16PinsNearPath(std::filesystem::path(*asm_root)));
+    MergeUsers(discovered_pins, &refs);
   }
   std::vector<uint16_t> free_ids;
   for (int id = 0; id < limit; ++id) {
@@ -419,12 +732,19 @@ absl::Status OverworldTile16RefsCommandHandler::Execute(
     }
     formatter.EndArray();
   } else {
-    // `refs` already holds the stream IDs plus any --overlay-asm IDs.
+    overworld::Tile16Users free_refs = refs;
+    ASSIGN_OR_RETURN(const auto protected_ids,
+                     overworld::ResolveTile16Protection(
+                         *rom, project_, parser.GetString("project"), asm_root,
+                         parser.GetStrings("pins")));
+    for (const auto& [id, users] : protected_ids) {
+      free_refs[id].insert(users.begin(), users.end());
+    }
     overworld::FreeTile16Stats stats;
     ASSIGN_OR_RETURN(
         const auto free_ids,
         overworld::CollectFreeTile16Ids(
-            rom, refs, asm_root, overworld::kExpandedTile16Count, &stats));
+            rom, free_refs, asm_root, overworld::kExpandedTile16Count, &stats));
     formatter.AddField("screens_scanned", stats.screens_scanned);
     formatter.AddField("map_used_ids", stats.map_used_ids);
     if (asm_root.has_value()) {

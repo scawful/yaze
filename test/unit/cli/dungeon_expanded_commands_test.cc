@@ -916,14 +916,23 @@ TEST_F(ExpandedCommandsTest, DoctorWarnsLoudlyWhenOnlyDefaultRoomsAreChecked) {
   EXPECT_THAT(warning, HasSubstr("without --all or --room"));
   EXPECT_THAT(warning, HasSubstr("0x00..07, 0x20..23, 0x40..43, 0x80..82"));
   EXPECT_THAT(warning, HasSubstr("19 default sample rooms"));
-  // The JSON on stdout stays parseable.
-  EXPECT_FALSE(Json::parse(output, nullptr, false).is_discarded()) << output;
+  // The JSON on stdout stays parseable and carries an explicit scope_warning.
+  const auto default_json = Json::parse(output, nullptr, false);
+  ASSERT_FALSE(default_json.is_discarded()) << output;
+  EXPECT_EQ(default_json.value("scope", ""), "default_sample");
+  EXPECT_EQ(default_json.value("scope_warning", ""),
+            "Checked 19 default sample rooms only; pass --all or --room=<hex> "
+            "to validate edited dungeon rooms");
 
   output.clear();
   testing::internal::CaptureStderr();
   ASSERT_TRUE(doctor.Run({"--room=37", "--format=json"}, &rom_, &output).ok());
   EXPECT_THAT(testing::internal::GetCapturedStderr(),
               testing::Not(HasSubstr("WARNING")));
+  const auto single_json = Json::parse(output, nullptr, false);
+  ASSERT_FALSE(single_json.is_discarded()) << output;
+  EXPECT_EQ(single_json.value("scope", ""), "single_room");
+  EXPECT_FALSE(single_json.contains("scope_warning"));
 }
 
 }  // namespace

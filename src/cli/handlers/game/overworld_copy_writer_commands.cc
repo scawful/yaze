@@ -18,7 +18,6 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
-#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
@@ -474,9 +473,11 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
     ASSIGN_OR_RETURN(protected_ids,
                      overworld::LoadProjectTile16Protection(*project_, *rom));
   }
-  if (const auto path = parser.GetString("pins"); path && !path->empty()) {
-    ASSIGN_OR_RETURN(const auto pins, overworld::LoadTile16Pins(*path));
-    protected_ids.insert(pins.begin(), pins.end());
+  if (const auto raw_pins = parser.GetStrings("pins"); !raw_pins.empty()) {
+    ASSIGN_OR_RETURN(const auto pins, overworld::LoadTile16PinFiles(raw_pins));
+    for (const auto& [id, users] : pins) {
+      protected_ids[id].insert(users.begin(), users.end());
+    }
   }
   for (const auto& change : changes) {
     if (protected_ids.contains(change.tile16)) {
@@ -728,11 +729,21 @@ OverworldTile16DefineCommandHandler::Describe() const {
        "JSON file or inline JSON: [{id|\"auto\", quads[4], before?, name?}]",
        ""},
       {"--out", "Write the edited image to this new file", ""},
+      {"--pins",
+       "Repeatable or comma-separated Tile16 pin manifest path(s) (also "
+       "auto-discovered from --project-context/--project/--asm-root)",
+       ""},
+      {"--project",
+       "Optional project/code path to auto-discover Data/*tile16_pins.json",
+       ""},
       {"--asm-root",
-       "Also treat `#$0hhh` constants in .asm files under this dir as used "
-       "when allocating \"auto\" IDs",
+       "Exclude ASM Tile16 constants/defines/tables and auto-discover "
+       "Data/*tile16_pins.json under this directory",
        ""},
       {"--alloc-from", "Lowest hex ID \"auto\" may take (default 0)", ""},
+      {"--allow-pinned",
+       "Allow explicit IDs to overwrite pinned or event-overlay Tile16 slots",
+       ""},
       {"--allow-lyra-layout-writes",
        "Admit revision-5 Lyra layout writes; alias of "
        "--experimental-page-tile16",
@@ -780,6 +791,8 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
     ::yaze::util::ParseHexString(*from, &alloc_from);
   }
   const auto asm_root = parser.GetString("asm-root");
+  const bool allow_pinned =
+      parser.HasFlag("allow-pinned") || parser.HasFlag("allow-shared-redefine");
   std::optional<std::filesystem::path> output;
   if (const auto out = OutputArg(parser); out.has_value()) {
     ASSIGN_OR_RETURN(output, resources::ResolveStableArtifactPath(*out));
@@ -788,6 +801,17 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
   }
   ASSIGN_OR_RETURN(const Tile16Table table,
                    ResolveTile16Table(rom, parser, "overworld-tile16-define"));
+
+  ASSIGN_OR_RETURN(const overworld::Tile16Users protected_ids,
+                   overworld::ResolveTile16Protection(
+                       *rom, project_, parser.GetString("project"), asm_root,
+                       parser.GetStrings("pins")));
+  int pinned_excluded_count = 0;
+  for (const auto& [pinned_id, _] : protected_ids) {
+    if (pinned_id < table.count) {
+      ++pinned_excluded_count;
+    }
+  }
 
   // Every problem is collected; any problem refuses the whole batch.
   std::vector<std::string> problems;
@@ -819,9 +843,9 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
   overworld::FreeTile16Stats free_stats;
   int free_candidates = 0;
   if (auto_count > 0) {
-    ASSIGN_OR_RETURN(const auto free_ids,
-                     overworld::CollectFreeTile16Ids(rom, {}, asm_root,
-                                                     table.count, &free_stats));
+    ASSIGN_OR_RETURN(const auto free_ids, overworld::CollectFreeTile16Ids(
+                                              rom, protected_ids, asm_root,
+                                              table.count, &free_stats));
     auto next = free_ids.begin();
     for (auto& def : defs) {
       if (!def.auto_id)
@@ -866,8 +890,18 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
                           def.index, def.id, def.old_words[0], def.old_words[1],
                           def.old_words[2], def.old_words[3]));
     }
-    if (def.old_words != def.words)
+    if (def.old_words != def.words) {
       ++changed_count;
+      if (!def.auto_id && !allow_pinned) {
+        if (const auto it = protected_ids.find(static_cast<uint16_t>(def.id));
+            it != protected_ids.end()) {
+          problems.push_back(absl::StrFormat(
+              "defs[%d]: id 0x%03X is protected by tile16_pins/event_overlay "
+              "(%s); pass --allow-pinned to override",
+              def.index, def.id, absl::StrJoin(it->second, ", ")));
+        }
+      }
+    }
   }
 
   formatter.AddField("mode", std::string(output ? "copy" : "dry-run"));
@@ -876,6 +910,7 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
   formatter.AddField("tile16_table_count", table.count);
   formatter.AddField("lyra_layout",
                      std::string(table.lyra ? "valid" : "absent"));
+  formatter.AddField("pinned_excluded_count", pinned_excluded_count);
   formatter.AddField("def_count", static_cast<int>(doc.size()));
   formatter.AddField("auto_count", auto_count);
   if (auto_count > 0) {

@@ -255,5 +255,111 @@ TEST(OverworldTile16InventoryCommandsTest,
   std::filesystem::remove_all(root);
 }
 
+TEST(OverworldTile16InventoryCommandsTest,
+     SwapAndStatsRespectAutoDiscoveredPinsAndEventOverlayStreams) {
+  Rom base_rom = BuildOostNativeRom();
+  std::vector<uint8_t> bytes = base_rom.vector();
+  // Stage an indexed event overlay stream on ov40 (DW) referencing 0x501.
+  bytes[0x77676] = 0x6B;
+  const std::vector<uint8_t> ov_stream = {
+      0xA9, 0x01, 0x05,  // LDA #$0501
+      0xA2, 0x08, 0x00,  // LDX #$0008
+      0x9D, 0x00, 0x20,  // STA $2000,X
+      0x6B,              // RTL
+  };
+  std::copy(ov_stream.begin(), ov_stream.end(), bytes.begin() + 0x078000);
+  bytes[0x77677 + 0x40 * 3 + 0] = 0x00;
+  bytes[0x77677 + 0x40 * 3 + 1] = 0x80;
+  bytes[0x77677 + 0x40 * 3 + 2] = 0x0F;  // $0F:8000 -> PC 0x078000
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  const auto code_dir = yaze::test::UniqueTempPath("tile16_inv_pins_guard", "");
+  std::filesystem::create_directories(code_dir / "Data");
+  std::ofstream(code_dir / "Data" / "tile16_pins.json") << R"({
+    "tile16": {
+      "502": {"def": "0000000000000000", "policy": "block", "users": ["reveal_slot"]}
+    }
+  })";
+  std::ofstream(code_dir / "Data" / "overlay_tile16_pins.json") << R"({
+    "tile16": {
+      "695": {"def": "0000000000000000", "users": ["ov_bridge"]}
+    }
+  })";
+
+  // 1. overworld-tile16-stats --usage=unused excludes 0x501 (overlay stream)
+  //    and 0x502 (auto-discovered pin) by default, unless --pinned=include.
+  handlers::OverworldTile16StatsCommandHandler stats_handler;
+  std::string stats_out;
+  ASSERT_TRUE(
+      stats_handler
+          .Run({"--world=dw", "--usage=unused", "--limit=0", "--sort=id",
+                "--asm-root=" + code_dir.string(), "--json"},
+               &rom, &stats_out)
+          .ok())
+      << stats_out;
+  const auto stats_doc = nlohmann::json::parse(stats_out, nullptr, false);
+  ASSERT_FALSE(stats_doc.is_discarded());
+  auto contains_tile = [](const nlohmann::json& doc, const std::string& hex) {
+    for (const auto& row : doc["tiles"]) {
+      if (row["tile16"] == hex)
+        return true;
+    }
+    return false;
+  };
+  EXPECT_FALSE(contains_tile(stats_doc, "0x501"));
+  EXPECT_FALSE(contains_tile(stats_doc, "0x502"));
+  EXPECT_TRUE(contains_tile(stats_doc, "0x503"));
+
+  stats_out.clear();
+  ASSERT_TRUE(
+      stats_handler
+          .Run({"--world=dw", "--usage=unused", "--pinned=include", "--limit=0",
+                "--sort=id", "--asm-root=" + code_dir.string(), "--json"},
+               &rom, &stats_out)
+          .ok())
+      << stats_out;
+  const auto incl_doc = nlohmann::json::parse(stats_out, nullptr, false);
+  ASSERT_FALSE(incl_doc.is_discarded());
+  EXPECT_TRUE(contains_tile(incl_doc, "0x501"));
+  EXPECT_TRUE(contains_tile(incl_doc, "0x502"));
+
+  // 2. overworld-tile16-swap refuses remap, relocate, and swap-both on
+  //    overlay-referenced (0x501) or auto-pinned (0x695) IDs without
+  //    --allow-pinned, and permits them when --allow-pinned is passed.
+  handlers::OverworldTile16SwapCommandHandler swap_handler;
+  for (const char* mode : {"remap", "relocate", "swap-both"}) {
+    std::string out;
+    const auto ov_refused = swap_handler.Run(
+        {"--tile-a=0x501", "--tile-b=0x503", std::string("--mode=") + mode,
+         "--scope=world", "--world=dw", "--json"},
+        &rom, &out);
+    EXPECT_TRUE(absl::IsFailedPrecondition(ov_refused))
+        << "mode=" << mode << " status=" << ov_refused << "\n"
+        << out;
+
+    out.clear();
+    const auto pin_refused = swap_handler.Run(
+        {"--tile-a=0x695", "--tile-b=0x503", std::string("--mode=") + mode,
+         "--scope=world", "--world=dw", "--asm-root=" + code_dir.string(),
+         "--json"},
+        &rom, &out);
+    EXPECT_TRUE(absl::IsFailedPrecondition(pin_refused))
+        << "mode=" << mode << " status=" << pin_refused << "\n"
+        << out;
+  }
+
+  std::string allowed_out;
+  const auto allowed_status = swap_handler.Run(
+      {"--tile-a=0x695", "--tile-b=0x503", "--mode=relocate", "--scope=world",
+       "--world=dw", "--asm-root=" + code_dir.string(), "--allow-pinned",
+       "--json"},
+      &rom, &allowed_out);
+  EXPECT_TRUE(allowed_status.ok()) << allowed_status << "\n" << allowed_out;
+
+  std::filesystem::remove_all(code_dir);
+}
+
 }  // namespace
 }  // namespace yaze::cli
