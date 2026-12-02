@@ -22,8 +22,9 @@ class OverworldTileCatalogCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "overworld-tile-catalog [--map <hex>] [--world <0|1|2>] "
            "[--sheet <hex>] [--tile8 <id>] [--tile16 <hex>] [--tile32 <hex>] "
-           "[--presets <path.json>] [--asm-root <dir>] [--unused-only] "
-           "[--top <N>] [--format <json|text>]";
+           "[--presets <path.json>] [--project <path>] [--asm-root <dir>] "
+           "[--pins <pins.json>] [--unused-only] [--top <N>] "
+           "[--format <json|text>]";
   }
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
     return absl::OkStatus();

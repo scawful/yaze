@@ -4393,27 +4393,28 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
         "--manifest is required for dungeon-place-door");
   }
 
-  ExpandedCliCatalog expanded_catalog;
-  ASSIGN_OR_RETURN(
-      expanded_catalog,
-      LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
-                             *parser.GetString("manifest")));
-
   // A hex type below 0x80 is a vanilla door; everything else must resolve to a
-  // compiled OOSD entry (slug or 0x80..0xFE).
+  // compiled OOSD entry (slug or 0x80..0xFE). Only load the compiled OOSO/OOSD
+  // catalog when placing an expanded door so vanilla doors work on unbuilt edit
+  // ROMs that lack compiled OOSO/OOSD tables.
   int type = 0;
   const bool type_is_hex = ParseHexString(type_text, &type);
   const bool expanded = !type_is_hex || (type >= zelda3::kMinExpandedDoorType &&
                                          type <= zelda3::kMaxExpandedDoorType);
+  std::optional<ExpandedCliCatalog> expanded_catalog;
   const zelda3::ExpandedDoorDef* expanded_def = nullptr;
   if (expanded) {
-    uint8_t resolved = 0;
     ASSIGN_OR_RETURN(
-        resolved, ResolveExpandedDoorType(expanded_catalog.catalog, type_text));
+        expanded_catalog,
+        LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
+                               *parser.GetString("manifest")));
+    uint8_t resolved = 0;
+    ASSIGN_OR_RETURN(resolved, ResolveExpandedDoorType(
+                                   expanded_catalog->catalog, type_text));
     type = resolved;
-    expanded_def = expanded_catalog.catalog.FindDoor(resolved);
+    expanded_def = expanded_catalog->catalog.FindDoor(resolved);
     RETURN_IF_ERROR(
-        expanded_catalog.catalog.ValidateDoorFace(resolved, direction));
+        expanded_catalog->catalog.ValidateDoorFace(resolved, direction));
   } else {
     RETURN_IF_ERROR(ValidateDoorType(type, "type"));
   }

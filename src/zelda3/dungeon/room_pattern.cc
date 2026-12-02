@@ -229,8 +229,17 @@ absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
   }
   if (peer < 0 || peer >= ResolveRoomCount(rom))
     return absl::OkStatus();
-  ASSIGN_OR_RETURN(auto neighbor, InspectDungeonObjectStream(rom, peer));
-  const int peer_layout = (neighbor.encoded_stream.at(1) >> 2) & 7;
+  auto neighbor = InspectDungeonObjectStream(rom, peer);
+  if (!neighbor.ok()) {
+    // Compiled runtime dispatchers select streams from live game state, so
+    // peer layout inspection cannot choose one stream without a runtime state.
+    if (absl::IsFailedPrecondition(neighbor.status()) &&
+        HasCompiledRoomObjectHook(rom.vector())) {
+      return absl::OkStatus();
+    }
+    return neighbor.status();
+  }
+  const int peer_layout = (neighbor->encoded_stream.at(1) >> 2) & 7;
   ASSIGN_OR_RETURN(auto other, ReadFixedLayoutShape(rom, peer_layout));
   auto status = other.Check(peer, footprint((slot + 6) % 12, opposite), true);
   if (!status.ok())

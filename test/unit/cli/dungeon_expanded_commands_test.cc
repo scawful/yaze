@@ -34,6 +34,7 @@
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/room_pattern.h"
 
 namespace yaze::cli {
 namespace {
@@ -751,6 +752,104 @@ TEST_F(ExpandedCommandsTest, PlaceDoorRefusesDuplicatesAndUncompiledTypes) {
       handler
           .Run({room, "--dir=north", "--pos=3", "--type=0x80"}, &rom_, &output)
           .ok());
+}
+
+TEST_F(ExpandedCommandsTest,
+       PlaceDoorPlacesVanillaDoorOnUnbuiltRomWithoutOoso) {
+  // Unbuilt/live edit ROMs lack ASM-emitted OOSO/OOSD tables even when the
+  // manifest declares expanded_objects. Vanilla doors must still place cleanly.
+  Load({}, {}, /*with_tables=*/false);
+  WriteRomFile(rom_, rom_file_.path);
+  rom_.set_filename(rom_file_.path.string());
+  rom_.set_dirty(false);
+
+  Json manifest_json = Json::parse(CowManifestJson());
+  manifest_json["expanded_objects"] = {
+      {"schema_version", 1},
+      {"header_magic", "OOSO"},
+      {"header_snes", "0x739000"},
+      {"opcode", "0xF7"},
+      {"catalog_path", "Data/dungeons/expanded_objects.json"},
+      {"catalog_sha256",
+       "0000000000000000000000000000000000000000000000000000000000000000"},
+  };
+  manifest_json["expanded_doors"] = {
+      {"schema_version", 1},
+      {"header_magic", "OOSD"},
+      {"header_snes", "0x73D000"},
+      {"catalog_path", "Data/dungeons/expanded_doors.json"},
+      {"catalog_sha256",
+       "0000000000000000000000000000000000000000000000000000000000000000"},
+  };
+  WriteTextFile(manifest_file_.path, manifest_json.dump(2));
+
+  handlers::DungeonPlaceDoorCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x38", "--dir=west", "--pos=0", "--type=0x00",
+                   ManifestArg(), "--write", "--format=json"},
+                  &rom_, &output);
+  ASSERT_TRUE(status.ok()) << status << output;
+  const Json placed = Json::parse(output).at("Place Door");
+  EXPECT_EQ(placed.at("is_expanded_door"), false);
+  EXPECT_EQ(placed.at("door_byte1"), "0x02");
+  EXPECT_EQ(placed.at("door_byte2"), "0x00");
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(rom_file_.path.string()).ok());
+  const zelda3::Room room38 = zelda3::LoadRoomFromRom(&reopened, 0x38);
+  ASSERT_EQ(room38.GetDoors().size(), 1u);
+  EXPECT_EQ(room38.GetDoors()[0].direction, zelda3::DoorDirection::West);
+  EXPECT_EQ(room38.GetDoors()[0].position, 0);
+
+  // Expanded door types still fail on an unbuilt ROM lacking OOSD/OOSO.
+  output.clear();
+  EXPECT_FALSE(handler
+                   .Run({"--room=0x38", "--dir=north", "--pos=1", "--type=0x80",
+                         ManifestArg(), "--format=json"},
+                        &rom_, &output)
+                   .ok());
+}
+
+TEST_F(ExpandedCommandsTest,
+       PlaceDoorOnCompiledD4HookDoesNotFailOnWaterStatePeer) {
+  // Built ROMs with D4Water_SelectObjects dispatching $25/$26/$37 must not fail
+  // CheckDoorLayout for room $38 west with "explicit runtime water state";
+  // CheckDoorLayout succeeds and authoring writes fail cleanly as read-only.
+  auto bytes = BuildRomBytes({}, {}, /*with_tables=*/true);
+  WriteBytes(
+      bytes, 0x8745,
+      {0x22, 0x00, 0x80, 0x50, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA});
+  WriteBytes(bytes, 0x280000,
+             {0xAF, 0xA0, 0x00, 0x7E, 0xC9, 0x25, 0x00, 0xF0, 0x17, 0xC9, 0x26,
+              0x00, 0xF0, 0x3A, 0xC9, 0x37, 0x00, 0xF0, 0x59, 0xBF, 0x01, 0x80,
+              0x1F, 0x85, 0xB8, 0xBF, 0x00, 0x80, 0x1F, 0x85, 0xB7, 0x6B});
+  const uint32_t table_snes = PcToSnes(kObjectPointerTablePc);
+  WriteLong24(bytes, 0x280014, table_snes + 1);
+  WriteLong24(bytes, 0x28001A, table_snes);
+
+  ASSERT_TRUE(rom_.LoadFromData(bytes).ok());
+  WriteRomFile(rom_, rom_file_.path);
+  rom_.set_filename(rom_file_.path.string());
+  rom_.set_dirty(false);
+  WriteTextFile(manifest_file_.path, CowManifestJson());
+
+  EXPECT_TRUE(zelda3::CheckDoorLayout(rom_, 0x38, 0,
+                                      zelda3::DoorDirection::West, 0,
+                                      zelda3::DoorType::NormalDoor)
+                  .ok());
+
+  handlers::DungeonPlaceDoorCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x38", "--dir=west", "--pos=0", "--type=0x00",
+                   ManifestArg(), "--format=json"},
+                  &rom_, &output);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("read-only inspection inputs"));
+  EXPECT_EQ(std::string(status.message()).find("explicit runtime water state"),
+            std::string::npos);
 }
 
 // --- object plans -------------------------------------------------------------
