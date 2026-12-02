@@ -554,6 +554,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_render_commands_test.cc
     unit/cli/annotation_commands_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc
+    unit/cli/dungeon_door_stamp_audit_commands_test.cc
     unit/cli/dungeon_edit_commands_test.cc
     unit/cli/dungeon_track_collision_commands_test.cc
     unit/cli/editor_completion_command_handlers_test.cc
@@ -1087,7 +1088,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/graphics_kit_index_test.cc
     unit/core/custom_gfx_wall_kit_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
-    unit/cli/dungeon_wall_profile_commands_test.cc)
+    unit/cli/dungeon_wall_profile_commands_test.cc
+    unit/cli/dungeon_door_stamp_audit_commands_test.cc)
 
   # Room graphics, palette overrides, tile-pattern overlay and object drawing.
   yaze_add_focused_test_target(yaze_test_focus_room_render

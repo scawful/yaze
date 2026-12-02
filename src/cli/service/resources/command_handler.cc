@@ -376,6 +376,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
     if (RequiresLabels()) {
       RETURN_IF_ERROR(context.EnsureLabelsLoaded(rom));
     }
+  } else if (rom_context != nullptr && rom_context->is_loaded()) {
+    rom = rom_context;
   }
 
   // 8. Begin output formatting
