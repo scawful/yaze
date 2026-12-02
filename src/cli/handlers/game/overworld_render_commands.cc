@@ -44,6 +44,12 @@ namespace yaze {
 namespace cli {
 namespace handlers {
 
+absl::Status LoadNativeSourceGameData(Rom& rom,
+                                      const project::YazeProject* project,
+                                      zelda3::GameData& game_data) {
+  return app::service::LoadProjectRenderGameData(rom, project, game_data);
+}
+
 namespace {
 
 namespace ow = app::service::OverworldOverlay;
