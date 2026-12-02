@@ -231,6 +231,11 @@ cmd_upgrade() {
   {
     echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "source_bin=$resolved_src"
+    if [[ "$src" == "$HOME/.local/yaze/daily/current/z3ed" ]]; then
+      echo "gateway_follow=daily"
+    else
+      echo "gateway_follow=pinned"
+    fi
     echo "z3ed_sha256=$sha"
   } >> "$stage/BUILD_INFO.txt"
   # Keep the previous complete deployment for recovery. All copies are ready
@@ -273,13 +278,20 @@ sys.exit(0 if h.get("git_sha") and info["commit"].startswith(h["git_sha"]) and
 cmd_sync_daily() {
   local release="$HOME/.local/yaze/daily/current" info="$GATEWAY_DIR/BUILD_INFO.txt"
   # An independently installed or unconfigured gateway has its own lifecycle.
-  [[ -f "$info" ]] && grep -qx 'channel=daily' "$info" || return 0
+  [[ -f "$info" && "$YAZE_GATEWAY_BIN" == "$GATEWAY_DIR/z3ed" ]] || return 0
+  if ! grep -qx 'gateway_follow=daily' "$info"; then
+    # Adopt older installs only when their source explicitly followed current.
+    grep -q '^gateway_follow=' "$info" && return 0
+    grep -Fxq "source_bin=$release/z3ed" "$info" || return 0
+  fi
+  [[ -d "$release/assets" ]] || { echo "Daily release assets are missing" >&2; return 1; }
   local mode=stage
   if is_loaded; then mode=restart; fi
   local expected
   expected=$(sed -n 's/^cli_sha256=//p' "$release/BUILD_INFO.txt")
   if [[ -f "$GATEWAY_DIR/z3ed" && -n "$expected" &&
         "$(shasum -a 256 "$GATEWAY_DIR/z3ed" | awk '{print $1}')" == "$expected" ]] &&
+     [[ -d "$GATEWAY_DIR/assets" ]] && diff -qr "$release/assets" "$GATEWAY_DIR/assets" >/dev/null &&
      { [[ "$mode" == stage ]] || daily_is_serving "$release"; }; then
     return 0
   fi
