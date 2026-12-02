@@ -9,6 +9,8 @@
 #include "absl/status/statusor.h"
 
 // Forward declarations to avoid exposing httplib headers everywhere
+#include "zelda3/overworld/graphics_preview.h"
+
 namespace httplib {
 struct Request;
 struct Response;
@@ -113,8 +115,10 @@ void HandleRenderDungeonMetadata(
 
 // Render an overworld area to PNG image.
 // GET /api/v1/render/overworld?screen=<id>[&overlays=...][&scale=<f>][&phase=<-1|0..2>]
-void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
-                           yaze::app::service::RenderService* render_service);
+void HandleRenderOverworld(
+    const httplib::Request& req, httplib::Response& res,
+    yaze::app::service::RenderService* render_service,
+    const yaze::zelda3::OverworldGraphicsPreview* preview = nullptr);
 
 // Render a 128x32 SNES GFX sheet to PNG image.
 // GET /api/v1/render/sheet?id=<id>

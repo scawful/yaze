@@ -21,6 +21,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "app/gfx/types/snes_palette_layout.h"
+#include "app/service/project_render_data.h"
 #include "app/service/render_service.h"
 #include "cli/util/hex_util.h"
 #include "core/gfx_sheet_policy_adapter.h"
@@ -450,34 +451,6 @@ nlohmann::json BuildNativeSourceGraphicsProvenance(
           {"sheets", std::move(sheets)}};
 }
 
-absl::Status LoadNativeSourceGameData(Rom& rom,
-                                      const project::YazeProject* project,
-                                      zelda3::GameData& game_data) {
-  zelda3::LoadOptions options;
-  options.expand_rom = false;
-  if (project) {
-    ASSIGN_OR_RETURN(
-        options.overworld_palette_layout,
-        gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
-            project->rom_address_overrides, rom.size()));
-  }
-  // The project's graphics layout and source, resolved as the editor's ROM
-  // load does, including its ROM identity and source binding checks.
-  if (project &&
-      (project->hack_manifest.graphics_sheet_layout().pointer_layout ||
-       core::GfxSheetSource::Selected(*project))) {
-    ASSIGN_OR_RETURN(auto sheet_layout,
-                     core::ResolveGfxSheetLayout(rom, *project));
-    if (sheet_layout.explicit_layout)
-      options.gfx_sheet_layout = std::move(sheet_layout);
-    if (core::GfxSheetSource::Selected(*project)) {
-      ASSIGN_OR_RETURN(options.gfx_sheet_source,
-                       core::GfxSheetSource::Load(*project));
-    }
-  }
-  return zelda3::LoadGameData(rom, game_data, options);
-}
-
 absl::Status CheckNativeResolvedSheets(const zelda3::OverworldMap& resolved,
                                        const zelda3::GameData& game_data,
                                        int map_id, int state) {
@@ -634,7 +607,8 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
   ScopedLyraRomAddresses addresses(overrides);
   auto game_data_owner = std::make_unique<zelda3::GameData>();
   auto& game_data = *game_data_owner;
-  RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, effective_project, game_data));
+  RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
+      *rom, effective_project, game_data));
   zelda3::Overworld world(rom, &game_data);
   RETURN_IF_ERROR(world.Load(rom));
   ASSIGN_OR_RETURN(const auto snapshot, world.CaptureNativeAreaSnapshot());
@@ -1231,7 +1205,8 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   // maps, so page413/per-map words resolve against real sheet pixels.
   auto game_data_owner = std::make_unique<zelda3::GameData>();
   auto& game_data = *game_data_owner;
-  RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, effective_project, game_data));
+  RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(
+      *rom, effective_project, game_data));
 
   app::service::RenderService render_service(rom, &game_data);
   ASSIGN_OR_RETURN(auto result, render_service.RenderOverworldArea(req));

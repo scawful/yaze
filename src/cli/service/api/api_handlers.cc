@@ -615,6 +615,12 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   }
 
   yaze::app::service::RenderRequest render_req;
+  if (req.has_param("graphics_entrance")) {
+    int entrance = 0;
+    if (!ParseIntQueryParam(req, res, "graphics_entrance", entrance))
+      return;
+    render_req.graphics_entrance_id = entrance;
+  }
   render_req.room_id = room_id;
   render_req.overlay_flags = overlay_flags;
   render_req.scale = scale;
@@ -648,8 +654,10 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   res.set_header("X-Room-Height", std::to_string(result.height));
 }
 
-void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
-                           yaze::app::service::RenderService* render_service) {
+void HandleRenderOverworld(
+    const httplib::Request& req, httplib::Response& res,
+    yaze::app::service::RenderService* render_service,
+    const yaze::zelda3::OverworldGraphicsPreview* preview) {
   ApplyCorsHeaders(res);
 
   if (!render_service) {
@@ -723,6 +731,8 @@ void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
   }
 
   yaze::app::service::OverworldRenderRequest ow_req;
+  if (preview)
+    ow_req.graphics_preview = *preview;
   ow_req.screen_id = screen_id;
   ow_req.overlay_flags = overlay_flags;
   ow_req.phase = phase;

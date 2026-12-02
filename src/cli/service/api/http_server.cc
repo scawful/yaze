@@ -12,8 +12,11 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "app/service/project_render_data.h"
 #include "app/service/render_service.h"
 #include "cli/service/api/api_handlers.h"
+#include "core/overworld_graphics_preview.h"
+#include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "util/build_identity.h"
 #include "util/log.h"
@@ -59,6 +62,8 @@ struct HttpServer::WatchedRomSnapshot {
   std::unique_ptr<app::service::RenderService> render_service;
   std::string title;
   std::string sha1;
+  zelda3::OverworldGraphicsPreview preview;
+  std::filesystem::file_time_type project_mtime{};
   std::string mtime_iso;
   std::filesystem::file_time_type disk_mtime{};
   std::uintmax_t disk_size = 0;
@@ -146,7 +151,18 @@ absl::Status HttpServer::RefreshWatchedRom() {
         "Watched ROM size failed (%s): %s", watched_rom_path_, ec.message()));
   }
 
-  if (watched_snapshot_ && watched_snapshot_->has_disk_stat &&
+  const auto project_path =
+      project_path_source_ ? project_path_source_() : std::string();
+  std::filesystem::file_time_type project_mtime{};
+  if (!project_path.empty()) {
+    project_mtime = std::filesystem::last_write_time(project_path, ec);
+    if (ec) {
+      watched_stale_ = true;
+      return absl::NotFoundError("Cannot read watched project " + project_path);
+    }
+  }
+  if (watched_snapshot_ && watched_snapshot_->project_mtime == project_mtime &&
+      watched_snapshot_->has_disk_stat &&
       watched_snapshot_->disk_mtime == ftime &&
       watched_snapshot_->disk_size == fsize && !watched_stale_) {
     return absl::OkStatus();
@@ -164,13 +180,25 @@ absl::Status HttpServer::RefreshWatchedRom() {
       ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
 
   auto game_data = std::make_unique<zelda3::GameData>();
-  status = zelda3::LoadGameData(*rom, *game_data);
-  if (!status.ok()) {
-    watched_stale_ = true;
-    return status;
+  auto next = std::make_shared<WatchedRomSnapshot>();
+  next->project_mtime = project_mtime;
+  watched_stale_ = true;
+  if (!project_path.empty()) {
+    project::YazeProject project;
+    RETURN_IF_ERROR(project.Open(project_path));
+    rom::AdmitProjectExperimentalPageTile16(project, rom.get());
+    RETURN_IF_ERROR(
+        app::service::LoadProjectRenderGameData(*rom, &project, *game_data));
+    if (!project.overworld_graphics_preview.empty()) {
+      ASSIGN_OR_RETURN(
+          next->preview,
+          core::LoadOverworldGraphicsPreview(
+              project.GetAbsolutePath(project.overworld_graphics_preview)));
+    }
+  } else {
+    RETURN_IF_ERROR(zelda3::LoadGameData(*rom, *game_data));
   }
 
-  auto next = std::make_shared<WatchedRomSnapshot>();
   next->title = rom->title();
   next->sha1 = loaded_sha1;
   next->mtime_iso = FormatFileTimeIso(ftime);
@@ -200,7 +228,7 @@ std::shared_ptr<HttpServer::WatchedRomSnapshot>
 HttpServer::AcquireWatchedSnapshot() {
   (void)RefreshWatchedRom();
   std::lock_guard<std::mutex> lock(watched_rom_mutex_);
-  return watched_snapshot_;
+  return watched_stale_ ? nullptr : watched_snapshot_;
 }
 
 HttpServer::RomInfo HttpServer::ReadRomInfoSafe() {
@@ -558,7 +586,8 @@ void HttpServer::RegisterRoutes() {
       "/api/v1/render/overworld",
       [this, run_ui](const httplib::Request& req, httplib::Response& res) {
         if (auto snap = AcquireWatchedSnapshot()) {
-          HandleRenderOverworld(req, res, snap->render_service.get());
+          HandleRenderOverworld(req, res, snap->render_service.get(),
+                                &snap->preview);
           return;
         }
         (void)run_ui(
