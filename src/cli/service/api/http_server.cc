@@ -207,7 +207,11 @@ absl::Status HttpServer::RefreshWatchedRom() {
       return absl::FailedPreconditionError(
           "Watched ROM differs from its project expected_hash");
     }
-    rom::AdmitProjectExperimentalPageTile16(project, rom.get());
+    if (rom::EnvRequestsExperimentalPageTile16()) {
+      rom->EnableExperimentalPageTile16();
+    } else {
+      rom::AdmitProjectExperimentalPageTile16(project, rom.get());
+    }
     RETURN_IF_ERROR(
         app::service::LoadProjectRenderGameData(*rom, &project, *game_data));
     if (!project.overworld_graphics_preview.empty()) {
