@@ -25,7 +25,10 @@ inline constexpr uint8_t kWalkOpen = 1;
 inline constexpr uint8_t kWalkBush = 2;
 
 // One 4-connected walkable component. Edge ranges are in tile16 units along
-// the area edge ({-1,-1} when the component does not touch that edge).
+// the area edge ({-1,-1} when the component does not touch that edge), and
+// `edge_runs_tile8` preserves every disjoint inclusive contact run in
+// parent-area-local tile8 units (x on N/S, y on W/E; corners count on both
+// applicable sides).
 struct WalkComponent {
   int id = 0;
   int cells = 0;
@@ -36,6 +39,7 @@ struct WalkComponent {
   // Order: north, south, west, east.
   std::array<std::array<int, 2>, 4> edge_tile16{
       {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}}};
+  std::array<std::vector<std::array<int, 2>>, 4> edge_runs_tile8{};
 };
 
 struct WalkFloodResult {

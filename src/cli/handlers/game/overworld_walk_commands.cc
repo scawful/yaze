@@ -33,6 +33,35 @@
 namespace yaze {
 namespace cli {
 
+namespace {
+
+template <typename CoordFn>
+void CollectSideTile8Runs(const std::vector<int>& labels, int width, int edge,
+                          int count, CoordFn coord_fn,
+                          std::vector<WalkComponent>* components) {
+  int prev_label = -1;
+  int run_start = 0;
+  for (int pos = 0; pos < count; ++pos) {
+    const auto [x, y] = coord_fn(pos);
+    const int label = labels[static_cast<size_t>(y) * width + x];
+    if (label == prev_label) {
+      continue;
+    }
+    if (prev_label >= 0) {
+      (*components)[prev_label].edge_runs_tile8[edge].push_back(
+          {run_start, pos - 1});
+    }
+    prev_label = label;
+    run_start = pos;
+  }
+  if (prev_label >= 0) {
+    (*components)[prev_label].edge_runs_tile8[edge].push_back(
+        {run_start, count - 1});
+  }
+}
+
+}  // namespace
+
 WalkFloodResult FloodWalkComponents(const WalkGrid& grid, bool allow_bush) {
   WalkFloodResult result;
   const int w = grid.width;
@@ -90,6 +119,24 @@ WalkFloodResult FloodWalkComponents(const WalkGrid& grid, bool allow_bush) {
       }
       result.components.push_back(comp);
     }
+  }
+  if (w > 0 && h > 0) {
+    // Border scans run in coordinate order so every run is sorted, disjoint,
+    // and inclusive, with corner cells recorded on both intersecting sides.
+    CollectSideTile8Runs(
+        result.labels, w, /*edge=*/0, w,
+        [](int x) { return std::pair<int, int>{x, 0}; }, &result.components);
+    CollectSideTile8Runs(
+        result.labels, w, /*edge=*/1, w,
+        [h](int x) { return std::pair<int, int>{x, h - 1}; },
+        &result.components);
+    CollectSideTile8Runs(
+        result.labels, w, /*edge=*/2, h,
+        [](int y) { return std::pair<int, int>{0, y}; }, &result.components);
+    CollectSideTile8Runs(
+        result.labels, w, /*edge=*/3, h,
+        [w](int y) { return std::pair<int, int>{w - 1, y}; },
+        &result.components);
   }
   return result;
 }
@@ -582,6 +629,16 @@ absl::Status OverworldWalkCommandHandler::ExecuteWithContext(
                                              comp.edge_tile16[e][1]));
     }
     formatter.EndArray();
+    formatter.BeginObject("edge_runs_tile8");
+    for (size_t e = 0; e < 4; ++e) {
+      formatter.BeginArray(kEdgeNames[e]);
+      for (const auto& run : comp.edge_runs_tile8[e]) {
+        formatter.AddRawJsonArrayItem(
+            absl::StrFormat("[%d,%d]", run[0], run[1]));
+      }
+      formatter.EndArray();
+    }
+    formatter.EndObject();
     formatter.EndObject();
   }
   formatter.EndArray();

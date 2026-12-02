@@ -852,6 +852,51 @@ TEST_F(ExpandedCommandsTest,
             std::string::npos);
 }
 
+TEST_F(ExpandedCommandsTest,
+       PlaceDoorStillFailsOnNonWaterStatePeerFailedPrecondition) {
+  // Compiled D4 hook only tolerates the peer "explicit runtime water state"
+  // precondition; malformed/corrupt peer pointers must still fail loudly.
+  auto bytes = BuildRomBytes({}, {}, /*with_tables=*/true);
+  WriteBytes(
+      bytes, 0x8745,
+      {0x22, 0x00, 0x80, 0x50, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA});
+  WriteBytes(bytes, 0x280000,
+             {0xAF, 0xA0, 0x00, 0x7E, 0xC9, 0x25, 0x00, 0xF0, 0x17, 0xC9, 0x26,
+              0x00, 0xF0, 0x3A, 0xC9, 0x37, 0x00, 0xF0, 0x59, 0xBF, 0x01, 0x80,
+              0x1F, 0x85, 0xB8, 0xBF, 0x00, 0x80, 0x1F, 0x85, 0xB7, 0x6B});
+  const uint32_t table_snes = PcToSnes(kObjectPointerTablePc);
+  WriteLong24(bytes, 0x280014, table_snes + 1);
+  WriteLong24(bytes, 0x28001A, table_snes);
+  // Corrupt non-water-state peer room 0x35 (west peer of 0x36) so its object
+  // pointer points inside the pointer table itself -> FailedPrecondition.
+  WriteLong24(bytes, kObjectPointerTablePc + 0x35 * 3, table_snes);
+
+  ASSERT_TRUE(rom_.LoadFromData(bytes).ok());
+  WriteRomFile(rom_, rom_file_.path);
+  rom_.set_filename(rom_file_.path.string());
+  rom_.set_dirty(false);
+  WriteTextFile(manifest_file_.path, CowManifestJson());
+
+  const absl::Status layout_status =
+      zelda3::CheckDoorLayout(rom_, 0x36, 0, zelda3::DoorDirection::West, 0,
+                              zelda3::DoorType::NormalDoor);
+  EXPECT_EQ(layout_status.code(), absl::StatusCode::kFailedPrecondition)
+      << layout_status;
+  EXPECT_THAT(std::string(layout_status.message()),
+              HasSubstr("resolves inside a pointer table"));
+
+  handlers::DungeonPlaceDoorCommandHandler handler;
+  std::string output;
+  const absl::Status cli_status =
+      handler.Run({"--room=0x36", "--dir=west", "--pos=0", "--type=0x00",
+                   ManifestArg(), "--format=json"},
+                  &rom_, &output);
+  EXPECT_EQ(cli_status.code(), absl::StatusCode::kFailedPrecondition)
+      << cli_status;
+  EXPECT_THAT(std::string(cli_status.message()),
+              HasSubstr("resolves inside a pointer table"));
+}
+
 // --- object plans -------------------------------------------------------------
 
 TEST_F(ExpandedCommandsTest,

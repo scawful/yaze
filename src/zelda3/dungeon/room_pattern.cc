@@ -8,6 +8,7 @@
 #include <string_view>
 #include <tuple>
 
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
@@ -234,7 +235,9 @@ absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
     // Compiled runtime dispatchers select streams from live game state, so
     // peer layout inspection cannot choose one stream without a runtime state.
     if (absl::IsFailedPrecondition(neighbor.status()) &&
-        HasCompiledRoomObjectHook(rom.vector())) {
+        HasCompiledRoomObjectHook(rom.vector()) &&
+        absl::StrContains(neighbor.status().message(),
+                          "explicit runtime water state")) {
       return absl::OkStatus();
     }
     return neighbor.status();
