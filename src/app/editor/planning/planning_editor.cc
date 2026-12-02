@@ -586,7 +586,24 @@ void PlanningEditor::DrawNoPlan() {
   }
 }
 
-void PlanningEditor::DrawWorkflowPanelsPopup() {
+void PlanningEditor::DrawPlanningNavigation() {
+  struct Destination {
+    const char* label;
+    const char* id;
+  };
+  for (const auto& destination : {Destination{"Overview", "planning.overview"},
+                                  Destination{"Route", "planning.route"},
+                                  Destination{"Queue", "planning.ops"}}) {
+    SameLineIfFits(ButtonWidth(destination.label));
+    if (CompactButton(destination.label)) {
+      OpenAgentWindow(destination.id);
+    }
+  }
+
+  SameLineIfFits(ButtonWidth("Tools"));
+  if (CompactButton("Tools")) {
+    ImGui::OpenPopup("##planning_panels_popup");
+  }
   if (!ImGui::BeginPopup("##planning_panels_popup")) {
     return;
   }
@@ -614,26 +631,36 @@ void PlanningEditor::DrawWorkflowPanelsPopup() {
   auto* wm = dependencies_.window_manager;
   if (wm) {
     const size_t sid = wm->GetActiveSessionId();
-    for (const auto& panel : kPanels) {
-      const std::string label =
-          absl::StrFormat("%s %s", panel.icon, panel.label);
-      if (!ImGui::BeginMenu(label.c_str()))
-        continue;
-      if (ImGui::MenuItem(wm->IsWindowOpen(sid, panel.window_id) ? "Focus"
-                                                                 : "Open")) {
-        if (std::string_view(panel.window_id) == "graphics.sheet_browser_v2") {
-          RequestCatalogTileBrowserFocus({});
+    if (ImGui::BeginTable("##planning_destinations", 2,
+                          ImGuiTableFlags_SizingFixedFit)) {
+      for (const auto& panel : kPanels) {
+        gui::IdScope row(panel.window_id);
+        ImGui::TableNextColumn();
+        const std::string label =
+            absl::StrFormat("%s %s", panel.icon, panel.label);
+        if (ImGui::Selectable(label.c_str())) {
+          if (std::string_view(panel.window_id) ==
+              "graphics.sheet_browser_v2") {
+            RequestCatalogTileBrowserFocus({});
+          }
+          OpenAgentWindow(panel.window_id);
         }
-        OpenAgentWindow(panel.window_id);
-      }
-      if (wm->IsWindowPoppedOut(sid, panel.window_id)) {
-        if (ImGui::MenuItem("Dock in main window")) {
-          wm->DockWindowToMain(sid, panel.window_id);
+        ImGui::TableNextColumn();
+        const bool detached = wm->IsWindowPoppedOut(sid, panel.window_id);
+        if (gui::CenteredIconButton(
+                detached ? ICON_MD_TAB : ICON_MD_OPEN_IN_NEW,
+                ImGui::GetFrameHeight())) {
+          if (detached) {
+            wm->DockWindowToMain(sid, panel.window_id);
+          } else {
+            OpenOrPopOutBoardWindow(panel.window_id, true);
+          }
+          ImGui::CloseCurrentPopup();
         }
-      } else if (ImGui::MenuItem("Pop out")) {
-        OpenOrPopOutBoardWindow(panel.window_id, true);
+        ImGui::SetItemTooltip("%s",
+                              detached ? "Dock in main window" : "Pop out");
       }
-      ImGui::EndMenu();
+      ImGui::EndTable();
     }
   }
   ImGui::EndPopup();
@@ -711,11 +738,7 @@ bool PlanningEditor::DrawPlanHeader(bool show_board_actions) {
     ImGui::SetTooltip("Plan file (click to copy):\n%s", plan_path_.c_str());
   }
 
-  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Windows"));
-  if (CompactButton(ICON_MD_APPS " Windows")) {
-    ImGui::OpenPopup("##planning_panels_popup");
-  }
-  DrawWorkflowPanelsPopup();
+  DrawPlanningNavigation();
 
   if (show_board_actions) {
     SameLineIfFits(ButtonWidth(ICON_MD_TUNE " View"));
@@ -3019,11 +3042,7 @@ void PlanningEditor::DrawOps() {
     custom_gfx_cache_attempted_ = false;
     (void)RefreshOpsSnapshot();
   }
-  SameLineIfFits(ButtonWidth(ICON_MD_APPS " Panels"));
-  if (CompactButton(ICON_MD_APPS " Panels##OpsPanels")) {
-    ImGui::OpenPopup("##planning_panels_popup");
-  }
-  DrawWorkflowPanelsPopup();
+  DrawPlanningNavigation();
 
   SameLineIfFits(ButtonWidth(ICON_MD_TUNE " View"));
   if (CompactButton(ICON_MD_TUNE " View##OpsViewOpts")) {

@@ -18,8 +18,8 @@ class DungeonWorkbenchContentTestPeer {
     params.current_room_id = content.current_room_id_;
     params.split_view_enabled = &content.split_view_enabled_;
     params.compare_room_id = &content.compare_room_id_;
-    params.draw_tools = [&content]() {
-      content.DrawInspectorToolPicker();
+    params.draw_tools = [&content](bool in_overflow) {
+      content.DrawInspectorToolPicker(in_overflow);
     };
     DungeonWorkbenchToolbar::Draw(params);
   }

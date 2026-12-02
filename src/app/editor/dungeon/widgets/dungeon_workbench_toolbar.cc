@@ -718,7 +718,7 @@ bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
     }
   }
   if (!visibility.tools && p.draw_tools) {
-    p.draw_tools();
+    p.draw_tools(/*in_overflow=*/true);
   }
   if (!visibility.save_content && p.draw_save_content &&
       ImGui::BeginMenu(kToolbarSaveContentLabel)) {
@@ -862,7 +862,7 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
       if (drew_right_action) {
         ImGui::SameLine(0.0f, action_gap);
       }
-      p.draw_tools();
+      p.draw_tools(/*in_overflow=*/false);
       drew_right_action = true;
     }
     if (visibility.save_content) {

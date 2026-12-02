@@ -180,7 +180,7 @@ absl::Status LoadPackageFonts() {
     // positions so a saved font_family_index still picks the same face;
     // Karla (the old default) and the code font are appended.
     font_registry.fonts = {
-        FontConfig{INTER_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
+        FontConfig{INTER_REGULAR, 18.0F, {}, {}},
         FontConfig{ROBOTO_MEDIUM, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{COUSINE_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{IBM_PLEX_JP, FONT_SIZE_DEFAULT, {}, {}},

@@ -153,7 +153,7 @@ class PlanningEditor : public Editor {
   absl::Status SyncWithProject();
   absl::Status Reload(bool discard_changes = false);
   bool DrawPlanHeader(bool show_board_actions = true);
-  void DrawWorkflowPanelsPopup();
+  void DrawPlanningNavigation();
   void DrawNoPlan();
   void DrawGoal();
   void DrawMilestones();
