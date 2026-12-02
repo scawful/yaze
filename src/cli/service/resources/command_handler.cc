@@ -13,6 +13,7 @@
 #include "util/rom_hash.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
+ABSL_DECLARE_FLAG(std::string, rom);
 
 namespace yaze {
 
@@ -250,12 +251,15 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
                             GetName() == "dungeon-render" ||
                             GetName() == "sprite-render";
   if (image_render && !config.project_context_path) {
-    // The CLI consumes global --rom before dispatching a preloaded ROM.
+    // Match CommandContext::Initialize, including the top-level --rom flag.
     const auto path = std::filesystem::u8path(
-        config.rom_path.value_or(rom_context ? rom_context->filename() : ""));
-
-    if (path.filename() == "rom" &&
-        path.parent_path().extension() == ".yazeproj") {
+        rom_context && rom_context->is_loaded()
+            ? rom_context->filename()
+            : config.rom_path.value_or(absl::GetFlag(FLAGS_rom)));
+    if (path.filename() == "rom" && std::filesystem::absolute(path)
+                                            .lexically_normal()
+                                            .parent_path()
+                                            .extension() == ".yazeproj") {
       config.project_context_path =
           (path.parent_path() / "project.yaze").string();
     }
