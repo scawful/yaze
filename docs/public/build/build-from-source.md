@@ -87,6 +87,7 @@ For scripts and agent-driven builds, set `YAZE_BUILD_DIR` to an external path (f
 
 | Option | Default | Description |
 |--------|---------|-------------|
+| `YAZE_IMGUI_FREETYPE` | OFF | Use FreeType light hinting for editor text. Requires the FreeType development library. |
 | `YAZE_BUILD_AGENT_UI` | ON with GUI | ImGui chat/agent panels |
 | `YAZE_ENABLE_REMOTE_AUTOMATION` | ON for `*-ai` | gRPC services and automation |
 | `YAZE_ENABLE_AI_RUNTIME` | ON for `*-ai` | Gemini/Ollama/OpenAI/Anthropic AI providers |
