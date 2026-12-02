@@ -87,11 +87,17 @@ if [[ "$build_type" != "RelWithDebInfo" ]]; then
   echo "[promote] Refusing to promote build_type='${build_type:-<empty>}' to $to; only RelWithDebInfo promotes." >&2
   exit 2
 fi
-if [[ "$dirty" == "true" ]]; then
+if [[ "$dirty" != "false" ]]; then
   echo "[promote] Refusing to promote a dirty $from build ($commit)." >&2
   exit 2
 fi
 "$installer" --verify-release "$from_dir" "$commit"
+for pair in "yaze:binary_sha256" "z3ed:cli_sha256"; do
+  if [[ "$(sha256_of "$from_dir/${pair%:*}")" != "$(info_value "$from_dir" "${pair#*:}")" ]]; then
+    echo "[promote] Source ${pair%:*} differs from its release receipt." >&2
+    exit 1
+  fi
+done
 
 to_current="$to_prefix/current"
 prev_commit=""
@@ -104,6 +110,8 @@ verify_promoted() {
   YAZE_EXPECT_CHANNEL="$to" "$installer" --verify-release "$dir" "$commit"
   [[ -s "$dir/CHANGES.txt" ]] || { echo "[promote] Missing CHANGES.txt in $dir" >&2; return 1; }
   [[ "$(info_value "$dir" build_type)" == "RelWithDebInfo" ]] || { echo "[promote] $dir is not RelWithDebInfo" >&2; return 1; }
+  [[ "$(sha256_of "$dir/z3ed")" == "$(info_value "$dir" cli_sha256)" ]] || return 1
+  [[ "$(sha256_of "$dir/yaze")" == "$(info_value "$dir" binary_sha256)" ]] || return 1
   local binary
   for binary in z3ed yaze; do
     if ! "$dir/$binary" --version | grep -Fq "· $to"; then
@@ -129,9 +137,19 @@ link_app() {
   ln -sfn "$link" "$to_prefix/Applications/$name"
 }
 
+sync_consumers() {
+  # Only the local Daily deployment owns this host's gateway. Private
+  # promotions and deliberately pinned gateways have independent lifecycles.
+  if [[ "$to" == daily && "$channel_root" == "$HOME/.local/yaze" ]]; then
+    "$script_dir/dev/yaze-gateway.sh" sync-daily
+  fi
+}
+
 if [[ -d "$to_current" && "$(info_value "$to_current" commit)" == "$commit" &&
       "$(info_value "$to_current" channel)" == "$to" ]] && verify_promoted "$to_current" >/dev/null 2>&1; then
+  "$installer" --qualify-release "$to_current" "$to_prefix"
   link_app
+  sync_consumers
   echo "[promote] $to is already at $commit ($(cd -P "$to_current" && pwd)); verified, nothing to do."
   exit 0
 fi
@@ -147,6 +165,7 @@ if [[ "$rebuild" == 1 ]]; then
   fi
   YAZE_CHANNEL="$to" YAZE_NIGHTLY_PREFIX="$to_prefix" YAZE_NIGHTLY_SOURCE_REPO="$source_repo" "$installer"
   verify_promoted "$to_current"
+  sync_consumers
   echo "[promote] Rebuilt $to at $commit -> $(cd -P "$to_current" && pwd)"
   exit 0
 fi
@@ -198,6 +217,7 @@ PROMOTE_PY
 
 YAZE_CHANNEL="$to" "$installer" --write-changes "$release_dir" "${source_repo:-/nonexistent}" "$prev_commit" "$commit"
 verify_promoted "$release_dir"
+"$installer" --qualify-release "$release_dir" "$to_prefix"
 
 current_tmp="$(mktemp -d "$to_prefix/.activate.XXXXXX")"
 ln -s "$release_dir" "$current_tmp/current"
@@ -210,6 +230,7 @@ rmdir "$current_tmp"
 trap - ERR
 link_app
 verify_promoted "$to_current"
+sync_consumers
 echo "[promote] Promoted $from -> $to at $commit"
 echo "[promote] $to_current -> $release_dir"
 echo "[promote] CHANGES: $release_dir/CHANGES.txt"

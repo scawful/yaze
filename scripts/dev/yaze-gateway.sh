@@ -63,7 +63,7 @@ wait_for_health() {
       return 0
     fi
     sleep 0.5
-    ((i++))
+    i=$((i + 1))
   done
   return 1
 }
@@ -212,44 +212,80 @@ cmd_upgrade() {
   fi
 
   local resolved_src src_dir sha ts
-  resolved_src="$(cd "$(dirname "${src}")" && pwd)/$(basename "${src}")"
+  resolved_src="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$src")"
   src_dir="$(dirname "${resolved_src}")"
 
-  mkdir -p "${GATEWAY_DIR}"
-  if [[ -f "${GATEWAY_DIR}/z3ed" ]]; then
-    cp -f "${GATEWAY_DIR}/z3ed" "${GATEWAY_DIR}/z3ed.prev"
-    chmod 755 "${GATEWAY_DIR}/z3ed.prev"
-  fi
-
-  cp -f "${resolved_src}" "${GATEWAY_DIR}/z3ed.tmp"
-  chmod 755 "${GATEWAY_DIR}/z3ed.tmp"
-  mv -f "${GATEWAY_DIR}/z3ed.tmp" "${GATEWAY_DIR}/z3ed"
-
-  if [[ -d "${src_dir}/assets" ]]; then
-    rm -rf "${GATEWAY_DIR}/assets.tmp"
-    cp -R "${src_dir}/assets" "${GATEWAY_DIR}/assets.tmp"
-    rm -rf "${GATEWAY_DIR}/assets"
-    mv "${GATEWAY_DIR}/assets.tmp" "${GATEWAY_DIR}/assets"
-  fi
-
-  sha="$(shasum -a 256 "${GATEWAY_DIR}/z3ed" | awk '{print $1}')"
-  ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  # z3ed reads channel= from the BUILD_INFO.txt beside it at runtime, so
-  # carry the source release's channel (e.g. daily) into the gateway copy.
-  local channel_line=""
-  if [[ -f "${src_dir}/BUILD_INFO.txt" ]]; then
-    channel_line="$(grep -m1 '^channel=' "${src_dir}/BUILD_INFO.txt" || true)"
+  mkdir -p "$GATEWAY_DIR"
+  local stage item
+  stage=$(mktemp -d "$GATEWAY_DIR/.upgrade.XXXXXX")
+  cp "$resolved_src" "$stage/z3ed"
+  chmod 755 "$stage/z3ed"
+  if [[ -d "$src_dir/assets" ]]; then cp -R "$src_dir/assets" "$stage/assets"; fi
+  sha=$(shasum -a 256 "$stage/z3ed" | awk '{print $1}')
+  if [[ -f "$src_dir/BUILD_INFO.txt" ]]; then
+    local expected
+    expected=$(sed -n 's/^cli_sha256=//p' "$src_dir/BUILD_INFO.txt")
+    [[ -z "$expected" || "$sha" == "$expected" ]] || { echo "Source CLI hash mismatch" >&2; return 1; }
+    cp "$src_dir/BUILD_INFO.txt" "$stage/BUILD_INFO.txt"
   fi
   {
-    echo "updated_at=${ts}"
-    echo "source_bin=${resolved_src}"
-    echo "z3ed_sha256=${sha}"
-    if [[ -n "${channel_line}" ]]; then
-      echo "${channel_line}"
+    echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "source_bin=$resolved_src"
+    echo "z3ed_sha256=$sha"
+  } >> "$stage/BUILD_INFO.txt"
+  # Keep the previous complete deployment for recovery. All copies are ready
+  # before changing the three live entries or signalling launchd.
+  for item in assets BUILD_INFO.txt z3ed; do
+    [[ -e "$stage/$item" ]] || continue
+    if [[ -e "$GATEWAY_DIR/$item" ]]; then
+      if [[ -e "$GATEWAY_DIR/$item.prev" ]]; then
+        mv "$GATEWAY_DIR/$item.prev" "$stage/$item.older"
+      fi
+      mv "$GATEWAY_DIR/$item" "$GATEWAY_DIR/$item.prev"
     fi
-  } > "${GATEWAY_DIR}/BUILD_INFO.txt"
+    mv "$stage/$item" "$GATEWAY_DIR/$item"
+  done
+  if [[ "${2:-restart}" == restart ]] && ! cmd_restart; then
+    for item in assets BUILD_INFO.txt z3ed; do
+      if [[ -e "$GATEWAY_DIR/$item.prev" ]]; then
+        mv "$GATEWAY_DIR/$item" "$stage/$item.failed"
+        mv "$GATEWAY_DIR/$item.prev" "$GATEWAY_DIR/$item"
+      fi
+    done
+    cmd_restart || true
+    echo "Gateway restart failed. Restored previous release; diagnostic files: $stage" >&2
+    return 1
+  fi
+  rm -rf "$stage"
 
-  cmd_restart
+}
+
+daily_is_serving() {
+  local release="$1"
+  curl -fsS --max-time 2 "http://127.0.0.1:${YAZE_GATEWAY_PORT}/api/v1/health" |
+    python3 -c 'import json,sys
+h=json.load(sys.stdin)
+info=dict(line.rstrip().split("=",1) for line in open(sys.argv[1]) if "=" in line)
+sys.exit(0 if h.get("git_sha") and info["commit"].startswith(h["git_sha"]) and
+    h.get("build_channel")=="daily" and h.get("status")=="ok" and not h.get("stale") else 1)' "$release/BUILD_INFO.txt"
+}
+
+cmd_sync_daily() {
+  local release="$HOME/.local/yaze/daily/current" info="$GATEWAY_DIR/BUILD_INFO.txt"
+  # An independently installed or unconfigured gateway has its own lifecycle.
+  [[ -f "$info" ]] && grep -qx 'channel=daily' "$info" || return 0
+  local mode=stage
+  if is_loaded; then mode=restart; fi
+  local expected
+  expected=$(sed -n 's/^cli_sha256=//p' "$release/BUILD_INFO.txt")
+  if [[ -f "$GATEWAY_DIR/z3ed" && -n "$expected" &&
+        "$(shasum -a 256 "$GATEWAY_DIR/z3ed" | awk '{print $1}')" == "$expected" ]] &&
+     { [[ "$mode" == stage ]] || daily_is_serving "$release"; }; then
+    return 0
+  fi
+  cmd_upgrade "$release/z3ed" "$mode"
+  [[ "$mode" == restart ]] || return 0
+  daily_is_serving "$release" || { echo "Gateway has not loaded the promoted Daily release and ROM" >&2; return 1; }
 }
 
 usage() {
@@ -257,6 +293,7 @@ usage() {
 Usage: $(basename "$0") <command> [args]
 
 Commands:
+  sync-daily              Refresh a configured Daily gateway after promotion
   status                  Show launchd state, gateway /api/v1/health, and board proxy status
   start                   Load/start LaunchAgent (${LABEL})
   stop                    Unload LaunchAgent (${LABEL})
@@ -269,6 +306,7 @@ EOF
 }
 
 case "${1:-}" in
+  sync-daily) cmd_sync_daily ;;
   status) cmd_status ;;
   start) cmd_start ;;
   stop) cmd_stop ;;

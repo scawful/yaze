@@ -799,16 +799,27 @@ void HandleRenderSheet(const httplib::Request& req, httplib::Response& res,
   int sheet_id = 0;
   if (!ParseIntQueryParam(req, res, "id", sheet_id))
     return;
-  if (sheet_id < 0 ||
-      sheet_id >= static_cast<int>(yaze::zelda3::kGfxSheetCount)) {
+  if (sheet_id < 0 || sheet_id > 255) {
     res.status = 400;
-    res.set_content(json({{"error", "Sheet id out of range (0-222)"}}).dump(),
+    res.set_content(json({{"error", "Sheet id out of range"}}).dump(),
                     "application/json");
     return;
   }
-
-  auto data_or =
-      yaze::zelda3::ReadGfxSheetData(*rom, static_cast<uint16_t>(sheet_id));
+  std::optional<zelda3::GfxSheetWindowWorld> world;
+  if (req.has_param("world")) {
+    auto parsed =
+        zelda3::ParseGfxSheetWindowWorld(req.get_param_value("world"));
+    if (!parsed.ok()) {
+      res.status = 400;
+      res.set_content(
+          json({{"error", std::string(parsed.status().message())}}).dump(),
+          "application/json");
+      return;
+    }
+    world = *parsed;
+  }
+  auto data_or = zelda3::ReadGfxSheetDataForWorld(
+      *rom, static_cast<uint16_t>(sheet_id), world);
   if (!data_or.ok()) {
     res.status = 500;
     res.set_content(
@@ -830,6 +841,7 @@ void HandleRenderSheet(const httplib::Request& req, httplib::Response& res,
   res.status = 200;
   res.set_content(reinterpret_cast<const char*>(png_or->data()), png_or->size(),
                   "image/png");
+  res.set_header("X-Sheet-Source", "rom");
   res.set_header("X-Sheet-Id", std::to_string(sheet_id));
 }
 

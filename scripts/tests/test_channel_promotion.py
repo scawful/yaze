@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s scripts/tests -v
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -193,11 +194,32 @@ class PromoteChannelTest(unittest.TestCase):
             f"dirty={dirty}\nsource_repo={self.repo}\nbuild_type={build_type}\n"
             "installed_at=2026-01-01T00:00:00Z\n"
         )
+        with (release / "BUILD_INFO.txt").open("a") as info:
+            for name, key in (("z3ed", "cli_sha256"), ("yaze", "binary_sha256")):
+                info.write(f"{key}={hashlib.sha256((release / name).read_bytes()).hexdigest()}\n")
         (release / "manifest.json").write_text(
             json.dumps({"name": "yaze", "git_sha": commit[:9], "build_type": build_type})
         )
         os.symlink(release, self.channels / "dev" / "current")
         return release
+
+    def test_refuses_changed_source_cli_before_activation(self):
+        release = self.make_dev_release()
+        with (release / "z3ed").open("a") as handle:
+            handle.write("# changed after qualification\n")
+        result = self.promote()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.channels / "daily/current").exists())
+
+    def test_refused_pixel_check_preserves_daily(self):
+        self.make_dev_release()
+        prefix = self.channels / "daily"
+        prefix.mkdir()
+        hook = prefix / "verify-render"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertNotEqual(self.promote().returncode, 0)
+        self.assertFalse((prefix / "current").exists())
 
     def promote(self, *args):
         return run([str(PROMOTER), *args], self.env)

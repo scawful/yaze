@@ -65,22 +65,21 @@ disagrees, this page wins; fix the older page or link here.
 
 ## 4. Updating yaze and z3ed (until 1.0)
 
-1. Publish the newest qualified integration to the main Mac app when its
-   checks pass. The integration owner publishes the editor and z3ed built
-   together from the same clean checkout. Swarm owners deliver their candidate
-   SHAs and evidence to that owner.
-2. Run `scripts/dev/yaze-update.sh --stage "$worktree" --bin-dir "$bin_dir"`
-   on the verified native-window pair. When Yaze is closed this updates
-   `/Applications/yaze.app`, Open Oracle, and the PATH z3ed, and leaves Yaze
-   closed. During an active session it stages **Update & Relaunch**. The
-   user's next click controls the restart. A running app needs no agent prompt
-   or background updater.
-3. Check `~/.yaze/bin/yaze-update --status` for the installed and staged builds,
-   the Oracle launcher, and the CLI link. Record the commit and focused checks
-   in the coord task. `scripts/yaze --which` and `scripts/z3ed --which`
-   separately identify the development checkout's binaries.
-4. The updater retains the two newest app rollback copies. Yaze Nightly uses
-   `scripts/install-nightly-local.sh`. Revisit this policy at 1.0.
+1. Build the editor and z3ed together from a clean checkout using
+   `scripts/install-nightly-local.sh` on the Dev channel. On the main Mac, use
+   the shared build lane, warm cache and current cooling budget.
+2. Run `scripts/promote-channel-local.sh --from dev --to daily` after Dev
+   qualification. Local channel fixtures live at `<channel>/verify-render`.
+   Promotion checks the pair, runs the target's pixel fixtures, switches the
+   release and synchronizes the Daily gateway. An open editor adopts the
+   updated release on its next normal launch.
+3. Check `oracle-render status`, `z3ed --version` and the gateway health
+   endpoint. Compare the served PNG with the project-bound CLI. Open Oracle
+   and PATH follow Daily. Open Oracle (Development) follows Dev. Repository
+   `scripts/{yaze,z3ed} --which` selects a checkout build for development.
+4. The separate `scripts/dev/yaze-update.sh --status` reports legacy
+   standalone deployment and historical pins. Preserve those release and
+   rollback copies. Use an explicit pin only to reproduce its evidence.
 
 ## 5. End-user support
 

@@ -37,7 +37,8 @@ inline absl::StatusOr<int> NonnegativeInt(const nlohmann::json& value,
 }
 
 inline absl::StatusOr<zelda3::OverworldGraphicsPreview> LoadVersion2(
-    const nlohmann::json& document, const std::string& filename) {
+    const nlohmann::json& document, const std::string& filename,
+    std::vector<std::filesystem::path>* files) {
   if (!document.at("resources").is_object() ||
       !document.at("profiles").is_object() ||
       !document.at("bindings").is_array()) {
@@ -95,6 +96,8 @@ inline absl::StatusOr<zelda3::OverworldGraphicsPreview> LoadVersion2(
       return absl::DataLossError("Graphics preview resource SHA256 mismatch: " +
                                  id);
     }
+    if (files)
+      files->push_back(path);
     resources.emplace(id, std::move(bytes));
   }
   std::map<std::string, zelda3::AreaGraphicsPreview> profiles;
@@ -180,10 +183,14 @@ inline absl::StatusOr<zelda3::OverworldGraphicsPreview> LoadVersion2(
 // Version1 embeds area transfers. Version2 shares SHA256-checked resources and
 // sliced transfer profiles, then binds each profile to disjoint parent maps.
 inline absl::StatusOr<zelda3::OverworldGraphicsPreview>
-LoadOverworldGraphicsPreview(const std::string& filename) {
+LoadOverworldGraphicsPreview(
+    const std::string& filename,
+    std::vector<std::filesystem::path>* files = nullptr) {
   zelda3::OverworldGraphicsPreview result;
   if (filename.empty())
     return result;
+  if (files)
+    files->push_back(filename);
   std::ifstream input(filename);
   if (!input)
     return absl::NotFoundError("Cannot open graphics preview: " + filename);
@@ -214,7 +221,7 @@ LoadOverworldGraphicsPreview(const std::string& filename) {
     if (!version.ok())
       return version.status();
     if (*version == 2) {
-      return graphics_preview_internal::LoadVersion2(document, filename);
+      return graphics_preview_internal::LoadVersion2(document, filename, files);
     }
     if (*version != 1 || !document.at("areas").is_array()) {
       return absl::InvalidArgumentError("Unsupported graphics preview schema");
@@ -260,6 +267,8 @@ LoadOverworldGraphicsPreview(const std::string& filename) {
           return absl::DataLossError("Cannot read graphics preview asset: " +
                                      path.string());
         }
+        if (files)
+          files->push_back(path);
         auto decoded = zelda3::DecodeGraphicsPreviewTransfer(
             bytes, transfer.at("vram_word_address").get<int>(), base);
         if (!decoded.ok())

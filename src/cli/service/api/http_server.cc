@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -60,6 +61,18 @@ struct HttpServer::WatchedRomSnapshot {
   std::unique_ptr<Rom> rom;
   std::unique_ptr<zelda3::GameData> game_data;
   std::unique_ptr<app::service::RenderService> render_service;
+  std::map<std::filesystem::path, std::filesystem::file_time_type>
+      preview_files;
+
+  bool InputsCurrent() const {
+    for (const auto& [path, time] : preview_files) {
+      std::error_code ec;
+      if (std::filesystem::last_write_time(path, ec) != time || ec)
+        return false;
+    }
+    return !game_data->gfx_sheet_source ||
+           game_data->gfx_sheet_source->CheckDisk().ok();
+  }
   std::string title;
   std::string sha1;
   zelda3::OverworldGraphicsPreview preview;
@@ -164,7 +177,8 @@ absl::Status HttpServer::RefreshWatchedRom() {
   if (watched_snapshot_ && watched_snapshot_->project_mtime == project_mtime &&
       watched_snapshot_->has_disk_stat &&
       watched_snapshot_->disk_mtime == ftime &&
-      watched_snapshot_->disk_size == fsize && !watched_stale_) {
+      watched_snapshot_->disk_size == fsize && !watched_stale_ &&
+      watched_snapshot_->InputsCurrent()) {
     return absl::OkStatus();
   }
 
@@ -197,10 +211,19 @@ absl::Status HttpServer::RefreshWatchedRom() {
     RETURN_IF_ERROR(
         app::service::LoadProjectRenderGameData(*rom, &project, *game_data));
     if (!project.overworld_graphics_preview.empty()) {
+      std::vector<std::filesystem::path> files;
       ASSIGN_OR_RETURN(
           next->preview,
           core::LoadOverworldGraphicsPreview(
-              project.GetAbsolutePath(project.overworld_graphics_preview)));
+              project.GetAbsolutePath(project.overworld_graphics_preview),
+              &files));
+      for (const auto& path : files) {
+        auto time = std::filesystem::last_write_time(path, ec);
+        if (ec)
+          return absl::NotFoundError("Graphics preview input disappeared: " +
+                                     path.string());
+        next->preview_files.emplace(path, time);
+      }
     }
   } else {
     RETURN_IF_ERROR(zelda3::LoadGameData(*rom, *game_data));
