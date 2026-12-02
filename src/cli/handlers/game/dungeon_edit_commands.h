@@ -174,8 +174,7 @@ class DungeonRemoveSpriteCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-remove-sprite --room <hex> "
            "[--index <int> | --x <int> --y <int>] [--manifest <path>] "
-           "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
-           "[--format <json|text>]";
+           "[--write] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
@@ -206,6 +205,34 @@ class DungeonMoveSpriteCommandHandler : public resources::CommandHandler {
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
     return parser.RequireArgs({"room", "index", "x", "y"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
+ * @brief Give a room with a null header pointer its first 14-byte header.
+ *
+ * The header goes into the first erased run inside --alloc-range (or the
+ * manifest's editor-managed regions) that overlaps no existing header or
+ * header pointer slot. Dry-run by default. Use --write to commit + save ROM.
+ */
+class DungeonCreateRoomHeaderCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-create-room-header"; }
+  std::string GetDescription() const {
+    return "Allocate the first room header for a room whose header pointer "
+           "is null";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-create-room-header --room <hex> [--from-room <hex>] "
+           "(--alloc-range <snes_begin>-<snes_end> | --manifest <path>) "
+           "[--write] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"room"});
   }
 
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
@@ -259,7 +286,8 @@ class DungeonPlaceObjectCommandHandler : public resources::CommandHandler {
            "--x <int> --y <int> [--layer <0|1|2>] "
            "[--objects-json <path>] [--project-root <dir>] "
            "[--chest-item <hex>] "
-           "[--manifest <path> [--alloc-range <snes_begin>-<snes_end>]] "
+           "[--manifest <path> [--alloc-range <snes_begin>-<snes_end>] "
+           "[--start-empty]] "
            "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--layout-intent <reason>] [--format <json|text>]";
   }

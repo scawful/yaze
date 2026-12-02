@@ -249,6 +249,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonPlaceSpriteCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRemoveSpriteCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMoveSpriteCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonCreateRoomHeaderCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonImportRoomObjectsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPlaceObjectCommandHandler>());

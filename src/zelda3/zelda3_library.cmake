@@ -41,6 +41,7 @@ set(
   zelda3/dungeon/dungeon_object_registry.cc
   zelda3/dungeon/split_room_edit.cc
   zelda3/dungeon/dungeon_stream_allocator.cc
+  zelda3/dungeon/room_header_allocator.cc
   zelda3/dungeon/dungeon_validator.cc
   zelda3/dungeon/expanded_entity_catalog.cc
   zelda3/dungeon/expanded_pattern_document.cc
