@@ -155,8 +155,12 @@ constexpr int kCustomCollisionDataEnd = 0x130000;
 // the water table.
 //
 // NOTE: This region is intentionally small; the format is compact (room list +
-// offset lists) and should comfortably fit in a few KiB.
-constexpr int kWaterFillTableReservedSize = 0x2000;  // 8 KiB
+// offset lists). Oracle's table is under 1 KiB. The reserve was 8 KiB
+// ($25:E000-$25:FFFF) until 2026-12-02, when collision data filled its region.
+// It is now 4 KiB ($25:F000-$25:FFFF, PC 0x12F000), which gives custom
+// collision 4 KiB more room. Oracle's Dungeons/Collision/water_collision.asm
+// (Oracle_WaterFillTable) and generate_water_fill_table.py must match.
+constexpr int kWaterFillTableReservedSize = 0x1000;  // 4 KiB
 constexpr int kWaterFillTableStart =
     kCustomCollisionDataEnd - kWaterFillTableReservedSize;
 constexpr int kWaterFillTableEnd = kCustomCollisionDataEnd;

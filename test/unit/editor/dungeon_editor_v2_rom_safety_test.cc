@@ -2583,9 +2583,9 @@ TEST(DungeonEditorV2RomSafetyTest,
     "total_hooks": 1,
     "regions": [
       {
-        "start": "0x25E000",
+        "start": "0x25F000",
         "end": "0x268000",
-        "size": 8192,
+        "size": 4096,
         "hook_count": 1,
         "module": "WaterFillGuard"
       }
