@@ -523,6 +523,17 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     area_name = "large";
   }
 
+  const bool native_layout =
+      rom_->InspectLyraLayout().presence != rom::LyraLayoutPresence::kAbsent;
+  if (native_layout) {
+    const int dx = req.screen_id % 8 - parent % 8;
+    const int dy = req.screen_id / 8 - parent / 8;
+    if (dx < 0 || dx >= cols || dy < 0 || dy >= rows || parent % 8 + cols > 8) {
+      return absl::FailedPreconditionError(
+          "Requested page is outside its parent footprint");
+    }
+  }
+
   constexpr int kScreen = 512;
   const int width = cols * kScreen;
   const int height = rows * kScreen;
@@ -569,6 +580,10 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
       if (map == nullptr) {
         return absl::InternalError("Overworld child map missing");
       }
+      if (native_layout && map->parent() != parent) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Page 0x%02X disagrees with parent 0x%02X", screen, parent));
+      }
       const auto& pixels = map->bitmap_data();
       const auto& palette = map->current_palette();
       if (!map->sprite_palette_warning().empty()) {
@@ -578,6 +593,9 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
       if (!map->graphics_warning().empty()) {
         result.warnings.push_back(
             absl::StrFormat("Map 0x%02X: %s", screen, map->graphics_warning()));
+      }
+      if (native_layout && !result.warnings.empty()) {
+        return absl::FailedPreconditionError(result.warnings.front());
       }
       if (pixels.size() < static_cast<size_t>(kScreen) * kScreen) {
         return absl::InternalError(

@@ -24,6 +24,7 @@
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/emu/debug/symbol_provider.h"
+#include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
 #include "cli/service/ai/agent_backend_registry.h"
 #include "cli/service/api/bonjour_publisher.h"
@@ -547,7 +548,7 @@ std::vector<yaze::app::service::RenderPolyline> LoadRoomAnnotationPolylines(
 
 void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
                          yaze::app::service::RenderService* render_service,
-                         const std::string& project_path) {
+                         const std::string& project_path, Rom* rom) {
   ApplyCorsHeaders(res);
 
   if (!render_service) {
@@ -628,6 +629,25 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
       !project_path.empty()) {
     render_req.annotation_lines =
         LoadRoomAnnotationPolylines(project_path, room_id);
+  }
+
+  std::optional<zelda3::ExpandedEntityCatalog> catalog;
+  if (rom && !project_path.empty()) {
+    project::YazeProject project;
+    auto status = project.Open(project_path);
+    if (status.ok()) {
+      std::string profile, kit;
+      status = app::service::BindDungeonRenderProject(
+          *rom, &project,
+          project.hack_manifest.loaded() ? &project.hack_manifest : nullptr,
+          true, render_req, catalog, profile, kit);
+    }
+    if (!status.ok()) {
+      res.status = 503;
+      res.set_content(json({{"error", std::string(status.message())}}).dump(),
+                      "application/json");
+      return;
+    }
   }
 
   auto result_or = render_service->RenderDungeonRoom(render_req);

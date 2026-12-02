@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/game/annotation_commands.h"
 #include "cli/handlers/game/dungeon_abyss_gbc_commands.h"
@@ -568,57 +569,16 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   std::string project_wall_profile_name;
   std::string project_wall_kit_name;
   std::optional<zelda3::ExpandedEntityCatalog> expanded_catalog;
-  {
-    const core::HackManifest* active_manifest =
-        manifest_override.has_value()
-            ? &*manifest_override
-            : ((project_ != nullptr && project_->hack_manifest.loaded())
-                   ? &project_->hack_manifest
-                   : nullptr);
-    std::filesystem::path code_folder;
-    if (project_ != nullptr && !project_->code_folder.empty()) {
-      code_folder = project_->GetAbsolutePath(project_->code_folder);
-    }
-    std::filesystem::path manifest_root;
-    if (active_manifest != nullptr &&
-        active_manifest->expanded_objects().has_value() &&
-        !code_folder.empty()) {
-      std::error_code ec;
-      if (std::filesystem::exists(
-              code_folder / active_manifest->expanded_objects()->catalog_path,
-              ec)) {
-        manifest_root = code_folder;
-      }
-    }
-    if (!code_folder.empty() || active_manifest != nullptr) {
-      auto cat_or =
-          zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
-              active_rom, active_manifest, manifest_root, code_folder);
-      if (cat_or.ok() &&
-          (!cat_or->objects().empty() || !cat_or->doors().empty())) {
-        expanded_catalog.emplace(std::move(*cat_or));
-        req.expanded_catalog = &*expanded_catalog;
-      }
-    }
-  }
-  if (compiled == nullptr && !try_kit.has_value() && !abyss_view &&
-      !parser.HasFlag("no-project-wall-kits") && project_ != nullptr &&
-      !project_->code_folder.empty()) {
-    ASSIGN_OR_RETURN(auto compiled_meta,
-                     zelda3::LoadWallKitMetadata(active_rom));
-    if (!compiled_meta.has_value()) {
-      const auto code_folder = project_->GetAbsolutePath(project_->code_folder);
-      ASSIGN_OR_RETURN(
-          auto resolver,
-          zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
-      if (resolver.has_value() && resolver->HasRoom(room_id)) {
-        ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
-                         resolver->ResolveForRoom(room_id, active_rom));
-        project_wall_profile_name = resolver->ProfileNameForRoom(room_id);
-        project_wall_kit_name = resolver->KitNameForRoom(room_id);
-      }
-    }
-  }
+  const auto* manifest = manifest_override
+                             ? &*manifest_override
+                             : (project_ && project_->hack_manifest.loaded()
+                                    ? &project_->hack_manifest
+                                    : nullptr);
+  RETURN_IF_ERROR(app::service::BindDungeonRenderProject(
+      active_rom, project_, manifest,
+      compiled == nullptr && !try_kit && !abyss_view &&
+          !parser.HasFlag("no-project-wall-kits"),
+      req, expanded_catalog, project_wall_profile_name, project_wall_kit_name));
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())

@@ -1,0 +1,68 @@
+#ifndef YAZE_APP_SERVICE_DUNGEON_RENDER_PROJECT_H_
+#define YAZE_APP_SERVICE_DUNGEON_RENDER_PROJECT_H_
+
+#include "app/service/render_service.h"
+#include "core/project.h"
+#include "util/macro.h"
+#include "zelda3/dungeon/expanded_entity_catalog.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
+
+namespace yaze::app::service {
+
+inline absl::Status BindDungeonRenderProject(
+    Rom& active_rom, const project::YazeProject* project,
+    const core::HackManifest* active_manifest, bool allow_wall_fallback,
+    RenderRequest& req,
+    std::optional<zelda3::ExpandedEntityCatalog>& expanded_catalog,
+    std::string& project_wall_profile_name,
+    std::string& project_wall_kit_name) {
+  const int room_id = req.room_id;
+  {
+    std::filesystem::path code_folder;
+    if (project != nullptr && !project->code_folder.empty()) {
+      code_folder = project->GetAbsolutePath(project->code_folder);
+    }
+    std::filesystem::path manifest_root;
+    if (active_manifest != nullptr &&
+        active_manifest->expanded_objects().has_value() &&
+        !code_folder.empty()) {
+      std::error_code ec;
+      if (std::filesystem::exists(
+              code_folder / active_manifest->expanded_objects()->catalog_path,
+              ec)) {
+        manifest_root = code_folder;
+      }
+    }
+    if (!code_folder.empty() || active_manifest != nullptr) {
+      auto cat_or =
+          zelda3::ExpandedEntityCatalog::LoadFromRomWithProjectFallback(
+              active_rom, active_manifest, manifest_root, code_folder);
+      if (cat_or.ok() &&
+          (!cat_or->objects().empty() || !cat_or->doors().empty())) {
+        expanded_catalog.emplace(std::move(*cat_or));
+        req.expanded_catalog = &*expanded_catalog;
+      }
+    }
+  }
+  if (allow_wall_fallback && project && !project->code_folder.empty()) {
+    ASSIGN_OR_RETURN(auto compiled_meta,
+                     zelda3::LoadWallKitMetadata(active_rom));
+    if (!compiled_meta.has_value()) {
+      const auto code_folder = project->GetAbsolutePath(project->code_folder);
+      ASSIGN_OR_RETURN(
+          auto resolver,
+          zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
+      if (resolver.has_value() && resolver->HasRoom(room_id)) {
+        ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
+                         resolver->ResolveForRoom(room_id, active_rom));
+        project_wall_profile_name = resolver->ProfileNameForRoom(room_id);
+        project_wall_kit_name = resolver->KitNameForRoom(room_id);
+      }
+    }
+  }
+
+  return absl::OkStatus();
+}
+
+}  // namespace yaze::app::service
+#endif  // YAZE_APP_SERVICE_DUNGEON_RENDER_PROJECT_H_

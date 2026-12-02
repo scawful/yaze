@@ -105,7 +105,8 @@ void ApplyCorsHeaders(httplib::Response& res);
 // GET /api/v1/render/dungeon?room=<id>[&overlays=collision,sprites,...][&scale=<f>]
 void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
                          yaze::app::service::RenderService* render_service,
-                         const std::string& project_path = "");
+                         const std::string& project_path = "",
+                         Rom* rom = nullptr);
 
 // Return JSON metadata for a dungeon room (no rendering).
 // GET /api/v1/render/dungeon/metadata?room=<id>

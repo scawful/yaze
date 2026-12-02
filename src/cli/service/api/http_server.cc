@@ -186,6 +186,13 @@ absl::Status HttpServer::RefreshWatchedRom() {
   if (!project_path.empty()) {
     project::YazeProject project;
     RETURN_IF_ERROR(project.Open(project_path));
+    if (!project.rom_metadata.expected_hash.empty() &&
+        ::yaze::util::ComputeRomIdentityHashes(rom->data(), rom->size())
+                .Match(project.rom_metadata.expected_hash) ==
+            ::yaze::util::RomHashMatch::kMismatch) {
+      return absl::FailedPreconditionError(
+          "Watched ROM differs from its project expected_hash");
+    }
     rom::AdmitProjectExperimentalPageTile16(project, rom.get());
     RETURN_IF_ERROR(
         app::service::LoadProjectRenderGameData(*rom, &project, *game_data));
@@ -544,25 +551,27 @@ void HttpServer::RegisterRoutes() {
                 });
   server_->Options("/api/v1/window/hide", HandleCorsPreflight);
 
-  server_->Get("/api/v1/render/dungeon", [this, run_ui](
-                                             const httplib::Request& req,
-                                             httplib::Response& res) {
-    if (auto snap = AcquireWatchedSnapshot()) {
-      const std::string project_path =
-          project_path_source_ ? project_path_source_() : std::string();
-      HandleRenderDungeon(req, res, snap->render_service.get(), project_path);
-      return;
-    }
-    (void)run_ui(
-        [this, &req, &res]() {
-          app::service::RenderService* rs =
-              render_source_ ? render_source_() : nullptr;
+  server_->Get(
+      "/api/v1/render/dungeon",
+      [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+        if (auto snap = AcquireWatchedSnapshot()) {
           const std::string project_path =
               project_path_source_ ? project_path_source_() : std::string();
-          HandleRenderDungeon(req, res, rs, project_path);
-        },
-        res);
-  });
+          HandleRenderDungeon(req, res, snap->render_service.get(),
+                              project_path, snap->rom.get());
+          return;
+        }
+        (void)run_ui(
+            [this, &req, &res]() {
+              app::service::RenderService* rs =
+                  render_source_ ? render_source_() : nullptr;
+              const std::string project_path =
+                  project_path_source_ ? project_path_source_() : std::string();
+              HandleRenderDungeon(req, res, rs, project_path,
+                                  rom_source_ ? rom_source_() : nullptr);
+            },
+            res);
+      });
   server_->Options("/api/v1/render/dungeon", HandleCorsPreflight);
 
   server_->Get(
@@ -582,22 +591,41 @@ void HttpServer::RegisterRoutes() {
       });
   server_->Options("/api/v1/render/dungeon/metadata", HandleCorsPreflight);
 
-  server_->Get(
-      "/api/v1/render/overworld",
-      [this, run_ui](const httplib::Request& req, httplib::Response& res) {
-        if (auto snap = AcquireWatchedSnapshot()) {
-          HandleRenderOverworld(req, res, snap->render_service.get(),
-                                &snap->preview);
-          return;
-        }
-        (void)run_ui(
-            [this, &req, &res]() {
-              app::service::RenderService* rs =
-                  render_source_ ? render_source_() : nullptr;
-              HandleRenderOverworld(req, res, rs);
-            },
-            res);
-      });
+  server_->Get("/api/v1/render/overworld", [this, run_ui](
+                                               const httplib::Request& req,
+                                               httplib::Response& res) {
+    if (auto snap = AcquireWatchedSnapshot()) {
+      HandleRenderOverworld(req, res, snap->render_service.get(),
+                            &snap->preview);
+      return;
+    }
+    (void)run_ui(
+        [this, &req, &res]() {
+          app::service::RenderService* rs =
+              render_source_ ? render_source_() : nullptr;
+          const auto path =
+              project_path_source_ ? project_path_source_() : std::string();
+          zelda3::OverworldGraphicsPreview preview;
+          if (!path.empty()) {
+            project::YazeProject project;
+            auto status = project.Open(path);
+            if (status.ok() && !project.overworld_graphics_preview.empty()) {
+              auto data = core::LoadOverworldGraphicsPreview(
+                  project.GetAbsolutePath(project.overworld_graphics_preview));
+              status = data.status();
+              if (data.ok())
+                preview = std::move(*data);
+            }
+            if (!status.ok()) {
+              res.status = 503;
+              res.set_content(status.ToString(), "text/plain");
+              return;
+            }
+          }
+          HandleRenderOverworld(req, res, rs, &preview);
+        },
+        res);
+  });
   server_->Options("/api/v1/render/overworld", HandleCorsPreflight);
 
   server_->Get(
