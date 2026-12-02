@@ -63,6 +63,20 @@ TEST(DungeonSpriteAuditTest, EncounterCensusRoomRangeFollowsRomLayout) {
   const auto past_end = handler.Run(
       {"--room=0x140", "--no-overworld", "--format=json"}, &expanded, &out);
   EXPECT_TRUE(absl::IsInvalidArgument(past_end)) << past_end;
+
+  DungeonSpriteLoadAuditCommandHandler load_handler;
+  const auto load_legacy =
+      load_handler.Run({"--room=0x128", "--format=json"}, &legacy, &out);
+  EXPECT_TRUE(absl::IsInvalidArgument(load_legacy)) << load_legacy;
+  EXPECT_NE(load_legacy.message().find(kRangeError), absl::string_view::npos);
+
+  const auto load_expanded =
+      load_handler.Run({"--room=0x13F", "--format=json"}, &expanded, &out);
+  EXPECT_EQ(load_expanded.message().find(kRangeError), absl::string_view::npos)
+      << load_expanded;
+  const auto load_past_end =
+      load_handler.Run({"--room=0x140", "--format=json"}, &expanded, &out);
+  EXPECT_TRUE(absl::IsInvalidArgument(load_past_end)) << load_past_end;
 }
 
 // Regression for the 2026-12-01 crash (SIGBUS/SIGSEGV, also infinite spin)
