@@ -346,7 +346,7 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .open = true,
       .fill = true,
       .preferred_em = 16.0f,
-      .min_em = 7.0f,
+      .min_em = 15.0f,
       .body_flags = ImGuiWindowFlags_None,
       .draw_body = [this, viewer](float) { DrawPlaceViewBody(viewer); },
   });
@@ -528,28 +528,27 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
 
   struct QuickToolChoice {
     const char* id;
-    const char* icon;
     const char* label;
+    const char* description;
     WorkbenchTool tool;
   };
   constexpr QuickToolChoice kQuickTools[] = {
-      {"quick_tool_wall_kit", ICON_MD_TEXTURE, "Wall-Kit & Room Studio",
+      {"quick_tool_wall_kit", "Walls", "Wall-Kit & Room Studio",
        WorkbenchTool::WallKitStudio},
-      {"quick_tool_palette", ICON_MD_PALETTE, "Palette Editor",
+      {"quick_tool_palette", "Palette", "Palette Editor",
        WorkbenchTool::Palette},
-      {"quick_tool_room_graphics", ICON_MD_IMAGE, "Room Graphics",
+      {"quick_tool_room_graphics", "Graphics", "Room Graphics",
        WorkbenchTool::RoomGraphics},
-      {"quick_tool_room_tags", ICON_MD_LOCAL_OFFER, "Room Tags",
-       WorkbenchTool::RoomTags},
-      {"quick_tool_custom_collision", ICON_MD_GRID_ON, "Custom Collision",
+      {"quick_tool_room_tags", "Tags", "Room Tags", WorkbenchTool::RoomTags},
+      {"quick_tool_custom_collision", "Collision", "Custom Collision",
        WorkbenchTool::CustomCollision},
-      {"quick_tool_water_fill", ICON_MD_WATER_DROP, "Water Fill",
+      {"quick_tool_water_fill", "Water Fill", "Water Fill",
        WorkbenchTool::WaterFill},
-      {"quick_tool_minecart_tracks", ICON_MD_DIRECTIONS_RAILWAY,
-       "Minecart Tracks", WorkbenchTool::MinecartTracks},
-      {"quick_tool_object_coverage", ICON_MD_ANALYTICS, "Object Coverage",
+      {"quick_tool_minecart_tracks", "Tracks", "Minecart Tracks",
+       WorkbenchTool::MinecartTracks},
+      {"quick_tool_object_coverage", "Coverage", "Object Coverage",
        WorkbenchTool::ObjectCoverage},
-      {"quick_tool_fun_metrics", ICON_MD_INSIGHTS, "Fun & Difficulty",
+      {"quick_tool_fun_metrics", "Difficulty", "Fun & Difficulty",
        WorkbenchTool::FunMetrics},
   };
   const float line_start_x = ImGui::GetCursorScreenPos().x;
@@ -559,9 +558,7 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     const auto& quick = kQuickTools[idx];
     const bool available = IsWorkbenchToolAvailable(quick.tool);
     const bool selected = in_tools_mode && active_tool_ == quick.tool;
-    const std::string label =
-        absl::StrFormat("%s %s##%s", quick.icon,
-                        GetWorkbenchToolShortLabel(quick.tool), quick.id);
+    const std::string label = absl::StrFormat("%s##%s", quick.label, quick.id);
     const float width = ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
                         ImGui::GetStyle().FramePadding.x * 2;
     if (idx > 0 && quick_line_x + spacing_x + width <= quick_max_right) {
@@ -572,7 +569,7 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     gui::DisabledScope disabled(!available);
     gui::StyleColorGuard guard(ImGuiCol_Button,
                                selected ? active_col : idle_col);
-    if (ImGui::Button(label.c_str())) {
+    if (ImGui::SmallButton(label.c_str())) {
       if (selected) {
         CloseToolInspector();
       } else {
@@ -581,9 +578,9 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     }
     quick_line_x = ImGui::GetItemRectMax().x;
     gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
-    gui::AutoRegisterLastItem("button", quick.id, quick.label);
+    gui::AutoRegisterLastItem("button", quick.id, quick.description);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s%s", quick.label,
+      ImGui::SetTooltip("%s%s", quick.description,
                         available ? "" : " (unavailable for current project)");
     }
   }
