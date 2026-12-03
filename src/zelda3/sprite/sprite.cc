@@ -1123,6 +1123,12 @@ void Sprite::Draw() {
     DrawSpriteTile((x * 16), (y * 16), 12, 10, 10);
   } else if (id_ == 0xBA) {
     DrawSpriteTile((x * 16), (y * 16), 14, 14, 6);
+  } else if (id_ == 0xBD) {  // Vitreous, initial eye pose
+    // Prep ($06894D) shifts the origin by (+8,-8) and selects frame 4.
+    // Its four large OBJs ($1DE6D6) use CHR C4/E4, page 1, palette 5.
+    // The right column mirrors the left, which spans four adjacent tile rows.
+    DrawSpriteTile(x * 16, y * 16 - 16, 4, 28, 12, false, false, 2, 4);
+    DrawSpriteTile(x * 16 + 16, y * 16 - 16, 4, 28, 12, true, false, 2, 4);
   } else if (id_ == 0xC1 || id_ == 0x7A) {
     DrawSpriteTile((x * 16), (y * 16) - 16, 2, 24, 12, false, false, 2, 4);
     DrawSpriteTile((x * 16) + 16, (y * 16) - 16, 2, 24, 12, true, false, 2, 4);
