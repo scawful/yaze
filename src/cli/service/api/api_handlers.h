@@ -119,7 +119,9 @@ void HandleRenderDungeonMetadata(
 void HandleRenderOverworld(
     const httplib::Request& req, httplib::Response& res,
     yaze::app::service::RenderService* render_service,
-    const yaze::zelda3::OverworldGraphicsPreview* preview = nullptr);
+    const yaze::zelda3::OverworldGraphicsPreview* preview = nullptr,
+    const yaze::zelda3::OverworldGraphicsDisplayOverrides* display_overrides =
+        nullptr);
 
 // Render a 128x32 SNES GFX sheet to PNG image.
 // GET /api/v1/render/sheet?id=<id>

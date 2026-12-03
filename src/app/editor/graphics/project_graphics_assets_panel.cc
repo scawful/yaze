@@ -18,6 +18,7 @@
 #include "core/custom_gfx_manifest.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
+#include "nlohmann/json.hpp"
 #include "util/indexed_png.h"
 #include "zelda3/game_data.h"
 
@@ -133,6 +134,45 @@ const gfx::PaletteGroup* PaletteGroupForSource(
     default:
       return nullptr;
   }
+}
+
+std::optional<std::pair<std::filesystem::path, gfx::SnesPalette>>
+TryLoadJsonCompanionPalette(const std::filesystem::path& asset_path) {
+  if (asset_path.empty()) {
+    return std::nullopt;
+  }
+  const std::filesystem::path json_path =
+      asset_path.parent_path() / (asset_path.stem().string() + ".json");
+  std::error_code ec;
+  if (!std::filesystem::exists(json_path, ec) ||
+      !std::filesystem::is_regular_file(json_path, ec)) {
+    return std::nullopt;
+  }
+  std::ifstream input(json_path);
+  if (!input) {
+    return std::nullopt;
+  }
+  const auto doc = nlohmann::json::parse(input, nullptr, false);
+  if (doc.is_discarded() || !doc.is_object() || !doc.contains("palette") ||
+      !doc["palette"].is_array()) {
+    return std::nullopt;
+  }
+  const auto& pal_arr = doc["palette"];
+  if (pal_arr.size() < 16 || pal_arr.size() > 256) {
+    return std::nullopt;
+  }
+  gfx::SnesPalette pal;
+  for (const auto& entry : pal_arr) {
+    if (!entry.is_number_integer()) {
+      return std::nullopt;
+    }
+    const int64_t word = entry.get<int64_t>();
+    if (word < 0 || word > 0x7FFF) {
+      return std::nullopt;
+    }
+    pal.AddColor(gfx::SnesColor(static_cast<uint16_t>(word)));
+  }
+  return std::pair{json_path, std::move(pal)};
 }
 
 }  // namespace
@@ -321,6 +361,14 @@ void ProjectGraphicsAssetsPanel::SelectAsset(int index) {
           pal_or.ok() && !pal_or->empty()) {
         companion_pal_path_ = *companion_path;
         companion_palette_ = std::move(*pal_or);
+        palette_source_ = PaletteSource::kCompanionPal;
+        palette_row_offset_ = 0;
+      }
+    }
+    if (!companion_palette_.has_value()) {
+      if (auto json_pal = TryLoadJsonCompanionPalette(asset.path)) {
+        companion_pal_path_ = std::move(json_pal->first);
+        companion_palette_ = std::move(json_pal->second);
         palette_source_ = PaletteSource::kCompanionPal;
         palette_row_offset_ = 0;
       }

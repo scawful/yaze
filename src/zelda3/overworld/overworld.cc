@@ -1504,7 +1504,7 @@ absl::Status Overworld::BuildMapWithTilesetCache(int map_index,
   }
   auto& world_defs = *mutable_tiles16_for_world(world_type);
   // Preview-only DMA pixels must never enter the shared ordinary-sheet cache.
-  if (map.HasGraphicsPreview()) {
+  if (map.HasGraphicsPreview() || map.HasGraphicsDisplayOverride()) {
     return map.BuildMapWithCache(static_cast<int>(world_defs.size()),
                                  game_state_, world_type, world_defs,
                                  GetMapTiles(world_type), nullptr);
@@ -1629,6 +1629,14 @@ void Overworld::SetGraphicsPreview(OverworldGraphicsPreview preview) {
   }
 }
 
+void Overworld::SetGraphicsDisplayOverrides(
+    OverworldGraphicsDisplayOverrides overrides) {
+  graphics_display_overrides_ = std::move(overrides);
+  for (int i = 0; i < static_cast<int>(overworld_maps_.size()); ++i) {
+    SyncAreaProperties(i);
+  }
+}
+
 void Overworld::SyncAreaProperties(int map_index) {
   if (map_index < 0 ||
       static_cast<size_t>(map_index) >= overworld_maps_.size()) {
@@ -1640,6 +1648,11 @@ void Overworld::SyncAreaProperties(int map_index) {
   map.SetGraphicsPreview(preview == graphics_preview_.end()
                              ? AreaGraphicsPreview{}
                              : preview->second);
+  const auto display_override = graphics_display_overrides_.find(parent);
+  map.SetGraphicsDisplayOverride(
+      display_override == graphics_display_overrides_.end()
+          ? AreaGraphicsDisplayOverride{}
+          : display_override->second);
   if (parent == map_index || parent < 0 ||
       static_cast<size_t>(parent) >= overworld_maps_.size()) {
     map.ClearInheritedAreaProperties();

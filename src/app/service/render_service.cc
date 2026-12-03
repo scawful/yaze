@@ -488,6 +488,9 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
   if (!req.graphics_preview.empty()) {
     overworld.SetGraphicsPreview(req.graphics_preview);
   }
+  if (!req.graphics_display_overrides.empty()) {
+    overworld.SetGraphicsDisplayOverrides(req.graphics_display_overrides);
+  }
 
   const auto* requested = overworld.overworld_map(req.screen_id);
   if (requested == nullptr) {
@@ -543,7 +546,9 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
   result.requested_screen = req.screen_id;
   result.parent_screen = parent;
   result.area_size = area_name;
-  result.graphics_preview = req.graphics_preview.contains(parent);
+  result.graphics_preview =
+      req.graphics_preview.contains(parent) ||
+      req.graphics_display_overrides.contains(parent);
 
   auto palette_rgb = [](const gfx::SnesPalette& palette, uint8_t idx,
                         uint8_t& r, uint8_t& g, uint8_t& b) {

@@ -76,6 +76,7 @@ struct HttpServer::WatchedRomSnapshot {
   std::string title;
   std::string sha1;
   zelda3::OverworldGraphicsPreview preview;
+  zelda3::OverworldGraphicsDisplayOverrides display_overrides;
   std::filesystem::file_time_type project_mtime{};
   std::string mtime_iso;
   std::filesystem::file_time_type disk_mtime{};
@@ -220,7 +221,7 @@ absl::Status HttpServer::RefreshWatchedRom() {
           next->preview,
           core::LoadOverworldGraphicsPreview(
               project.GetAbsolutePath(project.overworld_graphics_preview),
-              &files));
+              &files, &next->display_overrides));
       for (const auto& path : files) {
         auto time = std::filesystem::last_write_time(path, ec);
         if (ec)
@@ -623,7 +624,7 @@ void HttpServer::RegisterRoutes() {
                                                httplib::Response& res) {
     if (auto snap = AcquireWatchedSnapshot()) {
       HandleRenderOverworld(req, res, snap->render_service.get(),
-                            &snap->preview);
+                            &snap->preview, &snap->display_overrides);
       return;
     }
     (void)run_ui(
@@ -633,12 +634,14 @@ void HttpServer::RegisterRoutes() {
           const auto path =
               project_path_source_ ? project_path_source_() : std::string();
           zelda3::OverworldGraphicsPreview preview;
+          zelda3::OverworldGraphicsDisplayOverrides display_overrides;
           if (!path.empty()) {
             project::YazeProject project;
             auto status = project.Open(path);
             if (status.ok() && !project.overworld_graphics_preview.empty()) {
               auto data = core::LoadOverworldGraphicsPreview(
-                  project.GetAbsolutePath(project.overworld_graphics_preview));
+                  project.GetAbsolutePath(project.overworld_graphics_preview),
+                  nullptr, &display_overrides);
               status = data.status();
               if (data.ok())
                 preview = std::move(*data);
@@ -649,7 +652,7 @@ void HttpServer::RegisterRoutes() {
               return;
             }
           }
-          HandleRenderOverworld(req, res, rs, &preview);
+          HandleRenderOverworld(req, res, rs, &preview, &display_overrides);
         },
         res);
   });

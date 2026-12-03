@@ -677,7 +677,8 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
 void HandleRenderOverworld(
     const httplib::Request& req, httplib::Response& res,
     yaze::app::service::RenderService* render_service,
-    const yaze::zelda3::OverworldGraphicsPreview* preview) {
+    const yaze::zelda3::OverworldGraphicsPreview* preview,
+    const yaze::zelda3::OverworldGraphicsDisplayOverrides* display_overrides) {
   ApplyCorsHeaders(res);
 
   if (!render_service) {
@@ -753,6 +754,8 @@ void HandleRenderOverworld(
   yaze::app::service::OverworldRenderRequest ow_req;
   if (preview)
     ow_req.graphics_preview = *preview;
+  if (display_overrides)
+    ow_req.graphics_display_overrides = *display_overrides;
   ow_req.screen_id = screen_id;
   ow_req.overlay_flags = overlay_flags;
   ow_req.phase = phase;

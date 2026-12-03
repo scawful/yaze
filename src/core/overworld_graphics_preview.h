@@ -176,6 +176,155 @@ inline absl::StatusOr<zelda3::OverworldGraphicsPreview> LoadVersion2(
   return result;
 }
 
+inline absl::StatusOr<uint16_t> ParseUint16Key(const std::string& key) {
+  if (key.empty() || !std::all_of(key.begin(), key.end(), [](unsigned char c) {
+        return std::isdigit(c);
+      })) {
+    return absl::InvalidArgumentError("Invalid graphics preview tile key: " +
+                                      key);
+  }
+  uint64_t value = 0;
+  for (unsigned char c : key) {
+    value = value * 10 + static_cast<uint64_t>(c - '0');
+    if (value > std::numeric_limits<uint16_t>::max()) {
+      return absl::InvalidArgumentError(
+          "Graphics preview tile key out of range: " + key);
+    }
+  }
+  return static_cast<uint16_t>(value);
+}
+
+inline absl::StatusOr<std::vector<uint8_t>> DecodeHexPayload(
+    const std::string& hex, size_t expected_bytes) {
+  if (hex.size() != expected_bytes * 2) {
+    return absl::InvalidArgumentError(
+        "Graphics preview animation payload has wrong hex length");
+  }
+  auto hex_nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9')
+      return c - '0';
+    if (c >= 'a' && c <= 'f')
+      return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F')
+      return 10 + (c - 'A');
+    return -1;
+  };
+  std::vector<uint8_t> bytes(expected_bytes);
+  for (size_t i = 0; i < expected_bytes; ++i) {
+    const int hi = hex_nibble(hex[i * 2]);
+    const int lo = hex_nibble(hex[i * 2 + 1]);
+    if (hi < 0 || lo < 0) {
+      return absl::InvalidArgumentError(
+          "Graphics preview animation payload contains non-hex byte");
+    }
+    bytes[i] = static_cast<uint8_t>((hi << 4) | lo);
+  }
+  return bytes;
+}
+
+inline absl::Status ApplyAreaPreviewMetadata(
+    const std::filesystem::path& meta_path,
+    std::vector<std::filesystem::path>* files,
+    zelda3::AreaGraphicsPreview& tiles,
+    zelda3::AreaGraphicsDisplayOverride& override_data) {
+  std::ifstream meta_stream(meta_path);
+  if (!meta_stream) {
+    return absl::NotFoundError("Missing graphics preview metadata: " +
+                               meta_path.string());
+  }
+  if (files)
+    files->push_back(meta_path);
+  const auto meta = nlohmann::json::parse(meta_stream);
+  if (!meta.is_object()) {
+    return absl::InvalidArgumentError(
+        "Graphics preview metadata must be a JSON object");
+  }
+  if (meta.contains("palette") && !meta.at("palette").is_null()) {
+    const auto& palette = meta.at("palette");
+    if (!palette.is_array() || palette.size() != 128) {
+      return absl::InvalidArgumentError(
+          "Graphics preview metadata palette must contain 128 BGR555 words");
+    }
+    std::array<uint16_t, 128> words{};
+    for (size_t i = 0; i < words.size(); ++i) {
+      auto color = NonnegativeInt(palette.at(i), "palette color");
+      if (!color.ok())
+        return color.status();
+      if (*color > 0x7FFF) {
+        return absl::InvalidArgumentError(
+            "Graphics preview palette color out of range");
+      }
+      words[i] = static_cast<uint16_t>(*color);
+    }
+    override_data.bg_palette_words = words;
+  }
+  if (meta.contains("display_words") && !meta.at("display_words").is_null()) {
+    const auto& display_words = meta.at("display_words");
+    if (!display_words.is_object()) {
+      return absl::InvalidArgumentError(
+          "Graphics preview metadata display_words must be an object");
+    }
+    for (const auto& [tile_key, word_arr] : display_words.items()) {
+      auto tile_id = ParseUint16Key(tile_key);
+      if (!tile_id.ok())
+        return tile_id.status();
+      if (!word_arr.is_array() || word_arr.size() != 4) {
+        return absl::InvalidArgumentError(
+            "Graphics preview display_words entry must have 4 words");
+      }
+      std::array<uint16_t, 4> words{};
+      for (size_t q = 0; q < 4; ++q) {
+        auto word = NonnegativeInt(word_arr.at(q), "display_word");
+        if (!word.ok())
+          return word.status();
+        if (*word > 0xFFFF) {
+          return absl::InvalidArgumentError(
+              "Graphics preview display_word out of range");
+        }
+        words[q] = static_cast<uint16_t>(*word);
+      }
+      override_data.display_words[*tile_id] = words;
+    }
+  }
+  if (meta.contains("animation") && !meta.at("animation").is_null()) {
+    const auto& anim = meta.at("animation");
+    if (!anim.is_object() || !anim.at("slots").is_array() ||
+        !anim.at("frame_payloads").is_array() ||
+        anim.at("frame_payloads").empty()) {
+      return absl::InvalidArgumentError(
+          "Graphics preview metadata animation is malformed");
+    }
+    std::vector<uint16_t> slots;
+    slots.reserve(anim.at("slots").size());
+    for (const auto& slot_val : anim.at("slots")) {
+      auto slot = NonnegativeInt(slot_val, "animation slot");
+      if (!slot.ok())
+        return slot.status();
+      if (*slot >= 0x400) {
+        return absl::InvalidArgumentError(
+            "Graphics preview animation slot out of range");
+      }
+      slots.push_back(static_cast<uint16_t>(*slot));
+    }
+    const auto hex =
+        anim.at("frame_payloads").at(0).at("payload_hex").get<std::string>();
+    auto anim_bytes = DecodeHexPayload(hex, slots.size() * 32);
+    if (!anim_bytes.ok())
+      return anim_bytes.status();
+    for (size_t i = 0; i < slots.size(); ++i) {
+      auto decoded = zelda3::DecodeGraphicsPreviewTransfer(
+          std::span<const uint8_t>(*anim_bytes).subspan(i * 32, 32), 0, 0);
+      if (!decoded.ok())
+        return decoded.status();
+      if (!tiles.emplace(slots[i], decoded->at(0)).second) {
+        return absl::InvalidArgumentError(
+            "Overlapping graphics preview transfers");
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace graphics_preview_internal
 
 // Explicit project-owned, read-only rendering configuration. Assets resolve
@@ -185,8 +334,11 @@ inline absl::StatusOr<zelda3::OverworldGraphicsPreview> LoadVersion2(
 inline absl::StatusOr<zelda3::OverworldGraphicsPreview>
 LoadOverworldGraphicsPreview(
     const std::string& filename,
-    std::vector<std::filesystem::path>* files = nullptr) {
+    std::vector<std::filesystem::path>* files = nullptr,
+    zelda3::OverworldGraphicsDisplayOverrides* display_overrides = nullptr) {
   zelda3::OverworldGraphicsPreview result;
+  if (display_overrides)
+    display_overrides->clear();
   if (filename.empty())
     return result;
   if (files)
@@ -257,12 +409,28 @@ LoadOverworldGraphicsPreview(
         if (ec)
           return absl::NotFoundError("Missing graphics preview asset: " +
                                      path.string());
-        if (size != static_cast<size_t>(count)) {
+        int source_offset = 0;
+        if (transfer.contains("source_offset")) {
+          auto offset = graphics_preview_internal::NonnegativeInt(
+              transfer.at("source_offset"), "source_offset");
+          if (!offset.ok())
+            return offset.status();
+          source_offset = *offset;
+          if (source_offset % 32 != 0 ||
+              static_cast<size_t>(source_offset) > size ||
+              static_cast<size_t>(count) > size - source_offset) {
+            return absl::InvalidArgumentError(
+                "Invalid graphics preview resource slice");
+          }
+        } else if (size != static_cast<size_t>(count)) {
           return absl::InvalidArgumentError(
               "Graphics preview asset has wrong byte count: " + path.string());
         }
         std::vector<uint8_t> bytes(count);
         std::ifstream asset(path, std::ios::binary);
+        if (source_offset > 0) {
+          asset.seekg(source_offset, std::ios::beg);
+        }
         if (!asset.read(reinterpret_cast<char*>(bytes.data()), count)) {
           return absl::DataLossError("Cannot read graphics preview asset: " +
                                      path.string());
@@ -277,6 +445,22 @@ LoadOverworldGraphicsPreview(
           if (!tiles.emplace(id, pixels).second) {
             return absl::InvalidArgumentError(
                 "Overlapping graphics preview transfers");
+          }
+        }
+      }
+      if (area.contains("metadata_path") &&
+          !area.at("metadata_path").is_null()) {
+        const auto rel = area.at("metadata_path").get<std::string>();
+        if (!rel.empty()) {
+          const auto meta_path =
+              std::filesystem::path(filename).parent_path() / rel;
+          zelda3::AreaGraphicsDisplayOverride override_data;
+          auto meta_status = graphics_preview_internal::ApplyAreaPreviewMetadata(
+              meta_path, files, tiles, override_data);
+          if (!meta_status.ok())
+            return meta_status;
+          if (display_overrides && !override_data.empty()) {
+            (*display_overrides)[*parent] = std::move(override_data);
           }
         }
       }

@@ -85,9 +85,12 @@ absl::Status OverworldEditor::RefreshPendingProjectGraphics() {
         preview[parent][id] = pixels;
   }
   overworld_.SetGraphicsPreview(std::move(preview));
+  overworld_.SetGraphicsDisplayOverrides(graphics_display_overrides_);
   if (overworld_.is_loaded()) {
     current_graphics_set_.clear();
-    for (int i = 0; i < zelda3::kNumOverworldMaps; ++i) {
+    const int map_count = std::min(overworld_.materialized_map_count(),
+                                   static_cast<int>(maps_bmp_.size()));
+    for (int i = 0; i < map_count; ++i) {
       ForceRefreshGraphics(i);
       maps_bmp_[i].set_modified(true);
     }

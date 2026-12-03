@@ -478,5 +478,144 @@ TEST_F(OverworldGraphicsCatalogTest, ExistingProjectBindingSurvivesRelocation) {
             (moved / "preview.json").string());
 }
 
+TEST(OverworldGraphicsPreviewTest,
+     Version1SlicedTransfersAndMetadataOverridePaletteAndDisplayWords) {
+  namespace fs = std::filesystem;
+  const fs::path temp_root =
+      fs::temp_directory_path() /
+      ("yaze_preview_meta_test_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(fs::create_directories(temp_root));
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  } cleanup{temp_root};
+
+  // Two 4bpp tiles (64 bytes): tile 0 has pixel index 5 at (0,0), tile 1 has
+  // pixel index 7 at (0,0).
+  std::vector<uint8_t> raw_4bpp(64, 0);
+  raw_4bpp[0] = 0x80;   // plane 0 -> +1
+  raw_4bpp[16] = 0x80;  // plane 2 -> +4 => 5
+  raw_4bpp[32] = 0x80;  // plane 0 -> +1
+  raw_4bpp[33] = 0x80;  // plane 1 -> +2
+  raw_4bpp[48] = 0x80;  // plane 2 -> +4 => 7
+  {
+    std::ofstream bin(temp_root / "headland.4bpp", std::ios::binary);
+    bin.write(reinterpret_cast<const char*>(raw_4bpp.data()), raw_4bpp.size());
+  }
+
+  nlohmann::json palette = nlohmann::json::array();
+  for (int i = 0; i < 128; ++i) {
+    palette.push_back(i);
+  }
+  palette[0x10 + 5] = 0x03E0;
+  palette[0x20 + 7] = 0x7C00;
+
+  // One animated 4bpp tile at slot 448 with pixel index 3 at (0,0).
+  std::string anim_hex(64, '0');
+  anim_hex[0] = '8';
+  anim_hex[1] = '0';  // plane 0 = 0x80
+  anim_hex[2] = '8';
+  anim_hex[3] = '0';  // plane 1 = 0x80 => 3
+
+  nlohmann::json meta = {
+      {"palette", palette},
+      {"display_words", {{"2", {0x0400, 0x0400, 0x0800, 0x0801}}}},
+      {"animation",
+       {{"slots", {448}},
+        {"frame_payloads", {{{"payload_hex", anim_hex}}}}}},
+  };
+  {
+    std::ofstream meta_out(temp_root / "headland.json");
+    meta_out << meta.dump();
+  }
+
+  nlohmann::json manifest = {
+      {"schema_version", 1},
+      {"areas",
+       {{{"parent_map", 0x91},
+         {"bg_character_base_word", 0x2000},
+         {"metadata_path", "headland.json"},
+         {"transfers",
+          {{{"path", "headland.4bpp"},
+            {"format", "snes4bpp"},
+            {"source_offset", 0},
+            {"byte_count", 32},
+            {"vram_word_address", 0x2000}},
+           {{"path", "headland.4bpp"},
+            {"format", "snes4bpp"},
+            {"source_offset", 32},
+            {"byte_count", 32},
+            {"vram_word_address", 0x2010}}}}}}}},
+  };
+  const fs::path manifest_path = temp_root / "preview.json";
+  {
+    std::ofstream m_out(manifest_path);
+    m_out << manifest.dump();
+  }
+
+  std::vector<fs::path> files;
+  OverworldGraphicsDisplayOverrides overrides;
+  auto loaded =
+      core::LoadOverworldGraphicsPreview(manifest_path.string(), &files, &overrides);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_TRUE(loaded->contains(0x91));
+  EXPECT_EQ(loaded->at(0x91).at(0)[0], 5);
+  EXPECT_EQ(loaded->at(0x91).at(1)[0], 7);
+  EXPECT_EQ(loaded->at(0x91).at(448)[0], 3);
+  ASSERT_TRUE(overrides.contains(0x91));
+  ASSERT_TRUE(overrides.at(0x91).bg_palette_words.has_value());
+  EXPECT_EQ((*overrides.at(0x91).bg_palette_words)[0x10 + 5], 0x03E0);
+  EXPECT_EQ(overrides.at(0x91).display_words.at(2),
+            (std::array<uint16_t, 4>{0x0400, 0x0400, 0x0800, 0x0801}));
+
+  Rom rom;
+  std::vector<uint8_t> data(0x200000, 0);
+  data[OverworldCustomASMHasBeenApplied] = 3;
+  for (int id = 0; id < kNumOverworldMaps; ++id) {
+    data[kOverworldMapParentIdExpanded + id] = id;
+  }
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  GameData game;
+  game.graphics_buffer.resize(0x100000, 0);
+  game.palette_groups.hud.AddPalette(gfx::SnesPalette(std::vector<gfx::SnesColor>(32)));
+  game.palette_groups.overworld_main.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(35)));
+  game.palette_groups.overworld_animated.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(14)));
+  game.palette_groups.overworld_aux.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(21)));
+  game.palette_groups.sprites_aux3.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(7)));
+
+  const auto rom_before = game.graphics_buffer;
+  const bool dirty_before = rom.dirty();
+
+  OverworldMap map(0x91, &rom, &game);
+  map.SetGraphicsPreview(loaded->at(0x91));
+  map.SetGraphicsDisplayOverride(overrides.at(0x91));
+  map.LoadAreaGraphics();
+  ASSERT_TRUE(map.BuildTileset().ok());
+  ASSERT_TRUE(map.LoadPalette().ok());
+
+  std::vector<gfx::Tile16> defs(4);
+  ASSERT_TRUE(map.BuildTiles16Gfx(defs, 4).ok());
+
+  // Tile16 2 top-left quadrant uses word 0x0400 -> tile 0, palette row 1.
+  // Tile16 2 sits at offset 2 * 0x10 in the 128px-wide blockset.
+  const size_t tile2_base = 2 * 0x10;
+  EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x00], 0x10 + 5);
+  EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x400], 0x20 + 5);
+  EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x408], 0x20 + 7);
+  EXPECT_EQ(map.current_palette()[0x10 + 5].snes(), 0x03E0);
+  EXPECT_EQ(map.current_palette()[0x20 + 7].snes(), 0x7C00);
+  EXPECT_EQ(game.graphics_buffer, rom_before);
+  EXPECT_EQ(rom.dirty(), dirty_before);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

@@ -919,6 +919,10 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status graphics_source_status_;
   std::string graphics_source_message_;
   zelda3::OverworldGraphicsPreview graphics_preview_baseline_;
+  zelda3::OverworldGraphicsDisplayOverrides graphics_display_overrides_;
+  std::map<std::filesystem::path, std::filesystem::file_time_type>
+      graphics_preview_file_mtimes_;
+  std::chrono::steady_clock::time_point last_graphics_preview_poll_{};
   std::array<char, 1024> graphics_import_path_{};
   std::optional<ProjectGraphicsImportAsset> graphics_import_asset_;
   std::optional<ProjectGraphicsImportPlan> graphics_import_plan_;

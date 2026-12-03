@@ -2843,15 +2843,59 @@ absl::Status OverworldEditor::Redo() {
 
 absl::Status OverworldEditor::SyncProjectGraphicsPreview(bool force) {
   const std::string path = ProjectGraphicsPath();
-  if (!force && path == graphics_preview_config_path_)
-    return absl::OkStatus();
+  if (!force && path == graphics_preview_config_path_) {
+    if (path.empty()) {
+      return absl::OkStatus();
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_graphics_preview_poll_ < std::chrono::milliseconds(250)) {
+      return absl::OkStatus();
+    }
+    last_graphics_preview_poll_ = now;
+    bool changed = graphics_preview_file_mtimes_.empty();
+    std::error_code ec;
+    for (const auto& [file_path, recorded_time] :
+         graphics_preview_file_mtimes_) {
+      const auto current_time = std::filesystem::last_write_time(file_path, ec);
+      if (ec || current_time != recorded_time) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) {
+      return absl::OkStatus();
+    }
+  }
   if (path != graphics_preview_config_path_) {
     graphics_preview_baseline_.clear();
+    graphics_display_overrides_.clear();
+    graphics_preview_file_mtimes_.clear();
     overworld_.SetGraphicsPreview({});
+    overworld_.SetGraphicsDisplayOverrides({});
   }
-  ASSIGN_OR_RETURN(auto preview, core::LoadOverworldGraphicsPreview(path));
-  graphics_preview_baseline_ = std::move(preview);
+  std::vector<std::filesystem::path> files;
+  zelda3::OverworldGraphicsDisplayOverrides display_overrides;
+  auto preview_or =
+      core::LoadOverworldGraphicsPreview(path, &files, &display_overrides);
+  if (!preview_or.ok()) {
+    if (!force && path == graphics_preview_config_path_) {
+      return absl::OkStatus();
+    }
+    return preview_or.status();
+  }
+  std::map<std::filesystem::path, std::filesystem::file_time_type> mtimes;
+  std::error_code ec;
+  for (const auto& file_path : files) {
+    const auto ftime = std::filesystem::last_write_time(file_path, ec);
+    if (!ec) {
+      mtimes[file_path] = ftime;
+    }
+  }
+  graphics_preview_baseline_ = std::move(*preview_or);
+  graphics_display_overrides_ = std::move(display_overrides);
   graphics_preview_config_path_ = path;
+  graphics_preview_file_mtimes_ = std::move(mtimes);
+  last_graphics_preview_poll_ = std::chrono::steady_clock::now();
   return RefreshPendingProjectGraphics();
 }
 
@@ -3263,6 +3307,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
         usage_preview::SnapshotSessionSheets(ids, owner));
     if (const auto* live_map = overworld_.overworld_map(source_map_id)) {
       preview_map->SetGraphicsPreview(live_map->graphics_preview());
+      preview_map->SetGraphicsDisplayOverride(
+          live_map->graphics_display_override());
     }
     RETURN_IF_ERROR(preview_map->BuildTileset());
     auto definitions = overworld_.Tiles16ForMap(source_map_id);
@@ -3394,6 +3440,8 @@ absl::Status OverworldEditor::Clear() {
   graphics_import_plan_.reset();
   graphics_import_pack_.clear();
   graphics_preview_baseline_.clear();
+  graphics_display_overrides_.clear();
+  graphics_preview_file_mtimes_.clear();
   graphics_preview_config_path_.clear();
   lyra_canvas_.Reset();
   if (flight_path_overlay_) {
@@ -4709,6 +4757,8 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
             if (const auto* live_map =
                     overworld_.overworld_map(source_map_id)) {
               preview_map->SetGraphicsPreview(live_map->graphics_preview());
+              preview_map->SetGraphicsDisplayOverride(
+                  live_map->graphics_display_override());
             }
             RETURN_IF_ERROR(preview_map->BuildTileset());
             auto definitions = overworld_.Tiles16ForMap(source_map_id);

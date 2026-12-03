@@ -1101,7 +1101,9 @@ ResolveOverworldRenderGraphicsPreview(const project::YazeProject* project,
     result.mode = "none";
     return result;
   }
-  auto preview = core::LoadOverworldGraphicsPreview(result.manifest);
+  zelda3::OverworldGraphicsDisplayOverrides display_overrides;
+  auto preview = core::LoadOverworldGraphicsPreview(result.manifest, nullptr,
+                                                    &display_overrides);
   if (!preview.ok()) {
     return absl::Status(
         preview.status().code(),
@@ -1109,6 +1111,7 @@ ResolveOverworldRenderGraphicsPreview(const project::YazeProject* project,
                         preview.status().message()));
   }
   result.preview = std::move(preview).value();
+  result.display_overrides = std::move(display_overrides);
   return result;
 }
 
@@ -1201,6 +1204,8 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
       ResolveOverworldRenderGraphicsPreview(
           effective_project, parser.GetString("graphics-preview")));
   req.graphics_preview = std::move(graphics_preview.preview);
+  req.graphics_display_overrides =
+      std::move(graphics_preview.display_overrides);
 
   if (!rom || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");

@@ -312,6 +312,14 @@ void MapRefreshCoordinator::RefreshChildMapOnDemand(int map_index) {
       return;
     }
 
+    status = map->LoadPalette();
+    if (!status.ok()) {
+      LOG_ERROR("MapRefreshCoordinator",
+                "Failed to load palette for map %d: %s", map_index,
+                status.message().data());
+      return;
+    }
+
     // Rebuild bitmap
     status = map->BuildBitmap(MapTilesForMapIndex(ctx_.overworld, map_index));
     if (!status.ok()) {
@@ -321,8 +329,9 @@ void MapRefreshCoordinator::RefreshChildMapOnDemand(int map_index) {
       return;
     }
 
-    // Update bitmap data
+    // Update bitmap data and palette before clearing modified flag
     (*ctx_.maps_bmp)[map_index].set_data(map->bitmap_data());
+    (*ctx_.maps_bmp)[map_index].SetPalette(map->current_palette());
     (*ctx_.maps_bmp)[map_index].set_modified(false);
 
     // Validate surface synchronization to help debug crashes

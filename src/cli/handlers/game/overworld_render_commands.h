@@ -94,6 +94,7 @@ struct OverworldRenderGraphicsPreview {
   std::string mode;      // project, file, off, none
   std::string manifest;  // manifest path; empty for off and none
   zelda3::OverworldGraphicsPreview preview;
+  zelda3::OverworldGraphicsDisplayOverrides display_overrides;
 };
 
 // Resolves --graphics-preview. Unset or "on" loads the project's
