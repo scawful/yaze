@@ -220,6 +220,8 @@ enum class Tile16SwapMode {
   kRemapReferences = 2,
   // Copy definition A -> B (optionally clearing A) AND remap map cells A -> B.
   kRelocate = 3,
+  // Copy the effective definition into a fresh page-local row for B.
+  kReplaceOnPage = 4,
 };
 
 enum class Tile16SwapScope {
@@ -258,6 +260,11 @@ struct Tile16SwapPreview {
   int target_b_global_refs = 0;
   std::vector<std::pair<int, int>> affected_maps;  // (map_id, changed_cells)
 
+  // Physical page and page-local x/y for the first affected placements.
+  struct Placement {
+    int map_id, x, y;
+  };
+  std::vector<Placement> first_placements;
   bool tile_a_pinned = false;
   bool tile_b_pinned = false;
   bool tile_a_hazard_64 = false;
@@ -285,6 +292,7 @@ struct Tile16SwapUndoRecord {
   bool definitions_changed = false;
   uint16_t tile_a = 0;
   uint16_t tile_b = 0;
+  std::optional<rom::NativePageTile16Definition> added_page_row;
   gfx::Tile16 before_def_a;
   gfx::Tile16 before_def_b;
   gfx::Tile16 after_def_a;

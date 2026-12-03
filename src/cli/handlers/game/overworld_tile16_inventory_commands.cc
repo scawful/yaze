@@ -315,6 +315,16 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
   RETURN_IF_ERROR(
       LoadOptionalCatalogAndPins(*rom, project_, parser, &catalog, &pins));
 
+  auto allocation_root = parser.GetString("asm-root");
+  if (!allocation_root && project_ && !project_->code_folder.empty())
+    allocation_root = project_->GetAbsolutePath(project_->code_folder);
+  if (allocation_root) {
+    ASSIGN_OR_RETURN(const auto allocation,
+                     overworld::LoadTile16AllocationRefs(*allocation_root));
+    for (const auto& [id, reasons] : allocation)
+      pins[id].insert(reasons.begin(), reasons.end());
+  }
+
   zelda3::Tile16InventoryBuildOptions build_opts;
   build_opts.target_world = map_filter.has_value()
                                 ? zelda3::WorldForOverworldMap(*map_filter)
