@@ -95,6 +95,7 @@ set(
   app/editor/dungeon/workspace/dungeon_workbench_layout.cc
   app/editor/dungeon/workspace/room_graphics_content.cc
   app/editor/dungeon/workspace/room_matrix_census.cc
+  app/editor/dungeon/workspace/room_matrix_playtest.cc
   app/editor/editor_manager.cc
   app/editor/editor_manager_control.cc
   app/editor/editor_manager_frame.cc
