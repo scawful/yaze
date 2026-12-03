@@ -3356,8 +3356,15 @@ absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
                                                   /*retry_action=*/{}));
   }
   if (core::GfxSheetSource::Selected(current_project_)) {
-    if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
-      return CompletePendingProjectNativeSave();
+    if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex())) {
+      if (session->native_save_completion_pending)
+        return CompletePendingProjectNativeSave();
+      ASSIGN_OR_RETURN(const bool needs_initial_save,
+                       rom_lifecycle_.NeedsInitialNativeProjectSave(
+                           current_project_, NativeSaveEditingSourcePath()));
+      if (!needs_initial_save)
+        return absl::OkStatus();
+    }
     RETURN_IF_ERROR(SaveProject(allow_dialogs, [this]() {
       return SaveCurrentSession(/*allow_dialogs=*/true);
     }));
