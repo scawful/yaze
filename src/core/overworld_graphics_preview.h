@@ -455,8 +455,9 @@ LoadOverworldGraphicsPreview(
           const auto meta_path =
               std::filesystem::path(filename).parent_path() / rel;
           zelda3::AreaGraphicsDisplayOverride override_data;
-          auto meta_status = graphics_preview_internal::ApplyAreaPreviewMetadata(
-              meta_path, files, tiles, override_data);
+          auto meta_status =
+              graphics_preview_internal::ApplyAreaPreviewMetadata(
+                  meta_path, files, tiles, override_data);
           if (!meta_status.ok())
             return meta_status;
           if (display_overrides && !override_data.empty()) {

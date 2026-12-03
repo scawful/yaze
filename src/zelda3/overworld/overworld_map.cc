@@ -437,8 +437,8 @@ absl::Status OverworldMap::BuildMapWithCache(
   // definitions, so a shared copy can be reused (see Overworld's tileset
   // cache).
   if (!HasGraphicsPreview() && !HasGraphicsDisplayOverride() &&
-      cached_tileset && !cached_tileset->empty() &&
-      cached_tile16_blockset && !cached_tile16_blockset->empty()) {
+      cached_tileset && !cached_tileset->empty() && cached_tile16_blockset &&
+      !cached_tile16_blockset->empty()) {
     current_blockset_ = *cached_tile16_blockset;
   } else {
     RETURN_IF_ERROR(BuildTiles16Gfx(tiles16, count))

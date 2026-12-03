@@ -1649,10 +1649,10 @@ void Overworld::SyncAreaProperties(int map_index) {
                              ? AreaGraphicsPreview{}
                              : preview->second);
   const auto display_override = graphics_display_overrides_.find(parent);
-  map.SetGraphicsDisplayOverride(
-      display_override == graphics_display_overrides_.end()
-          ? AreaGraphicsDisplayOverride{}
-          : display_override->second);
+  map.SetGraphicsDisplayOverride(display_override ==
+                                         graphics_display_overrides_.end()
+                                     ? AreaGraphicsDisplayOverride{}
+                                     : display_override->second);
   if (parent == map_index || parent < 0 ||
       static_cast<size_t>(parent) >= overworld_maps_.size()) {
     map.ClearInheritedAreaProperties();
