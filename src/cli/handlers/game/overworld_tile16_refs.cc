@@ -316,13 +316,22 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
                                  ? raw_line
                                  : raw_line.substr(0, comment_pos);
 
-    for (auto it = std::sregex_iterator(code.begin(), code.end(), kImmediate);
-         it != std::sregex_iterator(); ++it) {
-      ids.insert(static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+    const absl::string_view trimmed = absl::StripAsciiWhitespace(code);
+    if (trimmed.empty())
+      continue;
+
+    // Most ASM lines contain no Tile16 literal or directive. Avoid running
+    // every regular expression on each instruction in the editor census.
+    if (code.find("#$0") != std::string::npos) {
+      for (auto it = std::sregex_iterator(code.begin(), code.end(), kImmediate);
+           it != std::sregex_iterator(); ++it) {
+        ids.insert(
+            static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+      }
     }
 
     std::smatch def_match;
-    if (std::regex_search(code, def_match, kDefine)) {
+    if (trimmed.front() == '!' && std::regex_search(code, def_match, kDefine)) {
       const std::string sym = def_match[1].str();
       if (std::regex_search(sym, kDefineTileName) &&
           !std::regex_search(sym, kDefineExclude)) {
@@ -331,13 +340,15 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
       }
     }
 
-    if (std::regex_search(raw_line, kOrgPatch)) {
+    if (absl::StartsWithIgnoreCase(trimmed, "org") &&
+        std::regex_search(raw_line, kOrgPatch)) {
       in_tile_table = true;
       continue;
     }
 
     std::smatch label_match;
-    if (std::regex_search(code, label_match, kLabel)) {
+    if (code.find(':') != std::string::npos &&
+        std::regex_search(code, label_match, kLabel)) {
       const std::string lbl = label_match[1].str();
       if (std::regex_search(lbl, kTableExclude)) {
         in_tile_table = false;
@@ -367,9 +378,7 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
               static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
         }
       } else {
-        const absl::string_view trimmed = absl::StripAsciiWhitespace(code);
-        if (!trimmed.empty() &&
-            !absl::StartsWithIgnoreCase(trimmed, "assert")) {
+        if (!absl::StartsWithIgnoreCase(trimmed, "assert")) {
           in_tile_table = false;
         }
       }
@@ -460,27 +469,38 @@ absl::StatusOr<Tile16Users> LoadTile16PinFiles(
   return merged;
 }
 
-absl::StatusOr<Tile16Users> DiscoverTile16PinsNearPath(
-    const std::filesystem::path& path) {
+namespace {
+absl::StatusOr<Tile16Users> DiscoverPinLedgers(
+    const std::filesystem::path& path, bool include_warnings) {
   Tile16Users pins;
   if (path.empty()) {
     return pins;
   }
   const std::filesystem::path normalized = path.lexically_normal();
-  ASSIGN_OR_RETURN(const bool found_in_child,
-                   LoadPinLedgersInDataDir(normalized / "Data", &pins));
+  ASSIGN_OR_RETURN(
+      const bool found_in_child,
+      LoadPinLedgersInDataDir(normalized / "Data", &pins, include_warnings));
   if (!found_in_child) {
     const std::string leaf =
         absl::AsciiStrToLower(normalized.filename().string());
     if (leaf == "data") {
-      RETURN_IF_ERROR(LoadPinLedgersInDataDir(normalized, &pins).status());
-    } else if (leaf == "overworld" && normalized.has_parent_path()) {
       RETURN_IF_ERROR(
-          LoadPinLedgersInDataDir(normalized.parent_path() / "Data", &pins)
+          LoadPinLedgersInDataDir(normalized, &pins, include_warnings)
               .status());
+    } else if (leaf == "overworld" && normalized.has_parent_path()) {
+      RETURN_IF_ERROR(LoadPinLedgersInDataDir(normalized.parent_path() / "Data",
+                                              &pins, include_warnings)
+                          .status());
     }
   }
   return pins;
+}
+
+}  // namespace
+
+absl::StatusOr<Tile16Users> DiscoverTile16PinsNearPath(
+    const std::filesystem::path& path) {
+  return DiscoverPinLedgers(path, false);
 }
 
 absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
@@ -635,8 +655,7 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
 absl::StatusOr<Tile16Users> LoadTile16AllocationRefs(
     const std::filesystem::path& root, int* files_scanned,
     int* constant_count) {
-  Tile16Users refs;
-  RETURN_IF_ERROR(LoadPinLedgersInDataDir(root / "Data", &refs, true).status());
+  ASSIGN_OR_RETURN(auto refs, DiscoverPinLedgers(root, true));
   ASSIGN_OR_RETURN(auto constants, CollectAsmTile16ConstantsFromDir(
                                        root.string(), files_scanned));
   if (constant_count)
