@@ -67,7 +67,8 @@ void MergeUsers(const Tile16Users& src, Tile16Users* dst) {
 }
 
 absl::StatusOr<bool> LoadPinLedgersInDataDir(
-    const std::filesystem::path& data_dir, Tile16Users* out_pins) {
+    const std::filesystem::path& data_dir, Tile16Users* out_pins,
+    bool include_warnings = false) {
   bool found_ledger = false;
   for (const char* name : {"tile16_pins.json", "overlay_tile16_pins.json"}) {
     const auto path = data_dir / name;
@@ -76,7 +77,8 @@ absl::StatusOr<bool> LoadPinLedgersInDataDir(
     if (!present && !error) {
       continue;
     }
-    ASSIGN_OR_RETURN(const auto ledger, LoadTile16Pins(path.string()));
+    ASSIGN_OR_RETURN(const auto ledger,
+                     LoadTile16Pins(path.string(), include_warnings));
     found_ledger = true;
     MergeUsers(ledger, out_pins);
   }
@@ -407,7 +409,8 @@ absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id) {
   return hex;
 }
 
-absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path) {
+absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path,
+                                           bool include_warnings) {
   ASSIGN_OR_RETURN(const auto text, ReadTextFile(path));
   const auto root = nlohmann::json::parse(text, nullptr, false);
   if (!root.is_object() || !root.contains("tile16") ||
@@ -423,7 +426,8 @@ absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path) {
       return absl::InvalidArgumentError(
           absl::StrFormat("Invalid Tile16 pin: %s", key));
     }
-    if (pin.contains("policy") && pin["policy"] == "warn") {
+    if (!include_warnings && pin.contains("policy") &&
+        pin["policy"] == "warn") {
       continue;
     }
     auto& users = pins[static_cast<uint16_t>(id)];
@@ -628,6 +632,20 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
   return ids;
 }
 
+absl::StatusOr<Tile16Users> LoadTile16AllocationRefs(
+    const std::filesystem::path& root, int* files_scanned,
+    int* constant_count) {
+  Tile16Users refs;
+  RETURN_IF_ERROR(LoadPinLedgersInDataDir(root / "Data", &refs, true).status());
+  ASSIGN_OR_RETURN(auto constants, CollectAsmTile16ConstantsFromDir(
+                                       root.string(), files_scanned));
+  if (constant_count)
+    *constant_count = static_cast<int>(constants.size());
+  for (uint16_t id : constants)
+    refs[id].insert("project ASM constant");
+  return refs;
+}
+
 absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
     Rom* rom, const Tile16Users& extra_refs,
     const std::optional<std::string>& asm_root, int limit,
@@ -643,20 +661,18 @@ absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
     if (tile.count > 0)
       map_used.insert(tile.tile_id);
   }
-  std::set<uint16_t> asm_constants;
+  int constant_count = 0;
   int asm_files = 0;
   if (asm_root.has_value() && !asm_root->empty()) {
-    ASSIGN_OR_RETURN(asm_constants,
-                     CollectAsmTile16ConstantsFromDir(*asm_root, &asm_files));
     ASSIGN_OR_RETURN(
         const auto discovered_pins,
-        DiscoverTile16PinsNearPath(std::filesystem::path(*asm_root)));
+        LoadTile16AllocationRefs(*asm_root, &asm_files, &constant_count));
     MergeUsers(discovered_pins, &refs);
   }
   std::vector<uint16_t> free_ids;
   for (int id = 0; id < limit; ++id) {
     const auto t = static_cast<uint16_t>(id);
-    if (map_used.count(t) || refs.count(t) || asm_constants.count(t)) {
+    if (map_used.count(t) || refs.count(t)) {
       continue;
     }
     free_ids.push_back(t);
@@ -666,7 +682,7 @@ absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
     stats->map_used_ids = static_cast<int>(map_used.size());
     stats->stream_ids = stream_ids;
     stats->asm_files_scanned = asm_files;
-    stats->asm_constant_ids = static_cast<int>(asm_constants.size());
+    stats->asm_constant_ids = constant_count;
   }
   return free_ids;
 }
