@@ -1063,6 +1063,7 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
     ASSERT_NO_FATAL_FAILURE(BindProject());
     auto project = *manager_->GetCurrentProject();
     project.code_folder = cleanup_.path.string();
+    project.native_save_producer_file = producer_file_.string();
     project.graphics_sheets.source_spec =
         "Data/graphics/source_sprite_sheets.json";
     std::filesystem::create_directories(cleanup_.path / "Data/graphics");
@@ -1178,7 +1179,27 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
   std::vector<uint8_t> original_body_;
   // Set before OpenSources() to bind a cooperative editor lock.
   std::string editor_lock_file_;
+  std::filesystem::path producer_file_;
 };
+
+TEST_F(CoordinatedSourceSaveTest, FirstCleanSaveBindsUneditedProjectOnce) {
+  producer_file_ = cleanup_.path / "producer.json";
+  Write(producer_file_, "{}");
+  ASSERT_NO_FATAL_FAILURE(OpenSources());
+  ASSERT_FALSE(std::filesystem::exists(receipt_));
+  const auto original_rom = ReadText(source_);
+  ASSERT_OK(manager_->SaveCurrentSession(/*allow_dialogs=*/false));
+  const auto committed = ReadText(receipt_);
+  EXPECT_EQ(ReadReceipt(receipt_).at("generation"), 1u);
+  EXPECT_EQ(ReadText(source_), original_rom);
+  ASSERT_OK(manager_->SaveCurrentSession(/*allow_dialogs=*/false));
+  EXPECT_EQ(ReadText(receipt_), committed);
+
+  Write(source_, original_rom + "external change");
+  EXPECT_FALSE(manager_->SaveCurrentSession(/*allow_dialogs=*/false).ok());
+  EXPECT_EQ(ReadText(receipt_), committed);
+  EXPECT_EQ(ReadText(source_), original_rom + "external change");
+}
 
 TEST_F(CoordinatedSourceSaveTest,
        NormalSavePublishesOneMixedGenerationAndUndo) {
