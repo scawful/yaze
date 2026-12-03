@@ -13,6 +13,7 @@
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/menu_builder.h"
 #include "app/editor/menu/menu_shortcut_labels.h"
+#include "app/editor/menu/published_beta_panel.h"
 #include "app/editor/menu/recent_files_menu_model.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/shell/feedback/feature_hint_manager.h"
@@ -123,9 +124,7 @@ MenuOrchestrator::MenuOrchestrator(
       toast_manager_(toast_manager),
       popup_manager_(popup_manager) {}
 
-void MenuOrchestrator::BuildMainMenu(const std::function<bool()>& has_draft) {
-  show_published_beta_ =
-      editor_manager_ && published_beta_.Update(*editor_manager_, has_draft);
+void MenuOrchestrator::BuildMainMenu() {
   ClearMenu();
 
   // Build all menu sections in order
@@ -143,8 +142,6 @@ void MenuOrchestrator::BuildMainMenu(const std::function<bool()>& has_draft) {
 
   // Draw the constructed menu
   menu_builder_.Draw();
-  if (show_published_beta_)
-    published_beta_.Draw(*editor_manager_);
 
   // Render any deferred modal popups owned by the menu layer. These run
   // after the menu stack unwinds so the popup has a clean ImGui stack.
@@ -243,9 +240,9 @@ void MenuOrchestrator::AddFileMenuItems() {
           "Project Management...", ICON_MD_FOLDER_SPECIAL,
           [this]() { OnShowProjectManagement(); }, nullptr,
           [this]() { return CanSaveProject(); });
-  if (show_published_beta_) {
-    menu_builder_.Item(published_beta_.summary().c_str(), ICON_MD_INFO,
-                       [this]() { published_beta_.Open(); });
+  if (auto* beta = PublishedBetaPanel::ForLauncher()) {
+    menu_builder_.Item(beta->summary().c_str(), ICON_MD_INFO,
+                       [beta]() { beta->Open(); });
   }
   menu_builder_
       .Item(

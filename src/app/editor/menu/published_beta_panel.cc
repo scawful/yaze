@@ -124,7 +124,7 @@ struct PublishedBetaPanel::State {
   std::string game;
   std::vector<uint8_t> previous_game;
   size_t session = 0;
-  bool draft = false, open = false;
+  bool draft = false, open = false, refresh_again = false, building = false;
   Clock::time_point next_check{};
   std::future<absl::Status> refresh;
   fs::file_time_type failed_stamp{};
@@ -217,7 +217,10 @@ struct PublishedBetaPanel::State {
     }
     output.Read(output_path, force);
     const auto& bytes = editor.emulator().snes().memory().rom_;
-    if (bytes != previous_game) {
+    if (!editor.emulator().is_snes_initialized()) {
+      game.clear();
+      previous_game.clear();
+    } else if (bytes != previous_game) {
       game = HashBytes(bytes);
       previous_game = bytes;
     }
@@ -279,16 +282,37 @@ void PublishedBetaPanel::Open() {
   state_->open = true;
 }
 
-bool PublishedBetaPanel::Update(EditorManager& editor,
-                                const std::function<bool()>& has_draft) {
+PublishedBetaPanel* PublishedBetaPanel::ForLauncher() {
+  const char* path = std::getenv("YAZE_ORACLE_BETA_CONTEXT");
+  if (!path || !*path)
+    return nullptr;
+  static PublishedBetaPanel panel;
+  return &panel;
+}
+
+void PublishedBetaPanel::Refresh() {
+  auto& s = *state_;
+  if (s.refresh.valid()) {
+    s.refresh_again = true;
+    return;
+  }
+  s.message.clear();
+  s.refresh = std::async(std::launch::async, RefreshSelection,
+                         Env("YAZE_ORACLE_BETA_REFRESH"));
+  s.summary = "Checking published beta...";
+}
+
+void PublishedBetaPanel::Update(EditorManager& editor,
+                                const std::function<bool()>& has_draft,
+                                bool building) {
   auto& s = *state_;
   const auto context = Env("YAZE_ORACLE_BETA_CONTEXT");
-  if (context.empty())
-    return false;
   bool force =
       context != s.context || editor.GetCurrentSessionId() != s.session;
   s.session = editor.GetCurrentSessionId();
   s.context = context;
+  force |= s.building != building;
+  s.building = building;
   if (s.refresh.valid() && s.refresh.wait_for(std::chrono::seconds(0)) ==
                                std::future_status::ready) {
     auto result = s.refresh.get();
@@ -296,13 +320,23 @@ bool PublishedBetaPanel::Update(EditorManager& editor,
     std::error_code ec;
     s.failed_stamp = fs::last_write_time(context, ec);
     force = true;
+    if (s.refresh_again) {
+      s.refresh_again = false;
+      Refresh();
+    }
+  }
+  if (s.refresh.valid()) {
+    s.summary = building ? "Building | Checking published beta..."
+                         : "Checking published beta...";
+    return;
   }
   if (force || Clock::now() >= s.next_check) {
     s.draft = has_draft();
     s.Poll(editor, force);
+    if (building)
+      s.summary = "Building | " + s.summary;
     s.next_check = Clock::now() + std::chrono::seconds(1);
   }
-  return true;
 }
 
 void PublishedBetaPanel::Draw(EditorManager& editor) {
@@ -318,6 +352,12 @@ void PublishedBetaPanel::Draw(EditorManager& editor) {
   if (!ImGui::BeginPopup("Private beta status"))
     return;
   ImGui::TextUnformatted(s.summary.c_str());
+  if (s.refresh.valid()) {
+    ImGui::TextUnformatted(
+        "Reading the current selection from the publisher...");
+    ImGui::EndPopup();
+    return;
+  }
   if (!s.error.empty())
     ImGui::TextWrapped("%s", s.error.c_str());
   if (s.game.empty())
@@ -349,14 +389,9 @@ void PublishedBetaPanel::Draw(EditorManager& editor) {
     gui::AutoRegisterLastItem("button", "PlayPublishedBeta");
     ImGui::SameLine();
   }
-  if (!s.refresh.valid() && ImGui::Button("Refresh publication")) {
-    s.message.clear();
-    s.refresh = std::async(std::launch::async, RefreshSelection,
-                           Env("YAZE_ORACLE_BETA_REFRESH"));
-  }
+  if (ImGui::Button("Refresh publication"))
+    Refresh();
   gui::AutoRegisterLastItem("button", "RefreshPublishedBeta");
-  if (s.refresh.valid())
-    ImGui::TextUnformatted("Refreshing publication...");
   if (!s.message.empty())
     ImGui::TextWrapped("%s", s.message.c_str());
   ImGui::Separator();

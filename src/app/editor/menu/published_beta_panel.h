@@ -12,7 +12,12 @@ class PublishedBetaPanel {
  public:
   PublishedBetaPanel();
   ~PublishedBetaPanel();
-  bool Update(EditorManager& editor, const std::function<bool()>& has_draft);
+  // The launcher selects one publication per application process. Sessions
+  // share the emulator, while their editable ROM and Run output can change.
+  static PublishedBetaPanel* ForLauncher();
+  void Refresh();
+  void Update(EditorManager& editor, const std::function<bool()>& has_draft,
+              bool building);
   const std::string& summary() const;
   void Open();
   void Draw(EditorManager& editor);
