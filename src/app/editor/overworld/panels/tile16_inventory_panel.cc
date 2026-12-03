@@ -212,6 +212,7 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   }
   ImGui::SameLine();
   if (ImGui::SmallButton(refresh_lbl)) {
+    editor->LoadTile16Protection();
     editor->MarkTile16UsageDirty();
     inventory_dirty_ = true;
   }
