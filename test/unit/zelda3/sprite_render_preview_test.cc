@@ -770,6 +770,30 @@ TEST_F(SpritePreviewResourceCacheTest, InvalidatesOnProjectAssetsAndProfile) {
   EXPECT_EQ(cache.GetGraphics(layout)[0], first[0]);
 }
 
+TEST_F(SpritePreviewResourceCacheTest, ResolvesBundleOrDirectSpriteAssets) {
+  const auto* layout =
+      SpriteOamRegistry::GetPreviewOverride(0x88, "Oracle of Secrets");
+  const std::vector<uint8_t> bundled(0x2000, 0x55);
+  const std::vector<uint8_t> direct(0x2000, 0xAA);
+  WriteResource("bundle/Sprites", bundled);
+  SpritePreviewResourceCache cache;
+  const auto assets = (root_ / "bundle").string();
+  cache.SetContext("bundle-only", assets, "Oracle of Secrets");
+  const auto nested = cache.GetGraphics(layout);
+  ASSERT_EQ(nested.size(), bundled.size());
+  EXPECT_TRUE(std::equal(nested.begin(), nested.end(), bundled.begin()));
+
+  WriteResource("bundle", direct);
+  cache.SetContext("direct-and-bundled", assets, "Oracle of Secrets");
+  const auto preferred = cache.GetGraphics(layout);
+  ASSERT_EQ(preferred.size(), direct.size());
+  EXPECT_TRUE(std::equal(preferred.begin(), preferred.end(), direct.begin()));
+
+  WriteResource("bundle", {});
+  cache.SetContext("malformed-direct", assets, "Oracle of Secrets");
+  EXPECT_TRUE(cache.GetGraphics(layout).empty());
+}
+
 TEST_F(SpritePreviewResourceCacheTest, MissingAndMalformedAssetsClearOldArt) {
   const auto* layout =
       SpriteOamRegistry::GetPreviewOverride(0x88, "Oracle of Secrets");

@@ -126,7 +126,15 @@ std::span<const uint8_t> SpritePreviewResourceCache::GetGraphics(
   // Match ApplyManhandlaGraphics' whole OBJ page transfer, not a partial file.
   // Read at most this small fixed payload; reject truncated or oversized files.
   constexpr size_t kObjPageBytes = 0x2000;
-  const auto path = std::filesystem::path(assets_path_) / resource_;
+  const std::filesystem::path assets(assets_path_);
+  auto path = assets / resource_;
+  // Projects may point assets_folder at the sprite folder or its parent.
+  // An existing direct asset owns the preview, even when malformed.
+  std::error_code error;
+  if (std::filesystem::symlink_status(path, error).type() ==
+      std::filesystem::file_type::not_found) {
+    path = assets / "Sprites" / resource_;
+  }
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file || file.tellg() != static_cast<std::streamoff>(kObjPageBytes)) {
     return {};

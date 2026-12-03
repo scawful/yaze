@@ -229,7 +229,8 @@ records source contracts, commands and the next bounded sprite fixes.
   the default sprite preview. This does not emulate sprite animation or
   independently validate runtime CGRAM.
 - Oracle-profile Manhandla `0x88` previews only the source frame-zero front
-  head, using `Bosses/manhandla.bin` under the project's `assets_folder`.
+  head. Yaze looks for `Bosses/manhandla.bin` under `assets_folder` first.
+  When that path is absent, it reads `Sprites/Bosses/manhandla.bin` there.
   The exact 8,192-byte planar asset replaces OBJ page 1 in a preview-local
   copy; room graphics are not modified. Missing or malformed assets produce
   a labeled marker, not vanilla Mothula or unrelated room art. Reopening the
