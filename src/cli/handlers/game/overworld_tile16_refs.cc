@@ -460,27 +460,38 @@ absl::StatusOr<Tile16Users> LoadTile16PinFiles(
   return merged;
 }
 
-absl::StatusOr<Tile16Users> DiscoverTile16PinsNearPath(
-    const std::filesystem::path& path) {
+namespace {
+absl::StatusOr<Tile16Users> DiscoverPinLedgers(
+    const std::filesystem::path& path, bool include_warnings) {
   Tile16Users pins;
   if (path.empty()) {
     return pins;
   }
   const std::filesystem::path normalized = path.lexically_normal();
-  ASSIGN_OR_RETURN(const bool found_in_child,
-                   LoadPinLedgersInDataDir(normalized / "Data", &pins));
+  ASSIGN_OR_RETURN(
+      const bool found_in_child,
+      LoadPinLedgersInDataDir(normalized / "Data", &pins, include_warnings));
   if (!found_in_child) {
     const std::string leaf =
         absl::AsciiStrToLower(normalized.filename().string());
     if (leaf == "data") {
-      RETURN_IF_ERROR(LoadPinLedgersInDataDir(normalized, &pins).status());
-    } else if (leaf == "overworld" && normalized.has_parent_path()) {
       RETURN_IF_ERROR(
-          LoadPinLedgersInDataDir(normalized.parent_path() / "Data", &pins)
+          LoadPinLedgersInDataDir(normalized, &pins, include_warnings)
               .status());
+    } else if (leaf == "overworld" && normalized.has_parent_path()) {
+      RETURN_IF_ERROR(LoadPinLedgersInDataDir(normalized.parent_path() / "Data",
+                                              &pins, include_warnings)
+                          .status());
     }
   }
   return pins;
+}
+
+}  // namespace
+
+absl::StatusOr<Tile16Users> DiscoverTile16PinsNearPath(
+    const std::filesystem::path& path) {
+  return DiscoverPinLedgers(path, false);
 }
 
 absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
@@ -635,8 +646,7 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
 absl::StatusOr<Tile16Users> LoadTile16AllocationRefs(
     const std::filesystem::path& root, int* files_scanned,
     int* constant_count) {
-  Tile16Users refs;
-  RETURN_IF_ERROR(LoadPinLedgersInDataDir(root / "Data", &refs, true).status());
+  ASSIGN_OR_RETURN(auto refs, DiscoverPinLedgers(root, true));
   ASSIGN_OR_RETURN(auto constants, CollectAsmTile16ConstantsFromDir(
                                        root.string(), files_scanned));
   if (constant_count)
