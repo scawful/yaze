@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include "app/editor/menu/published_beta_panel.h"
 
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
@@ -66,7 +67,7 @@ class MenuOrchestrator {
   MenuOrchestrator& operator=(const MenuOrchestrator&) = delete;
 
   // Main menu building interface
-  void BuildMainMenu();
+  void BuildMainMenu(const std::function<bool()>& has_draft);
   void BuildFileMenu();
   void BuildEditMenu();
   void BuildViewMenu();
@@ -215,6 +216,8 @@ class MenuOrchestrator {
 
   // "Save Snapshot As..." modal state (lives here because the menu owns the
   // modal open/close flow; implementation stays in menu_orchestrator.cc).
+  PublishedBetaPanel published_beta_;
+  bool show_published_beta_ = false;
   bool open_save_snapshot_modal_ = false;
   char save_snapshot_name_buffer_[96] = {0};
 

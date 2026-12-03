@@ -157,6 +157,7 @@ set(
   app/editor/menu/activity_bar.cc
   app/editor/menu/activity_bar_actions_registry.cc
   app/editor/menu/menu_builder.cc
+  app/editor/menu/published_beta_panel.cc
   app/editor/menu/menu_orchestrator.cc
   app/editor/menu/menu_shortcut_labels.cc
   app/editor/menu/recent_files_menu_model.cc

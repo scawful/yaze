@@ -123,7 +123,9 @@ MenuOrchestrator::MenuOrchestrator(
       toast_manager_(toast_manager),
       popup_manager_(popup_manager) {}
 
-void MenuOrchestrator::BuildMainMenu() {
+void MenuOrchestrator::BuildMainMenu(const std::function<bool()>& has_draft) {
+  show_published_beta_ =
+      editor_manager_ && published_beta_.Update(*editor_manager_, has_draft);
   ClearMenu();
 
   // Build all menu sections in order
@@ -141,6 +143,8 @@ void MenuOrchestrator::BuildMainMenu() {
 
   // Draw the constructed menu
   menu_builder_.Draw();
+  if (show_published_beta_)
+    published_beta_.Draw(*editor_manager_);
 
   // Render any deferred modal popups owned by the menu layer. These run
   // after the menu stack unwinds so the popup has a clean ImGui stack.
@@ -238,7 +242,12 @@ void MenuOrchestrator::AddFileMenuItems() {
       .Item(
           "Project Management...", ICON_MD_FOLDER_SPECIAL,
           [this]() { OnShowProjectManagement(); }, nullptr,
-          [this]() { return CanSaveProject(); })
+          [this]() { return CanSaveProject(); });
+  if (show_published_beta_) {
+    menu_builder_.Item(published_beta_.summary().c_str(), ICON_MD_INFO,
+                       [this]() { published_beta_.Open(); });
+  }
+  menu_builder_
       .Item(
           "Build Project", ICON_MD_BUILD,
           [this]() {

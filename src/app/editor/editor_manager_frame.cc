@@ -761,7 +761,8 @@ void EditorManager::DrawMainMenuBar() {
 
     // Delegate menu building to MenuOrchestrator
     if (menu_orchestrator_) {
-      menu_orchestrator_->BuildMainMenu();
+      menu_orchestrator_->BuildMainMenu(
+          [this]() { return HasUnsavedWorkForExternalReload(); });
     }
 
     // Delegate menu bar extras to UICoordinator
