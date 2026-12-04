@@ -2,7 +2,7 @@
 
 Status: ACTIVE
 
-Owner: [`backend-infra-engineer` with editor owners](agents/personas.md)
+Owner: `backend-infra-engineer` with editor owners (removed `personas.md`; see git history)
 
 Created: 2026-09-14
 
@@ -10,7 +10,7 @@ Last reviewed: 2026-10-27
 
 Next review: 2026-10-06
 
-Universe task: `task_20260923T000806Z_4560` ([coordination system](agents/universe-coordination-spec.md))
+Universe task: `task_20260923T000806Z_4560` (coordination system (removed `universe-coordination-spec.md`; see git history))
 
 Intent: complete the Dungeon Editor milestone, with audited vanilla object
 rendering and a validated Oracle editing workflow. On 2026-10-27 v0.8.0 was
@@ -57,7 +57,7 @@ The app/unit targets build and 1,000 focused tests pass. Claude separately
 reported disposable-ROM save/reopen qualification of the preceding source
 `bb185d1ae` / documentation `30e5c4681`; this is not a new runtime result for
 the current source. See the
-[current handoff](agents/dungeon-workbench-placement-handoff-2026-09-22.md#current-oracle-interchange-repair-candidate-2026-09-23)
+current handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
 for exact limits and the remaining Oracle export/runtime checks.
 
 The urgent overworld regression lane is independent of new dungeon features.

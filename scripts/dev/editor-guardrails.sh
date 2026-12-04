@@ -125,19 +125,22 @@ $literal_audit_output")
   fi
 fi
 
-# ImGui 1.93 API hygiene: forbid bool child_flags in BeginChild, obsolete
-# io.FontGlobalScale accesses, and legacy ImGui::Columns across src/ and test/.
-if command -v rg >/dev/null 2>&1; then
-  if legacy_begin_child="$(rg -n '(ImGui::|\b)BeginChild\([^;]*,\s*(true|false)\s*[,)]' "$repo_root/src" "$repo_root/test" 2>&1)"; then
-    failures+=("obsolete bool BeginChild borders arg found (use ImGuiChildFlags_*):
+# ImGui 1.93 API hygiene on lines added between the refs: forbid bool
+# child_flags in BeginChild, obsolete io.FontGlobalScale accesses, and legacy
+# ImGui::Columns. Diff-scoped because master still carries legacy BeginChild
+# calls; a whole-tree scan failed on every change and so caught nothing new.
+added_src_lines="$(git diff -U0 "$base_ref" "$head_ref" -- src test | grep -E '^\+[^+]' || true)"
+if [[ -n "$added_src_lines" ]]; then
+  if legacy_begin_child="$(printf '%s\n' "$added_src_lines" | grep -E '(ImGui::|\b)BeginChild\([^;]*,[[:space:]]*(true|false)[[:space:]]*[,)]')"; then
+    failures+=("obsolete bool BeginChild borders arg added (use ImGuiChildFlags_*):
 $legacy_begin_child")
   fi
-  if legacy_font_scale="$(rg -n '(\.|->)FontGlobalScale\b' "$repo_root/src" "$repo_root/test" 2>&1)"; then
-    failures+=("obsolete FontGlobalScale access found (use ImGui::GetStyle().FontScaleMain):
+  if legacy_font_scale="$(printf '%s\n' "$added_src_lines" | grep -E '(\.|->)FontGlobalScale\b')"; then
+    failures+=("obsolete FontGlobalScale access added (use ImGui::GetStyle().FontScaleMain):
 $legacy_font_scale")
   fi
-  if legacy_columns="$(rg -n '\bImGui::Columns\(' "$repo_root/src" "$repo_root/test" 2>&1)"; then
-    failures+=("legacy ImGui::Columns found (use ImGui::BeginTable):
+  if legacy_columns="$(printf '%s\n' "$added_src_lines" | grep -E '\bImGui::Columns\(')"; then
+    failures+=("legacy ImGui::Columns added (use ImGui::BeginTable):
 $legacy_columns")
   fi
 fi

@@ -6,7 +6,7 @@ whole editor or clear its technical debt before making a useful change.
 This guide is a code map and working procedure for maintainers and agents.
 The [capability plan](../../internal/plans/editor-capability-parity-plan.md)
 owns the roadmap, package status, and completion criteria. The
-[current candidate handoff](../../internal/agents/dungeon-workbench-placement-handoff-2026-09-22.md)
+current candidate handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
 owns commit-specific verification and remaining risks. Read their current
 state before starting; a local candidate is not automatically the installed app.
 Last reviewed: 2026-09-23.
@@ -77,7 +77,7 @@ to blur during UI or serializer refactors:
 Preview owns a detached ROM/editor and heap-backed GameData. It must not publish
 history or modify the live ROM. A shared-header refusal can offer an explicit
 retry without room properties; never silently omit the user's selected domain.
-See the [qualification handoff](../../internal/agents/dungeon-workbench-placement-handoff-2026-09-22.md#current-qualification-repair-candidate-2026-09-23)
+See the qualification handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
 for the regression scope and independent acceptance cases.
 
 ## Choose a task at the right depth

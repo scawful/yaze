@@ -76,7 +76,7 @@ Stable/Beta/WIP labels.
   preserves other rooms; water-table saving retains unopened saved zones.
   Verification: **989 tests across 49
   suites; all passed, zero failures and zero skipped**. See the
-  [handoff](../../internal/agents/dungeon-workbench-placement-handoff-2026-09-22.md#qualification-repair-verification)
+  handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
   for build/analyzer scope and commands. Portable asset packaging, project-file
   compatibility, native file selection, full application disk/runtime, and
   packaged acceptance remain unqualified. The prior 807-test result is history.

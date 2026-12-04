@@ -37,6 +37,14 @@ MANUAL_BOARD_WRITE_RE = re.compile(
     re.IGNORECASE,
 )
 KEBAB_FILENAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*\.md$")
+AGENT_DOC_REF_RE = re.compile(r"(?:docs/)?internal/agents/[A-Za-z0-9_./-]*[A-Za-z0-9_-]")
+REF_SCAN_SUFFIXES = (".md", ".org", ".h", ".cc", ".sh", ".py", ".yml", ".yaml", ".cmake", ".txt")
+REF_SCAN_EXCLUDE_PREFIXES = ("docs/internal/archive/", "docs/CHANGELOG.md", "scripts/audit_agent_docs.py")
+# I/O paths written or read on demand by the legacy coordination tools.
+REF_IO_PATHS = {
+    "docs/internal/agents/coordination-board.md",
+    "docs/internal/agents/coordination-board.generated.md",
+}
 
 
 @dataclass
@@ -129,6 +137,41 @@ def audit_repo(root: Path = PROJECT_ROOT) -> list[Finding]:
     return findings
 
 
+def audit_dangling_agent_doc_refs(root: Path = PROJECT_ROOT) -> list[Finding]:
+    """Every `docs/internal/agents/<path>` mentioned in tracked files must exist."""
+    import subprocess
+
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files"], cwd=str(root), capture_output=True, text=True, check=True
+        ).stdout.splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        tracked = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+    findings: list[Finding] = []
+    for rel in tracked:
+        if not rel.endswith(REF_SCAN_SUFFIXES) or rel.startswith(REF_SCAN_EXCLUDE_PREFIXES):
+            continue
+        if rel.startswith("src/lib/") or rel.startswith("ext/"):
+            continue
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for m in AGENT_DOC_REF_RE.finditer(line):
+                ref = m.group(0)
+                ref = ref if ref.startswith("docs/") else "docs/" + ref
+                if ref.rstrip("/") == "docs/internal/agents":
+                    continue
+                if ref in REF_IO_PATHS and rel.startswith("scripts/agents/"):
+                    continue
+                if not (root / ref).exists():
+                    findings.append(
+                        Finding(f"{rel}:{lineno}", "dangling-agent-doc-ref", f"references missing {ref}")
+                    )
+    return findings
+
+
 def run_self_test() -> int:
     import tempfile
 
@@ -157,6 +200,12 @@ def run_self_test() -> int:
         (r / "AGENTS.md").write_text("x" * (MAX_AGENTS_MD_BYTES + 1), encoding="utf-8")
         check("size cap caught", any(f.rule == "agents-md-size-cap" for f in audit_repo(r)))
 
+        (r / "src").mkdir()
+        (r / "src/a.h").write_text("// see docs/internal/agents/gone-handoff.md\n", encoding="utf-8")
+        (r / "src/b.h").write_text("// see docs/internal/agents/operating-rules.md\n", encoding="utf-8")
+        dangling = audit_dangling_agent_doc_refs(r)
+        check("dangling ref caught", [f.path for f in dangling] == ["src/a.h:1"])
+
     if failures:
         for label in failures:
             print(f"SELF-TEST FAIL: {label}", file=sys.stderr)
@@ -175,7 +224,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test()
 
-    findings = audit_repo()
+    findings = audit_repo() + audit_dangling_agent_doc_refs()
     if args.json:
         print(json.dumps({"findings": [f.__dict__ for f in findings]}, indent=2))
     else:

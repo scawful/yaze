@@ -5,7 +5,7 @@ v0.9.0. On 2026-11-28 scawful ruled that P1-P3 land in v0.10. Open questions
 2 and 3 still need a ruling before P3.
 **Owner:** Claude-Release (yaze side). The Oracle Python side stays with
 Antigravity (AFS `20261128T154609-2dcde117`).
-**Related:** `docs/internal/agents/operating-rules.md` §7 (Zero-Leak Naming
+**Related:** `removed operating-rules.md (git history)` §7 (Zero-Leak Naming
 Rule), `docs/internal/plans/next-release-readiness-2026-11-28.md`.
 
 ## Problem

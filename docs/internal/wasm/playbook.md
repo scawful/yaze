@@ -761,11 +761,11 @@ Screenshot:
 
 For detailed information, consult these **three primary WASM docs**:
 
-- **Build & Debug:** `docs/internal/agents/wasm-development-guide.md` - Build instructions, CMake config, debugging tips, performance best practices, ImGui ID conflict prevention
+- **Build & Debug:** `removed wasm-development-guide.md (git history)` - Build instructions, CMake config, debugging tips, performance best practices, ImGui ID conflict prevention
 - **API Reference:** `docs/internal/wasm-yazeDebug-api-reference.md` - Full JavaScript API documentation, including Agent Discoverability Infrastructure (widget overlay, canvas data attributes, card registry APIs)
 - **This Playbook:** AI agent workflows, Gemini integration, quick start guides
 
-**Archived docs** (for historical reference only): `docs/internal/agents/archive/wasm-docs-2025/`
+**Archived docs** (for historical reference only): `removed wasm-docs-2025 (git history)/`
 
 ---
 

@@ -18,17 +18,21 @@ if ! command -v rg >/dev/null 2>&1; then
 fi
 
 # pattern|baseline
+# Ratcheted 2026-12-04 to measured master (bf2945f50) counts: the older Wave 7
+# baselines had drifted below reality, so this gate failed on every tree and
+# could not detect a new literal (ablation eval: 8/9 agent replicates added
+# ImVec4/PushStyleColor literals unnoticed). Lower these after migrations.
 EDITOR_CHECKS=(
-  "\\bImVec4\\(|19"
-  "\\bIM_COL32\\(|18"
-  "\\bPushStyleColor\\(|0"
-  "\\bPushStyleVar\\(|0"
-  "\\bBeginDisabled\\(|18"
-  "\\bPushID\\(|11"
+  "\\bImVec4\\(|65"
+  "\\bIM_COL32\\(|109"
+  "\\bPushStyleColor\\(|2"
+  "\\bPushStyleVar\\(|5"
+  "\\bBeginDisabled\\(|50"
+  "\\bPushID\\(|54"
   "\\bPushItemFlag\\(|0"
   "\\bPushFont\\(|0"
   "\\bPushItemWidth\\(|0"
-  "\\bPushTextWrapPos\\(|19"
+  "\\bPushTextWrapPos\\(|49"
 )
 
 GUI_CHECKS=(

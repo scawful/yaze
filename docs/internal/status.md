@@ -118,7 +118,7 @@ Use [the roadmap](roadmap.md), [the capability plan](plans/editor-capability-par
 and [the release checklist](release-checklist.md) for scope and acceptance.
 Historical test counts are not evidence for the combined candidate.
 
-See the [combined candidate handoff](agents/combined-editor-candidate-2026-09-23.md)
+See the combined candidate handoff (removed `combined-editor-candidate-2026-09-23.md`; see git history)
 for evidence and the single manual testing queue.
 
 ## Room template files
@@ -127,7 +127,7 @@ The combined branch now adds native desktop room JSON file import/export.
 The app/unit build and 128 focused room-document/transfer tests passed with no
 skips. This is incremental evidence after the combined baseline above, not a
 rerun of all 1,303 earlier tests. See the
-[room file handoff](agents/dungeon-room-template-files-2026-09-23.md).
+room file handoff (removed `dungeon-room-template-files-2026-09-23.md`; see git history).
 
 ## Pit and staircase destinations
 
@@ -135,4 +135,4 @@ Shared Workbench/standalone destination controls now include pit arrival layer,
 named plane choices, explicit stair header slots and destination navigation.
 App/unit build and 264 focused tests passed with no skips. Runtime traversal and
 placed-staircase mapping remain unqualified. See the
-[destination handoff](agents/dungeon-destinations-2026-09-23.md).
+destination handoff (removed `dungeon-destinations-2026-09-23.md`; see git history).

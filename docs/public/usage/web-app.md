@@ -242,7 +242,7 @@ To build and deploy your own instance:
 # Artifacts are in build-wasm/dist/
 ```
 
-See [`docs/internal/agents/wasm-development-guide.md`](../../internal/agents/wasm-development-guide.md) for detailed build instructions.
+See `removed wasm-development-guide.md (git history)` (removed `wasm-development-guide.md`; see git history) for detailed build instructions.
 
 ## Deployment
 

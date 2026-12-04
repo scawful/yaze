@@ -475,7 +475,7 @@ window.yazeDebug.formatForAI()
 
 ### Gemini/Antigravity Debugging
 
-For AI-assisted debugging workflows using the Antigravity browser extension, see [`docs/internal/agents/wasm-antigravity-playbook.md`](./wasm-antigravity-playbook.md) for detailed instructions on:
+For AI-assisted debugging workflows using the Antigravity browser extension, see [`removed wasm-antigravity-playbook.md (git history)`](./wasm-antigravity-playbook.md) for detailed instructions on:
 - Connecting Gemini to your local WASM build
 - Using debug APIs with AI agents
 - Common debugging workflows and examples

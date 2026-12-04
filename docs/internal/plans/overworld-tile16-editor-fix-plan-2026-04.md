@@ -6,7 +6,7 @@ Next Review: after Tile16 usability/layout recovery validation
 Coordination: `task_20260426T160255Z_14316`
 
 Agent handoff (IN_PROGRESS, validation log, follow-ups):
-[overworld-tile16-ui-migration-handoff-2026-04-19.md](../agents/overworld-tile16-ui-migration-handoff-2026-04-19.md)
+overworld-tile16-ui-migration-handoff-2026-04-19.md (removed `overworld-tile16-ui-migration-handoff-2026-04-19.md`; see git history)
 
 # Overworld Tile16 Editor Fix Plan
 

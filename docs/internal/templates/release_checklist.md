@@ -346,7 +346,7 @@ If critical issues are discovered post-release:
 - **Testing Infrastructure**: [docs/internal/testing/README.md](testing/README.md)
 - **Build Quick Reference**: [docs/public/build/quick-reference.md](../public/build/quick-reference.md)
 - **Testing Quick Start**: [docs/public/developer/testing-quick-start.md](../public/developer/testing-quick-start.md)
-- **Coordination Board**: [docs/internal/agents/coordination-board.md](agents/coordination-board.md)
+- **Coordination Board**: [removed coordination-board.md (git history)](agents/coordination-board.md)
 - **CI/CD Pipeline**: [.github/workflows/ci.yml](../../.github/workflows/ci.yml)
 - **Release Workflow**: [.github/workflows/release.yml](../../.github/workflows/release.yml)
 

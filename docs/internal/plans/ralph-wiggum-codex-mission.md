@@ -5,7 +5,7 @@ Owner: ai-infra-architect
 Created: 2026-01-24
 Last Reviewed: 2026-01-24
 Next Review: 2026-02-07
-Coordination Board: docs/internal/agents/coordination-board.md (2026-01-24 ai-infra-architect - Codex Ralph loop)
+Coordination Board: removed coordination-board.md (git history) (2026-01-24 ai-infra-architect - Codex Ralph loop)
 
 ## Summary
 

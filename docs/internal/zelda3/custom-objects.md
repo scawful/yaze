@@ -1,10 +1,10 @@
 # Custom dungeon objects and minecart authoring
 
 Status: PENDING INTEGRATION — implementation is in draft PR #217
-Owner: [`zelda3-hacking-expert` with `imgui-frontend-engineer`](../agents/personas.md)
+Owner: `zelda3-hacking-expert` with `imgui-frontend-engineer` (removed `personas.md`; see git history)
 Last reviewed: 2026-09-14
 Next review: 2026-09-28
-Universe task: `task_20260913T233703Z_21853` ([coordination system](../agents/universe-coordination-spec.md))
+Universe task: `task_20260913T233703Z_21853` (coordination system (removed `universe-coordination-spec.md`; see git history))
 
 Intent: make project-specific dungeon visuals and gameplay objects safe to
 author in Yaze while preserving their source-patch and in-game behavior.

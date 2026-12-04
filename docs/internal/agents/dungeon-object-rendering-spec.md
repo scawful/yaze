@@ -5,7 +5,7 @@ Owner: zelda3-hacking-expert
 Created: 2025-12-06  
 Last Reviewed: 2026-09-14
 Next Review: 2026-09-28
-Coordination: Universe task lifecycle via `scripts/agents/coord` (snapshot optional: `docs/internal/agents/coordination-board.generated.md`)
+Coordination: Universe task lifecycle via `scripts/agents/coord` (snapshot optional: `removed coordination-board.generated.md (git history)`)
 
 ## Scope
 - Source of truth: `assets/asm/usdasm/bank_01.asm` (US 1.0 disasm) plus room headers in the same bank.

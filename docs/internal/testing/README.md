@@ -36,5 +36,5 @@ there is exactly one place to update when the test setup changes.
 - Test work is tracked in the universe coordination log
   (`scripts/agents/coord task-list --status active`), not in markdown status pages.
 - Archived testing docs live in
-  [`agents/archive/testing-docs-2025/`](../agents/archive/testing-docs-2025/archive-index.md)
+  `agents/archive/testing-docs-2025/` (removed `archive-index.md`; see git history)
   and are history only.

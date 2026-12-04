@@ -95,7 +95,7 @@ an iPad. The desktop candidate also includes the staircase room-zero correction.
 - [ ] Check VoiceOver labels, large text, light/dark appearance, keyboard and
   safe areas on a small phone, large phone and iPad when qualifying the build.
 
-See [the iPad review handoff](../agents/ipad-dungeon-review-2026-09-23.md)
+See the iPad review handoff (removed `ipad-dungeon-review-2026-09-23.md`; see git history)
 for source checks and the separate native/desktop-connected workflows.
 
 ## Integration status
@@ -112,7 +112,7 @@ included in this candidate.
    model and editor saves now serialize loaded sprite edits, preserve other
    lists, and reject invalid/overflow data before publication. Synthetic
    vanilla/expanded save/reload and failure tests passed. Follow-up evidence:
-   [sprite persistence handoff](../agents/overworld-sprite-persistence-2026-09-23.md).
+   sprite persistence handoff (removed `overworld-sprite-persistence-2026-09-23.md`; see git history).
 2. **Dungeon authoring for 0.8.0.** Resume completion against the release ladder:
    object identification/previews, placement/resize, room workbench save paths,
    and editable pits/blocks. Use the integrated chest, reciprocal-door, and room
@@ -133,7 +133,7 @@ that release scope.
 
 ## Evidence and handoff
 
-See [the consolidation record](../agents/cursor-overworld-consolidation-2026-09-23.md)
+See the consolidation record (removed `cursor-overworld-consolidation-2026-09-23.md`; see git history)
 and [the release ladder](release-ladder-0x-2026.md).
 Automated checks passed for the consolidated candidate; manual checks above
 remain unchecked and must not be reported as completed.

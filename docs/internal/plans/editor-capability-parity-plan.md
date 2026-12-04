@@ -275,7 +275,7 @@ The candidate extends DA-1 / DA-2 with these bounded operations:
   and preserve undo/redo atomicity. **Connected-view Clear stale is now disabled**:
   placement-order diagnostics do not prove runtime staircase-slot use. Links and
   notices are explicitly estimated; edit destinations through the room inspector.
-  See [the staircase mapping audit](../agents/dungeon-staircase-mapping-2026-09-23.md)
+  See the staircase mapping audit (removed `dungeon-staircase-mapping-2026-09-23.md`; see git history)
   before restoring any automatic repair.
 - `DrawInspectorShelfRoom` moves out of the large Workbench source into
   `workspace/dungeon_workbench_room_inspector.cc`; the old implementation is
@@ -305,7 +305,7 @@ that scope were suppressed by the filter. This is not a full-repository tidy
 pass. Changed-line clang-format, `git diff --check`, editor guardrails from
 `a893d0ef5`, and the normal pre-commit checks passed.
 
-The [handoff verification commands](../agents/dungeon-workbench-placement-handoff-2026-09-22.md#room-authoring-verification-commands)
+The handoff verification commands (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
 record the exact build, test discovery/filter, and analyzer commands. Artifacts:
 `/tmp/yaze-room-authoring-commit-build.log`,
 `/tmp/yaze-room-authoring-verified-selected-tests.log`,
@@ -371,7 +371,7 @@ App and unit builds passed on the exact source. Scoped Clang analyzer checks
 passed for the pure planner and editor chest transaction modules. The declared
 filter was discovered and rerun after the final canonical-preview correction.
 Exact commands are in the
-[chest authoring handoff](../agents/dungeon-workbench-placement-handoff-2026-09-22.md#chest-authoring-verification-commands).
+chest authoring handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history).
 Artifacts: `/tmp/yaze-chest-authoring-final-build.log`,
 `/tmp/yaze-chest-authoring-final-selected-tests.log`,
 `/tmp/yaze-chest-authoring-final-tests.log`,
@@ -429,7 +429,7 @@ builds passed. The new suites contribute 34 planner cases and 36 lifecycle runs
 across both viewer modes, plus one net new coordinator case. Changed-line
 formatting, editor guardrails, and repository pre-commit checks passed.
 The exact build, discovery, execution filter, and artifacts are recorded in the
-[mixed-selection handoff](../agents/dungeon-workbench-placement-handoff-2026-09-22.md#mixed-selection-verification-commands).
+mixed-selection handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history).
 Scoped Clang analyzer checks passed on the two new planner/publication modules;
 this is not a full-repository tidy pass. Artifacts use `/tmp/yaze-mixed-final-*`.
 Synthetic model/editor lifecycle and
@@ -477,7 +477,7 @@ transaction system.
 **Verification:** **807 tests across 44
 suites — passed with zero failures and zero skips**. App/unit builds: passed.
 Scoped Clang analyzer: passed for the six selected implementation files and their explicit header scope. The
-[connection handoff](../agents/dungeon-workbench-placement-handoff-2026-09-22.md#connection-verification-commands)
+connection handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
 records exact discovery/execution commands. The selected surface includes the
 prior 640-case mixed-selection lane, connection planner/inspector/lifecycle
 tests, and strict stream-reader tests. Three additional lifecycle tests run in
@@ -594,7 +594,7 @@ whole-buffer preservation outside the changed field, and save/undo/redo.
 These synthetic checks do not prove actual game traversal. Object-to-stair-slot
 mapping and connected-view diagnostics still need engine-backed qualification;
 the new inspector deliberately edits header slots rather than inferred objects.
-See [the destination handoff](../agents/dungeon-destinations-2026-09-23.md).
+See the destination handoff (removed `dungeon-destinations-2026-09-23.md`; see git history).
 
 ### DA-4: room and selection reuse
 
@@ -644,7 +644,7 @@ pot-coordinate codec repair and its synthetic verification.
 **Verification:** `1000` tests across
 `49` suites; `all passed, zero failures and zero skipped`. Exact commands,
 build/analyzer scope, and artifacts belong in the
-[room transfer handoff](../agents/dungeon-workbench-placement-handoff-2026-09-22.md#current-verification).
+room transfer handoff (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history).
 The prior 807-test connection result remains historical evidence for
 `be973563f`, not this candidate's result. Synthetic persistence and ImGui tests
 remain separate from application-to-disk, human UX, and game-runtime acceptance.
@@ -732,7 +732,7 @@ separate evidence. Record capture/ROM identity and reviewed expected differences
 reject new mismatches. Do not dismiss CodeQL alerts from a sink line alone: inspect
 the complete source-to-sink trace, including new test fixture callers.
 
-The [September 22 placement validation review](../agents/dungeon-workbench-placement-handoff-2026-09-22.md#independent-validation-review-2026-09-22)
+The September 22 placement validation review (removed `dungeon-workbench-placement-handoff-2026-09-22.md`; see git history)
 records inspected scratch-ROM hashes and targeted object readback. It qualifies
 selected ordinary/custom/torch serialization on the older `7ba7d76ce` candidate;
 it does not close DA-5 for the integrated branch. The harness bypassed app save
@@ -961,11 +961,11 @@ collision replay and explicit unresolved states. Lookup selects a header slot
 without editing it; subsequent changes use the existing metadata undo path.
 This is a model preview, not custom-engine or runtime qualification. Estimated
 connected-graph links and automatic-clearing restrictions remain unchanged.
-See [resolver evidence and next steps](../agents/dungeon-staircase-resolver-2026-09-23.md).
+See resolver evidence and next steps (removed `dungeon-staircase-resolver-2026-09-23.md`; see git history).
 
 ### Chest receipt readback follow-up (2026-09-23)
 
 Chest panels and CLI readback now share a receipt-ID label API, distinct from the
 generic item table. CLI output retains raw IDs and reports label provenance;
 project overrides remain supported. Receipt 00 is counted as Fighter Sword.
-See [receipt-label evidence](../agents/dungeon-receipt-labels-2026-09-23.md).
+See receipt-label evidence (removed `dungeon-receipt-labels-2026-09-23.md`; see git history).

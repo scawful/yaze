@@ -114,7 +114,7 @@ Post-Refactor Manual App Smoke
    ./$BUILD_DIR/bin/Debug/z3ed dungeon-oracle-preflight --rom "$ROM_PATH" --format=json
 
 4) Record findings in:
-   docs/internal/agents/oracle-test-evidence-template.org
+   removed oracle-test-evidence-template.org (git history)
 MANUAL
 
 if [[ "$LAUNCH_APP" -eq 1 ]]; then

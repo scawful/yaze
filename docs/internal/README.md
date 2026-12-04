@@ -11,15 +11,15 @@ Internal documentation for architecture, AI agent coordination, and development 
 | Editor completion baseline and instructions | [Editor capability parity plan](plans/editor-capability-parity-plan.md) — begin with `DA-1` / `DA-2` for dungeon authoring |
 | Product priority and release sequencing | [Roadmap](roadmap.md) and [0.x release ladder](plans/release-ladder-0x-2026.md) |
 | Current editor readiness | [Feature coverage report](../public/reference/feature-coverage-report.md) and [capability assessment](../public/reference/capability-assessment.md) |
-| Active task tracking | `scripts/agents/coord task-list` ([universe coordination](agents/universe-coordination-spec.md)) |
+| Active task tracking | `scripts/agents/coord task-list` (universe coordination (removed `universe-coordination-spec.md`; see git history)) |
 | Refactoring work | Tracked as universe tasks. The 0.7 plan is closed: [archive/plans/refactoring-plan-0.7-2026-02.md](archive/plans/refactoring-plan-0.7-2026-02.md) |
 | Handoffs | Dated `*-handoff-*.md` files in [agents/](agents/); match the task, branch, and exact source SHA |
 | Testing docs | [testing/README.md](testing/README.md) |
 | Script classification | [scripts/README.md](../../scripts/README.md) |
 | Release acceptance | [Release checklist](release-checklist.md) and [dungeon evidence backlog](plans/dungeon-0.8.0-issue-test-backlog-2026-06-28.md) |
-| Oracle runtime checks | [agents/oracle-morning-test-checklist.org](agents/oracle-morning-test-checklist.org) |
+| Oracle runtime checks | agents/oracle-morning-test-checklist.org (removed `oracle-morning-test-checklist.org`; see git history) |
 | Goron Mines regression tracker | [oracle/goron-mines-minecart-regression-tracker-2026-02-26.md](oracle/goron-mines-minecart-regression-tracker-2026-02-26.md) |
-| Doc + code hygiene rules | [agents/doc-hygiene.md](agents/doc-hygiene.md) |
+| Doc + code hygiene rules | agents/doc-hygiene.md (removed `doc-hygiene.md`; see git history) |
 | Agent scripts | [scripts/agents/README.md](../../scripts/agents/README.md) |
 
 ## Directory Structure

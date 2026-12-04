@@ -10,4 +10,4 @@ Internal Oracle-of-Secrets runtime and collision documentation.
 
 ## Coordination Linkage
 - Actionable tasks are tracked via universe coordination and surfaced in:
-  - `docs/internal/agents/coordination-board.generated.md`
+  - `removed coordination-board.generated.md (git history)`

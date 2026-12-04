@@ -2,7 +2,7 @@
 """
 audit_core_naming.py -- Zero-Leak Naming Rule audit for YAZE core trees.
 
-Enforces docs/internal/agents/operating-rules.md (Zero-Leak Naming Rule):
+Enforces the Zero-Leak Naming Rule (core trees stay hack-agnostic):
   Do not introduce new hack-specific names (`Lyra*`, `Oracle*`, `OOS*`,
   `kOracle*`) in `src/zelda3/`, `src/rom/`, or `src/core/`.
 

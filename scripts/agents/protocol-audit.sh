@@ -36,7 +36,6 @@ main() {
   cd "$ROOT_DIR"
 
   require_file "AGENTS.md"
-  require_file "docs/internal/agents/operating-rules.md"
 
   require_exec "scripts/agents/coord"
   require_exec "scripts/agents/coord-heartbeat.sh"

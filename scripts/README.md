@@ -184,7 +184,7 @@ Test strategy and labels live in [test/README.md](../test/README.md) and
 | `test_runner.py` | canonical | Sharded parallel test execution; driven by `cmake/TestInfrastructure.cmake` |
 | `aggregate_test_results.py` | canonical | Merge parallel test results into one report; used by CI |
 | `oracle_smoke.sh` | canonical | Oracle-of-Secrets regression smoke checks, JSON summary on stdout |
-| `rom_safety_preflight.sh` | canonical | ROM write-safety preflight; see [rom-safety-guardrails.md](../docs/internal/agents/rom-safety-guardrails.md) |
+| `rom_safety_preflight.sh` | canonical | ROM write-safety preflight; see rom-safety-guardrails.md (removed `rom-safety-guardrails.md`; see git history) |
 | `validate-yaze.sh` | canonical | Compare a yaze-written ROM against a golden ROM with ZScreamCLI |
 | `agent_test_suite.sh` | compatibility | Ollama/Gemini provider and tool-calling smoke tests |
 | `run_overworld_tests.sh` | compatibility | Overworld-focused test runner; `ctest` labels cover the same suites |
@@ -210,7 +210,7 @@ paths, and its Goron Mines data already lives in
 
 | Directory | Contents |
 |-----------|----------|
-| `agents/` | Agent coordination (`coord`), protocol audits, CI helpers, reference checkers, and their unit tests — see [agents/README.md](agents/README.md) |
+| `agents/` | Agent coordination (`coord`), protocol audits, CI helpers, reference checkers, and their unit tests — see agents/README.md (removed `README.md`; see git history) |
 | `ai/` | Model evaluation suite (`run-model-eval.sh`, `eval-runner.py`, `compare-models.py`, `eval-tasks.yaml`) plus agent research tools (navigator, map compiler, profiler, asm tuner) |
 | `cloud/` | Cloud agent bootstrap and its tests |
 | `dev/` | Local developer workflows: `local-workflow.sh` (canonical build + deploy), iPad deployment, guardrail and smoke loops. `dev/check-cmake-preset-refs.py` fails if a workflow or script names a preset that `CMakePresets.json` no longer defines |
