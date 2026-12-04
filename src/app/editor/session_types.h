@@ -225,6 +225,33 @@ struct RomSession {
       const std::filesystem::path& collision_source = {},
       std::string_view approved_backing_sha256 = {}) const;
 
+  struct CoordinatedProjectSaveRequest {
+    project::YazeProject candidate;
+    std::vector<core::SourceArtifactUpdate> source_updates;
+    std::string expected_descriptor;
+    Rom* serialized_rom = nullptr;
+    std::filesystem::path collision_source;
+    std::string approved_backing_sha256;
+    std::function<absl::Status()> validate_published_project;
+    std::function<absl::Status()> create_backup;
+    std::function<absl::Status()> retire_native_transfer;
+    std::function<absl::Status(const std::function<absl::Status()>&)>
+        run_publication_transaction;
+    std::function<void()> commit_prepared_rom;
+  };
+
+  struct CoordinatedProjectSaveResult {
+    project::YazeProject project;
+    std::string saved_descriptor;
+    std::vector<std::string> warnings;
+  };
+
+  // Stage, validate publication targets, execute backup/retirement hooks in
+  // order, publish coordinated source/ROM artifacts atomically, and commit
+  // session-owned ROM dirty/baseline/backup state only on success.
+  absl::StatusOr<CoordinatedProjectSaveResult> PublishCoordinatedProjectSave(
+      CoordinatedProjectSaveRequest request);
+
   zelda3::GameData game_data;
   // Display copies have stable addresses across user and per-frame activation.
   // Authored pixels remain in game_data.sheet_store; loaded palette colors stay

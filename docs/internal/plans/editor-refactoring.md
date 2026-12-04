@@ -40,7 +40,7 @@ Inspected `bf2945f506a19f29c2c91325305c202fec76ade4` on December 4:
 | --- | --- | --- | --- |
 | 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Windows app build and 36 focused tests passed; native macOS acceptance pending. |
 | 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Full/lazy and on-demand shared-data loading now belong to the session; progress flags are private. Follow-up regression validation is recorded below; native acceptance pending. |
-| 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Read-only coordinated-save preflight extracted into RomSession; publication/commit/rollback orchestration remains in the shell pending further qualification. |
+| 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Coordinated-save preflight (`PrepareProjectSaveArtifacts`) and publication/commit/rollback (`PublishCoordinatedProjectSave`) extracted into `RomSession`; 14 focused tests cover preflight, hook order, target validation, backup/retirement/publication rollback, and bundle manifest updates. |
 | 4. Dependency and teardown ownership | Narrow `EditorDependencies` where concrete consumers justify it; centralize session attachment/detachment and release callbacks before owners disappear. | Switch two sessions repeatedly, close one, quit with materialized editors; no stale callbacks or cross-session state; normal command/shortcut routing remains intact. | Planned; follow existing teardown guards. |
 
 Each slice must remove responsibility from the manager, wire its real consumer,
@@ -333,3 +333,30 @@ At `e4eb147eee1a`, the full Windows stable run passed all 13 CTest entries
 and z3ed. Evidence: `build/remote-mm/editor-infra-final-stable-complete/`.
 GitHub Cloud Bootstrap and Code Quality also passed; hosted native platform jobs
 were still compiling when this update was prepared.
+
+### Hosted WASM CI green and coordinated-save publication extraction
+
+- At `e4eb147eee1a`, hosted `Test - Windows 2022 (Core)`, `Test - macOS 15`,
+  `Cloud Bootstrap (lin-test)`, `Code Quality`, `Oracle ROM Smoke Check`,
+  `Docs Checks`, `i18n Catalogs`, and security checks all passed.
+- At `444c8ee0fa84`, the hosted `wasm-smoke` preset emitted valid bytecode
+  (passing Node `WebAssembly.compile`), exposing a Linux headless Asyncify
+  race where four read-only `window.yaze.control` queries (`isReady`,
+  `getAvailableEditors`, `getVisibleWindows`, `getRomStatus`) returned Promises
+  while the main loop suspended.
+- `126ae89982e8` and `966b2c20a5d8` tightened `waitForWasmReady` to require
+  strict boolean `true` and routed those four read-only control queries through
+  synchronous `extern "C" EMSCRIPTEN_KEEPALIVE` + `Module.ccall` exports
+  (matching `GetAvailablePanelsFromWeb` and `GetCurrentEditorFromWeb`). Hosted
+  `WASM Build Smoke Test` run `47402154329` then passed bytecode validation and
+  both Playwright smoke suites with zero failures.
+- Slice 3 publication/commit/rollback extraction:
+  `RomSession::PublishCoordinatedProjectSave` now owns staging, `expected_hash`
+  adoption, publication-target validation, ordered backup/retirement/transaction
+  execution, atomic `SaveWithSourceArtifacts`, post-success ROM dirty/baseline/
+  backup commit, and `.yazeproj/manifest.json` `romChecksum` update.
+  `EditorManager::SaveProject` retains prompts, shell identity refresh, editor
+  commit notifications, and toasts. Six new tests in
+  `SessionSavePreflightTest` (14 total) cover hook ordering, bundle manifest
+  update, duplicate-target rejection, backup/retirement/publication rollback,
+  and non-ROM coordinated saves.

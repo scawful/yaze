@@ -5492,81 +5492,56 @@ absl::Status EditorManager::SaveProjectImpl(
               ? ExternalRomOverwriteSaveTarget::kRom
               : ExternalRomOverwriteSaveTarget::kProject));
     }
-    ASSIGN_OR_RETURN(
-        auto artifacts,
-        save_session->PrepareProjectSaveArtifacts(
-            candidate, prepared_rom ? prepared_rom->rom : nullptr,
-            prepared_rom ? prepared_rom->collision_source
-                         : std::filesystem::path{},
-            prepared_rom && IsExternalRomOverwriteApprovedForDisk(rom_path)
-                ? approved_external_rom_disk_sha256_
-                : std::string{}));
-    std::string saved_rom_sha1;
-    if (prepared_rom) {
-      // Match Open's adoption policy so it leaves the Save receipt valid.
-      const auto& identity = artifacts.rom_identity;
-      saved_rom_sha1 = identity.sha1;
-      candidate.rom_metadata.expected_hash =
-          candidate.rom_metadata.adopt_hash_on_open && !identity.sha1.empty()
-              ? identity.sha1
-              : identity.crc32;
+    RomSession::CoordinatedProjectSaveRequest request;
+    request.candidate = std::move(candidate);
+    request.source_updates = std::move(updates);
+    request.expected_descriptor = source_plan->descriptor;
+    request.serialized_rom = prepared_rom ? prepared_rom->rom : nullptr;
+    request.collision_source =
+        prepared_rom ? prepared_rom->collision_source : std::filesystem::path{};
+    request.approved_backing_sha256 =
+        prepared_rom && IsExternalRomOverwriteApprovedForDisk(rom_path)
+            ? approved_external_rom_disk_sha256_
+            : std::string{};
+    if (prepared_rom != nullptr) {
+      request.create_backup = [&]() {
+        return rom_file_manager_.CreateSaveBackup(prepared_rom->rom);
+      };
+      request.commit_prepared_rom = [&]() {
+        prepared_rom->Commit();
+      };
     }
-    for (auto& update : artifacts.updates)
-      updates.push_back(std::move(update));
-    save_warnings = std::move(artifacts.warnings);
-    std::vector<std::filesystem::path> targets{candidate.filepath};
-    for (const auto& update : updates)
-      targets.push_back(update.target);
-    RETURN_IF_ERROR(core::ValidateSourceArtifactPublicationTargets(targets));
-    if (prepared_rom)
-      RETURN_IF_ERROR(rom_file_manager_.CreateSaveBackup(prepared_rom->rom));
-    RETURN_IF_ERROR(RetireNativeSaveTransfer("rebound"));
-    std::string saved_descriptor;
-    auto save_project = [&]() -> absl::Status {
-      ASSIGN_OR_RETURN(
-          saved_descriptor,
-          candidate.SaveWithSourceArtifacts(
-              std::move(updates),
-              [&]() { return core::GfxSheetSource::Load(candidate).status(); },
-              source_plan->descriptor));
-      return absl::OkStatus();
+    request.retire_native_transfer = [&]() {
+      return RetireNativeSaveTransfer("rebound");
     };
     // The converter and project publisher both acquire the publication lock.
     // Finish each converter before opening the project transaction. If it
     // fails, the character save restores the source pages for a retry.
-    status = (source_editor && source_editor->HasPendingScratchChanges())
-                 ? source_editor->SaveScratchAssets(save_project)
-                 : save_project();
-    if (status.ok()) {
+    if (source_editor && source_editor->HasPendingScratchChanges()) {
+      request.run_publication_transaction =
+          [&](const std::function<absl::Status()>& save_project) {
+            return source_editor->SaveScratchAssets(save_project);
+          };
+    }
+
+    auto published =
+        save_session->PublishCoordinatedProjectSave(std::move(request));
+    status = published.status();
+    if (published.ok()) {
+      save_warnings = std::move(published->warnings);
       if (frame_editor)
         frame_editor->AcceptFrameChanges(frame_updates);
       if (prepared_rom) {
-        prepared_rom->rom->set_dirty(false);
-        prepared_rom->Commit();
-        CaptureCurrentRomIdentity(/*preserve_editing_source=*/true);
-        save_session->backup_restore_pending = false;
+        RestoreCurrentRomIdentity();
         rom_lifecycle_.CancelRomWriteConfirm();
       }
-      current_project_ = std::move(candidate);
-      if (saved_rom_sha1.size() == 40) {
-        const std::filesystem::path bundle =
-            std::filesystem::path(current_project_.filepath).parent_path();
-        if (bundle.extension() == ".yazeproj" &&
-            std::filesystem::exists(bundle / "manifest.json")) {
-          if (auto manifest_status = project::UpdateBundleManifestRomChecksum(
-                  bundle, saved_rom_sha1);
-              !manifest_status.ok()) {
-            LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
-                     std::string(manifest_status.message()).c_str());
-          }
-        }
-      }
+      current_project_ = std::move(published->project);
       if (source_editor && save_session->game_data.gfx_sheet_source)
-        source_editor->ProjectSourceSaveCommitted(std::move(*source_plan),
-                                                  std::move(saved_descriptor));
+        source_editor->ProjectSourceSaveCommitted(
+            std::move(*source_plan), std::move(published->saved_descriptor));
       else
         graphics_source->Commit(std::move(*source_plan),
-                                std::move(saved_descriptor));
+                                std::move(published->saved_descriptor));
     }
   } else {
     ApplyProjectSaveSettings(&current_project_, /*include_recent_files=*/true);

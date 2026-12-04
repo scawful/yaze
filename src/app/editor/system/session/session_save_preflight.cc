@@ -1,7 +1,13 @@
 #include "app/editor/session_types.h"
 
 #include <fstream>
+#include <utility>
+#include <vector>
 
+#include "core/gfx_sheet_source.h"
+#include "core/project_workspace.h"
+#include "core/source_artifact_publisher.h"
+#include "util/log.h"
 #include "util/macro.h"
 
 namespace yaze::editor {
@@ -75,6 +81,98 @@ RomSession::PrepareProjectSaveArtifacts(
     artifacts.updates.push_back({manifest, bytes, bytes});
   }
   return artifacts;
+}
+
+absl::StatusOr<RomSession::CoordinatedProjectSaveResult>
+RomSession::PublishCoordinatedProjectSave(
+    CoordinatedProjectSaveRequest request) {
+  ASSIGN_OR_RETURN(
+      auto artifacts,
+      PrepareProjectSaveArtifacts(request.candidate, request.serialized_rom,
+                                  request.collision_source,
+                                  request.approved_backing_sha256));
+
+  std::string saved_rom_sha1;
+  if (request.serialized_rom != nullptr) {
+    // Match Open's adoption policy so it leaves the Save receipt valid.
+    const auto& identity = artifacts.rom_identity;
+    saved_rom_sha1 = identity.sha1;
+    request.candidate.rom_metadata.expected_hash =
+        request.candidate.rom_metadata.adopt_hash_on_open &&
+                !identity.sha1.empty()
+            ? identity.sha1
+            : identity.crc32;
+  }
+
+  auto updates = std::move(request.source_updates);
+  for (auto& update : artifacts.updates) {
+    updates.push_back(std::move(update));
+  }
+
+  std::vector<std::filesystem::path> targets{request.candidate.filepath};
+  for (const auto& update : updates) {
+    targets.push_back(update.target);
+  }
+  RETURN_IF_ERROR(core::ValidateSourceArtifactPublicationTargets(targets));
+
+  if (request.serialized_rom != nullptr && request.create_backup) {
+    RETURN_IF_ERROR(request.create_backup());
+  }
+  if (request.retire_native_transfer) {
+    RETURN_IF_ERROR(request.retire_native_transfer());
+  }
+
+  std::string saved_descriptor;
+  auto save_project = [&]() -> absl::Status {
+    auto validator =
+        request.validate_published_project
+            ? request.validate_published_project
+            : [&]() {
+                return core::GfxSheetSource::Load(request.candidate).status();
+              };
+    ASSIGN_OR_RETURN(saved_descriptor,
+                     request.candidate.SaveWithSourceArtifacts(
+                         std::move(updates), std::move(validator),
+                         request.expected_descriptor));
+    return absl::OkStatus();
+  };
+
+  const absl::Status status =
+      request.run_publication_transaction
+          ? request.run_publication_transaction(save_project)
+          : save_project();
+  if (!status.ok()) {
+    return status;
+  }
+
+  if (request.serialized_rom != nullptr) {
+    request.serialized_rom->set_dirty(false);
+    if (request.commit_prepared_rom) {
+      request.commit_prepared_rom();
+    }
+    CaptureRomIdentity(/*preserve_editing_source=*/true);
+    backup_restore_pending = false;
+  }
+
+  if (saved_rom_sha1.size() == 40) {
+    const std::filesystem::path bundle =
+        std::filesystem::path(request.candidate.filepath).parent_path();
+    if (bundle.extension() == ".yazeproj" &&
+        std::filesystem::exists(bundle / "manifest.json")) {
+      if (auto manifest_status =
+              project::UpdateBundleManifestRomChecksum(bundle, saved_rom_sha1);
+          !manifest_status.ok()) {
+        LOG_WARN("RomSession", "manifest romChecksum not updated: %s",
+                 std::string(manifest_status.message()).c_str());
+      }
+    }
+  }
+
+  CoordinatedProjectSaveResult result;
+  result.project = std::move(request.candidate);
+  result.saved_descriptor = std::move(saved_descriptor);
+  result.warnings = std::move(artifacts.warnings);
+  return result;
 }
 
 }  // namespace yaze::editor
