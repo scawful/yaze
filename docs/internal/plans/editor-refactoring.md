@@ -39,7 +39,7 @@ Inspected `bf2945f506a19f29c2c91325305c202fec76ade4` on December 4:
 | Slice | Responsibility and consumer | Required proof | State |
 | --- | --- | --- | --- |
 | 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Windows app build and 36 focused tests passed; native macOS acceptance pending. |
-| 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Session-owned full/lazy reload verified: Windows app build and 46 focused tests passed. On-demand shared-data decoding and flag encapsulation remain; native acceptance pending. |
+| 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Full/lazy and on-demand shared-data loading now belong to the session; progress flags are private. Follow-up regression validation is recorded below; native acceptance pending. |
 | 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Planned after activation qualification. |
 | 4. Dependency and teardown ownership | Narrow `EditorDependencies` where concrete consumers justify it; centralize session attachment/detachment and release callbacks before owners disappear. | Switch two sessions repeatedly, close one, quit with materialized editors; no stale callbacks or cross-session state; normal command/shortcut routing remains intact. | Planned; follow existing teardown guards. |
 
@@ -61,9 +61,10 @@ The session method accepts a synchronous shared-data loader, never stores it,
 and returns whether successful work advanced initialization/loading. The manager
 keeps its public API and uses that result to restore layout. Shared-data decoding,
 full startup loading, save policy, and ROM mutations retain their existing paths.
-The state arrays stay in their current location for compatibility. Slice 2 moved
-full-load/reset operations to the session; encapsulating remaining direct flag
-accesses is still open.
+Slice 2 moved full-load/reset and on-demand shared-data decoding into the
+session. Progress flags are now private; shell callers query per-editor state
+and ROM replacement restores progress only for an already-materialized editor
+after its model refresh succeeds.
 
 Ten focused lifecycle tests cover failure/retry, ordering, idempotence, ROM-less
 activation, invalid type bounds, and two independent sessions. Existing
@@ -83,8 +84,8 @@ assuming all initialization is only window registration.
 
 `LoadAssetsLazy` stages explicit graphics and palette bindings before resetting
 session flags, then defers editor assets. Its dirty-model rejection must remain
-before display retirement. The next slice should start with these cases and
-preserve their failure ordering, then make the common transition path explicit.
+before display retirement. The reload and shared-data tests now characterize
+these cases and preserve their failure ordering. Native editor qualification remains separate.
 
 ## Verification and remaining work
 
@@ -112,8 +113,8 @@ preserve their failure ordering, then make the common transition path explicit.
 - Native macOS interaction, clang-tidy with a matching compilation database,
   upstream CI, review, merge, and installed-channel adoption remain separate.
 - The broader infrastructure effort remains active. Next executable action is
-  narrow the remaining on-demand shared-data loader in EditorManager and audit
-  direct load-flag access before beginning save/open orchestration.
+  qualify the session loading boundary, resolve the recorded upstream CI
+  failures, then extract cohesive save/open preparation and rollback operations.
 
 ## Retained artifacts
 
@@ -168,3 +169,64 @@ on the previously recorded whole-tree ImGui budgets and obsolete BeginChild
 calls, confirmed from job `144923696915`. This remains a CI blocker; do not
 raise the budgets or claim the PR is green. Upstream platform tests and native
 macOS acceptance are separate from the focused Windows receipt.
+
+## Slice 2 follow-up: shared decoding and private progress
+
+`RomSession::EnsureGameDataLoaded` now owns on-demand palette/layout resolution,
+graphics-source loading, decoding, display publication, editor data propagation,
+and palette registration. Its optional layout-failure diagnostic lets the shell
+preserve the existing ROM-identity remediation text only for layout resolution
+failures. `EditorManager` retains the active `ContentRegistry` binding and UI
+wording. Cached loads preserve edits and display identity.
+
+Initialization and asset-loaded state now live in a private array of
+`EditorAssetState` pairs. `GetEditorAssetState` is a bounds-checked value query;
+`IsGameDataLoaded` exposes the shared-data state. ROM replacement captures those
+values and calls `RestoreRefreshedEditorAssetState` after refreshing the existing
+model, preserving monotonic progress and the previous rollback behavior. UI,
+session switching, and WASM model-readiness consumers use the query API. Test
+fixtures that deliberately skip native decoding use a test-only friend peer,
+not production setters.
+
+Six added tests exercise missing-ROM retry, cached edit/display preservation,
+layout-refusal classification and retry, decode failure and retry, refusal to
+materialize an editor during state restoration, and preservation of advanced
+progress. Existing replacement/revert and manager UI tests qualify the caller
+migrations. The WASM consumer is migrated in source; the Windows build does not
+compile the WASM target.
+
+Follow-up validation at implementation commit `8586c6067bf7`: Windows
+`ci-windows` / `RelWithDebInfo` built `yaze` and `yaze_test_unit` in 25.6 seconds;
+90 tests passed, zero failures/skips, in 79 seconds. Remote job:
+`20261204-094943-56507`. The selection includes all 23 session lifecycle/reload
+cases, manager/registry/editor-set coverage, Settings, backup restore, session
+ROM identity, and selected graphics/screen replacement controls. Receipt:
+`build/remote-mm/codex-editor-lifecycle-infrastructure/`. The documentation
+successor refreshes the exact-HEAD receipt before push.
+
+Pinned clang-format 22.1.5, whitespace, and pre-commit checks passed. A fresh
+editor-guardrails run reports the same recorded ImGui budgets and five obsolete
+BeginChild calls; no new guardrail category appeared. No native application was
+installed or launched, and no user ROM was edited.
+
+### Upstream CI triage at b7417bac0
+
+- Linux job `144930659958` stopped while compiling. Its check annotation says
+  "The hosted runner lost communication with the server." No compiler failure
+  was reported in the downloaded log.
+- macOS, Windows, and Cloud Bootstrap fail
+  `CatalogTileBrowserTest.McgfxBrowserSupportsGridMirrorTogglesInteractiveNudgeAndSave`
+  on missing grid/mirror draw colors. Running that case alone on Windows also
+  fails at lines 635 and 638. Its unchanged fixture directly owns GameData and
+  the browser and does not instantiate EditorManager or RomSession. This is an
+  independent browser failure, not an interaction with the new lifecycle tests.
+- Windows also fails
+  `DungeonWallKitStudioPanelTest.PaletteRowReopensAndRefusesAStaleEditor` at
+  palette publication. The focused local Windows run skipped this case because
+  its child shell cannot execute Python. It has not been reproduced locally.
+- Code Quality still fails the previously documented whole-tree ImGui budgets
+  and obsolete bool BeginChild calls. No budget changes are included.
+
+Receipts: `build/remote-mm/editor-infra-ci/{linux,mac,windows,cloud}.log` and
+`build/remote-mm/editor-infra-ci-repro/`. These failures remain upstream blockers;
+focused lifecycle passes must not be represented as a green PR.
