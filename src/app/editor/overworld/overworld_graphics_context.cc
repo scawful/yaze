@@ -108,7 +108,13 @@ absl::StatusOr<GraphicsEditTarget> ResolveOverworldQuadrantTarget(
       tile16_id >= zelda3::kNumTile16Individual) {
     return absl::InvalidArgumentError("Invalid Tile16 quadrant");
   }
-  const auto& tile = zelda3::Tile16QuadrantInfo(tile16, quadrant);
+  gfx::TileInfo tile = zelda3::Tile16QuadrantInfo(tile16, quadrant);
+  if (const auto override_it =
+          map.graphics_display_override().display_words.find(
+              static_cast<uint16_t>(tile16_id));
+      override_it != map.graphics_display_override().display_words.end()) {
+    tile = gfx::WordToTileInfo(override_it->second[quadrant]);
+  }
   const uint8_t orientation_mask =
       static_cast<uint8_t>(1 << ((tile.horizontal_mirror_ ? 1 : 0) |
                                  (tile.vertical_mirror_ ? 2 : 0)));

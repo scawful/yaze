@@ -549,7 +549,8 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
         WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
         WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
         WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
-        WorkbenchTool::ObjectCoverage, WorkbenchTool::WallKitStudio};
+        WorkbenchTool::ObjectCoverage, WorkbenchTool::FunMetrics,
+        WorkbenchTool::WallKitStudio};
     for (const auto tool : kTools) {
       const bool available = IsWorkbenchToolAvailable(tool);
       const bool selected = in_tools_mode && active_tool_ == tool;
@@ -584,6 +585,8 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
        "Minecart Tracks", WorkbenchTool::MinecartTracks},
       {"quick_tool_object_coverage", ICON_MD_ANALYTICS, "Object Coverage",
        WorkbenchTool::ObjectCoverage},
+      {"quick_tool_fun_metrics", ICON_MD_INSIGHTS, "Fun & Difficulty",
+       WorkbenchTool::FunMetrics},
   };
   const float quick_btn_size = ImGui::GetFrameHeight();
   const float line_start_x = ImGui::GetCursorScreenPos().x;
@@ -1146,6 +1149,10 @@ void DungeonWorkbenchContent::OpenMinecartTool() {
 
 void DungeonWorkbenchContent::OpenObjectCoverageTool() {
   OpenTool(WorkbenchTool::ObjectCoverage);
+}
+
+void DungeonWorkbenchContent::OpenFunMetricsTool() {
+  OpenTool(WorkbenchTool::FunMetrics);
 }
 
 void DungeonWorkbenchContent::OpenWallKitStudioTool() {
@@ -2876,6 +2883,8 @@ WindowContent* DungeonWorkbenchContent::GetWorkbenchToolContent(
       return minecart_track_panel_;
     case WorkbenchTool::ObjectCoverage:
       return object_coverage_content_;
+    case WorkbenchTool::FunMetrics:
+      return fun_metrics_content_;
     case WorkbenchTool::WallKitStudio:
       return wall_kit_studio_panel_;
     case WorkbenchTool::ObjectSelector:
@@ -3010,6 +3019,8 @@ const char* DungeonWorkbenchContent::GetWorkbenchToolId(
       return "minecart";
     case WorkbenchTool::ObjectCoverage:
       return "object_coverage";
+    case WorkbenchTool::FunMetrics:
+      return "fun_metrics";
     case WorkbenchTool::WallKitStudio:
       return "dungeon.wall_kit_studio";
     case WorkbenchTool::ObjectSelector:
@@ -3043,6 +3054,8 @@ const char* DungeonWorkbenchContent::GetWorkbenchToolShortLabel(
       return "Minecart Tracks";
     case WorkbenchTool::ObjectCoverage:
       return "Object Coverage";
+    case WorkbenchTool::FunMetrics:
+      return "Fun & Difficulty";
     case WorkbenchTool::WallKitStudio:
       return "Wall Kits";
     case WorkbenchTool::ObjectSelector:
@@ -3076,6 +3089,8 @@ const char* DungeonWorkbenchContent::GetWorkbenchToolUnavailableMessage(
       return "Minecart track tools are not available.";
     case WorkbenchTool::ObjectCoverage:
       return "Object coverage is not available.";
+    case WorkbenchTool::FunMetrics:
+      return "Fun & difficulty metrics are not available.";
     case WorkbenchTool::WallKitStudio:
       return "Wall-Kit & Room Studio is not available.";
     case WorkbenchTool::ObjectSelector:
@@ -3147,6 +3162,10 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
       draw_window_content(object_coverage_content_,
                           GetWorkbenchToolUnavailableMessage(tool));
       break;
+    case WorkbenchTool::FunMetrics:
+      draw_window_content(fun_metrics_content_,
+                          GetWorkbenchToolUnavailableMessage(tool));
+      break;
     case WorkbenchTool::WallKitStudio:
       if (!wall_kit_studio_panel_) {
         ImGui::TextDisabled("%s", GetWorkbenchToolUnavailableMessage(tool));
@@ -3201,7 +3220,8 @@ void DungeonWorkbenchContent::DrawInspectorToolPicker() {
       WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
       WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
       WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
-      WorkbenchTool::ObjectCoverage, WorkbenchTool::WallKitStudio};
+      WorkbenchTool::ObjectCoverage, WorkbenchTool::FunMetrics,
+      WorkbenchTool::WallKitStudio};
   const bool pressed = ImGui::Button("Room tools");
   {
     gui::AutoWidgetScope scope("Dungeon/Workbench");

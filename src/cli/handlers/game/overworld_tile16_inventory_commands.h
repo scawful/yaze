@@ -38,12 +38,20 @@ class OverworldTile16StatsCommandHandler : public resources::CommandHandler {
          "all"},
         {"--category", "Filter by catalog or heuristic category name", ""},
         {"--hazard", "Hazard filter: any|hazard|portal|minish|clean", "any"},
-        {"--pinned", "ASM-pin filter: any|only|exclude", "any"},
+        {"--pinned",
+         "ASM/overlay pin filter: any|include|only|exclude (defaults to "
+         "exclude when --usage=unused)",
+         "any"},
         {"--search", "Case-insensitive filter on hex ID, label, category, pin",
          ""},
-        {"--catalog", "Optional path to abyss_tile16_catalog.json", ""},
-        {"--pins", "Optional path to tile16_pins.json / overlay_tile16_pins",
+        {"--catalog", "Optional path to tile16 catalog JSON", ""},
+        {"--pins",
+         "Optional repeatable/comma-separated tile16_pins.json path(s)", ""},
+        {"--project",
+         "Optional project/code path to auto-discover Data/*tile16_pins.json",
          ""},
+        {"--asm-root",
+         "Optional ASM/code root to auto-discover Data/*tile16_pins.json", ""},
         {"--limit", "Maximum rows to emit (default 64, 0 = all)", "64"},
         {"--json", "Emit JSON output (equivalent to --format json)", ""},
         {"--format", "Output format: json or text", "text"},
@@ -56,8 +64,9 @@ class OverworldTile16StatsCommandHandler : public resources::CommandHandler {
            "[--sort freq-desc|freq-asc|unused|id] "
            "[--usage all|used|unused|single] [--category <name>] "
            "[--hazard any|hazard|portal|minish|clean] "
-           "[--pinned any|only|exclude] [--search <text>] "
-           "[--catalog <file.json>] [--pins <file.json>] [--limit <n>] "
+           "[--pinned any|include|only|exclude] [--search <text>] "
+           "[--catalog <file.json>] [--pins <file.json[,...]>] "
+           "[--project <path>] [--asm-root <dir>] [--limit <n>] "
            "[--json] [--format <json|text>]";
   }
 
@@ -97,8 +106,16 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
         {"--map", "Target map ID in hex when --scope=map (e.g. 0x58)", ""},
         {"--clear-source",
          "With --mode=relocate, zero out source Tile16 A definition", ""},
-        {"--catalog", "Optional path to abyss_tile16_catalog.json", ""},
-        {"--pins", "Optional path to tile16_pins.json", ""},
+        {"--catalog", "Optional path to tile16 catalog JSON", ""},
+        {"--pins",
+         "Optional repeatable/comma-separated tile16_pins.json path(s)", ""},
+        {"--project",
+         "Optional project/code path to auto-discover Data/*tile16_pins.json",
+         ""},
+        {"--asm-root",
+         "Optional ASM/code root to auto-discover Data/*tile16_pins.json", ""},
+        {"--allow-pinned",
+         "Allow mutating Tile16 IDs referenced by pins or event overlays", ""},
         {"--force", "Override ASM-pin or relocate-overwrite safety guards", ""},
         {"--write", "Commit changes to the ROM file (default is dry-run)", ""},
         {"--output", "Optional destination ROM path when using --write", ""},
@@ -114,10 +131,10 @@ class OverworldTile16SwapCommandHandler : public resources::CommandHandler {
     return "overworld-tile16-swap --tile-a <hex> --tile-b <hex> "
            "[--mode swap-both|swap-defs|remap|relocate] "
            "[--scope map|world|all] [--world 0|1|2|lw|dw|sw] [--map <hex>] "
-           "[--clear-source] [--catalog <file.json>] [--pins <file.json>] "
-           "[--force] [--write] [--output <rom.sfc>] [--allow-project-rom] "
-           "[--json] "
-           "[--format <json|text>]";
+           "[--clear-source] [--catalog <file.json>] "
+           "[--pins <file.json[,...]>] [--project <path>] [--asm-root <dir>] "
+           "[--allow-pinned] [--force] [--write] [--output <rom.sfc>] "
+           "[--allow-project-rom] [--json] [--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

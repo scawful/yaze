@@ -224,6 +224,15 @@ if [[ "${1:-}" == "--verify-release" ]]; then
   exit $?
 fi
 
+# Site-local pixel fixtures may qualify a release before switching current.
+if [[ "${1:-}" == "--qualify-release" ]]; then
+  [[ $# -eq 3 ]] || exit 2
+  if [[ -e "$3/verify-render" || -L "$3/verify-render" ]]; then
+    "$3/verify-render" "$2"
+  fi
+  exit 0
+fi
+
 ensure_bin_dir() {
   if [[ -L "$nightly_bin_dir" ]]; then
     local target
@@ -497,6 +506,7 @@ fi
 
 verify_release_commit_consistency "$release_dir" "$pre_commit" "$source_repo" "$pre_status"
 
+"$0" --qualify-release "$release_dir" "$nightly_prefix"
 ensure_bin_dir
 
 write_wrapper() {
@@ -552,10 +562,17 @@ WRAPPER_EOF
 write_wrapper "yaze-$channel" app
 write_wrapper "yaze-$channel-grpc" app "--grpc "
 write_wrapper "z3ed-$channel" z3ed
+if [[ "$channel" == dev && -f "$nightly_bin_dir/z3ed-nightly" ]] &&
+   grep -q '/.local/yaze/nightly' "$nightly_bin_dir/z3ed-nightly"; then
+  write_wrapper "z3ed-nightly" z3ed
+fi
 write_wrapper "yaze-mcp-$channel" yaze_mcp
 
 ensure_app_link
 activate_release
+if [[ "$channel" == daily && "$nightly_prefix" == "$HOME/.local/yaze/daily" ]]; then
+  "$repo_root/scripts/dev/yaze-gateway.sh" sync-daily
+fi
 
 echo "[nightly-local] Installed $describe to $release_dir"
 if [[ -n "$nightly_app_link" && -L "$nightly_app_link" ]]; then

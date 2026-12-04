@@ -23,12 +23,11 @@
 # Environment:
 #   YAZE_TEST_ROM_OOS   Patched Oracle ROM path (preferred)
 #   YAZE_TEST_ROM_EXPANDED  Alternate env var
-#   Z3ED                Path/command for z3ed (default: ./scripts/z3ed)
+#   Z3ED                Path/command for z3ed (default: Oracle channel on PATH)
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-Z3ED="${Z3ED:-${ROOT}/scripts/z3ed}"
+Z3ED="${Z3ED:-${OOS_Z3ED_BIN:-z3ed}}"
 if [[ "$Z3ED" == */* ]]; then
   if [[ ! -x "$Z3ED" ]]; then
     echo "{\"ok\":false,\"status\":\"error\",\"reason\":\"z3ed binary not executable: ${Z3ED}\"}" >&2

@@ -646,9 +646,11 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
-  ASSIGN_OR_RETURN(
-      const auto only_room,
-      OptionalHex(parser, "room", zelda3::kDungeonRoomCount - 1, "room ID"));
+  ASSIGN_OR_RETURN(const auto room_layout,
+                   zelda3::ResolveDungeonRoomLayout(rom->vector()));
+  const int room_count = room_layout.room_count;
+  ASSIGN_OR_RETURN(const auto only_room,
+                   OptionalHex(parser, "room", room_count - 1, "room ID"));
   SpriteLoadThresholds thresholds;
   ASSIGN_OR_RETURN(thresholds.slow_sprites,
                    OptionalPositive(parser, "slow-sprites", 8));
@@ -662,7 +664,7 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
 
   std::vector<RoomSpriteLoadInput> inputs;
   const int first = only_room.value_or(0);
-  const int last = only_room.value_or(zelda3::kDungeonRoomCount - 1);
+  const int last = only_room.value_or(room_count - 1);
   for (int room_id = first; room_id <= last; ++room_id) {
     zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
     room.LoadSprites();

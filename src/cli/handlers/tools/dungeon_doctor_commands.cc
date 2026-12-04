@@ -237,6 +237,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   int valid_rooms = 0;
   int warning_rooms = 0;
   int error_rooms = 0;
+  bool is_default_sample_scope = false;
 
   if (room_id_arg.ok()) {
     // Single room mode
@@ -304,6 +305,7 @@ absl::Status DungeonDoctorCommandHandler::Execute(
       }
     }
   } else {
+    is_default_sample_scope = true;
     // Default: sample key rooms
     std::vector<int> sample_rooms = {0,   1,   2,  3,
                                      4,   5,   6,  7,   // Eastern Palace
@@ -321,6 +323,9 @@ absl::Status DungeonDoctorCommandHandler::Execute(
                  "or --room <hex>.\n";
 
     if (!is_json) {
+      std::cout << "\n[SCOPE WARNING] Checked " << sample_rooms.size()
+                << " default sample rooms only; pass --all or --room=<hex> to "
+                   "validate edited dungeon rooms\n";
       std::cout << "\nAnalyzing " << sample_rooms.size()
                 << " sample rooms...\n";
       std::cout << "(Use --all to analyze all " << room_count << " rooms)\n";
@@ -365,6 +370,16 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   // OOSR v2 ROMs resolve 336 rooms ($0000..$014F); rooms $0140..$014F come
   // from split tables, which LoadRoomHeaderFromRom/LoadObjects/LoadSprites
   // read through the same layout.
+  formatter.AddField(
+      "scope", room_id_arg.ok() ? "single_room"
+                                : (all_rooms ? "all_rooms" : "default_sample"));
+  if (is_default_sample_scope) {
+    formatter.AddField(
+        "scope_warning",
+        absl::StrFormat("Checked %zu default sample rooms only; pass --all or "
+                        "--room=<hex> to validate edited dungeon rooms",
+                        diagnostics.size()));
+  }
   formatter.AddField("room_layout_version", static_cast<int>(layout->version));
   formatter.AddField("room_capacity", room_count);
   formatter.AddField("total_rooms", static_cast<int>(diagnostics.size()));

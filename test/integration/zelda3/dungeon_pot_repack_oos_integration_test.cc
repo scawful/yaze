@@ -1769,7 +1769,7 @@ TEST_F(DungeonPotRepackOosIntegrationTest,
             {0x07F61D, 0x07F86D},
             {0x228280, 0x2292B0},
             {0x258090, 0x258408},
-            {0x258450, 0x25E000},
+            {0x258450, 0x25F000},
         }};
     const auto& actual_editor_managed =
         project_.hack_manifest.editor_managed_regions();

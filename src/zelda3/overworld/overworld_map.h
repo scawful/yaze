@@ -291,6 +291,20 @@ class OverworldMap : public gfx::GfxContext {
     return graphics_preview_;
   }
 
+  void SetGraphicsDisplayOverride(
+      const AreaGraphicsDisplayOverride& override_data) {
+    if (graphics_display_override_ == override_data)
+      return;
+    graphics_display_override_ = override_data;
+    built_ = false;
+  }
+  bool HasGraphicsDisplayOverride() const {
+    return !graphics_display_override_.empty();
+  }
+  const AreaGraphicsDisplayOverride& graphics_display_override() const {
+    return graphics_display_override_;
+  }
+
   /// Ordinary 3bpp sheets in BG slots 0, 3, 4 and 5 use colors 8-15 of their
   /// palette row; the other slots use colors 0-7.
   static constexpr bool SlotUsesHighPaletteHalf(int slot) {
@@ -747,6 +761,7 @@ class OverworldMap : public gfx::GfxContext {
   PaletteAddressMap palette_addresses_{};
   std::map<uint16_t, std::vector<uint8_t>> graphics_sheet_overrides_;
   AreaGraphicsPreview graphics_preview_;
+  AreaGraphicsDisplayOverride graphics_display_override_;
   // Store revision of each static_graphics_ slot at the last BuildTileset();
   // 0 for slots not read from the store.
   static constexpr int kNumSourceSheets = 17;  // 16 slots + animated sheet

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -12,8 +13,11 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "app/service/project_render_data.h"
 #include "app/service/render_service.h"
 #include "cli/service/api/api_handlers.h"
+#include "core/overworld_graphics_preview.h"
+#include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "util/build_identity.h"
 #include "util/log.h"
@@ -57,8 +61,23 @@ struct HttpServer::WatchedRomSnapshot {
   std::unique_ptr<Rom> rom;
   std::unique_ptr<zelda3::GameData> game_data;
   std::unique_ptr<app::service::RenderService> render_service;
+  std::map<std::filesystem::path, std::filesystem::file_time_type>
+      preview_files;
+
+  bool InputsCurrent() const {
+    for (const auto& [path, time] : preview_files) {
+      std::error_code ec;
+      if (std::filesystem::last_write_time(path, ec) != time || ec)
+        return false;
+    }
+    return !game_data->gfx_sheet_source ||
+           game_data->gfx_sheet_source->CheckDisk().ok();
+  }
   std::string title;
   std::string sha1;
+  zelda3::OverworldGraphicsPreview preview;
+  zelda3::OverworldGraphicsDisplayOverrides display_overrides;
+  std::filesystem::file_time_type project_mtime{};
   std::string mtime_iso;
   std::filesystem::file_time_type disk_mtime{};
   std::uintmax_t disk_size = 0;
@@ -146,9 +165,21 @@ absl::Status HttpServer::RefreshWatchedRom() {
         "Watched ROM size failed (%s): %s", watched_rom_path_, ec.message()));
   }
 
-  if (watched_snapshot_ && watched_snapshot_->has_disk_stat &&
+  const auto project_path =
+      project_path_source_ ? project_path_source_() : std::string();
+  std::filesystem::file_time_type project_mtime{};
+  if (!project_path.empty()) {
+    project_mtime = std::filesystem::last_write_time(project_path, ec);
+    if (ec) {
+      watched_stale_ = true;
+      return absl::NotFoundError("Cannot read watched project " + project_path);
+    }
+  }
+  if (watched_snapshot_ && watched_snapshot_->project_mtime == project_mtime &&
+      watched_snapshot_->has_disk_stat &&
       watched_snapshot_->disk_mtime == ftime &&
-      watched_snapshot_->disk_size == fsize && !watched_stale_) {
+      watched_snapshot_->disk_size == fsize && !watched_stale_ &&
+      watched_snapshot_->InputsCurrent()) {
     return absl::OkStatus();
   }
 
@@ -164,13 +195,45 @@ absl::Status HttpServer::RefreshWatchedRom() {
       ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
 
   auto game_data = std::make_unique<zelda3::GameData>();
-  status = zelda3::LoadGameData(*rom, *game_data);
-  if (!status.ok()) {
-    watched_stale_ = true;
-    return status;
+  auto next = std::make_shared<WatchedRomSnapshot>();
+  next->project_mtime = project_mtime;
+  watched_stale_ = true;
+  if (!project_path.empty()) {
+    project::YazeProject project;
+    RETURN_IF_ERROR(project.Open(project_path));
+    if (!project.rom_metadata.expected_hash.empty() &&
+        ::yaze::util::ComputeRomIdentityHashes(rom->data(), rom->size())
+                .Match(project.rom_metadata.expected_hash) ==
+            ::yaze::util::RomHashMatch::kMismatch) {
+      return absl::FailedPreconditionError(
+          "Watched ROM differs from its project expected_hash");
+    }
+    if (rom::EnvRequestsExperimentalPageTile16()) {
+      rom->EnableExperimentalPageTile16();
+    } else {
+      rom::AdmitProjectExperimentalPageTile16(project, rom.get());
+    }
+    RETURN_IF_ERROR(
+        app::service::LoadProjectRenderGameData(*rom, &project, *game_data));
+    if (!project.overworld_graphics_preview.empty()) {
+      std::vector<std::filesystem::path> files;
+      ASSIGN_OR_RETURN(
+          next->preview,
+          core::LoadOverworldGraphicsPreview(
+              project.GetAbsolutePath(project.overworld_graphics_preview),
+              &files, &next->display_overrides));
+      for (const auto& path : files) {
+        auto time = std::filesystem::last_write_time(path, ec);
+        if (ec)
+          return absl::NotFoundError("Graphics preview input disappeared: " +
+                                     path.string());
+        next->preview_files.emplace(path, time);
+      }
+    }
+  } else {
+    RETURN_IF_ERROR(zelda3::LoadGameData(*rom, *game_data));
   }
 
-  auto next = std::make_shared<WatchedRomSnapshot>();
   next->title = rom->title();
   next->sha1 = loaded_sha1;
   next->mtime_iso = FormatFileTimeIso(ftime);
@@ -200,7 +263,7 @@ std::shared_ptr<HttpServer::WatchedRomSnapshot>
 HttpServer::AcquireWatchedSnapshot() {
   (void)RefreshWatchedRom();
   std::lock_guard<std::mutex> lock(watched_rom_mutex_);
-  return watched_snapshot_;
+  return watched_stale_ ? nullptr : watched_snapshot_;
 }
 
 HttpServer::RomInfo HttpServer::ReadRomInfoSafe() {
@@ -516,25 +579,27 @@ void HttpServer::RegisterRoutes() {
                 });
   server_->Options("/api/v1/window/hide", HandleCorsPreflight);
 
-  server_->Get("/api/v1/render/dungeon", [this, run_ui](
-                                             const httplib::Request& req,
-                                             httplib::Response& res) {
-    if (auto snap = AcquireWatchedSnapshot()) {
-      const std::string project_path =
-          project_path_source_ ? project_path_source_() : std::string();
-      HandleRenderDungeon(req, res, snap->render_service.get(), project_path);
-      return;
-    }
-    (void)run_ui(
-        [this, &req, &res]() {
-          app::service::RenderService* rs =
-              render_source_ ? render_source_() : nullptr;
+  server_->Get(
+      "/api/v1/render/dungeon",
+      [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+        if (auto snap = AcquireWatchedSnapshot()) {
           const std::string project_path =
               project_path_source_ ? project_path_source_() : std::string();
-          HandleRenderDungeon(req, res, rs, project_path);
-        },
-        res);
-  });
+          HandleRenderDungeon(req, res, snap->render_service.get(),
+                              project_path, snap->rom.get());
+          return;
+        }
+        (void)run_ui(
+            [this, &req, &res]() {
+              app::service::RenderService* rs =
+                  render_source_ ? render_source_() : nullptr;
+              const std::string project_path =
+                  project_path_source_ ? project_path_source_() : std::string();
+              HandleRenderDungeon(req, res, rs, project_path,
+                                  rom_source_ ? rom_source_() : nullptr);
+            },
+            res);
+      });
   server_->Options("/api/v1/render/dungeon", HandleCorsPreflight);
 
   server_->Get(
@@ -554,21 +619,43 @@ void HttpServer::RegisterRoutes() {
       });
   server_->Options("/api/v1/render/dungeon/metadata", HandleCorsPreflight);
 
-  server_->Get(
-      "/api/v1/render/overworld",
-      [this, run_ui](const httplib::Request& req, httplib::Response& res) {
-        if (auto snap = AcquireWatchedSnapshot()) {
-          HandleRenderOverworld(req, res, snap->render_service.get());
-          return;
-        }
-        (void)run_ui(
-            [this, &req, &res]() {
-              app::service::RenderService* rs =
-                  render_source_ ? render_source_() : nullptr;
-              HandleRenderOverworld(req, res, rs);
-            },
-            res);
-      });
+  server_->Get("/api/v1/render/overworld", [this, run_ui](
+                                               const httplib::Request& req,
+                                               httplib::Response& res) {
+    if (auto snap = AcquireWatchedSnapshot()) {
+      HandleRenderOverworld(req, res, snap->render_service.get(),
+                            &snap->preview, &snap->display_overrides);
+      return;
+    }
+    (void)run_ui(
+        [this, &req, &res]() {
+          app::service::RenderService* rs =
+              render_source_ ? render_source_() : nullptr;
+          const auto path =
+              project_path_source_ ? project_path_source_() : std::string();
+          zelda3::OverworldGraphicsPreview preview;
+          zelda3::OverworldGraphicsDisplayOverrides display_overrides;
+          if (!path.empty()) {
+            project::YazeProject project;
+            auto status = project.Open(path);
+            if (status.ok() && !project.overworld_graphics_preview.empty()) {
+              auto data = core::LoadOverworldGraphicsPreview(
+                  project.GetAbsolutePath(project.overworld_graphics_preview),
+                  nullptr, &display_overrides);
+              status = data.status();
+              if (data.ok())
+                preview = std::move(*data);
+            }
+            if (!status.ok()) {
+              res.status = 503;
+              res.set_content(status.ToString(), "text/plain");
+              return;
+            }
+          }
+          HandleRenderOverworld(req, res, rs, &preview, &display_overrides);
+        },
+        res);
+  });
   server_->Options("/api/v1/render/overworld", HandleCorsPreflight);
 
   server_->Get(

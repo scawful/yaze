@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -15,6 +16,17 @@ namespace yaze::zelda3 {
 using PreviewTile8 = std::array<uint8_t, 64>;
 using AreaGraphicsPreview = std::map<uint16_t, PreviewTile8>;
 using OverworldGraphicsPreview = std::map<int, AreaGraphicsPreview>;
+
+struct AreaGraphicsDisplayOverride {
+  std::optional<std::array<uint16_t, 128>> bg_palette_words;
+  std::map<uint16_t, std::array<uint16_t, 4>> display_words;
+  bool empty() const {
+    return !bg_palette_words.has_value() && display_words.empty();
+  }
+  bool operator==(const AreaGraphicsDisplayOverride&) const = default;
+};
+using OverworldGraphicsDisplayOverrides =
+    std::map<int, AreaGraphicsDisplayOverride>;
 
 // Decode raw SNES 4bpp DMA bytes into BG character IDs. VRAM addresses are
 // words; character data is 32 bytes per tile. No ROM or shared sheet is changed.

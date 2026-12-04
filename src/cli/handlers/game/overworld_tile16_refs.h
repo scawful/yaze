@@ -2,6 +2,7 @@
 #define YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_TILE16_REFS_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -34,8 +35,11 @@ inline constexpr int kOverlayStreamMaxStores = 1024;
 // Tile16 ID -> overlay users ("ov1B" for a stream, an ASM label otherwise).
 using Tile16Users = std::map<uint16_t, std::set<std::string>>;
 
-// Decodes every overlay stream. Fails on an unknown opcode, a pointer or stream
-// outside the ROM, or a stream without RTL.
+// Decodes every active overworld event overlay stream (both ZSCustomOverworld
+// 24-bit pointer tables at $077677 for ov00-ov9F and vanilla bank-$0E 16-bit
+// tables at $077664, supporting LDA/LDX #imm, STA abs/abs,X/long, INC A,
+// REP/SEP, and RTL/RTS). Fails on an unknown opcode, an invalid/out-of-range
+// pointer, or a stream without RTL/RTS.
 absl::StatusOr<Tile16Users> CollectOverlayStreamTile16Refs(const Rom& rom);
 
 // Adds `LDA.w #$hhhh` immediates below kExpandedTile16Count from overlay ASM
@@ -44,8 +48,9 @@ void AddOverlayAsmTile16Refs(const std::string& asm_text,
                              const std::string& fallback_user,
                              Tile16Users* refs);
 
-// IDs written as `#$0hhh` anywhere in the text (case-insensitive). Used as a
-// conservative "may be a Tile16 constant" exclusion for --free.
+// Tile16 IDs referenced in ASM source via `#$0hhh` immediates, Tile16-scoped
+// `!Symbol = $0hhh` defines, or `dw $0hhh` words inside Tile16-related tables
+// and hook patches. Used as a conservative exclusion for --free / auto IDs.
 std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text);
 
 // Recursively scans `.asm` files under `root` (skipping dot-prefixed entries)
@@ -53,8 +58,8 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text);
 absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
     const std::string& root, int* files_scanned = nullptr);
 
-// Tile16 IDs below `limit` that no map screen, overlay stream or (when
-// `asm_root` is set) `#$0hhh` ASM constant uses. Loads the overworld from
+// Tile16 IDs below `limit` that no map screen, overlay stream, pin ledger, or
+// (when `asm_root` is set) ASM Tile16 reference uses. Loads the overworld from
 // `rom`. `stats` (optional) receives the counts the refs command prints.
 struct FreeTile16Stats {
   int screens_scanned = 0;
@@ -74,9 +79,28 @@ absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id);
 // Read blocking IDs and consumers from a Tile16 pin ledger.
 absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path);
 
+// Read and merge blocking IDs from repeatable and/or comma-separated `--pins`
+// arguments.
+absl::StatusOr<Tile16Users> LoadTile16PinFiles(
+    const std::vector<std::string>& raw_pin_args);
+
+// Auto-discover `Data/tile16_pins.json` and `Data/overlay_tile16_pins.json`
+// from a code/ASM directory (or parent root when given an `Overworld` subdir).
+absl::StatusOr<Tile16Users> DiscoverTile16PinsNearPath(
+    const std::filesystem::path& path);
+
 // A ledger under the project's code folder opts the project into protection.
 absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
     const project::YazeProject& project, const Rom& rom);
+
+// Aggregate protected Tile16 IDs from event overlay streams, loaded project
+// context, optional `--project` path, optional `--asm-root` directory, and
+// explicit `--pins` ledgers.
+absl::StatusOr<Tile16Users> ResolveTile16Protection(
+    const Rom& rom, const project::YazeProject* project_context,
+    const std::optional<std::string>& project_arg,
+    const std::optional<std::string>& asm_root,
+    const std::vector<std::string>& raw_pin_args);
 
 struct Tile16PinChange {
   uint16_t id = 0;

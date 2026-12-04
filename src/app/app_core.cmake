@@ -197,6 +197,7 @@ target_link_libraries(yaze_app_core_lib PUBLIC
   yaze_gfx
   yaze_gui         # Safe to include - yaze_gui doesn't link to yaze_agent
   yaze_screenshot_support
+  yaze_net         # WASM collaboration directly owns an EmscriptenWebSocket
   yaze_zelda3
   yaze_common
   yaze_rom         # Generic ROM library

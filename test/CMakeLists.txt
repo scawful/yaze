@@ -354,6 +354,7 @@ if(YAZE_BUILD_TESTS)
     unit/rom/private_lyra_reservation_test.cc
     unit/emu/emulator_test.cc
     unit/emu/cpu_flags_test.cc
+    unit/emu/underworld_tile_type_replay_test.cc
     unit/emu/snes_io_reset_test.cc
     unit/emu/mesen_socket_client_test.cc
     unit/gfx/sheet_role_palette_table_test.cc
@@ -444,6 +445,8 @@ if(YAZE_BUILD_TESTS)
     unit/editor/editor_manager_write_conflict_test.cc
     unit/editor/editor_manager_oracle_rom_safety_test.cc
     unit/editor/editor_set_test.cc
+    unit/editor/editor_asset_lifecycle_test.cc
+    unit/editor/session_save_preflight_test.cc
     unit/editor/paint_util_test.cc
     unit/editor/dungeon_layout_defaults_test.cc
     unit/editor/dungeon_selection_snapshot_test.cc
@@ -553,6 +556,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_render_commands_test.cc
     unit/cli/annotation_commands_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc
+    unit/cli/dungeon_door_stamp_audit_commands_test.cc
     unit/cli/dungeon_edit_commands_test.cc
     unit/cli/dungeon_track_collision_commands_test.cc
     unit/cli/editor_completion_command_handlers_test.cc
@@ -844,6 +848,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/object_dimensions_test.cc
     unit/zelda3/dungeon/object_geometry_test.cc
     unit/zelda3/dungeon/dungeon_design_audit_test.cc
+    unit/zelda3/dungeon_fun_metrics_test.cc
     unit/zelda3/dungeon/dungeon_path_audit_test.cc
     unit/zelda3/dungeon/minecart_audit_test.cc
     unit/zelda3/dungeon/track_collision_generator_test.cc
@@ -1085,7 +1090,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/graphics_kit_index_test.cc
     unit/core/custom_gfx_wall_kit_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
-    unit/cli/dungeon_wall_profile_commands_test.cc)
+    unit/cli/dungeon_wall_profile_commands_test.cc
+    unit/cli/dungeon_door_stamp_audit_commands_test.cc)
 
   # Room graphics, palette overrides, tile-pattern overlay and object drawing.
   yaze_add_focused_test_target(yaze_test_focus_room_render

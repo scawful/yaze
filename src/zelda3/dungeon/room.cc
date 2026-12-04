@@ -2268,6 +2268,13 @@ void Room::RenderObjectsToBackground() {
     drawer.DrawDoor(door_def, i, object_bg1_buffer_, object_bg2_buffer_,
                     dungeon_state_.get(), &bg1_buffer_, &bg2_buffer_);
   }
+  door_frame_terrain_cells_.clear();
+  for (const auto& cell : drawer.dfr1_stamped_cells()) {
+    if (cell.target == &object_bg1_buffer_) {
+      door_frame_terrain_cells_.push_back(
+          {cell.x, cell.y, cell.original_word, cell.stamp_word, cell.always});
+    }
+  }
   // RoomTag_OperateChestHoles applies its overlay after the room is drawn.
   drawer.DrawChestHoleOverlay(static_cast<int>(tag1_), static_cast<int>(tag2_),
                               dungeon_state_.get(), object_bg1_buffer_);

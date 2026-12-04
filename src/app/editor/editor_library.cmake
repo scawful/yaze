@@ -87,6 +87,7 @@ set(
   app/editor/dungeon/ui/window/room_tag_editor_panel.cc
   app/editor/dungeon/ui/window/sprite_editor_panel.cc
   app/editor/dungeon/ui/window/object_coverage_panel.cc
+  app/editor/dungeon/ui/window/dungeon_fun_metrics_panel.cc
   app/editor/dungeon/widgets/dungeon_status_bar.cc
   app/editor/dungeon/widgets/dungeon_workbench_toolbar.cc
   app/editor/dungeon/workspace/dungeon_pit_damage_view_model.cc
@@ -265,6 +266,8 @@ set(
   app/editor/palette/palette_utility.cc
   app/editor/registry/undo_manager.cc
   app/editor/session_types.cc
+  app/editor/system/session/editor_asset_lifecycle.cc
+  app/editor/system/session/session_save_preflight.cc
   app/editor/shell/coordinator/recent_projects_model.cc
   app/editor/shell/coordinator/ui_coordinator.cc
   app/editor/shell/coordinator/welcome_screen.cc

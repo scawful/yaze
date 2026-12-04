@@ -16,6 +16,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "app/editor/editor_control_schema.h"
+#include "app/emu/render/underworld_tile_type_replay.h"
 #include "cli/cli.h"
 #include "cli/global_flags.h"
 #include "cli/service/command_registry.h"
@@ -484,6 +485,8 @@ int main(int argc, char* argv[]) {
     return ReportFailure(parsed.status(), err_style);
   }
   const GlobalOptions& options = *parsed;
+  // Room collision runs a ROM's own tile-type hooks (Oracle wall kits).
+  yaze::emu::RegisterUnderworldTileTypeReplayer();
 
   if (options.show_version) {
     PrintVersion(out_style);

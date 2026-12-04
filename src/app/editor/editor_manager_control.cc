@@ -365,13 +365,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 GetCurrentSessionId(), current_project_.filepath)) {
           fail(409, "No running build belongs to this project session");
         } else {
-          CancelQueuedProjectBuild();
-          const auto queued = ContentRegistry::Context::build_workflow_status();
-          if (queued.state != ProjectWorkflowState::kRunning ||
-              queued.can_cancel) {
-            fail(422, queued.detail.empty() ? "Project build did not cancel"
-                                            : queued.detail);
+          const auto status = CancelQueuedProjectBuild();
+          if (!status.ok()) {
+            fail(422, std::string(status.message()));
           } else {
+            // Acceptance is an operation result. Reading UI presentation here
+            // can poll the child to completion and turn success into an error.
             response["build_state"] = "cancelling";
           }
         }

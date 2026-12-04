@@ -313,6 +313,12 @@ class RomLifecycleManager {
 
   absl::Status ValidateActiveProjectOrigin(size_t expected_session_id) const;
 
+  // A clean source project still needs one coordinated Save at its new
+  // location. Never replace an invalid or orphaned receipt on this path.
+  absl::StatusOr<bool> NeedsInitialNativeProjectSave(
+      const project::YazeProject& project,
+      const std::string& editing_source_path) const;
+
   absl::StatusOr<ProjectSavedInputIdentity> CaptureSavedBuildInputIdentity(
       const project::YazeProject& project,
       const std::string& editing_source_path,

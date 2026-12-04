@@ -187,7 +187,8 @@ absl::StatusOr<DrawnTiles> ScanDrawnTiles(
                                        static_cast<uint8_t>(list))));
     }
   }
-  const auto table = LoadUnderworldTileAttributeTable(*rom, room.blockset());
+  const auto table =
+      LoadRoomTileAttributeTable(*rom, room.id(), room.blockset());
   for (int layer = 0; layer < 2; ++layer) {
     const auto& words = layer == 0 ? bg1 : bg2;
     const auto& owners = layer == 0 ? bg1_owner : bg2_owner;

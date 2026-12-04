@@ -216,11 +216,10 @@ elseif(NOT DEFINED YAZE_BUILD_TIMESTAMP OR "${YAZE_BUILD_TIMESTAMP}" STREQUAL ""
 endif()
 string(REPLACE "\"" "" YAZE_BUILD_TIMESTAMP "${YAZE_BUILD_TIMESTAMP}")
 
-add_compile_definitions(
-  YAZE_GIT_SHA="${YAZE_GIT_SHA}"
-  YAZE_BUILD_CHANNEL="${YAZE_BUILD_CHANNEL}"
-  YAZE_BUILD_TIMESTAMP="${YAZE_BUILD_TIMESTAMP}"
-)
+# Only build_identity.h consumes release stamps. Passing them to every
+# compilation invalidated the entire native cache on each channel update.
+configure_file(src/util/yaze_build_identity_config.h.in
+               ${CMAKE_CURRENT_BINARY_DIR}/yaze_build_identity_config.h @ONLY)
 
 # Output directories
 include(GNUInstallDirs)

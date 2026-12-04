@@ -24,6 +24,7 @@
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/emu/debug/symbol_provider.h"
+#include "app/service/dungeon_render_project.h"
 #include "app/service/render_service.h"
 #include "cli/service/ai/agent_backend_registry.h"
 #include "cli/service/api/bonjour_publisher.h"
@@ -547,7 +548,7 @@ std::vector<yaze::app::service::RenderPolyline> LoadRoomAnnotationPolylines(
 
 void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
                          yaze::app::service::RenderService* render_service,
-                         const std::string& project_path) {
+                         const std::string& project_path, Rom* rom) {
   ApplyCorsHeaders(res);
 
   if (!render_service) {
@@ -615,6 +616,12 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   }
 
   yaze::app::service::RenderRequest render_req;
+  if (req.has_param("graphics_entrance")) {
+    int entrance = 0;
+    if (!ParseIntQueryParam(req, res, "graphics_entrance", entrance))
+      return;
+    render_req.graphics_entrance_id = entrance;
+  }
   render_req.room_id = room_id;
   render_req.overlay_flags = overlay_flags;
   render_req.scale = scale;
@@ -622,6 +629,25 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
       !project_path.empty()) {
     render_req.annotation_lines =
         LoadRoomAnnotationPolylines(project_path, room_id);
+  }
+
+  std::optional<zelda3::ExpandedEntityCatalog> catalog;
+  if (rom && !project_path.empty()) {
+    project::YazeProject project;
+    auto status = project.Open(project_path);
+    if (status.ok()) {
+      std::string profile, kit;
+      status = app::service::BindDungeonRenderProject(
+          *rom, &project,
+          project.hack_manifest.loaded() ? &project.hack_manifest : nullptr,
+          true, render_req, catalog, profile, kit);
+    }
+    if (!status.ok()) {
+      res.status = 503;
+      res.set_content(json({{"error", std::string(status.message())}}).dump(),
+                      "application/json");
+      return;
+    }
   }
 
   auto result_or = render_service->RenderDungeonRoom(render_req);
@@ -648,8 +674,11 @@ void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
   res.set_header("X-Room-Height", std::to_string(result.height));
 }
 
-void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
-                           yaze::app::service::RenderService* render_service) {
+void HandleRenderOverworld(
+    const httplib::Request& req, httplib::Response& res,
+    yaze::app::service::RenderService* render_service,
+    const yaze::zelda3::OverworldGraphicsPreview* preview,
+    const yaze::zelda3::OverworldGraphicsDisplayOverrides* display_overrides) {
   ApplyCorsHeaders(res);
 
   if (!render_service) {
@@ -723,6 +752,10 @@ void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
   }
 
   yaze::app::service::OverworldRenderRequest ow_req;
+  if (preview)
+    ow_req.graphics_preview = *preview;
+  if (display_overrides)
+    ow_req.graphics_display_overrides = *display_overrides;
   ow_req.screen_id = screen_id;
   ow_req.overlay_flags = overlay_flags;
   ow_req.phase = phase;
@@ -769,16 +802,27 @@ void HandleRenderSheet(const httplib::Request& req, httplib::Response& res,
   int sheet_id = 0;
   if (!ParseIntQueryParam(req, res, "id", sheet_id))
     return;
-  if (sheet_id < 0 ||
-      sheet_id >= static_cast<int>(yaze::zelda3::kGfxSheetCount)) {
+  if (sheet_id < 0 || sheet_id > 255) {
     res.status = 400;
-    res.set_content(json({{"error", "Sheet id out of range (0-222)"}}).dump(),
+    res.set_content(json({{"error", "Sheet id out of range"}}).dump(),
                     "application/json");
     return;
   }
-
-  auto data_or =
-      yaze::zelda3::ReadGfxSheetData(*rom, static_cast<uint16_t>(sheet_id));
+  std::optional<zelda3::GfxSheetWindowWorld> world;
+  if (req.has_param("world")) {
+    auto parsed =
+        zelda3::ParseGfxSheetWindowWorld(req.get_param_value("world"));
+    if (!parsed.ok()) {
+      res.status = 400;
+      res.set_content(
+          json({{"error", std::string(parsed.status().message())}}).dump(),
+          "application/json");
+      return;
+    }
+    world = *parsed;
+  }
+  auto data_or = zelda3::ReadGfxSheetDataForWorld(
+      *rom, static_cast<uint16_t>(sheet_id), world);
   if (!data_or.ok()) {
     res.status = 500;
     res.set_content(
@@ -800,6 +844,7 @@ void HandleRenderSheet(const httplib::Request& req, httplib::Response& res,
   res.status = 200;
   res.set_content(reinterpret_cast<const char*>(png_or->data()), png_or->size(),
                   "image/png");
+  res.set_header("X-Sheet-Source", "rom");
   res.set_header("X-Sheet-Id", std::to_string(sheet_id));
 }
 

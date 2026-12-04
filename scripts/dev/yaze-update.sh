@@ -157,10 +157,18 @@ print_status() {
   fi
 
   if [[ -f "$ORACLE_LAUNCHER" ]]; then
-    local pinned_line
-    pinned_line=$(grep -m1 'oracle_app=' "$ORACLE_LAUNCHER" | sed 's/^[[:space:]]*//' || true)
-    printf 'Oracle launch: %s\n' "$pinned_line"
-    printf 'Oracle editor: %s\n' "$(grep -m1 'ORACLE_EDITOR:-' "$ORACLE_LAUNCHER" | sed 's/^[[:space:]]*//' || true)"
+    if grep -Fq 'if [[ -n "${ORACLE_DRY_RUN:-}" ]]; then' "$ORACLE_LAUNCHER" &&
+       grep -Fq 'print -r -- "$oracle_app"' "$ORACLE_LAUNCHER"; then
+      local resolved_app
+      if resolved_app=$(ORACLE_DRY_RUN=1 "$ORACLE_LAUNCHER"); then
+        printf 'Oracle launch: %s\n' "$resolved_app"
+      else
+        printf 'Oracle launch: launcher verification failed (%s)\n' "$ORACLE_LAUNCHER" >&2
+        return 1
+      fi
+    else
+      printf 'Oracle launcher: %s (no verified dry-run available)\n' "$ORACLE_LAUNCHER"
+    fi
   fi
 
   if [[ -e "$DAILY_CURRENT" ]]; then

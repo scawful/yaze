@@ -426,6 +426,165 @@ TEST(DungeonPathAuditTest, DetectsDoorCartMismatchForNonPortalAndMisaligned) {
 }
 
 // ---------------------------------------------------------------------------
+// 5b. Room edge ring (Z2): attr 0x00 outside a room's walls is not a walkway
+// ---------------------------------------------------------------------------
+
+const DungeonPortalPairSummary* FindPair(const RoomPathAudit& audit,
+                                         const std::string& a,
+                                         const std::string& b) {
+  for (const auto& pair : audit.portal_pairs) {
+    const bool ab = pair.from_portal_id.find(a) != std::string::npos &&
+                    pair.to_portal_id.find(b) != std::string::npos;
+    const bool ba = pair.from_portal_id.find(b) != std::string::npos &&
+                    pair.to_portal_id.find(a) != std::string::npos;
+    if (ab || ba) {
+      return &pair;
+    }
+  }
+  return nullptr;
+}
+
+TEST(DungeonPathAuditTest, EdgeRingOutsideWallsDoesNotJoinPockets) {
+  // Two pockets split by a wall from the N wall to the S wall. Each has a
+  // gap in the S wall down to the room edge. Rows/cols 0-1 and 62-63 are
+  // attr 0x00 (nothing drawn outside the walls), so a witness used to walk
+  // out of pocket A's gap, along rows 62-63 and in through pocket B's gap.
+  // In game the edge starts a transition, so the pockets must stay apart.
+  DungeonPathRoomInput room;
+  room.room_id = 0x4A;
+  room.has_collision_maps = true;
+  room.upper_collision.fill(0x00);
+  room.lower_collision.fill(0x01);
+  FillRectAttr(room, 2, 2, 61, 3, 0x01);           // N wall
+  FillRectAttr(room, 2, 60, 61, 61, 0x01);         // S wall
+  FillRectAttr(room, 2, 2, 3, 61, 0x01);           // W wall
+  FillRectAttr(room, 60, 2, 61, 61, 0x01);         // E wall
+  FillRectAttr(room, 30, 2, 33, 61, 0x01);         // divider
+  FillRectAttr(room, 8, 60, 11, 61, 0x00);         // pocket A gap
+  FillRectAttr(room, 44, 60, 47, 61, 0x00);        // pocket B gap
+  room.objects.emplace_back(0xF99, 16, 30, 0, 0);  // chest_0 in A
+  room.objects.emplace_back(0xF99, 48, 30, 0, 0);  // chest_1 in B
+
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  const auto& audit = report.rooms[0];
+
+  const auto* chests = FindPair(audit, "chest_0", "chest_1");
+  ASSERT_NE(chests, nullptr);
+  EXPECT_EQ(chests->min_capability, PathCapability::kUnreachable);
+
+  // The gaps stay real exits, each only from its own pocket. The 0x00 ring
+  // elsewhere on the edges is not an opening.
+  const auto* a_exit = FindPair(audit, "chest_0", "border_S[8..11]");
+  ASSERT_NE(a_exit, nullptr);
+  EXPECT_EQ(a_exit->min_capability, PathCapability::kFoot);
+  const auto* b_exit = FindPair(audit, "chest_1", "border_S[44..47]");
+  ASSERT_NE(b_exit, nullptr);
+  EXPECT_EQ(b_exit->min_capability, PathCapability::kFoot);
+  const auto* cross = FindPair(audit, "chest_0", "border_S[44..47]");
+  ASSERT_NE(cross, nullptr);
+  EXPECT_EQ(cross->min_capability, PathCapability::kUnreachable);
+  for (const auto& portal : audit.portals) {
+    if (portal.kind == "border_opening") {
+      EXPECT_TRUE(portal.id.find("border_S[8..11]") != std::string::npos ||
+                  portal.id.find("border_S[44..47]") != std::string::npos)
+          << portal.id;
+    }
+  }
+
+  // No witness moves along the edge band.
+  for (const auto& pair : audit.portal_pairs) {
+    for (size_t i = 1; i < pair.witness_path.size(); ++i) {
+      const auto& p0 = pair.witness_path[i - 1];
+      const auto& p1 = pair.witness_path[i];
+      if (p0.room_id != p1.room_id) {
+        continue;
+      }
+      const bool both_low_y = p0.y < 2 && p1.y < 2;
+      const bool both_high_y = p0.y >= 61 && p1.y >= 61;
+      const bool both_low_x = p0.x < 2 && p1.x < 2;
+      const bool both_high_x = p0.x >= 61 && p1.x >= 61;
+      EXPECT_FALSE((p0.x != p1.x && (both_low_y || both_high_y)) ||
+                   (p0.y != p1.y && (both_low_x || both_high_x)))
+          << pair.from_portal_id << " -> " << pair.to_portal_id << " step "
+          << i;
+    }
+  }
+}
+
+TEST(DungeonPathAuditTest, KitDoorFrameRowAndLockedDoorApproachFromInside) {
+  // Shaped like $4A/$DB: a grand exit whose doorway (8E) rows 59-63 sit
+  // under a one-row kit frame wall (row 58, attr 01), and a locked N key
+  // door (F0 rows 5-6) with the 0x00 ring outside it. In game Link walks
+  // from the exit through row 58 (LakeSnes $DB) and reaches the key door
+  // from the room side.
+  DungeonPathRoomInput room;
+  room.room_id = 0x4A;
+  room.has_collision_maps = true;
+  room.upper_collision.fill(0x00);
+  room.lower_collision.fill(0x01);
+  FillRectAttr(room, 2, 4, 61, 6, 0x01);    // N wall
+  FillRectAttr(room, 2, 58, 61, 61, 0x01);  // S wall incl. frame row 58
+  FillRectAttr(room, 2, 4, 4, 61, 0x01);    // W wall
+  FillRectAttr(room, 59, 4, 61, 61, 0x01);  // E wall
+  FillRectAttr(room, 31, 5, 32, 6, 0xF0);   // locked key door
+  FillRectAttr(room, 31, 4, 32, 4, 0x00);
+  FillRectAttr(room, 31, 59, 32, 63, 0x8E);  // grand exit doorway
+  room.doors.push_back(MakeDoor(/*position=*/7, DoorDirection::South, 0x0A));
+  room.doors.push_back(MakeDoor(/*position=*/1, DoorDirection::North, 0x1C));
+
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  const auto& audit = report.rooms[0];
+  const DungeonPathPortal* north = nullptr;
+  for (const auto& portal : audit.portals) {
+    if (portal.id.find("door_N") != std::string::npos) {
+      north = &portal;
+    }
+  }
+  ASSERT_NE(north, nullptr);
+  EXPECT_GE(north->approach_y, 7) << "approach must be inside the room";
+
+  const auto* pair = FindPair(audit, "door_S", "door_N");
+  ASSERT_NE(pair, nullptr);
+  EXPECT_EQ(pair->min_capability, PathCapability::kFoot);
+}
+
+TEST(DungeonPathAuditTest, InnerShutterIsReachedAndLeftAtEitherFace) {
+  // A closed inner N shutter (F0) splits the room at row 36 (cf. $4B/$BC).
+  // Route legs reach it from below and continue from it above, so the door
+  // is a portal at both faces, while the shutter itself stays solid.
+  DungeonPathRoomInput room;
+  room.room_id = 0x4B;
+  room.has_collision_maps = true;
+  room.upper_collision.fill(0x00);
+  room.lower_collision.fill(0x01);
+  FillRectAttr(room, 0, 0, 63, 3, 0x01);
+  FillRectAttr(room, 0, 60, 63, 63, 0x01);
+  FillRectAttr(room, 0, 0, 3, 63, 0x01);
+  FillRectAttr(room, 60, 0, 63, 63, 0x01);
+  FillRectAttr(room, 4, 34, 59, 39, 0x01);   // dividing wall
+  FillRectAttr(room, 15, 34, 16, 39, 0x80);  // doorway
+  FillRectAttr(room, 15, 37, 16, 38, 0xF0);  // closed shutter
+  room.doors.push_back(MakeDoor(/*position=*/6, DoorDirection::North, 0x36));
+  room.objects.emplace_back(0xF99, 16, 20, 0, 0);  // chest_0 above
+  room.objects.emplace_back(0xF99, 40, 50, 0, 0);  // chest_1 below
+
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  const auto& audit = report.rooms[0];
+  const auto* above = FindPair(audit, "door_N", "chest_0");
+  ASSERT_NE(above, nullptr);
+  EXPECT_EQ(above->min_capability, PathCapability::kFoot);
+  const auto* below = FindPair(audit, "door_N", "chest_1");
+  ASSERT_NE(below, nullptr);
+  EXPECT_EQ(below->min_capability, PathCapability::kFoot);
+  const auto* across = FindPair(audit, "chest_0", "chest_1");
+  ASSERT_NE(across, nullptr);
+  EXPECT_EQ(across->min_capability, PathCapability::kUnreachable);
+}
+
+// ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------
 

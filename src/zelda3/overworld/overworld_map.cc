@@ -436,8 +436,9 @@ absl::Status OverworldMap::BuildMapWithCache(
   // The tile16 blockset only depends on the tileset and the tile16
   // definitions, so a shared copy can be reused (see Overworld's tileset
   // cache).
-  if (!HasGraphicsPreview() && cached_tileset && !cached_tileset->empty() &&
-      cached_tile16_blockset && !cached_tile16_blockset->empty()) {
+  if (!HasGraphicsPreview() && !HasGraphicsDisplayOverride() &&
+      cached_tileset && !cached_tileset->empty() && cached_tile16_blockset &&
+      !cached_tile16_blockset->empty()) {
     current_blockset_ = *cached_tile16_blockset;
   } else {
     RETURN_IF_ERROR(BuildTiles16Gfx(tiles16, count))
@@ -1731,6 +1732,11 @@ absl::Status OverworldMap::LoadPalette() {
     RETURN_IF_ERROR(ApplyLyraBackgroundPaletteWords128(
         current_palette_, area.appearance_bg_palette));
 
+  if (graphics_display_override_.bg_palette_words.has_value()) {
+    RETURN_IF_ERROR(ApplyLyraBackgroundPaletteWords128(
+        current_palette_, *graphics_display_override_.bg_palette_words));
+  }
+
   // current_palette_ is this map's resolved palette. Do not populate the
   // unused process-wide GfxContext cache here: maps load concurrently, and
   // unsynchronized insertions can corrupt its unordered_map during rehash.
@@ -1986,8 +1992,13 @@ absl::Status OverworldMap::BuildTiles16Gfx(std::vector<gfx::Tile16>& tiles16,
   for (int i = 0; i < count; i++) {
     const size_t tile_base =
         static_cast<size_t>(i / 8) * 0x800 + static_cast<size_t>(i % 8) * 0x10;
+    const auto override_it =
+        graphics_display_override_.display_words.find(static_cast<uint16_t>(i));
     for (int tile = 0; tile < 4; tile++) {
-      const gfx::TileInfo& info = tiles16[i].tiles_info[tile];
+      const gfx::TileInfo info =
+          override_it != graphics_display_override_.display_words.end()
+              ? gfx::WordToTileInfo(override_it->second[tile])
+              : tiles16[i].tiles_info[tile];
       const size_t src_base = static_cast<size_t>(info.id_ / 0x10) * 0x400 +
                               static_cast<size_t>(info.id_ % 0x10) * 0x08;
       uint8_t* dst_tile = blockset + tile_base + offsets[tile];

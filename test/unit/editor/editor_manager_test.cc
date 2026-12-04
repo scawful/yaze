@@ -27,6 +27,7 @@
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "rom/snes.h"
+#include "test_utils/rom_session_test_peer.h"
 #include "testing.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "zelda3/dungeon/custom_object.h"
@@ -503,8 +504,8 @@ TEST_F(EditorManagerTest,
   constexpr size_t kSecondSessionId = 7;
   RomSession second_session(&editor_manager_->user_settings(),
                             kSecondSessionId);
-  second_session.editor_initialized[EditorTypeIndex(EditorType::kDungeon)] =
-      true;
+  RomSessionTestPeer::SetEditorState(second_session, EditorType::kDungeon,
+                                     {true, false});
 
   bool object_selector_visible = false;
   WindowDescriptor descriptor{};

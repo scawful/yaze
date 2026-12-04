@@ -262,6 +262,7 @@ absl::Status OverworldTerrainCatalogCommandHandler::Execute(
   ow->SetGameData(&data);
   RETURN_IF_ERROR(ow->Load(rom));
   ow->SetGraphicsPreview(preview.preview);
+  ow->SetGraphicsDisplayOverrides(preview.display_overrides);
   if (requested >= ow->materialized_map_count()) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Map 0x%02X was not materialized by the overworld loader", requested));

@@ -872,7 +872,7 @@ void EditorManager::InitializeSubsystems() {
   project_management_panel_->SetBuildProjectCallback(
       [this]() { QueueBuildCurrentProject(); });
   project_management_panel_->SetCancelBuildCallback(
-      [this]() { CancelQueuedProjectBuild(); });
+      [this]() { (void)CancelQueuedProjectBuild(); });
   project_management_panel_->SetRunProjectCallback(
       [this]() { (void)RunCurrentProject(); });
   ContentRegistry::Context::SetStartBuildWorkflowCallback(
@@ -884,7 +884,7 @@ void EditorManager::InitializeSubsystems() {
     window_manager_.MarkWindowRecentlyUsed("workflow.output");
   });
   ContentRegistry::Context::SetCancelBuildWorkflowCallback(
-      [this]() { CancelQueuedProjectBuild(); });
+      [this]() { (void)CancelQueuedProjectBuild(); });
   right_drawer_manager_->SetProjectManagementPanel(
       project_management_panel_.get());
 
@@ -2432,47 +2432,14 @@ absl::Status EditorManager::LoadAssetsForMode(uint64_t loading_handle) {
   }
 }
 
-void EditorManager::ResetAssetState(RomSession* session) {
-  if (!session) {
-    return;
-  }
-  session->ResetGraphicsDisplay();
-  session->game_data_loaded = false;
-  session->editor_initialized.fill(false);
-  session->editor_assets_loaded.fill(false);
-}
-
-void EditorManager::MarkEditorInitialized(RomSession* session,
-                                          EditorType type) {
-  if (!session) {
-    return;
-  }
-  const size_t index = EditorTypeIndex(type);
-  if (index < session->editor_initialized.size()) {
-    session->editor_initialized[index] = true;
-  }
-}
-
-void EditorManager::MarkEditorLoaded(RomSession* session, EditorType type) {
-  if (!session) {
-    return;
-  }
-  const size_t index = EditorTypeIndex(type);
-  if (index < session->editor_assets_loaded.size()) {
-    session->editor_assets_loaded[index] = true;
-  }
-}
-
 void EditorManager::RestoreEditorLayoutAfterAssets(RomSession* session,
                                                    EditorType type) {
   if (!session || !layout_manager_) {
     return;
   }
 
-  const size_t index = EditorTypeIndex(type);
   if (!EditorRegistry::IsPanelBasedEditor(type) ||
-      index >= session->editor_initialized.size() ||
-      !session->editor_initialized[index] ||
+      !session->GetEditorAssetState(type).initialized ||
       window_manager_.GetActiveSessionId() != session->session_id()) {
     return;
   }
@@ -2507,25 +2474,6 @@ void EditorManager::RestoreActiveEditorLayoutAfterAssets(RomSession* session) {
   const EditorType type = EditorRegistry::GetEditorTypeFromCategory(
       window_manager_.GetActiveCategory());
   RestoreEditorLayoutAfterAssets(session, type);
-}
-
-bool EditorManager::EditorRequiresGameData(EditorType type) const {
-  switch (type) {
-    case EditorType::kOverworld:
-    case EditorType::kDungeon:
-    case EditorType::kGraphics:
-    case EditorType::kPalette:
-    case EditorType::kScreen:
-    case EditorType::kSprite:
-    case EditorType::kMessage:
-      return true;
-    default:
-      return false;
-  }
-}
-
-bool EditorManager::EditorInitRequiresGameData(EditorType type) const {
-  return type == EditorType::kMessage;
 }
 
 std::vector<EditorType> EditorManager::CollectEditorsToPreload(
@@ -2709,21 +2657,6 @@ void EditorManager::SyncEditorContextForCategory(const std::string& category) {
   }
 }
 
-absl::Status EditorManager::InitializeEditorForType(EditorType type,
-                                                    EditorSet* editor_set,
-                                                    Rom* rom) {
-  if (!editor_set) {
-    return absl::FailedPreconditionError("No editor set available");
-  }
-
-  auto* editor = GetEditorByType(type, editor_set);
-  if (!editor) {
-    return absl::OkStatus();
-  }
-  editor->Initialize();
-  return absl::OkStatus();
-}
-
 absl::Status EditorManager::EnsureGameDataLoaded() {
   auto* session = session_coordinator_
                       ? session_coordinator_->GetActiveRomSession()
@@ -2731,65 +2664,29 @@ absl::Status EditorManager::EnsureGameDataLoaded() {
   if (!session) {
     return absl::FailedPreconditionError("No active session");
   }
-  if (session->game_data_loaded) {
+  if (session->IsGameDataLoaded()) {
     return absl::OkStatus();
   }
-  if (!session->rom.is_loaded()) {
-    return absl::FailedPreconditionError("ROM not loaded");
-  }
-
-  zelda3::LoadOptions graphics_options;
-  ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
-                   session->ResolveOverworldPaletteLayout());
-  if (session->project_context &&
-      (session->project_context->hack_manifest.graphics_sheet_layout()
-           .pointer_layout ||
-       core::GfxSheetSource::Selected(*session->project_context))) {
-    auto gfx_sheet_layout =
-        core::ResolveGfxSheetLayout(session->rom, *session->project_context);
-    if (!gfx_sheet_layout.ok()) {
-      if (IsRomIdentityMismatch()) {
-        // Default stays refuse; name where the user can adopt the new hash.
-        return absl::Status(
-            gfx_sheet_layout.status().code(),
-            absl::StrFormat(
-                "%s. To accept this ROM, use Adopt Current ROM Hash in ROM "
-                "Information, or Use Current ROM Hash in Settings > Project "
-                "> ROM Identity.",
-                gfx_sheet_layout.status().message()));
-      }
-      return gfx_sheet_layout.status();
+  bool graphics_layout_failed = false;
+  const auto status = session->EnsureGameDataLoaded(&graphics_layout_failed);
+  if (!status.ok()) {
+    if (graphics_layout_failed && IsRomIdentityMismatch()) {
+      return absl::Status(
+          status.code(),
+          absl::StrFormat(
+              "%s. To accept this ROM, use Adopt Current ROM Hash in ROM "
+              "Information, or Use Current ROM Hash in Settings > Project "
+              "> ROM Identity.",
+              status.message()));
     }
-    graphics_options.gfx_sheet_layout = *std::move(gfx_sheet_layout);
-    if (core::GfxSheetSource::Selected(*session->project_context)) {
-      ASSIGN_OR_RETURN(graphics_options.gfx_sheet_source,
-                       core::GfxSheetSource::Load(*session->project_context));
-    }
-    if (!graphics_options.gfx_sheet_layout->explicit_layout)
-      graphics_options.gfx_sheet_layout
-          .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
+    return status;
   }
-  RETURN_IF_ERROR(
-      zelda3::LoadGameData(session->rom, session->game_data, graphics_options));
-  session->ReloadGraphicsDisplay();
-
-  auto* game_data = &session->game_data;
-  auto* editor_set = &session->editors;
-  editor_set->SetGameData(game_data);
-  gfx::PaletteManager::Get().Initialize(game_data);
-
-  ContentRegistry::Context::SetGameData(game_data);
-  session->game_data_loaded = true;
+  ContentRegistry::Context::SetGameData(&session->game_data);
 
   return absl::OkStatus();
 }
 
 absl::Status EditorManager::EnsureEditorAssetsLoaded(EditorType type) {
-  if (type == EditorType::kUnknown) {
-    return absl::OkStatus();
-  }
-
   auto* session = session_coordinator_
                       ? session_coordinator_->GetActiveRomSession()
                       : nullptr;
@@ -2797,65 +2694,12 @@ absl::Status EditorManager::EnsureEditorAssetsLoaded(EditorType type) {
     return absl::OkStatus();
   }
 
-  if (!session->rom.is_loaded()) {
-    if (!EditorRegistry::UpdateAllowedWithoutLoadedRom(type)) {
-      return absl::OkStatus();
-    }
-    const size_t index = EditorTypeIndex(type);
-    if (index >= session->editor_initialized.size()) {
-      return absl::InvalidArgumentError("Invalid editor type");
-    }
-    if (EditorInitRequiresGameData(type)) {
-      return absl::OkStatus();
-    }
-    bool initialized_now = false;
-    if (!session->editor_initialized[index]) {
-      RETURN_IF_ERROR(
-          InitializeEditorForType(type, &session->editors, &session->rom));
-      MarkEditorInitialized(session, type);
-      initialized_now = true;
-    }
-    if (initialized_now) {
-      RestoreEditorLayoutAfterAssets(session, type);
-    }
-    return absl::OkStatus();
-  }
-
-  const size_t index = EditorTypeIndex(type);
-  if (index >= session->editor_initialized.size()) {
-    return absl::InvalidArgumentError("Invalid editor type");
-  }
-
-  if (EditorInitRequiresGameData(type)) {
-    RETURN_IF_ERROR(EnsureGameDataLoaded());
-  }
-
-  bool initialized_now = false;
-  if (!session->editor_initialized[index]) {
-    RETURN_IF_ERROR(
-        InitializeEditorForType(type, &session->editors, &session->rom));
-    MarkEditorInitialized(session, type);
-    initialized_now = true;
-  }
-
-  if (EditorRequiresGameData(type)) {
-    RETURN_IF_ERROR(EnsureGameDataLoaded());
-  }
-
-  bool loaded_now = false;
-  if (!session->editor_assets_loaded[index]) {
-    auto* editor = GetEditorByType(type, &session->editors);
-    if (editor) {
-      RETURN_IF_ERROR(editor->Load());
-    }
-    MarkEditorLoaded(session, type);
-    loaded_now = true;
-  }
-
-  if (initialized_now || loaded_now) {
+  ASSIGN_OR_RETURN(const bool advanced,
+                   session->EnsureEditorAssetsLoaded(
+                       type, [this]() { return EnsureGameDataLoaded(); }));
+  if (advanced) {
     RestoreEditorLayoutAfterAssets(session, type);
   }
-
   return absl::OkStatus();
 }
 
@@ -2909,56 +2753,6 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
   if (!current_session) {
     return absl::FailedPreconditionError("No active ROM session");
   }
-  zelda3::LoadOptions graphics_options;
-  ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
-                   current_session->ResolveOverworldPaletteLayout());
-  RETURN_IF_ERROR(current_session->CheckPaletteBoundAssetReload(
-      *graphics_options.overworld_palette_layout));
-  if (current_session->project_context &&
-      (current_session->project_context->hack_manifest.graphics_sheet_layout()
-           .pointer_layout ||
-       core::GfxSheetSource::Selected(*current_session->project_context))) {
-    if (current_session->editors.HasPendingGraphicsChanges() ||
-        current_session->HasPendingGfxGroupChanges() ||
-        gfx::PaletteManager::Get().HasUnsavedChanges(
-            &current_session->game_data)) {
-      return absl::FailedPreconditionError(
-          "Explicit graphics layout reload refused while model edits are "
-          "pending");
-    }
-    ASSIGN_OR_RETURN(
-        graphics_options.gfx_sheet_layout,
-        core::ResolveGfxSheetLayout(current_session->rom,
-                                    *current_session->project_context));
-    if (core::GfxSheetSource::Selected(*current_session->project_context)) {
-      ASSIGN_OR_RETURN(
-          graphics_options.gfx_sheet_source,
-          core::GfxSheetSource::Load(*current_session->project_context));
-    }
-    if (!graphics_options.gfx_sheet_layout->explicit_layout)
-      graphics_options.gfx_sheet_layout
-          .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
-  } else if ((current_session->game_data.gfx_sheet_source ||
-              (current_session->game_data.gfx_sheet_layout &&
-               current_session->game_data.gfx_sheet_layout->explicit_layout))) {
-    return absl::FailedPreconditionError(
-        "Explicit graphics layout reload requires its bound project "
-        "declaration");
-  }
-  const bool explicit_graphics_load =
-      graphics_options.overworld_palette_layout->has_any_extension() ||
-      graphics_options.gfx_sheet_source.has_value() ||
-      (graphics_options.gfx_sheet_layout &&
-       graphics_options.gfx_sheet_layout->explicit_layout);
-  if (explicit_graphics_load) {
-    // LoadGameData stages explicit layouts. A stream failure must precede
-    // display retirement, palette release and editor initialization/reset.
-    RETURN_IF_ERROR(zelda3::LoadGameData(
-        *current_rom, current_session->game_data, graphics_options));
-  }
-  ResetAssetState(current_session);
-
   auto start_time = std::chrono::steady_clock::now();
 
 #ifdef __EMSCRIPTEN__
@@ -2998,6 +2792,8 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
   } loading_guard{cleanup_loading};
 #else
   (void)passed_handle;  // Unused on non-WASM
+  const auto update_progress = [](const char*) {
+  };
 #endif
 
   // Set renderer for emulator (lazy initialization happens in Run())
@@ -3005,81 +2801,9 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
     emulator_.set_renderer(renderer_);
   }
 
-  const auto preload_editor_list = CollectEditorsToPreload(current_editor_set);
-  const std::unordered_set<EditorType> preload_types(
-      preload_editor_list.begin(), preload_editor_list.end());
-
-  // Initialize only the editors needed for the current startup surface. This
-  // registers their windows and sets up editor-specific resources before Load().
-  struct InitStep {
-    EditorType type;
-    bool mark_loaded;
-  };
-  const InitStep init_steps[] = {
-      {EditorType::kOverworld, false}, {EditorType::kMessage, false},
-      {EditorType::kGraphics, false},  {EditorType::kScreen, false},
-      {EditorType::kSprite, false},    {EditorType::kPalette, false},
-      {EditorType::kAssembly, true},   {EditorType::kMusic, false},
-      {EditorType::kDungeon, false},
-  };
-  for (const auto& step : init_steps) {
-    if (!preload_types.contains(step.type)) {
-      continue;
-    }
-    if (auto* editor = current_editor_set->GetEditor(step.type)) {
-      editor->Initialize();
-      MarkEditorInitialized(current_session, step.type);
-      if (step.mark_loaded) {
-        MarkEditorLoaded(current_session, step.type);
-      }
-    }
-  }
-
-#ifdef __EMSCRIPTEN__
-  update_progress("Loading graphics sheets...");
-#endif
-  // Load all Zelda3-specific data (metadata, palettes, gfx groups, graphics)
-  gfx::PaletteManager::Get().ReleaseSession(&current_session->game_data);
-  if (!explicit_graphics_load) {
-    RETURN_IF_ERROR(zelda3::LoadGameData(
-        *current_rom, current_session->game_data, graphics_options));
-  }
-  current_session->game_data_loaded = true;
-
-  current_session->ReloadGraphicsDisplay();
-
-  // Propagate GameData to editors that already exist; future editors inherit it
-  // on first construction via EditorSet.
-  auto* game_data = &current_session->game_data;
-  current_editor_set->SetGameData(game_data);
-  gfx::PaletteManager::Get().Initialize(game_data);
-
-  struct LoadStep {
-    EditorType type;
-    const char* progress_message;
-  };
-  const LoadStep load_steps[] = {
-      {EditorType::kOverworld, "Loading overworld..."},
-      {EditorType::kDungeon, "Loading dungeons..."},
-      {EditorType::kScreen, "Loading screen editor..."},
-      {EditorType::kGraphics, "Loading graphics editor..."},
-      {EditorType::kSprite, "Loading sprites..."},
-      {EditorType::kMessage, "Loading messages..."},
-      {EditorType::kMusic, "Loading music..."},
-      {EditorType::kPalette, "Loading palettes..."},
-  };
-  for (const auto& step : load_steps) {
-    if (!preload_types.contains(step.type)) {
-      continue;
-    }
-#ifdef __EMSCRIPTEN__
-    update_progress(step.progress_message);
-#endif
-    if (auto* editor = current_editor_set->GetEditor(step.type)) {
-      RETURN_IF_ERROR(editor->Load());
-      MarkEditorLoaded(current_session, step.type);
-    }
-  }
+  RETURN_IF_ERROR(current_session->ReloadEditorAssets(
+      AssetLoadMode::kFull, CollectEditorsToPreload(current_editor_set),
+      update_progress));
 
 #ifdef __EMSCRIPTEN__
   update_progress("Finishing up...");
@@ -3123,55 +2847,8 @@ absl::Status EditorManager::LoadAssetsLazy(uint64_t passed_handle) {
   if (!current_session) {
     return absl::FailedPreconditionError("No active ROM session");
   }
-  zelda3::LoadOptions graphics_options;
-  ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
-                   current_session->ResolveOverworldPaletteLayout());
-  RETURN_IF_ERROR(current_session->CheckPaletteBoundAssetReload(
-      *graphics_options.overworld_palette_layout));
-  bool explicit_graphics_loaded = false;
-  if (graphics_options.overworld_palette_layout->has_any_extension() ||
-      (current_session->project_context &&
-       (current_session->project_context->hack_manifest.graphics_sheet_layout()
-            .pointer_layout ||
-        core::GfxSheetSource::Selected(*current_session->project_context)))) {
-    if (current_session->editors.HasPendingGraphicsChanges() ||
-        current_session->HasPendingGfxGroupChanges() ||
-        gfx::PaletteManager::Get().HasUnsavedChanges(
-            &current_session->game_data)) {
-      return absl::FailedPreconditionError(
-          "Explicit graphics layout reload refused while model edits are "
-          "pending");
-    }
-    ASSIGN_OR_RETURN(
-        graphics_options.gfx_sheet_layout,
-        core::ResolveGfxSheetLayout(current_session->rom,
-                                    *current_session->project_context));
-    if (core::GfxSheetSource::Selected(*current_session->project_context)) {
-      ASSIGN_OR_RETURN(
-          graphics_options.gfx_sheet_source,
-          core::GfxSheetSource::Load(*current_session->project_context));
-    }
-    if (!graphics_options.gfx_sheet_layout->explicit_layout)
-      graphics_options.gfx_sheet_layout
-          .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
-    RETURN_IF_ERROR(zelda3::LoadGameData(
-        *current_rom, current_session->game_data, graphics_options));
-    explicit_graphics_loaded = true;
-  } else if ((current_session->game_data.gfx_sheet_source ||
-              (current_session->game_data.gfx_sheet_layout &&
-               current_session->game_data.gfx_sheet_layout->explicit_layout))) {
-    return absl::FailedPreconditionError(
-        "Explicit graphics layout reload requires its bound project "
-        "declaration");
-  }
-  ResetAssetState(current_session);
-  if (explicit_graphics_loaded) {
-    gfx::PaletteManager::Get().ReleaseSession(&current_session->game_data);
-    current_session->game_data_loaded = true;
-    current_session->ReloadGraphicsDisplay();
-    current_editor_set->SetGameData(&current_session->game_data);
-    gfx::PaletteManager::Get().Initialize(&current_session->game_data);
+  RETURN_IF_ERROR(current_session->ReloadEditorAssets(AssetLoadMode::kLazy));
+  if (current_session->IsGameDataLoaded()) {
     ContentRegistry::Context::SetGameData(&current_session->game_data);
   }
 
@@ -3356,8 +3033,15 @@ absl::Status EditorManager::SaveCurrentSessionBody(bool allow_dialogs) {
                                                   /*retry_action=*/{}));
   }
   if (core::GfxSheetSource::Selected(current_project_)) {
-    if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
-      return CompletePendingProjectNativeSave();
+    if (!SessionHasPendingUnsavedWork(GetCurrentSessionIndex())) {
+      if (session->native_save_completion_pending)
+        return CompletePendingProjectNativeSave();
+      ASSIGN_OR_RETURN(const bool needs_initial_save,
+                       rom_lifecycle_.NeedsInitialNativeProjectSave(
+                           current_project_, NativeSaveEditingSourcePath()));
+      if (!needs_initial_save)
+        return absl::OkStatus();
+    }
     RETURN_IF_ERROR(SaveProject(allow_dialogs, [this]() {
       return SaveCurrentSession(/*allow_dialogs=*/true);
     }));
@@ -5794,22 +5478,6 @@ absl::Status EditorManager::SaveProjectImpl(
     candidate.graphics_sheets.source_spec_sha1 = source_plan->sha1;
     auto updates = source_plan->updates;
     updates.insert(updates.end(), frame_updates.begin(), frame_updates.end());
-    const auto read_input =
-        [](const std::filesystem::path& path) -> absl::StatusOr<std::string> {
-      std::error_code error;
-      if (!std::filesystem::is_regular_file(path, error) || error ||
-          std::filesystem::file_size(path, error) > 64 * 1024 * 1024 || error)
-        return absl::FailedPreconditionError(
-            "Coordinated Save input is not a bounded regular file");
-      std::ifstream input(path, std::ios::binary);
-      if (!input)
-        return absl::FailedPreconditionError(
-            "Coordinated Save input is unreadable");
-      std::string bytes{std::istreambuf_iterator<char>(input), {}};
-      if (input.bad())
-        return absl::DataLossError("Coordinated Save input read failed");
-      return bytes;
-    };
     const auto rom_path = candidate.GetAbsolutePath(candidate.rom_filename);
     std::error_code identity_error;
     if (!std::filesystem::equivalent(rom_path, save_session->rom.filename(),
@@ -5824,106 +5492,56 @@ absl::Status EditorManager::SaveProjectImpl(
               ? ExternalRomOverwriteSaveTarget::kRom
               : ExternalRomOverwriteSaveTarget::kProject));
     }
-    ASSIGN_OR_RETURN(auto disk_rom, read_input(rom_path));
-    if (!save_session->rom_baseline ||
-        (core::ComputeSourceArtifactSha256(disk_rom) !=
-             save_session->rom_baseline->backing_sha256 &&
-         !(prepared_rom != nullptr &&
-           IsExternalRomOverwriteApprovedForDisk(rom_path))))
-      return absl::FailedPreconditionError(
-          "ROM backing file differs from the loaded source project; draft "
-          "retained");
-    std::string saved_rom_sha1;
-    if (prepared_rom) {
-      std::optional<std::string> disk_collision;
-      if (!prepared_rom->collision_source.empty()) {
-        std::error_code error;
-        const bool exists =
-            std::filesystem::exists(prepared_rom->collision_source, error);
-        if (error)
-          return absl::FailedPreconditionError(
-              "Cannot inspect collision source before coordinated Save");
-        if (exists) {
-          ASSIGN_OR_RETURN(disk_collision,
-                           read_input(prepared_rom->collision_source));
-        }
-      }
-      ASSIGN_OR_RETURN(auto artifacts,
-                       RomFileManager::PrepareSaveArtifacts(
-                           prepared_rom->rom, rom_path, disk_rom,
-                           prepared_rom->collision_source, disk_collision));
-      // Match Open's adoption policy so it leaves the Save receipt valid.
-      const auto& identity = artifacts.rom_identity;
-      saved_rom_sha1 = identity.sha1;
-      candidate.rom_metadata.expected_hash =
-          candidate.rom_metadata.adopt_hash_on_open && !identity.sha1.empty()
-              ? identity.sha1
-              : identity.crc32;
-      for (auto& update : artifacts.updates)
-        updates.push_back(std::move(update));
-      save_warnings = std::move(artifacts.warnings);
-    } else {
-      updates.push_back({rom_path, disk_rom, disk_rom});
+    RomSession::CoordinatedProjectSaveRequest request;
+    request.candidate = std::move(candidate);
+    request.source_updates = std::move(updates);
+    request.expected_descriptor = source_plan->descriptor;
+    request.serialized_rom = prepared_rom ? prepared_rom->rom : nullptr;
+    request.collision_source =
+        prepared_rom ? prepared_rom->collision_source : std::filesystem::path{};
+    request.approved_backing_sha256 =
+        prepared_rom && IsExternalRomOverwriteApprovedForDisk(rom_path)
+            ? approved_external_rom_disk_sha256_
+            : std::string{};
+    if (prepared_rom != nullptr) {
+      request.create_backup = [&]() {
+        return rom_file_manager_.CreateSaveBackup(prepared_rom->rom);
+      };
+      request.commit_prepared_rom = [&]() {
+        prepared_rom->Commit();
+      };
     }
-    if (!candidate.hack_manifest_file.empty()) {
-      const auto manifest =
-          candidate.GetAbsolutePath(candidate.hack_manifest_file);
-      ASSIGN_OR_RETURN(auto bytes, read_input(manifest));
-      updates.push_back({manifest, bytes, bytes});
-    }
-    std::vector<std::filesystem::path> targets{candidate.filepath};
-    for (const auto& update : updates)
-      targets.push_back(update.target);
-    RETURN_IF_ERROR(core::ValidateSourceArtifactPublicationTargets(targets));
-    if (prepared_rom)
-      RETURN_IF_ERROR(rom_file_manager_.CreateSaveBackup(prepared_rom->rom));
-    RETURN_IF_ERROR(RetireNativeSaveTransfer("rebound"));
-    std::string saved_descriptor;
-    auto save_project = [&]() -> absl::Status {
-      ASSIGN_OR_RETURN(
-          saved_descriptor,
-          candidate.SaveWithSourceArtifacts(
-              std::move(updates),
-              [&]() { return core::GfxSheetSource::Load(candidate).status(); },
-              source_plan->descriptor));
-      return absl::OkStatus();
+    request.retire_native_transfer = [&]() {
+      return RetireNativeSaveTransfer("rebound");
     };
     // The converter and project publisher both acquire the publication lock.
     // Finish each converter before opening the project transaction. If it
     // fails, the character save restores the source pages for a retry.
-    status = (source_editor && source_editor->HasPendingScratchChanges())
-                 ? source_editor->SaveScratchAssets(save_project)
-                 : save_project();
-    if (status.ok()) {
+    if (source_editor && source_editor->HasPendingScratchChanges()) {
+      request.run_publication_transaction =
+          [&](const std::function<absl::Status()>& save_project) {
+            return source_editor->SaveScratchAssets(save_project);
+          };
+    }
+
+    auto published =
+        save_session->PublishCoordinatedProjectSave(std::move(request));
+    status = published.status();
+    if (published.ok()) {
+      save_warnings = std::move(published->warnings);
       if (frame_editor)
         frame_editor->AcceptFrameChanges(frame_updates);
       if (prepared_rom) {
-        prepared_rom->rom->set_dirty(false);
-        prepared_rom->Commit();
-        CaptureCurrentRomIdentity(/*preserve_editing_source=*/true);
-        save_session->backup_restore_pending = false;
+        RestoreCurrentRomIdentity();
         rom_lifecycle_.CancelRomWriteConfirm();
       }
-      current_project_ = std::move(candidate);
-      if (saved_rom_sha1.size() == 40) {
-        const std::filesystem::path bundle =
-            std::filesystem::path(current_project_.filepath).parent_path();
-        if (bundle.extension() == ".yazeproj" &&
-            std::filesystem::exists(bundle / "manifest.json")) {
-          if (auto manifest_status = project::UpdateBundleManifestRomChecksum(
-                  bundle, saved_rom_sha1);
-              !manifest_status.ok()) {
-            LOG_WARN("EditorManager", "manifest romChecksum not updated: %s",
-                     std::string(manifest_status.message()).c_str());
-          }
-        }
-      }
+      current_project_ = std::move(published->project);
       if (source_editor && save_session->game_data.gfx_sheet_source)
-        source_editor->ProjectSourceSaveCommitted(std::move(*source_plan),
-                                                  std::move(saved_descriptor));
+        source_editor->ProjectSourceSaveCommitted(
+            std::move(*source_plan), std::move(published->saved_descriptor));
       else
         graphics_source->Commit(std::move(*source_plan),
-                                std::move(saved_descriptor));
+                                std::move(published->saved_descriptor));
     }
   } else {
     ApplyProjectSaveSettings(&current_project_, /*include_recent_files=*/true);
@@ -6535,22 +6153,20 @@ void EditorManager::QueueBuildCurrentProject() {
   ContentRegistry::Context::SetBuildWorkflowLog("");
 }
 
-void EditorManager::CancelQueuedProjectBuild() {
-  if (!active_project_context_session_id_.has_value()) {
-    return;
+absl::Status EditorManager::CancelQueuedProjectBuild() {
+  if (!active_project_context_session_id_.has_value() ||
+      !project_manager_.HasActiveProjectBuildForOrigin(
+          *active_project_context_session_id_, current_project_.filepath)) {
+    return absl::FailedPreconditionError(
+        "No running build belongs to this project session");
   }
-  if (!project_manager_.HasActiveProjectBuild()) {
-    return;
-  }
-  const auto cancel_status = project_manager_.CancelProjectBuildForOwner(
-      *active_project_context_session_id_, current_project_.filepath);
-  if (!cancel_status.ok()) {
-    return;
-  }
+  RETURN_IF_ERROR(project_manager_.CancelProjectBuildForOwner(
+      *active_project_context_session_id_, current_project_.filepath));
   UpdateBuildWorkflowStatus(
       &status_bar_, project_management_panel_.get(),
       MakeBuildStatus("Cancelling build", "Stopping the active project build",
                       ProjectWorkflowState::kRunning, "", false));
+  return absl::OkStatus();
 }
 
 absl::Status EditorManager::RunCurrentProject() {

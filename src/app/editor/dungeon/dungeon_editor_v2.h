@@ -74,6 +74,7 @@ class DungeonEditorV2ReloadTestPeer;
 class DungeonEditorV2ShortcutTestPeer;
 class DungeonEditorV2SpawnPointTestPeer;
 class DungeonEditorV2SpawnRejectionTestPeer;
+class DungeonFunMetricsPanel;
 class MinecartTrackEditorPanel;
 struct MinecartCollisionStamp;
 struct MinecartTrack;
@@ -727,6 +728,7 @@ class DungeonEditorV2 : public Editor {
   class RoomTagEditorPanel* room_tag_editor_panel_ = nullptr;
   class DungeonWallKitStudioPanel* wall_kit_studio_panel_ = nullptr;
   class ObjectCoveragePanel* object_coverage_panel_ = nullptr;
+  class DungeonFunMetricsPanel* fun_metrics_panel_ = nullptr;
   class CustomCollisionPanel* custom_collision_panel_ = nullptr;
   class WaterFillPanel* water_fill_panel_ = nullptr;
   ObjectTileEditorPanel* object_tile_editor_panel_ = nullptr;
@@ -738,6 +740,7 @@ class DungeonEditorV2 : public Editor {
   std::unique_ptr<RoomTagEditorPanel> owned_room_tag_editor_panel_;
   std::unique_ptr<DungeonWallKitStudioPanel> owned_wall_kit_studio_panel_;
   std::unique_ptr<ObjectCoveragePanel> owned_object_coverage_panel_;
+  std::unique_ptr<DungeonFunMetricsPanel> owned_fun_metrics_panel_;
   std::unique_ptr<CustomCollisionPanel> owned_custom_collision_panel_;
   std::unique_ptr<WaterFillPanel> owned_water_fill_panel_;
   std::unique_ptr<MinecartTrackEditorPanel> owned_minecart_track_editor_panel_;

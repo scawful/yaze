@@ -32,6 +32,7 @@
 #include "app/controller.h"
 #include "app/editor/editor_manager.h"
 #include "app/emu/debug/symbol_provider.h"
+#include "app/emu/render/underworld_tile_type_replay.h"
 #include "app/startup_flags.h"
 #if !defined(__EMSCRIPTEN__) && defined(YAZE_HTTP_API_ENABLED)
 #include "app/service/editor_http_server.h"
@@ -537,6 +538,8 @@ int main(int argc, char** argv) {
   }
 
   SetupCrashHandling();
+  // Room collision runs a ROM's own tile-type hooks (Oracle wall kits).
+  yaze::emu::RegisterUnderworldTileTypeReplayer();
 
   yaze::util::FlagParser parser(yaze::util::global_flag_registry());
   RETURN_IF_EXCEPTION(parser.Parse(argc, argv));

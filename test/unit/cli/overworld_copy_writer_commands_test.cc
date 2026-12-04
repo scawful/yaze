@@ -23,6 +23,7 @@
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_item.h"
 
 namespace yaze::cli {
 namespace {
@@ -671,6 +672,164 @@ TEST_F(CopyWriterCommandTest, DefineOnLyraImageUsesEntry400AndRefreshesCrcs) {
   EXPECT_EQ(reopened.presence, rom::LyraLayoutPresence::kValid)
       << reopened.error;
   EXPECT_EQ(ReadFile(input), fixture.bytes);
+}
+
+TEST_F(CopyWriterCommandTest,
+       DefineAutoSkipsPinsAndOverlayRefsFromAsmRootAndProjectContext) {
+  NativeDirectoryFixture fixture;
+  fixture.bytes[zelda3::kMap16ExpandedFlagPos] = 0x3D;
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[0x48000] = 0xFF;
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  // Stage an indexed event overlay stream on ov1B writing Tile16 0x12A.
+  fixture.bytes[0x77676] = 0x6B;
+  const uint32_t stream_pc = 0x078000;  // SNES $0F:8000
+  const std::vector<uint8_t> ov_stream = {
+      0xA9, 0x2A, 0x01,  // LDA #$012A
+      0xA2, 0x04, 0x00,  // LDX #$0004
+      0x9D, 0x00, 0x20,  // STA $2000,X
+      0x6B,              // RTL
+  };
+  std::copy(ov_stream.begin(), ov_stream.end(),
+            fixture.bytes.begin() + stream_pc);
+  fixture.Long(0x77677 + 0x1B * 3, 0x0F8000);
+  fixture.Seal();
+
+  const auto input = Save("auto_input.sfc", fixture.bytes);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+
+  const auto code_root = dir_ / "code";
+  std::filesystem::create_directories(code_root / "Data");
+  std::filesystem::create_directories(code_root / "Overworld");
+  std::ofstream(code_root / "Data" / "tile16_pins.json") << R"({
+    "tile16": {
+      "126": {"def": "0000000000000000", "policy": "block", "users": ["door_open_l"]},
+      "127": {"def": "0000000000000000", "policy": "warn", "users": ["legacy_warn"]}
+    }
+  })";
+  std::ofstream(code_root / "Data" / "overlay_tile16_pins.json") << R"({
+    "tile16": {
+      "128": {"def": "0000000000000000", "users": ["ov_anim"]}
+    }
+  })";
+  std::ofstream(code_root / "Overworld" / "doors.asm")
+      << "!Boat_IslandOpenTile = $0129\n"
+      << "OverworldDoorStyles:\n"
+      << "  dw $012B\n"
+      << "OverworldDoorStyles_end:\n";
+
+  handlers::OverworldTile16DefineCommandHandler handler;
+  absl::Status status;
+  const std::string auto_defs =
+      R"([{"id":"auto","quads":["0001","0002","0003","0004"]},)"
+      R"({"id":"auto","quads":["0005","0006","0007","0008"]}])";
+
+  // 1. With --asm-root, 0x126 (tile16_pins block), 0x128 (overlay_tile16_pins),
+  //    0x129 (!define), 0x12A (ov1B stream), and 0x12B (DoorStyles dw) are
+  //    excluded; 0x127 (warn policy) and 0x12C remain free!
+  auto dry_asm = RunJson(handler, rom,
+                         {"--defs=" + auto_defs, "--alloc-from=0x126",
+                          "--asm-root=" + code_root.string()},
+                         &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << dry_asm.dump();
+  EXPECT_EQ(dry_asm["pinned_excluded_count"], 3);
+  ASSERT_EQ(dry_asm["tiles"].size(), 2u);
+  EXPECT_EQ(dry_asm["tiles"][0]["tile16"], "0x127");
+  EXPECT_EQ(dry_asm["tiles"][1]["tile16"], "0x12C");
+
+  // 2. With --project-context (no --asm-root or --pins), Data/tile16_pins.json
+  //    and Data/overlay_tile16_pins.json + ov1B stream are still auto-loaded!
+  const auto proj_file = dir_ / "test_project.yaze";
+  std::ofstream(proj_file) << "[project]\nname=PinTest\n\n[files]\n"
+                           << "rom_filename=" << input.string() << "\n"
+                           << "code_folder=" << code_root.string() << "\n";
+  auto dry_proj = RunJson(handler, rom,
+                          {"--defs=" + auto_defs, "--alloc-from=0x126",
+                           "--project-context=" + proj_file.string()},
+                          &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << dry_proj.dump();
+  EXPECT_EQ(dry_proj["pinned_excluded_count"], 3);
+  ASSERT_EQ(dry_proj["tiles"].size(), 2u);
+  // 0x126 and 0x128 are skipped; 0x127 (warn) and 0x129 (no --asm-root) taken.
+  EXPECT_EQ(dry_proj["tiles"][0]["tile16"], "0x127");
+  EXPECT_EQ(dry_proj["tiles"][1]["tile16"], "0x129");
+}
+
+TEST_F(CopyWriterCommandTest,
+       DefineExplicitIdRefusesPinnedAndEventOverlayWithoutAllowPinned) {
+  std::vector<uint8_t> image(0x200000, 0);
+  image[0x140145] = 3;  // ZSCustomOverworld v3: expanded tile16
+  image[0x77676] = 0x6B;
+  const std::vector<uint8_t> ov_stream = {
+      0xA9, 0x76, 0x04,  // LDA #$0476
+      0x8D, 0x04, 0x20,  // STA $2004
+      0x6B,              // RTL
+  };
+  std::copy(ov_stream.begin(), ov_stream.end(), image.begin() + 0x078000);
+  image[0x77677 + 0x1B * 3 + 0] = 0x00;
+  image[0x77677 + 0x1B * 3 + 1] = 0x80;
+  image[0x77677 + 0x1B * 3 + 2] = 0x0F;  // $0F:8000 -> PC 0x078000
+
+  const auto pins_file = dir_ / "pins.json";
+  std::ofstream(pins_file) << R"({
+    "tile16": {
+      "126": {"def": "0000000000000000", "policy": "block", "users": ["door_open_l"]},
+      "DD3": {"def": "0000000000000000", "policy": "warn", "users": ["warn_only"]}
+    }
+  })";
+
+  const auto input = Save("explicit_guard.sfc", image);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+  handlers::OverworldTile16DefineCommandHandler handler;
+  absl::Status status;
+
+  // 1. Overwriting block-pinned 0x126 (even with matching "before") is refused.
+  const std::string def_126 =
+      R"([{"id":"126","before":["0000","0000","0000","0000"],)"
+      R"("quads":["0001","0002","0003","0004"]}])";
+  auto r_pin =
+      RunJson(handler, rom,
+              {"--defs=" + def_126, "--pins=" + pins_file.string()}, &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_EQ(r_pin["problem_count"], 1) << r_pin.dump();
+  EXPECT_EQ(r_pin["pinned_excluded_count"], 2);
+  EXPECT_EQ(r_pin["write_status"], "refused");
+
+  // 2. Overwriting event-overlay-used 0x476 is refused even without --pins.
+  const std::string def_476 =
+      R"([{"id":"476","quads":["0001","0002","0003","0004"]}])";
+  auto r_ov = RunJson(handler, rom, {"--defs=" + def_476}, &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_EQ(r_ov["problem_count"], 1) << r_ov.dump();
+  EXPECT_EQ(r_ov["pinned_excluded_count"], 1);
+
+  // 3. Warn-only pin 0xDD3 remains writable without --allow-pinned.
+  const std::string def_dd3 =
+      R"([{"id":"DD3","quads":["0001","0002","0003","0004"]}])";
+  auto r_warn =
+      RunJson(handler, rom,
+              {"--defs=" + def_dd3, "--pins=" + pins_file.string()}, &status);
+  EXPECT_TRUE(status.ok()) << status << r_warn.dump();
+
+  // 4. --allow-pinned permits intentional override of both 0x126 and 0x476.
+  const auto out = dir_ / "allowed.sfc";
+  const std::string both =
+      R"([{"id":"126","before":["0000","0000","0000","0000"],)"
+      R"("quads":["0001","0002","0003","0004"]},)"
+      R"({"id":"476","quads":["0005","0006","0007","0008"]}])";
+  auto r_ok = RunJson(handler, rom,
+                      {"--defs=" + both, "--pins=" + pins_file.string(),
+                       "--allow-pinned", "--out=" + out.string()},
+                      &status);
+  ASSERT_TRUE(status.ok()) << status << r_ok.dump();
+  EXPECT_EQ(Word(ReadFile(out), kTable + 0x126 * 8), 0x0001);
+  EXPECT_EQ(Word(ReadFile(out), kTable + 0x476 * 8), 0x0005);
 }
 
 }  // namespace

@@ -10,8 +10,10 @@
 #include "cli/service/rom/rom_sandbox_manager.h"
 #include "rom/page_tile16_admission.h"
 #include "util/macro.h"
+#include "util/rom_hash.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
+ABSL_DECLARE_FLAG(std::string, rom);
 
 namespace yaze {
 
@@ -245,6 +247,23 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
   }
 
   // Check for --mock-rom flag
+  const bool image_render = GetName() == "overworld-render" ||
+                            GetName() == "dungeon-render" ||
+                            GetName() == "sprite-render";
+  if (image_render && !config.project_context_path) {
+    // Match CommandContext::Initialize, including the top-level --rom flag.
+    const auto path = std::filesystem::u8path(
+        rom_context && rom_context->is_loaded()
+            ? rom_context->filename()
+            : config.rom_path.value_or(absl::GetFlag(FLAGS_rom)));
+    if (path.filename() == "rom" && std::filesystem::absolute(path)
+                                            .lexically_normal()
+                                            .parent_path()
+                                            .extension() == ".yazeproj") {
+      config.project_context_path =
+          (path.parent_path() / "project.yaze").string();
+    }
+  }
   config.use_mock_rom = parser.HasFlag("mock-rom");
   config.ignore_legacy_tile_patterns =
       parser.HasFlag("ignore-legacy-tile-patterns");
@@ -295,6 +314,26 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
       }
     };
     admit_page_tile16(rom);
+
+    if (image_render && rom->InspectLyraLayout().presence !=
+                            ::yaze::rom::LyraLayoutPresence::kAbsent) {
+      const auto* project = context.GetProjectContext();
+      if (!project || project->rom_metadata.expected_hash.empty()) {
+        return absl::FailedPreconditionError(
+            "Rendering a native overworld ROM requires a matched "
+            "--project-context "
+            "with [rom] expected_hash.");
+      }
+      if (!compiled_receipt &&
+          ::yaze::util::ComputeRomIdentityHashes(rom->data(), rom->size())
+                  .Match(project->rom_metadata.expected_hash) ==
+              ::yaze::util::RomHashMatch::kMismatch) {
+        return absl::FailedPreconditionError(
+            "Render ROM differs from --project-context expected_hash. "
+            "For a compiled dungeon render supply its verified "
+            "--compiled-build-receipt.");
+      }
+    }
 
     if (compiled_receipt.has_value()) {
       const auto* project = context.GetProjectContext();
@@ -376,6 +415,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
     if (RequiresLabels()) {
       RETURN_IF_ERROR(context.EnsureLabelsLoaded(rom));
     }
+  } else if (rom_context != nullptr && rom_context->is_loaded()) {
+    rom = rom_context;
   }
 
   // 8. Begin output formatting

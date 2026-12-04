@@ -112,13 +112,16 @@ else
   echo "python3 not found; skipping panel admission audit" >&2
 fi
 
-# ImGui color literal & raw PushStyleColor budget: prevent new literal/style
-# regressions above the measured baselines in scripts/agents/imgui-literal-audit.sh.
+# Enforce no new per-file ImGui debt against the common source baseline.
+# The standalone audit retains the strict whole-tree maintenance budgets.
+merge_base="$(git merge-base "$base_ref" "$head_ref")"
 if [[ -f "$repo_root/scripts/agents/imgui-literal-audit.sh" ]]; then
   if command -v rg >/dev/null 2>&1; then
-    if ! literal_audit_output="$(bash "$repo_root/scripts/agents/imgui-literal-audit.sh" 2>&1)"; then
+    if ! literal_audit_output="$(bash "$repo_root/scripts/agents/imgui-literal-audit.sh" --base-ref "$merge_base" 2>&1)"; then
       failures+=("ImGui color literal audit failed (scripts/agents/imgui-literal-audit.sh):
 $literal_audit_output")
+    else
+      printf '%s\n' "$literal_audit_output"
     fi
   else
     echo "rg not found; skipping ImGui literal audit" >&2

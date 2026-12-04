@@ -102,7 +102,8 @@ class OverworldTile16DefineCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "overworld-tile16-define"; }
   std::string GetUsage() const override {
     return "overworld-tile16-define --rom=<image> --defs=<file.json|json> "
-           "[--out=<copy.sfc>] [--asm-root=<dir>] [--alloc-from=<hex>] "
+           "[--out=<copy.sfc>] [--pins=<file.json[,...]>] [--project=<path>] "
+           "[--asm-root=<dir>] [--alloc-from=<hex>] [--allow-pinned] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16]";
   }
   Descriptor Describe() const override;

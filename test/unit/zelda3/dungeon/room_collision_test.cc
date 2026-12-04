@@ -193,6 +193,29 @@ TEST_F(RoomCollisionTest, BasicPassAddsFlipBitsOnlyToTypes10To1B) {
   EXPECT_EQ(maps.sources[0], CollisionSource::kTilemap);
 }
 
+// Z1: Oracle kit door stamps keep the collision of the tiles under them
+// (EstateDoor_RestoreTerrain). $78's S door stamp row 0 draws chars
+// $01B/$01C/$01E (type $02) at y=58 where the game keeps open floor.
+TEST_F(RoomCollisionTest, DoorFrameStampKeepsTheTerrainUnderIt) {
+  auto input = EmptyRoom();
+  input.tilemaps.bg1[58 * 64 + 30] = 0x881B;  // stamp still the last writer
+  input.tilemaps.bg1[58 * 64 + 31] = 0x0006;  // a later object drew here
+  input.tilemaps.bg1[58 * 64 + 32] = 0x0006;  // grand exit: re-asserted
+  const std::vector<Room::DoorFrameTerrainCell> cells = {
+      {30, 58, /*original=*/0x0000, /*stamp=*/0x881B, /*always=*/false},
+      {31, 58, /*original=*/0x0000, /*stamp=*/0x081C, /*always=*/false},
+      {32, 58, /*original=*/0x0005, /*stamp=*/0x081C, /*always=*/true},
+  };
+  ApplyDoorFrameTerrain(cells, &input.tilemaps);
+  EXPECT_EQ(input.tilemaps.bg1[58 * 64 + 30], 0x0000);
+  EXPECT_EQ(input.tilemaps.bg1[58 * 64 + 31], 0x0006);
+  EXPECT_EQ(input.tilemaps.bg1[58 * 64 + 32], 0x0005);
+  const auto maps = ComputeRoomCollisionMaps(rom_, input);
+  EXPECT_EQ(maps.upper(30, 58), 0x00);
+  EXPECT_EQ(maps.upper(31, 58), 0x27);  // the later object's own type
+  EXPECT_EQ(maps.upper(32, 58), 0x10);
+}
+
 TEST_F(RoomCollisionTest, StarTilesFollowTheObjectsLayer) {
   auto input = EmptyRoom();
   input.objects.push_back(RoomObject(0x11F, 10, 20, 0, 0));  // upper

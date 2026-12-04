@@ -1836,7 +1836,8 @@ void ItemProgressionPanel::DrawTradingChainSubTab() {
       snapshot_.trading_chain.size());
   ImGui::Separator();
 
-  if (ImGui::BeginChild("##trading_chain_scroll", ImVec2(0, 0), false)) {
+  if (ImGui::BeginChild("##trading_chain_scroll", ImVec2(0, 0),
+                        ImGuiChildFlags_None)) {
     const float card_w = em * 18.0f;
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const int cols =
@@ -2793,7 +2794,8 @@ void ItemProgressionPanel::DrawFocusView() {
   }
 
   ImGui::Spacing();
-  if (ImGui::BeginChild("##focus_items_scroll", ImVec2(0.0f, 0.0f), false)) {
+  if (ImGui::BeginChild("##focus_items_scroll", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
     std::vector<const TrackerEntry*> planned_here;
     std::vector<const TrackerEntry*> early_here;
     std::vector<const TrackerEntry*> open_here;
@@ -2961,7 +2963,8 @@ void ItemProgressionPanel::DrawUpdatesView() {
     return;
   }
 
-  if (ImGui::BeginChild("##updates_feed_scroll", ImVec2(0.0f, 0.0f), false)) {
+  if (ImGui::BeginChild("##updates_feed_scroll", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
     for (size_t idx = 0; idx < visible.size(); ++idx) {
       const auto& u = *visible[idx];
       gui::IdScope uid(static_cast<int>(idx));

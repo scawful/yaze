@@ -1,4 +1,5 @@
 #include "app/editor/shell/windows/settings_panel.h"
+#include "test_utils/rom_session_test_peer.h"
 
 #include <algorithm>
 #include <array>
@@ -332,10 +333,9 @@ TEST(SettingsPanelTest,
   ASSERT_NE(dungeon, nullptr);
   dungeon->Initialize();
 
-  const size_t dungeon_index = EditorTypeIndex(EditorType::kDungeon);
-  session->game_data_loaded = true;
-  session->editor_initialized[dungeon_index] = true;
-  session->editor_assets_loaded[dungeon_index] = true;
+  RomSessionTestPeer::SetGameDataLoaded(*session, true);
+  RomSessionTestPeer::SetEditorState(*session, EditorType::kDungeon,
+                                     {true, true});
   const size_t session_id = session->session_id();
   ASSERT_EQ(manager->window_manager().GetWindowContent(
                 session_id, DungeonEditorV2::kMinecartTrackEditorId),

@@ -1225,7 +1225,6 @@ void UICoordinator::DrawCommandPalette() {
       const size_t session_id = session_coordinator_.GetActiveSessionId();
       if (go_to->kind == GotoKind::kOverworldMap) {
         auto* session = session_coordinator_.GetActiveRomSession();
-        const auto index = EditorTypeIndex(EditorType::kOverworld);
         auto* overworld = session ? static_cast<OverworldEditor*>(
                                         session->editors.GetExistingEditor(
                                             EditorType::kOverworld))
@@ -1233,8 +1232,8 @@ void UICoordinator::DrawCommandPalette() {
         // ROM reload clears this asset flag before replacing the old model.
         // Do not borrow its materialized count until the new load commits.
         if (session && session->rom.is_loaded() &&
-            session->editor_assets_loaded[index] && overworld &&
-            overworld->overworld().is_loaded()) {
+            session->GetEditorAssetState(EditorType::kOverworld).loaded &&
+            overworld && overworld->overworld().is_loaded()) {
           map_count = overworld->overworld().materialized_map_count();
           command_palette_goto_rom_sha256_.clear();
         } else if (session && session->rom.is_loaded()) {

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "rom/rom.h"
@@ -1432,6 +1433,51 @@ std::array<uint8_t, kTileAttributeTableSize> LoadUnderworldTileAttributeTable(
   return table;
 }
 
+namespace {
+UnderworldTileTypeReplayer& TileTypeReplayerSlot() {
+  static UnderworldTileTypeReplayer replayer;
+  return replayer;
+}
+}  // namespace
+
+void SetUnderworldTileTypeReplayer(UnderworldTileTypeReplayer replayer) {
+  TileTypeReplayerSlot() = std::move(replayer);
+}
+
+bool UnderworldTileTypesNeedReplay(const Rom& rom) {
+  constexpr int kHeaderBlocksetLoad = 0x00B641;  // $01:B641 INY : LDA [$0D],Y
+  if (RomByte(rom, kHeaderBlocksetLoad) == 0x22) {  // JSL
+    return true;
+  }
+  return ResolveCustomTileTypeTable(rom).source ==
+         CustomTileTypeSource::kUnrecognizedHook;
+}
+
+std::array<uint8_t, kTileAttributeTableSize> LoadRoomTileAttributeTable(
+    const Rom& rom, int room_id, uint8_t blockset, bool* replayed) {
+  if (replayed != nullptr) {
+    *replayed = false;
+  }
+  auto table = LoadUnderworldTileAttributeTable(rom, blockset);
+  const auto& replayer = TileTypeReplayerSlot();
+  if (!replayer || !UnderworldTileTypesNeedReplay(rom)) {
+    return table;
+  }
+  UnderworldTileTypeReplayRequest request;
+  request.room_id = room_id;
+  request.blockset = blockset;
+  // LoadDefaultTileTypes fills 0x000-0x13F and 0x1C0-0x1FF; the custom
+  // loader owns 0x140-0x1BF.
+  request.defaults = table;
+  if (auto result = replayer(rom, request)) {
+    if (replayed != nullptr) {
+      *replayed = true;
+    }
+    return *result;
+  }
+  return table;
+}
+
 RoomCollisionMaps ComputeBasicCollisionMaps(
     const std::array<uint8_t, kTileAttributeTableSize>& table,
     const RoomTilemaps& tilemaps) {
@@ -1464,7 +1510,8 @@ RoomCollisionMaps ComputeRoomCollisionMaps(
     const UnderworldRoomLoadState& state) {
   // Underworld_LoadAttributeTable (#_01B8BF).
   RoomCollisionMaps maps = ComputeBasicCollisionMaps(
-      LoadUnderworldTileAttributeTable(rom, input.blockset), input.tilemaps);
+      LoadRoomTileAttributeTable(rom, input.room_id, input.blockset),
+      input.tilemaps);
 
   RoomLoadReplay replay(rom, input, state);
   replay.Run();
@@ -1617,6 +1664,22 @@ std::vector<ManipulableSlot> ResolveVanillaManipulables(
   return slots;
 }
 
+void ApplyDoorFrameTerrain(const std::vector<Room::DoorFrameTerrainCell>& cells,
+                           RoomTilemaps* tilemaps) {
+  if (tilemaps == nullptr || tilemaps->bg1.size() != kCollisionMapTiles) {
+    return;
+  }
+  for (const auto& cell : cells) {
+    if (cell.x < 0 || cell.x >= 64 || cell.y < 0 || cell.y >= 64) {
+      continue;
+    }
+    auto& word = tilemaps->bg1[static_cast<size_t>(cell.y * 64 + cell.x)];
+    if (cell.always || word == cell.stamp_word) {
+      word = cell.original_word;
+    }
+  }
+}
+
 RoomCollisionInput MakeRoomCollisionInput(const Room& room,
                                           const RoomTilemaps& tilemaps) {
   RoomCollisionInput input;
@@ -1627,6 +1690,7 @@ RoomCollisionInput MakeRoomCollisionInput(const Room& room,
   input.objects = room.GetTileObjects();
   input.doors = room.GetDoors();
   input.tilemaps = tilemaps;
+  ApplyDoorFrameTerrain(room.door_frame_terrain_cells(), &input.tilemaps);
   return input;
 }
 

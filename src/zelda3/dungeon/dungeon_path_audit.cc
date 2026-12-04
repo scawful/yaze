@@ -108,6 +108,35 @@ bool InFootBounds(int x, int y) {
   return x >= 0 && x <= kGrid - 2 && y >= 0 && y <= kGrid - 2;
 }
 
+// The outer two rows/columns of the 64x64 grid. Their cells are often attr
+// 0x00 (nothing drawn outside the walls), but in game Link reaching the room
+// edge starts a transition, so Link never walks along that ring. A 2x2
+// footprint touching a band may be entered or left across the edge (border
+// seams, open doorways) but not moved along it.
+constexpr int kEdgeBand = 2;
+
+bool FootprintInLowBand(int v) {
+  return v < kEdgeBand;
+}
+bool FootprintInHighBand(int v) {
+  return v + 1 >= kGrid - kEdgeBand;
+}
+
+// True when a step (walk or jump) from footprint (x,y) to (nx,ny) moves along
+// an edge band, i.e. both footprints touch the same band and the step has a
+// component parallel to it.
+bool StepRunsAlongEdge(int x, int y, int nx, int ny) {
+  if (nx != x && ((FootprintInLowBand(y) && FootprintInLowBand(ny)) ||
+                  (FootprintInHighBand(y) && FootprintInHighBand(ny)))) {
+    return true;
+  }
+  if (ny != y && ((FootprintInLowBand(x) && FootprintInLowBand(nx)) ||
+                  (FootprintInHighBand(x) && FootprintInHighBand(nx)))) {
+    return true;
+  }
+  return false;
+}
+
 uint8_t RawDoorType(const Room::Door& door) {
   const uint8_t t = static_cast<uint8_t>(door.type);
   if (t == 0 && door.byte2 != 0) {
@@ -427,7 +456,7 @@ void RecomputeFootWalkable(PreparedRoom& room) {
 
 std::optional<std::pair<int, int>> FindNearestWalkableFootprint(
     const PreparedRoom& room, int layer, int cx, int cy, int max_radius,
-    int bias_dx = 0, int bias_dy = 0) {
+    int bias_dx = 0, int bias_dy = 0, bool inward_only = false) {
   int best_dist = std::numeric_limits<int>::max();
   std::optional<std::pair<int, int>> best;
   for (int dy = -max_radius; dy <= max_radius; ++dy) {
@@ -440,6 +469,9 @@ std::optional<std::pair<int, int>> FindNearestWalkableFootprint(
       // Prefer footprints in the interior bias direction when equidistant.
       const int manhattan = std::abs(dx) + std::abs(dy);
       const int dot = dx * bias_dx + dy * bias_dy;
+      if (inward_only && dot < 0) {
+        continue;
+      }
       const int score = manhattan * 4 - dot;
       if (score < best_dist) {
         best_dist = score;
@@ -762,6 +794,68 @@ void ApplyOosdDoorOverrides(PreparedRoom& room) {
   }
 }
 
+// Doorway tile types written by Underworld_LoadSingleDoorAttribute.
+bool IsOpenDoorwayAttr(uint8_t attr) {
+  return attr >= 0x80 && attr <= 0x8F;
+}
+
+// Kit door frames (Oracle EstateDoor_RestoreTerrain) keep the wall's own tile
+// type under the frame, so one solid row can sit between a door's doorway
+// run and the room floor (e.g. $DB grand exit: 8E rows 59-63, 01 at row 58).
+// In game Link walks through that row in the doorway (LakeSnes, d32de420
+// $DB: entrance spawn at tile (31,59) walks north to row 45). Treat one
+// solid cell straight inward of the doorway run as passable when both
+// aperture lanes show it and the next cell inward is walkable.
+void ApplyDoorFrameThroats(PreparedRoom& room) {
+  for (const auto& door : room.doors) {
+    if (door.is_minecart_portal) {
+      continue;
+    }
+    auto& attr = door.layer == 0 ? room.attr_upper : room.attr_lower;
+    auto& terrain = door.layer == 0 ? room.terrain_upper : room.terrain_lower;
+    const bool ns = door.direction == kDirN || door.direction == kDirS;
+    // Inward step along the door axis.
+    const int step =
+        (door.direction == kDirN || door.direction == kDirW) ? 1 : -1;
+    const int anchor = ns ? door.anchor_y : door.anchor_x;
+    // Window that holds the doorway run (N: +1..+6, S: +1..+5, W/E alike).
+    const int lo = std::max(0, anchor - 2);
+    const int hi = std::min(kGrid - 1, anchor + 8);
+    const int lane0 = ns ? door.ap_x0 : door.ap_y0;
+    const int lane1 = ns ? door.ap_x1 : door.ap_y1;
+    auto cell = [&](int lane, int along) {
+      return ns ? static_cast<size_t>(along * kGrid + lane)
+                : static_cast<size_t>(lane * kGrid + along);
+    };
+    std::vector<size_t> carve;
+    bool ok = true;
+    for (int lane = lane0; lane <= lane1 && ok; ++lane) {
+      // Inward-most doorway cell in the window.
+      int last = -1;
+      for (int i = 0; i <= hi - lo; ++i) {
+        const int along = step > 0 ? lo + i : hi - i;
+        if (IsOpenDoorwayAttr(attr[cell(lane, along)])) {
+          last = along;
+        }
+      }
+      const int wall = last + step;
+      const int floor = last + 2 * step;
+      ok = last >= 0 && floor >= 0 && floor < kGrid &&
+           terrain[cell(lane, wall)] == TerrainKind::kSolid &&
+           terrain[cell(lane, floor)] == TerrainKind::kWalkable;
+      if (ok) {
+        carve.push_back(cell(lane, wall));
+      }
+    }
+    if (!ok) {
+      continue;
+    }
+    for (size_t idx : carve) {
+      terrain[idx] = TerrainKind::kWalkable;
+    }
+  }
+}
+
 PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
                          const DungeonPathAuditOptions& options, int room_idx) {
   PreparedRoom room;
@@ -943,6 +1037,7 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     room.doors.push_back(BuildDoorSpec(i, input.doors[i]));
   }
   ApplyOosdDoorOverrides(room);
+  ApplyDoorFrameThroats(room);
   RecomputeFootWalkable(room);
 
   // 5. Build intra-room cart bridges for inner 0x80/0x81 doors.
@@ -1030,10 +1125,30 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
     // enter or traverse it on foot or with Roc's Feather, so it exposes only
     // its on-axis rail connection (no foot approach).
     if (!door.is_minecart_shutter) {
-      if (auto app = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8,
-                                                  in_dx, in_dy)) {
+      // A door is approached from the side it faces into (its own room or
+      // quadrant). For N/W doors the nearest footprint is often the 0x00
+      // ring outside the walls or the far side of an inner door, where
+      // Link never stands to use it (a locked door's or closed shutter's
+      // F0+ cells block the throat until opened).
+      auto app = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8,
+                                              in_dx, in_dy,
+                                              /*inward_only=*/true);
+      if (!app) {
+        app = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8, in_dx,
+                                           in_dy);
+      }
+      if (app) {
         p.approach_x = app->first;
         p.approach_y = app->second;
+        if (!door.is_outer) {
+          auto far = FindNearestWalkableFootprint(room, door.layer, cx, cy, 8,
+                                                  -in_dx, -in_dy,
+                                                  /*inward_only=*/true);
+          if (far && *far != *app) {
+            p.far_approach_x = far->first;
+            p.far_approach_y = far->second;
+          }
+        }
       } else if (door.layer == 1) {
         // Lower-layer doors in rooms without a walkable BG2 apron are
         // approached on BG1 (e.g. merged/split-layer dungeon doors).
@@ -1100,7 +1215,19 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
         fx = kGrid - 2;
         fy = along;
       }
-      if (room.FootWalkable(0, fx, fy)) {
+      // Link cannot walk along the edge band (StepRunsAlongEdge), so a run
+      // is an opening only where the footprints straight in from the edge
+      // to the first one past the band are walkable. The 0x00 ring outside
+      // a room's walls is not.
+      const int in_dx = (dir == kDirW) ? 1 : (dir == kDirE) ? -1 : 0;
+      const int in_dy = (dir == kDirN) ? 1 : (dir == kDirS) ? -1 : 0;
+      // A corner footprint lies in the perpendicular band too, so moving
+      // inward from it would run along that band.
+      bool open = !FootprintInLowBand(along) && !FootprintInHighBand(along);
+      for (int depth = 0; depth <= kEdgeBand && open; ++depth) {
+        open = room.FootWalkable(0, fx + in_dx * depth, fy + in_dy * depth);
+      }
+      if (open) {
         open_coords.push_back(along);
       }
     }
@@ -1738,7 +1865,8 @@ BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
       for (const auto& d : kDirs) {
         const int nx = x + d.dx;
         const int ny = y + d.dy;
-        if (room.FootWalkable(layer, nx, ny)) {
+        if (room.FootWalkable(layer, nx, ny) &&
+            !StepRunsAlongEdge(x, y, nx, ny)) {
           try_visit(cur, EncodeFootState(ri, layer, nx, ny), "foot");
         }
       }
@@ -1781,7 +1909,8 @@ BfsResult RunBfs(const GraphContext& ctx, const std::vector<int>& start_states,
               if (room.FootprintTouchesHazard(layer, nx, ny)) {
                 saw_hazard = true;
               }
-              if (k >= 2 && saw_hazard && room.FootWalkable(layer, nx, ny)) {
+              if (k >= 2 && saw_hazard && room.FootWalkable(layer, nx, ny) &&
+                  !StepRunsAlongEdge(x, y, nx, ny)) {
                 try_visit(cur, EncodeFootState(ri, layer, nx, ny),
                           "feather_jump");
               }
@@ -1975,6 +2104,10 @@ std::vector<int> PortalEntryStates(int room_idx, const DungeonPathPortal& p,
   if (p.approach_x >= 0 && p.approach_y >= 0) {
     states.push_back(EncodeFootState(room_idx, p.approach_layer, p.approach_x,
                                      p.approach_y));
+  }
+  if (p.far_approach_x >= 0 && p.far_approach_y >= 0) {
+    states.push_back(EncodeFootState(room_idx, p.approach_layer,
+                                     p.far_approach_x, p.far_approach_y));
   }
   if (include_cart && p.rail_x >= 0 && p.rail_y >= 0) {
     states.push_back(EncodeCartState(room_idx, p.rail_x, p.rail_y));

@@ -17,6 +17,7 @@ set(
   zelda3/dungeon/custom_object_authoring.cc
   zelda3/dungeon/dungeon_room_diagnostics.cc
   zelda3/dungeon/door_frame_document.cc
+  zelda3/dungeon/door_stamp_audit.cc
   zelda3/dungeon/dungeon_tile_patterns.cc
   zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
@@ -67,6 +68,7 @@ set(
   zelda3/dungeon/room_links.cc
   zelda3/dungeon/room_object.cc
   zelda3/dungeon/dungeon_design_audit.cc
+  zelda3/dungeon/dungeon_fun_metrics.cc
   zelda3/dungeon/dungeon_path_audit.cc
   zelda3/dungeon/minecart_audit.cc
   zelda3/dungeon/track_collision_generator.cc

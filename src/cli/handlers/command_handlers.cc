@@ -11,9 +11,11 @@
 #include "cli/handlers/game/dungeon_commands.h"
 #include "cli/handlers/game/dungeon_compose_walls.h"
 #include "cli/handlers/game/dungeon_design_audit_commands.h"
+#include "cli/handlers/game/dungeon_door_stamp_audit_commands.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/dungeon_find_commands.h"
+#include "cli/handlers/game/dungeon_fun_metrics_commands.h"
 #include "cli/handlers/game/dungeon_graph_commands.h"
 #include "cli/handlers/game/dungeon_group_commands.h"
 #include "cli/handlers/game/dungeon_map_commands.h"
@@ -221,6 +223,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonMinecartMapCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPathAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonDesignAuditCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonDoorStampAuditCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonFunScoreCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonListExpandedObjectsCommandHandler>());
   handlers.push_back(

@@ -63,6 +63,7 @@
 #include "imgui/imgui_internal.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "test_utils/rom_session_test_peer.h"
 #include "testing.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/indexed_png.h"
@@ -1063,6 +1064,7 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
     ASSERT_NO_FATAL_FAILURE(BindProject());
     auto project = *manager_->GetCurrentProject();
     project.code_folder = cleanup_.path.string();
+    project.native_save_producer_file = producer_file_.string();
     project.graphics_sheets.source_spec =
         "Data/graphics/source_sprite_sheets.json";
     std::filesystem::create_directories(cleanup_.path / "Data/graphics");
@@ -1178,7 +1180,27 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
   std::vector<uint8_t> original_body_;
   // Set before OpenSources() to bind a cooperative editor lock.
   std::string editor_lock_file_;
+  std::filesystem::path producer_file_;
 };
+
+TEST_F(CoordinatedSourceSaveTest, FirstCleanSaveBindsUneditedProjectOnce) {
+  producer_file_ = cleanup_.path / "producer.json";
+  Write(producer_file_, "{}");
+  ASSERT_NO_FATAL_FAILURE(OpenSources());
+  ASSERT_FALSE(std::filesystem::exists(receipt_));
+  const auto original_rom = ReadText(source_);
+  ASSERT_OK(manager_->SaveCurrentSession(/*allow_dialogs=*/false));
+  const auto committed = ReadText(receipt_);
+  EXPECT_EQ(ReadReceipt(receipt_).at("generation"), 1u);
+  EXPECT_EQ(ReadText(source_), original_rom);
+  ASSERT_OK(manager_->SaveCurrentSession(/*allow_dialogs=*/false));
+  EXPECT_EQ(ReadText(receipt_), committed);
+
+  Write(source_, original_rom + "external change");
+  EXPECT_FALSE(manager_->SaveCurrentSession(/*allow_dialogs=*/false).ok());
+  EXPECT_EQ(ReadText(receipt_), committed);
+  EXPECT_EQ(ReadText(source_), original_rom + "external change");
+}
 
 TEST_F(CoordinatedSourceSaveTest,
        NormalSavePublishesOneMixedGenerationAndUndo) {
@@ -3867,9 +3889,10 @@ TEST(EditorManagerBackupRestoreTest,
   auto* const restored_session =
       manager->session_coordinator()->GetActiveRomSession();
   ASSERT_NE(restored_session, nullptr);
-  const size_t dungeon_index = EditorTypeIndex(EditorType::kDungeon);
-  EXPECT_TRUE(restored_session->editor_initialized[dungeon_index]);
-  EXPECT_TRUE(restored_session->editor_assets_loaded[dungeon_index]);
+  EXPECT_TRUE(
+      restored_session->GetEditorAssetState(EditorType::kDungeon).initialized);
+  EXPECT_TRUE(
+      restored_session->GetEditorAssetState(EditorType::kDungeon).loaded);
   EXPECT_EQ(DungeonEditorV2ReloadTestPeer::GetOverlayManagerPanel(dungeon),
             full_mode_overlay_panel);
   ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kDungeon));
@@ -5172,7 +5195,7 @@ TEST(GraphicsSaveStoplossTest,
             absl::StatusCode::kFailedPrecondition);
   EXPECT_EQ(ExpandedGraphicsLoadTestPeer::ReloadEager(*manager).code(),
             absl::StatusCode::kFailedPrecondition);
-  EXPECT_TRUE(session->game_data_loaded);
+  EXPECT_TRUE(session->IsGameDataLoaded());
   EXPECT_TRUE(manager->GetCurrentEditorSet()->HasPendingGraphicsChanges());
   ASSERT_OK(session->rom.WriteByte(0x100, 0xA5));
   const auto dirty_rom = session->rom.vector();
@@ -5240,8 +5263,7 @@ TEST(GraphicsSaveStoplossTest,
       const auto revision = session->game_data.sheet_store.Revision(0xFE);
       const auto state_revisions = state.arena_revisions;
       const auto diagnostics = session->game_data.diagnostics.ToJson();
-      const auto editor_initialized = session->editor_initialized;
-      const auto editor_loaded = session->editor_assets_loaded;
+      const auto editor_states = RomSessionTestPeer::EditorStates(*session);
       const auto original_layout_sha1 =
           session->game_data.gfx_sheet_layout->rom_sha1;
       const auto baseline = *session->rom_baseline;
@@ -5279,9 +5301,9 @@ TEST(GraphicsSaveStoplossTest,
       EXPECT_NE(std::string(status.message()).find("Graphics sheet 0xDF"),
                 std::string::npos)
           << status;
-      EXPECT_TRUE(session->game_data_loaded);
-      EXPECT_EQ(session->editor_initialized, editor_initialized);
-      EXPECT_EQ(session->editor_assets_loaded, editor_loaded);
+      EXPECT_TRUE(session->IsGameDataLoaded());
+      EXPECT_EQ(RomSessionTestPeer::EditorStates(*session), editor_states);
+
       EXPECT_EQ(session->game_data.graphics_buffer, pixels);
       EXPECT_EQ(session->game_data.sheet_store.Revision(0xFE), revision);
       EXPECT_EQ(session->game_data.gfx_sheet_layout->rom_sha1,
@@ -5350,7 +5372,7 @@ TEST(GraphicsSaveStoplossTest,
         *manager, std::move(replacement), rom_path.string()));
     ASSERT_EQ(manager->session_coordinator()->GetActiveRomSession(), session);
     EXPECT_EQ(session->session_id(), session_id);
-    EXPECT_TRUE(session->game_data_loaded);
+    EXPECT_TRUE(session->IsGameDataLoaded());
     ASSERT_TRUE(session->game_data.gfx_sheet_layout.has_value());
     EXPECT_TRUE(session->game_data.gfx_sheet_layout->explicit_layout);
     EXPECT_EQ(session->game_data.gfx_sheet_layout->rom_sha1, expected_sha1);
@@ -6313,7 +6335,6 @@ TEST(ScreenSaveStoplossTest,
       ScreenEditorSaveStoplossTestPeer::CaptureBitmapOwners(screen).sheet0;
 
   constexpr uint8_t kReplacementFloorByte = 0x10;
-  const auto screen_index = static_cast<size_t>(EditorType::kScreen);
   // Full loading preloads every visible editor. This synthetic ROM has no
   // valid overworld, so limit the preload to the Screen editor under test.
   AppConfig screen_only_config;
@@ -6341,8 +6362,8 @@ TEST(ScreenSaveStoplossTest,
     EXPECT_EQ(
         ScreenEditorSaveStoplossTestPeer::CaptureBitmapOwners(screen).sheet0,
         sheet0_before);
-    EXPECT_TRUE(session->editor_initialized[screen_index]);
-    EXPECT_TRUE(session->editor_assets_loaded[screen_index]);
+    EXPECT_TRUE(session->GetEditorAssetState(EditorType::kScreen).initialized);
+    EXPECT_TRUE(session->GetEditorAssetState(EditorType::kScreen).loaded);
   }
 
   // Exercise the visible panel after replacement, including the populated
@@ -6385,7 +6406,7 @@ TEST(ScreenSaveStoplossTest,
 
   auto* session = manager->session_coordinator()->GetActiveRomSession();
   ASSERT_NE(session, nullptr);
-  ASSERT_TRUE(session->game_data_loaded);
+  ASSERT_TRUE(session->IsGameDataLoaded());
   auto* editor_set = manager->GetCurrentEditorSet();
   ASSERT_NE(editor_set, nullptr);
   auto* screen = editor_set->GetEditorAs<ScreenEditor>(EditorType::kScreen);
@@ -6415,9 +6436,8 @@ TEST(ScreenSaveStoplossTest,
   EXPECT_EQ(
       ScreenEditorSaveStoplossTestPeer::CaptureBitmapOwners(screen).sheet0,
       sheet0_before);
-  const size_t screen_index = EditorTypeIndex(EditorType::kScreen);
-  EXPECT_TRUE(session->editor_initialized[screen_index]);
-  EXPECT_TRUE(session->editor_assets_loaded[screen_index]);
+  EXPECT_TRUE(session->GetEditorAssetState(EditorType::kScreen).initialized);
+  EXPECT_TRUE(session->GetEditorAssetState(EditorType::kScreen).loaded);
   core::FeatureFlags::get().kSaveDungeonMaps = false;
   EXPECT_TRUE(screen->Save().ok());
 
@@ -7424,7 +7444,7 @@ TEST_F(SessionRomIdentityTest, FailedRevertRestoresDirtyBytesAndPriorBaseline) {
   EXPECT_EQ(manager->GetCurrentRom()->vector(), bytes);
   EXPECT_TRUE(manager->GetCurrentRom()->dirty());
   EXPECT_EQ(manager->GetCurrentRom()->filename(), a.string());
-  EXPECT_TRUE(Session()->game_data_loaded);
+  EXPECT_TRUE(Session()->IsGameDataLoaded());
   ExpectBaseline(baseline);
   EXPECT_FALSE(manager->IsRomHashMismatch());
   EXPECT_EQ(util::ComputeFileSha1Hex(a.string()), external_disk_hash);

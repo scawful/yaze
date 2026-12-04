@@ -14,6 +14,9 @@
 #include <vector>
 
 #if defined(__has_include)
+#if __has_include("yaze_build_identity_config.h")
+#include "yaze_build_identity_config.h"
+#endif
 #if __has_include("yaze_config.h")
 #include "yaze_config.h"
 #endif

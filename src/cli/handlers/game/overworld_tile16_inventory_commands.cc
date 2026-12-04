@@ -131,8 +131,9 @@ absl::StatusOr<zelda3::Tile16HazardFilter> ParseHazardArg(
 
 absl::StatusOr<zelda3::Tile16PinFilter> ParsePinArg(const std::string& raw) {
   const std::string lower = absl::AsciiStrToLower(raw);
-  if (lower == "any" || lower == "all")
+  if (lower == "any" || lower == "all" || lower == "include") {
     return zelda3::Tile16PinFilter::kAny;
+  }
   if (lower == "only" || lower == "pinned") {
     return zelda3::Tile16PinFilter::kPinnedOnly;
   }
@@ -140,7 +141,7 @@ absl::StatusOr<zelda3::Tile16PinFilter> ParsePinArg(const std::string& raw) {
     return zelda3::Tile16PinFilter::kUnpinnedOnly;
   }
   return absl::InvalidArgumentError(absl::StrFormat(
-      "Invalid --pinned '%s' (expected any|only|exclude)", raw));
+      "Invalid --pinned '%s' (expected any|include|only|exclude)", raw));
 }
 
 absl::StatusOr<zelda3::Tile16SwapMode> ParseSwapModeArg(
@@ -184,15 +185,22 @@ absl::Status LoadOptionalCatalogAndPins(
     const resources::ArgumentParser& parser,
     std::optional<zelda3::Tile16Catalog>* out_catalog,
     std::map<uint16_t, std::set<std::string>>* out_pins) {
-  // 1. Catalog: explicit --catalog flag or auto-discover in project code_folder
-  if (const auto catalog_arg = parser.GetString("catalog");
-      catalog_arg.has_value() && !catalog_arg->empty()) {
-    ASSIGN_OR_RETURN(*out_catalog,
-                     zelda3::LoadTile16CatalogFromFile(*catalog_arg));
-  } else if (project != nullptr && !project->code_folder.empty()) {
+  const auto asm_root = parser.GetString("asm-root");
+  if (asm_root.has_value() && !asm_root->empty()) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(*asm_root, ec) || ec) {
+      return absl::NotFoundError(
+          absl::StrFormat("--asm-root %s is not a directory", *asm_root));
+    }
+  }
+
+  // 1. Catalog: explicit --catalog flag or auto-discover in project / asm-root
+  auto try_auto_catalog = [&](const std::filesystem::path& root_dir) {
+    if (out_catalog->has_value() || root_dir.empty()) {
+      return;
+    }
     const auto auto_path =
-        std::filesystem::path(project->GetAbsolutePath(project->code_folder)) /
-        "Data" / "overworld" / "abyss_tile16_catalog.json";
+        root_dir / "Data" / "overworld" / "abyss_tile16_catalog.json";
     std::error_code ec;
     if (std::filesystem::exists(auto_path, ec) && !ec) {
       auto loaded = zelda3::LoadTile16CatalogFromFile(auto_path.string());
@@ -200,29 +208,28 @@ absl::Status LoadOptionalCatalogAndPins(
         *out_catalog = std::move(*loaded);
       }
     }
+  };
+  if (const auto catalog_arg = parser.GetString("catalog");
+      catalog_arg.has_value() && !catalog_arg->empty()) {
+    ASSIGN_OR_RETURN(*out_catalog,
+                     zelda3::LoadTile16CatalogFromFile(*catalog_arg));
+  } else {
+    if (project != nullptr && !project->code_folder.empty()) {
+      try_auto_catalog(std::filesystem::path(
+          project->GetAbsolutePath(project->code_folder)));
+    }
+    if (asm_root.has_value() && !asm_root->empty()) {
+      try_auto_catalog(std::filesystem::path(*asm_root));
+    }
   }
 
-  // 2. ASM / overlay pins
-  if (auto overlay_refs = overworld::CollectOverlayStreamTile16Refs(rom);
-      overlay_refs.ok()) {
-    for (const auto& [id, users] : *overlay_refs) {
-      (*out_pins)[id].insert(users.begin(), users.end());
-    }
-  }
-  if (const auto pins_arg = parser.GetString("pins");
-      pins_arg.has_value() && !pins_arg->empty()) {
-    ASSIGN_OR_RETURN(const auto loaded_pins,
-                     overworld::LoadTile16Pins(*pins_arg));
-    for (const auto& [id, users] : loaded_pins) {
-      (*out_pins)[id].insert(users.begin(), users.end());
-    }
-  } else if (project != nullptr) {
-    if (auto proj_pins = overworld::LoadProjectTile16Protection(*project, rom);
-        proj_pins.ok()) {
-      for (const auto& [id, users] : *proj_pins) {
-        (*out_pins)[id].insert(users.begin(), users.end());
-      }
-    }
+  // 2. ASM / event_overlay / project pin protection
+  ASSIGN_OR_RETURN(const auto resolved_pins,
+                   overworld::ResolveTile16Protection(
+                       rom, project, parser.GetString("project"), asm_root,
+                       parser.GetStrings("pins")));
+  for (const auto& [id, users] : resolved_pins) {
+    (*out_pins)[id].insert(users.begin(), users.end());
   }
   return absl::OkStatus();
 }
@@ -287,8 +294,13 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
                    ParseUsageArg(parser.GetString("usage").value_or("all")));
   ASSIGN_OR_RETURN(const auto hazard_filter,
                    ParseHazardArg(parser.GetString("hazard").value_or("any")));
-  ASSIGN_OR_RETURN(const auto pin_filter,
-                   ParsePinArg(parser.GetString("pinned").value_or("any")));
+  const auto explicit_pinned_arg = parser.GetString("pinned");
+  zelda3::Tile16PinFilter pin_filter = zelda3::Tile16PinFilter::kAny;
+  if (explicit_pinned_arg.has_value() && !explicit_pinned_arg->empty()) {
+    ASSIGN_OR_RETURN(pin_filter, ParsePinArg(*explicit_pinned_arg));
+  } else if (usage_filter == zelda3::Tile16InventoryUsageFilter::kUnusedOnly) {
+    pin_filter = zelda3::Tile16PinFilter::kUnpinnedOnly;
+  }
   int limit = 64;
   if (const auto lim = parser.GetString("limit");
       lim.has_value() && !lim->empty()) {
@@ -509,6 +521,7 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
 
   const bool do_write = parser.HasFlag("write");
   const bool force = parser.HasFlag("force");
+  const bool allow_pinned = parser.HasFlag("allow-pinned") || force;
 
   zelda3::Overworld overworld(rom);
   RETURN_IF_ERROR(overworld.Load(rom));
@@ -526,7 +539,7 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
   req.target_world = target_world;
   req.target_map_id = target_map;
   req.clear_source_on_relocate = parser.HasFlag("clear-source");
-  req.allow_pinned = force;
+  req.allow_pinned = allow_pinned;
   req.allow_overwrite_used_target = force;
   req.catalog = catalog.has_value() ? &*catalog : nullptr;
   req.external_pins = std::move(pins);
@@ -570,6 +583,13 @@ absl::Status OverworldTile16SwapCommandHandler::Execute(
     formatter.EndObject();
   }
   formatter.EndArray();
+
+  if (preview.has_pin_warning && !allow_pinned) {
+    formatter.AddField("written", false);
+    return absl::FailedPreconditionError(
+        "Refused: operation mutates a pinned or event-overlay Tile16 "
+        "(pass --allow-pinned to override)");
+  }
 
   if (!do_write) {
     formatter.AddField("written", false);

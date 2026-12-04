@@ -9,6 +9,8 @@
 #include "absl/status/statusor.h"
 
 // Forward declarations to avoid exposing httplib headers everywhere
+#include "zelda3/overworld/graphics_preview.h"
+
 namespace httplib {
 struct Request;
 struct Response;
@@ -103,7 +105,8 @@ void ApplyCorsHeaders(httplib::Response& res);
 // GET /api/v1/render/dungeon?room=<id>[&overlays=collision,sprites,...][&scale=<f>]
 void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
                          yaze::app::service::RenderService* render_service,
-                         const std::string& project_path = "");
+                         const std::string& project_path = "",
+                         Rom* rom = nullptr);
 
 // Return JSON metadata for a dungeon room (no rendering).
 // GET /api/v1/render/dungeon/metadata?room=<id>
@@ -113,8 +116,12 @@ void HandleRenderDungeonMetadata(
 
 // Render an overworld area to PNG image.
 // GET /api/v1/render/overworld?screen=<id>[&overlays=...][&scale=<f>][&phase=<-1|0..2>]
-void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
-                           yaze::app::service::RenderService* render_service);
+void HandleRenderOverworld(
+    const httplib::Request& req, httplib::Response& res,
+    yaze::app::service::RenderService* render_service,
+    const yaze::zelda3::OverworldGraphicsPreview* preview = nullptr,
+    const yaze::zelda3::OverworldGraphicsDisplayOverrides* display_overrides =
+        nullptr);
 
 // Render a 128x32 SNES GFX sheet to PNG image.
 // GET /api/v1/render/sheet?id=<id>

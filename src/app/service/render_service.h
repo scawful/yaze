@@ -73,6 +73,7 @@ struct OverworldRenderRequest {
   // Raw runtime graphics (a project's [files] overworld_graphics_preview),
   // keyed by parent map. Applied to the area before drawing; empty = none.
   zelda3::OverworldGraphicsPreview graphics_preview;
+  zelda3::OverworldGraphicsDisplayOverrides graphics_display_overrides;
 };
 
 // One overlay marker drawn on an overworld render, in area-local pixels.

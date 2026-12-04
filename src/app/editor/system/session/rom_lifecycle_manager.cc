@@ -1003,6 +1003,34 @@ absl::Status RomLifecycleManager::ValidateActiveProjectOrigin(
   return absl::OkStatus();
 }
 
+absl::StatusOr<bool> RomLifecycleManager::NeedsInitialNativeProjectSave(
+    const project::YazeProject& project,
+    const std::string& editing_source_path) const {
+#if defined(YAZE_WITH_JSON) && !defined(__EMSCRIPTEN__)
+  if (ProjectRequiresNativeSaveIdentity(project)) {
+    auto identity =
+        CaptureNativeSavedBuildInputIdentity(project, editing_source_path);
+    if (identity.ok())
+      return false;
+    if (!absl::IsNotFound(identity.status()))
+      return identity.status();
+
+    RETURN_IF_ERROR(core::CheckNativeSaveReceiptOwner(project.filepath));
+    std::error_code error;
+    const auto receipt = std::filesystem::symlink_status(
+        project.filepath + ".native-save.json", error);
+    if (error == std::errc::no_such_file_or_directory ||
+        (!error && receipt.type() == std::filesystem::file_type::not_found)) {
+      return true;
+    }
+    return absl::FailedPreconditionError(
+        "Cannot establish a first native save over an existing or unreadable "
+        "receipt without its save context");
+  }
+#endif
+  return false;
+}
+
 absl::StatusOr<ProjectSavedInputIdentity>
 RomLifecycleManager::CaptureSavedBuildInputIdentity(
     const project::YazeProject& project, const std::string& editing_source_path,

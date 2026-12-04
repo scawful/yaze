@@ -16,6 +16,8 @@
 #include "app/editor/code/project_file_editor.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/gfx_group_workspace_state.h"
+#include "app/editor/system/session/rom_file_manager.h"
+#include "app/startup_flags.h"
 #include "core/asar_wrapper.h"  // For AsarSymbol (backend-agnostic symbol shape)
 #include "core/features.h"
 #include "core/project.h"
@@ -194,6 +196,12 @@ struct RomBaselineIdentity {
 // SHA-256 of the bytes SaveToFile writes for this ROM, copier header included.
 std::string ComputeRomFileBytesSha256(const Rom& rom);
 
+struct EditorAssetState {
+  bool initialized = false;
+  bool loaded = false;
+  bool operator==(const EditorAssetState&) const = default;
+};
+
 /**
  * @struct RomSession
  * @brief Represents a single session, containing a ROM and its associated
@@ -205,6 +213,44 @@ struct RomSession {
   // Empty sessions have no baseline. Session activation must never capture it.
   std::optional<RomBaselineIdentity> rom_baseline;
   void CaptureRomIdentity(bool preserve_editing_source = false);
+
+  // Stage the ROM and its protected project inputs for coordinated publication.
+  // No files, dirty flags, identity baselines, backups or receipts are changed.
+  // An overwrite approval applies only when a serialized ROM will be published;
+  // it must match the bytes actually staged and never permits a missing
+  // baseline or replacing a foreign ROM.
+  absl::StatusOr<RomFileManager::PreparedSaveArtifacts>
+  PrepareProjectSaveArtifacts(
+      const project::YazeProject& project, Rom* serialized_rom = nullptr,
+      const std::filesystem::path& collision_source = {},
+      std::string_view approved_backing_sha256 = {}) const;
+
+  struct CoordinatedProjectSaveRequest {
+    project::YazeProject candidate;
+    std::vector<core::SourceArtifactUpdate> source_updates;
+    std::string expected_descriptor;
+    Rom* serialized_rom = nullptr;
+    std::filesystem::path collision_source;
+    std::string approved_backing_sha256;
+    std::function<absl::Status()> validate_published_project;
+    std::function<absl::Status()> create_backup;
+    std::function<absl::Status()> retire_native_transfer;
+    std::function<absl::Status(const std::function<absl::Status()>&)>
+        run_publication_transaction;
+    std::function<void()> commit_prepared_rom;
+  };
+
+  struct CoordinatedProjectSaveResult {
+    project::YazeProject project;
+    std::string saved_descriptor;
+    std::vector<std::string> warnings;
+  };
+
+  // Stage, validate publication targets, execute backup/retirement hooks in
+  // order, publish coordinated source/ROM artifacts atomically, and commit
+  // session-owned ROM dirty/baseline/backup state only on success.
+  absl::StatusOr<CoordinatedProjectSaveResult> PublishCoordinatedProjectSave(
+      CoordinatedProjectSaveRequest request);
 
   zelda3::GameData game_data;
   // Display copies have stable addresses across user and per-frame activation.
@@ -243,11 +289,39 @@ struct RomSession {
   // must be tied to the stable, session-owned project_context above. Editors
   // cache this pointer for their entire lifetime.
   std::unique_ptr<core::VersionManager> version_manager;
-  bool game_data_loaded = false;
-  std::array<bool, kEditorTypeCount> editor_initialized{};
-  std::array<bool, kEditorTypeCount> editor_assets_loaded{};
+  // Advances on-demand initialization/loading using this session's state.
+  // Returns true only when a successful call initialized or loaded an editor;
+  // callers may then restore its UI layout. Failed loads remain retryable.
+  // ensure_game_data is synchronous and is never retained. It must load this
+  // session's shared data and return an error if that cannot be done.
+  absl::StatusOr<bool> EnsureEditorAssetsLoaded(
+      EditorType type, const std::function<absl::Status()>& ensure_game_data);
 
-  RomSession() = default;
+  // Reload shared assets and reset editor progress. Explicit layouts are
+  // validated/staged before retiring display resources or resetting flags.
+  // Full mode preloads only the requested editors in the established order;
+  // lazy mode stages bound graphics only and defers editor activation.
+  // kAuto retains the full-mode default. Progress callbacks are synchronous.
+  absl::Status ReloadEditorAssets(
+      AssetLoadMode mode, const std::vector<EditorType>& preload_types = {},
+      const std::function<void(const char*)>& on_progress = {});
+  void ResetAssetState();
+
+  // The optional diagnostic distinguishes project layout refusal so the shell
+  // can add ROM identity guidance without changing unrelated decode errors.
+  absl::Status EnsureGameDataLoaded(bool* graphics_layout_failed = nullptr);
+  bool IsGameDataLoaded() const { return game_data_loaded_; }
+  EditorAssetState GetEditorAssetState(EditorType type) const {
+    const auto index = EditorTypeIndex(type);
+    return index < editor_asset_states_.size() ? editor_asset_states_[index]
+                                               : EditorAssetState{};
+  }
+  // After successful ROM-backed model refresh, retain prior progress without
+  // undoing any work performed by full reload. Never materializes an editor.
+  void RestoreRefreshedEditorAssetState(EditorType type,
+                                        EditorAssetState previous);
+
+  RomSession();
   RomSession(UserSettings* user_settings, size_t session_id,
              EditorRegistry* editor_registry = nullptr);
   explicit RomSession(Rom&& r, UserSettings* user_settings = nullptr,
@@ -256,6 +330,10 @@ struct RomSession {
   ~RomSession();
 
  private:
+  friend class RomSessionTestPeer;
+  void PublishLoadedGameData();
+  bool game_data_loaded_ = false;
+  std::array<EditorAssetState, kEditorTypeCount> editor_asset_states_{};
   std::unique_ptr<std::array<gfx::Bitmap, zelda3::kNumGfxSheets>>
       graphics_display_;
 

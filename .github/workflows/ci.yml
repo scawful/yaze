@@ -377,6 +377,9 @@ jobs:
           "${{ steps.changed.outputs.base }}" \
           "${{ steps.changed.outputs.head }}"
     
+    - name: Test ImGui debt regression gate
+      run: python3 scripts/agents/test_imgui_debt_delta.py
+
     - name: Check Formatting
       run: |
         if [ -z "${{ steps.changed.outputs.files }}" ]; then

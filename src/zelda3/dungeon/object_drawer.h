@@ -126,6 +126,21 @@ class ObjectDrawer {
   // RoomDraw_EmptyWaterFace. -1 (default) means no room context.
   void SetRoomTag2(int tag2) { room_tag2_ = tag2; }
 
+  // A cell a DFR1 kit door stamp drew. Oracle's EstateDoor_RestoreTerrain
+  // keeps such a cell's collision from the word under the stamp while the
+  // stamp is still the cell's last writer (`always`: grand exits re-assert).
+  struct Dfr1StampedCell {
+    const gfx::BackgroundBuffer* target = nullptr;
+    int x = 0;
+    int y = 0;
+    uint16_t original_word = 0;
+    uint16_t stamp_word = 0;
+    bool always = false;
+  };
+  const std::vector<Dfr1StampedCell>& dfr1_stamped_cells() const {
+    return dfr1_stamped_cells_;
+  }
+
   void SetRoomFloorGraphics(uint8_t floor1, uint8_t floor2) {
     floor1_graphics_ = floor1 & 0x0F;
     floor2_graphics_ = floor2 & 0x0F;
@@ -393,7 +408,8 @@ class ObjectDrawer {
       int origin_x, int origin_y, int width, int height, int sample_dx,
       int sample_dy, const std::vector<uint16_t>& words,
       const RoomObject* trace_obj = nullptr,
-      RoomObject::LayerType trace_layer = RoomObject::LayerType::BG1);
+      RoomObject::LayerType trace_layer = RoomObject::LayerType::BG1,
+      bool door_terrain = false, bool door_terrain_always = false);
   uint16_t ReadObjectDataWord(
       int pc_addr, const DungeonTilePatterns* patterns = nullptr) const;
 
@@ -417,6 +433,7 @@ class ObjectDrawer {
   mutable int current_room_event_index_ = 0;
   bool has_room_floor_graphics_ = false;
   int room_tag2_ = -1;
+  std::vector<Dfr1StampedCell> dfr1_stamped_cells_;
   uint8_t floor1_graphics_ = 0;
   uint8_t floor2_graphics_ = 0;
   gfx::BackgroundBuffer* registry_secondary_bg_ = nullptr;

@@ -18,6 +18,7 @@ set(YAZE_CLI_EDITOR_SHARED_SOURCES
   cli/handlers/game/dungeon_commands.cc
   cli/handlers/game/dungeon_edit_commands.cc
   cli/handlers/game/dungeon_design_audit_commands.cc
+  cli/handlers/game/dungeon_fun_metrics_commands.cc
   cli/handlers/game/dungeon_expanded_commands.cc
   cli/handlers/game/dungeon_find_commands.cc
   cli/handlers/game/dungeon_render_object_plan.cc
@@ -97,6 +98,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/dungeon_render_commands.cc
   cli/handlers/game/dungeon_room_states_commands.cc
   cli/handlers/game/dungeon_wall_profile_commands.cc
+  cli/handlers/game/dungeon_door_stamp_audit_commands.cc
   cli/handlers/game/dungeon_compose_walls.cc
   cli/handlers/game/dungeon_room_patterns.cc
   cli/handlers/game/dungeon_tile_type_commands.cc

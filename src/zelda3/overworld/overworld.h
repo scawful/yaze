@@ -567,6 +567,7 @@ class Overworld {
    */
   void SyncAreaProperties(int map_index);
   void SetGraphicsPreview(OverworldGraphicsPreview preview);
+  void SetGraphicsDisplayOverrides(OverworldGraphicsDisplayOverrides overrides);
 
   /// Subscreen overlay layer for one screen, in that screen's palette.
   struct SubscreenOverlayLayer {
@@ -1197,6 +1198,7 @@ class Overworld {
 
   std::vector<OverworldMap> overworld_maps_;
   OverworldGraphicsPreview graphics_preview_;
+  OverworldGraphicsDisplayOverrides graphics_display_overrides_;
   std::vector<OverworldEntrance> all_entrances_;
   std::vector<OverworldEntrance> all_holes_;
   std::vector<OverworldExit> all_exits_;

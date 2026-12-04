@@ -479,11 +479,9 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
   // replace the user-facing session context.
   const EditorType active_editor_type =
       active_editor ? active_editor->type() : EditorType::kUnknown;
-  const size_t active_editor_index = EditorTypeIndex(active_editor_type);
   const bool active_session_editor_initialized =
       session != nullptr &&
-      active_editor_index < session->editor_initialized.size() &&
-      session->editor_initialized[active_editor_index];
+      session->GetEditorAssetState(active_editor_type).initialized;
   if (!transient && active_editor != nullptr &&
       EditorRegistry::IsPanelBasedEditor(active_editor_type) &&
       active_session_editor_initialized &&
@@ -607,7 +605,9 @@ void EditorManager::HandleSessionRomLoaded(size_t index, Rom* rom) {
       session->session_id() == rom_load_options_owner_->session_id) {
     CloseRomLoadOptions("the ROM was reloaded");
   }
-  ResetAssetState(session);
+  if (session) {
+    session->ResetAssetState();
+  }
 
   // Update ContentRegistry when ROM is loaded (if this is the active session)
   if (rom && session_coordinator_ &&

@@ -288,8 +288,12 @@ absl::Status ProjectManager::StartPreparedProjectBuild(
                                request.origin.project_descriptor_path);
   active_build_request_ = request;
   active_project_build_ = std::make_unique<BackgroundCommandTask>();
+  // Run the preflight and configured build with the toolchain the editor
+  // inherited from its launcher. Login profiles can reorder PATH on macOS.
   auto start_status = active_project_build_->Start(
-      request.command, request.project_root, request.environment);
+      request.command, request.project_root, request.environment,
+      BackgroundCommandLifetime::kContainedChildTree,
+      BackgroundCommandShell::kNonLogin);
   if (!start_status.ok()) {
     const auto snapshot = active_project_build_->GetSnapshot();
     const auto failure =
