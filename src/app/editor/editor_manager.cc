@@ -2509,25 +2509,6 @@ void EditorManager::RestoreActiveEditorLayoutAfterAssets(RomSession* session) {
   RestoreEditorLayoutAfterAssets(session, type);
 }
 
-bool EditorManager::EditorRequiresGameData(EditorType type) const {
-  switch (type) {
-    case EditorType::kOverworld:
-    case EditorType::kDungeon:
-    case EditorType::kGraphics:
-    case EditorType::kPalette:
-    case EditorType::kScreen:
-    case EditorType::kSprite:
-    case EditorType::kMessage:
-      return true;
-    default:
-      return false;
-  }
-}
-
-bool EditorManager::EditorInitRequiresGameData(EditorType type) const {
-  return type == EditorType::kMessage;
-}
-
 std::vector<EditorType> EditorManager::CollectEditorsToPreload(
     EditorSet* editor_set) const {
   std::unordered_set<EditorType> types;
@@ -2709,21 +2690,6 @@ void EditorManager::SyncEditorContextForCategory(const std::string& category) {
   }
 }
 
-absl::Status EditorManager::InitializeEditorForType(EditorType type,
-                                                    EditorSet* editor_set,
-                                                    Rom* rom) {
-  if (!editor_set) {
-    return absl::FailedPreconditionError("No editor set available");
-  }
-
-  auto* editor = GetEditorByType(type, editor_set);
-  if (!editor) {
-    return absl::OkStatus();
-  }
-  editor->Initialize();
-  return absl::OkStatus();
-}
-
 absl::Status EditorManager::EnsureGameDataLoaded() {
   auto* session = session_coordinator_
                       ? session_coordinator_->GetActiveRomSession()
@@ -2786,10 +2752,6 @@ absl::Status EditorManager::EnsureGameDataLoaded() {
 }
 
 absl::Status EditorManager::EnsureEditorAssetsLoaded(EditorType type) {
-  if (type == EditorType::kUnknown) {
-    return absl::OkStatus();
-  }
-
   auto* session = session_coordinator_
                       ? session_coordinator_->GetActiveRomSession()
                       : nullptr;
@@ -2797,65 +2759,12 @@ absl::Status EditorManager::EnsureEditorAssetsLoaded(EditorType type) {
     return absl::OkStatus();
   }
 
-  if (!session->rom.is_loaded()) {
-    if (!EditorRegistry::UpdateAllowedWithoutLoadedRom(type)) {
-      return absl::OkStatus();
-    }
-    const size_t index = EditorTypeIndex(type);
-    if (index >= session->editor_initialized.size()) {
-      return absl::InvalidArgumentError("Invalid editor type");
-    }
-    if (EditorInitRequiresGameData(type)) {
-      return absl::OkStatus();
-    }
-    bool initialized_now = false;
-    if (!session->editor_initialized[index]) {
-      RETURN_IF_ERROR(
-          InitializeEditorForType(type, &session->editors, &session->rom));
-      MarkEditorInitialized(session, type);
-      initialized_now = true;
-    }
-    if (initialized_now) {
-      RestoreEditorLayoutAfterAssets(session, type);
-    }
-    return absl::OkStatus();
-  }
-
-  const size_t index = EditorTypeIndex(type);
-  if (index >= session->editor_initialized.size()) {
-    return absl::InvalidArgumentError("Invalid editor type");
-  }
-
-  if (EditorInitRequiresGameData(type)) {
-    RETURN_IF_ERROR(EnsureGameDataLoaded());
-  }
-
-  bool initialized_now = false;
-  if (!session->editor_initialized[index]) {
-    RETURN_IF_ERROR(
-        InitializeEditorForType(type, &session->editors, &session->rom));
-    MarkEditorInitialized(session, type);
-    initialized_now = true;
-  }
-
-  if (EditorRequiresGameData(type)) {
-    RETURN_IF_ERROR(EnsureGameDataLoaded());
-  }
-
-  bool loaded_now = false;
-  if (!session->editor_assets_loaded[index]) {
-    auto* editor = GetEditorByType(type, &session->editors);
-    if (editor) {
-      RETURN_IF_ERROR(editor->Load());
-    }
-    MarkEditorLoaded(session, type);
-    loaded_now = true;
-  }
-
-  if (initialized_now || loaded_now) {
+  ASSIGN_OR_RETURN(const bool advanced,
+                   session->EnsureEditorAssetsLoaded(
+                       type, [this]() { return EnsureGameDataLoaded(); }));
+  if (advanced) {
     RestoreEditorLayoutAfterAssets(session, type);
   }
-
   return absl::OkStatus();
 }
 

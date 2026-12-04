@@ -760,8 +760,6 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status LoadAssets(uint64_t loading_handle = 0);
   absl::Status LoadAssetsForMode(uint64_t loading_handle = 0);
   absl::Status LoadAssetsLazy(uint64_t loading_handle = 0);
-  absl::Status InitializeEditorForType(EditorType type, EditorSet* editor_set,
-                                       Rom* rom);
   void ResetAssetState(RomSession* session);
   void MarkEditorInitialized(RomSession* session, EditorType type);
   void MarkEditorLoaded(RomSession* session, EditorType type);
@@ -773,8 +771,6 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   Editor* GetEditorByType(EditorType type, EditorSet* editor_set) const;
   Editor* ResolveEditorForCategory(const std::string& category);
   void SyncEditorContextForCategory(const std::string& category);
-  bool EditorRequiresGameData(EditorType type) const;
-  bool EditorInitRequiresGameData(EditorType type) const;
   std::vector<EditorType> CollectEditorsToPreload(EditorSet* editor_set) const;
 
   // Testing system

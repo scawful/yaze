@@ -76,6 +76,25 @@ bool EditorRegistry::UpdateAllowedWithoutLoadedRom(EditorType type) {
   }
 }
 
+bool EditorRegistry::RequiresGameData(EditorType type) {
+  switch (type) {
+    case EditorType::kOverworld:
+    case EditorType::kDungeon:
+    case EditorType::kGraphics:
+    case EditorType::kPalette:
+    case EditorType::kScreen:
+    case EditorType::kSprite:
+    case EditorType::kMessage:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool EditorRegistry::InitializationRequiresGameData(EditorType type) {
+  return type == EditorType::kMessage;
+}
+
 bool EditorRegistry::IsExperimentalEditor(EditorType type) {
   return GetExperimentPolicy(type).experimental;
 }

@@ -29,6 +29,9 @@ Build → Run/Test of the exact built generation, and procedural terrain
 proposals applied through normal Undo. Work-chunk IDs and owners live in the
 Oracle `work_chunks_2026-10-29/CHUNKS.md` handoff (Y8b, Y10, Y12a–Y12c).
 
+The [editor infrastructure refactoring plan](plans/editor-refactoring.md) tracks
+the December 4 EditorManager/session lifecycle work and its staged acceptance.
+
 The [editor capability parity plan](plans/editor-capability-parity-plan.md)
 owns the target baseline, work-package IDs, dependencies, and implementation
 instructions. The [feature coverage report](../public/reference/feature-coverage-report.md)

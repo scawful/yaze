@@ -243,6 +243,14 @@ struct RomSession {
   // must be tied to the stable, session-owned project_context above. Editors
   // cache this pointer for their entire lifetime.
   std::unique_ptr<core::VersionManager> version_manager;
+  // Advances on-demand initialization/loading using this session's state.
+  // Returns true only when a successful call initialized or loaded an editor;
+  // callers may then restore its UI layout. Failed loads remain retryable.
+  // ensure_game_data is synchronous and is never retained. It must load this
+  // session's shared data and return an error if that cannot be done.
+  absl::StatusOr<bool> EnsureEditorAssetsLoaded(
+      EditorType type, const std::function<absl::Status()>& ensure_game_data);
+
   bool game_data_loaded = false;
   std::array<bool, kEditorTypeCount> editor_initialized{};
   std::array<bool, kEditorTypeCount> editor_assets_loaded{};

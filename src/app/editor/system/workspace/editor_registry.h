@@ -47,6 +47,9 @@ class EditorRegistry {
    * is loaded (e.g. Graphics prototype lab, Assembly folder editing).
    */
   static bool UpdateAllowedWithoutLoadedRom(EditorType type);
+  // Shared-data prerequisites for on-demand editor activation.
+  static bool RequiresGameData(EditorType type);
+  static bool InitializationRequiresGameData(EditorType type);
   /** Editors still marked experimental/in-development. Never a visibility gate. */
   static bool IsExperimentalEditor(EditorType type);
   static EditorExperimentPolicy GetExperimentPolicy(EditorType type);
