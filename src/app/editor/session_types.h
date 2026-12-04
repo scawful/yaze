@@ -16,6 +16,7 @@
 #include "app/editor/code/project_file_editor.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/gfx_group_workspace_state.h"
+#include "app/startup_flags.h"
 #include "core/asar_wrapper.h"  // For AsarSymbol (backend-agnostic symbol shape)
 #include "core/features.h"
 #include "core/project.h"
@@ -250,6 +251,16 @@ struct RomSession {
   // session's shared data and return an error if that cannot be done.
   absl::StatusOr<bool> EnsureEditorAssetsLoaded(
       EditorType type, const std::function<absl::Status()>& ensure_game_data);
+
+  // Reload shared assets and reset editor progress. Explicit layouts are
+  // validated/staged before retiring display resources or resetting flags.
+  // Full mode preloads only the requested editors in the established order;
+  // lazy mode stages bound graphics only and defers editor activation.
+  // kAuto retains the full-mode default. Progress callbacks are synchronous.
+  absl::Status ReloadEditorAssets(
+      AssetLoadMode mode, const std::vector<EditorType>& preload_types = {},
+      const std::function<void(const char*)>& on_progress = {});
+  void ResetAssetState();
 
   bool game_data_loaded = false;
   std::array<bool, kEditorTypeCount> editor_initialized{};

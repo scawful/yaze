@@ -2432,37 +2432,6 @@ absl::Status EditorManager::LoadAssetsForMode(uint64_t loading_handle) {
   }
 }
 
-void EditorManager::ResetAssetState(RomSession* session) {
-  if (!session) {
-    return;
-  }
-  session->ResetGraphicsDisplay();
-  session->game_data_loaded = false;
-  session->editor_initialized.fill(false);
-  session->editor_assets_loaded.fill(false);
-}
-
-void EditorManager::MarkEditorInitialized(RomSession* session,
-                                          EditorType type) {
-  if (!session) {
-    return;
-  }
-  const size_t index = EditorTypeIndex(type);
-  if (index < session->editor_initialized.size()) {
-    session->editor_initialized[index] = true;
-  }
-}
-
-void EditorManager::MarkEditorLoaded(RomSession* session, EditorType type) {
-  if (!session) {
-    return;
-  }
-  const size_t index = EditorTypeIndex(type);
-  if (index < session->editor_assets_loaded.size()) {
-    session->editor_assets_loaded[index] = true;
-  }
-}
-
 void EditorManager::RestoreEditorLayoutAfterAssets(RomSession* session,
                                                    EditorType type) {
   if (!session || !layout_manager_) {
@@ -2818,56 +2787,6 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
   if (!current_session) {
     return absl::FailedPreconditionError("No active ROM session");
   }
-  zelda3::LoadOptions graphics_options;
-  ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
-                   current_session->ResolveOverworldPaletteLayout());
-  RETURN_IF_ERROR(current_session->CheckPaletteBoundAssetReload(
-      *graphics_options.overworld_palette_layout));
-  if (current_session->project_context &&
-      (current_session->project_context->hack_manifest.graphics_sheet_layout()
-           .pointer_layout ||
-       core::GfxSheetSource::Selected(*current_session->project_context))) {
-    if (current_session->editors.HasPendingGraphicsChanges() ||
-        current_session->HasPendingGfxGroupChanges() ||
-        gfx::PaletteManager::Get().HasUnsavedChanges(
-            &current_session->game_data)) {
-      return absl::FailedPreconditionError(
-          "Explicit graphics layout reload refused while model edits are "
-          "pending");
-    }
-    ASSIGN_OR_RETURN(
-        graphics_options.gfx_sheet_layout,
-        core::ResolveGfxSheetLayout(current_session->rom,
-                                    *current_session->project_context));
-    if (core::GfxSheetSource::Selected(*current_session->project_context)) {
-      ASSIGN_OR_RETURN(
-          graphics_options.gfx_sheet_source,
-          core::GfxSheetSource::Load(*current_session->project_context));
-    }
-    if (!graphics_options.gfx_sheet_layout->explicit_layout)
-      graphics_options.gfx_sheet_layout
-          .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
-  } else if ((current_session->game_data.gfx_sheet_source ||
-              (current_session->game_data.gfx_sheet_layout &&
-               current_session->game_data.gfx_sheet_layout->explicit_layout))) {
-    return absl::FailedPreconditionError(
-        "Explicit graphics layout reload requires its bound project "
-        "declaration");
-  }
-  const bool explicit_graphics_load =
-      graphics_options.overworld_palette_layout->has_any_extension() ||
-      graphics_options.gfx_sheet_source.has_value() ||
-      (graphics_options.gfx_sheet_layout &&
-       graphics_options.gfx_sheet_layout->explicit_layout);
-  if (explicit_graphics_load) {
-    // LoadGameData stages explicit layouts. A stream failure must precede
-    // display retirement, palette release and editor initialization/reset.
-    RETURN_IF_ERROR(zelda3::LoadGameData(
-        *current_rom, current_session->game_data, graphics_options));
-  }
-  ResetAssetState(current_session);
-
   auto start_time = std::chrono::steady_clock::now();
 
 #ifdef __EMSCRIPTEN__
@@ -2907,6 +2826,8 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
   } loading_guard{cleanup_loading};
 #else
   (void)passed_handle;  // Unused on non-WASM
+  const auto update_progress = [](const char*) {
+  };
 #endif
 
   // Set renderer for emulator (lazy initialization happens in Run())
@@ -2914,81 +2835,9 @@ absl::Status EditorManager::LoadAssets(uint64_t passed_handle) {
     emulator_.set_renderer(renderer_);
   }
 
-  const auto preload_editor_list = CollectEditorsToPreload(current_editor_set);
-  const std::unordered_set<EditorType> preload_types(
-      preload_editor_list.begin(), preload_editor_list.end());
-
-  // Initialize only the editors needed for the current startup surface. This
-  // registers their windows and sets up editor-specific resources before Load().
-  struct InitStep {
-    EditorType type;
-    bool mark_loaded;
-  };
-  const InitStep init_steps[] = {
-      {EditorType::kOverworld, false}, {EditorType::kMessage, false},
-      {EditorType::kGraphics, false},  {EditorType::kScreen, false},
-      {EditorType::kSprite, false},    {EditorType::kPalette, false},
-      {EditorType::kAssembly, true},   {EditorType::kMusic, false},
-      {EditorType::kDungeon, false},
-  };
-  for (const auto& step : init_steps) {
-    if (!preload_types.contains(step.type)) {
-      continue;
-    }
-    if (auto* editor = current_editor_set->GetEditor(step.type)) {
-      editor->Initialize();
-      MarkEditorInitialized(current_session, step.type);
-      if (step.mark_loaded) {
-        MarkEditorLoaded(current_session, step.type);
-      }
-    }
-  }
-
-#ifdef __EMSCRIPTEN__
-  update_progress("Loading graphics sheets...");
-#endif
-  // Load all Zelda3-specific data (metadata, palettes, gfx groups, graphics)
-  gfx::PaletteManager::Get().ReleaseSession(&current_session->game_data);
-  if (!explicit_graphics_load) {
-    RETURN_IF_ERROR(zelda3::LoadGameData(
-        *current_rom, current_session->game_data, graphics_options));
-  }
-  current_session->game_data_loaded = true;
-
-  current_session->ReloadGraphicsDisplay();
-
-  // Propagate GameData to editors that already exist; future editors inherit it
-  // on first construction via EditorSet.
-  auto* game_data = &current_session->game_data;
-  current_editor_set->SetGameData(game_data);
-  gfx::PaletteManager::Get().Initialize(game_data);
-
-  struct LoadStep {
-    EditorType type;
-    const char* progress_message;
-  };
-  const LoadStep load_steps[] = {
-      {EditorType::kOverworld, "Loading overworld..."},
-      {EditorType::kDungeon, "Loading dungeons..."},
-      {EditorType::kScreen, "Loading screen editor..."},
-      {EditorType::kGraphics, "Loading graphics editor..."},
-      {EditorType::kSprite, "Loading sprites..."},
-      {EditorType::kMessage, "Loading messages..."},
-      {EditorType::kMusic, "Loading music..."},
-      {EditorType::kPalette, "Loading palettes..."},
-  };
-  for (const auto& step : load_steps) {
-    if (!preload_types.contains(step.type)) {
-      continue;
-    }
-#ifdef __EMSCRIPTEN__
-    update_progress(step.progress_message);
-#endif
-    if (auto* editor = current_editor_set->GetEditor(step.type)) {
-      RETURN_IF_ERROR(editor->Load());
-      MarkEditorLoaded(current_session, step.type);
-    }
-  }
+  RETURN_IF_ERROR(current_session->ReloadEditorAssets(
+      AssetLoadMode::kFull, CollectEditorsToPreload(current_editor_set),
+      update_progress));
 
 #ifdef __EMSCRIPTEN__
   update_progress("Finishing up...");
@@ -3032,55 +2881,8 @@ absl::Status EditorManager::LoadAssetsLazy(uint64_t passed_handle) {
   if (!current_session) {
     return absl::FailedPreconditionError("No active ROM session");
   }
-  zelda3::LoadOptions graphics_options;
-  ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
-                   current_session->ResolveOverworldPaletteLayout());
-  RETURN_IF_ERROR(current_session->CheckPaletteBoundAssetReload(
-      *graphics_options.overworld_palette_layout));
-  bool explicit_graphics_loaded = false;
-  if (graphics_options.overworld_palette_layout->has_any_extension() ||
-      (current_session->project_context &&
-       (current_session->project_context->hack_manifest.graphics_sheet_layout()
-            .pointer_layout ||
-        core::GfxSheetSource::Selected(*current_session->project_context)))) {
-    if (current_session->editors.HasPendingGraphicsChanges() ||
-        current_session->HasPendingGfxGroupChanges() ||
-        gfx::PaletteManager::Get().HasUnsavedChanges(
-            &current_session->game_data)) {
-      return absl::FailedPreconditionError(
-          "Explicit graphics layout reload refused while model edits are "
-          "pending");
-    }
-    ASSIGN_OR_RETURN(
-        graphics_options.gfx_sheet_layout,
-        core::ResolveGfxSheetLayout(current_session->rom,
-                                    *current_session->project_context));
-    if (core::GfxSheetSource::Selected(*current_session->project_context)) {
-      ASSIGN_OR_RETURN(
-          graphics_options.gfx_sheet_source,
-          core::GfxSheetSource::Load(*current_session->project_context));
-    }
-    if (!graphics_options.gfx_sheet_layout->explicit_layout)
-      graphics_options.gfx_sheet_layout
-          .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
-    RETURN_IF_ERROR(zelda3::LoadGameData(
-        *current_rom, current_session->game_data, graphics_options));
-    explicit_graphics_loaded = true;
-  } else if ((current_session->game_data.gfx_sheet_source ||
-              (current_session->game_data.gfx_sheet_layout &&
-               current_session->game_data.gfx_sheet_layout->explicit_layout))) {
-    return absl::FailedPreconditionError(
-        "Explicit graphics layout reload requires its bound project "
-        "declaration");
-  }
-  ResetAssetState(current_session);
-  if (explicit_graphics_loaded) {
-    gfx::PaletteManager::Get().ReleaseSession(&current_session->game_data);
-    current_session->game_data_loaded = true;
-    current_session->ReloadGraphicsDisplay();
-    current_editor_set->SetGameData(&current_session->game_data);
-    gfx::PaletteManager::Get().Initialize(&current_session->game_data);
+  RETURN_IF_ERROR(current_session->ReloadEditorAssets(AssetLoadMode::kLazy));
+  if (current_session->game_data_loaded) {
     ContentRegistry::Context::SetGameData(&current_session->game_data);
   }
 

@@ -607,7 +607,9 @@ void EditorManager::HandleSessionRomLoaded(size_t index, Rom* rom) {
       session->session_id() == rom_load_options_owner_->session_id) {
     CloseRomLoadOptions("the ROM was reloaded");
   }
-  ResetAssetState(session);
+  if (session) {
+    session->ResetAssetState();
+  }
 
   // Update ContentRegistry when ROM is loaded (if this is the active session)
   if (rom && session_coordinator_ &&

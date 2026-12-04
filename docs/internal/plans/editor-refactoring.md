@@ -39,7 +39,7 @@ Inspected `bf2945f506a19f29c2c91325305c202fec76ade4` on December 4:
 | Slice | Responsibility and consumer | Required proof | State |
 | --- | --- | --- | --- |
 | 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Windows app build and 36 focused tests passed; native macOS acceptance pending. |
-| 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Next; do not mechanically replace the full-loader loops. |
+| 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Candidate: session-owned reload validation, reset, publication, and full-loader ordering. Focused verification pending. |
 | 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Planned after activation qualification. |
 | 4. Dependency and teardown ownership | Narrow `EditorDependencies` where concrete consumers justify it; centralize session attachment/detachment and release callbacks before owners disappear. | Switch two sessions repeatedly, close one, quit with materialized editors; no stale callbacks or cross-session state; normal command/shortcut routing remains intact. | Planned; follow existing teardown guards. |
 
@@ -122,3 +122,32 @@ for this unmerged candidate and subsequent lifecycle qualification. Keep the
 small local remote-run receipts. No local application build was allocated after
 the pressure refusal, and no app was installed. Review retained build output by
 December 11, 2026; pending review/acceptance protects it from automatic cleanup.
+
+## Slice 2: full/lazy reload ownership
+
+The manager now selects the startup editors and supplies progress presentation;
+`RomSession::ReloadEditorAssets` owns reload preflight, explicit-layout staging,
+reset, shared-data publication, and the full-mode initialization/load passes.
+`ResetAssetState` also moves to the session and is used by ROM replacement and
+session-load handling. The on-demand activation implementation remains intact.
+
+Preserved semantics: ordinary full loading initializes selected editors before
+shared data, while explicit graphics are staged before initialization; Assembly
+is marked loaded without a Load call; lazy ordinary loading defers shared data;
+lazy bound graphics load without materializing editors. Lazy mode's extra
+project-pointer validation for palette-only extensions remains explicit rather
+than being silently imposed on full mode. Progress callbacks are synchronous;
+no shell pointer or UI owner is retained in the session.
+
+Baseline proof before editing: all three selected `GraphicsSaveStoplossTest`
+reload controls passed at `21f8e1a7100e`, with zero skips. Receipt:
+`build/remote-mm/editor-infra-reload-baseline/`. These cover pending palette/group
+edits, read-only expanded graphics, and three malformed-stream failure classes
+in both full and lazy mode, including display and palette preservation.
+
+Seven new `EditorAssetReloadTest` cases characterize full-load order and Assembly,
+explicit staging, lazy deferral, matching expanded-graphics output, failed-load
+retry through activation, missing project bindings, and cross-session display
+isolation. Run them alongside the first slice and the three existing reload
+controls before claiming this candidate verified. Native UI acceptance remains
+separate; test ROMs are synthetic fixtures, not campaign/runtime evidence.

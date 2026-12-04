@@ -2573,7 +2573,7 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
   session->game_data.set_rom(&session->rom);
   session->editors.SetGameData(&session->game_data);
   gfx::PaletteManager::Get().ActivateSession(&session->game_data);
-  ResetAssetState(session);
+  session->ResetAssetState();
   ConfigureSession(session);
   HandleSessionRomLoaded(GetCurrentSessionIndex(), &session->rom);
   // Retain the prior baseline until the replacement and its assets succeed.
@@ -2622,7 +2622,7 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     session->game_data.set_rom(&session->rom);
     session->editors.SetGameData(&session->game_data);
     gfx::PaletteManager::Get().ActivateSession(&session->game_data);
-    ResetAssetState(session);
+    session->ResetAssetState();
     ConfigureSession(session);
     HandleSessionRomLoaded(GetCurrentSessionIndex(), &session->rom);
     RestoreCurrentRomIdentity();

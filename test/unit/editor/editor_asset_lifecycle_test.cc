@@ -1,11 +1,15 @@
 #include "app/editor/session_types.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "app/editor/system/workspace/editor_registry.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gfx/util/palette_manager.h"
 #include "gtest/gtest.h"
+#include "unit/zelda3/gfx_sheet_test_rom.h"
 
 namespace yaze::editor {
 namespace {
@@ -13,14 +17,21 @@ namespace {
 class LifecycleEditor final : public Editor {
  public:
   LifecycleEditor(EditorType type, std::vector<std::string>& calls,
-                  absl::Status& load_status)
-      : calls_(calls), load_status_(load_status) {
+                  absl::Status& load_status,
+                  std::function<void(bool)> observe = {})
+      : calls_(calls), load_status_(load_status), observe_(std::move(observe)) {
     type_ = type;
   }
 
-  void Initialize() override { calls_.push_back("initialize"); }
+  void Initialize() override {
+    calls_.push_back("initialize");
+    if (observe_)
+      observe_(false);
+  }
   absl::Status Load() override {
     calls_.push_back("load");
+    if (observe_)
+      observe_(true);
     return load_status_;
   }
   absl::Status Save() override { return absl::OkStatus(); }
@@ -35,6 +46,7 @@ class LifecycleEditor final : public Editor {
  private:
   std::vector<std::string>& calls_;
   absl::Status& load_status_;
+  std::function<void(bool)> observe_;
 };
 
 class EditorAssetLifecycleTest : public ::testing::Test {
@@ -210,6 +222,189 @@ TEST_F(EditorAssetLifecycleTest, InvalidTypeCannotIndexSessionState) {
     EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
   }
   EXPECT_TRUE(calls_.empty());
+}
+
+class EditorAssetReloadTest : public EditorAssetLifecycleTest {
+ protected:
+  void SetUp() override {
+    EditorAssetLifecycleTest::SetUp();
+    for (const auto type : {EditorType::kAssembly, EditorType::kGraphics,
+                            EditorType::kDungeon, EditorType::kMessage}) {
+      registry_.RegisterFactory(type, [this, type](Rom*) {
+        return std::make_unique<LifecycleEditor>(
+            type, calls_, load_status_, [this, type](bool loading) {
+              order_.push_back(EditorRegistry::GetEditorCategory(type) +
+                               (loading ? ":load" : ":initialize"));
+              if (loading) {
+                EXPECT_TRUE(session_->game_data_loaded);
+              } else {
+                initialized_with_graphics_.push_back(
+                    !session_->game_data.graphics_buffer.empty());
+              }
+            });
+      });
+    }
+  }
+
+  void LoadFixture(bool expanded) {
+    auto fixture = expanded ? test::BuildOracleGfxSheetTestRom()
+                            : test::BuildGfxSheetTestRom();
+    fixture.bytes[0x7FD9] = 1;  // US table layout for the synthetic ROM.
+    ASSERT_TRUE(session_->rom.LoadFromData(fixture.bytes).ok());
+    if (expanded) {
+      session_->project_context.emplace();
+      ASSERT_TRUE(
+          session_->project_context->hack_manifest
+              .LoadFromString(test::ExpandedGfxSheetTestManifest(session_->rom))
+              .ok());
+    }
+  }
+
+  std::vector<std::string> order_;
+  std::vector<bool> initialized_with_graphics_;
+};
+
+TEST_F(EditorAssetReloadTest, FullLoadKeepsTwoPassOrderAndAssemblySpecialCase) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(false));
+  const auto status = session_->ReloadEditorAssets(
+      AssetLoadMode::kFull,
+      {EditorType::kDungeon, EditorType::kAssembly, EditorType::kGraphics,
+       EditorType::kMessage, EditorType::kGraphics});
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(order_, (std::vector<std::string>{
+                        "Message:initialize", "Graphics:initialize",
+                        "Assembly:initialize", "Dungeon:initialize",
+                        "Dungeon:load", "Graphics:load", "Message:load"}));
+  EXPECT_EQ(initialized_with_graphics_, (std::vector<bool>(4, false)));
+  EXPECT_TRUE(
+      session_->editor_assets_loaded[EditorTypeIndex(EditorType::kAssembly)]);
+  EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kPlanning),
+            nullptr);
+  EXPECT_TRUE(session_->game_data_loaded);
+}
+
+TEST_F(EditorAssetReloadTest,
+       ExplicitFullLoadStagesGraphicsBeforeInitialization) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  std::vector<std::string> progress;
+  const auto before = session_->rom.vector();
+  const auto status = session_->ReloadEditorAssets(
+      AssetLoadMode::kFull, {EditorType::kMessage},
+      [&](const char* text) { progress.emplace_back(text); });
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(order_,
+            (std::vector<std::string>{"Message:initialize", "Message:load"}));
+  EXPECT_EQ(initialized_with_graphics_, (std::vector<bool>{true}));
+  EXPECT_EQ(progress, (std::vector<std::string>{"Loading graphics sheets...",
+                                                "Loading messages..."}));
+  EXPECT_EQ(session_->rom.vector(), before);
+}
+
+TEST_F(EditorAssetReloadTest, LegacyLazyLoadResetsProgressAndDefersAllEditors) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(false));
+  session_->editor_initialized.fill(true);
+  session_->editor_assets_loaded.fill(true);
+  session_->game_data_loaded = true;
+  const auto before = session_->rom.vector();
+  const auto status = session_->ReloadEditorAssets(AssetLoadMode::kLazy,
+                                                   {EditorType::kGraphics});
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_TRUE(order_.empty());
+  EXPECT_FALSE(session_->game_data_loaded);
+  EXPECT_TRUE(session_->game_data.graphics_buffer.empty());
+  EXPECT_EQ(session_->editor_initialized,
+            (std::array<bool, kEditorTypeCount>{}));
+  EXPECT_EQ(session_->editor_assets_loaded,
+            (std::array<bool, kEditorTypeCount>{}));
+  EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kGraphics),
+            nullptr);
+  EXPECT_EQ(session_->rom.vector(), before);
+}
+
+TEST_F(EditorAssetReloadTest,
+       FullAndLazyExpandedLoadsPublishEquivalentGraphics) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  ASSERT_TRUE(session_->ReloadEditorAssets(AssetLoadMode::kFull).ok());
+  const auto pixels = session_->game_data.graphics_buffer;
+  const auto diagnostics = session_->game_data.diagnostics.ToJson();
+  ASSERT_TRUE(session_->ReloadEditorAssets(AssetLoadMode::kLazy).ok());
+  EXPECT_TRUE(session_->game_data_loaded);
+  EXPECT_TRUE(order_.empty());
+  EXPECT_EQ(session_->game_data.graphics_buffer, pixels);
+  EXPECT_EQ(session_->game_data.diagnostics.ToJson(), diagnostics);
+  EXPECT_EQ(gfx::Arena::Get().gfx_sheets_owner(), &session_->game_data);
+  EXPECT_TRUE(gfx::PaletteManager::Get().IsManaging(&session_->game_data));
+
+  const auto activated =
+      session_->EnsureEditorAssetsLoaded(EditorType::kGraphics, [this]() {
+        EXPECT_TRUE(session_->game_data_loaded);
+        return absl::OkStatus();
+      });
+  ASSERT_TRUE(activated.ok()) << activated.status();
+  EXPECT_TRUE(*activated);
+  EXPECT_EQ(order_,
+            (std::vector<std::string>{"Graphics:initialize", "Graphics:load"}));
+  EXPECT_EQ(session_->game_data.graphics_buffer, pixels);
+}
+
+TEST_F(EditorAssetReloadTest, FailedFullEditorLoadCanRetryThroughActivation) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(false));
+  load_status_ = absl::DataLossError("editor asset failure");
+  const auto failed = session_->ReloadEditorAssets(AssetLoadMode::kFull,
+                                                   {EditorType::kGraphics});
+  EXPECT_EQ(failed, load_status_);
+  EXPECT_TRUE(session_->game_data_loaded);
+  EXPECT_TRUE(
+      session_->editor_initialized[EditorTypeIndex(EditorType::kGraphics)]);
+  EXPECT_FALSE(
+      session_->editor_assets_loaded[EditorTypeIndex(EditorType::kGraphics)]);
+  order_.clear();
+  load_status_ = absl::OkStatus();
+  const auto retry = Ensure(EditorType::kGraphics);
+  ASSERT_TRUE(retry.ok()) << retry.status();
+  EXPECT_TRUE(*retry);
+  EXPECT_EQ(order_, (std::vector<std::string>{"Graphics:load"}));
+}
+
+TEST_F(EditorAssetReloadTest,
+       MissingProjectBindingRefusesBeforeRetiringDisplay) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  ASSERT_TRUE(session_->ReloadEditorAssets(AssetLoadMode::kLazy).ok());
+  ASSERT_TRUE(Ensure(EditorType::kGraphics).ok());
+  const auto initialized = session_->editor_initialized;
+  const auto loaded = session_->editor_assets_loaded;
+  auto* const display = gfx::Arena::Get().mutable_gfx_sheet(0xFE);
+  ASSERT_NE(display, nullptr);
+  const auto pixels = display->vector();
+  session_->project_context.reset();
+  for (const auto mode : {AssetLoadMode::kFull, AssetLoadMode::kLazy}) {
+    const auto status = session_->ReloadEditorAssets(mode);
+    EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+    EXPECT_NE(status.message().find("requires its bound project declaration"),
+              absl::string_view::npos);
+    EXPECT_TRUE(session_->game_data_loaded);
+    EXPECT_EQ(session_->editor_initialized, initialized);
+    EXPECT_EQ(session_->editor_assets_loaded, loaded);
+    EXPECT_EQ(gfx::Arena::Get().mutable_gfx_sheet(0xFE), display);
+    EXPECT_EQ(display->vector(), pixels);
+    EXPECT_TRUE(gfx::PaletteManager::Get().IsManaging(&session_->game_data));
+  }
+}
+
+TEST_F(EditorAssetReloadTest, ResetDoesNotRetireAnotherSessionsDisplay) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  ASSERT_TRUE(session_->ReloadEditorAssets(AssetLoadMode::kLazy).ok());
+  auto second = std::make_unique<RomSession>(nullptr, 2, &registry_);
+  ASSERT_TRUE(second->rom.LoadFromData(session_->rom.vector()).ok());
+  second->project_context = session_->project_context;
+  ASSERT_TRUE(second->ReloadEditorAssets(AssetLoadMode::kLazy).ok());
+  auto* const display = gfx::Arena::Get().mutable_gfx_sheet(0xFE);
+  ASSERT_NE(display, nullptr);
+  session_->ResetAssetState();
+  EXPECT_FALSE(session_->game_data_loaded);
+  EXPECT_TRUE(second->game_data_loaded);
+  EXPECT_EQ(gfx::Arena::Get().gfx_sheets_owner(), &second->game_data);
+  EXPECT_EQ(gfx::Arena::Get().mutable_gfx_sheet(0xFE), display);
 }
 
 }  // namespace
