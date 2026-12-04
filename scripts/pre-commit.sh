@@ -193,5 +193,17 @@ if [[ "$SKIP_UI_LINT" == false ]]; then
   fi
 fi
 
+if command -v python3 >/dev/null 2>&1; then
+  print_header "core naming & C++ hygiene"
+  if [[ "$CHECK_ALL" == true ]]; then
+    python3 scripts/audit_core_naming.py
+    python3 scripts/audit_cpp_hygiene.py
+  else
+    python3 scripts/audit_core_naming.py --staged
+    python3 scripts/audit_cpp_hygiene.py --staged
+  fi
+  print_ok "Core naming & C++ hygiene checks passed"
+fi
+
 print_header "summary"
 print_ok "pre-commit checks passed"

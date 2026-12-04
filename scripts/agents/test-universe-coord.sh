@@ -74,22 +74,33 @@ main() {
   "$UNIVERSE_COORD" task-list --project-key "test:project" --status all --format json > "$tmp_out/list.json"
   "$UNIVERSE_COORD" task-generate-board --project-key "test:project" --out "$tmp_out/board.md" >/dev/null
 
+  local fixture_board="$tmp_out/fixture-board.md"
+  cat > "$fixture_board" <<'BOARD'
+# Coordination Board
+
+### 2026-02-24 ai-infra-architect – Fixture Task One
+- COMPLETE 2026-02-24 (ai-infra-architect): Synthetic board import fixture entry 1.
+
+### 2026-02-24 imgui-frontend-engineer – Fixture Task Two
+- IN_PROGRESS 2026-02-24 (imgui-frontend-engineer): Synthetic board import fixture entry 2.
+BOARD
+
   python3 "$IMPORT_PY" \
-    --board "$ROOT_DIR/docs/internal/agents/coordination-board.md" \
+    --board "$fixture_board" \
     --universe-dir "$tmp_universe" \
     --project-key "test:project" \
     --limit 2 \
     --dry-run > "$tmp_out/import-dry.json"
 
   python3 "$IMPORT_PY" \
-    --board "$ROOT_DIR/docs/internal/agents/coordination-board.md" \
+    --board "$fixture_board" \
     --universe-dir "$tmp_universe" \
     --project-key "test:project" \
     --limit 2 \
     --apply > "$tmp_out/import-apply.json"
 
   "$IMPORT_SH" \
-    --board "$ROOT_DIR/docs/internal/agents/coordination-board.md" \
+    --board "$fixture_board" \
     --universe-dir "$tmp_universe" \
     --project-key "test:project" \
     --limit 1 \
@@ -117,14 +128,14 @@ main() {
   "$COORD_HEARTBEAT" --agent "ai-infra-architect" --id "$helper_recent" --project-key "test:project" --dry-run > "$tmp_out/helper-heartbeat-dry.txt"
 
   "$MIGRATE_SH" \
-    --board "$ROOT_DIR/docs/internal/agents/coordination-board.md" \
+    --board "$fixture_board" \
     --project-key "test:project" \
     --universe-dir "$tmp_universe" \
     --out "$tmp_out/generated.md" \
     --limit 1 > "$tmp_out/migrate-dry.txt"
 
   "$MIGRATE_SH" \
-    --board "$ROOT_DIR/docs/internal/agents/coordination-board.md" \
+    --board "$fixture_board" \
     --project-key "test:project" \
     --universe-dir "$tmp_universe" \
     --out "$tmp_out/generated.md" \

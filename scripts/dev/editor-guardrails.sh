@@ -142,6 +142,22 @@ $legacy_columns")
   fi
 fi
 
+# Zero-Leak Naming Rule & C++ header/Windows portability hygiene.
+if command -v python3 >/dev/null 2>&1; then
+  if [[ -f "$repo_root/scripts/audit_core_naming.py" ]]; then
+    if ! naming_out="$(python3 "$repo_root/scripts/audit_core_naming.py" --diff "$base_ref" "$head_ref" 2>&1)"; then
+      failures+=("Zero-Leak core naming audit failed (scripts/audit_core_naming.py):
+$naming_out")
+    fi
+  fi
+  if [[ -f "$repo_root/scripts/audit_cpp_hygiene.py" ]]; then
+    if ! cpp_hygiene_out="$(python3 "$repo_root/scripts/audit_cpp_hygiene.py" 2>&1)"; then
+      failures+=("C++ header/portability hygiene failed (scripts/audit_cpp_hygiene.py):
+$cpp_hygiene_out")
+    fi
+  fi
+fi
+
 if (( ${#failures[@]} > 0 )); then
   echo "Editor guardrails failed:"
   for msg in "${failures[@]}"; do

@@ -53,3 +53,16 @@ runs:
     - name: Panel admission source audit self-test
       shell: bash
       run: python3 scripts/audit_panel_policies.py --self-test
+    - name: Zero-Leak core naming audit & self-test
+      shell: bash
+      run: |
+        python3 scripts/audit_core_naming.py --self-test
+        python3 scripts/audit_core_naming.py
+    - name: C++ header and Windows portability hygiene & self-test
+      shell: bash
+      run: |
+        python3 scripts/audit_cpp_hygiene.py --self-test
+        python3 scripts/audit_cpp_hygiene.py
+    - name: Agent doc hygiene self-test
+      shell: bash
+      run: python3 scripts/audit_agent_docs.py --self-test

@@ -13,6 +13,7 @@
 #ifdef YAZE_USE_SDL3
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_keycode.h>
 #else
 #include <SDL.h>
 #endif
@@ -70,8 +71,6 @@ constexpr auto kEventControllerDeviceRemoved = SDL_CONTROLLERDEVICEREMOVED;
 // ============================================================================
 
 #ifdef YAZE_USE_SDL3
-#include <SDL3/SDL_keycode.h>
-
 constexpr auto kKeyA = 'a';
 constexpr auto kKeyB = 'b';
 constexpr auto kKeyC = 'c';
