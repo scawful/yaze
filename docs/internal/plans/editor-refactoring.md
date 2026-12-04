@@ -38,7 +38,7 @@ Inspected `bf2945f506a19f29c2c91325305c202fec76ade4` on December 4:
 
 | Slice | Responsibility and consumer | Required proof | State |
 | --- | --- | --- | --- |
-| 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Candidate implemented; verification below. |
+| 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Windows app build and 36 focused tests passed; native macOS acceptance pending. |
 | 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Next; do not mechanically replace the full-loader loops. |
 | 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Planned after activation qualification. |
 | 4. Dependency and teardown ownership | Narrow `EditorDependencies` where concrete consumers justify it; centralize session attachment/detachment and release callbacks before owners disappear. | Switch two sessions repeatedly, close one, quit with materialized editors; no stale callbacks or cross-session state; normal command/shortcut routing remains intact. | Planned; follow existing teardown guards. |
@@ -70,18 +70,55 @@ activation, invalid type bounds, and two independent sessions. Existing
 The synthetic in-memory ROM is only a lifecycle fixture, not game/ROM correctness
 or native interaction proof.
 
+## Full/lazy follow-up findings
+
+`LoadAssets` initializes its selected editor list before the ordinary shared-data
+load, but stages explicit graphics layouts before reset. Assembly is marked
+loaded during initialization and excluded from its load-step list. On-demand
+activation requires shared data before Message initialization and otherwise
+initializes before loading data. `MessageEditor::Initialize` resolves its font
+palette and font graphics, so this difference needs characterization rather than
+assuming all initialization is only window registration.
+
+`LoadAssetsLazy` stages explicit graphics and palette bindings before resetting
+session flags, then defers editor assets. Its dirty-model rejection must remain
+before display retirement. The next slice should start with these cases and
+preserve their failure ordering, then make the common transition path explicit.
+
 ## Verification and remaining work
 
 - Dependency preflight passed after initializing pinned submodules, including
   nested ImPlot. No shared-checkout files were changed.
 - Local build refused by the supported helper: `Mac build refused: swap 13.6 of
   15.0 GiB used`. Do not override host pressure for this cross-platform slice.
-- Use `scripts/remote/mm-test.sh codex/editor-lifecycle-infrastructure --target
-  yaze --filter 'EditorAssetLifecycleTest.*:UnitTest_EditorSet.*:UnitTest_EditorRegistry.*:EditorManagerTest.*'`
-  for application compilation and focused tests. Record its exact commit and
-  result before calling this slice verified.
+- Windows `ci-windows` / `RelWithDebInfo` at implementation commit
+  `b4c8eb8dc880533484341eb902e060c0e39f76a7`: `yaze` and `yaze_test_unit`
+  built; 36 tests passed, zero failures/skips (10 lifecycle, 10 manager,
+  9 registry, 7 editor-set). Command:
+  `scripts/remote/mm-test.sh codex/editor-lifecycle-infrastructure --target yaze --filter 'EditorAssetLifecycleTest.*:UnitTest_EditorSet.*:UnitTest_EditorRegistry.*:EditorManagerTest.*'`.
+  Evidence: `build/remote-mm/codex-editor-lifecycle-infrastructure/` contains
+  `summary.txt`, `build.log`, `test.log`, and `junit.xml`; first remote job
+  `20261204-023645-88270`. A documentation-only successor must refresh the
+  exact-HEAD receipt before push, as required by the existing hook.
+- Pinned clang-format 22.1.5 passed for changed lines in six C++ files;
+  `git diff bf2945f50 HEAD --check` and panel-policy audit passed. Pre-commit
+  checks also passed (including 33 build-helper policy tests).
+- `bash scripts/dev/editor-guardrails.sh bf2945f50 HEAD` failed on existing
+  whole-tree ImGui literal budgets and five obsolete bool `BeginChild` calls.
+  All affected failure-pattern counts in changed files match the base commit;
+  untouched files are identical. This is an outstanding baseline failure,
+  not a passing guardrail or a reason to raise its budgets.
 - Native macOS interaction, clang-tidy with a matching compilation database,
   upstream CI, review, merge, and installed-channel adoption remain separate.
 - The broader infrastructure effort remains active after slice 1. Next executable
   action is qualify this candidate, then characterize full/lazy loader ordering
   and failed explicit-layout reloads before changing slice 2.
+
+## Retained artifacts
+
+Keep the active source/worktree and Windows build cache at
+`C:\Users\starw\src\yw\codex-editor-lifecycle-infrastructure\build\presets\ci-windows`
+for this unmerged candidate and subsequent lifecycle qualification. Keep the
+small local remote-run receipts. No local application build was allocated after
+the pressure refusal, and no app was installed. Review retained build output by
+December 11, 2026; pending review/acceptance protects it from automatic cleanup.
