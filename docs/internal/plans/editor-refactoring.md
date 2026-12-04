@@ -39,7 +39,7 @@ Inspected `bf2945f506a19f29c2c91325305c202fec76ade4` on December 4:
 | Slice | Responsibility and consumer | Required proof | State |
 | --- | --- | --- | --- |
 | 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Windows app build and 36 focused tests passed; native macOS acceptance pending. |
-| 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Candidate: session-owned reload validation, reset, publication, and full-loader ordering. Focused verification pending. |
+| 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Session-owned full/lazy reload verified: Windows app build and 46 focused tests passed. On-demand shared-data decoding and flag encapsulation remain; native acceptance pending. |
 | 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Planned after activation qualification. |
 | 4. Dependency and teardown ownership | Narrow `EditorDependencies` where concrete consumers justify it; centralize session attachment/detachment and release callbacks before owners disappear. | Switch two sessions repeatedly, close one, quit with materialized editors; no stale callbacks or cross-session state; normal command/shortcut routing remains intact. | Planned; follow existing teardown guards. |
 
@@ -61,8 +61,9 @@ The session method accepts a synchronous shared-data loader, never stores it,
 and returns whether successful work advanced initialization/loading. The manager
 keeps its public API and uses that result to restore layout. Shared-data decoding,
 full startup loading, save policy, and ROM mutations retain their existing paths.
-The state arrays stay in their current location for compatibility with full-load
-and reset callers; encapsulating them belongs with slice 2.
+The state arrays stay in their current location for compatibility. Slice 2 moved
+full-load/reset operations to the session; encapsulating remaining direct flag
+accesses is still open.
 
 Ten focused lifecycle tests cover failure/retry, ordering, idempotence, ROM-less
 activation, invalid type bounds, and two independent sessions. Existing
@@ -110,9 +111,9 @@ preserve their failure ordering, then make the common transition path explicit.
   not a passing guardrail or a reason to raise its budgets.
 - Native macOS interaction, clang-tidy with a matching compilation database,
   upstream CI, review, merge, and installed-channel adoption remain separate.
-- The broader infrastructure effort remains active after slice 1. Next executable
-  action is qualify this candidate, then characterize full/lazy loader ordering
-  and failed explicit-layout reloads before changing slice 2.
+- The broader infrastructure effort remains active. Next executable action is
+  narrow the remaining on-demand shared-data loader in EditorManager and audit
+  direct load-flag access before beginning save/open orchestration.
 
 ## Retained artifacts
 
@@ -148,6 +149,22 @@ in both full and lazy mode, including display and palette preservation.
 Seven new `EditorAssetReloadTest` cases characterize full-load order and Assembly,
 explicit staging, lazy deferral, matching expanded-graphics output, failed-load
 retry through activation, missing project bindings, and cross-session display
-isolation. Run them alongside the first slice and the three existing reload
-controls before claiming this candidate verified. Native UI acceptance remains
+isolation. All seven passed alongside the first slice and the three existing reload
+controls at implementation commit `4f49033711a18efda744fc07098b4356cd31d82c`. Native UI acceptance remains
 separate; test ROMs are synthetic fixtures, not campaign/runtime evidence.
+
+### Slice 2 verification
+
+Windows `ci-windows` / `RelWithDebInfo`: `yaze` and `yaze_test_unit` built;
+46 tests passed, zero failures/skips: lifecycle 10, reload 7, manager 10,
+registry 9, editor-set 7, graphics preservation 3. Remote job:
+`20261204-034126-18125`; build 79.8 seconds, test runner 39.8 seconds.
+The XML confirms all seven new cases were selected. The exact-HEAD receipt is
+refreshed after this documentation update before pushing.
+
+Pinned clang-format 22.1.5 passed for changed lines in six C++ files; pre-commit
+and whitespace checks passed. PR #362's initial-head Code Quality job failed
+on the previously recorded whole-tree ImGui budgets and obsolete BeginChild
+calls, confirmed from job `144923696915`. This remains a CI blocker; do not
+raise the budgets or claim the PR is green. Upstream platform tests and native
+macOS acceptance are separate from the focused Windows receipt.
