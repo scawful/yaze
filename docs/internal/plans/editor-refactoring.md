@@ -297,3 +297,39 @@ failures and four platform skips (195 selected). All eight new preflight tests
 ran. Evidence: `build/remote-mm/editor-infra-ci-current/preflight-{summary.txt,junit.xml}`.
 Upstream Code Quality, including guardrails, regression tests and formatting,
 passed at `46ecf6c01d68`; platform and WASM jobs were still running at this update.
+
+
+### WASM startup qualification
+
+The final-head WASM link at `e4eb147eee1a` succeeded, exposing a separate browser
+startup blocker: Chromium rejected function 11314 with "local count too large".
+The downloaded CI artifact has 51,909 locals in that function; its SHA-256 is
+`f75e91fa48eaf6f67e9826169e09ce1022b0698b8fbd4c3bf9480a630a599455`.
+Node's WebAssembly compiler reproduced the same failure immediately.
+
+Using Binaryen 115 (the version expected by the pinned Emscripten 3.1.51),
+`simplify-locals,reorder-locals` reduced the maximum local count to 9,556. The
+pass completed in 113 seconds on the Windows build box with two workers. The
+smoke preset now requests those passes after Asyncify through Emscripten's
+`BINARYEN_EXTRA_PASSES` setting. A coalescing-only experiment was stopped because
+its memory footprint was unsuitable for the CI runner.
+
+The optimized artifact validates and passes both Playwright smoke tests in
+headless Chrome. All 171 debug API assertions passed, with zero failures/skips.
+The test waits for the native control API's ready state (runtime initialization
+alone precedes EditorManager setup). Without a ROM it activates Graphics;
+with a ROM it retains the Dungeon path. The suite now requires zero debug API
+failures, replacing the previous tolerance. CI also validates the bytecode in
+Node before browser installation/startup, preserving direct compiler diagnostics.
+
+This artifact experiment is not a fresh preset build. The next hosted WASM run
+must establish that the configured linker pipeline emits a valid runnable build.
+Evidence: `build/remote-mm/editor-infra-ci-current/wasm-{original.wasm,browser-original.log,browser-fixed.log,simplification.log}`.
+The optimized artifact SHA-256 is
+`e3c8eca210e6baddffda2d3db7f83824aa0e6356c57b90d15ab3627a3f8d86a7`.
+
+At `e4eb147eee1a`, the full Windows stable run passed all 13 CTest entries
+(ten unit shards, integration, discovery and CLI self-test), and built both yaze
+and z3ed. Evidence: `build/remote-mm/editor-infra-final-stable-complete/`.
+GitHub Cloud Bootstrap and Code Quality also passed; hosted native platform jobs
+were still compiling when this update was prepared.

@@ -659,15 +659,23 @@
       return;
     }
 
-    // Test switching to Dungeon
-    await control.switchEditor('Dungeon');
+    // ROM-less smoke runs must exercise an editor that supports an empty
+    // session. Keep the Dungeon path when a ROM fixture is actually loaded.
+    const romStatus = control.getRomStatus();
+    if (!romStatus || romStatus.error || typeof romStatus.loaded !== 'boolean') {
+      TestUtils.assert(false, 'Editor switching has a valid ROM status', { romStatus });
+      return;
+    }
+    const targetEditor = romStatus.loaded ? 'Dungeon' : 'Graphics';
+    const switched = await control.switchEditor(targetEditor);
+    TestUtils.assert(switched && switched.success === true, 'Editor switch succeeds', { switched });
     await new Promise(r => setTimeout(r, 100)); // Small delay for switch
 
     const afterSwitch = control.getCurrentEditor();
-    TestUtils.assert(afterSwitch && afterSwitch.name === 'Dungeon', 'Can switch to Dungeon editor', { currentEditor: afterSwitch });
+    TestUtils.assert(afterSwitch && afterSwitch.name === targetEditor, `Can switch to ${targetEditor} editor`, { currentEditor: afterSwitch });
 
-    // Restore original editor
-    if (originalEditor.name && originalEditor.name !== 'Dungeon') {
+    // Restore an existing editor; a fresh session may have started at None.
+    if (originalEditor.name && originalEditor.name !== 'None' && originalEditor.name !== targetEditor) {
       await control.switchEditor(originalEditor.name);
     }
   }

@@ -5,36 +5,20 @@ const path = require('path');
 const baseUrl = process.env.YAZE_WASM_URL || 'https://yaze.halext.org';
 
 async function waitForWasmReady(page, timeout = 120000) {
+  // Exported JS wrappers exist even when WASM compilation fails, and runtime
+  // initialization precedes EditorManager setup. Wait for the native control
+  // API so tests neither pass after a crash nor race editor initialization.
   await expect
     .poll(
       async () => {
         try {
           return await page.evaluate(() => {
-            if (window.yaze && window.yaze.core) {
-              const core = window.yaze.core;
-              if (core.state && core.state.wasmReady) {
-                return true;
-              }
-              if (core._bootResolved) {
-                return true;
-              }
-              if (
-                core.Module &&
-                (core.Module.calledRun === true ||
-                  typeof core.Module.ccall === 'function' ||
-                  typeof core.Module._Z3edProcessCommand === 'function')
-              ) {
-                return true;
-              }
-            }
-            if (typeof Module !== 'undefined') {
-              return (
-                Module.calledRun === true ||
-                typeof Module.ccall === 'function' ||
-                typeof Module._Z3edProcessCommand === 'function'
-              );
-            }
-            return false;
+            const control = window.yaze && window.yaze.control;
+            return !!(
+              control &&
+              typeof control.isReady === 'function' &&
+              control.isReady()
+            );
           });
         } catch (_) {
           // Page can transiently navigate/reload during COI bootstrap.
@@ -259,8 +243,6 @@ test.describe('yaze wasm smoke', () => {
     expect(totalChecks).toBeGreaterThan(0);
     expect(results.passed).toBeGreaterThan(0);
 
-    // Smoke run tolerates a bounded number of non-critical debug API misses.
-    const allowedFailures = Math.max(10, Math.floor(totalChecks * 0.2));
-    expect(results.failed).toBeLessThanOrEqual(allowedFailures);
+    expect(results.failed).toBe(0);
   });
 });
