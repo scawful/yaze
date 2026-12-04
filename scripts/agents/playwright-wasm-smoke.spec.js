@@ -6,18 +6,19 @@ const baseUrl = process.env.YAZE_WASM_URL || 'https://yaze.halext.org';
 
 async function waitForWasmReady(page, timeout = 120000) {
   // Exported JS wrappers exist even when WASM compilation fails, and runtime
-  // initialization precedes EditorManager setup. Wait for the native control
-  // API so tests neither pass after a crash nor race editor initialization.
+  // initialization precedes EditorManager setup. Under Asyncify, Embind calls
+  // return a Promise while startup async work (e.g. IndexedDB) is unwound, so
+  // require strict boolean `true` rather than truthiness.
   await expect
     .poll(
       async () => {
         try {
           return await page.evaluate(() => {
             const control = window.yaze && window.yaze.control;
-            return !!(
-              control &&
+            return (
+              !!control &&
               typeof control.isReady === 'function' &&
-              control.isReady()
+              control.isReady() === true
             );
           });
         } catch (_) {
@@ -217,7 +218,11 @@ test.describe('yaze wasm smoke', () => {
             total: testResults?.total ?? 0,
             failures: (testResults?.results || [])
               .filter((result) => result.status === 'FAIL')
-              .map((result) => result.name),
+              .map((result) =>
+                result.details !== undefined
+                  ? `${result.name} (${JSON.stringify(result.details)})`
+                  : result.name
+              ),
             error: null
           };
         } catch (e) {
