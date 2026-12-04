@@ -70,6 +70,12 @@ EM_JS(void, SetupYazeControlApi, (), {
     },
     
     getAvailableEditors: function() {
+      if (Module.ccall && Module._GetAvailableEditorsFromWeb) {
+        try {
+          return JSON.parse(Module.ccall('GetAvailableEditorsFromWeb', 'string', [], []));
+        }
+        catch(e) { return {error: e.message}; }
+      }
       if (Module.controlGetAvailableEditors) {
         try { return JSON.parse(Module.controlGetAvailableEditors()); }
         catch(e) { return {error: e.message}; }
@@ -106,6 +112,12 @@ EM_JS(void, SetupYazeControlApi, (), {
     togglePanel: function(cardId) { return this.toggleWindow(cardId); },
 
     getVisibleWindows: function() {
+      if (Module.ccall && Module._GetVisibleWindowsFromWeb) {
+        try {
+          return JSON.parse(Module.ccall('GetVisibleWindowsFromWeb', 'string', [], []));
+        }
+        catch(e) { return {error: e.message}; }
+      }
       if (Module.controlGetVisibleWindows) {
         try { return JSON.parse(Module.controlGetVisibleWindows()); }
         catch(e) { return {error: e.message}; }
@@ -253,6 +265,12 @@ EM_JS(void, SetupYazeControlApi, (), {
     
     // ROM control
     getRomStatus: function() {
+      if (Module.ccall && Module._GetRomStatusFromWeb) {
+        try {
+          return JSON.parse(Module.ccall('GetRomStatusFromWeb', 'string', [], []));
+        }
+        catch(e) { return {error: e.message}; }
+      }
       if (Module.controlGetRomStatus) {
         try { return JSON.parse(Module.controlGetRomStatus()); }
         catch(e) { return {error: e.message}; }
@@ -287,7 +305,10 @@ EM_JS(void, SetupYazeControlApi, (), {
     
     // Utility
     isReady: function() {
-      return Module.controlIsReady ? Module.controlIsReady() : false;
+      if (Module.ccall && Module._IsControlReadyFromWeb) {
+        return Boolean(Module.ccall('IsControlReadyFromWeb', 'number', [], []));
+      }
+      return Module.controlIsReady ? Module.controlIsReady() === true : false;
     },
 
     // Platform info - returns detected platform and keyboard modifier names
@@ -302,7 +323,8 @@ EM_JS(void, SetupYazeControlApi, (), {
     waitUntilReady: function() {
       return new Promise(function(resolve) {
         var check = function() {
-          if (Module.controlIsReady && Module.controlIsReady()) {
+          if (window.yaze && window.yaze.control &&
+              window.yaze.control.isReady() === true) {
             resolve(true);
           } else {
             setTimeout(check, 100);
@@ -2458,6 +2480,28 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* SaveRomFromWeb() {
 
 // Read-only queries can run while the main loop is suspended. Unlike the
 // Asyncify embind adapter, ccall preserves the query's own synchronous result.
+extern "C" EMSCRIPTEN_KEEPALIVE int IsControlReadyFromWeb() {
+  return yaze::app::platform::WasmControlApi::IsReady() ? 1 : 0;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE const char* GetAvailableEditorsFromWeb() {
+  static std::string result;
+  result = yaze::app::platform::WasmControlApi::GetAvailableEditors();
+  return result.c_str();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE const char* GetVisibleWindowsFromWeb() {
+  static std::string result;
+  result = yaze::app::platform::WasmControlApi::GetVisibleWindows();
+  return result.c_str();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE const char* GetRomStatusFromWeb() {
+  static std::string result;
+  result = yaze::app::platform::WasmControlApi::GetRomStatus();
+  return result.c_str();
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE const char* GetAvailablePanelsFromWeb() {
   static std::string result;
   result = yaze::app::platform::WasmControlApi::GetAvailablePanels();
