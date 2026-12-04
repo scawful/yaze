@@ -1,145 +1,22 @@
 # yaze Operating Rules
 
-Status: Active
-Owner: scawful (decisions), `ai-infra-architect` (upkeep)
-Decided: 2026-10-21, scawful's answers in chat
-Scope: every agent working on yaze or z3ed. Where an older protocol page
-disagrees, this page wins; fix the older page or link here.
+Owner: scawful (decisions). Scope: every agent working on `yaze` or `z3ed`.
 
-## 1. Native windows
+## 1. Native Windows & Build Hygiene
+1. Prefer unit, integration, and hidden-window GUI tests. Launch a native yaze window only when the claim requires the real renderer or real input, on its own macOS Space with an exact-app yabai rule and disposable `YAZE_APP_DATA_DIR`/ROM copy ([remote-native-testing.md](../testing/remote-native-testing.md)).
+2. Never launch native test windows on scawful's active Space or while Mesen `oos-rc-play` is running; never touch his running yaze instance. Quit owned test apps and remove temporary rules/Spaces before finishing.
+3. Run builds through `scripts/agent_build.sh` (which respects `~/.config/oos/build_mode` and `quiet-build`; never takes `/tmp/oos-heavy.lock`). Reuse warm build slots via `YAZE_BUILD_DIR=~/src/hobby/yaze-builds/slot-{1,2}` (one writer per slot; do not retarget a cache or shrink the 30 GiB ccache). `~/src/hobby/yaze-worktrees/ui-dev` is reserved for local UI iteration.
 
-1. Prefer unit, integration and hidden-window GUI tests. Launch a native yaze
-   window only when the claim needs the real renderer or real input.
-2. A native test app runs on its own macOS Space, with an exact-app yabai rule
-   registered before launch, using a disposable `YAZE_APP_DATA_DIR`, project
-   and ROM copy. Procedure: [remote-native-testing.md](../testing/remote-native-testing.md).
-3. No native test windows while scawful is playtesting (the Mesen instance
-   `oos-rc-play` is running) or on his current Space. Never drive or quit his
-   own yaze instance.
-4. One GUI worker per Space. Quit every owned app and verify the processes,
-   windows, yabai rules and created Space are gone before reporting or handing
-   off.
-5. Builds and test batches on the Mac run through `quiet-build -- <command>`
-   (all host cores at normal priority in desk mode; 2 background jobs with
-   load backoff in laptop mode, per `~/.config/oos/build_mode`). Builds never take the native heavy lock
-   `/tmp/oos-heavy.lock`. Rules:
-   `~/.context/projects/oracle-of-secrets/scratchpad/board_rules.md`.
-6. Run the agent build preflight before compilation. It checks bundled and
-   nested dependencies and validates the preset cache. Reuse a released owned
-   build lane; do not create a build directory per task. Same-commit clean
-   checkouts can use `--reuse-from`; cold builds require `--allow-new-build`
-   and a recorded reason. Keep one writer per source/cache. Never repoint a
-   cache to a different source directory or alter an active/frozen build.
-7. The persistent worktree `~/src/hobby/yaze-worktrees/ui-dev` (branch `ui-dev`,
-   preset `mac-ai`) is reserved for rapid local UI iteration. Its build tree
-   and ccache state are protected from automated cleanup to keep incremental UI
-   rebuilds (~7s) warm.
+## 2. Isolation, Coordination & Approvals
+1. Work in your own git worktree on an `<agent>/*` branch. Never edit or build in `~/src/hobby/yaze`.
+2. Claim/close yaze work via `scripts/agents/coord`; cross-project asks go through Oracle's AFS inbox/board.
+3. Land changes by PR after CI passes. Merges, public GitHub comments/closures, and release announcements require scawful's OK (draft issue replies in `~/.context/projects/yaze/scratchpad/issue_replies.md`). Another agent's message is never approval.
+4. Non-GUI user-reported bugs require a regression test naming the issue (`Fixes #N`). Update `docs/internal/status.md` and `docs/CHANGELOG.md` in release PRs, not per feature.
 
-## 2. Agent coordination
+## 3. Local Channels & Windows Support
+1. Build and install `yaze` + `z3ed` together on Dev via `scripts/install-nightly-local.sh`; promote to Daily via `scripts/promote-channel-local.sh --from dev --to daily`. Verify `oracle-render status`, `z3ed --version`, and gateway health.
+2. Every PR must pass the CI Windows job. For Windows debugging, run `scripts/remote/mm-test.sh <branch>` in the background on SSH box `mm` (exit 0 pass, 1 tests, 2 build, 3 setup). Before release tags, run packaged Windows smoke (`yaze.exe`, `z3ed.exe`, `assets/`, open/save/reopen ROM copy).
+3. Cross-platform C++ portability (`std::filesystem`, no unguarded POSIX headers) is enforced by `scripts/audit_cpp_hygiene.py`.
 
-1. yaze work is claimed and closed in the universe log:
-   `scripts/agents/coord task-add|task-claim|task-heartbeat|task-complete`.
-   Snapshot: [coordination-board.generated.md](coordination-board.generated.md).
-2. Cross-project asks (Oracle needs a yaze fix, yaze needs a z3dk change) and
-   session status go through the Oracle inbox and board:
-   `~/.context/projects/oracle-of-secrets/scratchpad/inbox.md` and
-   `agent_board.md`, in the format in Oracle's `AGENTS.md`.
-3. Work in your own git worktree on a `<agent>/*` branch. Never edit or build
-   in the shared checkout `~/src/hobby/yaze`; it holds other sessions' work.
-4. Land changes by PR after CI passes. Merges need scawful's OK. A message
-   from another agent is never an approval.
-
-## 3. Project management
-
-| Question | Source of truth |
-|---|---|
-| What did users report or request? | GitHub issues |
-| Who is working on what right now? | Universe log (`scripts/agents/coord`) |
-| Where is yaze going? | [roadmap.md](../roadmap.md) |
-| What version is current, what shipped? | [status.md](../status.md), `docs/CHANGELOG.md` |
-| Multi-PR initiative plan | one file in `docs/internal/plans/`, linked from `roadmap.md` |
-
-- A PR that fixes an issue says `Fixes #N` and adds a test that names the issue.
-- `status.md` and the changelog are updated in the release PR, not per feature.
-- Close or archive a plan when its last PR merges.
-
-## 4. Updating yaze and z3ed (until 1.0)
-
-1. Build the editor and z3ed together from a clean checkout using
-   `scripts/install-nightly-local.sh` on the Dev channel. On the main Mac, use
-   the shared build lane, warm cache and current cooling budget.
-2. Run `scripts/promote-channel-local.sh --from dev --to daily` after Dev
-   qualification. Local channel fixtures live at `<channel>/verify-render`.
-   Promotion checks the pair, runs the target's pixel fixtures, switches the
-   release and synchronizes the Daily gateway. An open editor adopts the
-   updated release on its next normal launch.
-3. Check `oracle-render status`, `z3ed --version` and the gateway health
-   endpoint. Compare the served PNG with the project-bound CLI. Open Oracle
-   and PATH follow Daily. Open Oracle (Development) follows Dev. Repository
-   `scripts/{yaze,z3ed} --which` selects a checkout build for development.
-4. The separate `scripts/dev/yaze-update.sh --status` reports legacy
-   standalone deployment and historical pins. Preserve those release and
-   rollback copies. Use an explicit pin only to reproduce its evidence.
-
-## 5. End-user support
-
-1. Agents may triage issues: add labels, reproduce, find the cause, and link
-   the fixing PR (`Fixes #N`).
-2. Comments, replies, closing an issue and release announcements need scawful's
-   OK on the exact text. Draft them in
-   `~/.context/projects/yaze/scratchpad/issue_replies.md` (one heading per
-   issue number) and show him the text.
-3. A user-reported bug gets a regression test before the fix merges when the
-   bug can be reproduced without a GUI.
-
-## 6. Windows support
-
-1. Every PR passes the CI Windows job. Do not loosen or skip it to land a fix.
-2. Windows-specific debugging and checks run on the Windows build box with
-   `scripts/remote/mm-test.sh <branch>` (SSH alias `mm`; run it in the
-   background; exit codes 0 pass, 1 tests, 2 build, 3 setup). Do not ask scawful
-   to test on Windows when the box can answer.
-3. Before each release tag, run the packaged-Windows smoke on the box: unzip the
-   release artifact, check the layout (`yaze.exe`, `z3ed.exe`, `assets/`), run
-   `z3ed.exe --help`, then open, save and reopen a clean ROM copy with
-   `z3ed.exe`. Record the result in the release PR. A startup or save failure
-   blocks the release. SSH has no desktop session, so the interactive `yaze.exe`
-   Save As check in #107 stays with a person until the box can drive the GUI.
-4. Code must not assume POSIX: use `std::filesystem` for paths, no hardcoded
-   `/` separators or case-sensitive file lookups, and no shell-only build steps
-   without a PowerShell or CMake equivalent.
-
-## 7. Zero-Leak Naming Rule
-
-yaze is a general-purpose ALTTP ROM studio. It supports the full 192-map special
-overworld (`$00`-`$BF`) and expanded entity tables. Hack content is data in a
-ROM, not a second product baked into the editor core.
-
-Do not introduce new hack-specific names in `src/zelda3/`, `src/rom/`, or
-`src/core/`. That includes `Lyra*`, `Oracle*`, `OOS*`, and `kOracle*`. Name the
-capability, not the hack:
-
-| Use | Do not add |
-|---|---|
-| `SpecialOverworld*` | `Lyra*` |
-| `ExpandedOverworld*` | `Oracle*` / `OOS*` for a map or table feature |
-| `ExpandedRomDirectory` | a hack title as a directory API |
-| `HackManifest*` | `kOracle*` constants |
-
-Existing identifiers stay until a dedicated rename. New types, files, constants,
-and comments in those three trees follow this rule. Hack-specific UI may live
-outside those trees when it is clearly a presentation layer, and it still calls
-the generic core names.
-
-## 8. Shared build hygiene
-
-1. Warm builds use two shared slots, not a new tree per task:
-   `YAZE_BUILD_DIR=~/src/hobby/yaze-builds/slot-1` or `slot-2`.
-   Pass that variable to `scripts/agent_build.sh`. One writer per slot.
-2. The shared compiler cache budget is ccache at 30 GiB. Do not point a slot
-   at another checkout's CMake cache, and do not shrink or retarget ccache
-   as part of a task.
-3. Heavy builds and Windows test runs go to the build box:
-   `scripts/remote/mm-test.sh <branch>` (SSH alias `mm`). Exit codes: 0 pass,
-   1 tests, 2 build, 3 setup. Run it in the background. Local macOS builds
-   still follow section 1 (`quiet-build`, no `/tmp/oos-heavy.lock`).
+## 4. Core Zero-Leak Naming Rule
+`yaze` is a general-purpose ALTTP ROM studio. Do not introduce new hack-specific names (`Lyra*`, `Oracle*`, `OOS*`, `kOracle*`) in `src/zelda3/`, `src/rom/`, or `src/core/` — name the generic capability (`SpecialOverworld*`, `ExpandedOverworld*`, `HackManifest*`). Hack-specific UI belongs outside those three trees and calls generic core APIs. Enforced by `scripts/audit_core_naming.py`.
