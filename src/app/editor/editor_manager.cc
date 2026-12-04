@@ -2438,10 +2438,8 @@ void EditorManager::RestoreEditorLayoutAfterAssets(RomSession* session,
     return;
   }
 
-  const size_t index = EditorTypeIndex(type);
   if (!EditorRegistry::IsPanelBasedEditor(type) ||
-      index >= session->editor_initialized.size() ||
-      !session->editor_initialized[index] ||
+      !session->GetEditorAssetState(type).initialized ||
       window_manager_.GetActiveSessionId() != session->session_id()) {
     return;
   }
@@ -2666,56 +2664,24 @@ absl::Status EditorManager::EnsureGameDataLoaded() {
   if (!session) {
     return absl::FailedPreconditionError("No active session");
   }
-  if (session->game_data_loaded) {
+  if (session->IsGameDataLoaded()) {
     return absl::OkStatus();
   }
-  if (!session->rom.is_loaded()) {
-    return absl::FailedPreconditionError("ROM not loaded");
-  }
-
-  zelda3::LoadOptions graphics_options;
-  ASSIGN_OR_RETURN(graphics_options.overworld_palette_layout,
-                   session->ResolveOverworldPaletteLayout());
-  if (session->project_context &&
-      (session->project_context->hack_manifest.graphics_sheet_layout()
-           .pointer_layout ||
-       core::GfxSheetSource::Selected(*session->project_context))) {
-    auto gfx_sheet_layout =
-        core::ResolveGfxSheetLayout(session->rom, *session->project_context);
-    if (!gfx_sheet_layout.ok()) {
-      if (IsRomIdentityMismatch()) {
-        // Default stays refuse; name where the user can adopt the new hash.
-        return absl::Status(
-            gfx_sheet_layout.status().code(),
-            absl::StrFormat(
-                "%s. To accept this ROM, use Adopt Current ROM Hash in ROM "
-                "Information, or Use Current ROM Hash in Settings > Project "
-                "> ROM Identity.",
-                gfx_sheet_layout.status().message()));
-      }
-      return gfx_sheet_layout.status();
+  bool graphics_layout_failed = false;
+  const auto status = session->EnsureGameDataLoaded(&graphics_layout_failed);
+  if (!status.ok()) {
+    if (graphics_layout_failed && IsRomIdentityMismatch()) {
+      return absl::Status(
+          status.code(),
+          absl::StrFormat(
+              "%s. To accept this ROM, use Adopt Current ROM Hash in ROM "
+              "Information, or Use Current ROM Hash in Settings > Project "
+              "> ROM Identity.",
+              status.message()));
     }
-    graphics_options.gfx_sheet_layout = *std::move(gfx_sheet_layout);
-    if (core::GfxSheetSource::Selected(*session->project_context)) {
-      ASSIGN_OR_RETURN(graphics_options.gfx_sheet_source,
-                       core::GfxSheetSource::Load(*session->project_context));
-    }
-    if (!graphics_options.gfx_sheet_layout->explicit_layout)
-      graphics_options.gfx_sheet_layout
-          .reset();  // Keep legacy ROM decoding semantics.
-    graphics_options.expand_rom = false;
+    return status;
   }
-  RETURN_IF_ERROR(
-      zelda3::LoadGameData(session->rom, session->game_data, graphics_options));
-  session->ReloadGraphicsDisplay();
-
-  auto* game_data = &session->game_data;
-  auto* editor_set = &session->editors;
-  editor_set->SetGameData(game_data);
-  gfx::PaletteManager::Get().Initialize(game_data);
-
-  ContentRegistry::Context::SetGameData(game_data);
-  session->game_data_loaded = true;
+  ContentRegistry::Context::SetGameData(&session->game_data);
 
   return absl::OkStatus();
 }
@@ -2882,7 +2848,7 @@ absl::Status EditorManager::LoadAssetsLazy(uint64_t passed_handle) {
     return absl::FailedPreconditionError("No active ROM session");
   }
   RETURN_IF_ERROR(current_session->ReloadEditorAssets(AssetLoadMode::kLazy));
-  if (current_session->game_data_loaded) {
+  if (current_session->IsGameDataLoaded()) {
     ContentRegistry::Context::SetGameData(&current_session->game_data);
   }
 

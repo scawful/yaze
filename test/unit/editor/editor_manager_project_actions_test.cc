@@ -50,6 +50,7 @@
 #include "project_management_panel_test_peer.h"
 #include "rom/rom.h"
 #include "test_utils.h"
+#include "test_utils/rom_session_test_peer.h"
 #include "testing.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/file_util.h"
@@ -372,9 +373,9 @@ TEST(EditorManagerProjectActionsTest,
   // session ready so this test reaches the manager's real failure propagation.
   auto* session = manager->session_coordinator()->GetActiveRomSession();
   ASSERT_NE(session, nullptr);
-  session->game_data_loaded = true;
-  session->editor_initialized[EditorTypeIndex(EditorType::kOverworld)] = true;
-  session->editor_assets_loaded[EditorTypeIndex(EditorType::kOverworld)] = true;
+  RomSessionTestPeer::SetGameDataLoaded(*session, true);
+  RomSessionTestPeer::SetEditorState(*session, EditorType::kOverworld,
+                                     {true, true});
 
   for (bool dirty : {false, true}) {
     SCOPED_TRACE(dirty);

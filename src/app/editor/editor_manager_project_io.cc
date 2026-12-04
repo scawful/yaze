@@ -2462,7 +2462,7 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
   // their Undo histories. Rebuilding the old ROM on failure cannot recover
   // model-only edits. Keep this preflight CPU-only and leave lazy, unloaded
   // sessions lazy; editor-specific refresh failures still use rollback below.
-  if (session->game_data_loaded || asset_load_mode_ != AssetLoadMode::kLazy ||
+  if (session->IsGameDataLoaded() || asset_load_mode_ != AssetLoadMode::kLazy ||
       replacement_layout || replacement_source) {
     zelda3::GameData replacement_data;
     zelda3::LoadOptions options;
@@ -2490,69 +2490,35 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
 
   Rom previous_rom = session->rom;
   const std::string previous_filepath = session->filepath;
-  const bool game_data_was_loaded = session->game_data_loaded;
+  const bool game_data_was_loaded = session->IsGameDataLoaded();
   auto* dungeon_editor = static_cast<DungeonEditorV2*>(
       session->editors.GetExistingEditor(EditorType::kDungeon));
-  const size_t dungeon_index = EditorTypeIndex(EditorType::kDungeon);
-  const bool dungeon_was_initialized =
-      session->editor_initialized[dungeon_index];
-  const bool dungeon_assets_were_loaded =
-      session->editor_assets_loaded[dungeon_index];
+  const auto dungeon_state = session->GetEditorAssetState(EditorType::kDungeon);
   auto* screen_editor = static_cast<ScreenEditor*>(
       session->editors.GetExistingEditor(EditorType::kScreen));
-  const size_t screen_index = EditorTypeIndex(EditorType::kScreen);
-  const bool screen_was_initialized = session->editor_initialized[screen_index];
-  const bool screen_assets_were_loaded =
-      session->editor_assets_loaded[screen_index];
+  const auto screen_state = session->GetEditorAssetState(EditorType::kScreen);
   auto* graphics_editor = static_cast<GraphicsEditor*>(
       session->editors.GetExistingEditor(EditorType::kGraphics));
-  const size_t graphics_index = EditorTypeIndex(EditorType::kGraphics);
-  const bool graphics_was_initialized =
-      session->editor_initialized[graphics_index];
-  const bool graphics_assets_were_loaded =
-      session->editor_assets_loaded[graphics_index];
+  const auto graphics_state =
+      session->GetEditorAssetState(EditorType::kGraphics);
   auto* sprite_editor = static_cast<SpriteEditor*>(
       session->editors.GetExistingEditor(EditorType::kSprite));
-  const size_t sprite_index = EditorTypeIndex(EditorType::kSprite);
-  const bool sprite_was_initialized = session->editor_initialized[sprite_index];
-  const bool sprite_assets_were_loaded =
-      session->editor_assets_loaded[sprite_index];
+  const auto sprite_state = session->GetEditorAssetState(EditorType::kSprite);
   auto restore_dungeon_asset_state = [&]() {
-    if (dungeon_editor) {
-      session->editor_initialized[dungeon_index] =
-          session->editor_initialized[dungeon_index] || dungeon_was_initialized;
-      session->editor_assets_loaded[dungeon_index] =
-          session->editor_assets_loaded[dungeon_index] ||
-          dungeon_assets_were_loaded;
-    }
+    session->RestoreRefreshedEditorAssetState(EditorType::kDungeon,
+                                              dungeon_state);
   };
   auto restore_screen_asset_state = [&]() {
-    if (screen_editor) {
-      session->editor_initialized[screen_index] =
-          session->editor_initialized[screen_index] || screen_was_initialized;
-      session->editor_assets_loaded[screen_index] =
-          session->editor_assets_loaded[screen_index] ||
-          screen_assets_were_loaded;
-    }
+    session->RestoreRefreshedEditorAssetState(EditorType::kScreen,
+                                              screen_state);
   };
   auto restore_graphics_asset_state = [&]() {
-    if (graphics_editor) {
-      session->editor_initialized[graphics_index] =
-          session->editor_initialized[graphics_index] ||
-          graphics_was_initialized;
-      session->editor_assets_loaded[graphics_index] =
-          session->editor_assets_loaded[graphics_index] ||
-          graphics_assets_were_loaded;
-    }
+    session->RestoreRefreshedEditorAssetState(EditorType::kGraphics,
+                                              graphics_state);
   };
   auto restore_sprite_asset_state = [&]() {
-    if (sprite_editor) {
-      session->editor_initialized[sprite_index] =
-          session->editor_initialized[sprite_index] || sprite_was_initialized;
-      session->editor_assets_loaded[sprite_index] =
-          session->editor_assets_loaded[sprite_index] ||
-          sprite_assets_were_loaded;
-    }
+    session->RestoreRefreshedEditorAssetState(EditorType::kSprite,
+                                              sprite_state);
   };
 
   session->editors.InvalidateScreenRomBackedState();
@@ -2578,22 +2544,23 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
   HandleSessionRomLoaded(GetCurrentSessionIndex(), &session->rom);
   // Retain the prior baseline until the replacement and its assets succeed.
   auto load_status = LoadAssetsForMode();
-  if (load_status.ok() && game_data_was_loaded && !session->game_data_loaded) {
+  if (load_status.ok() && game_data_was_loaded &&
+      !session->IsGameDataLoaded()) {
     load_status = EnsureGameDataLoaded();
   }
-  if (load_status.ok() && screen_editor && screen_assets_were_loaded) {
+  if (load_status.ok() && screen_editor && screen_state.loaded) {
     load_status = screen_editor->RefreshRomBackedState();
   }
   if (load_status.ok()) {
     restore_screen_asset_state();
   }
-  if (load_status.ok() && graphics_editor && graphics_assets_were_loaded) {
+  if (load_status.ok() && graphics_editor && graphics_state.loaded) {
     load_status = graphics_editor->RefreshRomBackedState();
   }
   if (load_status.ok()) {
     restore_graphics_asset_state();
   }
-  if (load_status.ok() && sprite_editor && sprite_assets_were_loaded) {
+  if (load_status.ok() && sprite_editor && sprite_state.loaded) {
     load_status = sprite_editor->RefreshRomBackedState();
   }
   if (load_status.ok()) {
@@ -2627,13 +2594,13 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     HandleSessionRomLoaded(GetCurrentSessionIndex(), &session->rom);
     RestoreCurrentRomIdentity();
     auto rollback_status = LoadAssetsForMode();
-    if (game_data_was_loaded && !session->game_data_loaded) {
+    if (game_data_was_loaded && !session->IsGameDataLoaded()) {
       auto game_data_status = EnsureGameDataLoaded();
       if (rollback_status.ok()) {
         rollback_status = game_data_status;
       }
     }
-    if (screen_editor && screen_assets_were_loaded) {
+    if (screen_editor && screen_state.loaded) {
       auto screen_status = screen_editor->RefreshRomBackedState();
       if (screen_status.ok()) {
         restore_screen_asset_state();
@@ -2644,7 +2611,7 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     } else {
       restore_screen_asset_state();
     }
-    if (graphics_editor && graphics_assets_were_loaded) {
+    if (graphics_editor && graphics_state.loaded) {
       auto graphics_status = graphics_editor->RefreshRomBackedState();
       if (graphics_status.ok()) {
         restore_graphics_asset_state();
@@ -2655,7 +2622,7 @@ absl::Status EditorManager::ReplaceActiveSessionRom(
     } else {
       restore_graphics_asset_state();
     }
-    if (sprite_editor && sprite_assets_were_loaded) {
+    if (sprite_editor && sprite_state.loaded) {
       auto sprite_status = sprite_editor->RefreshRomBackedState();
       if (sprite_status.ok()) {
         restore_sprite_asset_state();

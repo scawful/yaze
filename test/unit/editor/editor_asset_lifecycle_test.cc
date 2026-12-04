@@ -1,4 +1,5 @@
 #include "app/editor/session_types.h"
+#include "test_utils/rom_session_test_peer.h"
 
 #include <functional>
 #include <memory>
@@ -70,12 +71,12 @@ class EditorAssetLifecycleTest : public ::testing::Test {
   absl::StatusOr<bool> Ensure(EditorType type) {
     return session_->EnsureEditorAssetsLoaded(type, [this]() {
       // Match the shared loader's cached-data behavior.
-      if (session_->game_data_loaded) {
+      if (session_->IsGameDataLoaded()) {
         return absl::OkStatus();
       }
       calls_.push_back("game_data");
       if (data_status_.ok()) {
-        session_->game_data_loaded = true;
+        RomSessionTestPeer::SetGameDataLoaded(*session_, true);
       }
       return data_status_;
     });
@@ -119,7 +120,7 @@ TEST_F(EditorAssetLifecycleTest, RomlessEditorsInitializeWithoutLoadingAssets) {
     ASSERT_TRUE(result.ok()) << result.status();
     EXPECT_TRUE(*result);
     EXPECT_EQ(calls_, (std::vector<std::string>{"initialize"}));
-    EXPECT_FALSE(session_->editor_assets_loaded[EditorTypeIndex(type)]);
+    EXPECT_FALSE(session_->GetEditorAssetState(type).loaded);
     result = Ensure(type);
     ASSERT_TRUE(result.ok()) << result.status();
     EXPECT_FALSE(*result);
@@ -153,8 +154,7 @@ TEST_F(EditorAssetLifecycleTest, MessageDataFailureDoesNotInitializeEditor) {
   auto result = Ensure(EditorType::kMessage);
   EXPECT_EQ(result.status(), data_status_);
   EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kMessage), nullptr);
-  EXPECT_FALSE(
-      session_->editor_initialized[EditorTypeIndex(EditorType::kMessage)]);
+  EXPECT_FALSE(session_->GetEditorAssetState(EditorType::kMessage).initialized);
   calls_.clear();
   data_status_ = absl::OkStatus();
   result = Ensure(EditorType::kMessage);
@@ -170,10 +170,8 @@ TEST_F(EditorAssetLifecycleTest,
   data_status_ = absl::DataLossError("shared data failure");
   auto result = Ensure(EditorType::kGraphics);
   EXPECT_EQ(result.status(), data_status_);
-  EXPECT_TRUE(
-      session_->editor_initialized[EditorTypeIndex(EditorType::kGraphics)]);
-  EXPECT_FALSE(
-      session_->editor_assets_loaded[EditorTypeIndex(EditorType::kGraphics)]);
+  EXPECT_TRUE(session_->GetEditorAssetState(EditorType::kGraphics).initialized);
+  EXPECT_FALSE(session_->GetEditorAssetState(EditorType::kGraphics).loaded);
   calls_.clear();
   data_status_ = absl::OkStatus();
   result = Ensure(EditorType::kGraphics);
@@ -187,10 +185,8 @@ TEST_F(EditorAssetLifecycleTest, EditorLoadFailureRemainsRetryable) {
   load_status_ = absl::DataLossError("editor asset failure");
   auto result = Ensure(EditorType::kGraphics);
   EXPECT_EQ(result.status(), load_status_);
-  EXPECT_TRUE(
-      session_->editor_initialized[EditorTypeIndex(EditorType::kGraphics)]);
-  EXPECT_FALSE(
-      session_->editor_assets_loaded[EditorTypeIndex(EditorType::kGraphics)]);
+  EXPECT_TRUE(session_->GetEditorAssetState(EditorType::kGraphics).initialized);
+  EXPECT_FALSE(session_->GetEditorAssetState(EditorType::kGraphics).loaded);
   calls_.clear();
   load_status_ = absl::OkStatus();
   result = Ensure(EditorType::kGraphics);
@@ -236,7 +232,7 @@ class EditorAssetReloadTest : public EditorAssetLifecycleTest {
               order_.push_back(EditorRegistry::GetEditorCategory(type) +
                                (loading ? ":load" : ":initialize"));
               if (loading) {
-                EXPECT_TRUE(session_->game_data_loaded);
+                EXPECT_TRUE(session_->IsGameDataLoaded());
               } else {
                 initialized_with_graphics_.push_back(
                     !session_->game_data.graphics_buffer.empty());
@@ -276,11 +272,10 @@ TEST_F(EditorAssetReloadTest, FullLoadKeepsTwoPassOrderAndAssemblySpecialCase) {
                         "Assembly:initialize", "Dungeon:initialize",
                         "Dungeon:load", "Graphics:load", "Message:load"}));
   EXPECT_EQ(initialized_with_graphics_, (std::vector<bool>(4, false)));
-  EXPECT_TRUE(
-      session_->editor_assets_loaded[EditorTypeIndex(EditorType::kAssembly)]);
+  EXPECT_TRUE(session_->GetEditorAssetState(EditorType::kAssembly).loaded);
   EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kPlanning),
             nullptr);
-  EXPECT_TRUE(session_->game_data_loaded);
+  EXPECT_TRUE(session_->IsGameDataLoaded());
 }
 
 TEST_F(EditorAssetReloadTest,
@@ -302,20 +297,17 @@ TEST_F(EditorAssetReloadTest,
 
 TEST_F(EditorAssetReloadTest, LegacyLazyLoadResetsProgressAndDefersAllEditors) {
   ASSERT_NO_FATAL_FAILURE(LoadFixture(false));
-  session_->editor_initialized.fill(true);
-  session_->editor_assets_loaded.fill(true);
-  session_->game_data_loaded = true;
+  RomSessionTestPeer::SetAllEditorStates(*session_, {true, true});
+  RomSessionTestPeer::SetGameDataLoaded(*session_, true);
   const auto before = session_->rom.vector();
   const auto status = session_->ReloadEditorAssets(AssetLoadMode::kLazy,
                                                    {EditorType::kGraphics});
   ASSERT_TRUE(status.ok()) << status;
   EXPECT_TRUE(order_.empty());
-  EXPECT_FALSE(session_->game_data_loaded);
+  EXPECT_FALSE(session_->IsGameDataLoaded());
   EXPECT_TRUE(session_->game_data.graphics_buffer.empty());
-  EXPECT_EQ(session_->editor_initialized,
-            (std::array<bool, kEditorTypeCount>{}));
-  EXPECT_EQ(session_->editor_assets_loaded,
-            (std::array<bool, kEditorTypeCount>{}));
+  EXPECT_EQ(RomSessionTestPeer::EditorStates(*session_),
+            (std::array<EditorAssetState, kEditorTypeCount>{}));
   EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kGraphics),
             nullptr);
   EXPECT_EQ(session_->rom.vector(), before);
@@ -328,7 +320,7 @@ TEST_F(EditorAssetReloadTest,
   const auto pixels = session_->game_data.graphics_buffer;
   const auto diagnostics = session_->game_data.diagnostics.ToJson();
   ASSERT_TRUE(session_->ReloadEditorAssets(AssetLoadMode::kLazy).ok());
-  EXPECT_TRUE(session_->game_data_loaded);
+  EXPECT_TRUE(session_->IsGameDataLoaded());
   EXPECT_TRUE(order_.empty());
   EXPECT_EQ(session_->game_data.graphics_buffer, pixels);
   EXPECT_EQ(session_->game_data.diagnostics.ToJson(), diagnostics);
@@ -337,7 +329,7 @@ TEST_F(EditorAssetReloadTest,
 
   const auto activated =
       session_->EnsureEditorAssetsLoaded(EditorType::kGraphics, [this]() {
-        EXPECT_TRUE(session_->game_data_loaded);
+        EXPECT_TRUE(session_->IsGameDataLoaded());
         return absl::OkStatus();
       });
   ASSERT_TRUE(activated.ok()) << activated.status();
@@ -353,11 +345,9 @@ TEST_F(EditorAssetReloadTest, FailedFullEditorLoadCanRetryThroughActivation) {
   const auto failed = session_->ReloadEditorAssets(AssetLoadMode::kFull,
                                                    {EditorType::kGraphics});
   EXPECT_EQ(failed, load_status_);
-  EXPECT_TRUE(session_->game_data_loaded);
-  EXPECT_TRUE(
-      session_->editor_initialized[EditorTypeIndex(EditorType::kGraphics)]);
-  EXPECT_FALSE(
-      session_->editor_assets_loaded[EditorTypeIndex(EditorType::kGraphics)]);
+  EXPECT_TRUE(session_->IsGameDataLoaded());
+  EXPECT_TRUE(session_->GetEditorAssetState(EditorType::kGraphics).initialized);
+  EXPECT_FALSE(session_->GetEditorAssetState(EditorType::kGraphics).loaded);
   order_.clear();
   load_status_ = absl::OkStatus();
   const auto retry = Ensure(EditorType::kGraphics);
@@ -371,8 +361,7 @@ TEST_F(EditorAssetReloadTest,
   ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
   ASSERT_TRUE(session_->ReloadEditorAssets(AssetLoadMode::kLazy).ok());
   ASSERT_TRUE(Ensure(EditorType::kGraphics).ok());
-  const auto initialized = session_->editor_initialized;
-  const auto loaded = session_->editor_assets_loaded;
+  const auto initialized = RomSessionTestPeer::EditorStates(*session_);
   auto* const display = gfx::Arena::Get().mutable_gfx_sheet(0xFE);
   ASSERT_NE(display, nullptr);
   const auto pixels = display->vector();
@@ -382,9 +371,8 @@ TEST_F(EditorAssetReloadTest,
     EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
     EXPECT_NE(status.message().find("requires its bound project declaration"),
               absl::string_view::npos);
-    EXPECT_TRUE(session_->game_data_loaded);
-    EXPECT_EQ(session_->editor_initialized, initialized);
-    EXPECT_EQ(session_->editor_assets_loaded, loaded);
+    EXPECT_TRUE(session_->IsGameDataLoaded());
+    EXPECT_EQ(RomSessionTestPeer::EditorStates(*session_), initialized);
     EXPECT_EQ(gfx::Arena::Get().mutable_gfx_sheet(0xFE), display);
     EXPECT_EQ(display->vector(), pixels);
     EXPECT_TRUE(gfx::PaletteManager::Get().IsManaging(&session_->game_data));
@@ -401,10 +389,106 @@ TEST_F(EditorAssetReloadTest, ResetDoesNotRetireAnotherSessionsDisplay) {
   auto* const display = gfx::Arena::Get().mutable_gfx_sheet(0xFE);
   ASSERT_NE(display, nullptr);
   session_->ResetAssetState();
-  EXPECT_FALSE(session_->game_data_loaded);
-  EXPECT_TRUE(second->game_data_loaded);
+  EXPECT_FALSE(session_->IsGameDataLoaded());
+  EXPECT_TRUE(second->IsGameDataLoaded());
   EXPECT_EQ(gfx::Arena::Get().gfx_sheets_owner(), &second->game_data);
   EXPECT_EQ(gfx::Arena::Get().mutable_gfx_sheet(0xFE), display);
+}
+
+TEST_F(EditorAssetReloadTest, OnDemandDataLoadRetriesAfterMissingRom) {
+  bool layout_failed = true;
+  const auto missing = session_->EnsureGameDataLoaded(&layout_failed);
+  EXPECT_EQ(missing.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_FALSE(layout_failed);
+  EXPECT_FALSE(session_->IsGameDataLoaded());
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(false));
+  ASSERT_TRUE(session_->EnsureGameDataLoaded().ok());
+  EXPECT_TRUE(session_->IsGameDataLoaded());
+  EXPECT_FALSE(session_->game_data.graphics_buffer.empty());
+  EXPECT_TRUE(order_.empty());
+  EXPECT_TRUE(gfx::PaletteManager::Get().IsManaging(&session_->game_data));
+}
+
+TEST_F(EditorAssetReloadTest, OnDemandDataLoadPreservesCachedEditsAndDisplay) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  const auto rom_bytes = session_->rom.vector();
+  ASSERT_TRUE(session_->EnsureGameDataLoaded().ok());
+  const auto pixels = session_->game_data.graphics_buffer;
+  auto* const display = gfx::Arena::Get().mutable_gfx_sheet(0xFE);
+  ASSERT_NE(display, nullptr);
+  session_->game_data.graphics_buffer[0] ^= 1;
+  bool layout_failed = true;
+  ASSERT_TRUE(session_->EnsureGameDataLoaded(&layout_failed).ok());
+  EXPECT_FALSE(layout_failed);
+  EXPECT_EQ(session_->game_data.graphics_buffer[0], pixels[0] ^ 1);
+  EXPECT_EQ(gfx::Arena::Get().mutable_gfx_sheet(0xFE), display);
+  EXPECT_EQ(session_->rom.vector(), rom_bytes);
+  EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kGraphics),
+            nullptr);
+}
+
+TEST_F(EditorAssetReloadTest, OnDemandLayoutFailureDoesNotPublishAndCanRetry) {
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  session_->project_context->rom_metadata.expected_hash = std::string(40, '0');
+  bool layout_failed = false;
+  const auto failed = session_->EnsureGameDataLoaded(&layout_failed);
+  EXPECT_EQ(failed.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_TRUE(layout_failed);
+  EXPECT_FALSE(session_->IsGameDataLoaded());
+  EXPECT_TRUE(session_->game_data.graphics_buffer.empty());
+  EXPECT_FALSE(gfx::PaletteManager::Get().IsManaging(&session_->game_data));
+  session_->project_context->rom_metadata.expected_hash.clear();
+  ASSERT_TRUE(session_->EnsureGameDataLoaded(&layout_failed).ok());
+  EXPECT_FALSE(layout_failed);
+  EXPECT_TRUE(session_->IsGameDataLoaded());
+}
+
+TEST_F(EditorAssetReloadTest, OnDemandDecodeFailureIsNotALayoutFailure) {
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  test::CorruptExpandedDfStream(fixture,
+                                test::ExpandedDfStreamFailure::kWrongSize);
+  ASSERT_TRUE(session_->rom.LoadFromData(fixture.bytes).ok());
+  session_->project_context.emplace();
+  ASSERT_TRUE(
+      session_->project_context->hack_manifest
+          .LoadFromString(test::ExpandedGfxSheetTestManifest(session_->rom))
+          .ok());
+  bool layout_failed = true;
+  EXPECT_FALSE(session_->EnsureGameDataLoaded(&layout_failed).ok());
+  EXPECT_FALSE(layout_failed);
+  EXPECT_FALSE(session_->IsGameDataLoaded());
+  EXPECT_TRUE(session_->game_data.graphics_buffer.empty());
+  EXPECT_FALSE(gfx::PaletteManager::Get().IsManaging(&session_->game_data));
+  ASSERT_NO_FATAL_FAILURE(LoadFixture(true));
+  ASSERT_TRUE(session_->EnsureGameDataLoaded().ok());
+  EXPECT_TRUE(session_->IsGameDataLoaded());
+}
+
+TEST_F(EditorAssetLifecycleTest, RestoringProgressDoesNotMaterializeEditors) {
+  session_->RestoreRefreshedEditorAssetState(EditorType::kGraphics,
+                                             {true, true});
+  EXPECT_EQ(session_->GetEditorAssetState(EditorType::kGraphics),
+            (EditorAssetState{}));
+  EXPECT_EQ(session_->editors.GetExistingEditor(EditorType::kGraphics),
+            nullptr);
+  for (const auto type : {static_cast<EditorType>(-1),
+                          static_cast<EditorType>(kEditorTypeCount)}) {
+    session_->RestoreRefreshedEditorAssetState(type, {true, true});
+    EXPECT_EQ(session_->GetEditorAssetState(type), (EditorAssetState{}));
+  }
+}
+
+TEST_F(EditorAssetLifecycleTest, RestoringProgressKeepsNewlyLoadedState) {
+  LoadRom();
+  ASSERT_TRUE(Ensure(EditorType::kGraphics).ok());
+  const auto previous = session_->GetEditorAssetState(EditorType::kGraphics);
+  session_->ResetAssetState();
+  session_->RestoreRefreshedEditorAssetState(EditorType::kGraphics, previous);
+  EXPECT_EQ(session_->GetEditorAssetState(EditorType::kGraphics), previous);
+  session_->RestoreRefreshedEditorAssetState(EditorType::kGraphics, {});
+  EXPECT_EQ(session_->GetEditorAssetState(EditorType::kGraphics), previous);
+  EXPECT_FALSE(session_->IsGameDataLoaded());
 }
 
 }  // namespace

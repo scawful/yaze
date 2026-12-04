@@ -195,6 +195,12 @@ struct RomBaselineIdentity {
 // SHA-256 of the bytes SaveToFile writes for this ROM, copier header included.
 std::string ComputeRomFileBytesSha256(const Rom& rom);
 
+struct EditorAssetState {
+  bool initialized = false;
+  bool loaded = false;
+  bool operator==(const EditorAssetState&) const = default;
+};
+
 /**
  * @struct RomSession
  * @brief Represents a single session, containing a ROM and its associated
@@ -262,9 +268,19 @@ struct RomSession {
       const std::function<void(const char*)>& on_progress = {});
   void ResetAssetState();
 
-  bool game_data_loaded = false;
-  std::array<bool, kEditorTypeCount> editor_initialized{};
-  std::array<bool, kEditorTypeCount> editor_assets_loaded{};
+  // The optional diagnostic distinguishes project layout refusal so the shell
+  // can add ROM identity guidance without changing unrelated decode errors.
+  absl::Status EnsureGameDataLoaded(bool* graphics_layout_failed = nullptr);
+  bool IsGameDataLoaded() const { return game_data_loaded_; }
+  EditorAssetState GetEditorAssetState(EditorType type) const {
+    const auto index = EditorTypeIndex(type);
+    return index < editor_asset_states_.size() ? editor_asset_states_[index]
+                                               : EditorAssetState{};
+  }
+  // After successful ROM-backed model refresh, retain prior progress without
+  // undoing any work performed by full reload. Never materializes an editor.
+  void RestoreRefreshedEditorAssetState(EditorType type,
+                                        EditorAssetState previous);
 
   RomSession() = default;
   RomSession(UserSettings* user_settings, size_t session_id,
@@ -275,6 +291,10 @@ struct RomSession {
   ~RomSession();
 
  private:
+  friend class RomSessionTestPeer;
+  void PublishLoadedGameData();
+  bool game_data_loaded_ = false;
+  std::array<EditorAssetState, kEditorTypeCount> editor_asset_states_{};
   std::unique_ptr<std::array<gfx::Bitmap, zelda3::kNumGfxSheets>>
       graphics_display_;
 

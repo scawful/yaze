@@ -1592,8 +1592,7 @@ std::string WasmControlApi::GetCurrentOverworldMap() {
   auto* session = coordinator ? coordinator->GetActiveRomSession() : nullptr;
   const bool model_ready =
       session && session->rom.is_loaded() &&
-      session->editor_assets_loaded[
-          editor::EditorTypeIndex(editor::EditorType::kOverworld)] &&
+      session->GetEditorAssetState(editor::EditorType::kOverworld).loaded &&
       ow_data.is_loaded();
   result["map_count"] = model_ready ? ow_data.materialized_map_count()
                                     : zelda3::kNumOverworldMaps;

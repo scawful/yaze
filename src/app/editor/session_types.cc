@@ -343,7 +343,7 @@ EditorSet::CollectDungeonWriteRanges() const {
 }
 
 bool RomSession::HasPendingGfxGroupChanges() const {
-  if (!game_data_loaded || !rom.is_loaded()) {
+  if (!game_data_loaded_ || !rom.is_loaded()) {
     return false;
   }
   auto diff = zelda3::DiffGfxGroups(rom, game_data);

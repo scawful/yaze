@@ -66,20 +66,69 @@ absl::StatusOr<zelda3::LoadOptions> PrepareAssetReload(
   return options;
 }
 
-void PublishLoadedGameData(RomSession& session) {
-  session.game_data_loaded = true;
-  session.ReloadGraphicsDisplay();
-  session.editors.SetGameData(&session.game_data);
-  gfx::PaletteManager::Get().Initialize(&session.game_data);
-}
-
 }  // namespace
+
+void RomSession::PublishLoadedGameData() {
+  ReloadGraphicsDisplay();
+  editors.SetGameData(&game_data);
+  gfx::PaletteManager::Get().Initialize(&game_data);
+  game_data_loaded_ = true;
+}
 
 void RomSession::ResetAssetState() {
   ResetGraphicsDisplay();
-  game_data_loaded = false;
-  editor_initialized.fill(false);
-  editor_assets_loaded.fill(false);
+  game_data_loaded_ = false;
+  editor_asset_states_.fill({});
+}
+
+void RomSession::RestoreRefreshedEditorAssetState(EditorType type,
+                                                  EditorAssetState previous) {
+  const auto index = EditorTypeIndex(type);
+  if (index >= editor_asset_states_.size() ||
+      !editors.GetExistingEditor(type)) {
+    return;
+  }
+  auto& state = editor_asset_states_[index];
+  state.initialized = state.initialized || previous.initialized;
+  state.loaded = state.loaded || previous.loaded;
+}
+
+absl::Status RomSession::EnsureGameDataLoaded(bool* graphics_layout_failed) {
+  if (graphics_layout_failed) {
+    *graphics_layout_failed = false;
+  }
+  if (game_data_loaded_) {
+    return absl::OkStatus();
+  }
+  if (!rom.is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  zelda3::LoadOptions options;
+  ASSIGN_OR_RETURN(options.overworld_palette_layout,
+                   ResolveOverworldPaletteLayout());
+  if (project_context &&
+      (project_context->hack_manifest.graphics_sheet_layout().pointer_layout ||
+       core::GfxSheetSource::Selected(*project_context))) {
+    auto layout = core::ResolveGfxSheetLayout(rom, *project_context);
+    if (!layout.ok()) {
+      if (graphics_layout_failed) {
+        *graphics_layout_failed = true;
+      }
+      return layout.status();
+    }
+    options.gfx_sheet_layout = *std::move(layout);
+    if (core::GfxSheetSource::Selected(*project_context)) {
+      ASSIGN_OR_RETURN(options.gfx_sheet_source,
+                       core::GfxSheetSource::Load(*project_context));
+    }
+    if (!options.gfx_sheet_layout->explicit_layout) {
+      options.gfx_sheet_layout.reset();  // Keep legacy ROM decoding semantics.
+    }
+    options.expand_rom = false;
+  }
+  RETURN_IF_ERROR(zelda3::LoadGameData(rom, game_data, options));
+  PublishLoadedGameData();
+  return absl::OkStatus();
 }
 
 absl::Status RomSession::ReloadEditorAssets(
@@ -100,7 +149,7 @@ absl::Status RomSession::ReloadEditorAssets(
   if (mode == AssetLoadMode::kLazy) {
     if (staged_graphics) {
       gfx::PaletteManager::Get().ReleaseSession(&game_data);
-      PublishLoadedGameData(*this);
+      PublishLoadedGameData();
     }
     return absl::OkStatus();
   }
@@ -120,9 +169,9 @@ absl::Status RomSession::ReloadEditorAssets(
     }
     if (auto* editor = editors.GetEditor(type)) {
       editor->Initialize();
-      editor_initialized[EditorTypeIndex(type)] = true;
+      editor_asset_states_[EditorTypeIndex(type)].initialized = true;
       if (type == EditorType::kAssembly) {
-        editor_assets_loaded[EditorTypeIndex(type)] = true;
+        editor_asset_states_[EditorTypeIndex(type)].loaded = true;
       }
     }
   }
@@ -134,7 +183,7 @@ absl::Status RomSession::ReloadEditorAssets(
   if (!staged_graphics) {
     RETURN_IF_ERROR(zelda3::LoadGameData(rom, game_data, options));
   }
-  PublishLoadedGameData(*this);
+  PublishLoadedGameData();
 
   struct LoadStep {
     EditorType type;
@@ -159,7 +208,7 @@ absl::Status RomSession::ReloadEditorAssets(
     }
     if (auto* editor = editors.GetEditor(step.type)) {
       RETURN_IF_ERROR(editor->Load());
-      editor_assets_loaded[EditorTypeIndex(step.type)] = true;
+      editor_asset_states_[EditorTypeIndex(step.type)].loaded = true;
     }
   }
   return absl::OkStatus();
@@ -176,7 +225,7 @@ absl::StatusOr<bool> RomSession::EnsureEditorAssetsLoaded(
   }
 
   const size_t index = EditorTypeIndex(type);
-  if (index >= editor_initialized.size()) {
+  if (index >= editor_asset_states_.size()) {
     return absl::InvalidArgumentError("Invalid editor type");
   }
   if (!rom_loaded && EditorRegistry::InitializationRequiresGameData(type)) {
@@ -193,11 +242,11 @@ absl::StatusOr<bool> RomSession::EnsureEditorAssetsLoaded(
   }
 
   bool advanced = false;
-  if (!editor_initialized[index]) {
+  if (!editor_asset_states_[index].initialized) {
     if (auto* editor = editors.GetEditor(type)) {
       editor->Initialize();
     }
-    editor_initialized[index] = true;
+    editor_asset_states_[index].initialized = true;
     advanced = true;
   }
   if (!rom_loaded) {
@@ -210,14 +259,14 @@ absl::StatusOr<bool> RomSession::EnsureEditorAssetsLoaded(
       return status;
     }
   }
-  if (!editor_assets_loaded[index]) {
+  if (!editor_asset_states_[index].loaded) {
     if (auto* editor = editors.GetEditor(type)) {
       const auto status = editor->Load();
       if (!status.ok()) {
         return status;
       }
     }
-    editor_assets_loaded[index] = true;
+    editor_asset_states_[index].loaded = true;
     advanced = true;
   }
   return advanced;
