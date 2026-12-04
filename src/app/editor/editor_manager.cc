@@ -5478,22 +5478,6 @@ absl::Status EditorManager::SaveProjectImpl(
     candidate.graphics_sheets.source_spec_sha1 = source_plan->sha1;
     auto updates = source_plan->updates;
     updates.insert(updates.end(), frame_updates.begin(), frame_updates.end());
-    const auto read_input =
-        [](const std::filesystem::path& path) -> absl::StatusOr<std::string> {
-      std::error_code error;
-      if (!std::filesystem::is_regular_file(path, error) || error ||
-          std::filesystem::file_size(path, error) > 64 * 1024 * 1024 || error)
-        return absl::FailedPreconditionError(
-            "Coordinated Save input is not a bounded regular file");
-      std::ifstream input(path, std::ios::binary);
-      if (!input)
-        return absl::FailedPreconditionError(
-            "Coordinated Save input is unreadable");
-      std::string bytes{std::istreambuf_iterator<char>(input), {}};
-      if (input.bad())
-        return absl::DataLossError("Coordinated Save input read failed");
-      return bytes;
-    };
     const auto rom_path = candidate.GetAbsolutePath(candidate.rom_filename);
     std::error_code identity_error;
     if (!std::filesystem::equivalent(rom_path, save_session->rom.filename(),
@@ -5508,34 +5492,17 @@ absl::Status EditorManager::SaveProjectImpl(
               ? ExternalRomOverwriteSaveTarget::kRom
               : ExternalRomOverwriteSaveTarget::kProject));
     }
-    ASSIGN_OR_RETURN(auto disk_rom, read_input(rom_path));
-    if (!save_session->rom_baseline ||
-        (core::ComputeSourceArtifactSha256(disk_rom) !=
-             save_session->rom_baseline->backing_sha256 &&
-         !(prepared_rom != nullptr &&
-           IsExternalRomOverwriteApprovedForDisk(rom_path))))
-      return absl::FailedPreconditionError(
-          "ROM backing file differs from the loaded source project; draft "
-          "retained");
+    ASSIGN_OR_RETURN(
+        auto artifacts,
+        save_session->PrepareProjectSaveArtifacts(
+            candidate, prepared_rom ? prepared_rom->rom : nullptr,
+            prepared_rom ? prepared_rom->collision_source
+                         : std::filesystem::path{},
+            prepared_rom && IsExternalRomOverwriteApprovedForDisk(rom_path)
+                ? approved_external_rom_disk_sha256_
+                : std::string{}));
     std::string saved_rom_sha1;
     if (prepared_rom) {
-      std::optional<std::string> disk_collision;
-      if (!prepared_rom->collision_source.empty()) {
-        std::error_code error;
-        const bool exists =
-            std::filesystem::exists(prepared_rom->collision_source, error);
-        if (error)
-          return absl::FailedPreconditionError(
-              "Cannot inspect collision source before coordinated Save");
-        if (exists) {
-          ASSIGN_OR_RETURN(disk_collision,
-                           read_input(prepared_rom->collision_source));
-        }
-      }
-      ASSIGN_OR_RETURN(auto artifacts,
-                       RomFileManager::PrepareSaveArtifacts(
-                           prepared_rom->rom, rom_path, disk_rom,
-                           prepared_rom->collision_source, disk_collision));
       // Match Open's adoption policy so it leaves the Save receipt valid.
       const auto& identity = artifacts.rom_identity;
       saved_rom_sha1 = identity.sha1;
@@ -5543,18 +5510,10 @@ absl::Status EditorManager::SaveProjectImpl(
           candidate.rom_metadata.adopt_hash_on_open && !identity.sha1.empty()
               ? identity.sha1
               : identity.crc32;
-      for (auto& update : artifacts.updates)
-        updates.push_back(std::move(update));
-      save_warnings = std::move(artifacts.warnings);
-    } else {
-      updates.push_back({rom_path, disk_rom, disk_rom});
     }
-    if (!candidate.hack_manifest_file.empty()) {
-      const auto manifest =
-          candidate.GetAbsolutePath(candidate.hack_manifest_file);
-      ASSIGN_OR_RETURN(auto bytes, read_input(manifest));
-      updates.push_back({manifest, bytes, bytes});
-    }
+    for (auto& update : artifacts.updates)
+      updates.push_back(std::move(update));
+    save_warnings = std::move(artifacts.warnings);
     std::vector<std::filesystem::path> targets{candidate.filepath};
     for (const auto& update : updates)
       targets.push_back(update.target);

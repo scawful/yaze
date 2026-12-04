@@ -567,6 +567,8 @@ MemoryEditor* EditorSet::GetMemoryEditor() const {
   return GetEditorAs<MemoryEditor>(EditorType::kHex);
 }
 
+RomSession::RomSession() = default;
+
 RomSession::RomSession(UserSettings* user_settings, size_t session_id,
                        EditorRegistry* editor_registry)
     : game_data(&rom),

@@ -16,6 +16,7 @@
 #include "app/editor/code/project_file_editor.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/gfx_group_workspace_state.h"
+#include "app/editor/system/session/rom_file_manager.h"
 #include "app/startup_flags.h"
 #include "core/asar_wrapper.h"  // For AsarSymbol (backend-agnostic symbol shape)
 #include "core/features.h"
@@ -213,6 +214,17 @@ struct RomSession {
   std::optional<RomBaselineIdentity> rom_baseline;
   void CaptureRomIdentity(bool preserve_editing_source = false);
 
+  // Stage the ROM and its protected project inputs for coordinated publication.
+  // No files, dirty flags, identity baselines, backups or receipts are changed.
+  // An overwrite approval applies only when a serialized ROM will be published;
+  // it must match the bytes actually staged and never permits a missing
+  // baseline or replacing a foreign ROM.
+  absl::StatusOr<RomFileManager::PreparedSaveArtifacts>
+  PrepareProjectSaveArtifacts(
+      const project::YazeProject& project, Rom* serialized_rom = nullptr,
+      const std::filesystem::path& collision_source = {},
+      std::string_view approved_backing_sha256 = {}) const;
+
   zelda3::GameData game_data;
   // Display copies have stable addresses across user and per-frame activation.
   // Authored pixels remain in game_data.sheet_store; loaded palette colors stay
@@ -282,7 +294,7 @@ struct RomSession {
   void RestoreRefreshedEditorAssetState(EditorType type,
                                         EditorAssetState previous);
 
-  RomSession() = default;
+  RomSession();
   RomSession(UserSettings* user_settings, size_t session_id,
              EditorRegistry* editor_registry = nullptr);
   explicit RomSession(Rom&& r, UserSettings* user_settings = nullptr,

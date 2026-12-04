@@ -446,6 +446,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/editor_manager_oracle_rom_safety_test.cc
     unit/editor/editor_set_test.cc
     unit/editor/editor_asset_lifecycle_test.cc
+    unit/editor/session_save_preflight_test.cc
     unit/editor/paint_util_test.cc
     unit/editor/dungeon_layout_defaults_test.cc
     unit/editor/dungeon_selection_snapshot_test.cc

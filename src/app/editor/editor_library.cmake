@@ -267,6 +267,7 @@ set(
   app/editor/registry/undo_manager.cc
   app/editor/session_types.cc
   app/editor/system/session/editor_asset_lifecycle.cc
+  app/editor/system/session/session_save_preflight.cc
   app/editor/shell/coordinator/recent_projects_model.cc
   app/editor/shell/coordinator/ui_coordinator.cc
   app/editor/shell/coordinator/welcome_screen.cc
