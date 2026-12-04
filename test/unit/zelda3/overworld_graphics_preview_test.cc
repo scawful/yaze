@@ -548,72 +548,71 @@ TEST(OverworldGraphicsPreviewTest,
                                    {"format", "snes4bpp"},
                                    {"source_offset", 32},
                                    {"byte_count", 32},
-                                   {"vram_word_address", 0x2010}}}}}}}},
-};
-const fs::path manifest_path = temp_root / "preview.json";
-{
-  std::ofstream m_out(manifest_path);
-  m_out << manifest.dump();
-}
+                                   {"vram_word_address", 0x2010}}}}}}}};
+  const fs::path manifest_path = temp_root / "preview.json";
+  {
+    std::ofstream m_out(manifest_path);
+    m_out << manifest.dump();
+  }
 
-std::vector<fs::path> files;
-OverworldGraphicsDisplayOverrides overrides;
-auto loaded = core::LoadOverworldGraphicsPreview(manifest_path.string(), &files,
-                                                 &overrides);
-ASSERT_TRUE(loaded.ok()) << loaded.status();
-ASSERT_TRUE(loaded->contains(0x91));
-EXPECT_EQ(loaded->at(0x91).at(0)[0], 5);
-EXPECT_EQ(loaded->at(0x91).at(1)[0], 7);
-EXPECT_EQ(loaded->at(0x91).at(448)[0], 3);
-ASSERT_TRUE(overrides.contains(0x91));
-ASSERT_TRUE(overrides.at(0x91).bg_palette_words.has_value());
-EXPECT_EQ((*overrides.at(0x91).bg_palette_words)[0x10 + 5], 0x03E0);
-EXPECT_EQ(overrides.at(0x91).display_words.at(2),
-          (std::array<uint16_t, 4>{0x0400, 0x0400, 0x0800, 0x0801}));
+  std::vector<fs::path> files;
+  OverworldGraphicsDisplayOverrides overrides;
+  auto loaded = core::LoadOverworldGraphicsPreview(manifest_path.string(),
+                                                   &files, &overrides);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  ASSERT_TRUE(loaded->contains(0x91));
+  EXPECT_EQ(loaded->at(0x91).at(0)[0], 5);
+  EXPECT_EQ(loaded->at(0x91).at(1)[0], 7);
+  EXPECT_EQ(loaded->at(0x91).at(448)[0], 3);
+  ASSERT_TRUE(overrides.contains(0x91));
+  ASSERT_TRUE(overrides.at(0x91).bg_palette_words.has_value());
+  EXPECT_EQ((*overrides.at(0x91).bg_palette_words)[0x10 + 5], 0x03E0);
+  EXPECT_EQ(overrides.at(0x91).display_words.at(2),
+            (std::array<uint16_t, 4>{0x0400, 0x0400, 0x0800, 0x0801}));
 
-Rom rom;
-std::vector<uint8_t> data(0x200000, 0);
-data[OverworldCustomASMHasBeenApplied] = 3;
-for (int id = 0; id < kNumOverworldMaps; ++id) {
-  data[kOverworldMapParentIdExpanded + id] = id;
-}
-ASSERT_TRUE(rom.LoadFromData(data).ok());
-GameData game;
-game.graphics_buffer.resize(0x100000, 0);
-game.palette_groups.hud.AddPalette(
-    gfx::SnesPalette(std::vector<gfx::SnesColor>(32)));
-game.palette_groups.overworld_main.AddPalette(
-    gfx::SnesPalette(std::vector<gfx::SnesColor>(35)));
-game.palette_groups.overworld_animated.AddPalette(
-    gfx::SnesPalette(std::vector<gfx::SnesColor>(14)));
-game.palette_groups.overworld_aux.AddPalette(
-    gfx::SnesPalette(std::vector<gfx::SnesColor>(21)));
-game.palette_groups.sprites_aux3.AddPalette(
-    gfx::SnesPalette(std::vector<gfx::SnesColor>(7)));
+  Rom rom;
+  std::vector<uint8_t> data(0x200000, 0);
+  data[OverworldCustomASMHasBeenApplied] = 3;
+  for (int id = 0; id < kNumOverworldMaps; ++id) {
+    data[kOverworldMapParentIdExpanded + id] = id;
+  }
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  GameData game;
+  game.graphics_buffer.resize(0x100000, 0);
+  game.palette_groups.hud.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(32)));
+  game.palette_groups.overworld_main.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(35)));
+  game.palette_groups.overworld_animated.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(14)));
+  game.palette_groups.overworld_aux.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(21)));
+  game.palette_groups.sprites_aux3.AddPalette(
+      gfx::SnesPalette(std::vector<gfx::SnesColor>(7)));
 
-const auto rom_before = game.graphics_buffer;
-const bool dirty_before = rom.dirty();
+  const auto rom_before = game.graphics_buffer;
+  const bool dirty_before = rom.dirty();
 
-OverworldMap map(0x91, &rom, &game);
-map.SetGraphicsPreview(loaded->at(0x91));
-map.SetGraphicsDisplayOverride(overrides.at(0x91));
-map.LoadAreaGraphics();
-ASSERT_TRUE(map.BuildTileset().ok());
-ASSERT_TRUE(map.LoadPalette().ok());
+  OverworldMap map(0x91, &rom, &game);
+  map.SetGraphicsPreview(loaded->at(0x91));
+  map.SetGraphicsDisplayOverride(overrides.at(0x91));
+  map.LoadAreaGraphics();
+  ASSERT_TRUE(map.BuildTileset().ok());
+  ASSERT_TRUE(map.LoadPalette().ok());
 
-std::vector<gfx::Tile16> defs(4);
-ASSERT_TRUE(map.BuildTiles16Gfx(defs, 4).ok());
+  std::vector<gfx::Tile16> defs(4);
+  ASSERT_TRUE(map.BuildTiles16Gfx(defs, 4).ok());
 
-// Tile16 2 top-left quadrant uses word 0x0400 -> tile 0, palette row 1.
-// Tile16 2 sits at offset 2 * 0x10 in the 128px-wide blockset.
-const size_t tile2_base = 2 * 0x10;
-EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x00], 0x10 + 5);
-EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x400], 0x20 + 5);
-EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x408], 0x20 + 7);
-EXPECT_EQ(map.current_palette()[0x10 + 5].snes(), 0x03E0);
-EXPECT_EQ(map.current_palette()[0x20 + 7].snes(), 0x7C00);
-EXPECT_EQ(game.graphics_buffer, rom_before);
-EXPECT_EQ(rom.dirty(), dirty_before);
+  // Tile16 2 top-left quadrant uses word 0x0400 -> tile 0, palette row 1.
+  // Tile16 2 sits at offset 2 * 0x10 in the 128px-wide blockset.
+  const size_t tile2_base = 2 * 0x10;
+  EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x00], 0x10 + 5);
+  EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x400], 0x20 + 5);
+  EXPECT_EQ(map.current_tile16_blockset()[tile2_base + 0x408], 0x20 + 7);
+  EXPECT_EQ(map.current_palette()[0x10 + 5].snes(), 0x03E0);
+  EXPECT_EQ(map.current_palette()[0x20 + 7].snes(), 0x7C00);
+  EXPECT_EQ(game.graphics_buffer, rom_before);
+  EXPECT_EQ(rom.dirty(), dirty_before);
 }
 
 }  // namespace
