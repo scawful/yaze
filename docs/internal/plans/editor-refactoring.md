@@ -40,7 +40,7 @@ Inspected `bf2945f506a19f29c2c91325305c202fec76ade4` on December 4:
 | --- | --- | --- | --- |
 | 1. On-demand activation | `RomSession::EnsureEditorAssetsLoaded` owns initialize/load order and progress; `EditorRegistry` owns prerequisites; `EditorManager` restores UI layout only after successful progress. | Shared-data and editor-load failures remain retryable; Message initializes after shared data; ROM-less editors initialize without loading; repeated activation does not reopen closed panels; sessions remain isolated. | Windows app build and 36 focused tests passed; native macOS acceptance pending. |
 | 2. Full/lazy asset loading | Reconcile `LoadAssets`, `LoadAssetsLazy`, and on-demand activation around the same session lifecycle. Keep graphics-source/palette binding validation before retiring display resources. | Explicit-layout failure preserves existing display/model state; full and lazy open reach equivalent loaded models; startup hints and Assembly special handling retain behavior. | Full/lazy and on-demand shared-data loading now belong to the session; progress flags are private. Follow-up regression validation is recorded below; native acceptance pending. |
-| 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Planned after activation qualification. |
+| 3. Save/open orchestration | Move cohesive preparation/commit/rollback operations into existing persistence components; keep dialogs and notifications in the shell. | Failed serialization/write preserves all drafts and dirty state; confirmation resumes only its originating session; Save As and independent reopen preserve current data and source identity. | Read-only coordinated-save preflight extracted into RomSession; publication/commit/rollback orchestration remains in the shell pending further qualification. |
 | 4. Dependency and teardown ownership | Narrow `EditorDependencies` where concrete consumers justify it; centralize session attachment/detachment and release callbacks before owners disappear. | Switch two sessions repeatedly, close one, quit with materialized editors; no stale callbacks or cross-session state; normal command/shortcut routing remains intact. | Planned; follow existing teardown guards. |
 
 Each slice must remove responsibility from the manager, wire its real consumer,
@@ -230,3 +230,70 @@ installed or launched, and no user ROM was edited.
 Receipts: `build/remote-mm/editor-infra-ci/{linux,mac,windows,cloud}.log` and
 `build/remote-mm/editor-infra-ci-repro/`. These failures remain upstream blockers;
 focused lifecycle passes must not be represented as a green PR.
+
+
+## CI recovery and save-preflight extraction
+
+The catalog rendering regression used old hard-coded grid colors after the UI
+had moved to theme tokens. Its assertions now check the active theme's rendered
+grid colors. Windows kit palette publication passes identifiers through child
+process environment data instead of POSIX shell quotes; the test covers spaces,
+an apostrophe, percent expansion syntax, and an ampersand, and still checks stale
+palette refusal and reopen. Windows uses its installed `python` command, while
+POSIX uses `python3`.
+
+WASM collaboration directly uses the networking library, so app core now declares
+that dependency. Native networking's Threads/OpenSSL setup is excluded from
+Emscripten. The full WASM build/smoke job remains the validation consumer.
+
+`CancelQueuedProjectBuild` now returns the project operation's status. The control
+API consumes that result instead of inspecting presentation state, whose getter
+can poll the worker to completion. This fixes the macOS race reporting "Project
+build did not cancel" after the attempt had already become cancelled. Foreign
+sessions remain unable to cancel the owner's build.
+
+Five obsolete bool `BeginChild` arguments were migrated to explicit child flags.
+The standalone ImGui audit retains its original strict whole-tree budgets and
+still reports legacy debt. The PR guard now compares each changed C++ file to
+the merge base and rejects any increase in each debt pattern, including new files
+and increases below the aggregate budget. Reductions elsewhere cannot offset an
+increase. Seven executable tests cover those contracts and are wired into Code
+Quality. This is a change-aware PR check, not a claim that legacy UI debt is gone.
+
+At `46ecf6c01d68`, Windows `ci-windows` / `RelWithDebInfo` built the app and unit
+binary; 97 selected tests passed, zero failures/skips. In particular the catalog,
+kit palette and build-workflow suites ran successfully. Evidence:
+`build/remote-mm/editor-infra-ci-current/fixes-{summary.txt,junit.xml}`. The older
+Linux run `47358944725` lost runner communication and blocked the workflow queue;
+it was cancelled, then force-cancelled when the normal cancellation did not finish.
+
+### Coordinated-save ownership
+
+`RomSession::PrepareProjectSaveArtifacts` now checks the owning backing ROM,
+validates its loaded baseline, reads bounded ROM/manifest/collision inputs, and
+calls the existing `RomFileManager::PrepareSaveArtifacts` serializer. It returns
+ROM/collision updates and read-only manifest guards. It does not publish files,
+make backups, retire receipts, clear dirty state, or advance the loaded baseline.
+
+The shell still owns prompts, backup timing, target validation across all source
+producers, publication, and commit/rollback. The existing pre-prompt ownership
+check is retained; the independently callable session preflight checks it again.
+An external-overwrite approval carries the approved SHA-256, and must match the
+actual bytes staged. A second external write cannot inherit that approval.
+
+Eight focused tests cover clean guards, serialized candidate isolation, approval
+scope, stale approval, absent baselines, foreign backing files with equal bytes,
+missing manifests, and oversized protected inputs. Existing coordinated-save and
+external-conflict tests exercise the manager's unchanged publication consumer.
+
+The default RomSession constructor now lives beside its destructor in the
+implementation file, so consumers of the header do not require the complete
+forward-declared VersionManager type. The standalone preflight fixture exercises
+that construction path.
+
+At `ecec780a375c`, the Windows app and unit binary built successfully (80.5s).
+The focused save/lifecycle/CI-regression selection passed 191 tests, with zero
+failures and four platform skips (195 selected). All eight new preflight tests
+ran. Evidence: `build/remote-mm/editor-infra-ci-current/preflight-{summary.txt,junit.xml}`.
+Upstream Code Quality, including guardrails, regression tests and formatting,
+passed at `46ecf6c01d68`; platform and WASM jobs were still running at this update.
