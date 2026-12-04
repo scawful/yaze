@@ -162,11 +162,15 @@ std::string ReadTextFile(const fs::path& path) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-bool CanExecutePython3InChildShell() {
+bool CanExecutePythonInChildShell() {
   static const bool kAvailable = []() {
     BackgroundCommandTask probe;
-    return probe.Start("python3 -c \"import sys\"", "").ok() &&
-           probe.Wait().ok();
+#ifdef _WIN32
+    const char* command = "python -c \"import sys\"";
+#else
+    const char* command = "python3 -c \"import sys\"";
+#endif
+    return probe.Start(command, "").ok() && probe.Wait().ok();
   }();
   return kAvailable;
 }
@@ -223,22 +227,27 @@ class DungeonWallKitStudioPanelTest : public ::testing::Test {
 };
 
 TEST_F(DungeonWallKitStudioPanelTest, PaletteRowReopensAndRefusesAStaleEditor) {
-  if (!CanExecutePython3InChildShell())
+  if (!CanExecutePythonInChildShell())
     GTEST_SKIP() << "Requires Python";
-  core::CustomGfxAsset asset;
-  asset.id = asset.wall_kit_name = "castle";
-  asset.yaze_pal = "castle.pal";
-  asset.companion_pals["doors"] = "doors.pal";
-  asset.editable_palette = true;
-  asset.editable_palette_keys = std::vector<std::string>{"doors"};
-  core::CustomGfxManifest manifest;
-  manifest.code_root = code_dir_.string();
-  manifest.assets.push_back(asset);
-  WriteTextFile(code_dir_ / "doors.pal", std::string(32, 0));
-  WriteTextFile(code_dir_ / "Scripts/Generate/sync_yaze_editable_art.py", R"py(
+  for (const std::string asset_id : {"castle", "castle's %PATH% & colors"}) {
+    SCOPED_TRACE(asset_id);
+    core::CustomGfxAsset asset;
+    asset.id = asset_id;
+    asset.wall_kit_name = "castle";
+    WriteTextFile(code_dir_ / "expected-asset.txt", asset_id);
+    asset.yaze_pal = "castle.pal";
+    asset.companion_pals["doors"] = "doors.pal";
+    asset.editable_palette = true;
+    asset.editable_palette_keys = std::vector<std::string>{"doors"};
+    core::CustomGfxManifest manifest;
+    manifest.code_root = code_dir_.string();
+    manifest.assets.push_back(asset);
+    WriteTextFile(code_dir_ / "doors.pal", std::string(32, 0));
+    WriteTextFile(code_dir_ / "Scripts/Generate/sync_yaze_editable_art.py",
+                  R"py(
 import pathlib, struct, sys
 a = sys.argv
-assert a[a.index('--import') + 1] == 'castle'
+assert a[a.index('--import') + 1] == pathlib.Path('expected-asset.txt').read_text()
 assert a[a.index('--palette-key') + 1] == 'doors'
 def words(flag):
     return struct.pack('<16H', *(int(w, 16) for w in a[a.index(flag) + 1].split(',')))
@@ -246,16 +255,18 @@ p = pathlib.Path('doors.pal')
 assert p.read_bytes() == words('--expected-palette-words'), 'stale palette'
 p.write_bytes(words('--palette-words'))
 )py");
-  using Peer = DungeonWallKitStudioPanelTestPeer;
-  DungeonWallKitStudioPanel current, stale, reopened;
-  EXPECT_FALSE(Peer::OpenPalette(current, manifest, "primary").ok());
-  ASSERT_TRUE(Peer::OpenPalette(current, manifest, "doors").ok());
-  ASSERT_TRUE(Peer::OpenPalette(stale, manifest, "doors").ok());
-  ASSERT_TRUE(Peer::PublishColor(current, 0x1234).ok());
-  EXPECT_FALSE(Peer::PublishColor(stale, 0x3333).ok());
-  EXPECT_EQ(Peer::PaletteColor(stale), 0x3333);
-  ASSERT_TRUE(Peer::OpenPalette(reopened, manifest, "doors").ok());
-  EXPECT_EQ(Peer::PaletteColor(reopened), 0x1234);
+    using Peer = DungeonWallKitStudioPanelTestPeer;
+    DungeonWallKitStudioPanel current, stale, reopened;
+    EXPECT_FALSE(Peer::OpenPalette(current, manifest, "primary").ok());
+    ASSERT_TRUE(Peer::OpenPalette(current, manifest, "doors").ok());
+    ASSERT_TRUE(Peer::OpenPalette(stale, manifest, "doors").ok());
+    const auto published = Peer::PublishColor(current, 0x1234);
+    ASSERT_TRUE(published.ok()) << published;
+    EXPECT_FALSE(Peer::PublishColor(stale, 0x3333).ok());
+    EXPECT_EQ(Peer::PaletteColor(stale), 0x3333);
+    ASSERT_TRUE(Peer::OpenPalette(reopened, manifest, "doors").ok());
+    EXPECT_EQ(Peer::PaletteColor(reopened), 0x1234);
+  }
 }
 
 TEST_F(DungeonWallKitStudioPanelTest,
@@ -299,7 +310,7 @@ TEST_F(DungeonWallKitStudioPanelTest,
 
   // Restoring a valid path allows save + rebuild to succeed cleanly.
   DungeonWallKitStudioPanelTestPeer::SetWordsPath(panel, words_path_.string());
-  if (!CanExecutePython3InChildShell()) {
+  if (!CanExecutePythonInChildShell()) {
     GTEST_SKIP() << "Working python3 executable unavailable in child shell "
                     "PATH (e.g. Windows Store alias stub)";
   }
@@ -339,7 +350,7 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_FALSE(fs::exists(code_dir_ / "staged_ran.txt"));
 
   // Unowned room ($0AF) stages cleanly when requested.
-  if (!CanExecutePython3InChildShell()) {
+  if (!CanExecutePythonInChildShell()) {
     GTEST_SKIP() << "Working python3 executable unavailable in child shell "
                     "PATH (e.g. Windows Store alias stub)";
   }

@@ -436,7 +436,7 @@ TEST_F(ProjectBuildWorkflowStateTest,
   manager_->QueueBuildCurrentProject();
   ASSERT_EQ(ContentRegistry::Context::build_workflow_status().state,
             ProjectWorkflowState::kRunning);
-  manager_->CancelQueuedProjectBuild();
+  ASSERT_OK(manager_->CancelQueuedProjectBuild());
   ASSERT_TRUE(WaitFor(ProjectWorkflowState::kFailure));
   ReopenManager();
   ASSERT_OK(OpenProject(files));
@@ -551,7 +551,8 @@ TEST_F(ProjectBuildWorkflowStateTest, ForeignViewerCannotCancelOrAdoptBuild) {
   manager_->QueueBuildCurrentProject();
   ASSERT_OK(OpenProject(b));
   ASSERT_NE(manager_->GetCurrentSessionId(), owner_id);
-  manager_->CancelQueuedProjectBuild();
+  EXPECT_EQ(manager_->CancelQueuedProjectBuild().code(),
+            absl::StatusCode::kFailedPrecondition);
   EXPECT_FALSE(manager_->RunCurrentProject().ok());
   ASSERT_TRUE(WaitForCopiedOutput(a));
   EXPECT_NE(ContentRegistry::Context::build_workflow_status().state,
@@ -671,7 +672,7 @@ TEST_F(ProjectBuildWorkflowStateTest, OwnerCancelRevokesRunAndRetainsOutput) {
   manager_->QueueBuildCurrentProject();
   ASSERT_EQ(ContentRegistry::Context::build_workflow_status().state,
             ProjectWorkflowState::kRunning);
-  manager_->CancelQueuedProjectBuild();
+  ASSERT_OK(manager_->CancelQueuedProjectBuild());
   ASSERT_TRUE(WaitFor(ProjectWorkflowState::kFailure));
   EXPECT_TRUE(std::filesystem::exists(files.output));
   EXPECT_FALSE(manager_->RunCurrentProject().ok());

@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -38,6 +39,11 @@
 
 namespace yaze::editor {
 namespace {
+#ifdef _WIN32
+constexpr const char* kPythonCommand = "python";
+#else
+constexpr const char* kPythonCommand = "python3";
+#endif
 
 constexpr char kSavePatternPopupId[] =
     "Save pattern?##WallKitStudioSavePattern";
@@ -540,9 +546,10 @@ absl::Status DungeonWallKitStudioPanel::RebuildProfiles() {
     }
   }
 
-  const absl::Status start_st =
-      cli_task_.Start("python3 Scripts/Generate/gen_wall_profiles.py build",
-                      bound_code_folder_);
+  const absl::Status start_st = cli_task_.Start(
+      absl::StrCat(kPythonCommand,
+                   " Scripts/Generate/gen_wall_profiles.py build"),
+      bound_code_folder_);
   if (start_st.ok()) {
     cli_task_active_ = true;
     cli_task_reload_after_ = false;
@@ -704,8 +711,8 @@ absl::Status DungeonWallKitStudioPanel::StageWallKit() {
   const std::string& tpl_id = template_ids[static_cast<size_t>(safe_tpl_idx)];
 
   std::string cmd = absl::StrFormat(
-      "python3 Scripts/Generate/stage_wall_kit.py stage --id %s --template %s",
-      new_id.c_str(), tpl_id.c_str());
+      "%s Scripts/Generate/stage_wall_kit.py stage --id %s --template %s",
+      kPythonCommand, new_id.c_str(), tpl_id.c_str());
   const std::string label_str(stage_label_buf_.data());
   if (!label_str.empty()) {
     cmd += " --label " + ShellQuoteSingle(label_str);
@@ -3947,13 +3954,24 @@ absl::Status DungeonWallKitStudioPanel::SaveKitPaletteEdit() {
     }
     return value;
   };
+  // Pass authored identifiers as environment data, never shell syntax. cmd.exe
+  // does not interpret POSIX single quotes, and names may contain metacharacters.
   const std::string cmd = absl::StrCat(
-      "python3 Scripts/Generate/sync_yaze_editable_art.py --import ",
-      ShellQuoteSingle(edit.asset_id), " --palette-key ",
-      ShellQuoteSingle(edit.key), " --palette-words ", encode(edit.colors),
-      " --expected-palette-words ", encode(edit.original));
+      kPythonCommand,
+      " -c \"import os,runpy,sys; "
+      "sys.argv=['Scripts/Generate/sync_yaze_editable_art.py','--import',"
+      "os.environ['YAZE_KIT_ASSET'],'--palette-key',"
+      "os.environ['YAZE_KIT_PALETTE'],'--palette-words',"
+      "os.environ['YAZE_KIT_COLORS'],'--expected-palette-words',"
+      "os.environ['YAZE_KIT_EXPECTED']]; "
+      "runpy.run_path(sys.argv[0],run_name='__main__')\"");
+  const std::map<std::string, std::string> environment = {
+      {"YAZE_KIT_ASSET", edit.asset_id},
+      {"YAZE_KIT_PALETTE", edit.key},
+      {"YAZE_KIT_COLORS", encode(edit.colors)},
+      {"YAZE_KIT_EXPECTED", encode(edit.original)}};
   absl::Status status =
-      cli_task_.Start(cmd, bound_code_folder_, {},
+      cli_task_.Start(cmd, bound_code_folder_, environment,
                       BackgroundCommandLifetime::kContainedChildTree,
                       BackgroundCommandShell::kNonLogin);
   if (status.ok()) {

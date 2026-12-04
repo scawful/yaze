@@ -619,7 +619,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status AutosaveActiveSession();
   absl::Status BuildCurrentProject();
   void QueueBuildCurrentProject();
-  void CancelQueuedProjectBuild();
+  absl::Status CancelQueuedProjectBuild();
   absl::Status RunCurrentProject();
   // Reopens ROM load options for the active raw-ROM session.
   void ShowRomLoadOptions();

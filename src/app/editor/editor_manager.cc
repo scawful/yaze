@@ -872,7 +872,7 @@ void EditorManager::InitializeSubsystems() {
   project_management_panel_->SetBuildProjectCallback(
       [this]() { QueueBuildCurrentProject(); });
   project_management_panel_->SetCancelBuildCallback(
-      [this]() { CancelQueuedProjectBuild(); });
+      [this]() { (void)CancelQueuedProjectBuild(); });
   project_management_panel_->SetRunProjectCallback(
       [this]() { (void)RunCurrentProject(); });
   ContentRegistry::Context::SetStartBuildWorkflowCallback(
@@ -884,7 +884,7 @@ void EditorManager::InitializeSubsystems() {
     window_manager_.MarkWindowRecentlyUsed("workflow.output");
   });
   ContentRegistry::Context::SetCancelBuildWorkflowCallback(
-      [this]() { CancelQueuedProjectBuild(); });
+      [this]() { (void)CancelQueuedProjectBuild(); });
   right_drawer_manager_->SetProjectManagementPanel(
       project_management_panel_.get());
 
@@ -6219,22 +6219,20 @@ void EditorManager::QueueBuildCurrentProject() {
   ContentRegistry::Context::SetBuildWorkflowLog("");
 }
 
-void EditorManager::CancelQueuedProjectBuild() {
-  if (!active_project_context_session_id_.has_value()) {
-    return;
+absl::Status EditorManager::CancelQueuedProjectBuild() {
+  if (!active_project_context_session_id_.has_value() ||
+      !project_manager_.HasActiveProjectBuildForOrigin(
+          *active_project_context_session_id_, current_project_.filepath)) {
+    return absl::FailedPreconditionError(
+        "No running build belongs to this project session");
   }
-  if (!project_manager_.HasActiveProjectBuild()) {
-    return;
-  }
-  const auto cancel_status = project_manager_.CancelProjectBuildForOwner(
-      *active_project_context_session_id_, current_project_.filepath);
-  if (!cancel_status.ok()) {
-    return;
-  }
+  RETURN_IF_ERROR(project_manager_.CancelProjectBuildForOwner(
+      *active_project_context_session_id_, current_project_.filepath));
   UpdateBuildWorkflowStatus(
       &status_bar_, project_management_panel_.get(),
       MakeBuildStatus("Cancelling build", "Stopping the active project build",
                       ProjectWorkflowState::kRunning, "", false));
+  return absl::OkStatus();
 }
 
 absl::Status EditorManager::RunCurrentProject() {

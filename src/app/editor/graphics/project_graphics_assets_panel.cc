@@ -904,7 +904,8 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
                         preview_width_, preview_height_, decoded_planar_.bpp);
   }
 
-  if (ImGui::BeginChild("##planar_preview_scroll", ImVec2(0.0f, 0.0f), true,
+  if (ImGui::BeginChild("##planar_preview_scroll", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     if (preview_bitmap_.texture() != nullptr && preview_width_ > 0 &&
         preview_height_ > 0) {
@@ -943,7 +944,8 @@ void ProjectGraphicsAssetsPanel::DrawPngPreview(
     return;
   }
 
-  if (ImGui::BeginChild("##png_preview_scroll", ImVec2(0.0f, 0.0f), true,
+  if (ImGui::BeginChild("##png_preview_scroll", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     if (preview_bitmap_.texture() != nullptr && preview_width_ > 0 &&
         preview_height_ > 0) {

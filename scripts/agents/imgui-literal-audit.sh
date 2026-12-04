@@ -17,6 +17,17 @@ if ! command -v rg >/dev/null 2>&1; then
   exit 1
 fi
 
+# With --base-ref, the PR gate rejects per-file increases. The no-argument
+# maintenance audit continues to enforce the original whole-tree budgets.
+base_ref=""
+if [[ $# -gt 0 ]]; then
+  if [[ $# -ne 2 || "$1" != "--base-ref" ]]; then
+    echo "Usage: $0 [--base-ref <commit>]" >&2
+    exit 2
+  fi
+  base_ref="$(git rev-parse --verify "$2^{commit}")"
+fi
+
 # pattern|baseline
 EDITOR_CHECKS=(
   "\\bImVec4\\(|19"
@@ -79,7 +90,7 @@ run_check_group() {
       echo "imgui-literal-audit (${label}): ${pattern} count ${count} exceeds baseline ${baseline}"
       rg --count-matches "$pattern" "$target_dir" "${globs[@]}" \
         | sort -t: -k2 -nr | awk 'NR <= 15'
-      failed=1
+      if [[ -z "$base_ref" ]]; then failed=1; fi
     else
       echo "imgui-literal-audit (${label}): ${pattern} ${count} (baseline ${baseline})"
     fi
@@ -94,5 +105,22 @@ run_check_group "gui" "src/app/gui" "${#GUI_CHECKS[@]}" "${GUI_CHECKS[@]}" \
   --glob '!**/style_guard.h' \
   --glob '!**/imgui_memory_editor.h' \
   --glob '!**/widget_id_registry.cc'
+
+if [[ -n "$base_ref" ]]; then
+  echo "Whole-tree debt above is informational; original budgets remain unchanged."
+  editor_args=()
+  for entry in "${EDITOR_CHECKS[@]}"; do
+    editor_args+=(--pattern "${entry%%|*}")
+  done
+  gui_args=()
+  for entry in "${GUI_CHECKS[@]}"; do
+    gui_args+=(--pattern "${entry%%|*}")
+  done
+  python3 scripts/agents/imgui-debt-delta.py --base-ref "$base_ref" \
+    --root src/app/editor "${editor_args[@]}" || failed=1
+  python3 scripts/agents/imgui-debt-delta.py --base-ref "$base_ref" \
+    --root src/app/gui "${gui_args[@]}" --exclude style_guard.h \
+    --exclude imgui_memory_editor.h --exclude widget_id_registry.cc || failed=1
+fi
 
 exit "$failed"
