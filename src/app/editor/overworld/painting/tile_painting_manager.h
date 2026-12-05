@@ -154,6 +154,18 @@ class TilePaintingManager {
   void SetSelectionBrush(TileBrush brush);
   void ClearSelectionBrush();
 
+  enum class BrushDragMode { kFree = 0, kStrideRepeat = 1 };
+  enum class DragRepeatAxis { kNone = 0, kHorizontal = 1, kVertical = 2 };
+
+  BrushDragMode brush_drag_mode() const { return brush_drag_mode_; }
+  void SetBrushDragMode(BrushDragMode mode);
+  bool is_stride_repeat_mode() const {
+    return brush_drag_mode_ == BrushDragMode::kStrideRepeat;
+  }
+  void ToggleBrushDragMode();
+  bool is_drag_repeat_active() const { return drag_repeat_.active; }
+  DragRepeatAxis drag_repeat_axis() const { return drag_repeat_.axis; }
+
   /// Paste a validated pattern at the current canvas cursor, using the same
   /// clipping, per-map refresh, and undo path as rectangle painting.
   absl::Status PasteBrush(const TileBrush& brush);
@@ -272,6 +284,28 @@ class TilePaintingManager {
   void NotifyNoMapTarget() const;
   void ApplyModeSwitch(EditingMode next_mode);
 
+  struct DragRepeatState {
+    bool active = false;
+    int world = 0;
+    TilePosition origin{0, 0};
+    int brush_width = 0;
+    int brush_height = 0;
+    DragRepeatAxis axis = DragRepeatAxis::kNone;
+    int min_step = 0;
+    int max_step = 0;
+  };
+
+  void CheckForSelectRectangleInternal(bool draw_brush_preview);
+  void ResetDragRepeat();
+  TilePosition DragRepeatStepAnchor(int step) const;
+  TilePosition DragRepeatPreviewAnchor(TilePosition hovered_anchor) const;
+  void BeginDragRepeat(int target_world, const TileBrush& brush,
+                       TilePosition anchor);
+  void UpdateDragRepeatAndStamp(int target_world, const TileBrush& brush,
+                                TilePosition anchor);
+  void DrawDragRepeatSpanOverlay(const TileBrush& brush,
+                                 ImVec2 block_origin_px) const;
+
   TilePaintingDependencies deps_;
   TilePaintingCallbacks callbacks_;
   bool paint_gesture_owned_ = false;
@@ -284,7 +318,9 @@ class TilePaintingManager {
   EditingMode gesture_mode_ = EditingMode::DRAW_TILE;
   bool selection_gesture_owned_ = false;
   bool external_brush_active_ = false;
+  BrushDragMode brush_drag_mode_ = BrushDragMode::kFree;
   TileBrush brush_;
+  DragRepeatState drag_repeat_;
   std::array<gfx::Bitmap, zelda3::kExpandedMapCount> map_brush_previews_;
   // Separate textures: ImGui draws are deferred, so sharing the hover brush
   // storage would overwrite a ghost texture within the same frame.

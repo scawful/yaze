@@ -99,6 +99,13 @@ class OverworldCanvasRenderer {
   }
   // Forces the next selector draw to rebuild its display order.
   void MarkTile16SelectorOrderDirty() { tile16_order_dirty_ = true; }
+  void ClearTile16UnusedVisibilityFilter() {
+    if (tile16_hide_unused_ || tile16_only_unused_) {
+      tile16_hide_unused_ = false;
+      tile16_only_unused_ = false;
+      tile16_order_dirty_ = true;
+    }
+  }
   int tile16_usage_count(int tile_id) const {
     if (tile_id >= 0 &&
         tile_id < static_cast<int>(tile16_usage_counts_.size())) {
@@ -286,6 +293,7 @@ class OverworldCanvasRenderer {
   Tile16UsageScope tile16_scope_ = Tile16UsageScope::kAllMaps;
   int tile16_scope_area_ = 0;
   bool tile16_hide_unused_ = false;
+  bool tile16_only_unused_ = false;
   bool highlight_tile16_uses_ = false;
   bool show_tile_hover_tooltips_ = false;
   std::unordered_map<int, uint64_t> area_graphics_hashes_;

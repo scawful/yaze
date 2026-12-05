@@ -47,6 +47,60 @@ struct StickyWheelPan {
 ImVec2 ScrollForZoomAtAnchor(ImVec2 scroll, ImVec2 anchor, float old_scale,
                              float new_scale);
 
+/// Step @p scale along the pixel-art-preserving kOverworldZoomStops ladder.
+///
+/// Stepping in moves to the next stop strictly above @p scale; stepping out
+/// moves to the previous stop strictly below @p scale. Scales already below
+/// the lowest preset stop stay at their current scale on zoom-out (never
+/// jumping upward) and snap onto the first stop on zoom-in.
+inline float NextOverworldZoomStop(float scale, int steps,
+                                   float min_zoom = kOverworldMinZoom,
+                                   float max_zoom = kOverworldMaxZoom) {
+  if (!(scale > 0.0f) || steps == 0) {
+    return scale;
+  }
+  constexpr float kEps = 1e-4f;
+  const float clamped_min = std::max(min_zoom, 0.01f);
+  const float clamped_max = std::max(clamped_min, max_zoom);
+  float result = scale;
+  if (steps > 0) {
+    for (int step = 0; step < steps; ++step) {
+      float next = clamped_max;
+      bool found = false;
+      for (float stop : kOverworldZoomStops) {
+        if (stop < clamped_min - kEps || stop > clamped_max + kEps) {
+          continue;
+        }
+        if (stop > result + kEps) {
+          next = stop;
+          found = true;
+          break;
+        }
+      }
+      result = found ? next : std::max(result, clamped_max);
+    }
+  } else {
+    for (int step = 0; step < -steps; ++step) {
+      float prev = result;
+      bool found = false;
+      for (auto it = kOverworldZoomStops.rbegin();
+           it != kOverworldZoomStops.rend(); ++it) {
+        const float stop = *it;
+        if (stop < clamped_min - kEps || stop > clamped_max + kEps) {
+          continue;
+        }
+        if (stop < result - kEps) {
+          prev = stop;
+          found = true;
+          break;
+        }
+      }
+      result = found ? prev : std::min(result, kOverworldZoomStops.front());
+    }
+  }
+  return std::clamp(result, clamped_min, clamped_max);
+}
+
 /// Scale after @p steps multiplications by @p factor. Negative steps divide,
 /// so zoom-out is the inverse of zoom-in at the same factor.
 inline float ZoomScaleAfterSteps(float scale, int steps, float factor) {

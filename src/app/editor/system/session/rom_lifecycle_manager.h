@@ -64,9 +64,7 @@ class RomLifecycleManager {
 
   /// Select the project policy used by subsequent hash/write/safety checks.
   /// The caller retains ownership and must keep the project alive.
-  void SetProjectContext(const project::YazeProject* project) {
-    project_ = project;
-  }
+  void SetProjectContext(project::YazeProject* project) { project_ = project; }
 
   // =========================================================================
   // ROM Hash & Write Policy
@@ -369,7 +367,7 @@ class RomLifecycleManager {
   SessionCoordinator* session_coordinator_ = nullptr;
   ToastManager* toast_manager_ = nullptr;
   PopupManager* popup_manager_ = nullptr;
-  const project::YazeProject* project_ = nullptr;
+  project::YazeProject* project_ = nullptr;
 
   // Active view of the session-owned baseline; replaced on every activation.
   util::RomIdentityHashes current_rom_identity_;

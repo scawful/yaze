@@ -152,6 +152,20 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
   toolbar.can_annotate = []() {
     return true;
   };
+  float zoom_level = 2.0f;
+  bool stride_repeat = false;
+  toolbar.get_zoom = [&]() {
+    return zoom_level;
+  };
+  toolbar.on_set_zoom = [&](float scale) {
+    zoom_level = scale;
+  };
+  toolbar.is_stride_repeat_mode = [&]() {
+    return stride_repeat;
+  };
+  toolbar.on_toggle_stride_repeat = [&]() {
+    stride_repeat = !stride_repeat;
+  };
 
   int world = 0;
   int map = 0;
@@ -200,6 +214,18 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
   EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
                    .GetWidgetInfo("OverworldToolbar/button:Tools")
                    .has_value());
+
+  // Wide docks expose inline Stride-Repeat toggle and clickable Zoom reset.
+  RunHostFrame("ToolbarWideContract", 980.0f, 120.0f, 1.0f, [&]() {
+    toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager, &rom_,
+                 &editor_->overworld(), nullptr, 0);
+  });
+  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                  .GetWidgetInfo("OverworldToolbar/toggle:StrideRepeat")
+                  .has_value());
+  EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                  .GetWidgetInfo("OverworldToolbar/button:ZoomReset")
+                  .has_value());
 }
 
 TEST_F(OverworldUiUxTest, OverworldSidebarDefaultDisclosureAndScaling) {

@@ -11,6 +11,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas_usage_tracker.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "util/log.h"
 
 namespace yaze::editor {
@@ -50,6 +51,7 @@ void TilePaintingManager::SetTargetContext(gui::Canvas* canvas,
   deps_.ow_map_canvas = canvas;
   deps_.current_world = current_world;
   deps_.current_map = current_map;
+  ResetDragRepeat();
 }
 
 OverworldCanvasLayout TilePaintingManager::Layout() const {
@@ -197,6 +199,7 @@ void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
     *deps_.selected_tile16_ids = brush_.tile_ids;
   }
   external_brush_active_ = brush_.valid();
+  ResetDragRepeat();
 }
 
 void TilePaintingManager::ClearSelectionBrush() {
@@ -205,9 +208,164 @@ void TilePaintingManager::ClearSelectionBrush() {
     deps_.selected_tile16_ids->clear();
   }
   external_brush_active_ = false;
+  ResetDragRepeat();
   if (deps_.ow_map_canvas) {
     deps_.ow_map_canvas->ClearSelection();
   }
+}
+
+void TilePaintingManager::SetBrushDragMode(BrushDragMode mode) {
+  if (brush_drag_mode_ != mode) {
+    brush_drag_mode_ = mode;
+    ResetDragRepeat();
+  }
+}
+
+void TilePaintingManager::ToggleBrushDragMode() {
+  SetBrushDragMode(brush_drag_mode_ == BrushDragMode::kFree
+                       ? BrushDragMode::kStrideRepeat
+                       : BrushDragMode::kFree);
+}
+
+void TilePaintingManager::ResetDragRepeat() {
+  drag_repeat_ = {};
+}
+
+TilePaintingManager::TilePosition TilePaintingManager::DragRepeatStepAnchor(
+    int step) const {
+  if (drag_repeat_.axis == DragRepeatAxis::kHorizontal) {
+    return {
+        drag_repeat_.origin.x + step * std::max(1, drag_repeat_.brush_width),
+        drag_repeat_.origin.y};
+  }
+  if (drag_repeat_.axis == DragRepeatAxis::kVertical) {
+    return {
+        drag_repeat_.origin.x,
+        drag_repeat_.origin.y + step * std::max(1, drag_repeat_.brush_height)};
+  }
+  return drag_repeat_.origin;
+}
+
+TilePaintingManager::TilePosition TilePaintingManager::DragRepeatPreviewAnchor(
+    TilePosition hovered_anchor) const {
+  if (!drag_repeat_.active || drag_repeat_.axis == DragRepeatAxis::kNone) {
+    return drag_repeat_.origin;
+  }
+  if (drag_repeat_.axis == DragRepeatAxis::kHorizontal) {
+    const int step = (hovered_anchor.x - drag_repeat_.origin.x) /
+                     std::max(1, drag_repeat_.brush_width);
+    return DragRepeatStepAnchor(step);
+  }
+  const int step = (hovered_anchor.y - drag_repeat_.origin.y) /
+                   std::max(1, drag_repeat_.brush_height);
+  return DragRepeatStepAnchor(step);
+}
+
+void TilePaintingManager::BeginDragRepeat(int target_world,
+                                          const TileBrush& brush,
+                                          TilePosition anchor) {
+  drag_repeat_.active = true;
+  drag_repeat_.world = target_world;
+  drag_repeat_.origin = anchor;
+  drag_repeat_.brush_width = brush.width;
+  drag_repeat_.brush_height = brush.height;
+  drag_repeat_.axis = DragRepeatAxis::kNone;
+  drag_repeat_.min_step = 0;
+  drag_repeat_.max_step = 0;
+  (void)PaintPatternForWorld(target_world, brush, anchor, brush.width,
+                             brush.height, /*finalize=*/false);
+}
+
+void TilePaintingManager::UpdateDragRepeatAndStamp(int target_world,
+                                                   const TileBrush& brush,
+                                                   TilePosition anchor) {
+  if (!drag_repeat_.active || drag_repeat_.world != target_world ||
+      drag_repeat_.brush_width != brush.width ||
+      drag_repeat_.brush_height != brush.height) {
+    BeginDragRepeat(target_world, brush, anchor);
+    return;
+  }
+
+  const int dx = anchor.x - drag_repeat_.origin.x;
+  const int dy = anchor.y - drag_repeat_.origin.y;
+  const int w = std::max(1, drag_repeat_.brush_width);
+  const int h = std::max(1, drag_repeat_.brush_height);
+
+  if (drag_repeat_.axis == DragRepeatAxis::kNone) {
+    // Symmetric truncation toward zero requires moving a full brush stride
+    // in either direction before locking to an axis.
+    const int step_x = dx / w;
+    const int step_y = dy / h;
+    if (step_x != 0 && std::abs(dx) >= std::abs(dy)) {
+      drag_repeat_.axis = DragRepeatAxis::kHorizontal;
+    } else if (step_y != 0 && std::abs(dy) >= std::abs(dx)) {
+      drag_repeat_.axis = DragRepeatAxis::kVertical;
+    } else {
+      return;
+    }
+  }
+
+  const int target_step =
+      (drag_repeat_.axis == DragRepeatAxis::kHorizontal) ? (dx / w) : (dy / h);
+  auto stamp_step = [&](int step) {
+    const TilePosition pos = DragRepeatStepAnchor(step);
+    if (gesture_project_ && !IsProjectTileForWorld(target_world, pos)) {
+      return;
+    }
+    (void)PaintPatternForWorld(target_world, brush, pos, w, h,
+                               /*finalize=*/false);
+  };
+
+  if (target_step > drag_repeat_.max_step) {
+    for (int s = drag_repeat_.max_step + 1; s <= target_step; ++s) {
+      stamp_step(s);
+    }
+    drag_repeat_.max_step = target_step;
+  } else if (target_step < drag_repeat_.min_step) {
+    for (int s = drag_repeat_.min_step - 1; s >= target_step; --s) {
+      stamp_step(s);
+    }
+    drag_repeat_.min_step = target_step;
+  }
+}
+
+void TilePaintingManager::DrawDragRepeatSpanOverlay(
+    const TileBrush& brush, ImVec2 block_origin_px) const {
+  if (!drag_repeat_.active || drag_repeat_.axis == DragRepeatAxis::kNone ||
+      !deps_.ow_map_canvas) {
+    return;
+  }
+  auto& canvas = *deps_.ow_map_canvas;
+  auto* draw = canvas.draw_list();
+  if (!draw) {
+    return;
+  }
+  const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
+  const ImVec2 canvas_origin(canvas.zero_point().x + canvas.scrolling().x,
+                             canvas.zero_point().y + canvas.scrolling().y);
+  const TilePosition min_pos = DragRepeatStepAnchor(drag_repeat_.min_step);
+  const TilePosition max_pos = DragRepeatStepAnchor(drag_repeat_.max_step);
+  const float world_x0 =
+      block_origin_px.x + static_cast<float>(min_pos.x * kTile16Size);
+  const float world_y0 =
+      block_origin_px.y + static_cast<float>(min_pos.y * kTile16Size);
+  const float world_x1 =
+      block_origin_px.x +
+      static_cast<float>((max_pos.x + brush.width) * kTile16Size);
+  const float world_y1 =
+      block_origin_px.y +
+      static_cast<float>((max_pos.y + brush.height) * kTile16Size);
+  const ImVec2 p0(canvas_origin.x + world_x0 * scale,
+                  canvas_origin.y + world_y0 * scale);
+  const ImVec2 p1(canvas_origin.x + world_x1 * scale,
+                  canvas_origin.y + world_y1 * scale);
+  draw->PushClipRect(
+      canvas.zero_point(),
+      ImVec2(canvas.zero_point().x + canvas.canvas_size().x * scale,
+             canvas.zero_point().y + canvas.canvas_size().y * scale),
+      true);
+  draw->AddRect(p0, p1, ImGui::GetColorU32(gui::GetPrimaryVec4()), 0.0f, 2.0f);
+  draw->PopClipRect();
 }
 
 void TilePaintingManager::FinalizePendingPaint() {
@@ -223,6 +381,7 @@ void TilePaintingManager::FinalizePendingPaint() {
     callbacks_.finalize_event_overlay_edit();
   }
   event_overlay_paint_pending_ = false;
+  ResetDragRepeat();
 }
 
 void TilePaintingManager::SuspendCanvasGestures() {
@@ -235,8 +394,12 @@ void TilePaintingManager::SuspendCanvasGestures() {
 void TilePaintingManager::CheckForOverworldEdits() {
   const bool event_overlay_edit = callbacks_.is_event_overlay_edit_mode &&
                                   callbacks_.is_event_overlay_edit_mode();
+  const bool suppress_rect_preview =
+      !event_overlay_edit && paint_gesture_owned_ && drag_repeat_.active &&
+      *deps_.current_mode == EditingMode::DRAW_TILE &&
+      ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (!event_overlay_edit) {
-    CheckForSelectRectangle();
+    CheckForSelectRectangleInternal(!suppress_rect_preview);
   }
   auto& canvas = *deps_.ow_map_canvas;
   const OverworldCanvasLayout layout = Layout();
@@ -406,10 +569,45 @@ void TilePaintingManager::CheckForOverworldEdits() {
     return;
   }
   if (selected) {
-    if (can_paint && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                      ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
-      (void)PaintPatternForWorld(target_world, *selected, anchor,
-                                 selected->width, selected->height, false);
+    if (suppress_rect_preview && !paint_gesture_owned_ &&
+        canvas.IsMouseHovering()) {
+      if (unified) {
+        if (unified_target) {
+          DrawBrushPreview(*selected, unified_target->position,
+                           /*mark_selection=*/true, 180, unified_target->world,
+                           layout.BlockOrigin(unified_target->world));
+        }
+      } else {
+        DrawBrushPreview(*selected, HoveredTile(), /*mark_selection=*/true,
+                         180);
+      }
+    }
+    if (can_paint) {
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        const bool use_stride_repeat =
+            is_stride_repeat_mode() || ImGui::GetIO().KeyShift;
+        if (use_stride_repeat) {
+          BeginDragRepeat(target_world, *selected, anchor);
+        } else {
+          ResetDragRepeat();
+          (void)PaintPatternForWorld(target_world, *selected, anchor,
+                                     selected->width, selected->height, false);
+        }
+      } else if (drag_repeat_.active &&
+                 ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        UpdateDragRepeatAndStamp(target_world, *selected, anchor);
+      } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        (void)PaintPatternForWorld(target_world, *selected, anchor,
+                                   selected->width, selected->height, false);
+      }
+    }
+    if (suppress_rect_preview && paint_gesture_owned_ && drag_repeat_.active &&
+        canvas.IsMouseHovering()) {
+      const ImVec2 block_origin = layout.BlockOrigin(target_world);
+      const TilePosition preview_anchor = DragRepeatPreviewAnchor(anchor);
+      DrawBrushPreview(*selected, preview_anchor, /*mark_selection=*/true, 180,
+                       target_world, block_origin);
+      DrawDragRepeatSpanOverlay(*selected, block_origin);
     }
   } else if (single.valid()) {
     // The hovered tile shows the selected Tile16 as the map under the cursor
@@ -1061,6 +1259,11 @@ void TilePaintingManager::CaptureSelection() {
 }
 
 void TilePaintingManager::CheckForSelectRectangle() {
+  CheckForSelectRectangleInternal(/*draw_brush_preview=*/true);
+}
+
+void TilePaintingManager::CheckForSelectRectangleInternal(
+    bool draw_brush_preview) {
   auto& canvas = *deps_.ow_map_canvas;
   const OverworldCanvasLayout layout = Layout();
   const bool unified = layout.IsUnified();
@@ -1110,15 +1313,16 @@ void TilePaintingManager::CheckForSelectRectangle() {
     brush_ = {};
     deps_.selected_tile16_ids->clear();
   }
-  if (selection_brush() && canvas.IsMouseHovering()) {
+  if (draw_brush_preview && selection_brush() && canvas.IsMouseHovering()) {
     if (unified) {
       if (const auto resolved = ResolveHoveredCanvasTile()) {
-        DrawBrushPreview(brush_, resolved->position, /*mark_selection=*/true,
-                         180, resolved->world,
+        DrawBrushPreview(*selection_brush(), resolved->position,
+                         /*mark_selection=*/true, 180, resolved->world,
                          layout.BlockOrigin(resolved->world));
       }
     } else {
-      DrawBrushPreview(brush_, HoveredTile(), /*mark_selection=*/true, 180);
+      DrawBrushPreview(*selection_brush(), HoveredTile(),
+                       /*mark_selection=*/true, 180);
     }
   }
 }

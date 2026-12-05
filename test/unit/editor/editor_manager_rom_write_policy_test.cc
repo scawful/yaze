@@ -2795,6 +2795,36 @@ TEST_F(RomLifecycleRebindPolicyTest, NoFixedManifestRetainsGenericRebind) {
   EXPECT_TRUE(lifecycle_.CheckRomRebindPolicy(&rom_).ok());
 }
 
+TEST_F(RomLifecycleRebindPolicyTest,
+       CheckOracleRomSafetyPreSaveAutoReloadsHackManifest) {
+  const auto manifest_path = root_ / "Roms" / "hack_manifest.json";
+  project_.hack_manifest_file = "Roms/hack_manifest.json";
+  ASSERT_FALSE(project_.hack_manifest.loaded());
+
+  // Still missing on disk -> pre-save stays blocked.
+  EXPECT_EQ(lifecycle_.CheckOracleRomSafetyPreSave(&rom_).code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_FALSE(project_.hack_manifest.loaded());
+
+  // Once the configured manifest appears on disk, Save auto-reloads it
+  // without requiring a manual project reload or restart.
+  {
+    std::ofstream out(manifest_path);
+    ASSERT_TRUE(out.is_open());
+    out << R"json({
+      "manifest_version": 2,
+      "hack_name": "Auto Reload Check",
+      "build_pipeline": {
+        "dev_rom": "Roms/dev.sfc",
+        "patched_rom": "Roms/devx.sfc"
+      }
+    })json";
+  }
+
+  EXPECT_TRUE(lifecycle_.CheckOracleRomSafetyPreSave(&rom_).ok());
+  EXPECT_TRUE(project_.hack_manifest.loaded());
+}
+
 TEST(RomLifecycleProjectSaveOrchestrationTest,
      CaptureRequiresSessionCoordinator) {
   RomLifecycleManager lifecycle;

@@ -13,7 +13,9 @@ namespace yaze::editor {
 
 // All: every editable Tile16. Scoped modes restrict to tiles placed in the
 // selected map, area, or world. Used: >= 1 map placement or overlay/ASM ref.
-// Unused: neither. Single-use: placed once with no overlay/ASM ref.
+// Unused: neither (global 0-ref slot). UnusedInMap / UnusedInArea: zero
+// placements in the current map or current area (useful for picking new tiles
+// not yet used locally). Single-use: placed once with no overlay/ASM ref.
 // ExpandedOnly: slot ID >= expanded_threshold (default $800). Duplicates:
 // pixel-identical non-blank definitions sharing a visual hash.
 enum class Tile16UsageFilter {
@@ -23,6 +25,8 @@ enum class Tile16UsageFilter {
   kCurrentWorld,
   kUsed,
   kUnused,
+  kUnusedInMap,
+  kUnusedInArea,
   kSingleUse,
   kExpandedOnly,
   kDuplicates,
@@ -135,7 +139,7 @@ std::optional<int> FindNextMatchingTile16(const Tile16UsageSnapshot& snapshot,
 
 const char* Tile16UsageFilterLabel(Tile16UsageFilter filter);
 
-const std::array<Tile16UsageFilter, 9>& AllTile16UsageFilters();
+const std::array<Tile16UsageFilter, 11>& AllTile16UsageFilters();
 
 }  // namespace yaze::editor
 
