@@ -1035,12 +1035,34 @@ void OverworldCanvasRenderer::DrawSplitPane(
                                     ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
       if (ImGui::Button(absl::StrFormat("%s##PaneZoom", zoom_label).c_str())) {
         editor_->ActivateSplitPane(pane);
-        editor_->ResetSplitPaneView(pane);
+        editor_->SetSplitPaneZoomScale(pane, 1.0f);
       }
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
-            "Click to reset zoom to 100%%\n"
-            "Toolbar buttons and Cmd/Ctrl+wheel control zoom");
+            "Left-click: snap zoom to 100%% (keeps view centered)\n"
+            "Right-click: choose zoom preset\n"
+            "Toolbar buttons and Cmd/Ctrl+wheel snap pixel-perfect stops");
+      }
+      if (ImGui::BeginPopupContextItem("##PaneZoomPresets")) {
+        ImGui::SeparatorText("Zoom Presets");
+        for (float stop : kOverworldZoomStops) {
+          const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+          const std::string item_label =
+              stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                              : absl::StrFormat("%d%%", stop_pct);
+          const bool selected =
+              std::fabs(pane_canvas.global_scale() - stop) < 1e-3f;
+          if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+            editor_->ActivateSplitPane(pane);
+            editor_->SetSplitPaneZoomScale(pane, stop);
+          }
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(ICON_MD_FIT_SCREEN " Zoom to fit world")) {
+          editor_->ActivateSplitPane(pane);
+          editor_->ZoomFitSplitPane(pane);
+        }
+        ImGui::EndPopup();
       }
     }
 

@@ -417,8 +417,12 @@ absl::Status RomLifecycleManager::CheckOracleRomSafetyPreSave(Rom* rom) {
   }
 
   // An explicitly configured manifest is part of the project's save-safety
-  // contract. Never silently disable those guardrails when the file is missing
-  // or malformed.
+  // contract. Retry loading once in case the file was added or repaired on
+  // disk after project open, and still block if it remains unavailable.
+  if (!project_->hack_manifest_file.empty() &&
+      !project_->hack_manifest.loaded()) {
+    project_->ReloadHackManifest();
+  }
   if (!project_->hack_manifest_file.empty() &&
       !project_->hack_manifest.loaded()) {
     const std::string manifest_path =

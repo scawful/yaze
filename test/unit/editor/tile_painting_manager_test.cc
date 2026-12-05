@@ -2474,5 +2474,88 @@ TEST_F(TilePaintingManagerGestureTest,
   std::filesystem::remove_all(temp_dir, ec);
 }
 
+TEST_F(TilePaintingManagerGestureTest,
+       MultiTileBrushDefaultsToFreeDragAndSupportsShiftStrideRepeat) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  EXPECT_EQ(manager_->brush_drag_mode(),
+            TilePaintingManager::BrushDragMode::kFree);
+  EXPECT_FALSE(manager_->is_stride_repeat_mode());
+
+  // 2x1 brush [3, 4].
+  manager_->SetSelectionBrush(TileBrush{2, 1, {3, 4}});
+
+  // Default Free mode: plain drag from tile (2, 2) to (3, 2) paints freely at
+  // every hovered tile (1-tile step, overwriting (3, 2) with 3 and (4, 2)=4).
+  Frame(At(2 * 16 + 4, 2 * 16 + 4), /*left_down=*/false);
+  Frame(At(2 * 16 + 4, 2 * 16 + 4), /*left_down=*/true);
+  EXPECT_FALSE(manager_->is_drag_repeat_active());
+  Frame(At(3 * 16 + 4, 2 * 16 + 4), /*left_down=*/true);
+  Frame(At(3 * 16 + 4, 2 * 16 + 4), /*left_down=*/false);
+
+  const auto& lw = overworld_->GetMapTiles(0);
+  EXPECT_EQ(lw[2][2], 3);
+  EXPECT_EQ(lw[3][2], 3);
+  EXPECT_EQ(lw[4][2], 4);
+
+  // Shift+drag in Free mode: axis-locked stride repeat (stride = 2 tiles).
+  // Dragging from (2, 5) through (3, 5) to (4, 6) stays locked to y=5 and
+  // stamps cleanly at x=2 and x=4 without smudging x=3.
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddKeyEvent(ImGuiMod_Shift, true);
+  Frame(At(2 * 16 + 4, 5 * 16 + 4), /*left_down=*/false);
+  Frame(At(2 * 16 + 4, 5 * 16 + 4), /*left_down=*/true);
+  EXPECT_TRUE(manager_->is_drag_repeat_active());
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kNone);
+  Frame(At(3 * 16 + 4, 5 * 16 + 4), /*left_down=*/true);
+  EXPECT_EQ(lw[2][5], 3);
+  EXPECT_EQ(lw[3][5], 4);
+  EXPECT_EQ(lw[4][5], 0);
+  Frame(At(4 * 16 + 4, 6 * 16 + 4), /*left_down=*/true);
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kHorizontal);
+  Frame(At(4 * 16 + 4, 6 * 16 + 4), /*left_down=*/false);
+  io.AddKeyEvent(ImGuiMod_Shift, false);
+
+  EXPECT_FALSE(manager_->is_drag_repeat_active());
+  EXPECT_EQ(lw[2][5], 3);
+  EXPECT_EQ(lw[3][5], 4);
+  EXPECT_EQ(lw[4][5], 3);
+  EXPECT_EQ(lw[5][5], 4);
+  EXPECT_EQ(lw[4][6], 0);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       StrideRepeatToggleDragsSymmetricallyWithoutShift) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  manager_->ToggleBrushDragMode();
+  EXPECT_TRUE(manager_->is_stride_repeat_mode());
+
+  // 2x1 brush [1, 2], dragging LEFT from x=6 without Shift.
+  manager_->SetSelectionBrush(TileBrush{2, 1, {1, 2}});
+  Frame(At(6 * 16 + 4, 8 * 16 + 4), /*left_down=*/false);
+  Frame(At(6 * 16 + 4, 8 * 16 + 4), /*left_down=*/true);
+  EXPECT_TRUE(manager_->is_drag_repeat_active());
+
+  // Moving 1 tile left (dx = -1) must NOT prematurely stamp (symmetric with +1).
+  Frame(At(5 * 16 + 4, 8 * 16 + 4), /*left_down=*/true);
+  const auto& lw = overworld_->GetMapTiles(0);
+  EXPECT_EQ(lw[4][8], 0);
+  EXPECT_EQ(lw[5][8], 0);
+  EXPECT_EQ(lw[6][8], 1);
+  EXPECT_EQ(lw[7][8], 2);
+
+  // Moving a full 2-tile stride left (dx = -2) stamps cleanly at x=4.
+  Frame(At(4 * 16 + 4, 8 * 16 + 4), /*left_down=*/true);
+  Frame(At(4 * 16 + 4, 8 * 16 + 4), /*left_down=*/false);
+  EXPECT_EQ(lw[4][8], 1);
+  EXPECT_EQ(lw[5][8], 2);
+  EXPECT_EQ(lw[6][8], 1);
+  EXPECT_EQ(lw[7][8], 2);
+
+  manager_->ToggleBrushDragMode();
+  EXPECT_FALSE(manager_->is_stride_repeat_mode());
+}
+
 }  // namespace
 }  // namespace yaze::editor

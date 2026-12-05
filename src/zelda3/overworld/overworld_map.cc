@@ -1913,6 +1913,11 @@ absl::Status OverworldMap::BuildTileset() {
 
   if (!game_data_) {
     // Headless/tests: allow map builds without graphics by keeping zeroed data.
+    if (HasGraphicsPreview()) {
+      base_tileset_gfx_ = current_gfx_;
+    } else {
+      base_tileset_gfx_.clear();
+    }
     ApplyGraphicsPreview(graphics_preview_, current_gfx_);
     return absl::OkStatus();
   }
@@ -1941,6 +1946,11 @@ absl::Status OverworldMap::BuildTileset() {
   // built from, so an unsaved sheet edit can be detected
   // (SourceSheetsChanged).
   RecordSourceSheetRevisions();
+  if (HasGraphicsPreview()) {
+    base_tileset_gfx_ = current_gfx_;
+  } else {
+    base_tileset_gfx_.clear();
+  }
   ApplyGraphicsPreview(graphics_preview_, current_gfx_);
 
   return absl::OkStatus();
@@ -1985,8 +1995,18 @@ absl::Status OverworldMap::BuildTiles16Gfx(std::vector<gfx::Tile16>& tiles16,
   count = std::min({count, static_cast<int>(tiles16.size()), capacity});
 
   const int offsets[] = {0x00, 0x08, 0x400, 0x408};
-  const uint8_t* gfx = current_gfx_.data();
-  const size_t gfx_size = current_gfx_.size();
+  const uint8_t* preview_gfx = current_gfx_.data();
+  const size_t preview_gfx_size = current_gfx_.size();
+  // Resident 4bpp previews that supply display_words compact their character
+  // slots in current_gfx_; Tile16 entries absent from display_words still
+  // reference the map's ordinary 3bpp slot layout in base_tileset_gfx_.
+  const bool use_base_fallback =
+      !graphics_display_override_.display_words.empty() &&
+      base_tileset_gfx_.size() >= kTilesetBytes;
+  const uint8_t* fallback_gfx =
+      use_base_fallback ? base_tileset_gfx_.data() : preview_gfx;
+  const size_t fallback_gfx_size =
+      use_base_fallback ? base_tileset_gfx_.size() : preview_gfx_size;
   uint8_t* blockset = current_blockset_.data();
 
   for (int i = 0; i < count; i++) {
@@ -1994,11 +2014,14 @@ absl::Status OverworldMap::BuildTiles16Gfx(std::vector<gfx::Tile16>& tiles16,
         static_cast<size_t>(i / 8) * 0x800 + static_cast<size_t>(i % 8) * 0x10;
     const auto override_it =
         graphics_display_override_.display_words.find(static_cast<uint16_t>(i));
+    const bool has_override =
+        override_it != graphics_display_override_.display_words.end();
+    const uint8_t* gfx = has_override ? preview_gfx : fallback_gfx;
+    const size_t gfx_size = has_override ? preview_gfx_size : fallback_gfx_size;
     for (int tile = 0; tile < 4; tile++) {
       const gfx::TileInfo info =
-          override_it != graphics_display_override_.display_words.end()
-              ? gfx::WordToTileInfo(override_it->second[tile])
-              : tiles16[i].tiles_info[tile];
+          has_override ? gfx::WordToTileInfo(override_it->second[tile])
+                       : tiles16[i].tiles_info[tile];
       const size_t src_base = static_cast<size_t>(info.id_ / 0x10) * 0x400 +
                               static_cast<size_t>(info.id_ % 0x10) * 0x08;
       uint8_t* dst_tile = blockset + tile_base + offsets[tile];

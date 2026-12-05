@@ -607,13 +607,18 @@ void CanvasNavigationManager::SetScaleAboutAnchor(float new_scale,
   pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
 }
 
-void CanvasNavigationManager::ApplyZoomSteps(int steps, float factor,
+void CanvasNavigationManager::ApplyZoomSteps(int steps, float /*factor*/,
                                              ImVec2 anchor) {
   if (!ctx_.ow_map_canvas || steps == 0)
     return;
-  SetScaleAboutAnchor(
-      ZoomScaleAfterSteps(ctx_.ow_map_canvas->global_scale(), steps, factor),
-      anchor);
+  const int world = ctx_.current_world ? *ctx_.current_world : 0;
+  const float min_zoom =
+      LayoutFor(callbacks_)
+          .MinZoom(viewport_size_, world, DisplayedMapCount(ctx_, callbacks_),
+                   kOverworldMinZoom);
+  SetScaleAboutAnchor(NextOverworldZoomStop(ctx_.ow_map_canvas->global_scale(),
+                                            steps, min_zoom, kOverworldMaxZoom),
+                      anchor);
 }
 
 void CanvasNavigationManager::ZoomBySteps(int steps, ImVec2 anchor) {

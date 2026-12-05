@@ -31,6 +31,14 @@ std::optional<Tile16UsageFilter> DrawTile16UsagePicker(
     if (filter == Tile16UsageFilter::kDuplicates) {
       ImGui::SetTooltip("%s", tr("Tiles with identical pixels in the current "
                                  "graphics and palette."));
+    } else if (filter == Tile16UsageFilter::kUnusedInMap) {
+      ImGui::SetTooltip(
+          "%s", tr("Tiles not yet placed on the current map (useful for "
+                   "picking new terrain tiles to add)."));
+    } else if (filter == Tile16UsageFilter::kUnusedInArea) {
+      ImGui::SetTooltip(
+          "%s", tr("Tiles not yet placed in the current area (useful for "
+                   "picking new terrain tiles to add)."));
     } else {
       ImGui::SetTooltip("%s", Tile16UnusedSourceText(*usage).c_str());
     }

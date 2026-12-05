@@ -171,7 +171,15 @@ class TilePaintingManager {
   /// Resolve the Overworld world index (`0..2`) for the active selection.
   int ActiveSelectionWorld() const;
 
-  enum class DragRepeatAxis { kNone = 0, kHorizontal, kVertical };
+  enum class BrushDragMode { kFree = 0, kStrideRepeat = 1 };
+  enum class DragRepeatAxis { kNone = 0, kHorizontal = 1, kVertical = 2 };
+
+  BrushDragMode brush_drag_mode() const { return brush_drag_mode_; }
+  void SetBrushDragMode(BrushDragMode mode);
+  bool is_stride_repeat_mode() const {
+    return brush_drag_mode_ == BrushDragMode::kStrideRepeat;
+  }
+  void ToggleBrushDragMode();
   bool is_drag_repeat_active() const { return drag_repeat_.active; }
   DragRepeatAxis drag_repeat_axis() const { return drag_repeat_.axis; }
 
@@ -326,6 +334,7 @@ class TilePaintingManager {
   EditingMode gesture_mode_ = EditingMode::DRAW_TILE;
   bool selection_gesture_owned_ = false;
   bool external_brush_active_ = false;
+  BrushDragMode brush_drag_mode_ = BrushDragMode::kFree;
   TileBrush brush_;
   DragRepeatState drag_repeat_;
   std::array<gfx::Bitmap, zelda3::kExpandedMapCount> map_brush_previews_;

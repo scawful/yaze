@@ -1329,5 +1329,63 @@ TEST(OverworldGraphicsPreviewTest,
   EXPECT_EQ(live_rom.vector()[0x22F421], 0x3E);
 }
 
+TEST(OverworldGraphicsPreviewTest,
+     DisplayWordsPreviewFallsBackToBaseTilesetForUnmappedTiles) {
+  Rom rom;
+  std::vector<uint8_t> data(0x200000, 0);
+  data[OverworldCustomASMHasBeenApplied] = 3;
+  for (int id = 0; id < kNumOverworldMaps; ++id) {
+    data[kOverworldMapParentIdExpanded + id] = id;
+  }
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  GameData game;
+  game.graphics_buffer.resize(0x100000, 0);
+  // Fill sheet 0x30 (loaded into BG slot 0, high palette half -> +8) with
+  // pixel value 2 so ordinary character 0 decodes to low-nibble index 0x0A.
+  std::fill_n(game.graphics_buffer.begin() + 0x30 * 0x1000, 0x1000, 2);
+
+  OverworldMap map(0x90, &rom, &game);
+  map.LoadAreaGraphics();
+  *map.mutable_static_graphics(0) = 0x30;
+
+  // Compacted 4bpp preview overwrites character 0 with pixel value 5.
+  PreviewTile8 preview_chr{};
+  preview_chr.fill(5);
+  map.SetGraphicsPreview({{0, preview_chr}});
+
+  // Only Tile16 #2 is remapped into the compacted preview layout.
+  AreaGraphicsDisplayOverride display_override;
+  display_override.display_words[2] = {0x0400, 0x0400, 0x0400, 0x0400};
+  map.SetGraphicsDisplayOverride(display_override);
+
+  ASSERT_TRUE(map.BuildTileset().ok());
+
+  std::vector<gfx::Tile16> defs(4);
+  // Unmapped Tile16 #0 points to ordinary character 0, palette row 2.
+  defs[0].tiles_info[0] = gfx::TileInfo(0, 2, false, false, false);
+  ASSERT_TRUE(map.BuildTiles16Gfx(defs, 4).ok());
+
+  // Remapped Tile16 #2 reads the 4bpp preview pixel (row 1 + 5).
+  EXPECT_EQ(map.current_tile16_blockset()[2 * 0x10], 0x10 + 5);
+  // Unmapped Tile16 #0 falls back to the intact pre-preview 3bpp sheet
+  // (row 2 + (2 + 8) = 0x2A), not the compacted preview character (0x25).
+  EXPECT_EQ(map.current_tile16_blockset()[0], 0x20 + 0x0A);
+
+  // Cached tileset path preserves the exact same fallback behavior.
+  std::vector<uint8_t> cached_ordinary(0x10000, 0x8B);  // low nibble 0x0B
+  map.UseCachedTileset(cached_ordinary);
+  ASSERT_TRUE(map.BuildTiles16Gfx(defs, 4).ok());
+  EXPECT_EQ(map.current_tile16_blockset()[2 * 0x10], 0x10 + 5);
+  EXPECT_EQ(map.current_tile16_blockset()[0], 0x20 + 0x0B);
+
+  // Without display_words (slot-preserving overlay), unmapped Tile16 #0 still
+  // reads directly from the preview-overlaid current_gfx_.
+  map.SetGraphicsDisplayOverride({});
+  ASSERT_TRUE(map.BuildTileset().ok());
+  ASSERT_TRUE(map.BuildTiles16Gfx(defs, 4).ok());
+  EXPECT_EQ(map.current_tile16_blockset()[0], 0x20 + 5);
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

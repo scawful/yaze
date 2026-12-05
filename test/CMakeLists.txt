@@ -1165,6 +1165,15 @@ if(YAZE_BUILD_TESTS)
     unit/editor/window_sidebar_test.cc
     unit/editor/dungeon_workbench_content_test.cc)
 
+  yaze_add_focused_test_target(yaze_test_focus_overworld_ux
+    unit/editor/canvas_navigation_manager_test.cc
+    unit/editor/editor_manager_rom_write_policy_test.cc
+    unit/editor/overworld_editor_state_test.cc
+    unit/editor/overworld_ui_ux_test.cc
+    unit/editor/tile16_slot_index_test.cc
+    unit/editor/tile_painting_manager_test.cc
+    unit/zelda3/overworld_graphics_preview_test.cc)
+
   yaze_add_test_suite(yaze_test_integration "stable;integration" OFF ${STABLE_INTEGRATION_TEST_SOURCES})
   if(TARGET yaze_screenshot_support)
     # Match the encoder's compiled capability, not sibling-directory visibility

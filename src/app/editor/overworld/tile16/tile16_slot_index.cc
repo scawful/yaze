@@ -19,6 +19,12 @@ bool HasPositiveCount(const std::vector<int>& counts, int tile_id) {
          counts[tile_id] > 0;
 }
 
+bool HasZeroCountInScope(const std::vector<int>& counts, int tile_count,
+                         int tile_id) {
+  return static_cast<int>(counts.size()) == tile_count && tile_id >= 0 &&
+         tile_id < tile_count && counts[tile_id] == 0;
+}
+
 }  // namespace
 
 Tile16SlotClassification ClassifyTile16Slot(const Tile16UsageSnapshot& snapshot,
@@ -153,6 +159,12 @@ bool Tile16MatchesUsageFilter(const Tile16UsageSnapshot& snapshot,
       return !IsCountedUnused(ClassifyTile16Slot(snapshot, tile_id));
     case Tile16UsageFilter::kUnused:
       return IsCountedUnused(ClassifyTile16Slot(snapshot, tile_id));
+    case Tile16UsageFilter::kUnusedInMap:
+      return HasZeroCountInScope(snapshot.current_map_counts,
+                                 snapshot.tile_count, tile_id);
+    case Tile16UsageFilter::kUnusedInArea:
+      return HasZeroCountInScope(snapshot.current_area_counts,
+                                 snapshot.tile_count, tile_id);
     case Tile16UsageFilter::kSingleUse:
       return IsSingleUseSlot(ClassifyTile16Slot(snapshot, tile_id));
     case Tile16UsageFilter::kExpandedOnly:
@@ -187,6 +199,8 @@ int CountMatchingTile16Slots(const Tile16UsageSnapshot& snapshot,
     case Tile16UsageFilter::kCurrentMap:
     case Tile16UsageFilter::kCurrentArea:
     case Tile16UsageFilter::kCurrentWorld:
+    case Tile16UsageFilter::kUnusedInMap:
+    case Tile16UsageFilter::kUnusedInArea:
       break;
   }
   int count = 0;
@@ -237,6 +251,10 @@ const char* Tile16UsageFilterLabel(Tile16UsageFilter filter) {
       return "Used";
     case Tile16UsageFilter::kUnused:
       return "Unused";
+    case Tile16UsageFilter::kUnusedInMap:
+      return "Unused in Map";
+    case Tile16UsageFilter::kUnusedInArea:
+      return "Unused in Area";
     case Tile16UsageFilter::kSingleUse:
       return "Single-use";
     case Tile16UsageFilter::kExpandedOnly:
@@ -247,11 +265,12 @@ const char* Tile16UsageFilterLabel(Tile16UsageFilter filter) {
   return "All";
 }
 
-const std::array<Tile16UsageFilter, 9>& AllTile16UsageFilters() {
-  static constexpr std::array<Tile16UsageFilter, 9> kFilters = {
+const std::array<Tile16UsageFilter, 11>& AllTile16UsageFilters() {
+  static constexpr std::array<Tile16UsageFilter, 11> kFilters = {
       Tile16UsageFilter::kAll,         Tile16UsageFilter::kCurrentMap,
       Tile16UsageFilter::kCurrentArea, Tile16UsageFilter::kCurrentWorld,
       Tile16UsageFilter::kUsed,        Tile16UsageFilter::kUnused,
+      Tile16UsageFilter::kUnusedInMap, Tile16UsageFilter::kUnusedInArea,
       Tile16UsageFilter::kSingleUse,   Tile16UsageFilter::kExpandedOnly,
       Tile16UsageFilter::kDuplicates,
   };

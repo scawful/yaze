@@ -1486,7 +1486,7 @@ void StatusBar::DrawSelectionSegment() {
 }
 
 void StatusBar::DrawZoomSegment() {
-  int zoom_percent = static_cast<int>(zoom_level_ * 100.0f);
+  int zoom_percent = static_cast<int>(std::lround(zoom_level_ * 100.0f));
   gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s %d%%", ICON_MD_ZOOM_IN,
                     zoom_percent);
 

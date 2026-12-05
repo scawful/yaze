@@ -324,11 +324,45 @@ TEST(Tile16SlotIndexTest, SupportsScopedSingleUseExpandedAndDuplicateFilters) {
       FindNextMatchingTile16(snapshot, Tile16UsageFilter::kDuplicates, 4, -1),
       0x802);
 
-  EXPECT_EQ(AllTile16UsageFilters().size(), 9u);
+  EXPECT_EQ(AllTile16UsageFilters().size(), 11u);
+  EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kUnusedInMap),
+               "Unused in Map");
+  EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kUnusedInArea),
+               "Unused in Area");
   EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kExpandedOnly),
                "Expanded ($800+)");
   EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kDuplicates),
                "Duplicates");
+
+  // Unused in Map / Unused in Area preserve preferred_order (so common terrain
+  // tiles from other maps sort ahead of globally blank slots).
+  EXPECT_EQ(CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kUnusedInMap),
+            snapshot.tile_count - 2);
+  EXPECT_EQ(
+      CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kUnusedInArea),
+      snapshot.tile_count - 2);
+  const auto unused_in_area = FilterTile16DisplayOrder(
+      snapshot, Tile16UsageFilter::kUnusedInArea, {4, 3, 2, 1, 0x802});
+  ASSERT_TRUE(unused_in_area.replace_order);
+  ASSERT_GE(unused_in_area.order.size(), 3u);
+  EXPECT_EQ(unused_in_area.order[0], 4);
+  EXPECT_EQ(unused_in_area.order[1], 3);
+  EXPECT_EQ(unused_in_area.order[2], 0x802);
+  EXPECT_FALSE(
+      Tile16MatchesUsageFilter(snapshot, Tile16UsageFilter::kUnusedInArea, 1));
+  EXPECT_FALSE(
+      Tile16MatchesUsageFilter(snapshot, Tile16UsageFilter::kUnusedInArea, 2));
+  EXPECT_TRUE(
+      Tile16MatchesUsageFilter(snapshot, Tile16UsageFilter::kUnusedInMap, 2));
+  EXPECT_FALSE(Tile16MatchesUsageFilter(
+      snapshot, Tile16UsageFilter::kUnusedInMap, 0x802));
+
+  // Unpopulated scope vectors match nothing rather than claiming every slot.
+  const auto unscoped = Sample(true);
+  EXPECT_EQ(CountMatchingTile16Slots(unscoped, Tile16UsageFilter::kUnusedInMap),
+            0);
+  EXPECT_EQ(
+      CountMatchingTile16Slots(unscoped, Tile16UsageFilter::kUnusedInArea), 0);
 }
 
 }  // namespace

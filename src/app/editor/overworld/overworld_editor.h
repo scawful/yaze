@@ -672,6 +672,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void ZoomIn();
   void ZoomOut();
   void ZoomToFit();
+  void SetZoomScale(float scale);
   void ResetOverworldView();
   void CenterOverworldView();
   OverworldCanvasLayoutMode canvas_layout_mode() const {
@@ -720,6 +721,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void ZoomInSplitPane(OverworldSplitPane pane);
   void ZoomOutSplitPane(OverworldSplitPane pane);
   void ZoomFitSplitPane(OverworldSplitPane pane);
+  void SetSplitPaneZoomScale(OverworldSplitPane pane, float scale);
   void ResetSplitPaneView(OverworldSplitPane pane);
   void CenterSplitPane(OverworldSplitPane pane);
   void SyncSplitCanvasSettings();

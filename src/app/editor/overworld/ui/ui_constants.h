@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_UI_CONSTANTS_H
 #define YAZE_APP_EDITOR_OVERWORLD_UI_CONSTANTS_H
 
+#include <array>
+
 #include "app/gui/core/color.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui.h"
@@ -95,11 +97,13 @@ inline ImVec4 HoverMapHighlightColor() {
 }
 
 // Zoom/pan constants - centralized for consistency across all zoom controls.
-// Zoom is multiplicative so a step feels the same at 20% and at 400%.
-// Wheel and trackpad use the smaller factor; toolbar +/- and keyboard zoom
-// use the larger one. Fit-to-view and 1:1 set an absolute scale instead.
+// Interactive zoom steps snap through crisp pixel-art-preserving stops so
+// pixel boundaries never shimmer on fractional scales. Fit-to-view and direct
+// SetZoomScale may still land outside the preset list within [min, max].
 inline constexpr float kOverworldMinZoom = 0.1f;
 inline constexpr float kOverworldMaxZoom = 5.0f;
+inline constexpr std::array<float, 7> kOverworldZoomStops = {
+    0.25f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
 inline constexpr float kOverworldWheelZoomFactor = 1.10f;
 inline constexpr float kOverworldButtonZoomFactor = 1.25f;
 

@@ -61,6 +61,7 @@ void TilePaintingManager::SetTargetContext(gui::Canvas* canvas,
   deps_.ow_map_canvas = canvas;
   deps_.current_world = current_world;
   deps_.current_map = current_map;
+  ResetDragRepeat();
 }
 
 OverworldCanvasLayout TilePaintingManager::Layout() const {
@@ -350,6 +351,19 @@ absl::StatusOr<TileBrush> TilePaintingManager::CreateBrushFromSelection()
   }
   return absl::FailedPreconditionError(
       "Select an overworld region first (right-drag)");
+}
+
+void TilePaintingManager::SetBrushDragMode(BrushDragMode mode) {
+  if (brush_drag_mode_ != mode) {
+    brush_drag_mode_ = mode;
+    ResetDragRepeat();
+  }
+}
+
+void TilePaintingManager::ToggleBrushDragMode() {
+  SetBrushDragMode(brush_drag_mode_ == BrushDragMode::kFree
+                       ? BrushDragMode::kStrideRepeat
+                       : BrushDragMode::kFree);
 }
 
 void TilePaintingManager::ResetDragRepeat() {
@@ -715,9 +729,21 @@ void TilePaintingManager::CheckForOverworldEdits() {
     }
     if (can_paint) {
       if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        BeginDragRepeat(target_world, *selected, anchor);
-      } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        const bool use_stride_repeat =
+            is_stride_repeat_mode() || ImGui::GetIO().KeyShift;
+        if (use_stride_repeat) {
+          BeginDragRepeat(target_world, *selected, anchor);
+        } else {
+          ResetDragRepeat();
+          (void)PaintPatternForWorld(target_world, *selected, anchor,
+                                     selected->width, selected->height, false);
+        }
+      } else if (drag_repeat_.active &&
+                 ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         UpdateDragRepeatAndStamp(target_world, *selected, anchor);
+      } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        (void)PaintPatternForWorld(target_world, *selected, anchor,
+                                   selected->width, selected->height, false);
       }
     }
     if (suppress_rect_preview && paint_gesture_owned_ && drag_repeat_.active &&

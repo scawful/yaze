@@ -391,6 +391,11 @@ class OverworldMap : public gfx::GfxContext {
    */
   void UseCachedTileset(const std::vector<uint8_t>& cached_gfx) {
     current_gfx_ = cached_gfx;
+    if (HasGraphicsPreview()) {
+      base_tileset_gfx_ = current_gfx_;
+    } else {
+      base_tileset_gfx_.clear();
+    }
     ApplyGraphicsPreview(graphics_preview_, current_gfx_);
     // Overworld::BuildMapWithTilesetCache only hands out an entry whose
     // recorded sheet revisions match the store, so these pixels are current.
@@ -629,6 +634,7 @@ class OverworldMap : public gfx::GfxContext {
     // Free memory-heavy data
     current_blockset_.clear();
     current_gfx_.clear();
+    base_tileset_gfx_.clear();
     bitmap_data_.clear();
     map_tiles_.light_world.clear();
     map_tiles_.dark_world.clear();
@@ -749,6 +755,9 @@ class OverworldMap : public gfx::GfxContext {
 
   std::vector<uint8_t> current_blockset_;
   std::vector<uint8_t> current_gfx_;
+  // Pre-preview ordinary tileset retained while a graphics preview is active so
+  // BuildTiles16Gfx() can render Tile16s not remapped by display_words cleanly.
+  std::vector<uint8_t> base_tileset_gfx_;
   std::vector<uint8_t> bitmap_data_;
 
   OverworldMapTiles map_tiles_;

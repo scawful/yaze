@@ -93,8 +93,13 @@ class OverworldToolbar {
   std::function<void()> on_zoom_in;
   std::function<void()> on_zoom_out;
   std::function<void()> on_zoom_fit;
+  std::function<void(float)> on_set_zoom;
   std::function<void()> on_center_map;
   std::function<float()> get_zoom;
+
+  // Multi-tile brush drag mode (default Free; Shift+drag or toggle = Stride)
+  std::function<bool()> is_stride_repeat_mode;
+  std::function<void()> on_toggle_stride_repeat;
 
   // Canvas layout mode (Single world, Unified overview, or Split View)
   std::function<OverworldCanvasLayoutMode()> get_layout_mode;
@@ -119,6 +124,7 @@ class OverworldToolbar {
   std::string WithHint(const char* text, const char* shortcut_name) const;
 
   void DrawViewControls(bool in_menu);
+  void DrawZoomReadoutButton();
   void DrawUnifiedWorldVisibility(bool in_menu);
 };
 

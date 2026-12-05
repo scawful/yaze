@@ -361,22 +361,28 @@ TEST_F(CanvasNavigationManagerTest, ProjectTerrainCenterAndFitUseEightRows) {
 // ZoomIn / ZoomOut
 // ===========================================================================
 
-TEST_F(CanvasNavigationManagerTest, ZoomInMultipliesByButtonStep) {
-  float before = canvas_.global_scale();
+TEST_F(CanvasNavigationManagerTest, ZoomInStepsThroughPixelPerfectStops) {
+  canvas_.set_global_scale(1.0f);
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(),
-                  ZoomScaleAfterSteps(before, 1, kOverworldButtonZoomFactor));
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 3.0f);
 }
 
-TEST_F(CanvasNavigationManagerTest, ZoomOutDividesByButtonStep) {
-  // Start at a scale > min so we can zoom out.
+TEST_F(CanvasNavigationManagerTest, ZoomOutStepsThroughPixelPerfectStops) {
+  // Start at 200% and step cleanly through 100%, 50%, 25%.
   canvas_.set_global_scale(2.0f);
   manager_.Initialize(ctx_, callbacks_);
 
-  float before = canvas_.global_scale();
   manager_.ZoomOut();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(),
-                  ZoomScaleAfterSteps(before, -1, kOverworldButtonZoomFactor));
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+  manager_.ZoomOut();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.5f);
+  manager_.ZoomOut();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.25f);
+  // Stepping out from the lowest pixel-perfect stop holds at 25%.
+  manager_.ZoomOut();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.25f);
 }
 
 TEST_F(CanvasNavigationManagerTest, ZoomInClampsToMax) {
@@ -395,33 +401,56 @@ TEST_F(CanvasNavigationManagerTest, ZoomOutClampsToMin) {
   EXPECT_FLOAT_EQ(canvas_.global_scale(), kOverworldMinZoom);
 }
 
+TEST_F(CanvasNavigationManagerTest, ZoomInFromBelowLowestStopSnapsTo25Percent) {
+  canvas_.set_global_scale(kOverworldMinZoom);
+  manager_.Initialize(ctx_, callbacks_);
+
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.25f);
+}
+
 TEST_F(CanvasNavigationManagerTest, ZoomInFromJustBelowMaxClampsExactly) {
-  const float near_max = kOverworldMaxZoom / kOverworldButtonZoomFactor * 1.01f;
-  canvas_.set_global_scale(near_max);
+  canvas_.set_global_scale(4.5f);
   manager_.Initialize(ctx_, callbacks_);
 
   manager_.ZoomIn();
   EXPECT_FLOAT_EQ(canvas_.global_scale(), kOverworldMaxZoom);
 }
 
-TEST_F(CanvasNavigationManagerTest, ZoomOutFromJustAboveMinClampsExactly) {
-  const float near_min = kOverworldMinZoom * kOverworldButtonZoomFactor * 0.99f;
-  canvas_.set_global_scale(near_min);
+TEST_F(CanvasNavigationManagerTest, ZoomOutFromFractionalScaleSnapsDown) {
+  canvas_.set_global_scale(1.35f);
   manager_.Initialize(ctx_, callbacks_);
 
   manager_.ZoomOut();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), kOverworldMinZoom);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
 }
 
 TEST_F(CanvasNavigationManagerTest, MultipleZoomInStepsAccumulate) {
-  canvas_.set_global_scale(1.0f);
+  canvas_.set_global_scale(0.25f);
   manager_.Initialize(ctx_, callbacks_);
 
   manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.5f);
   manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(),
-                  ZoomScaleAfterSteps(1.0f, 3, kOverworldButtonZoomFactor));
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 3.0f);
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 4.0f);
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 5.0f);
+}
+
+TEST(NextOverworldZoomStopTest, CoversFullPixelPerfectLadder) {
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.25f, 1), 0.5f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.5f, 1), 1.0f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(1.0f, 1), 2.0f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(2.0f, 3), 5.0f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(5.0f, -6), 0.25f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.15f, 1), 0.25f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.15f, -1), 0.15f);
 }
 
 // ===========================================================================
@@ -628,8 +657,7 @@ TEST_F(CanvasNavigationManagerTest, InitializeSetsContext) {
 
   manager_.Initialize(other_ctx, callbacks_);
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(other_canvas.global_scale(),
-                  ZoomScaleAfterSteps(2.5f, 1, kOverworldButtonZoomFactor));
+  EXPECT_FLOAT_EQ(other_canvas.global_scale(), 3.0f);
   // Original canvas unchanged.
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
 }
@@ -687,9 +715,7 @@ TEST_F(CanvasNavigationManagerTest,
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
 
   const FrameView anchored = frame(0.4f, true, mouse);
-  const float expected_scale =
-      ZoomScaleAfterSteps(1.0f, 1, kOverworldWheelZoomFactor);
-  EXPECT_NEAR(canvas_.global_scale(), expected_scale, 1e-5f);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
   const ImVec2 anchor(mouse.x - before_step.inner_min.x,
                       mouse.y - before_step.inner_min.y);
   const ImVec2 expected_scroll = ScrollForZoomAtAnchor(
@@ -702,6 +728,18 @@ TEST_F(CanvasNavigationManagerTest,
   const FrameView panned = frame(-1.0f, false, mouse);
   EXPECT_NEAR(panned.scroll.y - anchored.scroll.y, step, 0.51f);
   EXPECT_FLOAT_EQ(std::fmod(step, snap), 0.0f);
+
+  // SetZoomScale(1.0f) resets back to 100% anchored at viewport center
+  // without jumping scroll to (0, 0).
+  for (int i = 0; i < 4; ++i) {
+    frame(-1.0f, false, mouse);
+  }
+  const FrameView before_reset = frame(0.0f, false, mouse);
+  ASSERT_GT(before_reset.scroll.y, 200.0f);
+  manager_.SetZoomScale(1.0f);
+  const FrameView after_reset = frame(0.0f, false, mouse);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+  EXPECT_GT(after_reset.scroll.y, 0.0f);
 
   ImGui::DestroyContext(context);
 }

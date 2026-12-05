@@ -3,6 +3,7 @@
 #include "app/gui/core/ui_config.h"
 #include "util/i18n/tr.h"
 
+#include <cmath>
 #include <string>
 
 #include "absl/strings/str_format.h"
@@ -175,6 +176,60 @@ std::string OverworldToolbar::WithHint(const char* text,
   return result.insert(newline, hint);
 }
 
+void OverworldToolbar::DrawZoomReadoutButton() {
+  if (!get_zoom) {
+    return;
+  }
+  const float current_zoom = get_zoom();
+  const int zoom_percent = static_cast<int>(std::lround(current_zoom * 100.0f));
+  const std::string label =
+      absl::StrFormat("%3d%%##OverworldZoomReset", zoom_percent);
+  const bool at_100 = std::fabs(current_zoom - 1.0f) < 1e-3f;
+  {
+    gui::StyleColorGuard flat_btn(ImGuiCol_Button,
+                                  ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    if (ImGui::Button(label.c_str()) && on_set_zoom) {
+      on_set_zoom(1.0f);
+    }
+  }
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "OverworldToolbar/button:ZoomReset", "button", ImGui::GetItemID());
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        at_100 ? "Canvas zoom: 100%% (1:1 map pixels).\n"
+                 "Right-click: choose zoom preset.\n"
+                 "Cmd/Ctrl+wheel or +/-: snap pixel-perfect zoom stops."
+               : "Canvas zoom: %d%% (100%% = 1:1 map pixels).\n"
+                 "Left-click: snap to 100%% (keeps current view centered).\n"
+                 "Right-click: choose zoom preset.\n"
+                 "Cmd/Ctrl+wheel or +/-: snap pixel-perfect zoom stops.",
+        zoom_percent);
+  }
+  if (on_set_zoom && ImGui::BeginPopupContextItem("##OverworldZoomPresets")) {
+    ImGui::SeparatorText(tr("Zoom Presets"));
+    for (float stop : kOverworldZoomStops) {
+      const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+      const std::string item_label =
+          stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                          : absl::StrFormat("%d%%", stop_pct);
+      const bool selected = std::fabs(current_zoom - stop) < 1e-3f;
+      if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+        on_set_zoom(stop);
+      }
+    }
+    if (on_zoom_fit) {
+      ImGui::Separator();
+      const std::string fit_keys =
+          shortcuts ? shortcuts->GetDisplayString("overworld.zoom_fit") : "";
+      if (ImGui::MenuItem(ICON_MD_FIT_SCREEN " Zoom to fit world",
+                          fit_keys.empty() ? nullptr : fit_keys.c_str())) {
+        on_zoom_fit();
+      }
+    }
+    ImGui::EndPopup();
+  }
+}
+
 void OverworldToolbar::DrawViewControls(bool in_menu) {
   const auto toggle = [&](const char* icon, const char* label,
                           const char* shortcut, const std::function<bool()>& on,
@@ -321,25 +376,50 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
            nullptr, is_diagnostics_overlay_visible,
            on_toggle_diagnostics_overlay);
   }
+  if (in_menu && on_toggle_stride_repeat && is_stride_repeat_mode) {
+    if (ImGui::MenuItem(ICON_MD_REPEAT " Stride-Repeat Brush Drag",
+                        "Shift+drag", is_stride_repeat_mode())) {
+      on_toggle_stride_repeat();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Default is Free 1-tile drag painting.\n"
+          "Enable Stride-Repeat (or hold Shift while dragging a multi-tile "
+          "brush) to lock an axis and stamp at brush width/height intervals.");
+    }
+  }
   if (in_menu) {
     ImGui::Separator();
   }
-  action(ICON_MD_ZOOM_OUT, "Zoom out\nCmd/Ctrl+wheel zooms at the cursor",
+  action(ICON_MD_ZOOM_OUT, "Zoom out\nCmd/Ctrl+wheel snaps pixel-perfect stops",
          "overworld.zoom_out", on_zoom_out);
   if (!in_menu && get_zoom) {
-    ImGui::AlignTextToFramePadding();
-    const float zoom_percent = get_zoom() * 100.0f;
-    ImGui::TextDisabled("%3.0f%%", zoom_percent);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "%s",
-          tr("Canvas zoom. 100% is 1:1 map pixels.\n"
-             "Cmd/Ctrl+wheel zooms at the cursor; +/- uses a larger step."));
-    }
+    DrawZoomReadoutButton();
     ImGui::SameLine(0, gui::ScaledPx(2.0f));
   }
-  action(ICON_MD_ZOOM_IN, "Zoom in\nCmd/Ctrl+wheel zooms at the cursor",
+  action(ICON_MD_ZOOM_IN, "Zoom in\nCmd/Ctrl+wheel snaps pixel-perfect stops",
          "overworld.zoom_in", on_zoom_in);
+  if (in_menu && on_set_zoom) {
+    const float current_zoom = get_zoom ? get_zoom() : 1.0f;
+    const bool at_100 = std::fabs(current_zoom - 1.0f) < 1e-3f;
+    if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_WEAK " Zoom 100% (1:1)", nullptr,
+                        at_100)) {
+      on_set_zoom(1.0f);
+    }
+    if (ImGui::BeginMenu(ICON_MD_SEARCH " Zoom Presets")) {
+      for (float stop : kOverworldZoomStops) {
+        const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+        const std::string item_label =
+            stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                            : absl::StrFormat("%d%%", stop_pct);
+        const bool selected = std::fabs(current_zoom - stop) < 1e-3f;
+        if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+          on_set_zoom(stop);
+        }
+      }
+      ImGui::EndMenu();
+    }
+  }
   action(ICON_MD_FIT_SCREEN, "Zoom to fit world", "overworld.zoom_fit",
          on_zoom_fit);
   action(ICON_MD_CENTER_FOCUS_STRONG, "Center on selected map",
@@ -660,14 +740,27 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   }
   ImGui::SameLine(0, gui::ScaledPx(2.0f));
   const std::string brush_tip = WithHint(
-      "Brush (2)\nLeft-drag: paint the selected tile16\n"
-      "Right-click: sample tile16 (or I)   Right-drag: capture a "
-      "brush\n"
+      "Brush (2)\nLeft-drag: free 1-tile paint   Shift+left-drag: axis-locked "
+      "stride repeat\n"
+      "Right-click: sample tile16 (or I)   Right-drag: capture a brush\n"
       "[ / ]: previous / next tile16   Shift+Right-click: map menu",
       "overworld.brush_toggle");
   if (ToolButton(ICON_MD_DRAW, brush_tip.c_str(),
                  current_mode == EditingMode::DRAW_TILE, "Paint")) {
     set_mode(EditingMode::DRAW_TILE);
+  }
+  if (on_toggle_stride_repeat && is_stride_repeat_mode &&
+      ImGui::BeginPopupContextItem("##BrushDragModeMenu")) {
+    const bool stride_on = is_stride_repeat_mode();
+    if (ImGui::MenuItem("Free Drag (Default)", nullptr, !stride_on) &&
+        stride_on) {
+      on_toggle_stride_repeat();
+    }
+    if (ImGui::MenuItem("Stride-Repeat Drag", "Shift+drag", stride_on) &&
+        !stride_on) {
+      on_toggle_stride_repeat();
+    }
+    ImGui::EndPopup();
   }
   ImGui::SameLine(0, gui::ScaledPx(2.0f));
   const std::string fill_tip = WithHint(
@@ -842,6 +935,56 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       }
     }
     ImGui::EndPopup();
+  }
+  if (!overflow) {
+    // Inline optional quick controls when horizontal space remains, keeping
+    // the 680px laptop toolbar contract intact without collapsing into Tools.
+    float post_remaining = right_edge - ImGui::GetItemRectMax().x;
+    bool drew_trailing_group = false;
+    if (on_toggle_stride_repeat && is_stride_repeat_mode) {
+      const float stride_w = button_width(ICON_MD_REPEAT);
+      const float needed =
+          (drew_trailing_group ? small_gap : GroupSeparatorWidth()) + stride_w;
+      if (post_remaining >= needed) {
+        if (!drew_trailing_group) {
+          GroupSeparator();
+          drew_trailing_group = true;
+        } else {
+          ImGui::SameLine(0, small_gap);
+        }
+        const bool stride_on = is_stride_repeat_mode();
+        if (gui::ToggleButton(ICON_MD_REPEAT, stride_on)) {
+          on_toggle_stride_repeat();
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            "OverworldToolbar/toggle:StrideRepeat", "button",
+            ImGui::GetItemID());
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              stride_on
+                  ? "Brush drag mode: Stride-Repeat (ON)\n"
+                    "Multi-tile brushes lock to an axis and repeat at brush "
+                    "stride.\nClick to switch back to Free 1-tile drag."
+                  : "Brush drag mode: Free (Default)\n"
+                    "Click to enable axis-locked Stride-Repeat, or hold "
+                    "Shift+drag temporarily.");
+        }
+        post_remaining = right_edge - ImGui::GetItemRectMax().x;
+      }
+    }
+    if (get_zoom && on_set_zoom) {
+      const float zoom_w = button_width("500%");
+      const float needed =
+          (drew_trailing_group ? small_gap : GroupSeparatorWidth()) + zoom_w;
+      if (post_remaining >= needed) {
+        if (!drew_trailing_group) {
+          GroupSeparator();
+        } else {
+          ImGui::SameLine(0, small_gap);
+        }
+        DrawZoomReadoutButton();
+      }
+    }
   }
   if (overflow) {
     ImGui::EndPopup();

@@ -480,11 +480,22 @@ void OverworldEditor::Initialize() {
   toolbar_->on_zoom_fit = [this]() {
     ZoomToFit();
   };
+  toolbar_->on_set_zoom = [this](float scale) {
+    SetZoomScale(scale);
+  };
   toolbar_->on_center_map = [this]() {
     CenterOverworldView();
   };
   toolbar_->get_zoom = [this]() {
     return ActiveOverworldCanvas().global_scale();
+  };
+  toolbar_->is_stride_repeat_mode = [this]() {
+    return tile_painting_ && tile_painting_->is_stride_repeat_mode();
+  };
+  toolbar_->on_toggle_stride_repeat = [this]() {
+    if (tile_painting_) {
+      tile_painting_->ToggleBrushDragMode();
+    }
   };
   toolbar_->get_layout_mode = [this]() {
     return canvas_layout_mode();
@@ -3957,7 +3968,13 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
                           status_hover, active_canvas.IsMouseHovering())));
   status_bar->SetCustomSegment("Tile16",
                                absl::StrFormat("0x%03X", current_tile16_));
-  status_bar->SetZoom(active_canvas.global_scale());
+  StatusBarSegmentOptions zoom_options;
+  zoom_options.tooltip =
+      "Canvas zoom (100% = 1:1 map pixels). Click to reset to 100%.";
+  zoom_options.on_click = [this]() {
+    SetZoomScale(1.0f);
+  };
+  status_bar->SetZoom(active_canvas.global_scale(), std::move(zoom_options));
   (void)ContributeHoverPosToStatusBar(status_bar);
 
   const char* mode_label;
@@ -4178,12 +4195,15 @@ const Tile16UsageSnapshot& OverworldEditor::tile16_usage_snapshot() {
 }
 
 void OverworldEditor::SetTile16UsageFilter(Tile16UsageFilter filter) {
-  if (tile16_usage_filter_ == filter) {
-    return;
-  }
+  const bool changed = (tile16_usage_filter_ != filter);
   tile16_usage_filter_ = filter;
   if (canvas_renderer_) {
-    canvas_renderer_->MarkTile16SelectorOrderDirty();
+    // Choosing any top-level usage filter (including re-selecting All) clears
+    // View popup unused-visibility overrides so the dropdown is authoritative.
+    canvas_renderer_->ClearTile16UnusedVisibilityFilter();
+    if (changed) {
+      canvas_renderer_->MarkTile16SelectorOrderDirty();
+    }
   }
 }
 

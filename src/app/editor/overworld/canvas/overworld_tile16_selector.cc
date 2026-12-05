@@ -250,6 +250,17 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
       tile16_order_dirty_ = true;
     }
   }
+  if (tile16_hide_unused_ || tile16_only_unused_) {
+    ImGui::TextDisabled(tile16_only_unused_ ? tr("View: Only unused (%s)")
+                                            : tr("View: Hiding unused (%s)"),
+                        Tile16ScopeLabel().c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Show all##ClearTile16UnusedView"))) {
+      tile16_hide_unused_ = false;
+      tile16_only_unused_ = false;
+      tile16_order_dirty_ = true;
+    }
+  }
   if (editor_->current_tile16_ >= 0 &&
       editor_->blockset_selector_->CellOfTile(editor_->current_tile16_) < 0) {
     ImGui::TextDisabled(tr("Selected 0x%03X hidden by filter"),
@@ -257,6 +268,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Show##ShowHiddenTile16"))) {
       tile16_hide_unused_ = false;
+      tile16_only_unused_ = false;
       tile16_scope_ = Tile16UsageScope::kAllMaps;
       editor_->SetTile16UsageFilter(Tile16UsageFilter::kAll);
       tile16_order_dirty_ = true;
@@ -324,7 +336,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
 
 bool OverworldCanvasRenderer::IsTile16IdOrder() const {
   return tile16_sort_ == zelda3::Tile16SortMode::kTileId &&
-         !tile16_hide_unused_ &&
+         !tile16_hide_unused_ && !tile16_only_unused_ &&
          editor_->tile16_usage_filter() == Tile16UsageFilter::kAll;
 }
 
@@ -688,11 +700,24 @@ void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
     return;
   }
 
-  if (tile16_sort_ == zelda3::Tile16SortMode::kTileId && !tile16_hide_unused_) {
+  if (tile16_sort_ == zelda3::Tile16SortMode::kTileId && !tile16_hide_unused_ &&
+      !tile16_only_unused_) {
     selector->ClearDisplayOrder();
   } else {
-    selector->SetDisplayOrder(zelda3::BuildTile16DisplayOrder(
-        tile16_usage_counts_, tile16_sort_, tile16_hide_unused_));
+    std::vector<int> order = zelda3::BuildTile16DisplayOrder(
+        tile16_usage_counts_, tile16_sort_, tile16_hide_unused_);
+    if (tile16_only_unused_) {
+      order.erase(
+          std::remove_if(order.begin(), order.end(),
+                         [this](int id) {
+                           return id >= 0 &&
+                                  id < static_cast<int>(
+                                           tile16_usage_counts_.size()) &&
+                                  tile16_usage_counts_[id] > 0;
+                         }),
+          order.end());
+    }
+    selector->SetDisplayOrder(std::move(order));
   }
   editor_->ApplyTile16UsageFilter();
 }
@@ -860,13 +885,26 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
                            tile16_scope_ == Tile16UsageScope::kAllMaps)) {
       tile16_scope_ = Tile16UsageScope::kAllMaps;
       tile16_hide_unused_ = false;
+      tile16_only_unused_ = false;
       tile16_order_dirty_ = true;
     }
     scope_radio(tr("Current world"), Tile16UsageScope::kCurrentWorld);
     scope_radio(tr("Current area"), Tile16UsageScope::kCurrentArea);
     if (ImGui::Checkbox(tr("Hide unused tiles"), &tile16_hide_unused_)) {
+      if (tile16_hide_unused_) {
+        tile16_only_unused_ = false;
+        editor_->tile16_usage_filter_ = Tile16UsageFilter::kAll;
+      }
       tile16_order_dirty_ = true;
     }
+    if (ImGui::Checkbox(tr("Only unused tiles"), &tile16_only_unused_)) {
+      if (tile16_only_unused_) {
+        tile16_hide_unused_ = false;
+        editor_->tile16_usage_filter_ = Tile16UsageFilter::kAll;
+      }
+      tile16_order_dirty_ = true;
+    }
+    gui::AutoRegisterLastItem("checkbox", "tile16_only_unused");
     ImGui::Separator();
     DrawTile16AreaPicker();
     ImGui::EndPopup();
@@ -902,6 +940,7 @@ void OverworldCanvasRenderer::DrawTile16AreaPicker() {
         tile16_scope_ = Tile16UsageScope::kArea;
         tile16_scope_area_ = id;
         tile16_hide_unused_ = true;
+        tile16_only_unused_ = false;
         tile16_order_dirty_ = true;
         ImGui::CloseCurrentPopup();
       }

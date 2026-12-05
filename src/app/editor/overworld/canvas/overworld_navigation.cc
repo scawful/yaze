@@ -45,6 +45,15 @@ void OverworldEditor::ZoomToFit() {
     canvas_nav_->ZoomToFit();
 }
 
+void OverworldEditor::SetZoomScale(float scale) {
+  if (IsSplitView()) {
+    SetSplitPaneZoomScale(split_view_.active_pane(), scale);
+    return;
+  }
+  if (canvas_nav_)
+    canvas_nav_->SetZoomScale(scale);
+}
+
 void OverworldEditor::ResetOverworldView() {
   if (IsSplitView()) {
     ResetSplitPaneView(split_view_.active_pane());
@@ -338,6 +347,14 @@ void OverworldEditor::ZoomOutSplitPane(OverworldSplitPane pane) {
 void OverworldEditor::ZoomFitSplitPane(OverworldSplitPane pane) {
   if (auto* nav = split_pane_nav(pane)) {
     nav->ZoomToFit();
+  }
+  SyncSplitZoomFromPane(pane);
+}
+
+void OverworldEditor::SetSplitPaneZoomScale(OverworldSplitPane pane,
+                                            float scale) {
+  if (auto* nav = split_pane_nav(pane)) {
+    nav->SetZoomScale(scale);
   }
   SyncSplitZoomFromPane(pane);
 }
