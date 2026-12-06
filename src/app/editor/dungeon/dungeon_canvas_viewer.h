@@ -407,11 +407,49 @@ class DungeonCanvasViewer {
     connected_graph_cache_start_room_id_ = -1;
     connected_graph_cache_ = ConnectedRoomGraphData{};
   }
+  struct ChangePingRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+  };
+
+  struct RoomTransitionDirection {
+    int dx = 0;
+    int dy = 0;
+    bool is_cardinal = false;
+  };
+
+  static RoomTransitionDirection ComputeRoomTransitionDirection(
+      int from_room_id, int to_room_id);
+  void TriggerRoomArrivalTransition(int from_room_id, int to_room_id);
+  void ClearRoomArrivalTransition();
+  ImVec2 StepRoomArrivalOffset();
+  ImVec2 room_arrival_offset() const { return room_arrival_offset_; }
+  bool is_room_arrival_active() const { return room_arrival_active_; }
+  RoomTransitionDirection room_arrival_direction() const {
+    return room_arrival_direction_;
+  }
+  void ReturnToSelectMode();
   void TriggerCanvasPingRect(int pixel_x, int pixel_y, int pixel_w,
                              int pixel_h);
+  void TriggerCanvasPingRects(const std::vector<ChangePingRect>& rects);
   void TriggerObjectChangePing(
       const std::vector<zelda3::RoomObject>& previous_objects,
       const std::vector<zelda3::RoomObject>& next_objects);
+  void TriggerSpriteChangePing(
+      const std::vector<zelda3::Sprite>& previous_sprites,
+      const std::vector<zelda3::Sprite>& next_sprites);
+  void TriggerItemChangePing(const std::vector<zelda3::PotItem>& previous_items,
+                             const std::vector<zelda3::PotItem>& next_items);
+  void TriggerDoorChangePing(
+      const std::vector<zelda3::Room::Door>& previous_doors,
+      const std::vector<zelda3::Room::Door>& next_doors);
+  void TriggerCollisionChangePing(
+      const zelda3::CustomCollisionMap& previous_map,
+      const zelda3::CustomCollisionMap& next_map);
+  void TriggerWaterFillChangePing(const std::vector<uint16_t>& previous_offsets,
+                                  const std::vector<uint16_t>& next_offsets);
 
   // Unscaled content size of the connected-room graph centered on
   // `center_room_id`. Used by the workbench to reserve scroll space for the
@@ -676,6 +714,10 @@ class DungeonCanvasViewer {
   bool show_layer_info() const { return show_layer_info_; }
   void set_show_layer_info(bool show) { show_layer_info_ = show; }
   bool show_crumble_floor() const { return show_crumble_floor_; }
+  bool is_crumble_floor_rehearsing() const {
+    return crumble_floor_view_.rehearsing();
+  }
+  bool is_minecart_track_editing() const;
   void set_show_crumble_floor(bool show) {
     show_crumble_floor_ = show;
     if (!show)
@@ -836,6 +878,9 @@ class DungeonCanvasViewer {
 
   // Object interaction access
   DungeonObjectInteraction& object_interaction() { return object_interaction_; }
+  const DungeonObjectInteraction& object_interaction() const {
+    return object_interaction_;
+  }
 
   void SetEditorSystem(zelda3::DungeonEditorSystem* system) {
     object_interaction_.SetEditorSystem(system);
@@ -1118,13 +1163,6 @@ class DungeonCanvasViewer {
   };
   ProposalMarkupGesture proposal_markup_gesture_;
 
-  struct ChangePingRect {
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-  };
-
   void DisplayObjectInfo(const gui::CanvasRuntime& rt,
                          const zelda3::RoomObject& object, int canvas_x,
                          int canvas_y);
@@ -1229,6 +1267,7 @@ class DungeonCanvasViewer {
   void HandleRoomCanvasDropTargets(zelda3::Room& room, int room_id);
   void DrawChangePingOverlay(const gui::CanvasRuntime& canvas_rt,
                              const zelda3::Room& room);
+  void DrawRoomArrivalCueOverlay(const gui::CanvasRuntime& canvas_rt) const;
   void RecordVisitedRoom(int room_id);
   gfx::Bitmap* PrepareRoomCompositeWithOutput(int room_id,
                                               RoomCompositeOutput& output);
@@ -1505,6 +1544,13 @@ class DungeonCanvasViewer {
   int canvas_capture_height_ = 0;
   std::vector<ChangePingRect> change_ping_rects_;
   double change_ping_start_time_ = -1.0;
+  std::string arrival_anim_panel_key_;
+  bool room_arrival_active_ = false;
+  int room_arrival_from_room_id_ = -1;
+  int room_arrival_to_room_id_ = -1;
+  RoomTransitionDirection room_arrival_direction_{};
+  ImVec2 room_arrival_offset_ = ImVec2(0.0f, 0.0f);
+  float room_arrival_initial_magnitude_ = 0.0f;
   std::function<void(int, const zelda3::RoomObject&)>
       edit_object_tiles_callback_;
   std::function<void(int, const zelda3::RoomObject&)>

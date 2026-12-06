@@ -6,6 +6,8 @@
 
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/graphics/screen_editor.h"
+#include "core/features.h"
+#include "imgui/imgui.h"
 
 namespace yaze::editor {
 class ScreenFloorMutationTestPeer {
@@ -46,6 +48,18 @@ class ScreenFloorMutationTestPeer {
   }
   static bool HasCopiedFloor(const ScreenEditor& editor) {
     return editor.has_copied_floor_;
+  }
+  static bool IsDrawMode(const ScreenEditor& editor) {
+    return editor.current_mode_ == ScreenEditor::EditingMode::DRAW;
+  }
+  static void SetEditMode(ScreenEditor& editor) {
+    editor.current_mode_ = ScreenEditor::EditingMode::EDIT;
+  }
+  static void DrawInventoryToolset(ScreenEditor& editor) {
+    editor.DrawInventoryToolset();
+  }
+  static void DrawDungeonMapsTabs(ScreenEditor& editor) {
+    editor.DrawDungeonMapsTabs();
   }
 };
 namespace {
@@ -180,6 +194,82 @@ TEST(ScreenFloorMutationTest, CopyAndPasteFloorPreservesRoomsGfxLabelsAndUndo) {
   EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][0], 0x22);
   EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][3], 0x7A);
   EXPECT_EQ(editor.dungeon_maps_[0].floor_gfx[1][3], 0x19);
+}
+
+TEST(ScreenFloorMutationTest, RemoveFloorAndSaveDisabledReasonsExplainState) {
+  ScreenEditor editor;
+  ScreenFloorMutationTestPeer::Seed(editor, /*boss=*/true);
+  EXPECT_FALSE(editor.HasCopiedDungeonFloor());
+
+  // Boss is on B1 (index 0): removing basement must explain boss protection,
+  // while removing upper floor is permitted.
+  EXPECT_FALSE(editor.CanRemoveDungeonFloor(/*basement=*/true));
+  EXPECT_NE(editor.GetDungeonMapRemoveFloorDisabledReason(/*basement=*/true)
+                .find("boss"),
+            std::string::npos);
+  EXPECT_TRUE(editor.CanRemoveDungeonFloor(/*basement=*/false));
+  EXPECT_TRUE(editor.GetDungeonMapRemoveFloorDisabledReason(/*basement=*/false)
+                  .empty());
+
+  // Remove upper floor so only B1 remains (clearing boss first).
+  editor.dungeon_maps_[0].boss_room = 0xFFFF;
+  ASSERT_TRUE(ScreenFloorMutationTestPeer::Change(editor, false, false).ok());
+  EXPECT_FALSE(editor.CanRemoveDungeonFloor(/*basement=*/false));
+  EXPECT_NE(editor.GetDungeonMapRemoveFloorDisabledReason(/*basement=*/false)
+                .find("No upper floors"),
+            std::string::npos);
+  EXPECT_FALSE(editor.CanRemoveDungeonFloor(/*basement=*/true));
+  EXPECT_NE(editor.GetDungeonMapRemoveFloorDisabledReason(/*basement=*/true)
+                .find("At least one floor"),
+            std::string::npos);
+
+  // Verify Save disabled reason distinguishes feature flag vs clean state.
+  auto& flags = core::FeatureFlags::get();
+  const bool prev_save_flag = flags.kSaveDungeonMaps;
+  flags.kSaveDungeonMaps = false;
+  EXPECT_NE(editor.GetDungeonMapSaveDisabledReason().find("Save Scope"),
+            std::string::npos);
+
+  flags.kSaveDungeonMaps = true;
+  EXPECT_TRUE(editor.GetDungeonMapSaveDisabledReason().empty());
+
+  ScreenEditor clean_editor;
+  ScreenFloorMutationTestPeer::Seed(clean_editor);
+  EXPECT_NE(clean_editor.GetDungeonMapSaveDisabledReason().find("No unsaved"),
+            std::string::npos);
+  flags.kSaveDungeonMaps = prev_save_flag;
+
+  ASSERT_TRUE(ScreenFloorMutationTestPeer::CopyFloor(clean_editor).ok());
+  EXPECT_TRUE(clean_editor.HasCopiedDungeonFloor());
+}
+
+TEST(ScreenFloorMutationTest,
+     DungeonMapTabsAndInventoryToolsetRenderWithoutMutatingCanvasMode) {
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ScreenEditor editor;
+  ScreenFloorMutationTestPeer::Seed(editor, /*boss=*/true);
+  ScreenFloorMutationTestPeer::SetEditMode(editor);
+  ASSERT_FALSE(ScreenFloorMutationTestPeer::IsDrawMode(editor));
+
+  ImGui::NewFrame();
+  ImGui::Begin("##ScreenEditorHost");
+  ScreenFloorMutationTestPeer::DrawInventoryToolset(editor);
+  ScreenFloorMutationTestPeer::DrawDungeonMapsTabs(editor);
+  ImGui::End();
+  ImGui::Render();
+
+  // Disabled inventory Draw/Build buttons and dungeon-map tabs must never
+  // mutate the title/overworld editing mode.
+  EXPECT_FALSE(ScreenFloorMutationTestPeer::IsDrawMode(editor));
+
+  ImGui::DestroyContext(ctx);
 }
 
 // ---------------------------------------------------------------------------

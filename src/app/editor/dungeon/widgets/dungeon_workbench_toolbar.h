@@ -42,6 +42,17 @@ struct DungeonWorkbenchToolbarParams {
 // toggles). Intended to replace per-canvas header chrome in Workbench mode.
 class DungeonWorkbenchToolbar {
  public:
+  struct InteractionModeInfo {
+    const char* icon = "";
+    const char* label = "Select";
+    bool is_non_select = false;
+  };
+
+  // Describes the viewer's active editing/interaction mode for the workbench
+  // mode pill and overflow escape affordance.
+  static InteractionModeInfo DescribeInteractionMode(
+      const DungeonCanvasViewer* viewer);
+
   // Keep adjacency navigation available by default; only hide it when the
   // stitched toolbar is genuinely too narrow to fit cleanly.
   static bool ShouldShowInlineRoomNav(float toolbar_width);

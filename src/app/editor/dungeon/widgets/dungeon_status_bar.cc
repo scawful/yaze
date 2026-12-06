@@ -6,6 +6,7 @@
 
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
@@ -91,9 +92,14 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
       snprintf(undo_tip, sizeof(undo_tip), "Undo%s%s",
                state.undo_desc ? ": " : "",
                state.undo_desc ? state.undo_desc : "");
-      if (gui::ThemedIconButton(ICON_MD_UNDO, undo_tip, undo_size)) {
+      if (gui::ThemedIconButton(
+              ICON_MD_UNDO, state.can_undo ? undo_tip : nullptr, undo_size)) {
         if (state.on_undo)
           state.on_undo();
+      }
+      if (!state.can_undo &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("Nothing to undo"));
       }
     }
     ImGui::SameLine(0, tight_gap);
@@ -106,14 +112,20 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
       snprintf(redo_tip, sizeof(redo_tip), "Redo%s%s",
                state.redo_desc ? ": " : "",
                state.redo_desc ? state.redo_desc : "");
-      if (gui::ThemedIconButton(ICON_MD_REDO, redo_tip, redo_size)) {
+      if (gui::ThemedIconButton(
+              ICON_MD_REDO, state.can_redo ? redo_tip : nullptr, redo_size)) {
         if (state.on_redo)
           state.on_redo();
+      }
+      if (!state.can_redo &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("Nothing to redo"));
       }
     }
 
     if (state.undo_depth > 0) {
       ImGui::SameLine(0, tight_gap);
+      gui::ScopedTabularFont tabular_font;
       ImGui::TextDisabled("(%d)", state.undo_depth);
     }
   }
@@ -149,9 +161,13 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
   // Zoom level
   ImGui::TextDisabled(ICON_MD_ZOOM_IN);
   ImGui::SameLine(0, tight_gap);
-  ImGui::Text("%d%%", state.zoom_percent);
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::Text("%d%%", state.zoom_percent);
+  }
   // Right-aligned section: dirty indicator + compact room ID
   {
+    gui::ScopedTabularFont tabular_font;
     char right_text[64];
     if (state.room_id >= 0) {
       if (state.room_dirty) {

@@ -3,6 +3,10 @@ import SwiftUI
 /// Displays live-rendered dungeon room images from the desktop.
 struct RemoteRoomViewerView: View {
   @ObservedObject var apiClient: DesktopAPIClient
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var barSpacing: CGFloat = 10
+  @ScaledMetric(relativeTo: .body) private var scalePickerMinWidth: CGFloat = 180
+  @ScaledMetric(relativeTo: .body) private var scalePickerMaxWidth: CGFloat = 260
 
   @State private var selectedRoomId: Int = 0
   @State private var roomImage: UIImage?
@@ -111,7 +115,16 @@ struct RemoteRoomViewerView: View {
     .sheet(isPresented: $showRoomBrowser) {
       roomBrowserSheet
     }
-    .onChange(of: scale) { _, _ in fitToView = false }
+    .onChange(of: scale) { _, _ in
+      CompanionHaptics.selectionTick()
+      if reduceMotion {
+        fitToView = false
+      } else {
+        withAnimation(.easeInOut(duration: 0.18)) {
+          fitToView = false
+        }
+      }
+    }
     .task(id: request) {
       await loadRoom(request)
     }
@@ -130,39 +143,72 @@ struct RemoteRoomViewerView: View {
   }
 
   private var roomNavigation: some View {
-    HStack(spacing: 12) {
-      Button { selectedRoomId -= 1 } label: {
-        Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44)
+    HStack(spacing: barSpacing) {
+      Button {
+        CompanionHaptics.selectionTick()
+        selectedRoomId -= 1
+      } label: {
+        Image(systemName: "chevron.left")
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .disabled(selectedRoomId <= 0)
       .accessibilityLabel("Previous room")
-      Button { showRoomBrowser = true } label: {
+      .accessibilityHint("Steps to the previous dungeon room ID")
+
+      Button {
+        CompanionHaptics.selectionTick()
+        showRoomBrowser = true
+      } label: {
         Text(String(format: "Room 0x%03X", selectedRoomId))
           .font(.headline.monospacedDigit())
-          .frame(minHeight: 44)
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .accessibilityHint("Opens the room browser")
-      Button { selectedRoomId += 1 } label: {
-        Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44)
+
+      Button {
+        CompanionHaptics.selectionTick()
+        selectedRoomId += 1
+      } label: {
+        Image(systemName: "chevron.right")
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
       .disabled(selectedRoomId >= RoomCatalog.totalRooms - 1)
       .accessibilityLabel("Next room")
+      .accessibilityHint("Steps to the next dungeon room ID")
     }
   }
 
   private var scalePicker: some View {
-    HStack {
-      Button("Fit") { fitToView = true }
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityLabel("Fit whole room")
-        .accessibilityAddTraits(fitToView ? .isSelected : [])
+    HStack(spacing: barSpacing) {
+      Button("Fit") {
+        CompanionHaptics.selectionTick()
+        if reduceMotion {
+          fitToView = true
+        } else {
+          withAnimation(.easeInOut(duration: 0.18)) {
+            fitToView = true
+          }
+        }
+      }
+      .font(.subheadline.weight(fitToView ? .semibold : .regular))
+      .frame(minWidth: 44, minHeight: 44)
+      .contentShape(Rectangle())
+      .accessibilityLabel("Fit whole room")
+      .accessibilityHint("Fits the rendered dungeon room inside the viewport")
+      .accessibilityAddTraits(fitToView ? .isSelected : [])
+
       Picker("Render scale", selection: $scale) {
         ForEach(1...4, id: \.self) { value in
-          Text("\(value)×").tag(Float(value))
+          Text("\(value)×")
+            .font(.subheadline.monospacedDigit())
+            .tag(Float(value))
         }
       }
       .pickerStyle(.segmented)
-      .frame(minWidth: 180, idealWidth: 220, maxWidth: 260)
+      .frame(minWidth: scalePickerMinWidth, maxWidth: scalePickerMaxWidth)
       .accessibilityLabel("Render scale")
     }
   }
@@ -190,6 +236,7 @@ struct RemoteRoomViewerView: View {
         ForEach(RoomOverlay.allCases) { overlay in
           let isActive = activeOverlays.contains(overlay)
           Button {
+            CompanionHaptics.selectionTick()
             if isActive {
               activeOverlays.remove(overlay)
             } else {
@@ -199,13 +246,16 @@ struct RemoteRoomViewerView: View {
             Label(overlay.label, systemImage: overlay.systemImage)
               .font(.caption)
               .padding(.horizontal, 10)
-              .frame(minHeight: 44)
+              .frame(minWidth: 44, minHeight: 44)
               .background(isActive ? Color.accentColor.opacity(0.2) : Color.clear)
               .clipShape(Capsule())
               .overlay(Capsule().stroke(isActive ? Color.accentColor : Color.secondary.opacity(0.3)))
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+          .accessibilityLabel("\(overlay.label) overlay")
           .accessibilityValue(isActive ? "On" : "Off")
+          .accessibilityHint("Toggles the \(overlay.label.lowercased()) debug overlay")
           .accessibilityAddTraits(isActive ? .isSelected : [])
         }
       }
@@ -267,6 +317,7 @@ struct RemoteRoomViewerView: View {
       List {
         ForEach(allRooms) { room in
           Button {
+            CompanionHaptics.lightImpact()
             selectedRoomId = room.id
             showRoomBrowser = false
           } label: {
@@ -279,8 +330,12 @@ struct RemoteRoomViewerView: View {
                   .foregroundStyle(.blue)
               }
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+          .accessibilityLabel("Room \(room.hexLabel)")
+          .accessibilityAddTraits(room.id == selectedRoomId ? .isSelected : [])
         }
       }
       .searchable(text: $searchText, prompt: "Room ID (hex or decimal)")

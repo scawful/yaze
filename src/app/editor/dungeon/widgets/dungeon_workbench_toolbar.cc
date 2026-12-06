@@ -20,6 +20,7 @@
 #include "app/editor/dungeon/widgets/dungeon_room_nav_widget.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -81,6 +82,7 @@ struct CompareDefaultResult {
 };
 
 struct ToolbarVisibility {
+  bool interaction_mode = false;
   bool layers = false;
   bool entrance = false;
   bool pane_toggles = true;
@@ -264,10 +266,52 @@ bool DrawToolbarActionButton(const char* id, const char* label,
       gui::AutoRegisterLastItem("button", id, tooltip ? tooltip : label);
     }
   }
-  if (tooltip && *tooltip && ImGui::IsItemHovered()) {
+  if (tooltip && *tooltip &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("%s", tooltip);
   }
   return pressed;
+}
+
+std::string FormatInteractionModePillLabel(
+    const DungeonWorkbenchToolbar::InteractionModeInfo& info) {
+  if (info.is_non_select) {
+    return absl::StrFormat("%s %s (Esc)", info.icon, info.label);
+  }
+  return absl::StrFormat("%s %s", info.icon, info.label);
+}
+
+float InteractionModePillWidth(const DungeonWorkbenchToolbarParams& p,
+                               const ToolbarLayout& layout) {
+  const auto info =
+      DungeonWorkbenchToolbar::DescribeInteractionMode(p.primary_viewer);
+  const std::string label = FormatInteractionModePillLabel(info);
+  return workbench::CalcIconButtonWidth(label.c_str(), layout.button_size);
+}
+
+void DrawInteractionModePill(const DungeonWorkbenchToolbarParams& p,
+                             const ToolbarLayout& layout) {
+  if (!p.primary_viewer) {
+    return;
+  }
+  const auto info =
+      DungeonWorkbenchToolbar::DescribeInteractionMode(p.primary_viewer);
+  const std::string label = FormatInteractionModePillLabel(info);
+  const std::string tooltip =
+      info.is_non_select
+          ? absl::StrFormat(
+                "Active mode: %s - click or press Esc to return to Select",
+                info.label)
+          : "Active mode: Select - click objects or entities to inspect/edit "
+            "(press Esc from any tool to return to Select)";
+  const float pill_width =
+      workbench::CalcIconButtonWidth(label.c_str(), layout.button_size);
+  if (DrawToolbarActionButton("InteractionModePill", label.c_str(),
+                              ImVec2(pill_width, layout.button_size),
+                              tooltip.c_str(), info.is_non_select) &&
+      info.is_non_select) {
+    p.primary_viewer->ReturnToSelectMode();
+  }
 }
 
 // One searchable room list is used by the main action and narrow overflow.
@@ -280,11 +324,15 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
           : zelda3::kNumberOfRooms;
   uint16_t room =
       static_cast<uint16_t>(std::clamp(*p.compare_room_id, 0, room_count - 1));
-  if (auto result = gui::InputHexWordEx("Room ID", &room, 90.0f, true);
-      result.ShouldApply() && room < room_count && room != *p.current_room_id) {
-    *p.compare_room_id = room;
-    *p.split_view_enabled = true;
-    p.layout->show_connected_canvas_view = false;
+  {
+    gui::ScopedTabularFont tabular_font;
+    if (auto result = gui::InputHexWordEx("Room ID", &room, 90.0f, true);
+        result.ShouldApply() && room < room_count &&
+        room != *p.current_room_id) {
+      *p.compare_room_id = room;
+      *p.split_view_enabled = true;
+      p.layout->show_connected_canvas_view = false;
+    }
   }
   if (*p.split_view_enabled) {
     ImGui::SameLine();
@@ -314,25 +362,28 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
                  [](unsigned char c) { return std::tolower(c); });
   ImGui::BeginChild(kToolbarPopupIdCompareSearchList,
                     ImVec2(0, CompareSearchListHeight()), ImGuiChildFlags_None);
-  for (int id = 0; id < room_count; ++id) {
-    if (id == *p.current_room_id)
-      continue;
-    const std::string label = absl::StrFormat(
-        "[%03X] %s", id,
-        dungeon_project_labels::GetRoomLabel(
-            p.primary_viewer ? p.primary_viewer->project() : nullptr, id));
-    std::string lower = label;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    if (lower.find(filter) == std::string::npos)
-      continue;
-    gui::IdScope room_scope(id);
-    if (ImGui::Selectable(label.c_str(),
-                          *p.split_view_enabled && *p.compare_room_id == id)) {
-      *p.compare_room_id = id;
-      *p.split_view_enabled = true;
-      p.layout->show_connected_canvas_view = false;
-      ImGui::CloseCurrentPopup();
+  {
+    gui::ScopedTabularFont tabular_font;
+    for (int id = 0; id < room_count; ++id) {
+      if (id == *p.current_room_id)
+        continue;
+      const std::string label = absl::StrFormat(
+          "[%03X] %s", id,
+          dungeon_project_labels::GetRoomLabel(
+              p.primary_viewer ? p.primary_viewer->project() : nullptr, id));
+      std::string lower = label;
+      std::transform(lower.begin(), lower.end(), lower.begin(),
+                     [](unsigned char c) { return std::tolower(c); });
+      if (lower.find(filter) == std::string::npos)
+        continue;
+      gui::IdScope room_scope(id);
+      if (ImGui::Selectable(label.c_str(), *p.split_view_enabled &&
+                                               *p.compare_room_id == id)) {
+        *p.compare_room_id = id;
+        *p.split_view_enabled = true;
+        p.layout->show_connected_canvas_view = false;
+        ImGui::CloseCurrentPopup();
+      }
     }
   }
   ImGui::EndChild();
@@ -400,7 +451,12 @@ void DrawRecentRoomsContents(const DungeonWorkbenchToolbarParams& p,
     snprintf(item_label, sizeof(item_label), "[%03X]%s %s##RecentRoom", room_id,
              room_dirty ? "*" : "", room_name.c_str());
 
-    if (ImGui::Selectable(item_label, is_current) && !is_current) {
+    bool clicked_recent = false;
+    {
+      gui::ScopedTabularFont tabular_font;
+      clicked_recent = ImGui::Selectable(item_label, is_current);
+    }
+    if (clicked_recent && !is_current) {
       if (p.on_room_selected) {
         p.on_room_selected(room_id);
       } else if (p.current_room_id) {
@@ -530,12 +586,21 @@ float ToolbarEstimatedWidth(const DungeonWorkbenchToolbarParams& p,
                 action_gap);
   }
 
-  const float navigation_width =
-      4.0f * ImGui::GetFrameHeight() + 4.0f * ImGui::GetStyle().ItemSpacing.x +
-      ImGui::CalcTextSize("00000").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+  float room_id_width = 0.0f;
+  {
+    gui::ScopedTabularFont tabular_font;
+    room_id_width = ImGui::CalcTextSize("00000").x +
+                    ImGui::GetStyle().FramePadding.x * 2.0f;
+  }
+  const float navigation_width = 4.0f * ImGui::GetFrameHeight() +
+                                 4.0f * ImGui::GetStyle().ItemSpacing.x +
+                                 room_id_width;
   append_left(navigation_width, cluster_gap);
   if (visibility.stitched_rooms) {
     append_left(CanvasModeSelectorWidth(layout), cluster_gap);
+  }
+  if (visibility.interaction_mode && p.primary_viewer) {
+    append_left(InteractionModePillWidth(p, layout), cluster_gap);
   }
 
   if (visibility.entrance)
@@ -570,6 +635,9 @@ float ToolbarEstimatedWidth(const DungeonWorkbenchToolbarParams& p,
 ToolbarVisibility ResolveToolbarVisibility(
     const DungeonWorkbenchToolbarParams& p, const ToolbarLayout& layout) {
   ToolbarVisibility visibility;
+  const auto mode_info =
+      DungeonWorkbenchToolbar::DescribeInteractionMode(p.primary_viewer);
+  visibility.interaction_mode = p.primary_viewer != nullptr;
   visibility.layers = p.primary_viewer != nullptr;
   visibility.entrance = p.draw_entrance_context != nullptr;
   visibility.compare = true;
@@ -599,6 +667,13 @@ ToolbarVisibility ResolveToolbarVisibility(
     return fits();
   };
 
+  // In default Select mode, yield the mode pill first so primary room/view
+  // actions remain directly visible at laptop widths. When a modal placement
+  // or painting tool is active, keep the Esc -> Select mode pill pinned until
+  // narrow widths require collapsing secondary controls.
+  if (!mode_info.is_non_select && collapse(visibility.interaction_mode))
+    return visibility;
+
   // Keep the explicit view choice beside room navigation at laptop widths.
   // Entrance/layer controls remain available in the overflow on narrow panes.
   if (collapse(visibility.dungeon_map))
@@ -621,6 +696,8 @@ ToolbarVisibility ResolveToolbarVisibility(
     return visibility;
   if (collapse(visibility.tools))
     return visibility;
+  if (mode_info.is_non_select && collapse(visibility.interaction_mode))
+    return visibility;
   if (collapse(visibility.pane_toggles))
     return visibility;
   collapse(visibility.stitched_rooms);
@@ -641,6 +718,19 @@ bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
   bool request_panel_mode = false;
   if (!ImGui::BeginPopup(kToolbarPopupIdOverflow)) {
     return request_panel_mode;
+  }
+
+  if (!visibility.interaction_mode && p.primary_viewer) {
+    const auto mode_info =
+        DungeonWorkbenchToolbar::DescribeInteractionMode(p.primary_viewer);
+    if (mode_info.is_non_select) {
+      const std::string exit_label = absl::StrFormat(
+          "%s Exit %s (Esc -> Select)", mode_info.icon, mode_info.label);
+      if (ImGui::MenuItem(exit_label.c_str())) {
+        p.primary_viewer->ReturnToSelectMode();
+      }
+      ImGui::Separator();
+    }
   }
 
   if (!visibility.entrance && p.draw_entrance_context) {
@@ -740,6 +830,46 @@ bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
 
 }  // namespace
 
+DungeonWorkbenchToolbar::InteractionModeInfo
+DungeonWorkbenchToolbar::DescribeInteractionMode(
+    const DungeonCanvasViewer* viewer) {
+  if (!viewer) {
+    return {ICON_MD_NEAR_ME, tool_mode_names::kSelect, false};
+  }
+  if (viewer->annotation_tool().active()) {
+    return {ICON_MD_DRAW, "Annotate", true};
+  }
+  if (viewer->is_crumble_floor_rehearsing()) {
+    return {ICON_MD_GRID_OFF, "Crumble", true};
+  }
+  if (viewer->is_minecart_track_editing()) {
+    return {ICON_MD_TRAIN, "Tracks", true};
+  }
+  switch (viewer->object_interaction().mode_manager().GetMode()) {
+    case InteractionMode::Select:
+      return {ICON_MD_NEAR_ME, tool_mode_names::kSelect, false};
+    case InteractionMode::PlaceObject:
+      return {ICON_MD_ADD_BOX, tool_mode_names::kObjects, true};
+    case InteractionMode::PlaceDoor:
+      return {ICON_MD_DOOR_FRONT, tool_mode_names::kDoors, true};
+    case InteractionMode::PlaceSprite:
+      return {ICON_MD_PEST_CONTROL, tool_mode_names::kSprites, true};
+    case InteractionMode::PlaceItem:
+      return {ICON_MD_INVENTORY_2, tool_mode_names::kItems, true};
+    case InteractionMode::DraggingObjects:
+      return {ICON_MD_OPEN_WITH, tool_mode_names::kDragObjects, true};
+    case InteractionMode::DraggingEntity:
+      return {ICON_MD_OPEN_WITH, tool_mode_names::kDragEntity, true};
+    case InteractionMode::RectangleSelect:
+      return {ICON_MD_SELECT_ALL, tool_mode_names::kRectangle, true};
+    case InteractionMode::PaintCollision:
+      return {ICON_MD_BRUSH, tool_mode_names::kCollision, true};
+    case InteractionMode::PaintWaterFill:
+      return {ICON_MD_WATER_DROP, tool_mode_names::kWaterFill, true};
+  }
+  return {ICON_MD_NEAR_ME, tool_mode_names::kSelect, false};
+}
+
 bool DungeonWorkbenchToolbar::ShouldShowInlineRoomNav(float toolbar_width) {
   (void)toolbar_width;
   return true;
@@ -803,6 +933,10 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
   if (visibility.stitched_rooms) {
     ImGui::SameLine(0.0f, cluster_gap);
     DrawCanvasModeSelector(p, layout);
+  }
+  if (visibility.interaction_mode && p.primary_viewer) {
+    ImGui::SameLine(0.0f, cluster_gap);
+    DrawInteractionModePill(p, layout);
   }
 
   if (visibility.entrance) {

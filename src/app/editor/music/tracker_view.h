@@ -37,6 +37,15 @@ class TrackerView {
     on_edit_ = callback;
   }
 
+  int selected_row() const { return selected_row_; }
+  int selected_col() const { return selected_col_; }
+  void SetSelection(int row, int col);
+
+  // Guard for tracker note/rest/delete entry: never fires while typing in a
+  // text box, while a popup is open, or while Ctrl/Alt/Super modifiers are held.
+  static bool ShouldAcceptNoteKey(bool want_text_input, bool popup_open,
+                                  bool ctrl, bool alt, bool super);
+
  private:
   // UI Helper methods
   void DrawToolbar(MusicSong* song);
@@ -55,6 +64,8 @@ class TrackerView {
   // Edit popup state (seeded when opening popup, not overwritten each frame)
   int edit_pitch_ = kNoteMinPitch + 36;
   int edit_duration_ = kDurationSixteenth;
+  uint8_t edit_cmd_opcode_ = 0xE0;
+  int edit_cmd_params_[3] = {0, 0, 0};
 
   // Selection
   int selected_row_ = 0;

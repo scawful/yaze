@@ -298,6 +298,9 @@ struct YazeSettings: Codable {
 
 final class YazeSettingsStore: ObservableObject {
   static let remoteTokenKeychainKey = "yaze.remote.api.bearer_token"
+  static let offlineProposalQueueDefaultsKey = "yaze.companion.offline_proposal_queue.v1"
+  static let cachedProposalsDefaultsKey = "yaze.companion.cached_proposals.v1"
+  static let lastProposalSyncDefaultsKey = "yaze.companion.last_proposal_sync.v1"
 
   @Published var settings: YazeSettings = YazeSettings()
   @Published var statusMessage: String = ""

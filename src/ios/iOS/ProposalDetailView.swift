@@ -13,6 +13,13 @@ struct ProposalDetailView: View {
   let initialSummary: ProposalSummary
   var onUpdated: ((ProposalSummary) -> Void)?
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var sectionSpacing: CGFloat = 16
+  @ScaledMetric(relativeTo: .body) private var cardPadding: CGFloat = 12
+  @ScaledMetric(relativeTo: .body) private var previewCardHeight: CGFloat = 270
+  @ScaledMetric(relativeTo: .body) private var pagerHeight: CGFloat = 320
+  @ScaledMetric(relativeTo: .body) private var segmentedMaxWidth: CGFloat = 220
+
   @State private var detail: ProposalDetail?
   @State private var previewImages: [Int: UIImage] = [:]
   @State private var previewErrors: [Int: String] = [:]
@@ -26,6 +33,7 @@ struct ProposalDetailView: View {
   @State private var errorMessage = ""
   @State private var conflictDetected = false
   @State private var statusBanner = ""
+  @State private var statusBannerQueuedOffline = false
 
   @State private var commentText = ""
   @State private var showMarkupSheet = false
@@ -33,7 +41,20 @@ struct ProposalDetailView: View {
   @State private var markupPreviewIndex: Int = 0
 
   private var summary: ProposalSummary {
-    detail?.asSummary ?? initialSummary
+    let base = detail?.asSummary ?? initialSummary
+    return apiClient.applyOptimisticOverlay(to: [base]).first ?? base
+  }
+
+  private var pendingOfflineActions: [QueuedProposalAction] {
+    apiClient.pendingOfflineActions(for: summary.compositeID)
+  }
+
+  private var trustCue: ProposalTrustCue {
+    ProposalTrustCue.evaluate(
+      summary: summary,
+      previews: previews,
+      pendingOfflineCount: pendingOfflineActions.count
+    )
   }
 
   private var previews: [ProposalPreviewRef] {
@@ -42,17 +63,19 @@ struct ProposalDetailView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: sectionSpacing) {
         if !errorMessage.isEmpty {
           errorBanner
         }
         if !statusBanner.isEmpty {
-          Label(statusBanner, systemImage: "checkmark.circle.fill")
+          let tint: Color = statusBannerQueuedOffline ? .orange : .green
+          let icon = statusBannerQueuedOffline ? "clock.arrow.2.circlepath" : "checkmark.circle.fill"
+          Label(statusBanner, systemImage: icon)
             .font(.subheadline)
-            .foregroundStyle(.green)
+            .foregroundStyle(tint)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.green.opacity(0.12))
+            .background(tint.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
 
@@ -69,14 +92,19 @@ struct ProposalDetailView: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Button {
+          CompanionHaptics.selectionTick()
           Task { await loadDetail() }
         } label: {
           if isLoading {
             ProgressView()
+              .frame(minWidth: 44, minHeight: 44)
           } else {
             Image(systemName: "arrow.clockwise")
+              .frame(minWidth: 44, minHeight: 44)
           }
         }
+        .disabled(!apiClient.isConnected || isLoading)
+        .accessibilityLabel("Refresh proposal details")
       }
     }
     .sheet(isPresented: $showMarkupSheet) {
@@ -150,30 +178,77 @@ struct ProposalDetailView: View {
 
       if !summary.revisionSha256.isEmpty {
         Text("SHA \(summary.revisionSha256.prefix(12))")
-          .font(.caption2.monospaced())
+          .font(.caption2.monospaced().monospacedDigit())
           .foregroundStyle(.tertiary)
       }
+
+      trustCalibrationStrip
     }
-    .padding(12)
+    .padding(cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color(.secondarySystemGroupedBackground))
     .clipShape(RoundedRectangle(cornerRadius: 12))
   }
 
+  private var trustCalibrationStrip: some View {
+    let cue = trustCue
+    let tint: Color = {
+      switch cue.state {
+      case .verified: return .green
+      case .needsAttention: return .orange
+      case .unverified: return .secondary
+      }
+    }()
+    return VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 6) {
+        Label(cue.state.label, systemImage: cue.state.systemImage)
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(tint)
+        Spacer(minLength: 4)
+        if !apiClient.isConnected {
+          Label("Offline", systemImage: "icloud.slash")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+        }
+      }
+      Text(cue.reason)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      if !cue.provenanceSummary.isEmpty {
+        Text(cue.provenanceSummary)
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.tertiary)
+          .lineLimit(2)
+      }
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(tint.opacity(0.10))
+    .overlay(
+      RoundedRectangle(cornerRadius: 8)
+        .stroke(tint.opacity(0.32), lineWidth: 1)
+    )
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+    .accessibilityElement(children: .combine)
+  }
+
   private var previewSection: some View {
     VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("Previews (\(previews.count))")
-          .font(.headline)
-        Spacer()
-        if previews.count >= 2 {
-          Picker("View", selection: $previewMode) {
-            ForEach(PreviewMode.allCases) { mode in
-              Text(mode.rawValue).tag(mode)
-            }
+      ViewThatFits(in: .horizontal) {
+        HStack {
+          Text("Previews (\(previews.count))")
+            .font(.headline.monospacedDigit())
+          Spacer()
+          if previews.count >= 2 {
+            previewModePicker
           }
-          .pickerStyle(.segmented)
-          .frame(maxWidth: 210)
+        }
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Previews (\(previews.count))")
+            .font(.headline.monospacedDigit())
+          if previews.count >= 2 {
+            previewModePicker
+          }
         }
       }
 
@@ -245,12 +320,12 @@ struct ProposalDetailView: View {
                     .tint(.white)
                 }
               }
-              .frame(height: 270)
+              .frame(height: previewCardHeight)
               .clipShape(RoundedRectangle(cornerRadius: 12))
 
               HStack {
                 Text(ref.label.isEmpty ? "Preview #\(ref.index + 1)" : ref.label)
-                  .font(.caption.weight(.medium))
+                  .font(.caption.monospacedDigit().weight(.medium))
                 Spacer()
                 if ref.width > 0 && ref.height > 0 {
                   Text("\(ref.width)×\(ref.height)")
@@ -259,13 +334,16 @@ struct ProposalDetailView: View {
                 }
                 if previewImages[ref.index] != nil {
                   Button {
+                    CompanionHaptics.selectionTick()
                     markupPreviewIndex = ref.index
                     showMarkupSheet = true
                   } label: {
                     Label("Mark Up", systemImage: "pencil.tip.crop.circle")
                       .font(.caption)
+                      .frame(minWidth: 44, minHeight: 44)
                   }
                   .buttonStyle(.bordered)
+                  .accessibilityHint("Opens the pixel annotator for this preview")
                 }
               }
             }
@@ -273,48 +351,79 @@ struct ProposalDetailView: View {
           }
         }
         .tabViewStyle(.page(indexDisplayMode: previews.count > 1 ? .automatic : .never))
-        .frame(height: 320)
+        .frame(height: pagerHeight)
       }
+    }
+  }
+
+  private var previewModePicker: some View {
+    Picker("View", selection: $previewMode) {
+      ForEach(PreviewMode.allCases) { mode in
+        Text(mode.rawValue).tag(mode)
+      }
+    }
+    .pickerStyle(.segmented)
+    .frame(maxWidth: segmentedMaxWidth)
+    .onChange(of: previewMode) { _, _ in
+      CompanionHaptics.selectionTick()
     }
   }
 
   private var actionButtonsSection: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Review Decision")
-        .font(.headline)
+      HStack {
+        Text("Review Decision")
+          .font(.headline)
+        Spacer()
+        if !apiClient.isConnected {
+          Label("Queues Offline", systemImage: "clock.arrow.2.circlepath")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+        }
+      }
 
       HStack(spacing: 10) {
         Button {
           Task { await submitDecision(.approve) }
         } label: {
           Label("Approve", systemImage: "checkmark.circle.fill")
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
         .tint(.green)
-        .disabled(isSubmitting || !apiClient.isConnected)
+        .disabled(isSubmitting)
+        .accessibilityHint(
+          apiClient.isConnected
+            ? "Approves this proposal on desktop"
+            : "Queues approval offline until desktop reconnects"
+        )
 
         Button {
           Task { await submitDecision(.needsChanges) }
         } label: {
           Label("Changes", systemImage: "exclamationmark.bubble.fill")
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
         .tint(.orange)
-        .disabled(isSubmitting || !apiClient.isConnected)
+        .disabled(isSubmitting)
+        .accessibilityHint(
+          apiClient.isConnected
+            ? "Requests changes on this proposal"
+            : "Queues change request offline until desktop reconnects"
+        )
       }
 
       Button {
         Task { await updateState(.later) }
       } label: {
         Label("Keep for Later", systemImage: "clock.arrow.circlepath")
-          .frame(maxWidth: .infinity)
+          .frame(maxWidth: .infinity, minHeight: 44)
       }
       .buttonStyle(.bordered)
       .disabled(
-          isSubmitting || !apiClient.isConnected || summary.state == .applied ||
-              summary.state == .landed)
+          isSubmitting || summary.state == .applied || summary.state == .landed)
+      .accessibilityHint("Moves this proposal to the Later queue")
     }
   }
 
@@ -326,15 +435,17 @@ struct ProposalDetailView: View {
         Spacer()
         if !draftShapes.isEmpty {
           Label("\(draftShapes.count) shapes", systemImage: "scribble.variable")
-            .font(.caption)
+            .font(.caption.monospacedDigit())
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(Color.purple.opacity(0.15))
             .clipShape(Capsule())
           Button("Clear") {
+            CompanionHaptics.notify(.warning)
             draftShapes.removeAll()
           }
           .font(.caption)
+          .frame(minWidth: 44, minHeight: 44)
         }
       }
 
@@ -347,16 +458,20 @@ struct ProposalDetailView: View {
           RoundedRectangle(cornerRadius: 10)
             .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
         )
+        .accessibilityLabel("Proposal comment")
 
       Button {
         Task { await submitDecision(.comment) }
       } label: {
-        Label("Send Comment", systemImage: "paperplane.fill")
-          .frame(maxWidth: .infinity)
+        Label(
+          apiClient.isConnected ? "Send Comment" : "Queue Comment Offline",
+          systemImage: apiClient.isConnected ? "paperplane.fill" : "clock.arrow.2.circlepath"
+        )
+        .frame(maxWidth: .infinity, minHeight: 44)
       }
       .buttonStyle(.bordered)
       .disabled(
-        isSubmitting || !apiClient.isConnected ||
+        isSubmitting ||
           (commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draftShapes.isEmpty)
       )
     }
@@ -365,7 +480,7 @@ struct ProposalDetailView: View {
   private var feedbackHistorySection: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Feedback History (\(detail?.feedback.count ?? 0))")
-        .font(.headline)
+        .font(.headline.monospacedDigit())
 
       if let entries = detail?.feedback, !entries.isEmpty {
         ForEach(entries) { entry in
@@ -482,23 +597,26 @@ struct ProposalDetailView: View {
       isSubmitting = true
       errorMessage = ""
       statusBanner = ""
+      statusBannerQueuedOffline = false
       conflictDetected = false
     }
     do {
-      let updated = try await apiClient.updateProposalState(
-        kind: summary.kind,
-        id: summary.id,
-        state: nextState,
-        expectedRevisionSha256: summary.revisionSha256
+      let result = try await apiClient.enqueueOrUpdateProposalState(
+        proposal: summary,
+        state: nextState
       )
       await MainActor.run {
         isSubmitting = false
-        statusBanner = "Marked as \(updated.state.displayName)"
+        statusBannerQueuedOffline = result.queuedOffline
+        statusBanner = result.queuedOffline
+          ? "Queued \"\(nextState.displayName)\" offline — will sync on reconnect"
+          : "Marked as \(result.summary.state.displayName)"
         if var current = detail {
-          current.state = updated.state
+          current.state = result.summary.state
           detail = current
         }
-        onUpdated?(updated)
+        onUpdated?(result.summary)
+        CompanionHaptics.notify(result.queuedOffline ? .warning : .success)
       }
     } catch {
       await MainActor.run {
@@ -507,6 +625,7 @@ struct ProposalDetailView: View {
           conflictDetected = true
         }
         errorMessage = error.localizedDescription
+        CompanionHaptics.notify(.error)
       }
     }
   }
@@ -516,6 +635,7 @@ struct ProposalDetailView: View {
       isSubmitting = true
       errorMessage = ""
       statusBanner = ""
+      statusBannerQueuedOffline = false
       conflictDetected = false
     }
     let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -527,13 +647,17 @@ struct ProposalDetailView: View {
       shapes: draftShapes
     )
     do {
-      let entry = try await apiClient.submitProposalFeedback(kind: summary.kind, id: summary.id, request: req)
+      let result = try await apiClient.enqueueOrSubmitProposalFeedback(
+        proposal: summary,
+        request: req
+      )
       await MainActor.run {
         isSubmitting = false
         commentText = ""
         draftShapes.removeAll()
+        statusBannerQueuedOffline = result.queuedOffline
         if var current = detail {
-          current.feedback.insert(entry, at: 0)
+          current.feedback.insert(result.entry, at: 0)
           if decision == .approve {
             current.verdict = .approved
           } else if decision == .needsChanges {
@@ -542,10 +666,31 @@ struct ProposalDetailView: View {
           current.commentCount = current.feedback.count
           detail = current
           onUpdated?(current.asSummary)
+        } else {
+          var optimisticSummary = summary
+          if decision == .approve {
+            optimisticSummary.verdict = .approved
+          } else if decision == .needsChanges {
+            optimisticSummary.verdict = .needsChanges
+          }
+          optimisticSummary.commentCount += 1
+          onUpdated?(optimisticSummary)
         }
-        statusBanner = "Submitted \(decision.displayName)"
+        statusBanner = result.queuedOffline
+          ? "Queued \(decision.displayName) offline — will sync on reconnect"
+          : "Submitted \(decision.displayName)"
+        switch decision {
+        case .approve:
+          CompanionHaptics.notify(.success)
+        case .needsChanges:
+          CompanionHaptics.notify(.warning)
+        case .comment:
+          CompanionHaptics.lightImpact()
+        }
       }
-      await loadDetail()
+      if !result.queuedOffline {
+        await loadDetail()
+      }
     } catch {
       await MainActor.run {
         isSubmitting = false
@@ -553,6 +698,7 @@ struct ProposalDetailView: View {
           conflictDetected = true
         }
         errorMessage = error.localizedDescription
+        CompanionHaptics.notify(.error)
       }
     }
   }
