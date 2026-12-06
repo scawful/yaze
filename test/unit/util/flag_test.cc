@@ -17,16 +17,15 @@ namespace {
 TEST(FlagParserTest, UnknownFlagExitsByDefault) {
   const std::string saved_style = GTEST_FLAG_GET(death_test_style);
   GTEST_FLAG_SET(death_test_style, "threadsafe");
-  EXPECT_EXIT(
-      {
-        FlagRegistry registry;
-        registry.RegisterFlag<bool>("--known", false, "");
-        std::vector<std::string> tokens = {"yaze", "--bogus_flag=1"};
-        FlagParser(&registry).Parse(&tokens);
-        std::_Exit(0);
-      },
-      ::testing::ExitedWithCode(EXIT_FAILURE),
-      "Unrecognized flag: --bogus_flag");
+  auto parse_unknown_flag = []() {
+    FlagRegistry registry;
+    registry.RegisterFlag<bool>("--known", false, "");
+    std::vector<std::string> tokens = {"yaze", "--bogus_flag=1"};
+    FlagParser(&registry).Parse(&tokens);
+    std::_Exit(0);
+  };
+  EXPECT_EXIT(parse_unknown_flag(), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "Unrecognized flag: --bogus_flag");
   GTEST_FLAG_SET(death_test_style, saved_style);
 }
 #endif
