@@ -152,7 +152,8 @@ self.addEventListener('fetch', (event) => {
             })
             .catch(() => {
               // If both cache and network fail, show offline page if available
-              return caches.match('./offline.html');
+              return caches.match('./pwa/offline.html')
+                .then((fallback) => fallback || caches.match('./offline.html'));
             });
         })
     );
@@ -213,17 +214,87 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Message event - handle cache updates
+// Message event - handle cache updates and offline readiness queries
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  const replyPort = event.ports && event.ports[0] ? event.ports[0] : null;
+  if (!event.data || typeof event.data !== 'object') {
+    return;
+  }
+
+  if (event.data.type === 'SKIP_WAITING') {
     console.log('[ServiceWorker] Skip waiting requested');
     self.skipWaiting();
   }
 
-  if (event.data && event.data.type === 'CACHE_VERSION') {
-    event.ports[0].postMessage({ version: CACHE_NAME });
+  if (event.data.type === 'CACHE_VERSION' && replyPort) {
+    replyPort.postMessage({ version: CACHE_NAME });
+  }
+
+  if (event.data.type === 'GET_CACHE_STATUS' && replyPort) {
+    event.waitUntil(
+      getCacheStatusSummary().then((summary) => {
+        replyPort.postMessage(summary);
+      }).catch((error) => {
+        replyPort.postMessage({
+          version: CACHE_NAME,
+          staticAssetCount: 0,
+          runtimeAssetCount: 0,
+          hasWasm: false,
+          hasData: false,
+          hasAppShell: false,
+          lastUpdated: null,
+          error: error && error.message ? error.message : 'Cache inspection failed'
+        });
+      })
+    );
   }
 });
+
+/**
+ * Summarize cached static/runtime assets for offline status UI.
+ * @returns {Promise<Object>} Cache readiness metadata
+ */
+async function getCacheStatusSummary() {
+  const [staticCache, runtimeCache, metadataCache] = await Promise.all([
+    caches.open(CACHE_NAME),
+    caches.open(RUNTIME_CACHE),
+    caches.open(CACHE_METADATA)
+  ]);
+  const [staticKeys, runtimeKeys, metaKeys] = await Promise.all([
+    staticCache.keys(),
+    runtimeCache.keys(),
+    metadataCache.keys()
+  ]);
+
+  const allUrls = staticKeys.concat(runtimeKeys).map((req) => req.url);
+  let lastUpdated = null;
+  for (const req of metaKeys) {
+    try {
+      const resp = await metadataCache.match(req);
+      if (resp) {
+        const data = await resp.json();
+        if (data && typeof data.timestamp === 'number') {
+          if (lastUpdated === null || data.timestamp > lastUpdated) {
+            lastUpdated = data.timestamp;
+          }
+        }
+      }
+    } catch (e) {
+      // Ignore corrupt metadata entries
+    }
+  }
+
+  return {
+    version: CACHE_NAME,
+    staticAssetCount: staticKeys.length,
+    runtimeAssetCount: runtimeKeys.length,
+    totalAssetCount: staticKeys.length + runtimeKeys.length,
+    hasWasm: allUrls.some((u) => u.endsWith('.wasm')),
+    hasData: allUrls.some((u) => u.endsWith('.data')),
+    hasAppShell: allUrls.some((u) => u.endsWith('/index.html') || u.endsWith('/')),
+    lastUpdated
+  };
+}
 
 /**
  * Trim the runtime cache to enforce LRU eviction policy

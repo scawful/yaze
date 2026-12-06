@@ -58,31 +58,52 @@
   border-color: #555;
 }
 
-.collab-title {
+.collab-header-meta {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.collab-title {
   font-size: 14px;
   font-weight: 600;
   color: #e0e0e0;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Status badge */
+.collab-sync-meta {
+  font-size: 11px;
+  color: #9ca3af;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Status badge (non-color-only: symbol + text + distinct background) */
 .collab-status-badge {
-  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
   border-radius: 12px;
   font-size: 11px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .collab-status-badge.connected {
-  background: #10b981;
-  color: white;
+  background: #0f766e;
+  color: #ffffff;
 }
 
 .collab-status-badge.disconnected {
-  background: #6b7280;
-  color: white;
+  background: #4b5563;
+  color: #ffffff;
 }
 
 /* Panel content */
@@ -609,8 +630,9 @@
 
 .collab-changes .change-count {
   font-size: 11px;
-  color: #6b7280;
+  color: #9ca3af;
   font-weight: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .change-list {
@@ -642,13 +664,41 @@
 
 .change-item .change-offset {
   font-family: 'Courier New', monospace;
+  font-variant-numeric: tabular-nums;
   color: #4ecdc4;
   flex: 1;
 }
 
 .change-item .change-time {
-  color: #6b7280;
+  color: #9ca3af;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.collab-toggle:focus-visible,
+.collab-btn:focus-visible,
+.icon-btn:focus-visible,
+.dialog-btn:focus-visible,
+.dialog-close:focus-visible,
+.collab-reconnect-prompt button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collab-panel,
+  .collab-toggle,
+  .collab-btn,
+  .icon-btn,
+  .collab-dialog-overlay,
+  .collab-dialog,
+  .remote-cursor,
+  .collab-notification,
+  .collab-status-badge.reconnecting,
+  .collab-reconnect-prompt {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 /* Error toast animation */

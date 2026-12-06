@@ -276,8 +276,8 @@ body.yaze-touch-mode .yaze-touch-indicator {
 
 .yaze-zoom-controls {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -292,7 +292,11 @@ body.yaze-touch-mode .yaze-zoom-controls {
   pointer-events: auto;
 }
 
-.yaze-zoom-controls button {
+.yaze-zoom-controls button,
+.yaze-floating-control,
+.yaze-touch-action-btn {
+  min-width: var(--yaze-min-touch-target);
+  min-height: var(--yaze-min-touch-target);
   width: 48px;
   height: 48px;
   border-radius: 50%;
@@ -304,26 +308,40 @@ body.yaze-touch-mode .yaze-zoom-controls {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  touch-action: manipulation;
   transition: background-color 0.2s ease, transform 0.1s ease;
 }
 
-.yaze-zoom-controls button:hover {
+.yaze-zoom-controls button:hover,
+.yaze-floating-control:hover,
+.yaze-touch-action-btn:hover {
   background: rgba(50, 50, 52, 0.95);
 }
 
-.yaze-zoom-controls button:active {
-  transform: scale(0.9);
+.yaze-zoom-controls button:focus-visible,
+.yaze-floating-control:focus-visible,
+.yaze-touch-action-btn:focus-visible {
+  outline: 2px solid #4fc3f7;
+  outline-offset: 2px;
+}
+
+.yaze-zoom-controls button:active,
+.yaze-floating-control:active,
+.yaze-touch-action-btn:active {
+  transform: scale(0.92);
   background: rgba(14, 99, 156, 0.9);
 }
 
 .yaze-zoom-level {
-  width: 48px;
-  height: 32px;
+  min-width: 48px;
+  min-height: var(--yaze-min-touch-target);
+  padding: 0 6px;
   background: rgba(37, 37, 38, 0.9);
   border: 1px solid rgba(62, 62, 66, 0.8);
-  border-radius: 4px;
+  border-radius: 8px;
   color: #cccccc;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -435,16 +453,29 @@ textarea,
 
 @media (prefers-reduced-motion: reduce) {
   .yaze-touch-ripple,
-  .yaze-touch-ripple-active {
+  .yaze-touch-ripple-active,
+  .yaze-touch-indicator,
+  .yaze-gesture-hint,
+  .yaze-zoom-controls,
+  .yaze-zoom-controls button,
+  .yaze-floating-control,
+  .yaze-touch-action-btn,
+  button,
+  input,
+  select,
+  textarea,
+  .yaze-button,
+  [role="button"] {
     transition: none;
+    animation: none;
   }
 
   body.yaze-touch-mode button:active,
-  body.yaze-touch-mode .yaze-button:active {
-    transform: none;
-  }
-
-  .yaze-zoom-controls button:active {
+  body.yaze-touch-mode .yaze-button:active,
+  body.yaze-touch-mode [role="button"]:active,
+  .yaze-zoom-controls button:active,
+  .yaze-floating-control:active,
+  .yaze-touch-action-btn:active {
     transform: none;
   }
 }

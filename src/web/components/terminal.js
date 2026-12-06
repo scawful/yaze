@@ -4,11 +4,11 @@
  * running in the browser via WebAssembly.
  */
 
-(function() {
+(function(root) {
   'use strict';
 
   // Configuration constants - use namespace if available, with fallbacks
-  const yazeConstants = (window.yaze && window.yaze.constants) || {};
+  const yazeConstants = (root && root.yaze && root.yaze.constants) || {};
   const terminalConstants = yazeConstants.terminal || {};
   const storageKeys = yazeConstants.storageKeys || {};
 
@@ -16,8 +16,64 @@
     maxHistorySize: terminalConstants.MAX_HISTORY || 50,
     defaultPrompt: terminalConstants.DEFAULT_PROMPT || 'z3ed> ',
     apiKeyStorageKey: storageKeys.GEMINI_API_KEY || 'z3ed_gemini_api_key',
-    maxOutputLines: terminalConstants.MAX_OUTPUT_LINES || 300
+    maxOutputLines: terminalConstants.MAX_OUTPUT_LINES || 300,
+    scrollPinThresholdPx: 24
   };
+
+  /**
+   * Pure helper: determine whether a scroll viewport is pinned near its bottom edge.
+   * @param {{scrollHeight: number, scrollTop: number, clientHeight: number}} metrics
+   * @param {number} [thresholdPx]
+   * @returns {boolean}
+   */
+  function isNearBottom(metrics, thresholdPx) {
+    if (!metrics) return true;
+    const threshold = typeof thresholdPx === 'number' ? thresholdPx : CONFIG.scrollPinThresholdPx;
+    const distanceFromBottom = (metrics.scrollHeight || 0) -
+      (metrics.scrollTop || 0) - (metrics.clientHeight || 0);
+    return distanceFromBottom <= threshold;
+  }
+
+  /**
+   * Pure helper: compute next scroll-anchor state after a scroll event.
+   * @param {{scrollHeight: number, scrollTop: number, clientHeight: number}} metrics
+   * @param {number} unreadCount
+   * @param {number} [thresholdPx]
+   * @returns {{pinned: boolean, unreadCount: number, showJumpPill: boolean}}
+   */
+  function computeScrollAnchorState(metrics, unreadCount, thresholdPx) {
+    const pinned = isNearBottom(metrics, thresholdPx);
+    const nextUnread = pinned ? 0 : Math.max(0, Number(unreadCount) || 0);
+    return {
+      pinned: pinned,
+      unreadCount: nextUnread,
+      showJumpPill: !pinned
+    };
+  }
+
+  /**
+   * Pure helper: format the "Jump to latest" pill label with unread badge.
+   * @param {number} unreadCount
+   * @returns {string}
+   */
+  function formatJumpToLatestLabel(unreadCount) {
+    const count = Math.max(0, Number(unreadCount) || 0);
+    if (count > 0) {
+      return '\u2193 Jump to latest (' + count + ' new)';
+    }
+    return '\u2193 Jump to latest';
+  }
+
+  /**
+   * Pure helper: decide whether clearing terminal output should prompt for confirmation.
+   * @param {number} lineCount
+   * @param {boolean} force
+   * @returns {boolean}
+   */
+  function shouldConfirmClear(lineCount, force) {
+    if (force) return false;
+    return (Number(lineCount) || 0) > 0;
+  }
 
   // Built-in commands that are handled client-side
   const BUILTIN_COMMANDS = {
@@ -70,6 +126,11 @@
       this.completionCache = {};  // Cache for autocomplete
       this.currentCompletions = [];  // Current completion suggestions
       this.completionIndex = -1;  // Index in completion list
+      this.isPinnedToBottom = true;
+      this.unreadLinesCount = 0;
+      this.pendingClearConfirm = false;
+      this.jumpToLatestButton = null;
+      this.clearConfirmBar = null;
 
       // Timers (for cleanup)
       this.moduleCheckInterval = null;
@@ -79,10 +140,21 @@
       this._boundHandlers = {
         keydown: this.handleKeyDown.bind(this),
         keyup: this.handleKeyUp.bind(this),
+        outputScroll: this.handleOutputScroll.bind(this),
         docKeydown: null,
         docKeyup: null,
         docKeypress: null,
-        containerClick: () => this.focusInput(),
+        containerClick: (e) => {
+          if (e && e.target && e.target.closest &&
+              e.target.closest('button, .terminal-clear-confirm, .terminal-jump-latest')) {
+            return;
+          }
+          if (typeof window !== 'undefined' && window.getSelection &&
+              String(window.getSelection()).length > 0) {
+            return;
+          }
+          this.focusInput();
+        },
         headerClick: this.toggle.bind(this)
       };
 
@@ -96,6 +168,7 @@
     init() {
       // Add ARIA attributes for accessibility
       this.setupAccessibility();
+      this.createOverlayControls();
 
       this.bindEvents();
       this.loadHistory();
@@ -141,6 +214,205 @@
         this.headerElement.setAttribute('tabindex', '0');
         this.headerElement.setAttribute('aria-expanded', !this.isCollapsed ? 'true' : 'false');
       }
+    }
+
+    /**
+     * Create floating "Jump to latest" pill and inline clear confirmation banner
+     */
+    createOverlayControls() {
+      if (!this.container || !this.outputElement) return;
+
+      const host = this.outputElement.parentElement || this.container;
+      host.classList.add('terminal-anchored-host');
+
+      // Floating "Jump to latest" pill
+      if (!host.querySelector('.terminal-jump-latest')) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'terminal-jump-latest';
+        pill.textContent = formatJumpToLatestLabel(0);
+        pill.setAttribute('aria-live', 'polite');
+        pill.setAttribute('aria-label', 'Jump to latest terminal output');
+        pill.style.display = 'none';
+        pill.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.jumpToLatest({ focus: true });
+        });
+        host.appendChild(pill);
+        this.jumpToLatestButton = pill;
+      } else {
+        this.jumpToLatestButton = host.querySelector('.terminal-jump-latest');
+      }
+
+      // Inline clear confirmation banner (guards against premature commitment)
+      if (!this.container.querySelector('.terminal-clear-confirm')) {
+        const bar = document.createElement('div');
+        bar.className = 'terminal-clear-confirm';
+        bar.setAttribute('role', 'alertdialog');
+        bar.setAttribute('aria-label', 'Confirm clearing terminal output');
+        bar.style.display = 'none';
+
+        const msg = document.createElement('span');
+        msg.className = 'terminal-clear-confirm-msg';
+        msg.textContent = 'Clear terminal output?';
+
+        const actions = document.createElement('div');
+        actions.className = 'terminal-clear-confirm-actions';
+
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'terminal-clear-confirm-btn terminal-clear-confirm-danger';
+        confirmBtn.textContent = 'Confirm Clear';
+        confirmBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.confirmClear();
+        });
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'terminal-clear-confirm-btn';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.cancelClear();
+        });
+
+        actions.appendChild(confirmBtn);
+        actions.appendChild(cancelBtn);
+        bar.appendChild(msg);
+        bar.appendChild(actions);
+
+        bar.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            this.cancelClear();
+          }
+        });
+
+        const inputLine = this.container.querySelector('.terminal-input-line');
+        if (inputLine && inputLine.parentElement) {
+          inputLine.parentElement.insertBefore(bar, inputLine);
+        } else {
+          this.container.appendChild(bar);
+        }
+        this.clearConfirmBar = bar;
+      } else {
+        this.clearConfirmBar = this.container.querySelector('.terminal-clear-confirm');
+      }
+    }
+
+    /**
+     * Track user scroll position to maintain bottom-pinned scroll anchoring
+     */
+    handleOutputScroll() {
+      if (!this.outputElement) return;
+      const state = computeScrollAnchorState(
+        this.outputElement,
+        this.unreadLinesCount,
+        CONFIG.scrollPinThresholdPx
+      );
+      this.isPinnedToBottom = state.pinned;
+      this.unreadLinesCount = state.unreadCount;
+      this.updateJumpToLatestPill();
+    }
+
+    /**
+     * Update visibility and unread count of the "Jump to latest" pill
+     */
+    updateJumpToLatestPill() {
+      if (!this.jumpToLatestButton) return;
+      if (this.isPinnedToBottom) {
+        this.jumpToLatestButton.style.display = 'none';
+      } else {
+        this.jumpToLatestButton.textContent = formatJumpToLatestLabel(this.unreadLinesCount);
+        this.jumpToLatestButton.style.display = 'inline-flex';
+      }
+    }
+
+    /**
+     * Jump to the bottom of terminal output and re-pin scroll anchoring
+     * @param {{focus?: boolean}} [options]
+     */
+    jumpToLatest(options) {
+      this.isPinnedToBottom = true;
+      this.unreadLinesCount = 0;
+      this.updateJumpToLatestPill();
+      if (this.outputElement) {
+        const prefersReducedMotion = typeof window !== 'undefined' &&
+          window.matchMedia &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (typeof this.outputElement.scrollTo === 'function') {
+          this.outputElement.scrollTo({
+            top: this.outputElement.scrollHeight,
+            behavior: prefersReducedMotion ? 'auto' : 'smooth'
+          });
+        } else {
+          this.outputElement.scrollTop = this.outputElement.scrollHeight;
+        }
+      }
+      if (!options || options.focus !== false) {
+        this.focusInput();
+      }
+    }
+
+    /**
+     * Request clearing terminal output with confirmation to avoid accidental loss
+     * @param {{force?: boolean}} [options]
+     */
+    requestClear(options) {
+      const force = Boolean(options && options.force);
+      const lineCount = this.outputElement ? this.outputElement.children.length : 0;
+      if (lineCount === 0) {
+        this.cancelClear();
+        return;
+      }
+      if (!shouldConfirmClear(lineCount, force)) {
+        this.clear();
+        return;
+      }
+      if (!this.clearConfirmBar) {
+        if (typeof window !== 'undefined' && typeof window.showYazeConfirm === 'function') {
+          window.showYazeConfirm(
+            'Clear ' + lineCount + ' lines of terminal output?',
+            (confirmed) => {
+              if (confirmed) this.clear();
+              this.focusInput();
+            }
+          );
+          return;
+        }
+        this.clear();
+        return;
+      }
+      this.pendingClearConfirm = true;
+      const msg = this.clearConfirmBar.querySelector('.terminal-clear-confirm-msg');
+      if (msg) {
+        msg.textContent = 'Clear ' + lineCount + (lineCount === 1 ? ' line' : ' lines') +
+          ' of terminal output?';
+      }
+      this.clearConfirmBar.style.display = 'flex';
+      const cancelBtn = this.clearConfirmBar.querySelector('.terminal-clear-confirm-btn:not(.terminal-clear-confirm-danger)');
+      if (cancelBtn) {
+        cancelBtn.focus();
+      }
+    }
+
+    confirmClear() {
+      this.pendingClearConfirm = false;
+      if (this.clearConfirmBar) {
+        this.clearConfirmBar.style.display = 'none';
+      }
+      this.clear();
+      this.focusInput();
+    }
+
+    cancelClear() {
+      this.pendingClearConfirm = false;
+      if (this.clearConfirmBar) {
+        this.clearConfirmBar.style.display = 'none';
+      }
+      this.focusInput();
     }
 
     /**
@@ -198,6 +470,10 @@
 
       if (this.headerElement) {
         this.headerElement.addEventListener('click', this._boundHandlers.headerClick);
+      }
+
+      if (this.outputElement) {
+        this.outputElement.addEventListener('scroll', this._boundHandlers.outputScroll, { passive: true });
       }
 
       // Use boot promise if available (preferred - no polling)
@@ -339,6 +615,10 @@
 
         case 'Escape':
           event.preventDefault();
+          if (this.pendingClearConfirm) {
+            this.cancelClear();
+            break;
+          }
           // Clear input and any autocomplete suggestions
           this.inputElement.value = '';
           this.historyIndex = -1;
@@ -349,6 +629,9 @@
           // Ctrl+C to cancel/clear
           if (event.ctrlKey) {
             event.preventDefault();
+            if (this.pendingClearConfirm) {
+              this.cancelClear();
+            }
             this.print('^C', 'terminal-error');
             this.inputElement.value = '';
             this.historyIndex = -1;
@@ -356,10 +639,14 @@
           break;
 
         case 'l':
-          // Ctrl+L to clear screen
+          // Ctrl+L to request screen clear (with confirmation when output exists)
           if (event.ctrlKey) {
             event.preventDefault();
-            this.clear();
+            if (this.pendingClearConfirm) {
+              this.confirmClear();
+            } else {
+              this.requestClear();
+            }
           }
           break;
       }
@@ -408,6 +695,18 @@
     submitCommand() {
       const command = this.inputElement.value.trim();
       if (!command) return;
+
+      if (this.pendingClearConfirm) {
+        this.pendingClearConfirm = false;
+        if (this.clearConfirmBar) {
+          this.clearConfirmBar.style.display = 'none';
+        }
+      }
+
+      // Re-pin to bottom so the user sees their submitted command and output
+      this.isPinnedToBottom = true;
+      this.unreadLinesCount = 0;
+      this.updateJumpToLatestPill();
 
       // Echo the command
       this.print(this.prompt + command, 'terminal-command');
@@ -840,6 +1139,8 @@
     print(text, className) {
       if (!this.outputElement) return;
 
+      const wasPinned = this.isPinnedToBottom;
+
       const line = document.createElement('div');
       line.className = 'terminal-line' + (className ? ' ' + className : '');
 
@@ -850,13 +1151,26 @@
 
       this.outputElement.appendChild(line);
 
-      // Limit output lines
+      // Limit output lines while compensating scrollTop if user is reading history
+      let trimmedHeight = 0;
       while (this.outputElement.children.length > CONFIG.maxOutputLines) {
-        this.outputElement.removeChild(this.outputElement.firstChild);
+        const firstChild = this.outputElement.firstChild;
+        if (!wasPinned && firstChild && typeof firstChild.offsetHeight === 'number') {
+          trimmedHeight += firstChild.offsetHeight;
+        }
+        this.outputElement.removeChild(firstChild);
       }
 
-      // Scroll to bottom
-      this.outputElement.scrollTop = this.outputElement.scrollHeight;
+      if (wasPinned) {
+        this.outputElement.scrollTop = this.outputElement.scrollHeight;
+        this.unreadLinesCount = 0;
+      } else {
+        if (trimmedHeight > 0) {
+          this.outputElement.scrollTop = Math.max(0, this.outputElement.scrollTop - trimmedHeight);
+        }
+        this.unreadLinesCount += 1;
+      }
+      this.updateJumpToLatestPill();
     }
 
     /**
@@ -892,12 +1206,20 @@
     }
 
     /**
-     * Clear the terminal output
+     * Clear the terminal output immediately (resets scroll anchor & confirm bar)
      */
     clear() {
       if (this.outputElement) {
         this.outputElement.innerHTML = '';
+        this.outputElement.scrollTop = 0;
       }
+      this.isPinnedToBottom = true;
+      this.unreadLinesCount = 0;
+      this.pendingClearConfirm = false;
+      if (this.clearConfirmBar) {
+        this.clearConfirmBar.style.display = 'none';
+      }
+      this.updateJumpToLatestPill();
     }
 
     /**
@@ -940,6 +1262,11 @@
       // Remove header click listener
       if (this.headerElement && this._boundHandlers.headerClick) {
         this.headerElement.removeEventListener('click', this._boundHandlers.headerClick);
+      }
+
+      // Remove output scroll listener
+      if (this.outputElement && this._boundHandlers.outputScroll) {
+        this.outputElement.removeEventListener('scroll', this._boundHandlers.outputScroll);
       }
 
       // Clear global reference
@@ -1131,10 +1458,16 @@
   }
 
   /**
-   * Clear terminal output
+   * Clear terminal output (supports /clear --force or -f to skip confirmation)
+   * @param {string[]} [args]
    */
-  function clearTerminal() {
-    this.clear();
+  function clearTerminal(args) {
+    const force = Array.isArray(args) &&
+      args.some(function(arg) {
+        const flag = String(arg || '').toLowerCase();
+        return flag === '--force' || flag === '-f';
+      });
+    this.requestClear({ force: force });
   }
 
   /**
@@ -1386,124 +1719,107 @@
     }
   }
 
-  // ============================================================
-  // Global Exports for C++ Integration
-  // ============================================================
-
-  /**
-   * Print text to the terminal (called from C++ via EM_JS)
-   * @param {string} text
-   */
-  window.z3edPrint = function(text) {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.print(text);
-    } else {
-      console.log('[z3ed]', text);
-    }
+  const terminalUtils = {
+    isNearBottom: isNearBottom,
+    computeScrollAnchorState: computeScrollAnchorState,
+    formatJumpToLatestLabel: formatJumpToLatestLabel,
+    shouldConfirmClear: shouldConfirmClear
   };
 
-  /**
-   * Print error to the terminal (called from C++ via EM_JS)
-   * @param {string} text
-   */
-  window.z3edPrintError = function(text) {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.printError(text);
-    } else {
-      console.error('[z3ed]', text);
-    }
-  };
+  if (root) {
+    // ============================================================
+    // Global Exports for C++ Integration
+    // ============================================================
 
-  /**
-   * Print info to the terminal (called from C++ via EM_JS)
-   * @param {string} text
-   */
-  window.z3edPrintInfo = function(text) {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.printInfo(text);
-    } else {
-      console.info('[z3ed]', text);
-    }
-  };
-
-  /**
-   * Print success to the terminal (called from C++ via EM_JS)
-   * @param {string} text
-   */
-  window.z3edPrintSuccess = function(text) {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.printSuccess(text);
-    } else {
-      console.log('[z3ed:success]', text);
-    }
-  };
-
-  /**
-   * Print warning to the terminal (called from C++ via EM_JS)
-   * @param {string} text
-   */
-  window.z3edPrintWarning = function(text) {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.printWarning(text);
-    } else {
-      console.warn('[z3ed]', text);
-    }
-  };
-
-  /**
-   * Clear the terminal (called from C++ via EM_JS)
-   */
-  window.z3edClear = function() {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.clear();
-    }
-  };
-
-  /**
-   * Get the stored API key (called from C++ via EM_JS)
-   * @returns {string}
-   */
-  window.z3edGetApiKey = function() {
-    if (window.z3edTerminal) {
-      return window.z3edTerminal.getApiKey() || '';
-    }
-    return sessionStorage.getItem(CONFIG.apiKeyStorageKey) || '';
-  };
-
-  // ============================================================
-  // Global Toggle Function (referenced by shell.html)
-  // ============================================================
-
-  /**
-   * Toggle terminal visibility (called from shell.html button)
-   */
-  window.toggleTerminal = function() {
-    if (window.z3edTerminal) {
-      window.z3edTerminal.toggle();
-    } else {
-      // Fallback if terminal not yet initialized
-      const container = document.getElementById('terminal-container');
-      if (container) {
-        container.classList.toggle('terminal-collapsed');
+    root.z3edPrint = function(text) {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.print(text);
+      } else {
+        console.log('[z3ed]', text);
       }
+    };
+
+    root.z3edPrintError = function(text) {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.printError(text);
+      } else {
+        console.error('[z3ed]', text);
+      }
+    };
+
+    root.z3edPrintInfo = function(text) {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.printInfo(text);
+      } else {
+        console.info('[z3ed]', text);
+      }
+    };
+
+    root.z3edPrintSuccess = function(text) {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.printSuccess(text);
+      } else {
+        console.log('[z3ed:success]', text);
+      }
+    };
+
+    root.z3edPrintWarning = function(text) {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.printWarning(text);
+      } else {
+        console.warn('[z3ed]', text);
+      }
+    };
+
+    root.z3edClear = function() {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.clear();
+      }
+    };
+
+    root.z3edGetApiKey = function() {
+      if (root.z3edTerminal) {
+        return root.z3edTerminal.getApiKey() || '';
+      }
+      return sessionStorage.getItem(CONFIG.apiKeyStorageKey) || '';
+    };
+
+    root.toggleTerminal = function() {
+      if (root.z3edTerminal) {
+        root.z3edTerminal.toggle();
+      } else {
+        const container = document.getElementById('terminal-container');
+        if (container) {
+          container.classList.toggle('terminal-collapsed');
+        }
+      }
+    };
+
+    root.Z3edTerminal = Z3edTerminal;
+    root.yazeTerminalUtils = terminalUtils;
+
+    if (root.yaze) {
+      if (!root.yaze.ui) {
+        root.yaze.ui = {};
+      }
+      root.yaze.ui.Terminal = Z3edTerminal;
+      Object.defineProperty(root.yaze.ui, 'terminal', {
+        get: function() { return root.z3edTerminal; },
+        configurable: true
+      });
+      console.log('[Terminal] Integrated with yaze namespace');
     }
-  };
+  }
 
-  // ============================================================
-  // Export Class
-  // ============================================================
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      Z3edTerminal: Z3edTerminal,
+      utils: terminalUtils
+    };
+  }
 
-  window.Z3edTerminal = Z3edTerminal;
-
-  // ============================================================
-  // Auto-Initialize Terminal
-  // ============================================================
-
-  /**
-   * Initialize terminal when DOM is ready
-   */
+  // Auto-Initialize Terminal (browser only)
   function initializeTerminal() {
-    // Find the terminal container
     const terminalContainer = document.getElementById('panel-terminal') ||
                               document.getElementById('terminal-container') ||
                               document.querySelector('.terminal-container');
@@ -1518,30 +1834,12 @@
     }
   }
 
-  // Initialize after DOM is ready
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initializeTerminal);
-  } else {
-    initializeTerminal();
-  }
-
-  // Integrate with yaze namespace
-  if (window.yaze) {
-    // Ensure ui namespace exists
-    if (!window.yaze.ui) {
-      window.yaze.ui = {};
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initializeTerminal);
+    } else {
+      initializeTerminal();
     }
-
-    // Register terminal class for external access
-    window.yaze.ui.Terminal = Z3edTerminal;
-
-    // Terminal instance will be set by initializeTerminal
-    Object.defineProperty(window.yaze.ui, 'terminal', {
-      get: function() { return window.z3edTerminal; },
-      configurable: true
-    });
-
-    console.log('[Terminal] Integrated with yaze namespace');
   }
 
-})();
+})(typeof window !== 'undefined' ? window : null);

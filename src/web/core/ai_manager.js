@@ -47,6 +47,12 @@
       this.STORAGE_KEY_PROVIDER = this.storageKeys.AI_PROVIDER || 'yaze_ai_provider';
       this.STORAGE_KEY_MODEL = this.storageKeys.AI_MODEL || 'yaze_ai_model';
       this.STORAGE_KEY_OPENAI_BASE = this.storageKeys.OPENAI_BASE_URL || 'yaze_openai_base_url';
+      this.STORAGE_KEY_AUTONOMY = this.storageKeys.AI_AUTONOMY_MODE || 'yaze_ai_autonomy_mode';
+      this.AUTONOMY_MODES = {
+        SUGGEST_ONLY: 'suggest_only',
+        STAGE_PROPOSAL: 'stage_proposal',
+        AUTO_VERIFY: 'auto_verify'
+      };
       this.PROVIDERS = {
         AUTO: this.providerIds.AUTO || 'auto',
         GEMINI: this.providerIds.GEMINI || 'gemini',
@@ -69,6 +75,8 @@
       this.tokens = this.loadTokens();
       this.deviceCodeData = null; // Temp storage for polling
       this.pollInterval = null;
+      this.activeRequestController = null;
+      this.inFlightRequestCount = 0;
 
       this.reloadConfigFromStorage();
     }
@@ -253,12 +261,337 @@
       return normalized;
     }
 
+    normalizeAutonomyMode(mode) {
+      const normalized = (mode || '').toString().trim().toLowerCase().replace(/[\s-]+/g, '_');
+      if (normalized === this.AUTONOMY_MODES.SUGGEST_ONLY || normalized === 'suggest') {
+        return this.AUTONOMY_MODES.SUGGEST_ONLY;
+      }
+      if (normalized === this.AUTONOMY_MODES.AUTO_VERIFY || normalized === 'auto') {
+        return this.AUTONOMY_MODES.AUTO_VERIFY;
+      }
+      if (normalized === this.AUTONOMY_MODES.STAGE_PROPOSAL || normalized === 'stage' || normalized === 'proposal') {
+        return this.AUTONOMY_MODES.STAGE_PROPOSAL;
+      }
+      return this.AUTONOMY_MODES.STAGE_PROPOSAL;
+    }
+
+    getAutonomyMode() {
+      return this.normalizeAutonomyMode(this.config.autonomyMode);
+    }
+
+    setAutonomyMode(mode) {
+      const normalized = this.normalizeAutonomyMode(mode);
+      this.config.autonomyMode = normalized;
+      try {
+        localStorage.setItem(this.STORAGE_KEY_AUTONOMY, normalized);
+      } catch (e) {
+        console.warn('[AiManager] Failed to persist autonomy mode:', e);
+      }
+      return normalized;
+    }
+
+    getAutonomyPolicy(modeOverride) {
+      const mode = this.normalizeAutonomyMode(modeOverride || this.config.autonomyMode);
+      if (mode === this.AUTONOMY_MODES.SUGGEST_ONLY) {
+        return {
+          mode,
+          label: 'Suggest Only',
+          icon: '○',
+          allowMutatingTools: false,
+          requireConfirmation: true,
+          autoVerify: false,
+          promptDirective: 'Autonomy mode: SUGGEST_ONLY. Only read-only inspection/query tools are allowed; never invoke mutating tools. Describe edits as suggestions for the user.'
+        };
+      }
+      if (mode === this.AUTONOMY_MODES.AUTO_VERIFY) {
+        return {
+          mode,
+          label: 'Auto-Verify',
+          icon: '✓',
+          allowMutatingTools: true,
+          requireConfirmation: false,
+          autoVerify: true,
+          promptDirective: 'Autonomy mode: AUTO_VERIFY. You may invoke mutating tools and should immediately pair them with verification/validation checks.'
+        };
+      }
+      return {
+        mode: this.AUTONOMY_MODES.STAGE_PROPOSAL,
+        label: 'Stage Proposal',
+        icon: '△',
+        allowMutatingTools: true,
+        requireConfirmation: true,
+        autoVerify: false,
+        promptDirective: 'Autonomy mode: STAGE_PROPOSAL. Stage edits as reviewable tool proposals and clearly note any mutating action requiring user confirmation.'
+      };
+    }
+
+    isMutatingToolName(toolName) {
+      const name = (toolName || '').toString().trim().toLowerCase();
+      if (!name) return false;
+      const tokens = name.split(/[^a-z0-9]+/).filter(Boolean);
+      const mutatingKeywords = new Set([
+        'write', 'edit', 'set', 'delete', 'remove', 'create', 'apply',
+        'patch', 'place', 'save', 'import', 'move', 'rename', 'clear',
+        'reset', 'update', 'mutate', 'fill', 'paint', 'commit', 'insert',
+        'modify', 'replace', 'restore'
+      ]);
+      if (tokens.some(token => mutatingKeywords.has(token))) {
+        return true;
+      }
+      const readOnlyKeywords = new Set([
+        'inspect', 'list', 'get', 'read', 'search', 'find', 'validate',
+        'verify', 'diff', 'status', 'render', 'info', 'query', 'check',
+        'describe', 'summary', 'show', 'dump', 'count', 'help', 'doctor'
+      ]);
+      if (tokens.some(token => readOnlyKeywords.has(token))) {
+        return false;
+      }
+      return false;
+    }
+
+    applyAutonomyGuardrails(payload, modeOverride) {
+      const policy = this.getAutonomyPolicy(modeOverride);
+      const base = this.normalizeStructuredAgentPayload(payload);
+      const allowedCalls = [];
+      const blockedCalls = [];
+
+      base.tool_calls.forEach(call => {
+        const mutating = this.isMutatingToolName(call.name);
+        if (mutating && !policy.allowMutatingTools) {
+          blockedCalls.push({
+            name: call.name,
+            args: call.args,
+            mutating: true,
+            blocked_reason: `Blocked by ${policy.mode} autonomy policy`
+          });
+          return;
+        }
+        allowedCalls.push({
+          name: call.name,
+          args: call.args,
+          mutating,
+          requires_confirmation: mutating ? policy.requireConfirmation : false
+        });
+      });
+
+      let text = base.text || '';
+      if (blockedCalls.length > 0) {
+        const names = blockedCalls.map(call => call.name).join(', ');
+        const note = `Blocked mutating tool call(s) in Suggest Only mode: ${names}.`;
+        text = text ? `${text}\n${note}` : note;
+      }
+
+      return {
+        text,
+        tool_calls: allowedCalls,
+        blocked_tool_calls: blockedCalls,
+        autonomy_mode: policy.mode
+      };
+    }
+
+    buildTrustCalibrationCue(payload, context = {}) {
+      const policy = this.getAutonomyPolicy(context.autonomyMode || (payload && payload.autonomy_mode));
+      const toolCalls = Array.isArray(payload && payload.tool_calls) ? payload.tool_calls : [];
+      const blockedCalls = Array.isArray(payload && payload.blocked_tool_calls) ? payload.blocked_tool_calls : [];
+      const mutatingToolCount = toolCalls.filter(call =>
+        call && (call.mutating === true || this.isMutatingToolName(call.name))
+      ).length;
+      const provider = this.normalizeProvider(context.provider || this.config.provider);
+      const model = context.model || this.config.model || '';
+
+      if (context.cancelled) {
+        return {
+          state: 'cancelled',
+          label: 'Cancelled',
+          icon: '■',
+          autonomyMode: policy.mode,
+          provider,
+          model,
+          toolCallCount: 0,
+          mutatingToolCount: 0,
+          blockedToolCount: 0,
+          reason: context.reason || 'Request cancelled before completion.'
+        };
+      }
+
+      if (context.error) {
+        return {
+          state: 'unverified',
+          label: 'Unverified',
+          icon: '○',
+          autonomyMode: policy.mode,
+          provider,
+          model,
+          toolCallCount: 0,
+          mutatingToolCount: 0,
+          blockedToolCount: 0,
+          reason: context.reason || 'Request failed before verification.'
+        };
+      }
+
+      if (blockedCalls.length > 0) {
+        return {
+          state: 'needs_review',
+          label: 'Needs review',
+          icon: '△',
+          autonomyMode: policy.mode,
+          provider,
+          model,
+          toolCallCount: toolCalls.length,
+          mutatingToolCount,
+          blockedToolCount: blockedCalls.length,
+          reason: `${blockedCalls.length} mutating tool call(s) held in ${policy.label} mode.`
+        };
+      }
+
+      if (mutatingToolCount > 0 && policy.requireConfirmation) {
+        return {
+          state: 'needs_review',
+          label: 'Needs review',
+          icon: '△',
+          autonomyMode: policy.mode,
+          provider,
+          model,
+          toolCallCount: toolCalls.length,
+          mutatingToolCount,
+          blockedToolCount: 0,
+          reason: `${mutatingToolCount} mutating tool proposal(s) require confirmation.`
+        };
+      }
+
+      if (toolCalls.length > 0) {
+        return {
+          state: 'verified',
+          label: 'Verified',
+          icon: '✓',
+          autonomyMode: policy.mode,
+          provider,
+          model,
+          toolCallCount: toolCalls.length,
+          mutatingToolCount,
+          blockedToolCount: 0,
+          reason: mutatingToolCount > 0
+            ? `${toolCalls.length} tool call(s) dispatched under Auto-Verify.`
+            : `${toolCalls.length} read-only tool call(s) dispatched.`
+        };
+      }
+
+      return {
+        state: 'unverified',
+        label: 'Unverified',
+        icon: '○',
+        autonomyMode: policy.mode,
+        provider,
+        model,
+        toolCallCount: 0,
+        mutatingToolCount: 0,
+        blockedToolCount: 0,
+        reason: 'Text-only response without tool verification.'
+      };
+    }
+
+    isRequestInFlight() {
+      return this.inFlightRequestCount > 0 || this.activeRequestController !== null;
+    }
+
+    createAbortError(reason) {
+      const err = new Error(typeof reason === 'string' && reason ? reason : 'The operation was aborted.');
+      err.name = 'AbortError';
+      return err;
+    }
+
+    throwIfAborted(signal) {
+      if (signal && signal.aborted) {
+        throw this.createAbortError(signal.reason);
+      }
+    }
+
+    isAbortError(error) {
+      if (!error) return false;
+      if (error.name === 'AbortError') return true;
+      const msg = typeof error.message === 'string' ? error.message.toLowerCase() : '';
+      return msg.includes('aborted') || msg.includes('cancelled') || msg.includes('canceled');
+    }
+
+    cancelActiveRequest(reason = 'Cancelled by user') {
+      if (!this.activeRequestController) {
+        return false;
+      }
+      const controller = this.activeRequestController;
+      this.activeRequestController = null;
+      try {
+        controller.abort(reason);
+      } catch (e) {
+        try {
+          controller.abort();
+        } catch (_) {
+          // Ignore double-abort errors.
+        }
+      }
+      return true;
+    }
+
+    createRequestAbortHandle(externalSignal) {
+      if (typeof AbortController === 'undefined') {
+        return {
+          controller: null,
+          signal: externalSignal || undefined,
+          cleanup: () => {}
+        };
+      }
+
+      // Cancel any superseded in-flight request before starting a new one.
+      if (this.activeRequestController) {
+        this.cancelActiveRequest('Superseded by new request');
+      }
+
+      const controller = new AbortController();
+      this.activeRequestController = controller;
+      this.inFlightRequestCount += 1;
+
+      const onExternalAbort = () => {
+        try {
+          controller.abort(externalSignal.reason || 'Cancelled externally');
+        } catch (_) {
+          controller.abort();
+        }
+      };
+
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          onExternalAbort();
+        } else if (typeof externalSignal.addEventListener === 'function') {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (this.activeRequestController === controller) {
+          this.activeRequestController = null;
+        }
+        this.inFlightRequestCount = Math.max(0, this.inFlightRequestCount - 1);
+        if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
+      };
+
+      return {
+        controller,
+        signal: controller.signal,
+        cleanup
+      };
+    }
+
     reloadConfigFromStorage() {
       const provider = this.normalizeProvider(
         this.getStoredValue(this.STORAGE_KEY_PROVIDER) || this.initialProviderConfig.provider
       );
       const model = this.getStoredValue(this.STORAGE_KEY_MODEL);
       const openaiBase = this.getStoredValue(this.STORAGE_KEY_OPENAI_BASE);
+      const autonomyMode = this.getStoredValue(this.STORAGE_KEY_AUTONOMY);
       const defaults = this.getProviderDefaults(provider);
       const initialProvider = this.normalizeProvider(this.initialProviderConfig.provider);
       const initial = provider === initialProvider ? this.initialProviderConfig : {};
@@ -271,6 +604,9 @@
         openaiBase || initial.openaiBaseUrl || defaults.openaiBaseUrl,
         provider
       );
+      this.config.autonomyMode = this.normalizeAutonomyMode(
+        autonomyMode || this.config.autonomyMode
+      );
     }
 
     getConfigSnapshot() {
@@ -280,6 +616,7 @@
         provider,
         model: this.config.model || defaults.model || '',
         openaiBaseUrl: this.normalizeOpenAiBaseUrl(this.config.openaiBaseUrl || '', provider),
+        autonomyMode: this.getAutonomyMode()
       };
     }
 
@@ -331,10 +668,14 @@
         headers.Authorization = `Bearer ${openaiKey}`;
       }
 
-      const response = await fetch(`${baseUrl}/models`, {
+      const fetchOptions = {
         method: 'GET',
         headers
-      });
+      };
+      if (overrides.signal) {
+        fetchOptions.signal = overrides.signal;
+      }
+      const response = await fetch(`${baseUrl}/models`, fetchOptions);
       if (!response.ok) {
         throw new Error(`Model discovery failed (${response.status})`);
       }
@@ -522,6 +863,7 @@
     }
 
     buildAgentDriverSystemPrompt() {
+      const policy = this.getAutonomyPolicy();
       return [
         'You are the YAZE browser AI driver.',
         'Return only valid JSON with no markdown fences or commentary.',
@@ -530,7 +872,8 @@
         'Use tool_calls when the next step should invoke a YAZE tool.',
         'Use concise text when no tool call is needed.',
         'Arguments must be valid JSON object values.',
-        'If both are useful, include both text and tool_calls.'
+        'If both are useful, include both text and tool_calls.',
+        policy.promptDirective
       ].join('\n');
     }
 
@@ -616,10 +959,20 @@
         }
       });
 
-      return {
+      const normalizedCall = {
         name,
         args: normalizedArgs
       };
+      if (typeof call.mutating === 'boolean') {
+        normalizedCall.mutating = call.mutating;
+      }
+      if (typeof call.requires_confirmation === 'boolean') {
+        normalizedCall.requires_confirmation = call.requires_confirmation;
+      }
+      if (typeof call.blocked_reason === 'string' && call.blocked_reason) {
+        normalizedCall.blocked_reason = call.blocked_reason;
+      }
+      return normalizedCall;
     }
 
     dedupeStructuredToolCalls(toolCalls) {
@@ -654,6 +1007,22 @@
 
       if (Array.isArray(payload.tool_calls)) {
         normalized.tool_calls = this.dedupeStructuredToolCalls(payload.tool_calls);
+      }
+
+      if (Array.isArray(payload.blocked_tool_calls)) {
+        normalized.blocked_tool_calls = this.dedupeStructuredToolCalls(payload.blocked_tool_calls);
+      }
+
+      if (typeof payload.autonomy_mode === 'string' && payload.autonomy_mode) {
+        normalized.autonomy_mode = this.normalizeAutonomyMode(payload.autonomy_mode);
+      }
+
+      if (payload.trust && typeof payload.trust === 'object' && !Array.isArray(payload.trust)) {
+        normalized.trust = payload.trust;
+      }
+
+      if (payload.cancelled === true) {
+        normalized.cancelled = true;
       }
 
       return normalized;
@@ -722,7 +1091,7 @@
         .join('\n');
     }
 
-    async requestOpenAiStructuredAgentResponse(history, provider) {
+    async requestOpenAiStructuredAgentResponse(history, provider, options = {}) {
       const openaiKey = this.getStoredValue(this.STORAGE_KEY_OPENAI_KEY);
       const baseUrl = this.normalizeOpenAiBaseUrl(this.config.openaiBaseUrl || '', provider);
       if (!openaiKey && baseUrl === this.OPENAI_BASES.OPENAI) {
@@ -733,7 +1102,8 @@
         provider,
         model: this.config.model,
         openaiBaseUrl: baseUrl,
-        openaiApiKey: openaiKey
+        openaiApiKey: openaiKey,
+        signal: options.signal
       });
       if (!model) {
         throw new Error(`No model selected for ${this.getProviderDisplayName(provider)}. Refresh models or enter a model id.`);
@@ -754,11 +1124,16 @@
         body.response_format = { type: 'json_object' };
       }
 
-      const response = await fetch(`${baseUrl}/chat/completions`, {
+      this.throwIfAborted(options.signal);
+      const fetchOptions = {
         method: 'POST',
         headers,
         body: JSON.stringify(body)
-      });
+      };
+      if (options.signal) {
+        fetchOptions.signal = options.signal;
+      }
+      const response = await fetch(`${baseUrl}/chat/completions`, fetchOptions);
       if (!response.ok) {
         const errText = await response.text();
         throw new Error(`OpenAI API Error (${response.status}): ${errText}`);
@@ -796,7 +1171,7 @@
       };
     }
 
-    async requestGeminiStructuredAgentResponse(history) {
+    async requestGeminiStructuredAgentResponse(history, options = {}) {
       const credential = this.getCredential(this.PROVIDERS.GEMINI);
       if (!credential) {
         throw new Error('No credentials available. Please use /login or /apikey.');
@@ -822,11 +1197,16 @@
         }
       };
 
-      const response = await fetch(url, {
+      this.throwIfAborted(options.signal);
+      const fetchOptions = {
         method: 'POST',
         headers,
         body: JSON.stringify(body)
-      });
+      };
+      if (options.signal) {
+        fetchOptions.signal = options.signal;
+      }
+      const response = await fetch(url, fetchOptions);
       if (!response.ok) {
         const errText = await response.text();
         throw new Error(`Gemini API Error (${response.status}): ${errText}`);
@@ -858,12 +1238,12 @@
       };
     }
 
-    async generateStructuredAgentResponse(history) {
+    async generateStructuredAgentResponse(history, options = {}) {
       const provider = this.normalizeProvider(this.config.provider || this.PROVIDERS.GEMINI);
       if (this.isOpenAiCompatibleProvider(provider)) {
-        return this.requestOpenAiStructuredAgentResponse(history, provider);
+        return this.requestOpenAiStructuredAgentResponse(history, provider, options);
       }
-      return this.requestGeminiStructuredAgentResponse(history);
+      return this.requestGeminiStructuredAgentResponse(history, options);
     }
 
     sendExternalAiResponse(response) {
@@ -878,109 +1258,170 @@
     /**
      * Process a request from the C++ Agent Service
      * @param {string} historyJson - JSON string of chat history
+     * @param {object} [options] - Optional execution overrides (signal, autonomyMode)
      */
-    async processAgentRequest(historyJson) {
+    async processAgentRequest(historyJson, options = {}) {
       console.log('[AiManager] Processing agent request from C++');
+      const abortHandle = this.createRequestAbortHandle(options.signal);
+      const autonomyMode = this.normalizeAutonomyMode(options.autonomyMode || this.config.autonomyMode);
+      const provider = this.normalizeProvider(this.config.provider || this.PROVIDERS.GEMINI);
+      const model = this.config.model || '';
 
       try {
         const history = JSON.parse(historyJson);
-        const response = await this.generateStructuredAgentResponse(
-          Array.isArray(history) ? history : []
+        const rawResponse = await this.generateStructuredAgentResponse(
+          Array.isArray(history) ? history : [],
+          { signal: abortHandle.signal }
         );
-        this.sendExternalAiResponse(response);
+        const guarded = this.applyAutonomyGuardrails(rawResponse, autonomyMode);
+        const trust = this.buildTrustCalibrationCue(guarded, {
+          autonomyMode,
+          provider,
+          model
+        });
+        this.sendExternalAiResponse({
+          ...guarded,
+          trust
+        });
       } catch (e) {
+        if (this.isAbortError(e) || (abortHandle.signal && abortHandle.signal.aborted)) {
+          const reason = (abortHandle.signal && typeof abortHandle.signal.reason === 'string')
+            ? abortHandle.signal.reason
+            : 'Request cancelled.';
+          const trust = this.buildTrustCalibrationCue(null, {
+            autonomyMode,
+            provider,
+            model,
+            cancelled: true,
+            reason
+          });
+          this.sendExternalAiResponse({
+            text: 'Request cancelled.',
+            tool_calls: [],
+            blocked_tool_calls: [],
+            autonomy_mode: autonomyMode,
+            cancelled: true,
+            trust
+          });
+          return;
+        }
         console.error('[AiManager] Agent request failed:', e);
+        const trust = this.buildTrustCalibrationCue(null, {
+          autonomyMode,
+          provider,
+          model,
+          error: true,
+          reason: e && e.message ? e.message : 'Unknown error'
+        });
         this.sendExternalAiResponse({
           text: `Error: ${e.message}`,
-          tool_calls: []
+          tool_calls: [],
+          blocked_tool_calls: [],
+          autonomy_mode: autonomyMode,
+          trust
         });
+      } finally {
+        abortHandle.cleanup();
       }
     }
 
     /**
      * Generate content using the Gemini API
      * @param {string} prompt The user's prompt
+     * @param {object} [options] Optional request options (signal)
      * @returns {Promise<string>} The generated text
      */
-    async generateContent(prompt) {
+    async generateContent(prompt, options = {}) {
       const provider = this.normalizeProvider(this.config.provider || this.PROVIDERS.GEMINI);
       const maxTokens = this.config.maxResponseLength || 4096;
-
-      if (this.isOpenAiCompatibleProvider(provider)) {
-        const openaiKey = this.getStoredValue(this.STORAGE_KEY_OPENAI_KEY);
-        const baseUrl = this.normalizeOpenAiBaseUrl(this.config.openaiBaseUrl || '', provider);
-        if (!openaiKey && baseUrl === 'https://api.openai.com/v1') {
-          throw new Error('OpenAI API key missing. Set one or use a local OpenAI-compatible endpoint.');
-        }
-        const resolvedModel = await this.resolveModel({
-          provider,
-          model: this.config.model,
-          openaiBaseUrl: baseUrl,
-          openaiApiKey: openaiKey
-        });
-        if (!resolvedModel) {
-          throw new Error(`No model selected for ${this.getProviderDisplayName(provider)}. Refresh models or enter a model id.`);
-        }
-        const headers = { 'Content-Type': 'application/json' };
-        if (openaiKey) {
-          headers['Authorization'] = `Bearer ${openaiKey}`;
-        }
-        const body = {
-          model: resolvedModel,
-          messages: [
-            { role: 'system', content: 'You are the YAZE web assistant. Keep replies concise and actionable.' },
-            { role: 'user', content: prompt }
-          ],
-          max_tokens: Math.min(maxTokens, 4096),
-          temperature: 0.5
-        };
-        const response = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body)
-        });
-        if (!response.ok) {
-          const errText = await response.text();
-          throw new Error(`OpenAI API Error (${response.status}): ${errText}`);
-        }
-        const json = await response.json();
-        const choice = json?.choices?.[0];
-        const text = choice?.message?.content || '';
-        return text || '(No content returned)';
-      }
-
-      const cred = this.getCredential();
-      if (!cred) {
-        throw new Error('No credentials available. Please use /login or /apikey.');
-      }
-
-      const model = this.config.model || 'gemini-2.5-flash';
-
-      // Construct URL based on auth type
-      let url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const headers = { 'Content-Type': 'application/json' };
-
-      if (cred.type === 'key') {
-        url += `?key=${cred.value}`;
-      } else if (cred.type === 'Bearer') {
-        headers['Authorization'] = `Bearer ${cred.value}`;
-      }
-
-      const body = {
-        contents: [{
-          parts: [{ text: prompt }]
-        }],
-        generationConfig: {
-          maxOutputTokens: maxTokens
-        }
-      };
+      const abortHandle = this.createRequestAbortHandle(options.signal);
 
       try {
-        const response = await fetch(url, {
+        if (this.isOpenAiCompatibleProvider(provider)) {
+          const openaiKey = this.getStoredValue(this.STORAGE_KEY_OPENAI_KEY);
+          const baseUrl = this.normalizeOpenAiBaseUrl(this.config.openaiBaseUrl || '', provider);
+          if (!openaiKey && baseUrl === 'https://api.openai.com/v1') {
+            throw new Error('OpenAI API key missing. Set one or use a local OpenAI-compatible endpoint.');
+          }
+          const resolvedModel = await this.resolveModel({
+            provider,
+            model: this.config.model,
+            openaiBaseUrl: baseUrl,
+            openaiApiKey: openaiKey,
+            signal: abortHandle.signal
+          });
+          if (!resolvedModel) {
+            throw new Error(`No model selected for ${this.getProviderDisplayName(provider)}. Refresh models or enter a model id.`);
+          }
+          const headers = { 'Content-Type': 'application/json' };
+          if (openaiKey) {
+            headers['Authorization'] = `Bearer ${openaiKey}`;
+          }
+          const body = {
+            model: resolvedModel,
+            messages: [
+              { role: 'system', content: 'You are the YAZE web assistant. Keep replies concise and actionable.' },
+              { role: 'user', content: prompt }
+            ],
+            max_tokens: Math.min(maxTokens, 4096),
+            temperature: 0.5
+          };
+          this.throwIfAborted(abortHandle.signal);
+          const fetchOptions = {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body)
+          };
+          if (abortHandle.signal) {
+            fetchOptions.signal = abortHandle.signal;
+          }
+          const response = await fetch(`${baseUrl}/chat/completions`, fetchOptions);
+          if (!response.ok) {
+            const errText = await response.text();
+            throw new Error(`OpenAI API Error (${response.status}): ${errText}`);
+          }
+          const json = await response.json();
+          const choice = json?.choices?.[0];
+          const text = choice?.message?.content || '';
+          return text || '(No content returned)';
+        }
+
+        const cred = this.getCredential();
+        if (!cred) {
+          throw new Error('No credentials available. Please use /login or /apikey.');
+        }
+
+        const model = this.config.model || 'gemini-2.5-flash';
+
+        // Construct URL based on auth type
+        let url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const headers = { 'Content-Type': 'application/json' };
+
+        if (cred.type === 'key') {
+          url += `?key=${cred.value}`;
+        } else if (cred.type === 'Bearer') {
+          headers['Authorization'] = `Bearer ${cred.value}`;
+        }
+
+        const body = {
+          contents: [{
+            parts: [{ text: prompt }]
+          }],
+          generationConfig: {
+            maxOutputTokens: maxTokens
+          }
+        };
+
+        this.throwIfAborted(abortHandle.signal);
+        const fetchOptions = {
           method: 'POST',
           headers: headers,
           body: JSON.stringify(body)
-        });
+        };
+        if (abortHandle.signal) {
+          fetchOptions.signal = abortHandle.signal;
+        }
+        const response = await fetch(url, fetchOptions);
 
         if (!response.ok) {
           const errText = await response.text();
@@ -998,8 +1439,12 @@
         return '(No content returned)';
 
       } catch (e) {
-        console.error('[AiManager] Generate error:', e);
+        if (!this.isAbortError(e)) {
+          console.error('[AiManager] Generate error:', e);
+        }
         throw e;
+      } finally {
+        abortHandle.cleanup();
       }
     }
   }

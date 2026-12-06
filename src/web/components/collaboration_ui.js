@@ -9,6 +9,8 @@
   // Collaboration state
   const collabState = {
     isConnected: false,
+    syncState: 'offline', // 'connected' | 'reconnecting' | 'offline'
+    lastSyncedAt: null,
     roomCode: '',
     sessionName: '',
     users: [],
@@ -25,10 +27,12 @@
   let collabPanel = null;
   let userList = null;
   let statusBadge = null;
+  let syncMetaDisplay = null;
   let roomCodeDisplay = null;
   let cursorOverlay = null;
   let collabBindings = null;
   let bindingPoll = null;
+  let freshnessPoll = null;
 
   function ensureCollabBindings() {
     if (collabBindings) return collabBindings;
@@ -102,12 +106,81 @@
   /**
    * Format timestamp as relative time
    */
-  function formatTimeAgo(timestamp) {
-    const seconds = Math.floor((Date.now() - timestamp) / 1000);
-    if (seconds < 60) return 'just now';
+  function formatTimeAgo(timestamp, nowMs) {
+    if (!timestamp || !Number.isFinite(timestamp)) return 'never';
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+    const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
+    if (seconds < 15) return 'just now';
+    if (seconds < 60) return seconds + 's ago';
     if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
     if (seconds < 86400) return Math.floor(seconds / 3600) + 'h ago';
     return new Date(timestamp).toLocaleDateString();
+  }
+
+  /**
+   * Compute non-color-only sync badge state (icon + label + peer count + relative freshness)
+   */
+  function formatSyncBadgeState(stateSnapshot, nowMs) {
+    const snap = stateSnapshot || collabState;
+    const rawState = snap.syncState || (snap.isConnected ? 'connected' : 'offline');
+    const peerCount = Array.isArray(snap.users) ? snap.users.length : (snap.peerCount || 0);
+    const peerLabel = peerCount === 1 ? '1 peer' : (peerCount + ' peers');
+    const hasSync = typeof snap.lastSyncedAt === 'number' && Number.isFinite(snap.lastSyncedAt);
+    const syncedText = hasSync
+      ? ('Synced ' + formatTimeAgo(snap.lastSyncedAt, nowMs))
+      : 'Not synced yet';
+
+    if (rawState === 'connected') {
+      return {
+        syncState: 'connected',
+        cssClass: 'collab-status-badge connected',
+        icon: '\u25CF',
+        label: 'Connected',
+        badgeText: '\u25CF Connected',
+        peerCount,
+        peerLabel,
+        freshnessText: syncedText,
+        metaText: peerLabel + ' \u00B7 ' + syncedText
+      };
+    }
+    if (rawState === 'reconnecting') {
+      return {
+        syncState: 'reconnecting',
+        cssClass: 'collab-status-badge reconnecting',
+        icon: '\u21BB',
+        label: 'Reconnecting',
+        badgeText: '\u21BB Reconnecting',
+        peerCount,
+        peerLabel,
+        freshnessText: hasSync ? ('Last synced ' + formatTimeAgo(snap.lastSyncedAt, nowMs)) : 'Waiting for server',
+        metaText: (peerCount > 0 ? (peerLabel + ' \u00B7 ') : '') +
+          (hasSync ? ('Last synced ' + formatTimeAgo(snap.lastSyncedAt, nowMs)) : 'Waiting for server')
+      };
+    }
+    return {
+      syncState: 'offline',
+      cssClass: 'collab-status-badge disconnected',
+      icon: '\u25CB',
+      label: 'Offline',
+      badgeText: '\u25CB Offline',
+      peerCount: 0,
+      peerLabel: '0 peers',
+      freshnessText: hasSync ? ('Last synced ' + formatTimeAgo(snap.lastSyncedAt, nowMs)) : 'Local only',
+      metaText: hasSync ? ('Last synced ' + formatTimeAgo(snap.lastSyncedAt, nowMs)) : 'Local only'
+    };
+  }
+
+  function renderSyncStatus() {
+    const badge = formatSyncBadgeState(collabState);
+    if (statusBadge) {
+      statusBadge.textContent = badge.badgeText;
+      statusBadge.className = badge.cssClass;
+      statusBadge.setAttribute('aria-label', 'Collaboration status: ' + badge.label + ', ' + badge.metaText);
+    }
+    if (syncMetaDisplay) {
+      syncMetaDisplay.textContent = badge.metaText;
+    }
+    return badge;
   }
 
   /**
@@ -211,14 +284,28 @@
   function showReconnectPrompt(session, username) {
     const notification = document.createElement('div');
     notification.className = 'collab-reconnect-prompt';
-    notification.innerHTML = `
-      <span>Reconnect to "${session.sessionName || session.roomCode}"?</span>
-      <button class="reconnect-yes">Reconnect</button>
-      <button class="reconnect-no">Dismiss</button>
-    `;
+    notification.setAttribute('role', 'status');
+    notification.setAttribute('aria-live', 'polite');
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = 'Reconnect to "' + (session.sessionName || session.roomCode) + '"?';
+
+    const yesBtn = document.createElement('button');
+    yesBtn.type = 'button';
+    yesBtn.className = 'reconnect-yes';
+    yesBtn.textContent = 'Reconnect';
+
+    const noBtn = document.createElement('button');
+    noBtn.type = 'button';
+    noBtn.className = 'reconnect-no';
+    noBtn.textContent = 'Dismiss';
+
+    notification.appendChild(textSpan);
+    notification.appendChild(yesBtn);
+    notification.appendChild(noBtn);
     document.body.appendChild(notification);
 
-    notification.querySelector('.reconnect-yes').onclick = () => {
+    yesBtn.onclick = () => {
       const api = ensureCollabBindings();
       if (api && api.join) {
         api.join(session.roomCode, username, '');
@@ -226,12 +313,12 @@
       notification.remove();
     };
 
-    notification.querySelector('.reconnect-no').onclick = () => {
+    noBtn.onclick = () => {
       localStorage.removeItem('collab-session');
       notification.remove();
     };
 
-    // Auto-dismiss after 30 seconds
+    // Auto-dismiss after 30 seconds without stealing canvas focus
     setTimeout(() => {
       if (notification.parentNode) {
         notification.remove();
@@ -247,6 +334,13 @@
     createCursorOverlay();
     attachEventHandlers();
     startBindingPoll();
+    if (!freshnessPoll) {
+      freshnessPoll = setInterval(() => {
+        if (collabState.lastSyncedAt) {
+          renderSyncStatus();
+        }
+      }, 15000);
+    }
 
     // Register global handler for C++ callbacks
     window.updateCollaborationUI = handleCollaborationUpdate;
@@ -268,8 +362,8 @@
     collabPanel.className = 'collab-panel collapsed';
     collabPanel.innerHTML = `
       <div class="collab-header">
-        <button class="collab-toggle" title="Toggle Collaboration Panel">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+        <button class="collab-toggle" type="button" title="Toggle Collaboration Panel" aria-label="Toggle Collaboration Panel">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"
                   stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
             <circle cx="9" cy="7" r="4" stroke="currentColor" stroke-width="2"/>
@@ -279,8 +373,11 @@
                   stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </button>
-        <span class="collab-title">Collaboration</span>
-        <span class="collab-status-badge disconnected">Offline</span>
+        <div class="collab-header-meta">
+          <span class="collab-title">Collaboration</span>
+          <span class="collab-sync-meta" id="collab-sync-meta">Local only</span>
+        </div>
+        <span class="collab-status-badge disconnected" role="status" aria-live="polite">&#9675; Offline</span>
       </div>
 
       <div class="collab-content">
@@ -334,7 +431,9 @@
     // Cache references to elements
     userList = document.getElementById('user-list');
     statusBadge = collabPanel.querySelector('.collab-status-badge');
+    syncMetaDisplay = document.getElementById('collab-sync-meta');
     roomCodeDisplay = document.getElementById('room-code-text');
+    renderSyncStatus();
 
     // Expose toggle function globally
     window.toggleCollaborationPanel = function() {
@@ -527,35 +626,55 @@
    * Create a modal dialog
    */
   function createDialog(title, content) {
+    const previousFocus = document.activeElement || null;
     const dialog = document.createElement('div');
     dialog.className = 'collab-dialog-overlay';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
     dialog.innerHTML = `
       <div class="collab-dialog">
         <div class="dialog-header">
           <h3>${title}</h3>
-          <button class="dialog-close">&times;</button>
+          <button type="button" class="dialog-close" aria-label="Close">&times;</button>
         </div>
         <div class="dialog-content">
           ${content}
         </div>
         <div class="dialog-footer">
-          <button class="dialog-btn dialog-cancel">Cancel</button>
-          <button class="dialog-btn dialog-ok primary">OK</button>
+          <button type="button" class="dialog-btn dialog-cancel">Cancel</button>
+          <button type="button" class="dialog-btn dialog-ok primary">OK</button>
         </div>
       </div>
     `;
 
     document.body.appendChild(dialog);
 
-    // Close handlers
-    const closeDialog = () => dialog.remove();
+    // Close handlers restoring prior focus (e.g., canvas or triggering button)
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeDialog();
+      }
+    };
+    const closeDialog = () => {
+      document.removeEventListener('keydown', onKeyDown);
+      dialog.remove();
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        try {
+          previousFocus.focus();
+        } catch (err) {
+          // Ignore detached focus target
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
     dialog.querySelector('.dialog-close').addEventListener('click', closeDialog);
     dialog.querySelector('.dialog-cancel').addEventListener('click', closeDialog);
     dialog.addEventListener('click', (e) => {
       if (e.target === dialog) closeDialog();
     });
 
-    // Focus first input
+    // Focus first input inside the explicit modal dialog
     const firstInput = dialog.querySelector('input');
     if (firstInput) {
       setTimeout(() => firstInput.focus(), 50);
@@ -593,53 +712,65 @@
   }
 
   /**
-   * Update connection status UI
+   * Update connection status UI without stealing canvas focus
    */
-  function updateConnectionStatus(connected) {
-    collabState.isConnected = connected;
+  function updateConnectionStatus(connected, syncStateOverride) {
+    collabState.isConnected = !!connected;
+    const validSyncState = (syncStateOverride === 'connected' ||
+      syncStateOverride === 'reconnecting' ||
+      syncStateOverride === 'offline')
+      ? syncStateOverride
+      : (connected ? 'connected' : 'offline');
+    collabState.syncState = validSyncState;
+    if (connected) {
+      collabState.lastSyncedAt = Date.now();
+    }
+    renderSyncStatus();
+
+    if (!collabPanel) return;
 
     if (connected) {
-      statusBadge.textContent = 'Connected';
-      statusBadge.className = 'collab-status-badge connected';
-
       // Show room code section
       const roomSection = collabPanel.querySelector('.room-code-section');
-      roomSection.style.display = 'block';
-      roomCodeDisplay.textContent = collabState.roomCode;
+      if (roomSection) roomSection.style.display = 'block';
+      if (roomCodeDisplay) roomCodeDisplay.textContent = collabState.roomCode;
 
       if (collabState.sessionName) {
         const nameDisplay = document.getElementById('session-name-display');
-        nameDisplay.textContent = collabState.sessionName;
-        nameDisplay.style.display = 'block';
+        if (nameDisplay) {
+          nameDisplay.textContent = collabState.sessionName;
+          nameDisplay.style.display = 'block';
+        }
       }
 
       // Show disconnect button, hide connect buttons
-      document.getElementById('create-session-btn').style.display = 'none';
-      document.getElementById('join-session-btn').style.display = 'none';
-      document.getElementById('disconnect-btn').style.display = 'block';
-
-      // Expand panel
-      collabPanel.classList.remove('collapsed');
-    } else {
-      statusBadge.textContent = 'Offline';
-      statusBadge.className = 'collab-status-badge disconnected';
-
+      const createBtn = document.getElementById('create-session-btn');
+      const joinBtn = document.getElementById('join-session-btn');
+      const disconnectBtn = document.getElementById('disconnect-btn');
+      if (createBtn) createBtn.style.display = 'none';
+      if (joinBtn) joinBtn.style.display = 'none';
+      if (disconnectBtn) disconnectBtn.style.display = 'block';
+    } else if (collabState.syncState === 'offline') {
       // Hide room code section
       const roomSection = collabPanel.querySelector('.room-code-section');
-      roomSection.style.display = 'none';
+      if (roomSection) roomSection.style.display = 'none';
 
       // Show connect buttons, hide disconnect button
-      document.getElementById('create-session-btn').style.display = 'block';
-      document.getElementById('join-session-btn').style.display = 'block';
-      document.getElementById('disconnect-btn').style.display = 'none';
+      const createBtn = document.getElementById('create-session-btn');
+      const joinBtn = document.getElementById('join-session-btn');
+      const disconnectBtn = document.getElementById('disconnect-btn');
+      if (createBtn) createBtn.style.display = 'block';
+      if (joinBtn) joinBtn.style.display = 'block';
+      if (disconnectBtn) disconnectBtn.style.display = 'none';
 
       // Clear user list
-      userList.innerHTML = '';
+      if (userList) userList.innerHTML = '';
       collabState.users = [];
 
       // Clear cursors
       collabState.cursors.clear();
       updateCursors();
+      renderSyncStatus();
     }
   }
 
@@ -675,7 +806,9 @@
           break;
 
         case 'users_update':
+          collabState.lastSyncedAt = Date.now();
           updateUserList(parsedData.users || []);
+          renderSyncStatus();
           break;
 
         case 'cursor_update':
@@ -683,8 +816,10 @@
           break;
 
         case 'change_applied':
+          collabState.lastSyncedAt = Date.now();
           showChangeNotification(parsedData);
           addChangeToHistory(parsedData);
+          renderSyncStatus();
           break;
 
         // Error handling cases
@@ -711,15 +846,13 @@
           break;
 
         case 'reconnecting':
-          // Show subtle reconnecting indicator
-          if (statusBadge) {
-            statusBadge.textContent = 'Reconnecting...';
-            statusBadge.className = 'collab-status-badge reconnecting';
-          }
+          collabState.isConnected = false;
+          collabState.syncState = 'reconnecting';
+          renderSyncStatus();
           break;
 
         case 'reconnected':
-          updateConnectionStatus(true);
+          updateConnectionStatus(true, 'connected');
           break;
 
         default:
@@ -817,7 +950,7 @@
   }
 
   /**
-   * Show change notification
+   * Show change notification safely without stealing focus
    */
   function showChangeNotification(changeData) {
     const user = collabState.users.find(u => u.id === changeData.user_id);
@@ -825,10 +958,23 @@
 
     const notification = document.createElement('div');
     notification.className = 'collab-notification';
-    notification.innerHTML = `
-      <span class="notif-icon" style="background-color: ${user.color}"></span>
-      <span>${user.name} modified offset 0x${changeData.offset.toString(16)}</span>
-    `;
+    notification.setAttribute('role', 'status');
+    notification.setAttribute('aria-live', 'polite');
+
+    const icon = document.createElement('span');
+    icon.className = 'notif-icon';
+    if (/^#[0-9a-fA-F]{3,6}$|^rgb\(|^rgba\(|^[a-z]+$/i.test(user.color)) {
+      icon.style.backgroundColor = user.color;
+    }
+
+    const msg = document.createElement('span');
+    const offsetHex = typeof changeData.offset === 'number'
+      ? ('0x' + changeData.offset.toString(16).toUpperCase())
+      : '0x0';
+    msg.textContent = user.name + ' modified offset ' + offsetHex;
+
+    notification.appendChild(icon);
+    notification.appendChild(msg);
 
     document.body.appendChild(notification);
 
@@ -843,16 +989,21 @@
   }
 
   // Initialize when DOM is ready
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initCollaborationUI);
-  } else {
-    initCollaborationUI();
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initCollaborationUI);
+    } else {
+      initCollaborationUI();
+    }
   }
 
-  // Export for debugging
+  // Export for debugging & unit tests
   window.yazeCollab = {
     state: collabState,
     updateStatus: updateConnectionStatus,
+    formatSyncBadgeState: formatSyncBadgeState,
+    formatTimeAgo: formatTimeAgo,
+    renderSyncStatus: renderSyncStatus,
     showNotification: showChangeNotification
   };
 
