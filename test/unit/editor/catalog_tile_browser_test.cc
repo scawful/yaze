@@ -14,7 +14,7 @@
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_id_registry.h"
-#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
