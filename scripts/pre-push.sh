@@ -236,6 +236,36 @@ has_build_relevant_changes() {
   return 1
 }
 
+select_prepush_test_layer() {
+  local files=("$@")
+  if [[ ${#files[@]} -eq 0 ]]; then
+    echo "full"
+    return 0
+  fi
+  local layer="core"
+  local f
+  for f in "${files[@]}"; do
+    case "$f" in
+      docs/*|*.md|*.txt|LICENSE|NOTICE|CITATION.cff)
+        ;;
+      src/util/*|src/rom/*|src/core/*|src/zelda3/*|\
+      test/unit/util/*|test/unit/rom/*|test/unit/core/*|test/unit/zelda3/*|test/unit/gfx/*)
+        # Keep layer at core or cli if already elevated to cli
+        ;;
+      src/cli/*|test/unit/cli/*|test/cli/*)
+        if [[ "$layer" == "core" ]]; then
+          layer="cli"
+        fi
+        ;;
+      *)
+        echo "full"
+        return 0
+        ;;
+    esac
+  done
+  echo "$layer"
+}
+
 has_ui_workflow_changes() {
   local files=("$@")
   local f
@@ -341,11 +371,25 @@ main() {
   fi
   print_ok "Test registration audit self-test passed"
 
+  local prepush_layer="full"
+  if [[ "$docs_only" == false ]]; then
+    prepush_layer="$(select_prepush_test_layer "${CHANGED_FILES[@]}")"
+    if [[ "$prepush_layer" != "full" ]]; then
+      print_info "Change-aware test layer: ${prepush_layer} (skipping unrelated editor/GUI test rebuild)"
+    fi
+  fi
+
   if [[ "$SKIP_BUILD" == false ]]; then
     print_header "Step 1/4: Build Verification"
     local jobs="${YAZE_BUILD_JOBS:-${CMAKE_BUILD_PARALLEL_LEVEL:-4}}"
-    print_info "Building yaze_test_unit (jobs=$jobs)"
-    if ! cmake --build "$BUILD_DIR" --target yaze_test_unit --parallel "$jobs"; then
+    local build_targets=(yaze_test_unit)
+    if [[ "$prepush_layer" == "core" ]]; then
+      build_targets=(yaze_test_core)
+    elif [[ "$prepush_layer" == "cli" ]]; then
+      build_targets=(yaze_test_core yaze_test_cli)
+    fi
+    print_info "Building ${build_targets[*]} (jobs=$jobs)"
+    if ! cmake --build "$BUILD_DIR" --target "${build_targets[@]}" --parallel "$jobs"; then
       print_err "Build failed"
       exit 1
     fi
@@ -360,7 +404,21 @@ main() {
     print_header "Step 2/4: Unit Smoke Tests"
 
     local smoke_bin=""
-    smoke_bin="$(resolve_test_binary yaze_test_unit || true)"
+    local effective_smoke_filter="$SMOKE_TEST_FILTER"
+    if [[ "$prepush_layer" == "core" ]]; then
+      smoke_bin="$(resolve_test_binary yaze_test_core || true)"
+      if [[ -z "${YAZE_PREPUSH_SMOKE_FILTER:-}" ]]; then
+        effective_smoke_filter="FlagTest.*"
+      fi
+    elif [[ "$prepush_layer" == "cli" ]]; then
+      smoke_bin="$(resolve_test_binary yaze_test_cli || true)"
+      if [[ -z "${YAZE_PREPUSH_SMOKE_FILTER:-}" ]]; then
+        effective_smoke_filter="OverworldTile16Catalog*"
+      fi
+    fi
+    if [[ -z "$smoke_bin" ]]; then
+      smoke_bin="$(resolve_test_binary yaze_test_unit || true)"
+    fi
     if [[ -z "$smoke_bin" ]]; then
       smoke_bin="$(resolve_test_binary yaze_test || true)"
     fi
@@ -370,13 +428,13 @@ main() {
       exit 2
     fi
 
-    print_info "Running smoke filter: $SMOKE_TEST_FILTER"
-    if ! test_filter_selects_tests "$smoke_bin" "$SMOKE_TEST_FILTER"; then
-      print_err "Smoke filter validation failed: $SMOKE_TEST_FILTER"
+    print_info "Running smoke filter: $effective_smoke_filter ($smoke_bin)"
+    if ! test_filter_selects_tests "$smoke_bin" "$effective_smoke_filter"; then
+      print_err "Smoke filter validation failed: $effective_smoke_filter"
       exit 2
     fi
     if ! run_with_timeout "$TEST_TIMEOUT" "$smoke_bin" \
-        --gtest_filter="$SMOKE_TEST_FILTER" --gtest_brief=1; then
+        --gtest_filter="$effective_smoke_filter" --gtest_brief=1; then
       print_err "Unit smoke tests failed"
       exit 2
     fi

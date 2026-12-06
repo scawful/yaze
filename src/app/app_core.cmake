@@ -108,8 +108,30 @@ if(APPLE)
       app/platform/wasm/wasm_worker_pool.cc
     )
 
+    # FileDialogWrapper + GetBundleResourcePath (zero ImGui/SDL/editor deps).
+    # Kept as its own tiny static library so headless macOS test targets
+    # (yaze_test_core) do not have to link yaze_app_core_lib / ImGuiTestEngine.
+    add_library(yaze_apple_file_dialog STATIC app/platform/file_dialog.mm)
+    set_target_properties(yaze_apple_file_dialog PROPERTIES
+      OBJCXX_STANDARD 20
+      OBJCXX_STANDARD_REQUIRED ON
+      POSITION_INDEPENDENT_CODE ON
+    )
+    target_include_directories(yaze_apple_file_dialog PUBLIC
+      ${CMAKE_SOURCE_DIR}/src
+      ${CMAKE_SOURCE_DIR}/inc
+      ${PROJECT_BINARY_DIR}
+    )
+    target_link_libraries(yaze_apple_file_dialog PUBLIC ${ABSL_TARGETS} yaze_util)
+    if(YAZE_PLATFORM_MACOS)
+      target_compile_definitions(yaze_apple_file_dialog PUBLIC MACOS)
+      target_link_libraries(yaze_apple_file_dialog PUBLIC
+        "-framework Cocoa" "-framework Foundation" "-framework CoreText")
+    elseif(YAZE_PLATFORM_IOS)
+      target_compile_definitions(yaze_apple_file_dialog PUBLIC YAZE_IOS)
+    endif()
+
     set(YAZE_APPLE_OBJCXX_SRC
-      app/platform/file_dialog.mm
       app/platform/image_clipboard.mm
       app/platform/font_loader.mm
       app/platform/ios/ios_host.mm
@@ -198,6 +220,7 @@ target_link_libraries(yaze_app_core_lib PUBLIC
   yaze_gui         # Safe to include - yaze_gui doesn't link to yaze_agent
   yaze_screenshot_support
   yaze_net         # WASM collaboration directly owns an EmscriptenWebSocket
+  $<$<BOOL:${APPLE}>:yaze_apple_file_dialog>
   yaze_zelda3
   yaze_common
   yaze_rom         # Generic ROM library

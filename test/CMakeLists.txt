@@ -256,11 +256,11 @@ if(YAZE_BUILD_TESTS)
       yaze_gfx
       yaze_util
     )
-    if(APPLE AND TARGET yaze_app_core_lib)
-      # macOS provides FileDialogWrapper and GetBundleResourcePath via
-      # file_dialog.mm inside yaze_app_core_lib (non-Apple builds use
-      # file_dialog_nfd.cc inside yaze_gui_core).
-      list(APPEND _headless_libs yaze_app_core_lib)
+    if(APPLE AND TARGET yaze_apple_file_dialog)
+      # macOS provides FileDialogWrapper and GetBundleResourcePath via the
+      # standalone yaze_apple_file_dialog target (zero ImGuiTestEngine/editor
+      # dependencies). Non-Apple builds get file_dialog_nfd.cc via yaze_gui_core.
+      list(APPEND _headless_libs yaze_apple_file_dialog)
     endif()
     if(layer STREQUAL "CLI")
       if(TARGET yaze_agent)
@@ -1239,13 +1239,9 @@ if(YAZE_BUILD_TESTS)
   )
 
   # --- Focused Test Targets (build by name; not part of `all`) ---
-  # Each compiles a few yaze_test_unit sources against the same libraries, so
-  # one area can be checked without compiling every unit test source:
-  #   scripts/agent_build.sh yaze_test_focus_lyra_authoring
-  #   build/presets/mac-ai/bin/Debug/yaze_test_focus_lyra_authoring
-  # Their cases reach CTest and CI only through yaze_test_unit; focused targets
-  # register no CTest entries. Every focused source must stay in
-  # STABLE_UNIT_TEST_SOURCES, verified during configuration.
+  # Headless core and CLI iteration now uses the layered yaze_test_core and
+  # yaze_test_cli binaries directly; keep only documented editor save-receipt
+  # focused target here.
   function(yaze_add_focused_test_target target_name)
     set(_sources ${ARGN})
     if(NOT _sources)
@@ -1273,119 +1269,6 @@ if(YAZE_BUILD_TESTS)
       unit/editor/editor_manager_rom_write_policy_test.cc
       unit/editor/oracle_chest_recovery_save_test.cc)
   endif()
-
-  yaze_add_focused_test_target(yaze_test_focus_project_graphics
-    unit/editor/project_graphics_source_test.cc
-    unit/editor/project_graphics_import_test.cc
-    unit/editor/project_graphics_import_command_test.cc
-    unit/editor/project_graphics_import_save_test.cc
-    unit/editor/project_graphics_import_workflow_test.cc
-    unit/zelda3/overworld_build_rom_test.cc
-    unit/editor/tile16_document_history_test.cc
-    unit/zelda3/overworld_graphics_preview_test.cc)
-
-  # Overworld graphics-preview packs: the loader and the z3ed pack ops.
-  yaze_add_focused_test_target(yaze_test_focus_preview_pack
-    unit/cli/overworld_preview_pack_commands_test.cc
-    unit/cli/kit_page_import_commands_test.cc
-    unit/zelda3/overworld_graphics_preview_test.cc)
-
-  # Lyra terrain documents and canvas, project file paths, and project
-  # Create/Open/reopen lifecycle through EditorManager.
-  set(FOCUS_LYRA_AUTHORING_TEST_SOURCES
-    unit/core/lyra_terrain_document_test.cc
-    unit/core/project_paths_test.cc
-    unit/editor/lyra_terrain_canvas_test.cc
-    unit/editor/editor_manager_project_actions_test.cc
-  )
-  yaze_add_focused_test_target(yaze_test_focus_lyra_authoring
-    ${FOCUS_LYRA_AUTHORING_TEST_SOURCES})
-
-  yaze_add_focused_test_target(yaze_test_focus_private_lyra
-    unit/rom/private_lyra_reservation_test.cc)
-
-  # Command-line flag parsing: unknown-flag policy for GUI and scripted runs.
-  yaze_add_focused_test_target(yaze_test_focus_flags
-    unit/util/flag_test.cc)
-
-  yaze_add_focused_test_target(yaze_test_focus_proposal_drawer
-    unit/editor/right_drawer_manager_test.cc)
-
-  yaze_add_focused_test_target(yaze_test_focus_wall_profile
-    unit/editor/dungeon_wall_kit_studio_panel_test.cc
-    unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
-    unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
-    unit/zelda3/dungeon/wall_composer_test.cc
-    unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
-    unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
-    unit/zelda3/graphics_kit_index_test.cc
-    unit/core/custom_gfx_wall_kit_test.cc
-    unit/zelda3/dungeon_wall_profile_test.cc
-    unit/cli/dungeon_wall_profile_commands_test.cc
-    unit/cli/dungeon_door_stamp_audit_commands_test.cc)
-
-  # Room graphics, palette overrides, tile-pattern overlay and object drawing.
-  yaze_add_focused_test_target(yaze_test_focus_room_render
-    unit/zelda3/dungeon/room_graphics_palette_test.cc
-    unit/zelda3/dungeon/room_graphics_sheet_override_test.cc
-    unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
-    unit/zelda3/dungeon/object_drawer_registry_replay_test.cc
-    unit/zelda3/dungeon/object_drawing_comprehensive_test.cc
-    unit/zelda3/dungeon/expanded_entity_catalog_test.cc
-    unit/zelda3/dungeon/custom_object_room_render_test.cc
-    unit/dungeon_object_drawer_test.cc)
-
-  yaze_add_focused_test_target(yaze_test_focus_graphics_art
-    unit/editor/catalog_tile_transfer_test.cc
-    unit/editor/catalog_palette_preview_test.cc
-    unit/editor/catalog_tile_browser_test.cc
-    unit/editor/catalog_object_transfer_test.cc
-    unit/editor/catalog_bundled_assets_test.cc
-    unit/editor/catalog_gbc_collection_test.cc
-    unit/editor/pixel_index_command_test.cc
-    unit/editor/color_id_permutation_test.cc
-    unit/editor/sheet_png_transfer_test.cc
-    unit/editor/graphics_sheet_sync_test.cc
-    unit/editor/dungeon_palette_source_test.cc
-    unit/editor/authoring_save_workflow_test.cc)
-
-  # Planning model, ops index, agent status, editor lifecycle, CLI and shared publisher.
-  set(FOCUS_PLANNING_TEST_SOURCES
-    unit/core/oracle_apothecary_index_test.cc
-    unit/core/planning_ops_index_test.cc
-    unit/core/project_plan_test.cc
-    unit/core/project_plan_agent_test.cc
-    unit/core/source_artifact_publisher_test.cc
-    unit/editor/oracle_planning_board_test.cc
-    unit/editor/planning_editor_test.cc
-    unit/editor/planning_popout_parity_test.cc
-    unit/editor/agent_desk_panel_test.cc
-    unit/cli/project_plan_commands_test.cc
-    unit/cli/planning_review_commands_test.cc
-  )
-  yaze_add_focused_test_target(yaze_test_focus_planning
-    ${FOCUS_PLANNING_TEST_SOURCES})
-
-  yaze_add_focused_test_target(yaze_test_focus_dev_ux
-    unit/core/local_update_channel_test.cc
-    unit/editor/planning_popout_parity_test.cc
-    unit/editor/window_sidebar_test.cc
-    unit/editor/dungeon_workbench_content_test.cc)
-
-  yaze_add_focused_test_target(yaze_test_focus_overworld_ux
-    unit/editor/canvas_navigation_manager_test.cc
-    unit/editor/editor_manager_rom_write_policy_test.cc
-    unit/editor/overworld_editor_state_test.cc
-    unit/editor/overworld_ui_ux_test.cc
-    unit/editor/tile16_slot_index_test.cc
-    unit/editor/tile_painting_manager_test.cc
-    unit/zelda3/overworld_graphics_preview_test.cc)
-
-  yaze_add_focused_test_target(yaze_test_focus_overworld_cli
-    unit/cli/overworld_structure_audits_test.cc
-    unit/cli/overworld_board_commands_test.cc
-    unit/cli/overworld_tile16_catalog_commands_test.cc
-    unit/cli/overworld_tile_commands_test.cc)
 
   yaze_add_test_suite(yaze_test_integration "stable;integration" OFF ${STABLE_INTEGRATION_TEST_SOURCES})
   if(TARGET yaze_screenshot_support)
