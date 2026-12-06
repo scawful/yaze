@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
@@ -37,6 +40,7 @@
 #include "util/bps.h"
 #include "util/file_util.h"
 #include "util/i18n/language_manager.h"
+#include "util/i18n/tr.h"
 #include "zelda3/overworld/overworld_map.h"
 
 // Menu shortcut labels come from ShortcutManager's live bindings through
@@ -52,6 +56,15 @@ constexpr const char* kLayoutDesignerWindowId = "layout.designer";
 // ImGui::MenuItem draws nothing for a null shortcut; avoid passing "".
 const char* ShortcutOrNull(const std::string& label) {
   return label.empty() ? nullptr : label.c_str();
+}
+
+// Editor window categories that strictly require a loaded ROM to operate.
+// Graphics, Sprite, Assembly, Emulator, Agent, Planning, and System can open
+// or edit without a ROM loaded.
+bool IsCategoryRomRequiredForMenu(const std::string& category) {
+  return category == "Overworld" || category == "Dungeon" ||
+         category == "Palette" || category == "Screen" ||
+         category == "Message" || category == "Music" || category == "Memory";
 }
 
 // OS-window fullscreen. The ImGui SDL backends store the SDL window ID in the
@@ -187,16 +200,16 @@ void MenuOrchestrator::AddFileMenuItems() {
   // ROM Operations
   menu_builder_.Item(
       "Open ROM / Project...", ICON_MD_FILE_OPEN, [this]() { OnOpenRom(); },
-      GetShortcutForAction("Open").c_str());
+      ShortcutOrNull(GetShortcutForAction("Open")));
   AddRecentFilesSubmenu();
   menu_builder_
       .Item(
           "Save", ICON_MD_SAVE, [this]() { OnSaveRom(); },
-          GetShortcutForAction("Save").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Save")),
           [this]() { return CanSaveRom(); })
       .Item(
           "Save As...", ICON_MD_SAVE_AS, [this]() { OnSaveRomAs(); },
-          GetShortcutForAction("Save As").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Save As")),
           [this]() { return CanSaveRom(); })
       .Item(
           "Save Scope...", ICON_MD_TUNE,
@@ -300,14 +313,12 @@ void MenuOrchestrator::AddFileMenuItems() {
   menu_builder_
       .Item(
           "Settings", ICON_MD_SETTINGS, [this]() { OnShowSettings(); },
-          GetShortcutForAction(
-              absl::StrFormat("switch.%d",
-                              static_cast<int>(EditorType::kSettings)))
-              .c_str())
+          ShortcutOrNull(GetShortcutForAction(absl::StrFormat(
+              "switch.%d", static_cast<int>(EditorType::kSettings)))))
       .Separator()
       .Item(
           "Quit", ICON_MD_EXIT_TO_APP, [this]() { OnQuit(); },
-          GetShortcutForAction("Quit").c_str());
+          ShortcutOrNull(GetShortcutForAction("Quit")));
 }
 
 void MenuOrchestrator::AddRecentFilesSubmenu() {
@@ -318,10 +329,15 @@ void MenuOrchestrator::AddRecentFilesSubmenu() {
   if (entries.empty()) {
     menu_builder_.DisabledItem("No recent files");
   } else {
+    std::set<std::string> used_labels;
     for (const auto& entry : entries) {
       const std::string path = entry.path;
-      const std::string label =
+      std::string label =
           entry.exists ? entry.label : entry.label + " (missing)";
+      if (!used_labels.insert(label).second) {
+        label = entry.exists ? path : path + " (missing)";
+        used_labels.insert(label);
+      }
       const bool exists = entry.exists;
       menu_builder_.Item(
           label.c_str(), nullptr, [this, path]() { OnOpenRecentFile(path); },
@@ -345,11 +361,11 @@ void MenuOrchestrator::AddEditMenuItems() {
   menu_builder_
       .Item(
           "Undo", ICON_MD_UNDO, [this]() { OnUndo(); },
-          GetShortcutForAction("Undo").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Undo")),
           [this]() { return CurrentEditorCanUndo(); })
       .Item(
           "Redo", ICON_MD_REDO, [this]() { OnRedo(); },
-          GetShortcutForAction("Redo").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Redo")),
           [this]() { return CurrentEditorCanRedo(); })
       .Separator();
 
@@ -357,22 +373,22 @@ void MenuOrchestrator::AddEditMenuItems() {
   menu_builder_
       .Item(
           "Cut", ICON_MD_CONTENT_CUT, [this]() { OnCut(); },
-          GetShortcutForAction("Cut").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Cut")),
           [this]() { return CurrentEditorCanCut(); })
       .Item(
           "Copy", ICON_MD_CONTENT_COPY, [this]() { OnCopy(); },
-          GetShortcutForAction("Copy").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Copy")),
           [this]() { return CurrentEditorCanCopy(); })
       .Item(
           "Paste", ICON_MD_CONTENT_PASTE, [this]() { OnPaste(); },
-          GetShortcutForAction("Paste").c_str(),
+          ShortcutOrNull(GetShortcutForAction("Paste")),
           [this]() { return CurrentEditorCanPaste(); })
       .Separator();
 
   // Search operations (Find in Files moved to Tools > Global Search)
   menu_builder_.Item(
       "Find", ICON_MD_SEARCH, [this]() { OnFind(); },
-      GetShortcutForAction("Find").c_str(),
+      ShortcutOrNull(GetShortcutForAction("Find")),
       [this]() { return CurrentEditorCanFind(); });
 
   menu_builder_.CustomItems([this]() {
@@ -396,7 +412,8 @@ void MenuOrchestrator::AddViewMenuItems() {
         if (editor_manager_)
           editor_manager_->OpenProposalInbox();
       },
-      "", [this] { return HasActiveProject(); });
+      ShortcutOrNull(GetShortcutForAction("Proposal Drawer")),
+      [this] { return HasActiveProject(); });
   menu_builder_.Separator();
   AddAppearanceMenuItems();
   menu_builder_.Separator();
@@ -409,7 +426,7 @@ void MenuOrchestrator::AddViewMenuItems() {
   menu_builder_.Item(
       "Switch Editor...", ICON_MD_SWAP_HORIZ,
       [this]() { OnShowEditorSelection(); },
-      GetShortcutForAction("Editor Selection").c_str(),
+      ShortcutOrNull(GetShortcutForAction("Editor Selection")),
       [this]() { return HasActiveRom(); });
 }
 
@@ -447,7 +464,8 @@ void MenuOrchestrator::AddAppearanceMenuItems() {
             if (window_manager_)
               window_manager_->ToggleSidebarVisibility();
           },
-          GetShortcutForAction("view.toggle_activity_bar").c_str(), nullptr,
+          ShortcutOrNull(GetShortcutForAction("view.toggle_activity_bar")),
+          [this]() { return window_manager_ != nullptr; },
           [this]() {
             return window_manager_ && window_manager_->IsSidebarVisible();
           })
@@ -464,7 +482,7 @@ void MenuOrchestrator::AddAppearanceMenuItems() {
               }
             }
           },
-          nullptr, nullptr,
+          nullptr, [this]() { return user_settings_ != nullptr; },
           [this]() {
             return user_settings_ && user_settings_->prefs().show_status_bar;
           })
@@ -491,8 +509,9 @@ void MenuOrchestrator::AddAppearanceMenuItems() {
       .Separator()
       .Item("Display Settings", ICON_MD_DISPLAY_SETTINGS,
             [this]() { OnShowDisplaySettings(); })
-      .Item("Welcome Screen", ICON_MD_HOME,
-            [this]() { OnShowWelcomeScreen(); });
+      .Item(
+          "Welcome Screen", ICON_MD_HOME, [this]() { OnShowWelcomeScreen(); },
+          nullptr, [this]() { return editor_manager_ != nullptr; });
 }
 
 void MenuOrchestrator::BuildEditorMenu() {
@@ -544,27 +563,38 @@ void MenuOrchestrator::BuildEditorMenu() {
         return;
       }
       if (!window_manager_) {
+        ImGui::TextDisabled("%s", tr("Window manager unavailable"));
         return;
       }
       const size_t session_id = window_manager_->GetActiveSessionId();
       const auto descriptors =
           window_manager_->GetWindowsInCategory(session_id, menu_title);
+      const bool rom_ok =
+          !IsCategoryRomRequiredForMenu(menu_title) || HasActiveRom();
+      bool any_added = false;
       for (const auto& descriptor : descriptors) {
         if (!descriptor.IsAdmitted()) {
           continue;
         }
+        any_added = true;
         const bool is_open =
             window_manager_->IsWindowOpen(session_id, descriptor.card_id);
+        const bool enabled = rom_ok && (!descriptor.enabled_condition ||
+                                        descriptor.enabled_condition());
+        const char* display_name = tr(descriptor.display_name.c_str());
         const std::string label =
-            descriptor.icon.empty() ? descriptor.display_name
-                                    : absl::StrFormat("%s %s", descriptor.icon,
-                                                      descriptor.display_name);
-        const char* shortcut = descriptor.shortcut_hint.empty()
-                                   ? nullptr
-                                   : descriptor.shortcut_hint.c_str();
-        if (ImGui::MenuItem(label.c_str(), shortcut, is_open)) {
+            descriptor.icon.empty()
+                ? std::string(display_name)
+                : absl::StrFormat("%s %s", descriptor.icon, display_name);
+        const std::string shortcut =
+            GetShortcutForPanel(descriptor.card_id, descriptor.shortcut_hint);
+        if (ImGui::MenuItem(label.c_str(), ShortcutOrNull(shortcut), is_open,
+                            enabled)) {
           window_manager_->ToggleWindow(session_id, descriptor.card_id);
         }
+      }
+      if (!any_added) {
+        ImGui::TextDisabled("%s", tr("No windows available"));
       }
     });
   }
@@ -593,6 +623,7 @@ void MenuOrchestrator::BuildPanelsMenu() {
 
 void MenuOrchestrator::AddPanelsMenuItems() {
   if (!window_manager_) {
+    ImGui::TextDisabled("%s", tr("Window manager unavailable"));
     return;
   }
 
@@ -600,19 +631,65 @@ void MenuOrchestrator::AddPanelsMenuItems() {
   std::string active_category = window_manager_->GetActiveCategory();
   auto all_categories = window_manager_->GetAllCategories(session_id);
 
+  // Pre-collect non-empty categories (matching Window Browser visibility) so
+  // empty/unlisted categories do not create orphaned submenus and Show/Hide All
+  // reflect whether any listed windows are available.
+  struct PanelCategoryEntry {
+    std::string category;
+    std::vector<WindowDescriptor> cards;
+    bool any_enabled = false;
+    bool any_open = false;
+  };
+  std::vector<PanelCategoryEntry> visible_categories;
+  bool has_any_listed_windows = false;
+  bool has_any_enabled_window = false;
+  bool has_any_open_window = false;
+  for (const auto& category : all_categories) {
+    auto cards = window_manager_->GetWindowsInCategory(session_id, category);
+    std::erase_if(cards, [](const WindowDescriptor& descriptor) {
+      return !descriptor.IsListedInWindowBrowser();
+    });
+    if (cards.empty()) {
+      continue;
+    }
+    has_any_listed_windows = true;
+    PanelCategoryEntry entry;
+    entry.category = category;
+    const bool rom_ok =
+        !IsCategoryRomRequiredForMenu(category) || HasActiveRom();
+    for (const auto& card : cards) {
+      if (rom_ok && (!card.enabled_condition || card.enabled_condition())) {
+        entry.any_enabled = true;
+        has_any_enabled_window = true;
+      }
+      if (window_manager_->IsWindowOpen(session_id, card.card_id)) {
+        entry.any_open = true;
+        has_any_open_window = true;
+      }
+    }
+    entry.cards = std::move(cards);
+    visible_categories.push_back(std::move(entry));
+  }
+
   // Window Browser action at top
   if (ImGui::MenuItem(
-          absl::StrFormat("%s Window Browser", ICON_MD_APPS).c_str(),
-          ShortcutOrNull(GetShortcutForAction("Window Browser")))) {
+          absl::StrFormat("%s %s", ICON_MD_APPS, tr("Window Browser")).c_str(),
+          ShortcutOrNull(GetShortcutForAction("Window Browser")), false,
+          editor_manager_ != nullptr)) {
     OnShowPanelBrowser();
   }
   if (ImGui::MenuItem(
-          absl::StrFormat("%s Show All Windows", ICON_MD_VISIBILITY).c_str())) {
+          absl::StrFormat("%s %s", ICON_MD_VISIBILITY, tr("Show All Windows"))
+              .c_str(),
+          nullptr, false, has_any_enabled_window)) {
     window_manager_->ShowAllWindowsInSession(session_id);
   }
-  if (ImGui::MenuItem(
-          absl::StrFormat("%s Hide All Windows", ICON_MD_VISIBILITY_OFF)
-              .c_str())) {
+  if (ImGui::MenuItem(absl::StrFormat("%s %s", ICON_MD_VISIBILITY_OFF,
+                                      tr("Hide All Windows"))
+                          .c_str(),
+                      nullptr, false,
+                      has_any_listed_windows &&
+                          (has_any_enabled_window || has_any_open_window))) {
     window_manager_->HideAllWindowsInSession(session_id);
   }
   ImGui::Separator();
@@ -625,59 +702,59 @@ void MenuOrchestrator::AddPanelsMenuItems() {
   AddSidebarSubmenu();
   ImGui::Separator();
 
-  if (all_categories.empty()) {
-    ImGui::TextDisabled("No windows available");
+  if (visible_categories.empty()) {
+    ImGui::TextDisabled("%s", tr("No windows available"));
     return;
   }
 
-  // Show all categories as direct submenus (no nested "All Categories" wrapper)
-  for (const auto& category : all_categories) {
+  // Show all non-empty categories as direct submenus (no nested "All
+  // Categories" wrapper).
+  for (const auto& entry : visible_categories) {
+    const std::string& category = entry.category;
+    const bool rom_ok =
+        !IsCategoryRomRequiredForMenu(category) || HasActiveRom();
+
     // Mark active category with icon
-    std::string label = category;
-    if (category == active_category) {
-      label = absl::StrFormat("%s %s", ICON_MD_FOLDER_OPEN, category);
-    } else {
-      label = absl::StrFormat("%s %s", ICON_MD_FOLDER, category);
-    }
+    std::string label =
+        (category == active_category)
+            ? absl::StrFormat("%s %s", ICON_MD_FOLDER_OPEN, category)
+            : absl::StrFormat("%s %s", ICON_MD_FOLDER, category);
 
     if (ImGui::BeginMenu(label.c_str())) {
-      auto cards = window_manager_->GetWindowsInCategory(session_id, category);
-      std::erase_if(cards, [](const WindowDescriptor& descriptor) {
-        return !descriptor.IsListedInWindowBrowser();
-      });
+      if (ImGui::MenuItem(
+              absl::StrFormat("%s %s", ICON_MD_VISIBILITY, tr("Show Category"))
+                  .c_str(),
+              nullptr, false, entry.any_enabled)) {
+        window_manager_->ShowAllWindowsInCategory(session_id, category);
+      }
+      if (ImGui::MenuItem(absl::StrFormat("%s %s", ICON_MD_VISIBILITY_OFF,
+                                          tr("Hide Category"))
+                              .c_str(),
+                          nullptr, false,
+                          entry.any_enabled || entry.any_open)) {
+        window_manager_->HideAllWindowsInCategory(session_id, category);
+      }
+      ImGui::Separator();
 
-      if (cards.empty()) {
-        ImGui::TextDisabled("No windows in this category");
-      } else {
-        if (ImGui::MenuItem(
-                absl::StrFormat("%s Show Category", ICON_MD_VISIBILITY)
-                    .c_str())) {
-          window_manager_->ShowAllWindowsInCategory(session_id, category);
-        }
-        if (ImGui::MenuItem(
-                absl::StrFormat("%s Hide Category", ICON_MD_VISIBILITY_OFF)
-                    .c_str())) {
-          window_manager_->HideAllWindowsInCategory(session_id, category);
-        }
-        ImGui::Separator();
+      for (const auto& card : entry.cards) {
+        const bool is_visible =
+            window_manager_->IsWindowOpen(session_id, card.card_id);
+        const bool card_enabled =
+            rom_ok && (!card.enabled_condition || card.enabled_condition());
+        const std::string shortcut =
+            GetShortcutForPanel(card.card_id, card.shortcut_hint);
 
-        for (const auto& card : cards) {
-          bool is_visible =
-              window_manager_->IsWindowOpen(session_id, card.card_id);
-          const char* shortcut =
-              card.shortcut_hint.empty() ? nullptr : card.shortcut_hint.c_str();
+        // Show icon for visible panels
+        const char* display_name = tr(card.display_name.c_str());
+        std::string item_label =
+            is_visible
+                ? absl::StrFormat("%s %s", ICON_MD_CHECK_BOX, display_name)
+                : absl::StrFormat("%s %s", ICON_MD_CHECK_BOX_OUTLINE_BLANK,
+                                  display_name);
 
-          // Show icon for visible panels
-          std::string item_label =
-              is_visible
-                  ? absl::StrFormat("%s %s", ICON_MD_CHECK_BOX,
-                                    card.display_name)
-                  : absl::StrFormat("%s %s", ICON_MD_CHECK_BOX_OUTLINE_BLANK,
-                                    card.display_name);
-
-          if (ImGui::MenuItem(item_label.c_str(), shortcut)) {
-            window_manager_->ToggleWindow(session_id, card.card_id);
-          }
+        if (ImGui::MenuItem(item_label.c_str(), ShortcutOrNull(shortcut), false,
+                            card_enabled)) {
+          window_manager_->ToggleWindow(session_id, card.card_id);
         }
       }
       ImGui::EndMenu();
@@ -720,16 +797,18 @@ void MenuOrchestrator::AddSearchMenuItems() {
   menu_builder_
       .Item(
           "Global Search", ICON_MD_SEARCH, [this]() { OnShowGlobalSearch(); },
-          GetShortcutForAction("Global Search").c_str())
+          ShortcutOrNull(GetShortcutForAction("Global Search")))
       .Item(
           "Command Palette", ICON_MD_SEARCH,
           [this]() { OnShowCommandPalette(); },
-          GetShortcutForAction("Command Palette").c_str())
+          ShortcutOrNull(GetShortcutForAction("Command Palette")))
       .Item(
           "Find Window…", ICON_MD_DASHBOARD, [this]() { OnShowPanelFinder(); },
-          GetShortcutForAction("Window Finder").c_str())
-      .Item("Resource Label Manager", ICON_MD_LABEL,
-            [this]() { OnShowResourceLabelManager(); });
+          ShortcutOrNull(GetShortcutForAction("Window Finder")))
+      .Item(
+          "Resource Label Manager", ICON_MD_LABEL,
+          [this]() { OnShowResourceLabelManager(); }, nullptr,
+          [this]() { return HasActiveRom(); });
 }
 
 void MenuOrchestrator::AddHackWorkflowMenuItems() {
@@ -741,6 +820,7 @@ void MenuOrchestrator::AddHackWorkflowMenuItems() {
     const size_t session_id = session_coordinator_.GetActiveSessionId();
     const auto categories = window_manager_->GetAllCategories(session_id);
     for (const auto& category : categories) {
+      const bool rom_required = IsCategoryRomRequiredForMenu(category);
       for (const auto& descriptor :
            window_manager_->GetWindowsInCategory(session_id, category)) {
         if (descriptor.workflow_group.empty()) {
@@ -756,14 +836,19 @@ void MenuOrchestrator::AddHackWorkflowMenuItems() {
             descriptor.workflow_description.empty()
                 ? absl::StrFormat("Open %s", descriptor.display_name)
                 : descriptor.workflow_description;
-        item.shortcut = descriptor.shortcut_hint;
+        item.shortcut =
+            GetShortcutForPanel(descriptor.card_id, descriptor.shortcut_hint);
         item.priority = descriptor.workflow_priority;
         item.callback = [this, session_id, panel_id = descriptor.card_id]() {
           if (window_manager_) {
             window_manager_->OpenWindow(session_id, panel_id);
           }
         };
-        item.enabled = descriptor.enabled_condition;
+        auto inner_enabled = descriptor.enabled_condition;
+        item.enabled = [this, rom_required, inner_enabled]() {
+          return (!rom_required || HasActiveRom()) &&
+                 (!inner_enabled || inner_enabled());
+        };
         const std::string group = item.group.empty() ? "General" : item.group;
         grouped_items[group].push_back(std::move(item));
       }
@@ -771,8 +856,10 @@ void MenuOrchestrator::AddHackWorkflowMenuItems() {
   }
 
   for (const auto& action : ContentRegistry::WorkflowActions::GetAll()) {
-    const std::string group = action.group.empty() ? "General" : action.group;
-    grouped_items[group].push_back(action);
+    WorkflowItem item = action;
+    item.shortcut = FormatShortcutHint(action.shortcut);
+    const std::string group = item.group.empty() ? "General" : item.group;
+    grouped_items[group].push_back(std::move(item));
   }
 
   if (grouped_items.empty()) {
@@ -791,9 +878,8 @@ void MenuOrchestrator::AddHackWorkflowMenuItems() {
     menu_builder_.BeginSubMenu(group.c_str(), ICON_MD_WORKSPACE_PREMIUM);
     for (const auto& item : items) {
       MenuBuilder::EnabledCheck enabled = item.enabled;
-      menu_builder_.Item(
-          item.label.c_str(), item.callback,
-          item.shortcut.empty() ? nullptr : item.shortcut.c_str(), enabled);
+      menu_builder_.Item(item.label.c_str(), item.callback,
+                         ShortcutOrNull(item.shortcut), enabled);
     }
     menu_builder_.EndMenu();
   }
@@ -835,8 +921,12 @@ void MenuOrchestrator::AddRomAnalysisMenuItems() {
           "Upgrade ROM (Overworld Editor)...", ICON_MD_UPGRADE,
           [this]() { OnOpenOverworldForUpgrade(); }, nullptr,
           [this]() { return HasActiveRom(); })
-      .Item("Toggle Custom Loading", ICON_MD_SETTINGS,
-            [this]() { OnToggleCustomLoading(); })
+      .Item(
+          "Toggle Custom Loading", ICON_MD_SETTINGS,
+          [this]() { OnToggleCustomLoading(); }, nullptr, nullptr,
+          []() {
+            return core::FeatureFlags::get().overworld.kLoadCustomOverworld;
+          })
       .EndMenu();
 }
 
@@ -847,7 +937,11 @@ void MenuOrchestrator::AddAsarIntegrationMenuItems() {
             [this]() { popup_manager_.Show(PopupID::kAsarIntegration); })
       .Item(
           "Toggle ASM Patch", ICON_MD_CODE, [this]() { OnToggleAsarPatch(); },
-          nullptr, [this]() { return HasActiveRom(); })
+          nullptr, [this]() { return HasActiveRom(); },
+          []() {
+            return core::FeatureFlags::get()
+                .overworld.kApplyZSCustomOverworldASM;
+          })
       .EndMenu();
 }
 
@@ -864,7 +958,7 @@ void MenuOrchestrator::AddDevelopmentMenuItems() {
       .Item(
           "Edit Project File...", ICON_MD_DESCRIPTION,
           [this]() { OnShowProjectFileEditor(); }, nullptr,
-          [this]() { return HasProjectFile(); })
+          [this]() { return CanSaveProject(); })
       .Item("Performance Dashboard", ICON_MD_SPEED,
             [this]() { OnShowPerformanceDashboard(); })
       .EndMenu();
@@ -881,7 +975,7 @@ void MenuOrchestrator::AddTestingMenuItems() {
       .Item(
           "Test Dashboard", ICON_MD_DASHBOARD,
           [this]() { OnShowTestDashboard(); },
-          GetShortcutForAction("Test Dashboard").c_str());
+          ShortcutOrNull(GetShortcutForAction("Test Dashboard")));
 #else
   menu_builder_.DisabledItem(
       "Testing support disabled (YAZE_ENABLE_TESTING=OFF)", ICON_MD_INFO);
@@ -951,17 +1045,20 @@ void MenuOrchestrator::AddLayoutSubmenu() {
     ImGui::Separator();
 
     if (ImGui::MenuItem(absl::StrFormat("%s Save Layout", ICON_MD_SAVE).c_str(),
-                        ShortcutOrNull(GetShortcutForAction("Save Layout")))) {
+                        ShortcutOrNull(GetShortcutForAction("Save Layout")),
+                        false, editor_manager_ != nullptr)) {
       OnSaveWorkspaceLayout();
     }
     if (ImGui::MenuItem(
             absl::StrFormat("%s Load Layout", ICON_MD_FOLDER_OPEN).c_str(),
-            ShortcutOrNull(GetShortcutForAction("Load Layout")))) {
+            ShortcutOrNull(GetShortcutForAction("Load Layout")), false,
+            editor_manager_ != nullptr)) {
       OnLoadWorkspaceLayout();
     }
     if (ImGui::MenuItem(
             absl::StrFormat("%s Reset Layout", ICON_MD_RESET_TV).c_str(),
-            ShortcutOrNull(GetShortcutForAction("Reset Layout")))) {
+            ShortcutOrNull(GetShortcutForAction("Reset Layout")), false,
+            editor_manager_ != nullptr)) {
       OnResetWorkspaceLayout();
     }
     if (ImGui::MenuItem(
@@ -1120,7 +1217,8 @@ void MenuOrchestrator::AddLayoutSubmenu() {
       }
       ImGui::Separator();
       if (ImGui::MenuItem(
-              absl::StrFormat("%s Manage Presets...", ICON_MD_TUNE).c_str())) {
+              absl::StrFormat("%s Manage Presets...", ICON_MD_TUNE).c_str(),
+              nullptr, false, editor_manager_ != nullptr)) {
         OnShowLayoutPresets();
       }
       ImGui::EndMenu();
@@ -1218,13 +1316,19 @@ void MenuOrchestrator::AddSidebarSubmenu() {
 
   // Per-category toggles (pin/hide) for all categories. Keeps the menu
   // discoverable even for users who haven't right-clicked the rail.
+  std::vector<std::string> customizable_categories;
+  customizable_categories.reserve(categories.size());
+  for (const auto& cat : categories) {
+    if (cat != WorkspaceWindowManager::kDashboardCategory) {
+      customizable_categories.push_back(cat);
+    }
+  }
+
   if (ImGui::BeginMenu(absl::StrFormat("%s Customize", ICON_MD_TUNE).c_str())) {
-    if (categories.empty()) {
+    if (customizable_categories.empty()) {
       ImGui::TextDisabled("No categories available");
     } else {
-      for (const auto& cat : categories) {
-        if (cat == WorkspaceWindowManager::kDashboardCategory)
-          continue;
+      for (const auto& cat : customizable_categories) {
         gui::IdScope cat_id(cat.c_str());
         const bool pinned = prefs.sidebar_pinned.count(cat) > 0;
         const bool hidden = prefs.sidebar_hidden.count(cat) > 0;
@@ -1277,7 +1381,8 @@ void MenuOrchestrator::AddHelpMenuItems() {
               window_manager_->TriggerShowShortcuts();
             }
           },
-          GetShortcutForAction("Keyboard Shortcuts").c_str())
+          ShortcutOrNull(GetShortcutForAction("Keyboard Shortcuts")),
+          [this]() { return window_manager_ != nullptr; })
       .Item("Build Instructions", ICON_MD_BUILD,
             [this]() { OnShowBuildInstructions(); })
       .Item("CLI Usage", ICON_MD_TERMINAL, [this]() { OnShowCLIUsage(); })
@@ -1293,12 +1398,15 @@ void MenuOrchestrator::AddHelpMenuItems() {
       .Separator()
       .Item(
           "About", ICON_MD_INFO, [this]() { OnShowAbout(); },
-          GetShortcutForAction("Show About").c_str());
+          ShortcutOrNull(GetShortcutForAction("Show About")));
 
   menu_builder_.Separator();
   menu_builder_.BeginSubMenu("Language", ICON_MD_LANGUAGE);
-  for (const std::string& locale :
-       i18n::LanguageManager::Get().GetAvailableLocales()) {
+  const auto locales = i18n::LanguageManager::Get().GetAvailableLocales();
+  if (locales.empty()) {
+    menu_builder_.DisabledItem("No languages available");
+  }
+  for (const std::string& locale : locales) {
     menu_builder_.Item(
         locale.c_str(), nullptr,
         [locale]() { i18n::LanguageManager::Get().SetLanguage(locale); },
@@ -1934,7 +2042,7 @@ void MenuOrchestrator::OnShowImGuiMetrics() {
 void MenuOrchestrator::OnShowMemoryEditor() {
   if (editor_manager_) {
     editor_manager_->window_manager().OpenWindow(
-        editor_manager_->GetCurrentSessionId(), "Memory Editor");
+        editor_manager_->GetCurrentSessionId(), "memory.hex_editor");
   }
 }
 
@@ -2134,6 +2242,11 @@ std::string MenuOrchestrator::GetCurrentEditorName() const {
 std::string MenuOrchestrator::GetShortcutForAction(
     const std::string& action) const {
   return ShortcutLabelForAction(shortcut_manager_, action);
+}
+
+std::string MenuOrchestrator::GetShortcutForPanel(
+    const std::string& card_id, const std::string& fallback_hint) const {
+  return ShortcutLabelForPanel(shortcut_manager_, card_id, fallback_hint);
 }
 
 // ============================================================================

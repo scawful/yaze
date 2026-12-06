@@ -42,6 +42,7 @@ class FakeHost : public NativeMenuHost {
   editor::ShortcutManager* shortcut_manager() override { return shortcuts_; }
   bool HasLoadedRom() const override { return rom_loaded; }
   bool HasActiveProject() const override { return has_project; }
+  bool CanCheckForUpdates() const override { return can_check_for_updates; }
   bool CanUpdateAndRelaunch() const override { return can_update_and_relaunch; }
   bool HasCurrentEditor() const override { return has_editor; }
   bool CanUndo() const override { return has_editor; }
@@ -77,6 +78,7 @@ class FakeHost : public NativeMenuHost {
 
   bool rom_loaded = false;
   bool has_project = false;
+  bool can_check_for_updates = true;
   bool can_update_and_relaunch = false;
   bool has_editor = false;
   bool text_input = false;
@@ -521,11 +523,16 @@ TEST_F(NativeMenuBridgeTest, ReloadAndUpdateActionsDispatchToHost) {
   host.can_update_and_relaunch = true;
 
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kReloadProjectRom));
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kCheckForUpdates));
+  EXPECT_TRUE(PerformAction(host, MenuAction::kCheckForUpdates));
   EXPECT_TRUE(PerformAction(host, MenuAction::kReloadProjectRom));
   EXPECT_TRUE(PerformAction(host, MenuAction::kUpdateAndRelaunch));
   EXPECT_EQ(host.host_actions,
-            (std::vector<MenuAction>{MenuAction::kReloadProjectRom,
+            (std::vector<MenuAction>{MenuAction::kCheckForUpdates,
+                                     MenuAction::kReloadProjectRom,
                                      MenuAction::kUpdateAndRelaunch}));
+  host.can_check_for_updates = false;
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kCheckForUpdates));
 }
 
 TEST_F(NativeMenuBridgeTest, DetachedCloseChordBelongsToAppKit) {

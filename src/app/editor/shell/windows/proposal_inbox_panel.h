@@ -66,6 +66,9 @@ class ProposalInboxPanel : public WindowContent {
   int pending_count() const { return pending_count_; }
   bool board_connected() const { return board_.has_value(); }
   void Draw(bool* open) override;
+  // Compact triage UI for the right sidebar drawer. Invokes
+  // on_open_full_inbox when the user wants the full Proposal Inbox window.
+  void DrawCompactDrawer(const std::function<void()>& on_open_full_inbox);
 
  private:
   friend struct ProposalInboxPanelTestPeer;
@@ -149,6 +152,7 @@ class ProposalInboxPanel : public WindowContent {
   bool reveal_selection_ = false;
   bool waiting_for_dock_ = false;
   bool refresh_requested_ = false;
+  bool compact_waiting_only_ = true;
 };
 
 }  // namespace yaze::editor

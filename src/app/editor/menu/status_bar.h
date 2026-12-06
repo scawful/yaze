@@ -49,6 +49,7 @@ struct RootWorkspaceSwitcherConfig {
   int proposal_inbox_count = -1;
   bool proposal_workbench_available = false;
   bool proposal_workbench_open = false;
+  bool has_project = false;
 
   std::function<void(const std::string& category)> on_select_category;
   std::function<void(bool workbench_mode)> on_set_dungeon_workflow_mode;
@@ -60,6 +61,10 @@ struct RootWorkspaceSwitcherConfig {
   std::function<void()> on_open_window_browser;
   std::function<void()> on_open_project_dashboard;
   std::function<void()> on_open_rom_library;
+  std::function<void()> on_build_project;
+  std::function<void()> on_run_project;
+  std::function<void()> on_open_session_switcher;
+  std::function<void()> on_open_command_palette;
 };
 
 /**

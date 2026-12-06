@@ -62,6 +62,41 @@ struct MenuBarLayoutPlan {
   float max_menu_bar_x = 0.0f;
 };
 
+struct DockspaceBoundsInput {
+  ImVec2 viewport_work_pos = ImVec2(0.0f, 0.0f);
+  ImVec2 viewport_work_size = ImVec2(0.0f, 0.0f);
+  ChromeLayoutMetrics chrome;
+  float top_inset = 0.0f;
+  float bottom_inset = 0.0f;
+};
+
+struct DockspaceBounds {
+  ImVec2 pos = ImVec2(0.0f, 0.0f);
+  ImVec2 size = ImVec2(0.0f, 0.0f);
+};
+
+struct FloatingWindowWorkArea {
+  ImVec2 pos = ImVec2(0.0f, 0.0f);
+  ImVec2 size = ImVec2(0.0f, 0.0f);
+};
+
+struct FloatingWindowBoundsInput {
+  ImVec2 pos = ImVec2(0.0f, 0.0f);
+  ImVec2 size = ImVec2(0.0f, 0.0f);
+  std::vector<FloatingWindowWorkArea> work_areas;
+  FloatingWindowWorkArea fallback_work_area;
+  float min_visible_width = 96.0f;
+  float min_visible_height = 48.0f;
+  bool clamp_entire_window = false;
+};
+
+struct FloatingWindowBoundsResult {
+  ImVec2 pos = ImVec2(0.0f, 0.0f);
+  ImVec2 size = ImVec2(0.0f, 0.0f);
+  bool pos_changed = false;
+  bool size_changed = false;
+};
+
 struct ConstrainedModalSize {
   ImVec2 initial_size = ImVec2(0.0f, 0.0f);
   ImVec2 min_size = ImVec2(0.0f, 0.0f);
@@ -77,6 +112,12 @@ class ChromeLayoutSolver {
 
   static ChromeLayoutMetrics SolveWorkspaceChrome(
       const ChromeLayoutInput& input);
+
+  static DockspaceBounds ResolveDockspaceBounds(
+      const DockspaceBoundsInput& input);
+
+  static FloatingWindowBoundsResult ClampFloatingWindowToWorkAreas(
+      const FloatingWindowBoundsInput& input);
 
   static RightDrawerBounds ResolveRightDrawerBounds(
       const RightDrawerBoundsInput& input);

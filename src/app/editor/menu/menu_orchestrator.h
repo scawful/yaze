@@ -267,6 +267,11 @@ class MenuOrchestrator {
   // or "" when the action is unbound, so a menu never shows a key that does
   // not fire.
   std::string GetShortcutForAction(const std::string& action) const;
+
+  // Resolves a panel's live "view.toggle.<card_id>" binding if registered,
+  // or formats `fallback_hint` using the active platform's conventions.
+  std::string GetShortcutForPanel(const std::string& card_id,
+                                  const std::string& fallback_hint) const;
 };
 
 }  // namespace editor

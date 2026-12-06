@@ -11,6 +11,7 @@ namespace editor {
 
 class WorkspaceWindowManager;
 class UserSettings;
+class ShortcutManager;
 struct WindowDescriptor;
 
 class WindowSidebar {
@@ -24,6 +25,11 @@ class WindowSidebar {
           context_provider = {});
 
   void SetUserSettings(UserSettings* settings) { user_settings_ = settings; }
+  void SetShortcutManager(const ShortcutManager* manager) {
+    shortcut_manager_ = manager;
+  }
+
+  static std::string FormatShortcutHint(const std::string& hint);
 
   static bool MatchesWindowSearch(const std::string& query,
                                   const std::string& display_name,
@@ -64,6 +70,7 @@ class WindowSidebar {
   std::function<float()> get_bottom_reserved_height_;
   std::function<EditorContextSnapshot(const std::string&)> context_provider_;
   UserSettings* user_settings_ = nullptr;
+  const ShortcutManager* shortcut_manager_ = nullptr;
   char sidebar_search_[256] = {};
   std::string context_details_category_;
 };

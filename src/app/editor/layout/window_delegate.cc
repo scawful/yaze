@@ -1,15 +1,74 @@
 #include "app/editor/layout/window_delegate.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "util/platform_paths.h"
 
 namespace yaze {
 namespace editor {
+
+namespace {
+
+ImGuiWindow* FindDelegateWindow(const std::string& window_id) {
+  if (!ImGui::GetCurrentContext() || window_id.empty()) {
+    return nullptr;
+  }
+  return ImGui::FindWindowByName(window_id.c_str());
+}
+
+FloatingWindowBoundsResult ClampWindowRectToMonitors(const ImVec2& pos,
+                                                     const ImVec2& size) {
+  FloatingWindowBoundsInput input;
+  input.pos = pos;
+  input.size = size;
+  const ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (!ctx) {
+    return ChromeLayoutSolver::ClampFloatingWindowToWorkAreas(input);
+  }
+  const ImGuiViewport* main_vp = ImGui::GetMainViewport();
+  if (main_vp) {
+    input.fallback_work_area = {main_vp->WorkPos, main_vp->WorkSize};
+  }
+  const bool viewports_enabled =
+      (ctx->IO.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+  input.clamp_entire_window = !viewports_enabled;
+  if (viewports_enabled) {
+    const ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    input.work_areas.reserve(static_cast<size_t>(platform_io.Monitors.Size));
+    for (int i = 0; i < platform_io.Monitors.Size; ++i) {
+      const ImGuiPlatformMonitor& monitor = platform_io.Monitors[i];
+      if (monitor.WorkSize.x > 1.0f && monitor.WorkSize.y > 1.0f) {
+        input.work_areas.push_back({monitor.WorkPos, monitor.WorkSize});
+      }
+    }
+  }
+  return ChromeLayoutSolver::ClampFloatingWindowToWorkAreas(input);
+}
+
+void ClampLiveFloatingWindow(ImGuiWindow* window) {
+  if (!window || window->DockIsActive || window->DockId != 0 ||
+      window->DockNode != nullptr) {
+    return;
+  }
+  const ImVec2 size = window->Collapsed ? window->Size : window->SizeFull;
+  const FloatingWindowBoundsResult clamped =
+      ClampWindowRectToMonitors(window->Pos, size);
+  if (!window->Collapsed && clamped.size_changed) {
+    ImGui::SetWindowSize(window, clamped.size, ImGuiCond_Always);
+  }
+  if (clamped.pos_changed) {
+    ImGui::SetWindowPos(window, clamped.pos, ImGuiCond_Always);
+  }
+}
+
+}  // namespace
 
 void WindowDelegate::ShowAllWindows() {
   // This is a placeholder - actual implementation would need to track
@@ -47,54 +106,104 @@ void WindowDelegate::ToggleWindow(const std::string& window_id) {
 }
 
 bool WindowDelegate::IsWindowVisible(const std::string& window_id) const {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    return !window->Hidden && window->WasActive;
+  }
   if (!IsWindowRegistered(window_id)) {
     return false;
   }
-  // Actual implementation would check window visibility flag
-  return true;  // Placeholder
+  return true;
 }
 
 void WindowDelegate::FocusWindow(const std::string& window_id) {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    ClampLiveFloatingWindow(window);
+    ImGui::FocusWindow(window);
+    return;
+  }
   if (IsWindowRegistered(window_id)) {
     printf("[WindowDelegate] FocusWindow: %s\n", window_id.c_str());
-    // Actual implementation would bring window to front and focus it
   }
 }
 
 void WindowDelegate::MaximizeWindow(const std::string& window_id) {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    if (window->DockId == 0 && !window->DockIsActive) {
+      const ImGuiViewport* target_vp =
+          window->Viewport ? window->Viewport : ImGui::GetMainViewport();
+      if (target_vp && target_vp->WorkSize.x > 1.0f &&
+          target_vp->WorkSize.y > 1.0f) {
+        const FloatingWindowBoundsResult clamped =
+            ClampWindowRectToMonitors(target_vp->WorkPos, target_vp->WorkSize);
+        ImGui::SetWindowSize(window, clamped.size, ImGuiCond_Always);
+        ImGui::SetWindowPos(window, clamped.pos, ImGuiCond_Always);
+      }
+    }
+    return;
+  }
   if (IsWindowRegistered(window_id)) {
     printf("[WindowDelegate] MaximizeWindow: %s\n", window_id.c_str());
-    // Actual implementation would maximize the window
   }
 }
 
 void WindowDelegate::RestoreWindow(const std::string& window_id) {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    ClampLiveFloatingWindow(window);
+    return;
+  }
   if (IsWindowRegistered(window_id)) {
     printf("[WindowDelegate] RestoreWindow: %s\n", window_id.c_str());
-    // Actual implementation would restore the window from maximized state
   }
 }
 
 void WindowDelegate::CenterWindow(const std::string& window_id) {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    const ImGuiViewport* target_vp =
+        window->Viewport ? window->Viewport : ImGui::GetMainViewport();
+    if (target_vp && target_vp->WorkSize.x > 1.0f &&
+        target_vp->WorkSize.y > 1.0f) {
+      const ImVec2 win_size =
+          window->Collapsed ? window->Size : window->SizeFull;
+      const ImVec2 centered_pos(
+          target_vp->WorkPos.x + (target_vp->WorkSize.x - win_size.x) * 0.5f,
+          target_vp->WorkPos.y + (target_vp->WorkSize.y - win_size.y) * 0.5f);
+      const FloatingWindowBoundsResult clamped =
+          ClampWindowRectToMonitors(centered_pos, win_size);
+      if (!window->Collapsed && clamped.size_changed) {
+        ImGui::SetWindowSize(window, clamped.size, ImGuiCond_Always);
+      }
+      ImGui::SetWindowPos(window, clamped.pos, ImGuiCond_Always);
+    }
+    return;
+  }
   if (IsWindowRegistered(window_id)) {
     printf("[WindowDelegate] CenterWindow: %s\n", window_id.c_str());
-    // Actual implementation would center the window on screen
   }
 }
 
 void WindowDelegate::DockWindow(const std::string& window_id,
                                 ImGuiDir dock_direction) {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    ClampLiveFloatingWindow(window);
+    ImGui::FocusWindow(window);
+    return;
+  }
   if (IsWindowRegistered(window_id)) {
     printf("[WindowDelegate] DockWindow: %s to direction %d\n",
            window_id.c_str(), static_cast<int>(dock_direction));
-    // Actual implementation would dock the window
   }
 }
 
 void WindowDelegate::UndockWindow(const std::string& window_id) {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    if (window->DockId != 0 || window->DockIsActive) {
+      ImGui::SetWindowDock(window, 0, ImGuiCond_Always);
+    }
+    ClampLiveFloatingWindow(window);
+    return;
+  }
   if (IsWindowRegistered(window_id)) {
     printf("[WindowDelegate] UndockWindow: %s\n", window_id.c_str());
-    // Actual implementation would undock the window
   }
 }
 
@@ -219,30 +328,46 @@ std::vector<std::string> WindowDelegate::GetAvailableLayouts() const {
 
 std::vector<std::string> WindowDelegate::GetVisibleWindows() const {
   std::vector<std::string> visible;
-  // TODO: Implement actual visibility checking
+  visible.reserve(registered_windows_.size());
+  for (const auto& [window_id, info] : registered_windows_) {
+    (void)info;
+    if (IsWindowVisible(window_id)) {
+      visible.push_back(window_id);
+    }
+  }
   return visible;
 }
 
 std::vector<std::string> WindowDelegate::GetHiddenWindows() const {
   std::vector<std::string> hidden;
-  // TODO: Implement actual visibility checking
+  hidden.reserve(registered_windows_.size());
+  for (const auto& [window_id, info] : registered_windows_) {
+    (void)info;
+    if (!IsWindowVisible(window_id)) {
+      hidden.push_back(window_id);
+    }
+  }
   return hidden;
 }
 
 ImVec2 WindowDelegate::GetWindowSize(const std::string& window_id) const {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    return window->Collapsed ? window->Size : window->SizeFull;
+  }
   if (!IsWindowRegistered(window_id)) {
     return ImVec2(0, 0);
   }
-  // TODO: Implement actual size retrieval
-  return ImVec2(400, 300);  // Placeholder
+  return ImVec2(400, 300);
 }
 
 ImVec2 WindowDelegate::GetWindowPosition(const std::string& window_id) const {
+  if (ImGuiWindow* window = FindDelegateWindow(window_id)) {
+    return window->Pos;
+  }
   if (!IsWindowRegistered(window_id)) {
     return ImVec2(0, 0);
   }
-  // TODO: Implement actual position retrieval
-  return ImVec2(100, 100);  // Placeholder
+  return ImVec2(100, 100);
 }
 
 void WindowDelegate::ShowWindowsInCategory(const std::string& category) {

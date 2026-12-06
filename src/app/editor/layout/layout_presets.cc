@@ -29,6 +29,7 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
           {Panels::kOverworldAreaGraphics, DockPosition::Right},
           {Panels::kOverworldTile16Editor, DockPosition::Right},
           {Panels::kOverworldTile8Selector, DockPosition::Left},
+          {Panels::kOverworldMapProperties, DockPosition::Right},
           {Panels::kOverworldGfxGroups, DockPosition::Right},
           {Panels::kOverworldUsageStats, DockPosition::Right},
           {Panels::kOverworldItemList, DockPosition::Right},
@@ -154,14 +155,15 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
     case EditorType::kSprite:
       preset.name = "Sprite Default";
       preset.description = "Sprite browser with editor";
+      preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kSpriteVanillaEditor,
       };
       preset.panel_positions = {
           {Panels::kSpriteVanillaEditor, DockPosition::Center},
           {Panels::kSpriteCustomEditor, DockPosition::Center},
-          {Panels::kSpriteCatalog, DockPosition::Center},
-          {Panels::kSpriteDirectory, DockPosition::Center},
+          {Panels::kSpriteCatalog, DockPosition::Right},
+          {Panels::kSpriteDirectory, DockPosition::Right},
       };
       preset.optional_panels = {
           Panels::kSpriteCustomEditor,
@@ -769,9 +771,9 @@ PanelLayoutPreset LayoutPresets::GetDesktopStudioPreset() {
       {Panels::kPaletteQuickAccess, DockPosition::Right},
       // Sprite
       {Panels::kSpriteVanillaEditor, DockPosition::Center},
-      {Panels::kSpriteCatalog, DockPosition::Center},
+      {Panels::kSpriteCatalog, DockPosition::RightTop},
       {Panels::kSpriteCustomEditor, DockPosition::Center},
-      {Panels::kSpriteDirectory, DockPosition::Center},
+      {Panels::kSpriteDirectory, DockPosition::RightBottom},
       // Screen
       {Panels::kScreenDungeonMaps, DockPosition::Center},
       // Music

@@ -1,7 +1,6 @@
 #include "app/editor/menu/activity_bar.h"
 
 #include "app/editor/layout/chrome_layout_solver.h"
-#include "app/editor/layout/layout_coordinator.h"
 #include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui_internal.h"
 #include "util/i18n/tr.h"
@@ -18,14 +17,18 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/editor.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/menu/activity_bar_actions_registry.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/session/user_settings.h"
+#include "app/editor/system/shortcut_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
@@ -44,6 +47,77 @@ void PersistSettings(UserSettings* settings) {
   if (!settings)
     return;
   (void)settings->Save();
+}
+
+std::string ResolveShortcutHint(const ShortcutManager* shortcut_manager,
+                                const std::string& action,
+                                const std::string& fallback) {
+  if (shortcut_manager != nullptr && !action.empty()) {
+    const std::string display = shortcut_manager->GetDisplayString(action);
+    if (!display.empty()) {
+      return display;
+    }
+  }
+  return fallback;
+}
+
+std::string ResolveCategoryShortcutHint(const ShortcutManager* shortcut_manager,
+                                        const std::string& category) {
+  if (category == "Agent") {
+    return ResolveShortcutHint(shortcut_manager, "Agent Editor",
+                               gui::FormatCtrlShiftShortcut(ImGuiKey_A));
+  }
+
+  struct CategoryKey {
+    EditorType type;
+    ImGuiKey key;
+  };
+  static constexpr CategoryKey kEditorCategoryKeys[] = {
+      {EditorType::kOverworld, ImGuiKey_1},
+      {EditorType::kDungeon, ImGuiKey_2},
+      {EditorType::kGraphics, ImGuiKey_3},
+      {EditorType::kSprite, ImGuiKey_4},
+      {EditorType::kMessage, ImGuiKey_5},
+      {EditorType::kMusic, ImGuiKey_6},
+      {EditorType::kPalette, ImGuiKey_7},
+      {EditorType::kScreen, ImGuiKey_8},
+      {EditorType::kAssembly, ImGuiKey_9},
+      {EditorType::kSettings, ImGuiKey_Comma},
+  };
+  const EditorType type = EditorRegistry::GetEditorTypeFromCategory(category);
+  for (const auto& entry : kEditorCategoryKeys) {
+    if (entry.type == type) {
+      const std::string action =
+          absl::StrFormat("switch.%d", static_cast<int>(entry.type));
+      return ResolveShortcutHint(shortcut_manager, action,
+                                 gui::FormatCtrlShortcut(entry.key));
+    }
+  }
+  return {};
+}
+
+std::string ResolveMoreActionShortcut(const ShortcutManager* shortcut_manager,
+                                      const MoreAction& action) {
+  if (!action.shortcut.empty()) {
+    return WindowSidebar::FormatShortcutHint(action.shortcut);
+  }
+  if (shortcut_manager == nullptr) {
+    return {};
+  }
+  if (action.id == "command_palette") {
+    return shortcut_manager->GetDisplayString("Command Palette");
+  }
+  if (action.id == "keyboard_shortcuts") {
+    return shortcut_manager->GetDisplayString("Keyboard Shortcuts");
+  }
+  if (action.id == "open_rom_project") {
+    return shortcut_manager->GetDisplayString("Open");
+  }
+  if (action.id == "settings") {
+    return shortcut_manager->GetDisplayString(
+        absl::StrFormat("switch.%d", static_cast<int>(EditorType::kSettings)));
+  }
+  return {};
 }
 }  // namespace
 
@@ -67,6 +141,14 @@ ActivityBar::~ActivityBar() = default;
 
 bool ActivityBar::IsCategoryRomRequired(const std::string& category) {
   return StatusBar::IsCategoryRomRequired(category);
+}
+
+float ActivityBar::GetScaledBarWidth() {
+  const ImVec2 icon_size = gui::IconSize::ActivityBar();
+  // Round up to whole pixels so ImGui window sizing never truncates below
+  // icon_size.x (e.g., 43.2px -> 43px at 0.9x).
+  return std::ceil(
+      std::max(gui::ScaledPx(gui::UIConfig::kActivityBarWidth), icon_size.x));
 }
 
 float ActivityBar::GetBottomReservedHeight() const {
@@ -163,84 +245,272 @@ void ActivityBar::Render(
           : 13.0f;
   const gui::ViewportLayoutState viewport_state =
       gui::ResolveActiveViewportLayoutState(viewport_size, font_size);
+  const float scaled_bar_width = GetScaledBarWidth();
   const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
-      ChromeLayoutInput{.viewport = viewport_state});
+      ChromeLayoutInput{.viewport = viewport_state,
+                        .activity_bar_width = scaled_bar_width});
 
   // Dashboard suppresses the panel without changing the expanded preference.
   const bool dashboard_active =
       (active_category == WorkspaceWindowManager::kDashboardCategory);
-  if (chrome.show_activity_bar) {
-    DrawActivityBarStrip(
-        session_id, active_category, all_categories, active_editor_categories,
-        has_rom, std::move(is_rom_dirty), std::move(pending_dungeon_rooms));
-  }
-
+  bool panel_suppressed_by_drawer = false;
   if (window_manager_.IsSidebarExpanded() && !dashboard_active) {
     const float viewport_width = viewport_size.x;
     const auto* drawer = ImGui::FindWindowByName("##RightPanel");
-    if (drawer && drawer->Active &&
-        LayoutCoordinator::ResolveWorkspaceChromeBudget(
-            viewport_width, chrome.effective_activity_bar_width,
-            window_manager_.GetActiveSidePanelWidth(viewport_width),
-            drawer->SizeFull.x)
-            .side_panels_overlay) {
-      return;  // The open drawer has the single compact overlay.
+    if (drawer && drawer->Active) {
+      ChromeLayoutInput overlap_input;
+      overlap_input.viewport = viewport_state;
+      overlap_input.activity_bar_width = chrome.effective_activity_bar_width;
+      overlap_input.left_panel_width =
+          window_manager_.GetActiveSidePanelWidth(viewport_width);
+      overlap_input.right_drawer_width = drawer->SizeFull.x;
+      overlap_input.right_drawer_budget_width = drawer->SizeFull.x;
+      panel_suppressed_by_drawer =
+          ChromeLayoutSolver::SolveWorkspaceChrome(overlap_input)
+              .side_panels_overlay;
     }
+  }
+
+  if (chrome.show_activity_bar) {
+    DrawActivityBarStrip(
+        session_id, active_category, all_categories, active_editor_categories,
+        has_rom, std::move(is_rom_dirty), std::move(pending_dungeon_rooms),
+        panel_suppressed_by_drawer);
+  }
+
+  if (window_manager_.IsSidebarExpanded() && !dashboard_active &&
+      !panel_suppressed_by_drawer) {
     DrawSidePanel(session_id, active_category, has_rom);
   }
 }
 
-void ActivityBar::DrawCategoryContextMenu(const std::string& category) {
-  if (!user_settings_)
-    return;
-
+void ActivityBar::DrawCategoryContextMenu(const std::string& category,
+                                          size_t session_id,
+                                          const std::string& active_category,
+                                          bool rom_loaded) {
   // ImGui generates a stable popup id from the last item by default, but we
   // pass an explicit id so the popup survives ImGui::PushID changes.
   std::string popup_id = absl::StrFormat("##SidebarCtx_%s", category);
   if (!ImGui::BeginPopupContextItem(popup_id.c_str()))
     return;
 
-  auto& prefs = user_settings_->prefs();
-  const bool is_pinned = prefs.sidebar_pinned.count(category) > 0;
-  const bool is_hidden = prefs.sidebar_hidden.count(category) > 0;
+  const std::string icon = WorkspaceWindowManager::GetCategoryIcon(category);
+  const std::string header =
+      icon.empty() ? category
+                   : absl::StrFormat("%s %s", icon.c_str(), category.c_str());
+  gui::ColoredText(header.c_str(), gui::GetPrimaryVec4());
+  ImGui::Separator();
+
+  const bool is_active = (category == active_category);
+  const bool category_enabled = rom_loaded || !IsCategoryRomRequired(category);
+  const bool sidebar_expanded = window_manager_.IsSidebarExpanded();
+  const bool has_category_windows =
+      !window_manager_.GetWindowsInCategory(session_id, category).empty();
 
   std::vector<gui::MenuItemSpec> items;
-  items.emplace_back(is_pinned ? "Unpin from Top" : "Pin to Top",
-                     ICON_MD_PUSH_PIN, [&prefs, &category, is_pinned, this]() {
-                       if (is_pinned) {
-                         prefs.sidebar_pinned.erase(category);
-                       } else {
-                         prefs.sidebar_pinned.insert(category);
-                       }
-                       PersistSettings(user_settings_);
-                     });
-  items.emplace_back(is_hidden ? "Show on Sidebar" : "Hide from Sidebar",
-                     is_hidden ? ICON_MD_VISIBILITY : ICON_MD_VISIBILITY_OFF,
-                     [&prefs, &category, is_hidden, this]() {
-                       if (is_hidden) {
-                         prefs.sidebar_hidden.erase(category);
-                       } else {
-                         prefs.sidebar_hidden.insert(category);
-                       }
-                       PersistSettings(user_settings_);
+
+  if (!is_active) {
+    gui::MenuItemSpec switch_item(
+        absl::StrFormat("Switch to %s", category.c_str()), ICON_MD_SWAP_HORIZ,
+        [this, category]() {
+          window_manager_.SetActiveCategory(category);
+          window_manager_.TriggerCategorySelected(category);
+        });
+    switch_item.enabled_condition = [category_enabled]() {
+      return category_enabled;
+    };
+    if (!category_enabled) {
+      switch_item.tooltip = "Open ROM required";
+      switch_item.color = gui::GetWarningVec4();
+    }
+    items.push_back(std::move(switch_item));
+  }
+
+  {
+    gui::MenuItemSpec show_all(
+        absl::StrFormat("Show All Windows in %s", category.c_str()),
+        ICON_MD_VISIBILITY, [this, session_id, category]() {
+          window_manager_.ShowAllWindowsInCategory(session_id, category);
+        });
+    show_all.enabled_condition = [has_category_windows]() {
+      return has_category_windows;
+    };
+    items.push_back(std::move(show_all));
+
+    gui::MenuItemSpec hide_all(
+        absl::StrFormat("Hide All Windows in %s", category.c_str()),
+        ICON_MD_VISIBILITY_OFF, [this, session_id, category]() {
+          window_manager_.HideAllWindowsInCategory(session_id, category);
+        });
+    hide_all.enabled_condition = [has_category_windows]() {
+      return has_category_windows;
+    };
+    hide_all.separator_after = true;
+    items.push_back(std::move(hide_all));
+  }
+
+  items.emplace_back(sidebar_expanded ? "Collapse Sidebar" : "Expand Sidebar",
+                     sidebar_expanded ? ICON_MD_CHEVRON_LEFT
+                                      : ICON_MD_CHEVRON_RIGHT,
+                     [this, sidebar_expanded]() {
+                       window_manager_.SetSidebarExpanded(!sidebar_expanded);
                      });
   items.back().separator_after = true;
-  items.emplace_back(tr("Reset Sidebar Order"), ICON_MD_RESTORE,
-                     [&prefs, this]() {
-                       prefs.sidebar_order.clear();
-                       PersistSettings(user_settings_);
-                     });
-  items.emplace_back(tr("Show All Categories"), ICON_MD_VISIBILITY,
-                     [&prefs, this]() {
-                       prefs.sidebar_hidden.clear();
-                       PersistSettings(user_settings_);
-                     });
-  gui::RenderMenuItems(items);
 
+  if (user_settings_) {
+    auto& prefs = user_settings_->prefs();
+    const bool is_pinned = prefs.sidebar_pinned.count(category) > 0;
+    const bool is_hidden = prefs.sidebar_hidden.count(category) > 0;
+    const size_t hidden_count = prefs.sidebar_hidden.size();
+    const bool order_empty = prefs.sidebar_order.empty();
+    const bool none_hidden = prefs.sidebar_hidden.empty();
+
+    items.emplace_back(is_pinned ? "Unpin from Top" : "Pin to Top",
+                       ICON_MD_PUSH_PIN,
+                       [&prefs, category, is_pinned, this]() {
+                         if (is_pinned) {
+                           prefs.sidebar_pinned.erase(category);
+                         } else {
+                           prefs.sidebar_pinned.insert(category);
+                         }
+                         PersistSettings(user_settings_);
+                       });
+    items.emplace_back(is_hidden ? "Show on Sidebar" : "Hide from Sidebar",
+                       is_hidden ? ICON_MD_VISIBILITY : ICON_MD_VISIBILITY_OFF,
+                       [&prefs, category, is_hidden, this]() {
+                         if (is_hidden) {
+                           prefs.sidebar_hidden.erase(category);
+                         } else {
+                           prefs.sidebar_hidden.insert(category);
+                         }
+                         PersistSettings(user_settings_);
+                       });
+    items.back().separator_after = true;
+
+    gui::MenuItemSpec reset_order(tr("Reset Sidebar Order"), ICON_MD_RESTORE,
+                                  [&prefs, this]() {
+                                    prefs.sidebar_order.clear();
+                                    PersistSettings(user_settings_);
+                                  });
+    reset_order.enabled_condition = [order_empty]() { return !order_empty; };
+    items.push_back(std::move(reset_order));
+
+    gui::MenuItemSpec show_hidden(
+        absl::StrFormat("Show All Hidden Categories (%zu)", hidden_count),
+        ICON_MD_VISIBILITY, [&prefs, this]() {
+          prefs.sidebar_hidden.clear();
+          PersistSettings(user_settings_);
+        });
+    show_hidden.enabled_condition = [none_hidden]() { return !none_hidden; };
+    items.push_back(std::move(show_hidden));
+  }
+
+  gui::RenderMenuItems(items);
   ImGui::EndPopup();
 }
 
-void ActivityBar::HandleReorderDragAndDrop(const std::string& category) {
+void ActivityBar::DrawActivityBarBackgroundContextMenu() {
+  if (!ImGui::BeginPopupContextWindow(
+          "##ActivityBarBgCtx",
+          ImGuiPopupFlags_MouseButtonRight |
+              ImGuiPopupFlags_NoOpenOverItems)) {
+    return;
+  }
+
+  const bool sidebar_expanded = window_manager_.IsSidebarExpanded();
+  std::vector<gui::MenuItemSpec> items;
+  items.emplace_back(sidebar_expanded ? "Collapse Sidebar" : "Expand Sidebar",
+                     sidebar_expanded ? ICON_MD_CHEVRON_LEFT
+                                      : ICON_MD_CHEVRON_RIGHT,
+                     [this, sidebar_expanded]() {
+                       window_manager_.SetSidebarExpanded(!sidebar_expanded);
+                     });
+
+  if (user_settings_) {
+    auto& prefs = user_settings_->prefs();
+    const size_t hidden_count = prefs.sidebar_hidden.size();
+    const bool order_empty = prefs.sidebar_order.empty();
+    const bool none_hidden = prefs.sidebar_hidden.empty();
+    items.back().separator_after = true;
+
+    gui::MenuItemSpec reset_order(tr("Reset Sidebar Order"), ICON_MD_RESTORE,
+                                  [&prefs, this]() {
+                                    prefs.sidebar_order.clear();
+                                    PersistSettings(user_settings_);
+                                  });
+    reset_order.enabled_condition = [order_empty]() { return !order_empty; };
+    items.push_back(std::move(reset_order));
+
+    gui::MenuItemSpec show_hidden(
+        absl::StrFormat("Show All Hidden Categories (%zu)", hidden_count),
+        ICON_MD_VISIBILITY, [&prefs, this]() {
+          prefs.sidebar_hidden.clear();
+          PersistSettings(user_settings_);
+        });
+    show_hidden.enabled_condition = [none_hidden]() { return !none_hidden; };
+    items.push_back(std::move(show_hidden));
+  }
+
+  gui::RenderMenuItems(items);
+  ImGui::EndPopup();
+}
+
+std::vector<std::string> ActivityBar::ReorderCategories(
+    const std::vector<std::string>& visible_categories,
+    const std::vector<std::string>& current_order,
+    const std::unordered_set<std::string>& pinned,
+    const std::string& source_category, const std::string& target_category,
+    bool insert_after) {
+  if (source_category == target_category ||
+      pinned.count(source_category) > 0 || pinned.count(target_category) > 0) {
+    return current_order;
+  }
+
+  auto in_visible = [&visible_categories](const std::string& name) {
+    return std::find(visible_categories.begin(), visible_categories.end(),
+                     name) != visible_categories.end();
+  };
+  if (!in_visible(source_category) || !in_visible(target_category)) {
+    return current_order;
+  }
+
+  std::vector<std::string> next_order;
+  std::unordered_set<std::string> seen;
+  next_order.reserve(visible_categories.size() + current_order.size());
+
+  // Seed from visible unpinned items in current display order so untouched
+  // icons remain anchored instead of falling back to alphabetical sorting.
+  for (const auto& cat : visible_categories) {
+    if (pinned.count(cat) == 0 && seen.insert(cat).second) {
+      next_order.push_back(cat);
+    }
+  }
+  // Preserve tracked hidden/offscreen items at the tail.
+  for (const auto& cat : current_order) {
+    if (pinned.count(cat) == 0 && seen.insert(cat).second) {
+      next_order.push_back(cat);
+    }
+  }
+
+  auto rm = std::remove(next_order.begin(), next_order.end(), source_category);
+  if (rm != next_order.end()) {
+    next_order.erase(rm, next_order.end());
+  }
+
+  auto dst = std::find(next_order.begin(), next_order.end(), target_category);
+  if (dst == next_order.end()) {
+    return current_order;
+  }
+  if (insert_after) {
+    ++dst;
+  }
+  next_order.insert(dst, source_category);
+  return next_order;
+}
+
+void ActivityBar::HandleReorderDragAndDrop(
+    const std::string& category,
+    const std::vector<std::string>& visible_categories) {
   if (!user_settings_)
     return;
   auto& prefs = user_settings_->prefs();
@@ -248,6 +518,8 @@ void ActivityBar::HandleReorderDragAndDrop(const std::string& category) {
   // Pinned items participate in pin grouping but not in drag-reorder — the
   // pin block's order is driven by the registry's canonical order.
   const bool is_pinned = prefs.sidebar_pinned.count(category) > 0;
+  const ImVec2 rect_min = ImGui::GetItemRectMin();
+  const ImVec2 rect_max = ImGui::GetItemRectMax();
 
   if (!is_pinned &&
       ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
@@ -258,26 +530,27 @@ void ActivityBar::HandleReorderDragAndDrop(const std::string& category) {
   }
 
   if (ImGui::BeginDragDropTarget()) {
-    const ImGuiPayload* payload =
-        ImGui::AcceptDragDropPayload(kSidebarDragPayload);
+    const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+        kSidebarDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery |
+                                 ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
     if (payload != nullptr && payload->Data != nullptr) {
       std::string src(static_cast<const char*>(payload->Data),
                       static_cast<size_t>(payload->DataSize));
       if (src != category && !prefs.sidebar_pinned.count(src) &&
           !prefs.sidebar_pinned.count(category)) {
-        auto& order = prefs.sidebar_order;
-        auto rm = std::remove(order.begin(), order.end(), src);
-        if (rm != order.end()) {
-          order.erase(rm, order.end());
+        const float mid_y = (rect_min.y + rect_max.y) * 0.5f;
+        const bool insert_after = ImGui::GetMousePos().y >= mid_y;
+        const float line_y = insert_after ? rect_max.y : rect_min.y;
+        ImGui::GetWindowDrawList()->AddLine(
+            ImVec2(rect_min.x + 2.0f, line_y),
+            ImVec2(rect_max.x - 2.0f, line_y),
+            ImGui::GetColorU32(gui::GetPrimaryVec4()), 2.0f);
+        if (payload->IsDelivery()) {
+          prefs.sidebar_order = ReorderCategories(
+              visible_categories, prefs.sidebar_order, prefs.sidebar_pinned,
+              src, category, insert_after);
+          PersistSettings(user_settings_);
         }
-        auto dst = std::find(order.begin(), order.end(), category);
-        if (dst == order.end()) {
-          // Target wasn't tracked yet; keep moves local by appending.
-          order.push_back(src);
-        } else {
-          order.insert(dst, src);
-        }
-        PersistSettings(user_settings_);
       }
     }
     ImGui::EndDragDropTarget();
@@ -289,21 +562,22 @@ void ActivityBar::DrawActivityBarStrip(
     const std::vector<std::string>& all_categories,
     const std::unordered_set<std::string>& active_editor_categories,
     std::function<bool()> has_rom, std::function<bool()> is_rom_dirty,
-    std::function<int()> pending_dungeon_rooms) {
+    std::function<int()> pending_dungeon_rooms,
+    bool panel_suppressed_by_drawer) {
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const ImVec2 work_pos = viewport ? viewport->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 work_size =
+      viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
   const float top_inset = gui::LayoutHelpers::GetTopInset();
   const auto safe_area = gui::LayoutHelpers::GetSafeAreaInsets();
   const float bottom_reserved = GetBottomReservedHeight();
   const float viewport_height =
-      std::max(0.0f, viewport->WorkSize.y - top_inset - safe_area.bottom -
+      std::max(0.0f, work_size.y - top_inset - safe_area.bottom -
                          bottom_reserved);
   const ImVec2 icon_size = gui::IconSize::ActivityBar();
-  // Round up to whole pixels so ImGui window sizing never truncates below
-  // icon_size.x (e.g., 43.2px -> 43px at 0.9x).
-  const float bar_width = std::ceil(
-      std::max(gui::ScaledPx(gui::UIConfig::kActivityBarWidth), icon_size.x));
+  const float bar_width = GetScaledBarWidth();
 
   constexpr ImGuiWindowFlags kExtraFlags =
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoFocusOnAppearing |
@@ -311,7 +585,7 @@ void ActivityBar::DrawActivityBarStrip(
 
   gui::FixedPanel bar(
       "##ActivityBar",
-      ImVec2(viewport->WorkPos.x, viewport->WorkPos.y + top_inset),
+      ImVec2(work_pos.x, work_pos.y + top_inset),
       ImVec2(bar_width, viewport_height),
       {.bg = gui::ConvertColorToImVec4(theme.surface),
        .border = gui::ConvertColorToImVec4(theme.text_disabled),
@@ -324,8 +598,15 @@ void ActivityBar::DrawActivityBarStrip(
   if (bar) {
 
     // Global Search / Command Palette at top
+    const std::string search_shortcut =
+        ResolveShortcutHint(shortcut_manager_, "Global Search",
+                            gui::FormatCtrlShiftShortcut(ImGuiKey_K));
+    const std::string search_tooltip =
+        search_shortcut.empty()
+            ? std::string("Global Search")
+            : absl::StrFormat("Global Search (%s)", search_shortcut.c_str());
     if (gui::TransparentIconButton(ICON_MD_SEARCH, icon_size,
-                                   "Global Search (Ctrl+Shift+F)", false,
+                                   search_tooltip.c_str(), false,
                                    ImVec4{}, "activity_bar", "search")) {
       window_manager_.TriggerShowSearch();
     }
@@ -376,14 +657,21 @@ void ActivityBar::DrawActivityBarStrip(
     if (ImGui::BeginChild(
             "##ActivityBarCategories", ImVec2(bar_width, scroll_height),
             ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
+      const std::string sidebar_shortcut = ResolveShortcutHint(
+          shortcut_manager_, "view.toggle_side_panel",
+          gui::FormatShortcut({ImGuiMod_Ctrl, ImGuiMod_Alt, ImGuiKey_E}));
+      const bool rom_dirty = is_rom_dirty ? is_rom_dirty() : false;
+
       // Draw categories in effective order.
       for (const auto& cat : effective) {
-        bool is_selected = (cat == active_category);
-        bool panel_expanded = window_manager_.IsSidebarExpanded();
-        bool has_active_editor = active_editor_categories.count(cat) > 0;
+        const bool is_selected = (cat == active_category);
+        const bool panel_expanded =
+            window_manager_.IsSidebarExpanded() && !panel_suppressed_by_drawer;
+        const bool has_active_editor = active_editor_categories.count(cat) > 0;
 
         // Emulator, Agent and Planning work without a ROM.
-        bool category_enabled = rom_loaded || !IsCategoryRomRequired(cat);
+        const bool category_enabled = rom_loaded || !IsCategoryRomRequired(cat);
+        const bool is_active_icon = is_selected && category_enabled;
 
         const EditorType editor_type =
             EditorRegistry::GetEditorTypeFromCategory(cat);
@@ -466,7 +754,7 @@ void ActivityBar::DrawActivityBarStrip(
         {
           gui::DisabledScope disabled(!category_enabled);
           if (gui::TransparentIconButton(icon.c_str(), icon_size, nullptr,
-                                         is_selected, icon_color,
+                                         is_active_icon, icon_color,
                                          "activity_bar", cat.c_str())) {
             if (category_enabled) {
               if (cat == active_category) {
@@ -482,8 +770,8 @@ void ActivityBar::DrawActivityBarStrip(
         }
 
         // Context menu + drag-drop anchor on the icon's last-drawn rect.
-        DrawCategoryContextMenu(cat);
-        HandleReorderDragAndDrop(cat);
+        DrawCategoryContextMenu(cat, session_id, active_category, rom_loaded);
+        HandleReorderDragAndDrop(cat, effective);
 
         if (is_pinned) {
           ImVec2 pin_min = ImGui::GetItemRectMin();
@@ -496,12 +784,13 @@ void ActivityBar::DrawActivityBarStrip(
         }
 
         const int pending_rooms =
-            pending_dungeon_rooms ? pending_dungeon_rooms() : 0;
+            (cat == "Dungeon" && pending_dungeon_rooms)
+                ? pending_dungeon_rooms()
+                : 0;
         const bool dungeon_pending = cat == "Dungeon" && pending_rooms > 0;
 
         // Dirty-ROM dot badge on the currently selected category's icon.
         // We draw after the button so it paints on top.
-        const bool rom_dirty = is_rom_dirty ? is_rom_dirty() : false;
         if (is_selected && category_enabled && rom_dirty) {
           ImVec2 last_min = ImGui::GetItemRectMin();
           ImVec2 last_max = ImGui::GetItemRectMax();
@@ -526,8 +815,15 @@ void ActivityBar::DrawActivityBarStrip(
 
         // Tooltip with status information
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          const std::string cat_shortcut =
+              ResolveCategoryShortcutHint(shortcut_manager_, cat);
           ImGui::BeginTooltip();
-          ImGui::Text("%s %s", icon.c_str(), cat.c_str());
+          if (cat_shortcut.empty()) {
+            ImGui::Text("%s %s", icon.c_str(), cat.c_str());
+          } else {
+            ImGui::Text("%s %s (%s)", icon.c_str(), cat.c_str(),
+                        cat_shortcut.c_str());
+          }
           if (!category_enabled) {
             gui::ColoredText("Open ROM required",
                              gui::ConvertColorToImVec4(theme.warning));
@@ -540,8 +836,25 @@ void ActivityBar::DrawActivityBarStrip(
                 is_selected ? "Active editor" : "Editor open (click to focus)",
                 gui::ConvertColorToImVec4(theme.success));
           } else {
-            gui::ColoredText("Click to view windows",
+            gui::ColoredText(is_selected ? "Selected category"
+                                         : "Click to view windows",
                              gui::GetTextSecondaryVec4());
+          }
+          if (is_selected && category_enabled) {
+            if (panel_suppressed_by_drawer) {
+              gui::ColoredText("Sidebar hidden while Right Drawer is open",
+                               gui::GetTextSecondaryVec4());
+            } else if (!sidebar_shortcut.empty()) {
+              gui::ColoredTextF(gui::GetTextSecondaryVec4(),
+                                panel_expanded
+                                    ? "Click or %s to collapse sidebar"
+                                    : "Click or %s to expand sidebar",
+                                sidebar_shortcut.c_str());
+            } else {
+              gui::ColoredText(panel_expanded ? "Click to collapse sidebar"
+                                              : "Click to expand sidebar",
+                               gui::GetTextSecondaryVec4());
+            }
           }
           if (is_pinned) {
             gui::ColoredText("Pinned (right-click to unpin)",
@@ -562,15 +875,19 @@ void ActivityBar::DrawActivityBarStrip(
           ImGui::EndTooltip();
         }
       }
+
+      // Empty-space right-click inside the category strip.
+      DrawActivityBarBackgroundContextMenu();
     }
     ImGui::EndChild();
 
     // Draw "More Actions" button pinned at the bottom inside the bar window.
     ImGui::SetCursorPosY(std::max(0.0f, viewport_height - more_btn_size.y));
 
-    if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, more_btn_size, nullptr,
-                                   false, ImVec4{}, "activity_bar",
-                                   "more_actions")) {
+    const bool more_menu_open = ImGui::IsPopupOpen("ActivityBarMoreMenu");
+    if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, more_btn_size,
+                                   "More Actions", more_menu_open, ImVec4{},
+                                   "activity_bar", "more_actions")) {
       ImGui::OpenPopup("ActivityBarMoreMenu");
     }
 
@@ -578,15 +895,19 @@ void ActivityBar::DrawActivityBarStrip(
       const bool has_registry_actions =
           actions_registry_ && !actions_registry_->empty();
       if (has_registry_actions) {
-        actions_registry_->ForEach([](const MoreAction& action) {
+        actions_registry_->ForEach([this](const MoreAction& action) {
           std::string label;
           if (action.icon != nullptr) {
             label = absl::StrFormat("%s %s", action.icon, action.label);
           } else {
             label = action.label;
           }
+          const std::string shortcut =
+              ResolveMoreActionShortcut(shortcut_manager_, action);
+          const char* shortcut_cstr =
+              shortcut.empty() ? nullptr : shortcut.c_str();
           bool enabled = !action.enabled_fn || action.enabled_fn();
-          if (ImGui::MenuItem(label.c_str(), /*shortcut=*/nullptr,
+          if (ImGui::MenuItem(label.c_str(), shortcut_cstr,
                               /*selected=*/false, enabled)) {
             if (action.on_invoke)
               action.on_invoke();
@@ -594,12 +915,19 @@ void ActivityBar::DrawActivityBarStrip(
         });
         ImGui::Separator();
       }
+      const std::string hide_shortcut =
+          ResolveShortcutHint(shortcut_manager_, "view.toggle_activity_bar",
+                              gui::FormatCtrlShortcut(ImGuiKey_B));
       if (ImGui::MenuItem(ICON_MD_VISIBILITY_OFF " Hide Activity Bar",
-                          "Ctrl+B")) {
+                          hide_shortcut.empty() ? nullptr
+                                                : hide_shortcut.c_str())) {
         window_manager_.ToggleSidebarVisibility();
       }
       ImGui::EndPopup();
     }
+
+    // Empty-space right-click on ActivityBar chrome (footer / padding).
+    DrawActivityBarBackgroundContextMenu();
   }
   // FixedPanel destructor handles End() + PopStyleVar/PopStyleColor
 }

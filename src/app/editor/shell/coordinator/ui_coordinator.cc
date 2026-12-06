@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 
@@ -30,6 +31,7 @@
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/palette/palette_utility.h"
 #include "app/editor/session_types.h"
 #include "app/editor/shell/coordinator/welcome_screen.h"
 #include "app/editor/shell/feedback/popup_manager.h"
@@ -427,21 +429,54 @@ void UICoordinator::DrawMenuBarExtras() {
   bool has_dirty_rom =
       current_rom && current_rom->is_loaded() && current_rom->dirty();
   bool has_multiple_sessions = session_coordinator_.HasMultipleSessions();
+  const bool has_loaded_session =
+      session_coordinator_.GetLoadedSessionCount() > 0;
+  const bool want_session_control =
+      has_loaded_session || has_multiple_sessions;
 
   float dirty_width =
       ImGui::CalcTextSize(ICON_MD_FIBER_MANUAL_RECORD).x + item_spacing;
-  const float session_width = CalcSmallButtonWidth(ICON_MD_LAYERS);
+  const size_t active_idx = session_coordinator_.GetActiveSessionIndex();
+  const size_t active_count = session_coordinator_.GetActiveSessionCount();
+  std::string session_pill_preview;
+  if (want_session_control) {
+    const char* session_icon =
+        session_coordinator_.IsProjectSession(active_idx)
+            ? ICON_MD_FOLDER_SPECIAL
+            : ICON_MD_LAYERS;
+    const std::string pill_title = palette_utility::EllipsizeTextToWidth(
+        session_coordinator_.GetSessionTitle(active_idx),
+        gui::ScaledPx(180.0f));
+    session_pill_preview =
+        active_count > 1
+            ? absl::StrFormat("%s %s (%zu)", session_icon, pill_title,
+                              active_count)
+            : absl::StrFormat("%s %s", session_icon, pill_title);
+  }
+  const float session_pill_width =
+      want_session_control ? CalcSmallButtonWidth(session_pill_preview.c_str())
+                           : 0.0f;
+  const float session_icon_width = CalcSmallButtonWidth(ICON_MD_LAYERS);
 
   const float available_width = region_end - menu_items_end - padding;
 
   // Minimum required width: just the bell (always visible)
   float required_width = CalcSmallButtonWidth(ICON_MD_NOTIFICATIONS);
 
-  const bool show_session =
-      has_multiple_sessions &&
-      (required_width + session_width + item_spacing) <= available_width;
-  if (show_session) {
-    required_width += session_width + item_spacing;
+  bool show_session = false;
+  bool session_compact_only = false;
+  if (want_session_control) {
+    if ((required_width + session_pill_width + item_spacing) <=
+        available_width) {
+      show_session = true;
+      session_compact_only = false;
+      required_width += session_pill_width + item_spacing;
+    } else if ((required_width + session_icon_width + item_spacing) <=
+               available_width) {
+      show_session = true;
+      session_compact_only = true;
+      required_width += session_icon_width + item_spacing;
+    }
   }
 
   const bool show_dirty =
@@ -479,9 +514,9 @@ void UICoordinator::DrawMenuBarExtras() {
     ImGui::SameLine();
   }
 
-  // 2. Session button - layers icon
+  // 2. Session / project pill button
   if (show_session) {
-    DrawSessionButton();
+    DrawSessionButton(session_compact_only);
     ImGui::SameLine();
   }
 
@@ -708,39 +743,79 @@ void UICoordinator::DrawNotificationBell(bool show_dirty, bool has_dirty_rom,
   }
 }
 
-void UICoordinator::DrawSessionButton() {
+void UICoordinator::DrawSessionButton(bool compact_icon_only) {
   auto* current_rom = editor_manager_->GetCurrentRom();
+  const size_t active_idx = session_coordinator_.GetActiveSessionIndex();
+  const size_t active_count = session_coordinator_.GetActiveSessionCount();
+  const bool active_is_project =
+      session_coordinator_.IsProjectSession(active_idx);
+  const std::string active_title =
+      session_coordinator_.GetSessionTitle(active_idx);
+  const std::string active_project_path =
+      session_coordinator_.GetSessionProjectPath(active_idx);
 
   // Store button position for popup anchoring
   ImVec2 button_min = ImGui::GetCursorScreenPos();
 
-  std::string tooltip =
-      current_rom && current_rom->is_loaded()
-          ? absl::StrFormat("%s\n%zu sessions open (Ctrl+Tab)",
-                            current_rom->short_name().c_str(),
-                            session_coordinator_.GetActiveSessionCount())
-          : absl::StrFormat("No ROM loaded\n%zu sessions open (Ctrl+Tab)",
-                            session_coordinator_.GetActiveSessionCount());
+  std::string tooltip;
+  if (!active_project_path.empty()) {
+    tooltip = absl::StrFormat("%s\nProject: %s\n%zu session(s) open (Ctrl+Tab)",
+                              active_title, active_project_path, active_count);
+  } else if (current_rom && current_rom->is_loaded()) {
+    tooltip = absl::StrFormat("%s\nROM: %s\n%zu session(s) open (Ctrl+Tab)",
+                              active_title, current_rom->filename(),
+                              active_count);
+  } else {
+    tooltip = absl::StrFormat("No ROM loaded\n%zu session(s) open (Ctrl+Tab)",
+                              active_count);
+  }
 
-  if (DrawMenuBarIconButton(ICON_MD_LAYERS, tooltip.c_str(), false)) {
+  std::string button_label;
+  if (compact_icon_only) {
+    button_label = std::string(ICON_MD_LAYERS) + "###SessionSwitcherBtn";
+  } else {
+    const char* icon =
+        active_is_project ? ICON_MD_FOLDER_SPECIAL : ICON_MD_LAYERS;
+    const std::string short_title = palette_utility::EllipsizeTextToWidth(
+        active_title, gui::ScaledPx(180.0f));
+    if (active_count > 1) {
+      button_label = absl::StrFormat("%s %s (%zu)###SessionSwitcherBtn", icon,
+                                     short_title, active_count);
+    } else {
+      button_label =
+          absl::StrFormat("%s %s###SessionSwitcherBtn", icon, short_title);
+    }
+  }
+
+  if (DrawMenuBarIconButton(button_label.c_str(), tooltip.c_str(),
+                            active_count > 1)) {
     ImGui::OpenPopup("##SessionSwitcherPopup");
   }
 
   ImVec2 button_max = ImGui::GetItemRectMax();
 
   // Anchor popup to right edge - position so right edge aligns with button
-  const float popup_width = 250.0f;
+  const float popup_width = gui::ScaledPx(300.0f);
   const float screen_width = ImGui::GetIO().DisplaySize.x;
-  const float popup_x =
-      std::min(button_min.x, screen_width - popup_width - 10.0f);
+  const float popup_x = std::min(
+      button_min.x, std::max(0.0f, screen_width - popup_width - 10.0f));
 
   ImGui::SetNextWindowPos(ImVec2(popup_x, button_max.y + 2.0f),
                           ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(
+      ImVec2(popup_width, 0.0f), ImVec2(gui::ScaledPx(420.0f), 10000.0f));
 
-  // Session switcher popup
+  // Session & project switcher popup
   if (ImGui::BeginPopup("##SessionSwitcherPopup")) {
-    ImGui::Text(ICON_MD_LAYERS " Sessions");
+    ImGui::TextDisabled("%s Open Projects & Sessions", ICON_MD_LAYERS);
     ImGui::Separator();
+
+    const float close_btn_w =
+        active_count > 1
+            ? ImGui::CalcTextSize(ICON_MD_CLOSE).x +
+                  ImGui::GetStyle().FramePadding.x * 2.0f +
+                  ImGui::GetStyle().ItemSpacing.x
+            : 0.0f;
 
     for (size_t i = 0; i < session_coordinator_.GetTotalSessionCount(); ++i) {
       if (session_coordinator_.IsSessionClosed(i))
@@ -751,26 +826,168 @@ void UICoordinator::DrawSessionButton() {
       if (!session)
         continue;
 
-      Rom* rom = &session->rom;
       gui::IdScope session_scope(static_cast<int>(i));
 
-      bool is_current = (rom == current_rom);
+      const bool is_current = (i == active_idx);
+      const bool is_project = session_coordinator_.IsProjectSession(i);
+      const bool is_modified = session_coordinator_.IsSessionModified(i);
+      const char* row_icon =
+          is_project ? ICON_MD_FOLDER_SPECIAL : ICON_MD_DESCRIPTION;
+      const std::string full_title = session_coordinator_.GetSessionTitle(i);
+
       std::optional<gui::StyleColorGuard> current_guard;
       if (is_current) {
         current_guard.emplace(ImGuiCol_Text, gui::GetPrimaryVec4());
       }
 
-      std::string name = rom->is_loaded()
-                             ? rom->short_name()
-                             : absl::StrFormat("Session %zu", i + 1);
-      if (session_coordinator_.GetActiveSessionCount() > 1) {
-        name = session_coordinator_.GetSessionDisplayName(i);
-      }
-      std::string label = absl::StrFormat("%s %s", ICON_MD_DESCRIPTION, name);
+      const float row_text_w =
+          std::max(gui::ScaledPx(120.0f),
+                   ImGui::GetContentRegionAvail().x - close_btn_w -
+                       gui::ScaledPx(36.0f));
+      const std::string ellipsized =
+          palette_utility::EllipsizeTextToWidth(full_title, row_text_w);
+      const std::string label =
+          absl::StrFormat("%s %s%s##SessionItem_%zu", row_icon, ellipsized,
+                          is_modified ? " *" : "", i);
 
-      if (ImGui::Selectable(label.c_str(), is_current)) {
+      const float select_w =
+          active_count > 1
+              ? std::max(1.0f, ImGui::GetContentRegionAvail().x - close_btn_w)
+              : 0.0f;
+      if (ImGui::Selectable(label.c_str(), is_current, 0,
+                            ImVec2(select_w, 0.0f))) {
         editor_manager_->RequestSwitchToSession(i);
+        ImGui::CloseCurrentPopup();
       }
+
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(full_title.c_str());
+        const std::string project_path =
+            session_coordinator_.GetSessionProjectPath(i);
+        if (!project_path.empty()) {
+          ImGui::TextDisabled("Project: %s", project_path.c_str());
+        }
+        if (session->rom.is_loaded() && !session->filepath.empty()) {
+          ImGui::TextDisabled("ROM: %s", session->filepath.c_str());
+        }
+        if (is_modified) {
+          ImGui::TextColored(gui::GetWarningColor(), "Unsaved changes");
+        }
+        ImGui::EndTooltip();
+      }
+
+      if (active_count > 1) {
+        current_guard.reset();
+        ImGui::SameLine();
+        gui::StyleColorGuard close_guard(
+            {{ImGuiCol_Button,
+              gui::ThemeManager::Get().GetCurrentTheme().button.WithAlpha(0.0f)},
+             {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighVec4()},
+             {ImGuiCol_Text, is_modified ? gui::GetWarningVec4()
+                                         : gui::GetTextSecondaryVec4()}});
+        if (ImGui::SmallButton(ICON_MD_CLOSE "##CloseSessionBtn")) {
+          ImGui::CloseCurrentPopup();
+          util::UiThreadQueue::Get().Post([mgr = editor_manager_, i]() {
+            if (mgr) {
+              mgr->RequestCloseSession(i);
+            }
+          });
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+          ImGui::SetTooltip("%s", is_modified ? "Close session (unsaved edits)"
+                                              : "Close session");
+        }
+      }
+    }
+
+    // Recent Projects section
+    if (welcome_screen_) {
+      welcome_screen_->recent_projects().Refresh();
+      std::vector<const RecentProject*> switchable_projects;
+      constexpr size_t kMaxRecentProjects = 8;
+      for (const auto& entry : welcome_screen_->recent_projects().entries()) {
+        if (switchable_projects.size() >= kMaxRecentProjects) {
+          break;
+        }
+        if (entry.is_missing || entry.unavailable) {
+          continue;
+        }
+        std::filesystem::path entry_path(entry.filepath);
+        while (!entry_path.empty() && !entry_path.has_filename() &&
+               entry_path.has_parent_path()) {
+          entry_path = entry_path.parent_path();
+        }
+        const std::string ext =
+            absl::AsciiStrToLower(entry_path.extension().string());
+        const bool is_project_entry =
+            entry.item_type == "Project" || ext == ".yaze" ||
+            ext == ".yazeproj" || ext == ".zsproj";
+        if (!is_project_entry ||
+            session_coordinator_.FindSessionByProjectPath(entry.filepath)
+                .has_value()) {
+          continue;
+        }
+        bool already_listed = false;
+        for (const auto* existing : switchable_projects) {
+          if (SessionCoordinator::ProjectPathsReferToSameProject(
+                  entry.filepath, existing->filepath)) {
+            already_listed = true;
+            break;
+          }
+        }
+        if (!already_listed) {
+          switchable_projects.push_back(&entry);
+        }
+      }
+
+      if (!switchable_projects.empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("%s Switch to Recent Project", ICON_MD_HISTORY);
+        for (size_t r = 0; r < switchable_projects.size(); ++r) {
+          const RecentProject* entry = switchable_projects[r];
+          const std::string& display_name =
+              !entry->display_name_override.empty()
+                  ? entry->display_name_override
+                  : SessionCoordinator::FormatProjectPathLabel(entry->filepath);
+          const std::string ellipsized_recent =
+              palette_utility::EllipsizeTextToWidth(
+                  display_name, std::max(gui::ScaledPx(140.0f),
+                                         ImGui::GetContentRegionAvail().x -
+                                             gui::ScaledPx(32.0f)));
+          const std::string label =
+              absl::StrFormat("%s %s##RecentProject_%zu",
+                              ICON_MD_FOLDER_SPECIAL, ellipsized_recent, r);
+          if (ImGui::Selectable(label.c_str())) {
+            ImGui::CloseCurrentPopup();
+            const std::string target_path = entry->filepath;
+            util::UiThreadQueue::Get().Post(
+                [mgr = editor_manager_, target_path]() {
+                  if (mgr) {
+                    mgr->RequestOpenRomOrProject(target_path);
+                  }
+                });
+          }
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+            ImGui::SetTooltip("%s\nClick to open in a new session",
+                              entry->filepath.c_str());
+          }
+        }
+      }
+    }
+
+    ImGui::Separator();
+    if (ImGui::Selectable(ICON_MD_FOLDER_OPEN " Open Project...")) {
+      ImGui::CloseCurrentPopup();
+      util::UiThreadQueue::Get().Post([mgr = editor_manager_]() {
+        if (mgr) {
+          mgr->RequestOpenProject();
+        }
+      });
+    }
+    if (ImGui::Selectable(ICON_MD_TAB " Session Switcher... (Ctrl+Tab)")) {
+      ImGui::CloseCurrentPopup();
+      session_coordinator_.ShowSessionSwitcher();
     }
 
     ImGui::EndPopup();

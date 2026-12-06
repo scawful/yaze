@@ -19,10 +19,13 @@
 #include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "app/editor/shell/windows/selection_properties_panel.h"
 #include "app/editor/shell/windows/settings_panel.h"
+#include "app/editor/system/editor_registry.h"
 #include "app/editor/system/proposal_drawer.h"
 #include "app/editor/system/shortcut_manager.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/animation/animator.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
@@ -47,6 +50,48 @@ namespace yaze {
 namespace editor {
 
 namespace {
+
+struct EditorDisplayInfo {
+  const char* full_name = "No Editor Selected";
+  const char* badge_name = nullptr;
+  const char* icon = ICON_MD_HELP;
+};
+
+EditorDisplayInfo ResolveEditorDisplayInfo(EditorType type) {
+  switch (type) {
+    case EditorType::kOverworld:
+      return {"Overworld Editor", "Overworld", ICON_MD_MAP};
+    case EditorType::kDungeon:
+      return {"Dungeon Editor", "Dungeon", ICON_MD_CASTLE};
+    case EditorType::kGraphics:
+      return {"Graphics Editor", "Graphics", ICON_MD_IMAGE};
+    case EditorType::kPalette:
+      return {"Palette Editor", "Palette", ICON_MD_PALETTE};
+    case EditorType::kSprite:
+      return {"Sprite Editor", "Sprite", ICON_MD_PERSON};
+    case EditorType::kMessage:
+      return {"Message Editor", "Messages", ICON_MD_MESSAGE};
+    case EditorType::kScreen:
+      return {"Screen Editor", "Screen", ICON_MD_TV};
+    case EditorType::kMusic:
+      return {"Music Editor", "Music", ICON_MD_MUSIC_NOTE};
+    case EditorType::kAssembly:
+      return {"Assembly Editor", "Assembly", ICON_MD_CODE};
+    case EditorType::kHex:
+      return {"Memory Editor", "Memory", ICON_MD_MEMORY};
+    case EditorType::kEmulator:
+      return {"Emulator", "Emulator", ICON_MD_VIDEOGAME_ASSET};
+    case EditorType::kAgent:
+      return {"AI Agent", "Agent", ICON_MD_SMART_TOY};
+    case EditorType::kPlanning:
+      return {"Planning", "Planning", ICON_MD_ROUTE};
+    case EditorType::kSettings:
+      return {"Settings", "Settings", ICON_MD_SETTINGS};
+    case EditorType::kUnknown:
+    default:
+      return {};
+  }
+}
 
 std::string JsonValueToDisplayString(const Json& value) {
   if (value.is_string()) {
@@ -963,11 +1008,15 @@ void RightDrawerManager::Draw() {
   }
 
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  const float viewport_width = viewport->WorkSize.x;
+  const ImVec2 work_pos = viewport ? viewport->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 work_size =
+      viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const ImGuiID viewport_id = viewport ? viewport->ID : 0;
+  const float viewport_width = work_size.x;
   const float top_inset = gui::LayoutHelpers::GetTopInset();
   const float bottom_safe = gui::LayoutHelpers::GetSafeAreaInsets().bottom;
   const float viewport_height =
-      std::max(0.0f, viewport->WorkSize.y - top_inset - bottom_safe);
+      std::max(0.0f, work_size.y - top_inset - bottom_safe);
 
   // Keep full-width state explicit so drag-resize and animation remain stable.
   const float full_width =
@@ -984,7 +1033,7 @@ void RightDrawerManager::Draw() {
     const auto* side_panel = ImGui::FindWindowByName("##SidePanel");
     ChromeLayoutInput chrome_input;
     chrome_input.viewport = gui::ResolveActiveViewportLayoutState(
-        viewport->WorkSize,
+        work_size,
         ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f);
     chrome_input.activity_bar_width = (activity_bar && activity_bar->Active)
                                           ? activity_bar->SizeFull.x
@@ -1003,10 +1052,10 @@ void RightDrawerManager::Draw() {
     scrim_options.alpha_multiplier = panel_animation_;
     scrim_options.min_alpha = 0.42f;
     scrim_options.dismiss_on_escape = true;
-    scrim_options.viewport_id = viewport->ID;
+    scrim_options.viewport_id = viewport_id;
     if (gui::DrawOverlayScrim(
             "##RightDrawerScrim",
-            ImVec2(viewport->WorkPos.x, viewport->WorkPos.y + top_inset),
+            ImVec2(work_pos.x, work_pos.y + top_inset),
             ImVec2(viewport_width, viewport_height), scrim_options)) {
       CloseDrawer();
     }
@@ -1024,9 +1073,11 @@ void RightDrawerManager::Draw() {
 
   // Position panel: slides from right edge. At animation=1.0, fully visible.
   // At animation=0.0, fully off-screen to the right.
-  float panel_x = viewport->WorkPos.x + viewport_width - animated_width;
-  ImGui::SetNextWindowViewport(viewport->ID);
-  ImGui::SetNextWindowPos(ImVec2(panel_x, viewport->WorkPos.y + top_inset));
+  float panel_x = work_pos.x + viewport_width - animated_width;
+  if (viewport_id != 0) {
+    ImGui::SetNextWindowViewport(viewport_id);
+  }
+  ImGui::SetNextWindowPos(ImVec2(panel_x, work_pos.y + top_inset));
   ImGui::SetNextWindowSize(ImVec2(full_width, viewport_height));
 
   gui::StyledWindow panel("##RightPanel",
@@ -1167,32 +1218,8 @@ void RightDrawerManager::DrawHeaderContextBadge(PanelType type,
       break;
     }
     case PanelType::kHelp: {
-      const char* editor_name = nullptr;
-      switch (active_editor_type_) {
-        case EditorType::kOverworld:
-          editor_name = "Overworld";
-          break;
-        case EditorType::kDungeon:
-          editor_name = "Dungeon";
-          break;
-        case EditorType::kPalette:
-          editor_name = "Palette";
-          break;
-        case EditorType::kGraphics:
-          editor_name = "Graphics";
-          break;
-        case EditorType::kAssembly:
-          editor_name = "Assembly";
-          break;
-        case EditorType::kMusic:
-          editor_name = "Music";
-          break;
-        case EditorType::kMessage:
-          editor_name = "Messages";
-          break;
-        default:
-          break;
-      }
+      const char* editor_name =
+          ResolveEditorDisplayInfo(active_editor_type_).badge_name;
       if (editor_name) {
         const ImVec4 tag_bg = gui::GetSurfaceContainerHighestVec4();
         const ImVec2 text_sz = ImGui::CalcTextSize(editor_name);
@@ -1300,7 +1327,7 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 
   // 1. Close Button
   ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-  if (gui::TransparentIconButton(ICON_MD_CANCEL, chrome_btn_size,
+  if (gui::TransparentIconButton(ICON_MD_CLOSE, chrome_btn_size,
                                  "Close Drawer (Esc)", false, ImVec4{},
                                  "right_sidebar", "close_panel")) {
     CloseDrawer();
@@ -1319,19 +1346,28 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
     }
   } else if (type == PanelType::kNotifications) {
     if (toast_manager_) {
+      const bool has_history = !toast_manager_->GetHistory().empty();
+      const bool has_unread = toast_manager_->GetUnreadCount() > 0;
       current_x -= (chrome_btn_size.x + chrome_gap);
       ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-      if (gui::TransparentIconButton(ICON_MD_DELETE_SWEEP, chrome_btn_size,
-                                     "Clear All Notifications", false, ImVec4{},
-                                     "right_sidebar", "notif_clear_all")) {
-        toast_manager_->ClearHistory();
+      {
+        gui::DisabledScope clear_disabled(!has_history);
+        if (gui::TransparentIconButton(ICON_MD_DELETE_SWEEP, chrome_btn_size,
+                                       "Clear All Notifications", false,
+                                       ImVec4{}, "right_sidebar",
+                                       "notif_clear_all")) {
+          toast_manager_->ClearHistory();
+        }
       }
       current_x -= (chrome_btn_size.x + chrome_gap);
       ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-      if (gui::TransparentIconButton(ICON_MD_DONE_ALL, chrome_btn_size,
-                                     "Mark All Read", false, ImVec4{},
-                                     "right_sidebar", "notif_mark_read")) {
-        toast_manager_->MarkAllRead();
+      {
+        gui::DisabledScope read_disabled(!has_unread);
+        if (gui::TransparentIconButton(ICON_MD_DONE_ALL, chrome_btn_size,
+                                       "Mark All Read", false, ImVec4{},
+                                       "right_sidebar", "notif_mark_read")) {
+          toast_manager_->MarkAllRead();
+        }
       }
     }
   } else if (type == PanelType::kToolOutput) {
@@ -1361,6 +1397,8 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
   const float tab_h = std::max(gui::ScaledPx(24.0f), ImGui::GetFrameHeight());
   const float padding = std::clamp(gui::LayoutHelpers::GetStandardSpacing(),
                                    gui::ScaledPx(4.0f), gui::ScaledPx(8.0f));
+  const float left_inset =
+      std::max(padding, gui::ScaledPx(gui::UIConfig::kSplitterWidth));
   const float gap = std::max(gui::ScaledPx(2.0f), padding * 0.5f);
   const float nav_height = tab_h + padding * 2.0f;
 
@@ -1381,7 +1419,8 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
     return;
   }
 
-  const float avail_w = ImGui::GetWindowWidth() - padding * 2.0f;
+  const float avail_w =
+      std::max(1.0f, ImGui::GetWindowWidth() - left_inset - padding);
   const float tab_y = nav_min.y + (nav_height - tab_h) * 0.5f;
   std::vector<float> labeled_widths;
   labeled_widths.reserve(count);
@@ -1398,7 +1437,7 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
       show_labels ? std::max(0.0f, (avail_w - labeled_total) / count) : 0.0f;
   const float compact_tab_w =
       std::max(tab_h, std::floor((avail_w - (count - 1) * gap) / count));
-  float tab_x = nav_min.x + padding;
+  float tab_x = nav_min.x + left_inset;
 
   for (size_t i = 0; i < count; ++i) {
     const DrawerCatalogEntry& entry = catalog[i];
@@ -1419,15 +1458,21 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
     }
     const bool hovered = ImGui::IsItemHovered();
 
-    if (hovered) {
+    if (is_active) {
+      ImVec4 active_bg = gui::GetPrimaryVec4();
+      active_bg.w = hovered ? 0.24f : 0.16f;
+      draw_list->AddRectFilled(tab_rect_min, tab_rect_max,
+                               ImGui::GetColorU32(active_bg),
+                               gui::ScaledPx(4.0f));
+      draw_list->AddLine(
+          ImVec2(tab_rect_min.x + gui::ScaledPx(3.0f), tab_rect_max.y - 1.0f),
+          ImVec2(tab_rect_max.x - gui::ScaledPx(3.0f), tab_rect_max.y - 1.0f),
+          ImGui::GetColorU32(gui::GetPrimaryVec4()), gui::ScaledPx(2.0f));
+    } else if (hovered) {
       draw_list->AddRectFilled(
           tab_rect_min, tab_rect_max,
-          ImGui::GetColorU32(gui::GetSurfaceContainerHighVec4()), 4.0f);
-    }
-    if (is_active) {
-      draw_list->AddLine(ImVec2(tab_rect_min.x + 3.0f, tab_rect_max.y - 1.0f),
-                         ImVec2(tab_rect_max.x - 3.0f, tab_rect_max.y - 1.0f),
-                         ImGui::GetColorU32(gui::GetPrimaryVec4()), 2.0f);
+          ImGui::GetColorU32(gui::GetSurfaceContainerHighVec4()),
+          gui::ScaledPx(4.0f));
     }
 
     const std::string tab_label =
@@ -1436,9 +1481,10 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
     const ImVec2 label_size = ImGui::CalcTextSize(tab_label.c_str());
     const ImVec2 label_pos(tab_rect_min.x + (tab_w - label_size.x) * 0.5f,
                            tab_rect_min.y + (tab_h - label_size.y) * 0.5f);
-    const ImVec4 icon_col = (is_active || hovered)
-                                ? gui::GetTextPrimaryVec4()
-                                : gui::GetTextSecondaryVec4();
+    const ImVec4 icon_col = is_active
+                                ? gui::GetPrimaryVec4()
+                                : (hovered ? gui::GetTextPrimaryVec4()
+                                           : gui::GetTextSecondaryVec4());
     draw_list->AddText(label_pos, ImGui::GetColorU32(icon_col),
                        tab_label.c_str());
 
@@ -1451,13 +1497,46 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
           dot_r, ImGui::GetColorU32(gui::GetPrimaryVec4()));
     }
 
+    // Pending proposals badge on Proposals tab
+    if (entry.type == PanelType::kProposals && proposal_inbox_panel_ &&
+        proposal_inbox_panel_->pending_count() > 0) {
+      const std::string count =
+          absl::StrFormat("%d", proposal_inbox_panel_->pending_count());
+      const ImVec2 count_sz = ImGui::CalcTextSize(count.c_str());
+      const float badge_pad = gui::ScaledPx(3.0f);
+      const float badge_w =
+          std::max(count_sz.x + badge_pad * 2.0f, gui::ScaledPx(12.0f));
+      const float badge_h = count_sz.y + badge_pad;
+      const ImVec2 badge_min(
+          tab_rect_max.x - badge_w - gui::ScaledPx(1.0f),
+          tab_rect_min.y + gui::ScaledPx(1.0f));
+      draw_list->AddRectFilled(
+          badge_min, ImVec2(badge_min.x + badge_w, badge_min.y + badge_h),
+          ImGui::GetColorU32(gui::GetPrimaryVec4()), gui::ScaledPx(6.0f));
+      draw_list->AddText(
+          ImVec2(badge_min.x + (badge_w - count_sz.x) * 0.5f,
+                 badge_min.y + (badge_h - count_sz.y) * 0.5f),
+          ImGui::GetColorU32(gui::GetOnPrimaryVec4()), count.c_str());
+    }
+
     if (hovered) {
       std::string tip = entry.name ? entry.name : "";
+      std::string sc;
       if (entry.shortcut_action && entry.shortcut_action[0] != '\0') {
-        const std::string sc = GetShortcutLabel(entry.shortcut_action, "");
-        if (!sc.empty() && sc != "Unassigned") {
-          tip = absl::StrFormat("%s (%s)", entry.name, sc.c_str());
-        }
+        sc = GetShortcutLabel(entry.shortcut_action, "");
+      }
+      if ((sc.empty() || sc == "Unassigned") &&
+          entry.type == PanelType::kNotifications) {
+        sc = GetShortcutLabel("View: Toggle Notifications", "");
+      } else if ((sc.empty() || sc == "Unassigned") &&
+                 entry.type == PanelType::kSettings) {
+        sc = GetShortcutLabel(
+            absl::StrFormat("switch.%d",
+                            static_cast<int>(EditorType::kSettings)),
+            gui::FormatCtrlShortcut(ImGuiKey_Comma));
+      }
+      if (!sc.empty() && sc != "Unassigned") {
+        tip = absl::StrFormat("%s (%s)", entry.name, sc.c_str());
       }
       ImGui::SetTooltip("%s", tip.c_str());
     }
@@ -1532,7 +1611,8 @@ void RightDrawerManager::DrawPanelLabel(const char* label) {
 void RightDrawerManager::DrawPanelValue(const char* label, const char* value) {
   gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s:", label);
   ImGui::SameLine();
-  ImGui::TextUnformatted(value);
+  gui::TextWrapScope wrap_scope(0.0f);
+  ImGui::TextWrapped("%s", value);
 }
 
 void RightDrawerManager::DrawPanelDescription(const char* text) {
@@ -1574,12 +1654,14 @@ void RightDrawerManager::DrawAgentChatPanel() {
       agent_ui_->DrawEmbeddedRunner()) {
     return;
   }
-  gui::ColoredText(ICON_MD_SMART_TOY " Agent Runner Unavailable",
-                   gui::GetTextSecondaryVec4());
-  ImGui::Spacing();
-  DrawPanelDescription(
+  gui::EmptyStateOptions opts;
+  opts.icon = ICON_MD_SMART_TOY;
+  opts.title = "Agent Runner Unavailable";
+  opts.detail =
       "Agent Runner is disabled in this build configuration. "
-      "Review boards and live proposals remain available.");
+      "Review boards and live proposals remain available.";
+  opts.compact = true;
+  gui::DrawEmptyState(opts);
 }
 
 bool RightDrawerManager::DrawAgentQuickActions() {
@@ -1589,6 +1671,19 @@ bool RightDrawerManager::DrawAgentQuickActions() {
 void RightDrawerManager::DrawProposalsPanel() {
   if (proposal_drawer_ && rom_) {
     proposal_drawer_->SetRom(rom_);
+  }
+
+  if (proposal_inbox_panel_) {
+    proposal_inbox_panel_->DrawCompactDrawer(open_proposal_inbox_cb_);
+    if (proposal_drawer_ &&
+        proposal_drawer_->HasActiveProposalsOrPendingAction()) {
+      ImGui::Separator();
+      if (ImGui::CollapsingHeader("Legacy Sandbox Proposals",
+                                  ImGuiTreeNodeFlags_DefaultOpen)) {
+        proposal_drawer_->DrawContent();
+      }
+    }
+    return;
   }
 
   if (agent_ui_ && agent_ui_->IsAvailable()) {
@@ -1619,13 +1714,14 @@ void RightDrawerManager::DrawProposalsPanel() {
   if (proposal_drawer_) {
     proposal_drawer_->DrawContent();
   } else {
-    gui::ColoredText(ICON_MD_DESCRIPTION " Proposals Not Available",
-                     gui::GetTextSecondaryVec4());
-
-    ImGui::Spacing();
-    DrawPanelDescription(
+    gui::EmptyStateOptions opts;
+    opts.icon = ICON_MD_DESCRIPTION;
+    opts.title = "Proposals Not Available";
+    opts.detail =
         "The proposal system is not initialized. "
-        "Proposals will appear here when review boards or proposals exist.");
+        "Proposals will appear here when review boards or proposals exist.";
+    opts.compact = true;
+    gui::DrawEmptyState(opts);
   }
 }
 
@@ -1637,13 +1733,14 @@ void RightDrawerManager::DrawSettingsPanel() {
     // Draw settings inline (no card windows)
     settings_panel_->Draw();
   } else {
-    gui::ColoredText(ICON_MD_SETTINGS " Settings Not Available",
-                     gui::GetTextSecondaryVec4());
-
-    ImGui::Spacing();
-    DrawPanelDescription(
+    gui::EmptyStateOptions opts;
+    opts.icon = ICON_MD_SETTINGS;
+    opts.title = "Settings Not Available";
+    opts.detail =
         "Settings will be available once initialized. "
-        "This panel provides quick access to application settings.");
+        "This panel provides quick access to application settings.";
+    opts.compact = true;
+    gui::DrawEmptyState(opts);
   }
 }
 
@@ -1684,59 +1781,18 @@ void RightDrawerManager::DrawHelpPanel() {
 }
 
 void RightDrawerManager::DrawEditorContextHeader() {
-  const char* editor_name = "No Editor Selected";
-  const char* editor_icon = ICON_MD_HELP;
-
-  switch (active_editor_type_) {
-    case EditorType::kOverworld:
-      editor_name = "Overworld Editor";
-      editor_icon = ICON_MD_LANDSCAPE;
-      break;
-    case EditorType::kDungeon:
-      editor_name = "Dungeon Editor";
-      editor_icon = ICON_MD_CASTLE;
-      break;
-    case EditorType::kGraphics:
-      editor_name = "Graphics Editor";
-      editor_icon = ICON_MD_IMAGE;
-      break;
-    case EditorType::kPalette:
-      editor_name = "Palette Editor";
-      editor_icon = ICON_MD_PALETTE;
-      break;
-    case EditorType::kMusic:
-      editor_name = "Music Editor";
-      editor_icon = ICON_MD_MUSIC_NOTE;
-      break;
-    case EditorType::kScreen:
-      editor_name = "Screen Editor";
-      editor_icon = ICON_MD_TV;
-      break;
-    case EditorType::kSprite:
-      editor_name = "Sprite Editor";
-      editor_icon = ICON_MD_SMART_TOY;
-      break;
-    case EditorType::kMessage:
-      editor_name = "Message Editor";
-      editor_icon = ICON_MD_CHAT;
-      break;
-    case EditorType::kEmulator:
-      editor_name = "Emulator";
-      editor_icon = ICON_MD_VIDEOGAME_ASSET;
-      break;
-    default:
-      break;
-  }
+  const EditorDisplayInfo info = ResolveEditorDisplayInfo(active_editor_type_);
 
   // Draw context header with editor info
-  gui::ColoredTextF(gui::GetPrimaryVec4(), "%s %s Help", editor_icon,
-                    editor_name);
+  gui::ColoredTextF(gui::GetPrimaryVec4(), "%s %s Help", info.icon,
+                    info.full_name);
 
   DrawPanelDivider();
 }
 
 void RightDrawerManager::DrawGlobalShortcuts() {
   const char* ctrl = gui::GetCtrlDisplayName();
+  const char* alt = gui::GetAltDisplayName();
   const float indent = gui::ScaledPx(8.0f);
   ImGui::Indent(indent);
   DrawShortcutRow("Open", "Open ROM", absl::StrFormat("%s+O", ctrl));
@@ -1750,8 +1806,16 @@ void RightDrawerManager::DrawGlobalShortcuts() {
                   absl::StrFormat("%s+Shift+P", ctrl));
   DrawShortcutRow("Global Search", "Global Search",
                   absl::StrFormat("%s+Shift+K", ctrl));
-  DrawShortcutRow("view.toggle_activity_bar", "Toggle Sidebar",
+  DrawShortcutRow("Window Browser", "Window Browser",
+                  absl::StrFormat("%s+Shift+B", ctrl));
+  DrawShortcutRow("view.toggle_activity_bar", "Toggle Activity Bar",
                   absl::StrFormat("%s+B", ctrl));
+  DrawShortcutRow("view.toggle_side_panel", "Toggle Sidebar Panel",
+                  absl::StrFormat("%s+%s+E", ctrl, alt));
+  DrawShortcutRow("View: Previous Right Drawer", "Previous Right Drawer",
+                  absl::StrFormat("%s+%s+[", ctrl, alt));
+  DrawShortcutRow("View: Next Right Drawer", "Next Right Drawer",
+                  absl::StrFormat("%s+%s+]", ctrl, alt));
   DrawShortcutRow("Show About", "About / Help", "F1");
   DrawPanelValue("Esc", "Close Drawer");
   ImGui::Unindent(indent);
@@ -1760,13 +1824,15 @@ void RightDrawerManager::DrawGlobalShortcuts() {
 
 void RightDrawerManager::DrawEditorSpecificShortcuts() {
   const char* ctrl = gui::GetCtrlDisplayName();
+  const char* alt = gui::GetAltDisplayName();
   const float indent = gui::ScaledPx(8.0f);
   switch (active_editor_type_) {
     case EditorType::kOverworld:
       DrawPanelLabel("Overworld");
       ImGui::Indent(indent);
       DrawPanelValue("1 / 2 / 3", "Select / Paint / Entrances");
-      DrawPanelValue("Alt+1 / Alt+2 / Alt+3", "Switch World (LW/DW/SP)");
+      DrawPanelValue(absl::StrFormat("%s+1 / %s+2 / %s+3", alt, alt, alt).c_str(),
+                     "Switch World (LW/DW/SP)");
       DrawPanelValue("Arrow Keys", "Navigate Maps");
       DrawPanelValue("E", "Entity Mode");
       DrawPanelValue("T", "Tile Mode");
@@ -1999,31 +2065,52 @@ void RightDrawerManager::DrawAboutSection() {
 
 void RightDrawerManager::DrawNotificationsPanel() {
   if (!toast_manager_) {
-    gui::ColoredText(ICON_MD_NOTIFICATIONS_OFF " Notifications Unavailable",
-                     gui::GetTextSecondaryVec4());
+    gui::EmptyStateOptions opts;
+    opts.icon = ICON_MD_NOTIFICATIONS_OFF;
+    opts.title = "Notifications Unavailable";
+    opts.detail =
+        "The notification manager is not initialized in this context.";
+    opts.compact = true;
+    gui::DrawEmptyState(opts);
     return;
   }
 
-  // Header actions
-  float avail = ImGui::GetContentRegionAvail().x;
+  const size_t initial_unread = toast_manager_->GetUnreadCount();
+  const bool initial_empty = toast_manager_->GetHistory().empty();
 
-  // Mark all read / Clear all buttons
+  // Header actions (responsively stacked when drawer is narrow or scaled)
+  const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float item_spacing_x = ImGui::GetStyle().ItemSpacing.x;
+  const float frame_pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+  const char* mark_label = ICON_MD_DONE_ALL " Mark All Read";
+  const char* clear_label = ICON_MD_DELETE_SWEEP " Clear All";
+  const float min_btn_w = std::max(
+      ImGui::CalcTextSize(mark_label).x + frame_pad_x,
+      ImGui::CalcTextSize(clear_label).x + frame_pad_x);
+  const bool stack_actions = avail < (min_btn_w * 2.0f + item_spacing_x);
+  const float btn_width =
+      stack_actions ? avail : std::max(1.0f, (avail - item_spacing_x) * 0.5f);
+
   {
     gui::StyleColorGuard btn_colors({
         {ImGuiCol_Button, gui::GetSurfaceContainerHighVec4()},
         {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighestVec4()},
     });
 
-    const float half_width =
-        std::max(1.0f, (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-    if (ImGui::Button(ICON_MD_DONE_ALL " Mark All Read",
-                      ImVec2(half_width, 0))) {
-      toast_manager_->MarkAllRead();
+    {
+      gui::DisabledScope read_disabled(initial_unread == 0);
+      if (ImGui::Button(mark_label, ImVec2(btn_width, 0))) {
+        toast_manager_->MarkAllRead();
+      }
     }
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_DELETE_SWEEP " Clear All",
-                      ImVec2(half_width, 0))) {
-      toast_manager_->ClearHistory();
+    if (!stack_actions) {
+      ImGui::SameLine();
+    }
+    {
+      gui::DisabledScope clear_disabled(initial_empty);
+      if (ImGui::Button(clear_label, ImVec2(btn_width, 0))) {
+        toast_manager_->ClearHistory();
+      }
     }
   }
 
@@ -2088,19 +2175,18 @@ void RightDrawerManager::DrawNotificationsPanel() {
 
   // Notification history
   const auto& history = toast_manager_->GetHistory();
-
   if (history.empty()) {
-    ImGui::Spacing();
-    gui::ColoredText(ICON_MD_INBOX " No notifications",
-                     gui::GetTextSecondaryVec4());
-    ImGui::Spacing();
-    DrawPanelDescription(
-        "Notifications will appear here when actions complete.");
+    gui::EmptyStateOptions opts;
+    opts.icon = ICON_MD_INBOX;
+    opts.title = "No notifications";
+    opts.detail = "Notifications will appear here when actions complete.";
+    opts.compact = true;
+    gui::DrawEmptyState(opts);
     return;
   }
 
   // Stats
-  size_t unread_count = toast_manager_->GetUnreadCount();
+  const size_t unread_count = toast_manager_->GetUnreadCount();
   if (unread_count > 0) {
     gui::ColoredTextF(gui::GetPrimaryVec4(), "%zu unread", unread_count);
   } else {
@@ -2293,7 +2379,8 @@ void RightDrawerManager::DrawToolOutputPanel() {
                               has_json ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
     if (ImGui::BeginChild("##tool_output_result",
                           ImVec2(0.0f, gui::ScaledPx(220.0f)),
-                          ImGuiChildFlags_Borders)) {
+                          ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar)) {
       ImGui::TextUnformatted(tool_output_content_.c_str());
     }
     ImGui::EndChild();
@@ -2318,7 +2405,7 @@ bool RightDrawerManager::DrawSidebarToggleButton() {
   }
   if (ImGui::IsItemHovered()) {
     const std::string tooltip =
-        sidebar_open ? tr("Close Right Sidebar")
+        sidebar_open ? tr("Close Right Sidebar (Esc)")
                      : absl::StrFormat("Open Right Sidebar (%s)",
                                        GetPanelTypeName(last_active_panel_));
     ImGui::SetTooltip("%s", tooltip.c_str());

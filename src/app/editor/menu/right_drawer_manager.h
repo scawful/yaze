@@ -29,6 +29,7 @@ namespace editor {
 // Forward declarations
 class AgentUiController;
 class ProposalDrawer;
+class ProposalInboxPanel;
 class ToastManager;
 class SettingsPanel;
 class SelectionPropertiesPanel;
@@ -89,6 +90,12 @@ class RightDrawerManager {
     agent_ui_ = controller;
   }
   void SetProposalDrawer(ProposalDrawer* drawer) { proposal_drawer_ = drawer; }
+  void SetProposalInboxPanel(ProposalInboxPanel* panel) {
+    proposal_inbox_panel_ = panel;
+  }
+  void SetOpenProposalInboxCallback(std::function<void()> callback) {
+    open_proposal_inbox_cb_ = std::move(callback);
+  }
   // Proposals have one review list: the Proposal Inbox window. While a
   // redirect is set, opening the retired Proposals drawer calls it instead.
   void SetProposalsRedirect(std::function<void()> redirect) {
@@ -382,6 +389,8 @@ class RightDrawerManager {
   // Component references (not owned)
   AgentUiController* agent_ui_ = nullptr;
   ProposalDrawer* proposal_drawer_ = nullptr;
+  ProposalInboxPanel* proposal_inbox_panel_ = nullptr;
+  std::function<void()> open_proposal_inbox_cb_;
   std::function<void()> proposals_redirect_;
   SettingsPanel* settings_panel_ = nullptr;
   std::function<SettingsPanel*()> settings_panel_provider_;

@@ -314,11 +314,10 @@ void LayoutManager::RebuildLayout(EditorType type, ImGuiID dockspace_id) {
   const bool preserve_visibility = preserve_visibility_on_rebuild_;
   preserve_visibility_on_rebuild_ = false;
 
-  // Validate dockspace exists
-  ImGuiDockNode* node = ImGui::DockBuilderGetNode(dockspace_id);
-  if (!node) {
-    LOG_ERROR("LayoutManager",
-              "Cannot rebuild layout: dockspace ID %u not found", dockspace_id);
+  // Validate dockspace target
+  if (dockspace_id == 0 || ImGui::GetCurrentContext() == nullptr) {
+    LOG_ERROR("LayoutManager", "Cannot rebuild layout: invalid dockspace ID %u",
+              dockspace_id);
     return;
   }
 
@@ -333,8 +332,10 @@ void LayoutManager::RebuildLayout(EditorType type, ImGuiID dockspace_id) {
   // Clear the layout initialization flag to force rebuild
   layouts_initialized_[type] = false;
 
-  // Clear existing layout for this dockspace
-  ImGui::DockBuilderRemoveNode(dockspace_id);
+  // Clear existing layout for this dockspace if present and recreate root node
+  if (ImGui::DockBuilderGetNode(dockspace_id)) {
+    ImGui::DockBuilderRemoveNode(dockspace_id);
+  }
   ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
   ImGui::DockBuilderSetNodeSize(dockspace_id, EditorDockspaceSize());
 
@@ -375,34 +376,17 @@ struct DockSplitConfig {
     DockSplitConfig cfg;
     switch (type) {
       case EditorType::kDungeon:
-        // Dungeon: reserve more right-side space for object/property workflows.
-        cfg.left = 0.16f;
-        cfg.right = 0.26f;
+      case EditorType::kOverworld:
+      case EditorType::kGraphics:
+      case EditorType::kSprite:
+        // Shared baseline proportions across primary workspace editors; panels
+        // with explicit preferred widths still override via ApplyPreferredSplitWidths.
+        cfg.left = 0.20f;
+        cfg.right = 0.25f;
         cfg.bottom = 0.20f;
         cfg.vertical_split = 0.50f;
         break;
-      case EditorType::kOverworld:
-        cfg.left = 0.22f;
-        cfg.right = 0.26f;
-        cfg.bottom = 0.23f;
-        cfg.vertical_split = 0.42f;
-        break;
-      case EditorType::kGraphics:
-        cfg.left = 0.22f;
-        cfg.right = 0.26f;
-        cfg.bottom = 0.20f;
-        cfg.vertical_split = 0.54f;
-        break;
       case EditorType::kPalette:
-        cfg.left = 0.16f;
-        cfg.right = 0.22f;
-        cfg.bottom = 0.20f;
-        break;
-      case EditorType::kSprite:
-        cfg.left = 0.18f;
-        cfg.right = 0.24f;
-        cfg.bottom = 0.20f;
-        break;
       case EditorType::kScreen:
         cfg.left = 0.16f;
         cfg.right = 0.22f;
@@ -651,21 +635,22 @@ void ApplyPreferredSplitWidths(
     if (preferred_left.exact) {
       cfg->left = ExactRegionRatio(preferred_left.width, split_width, 0.36f);
     } else if (preferred_left.width > 0.0f) {
-      cfg->left =
-          std::clamp(preferred_left.width / viewport_width, 0.14f, 0.36f);
+      cfg->left = std::clamp(preferred_left.width / split_width, 0.14f, 0.36f);
     }
   }
 
   if (needs.right) {
     const auto preferred_right = ResolvePreferredRegionWidth(
         window_manager, docked_panels, IsRightDockPosition);
+    const float remaining =
+        needs.left ? split_width * (1.0f - cfg->left) : split_width;
+    const float available_right = remaining > 0.0f ? remaining : split_width;
     if (preferred_right.exact) {
-      const float remaining =
-          needs.left ? split_width * (1.0f - cfg->left) : split_width;
-      cfg->right = ExactRegionRatio(preferred_right.width, remaining, 0.42f);
+      cfg->right =
+          ExactRegionRatio(preferred_right.width, available_right, 0.42f);
     } else if (preferred_right.width > 0.0f) {
       cfg->right =
-          std::clamp(preferred_right.width / viewport_width, 0.18f, 0.42f);
+          std::clamp(preferred_right.width / available_right, 0.18f, 0.42f);
     }
   }
 }
@@ -999,17 +984,83 @@ ImGuiID LayoutManager::MovePinSpot(ImGuiDir dir, float size) {
   return pin;
 }
 
+void LayoutManager::SetChromeInsets(float left, float right, float top,
+                                    float bottom) {
+  chrome_left_inset_ = std::max(0.0f, left);
+  chrome_right_inset_ = std::max(0.0f, right);
+  chrome_top_inset_ = std::max(0.0f, top);
+  chrome_bottom_inset_ = std::max(0.0f, bottom);
+}
+
 ImVec2 LayoutManager::EditorDockspaceSize() const {
   if (editor_host_size_.x > 0.0f && editor_host_size_.y > 0.0f) {
     return editor_host_size_;
   }
   const ImVec2 last_size = gui::DockSpaceRenderer::GetLastDockspaceSize();
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const ImVec2 raw_work_pos = viewport ? viewport->WorkPos : ImVec2(0.0f, 0.0f);
+  const ImVec2 raw_work_size =
+      (has_runtime_viewport_state_ &&
+       runtime_viewport_state_.work_size.x > 0.0f &&
+       runtime_viewport_state_.work_size.y > 0.0f)
+          ? runtime_viewport_state_.work_size
+          : (viewport ? viewport->WorkSize : ImVec2(0.0f, 0.0f));
+
+  if (raw_work_size.x > 0.0f && raw_work_size.y > 0.0f) {
+    const float font_size =
+        (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
+            ? ImGui::GetFontSize()
+            : 13.0f;
+    const gui::ViewportLayoutState effective_state =
+        has_runtime_viewport_state_
+            ? runtime_viewport_state_
+            : gui::ResolveActiveViewportLayoutState(raw_work_size, font_size);
+
+    ChromeLayoutMetrics chrome_insets;
+    if (effective_state.size_class != gui::SizeClass::kCompact) {
+      const float min_canvas =
+          ChromeLayoutSolver::DefaultMinCanvasWidth(effective_state, font_size);
+      const float remaining_x =
+          raw_work_size.x - chrome_left_inset_ - chrome_right_inset_;
+      if (remaining_x >= min_canvas) {
+        chrome_insets.left_offset = chrome_left_inset_;
+        chrome_insets.right_offset = chrome_right_inset_;
+      } else {
+        chrome_insets.left_offset = std::min(
+            chrome_left_inset_, std::max(0.0f, raw_work_size.x - min_canvas));
+        chrome_insets.right_offset = 0.0f;
+      }
+    }
+
+    const DockspaceBounds bounded =
+        ChromeLayoutSolver::ResolveDockspaceBounds(DockspaceBoundsInput{
+            .viewport_work_pos = raw_work_pos,
+            .viewport_work_size = raw_work_size,
+            .chrome = chrome_insets,
+            .top_inset = chrome_top_inset_,
+            .bottom_inset = chrome_bottom_inset_,
+        });
+    ImVec2 expected_size = bounded.size;
+    if (pin_dir_ != ImGuiDir_None && pin_size_ > 0.0f) {
+      if (pin_dir_ == ImGuiDir_Left || pin_dir_ == ImGuiDir_Right) {
+        expected_size.x = std::max(std::min(160.0f, expected_size.x),
+                                   expected_size.x - pin_size_);
+      } else if (pin_dir_ == ImGuiDir_Up || pin_dir_ == ImGuiDir_Down) {
+        expected_size.y = std::max(std::min(120.0f, expected_size.y),
+                                   expected_size.y - pin_size_);
+      }
+    }
+
+    if (last_size.x > 0.0f && last_size.y > 0.0f &&
+        std::abs(last_size.x - expected_size.x) <= 32.0f &&
+        std::abs(last_size.y - expected_size.y) <= 32.0f) {
+      return last_size;
+    }
+    return expected_size;
+  }
+
   if (last_size.x > 0.0f && last_size.y > 0.0f) {
     return last_size;
-  }
-  if (const ImGuiViewport* viewport = ImGui::GetMainViewport();
-      viewport && viewport->WorkSize.x > 0.0f && viewport->WorkSize.y > 0.0f) {
-    return viewport->WorkSize;
   }
   return ImVec2(1280.0f, 720.0f);
 }
@@ -1119,6 +1170,8 @@ void LayoutManager::DrawEditorHost() {
 
   RecordPinSpot();
   EnforcePinnedPanels(FindPinNode());
+  ReconcileDockBackTransitions();
+  ClampFloatingWindowsToWorkAreas();
 }
 
 void LayoutManager::EnforcePinnedPanels(ImGuiID pin_node) {
@@ -1194,6 +1247,257 @@ void LayoutManager::EnforcePinnedPanels(ImGuiID pin_node) {
     if (ImGuiDockNode* center =
             FindCentralLeaf(ImGui::DockBuilderGetNode(home_dockspace))) {
       ImGui::DockBuilderDockWindow(window->Name, center->ID);
+    }
+  }
+}
+
+void LayoutManager::ReconcileDockBackTransitions() {
+  if (!window_manager_ || !ImGui::GetCurrentContext()) {
+    return;
+  }
+  const size_t session_id = window_manager_->GetActiveSessionId();
+  if (session_id != tracked_popout_session_id_) {
+    tracked_popout_session_id_ = session_id;
+    popped_out_last_frame_.clear();
+    pending_dock_back_reconcile_.clear();
+  }
+
+  std::unordered_set<std::string> current_popped;
+  for (const auto& panel_id :
+       window_manager_->GetWindowsInSession(session_id)) {
+    if (window_manager_->IsWindowPoppedOut(session_id, panel_id)) {
+      current_popped.insert(panel_id);
+      pending_dock_back_reconcile_.erase(panel_id);
+    } else if (popped_out_last_frame_.contains(panel_id)) {
+      pending_dock_back_reconcile_[panel_id] = 3;
+    }
+  }
+  popped_out_last_frame_ = std::move(current_popped);
+
+  if (pending_dock_back_reconcile_.empty()) {
+    return;
+  }
+  if (ImGuiContext* ctx = ImGui::GetCurrentContext();
+      ctx != nullptr && ctx->CurrentWindowStack.Size > 1) {
+    return;
+  }
+
+  std::vector<std::string> keys;
+  keys.reserve(pending_dock_back_reconcile_.size());
+  for (const auto& [panel_id, remaining] : pending_dock_back_reconcile_) {
+    (void)remaining;
+    keys.push_back(panel_id);
+  }
+
+  for (const auto& panel_id : keys) {
+    auto it = pending_dock_back_reconcile_.find(panel_id);
+    if (it == pending_dock_back_reconcile_.end() || it->second <= 0 ||
+        !window_manager_->IsWindowOpen(session_id, panel_id) ||
+        window_manager_->IsWindowPoppedOut(session_id, panel_id)) {
+      pending_dock_back_reconcile_.erase(panel_id);
+      continue;
+    }
+    if (window_manager_->IsWindowPinned(session_id, panel_id)) {
+      pending_dock_back_reconcile_.erase(panel_id);
+      continue;
+    }
+
+    const WindowDescriptor* desc =
+        window_manager_->GetWindowDescriptor(session_id, panel_id);
+    if (!desc) {
+      pending_dock_back_reconcile_.erase(panel_id);
+      continue;
+    }
+    const std::string window_title =
+        window_manager_->GetWorkspaceWindowName(*desc);
+    if (window_title.empty()) {
+      pending_dock_back_reconcile_.erase(panel_id);
+      continue;
+    }
+
+    const EditorType owner_type =
+        EditorRegistry::GetEditorTypeFromCategory(desc->category);
+    const ImGuiID owner_dockspace = owner_type != EditorType::kUnknown
+                                        ? EditorDockspaceId(owner_type)
+                                        : ActiveEditorDockspaceId();
+    if (owner_dockspace == 0 || !ImGui::DockBuilderGetNode(owner_dockspace)) {
+      if (--(it->second) <= 0) {
+        pending_dock_back_reconcile_.erase(it);
+      }
+      continue;
+    }
+
+    ImGuiWindow* win = ImGui::FindWindowByName(window_title.c_str());
+    ImGuiWindowSettings* settings =
+        ImGui::FindWindowSettingsByID(ImHashStr(window_title.c_str()));
+    const ImGuiID current_dock =
+        win ? win->DockId : (settings ? settings->DockId : 0);
+    const bool in_owner_tree =
+        current_dock != 0 && DockRootId(current_dock) == owner_dockspace;
+    const bool still_external_viewport = win && win->ViewportOwned;
+
+    if (in_owner_tree && !still_external_viewport) {
+      pending_dock_back_reconcile_.erase(it);
+      continue;
+    }
+
+    const EditorType saved_lazy_type = lazy_default_dock_state_.editor_type;
+    const ImGuiID saved_lazy_dockspace = lazy_default_dock_state_.dockspace;
+    bool docked = false;
+    if (owner_type != EditorType::kUnknown &&
+        RestoreLazyDefaultDockState(owner_type, owner_dockspace)) {
+      docked = DockPresetPositionOnFirstOpen(session_id, panel_id,
+                                             /*include_default_visible=*/true,
+                                             /*allow_redock=*/true);
+    }
+    if (saved_lazy_type != EditorType::kUnknown &&
+        saved_lazy_type != owner_type && saved_lazy_dockspace != 0 &&
+        ImGui::DockBuilderGetNode(saved_lazy_dockspace)) {
+      RestoreLazyDefaultDockState(saved_lazy_type, saved_lazy_dockspace);
+    }
+    if (!docked) {
+      if (ImGuiDockNode* center =
+              FindCentralLeaf(ImGui::DockBuilderGetNode(owner_dockspace))) {
+        ImGui::DockBuilderDockWindow(window_title.c_str(), center->ID);
+        docked = true;
+      }
+    }
+    if (docked) {
+      ImGui::DockBuilderFinish(owner_dockspace);
+    }
+    if (--(it->second) <= 0) {
+      pending_dock_back_reconcile_.erase(it);
+    }
+  }
+}
+
+void LayoutManager::ClampFloatingWindowsToWorkAreas() {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (!ctx) {
+    return;
+  }
+
+  const ImGuiViewport* main_vp = ImGui::GetMainViewport();
+  const FloatingWindowWorkArea fallback_area =
+      main_vp ? FloatingWindowWorkArea{main_vp->WorkPos, main_vp->WorkSize}
+              : FloatingWindowWorkArea{};
+
+  const bool viewports_enabled =
+      (ctx->IO.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+  const bool tiling_wm =
+      has_runtime_viewport_state_ && runtime_viewport_state_.tiling_wm_mode;
+  const bool clamp_entire_window = !viewports_enabled || tiling_wm;
+
+  std::vector<FloatingWindowWorkArea> work_areas;
+  if (!clamp_entire_window) {
+    const ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    work_areas.reserve(static_cast<size_t>(platform_io.Monitors.Size));
+    for (int i = 0; i < platform_io.Monitors.Size; ++i) {
+      const ImGuiPlatformMonitor& monitor = platform_io.Monitors[i];
+      if (monitor.WorkSize.x > 1.0f && monitor.WorkSize.y > 1.0f) {
+        work_areas.push_back(
+            FloatingWindowWorkArea{monitor.WorkPos, monitor.WorkSize});
+      }
+    }
+  }
+
+  constexpr ImGuiWindowFlags kSkippedFlags =
+      ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Popup |
+      ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoMove |
+      ImGuiWindowFlags_NoTitleBar;
+
+  const bool left_mouse_down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  for (int i = 0; i < ctx->Windows.Size; ++i) {
+    ImGuiWindow* window = ctx->Windows[i];
+    if (!window || !window->WasActive || window->Hidden) {
+      continue;
+    }
+    if ((window->Flags & kSkippedFlags) != 0) {
+      continue;
+    }
+    if (window->DockIsActive || window->DockId != 0 ||
+        window->DockNode != nullptr) {
+      continue;
+    }
+    if (window == ctx->MovingWindow || (left_mouse_down && ctx->ActiveId != 0 &&
+                                        ctx->ActiveIdWindow == window)) {
+      continue;
+    }
+    if (window->Name == nullptr || window->Name[0] == '\0' ||
+        std::strncmp(window->Name, "##", 2) == 0 ||
+        std::strncmp(window->Name, "Debug##", 7) == 0 ||
+        std::strcmp(window->Name, kEditorHostWindowName) == 0) {
+      continue;
+    }
+
+    FloatingWindowBoundsInput input;
+    input.pos = window->Pos;
+    input.size = window->Collapsed ? window->Size : window->SizeFull;
+    input.work_areas = work_areas;
+    input.fallback_work_area = fallback_area;
+    input.clamp_entire_window = clamp_entire_window;
+
+    const FloatingWindowBoundsResult clamped =
+        ChromeLayoutSolver::ClampFloatingWindowToWorkAreas(input);
+    if (!window->Collapsed && clamped.size_changed) {
+      ImGui::SetWindowSize(window, clamped.size, ImGuiCond_Always);
+    }
+    if (clamped.pos_changed) {
+      ImGui::SetWindowPos(window, clamped.pos, ImGuiCond_Always);
+    }
+  }
+
+  // Also sanitize persisted/closed floating window entries so reopened panels
+  // after display changes or off-screen saves return inside valid work areas.
+  const ImVec2 main_pos = main_vp ? main_vp->Pos : ImVec2(0.0f, 0.0f);
+  const ImGuiID main_vp_id = main_vp ? main_vp->ID : 0;
+  for (ImGuiWindowSettings* settings = ctx->SettingsWindows.begin();
+       settings != nullptr;
+       settings = ctx->SettingsWindows.next_chunk(settings)) {
+    if (settings->WantDelete || settings->IsChild || settings->DockId != 0 ||
+        settings->Size.x <= 0 || settings->Size.y <= 0 ||
+        ImGui::FindWindowByID(settings->ID) != nullptr) {
+      continue;
+    }
+    const char* name = settings->GetName();
+    if (!name || name[0] == '\0' || std::strncmp(name, "##", 2) == 0 ||
+        std::strncmp(name, "Debug##", 7) == 0 ||
+        std::strcmp(name, kEditorHostWindowName) == 0) {
+      continue;
+    }
+
+    const bool has_external_vp =
+        settings->ViewportId != 0 && settings->ViewportId != main_vp_id;
+    const ImVec2 vp_origin =
+        has_external_vp ? ImVec2(static_cast<float>(settings->ViewportPos.x),
+                                 static_cast<float>(settings->ViewportPos.y))
+                        : main_pos;
+
+    FloatingWindowBoundsInput input;
+    input.pos = ImVec2(vp_origin.x + static_cast<float>(settings->Pos.x),
+                       vp_origin.y + static_cast<float>(settings->Pos.y));
+    input.size = ImVec2(static_cast<float>(settings->Size.x),
+                        static_cast<float>(settings->Size.y));
+    input.work_areas = work_areas;
+    input.fallback_work_area = fallback_area;
+    input.clamp_entire_window = clamp_entire_window;
+
+    const FloatingWindowBoundsResult clamped =
+        ChromeLayoutSolver::ClampFloatingWindowToWorkAreas(input);
+    if (clamped.size_changed) {
+      settings->Size = ImVec2ih(static_cast<short>(clamped.size.x),
+                                static_cast<short>(clamped.size.y));
+    }
+    if (clamped.pos_changed) {
+      if (has_external_vp) {
+        settings->ViewportPos = ImVec2ih(static_cast<short>(clamped.pos.x),
+                                         static_cast<short>(clamped.pos.y));
+        settings->Pos = ImVec2ih(0, 0);
+      } else {
+        settings->Pos =
+            ImVec2ih(static_cast<short>(clamped.pos.x - main_pos.x),
+                     static_cast<short>(clamped.pos.y - main_pos.y));
+      }
     }
   }
 }
@@ -1388,7 +1692,6 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
   // Select 1-pane center tabs (kCompact), 2-pane split (kMedium), or full
   // multi-split (kExpanded) using unified ChromeLayoutSolver / ViewportLayoutState.
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  const float viewport_width = viewport ? viewport->WorkSize.x : 0.0f;
   const float font_size =
       ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
           ? ImGui::GetFontSize()
@@ -1398,6 +1701,9 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
           ? runtime_viewport_state_
           : gui::ResolveActiveViewportLayoutState(
                 viewport ? viewport->WorkSize : ImVec2(0.0f, 0.0f), font_size);
+  const float viewport_width = effective_state.work_size.x > 0.0f
+                                   ? effective_state.work_size.x
+                                   : (viewport ? viewport->WorkSize.x : 0.0f);
   const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
       ChromeLayoutInput{.viewport = effective_state});
   const bool is_compact = chrome.single_pane_layout;
@@ -1528,6 +1834,11 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
       continue;
     }
 
+    // Popped-out windows live intentionally outside dock trees until docked back.
+    if (window_manager_->IsWindowPoppedOut(session_id, panel_id)) {
+      continue;
+    }
+
     const ImGuiID dock_id = get_dock_id(position);
     ImGui::DockBuilderDockWindow(window_title.c_str(), dock_id);
 
@@ -1593,6 +1904,8 @@ void LayoutManager::FlushPendingPanelOpenDocks() {
                                   entry.include_default_visible,
                                   /*allow_redock=*/false);
   }
+  ReconcileDockBackTransitions();
+  ClampFloatingWindowsToWorkAreas();
 }
 
 bool LayoutManager::DockPresetPositionOnFirstOpen(size_t session_id,
@@ -1633,6 +1946,11 @@ bool LayoutManager::DockPresetPositionOnFirstOpen(size_t session_id,
                 panel_id) != preset.default_visible_panels.end();
   if ((!preset.dock_only_default_visible_panels && !allow_redock) ||
       (!include_default_visible && is_default_visible)) {
+    return false;
+  }
+
+  if (!allow_redock &&
+      window_manager_->IsWindowPoppedOut(session_id, panel_id)) {
     return false;
   }
 
@@ -2297,8 +2615,18 @@ void LayoutManager::SaveLayoutsToDisk(LayoutScope scope) const {
 
 void LayoutManager::ResetToDefaultLayout(EditorType type) {
   ClearPresetOverride();
-  DisableLazyDefaultDocking();
+  if (lazy_default_dock_state_.editor_type == type) {
+    DisableLazyDefaultDocking();
+  }
+  lazy_states_by_type_.erase(type);
+  for (auto& [session_id, by_type] : lazy_default_dock_attempts_) {
+    (void)session_id;
+    by_type.erase(type);
+  }
   layouts_initialized_[type] = false;
+  pending_dock_tab_selections_.clear();
+  pending_panel_open_docks_.clear();
+  expanded_snapshot_ = ExpandedLayoutSnapshot{};
   LOG_INFO("LayoutManager", "Reset layout for editor type %d",
            static_cast<int>(type));
 }
@@ -2314,10 +2642,19 @@ void LayoutManager::MarkLayoutInitialized(EditorType type) {
            static_cast<int>(type));
 }
 
-void LayoutManager::ClearInitializationFlags() {
+void LayoutManager::ClearRuntimeLayoutTracking() {
   DisableLazyDefaultDocking();
   lazy_states_by_type_.clear();
+  lazy_default_dock_attempts_.clear();
   layouts_initialized_.clear();
+  pending_dock_tab_selections_.clear();
+  pending_panel_open_docks_.clear();
+  pending_dock_back_reconcile_.clear();
+}
+
+void LayoutManager::ClearInitializationFlags() {
+  ClearRuntimeLayoutTracking();
+  expanded_snapshot_ = ExpandedLayoutSnapshot{};
   LOG_INFO("LayoutManager", "Cleared all layout initialization flags");
 }
 
@@ -2818,7 +3155,7 @@ bool LayoutManager::RestoreExpandedSnapshot() {
                                      expanded_snapshot_.ini_data.size());
   }
 
-  ClearInitializationFlags();
+  ClearRuntimeLayoutTracking();
   for (EditorType type : expanded_snapshot_.initialized_editors) {
     MarkLayoutInitialized(type);
   }

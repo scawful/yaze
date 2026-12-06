@@ -2272,7 +2272,7 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       } else if (HasPendingUnsavedSessionAction()) {
         fail(409, "Finish the pending session action before reloading");
       } else {
-        const auto reload_status = ReloadProjectRom();
+        const auto reload_status = ReloadExternalRomNow();
         if (!reload_status.ok()) {
           fail(absl::IsFailedPrecondition(reload_status) ? 409 : 422,
                std::string(reload_status.message()));
@@ -2464,6 +2464,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
   state["unsaved"] = HasAnySessionPendingUnsavedWork();
   state["unsaved_detail"] = DescribeAllPendingUnsavedWork();
   state["pending_action"] = HasPendingUnsavedSessionAction();
+  state["auto_reload_clean_on_external_change"] =
+      auto_reload_clean_on_external_change_;
   if (auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
     state["rom_path"] = rom->filename();
     state["rom_title"] = rom->title();

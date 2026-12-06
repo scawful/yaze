@@ -243,8 +243,14 @@ void EditorFrameState::EnsureViewsInitialized(
 void EditorFrameState::ResetLayout(const std::vector<EditorViewSpec>& specs,
                                    float default_left_width_em,
                                    float default_right_width_em) {
-  left_width_em = default_left_width_em;
-  right_width_em = default_right_width_em;
+  left_width_em =
+      (std::isfinite(default_left_width_em) && default_left_width_em > 0.0f)
+          ? default_left_width_em
+          : 18.0f;
+  right_width_em =
+      (std::isfinite(default_right_width_em) && default_right_width_em > 0.0f)
+          ? default_right_width_em
+          : 22.0f;
   show_left = true;
   show_right = true;
   views.clear();
@@ -514,6 +520,7 @@ EditorFrameDrawResult DrawEditorViewStack(
 
   ImGui::PushID(stack_id);
   bool scroll_child_open = false;
+  bool deferred_reset_invoke = false;
   if (stack_layout.needs_scroll) {
     scroll_child_open =
         ImGui::BeginChild("##StackScroll", ImVec2(0.0f, 0.0f),
@@ -596,14 +603,15 @@ EditorFrameDrawResult DrawEditorViewStack(
                                    ? tr("Move to left side")
                                    : tr("Move to right side");
       if (ImGui::MenuItem(move_label)) {
-        runtime.side = other_side;
-        if (other_side == EditorFrameSide::kLeft) {
-          state.show_left = true;
-        } else {
-          state.show_right = true;
+        if (state.SetViewSide(spec->id, other_side)) {
+          if (other_side == EditorFrameSide::kLeft) {
+            state.show_left = true;
+          } else {
+            state.show_right = true;
+          }
+          result.layout_changed = true;
+          result.layout_dirty_on_release = true;
         }
-        result.layout_changed = true;
-        result.layout_dirty_on_release = true;
       }
       if (ImGui::MenuItem(tr("Hide view"))) {
         runtime.visible = false;
@@ -613,7 +621,7 @@ EditorFrameDrawResult DrawEditorViewStack(
       if (on_reset_layout) {
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Reset layout"))) {
-          on_reset_layout();
+          deferred_reset_invoke = true;
           result.reset_requested = true;
           result.layout_changed = true;
           result.layout_dirty_on_release = true;
@@ -683,6 +691,9 @@ EditorFrameDrawResult DrawEditorViewStack(
     ImGui::EndChild();
   }
   ImGui::PopID();
+  if (deferred_reset_invoke && on_reset_layout) {
+    on_reset_layout();
+  }
   return result;
 }
 
@@ -696,9 +707,9 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
   const float em = std::max(ImGui::GetFontSize(), 1.0f);
   const float splitter_w = gui::ScaledPx(gui::UIConfig::kSplitterWidth);
 
+  bool reset_deferred = false;
   const auto reset_cb = [&]() {
-    state.ResetLayout(views, config.default_left_width_em,
-                      config.default_right_width_em);
+    reset_deferred = true;
   };
 
   ImGui::PushID(config.editor_id.c_str());
@@ -980,6 +991,10 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
   }
 
   ImGui::PopID();
+  if (reset_deferred || result.reset_requested) {
+    state.ResetLayout(views, config.default_left_width_em,
+                      config.default_right_width_em);
+  }
   return result;
 }
 

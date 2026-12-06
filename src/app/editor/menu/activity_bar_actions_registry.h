@@ -17,6 +17,7 @@ struct MoreAction {
   const char* icon = nullptr;
   std::function<void()> on_invoke;
   std::function<bool()> enabled_fn;
+  std::string shortcut = {};
 };
 
 // Extensible registry for "More Actions" entries in the activity bar.

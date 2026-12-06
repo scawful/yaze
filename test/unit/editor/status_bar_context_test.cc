@@ -434,11 +434,16 @@ TEST_F(StatusBarContextClickTest,
   int browser_clicks = 0;
   int dashboard_clicks = 0;
   int rom_library_clicks = 0;
+  int build_clicks = 0;
+  int run_clicks = 0;
+  int sessions_clicks = 0;
+  int commands_clicks = 0;
 
   RootWorkspaceSwitcherConfig config;
   config.categories = {"Overworld", "Dungeon", "Graphics", "Planning"};
   config.active_category = "Overworld";
   config.has_rom = true;
+  config.has_project = true;
   config.dungeon_available = true;
   config.dungeon_workbench_mode = true;
   config.sidebar_visible = true;
@@ -476,6 +481,18 @@ TEST_F(StatusBarContextClickTest,
   config.on_open_rom_library = [&]() {
     ++rom_library_clicks;
   };
+  config.on_build_project = [&]() {
+    ++build_clicks;
+  };
+  config.on_run_project = [&]() {
+    ++run_clicks;
+  };
+  config.on_open_session_switcher = [&]() {
+    ++sessions_clicks;
+  };
+  config.on_open_command_palette = [&]() {
+    ++commands_clicks;
+  };
 
   bar_.SetRootWorkspaceSwitcher(config);
   DrawFrame();
@@ -486,8 +503,20 @@ TEST_F(StatusBarContextClickTest,
     Click(WidgetCenter(widget_path));
   };
 
-  open_popup_and_click("RootWorkspaceSwitcherPopup/Editor:Dungeon");
+  // While Overworld is active, Dungeon controls are collapsed into a submenu
+  // rather than taking vertical space inline.
+  Click(WidgetCenter("StatusBar/Button:RootWorkspaceSwitcher"));
+  DrawFrame();
+  const auto hidden_dungeon_btn = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+      "RootWorkspaceSwitcherPopup/Button:RootSwitcherDungeonModular");
+  EXPECT_FALSE(hidden_dungeon_btn.has_value() && hidden_dungeon_btn->bounds.valid);
+  Click(WidgetCenter("RootWorkspaceSwitcherPopup/Editor:Dungeon"));
   EXPECT_EQ(selected_category, "Dungeon");
+
+  // Once Dungeon is active, the Dungeon Workflow section expands inline.
+  config.active_category = "Dungeon";
+  bar_.SetRootWorkspaceSwitcher(config);
+  DrawFrame();
 
   open_popup_and_click(
       "RootWorkspaceSwitcherPopup/Button:RootSwitcherDungeonModular");
@@ -511,6 +540,10 @@ TEST_F(StatusBarContextClickTest,
                 "dungeon.object_selector", "dungeon.room_matrix",
                 "dungeon.room_graphics", "dungeon.palette_editor"}));
 
+  open_popup_and_click("RootWorkspaceSwitcherPopup/Action:Build");
+  open_popup_and_click("RootWorkspaceSwitcherPopup/Action:Run");
+  open_popup_and_click("RootWorkspaceSwitcherPopup/Action:Sessions");
+  open_popup_and_click("RootWorkspaceSwitcherPopup/Action:Commands");
   open_popup_and_click("RootWorkspaceSwitcherPopup/Action:ProposalsInbox");
   open_popup_and_click("RootWorkspaceSwitcherPopup/Action:ProposalWorkbench");
   open_popup_and_click("RootWorkspaceSwitcherPopup/Action:ToggleActivityBar");
@@ -518,6 +551,10 @@ TEST_F(StatusBarContextClickTest,
   open_popup_and_click("RootWorkspaceSwitcherPopup/Action:ProjectDashboard");
   open_popup_and_click("RootWorkspaceSwitcherPopup/Action:RomLibrary");
 
+  EXPECT_EQ(build_clicks, 1);
+  EXPECT_EQ(run_clicks, 1);
+  EXPECT_EQ(sessions_clicks, 1);
+  EXPECT_EQ(commands_clicks, 1);
   EXPECT_EQ(inbox_clicks, 1);
   EXPECT_EQ(workbench_toggles, 1);
   EXPECT_EQ(activity_toggles, 1);

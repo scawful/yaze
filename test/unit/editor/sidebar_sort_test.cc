@@ -205,5 +205,61 @@ TEST(ActivityBarGeometryTest, BarWidthAndFooterStayClearAcrossScaleMatrix) {
   ImGui::SetCurrentContext(prev_ctx);
 }
 
+TEST(SidebarSortTest, ReorderFromEmptyOrderKeepsUntouchedIconsInPlace) {
+  const std::vector<std::string> visible = {"Dungeon", "Overworld", "Message",
+                                            "Sprite"};
+  const std::unordered_set<std::string> pinned = {"Dungeon"};
+
+  const auto before_reordered = ActivityBar::ReorderCategories(
+      visible, {}, pinned, "Sprite", "Overworld", /*insert_after=*/false);
+  EXPECT_EQ(before_reordered,
+            (std::vector<std::string>{"Sprite", "Overworld", "Message"}));
+
+  // Sorting all visible categories with the new order keeps "Overworld" ahead
+  // of "Message" instead of re-sorting untouched entries alphabetically.
+  EXPECT_EQ(
+      ActivityBar::SortCategories(visible, before_reordered, pinned, {}),
+      (std::vector<std::string>{"Dungeon", "Sprite", "Overworld", "Message"}));
+
+  const auto after_reordered = ActivityBar::ReorderCategories(
+      visible, {}, pinned, "Overworld", "Sprite", /*insert_after=*/true);
+  EXPECT_EQ(after_reordered,
+            (std::vector<std::string>{"Message", "Sprite", "Overworld"}));
+}
+
+TEST(SidebarSortTest, ReorderPreservesHiddenItemsInCurrentOrder) {
+  const std::vector<std::string> visible = {"Overworld", "Message", "Sprite"};
+  const std::vector<std::string> current_order = {"Overworld", "Music",
+                                                  "Sprite", "Message"};
+
+  const auto reordered = ActivityBar::ReorderCategories(
+      visible, current_order, /*pinned=*/{}, "Sprite", "Overworld",
+      /*insert_after=*/false);
+  EXPECT_EQ(
+      reordered,
+      (std::vector<std::string>{"Sprite", "Overworld", "Message", "Music"}));
+}
+
+TEST(SidebarSortTest, ReorderRejectsPinnedAndSelfDrops) {
+  const std::vector<std::string> visible = {"Dungeon", "Overworld", "Message",
+                                            "Sprite"};
+  const std::vector<std::string> current_order = {"Overworld", "Message",
+                                                  "Sprite"};
+  const std::unordered_set<std::string> pinned = {"Dungeon"};
+
+  EXPECT_EQ(ActivityBar::ReorderCategories(visible, current_order, pinned,
+                                           "Sprite", "Sprite", false),
+            current_order);
+  EXPECT_EQ(ActivityBar::ReorderCategories(visible, current_order, pinned,
+                                           "Sprite", "Dungeon", false),
+            current_order);
+  EXPECT_EQ(ActivityBar::ReorderCategories(visible, current_order, pinned,
+                                           "Dungeon", "Sprite", true),
+            current_order);
+  EXPECT_EQ(ActivityBar::ReorderCategories(visible, current_order, pinned,
+                                           "Unknown", "Sprite", false),
+            current_order);
+}
+
 }  // namespace
 }  // namespace yaze::editor

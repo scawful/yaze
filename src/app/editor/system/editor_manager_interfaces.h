@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_SYSTEM_EDITOR_MANAGER_INTERFACES_H_
 
 #include <cstddef>
+#include <string>
 
 #include "app/editor/editor.h"
 
@@ -27,6 +28,8 @@ class ISessionConfigurator {
   virtual Editor* GetCurrentEditor() const = 0;
   virtual void RequestSwitchToSession(size_t index) = 0;
   virtual void RequestCloseSession(size_t index) = 0;
+  virtual void RequestOpenProject() {}
+  virtual void RequestOpenRomOrProject(const std::string& /*filepath*/) {}
 };
 
 /**

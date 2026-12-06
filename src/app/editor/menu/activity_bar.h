@@ -16,6 +16,7 @@ namespace editor {
 
 class WorkspaceWindowManager;
 class UserSettings;
+class ShortcutManager;
 
 class ActivityBar {
  public:
@@ -32,6 +33,11 @@ class ActivityBar {
   void SetUserSettings(UserSettings* settings) {
     user_settings_ = settings;
     window_sidebar_.SetUserSettings(settings);
+  }
+  void SetShortcutManager(const ShortcutManager* manager) {
+    shortcut_manager_ = manager;
+    window_sidebar_.SetShortcutManager(manager);
+    window_browser_.SetShortcutManager(manager);
   }
 
   // Extensible registry powering the "More Actions" popup at the bottom of
@@ -64,7 +70,19 @@ class ActivityBar {
       const std::unordered_set<std::string>& pinned,
       const std::unordered_set<std::string>& hidden);
 
+  // Reorder `source_category` before or after `target_category`, seeding any
+  // previously untracked visible unpinned categories in their current order so
+  // unrelated icons stay put. Exposed for unit tests.
+  static std::vector<std::string> ReorderCategories(
+      const std::vector<std::string>& visible_categories,
+      const std::vector<std::string>& current_order,
+      const std::unordered_set<std::string>& pinned,
+      const std::string& source_category,
+      const std::string& target_category,
+      bool insert_after);
+
   static bool IsCategoryRomRequired(const std::string& category);
+  static float GetScaledBarWidth();
 
   bool IsDungeonWorkbenchMode() const {
     return is_dungeon_workbench_mode_ ? is_dungeon_workbench_mode_() : false;
@@ -82,16 +100,23 @@ class ActivityBar {
       const std::vector<std::string>& all_categories,
       const std::unordered_set<std::string>& active_editor_categories,
       std::function<bool()> has_rom, std::function<bool()> is_rom_dirty,
-      std::function<int()> pending_dungeon_rooms);
+      std::function<int()> pending_dungeon_rooms,
+      bool panel_suppressed_by_drawer = false);
   void DrawSidePanel(size_t session_id, const std::string& category,
                      std::function<bool()> has_rom);
   float GetBottomReservedHeight() const;
 
   // Right-click context menu on a sidebar icon. Mutates user_settings_ if set.
-  void DrawCategoryContextMenu(const std::string& category);
+  void DrawCategoryContextMenu(const std::string& category, size_t session_id,
+                               const std::string& active_category,
+                               bool rom_loaded);
+  // Right-click on empty ActivityBar chrome (expand/collapse + sidebar prefs).
+  void DrawActivityBarBackgroundContextMenu();
   // Wraps an icon's ItemRect as both a drag source and drop target for the
   // reorder payload ("YAZE_SIDEBAR_CAT"). No-op when user_settings_ is null.
-  void HandleReorderDragAndDrop(const std::string& category);
+  void HandleReorderDragAndDrop(
+      const std::string& category,
+      const std::vector<std::string>& visible_categories);
 
   WorkspaceWindowManager& window_manager_;
   std::function<bool()> is_dungeon_workbench_mode_;
@@ -99,6 +124,7 @@ class ActivityBar {
   WindowBrowser window_browser_;
   WindowSidebar window_sidebar_;
   UserSettings* user_settings_ = nullptr;
+  const ShortcutManager* shortcut_manager_ = nullptr;
   std::unique_ptr<MoreActionsRegistry> actions_registry_;
 };
 

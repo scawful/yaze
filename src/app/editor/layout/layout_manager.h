@@ -417,6 +417,10 @@ class LayoutManager {
   // Updates responsive SizeClass morphing and protects imgui.ini writes while
   // narrow (non-kExpanded) or actively resizing.
   void UpdateResponsiveLayout(const gui::ViewportLayoutState& state);
+  void SetChromeInsets(float left, float right, float top = 0.0f,
+                       float bottom = 0.0f);
+  void ClampFloatingWindowsToWorkAreas();
+  void ReconcileDockBackTransitions();
   void PrepareForExit();
   bool IsIniWritesSuspended() const { return ini_writes_suspended_; }
   bool HasExpandedSnapshot() const { return expanded_snapshot_.valid; }
@@ -537,6 +541,7 @@ class LayoutManager {
   ImVec2 EditorDockspaceSize() const;
   void EnforcePinnedPanels(ImGuiID pin_node);
   void ProtectRestoredLayoutFromDefaultInitialization();
+  void ClearRuntimeLayoutTracking();
   void CaptureExpandedSnapshot();
   bool RestoreExpandedSnapshot();
   void MorphLayoutsForSizeClass(gui::SizeClass target_size_class);
@@ -652,6 +657,19 @@ class LayoutManager {
   // Window names of the panels pinned at the last EnforcePinnedPanels. Tells
   // a drag of a pinned panel apart from a panel pinned where it already sat.
   std::unordered_set<std::string> pinned_last_frame_;
+
+  // Chrome insets provided by LayoutCoordinator (outer dockspace margins) for
+  // sizing rebuilt dock trees accurately when editor_host_size_ is cleared.
+  float chrome_left_inset_ = 0.0f;
+  float chrome_right_inset_ = 0.0f;
+  float chrome_top_inset_ = 0.0f;
+  float chrome_bottom_inset_ = 0.0f;
+
+  // Tracks popped-out panels across frames so dock-back transitions reconcile
+  // reliably into their owning editor dockspace even if last_dock_id_ expired.
+  size_t tracked_popout_session_id_ = 0;
+  std::unordered_set<std::string> popped_out_last_frame_;
+  std::unordered_map<std::string, int> pending_dock_back_reconcile_;
 
   // Default presets may omit hidden panels from the initial dock tree. Keep
   // enough state to create their preferred region lazily on first open.

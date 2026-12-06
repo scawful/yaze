@@ -12,6 +12,9 @@ namespace yaze {
 namespace editor {
 
 MenuBuilder& MenuBuilder::BeginMenu(const char* label, const char* icon) {
+  if (!label) {
+    return *this;
+  }
   Menu menu;
   menu.label = label;
   if (icon) {
@@ -24,7 +27,7 @@ MenuBuilder& MenuBuilder::BeginMenu(const char* label, const char* icon) {
 
 MenuBuilder& MenuBuilder::BeginSubMenu(const char* label, const char* icon,
                                        EnabledCheck enabled) {
-  if (!current_menu_)
+  if (!current_menu_ || !label)
     return *this;
 
   MenuItem item;
@@ -41,6 +44,12 @@ MenuBuilder& MenuBuilder::BeginSubMenu(const char* label, const char* icon,
 MenuBuilder& MenuBuilder::EndMenu() {
   if (!current_menu_)
     return *this;
+
+  // Drop trailing separators before closing a submenu or top-level menu.
+  while (!current_menu_->items.empty() &&
+         current_menu_->items.back().type == MenuItem::Type::kSeparator) {
+    current_menu_->items.pop_back();
+  }
 
   // Check if we're ending a submenu or top-level menu
   // We need to track nesting depth to handle nested submenus correctly
@@ -75,7 +84,7 @@ MenuBuilder& MenuBuilder::EndMenu() {
 MenuBuilder& MenuBuilder::Item(const char* label, const char* icon,
                                Callback callback, const char* shortcut,
                                EnabledCheck enabled, EnabledCheck checked) {
-  if (!current_menu_)
+  if (!current_menu_ || !label)
     return *this;
 
   MenuItem item;
@@ -84,7 +93,7 @@ MenuBuilder& MenuBuilder::Item(const char* label, const char* icon,
   if (icon) {
     item.icon = icon;
   }
-  if (shortcut) {
+  if (shortcut && shortcut[0] != '\0') {
     item.shortcut = shortcut;
   }
   item.callback = callback;
@@ -103,6 +112,16 @@ MenuBuilder& MenuBuilder::Separator() {
   if (!current_menu_)
     return *this;
 
+  // Avoid leading, consecutive, or submenu-opening separators.
+  if (current_menu_->items.empty()) {
+    return *this;
+  }
+  const auto last_type = current_menu_->items.back().type;
+  if (last_type == MenuItem::Type::kSeparator ||
+      last_type == MenuItem::Type::kSubMenuBegin) {
+    return *this;
+  }
+
   MenuItem item;
   item.type = MenuItem::Type::kSeparator;
   current_menu_->items.push_back(item);
@@ -110,7 +129,7 @@ MenuBuilder& MenuBuilder::Separator() {
 }
 
 MenuBuilder& MenuBuilder::DisabledItem(const char* label, const char* icon) {
-  if (!current_menu_)
+  if (!current_menu_ || !label)
     return *this;
 
   MenuItem item;
@@ -125,6 +144,9 @@ MenuBuilder& MenuBuilder::DisabledItem(const char* label, const char* icon) {
 
 MenuBuilder& MenuBuilder::CustomMenu(const char* label,
                                      Callback draw_callback) {
+  if (!label) {
+    return *this;
+  }
   Menu menu;
   menu.label = label;
   menu.custom_draw = draw_callback;
@@ -156,6 +178,8 @@ void MenuBuilder::DrawMenuTree(const Menu& menu) {
   if (menu.is_custom) {
     if (menu.custom_draw)
       menu.custom_draw();
+  } else if (menu.items.empty()) {
+    ImGui::TextDisabled("%s", tr("(empty)"));
   } else {
     submenu_stack_.clear();
     skip_depth_ = 0;
@@ -330,8 +354,9 @@ void MenuBuilder::DrawMenuItem(const MenuItem& item) {
 
       const bool activated =
           ImGui::MenuItem(label.c_str(), shortcut_str, checked, enabled);
-      if (item.label == "Save ROM" || item.label == "Save Project" ||
-          item.label == "Quit" || item.label == "Project Management...") {
+      if (item.label == "Save" || item.label == "Save ROM" ||
+          item.label == "Save Project" || item.label == "Quit" ||
+          item.label == "Project Management...") {
         gui::AutoRegisterLastItem("menuitem", item.label,
                                   "Stable file-menu harness action");
       }

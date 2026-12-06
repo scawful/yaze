@@ -88,7 +88,7 @@ class UICoordinator {
                              bool is_active = false);
   void DrawNotificationBell(bool show_dirty, bool has_dirty_rom,
                             bool show_session, bool has_multiple_sessions);
-  void DrawSessionButton();
+  void DrawSessionButton(bool compact_icon_only = false);
 
   // Core UI components (actual ImGui rendering moved from EditorManager)
   void DrawCommandPalette();

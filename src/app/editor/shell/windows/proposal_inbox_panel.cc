@@ -10,6 +10,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -1065,6 +1066,242 @@ void ProposalInboxPanel::DrawBoardStatus() {
   if (!board_error_.empty()) {
     gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
     ImGui::TextWrapped("%s", board_error_.c_str());
+  }
+}
+
+void ProposalInboxPanel::DrawCompactDrawer(
+    const std::function<void()>& on_open_full_inbox) {
+  const float line = ImGui::GetTextLineHeight();
+  const float pad = ImGui::GetStyle().FramePadding.x;
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+
+  // Header: pending badge · board status · Refresh · Open Full Inbox
+  {
+    const std::string pending_label =
+        pending_count_ > 0 ? absl::StrFormat("%d", pending_count_) : "0";
+    const ImVec2 badge_size = ImGui::CalcTextSize(pending_label.c_str());
+    const float badge_pad = pad * 0.8f;
+    const float badge_w = badge_size.x + badge_pad * 2.0f;
+    const float badge_h = line + 2.0f;
+    const ImVec2 badge_pos = ImGui::GetCursorScreenPos();
+    const ImU32 badge_bg = ImGui::ColorConvertFloat4ToU32(
+        pending_count_ > 0 ? gui::GetPrimaryVec4()
+                           : gui::GetSurfaceContainerHighVec4());
+    const ImU32 badge_fg = ImGui::ColorConvertFloat4ToU32(
+        pending_count_ > 0 ? gui::GetOnPrimaryVec4()
+                           : gui::GetTextSecondaryVec4());
+    draw->AddRectFilled(badge_pos,
+                        ImVec2(badge_pos.x + badge_w, badge_pos.y + badge_h),
+                        badge_bg, 4.0f);
+    draw->AddText(ImVec2(badge_pos.x + badge_pad, badge_pos.y + 1.0f), badge_fg,
+                  pending_label.c_str());
+    ImGui::Dummy(ImVec2(badge_w, badge_h));
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%d proposal(s) waiting", pending_count_);
+    }
+
+    ImGui::SameLine();
+    if (board_connected()) {
+      gui::ColoredText(ICON_MD_CLOUD_DONE " Connected", gui::GetSuccessVec4());
+    } else if (actions_.board_http && board_offline_) {
+      gui::ColoredText(ICON_MD_CLOUD_OFF " Offline", gui::GetWarningVec4());
+    } else {
+      gui::ColoredText(ICON_MD_COMPUTER " Local", gui::GetTextSecondaryVec4());
+    }
+
+    const float actions_w =
+        ImGui::CalcTextSize(ICON_MD_REFRESH).x +
+        ImGui::CalcTextSize(ICON_MD_OPEN_IN_NEW).x + pad * 4.0f +
+        ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SameLine(std::max(
+        ImGui::GetCursorPosX(),
+        ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - actions_w));
+    if (ImGui::SmallButton(ICON_MD_REFRESH "##compact_refresh")) {
+      refresh_requested_ = true;
+      if (actions_.board_http) {
+        StartBoardFetch(true);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Refresh proposals");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW "##compact_open_full") &&
+        on_open_full_inbox) {
+      on_open_full_inbox();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Open Full Inbox");
+    }
+  }
+
+  ImGui::Spacing();
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  ImGui::InputTextWithHint("##compact-proposal-search", "Search proposals…",
+                           &search_);
+
+  {
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float tab_w = std::max(1.0f, (avail - gap) * 0.5f);
+    if (ImGui::Selectable("Waiting##compact_filter_waiting",
+                          compact_waiting_only_, 0, ImVec2(tab_w, 0))) {
+      compact_waiting_only_ = true;
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::Selectable("All##compact_filter_all", !compact_waiting_only_, 0,
+                          ImVec2(tab_w, 0))) {
+      compact_waiting_only_ = false;
+    }
+  }
+
+  if (project_path_.empty()) {
+    gui::EmptyStateOptions opts;
+    opts.icon = ICON_MD_FOLDER_OPEN;
+    opts.title = "Open a project to inspect proposals";
+    opts.detail = "Proposal triage needs an open project.";
+    opts.compact = true;
+    gui::DrawEmptyState(opts);
+    return;
+  }
+
+  if (!load_error_.empty()) {
+    gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
+    ImGui::TextWrapped("%s", load_error_.c_str());
+  }
+  if (!action_error_.empty()) {
+    gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorColor());
+    ImGui::TextWrapped("%s", action_error_.c_str());
+  }
+
+  std::vector<const ReviewRow*> matching;
+  matching.reserve(review_.rows.size());
+  for (const auto& row : review_.rows) {
+    if (compact_waiting_only_ && row.group != Group::kWaiting) {
+      continue;
+    }
+    if (MatchesFilter(row)) {
+      matching.push_back(&row);
+    }
+  }
+
+  if (matching.empty()) {
+    gui::EmptyStateOptions opts;
+    opts.icon = ICON_MD_INBOX;
+    opts.title = !search_.empty() ? "No matching proposals"
+                                  : (compact_waiting_only_
+                                         ? "No proposals waiting"
+                                         : "No proposals");
+    opts.detail = !search_.empty()
+                      ? "Try a different search or switch to All."
+                      : "New proposals will appear here for triage.";
+    opts.compact = true;
+    gui::DrawEmptyState(opts);
+    return;
+  }
+
+  if (ImGui::BeginChild("##compact-proposal-list", ImVec2(0, 0),
+                        ImGuiChildFlags_None,
+                        ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+    ImDrawList* list_draw = ImGui::GetWindowDrawList();
+    for (const ReviewRow* row_ptr : matching) {
+      const ReviewRow& row = *row_ptr;
+      const Entry* local = row.local ? &*row.local : nullptr;
+      const std::string kind = RowKind(row);
+      const std::string id = RowId(row);
+      const std::string title = RowTitle(row);
+      ImGui::PushID(kind.c_str());
+      ImGui::PushID(id.c_str());
+
+      const ImVec2 row_min = ImGui::GetCursorScreenPos();
+      const float row_w = ImGui::GetContentRegionAvail().x;
+      const float row_h = 2.55f * line + ImGui::GetStyle().ItemSpacing.y;
+      list_draw->AddRectFilled(
+          row_min, ImVec2(row_min.x + row_w, row_min.y + row_h),
+          ImGui::ColorConvertFloat4ToU32(gui::GetSurfaceContainerHighVec4()),
+          4.0f);
+
+      const char* badge_text =
+          local ? StateLabel(local->state) : core::ReviewGroupName(row.group);
+      ImVec4 badge_color = gui::GetTextSecondaryVec4();
+      if (row.group == Group::kWaiting ||
+          (local && (local->state == State::kQueued ||
+                     local->state == State::kInReview))) {
+        badge_color = gui::GetPrimaryVec4();
+      } else if (row.group == Group::kLater ||
+                 (local && local->state == State::kLater)) {
+        badge_color = gui::GetWarningVec4();
+      } else if (row.group == Group::kLanded ||
+                 (local && (local->state == State::kApplied ||
+                            local->state == State::kLanded))) {
+        badge_color = gui::GetSuccessVec4();
+      }
+
+      const ImVec2 badge_sz = ImGui::CalcTextSize(badge_text);
+      const float title_y = row_min.y + pad * 0.5f;
+      const ImVec2 icon_pos(row_min.x + pad, title_y);
+      list_draw->AddText(icon_pos, ImGui::GetColorU32(gui::GetPrimaryVec4()),
+                         KindIcon(kind));
+      const float icon_w = ImGui::CalcTextSize(KindIcon(kind)).x;
+      const float title_x = icon_pos.x + icon_w + pad;
+      const float title_right =
+          row_min.x + row_w - pad - badge_sz.x - pad;
+      ImGui::RenderTextEllipsis(
+          list_draw, ImVec2(title_x, title_y),
+          ImVec2(std::max(title_x, title_right), title_y + line), title_right,
+          title.c_str(), nullptr, nullptr);
+      list_draw->AddText(ImVec2(title_right + pad, title_y),
+                         ImGui::GetColorU32(badge_color), badge_text);
+
+      ImGui::SetCursorScreenPos(
+          ImVec2(row_min.x + pad, row_min.y + line + pad));
+      bool first_btn = true;
+      const auto place_btn = [&](const char* label) {
+        if (!first_btn) {
+          ImGui::SameLine();
+        }
+        first_btn = false;
+        return ImGui::SmallButton(label);
+      };
+
+      if (local && actions_.open) {
+        if (place_btn("Open##compact_open")) {
+          requested_ = {*local, Action::kOpen};
+        }
+      }
+      if (local && actions_.diff) {
+        if (place_btn("Diff##compact_diff")) {
+          requested_ = {*local, Action::kCompare};
+        }
+      }
+      if (place_btn("Full Inbox##compact_full")) {
+        if (local) {
+          (void)SelectRevision(*local);
+        } else {
+          SelectRow(row);
+        }
+        if (on_open_full_inbox) {
+          on_open_full_inbox();
+        }
+      }
+
+      ImGui::SetCursorScreenPos(ImVec2(
+          row_min.x, row_min.y + row_h + ImGui::GetStyle().ItemSpacing.y));
+      ImGui::Dummy(ImVec2(row_w, 0.0f));
+      ImGui::PopID();
+      ImGui::PopID();
+    }
+  }
+  ImGui::EndChild();
+
+  if (requested_) {
+    auto action = std::move(*requested_);
+    requested_.reset();
+    if (!action.board_item_id.empty())
+      RunBoardAction(action);
+    else
+      RunAction(action.entry, action.action,
+                action.from_draft ? &*action.from_draft : nullptr);
   }
 }
 

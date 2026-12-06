@@ -110,6 +110,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
     // App menu
     {MenuAction::kAbout, "About yaze", "Show About", kNoChord,
      Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kCheckForUpdates, "Check for Updates\xE2\x80\xA6", nullptr,
+     kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kUpdateAndRelaunch, "Update & Relaunch\xE2\x80\xA6", nullptr,
      kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     // Settings follows the live "switch.<kSettings>" binding: rebound, the
@@ -347,6 +349,8 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
       return host.HasActiveProject();
     case MenuAction::kReloadProjectRom:
       return host.HasActiveProject() && host.HasLoadedRom();
+    case MenuAction::kCheckForUpdates:
+      return host.CanCheckForUpdates();
     case MenuAction::kUpdateAndRelaunch:
       return host.CanUpdateAndRelaunch();
     case MenuAction::kUndo:

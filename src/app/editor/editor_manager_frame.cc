@@ -26,6 +26,11 @@
 
 namespace yaze {
 namespace editor {
+
+namespace detail {
+void SyncViewPreferencesForFrame(EditorManager* manager);
+}  // namespace detail
+
 namespace {
 
 void UpdateBuildWorkflowStatus(StatusBar* status_bar,
@@ -123,6 +128,8 @@ void EditorManager::UpdateEditorState() {
       settings_dirty_ = false;
     }
   }
+
+  detail::SyncViewPreferencesForFrame(this);
 
   // Update agent editor dashboard
   status_ = agent_ui_->Update();
@@ -516,6 +523,20 @@ void EditorManager::DrawInterface() {
       }
     };
 
+    config.has_project = current_project_.project_opened();
+    config.on_build_project = [this]() { QueueBuildCurrentProject(); };
+    config.on_run_project = [this]() { (void)RunCurrentProject(); };
+    config.on_open_session_switcher = [this]() {
+      if (ui_coordinator_) {
+        ui_coordinator_->ShowSessionSwitcher();
+      }
+    };
+    config.on_open_command_palette = [this]() {
+      if (ui_coordinator_) {
+        ui_coordinator_->ShowCommandPalette();
+      }
+    };
+
     return config;
   };
 
@@ -641,7 +662,7 @@ void EditorManager::DrawInterface() {
     const size_t session_count = session_coordinator_->GetActiveSessionCount();
     status_bar_.SetSessionInfo(
         session_index, session_count,
-        session_count > 1 ? session_coordinator_->GetActiveSessionDisplayName()
+        session_count > 1 ? session_coordinator_->GetActiveSessionTitle()
                           : std::string{});
   }
 
@@ -698,6 +719,7 @@ void EditorManager::DrawInterface() {
                                    std::move(drawer_opts));
     }
   }
+  UpdateLiveSyncStatusBarSegment();
 
   const RootWorkspaceSwitcherConfig root_switcher_config =
       build_root_switcher_config();
