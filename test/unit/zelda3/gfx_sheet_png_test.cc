@@ -2,10 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1048,6 +1051,363 @@ TEST(GfxSheetPngCommandTest,
   EXPECT_EQ(decoded_room.height, 256);
   EXPECT_EQ(decoded_room.indices[32 * 128], 0xFE & 7);
   EXPECT_EQ(decoded_room.indices[64 * 128], 0);
+}
+
+TEST(GfxSheetPngTest,
+     CopySheetCharsRemapsPaletteBroadcastsAndPreservesUntouchedBytes) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  // Sheet 0xFE has solid 3bpp pixel index 6 (0xFE & 7) in every char.
+  const auto src = fixture.sheets.at(0xFE);
+  const auto dst = fixture.sheets.at(0x48);
+
+  // Broadcast single source char 0x20 -> chars 0x06 and 0x07 with index 6->5.
+  auto copied =
+      zelda3::CopySheetChars(src, dst, {0x20}, {0x06, 0x07}, {{6, 5}});
+  ASSERT_TRUE(copied.ok()) << copied.status();
+  EXPECT_TRUE(copied->untouched_bytes_preserved);
+  EXPECT_EQ(copied->changed_chars, (std::vector<int>{6, 7}));
+  EXPECT_EQ(copied->changed_blocks, (std::vector<int>{3}));
+  for (int tile : {6, 7}) {
+    const auto unpacked = gfx::UnpackBppTile(
+        copied->snes_3bpp, static_cast<uint32_t>(tile) * 24u, 3);
+    for (uint8_t px : unpacked.data) {
+      EXPECT_EQ(px, 5);
+    }
+  }
+  for (int tile = 0; tile < 64; ++tile) {
+    if (tile == 6 || tile == 7) {
+      continue;
+    }
+    const size_t begin = static_cast<size_t>(tile) * 24u;
+    EXPECT_TRUE(std::equal(copied->snes_3bpp.begin() + begin,
+                           copied->snes_3bpp.begin() + begin + 24u,
+                           dst.begin() + begin))
+        << "tile " << tile;
+  }
+
+  // Intra-sheet overlapping swap (0x06,0x07 -> 0x07,0x06) stays atomic.
+  std::vector<uint8_t> seeded = dst;
+  std::fill_n(seeded.begin() + 6 * 24, 24, 0x11);
+  std::fill_n(seeded.begin() + 7 * 24, 24, 0x22);
+  auto swapped = zelda3::CopySheetChars(seeded, seeded, {6, 7}, {7, 6});
+  ASSERT_TRUE(swapped.ok()) << swapped.status();
+  for (int i = 0; i < 24; ++i) {
+    EXPECT_EQ(swapped->snes_3bpp[7 * 24 + i], 0x11);
+    EXPECT_EQ(swapped->snes_3bpp[6 * 24 + i], 0x22);
+  }
+}
+
+TEST(GfxSheetPngCommandTest,
+     GfxCopyCharsCommandWritesExpandedDonorAndEnforcesReservedBlocks) {
+  auto fixture = BuildOracleGfxSheetTestRom();
+  // Sheet 0x48 blocks 1..15 stay incompressible so reducing size or keeping
+  // size fits cleanly; seed chars 6/7 incompressible so remapped write shrinks.
+  auto sheet48 = fixture.sheets.at(0x48);
+  for (int tile : {6, 7}) {
+    for (int i = 0; i < 24; ++i) {
+      sheet48[static_cast<size_t>(tile) * 24u + i] =
+          static_cast<uint8_t>((tile * 41 + i * 67 + 5) & 0xFFu);
+    }
+  }
+  zelda3::GfxSheetWritePolicy seed_policy;
+  seed_policy.allocation_regions.push_back({0x130000u, 0x140000u});
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  ASSERT_TRUE(zelda3::WriteGfxSheetForWorld(rom, 0x48, std::nullopt, sheet48,
+                                            seed_policy)
+                  .ok());
+
+  const auto project_dir = UniqueTempPath("gfx_copy_chars_proj");
+  std::filesystem::create_directories(project_dir);
+  const auto project_path = project_dir / "copy.yaze";
+  {
+    std::ofstream manifest(project_dir / "manifest.json");
+    manifest << R"json({"manifest_version":3,
+      "graphics_sheet_regions":{"allocation_regions":[
+        {"start":"0x130000","end":"0x140000"}]}})json";
+    std::ofstream project_file(project_path);
+    project_file << "[project]\nname=Copy chars\n\n[files]\n"
+                    "hack_manifest_file=manifest.json\n\n"
+                    "[graphics_sheets]\nreserved_blocks=0x48:0\n";
+  }
+
+  cli::GfxCopyCharsCommandHandler handler;
+  const std::string project_arg = "--project-context=" + project_path.string();
+
+  // Chars 0/1 belong to reserved block 0 on sheet 0x48 and must be refused.
+  absl::Status reserved_status;
+  const auto refused = RunCommand(
+      handler,
+      {"--from-sheet=0xFE", "--from-chars=0x20", "--to-sheet=0x48",
+       "--to-chars=0x00,0x01", "--index-map=6:5", project_arg, "--dry-run"},
+      rom, &reserved_status);
+  EXPECT_EQ(reserved_status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(refused.value("write_status", "").find("reserved"),
+            std::string::npos);
+
+  // Chars 6/7 are in block 3 (unreserved); dry-run and write succeed with
+  // literal-donor SHA-256 receipt fields.
+  const auto dry = RunCommand(
+      handler,
+      {"--from-sheet=0xFE", "--from-chars=0x20", "--to-sheet=0x48",
+       "--to-chars=0x06,0x07", "--index-map=6:5", project_arg, "--dry-run"},
+      rom);
+  EXPECT_EQ(dry.value("write_status", ""), "ok");
+  EXPECT_TRUE(dry.value("changed", false));
+  EXPECT_TRUE(dry.value("untouched_bytes_preserved", false));
+  EXPECT_NE(dry.value("before_sha256", ""), dry.value("after_sha256", ""));
+  ASSERT_TRUE(dry.contains("mappings") && dry["mappings"].size() == 2u);
+
+  const auto out_rom = project_dir / "copied_out.sfc";
+  const auto json_out = project_dir / "receipt.json";
+  const auto written = RunCommand(
+      handler,
+      {"--from-sheet=0xFE", "--from-chars=0x20", "--to-sheet=0x48",
+       "--to-chars=0x06,0x07", "--index-map=6:5", project_arg,
+       "--json=" + json_out.string(), "--write", "--out=" + out_rom.string()},
+      rom);
+  EXPECT_EQ(written.value("write_status", ""), "ok");
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out_rom.string()).ok());
+  const auto after_48 =
+      zelda3::ReadGfxSheetDataForWorld(reopened, 0x48, std::nullopt);
+  ASSERT_TRUE(after_48.ok()) << after_48.status();
+  for (int tile : {6, 7}) {
+    const auto unpacked =
+        gfx::UnpackBppTile(*after_48, static_cast<uint32_t>(tile) * 24u, 3);
+    for (uint8_t px : unpacked.data) {
+      EXPECT_EQ(px, 5);
+    }
+  }
+  std::filesystem::remove_all(project_dir);
+}
+
+TEST(GfxSheetPngTest, CopySheetCharsRejectsBadArgumentsAndRemapsOnce) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  const auto src = fixture.sheets.at(0xFE);  // solid pixel index 6
+  const auto dst = fixture.sheets.at(0x48);
+  const auto code = absl::StatusCode::kInvalidArgument;
+
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {}, {6}).status().code(), code);
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {0x20}, {}).status().code(), code);
+  // Counts must be 1:N or N:N, never 2:3.
+  EXPECT_EQ(
+      zelda3::CopySheetChars(src, dst, {0x20, 0x21}, {6, 7, 8}).status().code(),
+      code);
+  // Out-of-range source / destination chars, including negative values.
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {0x40}, {6}).status().code(),
+            code);
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {-1}, {6}).status().code(), code);
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {0x20}, {0x40}).status().code(),
+            code);
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {0x20}, {-1}).status().code(),
+            code);
+  // A destination char may not be listed twice.
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {0x20}, {6, 6}).status().code(),
+            code);
+  // Index-map entries must be 0-7 and each source index may appear once.
+  EXPECT_EQ(
+      zelda3::CopySheetChars(src, dst, {0x20}, {6}, {{8, 0}}).status().code(),
+      code);
+  EXPECT_EQ(
+      zelda3::CopySheetChars(src, dst, {0x20}, {6}, {{0, -1}}).status().code(),
+      code);
+  EXPECT_EQ(zelda3::CopySheetChars(src, dst, {0x20}, {6}, {{1, 2}, {1, 3}})
+                .status()
+                .code(),
+            code);
+  // Sheets must be exactly 0x600 bytes.
+  EXPECT_EQ(zelda3::CopySheetChars(std::vector<uint8_t>(0x5FF), dst, {0}, {6})
+                .status()
+                .code(),
+            code);
+  EXPECT_EQ(zelda3::CopySheetChars(src, std::vector<uint8_t>(0x601), {0}, {6})
+                .status()
+                .code(),
+            code);
+
+  // The remap is a single simultaneous lookup: 6:5 and 5:4 do not chain.
+  auto once = zelda3::CopySheetChars(src, dst, {0x20}, {6}, {{6, 5}, {5, 4}});
+  ASSERT_TRUE(once.ok()) << once.status();
+  for (uint8_t px : gfx::UnpackBppTile(once->snes_3bpp, 6 * 24u, 3).data) {
+    EXPECT_EQ(px, 5);
+  }
+  // Indices without a mapping are kept as they are.
+  auto kept = zelda3::CopySheetChars(src, dst, {0x20}, {6}, {{1, 2}});
+  ASSERT_TRUE(kept.ok()) << kept.status();
+  for (uint8_t px : gfx::UnpackBppTile(kept->snes_3bpp, 6 * 24u, 3).data) {
+    EXPECT_EQ(px, 6);
+  }
+  // Copying a char onto an identical char changes nothing.
+  auto noop = zelda3::CopySheetChars(dst, dst, {3}, {3});
+  ASSERT_TRUE(noop.ok()) << noop.status();
+  EXPECT_TRUE(noop->changed_chars.empty());
+  EXPECT_TRUE(noop->changed_blocks.empty());
+  EXPECT_EQ(noop->snes_3bpp, dst);
+}
+
+TEST(GfxSheetPngCommandTest, GfxCopyCharsCommandRefusesBadFlagsAndAliasedOut) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  const auto dir = UniqueTempPath("gfx_copy_chars_flags");
+  std::filesystem::create_directories(dir);
+  const auto rom_path = dir / "input.sfc";
+  ASSERT_TRUE(util::WriteBinaryFile(rom_path.string(), fixture.bytes).ok());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+
+  cli::GfxCopyCharsCommandHandler handler;
+  const std::vector<std::string> base = {"--from-sheet=0xFE",
+                                         "--from-chars=0x20", "--to-sheet=0x48",
+                                         "--to-chars=0x06"};
+  auto with = [&](std::vector<std::string> extra) {
+    auto args = base;
+    args.insert(args.end(), extra.begin(), extra.end());
+    return args;
+  };
+  auto code_of = [&](const std::vector<std::string>& args) {
+    absl::Status status;
+    RunCommand(handler, args, rom, &status);
+    return status.code();
+  };
+
+  // Exactly one of --dry-run / --write; --write needs --out.
+  EXPECT_EQ(code_of(base), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(code_of(with(
+                {"--dry-run", "--write", "--out=" + (dir / "o.sfc").string()})),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(code_of(with({"--write"})), absl::StatusCode::kInvalidArgument);
+  // A required flag missing.
+  EXPECT_EQ(code_of({"--from-sheet=0xFE", "--from-chars=0x20",
+                     "--to-sheet=0x48", "--dry-run"}),
+            absl::StatusCode::kInvalidArgument);
+  // Sheet ids beyond the usable range (0xFF is the sentinel row) and bad chars.
+  EXPECT_FALSE(code_of({"--from-sheet=0xFF", "--from-chars=0x20",
+                        "--to-sheet=0x48", "--to-chars=0x06", "--dry-run"}) ==
+               absl::StatusCode::kOk);
+  EXPECT_FALSE(code_of({"--from-sheet=0xFE", "--from-chars=0x20",
+                        "--to-sheet=0x100", "--to-chars=0x06", "--dry-run"}) ==
+               absl::StatusCode::kOk);
+  EXPECT_EQ(
+      code_of({"--from-sheet=0xFE", "--from-chars=0x20,0x21", "--to-sheet=0x48",
+               "--to-chars=0x06,0x07,0x08", "--dry-run"}),
+      absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(code_of({"--from-sheet=0xFE", "--from-chars=0x20",
+                     "--to-sheet=0x48", "--to-chars=0x06,0x06", "--dry-run"}),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(code_of(with({"--index-map=6:9", "--dry-run"})),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(code_of(with({"--index-map=6:5,6:4", "--dry-run"})),
+            absl::StatusCode::kInvalidArgument);
+  // --from-world needs a per-world window header, which this ROM lacks.
+  EXPECT_FALSE(code_of(with({"--from-world=dw", "--dry-run"})) ==
+               absl::StatusCode::kOk);
+
+  // --out may never be the input ROM; the input stays byte-identical.
+  EXPECT_FALSE(code_of(with({"--write", "--out=" + rom_path.string()})) ==
+               absl::StatusCode::kOk);
+  auto after = util::ReadBinaryFile(rom_path.string());
+  ASSERT_TRUE(after.ok());
+  EXPECT_EQ(*after, fixture.bytes);
+
+  // --diff-png writes a decodable indexed PNG on a dry run and the ROM stays
+  // untouched.
+  const auto diff_path = dir / "diff.png";
+  const auto dry =
+      RunCommand(handler,
+                 with({"--index-map=6:5", "--diff-png=" + diff_path.string(),
+                       "--dry-run"}),
+                 rom);
+  EXPECT_EQ(dry.value("write_status", ""), "ok");
+  auto diff_bytes = util::ReadBinaryFile(diff_path.string());
+  ASSERT_TRUE(diff_bytes.ok());
+  EXPECT_TRUE(util::DecodePng(*diff_bytes).ok());
+  EXPECT_EQ(rom.vector(), fixture.bytes);
+  std::filesystem::remove_all(dir);
+}
+
+TEST(GfxSheetPngCommandTest, GfxCopyCharsCommandRelocatesGrownSheetOnly) {
+  // Copying noisy chars into a solid, tightly compressed expanded sheet grows
+  // its stream, so the write must relocate it into the project's allocation
+  // region and touch nothing but that region and the sheet's own pointer row.
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  const auto dir = UniqueTempPath("gfx_copy_chars_reloc");
+  std::filesystem::create_directories(dir);
+  const auto project_path = dir / "reloc.yaze";
+  {
+    // Manifest regions are SNES LoROM addresses: $26:8000-$28:8000 is PC
+    // 0x130000-0x140000, which the fixture leaves free. (A PC value here is
+    // not a mapped address, so the project silently loads no manifest.)
+    std::ofstream manifest(dir / "manifest.json");
+    manifest << R"json({"manifest_version":3,
+      "graphics_sheet_regions":{"allocation_regions":[
+        {"start":"0x268000","end":"0x288000"}]}})json";
+    std::ofstream project_file(project_path);
+    project_file << "[project]\nname=Reloc\n\n[files]\n"
+                    "hack_manifest_file=manifest.json\n";
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto before_fe = fixture.sheets.at(0xFE);
+  const auto donor = fixture.sheets.at(0x48);  // chars 6/7 are noise
+
+  cli::GfxCopyCharsCommandHandler handler;
+  const auto out_rom = dir / "out.sfc";
+  const auto written = RunCommand(
+      handler,
+      {"--from-sheet=0x48", "--from-chars=0x06,0x07", "--to-sheet=0xFE",
+       "--to-chars=0x00,0x01", "--project-context=" + project_path.string(),
+       "--write", "--out=" + out_rom.string()},
+      rom);
+  EXPECT_EQ(written.value("write_status", ""), "ok");
+  EXPECT_EQ(written.value("placement", ""), "relocated");
+  EXPECT_TRUE(written.value("untouched_bytes_preserved", false));
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out_rom.string()).ok());
+  const auto after_fe =
+      zelda3::ReadGfxSheetDataForWorld(reopened, 0xFE, std::nullopt);
+  ASSERT_TRUE(after_fe.ok()) << after_fe.status();
+  for (int tile = 0; tile < 64; ++tile) {
+    const size_t begin = static_cast<size_t>(tile) * 24u;
+    const auto& expected = tile < 2 ? donor : before_fe;
+    const size_t expected_begin = tile < 2 ? (6u + tile) * 24u : begin;
+    EXPECT_TRUE(std::equal(after_fe->begin() + begin,
+                           after_fe->begin() + begin + 24u,
+                           expected.begin() + expected_begin))
+        << "tile " << tile;
+  }
+  // Source sheet and every other sheet still decode to their original bytes.
+  for (const auto& [sheet, expected] : fixture.sheets) {
+    if (sheet == 0xFE || sheet > 0xFE) {
+      continue;
+    }
+    auto read = zelda3::ReadGfxSheetDataForWorld(reopened, sheet, std::nullopt);
+    ASSERT_TRUE(read.ok()) << "sheet 0x" << std::hex << sheet;
+    EXPECT_EQ(*read, expected) << "sheet 0x" << std::hex << sheet;
+  }
+  // Byte-level footprint: only the allocation region and sheet 0xFE's pointer
+  // row (bank/high/low) may differ from the input.
+  const auto tables = OracleGfxSheetTables();
+  const std::set<uint32_t> pointer_row = {
+      tables.bank + 0xFE, tables.high + 0xFE, tables.low + 0xFE};
+  ASSERT_EQ(reopened.vector().size(), fixture.bytes.size());
+  size_t changed_outside = 0;
+  size_t changed_inside = 0;
+  for (size_t i = 0; i < fixture.bytes.size(); ++i) {
+    if (reopened.vector()[i] == fixture.bytes[i]) {
+      continue;
+    }
+    if (i >= 0x130000 && i < 0x140000) {
+      ++changed_inside;
+    } else if (pointer_row.count(static_cast<uint32_t>(i)) == 0) {
+      ++changed_outside;
+      ADD_FAILURE() << "unexpected byte change at PC 0x" << std::hex << i;
+    }
+  }
+  EXPECT_EQ(changed_outside, 0u);
+  EXPECT_GT(changed_inside, 0u);
+  std::filesystem::remove_all(dir);
 }
 
 }  // namespace

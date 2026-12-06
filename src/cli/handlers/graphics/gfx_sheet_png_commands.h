@@ -144,6 +144,39 @@ class GfxRoomImportCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Copy specific 8x8 3bpp Tile8 characters between sheets with optional
+ * palette-index remapping, policy enforcement, and literal-donor JSON receipt.
+ */
+class GfxCopyCharsCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "gfx-copy-chars"; }
+  std::string GetUsage() const override {
+    return "gfx-copy-chars --from-sheet <id> --from-chars <c0[,c1...]> "
+           "--to-sheet <id> --to-chars <c0[,c1...]> [--index-map "
+           "<src:dst,...>] "
+           "[--world <lw|dw|special|dungeon>] [--from-world <...>] [--to-world "
+           "<...>] "
+           "[--palette ...] [--diff-png <file>] [--json <file>] "
+           "[--project-context <path.yaze>] (--dry-run | --write --out <rom "
+           "file>)";
+  }
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override { return "Copy Sheet Chars"; }
+  bool RequiresRom() const override { return true; }
+  Descriptor Describe() const override {
+    Descriptor desc;
+    desc.display_name = "gfx-copy-chars";
+    desc.summary =
+        "Copy 3bpp Tile8 characters between graphics sheets with optional "
+        "palette-index remapping.";
+    return desc;
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace cli
 }  // namespace yaze
 

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "app/gfx/types/graphics_sheet_constants.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/project.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/rom_diff.h"
@@ -50,16 +52,19 @@ absl::StatusOr<int> ParseNumber(absl::string_view text, const char* what) {
   return value;
 }
 
-absl::StatusOr<uint16_t> ParseSheet(const resources::ArgumentParser& parser) {
-  auto text = parser.GetString("sheet");
+absl::StatusOr<uint16_t> ParseSheetFlag(const resources::ArgumentParser& parser,
+                                        const char* flag_name) {
+  auto text = parser.GetString(flag_name);
   if (!text.has_value()) {
-    return absl::InvalidArgumentError("--sheet is required");
+    return absl::InvalidArgumentError(
+        absl::StrFormat("--%s is required", flag_name));
   }
-  ASSIGN_OR_RETURN(int sheet, ParseNumber(*text, "--sheet"));
+  const std::string label = absl::StrFormat("--%s", flag_name);
+  ASSIGN_OR_RETURN(int sheet, ParseNumber(*text, label.c_str()));
   if (sheet < 0 || sheet >= static_cast<int>(gfx::kGraphicsSheetCapacity)) {
     return absl::InvalidArgumentError(absl::StrFormat(
-        "--sheet must be 0-%zu (0x00-0x%02zX)", gfx::kGraphicsSheetCapacity - 1,
-        gfx::kGraphicsSheetCapacity - 1));
+        "--%s must be 0-%zu (0x00-0x%02zX)", flag_name,
+        gfx::kGraphicsSheetCapacity - 1, gfx::kGraphicsSheetCapacity - 1));
   }
   if (zelda3::GetGfxSheetStorageKind(static_cast<uint16_t>(sheet)) ==
       zelda3::GfxSheetStorageKind::kCompressed2bpp) {
@@ -67,6 +72,10 @@ absl::StatusOr<uint16_t> ParseSheet(const resources::ArgumentParser& parser) {
         "2bpp sheets (113, 114, 218+) are not supported");
   }
   return static_cast<uint16_t>(sheet);
+}
+
+absl::StatusOr<uint16_t> ParseSheet(const resources::ArgumentParser& parser) {
+  return ParseSheetFlag(parser, "sheet");
 }
 
 absl::StatusOr<std::optional<zelda3::GfxSheetWindowWorld>> ParseOptionalWorld(
@@ -77,6 +86,67 @@ absl::StatusOr<std::optional<zelda3::GfxSheetWindowWorld>> ParseOptionalWorld(
   }
   ASSIGN_OR_RETURN(auto world, zelda3::ParseGfxSheetWindowWorld(*text));
   return std::optional<zelda3::GfxSheetWindowWorld>{world};
+}
+
+absl::StatusOr<std::optional<zelda3::GfxSheetWindowWorld>>
+ParseOptionalWorldFlag(const resources::ArgumentParser& parser,
+                       const char* flag_name) {
+  if (auto text = parser.GetString(flag_name); text.has_value()) {
+    ASSIGN_OR_RETURN(auto world, zelda3::ParseGfxSheetWindowWorld(*text));
+    return std::optional<zelda3::GfxSheetWindowWorld>{world};
+  }
+  return ParseOptionalWorld(parser);
+}
+
+absl::StatusOr<std::vector<int>> ParseCharList(absl::string_view text,
+                                               const char* flag_name) {
+  std::vector<int> chars;
+  for (absl::string_view part : absl::StrSplit(text, ',')) {
+    part = absl::StripAsciiWhitespace(part);
+    if (part.empty()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Empty char entry in %s", flag_name));
+    }
+    ASSIGN_OR_RETURN(const int ch, ParseNumber(part, flag_name));
+    if (ch < 0 || ch >= 64) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s char 0x%02X is out of range (0x00-0x3F)", flag_name, ch));
+    }
+    chars.push_back(ch);
+  }
+  if (chars.empty()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s requires at least one char index", flag_name));
+  }
+  return chars;
+}
+
+absl::StatusOr<std::vector<std::pair<int, int>>> ParseIndexMap(
+    absl::string_view text) {
+  std::vector<std::pair<int, int>> mappings;
+  for (absl::string_view entry : absl::StrSplit(text, ',')) {
+    entry = absl::StripAsciiWhitespace(entry);
+    if (entry.empty()) {
+      return absl::InvalidArgumentError("Empty entry in --index-map");
+    }
+    std::vector<absl::string_view> pair;
+    if (absl::StrContains(entry, "->")) {
+      pair = absl::StrSplit(entry, "->");
+    } else if (absl::StrContains(entry, ':')) {
+      pair = absl::StrSplit(entry, ':');
+    } else {
+      pair = absl::StrSplit(entry, '=');
+    }
+    if (pair.size() != 2) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--index-map entry '%s' must have form <src>:<dst>",
+                          std::string(entry)));
+    }
+    ASSIGN_OR_RETURN(const int src, ParseNumber(pair[0], "--index-map src"));
+    ASSIGN_OR_RETURN(const int dst, ParseNumber(pair[1], "--index-map dst"));
+    mappings.emplace_back(src, dst);
+  }
+  return mappings;
 }
 
 absl::StatusOr<std::optional<zelda3::GfxSheetWindowLayout>>
@@ -967,6 +1037,317 @@ absl::Status GfxRoomImportCommandHandler::Execute(
   RETURN_IF_ERROR(util::WriteBinaryFile(out, simulated.vector()));
   formatter.AddField("mode", "write");
   formatter.AddField("out", out);
+  return absl::OkStatus();
+}
+
+absl::Status GfxCopyCharsCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(
+      parser.RequireArgs({"from-sheet", "from-chars", "to-sheet", "to-chars"}));
+  RETURN_IF_ERROR(RejectUnreadProjectFlags(parser));
+  const bool dry_run = parser.HasFlag("dry-run");
+  const bool write = parser.HasFlag("write");
+  if (dry_run == write) {
+    return absl::InvalidArgumentError("Pass exactly one of --dry-run, --write");
+  }
+  if (write && !parser.GetString("out").has_value()) {
+    return absl::InvalidArgumentError(
+        "--write needs --out <rom file>; the input ROM is never overwritten");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status GfxCopyCharsCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (parser.HasFlag("write") && project_ != nullptr &&
+      project_->rom_metadata.write_policy ==
+          project::RomWritePolicy::kReadOnly) {
+    return absl::PermissionDeniedError(
+        "Graphics char copy is disabled by the project's read-only policy");
+  }
+  RETURN_IF_ERROR(RequireUsGfxTables(*rom));
+  ASSIGN_OR_RETURN(const uint16_t from_sheet,
+                   ParseSheetFlag(parser, "from-sheet"));
+  ASSIGN_OR_RETURN(const uint16_t to_sheet, ParseSheetFlag(parser, "to-sheet"));
+  ASSIGN_OR_RETURN(const auto from_world,
+                   ParseOptionalWorldFlag(parser, "from-world"));
+  ASSIGN_OR_RETURN(const auto to_world,
+                   ParseOptionalWorldFlag(parser, "to-world"));
+  ASSIGN_OR_RETURN(
+      const auto from_window,
+      ValidateWindowSheetSelection(*rom, from_sheet, from_world,
+                                   /*require_world_in_window=*/false));
+  ASSIGN_OR_RETURN(const auto to_window, ValidateWindowSheetSelection(
+                                             *rom, to_sheet, to_world,
+                                             /*require_world_in_window=*/true));
+  ASSIGN_OR_RETURN(
+      const auto from_chars,
+      ParseCharList(*parser.GetString("from-chars"), "--from-chars"));
+  ASSIGN_OR_RETURN(const auto to_chars,
+                   ParseCharList(*parser.GetString("to-chars"), "--to-chars"));
+  std::vector<std::pair<int, int>> index_map;
+  if (const auto map_arg = parser.GetString("index-map"); map_arg.has_value()) {
+    ASSIGN_OR_RETURN(index_map, ParseIndexMap(*map_arg));
+  }
+
+  const auto diff_png = parser.GetString("diff-png");
+  const auto json_path = parser.GetString("json");
+  std::vector<std::string> outputs;
+  if (project_ != nullptr && !project_->filepath.empty()) {
+    outputs.push_back(project_->filepath);
+  }
+  if (parser.HasFlag("write")) {
+    outputs.push_back(*parser.GetString("out"));
+  }
+  if (diff_png.has_value()) {
+    outputs.push_back(*diff_png);
+  }
+  if (json_path.has_value()) {
+    outputs.push_back(*json_path);
+  }
+  RETURN_IF_ERROR(ValidateExportPaths(*rom, outputs));
+
+  auto read_sheet =
+      [&](uint16_t sheet,
+          const std::optional<zelda3::GfxSheetWindowLayout>& win,
+          std::optional<zelda3::GfxSheetWindowWorld> world,
+          bool allow_unclaimed_new) -> absl::StatusOr<std::vector<uint8_t>> {
+    auto read_or =
+        win.has_value()
+            ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *win, world)
+            : zelda3::ReadGfxSheetData(
+                  *rom, sheet,
+                  zelda3::ResolveActiveGfxSheetTables(*rom, sheet));
+    if (allow_unclaimed_new &&
+        read_or.status().code() == absl::StatusCode::kNotFound &&
+        ((win.has_value() && world.has_value() && win->ContainsSheet(sheet)) ||
+         (!win.has_value() && sheet >= zelda3::kGfxSheetCount))) {
+      return std::vector<uint8_t>(zelda3::kGfxSheet3bppBytes, 0);
+    }
+    return read_or;
+  };
+  ASSIGN_OR_RETURN(const std::vector<uint8_t> src_3bpp,
+                   read_sheet(from_sheet, from_window, from_world, false));
+  std::vector<uint8_t> dst_3bpp;
+  if (from_sheet == to_sheet && from_world == to_world) {
+    dst_3bpp = src_3bpp;
+  } else {
+    ASSIGN_OR_RETURN(dst_3bpp, read_sheet(to_sheet, to_window, to_world, true));
+  }
+
+  ASSIGN_OR_RETURN(const auto copied,
+                   zelda3::CopySheetChars(src_3bpp, dst_3bpp, from_chars,
+                                          to_chars, index_map));
+  if (diff_png.has_value()) {
+    ASSIGN_OR_RETURN(const auto palette,
+                     ResolvePalette(*rom, parser, to_sheet));
+    ASSIGN_OR_RETURN(const auto diff, zelda3::ExportSheetDiffPng(
+                                          dst_3bpp, copied.snes_3bpp, palette));
+    RETURN_IF_ERROR(util::WriteBinaryFile(*diff_png, diff));
+  }
+
+  zelda3::GfxSheetWritePolicy policy;
+  if (project_ != nullptr) {
+    ASSIGN_OR_RETURN(policy, core::BuildGfxSheetWritePolicy(*project_));
+  }
+  // Placeholder must be a non-OK status: absl::StatusOr<T>(OkStatus()) is an
+  // invalid construction (FATAL in Debug builds). Both branches below assign
+  // `written` before it is read.
+  absl::StatusOr<zelda3::GfxSheetWriteResult> written =
+      absl::InternalError("gfx-copy-chars: write was not attempted");
+  {
+    absl::Status reserved_block_error;
+    if (const auto rb_it = policy.reserved_blocks.find(to_sheet);
+        rb_it != policy.reserved_blocks.end()) {
+      const std::set<int> target_set(to_chars.begin(), to_chars.end());
+      for (uint16_t block : rb_it->second) {
+        for (int tile : zelda3::GfxSheetBlockTiles(block)) {
+          if (target_set.count(tile) != 0) {
+            reserved_block_error =
+                absl::FailedPreconditionError(absl::StrFormat(
+                    "Sheet 0x%02X 16x16 block %d is reserved by the project "
+                    "(covers target char 0x%02X)",
+                    to_sheet, block, tile));
+            break;
+          }
+        }
+        if (!reserved_block_error.ok()) {
+          break;
+        }
+      }
+    }
+    if (!reserved_block_error.ok()) {
+      written = reserved_block_error;
+    } else {
+      Rom simulated = *rom;
+      written = zelda3::WriteGfxSheetForWorld(simulated, to_sheet, to_world,
+                                              copied.snes_3bpp, policy);
+      if (written.ok()) {
+        const auto rom_diff =
+            rom::ComputeDiffRanges(rom->vector(), simulated.vector());
+        formatter.AddField(
+            "placement",
+            written->placement == zelda3::GfxSheetPlacement::kRelocated
+                ? "relocated"
+                : "in place");
+        formatter.AddField("rom_pc",
+                           absl::StrFormat("0x%06X", written->new_pc));
+        formatter.AddField(
+            "stored_bytes",
+            absl::StrFormat("%zu -> %zu", written->old_stored_size,
+                            written->new_stored_size));
+        formatter.AddField("rom_bytes_changed",
+                           static_cast<int>(rom_diff.total_bytes_changed));
+        formatter.AddField(
+            "rom_ranges",
+            absl::StrJoin(
+                rom_diff.ranges, " ", [](std::string* out, const auto& range) {
+                  out->append(absl::StrFormat("0x%06X-0x%06X", range.first,
+                                              range.second - 1));
+                }));
+        if (!parser.HasFlag("dry-run")) {
+          const std::string out = *parser.GetString("out");
+          std::error_code ec;
+          if (!rom->filename().empty() &&
+              std::filesystem::equivalent(out, rom->filename(), ec)) {
+            return absl::InvalidArgumentError(
+                "--out is the input ROM; write to a new file");
+          }
+          RETURN_IF_ERROR(util::WriteBinaryFile(out, simulated.vector()));
+          formatter.AddField("out", out);
+        }
+      }
+    }
+  }
+
+  auto bytes_sha256 = [](const uint8_t* ptr, size_t len) {
+    return core::ComputeSourceArtifactSha256(
+        std::string_view(reinterpret_cast<const char*>(ptr), len));
+  };
+  const std::string before_sha256 =
+      bytes_sha256(dst_3bpp.data(), dst_3bpp.size());
+  const std::string after_sha256 =
+      bytes_sha256(copied.snes_3bpp.data(), copied.snes_3bpp.size());
+  const std::string source_sheet_sha256 =
+      bytes_sha256(src_3bpp.data(), src_3bpp.size());
+  nlohmann::json mappings_json = nlohmann::json::array();
+  for (size_t i = 0; i < copied.copied_to_chars.size(); ++i) {
+    const int sc = copied.copied_from_chars[i];
+    const int dc = copied.copied_to_chars[i];
+    mappings_json.push_back({
+        {"from_char", sc},
+        {"from_char_hex", absl::StrFormat("0x%02X", sc)},
+        {"to_char", dc},
+        {"to_char_hex", absl::StrFormat("0x%02X", dc)},
+        {"src_tile_sha256", bytes_sha256(src_3bpp.data() + sc * 24, 24)},
+        {"dst_before_sha256", bytes_sha256(dst_3bpp.data() + dc * 24, 24)},
+        {"dst_after_sha256",
+         bytes_sha256(copied.snes_3bpp.data() + dc * 24, 24)},
+    });
+  }
+  nlohmann::json index_map_json = nlohmann::json::object();
+  for (const auto& [src_idx, dst_idx] : index_map) {
+    index_map_json[std::to_string(src_idx)] = dst_idx;
+  }
+  const bool changed = dst_3bpp != copied.snes_3bpp;
+  nlohmann::json receipt = {
+      {"from_sheet", absl::StrFormat("0x%02X", from_sheet)},
+      {"to_sheet", absl::StrFormat("0x%02X", to_sheet)},
+      {"from_chars", copied.copied_from_chars},
+      {"to_chars", copied.copied_to_chars},
+      {"mappings", mappings_json},
+      {"index_map", index_map_json},
+      {"source_sheet_sha256", source_sheet_sha256},
+      {"before_sha256", before_sha256},
+      {"after_sha256", after_sha256},
+      {"changed", changed},
+      {"changed_chars", copied.changed_chars},
+      {"changed_blocks", copied.changed_blocks},
+      {"sheet_byte_ranges", RangeText(copied.changed_ranges)},
+      {"untouched_bytes_preserved", copied.untouched_bytes_preserved},
+  };
+  if (from_world.has_value()) {
+    receipt["from_world"] =
+        std::string(zelda3::GfxSheetWindowWorldName(*from_world));
+  }
+  if (to_world.has_value()) {
+    receipt["to_world"] =
+        std::string(zelda3::GfxSheetWindowWorldName(*to_world));
+  }
+
+  bool reserved = false;
+  auto inv_options = core::BuildGfxSheetInventoryOptions(project_, to_world);
+  inv_options.window_world = to_world;
+  const auto shared_by = SheetSharedBy(*rom, to_sheet, inv_options, &reserved);
+
+  formatter.AddField("from_sheet", absl::StrFormat("0x%02X", from_sheet));
+  formatter.AddField("to_sheet", absl::StrFormat("0x%02X", to_sheet));
+  if (from_world.has_value()) {
+    formatter.AddField(
+        "from_world",
+        std::string(zelda3::GfxSheetWindowWorldName(*from_world)));
+  }
+  if (to_world.has_value()) {
+    formatter.AddField("to_world",
+                       std::string(zelda3::GfxSheetWindowWorldName(*to_world)));
+  }
+  formatter.AddRawJsonField("from_chars",
+                            nlohmann::json(copied.copied_from_chars).dump());
+  formatter.AddRawJsonField("to_chars",
+                            nlohmann::json(copied.copied_to_chars).dump());
+  formatter.AddRawJsonField("mappings", mappings_json.dump());
+  formatter.AddRawJsonField("index_map", index_map_json.dump());
+  formatter.AddField("source_sheet_sha256", source_sheet_sha256);
+  formatter.AddField("before_sha256", before_sha256);
+  formatter.AddField("after_sha256", after_sha256);
+  formatter.AddField("changed", changed);
+  formatter.AddRawJsonField("changed_chars",
+                            nlohmann::json(copied.changed_chars).dump());
+  formatter.AddRawJsonField("changed_blocks",
+                            nlohmann::json(copied.changed_blocks).dump());
+  formatter.AddField("sheet_byte_ranges", RangeText(copied.changed_ranges));
+  formatter.AddField("untouched_bytes_preserved",
+                     copied.untouched_bytes_preserved);
+  if (shared_by.ok()) {
+    formatter.AddRawJsonField("shared_by", shared_by->dump());
+    receipt["shared_by"] = *shared_by;
+  } else {
+    formatter.AddField("shared_by_error",
+                       std::string(shared_by.status().message()));
+  }
+  if (reserved) {
+    formatter.AddField("reserved_sheet",
+                       "The project reserves this sheet; check its owner "
+                       "before writing");
+  }
+  if (diff_png.has_value()) {
+    formatter.AddField("diff_png", *diff_png);
+    receipt["diff_png"] = *diff_png;
+  }
+  if (!written.ok()) {
+    formatter.AddField("write_status", std::string(written.status().message()));
+    receipt["write_status"] = std::string(written.status().message());
+    if (project_ == nullptr) {
+      formatter.AddField("hint", kNoProjectHint);
+    }
+    if (parser.HasFlag("dry-run")) {
+      formatter.AddField("mode", "dry-run");
+      receipt["mode"] = "dry-run";
+    }
+    if (json_path.has_value()) {
+      RETURN_IF_ERROR(WriteJson(*json_path, receipt));
+    }
+    return written.status();
+  }
+  formatter.AddField("write_status", "ok");
+  formatter.AddField("mode", parser.HasFlag("dry-run") ? "dry-run" : "write");
+  receipt["write_status"] = "ok";
+  receipt["mode"] = parser.HasFlag("dry-run") ? "dry-run" : "write";
+  if (json_path.has_value()) {
+    formatter.AddField("json", *json_path);
+    RETURN_IF_ERROR(WriteJson(*json_path, receipt));
+  }
   return absl::OkStatus();
 }
 

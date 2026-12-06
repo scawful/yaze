@@ -143,6 +143,26 @@ absl::StatusOr<std::vector<RoomSheetImport>> ImportRoomBackgroundPng(
     const Rom& rom, const RoomBackgroundSet& set, const util::PngImage& png,
     const SheetPalette& palette);
 
+struct SheetCharCopyResult {
+  std::vector<uint8_t> snes_3bpp;  // 0x600-byte destination sheet after copy
+  std::vector<int> copied_from_chars;
+  std::vector<int> copied_to_chars;
+  std::vector<int> changed_chars;   // destination 8x8 tile indices changed
+  std::vector<int> changed_blocks;  // 16x16 blocks (0-15) containing changes
+  std::vector<std::pair<int, int>> changed_ranges;  // [begin, end) bytes
+  bool untouched_bytes_preserved = true;
+};
+
+/// Copies 8x8 3bpp characters (`from_chars` -> `to_chars`) from `src_3bpp` into
+/// `dst_3bpp` with an optional 3bpp color-index remap (`index_map`, pairs of
+/// `{src_index, dst_index}` in 0..7). Supports 1:1 lists or single-source
+/// broadcast (`from_chars.size() == 1`) and safe intra-sheet copies. Preserves
+/// every byte outside `to_chars` verbatim.
+absl::StatusOr<SheetCharCopyResult> CopySheetChars(
+    const std::vector<uint8_t>& src_3bpp, const std::vector<uint8_t>& dst_3bpp,
+    const std::vector<int>& from_chars, const std::vector<int>& to_chars,
+    const std::vector<std::pair<int, int>>& index_map = {});
+
 }  // namespace yaze::zelda3
 
 #endif  // YAZE_ZELDA3_GFX_SHEET_PNG_H

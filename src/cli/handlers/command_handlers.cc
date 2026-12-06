@@ -394,6 +394,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<GfxImportCommandHandler>());
   handlers.push_back(std::make_unique<GfxRoomExportCommandHandler>());
   handlers.push_back(std::make_unique<GfxRoomImportCommandHandler>());
+  handlers.push_back(std::make_unique<GfxCopyCharsCommandHandler>());
   handlers.push_back(std::make_unique<GfxTilemapRenderCommandHandler>());
   handlers.push_back(std::make_unique<RomCompareCommandHandler>());
 

@@ -1,7 +1,9 @@
 #include "zelda3/gfx_sheet_png.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
+#include <set>
 #include <string>
 
 #include "absl/status/status.h"
@@ -522,6 +524,129 @@ absl::StatusOr<std::vector<RoomSheetImport>> ImportRoomBackgroundPng(
     imports.push_back({sheet, {slot}, std::move(*result)});
   }
   return imports;
+}
+
+absl::StatusOr<SheetCharCopyResult> CopySheetChars(
+    const std::vector<uint8_t>& src_3bpp, const std::vector<uint8_t>& dst_3bpp,
+    const std::vector<int>& from_chars, const std::vector<int>& to_chars,
+    const std::vector<std::pair<int, int>>& index_map) {
+  constexpr int kTileCount = 64;
+  constexpr size_t kTileBytes = 24;
+  if (src_3bpp.size() != kGfxSheet3bppBytes ||
+      dst_3bpp.size() != kGfxSheet3bppBytes) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("3bpp sheets must be 0x%zX bytes (got src=%zu dst=%zu)",
+                        kGfxSheet3bppBytes, src_3bpp.size(), dst_3bpp.size()));
+  }
+  if (from_chars.empty() || to_chars.empty()) {
+    return absl::InvalidArgumentError(
+        "Both --from-chars and --to-chars must contain at least one char");
+  }
+  if (from_chars.size() != to_chars.size() && from_chars.size() != 1) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--from-chars count (%zu) must be 1 or match --to-chars count (%zu)",
+        from_chars.size(), to_chars.size()));
+  }
+  for (int ch : from_chars) {
+    if (ch < 0 || ch >= kTileCount) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Source char 0x%02X is out of range (0x00-0x3F)", ch));
+    }
+  }
+  std::set<int> dst_set;
+  for (int ch : to_chars) {
+    if (ch < 0 || ch >= kTileCount) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Destination char 0x%02X is out of range (0x00-0x3F)", ch));
+    }
+    if (!dst_set.insert(ch).second) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Duplicate destination char 0x%02X in --to-chars", ch));
+    }
+  }
+  std::array<uint8_t, 8> remap = {0, 1, 2, 3, 4, 5, 6, 7};
+  std::array<bool, 8> seen_src{};
+  for (const auto& [src_idx, dst_idx] : index_map) {
+    if (src_idx < 0 || src_idx > 7 || dst_idx < 0 || dst_idx > 7) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "3bpp index remap %d:%d is out of range (indices must be 0-7)",
+          src_idx, dst_idx));
+    }
+    if (seen_src[static_cast<size_t>(src_idx)]) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Duplicate source index %d in --index-map", src_idx));
+    }
+    seen_src[static_cast<size_t>(src_idx)] = true;
+    remap[static_cast<size_t>(src_idx)] = static_cast<uint8_t>(dst_idx);
+  }
+
+  SheetCharCopyResult result;
+  result.snes_3bpp = dst_3bpp;
+  result.copied_to_chars = to_chars;
+  result.copied_from_chars.reserve(to_chars.size());
+  for (size_t i = 0; i < to_chars.size(); ++i) {
+    const int src_ch = from_chars[from_chars.size() == 1 ? 0 : i];
+    const int dst_ch = to_chars[i];
+    result.copied_from_chars.push_back(src_ch);
+    const uint32_t src_off = static_cast<uint32_t>(src_ch) * kTileBytes;
+    const uint32_t dst_off = static_cast<uint32_t>(dst_ch) * kTileBytes;
+    if (index_map.empty()) {
+      std::copy_n(src_3bpp.begin() + src_off, kTileBytes,
+                  result.snes_3bpp.begin() + dst_off);
+    } else {
+      snes_tile8 tile = gfx::UnpackBppTile(src_3bpp, src_off, 3);
+      for (uint8_t& px : tile.data) {
+        px = remap[px & 0x07u];
+      }
+      const std::vector<uint8_t> packed = gfx::PackBppTile(tile, 3);
+      if (packed.size() != kTileBytes) {
+        return absl::InternalError("Packed 3bpp Tile8 size mismatch");
+      }
+      std::copy_n(packed.begin(), kTileBytes,
+                  result.snes_3bpp.begin() + dst_off);
+    }
+  }
+
+  for (int tile = 0; tile < kTileCount; ++tile) {
+    const size_t begin = static_cast<size_t>(tile) * kTileBytes;
+    const bool differs =
+        !std::equal(result.snes_3bpp.begin() + begin,
+                    result.snes_3bpp.begin() + begin + kTileBytes,
+                    dst_3bpp.begin() + begin);
+    if (dst_set.count(tile) == 0 && differs) {
+      result.untouched_bytes_preserved = false;
+    }
+    if (differs) {
+      result.changed_chars.push_back(tile);
+    }
+  }
+  if (!result.untouched_bytes_preserved) {
+    return absl::InternalError(
+        "Untouched bytes outside target chars were modified");
+  }
+  for (int block = 0; block < kGfxSheetBlockCount; ++block) {
+    for (int tile : GfxSheetBlockTiles(block)) {
+      if (std::binary_search(result.changed_chars.begin(),
+                             result.changed_chars.end(), tile)) {
+        result.changed_blocks.push_back(block);
+        break;
+      }
+    }
+  }
+  for (size_t i = 0; i < dst_3bpp.size();) {
+    if (result.snes_3bpp[i] == dst_3bpp[i]) {
+      ++i;
+      continue;
+    }
+    size_t end = i;
+    while (end < dst_3bpp.size() && result.snes_3bpp[end] != dst_3bpp[end]) {
+      ++end;
+    }
+    result.changed_ranges.emplace_back(static_cast<int>(i),
+                                       static_cast<int>(end));
+    i = end;
+  }
+  return result;
 }
 
 }  // namespace yaze::zelda3
