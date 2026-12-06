@@ -6919,6 +6919,8 @@ TEST(ObjectDrawerRegistryReplayTest,
   df.stair_up_n.assign(24, 0x2A00);
   df.stair_up_n[0] = 0x2A01;
   df.stair_up_n[20] = 0xFFFF;
+  df.stair_up_n[6] = 0xFFFE;
+  df.stair_up_n[11] = 0xFFFE;
 
   WallKitRoomProfile profile;
   profile.profile_id = 1;
@@ -7004,6 +7006,8 @@ TEST(ObjectDrawerRegistryReplayTest,
 
   // Spiral stair object 0x138 at (20, 12) -> origin (19, 12), floor sample at y+2 = 17.
   layout_bg1.SetTileAt(21, 17, 0x0044);
+  bg1.SetTileAt(19, 13, 0x5465);
+  layout_bg1.SetTileAt(24, 13, 0x1465);
   RoomObject stair(0x138, 20, 12, 0, 0);
   gfx::PaletteGroup pal_group;
   ASSERT_TRUE(
@@ -7012,6 +7016,9 @@ TEST(ObjectDrawerRegistryReplayTest,
           .ok());
   EXPECT_EQ(bg1.GetTileAt(19, 12), 0x2A01);
   EXPECT_EQ(bg1.GetTileAt(21, 15), 0x0044);
+  EXPECT_EQ(bg1.GetTileAt(19, 13), 0x5465);
+  EXPECT_EQ(bg1.GetTileAt(24, 13), 0);
+  EXPECT_EQ(layout_bg1.GetTileAt(24, 13), 0x1465);
 }
 
 TEST(ObjectDrawerRegistryReplayTest,

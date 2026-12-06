@@ -4373,6 +4373,22 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
       } else {
         available = true;
         note = "overlay streams";
+        const auto* project = TerrainProject();
+        if (!project)
+          project = dependencies_.project;
+        if (project && !project->code_folder.empty()) {
+          auto allocation = cli::overworld::LoadTile16AllocationRefs(
+              project->GetAbsolutePath(project->code_folder));
+          available = allocation.ok();
+          if (available) {
+            note = "project ASM, pin ledgers and overlay streams";
+            for (const auto& [id, reasons] : *allocation) {
+              (*refs)[id].insert(reasons.begin(), reasons.end());
+            }
+          } else {
+            note = std::string(allocation.status().message());
+          }
+        }
         for (const auto& [id, names] : *refs) {
           if (id >= tile_count) {
             continue;

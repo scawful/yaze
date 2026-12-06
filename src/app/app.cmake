@@ -239,7 +239,10 @@ if(NOT APPLE)
   )
   add_custom_command(TARGET yaze POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:yaze>/assets/scripts
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/assets/scripts/prepare_room_wall_pattern.py $<TARGET_FILE_DIR:yaze>/assets/scripts
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      ${CMAKE_SOURCE_DIR}/assets/scripts/prepare_room_wall_pattern.py
+      ${CMAKE_SOURCE_DIR}/assets/scripts/check_room_sprite_art.py
+      $<TARGET_FILE_DIR:yaze>/assets/scripts
   )
   if(EXISTS ${CMAKE_SOURCE_DIR}/assets/i18n)
     add_custom_command(TARGET yaze POST_BUILD

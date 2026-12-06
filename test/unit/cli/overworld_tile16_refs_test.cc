@@ -133,6 +133,9 @@ TEST(OverworldTile16RefsTest, RuntimePinsKeepWarnOnlySlotsWritable) {
               "users": ["old grave reveal"]}
     }})";
   }
+  const auto allocation = overworld::LoadTile16Pins(pins_path.string(), true);
+  ASSERT_TRUE(allocation.ok()) << allocation.status();
+  EXPECT_EQ(allocation->at(0xDD3), (std::set<std::string>{"old grave reveal"}));
   const auto pins = overworld::LoadTile16Pins(pins_path.string());
   std::filesystem::remove(pins_path);
   ASSERT_TRUE(pins.ok()) << pins.status();

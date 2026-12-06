@@ -9,6 +9,7 @@
 #include "absl/strings/str_split.h"
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
+#include "zelda3/dungeon/door_frame_word.h"
 
 namespace yaze::zelda3 {
 namespace fs = std::filesystem;
@@ -422,8 +423,8 @@ DoorFrameDocument::Changes() const {
     auto word = grid.cells[i].word;
     if (original[i] == word)
       continue;
-    if (original[i] == 0xffff || word == 0xffff)
-      return absl::InvalidArgumentError("Room floor sample cells are reserved");
+    if (IsDoorFrameTerrainWord(original[i]) || IsDoorFrameTerrainWord(word))
+      return absl::InvalidArgumentError("Room terrain cells are reserved");
     auto digits = absl::StrFormat("%04X", word);
     if (stamp != stamps.end()) {
       auto& value = stamp->is_array()

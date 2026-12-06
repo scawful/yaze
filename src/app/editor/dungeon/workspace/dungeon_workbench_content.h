@@ -337,7 +337,7 @@ class DungeonWorkbenchContent : public WindowContent {
   bool DrawObjectPlacementInspector(DungeonCanvasViewer& viewer);
   void DrawSelectedObjectActions(DungeonCanvasViewer& viewer, size_t index);
   void DrawInspectorToolPanel(DungeonCanvasViewer& viewer);
-  void DrawInspectorToolPicker();
+  void DrawInspectorToolPicker(bool in_overflow);
   void DrawWorkbenchTool(DungeonCanvasViewer& viewer, WorkbenchTool tool);
   void OpenTool(WorkbenchTool tool);
   void CloseToolInspector();

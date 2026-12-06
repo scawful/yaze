@@ -168,7 +168,7 @@ absl::Status LoadPackageFonts() {
   if (font_registry.fonts.empty()) {
     // The picker persists these indices. Append new faces after the old ones.
     font_registry.fonts = {
-        FontConfig{INTER_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
+        FontConfig{INTER_REGULAR, 18.0F, {}, {}},
         FontConfig{ROBOTO_MEDIUM, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{COUSINE_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{IBM_PLEX_JP, FONT_SIZE_DEFAULT, {}, {}},

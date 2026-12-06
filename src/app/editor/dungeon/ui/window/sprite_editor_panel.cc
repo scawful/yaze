@@ -2,7 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <future>
+#include <set>
 #include <utility>
+#include "cli/service/ai/subprocess_runner.h"
+#include "util/macro.h"
+#include "util/platform_paths.h"
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
@@ -23,10 +29,203 @@
 namespace yaze {
 namespace editor {
 
+namespace {
+struct ArtworkConflict {
+  int writer;
+  int reader;
+  int slot;
+  std::string writer_name;
+  std::string reader_name;
+  std::string tiles;
+};
+
+using ArtworkResult = absl::StatusOr<std::vector<ArtworkConflict>>;
+
+ArtworkResult RunArtworkCheck(const nlohmann::json& request) {
+  ASSIGN_OR_RETURN(auto script, util::PlatformPaths::FindAsset(
+                                    "scripts/check_room_sprite_art.py"));
+  cli::SubprocessOptions process;
+#ifdef _WIN32
+  ASSIGN_OR_RETURN(process.executable, cli::ResolveCliBinary("python"));
+#else
+  ASSIGN_OR_RETURN(process.executable, cli::ResolveCliBinary("python3"));
+#endif
+  process.args = {"-I", "-B", script.string()};
+  process.stdin_data = request.dump();
+  process.timeout = std::chrono::seconds(8);
+  ASSIGN_OR_RETURN(auto result, cli::RunSubprocess(process));
+  if (result.exit_code || result.output_truncated)
+    return absl::FailedPreconditionError(result.stderr_output.empty()
+                                             ? "Project checker failed"
+                                             : result.stderr_output);
+  std::vector<ArtworkConflict> conflicts;
+  try {
+    const auto rows = nlohmann::json::parse(result.stdout_output);
+    if (!rows.is_array())
+      return absl::DataLossError("Expected a list of artwork conflicts");
+    for (const auto& row : rows) {
+      ArtworkConflict c{row.at("writer"),      row.at("reader"),
+                        row.at("slot"),        row.at("writer_name"),
+                        row.at("reader_name"), {}};
+      if (c.writer < 0 || c.writer > 255 || c.reader < 0 || c.reader > 255 ||
+          c.slot < 0 || c.slot > 3)
+        return absl::DataLossError("Invalid actor or graphics slot");
+      for (int tile : row.at("tiles").get<std::vector<int>>()) {
+        if (!c.tiles.empty())
+          c.tiles += " ";
+        c.tiles += absl::StrFormat("$%02X", tile);
+      }
+      conflicts.push_back(std::move(c));
+    }
+  } catch (const nlohmann::json::exception& e) {
+    return absl::DataLossError(e.what());
+  }
+  return conflicts;
+}
+}  // namespace
+
+struct SpriteEditorPanel::ArtworkCheck {
+  std::string project_file;
+  std::string source;
+  bool available = false;
+  bool enabled = false;
+  std::future<ArtworkResult> pending;
+  nlohmann::json submitted;
+  std::optional<ArtworkResult> result;
+};
+
+SpriteEditorPanel::~SpriteEditorPanel() = default;
+
+void SpriteEditorPanel::DrawArtworkCheck(const zelda3::Room& room) {
+  if (!canvas_viewer_ || canvas_viewer_->current_room_id() != *current_room_id_)
+    return;
+  const auto* project = canvas_viewer_->project();
+  const auto* data = canvas_viewer_->game_data();
+  if (!project || !data || project->code_folder.empty())
+    return;
+  auto& check = *artwork_check_;
+  const auto source = project->GetAbsolutePath(project->code_folder);
+  if (check.project_file != project->filepath || check.source != source) {
+    check.project_file = project->filepath;
+    check.source = source;
+    check.enabled = false;
+    check.result.reset();
+    check.submitted = nullptr;
+    std::error_code ec;
+    check.available = std::filesystem::is_regular_file(
+        std::filesystem::path(source) /
+            "Scripts/Build/check_sprite_sheet_compat.py",
+        ec);
+  }
+  if (!check.available)
+    return;
+  if (!check.enabled) {
+    check.enabled = ImGui::SmallButton("Check sprite artwork");
+    gui::AutoRegisterLastItem("button", "check_sprite_artwork");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Run this project's sprite-sheet checker on current and proposed "
+          "placements.");
+    if (!check.enabled)
+      return;
+  }
+
+  auto& interaction = canvas_viewer_->object_interaction();
+  const auto& sprites = room.GetSprites();
+  std::set<int> actors;
+  for (const auto& sprite : sprites)
+    if (!sprite.IsOverlord())
+      actors.insert(sprite.id());
+  int candidate = -1;
+  bool prospective = false;
+  if (interaction.IsSpritePlacementActive()) {
+    candidate = interaction.entity_coordinator().sprite_handler().GetSpriteId();
+    prospective = actors.insert(candidate).second;
+  }
+  auto entry = [&](size_t index) -> nlohmann::json {
+    if (index >= data->spriteset_ids.size())
+      return nullptr;
+    return data->spriteset_ids[index];
+  };
+  nlohmann::json request = {{"source", source},
+                            {"room", *current_room_id_},
+                            {"header", room.spriteset()},
+                            {"actors", actors},
+                            {"raw", entry(room.spriteset())},
+                            {"underworld", entry(room.spriteset() + 0x40)}};
+  if (check.pending.valid() && check.pending.wait_for(std::chrono::seconds(
+                                   0)) == std::future_status::ready)
+    check.result = check.pending.get();
+  if (request != check.submitted && !check.pending.valid()) {
+    check.result.reset();
+    check.submitted = request;
+    check.pending = std::async(std::launch::async, RunArtworkCheck, request);
+  }
+  if (request != check.submitted || !check.result) {
+    ImGui::TextDisabled("Checking sprite artwork...");
+    return;
+  }
+  if (!check.result->ok()) {
+    ImGui::TextWrapped("Sprite artwork check unavailable.");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", check.result->status().ToString().c_str());
+    if (ImGui::SmallButton("Retry checker"))
+      check.submitted = nullptr;
+    return;
+  }
+  const auto& conflicts = check.result->value();
+  if (conflicts.empty()) {
+    ImGui::TextWrapped("No known sprite artwork overlaps.");
+    return;
+  }
+  // Leave room for the sprite library when a room has many conflicts.
+  const float height = std::min(ImGui::GetTextLineHeightWithSpacing() * 8,
+                                ImGui::GetContentRegionAvail().y * 0.47f);
+  if (ImGui::BeginChild("Artwork conflicts",
+                        ImVec2(0, std::max(1.0f, height)))) {
+    for (const auto& c : conflicts) {
+      gui::IdScope pair_scope((c.writer << 12) | (c.reader << 4) | c.slot);
+      const bool proposed =
+          prospective && (c.writer == candidate || c.reader == candidate);
+      const auto writer =
+          c.writer_name.empty() ? SpriteName(c.writer) : c.writer_name;
+      ImGui::TextWrapped("%s ($%02X) %s %s ($%02X)", writer.c_str(), c.writer,
+                         proposed ? "would overwrite" : "overwrites",
+                         c.reader_name.c_str(), c.reader);
+      if (c.tiles.empty())
+        ImGui::Text("Slot %d", c.slot);
+      else
+        ImGui::TextWrapped("Slot %d   CHR %s", c.slot, c.tiles.c_str());
+      // For a proposed reader, show the writer already on the canvas too.
+      for (size_t i = 0; i < sprites.size(); ++i) {
+        const auto& sprite = sprites[i];
+        if (sprite.IsOverlord() ||
+            (sprite.id() != c.reader &&
+             !(candidate == c.reader && sprite.id() == c.writer)))
+          continue;
+        gui::IdScope placement_scope(static_cast<int>(i));
+        auto label = absl::StrFormat("Inspect $%02X (%d,%d)", sprite.id(),
+                                     sprite.x(), sprite.y());
+        bool inspect = ImGui::SmallButton(label.c_str());
+        gui::AutoRegisterLastItem("button",
+                                  absl::StrFormat("inspect_art_%zu", i));
+        if (inspect) {
+          interaction.CancelPlacement();
+          interaction.SelectEntity(EntityType::Sprite, i);
+          if (open_selection_inspector_callback_)
+            open_selection_inspector_callback_();
+        }
+      }
+    }
+  }
+  ImGui::EndChild();
+}
+
 SpriteEditorPanel::SpriteEditorPanel(int* current_room_id,
                                      DungeonRoomStore* rooms,
                                      DungeonCanvasViewer* canvas_viewer)
-    : current_room_id_(current_room_id),
+    : artwork_check_(std::make_unique<ArtworkCheck>()),
+      current_room_id_(current_room_id),
       rooms_(rooms),
       canvas_viewer_(canvas_viewer) {}
 
@@ -66,6 +265,7 @@ void SpriteEditorPanel::DrawInWorkbench() {
   if (canvas_viewer_ &&
       canvas_viewer_->object_interaction().IsSpritePlacementActive())
     DrawPlacementControls();
+  DrawArtworkCheck((*rooms_)[*current_room_id_]);
   constexpr const char* categories[] = {"All sprites", "Used here"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
   workbench::DrawDungeonBrowserViewControls(browser_state_);

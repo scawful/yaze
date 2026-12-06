@@ -16,6 +16,7 @@
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/menu_builder.h"
 #include "app/editor/menu/menu_shortcut_labels.h"
+#include "app/editor/menu/published_beta_panel.h"
 #include "app/editor/menu/recent_files_menu_model.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/shell/feedback/feature_hint_manager.h"
@@ -251,7 +252,12 @@ void MenuOrchestrator::AddFileMenuItems() {
       .Item(
           "Project Management...", ICON_MD_FOLDER_SPECIAL,
           [this]() { OnShowProjectManagement(); }, nullptr,
-          [this]() { return CanSaveProject(); })
+          [this]() { return CanSaveProject(); });
+  if (auto* beta = PublishedBetaPanel::ForLauncher()) {
+    menu_builder_.Item(beta->summary().c_str(), ICON_MD_INFO,
+                       [beta]() { beta->Open(); });
+  }
+  menu_builder_
       .Item(
           "Build Project", ICON_MD_BUILD,
           [this]() {

@@ -80,6 +80,7 @@
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/activity_bar.h"
 #include "app/editor/menu/menu_orchestrator.h"
+#include "app/editor/menu/published_beta_panel.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
@@ -6836,6 +6837,8 @@ ProjectWorkflowStatus EditorManager::MakeRunStatus(
 }
 
 absl::StatusOr<std::string> EditorManager::RunProjectBuildCommand() {
+  if (auto* beta = PublishedBetaPanel::ForLauncher())
+    beta->Refresh();
   ASSIGN_OR_RETURN(const auto request,
                    project_manager_.PrepareProjectBuildRequest(
                        MakeProjectBuildPrepareInputs()));
@@ -6883,6 +6886,8 @@ absl::Status EditorManager::BuildCurrentProject() {
 }
 
 void EditorManager::QueueBuildCurrentProject() {
+  if (auto* beta = PublishedBetaPanel::ForLauncher())
+    beta->Refresh();
   auto request_or = project_manager_.PrepareProjectBuildRequest(
       MakeProjectBuildPrepareInputs());
   if (!request_or.ok()) {
@@ -6941,6 +6946,8 @@ void EditorManager::CancelQueuedProjectBuild() {
 }
 
 absl::Status EditorManager::RunCurrentProject() {
+  if (auto* beta = PublishedBetaPanel::ForLauncher())
+    beta->Refresh();
   UpdateRunWorkflowStatus(
       &status_bar_, project_management_panel_.get(),
       MakeRunStatus("Run queued",

@@ -32,6 +32,8 @@ zelda3::Tile16SwapMode ModeFromIndex(int idx) {
       return zelda3::Tile16SwapMode::kRemapReferences;
     case 3:
       return zelda3::Tile16SwapMode::kRelocate;
+    case 4:
+      return zelda3::Tile16SwapMode::kReplaceOnPage;
     case 0:
     default:
       return zelda3::Tile16SwapMode::kSwapBoth;
@@ -74,6 +76,11 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
       prefill.has_value()) {
     swap_tile_a_ = std::clamp(*prefill, 0, kMaxTile16Id);
     override_safety_guard_ = false;
+    if (editor->overworld().descriptor_layout().revision == 5 &&
+        editor->current_map_id() >= 0x80) {
+      swap_mode_idx_ = 4;
+      swap_scope_idx_ = 0;
+    }
     swap_feedback_.clear();
     swap_section_open_requested_ = true;
   }
@@ -96,11 +103,11 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
 
   DrawHeaderSummary(editor);
   ImGui::Separator();
+  DrawSwapTool(editor);
+  ImGui::Separator();
   DrawFilterControls(editor);
   ImGui::Separator();
   DrawInventoryTable(editor);
-  ImGui::Separator();
-  DrawSwapTool(editor);
 }
 
 void Tile16InventoryPanel::RebuildInventory(OverworldEditor* editor) {
@@ -205,6 +212,7 @@ void Tile16InventoryPanel::DrawHeaderSummary(OverworldEditor* editor) {
   }
   ImGui::SameLine();
   if (ImGui::SmallButton(refresh_lbl)) {
+    editor->LoadTile16Protection();
     editor->MarkTile16UsageDirty();
     inventory_dirty_ = true;
   }
@@ -435,10 +443,8 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImGuiStyle& style = ImGui::GetStyle();
   const float cell_pad = style.CellPadding.x * 2.0f;
-  const float reserved_below =
-      swap_section_open_ ? gui::ScaledPx(235.0f) : gui::ScaledPx(44.0f);
-  const float table_height = std::max(
-      gui::ScaledPx(160.0f), ImGui::GetContentRegionAvail().y - reserved_below);
+  const float table_height =
+      std::max(gui::ScaledPx(160.0f), ImGui::GetContentRegionAvail().y);
 
   const int col_count = show_details_ ? 7 : 4;
   const ImGuiTableFlags flags =
@@ -672,6 +678,12 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
     return;
   }
 
+  if (!swap_feedback_.empty()) {
+    ImGui::TextColored(
+        swap_feedback_is_error_ ? gui::GetErrorVec4() : gui::GetSuccessVec4(),
+        "%s", swap_feedback_.c_str());
+  }
+
   const ImGuiStyle& style = ImGui::GetStyle();
   const float avail = ImGui::GetContentRegionAvail().x;
   const float hex_w =
@@ -706,19 +718,43 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
     override_safety_guard_ = false;
   }
   ImGui::SameLine();
-  if (ImGui::SmallButton(tr("Unused##SwapBUnused"))) {
-    if (auto unused =
-            FindNextUnusedTile16(editor->tile16_usage_snapshot(), swap_tile_b_);
-        unused.has_value()) {
-      swap_tile_b_ = *unused;
+  const auto& usage = editor->tile16_usage_snapshot();
+  const bool reference_data_ready =
+      usage.asm_data_available && editor->tile16_protection_status_.ok();
+  ImGui::BeginDisabled(!report_ || !reference_data_ready);
+  if (ImGui::SmallButton(tr("Find unused##SwapBUnused"))) {
+    const int count = report_->total_tiles;
+    bool found = false;
+    for (int n = 1; n <= count; ++n) {
+      const int id = (swap_tile_b_ + n) % count;
+      const auto& entry = report_->entries[id];
+      if (id == swap_tile_a_ || entry.asm_pinned || entry.total_count ||
+          id >= static_cast<int>(usage.map_counts.size()) ||
+          usage.map_counts[id] ||
+          editor->overworld().HasPageTile16Override(editor->current_map_id(),
+                                                    id))
+        continue;
+      swap_tile_b_ = id;
       override_safety_guard_ = false;
+      found = true;
+      break;
     }
+    swap_feedback_ = found ? "" : "No unused target is available on this page.";
+    swap_feedback_is_error_ = !found;
+  }
+  ImGui::EndDisabled();
+  if (report_ && swap_tile_a_ < report_->total_tiles) {
+    const auto& source = report_->entries[swap_tile_a_];
+    if (!source.pin_sources.empty())
+      ImGui::TextWrapped("A reserved by %s",
+                         absl::StrJoin(source.pin_sources, ", ").c_str());
   }
 
   // Mode & Scope row
   const char* mode_items[] = {
       "Swap A <-> B (Defs + Map Refs)", "Swap Definitions Only (A <-> B)",
-      "Remap References Only (A -> B)", "Relocate (Copy Def A->B + Remap)"};
+      "Remap References Only (A -> B)", "Relocate (Copy Def A->B + Remap)",
+      "Replace on this page (keep artwork)"};
   const char* scope_items[] = {"Current Map", "Current World", "All Worlds"};
   float scope_w = gui::ScaledPx(130.0f);
   for (const char* s : scope_items) {
@@ -742,11 +778,24 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
   } else {
     ImGui::SetNextItemWidth(avail);
   }
+  const bool page_replace = swap_mode_idx_ == 4;
+  if (page_replace)
+    swap_scope_idx_ = 0;
+  ImGui::BeginDisabled(page_replace);
   if (ImGui::Combo("##SwapScope", &swap_scope_idx_, scope_items,
                    IM_ARRAYSIZE(scope_items))) {
     override_safety_guard_ = false;
   }
 
+  ImGui::EndDisabled();
+  if (page_replace && !reference_data_ready) {
+    ImGui::TextWrapped(
+        "Cannot check unused IDs: %s",
+        editor->tile16_protection_status_.ok()
+            ? usage.asm_note.c_str()
+            : editor->tile16_protection_status_.ToString().c_str());
+    return;
+  }
   if (swap_mode_idx_ == 3) {
     ImGui::Checkbox(tr("Clear source Tile16 A after relocate"),
                     &clear_source_on_relocate_);
@@ -780,6 +829,27 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
       preview.affected_b_cells, preview.total_affected_cells,
       preview.affected_maps.size());
 
+  if (page_replace) {
+    ImGui::TextWrapped(
+        "Copy A's four quadrants to B on page $%02X. Both shared definitions "
+        "stay intact.",
+        req.target_map_id);
+    if (report_ && req.tile_a < report_->entries.size()) {
+      const auto& types = report_->entries[req.tile_a].tile_types;
+      ImGui::Text("Page collision: %02X %02X %02X %02X", types[0], types[1],
+                  types[2], types[3]);
+    }
+  }
+  if (!preview.first_placements.empty()) {
+    std::vector<std::string> locations;
+    for (const auto& cell : preview.first_placements)
+      locations.push_back(
+          absl::StrFormat("$%02X (%d,%d)", cell.map_id, cell.x, cell.y));
+    ImGui::TextWrapped(
+        "Placements: %s%s", absl::StrJoin(locations, ", ").c_str(),
+        preview.total_affected_cells > static_cast<int>(locations.size()) ? " …"
+                                                                          : "");
+  }
   for (const auto& warn : preview.warnings) {
     ImGui::TextColored(gui::GetWarningVec4(), "%s %s", ICON_MD_WARNING,
                        warn.c_str());
@@ -810,13 +880,6 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
     }
   }
   ImGui::EndDisabled();
-
-  if (!swap_feedback_.empty()) {
-    ImGui::SameLine();
-    ImGui::TextColored(
-        swap_feedback_is_error_ ? gui::GetErrorVec4() : gui::GetSuccessVec4(),
-        "%s", swap_feedback_.c_str());
-  }
 }
 
 REGISTER_PANEL(Tile16InventoryPanel);

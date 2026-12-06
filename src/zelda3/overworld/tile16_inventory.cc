@@ -8,6 +8,7 @@
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "nlohmann/json.hpp"
@@ -508,7 +509,15 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
     }
   }
 
-  const auto tile_types = overworld.all_tiles_types();
+  auto tile_types = overworld.all_tiles_types();
+  auto effective_defs = options.selected_map_id
+                            ? overworld.Tiles16ForMap(*options.selected_map_id)
+                            : std::vector<gfx::Tile16>{};
+  if (options.selected_map_id) {
+    if (auto types = overworld.GetTile8CollisionTypes(*options.selected_map_id);
+        types.ok())
+      tile_types = *types;
+  }
   const int target_bank =
       overworld.HasDedicatedWorldTile16(target_world) ? target_world : 0;
   const auto overlay_pins = CollectBankEventOverlayPins(overworld, target_bank);
@@ -520,7 +529,8 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
   for (int id = 0; id < tile_count; ++id) {
     auto& entry = report.entries[id];
     entry.tile_id = static_cast<uint16_t>(id);
-    const gfx::Tile16& def = defs[id];
+    const gfx::Tile16& def =
+        effective_defs.empty() ? defs[id] : effective_defs[id];
     entry.is_blank_def = IsBlankTile16(def);
     entry.tile_types = ComputeTile16QuadrantTypes(def, tile_types);
 
@@ -745,14 +755,15 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
         "Source Tile16 A and target Tile16 B must be different");
   }
 
+  const bool page_replace = request.mode == Tile16SwapMode::kReplaceOnPage;
   const bool modifies_defs =
       (request.mode == Tile16SwapMode::kSwapBoth ||
        request.mode == Tile16SwapMode::kSwapDefinitionsOnly ||
        request.mode == Tile16SwapMode::kRelocate);
   const bool modifies_cells =
-      (request.mode == Tile16SwapMode::kSwapBoth ||
-       request.mode == Tile16SwapMode::kRemapReferences ||
-       request.mode == Tile16SwapMode::kRelocate);
+      page_replace || (request.mode == Tile16SwapMode::kSwapBoth ||
+                       request.mode == Tile16SwapMode::kRemapReferences ||
+                       request.mode == Tile16SwapMode::kRelocate);
 
   if (request.scope == Tile16SwapScope::kSingleMap &&
       (request.target_map_id < 0 ||
@@ -801,13 +812,38 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
       request.external_pins, overlay_pins, &preview.tile_b_pinned,
       &preview.tile_b_hazard_64, &preview.tile_b_hazard_65, &pin_b_sources);
 
+  if (page_replace) {
+    const auto& layout = overworld.descriptor_layout();
+    if (request.scope != Tile16SwapScope::kSingleMap ||
+        request.target_map_id < 0x80 || layout.revision != 5) {
+      return absl::FailedPreconditionError(
+          "Select one native revision-5 special-world page");
+    }
+    const auto table = std::find_if(
+        layout.entries.begin(), layout.entries.end(), [](const auto& row) {
+          return row.id == rom::kNativePageTile16TableId;
+        });
+    if (table == layout.entries.end() ||
+        overworld.page_tile16().size() >= table->count)
+      return absl::FailedPreconditionError(
+          "No space for another page-local Tile16 definition");
+    if (overworld.HasPageTile16Override(request.target_map_id, request.tile_b))
+      return absl::AlreadyExistsError(
+          "B already has an authored definition on this page");
+    if (preview.tile_b_pinned)
+      return absl::FailedPreconditionError(absl::StrCat(
+          "B is reserved by ", absl::StrJoin(pin_b_sources, ", ")));
+    preview.target_bank_label =
+        absl::StrFormat("Page $%02X", request.target_map_id);
+  }
+
   // Count global target-B references in the same bank (to warn on Relocate
   // overwrite of an in-use slot).
   const int map_count = overworld.materialized_map_count();
   for (int map_id = 0; map_id < map_count; ++map_id) {
     const int world = WorldForOverworldMap(map_id);
     const int map_bank = overworld.HasDedicatedWorldTile16(world) ? world : 0;
-    if (map_bank != world_bank) {
+    if (!page_replace && map_bank != world_bank) {
       continue;
     }
     const int local_map = map_id % kNumMapsPerWorld;
@@ -842,6 +878,11 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
         const int y_end = std::min(y0 + 32, static_cast<int>(col.size()));
         for (int y = y0; y < y_end; ++y) {
           const uint16_t tid = col[y];
+          if ((tid == request.tile_a ||
+               (request.mode == Tile16SwapMode::kSwapBoth &&
+                tid == request.tile_b)) &&
+              preview.first_placements.size() < 8)
+            preview.first_placements.push_back({map_id, x - x0, y - y0});
           if (tid == request.tile_a) {
             ++preview.affected_a_cells;
             ++map_changed;
@@ -858,6 +899,15 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
     }
     preview.total_affected_cells =
         preview.affected_a_cells + preview.affected_b_cells;
+  }
+
+  if (page_replace) {
+    if (preview.target_b_global_refs != 0)
+      return absl::FailedPreconditionError(
+          "B already has map placements. Choose an unused ID.");
+    if (!preview.total_affected_cells)
+      return absl::FailedPreconditionError("A has no placements on this page");
+    return preview;
   }
 
   // Warnings & safety guards
@@ -969,6 +1019,18 @@ absl::StatusOr<Tile16SwapUndoRecord> ApplyTile16Swap(
     }
   }
 
+  if (request.mode == Tile16SwapMode::kReplaceOnPage) {
+    const auto source =
+        overworld
+            ->FindPageTile16Definition(request.target_map_id, request.tile_a)
+            .value_or(record.before_def_a);
+    record.added_page_row = rom::NativePageTile16Definition{
+        static_cast<uint16_t>(request.target_map_id),
+        request.tile_b,
+        {gfx::TileInfoToWord(source.tile0_), gfx::TileInfoToWord(source.tile1_),
+         gfx::TileInfoToWord(source.tile2_),
+         gfx::TileInfoToWord(source.tile3_)}};
+  }
   if (preview.modifies_map_cells) {
     std::set<int> touched_maps;
     const auto map_ids = ResolveSwapMapIds(*overworld, request);
@@ -1014,11 +1076,40 @@ absl::StatusOr<Tile16SwapUndoRecord> ApplyTile16Swap(
   return record;
 }
 
+namespace {
+absl::Status ChangePageRow(Overworld* overworld,
+                           const rom::NativePageTile16Definition& row,
+                           bool add) {
+  std::vector<rom::NativePageTile16Definition> rows;
+  bool found = false;
+  for (const auto& current : overworld->page_tile16()) {
+    if (current.map_id != row.map_id)
+      continue;
+    if (current.tile_id == row.tile_id) {
+      if (add || current != row)
+        return absl::FailedPreconditionError(
+            "The target page definition changed");
+      found = true;
+    } else {
+      rows.push_back(current);
+    }
+  }
+  if (add)
+    rows.push_back(row);
+  else if (!found)
+    return absl::FailedPreconditionError(
+        "The target page definition is missing");
+  return overworld->ImportPageTile16(std::array{row.map_id}, rows);
+}
+}  // namespace
+
 absl::Status UndoTile16Swap(Overworld* overworld,
                             const Tile16SwapUndoRecord& record) {
   if (overworld == nullptr || !overworld->is_loaded()) {
     return absl::FailedPreconditionError("Overworld is not loaded");
   }
+  if (record.added_page_row)
+    RETURN_IF_ERROR(ChangePageRow(overworld, *record.added_page_row, false));
   if (record.definitions_changed) {
     auto* defs = overworld->mutable_tiles16_for_world(record.world_bank);
     if (record.tile_a >= defs->size() || record.tile_b >= defs->size()) {
@@ -1044,6 +1135,8 @@ absl::Status RedoTile16Swap(Overworld* overworld,
   if (overworld == nullptr || !overworld->is_loaded()) {
     return absl::FailedPreconditionError("Overworld is not loaded");
   }
+  if (record.added_page_row)
+    RETURN_IF_ERROR(ChangePageRow(overworld, *record.added_page_row, true));
   if (record.definitions_changed) {
     auto* defs = overworld->mutable_tiles16_for_world(record.world_bank);
     if (record.tile_a >= defs->size() || record.tile_b >= defs->size()) {
@@ -1074,6 +1167,8 @@ const char* Tile16SwapModeName(Tile16SwapMode mode) {
       return "Remap Refs";
     case Tile16SwapMode::kRelocate:
       return "Relocate";
+    case Tile16SwapMode::kReplaceOnPage:
+      return "Replace on page";
   }
   return "Swap";
 }

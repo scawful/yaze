@@ -29,6 +29,7 @@
 #include "util/file_util.h"
 #include "util/hex.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/door_frame_word.h"
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
@@ -2083,8 +2084,9 @@ void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
     const uint16_t word = effective_word(cell, &is_staged);
     const ImVec2 cell_pos(origin.x + 2.0f + cell.col * (kTilePx + kGap),
                           origin.y + 2.0f + cell.row * (kTilePx + kGap));
-    if (reserve_floor && word == 0xffff) {
-      dl->AddText(cell_pos, border_col, "floor");
+    if (reserve_floor && zelda3::IsDoorFrameTerrainWord(word)) {
+      dl->AddText(cell_pos, border_col,
+                  word == zelda3::kDoorFrameKeepTile ? "keep" : "floor");
     } else {
       DrawRoomTile8(dl, room, word, cell_pos, kTilePx);
     }
@@ -2106,9 +2108,16 @@ void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
       ImGui::BeginTooltip();
       ImGui::Text("Cell (r=%d, c=%d) word[%zu] = $%04X", cell.row, cell.col,
                   idx, word);
-      ImGui::Text("Tile $%03X | Pal %u | %s%s%s", word & 0x3FF,
-                  (word >> 10) & 7, (word & 0x4000) ? "H " : "",
-                  (word & 0x8000) ? "V " : "", (word & 0x2000) ? "PRI" : "bg");
+      if (reserve_floor && zelda3::IsDoorFrameTerrainWord(word)) {
+        ImGui::TextUnformatted(word == zelda3::kDoorFrameKeepTile
+                                   ? "Keep the existing room tile"
+                                   : "Sample the neighboring room floor");
+      } else {
+        ImGui::Text("Tile $%03X | Pal %u | %s%s%s", word & 0x3FF,
+                    (word >> 10) & 7, (word & 0x4000) ? "H " : "",
+                    (word & 0x8000) ? "V " : "",
+                    (word & 0x2000) ? "PRI" : "bg");
+      }
       if (cell.pc_address != 0) {
         ImGui::Text("PC $%06X (SNES $00:%04X)%s%s", cell.pc_address,
                     cell.pc_address + 0x8000u, is_staged ? " [staged]" : "",
@@ -2125,8 +2134,11 @@ void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
   bool sel_staged = false;
   uint16_t cur_word = effective_word(sel_cell, &sel_staged);
 
-  if (reserve_floor && cur_word == 0xffff) {
-    ImGui::TextDisabled("Reserved cell samples the neighboring room floor.");
+  if (reserve_floor && zelda3::IsDoorFrameTerrainWord(cur_word)) {
+    ImGui::TextDisabled("%s",
+                        cur_word == zelda3::kDoorFrameKeepTile
+                            ? "This cell keeps the existing room tile."
+                            : "This cell samples the neighboring room floor.");
     return;
   }
   int tile_id = cur_word & 0x03FF;
