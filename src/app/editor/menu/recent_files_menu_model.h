@@ -19,10 +19,12 @@ struct RecentFileMenuEntry {
 using RecentFileExistsFn = std::function<bool(const std::string&)>;
 
 // Builds the Open Recent rows from the MRU list (most recent first).
-// - Keeps at most `max_entries` rows and skips empty or duplicate paths.
-// - Labels are the file name; when two rows share a file name, the parent
-//   directory name is appended ("oos168.sfc (Roms)"), and if that still
-//   collides the full path is used, so every label is unique (ImGui IDs).
+// - Keeps at most `max_entries` rows and skips empty/blank or duplicate paths
+//   (including lexically equivalent paths and trailing directory slashes).
+// - Labels are the file name (or bundle folder name when trailing slashes are
+//   present); when two rows share a file name, the parent directory name is
+//   appended ("oos168.sfc (Roms)"), and if that still collides the full path is
+//   used, so every label is unique (ImGui IDs).
 // - `exists` defaults to std::filesystem::exists when not provided.
 std::vector<RecentFileMenuEntry> BuildRecentFileMenuEntries(
     const std::vector<std::string>& recent_paths, size_t max_entries = 10,

@@ -108,6 +108,18 @@ class SessionCoordinator {
   /// ownership checks outside the coordinator.
   static bool PathsReferToSameBackingFile(const std::string& lhs,
                                           const std::string& rhs);
+  /// Compare two project paths (treating `.yazeproj` bundle directories and
+  /// their `<bundle>/project.yaze` descriptors as the same project, while
+  /// keeping distinct descriptors inside a bundle separate).
+  static bool ProjectPathsReferToSameProject(const std::string& lhs,
+                                             const std::string& rhs);
+  /// Format a `.yaze`, `.yazeproj`, or `.zsproj` path into a concise project
+  /// label (e.g. `<dir>/Oracle-of-Secrets.yazeproj/project.yaze` ->
+  /// `Oracle-of-Secrets`).
+  static std::string FormatProjectPathLabel(const std::string& project_path);
+  /// Return the index of an already-open loaded session owning `project_path`.
+  std::optional<size_t> FindSessionByProjectPath(
+      const std::string& project_path) const;
   bool HasDuplicateSession(const std::string& filepath) const;
 
   // Session UI components
@@ -120,6 +132,12 @@ class SessionCoordinator {
   // Session information
   std::string GetSessionDisplayName(size_t index) const;
   std::string GetActiveSessionDisplayName() const;
+  /// User-facing short title (project name / ROM stem / disambiguated folder),
+  /// intended for menu-bar pills, switchers, and status bar segments.
+  std::string GetSessionTitle(size_t index) const;
+  std::string GetActiveSessionTitle() const;
+  bool IsProjectSession(size_t index) const;
+  std::string GetSessionProjectPath(size_t index) const;
   void RenameSession(size_t index, const std::string& new_name);
   std::string GenerateUniqueEditorTitle(const std::string& editor_name,
                                         size_t session_index) const;

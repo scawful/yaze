@@ -1077,6 +1077,104 @@ TEST(EditorManagerProjectActionsTest,
 }
 
 TEST(EditorManagerProjectActionsTest,
+     MultiProjectSessionTitlesAndBundleMatching) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ScopedTempDir directory(MakeTempDir("yaze_multi_project_switching"));
+  auto* sessions = manager->session_coordinator();
+
+  EXPECT_EQ(SessionCoordinator::FormatProjectPathLabel(
+                "/tmp/Oracle-of-Secrets.yazeproj/project.yaze"),
+            "Oracle-of-Secrets");
+  EXPECT_EQ(SessionCoordinator::FormatProjectPathLabel(
+                "/tmp/Oracle-of-Secrets.yazeproj/"),
+            "Oracle-of-Secrets");
+  EXPECT_EQ(SessionCoordinator::FormatProjectPathLabel(
+                "/tmp/RegionalHandoff.yaze"),
+            "RegionalHandoff");
+
+  const auto bundle1 = directory.path / "live" / "Oracle.yazeproj";
+  const auto bundle2 = directory.path / "review" / "Oracle.yazeproj";
+  std::filesystem::create_directories(bundle1);
+  std::filesystem::create_directories(bundle2);
+  WriteRomFile(bundle1 / "rom", "LIVE ROM");
+  WriteRomFile(bundle1 / "regional.sfc", "HANDOFF ROM");
+  WriteRomFile(bundle2 / "rom", "REVIEW ROM");
+
+  auto write_project_with_description =
+      [](const std::filesystem::path& descriptor, const std::string& name,
+         const std::string& description, const std::filesystem::path& rom) {
+        std::ofstream out(descriptor, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out << "[project]\nname=" << name << "\ndescription=" << description
+            << "\n\n[files]\nrom_filename=" << rom.string()
+            << "\nrom_backup_folder=backups\ncode_folder=\nassets_folder=\n"
+               "patches_folder=\nlabels_filename=labels.txt\n"
+               "symbols_filename=symbols.txt\noutput_folder=build\n\n"
+               "[workspace]\nautosave_enabled=false\n"
+               "autosave_interval_secs=300\nbackup_on_save=false\n";
+        ASSERT_TRUE(out.good());
+      };
+
+  const auto project1 = bundle1 / "project.yaze";
+  const auto project2 = bundle2 / "project.yaze";
+  const auto sidecar = bundle1 / "RegionalHandoff.yaze";
+  write_project_with_description(
+      project1, "Oracle-of-Secrets",
+      "Very long prose description that must not replace project name",
+      bundle1 / "rom");
+  write_project_with_description(project2, "Oracle-of-Secrets",
+                                 "Review copy prose description",
+                                 bundle2 / "rom");
+  write_project_with_description(sidecar, "Oracle Regional Corrections",
+                                 "Editable regional handoff",
+                                 bundle1 / "regional.sfc");
+
+  EXPECT_TRUE(SessionCoordinator::ProjectPathsReferToSameProject(
+      project1.string(), bundle1.string()));
+  EXPECT_TRUE(SessionCoordinator::ProjectPathsReferToSameProject(
+      bundle1.string() + "/", project1.string()));
+  EXPECT_FALSE(SessionCoordinator::ProjectPathsReferToSameProject(
+      bundle1.string(), sidecar.string()));
+
+  ASSERT_OK(manager->OpenRomOrProject(project1.string()));
+  ASSERT_EQ(sessions->GetActiveSessionCount(), 1u);
+  EXPECT_TRUE(sessions->IsProjectSession(0));
+  EXPECT_EQ(sessions->GetSessionTitle(0), "Oracle-of-Secrets");
+  EXPECT_EQ(sessions->FindSessionByProjectPath(bundle1.string()), 0u);
+  EXPECT_EQ(sessions->FindSessionByProjectPath(bundle1.string() + "/"), 0u);
+  EXPECT_EQ(sessions->FindSessionByProjectPath(sidecar.string()), std::nullopt);
+
+  ASSERT_OK(manager->OpenRomOrProject(bundle2.string()));
+  ASSERT_EQ(sessions->GetActiveSessionCount(), 2u);
+  EXPECT_EQ(sessions->GetActiveSessionIndex(), 1u);
+  EXPECT_EQ(sessions->GetSessionTitle(0), "Oracle-of-Secrets / live");
+  EXPECT_EQ(sessions->GetSessionTitle(1), "Oracle-of-Secrets / review");
+
+  ASSERT_OK(manager->OpenRomOrProject(sidecar.string()));
+  ASSERT_EQ(sessions->GetActiveSessionCount(), 3u);
+  EXPECT_EQ(sessions->GetActiveSessionIndex(), 2u);
+  EXPECT_EQ(sessions->GetSessionTitle(2), "Oracle Regional Corrections");
+  EXPECT_EQ(sessions->FindSessionByProjectPath(sidecar.string()), 2u);
+  EXPECT_EQ(sessions->FindSessionByProjectPath(bundle1.string()), 0u);
+
+  // Opening a bundle directory (even with a trailing slash) activates the
+  // session opened from `<bundle>/project.yaze` without creating a duplicate.
+  ASSERT_OK(manager->OpenRomOrProject(bundle1.string() + "/"));
+  EXPECT_EQ(sessions->GetActiveSessionCount(), 3u);
+  EXPECT_EQ(sessions->GetActiveSessionIndex(), 0u);
+  EXPECT_TRUE(SessionCoordinator::ProjectPathsReferToSameProject(
+      manager->GetCurrentProject()->filepath, bundle1.string()));
+
+  sessions->RenameSession(0, "Live Master");
+  EXPECT_EQ(sessions->GetSessionTitle(0), "Live Master");
+  EXPECT_EQ(sessions->GetSessionTitle(1), "Oracle-of-Secrets");
+}
+
+TEST(EditorManagerProjectActionsTest,
      ReopenInactiveProjectActivatesOwnerAndKeepsDistinctProjects) {
   ScopedImGuiContext imgui;
   auto renderer = std::make_unique<gfx::NullRenderer>();
@@ -6707,11 +6805,13 @@ TEST_F(EditorControlRomSwapTest, ProposalsDrawerOpensTheProposalInbox) {
   auto* drawers = manager_->right_drawer_manager();
   ASSERT_NE(drawers, nullptr);
   drawers->OpenDrawer(RightDrawerManager::DrawerType::kProposals);
+  EXPECT_EQ(drawers->GetActiveDrawer(),
+            RightDrawerManager::DrawerType::kProposals);
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  manager_->OpenProposalInbox();
   EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
       manager_->GetCurrentSessionId(), "proposal.inbox"));
-  // No second review list: the retired drawer never becomes active.
-  EXPECT_NE(drawers->GetActiveDrawer(),
-            RightDrawerManager::DrawerType::kProposals);
 }
 
 TEST_F(EditorControlRomSwapTest,

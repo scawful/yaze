@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_manager.h"
@@ -82,6 +83,74 @@ std::filesystem::path NormalizeBackingFilePath(const std::string& filepath) {
   return path.lexically_normal();
 }
 
+std::filesystem::path StripTrailingSlash(std::filesystem::path path) {
+  while (!path.empty() && !path.has_filename() && path.has_parent_path()) {
+    const auto parent = path.parent_path();
+    if (parent == path) {
+      break;
+    }
+    path = parent;
+  }
+  return path;
+}
+
+std::filesystem::path NormalizeProjectIdentityPath(
+    const std::string& filepath) {
+  if (filepath.empty()) {
+    return {};
+  }
+  std::filesystem::path path =
+      StripTrailingSlash(NormalizeBackingFilePath(filepath));
+  if (path.filename() == "project.yaze" &&
+      absl::AsciiStrToLower(path.parent_path().extension().string()) ==
+          ".yazeproj") {
+    path = path.parent_path();
+  }
+  return path;
+}
+
+bool IsProjectDescriptorPath(const std::string& filepath) {
+  if (filepath.empty()) {
+    return false;
+  }
+  const std::filesystem::path path =
+      StripTrailingSlash(std::filesystem::path(filepath));
+  const std::string ext = absl::AsciiStrToLower(path.extension().string());
+  return ext == ".yaze" || ext == ".yazeproj" || ext == ".zsproj";
+}
+
+std::string SessionBaseTitle(const RomSession& session, size_t index) {
+  if (!session.custom_name.empty()) {
+    return session.custom_name;
+  }
+  if (session.project_context.has_value() &&
+      session.project_context->project_opened()) {
+    std::string title = !session.project_context->name.empty()
+                            ? session.project_context->name
+                            : session.project_context->GetDisplayName();
+    if (!title.empty() && title != "Untitled Project") {
+      return title;
+    }
+    const std::string stem = SessionLabelPath(session).stem().string();
+    if (!stem.empty()) {
+      return stem;
+    }
+    if (!title.empty()) {
+      return title;
+    }
+  }
+  if (session.rom.is_loaded()) {
+    const std::string stem = SessionLabelPath(session).stem().string();
+    if (!stem.empty()) {
+      return stem;
+    }
+    if (!session.rom.short_name().empty()) {
+      return session.rom.short_name();
+    }
+  }
+  return absl::StrFormat("Session %zu (Empty)", index + 1);
+}
+
 bool PathsReferToSameBackingFile(const std::string& lhs,
                                  const std::string& rhs) {
   if (lhs.empty() || rhs.empty()) {
@@ -103,6 +172,70 @@ bool PathsReferToSameBackingFile(const std::string& lhs,
 bool SessionCoordinator::PathsReferToSameBackingFile(const std::string& lhs,
                                                      const std::string& rhs) {
   return editor::PathsReferToSameBackingFile(lhs, rhs);
+}
+
+bool SessionCoordinator::ProjectPathsReferToSameProject(
+    const std::string& lhs, const std::string& rhs) {
+  if (lhs.empty() || rhs.empty()) {
+    return false;
+  }
+  if (editor::PathsReferToSameBackingFile(lhs, rhs)) {
+    return true;
+  }
+  const std::filesystem::path norm_lhs = NormalizeProjectIdentityPath(lhs);
+  const std::filesystem::path norm_rhs = NormalizeProjectIdentityPath(rhs);
+  if (norm_lhs.empty() || norm_rhs.empty()) {
+    return false;
+  }
+  return norm_lhs == norm_rhs ||
+         editor::PathsReferToSameBackingFile(norm_lhs.string(),
+                                             norm_rhs.string());
+}
+
+std::string SessionCoordinator::FormatProjectPathLabel(
+    const std::string& project_path) {
+  if (project_path.empty()) {
+    return "";
+  }
+  const std::filesystem::path path =
+      StripTrailingSlash(std::filesystem::path(project_path));
+  const std::string ext = absl::AsciiStrToLower(path.extension().string());
+  if (path.filename() == "project.yaze" &&
+      absl::AsciiStrToLower(path.parent_path().extension().string()) ==
+          ".yazeproj") {
+    const std::string stem = path.parent_path().stem().string();
+    if (!stem.empty()) {
+      return stem;
+    }
+  }
+  if (ext == ".yazeproj" || ext == ".yaze" || ext == ".zsproj") {
+    const std::string stem = path.stem().string();
+    return stem.empty() ? path.filename().string() : stem;
+  }
+  return path.filename().string();
+}
+
+std::optional<size_t> SessionCoordinator::FindSessionByProjectPath(
+    const std::string& project_path) const {
+  if (project_path.empty()) {
+    return std::nullopt;
+  }
+  for (size_t i = 0; i < sessions_.size(); ++i) {
+    if (IsSessionClosed(i)) {
+      continue;
+    }
+    const auto& session = sessions_[i];
+    if (!session || !session->rom.is_loaded() ||
+        !session->project_context.has_value() ||
+        !session->project_context->project_opened()) {
+      continue;
+    }
+    if (ProjectPathsReferToSameProject(project_path,
+                                       session->project_context->filepath)) {
+      return i;
+    }
+  }
+  return std::nullopt;
 }
 
 SessionCoordinator::SessionCoordinator(WorkspaceWindowManager* window_manager,
@@ -477,7 +610,7 @@ void SessionCoordinator::DrawSessionSwitcher() {
   if (!show_session_switcher_)
     return;
 
-  ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(480, 380), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
                           ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
@@ -486,21 +619,52 @@ void SessionCoordinator::DrawSessionSwitcher() {
     return;
   }
 
-  ImGui::Text(tr("%s Active Sessions (%zu)"), ICON_MD_TAB, session_count_);
+  ImGui::Text(tr("%s Open Projects & Sessions (%zu)"), ICON_MD_TAB,
+              session_count_);
   ImGui::Separator();
 
   for (size_t i = 0; i < sessions_.size(); ++i) {
-    bool is_active = (i == active_session_index_);
+    if (IsSessionClosed(i)) {
+      continue;
+    }
+    const auto& session = sessions_[i];
+    const bool is_active = (i == active_session_index_);
+    const bool is_project = IsProjectSession(i);
+    const bool is_modified = IsSessionModified(i);
+    const char* icon =
+        is_project ? ICON_MD_FOLDER_SPECIAL : ICON_MD_DESCRIPTION;
+    const std::string title = GetSessionTitle(i);
 
     gui::IdScope session_scope(static_cast<int>(i));
 
-    // Session tab
-    if (ImGui::Selectable(GetSessionDisplayName(i).c_str(), is_active)) {
+    const std::string row_label = absl::StrFormat(
+        "%s %s%s##OpenSession_%zu", icon, title, is_modified ? " *" : "", i);
+    if (ImGui::Selectable(row_label.c_str(), is_active)) {
       if (editor_manager_) {
         editor_manager_->RequestSwitchToSession(i);
       } else {
         SwitchToSession(i);
       }
+    }
+
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+      ImGui::BeginTooltip();
+      ImGui::TextUnformatted(title.c_str());
+      const std::string project_path = GetSessionProjectPath(i);
+      if (!project_path.empty()) {
+        ImGui::TextDisabled("Project: %s", project_path.c_str());
+      }
+      if (session->rom.is_loaded() && !session->filepath.empty()) {
+        ImGui::TextDisabled("ROM: %s", session->filepath.c_str());
+      }
+      if (is_modified) {
+        ImGui::TextColored(gui::GetWarningColor(), "Unsaved changes");
+      } else if (is_active) {
+        ImGui::TextColored(gui::GetPrimaryVec4(), "Active session");
+      } else {
+        ImGui::TextDisabled("Click to switch");
+      }
+      ImGui::EndTooltip();
     }
 
     // Right-click context menu
@@ -510,9 +674,76 @@ void SessionCoordinator::DrawSessionSwitcher() {
     }
   }
 
+  // Recent Projects (one-click open in new session)
+  std::string pending_open_project;
+  std::vector<std::string> recent_projects;
+  constexpr size_t kMaxRecentProjects = 8;
+  const auto& recent_files =
+      project::RecentFilesManager::GetInstance().GetRecentFiles();
+  for (const auto& path : recent_files) {
+    if (recent_projects.size() >= kMaxRecentProjects) {
+      break;
+    }
+    if (!IsProjectDescriptorPath(path) ||
+        FindSessionByProjectPath(path).has_value()) {
+      continue;
+    }
+    std::string trimmed = path;
+    while (trimmed.size() > 1 && trimmed.back() == '/') {
+      trimmed.pop_back();
+    }
+#ifndef __EMSCRIPTEN__
+    std::error_code ec;
+    if (!std::filesystem::exists(trimmed, ec) || ec) {
+      continue;
+    }
+#endif
+    bool already_listed = false;
+    for (const auto& existing : recent_projects) {
+      if (ProjectPathsReferToSameProject(trimmed, existing)) {
+        already_listed = true;
+        break;
+      }
+    }
+    if (!already_listed) {
+      recent_projects.push_back(std::move(trimmed));
+    }
+  }
+
+  if (!recent_projects.empty()) {
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s Recent Projects", ICON_MD_HISTORY);
+    ImGui::Separator();
+    for (size_t r = 0; r < recent_projects.size(); ++r) {
+      const std::string& path = recent_projects[r];
+      const std::string label =
+          absl::StrFormat("%s %s##RecentProject_%zu", ICON_MD_FOLDER_SPECIAL,
+                          FormatProjectPathLabel(path), r);
+      if (ImGui::Selectable(label.c_str())) {
+        pending_open_project = path;
+        show_session_switcher_ = false;
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        ImGui::SetTooltip("%s\nClick to open in a new session", path.c_str());
+      }
+    }
+  }
+
   ImGui::Separator();
 
   // Action buttons
+  if (editor_manager_ &&
+      ImGui::Button(
+          absl::StrFormat("%s Open Project...", ICON_MD_FOLDER_OPEN).c_str())) {
+    show_session_switcher_ = false;
+    ImGui::End();
+    editor_manager_->RequestOpenProject();
+    return;
+  }
+
+  if (editor_manager_) {
+    ImGui::SameLine();
+  }
   if (ImGui::Button(absl::StrFormat("%s New Session", ICON_MD_ADD).c_str())) {
     CreateNewSession();
   }
@@ -530,6 +761,10 @@ void SessionCoordinator::DrawSessionSwitcher() {
   }
 
   ImGui::End();
+
+  if (!pending_open_project.empty() && editor_manager_) {
+    editor_manager_->RequestOpenRomOrProject(pending_open_project);
+  }
 }
 
 void SessionCoordinator::DrawSessionManager() {
@@ -581,18 +816,20 @@ void SessionCoordinator::DrawSessionManager() {
 
       // Session name
       ImGui::TableNextColumn();
+      const std::string title = GetSessionTitle(i);
       if (is_active) {
         ImGui::TextColored(gui::GetSuccessColor(), "%s %s",
-                           ICON_MD_RADIO_BUTTON_CHECKED,
-                           GetSessionDisplayName(i).c_str());
+                           ICON_MD_RADIO_BUTTON_CHECKED, title.c_str());
       } else {
-        ImGui::Text("%s %s", ICON_MD_RADIO_BUTTON_UNCHECKED,
-                    GetSessionDisplayName(i).c_str());
+        ImGui::Text("%s %s", ICON_MD_RADIO_BUTTON_UNCHECKED, title.c_str());
       }
 
-      // ROM file
+      // Project or ROM file
       ImGui::TableNextColumn();
-      if (session->rom.is_loaded()) {
+      const std::string project_path = GetSessionProjectPath(i);
+      if (!project_path.empty()) {
+        ImGui::Text("%s", project_path.c_str());
+      } else if (session->rom.is_loaded()) {
         ImGui::Text("%s", session->filepath.c_str());
       } else {
         ImGui::TextDisabled(tr("(No ROM loaded)"));
@@ -769,6 +1006,62 @@ std::string SessionCoordinator::GetSessionDisplayName(size_t index) const {
 
 std::string SessionCoordinator::GetActiveSessionDisplayName() const {
   return GetSessionDisplayName(active_session_index_);
+}
+
+bool SessionCoordinator::IsProjectSession(size_t index) const {
+  if (!IsValidSessionIndex(index)) {
+    return false;
+  }
+  const auto& session = sessions_[index];
+  return session && session->project_context.has_value() &&
+         session->project_context->project_opened();
+}
+
+std::string SessionCoordinator::GetSessionProjectPath(size_t index) const {
+  if (!IsProjectSession(index)) {
+    return "";
+  }
+  return sessions_[index]->project_context->filepath;
+}
+
+std::string SessionCoordinator::GetSessionTitle(size_t index) const {
+  if (!IsValidSessionIndex(index)) {
+    return "Invalid Session";
+  }
+
+  const auto& session = sessions_[index];
+  if (!session->custom_name.empty()) {
+    return session->custom_name;
+  }
+
+  const std::string base_title = SessionBaseTitle(*session, index);
+  const bool has_loaded_backing =
+      session->rom.is_loaded() || IsProjectSession(index);
+  if (has_loaded_backing && GetActiveSessionCount() > 1) {
+    bool collision = false;
+    for (size_t j = 0; j < sessions_.size(); ++j) {
+      if (j == index || IsSessionClosed(j) || !sessions_[j] ||
+          !sessions_[j]->custom_name.empty()) {
+        continue;
+      }
+      if (SessionBaseTitle(*sessions_[j], j) == base_title) {
+        collision = true;
+        break;
+      }
+    }
+    if (collision) {
+      const std::string folder =
+          SessionLabelPath(*session).parent_path().filename().string();
+      if (!folder.empty()) {
+        return base_title + " / " + folder;
+      }
+    }
+  }
+  return base_title;
+}
+
+std::string SessionCoordinator::GetActiveSessionTitle() const {
+  return GetSessionTitle(active_session_index_);
 }
 
 void SessionCoordinator::RenameSession(size_t index,

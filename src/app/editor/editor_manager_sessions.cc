@@ -1,19 +1,33 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/system/session/pending_rom_model_changes.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <pwd.h>
+#include <unistd.h>
+#endif
+
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/layout/layout_coordinator.h"
@@ -39,6 +53,429 @@
 
 namespace yaze::editor {
 namespace {
+
+constexpr auto kViewPrefsSaveDebounce = std::chrono::milliseconds(500);
+
+struct EditorManagerIdentity {
+  const void* manager = nullptr;
+  const void* session_coordinator = nullptr;
+  const void* popup_manager = nullptr;
+  const void* right_drawer_manager = nullptr;
+  const void* window_host = nullptr;
+
+  bool operator==(const EditorManagerIdentity&) const = default;
+};
+
+struct PendingDungeonAutoFitCheck {
+  float initial_scale = 1.0f;
+  int frames_remaining = 2;
+};
+
+struct SessionViewPrefsState {
+  const OverworldEditor* applied_overworld = nullptr;
+  const DungeonEditorV2* applied_dungeon = nullptr;
+  const GraphicsEditor* applied_graphics = nullptr;
+  bool suppress_overworld_apply = false;
+  bool suppress_dungeon_apply = false;
+  std::set<const DungeonCanvasViewer*> seeded_dungeon_viewers;
+  std::map<const DungeonCanvasViewer*, PendingDungeonAutoFitCheck>
+      pending_autofit_check;
+  std::optional<float> observed_overworld_zoom;
+  std::optional<float> observed_dungeon_zoom;
+  std::optional<float> observed_pixel_editor_zoom;
+  std::optional<float> observed_scratch_list_width;
+};
+
+struct ViewPrefsRuntime {
+  EditorManagerIdentity identity;
+  std::filesystem::path resolved_path;
+  bool enabled = false;
+  bool loaded = false;
+  bool dirty = false;
+  std::chrono::steady_clock::time_point dirty_timestamp{};
+  ViewPreferences prefs;
+  std::map<size_t, SessionViewPrefsState> sessions;
+};
+
+std::map<const EditorManager*, ViewPrefsRuntime>& GetViewPrefsRuntimeMap() {
+  static auto* map = new std::map<const EditorManager*, ViewPrefsRuntime>();
+  return *map;
+}
+
+EditorManagerIdentity MakeIdentity(EditorManager* manager) {
+  return EditorManagerIdentity{
+      .manager = manager,
+      .session_coordinator = manager ? manager->session_coordinator() : nullptr,
+      .popup_manager = manager ? manager->popup_manager() : nullptr,
+      .right_drawer_manager =
+          manager ? manager->right_drawer_manager() : nullptr,
+      .window_host = manager ? manager->window_host() : nullptr,
+  };
+}
+
+bool ShouldSkipViewPrefsForTestRunner() {
+  if (const char* env = std::getenv("YAZE_VIEW_PREFS_PATH");
+      env != nullptr && *env != '\0') {
+    return false;
+  }
+  const char* docs_env = std::getenv("YAZE_USER_DOCUMENTS_DIR");
+  if (docs_env == nullptr || *docs_env == '\0') {
+    return false;
+  }
+#ifndef _WIN32
+  if (const struct passwd* pw = getpwuid(getuid());
+      pw != nullptr && pw->pw_dir != nullptr) {
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0' ||
+        std::filesystem::path(home).lexically_normal() ==
+            std::filesystem::path(pw->pw_dir).lexically_normal()) {
+      return true;
+    }
+  }
+  return false;
+#else
+  return true;
+#endif
+}
+
+ViewPrefsRuntime& EnsureViewPrefsLoaded(EditorManager* manager) {
+  auto& runtime_map = GetViewPrefsRuntimeMap();
+  auto& rt = runtime_map[manager];
+  const EditorManagerIdentity cur_id = MakeIdentity(manager);
+  if (rt.identity != cur_id) {
+    rt = ViewPrefsRuntime{};
+    rt.identity = cur_id;
+  }
+  if (ShouldSkipViewPrefsForTestRunner()) {
+    rt.enabled = false;
+    rt.loaded = true;
+    return rt;
+  }
+  const std::filesystem::path path = ViewPreferences::DefaultPath();
+  if (path.empty()) {
+    rt.enabled = false;
+    rt.loaded = true;
+    return rt;
+  }
+  if (!rt.loaded || rt.resolved_path != path) {
+    rt.resolved_path = path;
+    rt.enabled = true;
+    rt.loaded = true;
+    rt.dirty = false;
+    rt.prefs = ViewPreferences{};
+    if (ViewPreferences::Exists(path)) {
+      auto loaded = ViewPreferences::Load(path);
+      if (loaded.ok()) {
+        rt.prefs = *loaded;
+      } else {
+        LOG_WARN("EditorManager", "Ignoring invalid view prefs file %s: %s",
+                 path.string().c_str(),
+                 std::string(loaded.status().message()).c_str());
+      }
+    }
+  }
+  return rt;
+}
+
+void MarkViewPrefsDirty(ViewPrefsRuntime& rt) {
+  if (!rt.enabled) {
+    return;
+  }
+  rt.dirty = true;
+  rt.dirty_timestamp = std::chrono::steady_clock::now();
+}
+
+void SaveViewPrefsIfDirty(ViewPrefsRuntime& rt, bool force_flush) {
+  if (!rt.enabled || !rt.dirty || rt.resolved_path.empty()) {
+    return;
+  }
+  if (!force_flush) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - rt.dirty_timestamp < kViewPrefsSaveDebounce) {
+      return;
+    }
+  }
+  const absl::Status status = rt.prefs.Save(rt.resolved_path);
+  if (!status.ok()) {
+    LOG_WARN("EditorManager", "Failed to save view preferences %s: %s",
+             rt.resolved_path.string().c_str(),
+             std::string(status.message()).c_str());
+  }
+  rt.dirty = false;
+}
+
+void ApplyViewPrefsToOverworld(ViewPrefsRuntime& rt,
+                               SessionViewPrefsState& sstate,
+                               RomSession* session) {
+  if (!session) {
+    return;
+  }
+  const size_t ow_idx = EditorTypeIndex(EditorType::kOverworld);
+  if (ow_idx >= session->editor_assets_loaded.size() ||
+      !session->editor_assets_loaded[ow_idx]) {
+    return;
+  }
+  auto* ow = static_cast<OverworldEditor*>(
+      session->editors.GetExistingEditor(EditorType::kOverworld));
+  if (!ow || sstate.applied_overworld == ow) {
+    return;
+  }
+  sstate.applied_overworld = ow;
+  if (!sstate.suppress_overworld_apply && rt.prefs.overworld_zoom.has_value()) {
+    const float zoom =
+        ViewPreferences::ClampOverworldZoom(*rt.prefs.overworld_zoom);
+    ow->ow_map_canvas().set_global_scale(zoom);
+    if (ow->IsSplitView()) {
+      ow->split_pane_canvas(OverworldSplitPane::kLeft).set_global_scale(zoom);
+      ow->split_pane_canvas(OverworldSplitPane::kRight).set_global_scale(zoom);
+    }
+  }
+  const float current = ow->ActiveOverworldCanvas().global_scale();
+  if (std::isfinite(current) && current > 0.0f) {
+    sstate.observed_overworld_zoom =
+        ViewPreferences::ClampOverworldZoom(current);
+  }
+}
+
+void ApplyViewPrefsToDungeon(EditorManager& manager, ViewPrefsRuntime& rt,
+                             SessionViewPrefsState& sstate, RomSession* session,
+                             bool explicit_editor_load) {
+  if (!session || !session->rom.is_loaded()) {
+    return;
+  }
+  const size_t dungeon_idx = EditorTypeIndex(EditorType::kDungeon);
+  if (dungeon_idx >= session->editor_assets_loaded.size() ||
+      !session->editor_assets_loaded[dungeon_idx]) {
+    return;
+  }
+  auto* dungeon = static_cast<DungeonEditorV2*>(
+      session->editors.GetExistingEditor(EditorType::kDungeon));
+  if (!dungeon || !dungeon->IsRomLoaded()) {
+    return;
+  }
+  const bool is_active =
+      (manager.GetCurrentEditor() == dungeon) ||
+      (manager.window_manager().GetActiveCategory() == "Dungeon") ||
+      manager.window_manager().IsWindowOpen(session->session_id(),
+                                            "dungeon.workbench") ||
+      !dungeon->active_rooms().empty();
+  if (!explicit_editor_load && !is_active) {
+    return;
+  }
+
+  auto seed_viewer = [&](DungeonCanvasViewer* viewer) {
+    if (!viewer || sstate.seeded_dungeon_viewers.contains(viewer)) {
+      return;
+    }
+    sstate.seeded_dungeon_viewers.insert(viewer);
+    if (!sstate.suppress_dungeon_apply && rt.prefs.dungeon_zoom.has_value()) {
+      const float zoom =
+          ViewPreferences::ClampDungeonZoom(*rt.prefs.dungeon_zoom);
+      viewer->canvas().set_global_scale(zoom);
+      sstate.observed_dungeon_zoom =
+          ViewPreferences::ClampDungeonZoom(viewer->canvas().global_scale());
+    } else if (!sstate.suppress_dungeon_apply) {
+      sstate.pending_autofit_check[viewer] = {viewer->canvas().global_scale(),
+                                              2};
+    }
+  };
+
+  if (dungeon->IsWorkbenchWorkflowEnabled() &&
+      dungeon->current_room_id() >= 0) {
+    seed_viewer(dungeon->GetViewerForRoom(dungeon->current_room_id()));
+  }
+  for (int i = 0; i < dungeon->active_rooms().Size; ++i) {
+    seed_viewer(
+        dungeon->GetStandaloneViewerForRoom(dungeon->active_rooms()[i]));
+  }
+  sstate.applied_dungeon = dungeon;
+}
+
+void ApplyViewPrefsToGraphics(ViewPrefsRuntime& rt,
+                              SessionViewPrefsState& sstate,
+                              RomSession* session) {
+  if (!session) {
+    return;
+  }
+  const size_t gfx_idx = EditorTypeIndex(EditorType::kGraphics);
+  if (gfx_idx >= session->editor_initialized.size() ||
+      (!session->editor_initialized[gfx_idx] &&
+       !session->editor_assets_loaded[gfx_idx])) {
+    return;
+  }
+  auto* graphics = static_cast<GraphicsEditor*>(
+      session->editors.GetExistingEditor(EditorType::kGraphics));
+  if (!graphics || sstate.applied_graphics == graphics) {
+    return;
+  }
+  sstate.applied_graphics = graphics;
+  if (rt.prefs.pixel_editor_zoom.has_value()) {
+    graphics->SetPixelEditorZoom(
+        ViewPreferences::ClampPixelEditorZoom(*rt.prefs.pixel_editor_zoom));
+  }
+  if (rt.prefs.scratch_list_width.has_value()) {
+    graphics->SetScratchListWidth(
+        ViewPreferences::ClampScratchListWidth(*rt.prefs.scratch_list_width));
+  }
+  const float px_zoom = graphics->PixelEditorZoom();
+  if (std::isfinite(px_zoom) && px_zoom > 0.0f) {
+    sstate.observed_pixel_editor_zoom =
+        ViewPreferences::ClampPixelEditorZoom(px_zoom);
+  }
+  const float sw = graphics->ScratchListWidth();
+  if (std::isfinite(sw) && sw > 0.0f) {
+    sstate.observed_scratch_list_width =
+        ViewPreferences::ClampScratchListWidth(sw);
+  }
+}
+
+void ApplyViewPrefsToSession(EditorManager& manager, ViewPrefsRuntime& rt,
+                             RomSession* session) {
+  if (!rt.enabled || !session) {
+    return;
+  }
+  auto& sstate = rt.sessions[session->session_id()];
+  ApplyViewPrefsToOverworld(rt, sstate, session);
+  ApplyViewPrefsToDungeon(manager, rt, sstate, session,
+                          /*explicit_editor_load=*/false);
+  ApplyViewPrefsToGraphics(rt, sstate, session);
+}
+
+DungeonCanvasViewer* ResolveActiveObservableDungeonViewer(
+    const SessionViewPrefsState& sstate, DungeonEditorV2* dungeon) {
+  if (!dungeon || !dungeon->IsRomLoaded() ||
+      sstate.applied_dungeon != dungeon) {
+    return nullptr;
+  }
+  const int rid = dungeon->current_room_id();
+  if (dungeon->IsWorkbenchWorkflowEnabled()) {
+    return rid >= 0 ? dungeon->GetViewerForRoom(rid) : nullptr;
+  }
+  if (dungeon->active_rooms().empty()) {
+    return nullptr;
+  }
+  bool current_open = false;
+  for (int i = 0; i < dungeon->active_rooms().Size; ++i) {
+    if (dungeon->active_rooms()[i] == rid) {
+      current_open = true;
+      break;
+    }
+  }
+  const int target_rid = current_open ? rid : dungeon->active_rooms()[0];
+  return dungeon->GetViewerForRoom(target_rid);
+}
+
+void ObserveSessionViewPrefs(ViewPrefsRuntime& rt, RomSession* session,
+                             bool sync_baseline_only) {
+  if (!rt.enabled || !session) {
+    return;
+  }
+  auto& sstate = rt.sessions[session->session_id()];
+
+  const size_t ow_idx = EditorTypeIndex(EditorType::kOverworld);
+  if (ow_idx < session->editor_assets_loaded.size() &&
+      session->editor_assets_loaded[ow_idx]) {
+    if (auto* ow = static_cast<OverworldEditor*>(
+            session->editors.GetExistingEditor(EditorType::kOverworld))) {
+      const float current = ow->ActiveOverworldCanvas().global_scale();
+      if (std::isfinite(current) && current > 0.0f) {
+        const float clamped = ViewPreferences::ClampOverworldZoom(current);
+        if (sync_baseline_only || !sstate.observed_overworld_zoom.has_value()) {
+          sstate.observed_overworld_zoom = clamped;
+        } else if (std::abs(clamped - *sstate.observed_overworld_zoom) >
+                   1e-4f) {
+          sstate.observed_overworld_zoom = clamped;
+          rt.prefs.overworld_zoom = clamped;
+          MarkViewPrefsDirty(rt);
+        }
+      }
+    }
+  }
+
+  const size_t dungeon_idx = EditorTypeIndex(EditorType::kDungeon);
+  if (dungeon_idx < session->editor_assets_loaded.size() &&
+      session->editor_assets_loaded[dungeon_idx]) {
+    if (auto* dungeon = static_cast<DungeonEditorV2*>(
+            session->editors.GetExistingEditor(EditorType::kDungeon))) {
+      if (auto* viewer =
+              ResolveActiveObservableDungeonViewer(sstate, dungeon)) {
+        const float current = viewer->canvas().global_scale();
+        if (auto af_it = sstate.pending_autofit_check.find(viewer);
+            af_it != sstate.pending_autofit_check.end()) {
+          if (std::isfinite(current) && current > 0.0f) {
+            if (std::abs(current - af_it->second.initial_scale) > 1e-4f) {
+              sstate.observed_dungeon_zoom =
+                  ViewPreferences::ClampDungeonZoom(current);
+              sstate.pending_autofit_check.erase(af_it);
+            } else if (--af_it->second.frames_remaining <= 0) {
+              sstate.observed_dungeon_zoom =
+                  ViewPreferences::ClampDungeonZoom(current);
+              sstate.pending_autofit_check.erase(af_it);
+            }
+          }
+        } else if (std::isfinite(current) && current > 0.0f) {
+          const float clamped = ViewPreferences::ClampDungeonZoom(current);
+          if (sync_baseline_only || !sstate.observed_dungeon_zoom.has_value()) {
+            sstate.observed_dungeon_zoom = clamped;
+          } else if (std::abs(clamped - *sstate.observed_dungeon_zoom) >
+                     1e-4f) {
+            sstate.observed_dungeon_zoom = clamped;
+            rt.prefs.dungeon_zoom = clamped;
+            MarkViewPrefsDirty(rt);
+          }
+        }
+      }
+    }
+  }
+
+  const size_t gfx_idx = EditorTypeIndex(EditorType::kGraphics);
+  if (gfx_idx < session->editor_initialized.size() &&
+      (session->editor_initialized[gfx_idx] ||
+       session->editor_assets_loaded[gfx_idx])) {
+    if (auto* graphics = static_cast<GraphicsEditor*>(
+            session->editors.GetExistingEditor(EditorType::kGraphics))) {
+      const float px_zoom = graphics->PixelEditorZoom();
+      if (std::isfinite(px_zoom) && px_zoom > 0.0f) {
+        const float clamped = ViewPreferences::ClampPixelEditorZoom(px_zoom);
+        if (sync_baseline_only ||
+            !sstate.observed_pixel_editor_zoom.has_value()) {
+          sstate.observed_pixel_editor_zoom = clamped;
+        } else if (std::abs(clamped - *sstate.observed_pixel_editor_zoom) >
+                   1e-4f) {
+          sstate.observed_pixel_editor_zoom = clamped;
+          rt.prefs.pixel_editor_zoom = clamped;
+          MarkViewPrefsDirty(rt);
+        }
+      }
+      const float sw = graphics->ScratchListWidth();
+      if (std::isfinite(sw) && sw > 0.0f) {
+        const float clamped = ViewPreferences::ClampScratchListWidth(sw);
+        if (sync_baseline_only ||
+            !sstate.observed_scratch_list_width.has_value()) {
+          sstate.observed_scratch_list_width = clamped;
+        } else if (std::abs(clamped - *sstate.observed_scratch_list_width) >
+                   1e-4f) {
+          sstate.observed_scratch_list_width = clamped;
+          rt.prefs.scratch_list_width = clamped;
+          MarkViewPrefsDirty(rt);
+        }
+      }
+    }
+  }
+}
+
+void FlushActiveViewPrefs(EditorManager& manager) {
+  auto& rt = EnsureViewPrefsLoaded(&manager);
+  if (!rt.enabled) {
+    return;
+  }
+  if (auto* coords = manager.session_coordinator()) {
+    if (auto* session = coords->GetActiveRomSession()) {
+      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/false);
+    }
+  }
+  SaveViewPrefsIfDirty(rt, /*force_flush=*/true);
+}
 
 zelda3::CustomObjectManager::State BuildCustomObjectRuntimeState(
     const project::YazeProject& project) {
@@ -499,6 +936,12 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
   // before the next save-policy check (including transient activation).
   RestoreCurrentRomIdentity();
 
+  if (!transient && session != nullptr) {
+    auto& rt = EnsureViewPrefsLoaded(this);
+    ApplyViewPrefsToSession(*this, rt, session);
+    ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+  }
+
   LOG_DEBUG("EditorManager", "Session switched to %zu via EventBus", new_index);
 }
 
@@ -522,6 +965,10 @@ void EditorManager::HandleSessionCreated(size_t index, RomSession* session) {
   }
 
   const size_t session_id = session ? session->session_id() : index;
+  if (session != nullptr) {
+    auto& rt = EnsureViewPrefsLoaded(this);
+    rt.sessions.erase(session->session_id());
+  }
   window_manager_.RegisterRegistryWindowContentsForSession(session_id);
   window_manager_.RestorePinnedState(user_settings_.prefs().pinned_panels);
   if (session_coordinator_ &&
@@ -535,6 +982,7 @@ void EditorManager::HandleSessionCreated(size_t index, RomSession* session) {
 }
 
 void EditorManager::HandleSessionClosed(size_t index) {
+  FlushActiveViewPrefs(*this);
   CancelPendingRomSave(/*hide_popups=*/true);
 
   // SessionClosedEvent is emitted before the owning RomSession is erased and
@@ -553,6 +1001,12 @@ void EditorManager::HandleSessionClosed(size_t index) {
       CloseRomLoadOptions("its ROM was closed");
     }
     if (closing_session != nullptr) {
+      pending_dungeon_viewport_restores_.erase(closing_session->session_id());
+      pending_overworld_viewport_restores_.erase(closing_session->session_id());
+      if (auto rt_it = GetViewPrefsRuntimeMap().find(this);
+          rt_it != GetViewPrefsRuntimeMap().end()) {
+        rt_it->second.sessions.erase(closing_session->session_id());
+      }
       zelda3::CustomObjectManager::Get().RemoveRuntimeContext(
           closing_session->session_id());
     }
@@ -650,6 +1104,24 @@ void EditorManager::SwitchToSession(size_t index) {
   }
 
   session_coordinator_->SwitchToSession(index);
+}
+
+void EditorManager::RequestOpenProject() {
+  auto status = OpenProject();
+  if (!status.ok()) {
+    toast_manager_.Show(
+        absl::StrFormat("Failed to open project: %s", status.message()),
+        ToastType::kError);
+  }
+}
+
+void EditorManager::RequestOpenRomOrProject(const std::string& filepath) {
+  auto status = OpenRomOrProject(filepath);
+  if (!status.ok()) {
+    toast_manager_.Show(
+        absl::StrFormat("Failed to open project: %s", status.message()),
+        ToastType::kError);
+  }
 }
 
 void EditorManager::ConfigureSession(RomSession* session) {
@@ -926,6 +1398,8 @@ void EditorManager::Quit() {
     return;
   }
 
+  FlushActiveViewPrefs(*this);
+  GetViewPrefsRuntimeMap().erase(this);
   quit_ = true;
 }
 
@@ -1629,5 +2103,610 @@ bool EditorManager::HasDuplicateSession(const std::string& filepath) {
   return session_coordinator_ &&
          session_coordinator_->HasDuplicateSession(filepath);
 }
+
+namespace {
+
+bool ShouldSkipSessionRestoreForTestRunner(
+    const std::filesystem::path& override_path) {
+  if (!override_path.empty()) {
+    return false;
+  }
+  if (const char* env = std::getenv("YAZE_SESSION_RESTORE_PATH");
+      env != nullptr && *env != '\0') {
+    return false;
+  }
+  const char* docs_env = std::getenv("YAZE_USER_DOCUMENTS_DIR");
+  if (docs_env == nullptr || *docs_env == '\0') {
+    return false;
+  }
+#ifndef _WIN32
+  if (const struct passwd* pw = getpwuid(getuid());
+      pw != nullptr && pw->pw_dir != nullptr) {
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0' ||
+        std::filesystem::path(home).lexically_normal() ==
+            std::filesystem::path(pw->pw_dir).lexically_normal()) {
+      return true;
+    }
+  }
+  return false;
+#else
+  return true;
+#endif
+}
+
+bool TargetsMatchSession(const std::string& lhs, const std::string& rhs) {
+  if (lhs.empty() || rhs.empty()) {
+    return false;
+  }
+  if (SessionCoordinator::PathsReferToSameBackingFile(lhs, rhs)) {
+    return true;
+  }
+  const std::string lhs_proj =
+      project::ProjectFileForPath(lhs).lexically_normal().string();
+  const std::string rhs_proj =
+      project::ProjectFileForPath(rhs).lexically_normal().string();
+  return SessionCoordinator::PathsReferToSameBackingFile(lhs_proj, rhs_proj);
+}
+
+bool SessionMatchesTargetList(
+    const std::string& target,
+    const std::vector<SessionRestoreState::SessionEntry>& entries) {
+  for (const auto& entry : entries) {
+    if (TargetsMatchSession(target, entry.project_path) ||
+        TargetsMatchSession(target, entry.rom_path)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool WasSessionRestoreOverriddenByCliFlags(
+    const std::string& rom_file, const std::string& startup_editor,
+    const std::vector<std::string>& open_panels, int jump_to_room,
+    const std::vector<int>& jump_to_rooms, int jump_to_map, bool headless,
+    bool service_mode, const SessionRestoreState& state) {
+  if (headless || service_mode) {
+    return true;
+  }
+  if (!open_panels.empty() || !jump_to_rooms.empty() || jump_to_map >= 0) {
+    return true;
+  }
+  if (jump_to_room >= 0) {
+    if (state.relaunch_room < 0 || jump_to_room != state.relaunch_room) {
+      return true;
+    }
+  }
+  if (!startup_editor.empty()) {
+    const std::string lower_cli = absl::AsciiStrToLower(startup_editor);
+    const std::string lower_saved =
+        absl::AsciiStrToLower(state.active_editor_type);
+    const std::optional<EditorType> cli_type =
+        ParseEditorTypeFromString(startup_editor);
+    const std::optional<EditorType> saved_type =
+        ParseEditorTypeFromString(state.active_editor_type);
+    const bool same_resolved_type =
+        cli_type.has_value() && saved_type.has_value() &&
+        *cli_type != EditorType::kUnknown && *cli_type == *saved_type;
+    const bool matches_saved =
+        same_resolved_type ||
+        (!lower_saved.empty() && lower_cli == lower_saved);
+    const bool is_relaunch_dungeon =
+        (lower_cli == "dungeon" || cli_type == EditorType::kDungeon) &&
+        (state.relaunch_room >= 0 ||
+         (!state.relaunch_project_path.empty() &&
+          TargetsMatchSession(rom_file, state.relaunch_project_path)));
+    if (!matches_saved && !is_relaunch_dungeon) {
+      return true;
+    }
+  }
+  if (!rom_file.empty() &&
+      !TargetsMatchSession(rom_file, state.relaunch_project_path) &&
+      !SessionMatchesTargetList(rom_file, state.sessions)) {
+    if (!state.relaunch_project_path.empty()) {
+      return true;
+    }
+    const std::string global_last = project::ReadGlobalLastProjectPath();
+    if (global_last.empty() || !TargetsMatchSession(rom_file, global_last)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+std::filesystem::path EditorManager::ResolveSessionRestorePath() const {
+  if (!session_restore_path_override_.empty()) {
+    return session_restore_path_override_;
+  }
+  return SessionRestoreState::DefaultPath();
+}
+
+SessionRestoreState EditorManager::CaptureSessionRestoreState() {
+  FlushActiveViewPrefs(*this);
+
+  SessionRestoreState state;
+  state.auto_reload_clean_on_external_change =
+      auto_reload_clean_on_external_change_;
+  state.has_auto_reload_clean_on_external_change = true;
+
+  CaptureActiveProjectContext();
+
+  if (session_coordinator_) {
+    const size_t total = session_coordinator_->GetTotalSessionCount();
+    const size_t active_idx = GetCurrentSessionIndex();
+    for (size_t i = 0; i < total; ++i) {
+      auto* session =
+          static_cast<RomSession*>(session_coordinator_->GetSession(i));
+      if (!session) {
+        continue;
+      }
+      const auto* project =
+          IsCurrentProjectContextOwnedBySession(session->session_id())
+              ? &current_project_
+              : (session->project_context.has_value()
+                     ? &*session->project_context
+                     : nullptr);
+      SessionRestoreState::SessionEntry entry;
+      if (project != nullptr && project->project_opened() &&
+          !project->filepath.empty()) {
+        std::error_code ec;
+        const std::string target =
+            project::CanonicalProjectOpenTarget(project->filepath);
+        const auto abs = std::filesystem::absolute(target, ec);
+        entry.project_path = ec ? target : abs.lexically_normal().string();
+      }
+      if (session->rom.is_loaded() && !session->rom.filename().empty()) {
+        std::error_code ec;
+        const auto abs = std::filesystem::absolute(session->rom.filename(), ec);
+        entry.rom_path =
+            ec ? session->rom.filename() : abs.lexically_normal().string();
+      }
+      if (entry.project_path.empty() && entry.rom_path.empty()) {
+        continue;
+      }
+      if (i == active_idx) {
+        state.active_session_index = state.sessions.size();
+      }
+      state.sessions.push_back(std::move(entry));
+    }
+  }
+
+  if (state.active_session_index >= state.sessions.size()) {
+    state.active_session_index = 0;
+  }
+
+  if (current_editor_ != nullptr &&
+      current_editor_->type() != EditorType::kUnknown) {
+    state.active_editor_type =
+        EditorRegistry::GetEditorName(current_editor_->type());
+  } else {
+    const std::string active_cat = window_manager_.GetActiveCategory();
+    if (!active_cat.empty() &&
+        active_cat != WorkspaceWindowManager::kDashboardCategory) {
+      const EditorType cat_type =
+          EditorRegistry::GetEditorTypeFromCategory(active_cat);
+      if (cat_type != EditorType::kUnknown) {
+        state.active_editor_type = EditorRegistry::GetEditorName(cat_type);
+      }
+    }
+  }
+
+  const auto* active_session = session_coordinator_
+                                   ? session_coordinator_->GetActiveRomSession()
+                                   : nullptr;
+  if (auto* editors = GetCurrentEditorSet();
+      editors != nullptr && active_session != nullptr) {
+    const size_t dungeon_idx = EditorTypeIndex(EditorType::kDungeon);
+    if (dungeon_idx < active_session->editor_assets_loaded.size() &&
+        active_session->editor_assets_loaded[dungeon_idx]) {
+      if (auto* dungeon = static_cast<DungeonEditorV2*>(
+              editors->GetExistingEditor(EditorType::kDungeon))) {
+        const auto snap = dungeon->CaptureRoomViewportSnapshot();
+        state.dungeon_viewport.rooms = snap.rooms;
+        state.dungeon_viewport.primary_room = snap.primary_room;
+        state.dungeon_viewport.was_workbench = snap.was_workbench;
+        state.dungeon_viewport.has_focused_standalone =
+            snap.has_focused_standalone;
+        state.dungeon_viewport.zoom_scales = snap.zoom_scales;
+        state.dungeon_viewport.has_snapshot = true;
+      }
+    }
+    const size_t ow_idx = EditorTypeIndex(EditorType::kOverworld);
+    if (ow_idx < active_session->editor_assets_loaded.size() &&
+        active_session->editor_assets_loaded[ow_idx]) {
+      if (auto* overworld = static_cast<OverworldEditor*>(
+              editors->GetExistingEditor(EditorType::kOverworld))) {
+        const auto snap = overworld->CaptureViewportSnapshot();
+        state.overworld_viewport.current_map = snap.current_map;
+        state.overworld_viewport.current_world = snap.current_world;
+        state.overworld_viewport.map_pinned = snap.map_pinned;
+        state.overworld_viewport.scrolling_x = snap.scrolling.x;
+        state.overworld_viewport.scrolling_y = snap.scrolling.y;
+        state.overworld_viewport.global_scale = snap.global_scale;
+        state.overworld_viewport.has_snapshot = true;
+      }
+    }
+  }
+
+  return state;
+}
+
+void EditorManager::ApplyDungeonViewportSnapshot(
+    const SessionRestoreState::DungeonViewport& snapshot) {
+  if (!snapshot.has_snapshot) {
+    return;
+  }
+  auto* editors = GetCurrentEditorSet();
+  auto* dungeon =
+      editors
+          ? static_cast<DungeonEditorV2*>(
+                editors->GetExistingEditor(EditorType::kDungeon))
+          : nullptr;
+  if (!dungeon) {
+    return;
+  }
+  DungeonEditorV2::RoomViewportZoomSnapshot native_snap;
+  native_snap.rooms = snapshot.rooms;
+  native_snap.primary_room = snapshot.primary_room;
+  native_snap.was_workbench = snapshot.was_workbench;
+  native_snap.has_focused_standalone = snapshot.has_focused_standalone;
+  native_snap.zoom_scales = snapshot.zoom_scales;
+  dungeon->RestoreRoomViewportSnapshot(native_snap);
+  if (snapshot.was_workbench && snapshot.primary_room >= 0) {
+    dungeon->SetWorkbenchWorkflowMode(true, /*show_toast=*/false);
+    dungeon->SelectWorkspaceRoom(snapshot.primary_room);
+  } else if (!snapshot.was_workbench && snapshot.rooms.empty() &&
+             snapshot.primary_room >= 0) {
+    dungeon->SelectWorkspaceRoom(snapshot.primary_room);
+  }
+}
+
+void EditorManager::ApplyOverworldViewportSnapshot(
+    const SessionRestoreState::OverworldViewport& snapshot) {
+  if (!snapshot.has_snapshot) {
+    return;
+  }
+  auto* editors = GetCurrentEditorSet();
+  auto* overworld =
+      editors
+          ? static_cast<OverworldEditor*>(
+                editors->GetExistingEditor(EditorType::kOverworld))
+          : nullptr;
+  if (!overworld) {
+    return;
+  }
+  OverworldEditor::ViewportSnapshot native_snap;
+  native_snap.current_map = snapshot.current_map;
+  native_snap.current_world = snapshot.current_world;
+  native_snap.map_pinned = snapshot.map_pinned;
+  native_snap.scrolling = ImVec2(snapshot.scrolling_x, snapshot.scrolling_y);
+  native_snap.global_scale = snapshot.global_scale;
+  overworld->RestoreViewportSnapshot(native_snap);
+}
+
+void EditorManager::ApplyPendingSessionRestoreViewport(RomSession* session,
+                                                       EditorType type) {
+  if (!session) {
+    return;
+  }
+  const size_t sid = session->session_id();
+  auto& rt = EnsureViewPrefsLoaded(this);
+  if (type == EditorType::kDungeon) {
+    auto it = pending_dungeon_viewport_restores_.find(sid);
+    if (it != pending_dungeon_viewport_restores_.end()) {
+      const auto snapshot = std::move(it->second);
+      pending_dungeon_viewport_restores_.erase(it);
+      if (GetCurrentSessionId() == sid) {
+        ApplyDungeonViewportSnapshot(snapshot);
+        if (!snapshot.zoom_scales.empty()) {
+          rt.sessions[sid].suppress_dungeon_apply = true;
+        }
+      }
+    }
+    if (rt.enabled) {
+      ApplyViewPrefsToDungeon(*this, rt, rt.sessions[sid], session,
+                              /*explicit_editor_load=*/true);
+      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+    }
+  } else if (type == EditorType::kOverworld) {
+    auto it = pending_overworld_viewport_restores_.find(sid);
+    if (it != pending_overworld_viewport_restores_.end()) {
+      const auto snapshot = std::move(it->second);
+      pending_overworld_viewport_restores_.erase(it);
+      if (GetCurrentSessionId() == sid) {
+        ApplyOverworldViewportSnapshot(snapshot);
+        if (snapshot.has_snapshot) {
+          rt.sessions[sid].suppress_overworld_apply = true;
+        }
+      }
+    }
+    if (rt.enabled) {
+      ApplyViewPrefsToOverworld(rt, rt.sessions[sid], session);
+      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+    }
+  } else if (type == EditorType::kGraphics) {
+    if (rt.enabled) {
+      ApplyViewPrefsToGraphics(rt, rt.sessions[sid], session);
+      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+    }
+  }
+}
+
+void EditorManager::RestoreSessionStateOnStartup(
+    const StartupRestoreContext& context) {
+  auto& rt = EnsureViewPrefsLoaded(this);
+  absl::Cleanup apply_view_prefs_on_return = [this, &context, &rt]() {
+    if (!rt.enabled || context.headless || context.service_mode) {
+      return;
+    }
+    if (session_coordinator_) {
+      if (auto* session = session_coordinator_->GetActiveRomSession()) {
+        ApplyViewPrefsToSession(*this, rt, session);
+        ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
+      }
+    }
+  };
+
+  if (ShouldSkipSessionRestoreForTestRunner(session_restore_path_override_)) {
+    return;
+  }
+  const std::filesystem::path restore_path = ResolveSessionRestorePath();
+  if (!SessionRestoreState::Exists(restore_path)) {
+    return;
+  }
+  auto state_or = SessionRestoreState::Load(restore_path);
+  if (!state_or.ok()) {
+    LOG_WARN("EditorManager",
+             "Ignoring malformed session restore file %s: %s",
+             restore_path.string().c_str(),
+             std::string(state_or.status().message()).c_str());
+    (void)SessionRestoreState::Delete(restore_path);
+    return;
+  }
+  const SessionRestoreState state = std::move(*state_or);
+  if (WasSessionRestoreOverriddenByCliFlags(
+          context.rom_file, context.startup_editor, context.open_panels,
+          context.jump_to_room, context.jump_to_rooms, context.jump_to_map,
+          context.headless, context.service_mode, state)) {
+    LOG_INFO("EditorManager",
+             "Skipping session restore from %s due to CLI flags",
+             restore_path.string().c_str());
+    return;
+  }
+
+  // Delete the one-shot restore file once committed so any failure during
+  // session open cannot loop on subsequent launches.
+  absl::Cleanup delete_restore_file = [&restore_path]() {
+    if (const auto del = SessionRestoreState::Delete(restore_path); !del.ok()) {
+      LOG_WARN("EditorManager", "Failed to delete session restore file %s: %s",
+               restore_path.string().c_str(),
+               std::string(del.message()).c_str());
+    }
+  };
+
+  auto find_matching_session_id =
+      [this](const SessionRestoreState::SessionEntry& entry)
+      -> std::optional<size_t> {
+    if (!session_coordinator_) {
+      return std::nullopt;
+    }
+    const size_t total = session_coordinator_->GetTotalSessionCount();
+    for (size_t i = 0; i < total; ++i) {
+      auto* session =
+          static_cast<RomSession*>(session_coordinator_->GetSession(i));
+      if (!session || !session->rom.is_loaded()) {
+        continue;
+      }
+      const auto* project =
+          IsCurrentProjectContextOwnedBySession(session->session_id())
+              ? &current_project_
+              : (session->project_context.has_value()
+                     ? &*session->project_context
+                     : nullptr);
+      const bool proj_match =
+          project != nullptr && project->project_opened() &&
+          TargetsMatchSession(entry.project_path, project->filepath);
+      const bool rom_match =
+          TargetsMatchSession(entry.rom_path, session->rom.filename()) ||
+          TargetsMatchSession(entry.rom_path, session->filepath);
+      if (proj_match || rom_match) {
+        return session->session_id();
+      }
+    }
+    return std::nullopt;
+  };
+
+  std::optional<size_t> auto_opened_initial_session_id;
+  if (session_coordinator_ &&
+      session_coordinator_->GetTotalSessionCount() == 1 &&
+      state.relaunch_project_path.empty() && !state.sessions.empty() &&
+      !context.rom_file.empty() &&
+      !SessionMatchesTargetList(context.rom_file, state.sessions) &&
+      !SessionHasPendingUnsavedWork(0)) {
+    auto_opened_initial_session_id = session_coordinator_->GetSessionId(0);
+  }
+
+  std::vector<std::optional<size_t>> restored_session_ids(
+      state.sessions.size());
+  bool any_restored = false;
+  for (size_t i = 0; i < state.sessions.size(); ++i) {
+    const auto& entry = state.sessions[i];
+    if (auto existing_id = find_matching_session_id(entry);
+        existing_id.has_value()) {
+      restored_session_ids[i] = *existing_id;
+      any_restored = true;
+      continue;
+    }
+    std::string open_target =
+        !entry.project_path.empty() ? entry.project_path : entry.rom_path;
+    if (open_target.empty()) {
+      continue;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(open_target, ec) || ec) {
+      LOG_WARN("EditorManager", "Session restore target no longer exists: %s",
+               open_target.c_str());
+      continue;
+    }
+    const absl::Status open_status = OpenRomOrProjectInternal(
+        open_target, /*allow_dialogs=*/false, LoadOptionsPrompt::kNoPrompt);
+    if (!open_status.ok()) {
+      LOG_WARN("EditorManager", "Failed to restore session '%s': %s",
+               open_target.c_str(), std::string(open_status.message()).c_str());
+      continue;
+    }
+    if (has_pending_project_open_attention()) {
+      pending_project_open_attention_.reset();
+      staged_project_open_attention_.reset();
+      continue;
+    }
+    if (auto matched_id = find_matching_session_id(entry);
+        matched_id.has_value()) {
+      restored_session_ids[i] = *matched_id;
+      any_restored = true;
+    } else if (session_coordinator_ &&
+               session_coordinator_->GetActiveRomSession() != nullptr) {
+      restored_session_ids[i] = GetCurrentSessionId();
+      any_restored = true;
+    }
+  }
+
+  if (any_restored && auto_opened_initial_session_id.has_value() &&
+      session_coordinator_ &&
+      session_coordinator_->GetTotalSessionCount() > 1) {
+    if (const auto idx =
+            ResolveSessionIndexById(*auto_opened_initial_session_id);
+        idx.has_value() && !SessionHasPendingUnsavedWork(*idx)) {
+      session_coordinator_->RemoveSession(*idx);
+    }
+  }
+
+  std::optional<size_t> target_session_id;
+  if (state.active_session_index < restored_session_ids.size() &&
+      restored_session_ids[state.active_session_index].has_value()) {
+    target_session_id = restored_session_ids[state.active_session_index];
+  } else {
+    for (const auto& sid : restored_session_ids) {
+      if (sid.has_value()) {
+        target_session_id = sid;
+        break;
+      }
+    }
+  }
+  if (target_session_id.has_value() && session_coordinator_) {
+    if (const auto target_idx = ResolveSessionIndexById(*target_session_id);
+        target_idx.has_value() &&
+        *target_idx != session_coordinator_->GetActiveSessionIndex()) {
+      session_coordinator_->SwitchToSession(*target_idx);
+    }
+  }
+
+  if (state.has_auto_reload_clean_on_external_change) {
+    SetAutoReloadCleanOnExternalChange(
+        state.auto_reload_clean_on_external_change);
+  }
+
+  std::optional<EditorType> restored_editor;
+  if (!state.active_editor_type.empty()) {
+    restored_editor = ParseEditorTypeFromString(state.active_editor_type);
+  }
+  if (restored_editor.has_value() &&
+      *restored_editor != EditorType::kUnknown) {
+    startup_editor_hint_ = state.active_editor_type;
+    if (ui_coordinator_) {
+      ui_coordinator_->SetWelcomeScreenVisible(false);
+      ui_coordinator_->SetEditorSelectionVisible(false);
+      ui_coordinator_->SetStartupSurface(StartupSurface::kEditor);
+    }
+    SwitchToEditor(*restored_editor, /*force_visible=*/true,
+                   /*from_dialog=*/true);
+  }
+
+  const size_t active_sid = GetCurrentSessionId();
+  if (state.overworld_viewport.has_snapshot) {
+    rt.sessions[active_sid].suppress_overworld_apply = true;
+  }
+  if (state.dungeon_viewport.has_snapshot &&
+      !state.dungeon_viewport.zoom_scales.empty()) {
+    rt.sessions[active_sid].suppress_dungeon_apply = true;
+  }
+  const bool frame_deferred =
+      ImGui::GetCurrentContext() != nullptr &&
+      !ImGui::GetCurrentContext()->WithinFrameScope;
+
+  if (state.dungeon_viewport.has_snapshot) {
+    if (state.dungeon_viewport.primary_room >= 0 &&
+        current_project_.project_opened() &&
+        IsCurrentProjectContextOwnedBySession(active_sid)) {
+      startup_room_target_ = StartupRoomTarget{
+          {active_sid, current_project_.filepath},
+          state.dungeon_viewport.primary_room};
+    }
+    if (!state.dungeon_viewport.was_workbench &&
+        !state.dungeon_viewport.rooms.empty() &&
+        current_project_.project_opened()) {
+      project_views_.try_emplace({active_sid, current_project_.filepath});
+    }
+    if (restored_editor == EditorType::kDungeon ||
+        asset_load_mode_ != AssetLoadMode::kLazy) {
+      if (EnsureEditorAssetsLoaded(EditorType::kDungeon).ok()) {
+        ApplyDungeonViewportSnapshot(state.dungeon_viewport);
+        if (frame_deferred) {
+          QueueDeferredAction(
+              [this, active_sid, dv = state.dungeon_viewport]() {
+                if (GetCurrentSessionId() == active_sid) {
+                  ApplyDungeonViewportSnapshot(dv);
+                }
+              });
+        }
+      }
+    } else {
+      pending_dungeon_viewport_restores_[active_sid] = state.dungeon_viewport;
+    }
+  }
+
+  if (state.overworld_viewport.has_snapshot) {
+    if (restored_editor == EditorType::kOverworld ||
+        asset_load_mode_ != AssetLoadMode::kLazy) {
+      if (EnsureEditorAssetsLoaded(EditorType::kOverworld).ok()) {
+        ApplyOverworldViewportSnapshot(state.overworld_viewport);
+        if (frame_deferred) {
+          QueueDeferredAction(
+              [this, active_sid, ow = state.overworld_viewport]() {
+                if (GetCurrentSessionId() == active_sid) {
+                  ApplyOverworldViewportSnapshot(ow);
+                }
+              });
+        }
+      }
+    } else {
+      pending_overworld_viewport_restores_[active_sid] =
+          state.overworld_viewport;
+    }
+  }
+}
+
+namespace detail {
+
+void SyncViewPreferencesForFrame(EditorManager* manager) {
+  if (!manager) {
+    return;
+  }
+  auto& rt = EnsureViewPrefsLoaded(manager);
+  if (!rt.enabled) {
+    return;
+  }
+  if (auto* coords = manager->session_coordinator()) {
+    if (auto* session = coords->GetActiveRomSession()) {
+      ApplyViewPrefsToSession(*manager, rt, session);
+      ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/false);
+    }
+  }
+  SaveViewPrefsIfDirty(rt, /*force_flush=*/false);
+}
+
+}  // namespace detail
 
 }  // namespace yaze::editor

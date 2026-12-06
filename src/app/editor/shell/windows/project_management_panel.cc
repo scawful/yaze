@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <sstream>
 
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/session/project_build_workflow.h"
@@ -105,6 +108,34 @@ std::string BuildCapabilitySignature(const project::YazeProject* project,
   return sig;
 }
 
+std::string FormatStagedBuildBadge(const core::LocalUpdateStatus& status) {
+  std::string badge;
+  if (!status.version.empty()) {
+    badge = "v" + status.version;
+  }
+  if (status.build_number > 0) {
+    if (!badge.empty()) {
+      badge += " ";
+    }
+    absl::StrAppendFormat(&badge, "(build #%d)", status.build_number);
+  }
+  if (!status.staged_label.empty()) {
+    const std::string short_label = status.staged_label.size() > 12 &&
+                                            status.staged_label.find('-') ==
+                                                std::string::npos
+                                        ? status.staged_label.substr(0, 9)
+                                        : status.staged_label;
+    if (!badge.empty()) {
+      badge += " · ";
+    }
+    badge += short_label;
+  }
+  if (badge.empty()) {
+    badge = status.channel.empty() ? "staged build" : status.channel;
+  }
+  return badge;
+}
+
 void SameLineIfFits(const char* next_text) {
   const float needed = ImGui::CalcTextSize(next_text).x;
   ImGui::SameLine();
@@ -197,11 +228,15 @@ absl::Status ProjectManagementPanel::SaveProjectEdits() {
 
 void ProjectManagementPanel::Draw() {
   if (!project_) {
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled(tr("No project loaded"));
     ImGui::Spacing();
     ImGui::TextWrapped(
         tr("Open a .yaze project file or create a new project to access "
            "project management features."));
+    ImGui::PopTextWrapPos();
+    ImGui::Separator();
+    DrawSoftwareUpdateSection();
     return;
   }
 
@@ -216,6 +251,8 @@ void ProjectManagementPanel::Draw() {
   DrawRomManagement();
   ImGui::Separator();
   DrawVersionControl();
+  ImGui::Separator();
+  DrawSoftwareUpdateSection();
 }
 
 void ProjectManagementPanel::DrawProjectOverview() {
@@ -700,6 +737,20 @@ void ProjectManagementPanel::DrawRomManagement() {
     ImGui::SetTooltip(tr("Reload ROM from disk"));
   }
 
+  if (auto_reload_getter_ && auto_reload_setter_) {
+    ImGui::Spacing();
+    bool auto_reload = auto_reload_getter_();
+    if (ImGui::Checkbox(tr("Auto-reload when clean"), &auto_reload)) {
+      auto_reload_setter_(auto_reload);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          tr("Automatically reload the ROM from disk when updated externally "
+             "and no unsaved edits exist. Unsaved edits always trigger a "
+             "conflict banner instead."));
+    }
+  }
+
   ImGui::Spacing();
 }
 
@@ -1020,6 +1071,516 @@ void ProjectManagementPanel::DrawQuickActions() {
       tr("Env: $YAZE_PROJECT_OUTPUT, $YAZE_PROJECT_ROM, $YAZE_PROJECT_DIR, "
          "$YAZE_PROJECT_CODE_FOLDER, $YAZE_Z3ED_BIN"));
   ImGui::PopTextWrapPos();
+}
+
+bool ProjectManagementPanel::HasUnsavedEdits() const {
+  if (project_dirty_) {
+    return true;
+  }
+  if (rom_ != nullptr && rom_->dirty()) {
+    return true;
+  }
+  if (has_unsaved_edits_callback_ && has_unsaved_edits_callback_()) {
+    return true;
+  }
+  return false;
+}
+
+bool ProjectManagementPanel::CanSaveBeforeUpdate() const {
+  return static_cast<bool>(update_save_before_relaunch_callback_) ||
+         static_cast<bool>(save_project_callback_);
+}
+
+void ProjectManagementPanel::RefreshUpdateStatus(bool show_toast) {
+  const std::filesystem::path target_dir =
+      update_channel_dir_override_.empty()
+          ? core::ResolveActiveLocalUpdateChannelDir()
+          : update_channel_dir_override_;
+  update_status_ =
+      core::CheckLocalUpdateChannel(target_dir, running_sha256_override_);
+  update_status_checked_ = true;
+
+  if (!show_toast) {
+    return;
+  }
+
+  if (!update_status_->ok()) {
+    update_action_is_error_ = true;
+    update_action_message_ = std::string(update_status_->status().message());
+    if (toast_manager_) {
+      toast_manager_->Show(
+          absl::StrFormat("Update check: %s", update_action_message_),
+          ToastType::kWarning);
+    }
+    return;
+  }
+
+  const auto& status = **update_status_;
+  update_action_is_error_ = false;
+  if (status.update_available) {
+    update_action_message_ = absl::StrFormat("Update available: %s",
+                                             FormatStagedBuildBadge(status));
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kInfo);
+    }
+  } else {
+    update_action_message_ = absl::StrFormat("Yaze is up to date (%s)",
+                                             FormatStagedBuildBadge(status));
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kSuccess);
+    }
+  }
+}
+
+void ProjectManagementPanel::RequestInstallAndRelaunch() {
+  RefreshUpdateStatus(/*show_toast=*/false);
+  if (!update_status_.has_value() || !update_status_->ok()) {
+    update_action_is_error_ = true;
+    update_action_message_ =
+        update_status_.has_value()
+            ? std::string(update_status_->status().message())
+            : std::string("Update status unavailable");
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+    return;
+  }
+  if (!(*update_status_)->update_available) {
+    update_action_is_error_ = false;
+    update_action_message_ = "Yaze is already on the latest staged build.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kInfo);
+    }
+    return;
+  }
+  if (HasUnsavedEdits()) {
+    pending_update_action_ = PendingUpdateAction::kInstallAndRelaunch;
+    update_action_is_error_ = true;
+    update_action_message_ =
+        "Unsaved edits exist. Save or discard changes before updating Yaze.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+    return;
+  }
+  ExecuteInstallAndRelaunch();
+}
+
+void ProjectManagementPanel::RequestRollbackToPrevious() {
+  RefreshUpdateStatus(/*show_toast=*/false);
+  if (!update_status_.has_value() || !update_status_->ok() ||
+      !(*update_status_)->has_previous_release) {
+    pending_update_action_ = PendingUpdateAction::kNone;
+    update_action_is_error_ = true;
+    update_action_message_ = "No previous release available to roll back to.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+    return;
+  }
+  pending_update_action_ = PendingUpdateAction::kRollbackToPrevious;
+  if (HasUnsavedEdits()) {
+    update_action_is_error_ = true;
+    update_action_message_ =
+        "Unsaved edits exist. Save or discard changes before rolling back "
+        "Yaze.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+  } else {
+    update_action_is_error_ = false;
+    update_action_message_.clear();
+  }
+}
+
+void ProjectManagementPanel::ConfirmPendingUpdateAction(bool save_first) {
+  if (pending_update_action_ == PendingUpdateAction::kNone) {
+    return;
+  }
+  if (save_first) {
+    absl::Status save_status;
+    if (update_save_before_relaunch_callback_) {
+      save_status = update_save_before_relaunch_callback_();
+    } else if (save_project_callback_) {
+      save_status = SaveProjectEdits();
+    } else {
+      save_status = absl::FailedPreconditionError(
+          "Save callback unavailable; save changes manually before proceeding.");
+    }
+    if (!save_status.ok()) {
+      update_action_is_error_ = true;
+      update_action_message_ = std::string(save_status.message());
+      if (toast_manager_) {
+        toast_manager_->Show(update_action_message_, ToastType::kError);
+      }
+      return;
+    }
+  }
+  if (HasUnsavedEdits()) {
+    update_action_is_error_ = true;
+    update_action_message_ =
+        "Unsaved edits still remain. Save or discard all changes before "
+        "proceeding.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+    return;
+  }
+
+  const PendingUpdateAction action = pending_update_action_;
+  pending_update_action_ = PendingUpdateAction::kNone;
+  if (action == PendingUpdateAction::kInstallAndRelaunch) {
+    ExecuteInstallAndRelaunch();
+  } else if (action == PendingUpdateAction::kRollbackToPrevious) {
+    ExecuteRollbackToPrevious();
+  }
+}
+
+void ProjectManagementPanel::ExecuteInstallAndRelaunch() {
+  pending_update_action_ = PendingUpdateAction::kNone;
+  if (HasUnsavedEdits()) {
+    update_action_is_error_ = true;
+    update_action_message_ =
+        "Unsaved edits exist. Save or discard changes before updating Yaze.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+    return;
+  }
+  if (!update_status_.has_value() || !update_status_->ok()) {
+    update_action_is_error_ = true;
+    update_action_message_ = "Staged update unavailable.";
+    return;
+  }
+
+  const core::LocalUpdateStatus& status = **update_status_;
+  absl::Status relaunch_status;
+  if (update_relaunch_callback_) {
+    relaunch_status = update_relaunch_callback_(status, /*is_rollback=*/false);
+  } else {
+    relaunch_status = core::RelaunchLocalUpdateChannelApp(
+        status.app_path, project_ ? project_->filepath : std::string{});
+  }
+  if (!relaunch_status.ok()) {
+    update_action_is_error_ = true;
+    update_action_message_ = std::string(relaunch_status.message());
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+  } else {
+    update_action_is_error_ = false;
+    update_action_message_ = "Update relaunch initiated.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kSuccess);
+    }
+  }
+}
+
+void ProjectManagementPanel::ExecuteRollbackToPrevious() {
+  pending_update_action_ = PendingUpdateAction::kNone;
+  if (HasUnsavedEdits()) {
+    update_action_is_error_ = true;
+    update_action_message_ =
+        "Unsaved edits exist. Save or discard changes before rolling back "
+        "Yaze.";
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kWarning);
+    }
+    return;
+  }
+
+  const std::filesystem::path target_dir =
+      update_channel_dir_override_.empty()
+          ? core::ResolveActiveLocalUpdateChannelDir()
+          : update_channel_dir_override_;
+  auto rolled_or = core::RollbackLocalUpdateChannel(target_dir,
+                                                    running_sha256_override_);
+  if (!rolled_or.ok()) {
+    update_action_is_error_ = true;
+    update_action_message_ = std::string(rolled_or.status().message());
+    if (toast_manager_) {
+      toast_manager_->Show(update_action_message_, ToastType::kError);
+    }
+    return;
+  }
+
+  update_status_ = *rolled_or;
+  update_status_checked_ = true;
+  if (update_relaunch_callback_) {
+    const absl::Status relaunch_status =
+        update_relaunch_callback_(*rolled_or, /*is_rollback=*/true);
+    if (!relaunch_status.ok()) {
+      update_action_is_error_ = true;
+      update_action_message_ = absl::StrFormat(
+          "Rolled back channel, but relaunch failed: %s",
+          relaunch_status.message());
+      if (toast_manager_) {
+        toast_manager_->Show(update_action_message_, ToastType::kWarning);
+      }
+      return;
+    }
+  }
+
+  update_action_is_error_ = false;
+  update_action_message_ = absl::StrFormat("Rolled back to %s.",
+                                           FormatStagedBuildBadge(*rolled_or));
+  if (toast_manager_) {
+    toast_manager_->Show(update_action_message_, ToastType::kSuccess);
+  }
+}
+
+void ProjectManagementPanel::DrawSoftwareUpdateSection() {
+  if (scroll_to_update_section_) {
+    ImGui::SetScrollHereY(0.0f);
+    scroll_to_update_section_ = false;
+  }
+
+  if (!update_status_checked_) {
+    RefreshUpdateStatus(/*show_toast=*/false);
+  }
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const auto& style = ImGui::GetStyle();
+  const float em = std::max(ImGui::GetFontSize(), 1.0f);
+  const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+
+  gui::ColoredTextF(gui::GetPrimaryVec4(), "%s Software Update & Channel",
+                    ICON_MD_SYSTEM_UPDATE);
+  ImGui::Spacing();
+
+  const util::BuildIdentity running =
+      running_build_identity_override_.has_value()
+          ? *running_build_identity_override_
+          : util::ResolveBuildIdentity();
+  std::string current_ver =
+      running.version.empty() ? std::string(YAZE_VERSION_STRING)
+                              : running.version;
+  if (!running.build_number.empty()) {
+    absl::StrAppendFormat(&current_ver, " (build #%s)",
+                          running.build_number);
+  }
+  if (!running.git_sha.empty() && running.git_sha != "unknown") {
+    absl::StrAppendFormat(&current_ver, " · g%s", running.git_sha);
+  }
+  const std::string current_channel =
+      running.channel.empty() ? std::string("dev") : running.channel;
+
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Current Version:"));
+  SameLineIfFits(current_ver.c_str());
+  ImGui::Text("%s", current_ver.c_str());
+
+  ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Channel:"));
+  SameLineIfFits(current_channel.c_str());
+  ImGui::Text("%s", current_channel.c_str());
+
+  const bool status_ok = update_status_.has_value() && update_status_->ok();
+  if (!status_ok) {
+    const std::string err =
+        update_status_.has_value()
+            ? std::string(update_status_->status().message())
+            : std::string("Not checked");
+    ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Staged Status:"));
+    SameLineIfFits(err.c_str());
+    ImGui::TextColored(gui::ConvertColorToImVec4(theme.warning), "%s",
+                       err.c_str());
+  } else {
+    const core::LocalUpdateStatus& st = **update_status_;
+    const std::string badge = FormatStagedBuildBadge(st);
+    if (st.update_available) {
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.info), "%s %s: %s",
+                         ICON_MD_NEW_RELEASES, tr("Update available"),
+                         badge.c_str());
+    } else {
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.success), "%s %s (%s)",
+                         ICON_MD_CHECK_CIRCLE, tr("Up to date"),
+                         badge.c_str());
+    }
+    if (st.has_previous_release) {
+      std::string prev_desc = st.previous_label;
+      if (st.previous_build_number > 0) {
+        prev_desc = absl::StrFormat("build #%d (%s)", st.previous_build_number,
+                                    st.previous_label);
+      }
+      ImGui::TextColored(gui::GetTextSecondaryVec4(),
+                         tr("Previous Release:"));
+      SameLineIfFits(prev_desc.c_str());
+      ImGui::Text("%s", prev_desc.c_str());
+    }
+  }
+  ImGui::PopTextWrapPos();
+
+  if (status_ok && !(*update_status_)->changes_summary.empty()) {
+    ImGui::Spacing();
+    const ImGuiTreeNodeFlags notes_flags =
+        (*update_status_)->update_available ? ImGuiTreeNodeFlags_DefaultOpen
+                                            : 0;
+    if (ImGui::CollapsingHeader(ICON_MD_NOTES " Release Notes##update_notes",
+                                notes_flags)) {
+      const float notes_h =
+          std::clamp(ImGui::GetTextLineHeightWithSpacing() * 7.0f, 96.0f, 180.0f);
+      if (ImGui::BeginChild("##update_release_notes", ImVec2(avail_x, notes_h),
+                            ImGuiChildFlags_Borders)) {
+        ImGui::PushTextWrapPos(0.0f);
+        std::istringstream iss((*update_status_)->changes_summary);
+        std::string line;
+        while (std::getline(iss, line)) {
+          if (line.empty()) {
+            continue;
+          }
+          if (absl::StartsWith(line, "## ")) {
+            gui::ColoredText(line.substr(3).c_str(), gui::GetPrimaryVec4());
+          } else if (absl::StartsWith(line, "#")) {
+            ImGui::TextDisabled("%s", line.c_str());
+          } else {
+            ImGui::TextWrapped("%s", line.c_str());
+          }
+        }
+        ImGui::PopTextWrapPos();
+      }
+      ImGui::EndChild();
+    }
+  }
+
+  ImGui::Spacing();
+
+  const float pad_x = style.FramePadding.x * 2.0f;
+  const float min_pair_w =
+      std::max(ImGui::CalcTextSize(ICON_MD_REFRESH " Check Now").x,
+               ImGui::CalcTextSize(ICON_MD_SYSTEM_UPDATE_ALT
+                                   " Install & Relaunch")
+                   .x) +
+      pad_x + em * 0.25f;
+  const bool pair_side_by_side =
+      (avail_x - style.ItemSpacing.x) * 0.5f >= min_pair_w;
+  const float pair_btn_w =
+      pair_side_by_side ? (avail_x - style.ItemSpacing.x) * 0.5f : avail_x;
+
+  if (ImGui::Button(ICON_MD_REFRESH " Check Now##update_check_now",
+                    ImVec2(pair_btn_w, 0))) {
+    RefreshUpdateStatus(/*show_toast=*/true);
+  }
+  gui::AutoRegisterLastItem("button", "Check Now");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Check the active update channel for a newer build"));
+  }
+
+  if (pair_side_by_side) {
+    ImGui::SameLine();
+  }
+
+  const bool can_install = status_ok && (*update_status_)->update_available;
+  {
+    gui::DisabledScope disabled(!can_install);
+    if (ImGui::Button(
+            ICON_MD_SYSTEM_UPDATE_ALT " Install & Relaunch##update_install",
+            ImVec2(pair_btn_w, 0))) {
+      RequestInstallAndRelaunch();
+    }
+    gui::AutoRegisterLastItem("button", "Install & Relaunch");
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s",
+                      can_install
+                          ? tr("Install the staged build and relaunch Yaze")
+                          : tr("No newer staged build is available"));
+  }
+
+  const bool can_rollback =
+      status_ok && (*update_status_)->has_previous_release;
+  {
+    gui::DisabledScope disabled(!can_rollback);
+    if (ImGui::Button(
+            ICON_MD_RESTORE " Rollback to Previous##update_rollback",
+            ImVec2(avail_x, 0))) {
+      RequestRollbackToPrevious();
+    }
+    gui::AutoRegisterLastItem("button", "Rollback to Previous");
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s",
+                      can_rollback
+                          ? tr("Swap current channel symlink back to the "
+                               "previous release and relaunch")
+                          : tr("No previous release is available in this "
+                               "channel"));
+  }
+
+  if (pending_update_action_ != PendingUpdateAction::kNone) {
+    ImGui::Spacing();
+    const bool has_unsaved = HasUnsavedEdits();
+    ImGui::PushTextWrapPos(0.0f);
+    if (has_unsaved) {
+      ImGui::TextColored(
+          gui::ConvertColorToImVec4(theme.warning), "%s %s", ICON_MD_WARNING,
+          tr("Unsaved edits exist. Save or discard changes before "
+             "continuing."));
+    } else if (pending_update_action_ ==
+               PendingUpdateAction::kRollbackToPrevious) {
+      ImGui::TextColored(
+          gui::ConvertColorToImVec4(theme.warning), "%s %s", ICON_MD_RESTORE,
+          tr("Roll back channel to the previous release and relaunch?"));
+    } else {
+      ImGui::TextColored(
+          gui::ConvertColorToImVec4(theme.info), "%s %s",
+          ICON_MD_SYSTEM_UPDATE_ALT,
+          tr("Install the staged update and relaunch Yaze?"));
+    }
+    ImGui::PopTextWrapPos();
+
+    const char* primary_label =
+        has_unsaved ? ICON_MD_SAVE " Save & Continue##update_save_continue"
+                    : (pending_update_action_ ==
+                               PendingUpdateAction::kRollbackToPrevious
+                           ? ICON_MD_RESTORE
+                             " Confirm Rollback##update_confirm_rollback"
+                           : ICON_MD_SYSTEM_UPDATE_ALT
+                             " Confirm Update##update_confirm_install");
+    const char* primary_reg_label =
+        has_unsaved ? "Save & Continue"
+                    : (pending_update_action_ ==
+                               PendingUpdateAction::kRollbackToPrevious
+                           ? "Confirm Rollback"
+                           : "Confirm Update");
+    const bool show_primary = !has_unsaved || CanSaveBeforeUpdate();
+
+    const float confirm_min_w =
+        std::max(ImGui::CalcTextSize(primary_label).x,
+                 ImGui::CalcTextSize("Cancel").x) +
+        pad_x + em * 0.25f;
+    const bool confirm_side_by_side =
+        show_primary &&
+        (avail_x - style.ItemSpacing.x) * 0.5f >= confirm_min_w;
+    const float confirm_btn_w =
+        confirm_side_by_side ? (avail_x - style.ItemSpacing.x) * 0.5f : avail_x;
+
+    if (show_primary) {
+      if (ImGui::Button(primary_label, ImVec2(confirm_btn_w, 0))) {
+        ConfirmPendingUpdateAction(/*save_first=*/has_unsaved);
+      }
+      gui::AutoRegisterLastItem("button", primary_reg_label);
+      if (confirm_side_by_side) {
+        ImGui::SameLine();
+      }
+    }
+    if (ImGui::Button("Cancel##update_confirm_cancel",
+                      ImVec2(confirm_btn_w, 0))) {
+      pending_update_action_ = PendingUpdateAction::kNone;
+      update_action_message_.clear();
+      update_action_is_error_ = false;
+    }
+    gui::AutoRegisterLastItem("button", "Cancel Update Action");
+  }
+
+  if (!update_action_message_.empty()) {
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(
+        update_action_is_error_ ? gui::ConvertColorToImVec4(theme.warning)
+                                : gui::GetTextSecondaryVec4(),
+        "%s", update_action_message_.c_str());
+    ImGui::PopTextWrapPos();
+  }
 }
 
 }  // namespace editor

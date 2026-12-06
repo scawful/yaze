@@ -231,7 +231,9 @@ std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
         SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
         if (auto* ed = GetCurrentEditorSet();
             ed && ed->GetGraphicsEditor() != nullptr) {
-          ed->GetGraphicsEditor()->SelectSheet(static_cast<uint16_t>(id));
+          ed->GetGraphicsEditor()
+              ->OpenSheetPreservingContext(id, /*open_pixel_editor=*/true)
+              .IgnoreError();
         }
       });
     };
@@ -288,8 +290,8 @@ absl::Status EditorManager::OpenProjectView(
         return absl::NotFoundError(
             "Sheet is unavailable in the active project");
       }
-      graphics->FinishPixelGesture();
-      graphics->SelectSheet(id);
+      RETURN_IF_ERROR(graphics->OpenSheetPreservingContext(
+          id, /*open_pixel_editor=*/mode == ProjectViewMode::kWorkbench));
       break;
     }
     default:

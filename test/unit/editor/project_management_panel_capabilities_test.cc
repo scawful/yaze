@@ -583,5 +583,208 @@ TEST(ProjectManagementPanelCapabilitiesTest,
   }
 }
 
+TEST(ProjectManagementPanelCapabilitiesTest,
+     SoftwareUpdateGuardsUnsavedEditsAndSupportsCheckInstallAndRollback) {
+  ScopedImGuiContext imgui;
+  ScopedTempDir temp(::yaze::test::UniqueTempPath("yaze_pmp_updates"));
+
+  const fs::path rel_prev =
+      temp.path / "dev" / "releases" / "20261203-100000.prev";
+  const fs::path rel_curr =
+      temp.path / "dev" / "releases" / "20261204-120000.curr";
+  const fs::path prev_bin =
+      rel_prev / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  const fs::path curr_bin =
+      rel_curr / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  WriteTextFile(prev_bin, "previous-binary-bytes");
+  WriteTextFile(curr_bin, "current-binary-bytes-newer");
+
+  const std::string running_sha(64, '1');
+  const std::string prev_sha(64, 'a');
+  const std::string curr_sha(64, 'b');
+
+  WriteTextFile(rel_prev / "yaze.sha256", prev_sha + "  yaze.app\n");
+  WriteTextFile(rel_prev / "BUILD_INFO.txt",
+                "commit=aaaaaaa1111111\n"
+                "describe=v0.9.0-gaaaaaaa\n"
+                "version=0.9.0\n"
+                "build_number=410\n"
+                "channel=dev\n");
+  WriteTextFile(rel_prev / "CHANGES.txt",
+                "# channel=dev\n## Fixes\n1111111 fix: previous patch\n");
+
+  WriteTextFile(rel_curr / "yaze.sha256", curr_sha + "  yaze.app\n");
+  WriteTextFile(rel_curr / "BUILD_INFO.txt",
+                "commit=bbbbbbb2222222\n"
+                "describe=v0.9.0-gbbbbbbb\n"
+                "version=0.9.0\n"
+                "build_number=420\n"
+                "channel=dev\n");
+  WriteTextFile(rel_curr / "CHANGES.txt",
+                "# channel=dev\n## Features\n2222222 feat(ui): update panel\n");
+
+  const fs::path current_link = temp.path / "dev" / "current";
+  const fs::path previous_link = temp.path / "dev" / "previous";
+  fs::create_directory_symlink(rel_curr, current_link);
+  fs::create_directory_symlink(rel_prev, previous_link);
+
+  project::YazeProject proj;
+  proj.name = "Update Test";
+  proj.filepath = (temp.path / "project.yaze").string();
+  ASSERT_OK(proj.Save());
+
+  ProjectManagementPanel panel;
+  panel.SetProject(&proj, /*dirty=*/true);
+  util::BuildIdentity running_id;
+  running_id.version = "0.9.0";
+  running_id.build_number = "415";
+  running_id.git_sha = "1111111";
+  running_id.channel = "dev";
+  panel.SetUpdateBuildIdentityOverride(running_id);
+  panel.SetUpdateChannelDirOverride(current_link, running_sha);
+
+  int save_calls = 0;
+  int install_relaunch_calls = 0;
+  int rollback_relaunch_calls = 0;
+  panel.SetSaveProjectCallback([&]() {
+    ++save_calls;
+    return absl::OkStatus();
+  });
+  panel.SetUpdateRelaunchCallback(
+      [&](const core::LocalUpdateStatus&, bool is_rollback) {
+        if (is_rollback) {
+          ++rollback_relaunch_calls;
+        } else {
+          ++install_relaunch_calls;
+        }
+        return absl::OkStatus();
+      });
+
+  const auto frame = [&]() {
+    ImGui::GetStyle().FontScaleMain = 1.0f;
+    ImGui::GetIO().DisplaySize = ImVec2(1280.0f, 3200.0f);
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 3000.0f));
+    ImGui::Begin("ProjectUpdateHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    panel.Draw();
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  const auto click_button = [&](const char* label) {
+    frame();
+    const auto btn = FindWidgetByLabel(label);
+    ASSERT_TRUE(btn.has_value()) << label;
+    ASSERT_TRUE(btn->bounds.valid) << label;
+    const float cx = (btn->bounds.min_x + btn->bounds.max_x) * 0.5f;
+    const float cy = (btn->bounds.min_y + btn->bounds.max_y) * 0.5f;
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(cx, cy);
+    frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    frame();
+    frame();
+  };
+
+  click_button("Check Now");
+  ASSERT_TRUE(panel.update_status().has_value());
+  ASSERT_TRUE(panel.update_status()->ok());
+  EXPECT_TRUE((*panel.update_status())->update_available);
+  EXPECT_EQ((*panel.update_status())->build_number, 420);
+  EXPECT_TRUE((*panel.update_status())->has_previous_release);
+
+  // Dirty project: clicking Install & Relaunch must refuse and prompt to save.
+  click_button("Install & Relaunch");
+  EXPECT_EQ(install_relaunch_calls, 0);
+  EXPECT_NE(panel.update_action_message().find("Unsaved edits"),
+            std::string::npos);
+  ASSERT_TRUE(FindWidgetByLabel("Save & Continue").has_value());
+
+  // Saving clears dirty and proceeds with Install & Relaunch.
+  click_button("Save & Continue");
+  EXPECT_EQ(save_calls, 1);
+  EXPECT_FALSE(panel.IsProjectDirty());
+  EXPECT_EQ(install_relaunch_calls, 1);
+
+  // Dirty again via callback: Rollback to Previous refuses until saved/clean.
+  bool external_dirty = true;
+  panel.SetHasUnsavedEditsCallback([&]() { return external_dirty; });
+  click_button("Rollback to Previous");
+  EXPECT_EQ(rollback_relaunch_calls, 0);
+  EXPECT_EQ(fs::weakly_canonical(current_link), fs::weakly_canonical(rel_curr));
+  EXPECT_NE(panel.update_action_message().find("Unsaved edits"),
+            std::string::npos);
+  click_button("Cancel Update Action");
+
+#ifdef _WIN32
+  // RollbackLocalUpdateChannel needs an atomic symlink swap, which the local
+  // update channel only implements on POSIX hosts.
+  GTEST_SKIP() << "Atomic symlink swap is not supported on Windows";
+#endif
+  // Clean session: Rollback to Previous asks for confirmation, then swaps.
+  external_dirty = false;
+  click_button("Rollback to Previous");
+  EXPECT_EQ(rollback_relaunch_calls, 0);
+  ASSERT_TRUE(FindWidgetByLabel("Confirm Rollback").has_value());
+  click_button("Confirm Rollback");
+  EXPECT_EQ(rollback_relaunch_calls, 1);
+  EXPECT_EQ(fs::weakly_canonical(current_link), fs::weakly_canonical(rel_prev));
+  EXPECT_EQ(fs::weakly_canonical(previous_link), fs::weakly_canonical(rel_curr));
+  ASSERT_TRUE(panel.update_status().has_value());
+  ASSERT_TRUE(panel.update_status()->ok());
+  EXPECT_EQ((*panel.update_status())->build_number, 410);
+}
+
+TEST(ProjectManagementPanelCapabilitiesTest,
+     SoftwareUpdateRendersCleanlyWithoutLoadedProject) {
+  ScopedImGuiContext imgui;
+  ProjectManagementPanel panel;
+  util::BuildIdentity running_id;
+  running_id.version = "0.9.0";
+  running_id.build_number = "415";
+  running_id.git_sha = "1111111";
+  running_id.channel = "dev";
+  panel.SetUpdateBuildIdentityOverride(running_id);
+  panel.SetUpdateChannelDirOverride(
+      ::yaze::test::UniqueTempPath("yaze_pmp_missing_channel"),
+      std::string(64, '0'));
+
+  for (float scale : {0.9f, 1.0f, 1.25f, 1.5f}) {
+    for (float width : {320.0f, 440.0f}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "width=" << width << " scale=" << scale);
+      ImGui::GetStyle().FontScaleMain = scale;
+      ImGui::GetIO().DisplaySize = ImVec2(1280.0f, 1200.0f);
+      gui::WidgetIdRegistry::Instance().Clear();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+      ImGui::SetNextWindowSize(ImVec2(width, 1000.0f));
+      ImGui::Begin("NoProjectUpdateHost", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings);
+      panel.Draw();
+      ImGuiWindow* win = ImGui::GetCurrentWindow();
+      const ImRect inner = win->InnerRect;
+      const float max_x = win->DC.CursorMaxPos.x;
+      ImGui::End();
+      ImGui::Render();
+
+      EXPECT_LE(max_x, inner.Max.x + 2.0f);
+      for (const char* label :
+           {"Check Now", "Install & Relaunch", "Rollback to Previous"}) {
+        const auto widget = FindWidgetByLabel(label);
+        ASSERT_TRUE(widget.has_value()) << label;
+        EXPECT_TRUE(widget->visible) << label;
+        EXPECT_TRUE(widget->bounds.valid) << label;
+        EXPECT_GE(widget->bounds.min_x, inner.Min.x - 1.0f) << label;
+        EXPECT_LE(widget->bounds.max_x, inner.Max.x + 1.0f) << label;
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace yaze::editor
