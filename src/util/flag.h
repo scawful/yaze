@@ -144,9 +144,22 @@ inline FlagRegistry* global_flag_registry() {
 // Retrieves the current value of a declared flag.
 #define FLAG_VALUE(name) (FLAGS_##name->Get())
 
+struct FlagParserOptions {
+  // What Parse does with a `--name` the registry does not define.
+  //   false (default): print "[Flag Parser] Unrecognized flag: --name" and
+  //     exit with EXIT_FAILURE. Scripted and headless runs rely on this.
+  //   true: print "[Flag Parser] Ignoring unrecognized flag: ..." to stderr,
+  //     record the name in FlagParser::ignored_flags() and keep parsing. A
+  //     GUI launched by a dock item or .command script that is newer than the
+  //     installed build then still opens.
+  bool ignore_unknown_flags = false;
+};
+
 class FlagParser {
  public:
-  explicit FlagParser(FlagRegistry* registry) : registry_(registry) {}
+  explicit FlagParser(FlagRegistry* registry,
+                      FlagParserOptions options = FlagParserOptions())
+      : registry_(registry), options_(options) {}
 
   // Parses flags out of the given command line arguments.
   void Parse(int argc, char** argv) {
@@ -162,8 +175,16 @@ class FlagParser {
   // Any token not recognized as a flag is left in `leftover`.
   void Parse(std::vector<std::string>* tokens);
 
+  // Names (e.g. "--bogus") of the unrecognized flags Parse skipped, in
+  // command-line order. Always empty unless ignore_unknown_flags is set.
+  const std::vector<std::string>& ignored_flags() const {
+    return ignored_flags_;
+  }
+
  private:
   FlagRegistry* registry_;
+  FlagParserOptions options_;
+  std::vector<std::string> ignored_flags_;
 
   // Checks if there is an '=' sign in the token, extracting flag name and
   // value. e.g. "--count=42" -> flag_name = "--count", value_string = "42"

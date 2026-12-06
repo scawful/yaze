@@ -624,6 +624,7 @@ if(YAZE_BUILD_TESTS)
     unit/util/log_test.cc
     unit/util/crash_handler_test.cc
     unit/util/ui_thread_queue_test.cc
+    unit/util/flag_test.cc
     unit/deps/dependency_smoke_test.cc
     unit/cli/resource_catalog_test.cc
     unit/cli/tile16_proposal_generator_test.cc
@@ -1076,6 +1077,10 @@ if(YAZE_BUILD_TESTS)
 
   yaze_add_focused_test_target(yaze_test_focus_private_lyra
     unit/rom/private_lyra_reservation_test.cc)
+
+  # Command-line flag parsing: unknown-flag policy for GUI and scripted runs.
+  yaze_add_focused_test_target(yaze_test_focus_flags
+    unit/util/flag_test.cc)
 
   yaze_add_focused_test_target(yaze_test_focus_proposal_drawer
     unit/editor/right_drawer_manager_test.cc)
