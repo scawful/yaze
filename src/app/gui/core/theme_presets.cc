@@ -24,6 +24,38 @@ Color RGBA(int r, int g, int b, int a = 255) {
   return {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f};
 }
 
+// Returns `color` moved toward black (on a light surface) or white (on a dark
+// one) just far enough to reach `min_ratio` contrast against the opaque
+// `surface`. Hue and alpha are kept; a color that already passes is returned
+// unchanged, so the call is idempotent.
+Color LiftToContrast(const Color& color, const ImVec4& surface,
+                     float min_ratio) {
+  const ImVec4 start = ConvertColorToImVec4(color);
+  auto ratio_of = [&surface](const ImVec4& fg) {
+    return ContrastRatio(CompositeColor(fg, surface), surface);
+  };
+  if (ratio_of(start) >= min_ratio) {
+    return color;
+  }
+  const ImVec4 black(0.0f, 0.0f, 0.0f, 1.0f);
+  const ImVec4 white(1.0f, 1.0f, 1.0f, 1.0f);
+  const float toward =
+      ContrastRatio(surface, black) >= ContrastRatio(surface, white) ? 0.0f
+                                                                     : 1.0f;
+  constexpr int kSteps = 50;
+  ImVec4 mixed = start;
+  for (int step = 1; step <= kSteps; ++step) {
+    const float t = static_cast<float>(step) / kSteps;
+    mixed = ImVec4(start.x + (toward - start.x) * t,
+                   start.y + (toward - start.y) * t,
+                   start.z + (toward - start.z) * t, start.w);
+    if (ratio_of(mixed) >= min_ratio) {
+      break;
+    }
+  }
+  return Color{mixed.x, mixed.y, mixed.z, color.alpha};
+}
+
 }  // namespace
 
 Theme BuildClassicYazeTheme() {
@@ -1296,6 +1328,21 @@ void ThemeManager::ApplySmartDefaults(
   }
   if (needs_semantic_default(theme.agent.gradient_bottom)) {
     theme.agent.gradient_bottom = theme.secondary;
+  }
+
+  // Readability floor. Hint and secondary text draws in ImGuiCol_TextDisabled
+  // and status messages draw in error/warning/success/info, so on several
+  // light presets (warning at 2.0-2.4:1 on white) they were hard to read.
+  // Lift each to 3:1 against the window, keeping its hue. This runs last so
+  // the canvas overlays derived from the status colors above keep their
+  // values; only the text-facing tokens move. Classic YAZE already passes.
+  constexpr float kMinTextContrast = 3.0f;
+  ImVec4 surface = ConvertColorToImVec4(theme.background);
+  surface.w = 1.0f;
+  surface = CompositeColor(ConvertColorToImVec4(theme.window_bg), surface);
+  for (Color* text_color : {&theme.text_disabled, &theme.error, &theme.warning,
+                            &theme.success, &theme.info}) {
+    *text_color = LiftToContrast(*text_color, surface, kMinTextContrast);
   }
 }
 

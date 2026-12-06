@@ -1105,6 +1105,7 @@ void MenuOrchestrator::AddLayoutSubmenu() {
             if (editor_manager_)
               editor_manager_->DeleteLayoutSnapshot(name);
           }
+          ImGui::SetItemTooltip("%s", tr("Delete this layout snapshot"));
         }
       }
 

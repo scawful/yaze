@@ -1140,6 +1140,7 @@ void WelcomeScreen::DrawUndoRemovalBanner() {
   if (ImGui::SmallButton(ICON_MD_CLOSE "##dismiss_undo")) {
     recent_projects_model_.DismissLastRemoval();
   }
+  ImGui::SetItemTooltip("%s", tr("Dismiss (keep the project removed)"));
   ImGui::Dummy(ImVec2(0, 2.0f));
 }
 

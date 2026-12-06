@@ -1059,12 +1059,14 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
       sprite_preview_.SetFrame(sprite_preview_.frame() - 1);
       render_now = true;
     }
+    ImGui::SetItemTooltip("%s", tr("Previous frame"));
     SameLineIfFits(ButtonWidth(ICON_MD_SKIP_NEXT));
     if (ImGui::SmallButton(ICON_MD_SKIP_NEXT)) {
       playing_ = false;
       sprite_preview_.SetFrame(sprite_preview_.frame() + 1);
       render_now = true;
     }
+    ImGui::SetItemTooltip("%s", tr("Next frame"));
     const std::string frame_est =
         absl::StrFormat("Frame %d / %d", sprite_preview_.frame(),
                         sprite_preview_.frame_count());

@@ -1329,6 +1329,7 @@ void ScreenEditor::DrawTitleScreenEditor() {
   if (ImGui::Button(ICON_MD_DRAW)) {
     current_mode_ = EditingMode::DRAW;
   }
+  ImGui::SetItemTooltip("%s", tr("Draw mode"));
   ImGui::SameLine();
   {
     gui::DisabledScope disabled_save;
