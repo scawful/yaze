@@ -1,0 +1,1638 @@
+#include "unit/cli/dungeon_edit_commands_test_support.h"
+
+namespace yaze::cli {
+namespace {
+
+using namespace dungeon_edit_test_support;
+
+TEST(DungeonEditCommandsTest, PlaceSpriteRejectsInvalidX) {
+  handlers::DungeonPlaceSpriteCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run({"--mock-rom", "--room=0x77", "--id=0xA3",
+                                   "--x=nope", "--y=21", "--format=json"},
+                                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Invalid integer for '--x'");
+}
+
+TEST(DungeonEditCommandsTest, PlaceSpriteRejectsInvalidSubtype) {
+  handlers::DungeonPlaceSpriteCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--mock-rom", "--room=0x77", "--id=0xA3", "--x=16", "--y=21",
+                   "--subtype=nope", "--format=json"},
+                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Invalid integer for '--subtype'");
+}
+
+TEST(DungeonEditCommandsTest, RemoveSpriteRejectsInvalidIndex) {
+  handlers::DungeonRemoveSpriteCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--mock-rom", "--room=0x77", "--index=nope", "--format=json"}, nullptr,
+      &output);
+
+  ExpectInvalidArgument(status, "Invalid integer for '--index'");
+}
+
+TEST(DungeonEditCommandsTest, RemoveSpriteRejectsMixedSelectors) {
+  handlers::DungeonRemoveSpriteCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run({"--mock-rom", "--room=0x77", "--index=1",
+                                   "--x=10", "--y=5", "--format=json"},
+                                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Use either --index or --x/--y");
+}
+
+TEST(DungeonEditCommandsTest, RemoveSpriteRejectsPartialCoordinates) {
+  handlers::DungeonRemoveSpriteCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--mock-rom", "--room=0x77", "--x=10", "--format=json"},
+                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Both --x and --y are required");
+}
+
+TEST(DungeonEditCommandsTest, RemoveSpriteRejectsOutOfRangeCoordinates) {
+  handlers::DungeonRemoveSpriteCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--mock-rom", "--room=0x77", "--x=99", "--y=0", "--format=json"},
+      nullptr, &output);
+
+  ExpectInvalidArgument(status, "X must be 0-31");
+}
+
+TEST(DungeonEditCommandsTest, RemoveObjectRejectsInvalidIndex) {
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--mock-rom", "--room=0x00", "--index=nope",
+                   "--expect-id=0x031", "--expect-x=1", "--expect-y=2",
+                   "--expect-size=6", "--expect-layer=0", "--format=json"},
+                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Invalid integer for '--index'");
+}
+
+TEST(DungeonEditCommandsTest, RemoveObjectRejectsGuardMismatch) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--index=0", "--expect-id=0x032",
+                   "--expect-x=1", "--expect-y=2", "--expect-size=6",
+                   "--expect-layer=0", "--write", "--format=json"},
+                  &rom, &output);
+
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("Object guard mismatch at index 0"));
+  const auto result = ExpectRomFailedClosed(output, rom, baseline);
+  // The guard runs before any structured removal report is opened.
+  EXPECT_FALSE(result.contains("Remove Object"));
+}
+
+TEST(DungeonEditCommandsTest, RemoveObjectRejectsStatefulChest) {
+  Rom rom;
+  InitializeStatefulChestObjectRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  // Derive the guards from the loaded room so the rejection can only come from
+  // the chest guard, never from an incidental identity mismatch.
+  const zelda3::Room room = zelda3::LoadRoomFromRom(&rom, 0);
+  ASSERT_EQ(room.GetTileObjects().size(), 2u);
+  const auto& chest = room.GetTileObjects()[1];
+  ASSERT_TRUE(zelda3::UsesRoomObjectStream(chest));
+  ASSERT_TRUE((chest.options() & zelda3::ObjectOption::Chest) !=
+              zelda3::ObjectOption::Nothing);
+
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--index=1",
+                   absl::StrFormat("--expect-id=0x%03X", chest.id_),
+                   absl::StrFormat("--expect-x=%d", chest.x()),
+                   absl::StrFormat("--expect-y=%d", chest.y()),
+                   absl::StrFormat("--expect-size=%d", chest.size_),
+                   absl::StrFormat("--expect-layer=%d", chest.GetLayerValue()),
+                   "--write", "--format=json"},
+                  &rom, &output);
+
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("requires coordinated chest-table editing"));
+  const auto result = ExpectRomFailedClosed(output, rom, baseline);
+  EXPECT_FALSE(result.contains("Remove Object"));
+}
+
+TEST(DungeonEditCommandsTest, RemoveObjectIndexExcludesTableBackedObjects) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  // The room holds three stream objects plus one table-backed torch, which the
+  // command's stream index must never be able to address.
+  const zelda3::Room room = zelda3::LoadRoomFromRom(&rom, 0);
+  ASSERT_EQ(room.GetTileObjects().size(), 4u);
+  const auto& torch = room.GetTileObjects()[3];
+  ASSERT_FALSE(zelda3::UsesRoomObjectStream(torch));
+
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+
+  // Asking for the torch's own vector index and exact identity still fails as
+  // an out-of-range stream index.
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string torch_output;
+  const absl::Status torch_status =
+      handler.Run({"--room=0x00", "--index=3",
+                   absl::StrFormat("--expect-id=0x%03X", torch.id_),
+                   absl::StrFormat("--expect-x=%d", torch.x()),
+                   absl::StrFormat("--expect-y=%d", torch.y()),
+                   absl::StrFormat("--expect-size=%d", torch.size_),
+                   absl::StrFormat("--expect-layer=%d", torch.GetLayerValue()),
+                   "--write", "--format=json"},
+                  &rom, &torch_output);
+
+  EXPECT_TRUE(absl::IsOutOfRange(torch_status)) << torch_status;
+  EXPECT_THAT(std::string(torch_status.message()),
+              HasSubstr("Object index 3 out of range (room has 3 objects)"));
+  const auto torch_result = ExpectRomFailedClosed(torch_output, rom, baseline);
+  EXPECT_FALSE(torch_result.contains("Remove Object"));
+
+  // The last addressable stream index still resolves to the last stream
+  // object, proving the exclusion is not an off-by-one.
+  std::string last_output;
+  const absl::Status last_status = handler.Run(
+      {"--room=0x00", "--index=2", "--expect-id=0xF92", "--expect-x=3",
+       "--expect-y=4", "--expect-size=8", "--expect-layer=2", "--format=json"},
+      &rom, &last_output);
+
+  ASSERT_TRUE(last_status.ok()) << last_status;
+  const auto last_result = nlohmann::json::parse(last_output);
+  const auto& removal = last_result.at("Remove Object");
+  EXPECT_EQ(removal.at("object_id"), "0xF92");
+  EXPECT_EQ(removal.at("objects_before"), 3);
+  EXPECT_EQ(removal.at("objects_after"), 2);
+  EXPECT_EQ(removal.at("mode"), "dry-run");
+  EXPECT_EQ(removal.at("preflight_status"), "success");
+  EXPECT_EQ(rom.vector(), baseline.bytes);
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(ReadFile(cleanup.rom_path), baseline.disk_bytes);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+TEST(DungeonEditCommandsTest,
+     RemoveObjectManifestConflictFailsClosedWithBalancedJson) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                     ".manifest.json");
+  WriteObjectCowManifest(manifest_cleanup.file_path,
+                         /*protect_allocation=*/true);
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--index=0", "--expect-id=0x031", "--expect-x=1",
+       "--expect-y=2", "--expect-size=6", "--expect-layer=0",
+       "--manifest=" + manifest_cleanup.file_path.string(), "--write",
+       "--format=json"},
+      &rom, &output);
+
+  EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("Write conflict with Hack Manifest"));
+
+  // The preflight failure happens after the removal report is opened, so the
+  // nested object must still be closed for the JSON to stay parseable.
+  const auto result = ExpectRomFailedClosed(output, rom, baseline);
+  ASSERT_TRUE(result.contains("Remove Object"));
+  const auto& removal = result.at("Remove Object");
+  EXPECT_EQ(removal.at("allocator_capability"), "copy_on_write");
+  EXPECT_EQ(removal.at("manifest_write_policy"), "block");
+  EXPECT_EQ(removal.at("objects_before"), 3);
+  EXPECT_EQ(removal.at("objects_after"), 2);
+  EXPECT_EQ(removal.at("mode"), "write");
+  EXPECT_EQ(removal.at("preflight_status"), "failed");
+  EXPECT_THAT(removal.at("preflight_error").get<std::string>(),
+              HasSubstr("Write conflict with Hack Manifest"));
+  EXPECT_FALSE(removal.contains("write_status"));
+  EXPECT_FALSE(removal.contains("save_status"));
+}
+
+TEST(DungeonEditCommandsTest, RemoveObjectDryRunPreflightsAndPreservesRom) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--index=0", "--expect-id=0x031", "--expect-x=1",
+       "--expect-y=2", "--expect-size=6", "--expect-layer=0", "--format=json"},
+      &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output);
+  const auto& removal = result.at("Remove Object");
+  EXPECT_EQ(removal.at("object_id"), "0x031");
+  EXPECT_EQ(removal.at("objects_before"), 3);
+  EXPECT_EQ(removal.at("objects_after"), 2);
+  EXPECT_EQ(removal.at("mode"), "dry-run");
+  EXPECT_EQ(removal.at("preflight_status"), "success");
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(DungeonEditCommandsTest, RemoveObjectWriteSavesAndReopens) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--index=0", "--expect-id=0x031",
+                   "--expect-x=1", "--expect-y=2", "--expect-size=6",
+                   "--expect-layer=0", "--write", "--format=json"},
+                  &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_THAT(output, HasSubstr("\"preflight_status\": \"success\""));
+  EXPECT_THAT(output, HasSubstr("\"write_status\": \"success\""));
+  EXPECT_THAT(output, HasSubstr("\"save_status\": \"saved\""));
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 1);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0);
+  ASSERT_EQ(room.GetTileObjects().size(), 3u);
+  EXPECT_EQ(room.GetTileObjects()[0].id_, 0x112);
+  EXPECT_EQ(room.GetTileObjects()[1].id_, 0xF92);
+}
+
+TEST(DungeonEditCommandsTest, PlaceObjectRejectsInvalidSize) {
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--mock-rom", "--room=0x98", "--id=0x0031", "--x=1", "--y=2",
+                   "--size=nope", "--format=json"},
+                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Invalid integer for '--size'");
+}
+
+TEST(DungeonEditCommandsTest, PlaceObjectPreservesOmittedType1Size) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--room=0x00", "--id=0x031", "--x=1", "--y=2", "--format=json"}, &rom,
+      &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output);
+  const auto& placement = result.at("Place Object");
+  EXPECT_EQ(placement.at("size"), 0);
+  EXPECT_EQ(placement.at("preflight_status"), "success");
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(DungeonEditCommandsTest, PlaceObjectDefaultsOmittedType2Size) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--room=0x00", "--id=0x100", "--x=1", "--y=2", "--format=json"}, &rom,
+      &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output);
+  const auto& placement = result.at("Place Object");
+  EXPECT_EQ(placement.at("size"), 0);
+  EXPECT_EQ(placement.at("preflight_status"), "success");
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(DungeonEditCommandsTest, PlaceObjectDefaultsOmittedType3Size) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  WriteLong(&rom, zelda3::kChestsDataPointer1, PcToSnes(kChestTableDataPc));
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x00", "--id=0xF99", "--x=1", "--y=2",
+                   "--chest-item=0x33", "--format=json"},
+                  &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output);
+  const auto& placement = result.at("Place Object");
+  EXPECT_EQ(placement.at("size"), 6);
+  EXPECT_EQ(placement.at("preflight_status"), "success");
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(DungeonEditCommandsTest, PlaceObjectRejectsNoncanonicalFixedSize) {
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--mock-rom", "--room=0x98", "--id=0xF99", "--x=1", "--y=2",
+                   "--size=0", "--format=json"},
+                  nullptr, &output);
+
+  ExpectInvalidArgument(status,
+                        "Size 0 is not encodable for object 0xF99; expected 6");
+}
+
+TEST(DungeonEditCommandsTest, PlaceObjectRejectsRoomIdOutOfRange) {
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run({"--mock-rom", "--room=0x200", "--id=0x0031",
+                                   "--x=1", "--y=2", "--format=json"},
+                                  nullptr, &output);
+
+  ExpectInvalidArgument(status, "Room ID out of range");
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeChestUsesReceiptNamesAndReportsProvenance) {
+  for (const auto& [id, name] : std::vector<std::pair<uint8_t, std::string>>{
+           {0x00, "Fighter Sword"},
+           {0x1B, "Power Glove"},
+           {0x24, "Small Key"},
+           {0x25, "Compass"},
+           {0x32, "Big Key"},
+           {0x3A, "Tossed Bow"},
+           {0xFF, "Unknown item FF"}}) {
+    SCOPED_TRACE(static_cast<int>(id));
+    Rom rom;
+    InitializeStatefulChestObjectRom(&rom);
+    rom.mutable_data()[kChestTableDataPc + 2] = id;
+    rom.set_dirty(false);
+    const auto before = rom.vector();
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(
+        handler.Run({"--room=0x00", "--format=json"}, &rom, &output).ok());
+    const auto result = nlohmann::json::parse(output);
+    ASSERT_EQ(result.at("chests").size(), 1u);
+    EXPECT_EQ(result.at("chests")[0].at("item_name"), name);
+    EXPECT_EQ(result.at("chests")[0].at("item_name_source"),
+              id == 0xFF ? "unknown" : "vanilla_receipt");
+    EXPECT_EQ(rom.vector(), before);
+    EXPECT_FALSE(rom.dirty());
+  }
+}
+
+TEST(DungeonEditCommandsTest, StaircaseReportIsOptInAndReadOnly) {
+  Rom rom;
+  InitializeStatefulChestObjectRom(&rom);
+  auto room = zelda3::LoadRoomHeaderFromRom(&rom, 0);
+  const int layout_pc = SnesToPc(zelda3::kRoomLayoutPointers[room.layout_id()]);
+  rom.mutable_data()[layout_pc] = 0xFF;
+  rom.mutable_data()[layout_pc + 1] = 0xFF;
+  // Replace the first object with a spiral stair; preserve stream delimiters.
+  const auto encoded =
+      zelda3::RoomObject(0x138, 10, 10, 0).EncodeObjectToBytes();
+  rom.mutable_data()[kObjectDataPc + 2] = encoded.b1;
+  rom.mutable_data()[kObjectDataPc + 3] = encoded.b2;
+  rom.mutable_data()[kObjectDataPc + 4] = encoded.b3;
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(handler
+                  .Run({"--room=0x00", "--include-staircase-resolution",
+                        "--format=json"},
+                       &rom, &output)
+                  .ok());
+  const auto report = nlohmann::json::parse(output).at("staircase_resolution");
+  EXPECT_EQ(report.at("model"), "vanilla_collision_preview");
+  EXPECT_FALSE(report.at("runtime_qualified").get<bool>());
+  ASSERT_EQ(report.at("objects").size(), 1u);
+  EXPECT_EQ(report.at("objects")[0].at("vanilla_slot"), 0);
+  EXPECT_EQ(report.at("objects")[0].at("status"), "resolved");
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest, ChestReadbackHonorsExplicitProjectReceiptLabel) {
+  zelda3::ResourceLabelProvider::ProjectLabels labels;
+  labels["item_receipt"]["0x3A"] = "Wolf Mask";
+  struct ResetLabels {
+    ~ResetLabels() { zelda3::GetResourceLabels().SetProjectLabels(nullptr); }
+  } reset;
+  zelda3::GetResourceLabels().SetProjectLabels(&labels);
+  Rom rom;
+  InitializeStatefulChestObjectRom(&rom);
+  rom.mutable_data()[kChestTableDataPc + 2] = 0x3A;
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output).ok());
+  const auto result = nlohmann::json::parse(output);
+  EXPECT_EQ(result.at("chests")[0].at("item_id"), "0x3A");
+  EXPECT_EQ(result.at("chests")[0].at("item_name"), "Wolf Mask");
+  EXPECT_EQ(result.at("chests")[0].at("item_name_source"), "project");
+}
+
+TEST(DungeonEditCommandsTest, ChestSummaryCountsReceiptZeroAsReward) {
+  Rom rom;
+  InitializeStatefulChestObjectRom(&rom);
+  rom.mutable_data()[zelda3::kChestsLengthPointer] = 6;
+  for (int i = 0; i < 6; ++i)
+    rom.mutable_data()[kChestTableDataPc + i] = 0;
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  handlers::DungeonListChestsCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output).ok());
+  const auto result = nlohmann::json::parse(output).at("Dungeon Chests");
+  EXPECT_EQ(result.at("summary").at("unique_items"), 1);
+  const auto& duplicates = result.at("summary").at("duplicate_items");
+  ASSERT_EQ(duplicates.size(), 1u);
+  EXPECT_EQ(duplicates[0].at("item_name"), "Fighter Sword");
+  EXPECT_EQ(duplicates[0].at("count"), 2);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest, PotReadbackKeepsOddRowBitOutOfXCoordinate) {
+  Rom rom;
+  InitializePotItemRom(&rom);
+  rom.mutable_data()[kPotDataPc] = 0xCE;
+  rom.mutable_data()[kPotDataPc + 1] = 0x04;
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  handlers::DungeonListPotItemsCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output).ok());
+  const auto result = nlohmann::json::parse(output).at("Dungeon Pot Items");
+  EXPECT_EQ(result.at("items")[0].at("position"), "0x04CE");
+  EXPECT_EQ(result.at("items")[0].at("tile_x"), 39);
+  EXPECT_EQ(result.at("items")[0].at("tile_y"), 9);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeRoomWithoutObjectsFlagPreservesLegacyShapeAndCount) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output);
+  EXPECT_FALSE(result.contains("objects"));
+  EXPECT_FALSE(result.contains("staircase_resolution"));
+  EXPECT_FALSE(result.contains("inspection"));
+  EXPECT_FALSE(result.contains("pot_items"));
+  // The legacy count includes the synthesized lightable-torch table object.
+  EXPECT_EQ(result.at("properties").at("object_count"), 4);
+  ASSERT_EQ(result.at("doors").size(), 1u);
+  EXPECT_EQ(result.at("doors").at(0).at("index"), 0);
+  EXPECT_EQ(result.at("doors").at(0).at("type_id"), "0x04");
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeRoomIncludesEncodedObjectsInStreamOrderAndIsReadOnly) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--include-objects", "--format=json"}, &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto result = nlohmann::json::parse(output);
+  const auto& objects = result.at("objects");
+  ASSERT_EQ(objects.size(), 3u);
+  EXPECT_EQ(result.at("properties").at("object_count"), objects.size());
+
+  EXPECT_EQ(objects.at(0).at("object_id"), "0x031");
+  EXPECT_EQ(objects.at(0).at("subtype"), 1);
+  EXPECT_EQ(objects.at(0).at("x"), 1);
+  EXPECT_EQ(objects.at(0).at("y"), 2);
+  EXPECT_EQ(objects.at(0).at("size"), 6);
+  EXPECT_EQ(objects.at(0).at("stream_index"), 0);
+  EXPECT_EQ(objects.at(0).at("entity_kind"), "room_object");
+  EXPECT_EQ(objects.at(0).at("coordinate_space"), "room_tile8");
+  EXPECT_EQ(objects.at(0).at("name_source"), "vanilla_object_catalog");
+  EXPECT_FALSE(objects.at(0).at("name").get<std::string>().empty());
+
+  EXPECT_EQ(objects.at(1).at("object_id"), "0x112");
+  EXPECT_EQ(objects.at(1).at("subtype"), 2);
+  EXPECT_EQ(objects.at(1).at("x"), 17);
+  EXPECT_EQ(objects.at(1).at("y"), 34);
+  EXPECT_EQ(objects.at(1).at("size"), 0);
+  EXPECT_EQ(objects.at(1).at("stream_index"), 1);
+
+  EXPECT_EQ(objects.at(2).at("object_id"), "0xF92");
+  EXPECT_EQ(objects.at(2).at("subtype"), 3);
+  EXPECT_EQ(objects.at(2).at("x"), 3);
+  EXPECT_EQ(objects.at(2).at("y"), 4);
+  EXPECT_EQ(objects.at(2).at("size"), 8);
+  EXPECT_EQ(objects.at(2).at("stream_index"), 2);
+
+  // The table-backed torch is intentionally absent, while the door parsed
+  // from the encoded stream remains available through the existing array.
+  ASSERT_EQ(result.at("doors").size(), 1u);
+  const auto& door = result.at("doors").at(0);
+  EXPECT_EQ(door.at("entity_kind"), "door");
+  EXPECT_EQ(door.at("bounds_px").at("coordinate_space"), "room_pixels");
+  EXPECT_EQ(door.at("bounds_px").at("x"), door.at("tile_x").get<int>() * 8);
+  // This fixture's south door is drawn one tile below its encoded anchor.
+  // Scene overlays need the render bounds, not anchor * 8 on every axis.
+  EXPECT_EQ(door.at("tile_y"), 26);
+  EXPECT_EQ(door.at("bounds_px").at("y"), 216);
+  EXPECT_GT(door.at("bounds_px").at("width").get<int>(), 0);
+  EXPECT_GT(door.at("bounds_px").at("height").get<int>(), 0);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+TEST(DungeonEditCommandsTest, DescribeRoomKeepsUnicodeObjectNames) {
+  Rom rom;
+  InitializeDescribeRoomObjectsRom(&rom);
+  const auto encoded =
+      zelda3::RoomObject(0x005, 45, 35, 0).EncodeObjectToBytes();
+  rom.mutable_data()[kObjectDataPc + 2] = encoded.b1;
+  rom.mutable_data()[kObjectDataPc + 3] = encoded.b2;
+  rom.mutable_data()[kObjectDataPc + 4] = encoded.b3;
+  const auto before = rom.vector();
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(handler
+                  .Run({"--room=0x00", "--include-objects", "--format=json"},
+                       &rom, &output)
+                  .ok());
+  const auto result = nlohmann::json::parse(output);
+  EXPECT_EQ(result.at("objects").at(0).at("name"), "Wall columns (north) ↔");
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(DungeonEditCommandsTest, SetCollisionTileRejectsRoomIdOutOfRange) {
+  handlers::DungeonSetCollisionTileCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--mock-rom", "--room=0x200", "--tiles=10,5,0xB7", "--format=json"},
+      nullptr, &output);
+
+  ExpectInvalidArgument(status, "Room ID out of range");
+}
+
+TEST(DungeonEditCommandsTest, SetCollisionTileRejectsMalformedTileTuple) {
+  handlers::DungeonSetCollisionTileCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--mock-rom", "--room=0xB8", "--tiles=10,5", "--format=json"}, nullptr,
+      &output);
+
+  ExpectInvalidArgument(status, "Invalid tile spec");
+}
+
+TEST(DungeonEditCommandsTest,
+     CollisionFloorPreviewReportsPresenceWithoutChangingRomOrDisk) {
+  Rom rom;
+  InitializeCollisionEditRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+
+  handlers::DungeonSetCollisionTileCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(handler
+                  .Run({"--room=0x00", "--tiles=10,5,0x00", "--format=json"},
+                       &rom, &output)
+                  .ok());
+  const auto result = ExpectRomFailedClosed(output, rom, baseline);
+  const auto& report = result.at("Set Collision Tiles");
+  EXPECT_EQ(report.at("mode"), "dry-run");
+  ASSERT_EQ(report.at("changes").size(), 1u);
+  EXPECT_EQ(report.at("changes")[0].at("old_tile"), "0x00");
+  EXPECT_EQ(report.at("changes")[0].at("new_tile"), "0x00");
+  EXPECT_FALSE(report.at("changes")[0].at("old_override_present"));
+  EXPECT_TRUE(report.at("changes")[0].at("new_override_present"));
+}
+
+TEST(DungeonEditCommandsTest,
+     CollisionFloorWriteReopensWithAbsentNeighborAndUnrelatedRoomIntact) {
+  for (const bool mixed : {false, true}) {
+    SCOPED_TRACE(mixed);
+    Rom rom;
+    InitializeCollisionEditRom(&rom);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_filename(cleanup.rom_path.string());
+    const auto before = rom.vector();
+    const auto other = zelda3::LoadCustomCollisionMap(&rom, 1);
+    ASSERT_TRUE(other.ok()) << other.status();
+    handlers::DungeonSetCollisionTileCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(
+        handler
+            .Run({"--room=0x00",
+                  mixed ? "--tiles=10,5,0x00;11,5,0xB7" : "--tiles=10,5,0x00",
+                  "--write", "--format=json"},
+                 &rom, &output)
+            .ok());
+    EXPECT_EQ(nlohmann::json::parse(output)
+                  .at("Set Collision Tiles")
+                  .at("save_status"),
+              "saved");
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    const auto map = zelda3::LoadCustomCollisionMap(&reopened, 0);
+    ASSERT_TRUE(map.ok()) << map.status();
+    ASSERT_TRUE(map->has_data);
+    EXPECT_TRUE(map->HasOverride(5 * 64 + 10));
+    EXPECT_EQ(map->tiles[5 * 64 + 10], 0);
+    EXPECT_FALSE(map->HasOverride(5 * 64 + 12));
+    EXPECT_EQ(map->tiles[5 * 64 + 12], 0);
+    EXPECT_EQ(map->HasOverride(5 * 64 + 11), mixed);
+    const auto other_after = zelda3::LoadCustomCollisionMap(&reopened, 1);
+    ASSERT_TRUE(other_after.ok()) << other_after.status();
+    EXPECT_EQ(*other_after, *other);
+    EXPECT_EQ(rom.vector(), reopened.vector());
+
+    // Only room 0's pointer and its newly allocated sparse stream may change.
+    const int pointer_pc = zelda3::kCustomCollisionRoomPointers;
+    const uint32_t pointer = reopened.data()[pointer_pc] |
+                             (reopened.data()[pointer_pc + 1] << 8) |
+                             (reopened.data()[pointer_pc + 2] << 16);
+    const int data_pc = SnesToPc(pointer);
+    const int stream_bytes = mixed ? 10 : 7;
+    ASSERT_GE(data_pc, zelda3::kCustomCollisionDataPosition);
+    ASSERT_LE(data_pc + stream_bytes, zelda3::kCustomCollisionDataSoftEnd);
+    ASSERT_EQ(reopened.size(), before.size());
+    for (size_t pc = 0; pc < before.size(); ++pc) {
+      if (before[pc] != reopened.data()[pc]) {
+        EXPECT_TRUE((pc >= static_cast<size_t>(pointer_pc) &&
+                     pc < static_cast<size_t>(pointer_pc + 3)) ||
+                    (pc >= static_cast<size_t>(data_pc) &&
+                     pc < static_cast<size_t>(data_pc + stream_bytes)))
+            << "Unexpected write at PC " << pc;
+      }
+    }
+    const auto backups = FindBackupArtifacts(cleanup.rom_path);
+    ASSERT_EQ(backups.size(), 1u);
+    EXPECT_EQ(ReadFile(backups.front()), before);
+
+    handlers::DungeonListCustomCollisionCommandHandler list;
+    ASSERT_TRUE(
+        list.Run({"--room=0x00", "--all", "--format=json"}, &reopened, &output)
+            .ok());
+    const auto readback =
+        nlohmann::json::parse(output).at("Dungeon Custom Collision");
+    EXPECT_EQ(readback.at("override_tiles"), mixed ? 2 : 1);
+    EXPECT_EQ(readback.at("nonzero_tiles"), mixed ? 1 : 0);
+    ASSERT_EQ(readback.at("tiles").size(), 4096u);
+    EXPECT_TRUE(readback.at("tiles")[5 * 64 + 10].at("override_present"));
+    EXPECT_FALSE(readback.at("tiles")[5 * 64 + 12].at("override_present"));
+
+    output.clear();
+    ASSERT_TRUE(
+        list.Run({"--room=0x00", "--format=json"}, &reopened, &output).ok());
+    const auto default_readback =
+        nlohmann::json::parse(output).at("Dungeon Custom Collision");
+    EXPECT_EQ(default_readback.at("filter_mode"), "overrides");
+    EXPECT_EQ(default_readback.at("match_count"), mixed ? 2 : 1);
+    ASSERT_EQ(default_readback.at("tiles").size(), mixed ? 2u : 1u);
+    EXPECT_EQ(default_readback.at("tiles")[0].at("x"), 10);
+    EXPECT_EQ(default_readback.at("tiles")[0].at("y"), 5);
+    EXPECT_EQ(default_readback.at("tiles")[0].at("tile"), "0x00");
+    EXPECT_TRUE(default_readback.at("tiles")[0].at("override_present"));
+  }
+}
+
+TEST(DungeonEditCommandsTest,
+     CollisionFloorSaveFailureRollsBackAndKeepsBackup) {
+  Rom rom;
+  InitializeCollisionEditRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+  yaze::test::ScopedRomStagingFailure fault;
+  handlers::DungeonSetCollisionTileCommandHandler handler;
+  std::string output;
+  const auto status = handler.Run(
+      {"--room=0x00", "--tiles=10,5,0x00", "--write", "--format=json"}, &rom,
+      &output);
+  EXPECT_TRUE(absl::IsInternal(status)) << status;
+  EXPECT_TRUE(nlohmann::json::parse(output)
+                  .at("Set Collision Tiles")
+                  .contains("save_error"));
+  EXPECT_EQ(rom.vector(), baseline.bytes);
+  EXPECT_EQ(rom.size(), baseline.size);
+  EXPECT_EQ(rom.filename(), baseline.filename);
+  EXPECT_EQ(rom.dirty(), baseline.dirty);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), baseline.disk_bytes);
+  const auto backups = FindBackupArtifacts(cleanup.rom_path);
+  ASSERT_EQ(backups.size(), 1u);
+  EXPECT_EQ(ReadFile(backups.front()), baseline.disk_bytes);
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyRejectsMalformedValueWithStructuredError) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--property=palette",
+                   "--value=nope", "--format=json"},
+                  &rom, &output);
+
+  ExpectInvalidArgument(status, "Invalid value format");
+  const auto report = nlohmann::json::parse(output);
+  const auto& result = report.at("Dungeon Room Property Set");
+  EXPECT_EQ(result.at("status"), "error");
+  EXPECT_THAT(result.at("error").get<std::string>(),
+              HasSubstr("Invalid value format"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyRejectsUnsupportedPropertyWithStructuredError) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--property=unknown",
+                   "--value=0x01", "--format=json"},
+                  &rom, &output);
+
+  ExpectInvalidArgument(status, "Unsupported property");
+  const auto report = nlohmann::json::parse(output);
+  const auto& result = report.at("Dungeon Room Property Set");
+  EXPECT_EQ(result.at("status"), "error");
+  EXPECT_THAT(result.at("error").get<std::string>(),
+              HasSubstr("Unsupported property"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyRejectsOutOfRangeRoomIdWithoutMutation) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  const std::vector<uint8_t> before = rom.vector();
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x128", "--property=palette",
+                   "--value=0x01", "--format=json"},
+                  &rom, &output);
+
+  ExpectInvalidArgument(status, "Invalid room ID");
+  const auto report = nlohmann::json::parse(output);
+  const auto& result = report.at("Dungeon Room Property Set");
+  EXPECT_EQ(result.at("status"), "error");
+  EXPECT_THAT(result.at("error").get<std::string>(),
+              HasSubstr("Invalid room ID"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest, SetRoomPropertyMockRomCommitsSerializedHeader) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--property=palette",
+                   "--value=0x02", "--format=json"},
+                  &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(rom.data()[kRoomHeaderDataPc + 1], 0x02);
+  EXPECT_TRUE(rom.dirty());
+  EXPECT_THAT(output, HasSubstr("\"save_status\": \"mock-rom-skipped\""));
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyHeaderManifestConflictsCreateNoSaveArtifacts) {
+  struct Case {
+    const char* name;
+    const char* property;
+    const char* value;
+    int protected_pc;
+  };
+  const std::array<Case, 3> cases = {{
+      {"palette byte", "palette", "0x02", kRoomHeaderDataPc + 1},
+      {"tag2 byte", "tag2", "0x07", kRoomHeaderDataPc + 6},
+      {"message ID footprint", "palette", "0x02", zelda3::kMessagesIdDungeon},
+  }};
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    Rom rom;
+    InitializeRoomHeaderRom(&rom);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_filename(cleanup.rom_path.string());
+    rom.set_dirty(false);
+    ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                       ".manifest.json");
+    WriteOwnershipOnlyManifest(manifest_cleanup.file_path,
+                               test_case.protected_pc);
+    const std::vector<uint8_t> before = rom.vector();
+    const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    const absl::Status status = handler.Run(
+        {"--room=0x00", "--property=" + std::string(test_case.property),
+         "--value=" + std::string(test_case.value),
+         "--manifest=" + manifest_cleanup.file_path.string(), "--format=json"},
+        &rom, &output);
+
+    EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+    EXPECT_THAT(std::string(status.message()),
+                HasSubstr("Write conflict with Hack Manifest"));
+    EXPECT_EQ(rom.vector(), before);
+    EXPECT_FALSE(rom.dirty());
+    EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+    EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+    EXPECT_FALSE(std::filesystem::exists(cleanup.rom_path.string() + ".tmp"));
+  }
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyHeaderAcceptsOwnershipOnlyManifest) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  ScopedFileCleanup manifest_cleanup(MakeUniqueTempRomPath().string() +
+                                     ".manifest.json");
+  WriteOwnershipOnlyManifest(manifest_cleanup.file_path, kObjectDataPc);
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--mock-rom", "--room=0x00", "--property=palette", "--value=0x02",
+       "--manifest=" + manifest_cleanup.file_path.string(), "--format=json"},
+      &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(rom.data()[kRoomHeaderDataPc + 1], 0x02);
+  const auto report = nlohmann::json::parse(output);
+  const auto& result = report.at("Dungeon Room Property Set");
+  EXPECT_EQ(result.at("manifest"), manifest_cleanup.file_path.string());
+  EXPECT_FALSE(result.contains("allocator_capability"));
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyPersistsObjectStreamHeaderFieldsWithPerFieldRmw) {
+  struct Case {
+    const char* property;
+    const char* value;
+    uint8_t expected_byte0;
+    uint8_t expected_byte1;
+    uint8_t expected_layout;
+    uint8_t expected_floor1;
+    uint8_t expected_floor2;
+  };
+  const std::array<Case, 4> cases = {{
+      {"layout", "0x03", kObjectHeaderByte0, 0xEF, 3, 5, 10},
+      {"layout_id", "0x04", kObjectHeaderByte0, 0xF3, 4, 5, 10},
+      {"floor1", "0x02", 0xA2, kObjectHeaderByte1, 0, 2, 10},
+      {"floor2", "0x03", 0x35, kObjectHeaderByte1, 0, 5, 3},
+  }};
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.property);
+    Rom rom;
+    InitializeRoomHeaderRom(&rom);
+    const std::vector<uint8_t> payload_before(rom.data() + kObjectDataPc + 2,
+                                              rom.data() + kObjectDataPc + 10);
+
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    const absl::Status status = handler.Run(
+        {"--mock-rom", "--room=0x00",
+         "--property=" + std::string(test_case.property),
+         "--value=" + std::string(test_case.value), "--format=json"},
+        &rom, &output);
+
+    ASSERT_TRUE(status.ok()) << status;
+    EXPECT_EQ(rom.data()[kObjectDataPc], test_case.expected_byte0);
+    EXPECT_EQ(rom.data()[kObjectDataPc + 1], test_case.expected_byte1);
+    EXPECT_TRUE(std::equal(payload_before.begin(), payload_before.end(),
+                           rom.data() + kObjectDataPc + 2));
+    const zelda3::Room reloaded = zelda3::LoadRoomFromRom(&rom, 0);
+    EXPECT_EQ(reloaded.layout_id(), test_case.expected_layout);
+    EXPECT_EQ(reloaded.floor1(), test_case.expected_floor1);
+    EXPECT_EQ(reloaded.floor2(), test_case.expected_floor2);
+    EXPECT_THAT(output, HasSubstr("\"status\": \"success\""));
+    EXPECT_THAT(output, HasSubstr("\"save_status\": \"mock-rom-skipped\""));
+  }
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyRejectsObjectStreamHeaderValuesOutsideEncodedRange) {
+  const std::array<std::pair<const char*, const char*>, 3> cases = {{
+      {"layout", "0x08"},
+      {"floor1", "0x10"},
+      {"floor2", "0x10"},
+  }};
+  for (const auto& [property, value] : cases) {
+    SCOPED_TRACE(property);
+    Rom rom;
+    InitializeRoomHeaderRom(&rom);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_filename(cleanup.rom_path.string());
+    rom.set_dirty(false);
+    const auto before = rom.vector();
+
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    const absl::Status status =
+        handler.Run({"--room=0x00", "--property=" + std::string(property),
+                     "--value=" + std::string(value), "--format=json"},
+                    &rom, &output);
+
+    ExpectInvalidArgument(status, "must be in range");
+    EXPECT_EQ(rom.vector(), before);
+    EXPECT_FALSE(rom.dirty());
+    EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+    EXPECT_FALSE(std::filesystem::exists(cleanup.rom_path.string() + ".tmp"));
+  }
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertySharedObjectHeaderFailsClosedWithoutManifest) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  SetRoomObjectPointer(&rom, 1, kObjectDataPc);
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--mock-rom", "--room=0x00", "--property=layout",
+                   "--value=0x03", "--format=json"},
+                  &rom, &output);
+
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()), HasSubstr("copy-on-write"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertySharedObjectHeaderUsesManifestCopyOnWrite) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  SetRoomObjectPointer(&rom, 1, kObjectDataPc);
+  rom.set_dirty(false);
+  const std::vector<uint8_t> old_stream(rom.data() + kObjectDataPc,
+                                        rom.data() + kObjectDataPc + 10);
+  ScopedFileCleanup manifest_cleanup(MakeUniqueTempRomPath().string() +
+                                     ".manifest.json");
+  WriteObjectCowManifest(manifest_cleanup.file_path);
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--mock-rom", "--room=0x00", "--property=layout", "--value=0x03",
+       "--manifest=" + manifest_cleanup.file_path.string(), "--format=json"},
+      &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(ReadRoomObjectPointerPc(rom, 0), kObjectAllocationPc);
+  EXPECT_EQ(ReadRoomObjectPointerPc(rom, 1), kObjectDataPc);
+  EXPECT_TRUE(std::equal(old_stream.begin(), old_stream.end(),
+                         rom.data() + kObjectDataPc));
+  EXPECT_EQ(rom.data()[kObjectAllocationPc], kObjectHeaderByte0);
+  EXPECT_EQ(rom.data()[kObjectAllocationPc + 1], 0xEF);
+  EXPECT_TRUE(std::equal(old_stream.begin() + 2, old_stream.end(),
+                         rom.data() + kObjectAllocationPc + 2));
+  EXPECT_THAT(output, HasSubstr("\"allocator_capability\": \"copy_on_write\""));
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyManifestPreflightFailureCreatesNoSaveArtifacts) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  SetRoomObjectPointer(&rom, 1, kObjectDataPc);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                     ".manifest.json");
+  WriteObjectCowManifest(manifest_cleanup.file_path,
+                         /*protect_allocation=*/true);
+  const auto before = rom.vector();
+  const auto disk_before = ReadFile(cleanup.rom_path);
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=layout", "--value=0x03",
+       "--manifest=" + manifest_cleanup.file_path.string(), "--format=json"},
+      &rom, &output);
+
+  EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+  EXPECT_FALSE(std::filesystem::exists(cleanup.rom_path.string() + ".tmp"));
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyRequiredBackupFailureRollsBackCallerRom) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "NAME_MAX backup failure fixture is POSIX-only";
+#else
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+
+  const auto parent = std::filesystem::temp_directory_path();
+  const long name_max = pathconf(parent.c_str(), _PC_NAME_MAX);
+  if (name_max < 128) {
+    GTEST_SKIP() << "Filesystem does not expose a usable NAME_MAX";
+  }
+  const auto nonce =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  std::string filename = "yaze_room_property_backup_" + std::to_string(nonce);
+  const size_t target_length = static_cast<size_t>(name_max) - 4;
+  ASSERT_LT(filename.size(), target_length);
+  filename.append(target_length - filename.size(), 'r');
+
+  ScopedRomArtifactsCleanup cleanup(parent / filename);
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+  const size_t size_before = rom.size();
+  const bool dirty_before = rom.dirty();
+  const std::string filename_before = rom.filename();
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=palette", "--value=0x02", "--format=json"},
+      &rom, &output);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_THAT(std::string(status.message()), HasSubstr("required ROM backup"));
+  EXPECT_THAT(output, HasSubstr("\"status\": \"error\""));
+  EXPECT_THAT(output, HasSubstr("\"save_error\""));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(rom.size(), size_before);
+  EXPECT_EQ(rom.dirty(), dirty_before);
+  EXPECT_EQ(rom.filename(), filename_before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_FALSE(std::filesystem::exists(cleanup.rom_path.string() + ".tmp"));
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+#endif
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyDiskSaveFailureRollsBackCallerRom) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  yaze::test::ScopedRomStagingFailure staging_failure;
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+  const size_t size_before = rom.size();
+  const bool dirty_before = rom.dirty();
+  const std::string filename_before = rom.filename();
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=palette", "--value=0x02", "--format=json"},
+      &rom, &output);
+
+  EXPECT_TRUE(absl::IsInternal(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("Could not create temp ROM file"));
+  EXPECT_THAT(output, HasSubstr("\"status\": \"error\""));
+  EXPECT_THAT(output, HasSubstr("\"save_error\""));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(rom.size(), size_before);
+  EXPECT_EQ(rom.dirty(), dirty_before);
+  EXPECT_EQ(rom.filename(), filename_before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  const auto backups = FindBackupArtifacts(cleanup.rom_path);
+  ASSERT_EQ(backups.size(), 1u);
+  EXPECT_EQ(ReadFile(backups.front()), disk_before);
+}
+
+TEST(DungeonEditCommandsTest, SetRoomPropertySavesBackupAndReopens) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=palette", "--value=0x02", "--format=json"},
+      &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_THAT(output, HasSubstr("\"save_status\": \"saved\""));
+  std::vector<uint8_t> expected = disk_before;
+  expected[kRoomHeaderDataPc + 1] = 0x02;
+  EXPECT_EQ(rom.vector(), expected);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), expected);
+  EXPECT_FALSE(rom.dirty());
+  const auto backups = FindBackupArtifacts(cleanup.rom_path);
+  ASSERT_EQ(backups.size(), 1u);
+  EXPECT_EQ(ReadFile(backups.front()), disk_before);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  const zelda3::Room room = zelda3::LoadRoomHeaderFromRom(&reopened, 0);
+  EXPECT_EQ(room.bg2(), background2::DarkRoom);
+  EXPECT_EQ(room.collision(), static_cast<zelda3::CollisionKey>(3));
+  EXPECT_EQ(room.palette(), 0x02);
+  EXPECT_EQ(room.blockset(), 0x22);
+  EXPECT_EQ(room.spriteset(), 0x33);
+  EXPECT_EQ(room.effect(), static_cast<zelda3::EffectKey>(0x04));
+  EXPECT_EQ(room.tag1(), static_cast<zelda3::TagKey>(0x05));
+  EXPECT_EQ(room.tag2(), static_cast<zelda3::TagKey>(0x06));
+  EXPECT_EQ(room.staircase_plane(0), 0x01);
+  EXPECT_EQ(room.staircase_plane(1), 0x02);
+  EXPECT_EQ(room.staircase_plane(2), 0x03);
+  EXPECT_EQ(room.staircase_plane(3), 0x03);
+  EXPECT_EQ(room.holewarp(), 0x77);
+  EXPECT_EQ(room.staircase_room(0), 0x88);
+  EXPECT_EQ(room.staircase_room(1), 0x99);
+  EXPECT_EQ(room.staircase_room(2), 0xAA);
+  EXPECT_EQ(room.staircase_room(3), 0xBB);
+  EXPECT_EQ(room.message_id(), kRoomMessageSentinel);
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyObjectHeaderDiskFailureRollsBackCallerRom) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  yaze::test::ScopedRomStagingFailure staging_failure;
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=layout", "--value=0x03", "--format=json"},
+      &rom, &output);
+
+  EXPECT_TRUE(absl::IsInternal(status)) << status;
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  const auto backups = FindBackupArtifacts(cleanup.rom_path);
+  ASSERT_EQ(backups.size(), 1u);
+  EXPECT_EQ(ReadFile(backups.front()), disk_before);
+  EXPECT_THAT(output, HasSubstr("\"save_error\""));
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyObjectHeaderRequiredBackupFailureRollsBackCallerRom) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "NAME_MAX backup failure fixture is POSIX-only";
+#else
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  const auto parent = std::filesystem::temp_directory_path();
+  const long name_max = pathconf(parent.c_str(), _PC_NAME_MAX);
+  if (name_max < 128) {
+    GTEST_SKIP() << "Filesystem does not expose a usable NAME_MAX";
+  }
+  std::string filename =
+      "yaze_object_header_backup_" +
+      std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count());
+  const size_t target_length = static_cast<size_t>(name_max) - 4;
+  ASSERT_LT(filename.size(), target_length);
+  filename.append(target_length - filename.size(), 'h');
+  ScopedRomArtifactsCleanup cleanup(parent / filename);
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=floor1", "--value=0x02", "--format=json"},
+      &rom, &output);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_THAT(std::string(status.message()), HasSubstr("required ROM backup"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+  EXPECT_FALSE(std::filesystem::exists(cleanup.rom_path.string() + ".tmp"));
+#endif
+}
+
+TEST(DungeonEditCommandsTest,
+     SetRoomPropertyObjectHeaderSavesBackupAndReopens) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+
+  handlers::DungeonSetRoomPropertyCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--room=0x00", "--property=layout", "--value=0x03", "--format=json"},
+      &rom, &output);
+
+  ASSERT_TRUE(status.ok()) << status;
+  std::vector<uint8_t> expected = disk_before;
+  expected[kObjectDataPc + 1] = 0xEF;
+  EXPECT_EQ(rom.vector(), expected);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), expected);
+  EXPECT_FALSE(rom.dirty());
+  const auto backups = FindBackupArtifacts(cleanup.rom_path);
+  ASSERT_EQ(backups.size(), 1u);
+  EXPECT_EQ(ReadFile(backups.front()), disk_before);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0);
+  EXPECT_EQ(room.layout_id(), 3);
+  EXPECT_EQ(room.floor1(), 5);
+  EXPECT_EQ(room.floor2(), 10);
+}
+
+TEST(DungeonEditCommandsTest,
+     PlaceSpriteWriteFailsClosedWhenRepackingRequired) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x00)).ok());
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  {
+    std::ofstream seed(cleanup.rom_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(seed.is_open());
+    seed.write(reinterpret_cast<const char*>(rom.data()),
+               static_cast<std::streamsize>(rom.size()));
+    ASSERT_TRUE(seed.good());
+  }
+  rom.set_filename(cleanup.rom_path.string());
+
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesEndData - 2);
+  }
+  SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
+  SetRoomSpritePointer(&rom, table_pc, 1, zelda3::kSpritesData + 0x02);
+
+  const std::vector<uint8_t> empty_payload = {0xFF};
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0x00, empty_payload);
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x02, 0x00, empty_payload);
+  WriteSpriteStream(&rom, zelda3::kSpritesEndData - 2, 0x00, empty_payload);
+
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+
+  const auto before = rom.vector();
+  handlers::DungeonPlaceSpriteCommandHandler place_handler;
+
+  std::string dry_output;
+  auto dry_status =
+      place_handler.Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                         "--subtype=4", "--format=json"},
+                        &rom, &dry_output);
+  EXPECT_TRUE(absl::IsResourceExhausted(dry_status)) << dry_status;
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+  EXPECT_THAT(dry_output, HasSubstr("\"mode\": \"dry-run\""));
+  EXPECT_THAT(dry_output, HasSubstr("\"preflight_status\": \"failed\""));
+
+  std::string write_output;
+  auto write_status =
+      place_handler.Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                         "--subtype=4", "--write", "--format=json"},
+                        &rom, &write_output);
+  EXPECT_TRUE(absl::IsResourceExhausted(write_status))
+      << write_status.message();
+  EXPECT_EQ(write_status.code(), dry_status.code());
+  EXPECT_EQ(write_status.message(), dry_status.message());
+  EXPECT_THAT(write_output, HasSubstr("repacking is required"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 0), zelda3::kSpritesData);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+TEST(DungeonEditCommandsTest,
+     PlaceSpriteWriteRelocatesWhenTailFitsAndRoundTrips) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x00)).ok());
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesData + 0x20);
+  }
+  SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
+  SetRoomSpritePointer(&rom, table_pc, 1, zelda3::kSpritesData + 0x02);
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0x01, {0xFF});
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x02, 0x00, {0xFF});
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x20, 0x00, {0xFF});
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+  handlers::DungeonPlaceSpriteCommandHandler place_handler;
+
+  std::string dry_output;
+  ASSERT_TRUE(place_handler
+                  .Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                        "--subtype=4", "--format=json"},
+                       &rom, &dry_output)
+                  .ok())
+      << dry_output;
+  const auto dry_json = nlohmann::json::parse(dry_output).at("Place Sprite");
+  EXPECT_EQ(dry_json.at("allocator_capability"), "bank09_tail");
+  EXPECT_EQ(dry_json.at("storage_strategy"), "relocate");
+  EXPECT_EQ(dry_json.at("source_snes_address"), "0x09D8B0");
+  EXPECT_EQ(dry_json.at("planned_snes_address"), "0x09D8D2");
+  EXPECT_EQ(dry_json.at("bytes_written"), 7);
+  EXPECT_EQ(rom.vector(), baseline.bytes);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+
+  std::string write_output;
+  ASSERT_TRUE(place_handler
+                  .Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                        "--subtype=4", "--write", "--format=json"},
+                       &rom, &write_output)
+                  .ok())
+      << write_output;
+  const auto write_json =
+      nlohmann::json::parse(write_output).at("Place Sprite");
+  EXPECT_EQ(write_json.at("storage_strategy"), "relocate");
+  EXPECT_EQ(write_json.at("planned_snes_address"), "0x09D8D2");
+  EXPECT_EQ(write_json.at("verified_reload"), true);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 1);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  EXPECT_EQ(ReadRoomSpritePointerPc(reopened, table_pc, 0),
+            zelda3::kSpritesData + 0x22);
+  EXPECT_EQ(ReadRoomSpritePointerPc(reopened, table_pc, 1),
+            zelda3::kSpritesData + 0x02);
+  EXPECT_EQ(reopened.data()[zelda3::kSpritesData + 0x22], 0x01);
+  auto room0 = zelda3::LoadRoomHeaderFromRom(&reopened, 0);
+  room0.LoadSprites();
+  ASSERT_EQ(room0.GetSprites().size(), 1u);
+  EXPECT_EQ(room0.GetSprites()[0].id(), 0xA3);
+}
+
+TEST(DungeonEditCommandsTest,
+     RemoveAndMoveSpriteSharedStreamRelocateWhenTailFits) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x00)).ok());
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesData + 0x30);
+  }
+  SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
+  SetRoomSpritePointer(&rom, table_pc, 1, zelda3::kSpritesData);  // Shared!
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0x00, EncodeSpritePayload(2));
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x30, 0x00, {0xFF});
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  handlers::DungeonMoveSpriteCommandHandler move_handler;
+  std::string move_out;
+  ASSERT_TRUE(move_handler
+                  .Run({"--room=0x00", "--index=0", "--x=15", "--y=16",
+                        "--write", "--format=json"},
+                       &rom, &move_out)
+                  .ok())
+      << move_out;
+  EXPECT_EQ(
+      nlohmann::json::parse(move_out).at("Move Sprite").at("storage_strategy"),
+      "relocate");
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 0),
+            zelda3::kSpritesData + 0x32);
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 1), zelda3::kSpritesData);
+
+  handlers::DungeonRemoveSpriteCommandHandler remove_handler;
+  SetRoomSpritePointer(&rom, table_pc, 2, zelda3::kSpritesData);
+  WriteRomFile(rom, cleanup.rom_path);
+  std::string rm_out;
+  ASSERT_TRUE(remove_handler
+                  .Run({"--room=0x01", "--index=0", "--write", "--format=json"},
+                       &rom, &rm_out)
+                  .ok())
+      << rm_out;
+  EXPECT_EQ(
+      nlohmann::json::parse(rm_out).at("Remove Sprite").at("storage_strategy"),
+      "relocate");
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 2), zelda3::kSpritesData);
+  auto room2 = zelda3::LoadRoomHeaderFromRom(&rom, 2);
+  room2.LoadSprites();
+  EXPECT_EQ(room2.GetSprites().size(), 2u);
+  auto room1 = zelda3::LoadRoomHeaderFromRom(&rom, 1);
+  room1.LoadSprites();
+  EXPECT_EQ(room1.GetSprites().size(), 1u);
+}
+
+TEST(DungeonEditCommandsTest,
+     PlaceSpriteRequiredBackupFailureRollsBackCallerRom) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "NAME_MAX backup failure fixture is POSIX-only";
+#else
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x00)).ok());
+
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesData + 0x20);
+  }
+  SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0x00, EncodeSpritePayload(0));
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x20, 0x00,
+                    EncodeSpritePayload(0));
+
+  const auto parent = std::filesystem::temp_directory_path();
+  const long name_max = pathconf(parent.c_str(), _PC_NAME_MAX);
+  if (name_max < 128) {
+    GTEST_SKIP() << "Filesystem does not expose a usable NAME_MAX";
+  }
+  const auto nonce =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  std::string filename = "yaze_required_backup_" + std::to_string(nonce);
+  const size_t target_length = static_cast<size_t>(name_max) - 4;
+  ASSERT_LT(filename.size(), target_length);
+  filename.append(target_length - filename.size(), 'r');
+
+  ScopedRomArtifactsCleanup cleanup(parent / filename);
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+  const int pointer_before = ReadRoomSpritePointerPc(rom, table_pc, 0);
+  const bool dirty_before = rom.dirty();
+  const std::string filename_before = rom.filename();
+
+  handlers::DungeonPlaceSpriteCommandHandler handler;
+  std::string output;
+  const absl::Status status =
+      handler.Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                   "--subtype=4", "--write", "--format=json"},
+                  &rom, &output);
+
+  EXPECT_FALSE(status.ok());
+  EXPECT_THAT(std::string(status.message()), HasSubstr("required ROM backup"));
+  EXPECT_THAT(output, HasSubstr("\"write_status\": \"success\""));
+  EXPECT_THAT(output, HasSubstr("\"save_error\""));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(rom.dirty(), dirty_before);
+  EXPECT_EQ(rom.filename(), filename_before);
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 0), pointer_before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_FALSE(std::filesystem::exists(cleanup.rom_path.string() + ".tmp"));
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+#endif
+}
+
+TEST(DungeonEditCommandsTest,
+     PlaceObjectDryRunMatchesManifestlessWriteFailure) {
+  Rom rom;
+  InitializeTightObjectRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+
+  const std::vector<uint8_t> before = rom.vector();
+  const std::vector<uint8_t> disk_before = ReadFile(cleanup.rom_path);
+  handlers::DungeonPlaceObjectCommandHandler handler;
+  const std::vector<std::string> args = {"--room=0x00", "--id=0x0031",
+                                         "--x=1",       "--y=2",
+                                         "--size=6",    "--format=json"};
+
+  std::string dry_output;
+  const absl::Status dry_status = handler.Run(args, &rom, &dry_output);
+  EXPECT_TRUE(absl::IsResourceExhausted(dry_status)) << dry_status;
+  EXPECT_THAT(dry_output, HasSubstr("\"mode\": \"dry-run\""));
+  EXPECT_THAT(dry_output, HasSubstr("\"preflight_status\": \"failed\""));
+  EXPECT_THAT(dry_output, HasSubstr("object data too large"));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_EQ(ReadRoomObjectPointerPc(rom, 0), kObjectDataPc);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+
+  std::vector<std::string> write_args = args;
+  write_args.push_back("--write");
+  std::string write_output;
+  const absl::Status write_status =
+      handler.Run(write_args, &rom, &write_output);
+  EXPECT_EQ(write_status.code(), dry_status.code());
+  EXPECT_EQ(write_status.message(), dry_status.message());
+  EXPECT_THAT(write_output, HasSubstr("\"mode\": \"write\""));
+  EXPECT_THAT(write_output, HasSubstr("\"preflight_status\": \"failed\""));
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_EQ(ReadFile(cleanup.rom_path), disk_before);
+  EXPECT_EQ(ReadRoomObjectPointerPc(rom, 0), kObjectDataPc);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+}  // namespace
+}  // namespace yaze::cli

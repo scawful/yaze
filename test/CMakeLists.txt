@@ -693,6 +693,9 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_wall_profile_commands_test.cc
     unit/cli/dungeon_door_stamp_audit_commands_test.cc
     unit/cli/dungeon_edit_commands_test.cc
+    unit/cli/dungeon_edit_commands_part2_test.cc
+    unit/cli/dungeon_edit_commands_part3_test.cc
+    unit/cli/dungeon_edit_commands_part4_test.cc
     unit/cli/dungeon_track_collision_commands_test.cc
     unit/cli/editor_completion_command_handlers_test.cc
     unit/zelda3/dungeon/room_state_manifest_test.cc
