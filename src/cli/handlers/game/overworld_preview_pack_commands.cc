@@ -336,7 +336,7 @@ void SetAnimation(ojson& meta, const std::vector<int>& slots,
   }
 }
 
-// Display words sorted by numeric tile16 id, as the pack files keep them.
+// Display words sorted by numeric tile16 id (after --display-word adds one).
 void SortDisplayWords(ojson& meta) {
   auto& words = meta["display_words"];
   std::vector<std::pair<int, ojson>> entries;
@@ -970,8 +970,9 @@ absl::Status OverworldPreviewPackEditCommandHandler::Execute(
       }
       replacement[std::to_string(tile)] = std::move(words);
     }
+    // The file's row order is kept: export writes the pack's own key order,
+    // so export -> import is byte-identical whatever order the pack used.
     DisplayWords(meta) = std::move(replacement);
-    SortDisplayWords(meta);
   }
   bool added_display_word = false;
   for (const auto& spec : parser.GetStrings("display-word")) {

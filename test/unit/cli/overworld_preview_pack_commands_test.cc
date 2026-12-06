@@ -72,6 +72,9 @@ ojson MakeMetadata() {
   // Animation slots drawn in row 5.
   words["300"] = {(5 << 10) | 448, (5 << 10) | 449, (5 << 10) | 448,
                   (5 << 10) | 449};
+  // Out of numeric order, as merged packs have: the round trip keeps it.
+  const int word5 = (4 << 10) | 5;
+  words["25"] = {word5, word5, word5, word5};
   meta["display_words"] = words;
   ojson anim = ojson::object();
   anim["slots"] = {448, 449};
@@ -331,8 +334,9 @@ TEST_F(PreviewPackCommandTest, DisplayWordsTsvReplacesTheSet) {
   const auto out = root_ / "out";
   ASSERT_TRUE(Edit({"--display-words-tsv", tsv.string()}, out).ok());
   const auto meta = Meta(out);
+  // Rows keep the file's order.
   EXPECT_EQ(meta["display_words"],
-            ojson({{"3", {16, 17, 18, 19}}, {"9", {1, 2, 3, 4}}}));
+            ojson({{"9", {1, 2, 3, 4}}, {"3", {16, 17, 18, 19}}}));
   WriteText(tsv, "3 1 2 3\n");
   EXPECT_FALSE(Edit({"--display-words-tsv", tsv.string()}, root_ / "x").ok());
 }
