@@ -14,8 +14,9 @@
 #   --build-dir <dir>     Build directory to use (default: build)
 #   --help                Show this help text
 #
-# Without a configured build dir, a passing scripts/remote/mm-test.sh test run
-# of HEAD (build/remote-mm/*/summary.txt) replaces the build and smoke tests.
+# A passing scripts/remote/mm-test.sh test run of HEAD (build/remote-mm/*/summary.txt)
+# replaces the local build and smoke tests. Pure documentation pushes also skip
+# C++ build/smoke while still running the ROM guard and registration checks.
 #
 # Env:
 #   YAZE_PREPUSH_BUILD_DIR   Build directory override
@@ -217,6 +218,24 @@ collect_changed_files() {
   git diff --name-only --diff-filter=ACMR
 }
 
+has_build_relevant_changes() {
+  local files=("$@")
+  if [[ ${#files[@]} -eq 0 ]]; then
+    return 0
+  fi
+  local f
+  for f in "${files[@]}"; do
+    case "$f" in
+      docs/*|*.md|*.txt|LICENSE|NOTICE|CITATION.cff)
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
 has_ui_workflow_changes() {
   local files=("$@")
   local f
@@ -274,16 +293,6 @@ main() {
   check_git_repo
   run_rom_guard
 
-  if [[ "$SKIP_BUILD" == false && ! -f "$BUILD_DIR/CMakeCache.txt" ]] && use_remote_proof; then
-    SKIP_BUILD=true
-    SKIP_TESTS=true
-  fi
-
-  # Formatting and existing test binaries do not need a configured CMake build.
-  if [[ "$SKIP_BUILD" == false ]] && ! check_cmake_configured; then
-    exit 4
-  fi
-
   local start_time
   start_time="$(date +%s)"
 
@@ -293,6 +302,24 @@ main() {
     CHANGED_FILES+=("$changed_file")
   done < <(collect_changed_files | sed '/^$/d' | sort -u)
   print_info "Changed files considered: ${#CHANGED_FILES[@]}"
+
+  local docs_only=false
+  if [[ ${#CHANGED_FILES[@]} -gt 0 ]] && ! has_build_relevant_changes "${CHANGED_FILES[@]}"; then
+    docs_only=true
+    print_info "Docs-only change set detected; skipping C++ build and smoke tests"
+    SKIP_BUILD=true
+    SKIP_TESTS=true
+  fi
+
+  if [[ "$SKIP_BUILD" == false ]] && use_remote_proof; then
+    SKIP_BUILD=true
+    SKIP_TESTS=true
+  fi
+
+  # Formatting and existing test binaries do not need a configured CMake build.
+  if [[ "$SKIP_BUILD" == false ]] && ! check_cmake_configured; then
+    exit 4
+  fi
 
   # ── Step 0: Source & test registration audits (fast, no build required) ──
   print_header "Step 0/4: Registration Integrity"
@@ -323,6 +350,8 @@ main() {
       exit 1
     fi
     print_ok "Build passed"
+  elif [[ "$docs_only" == true ]]; then
+    print_warn "Skipping build verification (docs-only push)"
   else
     print_warn "Skipping build verification (--skip-build)"
   fi
@@ -352,6 +381,8 @@ main() {
       exit 2
     fi
     print_ok "Unit smoke tests passed"
+  elif [[ "$docs_only" == true ]]; then
+    print_warn "Skipping unit smoke tests (docs-only push)"
   else
     print_warn "Skipping unit smoke tests (--skip-tests)"
   fi

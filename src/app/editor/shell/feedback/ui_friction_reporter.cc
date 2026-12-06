@@ -20,16 +20,10 @@
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+#include "util/build_identity.h"
 #include "util/i18n/tr.h"
 #include "util/ui_thread_queue.h"
 #include "yaze_config.h"
-
-#if __has_include("yaze_build_commit.h")
-#include "yaze_build_commit.h"
-#endif
-#ifndef YAZE_BUILD_COMMIT
-#define YAZE_BUILD_COMMIT "unknown"
-#endif
 
 namespace yaze::editor {
 namespace {
@@ -95,7 +89,7 @@ UiFrictionReport CollectUiFrictionContext(EditorManager* editor_manager) {
   UiFrictionReport report;
   report.captured_at = absl::Now();
   report.yaze_version = YAZE_VERSION_STRING;
-  report.yaze_commit = YAZE_BUILD_COMMIT;
+  report.yaze_commit = std::string(util::GetBuildCommit());
   report.theme = gui::ThemeManager::Get().GetCurrentThemeName();
   report.active_editor = "None";
 

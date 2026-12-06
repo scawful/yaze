@@ -14,9 +14,6 @@
 #include <vector>
 
 #if defined(__has_include)
-#if __has_include("yaze_build_identity_config.h")
-#include "yaze_build_identity_config.h"
-#endif
 #if __has_include("yaze_config.h")
 #include "yaze_config.h"
 #endif
@@ -26,18 +23,6 @@
 
 #ifndef YAZE_VERSION_STRING
 #define YAZE_VERSION_STRING "0.8.0"
-#endif
-
-#ifndef YAZE_GIT_SHA
-#define YAZE_GIT_SHA "unknown"
-#endif
-
-#ifndef YAZE_BUILD_CHANNEL
-#define YAZE_BUILD_CHANNEL "dev"
-#endif
-
-#ifndef YAZE_BUILD_TIMESTAMP
-#define YAZE_BUILD_TIMESTAMP "unknown"
 #endif
 
 namespace yaze::util {
@@ -274,8 +259,14 @@ inline std::string NormalizeTextFileContents(std::string raw) {
 }
 
 std::string CompiledGitSha();
+std::string CompiledBuildChannel();
+std::string CompiledBuildTimestamp();
 
 }  // namespace detail
+
+// Full compiled source commit hash (or "unknown"). Kept out of headers so
+// advancing HEAD only recompiles src/util/build_identity.cc.
+std::string_view GetBuildCommit();
 
 inline BuildIdentity ResolveBuildIdentity(
     const BuildIdentityOptions& options = {}) {
@@ -290,11 +281,10 @@ inline BuildIdentity ResolveBuildIdentity(
     id.git_sha = "unknown";
   }
 
-  const std::string compiled_channel =
-      detail::TrimBuildToken(YAZE_BUILD_CHANNEL);
+  const std::string compiled_channel = detail::CompiledBuildChannel();
   id.channel = compiled_channel.empty() ? "dev" : compiled_channel;
 
-  id.built_at = detail::TrimBuildToken(YAZE_BUILD_TIMESTAMP);
+  id.built_at = detail::CompiledBuildTimestamp();
   if (id.built_at.empty()) {
     id.built_at = "unknown";
   }

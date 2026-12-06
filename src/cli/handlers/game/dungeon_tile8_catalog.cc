@@ -15,11 +15,6 @@
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_tile8_report.h"
 #include "cli/handlers/game/dungeon_tile8_trace.h"
-#if __has_include("yaze_build_commit.h")
-#include "yaze_build_commit.h"
-#else
-#define YAZE_BUILD_COMMIT "unknown"
-#endif
 #include "cli/service/resources/command_context.h"
 #include "cli/util/hex_util.h"
 #include "core/gfx_sheet_policy_adapter.h"
@@ -27,6 +22,7 @@
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "util/build_identity.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
@@ -706,7 +702,7 @@ absl::Status DungeonTile8CatalogCommandHandler::ExecuteWithContext(
        "assumed."}};
   Json report = {
       {"schema", "z3ed.dungeon-tile8-catalog.v1"},
-      {"tool_revision", YAZE_BUILD_COMMIT},
+      {"tool_revision", std::string(::yaze::util::GetBuildCommit())},
       {"rom_role", invocation.compiled_build
                        ? "verified_compiled_output"
                        : (project_ ? "project_rom" : "standalone_rom")},

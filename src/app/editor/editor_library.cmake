@@ -477,10 +477,6 @@ add_library(yaze_dungeon_inspectors OBJECT
 set_target_properties(yaze_dungeon_inspectors PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
-# ui_friction_reporter.cc includes the generated yaze_build_commit.h.
-if(TARGET yaze_build_commit)
-  add_dependencies(yaze_editor yaze_build_commit)
-endif()
 
 target_link_libraries(yaze_editor INTERFACE
   "$<TARGET_OBJECTS:yaze_sprite_directory>"
