@@ -266,7 +266,6 @@ class SpritePreviewWriter {
   }
 
   size_t image_count() const { return images_.size(); }
-  size_t unsupported_count() const { return unsupported_.size(); }
 
  private:
   using CacheKey = std::tuple<std::string, int, bool, bool>;
@@ -488,6 +487,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
   Json placements = Json::array();
   int ok_placements = 0;
   int unsupported_placements = 0;
+  std::set<uint8_t> unsupported_ids;
 
   const auto add_placement = [&](Json placement, const zelda3::Sprite& sprite,
                                  const RenderedSprite& rendered) {
@@ -499,6 +499,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
       ++ok_placements;
     } else {
       ++unsupported_placements;
+      unsupported_ids.insert(sprite.id());
       writer.CountUnsupportedPlacement(sprite, rendered);
     }
     placements.push_back(std::move(placement));
@@ -575,6 +576,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
             placement["status"] = "context_error";
             placement["reason"] = failed.warning;
             ++unsupported_placements;
+            unsupported_ids.insert(sprite->id());
             placements.push_back(std::move(placement));
           }
           continue;
@@ -626,7 +628,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
                          {"ok_placements", ok_placements},
                          {"unsupported_placements", unsupported_placements},
                          {"images", writer.image_count()},
-                         {"unsupported_sprites", writer.unsupported_count()}};
+                         {"unsupported_sprites", unsupported_ids.size()}};
   manifest["images"] = writer.ImagesJson();
   manifest["unsupported"] = writer.UnsupportedJson();
   manifest["contexts"] = std::move(contexts);
@@ -646,7 +648,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
   formatter.AddField("unsupported_placements", unsupported_placements);
   formatter.AddField("images", static_cast<int>(writer.image_count()));
   formatter.AddField("unsupported_sprites",
-                     static_cast<int>(writer.unsupported_count()));
+                     static_cast<int>(unsupported_ids.size()));
   return absl::OkStatus();
 }
 

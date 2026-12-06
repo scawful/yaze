@@ -19,6 +19,7 @@
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "util/indexed_png.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 
 ABSL_DECLARE_FLAG(bool, sandbox);
 
@@ -132,6 +133,35 @@ TEST_F(SpriteRenderRunTest, BatchRefusesAnOutDirAliasingTheRom) {
   EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
   EXPECT_NE(status.message().find("aliases"), absl::string_view::npos)
       << status;
+}
+
+TEST_F(SpriteRenderRunTest, CountsOneSpriteIdAcrossTwoUnsupportedStatuses) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  // Room 0 has an ordinary $14 and an overlord placement of the same ID.
+  ASSERT_TRUE(rom.WriteWord(zelda3::kRoomsSpritePointer, 0x8000).ok());
+  ASSERT_TRUE(rom.WriteWord(0x48000, 0xD8B0).ok());
+  ASSERT_TRUE(rom.WriteVector(zelda3::kSpritesData,
+                              {0, 1, 1, 0x14, 2, 0xE2, 0x14, 0xFF})
+                  .ok());
+
+  handlers::SpriteRenderCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--all-used", "--rooms=0-0", "--skip-areas",
+                   "--out-dir=" + directory_.string(), "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  std::ifstream file(directory_ / "manifest.json");
+  const Json manifest = Json::parse(file);
+  EXPECT_EQ(manifest["summary"]["unsupported_sprites"], 1);
+  EXPECT_EQ(manifest["summary"]["unsupported_placements"], 2);
+  std::set<std::string> reasons;
+  for (const auto& entry : manifest["unsupported"]) {
+    EXPECT_EQ(entry["id"], "0x14");
+    reasons.insert(entry["status"].get<std::string>());
+  }
+  EXPECT_EQ(reasons, (std::set<std::string>{"overlord", "placeholder"}));
 }
 
 // Oracle batch export: every placement is accounted for and every image the
