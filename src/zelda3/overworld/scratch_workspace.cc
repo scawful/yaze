@@ -509,7 +509,7 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
   };
 
   auto apply_pattern_object = [&](ScratchPage* page, const Json& po,
-                                  bool stamp_if_unused) {
+                                  bool stamp_tiles) {
     if (page == nullptr || !po.is_object() || !po.contains("name") ||
         !po["name"].is_string()) {
       return;
@@ -544,7 +544,7 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     if (pat.x + pat.width > 32 || pat.y + pat.height > 32) {
       return;
     }
-    if (stamp_if_unused && !page->in_use) {
+    if (stamp_tiles) {
       const Json* tile_grid = nullptr;
       if (po.contains("tiles_hex") && po["tiles_hex"].is_array()) {
         tile_grid = &po["tiles_hex"];
@@ -605,7 +605,9 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
     if (lo.contains("height") && IsInteger(lo["height"], 1, 32)) {
       page->height = lo["height"].get<int>();
     }
-    if (lo.contains("in_use") && lo["in_use"].is_boolean()) {
+    const bool explicit_in_use =
+        lo.contains("in_use") && lo["in_use"].is_boolean();
+    if (explicit_in_use) {
       page->in_use = lo["in_use"].get<bool>();
     }
     if (lo.contains("preview_map") && !lo["preview_map"].is_null()) {
@@ -687,14 +689,17 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
       if (!lo.contains("height") && max_h > 0) {
         page->height = max_h;
       }
-      if (any_opaque) {
+      if (any_opaque && !explicit_in_use) {
         page->in_use = true;
       }
     }
 
     if (lo.contains("patterns") && lo["patterns"].is_array()) {
+      // Allow pattern-level tiles_hex/tiles to populate the set when no
+      // set-level tile grid was provided.
+      const bool stamp_from_patterns = (tile_grid == nullptr);
       for (const auto& po : lo["patterns"]) {
-        apply_pattern_object(page, po, /*stamp_if_unused=*/false);
+        apply_pattern_object(page, po, stamp_from_patterns);
       }
     }
   };
@@ -724,7 +729,8 @@ bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
               ? po["page"].get<std::string>()
               : std::string("Imported Patterns");
       ScratchPage* page = find_or_create_page(page_name, false);
-      apply_pattern_object(page, po, /*stamp_if_unused=*/true);
+      apply_pattern_object(page, po,
+                           /*stamp_tiles=*/page != nullptr && !page->in_use);
     }
   }
 
@@ -1529,7 +1535,9 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
     for (int y = 0; y < page.height; ++y) {
       OrderedJson row_hex = OrderedJson::array();
       for (int x = 0; x < page.width; ++x) {
-        row_hex.push_back(FormatTileCellHex(page.tile_data[x][y]));
+        const int cell =
+            page.in_use ? page.tile_data[x][y] : TileBrush::kTransparentTile;
+        row_hex.push_back(FormatTileCellHex(cell));
       }
       tiles_hex.push_back(std::move(row_hex));
     }

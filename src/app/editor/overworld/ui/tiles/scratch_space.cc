@@ -245,6 +245,18 @@ struct OverworldScratchUiState {
   std::array<char, 16> preview_map_buf{};
   std::array<char, 16> palette_override_buf{};
   std::array<char, 64> page_category_buf{};
+
+  // Cached non-destructive OverworldMap copy for pages with palette/GFX
+  // overrides so 60 FPS ImGui frames never rebuild 4,096 Tile16s every frame.
+  struct CachedOverridePreview {
+    int render_map_id = -1;
+    uint64_t base_bitmap_serial = 0;
+    std::optional<int> palette_override;
+    std::map<int, int> gfx_slot_overrides;
+    bool all_gfx_loaded = false;
+    size_t tiles16_size = 0;
+    std::optional<zelda3::OverworldMap> map;
+  } override_cache;
 };
 
 OverworldScratchUiState& ScratchUiStateFor(const OverworldEditor* editor) {
@@ -367,7 +379,7 @@ std::optional<int> ParseHexByteInput(const char* raw, int min_val,
 const zelda3::OverworldMap* ResolveScratchPreviewMap(
     const ScratchPage& page, zelda3::Overworld& overworld, int current_map,
     bool is_project_terrain_map, bool all_gfx_loaded,
-    std::optional<zelda3::OverworldMap>* temp_override_map,
+    OverworldScratchUiState::CachedOverridePreview* cache,
     int* out_render_map_id) {
   const int render_map_id = page.EffectivePreviewMap(current_map);
   if (out_render_map_id != nullptr) {
@@ -383,13 +395,35 @@ const zelda3::OverworldMap* ResolveScratchPreviewMap(
     (void)overworld.EnsureMapBuilt(render_map_id);
     base_map = overworld.overworld_map(render_map_id);
   }
-  if (base_map == nullptr || !page.HasPreviewOverrides() ||
-      temp_override_map == nullptr) {
+  if (base_map == nullptr || !page.HasPreviewOverrides() || cache == nullptr) {
     return base_map;
   }
-  // Non-destructive local copy so page-level palette/slot previews never mutate
-  // the live OverworldMap or current_map_ tile16 blockset.
-  auto& override_map = temp_override_map->emplace(*base_map);
+
+  const size_t tiles16_size = overworld.tiles16().size();
+  const bool cache_hit =
+      cache->map.has_value() && cache->render_map_id == render_map_id &&
+      cache->base_bitmap_serial == base_map->bitmap_serial() &&
+      cache->palette_override == page.palette_override &&
+      cache->gfx_slot_overrides == page.gfx_slot_overrides &&
+      cache->all_gfx_loaded == all_gfx_loaded &&
+      cache->tiles16_size == tiles16_size;
+  if (cache_hit) {
+    return &(*cache->map);
+  }
+
+  // Materialize effective area render properties before clearing parent
+  // inheritance so child screens ($0C/$13/$14/$85/$87) keep parent palette/GFX.
+  auto& override_map = cache->map.emplace(*base_map);
+  const auto props = override_map.area_render_properties();
+  override_map.set_main_palette(props.main_palette);
+  override_map.set_animated_gfx(props.animated_gfx);
+  override_map.set_subscreen_overlay(props.subscreen_overlay);
+  override_map.set_area_specific_bg_color(props.area_specific_bg_color);
+  override_map.set_native_appearance_flags(props.appearance_flags);
+  override_map.set_native_appearance_bg_palette(props.appearance_bg_palette);
+  for (int s = 0; s < 8; ++s) {
+    override_map.set_custom_tileset(s, props.custom_gfx_ids[s]);
+  }
   override_map.ClearInheritedAreaProperties();
   if (page.palette_override.has_value()) {
     override_map.set_area_palette(static_cast<uint8_t>(*page.palette_override));
@@ -400,13 +434,23 @@ const zelda3::OverworldMap* ResolveScratchPreviewMap(
     }
   }
   override_map.LoadAreaGraphics();
-  (void)override_map.LoadPalette();
-  if (all_gfx_loaded && !overworld.tiles16().empty()) {
-    (void)override_map.BuildTileset();
-    (void)override_map.BuildTiles16Gfx(
-        *overworld.mutable_tiles16(),
-        static_cast<int>(overworld.tiles16().size()));
+  for (const auto& [slot, sheet] : page.gfx_slot_overrides) {
+    if (slot >= 0 && slot < 8) {
+      *override_map.mutable_static_graphics(slot) = static_cast<uint8_t>(sheet);
+    }
   }
+  (void)override_map.LoadPalette();
+  if (all_gfx_loaded && tiles16_size > 0) {
+    (void)override_map.BuildTileset();
+    (void)override_map.BuildTiles16Gfx(*overworld.mutable_tiles16(),
+                                       static_cast<int>(tiles16_size));
+  }
+  cache->render_map_id = render_map_id;
+  cache->base_bitmap_serial = base_map->bitmap_serial();
+  cache->palette_override = page.palette_override;
+  cache->gfx_slot_overrides = page.gfx_slot_overrides;
+  cache->all_gfx_loaded = all_gfx_loaded;
+  cache->tiles16_size = tiles16_size;
   return &override_map;
 }
 
@@ -902,11 +946,11 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
   const int width = page.width * 16;
   const int height = page.height * 16;
 
-  std::optional<zelda3::OverworldMap> temp_override_map;
+  auto& ui = ScratchUiStateFor(this);
   int render_map_id = current_map_;
   const zelda3::OverworldMap* preview_map = ResolveScratchPreviewMap(
       page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
-      all_gfx_loaded_, &temp_override_map, &render_map_id);
+      all_gfx_loaded_, &ui.override_cache, &render_map_id);
 
   // Only sync OverworldEditor's shared current_map_ blockset when previewing
   // the active map directly (never mutate current_map_ when locked to another
@@ -1162,11 +1206,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   // Sync preview Overworld map's Tile16 blockset and palette before building or
   // rendering the canvas preview (honors page.lock_preview_map + overrides).
-  std::optional<zelda3::OverworldMap> temp_preview_map;
   int render_map_id = current_map_;
   const zelda3::OverworldMap* active_map = ResolveScratchPreviewMap(
       page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
-      all_gfx_loaded_, &temp_preview_map, &render_map_id);
+      all_gfx_loaded_, &ui.override_cache, &render_map_id);
   const uint64_t target_rev =
       ScratchPreviewRevision(page, tile16_blockset_, active_map, render_map_id,
                              map_blockset_loaded_, all_gfx_loaded_);
@@ -2334,25 +2377,42 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               Text(tr("Placed %d times (%s)"), usage,
                    GetTile16ScopeLabel().c_str());
             }
-            if (!TileBrush::IsTransparent(tile_id) &&
-                tile16_blockset_.atlas.is_active() &&
-                tile16_blockset_.atlas.texture()) {
-              const int cols = std::max(1, tile16_blockset_.atlas.width() / 16);
-              const int tile_col = tile_id % cols;
-              const int tile_row = tile_id / cols;
-              const float atlas_w =
-                  static_cast<float>(tile16_blockset_.atlas.width());
-              const float atlas_h =
-                  static_cast<float>(tile16_blockset_.atlas.height());
-              if (atlas_w > 0.0f && atlas_h > 0.0f) {
-                const float uv0_x = (tile_col * 16.0f) / atlas_w;
-                const float uv0_y = (tile_row * 16.0f) / atlas_h;
-                const float uv1_x = ((tile_col + 1) * 16.0f) / atlas_w;
-                const float uv1_y = ((tile_row + 1) * 16.0f) / atlas_h;
+            if (!TileBrush::IsTransparent(tile_id)) {
+              // Prefer cropping directly from scratch_bitmap_ so locked
+              // preview_map / palette_override / gfx_slot_overrides match 1:1.
+              if (scratch_bitmap_.is_active() && scratch_bitmap_.texture() &&
+                  scratch_bitmap_.width() > 0 && scratch_bitmap_.height() > 0) {
+                const float sb_w = static_cast<float>(scratch_bitmap_.width());
+                const float sb_h = static_cast<float>(scratch_bitmap_.height());
+                const float uv0_x = (x * 16.0f) / sb_w;
+                const float uv0_y = (y * 16.0f) / sb_h;
+                const float uv1_x = ((x + 1) * 16.0f) / sb_w;
+                const float uv1_y = ((y + 1) * 16.0f) / sb_h;
                 gui::ScopedNearestSampling tooltip_nearest(GetWindowDrawList());
-                Image((ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
+                Image((ImTextureID)(intptr_t)scratch_bitmap_.texture(),
                       gui::ScaledSize(64.0f, 64.0f), ImVec2(uv0_x, uv0_y),
                       ImVec2(uv1_x, uv1_y));
+              } else if (tile16_blockset_.atlas.is_active() &&
+                         tile16_blockset_.atlas.texture()) {
+                const int cols =
+                    std::max(1, tile16_blockset_.atlas.width() / 16);
+                const int tile_col = tile_id % cols;
+                const int tile_row = tile_id / cols;
+                const float atlas_w =
+                    static_cast<float>(tile16_blockset_.atlas.width());
+                const float atlas_h =
+                    static_cast<float>(tile16_blockset_.atlas.height());
+                if (atlas_w > 0.0f && atlas_h > 0.0f) {
+                  const float uv0_x = (tile_col * 16.0f) / atlas_w;
+                  const float uv0_y = (tile_row * 16.0f) / atlas_h;
+                  const float uv1_x = ((tile_col + 1) * 16.0f) / atlas_w;
+                  const float uv1_y = ((tile_row + 1) * 16.0f) / atlas_h;
+                  gui::ScopedNearestSampling tooltip_nearest(
+                      GetWindowDrawList());
+                  Image((ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
+                        gui::ScaledSize(64.0f, 64.0f), ImVec2(uv0_x, uv0_y),
+                        ImVec2(uv1_x, uv1_y));
+                }
               }
             }
             EndTooltip();
@@ -2989,11 +3049,11 @@ void OverworldEditor::DrawScratchSpacePattern() {
 void OverworldEditor::UpdateScratchBitmapTile(int tile_x, int tile_y,
                                               int tile_id) {
   const auto& page = scratch_workspace_.current();
-  std::optional<zelda3::OverworldMap> temp_override_map;
+  auto& ui = ScratchUiStateFor(this);
   int render_map_id = current_map_;
   const zelda3::OverworldMap* preview_map = ResolveScratchPreviewMap(
       page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
-      all_gfx_loaded_, &temp_override_map, &render_map_id);
+      all_gfx_loaded_, &ui.override_cache, &render_map_id);
   if (TileBrush::IsTransparent(tile_id)) {
     for (int y = 0; y < 16; ++y) {
       for (int x = 0; x < 16; ++x) {

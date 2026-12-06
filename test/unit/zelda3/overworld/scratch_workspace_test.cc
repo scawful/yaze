@@ -180,6 +180,65 @@ TEST_F(Zelda3ScratchWorkspaceV2Test, SupportsUpTo128Pages) {
 }
 
 TEST_F(Zelda3ScratchWorkspaceV2Test,
+       EmptyPageRoundTripsAsTransparentAndUnused) {
+  ScratchWorkspace ws;
+  ASSERT_TRUE(ws.Rename("Fresh Empty Set").ok());
+  EXPECT_FALSE(ws.current().in_use);
+
+  const auto json_path = dir_ / "empty_sets.json";
+  ws.MarkLoadedAsNew();
+  ASSERT_TRUE(ws.Save(json_path).ok());
+
+  std::ifstream in(json_path);
+  const auto doc = nlohmann::json::parse(in);
+  ASSERT_EQ(doc["sets"].size(), 1u);
+  EXPECT_EQ(doc["sets"][0]["in_use"], false);
+  EXPECT_EQ(doc["sets"][0]["tiles_hex"][0][0], "-1");
+
+  ScratchWorkspace reopened;
+  ASSERT_TRUE(reopened.Load(json_path).ok());
+  EXPECT_FALSE(reopened.current().in_use);
+  EXPECT_EQ(reopened.current().tile_data[0][0], TileBrush::kTransparentTile);
+}
+
+TEST_F(Zelda3ScratchWorkspaceV2Test,
+       PatternOnlyV2SetStampsNestedPatternTilesHex) {
+  const std::string json_str = R"({
+    "schema": "yaze.overworld_pattern_book.v2",
+    "sets": [{
+      "name": "Pattern-Only Set",
+      "category": "Castle",
+      "preview_map": "0x0B",
+      "width": 4,
+      "height": 4,
+      "patterns": [
+        {
+          "name": "p1",
+          "role": "landmark",
+          "rect": {"x": 0, "y": 0, "width": 2, "height": 1},
+          "tiles_hex": [["0x765", "0x771"]]
+        },
+        {
+          "name": "p2",
+          "role": "landmark",
+          "rect": {"x": 0, "y": 2, "width": 2, "height": 1},
+          "tiles_hex": [["0x786", "-1"]]
+        }
+      ]
+    }]
+  })";
+  ScratchWorkspace ws;
+  ASSERT_TRUE(ws.Parse(json_str).ok());
+  const auto* page = ws.FindPageByName("Pattern-Only Set");
+  ASSERT_NE(page, nullptr);
+  EXPECT_TRUE(page->in_use);
+  EXPECT_EQ(page->tile_data[0][0], 0x765);
+  EXPECT_EQ(page->tile_data[1][0], 0x771);
+  EXPECT_EQ(page->tile_data[0][2], 0x786);
+  EXPECT_EQ(page->tile_data[1][2], TileBrush::kTransparentTile);
+}
+
+TEST_F(Zelda3ScratchWorkspaceV2Test,
        ProjectOverworldScratchPathResolvesAndSaves) {
   project::YazeProject proj;
   proj.name = "TestProj";

@@ -293,7 +293,45 @@ absl::Status OverworldScratchImportCommandHandler::Execute(
 
   if (const auto from_json = parser.GetString("from-json");
       from_json.has_value()) {
-    RETURN_IF_ERROR(ws.ImportPatternBook(std::filesystem::path(*from_json)));
+    bool merge_mode = true;
+    if (const auto merge_arg = parser.GetString("merge");
+        merge_arg.has_value() && !merge_arg->empty()) {
+      const std::string lower = absl::AsciiStrToLower(*merge_arg);
+      if (lower == "false" || lower == "0" || lower == "off" || lower == "no") {
+        merge_mode = false;
+      } else if (lower != "true" && lower != "1" && lower != "on" &&
+                 lower != "yes") {
+        return absl::InvalidArgumentError("--merge must be true or false");
+      }
+    }
+    const bool had_pristine_default =
+        ws.state().pages.size() == 1 && !ws.current().in_use &&
+        ws.current().name == "Scratch Space" && ws.current().patterns.empty() &&
+        ws.current().notes.empty();
+    const uint64_t pristine_default_id =
+        had_pristine_default ? ws.current().id : 0;
+
+    if (!merge_mode) {
+      zelda3::ScratchWorkspace replacement;
+      RETURN_IF_ERROR(
+          replacement.ImportPatternBook(std::filesystem::path(*from_json)));
+      if (replacement.state().pages.size() > 1 &&
+          !replacement.state().pages.front().in_use &&
+          replacement.state().pages.front().name == "Scratch Space" &&
+          replacement.state().pages.front().patterns.empty()) {
+        replacement.Select(replacement.state().pages.front().id);
+        (void)replacement.DeletePage();
+      }
+      ws.Restore(replacement.state());
+    } else {
+      RETURN_IF_ERROR(ws.ImportPatternBook(std::filesystem::path(*from_json)));
+      if (had_pristine_default && ws.state().pages.size() > 1) {
+        if (ws.Select(pristine_default_id) && !ws.current().in_use &&
+            ws.current().patterns.empty()) {
+          (void)ws.DeletePage();
+        }
+      }
+    }
     if (const auto target_set = parser.GetString("set");
         target_set.has_value() && !target_set->empty()) {
       if (auto* page = ws.FindPageByName(*target_set); page != nullptr) {
@@ -307,7 +345,8 @@ absl::Status OverworldScratchImportCommandHandler::Execute(
     RETURN_IF_ERROR(ws.Save(dst_path));
     formatter.AddField("file", dst_path.string());
     formatter.AddField("source", *from_json);
-    formatter.AddField("mode", "from-json");
+    formatter.AddField("mode",
+                       merge_mode ? "from-json-merge" : "from-json-replace");
     formatter.AddField("set_count", static_cast<int>(ws.state().pages.size()));
     formatter.AddField("tile_label_count",
                        static_cast<int>(ws.state().tile_labels.size()));
@@ -692,6 +731,16 @@ absl::Status OverworldScratchRenderCommandHandler::ExecuteWithContext(
   const zelda3::OverworldMap* render_map = base_map;
   if (page->HasPreviewOverrides()) {
     override_map = *base_map;
+    const auto props = override_map->area_render_properties();
+    override_map->set_main_palette(props.main_palette);
+    override_map->set_animated_gfx(props.animated_gfx);
+    override_map->set_subscreen_overlay(props.subscreen_overlay);
+    override_map->set_area_specific_bg_color(props.area_specific_bg_color);
+    override_map->set_native_appearance_flags(props.appearance_flags);
+    override_map->set_native_appearance_bg_palette(props.appearance_bg_palette);
+    for (int s = 0; s < 8; ++s) {
+      override_map->set_custom_tileset(s, props.custom_gfx_ids[s]);
+    }
     override_map->ClearInheritedAreaProperties();
     if (page->palette_override.has_value()) {
       override_map->set_area_palette(
@@ -703,6 +752,12 @@ absl::Status OverworldScratchRenderCommandHandler::ExecuteWithContext(
       }
     }
     override_map->LoadAreaGraphics();
+    for (const auto& [slot, sheet] : page->gfx_slot_overrides) {
+      if (slot >= 0 && slot < 8) {
+        *override_map->mutable_static_graphics(slot) =
+            static_cast<uint8_t>(sheet);
+      }
+    }
     RETURN_IF_ERROR(override_map->LoadPalette());
     RETURN_IF_ERROR(override_map->BuildTileset());
     RETURN_IF_ERROR(override_map->BuildTiles16Gfx(

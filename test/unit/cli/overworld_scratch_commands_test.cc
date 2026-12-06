@@ -34,7 +34,7 @@ class OverworldScratchCommandsTest : public ::testing::Test {
 };
 
 TEST_F(OverworldScratchCommandsTest, HandlersRegisteredInCommandCatalog) {
-  auto handlers = CreateCommandHandlers();
+  auto handlers = CreateCliCommandHandlers();
   auto has_cmd = [&](const std::string& name) {
     for (const auto& h : handlers) {
       if (h != nullptr && h->GetName() == name) {
@@ -55,28 +55,31 @@ TEST_F(OverworldScratchCommandsTest, ImportAndListRoundTripV2PatternBook) {
 
   {
     std::ofstream out(book_path, std::ios::binary);
-    out << R"({
+    out << R"JSON({
       "schema": "yaze.overworld_pattern_book.v2",
       "sets": [
         {
           "name": "MC Hyrule Castle ($0B)",
-        "category" : "Castle",
-                     "preview_map" : "0x0B",
-                                     "lock_preview_map" : true,
-                                                          "palette_override"
-        : null,
-          "gfx_slot_overrides" : {"5": "0x58", "6": "0x5A"},
-                                 "width" : 3,
-                                 "height" : 2,
-                                 "tags" : ["minish_cap", "castle"],
-                                          "tiles_hex"
-        : [["0x765", "0x771", "-1"], ["0x786", "0x7DC", "0x7DD"]],
-          "patterns" : [{
-            "name": "mc_portal_top",
-            "role": "landmark",
-            "rect": {"x": 0, "y": 0, "width": 2, "height": 2}
-          }]
-  },
+          "category": "Castle",
+          "preview_map": "0x0B",
+          "lock_preview_map": true,
+          "palette_override": null,
+          "gfx_slot_overrides": {"5": "0x58", "6": "0x5A"},
+          "width": 3,
+          "height": 2,
+          "tags": ["minish_cap", "castle"],
+          "tiles_hex": [
+            ["0x765", "0x771", "-1"],
+            ["0x786", "0x7DC", "0x7DD"]
+          ],
+          "patterns": [
+            {
+              "name": "mc_portal_top",
+              "role": "landmark",
+              "rect": {"x": 0, "y": 0, "width": 2, "height": 2}
+            }
+          ]
+        },
         {
           "name": "Lyra Reefs ($A3)",
           "category": "Lyra",
@@ -91,45 +94,72 @@ TEST_F(OverworldScratchCommandsTest, ImportAndListRoundTripV2PatternBook) {
         }
       ],
       "tile16_labels": {
-    "0x765" : {"id": 1893, "name": "mc_portal_nw", "category": "structure"}
+        "0x765": {"id": 1893, "name": "mc_portal_nw", "category": "structure"}
+      }
+    })JSON";
   }
-})";
-}
 
-// Import into a brand-new scratch_sets.json file without a ROM.
-OverworldScratchImportCommandHandler import_handler;
-std::string import_out;
-auto status =
-    import_handler.Run({"--file=" + target_path.string(),
-                        "--from-json=" + book_path.string(), "--format=json"},
-                       nullptr, &import_out);
-ASSERT_TRUE(status.ok()) << status;
-EXPECT_TRUE(std::filesystem::exists(target_path));
+  // Import into a brand-new scratch_sets.json file without a ROM.
+  OverworldScratchImportCommandHandler import_handler;
+  std::string import_out;
+  auto status =
+      import_handler.Run({"--file=" + target_path.string(),
+                          "--from-json=" + book_path.string(), "--format=json"},
+                         nullptr, &import_out);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_TRUE(std::filesystem::exists(target_path));
 
-// List all sets.
-OverworldScratchListCommandHandler list_handler;
-std::string list_out;
-status = list_handler.Run({"--file=" + target_path.string(), "--format=json"},
-                          nullptr, &list_out);
-ASSERT_TRUE(status.ok()) << status;
-const auto list_json = nlohmann::json::parse(list_out);
-EXPECT_GE(list_json["set_count"].get<int>(), 2);
-EXPECT_EQ(list_json["tile_label_count"].get<int>(), 1);
+  // List all sets (must NOT leave a phantom empty "Scratch Space" page).
+  OverworldScratchListCommandHandler list_handler;
+  std::string list_out;
+  status = list_handler.Run({"--file=" + target_path.string(), "--format=json"},
+                            nullptr, &list_out);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto list_json = nlohmann::json::parse(list_out);
+  EXPECT_EQ(list_json["set_count"].get<int>(), 2);
+  EXPECT_EQ(list_json["tile_label_count"].get<int>(), 1);
 
-// Filter by category=Castle.
-std::string castle_out;
-status = list_handler.Run(
-    {"--file=" + target_path.string(), "--category=Castle", "--format=json"},
-    nullptr, &castle_out);
-ASSERT_TRUE(status.ok()) << status;
-const auto castle_json = nlohmann::json::parse(castle_out);
-ASSERT_EQ(castle_json["set_count"].get<int>(), 1);
-ASSERT_EQ(castle_json["sets"].size(), 1u);
-EXPECT_EQ(castle_json["sets"][0]["name"], "MC Hyrule Castle ($0B)");
-EXPECT_EQ(castle_json["sets"][0]["preview_map"], "0x0B");
-EXPECT_EQ(castle_json["sets"][0]["opaque_cells"], 5);
-ASSERT_EQ(castle_json["sets"][0]["patterns"].size(), 1u);
-EXPECT_EQ(castle_json["sets"][0]["patterns"][0]["name"], "mc_portal_top");
+  // Replace mode (--merge=false) replaces existing sets cleanly.
+  const auto replace_book = dir_ / "replace_book.json";
+  {
+    std::ofstream out(replace_book, std::ios::binary);
+    out << R"JSON({
+      "schema": "yaze.overworld_pattern_book.v2",
+      "sets": [{
+        "name": "Solo Sky Set",
+        "category": "Sky",
+        "preview_map": "0x84",
+        "width": 1,
+        "height": 1,
+        "tiles_hex": [["0xA07"]]
+      }]
+    })JSON";
+  }
+  const auto replace_target = dir_ / "replace_target.json";
+  std::filesystem::copy_file(target_path, replace_target);
+  std::string replace_out;
+  status = import_handler.Run({"--file=" + replace_target.string(),
+                               "--from-json=" + replace_book.string(),
+                               "--merge=false", "--format=json"},
+                              nullptr, &replace_out);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto replace_json = nlohmann::json::parse(replace_out);
+  EXPECT_EQ(replace_json["set_count"].get<int>(), 1);
+
+  // Filter by category=Castle.
+  std::string castle_out;
+  status = list_handler.Run(
+      {"--file=" + target_path.string(), "--category=Castle", "--format=json"},
+      nullptr, &castle_out);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto castle_json = nlohmann::json::parse(castle_out);
+  ASSERT_EQ(castle_json["set_count"].get<int>(), 1);
+  ASSERT_EQ(castle_json["sets"].size(), 1u);
+  EXPECT_EQ(castle_json["sets"][0]["name"], "MC Hyrule Castle ($0B)");
+  EXPECT_EQ(castle_json["sets"][0]["preview_map"], "0x0B");
+  EXPECT_EQ(castle_json["sets"][0]["opaque_cells"], 5);
+  ASSERT_EQ(castle_json["sets"][0]["patterns"].size(), 1u);
+  EXPECT_EQ(castle_json["sets"][0]["patterns"][0]["name"], "mc_portal_top");
 }
 
 TEST_F(OverworldScratchCommandsTest, ImportValidatesMutualExclusion) {
