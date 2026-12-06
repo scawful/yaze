@@ -641,6 +641,8 @@ if(YAZE_BUILD_TESTS)
     unit/cli/graphics_doctor_test.cc
     unit/cli/rom_header_size_test.cc
     unit/cli/overworld_agent_commands_test.cc
+    unit/cli/overworld_preview_pack_commands_test.cc
+    unit/cli/kit_page_import_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
     unit/cli/overworld_tile16_refs_test.cc
     unit/cli/overworld_tile16_inventory_commands_test.cc
@@ -1062,6 +1064,12 @@ if(YAZE_BUILD_TESTS)
     unit/editor/project_graphics_import_workflow_test.cc
     unit/zelda3/overworld_build_rom_test.cc
     unit/editor/tile16_document_history_test.cc
+    unit/zelda3/overworld_graphics_preview_test.cc)
+
+  # Overworld graphics-preview packs: the loader and the z3ed pack ops.
+  yaze_add_focused_test_target(yaze_test_focus_preview_pack
+    unit/cli/overworld_preview_pack_commands_test.cc
+    unit/cli/kit_page_import_commands_test.cc
     unit/zelda3/overworld_graphics_preview_test.cc)
 
   # Lyra terrain documents and canvas, project file paths, and project
