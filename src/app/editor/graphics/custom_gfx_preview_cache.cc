@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <vector>
 
 #include "absl/strings/str_format.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/draw_sampling.h"
 #include "zelda3/graphics/project_graphics_asset_catalog.h"
 
 namespace yaze::editor {
@@ -141,7 +143,10 @@ void CustomGfxPreviewCache::LoadEntry(const core::CustomGfxManifest& manifest,
     return;
   }
 
-  auto decoded = zelda3::DecodePlanarSnesGraphics(chunk, entry->bpp, 16);
+  const int tiles_per_row =
+      asset.sheet_width >= 8 ? std::clamp(asset.sheet_width / 8, 1, 64) : 16;
+  auto decoded =
+      zelda3::DecodePlanarSnesGraphics(chunk, entry->bpp, tiles_per_row);
   if (!decoded.ok()) {
     entry->failed = true;
     entry->error = std::string(decoded.status().message());
@@ -200,14 +205,39 @@ void DrawCheckerboardBackdrop(ImDrawList* draw, ImVec2 min, ImVec2 max,
   draw->PopClipRect();
 }
 
+AspectFittedRect ComputeAspectFittedRect(ImVec2 frame_min, ImVec2 frame_max,
+                                         int source_width, int source_height,
+                                         float fixed_scale) {
+  const float frame_w = std::max(0.0f, frame_max.x - frame_min.x);
+  const float frame_h = std::max(0.0f, frame_max.y - frame_min.y);
+  if (frame_w <= 0.0f || frame_h <= 0.0f || source_width <= 0 ||
+      source_height <= 0) {
+    return {frame_min, frame_min, 0.0f};
+  }
+  const float src_w = static_cast<float>(source_width);
+  const float src_h = static_cast<float>(source_height);
+  const float scale = (fixed_scale > 0.0f)
+                          ? fixed_scale
+                          : std::min(frame_w / src_w, frame_h / src_h);
+  const float draw_w = std::max(1.0f, src_w * scale);
+  const float draw_h = std::max(1.0f, src_h * scale);
+  const float offset_x =
+      std::floor(std::max(0.0f, (frame_w - draw_w) * 0.5f));
+  const float offset_y =
+      std::floor(std::max(0.0f, (frame_h - draw_h) * 0.5f));
+  const ImVec2 img_min(frame_min.x + offset_x, frame_min.y + offset_y);
+  const ImVec2 img_max(img_min.x + draw_w, img_min.y + draw_h);
+  return {img_min, img_max, scale};
+}
+
 void DrawCustomPageThumbnail(ImDrawList* draw,
                              const CustomGfxPagePreview* preview, ImVec2 min,
                              ImVec2 max, bool loading_hint) {
   if (!draw || max.x <= min.x || max.y <= min.y) {
     return;
   }
-  DrawCheckerboardBackdrop(draw, min, max, 5.0f);
   if (preview == nullptr) {
+    DrawCheckerboardBackdrop(draw, min, max, 5.0f);
     if (loading_hint) {
       const char* text = "Loading...";
       const ImVec2 sz = ImGui::CalcTextSize(text);
@@ -217,7 +247,9 @@ void DrawCustomPageThumbnail(ImDrawList* draw,
     }
     return;
   }
-  if (preview->failed || !preview->loaded) {
+  if (preview->failed || !preview->loaded || preview->width <= 0 ||
+      preview->height <= 0) {
+    DrawCheckerboardBackdrop(draw, min, max, 5.0f);
     draw->AddRectFilled(min, max, IM_COL32(20, 20, 24, 150));
     const char* text = "Preview unavailable";
     const ImVec2 sz = ImGui::CalcTextSize(text);
@@ -226,32 +258,46 @@ void DrawCustomPageThumbnail(ImDrawList* draw,
                   IM_COL32(180, 140, 120, 220), text);
     return;
   }
+
+  // Fill letterbox margins darkly so the true sheet bounds stay distinct.
+  draw->AddRectFilled(min, max, IM_COL32(20, 22, 26, 255));
+  const AspectFittedRect fitted =
+      ComputeAspectFittedRect(min, max, preview->width, preview->height);
+  DrawCheckerboardBackdrop(draw, fitted.min, fitted.max, 5.0f);
+
   if (preview->bitmap.texture() != nullptr) {
-    draw->AddImage((ImTextureID)(intptr_t)preview->bitmap.texture(), min, max,
-                   ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
-    return;
-  }
-  if (preview->width <= 0 || preview->height <= 0 ||
-      preview->pixels.size() <
-          static_cast<size_t>(preview->width) * preview->height) {
-    return;
-  }
-  const float sx = (max.x - min.x) / static_cast<float>(preview->width);
-  const float sy = (max.y - min.y) / static_cast<float>(preview->height);
-  constexpr int stride = 2;
-  for (int y = 0; y < preview->height; y += stride) {
-    for (int x = 0; x < preview->width; x += stride) {
-      const uint8_t idx =
-          preview->pixels[static_cast<size_t>(y) * preview->width + x];
-      if (idx == 0) {
-        continue;
+    gui::ScopedNearestSampling nearest_sampling(draw);
+    draw->AddImage((ImTextureID)(intptr_t)preview->bitmap.texture(), fitted.min,
+                   fitted.max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+  } else if (preview->pixels.size() >=
+             static_cast<size_t>(preview->width) * preview->height) {
+    const float sx =
+        (fitted.max.x - fitted.min.x) / static_cast<float>(preview->width);
+    const float sy =
+        (fitted.max.y - fitted.min.y) / static_cast<float>(preview->height);
+    constexpr int stride = 2;
+    for (int y = 0; y < preview->height; y += stride) {
+      const int y1 = std::min(preview->height, y + stride);
+      for (int x = 0; x < preview->width; x += stride) {
+        const uint8_t idx =
+            preview->pixels[static_cast<size_t>(y) * preview->width + x];
+        if (idx == 0) {
+          continue;
+        }
+        const int x1 = std::min(preview->width, x + stride);
+        const ImU32 color =
+            Bgr555ToImU32(preview->palette[idx & 0x0F], /*alpha=*/255);
+        draw->AddRectFilled(
+            ImVec2(fitted.min.x + x * sx, fitted.min.y + y * sy),
+            ImVec2(fitted.min.x + x1 * sx, fitted.min.y + y1 * sy), color);
       }
-      const ImU32 color =
-          Bgr555ToImU32(preview->palette[idx & 0x0F], /*alpha=*/255);
-      draw->AddRectFilled(
-          ImVec2(min.x + x * sx, min.y + y * sy),
-          ImVec2(min.x + (x + stride) * sx, min.y + (y + stride) * sy), color);
     }
+  }
+
+  if (fitted.min.x > min.x + 0.5f || fitted.min.y > min.y + 0.5f ||
+      fitted.max.x < max.x - 0.5f || fitted.max.y < max.y - 0.5f) {
+    draw->AddRect(fitted.min, fitted.max, IM_COL32(72, 78, 88, 170), 0.0f,
+                  1.0f);
   }
 }
 

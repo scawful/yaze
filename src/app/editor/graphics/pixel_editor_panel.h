@@ -20,6 +20,8 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
+#include "core/palette_catalog.h"
+#include "core/sheet_associations.h"
 #include "rom/rom.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/graphics_sheet_store.h"
@@ -144,6 +146,24 @@ class PixelEditorPanel : public WindowContent {
   void set_auto_remap_out_of_depth(bool enable) {
     auto_remap_out_of_depth_ = enable;
   }
+  float zoom_level() const { return state_ ? state_->zoom_level : 4.0f; }
+  void set_zoom_level(float zoom);
+  bool live_preview_enabled() const { return live_preview_enabled_; }
+  void set_live_preview_enabled(bool enabled);
+  void SetLivePreviewChangedCallback(std::function<void(bool)> callback) {
+    on_live_preview_changed_ = std::move(callback);
+  }
+  void SetSaveCallback(std::function<absl::Status()> callback) {
+    save_callback_ = std::move(callback);
+  }
+  void SetPaletteCatalogProvider(
+      std::function<const core::PaletteCatalog*()> provider) {
+    palette_catalog_provider_ = std::move(provider);
+  }
+  void SetSheetAssociationsProvider(
+      std::function<const core::SheetAssociations*()> provider) {
+    sheet_associations_provider_ = std::move(provider);
+  }
   // Compact canvas + tools for EmbeddedTool hosts (no sheet tabs / source split).
   void DrawEmbeddedSurface();
 
@@ -207,8 +227,20 @@ class PixelEditorPanel : public WindowContent {
   PaletteReorderControl::Apply apply_palette_reorder_;
   void DrawSourceContext();
   void DrawActiveContextBar();
+  void DrawPrimaryToolStrip();
+  void DrawQuickPaletteSelector();
+  void DrawZoomCluster();
   void DrawDonorControls();
+  void DrawDonorDrawer();
   void DrawDonorPicker();
+  void DrawAdvancedToolsPopup();
+  void DrawPixelDiagnosticsSection();
+  void DrawPngBinTransferSection();
+  void StepZoom(int direction);
+  void ApplyCenteredZoom(float new_zoom, ImVec2 anchor_screen,
+                         bool anchor_in_canvas);
+  const core::PaletteCatalog* ResolvePaletteCatalog() const;
+  const core::SheetAssociations* ResolveSheetAssociations() const;
   void AcceptDonorStamp();
   void AcceptCanvasExternalDrops();
   bool AcceptExternalDropPayloads();
@@ -302,7 +334,7 @@ class PixelEditorPanel : public WindowContent {
   void DrawScratchContextBar();
   void DrawReplacePageButton(uint64_t id);
   void DrawSymmetryGuide(int sheet_w, int sheet_h);
-  void HandleCanvasShortcuts();
+  void HandleCanvasShortcuts(bool skip_zoom_step_hotkeys = false);
   bool IsEditingScratch() const;
   GraphicsScratchAsset* ActiveScratchAsset();
   const GraphicsScratchAsset* ActiveScratchAsset() const;
@@ -570,6 +602,32 @@ class PixelEditorPanel : public WindowContent {
   bool dragging_paste_ = false;
   int paste_drag_dx_ = 0;
   int paste_drag_dy_ = 0;
+
+  // Live preview + save + optional project metadata providers/cache.
+  bool live_preview_enabled_ = true;
+  std::function<void(bool)> on_live_preview_changed_;
+  std::function<absl::Status()> save_callback_;
+  std::function<const core::PaletteCatalog*()> palette_catalog_provider_;
+  std::function<const core::SheetAssociations*()> sheet_associations_provider_;
+  mutable std::string cached_metadata_project_path_;
+  mutable std::string cached_palette_catalog_file_;
+  mutable std::string cached_sheet_associations_file_;
+  mutable std::optional<core::PaletteCatalog> cached_palette_catalog_;
+  mutable std::optional<core::SheetAssociations> cached_sheet_associations_;
+
+  // Centered zoom tracking for main canvas.
+  float last_seen_state_zoom_ = 4.0f;
+  float last_rendered_zoom_ = 4.0f;
+  uint16_t last_rendered_sheet_ = 0xFFFF;
+  std::optional<uint64_t> last_rendered_scratch_id_;
+  ImVec2 last_canvas_inner_min_{0.0f, 0.0f};
+  ImVec2 last_canvas_inner_size_{0.0f, 0.0f};
+  ImVec2 last_canvas_origin_{0.0f, 0.0f};
+  bool last_canvas_geometry_valid_ = false;
+  std::optional<ImVec2> pending_canvas_scroll_;
+
+  std::string advanced_tools_status_;
+  bool advanced_tools_status_is_error_ = false;
 
   // Canvas panning (Hand tool, or the middle mouse button with any tool).
   bool HandlePanInput();

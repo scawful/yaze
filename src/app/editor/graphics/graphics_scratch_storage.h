@@ -1,7 +1,9 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_SCRATCH_STORAGE_H_
 #define YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_SCRATCH_STORAGE_H_
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -68,6 +70,19 @@ absl::StatusOr<std::vector<uint8_t>> ReadVerifiedBinRange(
 absl::StatusOr<BinExportResult> ExportBin(
     const GraphicsScratchAsset& asset, const std::string& path,
     const std::string& library_path,
+    const std::function<absl::Status(const std::string&)>& validator = {});
+
+// Encodes `asset` as a 128x32 indexed PNG using either `palette_override`
+// (when provided) or `asset.palette`. Color index 0 is exported transparent.
+absl::StatusOr<std::vector<uint8_t>> EncodeScratchPng(
+    const GraphicsScratchAsset& asset,
+    std::optional<std::array<uint16_t, 16>> palette_override = std::nullopt);
+
+// Validates, locks, and atomically writes `asset` as a 128x32 indexed PNG.
+absl::Status ExportPng(
+    const GraphicsScratchAsset& asset, const std::string& path,
+    const std::string& library_path,
+    std::optional<std::array<uint16_t, 16>> palette_override = std::nullopt,
     const std::function<absl::Status(const std::string&)>& validator = {});
 
 }  // namespace yaze::editor::graphics_scratch_storage

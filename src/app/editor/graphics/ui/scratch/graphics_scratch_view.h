@@ -33,6 +33,37 @@ class GraphicsScratchView : public WindowContent {
   friend struct ScratchSpritePreviewTestPeer;
 
  public:
+  static constexpr float kDefaultScratchListWidth = 220.0f;
+  static constexpr float kMinScratchListWidth = 140.0f;
+  static constexpr float kMaxScratchListWidth = 480.0f;
+
+  enum class ScratchViewerZoomMode {
+    kFit = 0,
+    k1x,
+    k2x,
+    k4x,
+    k6x,
+    k8x,
+    kCustom,
+  };
+
+  enum class ScratchPreviewPaletteSource {
+    kAsset = 0,
+    kSourceContext,
+    kRomGroup,
+    kGrayscale,
+  };
+
+  struct ScratchPreviewPaletteChoice {
+    ScratchPreviewPaletteSource source = ScratchPreviewPaletteSource::kAsset;
+    std::string group;
+    int palette_index = 0;
+    int row = 0;
+    int half_offset = 0;
+
+    bool operator==(const ScratchPreviewPaletteChoice&) const = default;
+  };
+
   GraphicsScratchView(GraphicsEditorState* state, UndoManager* history,
                       std::string library_path = "");
   ~GraphicsScratchView() override;
@@ -54,6 +85,10 @@ class GraphicsScratchView : public WindowContent {
   uint64_t selected_id() const { return selected_id_; }
   uint64_t revision() const { return revision_; }
   uint64_t source_revision() const { return source_revision_; }
+  float scratch_list_width() const { return scratch_list_width_; }
+  void set_scratch_list_width(float width);
+  ScratchViewerZoomMode viewer_zoom_mode() const { return viewer_zoom_mode_; }
+  void set_viewer_zoom_mode(ScratchViewerZoomMode mode);
   bool IsAssetSyncing(uint64_t asset_id) const {
     return pending_sync_.has_value() &&
            pending_sync_->scratch_asset_id == asset_id;
@@ -165,6 +200,17 @@ class GraphicsScratchView : public WindowContent {
   absl::Status ApplyAssetToSheet(uint64_t asset_id);
   absl::Status ExportBin(const std::string& path);
   absl::Status ExportAssetBin(uint64_t asset_id, const std::string& path);
+  absl::Status ExportPng(const std::string& path);
+  absl::Status ExportAssetPng(
+      uint64_t asset_id, const std::string& path,
+      std::optional<std::array<uint16_t, 16>> palette_override = std::nullopt);
+  std::array<uint16_t, 16> EffectivePaletteForAsset(
+      const GraphicsScratchAsset& asset) const;
+  void SetPreviewPaletteChoice(uint64_t asset_id,
+                               ScratchPreviewPaletteChoice choice);
+  const ScratchPreviewPaletteChoice* PreviewPaletteChoice(
+      uint64_t asset_id) const;
+  absl::Status ApplyPreviewPaletteToAsset(uint64_t asset_id);
   // One Undo step covers every affected asset; a no-op adds no history.
   absl::Status SwapColorIds(const std::vector<ScratchColorIdTarget>& targets,
                             const ColorIdPermutation& permutation);
@@ -227,9 +273,13 @@ class GraphicsScratchView : public WindowContent {
   void SetStatus(absl::Status status);
   void SyncRenameBuffer();
   void RefreshAssetFilter(bool query_changed);
-  void DrawAssetLibrary(bool compact_stacked);
+  void DrawAssetLibrary(bool compact_stacked, float width);
   void DrawSelectedAsset();
-  void DrawAdvanced();
+  void DrawPrimaryActions(GraphicsScratchAsset& asset);
+  void DrawViewerToolbar(GraphicsScratchAsset& asset);
+  void DrawPalettePreviewSelector(GraphicsScratchAsset& asset);
+  void DrawToolsAndActions(GraphicsScratchAsset& asset);
+  void DrawMetadataAndStorage(const GraphicsScratchAsset& asset);
   void DrawPixels(GraphicsScratchAsset& asset);
   void DrawCustomSheetControls(const GraphicsScratchAsset& asset);
   void DrawColorIdSwap(const GraphicsScratchAsset& selected);
@@ -270,9 +320,15 @@ class GraphicsScratchView : public WindowContent {
   int swap_from_id_ = 1;
   int swap_to_id_ = 2;
   bool swap_all_at_depth_ = false;
-  float zoom_ = 4;
+  float scratch_list_width_ = kDefaultScratchListWidth;
+  ScratchViewerZoomMode viewer_zoom_mode_ = ScratchViewerZoomMode::kFit;
+  float zoom_ = 4.0f;
+  float expected_zoom_ = 4.0f;
   bool show_grid_8x8_ = true;
   bool show_grid_16x16_ = true;
+  std::map<uint64_t, ScratchPreviewPaletteChoice> preview_palette_overrides_;
+  std::string viewer_status_;
+  bool viewer_status_is_error_ = false;
   std::map<uint64_t, CustomSheetBinding> custom_bindings_;
   std::map<uint64_t, CachedAssetBitmap> asset_bitmaps_;
   BackgroundCommandTask sync_task_;

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +52,13 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
       const core::CustomGfxManifest* manifest = nullptr);
 
  private:
+  enum class AssetScope {
+    kAllProject = 0,
+    kPreviewTransfers = 1,
+    kCodeFolder = 2,
+    kCustomFolder = 3,
+  };
+
   enum class PaletteSource {
     kGrayscale = 0,
     kDungeonMain = 1,
@@ -60,30 +68,77 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
     kCompanionPal = 5,
   };
 
+  enum class PreviewZoomMode {
+    kFit = 0,
+    k1x = 1,
+    k2x = 2,
+    k3x = 3,
+    k4x = 4,
+  };
+
+  struct AssetListMeta {
+    bool has_palette = false;
+    std::array<uint16_t, 4> swatch_bgr555{};
+    int swatch_count = 0;
+    std::string palette_hint;
+    std::string custom_asset_id;
+  };
+
   void SyncProjectRoot();
+  void EnsureCustomManifestLoaded(const project::YazeProject* project);
+  void RefreshPreviewAssets(const project::YazeProject* project);
+  void RefreshAssetListMetadata(const project::YazeProject* project);
+  void RescanForScope();
   void RescanDirectory(const std::filesystem::path& root);
   void SelectAsset(int index);
   void RebuildPreviewBitmap(bool palette_only);
+  void EnsureAssetMetadataDetailsLoaded(
+      const zelda3::ProjectGraphicsAsset& asset);
   gfx::SnesPalette BuildSelectedPalette() const;
   int AvailablePaletteCount() const;
   int MaxPaletteRowOffset() const;
   int PaletteRowStride() const;
 
-  void DrawHeaderControls();
-  void DrawAssetList();
+  std::vector<int> BuildVisibleAssetIndices() const;
+  void HandleAssetListKeyboardNav(const std::vector<int>& visible_indices,
+                                  bool allow_nav);
+
+  void DrawHeaderControls(int filtered_count);
+  void DrawAssetList(const std::vector<int>& visible_indices);
   void DrawAssetInspector(const zelda3::ProjectGraphicsAsset& asset);
-  void DrawPlanarPreview(const zelda3::ProjectGraphicsAsset& asset);
+  void DrawActionBar(const zelda3::ProjectGraphicsAsset& asset,
+                     const std::vector<int>* bound_maps,
+                     const AssetListMeta* list_meta,
+                     const gfx::SnesPalette* active_pal);
+  void DrawZoomBar(const char* detail_suffix = nullptr);
+  void DrawPreviewCanvas(const char* child_id, const char* prep_label);
+  void DrawPlanarPreview(const zelda3::ProjectGraphicsAsset& asset,
+                         const gfx::SnesPalette& active_pal);
   void DrawPngPreview(const zelda3::ProjectGraphicsAsset& asset);
   void DrawManifestInspector(const zelda3::ProjectGraphicsAsset& asset);
+  void DrawAssetMetadataSection(const zelda3::ProjectGraphicsAsset& asset,
+                                const std::vector<int>* bound_maps,
+                                const AssetListMeta* list_meta);
+
+  void OpenInSheetBrowser(const zelda3::ProjectGraphicsAsset& asset,
+                          const AssetListMeta* list_meta);
+  void JumpToOverworldMap(int map_id);
 
   bool initial_scan_done_ = false;
+  AssetScope asset_scope_ = AssetScope::kAllProject;
   std::string bound_project_root_;
+  std::string bound_project_key_;
   std::array<char, 512> root_path_buf_{};
   std::array<char, 128> search_buf_{};
   int format_filter_ = 0;  // 0 All, 1 4bpp, 2 3bpp, 3 2bpp, 4 Manifest, 5 PNG
 
+  std::vector<zelda3::ProjectGraphicsAsset> preview_assets_;
+  std::map<std::string, std::vector<int>> preview_map_badges_;
+  std::map<std::string, std::filesystem::path> preview_metadata_paths_;
+  std::map<std::string, AssetListMeta> asset_meta_;
   std::vector<zelda3::ProjectGraphicsAsset> assets_;
   int selected_index_ = -1;
+  bool scroll_to_selected_ = false;
 
   // Cached decoded preview for the selected asset.
   zelda3::DecodedPlanarSheet decoded_planar_;
@@ -92,7 +147,8 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   int preview_height_ = 0;
   bool preview_is_rgba_ = false;
   std::string preview_error_;
-  std::string edit_error_;
+  std::string action_status_;
+  bool action_status_is_error_ = false;
   int source_page_ = 1;
   uint64_t last_source_revision_ = 0;
 
@@ -101,11 +157,18 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   int palette_index_ = 0;
   int palette_row_offset_ = 0;
   int tiles_per_row_ = 16;
-  int zoom_index_ = 1;  // 0=1x, 1=2x, 2=3x, 3=4x
+  PreviewZoomMode zoom_mode_ = PreviewZoomMode::kFit;
+  float last_effective_scale_ = 1.0f;
   std::filesystem::path companion_pal_path_;
   std::optional<gfx::SnesPalette> companion_palette_;
   std::optional<core::CustomGfxManifest> custom_manifest_cache_;
   std::string custom_manifest_key_;
+
+  // Lazy Asset Metadata cache for the selected asset.
+  std::filesystem::path metadata_cache_path_;
+  std::string metadata_sha256_;
+  std::string metadata_json_excerpt_;
+  std::string metadata_json_source_name_;
 };
 
 }  // namespace yaze::editor

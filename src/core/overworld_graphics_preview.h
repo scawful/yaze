@@ -473,5 +473,166 @@ LoadOverworldGraphicsPreview(
   return result;
 }
 
+struct OverworldGraphicsPreviewAssetRef {
+  std::filesystem::path path;
+  std::vector<int> parent_maps;
+  std::filesystem::path metadata_path;
+};
+
+// Lists referenced planar transfer asset files, their associated parent maps,
+// and optional area metadata JSON paths from an overworld graphics preview
+// manifest (schema version 1 or 2).
+inline absl::StatusOr<std::vector<OverworldGraphicsPreviewAssetRef>>
+ListOverworldGraphicsPreviewAssets(const std::string& filename) {
+  std::vector<OverworldGraphicsPreviewAssetRef> refs;
+  if (filename.empty()) {
+    return refs;
+  }
+  std::ifstream input(filename);
+  if (!input) {
+    return absl::NotFoundError("Cannot open graphics preview: " + filename);
+  }
+  try {
+    const auto document = nlohmann::json::parse(input);
+    if (!document.is_object()) {
+      return absl::InvalidArgumentError(
+          "Graphics preview manifest must be a JSON object");
+    }
+    auto version = graphics_preview_internal::NonnegativeInt(
+        document.at("schema_version"), "schema_version");
+    if (!version.ok()) {
+      return version.status();
+    }
+
+    const std::filesystem::path base_dir =
+        std::filesystem::path(filename).parent_path();
+    struct AggregatedRef {
+      std::filesystem::path path;
+      std::set<int> parent_maps;
+      std::filesystem::path metadata_path;
+    };
+    std::map<std::string, AggregatedRef> by_path;
+    const auto add_ref = [&](const std::filesystem::path& raw_path,
+                             const std::vector<int>& maps,
+                             const std::filesystem::path& meta_path) {
+      const std::filesystem::path norm = raw_path.lexically_normal();
+      auto& entry = by_path[norm.string()];
+      if (entry.path.empty()) {
+        entry.path = norm;
+      }
+      for (int m : maps) {
+        entry.parent_maps.insert(m);
+      }
+      if (entry.metadata_path.empty() && !meta_path.empty()) {
+        entry.metadata_path = meta_path.lexically_normal();
+      }
+    };
+
+    if (*version == 1) {
+      if (!document.at("areas").is_array()) {
+        return absl::InvalidArgumentError("Unsupported graphics preview schema");
+      }
+      for (const auto& area : document.at("areas")) {
+        auto parent = graphics_preview_internal::NonnegativeInt(
+            area.at("parent_map"), "parent_map");
+        if (!parent.ok()) {
+          return parent.status();
+        }
+        std::filesystem::path meta_path;
+        if (area.contains("metadata_path") &&
+            !area.at("metadata_path").is_null()) {
+          const auto rel = area.at("metadata_path").get<std::string>();
+          if (!rel.empty()) {
+            meta_path = (base_dir / rel).lexically_normal();
+          }
+        }
+        if (!area.at("transfers").is_array()) {
+          return absl::InvalidArgumentError("Graphics preview needs transfers");
+        }
+        for (const auto& transfer : area.at("transfers")) {
+          const auto asset_rel = transfer.at("path").get<std::string>();
+          if (!asset_rel.empty()) {
+            add_ref(base_dir / asset_rel, {*parent}, meta_path);
+          }
+        }
+      }
+    } else if (*version == 2) {
+      if (!document.at("resources").is_object() ||
+          !document.at("profiles").is_object() ||
+          !document.at("bindings").is_array()) {
+        return absl::InvalidArgumentError("Invalid graphics preview catalog");
+      }
+      std::map<std::string, std::filesystem::path> resource_paths;
+      for (const auto& [id, resource] : document.at("resources").items()) {
+        const auto rel = resource.at("path").get<std::string>();
+        if (!rel.empty()) {
+          resource_paths[id] = (base_dir / rel).lexically_normal();
+        }
+      }
+      std::map<std::string, std::vector<std::string>> profile_resources;
+      for (const auto& [id, profile] : document.at("profiles").items()) {
+        if (!profile.at("transfers").is_array()) {
+          return absl::InvalidArgumentError(
+              "Graphics preview profile needs transfers");
+        }
+        auto& res_ids = profile_resources[id];
+        for (const auto& transfer : profile.at("transfers")) {
+          res_ids.push_back(transfer.at("resource_id").get<std::string>());
+        }
+      }
+      for (const auto& binding : document.at("bindings")) {
+        const auto profile_id = binding.at("profile_id").get<std::string>();
+        if (!binding.at("parent_maps").is_array()) {
+          return absl::InvalidArgumentError(
+              "Graphics preview binding needs parent_maps");
+        }
+        std::vector<int> maps;
+        for (const auto& value : binding.at("parent_maps")) {
+          auto parent =
+              graphics_preview_internal::NonnegativeInt(value, "parent_map");
+          if (!parent.ok()) {
+            return parent.status();
+          }
+          maps.push_back(*parent);
+        }
+        const auto prof_it = profile_resources.find(profile_id);
+        if (prof_it == profile_resources.end()) {
+          return absl::InvalidArgumentError(
+              "Unknown graphics preview profile: " + profile_id);
+        }
+        for (const auto& res_id : prof_it->second) {
+          const auto res_it = resource_paths.find(res_id);
+          if (res_it == resource_paths.end()) {
+            return absl::InvalidArgumentError(
+                "Unknown graphics preview resource: " + res_id);
+          }
+          add_ref(res_it->second, maps, {});
+        }
+      }
+    } else {
+      return absl::InvalidArgumentError("Unsupported graphics preview schema");
+    }
+
+    refs.reserve(by_path.size());
+    for (auto& [key, entry] : by_path) {
+      OverworldGraphicsPreviewAssetRef ref;
+      ref.path = std::move(entry.path);
+      ref.parent_maps.assign(entry.parent_maps.begin(),
+                             entry.parent_maps.end());
+      ref.metadata_path = std::move(entry.metadata_path);
+      refs.push_back(std::move(ref));
+    }
+    std::sort(refs.begin(), refs.end(),
+              [](const OverworldGraphicsPreviewAssetRef& a,
+                 const OverworldGraphicsPreviewAssetRef& b) {
+                return a.path.string() < b.path.string();
+              });
+  } catch (const nlohmann::json::exception& e) {
+    return absl::InvalidArgumentError(
+        std::string("Invalid graphics preview: ") + e.what());
+  }
+  return refs;
+}
+
 }  // namespace yaze::core
 #endif

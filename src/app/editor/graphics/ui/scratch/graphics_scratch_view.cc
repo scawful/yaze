@@ -1,6 +1,7 @@
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 
 #include "absl/strings/match.h"
@@ -10,14 +11,17 @@
 #include "app/editor/graphics/graphics_scratch_storage.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
+#include "app/editor/graphics/palette_controls_panel_internal.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/draw_sampling.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/panel_splitter.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -25,6 +29,7 @@
 #include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
+#include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/graphics_sheet_store.h"
 
@@ -55,14 +60,140 @@ std::array<uint16_t, 16> DefaultPalette(int bpp) {
   return palette;
 }
 
-uint64_t HashScratchAssetVisual(const GraphicsScratchAsset& asset) {
+uint64_t HashScratchAssetVisual(const GraphicsScratchAsset& asset,
+                                const std::array<uint16_t, 16>& palette) {
   uint64_t hash = 1469598103934665603ULL;
   hash = (hash ^ static_cast<uint64_t>(asset.bpp)) * 1099511628211ULL;
   for (const auto pixel : asset.pixels)
     hash = (hash ^ pixel) * 1099511628211ULL;
-  for (const auto color : asset.palette)
+  for (const auto color : palette)
     hash = (hash ^ color) * 1099511628211ULL;
   return hash;
+}
+
+struct ScratchPreviewGroupOption {
+  const char* group;
+  const char* label;
+};
+
+constexpr ScratchPreviewGroupOption kScratchPreviewGroups[] = {
+    {"ow_main", "Overworld Main"},
+    {"ow_aux", "Overworld Aux"},
+    {"ow_animated", "Overworld Anim"},
+    {"dungeon_main", "Dungeon"},
+    {"sprites_aux1", "Sprites (Aux 1)"},
+    {"sprites_aux2", "Sprites (Aux 2)"},
+    {"sprites_aux3", "Sprites (Aux 3)"},
+    {"global_sprites", "Global Sprites"},
+    {"armors", "Link / Armor"},
+    {"hud", "HUD"},
+    {"swords", "Swords"},
+    {"shields", "Shields"},
+    {"3d_object", "3D Objects"},
+    {"ow_mini_map", "Mini Map"},
+};
+
+const char* PreviewGroupLabel(const std::string& group_name) {
+  for (const auto& entry : kScratchPreviewGroups) {
+    if (group_name == entry.group) {
+      return entry.label;
+    }
+  }
+  return group_name.c_str();
+}
+
+std::string NamedPaletteEntryLabel(const std::string& group_name, int index) {
+  if (group_name == "armors") {
+    constexpr const char* kNames[] = {"Green", "Blue", "Red", "Bunny", "Shock"};
+    if (index >= 0 && index < IM_ARRAYSIZE(kNames)) {
+      return absl::StrFormat("%d: %s", index, kNames[index]);
+    }
+  } else if (group_name == "global_sprites" || group_name == "ow_mini_map") {
+    constexpr const char* kNames[] = {"Light World", "Dark World"};
+    if (index >= 0 && index < IM_ARRAYSIZE(kNames)) {
+      return absl::StrFormat("%d: %s", index, kNames[index]);
+    }
+  } else if (group_name == "swords") {
+    constexpr const char* kNames[] = {"Fighter", "Master", "Tempered",
+                                      "Golden"};
+    if (index >= 0 && index < IM_ARRAYSIZE(kNames)) {
+      return absl::StrFormat("%d: %s", index, kNames[index]);
+    }
+  } else if (group_name == "shields") {
+    constexpr const char* kNames[] = {"Fighter", "Fire", "Mirror"};
+    if (index >= 0 && index < IM_ARRAYSIZE(kNames)) {
+      return absl::StrFormat("%d: %s", index, kNames[index]);
+    }
+  } else if (group_name == "3d_object") {
+    constexpr const char* kNames[] = {"Triforce", "Crystal"};
+    if (index >= 0 && index < IM_ARRAYSIZE(kNames)) {
+      return absl::StrFormat("%d: %s", index, kNames[index]);
+    }
+  }
+  return absl::StrFormat("Pal %d", index);
+}
+
+void DrawCheckerboardBackdrop(ImDrawList* draw, ImVec2 min, ImVec2 max,
+                              float cell) {
+  if (!draw || max.x <= min.x || max.y <= min.y) {
+    return;
+  }
+  const float step = std::max(3.0f, cell);
+  const ImU32 dark = IM_COL32(28, 31, 36, 255);
+  const ImU32 light = IM_COL32(42, 46, 53, 255);
+  draw->AddRectFilled(min, max, dark);
+  draw->PushClipRect(min, max, true);
+  int row = 0;
+  for (float y = min.y; y < max.y; y += step, ++row) {
+    const int col = row & 1;
+    for (float x = min.x + (col ? step : 0.0f); x < max.x; x += step * 2.0f) {
+      draw->AddRectFilled(
+          ImVec2(x, y),
+          ImVec2(std::min(x + step, max.x), std::min(y + step, max.y)), light);
+    }
+  }
+  draw->PopClipRect();
+}
+
+float SmallButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= line_right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
+bool DrawCompactActiveButton(const char* label, bool active,
+                             const char* tooltip = nullptr) {
+  std::optional<gui::StyleColorGuard> btn_guard;
+  std::optional<gui::StyleColorGuard> txt_guard;
+  if (active) {
+    const ImVec4 fill = gui::GetPrimaryVec4();
+    btn_guard.emplace(ImGuiCol_Button, fill);
+    txt_guard.emplace(ImGuiCol_Text,
+                      gui::TextColorForFill(fill, gui::GetTextPrimaryVec4(),
+                                            gui::GetOnPrimaryVec4()));
+  }
+  const bool pressed = ImGui::SmallButton(label);
+  if (tooltip && *tooltip && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tooltip);
+  }
+  return pressed;
 }
 
 std::string MakeUniqueCopyName(const GraphicsScratchLibrary& library,
@@ -212,6 +343,164 @@ void GraphicsScratchView::Load() {
 
 void GraphicsScratchView::SetStatus(absl::Status status) {
   error_ = status.ok() ? "" : status.ToString();
+  viewer_status_ = status.ok() ? "" : std::string(status.message());
+  viewer_status_is_error_ = !status.ok();
+}
+
+void GraphicsScratchView::set_scratch_list_width(float width) {
+  if (!std::isfinite(width)) {
+    scratch_list_width_ = kDefaultScratchListWidth;
+    return;
+  }
+  scratch_list_width_ =
+      std::clamp(width, kMinScratchListWidth, kMaxScratchListWidth);
+}
+
+void GraphicsScratchView::set_viewer_zoom_mode(ScratchViewerZoomMode mode) {
+  viewer_zoom_mode_ = mode;
+  switch (mode) {
+    case ScratchViewerZoomMode::k1x:
+      zoom_ = 1.0f;
+      expected_zoom_ = zoom_;
+      break;
+    case ScratchViewerZoomMode::k2x:
+      zoom_ = 2.0f;
+      expected_zoom_ = zoom_;
+      break;
+    case ScratchViewerZoomMode::k4x:
+      zoom_ = 4.0f;
+      expected_zoom_ = zoom_;
+      break;
+    case ScratchViewerZoomMode::k6x:
+      zoom_ = 6.0f;
+      expected_zoom_ = zoom_;
+      break;
+    case ScratchViewerZoomMode::k8x:
+      zoom_ = 8.0f;
+      expected_zoom_ = zoom_;
+      break;
+    case ScratchViewerZoomMode::kFit:
+    case ScratchViewerZoomMode::kCustom:
+      break;
+  }
+}
+
+void GraphicsScratchView::SetPreviewPaletteChoice(
+    uint64_t asset_id, ScratchPreviewPaletteChoice choice) {
+  if (choice.source == ScratchPreviewPaletteSource::kAsset) {
+    preview_palette_overrides_.erase(asset_id);
+    return;
+  }
+  preview_palette_overrides_[asset_id] = std::move(choice);
+}
+
+const GraphicsScratchView::ScratchPreviewPaletteChoice*
+GraphicsScratchView::PreviewPaletteChoice(uint64_t asset_id) const {
+  const auto it = preview_palette_overrides_.find(asset_id);
+  return it == preview_palette_overrides_.end() ? nullptr : &it->second;
+}
+
+std::array<uint16_t, 16> GraphicsScratchView::EffectivePaletteForAsset(
+    const GraphicsScratchAsset& asset) const {
+  const auto* choice = PreviewPaletteChoice(asset.id);
+  if (!choice || choice->source == ScratchPreviewPaletteSource::kAsset) {
+    return asset.palette;
+  }
+  if (choice->source == ScratchPreviewPaletteSource::kGrayscale) {
+    auto gray = DefaultPalette(asset.bpp);
+    gray[0] = 0;
+    return gray;
+  }
+  if (choice->source == ScratchPreviewPaletteSource::kSourceContext) {
+    if (state_) {
+      if (const auto* target = state_->SourceTarget();
+          target != nullptr && !target->palette.empty()) {
+        std::array<uint16_t, 16> out{};
+        for (size_t i = 1; i < target->palette.size() && i < 16; ++i) {
+          out[i] = target->palette[i].snes();
+        }
+        return out;
+      }
+    }
+    return asset.palette;
+  }
+  if (!state_ || !state_->game_data) {
+    return asset.palette;
+  }
+  const auto* group =
+      state_->game_data->palette_groups.get_group(choice->group);
+  if (!group || group->empty()) {
+    return asset.palette;
+  }
+  const int pal_idx =
+      std::clamp(choice->palette_index, 0, static_cast<int>(group->size()) - 1);
+  const auto& pal = group->palette_ref(pal_idx);
+  if (pal.empty()) {
+    return asset.palette;
+  }
+  const auto layout = internal::GetPaletteRowLayout(choice->group, pal.size());
+  const int row_count =
+      internal::GetPaletteRowCount(pal.size(), layout.colors_per_row);
+  const int row = std::clamp(choice->row, 0, std::max(0, row_count - 1));
+  const size_t row_start =
+      static_cast<size_t>(row) * static_cast<size_t>(layout.colors_per_row) +
+      (layout.has_explicit_transparent ? 1u : 0u);
+  const int row_colors = std::max(
+      1, layout.colors_per_row - (layout.has_explicit_transparent ? 1 : 0));
+
+  std::array<uint16_t, 16> out{};
+  out[0] = 0;
+  if (layout.colors_per_row >= 15) {
+    if (asset.bpp >= 4) {
+      for (size_t i = 1; i < 16; ++i) {
+        const size_t src = row_start + (i - 1);
+        if (src >= pal.size())
+          break;
+        out[i] = pal[src].snes();
+      }
+    } else {
+      const size_t half = choice->half_offset == 8 ? 8u : 0u;
+      for (size_t i = 1; i < 8; ++i) {
+        const size_t src = row_start + half + (i - 1);
+        if (src >= pal.size())
+          break;
+        out[i] = pal[src].snes();
+      }
+    }
+  } else {
+    const size_t max_slots =
+        std::min<size_t>(static_cast<size_t>(row_colors),
+                         static_cast<size_t>((1 << asset.bpp) - 1));
+    for (size_t i = 0; i < max_slots; ++i) {
+      const size_t src = row_start + i;
+      if (src >= pal.size())
+        break;
+      out[i + 1] = pal[src].snes();
+    }
+  }
+  return out;
+}
+
+absl::Status GraphicsScratchView::ApplyPreviewPaletteToAsset(
+    uint64_t asset_id) {
+  RETURN_IF_ERROR(PrepareCommand());
+  auto* asset = AssetById(asset_id);
+  if (!asset) {
+    return absl::FailedPreconditionError("Select a scratch asset first");
+  }
+  if (BindingFor(asset_id)) {
+    return absl::FailedPreconditionError(
+        "Custom manifest pages use their configured .pal palette");
+  }
+  const auto preview_pal = EffectivePaletteForAsset(*asset);
+  if (asset->palette == preview_pal) {
+    preview_palette_overrides_.erase(asset_id);
+    return absl::OkStatus();
+  }
+  auto before = library_;
+  asset->palette = preview_pal;
+  preview_palette_overrides_.erase(asset_id);
+  return Record(std::move(before), asset_id);
 }
 
 absl::Status GraphicsScratchView::Flush() {
@@ -700,21 +989,44 @@ absl::Status GraphicsScratchView::CaptureSheet() {
     return absl::FailedPreconditionError(
         "Load graphics in this ROM session first");
   GraphicsScratchAsset asset;
-  asset.name = asset_name_;
+  asset.name = (asset_name_.empty() || asset_name_ == "Untitled sheet")
+                   ? absl::StrFormat("Sheet $%02X", state_->current_sheet_id)
+                   : asset_name_;
   asset.bpp = bpp_;
   const auto pixels = store->Sheet(state_->current_sheet_id);
   asset.pixels.assign(pixels.begin(), pixels.end());
-  asset.source = "Sheet " + std::to_string(state_->current_sheet_id);
+  asset.source = absl::StrFormat("Sheet $%02X (%d)", state_->current_sheet_id,
+                                 state_->current_sheet_id);
   asset.palette = DefaultPalette(asset.bpp);
   const auto& bitmap = gfx::Arena::Get().gfx_sheets()[state_->current_sheet_id];
+  bool palette_captured = false;
   if (const auto* target = state_->SourceTarget()) {
     for (size_t i = 0; i < target->palette.size() && i < 16; ++i)
       asset.palette[i] = target->palette[i].snes();
-  } else if (const auto* colors =
-                 platform::GetSurfacePalette(bitmap.surface())) {
-    for (int i = 0; i < colors->ncolors && i < 8; ++i) {
-      const auto& c = colors->colors[i];
-      asset.palette[i] = (c.r >> 3) | ((c.g >> 3) << 5) | ((c.b >> 3) << 10);
+    palette_captured = !target->palette.empty();
+  }
+  if (!palette_captured && state_->game_data != nullptr) {
+    const auto* preview_sel = state_->PreviewPalette(state_->current_sheet_id);
+    if (!preview_sel && state_->browser_palette.has_value()) {
+      preview_sel = &*state_->browser_palette;
+    }
+    if (preview_sel) {
+      if (const auto resolved =
+              ResolveGraphicsPreviewPalette(*state_->game_data, *preview_sel);
+          resolved.ok()) {
+        for (size_t i = 0; i < resolved->colors.size() && i < 16; ++i) {
+          asset.palette[i] = resolved->colors[i].snes();
+        }
+        palette_captured = true;
+      }
+    }
+  }
+  if (!palette_captured) {
+    if (const auto* colors = platform::GetSurfacePalette(bitmap.surface())) {
+      for (int i = 0; i < colors->ncolors && i < 8; ++i) {
+        const auto& c = colors->colors[i];
+        asset.palette[i] = (c.r >> 3) | ((c.g >> 3) << 5) | ((c.b >> 3) << 10);
+      }
     }
   }
   auto before = library_;
@@ -1365,6 +1677,24 @@ absl::Status GraphicsScratchView::ExportAssetBin(uint64_t asset_id,
   return absl::OkStatus();
 }
 
+absl::Status GraphicsScratchView::ExportPng(const std::string& path) {
+  return ExportAssetPng(selected_id_, path);
+}
+
+absl::Status GraphicsScratchView::ExportAssetPng(
+    uint64_t asset_id, const std::string& path,
+    std::optional<std::array<uint16_t, 16>> palette_override) {
+  RETURN_IF_ERROR(PrepareCommand());
+  const auto* asset = AssetById(asset_id);
+  if (!asset) {
+    return absl::FailedPreconditionError("Select a scratch asset");
+  }
+  const auto palette =
+      palette_override ? *palette_override : EffectivePaletteForAsset(*asset);
+  return graphics_scratch_storage::ExportPng(*asset, path, path_, palette,
+                                             export_validator_);
+}
+
 absl::Status GraphicsScratchView::SwapColorIds(
     const std::vector<ScratchColorIdTarget>& targets,
     const ColorIdPermutation& permutation) {
@@ -1444,82 +1774,12 @@ void GraphicsScratchView::DrawCustomSheetControls(
     const GraphicsScratchAsset& asset) {
   const auto* binding = BindingFor(asset.id);
   const auto snapshot = sync_task_.GetSnapshot();
-  if (!binding && !snapshot.started) {
+  if (!binding && !snapshot.started && sync_error_.empty()) {
     return;
-  }
-  ImGui::Separator();
-  if (binding) {
-    ImGui::TextColored(gui::GetInfoColor(), ICON_MD_PALETTE " Custom Sheet: %s",
-                       binding->asset_label.c_str());
-    if (!binding->page_label.empty()) {
-      ImGui::TextDisabled("Page 0x%04llX: %s",
-                          static_cast<unsigned long long>(binding->page_offset),
-                          binding->page_label.c_str());
-    }
-    if (binding->editable_tiles != UINT64_MAX)
-      ImGui::TextDisabled("Shaded tiles are reserved by the game.");
-    if (!binding->palette_label.empty()) {
-      ImGui::TextDisabled("Palette: %s", binding->palette_label.c_str());
-    }
-    {
-      gui::DisabledScope disabled_sync(
-          stroke_.has_value() || snapshot.running || pending_sync_.has_value());
-      if (ImGui::Button("Replace page..."))
-        SetStatus(PickReplacementPage(asset.id));
-      ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_SYNC " Save & Sync to Repo")) {
-        SetStatus(SaveAndSyncSelected());
-      }
-      HOVER_HINT(
-          "Stage this page into its .bin file, run the configured repository "
-          "sync command, and roll back the .bin cleanly if sync fails or is "
-          "canceled");
-    }
-    if (ImGui::TreeNode("Copy tile from another page")) {
-      auto* storage = ImGui::GetStateStorage();
-      const auto source_key = ImGui::GetID("donorIndex");
-      const auto from_key = ImGui::GetID("fromTile"),
-                 to_key = ImGui::GetID("toTile");
-      int donor_index = storage->GetInt(source_key, -1);
-      int from = storage->GetInt(from_key), to = storage->GetInt(to_key);
-      const auto* donor =
-          donor_index >= 0 && donor_index < library_.assets.size()
-              ? &library_.assets[donor_index]
-              : nullptr;
-      if (ImGui::BeginCombo("Source page", donor ? donor->name.c_str()
-                                                 : "Choose an open page")) {
-        for (const auto& item : library_.assets) {
-          ImGui::PushID(static_cast<int>(item.id));
-          if (ImGui::Selectable(item.name.c_str(),
-                                donor && item.id == donor->id)) {
-            donor = &item;
-            storage->SetInt(source_key,
-                            static_cast<int>(&item - library_.assets.data()));
-          }
-          ImGui::PopID();
-        }
-        ImGui::EndCombo();
-      }
-      if (ImGui::InputInt("Source tile (hex)", &from, 1, 16,
-                          ImGuiInputTextFlags_CharsHexadecimal))
-        storage->SetInt(from_key, from);
-      if (ImGui::InputInt("Destination tile (hex)", &to, 1, 16,
-                          ImGuiInputTextFlags_CharsHexadecimal))
-        storage->SetInt(to_key, to);
-      if (ImGui::Button("Copy 8x8 tile"))
-        SetStatus(CopyTileFrom(donor ? donor->id : 0, from, to));
-      ImGui::TreePop();
-    }
-    if (snapshot.running) {
-      ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_STOP " Cancel Sync")) {
-        CancelSync();
-      }
-    }
   }
   if (snapshot.started) {
     if (snapshot.running) {
-      ImGui::TextColored(gui::GetInfoColor(), "Syncing %s...",
+      ImGui::TextColored(gui::GetPrimaryVec4(), ICON_MD_SYNC " Syncing %s...",
                          sync_asset_label_.c_str());
     } else if (snapshot.finished && snapshot.status.ok() &&
                snapshot.exit_code == 0 && sync_error_.empty()) {
@@ -1534,18 +1794,247 @@ void GraphicsScratchView::DrawCustomSheetControls(
           gui::GetErrorColor(), ICON_MD_ERROR " Sync failed (%s, exit %d): %s",
           sync_asset_label_.c_str(), snapshot.exit_code, err_msg.c_str());
     }
-    if (!snapshot.output.empty()) {
-      if (ImGui::TreeNode("Sync Log")) {
-        ImGui::BeginChild("##ScratchSyncLog", ImVec2(0, 120),
-                          ImGuiChildFlags_Borders);
-        ImGui::TextUnformatted(snapshot.output.c_str());
-        ImGui::EndChild();
-        ImGui::TreePop();
-      }
-    }
   } else if (!sync_error_.empty()) {
     ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR " Sync failed: %s",
                        sync_error_.c_str());
+  }
+}
+
+void GraphicsScratchView::DrawViewerToolbar(GraphicsScratchAsset& asset) {
+  struct ZoomButtonSpec {
+    ScratchViewerZoomMode mode;
+    const char* label;
+    const char* tooltip;
+  };
+  constexpr ZoomButtonSpec kZoomButtons[] = {
+      {ScratchViewerZoomMode::kFit, "Fit",
+       "Fit sheet inside viewer keeping 4:1 aspect ratio"},
+      {ScratchViewerZoomMode::k1x, "1x", "1x pixel scale (128x32)"},
+      {ScratchViewerZoomMode::k2x, "2x", "2x integer scale (256x64)"},
+      {ScratchViewerZoomMode::k4x, "4x", "4x integer scale (512x128)"},
+      {ScratchViewerZoomMode::k6x, "6x", "6x integer scale (768x192)"},
+      {ScratchViewerZoomMode::k8x, "8x", "8x integer scale (1024x256)"},
+  };
+  for (size_t i = 0; i < IM_ARRAYSIZE(kZoomButtons); ++i) {
+    const auto& spec = kZoomButtons[i];
+    if (i > 0) {
+      SameLineIfFits(SmallButtonWidth(spec.label), 3.0f);
+    }
+    const bool active = viewer_zoom_mode_ == spec.mode;
+    if (DrawCompactActiveButton(spec.label, active, spec.tooltip)) {
+      set_viewer_zoom_mode(spec.mode);
+    }
+  }
+  SameLineIfFits(SmallButtonWidth("8x8") + SmallButtonWidth("16x16") + 6.0f,
+                 8.0f);
+  if (DrawCompactActiveButton("8x8##ScratchGrid8", show_grid_8x8_,
+                              "Toggle 8x8 tile grid overlay")) {
+    show_grid_8x8_ = !show_grid_8x8_;
+  }
+  SameLineIfFits(SmallButtonWidth("16x16"), 3.0f);
+  if (DrawCompactActiveButton("16x16##ScratchGrid16", show_grid_16x16_,
+                              "Toggle 16x16 block boundary overlay")) {
+    show_grid_16x16_ = !show_grid_16x16_;
+  }
+  DrawPalettePreviewSelector(asset);
+}
+
+void GraphicsScratchView::DrawPalettePreviewSelector(
+    GraphicsScratchAsset& asset) {
+  const auto* existing = PreviewPaletteChoice(asset.id);
+  ScratchPreviewPaletteChoice choice =
+      existing ? *existing : ScratchPreviewPaletteChoice{};
+  bool changed = false;
+
+  const bool has_rom_palettes =
+      state_ && state_->game_data && !state_->game_data->palette_groups.empty();
+  const auto* source_target = state_ ? state_->SourceTarget() : nullptr;
+  const auto* binding = BindingFor(asset.id);
+
+  std::string current_role_label;
+  switch (choice.source) {
+    case ScratchPreviewPaletteSource::kAsset:
+      current_role_label =
+          (binding && !binding->palette_label.empty())
+              ? absl::StrFormat("Asset (%s)", binding->palette_label)
+              : "Asset Palette";
+      break;
+    case ScratchPreviewPaletteSource::kSourceContext:
+      current_role_label =
+          (source_target && !source_target->label.empty())
+              ? absl::StrFormat("Context: %s", source_target->label)
+              : "Context Palette";
+      break;
+    case ScratchPreviewPaletteSource::kRomGroup:
+      current_role_label = PreviewGroupLabel(choice.group);
+      break;
+    case ScratchPreviewPaletteSource::kGrayscale:
+      current_role_label = "Grayscale";
+      break;
+  }
+
+  const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float combo_w = std::min(avail_x, gui::ScaledPx(165.0f));
+  ImGui::SetNextItemWidth(combo_w);
+  if (ImGui::BeginCombo("##ScratchPreviewRole", current_role_label.c_str())) {
+    if (ImGui::Selectable(
+            "Asset Palette",
+            choice.source == ScratchPreviewPaletteSource::kAsset)) {
+      choice = {};
+      changed = true;
+    }
+    if (source_target && !source_target->palette.empty()) {
+      const std::string ctx_label =
+          source_target->label.empty()
+              ? "Active Context"
+              : absl::StrFormat("Context: %s", source_target->label);
+      if (ImGui::Selectable(
+              ctx_label.c_str(),
+              choice.source == ScratchPreviewPaletteSource::kSourceContext)) {
+        choice.source = ScratchPreviewPaletteSource::kSourceContext;
+        choice.group.clear();
+        choice.palette_index = 0;
+        choice.row = 0;
+        choice.half_offset = 0;
+        changed = true;
+      }
+    }
+    ImGui::Separator();
+    for (const auto& entry : kScratchPreviewGroups) {
+      const auto* group =
+          has_rom_palettes
+              ? state_->game_data->palette_groups.get_group(entry.group)
+              : nullptr;
+      const bool available = group != nullptr && !group->empty();
+      const bool selected =
+          choice.source == ScratchPreviewPaletteSource::kRomGroup &&
+          choice.group == entry.group;
+      gui::DisabledScope disabled_group(!available);
+      if (ImGui::Selectable(entry.label, selected)) {
+        choice.source = ScratchPreviewPaletteSource::kRomGroup;
+        choice.group = entry.group;
+        choice.palette_index = 0;
+        choice.row = 0;
+        choice.half_offset = 0;
+        changed = true;
+      }
+    }
+    ImGui::Separator();
+    if (ImGui::Selectable(
+            "Grayscale",
+            choice.source == ScratchPreviewPaletteSource::kGrayscale)) {
+      choice.source = ScratchPreviewPaletteSource::kGrayscale;
+      choice.group.clear();
+      choice.palette_index = 0;
+      choice.row = 0;
+      choice.half_offset = 0;
+      changed = true;
+    }
+    ImGui::EndCombo();
+  }
+  HOVER_HINT(
+      "Choose a role, ROM palette group, or grayscale ramp to preview "
+      "without altering saved pixels");
+
+  if (choice.source == ScratchPreviewPaletteSource::kRomGroup &&
+      has_rom_palettes) {
+    if (const auto* group =
+            state_->game_data->palette_groups.get_group(choice.group);
+        group != nullptr && !group->empty()) {
+      choice.palette_index = std::clamp(choice.palette_index, 0,
+                                        static_cast<int>(group->size()) - 1);
+      if (group->size() > 1) {
+        const float pal_w = std::min(avail_x, gui::ScaledPx(105.0f));
+        SameLineIfFits(pal_w);
+        ImGui::SetNextItemWidth(pal_w);
+        const std::string pal_label =
+            NamedPaletteEntryLabel(choice.group, choice.palette_index);
+        if (ImGui::BeginCombo("##ScratchPreviewPalIdx", pal_label.c_str())) {
+          for (int p = 0; p < static_cast<int>(group->size()); ++p) {
+            const std::string item_label =
+                NamedPaletteEntryLabel(choice.group, p);
+            if (ImGui::Selectable(item_label.c_str(),
+                                  choice.palette_index == p)) {
+              choice.palette_index = p;
+              choice.row = 0;
+              changed = true;
+            }
+          }
+          ImGui::EndCombo();
+        }
+        HOVER_HINT("Palette entry inside the selected role group");
+      }
+
+      const auto& pal = group->palette_ref(choice.palette_index);
+      const auto layout =
+          internal::GetPaletteRowLayout(choice.group, pal.size());
+      const int row_count =
+          internal::GetPaletteRowCount(pal.size(), layout.colors_per_row);
+      choice.row = std::clamp(choice.row, 0, std::max(0, row_count - 1));
+      if (row_count > 1) {
+        const std::string sub_label =
+            absl::StrFormat("Sub %d/%d", choice.row + 1, row_count);
+        const float sub_w =
+            ImGui::CalcTextSize(sub_label.c_str()).x +
+            2 * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x);
+        SameLineIfFits(sub_w);
+        ImGui::BeginGroup();
+        {
+          gui::DisabledScope disabled_prev(choice.row <= 0);
+          if (ImGui::ArrowButton("##ScratchSubPrev", ImGuiDir_Left)) {
+            --choice.row;
+            changed = true;
+          }
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(sub_label.c_str());
+        ImGui::SameLine();
+        {
+          gui::DisabledScope disabled_next(choice.row + 1 >= row_count);
+          if (ImGui::ArrowButton("##ScratchSubNext", ImGuiDir_Right)) {
+            ++choice.row;
+            changed = true;
+          }
+        }
+        ImGui::EndGroup();
+        HOVER_HINT("Subpalette row inside the selected palette");
+      }
+      if (asset.bpp <= 3 && layout.colors_per_row >= 15) {
+        const char* half_label = choice.half_offset == 8 ? "HIGH" : "LOW";
+        SameLineIfFits(SmallButtonWidth(half_label));
+        if (DrawCompactActiveButton(
+                choice.half_offset == 8 ? "HIGH##ScratchPalHalf"
+                                        : "LOW##ScratchPalHalf",
+                choice.half_offset == 8,
+                "Switch 3bpp preview between LOW (0-7) and HIGH (8-15) CGRAM "
+                "halves")) {
+          choice.half_offset = (choice.half_offset == 8) ? 0 : 8;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (choice.source != ScratchPreviewPaletteSource::kAsset) {
+    SameLineIfFits(SmallButtonWidth("Reset"));
+    if (ImGui::SmallButton("Reset##ScratchPalReset")) {
+      choice = {};
+      changed = true;
+    }
+    HOVER_HINT("Restore the asset's stored palette");
+    if (!binding && choice.source != ScratchPreviewPaletteSource::kGrayscale) {
+      SameLineIfFits(SmallButtonWidth("Apply"));
+      gui::DisabledScope disabled_apply(stroke_.has_value());
+      if (ImGui::SmallButton("Apply##ScratchPalApply")) {
+        SetStatus(ApplyPreviewPaletteToAsset(asset.id));
+        return;
+      }
+      HOVER_HINT("Save the previewed colors onto this scratch asset");
+    }
+  }
+
+  if (changed) {
+    SetPreviewPaletteChoice(asset.id, std::move(choice));
   }
 }
 
@@ -1556,12 +2045,14 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
   const int color_count = 1 << asset.bpp;
   const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
 
-  ImGui::SetNextItemWidth(gui::ScaledPx(160.0f));
-  ImGui::SliderFloat("Zoom", &zoom_, 2, 8, "%.0fx");
-  ImGui::SameLine();
-  ImGui::Checkbox("8x8 Grid", &show_grid_8x8_);
-  ImGui::SameLine();
-  ImGui::Checkbox("16x16 Grid", &show_grid_16x16_);
+  if (std::fabs(zoom_ - expected_zoom_) > 0.001f) {
+    viewer_zoom_mode_ = ScratchViewerZoomMode::kCustom;
+    expected_zoom_ = zoom_;
+  }
+
+  DrawViewerToolbar(asset);
+
+  const auto effective_palette = EffectivePaletteForAsset(asset);
 
   // Interactive SNES palette swatch strip with forbidden-index guardrail.
   if (binding && (binding->allowed_index_mask & depth_mask) != depth_mask) {
@@ -1575,11 +2066,11 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
   const float swatch_size = 22.0f;
   for (int i = 0; i < color_count; ++i) {
     if (i > 0) {
-      ImGui::SameLine(0.0f, 3.0f);
+      SameLineIfFits(swatch_size, 3.0f);
     }
     const bool allowed = !binding || core::IsCustomGfxIndexAllowed(
                                          binding->allowed_index_mask, i);
-    const uint16_t c = asset.palette[i];
+    const uint16_t c = effective_palette[i];
     const float r = static_cast<float>(c & 31) / 31.0f;
     const float g = static_cast<float>((c >> 5) & 31) / 31.0f;
     const float b = static_cast<float>((c >> 10) & 31) / 31.0f;
@@ -1591,8 +2082,12 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
         ImGui::InvisibleButton("##Swatch", ImVec2(swatch_size, swatch_size));
     auto* dl = ImGui::GetWindowDrawList();
     const ImVec2 end(pos.x + swatch_size, pos.y + swatch_size);
-    dl->AddRectFilled(pos, end, ImGui::ColorConvertFloat4ToU32(swatch_col),
-                      2.0f);
+    if (i == 0) {
+      DrawCheckerboardBackdrop(dl, pos, end, 5.0f);
+    } else {
+      dl->AddRectFilled(pos, end, ImGui::ColorConvertFloat4ToU32(swatch_col),
+                        2.0f);
+    }
     if (!allowed) {
       dl->AddLine(pos, end, IM_COL32(220, 50, 50, 230), 2.0f);
       dl->AddRect(pos, end, IM_COL32(180, 60, 60, 200), 2.0f);
@@ -1602,7 +2097,8 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
       dl->AddRect(pos, end, IM_COL32(90, 90, 90, 200), 2.0f, 1.0f);
     }
     const std::string idx_text = absl::StrFormat("%X", i);
-    const float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+    const float luma =
+        (i == 0) ? 0.15f : (0.299f * r + 0.587f * g + 0.114f * b);
     dl->AddText(
         ImVec2(pos.x + 6.0f, pos.y + 4.0f),
         luma > 0.55f ? IM_COL32(15, 15, 15, 235) : IM_COL32(245, 245, 245, 235),
@@ -1626,74 +2122,158 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
     }
   }
 
-  ImGui::BeginChild("ScratchPixels", ImVec2(0, 32 * zoom_ + 24),
-                    ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+  const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float avail_y = ImGui::GetContentRegionAvail().y;
+  const float max_child_h =
+      avail_y > 160.0f ? std::max(140.0f, avail_y - 68.0f) : 260.0f;
+  float child_h = 160.0f;
+  if (viewer_zoom_mode_ == ScratchViewerZoomMode::kFit) {
+    const float desired_fit_h =
+        std::clamp(avail_w * 0.25f + 24.0f, 112.0f, 260.0f);
+    child_h = std::min(desired_fit_h, max_child_h);
+  } else {
+    const float raw_h =
+        std::max(96.0f, 32.0f * std::clamp(zoom_, 1.0f, 8.0f) + 24.0f);
+    child_h = std::min(raw_h, max_child_h);
+  }
+
+  ImGui::BeginChild("ScratchPixels", ImVec2(0, child_h),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_HorizontalScrollbar);
+  const ImVec2 inner_avail = ImGui::GetContentRegionAvail();
+  float effective_zoom = std::clamp(zoom_, 1.0f, 8.0f);
+  if (viewer_zoom_mode_ == ScratchViewerZoomMode::kFit) {
+    constexpr float kFitPad = 8.0f;
+    const float fit_w = std::max(32.0f, inner_avail.x - kFitPad * 2.0f);
+    const float fit_h = std::max(16.0f, inner_avail.y - kFitPad * 2.0f);
+    effective_zoom =
+        std::clamp(std::min(fit_w / 128.0f, fit_h / 32.0f), 1.0f, 8.0f);
+  }
+
+  const float draw_w = 128.0f * effective_zoom;
+  const float draw_h = 32.0f * effective_zoom;
+  const float pad_x = std::max(4.0f, (inner_avail.x - draw_w) * 0.5f);
+  const float pad_y = std::max(4.0f, (inner_avail.y - draw_h) * 0.5f);
+  ImGui::SetCursorPos(
+      ImVec2(ImGui::GetCursorPosX() + pad_x, ImGui::GetCursorPosY() + pad_y));
   const auto origin = ImGui::GetCursorScreenPos();
-  ImGui::InvisibleButton(
-      "Pixels", ImVec2(128 * zoom_, 32 * zoom_),
-      ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+  ImGui::InvisibleButton("Pixels", ImVec2(draw_w, draw_h),
+                         ImGuiButtonFlags_MouseButtonLeft |
+                             ImGuiButtonFlags_MouseButtonRight |
+                             ImGuiButtonFlags_MouseButtonMiddle);
   gui::AutoRegisterLastItem("canvas", "ScratchPixels");
+
+  const bool pixels_hovered = ImGui::IsItemHovered();
+  const bool pixels_active = ImGui::IsItemActive();
+  const bool space_pan = ImGui::IsKeyDown(ImGuiKey_Space) &&
+                         ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  const auto& io = ImGui::GetIO();
+  if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+      (io.KeyCtrl || io.KeySuper) && std::fabs(io.MouseWheel) > 0.01f) {
+    constexpr float kSteps[] = {1.0f, 2.0f, 4.0f, 6.0f, 8.0f};
+    constexpr ScratchViewerZoomMode kStepModes[] = {
+        ScratchViewerZoomMode::k1x, ScratchViewerZoomMode::k2x,
+        ScratchViewerZoomMode::k4x, ScratchViewerZoomMode::k6x,
+        ScratchViewerZoomMode::k8x};
+    int nearest = 0;
+    float best_diff = std::fabs(effective_zoom - kSteps[0]);
+    for (int idx = 1; idx < IM_ARRAYSIZE(kSteps); ++idx) {
+      const float diff = std::fabs(effective_zoom - kSteps[idx]);
+      if (diff < best_diff) {
+        best_diff = diff;
+        nearest = idx;
+      }
+    }
+    const int next = std::clamp(nearest + (io.MouseWheel > 0.0f ? 1 : -1), 0,
+                                static_cast<int>(IM_ARRAYSIZE(kSteps)) - 1);
+    set_viewer_zoom_mode(kStepModes[next]);
+  }
+  const bool middle_dragging =
+      (pixels_active ||
+       ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) &&
+      ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f);
+  const bool space_dragging =
+      (pixels_active || pixels_hovered) && space_pan &&
+      ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f);
+  if (middle_dragging || space_dragging) {
+    ImGui::SetScrollX(ImGui::GetScrollX() - io.MouseDelta.x);
+    ImGui::SetScrollY(ImGui::GetScrollY() - io.MouseDelta.y);
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  }
+
   auto* draw = ImGui::GetWindowDrawList();
+  DrawCheckerboardBackdrop(
+      draw, origin, ImVec2(origin.x + draw_w, origin.y + draw_h),
+      std::max(4.0f, 4.0f * std::min(effective_zoom, 2.0f)));
   gfx::Bitmap* cached_bitmap = EnsureAssetBitmap(asset);
   if (cached_bitmap && cached_bitmap->texture()) {
+    gui::ScopedNearestSampling nearest_sampling(draw);
     draw->AddImage((ImTextureID)(intptr_t)cached_bitmap->texture(), origin,
-                   ImVec2(origin.x + 128 * zoom_, origin.y + 32 * zoom_),
-                   ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+                   ImVec2(origin.x + draw_w, origin.y + draw_h), ImVec2(0, 0),
+                   ImVec2(1, 1), IM_COL32_WHITE);
   } else {
     for (int y = 0; y < 32; ++y) {
       for (int x = 0; x < 128; ++x) {
-        const uint16_t c = asset.palette[asset.pixels[y * 128 + x]];
+        const uint8_t idx = asset.pixels[y * 128 + x];
+        if (idx == 0) {
+          continue;
+        }
+        const uint16_t c = effective_palette[idx];
         const auto color =
             IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
                      ((c >> 10) & 31) * 255 / 31, 255);
         // Pixel cells must share hard edges at fractional zoom. ImGui 1.93
         // antialiases AddRectFilled when its bounds are fractional.
         draw->PrimReserve(6, 4);
-        draw->PrimRect(
-            ImVec2(origin.x + x * zoom_, origin.y + y * zoom_),
-            ImVec2(origin.x + (x + 1) * zoom_, origin.y + (y + 1) * zoom_),
-            color);
+        draw->PrimRect(ImVec2(origin.x + x * effective_zoom,
+                              origin.y + y * effective_zoom),
+                       ImVec2(origin.x + (x + 1) * effective_zoom,
+                              origin.y + (y + 1) * effective_zoom),
+                       color);
       }
     }
   }
-  DrawReservedTiles(asset.id, draw, origin, zoom_);
+  DrawReservedTiles(asset.id, draw, origin, effective_zoom);
   if (show_grid_8x8_) {
     const ImU32 grid8_col = IM_COL32(255, 255, 255, 45);
     for (int x = 8; x < 128; x += 8) {
       if (show_grid_16x16_ && (x % 16 == 0)) {
         continue;
       }
-      const float px = origin.x + x * zoom_;
-      draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + 32 * zoom_),
+      const float px = origin.x + x * effective_zoom;
+      draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + draw_h),
                     grid8_col, 1.0f);
     }
     for (int y = 8; y < 32; y += 8) {
       if (show_grid_16x16_ && (y % 16 == 0)) {
         continue;
       }
-      const float py = origin.y + y * zoom_;
-      draw->AddLine(ImVec2(origin.x, py), ImVec2(origin.x + 128 * zoom_, py),
+      const float py = origin.y + y * effective_zoom;
+      draw->AddLine(ImVec2(origin.x, py), ImVec2(origin.x + draw_w, py),
                     grid8_col, 1.0f);
     }
   }
   if (show_grid_16x16_) {
     const ImU32 grid16_col = IM_COL32(255, 255, 255, 115);
     for (int x = 16; x < 128; x += 16) {
-      const float px = origin.x + x * zoom_;
-      draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + 32 * zoom_),
+      const float px = origin.x + x * effective_zoom;
+      draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + draw_h),
                     grid16_col, 1.5f);
     }
-    const float mid_y = origin.y + 16 * zoom_;
-    draw->AddLine(ImVec2(origin.x, mid_y),
-                  ImVec2(origin.x + 128 * zoom_, mid_y), grid16_col, 1.5f);
+    const float mid_y = origin.y + 16.0f * effective_zoom;
+    draw->AddLine(ImVec2(origin.x, mid_y), ImVec2(origin.x + draw_w, mid_y),
+                  grid16_col, 1.5f);
   }
+  draw->AddRect(origin, ImVec2(origin.x + draw_w, origin.y + draw_h),
+                IM_COL32(130, 136, 150, 170));
+
   int hovered_x = -1;
   int hovered_y = -1;
   int hovered_idx = -1;
   if (ImGui::IsItemHovered()) {
     const auto mouse = ImGui::GetMousePos();
-    const int x = static_cast<int>((mouse.x - origin.x) / zoom_);
-    const int y = static_cast<int>((mouse.y - origin.y) / zoom_);
+    const int x = static_cast<int>((mouse.x - origin.x) / effective_zoom);
+    const int y = static_cast<int>((mouse.y - origin.y) / effective_zoom);
     if (asset.ContainsPixel(x, y)) {
       hovered_x = x;
       hovered_y = y;
@@ -1709,7 +2289,7 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
                               static_cast<unsigned>(pixel))));
         }
       }
-      if (CanEditPixel(asset.id, x, y) &&
+      if (!space_pan && CanEditPixel(asset.id, x, y) &&
           ImGui::IsMouseDown(ImGuiMouseButton_Left) && pixel != color_) {
         if (!binding || core::IsCustomGfxIndexAllowed(
                             binding->allowed_index_mask, color_)) {
@@ -1728,12 +2308,18 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
       }
     }
   }
+  ImGui::Dummy(ImVec2(4.0f, 4.0f));
   ImGui::EndChild();
   if (hovered_x >= 0) {
     const int tile_idx = (hovered_y / 8) * 16 + (hovered_x / 8);
     ImGui::TextDisabled("Cursor: (%d, %d) | Tile 0x%02X | Index %d (0x%X)",
                         hovered_x, hovered_y, tile_idx, hovered_idx,
                         hovered_idx);
+  } else {
+    ImGui::TextDisabled(
+        "128x32 px | %d/64 tiles | %.1fx (Middle/Space-drag to pan, Ctrl+Wheel "
+        "to zoom)",
+        asset.TileCount(), effective_zoom);
   }
 }
 
@@ -1817,7 +2403,8 @@ void GraphicsScratchView::DrawAssociatedPreview() {
 
 gfx::Bitmap* GraphicsScratchView::EnsureAssetBitmap(
     const GraphicsScratchAsset& asset) {
-  const uint64_t hash = HashScratchAssetVisual(asset);
+  const auto palette = EffectivePaletteForAsset(asset);
+  const uint64_t hash = HashScratchAssetVisual(asset, palette);
   auto& entry = asset_bitmaps_[asset.id];
   if (entry.bitmap.is_active() && entry.hash == hash) {
     return &entry.bitmap;
@@ -1830,11 +2417,11 @@ gfx::Bitmap* GraphicsScratchView::EnsureAssetBitmap(
   }
   std::vector<SDL_Color> colors(16);
   for (int i = 0; i < 16; ++i) {
-    const uint16_t c = asset.palette[i];
+    const uint16_t c = palette[i];
     colors[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
                  static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
                  static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
-                 static_cast<Uint8>(255)};
+                 static_cast<Uint8>(i == 0 ? 0 : 255)};
   }
   entry.bitmap.SetPalette(colors);
   entry.bitmap.metadata().purpose = gfx::Bitmap::BitmapPurpose::kPreview;
@@ -1851,6 +2438,14 @@ void GraphicsScratchView::RetireUnusedAssetBitmaps() {
     if (AssetById(it->first) == nullptr) {
       gfx::Arena::Get().RetireBitmap(it->second.bitmap);
       it = asset_bitmaps_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (auto it = preview_palette_overrides_.begin();
+       it != preview_palette_overrides_.end();) {
+    if (AssetById(it->first) == nullptr) {
+      it = preview_palette_overrides_.erase(it);
     } else {
       ++it;
     }
@@ -1875,18 +2470,28 @@ void GraphicsScratchView::DrawAssetThumb(const GraphicsScratchAsset& asset,
                                          ImVec2 origin, float width,
                                          float height) {
   auto* draw = ImGui::GetWindowDrawList();
+  DrawCheckerboardBackdrop(draw, origin,
+                           ImVec2(origin.x + width, origin.y + height), 4.0f);
   gfx::Bitmap* bitmap = EnsureAssetBitmap(asset);
   if (bitmap && bitmap->texture()) {
+    gui::ScopedNearestSampling nearest_sampling(draw);
     draw->AddImage((ImTextureID)(intptr_t)bitmap->texture(), origin,
                    ImVec2(origin.x + width, origin.y + height), ImVec2(0, 0),
                    ImVec2(1, 1), IM_COL32_WHITE);
+    draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
+                  IM_COL32(75, 80, 92, 160));
     return;
   }
+  const auto palette = EffectivePaletteForAsset(asset);
   const float sx = width / 128.0f;
   const float sy = height / 32.0f;
   for (int y = 0; y < 32; y += 2) {
     for (int x = 0; x < 128; x += 2) {
-      const uint16_t c = asset.palette[asset.pixels[y * 128 + x]];
+      const uint8_t idx = asset.pixels[y * 128 + x];
+      if (idx == 0) {
+        continue;
+      }
+      const uint16_t c = palette[idx];
       const ImU32 color =
           IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
                    ((c >> 10) & 31) * 255 / 31, 255);
@@ -1895,6 +2500,8 @@ void GraphicsScratchView::DrawAssetThumb(const GraphicsScratchAsset& asset,
           ImVec2(origin.x + (x + 2) * sx, origin.y + (y + 2) * sy), color);
     }
   }
+  draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
+                IM_COL32(75, 80, 92, 160));
 }
 
 void GraphicsScratchView::RefreshAssetFilter(bool query_changed) {
@@ -1913,35 +2520,64 @@ void GraphicsScratchView::RefreshAssetFilter(bool query_changed) {
   filter_revision_ = revision_;
 }
 
-void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
+void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked, float width) {
   const ImVec2 shelf_size =
       compact_stacked
-          ? ImVec2(0,
-                   std::min(220.0f, ImGui::GetContentRegionAvail().y * 0.48f))
-          : ImVec2(220, 0);
+          ? ImVec2(0, std::clamp(ImGui::GetContentRegionAvail().y * 0.36f,
+                                 132.0f, 220.0f))
+          : ImVec2(width, 0);
   ImGui::BeginChild("##ScratchLibrary", shelf_size, ImGuiChildFlags_Borders);
   AcceptSheetDrops();
-  ImGui::TextUnformatted("Scratch Library");
-  ImGui::SameLine();
+  ImGui::TextUnformatted("Scratch");
   const bool can_create = load_ok_ && !stroke_.has_value();
+  const bool has_rom_store =
+      state_ != nullptr && ActiveSheetStore(*state_) != nullptr;
   bool new_sheet = false;
+  SameLineIfFits(SmallButtonWidth(ICON_MD_ADD " New"));
   {
     gui::DisabledScope disabled(!can_create);
     new_sheet = ImGui::SmallButton(ICON_MD_ADD " New");
   }
+  HOVER_HINT("Create a blank scratch sheet or capture the active ROM sheet");
+  SameLineIfFits(SmallButtonWidth(ICON_MD_CAMERA_ALT " Capture"));
+  {
+    gui::DisabledScope disabled(!can_create || !has_rom_store);
+    if (ImGui::SmallButton(ICON_MD_CAMERA_ALT " Capture")) {
+      SetStatus(CaptureSheet());
+    }
+  }
+  if (state_) {
+    HOVER_HINT(has_rom_store
+                   ? "Capture active ROM sheet into Scratch"
+                   : "Load graphics in a ROM session to capture a sheet");
+  }
   if (!error_.empty())
     ImGui::TextColored(gui::GetWarningColor(), "%s", error_.c_str());
-  ImGui::SetNextItemWidth(-1);
+
+  const float clear_btn_w =
+      asset_filter_.empty()
+          ? 0.0f
+          : (SmallButtonWidth(ICON_MD_CLOSE) + ImGui::GetStyle().ItemSpacing.x);
+  ImGui::SetNextItemWidth(
+      std::max(40.0f, ImGui::GetContentRegionAvail().x - clear_btn_w));
   const bool filter_changed = ImGui::InputTextWithHint(
-      "##ScratchFilter", "Filter by name or source", &asset_filter_);
+      "##ScratchFilter", "Filter name or source...", &asset_filter_);
+  if (!asset_filter_.empty()) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CLOSE "##ClearScratchFilter")) {
+      asset_filter_.clear();
+    }
+    HOVER_HINT("Clear filter");
+  }
   ImGui::Separator();
   ImGui::BeginChild("##ScratchAssetList", ImVec2(0, 0), ImGuiChildFlags_None);
   AcceptSheetDrops();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 dirty_col =
       ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.warning));
-  const ImU32 active_canvas_col =
-      ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.accent));
+  const ImU32 sync_err_col =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.error));
+  const ImU32 active_canvas_col = ImGui::GetColorU32(gui::GetPrimaryVec4());
   RefreshAssetFilter(filter_changed);
   const bool filtering = !asset_filter_.empty();
   const ImGuiStyle& style = ImGui::GetStyle();
@@ -1950,6 +2586,32 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
       style.ItemInnerSpacing.y;
   const int count = static_cast<int>(filtering ? filtered_asset_indices_.size()
                                                : library_.assets.size());
+  if (count > 0 && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+      !ImGui::GetIO().WantTextInput) {
+    int current_pos = -1;
+    for (int idx = 0; idx < count; ++idx) {
+      const auto& candidate =
+          library_.assets[filtering ? filtered_asset_indices_[idx] : idx];
+      if (candidate.id == selected_id_) {
+        current_pos = idx;
+        break;
+      }
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+      const int next_pos =
+          current_pos < 0 ? 0 : std::min(count - 1, current_pos + 1);
+      SelectAsset(
+          library_
+              .assets[filtering ? filtered_asset_indices_[next_pos] : next_pos]
+              .id);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+      const int prev_pos = current_pos < 0 ? 0 : std::max(0, current_pos - 1);
+      SelectAsset(
+          library_
+              .assets[filtering ? filtered_asset_indices_[prev_pos] : prev_pos]
+              .id);
+    }
+  }
   ImGuiListClipper clipper;
   clipper.Begin(count, row_height + style.ItemSpacing.y);
   while (clipper.Step()) {
@@ -1975,18 +2637,26 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
       const ImVec2 row_max = ImGui::GetItemRectMax();
       const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal);
       if (ImGui::BeginPopupContextItem("##ScratchAssetActions")) {
-        if (ImGui::MenuItem("Edit pixels", nullptr, false,
+        if (ImGui::MenuItem("Edit in Pixel Editor", nullptr, false,
                             static_cast<bool>(open_in_pixel_editor_))) {
           selected_id_ = asset.id;
           SyncRenameBuffer();
           open_in_pixel_editor_(asset.id);
         }
+        if (ImGui::MenuItem("Duplicate", nullptr, false, can_create)) {
+          selected_id_ = asset.id;
+          SyncRenameBuffer();
+          SetStatus(DuplicateSelected());
+        }
         if (ImGui::MenuItem("New sheet...", nullptr, false, can_create))
           new_sheet = true;
         ImGui::EndPopup();
       }
-      const float thumb_w = std::min(88.0f, (row_max.x - row_min.x) * 0.36f);
-      const float thumb_h = std::min(row_height, thumb_w * 0.25f);
+      const float row_w = std::max(1.0f, row_max.x - row_min.x);
+      const float max_thumb_w = std::min(88.0f, std::max(32.0f, row_w * 0.34f));
+      const float thumb_h =
+          std::max(8.0f, std::min(row_height - 6.0f, max_thumb_w * 0.25f));
+      const float thumb_w = thumb_h * 4.0f;
       const ImVec2 thumb_pos(row_min.x + style.FramePadding.x,
                              row_min.y + (row_height - thumb_h) * 0.5f);
       DrawAssetThumb(asset, thumb_pos, thumb_w, thumb_h);
@@ -1997,26 +2667,39 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
       DrawClippedEllipsisText(draw, text_pos, max_text_w,
                               ImGui::GetColorU32(ImGuiCol_Text), asset.name);
       const auto* binding = BindingFor(asset.id);
+      const std::string kind =
+          binding ? "Custom"
+                  : (IsProjectSourcePage(asset.id)
+                         ? "Source"
+                         : (IsPreviewBridgeAsset(asset.id) ? "Preview" : ""));
       const std::string meta =
-          binding ? absl::StrFormat("%dbpp | Custom", asset.bpp)
-                  : absl::StrFormat("%dbpp", asset.bpp);
+          kind.empty() ? absl::StrFormat("%dbpp", asset.bpp)
+                       : absl::StrFormat("%dbpp | %s", asset.bpp, kind);
       DrawClippedEllipsisText(
           draw, ImVec2(text_pos.x, text_pos.y + ImGui::GetTextLineHeight() + 1),
           max_text_w,
           in_pixel_editor ? active_canvas_col
                           : ImGui::GetColorU32(ImGuiCol_TextDisabled),
           in_pixel_editor ? (meta + " | Editing") : meta);
-      if (IsAssetDirty(asset.id)) {
+      if (failed_sync_asset_ids_.contains(asset.id)) {
+        draw->AddCircleFilled(ImVec2(row_max.x - 8, row_min.y + 12), 4.0f,
+                              sync_err_col);
+      } else if (IsAssetDirty(asset.id)) {
         draw->AddCircleFilled(ImVec2(row_max.x - 8, row_min.y + 12), 4.0f,
                               dirty_col);
       }
-      if (hovered && gui::TileSelectorWidget::ShouldShowHoverTooltip(
-                         state_ && state_->show_pixel_info_tooltip,
-                         ImGui::GetIO().KeyAlt)) {
+      const bool name_clipped =
+          ImGui::CalcTextSize(asset.name.c_str()).x > max_text_w;
+      if (hovered &&
+          (name_clipped || gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                               state_ && state_->show_pixel_info_tooltip,
+                               ImGui::GetIO().KeyAlt))) {
         ImGui::BeginTooltip();
         ImGui::TextUnformatted(asset.name.c_str());
         if (!asset.source.empty())
-          ImGui::TextUnformatted(asset.source.c_str());
+          ImGui::TextDisabled("%s", asset.source.c_str());
+        ImGui::TextDisabled("%dbpp | %d/64 tiles", asset.bpp,
+                            asset.TileCount());
         ImGui::EndTooltip();
       }
     }
@@ -2026,10 +2709,14 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
           ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
     if (ImGui::MenuItem("New sheet...", nullptr, false, can_create))
       new_sheet = true;
+    if (ImGui::MenuItem("Capture active sheet", nullptr, false,
+                        can_create && has_rom_store)) {
+      SetStatus(CaptureSheet());
+    }
     ImGui::EndPopup();
   }
   if (library_.assets.empty()) {
-    ImGui::TextDisabled("Drop a sheet here or create one.");
+    ImGui::TextWrapped("Drop a sheet here or create one.");
   } else if (count == 0) {
     ImGui::TextDisabled("No matching sheets");
     if (ImGui::SmallButton("Clear filter"))
@@ -2049,7 +2736,8 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
       gui::DisabledScope disabled(!can_create);
       const bool create = ImGui::Button("Create blank sheet");
       ImGui::SameLine();
-      const bool capture = ImGui::Button("Capture current sheet");
+      const bool capture =
+          has_rom_store && ImGui::Button("Capture current sheet");
       if (can_create && (enter || create || capture)) {
         const auto status =
             capture
@@ -2069,40 +2757,167 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
   ImGui::EndChild();
 }
 
-void GraphicsScratchView::DrawSelectedAsset() {
-  auto* asset = Selected();
-  ImGui::BeginChild("##ScratchSelected", ImVec2(0, 0), ImGuiChildFlags_None);
-  if (!asset) {
-    ImGui::TextDisabled("Select or create a scratch asset");
-    ImGui::EndChild();
-    return;
-  }
-  SyncRenameBuffer();
+void GraphicsScratchView::DrawPrimaryActions(GraphicsScratchAsset& asset) {
+  const auto* binding = BindingFor(asset.id);
+  const auto snapshot = sync_task_.GetSnapshot();
   const bool editing_in_canvas = state_->active_scratch_asset_id.has_value() &&
-                                 *state_->active_scratch_asset_id == asset->id;
+                                 *state_->active_scratch_asset_id == asset.id;
+
+  bool first_btn = true;
+  auto place_action = [&](const char* label) {
+    if (!first_btn) {
+      SameLineIfFits(SmallButtonWidth(label) + 4.0f);
+    }
+    first_btn = false;
+  };
+
   if (open_in_pixel_editor_) {
+    const char* edit_label = editing_in_canvas
+                                 ? ICON_MD_BRUSH " Editing in Pixel Editor"
+                                 : ICON_MD_BRUSH " Edit in Pixel Editor";
+    place_action(edit_label);
     std::optional<gui::StyleColorGuard> active_guard;
-    if (editing_in_canvas)
-      active_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
-    if (ImGui::Button(editing_in_canvas
-                          ? ICON_MD_BRUSH " Editing in Pixel Editor"
-                          : ICON_MD_BRUSH " Edit in Pixel Editor")) {
-      open_in_pixel_editor_(asset->id);
+    std::optional<gui::StyleColorGuard> txt_guard;
+    if (editing_in_canvas) {
+      const ImVec4 fill = gui::GetPrimaryVec4();
+      active_guard.emplace(ImGuiCol_Button, fill);
+      txt_guard.emplace(ImGuiCol_Text,
+                        gui::TextColorForFill(fill, gui::GetTextPrimaryVec4(),
+                                              gui::GetOnPrimaryVec4()));
+    }
+    if (ImGui::Button(edit_label)) {
+      open_in_pixel_editor_(asset.id);
     }
     HOVER_HINT(
         "Open this 2/3/4bpp asset in the main Pixel Editor canvas with full "
         "tools, symmetry, selection transforms, and undo");
-    ImGui::SameLine();
-  }
-  ImGui::TextDisabled("%d bpp", asset->bpp);
-  if (!asset->source.empty()) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("| %s", asset->source.c_str());
   }
 
   {
+    const auto* store = ActiveSheetStore(*state_);
+    const bool has_store = store != nullptr;
+    const bool is_2bpp_rom =
+        zelda3::GetGfxSheetStorageKind(state_->current_sheet_id) ==
+        zelda3::GfxSheetStorageKind::kCompressed2bpp;
+    const bool has_high_indices =
+        std::any_of(asset.pixels.begin(), asset.pixels.end(),
+                    [](uint8_t pixel) { return pixel > 7; });
+    const bool can_stamp =
+        !stroke_.has_value() && has_store && !is_2bpp_rom && !has_high_indices;
+
+    const char* capture_label = ICON_MD_CAMERA_ALT " Capture Sheet";
+    place_action(capture_label);
+    {
+      gui::DisabledScope disabled_capture(!load_ok_ || stroke_.has_value() ||
+                                          !has_store);
+      if (ImGui::Button(capture_label)) {
+        const auto status = CaptureSheet();
+        SetStatus(status);
+        if (status.ok()) {
+          viewer_status_ =
+              absl::StrFormat("Captured Sheet $%02X", state_->current_sheet_id);
+          viewer_status_is_error_ = false;
+        }
+      }
+    }
+    HOVER_HINT(has_store ? "Capture active ROM sheet into a new scratch asset"
+                         : "Load graphics in a ROM session to capture");
+
+    const char* stamp_label = ICON_MD_LAYERS " Stamp to Sheet";
+    place_action(stamp_label);
+    {
+      gui::DisabledScope disabled_stamp(!can_stamp);
+      if (ImGui::Button(stamp_label)) {
+        const auto status = ApplyToSheet();
+        SetStatus(status);
+        if (status.ok()) {
+          viewer_status_ = absl::StrFormat("Stamped onto Sheet $%02X",
+                                           state_->current_sheet_id);
+          viewer_status_is_error_ = false;
+        }
+      }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (!has_store) {
+        ImGui::SetTooltip("Load a ROM session to stamp onto a sheet");
+      } else if (is_2bpp_rom) {
+        ImGui::SetTooltip(
+            "Active Sheet $%02X is compressed 2bpp and cannot receive 3bpp "
+            "stamps",
+            state_->current_sheet_id);
+      } else if (has_high_indices) {
+        ImGui::SetTooltip(
+            "This asset uses 4bpp color indices (8-15); only 3bpp indices 0-7 "
+            "can stamp onto ROM sheets");
+      } else {
+        ImGui::SetTooltip(
+            "Stamp this asset's pixels into active ROM Sheet $%02X (undoable)",
+            state_->current_sheet_id);
+      }
+    }
+  }
+
+  {
+    const char* export_label = ICON_MD_IMAGE " Export PNG";
+    place_action(export_label);
+    gui::DisabledScope disabled_export(stroke_.has_value());
+    if (ImGui::Button(export_label)) {
+      const auto path =
+          util::FileDialogWrapper::ShowSaveFileDialog(asset.name, "png");
+      if (!path.empty()) {
+        const auto status = ExportAssetPng(asset.id, path);
+        SetStatus(status);
+        if (status.ok()) {
+          viewer_status_ =
+              "Exported " + std::filesystem::path(path).filename().string();
+          viewer_status_is_error_ = false;
+        }
+      }
+    }
+    HOVER_HINT("Export a 128x32 indexed PNG using the active preview palette");
+  }
+
+  if (binding) {
+    const char* sync_label = ICON_MD_SYNC " Save & Sync";
+    place_action(sync_label);
+    {
+      gui::DisabledScope disabled_sync(
+          stroke_.has_value() || snapshot.running || pending_sync_.has_value());
+      if (ImGui::Button(sync_label)) {
+        SetStatus(SaveAndSyncSelected());
+      }
+    }
+    HOVER_HINT(
+        "Stage this page into its .bin file, run the configured repository "
+        "sync command, and roll back cleanly on failure");
+
+    if (snapshot.running) {
+      const char* cancel_label = ICON_MD_STOP " Cancel";
+      place_action(cancel_label);
+      if (ImGui::Button(cancel_label)) {
+        CancelSync();
+      }
+    }
+  }
+
+  DrawCustomSheetControls(asset);
+  if (!viewer_status_.empty()) {
+    ImGui::TextColored(
+        viewer_status_is_error_ ? gui::GetErrorColor() : gui::GetSuccessColor(),
+        "%s", viewer_status_.c_str());
+  }
+}
+
+void GraphicsScratchView::DrawToolsAndActions(GraphicsScratchAsset& asset) {
+  if (!ImGui::CollapsingHeader("Tools & Sheet Actions")) {
+    return;
+  }
+  const uint64_t current_id = asset.id;
+  const auto* binding = BindingFor(current_id);
+  const auto snapshot = sync_task_.GetSnapshot();
+
+  {
     gui::DisabledScope disabled_asset(stroke_.has_value());
-    // Inline selected-asset rename separated from New-asset creation input.
     const float rename_btn_w = ImGui::CalcTextSize("Rename").x + 16.0f;
     ImGui::SetNextItemWidth(
         std::max(80.0f, ImGui::GetContentRegionAvail().x - rename_btn_w -
@@ -2115,67 +2930,161 @@ void GraphicsScratchView::DrawSelectedAsset() {
       SetStatus(RenameSelected(rename_buffer_));
     }
 
-    if (ImGui::SmallButton("Apply to sheet"))
-      SetStatus(ApplyToSheet());
-    HOVER_HINT(
-        "Copy 3bpp-compatible pixels (indices 0-7) into the active ROM sheet");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Export BIN")) {
-      const auto path =
-          util::FileDialogWrapper::ShowSaveFileDialog(asset->name, "bin");
-      if (!path.empty())
-        SetStatus(ExportBin(path));
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Save library"))
-      SetStatus(Flush());
-    ImGui::SameLine();
     if (ImGui::SmallButton("Duplicate")) {
       SetStatus(DuplicateSelected());
     }
-    asset = Selected();
-    ImGui::SameLine();
+    SameLineIfFits(SmallButtonWidth("Save library"));
+    if (ImGui::SmallButton("Save library")) {
+      const auto status = Flush();
+      SetStatus(status);
+      if (status.ok()) {
+        viewer_status_ = "Saved scratch library";
+        viewer_status_is_error_ = false;
+      }
+    }
+    SameLineIfFits(SmallButtonWidth("Export BIN"));
+    if (ImGui::SmallButton("Export BIN")) {
+      if (const auto* active = AssetById(current_id)) {
+        const auto path =
+            util::FileDialogWrapper::ShowSaveFileDialog(active->name, "bin");
+        if (!path.empty()) {
+          SetStatus(ExportAssetBin(active->id, path));
+        }
+      }
+    }
+    SameLineIfFits(SmallButtonWidth("Remove"));
     {
-      gui::DisabledScope disable_remove(!asset || IsAssetSyncing(asset->id));
-      if (ImGui::SmallButton("Remove") && asset) {
+      auto* active = AssetById(current_id);
+      gui::DisabledScope disable_remove(!active || IsAssetSyncing(current_id));
+      if (ImGui::SmallButton("Remove") && active) {
         auto before = library_;
-        const auto id = selected_id_;
         library_.assets.erase(
             std::remove_if(library_.assets.begin(), library_.assets.end(),
-                           [id](const auto& entry) { return entry.id == id; }),
+                           [current_id](const auto& entry) {
+                             return entry.id == current_id;
+                           }),
             library_.assets.end());
-        custom_bindings_.erase(id);
-        dirty_asset_ids_.erase(id);
-        failed_sync_asset_ids_.erase(id);
-        state_->CloseScratchAssetInPixelEditor(id);
+        custom_bindings_.erase(current_id);
+        preview_palette_overrides_.erase(current_id);
+        dirty_asset_ids_.erase(current_id);
+        failed_sync_asset_ids_.erase(current_id);
+        state_->CloseScratchAssetInPixelEditor(current_id);
         selected_id_ = library_.assets.empty() ? 0 : library_.assets.front().id;
         SyncRenameBuffer();
-        Record(std::move(before), id);
-        ImGui::EndChild();
+        SetStatus(Record(std::move(before), current_id));
         return;
       }
     }
   }
-  DrawCustomSheetControls(*asset);
-  asset = Selected();
-  if (!asset) {
-    ImGui::EndChild();
-    return;
+
+  if (binding) {
+    ImGui::Separator();
+    {
+      gui::DisabledScope disabled_sync(
+          stroke_.has_value() || snapshot.running || pending_sync_.has_value());
+      if (ImGui::SmallButton("Replace page...")) {
+        SetStatus(PickReplacementPage(current_id));
+      }
+    }
+    if (ImGui::TreeNode("Copy tile from another page")) {
+      auto* storage = ImGui::GetStateStorage();
+      const auto source_key = ImGui::GetID("donorIndex");
+      const auto from_key = ImGui::GetID("fromTile");
+      const auto to_key = ImGui::GetID("toTile");
+      int donor_index = storage->GetInt(source_key, -1);
+      int from = storage->GetInt(from_key);
+      int to = storage->GetInt(to_key);
+      const auto* donor =
+          (donor_index >= 0 &&
+           donor_index < static_cast<int>(library_.assets.size()))
+              ? &library_.assets[donor_index]
+              : nullptr;
+      if (ImGui::BeginCombo("Source page", donor ? donor->name.c_str()
+                                                 : "Choose an open page")) {
+        for (const auto& item : library_.assets) {
+          ImGui::PushID(static_cast<int>(item.id));
+          if (ImGui::Selectable(item.name.c_str(),
+                                donor && item.id == donor->id)) {
+            donor = &item;
+            storage->SetInt(source_key,
+                            static_cast<int>(&item - library_.assets.data()));
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndCombo();
+      }
+      if (ImGui::InputInt("Source tile (hex)", &from, 1, 16,
+                          ImGuiInputTextFlags_CharsHexadecimal)) {
+        storage->SetInt(from_key, from);
+      }
+      if (ImGui::InputInt("Destination tile (hex)", &to, 1, 16,
+                          ImGuiInputTextFlags_CharsHexadecimal)) {
+        storage->SetInt(to_key, to);
+      }
+      if (ImGui::Button("Copy 8x8 tile")) {
+        SetStatus(CopyTileFrom(donor ? donor->id : 0, from, to));
+      }
+      ImGui::TreePop();
+    }
   }
-  if (ImGui::CollapsingHeader("Quick Inline Preview & Paint",
-                              ImGuiTreeNodeFlags_DefaultOpen)) {
-    DrawPixels(*asset);
+
+  if (const auto* current = Selected()) {
+    ImGui::Separator();
+    DrawColorIdSwap(*current);
   }
-  DrawAssociatedPreview();
-  DrawAdvanced();
-  ImGui::EndChild();
 }
 
-void GraphicsScratchView::DrawAdvanced() {
-  if (!ImGui::CollapsingHeader("Advanced"))
+void GraphicsScratchView::DrawMetadataAndStorage(
+    const GraphicsScratchAsset& asset) {
+  if (!ImGui::CollapsingHeader("Metadata & Storage")) {
     return;
+  }
+  const auto* binding = BindingFor(asset.id);
+  const auto snapshot = sync_task_.GetSnapshot();
+
+  ImGui::TextDisabled("Asset ID: %llu  |  %dbpp  |  %d/64 tiles (128x32 px)",
+                      static_cast<unsigned long long>(asset.id), asset.bpp,
+                      asset.TileCount());
+  if (!asset.source.empty()) {
+    ImGui::TextWrapped("Source: %s", asset.source.c_str());
+  }
+  if (!asset.source_path.empty()) {
+    ImGui::TextWrapped("BIN Path: %s", asset.source_path.c_str());
+    ImGui::TextDisabled("Offset: 0x%llX  |  Chunk: %zu B",
+                        static_cast<unsigned long long>(asset.source_offset),
+                        asset.original_chunk.size());
+  }
+  if (binding) {
+    ImGui::Separator();
+    ImGui::TextColored(gui::GetPrimaryVec4(),
+                       ICON_MD_PALETTE " Custom Manifest: %s",
+                       binding->asset_label.c_str());
+    if (!binding->page_label.empty()) {
+      ImGui::TextDisabled("Page 0x%04llX (%zu/%zu): %s",
+                          static_cast<unsigned long long>(binding->page_offset),
+                          binding->page_index + 1, binding->page_count,
+                          binding->page_label.c_str());
+    }
+    if (binding->oosg_global_sheet) {
+      ImGui::TextDisabled("Global Sheet: $%02X", *binding->oosg_global_sheet);
+    }
+    if (!binding->palette_label.empty()) {
+      ImGui::TextDisabled("Palette: %s", binding->palette_label.c_str());
+    }
+    if (binding->editable_tiles != UINT64_MAX) {
+      ImGui::TextDisabled("Shaded tiles are reserved by the game.");
+    }
+    if (!snapshot.output.empty() && ImGui::TreeNode("Sync Log")) {
+      ImGui::BeginChild("##ScratchSyncLog", ImVec2(0, 120),
+                        ImGuiChildFlags_Borders);
+      ImGui::TextUnformatted(snapshot.output.c_str());
+      ImGui::EndChild();
+      ImGui::TreePop();
+    }
+  }
+  ImGui::Separator();
   ImGui::TextWrapped("Library: %s", path_.c_str());
-  {
+  if (ImGui::TreeNode("Import from raw BIN")) {
     gui::DisabledScope disabled_library(!load_ok_ || stroke_.has_value());
     ImGui::InputText("Import name", &asset_name_);
     ImGui::SliderInt("Import color depth", &bpp_, 2, 4, "%d bpp");
@@ -2189,9 +3098,65 @@ void GraphicsScratchView::DrawAdvanced() {
       if (!path.empty())
         SetStatus(ImportBin(path, bpp_, bin_offset_));
     }
+    ImGui::TreePop();
   }
-  if (auto* asset = Selected())
-    DrawColorIdSwap(*asset);
+}
+
+void GraphicsScratchView::DrawSelectedAsset() {
+  auto* asset = Selected();
+  ImGui::BeginChild("##ScratchSelected", ImVec2(0, 0), ImGuiChildFlags_None);
+  if (!asset) {
+    ImGui::TextDisabled("Select or create a scratch asset");
+    const bool has_rom_store =
+        state_ != nullptr && ActiveSheetStore(*state_) != nullptr;
+    if (load_ok_ && has_rom_store &&
+        ImGui::Button(ICON_MD_CAMERA_ALT " Capture Active Sheet")) {
+      SetStatus(CaptureSheet());
+    }
+    ImGui::EndChild();
+    return;
+  }
+  SyncRenameBuffer();
+
+  const auto* binding = BindingFor(asset->id);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextUnformatted(asset->name.c_str());
+  }
+  const std::string role_badge =
+      binding ? absl::StrFormat("%dbpp · Custom", asset->bpp)
+              : (IsProjectSourcePage(asset->id)
+                     ? absl::StrFormat("%dbpp · Source", asset->bpp)
+                     : (IsPreviewBridgeAsset(asset->id)
+                            ? absl::StrFormat("%dbpp · Preview", asset->bpp)
+                            : absl::StrFormat("%dbpp", asset->bpp)));
+  SameLineIfFits(ImGui::CalcTextSize(role_badge.c_str()).x);
+  ImGui::TextColored(gui::GetPrimaryVec4(), "%s", role_badge.c_str());
+  if (IsAssetDirty(asset->id)) {
+    SameLineIfFits(ImGui::CalcTextSize("· Unsaved").x);
+    ImGui::TextColored(gui::GetWarningColor(), "· Unsaved");
+  }
+  if (!asset->source.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s", asset->source.c_str());
+  }
+
+  DrawPrimaryActions(*asset);
+  asset = Selected();
+  if (!asset) {
+    ImGui::EndChild();
+    return;
+  }
+
+  ImGui::Separator();
+  DrawPixels(*asset);
+  DrawAssociatedPreview();
+  DrawToolsAndActions(*asset);
+  asset = Selected();
+  if (asset) {
+    DrawMetadataAndStorage(*asset);
+  }
+  ImGui::EndChild();
 }
 
 void GraphicsScratchView::Draw(bool* p_open) {
@@ -2199,10 +3164,51 @@ void GraphicsScratchView::Draw(bool* p_open) {
   PollSync().IgnoreError();
   FinishGesture();
   RetireUnusedAssetBitmaps();
-  const bool compact_stacked = ImGui::GetContentRegionAvail().x < 500.0f;
-  DrawAssetLibrary(compact_stacked);
-  if (!compact_stacked)
-    ImGui::SameLine();
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const float avail_y = ImGui::GetContentRegionAvail().y;
+  const bool compact_stacked = avail_x < gui::ScaledPx(460.0f);
+
+  float draw_list_w = scratch_list_width_;
+  const float splitter_w = gui::ScaledPx(gui::UIConfig::kSplitterWidth);
+  const float min_viewer_w = gui::ScaledPx(220.0f);
+  const float effective_max_w = std::max(
+      kMinScratchListWidth,
+      std::min(kMaxScratchListWidth, avail_x - splitter_w - min_viewer_w));
+  if (!compact_stacked) {
+    draw_list_w =
+        std::clamp(scratch_list_width_, kMinScratchListWidth, effective_max_w);
+  }
+
+  DrawAssetLibrary(compact_stacked, draw_list_w);
+  if (!compact_stacked) {
+    ImGui::SameLine(0.0f, 0.0f);
+    float splitter_size = draw_list_w;
+    gui::VerticalPanelSplitterOptions splitter_opts;
+    splitter_opts.width = splitter_w;
+    splitter_opts.reset_value = kDefaultScratchListWidth;
+    splitter_opts.show_width_tooltip = true;
+    const ImVec2 splitter_pos = ImGui::GetCursorScreenPos();
+    const float splitter_h = std::max(1.0f, avail_y);
+    const gui::PanelSplitterResult split_res = gui::DrawVerticalPanelSplitter(
+        "##ScratchListSplitter", splitter_h, &splitter_size,
+        kMinScratchListWidth, effective_max_w, splitter_opts);
+    gui::AutoRegisterLastItem("splitter", "ScratchListSplitter");
+    if (split_res.hovered || split_res.active) {
+      ImVec4 hi = gui::GetPrimaryVec4();
+      hi.w = split_res.active ? 0.95f : 0.78f;
+      const float mid_x = splitter_pos.x + splitter_w * 0.5f;
+      ImGui::GetWindowDrawList()->AddLine(
+          ImVec2(mid_x, splitter_pos.y + 4.0f),
+          ImVec2(mid_x, splitter_pos.y + std::max(5.0f, splitter_h - 4.0f)),
+          ImGui::GetColorU32(hi), split_res.active ? 3.0f : 2.0f);
+    }
+    if (split_res.reset_requested) {
+      set_scratch_list_width(kDefaultScratchListWidth);
+    } else if (split_res.dragging) {
+      set_scratch_list_width(splitter_size);
+    }
+    ImGui::SameLine(0.0f, 0.0f);
+  }
   DrawSelectedAsset();
 }
 

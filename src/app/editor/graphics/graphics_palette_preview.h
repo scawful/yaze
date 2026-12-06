@@ -20,7 +20,16 @@ struct GraphicsPalettePreview {
   int row_count = 0;
 };
 
+struct GraphicsPaletteLayoutInfo {
+  int palette_count = 0;
+  int row_count = 0;
+  bool supports_half_offset = false;
+};
+
 absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
+    zelda3::GameData& data, const GraphicsPaletteSelection& selection);
+
+absl::StatusOr<GraphicsPaletteLayoutInfo> InspectGraphicsPreviewPaletteLayout(
     zelda3::GameData& data, const GraphicsPaletteSelection& selection);
 
 // Updates only the owning session's display copy. Null restores loaded colors.

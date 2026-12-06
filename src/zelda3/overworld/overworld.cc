@@ -1644,11 +1644,17 @@ void Overworld::SyncAreaProperties(int map_index) {
   }
   auto& map = overworld_maps_[map_index];
   const int parent = map.parent();
-  const auto preview = graphics_preview_.find(parent);
+  auto preview = graphics_preview_.find(map_index);
+  if (preview == graphics_preview_.end()) {
+    preview = graphics_preview_.find(parent);
+  }
   map.SetGraphicsPreview(preview == graphics_preview_.end()
                              ? AreaGraphicsPreview{}
                              : preview->second);
-  const auto display_override = graphics_display_overrides_.find(parent);
+  auto display_override = graphics_display_overrides_.find(map_index);
+  if (display_override == graphics_display_overrides_.end()) {
+    display_override = graphics_display_overrides_.find(parent);
+  }
   map.SetGraphicsDisplayOverride(display_override ==
                                          graphics_display_overrides_.end()
                                      ? AreaGraphicsDisplayOverride{}

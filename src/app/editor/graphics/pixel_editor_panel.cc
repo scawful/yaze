@@ -3,22 +3,31 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <queue>
+#include <set>
 
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
 #include "app/editor/graphics/palette_controls_panel.h"
+#include "app/editor/graphics/palette_controls_panel_internal.h"
 #include "app/editor/graphics/pixel_index_command.h"
+#include "app/editor/graphics/sheet_png_transfer.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gfx/types/sheet_role.h"
+#include "app/gfx/types/sheet_role_palette_table.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/drag_drop.h"
@@ -33,6 +42,8 @@
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "app/platform/sdl_compat.h"
 #include "core/custom_gfx_manifest.h"
+#include "core/graphics_sheet_labels.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -40,9 +51,302 @@
 #include "util/hex.h"
 #include "util/image_clipboard.h"
 #include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_png.h"
 
 namespace yaze {
 namespace editor {
+
+namespace {
+
+struct SheetRoleInfo {
+  const char* badge;
+  const char* full_name;
+  gfx::SheetRole role;
+};
+
+std::string ToLowerAscii(std::string_view input) {
+  std::string out(input);
+  std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return out;
+}
+
+bool ContainsAscii(std::string_view haystack, std::string_view needle) {
+  return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
+}
+
+SheetRoleInfo RoleInfoFromSheetRole(gfx::SheetRole role, uint16_t sheet_id) {
+  switch (role) {
+    case gfx::SheetRole::kOverworldMain:
+      return {"OW", "Overworld Main", role};
+    case gfx::SheetRole::kOverworldGfx:
+      return {"OW", "Overworld Terrain", role};
+    case gfx::SheetRole::kOverworldAreaAux1:
+    case gfx::SheetRole::kOverworldAreaAux2:
+      return {"OW", "Overworld Aux", role};
+    case gfx::SheetRole::kOverworldAnimated:
+      return {"Anim", "Animated Tiles", role};
+    case gfx::SheetRole::kSpriteAux1:
+      return {"Sprite", "Sprite / Actor", role};
+    case gfx::SheetRole::kHud:
+      return {"HUD", "HUD / Font / Menu", role};
+    case gfx::SheetRole::kDungeonMain:
+      return {"Wall", "Dungeon Wall / Floor", role};
+    case gfx::SheetRole::kUnclassified:
+    default:
+      if (sheet_id >= 0xDF && sheet_id <= 0xFE) {
+        return {"Custom", "Isolated OOSG Sheet ($DF-$FE)",
+                gfx::SheetRole::kUnclassified};
+      }
+      return {"Custom", "Custom Sheet", gfx::SheetRole::kUnclassified};
+  }
+}
+
+SheetRoleInfo ResolveActiveSheetRole(
+    const GraphicsEditorState& state, const GraphicsScratchView* scratch_view,
+    const GraphicsScratchAsset* scratch,
+    const std::optional<zelda3::GfxSheetInventory>& inventory,
+    const core::SheetAssociations* associations) {
+  if (scratch != nullptr) {
+    if (scratch_view != nullptr &&
+        scratch_view->BindingFor(scratch->id) != nullptr) {
+      return {"Custom", "Custom Manifest Asset", gfx::SheetRole::kUnclassified};
+    }
+    const auto* src = state.SourceTarget();
+    if ((src != nullptr && src->is_4bpp_preview) ||
+        (scratch_view != nullptr &&
+         scratch_view->IsPreviewBridgeAsset(scratch->id))) {
+      return {"Custom", "4bpp Preview Override", gfx::SheetRole::kUnclassified};
+    }
+    return {"Scratch", "Scratch Sheet", gfx::SheetRole::kUnclassified};
+  }
+
+  const uint16_t sheet_id = state.current_sheet_id;
+  if (state.source_context && state.source_context->owner == state.game_data) {
+    for (const auto& slot : state.source_context->resolved.slots) {
+      if (slot.sheet_id == sheet_id) {
+        if (slot.slot == 7 || ContainsAscii(slot.role, "anim")) {
+          return RoleInfoFromSheetRole(gfx::SheetRole::kOverworldAnimated,
+                                       sheet_id);
+        }
+        if (slot.palette_group == "ow_main" || slot.palette_group == "ow_aux") {
+          return RoleInfoFromSheetRole(gfx::SheetRole::kOverworldGfx, sheet_id);
+        }
+        if (slot.palette_group == "dungeon_main") {
+          return RoleInfoFromSheetRole(gfx::SheetRole::kDungeonMain, sheet_id);
+        }
+        if (slot.palette_group == "sprites_aux1" ||
+            slot.palette_group == "global_sprites") {
+          return RoleInfoFromSheetRole(gfx::SheetRole::kSpriteAux1, sheet_id);
+        }
+        if (slot.palette_group == "hud") {
+          return RoleInfoFromSheetRole(gfx::SheetRole::kHud, sheet_id);
+        }
+      }
+    }
+  }
+
+  if (associations != nullptr) {
+    if (const auto* entry = associations->Find(sheet_id)) {
+      if (ContainsAscii(entry->kind, "anim")) {
+        return RoleInfoFromSheetRole(gfx::SheetRole::kOverworldAnimated,
+                                     sheet_id);
+      }
+      if (ContainsAscii(entry->kind, "wall") ||
+          ContainsAscii(entry->kind, "dungeon")) {
+        return RoleInfoFromSheetRole(gfx::SheetRole::kDungeonMain, sheet_id);
+      }
+      if (ContainsAscii(entry->kind, "ow") ||
+          ContainsAscii(entry->kind, "overworld") ||
+          ContainsAscii(entry->kind, "terrain")) {
+        return RoleInfoFromSheetRole(gfx::SheetRole::kOverworldGfx, sheet_id);
+      }
+      if (ContainsAscii(entry->kind, "sprite") ||
+          ContainsAscii(entry->kind, "npc") ||
+          ContainsAscii(entry->kind, "enemy") ||
+          ContainsAscii(entry->kind, "boss")) {
+        return RoleInfoFromSheetRole(gfx::SheetRole::kSpriteAux1, sheet_id);
+      }
+      if (ContainsAscii(entry->kind, "hud") ||
+          ContainsAscii(entry->kind, "font") ||
+          ContainsAscii(entry->kind, "menu")) {
+        return RoleInfoFromSheetRole(gfx::SheetRole::kHud, sheet_id);
+      }
+      if (ContainsAscii(entry->kind, "custom") ||
+          ContainsAscii(entry->kind, "oosg")) {
+        return {"Custom", "Custom Project Sheet",
+                gfx::SheetRole::kUnclassified};
+      }
+    }
+  }
+
+  if (inventory.has_value() && sheet_id < inventory->sheets.size()) {
+    const auto& entry = inventory->sheets[sheet_id];
+    const auto& use = entry.usage;
+    if (entry.kind == zelda3::GfxSheetStorageKind::kCompressed2bpp ||
+        entry.engine_loaded) {
+      return {"HUD", "2bpp HUD / Font", gfx::SheetRole::kHud};
+    }
+    if (!use.spritesets.empty() || !use.ow_areas_sprite.empty() ||
+        !use.rooms_sprite.empty() || entry.sprite_value.has_value()) {
+      return RoleInfoFromSheetRole(gfx::SheetRole::kSpriteAux1, sheet_id);
+    }
+    if (!use.room_blocksets.empty() && use.ow_areas_static.empty() &&
+        use.main_blocksets.empty()) {
+      return RoleInfoFromSheetRole(gfx::SheetRole::kDungeonMain, sheet_id);
+    }
+    if (!use.ow_areas_static.empty() || !use.main_blocksets.empty()) {
+      return RoleInfoFromSheetRole(gfx::SheetRole::kOverworldGfx, sheet_id);
+    }
+    if (sheet_id >= 0xDF && sheet_id <= 0xFE) {
+      return {"Custom", "Isolated OOSG Sheet ($DF-$FE)",
+              gfx::SheetRole::kUnclassified};
+    }
+  }
+
+  if (sheet_id >= 0xDF && sheet_id <= 0xFE) {
+    return {"Custom", "Isolated OOSG Sheet ($DF-$FE)",
+            gfx::SheetRole::kUnclassified};
+  }
+  return RoleInfoFromSheetRole(gfx::RoleForSheetId(sheet_id), sheet_id);
+}
+
+constexpr const char* kAllPaletteGroupKeys[] = {
+    "ow_main",        "ow_aux",       "ow_animated",  "dungeon_main",
+    "global_sprites", "sprites_aux1", "sprites_aux2", "sprites_aux3",
+    "armors",         "hud",          "swords",       "shields",
+    "grass",          "3d_object",    "ow_mini_map",
+};
+
+absl::Status WriteBinaryBytes(const std::string& path,
+                              const std::vector<uint8_t>& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out.is_open()) {
+    return absl::PermissionDeniedError("Could not open output file: " + path);
+  }
+  out.write(reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+  if (!out.good()) {
+    return absl::InternalError("Failed writing file: " + path);
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<std::vector<uint8_t>> ReadBinaryBytes(const std::string& path) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  if (!in.is_open()) {
+    return absl::NotFoundError("Could not open input file: " + path);
+  }
+  const std::streamsize size = in.tellg();
+  if (size <= 0) {
+    return absl::InvalidArgumentError("File is empty: " + path);
+  }
+  in.seekg(0, std::ios::beg);
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  if (!in.read(reinterpret_cast<char*>(bytes.data()), size)) {
+    return absl::InternalError("Failed reading file: " + path);
+  }
+  return bytes;
+}
+
+std::string FriendlyPaletteGroupName(std::string_view group) {
+  return group.empty() ? "Custom"
+                       : core::PaletteCatalog::DefaultGroupDisplayName(group);
+}
+
+std::vector<const char*> RecommendedGroupsForRole(gfx::SheetRole role,
+                                                  std::string_view badge) {
+  if (badge == "Wall" || role == gfx::SheetRole::kDungeonMain) {
+    return {"dungeon_main", "3d_object", "ow_main", "hud"};
+  }
+  if (badge == "OW" || role == gfx::SheetRole::kOverworldMain ||
+      role == gfx::SheetRole::kOverworldGfx ||
+      role == gfx::SheetRole::kOverworldAreaAux1 ||
+      role == gfx::SheetRole::kOverworldAreaAux2) {
+    return {"ow_main", "ow_aux", "ow_animated", "grass"};
+  }
+  if (badge == "Anim" || role == gfx::SheetRole::kOverworldAnimated) {
+    return {"ow_animated", "dungeon_main", "ow_main"};
+  }
+  if (badge == "Sprite" || role == gfx::SheetRole::kSpriteAux1) {
+    return {"global_sprites", "sprites_aux1", "sprites_aux2", "sprites_aux3",
+            "armors"};
+  }
+  if (badge == "HUD" || role == gfx::SheetRole::kHud) {
+    return {"hud", "ow_mini_map", "swords", "shields"};
+  }
+  return {"dungeon_main", "ow_main", "global_sprites", "sprites_aux1", "hud"};
+}
+
+std::string HumanPaletteName(std::string_view group, int index,
+                             const core::PaletteCatalog* catalog) {
+  return core::PaletteCatalog::ResolvePaletteLabel(catalog, group, index);
+}
+
+std::string HumanSubpaletteRowName(std::string_view group, int palette_idx,
+                                   int row, int row_count, int half_offset,
+                                   int colors_per_row, uint16_t sheet_id,
+                                   const core::PaletteCatalog* catalog) {
+  std::string base;
+  if (catalog != nullptr &&
+      catalog->HasCustomSubpaletteLabel(group, palette_idx, row)) {
+    base = catalog->GetSubpaletteLabel(group, palette_idx, row);
+  }
+  if (base.empty() && catalog != nullptr) {
+    const int sprite_val =
+        sheet_id >= 0x73 ? static_cast<int>(sheet_id) - 0x73 : -1;
+    if (const auto* entry = catalog->FindEntry(group, palette_idx)) {
+      for (const auto& usage : entry->usages) {
+        if (usage.obj_row != row || usage.name.empty()) {
+          continue;
+        }
+        const bool direct =
+            std::find(usage.sheets.begin(), usage.sheets.end(),
+                      static_cast<int>(sheet_id)) != usage.sheets.end();
+        const bool spr =
+            sprite_val >= 0 &&
+            std::find(usage.sprite_sheets.begin(), usage.sprite_sheets.end(),
+                      sprite_val) != usage.sprite_sheets.end();
+        if (direct || spr) {
+          base = usage.name;
+          break;
+        }
+      }
+    }
+  }
+  if (base.empty()) {
+    std::string resolved = core::PaletteCatalog::ResolveSubpaletteLabel(
+        catalog, group, palette_idx, row);
+    if (!resolved.empty()) {
+      base = std::move(resolved);
+    } else {
+      base = absl::StrFormat("Sub %d/%d", row + 1, std::max(1, row_count));
+    }
+  }
+  if (colors_per_row >= 15) {
+    absl::StrAppend(&base, half_offset >= 8 ? " (Hi)" : " (Lo)");
+  }
+  return base;
+}
+
+ImVec4 ContrastTextForFill(const ImVec4& bg) {
+  return gui::TextColorForFill(
+      bg, ImGui::GetStyleColorVec4(ImGuiCol_Text),
+      gui::ResolveSemanticColor(gui::SemanticColor::OnSurface),
+      ImVec4(1.0f, 1.0f, 1.0f, 1.0f), ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+}
+
+std::string TruncateLabel(std::string text, size_t max_chars) {
+  if (text.size() <= max_chars || max_chars <= 3) {
+    return text;
+  }
+  text.resize(max_chars - 3);
+  text += "...";
+  return text;
+}
+
+}  // namespace
 
 void PixelEditorPanel::Initialize() {
   // Canvas is initialized via member initializer list
@@ -187,6 +491,184 @@ bool PixelEditorPanel::WriteSymmetryPixel(int x, int y, uint8_t color) {
   return changed;
 }
 
+void PixelEditorPanel::set_zoom_level(float zoom) {
+  if (!state_) {
+    return;
+  }
+  const float safe_zoom = std::isfinite(zoom) ? zoom : 4.0f;
+  state_->SetZoom(safe_zoom);
+  fit_to_pane_ = false;
+  fit_canvas_requested_ = false;
+}
+
+void PixelEditorPanel::set_live_preview_enabled(bool enabled) {
+  if (live_preview_enabled_ == enabled) {
+    return;
+  }
+  live_preview_enabled_ = enabled;
+  if (enabled && state_) {
+    if (state_->source_context && state_->source_context->render_preview) {
+      show_source_preview_ = true;
+    }
+    if (!IsEditingScratch() && state_->on_sheet_modified &&
+        state_->modified_sheets.contains(state_->current_sheet_id)) {
+      state_->on_sheet_modified(state_->current_sheet_id);
+    }
+  }
+  if (on_live_preview_changed_) {
+    on_live_preview_changed_(enabled);
+  }
+}
+
+const core::PaletteCatalog* PixelEditorPanel::ResolvePaletteCatalog() const {
+  if (palette_catalog_provider_) {
+    if (const auto* provided = palette_catalog_provider_()) {
+      return provided;
+    }
+  }
+  const project::YazeProject* proj =
+      project_provider_ ? project_provider_() : nullptr;
+  if (!proj || proj->filepath.empty() || proj->palette_catalog_file.empty()) {
+    return nullptr;
+  }
+  if (cached_metadata_project_path_ != proj->filepath ||
+      cached_palette_catalog_file_ != proj->palette_catalog_file) {
+    cached_metadata_project_path_ = proj->filepath;
+    cached_palette_catalog_file_ = proj->palette_catalog_file;
+    cached_palette_catalog_.reset();
+    if (auto loaded = core::PaletteCatalog::LoadForProject(
+            proj->filepath, proj->palette_catalog_file);
+        loaded.ok()) {
+      cached_palette_catalog_ = std::move(*loaded);
+    }
+  }
+  return cached_palette_catalog_ ? &*cached_palette_catalog_ : nullptr;
+}
+
+const core::SheetAssociations* PixelEditorPanel::ResolveSheetAssociations()
+    const {
+  if (sheet_associations_provider_) {
+    if (const auto* provided = sheet_associations_provider_()) {
+      return provided;
+    }
+  }
+  const project::YazeProject* proj =
+      project_provider_ ? project_provider_() : nullptr;
+  if (!proj) {
+    return nullptr;
+  }
+  if (cached_metadata_project_path_ != proj->filepath ||
+      cached_sheet_associations_file_ !=
+          proj->graphics_sheets.sheet_associations_file) {
+    cached_metadata_project_path_ = proj->filepath;
+    cached_sheet_associations_file_ =
+        proj->graphics_sheets.sheet_associations_file;
+    cached_sheet_associations_.reset();
+    if (auto loaded = core::SheetAssociations::Load(*proj); loaded.ok()) {
+      cached_sheet_associations_ = std::move(*loaded);
+    }
+  }
+  return cached_sheet_associations_ ? &*cached_sheet_associations_ : nullptr;
+}
+
+void PixelEditorPanel::StepZoom(int direction) {
+  if (direction == 0) {
+    return;
+  }
+  const float current = ActiveZoom();
+  float next = current;
+  if (direction > 0) {
+    const float ceil_val = std::ceil(current);
+    next = (std::abs(ceil_val - current) < 0.01f) ? (current + 1.0f) : ceil_val;
+  } else {
+    const float floor_val = std::floor(current);
+    next =
+        (std::abs(floor_val - current) < 0.01f) ? (current - 1.0f) : floor_val;
+  }
+  next = std::clamp(next, 1.0f, 16.0f);
+  if (rendering_popout_key_.empty()) {
+    fit_to_pane_ = false;
+    fit_canvas_requested_ = false;
+  }
+  if (last_canvas_geometry_valid_ && rendering_popout_key_.empty()) {
+    const ImVec2 center(
+        last_canvas_inner_min_.x + last_canvas_inner_size_.x * 0.5f,
+        last_canvas_inner_min_.y + last_canvas_inner_size_.y * 0.5f);
+    ApplyCenteredZoom(next, center, false);
+  } else {
+    SetActiveZoom(next);
+  }
+}
+
+void PixelEditorPanel::ApplyCenteredZoom(float new_zoom, ImVec2 anchor_screen,
+                                         bool anchor_in_canvas) {
+  const float old_zoom = ActiveZoom();
+  const float clamped =
+      std::clamp(std::isfinite(new_zoom) ? new_zoom : 4.0f, 1.0f, 16.0f);
+  if (rendering_popout_key_.empty()) {
+    fit_to_pane_ = false;
+    fit_canvas_requested_ = false;
+  }
+  SetActiveZoom(clamped);
+  if (rendering_popout_key_.empty()) {
+    last_seen_state_zoom_ = clamped;
+  }
+  if (std::abs(clamped - old_zoom) < 1e-4f) {
+    return;
+  }
+  const int sheet_w = std::max(1, ActiveCanvasWidth());
+  const int sheet_h = std::max(1, ActiveCanvasHeight());
+  if (!rendering_popout_key_.empty()) {
+    if (anchor_in_canvas) {
+      ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+      if (win != nullptr) {
+        const ImVec2 inner_min = win->InnerRect.Min;
+        const ImVec2 inner_sz = win->InnerRect.GetSize();
+        const ImVec2 origin = ActiveCanvas().zero_point();
+        const float anchor_px = (anchor_screen.x - origin.x) / old_zoom;
+        const float anchor_py = (anchor_screen.y - origin.y) / old_zoom;
+        const float pad_x_new =
+            std::max(0.0f, std::floor((inner_sz.x - sheet_w * clamped) * 0.5f));
+        const float pad_y_new =
+            std::max(0.0f, std::floor((inner_sz.y - sheet_h * clamped) * 0.5f));
+        const float anchor_local_x = anchor_screen.x - inner_min.x;
+        const float anchor_local_y = anchor_screen.y - inner_min.y;
+        ImGui::SetScrollX(
+            std::max(0.0f, pad_x_new + anchor_px * clamped - anchor_local_x));
+        ImGui::SetScrollY(
+            std::max(0.0f, pad_y_new + anchor_py * clamped - anchor_local_y));
+      }
+    }
+    return;
+  }
+
+  if (!last_canvas_geometry_valid_) {
+    return;
+  }
+  const ImVec2 eff_anchor =
+      anchor_in_canvas
+          ? anchor_screen
+          : ImVec2(last_canvas_inner_min_.x + last_canvas_inner_size_.x * 0.5f,
+                   last_canvas_inner_min_.y + last_canvas_inner_size_.y * 0.5f);
+  const float anchor_px = (eff_anchor.x - last_canvas_origin_.x) / old_zoom;
+  const float anchor_py = (eff_anchor.y - last_canvas_origin_.y) / old_zoom;
+  const float pad_x_new = std::max(
+      0.0f, std::floor((last_canvas_inner_size_.x - sheet_w * clamped) * 0.5f));
+  const float pad_y_new = std::max(
+      0.0f, std::floor((last_canvas_inner_size_.y - sheet_h * clamped) * 0.5f));
+  const float anchor_local_x = eff_anchor.x - last_canvas_inner_min_.x;
+  const float anchor_local_y = eff_anchor.y - last_canvas_inner_min_.y;
+  const ImVec2 target_scroll(
+      std::max(0.0f, pad_x_new + anchor_px * clamped - anchor_local_x),
+      std::max(0.0f, pad_y_new + anchor_py * clamped - anchor_local_y));
+  pending_canvas_scroll_ = target_scroll;
+  last_rendered_zoom_ = clamped;
+  if (anchor_in_canvas) {
+    ImGui::SetScrollX(target_scroll.x);
+    ImGui::SetScrollY(target_scroll.y);
+  }
+}
+
 void PixelEditorPanel::Draw(bool* p_open) {
   // WindowContent interface - delegate to Update()
   Update().IgnoreError();
@@ -197,18 +679,33 @@ absl::Status PixelEditorPanel::Update() {
   if (state_->active_scratch_asset_id.has_value() && !IsEditingScratch()) {
     state_->active_scratch_asset_id.reset();
   }
+  const bool external_zoom_changed =
+      std::abs(state_->zoom_level - last_seen_state_zoom_) > 1e-4f;
   HandleFloatingPasteKeys();
-  HandleCanvasShortcuts();
+  HandleCanvasShortcuts(external_zoom_changed);
 
+  // Two-tier progressive-disclosure bar above the sheet/toolbox:
+  // Row 1: Context Bar (Title + Role badge, Palette/Subpalette, Zoom, Live Preview)
   DrawActiveContextBar();
-  DrawDonorControls();
+  // Row 2: Primary Tool Strip (Essential tools, Grid, Undo/Redo, Save/Apply, Donor, Tools, + New)
+  DrawPrimaryToolStrip();
+
+  // Optional contextual sub-strips (zero vertical space when inactive):
   if (!IsEditingScratch() && state_->source_context &&
       state_->source_context->owner == state_->game_data) {
     DrawSourceContext();
   }
-  DrawAnnotationControls();
-  if (state_->selection.is_floating) {
-    DrawClipboardControls();
+  if (donor_.open) {
+    DrawDonorDrawer();
+  }
+  if (!IsEditingScratch()) {
+    SyncAnnotationTarget();
+    const bool was_active = annotation_tool_.active();
+    annotation_tool_.DrawControls(/*interactive=*/!HasActiveStroke(),
+                                  /*include_toggles=*/false);
+    if (!was_active && annotation_tool_.active()) {
+      FinishGesture();
+    }
   }
 
   const auto& style = ImGui::GetStyle();
@@ -256,11 +753,69 @@ absl::Status PixelEditorPanel::Update() {
       preview && !beside ? std::max(1.0f, content_avail.y - preview_height -
                                               style.ItemSpacing.y)
                          : 0);
-  if (fit_canvas_requested_) {
-    ImGui::SetNextWindowScroll(ImVec2(0, 0));
+  // If zoom changed outside mouse-wheel (buttons, shortcuts, set_zoom_level),
+  // compute a centered scroll target before opening ##CanvasArea.
+  const bool same_target =
+      last_canvas_geometry_valid_ &&
+      last_rendered_sheet_ == state_->current_sheet_id &&
+      last_rendered_scratch_id_ == state_->active_scratch_asset_id;
+  if (same_target && !fit_canvas_requested_ && !fit_to_pane_ &&
+      std::abs(state_->zoom_level - last_rendered_zoom_) > 1e-4f &&
+      !pending_canvas_scroll_.has_value()) {
+    const int sheet_w = std::max(1, ActiveCanvasWidth());
+    const int sheet_h = std::max(1, ActiveCanvasHeight());
+    const float old_z = last_rendered_zoom_;
+    const float new_z = state_->zoom_level;
+    const float center_x =
+        last_canvas_inner_min_.x + last_canvas_inner_size_.x * 0.5f;
+    const float center_y =
+        last_canvas_inner_min_.y + last_canvas_inner_size_.y * 0.5f;
+    const float anchor_px = (center_x - last_canvas_origin_.x) / old_z;
+    const float anchor_py = (center_y - last_canvas_origin_.y) / old_z;
+    const float pad_x_new = std::max(
+        0.0f, std::floor((last_canvas_inner_size_.x - sheet_w * new_z) * 0.5f));
+    const float pad_y_new = std::max(
+        0.0f, std::floor((last_canvas_inner_size_.y - sheet_h * new_z) * 0.5f));
+    pending_canvas_scroll_ =
+        ImVec2(std::max(0.0f, pad_x_new + anchor_px * new_z -
+                                  last_canvas_inner_size_.x * 0.5f),
+               std::max(0.0f, pad_y_new + anchor_py * new_z -
+                                  last_canvas_inner_size_.y * 0.5f));
   }
+  if (fit_canvas_requested_) {
+    pending_canvas_scroll_.reset();
+    ImGui::SetNextWindowScroll(ImVec2(0, 0));
+  } else if (pending_canvas_scroll_.has_value()) {
+    const float new_z = state_->zoom_level;
+    const float cw = std::max(1, ActiveCanvasWidth()) * new_z;
+    const float ch = std::max(1, ActiveCanvasHeight()) * new_z;
+    const float pad_x =
+        last_canvas_geometry_valid_
+            ? std::max(0.0f,
+                       std::floor((last_canvas_inner_size_.x - cw) * 0.5f))
+            : 0.0f;
+    const float pad_y =
+        last_canvas_geometry_valid_
+            ? std::max(0.0f,
+                       std::floor((last_canvas_inner_size_.y - ch) * 0.5f))
+            : 0.0f;
+    const float min_h =
+        last_canvas_geometry_valid_
+            ? std::max(ch + pad_y,
+                       ImGui::GetFrameHeightWithSpacing() + pad_y + ch)
+            : ch;
+    ImGui::SetNextWindowContentSize(ImVec2(pad_x + cw, min_h));
+    ImGui::SetNextWindowScroll(*pending_canvas_scroll_);
+    pending_canvas_scroll_.reset();
+  }
+  const auto& io = ImGui::GetIO();
+  const bool zoom_wheel_mod = io.KeyAlt || io.KeyCtrl || io.KeySuper ||
+                              state_->current_tool == PixelTool::kHand;
+  const ImGuiWindowFlags canvas_flags =
+      ImGuiWindowFlags_HorizontalScrollbar |
+      (zoom_wheel_mod ? ImGuiWindowFlags_NoScrollWithMouse : 0);
   ImGui::BeginChild("##CanvasArea", canvas_size, ImGuiChildFlags_None,
-                    ImGuiWindowFlags_HorizontalScrollbar);
+                    canvas_flags);
   DrawCanvas();
   ImGui::EndChild();
   if (preview) {
@@ -285,6 +840,7 @@ absl::Status PixelEditorPanel::Update() {
                footer_end_y - footer_start_y + style.ItemSpacing.y);
   last_footer_frame_height_ = frame_h;
   last_footer_avail_w_ = avail_w;
+  last_seen_state_zoom_ = state_->zoom_level;
 
   FinishReleasedGesture();
   DrawNewGraphicModal();
@@ -353,197 +909,207 @@ void PixelEditorPanel::DrawActiveContextBar() {
       ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   const float sp = ImGui::GetStyle().ItemSpacing.x;
   const float btn_size = ImGui::GetFrameHeight();
+  const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
   auto place_inline = [&](float next_w) {
     if (ImGui::GetItemRectMax().x + sp + next_w <= row_right) {
       ImGui::SameLine();
     }
   };
 
-  // Context header pill: [Custom Xbpp] / [Scratch Xbpp] / [ROM 3bpp]
-  const auto draw_context_pill = [&](const std::string& label,
-                                     const ImVec4& text_color) {
-    gui::StyleColorGuard bg_guard(ImGuiCol_Button,
-                                  ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    gui::StyleColorGuard text_guard(ImGuiCol_Text, text_color);
-    if (ImGui::SmallButton((label + "##PixelCtxPill").c_str())) {
-      ImGui::OpenPopup("Pixel Inspector");
-    }
-    gui::AutoRegisterLastItem("button", "Pixel context pill");
-  };
-
   const GraphicsScratchAsset* scratch = ActiveScratchAsset();
   const auto* binding = (scratch != nullptr && scratch_view_ != nullptr)
                             ? scratch_view_->BindingFor(scratch->id)
                             : nullptr;
+  const std::optional<zelda3::GfxSheetInventory> empty_inv;
+  const auto& inventory = inventory_getter_ ? inventory_getter_() : empty_inv;
+  const core::SheetAssociations* associations = ResolveSheetAssociations();
+  const SheetRoleInfo role_info = ResolveActiveSheetRole(
+      *state_, scratch_view_, scratch, inventory, associations);
+
+  // 1. Active sheet/asset title + semantic role badge ("Pixel context pill").
+  std::string title_text;
   if (binding != nullptr && scratch != nullptr) {
-    draw_context_pill(absl::StrFormat("[Custom %dbpp] %s", scratch->bpp,
-                                      binding->asset_label),
-                      gui::GetPrimaryVec4());
-    if (ImGui::IsItemHovered() && !binding->page_label.empty()) {
-      ImGui::SetTooltip("%s · Page: %s", binding->asset_label.c_str(),
-                        binding->page_label.c_str());
-    }
-
-    if (binding->page_count > 1 && custom_page_stepper_) {
-      const bool can_prev = !HasActiveStroke() && binding->page_index > 0;
-      const bool can_next =
-          !HasActiveStroke() && (binding->page_index + 1) < binding->page_count;
-      const std::string page_btn_text = absl::StrFormat(
-          "Page %zu/%zu", binding->page_index + 1, binding->page_count);
-      const float stepper_w = ImGui::CalcTextSize(page_btn_text.c_str()).x +
-                              btn_size * 2.0f + sp * 3.0f;
-      place_inline(stepper_w);
-      {
-        gui::DisabledScope prev_dis(!can_prev);
-        if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage",
-                                    btn_size) &&
-            can_prev) {
-          const auto st =
-              custom_page_stepper_(binding->asset_id, binding->page_index - 1);
-          scratch_action_status_ = st.ok() ? "" : std::string(st.message());
-          scratch_action_is_error_ = !st.ok();
-          return;
-        }
-        gui::AutoRegisterLastItem("button", "Previous custom page");
-        HOVER_HINT("Open the previous page of this custom sheet");
-      }
-      ImGui::SameLine();
-      {
-        gui::DisabledScope jump_dis(HasActiveStroke());
-        const std::string page_btn = page_btn_text + "##CustomPageJump";
-        if (ImGui::SmallButton(page_btn.c_str()) && custom_page_quick_picker_) {
-          ImGui::OpenPopup("CustomPageQuickJump");
-        }
-        gui::AutoRegisterLastItem("button", "Custom page picker");
-        HOVER_HINT("Pick any page in this custom asset");
-      }
-      if (ImGui::BeginPopup("CustomPageQuickJump")) {
-        if (custom_page_quick_picker_ &&
-            custom_page_quick_picker_(binding->asset_id, binding->page_index)) {
-          ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-      }
-      ImGui::SameLine();
-      {
-        gui::DisabledScope next_dis(!can_next);
-        if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage",
-                                    btn_size) &&
-            can_next) {
-          const auto st =
-              custom_page_stepper_(binding->asset_id, binding->page_index + 1);
-          scratch_action_status_ = st.ok() ? "" : std::string(st.message());
-          scratch_action_is_error_ = !st.ok();
-          return;
-        }
-        gui::AutoRegisterLastItem("button", "Next custom page");
-        HOVER_HINT("Open the next page of this custom sheet");
-      }
-    }
-
-    const auto sync_snap = scratch_view_->GetSyncSnapshot();
-    const float sync_w =
-        ImGui::CalcTextSize(ICON_MD_SYNC " Save & Sync").x + 12.0f;
-    place_inline(sync_w);
-    {
-      gui::DisabledScope disabled_sync(HasActiveStroke() || sync_snap.running);
-      DrawReplacePageButton(scratch->id);
-      ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_SYNC " Save & Sync")) {
-        const auto st = scratch_view_->SaveAndSyncAsset(scratch->id);
-        scratch_action_status_ =
-            st.ok() ? "Syncing to repo..." : std::string(st.message());
-        scratch_action_is_error_ = !st.ok();
-      }
-      gui::AutoRegisterLastItem("button", "Save & Sync");
-      HOVER_HINT(
-          "Write this page to its .bin file and run the project's repository "
-          "sync command");
-    }
-    if (sync_snap.running) {
-      ImGui::SameLine();
-      if (gui::CenteredIconButton(ICON_MD_STOP "##CancelSync", btn_size)) {
-        scratch_view_->CancelSync();
-      }
-      HOVER_HINT("Cancel running sync");
-    } else if (sync_snap.started && sync_snap.finished) {
-      ImGui::SameLine();
-      if (sync_snap.status.ok() && sync_snap.exit_code == 0) {
-        ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CHECK_CIRCLE);
-        HOVER_HINT("Synced to repository");
-      } else {
-        ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR);
-        if (ImGui::IsItemHovered() && !sync_snap.output.empty()) {
-          ImGui::SetTooltip("Sync err %d: %s", sync_snap.exit_code,
-                            sync_snap.output.c_str());
-        }
-      }
-    }
+    title_text = absl::StrFormat("[%s] %s", role_info.badge,
+                                 TruncateLabel(binding->asset_label, 18));
   } else if (scratch != nullptr) {
-    const auto* src = state_->SourceTarget();
-    if (src != nullptr && src->is_4bpp_preview && scratch_view_ != nullptr &&
-        scratch_view_->IsPreviewBridgeAsset(scratch->id)) {
-      draw_context_pill(src->FormatBadge(), gui::GetPrimaryVec4());
-    } else {
-      draw_context_pill(
-          absl::StrFormat("[Scratch %dbpp] %s", scratch->bpp, scratch->name),
-          gui::GetInfoColor());
-    }
+    title_text = absl::StrFormat("[%s %dbpp] %s", role_info.badge, scratch->bpp,
+                                 TruncateLabel(scratch->name, 16));
   } else {
-    bool high_half = false;
-    if (const auto* preview_sel =
-            state_->PreviewPalette(state_->current_sheet_id);
-        preview_sel != nullptr && preview_sel->half_offset >= 8) {
-      high_half = true;
-    } else if (const auto* src = state_->SourceTarget();
-               src != nullptr && src->IsHighHalf3bpp()) {
-      high_half = true;
+    std::string sheet_label;
+    if (const project::YazeProject* proj =
+            project_provider_ ? project_provider_() : nullptr) {
+      sheet_label =
+          core::GetGraphicsSheetLabel(*proj, state_->current_sheet_id);
     }
-    const bool is_shared_global = state_->current_sheet_id < 0xDF;
-    draw_context_pill(
-        absl::StrFormat("[ROM 3bpp %s] $%02X", high_half ? "Hi" : "Lo",
-                        state_->current_sheet_id),
-        is_shared_global ? gui::GetWarningColor() : gui::GetInfoColor());
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Sheet $%02X (%s — 3BPP indices 0–7 mapped to palette %s)\n%s",
-          state_->current_sheet_id,
-          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE",
-          high_half ? "high half 8–15" : "low half 0–7",
-          is_shared_global
-              ? "Edits affect every overworld area/blockset using this sheet."
-              : "Isolated to its world/area override table.");
+    if (sheet_label.empty() && associations != nullptr) {
+      if (const auto* assoc = associations->Find(state_->current_sheet_id)) {
+        sheet_label = assoc->label;
+      }
+    }
+    if (!sheet_label.empty()) {
+      title_text = absl::StrFormat("[%s] $%02X %s", role_info.badge,
+                                   state_->current_sheet_id,
+                                   TruncateLabel(sheet_label, 14));
+    } else {
+      title_text = absl::StrFormat("[%s] Sheet $%02X", role_info.badge,
+                                   state_->current_sheet_id);
     }
   }
 
-  if (scratch && scratch_view_->IsProjectSourcePage(scratch->id)) {
-    place_inline(ImGui::CalcTextSize(ICON_MD_SAVE " Save Source").x + 12.0f);
-    gui::DisabledScope disabled(HasActiveStroke());
-    if (ImGui::SmallButton(ICON_MD_SAVE " Save Source")) {
-      const auto st =
-          scratch_view_->ExportAssetBin(scratch->id, scratch->source_path);
-      scratch_action_status_ =
-          st.ok() ? "Source saved" : std::string(st.message());
-      scratch_action_is_error_ = !st.ok();
-    }
-    gui::AutoRegisterLastItem("button", "Save Source");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", scratch->source_path.c_str());
-    if (scratch_action_is_error_ && !scratch_action_status_.empty()) {
-      ImGui::TextWrapped("%s", scratch_action_status_.c_str());
-    }
-  }
-
-  // Primary 1-click Preview Assembled button.
-  const float preview_w =
-      ImGui::CalcTextSize(ICON_MD_GRID_VIEW " Preview Assembled").x + 12.0f;
-  place_inline(preview_w);
   {
-    std::optional<gui::StyleColorGuard> btn_col;
-    if (binding != nullptr) {
-      btn_col.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    const bool use_primary_pill =
+        (scratch != nullptr) || (state_->current_sheet_id >= 0xDF);
+    const ImVec4 pill_bg = use_primary_pill
+                               ? gui::GetPrimaryVec4()
+                               : ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
+    const ImVec4 pill_fg =
+        use_primary_pill
+            ? ContrastTextForFill(pill_bg)
+            : (state_->current_sheet_id < 0xDF && scratch == nullptr
+                   ? gui::GetWarningColor()
+                   : gui::GetPrimaryVec4());
+    gui::StyleColorGuard bg_guard(ImGuiCol_Button, pill_bg);
+    gui::StyleColorGuard text_guard(ImGuiCol_Text, pill_fg);
+    if (ImGui::SmallButton((title_text + "##PixelCtxPill").c_str())) {
+      ImGui::OpenPopup("Pixel Inspector");
     }
-    if (ImGui::SmallButton(ICON_MD_GRID_VIEW " Preview Assembled")) {
+    gui::AutoRegisterLastItem("button", "Pixel context pill");
+  }
+  if (ImGui::IsItemHovered()) {
+    if (binding != nullptr && scratch != nullptr) {
+      ImGui::SetTooltip(
+          "%s (%dbpp %s)\nPage: %s (%zu/%zu)\nClick for details",
+          binding->asset_label.c_str(), scratch->bpp, role_info.full_name,
+          binding->page_label.empty() ? "-" : binding->page_label.c_str(),
+          binding->page_index + 1, binding->page_count);
+    } else if (scratch != nullptr) {
+      ImGui::SetTooltip("%s (%dbpp %s)\nClick for sheet details & panels",
+                        scratch->name.c_str(), scratch->bpp,
+                        role_info.full_name);
+    } else {
+      bool high_half = false;
+      if (const auto* preview_sel =
+              state_->PreviewPalette(state_->current_sheet_id);
+          preview_sel != nullptr && preview_sel->half_offset >= 8) {
+        high_half = true;
+      } else if (const auto* src = state_->SourceTarget();
+                 src != nullptr && src->IsHighHalf3bpp()) {
+        high_half = true;
+      }
+      const bool is_shared_global = state_->current_sheet_id < 0xDF;
+      ImGui::SetTooltip(
+          "Sheet $%02X · Role: %s\n%s (3BPP 0–7 -> %s half)\nClick for "
+          "inspector & diagnostics",
+          state_->current_sheet_id, role_info.full_name,
+          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE",
+          high_half ? "high 8–15" : "low 0–7");
+    }
+  }
+  if (ImGui::BeginPopup("Pixel Inspector")) {
+    DrawInspectorPopupContent();
+    ImGui::EndPopup();
+  }
+
+  // Optional custom multi-page stepper when editing a multi-page manifest asset.
+  if (binding != nullptr && binding->page_count > 1 && custom_page_stepper_) {
+    const bool can_prev = !HasActiveStroke() && binding->page_index > 0;
+    const bool can_next =
+        !HasActiveStroke() && (binding->page_index + 1) < binding->page_count;
+    const std::string page_btn_text = absl::StrFormat(
+        "Page %zu/%zu", binding->page_index + 1, binding->page_count);
+    const float stepper_w = ImGui::CalcTextSize(page_btn_text.c_str()).x +
+                            btn_size * 2.0f + sp * 3.0f;
+    place_inline(stepper_w);
+    {
+      gui::DisabledScope prev_dis(!can_prev);
+      if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage",
+                                  btn_size) &&
+          can_prev) {
+        const auto st =
+            custom_page_stepper_(binding->asset_id, binding->page_index - 1);
+        scratch_action_status_ = st.ok() ? "" : std::string(st.message());
+        scratch_action_is_error_ = !st.ok();
+        return;
+      }
+      gui::AutoRegisterLastItem("button", "Previous custom page");
+      HOVER_HINT("Open the previous page of this custom sheet");
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope jump_dis(HasActiveStroke());
+      const std::string page_btn = page_btn_text + "##CustomPageJump";
+      if (ImGui::SmallButton(page_btn.c_str()) && custom_page_quick_picker_) {
+        ImGui::OpenPopup("CustomPageQuickJump");
+      }
+      gui::AutoRegisterLastItem("button", "Custom page picker");
+      HOVER_HINT("Pick any page in this custom asset");
+    }
+    if (ImGui::BeginPopup("CustomPageQuickJump")) {
+      if (custom_page_quick_picker_ &&
+          custom_page_quick_picker_(binding->asset_id, binding->page_index)) {
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope next_dis(!can_next);
+      if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage",
+                                  btn_size) &&
+          can_next) {
+        const auto st =
+            custom_page_stepper_(binding->asset_id, binding->page_index + 1);
+        scratch_action_status_ = st.ok() ? "" : std::string(st.message());
+        scratch_action_is_error_ = !st.ok();
+        return;
+      }
+      gui::AutoRegisterLastItem("button", "Next custom page");
+      HOVER_HINT("Open the next page of this custom sheet");
+    }
+  }
+
+  // 2. Human-readable Palette + Subpalette quick selector pill/combo.
+  DrawQuickPaletteSelector();
+
+  // 3. Compact Zoom cluster (-, %, +, Fit).
+  DrawZoomCluster();
+
+  // 4. Live Preview toggle (syncs edits live to open Overworld/Dungeon views).
+  {
+    const char* live_lbl = ICON_MD_PREVIEW " Live##CtxLivePreview";
+    const float live_w = ImGui::CalcTextSize(ICON_MD_PREVIEW " Live").x + pad_x;
+    place_inline(live_w);
+    std::optional<gui::StyleColorGuard> live_bg;
+    std::optional<gui::StyleColorGuard> live_fg;
+    if (live_preview_enabled_) {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      live_bg.emplace(ImGuiCol_Button, primary);
+      live_fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+    }
+    if (ImGui::SmallButton(live_lbl)) {
+      set_live_preview_enabled(!live_preview_enabled_);
+    }
+    gui::AutoRegisterLastItem("button", "Live Preview toggle");
+    HOVER_HINT(live_preview_enabled_
+                   ? "Live Preview ON: sync edits live to open Overworld / "
+                     "Dungeon & Usage Preview views"
+                   : "Live Preview OFF: defer cross-view updates until stroke "
+                     "finish or re-enabled");
+  }
+
+  // 5. Assembled preview & Pop Out / Dock & Sheet Browser toggles.
+  {
+    const char* asm_visible = ICON_MD_GRID_VIEW " Assembled";
+    const float preview_w = ImGui::CalcTextSize(asm_visible).x + pad_x;
+    place_inline(preview_w);
+    std::optional<gui::StyleColorGuard> btn_col;
+    std::optional<gui::StyleColorGuard> txt_col;
+    if (binding != nullptr) {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      btn_col.emplace(ImGuiCol_Button, primary);
+      txt_col.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+    }
+    if (ImGui::SmallButton(ICON_MD_GRID_VIEW " Assembled##PreviewAssembled")) {
       if (preview_assembled_cb_) {
         preview_assembled_cb_();
       } else if (toggle_panel_) {
@@ -551,31 +1117,32 @@ void PixelEditorPanel::DrawActiveContextBar() {
       }
     }
     gui::AutoRegisterLastItem("button", "Preview Assembled");
-    HOVER_HINT("Focus the Assembled Preview pane on the Assembled tab");
+    HOVER_HINT("Focus the Assembled / Usage Preview pane");
   }
 
-  // Prominent 1-click Pop Out / Dock button for the active canvas tab.
-  const bool popped = IsActiveCanvasPoppedOut();
-  const char* popout_label =
-      popped ? (ICON_MD_TAB " Dock") : (ICON_MD_OPEN_IN_NEW " Pop Out");
-  const float popout_w = ImGui::CalcTextSize(popout_label).x + 12.0f;
-  place_inline(popout_w);
-  if (ImGui::SmallButton(popout_label)) {
-    if (popped) {
-      if (state_->active_scratch_asset_id.has_value()) {
-        ClosePoppedOutScratchCanvas(*state_->active_scratch_asset_id);
+  {
+    const bool popped = IsActiveCanvasPoppedOut();
+    const char* popout_label =
+        popped ? (ICON_MD_TAB " Dock") : (ICON_MD_OPEN_IN_NEW " Pop Out");
+    const float popout_w = ImGui::CalcTextSize(popout_label).x + pad_x;
+    place_inline(popout_w);
+    if (ImGui::SmallButton(popout_label)) {
+      if (popped) {
+        if (state_->active_scratch_asset_id.has_value()) {
+          ClosePoppedOutScratchCanvas(*state_->active_scratch_asset_id);
+        } else {
+          ClosePoppedOutCanvas(state_->current_sheet_id);
+        }
       } else {
-        ClosePoppedOutCanvas(state_->current_sheet_id);
+        PopOutActiveCanvas();
       }
-    } else {
-      PopOutActiveCanvas();
     }
+    gui::AutoRegisterLastItem("button", "Pop Out");
+    HOVER_HINT(popped
+                   ? "Return this canvas back into the main editor tabs"
+                   : "Pop out the active canvas into a clean floating window");
   }
-  gui::AutoRegisterLastItem("button", "Pop Out");
-  HOVER_HINT(popped ? "Return this canvas back into the main editor tabs"
-                    : "Pop out the active canvas into a clean floating window");
 
-  // Compact Sheet Browser toggle (important for narrow/full-canvas toggles).
   if (panel_visible_ && toggle_panel_) {
     place_inline(btn_size);
     const bool browser_open = panel_visible_("graphics.sheet_browser_v2");
@@ -604,52 +1171,1055 @@ void PixelEditorPanel::DrawActiveContextBar() {
     HOVER_HINT(visible ? "Hide Sheet Browser to expand the canvas"
                        : "Show Sheet Browser");
   }
+}
 
-  // Inspector & metadata popup (Apply to ROM, BIN export, Swap IDs, Panels).
-  place_inline(btn_size);
-  if (gui::CenteredIconButton(ICON_MD_MORE_VERT "##PixelInspectorBtn",
-                              btn_size)) {
-    ImGui::OpenPopup("Pixel Inspector");
-  }
-  gui::AutoRegisterLastItem("button", "Pixel inspector");
-  HOVER_HINT(
-      "Sheet details, Apply to ROM, BIN export, Swap colors, and panels");
-  if (ImGui::BeginPopup("Pixel Inspector")) {
-    DrawInspectorPopupContent();
-    ImGui::EndPopup();
+void PixelEditorPanel::DrawQuickPaletteSelector() {
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+  auto place_inline = [&](float next_w) {
+    if (ImGui::GetItemRectMax().x + sp + next_w <= row_right) {
+      ImGui::SameLine();
+    }
+  };
+
+  const GraphicsScratchAsset* scratch = ActiveScratchAsset();
+  const auto* binding = (scratch != nullptr && scratch_view_ != nullptr)
+                            ? scratch_view_->BindingFor(scratch->id)
+                            : nullptr;
+  const core::PaletteCatalog* catalog = ResolvePaletteCatalog();
+  const core::SheetAssociations* associations = ResolveSheetAssociations();
+  const std::optional<zelda3::GfxSheetInventory> empty_inv;
+  const auto& inventory = inventory_getter_ ? inventory_getter_() : empty_inv;
+  const SheetRoleInfo role_info = ResolveActiveSheetRole(
+      *state_, scratch_view_, scratch, inventory, associations);
+
+  if (scratch != nullptr) {
+    std::string pal_text =
+        (binding != nullptr && !binding->palette_label.empty())
+            ? binding->palette_label
+            : absl::StrFormat("%dbpp Pal", scratch->bpp);
+    const std::string btn_label = absl::StrFormat(
+        ICON_MD_PALETTE " %s##CtxQuickPalBtn", TruncateLabel(pal_text, 18));
+    place_inline(ImGui::CalcTextSize(btn_label.c_str()).x + pad_x);
+    if (ImGui::SmallButton(btn_label.c_str())) {
+      ImGui::OpenPopup("QuickScratchPalettePopup");
+    }
+    gui::AutoRegisterLastItem("button", "Quick palette selector");
+    HOVER_HINT(
+        "Inspect or switch starter palette for this scratch/custom asset");
+    if (ImGui::BeginPopup("QuickScratchPalettePopup")) {
+      ImGui::TextColored(gui::GetPrimaryVec4(), "%s (%dbpp)", pal_text.c_str(),
+                         scratch->bpp);
+      const int max_colors = 1 << scratch->bpp;
+      for (int i = 0; i < max_colors; ++i) {
+        if (i > 0 && i % 8 != 0) {
+          ImGui::SameLine(0.0f, 3.0f);
+        }
+        const uint16_t c = scratch->palette[i];
+        const ImVec4 col((c & 31) / 31.0f, ((c >> 5) & 31) / 31.0f,
+                         ((c >> 10) & 31) / 31.0f, i == 0 ? 0.25f : 1.0f);
+        ImGui::ColorButton(absl::StrFormat("##QScratchPal%d", i).c_str(), col,
+                           ImGuiColorEditFlags_NoTooltip, ImVec2(18, 18));
+      }
+      if (binding == nullptr &&
+          (!scratch_view_ ||
+           !scratch_view_->IsPreviewBridgeAsset(scratch->id))) {
+        ImGui::Separator();
+        ImGui::TextDisabled("Apply Starter Preset:");
+        const char* presets[] = {"Overworld Main", "Dungeon Main",
+                                 "Sprite Aux 1", "Link Armor", "Grayscale"};
+        for (int p = 0; p < 5; ++p) {
+          if (ImGui::Selectable(presets[p])) {
+            if (auto* mut = ActiveScratchAsset()) {
+              mut->palette = BuildPresetPalette(p, mut->bpp);
+              scratch_view_->NotifyAssetPixelsMutated(mut->id);
+            }
+          }
+        }
+      }
+      ImGui::EndPopup();
+    }
+    return;
   }
 
-  // Compact Hover Details toggle (pixel coordinate & swatch info; Alt peeks).
-  {
-    const float hover_w = ImGui::CalcTextSize("Hover Details").x +
-                          ImGui::GetStyle().FramePadding.x * 2.0f;
-    place_inline(hover_w);
-    const bool details_on =
-        show_pixel_tooltip_ && (!state_ || state_->show_pixel_info_tooltip);
-    if (gui::ToggleButton("Hover Details##PixelHoverDetails", details_on)) {
-      const bool next = !details_on;
-      show_pixel_tooltip_ = next;
-      if (state_) {
-        state_->show_pixel_info_tooltip = next;
+  if (const auto* target = state_->SourceTarget()) {
+    const std::string src_label =
+        absl::StrFormat(ICON_MD_PALETTE " Source (%s)##CtxQuickPalBtn",
+                        target->IsHighHalf3bpp() ? "Hi" : "Lo");
+    place_inline(ImGui::CalcTextSize(src_label.c_str()).x + pad_x);
+    if (ImGui::SmallButton(src_label.c_str())) {
+      ImGui::OpenPopup("Source details");
+    }
+    gui::AutoRegisterLastItem("button", "Quick palette selector");
+    HOVER_HINT("Palette controlled by the source Overworld/Dungeon editor");
+    return;
+  }
+
+  const uint16_t sheet_id = state_->current_sheet_id;
+  const auto* selected = state_->PreviewPalette(sheet_id);
+  const bool can_preview =
+      state_->game_data != nullptr &&
+      gfx::Arena::Get().gfx_sheets_owner() == state_->game_data;
+
+  std::string summary = "Loaded Colors";
+  if (selected != nullptr) {
+    if (selected->group.empty()) {
+      summary = !selected->label.empty() ? selected->label : "Custom .pal";
+    } else {
+      summary = HumanPaletteName(selected->group, selected->palette, catalog);
+      if (can_preview) {
+        const auto resolved =
+            ResolveGraphicsPreviewPalette(*state_->game_data, *selected);
+        if (resolved.ok()) {
+          const auto row_layout = internal::GetPaletteRowLayout(
+              selected->group, resolved->row_count > 1 ? 16 : 8);
+          if (resolved->row_count > 1 || row_layout.colors_per_row >= 15) {
+            absl::StrAppend(
+                &summary, " · ",
+                HumanSubpaletteRowName(
+                    selected->group, selected->palette, selected->row,
+                    resolved->row_count, selected->half_offset,
+                    row_layout.colors_per_row, sheet_id, catalog));
+          }
+        }
       }
     }
-    gui::AutoRegisterLastItem("button", "Hover Details");
-    HOVER_HINT(
-        "Show pixel coordinate, focus-tile, and swatch hover tooltips "
-        "(or hold Alt to peek)");
   }
 
-  // Compact + New graphic trigger.
-  const float new_w = ImGui::CalcTextSize(ICON_MD_ADD " New").x + 12.0f;
-  place_inline(new_w);
+  const std::string pal_btn_text = absl::StrFormat(
+      ICON_MD_PALETTE " %s##CtxQuickPalBtn", TruncateLabel(summary, 24));
+  place_inline(ImGui::CalcTextSize(pal_btn_text.c_str()).x + pad_x);
   {
-    gui::StyleColorGuard new_col(ImGuiCol_Button, gui::GetPrimaryVec4());
+    std::optional<gui::StyleColorGuard> pal_bg;
+    std::optional<gui::StyleColorGuard> pal_fg;
+    if (selected != nullptr) {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      pal_bg.emplace(ImGuiCol_Button, primary);
+      pal_fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+    }
+    if (ImGui::SmallButton(pal_btn_text.c_str())) {
+      ImGui::OpenPopup("QuickPalettePopup");
+    }
+    gui::AutoRegisterLastItem("button", "Quick palette selector");
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Active Palette: %s\nRole: %s\nClick to pick role-matched "
+        "palettes & subpalettes",
+        summary.c_str(), role_info.full_name);
+  }
+
+  ImGui::SetNextWindowSizeConstraints(
+      ImVec2(gui::ScaledPx(300.0f), 0.0f),
+      ImVec2(gui::ScaledPx(420.0f), ImGui::GetIO().DisplaySize.y * 0.75f));
+  if (ImGui::BeginPopup("QuickPalettePopup")) {
+    ImGui::TextColored(gui::GetPrimaryVec4(), "Palette & Subpalette (%s)",
+                       role_info.full_name);
+    if (!can_preview) {
+      ImGui::TextDisabled("%s", tr("Load ROM graphics to preview palettes."));
+      ImGui::EndPopup();
+      return;
+    }
+
+    if (ImGui::SmallButton(tr("Reset to Loaded Colors"))) {
+      SetGraphicsPreviewPalette(*state_, sheet_id, std::nullopt).IgnoreError();
+    }
+    ImGui::Separator();
+
+    // 1. Project SheetAssociations / PaletteCatalog direct matches.
+    bool drew_project_match = false;
+    if (associations != nullptr) {
+      if (const auto* assoc = associations->Find(sheet_id);
+          assoc != nullptr && assoc->default_palette.has_value() &&
+          !assoc->default_palette->group.empty()) {
+        const auto& dp = *assoc->default_palette;
+        const std::string lbl = absl::StrFormat(
+            "Sheet Default: %s",
+            dp.label.empty() ? HumanPaletteName(dp.group, dp.index, catalog)
+                             : dp.label);
+        if (ImGui::Selectable(lbl.c_str(), false)) {
+          GraphicsPaletteSelection sel;
+          sel.group = dp.group;
+          sel.palette = dp.index;
+          sel.row = dp.row;
+          sel.half_offset = dp.half_offset;
+          sel.label = dp.label;
+          SetGraphicsPreviewPalette(*state_, sheet_id, sel).IgnoreError();
+        }
+        drew_project_match = true;
+      }
+    }
+    if (catalog != nullptr) {
+      const int sprite_val =
+          sheet_id >= 0x73 ? static_cast<int>(sheet_id) - 0x73 : -1;
+      for (const auto& entry : catalog->entries()) {
+        for (const auto& usage : entry.usages) {
+          const bool direct =
+              std::find(usage.sheets.begin(), usage.sheets.end(),
+                        static_cast<int>(sheet_id)) != usage.sheets.end();
+          const bool spr =
+              sprite_val >= 0 &&
+              std::find(usage.sprite_sheets.begin(), usage.sprite_sheets.end(),
+                        sprite_val) != usage.sprite_sheets.end();
+          if (!direct && !spr) {
+            continue;
+          }
+          const std::string match_lbl =
+              absl::StrFormat("%s · %s (%s)##CatalogMatch", entry.name.c_str(),
+                              usage.name.c_str(),
+                              FriendlyPaletteGroupName(entry.group).c_str());
+          if (ImGui::Selectable(match_lbl.c_str(), false)) {
+            GraphicsPaletteSelection sel;
+            sel.group = entry.group;
+            sel.palette = entry.index;
+            sel.row = usage.obj_row;
+            sel.label = usage.name;
+            SetGraphicsPreviewPalette(*state_, sheet_id, sel).IgnoreError();
+          }
+          drew_project_match = true;
+        }
+      }
+    }
+    if (drew_project_match) {
+      ImGui::Separator();
+    }
+
+    // 2. Role-recommended groups.
+    ImGui::TextDisabled("Recommended for %s:", role_info.badge);
+    const auto rec_groups =
+        RecommendedGroupsForRole(role_info.role, role_info.badge);
+    const std::string active_group = selected ? selected->group : "";
+    bool first_grp = true;
+    for (const char* grp_name : rec_groups) {
+      const auto* grp = state_->game_data->palette_groups.get_group(grp_name);
+      if (!grp || grp->empty()) {
+        continue;
+      }
+      if (!first_grp) {
+        ImGui::SameLine();
+      }
+      first_grp = false;
+      const bool is_sel = active_group == grp_name;
+      std::optional<gui::StyleColorGuard> g_bg;
+      std::optional<gui::StyleColorGuard> g_fg;
+      if (is_sel) {
+        const ImVec4 primary = gui::GetPrimaryVec4();
+        g_bg.emplace(ImGuiCol_Button, primary);
+        g_fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+      }
+      if (ImGui::SmallButton(FriendlyPaletteGroupName(grp_name).c_str())) {
+        GraphicsPaletteSelection sel;
+        sel.group = grp_name;
+        SetGraphicsPreviewPalette(*state_, sheet_id, sel).IgnoreError();
+      }
+    }
+
+    // 3. Active Group's Named Palettes & Subpalette Rows / Halves.
+    selected = state_->PreviewPalette(sheet_id);
+    if (selected != nullptr && !selected->group.empty()) {
+      auto choice = *selected;
+      const auto* grp =
+          state_->game_data->palette_groups.get_group(choice.group);
+      const auto resolved =
+          ResolveGraphicsPreviewPalette(*state_->game_data, choice);
+      if (grp != nullptr && resolved.ok()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("%s Palettes (%zu):",
+                            FriendlyPaletteGroupName(choice.group).c_str(),
+                            grp->size());
+        ImGui::BeginChild(
+            "##QuickPalList",
+            ImVec2(0, std::min(180.0f, grp->size() * 24.0f + 8.0f)),
+            ImGuiChildFlags_Borders);
+        for (size_t idx = 0; idx < grp->size(); ++idx) {
+          gui::IdScope p_scope(static_cast<int>(idx));
+          const auto& pal = grp->palette_ref(idx);
+          const bool is_cur = choice.palette == static_cast<int>(idx);
+          const std::string pname = absl::StrFormat(
+              "%02X · %s", static_cast<unsigned>(idx),
+              HumanPaletteName(choice.group, static_cast<int>(idx), catalog));
+          if (ImGui::Selectable(pname.c_str(), is_cur,
+                                ImGuiSelectableFlags_AllowOverlap)) {
+            choice.palette = static_cast<int>(idx);
+            choice.row = 0;
+            SetGraphicsPreviewPalette(*state_, sheet_id, choice).IgnoreError();
+          }
+          // Render up to 6 mini color swatches on the right side of the row.
+          const int preview_sw = std::min<int>(static_cast<int>(pal.size()), 6);
+          if (preview_sw > 0) {
+            const ImVec2 item_max = ImGui::GetItemRectMax();
+            const ImVec2 item_min = ImGui::GetItemRectMin();
+            const float sw_sz =
+                std::max(8.0f, (item_max.y - item_min.y) - 4.0f);
+            auto* dl = ImGui::GetWindowDrawList();
+            for (int c = 0; c < preview_sw; ++c) {
+              const float sx =
+                  item_max.x - (preview_sw - c) * (sw_sz + 2.0f) - 2.0f;
+              const float sy = item_min.y + 2.0f;
+              const ImVec4 rgb = gui::ConvertSnesColorToImVec4(pal[c]);
+              dl->AddRectFilled(ImVec2(sx, sy), ImVec2(sx + sw_sz, sy + sw_sz),
+                                ImGui::ColorConvertFloat4ToU32(rgb), 1.5f);
+            }
+          }
+        }
+        ImGui::EndChild();
+
+        // Subpalette / Row & Half selector
+        const auto& active_pal = grp->palette_ref(
+            std::clamp<size_t>(choice.palette, 0, grp->size() - 1));
+        const auto row_layout =
+            internal::GetPaletteRowLayout(choice.group, active_pal.size());
+        if (resolved->row_count > 1) {
+          ImGui::Spacing();
+          ImGui::TextDisabled("Subpalette / Row:");
+          for (int r = 0; r < resolved->row_count; ++r) {
+            gui::IdScope r_scope(r);
+            const std::string row_name = HumanSubpaletteRowName(
+                choice.group, choice.palette, r, resolved->row_count,
+                choice.half_offset, row_layout.colors_per_row, sheet_id,
+                catalog);
+            if (ImGui::Selectable(row_name.c_str(), choice.row == r)) {
+              choice.row = r;
+              SetGraphicsPreviewPalette(*state_, sheet_id, choice)
+                  .IgnoreError();
+            }
+          }
+        }
+        if (row_layout.colors_per_row >= 15) {
+          ImGui::Spacing();
+          ImGui::TextDisabled("3bpp CGRAM Half:");
+          ImGui::SameLine();
+          if (ImGui::RadioButton("Low (0–7)", choice.half_offset == 0)) {
+            choice.half_offset = 0;
+            SetGraphicsPreviewPalette(*state_, sheet_id, choice).IgnoreError();
+          }
+          ImGui::SameLine();
+          if (ImGui::RadioButton("High (8–15)", choice.half_offset == 8)) {
+            choice.half_offset = 8;
+            SetGraphicsPreviewPalette(*state_, sheet_id, choice).IgnoreError();
+          }
+        }
+      }
+    }
+
+    ImGui::Separator();
+    if (ImGui::TreeNode("All Palette Groups")) {
+      for (const char* grp_key : kAllPaletteGroupKeys) {
+        const auto* grp = state_->game_data->palette_groups.get_group(grp_key);
+        if (!grp || grp->empty()) {
+          continue;
+        }
+        if (ImGui::Selectable(FriendlyPaletteGroupName(grp_key).c_str(),
+                              active_group == grp_key)) {
+          GraphicsPaletteSelection sel;
+          sel.group = grp_key;
+          SetGraphicsPreviewPalette(*state_, sheet_id, sel).IgnoreError();
+        }
+      }
+      ImGui::TreePop();
+    }
+    ImGui::EndPopup();
+  }
+}
+
+void PixelEditorPanel::DrawZoomCluster() {
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  const float btn_size = ImGui::GetFrameHeight();
+  const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+  const float fit_w = ImGui::CalcTextSize("Fit").x + pad_x;
+  const float combo_w = ImGui::CalcTextSize("1600%").x + btn_size + 6.0f;
+  const float cluster_w = btn_size * 2.0f + combo_w + fit_w + sp * 3.0f;
+  if (ImGui::GetItemRectMax().x + sp + cluster_w <= row_right) {
+    ImGui::SameLine();
+  }
+
+  if (gui::CenteredIconButton(ICON_MD_ZOOM_OUT "##CtxZoomOut", btn_size)) {
+    StepZoom(-1);
+  }
+  gui::AutoRegisterLastItem("button", "Zoom out");
+  HOVER_HINT("Zoom out (-)");
+
+  ImGui::SameLine();
+  const float zoom = ActiveZoom();
+  const std::string zoom_text =
+      absl::StrFormat("%d%%", static_cast<int>(std::lround(zoom * 100.0f)));
+  ImGui::SetNextItemWidth(combo_w);
+  if (ImGui::BeginCombo("##CtxZoomCombo", zoom_text.c_str())) {
+    for (int z : {1, 2, 3, 4, 6, 8, 12, 16}) {
+      const std::string item = absl::StrFormat("%d%% (%dx)", z * 100, z);
+      if (ImGui::Selectable(item.c_str(), std::abs(zoom - z) < 0.05f)) {
+        fit_to_pane_ = false;
+        fit_canvas_requested_ = false;
+        if (last_canvas_geometry_valid_ && rendering_popout_key_.empty()) {
+          const ImVec2 center(
+              last_canvas_inner_min_.x + last_canvas_inner_size_.x * 0.5f,
+              last_canvas_inner_min_.y + last_canvas_inner_size_.y * 0.5f);
+          ApplyCenteredZoom(static_cast<float>(z), center, false);
+        } else {
+          SetActiveZoom(static_cast<float>(z));
+        }
+      }
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Fit to Canvas", "0")) {
+      RequestActiveFit();
+    }
+    if (ImGui::Checkbox(tr("Auto-fit on resize"), &fit_to_pane_)) {
+      if (fit_to_pane_) {
+        fit_canvas_requested_ = true;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Zoom %.1fx (%d%%) — Alt/Cmd+Wheel or +/-/0", zoom,
+                      static_cast<int>(std::lround(zoom * 100.0f)));
+  }
+
+  ImGui::SameLine();
+  if (gui::CenteredIconButton(ICON_MD_ZOOM_IN "##CtxZoomIn", btn_size)) {
+    StepZoom(+1);
+  }
+  gui::AutoRegisterLastItem("button", "Zoom in");
+  HOVER_HINT("Zoom in (+)");
+
+  ImGui::SameLine();
+  if (ImGui::SmallButton(tr("Fit"))) {
+    RequestActiveFit();
+  }
+  gui::AutoRegisterLastItem("button", "Fit sheet");
+  HOVER_HINT("Fit sheet cleanly into canvas and reset scroll (0)");
+}
+
+void PixelEditorPanel::DrawPrimaryToolStrip() {
+  gui::StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
+                                   ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+  auto place_inline = [&](float next_w) {
+    if (ImGui::GetItemRectMax().x + sp + next_w <= row_right) {
+      ImGui::SameLine();
+    }
+  };
+
+  // Group 1: Essential Drawing Tools (labeled pills so left toolbox icons
+  // remain unique per test invariant).
+  struct StripToolDef {
+    PixelTool tool;
+    const char* visible;
+    const char* id;
+    const char* reg_label;
+    const char* tip;
+  };
+  constexpr StripToolDef kEssentialTools[] = {
+      {PixelTool::kPencil, "Pencil", "Pencil##StripPencil", "Strip Pencil",
+       "Pencil (B) — Crisp pixel drawing"},
+      {PixelTool::kEraser, "Eraser", "Eraser##StripEraser", "Strip Eraser",
+       "Eraser (E) — Paint transparent index 0"},
+      {PixelTool::kFill, "Fill", "Fill##StripFill", "Strip Fill",
+       "Fill (G) — Flood-fill matching region"},
+      {PixelTool::kEyedropper, "Pick", "Pick##StripEyedropper",
+       "Strip Eyedropper", "Eyedropper (I) — Also Right-Click canvas"},
+      {PixelTool::kSelect, "Select", "Select##StripSelect", "Strip Select",
+       "Select / Marquee (M) — Select region for copy, swap, or transform"},
+  };
+
+  bool first_item = true;
+  bool current_in_essential = false;
+  for (const auto& t : kEssentialTools) {
+    const float btn_w = ImGui::CalcTextSize(t.visible).x + pad_x;
+    if (!first_item) {
+      place_inline(btn_w);
+    }
+    first_item = false;
+    const bool active = state_->current_tool == t.tool;
+    current_in_essential |= active;
+    std::optional<gui::StyleColorGuard> bg;
+    std::optional<gui::StyleColorGuard> fg;
+    if (active) {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      bg.emplace(ImGuiCol_Button, primary);
+      fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+    }
+    if (ImGui::SmallButton(t.id)) {
+      state_->SetTool(t.tool);
+    }
+    gui::AutoRegisterLastItem("button", t.reg_label);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", t.tip);
+    }
+  }
+
+  if (!current_in_essential) {
+    const std::string mode_badge =
+        absl::StrFormat("[%s]##StripActiveTool", state_->GetToolName());
+    place_inline(ImGui::CalcTextSize(state_->GetToolName()).x + pad_x + 8.0f);
+    const ImVec4 primary = gui::GetPrimaryVec4();
+    gui::StyleColorGuard bg(ImGuiCol_Button, primary);
+    gui::StyleColorGuard fg(ImGuiCol_Text, ContrastTextForFill(primary));
+    ImGui::SmallButton(mode_badge.c_str());
+    HOVER_HINT("Active tool from left toolbox");
+  }
+
+  if (state_->current_tool == PixelTool::kPencil ||
+      state_->current_tool == PixelTool::kBrush ||
+      state_->current_tool == PixelTool::kEraser) {
+    const std::string sz_lbl =
+        absl::StrFormat("%dpx##StripBrushSize", state_->brush_size);
+    place_inline(ImGui::CalcTextSize("8px").x + pad_x);
+    if (ImGui::SmallButton(sz_lbl.c_str())) {
+      ImGui::OpenPopup("StripBrushSizePopup");
+    }
+    HOVER_HINT("Brush / Pencil / Eraser size ([ / ])");
+    if (ImGui::BeginPopup("StripBrushSizePopup")) {
+      int brush = state_->brush_size;
+      ImGui::SetNextItemWidth(gui::ScaledPx(110.0f));
+      if (ImGui::SliderInt("Size##StripBrushSlider", &brush, 1, 8, "%dpx")) {
+        state_->brush_size = static_cast<uint8_t>(brush);
+      }
+      ImGui::EndPopup();
+    }
+  }
+
+  // Group 2: Grid Toggle
+  {
+    const char* grid_vis = ICON_MD_GRID_ON " Grid";
+    place_inline(ImGui::CalcTextSize(grid_vis).x + pad_x);
+    std::optional<gui::StyleColorGuard> bg;
+    std::optional<gui::StyleColorGuard> fg;
+    if (state_->show_grid) {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      bg.emplace(ImGuiCol_Button, primary);
+      fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+    }
+    if (ImGui::SmallButton(ICON_MD_GRID_ON " Grid##StripGrid")) {
+      state_->show_grid = !state_->show_grid;
+    }
+    gui::AutoRegisterLastItem("button", "Strip Grid");
+    HOVER_HINT("Toggle 8x8 tile grid (see View options for 16x16 & 1px)");
+  }
+
+  // Group 3: Undo / Redo
+  {
+    const float undo_w = ImGui::CalcTextSize("Undo").x + pad_x;
+    place_inline(undo_w);
+    gui::DisabledScope undo_dis(HasActiveStroke() || !undo_manager_ ||
+                                !undo_manager_->CanUndo());
+    if (ImGui::SmallButton("Undo##StripUndo") && undo_manager_) {
+      const auto status = undo_ ? undo_() : undo_manager_->Undo();
+      history_error_ = status.ok() ? "" : std::string(status.message());
+    }
+    gui::AutoRegisterLastItem("button", "Strip Undo");
+    HOVER_HINT("Undo (Cmd/Ctrl+Z)");
+  }
+  {
+    const float redo_w = ImGui::CalcTextSize("Redo").x + pad_x;
+    place_inline(redo_w);
+    gui::DisabledScope redo_dis(HasActiveStroke() || !undo_manager_ ||
+                                !undo_manager_->CanRedo());
+    if (ImGui::SmallButton("Redo##StripRedo") && undo_manager_) {
+      const auto status = redo_ ? redo_() : undo_manager_->Redo();
+      history_error_ = status.ok() ? "" : std::string(status.message());
+    }
+    gui::AutoRegisterLastItem("button", "Strip Redo");
+    HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
+  }
+
+  // Group 4: Save / Apply (or floating paste Commit/Discard when floating)
+  const GraphicsScratchAsset* scratch = ActiveScratchAsset();
+  const auto* binding = (scratch != nullptr && scratch_view_ != nullptr)
+                            ? scratch_view_->BindingFor(scratch->id)
+                            : nullptr;
+  if (state_->selection.is_floating) {
+    place_inline(ImGui::CalcTextSize(ICON_MD_CHECK " Apply Paste").x + pad_x);
+    {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      gui::StyleColorGuard bg(ImGuiCol_Button, primary);
+      gui::StyleColorGuard fg(ImGuiCol_Text, ContrastTextForFill(primary));
+      if (ImGui::SmallButton(ICON_MD_CHECK " Apply Paste##StripCommitPaste")) {
+        CommitFloatingPaste();
+      }
+    }
+    HOVER_HINT("Write floating paste into sheet (Enter)");
+
+    place_inline(ImGui::CalcTextSize(ICON_MD_CLOSE " Discard").x + pad_x);
+    if (ImGui::SmallButton(ICON_MD_CLOSE " Discard##StripDiscardPaste")) {
+      CancelFloatingPaste();
+    }
+    HOVER_HINT("Cancel floating paste (Esc)");
+
+    place_inline(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Skip 0").x +
+                 ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::Checkbox("Skip 0##StripSkipZero", &paste_skip_color0_);
+    HOVER_HINT("Leave pixels under color 0 unchanged when committing paste");
+  } else if (binding != nullptr && scratch != nullptr) {
+    const auto sync_snap = scratch_view_->GetSyncSnapshot();
+    const bool dirty = scratch_view_->IsAssetDirty(scratch->id);
+    place_inline(ImGui::CalcTextSize(ICON_MD_SYNC " Save & Sync").x + pad_x);
+    {
+      gui::DisabledScope dis(HasActiveStroke() || sync_snap.running);
+      std::optional<gui::StyleColorGuard> bg;
+      std::optional<gui::StyleColorGuard> fg;
+      if (dirty) {
+        const ImVec4 primary = gui::GetPrimaryVec4();
+        bg.emplace(ImGuiCol_Button, primary);
+        fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+      }
+      if (ImGui::SmallButton(ICON_MD_SYNC " Save & Sync")) {
+        const auto st = scratch_view_->SaveAndSyncAsset(scratch->id);
+        scratch_action_status_ =
+            st.ok() ? "Syncing to repo..." : std::string(st.message());
+        scratch_action_is_error_ = !st.ok();
+      }
+      gui::AutoRegisterLastItem("button", "Save & Sync");
+      HOVER_HINT(
+          "Write this page to its .bin file and run the project's repository "
+          "sync command");
+    }
+    if (sync_snap.running) {
+      place_inline(ImGui::GetFrameHeight());
+      if (gui::CenteredIconButton(ICON_MD_STOP "##CancelSync",
+                                  ImGui::GetFrameHeight())) {
+        scratch_view_->CancelSync();
+      }
+      HOVER_HINT("Cancel running sync");
+    } else if (sync_snap.started && sync_snap.finished) {
+      place_inline(ImGui::CalcTextSize(ICON_MD_CHECK_CIRCLE).x + 4.0f);
+      if (sync_snap.status.ok() && sync_snap.exit_code == 0) {
+        ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CHECK_CIRCLE);
+        HOVER_HINT("Synced to repository");
+      } else {
+        ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR);
+        if (ImGui::IsItemHovered() && !sync_snap.output.empty()) {
+          ImGui::SetTooltip("Sync err %d: %s", sync_snap.exit_code,
+                            sync_snap.output.c_str());
+        }
+      }
+    }
+  } else if (scratch != nullptr &&
+             scratch_view_->IsProjectSourcePage(scratch->id)) {
+    place_inline(ImGui::CalcTextSize(ICON_MD_SAVE " Save Source").x + pad_x);
+    gui::DisabledScope disabled(HasActiveStroke());
+    if (ImGui::SmallButton(ICON_MD_SAVE " Save Source")) {
+      const auto st =
+          scratch_view_->ExportAssetBin(scratch->id, scratch->source_path);
+      scratch_action_status_ =
+          st.ok() ? "Source saved" : std::string(st.message());
+      scratch_action_is_error_ = !st.ok();
+    }
+    gui::AutoRegisterLastItem("button", "Save Source");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", scratch->source_path.c_str());
+    }
+  } else if (scratch != nullptr) {
+    const bool can_apply_rom =
+        !HasActiveStroke() &&
+        std::all_of(scratch->pixels.begin(), scratch->pixels.end(),
+                    [](uint8_t p) { return p <= 7; });
+    place_inline(ImGui::CalcTextSize(ICON_MD_CHECK " Apply").x + pad_x);
+    {
+      gui::DisabledScope dis(!can_apply_rom);
+      if (ImGui::SmallButton(ICON_MD_CHECK " Apply##StripApplyScratch")) {
+        const auto st = scratch_view_->ApplyAssetToSheet(scratch->id);
+        scratch_action_status_ =
+            st.ok() ? absl::StrFormat("Applied to ROM sheet %02X",
+                                      state_->current_sheet_id)
+                    : std::string(st.message());
+        scratch_action_is_error_ = !st.ok();
+      }
+      gui::AutoRegisterLastItem("button", "Apply to ROM");
+    }
+    gui::DisabledTooltip(
+        can_apply_rom ? "Apply scratch pixels (0-7) to active ROM sheet"
+                      : "Requires indices 0-7 to write to a 3bpp ROM sheet");
+  } else {
+    const bool has_dirty = state_->HasUnsavedChanges();
+    const bool can_save =
+        !HasActiveStroke() && static_cast<bool>(save_callback_);
+    place_inline(ImGui::CalcTextSize(ICON_MD_SAVE " Save").x + pad_x);
+    {
+      gui::DisabledScope dis(!can_save);
+      std::optional<gui::StyleColorGuard> bg;
+      std::optional<gui::StyleColorGuard> fg;
+      if (has_dirty && can_save) {
+        const ImVec4 primary = gui::GetPrimaryVec4();
+        bg.emplace(ImGuiCol_Button, primary);
+        fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+      }
+      if (ImGui::SmallButton(ICON_MD_SAVE " Save##StripSaveRom") &&
+          save_callback_) {
+        const absl::Status st = save_callback_();
+        advanced_tools_status_ =
+            st.ok() ? "Saved graphics changes" : std::string(st.message());
+        advanced_tools_status_is_error_ = !st.ok();
+      }
+      gui::AutoRegisterLastItem("button", "Save graphics");
+    }
+    gui::DisabledTooltip(
+        save_callback_ ? (has_dirty ? "Save graphics changes (Cmd/Ctrl+S)"
+                                    : "Save graphics changes")
+                       : "Save graphics changes via Editor Save (Cmd/Ctrl+S)");
+  }
+
+  // Group 5: Progressive Disclosure Triggers (Donor Drawer, Advanced Tools, + New)
+  {
+    const char* donor_vis = ICON_MD_COLLECTIONS " Donor";
+    place_inline(ImGui::CalcTextSize(donor_vis).x + pad_x);
+    std::optional<gui::StyleColorGuard> bg;
+    std::optional<gui::StyleColorGuard> fg;
+    if (donor_.open) {
+      const ImVec4 primary = gui::GetPrimaryVec4();
+      bg.emplace(ImGuiCol_Button, primary);
+      fg.emplace(ImGuiCol_Text, ContrastTextForFill(primary));
+    }
+    if (ImGui::SmallButton(ICON_MD_COLLECTIONS " Donor##StripDonor")) {
+      donor_.open = !donor_.open;
+      if (donor_.open && donor_.sheet < 0 && !donor_.scratch &&
+          !donor_.use_image) {
+        donor_.sheet = state_->current_sheet_id;
+        donor_.scratch = state_->active_scratch_asset_id;
+      }
+      if (!donor_.open && state_->current_tool == PixelTool::kStamp) {
+        state_->SetTool(PixelTool::kPencil);
+      }
+    }
+    gui::AutoRegisterLastItem("button", "Stamp from sheet");
+    HOVER_HINT("Toggle Donor Transfer & Slicer drawer");
+  }
+
+  {
+    const char* tools_vis = ICON_MD_BUILD " Tools";
+    place_inline(ImGui::CalcTextSize(tools_vis).x + pad_x);
+    if (ImGui::SmallButton(ICON_MD_BUILD " Tools##StripAdvancedTools")) {
+      ImGui::OpenPopup("PixelAdvancedTools");
+    }
+    gui::AutoRegisterLastItem("button", "Advanced tools");
+    HOVER_HINT(
+        "Color-ID swap/reorder, PNG/BIN import-export, pixel diagnostics, "
+        "annotations, and polyhedral panels");
+    DrawAdvancedToolsPopup();
+  }
+
+  {
+    const float new_w = ImGui::CalcTextSize(ICON_MD_ADD " New").x + pad_x;
+    place_inline(new_w);
+    const ImVec4 primary = gui::GetPrimaryVec4();
+    gui::StyleColorGuard new_col(ImGuiCol_Button, primary);
+    gui::StyleColorGuard new_fg(ImGuiCol_Text, ContrastTextForFill(primary));
     if (ImGui::SmallButton(ICON_MD_ADD " New##NewGraphicBtn")) {
       open_new_graphic_modal_ = true;
     }
     gui::AutoRegisterLastItem("button", "New Graphic");
     HOVER_HINT("Create a new 2/3/4bpp graphic or import PNG/BIN");
   }
+
+  if (scratch_action_is_error_ && !scratch_action_status_.empty()) {
+    ImGui::TextColored(gui::GetErrorColor(), "%s",
+                       scratch_action_status_.c_str());
+  }
+}
+
+void PixelEditorPanel::DrawPngBinTransferSection() {
+  const GraphicsScratchAsset* scratch = ActiveScratchAsset();
+  const auto* binding = (scratch != nullptr && scratch_view_ != nullptr)
+                            ? scratch_view_->BindingFor(scratch->id)
+                            : nullptr;
+  if (scratch != nullptr && scratch_view_ != nullptr) {
+    if (binding != nullptr) {
+      gui::DisabledScope dis(HasActiveStroke());
+      DrawReplacePageButton(scratch->id);
+      ImGui::SameLine();
+    }
+    {
+      gui::DisabledScope dis(HasActiveStroke());
+      if (ImGui::SmallButton(ICON_MD_FILE_DOWNLOAD " Export 64-Tile BIN")) {
+        const auto path =
+            util::FileDialogWrapper::ShowSaveFileDialog(scratch->name, "bin");
+        if (!path.empty()) {
+          const auto st = scratch_view_->ExportAssetBin(scratch->id, path);
+          advanced_tools_status_ =
+              st.ok() ? ("Exported " + path) : std::string(st.message());
+          advanced_tools_status_is_error_ = !st.ok();
+        }
+      }
+      HOVER_HINT("Export this 64-tile asset to a planar SNES .bin file");
+    }
+  } else {
+    const auto* store = ActiveSheetStore(*state_);
+    const uint16_t sheet_id = state_->current_sheet_id;
+    const bool has_sheet = store != nullptr && store->HasSheet(sheet_id);
+    auto current_sheet_palette = [&]() -> zelda3::SheetPalette {
+      const auto pal = DisplayPalette();
+      if (pal.size() < 8) {
+        return zelda3::GrayscaleSheetPalette();
+      }
+      zelda3::SheetPalette out{};
+      for (int i = 0; i < 8; ++i) {
+        const ImVec4 rgb = pal[i].rgb();
+        out[i] = {static_cast<uint8_t>(rgb.x), static_cast<uint8_t>(rgb.y),
+                  static_cast<uint8_t>(rgb.z)};
+      }
+      return out;
+    };
+    {
+      gui::DisabledScope dis(!has_sheet || HasActiveStroke());
+      if (ImGui::SmallButton(ICON_MD_FILE_DOWNLOAD " Export PNG...")) {
+        const auto span = store->Sheet(sheet_id);
+        std::vector<uint8_t> pixels(span.begin(), span.end());
+        auto png_or =
+            ExportSheetPixelsPng(sheet_id, pixels, current_sheet_palette());
+        if (!png_or.ok()) {
+          advanced_tools_status_ = std::string(png_or.status().message());
+          advanced_tools_status_is_error_ = true;
+        } else {
+          const auto path = util::FileDialogWrapper::ShowSaveFileDialog(
+              absl::StrFormat("sheet_%02X", sheet_id), "png");
+          if (!path.empty()) {
+            const auto wst = WriteBinaryBytes(path, *png_or);
+            advanced_tools_status_ =
+                wst.ok() ? ("Exported " + path) : std::string(wst.message());
+            advanced_tools_status_is_error_ = !wst.ok();
+          }
+        }
+      }
+      HOVER_HINT("Export active 3bpp ROM sheet as an indexed PNG");
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope dis(!has_sheet || HasActiveStroke());
+      if (ImGui::SmallButton(ICON_MD_FILE_UPLOAD " Import PNG...")) {
+        util::FileDialogOptions opts;
+        opts.filters.push_back({"PNG image", "png"});
+        const auto path = util::FileDialogWrapper::ShowOpenFileDialog(opts);
+        if (!path.empty()) {
+          auto bytes_or = ReadBinaryBytes(path);
+          if (!bytes_or.ok()) {
+            advanced_tools_status_ = std::string(bytes_or.status().message());
+            advanced_tools_status_is_error_ = true;
+          } else {
+            const auto span = store->Sheet(sheet_id);
+            std::vector<uint8_t> pixels(span.begin(), span.end());
+            auto prev_or = PreviewSheetPngImport(sheet_id, pixels, *bytes_or,
+                                                 current_sheet_palette(), 0);
+            if (!prev_or.ok()) {
+              advanced_tools_status_ = std::string(prev_or.status().message());
+              advanced_tools_status_is_error_ = true;
+            } else {
+              const auto apply_st =
+                  ApplySheetPngImport(*prev_or, *state_, undo_manager_);
+              advanced_tools_status_ = apply_st.ok()
+                                           ? DescribeSheetPngImport(*prev_or)
+                                           : std::string(apply_st.message());
+              advanced_tools_status_is_error_ = !apply_st.ok();
+            }
+          }
+        }
+      }
+      HOVER_HINT("Import an indexed/palette-matched PNG into active sheet");
+    }
+  }
+
+  ImGui::Separator();
+  ImGui::TextDisabled("System Clipboard & Image Importer:");
+  DrawClipboardControls();
+  if (toggle_panel_) {
+    if (ImGui::SmallButton(ICON_MD_IMAGE " Open Image Importer Panel")) {
+      if (!panel_visible_ || !panel_visible_("graphics.image_import")) {
+        toggle_panel_("graphics.image_import");
+      }
+    }
+  }
+}
+
+void PixelEditorPanel::DrawPixelDiagnosticsSection() {
+  const GraphicsScratchAsset* scratch = ActiveScratchAsset();
+  const int w = ActiveCanvasWidth();
+  const int h = ActiveCanvasHeight();
+  const int max_colors = ActiveMaxColors();
+  const auto* binding = (scratch != nullptr && scratch_view_ != nullptr)
+                            ? scratch_view_->BindingFor(scratch->id)
+                            : nullptr;
+  const std::optional<zelda3::GfxSheetInventory> empty_inv;
+  const auto& inventory = inventory_getter_ ? inventory_getter_() : empty_inv;
+  const SheetRoleInfo role_info = ResolveActiveSheetRole(
+      *state_, scratch_view_, scratch, inventory, ResolveSheetAssociations());
+
+  if (scratch != nullptr) {
+    ImGui::TextColored(gui::GetPrimaryVec4(), "%s (%dbpp · %dx%d)",
+                       scratch->name.c_str(), scratch->bpp, w, h);
+    if (binding != nullptr) {
+      ImGui::TextDisabled("Asset ID: %s · Page %zu/%zu",
+                          binding->asset_id.c_str(), binding->page_index + 1,
+                          binding->page_count);
+    }
+  } else {
+    const uint16_t sheet_id = state_->current_sheet_id;
+    const bool is_shared_global = sheet_id < 0xDF;
+    ImGui::Text("Sheet $%02X · Role: %s (%dx%d)", sheet_id, role_info.full_name,
+                w, h);
+    ImGui::TextDisabled(is_shared_global ? "Scope: Shared Global ($00–$DE)"
+                                         : "Scope: Isolated OOSG ($DF–$FE)");
+    if (inventory.has_value() && sheet_id < inventory->sheets.size()) {
+      const auto& entry = inventory->sheets[sheet_id];
+      ImGui::TextDisabled("ROM PC: 0x%06X · Free 16x16: %zu/16", entry.pc,
+                          entry.FreeBlocks().size());
+    }
+  }
+
+  // Pixel histogram & empty-tile metrics
+  std::array<int, 16> counts{};
+  int out_of_depth = 0;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const uint8_t px = ReadActivePixel(x, y);
+      if (px < 16) {
+        ++counts[px];
+      }
+      if (px >= max_colors) {
+        ++out_of_depth;
+      }
+    }
+  }
+  int empty_tiles = 0;
+  const int tiles_x = w / 8;
+  const int tiles_y = h / 8;
+  for (int ty = 0; ty < tiles_y; ++ty) {
+    for (int tx = 0; tx < tiles_x; ++tx) {
+      bool any_nz = false;
+      for (int py = 0; py < 8 && !any_nz; ++py) {
+        for (int px = 0; px < 8; ++px) {
+          if (ReadActivePixel(tx * 8 + px, ty * 8 + py) != 0) {
+            any_nz = true;
+            break;
+          }
+        }
+      }
+      if (!any_nz) {
+        ++empty_tiles;
+      }
+    }
+  }
+  const int total_px = std::max(1, w * h);
+  ImGui::Text("Transparent: %d (%.0f%%) · Empty 8x8 tiles: %d/%d", counts[0],
+              counts[0] * 100.0f / total_px, empty_tiles, tiles_x * tiles_y);
+  if (out_of_depth > 0) {
+    ImGui::TextColored(gui::GetWarningColor(),
+                       "Warning: %d pixel(s) exceed %dbpp max index (%d)",
+                       out_of_depth, max_colors <= 4 ? 2 : 3, max_colors - 1);
+  }
+  std::string used_indices;
+  for (int i = 0; i < 16; ++i) {
+    if (counts[i] > 0) {
+      absl::StrAppendFormat(&used_indices, "%X:%d ", i, counts[i]);
+    }
+  }
+  if (!used_indices.empty()) {
+    ImGui::TextWrapped("Index usage: %s", used_indices.c_str());
+  }
+
+  ImGui::Separator();
+  bool details_on =
+      show_pixel_tooltip_ && (!state_ || state_->show_pixel_info_tooltip);
+  if (ImGui::Checkbox(tr("Hover Details (coordinate & swatch tooltip)"),
+                      &details_on)) {
+    show_pixel_tooltip_ = details_on;
+    if (state_) {
+      state_->show_pixel_info_tooltip = details_on;
+    }
+  }
+  gui::AutoRegisterLastItem("button", "Hover Details");
+  ImGui::Checkbox(tr("Auto-remap out-of-depth colors"),
+                  &auto_remap_out_of_depth_);
+  if (ImGui::TreeNode(tr("Sheet overview minimap"))) {
+    DrawMiniMap();
+    ImGui::TreePop();
+  }
+}
+
+void PixelEditorPanel::DrawAdvancedToolsPopup() {
+  ImGui::SetNextWindowSizeConstraints(
+      ImVec2(gui::ScaledPx(320.0f), 0.0f),
+      ImVec2(gui::ScaledPx(440.0f), ImGui::GetIO().DisplaySize.y * 0.80f));
+  if (!ImGui::BeginPopup("PixelAdvancedTools")) {
+    return;
+  }
+  ImGui::TextColored(gui::GetPrimaryVec4(),
+                     ICON_MD_BUILD " Secondary & Advanced Tools");
+  if (!advanced_tools_status_.empty()) {
+    ImGui::TextColored(advanced_tools_status_is_error_ ? gui::GetErrorColor()
+                                                       : gui::GetSuccessColor(),
+                       "%s", advanced_tools_status_.c_str());
+  }
+  ImGui::Separator();
+
+  if (ImGui::CollapsingHeader(tr("Color-ID Permutation & Swap"))) {
+    DrawIndexSwapBody();
+    if (state_->SourceTarget()) {
+      ImGui::Separator();
+      ImGui::TextDisabled(
+          "Source palette reorder is also available beside the palette "
+          "swatches "
+          "below.");
+    }
+  }
+
+  if (ImGui::CollapsingHeader(tr("PNG & BIN Import / Export"))) {
+    DrawPngBinTransferSection();
+  }
+
+  if (ImGui::CollapsingHeader(tr("Pixel Diagnostics"))) {
+    DrawPixelDiagnosticsSection();
+  }
+
+  if (ImGui::CollapsingHeader(tr("Polyhedral, Annotations & Panels"))) {
+    if (!IsEditingScratch()) {
+      SyncAnnotationTarget();
+      const bool was_active = annotation_tool_.active();
+      annotation_tool_.DrawControls(/*interactive=*/!HasActiveStroke(),
+                                    /*include_toggles=*/true);
+      if (!was_active && annotation_tool_.active()) {
+        FinishGesture();
+      }
+      ImGui::Separator();
+    }
+    if (panel_visible_ && toggle_panel_) {
+      bool poly_open = panel_visible_("graphics.polyhedral");
+      if (ImGui::Checkbox(ICON_MD_VIEW_IN_AR " Polyhedral 3D Editor",
+                          &poly_open)) {
+        toggle_panel_("graphics.polyhedral");
+      }
+      HOVER_HINT("Open/close 3D crystal & Triforce polyhedral geometry editor");
+      ImGui::Separator();
+      ImGui::TextDisabled("%s", tr("Workbench Panels"));
+      struct PanelEntry {
+        const char* id;
+        const char* label;
+      };
+      const PanelEntry panels[] = {
+          {"graphics.sheet_browser_v2", "Sheet Browser"},
+          {"graphics.usage_preview", "Live / Assembled Preview"},
+          {"graphics.scratch", "Scratch Library"},
+          {"graphics.palette_controls", "Palette Rail"},
+          {"graphics.link_sprite_editor", "Link & Mask Sprites"},
+          {"graphics.gfx_group_editor", "Graphics Groups"},
+          {"graphics.image_import", "Image Import"},
+          {"graphics.trade_chains", "Trade Chains"},
+      };
+      for (const auto& entry : panels) {
+        bool open = panel_visible_(entry.id);
+        if (ImGui::Checkbox(entry.label, &open)) {
+          toggle_panel_(entry.id);
+        }
+      }
+    }
+  }
+  ImGui::EndPopup();
 }
 
 void PixelEditorPanel::DrawInspectorPopupContent() {
@@ -712,6 +2282,9 @@ void PixelEditorPanel::DrawInspectorPopupContent() {
     ImGui::Separator();
   }
 
+  if (ImGui::CollapsingHeader(tr("Pixel Diagnostics"))) {
+    DrawPixelDiagnosticsSection();
+  }
   DrawIndexSwapControls();
   if (panel_visible_ && toggle_panel_) {
     ImGui::Separator();
@@ -729,6 +2302,7 @@ void PixelEditorPanel::DrawInspectorPopupContent() {
         {"graphics.gfx_group_editor", "Graphics Groups"},
         {"graphics.image_import", "Image Import"},
         {"graphics.trade_chains", "Trade Chains"},
+        {"graphics.polyhedral", "Polyhedral 3D Editor"},
     };
     for (const auto& entry : panels) {
       bool open = panel_visible_(entry.id);
@@ -1960,6 +3534,11 @@ void PixelEditorPanel::DrawViewControls() {
   ImGui::Checkbox(tr("Cursor crosshair"), &state_->show_cursor_crosshair);
   ImGui::Checkbox(tr("Brush preview"), &state_->show_brush_preview);
   ImGui::Checkbox(tr("Transparency grid"), &state_->show_transparency_grid);
+  if (ImGui::Checkbox(tr("Fit to pane"), &fit_to_pane_)) {
+    if (fit_to_pane_) {
+      fit_canvas_requested_ = true;
+    }
+  }
   bool tooltip_enabled = show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
   if (ImGui::Checkbox(tr("Pixel info tooltip"), &tooltip_enabled)) {
     show_pixel_tooltip_ = tooltip_enabled;
@@ -1973,10 +3552,15 @@ void PixelEditorPanel::DrawViewControls() {
 }
 
 void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
+  const ImVec2 scroll(ImGui::GetScrollX(), ImGui::GetScrollY());
+  const ImVec2 entry_screen = ImGui::GetCursorScreenPos();
+  const ImVec2 raw_avail = ImGui::GetContentRegionAvail();
+  const ImVec2 available(std::max(1.0f, raw_avail.x - scroll.x),
+                         std::max(1.0f, raw_avail.y - scroll.y));
+
   if (!rendering_popout_key_.empty()) {
     auto& pview = popout_view_states_[rendering_popout_key_];
     if (pview.fit_requested) {
-      const ImVec2 available = ImGui::GetContentRegionAvail();
       pview.zoom =
           std::clamp(std::floor(std::min(available.x / sheet.width(),
                                          available.y / sheet.height())),
@@ -1987,7 +3571,6 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     // Fit once after the sheet tabs establish the actual canvas space, or keep
     // refitting while Fit pane is enabled. Ordinary resizes without the toggle
     // leave the artist's zoom alone.
-    const ImVec2 available = ImGui::GetContentRegionAvail();
     state_->SetZoom(std::floor(
         std::min(available.x / sheet.width(), available.y / sheet.height())));
     fit_canvas_requested_ = false;
@@ -1998,8 +3581,29 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
   const float canvas_width = sheet.width() * zoom;
   const float canvas_height = sheet.height() * zoom;
 
+  // Center small sheets cleanly in the viewport; preserve zero origin margin
+  // when scrollable.
+  const float pad_x =
+      std::max(0.0f, std::floor((available.x - canvas_width) * 0.5f));
+  const float pad_y =
+      std::max(0.0f, std::floor((available.y - canvas_height) * 0.5f));
+  if (pad_x > 0.0f || pad_y > 0.0f) {
+    const ImVec2 cursor = ImGui::GetCursorPos();
+    ImGui::SetCursorPos(ImVec2(cursor.x + pad_x, cursor.y + pad_y));
+  }
+
   // Draw canvas background
   ActiveCanvas().DrawBackground(ImVec2(canvas_width, canvas_height));
+  if (rendering_popout_key_.empty()) {
+    last_canvas_inner_min_ =
+        ImVec2(entry_screen.x + scroll.x, entry_screen.y + scroll.y);
+    last_canvas_inner_size_ = available;
+    last_canvas_origin_ = ActiveCanvas().zero_point();
+    last_rendered_zoom_ = zoom;
+    last_rendered_sheet_ = state_->current_sheet_id;
+    last_rendered_scratch_id_ = state_->active_scratch_asset_id;
+    last_canvas_geometry_valid_ = true;
+  }
   cursor_in_canvas_ = false;
   if (ImGui::IsItemHovered() &&
       (IsEditingScratch() || !annotation_tool_.active())) {
@@ -2133,14 +3737,15 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     HandleCanvasInput();
   }
 
-  // Alt+wheel or Hand tool wheel zooms without leaving the canvas.
-  if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f &&
-      (ImGui::GetIO().KeyAlt || state_->current_tool == PixelTool::kHand)) {
-    const float delta = ImGui::GetIO().MouseWheel > 0 ? 1.0f : -1.0f;
-    SetActiveZoom(ActiveZoom() + delta);
-    if (rendering_popout_key_.empty()) {
-      fit_to_pane_ = false;
-    }
+  // Smooth cursor-anchored mouse-wheel zoom (Alt/Ctrl/Cmd + wheel, or wheel in
+  // Hand tool) without leaving the canvas.
+  const auto& wheel_io = ImGui::GetIO();
+  if (ImGui::IsWindowHovered() && wheel_io.MouseWheel != 0.0f &&
+      (wheel_io.KeyAlt || wheel_io.KeyCtrl || wheel_io.KeySuper ||
+       state_->current_tool == PixelTool::kHand)) {
+    const float factor = std::pow(1.18f, wheel_io.MouseWheel);
+    const float target_zoom = std::clamp(ActiveZoom() * factor, 1.0f, 16.0f);
+    ApplyCenteredZoom(target_zoom, wheel_io.MousePos, true);
   }
   DrawCanvasContextMenu();
 
@@ -3120,49 +4725,7 @@ void PixelEditorPanel::DrawMiniMap() {
 
 void PixelEditorPanel::DrawStatusBar() {
   ImGui::Separator();
-  gui::StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
-                                   ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
-  const float button_size = ImGui::GetFrameHeight();
-  if (gui::CenteredIconButton(ICON_MD_ZOOM_OUT, button_size)) {
-    state_->ZoomOut();
-  }
-  gui::AutoRegisterLastItem("button", "Zoom out");
-  HOVER_HINT("Zoom out (-)");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(ImGui::CalcTextSize("16x").x + button_size + 8);
-  if (ImGui::BeginCombo("##PixelZoom",
-                        absl::StrFormat("%.0fx", state_->zoom_level).c_str())) {
-    for (int zoom = 1; zoom <= 16; ++zoom) {
-      if (ImGui::Selectable(absl::StrFormat("%dx", zoom).c_str(),
-                            state_->zoom_level == zoom)) {
-        state_->SetZoom(zoom);
-      }
-    }
-    ImGui::EndCombo();
-  }
-  ImGui::SameLine();
-  if (gui::CenteredIconButton(ICON_MD_ZOOM_IN, button_size)) {
-    state_->ZoomIn();
-  }
-  gui::AutoRegisterLastItem("button", "Zoom in");
-  HOVER_HINT("Zoom in (+)");
-  ImGui::SameLine();
-  if (ImGui::Button(tr("Fit"))) {
-    fit_canvas_requested_ = true;
-    fit_to_pane_ = false;
-  }
-  gui::AutoRegisterLastItem("button", "Fit sheet");
-  HOVER_HINT("Fit this sheet at an integer zoom and reset panning");
-  ImGui::SameLine();
-  if (ImGui::Checkbox(tr("Fit pane"), &fit_to_pane_)) {
-    if (fit_to_pane_)
-      fit_canvas_requested_ = true;
-  }
-  gui::AutoRegisterLastItem("checkbox", "Fit to pane");
-  HOVER_HINT("Keep an integer fit when the canvas area changes");
-  ImGui::SameLine(0.0f, 10.0f);
-  ImGui::TextDisabled("|");
-  ImGui::SameLine(0.0f, 8.0f);
+  const float status_h = ImGui::GetFrameHeight();
 
   std::string status;
   if (const auto* scratch = ActiveScratchAsset()) {
@@ -3218,7 +4781,7 @@ void PixelEditorPanel::DrawStatusBar() {
     status += " | " + history_error_;
   // Long cursor/source metadata must not push view controls off a small panel.
   ImGui::BeginChild(
-      "##PixelStatus", ImVec2(0, button_size), ImGuiChildFlags_None,
+      "##PixelStatus", ImVec2(0, status_h), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(status.c_str());
@@ -3863,7 +5426,7 @@ void PixelEditorPanel::TransformNudge(int dx, int dy) {
     EndSelection();
 }
 
-void PixelEditorPanel::HandleCanvasShortcuts() {
+void PixelEditorPanel::HandleCanvasShortcuts(bool skip_zoom_step_hotkeys) {
   if (!gui::EditorKeyGuard::CanProcessShortcuts())
     return;
   if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
@@ -3872,9 +5435,27 @@ void PixelEditorPanel::HandleCanvasShortcuts() {
   if (io.KeyCtrl || io.KeySuper || io.KeyAlt)
     return;
 
-  // Number keys 0-9 pick palette indices directly (respecting depth & guardrails).
+  // '+'/'-'/'0' zoom & fit hotkeys (skip +/- when GraphicsEditor shortcuts
+  // already stepped zoom this frame so we don't double-zoom).
+  if (!skip_zoom_step_hotkeys) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Equal) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) {
+      StepZoom(+1);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Minus) ||
+               ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) {
+      StepZoom(-1);
+    }
+  }
+  if (!io.KeyShift && (ImGui::IsKeyPressed(ImGuiKey_0) ||
+                       ImGui::IsKeyPressed(ImGuiKey_Keypad0))) {
+    RequestActiveFit();
+  }
+
+  // Number keys 1-9 pick palette indices directly (respecting depth & guardrails;
+  // 0 resets view zoom via '0' and index 0 remains reachable via E, ',', or
+  // clicking swatch 0).
   const int max_colors = ActiveMaxColors();
-  for (int digit = 0; digit <= 9 && digit < max_colors; ++digit) {
+  for (int digit = 1; digit <= 9 && digit < max_colors; ++digit) {
     const ImGuiKey key = static_cast<ImGuiKey>(ImGuiKey_0 + digit);
     if (ImGui::IsKeyPressed(key) && IsColorAllowed(digit)) {
       state_->current_color_index = static_cast<uint8_t>(digit);
@@ -3944,7 +5525,11 @@ void PixelEditorPanel::ShowStrokeChanges(bool changed) {
     return;
   }
   RefreshArenaSheet(*state_, stroke_->sheet());
-  state_->MarkSheetModified(stroke_->sheet());
+  if (live_preview_enabled_) {
+    state_->MarkSheetModified(stroke_->sheet());
+  } else {
+    state_->modified_sheets.insert(stroke_->sheet());
+  }
 }
 
 void PixelEditorPanel::EndStroke() {
@@ -3962,7 +5547,11 @@ void PixelEditorPanel::EndStroke() {
   if (diff.empty()) {
     return;
   }
-  state_->MarkSheetModified(sheet);
+  if (live_preview_enabled_) {
+    state_->MarkSheetModified(sheet);
+  } else {
+    state_->modified_sheets.insert(sheet);
+  }
   if (undo_manager_ != nullptr) {
     const std::string description =
         pending_stroke_description_.empty()

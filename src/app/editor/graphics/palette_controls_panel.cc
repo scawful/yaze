@@ -7,11 +7,14 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/palette_controls_panel_internal.h"
+#include "app/editor/palette/palette_utility.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "core/palette_catalog.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "zelda3/game_data.h"
@@ -83,6 +86,13 @@ const GraphicsPaletteSelection* Selected(const GraphicsEditorState& state,
 void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
                                         GraphicsPaletteSelectorLayout layout,
                                         GraphicsPaletteSelectorScope scope) {
+  DrawGraphicsPreviewPaletteSelector(state, layout, scope, nullptr);
+}
+
+void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
+                                        GraphicsPaletteSelectorLayout layout,
+                                        GraphicsPaletteSelectorScope scope,
+                                        const core::PaletteCatalog* catalog) {
   const bool inline_controls = layout == GraphicsPaletteSelectorLayout::kInline;
   const float font = ImGui::GetFontSize();
   const float right =
@@ -93,7 +103,9 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
             right) {
       ImGui::SameLine();
     }
-    ImGui::SetNextItemWidth(inline_controls ? width : -1);
+    const float clamped =
+        std::min(width, std::max(48.0f, ImGui::GetContentRegionAvail().x));
+    ImGui::SetNextItemWidth(inline_controls ? clamped : -1);
   };
   const auto* selected = Selected(state, scope);
   const std::string selected_group = selected ? selected->group : "";
@@ -107,7 +119,9 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
     ImGui::TextUnformatted(tr("Preview palette"));
   {
     gui::DisabledScope disabled_preview(!CanPreview(state));
-    ImGui::SetNextItemWidth(inline_controls ? 11 * font : -1);
+    const float combo_w =
+        std::min(11 * font, std::max(48.0f, ImGui::GetContentRegionAvail().x));
+    ImGui::SetNextItemWidth(inline_controls ? combo_w : -1);
     const bool open = ImGui::BeginCombo("##PreviewPalette", label);
     gui::AutoRegisterLastItem("combo", "Preview palette");
     if (open) {
@@ -122,7 +136,9 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
         if (!palettes || palettes->empty())
           continue;
         if (ImGui::Selectable(tr(group.label), selected_group == group.name)) {
-          Choose(state, GraphicsPaletteSelection{group.name}, scope);
+          GraphicsPaletteSelection next_choice;
+          next_choice.group = group.name;
+          Choose(state, next_choice, scope);
         }
         gui::AutoRegisterLastItem(
             "selectable", absl::StrFormat("Preview group %s", group.name));
@@ -141,6 +157,17 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
                        tr("Preview unavailable; choose another palette."));
     return;
   }
+
+  const std::string pal_label =
+      choice.group.empty() ? custom_label
+                           : core::PaletteCatalog::ResolvePaletteLabel(
+                                 catalog, choice.group, choice.palette);
+  const std::string row_name =
+      choice.group.empty()
+          ? absl::StrFormat("Row %d", choice.row + 1)
+          : core::PaletteCatalog::ResolveSubpaletteLabel(
+                catalog, choice.group, choice.palette, choice.row);
+
   if (resolved->palette_count > 1) {
     int index = choice.palette;
     next_control(6 * font);
@@ -160,9 +187,43 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "input:preview_palette_index", "input",
         ImGui::GetID("##PreviewPaletteIndex"), "", metadata);
-    HOVER_HINT(
-        "Palette index in the selected group; changes only this preview");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          tr("$%02X %s\nPalette index in %s; changes only this preview"),
+          choice.palette, pal_label.c_str(), GroupLabel(choice.group));
+    }
+
+    if (!inline_controls && !choice.group.empty()) {
+      const auto* grp = state.game_data->palette_groups.get_group(choice.group);
+      const std::string combo_preview =
+          absl::StrFormat("$%02X  %s", choice.palette, pal_label);
+      ImGui::SetNextItemWidth(-1);
+      if (ImGui::BeginCombo("##PreviewPaletteNamed", combo_preview.c_str())) {
+        for (int p = 0; grp && p < static_cast<int>(grp->size()); ++p) {
+          gui::IdScope p_scope(p);
+          const bool p_sel = (p == choice.palette);
+          palette_utility::DrawCompactSwatchStrip(grp->palette_ref(p), 5,
+                                                  ImVec2(10, 10));
+          ImGui::SameLine();
+          const std::string p_name = core::PaletteCatalog::FormatPaletteLabel(
+              catalog, choice.group, p);
+          if (ImGui::Selectable(p_name.c_str(), p_sel)) {
+            choice.palette = p;
+            choice.row = 0;
+            Choose(state, choice, scope);
+          }
+          if (p_sel) {
+            ImGui::SetItemDefaultFocus();
+          }
+        }
+        ImGui::EndCombo();
+      }
+    }
+  } else if (!inline_controls && !choice.group.empty()) {
+    gui::StyleColorGuard text_guard(ImGuiCol_Text, gui::GetPrimaryVec4());
+    ImGui::TextWrapped("$%02X %s", choice.palette, pal_label.c_str());
   }
+
   if (resolved->row_count > 1) {
     const auto row_label = absl::StrFormat("%s %d/%d", tr("Row"),
                                            choice.row + 1, resolved->row_count);
@@ -178,6 +239,9 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(row_label.c_str());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", row_name.c_str());
+    }
     ImGui::SameLine();
     bool next = false;
     {
@@ -190,6 +254,10 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
       Choose(state, choice, scope);
     }
     ImGui::EndGroup();
+    if (!inline_controls) {
+      gui::StyleColorGuard text_guard(ImGuiCol_Text, gui::GetPrimaryVec4());
+      ImGui::TextWrapped("%s", row_name.c_str());
+    }
   }
   // 3bpp sheets on 16-color CGRAM rows: LOW (0-7) vs HIGH (8-15).
   const auto row_layout =
@@ -209,20 +277,21 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
   }
 }
 
-void PaletteControlsPanel::Draw(bool* p_open) {
+void PaletteControlsPanel::Draw(bool* /*p_open*/) {
   Update().IgnoreError();
 }
 
 absl::Status PaletteControlsPanel::Update() {
   if (!CanPreview(*state_)) {
-    ImGui::TextDisabled(tr("Load this ROM's graphics to preview palettes"));
+    ImGui::TextWrapped("%s",
+                       tr("Load this ROM's graphics to preview palettes"));
     return absl::OkStatus();
   }
   if (state_->SourceTarget()) {
     ImGui::TextWrapped("%s", tr("The source editor controls these colors."));
     const auto* target = state_->SourceTarget();
     if (!target->palette_address_limitation.empty()) {
-      ImGui::TextDisabled("%s", target->palette_address_limitation.c_str());
+      ImGui::TextWrapped("%s", target->palette_address_limitation.c_str());
     }
     if (target->writable_palette) {
       ImGui::TextWrapped(
@@ -251,6 +320,7 @@ absl::Status PaletteControlsPanel::Update() {
                   ? 1
                   : 0;
   const char* scopes[] = {"This sheet", "Selected", "All sheets"};
+  ImGui::SetNextItemWidth(-1.0f);
   if (ImGui::Combo("##PaletteScope", &scope, scopes, IM_ARRAYSIZE(scopes))) {
     rail_scope_ = scope == 2   ? GraphicsPaletteSelectorScope::kAllSheets
                   : scope == 1 ? GraphicsPaletteSelectorScope::kSelectedSheets
@@ -273,16 +343,24 @@ void PaletteControlsPanel::DrawPresets() {
                                       {"sprites_aux1", "Sprites"},
                                       {"armors", "Link"},
                                       {"hud", "HUD"}};
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
   for (size_t i = 0; i < std::size(presets); ++i) {
-    if (i != 0 && i != 3)
-      ImGui::SameLine();
     const auto& preset = presets[i];
+    const float btn_w = ImGui::CalcTextSize(tr(preset.label)).x + pad_x;
+    if (i != 0 && ImGui::GetItemRectMax().x + spacing + btn_w <= right) {
+      ImGui::SameLine();
+    }
     const auto* group =
         state_->game_data->palette_groups.get_group(preset.name);
     {
       gui::DisabledScope disabled_preset(!group || group->empty());
       if (ImGui::Button(tr(preset.label))) {
-        Choose(*state_, GraphicsPaletteSelection{preset.name}, rail_scope_);
+        GraphicsPaletteSelection preset_choice;
+        preset_choice.group = preset.name;
+        Choose(*state_, preset_choice, rail_scope_);
       }
       gui::AutoRegisterLastItem("button",
                                 absl::StrFormat("%s preview", preset.label));
@@ -292,8 +370,9 @@ void PaletteControlsPanel::DrawPresets() {
 }
 
 void PaletteControlsPanel::DrawPaletteGroupSelector() {
-  DrawGraphicsPreviewPaletteSelector(
-      *state_, GraphicsPaletteSelectorLayout::kStacked, rail_scope_);
+  DrawGraphicsPreviewPaletteSelector(*state_,
+                                     GraphicsPaletteSelectorLayout::kStacked,
+                                     rail_scope_, EffectiveCatalog());
 }
 
 void PaletteControlsPanel::DrawPaletteDisplay() {
@@ -331,7 +410,8 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
     }
   } else {
     const auto* grp = state_->game_data->palette_groups.get_group(choice.group);
-    if (!grp || choice.palette < 0 || choice.palette >= grp->size()) {
+    if (!grp || choice.palette < 0 ||
+        choice.palette >= static_cast<int>(grp->size())) {
       return;
     }
     palette_ptr = &grp->palette_ref(choice.palette);
@@ -339,50 +419,81 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
   const auto& palette = *palette_ptr;
   const auto layout =
       internal::GetPaletteRowLayout(layout_group, palette.size());
-  ImGui::TextDisabled(tr("Preview only; source colors are unchanged"));
+  const auto* catalog = EffectiveCatalog();
   if (layout.colors_per_row >= 15) {
-    ImGui::TextDisabled(tr("Half: %s (3bpp index 0 stays transparent)"),
-                        choice.half_offset == 8 ? "HIGH" : "LOW");
+    ImGui::TextWrapped(tr("Half: %s (3bpp index 0 stays transparent)"),
+                       choice.half_offset == 8 ? "HIGH" : "LOW");
   }
   const int display_wrap_cols =
       layout.colors_per_row >= 15 ? 8 : layout.colors_per_row;
-  for (size_t i = 0; i < palette.size(); ++i) {
-    if (i % display_wrap_cols != 0)
-      ImGui::SameLine();
-    gui::IdScope color_scope(static_cast<int>(i));
-    if (ImGui::ColorButton("##PaletteColor",
-                           gui::ConvertSnesColorToImVec4(palette[i]),
-                           ImGuiColorEditFlags_NoTooltip, ImVec2(18, 18))) {
-      choice.row = static_cast<int>(i) / layout.colors_per_row;
-      if (layout.colors_per_row >= 15) {
-        const int slot = static_cast<int>(i) % layout.colors_per_row;
-        choice.half_offset = slot >= 8 ? 8 : 0;
-      }
-      Choose(*state_, choice, rail_scope_);
+  const int total_rows =
+      internal::GetPaletteRowCount(palette.size(), layout.colors_per_row);
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float swatch_side = 18.0f;
+  for (int row = 0; row < total_rows; ++row) {
+    gui::IdScope row_scope(row);
+    const std::string row_label =
+        choice.group.empty() ? absl::StrFormat("Row %d", row + 1)
+                             : core::PaletteCatalog::ResolveSubpaletteLabel(
+                                   catalog, choice.group, choice.palette, row);
+    const bool active_row = (row == choice.row);
+    {
+      gui::StyleColorGuard row_text_guard(
+          ImGuiCol_Text, active_row
+                             ? gui::GetPrimaryVec4()
+                             : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+      ImGui::TextWrapped("R%d: %s", row + 1, row_label.c_str());
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("Row %d, slot %d: $%04X. Click to preview this row."),
-          static_cast<int>(i) / layout.colors_per_row + 1,
-          static_cast<int>(i) % layout.colors_per_row, palette[i].snes());
+    const size_t row_start =
+        static_cast<size_t>(row) * static_cast<size_t>(layout.colors_per_row);
+    const size_t row_end = std::min(
+        palette.size(), row_start + static_cast<size_t>(layout.colors_per_row));
+    for (size_t i = row_start; i < row_end; ++i) {
+      const size_t local_idx = i - row_start;
+      if (local_idx % display_wrap_cols != 0 &&
+          ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+                  swatch_side <=
+              row_right) {
+        ImGui::SameLine();
+      }
+      gui::IdScope color_scope(static_cast<int>(i));
+      if (ImGui::ColorButton("##PaletteColor",
+                             gui::ConvertSnesColorToImVec4(palette[i]),
+                             ImGuiColorEditFlags_NoTooltip,
+                             ImVec2(swatch_side, swatch_side))) {
+        choice.row = row;
+        if (layout.colors_per_row >= 15) {
+          const int slot = static_cast<int>(local_idx);
+          choice.half_offset = slot >= 8 ? 8 : 0;
+        }
+        Choose(*state_, choice, rail_scope_);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(tr("Row %d (%s), slot %zu: $%04X"), row + 1,
+                          row_label.c_str(), local_idx, palette[i].snes());
+      }
     }
   }
+  ImGui::TextWrapped("%s", tr("Preview only; source colors are unchanged."));
 }
 
 void PaletteControlsPanel::DrawApplyButtons() {
-  if (ImGui::Button(tr("Restore loaded colors")))
+  if (ImGui::Button(tr("Restore loaded colors"), ImVec2(-1, 0)))
     Choose(*state_, std::nullopt, rail_scope_);
   gui::AutoRegisterLastItem("button", "Restore loaded colors");
   const auto* selected = state_->PreviewPalette(state_->current_sheet_id);
   if (!selected)
     return;
   const auto choice = *selected;
-  if (!state_->selected_sheets.empty() &&
-      ImGui::Button(tr("Preview on selected sheets"))) {
-    Choose(*state_, choice, GraphicsPaletteSelectorScope::kSelectedSheets);
-  }
-  if (ImGui::Button(tr("Preview on all sheets"))) {
-    Choose(*state_, choice, GraphicsPaletteSelectorScope::kAllSheets);
+  if (ImGui::CollapsingHeader(tr("Batch Preview"))) {
+    if (!state_->selected_sheets.empty() &&
+        ImGui::Button(tr("Preview on selected sheets"), ImVec2(-1, 0))) {
+      Choose(*state_, choice, GraphicsPaletteSelectorScope::kSelectedSheets);
+    }
+    if (ImGui::Button(tr("Preview on all sheets"), ImVec2(-1, 0))) {
+      Choose(*state_, choice, GraphicsPaletteSelectorScope::kAllSheets);
+    }
   }
 }
 

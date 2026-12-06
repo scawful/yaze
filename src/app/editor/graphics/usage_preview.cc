@@ -171,6 +171,120 @@ std::vector<int> RoomsUsingSheet(
   return rooms;
 }
 
+std::vector<SheetRoomUsage> FindRoomsUsingSheetInInventory(
+    const zelda3::GfxSheetInventory& inventory, uint16_t sheet_id) {
+  std::vector<SheetRoomUsage> out;
+  if (sheet_id >= inventory.sheets.size()) {
+    return out;
+  }
+  const auto& use = inventory.sheets[sheet_id].usage;
+  bool in_default_main =
+      std::find(use.main_blocksets.begin(), use.main_blocksets.end(), 0) !=
+      use.main_blocksets.end();
+  if (!in_default_main && !inventory.main_blocksets.empty()) {
+    const auto& main0 = inventory.main_blocksets[0];
+    in_default_main =
+        std::find(main0.begin(), main0.end(), sheet_id) != main0.end();
+  }
+
+  for (const auto& [room_id, info] : inventory.rooms) {
+    bool in_roomset =
+        std::find(use.room_blocksets.begin(), use.room_blocksets.end(),
+                  static_cast<int>(info.blockset)) != use.room_blocksets.end();
+    if (!in_roomset && info.blockset < inventory.room_blocksets.size()) {
+      const auto& rbs = inventory.room_blocksets[info.blockset];
+      in_roomset = std::find(rbs.begin(), rbs.end(), sheet_id) != rbs.end();
+    }
+
+    bool in_sprite = std::find(use.rooms_sprite.begin(), use.rooms_sprite.end(),
+                               room_id) != use.rooms_sprite.end();
+    if (!in_sprite && sheet_id >= zelda3::kSpriteSheetBase &&
+        sheet_id < zelda3::kSpriteSheetBase + zelda3::kSpriteSheetValueCount) {
+      const uint8_t target_val =
+          static_cast<uint8_t>(sheet_id - zelda3::kSpriteSheetBase);
+      const size_t ss_idx =
+          static_cast<size_t>(info.spriteset) + zelda3::kDungeonSpritesetBase;
+      if (ss_idx < inventory.spritesets.size()) {
+        const auto& ss = inventory.spritesets[ss_idx];
+        in_sprite = std::find(ss.begin(), ss.end(), target_val) != ss.end();
+      }
+    }
+
+    bool in_main = false;
+    if (in_default_main && !inventory.main_blocksets.empty()) {
+      const auto& main0 = inventory.main_blocksets[0];
+      for (int slot = 0; slot < 8; ++slot) {
+        uint8_t eff = main0[slot];
+        if (slot >= 3 && slot <= 6 &&
+            info.blockset < inventory.room_blocksets.size()) {
+          const uint8_t override_sheet =
+              inventory.room_blocksets[info.blockset][slot - 3];
+          if (override_sheet != 0) {
+            eff = override_sheet;
+          }
+        }
+        if (eff == sheet_id) {
+          in_main = true;
+          break;
+        }
+      }
+    }
+    if (in_roomset || in_sprite || in_main) {
+      out.push_back({
+          .room_id = room_id,
+          .blockset = info.blockset,
+          .spriteset = info.spriteset,
+          .in_bg_roomset = in_roomset,
+          .in_spriteset = in_sprite,
+          .in_bg_main_default = in_main,
+      });
+    }
+  }
+  return out;
+}
+
+std::vector<SheetAreaUsage> FindOverworldAreasUsingSheetInInventory(
+    const zelda3::GfxSheetInventory& inventory, uint16_t sheet_id) {
+  std::vector<SheetAreaUsage> out;
+  if (sheet_id >= inventory.sheets.size()) {
+    return out;
+  }
+  const auto& use = inventory.sheets[sheet_id].usage;
+  std::set<int> area_ids;
+  area_ids.insert(use.ow_areas_static.begin(), use.ow_areas_static.end());
+  area_ids.insert(use.ow_areas_sprite.begin(), use.ow_areas_sprite.end());
+  for (const auto& [area_id, ow] : inventory.overworld_areas) {
+    if (std::find(ow.static_graphics.begin(), ow.static_graphics.end(),
+                  sheet_id) != ow.static_graphics.end()) {
+      area_ids.insert(area_id);
+    }
+  }
+
+  for (int area_id : area_ids) {
+    SheetAreaUsage usage;
+    usage.area_id = area_id;
+    usage.world = area_id < 0x40 ? 0 : (area_id < 0x80 ? 1 : 2);
+    const auto it = inventory.overworld_areas.find(area_id);
+    if (it != inventory.overworld_areas.end()) {
+      usage.world = it->second.world;
+      for (int slot = 0; slot < 16; ++slot) {
+        if (it->second.static_graphics[slot] == sheet_id) {
+          usage.slot = slot;
+          usage.is_sprite = (slot >= 8);
+          break;
+        }
+      }
+    }
+    if (usage.slot < 0) {
+      usage.is_sprite =
+          std::find(use.ow_areas_sprite.begin(), use.ow_areas_sprite.end(),
+                    area_id) != use.ow_areas_sprite.end();
+    }
+    out.push_back(usage);
+  }
+  return out;
+}
+
 std::string RoomContextLabel(const LiveRoomContext* live) {
   if (!live)
     return "ROM · Default entrance";

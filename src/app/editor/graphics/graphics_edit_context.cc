@@ -12,11 +12,15 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gfx/types/sheet_role_palette_table.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/object_parser.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
 
@@ -450,6 +454,248 @@ absl::StatusOr<GraphicsEditContext> MakeDungeonDoorGraphicsEditContext(
   if (!status.ok()) {
     return status;
   }
+  return context;
+}
+
+namespace {
+
+const char* OverworldSlotRoleLabel(int slot) {
+  switch (gfx::RoleForBlocksetSlot(slot)) {
+    case gfx::SheetRole::kOverworldMain:
+      return "Main";
+    case gfx::SheetRole::kOverworldGfx:
+      return "Ground";
+    case gfx::SheetRole::kOverworldAreaAux1:
+      return "Aux 1";
+    case gfx::SheetRole::kOverworldAreaAux2:
+      return "Aux 2";
+    case gfx::SheetRole::kOverworldAnimated:
+      return "Animated";
+    default:
+      return "Static";
+  }
+}
+
+const char* DungeonSlotRoleLabel(int slot) {
+  if (slot < 3) {
+    return "Main";
+  }
+  if (slot < 7) {
+    return "Room";
+  }
+  if (slot == 7) {
+    return "Main/anim";
+  }
+  if (slot < 12) {
+    return "Fixed sprite";
+  }
+  return "Spriteset";
+}
+
+bool ValidateEditable3bppSheet(const zelda3::GameData* owner,
+                               uint16_t sheet_id) {
+  return owner != nullptr && sheet_id != 0xFF &&
+         sheet_id < zelda3::kNumGfxSheets &&
+         zelda3::GetGfxSheetStorageKind(sheet_id) !=
+             zelda3::GfxSheetStorageKind::kCompressed2bpp &&
+         owner->sheet_store.HasSheet(sheet_id);
+}
+
+}  // namespace
+
+absl::StatusOr<GraphicsEditContext> MakeOverworldSlotGraphicsEditContext(
+    const zelda3::OverworldMap& map, int slot, const zelda3::GameData* owner,
+    std::optional<int> palette_row_override) {
+  if (owner == nullptr || (map.game_data() && map.game_data() != owner)) {
+    return absl::FailedPreconditionError("Overworld graphics session mismatch");
+  }
+  if (slot < 0 || slot >= 8) {
+    return absl::InvalidArgumentError(
+        "Overworld graphics slot must be between 0 and 7");
+  }
+  const uint16_t sheet_id = map.static_graphics(slot);
+  if (!map.GraphicsSlotHasSource(slot) ||
+      !ValidateEditable3bppSheet(owner, sheet_id)) {
+    return absl::UnimplementedError(
+        "This overworld slot has no loaded editable 3bpp sheet");
+  }
+
+  const gfx::SheetRole role = gfx::RoleForBlocksetSlot(slot);
+  const int default_row =
+      static_cast<int>(gfx::DefaultBindingFor(role).cgram_base_row);
+  const int row = palette_row_override.value_or(default_row);
+  if (row < 0 || row >= 8) {
+    return absl::InvalidArgumentError(
+        "Overworld palette row must be between 0 and 7");
+  }
+
+  const int half_offset =
+      zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot) ? 8 : 0;
+  const auto& colors = map.current_palette();
+  const size_t row_base = static_cast<size_t>(row) * 16;
+  if (colors.size() < row_base + 16) {
+    return absl::FailedPreconditionError(
+        "Selected overworld map palette is not resolved");
+  }
+
+  std::vector<gfx::SnesColor> display_colors;
+  display_colors.reserve(8);
+  gfx::SnesColor transparent = colors[row_base];
+  transparent.set_transparent(true);
+  display_colors.push_back(transparent);
+  for (int i = 1; i < 8; ++i) {
+    gfx::SnesColor color =
+        colors[row_base + static_cast<size_t>(half_offset + i)];
+    color.set_transparent(false);
+    display_colors.push_back(color);
+  }
+
+  const char* role_name = OverworldSlotRoleLabel(slot);
+  GraphicsEditTarget target{
+      .sheet_id = sheet_id,
+      .tile_index = 0,
+      .label = absl::StrFormat("Slot %d (%s) / Sheet %02X / row %d %s", slot,
+                               role_name, sheet_id, row,
+                               half_offset == 8 ? "right" : "left"),
+      .palette = gfx::SnesPalette(std::move(display_colors)),
+  };
+  if (map.game_data() == owner) {
+    ResolveGraphicsPaletteAddressing(target, owner, map.palette_addresses(),
+                                     row, half_offset);
+  }
+
+  GraphicsEditContext context;
+  context.owner = owner;
+  context.label = absl::StrFormat(
+      "Map %02X (area %02X) / Slot %d (%s) / Sheet %02X", map.index(),
+      map.area_graphics(), slot, role_name, sheet_id);
+  context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
+  if (slot == 7) {
+    context.limitation =
+        "Slot 7 upper tiles (00-1F) use animated frames in-game; edits modify "
+        "the assigned sheet directly.";
+  }
+  context.drawing_description =
+      absl::StrFormat("Map %02X Slot %d (%s)", map.index(), slot, role_name);
+  context.targets.push_back(std::move(target));
+  return context;
+}
+
+absl::StatusOr<GraphicsEditContext> MakeDungeonSlotGraphicsEditContext(
+    const zelda3::Room& room, int slot, const zelda3::GameData* owner,
+    std::optional<int> palette_row_override) {
+  if (owner == nullptr || (room.game_data() && room.game_data() != owner)) {
+    return absl::FailedPreconditionError("Dungeon graphics session mismatch");
+  }
+  if (slot < 0 || slot >= 16) {
+    return absl::InvalidArgumentError(
+        "Dungeon graphics slot must be between 0 and 15");
+  }
+  const uint16_t sheet_id = room.blocks()[static_cast<size_t>(slot)];
+  if (!ValidateEditable3bppSheet(owner, sheet_id)) {
+    return absl::UnimplementedError(
+        "This room slot has no loaded editable 3bpp sheet");
+  }
+
+  const char* role_name = DungeonSlotRoleLabel(slot);
+  GraphicsEditTarget target;
+  target.sheet_id = sheet_id;
+  target.tile_index = 0;
+
+  if (slot < 8) {
+    const int row = palette_row_override.value_or(2);
+    if (row < 0 || row >= 8) {
+      return absl::InvalidArgumentError(
+          "Dungeon BG palette row must be between 0 and 7");
+    }
+    const int half_offset = room.BackgroundPaletteOffset(slot);
+    std::vector<gfx::SnesColor> display_colors;
+    display_colors.reserve(8);
+    const auto& rendered = room.rendered_palette();
+    const size_t row_base = static_cast<size_t>(row) * 16;
+    if (rendered.size() >= row_base + 16) {
+      gfx::SnesColor transparent(rendered[row_base].r, rendered[row_base].g,
+                                 rendered[row_base].b);
+      transparent.set_transparent(true);
+      display_colors.push_back(transparent);
+      for (int i = 1; i < 8; ++i) {
+        const auto& c =
+            rendered[row_base + static_cast<size_t>(half_offset + i)];
+        gfx::SnesColor color(c.r, c.g, c.b);
+        color.set_transparent(false);
+        display_colors.push_back(color);
+      }
+    } else {
+      const gfx::SnesPalette fallback = room.ResolveActiveDungeonPalette();
+      if (row < 2 || fallback.size() < static_cast<size_t>((row - 1) * 15)) {
+        return absl::FailedPreconditionError("Room palette is not resolved");
+      }
+      gfx::SnesColor transparent(uint16_t{0});
+      transparent.set_transparent(true);
+      display_colors.push_back(transparent);
+      const size_t base = static_cast<size_t>(row - 2) * 15;
+      for (int i = 1; i < 8; ++i) {
+        gfx::SnesColor color =
+            fallback[base + static_cast<size_t>(half_offset + i - 1)];
+        color.set_transparent(false);
+        display_colors.push_back(color);
+      }
+    }
+
+    target.label = absl::StrFormat("Slot %02d (%s) / Sheet %02X / row %d %s",
+                                   slot, role_name, sheet_id, row,
+                                   half_offset == 8 ? "right" : "left");
+    target.palette = gfx::SnesPalette(std::move(display_colors));
+    if (room.game_data() == owner) {
+      ResolveGraphicsPaletteAddressing(
+          target, owner, room.rendered_palette_addresses(), row, half_offset);
+    }
+  } else {
+    const int default_row = slot < 12    ? 9
+                            : slot == 12 ? 8
+                            : slot == 13 ? 13
+                                         : 14;
+    const int row = palette_row_override.value_or(default_row);
+    if (row < 8 || row >= 16) {
+      return absl::InvalidArgumentError(
+          "Dungeon sprite palette row must be between 8 and 15");
+    }
+    const int half_offset = 0;
+    const auto sprite_cgram =
+        zelda3::BuildDungeonSpriteRenderPalette(room, owner);
+    const size_t row_base = static_cast<size_t>(row) * 16;
+    std::vector<gfx::SnesColor> display_colors;
+    display_colors.reserve(8);
+    gfx::SnesColor transparent(sprite_cgram[row_base].r,
+                               sprite_cgram[row_base].g,
+                               sprite_cgram[row_base].b);
+    transparent.set_transparent(true);
+    display_colors.push_back(transparent);
+    for (int i = 1; i < 8; ++i) {
+      const auto& c =
+          sprite_cgram[row_base + static_cast<size_t>(half_offset + i)];
+      gfx::SnesColor color(c.r, c.g, c.b);
+      color.set_transparent(false);
+      display_colors.push_back(color);
+    }
+
+    target.label =
+        absl::StrFormat("Slot %02d (%s) / Sheet %02X / sprite row %d", slot,
+                        role_name, sheet_id, row - 8);
+    target.palette = gfx::SnesPalette(std::move(display_colors));
+    target.palette_address_limitation =
+        "Sprite slot palettes come from the room paletteset/global sprite "
+        "groups and are read-only from pixel context.";
+  }
+
+  GraphicsEditContext context;
+  context.owner = owner;
+  context.label = absl::StrFormat("Room %03X / Slot %02d (%s) / Sheet %02X",
+                                  room.id(), slot, role_name, sheet_id);
+  context.resolved = zelda3::DescribeDungeonGraphicsContext(room);
+  context.drawing_description =
+      absl::StrFormat("Room %03X Slot %02d (%s)", room.id(), slot, role_name);
+  context.targets.push_back(std::move(target));
   return context;
 }
 

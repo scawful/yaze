@@ -10,9 +10,15 @@
 #include "absl/strings/str_join.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/ui/window/dungeon_panel_access.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/graphics_edit_context.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/sheet_image_import.h"
+#include "app/editor/graphics/usage_preview.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/style_guard.h"
@@ -22,6 +28,7 @@
 #include "imgui/imgui.h"
 #include "util/indexed_png.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/gfx_sheet_storage.h"
 
 namespace yaze {
@@ -40,6 +47,119 @@ void DrawRoomGraphicsScaleControl(gui::AdaptiveSheetScaleMode* mode) {
                    IM_ARRAYSIZE(kLabels))) {
     *mode = static_cast<gui::AdaptiveSheetScaleMode>(selected);
   }
+}
+
+void OpenRoomSlotInGraphics(DungeonEditorV2* editor, const zelda3::Room& room,
+                            int slot, int sheet_id,
+                            const std::function<void(int)>& fallback_open) {
+  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets) ||
+      sheet_id == 0xFF) {
+    return;
+  }
+  auto* bus = ContentRegistry::Context::event_bus();
+  if (editor == nullptr || bus == nullptr) {
+    if (fallback_open) {
+      fallback_open(sheet_id);
+    } else if (editor != nullptr) {
+      editor->OpenSheetInGraphicsEditor(sheet_id, false);
+    }
+    return;
+  }
+
+  const int room_id = room.id();
+  const zelda3::GameData* owner = editor->game_data();
+  const Rom* source_rom = editor->rom();
+  auto pal = MakeDungeonSlotPaletteSelection(room, slot, owner);
+  auto ctx_or = MakeDungeonSlotGraphicsEditContext(room, slot, owner);
+  if (ctx_or.ok()) {
+    ctx_or->refresh_palettes =
+        [editor, owner, source_rom, room_id,
+         slot](GraphicsEditContext& target_ctx) -> absl::Status {
+      if (editor->game_data() != owner || editor->rom() != source_rom) {
+        return absl::FailedPreconditionError("Dungeon source session changed");
+      }
+      const auto* live_room = editor->rooms().GetIfMaterialized(room_id);
+      if (live_room == nullptr || !live_room->IsLoaded()) {
+        return absl::FailedPreconditionError("Dungeon source room unavailable");
+      }
+      auto refreshed =
+          MakeDungeonSlotGraphicsEditContext(*live_room, slot, owner);
+      if (!refreshed.ok()) {
+        return refreshed.status();
+      }
+      return UpdateGraphicsContextPalettes(target_ctx, std::move(*refreshed));
+    };
+    ctx_or->resolve_live_source = ctx_or->refresh_palettes;
+    ctx_or->preview_revision = [editor, owner, source_rom,
+                                room_id]() -> absl::StatusOr<uint64_t> {
+      if (editor->game_data() != owner || editor->rom() != source_rom) {
+        return absl::FailedPreconditionError("Dungeon source session changed");
+      }
+      const auto* live_room = editor->rooms().GetIfMaterialized(room_id);
+      if (live_room == nullptr || !live_room->IsLoaded()) {
+        return absl::FailedPreconditionError("Dungeon source room unavailable");
+      }
+      constexpr uint64_t kPrime = 1099511628211ULL;
+      uint64_t hash = 1469598103934665603ULL;
+      auto add = [&](uint64_t value) {
+        hash = (hash ^ value) * kPrime;
+      };
+      add(static_cast<uint64_t>(live_room->palette()));
+      add(static_cast<uint64_t>(live_room->blockset()));
+      add(static_cast<uint64_t>(live_room->spriteset()));
+      add(live_room->resolved_main_blockset());
+      add(live_room->composite_source_revision());
+      add(gfx::PaletteManager::Get().ColorRevision(owner));
+      for (const uint8_t b : live_room->blocks()) {
+        add(b);
+        if (owner != nullptr && owner->sheet_store.HasSheet(b)) {
+          const auto pixels = owner->sheet_store.Sheet(b);
+          for (const uint8_t px : pixels) {
+            add(px);
+          }
+        }
+      }
+      return hash;
+    };
+    ctx_or->render_preview =
+        [editor, owner, source_rom,
+         room_id]() -> absl::StatusOr<usage_preview::PreviewImage> {
+      if (editor->game_data() != owner || editor->rom() != source_rom) {
+        return absl::FailedPreconditionError("Dungeon source session changed");
+      }
+      if (room_id < 0 || room_id >= static_cast<int>(editor->rooms().size())) {
+        return absl::InvalidArgumentError("Dungeon room out of range");
+      }
+      auto& live_room = editor->rooms()[room_id];
+      if (!live_room.IsLoaded()) {
+        return absl::FailedPreconditionError("Dungeon source room unavailable");
+      }
+      live_room.MarkGraphicsDirty();
+      live_room.PrepareForRender();
+      zelda3::RoomLayerManager layers;
+      layers.ApplyLayerMerging(live_room.layer_merging());
+      layers.ApplyRoomEffect(live_room.effect());
+      layers.ApplyGameLayerRegisters(live_room.GameLayerRegisters());
+      gfx::Bitmap composite;
+      live_room.RenderComposite(layers, composite);
+      return usage_preview::SnapshotBitmap(composite);
+    };
+    ctx_or->return_to_source = [room_id]() {
+      if (auto* ret_bus = ContentRegistry::Context::event_bus()) {
+        ret_bus->Publish(JumpToRoomRequestEvent::Create(room_id));
+      }
+    };
+  }
+
+  OpenGraphicsSheetRequestEvent req;
+  req.sheet_id = sheet_id;
+  req.palette = std::move(pal);
+  if (ctx_or.ok()) {
+    req.source_context = std::move(*ctx_or);
+  }
+  req.switch_to_graphics = true;
+  req.open_pixel_editor = true;
+  bus->Publish(req);
 }
 
 }  // namespace
@@ -166,7 +286,9 @@ void RoomGraphicsContent::DrawAssignmentControls(
     const int sheet_id = blocks[selected_slot_];
     if (slot_open_callback_) {
       if (ImGui::SmallButton(ICON_MD_EDIT " Edit Sheet")) {
-        slot_open_callback_(sheet_id);
+        const auto ctx = CurrentDungeonWindowContext();
+        OpenRoomSlotInGraphics(ctx.editor, room, selected_slot_, sheet_id,
+                               slot_open_callback_);
       }
       gui::AutoRegisterLastItem("button", "Edit Sheet");
     }
@@ -754,11 +876,12 @@ void RoomGraphicsContent::Draw(bool* p_open) {
           available_width, kBlockWidth, kBlockHeight, block_count,
           kPreferredBlocksPerRow, sheet_scale_mode_, 0.35f, 4.0f, kPadding,
           kPadding * 2.0f);
+  const float footer_row_height = ImGui::GetFrameHeightWithSpacing() + 2.0f;
   const ImVec2 canvas_size(
       std::max(available_width, sheet_layout.content_width + kPadding * 2.0f),
       sheet_layout.content_height + kPadding * 2.0f +
           ((block_count + sheet_layout.columns - 1) / sheet_layout.columns) *
-              ImGui::GetTextLineHeightWithSpacing());
+              footer_row_height);
 
   gui::CanvasFrameOptions frame_opts;
   frame_opts.canvas_size = canvas_size;
@@ -774,14 +897,15 @@ void RoomGraphicsContent::Draw(bool* p_open) {
   const float grid_width = sheet_layout.content_width + kPadding * 2.0f;
   const float x_offset = std::max(0.0f, (canvas_size.x - grid_width) * 0.5f);
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  const auto ctx = CurrentDungeonWindowContext();
   for (int i = 0; i < block_count; ++i) {
     const uint8_t block_id = blocks[static_cast<size_t>(i)];
     const int row = i / sheet_layout.columns;
     const int col = i % sheet_layout.columns;
     const ImVec2 local_pos(
         x_offset + kPadding + col * (sheet_layout.item_width + kPadding),
-        kPadding + row * (sheet_layout.item_height + kPadding +
-                          ImGui::GetTextLineHeightWithSpacing()));
+        kPadding +
+            row * (sheet_layout.item_height + kPadding + footer_row_height));
 
     if (i < static_cast<int>(sheet_previews_.size()) &&
         sheet_previews_[static_cast<size_t>(i)].texture() != 0) {
@@ -823,6 +947,12 @@ void RoomGraphicsContent::Draw(bool* p_open) {
         selected_slot_ = i;
         show_picker_ = false;
         assignment_error_.clear();
+      }
+      if (ImGui::IsItemHovered() &&
+          ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        selected_slot_ = i;
+        OpenRoomSlotInGraphics(ctx.editor, room, i, block_id,
+                               slot_open_callback_);
       }
       gui::AutoRegisterLastItem("button", absl::StrFormat("Slot %02d", i));
       if (i < 8 && ImGui::BeginDragDropTarget()) {
@@ -869,9 +999,53 @@ void RoomGraphicsContent::Draw(bool* p_open) {
                          : i == 7 ? "Main/anim"
                          : i < 12 ? "Fixed sprite"
                                   : "Spriteset";
-      const auto label = absl::StrFormat("%02d %s / %02X", i, role, block_id);
-      draw_list->AddText(ImVec2(start.x, end.y),
+      const std::string full_edit_label =
+          absl::StrFormat(ICON_MD_EDIT " Edit Sheet $%02X", block_id);
+      const std::string short_edit_label =
+          absl::StrFormat(ICON_MD_EDIT " $%02X", block_id);
+      const float frame_pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+      const float full_btn_w =
+          ImGui::CalcTextSize(full_edit_label.c_str()).x + frame_pad_x;
+      const float short_btn_w =
+          ImGui::CalcTextSize(short_edit_label.c_str()).x + frame_pad_x;
+      const std::string label =
+          absl::StrFormat("%02d %s / %02X", i, role, block_id);
+      const float label_w = ImGui::CalcTextSize(label.c_str()).x;
+      const bool use_full_btn =
+          label_w + full_btn_w + 8.0f <= sheet_layout.item_width;
+      const std::string& btn_text =
+          use_full_btn ? full_edit_label : short_edit_label;
+      const float btn_w = use_full_btn ? full_btn_w : short_btn_w;
+      const float text_max_x = std::max(start.x, end.x - btn_w - 4.0f);
+      draw_list->PushClipRect(ImVec2(start.x, end.y),
+                              ImVec2(text_max_x, end.y + footer_row_height),
+                              true);
+      draw_list->AddText(ImVec2(start.x, end.y + 3.0f),
                          ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+      draw_list->PopClipRect();
+
+      const bool can_edit_slot =
+          block_id != 0xFF && (ctx.editor != nullptr || slot_open_callback_);
+      if (can_edit_slot) {
+        ImGui::SetCursorScreenPos(ImVec2(end.x - btn_w, end.y + 1.0f));
+        gui::DisabledScope disabled(block_id == 0xFF);
+        const std::string edit_btn_id =
+            absl::StrFormat("%s##SlotEditBtn_%d", btn_text, i);
+        if (ImGui::SmallButton(edit_btn_id.c_str())) {
+          selected_slot_ = i;
+          OpenRoomSlotInGraphics(ctx.editor, room, i, block_id,
+                                 slot_open_callback_);
+        }
+        gui::AutoRegisterLastItem("button",
+                                  absl::StrFormat("Edit Sheet %02X", block_id));
+        if (ImGui::IsItemHovered()) {
+          const std::string tip =
+              absl::StrFormat("Edit Sheet $%02X (%s) %s %03X %s", block_id,
+                              role, tr("in Graphics Editor with Room"),
+                              room.id(), tr("palette & live preview"));
+          ImGui::SetTooltip("%s", tip.c_str());
+        }
+      }
     }
     ImGui::SetCursorScreenPos(saved_cursor);
   }

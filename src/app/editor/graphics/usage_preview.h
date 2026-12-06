@@ -82,6 +82,32 @@ std::vector<int> RoomsUsingSheet(
     const std::map<int, std::array<uint8_t, 16>>& room_blocks, uint16_t sheet,
     bool include_sprites);
 
+struct SheetRoomUsage {
+  int room_id = -1;
+  uint8_t blockset = 0;
+  uint8_t spriteset = 0;
+  bool in_bg_roomset = false;
+  bool in_spriteset = false;
+  bool in_bg_main_default = false;
+};
+
+struct SheetAreaUsage {
+  int area_id = -1;
+  int world = 0;  // 0=Light World, 1=Dark World, 2=Special World
+  int slot = -1;  // 0..7 static BG, 8..15 sprites, -1 if spriteset-only
+  bool is_sprite = false;
+};
+
+/// Inspects `inventory` to list dungeon rooms that load `sheet_id` via room
+/// blocksets, spritesets, or default main blockset 0. Sorted by room id.
+std::vector<SheetRoomUsage> FindRoomsUsingSheetInInventory(
+    const zelda3::GfxSheetInventory& inventory, uint16_t sheet_id);
+
+/// Inspects `inventory` to list overworld areas that load `sheet_id` via
+/// static area slots or sprite graphics sets. Sorted by area id.
+std::vector<SheetAreaUsage> FindOverworldAreasUsingSheetInInventory(
+    const zelda3::GfxSheetInventory& inventory, uint16_t sheet_id);
+
 // Ephemeral pointers, resolved by the owning session before each view update.
 struct LiveRoomContext {
   zelda3::Room* room = nullptr;

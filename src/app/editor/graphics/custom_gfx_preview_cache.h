@@ -85,9 +85,25 @@ ImU32 Bgr555ToImU32(uint16_t bgr555, uint8_t alpha = 255);
 void DrawCheckerboardBackdrop(ImDrawList* draw, ImVec2 min, ImVec2 max,
                               float cell = 5.0f);
 
-// Renders a decoded custom page preview onto `draw` within `[min, max]`, using
-// the GPU texture when uploaded and falling back to CPU indexed sampling on
-// first frame or headless runs so thumbnails never flash empty.
+// Centered, aspect-preserving display rectangle inside a bounding frame.
+struct AspectFittedRect {
+  ImVec2 min{};
+  ImVec2 max{};
+  float scale = 1.0f;
+};
+
+// Computes an aspect-preserving rect centered inside `[frame_min, frame_max]`
+// for an image of `(source_width x source_height)`. When `fixed_scale <= 0.0f`,
+// computes the maximum uniform fit scale inside the frame; otherwise uses
+// `fixed_scale` and centers along any axis smaller than the frame.
+AspectFittedRect ComputeAspectFittedRect(ImVec2 frame_min, ImVec2 frame_max,
+                                         int source_width, int source_height,
+                                         float fixed_scale = 0.0f);
+
+// Renders a decoded custom page preview onto `draw` within `[min, max]`,
+// preserving exact source aspect ratio centered inside the frame with nearest-
+// neighbor sampling, using the GPU texture when uploaded and falling back to
+// CPU indexed sampling on first frame or headless runs.
 void DrawCustomPageThumbnail(ImDrawList* draw,
                              const CustomGfxPagePreview* preview, ImVec2 min,
                              ImVec2 max, bool loading_hint = true);

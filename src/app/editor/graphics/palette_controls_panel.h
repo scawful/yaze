@@ -1,12 +1,17 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_PALETTE_CONTROLS_PANEL_H
 #define YAZE_APP_EDITOR_GRAPHICS_PALETTE_CONTROLS_PANEL_H
 
+#include <functional>
+
 #include "absl/status/status.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 
 namespace yaze {
+namespace core {
+class PaletteCatalog;
+}
 namespace editor {
 
 // Shared by the pixel strip, the Palette Controls panel and the Sheet
@@ -24,6 +29,10 @@ void DrawGraphicsPreviewPaletteSelector(
         GraphicsPaletteSelectorLayout::kStacked,
     GraphicsPaletteSelectorScope scope =
         GraphicsPaletteSelectorScope::kCurrentSheet);
+void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
+                                        GraphicsPaletteSelectorLayout layout,
+                                        GraphicsPaletteSelectorScope scope,
+                                        const core::PaletteCatalog* catalog);
 
 /**
  * @brief Panel for managing palettes applied to graphics sheets
@@ -60,7 +69,18 @@ class PaletteControlsPanel : public WindowContent {
    */
   absl::Status Update();
 
+  void SetPaletteCatalog(const core::PaletteCatalog* catalog) {
+    catalog_ = catalog;
+  }
+  void SetPaletteCatalogGetter(
+      std::function<const core::PaletteCatalog*()> getter) {
+    catalog_getter_ = std::move(getter);
+  }
+
  private:
+  const core::PaletteCatalog* EffectiveCatalog() const {
+    return catalog_getter_ ? catalog_getter_() : catalog_;
+  }
   /**
    * @brief Draw quick preset buttons
    */
@@ -82,6 +102,8 @@ class PaletteControlsPanel : public WindowContent {
   void DrawApplyButtons();
 
   GraphicsEditorState* state_;
+  const core::PaletteCatalog* catalog_ = nullptr;
+  std::function<const core::PaletteCatalog*()> catalog_getter_;
   GraphicsPaletteSelectorScope rail_scope_ =
       GraphicsPaletteSelectorScope::kCurrentSheet;
 };

@@ -17,6 +17,7 @@
 
 namespace yaze::zelda3 {
 struct GameData;
+class OverworldMap;
 }  // namespace yaze::zelda3
 
 namespace yaze::editor {
@@ -131,6 +132,19 @@ absl::StatusOr<GraphicsEditContext> MakeDungeonGraphicsEditContext(
 absl::StatusOr<GraphicsEditContext> MakeDungeonDoorGraphicsEditContext(
     const zelda3::Room& room, const zelda3::Room::Door& door,
     const void* owner);
+
+// Whole-sheet edit context for an Overworld static graphics slot (0..7) on
+// `map`, preserving its role, CGRAM row, half-offset, and map palette.
+absl::StatusOr<GraphicsEditContext> MakeOverworldSlotGraphicsEditContext(
+    const zelda3::OverworldMap& map, int slot, const zelda3::GameData* owner,
+    std::optional<int> palette_row_override = std::nullopt);
+
+// Whole-sheet edit context for a Dungeon room graphics slot (0..15) on `room`,
+// preserving BG half-offset/rendered palette (0..7) or sprite CGRAM palette
+// (8..15) and slot role metadata.
+absl::StatusOr<GraphicsEditContext> MakeDungeonSlotGraphicsEditContext(
+    const zelda3::Room& room, int slot, const zelda3::GameData* owner,
+    std::optional<int> palette_row_override = std::nullopt);
 
 }  // namespace yaze::editor
 

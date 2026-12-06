@@ -8,6 +8,7 @@
 
 // C++ standard library headers
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -36,6 +37,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/debug/performance/performance_profiler.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gfx/types/sheet_role_palette_table.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/compression.h"
@@ -60,7 +62,9 @@
 #include "util/file_util.h"
 #include "util/log.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_map.h"
 
 namespace yaze {
 namespace editor {
@@ -374,6 +378,10 @@ void GraphicsEditor::EnsureScratchView() {
     });
     scratch_view_->SetAssetMutatedCallback(
         [this](uint64_t asset_id) { HandleScratchAssetMutated(asset_id); });
+    if (pending_scratch_list_width_.has_value()) {
+      scratch_view_->set_scratch_list_width(*pending_scratch_list_width_);
+      pending_scratch_list_width_.reset();
+    }
   }
   if (pixel_editor_panel_) {
     pixel_editor_panel_->SetScratchView(scratch_view_.get());
@@ -509,6 +517,29 @@ void GraphicsEditor::Initialize() {
   sheet_browser_panel_->SetSavePlanner([this]() { return PlanGraphicsSave(); });
   sheet_browser_panel_->SetSharedSheetQuery(
       [this](uint16_t sheet_id) { return IsSharedRomSheet(sheet_id); });
+  sheet_browser_panel_->SetEditInPixelEditorCallback([this](uint16_t sheet_id) {
+    OpenSheetPreservingContext(static_cast<int>(sheet_id),
+                               /*open_pixel_editor=*/true)
+        .IgnoreError();
+  });
+  sheet_browser_panel_->SetSendToScratchCallback(
+      [this](uint16_t sheet_id) -> absl::Status {
+        if (sheet_id >= zelda3::kNumGfxSheets) {
+          return absl::InvalidArgumentError("Sheet index out of range");
+        }
+        FinishPixelGesture();
+        SelectSheet(sheet_id);
+        EnsureScratchView();
+        if (!scratch_view_) {
+          return absl::FailedPreconditionError("Scratch view unavailable");
+        }
+        RETURN_IF_ERROR(scratch_view_->CaptureSheet());
+        state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
+        if (dependencies_.window_manager) {
+          dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+        }
+        return absl::OkStatus();
+      });
   sheet_browser_panel_->SetCustomPreviewCache(custom_preview_cache_.get());
   sheet_browser_panel_->SetActiveCustomSheetQuery(
       [this]() -> std::optional<std::pair<std::string, size_t>> {
@@ -550,6 +581,27 @@ void GraphicsEditor::Initialize() {
   state_.on_before_sheet_selected = [this] {
     FinishPixelGesture();
   };
+  state_.on_sheet_modified = [this](uint16_t sheet_id) {
+    last_modified_sheet_ = sheet_id;
+    ++sheet_edit_revision_;
+  };
+  pixel_editor_panel_->SetSaveCallback([this]() { return Save(); });
+  pixel_editor_panel_->SetPaletteCatalogProvider(
+      [this]() -> const core::PaletteCatalog* {
+        return sheet_browser_panel_ ? sheet_browser_panel_->palette_catalog()
+                                    : nullptr;
+      });
+  pixel_editor_panel_->SetSheetAssociationsProvider(
+      [this]() -> const core::SheetAssociations* {
+        return sheet_browser_panel_ ? sheet_browser_panel_->sheet_associations()
+                                    : nullptr;
+      });
+  pixel_editor_panel_->SetLivePreviewChangedCallback([this](bool enabled) {
+    if (enabled) {
+      last_modified_sheet_ = state_.current_sheet_id;
+      ++sheet_edit_revision_;
+    }
+  });
   pixel_editor_panel_->SetHistoryCallbacks([this] { return Undo(); },
                                            [this] { return Redo(); });
   pixel_editor_panel_->SetProjectProvider(
@@ -588,6 +640,11 @@ void GraphicsEditor::Initialize() {
                    asset_id, current_page_index);
       });
   palette_controls_panel_ = std::make_unique<PaletteControlsPanel>(&state_);
+  palette_controls_panel_->SetPaletteCatalogGetter(
+      [this]() -> const core::PaletteCatalog* {
+        return sheet_browser_panel_ ? sheet_browser_panel_->palette_catalog()
+                                    : nullptr;
+      });
   image_import_view_ =
       std::make_unique<ImageImportView>(&state_, &undo_manager_);
   image_import_view_->SetScratchView(scratch_view_.get());
@@ -2760,6 +2817,229 @@ void GraphicsEditor::SelectSheet(uint16_t sheet_id) {
                                      sheet_browser_panel_->palette_catalog())
         .IgnoreError();
   }
+}
+
+absl::Status GraphicsEditor::OpenSheet(
+    int sheet_id, std::optional<GraphicsPaletteSelection> pal,
+    std::optional<GraphicsEditContext> source_context, bool open_pixel_editor) {
+  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid graphics sheet %d", sheet_id));
+  }
+  const uint16_t sid = static_cast<uint16_t>(sheet_id);
+  if (state_.selection.is_floating) {
+    return absl::FailedPreconditionError(
+        "Commit or cancel the floating paste before opening another sheet");
+  }
+
+  SyncArenaFromStore(state_);
+
+  if (source_context.has_value()) {
+    size_t matched_target = source_context->selected_target;
+    for (size_t i = 0; i < source_context->targets.size(); ++i) {
+      const auto& target = source_context->targets[i];
+      if (!target.is_4bpp_preview && target.sheet_id == sid) {
+        matched_target = i;
+        break;
+      }
+    }
+    RETURN_IF_ERROR(OpenInContext(std::move(*source_context)));
+    if (matched_target < state_.source_context->targets.size() &&
+        matched_target != state_.source_context->selected_target) {
+      state_.SelectSourceTarget(matched_target);
+    }
+    if (pal.has_value()) {
+      if (!SetGraphicsPreviewPalette(state_, sid, pal).ok() &&
+          state_.game_data != nullptr) {
+        state_.preview_palettes[sid] = *pal;
+      }
+    }
+    return absl::OkStatus();
+  }
+
+  FinishPixelGesture();
+  if (sid != state_.current_sheet_id) {
+    state_.selection.Clear();
+  }
+  state_.ClearSourceContext();
+  SelectSheet(sid);
+  if (pal.has_value()) {
+    if (!SetGraphicsPreviewPalette(state_, sid, pal).ok()) {
+      state_.preview_palettes[sid] = *pal;
+    }
+  }
+  if (open_pixel_editor && dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status GraphicsEditor::OpenSheetPreservingContext(
+    int sheet_id, bool open_pixel_editor) {
+  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid graphics sheet %d", sheet_id));
+  }
+  const uint16_t sid = static_cast<uint16_t>(sheet_id);
+  std::optional<GraphicsEditContext> preserved_ctx;
+  if (state_.source_context &&
+      state_.source_context->owner == state_.game_data) {
+    for (size_t i = 0; i < state_.source_context->targets.size(); ++i) {
+      if (!state_.source_context->targets[i].is_4bpp_preview &&
+          state_.source_context->targets[i].sheet_id == sid) {
+        preserved_ctx = *state_.source_context;
+        preserved_ctx->selected_target = i;
+        break;
+      }
+    }
+  }
+  std::optional<GraphicsPaletteSelection> preserved_pal;
+  if (const auto* pal = state_.PreviewPalette(sid)) {
+    preserved_pal = *pal;
+  }
+  return OpenSheet(sheet_id, std::move(preserved_pal), std::move(preserved_ctx),
+                   open_pixel_editor);
+}
+
+float GraphicsEditor::PixelEditorZoom() const {
+  return pixel_editor_panel_ ? pixel_editor_panel_->zoom_level()
+                             : state_.zoom_level;
+}
+
+void GraphicsEditor::SetPixelEditorZoom(float zoom) {
+  if (!std::isfinite(zoom)) {
+    return;
+  }
+  if (pixel_editor_panel_) {
+    pixel_editor_panel_->set_zoom_level(zoom);
+  } else {
+    state_.SetZoom(zoom);
+  }
+}
+
+float GraphicsEditor::ScratchListWidth() const {
+  if (scratch_view_) {
+    return scratch_view_->scratch_list_width();
+  }
+  return pending_scratch_list_width_.value_or(
+      GraphicsScratchView::kDefaultScratchListWidth);
+}
+
+void GraphicsEditor::SetScratchListWidth(float width) {
+  if (!std::isfinite(width)) {
+    return;
+  }
+  if (scratch_view_) {
+    scratch_view_->set_scratch_list_width(width);
+  } else {
+    pending_scratch_list_width_ =
+        std::clamp(width, GraphicsScratchView::kMinScratchListWidth,
+                   GraphicsScratchView::kMaxScratchListWidth);
+  }
+}
+
+bool GraphicsEditor::HasActivePixelStroke() const {
+  return pixel_editor_panel_ != nullptr &&
+         pixel_editor_panel_->HasActiveStroke();
+}
+
+bool GraphicsEditor::IsLivePreviewEnabled() const {
+  return pixel_editor_panel_ == nullptr ||
+         pixel_editor_panel_->live_preview_enabled();
+}
+
+std::optional<GraphicsPaletteSelection> MakeOverworldSlotPaletteSelection(
+    const zelda3::OverworldMap& map, int slot,
+    std::optional<int> palette_row_override) {
+  if (slot < 0 || slot >= 8) {
+    return std::nullopt;
+  }
+  const gfx::SheetRole role = gfx::RoleForBlocksetSlot(slot);
+  const int row = palette_row_override.value_or(
+      static_cast<int>(gfx::DefaultBindingFor(role).cgram_base_row));
+  if (row < 0 || row >= 8) {
+    return std::nullopt;
+  }
+  const int half_offset =
+      zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot) ? 8 : 0;
+  const auto& colors = map.current_palette();
+  if (colors.size() < static_cast<size_t>((row + 1) * 16)) {
+    return std::nullopt;
+  }
+  gfx::SnesPalette full_cgram = colors;
+  GraphicsPaletteSelection sel;
+  sel.row = row;
+  sel.half_offset = half_offset;
+  sel.custom_palette = std::move(full_cgram);
+  sel.label = absl::StrFormat("Map %02X Slot %d (row %d %s)", map.index(), slot,
+                              row, half_offset == 8 ? "HI" : "LO");
+  return sel;
+}
+
+std::optional<GraphicsPaletteSelection> MakeDungeonSlotPaletteSelection(
+    const zelda3::Room& room, int slot, const zelda3::GameData* owner,
+    std::optional<int> palette_row_override) {
+  if (slot < 0 || slot >= 16) {
+    return std::nullopt;
+  }
+  if (slot < 8) {
+    const int row = palette_row_override.value_or(2);
+    if (row < 0 || row >= 8) {
+      return std::nullopt;
+    }
+    const int half_offset = room.BackgroundPaletteOffset(slot);
+    std::vector<gfx::SnesColor> cgram_colors;
+    const auto& rendered = room.rendered_palette();
+    if (rendered.size() >= static_cast<size_t>((row + 1) * 16)) {
+      cgram_colors.reserve(rendered.size());
+      for (const auto& c : rendered) {
+        cgram_colors.emplace_back(c.r, c.g, c.b);
+      }
+    } else {
+      const gfx::SnesPalette active = room.ResolveActiveDungeonPalette();
+      if (row < 2 || active.empty()) {
+        return std::nullopt;
+      }
+      const auto built = zelda3::BuildDungeonRenderPalette(active);
+      cgram_colors.reserve(built.size());
+      for (const auto& c : built) {
+        cgram_colors.emplace_back(c.r, c.g, c.b);
+      }
+    }
+    if (cgram_colors.size() < static_cast<size_t>((row + 1) * 16)) {
+      return std::nullopt;
+    }
+    GraphicsPaletteSelection sel;
+    sel.row = row;
+    sel.half_offset = half_offset;
+    sel.custom_palette = gfx::SnesPalette(std::move(cgram_colors));
+    sel.label = absl::StrFormat("Room %03X Slot %02d (row %d %s)", room.id(),
+                                slot, row, half_offset == 8 ? "HI" : "LO");
+    return sel;
+  }
+
+  if (owner == nullptr) {
+    return std::nullopt;
+  }
+  const int default_row = slot < 12 ? 9 : slot == 12 ? 8 : slot == 13 ? 13 : 14;
+  const int row = palette_row_override.value_or(default_row);
+  if (row < 8 || row >= 16) {
+    return std::nullopt;
+  }
+  const auto sprite_cgram =
+      zelda3::BuildDungeonSpriteRenderPalette(room, owner);
+  std::vector<gfx::SnesColor> cgram_colors;
+  cgram_colors.reserve(sprite_cgram.size());
+  for (const auto& c : sprite_cgram) {
+    cgram_colors.emplace_back(c.r, c.g, c.b);
+  }
+  GraphicsPaletteSelection sel;
+  sel.row = row;
+  sel.half_offset = 0;
+  sel.custom_palette = gfx::SnesPalette(std::move(cgram_colors));
+  sel.label = absl::StrFormat("Room %03X Slot %02d (Sprite row %d)", room.id(),
+                              slot, row - 8);
+  return sel;
 }
 
 void GraphicsEditor::DrawEmbeddedPixelSurface() {

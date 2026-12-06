@@ -11,10 +11,13 @@
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/platform/sdl_compat.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
@@ -355,27 +358,63 @@ void PixelEditorPanel::PaintDonorStamp(int x, int y) {
 }
 
 void PixelEditorPanel::DrawDonorControls() {
-  if (ImGui::Button(donor_.open ? "Close donor sheet"
-                                : "Stamp from sheet...")) {
-    donor_.open = !donor_.open;
-    if (donor_.open && donor_.sheet < 0 && !donor_.scratch &&
-        !donor_.use_image) {
-      donor_.sheet = state_->current_sheet_id;
-      donor_.scratch = state_->active_scratch_asset_id;
-    }
-    if (!donor_.open && state_->current_tool == PixelTool::kStamp)
-      state_->SetTool(PixelTool::kPencil);
+  if (donor_.open) {
+    DrawDonorDrawer();
   }
-  gui::AutoRegisterLastItem("button", "Stamp from sheet");
+}
+
+void PixelEditorPanel::DrawDonorDrawer() {
+  if (!donor_.open) {
+    return;
+  }
+  if (donor_.sheet < 0 && !donor_.scratch && !donor_.use_image && state_) {
+    donor_.sheet = state_->current_sheet_id;
+    donor_.scratch = state_->active_scratch_asset_id;
+  }
+  if (!ImGui::BeginChild("##DonorToolDrawer", ImVec2(0, 0),
+                         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
+                         ImGuiWindowFlags_NoSavedSettings)) {
+    ImGui::EndChild();
+    return;
+  }
+  const float btn_size = ImGui::GetFrameHeight();
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(gui::GetPrimaryVec4(),
+                     ICON_MD_COLLECTIONS " Donor Transfer & Slicer");
   if (toggle_panel_) {
-    ImGui::SameLine();
-    if (ImGui::Button("Import image...") &&
-        (!panel_visible_ || !panel_visible_("graphics.image_import")))
+    const float import_w = ImGui::CalcTextSize("Import image...").x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (ImGui::GetItemRectMax().x + sp + import_w + btn_size + sp <=
+        row_right) {
+      ImGui::SameLine();
+    }
+    if (ImGui::SmallButton("Import image...##DonorImportBtn") &&
+        (!panel_visible_ || !panel_visible_("graphics.image_import"))) {
       toggle_panel_("graphics.image_import");
+    }
     gui::AutoRegisterLastItem("button", "Import image");
   }
-  if (donor_.open)
+  if (ImGui::GetItemRectMax().x + sp + btn_size <= row_right) {
+    const float local_right = row_right - ImGui::GetWindowPos().x;
+    const float local_prev_max =
+        ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
+    ImGui::SameLine(std::max(local_prev_max + sp, local_right - btn_size));
+  }
+  if (gui::CenteredIconButton(ICON_MD_CLOSE "##CloseDonorDrawer", btn_size)) {
+    donor_.open = false;
+    if (state_ && state_->current_tool == PixelTool::kStamp) {
+      state_->SetTool(PixelTool::kPencil);
+    }
+  }
+  HOVER_HINT("Close Donor Transfer & Slicer drawer");
+  ImGui::Separator();
+  if (donor_.open) {
     DrawDonorPicker();
+  }
+  ImGui::EndChild();
 }
 
 void PixelEditorPanel::DrawDonorPicker() {
@@ -596,10 +635,12 @@ void PixelEditorPanel::DrawDonorPicker() {
     }
     ImGui::EndDragDropSource();
   }
-  ImGui::SameLine();
-  if (ImGui::SmallButton(state_->current_tool == PixelTool::kStamp
-                             ? "Stop stamping"
-                             : "Paint with selection")) {
+  const float btn_pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+  const char* stamp_label = state_->current_tool == PixelTool::kStamp
+                                ? "Stop stamping"
+                                : "Paint with selection";
+  place_inline(ImGui::CalcTextSize(stamp_label).x + btn_pad);
+  if (ImGui::SmallButton(stamp_label)) {
     if (state_->current_tool == PixelTool::kStamp) {
       state_->SetTool(PixelTool::kPencil);
     } else {
@@ -610,6 +651,7 @@ void PixelEditorPanel::DrawDonorPicker() {
     }
   }
   bool xform_changed = false;
+  place_inline(ImGui::CalcTextSize("Flip H").x + btn_pad);
   {
     std::optional<gui::StyleColorGuard> active;
     if (donor_.flip_h) {
@@ -621,7 +663,7 @@ void PixelEditorPanel::DrawDonorPicker() {
     }
     HOVER_HINT("Mirror donor stamp horizontally");
   }
-  ImGui::SameLine();
+  place_inline(ImGui::CalcTextSize("Flip V").x + btn_pad);
   {
     std::optional<gui::StyleColorGuard> active;
     if (donor_.flip_v) {
@@ -633,16 +675,16 @@ void PixelEditorPanel::DrawDonorPicker() {
     }
     HOVER_HINT("Mirror donor stamp vertically");
   }
-  ImGui::SameLine();
+  const std::string rot_label =
+      donor_.rotate_90_cw == 0
+          ? "Rot 90°##DonorRot90"
+          : absl::StrFormat("Rot %d°##DonorRot90", donor_.rotate_90_cw * 90);
+  place_inline(ImGui::CalcTextSize("Rot 180°").x + btn_pad);
   {
     std::optional<gui::StyleColorGuard> active;
     if (donor_.rotate_90_cw != 0) {
       active.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
     }
-    const std::string rot_label =
-        donor_.rotate_90_cw == 0
-            ? "Rot 90°##DonorRot90"
-            : absl::StrFormat("Rot %d°##DonorRot90", donor_.rotate_90_cw * 90);
     if (ImGui::SmallButton(rot_label.c_str())) {
       donor_.rotate_90_cw = (donor_.rotate_90_cw + 1) % 4;
       xform_changed = true;
@@ -650,7 +692,7 @@ void PixelEditorPanel::DrawDonorPicker() {
     HOVER_HINT(
         "Rotate donor stamp 90° clockwise (swaps non-square width/height)");
   }
-  ImGui::SameLine();
+  place_inline(ImGui::CalcTextSize("Reset").x + btn_pad);
   {
     const bool has_xform =
         donor_.flip_h || donor_.flip_v || donor_.rotate_90_cw != 0;
@@ -668,6 +710,7 @@ void PixelEditorPanel::DrawDonorPicker() {
     const auto status = CaptureDonorStamp();
     donor_.feedback = status.ok() ? "" : std::string(status.message());
   }
+  place_inline(ImGui::CalcTextSize("Whole sheet").x + btn_pad);
   if (ImGui::SmallButton("Whole sheet")) {
     donor_.x0 = donor_.y0 = 0;
     donor_.x1 = width - 1;
@@ -675,7 +718,9 @@ void PixelEditorPanel::DrawDonorPicker() {
     if (state_->current_tool == PixelTool::kStamp)
       state_->SetTool(PixelTool::kPencil);
   }
-  ImGui::SameLine();
+  place_inline(ImGui::GetFrameHeight() +
+               ImGui::CalcTextSize("Skip transparent pixels").x +
+               ImGui::GetStyle().ItemInnerSpacing.x);
   ImGui::Checkbox("Skip transparent pixels", &donor_.skip_zero);
   ImGui::Checkbox("Auto-remap out-of-depth colors##DonorAutoRemap",
                   &auto_remap_out_of_depth_);

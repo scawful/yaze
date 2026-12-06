@@ -15,6 +15,7 @@
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_save_plan.h"
+#include "app/editor/graphics/graphics_usage_palette.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -175,6 +176,16 @@ class SheetBrowserPanel : public WindowContent {
   void SetActiveCustomSheetQuery(ActiveCustomSheetQuery query) {
     active_custom_sheet_query_ = std::move(query);
   }
+  /**
+   * @brief Quick actions from the Sheet Browser / Metadata Inspector.
+   */
+  void SetEditInPixelEditorCallback(std::function<void(uint16_t)> callback) {
+    edit_in_pixel_editor_callback_ = std::move(callback);
+  }
+  void SetSendToScratchCallback(
+      std::function<absl::Status(uint16_t)> callback) {
+    send_to_scratch_callback_ = std::move(callback);
+  }
   const std::optional<core::CustomGfxManifest>& custom_manifest() const {
     return custom_manifest_;
   }
@@ -228,6 +239,7 @@ class SheetBrowserPanel : public WindowContent {
    * @brief Draw the search/filter bar
    */
   void DrawSearchBar();
+  void DrawCuratedPaletteSwitcher(const SheetClassification& classification);
 
   /**
    * @brief Draw the sheet grid view
@@ -253,10 +265,23 @@ class SheetBrowserPanel : public WindowContent {
   void DrawBatchOperations();
 
   /**
-   * @brief Storage, reserved state, free 16x16 blocks and "used by" for the
-   * current sheet.
+   * @brief Progressive-disclosure Metadata & Usages Inspector for the
+   * selected sheet.
    */
   void DrawSelectedSheetInfo();
+  void DrawInspectorSummaryCard(uint16_t sheet_id,
+                                const SheetClassification& info);
+  void DrawInspectorWhereUsed(uint16_t sheet_id,
+                              const SheetClassification& info);
+  void DrawInspectorAdvancedDetails(uint16_t sheet_id,
+                                    const SheetClassification& info);
+  void EnsureSpecNotesLoaded() const;
+  std::string SheetSpecNote(uint16_t sheet_id) const;
+  std::string SheetSourcePath(uint16_t sheet_id) const;
+  std::string ResolveMapDisplayName(int area_id) const;
+  std::string ResolveRoomDisplayName(int room_id) const;
+  void TriggerEditInPixelEditor(uint16_t sheet_id);
+  void TriggerSendToScratch(uint16_t sheet_id);
 
   GraphicsEditorState* state_;
   gui::Canvas thumbnail_canvas_;
@@ -269,12 +294,13 @@ class SheetBrowserPanel : public WindowContent {
     kModified,
     kSourceTargets,
   };
-  char search_buffer_[16] = {0};
+  char search_buffer_[48] = {0};
   int filter_min_ = 0;
   int filter_max_ = gfx::kGraphicsSheetCapacity - 1;
   bool show_only_modified_ = false;  // Kept for popup parity; BrowserMode wins.
   BrowserMode browser_mode_ = BrowserMode::kAll;
   SheetRangeFilter range_filter_ = SheetRangeFilter::kAll;
+  std::optional<SheetSemanticCategory> role_filter_;
   bool PassesBrowserFilter(int sheet_id) const;
   void DrawHoverInspector(int sheet_id, const gfx::Bitmap& bitmap);
 
@@ -293,6 +319,13 @@ class SheetBrowserPanel : public WindowContent {
   std::string inventory_error_;
   const Rom* inventory_rom_ = nullptr;
   bool show_free_blocks_ = true;
+  bool default_palettes_seeded_ = false;
+  bool pending_select_details_tab_ = false;
+  bool expand_all_ow_used_ = false;
+  bool expand_all_room_used_ = false;
+  uint16_t expand_used_for_sheet_ = 0xFFFF;
+  std::string action_status_;
+  bool action_status_is_error_ = false;
 
   // Project sheet labels.
   std::string SheetLabel(uint16_t sheet) const;
@@ -350,6 +383,8 @@ class SheetBrowserPanel : public WindowContent {
 
   CustomSheetPageOpener custom_sheet_opener_;
   ActiveCustomSheetQuery active_custom_sheet_query_;
+  std::function<void(uint16_t)> edit_in_pixel_editor_callback_;
+  std::function<absl::Status(uint16_t)> send_to_scratch_callback_;
   CustomGfxPreviewCache* external_preview_cache_ = nullptr;
   std::unique_ptr<CustomGfxPreviewCache> owned_preview_cache_;
   bool show_hover_details_ = false;
@@ -357,6 +392,8 @@ class SheetBrowserPanel : public WindowContent {
   mutable std::optional<core::SheetAssociations> sheet_associations_;
   mutable std::optional<core::PaletteCatalog> palette_catalog_;
   mutable std::string associations_project_key_;
+  mutable std::map<uint16_t, std::string> spec_notes_by_sheet_;
+  mutable std::string spec_notes_key_;
 };
 
 }  // namespace editor

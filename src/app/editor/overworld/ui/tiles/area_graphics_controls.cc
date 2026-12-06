@@ -11,10 +11,14 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/graphics/graphics_edit_context.h"
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/graphics/usage_preview.h"
 #include "app/editor/overworld/maps/map_properties.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/color.h"
@@ -422,6 +426,182 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           const gfx::SnesPalette slot_palette =
               OverworldSlotPreviewPalette(map_palette, slot);
 
+          auto open_slot_in_graphics = [editor, map, slot](uint16_t sheet_id) {
+            if (sheet_id == 0xFF || sheet_id >= zelda3::kNumGfxSheets) {
+              return;
+            }
+            const zelda3::GameData* owner = editor->game_data_;
+            const int source_map_id = map->index();
+            auto pal = MakeOverworldSlotPaletteSelection(*map, slot);
+            auto ctx_or =
+                MakeOverworldSlotGraphicsEditContext(*map, slot, owner);
+            if (ctx_or.ok()) {
+              auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
+              ctx_or->refresh_palettes =
+                  [editor, owner, source_map_id,
+                   slot](GraphicsEditContext& target_ctx) -> absl::Status {
+                if (editor->game_data_ != owner ||
+                    !editor->overworld_.is_loaded()) {
+                  return absl::FailedPreconditionError(
+                      "Overworld graphics source session has changed");
+                }
+                const auto* live_map =
+                    editor->overworld_.overworld_map(source_map_id);
+                if (live_map == nullptr) {
+                  return absl::FailedPreconditionError(
+                      "Overworld source map is unavailable");
+                }
+                auto refreshed = MakeOverworldSlotGraphicsEditContext(
+                    *live_map, slot, owner);
+                if (!refreshed.ok()) {
+                  return refreshed.status();
+                }
+                return UpdateGraphicsContextPalettes(target_ctx,
+                                                     std::move(*refreshed));
+              };
+              ctx_or->resolve_live_source = ctx_or->refresh_palettes;
+              ctx_or->preview_revision =
+                  [editor, owner, source_map_id]() -> absl::StatusOr<uint64_t> {
+                if (editor->game_data_ != owner ||
+                    !editor->overworld_.is_loaded()) {
+                  return absl::FailedPreconditionError(
+                      "Overworld source session changed");
+                }
+                const auto* live_map =
+                    editor->overworld_.overworld_map(source_map_id);
+                if (live_map == nullptr) {
+                  return absl::FailedPreconditionError(
+                      "Overworld source map unavailable");
+                }
+                constexpr uint64_t kPrime = 1099511628211ULL;
+                uint64_t hash = 1469598103934665603ULL;
+                auto add = [&](uint64_t value) {
+                  hash = (hash ^ value) * kPrime;
+                };
+                for (int s = 0; s < 8; ++s) {
+                  add(live_map->static_graphics(s));
+                }
+                for (const auto& tile :
+                     editor->overworld_.Tiles16ForMap(source_map_id)) {
+                  for (const auto& quadrant : tile.tiles_info) {
+                    add(gfx::TileInfoToWord(quadrant));
+                  }
+                }
+                const auto& placements = editor->overworld_.GetMapTiles(
+                    zelda3::WorldForOverworldMap(source_map_id));
+                const int local =
+                    source_map_id -
+                    zelda3::WorldForOverworldMap(source_map_id) * 0x40;
+                const int x0 = (local % 8) * 32;
+                const int y0 = (local / 8) * 32;
+                for (int x = x0; x < x0 + 32; ++x) {
+                  if (x >= static_cast<int>(placements.size()) ||
+                      y0 + 32 > static_cast<int>(placements[x].size())) {
+                    return absl::FailedPreconditionError(
+                        "Overworld source grid changed");
+                  }
+                  for (int y = y0; y < y0 + 32; ++y) {
+                    add(placements[x][y]);
+                  }
+                }
+                return hash;
+              };
+              ctx_or->render_preview = [editor, preview_map, owner,
+                                        source_map_id]()
+                  -> absl::StatusOr<usage_preview::PreviewImage> {
+                if (editor->game_data_ != owner ||
+                    !editor->overworld_.is_loaded()) {
+                  return absl::FailedPreconditionError(
+                      "Overworld graphics source session has changed");
+                }
+                std::set<uint16_t> ids;
+                for (int s = 0; s < 8; ++s) {
+                  ids.insert(preview_map->static_graphics(s));
+                }
+                ids.insert(preview_map->animated_sheet());
+                preview_map->SetGraphicsSheetOverrides(
+                    usage_preview::SnapshotSessionSheets(ids, owner));
+                if (const auto* live_map =
+                        editor->overworld_.overworld_map(source_map_id)) {
+                  preview_map->SetGraphicsPreview(live_map->graphics_preview());
+                  preview_map->SetGraphicsDisplayOverride(
+                      live_map->graphics_display_override());
+                }
+                RETURN_IF_ERROR(preview_map->BuildTileset());
+                auto definitions =
+                    editor->overworld_.Tiles16ForMap(source_map_id);
+                RETURN_IF_ERROR(preview_map->BuildTiles16Gfx(
+                    definitions, static_cast<int>(definitions.size())));
+                const int world = zelda3::WorldForOverworldMap(source_map_id);
+                RETURN_IF_ERROR(preview_map->BuildBitmap(
+                    editor->overworld_.GetMapTiles(world)));
+                usage_preview::PreviewImage image;
+                image.width = 512;
+                image.height = 512;
+                image.pixels = preview_map->bitmap_data();
+                image.index0_transparent = false;
+                const auto& palette = preview_map->current_palette();
+                for (size_t i = 0;
+                     i < palette.size() && i < image.colors.size(); ++i) {
+                  const auto rgb = palette[i].rgb();
+                  image.colors[i] = SDL_Color{static_cast<uint8_t>(rgb.x),
+                                              static_cast<uint8_t>(rgb.y),
+                                              static_cast<uint8_t>(rgb.z), 255};
+                }
+                return image;
+              };
+              auto* mgr = static_cast<EditorManager*>(
+                  editor->dependencies_.custom_data);
+              ctx_or->return_to_source = [editor, mgr, source_map_id]() {
+                if (mgr != nullptr) {
+                  mgr->SwitchToEditor(EditorType::kOverworld, true);
+                  editor->SelectMapForEditing(source_map_id, false);
+                  if (editor->dependencies_.window_manager) {
+                    editor->dependencies_.window_manager->OpenWindow(
+                        OverworldPanelIds::kAreaGraphics);
+                  }
+                } else if (auto* bus = ContentRegistry::Context::event_bus()) {
+                  bus->Publish(JumpToMapRequestEvent::Create(source_map_id));
+                }
+              };
+            }
+
+            OpenGraphicsSheetRequestEvent req;
+            req.sheet_id = static_cast<int>(sheet_id);
+            req.palette = std::move(pal);
+            if (ctx_or.ok()) {
+              req.source_context = std::move(*ctx_or);
+            }
+            req.switch_to_graphics = true;
+            req.open_pixel_editor = true;
+
+            if (auto* bus = ContentRegistry::Context::event_bus()) {
+              bus->Publish(req);
+              return;
+            }
+            if (auto* mgr = static_cast<EditorManager*>(
+                    editor->dependencies_.custom_data)) {
+              const auto loaded =
+                  mgr->EnsureEditorAssetsLoaded(EditorType::kGraphics);
+              if (!loaded.ok()) {
+                editor->status_.Update(loaded);
+                return;
+              }
+              if (auto* ed_set = mgr->GetCurrentEditorSet();
+                  ed_set && ed_set->GetGraphicsEditor()) {
+                const auto opened = ed_set->GetGraphicsEditor()->OpenSheet(
+                    req.sheet_id, std::move(req.palette),
+                    std::move(req.source_context), req.open_pixel_editor);
+                editor->status_.Update(opened);
+                if (opened.ok() && req.switch_to_graphics) {
+                  mgr->SwitchToEditor(EditorType::kGraphics, true);
+                }
+                return;
+              }
+            }
+            editor->status_.Update(editor->OpenSheetInGraphicsEditor(sheet_id));
+          };
+
           const bool is_unused = (resolved == 0xFF);
           const bool is_shared_global = !is_unused && resolved < 0xDF;
           const std::string sheet_label =
@@ -506,14 +686,39 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
               ImGui::EndTooltip();
             }
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-              editor->status_.Update(
-                  editor->OpenSheetInGraphicsEditor(resolved));
+              open_slot_in_graphics(resolved);
             }
           }
 
+          const char* edit_label = ICON_MD_EDIT " Edit";
+          const float edit_btn_w =
+              ImGui::CalcTextSize(edit_label).x + style.FramePadding.x * 2.0f;
           const float slot_step_w =
               2.0f * (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
-          const float slot_btn_w = 2.0f * (icon_btn_size + style.ItemSpacing.x);
+          const float slot_btn_w =
+              icon_btn_size + edit_btn_w + 2.0f * style.ItemSpacing.x;
+          auto draw_edit_slot_tooltip = [&]() {
+            if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+              return;
+            }
+            if (is_unused) {
+              ImGui::SetTooltip("%s", tr("Assign a sheet before editing"));
+              return;
+            }
+            const std::string tip = absl::StrFormat(
+                "Edit Sheet $%02X %s", resolved,
+                tr("in Graphics Editor (keeps map palette & live preview)"));
+            ImGui::SetTooltip("%s", tip.c_str());
+          };
+          auto draw_edit_slot_button = [&](const char* btn_id_suffix) {
+            gui::DisabledScope disabled(is_unused);
+            const std::string btn_label = absl::StrFormat(
+                ICON_MD_EDIT " Edit##%s_%d", btn_id_suffix, slot);
+            if (ImGui::SmallButton(btn_label.c_str())) {
+              open_slot_in_graphics(resolved);
+            }
+            draw_edit_slot_tooltip();
+          };
           if (custom_slot) {
             uint8_t raw_val = map->custom_tileset(slot);
             const float input_w = std::max(
@@ -533,15 +738,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                 slot, resolved);
             }
             ImGui::SameLine();
-            if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##CustomSlotOpen",
-                                        icon_btn_size)) {
-              editor->status_.Update(
-                  editor->OpenSheetInGraphicsEditor(resolved));
-            }
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
-                                resolved);
-            }
+            draw_edit_slot_button("CustomSlotOpen");
             DrawSheetPickerPopup(
                 "##CustomSlotSheetPicker", raw_val, /*allow_default_ff=*/true,
                 /*allow_inherit_00=*/false, editor->game_data_, slot_palette,
@@ -572,15 +769,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   slot, resolved);
             }
             ImGui::SameLine();
-            if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##GroupSlotOpen",
-                                        icon_btn_size)) {
-              editor->status_.Update(
-                  editor->OpenSheetInGraphicsEditor(resolved));
-            }
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
-                                resolved);
-            }
+            draw_edit_slot_button("GroupSlotOpen");
             DrawSheetPickerPopup(
                 "##VanillaSlotSheetPicker", group_val,
                 /*allow_default_ff=*/false, /*allow_inherit_00=*/true,
@@ -591,15 +780,14 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           } else {
             ImGui::TextDisabled("$%02X", resolved);
             ImGui::SameLine();
-            if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##StaticSlotOpen",
-                                        icon_btn_size)) {
-              editor->status_.Update(
-                  editor->OpenSheetInGraphicsEditor(resolved));
+            gui::DisabledScope disabled(is_unused);
+            const std::string static_label = absl::StrFormat(
+                ICON_MD_EDIT " Edit Sheet $%02X##StaticSlotOpen_%d", resolved,
+                slot);
+            if (ImGui::SmallButton(static_label.c_str())) {
+              open_slot_in_graphics(resolved);
             }
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
-                                resolved);
-            }
+            draw_edit_slot_tooltip();
           }
         }
         ImGui::EndTable();

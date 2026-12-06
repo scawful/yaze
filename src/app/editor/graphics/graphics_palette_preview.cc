@@ -58,6 +58,50 @@ absl::StatusOr<GraphicsPalettePreview> BuildPreviewFromPalette(
   return GraphicsPalettePreview{gfx::SnesPalette(colors), group_size, rows};
 }
 
+struct ResolvedPaletteRef {
+  const gfx::SnesPalette* palette = nullptr;
+  gfx::SnesPalette owned_palette;
+  std::string layout_group;
+  int group_size = 1;
+};
+
+absl::StatusOr<ResolvedPaletteRef> ResolvePaletteSource(
+    zelda3::GameData& data, const GraphicsPaletteSelection& selection) {
+  ResolvedPaletteRef ref;
+  if (selection.group.empty()) {
+    if (selection.custom_palette.has_value()) {
+      ref.palette = &*selection.custom_palette;
+      ref.layout_group =
+          ref.palette->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      ref.group_size = 1;
+      return ref;
+    }
+    if (!selection.pal_file.empty()) {
+      auto pal_or = LoadBgr555SnesPaletteFile(selection.pal_file);
+      if (!pal_or.ok()) {
+        return pal_or.status();
+      }
+      ref.owned_palette = std::move(*pal_or);
+      ref.palette = &ref.owned_palette;
+      ref.layout_group =
+          ref.palette->size() >= 15 ? "dungeon_main" : "sprites_aux1";
+      ref.group_size = 1;
+      return ref;
+    }
+    return absl::InvalidArgumentError("Preview palette is unavailable");
+  }
+
+  auto* group = data.palette_groups.get_group(selection.group);
+  if (!group || selection.palette < 0 ||
+      selection.palette >= static_cast<int>(group->size())) {
+    return absl::InvalidArgumentError("Preview palette is unavailable");
+  }
+  ref.palette = &group->palette_ref(selection.palette);
+  ref.layout_group = selection.group;
+  ref.group_size = static_cast<int>(group->size());
+  return ref;
+}
+
 }  // namespace
 
 absl::StatusOr<gfx::SnesPalette> LoadBgr555SnesPaletteFile(
@@ -75,35 +119,30 @@ absl::StatusOr<gfx::SnesPalette> LoadBgr555SnesPaletteFile(
 
 absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
     zelda3::GameData& data, const GraphicsPaletteSelection& selection) {
-  if (selection.group.empty()) {
-    if (selection.custom_palette.has_value()) {
-      const auto& pal = *selection.custom_palette;
-      const std::string layout_group =
-          pal.size() >= 15 ? "dungeon_main" : "sprites_aux1";
-      return BuildPreviewFromPalette(pal, layout_group, 1, selection.row,
-                                     selection.half_offset);
-    }
-    if (!selection.pal_file.empty()) {
-      auto pal_or = LoadBgr555SnesPaletteFile(selection.pal_file);
-      if (!pal_or.ok()) {
-        return pal_or.status();
-      }
-      const std::string layout_group =
-          pal_or->size() >= 15 ? "dungeon_main" : "sprites_aux1";
-      return BuildPreviewFromPalette(*pal_or, layout_group, 1, selection.row,
-                                     selection.half_offset);
-    }
-    return absl::InvalidArgumentError("Preview palette is unavailable");
+  auto ref_or = ResolvePaletteSource(data, selection);
+  if (!ref_or.ok()) {
+    return ref_or.status();
   }
-
-  auto* group = data.palette_groups.get_group(selection.group);
-  if (!group || selection.palette < 0 || selection.palette >= group->size()) {
-    return absl::InvalidArgumentError("Preview palette is unavailable");
-  }
-  const auto& palette = group->palette_ref(selection.palette);
-  return BuildPreviewFromPalette(palette, selection.group,
-                                 static_cast<int>(group->size()), selection.row,
+  return BuildPreviewFromPalette(*ref_or->palette, ref_or->layout_group,
+                                 ref_or->group_size, selection.row,
                                  selection.half_offset);
+}
+
+absl::StatusOr<GraphicsPaletteLayoutInfo> InspectGraphicsPreviewPaletteLayout(
+    zelda3::GameData& data, const GraphicsPaletteSelection& selection) {
+  auto ref_or = ResolvePaletteSource(data, selection);
+  if (!ref_or.ok()) {
+    return ref_or.status();
+  }
+  const auto layout = internal::GetPaletteRowLayout(ref_or->layout_group,
+                                                    ref_or->palette->size());
+  const int rows = internal::GetPaletteRowCount(ref_or->palette->size(),
+                                                layout.colors_per_row);
+  return GraphicsPaletteLayoutInfo{
+      .palette_count = ref_or->group_size,
+      .row_count = rows,
+      .supports_half_offset = layout.colors_per_row >= 15,
+  };
 }
 
 absl::Status SetGraphicsPreviewPalette(

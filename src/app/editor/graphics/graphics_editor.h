@@ -29,6 +29,7 @@
 #include "app/editor/graphics/ui/image_import/image_import_view.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
+#include "app/editor/registry/event_bus.h"
 #include "app/editor/shell/editor_frame.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -40,11 +41,36 @@
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 
+namespace yaze::zelda3 {
+class OverworldMap;
+class Room;
+}  // namespace yaze::zelda3
+
 namespace yaze {
 namespace editor {
 
 class GraphicsEditorSaveStoplossTestPeer;
 class ProjectOpenResilienceTestPeer;
+
+// Request published over EventBus to switch to GraphicsEditor (or open Pixel
+// Editor directly) on `sheet_id` while preserving map/room palette and live
+// preview context.
+struct OpenGraphicsSheetRequestEvent : public Event {
+  int sheet_id = 0;
+  std::optional<GraphicsPaletteSelection> palette;
+  std::optional<GraphicsEditContext> source_context;
+  bool switch_to_graphics = true;
+  bool open_pixel_editor = true;
+  bool open_sheet_browser = false;
+};
+
+std::optional<GraphicsPaletteSelection> MakeOverworldSlotPaletteSelection(
+    const zelda3::OverworldMap& map, int slot,
+    std::optional<int> palette_row_override = std::nullopt);
+
+std::optional<GraphicsPaletteSelection> MakeDungeonSlotPaletteSelection(
+    const zelda3::Room& room, int slot, const zelda3::GameData* owner,
+    std::optional<int> palette_row_override = std::nullopt);
 
 struct GraphicsWorkbenchViewCallbacks {
   std::function<void(float)> draw_sheets;
@@ -190,6 +216,24 @@ class GraphicsEditor : public Editor {
                                    const std::vector<core::ActorPixel>& edits);
   void ShowCharacterDraft(uint64_t id);
   GraphicsScratchView* character_artwork() { return scratch_view_.get(); }
+  GraphicsScratchView* scratch_view() { return scratch_view_.get(); }
+  const GraphicsScratchView* scratch_view() const {
+    return scratch_view_.get();
+  }
+  PixelEditorPanel* pixel_editor() { return pixel_editor_panel_.get(); }
+  const PixelEditorPanel* pixel_editor() const {
+    return pixel_editor_panel_.get();
+  }
+  float PixelEditorZoom() const;
+  void SetPixelEditorZoom(float zoom);
+  float ScratchListWidth() const;
+  void SetScratchListWidth(float width);
+  uint64_t sheet_edit_revision() const { return sheet_edit_revision_; }
+  std::optional<uint16_t> last_modified_sheet() const {
+    return last_modified_sheet_;
+  }
+  bool HasActivePixelStroke() const;
+  bool IsLivePreviewEnabled() const;
   uint64_t source_artwork_revision() const {
     return scratch_view_ ? scratch_view_->source_revision() : 0;
   }
@@ -319,6 +363,17 @@ class GraphicsEditor : public Editor {
   void ToggleGrid();
   void PrevSheet();
   void SelectSheet(uint16_t sheet_id);
+  // Selects `sheet_id`, optionally applies a map/room preview palette and
+  // context-preserving source preview (live preview + return-to-source), and
+  // focuses Pixel Editor.
+  absl::Status OpenSheet(
+      int sheet_id, std::optional<GraphicsPaletteSelection> pal = std::nullopt,
+      std::optional<GraphicsEditContext> source_context = std::nullopt,
+      bool open_pixel_editor = true);
+  // Opens `sheet_id` while preserving its existing preview palette and any
+  // active source_context that already targets `sheet_id`.
+  absl::Status OpenSheetPreservingContext(int sheet_id,
+                                          bool open_pixel_editor = true);
   absl::Status SelectLinkForm(int index);
   const LinkSpritePanel* link_sprite_panel() const {
     return link_sprite_panel_.get();
@@ -506,6 +561,9 @@ class GraphicsEditor : public Editor {
 
   // Status tracking
   absl::Status status_;
+  std::optional<float> pending_scratch_list_width_;
+  uint64_t sheet_edit_revision_ = 0;
+  std::optional<uint16_t> last_modified_sheet_;
 
   // Core references
   Rom* rom_;

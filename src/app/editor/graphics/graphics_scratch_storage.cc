@@ -7,6 +7,7 @@
 
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
+#include "util/indexed_png.h"
 #include "util/macro.h"
 
 namespace yaze::editor::graphics_scratch_storage {
@@ -14,19 +15,24 @@ namespace {
 
 constexpr uint64_t kMaxBinContainerBytes = 64 * 1024 * 1024;
 
-absl::StatusOr<std::filesystem::path> ResolveBinPath(const std::string& path) {
+absl::StatusOr<std::filesystem::path> ResolveExportPath(
+    const std::string& path, const char* empty_message) {
   if (path.empty() || path.find('\0') != std::string::npos)
-    return absl::InvalidArgumentError("Select a BIN path");
+    return absl::InvalidArgumentError(empty_message);
   std::error_code ec;
   const auto absolute = std::filesystem::absolute(path, ec);
   if (ec)
-    return absl::InvalidArgumentError("Cannot resolve BIN path: " +
+    return absl::InvalidArgumentError("Cannot resolve export path: " +
                                       ec.message());
   auto resolved = std::filesystem::weakly_canonical(absolute, ec);
   if (ec)
-    return absl::InvalidArgumentError("Cannot resolve BIN path: " +
+    return absl::InvalidArgumentError("Cannot resolve export path: " +
                                       ec.message());
   return resolved;
+}
+
+absl::StatusOr<std::filesystem::path> ResolveBinPath(const std::string& path) {
+  return ResolveExportPath(path, "Select a BIN path");
 }
 
 bool PathsAlias(const std::filesystem::path& a,
@@ -292,6 +298,65 @@ absl::StatusOr<BinExportResult> ExportBin(
   ASSIGN_OR_RETURN(auto staged,
                    StageCustomBinUpdate(asset, path, library_path, validator));
   return BinExportResult{staged.same_source, std::move(staged.published_chunk)};
+}
+
+absl::StatusOr<std::vector<uint8_t>> EncodeScratchPng(
+    const GraphicsScratchAsset& asset,
+    std::optional<std::array<uint16_t, 16>> palette_override) {
+  RETURN_IF_ERROR(asset.Validate());
+  const auto& source_palette =
+      palette_override ? *palette_override : asset.palette;
+  const size_t color_count = static_cast<size_t>(1) << asset.bpp;
+  std::vector<std::array<uint8_t, 4>> rgba_palette;
+  rgba_palette.reserve(color_count);
+  for (size_t i = 0; i < color_count; ++i) {
+    const uint16_t c = source_palette[i] & 0x7FFF;
+    rgba_palette.push_back({
+        static_cast<uint8_t>((c & 31) * 255 / 31),
+        static_cast<uint8_t>(((c >> 5) & 31) * 255 / 31),
+        static_cast<uint8_t>(((c >> 10) & 31) * 255 / 31),
+        static_cast<uint8_t>(i == 0 ? 0 : 255),
+    });
+  }
+  return util::EncodeIndexedPng(128, 32, asset.pixels, rgba_palette);
+}
+
+absl::Status ExportPng(
+    const GraphicsScratchAsset& asset, const std::string& path,
+    const std::string& library_path,
+    std::optional<std::array<uint16_t, 16>> palette_override,
+    const std::function<absl::Status(const std::string&)>& validator) {
+  ASSIGN_OR_RETURN(const auto png_bytes,
+                   EncodeScratchPng(asset, std::move(palette_override)));
+  ASSIGN_OR_RETURN(const auto target,
+                   ResolveExportPath(path, "Select a PNG path"));
+  if (!library_path.empty() && PathsAlias(target, library_path)) {
+    return absl::FailedPreconditionError(
+        "PNG export cannot replace the scratch library");
+  }
+  if (validator) {
+    RETURN_IF_ERROR(validator(target.string()));
+  }
+#ifndef __EMSCRIPTEN__
+  ASSIGN_OR_RETURN(auto lock, core::AcquireSourceArtifactPublicationLock(
+                                  {target}, {"graphics PNG", "exported PNG"}));
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(target, ec);
+  if (ec) {
+    return absl::PermissionDeniedError("Cannot inspect PNG destination: " +
+                                       ec.message());
+  }
+  if (exists && !std::filesystem::is_regular_file(target, ec)) {
+    return absl::FailedPreconditionError(
+        "PNG destination is not a regular file");
+  }
+  std::string payload(reinterpret_cast<const char*>(png_bytes.data()),
+                      png_bytes.size());
+  return project::WriteProjectFileAtomically(target.string(), payload, exists);
+#else
+  (void)png_bytes;
+  return absl::UnimplementedError("PNG export requires the desktop editor");
+#endif
 }
 
 }  // namespace yaze::editor::graphics_scratch_storage
