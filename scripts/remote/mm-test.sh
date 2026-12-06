@@ -25,7 +25,7 @@
 # MM_HOST is unset, default "mm": first ready box with a free build lock, else
 # wait on the first reachable), MM_REMOTE_ROOT (runner dir relative to the
 # remote home, default src/yaze-remote), MM_MAX_WORKTREES (legacy; no automatic removal),
-# MM_LOCK_WAIT_MIN (default 120).
+# MM_LOCK_WAIT_MIN (default 120), MM_CONFIG (build config, default RelWithDebInfo).
 # Exit: 0 pass, 1 test failures, 2 configure/build failure, 3 setup/usage error.
 # See scripts/remote/README.md.
 set -euo pipefail
@@ -148,7 +148,7 @@ sha=$sha
 slug=$slug
 mode=$mode
 preset=$preset
-config=RelWithDebInfo
+config=${MM_CONFIG:-RelWithDebInfo}
 targets=${targets[*]}
 filter=$filter
 gtest_args=$gtest_args
