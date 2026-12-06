@@ -546,17 +546,12 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
   draw_list->AddCircleFilled(icon_center, icon_radius, icon_bg, 32);
 
   // Draw icon
-  ImFont* icon_font = ImGui::GetFont();
-  if (ImGui::GetIO().Fonts->Fonts.size() > 2 &&
-      card_size.y >= kDashboardCardBaseHeight) {
-    icon_font = ImGui::GetIO().Fonts->Fonts[2];
-  } else if (ImGui::GetIO().Fonts->Fonts.size() > 1) {
-    icon_font = ImGui::GetIO().Fonts->Fonts[1];
-  }
+  // Material Icons are merged into every loaded face, so the current font
+  // draws the glyph. Indexing the atlas picked whichever face happened to sit
+  // at that slot (Cousine, or an installed font) at its load size.
+  ImFont* icon_font = text_font;
   {
-    gui::FontScope icon_font_scope(icon_font,
-                                   icon_font ? icon_font->LegacySize : 0.0f);
-    const float icon_font_size = ImGui::GetFontSize();
+    const float icon_font_size = text_font_size;
     const ImVec2 icon_size = icon_font->CalcTextSizeA(icon_font_size, FLT_MAX,
                                                       0.0f, info.icon.c_str());
     const ImVec2 icon_text_pos(icon_center.x - icon_size.x * 0.5f,
