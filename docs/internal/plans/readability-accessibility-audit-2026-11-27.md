@@ -9,6 +9,17 @@ Evidence method: code reads and greps, plus a WCAG contrast script run over
 `assets/themes/*.theme`. Nothing in this audit was checked visually in a
 running yaze window.
 
+## Status (2026-12-06)
+
+| Item | State |
+|---|---|
+| R1 mono role | Done: `gui::GetMonoFont()` (`font_roles.h`) in text, hex and disassembly views |
+| R2/R3 contrast | Done at 3:1: `ApplySmartDefaults` lifts `text_disabled` and error/warning/success/info against the window (`8b8337f53`); 13 presets change, Classic YAZE does not. A 4.5:1 status floor would also shift Classic error (4.3) and success (3.9), so it was not taken. `TextMuted` migration not started. |
+| R5 tooltips | Done outside owner-gated areas (`8b8337f53`). Still open: `overworld/` (scratch_space, overworld_editor), `settings_panel.cc` close, `dungeon_workbench_room_inspector.cc` bulk nudge/size (8) |
+| R6 atlas indices | Done (`0211bdbe3`): dashboard and editor-picker cards draw icons with the current font |
+| Zoom shortcuts (§4.3) | Already present: `ui.font_scale_*` (Ctrl/Cmd `=` `-` `0`) |
+| R4, R7, R8, R9 | Open |
+
 ## 1. What yaze already has
 
 Do not rebuild these.
