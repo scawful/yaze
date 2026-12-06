@@ -351,6 +351,7 @@ if(YAZE_BUILD_TESTS)
     unit/rom/private_rom_diff_test.cc
     unit/rom/rom_diff_test.cc
     unit/rom/write_fence_test.cc
+    unit/rom/planned_writes_test.cc
     unit/rom/private_lyra_reservation_test.cc
     unit/emu/emulator_test.cc
     unit/emu/cpu_flags_test.cc

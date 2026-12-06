@@ -45,10 +45,9 @@
 #include "imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "rom/planned_writes.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
-#include "rom/transaction.h"
-#include "rom/write_fence.h"
 #include "util/file_util.h"
 #include "util/hex.h"
 #include "util/log.h"
@@ -2481,47 +2480,21 @@ absl::StatusOr<MessageEditor::SavePlan> MessageEditor::BuildSavePlan(
           "Expanded message region is outside the ROM");
     }
 
-    const int64_t capacity = static_cast<int64_t>(end) - start + 1;
-    std::vector<uint8_t> bytes;
-    bytes.reserve(static_cast<size_t>(capacity));
-    plan.expanded_message_addresses.reserve(expanded_messages_.size());
-
-    for (size_t index = 0; index < expanded_messages_.size(); ++index) {
-      const auto& message = expanded_messages_[index];
-      auto parsed = ParseMessageToDataWithDiagnostics(
-          message.RawString,
-          active_charmap_.empty() ? nullptr : &active_charmap_);
-      if (!parsed.ok()) {
-        return absl::InvalidArgumentError(
-            absl::StrFormat("Expanded message %d is invalid: %s",
-                            static_cast<int>(index), parsed.errors.front()));
-      }
-      if (message.RawString.find("[BANK]") != std::string::npos) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "Expanded message %d contains [BANK], which is only valid in the "
-            "vanilla message stream",
-            static_cast<int>(index)));
-      }
-
-      const int64_t needed = static_cast<int64_t>(parsed.bytes.size()) + 1;
-      if (static_cast<int64_t>(bytes.size()) + needed + 1 > capacity) {
-        return absl::ResourceExhaustedError(absl::StrFormat(
-            "Expanded message data exceeds bank boundary "
-            "(at message %d, used=%d, needed=%d, capacity=%d, end=0x%06X)",
-            static_cast<int>(index), static_cast<int>(bytes.size()),
-            static_cast<int>(needed), static_cast<int>(capacity), end));
-      }
-
-      plan.expanded_message_addresses.push_back(start +
-                                                static_cast<int>(bytes.size()));
-      bytes.insert(bytes.end(), parsed.bytes.begin(), parsed.bytes.end());
-      bytes.push_back(kMessageTerminator);
+    std::vector<std::string> texts;
+    texts.reserve(expanded_messages_.size());
+    for (const auto& message : expanded_messages_) {
+      texts.push_back(message.RawString);
     }
-    bytes.push_back(0xFF);
+    ASSIGN_OR_RETURN(ExpandedMessageBankImage image,
+                     BuildExpandedMessageBankImage(
+                         start, end, texts,
+                         active_charmap_.empty() ? nullptr : &active_charmap_));
 
     plan.saves_expanded_messages = true;
+    plan.expanded_message_addresses = std::move(image.message_addresses);
     plan.writes.push_back({SaveDomain::kExpandedMessages,
-                           static_cast<uint32_t>(start), std::move(bytes)});
+                           static_cast<uint32_t>(start),
+                           std::move(image.bytes)});
   }
 
   for (const auto& write : plan.writes) {
@@ -2569,7 +2542,8 @@ absl::Status MessageEditor::ApplySavePlan(const SavePlan& plan) {
     return absl::OkStatus();
   }
 
-  yaze::rom::WriteFence fence;
+  std::vector<yaze::rom::PlannedWrite> writes;
+  writes.reserve(plan.writes.size());
   for (const auto& write : plan.writes) {
     const char* label = "MessageData";
     switch (write.domain) {
@@ -2586,29 +2560,10 @@ absl::Status MessageEditor::ApplySavePlan(const SavePlan& plan) {
         label = "ExpandedMessageBank";
         break;
     }
-    RETURN_IF_ERROR(fence.Allow(write.start, write.end(), label));
+    writes.push_back(yaze::rom::PlannedWrite{write.start, write.bytes, label});
   }
-
-  ScopedRomTransaction transaction(*rom_);
-  yaze::rom::ScopedWriteFence fence_scope(rom_, &fence);
-  if (rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
-    const auto baseline = rom_->vector();
-    auto candidate = baseline;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    for (const auto& write : plan.writes) {
-      std::copy(write.bytes.begin(), write.bytes.end(),
-                candidate.begin() + write.start);
-      ranges.emplace_back(write.start, write.end());
-    }
-    RETURN_IF_ERROR(rom_->CommitNativeNonOverworldImage(
-        baseline, std::move(candidate), ranges));
-  } else {
-    for (const auto& write : plan.writes) {
-      RETURN_IF_ERROR(
-          rom_->WriteVector(static_cast<int>(write.start), write.bytes));
-    }
-  }
-  transaction.Commit();
+  // Same commit path as z3ed's message writers (native layouts included).
+  RETURN_IF_ERROR(yaze::rom::ApplyPlannedWrites(*rom_, writes));
 
   if (plan.saves_expanded_messages) {
     for (size_t index = 0; index < expanded_messages_.size() &&
