@@ -11,6 +11,7 @@
 #include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/system/editor_manager_interfaces.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style.h"
@@ -89,16 +90,6 @@ FlowLayout ComputeFlowLayout(float avail_width, float min_width,
   layout.columns = columns;
 
   return layout;
-}
-
-// Size for an emphasised run of text, as a multiple of the body size.
-// FontSizeBase starts at 0 and is resolved on the first frame, and PushFont
-// reads 0 as "keep current size", so fall back to the resolved size.
-float HeadingFontSize(float multiplier) {
-  const float base = ImGui::GetStyle().FontSizeBase > 0.0f
-                         ? ImGui::GetStyle().FontSizeBase
-                         : ImGui::GetFontSize();
-  return base * multiplier;
 }
 
 // True when the active theme paints on a light ground. Five of the shipped
@@ -285,14 +276,8 @@ void DashboardPanel::DrawWelcomeHeader() {
   const ImVec4 accent = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
 
-  // Scale the current face rather than indexing the atlas. Every font in the
-  // registry loads at the same size and the icon/Japanese passes merge into
-  // the previous face instead of appending, so Fonts[2] was Cousine — a
-  // monospace code face at body size. The heading got a typeface swap nobody
-  // asked for, no size change, and an unchecked index into a vector whose
-  // length depends on which fonts actually loaded.
   {
-    gui::FontScope heading_font(nullptr, HeadingFontSize(1.4f));
+    gui::TextRoleScope heading_font(gui::TextRole::kHeading);
     ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
   }
 
@@ -545,17 +530,13 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
       ImGui::GetColorU32(WithAlpha(base_color, 1.0f * disabled_alpha));
   draw_list->AddCircleFilled(icon_center, icon_radius, icon_bg, 32);
 
-  // Draw icon
-  ImFont* icon_font = ImGui::GetFont();
-  if (ImGui::GetIO().Fonts->Fonts.size() > 2 &&
-      card_size.y >= kDashboardCardBaseHeight) {
-    icon_font = ImGui::GetIO().Fonts->Fonts[2];
-  } else if (ImGui::GetIO().Fonts->Fonts.size() > 1) {
-    icon_font = ImGui::GetIO().Fonts->Fonts[1];
-  }
+  // Draw icon using the active font's merged Material Icons at a semantic
+  // role size rather than hard-coding atlas font indices (audit R6).
   {
-    gui::FontScope icon_font_scope(icon_font,
-                                   icon_font ? icon_font->LegacySize : 0.0f);
+    gui::TextRoleScope icon_font_scope(card_size.y >= kDashboardCardBaseHeight
+                                           ? gui::TextRole::kHeading
+                                           : gui::TextRole::kSubheading);
+    ImFont* icon_font = ImGui::GetFont();
     const float icon_font_size = ImGui::GetFontSize();
     const ImVec2 icon_size = icon_font->CalcTextSizeA(icon_font_size, FLT_MAX,
                                                       0.0f, info.icon.c_str());
@@ -606,7 +587,7 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
     ImGui::SetNextWindowSize(ImVec2(tooltip_width, 0), ImGuiCond_Always);
     ImGui::BeginTooltip();
     {
-      gui::FontScope tooltip_font(nullptr, HeadingFontSize(1.15f));
+      gui::TextRoleScope tooltip_font(gui::TextRole::kSubheading);
       ImGui::TextColored(WithAlpha(base_color, disabled_alpha), "%s %s",
                          info.icon.c_str(), info.name.c_str());
     }

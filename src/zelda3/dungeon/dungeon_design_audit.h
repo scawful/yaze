@@ -88,6 +88,7 @@ struct DungeonDesignObject {
   bool is_block = false;   // ObjectOption::Block (push block table row).
   bool is_switch = false;  // Name says "switch" (floor/star switches).
   bool is_solid_scenery = false;  // Name says wall or peg.
+  int stair_slot = -1;  // Header slot from the collision replay, or unresolved.
 };
 
 struct DungeonDesignSprite {

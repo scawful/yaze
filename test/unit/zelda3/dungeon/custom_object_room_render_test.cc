@@ -325,6 +325,13 @@ TEST_F(CustomObjectRoomRenderTest,
 }
 
 TEST_F(CustomObjectRoomRenderTest,
+       CheckedRenderReturnsMissingExpandedObjectCatalog) {
+  Room room = MakeRoomWithObject(RoomObject::MakeExpanded(0x10, 3, 4));
+  EXPECT_EQ(room.RenderRoomGraphicsChecked().code(),
+            absl::StatusCode::kFailedPrecondition);
+}
+
+TEST_F(CustomObjectRoomRenderTest,
        MissingCustomObjectBinDrawsDiagnosticPlaceholderOnRoomCanvas) {
   EnableCustomObjects({"missing_track.bin"});
 

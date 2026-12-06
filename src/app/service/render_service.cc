@@ -376,7 +376,10 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     wall_kit_notes = std::move(preview_res.notes);
     RETURN_IF_ERROR(preview_res.graphics_status);
   }
-  room.RenderRoomGraphics();
+  const auto draw_status = room.RenderRoomGraphicsChecked();
+  if (req.require_drawn_objects) {
+    RETURN_IF_ERROR(draw_status);
+  }
 
   // Composite all layers to a single Bitmap (CPU, SDL surface with palette).
   zelda3::RoomLayerManager layer_mgr;

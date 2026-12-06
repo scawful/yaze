@@ -29,6 +29,7 @@
 #include "app/editor/system/session/rom_file_manager.h"
 #include "app/editor/system/session/session_coordinator.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style_guard.h"
@@ -1768,11 +1769,6 @@ bool RunShortcutAction(const ShortcutManager* manager,
   return true;
 }
 
-// Fallback used only when the shortcut action is not registered.
-constexpr float kMenuFontScaleStep = 0.05f;
-constexpr float kMenuFontScaleMin = 0.5f;
-constexpr float kMenuFontScaleMax = 2.0f;
-
 void SyncThemeSizingAfterScaleChange() {
   if (ImGui::GetCurrentContext() == nullptr) {
     return;
@@ -1791,11 +1787,9 @@ void MenuOrchestrator::OnZoomIn() {
     if (!editor_manager_) {
       return;
     }
-    const float scale =
-        editor_manager_->user_settings().prefs().font_global_scale +
-        kMenuFontScaleStep;
-    editor_manager_->SetFontGlobalScale(
-        std::clamp(scale, kMenuFontScaleMin, kMenuFontScaleMax));
+    const float current =
+        editor_manager_->user_settings().prefs().font_global_scale;
+    editor_manager_->SetFontGlobalScale(gui::StepFontScalePreset(current, 1));
   }
   SyncThemeSizingAfterScaleChange();
 }
@@ -1805,11 +1799,9 @@ void MenuOrchestrator::OnZoomOut() {
     if (!editor_manager_) {
       return;
     }
-    const float scale =
-        editor_manager_->user_settings().prefs().font_global_scale -
-        kMenuFontScaleStep;
-    editor_manager_->SetFontGlobalScale(
-        std::clamp(scale, kMenuFontScaleMin, kMenuFontScaleMax));
+    const float current =
+        editor_manager_->user_settings().prefs().font_global_scale;
+    editor_manager_->SetFontGlobalScale(gui::StepFontScalePreset(current, -1));
   }
   SyncThemeSizingAfterScaleChange();
 }

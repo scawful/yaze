@@ -1,4 +1,5 @@
 #include "app/editor/oracle/oracle_atlas_bridge.h"
+#include "app/editor/oracle/panels/apothecary_panel.h"
 #include "app/editor/oracle/panels/item_progression_panel.h"
 #include "app/editor/oracle/panels/world_atlas_panel.h"
 #include "app/editor/oracle/planning_board_data.h"
@@ -6,6 +7,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 
 #include <gtest/gtest.h>
+#include "zelda3/overworld/overworld_item.h"
 
 #include <algorithm>
 #include <array>
@@ -22,13 +24,34 @@
 #include "core/hack_manifest.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
+#include "rom/rom.h"
 #include "util/indexed_png.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_sprite_io.h"
 
 namespace yaze::editor {
 namespace {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+TEST(OraclePlanningBoardTest, SameRomEditInvalidatesCachedPlacementScan) {
+  Rom rom;
+  auto bytes = std::vector<uint8_t>(0x8000, 0);
+  ASSERT_TRUE(rom.LoadFromData(bytes, {.strip_header = false,
+                                       .load_resource_labels = false})
+                  .ok());
+  PlanningRomChangeTracker changes;
+  auto now = PlanningRomChangeTracker::Clock::now();
+  EXPECT_TRUE(changes.Changed(&rom, now));
+  EXPECT_FALSE(changes.Changed(&rom, now));
+  rom.mutable_data()[42] = 3;
+  now += std::chrono::seconds(1);
+  EXPECT_TRUE(changes.Changed(&rom, now));
+  EXPECT_FALSE(changes.Changed(&rom, now + std::chrono::seconds(1)));
+  EXPECT_TRUE(changes.Changed(nullptr, now));
+}
 
 class ScopedEnvVar {
  public:
@@ -659,15 +682,20 @@ TEST(OraclePlanningBoardTest, PanelsAndBridgeMeetAdmissionAndHandoffContracts) {
 
   auto prog = std::make_unique<ItemProgressionPanel>();
   auto atlas = std::make_unique<WorldAtlasPanel>();
+  auto apothecary = std::make_unique<ApothecaryPanel>();
   EXPECT_EQ(prog->GetId(), "oracle.item_progression");
   EXPECT_EQ(prog->GetEditorCategory(), "Agent");
   EXPECT_EQ(prog->GetWindowLifecycle(), WindowLifecycle::CrossEditor);
   EXPECT_EQ(atlas->GetId(), "oracle.world_atlas");
   EXPECT_EQ(atlas->GetEditorCategory(), "Agent");
   EXPECT_EQ(atlas->GetWindowLifecycle(), WindowLifecycle::CrossEditor);
+  EXPECT_EQ(apothecary->GetId(), "oracle.apothecary");
+  EXPECT_EQ(apothecary->GetEditorCategory(), "Agent");
+  EXPECT_EQ(apothecary->GetWindowLifecycle(), WindowLifecycle::CrossEditor);
 
   wm.RegisterWindowContent(std::move(prog));
   wm.RegisterWindowContent(std::move(atlas));
+  wm.RegisterWindowContent(std::move(apothecary));
   EXPECT_TRUE(AuditPanelAdmission(wm, 0).empty());
 
   OracleAtlasBridge::Get().ClearForTest();
@@ -679,6 +707,134 @@ TEST(OraclePlanningBoardTest, PanelsAndBridgeMeetAdmissionAndHandoffContracts) {
   EXPECT_EQ(req->numeric_id, 0x04B);
   EXPECT_EQ(req->beat_id, "B02_D1");
   EXPECT_FALSE(OracleAtlasBridge::Get().ConsumeAtlasFocus(&serial).has_value());
+}
+
+TEST(OraclePlanningBoardTest, ReconcilesBoardCountsAndChestsDirectlyFromRom) {
+  std::vector<uint8_t> data(0x200000, 0x00);
+  data[0x7FDC] = 0xFF;
+  data[0x7FDD] = 0xFF;
+  // Each vanilla light-world screen owns its sprite list. Dark-world screens
+  // share this parent table and add their own world offset.
+  std::fill_n(data.begin() + zelda3::kOverworldScreenSize, 128, 1);
+  for (int map = 0; map < 64; ++map)
+    data[zelda3::kOverworldMapParentId + map] = map;
+
+  auto write_word = [&](int pc, uint16_t val) {
+    data[pc] = static_cast<uint8_t>(val & 0xFF);
+    data[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  data[0x4CB41] = 0xFF;
+  data[0x4CB50] = 0x00;
+  data[0x4CB51] = 0xFF;
+  for (int i = 0; i < 64; ++i)
+    write_word(0x4C881 + i * 2, 0xCB41);
+  for (int i = 0; i < 144; ++i)
+    write_word(0x4C901 + i * 2, 0xCB41);
+  for (int i = 0; i < 144; ++i)
+    write_word(0x4CA21 + i * 2, 0xCB41);
+
+  // Add OW sprite on area 0x05 phase 1 (absent in phase 2 -> day/night diff)
+  write_word(0x4C901 + 0x05 * 2, 0xCC00);
+  data[0x4CC00] = 0x04;
+  data[0x4CC01] = 0x06;
+  data[0x4CC02] = 0x2D;
+  data[0x4CC03] = 0xFF;
+
+  // Room sprite table pointer & room 0x001 sprite
+  write_word(zelda3::kRoomsSpritePointer, 0xD62E);
+  for (int r = 0; r < zelda3::kNumberOfRooms; ++r) {
+    write_word(0x4D62E + r * 2, 0xCB50);
+  }
+  write_word(0x4D62E + 1 * 2, 0xCE00);
+  data[0x4CE00] = 0x00;
+  data[0x4CE01] = 0x05;
+  data[0x4CE02] = 0x07;
+  data[0x4CE03] = 0x2D;
+  data[0x4CE04] = 0xFF;
+
+  // Each map has a valid empty item list; $05 owns a single loose item.
+  data[zelda3::overworldItemsAddress + 0] = 0;
+  data[zelda3::overworldItemsAddress + 1] = 0x80;
+  data[zelda3::overworldItemsAddress + 2] = 0x1B;
+  data[zelda3::overworldItemsAddressBank] = 0x1B;
+  for (int m = 0; m < 128; ++m)
+    write_word(0xD8000 + 2 * m, 0x8200);
+  write_word(0xD8200, 0xFFFF);
+  write_word(0xD8000 + 2 * 5, 0x8210);
+  write_word(0xD8210, 0x0102);
+  data[0xD8212] = 0x07;
+  write_word(0xD8213, 0xFFFF);
+
+  // Chest table at $0A:8000 (PC 0x50000): Room 0x001 has item 0x07
+  write_word(zelda3::kChestsLengthPointer, 3);
+  data[zelda3::kChestsDataPointer1 + 0] = 0x00;
+  data[zelda3::kChestsDataPointer1 + 1] = 0x80;
+  data[zelda3::kChestsDataPointer1 + 2] = 0x0A;
+  write_word(0x50000, 0x0001);
+  data[0x50002] = 0x07;
+
+  Rom rom;
+  Rom::LoadOptions opts;
+  opts.load_resource_labels = false;
+  ASSERT_TRUE(rom.LoadFromData(data, opts).ok());
+
+  PlanningBoardSnapshot snap;
+  TrackerEntry fire_rod;
+  fire_rod.id = "fire_rod";
+  fire_rod.name = "Fire Rod";
+  fire_rod.receipt = "0x07";
+  snap.entries.push_back(fire_rod);
+
+  auto summary_or = ReconcilePlanningBoardWithRom(&snap, &rom);
+  ASSERT_TRUE(summary_or.ok()) << summary_or.status();
+  EXPECT_TRUE(snap.rom_reconciled);
+  EXPECT_TRUE(summary_or->rom_loaded);
+  EXPECT_EQ(summary_or->ow_sprites_found, 1);
+  EXPECT_EQ(summary_or->uw_sprites_found, 1);
+  EXPECT_EQ(summary_or->uw_chests_found, 1);
+  EXPECT_EQ(summary_or->tracker_items_reconciled, 1);
+  EXPECT_EQ(summary_or->day_night_diff_areas, 1);
+
+  const AtlasArea* area_05 = snap.FindArea("05");
+  ASSERT_NE(area_05, nullptr);
+  EXPECT_EQ(area_05->sprites, 1);
+  EXPECT_EQ(area_05->items, 1);
+  EXPECT_EQ(summary_or->ow_items_found, 1);
+  EXPECT_TRUE(area_05->live_rom_reconciled);
+
+  const AtlasRoom* room_001 = snap.FindRoom("001");
+  ASSERT_NE(room_001, nullptr);
+  EXPECT_EQ(room_001->sprites.size(), 1u);
+  EXPECT_EQ(room_001->chests.size(), 1u);
+  EXPECT_TRUE(room_001->live_rom_reconciled);
+
+  EXPECT_TRUE(snap.entries[0].rom_reconciled);
+  EXPECT_EQ(snap.entries[0].rom_chest_room, 0x001);
+
+  // The board may carry a previous night override that the ROM now removes.
+  // Keep its descriptive row while clearing obsolete differences and counts.
+  ASSERT_EQ(snap.world_life_maps.size(), 1u);
+  ASSERT_TRUE(snap.world_life_maps[0].has_diff);
+  snap.world_life_maps[0].id = "$05";  // world_life.json spelling
+  snap.world_life_maps[0].label = "Village";
+  ASSERT_TRUE(rom.WriteShort(0x4CA21 + 0x05 * 2, 0xCC00).ok());
+  auto refreshed = ReconcilePlanningBoardWithRom(&snap, &rom);
+  ASSERT_TRUE(refreshed.ok()) << refreshed.status();
+  EXPECT_EQ(refreshed->day_night_diff_areas, 0);
+  ASSERT_EQ(snap.world_life_maps.size(), 1u);
+  const auto& village = snap.world_life_maps[0];
+  EXPECT_EQ(village.label, "Village");
+  EXPECT_FALSE(village.has_diff);
+  EXPECT_EQ(village.day_count, 1);
+  EXPECT_EQ(village.night_count, 1);
+  EXPECT_TRUE(village.added.empty());
+  EXPECT_TRUE(village.removed.empty());
+
+  // A failed refresh must preserve the last complete snapshot.
+  ASSERT_TRUE(rom.WriteShort(0x4D62E + 2, 0x0001).ok());
+  EXPECT_FALSE(ReconcilePlanningBoardWithRom(&snap, &rom).ok());
+  EXPECT_EQ(snap.FindRoom("001")->sprites.size(), 1u);
+  EXPECT_EQ(snap.FindArea("05")->items, 1);
 }
 
 }  // namespace

@@ -10,13 +10,15 @@
 namespace yaze::zelda3 {
 namespace {
 
-DungeonDesignObject Object(int id, int x, int y, int layer = 0, int order = 0) {
+DungeonDesignObject Object(int id, int x, int y, int layer = 0, int order = 0,
+                           int stair_slot = -1) {
   DungeonDesignObject object;
   object.id = id;
   object.x = x;
   object.y = y;
   object.layer = layer;
   object.order = order;
+  object.stair_slot = stair_slot;
   return object;
 }
 
@@ -123,11 +125,11 @@ TEST(DungeonDesignAuditTest, SpiralStairPairsAcrossRoomsAndComparesAnchorX) {
   auto upper = Room(0x55);
   upper.stair_targets = {0x80, -1, -1, -1};
   upper.objects.push_back(Object(0x001, 10, 10, 0, 0));
-  upper.objects.push_back(Object(0x138, 12, 12, 0, 1));
+  upper.objects.push_back(Object(0x138, 12, 12, 0, 1, 0));
   auto lower = Room(0x80);
   lower.stair_targets = {0x55, -1, -1, -1};
   lower.objects.push_back(Object(0x001, 10, 10, 0, 0));
-  lower.objects.push_back(Object(0x139, 14, 12, 0, 1));  // 2 tile8 = 16px off
+  lower.objects.push_back(Object(0x139, 14, 12, 0, 1, 0));  // 2 tile8 = 16px off
 
   auto report = Audit({upper, lower}, {0x55});
   ASSERT_EQ(CountRule(report, kRuleSpiralStairAnchorMismatch), 1u);
@@ -145,11 +147,34 @@ TEST(DungeonDesignAuditTest, SpiralStairPairsAcrossRoomsAndComparesAnchorX) {
   EXPECT_EQ(CountRule(report, kRuleSpiralStairAnchorMismatch), 0u);
 }
 
+TEST(DungeonDesignAuditTest, ComparesOnlyTheStairsThatReturnThroughMatchingSlots) {
+  auto gallery = Room(0xCC);
+  gallery.stair_targets = {0xDC, 0x12F, -1, -1};
+  gallery.objects = {Object(0x001, 0, 0), Object(0x139, 9, 6, 0, 1, 0),
+                     Object(0x139, 50, 41, 0, 2, 1)};
+  auto estate = Room(0xDC);
+  estate.stair_targets = {0xCC, 0xAE, -1, -1};
+  estate.objects = {Object(0x001, 0, 0), Object(0x138, 9, 6, 0, 1, 0),
+                    Object(0x138, 50, 41, 0, 2, 1)};
+  auto cellar = Room(0x12F);
+  cellar.stair_targets = {0xCC, -1, -1, -1};
+  cellar.objects = {Object(0x001, 0, 0), Object(0x138, 50, 41, 0, 1, 0)};
+  EXPECT_EQ(Audit({gallery, estate, cellar}, {0xCC}).error_count, 0);
+
+  // An unrelated estate stair at x=50 must not hide the real mismatch.
+  gallery.objects[1].x = 50;
+  EXPECT_EQ(Audit({gallery, estate, cellar}, {0xCC}).error_count, 1);
+  gallery.objects[1].stair_slot = -1;
+  const auto unresolved = Audit({gallery, estate, cellar}, {0xCC});
+  EXPECT_EQ(unresolved.error_count, 0);
+  EXPECT_EQ(unresolved.warning_count, 1);
+}
+
 TEST(DungeonDesignAuditTest, SpiralStairPartnerMissingIsAWarning) {
   auto upper = Room(0x55);
   upper.stair_targets = {0x80, -1, -1, -1};
   upper.objects.push_back(Object(0x001, 10, 10, 0, 0));
-  upper.objects.push_back(Object(0x138, 12, 12, 0, 1));
+  upper.objects.push_back(Object(0x138, 12, 12, 0, 1, 0));
   auto lower = Room(0x80);
   lower.stair_targets = {0x55, -1, -1, -1};
   const auto report = Audit({upper, lower}, {0x55});

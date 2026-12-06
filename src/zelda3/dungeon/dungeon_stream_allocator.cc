@@ -781,10 +781,17 @@ absl::StatusOr<std::vector<uint8_t>> EncodeRoomPointer(
 }
 
 absl::StatusOr<std::vector<uint8_t>> EncodeRoomDoorPointer(
-    const DungeonStreamInventory& inventory, uint32_t room_id, uint32_t pc) {
+    const DungeonStreamInventory& inventory, uint32_t room_id, uint32_t start,
+    const std::vector<uint8_t>& payload) {
+  ASSIGN_OR_RETURN(const auto offset, ObjectDoorListOffset(payload));
+  const auto& source = inventory.streams.at(room_id);
+  ASSIGN_OR_RETURN(bool detached, KeepDetachedDungeonDoors(
+                                      source, source.door_pointer_snes,
+                                      std::span(payload).subspan(offset)));
+  const uint32_t pc =
+      detached ? SnesToPc(source.door_pointer_snes) : start + offset;
   ASSIGN_OR_RETURN(auto bytes, EncodePointer(inventory.layout, pc));
-  if (bytes.size() == 3 && room_id < inventory.streams.size() &&
-      inventory.streams[room_id].door_high_bank_mirror) {
+  if (bytes.size() == 3 && source.door_high_bank_mirror) {
     bytes[2] |= 0x80;
   }
   return bytes;
@@ -1013,12 +1020,8 @@ absl::Status ValidatePlanAgainstInventory(
     if (plan.mode == DungeonStreamWriteMode::kCopyOnWrite &&
         plan.layout.kind == DungeonStreamKind::kObject) {
       const auto& auxiliary = plan.auxiliary_pointer_writes[i];
-      auto door_offset = ObjectDoorListOffset(payload.bytes);
-      if (!door_offset.ok()) {
-        return door_offset.status();
-      }
       auto expected_door_pointer = EncodeRoomDoorPointer(
-          inventory, payload.room_id, payload.address + *door_offset);
+          inventory, payload.room_id, payload.address, payload.bytes);
       if (!expected_door_pointer.ok()) {
         return expected_door_pointer.status();
       }
@@ -1219,6 +1222,135 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonPotItemStream(const Rom& rom,
   return ReadFixedBankRoomStream(rom, room_id, DungeonStreamKind::kPotItem);
 }
 
+namespace {
+absl::StatusOr<std::optional<DungeonStreamPcRange>> ReadRoomDoorRange(
+    const Rom& rom, const DungeonRoomLayout& rooms, int id) {
+  const bool split = rooms.uses_v2_tables(id);
+  const uint32_t door_slot =
+      split ? *ResolveV2RoomDoorSlotPc(rooms, id) : kDoorPointers + 3u * id;
+
+  ASSIGN_OR_RETURN(const uint32_t door, ReadLongAt(rom, door_slot));
+  if (!door)
+    return std::nullopt;
+  DungeonStreamLayout pointer;
+  pointer.pointer_encoding = DungeonPointerEncoding::kLong24;
+  pointer.pointer_table_pc = door_slot;
+  ASSIGN_OR_RETURN(const uint32_t start, DecodePointer(rom, pointer, 0));
+  const auto limit = std::min<uint32_t>(
+      rom.size(), (start / kLoRomBankSize + 1) * kLoRomBankSize);
+  uint32_t pos = start;
+  while (pos + 2 <= limit &&
+         !(rom.data()[pos] == 0xFF && rom.data()[pos + 1] == 0xFF)) {
+    pos += 2;
+  }
+  if (pos + 2 > limit) {
+    return absl::DataLossError(
+        absl::StrFormat("Room $%03X door list lacks a terminator", id));
+  }
+  return DungeonStreamPcRange{start, pos + 2};
+}
+
+absl::Status InventoryRuntimeObjectReferences(
+    const Rom& rom, DungeonStreamInventory& inventory,
+    std::vector<DungeonStreamPcRange>& occupied) {
+  ASSIGN_OR_RETURN(const auto rooms, ResolveDungeonRoomLayout(rom.vector()));
+  const auto& layout = inventory.layout;
+  const auto bytes = std::span<const uint8_t>(rom.data(), rom.size());
+  const auto reserve = [&](int room_id, uint32_t start, uint32_t end) {
+    inventory.runtime_references.emplace_back(room_id,
+                                              DungeonStreamPcRange{start, end});
+    occupied.push_back({start, end});
+  };
+  // The writable table can cover fewer rooms than the current runtime.
+  // Preserve all actual pointers, including the split OOSR v2 tables.
+  DungeonStreamLayout pointer;
+  pointer.pointer_encoding = DungeonPointerEncoding::kLong24;
+  for (int id = 0; id < rooms.room_count; ++id) {
+    const bool split = rooms.uses_v2_tables(id);
+    ASSIGN_OR_RETURN(const auto doors, ReadRoomDoorRange(rom, rooms, id));
+    if (doors)
+      occupied.push_back(*doors);
+    // Legacy subtable fixtures may end at live metadata. Read declared
+    // allocation tables conservatively when their caller requests free space.
+    const bool inspect_prefix_only =
+        layout.allocation_ranges.empty() && id < kNumberOfRooms;
+    if (inspect_prefix_only || static_cast<uint32_t>(id) < layout.pointer_count)
+      continue;
+    const uint32_t slot = split ? *ResolveV2RoomObjectSlotPc(rooms, id)
+                                : layout.pointer_table_pc + 3u * id;
+    ASSIGN_OR_RETURN(const uint32_t object, ReadLongAt(rom, slot));
+    if (!object)
+      continue;
+    pointer.pointer_table_pc = slot;
+    ASSIGN_OR_RETURN(const uint32_t start, DecodePointer(rom, pointer, 0));
+    const auto end = std::min<uint32_t>(
+        rom.size(), (start / kLoRomBankSize + 1) * kLoRomBankSize);
+    ASSIGN_OR_RETURN(auto logical_end, ParseObjectStream(bytes, start, end));
+    reserve(id, start, logical_end);
+  }
+  return absl::OkStatus();
+}
+}  // namespace
+
+absl::StatusOr<std::optional<DungeonStreamPcRange>> ReadDungeonRoomDoorRange(
+    const Rom& rom, int room_id) {
+  ASSIGN_OR_RETURN(const auto rooms, ResolveDungeonRoomLayout(rom.vector()));
+  if (room_id < 0 || room_id >= rooms.room_count)
+    return absl::OutOfRangeError("Room id is outside the door table");
+  return ReadRoomDoorRange(rom, rooms, room_id);
+}
+
+absl::StatusOr<bool> KeepDetachedDungeonDoors(
+    const DungeonStreamRecord& source, uint32_t pointer_snes,
+    std::span<const uint8_t> replacement_doors) {
+  const uint32_t pc = SnesToPc(pointer_snes);
+  if (!pointer_snes)
+    return false;
+  ASSIGN_OR_RETURN(const auto offset,
+                   ObjectDoorListOffset(source.encoded_stream));
+  const uint32_t expected = source.data_pc + offset;
+  // A slot one delimiter early is a known stale auxiliary pointer. With
+  // no explicit $FFF0 door marker, the preceding list ends in $FFFF.
+  const bool points_to_delimiter =
+      offset >= 2 && pc + 2 == expected &&
+      (source.encoded_stream[offset - 2] == 0xF0 ||
+       source.encoded_stream[offset - 2] == 0xFF) &&
+      source.encoded_stream[offset - 1] == 0xFF;
+  if (pc == expected || points_to_delimiter)
+    return false;
+  const auto before = std::span(source.encoded_stream).subspan(offset);
+  return std::equal(before.begin(), before.end(), replacement_doors.begin(),
+                    replacement_doors.end());
+}
+
+absl::Status CheckDungeonObjectWriteDoors(const Rom& rom, int room_id,
+                                          uint32_t address,
+                                          std::span<const uint8_t> replacement,
+                                          bool preserve_own_doors) {
+  if (static_cast<uint64_t>(address) + replacement.size() > rom.size()) {
+    return absl::OutOfRangeError("Object replacement is outside the ROM");
+  }
+  ASSIGN_OR_RETURN(const auto rooms, ResolveDungeonRoomLayout(rom.vector()));
+  const uint32_t end = address + replacement.size();
+  for (int owner = 0; owner < rooms.room_count; ++owner) {
+    if (room_id == owner && !preserve_own_doors)
+      continue;
+    ASSIGN_OR_RETURN(const auto doors, ReadRoomDoorRange(rom, rooms, owner));
+    if (!doors)
+      continue;
+    const uint32_t first = std::max(address, doors->begin);
+    const uint32_t last = std::min(end, doors->end);
+    if (first < last && !std::equal(rom.data() + first, rom.data() + last,
+                                    replacement.begin() + (first - address))) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Room $%03X object write changes room $%03X runtime door list [PC "
+          "$%06X,$%06X); a copy-on-write manifest is required",
+          room_id, owner, doors->begin, doors->end));
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     const Rom& rom, const DungeonStreamLayout& requested_layout) {
   auto normalized_layout = ValidateAndNormalizeLayout(rom, requested_layout);
@@ -1253,7 +1385,8 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     const uint32_t door_slot_pc = kDoorPointers + room_id * 3;
     if (inventory.layout.kind == DungeonStreamKind::kObject &&
         door_slot_pc + 2 < rom.size()) {
-      record.door_high_bank_mirror = (bytes[door_slot_pc + 2] & 0x80) != 0;
+      ASSIGN_OR_RETURN(record.door_pointer_snes, ReadLongAt(rom, door_slot_pc));
+      record.door_high_bank_mirror = (record.door_pointer_snes & 0x800000) != 0;
     }
 
     auto pointer = DecodePointer(rom, inventory.layout, room_id);
@@ -1459,6 +1592,9 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
     }
   }
 
+  if (inventory.layout.kind == DungeonStreamKind::kObject) {
+    RETURN_IF_ERROR(InventoryRuntimeObjectReferences(rom, inventory, occupied));
+  }
   inventory.occupied_intervals = UnionIntervals(std::move(occupied));
   inventory.free_intervals = ComplementIntervals(inventory.layout.data_ranges,
                                                  inventory.occupied_intervals);
@@ -1531,12 +1667,8 @@ absl::StatusOr<DungeonStreamWritePlan> PlanDungeonStreamWrites(
          plan.layout.pointer_table_pc + replacement.room_id * pointer_width,
          std::move(*pointer_bytes)});
     if (plan.layout.kind == DungeonStreamKind::kObject) {
-      auto door_offset = ObjectDoorListOffset(replacement.encoded_stream);
-      if (!door_offset.ok()) {
-        return door_offset.status();
-      }
-      auto door_pointer = EncodeRoomDoorPointer(inventory, replacement.room_id,
-                                                *address + *door_offset);
+      auto door_pointer = EncodeRoomDoorPointer(
+          inventory, replacement.room_id, *address, replacement.encoded_stream);
       if (!door_pointer.ok()) {
         return door_pointer.status();
       }

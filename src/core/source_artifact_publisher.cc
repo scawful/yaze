@@ -1370,6 +1370,12 @@ absl::Status PublishArtifactSet(std::vector<PublicationArtifact>* artifacts,
 
 }  // namespace
 
+absl::Status WithSourceFileLock(const std::filesystem::path& path,
+                                const std::function<absl::Status()>& action) {
+  ASSIGN_OR_RETURN(auto lock, SourceArtifactWriteLocks::Acquire({path}, {}));
+  return action();
+}
+
 struct SourceArtifactPublicationLock::Impl {
   SourceArtifactPublisherLabels labels;
   std::vector<fs::path> targets;

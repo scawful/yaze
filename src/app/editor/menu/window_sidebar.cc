@@ -13,6 +13,7 @@
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/shortcut_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/platform_keys.h"
@@ -390,10 +391,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
       category_icon.empty() ? category
                             : absl::StrFormat("%s %s", category_icon, category);
   {
-    const float header_size = ImGui::GetStyle().FontSizeBase > 0.0f
-                                  ? ImGui::GetStyle().FontSizeBase * 1.15f
-                                  : 0.0f;
-    gui::FontScope header_scope(ImGui::GetFont(), header_size);
+    gui::TextRoleScope header_scope(gui::TextRole::kSubheading);
     const float title_avail = std::max(
         1.0f, header_row_avail - chrome_icon_size.x - gui::ScaledPx(6.0f));
     const ImVec2 text_min = ImGui::GetCursorScreenPos();

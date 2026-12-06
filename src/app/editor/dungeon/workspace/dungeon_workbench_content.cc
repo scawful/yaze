@@ -2362,8 +2362,11 @@ void DungeonWorkbenchContent::DrawSplitView(
 void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   room_dungeon_cache_.clear();
   room_dungeon_cache_built_ = true;  // Always set, even if ROM missing.
-  if (!rom_ || !rom_->is_loaded() ||
-      !zelda3::ResolveEntranceLayout(rom_->vector()).ok())
+  if (!rom_ || !rom_->is_loaded())
+    return;
+  const auto layout = zelda3::ResolveEntranceLayout(
+      rom_->vector(), zelda3::EntranceLayoutAccess::kInspect);
+  if (!layout.ok())
     return;
 
   // Short dungeon names for display in the inspector badge.
@@ -2393,13 +2396,7 @@ void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   };
 
   // Standard entrances — authoritative dungeon assignment.
-  int active_entrances = zelda3::kNumRegularDungeonEntrances;
-  if (rom_ && rom_->is_loaded()) {
-    if (auto layout = zelda3::ResolveEntranceLayout(rom_->vector());
-        layout.ok()) {
-      active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
-    }
-  }
+  const int active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
   for (int i = 0; i < active_entrances; ++i) {
     zelda3::RoomEntrance ent(rom_, static_cast<uint8_t>(i), false);
     if (!ent.load_status().ok() || ent.room_ < 0 || ent.room_ >= room_count)

@@ -27,6 +27,8 @@
 #include "util/platform_paths.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
+#include "zelda3/dungeon/split_room_edit.h"
 
 namespace yaze::editor {
 struct ProposalInboxPanelTestPeer {
@@ -245,6 +247,18 @@ TEST_F(ProposalWorkspaceSaveTest, OrdinarySaveExportsChangedRoomHeader) {
       dungeon->EditRoomMetadata(room_id, {RoomMetadataField::kPalette, palette})
           .ok());
   const auto saved = manager_->SaveCurrentSession(false);
+  const auto& rom = *manager_->GetCurrentRom();
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom.vector()) &&
+      !zelda3::HasStagedSplitRoomLoaders(rom)) {
+    EXPECT_EQ(saved.code(), absl::StatusCode::kFailedPrecondition) << saved;
+    EXPECT_NE(saved.message().find("staged split-table authoring ROM"),
+              std::string_view::npos)
+        << saved;
+    EXPECT_TRUE(dungeon->rooms()[room_id].header_dirty());
+    EXPECT_EQ(Hash(draft_ / "rom"), Hash(root_ / "baseline.rom"));
+    EXPECT_FALSE(fs::exists(draft_ / "project.yaze.native-save.json"));
+    return;
+  }
   ASSERT_TRUE(saved.ok()) << saved;
 
   Rom reopened;
@@ -712,7 +726,8 @@ TEST_F(ProposalWorkspaceSaveTest,
 
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> entrances;
   DungeonRoomLoader loader(fresh_manager.GetCurrentRom());
-  ASSERT_TRUE(loader.LoadRoomEntrances(entrances).ok());
+  const auto status = loader.LoadRoomEntrances(entrances);
+  ASSERT_TRUE(status.ok()) << status;
   const uint8_t expected_blockset = entrances[43].blockset_;
 
   dungeon->add_room(0x59);

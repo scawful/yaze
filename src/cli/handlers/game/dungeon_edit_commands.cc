@@ -2082,9 +2082,31 @@ absl::Status CheckReopenedRoomObjects(const std::vector<uint8_t>& image,
                    zelda3::ReadDungeonObjectStream(*scratch_rom, room_id));
   ASSIGN_OR_RETURN(const uint32_t door_offset,
                    zelda3::DungeonObjectDoorListOffset(stream.encoded_stream));
-  ASSIGN_OR_RETURN(const uint32_t door_pointer,
-                   scratch_rom->ReadLong(zelda3::kDoorPointers + room_id * 3));
+  ASSIGN_OR_RETURN(const auto layout, zelda3::ResolveDungeonRoomLayout(image));
+  const uint32_t slot = layout.uses_v2_tables(room_id)
+                            ? *zelda3::ResolveV2RoomDoorSlotPc(layout, room_id)
+                            : zelda3::kDoorPointers + room_id * 3;
+  ASSIGN_OR_RETURN(const uint32_t door_pointer, scratch_rom->ReadLong(slot));
   if (SnesToPc(door_pointer & 0x7FFFFF) != stream.data_pc + door_offset) {
+    if (const auto* original = expected.rom()) {
+      ASSIGN_OR_RETURN(const auto source,
+                       zelda3::ReadDungeonObjectStream(*original, room_id));
+      ASSIGN_OR_RETURN(const auto source_pointer, original->ReadLong(slot));
+      ASSIGN_OR_RETURN(
+          const bool detached,
+          zelda3::KeepDetachedDungeonDoors(
+              source, source_pointer,
+              std::span(stream.encoded_stream).subspan(door_offset)));
+      if (detached && source_pointer == door_pointer) {
+        ASSIGN_OR_RETURN(const auto range,
+                         zelda3::ReadDungeonRoomDoorRange(*original, room_id));
+        if (range && range->end <= image.size() &&
+            std::equal(original->data() + range->begin,
+                       original->data() + range->end,
+                       image.begin() + range->begin))
+          return absl::OkStatus();
+      }
+    }
     return absl::FailedPreconditionError(absl::StrFormat(
         "Door pointer $%06X does not reach the saved door list at PC 0x%06X",
         door_pointer, stream.data_pc + door_offset));
@@ -2453,9 +2475,16 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
                              : (project_ ? &project_->hack_manifest : nullptr);
   // $F7 plan entries are named against the manifest's catalog overlay when one
   // is available; otherwise the ROM-compiled OOSO table resolves hex ids.
-  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  ASSIGN_OR_RETURN(const auto catalog,
+                   LoadObjectPlanCatalog(*rom, parser, manifest));
   zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(
-      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr);
+      catalog.expanded ? &catalog.expanded->catalog : nullptr);
+  if (catalog.companion) {
+    formatter.AddField("catalog_compiled_rom_sha256",
+                       catalog.companion->output_rom_sha256);
+    formatter.AddField("catalog_build_receipt_sha256",
+                       catalog.companion->receipt_sha256);
+  }
   ASSIGN_OR_RETURN(auto staged,
                    StageDungeonRenderObjectPlan(*rom, room_id, plan, manifest));
   // The preview has already reopened the normal serializer's exact result.

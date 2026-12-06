@@ -142,6 +142,26 @@ class DungeonStreamAllocatorTest : public ::testing::Test {
   std::unique_ptr<Rom> rom_;
 };
 
+TEST_F(DungeonStreamAllocatorTest,
+       GrowingObjectLeavesIndependentDoorListIntact) {
+  auto layout =
+      ObjectLayout(kNumberOfRooms, {kObjectData, kObjectData + 0x100});
+  layout.allocation_ranges = {{kObjectData + 8, kObjectData + 0x100}};
+  SetPointersFrom(layout, 0, kObjectData);
+  WriteBytes(kObjectData, {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+  WriteLong(kDoorPointers + 3 * 0xDD, PcToSnes(kObjectData + 10));
+  const std::vector<uint8_t> independent_doors = {0x82, 0x36, 0xFF, 0xFF};
+  WriteBytes(kObjectData + 10, independent_doors);
+  auto inventory = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  auto plan = PlanDungeonStreamWrites(
+      *inventory,
+      {{0x4A, {0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_EQ(plan->payload_writes.size(), 1u);
+  EXPECT_GE(plan->payload_writes.front().address, kObjectData + 14);
+}
+
 TEST_F(DungeonStreamAllocatorTest, ReadsSingleObjectStreamThroughLiveTable) {
   const auto layout =
       ObjectLayout(kNumberOfRooms, {kObjectData, kObjectData + 0x100});

@@ -8,6 +8,7 @@
 
 #include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
+#include "core/compiled_build_receipt.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room_object.h"
 
@@ -46,6 +47,15 @@ absl::StatusOr<ExpandedCliCatalog> LoadExpandedCliCatalog(
 // Best-effort catalog for read-only commands: never fails the command.
 std::optional<ExpandedCliCatalog> TryLoadExpandedCliCatalog(
     const Rom& rom, const resources::ArgumentParser& parser);
+
+struct ObjectPlanCatalog {
+  std::optional<ExpandedCliCatalog> expanded;
+  std::optional<core::CompiledBuildIdentity> companion;
+};
+
+absl::StatusOr<ObjectPlanCatalog> LoadObjectPlanCatalog(
+    const Rom& rom, const resources::ArgumentParser& parser,
+    const core::HackManifest* manifest);
 
 // `slug_or_hex` is a catalog slug or a hex id (0x001). Refuses ids that are
 // not compiled into the ROM table.

@@ -109,6 +109,7 @@ class ProposalWorkspacePanel : public WindowContent {
   std::string result_;
   bool result_is_error_ = false;
   std::string note_error_;
+  bool note_exported_ = false;
   bool not_a_proposal_ = false;
   core::ProposalWorkspace workspace_;
   // Mirrors note-draft.txt beside proposal.json; saved on every edit.

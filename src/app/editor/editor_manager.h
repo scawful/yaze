@@ -3,6 +3,7 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -361,8 +362,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   }
 
   void SetFontGlobalScale(float scale) {
-    user_settings_.prefs().font_global_scale = scale;
-    ImGui::GetStyle().FontScaleMain = scale;
+    const float clamped = std::clamp(scale, 0.5f, 2.0f);
+    user_settings_.prefs().font_global_scale = clamped;
+    if (ImGui::GetCurrentContext() != nullptr) {
+      ImGui::GetStyle().FontScaleMain = clamped;
+    }
     auto status = user_settings_.Save();
     if (!status.ok()) {
       LOG_WARN("EditorManager", "Failed to save user settings: %s",

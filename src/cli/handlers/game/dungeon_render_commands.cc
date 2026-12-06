@@ -15,6 +15,7 @@
 #include "app/service/render_service.h"
 #include "cli/handlers/game/annotation_commands.h"
 #include "cli/handlers/game/dungeon_abyss_gbc_commands.h"
+#include "cli/handlers/game/dungeon_expanded_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/service/resources/command_context.h"
@@ -216,6 +217,12 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
   if (parser.GetString("manifest").has_value() &&
       !parser.GetString("object-plan").has_value()) {
     return absl::InvalidArgumentError("--manifest requires --object-plan");
+  }
+  if ((parser.GetString("catalog-build-receipt") ||
+       parser.HasFlag("catalog-build-receipt")) &&
+      !parser.GetString("object-plan")) {
+    return absl::InvalidArgumentError(
+        "--catalog-build-receipt requires --object-plan");
   }
   if (parser.GetString("object-plan").has_value() &&
       (parser.GetString("compiled-build-receipt").has_value() ||
@@ -443,12 +450,42 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
 
   // Bind graphics against the original image above. The object-save plan and
   // rendering below use only detached RAM; never save or mutate the caller.
+  ObjectPlanCatalog catalog;
+  std::optional<zelda3::ExpandedEntityCatalog::ScopedActiveCatalog>
+      active_catalog;
   std::optional<DungeonRenderObjectPreview> preview;
   if (object_plan.has_value()) {
     const auto* manifest =
         manifest_override.has_value()
             ? &*manifest_override
             : (project_ ? &project_->hack_manifest : nullptr);
+    ASSIGN_OR_RETURN(catalog, LoadObjectPlanCatalog(*rom, parser, manifest));
+    if (catalog.expanded) {
+      active_catalog.emplace(&catalog.expanded->catalog);
+      for (const auto* key : {"objects-json", "doors-json"}) {
+        if (const auto overlay = parser.GetString(key)) {
+          preview_inputs.emplace_back(*overlay);
+        }
+      }
+      if (manifest && !catalog.expanded->project_root.empty()) {
+        const auto root =
+            std::filesystem::u8path(catalog.expanded->project_root);
+        if (const auto& objects = manifest->expanded_objects()) {
+          preview_inputs.push_back(root / objects->catalog_path);
+        }
+        if (const auto& doors = manifest->expanded_doors()) {
+          preview_inputs.push_back(root / doors->catalog_path);
+        }
+      }
+    }
+    if (catalog.companion) {
+      for (const auto& path :
+           {catalog.companion->receipt_path, catalog.companion->base_rom_path,
+            catalog.companion->output_rom_path}) {
+        preview_inputs.push_back(std::filesystem::u8path(path));
+      }
+    }
+    RETURN_IF_ERROR(RejectPreviewInputAliases(resolved_output, preview_inputs));
     ASSIGN_OR_RETURN(preview, PreviewDungeonRenderObjectPlan(
                                   *rom, room_id, *object_plan, manifest));
   }
@@ -461,6 +498,7 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   if (preview.has_value() && preview->encoded_object_stream.has_value()) {
     req.object_stream_override = *preview->encoded_object_stream;
   }
+  req.require_drawn_objects = preview.has_value();
   req.overlay_flags = overlay_flags;
   req.scale = scale;
   req.entrance_id = parsed_entrance_id;
@@ -635,6 +673,12 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   if (preview.has_value()) {
     formatter.BeginObject("object_plan");
     formatter.AddField("mode", "ram_only");
+    if (catalog.companion) {
+      formatter.AddField("catalog_compiled_rom_sha256",
+                         catalog.companion->output_rom_sha256);
+      formatter.AddField("catalog_build_receipt_sha256",
+                         catalog.companion->receipt_sha256);
+    }
     formatter.AddField("rom_sha256",
                        (*object_plan)["rom_sha256"].get<std::string>());
     formatter.AddField("source_stream_sha256", preview->source_stream_sha256);

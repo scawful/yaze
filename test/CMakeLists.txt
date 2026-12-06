@@ -331,6 +331,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/gfx_sheet_source_test.cc
     unit/core/oracle_progression_test.cc
     unit/core/oracle_progression_loader_test.cc
+    unit/core/oracle_apothecary_index_test.cc
     unit/core/story_event_graph_test.cc
     unit/core/project_bundle_test.cc
     unit/core/project_native_import_test.cc
@@ -533,6 +534,7 @@ if(YAZE_BUILD_TESTS)
     unit/gui/resize_handles_test.cc
     unit/gui/font_picker_test.cc
     unit/gui/font_roles_test.cc
+    unit/gui/theme_contrast_test.cc
     unit/gui/icon_browser_test.cc
     unit/gui/style_guard_scopes_test.cc
     unit/gui/centered_icon_button_test.cc
@@ -1135,10 +1137,12 @@ if(YAZE_BUILD_TESTS)
 
   # Planning model, ops index, agent status, editor lifecycle, CLI and shared publisher.
   set(FOCUS_PLANNING_TEST_SOURCES
+    unit/core/oracle_apothecary_index_test.cc
     unit/core/planning_ops_index_test.cc
     unit/core/project_plan_test.cc
     unit/core/project_plan_agent_test.cc
     unit/core/source_artifact_publisher_test.cc
+    unit/editor/oracle_planning_board_test.cc
     unit/editor/planning_editor_test.cc
     unit/editor/planning_popout_parity_test.cc
     unit/editor/agent_desk_panel_test.cc

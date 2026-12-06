@@ -116,13 +116,9 @@ bool IsSuccessfulBuildReceipt(const Json& build) {
          build.at("finish").at("required_gaps") == Json::array();
 }
 
-absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
-    const project::YazeProject& project, const fs::path& receipt_path) {
-  if (project.filepath.empty() || project.rom_filename.empty() ||
-      project.code_folder.empty() || project.build_target.empty()) {
-    return Refused(
-        "the project must declare its ROM, code folder and build target");
-  }
+namespace {
+absl::StatusOr<CompiledBuildIdentity> VerifyReceipt(
+    const fs::path& receipt_path, const project::YazeProject* project) {
   try {
     CompiledBuildIdentity identity;
     ASSIGN_OR_RETURN(const auto receipt,
@@ -145,43 +141,45 @@ absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     ASSIGN_OR_RETURN(const auto root,
                      Canonical(build.at("root").get_ref<const std::string&>(),
                                "the receipt root"));
-    ASSIGN_OR_RETURN(const auto code_folder,
-                     Canonical(project.GetAbsolutePath(project.code_folder),
-                               "the project code folder"));
-    if (root != code_folder) {
-      return Refused("the receipt was built from another code folder");
-    }
-
     ASSIGN_OR_RETURN(const auto base,
                      CheckArtifact(build.at("base_rom"), "the base ROM", true));
-    ASSIGN_OR_RETURN(const auto project_rom,
-                     Canonical(project.GetAbsolutePath(project.rom_filename),
-                               "the project ROM"));
-    if (base != project_rom) {
-      return Refused("the receipt's base ROM is not the project ROM");
-    }
-    if (!project.rom_metadata.expected_hash.empty()) {
-      ASSIGN_OR_RETURN(const auto base_bytes,
-                       ReadBounded(base, kMaxRomBytes, "the base ROM"));
-      const auto* data = reinterpret_cast<const uint8_t*>(base_bytes.data());
-      if (util::ComputeRomIdentityHashes(data, base_bytes.size())
-              .Match(project.rom_metadata.expected_hash) ==
-          util::RomHashMatch::kMismatch) {
-        return Refused(
-            "the project ROM does not match the project's expected ROM "
-            "identity");
-      }
-    }
-
     const auto& artifacts = build.at("artifacts");
     ASSIGN_OR_RETURN(
         const auto output,
         CheckArtifact(artifacts.at("output_rom"), "the output ROM", true));
-    ASSIGN_OR_RETURN(const auto target,
-                     Canonical(project.GetAbsolutePath(project.build_target),
-                               "the project build target"));
-    if (output != target) {
-      return Refused("the receipt's output is not the project build target");
+    if (project) {
+      ASSIGN_OR_RETURN(const auto code_folder,
+                       Canonical(project->GetAbsolutePath(project->code_folder),
+                                 "the project code folder"));
+      if (root != code_folder) {
+        return Refused("the receipt was built from another code folder");
+      }
+      ASSIGN_OR_RETURN(
+          const auto project_rom,
+          Canonical(project->GetAbsolutePath(project->rom_filename),
+                    "the project ROM"));
+      if (base != project_rom) {
+        return Refused("the receipt's base ROM is not the project ROM");
+      }
+      if (!project->rom_metadata.expected_hash.empty()) {
+        ASSIGN_OR_RETURN(const auto base_bytes,
+                         ReadBounded(base, kMaxRomBytes, "the base ROM"));
+        const auto* data = reinterpret_cast<const uint8_t*>(base_bytes.data());
+        if (util::ComputeRomIdentityHashes(data, base_bytes.size())
+                .Match(project->rom_metadata.expected_hash) ==
+            util::RomHashMatch::kMismatch) {
+          return Refused(
+              "the project ROM does not match the project's expected ROM "
+              "identity");
+        }
+      }
+      ASSIGN_OR_RETURN(
+          const auto target,
+          Canonical(project->GetAbsolutePath(project->build_target),
+                    "the project build target"));
+      if (output != target) {
+        return Refused("the receipt's output is not the project build target");
+      }
     }
     std::error_code alias_error;
     if (output == base || fs::equivalent(output, base, alias_error)) {
@@ -213,6 +211,37 @@ absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
   }
 }
 
+}  // namespace
+
+absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
+    const project::YazeProject& project, const fs::path& receipt_path) {
+  if (project.filepath.empty() || project.rom_filename.empty() ||
+      project.code_folder.empty() || project.build_target.empty()) {
+    return Refused(
+        "the project must declare its ROM, code folder and build target");
+  }
+  return VerifyReceipt(receipt_path, &project);
+}
+
+absl::StatusOr<CompiledBuildIdentity> VerifyCatalogBuildReceipt(
+    const fs::path& receipt_path, const uint8_t* base, size_t size,
+    const fs::path& manifest_path) {
+  ASSIGN_OR_RETURN(auto build, VerifyReceipt(receipt_path, nullptr));
+  ASSIGN_OR_RETURN(auto manifest,
+                   Canonical(PathText(manifest_path), "the selected manifest"));
+  if (build.manifest_path.empty() ||
+      manifest != fs::u8path(build.manifest_path)) {
+    return Refused(
+        "the selected manifest is not the build's recorded manifest");
+  }
+  if (!base || ComputeSourceArtifactSha256(std::string_view(
+                   reinterpret_cast<const char*>(base), size)) !=
+                   build.base_rom_sha256) {
+    return Refused("the authoring bytes do not match the receipt's base ROM");
+  }
+  return build;
+}
+
 absl::Status CheckCompiledBuildBytes(const CompiledBuildIdentity& build,
                                      const uint8_t* data, size_t size) {
   if (data == nullptr || size != build.output_rom_size ||
@@ -236,6 +265,13 @@ bool IsSuccessfulBuildReceipt(const nlohmann::json&) {
 
 absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     const project::YazeProject&, const std::filesystem::path&) {
+  return absl::UnimplementedError(
+      "Compiled build receipts require desktop JSON support");
+}
+
+absl::StatusOr<CompiledBuildIdentity> VerifyCatalogBuildReceipt(
+    const std::filesystem::path&, const uint8_t*, size_t,
+    const std::filesystem::path&) {
   return absl::UnimplementedError(
       "Compiled build receipts require desktop JSON support");
 }
