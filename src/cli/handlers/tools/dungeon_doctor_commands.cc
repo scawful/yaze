@@ -1,6 +1,13 @@
 #include "cli/handlers/tools/dungeon_doctor_commands.h"
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <iostream>
+#include <queue>
+#include <tuple>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -8,6 +15,8 @@
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/chest_edit.h"
+#include "zelda3/dungeon/dimension_service.h"
+#include "zelda3/dungeon/door_position.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
@@ -52,6 +61,389 @@ struct RoomDiagnostic {
         object_count, sprite_count, chest_count, findings_json);
   }
 };
+
+constexpr int kRoomTile8Extent = 64;
+constexpr int kRoomGridCells = kRoomTile8Extent * kRoomTile8Extent;
+
+bool IsHorizontalWallFaceId(int16_t id) {
+  return id == 0x001 || id == 0x002 || id == 0x003 || id == 0x004;
+}
+
+bool IsVerticalWallFaceId(int16_t id) {
+  return id == 0x061 || id == 0x062 || id == 0x063 || id == 0x064;
+}
+
+bool IsWallCornerId(int16_t id) {
+  return id >= 0x100 && id <= 0x11B;
+}
+
+bool IsWallRimObjectId(int16_t id) {
+  return IsHorizontalWallFaceId(id) || IsVerticalWallFaceId(id) ||
+         IsWallCornerId(id);
+}
+
+bool IsCeilingFillObjectId(int16_t id) {
+  return id == 0x000 || id == 0x060 || id == 0x0C0 || id == 0x0C2 ||
+         (id >= 0x0A0 && id <= 0x0A3);
+}
+
+bool IsFloorFillObjectId(int16_t id) {
+  if ((id >= 0x0C3 && id <= 0x0CA) || (id >= 0x0D7 && id <= 0x0E8) ||
+      (id >= 0x0B0 && id <= 0x0B4) || (id >= 0x08B && id <= 0x08E)) {
+    return true;
+  }
+  switch (id) {
+    case 0x033:
+    case 0x034:
+    case 0x049:
+    case 0x04A:
+    case 0x070:
+    case 0x071:
+    case 0x095:
+    case 0x0A4:
+    case 0x0B7:
+    case 0x0C1:
+    case 0x0CF:
+    case 0x0D0:
+    case 0x0D1:
+    case 0x0D2:
+      return true;
+    default:
+      return false;
+  }
+}
+
+struct MeasuredRoomObject {
+  size_t stream_index = 0;
+  int16_t id = 0;
+  bool is_lower = false;
+  int x1 = 0;
+  int y1 = 0;
+  int x2 = 0;
+  int y2 = 0;
+};
+
+void FillGridRect(std::array<int, kRoomGridCells>& grid, int x1, int y1, int x2,
+                  int y2, int value) {
+  const int cx1 = std::max(0, x1);
+  const int cy1 = std::max(0, y1);
+  const int cx2 = std::min(kRoomTile8Extent, x2);
+  const int cy2 = std::min(kRoomTile8Extent, y2);
+  for (int y = cy1; y < cy2; ++y) {
+    const int row = y * kRoomTile8Extent;
+    for (int x = cx1; x < cx2; ++x) {
+      grid[row + x] = value;
+    }
+  }
+}
+
+void CheckWallFaceAndCeilingLint(const zelda3::Room& room, int room_id,
+                                 std::vector<DiagnosticFinding>* findings) {
+  const auto& objects = room.GetTileObjects();
+  const auto& dims = zelda3::DimensionService::Get();
+
+  std::vector<MeasuredRoomObject> measured;
+  measured.reserve(objects.size());
+  for (size_t i = 0; i < objects.size(); ++i) {
+    const auto& obj = objects[i];
+    if (!zelda3::UsesRoomObjectStream(obj)) {
+      continue;
+    }
+    const auto bounds = dims.GetHitTestBounds(obj);
+    const int x = std::get<0>(bounds);
+    const int y = std::get<1>(bounds);
+    const int w = std::get<2>(bounds);
+    const int h = std::get<3>(bounds);
+    if (w <= 0 || h <= 0) {
+      continue;
+    }
+    measured.push_back(MeasuredRoomObject{
+        i, obj.id_, obj.layer_ == zelda3::RoomObject::LayerType::BG2, x, y,
+        x + w, y + h});
+  }
+
+  // (a) Flag same-ID wall faces stacked perpendicular to their run axis.
+  for (size_t i = 0; i < measured.size(); ++i) {
+    const auto& a = measured[i];
+    const bool a_horiz = IsHorizontalWallFaceId(a.id);
+    const bool a_vert = IsVerticalWallFaceId(a.id);
+    if (!a_horiz && !a_vert) {
+      continue;
+    }
+    for (size_t j = i + 1; j < measured.size(); ++j) {
+      const auto& b = measured[j];
+      if (a.id != b.id || a.is_lower != b.is_lower) {
+        continue;
+      }
+      const bool stacked =
+          a_horiz
+              ? (std::min(a.x2, b.x2) > std::max(a.x1, b.x1) && a.y1 != b.y1 &&
+                 std::min(a.y2, b.y2) >= std::max(a.y1, b.y1))
+              : (std::min(a.y2, b.y2) > std::max(a.y1, b.y1) && a.x1 != b.x1 &&
+                 std::min(a.x2, b.x2) >= std::max(a.x1, b.x1));
+      if (!stacked) {
+        continue;
+      }
+      DiagnosticFinding finding;
+      finding.id = "stacked_wall_face";
+      finding.severity = DiagnosticSeverity::kWarning;
+      finding.message = absl::StrFormat(
+          "Room 0x%02X stacks wall-face object 0x%03X at (%d,%d) and (%d,%d) "
+          "instead of filling with ceiling tiles",
+          room_id, a.id & 0xFFF, a.x1, a.y1, b.x1, b.y1);
+      finding.location = absl::StrFormat("Room 0x%02X", room_id);
+      finding.suggested_action =
+          "Replace stacked wall-face strips with 0x0C0 (Ceiling) plus "
+          "0x000/0x060 ceiling remainders.";
+      finding.fixable = false;
+      finding.finding_key =
+          absl::StrFormat("dungeon_doctor.stacked_wall_face.%03X.%zu.%zu",
+                          room_id, a.stream_index, b.stream_index);
+      finding.jump_target = JumpTarget{"dungeon", room_id, b.x1, b.y1};
+      findings->push_back(std::move(finding));
+    }
+  }
+
+  // Rasterize ceiling and floor coverage across layers.
+  std::array<int, kRoomGridCells> ceiling_grid{};
+  ceiling_grid.fill(0);
+  std::array<int, kRoomGridCells> floor_grid{};
+  floor_grid.fill(0);
+  for (const auto& m : measured) {
+    if (IsCeilingFillObjectId(m.id)) {
+      FillGridRect(ceiling_grid, m.x1, m.y1, m.x2, m.y2, 1);
+    } else if (IsFloorFillObjectId(m.id)) {
+      FillGridRect(floor_grid, m.x1, m.y1, m.x2, m.y2, 1);
+    }
+  }
+
+  // (b) Detect closed wall rims enclosing an interior void per plane.
+  for (int plane = 0; plane < 2; ++plane) {
+    const bool want_lower = (plane == 1);
+    std::array<int, kRoomGridCells> rim_owner{};
+    rim_owner.fill(-1);
+    int rim_object_count = 0;
+    int plane_wall_faces = 0;
+    for (size_t idx = 0; idx < measured.size(); ++idx) {
+      const auto& m = measured[idx];
+      if (!IsWallRimObjectId(m.id)) {
+        continue;
+      }
+      const bool on_plane =
+          (m.is_lower == want_lower) || (want_lower && IsWallCornerId(m.id));
+      if (!on_plane) {
+        continue;
+      }
+      if (m.is_lower == want_lower && !IsWallCornerId(m.id)) {
+        ++plane_wall_faces;
+      }
+      ++rim_object_count;
+      FillGridRect(rim_owner, m.x1, m.y1, m.x2, m.y2, static_cast<int>(idx));
+    }
+    if (rim_object_count < 4 || plane_wall_faces == 0) {
+      continue;
+    }
+
+    std::array<uint8_t, kRoomGridCells> visited{};
+    visited.fill(0);
+    std::queue<int> bfs;
+    for (int y = 0; y < kRoomTile8Extent; ++y) {
+      for (int x = 0; x < kRoomTile8Extent; ++x) {
+        if (x != 0 && x != kRoomTile8Extent - 1 && y != 0 &&
+            y != kRoomTile8Extent - 1) {
+          continue;
+        }
+        const int cell = y * kRoomTile8Extent + x;
+        if (rim_owner[cell] < 0 && !visited[cell]) {
+          visited[cell] = 1;
+          bfs.push(cell);
+        }
+      }
+    }
+    constexpr int kDx[4] = {1, -1, 0, 0};
+    constexpr int kDy[4] = {0, 0, 1, -1};
+    while (!bfs.empty()) {
+      const int cur = bfs.front();
+      bfs.pop();
+      const int cx = cur % kRoomTile8Extent;
+      const int cy = cur / kRoomTile8Extent;
+      for (int d = 0; d < 4; ++d) {
+        const int nx = cx + kDx[d];
+        const int ny = cy + kDy[d];
+        if (nx < 0 || nx >= kRoomTile8Extent || ny < 0 ||
+            ny >= kRoomTile8Extent) {
+          continue;
+        }
+        const int next = ny * kRoomTile8Extent + nx;
+        if (rim_owner[next] < 0 && !visited[next]) {
+          visited[next] = 1;
+          bfs.push(next);
+        }
+      }
+    }
+
+    for (int start = 0; start < kRoomGridCells; ++start) {
+      if (rim_owner[start] >= 0 || visited[start]) {
+        continue;
+      }
+      std::vector<int> component;
+      std::unordered_set<int> border_owners;
+      int min_x = kRoomTile8Extent;
+      int min_y = kRoomTile8Extent;
+      visited[start] = 1;
+      bfs.push(start);
+      while (!bfs.empty()) {
+        const int cur = bfs.front();
+        bfs.pop();
+        component.push_back(cur);
+        const int cx = cur % kRoomTile8Extent;
+        const int cy = cur / kRoomTile8Extent;
+        min_x = std::min(min_x, cx);
+        min_y = std::min(min_y, cy);
+        for (int d = 0; d < 4; ++d) {
+          const int nx = cx + kDx[d];
+          const int ny = cy + kDy[d];
+          if (nx < 0 || nx >= kRoomTile8Extent || ny < 0 ||
+              ny >= kRoomTile8Extent) {
+            continue;
+          }
+          const int next = ny * kRoomTile8Extent + nx;
+          if (rim_owner[next] >= 0) {
+            border_owners.insert(rim_owner[next]);
+          } else if (!visited[next]) {
+            visited[next] = 1;
+            bfs.push(next);
+          }
+        }
+      }
+
+      if (component.size() < 4u || border_owners.size() < 4u) {
+        continue;
+      }
+
+      std::array<uint8_t, kRoomGridCells> in_component{};
+      in_component.fill(0);
+      int ceiling_cells = 0;
+      int floor_cells = 0;
+      int covered_cells = 0;
+      for (int cell : component) {
+        in_component[cell] = 1;
+        const bool has_ceiling = ceiling_grid[cell] != 0;
+        const bool has_floor = floor_grid[cell] != 0;
+        if (has_ceiling) {
+          ++ceiling_cells;
+        }
+        if (has_floor) {
+          ++floor_cells;
+        }
+        if (has_ceiling || has_floor) {
+          ++covered_cells;
+        }
+      }
+
+      bool has_gameplay = false;
+      for (const auto& sprite : room.GetSprites()) {
+        const int sx = std::clamp(static_cast<int>(sprite.x()) * 2, 0,
+                                  kRoomTile8Extent - 1);
+        const int sy = std::clamp(static_cast<int>(sprite.y()) * 2, 0,
+                                  kRoomTile8Extent - 1);
+        if (in_component[sy * kRoomTile8Extent + sx]) {
+          has_gameplay = true;
+          break;
+        }
+      }
+      // Doors are 3 Tile8 deep inside a 4-deep rim, and stairs or door
+      // objects often stop at the interior edge, so anything within two
+      // Tile8 cells of the enclosed area marks it reachable.
+      constexpr int kGameplayMarginTiles = 2;
+      const auto touches_component = [&](int x1, int y1, int x2, int y2) {
+        const int cx1 = std::max(0, x1 - kGameplayMarginTiles);
+        const int cy1 = std::max(0, y1 - kGameplayMarginTiles);
+        const int cx2 = std::min(kRoomTile8Extent, x2 + kGameplayMarginTiles);
+        const int cy2 = std::min(kRoomTile8Extent, y2 + kGameplayMarginTiles);
+        for (int y = cy1; y < cy2; ++y) {
+          for (int x = cx1; x < cx2; ++x) {
+            if (in_component[y * kRoomTile8Extent + x]) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+      if (!has_gameplay) {
+        for (const auto& door : room.GetDoors()) {
+          const auto [px, py, pw, ph] =
+              zelda3::DoorPositionManager::GetDoorEditorBounds(
+                  door.position, door.direction, door.type);
+          if (touches_component(px / 8, py / 8, (px + pw + 7) / 8,
+                                (py + ph + 7) / 8)) {
+            has_gameplay = true;
+            break;
+          }
+        }
+      }
+      if (!has_gameplay) {
+        for (const auto& m : measured) {
+          if (IsWallRimObjectId(m.id) || IsCeilingFillObjectId(m.id)) {
+            continue;
+          }
+          if (touches_component(m.x1, m.y1, m.x2, m.y2)) {
+            has_gameplay = true;
+            break;
+          }
+        }
+      }
+
+      if (has_gameplay) {
+        continue;
+      }
+
+      const int uncovered_cells =
+          static_cast<int>(component.size()) - covered_cells;
+      const char* plane_label = want_lower ? "BG2" : "BG1";
+      if (covered_cells == 0) {
+        DiagnosticFinding finding;
+        finding.id = "closed_wall_rim_no_ceiling_fill";
+        finding.severity = DiagnosticSeverity::kWarning;
+        finding.message = absl::StrFormat(
+            "Room 0x%02X has a closed %s wall rim enclosing %zu Tile8 cells "
+            "near (%d,%d) with no ceiling or floor fill",
+            room_id, plane_label, component.size(), min_x, min_y);
+        finding.location = absl::StrFormat("Room 0x%02X", room_id);
+        finding.suggested_action =
+            "Fill non-playable enclosed wall interiors with 0x0C0 (Ceiling) "
+            "and 0x000/0x060 ceiling remainders, or add floor objects.";
+        finding.fixable = false;
+        finding.finding_key = absl::StrFormat(
+            "dungeon_doctor.closed_wall_rim_no_ceiling_fill.%03X.%d.%d.%d",
+            room_id, plane, min_x, min_y);
+        finding.jump_target = JumpTarget{"dungeon", room_id, min_x, min_y};
+        findings->push_back(std::move(finding));
+      } else if (ceiling_cells > 0 && floor_cells == 0 &&
+                 uncovered_cells >= 4) {
+        DiagnosticFinding finding;
+        finding.id = "closed_wall_rim_incomplete_ceiling_fill";
+        finding.severity = DiagnosticSeverity::kWarning;
+        finding.message = absl::StrFormat(
+            "Room 0x%02X %s closed wall rim near (%d,%d) leaves %d of %zu "
+            "interior Tile8 cells uncovered by ceiling fill",
+            room_id, plane_label, min_x, min_y, uncovered_cells,
+            component.size());
+        finding.location = absl::StrFormat("Room 0x%02X", room_id);
+        finding.suggested_action =
+            "Cover remaining interior cells inside the closed rim using "
+            "0x000/0x060 (2x2 ceiling) or adjusted 0x0C0.";
+        finding.fixable = false;
+        finding.finding_key = absl::StrFormat(
+            "dungeon_doctor.closed_wall_rim_incomplete_ceiling_fill."
+            "%03X.%d.%d.%d",
+            room_id, plane, min_x, min_y);
+        finding.jump_target = JumpTarget{"dungeon", room_id, min_x, min_y};
+        findings->push_back(std::move(finding));
+      }
+    }
+  }
+}
 
 RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
   RoomDiagnostic diag;
@@ -153,6 +545,8 @@ RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
         "dungeon_doctor.chest_object_without_row.%03X", room_id);
     diag.findings.push_back(finding);
   }
+
+  CheckWallFaceAndCeilingLint(room, room_id, &diag.findings);
 
   return diag;
 }
