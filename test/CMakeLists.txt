@@ -610,6 +610,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/review_board_test.cc
     unit/editor/oracle_planning_board_test.cc
     unit/zelda3/overworld_graphics_preview_test.cc
+    unit/zelda3/overworld/scratch_workspace_test.cc
     unit/editor/project_graphics_source_test.cc
     unit/editor/project_graphics_import_test.cc
     unit/editor/project_graphics_import_command_test.cc
@@ -688,6 +689,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_collision_json_commands_test.cc
     unit/cli/dungeon_render_commands_test.cc
     unit/cli/annotation_commands_test.cc
+    unit/cli/overworld_scratch_commands_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc
     unit/cli/dungeon_door_stamp_audit_commands_test.cc
     unit/cli/dungeon_edit_commands_test.cc

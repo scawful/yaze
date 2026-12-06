@@ -110,7 +110,6 @@ set(
   app/editor/graphics/graphics_editor.cc
   app/editor/graphics/ui/scratch/graphics_scratch_view.cc
   app/editor/graphics/graphics_scratch_storage.cc
-  app/editor/overworld/scratch_workspace.cc
   app/editor/overworld/shape_presets.cc
   app/editor/graphics/link_sprite_panel.cc
   app/editor/graphics/palette_controls_panel.cc

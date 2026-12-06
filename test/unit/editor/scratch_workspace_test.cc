@@ -595,8 +595,10 @@ TEST_F(ScratchWorkspaceFileTest, ExportsAndImportsAgentPatternBook) {
 
   std::ifstream in(book_path);
   const auto json = nlohmann::json::parse(in);
-  EXPECT_EQ(json["schema"], "yaze.overworld_pattern_book.v1");
+  EXPECT_EQ(json["schema"], "yaze.overworld_pattern_book.v2");
   EXPECT_EQ(json["tile16_labels"]["0x041"]["name"], "sand_grass_tl");
+  ASSERT_EQ(json["sets"].size(), 1u);
+  EXPECT_EQ(json["sets"][0]["name"], "Sand Grass Reference");
   ASSERT_EQ(json["patterns"].size(), 1u);
   EXPECT_EQ(json["patterns"][0]["name"], "sand_grass_2x2_corner");
   EXPECT_EQ(json["patterns"][0]["tiles_hex"][0][0], "0x041");

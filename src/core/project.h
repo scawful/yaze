@@ -478,6 +478,11 @@ struct YazeProject {
   // overworld_shape_presets). Empty defaults to `overworld_shape_presets.json`
   // beside the project file.
   std::string overworld_shape_presets;
+  // Optional project-scoped overworld scratch sets JSON ([files]
+  // overworld_scratch). Empty defaults to `<code_folder>/Overworld/scratch_sets.json`
+  // when a code folder is bound, or `overworld_scratch_sets.json` beside the
+  // project file.
+  std::string overworld_scratch;
   // Optional project-scoped overworld flight-path spot data JSON ([files]
   // overworld_flight_paths). When empty, OverworldFlightPathsPath() checks
   // `<code_folder>/Data/overworld/magic_bean_spots.json` if present.
@@ -746,6 +751,11 @@ struct YazeProject {
   // when set; otherwise defaults to `overworld_shape_presets.json` beside the
   // project file. Empty when no project file path is known.
   std::string OverworldShapePresetsPath() const;
+  // Overworld scratch sets JSON path. Honors [files] overworld_scratch when
+  // set; otherwise defaults to `<code_folder>/Overworld/scratch_sets.json` (or
+  // `overworld_scratch_sets.json` beside the project file). Empty when no
+  // project path is known.
+  std::string OverworldScratchPath() const;
   // Overworld flight-path JSON path. Honors [files] overworld_flight_paths
   // when set; otherwise auto-discovers
   // `<code_folder>/Data/overworld/magic_bean_spots.json` when it exists.

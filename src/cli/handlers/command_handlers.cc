@@ -43,6 +43,7 @@
 #include "cli/handlers/game/overworld_map_diff_commands.h"
 #include "cli/handlers/game/overworld_preview_pack_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
+#include "cli/handlers/game/overworld_scratch_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/handlers/game/overworld_structure_audits.h"
 #include "cli/handlers/game/overworld_tile16_catalog_commands.h"
@@ -304,6 +305,11 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldTile16StatsCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16SwapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16CatalogCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldScratchListCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldScratchImportCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldScratchValidateCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldScratchRenderCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTileCatalogCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTileConnectCommandHandler>());
   handlers.push_back(

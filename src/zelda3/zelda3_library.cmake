@@ -117,6 +117,7 @@ set(
   zelda3/overworld/overworld_map.cc
   zelda3/overworld/overworld_tile16_bank.cc
   zelda3/overworld/overworld_upgrade_system.cc
+  zelda3/overworld/scratch_workspace.cc
   zelda3/overworld/tile16_inventory.cc
   zelda3/overworld/tile16_metadata.cc
   zelda3/overworld/tile16_renderer.cc

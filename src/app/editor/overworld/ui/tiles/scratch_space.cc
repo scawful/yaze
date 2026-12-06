@@ -237,6 +237,14 @@ struct OverworldScratchUiState {
   std::array<char, 512> export_path{};
   std::string export_status;
   bool export_status_is_error = false;
+
+  // Scratch v2 search, category filter, and preview context controls
+  std::array<char, 128> search_filter{};
+  std::string selected_category;  // empty = All
+  uint64_t synced_ctx_page_id = 0;
+  std::array<char, 16> preview_map_buf{};
+  std::array<char, 16> palette_override_buf{};
+  std::array<char, 64> page_category_buf{};
 };
 
 OverworldScratchUiState& ScratchUiStateFor(const OverworldEditor* editor) {
@@ -320,9 +328,91 @@ std::vector<uint8_t> ExtractActiveMapTile16Pixels(
   return gfx::GetTilemapData(atlas, tile_id);
 }
 
+bool ScratchContainsCaseInsensitive(absl::string_view haystack,
+                                    absl::string_view needle) {
+  if (needle.empty()) {
+    return true;
+  }
+  const std::string h = absl::AsciiStrToLower(haystack);
+  const std::string n = absl::AsciiStrToLower(needle);
+  return h.find(n) != std::string::npos;
+}
+
+std::optional<int> ParseHexByteInput(const char* raw, int min_val,
+                                     int max_val) {
+  std::string s = std::string(absl::StripAsciiWhitespace(raw ? raw : ""));
+  if (s.empty() || s == "-") {
+    return std::nullopt;
+  }
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    s = s.substr(2);
+  } else if (s[0] == '$') {
+    s = s.substr(1);
+  }
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  try {
+    size_t used = 0;
+    const long long val = std::stoll(s, &used, 16);
+    if (used != s.size() || val < min_val || val > max_val) {
+      return std::nullopt;
+    }
+    return static_cast<int>(val);
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+const zelda3::OverworldMap* ResolveScratchPreviewMap(
+    const ScratchPage& page, zelda3::Overworld& overworld, int current_map,
+    bool is_project_terrain_map, bool all_gfx_loaded,
+    std::optional<zelda3::OverworldMap>* temp_override_map,
+    int* out_render_map_id) {
+  const int render_map_id = page.EffectivePreviewMap(current_map);
+  if (out_render_map_id != nullptr) {
+    *out_render_map_id = render_map_id;
+  }
+  if (!overworld.is_loaded() || render_map_id < 0 ||
+      render_map_id >= overworld.materialized_map_count() ||
+      (render_map_id == current_map && is_project_terrain_map)) {
+    return nullptr;
+  }
+  const zelda3::OverworldMap* base_map = overworld.overworld_map(render_map_id);
+  if (base_map != nullptr && !base_map->is_built() && all_gfx_loaded) {
+    (void)overworld.EnsureMapBuilt(render_map_id);
+    base_map = overworld.overworld_map(render_map_id);
+  }
+  if (base_map == nullptr || !page.HasPreviewOverrides() ||
+      temp_override_map == nullptr) {
+    return base_map;
+  }
+  // Non-destructive local copy so page-level palette/slot previews never mutate
+  // the live OverworldMap or current_map_ tile16 blockset.
+  auto& override_map = temp_override_map->emplace(*base_map);
+  override_map.ClearInheritedAreaProperties();
+  if (page.palette_override.has_value()) {
+    override_map.set_area_palette(static_cast<uint8_t>(*page.palette_override));
+  }
+  for (const auto& [slot, sheet] : page.gfx_slot_overrides) {
+    if (slot >= 0 && slot < 8) {
+      override_map.set_custom_tileset(slot, static_cast<uint8_t>(sheet));
+    }
+  }
+  override_map.LoadAreaGraphics();
+  (void)override_map.LoadPalette();
+  if (all_gfx_loaded && !overworld.tiles16().empty()) {
+    (void)override_map.BuildTileset();
+    (void)override_map.BuildTiles16Gfx(
+        *overworld.mutable_tiles16(),
+        static_cast<int>(overworld.tiles16().size()));
+  }
+  return &override_map;
+}
+
 uint64_t ScratchPreviewRevision(const ScratchPage& page, gfx::Tilemap& atlas,
                                 const zelda3::OverworldMap* active_map,
-                                int current_map, bool map_blockset_loaded,
+                                int render_map_id, bool map_blockset_loaded,
                                 bool all_gfx_loaded) {
   uint64_t hash = 1469598103934665603ULL;
   const auto add = [&hash](uint64_t value) {
@@ -330,7 +420,15 @@ uint64_t ScratchPreviewRevision(const ScratchPage& page, gfx::Tilemap& atlas,
   };
   add(map_blockset_loaded ? 1ULL : 0ULL);
   add(all_gfx_loaded ? 1ULL : 0ULL);
-  add(static_cast<uint64_t>(current_map));
+  add(static_cast<uint64_t>(render_map_id + 1));
+  add(static_cast<uint64_t>(page.source_map + 1));
+  add(page.lock_preview_map ? 1ULL : 0ULL);
+  add(page.palette_override.has_value()
+          ? static_cast<uint64_t>(*page.palette_override + 1)
+          : 0ULL);
+  for (const auto& [slot, sheet] : page.gfx_slot_overrides) {
+    add(static_cast<uint64_t>(slot * 256 + sheet + 1));
+  }
   add(active_map != nullptr ? active_map->bitmap_serial() : 0ULL);
   add(active_map != nullptr && active_map->is_built() ? 1ULL : 0ULL);
   add(static_cast<uint64_t>(page.width));
@@ -349,7 +447,10 @@ uint64_t ScratchPreviewRevision(const ScratchPage& page, gfx::Tilemap& atlas,
     std::set<int> ids;
     for (int y = 0; y < page.height; ++y) {
       for (int x = 0; x < page.width; ++x) {
-        ids.insert(page.tile_data[x][y]);
+        const int tid = page.tile_data[x][y];
+        if (!TileBrush::IsTransparent(tid)) {
+          ids.insert(tid);
+        }
       }
     }
     for (const int id : ids) {
@@ -587,7 +688,8 @@ int CountPopulatedScratchSlots(const ScratchPage& page) {
   int count = 0;
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
-      if (page.tile_data[x][y] != 0) {
+      const int tid = page.tile_data[x][y];
+      if (!TileBrush::IsTransparent(tid) && tid != 0) {
         ++count;
       }
     }
@@ -650,7 +752,11 @@ std::string FormatScratchRawTileIdsDump(const ScratchPage& page,
       if (x > x0) {
         out << ' ';
       }
-      out << absl::StrFormat("$%03X", page.tile_data[x][y]);
+      if (TileBrush::IsTransparent(page.tile_data[x][y])) {
+        out << "----";
+      } else {
+        out << absl::StrFormat("$%03X", page.tile_data[x][y]);
+      }
     }
   }
   return out.str();
@@ -676,17 +782,53 @@ absl::Status OverworldEditor::LoadScratchPad() {
   if (scratch_initialized_) {
     return RebuildScratchBitmapFromTileData();
   }
-  const auto path = GetScratchPadPath();
-  if (!path.ok()) {
-    scratch_load_status_ = path.status();
-    return scratch_load_status_;
+  std::filesystem::path target_path;
+  bool using_project_path = false;
+  if (dependencies_.project != nullptr) {
+    const std::string proj_scratch =
+        dependencies_.project->OverworldScratchPath();
+    if (!proj_scratch.empty()) {
+      target_path = proj_scratch;
+      using_project_path = true;
+    }
   }
-  scratch_load_status_ = scratch_workspace_.Load(*path);
+  if (!using_project_path) {
+    const auto path = GetScratchPadPath();
+    if (!path.ok()) {
+      scratch_load_status_ = path.status();
+      return scratch_load_status_;
+    }
+    target_path = *path;
+  }
+
+  std::error_code exists_ec;
+  const bool target_exists =
+      std::filesystem::exists(target_path, exists_ec) && !exists_ec;
+  if (using_project_path && !target_exists) {
+    // First-time migration: preserve existing .workspace/yaze/ScratchPad.dat
+    // pages when a project-tracked scratch_sets.json does not exist yet.
+    const auto legacy_path = GetScratchPadPath();
+    std::error_code legacy_ec;
+    if (legacy_path.ok() && std::filesystem::exists(*legacy_path, legacy_ec) &&
+        !legacy_ec) {
+      const auto legacy_status = scratch_workspace_.Load(*legacy_path);
+      if (legacy_status.ok()) {
+        scratch_workspace_.MarkLoadedAsNew();
+        scratch_load_status_ = absl::OkStatus();
+      } else {
+        scratch_load_status_ = scratch_workspace_.Load(target_path);
+      }
+    } else {
+      scratch_load_status_ = scratch_workspace_.Load(target_path);
+    }
+  } else {
+    scratch_load_status_ = scratch_workspace_.Load(target_path);
+  }
   if (!scratch_load_status_.ok()) {
     return scratch_load_status_;
   }
   scratch_initialized_ = true;
-  scratch_path_ = *path;
+  scratch_path_ = target_path;
   scratch_save_status_ = absl::OkStatus();
   scratch_space_dirty_ = false;
   scratch_edit_before_.reset();
@@ -760,33 +902,31 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
   const int width = page.width * 16;
   const int height = page.height * 16;
 
-  const zelda3::OverworldMap* active_map = nullptr;
-  if (overworld_.is_loaded() && !IsProjectTerrainMap(current_map_) &&
-      current_map_ >= 0 && current_map_ < overworld_.materialized_map_count()) {
-    active_map = overworld_.overworld_map(current_map_);
-    if (active_map != nullptr && !active_map->is_built() && all_gfx_loaded_) {
-      (void)overworld_.EnsureMapBuilt(current_map_);
-      active_map = overworld_.overworld_map(current_map_);
-    }
-  }
+  std::optional<zelda3::OverworldMap> temp_override_map;
+  int render_map_id = current_map_;
+  const zelda3::OverworldMap* preview_map = ResolveScratchPreviewMap(
+      page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
+      all_gfx_loaded_, &temp_override_map, &render_map_id);
 
-  // Keep OverworldEditor's active blockset & palette synced with the current
-  // map so brush previews, tooltips, and scratch tiles never show stale colors.
-  if (all_gfx_loaded_ && map_blockset_loaded_ && active_map != nullptr &&
-      active_map->is_built() && !active_map->current_palette().empty() &&
+  // Only sync OverworldEditor's shared current_map_ blockset when previewing
+  // the active map directly (never mutate current_map_ when locked to another
+  // map or applying page-level palette/slot overrides).
+  if (render_map_id == current_map_ && !page.HasPreviewOverrides() &&
+      all_gfx_loaded_ && map_blockset_loaded_ && preview_map != nullptr &&
+      preview_map->is_built() && !preview_map->current_palette().empty() &&
       !PalettesExactlyMatch(tile16_blockset_.atlas.palette(),
-                            active_map->current_palette())) {
+                            preview_map->current_palette())) {
     if (map_refresh_ != nullptr) {
       (void)RefreshTile16Blockset();
-      active_map = overworld_.overworld_map(current_map_);
+      preview_map = overworld_.overworld_map(current_map_);
     } else if (tile16_blockset_.atlas.is_active()) {
-      if (!active_map->current_tile16_blockset().empty() &&
-          active_map->current_tile16_blockset().size() ==
+      if (!preview_map->current_tile16_blockset().empty() &&
+          preview_map->current_tile16_blockset().size() ==
               tile16_blockset_.atlas.vector().size()) {
         gfx::UpdateTilemap(renderer_, tile16_blockset_,
-                           active_map->current_tile16_blockset());
+                           preview_map->current_tile16_blockset());
       }
-      tile16_blockset_.atlas.SetPalette(active_map->current_palette());
+      tile16_blockset_.atlas.SetPalette(preview_map->current_palette());
       gfx::Arena::Get().QueueTextureCommand(
           tile16_blockset_.atlas.texture()
               ? gfx::Arena::TextureCommandType::UPDATE
@@ -799,8 +939,12 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
   if (map_blockset_loaded_ && page.in_use) {
     for (int ty = 0; ty < page.height; ++ty) {
       for (int tx = 0; tx < page.width; ++tx) {
-        const auto tile = ExtractActiveMapTile16Pixels(
-            active_map, tile16_blockset_, page.tile_data[tx][ty]);
+        const int tid = page.tile_data[tx][ty];
+        if (TileBrush::IsTransparent(tid)) {
+          continue;
+        }
+        const auto tile =
+            ExtractActiveMapTile16Pixels(preview_map, tile16_blockset_, tid);
         if (tile.size() != 16 * 16) {
           continue;
         }
@@ -814,7 +958,7 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
   }
 
   const auto& active_palette =
-      ResolveActiveScratchPalette(active_map, tile16_blockset_);
+      ResolveActiveScratchPalette(preview_map, tile16_blockset_);
   const bool same_dimensions =
       scratch_bitmap_.is_active() && scratch_bitmap_.width() == width &&
       scratch_bitmap_.height() == height && scratch_bitmap_.depth() == 8;
@@ -839,9 +983,9 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
     }
   }
 
-  scratch_preview_map_ = current_map_;
+  scratch_preview_map_ = render_map_id;
   scratch_preview_revision_ =
-      ScratchPreviewRevision(page, tile16_blockset_, active_map, current_map_,
+      ScratchPreviewRevision(page, tile16_blockset_, preview_map, render_map_id,
                              map_blockset_loaded_, all_gfx_loaded_);
   return absl::OkStatus();
 }
@@ -1016,23 +1160,19 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     report(absl::OkStatus(), msg.c_str());
   };
 
-  // Sync active Overworld map's Tile16 blockset and palette before building or
-  // rendering the canvas preview.
-  const zelda3::OverworldMap* active_map = nullptr;
-  if (overworld_.is_loaded() && !IsProjectTerrainMap(current_map_) &&
-      current_map_ >= 0 && current_map_ < overworld_.materialized_map_count()) {
-    active_map = overworld_.overworld_map(current_map_);
-    if (active_map != nullptr && !active_map->is_built() && all_gfx_loaded_) {
-      (void)overworld_.EnsureMapBuilt(current_map_);
-      active_map = overworld_.overworld_map(current_map_);
-    }
-  }
+  // Sync preview Overworld map's Tile16 blockset and palette before building or
+  // rendering the canvas preview (honors page.lock_preview_map + overrides).
+  std::optional<zelda3::OverworldMap> temp_preview_map;
+  int render_map_id = current_map_;
+  const zelda3::OverworldMap* active_map = ResolveScratchPreviewMap(
+      page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
+      all_gfx_loaded_, &temp_preview_map, &render_map_id);
   const uint64_t target_rev =
-      ScratchPreviewRevision(page, tile16_blockset_, active_map, current_map_,
+      ScratchPreviewRevision(page, tile16_blockset_, active_map, render_map_id,
                              map_blockset_loaded_, all_gfx_loaded_);
   if (!scratch_bitmap_.is_active() ||
       (all_gfx_loaded_ && !scratch_bitmap_.texture()) ||
-      scratch_preview_map_ != current_map_ ||
+      scratch_preview_map_ != render_map_id ||
       scratch_preview_revision_ != target_rev) {
     report(RebuildScratchBitmapFromTileData());
   }
@@ -1146,6 +1286,49 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       }
       Separator();
 
+      // Search box + category filter chips for categorized Scratch Sets.
+      SetNextItemWidth(-1.0f);
+      InputTextWithHint("##ScratchSetSearch", "Filter sets/tags...",
+                        ui.search_filter.data(), ui.search_filter.size());
+      {
+        std::vector<std::string> categories;
+        const std::array<const char*, 7> kDefaultCats = {
+            "Castle", "Kalyxo", "Lyra", "Goron", "Sky", "Abyss", "Custom"};
+        std::set<std::string> present_cats;
+        for (const auto& p : pages) {
+          if (!p.category.empty()) {
+            present_cats.insert(p.category);
+          }
+        }
+        for (const char* def_cat : kDefaultCats) {
+          if (present_cats.count(def_cat)) {
+            categories.emplace_back(def_cat);
+            present_cats.erase(def_cat);
+          }
+        }
+        for (const auto& extra : present_cats) {
+          categories.push_back(extra);
+        }
+        if (!categories.empty()) {
+          if (DrawCompactActiveButton("All##ScratchCatAll",
+                                      ui.selected_category.empty(),
+                                      "Show all scratch sets")) {
+            ui.selected_category.clear();
+          }
+          for (const auto& cat : categories) {
+            const std::string btn_lbl = cat + "##ScratchCat_" + cat;
+            SameLineIfFits(SmallButtonWidth(cat.c_str()), gui::ScaledPx(3.0f));
+            if (DrawCompactActiveButton(btn_lbl.c_str(),
+                                        ui.selected_category == cat,
+                                        "Filter sets by category")) {
+              ui.selected_category =
+                  (ui.selected_category == cat) ? std::string() : cat;
+            }
+          }
+        }
+      }
+      Separator();
+
       BeginChild("##OverworldScratchPageList", ImVec2(0.0f, 0.0f),
                  ImGuiChildFlags_None);
       if (!handled_page_nav && !pages.empty() &&
@@ -1165,10 +1348,43 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       bool pending_duplicate = false;
       bool pending_clear = false;
 
+      const std::string search_q(
+          absl::StripAsciiWhitespace(ui.search_filter.data()));
       for (size_t i = 0; i < pages.size(); ++i) {
         const auto& p = pages[i];
-        gui::IdScope pid(static_cast<int>(p.id));
         const bool selected = (p.id == scratch_workspace_.state().selected_id);
+        if (!selected) {
+          if (!ui.selected_category.empty() &&
+              p.category != ui.selected_category) {
+            continue;
+          }
+          if (!search_q.empty()) {
+            bool matched =
+                ScratchContainsCaseInsensitive(p.name, search_q) ||
+                ScratchContainsCaseInsensitive(p.category, search_q) ||
+                ScratchContainsCaseInsensitive(p.notes, search_q);
+            if (!matched) {
+              for (const auto& tag : p.tags) {
+                if (ScratchContainsCaseInsensitive(tag, search_q)) {
+                  matched = true;
+                  break;
+                }
+              }
+            }
+            if (!matched) {
+              for (const auto& pat : p.patterns) {
+                if (ScratchContainsCaseInsensitive(pat.name, search_q)) {
+                  matched = true;
+                  break;
+                }
+              }
+            }
+            if (!matched) {
+              continue;
+            }
+          }
+        }
+        gui::IdScope pid(static_cast<int>(p.id));
 
         if (ui.renaming_page_id == p.id) {
           if (ui.focus_rename_input) {
@@ -1237,8 +1453,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             GetColorU32(ImGuiCol_Text), p.name);
 
         std::string meta = FormatScratchPageSlotSummary(p);
+        if (!p.category.empty()) {
+          meta = p.category + " · " + meta;
+        }
         if (p.source_map >= 0) {
-          meta += absl::StrFormat(" · $%02X", p.source_map);
+          meta += p.lock_preview_map
+                      ? absl::StrFormat(" · [Lock $%02X]", p.source_map)
+                      : absl::StrFormat(" · $%02X", p.source_map);
         }
         DrawClippedEllipsisText(
             dl,
@@ -1426,7 +1647,21 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     EndPopup();
   }
 
-  // --- 1. Top Context Bar ---
+  // Sync preview-context input buffers when switching pages.
+  if (ui.synced_ctx_page_id != page.id) {
+    ui.synced_ctx_page_id = page.id;
+    CopyTextBuf(
+        page.source_map >= 0 ? absl::StrFormat("%02X", page.source_map) : "",
+        ui.preview_map_buf.data(), ui.preview_map_buf.size());
+    CopyTextBuf(page.palette_override.has_value()
+                    ? absl::StrFormat("%02X", *page.palette_override)
+                    : "",
+                ui.palette_override_buf.data(), ui.palette_override_buf.size());
+    CopyTextBuf(page.category, ui.page_category_buf.data(),
+                ui.page_category_buf.size());
+  }
+
+  // --- 1. Top Context Bar (Name + Palette/Map Lock Pill + Tool Badge) ---
   {
     AlignTextToFramePadding();
     TextUnformatted(page.name.c_str());
@@ -1435,12 +1670,76 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     SameLineIfFits(CalcTextSize(slot_badge.c_str()).x);
     TextColored(primary_col, "%s", slot_badge.c_str());
 
-    if (active_map != nullptr || page.source_map >= 0) {
-      const int badge_map =
-          active_map != nullptr ? current_map_ : page.source_map;
-      const std::string map_badge = absl::StrFormat("Map $%02X", badge_map);
-      SameLineIfFits(CalcTextSize(map_badge.c_str()).x);
-      TextDisabled("%s", map_badge.c_str());
+    // Map/Palette lock pill: [Lock $XX | Follow Active Map]
+    const std::string lock_lbl =
+        page.lock_preview_map && page.source_map >= 0
+            ? absl::StrFormat(ICON_MD_LOCK " Lock $%02X##ScratchMapLock",
+                              page.source_map)
+            : absl::StrFormat(ICON_MD_LOCK_OPEN " Follow $%02X##ScratchMapLock",
+                              std::max(0, current_map_));
+    SameLineIfFits(SmallButtonWidth(lock_lbl.c_str()) + gui::ScaledPx(6.0f));
+    if (DrawCompactActiveButton(
+            lock_lbl.c_str(), page.lock_preview_map && page.source_map >= 0,
+            "Lock scratch preview to this set's map palette/sheets instead of "
+            "following the active map")) {
+      BeginScratchEdit();
+      const bool next_lock = !(page.lock_preview_map && page.source_map >= 0);
+      const int next_map =
+          (next_lock && page.source_map < 0) ? current_map_ : page.source_map;
+      const auto st = scratch_workspace_.SetPagePreviewContext(
+          next_map, next_lock, page.palette_override, page.gfx_slot_overrides);
+      FinishScratchEdit("Toggle scratch preview map lock");
+      ui.synced_ctx_page_id = 0;
+      report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+    }
+    gui::AutoRegisterLastItem("button", "ScratchMapLock");
+
+    SameLineIfFits(gui::ScaledPx(74.0f));
+    TextDisabled("Map$");
+    SameLine(0.0f, gui::ScaledPx(2.0f));
+    SetNextItemWidth(gui::ScaledPx(36.0f));
+    if (InputTextWithHint("##ScratchPreviewMapHex", "--",
+                          ui.preview_map_buf.data(), ui.preview_map_buf.size(),
+                          ImGuiInputTextFlags_EnterReturnsTrue |
+                              ImGuiInputTextFlags_CharsHexadecimal)) {
+      const auto parsed = ParseHexByteInput(ui.preview_map_buf.data(), 0, 0xBF);
+      BeginScratchEdit();
+      const auto st = scratch_workspace_.SetPagePreviewContext(
+          parsed.value_or(-1), parsed.has_value(), page.palette_override,
+          page.gfx_slot_overrides);
+      FinishScratchEdit("Set scratch preview map");
+      ui.synced_ctx_page_id = 0;
+      report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s",
+                 "Bind hex map ID ($00..$BF) for palette-accurate scratch "
+                 "preview; press Enter (empty to unbind)");
+    }
+
+    SameLineIfFits(gui::ScaledPx(68.0f));
+    TextDisabled("Pal$");
+    SameLine(0.0f, gui::ScaledPx(2.0f));
+    SetNextItemWidth(gui::ScaledPx(32.0f));
+    if (InputTextWithHint("##ScratchPaletteOverride", "--",
+                          ui.palette_override_buf.data(),
+                          ui.palette_override_buf.size(),
+                          ImGuiInputTextFlags_EnterReturnsTrue |
+                              ImGuiInputTextFlags_CharsHexadecimal)) {
+      const auto parsed =
+          ParseHexByteInput(ui.palette_override_buf.data(), 0, 0xFF);
+      BeginScratchEdit();
+      const auto st = scratch_workspace_.SetPagePreviewContext(
+          page.source_map, page.lock_preview_map, parsed,
+          page.gfx_slot_overrides);
+      FinishScratchEdit("Set scratch palette override");
+      ui.synced_ctx_page_id = 0;
+      report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s",
+                 "Optional hex Area Palette override ($00..$FF) for preview; "
+                 "press Enter (empty = map default)");
     }
 
     const auto* active_brush = selection_brush();
@@ -1499,8 +1798,27 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           can_capture
               ? "Capture active Overworld map selection into a new scratch page"
               : (pages.size() >= ScratchWorkspace::kMaxPages
-                     ? "Scratch workspace is full (32 pages)"
+                     ? "Scratch workspace is full (128 pages)"
                      : "Right-drag a selection on the Overworld map first"));
+    }
+
+    const char* pack_lbl = ICON_MD_ADD_BOX " Pack -> Active";
+    SameLineIfFits(ButtonWidth(pack_lbl));
+    {
+      gui::DisabledScope disabled(!has_map_selection);
+      if (Button(pack_lbl)) {
+        report(SaveCurrentSelectionIntoActiveScratchPage(),
+               "Packed selection into active scratch page");
+      }
+      gui::AutoRegisterLastItem("button", "PackSelectionToActiveScratch");
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      SetTooltip(
+          "%s",
+          has_map_selection
+              ? "Auto-pack the active Overworld selection into open space on "
+                "this scratch page"
+              : "Right-drag a selection on the Overworld map first");
     }
 
     const char* use_brush_lbl = compact_stacked ? ICON_MD_BRUSH " Use as Brush"
@@ -1688,6 +2006,22 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     scratch_canvas_.DrawBitmap(scratch_bitmap_, 2, 2, scale);
   }
 
+  // Render transparent (-1) cells as checkerboard so Tile16 $000 stays distinct
+  // from empty transparent slots.
+  if (page.in_use) {
+    const float chk_step = std::max(4.0f, 4.0f * std::min(scale, 2.0f));
+    for (int ty = 0; ty < page.height; ++ty) {
+      for (int tx = 0; tx < page.width; ++tx) {
+        if (TileBrush::IsTransparent(page.tile_data[tx][ty])) {
+          const ImVec2 cmin(grid_min.x + tx * cell_size,
+                            grid_min.y + ty * cell_size);
+          const ImVec2 cmax(cmin.x + cell_size, cmin.y + cell_size);
+          DrawThemeCheckerboard(canvas.draw_list, cmin, cmax, chk_step);
+        }
+      }
+    }
+  }
+
   // Optional Tile8 (8x8) and Tile16 (16x16) grid overlays.
   if (ui.prefs.show_tile8_grid) {
     const ImU32 grid8_col = GetColorU32(
@@ -1841,7 +2175,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       const int end_y = std::clamp(y, 0, page.height - 1);
 
       if (start_x == end_x && start_y == end_y) {
-        RequestTile16Selection(page.tile_data[start_x][start_y]);
+        const int picked = page.tile_data[start_x][start_y];
+        if (!TileBrush::IsTransparent(picked)) {
+          RequestTile16Selection(picked);
+        }
         scratch_select_active_ = false;
       } else {
         const int min_x = std::min(start_x, end_x);
@@ -1956,19 +2293,26 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                 show_tile_hover_tooltips(), io.KeyAlt)) {
           const int tile_id = page.tile_data[x][y];
           if (BeginTooltip()) {
-            Text(tr("Tile %d (0x%03X)"), tile_id, tile_id);
-            if (const auto* lbl = scratch_workspace_.FindTileLabel(tile_id);
-                lbl != nullptr) {
-              TextColored(static_cast<ImVec4>(theme.accent), "%s%s",
-                          lbl->name.c_str(),
-                          lbl->category.empty()
-                              ? ""
-                              : absl::StrFormat(" [%s]", lbl->category.c_str())
-                                    .c_str());
-              if (!lbl->notes.empty()) {
-                PushTextWrapPos(gui::ScaledPx(280.0f));
-                TextUnformatted(lbl->notes.c_str());
-                PopTextWrapPos();
+            if (TileBrush::IsTransparent(tile_id)) {
+              TextDisabled("%s", "Transparent / Empty (-1)");
+            } else {
+              Text(tr("Tile %d (0x%03X)"), tile_id, tile_id);
+            }
+            if (!TileBrush::IsTransparent(tile_id)) {
+              if (const auto* lbl = scratch_workspace_.FindTileLabel(tile_id);
+                  lbl != nullptr) {
+                TextColored(
+                    static_cast<ImVec4>(theme.accent), "%s%s",
+                    lbl->name.c_str(),
+                    lbl->category.empty()
+                        ? ""
+                        : absl::StrFormat(" [%s]", lbl->category.c_str())
+                              .c_str());
+                if (!lbl->notes.empty()) {
+                  PushTextWrapPos(gui::ScaledPx(280.0f));
+                  TextUnformatted(lbl->notes.c_str());
+                  PopTextWrapPos();
+                }
               }
             }
             const auto pat_hits = scratch_workspace_.PatternsAtCell(x, y);
@@ -1983,12 +2327,15 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               }
             }
             TextDisabled("Scratch: (%d, %d)", x, y);
-            const int usage = GetTile16UsageCount(tile_id);
+            const int usage = TileBrush::IsTransparent(tile_id)
+                                  ? 0
+                                  : GetTile16UsageCount(tile_id);
             if (usage > 0) {
               Text(tr("Placed %d times (%s)"), usage,
                    GetTile16ScopeLabel().c_str());
             }
-            if (tile16_blockset_.atlas.is_active() &&
+            if (!TileBrush::IsTransparent(tile_id) &&
+                tile16_blockset_.atlas.is_active() &&
                 tile16_blockset_.atlas.texture()) {
               const int cols = std::max(1, tile16_blockset_.atlas.width() / 16);
               const int tile_col = tile_id % cols;
@@ -2016,6 +2363,49 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
   gui::EndCanvas(scratch_canvas_, canvas, options);
   EndChild();
+
+  // --- Quick-Stamp Formation Strip (1-click brush load without Details) ---
+  if (!page.patterns.empty()) {
+    AlignTextToFramePadding();
+    TextDisabled(ICON_MD_DASHBOARD " Stamps:");
+    for (const auto& pat : page.patterns) {
+      const std::string chip_text =
+          absl::StrFormat("%s %dx%d", pat.name, pat.width, pat.height);
+      const std::string chip_id =
+          absl::StrFormat("%s##QuickStamp_%llu", chip_text,
+                          static_cast<unsigned long long>(pat.id));
+      SameLineIfFits(SmallButtonWidth(chip_text.c_str()) + gui::ScaledPx(4.0f),
+                     gui::ScaledPx(4.0f));
+      const bool active_chip = (ui.selected_pattern_id == pat.id);
+      if (DrawCompactActiveButton(
+              chip_id.c_str(), active_chip,
+              "Click to load this named formation as the active Overworld "
+              "paint brush")) {
+        ui.selected_pattern_id = pat.id;
+        scratch_select_active_ = true;
+        scratch_select_min_ =
+            ImVec2(static_cast<float>(pat.x), static_cast<float>(pat.y));
+        scratch_select_max_ =
+            ImVec2(static_cast<float>(pat.x + pat.width - 1),
+                   static_cast<float>(pat.y + pat.height - 1));
+        TileBrush pat_brush = page.PatternAsBrush(pat);
+        auto validated = TilePaintingManager::CreateBrushFromTiles(
+            pat_brush.width, pat_brush.height, std::move(pat_brush.tile_ids));
+        if (validated.ok()) {
+          SetSelectionBrush(*validated);
+          if (current_mode == EditingMode::MOUSE) {
+            current_mode = EditingMode::DRAW_TILE;
+            ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
+          }
+          const std::string msg = absl::StrFormat(
+              "Loaded stamp \"%s\" (%dx%d)", pat.name, pat.width, pat.height);
+          report(absl::OkStatus(), msg.c_str());
+        } else {
+          report(validated.status());
+        }
+      }
+    }
+  }
 
   if (!IsMouseDown(ImGuiMouseButton_Left)) {
     FinishScratchEdit("Paint scratch layout");
@@ -2598,21 +2988,31 @@ void OverworldEditor::DrawScratchSpacePattern() {
 
 void OverworldEditor::UpdateScratchBitmapTile(int tile_x, int tile_y,
                                               int tile_id) {
-  const zelda3::OverworldMap* active_map = nullptr;
-  if (overworld_.is_loaded() && !IsProjectTerrainMap(current_map_) &&
-      current_map_ >= 0 && current_map_ < overworld_.materialized_map_count()) {
-    active_map = overworld_.overworld_map(current_map_);
-  }
-  const auto tile =
-      ExtractActiveMapTile16Pixels(active_map, tile16_blockset_, tile_id);
-  if (tile.size() != 16 * 16) {
-    return;
-  }
-  for (int y = 0; y < 16; ++y) {
-    for (int x = 0; x < 16; ++x) {
-      scratch_bitmap_.WriteToPixel(
-          (tile_y * 16 + y) * scratch_bitmap_.width() + tile_x * 16 + x,
-          tile[y * 16 + x]);
+  const auto& page = scratch_workspace_.current();
+  std::optional<zelda3::OverworldMap> temp_override_map;
+  int render_map_id = current_map_;
+  const zelda3::OverworldMap* preview_map = ResolveScratchPreviewMap(
+      page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
+      all_gfx_loaded_, &temp_override_map, &render_map_id);
+  if (TileBrush::IsTransparent(tile_id)) {
+    for (int y = 0; y < 16; ++y) {
+      for (int x = 0; x < 16; ++x) {
+        scratch_bitmap_.WriteToPixel(
+            (tile_y * 16 + y) * scratch_bitmap_.width() + tile_x * 16 + x, 0);
+      }
+    }
+  } else {
+    const auto tile =
+        ExtractActiveMapTile16Pixels(preview_map, tile16_blockset_, tile_id);
+    if (tile.size() != 16 * 16) {
+      return;
+    }
+    for (int y = 0; y < 16; ++y) {
+      for (int x = 0; x < 16; ++x) {
+        scratch_bitmap_.WriteToPixel(
+            (tile_y * 16 + y) * scratch_bitmap_.width() + tile_x * 16 + x,
+            tile[y * 16 + x]);
+      }
     }
   }
   scratch_bitmap_.set_modified(true);
@@ -2622,9 +3022,40 @@ void OverworldEditor::UpdateScratchBitmapTile(int tile_x, int tile_y,
                                   : gfx::Arena::TextureCommandType::CREATE,
         &scratch_bitmap_);
   }
-  scratch_preview_revision_ = ScratchPreviewRevision(
-      scratch_workspace_.current(), tile16_blockset_, active_map, current_map_,
-      map_blockset_loaded_, all_gfx_loaded_);
+  scratch_preview_map_ = render_map_id;
+  scratch_preview_revision_ =
+      ScratchPreviewRevision(page, tile16_blockset_, preview_map, render_map_id,
+                             map_blockset_loaded_, all_gfx_loaded_);
+}
+
+absl::Status OverworldEditor::SaveCurrentSelectionIntoActiveScratchPage() {
+  TileBrush captured;
+  if (const auto* brush =
+          tile_painting_ ? tile_painting_->selection_brush() : nullptr;
+      brush != nullptr && brush->valid()) {
+    captured = *brush;
+  } else if (tile_painting_) {
+    ASSIGN_OR_RETURN(captured, tile_painting_->CreateBrushFromSelection());
+  } else {
+    return absl::FailedPreconditionError("Select an overworld rectangle first");
+  }
+  BeginScratchEdit();
+  const auto& cur = scratch_workspace_.current();
+  const std::string pat_name =
+      absl::StrFormat("map_%02X_stamp_%llu", std::max(0, current_map_),
+                      static_cast<unsigned long long>(cur.next_pattern_id));
+  auto placed =
+      scratch_workspace_.CaptureIntoCurrentPage(captured, pat_name, "stamp");
+  FinishScratchEdit("Pack selection into active scratch page");
+  RETURN_IF_ERROR(placed.status());
+  scratch_select_active_ = true;
+  scratch_select_min_ = ImVec2(static_cast<float>(placed->first),
+                               static_cast<float>(placed->second));
+  scratch_select_max_ =
+      ImVec2(static_cast<float>(placed->first + captured.width - 1),
+             static_cast<float>(placed->second + captured.height - 1));
+  RETURN_IF_ERROR(RebuildScratchBitmapFromTileData());
+  return FlushScratchPadIfDirty();
 }
 
 absl::Status OverworldEditor::SaveCurrentSelectionToScratch() {

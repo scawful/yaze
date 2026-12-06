@@ -1,4 +1,4 @@
-#include "app/editor/overworld/scratch_workspace.h"
+#include "zelda3/overworld/scratch_workspace.h"
 
 #include <algorithm>
 #include <cctype>
@@ -15,13 +15,13 @@
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 
-namespace yaze::editor {
+namespace yaze::zelda3 {
 namespace {
 
 using Json = nlohmann::json;
 using OrderedJson = nlohmann::ordered_json;
 
-constexpr const char* kPatternBookSchema = "yaze.overworld_pattern_book.v1";
+constexpr size_t kMaxScratchFileBytes = 4 * 1024 * 1024;  // 4 MiB for 128 sets
 
 absl::Status InvalidScratch() {
   return absl::DataLossError("Invalid scratch workspace data");
@@ -73,6 +73,99 @@ absl::StatusOr<std::vector<std::string>> ParseTagsJson(const Json& value) {
   return NormalizeTags(std::move(tags));
 }
 
+std::optional<int> ParseHexOrIntString(const std::string& text, int min_val,
+                                       int max_val) {
+  std::string s = std::string(absl::StripAsciiWhitespace(text));
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  if (s == "-1") {
+    return (min_val <= -1 && max_val >= -1) ? std::optional<int>(-1)
+                                            : std::nullopt;
+  }
+  int base = 10;
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    base = 16;
+    s = s.substr(2);
+  } else if (s[0] == '$') {
+    base = 16;
+    s = s.substr(1);
+  }
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  try {
+    size_t used = 0;
+    const long long val = std::stoll(s, &used, base);
+    if (used != s.size() || val < min_val || val > max_val) {
+      return std::nullopt;
+    }
+    return static_cast<int>(val);
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+std::optional<int> ParseTileIdKey(const std::string& text) {
+  return ParseHexOrIntString(text, 0, 0xFFFF);
+}
+
+std::optional<int> ParseFlexibleInt(const Json& value, int min_val,
+                                    int max_val) {
+  if (IsInteger(value, min_val, max_val)) {
+    return value.get<int>();
+  }
+  if (value.is_string()) {
+    return ParseHexOrIntString(value.get<std::string>(), min_val, max_val);
+  }
+  return std::nullopt;
+}
+
+std::optional<int> ParseFlexibleTileCell(const Json& value) {
+  if (value.is_null()) {
+    return TileBrush::kTransparentTile;
+  }
+  if (IsInteger(value, TileBrush::kTransparentTile, 0xFFFF)) {
+    return value.get<int>();
+  }
+  if (value.is_string()) {
+    const std::string trimmed =
+        std::string(absl::StripAsciiWhitespace(value.get<std::string>()));
+    if (trimmed.empty() || trimmed == "-1" || trimmed == "transparent" ||
+        trimmed == "none") {
+      return TileBrush::kTransparentTile;
+    }
+    return ParseHexOrIntString(trimmed, TileBrush::kTransparentTile, 0xFFFF);
+  }
+  return std::nullopt;
+}
+
+std::string FormatTileCellHex(int tid) {
+  if (TileBrush::IsTransparent(tid)) {
+    return "-1";
+  }
+  return absl::StrFormat("0x%03X", tid);
+}
+
+absl::StatusOr<std::map<int, int>> ParseGfxSlotOverrides(const Json& value) {
+  std::map<int, int> out;
+  if (value.is_null()) {
+    return out;
+  }
+  if (!value.is_object()) {
+    return InvalidScratch();
+  }
+  for (const auto& [k, v] : value.items()) {
+    auto slot = ParseHexOrIntString(k, 0, 7);
+    auto sheet = ParseFlexibleInt(v, 0, 0xFF);
+    if (!slot.has_value() || !sheet.has_value()) {
+      return InvalidScratch();
+    }
+    out[*slot] = *sheet;
+  }
+  return out;
+}
+
 absl::StatusOr<ScratchPatternAnnotation> ParsePatternJson(const Json& value) {
   if (!value.is_object()) {
     return InvalidScratch();
@@ -96,16 +189,19 @@ absl::StatusOr<ScratchPatternAnnotation> ParsePatternJson(const Json& value) {
     }
     pat.role = value["role"].get<std::string>();
   }
-  if (!value.contains("x") || !IsInteger(value["x"], 0, 31) ||
-      !value.contains("y") || !IsInteger(value["y"], 0, 31) ||
-      !value.contains("width") || !IsInteger(value["width"], 1, 32) ||
-      !value.contains("height") || !IsInteger(value["height"], 1, 32)) {
+  const Json& rect_src = (value.contains("rect") && value["rect"].is_object())
+                             ? value["rect"]
+                             : value;
+  if (!rect_src.contains("x") || !IsInteger(rect_src["x"], 0, 31) ||
+      !rect_src.contains("y") || !IsInteger(rect_src["y"], 0, 31) ||
+      !rect_src.contains("width") || !IsInteger(rect_src["width"], 1, 32) ||
+      !rect_src.contains("height") || !IsInteger(rect_src["height"], 1, 32)) {
     return InvalidScratch();
   }
-  pat.x = value["x"].get<int>();
-  pat.y = value["y"].get<int>();
-  pat.width = value["width"].get<int>();
-  pat.height = value["height"].get<int>();
+  pat.x = rect_src["x"].get<int>();
+  pat.y = rect_src["y"].get<int>();
+  pat.width = rect_src["width"].get<int>();
+  pat.height = rect_src["height"].get<int>();
   if (pat.x + pat.width > 32 || pat.y + pat.height > 32) {
     return InvalidScratch();
   }
@@ -164,10 +260,11 @@ absl::StatusOr<ScratchTileLabel> ParseTileLabelJson(const Json& value) {
     label.notes = value["notes"].get<std::string>();
   }
   if (value.contains("source_map")) {
-    if (!IsInteger(value["source_map"], -1, 0xFFFF)) {
+    auto sm = ParseFlexibleInt(value["source_map"], -1, 0xFFFF);
+    if (!sm.has_value()) {
       return InvalidScratch();
     }
-    label.source_map = value["source_map"].get<int>();
+    label.source_map = *sm;
   }
   return label;
 }
@@ -188,6 +285,13 @@ absl::StatusOr<ScratchPage> ParsePage(const Json& root, bool legacy) {
     if (page.name.empty() || page.name.size() > 128)
       return InvalidScratch();
   }
+  if (root.contains("category")) {
+    if (!root["category"].is_string() ||
+        root["category"].get_ref<const std::string&>().size() > 64) {
+      return InvalidScratch();
+    }
+    page.category = root["category"].get<std::string>();
+  }
   for (const auto* key : {"width", "height"}) {
     if (root.contains(key) && !IsInteger(root[key], 1, 32))
       return InvalidScratch();
@@ -197,22 +301,54 @@ absl::StatusOr<ScratchPage> ParsePage(const Json& root, bool legacy) {
   if (root.contains("in_use") && !root["in_use"].is_boolean())
     return InvalidScratch();
   page.in_use = root.value("in_use", false);
-  if (root.contains("source_map")) {
-    if (!IsInteger(root["source_map"], -1, 0xFFFF))
+  if (root.contains("preview_map") && !root["preview_map"].is_null()) {
+    auto pm = ParseFlexibleInt(root["preview_map"], -1, 0xFFFF);
+    if (!pm.has_value()) {
       return InvalidScratch();
-    page.source_map = root["source_map"].get<int>();
+    }
+    page.source_map = *pm;
+  } else if (root.contains("source_map") && !root["source_map"].is_null()) {
+    auto sm = ParseFlexibleInt(root["source_map"], -1, 0xFFFF);
+    if (!sm.has_value()) {
+      return InvalidScratch();
+    }
+    page.source_map = *sm;
+  }
+  if (root.contains("lock_preview_map")) {
+    if (!root["lock_preview_map"].is_boolean()) {
+      return InvalidScratch();
+    }
+    page.lock_preview_map = root["lock_preview_map"].get<bool>();
+  }
+  if (root.contains("palette_override") &&
+      !root["palette_override"].is_null()) {
+    auto po = ParseFlexibleInt(root["palette_override"], 0, 0xFF);
+    if (!po.has_value()) {
+      return InvalidScratch();
+    }
+    page.palette_override = *po;
+  }
+  if (root.contains("gfx_slot_overrides") &&
+      !root["gfx_slot_overrides"].is_null()) {
+    auto slots = ParseGfxSlotOverrides(root["gfx_slot_overrides"]);
+    if (!slots.ok()) {
+      return slots.status();
+    }
+    page.gfx_slot_overrides = std::move(*slots);
   }
   if (!root.contains("tiles") || !root["tiles"].is_array() ||
       root["tiles"].size() < static_cast<size_t>(page.height) ||
       root["tiles"].size() > 32)
     return InvalidScratch();
+  // Legacy v1 strictly rejects negative tile values; v2+ accepts -1 transparent.
+  const int min_tile = legacy ? 0 : TileBrush::kTransparentTile;
   for (size_t y = 0; y < root["tiles"].size(); ++y) {
     const auto& row = root["tiles"][y];
     if (!row.is_array() || row.size() < static_cast<size_t>(page.width) ||
         row.size() > 32)
       return InvalidScratch();
     for (size_t x = 0; x < row.size(); ++x) {
-      if (!IsInteger(row[x], 0, 0xFFFF))
+      if (!IsInteger(row[x], min_tile, 0xFFFF))
         return InvalidScratch();
       page.tile_data[x][y] = row[x].get<int>();
     }
@@ -274,8 +410,8 @@ absl::StatusOr<std::optional<std::string>> ReadContents(
     return absl::FailedPreconditionError(
         "Scratch workspace is not a regular file");
   const auto size = std::filesystem::file_size(path, error);
-  if (error || size > 1024 * 1024)
-    return absl::DataLossError("Scratch workspace exceeds the 1 MiB limit");
+  if (error || size > kMaxScratchFileBytes)
+    return absl::DataLossError("Scratch workspace exceeds the 4 MiB limit");
   std::ifstream input(path, std::ios::binary);
   if (!input)
     return absl::PermissionDeniedError("Cannot read scratch workspace");
@@ -285,32 +421,339 @@ absl::StatusOr<std::optional<std::string>> ReadContents(
   return std::optional<std::string>(std::move(contents));
 }
 
-std::optional<int> ParseTileIdKey(const std::string& text) {
-  std::string s = std::string(absl::StripAsciiWhitespace(text));
-  if (s.empty()) {
-    return std::nullopt;
+bool ApplyPatternBookIntoState(const Json& root, ScratchWorkspaceState& merged,
+                               bool replace_mode) {
+  if (!root.is_object() || !root.contains("schema") ||
+      !root["schema"].is_string()) {
+    return false;
   }
-  int base = 10;
-  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-    base = 16;
-    s = s.substr(2);
-  } else if (s[0] == '$') {
-    base = 16;
-    s = s.substr(1);
+  const std::string schema = root["schema"].get<std::string>();
+  if (schema != ScratchWorkspace::kPatternBookSchemaV1 &&
+      schema != ScratchWorkspace::kPatternBookSchemaV2) {
+    return false;
   }
-  if (s.empty()) {
-    return std::nullopt;
+
+  if (replace_mode) {
+    merged = ScratchWorkspaceState{};
+    merged.pages.clear();
+    merged.selected_id = 0;
+    merged.next_id = 1;
   }
-  try {
-    size_t used = 0;
-    const long long val = std::stoll(s, &used, base);
-    if (used != s.size() || val < 0 || val > 0xFFFF) {
-      return std::nullopt;
+
+  // Merge Tile16 labels.
+  if (root.contains("tile16_labels") && root["tile16_labels"].is_object()) {
+    for (const auto& [key, item] : root["tile16_labels"].items()) {
+      if (!item.is_object()) {
+        continue;
+      }
+      int tid = -1;
+      if (item.contains("id") && IsInteger(item["id"], 0, 0xFFFF)) {
+        tid = item["id"].get<int>();
+      } else if (auto parsed = ParseTileIdKey(key); parsed.has_value()) {
+        tid = *parsed;
+      }
+      if (tid < 0 || !item.contains("name") || !item["name"].is_string()) {
+        continue;
+      }
+      ScratchTileLabel label;
+      label.tile_id = tid;
+      label.name = item["name"].get<std::string>();
+      if (label.name.empty() || label.name.size() > 128) {
+        continue;
+      }
+      if (item.contains("category") && item["category"].is_string()) {
+        label.category = item["category"].get<std::string>().substr(0, 64);
+      }
+      if (item.contains("notes") && item["notes"].is_string()) {
+        label.notes = item["notes"].get<std::string>().substr(0, 2048);
+      }
+      if (item.contains("tags") && item["tags"].is_array()) {
+        if (auto parsed_tags = ParseTagsJson(item["tags"]); parsed_tags.ok()) {
+          label.tags = std::move(*parsed_tags);
+        }
+      }
+      if (item.contains("source_map")) {
+        if (auto sm = ParseFlexibleInt(item["source_map"], -1, 0xFFFF);
+            sm.has_value()) {
+          label.source_map = *sm;
+        }
+      }
+      if (merged.tile_labels.contains(tid) ||
+          merged.tile_labels.size() < ScratchWorkspace::kMaxTileLabels) {
+        merged.tile_labels[tid] = std::move(label);
+      }
     }
-    return static_cast<int>(val);
-  } catch (...) {
-    return std::nullopt;
   }
+
+  auto find_or_create_page = [&](const std::string& page_name,
+                                 bool init_transparent) -> ScratchPage* {
+    for (auto& p : merged.pages) {
+      if (p.name == page_name) {
+        return &p;
+      }
+    }
+    if (merged.pages.size() >= ScratchWorkspace::kMaxPages) {
+      return nullptr;
+    }
+    ScratchPage np;
+    np.id = merged.next_id++;
+    np.name = page_name.empty() ? absl::StrCat("Imported ", np.id)
+                                : page_name.substr(0, 128);
+    if (init_transparent) {
+      for (auto& col : np.tile_data) {
+        col.fill(TileBrush::kTransparentTile);
+      }
+    }
+    merged.pages.push_back(std::move(np));
+    return &merged.pages.back();
+  };
+
+  auto apply_pattern_object = [&](ScratchPage* page, const Json& po,
+                                  bool stamp_if_unused) {
+    if (page == nullptr || !po.is_object() || !po.contains("name") ||
+        !po["name"].is_string()) {
+      return;
+    }
+    const std::string pname = po["name"].get<std::string>();
+    if (pname.empty() || pname.size() > 128) {
+      return;
+    }
+    ScratchPatternAnnotation pat;
+    pat.name = pname;
+    if (po.contains("role") && po["role"].is_string()) {
+      pat.role = po["role"].get<std::string>().substr(0, 64);
+    }
+    if (po.contains("tags") && po["tags"].is_array()) {
+      if (auto pt = ParseTagsJson(po["tags"]); pt.ok()) {
+        pat.tags = std::move(*pt);
+      }
+    }
+    if (po.contains("notes") && po["notes"].is_string()) {
+      pat.notes = po["notes"].get<std::string>().substr(0, 2048);
+    }
+    const Json& r =
+        (po.contains("rect") && po["rect"].is_object()) ? po["rect"] : po;
+    pat.x = r.contains("x") && IsInteger(r["x"], 0, 31) ? r["x"].get<int>() : 0;
+    pat.y = r.contains("y") && IsInteger(r["y"], 0, 31) ? r["y"].get<int>() : 0;
+    pat.width = r.contains("width") && IsInteger(r["width"], 1, 32)
+                    ? r["width"].get<int>()
+                    : 1;
+    pat.height = r.contains("height") && IsInteger(r["height"], 1, 32)
+                     ? r["height"].get<int>()
+                     : 1;
+    if (pat.x + pat.width > 32 || pat.y + pat.height > 32) {
+      return;
+    }
+    if (stamp_if_unused && !page->in_use) {
+      const Json* tile_grid = nullptr;
+      if (po.contains("tiles_hex") && po["tiles_hex"].is_array()) {
+        tile_grid = &po["tiles_hex"];
+      } else if (po.contains("tiles") && po["tiles"].is_array()) {
+        tile_grid = &po["tiles"];
+      }
+      if (tile_grid != nullptr) {
+        page->width = std::max(page->width, pat.x + pat.width);
+        page->height = std::max(page->height, pat.y + pat.height);
+        for (size_t dy = 0;
+             dy < tile_grid->size() && pat.y + static_cast<int>(dy) < 32;
+             ++dy) {
+          if (!(*tile_grid)[dy].is_array()) {
+            continue;
+          }
+          for (size_t dx = 0; dx < (*tile_grid)[dy].size() &&
+                              pat.x + static_cast<int>(dx) < 32;
+               ++dx) {
+            if (auto cell = ParseFlexibleTileCell((*tile_grid)[dy][dx]);
+                cell.has_value()) {
+              page->tile_data[pat.x + dx][pat.y + dy] = *cell;
+              if (!TileBrush::IsTransparent(*cell)) {
+                page->in_use = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    auto existing =
+        std::find_if(page->patterns.begin(), page->patterns.end(),
+                     [&](const auto& e) { return e.name == pat.name; });
+    if (existing != page->patterns.end()) {
+      pat.id = existing->id;
+      *existing = std::move(pat);
+    } else if (page->patterns.size() < ScratchWorkspace::kMaxPatternsPerPage) {
+      pat.id = page->next_pattern_id++;
+      page->patterns.push_back(std::move(pat));
+    }
+  };
+
+  auto apply_set_or_layout = [&](const Json& lo, bool is_v2_set) {
+    if (!lo.is_object() || !lo.contains("name") || !lo["name"].is_string()) {
+      return;
+    }
+    ScratchPage* page =
+        find_or_create_page(lo["name"].get<std::string>(), is_v2_set);
+    if (page == nullptr) {
+      return;
+    }
+    if (lo.contains("category") && lo["category"].is_string()) {
+      page->category = lo["category"].get<std::string>().substr(0, 64);
+    }
+    if (lo.contains("width") && IsInteger(lo["width"], 1, 32)) {
+      page->width = lo["width"].get<int>();
+    }
+    if (lo.contains("height") && IsInteger(lo["height"], 1, 32)) {
+      page->height = lo["height"].get<int>();
+    }
+    if (lo.contains("in_use") && lo["in_use"].is_boolean()) {
+      page->in_use = lo["in_use"].get<bool>();
+    }
+    if (lo.contains("preview_map") && !lo["preview_map"].is_null()) {
+      if (auto pm = ParseFlexibleInt(lo["preview_map"], -1, 0xFFFF);
+          pm.has_value()) {
+        page->source_map = *pm;
+        if (is_v2_set && !lo.contains("lock_preview_map") && *pm >= 0) {
+          page->lock_preview_map = true;
+        }
+      }
+    } else if (lo.contains("source_map") && !lo["source_map"].is_null()) {
+      if (auto sm = ParseFlexibleInt(lo["source_map"], -1, 0xFFFF);
+          sm.has_value()) {
+        page->source_map = *sm;
+      }
+    }
+    if (lo.contains("lock_preview_map") &&
+        lo["lock_preview_map"].is_boolean()) {
+      page->lock_preview_map = lo["lock_preview_map"].get<bool>();
+    }
+    if (lo.contains("palette_override")) {
+      if (lo["palette_override"].is_null()) {
+        page->palette_override.reset();
+      } else if (auto po = ParseFlexibleInt(lo["palette_override"], 0, 0xFF);
+                 po.has_value()) {
+        page->palette_override = *po;
+      }
+    }
+    if (lo.contains("gfx_slot_overrides") &&
+        lo["gfx_slot_overrides"].is_object()) {
+      if (auto slots = ParseGfxSlotOverrides(lo["gfx_slot_overrides"]);
+          slots.ok()) {
+        page->gfx_slot_overrides = std::move(*slots);
+      }
+    }
+    if (lo.contains("tags") && lo["tags"].is_array()) {
+      if (auto pt = ParseTagsJson(lo["tags"]); pt.ok()) {
+        page->tags = std::move(*pt);
+      }
+    }
+    if (lo.contains("notes") && lo["notes"].is_string()) {
+      page->notes = lo["notes"].get<std::string>().substr(0, 2048);
+    }
+
+    const Json* tile_grid = nullptr;
+    if (lo.contains("tiles_hex") && lo["tiles_hex"].is_array()) {
+      tile_grid = &lo["tiles_hex"];
+    } else if (lo.contains("tiles") && lo["tiles"].is_array()) {
+      tile_grid = &lo["tiles"];
+    }
+    if (tile_grid != nullptr) {
+      if (is_v2_set) {
+        for (auto& col : page->tile_data) {
+          col.fill(TileBrush::kTransparentTile);
+        }
+      }
+      int max_h = static_cast<int>(std::min<size_t>(tile_grid->size(), 32));
+      int max_w = 0;
+      bool any_opaque = false;
+      for (size_t y = 0; y < tile_grid->size() && y < 32; ++y) {
+        if (!(*tile_grid)[y].is_array()) {
+          continue;
+        }
+        max_w = std::max(max_w, static_cast<int>(std::min<size_t>(
+                                    (*tile_grid)[y].size(), 32)));
+        for (size_t x = 0; x < (*tile_grid)[y].size() && x < 32; ++x) {
+          if (auto cell = ParseFlexibleTileCell((*tile_grid)[y][x]);
+              cell.has_value()) {
+            page->tile_data[x][y] = *cell;
+            if (!TileBrush::IsTransparent(*cell)) {
+              any_opaque = true;
+            }
+          }
+        }
+      }
+      if (!lo.contains("width") && max_w > 0) {
+        page->width = max_w;
+      }
+      if (!lo.contains("height") && max_h > 0) {
+        page->height = max_h;
+      }
+      if (any_opaque) {
+        page->in_use = true;
+      }
+    }
+
+    if (lo.contains("patterns") && lo["patterns"].is_array()) {
+      for (const auto& po : lo["patterns"]) {
+        apply_pattern_object(page, po, /*stamp_if_unused=*/false);
+      }
+    }
+  };
+
+  // V2 canonical "sets" array.
+  if (root.contains("sets") && root["sets"].is_array()) {
+    for (const auto& so : root["sets"]) {
+      apply_set_or_layout(so, /*is_v2_set=*/true);
+    }
+  }
+
+  // V1 legacy "layouts" array.
+  if (root.contains("layouts") && root["layouts"].is_array()) {
+    for (const auto& lo : root["layouts"]) {
+      apply_set_or_layout(lo, /*is_v2_set=*/false);
+    }
+  }
+
+  // Top-level "patterns" array (v1 canonical or v2 agent summary).
+  if (root.contains("patterns") && root["patterns"].is_array()) {
+    for (const auto& po : root["patterns"]) {
+      if (!po.is_object() || !po.contains("name") || !po["name"].is_string()) {
+        continue;
+      }
+      const std::string page_name =
+          po.contains("page") && po["page"].is_string()
+              ? po["page"].get<std::string>()
+              : std::string("Imported Patterns");
+      ScratchPage* page = find_or_create_page(page_name, false);
+      apply_pattern_object(page, po, /*stamp_if_unused=*/true);
+    }
+  }
+
+  if (merged.pages.empty()) {
+    ScratchPage def;
+    def.id = merged.next_id++;
+    merged.pages.push_back(std::move(def));
+  }
+  if (replace_mode) {
+    merged.selected_id = merged.pages.front().id;
+    if (root.contains("selected_set") && root["selected_set"].is_string()) {
+      const std::string wanted = root["selected_set"].get<std::string>();
+      for (const auto& p : merged.pages) {
+        if (p.name == wanted) {
+          merged.selected_id = p.id;
+          break;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool IsJsonExtension(const std::filesystem::path& path) {
+  std::string ext = path.extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return ext == ".json";
 }
 
 }  // namespace
@@ -345,18 +788,22 @@ std::string ScratchWorkspace::JoinTagsCsv(
 }
 
 bool ScratchPage::operator==(const ScratchPage& other) const {
-  return id == other.id && name == other.name && width == other.width &&
-         height == other.height && in_use == other.in_use &&
-         source_map == other.source_map && tile_data == other.tile_data &&
-         tags == other.tags && notes == other.notes &&
-         patterns == other.patterns && next_pattern_id == other.next_pattern_id;
+  return id == other.id && name == other.name && category == other.category &&
+         width == other.width && height == other.height &&
+         in_use == other.in_use && source_map == other.source_map &&
+         lock_preview_map == other.lock_preview_map &&
+         palette_override == other.palette_override &&
+         gfx_slot_overrides == other.gfx_slot_overrides &&
+         tile_data == other.tile_data && tags == other.tags &&
+         notes == other.notes && patterns == other.patterns &&
+         next_pattern_id == other.next_pattern_id;
 }
 
 TileBrush ScratchPage::AsBrush() const {
   TileBrush brush;
   brush.width = width;
   brush.height = height;
-  brush.tile_ids.reserve(width * height);
+  brush.tile_ids.reserve(static_cast<size_t>(width) * height);
   for (int y = 0; y < height; ++y)
     for (int x = 0; x < width; ++x)
       brush.tile_ids.push_back(tile_data[x][y]);
@@ -403,7 +850,26 @@ const ScratchPage& ScratchWorkspace::current() const {
   const auto it = std::find_if(
       state_.pages.begin(), state_.pages.end(),
       [&](const auto& page) { return page.id == state_.selected_id; });
-  return *it;
+  return it != state_.pages.end() ? *it : state_.pages.front();
+}
+
+ScratchPage* ScratchWorkspace::FindPageByName(absl::string_view name) {
+  for (auto& page : state_.pages) {
+    if (page.name == name) {
+      return &page;
+    }
+  }
+  return nullptr;
+}
+
+const ScratchPage* ScratchWorkspace::FindPageByName(
+    absl::string_view name) const {
+  for (const auto& page : state_.pages) {
+    if (page.name == name) {
+      return &page;
+    }
+  }
+  return nullptr;
 }
 
 bool ScratchWorkspace::Select(uint64_t id) {
@@ -419,7 +885,8 @@ bool ScratchWorkspace::Select(uint64_t id) {
 absl::Status ScratchWorkspace::AddPage(bool duplicate) {
   if (state_.pages.size() >= kMaxPages ||
       state_.next_id >= std::numeric_limits<uint64_t>::max() - 1)
-    return absl::ResourceExhaustedError("Scratch workspace is full (32 pages)");
+    return absl::ResourceExhaustedError(
+        absl::StrCat("Scratch workspace is full (", kMaxPages, " pages)"));
   ScratchPage page = duplicate ? current() : ScratchPage{};
   page.id = state_.next_id++;
   page.name = duplicate ? page.name.substr(0, 123) + " copy"
@@ -493,16 +960,129 @@ absl::Status ScratchWorkspace::Capture(const TileBrush& brush, int source_map) {
   page.width = brush.width;
   page.height = brush.height;
   page.source_map = source_map;
+  page.lock_preview_map = (source_map >= 0);
   page.name = absl::StrCat("Map ", source_map, " selection");
   return Stamp(brush, 0, 0);
 }
 
-void ScratchWorkspace::Clear() {
+absl::StatusOr<std::pair<int, int>> ScratchWorkspace::CaptureIntoCurrentPage(
+    const TileBrush& brush, absl::string_view pattern_name,
+    absl::string_view pattern_role) {
+  if (!brush.valid() || brush.width > 32 || brush.height > 32) {
+    return absl::InvalidArgumentError(
+        "Capture a selection up to 32 by 32 tiles");
+  }
+  auto& page = current();
+  int place_x = 0;
+  int place_y = 0;
+  if (!page.in_use) {
+    // Fresh empty page: initialize to transparent so stamped shape is crisp.
+    for (auto& col : page.tile_data) {
+      col.fill(TileBrush::kTransparentTile);
+    }
+    page.width = std::max(page.width, brush.width);
+    page.height = std::max(page.height, brush.height);
+  } else {
+    // Mark cells occupied by existing opaque tiles or existing pattern rects.
+    std::array<std::array<bool, 32>, 32> occupied{};
+    for (int y = 0; y < page.height; ++y) {
+      for (int x = 0; x < page.width; ++x) {
+        if (!TileBrush::IsTransparent(page.tile_data[x][y]) &&
+            page.tile_data[x][y] != 0) {
+          occupied[x][y] = true;
+        }
+      }
+    }
+    for (const auto& pat : page.patterns) {
+      for (int y = pat.y; y < std::min(32, pat.y + pat.height); ++y) {
+        for (int x = pat.x; x < std::min(32, pat.x + pat.width); ++x) {
+          occupied[x][y] = true;
+        }
+      }
+    }
+    auto rect_free = [&](int rx, int ry, int rw, int rh) {
+      if (rx + rw > 32 || ry + rh > 32) {
+        return false;
+      }
+      for (int y = ry; y < ry + rh; ++y) {
+        for (int x = rx; x < rx + rw; ++x) {
+          if (occupied[x][y]) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    bool found = false;
+    // First try within current page bounds, then allow expanding up to 32x32.
+    for (int pass = 0; pass < 2 && !found; ++pass) {
+      const int limit_w = (pass == 0) ? page.width : 32;
+      const int limit_h = (pass == 0) ? page.height : 32;
+      for (int y = 0; y + brush.height <= limit_h && !found; ++y) {
+        for (int x = 0; x + brush.width <= limit_w && !found; ++x) {
+          if (rect_free(x, y, brush.width, brush.height)) {
+            place_x = x;
+            place_y = y;
+            found = true;
+          }
+        }
+      }
+    }
+    if (!found) {
+      return absl::ResourceExhaustedError(
+          "No open space left on the active scratch page (32x32 max)");
+    }
+    const int old_w = page.width;
+    const int old_h = page.height;
+    const int new_w = std::max(old_w, place_x + brush.width);
+    const int new_h = std::max(old_h, place_y + brush.height);
+    if (new_w > old_w || new_h > old_h) {
+      for (int y = 0; y < new_h; ++y) {
+        for (int x = 0; x < new_w; ++x) {
+          if (x >= old_w || y >= old_h) {
+            page.tile_data[x][y] = TileBrush::kTransparentTile;
+          }
+        }
+      }
+      page.width = new_w;
+      page.height = new_h;
+    }
+  }
+
+  for (int sy = 0; sy < brush.height; ++sy) {
+    for (int sx = 0; sx < brush.width; ++sx) {
+      const int tid = brush.at(sx, sy);
+      if (!TileBrush::IsTransparent(tid)) {
+        page.tile_data[place_x + sx][place_y + sy] = tid;
+        page.in_use = true;
+      }
+    }
+  }
+
+  const std::string trimmed_name(absl::StripAsciiWhitespace(pattern_name));
+  if (!trimmed_name.empty()) {
+    ScratchPatternAnnotation pat;
+    pat.name = trimmed_name;
+    pat.role = std::string(pattern_role);
+    pat.x = place_x;
+    pat.y = place_y;
+    pat.width = brush.width;
+    pat.height = brush.height;
+    auto pat_status = AddPattern(std::move(pat));
+    if (!pat_status.ok()) {
+      return pat_status.status();
+    }
+  }
+  return std::make_pair(place_x, place_y);
+}
+
+void ScratchWorkspace::Clear(bool transparent) {
   auto& page = current();
   page.in_use = false;
   page.patterns.clear();
+  const int fill_val = transparent ? TileBrush::kTransparentTile : 0;
   for (auto& column : page.tile_data)
-    column.fill(0);
+    column.fill(fill_val);
 }
 
 absl::Status ScratchWorkspace::SetPageMetadata(std::vector<std::string> tags,
@@ -514,6 +1094,40 @@ absl::Status ScratchWorkspace::SetPageMetadata(std::vector<std::string> tags,
   auto& page = current();
   page.tags = NormalizeTags(std::move(tags));
   page.notes = std::string(notes);
+  return absl::OkStatus();
+}
+
+absl::Status ScratchWorkspace::SetPageCategory(absl::string_view category) {
+  std::string trimmed(absl::StripAsciiWhitespace(category));
+  if (trimmed.size() > 64) {
+    return absl::InvalidArgumentError(
+        "Scratch category must be 64 bytes or fewer");
+  }
+  current().category = std::move(trimmed);
+  return absl::OkStatus();
+}
+
+absl::Status ScratchWorkspace::SetPagePreviewContext(
+    int preview_map, bool lock_preview_map, std::optional<int> palette_override,
+    std::map<int, int> gfx_slot_overrides) {
+  if (preview_map < -1 || preview_map > 0xFFFF) {
+    return absl::InvalidArgumentError("Invalid scratch preview_map");
+  }
+  if (palette_override.has_value() &&
+      (*palette_override < 0 || *palette_override > 0xFF)) {
+    return absl::InvalidArgumentError("palette_override must be in 0..255");
+  }
+  for (const auto& [slot, sheet] : gfx_slot_overrides) {
+    if (slot < 0 || slot > 7 || sheet < 0 || sheet > 0xFF) {
+      return absl::InvalidArgumentError(
+          "gfx_slot_overrides requires slot 0..7 and sheet 0..255");
+    }
+  }
+  auto& page = current();
+  page.source_map = preview_map;
+  page.lock_preview_map = lock_preview_map;
+  page.palette_override = palette_override;
+  page.gfx_slot_overrides = std::move(gfx_slot_overrides);
   return absl::OkStatus();
 }
 
@@ -596,6 +1210,17 @@ const ScratchPatternAnnotation* ScratchWorkspace::FindPattern(
   return nullptr;
 }
 
+const ScratchPatternAnnotation* ScratchWorkspace::FindPatternByName(
+    absl::string_view name) const {
+  const auto& page = current();
+  for (const auto& p : page.patterns) {
+    if (p.name == name) {
+      return &p;
+    }
+  }
+  return nullptr;
+}
+
 std::vector<const ScratchPatternAnnotation*> ScratchWorkspace::PatternsAtCell(
     int x, int y) const {
   std::vector<const ScratchPatternAnnotation*> hits;
@@ -643,12 +1268,26 @@ const ScratchTileLabel* ScratchWorkspace::FindTileLabel(int tile_id) const {
 }
 
 absl::Status ScratchWorkspace::Parse(absl::string_view contents) {
-  if (contents.size() > 1024 * 1024)
-    return absl::DataLossError("Scratch workspace exceeds the 1 MiB limit");
+  if (contents.size() > kMaxScratchFileBytes)
+    return absl::DataLossError("Scratch workspace exceeds the 4 MiB limit");
   const auto root =
       Json::parse(contents.begin(), contents.end(), nullptr, false);
-  if (!root.is_object() || !root.contains("version") ||
-      !IsInteger(root["version"], 1, 2))
+  if (!root.is_object()) {
+    return InvalidScratch();
+  }
+
+  // First-class Pattern Book v1/v2 support for project-tracked scratch_sets.json.
+  if (root.contains("schema") && root["schema"].is_string()) {
+    ScratchWorkspaceState parsed;
+    if (!ApplyPatternBookIntoState(root, parsed, /*replace_mode=*/true)) {
+      return InvalidScratch();
+    }
+    state_ = std::move(parsed);
+    loaded_as_pattern_book_ = true;
+    return absl::OkStatus();
+  }
+
+  if (!root.contains("version") || !IsInteger(root["version"], 1, 3))
     return InvalidScratch();
   ScratchWorkspaceState parsed;
   if (root["version"].get<int>() == 1) {
@@ -692,6 +1331,7 @@ absl::Status ScratchWorkspace::Parse(absl::string_view contents) {
     }
   }
   state_ = std::move(parsed);
+  loaded_as_pattern_book_ = false;
   return absl::OkStatus();
 }
 
@@ -705,6 +1345,22 @@ std::string ScratchWorkspace::Serialize() const {
                   {"width", page.width},   {"height", page.height},
                   {"in_use", page.in_use}, {"source_map", page.source_map},
                   {"tiles", Json::array()}};
+    if (!page.category.empty()) {
+      entry["category"] = page.category;
+    }
+    if (page.lock_preview_map) {
+      entry["lock_preview_map"] = true;
+    }
+    if (page.palette_override.has_value()) {
+      entry["palette_override"] = *page.palette_override;
+    }
+    if (!page.gfx_slot_overrides.empty()) {
+      Json slots = Json::object();
+      for (const auto& [slot, sheet] : page.gfx_slot_overrides) {
+        slots[std::to_string(slot)] = absl::StrFormat("0x%02X", sheet);
+      }
+      entry["gfx_slot_overrides"] = std::move(slots);
+    }
     // Preserve hidden cells when a page is temporarily shrunk.
     for (int y = 0; y < 32; ++y) {
       Json row = Json::array();
@@ -764,6 +1420,7 @@ std::string ScratchWorkspace::Serialize() const {
 
 absl::Status ScratchWorkspace::Load(const std::filesystem::path& path) {
   file_loaded_ = false;
+  loaded_as_pattern_book_ = IsJsonExtension(path);
   const auto contents = ReadContents(path);
   if (!contents.ok())
     return contents.status();
@@ -784,6 +1441,14 @@ absl::Status ScratchWorkspace::Save(const std::filesystem::path& path) {
     return absl::FailedPreconditionError(
         "Scratch workspace was not loaded safely; preserve and repair its "
         "file");
+  std::error_code dir_ec;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), dir_ec);
+    if (dir_ec) {
+      return absl::InternalError(absl::StrCat(
+          "Cannot create scratch workspace directory: ", dir_ec.message()));
+    }
+  }
 #ifndef __EMSCRIPTEN__
   auto lock = core::AcquireSourceArtifactPublicationLock(
       {std::filesystem::absolute(path)});
@@ -796,12 +1461,13 @@ absl::Status ScratchWorkspace::Save(const std::filesystem::path& path) {
   if (*contents != saved_contents_)
     return absl::AbortedError(
         "Scratch workspace changed in another session; unsaved pages retained");
-  const std::string serialized = Serialize();
+  const bool save_as_book = loaded_as_pattern_book_ || IsJsonExtension(path);
+  const std::string serialized =
+      save_as_book ? ExportPatternBookJson() : Serialize();
 #ifndef __EMSCRIPTEN__
   const auto status = project::WriteProjectFileAtomically(
       path.string(), serialized, contents->has_value());
 #else
-  // Emscripten's virtual filesystem has no native project-writer backend.
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   output << serialized;
   output.flush();
@@ -812,14 +1478,88 @@ absl::Status ScratchWorkspace::Save(const std::filesystem::path& path) {
   if (!status.ok())
     return status;
   saved_contents_ = serialized;
+  loaded_as_pattern_book_ = save_as_book;
   return absl::OkStatus();
 }
 
 std::string ScratchWorkspace::ExportPatternBookJson() const {
   OrderedJson root;
-  root["schema"] = kPatternBookSchema;
+  root["schema"] = kPatternBookSchemaV2;
+  if (!state_.pages.empty()) {
+    root["selected_set"] = current().name;
+  }
 
-  // 1. Canonical labeled Tile16 dictionary.
+  // 1. Canonical v2 "sets" array with full preview context, transparent cells,
+  // and nested pattern annotations.
+  OrderedJson sets_arr = OrderedJson::array();
+  for (const auto& page : state_.pages) {
+    OrderedJson so;
+    so["name"] = page.name;
+    if (!page.category.empty()) {
+      so["category"] = page.category;
+    }
+    if (page.source_map >= 0) {
+      so["preview_map"] = absl::StrFormat("0x%02X", page.source_map);
+    } else {
+      so["preview_map"] = nullptr;
+    }
+    so["lock_preview_map"] = page.lock_preview_map;
+    if (page.palette_override.has_value()) {
+      so["palette_override"] =
+          absl::StrFormat("0x%02X", *page.palette_override);
+    } else {
+      so["palette_override"] = nullptr;
+    }
+    OrderedJson slots_obj = OrderedJson::object();
+    for (const auto& [slot, sheet] : page.gfx_slot_overrides) {
+      slots_obj[std::to_string(slot)] = absl::StrFormat("0x%02X", sheet);
+    }
+    so["gfx_slot_overrides"] = std::move(slots_obj);
+    so["width"] = page.width;
+    so["height"] = page.height;
+    so["in_use"] = page.in_use;
+    if (!page.tags.empty()) {
+      so["tags"] = page.tags;
+    }
+    if (!page.notes.empty()) {
+      so["notes"] = page.notes;
+    }
+
+    OrderedJson tiles_hex = OrderedJson::array();
+    for (int y = 0; y < page.height; ++y) {
+      OrderedJson row_hex = OrderedJson::array();
+      for (int x = 0; x < page.width; ++x) {
+        row_hex.push_back(FormatTileCellHex(page.tile_data[x][y]));
+      }
+      tiles_hex.push_back(std::move(row_hex));
+    }
+    so["tiles_hex"] = std::move(tiles_hex);
+
+    OrderedJson set_patterns = OrderedJson::array();
+    for (const auto& pat : page.patterns) {
+      OrderedJson po;
+      po["name"] = pat.name;
+      if (!pat.role.empty()) {
+        po["role"] = pat.role;
+      }
+      po["rect"] = OrderedJson{{"x", pat.x},
+                               {"y", pat.y},
+                               {"width", pat.width},
+                               {"height", pat.height}};
+      if (!pat.tags.empty()) {
+        po["tags"] = pat.tags;
+      }
+      if (!pat.notes.empty()) {
+        po["notes"] = pat.notes;
+      }
+      set_patterns.push_back(std::move(po));
+    }
+    so["patterns"] = std::move(set_patterns);
+    sets_arr.push_back(std::move(so));
+  }
+  root["sets"] = std::move(sets_arr);
+
+  // 2. Canonical labeled Tile16 dictionary.
   OrderedJson tile_labels_obj = OrderedJson::object();
   for (const auto& [tid, label] : state_.tile_labels) {
     const std::string hex = absl::StrFormat("0x%03X", tid);
@@ -843,8 +1583,7 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
   }
   root["tile16_labels"] = std::move(tile_labels_obj);
 
-  // 2. Named sub-region patterns across all pages, each with explicit 2D tile
-  // grids (both hex and int) and a resolved tile_legend for agent consumption.
+  // 3. Flattened agent-friendly pattern summaries with resolved tile legends.
   OrderedJson patterns_arr = OrderedJson::array();
   for (const auto& page : state_.pages) {
     for (const auto& pat : page.patterns) {
@@ -868,7 +1607,6 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
       if (!pat.notes.empty()) {
         po["notes"] = pat.notes;
       }
-
       OrderedJson tiles_hex = OrderedJson::array();
       OrderedJson tiles_int = OrderedJson::array();
       std::set<int> unique_tids;
@@ -877,8 +1615,10 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
         OrderedJson row_int = OrderedJson::array();
         for (int x = 0; x < brush.width; ++x) {
           const int tid = brush.at(x, y);
-          unique_tids.insert(tid);
-          row_hex.push_back(absl::StrFormat("0x%03X", tid));
+          if (!TileBrush::IsTransparent(tid)) {
+            unique_tids.insert(tid);
+          }
+          row_hex.push_back(FormatTileCellHex(tid));
           row_int.push_back(tid);
         }
         tiles_hex.push_back(std::move(row_hex));
@@ -902,46 +1642,9 @@ std::string ScratchWorkspace::ExportPatternBookJson() const {
       patterns_arr.push_back(std::move(po));
     }
   }
-  root["patterns"] = std::move(patterns_arr);
-
-  // 3. Full active scratch layouts for macro-level map assembly.
-  OrderedJson layouts_arr = OrderedJson::array();
-  for (const auto& page : state_.pages) {
-    if (!page.in_use && page.patterns.empty() && page.notes.empty() &&
-        page.tags.empty()) {
-      continue;
-    }
-    OrderedJson lo;
-    lo["name"] = page.name;
-    lo["width"] = page.width;
-    lo["height"] = page.height;
-    if (page.source_map >= 0) {
-      lo["source_map"] = absl::StrFormat("0x%02X", page.source_map);
-    }
-    if (!page.tags.empty()) {
-      lo["tags"] = page.tags;
-    }
-    if (!page.notes.empty()) {
-      lo["notes"] = page.notes;
-    }
-    OrderedJson tiles_hex = OrderedJson::array();
-    OrderedJson tiles_int = OrderedJson::array();
-    for (int y = 0; y < page.height; ++y) {
-      OrderedJson row_hex = OrderedJson::array();
-      OrderedJson row_int = OrderedJson::array();
-      for (int x = 0; x < page.width; ++x) {
-        const int tid = page.tile_data[x][y];
-        row_hex.push_back(absl::StrFormat("0x%03X", tid));
-        row_int.push_back(tid);
-      }
-      tiles_hex.push_back(std::move(row_hex));
-      tiles_int.push_back(std::move(row_int));
-    }
-    lo["tiles_hex"] = std::move(tiles_hex);
-    lo["tiles"] = std::move(tiles_int);
-    layouts_arr.push_back(std::move(lo));
+  if (!patterns_arr.empty()) {
+    root["patterns"] = std::move(patterns_arr);
   }
-  root["layouts"] = std::move(layouts_arr);
 
   return root.dump(2) + '\n';
 }
@@ -974,222 +1677,20 @@ absl::Status ScratchWorkspace::ExportPatternBook(
 
 absl::Status ScratchWorkspace::ImportPatternBookJson(
     absl::string_view contents) {
-  if (contents.size() > 1024 * 1024) {
-    return absl::DataLossError("Pattern book exceeds 1 MiB limit");
+  if (contents.size() > kMaxScratchFileBytes) {
+    return absl::DataLossError("Pattern book exceeds 4 MiB limit");
   }
   const auto root =
       Json::parse(contents.begin(), contents.end(), nullptr, false);
   if (!root.is_object()) {
     return absl::InvalidArgumentError("Invalid pattern book JSON");
   }
-  if (!root.contains("schema") || !root["schema"].is_string() ||
-      root["schema"].get<std::string>() != kPatternBookSchema) {
+  ScratchWorkspaceState merged = state_;
+  if (!ApplyPatternBookIntoState(root, merged, /*replace_mode=*/false)) {
     return absl::InvalidArgumentError(
         "Unsupported pattern book schema (expected "
-        "yaze.overworld_pattern_book.v1)");
+        "yaze.overworld_pattern_book.v1 or yaze.overworld_pattern_book.v2)");
   }
-
-  ScratchWorkspaceState merged = state_;
-
-  // Merge Tile16 labels.
-  if (root.contains("tile16_labels") && root["tile16_labels"].is_object()) {
-    for (const auto& [key, item] : root["tile16_labels"].items()) {
-      if (!item.is_object()) {
-        continue;
-      }
-      int tid = -1;
-      if (item.contains("id") && IsInteger(item["id"], 0, 0xFFFF)) {
-        tid = item["id"].get<int>();
-      } else if (auto parsed = ParseTileIdKey(key); parsed.has_value()) {
-        tid = *parsed;
-      }
-      if (tid < 0 || !item.contains("name") || !item["name"].is_string()) {
-        continue;
-      }
-      ScratchTileLabel label;
-      label.tile_id = tid;
-      label.name = item["name"].get<std::string>();
-      if (label.name.empty() || label.name.size() > 128) {
-        continue;
-      }
-      if (item.contains("category") && item["category"].is_string()) {
-        label.category = item["category"].get<std::string>().substr(0, 64);
-      }
-      if (item.contains("notes") && item["notes"].is_string()) {
-        label.notes = item["notes"].get<std::string>().substr(0, 2048);
-      }
-      if (item.contains("tags") && item["tags"].is_array()) {
-        if (auto parsed_tags = ParseTagsJson(item["tags"]); parsed_tags.ok()) {
-          label.tags = std::move(*parsed_tags);
-        }
-      }
-      if (item.contains("source_map")) {
-        if (IsInteger(item["source_map"], -1, 0xFFFF)) {
-          label.source_map = item["source_map"].get<int>();
-        } else if (item["source_map"].is_string()) {
-          if (auto sm = ParseTileIdKey(item["source_map"].get<std::string>());
-              sm.has_value()) {
-            label.source_map = *sm;
-          }
-        }
-      }
-      if (merged.tile_labels.contains(tid) ||
-          merged.tile_labels.size() < kMaxTileLabels) {
-        merged.tile_labels[tid] = std::move(label);
-      }
-    }
-  }
-
-  // Merge layouts by name (updating existing matching page or appending new).
-  auto find_or_create_page = [&](const std::string& page_name) -> ScratchPage* {
-    for (auto& p : merged.pages) {
-      if (p.name == page_name) {
-        return &p;
-      }
-    }
-    if (merged.pages.size() >= kMaxPages) {
-      return nullptr;
-    }
-    ScratchPage np;
-    np.id = merged.next_id++;
-    np.name = page_name.empty() ? absl::StrCat("Imported ", np.id)
-                                : page_name.substr(0, 128);
-    merged.pages.push_back(std::move(np));
-    return &merged.pages.back();
-  };
-
-  if (root.contains("layouts") && root["layouts"].is_array()) {
-    for (const auto& lo : root["layouts"]) {
-      if (!lo.is_object() || !lo.contains("name") || !lo["name"].is_string()) {
-        continue;
-      }
-      ScratchPage* page = find_or_create_page(lo["name"].get<std::string>());
-      if (page == nullptr) {
-        break;
-      }
-      if (lo.contains("width") && IsInteger(lo["width"], 1, 32)) {
-        page->width = lo["width"].get<int>();
-      }
-      if (lo.contains("height") && IsInteger(lo["height"], 1, 32)) {
-        page->height = lo["height"].get<int>();
-      }
-      if (lo.contains("source_map")) {
-        if (IsInteger(lo["source_map"], -1, 0xFFFF)) {
-          page->source_map = lo["source_map"].get<int>();
-        } else if (lo["source_map"].is_string()) {
-          if (auto sm = ParseTileIdKey(lo["source_map"].get<std::string>());
-              sm.has_value()) {
-            page->source_map = *sm;
-          }
-        }
-      }
-      if (lo.contains("tags") && lo["tags"].is_array()) {
-        if (auto pt = ParseTagsJson(lo["tags"]); pt.ok()) {
-          page->tags = std::move(*pt);
-        }
-      }
-      if (lo.contains("notes") && lo["notes"].is_string()) {
-        page->notes = lo["notes"].get<std::string>().substr(0, 2048);
-      }
-      if (lo.contains("tiles") && lo["tiles"].is_array()) {
-        for (size_t y = 0; y < lo["tiles"].size() && y < 32; ++y) {
-          if (!lo["tiles"][y].is_array()) {
-            continue;
-          }
-          for (size_t x = 0; x < lo["tiles"][y].size() && x < 32; ++x) {
-            if (IsInteger(lo["tiles"][y][x], 0, 0xFFFF)) {
-              page->tile_data[x][y] = lo["tiles"][y][x].get<int>();
-              page->in_use = true;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Merge pattern annotations into their owning pages.
-  if (root.contains("patterns") && root["patterns"].is_array()) {
-    for (const auto& po : root["patterns"]) {
-      if (!po.is_object() || !po.contains("name") || !po["name"].is_string()) {
-        continue;
-      }
-      const std::string pname = po["name"].get<std::string>();
-      if (pname.empty() || pname.size() > 128) {
-        continue;
-      }
-      const std::string page_name =
-          po.contains("page") && po["page"].is_string()
-              ? po["page"].get<std::string>()
-              : std::string("Imported Patterns");
-      ScratchPage* page = find_or_create_page(page_name);
-      if (page == nullptr) {
-        continue;
-      }
-
-      ScratchPatternAnnotation pat;
-      pat.name = pname;
-      if (po.contains("role") && po["role"].is_string()) {
-        pat.role = po["role"].get<std::string>().substr(0, 64);
-      }
-      if (po.contains("tags") && po["tags"].is_array()) {
-        if (auto pt = ParseTagsJson(po["tags"]); pt.ok()) {
-          pat.tags = std::move(*pt);
-        }
-      }
-      if (po.contains("notes") && po["notes"].is_string()) {
-        pat.notes = po["notes"].get<std::string>().substr(0, 2048);
-      }
-      if (po.contains("rect") && po["rect"].is_object()) {
-        const auto& r = po["rect"];
-        pat.x =
-            r.contains("x") && IsInteger(r["x"], 0, 31) ? r["x"].get<int>() : 0;
-        pat.y =
-            r.contains("y") && IsInteger(r["y"], 0, 31) ? r["y"].get<int>() : 0;
-        pat.width = r.contains("width") && IsInteger(r["width"], 1, 32)
-                        ? r["width"].get<int>()
-                        : 1;
-        pat.height = r.contains("height") && IsInteger(r["height"], 1, 32)
-                         ? r["height"].get<int>()
-                         : 1;
-      }
-      if (pat.x + pat.width > 32 || pat.y + pat.height > 32) {
-        continue;
-      }
-      // If the page didn't come from layouts, stamp pattern tiles into page.
-      if (!page->in_use && po.contains("tiles") && po["tiles"].is_array()) {
-        page->width = std::max(page->width, pat.x + pat.width);
-        page->height = std::max(page->height, pat.y + pat.height);
-        for (size_t dy = 0;
-             dy < po["tiles"].size() && pat.y + static_cast<int>(dy) < 32;
-             ++dy) {
-          if (!po["tiles"][dy].is_array()) {
-            continue;
-          }
-          for (size_t dx = 0;
-               dx < po["tiles"][dy].size() && pat.x + static_cast<int>(dx) < 32;
-               ++dx) {
-            if (IsInteger(po["tiles"][dy][dx], 0, 0xFFFF)) {
-              page->tile_data[pat.x + dx][pat.y + dy] =
-                  po["tiles"][dy][dx].get<int>();
-              page->in_use = true;
-            }
-          }
-        }
-      }
-
-      auto existing =
-          std::find_if(page->patterns.begin(), page->patterns.end(),
-                       [&](const auto& e) { return e.name == pat.name; });
-      if (existing != page->patterns.end()) {
-        pat.id = existing->id;
-        *existing = std::move(pat);
-      } else if (page->patterns.size() < kMaxPatternsPerPage) {
-        pat.id = page->next_pattern_id++;
-        page->patterns.push_back(std::move(pat));
-      }
-    }
-  }
-
   state_ = std::move(merged);
   return absl::OkStatus();
 }
@@ -1207,4 +1708,4 @@ absl::Status ScratchWorkspace::ImportPatternBook(
   return ImportPatternBookJson(**contents);
 }
 
-}  // namespace yaze::editor
+}  // namespace yaze::zelda3

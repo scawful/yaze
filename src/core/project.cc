@@ -1921,6 +1921,10 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
     file << "overworld_shape_presets="
          << GetRelativePath(GetAbsolutePath(overworld_shape_presets)) << "\n";
   }
+  if (!overworld_scratch.empty()) {
+    file << "overworld_scratch="
+         << GetRelativePath(GetAbsolutePath(overworld_scratch)) << "\n";
+  }
   if (!overworld_flight_paths.empty()) {
     file << "overworld_flight_paths="
          << GetRelativePath(GetAbsolutePath(overworld_flight_paths)) << "\n";
@@ -2395,6 +2399,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   art_catalog_file.clear();
   graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
+  overworld_scratch.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
   file_passthrough = ProjectFilePassthrough{};
@@ -2488,6 +2493,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         overworld_graphics_preview = value;
       else if (key == "overworld_shape_presets")
         overworld_shape_presets = value;
+      else if (key == "overworld_scratch")
+        overworld_scratch = value;
       else if (key == "overworld_flight_paths")
         overworld_flight_paths = value;
       else if (key == "dungeon_tile_patterns")
@@ -3240,6 +3247,7 @@ void YazeProject::NormalizePathsToAbsolute() {
   normalize(&sprite_source_root);
   normalize(&overworld_graphics_preview);
   normalize(&overworld_shape_presets);
+  normalize(&overworld_scratch);
   normalize(&overworld_flight_paths);
   normalize(&dungeon_tile_patterns);
   normalize(&custom_collision_json);
@@ -3336,6 +3344,29 @@ std::string YazeProject::OverworldShapePresetsPath() const {
   std::filesystem::path default_path =
       std::filesystem::path(filepath).parent_path() /
       "overworld_shape_presets.json";
+  default_path = default_path.lexically_normal();
+  default_path.make_preferred();
+  return default_path.string();
+}
+
+std::string YazeProject::OverworldScratchPath() const {
+  if (!overworld_scratch.empty()) {
+    return GetAbsolutePath(overworld_scratch);
+  }
+  if (!code_folder.empty()) {
+    std::filesystem::path default_path =
+        std::filesystem::path(GetAbsolutePath(code_folder)) / "Overworld" /
+        "scratch_sets.json";
+    default_path = default_path.lexically_normal();
+    default_path.make_preferred();
+    return default_path.string();
+  }
+  if (filepath.empty()) {
+    return {};
+  }
+  std::filesystem::path default_path =
+      std::filesystem::path(filepath).parent_path() /
+      "overworld_scratch_sets.json";
   default_path = default_path.lexically_normal();
   default_path.make_preferred();
   return default_path.string();
@@ -3919,6 +3950,7 @@ void YazeProject::InitializeDefaults() {
   art_catalog_file.clear();
   graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
+  overworld_scratch.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
   if (metadata.project_id.empty()) {
@@ -5063,6 +5095,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   art_catalog_file.clear();
   graphics_sheets = GraphicsSheetSettings{};
   overworld_shape_presets.clear();
+  overworld_scratch.clear();
   overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
 #ifdef __EMSCRIPTEN__
@@ -5124,6 +5157,8 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
       if (proj.contains("overworld_shape_presets"))
         overworld_shape_presets =
             proj["overworld_shape_presets"].get<std::string>();
+      if (proj.contains("overworld_scratch"))
+        overworld_scratch = proj["overworld_scratch"].get<std::string>();
       if (proj.contains("overworld_flight_paths"))
         overworld_flight_paths =
             proj["overworld_flight_paths"].get<std::string>();
@@ -5528,6 +5563,10 @@ absl::Status YazeProject::SaveToJsonFormat() {
   if (!overworld_shape_presets.empty()) {
     proj["overworld_shape_presets"] =
         GetRelativePath(GetAbsolutePath(overworld_shape_presets));
+  }
+  if (!overworld_scratch.empty()) {
+    proj["overworld_scratch"] =
+        GetRelativePath(GetAbsolutePath(overworld_scratch));
   }
   if (!overworld_flight_paths.empty()) {
     proj["overworld_flight_paths"] =

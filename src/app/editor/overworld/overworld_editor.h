@@ -1127,6 +1127,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // Workspace for planning tile layouts before placing them on the map.
 
   absl::Status SaveCurrentSelectionToScratch();
+  absl::Status SaveCurrentSelectionIntoActiveScratchPage();
   absl::Status LoadScratchToSelection();
   absl::Status ClearScratchSpace();
   void DrawScratchSpaceEdits();
