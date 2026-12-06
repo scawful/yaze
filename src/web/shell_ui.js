@@ -233,19 +233,12 @@ function loadUserFont() {
     var arrayBuffer = e.target.result;
     var uint8Array = new Uint8Array(arrayBuffer);
     
-    var binaryString = "";
-    // Chunk processing
-    var chunkSize = 0x8000;
-    for (var i = 0; i < uint8Array.length; i += chunkSize) {
-      binaryString += String.fromCharCode.apply(null, uint8Array.subarray(i, i + chunkSize));
-    }
-    
     if (Module.settingsLoadFont) {
       try {
-        var resultStr = await Module.settingsLoadFont(file.name, binaryString, 16.0);
+        var resultStr = await Module.settingsLoadFont(file.name, uint8Array, 16.0);
         var result = JSON.parse(resultStr);
         if (result.success) {
-            alert("Font loaded successfully! Note: Texture atlas rebuild required.");
+            alert("Font loaded successfully.");
         } else {
             alert("Failed to load font: " + result.error);
         }
