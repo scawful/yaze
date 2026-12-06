@@ -2,9 +2,11 @@
 
 #include <string>
 
+#include "absl/strings/str_format.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "imgui/imgui_internal.h"
@@ -89,6 +91,29 @@ void MessageEditor::DrawExpandedSourceBanner() {
     return;
   }
   ImGui::TextWrapped("%s", tr("Expanded messages not loaded"));
+  if (!message_bundle_status_.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, message_bundle_status_error_
+                                           ? gui::GetWarningVec4()
+                                           : gui::GetTextSecondaryVec4());
+    ImGui::TextWrapped("%s", message_bundle_status_.c_str());
+    ImGui::PopStyleColor();
+  }
+  // "Load from ROM" is the secondary inspection path; the canonical source
+  // button stays last so it reads as the primary action.
+  if (rom_ != nullptr && rom_->is_loaded()) {
+    if (ImGui::Button(tr("Load from ROM"))) {
+      const auto status = LoadExpandedMessagesFromRom();
+      if (!status.ok()) {
+        message_bundle_status_ =
+            absl::StrFormat("Load from ROM failed: %s", status.message());
+        message_bundle_status_error_ = true;
+      } else if (!expanded_messages_.empty()) {
+        message_bundle_status_.clear();
+        message_bundle_status_error_ = false;
+      }
+    }
+    ImGui::SameLine();
+  }
   if (ImGui::Button(tr("Load canonical source"))) {
     if (dependencies_.window_manager) {
       dependencies_.window_manager->OpenWindow(dependencies_.session_id,

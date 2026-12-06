@@ -1006,5 +1006,32 @@ TEST(MessageSourceSyncTest,
   ExpectNoPublicationArtifacts(temp.path());
 }
 
+TEST(MessageSourceSyncTest, ResolvesBundleDirectoryProjectRoot) {
+  ScopedTempDir temp;
+  const fs::path bundle_dir = temp.path() / "Test.yazeproj";
+  const fs::path canonical_path =
+      bundle_dir / "source-native/Data/dialogue/expanded_messages.json";
+  fs::create_directories(canonical_path.parent_path());
+  fs::create_directories(bundle_dir / "source-native/Core/generated");
+  WriteText(canonical_path, Bundle({{0, "A"}, {1, "B"}, {2, "C"}}));
+
+  project::YazeProject project;
+  project.filepath = bundle_dir.string();
+  ASSERT_TRUE(
+      project.hack_manifest
+          .LoadFromString(Manifest(
+              "source-native/Core/generated/messages.asm", "0x2F80FF", "0x18F",
+              3, "source-native/Data/dialogue/expanded_messages.json"))
+          .ok());
+
+  auto snapshot_or = LoadMessageSource(project);
+  ASSERT_TRUE(snapshot_or.ok()) << snapshot_or.status();
+  EXPECT_EQ(snapshot_or->canonical_bundle_path,
+            fs::canonical(canonical_path).lexically_normal());
+  ASSERT_EQ(snapshot_or->messages.size(), 3u);
+  EXPECT_EQ(snapshot_or->messages[0].RawString, "A");
+  EXPECT_EQ(snapshot_or->messages[2].RawString, "C");
+}
+
 }  // namespace
 }  // namespace yaze::editor
