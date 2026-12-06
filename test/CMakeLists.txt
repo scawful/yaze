@@ -999,6 +999,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/object_drawing_comprehensive_test.cc
     unit/zelda3/dungeon/object_tile_editor_test.cc
     unit/zelda3/dungeon/object_drawer_registry_replay_test.cc
+    unit/zelda3/dungeon/object_drawer_registry_replay_part2_test.cc
+    unit/zelda3/dungeon/object_drawer_registry_replay_part3_test.cc
     unit/zelda3/dungeon/object_draw_code_test.cc
     unit/zelda3/dungeon/game_parity_gate_test.cc
     unit/zelda3/dungeon/custom_object_room_render_test.cc
