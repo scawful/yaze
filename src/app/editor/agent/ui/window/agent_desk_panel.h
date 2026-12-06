@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "app/editor/agent/agent_ui_controller.h"
+#include "app/editor/agent/review_board.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "core/planning_ops_index.h"
@@ -65,6 +67,15 @@ std::vector<int> FilterAgentInboxEntries(
 LandingHashCheck CompareLandingBaseHash(std::string_view expected_base_sha256,
                                         std::string_view current_rom_sha256);
 
+// Evaluates structured trust-calibration cues (verified/unverified/warning +
+// provenance + diff summary) for any unified inbox proposal entry.
+TrustCalibrationCue EvaluateProposalTrust(
+    const core::UnifiedProposalEntry& entry,
+    const core::ReviewBoardSummary* board = nullptr,
+    std::optional<LandingHashCheck> hash_check = std::nullopt,
+    std::optional<bool> plan_cas_match = std::nullopt,
+    size_t diff_change_count = 0);
+
 // Parses a `yaze.plan.agent_update/1` packet file and applies it to `plan_path`
 // through the CAS-protected publisher (never touching human notes or answers).
 absl::StatusOr<core::PlanAgentFileResult> ApplyPlanAgentUpdatePacket(
@@ -97,6 +108,8 @@ class AgentDeskView {
   void SetProjectContext(project::YazeProject* project);
   void SetRomContext(Rom* rom);
   void SetToastManager(ToastManager* toast) { toast_manager_ = toast; }
+  void SetAutonomyMode(AgentAutonomyMode mode) { autonomy_mode_ = mode; }
+  AgentAutonomyMode autonomy_mode() const { return autonomy_mode_; }
 
   // Forces an immediate reload of the cached planning ops snapshot & proposals.
   void RefreshNow();
@@ -147,6 +160,7 @@ class AgentDeskView {
   Rom* rom_ = nullptr;
   ToastManager* toast_manager_ = nullptr;
   AgentDeskCallbacks callbacks_;
+  AgentAutonomyMode autonomy_mode_ = AgentAutonomyMode::kSuggestOnly;
 
   std::string cached_project_path_;
   const AgentInboxCounts& CachedInboxCounts();

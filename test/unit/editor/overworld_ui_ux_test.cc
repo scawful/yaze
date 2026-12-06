@@ -228,6 +228,76 @@ TEST_F(OverworldUiUxTest, OverworldToolbarScalesCleanlyAcrossUiScales) {
                   .has_value());
 }
 
+TEST_F(OverworldUiUxTest,
+       OverworldToolbarDisabledControlsProvideExplicitReasonsAndTabularZoom) {
+  // Verify every disabled control has an explicit user-facing reason tooltip
+  // and returns empty when enabled.
+  EXPECT_FALSE(
+      OverworldToolbar::DisabledControlReason("Story", true, true, false)
+          .empty());
+  EXPECT_TRUE(
+      OverworldToolbar::DisabledControlReason("Story", false, true, false)
+          .empty());
+  EXPECT_FALSE(
+      OverworldToolbar::DisabledControlReason("Insert Item", true, true, false)
+          .empty());
+  EXPECT_TRUE(
+      OverworldToolbar::DisabledControlReason("Insert Item", false, true, false)
+          .empty());
+  EXPECT_FALSE(
+      OverworldToolbar::DisabledControlReason("Annotate", false, false, false)
+          .empty());
+  EXPECT_TRUE(
+      OverworldToolbar::DisabledControlReason("Annotate", false, true, false)
+          .empty());
+  EXPECT_FALSE(
+      OverworldToolbar::DisabledControlReason("Entities", true, true, false)
+          .empty());
+  EXPECT_FALSE(
+      OverworldToolbar::DisabledControlReason("Items", false, true, true)
+          .empty());
+
+  OverworldToolbar toolbar;
+  WorkspaceWindowManager window_manager;
+  toolbar.on_toggle_annotate = []() {
+  };
+  toolbar.can_annotate = []() {
+    return false;
+  };
+  float zoom_level = 1.0f;
+  toolbar.get_zoom = [&]() {
+    return zoom_level;
+  };
+  toolbar.on_set_zoom = [&](float scale) {
+    zoom_level = scale;
+  };
+
+  int world = 0;
+  int map = 0;
+  bool lock = false;
+  auto mode = EditingMode::DRAW_TILE;
+  auto entity_mode = EntityEditMode::NONE;
+
+  // Render across multiple zoom values with disabled Annotate to confirm
+  // tabular readout rendering and disabled buttons stay on one row.
+  for (float zoom : {0.25f, 1.0f, 5.0f}) {
+    zoom_level = zoom;
+    const FrameResult res = RunHostFrame(
+        "ToolbarDisabledAndTabularHost", 980.0f, 120.0f, 1.0f, [&]() {
+          toolbar.Draw(world, map, lock, mode, entity_mode, &window_manager,
+                       &rom_, &editor_->overworld(), nullptr, 0);
+        });
+    EXPECT_LE(res.row_height, res.font_size + 10.0f);
+    EXPECT_LE(res.content_max_x, res.work_max_x + 2.0f);
+    EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                    .GetWidgetInfo("OverworldToolbar/button:Annotate")
+                    .has_value());
+    EXPECT_TRUE(gui::WidgetIdRegistry::Instance()
+                    .GetWidgetInfo("OverworldToolbar/button:ZoomReset")
+                    .has_value());
+  }
+}
+
 TEST_F(OverworldUiUxTest, OverworldSidebarDefaultDisclosureAndScaling) {
   MapPropertiesSystem props(&editor_->overworld(), &rom_);
   OverworldSidebar sidebar(&editor_->overworld(), &rom_, &props);

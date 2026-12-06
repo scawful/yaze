@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "absl/strings/str_format.h"
 #include "app/gfx/types/snes_color.h"
@@ -13,6 +14,141 @@
 
 namespace yaze {
 namespace gui {
+
+namespace {
+
+struct LinearRgb {
+  float r = 0.0f;
+  float g = 0.0f;
+  float b = 0.0f;
+};
+
+LinearRgb OklabToLinearRgb(const Oklab& lab) {
+  const float l_ = lab.l + 0.3963377774f * lab.a + 0.2158037573f * lab.b;
+  const float m_ = lab.l - 0.1055613458f * lab.a - 0.0638541728f * lab.b;
+  const float s_ = lab.l - 0.0894841775f * lab.a - 1.2914855480f * lab.b;
+
+  const float l = l_ * l_ * l_;
+  const float m = m_ * m_ * m_;
+  const float s = s_ * s_ * s_;
+
+  return {
+      +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s,
+      -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s,
+      -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s,
+  };
+}
+
+bool IsInLinearSrgbGamut(const LinearRgb& rgb) {
+  constexpr float kEps = 1e-5f;
+  return rgb.r >= -kEps && rgb.r <= 1.0f + kEps && rgb.g >= -kEps &&
+         rgb.g <= 1.0f + kEps && rgb.b >= -kEps && rgb.b <= 1.0f + kEps;
+}
+
+}  // namespace
+
+Oklab RgbToOklab(const Color& color) {
+  const float r = LinearizeSrgbChannel(color.red);
+  const float g = LinearizeSrgbChannel(color.green);
+  const float b = LinearizeSrgbChannel(color.blue);
+
+  const float l = 0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b;
+  const float m = 0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b;
+  const float s = 0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b;
+
+  const float l_ = std::cbrt(l);
+  const float m_ = std::cbrt(m);
+  const float s_ = std::cbrt(s);
+
+  return {
+      0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_,
+      1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_,
+      0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_,
+  };
+}
+
+Oklab RgbToOklab(const ImVec4& color) {
+  return RgbToOklab(Color{color.x, color.y, color.z, color.w});
+}
+
+Color OklabToRgb(const Oklab& lab, float alpha) {
+  const LinearRgb linear = OklabToLinearRgb(lab);
+  return {
+      DelinearizeSrgbChannel(linear.r),
+      DelinearizeSrgbChannel(linear.g),
+      DelinearizeSrgbChannel(linear.b),
+      std::clamp(alpha, 0.0f, 1.0f),
+  };
+}
+
+ImVec4 OklabToImVec4(const Oklab& lab, float alpha) {
+  return ConvertColorToImVec4(OklabToRgb(lab, alpha));
+}
+
+Color AdjustPerceptualLightness(const Color& color, float delta_l) {
+  const Oklab lab = RgbToOklab(color);
+  const float target_l = std::clamp(lab.l + delta_l, 0.0f, 1.0f);
+  if (target_l <= 0.0f) {
+    return Color{0.0f, 0.0f, 0.0f, std::clamp(color.alpha, 0.0f, 1.0f)};
+  }
+  if (target_l >= 1.0f) {
+    return Color{1.0f, 1.0f, 1.0f, std::clamp(color.alpha, 0.0f, 1.0f)};
+  }
+
+  const Oklab candidate{target_l, lab.a, lab.b};
+  if (IsInLinearSrgbGamut(OklabToLinearRgb(candidate))) {
+    return OklabToRgb(candidate, color.alpha);
+  }
+
+  // Soft-clip chroma in OKLab so hue and target perceptual lightness hold even
+  // near sRGB gamut boundaries.
+  float lo = 0.0f;
+  float hi = 1.0f;
+  for (int i = 0; i < 10; ++i) {
+    const float mid = 0.5f * (lo + hi);
+    const Oklab trial{target_l, lab.a * mid, lab.b * mid};
+    if (IsInLinearSrgbGamut(OklabToLinearRgb(trial))) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return OklabToRgb(Oklab{target_l, lab.a * lo, lab.b * lo}, color.alpha);
+}
+
+ImVec4 AdjustPerceptualLightness(const ImVec4& color, float delta_l) {
+  return ConvertColorToImVec4(AdjustPerceptualLightness(
+      Color{color.x, color.y, color.z, color.w}, delta_l));
+}
+
+Color MixOklab(const Color& a, const Color& b, float t) {
+  if (t <= 0.0f) {
+    return a;
+  }
+  if (t >= 1.0f) {
+    return b;
+  }
+  const Oklab lab_a = RgbToOklab(a);
+  const Oklab lab_b = RgbToOklab(b);
+  const Oklab mixed{
+      lab_a.l + (lab_b.l - lab_a.l) * t,
+      lab_a.a + (lab_b.a - lab_a.a) * t,
+      lab_a.b + (lab_b.b - lab_a.b) * t,
+  };
+  const float alpha = a.alpha + (b.alpha - a.alpha) * t;
+  return OklabToRgb(mixed, alpha);
+}
+
+ImVec4 MixOklab(const ImVec4& a, const ImVec4& b, float t) {
+  if (t <= 0.0f) {
+    return a;
+  }
+  if (t >= 1.0f) {
+    return b;
+  }
+  return ConvertColorToImVec4(
+      MixOklab(Color{a.x, a.y, a.z, a.w}, Color{b.x, b.y, b.z, b.w}, t));
+}
 
 /**
  * @brief Convert SnesColor to standard ImVec4 for display

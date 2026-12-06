@@ -95,7 +95,188 @@ struct ViewPrefsRuntime {
   std::chrono::steady_clock::time_point dirty_timestamp{};
   ViewPreferences prefs;
   std::map<size_t, SessionViewPrefsState> sessions;
+  // Deferred one-shot session-restore panel state (applied as windows/editors
+  // become active and preserved until consumed).
+  std::map<std::string, float> pending_panel_scroll_y;
+  std::map<std::string, std::string> pending_panel_filters;
 };
+
+constexpr const char* kOverworldTile16UsageFilterKey = "overworld.tile16_usage";
+
+std::string RightDrawerTabId(RightDrawerManager::DrawerType type) {
+  switch (type) {
+    case RightDrawerManager::DrawerType::kAgentChat:
+      return "agent_chat";
+    case RightDrawerManager::DrawerType::kProposals:
+      return "proposals";
+    case RightDrawerManager::DrawerType::kSettings:
+      return "settings";
+    case RightDrawerManager::DrawerType::kHelp:
+      return "help";
+    case RightDrawerManager::DrawerType::kNotifications:
+      return "notifications";
+    case RightDrawerManager::DrawerType::kProperties:
+      return "properties";
+    case RightDrawerManager::DrawerType::kProject:
+      return "project";
+    case RightDrawerManager::DrawerType::kToolOutput:
+      return "tool_output";
+    case RightDrawerManager::DrawerType::kNone:
+    default:
+      return "";
+  }
+}
+
+std::optional<RightDrawerManager::DrawerType> ParseRightDrawerTabId(
+    const std::string& raw) {
+  const std::string lower = absl::AsciiStrToLower(raw);
+  if (lower.empty() || lower == "none") {
+    return RightDrawerManager::DrawerType::kNone;
+  }
+  if (lower == "agent_chat" || lower == "ai agent" || lower == "agent") {
+    return RightDrawerManager::DrawerType::kAgentChat;
+  }
+  if (lower == "proposals") {
+    return RightDrawerManager::DrawerType::kProposals;
+  }
+  if (lower == "settings") {
+    return RightDrawerManager::DrawerType::kSettings;
+  }
+  if (lower == "help") {
+    return RightDrawerManager::DrawerType::kHelp;
+  }
+  if (lower == "notifications") {
+    return RightDrawerManager::DrawerType::kNotifications;
+  }
+  if (lower == "properties") {
+    return RightDrawerManager::DrawerType::kProperties;
+  }
+  if (lower == "project") {
+    return RightDrawerManager::DrawerType::kProject;
+  }
+  if (lower == "tool_output" || lower == "tool output") {
+    return RightDrawerManager::DrawerType::kToolOutput;
+  }
+  return std::nullopt;
+}
+
+std::string Tile16UsageFilterToString(Tile16UsageFilter filter) {
+  switch (filter) {
+    case Tile16UsageFilter::kAll:
+      return "all";
+    case Tile16UsageFilter::kCurrentMap:
+      return "current_map";
+    case Tile16UsageFilter::kCurrentArea:
+      return "current_area";
+    case Tile16UsageFilter::kCurrentWorld:
+      return "current_world";
+    case Tile16UsageFilter::kUsed:
+      return "used";
+    case Tile16UsageFilter::kUnused:
+      return "unused";
+    case Tile16UsageFilter::kUnusedInMap:
+      return "unused_in_map";
+    case Tile16UsageFilter::kUnusedInArea:
+      return "unused_in_area";
+    case Tile16UsageFilter::kSingleUse:
+      return "single_use";
+    case Tile16UsageFilter::kExpandedOnly:
+      return "expanded_only";
+  }
+  return "all";
+}
+
+std::optional<Tile16UsageFilter> ParseTile16UsageFilter(
+    const std::string& raw) {
+  const std::string lower = absl::AsciiStrToLower(raw);
+  if (lower == "all")
+    return Tile16UsageFilter::kAll;
+  if (lower == "current_map")
+    return Tile16UsageFilter::kCurrentMap;
+  if (lower == "current_area")
+    return Tile16UsageFilter::kCurrentArea;
+  if (lower == "current_world")
+    return Tile16UsageFilter::kCurrentWorld;
+  if (lower == "used")
+    return Tile16UsageFilter::kUsed;
+  if (lower == "unused")
+    return Tile16UsageFilter::kUnused;
+  if (lower == "unused_in_map")
+    return Tile16UsageFilter::kUnusedInMap;
+  if (lower == "unused_in_area")
+    return Tile16UsageFilter::kUnusedInArea;
+  if (lower == "single_use")
+    return Tile16UsageFilter::kSingleUse;
+  if (lower == "expanded_only")
+    return Tile16UsageFilter::kExpandedOnly;
+  return std::nullopt;
+}
+
+ImGuiWindow* FindPanelImGuiWindow(const WorkspaceWindowManager& window_manager,
+                                  size_t session_id,
+                                  const std::string& panel_id) {
+  if (ImGui::GetCurrentContext() == nullptr || panel_id.empty()) {
+    return nullptr;
+  }
+  const std::string workspace_name =
+      window_manager.GetWorkspaceWindowName(session_id, panel_id);
+  if (!workspace_name.empty()) {
+    if (ImGuiWindow* win = ImGui::FindWindowByName(workspace_name.c_str())) {
+      return win;
+    }
+  }
+  return ImGui::FindWindowByName(panel_id.c_str());
+}
+
+void ApplyPendingPanelScrolls(EditorManager& manager, ViewPrefsRuntime& rt,
+                              size_t session_id) {
+  if (rt.pending_panel_scroll_y.empty() ||
+      ImGui::GetCurrentContext() == nullptr) {
+    return;
+  }
+  for (auto it = rt.pending_panel_scroll_y.begin();
+       it != rt.pending_panel_scroll_y.end();) {
+    if (!SessionRestoreState::IsValidScrollOffset(it->second)) {
+      it = rt.pending_panel_scroll_y.erase(it);
+      continue;
+    }
+    ImGuiWindow* win =
+        FindPanelImGuiWindow(manager.window_manager(), session_id, it->first);
+    const bool ready =
+        win != nullptr &&
+        ((it->second > 0.0f) ? (win->ScrollMax.y > 0.0f)
+                             : (win->WasActive || win->ScrollMax.y > 0.0f));
+    if (ready) {
+      ImGui::SetScrollY(win, it->second);
+      it = rt.pending_panel_scroll_y.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void ApplyPendingPanelFilters(ViewPrefsRuntime& rt, RomSession* session) {
+  if (rt.pending_panel_filters.empty() || !session) {
+    return;
+  }
+  auto it = rt.pending_panel_filters.find(kOverworldTile16UsageFilterKey);
+  if (it == rt.pending_panel_filters.end()) {
+    return;
+  }
+  const size_t ow_idx = EditorTypeIndex(EditorType::kOverworld);
+  if (ow_idx >= session->editor_assets_loaded.size() ||
+      !session->editor_assets_loaded[ow_idx]) {
+    return;
+  }
+  if (auto* ow = static_cast<OverworldEditor*>(
+          session->editors.GetExistingEditor(EditorType::kOverworld))) {
+    if (const auto parsed = ParseTile16UsageFilter(it->second);
+        parsed.has_value()) {
+      ow->SetTile16UsageFilter(*parsed);
+    }
+    rt.pending_panel_filters.erase(it);
+  }
+}
 
 std::map<const EditorManager*, ViewPrefsRuntime>& GetViewPrefsRuntimeMap() {
   static auto* map = new std::map<const EditorManager*, ViewPrefsRuntime>();
@@ -2295,6 +2476,43 @@ SessionRestoreState EditorManager::CaptureSessionRestoreState() {
   const auto* active_session = session_coordinator_
                                    ? session_coordinator_->GetActiveRomSession()
                                    : nullptr;
+  auto& rt = EnsureViewPrefsLoaded(this);
+
+  if (right_drawer_manager_ != nullptr) {
+    const auto active_drawer = right_drawer_manager_->GetActiveDrawer();
+    if (active_drawer != RightDrawerManager::DrawerType::kNone) {
+      state.active_right_drawer_tab = RightDrawerTabId(active_drawer);
+    }
+  }
+
+  for (const auto& [panel_id, scroll_y] : rt.pending_panel_scroll_y) {
+    if (!panel_id.empty() &&
+        SessionRestoreState::IsValidScrollOffset(scroll_y)) {
+      state.panel_scroll_y[panel_id] = scroll_y;
+    }
+  }
+  for (const auto& [panel_id, filter_text] : rt.pending_panel_filters) {
+    if (!panel_id.empty()) {
+      state.panel_filters[panel_id] = filter_text;
+    }
+  }
+
+  if (active_session != nullptr && ImGui::GetCurrentContext() != nullptr) {
+    const size_t active_sid = active_session->session_id();
+    for (const std::string& panel_id :
+         window_manager_.GetWindowsInSession(active_sid)) {
+      if (ImGuiWindow* win =
+              FindPanelImGuiWindow(window_manager_, active_sid, panel_id)) {
+        if (SessionRestoreState::IsValidScrollOffset(win->Scroll.y) &&
+            win->Scroll.y > 0.0f) {
+          state.panel_scroll_y[panel_id] = win->Scroll.y;
+        } else {
+          state.panel_scroll_y.erase(panel_id);
+        }
+      }
+    }
+  }
+
   if (auto* editors = GetCurrentEditorSet();
       editors != nullptr && active_session != nullptr) {
     const size_t dungeon_idx = EditorTypeIndex(EditorType::kDungeon);
@@ -2325,6 +2543,14 @@ SessionRestoreState EditorManager::CaptureSessionRestoreState() {
         state.overworld_viewport.scrolling_y = snap.scrolling.y;
         state.overworld_viewport.global_scale = snap.global_scale;
         state.overworld_viewport.has_snapshot = true;
+
+        const Tile16UsageFilter usage_filter = overworld->tile16_usage_filter();
+        if (usage_filter != Tile16UsageFilter::kAll) {
+          state.panel_filters[kOverworldTile16UsageFilterKey] =
+              Tile16UsageFilterToString(usage_filter);
+        } else {
+          state.panel_filters.erase(kOverworldTile16UsageFilterKey);
+        }
       }
     }
   }
@@ -2423,6 +2649,7 @@ void EditorManager::ApplyPendingSessionRestoreViewport(RomSession* session,
       ApplyViewPrefsToOverworld(rt, rt.sessions[sid], session);
       ObserveSessionViewPrefs(rt, session, /*sync_baseline_only=*/true);
     }
+    ApplyPendingPanelFilters(rt, session);
   } else if (type == EditorType::kGraphics) {
     if (rt.enabled) {
       ApplyViewPrefsToGraphics(rt, rt.sessions[sid], session);
@@ -2680,6 +2907,37 @@ void EditorManager::RestoreSessionStateOnStartup(
           state.overworld_viewport;
     }
   }
+
+  if (right_drawer_manager_ != nullptr &&
+      !state.active_right_drawer_tab.empty()) {
+    if (const auto drawer =
+            ParseRightDrawerTabId(state.active_right_drawer_tab);
+        drawer.has_value() &&
+        *drawer != RightDrawerManager::DrawerType::kNone) {
+      right_drawer_manager_->OpenDrawer(*drawer);
+    }
+  }
+
+  rt.pending_panel_scroll_y.clear();
+  for (const auto& [panel_id, scroll_y] : state.panel_scroll_y) {
+    if (!panel_id.empty() &&
+        SessionRestoreState::IsValidScrollOffset(scroll_y)) {
+      rt.pending_panel_scroll_y[panel_id] = scroll_y;
+    }
+  }
+  ApplyPendingPanelScrolls(*this, rt, active_sid);
+
+  rt.pending_panel_filters.clear();
+  for (const auto& [panel_id, filter_text] : state.panel_filters) {
+    if (!panel_id.empty()) {
+      rt.pending_panel_filters[panel_id] = filter_text;
+    }
+  }
+  if (session_coordinator_) {
+    if (auto* active_session = session_coordinator_->GetActiveRomSession()) {
+      ApplyPendingPanelFilters(rt, active_session);
+    }
+  }
 }
 
 namespace detail {
@@ -2689,6 +2947,12 @@ void SyncViewPreferencesForFrame(EditorManager* manager) {
     return;
   }
   auto& rt = EnsureViewPrefsLoaded(manager);
+  if (auto* coords = manager->session_coordinator()) {
+    if (auto* session = coords->GetActiveRomSession()) {
+      ApplyPendingPanelScrolls(*manager, rt, session->session_id());
+      ApplyPendingPanelFilters(rt, session);
+    }
+  }
   if (!rt.enabled) {
     return;
   }

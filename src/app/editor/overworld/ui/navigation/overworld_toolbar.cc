@@ -11,6 +11,7 @@
 #include "app/editor/system/commands/shortcut_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -157,6 +158,33 @@ void GroupSeparator() {
 
 }  // namespace
 
+std::string OverworldToolbar::DisabledControlReason(std::string_view control_id,
+                                                    bool project_terrain,
+                                                    bool can_annotate_flag,
+                                                    bool is_tail_map) {
+  if (control_id == "Story" && project_terrain) {
+    return "Story preview unavailable on project terrain maps ($A0-$BF).\n"
+           "Switch to a ROM overworld map to preview story states.";
+  }
+  if (control_id == "Insert Item" && project_terrain) {
+    return "Insert Item unavailable on project terrain maps ($A0-$BF).\n"
+           "Project terrain stores tiles separately from ROM item tables.";
+  }
+  if (control_id == "Annotate" && !can_annotate_flag) {
+    return "Annotate unavailable: open or bind a project to save map review "
+           "notes.";
+  }
+  if (control_id == "Entities" && project_terrain) {
+    return "Entity tools unavailable on project terrain maps ($A0-$BF).\n"
+           "Switch to a ROM overworld map to edit entrances, exits, items, or "
+           "sprites.";
+  }
+  if (control_id == "Items" && is_tail_map) {
+    return "Items unavailable on Tail Maps (SRAM event storage unallocated)";
+  }
+  return {};
+}
+
 std::string OverworldToolbar::WithHint(const char* text,
                                        const char* shortcut_name) const {
   if (!shortcuts || !shortcut_name) {
@@ -186,15 +214,17 @@ void OverworldToolbar::DrawZoomReadoutButton() {
       absl::StrFormat("%3d%%##OverworldZoomReset", zoom_percent);
   const bool at_100 = std::fabs(current_zoom - 1.0f) < 1e-3f;
   {
-    gui::StyleColorGuard flat_btn(ImGuiCol_Button,
-                                  ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    gui::ScopedTabularFont tabular_font;
+    ImVec4 flat_bg = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+    flat_bg.w = 0.0f;
+    gui::StyleColorGuard flat_btn(ImGuiCol_Button, flat_bg);
     if (ImGui::Button(label.c_str()) && on_set_zoom) {
       on_set_zoom(1.0f);
     }
   }
   gui::WidgetIdRegistry::Instance().RegisterWidget(
       "OverworldToolbar/button:ZoomReset", "button", ImGui::GetItemID());
-  if (ImGui::IsItemHovered()) {
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         at_100 ? "Canvas zoom: 100%% (1:1 map pixels).\n"
                  "Right-click: choose zoom preset.\n"
@@ -207,14 +237,17 @@ void OverworldToolbar::DrawZoomReadoutButton() {
   }
   if (on_set_zoom && ImGui::BeginPopupContextItem("##OverworldZoomPresets")) {
     ImGui::SeparatorText(tr("Zoom Presets"));
-    for (float stop : kOverworldZoomStops) {
-      const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
-      const std::string item_label =
-          stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
-                          : absl::StrFormat("%d%%", stop_pct);
-      const bool selected = std::fabs(current_zoom - stop) < 1e-3f;
-      if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
-        on_set_zoom(stop);
+    {
+      gui::ScopedTabularFont tabular_font;
+      for (float stop : kOverworldZoomStops) {
+        const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+        const std::string item_label =
+            stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                            : absl::StrFormat("%d%%", stop_pct);
+        const bool selected = std::fabs(current_zoom - stop) < 1e-3f;
+        if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+          on_set_zoom(stop);
+        }
       }
     }
     if (on_zoom_fit) {
@@ -407,6 +440,7 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
       on_set_zoom(1.0f);
     }
     if (ImGui::BeginMenu(ICON_MD_SEARCH " Zoom Presets")) {
+      gui::ScopedTabularFont tabular_font;
       for (float stop : kOverworldZoomStops) {
         const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
         const std::string item_label =
@@ -570,8 +604,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     GroupSeparator();
   const auto metadata = BuildOverworldMapMetadata(*overworld, rom, project,
                                                   current_map, game_state);
-  if (ImGui::Button(metadata.map_id_label.c_str()) && on_open_map_properties) {
-    on_open_map_properties();
+  {
+    gui::ScopedTabularFont tabular_font;
+    if (ImGui::Button(metadata.map_id_label.c_str()) &&
+        on_open_map_properties) {
+      on_open_map_properties();
+    }
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
@@ -620,11 +658,19 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "OverworldToolbar/combo:Story", "combobox", ImGui::GetItemID());
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Story part to preview. Changes the active sprite set, "
-          "sprite graphics and sprite palettes. "
-          "Shared item placements stay the same.");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (project_terrain) {
+        ImGui::SetTooltip(
+            "%s", DisabledControlReason("Story", /*project_terrain=*/true,
+                                        /*can_annotate_flag=*/true,
+                                        /*is_tail_map=*/false)
+                      .c_str());
+      } else {
+        ImGui::SetTooltip(
+            "Story part to preview. Changes the active sprite set, "
+            "sprite graphics and sprite palettes. "
+            "Shared item placements stay the same.");
+      }
     }
     if (story_open) {
       for (int state = 0; state < 3; ++state) {
@@ -774,9 +820,15 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   {
     gui::DisabledScope insert_disabled(project_terrain);
     ImGui::SameLine(0, gui::ScaledPx(2.0f));
+    const std::string insert_tip =
+        project_terrain
+            ? DisabledControlReason("Insert Item", /*project_terrain=*/true,
+                                    /*can_annotate_flag=*/true,
+                                    /*is_tail_map=*/false)
+            : std::string(
+                  "Pick an item from the list, then click the map to place it");
     if (ToolButton(compact ? ICON_MD_GRASS : ICON_MD_GRASS " Insert Item",
-                   "Pick an item from the list, then click the map to place it",
-                   false, "Insert Item")) {
+                   insert_tip.c_str(), false, "Insert Item")) {
       if (on_insert_item) {
         on_insert_item();
       }
@@ -785,13 +837,19 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   if (on_toggle_annotate) {
     const int open_notes =
         get_open_annotation_count ? get_open_annotation_count() : 0;
+    const bool annotate_allowed = !can_annotate || can_annotate();
     const std::string annotate_tip =
-        open_notes > 0
-            ? absl::StrFormat(
-                  "Annotate (%d open)\nDraw review marks and notes on the map",
-                  open_notes)
-            : std::string("Annotate\nDraw review marks and notes on the map");
-    gui::DisabledScope annotate_disabled(can_annotate && !can_annotate());
+        !annotate_allowed
+            ? DisabledControlReason("Annotate", project_terrain,
+                                    /*can_annotate_flag=*/false,
+                                    /*is_tail_map=*/false)
+            : (open_notes > 0
+                   ? absl::StrFormat("Annotate (%d open)\nDraw review marks "
+                                     "and notes on the map",
+                                     open_notes)
+                   : std::string(
+                         "Annotate\nDraw review marks and notes on the map"));
+    gui::DisabledScope annotate_disabled(!annotate_allowed);
     ImGui::SameLine(0, gui::ScaledPx(2.0f));
     if (ToolButton(ICON_MD_EDIT_NOTE, annotate_tip.c_str(),
                    is_annotating && is_annotating(), "Annotate")) {
@@ -808,10 +866,18 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     }
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "OverworldToolbar/button:Entities", "button", ImGui::GetItemID());
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Choose which entities respond to hover and drag.\n"
-          "Entrances (3), exits (4), items (5), sprites (6).");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (project_terrain) {
+        ImGui::SetTooltip(
+            "%s", DisabledControlReason("Entities", /*project_terrain=*/true,
+                                        /*can_annotate_flag=*/true,
+                                        /*is_tail_map=*/false)
+                      .c_str());
+      } else {
+        ImGui::SetTooltip(
+            "Choose which entities respond to hover and drag.\n"
+            "Entrances (3), exits (4), items (5), sprites (6).");
+      }
     }
     if (ImGui::BeginPopup("EntityTools")) {
       const auto choose = [&](EntityEditMode mode) {
@@ -838,8 +904,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (disabled_for_tail) {
               ImGui::SetTooltip(
-                  "Items unavailable on Tail Maps (SRAM event storage "
-                  "unallocated)");
+                  "%s", DisabledControlReason("Items", project_terrain,
+                                              /*can_annotate_flag=*/true,
+                                              /*is_tail_map=*/true)
+                            .c_str());
             } else {
               ImGui::SetTooltip("%s", button.tooltip);
             }
@@ -973,7 +1041,11 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       }
     }
     if (get_zoom && on_set_zoom) {
-      const float zoom_w = button_width("500%");
+      float zoom_w = 0.0f;
+      {
+        gui::ScopedTabularFont tabular_font;
+        zoom_w = button_width("500%");
+      }
       const float needed =
           (drew_trailing_group ? small_gap : GroupSeparatorWidth()) + zoom_w;
       if (post_remaining >= needed) {

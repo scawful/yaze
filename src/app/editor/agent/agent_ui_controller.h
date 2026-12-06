@@ -4,7 +4,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include "absl/status/status.h"
 #include "core/asar_wrapper.h"
@@ -26,6 +28,21 @@ class AgentUIContext;
 class AgentDeskView;
 class AgentRunnerView;
 struct AgentReviewActionChip;
+
+// Adjustable autonomy level governing how agent actions are framed and gated.
+enum class AgentAutonomyMode {
+  kSuggestOnly = 0,    // Read-only analysis & suggestions; never stages writes
+  kStageProposal = 1,  // Stages reviewable proposals/packets for user sign-off
+  kAutoVerify =
+      2,  // Runs read-only verification checks & stages verified diffs
+};
+
+const char* AgentAutonomyModeLabel(AgentAutonomyMode mode);
+const char* AgentAutonomyModeKey(AgentAutonomyMode mode);
+const char* AgentAutonomyModeIcon(AgentAutonomyMode mode);
+const char* AgentAutonomyModeDescription(AgentAutonomyMode mode);
+const char* AgentAutonomyModePromptDirective(AgentAutonomyMode mode);
+std::optional<AgentAutonomyMode> ParseAgentAutonomyMode(std::string_view token);
 
 // Coordinates the modern Agent & Review Desk (`agent.desk`), Agent Runner
 // (`agent.runner`), and Right Drawer agent/proposal views. Compiles to a
@@ -79,6 +96,10 @@ class AgentUiController {
   void OpenLiveProposals(int map_id = -1, const std::string& packet_path = "");
   void OpenFullDesk();
 
+  // Adjustable autonomy mode persisted across runner/desk UI sessions.
+  void SetAutonomyMode(AgentAutonomyMode mode);
+  AgentAutonomyMode autonomy_mode() const { return autonomy_mode_; }
+
   AgentDeskView* desk_view() const { return desk_view_.get(); }
   AgentRunnerView* runner_view() const { return runner_view_.get(); }
 
@@ -103,6 +124,7 @@ class AgentUiController {
   Rom* rom_ = nullptr;
   project::YazeProject* project_ = nullptr;
   bool initialized_ = false;
+  AgentAutonomyMode autonomy_mode_ = AgentAutonomyMode::kSuggestOnly;
 
   std::shared_ptr<AgentDeskView> desk_view_;
   std::shared_ptr<AgentRunnerView> runner_view_;

@@ -54,16 +54,22 @@ void ScaleCurrentStyleSpacing(float factor) {
 }
 
 void ApplyPureBlackAccent(Theme& theme, Color accent) {
-  // Lift dark choices for strokes and links. Shade fills separately so they
-  // remain readable beneath the preset's white labels.
-  const float luma =
-      0.2126f * accent.red + 0.7152f * accent.green + 0.0722f * accent.blue;
-  const float lift = luma < 0.55f ? (0.55f - luma) / (1.0f - luma) : 0.0f;
-  const Color visible{accent.red + (1.0f - accent.red) * lift,
-                      accent.green + (1.0f - accent.green) * lift,
-                      accent.blue + (1.0f - accent.blue) * lift, 1.0f};
-  const Color fill{visible.red * 0.42f, visible.green * 0.42f,
-                   visible.blue * 0.42f, 1.0f};
+  // Lift dark choices in OKLab so strokes and links share uniform perceptual
+  // brightness against #000000. Shade active fills in OKLab separately so white
+  // labels remain readable over every accent hue.
+  constexpr float kMinAccentOklabL = 0.70f;
+  const Oklab accent_lab = RgbToOklab(accent);
+  const Color opaque_accent = accent.WithAlpha(1.0f);
+  const Color visible =
+      accent_lab.l < kMinAccentOklabL
+          ? AdjustPerceptualLightness(opaque_accent,
+                                      kMinAccentOklabL - accent_lab.l)
+          : opaque_accent;
+  const Oklab visible_lab = RgbToOklab(visible);
+  const float target_fill_l =
+      std::min(0.44f, std::max(0.24f, visible_lab.l - 0.34f));
+  const Color fill =
+      AdjustPerceptualLightness(visible, target_fill_l - visible_lab.l);
 
   for (Color* role :
        {&theme.accent, &theme.primary, &theme.text_link, &theme.check_mark,
@@ -80,7 +86,8 @@ void ApplyPureBlackAccent(Theme& theme, Color accent) {
         &theme.tab_active, &theme.text_selected_bg}) {
     *role = fill.WithAlpha(role->alpha);
   }
-  theme.link_hover = visible.Lighter(0.12f);
+  theme.link_hover =
+      ThemeManager::DeriveHoverColor(visible, theme.window_bg, 0.08f);
 }
 
 }  // namespace
@@ -131,11 +138,10 @@ void Theme::ApplyToImGui() const {
 
   // Complete ImGui color support
   colors[ImGuiCol_CheckMark] = ConvertColorToImVec4(check_mark);
-  // Derived rather than themed: checked checkboxes lean toward the hover color,
-  // as ImGui's own styles do. ColorsYaze() sets the same slot for Classic.
-  colors[ImGuiCol_CheckboxSelectedBg] =
-      colors[ImGuiCol_FrameBg] +
-      (colors[ImGuiCol_FrameBgHovered] - colors[ImGuiCol_FrameBg]) * 0.65f;
+  // Derived rather than themed: checked checkboxes blend perceptually toward
+  // the hover color in OKLab so midpoints stay clean across dark & light themes.
+  colors[ImGuiCol_CheckboxSelectedBg] = MixOklab(
+      colors[ImGuiCol_FrameBg], colors[ImGuiCol_FrameBgHovered], 0.65f);
   colors[ImGuiCol_SliderGrab] = ConvertColorToImVec4(slider_grab);
   colors[ImGuiCol_SliderGrabActive] = ConvertColorToImVec4(slider_grab_active);
   colors[ImGuiCol_InputTextCursor] = ConvertColorToImVec4(input_text_cursor);
@@ -550,7 +556,7 @@ void ThemeManager::UpdateTransition() {
     return;
   }
 
-  const float delta_time = ImGui::GetIO().DeltaTime;
+  const float delta_time = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.05f);
   constexpr float kTransitionSpeed = 4.0f;  // ~250ms to complete
 
   transition_progress_ += delta_time * kTransitionSpeed;
@@ -565,21 +571,55 @@ void ThemeManager::UpdateTransition() {
 
   ImVec4* colors = ImGui::GetStyle().Colors;
   for (int idx = 0; idx < ImGuiCol_COUNT; ++idx) {
-    colors[idx].x = transition_from_[idx].x +
-                    (transition_to_[idx].x - transition_from_[idx].x) * eased;
-    colors[idx].y = transition_from_[idx].y +
-                    (transition_to_[idx].y - transition_from_[idx].y) * eased;
-    colors[idx].z = transition_from_[idx].z +
-                    (transition_to_[idx].z - transition_from_[idx].z) * eased;
-    colors[idx].w = transition_from_[idx].w +
-                    (transition_to_[idx].w - transition_from_[idx].w) * eased;
+    colors[idx] = MixOklab(transition_from_[idx], transition_to_[idx], eased);
   }
 }
 
+Color ThemeManager::DeriveElevatedSurface(const Color& base_surface,
+                                          float elevation_step,
+                                          bool is_light_surface) {
+  const float step = std::clamp(elevation_step, -4.0f, 6.0f);
+  const float delta_l = is_light_surface ? (-step * 0.035f) : (step * 0.055f);
+  return AdjustPerceptualLightness(base_surface, delta_l);
+}
+
+Color ThemeManager::DeriveHoverColor(const Color& base_color,
+                                     const Color& surface, float delta_l) {
+  const float mag = std::abs(delta_l);
+  const bool is_light = RgbToOklab(surface).l >= 0.55f;
+  const float base_l = RgbToOklab(base_color).l;
+  float signed_delta = is_light ? -mag : mag;
+  if (signed_delta > 0.0f && base_l + signed_delta > 0.97f) {
+    signed_delta = -mag;
+  } else if (signed_delta < 0.0f && base_l + signed_delta < 0.03f) {
+    signed_delta = mag;
+  }
+  return AdjustPerceptualLightness(base_color, signed_delta);
+}
+
+Color ThemeManager::DeriveActiveColor(const Color& base_color,
+                                      const Color& surface, float delta_l) {
+  return DeriveHoverColor(base_color, surface, std::abs(delta_l));
+}
+
+Color ThemeManager::DeriveSurfaceElevation(int level) const {
+  return DeriveElevatedSurface(current_theme_.window_bg,
+                               static_cast<float>(level), IsLightAppearance());
+}
+
+Color ThemeManager::DeriveInteractiveHover(const Color& base_color,
+                                           float delta_l) const {
+  return DeriveHoverColor(base_color, current_theme_.window_bg, delta_l);
+}
+
+Color ThemeManager::DeriveInteractiveActive(const Color& base_color,
+                                            float delta_l) const {
+  return DeriveActiveColor(base_color, current_theme_.window_bg, delta_l);
+}
+
 Color ThemeManager::GetWelcomeScreenBackground() const {
-  // Create a darker version of the window background for welcome screen
-  Color bg = current_theme_.window_bg;
-  return {bg.red * 0.8f, bg.green * 0.8f, bg.blue * 0.8f, bg.alpha};
+  // Subtle perceptually uniform backdrop shift from the active window surface.
+  return AdjustPerceptualLightness(current_theme_.window_bg, -0.045f);
 }
 
 Color ThemeManager::GetWelcomeScreenBorder() const {

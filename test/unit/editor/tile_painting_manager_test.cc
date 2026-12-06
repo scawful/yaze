@@ -2559,5 +2559,103 @@ TEST_F(TilePaintingManagerGestureTest,
   EXPECT_FALSE(manager_->is_stride_repeat_mode());
 }
 
+TEST_F(TilePaintingManagerGestureTest,
+       EscDuringStrideRepeatDragRollsBackAllPartialTilesWithoutCommit) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  manager_->SetBrushDragMode(TilePaintingManager::BrushDragMode::kStrideRepeat);
+  manager_->SetSelectionBrush(TileBrush{2, 1, {3, 4}});
+
+  const auto& lw = overworld_->GetMapTiles(0);
+  ASSERT_EQ(lw[2][5], 0);
+  ASSERT_EQ(lw[3][5], 0);
+  ASSERT_EQ(lw[4][5], 0);
+  ASSERT_EQ(lw[5][5], 0);
+
+  // Start stride-repeat drag and stamp two brush footprints across x=2..5.
+  Frame(At(2 * 16 + 4, 5 * 16 + 4), /*left_down=*/false);
+  Frame(At(2 * 16 + 4, 5 * 16 + 4), /*left_down=*/true);
+  Frame(At(4 * 16 + 4, 5 * 16 + 4), /*left_down=*/true);
+  ASSERT_TRUE(manager_->is_drag_repeat_active());
+  ASSERT_EQ(lw[2][5], 3);
+  ASSERT_EQ(lw[5][5], 4);
+
+  // Press Escape mid-drag while left button is still held: abort & roll back.
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  Frame(At(4 * 16 + 4, 5 * 16 + 4), /*left_down=*/true);
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+
+  EXPECT_FALSE(manager_->HasActiveGesture());
+  EXPECT_FALSE(manager_->is_drag_repeat_active());
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_EQ(lw[2][5], 0);
+  EXPECT_EQ(lw[3][5], 0);
+  EXPECT_EQ(lw[4][5], 0);
+  EXPECT_EQ(lw[5][5], 0);
+
+  // Continued hold + release after cancel must not repaint or finalize.
+  Frame(At(6 * 16 + 4, 5 * 16 + 4), /*left_down=*/true);
+  Frame(At(6 * 16 + 4, 5 * 16 + 4), /*left_down=*/false);
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_EQ(lw[6][5], 0);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       RightClickDuringLeftDragPaintCancelsAndRollsBackWithoutSampling) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  current_tile_ = 4;
+  manager_->SetSelectionBrush(TileBrush{2, 1, {3, 4}});
+
+  const auto& lw = overworld_->GetMapTiles(0);
+  Frame(At(2 * 16 + 4, 2 * 16 + 4), /*left_down=*/false);
+  Frame(At(2 * 16 + 4, 2 * 16 + 4), /*left_down=*/true);
+  Frame(At(3 * 16 + 4, 2 * 16 + 4), /*left_down=*/true);
+  ASSERT_EQ(lw[2][2], 3);
+  ASSERT_EQ(lw[3][2], 3);
+  ASSERT_EQ(lw[4][2], 4);
+
+  // Right-click while left-dragging cancels paint and rolls back mutations
+  // without triggering eyedropper sampling of the tile underneath.
+  Frame(At(3 * 16 + 4, 2 * 16 + 4), /*left_down=*/true, /*right_down=*/true);
+  Frame(At(3 * 16 + 4, 2 * 16 + 4), /*left_down=*/false, /*right_down=*/false);
+
+  EXPECT_FALSE(manager_->HasActiveGesture());
+  EXPECT_EQ(finalize_count_, 0);
+  EXPECT_EQ(current_tile_, 4);
+  EXPECT_EQ(lw[2][2], 0);
+  EXPECT_EQ(lw[3][2], 0);
+  EXPECT_EQ(lw[4][2], 0);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       DragHysteresisIgnoresSubThresholdBorderJitter) {
+  current_mode_ = EditingMode::DRAW_TILE;
+  current_tile_ = 3;
+  manager_->SetDragHysteresis(4.0f);
+
+  const auto& lw = overworld_->GetMapTiles(0);
+  ASSERT_EQ(lw[0][0], 1);
+  ASSERT_EQ(lw[1][0], 2);
+
+  // Click near the right border of tile (0, 0) at x=15, then jitter 2px into
+  // tile (1, 0) at x=17 while holding left-mouse (< 4px deadband).
+  Frame(At(15.0f, 8.0f), /*left_down=*/false);
+  Frame(At(15.0f, 8.0f), /*left_down=*/true);
+  EXPECT_EQ(lw[0][0], 3);
+  EXPECT_FALSE(manager_->is_paint_drag_engaged());
+
+  Frame(At(17.0f, 8.0f), /*left_down=*/true);
+  EXPECT_FALSE(manager_->is_paint_drag_engaged());
+  EXPECT_EQ(lw[1][0], 2);  // Neighbor tile untouched by sub-threshold jitter.
+
+  // Drag past deadband (16px >= 4px) -> drag engages and paints tile (1, 0).
+  Frame(At(24.0f, 8.0f), /*left_down=*/true);
+  EXPECT_TRUE(manager_->is_paint_drag_engaged());
+  EXPECT_EQ(lw[1][0], 3);
+
+  Frame(At(24.0f, 8.0f), /*left_down=*/false);
+  EXPECT_EQ(finalize_count_, 1);
+}
+
 }  // namespace
 }  // namespace yaze::editor

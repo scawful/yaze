@@ -453,6 +453,24 @@ class ThemeManager {
   Color GetTextDisabled() const { return current_theme_.text_disabled; }
   Color GetShadow() const { return current_theme_.border_shadow; }
 
+  // Perceptually uniform OKLab surface/hover/active derivation helpers.
+  // Dark surfaces step lightness upward; light surfaces step subtly downward so
+  // elevation and interactive contrast remain uniform across Pure Black,
+  // Charcoal, and Gallery Light.
+  static Color DeriveElevatedSurface(const Color& base_surface,
+                                     float elevation_step,
+                                     bool is_light_surface);
+  static Color DeriveHoverColor(const Color& base_color, const Color& surface,
+                                float delta_l = 0.06f);
+  static Color DeriveActiveColor(const Color& base_color, const Color& surface,
+                                 float delta_l = 0.11f);
+
+  Color DeriveSurfaceElevation(int level) const;
+  Color DeriveInteractiveHover(const Color& base_color,
+                               float delta_l = 0.06f) const;
+  Color DeriveInteractiveActive(const Color& base_color,
+                                float delta_l = 0.11f) const;
+
  private:
   ThemeManager() { InitializeBuiltInThemes(); }
 

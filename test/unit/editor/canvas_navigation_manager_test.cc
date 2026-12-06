@@ -1040,5 +1040,117 @@ TEST(CanvasNavigationZoomToFitTest,
   ImGui::DestroyContext(context);
 }
 
+TEST_F(CanvasNavigationManagerTest, InitializeDisablesBuiltInCanvasWheelZoom) {
+  EXPECT_FALSE(canvas_.IsWheelZoomEnabled());
+}
+
+TEST(SnapOverworldZoomStopTest, SnapsNearStopsAndPreservesIntermediateScales) {
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(0.98f), 1.0f);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(1.02f), 1.0f);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(1.98f), 2.0f);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(0.51f), 0.5f);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(1.75f), 1.75f);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(99.0f), kOverworldMaxZoom);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(0.01f), kOverworldMinZoom);
+}
+
+TEST(OverworldWheelDisambiguationTest,
+     IgnoresWheelDuringTextInputPopupOrOtherActiveItem) {
+  OverworldWheelNavInput base;
+  base.canvas_window_hovered = true;
+  base.zoom_modifier = true;
+  base.wheel_y = 1.0f;
+
+  EXPECT_EQ(ResolveOverworldWheelAction(base), OverworldWheelAction::kZoom);
+
+  {
+    auto input = base;
+    input.want_text_input = true;
+    EXPECT_EQ(ResolveOverworldWheelAction(input),
+              OverworldWheelAction::kIgnore);
+  }
+  {
+    auto input = base;
+    input.any_popup_open = true;
+    EXPECT_EQ(ResolveOverworldWheelAction(input),
+              OverworldWheelAction::kIgnore);
+  }
+  {
+    auto input = base;
+    input.other_item_active = true;
+    EXPECT_EQ(ResolveOverworldWheelAction(input),
+              OverworldWheelAction::kIgnore);
+  }
+  {
+    auto input = base;
+    input.pan_active = true;
+    EXPECT_EQ(ResolveOverworldWheelAction(input),
+              OverworldWheelAction::kIgnore);
+  }
+  {
+    auto input = base;
+    input.canvas_window_hovered = false;
+    EXPECT_EQ(ResolveOverworldWheelAction(input),
+              OverworldWheelAction::kIgnore);
+  }
+  {
+    auto input = base;
+    input.zoom_modifier = false;
+    EXPECT_EQ(ResolveOverworldWheelAction(input), OverworldWheelAction::kPan);
+  }
+}
+
+TEST_F(CanvasNavigationManagerTest,
+       WheelZoomCoexistsWithCanvasDrawBackgroundAndRespectsWantTextInput) {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(800, 600);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigInputTrickleEventQueue = false;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  auto run_frame = [&](float wheel, bool ctrl, bool want_text_input,
+                       ImVec2 mouse) {
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    if (wheel != 0.0f) {
+      io.AddMouseWheelEvent(0.0f, wheel);
+    }
+    ImGui::NewFrame();
+    io.KeyCtrl = ctrl;
+    io.WantTextInput = want_text_input;
+    io.MousePos = mouse;
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(600, 500));
+    ImGui::Begin("OverworldCoopHost");
+    manager_.BeginCanvasViewport();
+    ImGui::BeginChild("OverworldCoopChild", ImVec2(320, 240),
+                      ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
+    canvas_.DrawBackground(ImVec2(4096, 4096));
+    manager_.EndCanvasViewport(canvas_.IsMouseHovering());
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  const ImVec2 mouse(100.0f, 100.0f);
+  run_frame(0.0f, false, false, mouse);
+  run_frame(0.0f, false, false, mouse);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+
+  // Typing in a text input must block Overworld wheel zoom cleanly.
+  run_frame(1.0f, true, true, mouse);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+
+  // One full Ctrl+wheel notch zooms ONCE to the 2.0x stop (never double-zooms
+  // with Canvas::DrawBackground).
+  run_frame(1.0f, true, false, mouse);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
+
+  ImGui::DestroyContext(context);
+}
+
 }  // namespace
 }  // namespace yaze::editor

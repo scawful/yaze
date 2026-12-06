@@ -12,10 +12,12 @@
 #include "app/editor/dungeon/inspectors/dungeon_connection_editor.h"
 #include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -32,6 +34,60 @@ constexpr std::array<const char*, 28> kPotItemNames = {
     "Green Soldier", "Bush Stal",   "Blue Soldier",  "Landmine",   "Heart",
     "Fairy",         "Heart",       "Nothing (22)",  "Hole",       "Warp",
     "Staircase",     "Bombable",    "Switch"};
+
+void DrawEntityHeader(const char* icon, const std::string& kind_and_index,
+                      const std::string& hex_badge,
+                      const std::string& display_name,
+                      const char* extra_tag = nullptr) {
+  const ImGuiStyle& style = ImGui::GetStyle();
+  gui::AlignIconLabelBaseline(icon, kind_and_index.c_str(),
+                              gui::SemanticColor::OnSurface,
+                              /*align_to_frame_padding=*/true);
+  ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+  gui::DrawAlignedHexBadge(hex_badge.c_str(), nullptr, nullptr,
+                           gui::SemanticColor::Info);
+  if (extra_tag != nullptr && extra_tag[0] != '\0') {
+    const float tag_w = ImGui::CalcTextSize(extra_tag).x +
+                        std::max(style.FramePadding.x, 6.0f) * 2.0f +
+                        style.ItemInnerSpacing.x;
+    if (ImGui::GetContentRegionAvail().x >= tag_w) {
+      ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    }
+    gui::DrawAlignedHexBadge(extra_tag, nullptr, nullptr,
+                             gui::SemanticColor::Warning);
+  }
+  if (!display_name.empty()) {
+    ImGui::TextWrapped("%s", display_name.c_str());
+  }
+}
+
+void DrawCompactTabularReadout(const char* icon, const char* label,
+                               const std::string& value) {
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  float needed_w = 0.0f;
+  if (icon != nullptr && icon[0] != '\0') {
+    needed_w += ImGui::CalcTextSize(icon).x + style.ItemInnerSpacing.x;
+  }
+  if (label != nullptr && label[0] != '\0') {
+    needed_w += ImGui::CalcTextSize(label).x + style.ItemInnerSpacing.x;
+  }
+  {
+    gui::ScopedTabularFont tabular;
+    needed_w += ImGui::CalcTextSize(value.c_str()).x;
+  }
+  if (needed_w <= avail_w) {
+    gui::DrawAlignedTabularReadout(icon, label, value.c_str(),
+                                   gui::SemanticColor::OnSurfaceVariant,
+                                   gui::SemanticColor::OnSurface);
+  } else {
+    gui::AlignIconLabelBaseline(icon, label,
+                                gui::SemanticColor::OnSurfaceVariant,
+                                /*align_to_frame_padding=*/false);
+    gui::ScopedTabularFont tabular;
+    ImGui::TextWrapped("%s", value.c_str());
+  }
+}
 
 void PropertyLabel(const char* label) {
   ImGui::TableNextRow();
@@ -64,29 +120,41 @@ bool IntegerProperty(const char* label, const char* id, int& value, int maximum,
   const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
   ImGui::SetNextItemWidth(std::max(
       1.0f, ImGui::GetContentRegionAvail().x - 2 * (button_width + spacing)));
-  bool changed = gui::InputScalarDeferred(
-      "##Value", ImGuiDataType_S32, &value, hexadecimal ? "%02X" : "%d",
-      hexadecimal ? ImGuiInputTextFlags_CharsHexadecimal
-                  : ImGuiInputTextFlags_CharsDecimal,
-      identity);
+  bool changed = false;
+  {
+    gui::ScopedTabularFont tabular_font;
+    changed = gui::InputScalarDeferred(
+        "##Value", ImGuiDataType_S32, &value, hexadecimal ? "%02X" : "%d",
+        hexadecimal ? ImGuiInputTextFlags_CharsHexadecimal
+                    : ImGuiInputTextFlags_CharsDecimal,
+        identity);
+  }
   gui::AutoRegisterLastItem("input_int", id);
   ImGui::SameLine(0, spacing);
   {
-    gui::DisabledScope disabled(value <= 0);
+    const bool at_min = value <= 0;
+    gui::DisabledScope disabled(at_min);
     if (ImGui::Button("-", ImVec2(button_width, button_width))) {
       value -= step;
       changed = true;
     }
     gui::AutoRegisterLastItem("button", std::string(id) + "Decrease");
+    if (at_min) {
+      gui::DisabledTooltip("At minimum value");
+    }
   }
   ImGui::SameLine(0, spacing);
   {
-    gui::DisabledScope disabled(value >= maximum);
+    const bool at_max = value >= maximum;
+    gui::DisabledScope disabled(at_max);
     if (ImGui::Button("+", ImVec2(button_width, button_width))) {
       value += step;
       changed = true;
     }
     gui::AutoRegisterLastItem("button", std::string(id) + "Increase");
+    if (at_max) {
+      gui::DisabledTooltip("At maximum value");
+    }
   }
   if (changed) {
     value = std::clamp(value, 0, maximum);
@@ -133,20 +201,30 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
     return;
   }
   auto door = doors[index];
-  ImGui::TextWrapped("Door #%zu · %s", index,
-                     std::string(zelda3::GetDoorTypeName(door.type)).c_str());
+  const std::string door_name(zelda3::GetDoorTypeName(door.type));
+  const auto [door_tile_x, door_tile_y] =
+      zelda3::DoorPositionManager::PositionToRenderTileCoords(door.position,
+                                                              door.direction);
+  DrawEntityHeader(ICON_MD_DOOR_FRONT, absl::StrFormat("Door #%zu", index),
+                   absl::StrFormat("0x%02X", static_cast<int>(door.type)),
+                   door_name);
+  DrawCompactTabularReadout(
+      ICON_MD_PLACE, "Slot",
+      absl::StrFormat("0x%02X · %d,%d tile", door.position, door_tile_x,
+                      door_tile_y));
   bool changed = false;
   bool deleted = false;
   {
     gui::DisabledScope disabled(viewer.header_read_only() ||
                                 !viewer.IsObjectInteractionEnabled());
     if (BeginProperties()) {
-      if (BeginChoice(
-              "Type", "DoorType",
-              std::string(zelda3::GetDoorTypeName(door.type)).c_str())) {
+      const std::string type_preview = absl::StrFormat(
+          "%s (0x%02X)", door_name, static_cast<int>(door.type));
+      if (BeginChoice("Type", "DoorType", type_preview.c_str())) {
+        gui::ScopedTabularFont tabular_font;
         for (auto type : zelda3::GetPlaceableDoorTypes()) {
           const auto label =
-              absl::StrFormat("%02X  %s", static_cast<int>(type),
+              absl::StrFormat("0x%02X  %s", static_cast<int>(type),
                               std::string(zelda3::GetDoorTypeName(type)));
           if (ImGui::Selectable(label.c_str(), door.type == type)) {
             door.type = type;
@@ -173,10 +251,11 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
         const auto [x, y] =
             zelda3::DoorPositionManager::PositionToRenderTileCoords(
                 position, door.direction);
-        return absl::StrFormat("%02X · tile %d, %d", position, x, y);
+        return absl::StrFormat("0x%02X · %d, %d tile", position, x, y);
       };
       if (BeginChoice("Slot", "DoorPosition",
                       position_label(door.position).c_str())) {
+        gui::ScopedTabularFont tabular_font;
         for (int i = 0; i < zelda3::DoorPositionManager::kMaxDoorPositions;
              ++i) {
           if (!zelda3::DoorPositionManager::IsValidPosition(i,
@@ -261,7 +340,24 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
   const auto& trim_status =
       viewer.object_interaction().entity_coordinator().selection_edit_status();
   if (!trim_status.ok()) {
-    ImGui::TextWrapped("%s", std::string(trim_status.message()).c_str());
+    gui::StyleColorGuard err_color(
+        ImGuiCol_Text, gui::ResolveSemanticColor(gui::SemanticColor::Error));
+    ImGui::TextWrapped("%s %s", ICON_MD_ERROR_OUTLINE,
+                       std::string(trim_status.message()).c_str());
+  }
+
+  if (ImGui::TreeNode("Details & Encoding##DoorDetails")) {
+    gui::DrawAlignedTabularReadout(
+        nullptr, "Type byte",
+        absl::StrFormat("0x%02X", static_cast<int>(door.type)).c_str());
+    gui::DrawAlignedTabularReadout(
+        nullptr, "Slot byte", absl::StrFormat("0x%02X", door.position).c_str());
+    gui::DrawAlignedTabularReadout(
+        nullptr, "Origin",
+        absl::StrFormat("%d,%d tile (%d,%d px)", door_tile_x, door_tile_y,
+                        door_tile_x * 8, door_tile_y * 8)
+            .c_str());
+    ImGui::TreePop();
   }
 
   // Re-read accepted room data inside the shared connection controls; the
@@ -282,10 +378,13 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
   const auto labels =
       dungeon_project_labels::LabelsForProject(viewer.project());
   const auto name = labels.GetLabel(zelda3::ResourceType::kSprite, sprite.id());
-  ImGui::TextWrapped("Sprite #%zu · %02X %s", index, sprite.id(), name.c_str());
-  if (sprite.IsOverlord()) {
-    ImGui::TextDisabled("Overlord");
-  }
+  DrawEntityHeader(ICON_MD_SMART_TOY, absl::StrFormat("Sprite #%zu", index),
+                   absl::StrFormat("0x%02X", sprite.id()), name,
+                   sprite.IsOverlord() ? "Overlord" : nullptr);
+  DrawCompactTabularReadout(
+      ICON_MD_GRID_ON, "Pos",
+      absl::StrFormat("%d,%d tile (%d,%d px)", sprite.x(), sprite.y(),
+                      sprite.x() * 16, sprite.y() * 16));
   int id = sprite.id(), x = sprite.x(), y = sprite.y();
   int subtype = sprite.subtype(), layer = sprite.layer(),
       key = sprite.key_drop();
@@ -337,12 +436,25 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
     }
   }
   if (ImGui::GetStateStorage()->GetBool(error_id)) {
+    gui::StyleColorGuard err_color(
+        ImGuiCol_Text, gui::ResolveSemanticColor(gui::SemanticColor::Error));
     ImGui::TextWrapped(
-        "Edit not applied: those fields encode a reserved sprite-list marker. "
-        "Change the position, subtype, or layer before trying again.");
+        "%s Edit not applied: those fields encode a reserved sprite-list "
+        "marker. Change the position, subtype, or layer before trying again.",
+        ICON_MD_ERROR_OUTLINE);
   }
-  ImGui::TextWrapped(
-      "Position uses 16-pixel tiles. Drag in the canvas to move.");
+  gui::TextMutedWrapped("16-px tile grid · Drag in canvas to move.");
+  if (ImGui::TreeNode("Details & Encoding##SpriteDetails")) {
+    gui::DrawAlignedTabularReadout(nullptr, "Sprite ID",
+                                   absl::StrFormat("0x%02X", id).c_str());
+    gui::DrawAlignedTabularReadout(
+        nullptr, "Pixel pos",
+        absl::StrFormat("%d,%d px (%d,%d tile)", x * 16, y * 16, x, y).c_str());
+    gui::DrawAlignedTabularReadout(
+        nullptr, "Subtype",
+        absl::StrFormat("0x%02X (%d)", subtype, subtype).c_str());
+    ImGui::TreePop();
+  }
   (void)DrawEntityActionRow(
       [&]() {
         viewer.object_interaction().SetSpritePlacementMode(
@@ -370,15 +482,20 @@ void DrawItem(DungeonCanvasViewer& viewer, size_t index,
   auto type = item.item;
   int x = item.GetPixelX(), y = item.GetPixelY();
   const char* name = GetDungeonPotItemName(type);
-  ImGui::TextWrapped("Pot item #%zu · %02X %s", index, type, name);
+  DrawEntityHeader(ICON_MD_INVENTORY_2, absl::StrFormat("Pot item #%zu", index),
+                   absl::StrFormat("0x%02X", type), name);
+  DrawCompactTabularReadout(
+      ICON_MD_GRID_ON, "Pos",
+      absl::StrFormat("%d,%d px (%d,%d tile)", x, y, x / 8, y / 8));
   DrawDungeonPotItemSaveNotice();
   bool changed = false;
   bool position_changed = false;
   if (BeginProperties()) {
     if (BeginChoice("Type", "ItemType",
-                    absl::StrFormat("%02X %s", type, name).c_str())) {
+                    absl::StrFormat("%s (0x%02X)", name, type).c_str())) {
+      gui::ScopedTabularFont tabular_font;
       for (size_t i = 0; i < kPotItemNames.size(); ++i) {
-        const auto label = absl::StrFormat("%02X  %s", i, kPotItemNames[i]);
+        const auto label = absl::StrFormat("0x%02X  %s", i, kPotItemNames[i]);
         if (ImGui::Selectable(label.c_str(), type == i)) {
           type = static_cast<uint8_t>(i);
           changed = true;
@@ -388,10 +505,8 @@ void DrawItem(DungeonCanvasViewer& viewer, size_t index,
       }
       ImGui::EndCombo();
     }
-    position_changed |=
-        IntegerProperty("X (pixel)", "ItemX", x, 504, 8, identity);
-    position_changed |=
-        IntegerProperty("Y (pixel)", "ItemY", y, 504, 8, identity);
+    position_changed |= IntegerProperty("X (px)", "ItemX", x, 504, 8, identity);
+    position_changed |= IntegerProperty("Y (px)", "ItemY", y, 504, 8, identity);
     ImGui::EndTable();
   }
   if (position_changed) {
@@ -403,9 +518,16 @@ void DrawItem(DungeonCanvasViewer& viewer, size_t index,
         .item_handler()
         .MutateItemType(index, type);
   }
-  ImGui::TextWrapped(
-      "Position snaps to an 8-pixel grid; layer and control flags are "
-      "preserved.");
+  gui::TextMutedWrapped(
+      "8-px snap grid · Layer and control flags are preserved.");
+  if (ImGui::TreeNode("Details & Encoding##ItemDetails")) {
+    gui::DrawAlignedTabularReadout(nullptr, "Item ID",
+                                   absl::StrFormat("0x%02X", type).c_str());
+    gui::DrawAlignedTabularReadout(
+        nullptr, "Tile pos",
+        absl::StrFormat("%d,%d tile (%d,%d px)", x / 8, y / 8, x, y).c_str());
+    ImGui::TreePop();
+  }
   (void)DrawEntityActionRow(
       [&]() { viewer.object_interaction().SetItemPlacementMode(true, type); },
       [&]() {
@@ -426,11 +548,11 @@ void DrawDungeonPotItemSaveNotice() {
     return;
   }
   gui::StyleColorGuard notice_color(
-      ImGuiCol_Text,
-      gui::ThemeManager::Get().GetCurrentTheme().agent.status_warning);
+      ImGuiCol_Text, gui::ResolveSemanticColor(gui::SemanticColor::Warning));
   ImGui::TextWrapped(
-      "Pot-item saving is off. Enable Save Pot Items in File > Save Scope > "
-      "Dungeon before saving.");
+      "%s Pot-item saving is off. Enable Save Pot Items in File > Save Scope > "
+      "Dungeon before saving.",
+      ICON_MD_WARNING_AMBER);
 }
 
 void DrawDungeonEntityInspector(

@@ -268,6 +268,40 @@ bool AnswerMapsSemanticallyEqual(const ReviewBoardAnswerMap& a,
   return true;
 }
 
+void DrawTrustCueRow(const TrustCalibrationCue& cue) {
+  const char* icon = ICON_MD_HELP_OUTLINE;
+  ImVec4 color = gui::GetDisabledColor();
+  switch (cue.state) {
+    case TrustVerificationState::kVerified:
+      icon = ICON_MD_VERIFIED;
+      color = gui::GetSuccessColor();
+      break;
+    case TrustVerificationState::kWarning:
+      icon = ICON_MD_WARNING;
+      color = gui::GetWarningColor();
+      break;
+    case TrustVerificationState::kUnverified:
+      icon = ICON_MD_HELP_OUTLINE;
+      color = gui::GetDisabledColor();
+      break;
+  }
+  {
+    gui::StyleColorGuard badge_guard(ImGuiCol_Text, color);
+    ImGui::Text("%s [%s]", icon, cue.badge_label.c_str());
+  }
+  if (!cue.provenance_summary.empty()) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", cue.provenance_summary.c_str());
+  }
+  if (!cue.diff_summary.empty()) {
+    ImGui::TextDisabled("%s %s", ICON_MD_COMPARE_ARROWS,
+                        cue.diff_summary.c_str());
+  }
+}
+
+constexpr const char* kDismissShowcaseConfirmPopupId =
+    "Dismiss review card##confirm";
+
 }  // namespace
 
 ImVec2 SanitizeReviewBoardFramebufferScale(ImVec2 fb_scale) {
@@ -837,6 +871,43 @@ void ReviewBoardsView::ReleaseShowcaseTextures() {
     }
   }
   showcase_textures_.clear();
+}
+
+void ReviewBoardsView::RequestDismissShowcaseCard(const std::string& card_id,
+                                                  const std::string& title) {
+  pending_dismiss_card_id_ = card_id;
+  pending_dismiss_card_title_ = title.empty() ? card_id : title;
+  open_dismiss_confirm_popup_ = true;
+}
+
+void ReviewBoardsView::CancelPendingShowcaseDismiss() {
+  pending_dismiss_card_id_.clear();
+  pending_dismiss_card_title_.clear();
+  open_dismiss_confirm_popup_ = false;
+}
+
+void ReviewBoardsView::DrawShowcaseDismissConfirm() {
+  if (open_dismiss_confirm_popup_) {
+    open_dismiss_confirm_popup_ = false;
+    ImGui::OpenPopup(kDismissShowcaseConfirmPopupId);
+  }
+  if (pending_dismiss_card_id_.empty()) {
+    return;
+  }
+  const std::string message = absl::StrFormat(
+      "Dismiss review card \"%s\"? This deletes its JSON card from the "
+      "workspace reviews folder.",
+      pending_dismiss_card_title_);
+  const bool was_open = ImGui::IsPopupOpen(kDismissShowcaseConfirmPopupId);
+  if (gui::ConfirmationDialog(kDismissShowcaseConfirmPopupId,
+                              tr("Dismiss review card?"), message.c_str(),
+                              tr("Dismiss"), tr("Cancel"))) {
+    const std::string id = pending_dismiss_card_id_;
+    CancelPendingShowcaseDismiss();
+    DismissShowcaseCard(id);
+  } else if (was_open && !ImGui::IsPopupOpen(kDismissShowcaseConfirmPopupId)) {
+    CancelPendingShowcaseDismiss();
+  }
 }
 
 void ReviewBoardsView::DismissShowcaseCard(const std::string& card_id) {
@@ -1954,6 +2025,7 @@ void ReviewBoardsView::DrawShowcase() {
   }
 
   std::string pending_dismiss;
+  std::string pending_dismiss_title;
   if (ImGui::BeginChild("##showcase_cards", ImVec2(0, 0),
                         ImGuiChildFlags_None)) {
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -1991,10 +2063,13 @@ void ReviewBoardsView::DrawShowcase() {
       }
       if (gui::CenteredIconButton(ICON_MD_CLOSE "##dismiss", icon_btn_size)) {
         pending_dismiss = card.id;
+        pending_dismiss_title = card.title;
       }
       if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", tr("Dismiss review card"));
       }
+
+      DrawTrustCueRow(EvaluateReviewCardTrust(card));
 
       if (!card.summary.empty()) {
         ImGui::TextWrapped("%s", card.summary.c_str());
@@ -2087,8 +2162,9 @@ void ReviewBoardsView::DrawShowcase() {
   ImGui::EndChild();
 
   if (!pending_dismiss.empty()) {
-    DismissShowcaseCard(pending_dismiss);
+    RequestDismissShowcaseCard(pending_dismiss, pending_dismiss_title);
   }
+  DrawShowcaseDismissConfirm();
 }
 
 void ReviewBoardsView::DrawToolbar() {
@@ -2406,6 +2482,7 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
   }
   ImGui::TextDisabled("%s  %s  %s", board.author.c_str(),
                       board.created_at.c_str(), board.group.c_str());
+  DrawTrustCueRow(EvaluateReviewBoardTrust(board));
 
   // Board path + Copy button.
   if (!board.folder.empty()) {

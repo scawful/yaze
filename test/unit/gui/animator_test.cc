@@ -6,7 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include "app/editor/menu/right_drawer_manager.h"
 #include "app/gui/canvas/canvas_touch_handler.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/touch_input.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -453,6 +456,231 @@ TEST_F(AnimatorTouchMotionTest,
   EXPECT_FLOAT_EQ(handler.GetScrollOffset().x, offset_before_cancel.x);
   EXPECT_FLOAT_EQ(handler.GetScrollOffset().y, offset_before_cancel.y);
   EXPECT_FLOAT_EQ(handler.GetScale(), scale_before_cancel);
+}
+
+TEST(AnimatorOklabColorTest, RoundTripsPrimaryNeutralAndAccentColors) {
+  const Color samples[] = {
+      {0.0f, 0.0f, 0.0f, 1.0f},    {1.0f, 1.0f, 1.0f, 1.0f},
+      {0.5f, 0.5f, 0.5f, 0.75f},   {1.0f, 0.0f, 0.0f, 1.0f},
+      {0.0f, 1.0f, 0.0f, 1.0f},    {0.0f, 0.0f, 1.0f, 1.0f},
+      {0.34f, 0.77f, 0.60f, 0.9f}, {0.95f, 0.65f, 0.15f, 1.0f},
+  };
+
+  for (const Color& sample : samples) {
+    const Oklab lab = RgbToOklab(sample);
+    const Color round_trip = OklabToRgb(lab, sample.alpha);
+    EXPECT_NEAR(round_trip.red, sample.red, 1e-4f);
+    EXPECT_NEAR(round_trip.green, sample.green, 1e-4f);
+    EXPECT_NEAR(round_trip.blue, sample.blue, 1e-4f);
+    EXPECT_FLOAT_EQ(round_trip.alpha, sample.alpha);
+  }
+
+  const Oklab black_lab = RgbToOklab(Color{0.0f, 0.0f, 0.0f, 1.0f});
+  const Oklab white_lab = RgbToOklab(Color{1.0f, 1.0f, 1.0f, 1.0f});
+  const Oklab gray_lab = RgbToOklab(Color{0.5f, 0.5f, 0.5f, 1.0f});
+  EXPECT_NEAR(black_lab.l, 0.0f, 1e-5f);
+  EXPECT_NEAR(white_lab.l, 1.0f, 1e-4f);
+  EXPECT_NEAR(gray_lab.a, 0.0f, 1e-4f);
+  EXPECT_NEAR(gray_lab.b, 0.0f, 1e-4f);
+}
+
+TEST(AnimatorOklabColorTest,
+     PerceptualLightnessAdjustmentIsMonotonicAndGamutSafe) {
+  const Color bases[] = {
+      {0.45f, 0.45f, 0.45f, 1.0f},
+      {0.18f, 0.42f, 0.85f, 0.85f},
+      {0.20f, 0.72f, 0.42f, 1.0f},
+      {0.82f, 0.24f, 0.26f, 1.0f},
+  };
+  const float deltas[] = {-0.30f, -0.15f, 0.0f, 0.15f, 0.30f};
+
+  for (const Color& base : bases) {
+    float prev_l = -1.0f;
+    for (const float delta : deltas) {
+      const Color adjusted = AdjustPerceptualLightness(base, delta);
+      EXPECT_GE(adjusted.red, 0.0f);
+      EXPECT_LE(adjusted.red, 1.0f);
+      EXPECT_GE(adjusted.green, 0.0f);
+      EXPECT_LE(adjusted.green, 1.0f);
+      EXPECT_GE(adjusted.blue, 0.0f);
+      EXPECT_LE(adjusted.blue, 1.0f);
+      EXPECT_FLOAT_EQ(adjusted.alpha, base.alpha);
+
+      const float l = RgbToOklab(adjusted).l;
+      EXPECT_GT(l, prev_l);
+      prev_l = l;
+    }
+  }
+
+  // MixOklab preserves endpoints exactly and interpolates lightness linearly.
+  const Color dark_blue{0.10f, 0.20f, 0.55f, 0.5f};
+  const Color warm_gold{0.92f, 0.76f, 0.24f, 1.0f};
+  const Color at_zero = MixOklab(dark_blue, warm_gold, 0.0f);
+  const Color at_one = MixOklab(dark_blue, warm_gold, 1.0f);
+  const Color at_half = MixOklab(dark_blue, warm_gold, 0.5f);
+  EXPECT_FLOAT_EQ(at_zero.red, dark_blue.red);
+  EXPECT_FLOAT_EQ(at_one.blue, warm_gold.blue);
+  const float expected_mid_l =
+      0.5f * (RgbToOklab(dark_blue).l + RgbToOklab(warm_gold).l);
+  EXPECT_NEAR(RgbToOklab(at_half).l, expected_mid_l, 1e-3f);
+  EXPECT_NEAR(at_half.alpha, 0.75f, 1e-5f);
+}
+
+TEST(AnimatorOklabColorTest, ContrastRatioAndThemePerceptualDerivation) {
+  const Color black{0.0f, 0.0f, 0.0f, 1.0f};
+  const Color white{1.0f, 1.0f, 1.0f, 1.0f};
+  EXPECT_NEAR(RelativeLuminance(black), 0.0f, 1e-5f);
+  EXPECT_NEAR(RelativeLuminance(white), 1.0f, 1e-5f);
+  EXPECT_NEAR(ContrastRatio(black, white), 21.0f, 1e-3f);
+  EXPECT_NEAR(ContrastRatio(white, black), 21.0f, 1e-3f);
+  EXPECT_NEAR(ContrastRatio(black, black), 1.0f, 1e-5f);
+
+  const Color pure_black{0.0f, 0.0f, 0.0f, 1.0f};
+  const Color charcoal{28.0f / 255.0f, 29.0f / 255.0f, 31.0f / 255.0f, 1.0f};
+  const Color gallery_light{247.0f / 255.0f, 248.0f / 255.0f, 250.0f / 255.0f,
+                            1.0f};
+
+  // Pure Black and Charcoal step upward by matching OKLab lightness increments.
+  const Color pb_e1 =
+      ThemeManager::DeriveElevatedSurface(pure_black, 1.0f, false);
+  const Color pb_e2 =
+      ThemeManager::DeriveElevatedSurface(pure_black, 2.0f, false);
+  const Color ch_e1 =
+      ThemeManager::DeriveElevatedSurface(charcoal, 1.0f, false);
+  const Color ch_e2 =
+      ThemeManager::DeriveElevatedSurface(charcoal, 2.0f, false);
+  const float pb_step1 = RgbToOklab(pb_e1).l - RgbToOklab(pure_black).l;
+  const float pb_step2 = RgbToOklab(pb_e2).l - RgbToOklab(pb_e1).l;
+  const float ch_step1 = RgbToOklab(ch_e1).l - RgbToOklab(charcoal).l;
+  const float ch_step2 = RgbToOklab(ch_e2).l - RgbToOklab(ch_e1).l;
+  EXPECT_NEAR(pb_step1, 0.055f, 2e-3f);
+  EXPECT_NEAR(pb_step2, 0.055f, 2e-3f);
+  EXPECT_NEAR(ch_step1, pb_step1, 2e-3f);
+  EXPECT_NEAR(ch_step2, pb_step2, 2e-3f);
+
+  // Gallery Light steps subtly downward with equal perceptual increments.
+  const Color gl_e1 =
+      ThemeManager::DeriveElevatedSurface(gallery_light, 1.0f, true);
+  const Color gl_e2 =
+      ThemeManager::DeriveElevatedSurface(gallery_light, 2.0f, true);
+  const float gl_step1 = RgbToOklab(gallery_light).l - RgbToOklab(gl_e1).l;
+  const float gl_step2 = RgbToOklab(gl_e1).l - RgbToOklab(gl_e2).l;
+  EXPECT_NEAR(gl_step1, 0.035f, 2e-3f);
+  EXPECT_NEAR(gl_step2, 0.035f, 2e-3f);
+
+  // Interactive hover/active steps separate cleanly across all three surfaces.
+  for (const Color& surface : {pure_black, charcoal, gallery_light}) {
+    const Color hover = ThemeManager::DeriveHoverColor(surface, surface);
+    const Color active = ThemeManager::DeriveActiveColor(surface, surface);
+    const float base_l = RgbToOklab(surface).l;
+    const float hover_delta = std::abs(RgbToOklab(hover).l - base_l);
+    const float active_delta = std::abs(RgbToOklab(active).l - base_l);
+    EXPECT_GT(hover_delta, 0.04f);
+    EXPECT_GT(active_delta, hover_delta + 0.03f);
+  }
+}
+
+class AnimatorRightDrawerSpringTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    IMGUI_CHECKVERSION();
+    context_ = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context_);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.Fonts->AddFontDefault();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    auto& animator = GetAnimator();
+    animator.SetMotionPreferences(false, MotionProfile::kStandard);
+    animator.ClearAllAnimations();
+  }
+
+  void TearDown() override {
+    auto& animator = GetAnimator();
+    animator.SetMotionPreferences(false, MotionProfile::kStandard);
+    animator.ClearAllAnimations();
+    if (context_ != nullptr) {
+      ImGui::DestroyContext(context_);
+      context_ = nullptr;
+    }
+  }
+
+  void StepDrawerFrame(editor::RightDrawerManager& manager) {
+    ImGui::NewFrame();
+    manager.Draw();
+    ImGui::Render();
+  }
+
+  ImGuiContext* context_ = nullptr;
+};
+
+TEST_F(AnimatorRightDrawerSpringTest,
+       InterruptibleOpenCloseSwitchPreservesVelocityAndHonorsReducedMotion) {
+  auto& animator = GetAnimator();
+  if (!animator.IsEnabled()) {
+    GTEST_SKIP() << "Animations disabled by active theme";
+  }
+
+  editor::RightDrawerManager manager;
+  manager.OpenDrawer(editor::RightDrawerManager::DrawerType::kHelp);
+  EXPECT_TRUE(manager.IsAnimating());
+
+  // Advance mid-flight while opening.
+  for (int i = 0; i < 4; ++i) {
+    StepDrawerFrame(manager);
+  }
+  const float mid_open = manager.GetAnimationProgress();
+  const float open_vel = manager.GetAnimationVelocity();
+  ASSERT_GT(mid_open, 0.1f);
+  ASSERT_LT(mid_open, 0.9f);
+  ASSERT_GT(open_vel, 1.0f);
+
+  // Interrupt mid-flight with CloseDrawer(): velocity carries forward smoothly
+  // on the first frame rather than snapping to 0, then turns around toward 0.
+  manager.CloseDrawer();
+  EXPECT_TRUE(manager.IsDrawerExpanded());
+  StepDrawerFrame(manager);
+  EXPECT_GT(manager.GetAnimationProgress(), mid_open);
+
+  for (int i = 0; i < 6; ++i) {
+    StepDrawerFrame(manager);
+  }
+  const float mid_close = manager.GetAnimationProgress();
+  const float close_vel = manager.GetAnimationVelocity();
+  ASSERT_GT(mid_close, 0.05f);
+  ASSERT_LT(mid_close, 0.95f);
+  ASSERT_LT(close_vel, -0.5f);
+
+  // Interrupt mid-close by switching to kProject: zero snap, smoothly reverses
+  // back to full width.
+  manager.OpenDrawer(editor::RightDrawerManager::DrawerType::kProject);
+  EXPECT_EQ(manager.GetActiveDrawer(),
+            editor::RightDrawerManager::DrawerType::kProject);
+  StepDrawerFrame(manager);
+  EXPECT_GT(manager.GetAnimationProgress(), 0.01f);
+  EXPECT_LT(manager.GetAnimationProgress(), 0.99f);
+
+  for (int i = 0; i < 50; ++i) {
+    StepDrawerFrame(manager);
+  }
+  EXPECT_FALSE(manager.IsAnimating());
+  EXPECT_FLOAT_EQ(manager.GetAnimationProgress(), 1.0f);
+  EXPECT_FLOAT_EQ(manager.GetDrawerWidth(), manager.GetExpandedDrawerWidth());
+
+  // Reduced motion snaps close and open immediately with zero velocity.
+  animator.SetMotionPreferences(true, MotionProfile::kStandard);
+  manager.CloseDrawer();
+  EXPECT_FALSE(manager.IsAnimating());
+  EXPECT_FALSE(manager.IsDrawerExpanded());
+  EXPECT_FLOAT_EQ(manager.GetAnimationProgress(), 0.0f);
+
+  manager.OpenDrawer(editor::RightDrawerManager::DrawerType::kHelp);
+  EXPECT_FALSE(manager.IsAnimating());
+  EXPECT_TRUE(manager.IsDrawerExpanded());
+  EXPECT_FLOAT_EQ(manager.GetAnimationProgress(), 1.0f);
 }
 
 }  // namespace

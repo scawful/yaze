@@ -47,6 +47,9 @@ struct TilePaintingCallbacks {
   std::function<void(int map_id, int world, int x, int y, int old_tile_id)>
       create_undo_point;
   std::function<void()> finalize_paint_operation;
+  /// Optional hook invoked when an active paint stroke is cancelled via Esc or
+  /// right-click so hosts can discard any unfinalized undo batch.
+  std::function<void()> cancel_paint_operation;
   std::function<void(int map_index)> refresh_overworld_map_on_demand;
   std::function<void()> scroll_blockset_to_current_tile;
   /// When set, eyedropper routes here (guarded `RequestTileSwitch` path).
@@ -145,6 +148,16 @@ class TilePaintingManager {
   /// may occur while that tool handles input, so discard gesture ownership
   /// without discarding an already captured tile brush.
   void SuspendCanvasGestures();
+
+  /// Abort any active paint/drag-fill/marquee gesture cleanly, rolling back
+  /// partial tile mutations from the in-progress stroke without finalizing it.
+  /// Returns true if an active gesture was cancelled.
+  bool CancelActiveGesture();
+
+  static constexpr float kDefaultDragHysteresisPx = 4.0f;
+  float drag_hysteresis_px() const { return drag_hysteresis_px_; }
+  void SetDragHysteresis(float pixels);
+  bool is_paint_drag_engaged() const { return paint_drag_engaged_; }
 
   /// @brief Draw and create the tile16 IDs that are currently selected.
   void CheckForSelectRectangle();
@@ -322,6 +335,17 @@ class TilePaintingManager {
   void NotifyNoMapTarget() const;
   void ApplyModeSwitch(EditingMode next_mode);
 
+  struct StrokeCellSnapshot {
+    int world = 0;
+    int map_id = 0;
+    TilePosition position{0, 0};
+    uint16_t original_tile_id = 0;
+  };
+
+  void RecordStrokeSnapshotIfNeeded(int world, int map_id,
+                                    TilePosition position,
+                                    uint16_t original_tile_id);
+
   TilePaintingDependencies deps_;
   TilePaintingCallbacks callbacks_;
   bool paint_gesture_owned_ = false;
@@ -333,6 +357,12 @@ class TilePaintingManager {
   int gesture_world_ = 0;
   EditingMode gesture_mode_ = EditingMode::DRAW_TILE;
   bool selection_gesture_owned_ = false;
+  bool suppress_paint_until_release_ = false;
+  bool suppress_selection_until_release_ = false;
+  float drag_hysteresis_px_ = kDefaultDragHysteresisPx;
+  ImVec2 paint_drag_anchor_screen_{0.0f, 0.0f};
+  bool paint_drag_engaged_ = false;
+  std::vector<StrokeCellSnapshot> active_stroke_snapshots_;
   bool external_brush_active_ = false;
   BrushDragMode brush_drag_mode_ = BrushDragMode::kFree;
   TileBrush brush_;

@@ -7,9 +7,11 @@
 
 #include <gtest/gtest.h>
 
+#include "app/editor/menu/status_bar.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/platform/font_loader.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 
 namespace yaze {
 namespace gui {
@@ -443,6 +445,63 @@ TEST_F(FontRolesTest, AlignedBaselineAndHexBadgeHelpersRenderAndRestoreFont) {
   EXPECT_EQ(ImGui::GetFont(), ui);
 
   ImGui::End();
+  ImGui::Render();
+}
+
+TEST_F(FontRolesTest, StatusBarTabularReadoutsRenderCleanlyWithoutFontLeak) {
+  const auto ui_path = AssetFont(kUiFontFile);
+  const auto mono_path = AssetFont(kMonoFontFile);
+  ASSERT_TRUE(std::filesystem::is_regular_file(ui_path)) << ui_path;
+  ASSERT_TRUE(std::filesystem::is_regular_file(mono_path)) << mono_path;
+
+  ImGuiIO& io = ImGui::GetIO();
+  ImFont* ui = io.Fonts->AddFontFromFileTTF(ui_path.string().c_str(), 16.0f);
+  ImFont* mono =
+      io.Fonts->AddFontFromFileTTF(mono_path.string().c_str(), 16.0f);
+  ASSERT_NE(ui, nullptr);
+  ASSERT_NE(mono, nullptr);
+  io.FontDefault = ui;
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  editor::StatusBar status_bar;
+  status_bar.SetEnabled(true);
+  status_bar.SetBuildIdentityChipVisible(false);
+  status_bar.SetSessionInfo(1, 3);
+  status_bar.SetCursorPosition(128, 64, "Tile");
+  status_bar.SetSelection(4, 2, 2);
+  status_bar.SetZoom(1.75f);
+  status_bar.SetCustomSegment("Room", "0x024");
+  status_bar.SetCustomSegment("Live Sync", "Watching");
+
+  ImGui::NewFrame();
+  ImGui::LogToBuffer();
+  status_bar.Draw();
+  const std::string rendered_log =
+      ImGui::GetCurrentContext()->LogBuffer.c_str();
+  ImGui::LogFinish();
+  EXPECT_EQ(ImGui::GetFont(), ui);
+  EXPECT_EQ(ImGui::GetCurrentContext()->ColorStack.Size, 0);
+  EXPECT_EQ(ImGui::GetCurrentContext()->StyleVarStack.Size, 0);
+
+  // Plain-text custom segments stay intact while numeric/hex readouts use
+  // equal-width tabular figures without jitter.
+  EXPECT_NE(rendered_log.find("Live Sync: Watching"), std::string::npos);
+  EXPECT_NE(rendered_log.find("175%"), std::string::npos);
+  EXPECT_NE(rendered_log.find("0x024"), std::string::npos);
+
+  {
+    ScopedTabularFont tabular;
+    ASSERT_TRUE(tabular.active());
+    EXPECT_FLOAT_EQ(ImGui::CalcTextSize("00, 00").x,
+                    ImGui::CalcTextSize("88, 99").x);
+    EXPECT_FLOAT_EQ(ImGui::CalcTextSize("0x00").x,
+                    ImGui::CalcTextSize("0xFF").x);
+    EXPECT_FLOAT_EQ(ImGui::CalcTextSize("100%").x,
+                    ImGui::CalcTextSize("888%").x);
+  }
+  EXPECT_EQ(ImGui::GetFont(), ui);
+
   ImGui::Render();
 }
 

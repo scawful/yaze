@@ -75,8 +75,8 @@ class RightDrawerManager {
   };
   using PanelType = DrawerType;
 
-  RightDrawerManager() = default;
-  ~RightDrawerManager() = default;
+  RightDrawerManager();
+  ~RightDrawerManager();
 
   // Non-copyable
   RightDrawerManager(const RightDrawerManager&) = delete;
@@ -233,6 +233,12 @@ class RightDrawerManager {
   float GetDrawerWidth() const;
   /** Full responsive width used to make stable overlay decisions. */
   float GetExpandedDrawerWidth() const;
+  /** Current normalized open progress in [0, 1]. */
+  float GetAnimationProgress() const { return panel_animation_; }
+  /** Current spring animation velocity (progress units per second). */
+  float GetAnimationVelocity() const;
+  /** True while the drawer open/close spring animation is in flight. */
+  bool IsAnimating() const { return animating_; }
   [[deprecated("Use GetDrawerWidth() instead.")]]
   float GetPanelWidth() const {
     return GetDrawerWidth();
@@ -373,6 +379,8 @@ class RightDrawerManager {
                                      float width) const;
   PanelSizeLimits GetSharedPanelSizeLimits() const;
   void NotifyPanelWidthChanged(PanelType type, float width);
+  void SeedDrawerSpringIfNeeded();
+  void ResetDrawerSpring();
   static std::string PanelTypeKey(PanelType type);
 
   // Active and last-selected persistent tab.
@@ -408,8 +416,10 @@ class RightDrawerManager {
   bool properties_locked_ = false;
 
   // Animation state
+  std::string animator_key_;
+  bool spring_seeded_ = false;
   float panel_animation_ = 0.0f;   // 0.0 = fully closed, 1.0 = fully open
-  float animation_target_ = 0.0f;  // Target value for lerp
+  float animation_target_ = 0.0f;  // Target value for spring animation
   bool animating_ = false;
   bool closing_ = false;                        // True during close animation
   PanelType closing_panel_ = PanelType::kNone;  // Panel being animated closed

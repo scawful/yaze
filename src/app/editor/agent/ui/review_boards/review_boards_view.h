@@ -214,6 +214,10 @@ class ReviewBoardsView : public WindowContent {
   void ReleaseShowcaseTextures();
   void ReleaseShowcaseCardTextures(const std::string& card_id);
   void DismissShowcaseCard(const std::string& card_id);
+  void RequestDismissShowcaseCard(const std::string& card_id,
+                                  const std::string& title);
+  void CancelPendingShowcaseDismiss();
+  void DrawShowcaseDismissConfirm();
   void TriggerActionChip(const AgentReviewActionChip& chip);
   bool ShouldShowHoverTooltip() const;
   std::string CachedBoardAge(const ReviewBoard& board);
@@ -252,6 +256,9 @@ class ReviewBoardsView : public WindowContent {
   ActionHandler action_handler_;
   std::string showcase_status_;
   bool showcase_status_is_error_ = false;
+  std::string pending_dismiss_card_id_;
+  std::string pending_dismiss_card_title_;
+  bool open_dismiss_confirm_popup_ = false;
   bool show_hover_details_ = false;
   bool hide_board_list_ = false;
   bool show_reply_ = false;

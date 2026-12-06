@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/ui/ui_constants.h"
@@ -118,6 +119,13 @@ class OverworldToolbar {
 
   // ROM version upgrade callback (vanilla ROMs only)
   std::function<void(int)> on_upgrade_rom_version;
+
+  /// Returns an explicit reason tooltip explaining why a disabled toolbar
+  /// control is unavailable, or empty string when enabled.
+  static std::string DisabledControlReason(std::string_view control_id,
+                                           bool project_terrain,
+                                           bool can_annotate_flag,
+                                           bool is_tail_map);
 
  private:
   /// "Label (Shortcut)" when the shortcut is bound, else "Label".

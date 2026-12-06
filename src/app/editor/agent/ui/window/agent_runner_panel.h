@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "cli/service/ai/agent_backend_registry.h"
@@ -26,6 +27,32 @@ struct YazeProject;
 namespace editor {
 
 class ToastManager;
+
+// Pure scroll-anchoring helper for streaming / multi-turn agent output.
+// Keeps the viewport anchored to the bottom while the user is already near the
+// bottom, and never yanks scroll away when the user scrolls up to read earlier
+// messages.
+struct ScrollAnchorState {
+  static constexpr float kDefaultBottomThresholdPx = 24.0f;
+
+  bool pinned_to_bottom = true;
+  bool pending_scroll_to_bottom = false;
+  bool has_unread_below = false;
+  size_t observed_item_count = 0;
+
+  // Returns true on frames where the caller should scroll to the bottom.
+  bool Update(float scroll_y, float scroll_max_y, size_t item_count,
+              float bottom_threshold_px = kDefaultBottomThresholdPx);
+  void RequestJumpToBottom();
+  void Reset();
+};
+
+struct AgentRunnerTurn {
+  std::string prompt;
+  AgentAutonomyMode autonomy_mode = AgentAutonomyMode::kSuggestOnly;
+  std::optional<cli::AgentResponse> response;
+  std::string error;
+};
 
 // Lean, non-blocking agent runner supporting all CLI harnesses and local
 // OpenAI-compatible servers exposed by AgentBackendRegistry.
@@ -46,6 +73,29 @@ class AgentRunnerView {
   void SetOpenDeskCallback(std::function<void()> cb) {
     on_open_desk_ = std::move(cb);
   }
+  void SetAutonomyModeChangedCallback(
+      std::function<void(AgentAutonomyMode)> cb) {
+    on_autonomy_mode_changed_ = std::move(cb);
+  }
+
+  // Adjustable autonomy mode (Suggest Only / Stage Proposal / Auto-Verify).
+  void SetAutonomyMode(AgentAutonomyMode mode);
+  AgentAutonomyMode autonomy_mode() const { return autonomy_mode_; }
+  std::string BuildSystemInstruction() const;
+
+  // Two-step confirmation lifecycle for destructive Clear History action.
+  void RequestClearHistory();
+  bool ConfirmClearHistory();
+  void CancelClearHistory();
+  bool has_pending_clear_history() const { return pending_clear_history_; }
+  bool HasClearableHistory() const {
+    return !history_.empty() || last_response_.has_value() ||
+           !last_error_.empty();
+  }
+  const std::vector<AgentRunnerTurn>& history() const { return history_; }
+  void AppendHistoryTurnForTest(AgentRunnerTurn turn);
+  ScrollAnchorState& scroll_anchor() { return scroll_anchor_; }
+  const ScrollAnchorState& scroll_anchor() const { return scroll_anchor_; }
 
   // Cancels any in-flight work and joins background threads safely.
   void Shutdown();
@@ -100,8 +150,10 @@ class AgentRunnerView {
   cli::AgentContextSnapshot CaptureContextSnapshot() const;
 
   void DrawBackendSelector(bool compact);
+  void DrawAutonomySelector(bool compact);
   void DrawContextChips();
   void DrawPromptInput(bool compact);
+  void DrawClearHistoryConfirm();
   void DrawResponseArea(bool compact);
 
   project::YazeProject* project_ = nullptr;
@@ -109,6 +161,8 @@ class AgentRunnerView {
   ToastManager* toast_manager_ = nullptr;
   std::function<std::string()> plan_summary_provider_;
   std::function<void()> on_open_desk_;
+  std::function<void(AgentAutonomyMode)> on_autonomy_mode_changed_;
+  AgentAutonomyMode autonomy_mode_ = AgentAutonomyMode::kSuggestOnly;
 
   std::vector<cli::AgentBackendStatus> backends_;
   std::string selected_provider_;
@@ -135,13 +189,19 @@ class AgentRunnerView {
   std::atomic<bool> run_done_{false};
   std::atomic<bool> cancel_requested_{false};
   std::chrono::steady_clock::time_point run_started_at_{};
+  std::string active_run_prompt_;
+  AgentAutonomyMode active_run_autonomy_mode_ = AgentAutonomyMode::kSuggestOnly;
   std::thread run_thread_;
   std::mutex run_mutex_;
   std::optional<cli::AgentResponse> pending_response_;
   std::string pending_error_;
 
+  std::vector<AgentRunnerTurn> history_;
   std::optional<cli::AgentResponse> last_response_;
   std::string last_error_;
+  ScrollAnchorState scroll_anchor_;
+  bool pending_clear_history_ = false;
+  bool open_clear_history_popup_ = false;
 };
 
 // Workspace window wrapper for AgentRunnerView (`agent.runner`).

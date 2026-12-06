@@ -175,6 +175,37 @@ bool MatchesFilter(const core::UnifiedProposalEntry& entry,
   return true;
 }
 
+void DrawProposalTrustBanner(const TrustCalibrationCue& cue) {
+  const char* icon = ICON_MD_HELP_OUTLINE;
+  ImVec4 color = gui::GetDisabledColor();
+  switch (cue.state) {
+    case TrustVerificationState::kVerified:
+      icon = ICON_MD_VERIFIED;
+      color = gui::GetSuccessColor();
+      break;
+    case TrustVerificationState::kWarning:
+      icon = ICON_MD_WARNING;
+      color = gui::GetWarningColor();
+      break;
+    case TrustVerificationState::kUnverified:
+      icon = ICON_MD_HELP_OUTLINE;
+      color = gui::GetDisabledColor();
+      break;
+  }
+  {
+    gui::StyleColorGuard guard(ImGuiCol_Text, color);
+    ImGui::Text("%s [%s]", icon, cue.badge_label.c_str());
+  }
+  if (!cue.provenance_summary.empty()) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", cue.provenance_summary.c_str());
+  }
+  if (!cue.diff_summary.empty()) {
+    ImGui::TextDisabled("%s %s", ICON_MD_COMPARE_ARROWS,
+                        cue.diff_summary.c_str());
+  }
+}
+
 }  // namespace
 
 AgentInboxCounts CountAgentInboxEntries(
@@ -241,6 +272,98 @@ LandingHashCheck CompareLandingBaseHash(std::string_view expected_base_sha256,
   }
   return expected == current ? LandingHashCheck::kMatch
                              : LandingHashCheck::kMismatch;
+}
+
+TrustCalibrationCue EvaluateProposalTrust(
+    const core::UnifiedProposalEntry& entry,
+    const core::ReviewBoardSummary* board,
+    std::optional<LandingHashCheck> hash_check,
+    std::optional<bool> plan_cas_match, size_t diff_change_count) {
+  TrustCalibrationCue cue;
+  switch (entry.kind) {
+    case core::UnifiedProposalKind::kLandingRequest:
+      if (hash_check.has_value()) {
+        switch (*hash_check) {
+          case LandingHashCheck::kMatch:
+            cue.state = TrustVerificationState::kVerified;
+            cue.badge_label = "Hash Verified";
+            break;
+          case LandingHashCheck::kMismatch:
+            cue.state = TrustVerificationState::kWarning;
+            cue.badge_label = "Hash Mismatch";
+            break;
+          case LandingHashCheck::kMissingBaseHash:
+            cue.state = TrustVerificationState::kWarning;
+            cue.badge_label = "Missing Base Hash";
+            break;
+          case LandingHashCheck::kNoRomLoaded:
+            cue.state = TrustVerificationState::kUnverified;
+            cue.badge_label = "Unverified (No ROM)";
+            break;
+        }
+      } else {
+        cue.state = TrustVerificationState::kUnverified;
+        cue.badge_label = "Unverified";
+      }
+      break;
+    case core::UnifiedProposalKind::kPlanAgentUpdate:
+      if (plan_cas_match.has_value()) {
+        if (*plan_cas_match) {
+          cue.state = TrustVerificationState::kVerified;
+          cue.badge_label = "CAS Verified";
+        } else {
+          cue.state = TrustVerificationState::kWarning;
+          cue.badge_label = "CAS Hash Differs";
+        }
+      } else {
+        cue.state = TrustVerificationState::kUnverified;
+        cue.badge_label = "Unverified";
+      }
+      break;
+    case core::UnifiedProposalKind::kReviewBoard:
+      if (!entry.status.empty() && entry.status != "current") {
+        cue.state = TrustVerificationState::kWarning;
+        cue.badge_label = "Stale / Superseded";
+      } else {
+        cue.state = TrustVerificationState::kUnverified;
+        cue.badge_label = "Awaiting Sign-Off";
+      }
+      break;
+    case core::UnifiedProposalKind::kLiveOverworld:
+    case core::UnifiedProposalKind::kActor:
+      cue.state = TrustVerificationState::kUnverified;
+      cue.badge_label = "Unverified Proposal";
+      break;
+  }
+
+  std::vector<std::string> provenance_parts;
+  if (!entry.author.empty()) {
+    provenance_parts.push_back("@" + entry.author);
+  }
+  if (!entry.status.empty()) {
+    provenance_parts.push_back("status: " + entry.status);
+  }
+  if (!entry.packet_path.empty()) {
+    provenance_parts.push_back(fs::path(entry.packet_path).filename().string());
+  }
+  cue.provenance_summary = absl::StrJoin(provenance_parts, " · ");
+
+  std::vector<std::string> diff_parts;
+  if (!entry.target.empty()) {
+    diff_parts.push_back(entry.target);
+  }
+  if (diff_change_count > 0) {
+    diff_parts.push_back(
+        absl::StrFormat("%zu %s", diff_change_count,
+                        diff_change_count == 1 ? "change" : "changes"));
+  }
+  if (board != nullptr && board->question_count > 0) {
+    diff_parts.push_back(
+        absl::StrFormat("%d %s", board->question_count,
+                        board->question_count == 1 ? "question" : "questions"));
+  }
+  cue.diff_summary = absl::StrJoin(diff_parts, " · ");
+  return cue;
 }
 
 absl::StatusOr<core::PlanAgentFileResult> ApplyPlanAgentUpdatePacket(
@@ -703,6 +826,7 @@ void AgentDeskView::DrawInboxList(const std::vector<int>& visible_indices,
 void AgentDeskView::DrawReviewBoardDetail(
     const core::UnifiedProposalEntry& entry, bool compact) {
   const auto* board = FindReviewBoardSummary(entry.id);
+  DrawProposalTrustBanner(EvaluateProposalTrust(entry, board));
   const std::string priority = board ? board->priority : entry.priority;
   gui::ColoredTextF(PriorityColor(priority), "Priority: %s", priority.c_str());
   if (!entry.status.empty()) {
@@ -751,6 +875,7 @@ void AgentDeskView::DrawReviewBoardDetail(
 
 void AgentDeskView::DrawLiveProposalDetail(
     const core::UnifiedProposalEntry& entry, bool /*compact*/) {
+  DrawProposalTrustBanner(EvaluateProposalTrust(entry));
   if (!entry.summary.empty()) {
     ImGui::TextWrapped("%s", entry.summary.c_str());
   }
@@ -793,6 +918,8 @@ void AgentDeskView::DrawLandingRequestDetail(
   const std::string rom_sha = CurrentRomSha256();
   const LandingHashCheck check =
       CompareLandingBaseHash(req.base_sha256, rom_sha);
+  DrawProposalTrustBanner(EvaluateProposalTrust(
+      entry, nullptr, check, std::nullopt, req.changed.size()));
 
   switch (check) {
     case LandingHashCheck::kMatch:
@@ -856,6 +983,16 @@ void AgentDeskView::DrawPlanUpdateDetail(
   }
   if (cached_plan_update_.has_value()) {
     const auto& update = *cached_plan_update_;
+    std::optional<bool> cas_match;
+    if (!update.base_sha256.empty()) {
+      cas_match =
+          !snapshot_.plan_sha256.empty() &&
+          absl::EqualsIgnoreCase(update.base_sha256, snapshot_.plan_sha256);
+    }
+    const size_t diff_count =
+        cached_plan_diff_.has_value() ? cached_plan_diff_->changes.size() : 0u;
+    DrawProposalTrustBanner(EvaluateProposalTrust(entry, nullptr, std::nullopt,
+                                                  cas_match, diff_count));
     ImGui::TextDisabled("Agent: %s  |  Observed: %s", update.agent.c_str(),
                         update.observed_utc.c_str());
     if (!update.base_sha256.empty()) {
@@ -949,6 +1086,7 @@ void AgentDeskView::DrawEntryDetail(const core::UnifiedProposalEntry& entry,
       DrawReviewBoardDetail(entry, compact);
       break;
     case core::UnifiedProposalKind::kActor:
+      DrawProposalTrustBanner(EvaluateProposalTrust(entry));
       ImGui::TextWrapped("Character proposal for %s", entry.target.c_str());
       if (callbacks_.on_open_character && ImGui::Button("Review character")) {
         const auto s = callbacks_.on_open_character(entry.packet_path);
@@ -1001,8 +1139,11 @@ void AgentDeskView::DrawOpsStatusStrip(bool compact) {
     ImGui::TextDisabled(ICON_MD_LOCK_OPEN " 0 locks");
   }
   ImGui::SameLine();
-  ImGui::TextDisabled("| Queue %d open / %d ready | %d waiting | %d backends",
-                      open_queue, ready_queue, waiting_boards, backends);
+  ImGui::TextDisabled(
+      "| %s %s | Queue %d open / %d ready | %d waiting | %d backends",
+      AgentAutonomyModeIcon(autonomy_mode_),
+      AgentAutonomyModeLabel(autonomy_mode_), open_queue, ready_queue,
+      waiting_boards, backends);
   if (compact && callbacks_.on_open_full_desk) {
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Full Desk")) {

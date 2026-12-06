@@ -1230,5 +1230,90 @@ TEST(ReviewBoardTest,
   EXPECT_EQ(view.CountWaitingBoards(), 0);
 }
 
+TEST(ReviewBoardTest,
+     EvaluateReviewBoardTrustCoversVerifiedUnverifiedAndWarnings) {
+  ReviewBoard unverified;
+  unverified.id = "q1";
+  unverified.author = "agent-a";
+  unverified.status = "current";
+  const auto cue_unverified = EvaluateReviewBoardTrust(unverified);
+  EXPECT_EQ(cue_unverified.state, TrustVerificationState::kUnverified);
+  EXPECT_EQ(cue_unverified.badge_label, "Unverified");
+  EXPECT_NE(cue_unverified.provenance_summary.find("no automated checks"),
+            std::string::npos);
+
+  ReviewBoard verified = unverified;
+  verified.board_sha256 = "0123456789abcdef";
+  verified.details.push_back({"Verification", "dungeon-doctor --all passed"});
+  verified.details.push_back({"Diff", "Room $25: +4 tiles"});
+  verified.subject_kind = "room";
+  verified.subject_id = "$25";
+  const auto cue_verified = EvaluateReviewBoardTrust(verified);
+  EXPECT_EQ(cue_verified.state, TrustVerificationState::kVerified);
+  EXPECT_EQ(cue_verified.badge_label, "Verified");
+  EXPECT_NE(cue_verified.provenance_summary.find("SHA 0123456789"),
+            std::string::npos);
+  EXPECT_NE(cue_verified.diff_summary.find("Room $25: +4 tiles"),
+            std::string::npos);
+
+  ReviewBoard failed_check = unverified;
+  failed_check.details.push_back({"Verification", "FAILED: seam mismatch"});
+  const auto cue_failed = EvaluateReviewBoardTrust(failed_check);
+  EXPECT_EQ(cue_failed.state, TrustVerificationState::kWarning);
+  EXPECT_EQ(cue_failed.badge_label, "Check Failed");
+
+  ReviewBoard stale = verified;
+  stale.status = "superseded";
+  const auto cue_stale = EvaluateReviewBoardTrust(stale);
+  EXPECT_EQ(cue_stale.state, TrustVerificationState::kWarning);
+  EXPECT_EQ(cue_stale.badge_label, "Stale / Superseded");
+}
+
+TEST(ReviewBoardTest, AgentReviewCardTrustCalibrationAndJsonRoundTrip) {
+  // Legacy card without trust fields parses cleanly as Unverified.
+  const std::string legacy_json =
+      R"({"schema":"yaze.agent_review_card.v1","id":"legacy-1","title":"Map seam","agent":"codex","map_id":42})";
+  auto legacy = ParseAgentReviewCard(legacy_json);
+  ASSERT_TRUE(legacy.ok()) << legacy.status();
+  EXPECT_FALSE(legacy->verified.has_value());
+  const auto legacy_cue = EvaluateReviewCardTrust(*legacy);
+  EXPECT_EQ(legacy_cue.state, TrustVerificationState::kUnverified);
+  EXPECT_EQ(legacy_cue.badge_label, "Unverified");
+  EXPECT_NE(legacy_cue.diff_summary.find("map $2A"), std::string::npos);
+
+  // Card with explicit verification evidence round-trips cleanly.
+  AgentReviewCard verified_card;
+  verified_card.id = "verified-1";
+  verified_card.title = "Dungeon room polish";
+  verified_card.agent = "modes";
+  verified_card.room_id = 0x25;
+  verified_card.verified = true;
+  verified_card.verification_checks = {"dungeon-doctor", "z3ed-diff"};
+  verified_card.provenance = "branch agy/ui-ux-polish";
+  verified_card.diff_summary = "Room $25: 0 collision warnings";
+
+  const std::string serialized = SerializeAgentReviewCard(verified_card);
+  auto reparsed = ParseAgentReviewCard(serialized);
+  ASSERT_TRUE(reparsed.ok()) << reparsed.status();
+  ASSERT_TRUE(reparsed->verified.has_value());
+  EXPECT_TRUE(*reparsed->verified);
+  EXPECT_EQ(reparsed->verification_checks, verified_card.verification_checks);
+  EXPECT_EQ(reparsed->provenance, verified_card.provenance);
+  EXPECT_EQ(reparsed->diff_summary, verified_card.diff_summary);
+
+  const auto verified_cue = EvaluateReviewCardTrust(*reparsed);
+  EXPECT_EQ(verified_cue.state, TrustVerificationState::kVerified);
+  EXPECT_EQ(verified_cue.badge_label, "Verified");
+  EXPECT_NE(verified_cue.provenance_summary.find("dungeon-doctor"),
+            std::string::npos);
+  EXPECT_EQ(verified_cue.diff_summary, "Room $25: 0 collision warnings");
+
+  // Explicit verified=false surfaces as a Warning cue.
+  reparsed->verified = false;
+  const auto failed_cue = EvaluateReviewCardTrust(*reparsed);
+  EXPECT_EQ(failed_cue.state, TrustVerificationState::kWarning);
+  EXPECT_EQ(failed_cue.badge_label, "Check Failed");
+}
+
 }  // namespace
 }  // namespace yaze::editor

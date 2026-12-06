@@ -1584,6 +1584,32 @@ absl::StatusOr<AgentReviewCard> ParseAgentReviewCard(
       }
     }
 
+    if (root.contains("verified") && root.at("verified").is_boolean()) {
+      card.verified = root.at("verified").get<bool>();
+    }
+    if (root.contains("verification_checks") &&
+        !root.at("verification_checks").is_null()) {
+      if (!root.at("verification_checks").is_array()) {
+        return absl::InvalidArgumentError(
+            "verification_checks must be a list of strings");
+      }
+      for (const auto& item : root.at("verification_checks")) {
+        if (!item.is_string()) {
+          return absl::InvalidArgumentError(
+              "verification_checks entries must be strings");
+        }
+        const std::string check(
+            absl::StripAsciiWhitespace(item.get<std::string>()));
+        if (!check.empty()) {
+          card.verification_checks.push_back(check);
+        }
+      }
+    }
+    card.provenance =
+        std::string(absl::StripAsciiWhitespace(OptStr(root, "provenance")));
+    card.diff_summary =
+        std::string(absl::StripAsciiWhitespace(OptStr(root, "diff_summary")));
+
     card.file_path = file_path;
     return card;
   } catch (const std::exception& e) {
@@ -1668,6 +1694,18 @@ std::string SerializeAgentReviewCard(const AgentReviewCard& card) {
       actions_json.push_back(std::move(item));
     }
     root["actions"] = std::move(actions_json);
+  }
+  if (card.verified.has_value()) {
+    root["verified"] = *card.verified;
+  }
+  if (!card.verification_checks.empty()) {
+    root["verification_checks"] = card.verification_checks;
+  }
+  if (!card.provenance.empty()) {
+    root["provenance"] = card.provenance;
+  }
+  if (!card.diff_summary.empty()) {
+    root["diff_summary"] = card.diff_summary;
   }
   return root.dump(2) + "\n";
 }
@@ -2047,6 +2085,172 @@ absl::StatusOr<ReviewBoardImage> LoadAgentReviewScreenshot(
         absl::StrFormat("Screenshot %s could not be read", raw));
   }
   return DecodePngBytesToReviewBoardImage(*bytes, raw);
+}
+
+TrustCalibrationCue EvaluateReviewBoardTrust(const ReviewBoard& board) {
+  TrustCalibrationCue cue;
+
+  bool has_explicit_check = false;
+  bool explicit_check_failed = false;
+  std::string diff_detail;
+  for (const auto& [raw_label, raw_value] : board.details) {
+    const std::string label = absl::AsciiStrToLower(raw_label);
+    const std::string value = absl::AsciiStrToLower(raw_value);
+    if (absl::StrContains(label, "verif") ||
+        absl::StrContains(label, "check") ||
+        absl::StrContains(label, "playtest") ||
+        absl::StrContains(label, "proof") || absl::StrContains(label, "test")) {
+      if (absl::StrContains(value, "fail") ||
+          absl::StrContains(value, "error") ||
+          absl::StrContains(value, "mismatch")) {
+        explicit_check_failed = true;
+      } else if (!value.empty() && !absl::StrContains(value, "unverified") &&
+                 !absl::StrContains(value, "none") &&
+                 !absl::StrContains(value, "pending") &&
+                 !absl::StrContains(value, "todo") &&
+                 !absl::StrContains(value, "skip")) {
+        has_explicit_check = true;
+      }
+    }
+    if (diff_detail.empty() && (absl::StrContains(label, "diff") ||
+                                absl::StrContains(label, "scope") ||
+                                absl::StrContains(label, "change"))) {
+      diff_detail = raw_value;
+    }
+  }
+
+  int hashed_media = 0;
+  for (const auto& media : board.media) {
+    if (!media.sha256.empty()) {
+      ++hashed_media;
+    }
+  }
+  const bool all_media_hashed =
+      !board.media.empty() &&
+      hashed_media == static_cast<int>(board.media.size());
+
+  if (!board.feedback_error.empty()) {
+    cue.state = TrustVerificationState::kWarning;
+    cue.badge_label = "Feedback Error";
+  } else if (explicit_check_failed) {
+    cue.state = TrustVerificationState::kWarning;
+    cue.badge_label = "Check Failed";
+  } else if (!board.status.empty() && board.status != "current") {
+    cue.state = TrustVerificationState::kWarning;
+    cue.badge_label = "Stale / Superseded";
+  } else if (!board.question_warnings.empty()) {
+    cue.state = TrustVerificationState::kWarning;
+    cue.badge_label = "Check Warnings";
+  } else if (has_explicit_check ||
+             (!board.board_sha256.empty() && all_media_hashed)) {
+    cue.state = TrustVerificationState::kVerified;
+    cue.badge_label = "Verified";
+  } else {
+    cue.state = TrustVerificationState::kUnverified;
+    cue.badge_label = "Unverified";
+  }
+
+  std::vector<std::string> provenance_parts;
+  if (!board.author.empty()) {
+    provenance_parts.push_back("@" + board.author);
+  }
+  if (!board.board_sha256.empty()) {
+    provenance_parts.push_back(
+        "SHA " + board.board_sha256.substr(
+                     0, std::min<size_t>(10, board.board_sha256.size())));
+  }
+  if (hashed_media > 0) {
+    provenance_parts.push_back(absl::StrFormat(
+        "%d/%zu hashed media", hashed_media, board.media.size()));
+  } else if (!has_explicit_check) {
+    provenance_parts.push_back("no automated checks attached");
+  }
+  cue.provenance_summary = absl::StrJoin(provenance_parts, " · ");
+
+  std::vector<std::string> diff_parts;
+  if (!board.subject_id.empty()) {
+    diff_parts.push_back(
+        board.subject_kind.empty()
+            ? board.subject_id
+            : absl::StrFormat("%s %s", board.subject_kind, board.subject_id));
+  }
+  if (!diff_detail.empty()) {
+    diff_parts.push_back(diff_detail);
+  }
+  if (!board.media.empty()) {
+    diff_parts.push_back(absl::StrFormat("%zu media", board.media.size()));
+  }
+  if (!board.questions.empty()) {
+    diff_parts.push_back(absl::StrFormat(
+        "%zu %s", board.questions.size(),
+        board.questions.size() == 1 ? "question" : "questions"));
+  }
+  cue.diff_summary = absl::StrJoin(diff_parts, " · ");
+  return cue;
+}
+
+TrustCalibrationCue EvaluateReviewCardTrust(const AgentReviewCard& card) {
+  TrustCalibrationCue cue;
+  if (card.verified.has_value()) {
+    if (*card.verified) {
+      cue.state = TrustVerificationState::kVerified;
+      cue.badge_label = "Verified";
+    } else {
+      cue.state = TrustVerificationState::kWarning;
+      cue.badge_label = "Check Failed";
+    }
+  } else if (!card.verification_checks.empty()) {
+    cue.state = TrustVerificationState::kVerified;
+    cue.badge_label = "Verified";
+  } else {
+    cue.state = TrustVerificationState::kUnverified;
+    cue.badge_label = "Unverified";
+  }
+
+  std::vector<std::string> provenance_parts;
+  if (!card.agent.empty()) {
+    provenance_parts.push_back("@" + card.agent);
+  }
+  if (!card.provenance.empty()) {
+    provenance_parts.push_back(card.provenance);
+  }
+  if (!card.verification_checks.empty()) {
+    provenance_parts.push_back(absl::StrFormat(
+        "%zu %s (%s)", card.verification_checks.size(),
+        card.verification_checks.size() == 1 ? "check" : "checks",
+        absl::StrJoin(card.verification_checks, ", ")));
+  } else if (cue.state == TrustVerificationState::kUnverified) {
+    provenance_parts.push_back("no automated checks attached");
+  }
+  cue.provenance_summary = absl::StrJoin(provenance_parts, " · ");
+
+  if (!card.diff_summary.empty()) {
+    cue.diff_summary = card.diff_summary;
+  } else {
+    std::vector<std::string> diff_parts;
+    if (card.room_id.has_value()) {
+      diff_parts.push_back(absl::StrFormat("room $%03X", *card.room_id));
+    }
+    if (card.map_id.has_value()) {
+      diff_parts.push_back(absl::StrFormat("map $%02X", *card.map_id));
+    }
+    if (card.sheet_id.has_value()) {
+      diff_parts.push_back(absl::StrFormat("sheet $%02X", *card.sheet_id));
+    }
+    if (card.sprite_id.has_value()) {
+      diff_parts.push_back(absl::StrFormat("sprite $%02X", *card.sprite_id));
+    }
+    if (!card.proposal_path.empty()) {
+      diff_parts.push_back("proposal packet");
+    }
+    if (!card.screenshot_paths.empty()) {
+      diff_parts.push_back(absl::StrFormat(
+          "%zu %s", card.screenshot_paths.size(),
+          card.screenshot_paths.size() == 1 ? "screenshot" : "screenshots"));
+    }
+    cue.diff_summary = absl::StrJoin(diff_parts, " · ");
+  }
+  return cue;
 }
 
 }  // namespace yaze::editor

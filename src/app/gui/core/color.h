@@ -149,10 +149,21 @@ inline float LinearizeSrgbChannel(float channel) {
                              : std::pow((channel + 0.055f) / 1.055f, 2.4f);
 }
 
+inline float DelinearizeSrgbChannel(float channel) {
+  channel = std::clamp(channel, 0.0f, 1.0f);
+  return channel <= 0.0031308f
+             ? 12.92f * channel
+             : 1.055f * std::pow(channel, 1.0f / 2.4f) - 0.055f;
+}
+
 inline float RelativeLuminance(const ImVec4& color) {
   return 0.2126f * LinearizeSrgbChannel(color.x) +
          0.7152f * LinearizeSrgbChannel(color.y) +
          0.0722f * LinearizeSrgbChannel(color.z);
+}
+
+inline float RelativeLuminance(const Color& color) {
+  return RelativeLuminance(ConvertColorToImVec4(color));
 }
 
 inline float ContrastRatio(const ImVec4& a, const ImVec4& b) {
@@ -160,6 +171,31 @@ inline float ContrastRatio(const ImVec4& a, const ImVec4& b) {
   const float darker = std::min(RelativeLuminance(a), RelativeLuminance(b));
   return (lighter + 0.05f) / (darker + 0.05f);
 }
+
+inline float ContrastRatio(const Color& a, const Color& b) {
+  return ContrastRatio(ConvertColorToImVec4(a), ConvertColorToImVec4(b));
+}
+
+// Perceptually uniform OKLab color coordinates (Bjorn Ottosson's OKLab).
+struct Oklab {
+  float l = 0.0f;  // Perceptual lightness in [0, 1]
+  float a = 0.0f;  // Green-red opponent axis
+  float b = 0.0f;  // Blue-yellow opponent axis
+};
+
+Oklab RgbToOklab(const Color& color);
+Oklab RgbToOklab(const ImVec4& color);
+Color OklabToRgb(const Oklab& lab, float alpha = 1.0f);
+ImVec4 OklabToImVec4(const Oklab& lab, float alpha = 1.0f);
+
+// Shift perceptual lightness by `delta_l` in OKLab while soft-clipping chroma
+// to stay inside the sRGB gamut and preserve hue.
+Color AdjustPerceptualLightness(const Color& color, float delta_l);
+ImVec4 AdjustPerceptualLightness(const ImVec4& color, float delta_l);
+
+// Perceptually uniform interpolation in OKLab space.
+Color MixOklab(const Color& a, const Color& b, float t);
+ImVec4 MixOklab(const ImVec4& a, const ImVec4& b, float t);
 
 // Blends a translucent control fill over the surface it is drawn on.
 inline ImVec4 CompositeColor(const ImVec4& foreground,

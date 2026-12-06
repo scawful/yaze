@@ -1079,5 +1079,98 @@ TEST(ViewPreferencesIntegrationTest,
   }
 }
 
+TEST(SessionRestoreIntegrationTest,
+     RestoresRightDrawerTabPanelScrollAndFilters) {
+  FeatureFlagsGuard flags_guard;
+  ScopedImGuiContext imgui;
+  ScopedDir dir(yaze::test::UniqueTempPath("session_restore_continuity"));
+  const fs::path rom_path =
+      WriteFullTestRom(dir.path, "test_full.sfc", "CONTINUITY ROM");
+  const fs::path restore_path = dir.path / "session_restore.json";
+
+  {
+    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto manager = std::make_unique<EditorManager>();
+    yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    ASSERT_OK(manager->OpenRomOrProject(
+        rom_path.string(), EditorManager::LoadOptionsPrompt::kNoPrompt));
+    ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+    manager->SwitchToEditor(EditorType::kOverworld, /*force_visible=*/true,
+                            /*from_dialog=*/true);
+
+    auto* overworld =
+        manager->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+            EditorType::kOverworld);
+    ASSERT_NE(overworld, nullptr);
+    overworld->SetTile16UsageFilter(Tile16UsageFilter::kUnused);
+    ASSERT_NE(manager->right_drawer_manager(), nullptr);
+    manager->right_drawer_manager()->OpenDrawer(
+        RightDrawerManager::DrawerType::kSettings);
+
+    PumpFrames(*manager, 2);
+
+    SessionRestoreState captured = manager->CaptureSessionRestoreState();
+    EXPECT_EQ(captured.active_right_drawer_tab, "settings");
+    ASSERT_TRUE(captured.panel_filters.contains("overworld.tile16_usage"));
+    EXPECT_EQ(captured.panel_filters.at("overworld.tile16_usage"), "unused");
+
+    // Seed an additional panel scroll offset and custom filter to verify
+    // deferred scroll restoration and unconsumed filter preservation.
+    captured.panel_scroll_y["custom.scroll_panel"] = 128.0f;
+    captured.panel_filters["custom.panel"] = "boss_key";
+    ASSERT_OK(captured.Save(restore_path));
+  }
+
+  {
+    auto renderer = std::make_unique<gfx::NullRenderer>();
+    auto manager = std::make_unique<EditorManager>();
+    manager->SetSessionRestorePathForTesting(restore_path);
+    manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+    yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+
+    EXPECT_FALSE(SessionRestoreState::Exists(restore_path));
+    ASSERT_NE(manager->right_drawer_manager(), nullptr);
+    EXPECT_EQ(manager->right_drawer_manager()->GetActiveDrawer(),
+              RightDrawerManager::DrawerType::kSettings);
+
+    ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+    auto* overworld =
+        manager->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+            EditorType::kOverworld);
+    ASSERT_NE(overworld, nullptr);
+
+    // Pump three frames with the target panel window visible: Frame 0 creates
+    // the window, Frame 1 computes ScrollMax.y and applies the deferred
+    // ScrollTarget.y, and Frame 2 commits it into window->Scroll.y.
+    for (int frame = 0; frame < 3; ++frame) {
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(40.0f, 40.0f), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(240.0f, 200.0f), ImGuiCond_Always);
+      if (ImGui::Begin("custom.scroll_panel", nullptr,
+                       ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::Dummy(ImVec2(180.0f, 1000.0f));
+      }
+      ImGui::End();
+      manager->Update().IgnoreError();
+      ImGui::Render();
+    }
+
+    EXPECT_EQ(overworld->tile16_usage_filter(), Tile16UsageFilter::kUnused);
+    ImGuiWindow* scroll_win = ImGui::FindWindowByName("custom.scroll_panel");
+    ASSERT_NE(scroll_win, nullptr);
+    EXPECT_FLOAT_EQ(scroll_win->Scroll.y, 128.0f);
+
+    // Unconsumed panel filters for panels not yet wired must survive recapture.
+    const SessionRestoreState recaptured =
+        manager->CaptureSessionRestoreState();
+    EXPECT_EQ(recaptured.active_right_drawer_tab, "settings");
+    ASSERT_TRUE(recaptured.panel_filters.contains("overworld.tile16_usage"));
+    EXPECT_EQ(recaptured.panel_filters.at("overworld.tile16_usage"), "unused");
+    ASSERT_TRUE(recaptured.panel_filters.contains("custom.panel"));
+    EXPECT_EQ(recaptured.panel_filters.at("custom.panel"), "boss_key");
+  }
+}
+
 }  // namespace
 }  // namespace yaze::editor

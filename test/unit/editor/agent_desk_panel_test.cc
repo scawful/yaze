@@ -553,6 +553,198 @@ TEST(AgentDeskPanelTest, OpenLiveProposalsForwardsPacketPathToReviewAction) {
   EXPECT_EQ(*captured.map_id, 0x12);
 }
 
+TEST(AgentDeskPanelTest, AutonomyModeHelpersAndControllerSync) {
+  EXPECT_EQ(
+      std::string(AgentAutonomyModeLabel(AgentAutonomyMode::kSuggestOnly)),
+      "Suggest Only");
+  EXPECT_EQ(
+      std::string(AgentAutonomyModeLabel(AgentAutonomyMode::kStageProposal)),
+      "Stage Proposal");
+  EXPECT_EQ(std::string(AgentAutonomyModeLabel(AgentAutonomyMode::kAutoVerify)),
+            "Auto-Verify");
+
+  for (const AgentAutonomyMode mode :
+       {AgentAutonomyMode::kSuggestOnly, AgentAutonomyMode::kStageProposal,
+        AgentAutonomyMode::kAutoVerify}) {
+    EXPECT_EQ(ParseAgentAutonomyMode(AgentAutonomyModeKey(mode)), mode);
+    EXPECT_EQ(ParseAgentAutonomyMode(AgentAutonomyModeLabel(mode)), mode);
+    EXPECT_NE(AgentAutonomyModeIcon(mode)[0], '\0');
+    EXPECT_NE(AgentAutonomyModeDescription(mode)[0], '\0');
+    EXPECT_NE(AgentAutonomyModePromptDirective(mode)[0], '\0');
+  }
+  EXPECT_EQ(ParseAgentAutonomyMode("  AUTO-VERIFY "),
+            AgentAutonomyMode::kAutoVerify);
+  EXPECT_FALSE(ParseAgentAutonomyMode("yolo_overwrite").has_value());
+
+  WorkspaceWindowManager wm;
+  wm.RegisterSession(0);
+  wm.SetActiveSession(0);
+  RightDrawerManager drawer;
+  AgentUiController controller;
+  controller.Initialize(nullptr, nullptr, &drawer, &wm, nullptr);
+
+  EXPECT_EQ(controller.autonomy_mode(), AgentAutonomyMode::kSuggestOnly);
+  EXPECT_EQ(controller.runner_view()->autonomy_mode(),
+            AgentAutonomyMode::kSuggestOnly);
+  EXPECT_EQ(controller.desk_view()->autonomy_mode(),
+            AgentAutonomyMode::kSuggestOnly);
+  EXPECT_NE(
+      controller.runner_view()->BuildSystemInstruction().find("SUGGEST_ONLY"),
+      std::string::npos);
+
+  controller.SetAutonomyMode(AgentAutonomyMode::kStageProposal);
+  EXPECT_EQ(controller.runner_view()->autonomy_mode(),
+            AgentAutonomyMode::kStageProposal);
+  EXPECT_EQ(controller.desk_view()->autonomy_mode(),
+            AgentAutonomyMode::kStageProposal);
+  EXPECT_NE(
+      controller.runner_view()->BuildSystemInstruction().find("STAGE_PROPOSAL"),
+      std::string::npos);
+
+  // Runner UI change propagates back to controller and desk view.
+  controller.runner_view()->SetAutonomyMode(AgentAutonomyMode::kAutoVerify);
+  EXPECT_EQ(controller.autonomy_mode(), AgentAutonomyMode::kAutoVerify);
+  EXPECT_EQ(controller.desk_view()->autonomy_mode(),
+            AgentAutonomyMode::kAutoVerify);
+  EXPECT_NE(
+      controller.runner_view()->BuildSystemInstruction().find("AUTO_VERIFY"),
+      std::string::npos);
+}
+
+TEST(AgentDeskPanelTest, ClearHistoryRequiresConfirmationBeforeDiscarding) {
+  AgentRunnerView runner;
+  EXPECT_FALSE(runner.HasClearableHistory());
+  runner.RequestClearHistory();
+  EXPECT_FALSE(runner.has_pending_clear_history());
+
+  AgentRunnerTurn turn1;
+  turn1.prompt = "Check dungeon door";
+  turn1.autonomy_mode = AgentAutonomyMode::kSuggestOnly;
+  cli::AgentResponse resp1;
+  resp1.text_response = "Door alignment looks valid.";
+  turn1.response = resp1;
+  runner.AppendHistoryTurnForTest(std::move(turn1));
+
+  AgentRunnerTurn turn2;
+  turn2.prompt = "Verify palette";
+  turn2.autonomy_mode = AgentAutonomyMode::kAutoVerify;
+  turn2.error = "Backend offline";
+  runner.AppendHistoryTurnForTest(std::move(turn2));
+
+  ASSERT_EQ(runner.history().size(), 2u);
+  EXPECT_TRUE(runner.HasClearableHistory());
+
+  // Requesting clear must not discard history before confirmation.
+  runner.RequestClearHistory();
+  EXPECT_TRUE(runner.has_pending_clear_history());
+  EXPECT_EQ(runner.history().size(), 2u);
+
+  // Cancelling preserves all turns and prevents accidental confirm.
+  runner.CancelClearHistory();
+  EXPECT_FALSE(runner.has_pending_clear_history());
+  EXPECT_FALSE(runner.ConfirmClearHistory());
+  EXPECT_EQ(runner.history().size(), 2u);
+
+  // Confirming clears history, last response, and last error.
+  runner.RequestClearHistory();
+  ASSERT_TRUE(runner.ConfirmClearHistory());
+  EXPECT_FALSE(runner.has_pending_clear_history());
+  EXPECT_TRUE(runner.history().empty());
+  EXPECT_FALSE(runner.last_response().has_value());
+  EXPECT_TRUE(runner.last_error().empty());
+  EXPECT_FALSE(runner.HasClearableHistory());
+}
+
+TEST(AgentDeskPanelTest, ScrollAnchorPinsAtBottomAndNeverYanksWhenReadingUp) {
+  ScrollAnchorState anchor;
+  // Initial item while pinned at bottom auto-scrolls.
+  EXPECT_TRUE(anchor.Update(/*scroll_y=*/0.0f, /*scroll_max_y=*/0.0f,
+                            /*item_count=*/1));
+  EXPECT_TRUE(anchor.pinned_to_bottom);
+  EXPECT_FALSE(anchor.has_unread_below);
+
+  // Same item count at bottom: stays pinned, no redundant scroll jump.
+  EXPECT_FALSE(anchor.Update(/*scroll_y=*/100.0f, /*scroll_max_y=*/100.0f,
+                             /*item_count=*/1));
+  EXPECT_TRUE(anchor.pinned_to_bottom);
+
+  // New turn arrives while pinned near bottom (within threshold): auto-scrolls.
+  EXPECT_TRUE(anchor.Update(/*scroll_y=*/88.0f, /*scroll_max_y=*/100.0f,
+                            /*item_count=*/2));
+  EXPECT_TRUE(anchor.pinned_to_bottom);
+  EXPECT_FALSE(anchor.has_unread_below);
+
+  // User scrolls up to read earlier messages: unpins without jumping.
+  EXPECT_FALSE(anchor.Update(/*scroll_y=*/20.0f, /*scroll_max_y=*/200.0f,
+                             /*item_count=*/2));
+  EXPECT_FALSE(anchor.pinned_to_bottom);
+  EXPECT_FALSE(anchor.has_unread_below);
+
+  // New output arrives while scrolled up: NEVER yanks scroll; flags unread.
+  EXPECT_FALSE(anchor.Update(/*scroll_y=*/20.0f, /*scroll_max_y=*/280.0f,
+                             /*item_count=*/3));
+  EXPECT_FALSE(anchor.pinned_to_bottom);
+  EXPECT_TRUE(anchor.has_unread_below);
+
+  // Explicit "Jump to latest" re-pins and triggers scroll to bottom.
+  anchor.RequestJumpToBottom();
+  EXPECT_TRUE(anchor.Update(/*scroll_y=*/20.0f, /*scroll_max_y=*/280.0f,
+                            /*item_count=*/3));
+  EXPECT_TRUE(anchor.pinned_to_bottom);
+  EXPECT_FALSE(anchor.has_unread_below);
+
+  // Clearing history resets anchor cleanly.
+  EXPECT_FALSE(anchor.Update(/*scroll_y=*/0.0f, /*scroll_max_y=*/0.0f,
+                             /*item_count=*/0));
+  EXPECT_TRUE(anchor.pinned_to_bottom);
+  EXPECT_FALSE(anchor.has_unread_below);
+}
+
+TEST(AgentDeskPanelTest, EvaluateProposalTrustCalibratesAllProposalStates) {
+  core::UnifiedProposalEntry landing;
+  landing.kind = core::UnifiedProposalKind::kLandingRequest;
+  landing.id = "land-1";
+  landing.author = "agent-a";
+  landing.target = "map:0x2B";
+  landing.packet_path = "proposals/land-1.json";
+
+  const auto verified_landing = EvaluateProposalTrust(
+      landing, nullptr, LandingHashCheck::kMatch, std::nullopt, 3);
+  EXPECT_EQ(verified_landing.state, TrustVerificationState::kVerified);
+  EXPECT_EQ(verified_landing.badge_label, "Hash Verified");
+  EXPECT_NE(verified_landing.provenance_summary.find("@agent-a"),
+            std::string::npos);
+  EXPECT_NE(verified_landing.diff_summary.find("3 changes"), std::string::npos);
+
+  const auto mismatch_landing =
+      EvaluateProposalTrust(landing, nullptr, LandingHashCheck::kMismatch);
+  EXPECT_EQ(mismatch_landing.state, TrustVerificationState::kWarning);
+  EXPECT_EQ(mismatch_landing.badge_label, "Hash Mismatch");
+
+  const auto no_rom_landing =
+      EvaluateProposalTrust(landing, nullptr, LandingHashCheck::kNoRomLoaded);
+  EXPECT_EQ(no_rom_landing.state, TrustVerificationState::kUnverified);
+
+  core::UnifiedProposalEntry plan_entry;
+  plan_entry.kind = core::UnifiedProposalKind::kPlanAgentUpdate;
+  plan_entry.id = "plan-1";
+  plan_entry.author = "agent-b";
+  EXPECT_EQ(
+      EvaluateProposalTrust(plan_entry, nullptr, std::nullopt, true).state,
+      TrustVerificationState::kVerified);
+  EXPECT_EQ(
+      EvaluateProposalTrust(plan_entry, nullptr, std::nullopt, false).state,
+      TrustVerificationState::kWarning);
+  EXPECT_EQ(EvaluateProposalTrust(plan_entry).state,
+            TrustVerificationState::kUnverified);
+
+  core::UnifiedProposalEntry board_entry;
+  board_entry.kind = core::UnifiedProposalKind::kReviewBoard;
+  board_entry.status = "superseded";
+  EXPECT_EQ(EvaluateProposalTrust(board_entry).state,
+            TrustVerificationState::kWarning);
+}
+
 #else
 
 TEST(AgentDeskPanelTest, ControllerIsSafeNoOpWhenAgentUiDisabled) {

@@ -101,6 +101,77 @@ inline float NextOverworldZoomStop(float scale, int steps,
   return std::clamp(result, clamped_min, clamped_max);
 }
 
+/// Snap @p scale to the nearest pixel-art stop in kOverworldZoomStops when it
+/// falls within @p snap_tolerance of that stop, while clamping to
+/// [@p min_zoom, @p max_zoom]. Scales farther away from any stop are preserved.
+inline float SnapOverworldZoomStop(float scale, float snap_tolerance = 0.03f,
+                                   float min_zoom = kOverworldMinZoom,
+                                   float max_zoom = kOverworldMaxZoom) {
+  if (!std::isfinite(scale) || !(scale > 0.0f)) {
+    return std::clamp(1.0f, std::max(min_zoom, 0.01f),
+                      std::max(std::max(min_zoom, 0.01f), max_zoom));
+  }
+  const float clamped_min = std::max(min_zoom, 0.01f);
+  const float clamped_max = std::max(clamped_min, max_zoom);
+  const float clamped = std::clamp(scale, clamped_min, clamped_max);
+  if (!(snap_tolerance > 0.0f)) {
+    return clamped;
+  }
+  constexpr float kEps = 1e-4f;
+  float best = clamped;
+  float best_dist = snap_tolerance + kEps;
+  for (float stop : kOverworldZoomStops) {
+    if (stop < clamped_min - kEps || stop > clamped_max + kEps) {
+      continue;
+    }
+    const float dist = std::fabs(clamped - stop);
+    if (dist < best_dist) {
+      best_dist = dist;
+      best = stop;
+    }
+  }
+  return std::clamp(best, clamped_min, clamped_max);
+}
+
+/// Input snapshot for Overworld wheel gesture disambiguation.
+struct OverworldWheelNavInput {
+  bool canvas_window_hovered = false;
+  bool pan_active = false;
+  bool want_text_input = false;
+  bool any_popup_open = false;
+  bool other_item_active = false;
+  bool zoom_modifier = false;
+  float wheel_x = 0.0f;
+  float wheel_y = 0.0f;
+};
+
+enum class OverworldWheelAction {
+  kIgnore,
+  kZoom,
+  kPan,
+};
+
+/// Pure gesture disambiguation for Overworld viewport wheel events.
+/// Never steals wheel input from text fields, open popups, or other active
+/// widgets, and cleanly separates Cmd/Ctrl+wheel zoom from plain wheel pan.
+inline OverworldWheelAction ResolveOverworldWheelAction(
+    const OverworldWheelNavInput& input) {
+  if (!input.canvas_window_hovered || input.pan_active ||
+      input.want_text_input || input.any_popup_open ||
+      input.other_item_active) {
+    return OverworldWheelAction::kIgnore;
+  }
+  if (input.zoom_modifier) {
+    return (std::isfinite(input.wheel_y) && std::fabs(input.wheel_y) > 0.0f)
+               ? OverworldWheelAction::kZoom
+               : OverworldWheelAction::kIgnore;
+  }
+  const bool has_pan =
+      (std::isfinite(input.wheel_x) && std::fabs(input.wheel_x) > 0.0f) ||
+      (std::isfinite(input.wheel_y) && std::fabs(input.wheel_y) > 0.0f);
+  return has_pan ? OverworldWheelAction::kPan : OverworldWheelAction::kIgnore;
+}
+
 /// Scale after @p steps multiplications by @p factor. Negative steps divide,
 /// so zoom-out is the inverse of zoom-in at the same factor.
 inline float ZoomScaleAfterSteps(float scale, int steps, float factor) {

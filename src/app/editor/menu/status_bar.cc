@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "absl/strings/str_format.h"
@@ -10,6 +11,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
@@ -93,6 +95,26 @@ void ApplySegmentInteraction(const StatusBarSegmentOptions& opts) {
   if (interactive && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
     opts.on_click();
   }
+}
+
+bool IsTabularStatusValue(const std::string& value) {
+  for (unsigned char ch : value) {
+    if (std::isdigit(ch) != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+float MeasureZoomSegmentWidth() {
+  const float icon_w = ImGui::CalcTextSize(ICON_MD_ZOOM_IN).x;
+  const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+  float pct_w = 0.0f;
+  {
+    gui::ScopedTabularFont tabular;
+    pct_w = ImGui::CalcTextSize("1000%").x;
+  }
+  return icon_w + gap + pct_w;
 }
 
 }  // namespace
@@ -825,8 +847,14 @@ void StatusBar::Draw() {
       const ImVec4 proposals_color = proposal_inbox_count_ > 0
                                          ? gui::GetPrimaryVec4()
                                          : gui::GetTextSecondaryVec4();
-      gui::ColoredTextF(proposals_color, "%s Proposals (%d)", ICON_MD_INBOX,
-                        proposal_inbox_count_);
+      ImGui::BeginGroup();
+      gui::ColoredTextF(proposals_color, "%s Proposals", ICON_MD_INBOX);
+      ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+      {
+        gui::ScopedTabularFont tabular;
+        gui::ColoredTextF(proposals_color, "(%d)", proposal_inbox_count_);
+      }
+      ImGui::EndGroup();
       ApplySegmentInteraction(proposal_inbox_action_);
     }
 
@@ -907,7 +935,7 @@ void StatusBar::Draw() {
                       button_pad_x * 2.0f);
     }
     if (has_zoom_) {
-      add_right_width(ImGui::CalcTextSize(ICON_MD_ZOOM_IN " 1000%").x);
+      add_right_width(MeasureZoomSegmentWidth());
     }
     if (has_mode_) {
       add_right_width(ImGui::CalcTextSize(editor_mode_.c_str()).x);
@@ -1267,17 +1295,23 @@ void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
 
   ImGui::TextUnformatted(tr("This build"));
   ImGui::SameLine();
-  gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s",
-                    identity.VersionWithSha().c_str());
+  {
+    gui::ScopedTabularFont tabular;
+    gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s",
+                      identity.VersionWithSha().c_str());
+  }
   ImGui::Separator();
 
   if (gui::BeginThemedTabBar("##ThisBuildTabs")) {
     if (ImGui::BeginTabItem(tr("Build"))) {
       ImGui::Spacing();
-      ImGui::Text(tr("Version: %s"), identity.version.c_str());
-      ImGui::Text(tr("Commit: %s"), identity.git_sha.c_str());
+      gui::DrawAlignedTabularReadout(nullptr, tr("Version:"),
+                                     identity.version.c_str());
+      gui::DrawAlignedTabularReadout(nullptr, tr("Commit:"),
+                                     identity.git_sha.c_str());
       ImGui::Text(tr("Channel: %s"), identity.channel.c_str());
-      ImGui::Text(tr("Built: %s"), identity.built_at.c_str());
+      gui::DrawAlignedTabularReadout(nullptr, tr("Built:"),
+                                     identity.built_at.c_str());
       if (!identity.branch.empty()) {
         ImGui::Text(tr("Branch: %s"), identity.branch.c_str());
       }
@@ -1423,8 +1457,17 @@ void StatusBar::DrawSessionSegment() {
     gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s %s", ICON_MD_LAYERS,
                       session_display_name_.c_str());
   } else {
-    gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s S%zu/%zu",
-                      ICON_MD_LAYERS, session_id_ + 1, total_sessions_);
+    ImGui::BeginGroup();
+    gui::AlignIconLabelBaseline(ICON_MD_LAYERS, nullptr,
+                                gui::SemanticColor::OnSurfaceVariant,
+                                /*align_to_frame_padding=*/false);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    {
+      gui::ScopedTabularFont tabular;
+      gui::ColoredTextF(gui::GetTextSecondaryVec4(), "S%zu/%zu",
+                        session_id_ + 1, total_sessions_);
+    }
+    ImGui::EndGroup();
   }
 
   if (ImGui::IsItemHovered()) {
@@ -1468,27 +1511,62 @@ void StatusBar::DrawNotificationSegment() {
 }
 
 void StatusBar::DrawCursorSegment() {
-  gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s: %d, %d",
-                    cursor_label_.c_str(), cursor_x_, cursor_y_);
+  const std::string label = cursor_label_ + ":";
+  ImGui::BeginGroup();
+  gui::AlignIconLabelBaseline(nullptr, label.c_str(),
+                              gui::SemanticColor::OnSurfaceVariant,
+                              /*align_to_frame_padding=*/false);
+  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+  {
+    gui::ScopedTabularFont tabular;
+    gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%d, %d", cursor_x_,
+                      cursor_y_);
+  }
+  ImGui::EndGroup();
   ApplySegmentInteraction(cursor_options_);
 }
 
 void StatusBar::DrawSelectionSegment() {
-  gui::StyleColorGuard selection_color(ImGuiCol_Text,
-                                       gui::GetTextSecondaryVec4());
-
   if (selection_width_ > 0 && selection_height_ > 0) {
-    ImGui::Text(tr("%s %d (%dx%d)"), ICON_MD_SELECT_ALL, selection_count_,
-                selection_width_, selection_height_);
+    ImGui::BeginGroup();
+    gui::AlignIconLabelBaseline(ICON_MD_SELECT_ALL, nullptr,
+                                gui::SemanticColor::OnSurfaceVariant,
+                                /*align_to_frame_padding=*/false);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    {
+      gui::ScopedTabularFont tabular;
+      gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%d (%dx%d)",
+                        selection_count_, selection_width_, selection_height_);
+    }
+    ImGui::EndGroup();
   } else if (selection_count_ > 0) {
-    ImGui::Text(tr("%s %d selected"), ICON_MD_SELECT_ALL, selection_count_);
+    ImGui::BeginGroup();
+    gui::AlignIconLabelBaseline(ICON_MD_SELECT_ALL, nullptr,
+                                gui::SemanticColor::OnSurfaceVariant,
+                                /*align_to_frame_padding=*/false);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    {
+      gui::ScopedTabularFont tabular;
+      gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%d", selection_count_);
+    }
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    gui::ColoredText(tr("selected"), gui::GetTextSecondaryVec4());
+    ImGui::EndGroup();
   }
 }
 
 void StatusBar::DrawZoomSegment() {
   int zoom_percent = static_cast<int>(std::lround(zoom_level_ * 100.0f));
-  gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s %d%%", ICON_MD_ZOOM_IN,
-                    zoom_percent);
+  ImGui::BeginGroup();
+  gui::AlignIconLabelBaseline(ICON_MD_ZOOM_IN, nullptr,
+                              gui::SemanticColor::OnSurfaceVariant,
+                              /*align_to_frame_padding=*/false);
+  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+  {
+    gui::ScopedTabularFont tabular;
+    gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%d%%", zoom_percent);
+  }
+  ImGui::EndGroup();
 
   // When no explicit tooltip is configured, fall back to the legacy zoom
   // readout so existing behavior is preserved.
@@ -1509,8 +1587,22 @@ void StatusBar::DrawModeSegment() {
 void StatusBar::DrawCustomSegments() {
   for (const auto& segment : custom_segments_) {
     DrawSeparator();
-    gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s: %s",
-                      segment.key.c_str(), segment.value.c_str());
+    if (IsTabularStatusValue(segment.value)) {
+      const std::string key_label = segment.key + ":";
+      ImGui::BeginGroup();
+      gui::AlignIconLabelBaseline(nullptr, key_label.c_str(),
+                                  gui::SemanticColor::OnSurfaceVariant,
+                                  /*align_to_frame_padding=*/false);
+      ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+      {
+        gui::ScopedTabularFont tabular;
+        gui::ColoredText(segment.value.c_str(), gui::GetTextSecondaryVec4());
+      }
+      ImGui::EndGroup();
+    } else {
+      gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s: %s",
+                        segment.key.c_str(), segment.value.c_str());
+    }
     ApplySegmentInteraction(segment.options);
   }
 }
