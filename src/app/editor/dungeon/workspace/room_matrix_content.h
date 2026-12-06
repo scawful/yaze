@@ -502,33 +502,75 @@ class RoomMatrixContent : public WindowContent {
                           zelda3::HasStagedSplitRoomLoaders(rom);
     ImGui::TextDisabled("%s", editable ? "OOSR v2   $128–$14F"
                                        : "OOSR v2   $128–$14F   Read-only");
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     const float cell =
         ImGui::CalcTextSize("14F").x + 2 * ImGui::GetStyle().FramePadding.x;
+    const float cell_h = ImGui::GetFrameHeight();
+    const ImVec2 cell_size(cell, cell_h);
     const int columns =
         std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x /
                                     (cell + ImGui::GetStyle().ItemSpacing.x)),
                    1, 8);
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
     for (int id = zelda3::kLegacyDungeonRoomCount; id < view->kCount; ++id) {
       if ((id - zelda3::kLegacyDungeonRoomCount) % columns)
         ImGui::SameLine();
       const auto label = absl::StrFormat("%03X", id);
       const auto row = view->Read(id);
-      const bool unstaged = row.ok() && !row->staged;
-      if (unstaged)
-        ImGui::PushStyleVar(
-            ImGuiStyleVar_Alpha,
-            ImGui::GetStyle().Alpha * ImGui::GetStyle().DisabledAlpha);
-      if (ImGui::Selectable(label.c_str(), id == inspected_room_, 0,
-                            ImVec2(cell, ImGui::GetFrameHeight()))) {
+      const bool staged = row.ok() && row->staged;
+      const ImVec2 cell_min = ImGui::GetCursorScreenPos();
+      const ImVec2 cell_max(cell_min.x + cell_size.x, cell_min.y + cell_size.y);
+      const bool clicked = ImGui::InvisibleButton(
+          absl::StrFormat("##split_room_%03X", id).c_str(), cell_size);
+      if (clicked) {
         inspected_room_ = id;
         edit_error_.clear();
       }
-      if (unstaged)
-        ImGui::PopStyleVar();
+      const bool hovered = ImGui::IsItemHovered();
       gui::AutoRegisterLastItem("button",
                                 absl::StrFormat("Inspect room 0x%03X", id));
-      if (ImGui::GetIO().KeyAlt && ImGui::IsItemHovered())
+      if (ImGui::GetIO().KeyAlt && hovered)
         ImGui::SetTooltip("$%03X  %s", id, zelda3::GetRoomLabel(id).c_str());
+
+      ImU32 bg_color =
+          staged ? GetSplitRoomColor(id, rom, *row, theme)
+                 : ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker);
+      if (staged && row->empty_objects) {
+        bg_color = BlendRoomColor(
+            bg_color,
+            ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker), 0.35f);
+      }
+      if (staged && hovered) {
+        ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
+        float h, s, v;
+        ImGui::ColorConvertRGBtoHSV(color.x, color.y, color.z, h, s, v);
+        ImGui::ColorConvertHSVtoRGB(h, s, v + (1.0f - v) * 0.22f, color.x,
+                                    color.y, color.z);
+        bg_color = ImGui::ColorConvertFloat4ToU32(color);
+      }
+      draw_list->AddRectFilled(cell_min, cell_max, bg_color);
+      if (id == inspected_room_) {
+        draw_list->AddRect(
+            ImVec2(cell_min.x + 1.0f, cell_min.y + 1.0f),
+            ImVec2(cell_max.x - 1.0f, cell_max.y - 1.0f),
+            ImGui::ColorConvertFloat4ToU32(theme.dungeon.selection_primary),
+            0.0f, 2.0f);
+      }
+
+      const ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
+      const ImVec2 text_pos(cell_min.x + (cell_size.x - text_size.x) * 0.5f,
+                            cell_min.y + (cell_size.y - text_size.y) * 0.5f);
+      ImU32 ink;
+      if (!staged) {
+        ink = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+      } else {
+        const ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
+        const float luminance =
+            color.x * 0.2126f + color.y * 0.7152f + color.z * 0.0722f;
+        ink = luminance > 0.55f ? ImGui::GetColorU32(IM_COL32_BLACK)
+                                : ImGui::GetColorU32(IM_COL32_WHITE);
+      }
+      draw_list->AddText(text_pos, ink, label.c_str());
     }
     ImGui::Separator();
     const auto info = view->Read(inspected_room_);
@@ -846,6 +888,36 @@ class RoomMatrixContent : public WindowContent {
   // Resolve the palette through the same two-level lookup as Room rendering.
   // Header-only reads avoid materializing/rendering all 296 rooms, and reading
   // GameData each frame keeps unsaved palette edits visible immediately.
+  ImU32 GetSplitRoomColor(int room_id, Rom& rom,
+                          const zelda3::Oosr2RoomInspection::RoomInfo& row,
+                          const gui::Theme& theme) const {
+    if (rooms_ && rooms_->game_data()) {
+      const auto& palettes = rooms_->game_data()->palette_groups.dungeon_main;
+      if (!palettes.empty()) {
+        int palette_id = 0;
+        if (room_id >= 0 && room_id < static_cast<int>(rooms_->size())) {
+          if (const auto* loaded = rooms_->GetIfLoaded(room_id)) {
+            palette_id = loaded->ResolveDungeonPaletteId();
+          } else {
+            zelda3::Room temp_room(room_id, &rom, rooms_->game_data());
+            palette_id = temp_room.ResolveDungeonPaletteIdFor(row.palette);
+          }
+        } else {
+          zelda3::Room temp_room(room_id, &rom, rooms_->game_data());
+          palette_id = temp_room.ResolveDungeonPaletteIdFor(row.palette);
+        }
+        if (palette_id >= 0 && palette_id < static_cast<int>(palettes.size())) {
+          const auto& palette = palettes.palette_ref(palette_id);
+          if (palette.size() > 3) {
+            const auto color = palette[3].rgb();
+            return IM_COL32(color.x, color.y, color.z, 255);
+          }
+        }
+      }
+    }
+    return ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg);
+  }
+
   ImU32 GetRoomColor(int room_id, const gui::Theme& theme) const {
     if (rooms_ && rooms_->rom() && rooms_->rom()->is_loaded() &&
         rooms_->game_data() && room_id >= 0 &&
