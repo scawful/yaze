@@ -61,6 +61,26 @@ struct PaletteGroupMetadata {
 };
 
 /**
+ * @brief Optional read/write bridge for user-editable palette & row labels.
+ */
+struct PaletteLabelBridge {
+  std::function<std::string(const std::string& group, int index)>
+      get_palette_label;
+  std::function<std::string(const std::string& group, int index, int row)>
+      get_subpalette_label;
+  std::function<bool(const std::string& group, int index)>
+      has_custom_palette_label;
+  std::function<bool(const std::string& group, int index, int row)>
+      has_custom_subpalette_label;
+  std::function<absl::Status(const std::string& group, int index,
+                             const std::string& label)>
+      set_palette_label;
+  std::function<absl::Status(const std::string& group, int index, int row,
+                             const std::string& label)>
+      set_subpalette_label;
+};
+
+/**
  * @brief Base class for palette group editing cards
  *
  * Provides common functionality for all palette group editors:
@@ -129,7 +149,22 @@ class PaletteGroupPanel : public WindowContent {
     toast_manager_ = toast_manager;
   }
   void SetProject(const project::YazeProject* project) { project_ = project; }
+  void SetLabelBridge(PaletteLabelBridge bridge) {
+    label_bridge_ = std::move(bridge);
+  }
+  void SetFilterQuery(std::string query) { filter_query_ = std::move(query); }
   bool IsOwnedByRom(const Rom* rom) const { return rom_ == rom; }
+
+  // ========== Label Resolution & Inline Rename ==========
+
+  std::string ResolvePaletteLabel(int palette_index) const;
+  std::string ResolveSubpaletteLabel(int palette_index, int row) const;
+  bool HasCustomPaletteLabel(int palette_index) const;
+  bool HasCustomSubpaletteLabel(int palette_index, int row) const;
+  int GetRowCountForPalette(int palette_index) const;
+  void SetSelectedRowIndex(int row);
+  void BeginRenamePalette(int palette_index = -1);
+  void BeginRenameSubpaletteRow(int palette_index, int row);
 
   // ========== Palette Operations ==========
 
@@ -293,6 +328,19 @@ class PaletteGroupPanel : public WindowContent {
   // Selection state
   int selected_palette_ = 0;  // Currently selected palette index
   int selected_color_ = -1;   // Currently selected color (-1 = none)
+  int focused_row_ = -1;      // Last clicked/focused subpalette row
+
+  // Label bridge + inline rename state
+  PaletteLabelBridge label_bridge_;
+  std::string filter_query_;
+  int editing_palette_index_ = -1;
+  bool focus_palette_rename_ = false;
+  char palette_rename_buf_[256] = {};
+  int editing_row_palette_ = -1;
+  int editing_row_index_ = -1;
+  bool focus_row_rename_ = false;
+  char row_rename_buf_[256] = {};
+  char selector_filter_buf_[128] = {};
 
   // Widget identity keeps an optional comparison window from ending the
   // workspace picker gesture when both render this panel in the same frame.
@@ -308,6 +356,13 @@ class PaletteGroupPanel : public WindowContent {
   // Set by toolbar Discard or the batch popup; DrawContent opens the confirm.
   bool reset_all_requested_ = false;
   static constexpr const char* kResetAllPopupId = "Reset all palettes##confirm";
+
+  absl::Status CommitPaletteLabel(int palette_index, const std::string& label);
+  absl::Status CommitSubpaletteLabel(int palette_index, int row,
+                                     const std::string& label);
+  void CancelInlineRenames();
+  void CopyRowToClipboard(int palette_index, int row) const;
+  absl::Status PasteRowFromClipboard(int palette_index, int row);
 };
 
 // ============================================================================
@@ -539,6 +594,140 @@ class EquipmentPalettePanel : public PaletteGroupPanel {
   // WindowContent Overrides
   std::string GetIcon() const override { return ICON_MD_SHIELD; }
   int GetPriority() const override { return 60; }
+
+ private:
+  static PaletteGroupMetadata InitializeMetadata();
+  static const PaletteGroupMetadata metadata_;
+};
+
+/**
+ * @brief HUD/Interface palette group panel (2 sets x 32 colors = 2 rows x 16)
+ */
+class HudPalettePanel : public PaletteGroupPanel {
+ public:
+  explicit HudPalettePanel(Rom* rom, zelda3::GameData* game_data = nullptr);
+  ~HudPalettePanel() override = default;
+
+ protected:
+  gfx::PaletteGroup* GetPaletteGroup() override;
+  const gfx::PaletteGroup* GetPaletteGroup() const override;
+  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  int GetColorsPerRow() const override { return 16; }
+
+  std::string GetIcon() const override { return ICON_MD_DASHBOARD; }
+  int GetPriority() const override { return 70; }
+
+ private:
+  static PaletteGroupMetadata InitializeMetadata();
+  static const PaletteGroupMetadata metadata_;
+};
+
+/**
+ * @brief Swords palette group panel (4 sets x 3 colors)
+ */
+class SwordsPalettePanel : public PaletteGroupPanel {
+ public:
+  explicit SwordsPalettePanel(Rom* rom, zelda3::GameData* game_data = nullptr);
+  ~SwordsPalettePanel() override = default;
+
+ protected:
+  gfx::PaletteGroup* GetPaletteGroup() override;
+  const gfx::PaletteGroup* GetPaletteGroup() const override;
+  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  int GetColorsPerRow() const override { return 3; }
+
+  std::string GetIcon() const override { return ICON_MD_HARDWARE; }
+  int GetPriority() const override { return 61; }
+
+ private:
+  static PaletteGroupMetadata InitializeMetadata();
+  static const PaletteGroupMetadata metadata_;
+};
+
+/**
+ * @brief Shields palette group panel (3 sets x 4 colors)
+ */
+class ShieldsPalettePanel : public PaletteGroupPanel {
+ public:
+  explicit ShieldsPalettePanel(Rom* rom, zelda3::GameData* game_data = nullptr);
+  ~ShieldsPalettePanel() override = default;
+
+ protected:
+  gfx::PaletteGroup* GetPaletteGroup() override;
+  const gfx::PaletteGroup* GetPaletteGroup() const override;
+  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  int GetColorsPerRow() const override { return 4; }
+
+  std::string GetIcon() const override { return ICON_MD_SECURITY; }
+  int GetPriority() const override { return 62; }
+
+ private:
+  static PaletteGroupMetadata InitializeMetadata();
+  static const PaletteGroupMetadata metadata_;
+};
+
+/**
+ * @brief Hardcoded Grass palette group panel (3 colors: LW, DW, Special)
+ */
+class GrassPalettePanel : public PaletteGroupPanel {
+ public:
+  explicit GrassPalettePanel(Rom* rom, zelda3::GameData* game_data = nullptr);
+  ~GrassPalettePanel() override = default;
+
+ protected:
+  gfx::PaletteGroup* GetPaletteGroup() override;
+  const gfx::PaletteGroup* GetPaletteGroup() const override;
+  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  int GetColorsPerRow() const override { return 3; }
+
+  std::string GetIcon() const override { return ICON_MD_GRASS; }
+  int GetPriority() const override { return 35; }
+
+ private:
+  static PaletteGroupMetadata InitializeMetadata();
+  static const PaletteGroupMetadata metadata_;
+};
+
+/**
+ * @brief 3D Object palette group panel (Triforce, Crystal)
+ */
+class Object3DPalettePanel : public PaletteGroupPanel {
+ public:
+  explicit Object3DPalettePanel(Rom* rom,
+                                zelda3::GameData* game_data = nullptr);
+  ~Object3DPalettePanel() override = default;
+
+ protected:
+  gfx::PaletteGroup* GetPaletteGroup() override;
+  const gfx::PaletteGroup* GetPaletteGroup() const override;
+  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  int GetColorsPerRow() const override { return 8; }
+
+  std::string GetIcon() const override { return ICON_MD_VIEW_IN_AR; }
+  int GetPriority() const override { return 80; }
+
+ private:
+  static PaletteGroupMetadata InitializeMetadata();
+  static const PaletteGroupMetadata metadata_;
+};
+
+/**
+ * @brief Overworld Mini-Map palette group panel (2 sets x 128 colors = 8x16)
+ */
+class OverworldMiniMapPalettePanel : public PaletteGroupPanel {
+ public:
+  explicit OverworldMiniMapPalettePanel(Rom* rom,
+                                        zelda3::GameData* game_data = nullptr);
+  ~OverworldMiniMapPalettePanel() override = default;
+
+ protected:
+  gfx::PaletteGroup* GetPaletteGroup() override;
+  const gfx::PaletteGroup* GetPaletteGroup() const override;
+  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  int GetColorsPerRow() const override { return 16; }
+
+  std::string GetIcon() const override { return ICON_MD_MAP; }
+  int GetPriority() const override { return 36; }
 
  private:
   static PaletteGroupMetadata InitializeMetadata();

@@ -2,12 +2,15 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <functional>
 
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/palette/palette_category.h"
+#include "app/editor/palette/palette_utility.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
@@ -56,12 +59,6 @@ using ImGui::SetClipboardText;
 using ImGui::Text;
 
 using namespace gfx;
-
-constexpr ImGuiTableFlags kPaletteTableFlags =
-    ImGuiTableFlags_Reorderable | ImGuiTableFlags_Resizable |
-    ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_Hideable;
-
-constexpr ImGuiColorEditFlags kPalNoAlpha = ImGuiColorEditFlags_NoAlpha;
 
 constexpr ImGuiColorEditFlags kPalButtonFlags = ImGuiColorEditFlags_NoAlpha |
                                                 ImGuiColorEditFlags_NoPicker |
@@ -305,6 +302,78 @@ void PaletteEditor::Initialize() {
        .disabled_tooltip = "Load a ROM first"});
 
   window_manager->RegisterPanel(
+      {.card_id = "palette.hud",
+       .display_name = "HUD Palettes",
+       .window_title = " HUD Palettes",
+       .icon = ICON_MD_DASHBOARD,
+       .category = "Palette",
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
+       .visibility_flag = &show_hud_panel_,
+       .priority = 70,
+       .enabled_condition = [this]() { return rom_ && rom_->is_loaded(); },
+       .disabled_tooltip = "Load a ROM first"});
+
+  window_manager->RegisterPanel(
+      {.card_id = "palette.swords",
+       .display_name = "Sword Palettes",
+       .window_title = " Sword Palettes",
+       .icon = ICON_MD_HARDWARE,
+       .category = "Palette",
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
+       .visibility_flag = &show_swords_panel_,
+       .priority = 61,
+       .enabled_condition = [this]() { return rom_ && rom_->is_loaded(); },
+       .disabled_tooltip = "Load a ROM first"});
+
+  window_manager->RegisterPanel(
+      {.card_id = "palette.shields",
+       .display_name = "Shield Palettes",
+       .window_title = " Shield Palettes",
+       .icon = ICON_MD_SECURITY,
+       .category = "Palette",
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
+       .visibility_flag = &show_shields_panel_,
+       .priority = 62,
+       .enabled_condition = [this]() { return rom_ && rom_->is_loaded(); },
+       .disabled_tooltip = "Load a ROM first"});
+
+  window_manager->RegisterPanel(
+      {.card_id = "palette.grass",
+       .display_name = "Grass Palettes",
+       .window_title = " Grass Palettes",
+       .icon = ICON_MD_GRASS,
+       .category = "Palette",
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
+       .visibility_flag = &show_grass_panel_,
+       .priority = 35,
+       .enabled_condition = [this]() { return rom_ && rom_->is_loaded(); },
+       .disabled_tooltip = "Load a ROM first"});
+
+  window_manager->RegisterPanel(
+      {.card_id = "palette.3d_object",
+       .display_name = "3D Object Palettes",
+       .window_title = " 3D Object Palettes",
+       .icon = ICON_MD_VIEW_IN_AR,
+       .category = "Palette",
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
+       .visibility_flag = &show_3d_object_panel_,
+       .priority = 80,
+       .enabled_condition = [this]() { return rom_ && rom_->is_loaded(); },
+       .disabled_tooltip = "Load a ROM first"});
+
+  window_manager->RegisterPanel(
+      {.card_id = "palette.ow_mini_map",
+       .display_name = "Overworld Mini Map",
+       .window_title = " Overworld Mini Map",
+       .icon = ICON_MD_MAP,
+       .category = "Palette",
+       .presentation = WindowPresentationPolicy::OptionalPopOut(),
+       .visibility_flag = &show_ow_mini_map_panel_,
+       .priority = 36,
+       .enabled_condition = [this]() { return rom_ && rom_->is_loaded(); },
+       .disabled_tooltip = "Load a ROM first"});
+
+  window_manager->RegisterPanel(
       {.card_id = "palette.quick_access",
        .display_name = "Quick Access",
        .window_title = " Color Harmony",
@@ -450,6 +519,12 @@ void PaletteEditor::RefreshPanelReferences() {
     sprite_aux2_panel_ = nullptr;
     sprite_aux3_panel_ = nullptr;
     equipment_panel_ = nullptr;
+    hud_panel_ = nullptr;
+    swords_panel_ = nullptr;
+    shields_panel_ = nullptr;
+    grass_panel_ = nullptr;
+    object_3d_panel_ = nullptr;
+    ow_mini_map_panel_ = nullptr;
     return;
   }
 
@@ -472,18 +547,55 @@ void PaletteEditor::RefreshPanelReferences() {
       window_manager, session_id, "palette.sprites_aux3", rom_);
   equipment_panel_ = ResolveSessionPalettePanel<EquipmentPalettePanel>(
       window_manager, session_id, "palette.armors", rom_);
+  hud_panel_ = ResolveSessionPalettePanel<HudPalettePanel>(
+      window_manager, session_id, "palette.hud", rom_);
+  swords_panel_ = ResolveSessionPalettePanel<SwordsPalettePanel>(
+      window_manager, session_id, "palette.swords", rom_);
+  shields_panel_ = ResolveSessionPalettePanel<ShieldsPalettePanel>(
+      window_manager, session_id, "palette.shields", rom_);
+  grass_panel_ = ResolveSessionPalettePanel<GrassPalettePanel>(
+      window_manager, session_id, "palette.grass", rom_);
+  object_3d_panel_ = ResolveSessionPalettePanel<Object3DPalettePanel>(
+      window_manager, session_id, "palette.3d_object", rom_);
+  ow_mini_map_panel_ = ResolveSessionPalettePanel<OverworldMiniMapPalettePanel>(
+      window_manager, session_id, "palette.ow_mini_map", rom_);
 }
 
 void PaletteEditor::ApplyPanelDependencies() {
   // WorkspaceWindowManager owns these panels and may have already destroyed
   // them while the session-close event is still rebinding editor dependencies.
   RefreshPanelReferences();
-  const auto apply = [this](PaletteGroupPanel* panel) {
+  PaletteLabelBridge bridge;
+  bridge.get_palette_label = [this](const std::string& group, int index) {
+    return GetPaletteLabel(group, index);
+  };
+  bridge.get_subpalette_label = [this](const std::string& group, int index,
+                                       int row) {
+    return GetSubpaletteLabel(group, index, row);
+  };
+  bridge.has_custom_palette_label = [this](const std::string& group,
+                                           int index) {
+    return HasCustomPaletteLabel(group, index);
+  };
+  bridge.has_custom_subpalette_label = [this](const std::string& group,
+                                              int index, int row) {
+    return HasCustomSubpaletteLabel(group, index, row);
+  };
+  bridge.set_palette_label = [this](const std::string& group, int index,
+                                    const std::string& label) {
+    return SetPaletteLabel(group, index, label);
+  };
+  bridge.set_subpalette_label = [this](const std::string& group, int index,
+                                       int row, const std::string& label) {
+    return SetSubpaletteLabel(group, index, row, label);
+  };
+  const auto apply = [this, &bridge](PaletteGroupPanel* panel) {
     if (panel == nullptr) {
       return;
     }
     panel->SetToastManager(dependencies_.toast_manager);
     panel->SetProject(dependencies_.project);
+    panel->SetLabelBridge(bridge);
   };
   apply(ow_main_panel_);
   apply(ow_aux_panel_);
@@ -494,6 +606,12 @@ void PaletteEditor::ApplyPanelDependencies() {
   apply(sprite_aux2_panel_);
   apply(sprite_aux3_panel_);
   apply(equipment_panel_);
+  apply(hud_panel_);
+  apply(swords_panel_);
+  apply(shields_panel_);
+  apply(grass_panel_);
+  apply(object_3d_panel_);
+  apply(ow_mini_map_panel_);
 }
 
 absl::Status PaletteEditor::Load() {
@@ -578,6 +696,37 @@ absl::Status PaletteEditor::Load() {
     equipment_panel_ = equipment.get();
     window_manager->RegisterWindowContent(std::move(equipment));
 
+    // HUD
+    auto hud = std::make_unique<HudPalettePanel>(rom_, game_data());
+    hud_panel_ = hud.get();
+    window_manager->RegisterWindowContent(std::move(hud));
+
+    // Swords
+    auto swords = std::make_unique<SwordsPalettePanel>(rom_, game_data());
+    swords_panel_ = swords.get();
+    window_manager->RegisterWindowContent(std::move(swords));
+
+    // Shields
+    auto shields = std::make_unique<ShieldsPalettePanel>(rom_, game_data());
+    shields_panel_ = shields.get();
+    window_manager->RegisterWindowContent(std::move(shields));
+
+    // Grass
+    auto grass = std::make_unique<GrassPalettePanel>(rom_, game_data());
+    grass_panel_ = grass.get();
+    window_manager->RegisterWindowContent(std::move(grass));
+
+    // 3D Objects
+    auto object_3d = std::make_unique<Object3DPalettePanel>(rom_, game_data());
+    object_3d_panel_ = object_3d.get();
+    window_manager->RegisterWindowContent(std::move(object_3d));
+
+    // Overworld Mini Map
+    auto ow_mini_map =
+        std::make_unique<OverworldMiniMapPalettePanel>(rom_, game_data());
+    ow_mini_map_panel_ = ow_mini_map.get();
+    window_manager->RegisterWindowContent(std::move(ow_mini_map));
+
     ApplyPanelDependencies();
 
     // Register utility panels with callbacks
@@ -638,6 +787,10 @@ absl::Status PaletteEditor::Save() {
   // Mark ROM as needing file save
   rom_->set_dirty(true);
 
+  if (catalog_dirty_) {
+    RETURN_IF_ERROR(SavePaletteCatalog());
+  }
+
   return absl::OkStatus();
 }
 
@@ -681,14 +834,14 @@ absl::Status PaletteEditor::Update() {
 void PaletteEditor::DrawQuickAccessTab() {
   BeginChild("QuickAccessPalettes", ImVec2(0, 0), ImGuiChildFlags_Borders);
 
-  Text(tr("Custom Palette"));
+  Text("%s", tr("Custom Palette"));
   DrawCustomPalette();
 
   Separator();
 
   // Current color picker with more options
   BeginGroup();
-  Text(tr("Current Color"));
+  Text("%s", tr("Current Color"));
   gui::SnesColorEdit4("##CurrentColorPicker", &current_color_,
                       kColorPopupFlags);
 
@@ -713,8 +866,8 @@ void PaletteEditor::DrawQuickAccessTab() {
   Separator();
 
   // Recently used colors
-  Text(tr("Recently Used Colors"));
-  for (int i = 0; i < recently_used_colors_.size(); i++) {
+  Text("%s", tr("Recently Used Colors"));
+  for (int i = 0; i < static_cast<int>(recently_used_colors_.size()); i++) {
     gui::IdScope recent_scope(i);
     if (i % 8 != 0)
       SameLine();
@@ -747,7 +900,7 @@ void PaletteEditor::DrawQuickAccessTab() {
 void PaletteEditor::DrawCustomPalette() {
   if (BeginChild("ColorPalette", ImVec2(0, 40), ImGuiChildFlags_None,
                  ImGuiWindowFlags_HorizontalScrollbar)) {
-    for (int i = 0; i < custom_palette_.size(); i++) {
+    for (int i = 0; i < static_cast<int>(custom_palette_.size()); i++) {
       gui::IdScope custom_scope(i);
       if (i > 0)
         SameLine(0.0f, GetStyle().ItemSpacing.y);
@@ -808,8 +961,7 @@ void PaletteEditor::DrawCustomPalette() {
           gui::MakePopupId(gui::EditorNames::kPalette, "CustomPaletteColorEdit")
               .c_str())) {
     if (edit_palette_index_ >= 0 &&
-        edit_palette_index_ < custom_palette_.size()) {
-      SnesColor original_color = custom_palette_[edit_palette_index_];
+        edit_palette_index_ < static_cast<int>(custom_palette_.size())) {
       if (gui::SnesColorEdit4(
               "Edit Color", &custom_palette_[edit_palette_index_],
               kColorPopupFlags | ImGuiColorEditFlags_PickerHueWheel)) {
@@ -830,11 +982,11 @@ absl::Status PaletteEditor::DrawPaletteGroup(int category,
   auto palette_group_name = kPaletteGroupNames[category];
   gfx::PaletteGroup* palette_group =
       game_data()->palette_groups.get_group(palette_group_name.data());
-  const auto size = palette_group->size();
+  const int size = static_cast<int>(palette_group->size());
 
   for (int j = 0; j < size; j++) {
     gfx::SnesPalette* palette = palette_group->mutable_palette(j);
-    auto pal_size = palette->size();
+    const int pal_size = static_cast<int>(palette->size());
 
     BeginGroup();
 
@@ -960,7 +1112,7 @@ absl::Status PaletteEditor::HandleColorPopup(gfx::SnesPalette& palette, int i,
 
 absl::Status PaletteEditor::EditColorInPalette(gfx::SnesPalette& palette,
                                                int index) {
-  if (index >= palette.size()) {
+  if (index < 0 || index >= static_cast<int>(palette.size())) {
     return absl::InvalidArgumentError("Index out of bounds");
   }
 
@@ -980,7 +1132,8 @@ absl::Status PaletteEditor::EditColorInPalette(gfx::SnesPalette& palette,
 absl::Status PaletteEditor::ResetColorToOriginal(
     gfx::SnesPalette& palette, int index,
     const gfx::SnesPalette& originalPalette) {
-  if (index >= palette.size() || index >= originalPalette.size()) {
+  if (index < 0 || index >= static_cast<int>(palette.size()) ||
+      index >= static_cast<int>(originalPalette.size())) {
     return absl::InvalidArgumentError("Index out of bounds");
   }
   auto color = originalPalette[index];
@@ -993,10 +1146,28 @@ absl::Status PaletteEditor::ResetColorToOriginal(
 // Panel-Based UI Methods
 // ============================================================================
 
+namespace {
+std::string ToLowerAscii(std::string_view text) {
+  std::string out(text);
+  std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return out;
+}
+
+bool ContainsInsensitive(std::string_view haystack, std::string_view needle) {
+  if (needle.empty()) {
+    return true;
+  }
+  return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
+}
+}  // namespace
+
 void PaletteEditor::DrawControlPanel() {
   auto& manager = gfx::PaletteManager::Get();
   if (!game_data() || !manager.IsManaging(game_data())) {
     ImGui::TextDisabled(
+        "%s",
         tr("Palette controls are unavailable for an inactive ROM session."));
     return;
   }
@@ -1004,7 +1175,8 @@ void PaletteEditor::DrawControlPanel() {
   RefreshPaletteCatalogIfChanged();
   RefreshPalettePresetsIfChanged();
   const size_t modified_count = manager.GetModifiedColorCount();
-  const bool pending = manager.HasUnsavedChanges() || (rom_ && rom_->dirty());
+  const bool pending =
+      manager.HasUnsavedChanges() || (rom_ && rom_->dirty()) || catalog_dirty_;
   {
     gui::DisabledScope disabled_save(!pending || !dependencies_.window_manager);
     const bool save = ImGui::Button(ICON_MD_SAVE " Save ROM");
@@ -1014,19 +1186,28 @@ void PaletteEditor::DrawControlPanel() {
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     ImGui::SetTooltip(
+        "%s",
         tr("Save through the application, including pending editor changes."));
   ImGui::SameLine();
   {
     gui::DisabledScope disabled_undo(!CanUndo());
-    if (gui::ThemedIconButton(ICON_MD_UNDO, "Undo palette edit"))
-      Undo();
+    if (gui::ThemedIconButton(ICON_MD_UNDO, "Undo palette edit")) {
+      if (auto st = Undo(); !st.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(st.message()),
+                                          ToastType::kError);
+      }
+    }
     gui::AutoRegisterLastItem("button", "Undo palette edit");
   }
   ImGui::SameLine();
   {
     gui::DisabledScope disabled_redo(!CanRedo());
-    if (gui::ThemedIconButton(ICON_MD_REDO, "Redo palette edit"))
-      Redo();
+    if (gui::ThemedIconButton(ICON_MD_REDO, "Redo palette edit")) {
+      if (auto st = Redo(); !st.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(st.message()),
+                                          ToastType::kError);
+      }
+    }
     gui::AutoRegisterLastItem("button", "Redo palette edit");
   }
   ImGui::SameLine();
@@ -1040,6 +1221,20 @@ void PaletteEditor::DrawControlPanel() {
       if (!result.ok() && dependencies_.toast_manager)
         dependencies_.toast_manager->Show(std::string(result.message()),
                                           ToastType::kError);
+    }
+    if (!catalog_path_.empty() &&
+        ImGui::MenuItem(tr("Save palette labels to catalog"), nullptr, false,
+                        catalog_dirty_ || palette_catalog_.has_value())) {
+      const auto st = SavePaletteCatalog();
+      if (dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(
+            st.ok() ? "Saved palette_catalog.json." : std::string(st.message()),
+            st.ok() ? ToastType::kSuccess : ToastType::kError);
+      }
+    }
+    if (!catalog_path_.empty() &&
+        ImGui::MenuItem(tr("Reload palette catalog"))) {
+      (void)ReloadPaletteCatalog();
     }
     if (ImGui::MenuItem(tr("Discard palette changes..."), nullptr, false,
                         manager.HasUnsavedChanges()))
@@ -1072,19 +1267,25 @@ void PaletteEditor::DrawControlPanel() {
   ImGui::SameLine();
   if (modified_count)
     ImGui::TextDisabled(tr("%zu edited colors"), modified_count);
+  else if (catalog_dirty_)
+    ImGui::TextColored(gui::GetPrimaryVec4(), "%s",
+                       tr("Palette labels pending save"));
   else
-    ImGui::TextDisabled(pending ? tr("ROM has unsaved changes")
-                                : tr("No pending palette edits"));
+    ImGui::TextDisabled("%s", pending ? tr("ROM has unsaved changes")
+                                      : tr("No pending palette edits"));
   ImGui::Separator();
 
   if (ImGui::RadioButton(tr("Palettes"), control_tab_ == 0))
     control_tab_ = 0;
+  gui::AutoRegisterLastItem("radio", "Palettes");
   ImGui::SameLine();
   if (ImGui::RadioButton(tr("Presets"), control_tab_ == 1))
     control_tab_ = 1;
+  gui::AutoRegisterLastItem("radio", "Presets");
   ImGui::SameLine();
   if (ImGui::RadioButton(tr("Catalog"), control_tab_ == 2))
     control_tab_ = 2;
+  gui::AutoRegisterLastItem("radio", "Catalog");
   ImGui::Separator();
   if (control_tab_ == 1) {
     DrawPalettePresets();
@@ -1096,11 +1297,25 @@ void PaletteEditor::DrawControlPanel() {
   }
 
   const float nav_width =
-      std::clamp(ImGui::GetContentRegionAvail().x * 0.22f,
-                 ImGui::GetFontSize() * 11, ImGui::GetFontSize() * 16);
-  ImGui::BeginChild("PaletteGroups", ImVec2(nav_width, 0));
+      std::clamp(ImGui::GetContentRegionAvail().x * 0.27f,
+                 ImGui::GetFontSize() * 12.0f, ImGui::GetFontSize() * 19.0f);
+  ImGui::BeginChild("PaletteNavColumn", ImVec2(nav_width, 0));
+  DrawSearchBar();
+  const bool searching = search_buffer_[0] != '\0';
+  const float groups_height =
+      searching ? std::min(ImGui::GetContentRegionAvail().y * 0.34f,
+                           ImGui::GetTextLineHeightWithSpacing() * 11.0f)
+                : std::min(ImGui::GetContentRegionAvail().y * 0.58f,
+                           ImGui::GetTextLineHeightWithSpacing() * 21.5f);
+  ImGui::BeginChild("PaletteGroups", ImVec2(0, groups_height));
   DrawCategorizedPaletteList();
   ImGui::EndChild();
+  ImGui::Separator();
+  ImGui::BeginChild("GroupPalettes", ImVec2(0, 0));
+  DrawGroupPalettesOrSearchResults();
+  ImGui::EndChild();
+  ImGui::EndChild();
+
   ImGui::SameLine();
   ImGui::BeginChild("PaletteSelection", ImVec2(0, 0), ImGuiChildFlags_None,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
@@ -1111,6 +1326,7 @@ void PaletteEditor::DrawControlPanel() {
       dependencies_.window_manager->OpenWindow(dependencies_.session_id,
                                                panel->GetId());
     gui::AutoRegisterLastItem("button", "Open comparison window");
+    panel->SetFilterQuery(search_buffer_);
     {
       gui::IdScope group_scope(selected_group_.c_str());
       panel->DrawEmbedded();
@@ -1122,7 +1338,7 @@ void PaletteEditor::DrawControlPanel() {
 void PaletteEditor::DrawQuickAccessPanel() {
   // Current color picker with more options
   ImGui::BeginGroup();
-  ImGui::Text(tr("Current Color"));
+  ImGui::Text("%s", tr("Current Color"));
   gui::SnesColorEdit4("##CurrentColorPicker", &current_color_,
                       kColorPopupFlags);
 
@@ -1147,11 +1363,11 @@ void PaletteEditor::DrawQuickAccessPanel() {
   ImGui::Separator();
 
   // Recently used colors
-  ImGui::Text(tr("Recently Used Colors"));
+  ImGui::Text("%s", tr("Recently Used Colors"));
   if (recently_used_colors_.empty()) {
-    ImGui::TextDisabled(tr("No recently used colors yet"));
+    ImGui::TextDisabled("%s", tr("No recently used colors yet"));
   } else {
-    for (int i = 0; i < recently_used_colors_.size(); i++) {
+    for (int i = 0; i < static_cast<int>(recently_used_colors_.size()); i++) {
       gui::IdScope recent_scope(i);
       if (i % 8 != 0)
         SameLine();
@@ -1170,18 +1386,20 @@ void PaletteEditor::DrawQuickAccessPanel() {
 }
 
 void PaletteEditor::DrawCustomPalettePanel() {
-  ImGui::TextWrapped(tr(
-      "Create your own custom color palette for reference. "
-      "Colors can be added from any palette group or created from scratch."));
+  ImGui::TextWrapped("%s",
+                     tr("Create your own custom color palette for reference. "
+                        "Colors can be added from any palette group or created "
+                        "from scratch."));
 
   ImGui::Separator();
 
   // Custom palette color grid
   if (custom_palette_.empty()) {
-    ImGui::TextDisabled(tr("Your custom palette is empty."));
-    ImGui::Text(tr("Click + to add colors or drag colors from any palette."));
+    ImGui::TextDisabled("%s", tr("Your custom palette is empty."));
+    ImGui::Text("%s",
+                tr("Click + to add colors or drag colors from any palette."));
   } else {
-    for (int i = 0; i < custom_palette_.size(); i++) {
+    for (int i = 0; i < static_cast<int>(custom_palette_.size()); i++) {
       gui::IdScope custom_scope(i);
       if (i > 0 && i % 16 != 0)
         SameLine(0.0f, 2.0f);
@@ -1242,7 +1460,7 @@ void PaletteEditor::DrawCustomPalettePanel() {
     SetClipboardText(clipboard.c_str());
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr("Copy palette as comma-separated SNES values"));
+    ImGui::SetTooltip("%s", tr("Copy palette as comma-separated SNES values"));
   }
 
   // Color picker popup for custom palette editing
@@ -1250,8 +1468,7 @@ void PaletteEditor::DrawCustomPalettePanel() {
                                          "PanelCustomPaletteColorEdit")
                             .c_str())) {
     if (edit_palette_index_ >= 0 &&
-        edit_palette_index_ < custom_palette_.size()) {
-      SnesColor original_color = custom_palette_[edit_palette_index_];
+        edit_palette_index_ < static_cast<int>(custom_palette_.size())) {
       if (gui::SnesColorEdit4(
               "Edit Color", &custom_palette_[edit_palette_index_],
               kColorPopupFlags | ImGuiColorEditFlags_PickerHueWheel)) {
@@ -1282,6 +1499,18 @@ PaletteGroupPanel* PaletteEditor::GetPanelForGroup(const std::string& group) {
     return sprite_aux3_panel_;
   if (group == "armors")
     return equipment_panel_;
+  if (group == "hud")
+    return hud_panel_;
+  if (group == "swords")
+    return swords_panel_;
+  if (group == "shields")
+    return shields_panel_;
+  if (group == "grass")
+    return grass_panel_;
+  if (group == "3d_object")
+    return object_3d_panel_;
+  if (group == "ow_mini_map")
+    return ow_mini_map_panel_;
   return nullptr;
 }
 
@@ -1333,41 +1562,276 @@ absl::Status PaletteEditor::OpenGroupPanelFloating(
 // ============================================================================
 
 void PaletteEditor::DrawSearchBar() {
-  ImGui::SetNextItemWidth(-1);
-  if (ImGui::InputTextWithHint("##PaletteSearch",
-                               ICON_MD_SEARCH " Search palettes...",
-                               search_buffer_, sizeof(search_buffer_))) {
-    // Search text changed - UI will update automatically
+  gui::SearchBox("##PaletteSearch", search_buffer_, sizeof(search_buffer_),
+                 tr("Search name, row, $hex..."), -1.0f);
+}
+
+bool PaletteEditor::PaletteMatchesFilter(const std::string& group_name,
+                                         int palette_index,
+                                         std::string_view query,
+                                         int* matched_row_out) const {
+  if (query.empty()) {
+    return true;
   }
+  const std::string hex_tokens =
+      absl::StrFormat("%d %02x $%02x 0x%02x", palette_index, palette_index,
+                      palette_index, palette_index);
+  if (ContainsInsensitive(hex_tokens, query) ||
+      ContainsInsensitive(GetPaletteLabel(group_name, palette_index), query)) {
+    return true;
+  }
+  const int rows = core::PaletteCatalog::DefaultSubpaletteCount(group_name);
+  for (int r = 0; r < rows; ++r) {
+    if (ContainsInsensitive(GetSubpaletteLabel(group_name, palette_index, r),
+                            query) ||
+        ContainsInsensitive(absl::StrFormat("row %d r%d", r + 1, r + 1),
+                            query)) {
+      if (matched_row_out) {
+        *matched_row_out = r;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 bool PaletteEditor::PassesSearchFilter(const std::string& group_name) const {
   if (search_buffer_[0] == '\0')
     return true;
 
-  // Check if group name or display name matches
-  return gui::FuzzyMatch(search_buffer_, group_name) ||
-         gui::FuzzyMatch(search_buffer_, GetGroupDisplayName(group_name));
+  if (gui::FuzzyMatch(search_buffer_, group_name) ||
+      gui::FuzzyMatch(search_buffer_, GetGroupDisplayName(group_name))) {
+    return true;
+  }
+  if (game_data()) {
+    if (const auto* pal_group =
+            game_data()->palette_groups.get_group(group_name)) {
+      for (int i = 0; i < static_cast<int>(pal_group->size()); ++i) {
+        if (PaletteMatchesFilter(group_name, i, search_buffer_)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 void PaletteEditor::DrawCategorizedPaletteList() {
-  DrawSearchBar();
   for (const auto& category : GetPaletteCategories()) {
     bool heading_drawn = false;
     for (const auto& group : category.group_names) {
       if (!GetPanelForGroup(group) || !PassesSearchFilter(group))
         continue;
       if (!heading_drawn) {
-        ImGui::Spacing();
         ImGui::TextDisabled("%s", category.display_name.c_str());
         heading_drawn = true;
       }
-      auto label = GetGroupDisplayName(group);
-      if (gfx::PaletteManager::Get().IsGroupModified(group))
+      const std::string display = GetGroupDisplayName(group);
+      const bool selected = (selected_group_ == group);
+      const bool modified = gfx::PaletteManager::Get().IsGroupModified(group);
+      std::string label = display;
+      if (game_data()) {
+        if (const auto* pal_group =
+                game_data()->palette_groups.get_group(group)) {
+          label = absl::StrFormat("%s (%zu)", display, pal_group->size());
+        }
+      }
+      if (modified)
         label += " *";
-      if (ImGui::Selectable(label.c_str(), selected_group_ == group))
+
+      const float avail_w = std::max(40.0f, ImGui::GetContentRegionAvail().x);
+      const std::string visible_label =
+          palette_utility::EllipsizeTextToWidth(label, avail_w);
+      std::optional<gui::StyleColorGuard> active_guard;
+      if (selected) {
+        active_guard.emplace(ImGuiCol_Text, gui::GetPrimaryVec4());
+      }
+      if (ImGui::Selectable(
+              absl::StrFormat("%s##Group_%s", visible_label, group).c_str(),
+              selected, ImGuiSelectableFlags_None, ImVec2(avail_w, 0.0f)))
         selected_group_ = group;
-      gui::AutoRegisterLastItem("selectable", GetGroupDisplayName(group));
+      gui::AutoRegisterLastItem("selectable", display);
+      if (visible_label != label && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", label.c_str());
+      }
+    }
+  }
+}
+
+void PaletteEditor::DrawGroupPalettesOrSearchResults() {
+  if (!game_data()) {
+    return;
+  }
+  const std::string query(search_buffer_);
+  const bool searching = !query.empty();
+
+  struct PaletteListItem {
+    std::string group;
+    int index = 0;
+    int matched_row = -1;
+  };
+  std::vector<PaletteListItem> items;
+
+  if (searching) {
+    for (const auto& category : GetPaletteCategories()) {
+      for (const auto& group : category.group_names) {
+        if (!GetPanelForGroup(group)) {
+          continue;
+        }
+        const auto* pal_group = game_data()->palette_groups.get_group(group);
+        if (!pal_group) {
+          continue;
+        }
+        const bool group_matched =
+            gui::FuzzyMatch(query, group) ||
+            gui::FuzzyMatch(query, GetGroupDisplayName(group));
+        for (int i = 0; i < static_cast<int>(pal_group->size()); ++i) {
+          int matched_row = -1;
+          if (group_matched ||
+              PaletteMatchesFilter(group, i, query, &matched_row)) {
+            items.push_back({group, i, matched_row});
+          }
+        }
+      }
+    }
+    ImGui::TextDisabled(tr("Matches (%zu)"), items.size());
+  } else {
+    if (const auto* pal_group =
+            game_data()->palette_groups.get_group(selected_group_)) {
+      for (int i = 0; i < static_cast<int>(pal_group->size()); ++i) {
+        items.push_back({selected_group_, i, -1});
+      }
+    }
+    ImGui::TextDisabled(tr("Palettes (%zu)"), items.size());
+  }
+
+  auto* active_panel = GetPanelForGroup(selected_group_);
+  const int active_index =
+      active_panel ? active_panel->GetSelectedPaletteIndex() : -1;
+
+  for (const auto& item : items) {
+    gui::IdScope row_scope(item.group.c_str());
+    gui::IdScope idx_scope(item.index);
+    const auto* pal_group = game_data()->palette_groups.get_group(item.group);
+    if (!pal_group || item.index < 0 ||
+        item.index >= static_cast<int>(pal_group->size())) {
+      continue;
+    }
+
+    const bool is_selected =
+        (item.group == selected_group_ && item.index == active_index);
+    const bool is_modified =
+        gfx::PaletteManager::Get().IsPaletteModified(item.group, item.index);
+    const bool is_custom = HasCustomPaletteLabel(item.group, item.index);
+    const std::string pal_name = GetPaletteLabel(item.group, item.index);
+
+    if (list_rename_group_ == item.group && list_rename_index_ == item.index) {
+      const float icon_w = ImGui::GetFrameHeight();
+      const float spacing = ImGui::GetStyle().ItemSpacing.x;
+      ImGui::SetNextItemWidth(std::max(
+          48.0f,
+          ImGui::GetContentRegionAvail().x - (icon_w * 2.0f + spacing * 2.0f)));
+      if (focus_list_rename_) {
+        ImGui::SetKeyboardFocusHere();
+        focus_list_rename_ = false;
+      }
+      const bool enter = ImGui::InputText(
+          "##ListPalRename", list_rename_buf_, sizeof(list_rename_buf_),
+          ImGuiInputTextFlags_EnterReturnsTrue |
+              ImGuiInputTextFlags_AutoSelectAll);
+      const bool esc =
+          ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+      ImGui::SameLine();
+      const bool ok_btn =
+          gui::ThemedIconButton(ICON_MD_CHECK, "Save palette name");
+      ImGui::SameLine();
+      const bool cancel_btn =
+          gui::ThemedIconButton(ICON_MD_CLOSE, "Cancel rename");
+      if (enter || ok_btn) {
+        const auto st =
+            SetPaletteLabel(item.group, item.index, list_rename_buf_);
+        if (!st.ok() && dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show(std::string(st.message()),
+                                            ToastType::kError);
+        }
+        list_rename_index_ = -1;
+      } else if (esc || cancel_btn) {
+        list_rename_index_ = -1;
+      }
+      continue;
+    }
+
+    palette_utility::DrawCompactSwatchStrip(pal_group->palette_ref(item.index),
+                                            4, ImVec2(9, 9));
+    ImGui::SameLine();
+
+    std::string row_text =
+        searching
+            ? absl::StrFormat("%s $%02X %s", GetGroupDisplayName(item.group),
+                              item.index, pal_name)
+            : absl::StrFormat("$%02X %s", item.index, pal_name);
+    if (is_modified) {
+      row_text += " *";
+    }
+
+    const float avail_w = std::max(40.0f, ImGui::GetContentRegionAvail().x);
+    const std::string visible_text =
+        palette_utility::EllipsizeTextToWidth(row_text, avail_w);
+
+    std::optional<gui::StyleColorGuard> text_guard;
+    if (is_selected || is_custom) {
+      text_guard.emplace(ImGuiCol_Text, gui::GetPrimaryVec4());
+    }
+    if (ImGui::Selectable(
+            absl::StrFormat("%s##PalListItem", visible_text).c_str(),
+            is_selected, ImGuiSelectableFlags_AllowDoubleClick,
+            ImVec2(avail_w, 0.0f))) {
+      selected_group_ = item.group;
+      if (auto* target_panel = GetPanelForGroup(item.group)) {
+        target_panel->SetSelectedPaletteIndex(item.index);
+        if (item.matched_row >= 0) {
+          target_panel->SetSelectedRowIndex(item.matched_row);
+        }
+      }
+      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        list_rename_group_ = item.group;
+        list_rename_index_ = item.index;
+        focus_list_rename_ = true;
+        const size_t n =
+            std::min(sizeof(list_rename_buf_) - 1, pal_name.size());
+        std::memcpy(list_rename_buf_, pal_name.data(), n);
+        list_rename_buf_[n] = '\0';
+      }
+    }
+    if (visible_text != row_text && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", row_text.c_str());
+    }
+    if (ImGui::BeginPopupContextItem("PalListCtx")) {
+      if (ImGui::MenuItem(tr("Rename palette..."), "Double-click")) {
+        list_rename_group_ = item.group;
+        list_rename_index_ = item.index;
+        focus_list_rename_ = true;
+        const size_t n =
+            std::min(sizeof(list_rename_buf_) - 1, pal_name.size());
+        std::memcpy(list_rename_buf_, pal_name.data(), n);
+        list_rename_buf_[n] = '\0';
+      }
+      if (is_custom && ImGui::MenuItem(tr("Reset label to default"))) {
+        (void)SetPaletteLabel(item.group, item.index, "");
+      }
+      ImGui::EndPopup();
+    }
+    if (item.matched_row >= 0) {
+      const std::string match_hint = absl::StrFormat(
+          "  -> Row %d: %s", item.matched_row + 1,
+          GetSubpaletteLabel(item.group, item.index, item.matched_row));
+      const float hint_w = std::max(40.0f, ImGui::GetContentRegionAvail().x);
+      const std::string visible_hint =
+          palette_utility::EllipsizeTextToWidth(match_hint, hint_w);
+      ImGui::TextDisabled("%s", visible_hint.c_str());
+      if (visible_hint != match_hint && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", match_hint.c_str());
+      }
     }
   }
 }

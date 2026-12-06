@@ -135,10 +135,26 @@ class PaletteEditor : public Editor {
                                       int palette_index, int color_index = -1);
 
   absl::Status ReloadPaletteCatalog();
+  absl::Status SavePaletteCatalog();
   const core::PaletteCatalog* palette_catalog() const {
     return palette_catalog_ ? &*palette_catalog_ : nullptr;
   }
   const absl::Status& palette_catalog_status() const { return catalog_status_; }
+  bool IsPaletteCatalogDirty() const { return catalog_dirty_; }
+
+  std::string GetPaletteLabel(const std::string& group_name,
+                              int palette_index) const;
+  std::string GetSubpaletteLabel(const std::string& group_name,
+                                 int palette_index, int row) const;
+  bool HasCustomPaletteLabel(const std::string& group_name,
+                             int palette_index) const;
+  bool HasCustomSubpaletteLabel(const std::string& group_name,
+                                int palette_index, int row) const;
+  absl::Status SetPaletteLabel(const std::string& group_name, int palette_index,
+                               const std::string& label);
+  absl::Status SetSubpaletteLabel(const std::string& group_name,
+                                  int palette_index, int row,
+                                  const std::string& label);
 
   struct PaletteAuditionState {
     bool active = false;
@@ -176,12 +192,19 @@ class PaletteEditor : public Editor {
 
   // Category and search UI methods
   void DrawCategorizedPaletteList();
+  void DrawGroupPalettesOrSearchResults();
   void DrawSearchBar();
   bool PassesSearchFilter(const std::string& group_name) const;
+  bool PaletteMatchesFilter(const std::string& group_name, int palette_index,
+                            std::string_view query,
+                            int* matched_row_out = nullptr) const;
+  const core::PaletteCatalog* ActiveLabelCatalog() const;
   PaletteGroupPanel* GetPanelForGroup(const std::string& group_name);
   std::string selected_group_ = "ow_main";
 
   std::optional<core::PaletteCatalog> palette_catalog_;
+  core::PaletteCatalog session_label_catalog_;
+  bool catalog_dirty_ = false;
   absl::Status catalog_status_;
   const project::YazeProject* catalog_project_ = nullptr;
   std::string catalog_path_;
@@ -191,6 +214,16 @@ class PaletteEditor : public Editor {
   int catalog_world_ = 0;
   int catalog_use_ = 0;
   int control_tab_ = 0;  // 0 = Palettes, 1 = Presets, 2 = Catalog
+
+  // Inline rename state for sidebar palette list & Catalog tab
+  std::string list_rename_group_;
+  int list_rename_index_ = -1;
+  bool focus_list_rename_ = false;
+  char list_rename_buf_[256] = {};
+  std::string catalog_edit_key_;
+  int catalog_edit_row_ = -1;
+  bool focus_catalog_edit_ = false;
+  char catalog_edit_buf_[256] = {};
 
   core::PalettePresetLibrary preset_library_;
   absl::Status preset_status_;
@@ -245,6 +278,12 @@ class PaletteEditor : public Editor {
   bool show_sprites_aux2_panel_ = false;
   bool show_sprites_aux3_panel_ = false;
   bool show_equipment_panel_ = false;
+  bool show_hud_panel_ = false;
+  bool show_swords_panel_ = false;
+  bool show_shields_panel_ = false;
+  bool show_grass_panel_ = false;
+  bool show_3d_object_panel_ = false;
+  bool show_ow_mini_map_panel_ = false;
   bool show_quick_access_ = false;
   bool show_custom_palette_ = false;
 
@@ -259,6 +298,12 @@ class PaletteEditor : public Editor {
   SpritesAux2PalettePanel* sprite_aux2_panel_ = nullptr;
   SpritesAux3PalettePanel* sprite_aux3_panel_ = nullptr;
   EquipmentPalettePanel* equipment_panel_ = nullptr;
+  HudPalettePanel* hud_panel_ = nullptr;
+  SwordsPalettePanel* swords_panel_ = nullptr;
+  ShieldsPalettePanel* shields_panel_ = nullptr;
+  GrassPalettePanel* grass_panel_ = nullptr;
+  Object3DPalettePanel* object_3d_panel_ = nullptr;
+  OverworldMiniMapPalettePanel* ow_mini_map_panel_ = nullptr;
 };
 
 }  // namespace editor

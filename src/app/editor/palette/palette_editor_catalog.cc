@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/palette/palette_category.h"
+#include "app/editor/palette/palette_utility.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
@@ -15,7 +17,9 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/i18n/tr.h"
@@ -92,6 +96,12 @@ void PaletteEditor::RefreshPaletteCatalogIfChanged() {
 absl::Status PaletteEditor::ReloadPaletteCatalog() {
   // Clear first: missing/invalid metadata cannot retain a prior session's names.
   palette_catalog_.reset();
+  session_label_catalog_ = core::PaletteCatalog{};
+  catalog_dirty_ = false;
+  catalog_edit_key_.clear();
+  catalog_edit_row_ = -1;
+  list_rename_group_.clear();
+  list_rename_index_ = -1;
   catalog_query_[0] = '\0';
   catalog_world_ = 0;
   catalog_use_ = 0;
@@ -106,10 +116,117 @@ absl::Status PaletteEditor::ReloadPaletteCatalog() {
     auto loaded = core::PaletteCatalog::LoadForProject(catalog_project_file_,
                                                        catalog_path_);
     catalog_status_ = loaded.status();
-    if (loaded.ok())
+    if (loaded.ok()) {
       palette_catalog_ = std::move(*loaded);
+    }
   }
   return catalog_status_;
+}
+
+const core::PaletteCatalog* PaletteEditor::ActiveLabelCatalog() const {
+  return palette_catalog_ ? &*palette_catalog_ : &session_label_catalog_;
+}
+
+std::string PaletteEditor::GetPaletteLabel(const std::string& group_name,
+                                           int palette_index) const {
+  return ActiveLabelCatalog()->GetPaletteLabel(group_name, palette_index);
+}
+
+std::string PaletteEditor::GetSubpaletteLabel(const std::string& group_name,
+                                              int palette_index,
+                                              int row) const {
+  return ActiveLabelCatalog()->GetSubpaletteLabel(group_name, palette_index,
+                                                  row);
+}
+
+bool PaletteEditor::HasCustomPaletteLabel(const std::string& group_name,
+                                          int palette_index) const {
+  return ActiveLabelCatalog()->HasCustomPaletteLabel(group_name, palette_index);
+}
+
+bool PaletteEditor::HasCustomSubpaletteLabel(const std::string& group_name,
+                                             int palette_index, int row) const {
+  return ActiveLabelCatalog()->HasCustomSubpaletteLabel(group_name,
+                                                        palette_index, row);
+}
+
+absl::Status PaletteEditor::SavePaletteCatalog() {
+  if (catalog_project_file_.empty() || catalog_path_.empty()) {
+    return absl::FailedPreconditionError(
+        "No palette_catalog_file is configured for this project.");
+  }
+  if (!palette_catalog_) {
+    if (!catalog_status_.ok() && !absl::IsNotFound(catalog_status_)) {
+      return catalog_status_;
+    }
+    palette_catalog_ = session_label_catalog_;
+    if (project() && !project()->name.empty()) {
+      palette_catalog_->set_game_id(project()->name);
+    }
+    catalog_status_ = absl::OkStatus();
+  }
+  const auto status =
+      palette_catalog_->SaveForProject(catalog_project_file_, catalog_path_);
+  if (status.ok()) {
+    catalog_dirty_ = false;
+  } else {
+    catalog_dirty_ = true;
+  }
+  return status;
+}
+
+absl::Status PaletteEditor::SetPaletteLabel(const std::string& group_name,
+                                            int palette_index,
+                                            const std::string& label) {
+  if (!palette_catalog_ && !catalog_project_file_.empty() &&
+      !catalog_path_.empty() && absl::IsNotFound(catalog_status_)) {
+    palette_catalog_ = session_label_catalog_;
+    if (project() && !project()->name.empty()) {
+      palette_catalog_->set_game_id(project()->name);
+    }
+    catalog_status_ = absl::OkStatus();
+  }
+  if (palette_catalog_) {
+    const auto st =
+        palette_catalog_->SetPaletteLabel(group_name, palette_index, label);
+    if (!st.ok()) {
+      return st;
+    }
+    if (!catalog_project_file_.empty() && !catalog_path_.empty()) {
+      return SavePaletteCatalog();
+    }
+    catalog_dirty_ = true;
+    return absl::OkStatus();
+  }
+  return session_label_catalog_.SetPaletteLabel(group_name, palette_index,
+                                                label);
+}
+
+absl::Status PaletteEditor::SetSubpaletteLabel(const std::string& group_name,
+                                               int palette_index, int row,
+                                               const std::string& label) {
+  if (!palette_catalog_ && !catalog_project_file_.empty() &&
+      !catalog_path_.empty() && absl::IsNotFound(catalog_status_)) {
+    palette_catalog_ = session_label_catalog_;
+    if (project() && !project()->name.empty()) {
+      palette_catalog_->set_game_id(project()->name);
+    }
+    catalog_status_ = absl::OkStatus();
+  }
+  if (palette_catalog_) {
+    const auto st = palette_catalog_->SetSubpaletteLabel(
+        group_name, palette_index, row, label);
+    if (!st.ok()) {
+      return st;
+    }
+    if (!catalog_project_file_.empty() && !catalog_path_.empty()) {
+      return SavePaletteCatalog();
+    }
+    catalog_dirty_ = true;
+    return absl::OkStatus();
+  }
+  return session_label_catalog_.SetSubpaletteLabel(group_name, palette_index,
+                                                   row, label);
 }
 
 void PaletteEditor::DrawPaletteCatalog() {
@@ -117,59 +234,225 @@ void PaletteEditor::DrawPaletteCatalog() {
     (void)ReloadPaletteCatalog();
   gui::AutoRegisterLastItem("button", "Reload palette catalog");
   ImGui::SameLine();
-  ImGui::TextDisabled(tr("Project reference"));
-  if (!catalog_status_.ok()) {
+  if (!catalog_path_.empty() && absl::IsNotFound(catalog_status_)) {
+    if (ImGui::Button(tr("Create palette_catalog.json"))) {
+      const auto st = SavePaletteCatalog();
+      if (!st.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(st.message()),
+                                          ToastType::kError);
+      }
+    }
+    ImGui::SameLine();
+  }
+  if (catalog_dirty_) {
+    if (ImGui::Button(ICON_MD_SAVE " Save catalog")) {
+      const auto st = SavePaletteCatalog();
+      if (!st.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(st.message()),
+                                          ToastType::kError);
+      }
+    }
+    ImGui::SameLine();
+  }
+  ImGui::TextDisabled("%s", catalog_path_.empty()
+                                ? tr("Session labels (no catalog attached)")
+                                : catalog_path_.c_str());
+  if (!catalog_status_.ok() && !palette_catalog_) {
     ImGui::TextWrapped("%s", std::string(catalog_status_.message()).c_str());
     return;
   }
-  if (!palette_catalog_)
-    return;
+  const auto* catalog = ActiveLabelCatalog();
 
-  ImGui::SetNextItemWidth(-1);
-  ImGui::InputTextWithHint("##PaletteCatalogSearch",
-                           tr("Search names, sprites or sources"),
-                           catalog_query_, sizeof(catalog_query_));
+  gui::SearchBox("##PaletteCatalogSearch", catalog_query_,
+                 sizeof(catalog_query_),
+                 tr("Search names, subpalettes, $hex, or sprites..."), -1.0f);
   static constexpr const char* worlds[] = {
       "", "light_world", "dark_world", "underworld", "special", "shared"};
   static constexpr const char* uses[] = {"",        "link_items", "npcs",
                                          "enemies", "bosses",     "environment",
                                          "hud",     "effects",    "mixed"};
-  const float width = ImGui::GetContentRegionAvail().x;
-  ImGui::SetNextItemWidth(width * 0.48f);
-  ImGui::Combo(
-      "World##PaletteCatalog", &catalog_world_,
-      "All worlds\0Light World\0Dark World\0Underworld\0Special\0Shared\0");
-  ImGui::SetNextItemWidth(width * 0.48f);
-  ImGui::Combo(
-      "Use##PaletteCatalog", &catalog_use_,
-      "All uses\0Link and "
-      "items\0NPCs\0Enemies\0Bosses\0Environment\0HUD\0Effects\0Mixed\0");
-  const auto entries = palette_catalog_->Filter(
-      catalog_query_, worlds[catalog_world_], uses[catalog_use_]);
-  ImGui::TextDisabled(tr("%zu palette entries"), entries.size());
+  if (ImGui::CollapsingHeader(tr("Filters (World & Use)"))) {
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(width * 0.48f);
+    ImGui::Combo(
+        "World##PaletteCatalog", &catalog_world_,
+        "All worlds\0Light World\0Dark World\0Underworld\0Special\0Shared\0");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(width * 0.48f);
+    ImGui::Combo(
+        "Use##PaletteCatalog", &catalog_use_,
+        "All uses\0Link and "
+        "items\0NPCs\0Enemies\0Bosses\0Environment\0HUD\0Effects\0Mixed\0");
+  }
+  const auto entries = catalog->Filter(catalog_query_, worlds[catalog_world_],
+                                       uses[catalog_use_]);
+  ImGui::TextDisabled(tr("%zu catalogued palette entries"), entries.size());
   ImGui::BeginChild("PaletteCatalogEntries");
   for (const auto* entry : entries) {
     gui::IdScope entry_scope(entry->key.c_str());
-    if (ImGui::CollapsingHeader(entry->name.c_str())) {
-      ImGui::Text("%s[%d]  |  %s  |  %s", entry->group.c_str(), entry->index,
-                  entry->world.c_str(), entry->use.c_str());
-      ImGui::TextWrapped("%s", entry->description.c_str());
-      if (entry->ownership == "asm")
-        ImGui::TextWrapped(
-            tr("Source-owned colors: a ROM palette edit may be replaced by the "
-               "next game build."));
-      ImGui::TextWrapped(tr("Provenance: %s"), entry->provenance.c_str());
-      for (const auto& usage : entry->usages) {
-        ImGui::Separator();
-        ImGui::Text("%s  |  OBJ row %d  |  %s", usage.name.c_str(),
-                    usage.obj_row, usage.use.c_str());
-        ImGui::TextWrapped(tr("Context: %s"), usage.context.c_str());
-        ImGui::TextUnformatted(tr("Sprite sheet values / Yaze gfx indices:"));
-        for (const int sheet : usage.sprite_sheets) {
-          ImGui::BulletText("$%02X / $%02X", sheet, sheet + 0x73);
-        }
-        ImGui::TextWrapped(tr("Source: %s"), usage.source.c_str());
+    const std::string header = absl::StrFormat("%s  [%s $%02X]", entry->name,
+                                               entry->group, entry->index);
+    const bool open = ImGui::CollapsingHeader(header.c_str());
+    if (game_data()) {
+      if (const auto* grp = game_data()->palette_groups.get_group(entry->group);
+          grp && entry->index >= 0 &&
+          entry->index < static_cast<int>(grp->size())) {
+        palette_utility::DrawCompactSwatchStrip(grp->palette_ref(entry->index),
+                                                8, ImVec2(12, 12));
       }
+    }
+    if (open) {
+      // Inline palette name editor
+      if (catalog_edit_key_ == entry->key && catalog_edit_row_ == -1) {
+        ImGui::SetNextItemWidth(std::max(
+            100.0f,
+            ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() * 2.5f));
+        if (focus_catalog_edit_) {
+          ImGui::SetKeyboardFocusHere();
+          focus_catalog_edit_ = false;
+        }
+        const bool enter = ImGui::InputText(
+            "##CatPalRename", catalog_edit_buf_, sizeof(catalog_edit_buf_),
+            ImGuiInputTextFlags_EnterReturnsTrue |
+                ImGuiInputTextFlags_AutoSelectAll);
+        const bool esc = ImGui::IsItemFocused() &&
+                         ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        ImGui::SameLine();
+        const bool ok_btn =
+            gui::ThemedIconButton(ICON_MD_CHECK, "Save palette name");
+        ImGui::SameLine();
+        const bool cancel_btn =
+            gui::ThemedIconButton(ICON_MD_CLOSE, "Cancel rename");
+        if (enter || ok_btn) {
+          const auto st =
+              SetPaletteLabel(entry->group, entry->index, catalog_edit_buf_);
+          if (!st.ok() && dependencies_.toast_manager) {
+            dependencies_.toast_manager->Show(std::string(st.message()),
+                                              ToastType::kError);
+          }
+          catalog_edit_key_.clear();
+        } else if (esc || cancel_btn) {
+          catalog_edit_key_.clear();
+        }
+      } else {
+        ImGui::TextColored(gui::GetPrimaryVec4(), "%s", entry->name.c_str());
+        ImGui::SameLine();
+        if (gui::ThemedIconButton(ICON_MD_EDIT, "Rename palette")) {
+          catalog_edit_key_ = entry->key;
+          catalog_edit_row_ = -1;
+          focus_catalog_edit_ = true;
+          const size_t n =
+              std::min(sizeof(catalog_edit_buf_) - 1, entry->name.size());
+          std::memcpy(catalog_edit_buf_, entry->name.data(), n);
+          catalog_edit_buf_[n] = '\0';
+        }
+      }
+
+      const int row_count =
+          core::PaletteCatalog::DefaultSubpaletteCount(entry->group);
+      if (ImGui::TreeNode("Subpalette Row Labels")) {
+        for (int r = 0; r < row_count; ++r) {
+          gui::IdScope row_scope(r);
+          const std::string cur_row_label =
+              GetSubpaletteLabel(entry->group, entry->index, r);
+          const bool custom_row =
+              HasCustomSubpaletteLabel(entry->group, entry->index, r);
+          if (catalog_edit_key_ == entry->key && catalog_edit_row_ == r) {
+            ImGui::SetNextItemWidth(
+                std::max(100.0f, ImGui::GetContentRegionAvail().x -
+                                     ImGui::GetFrameHeight() * 2.5f));
+            if (focus_catalog_edit_) {
+              ImGui::SetKeyboardFocusHere();
+              focus_catalog_edit_ = false;
+            }
+            const bool enter = ImGui::InputText(
+                "##CatRowRename", catalog_edit_buf_, sizeof(catalog_edit_buf_),
+                ImGuiInputTextFlags_EnterReturnsTrue |
+                    ImGuiInputTextFlags_AutoSelectAll);
+            const bool esc = ImGui::IsItemFocused() &&
+                             ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            ImGui::SameLine();
+            const bool ok_btn =
+                gui::ThemedIconButton(ICON_MD_CHECK, "Save row label");
+            ImGui::SameLine();
+            const bool cancel_btn =
+                gui::ThemedIconButton(ICON_MD_CLOSE, "Cancel");
+            if (enter || ok_btn) {
+              const auto st = SetSubpaletteLabel(entry->group, entry->index, r,
+                                                 catalog_edit_buf_);
+              if (!st.ok() && dependencies_.toast_manager) {
+                dependencies_.toast_manager->Show(std::string(st.message()),
+                                                  ToastType::kError);
+              }
+              catalog_edit_key_.clear();
+              catalog_edit_row_ = -1;
+            } else if (esc || cancel_btn) {
+              catalog_edit_key_.clear();
+              catalog_edit_row_ = -1;
+            }
+          } else {
+            if (custom_row) {
+              ImGui::TextColored(gui::GetPrimaryVec4(), "Row %d: %s", r + 1,
+                                 cur_row_label.c_str());
+            } else {
+              ImGui::TextDisabled("Row %d: %s", r + 1, cur_row_label.c_str());
+            }
+            ImGui::SameLine();
+            if (gui::ThemedIconButton(ICON_MD_EDIT, "Rename row")) {
+              catalog_edit_key_ = entry->key;
+              catalog_edit_row_ = r;
+              focus_catalog_edit_ = true;
+              const size_t n =
+                  std::min(sizeof(catalog_edit_buf_) - 1, cur_row_label.size());
+              std::memcpy(catalog_edit_buf_, cur_row_label.data(), n);
+              catalog_edit_buf_[n] = '\0';
+            }
+            if (custom_row) {
+              ImGui::SameLine();
+              if (gui::ThemedIconButton(ICON_MD_RESTORE,
+                                        "Reset row to default")) {
+                (void)SetSubpaletteLabel(entry->group, entry->index, r, "");
+              }
+            }
+          }
+        }
+        ImGui::TreePop();
+      }
+
+      if (ImGui::TreeNode("Usages & Technical Provenance")) {
+        ImGui::Text("%s[%d] ($%02X)  |  %s  |  %s", entry->group.c_str(),
+                    entry->index, entry->index, entry->world.c_str(),
+                    entry->use.c_str());
+        ImGui::TextWrapped("%s", entry->description.c_str());
+        if (entry->ownership == "asm")
+          ImGui::TextWrapped(
+              "%s",
+              tr("Source-owned colors: a ROM palette edit may be replaced by "
+                 "the next game build."));
+        ImGui::TextWrapped(tr("Provenance: %s"), entry->provenance.c_str());
+        for (const auto& usage : entry->usages) {
+          ImGui::Separator();
+          ImGui::Text("%s  |  OBJ row %d  |  %s", usage.name.c_str(),
+                      usage.obj_row, usage.use.c_str());
+          ImGui::TextWrapped(tr("Context: %s"), usage.context.c_str());
+          if (!usage.sprite_sheets.empty()) {
+            ImGui::TextUnformatted(
+                tr("Sprite sheet values / Yaze gfx indices:"));
+            for (const int sheet : usage.sprite_sheets) {
+              ImGui::BulletText("$%02X / $%02X", sheet, sheet + 0x73);
+            }
+          }
+          if (!usage.sheets.empty()) {
+            ImGui::TextUnformatted(tr("Direct Yaze gfx sheets:"));
+            for (const int sheet : usage.sheets) {
+              ImGui::BulletText("$%02X", sheet);
+            }
+          }
+          ImGui::TextWrapped(tr("Source: %s"), usage.source.c_str());
+        }
+        ImGui::TreePop();
+      }
+
       const bool available = GetPanelForGroup(entry->group) != nullptr;
       {
         gui::DisabledScope disabled(!available ||
@@ -181,7 +464,8 @@ void PaletteEditor::DrawPaletteCatalog() {
         gui::AutoRegisterLastItem("button", "Open catalog palette");
       }
       if (!available)
-        ImGui::TextDisabled(tr("This palette group has no editing panel."));
+        ImGui::TextDisabled("%s",
+                            tr("This palette group has no editing panel."));
     }
   }
   ImGui::EndChild();
