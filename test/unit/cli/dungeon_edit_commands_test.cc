@@ -2318,6 +2318,113 @@ TEST(DungeonDoctorTest, AllowsOpenSplitDividerAndPlayableChamberWithSprites) {
       << output;
 }
 
+std::vector<nlohmann::json> RunDoctorFindings(
+    const std::vector<zelda3::RoomObject>& objects) {
+  NativeChestRom fixture(NativeRoomWithChestsImage(objects, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  EXPECT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &fixture.rom, &output).ok())
+      << output;
+  return ParseDoctorFindingObjects(nlohmann::json::parse(output));
+}
+
+// A wall return hanging from a north wall between two doors (Oracle D4 room
+// 0x46, accepted revision): concave joins at the outer wall, side faces,
+// convex corners, a bottom run, and a 0x0C0 ceiling filling the interior.
+std::vector<zelda3::RoomObject> CeilingFilledWallReturn() {
+  return {
+      zelda3::RoomObject(0x001, 6, 36, 0, 0),   // outer wall, 52 tiles
+      zelda3::RoomObject(0x102, 22, 36, 0, 0),  // concave NW join
+      zelda3::RoomObject(0x100, 34, 36, 0, 0),  // concave NE join
+      zelda3::RoomObject(0x0C0, 26, 36, 5, 0),  // 8x8 ceiling fill
+      zelda3::RoomObject(0x062, 22, 40, 2, 0),  // west face
+      zelda3::RoomObject(0x061, 34, 40, 2, 0),  // east face
+      zelda3::RoomObject(0x106, 22, 44, 0, 0),  // convex SW
+      zelda3::RoomObject(0x104, 34, 44, 0, 0),  // convex SE
+      zelda3::RoomObject(0x001, 26, 44, 4, 0),  // bottom run
+  };
+}
+
+TEST(DungeonDoctorTest, ListsWallLintRulesInJson) {
+  NativeChestRom fixture(NativeRoomWithChestsImage({}, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &fixture.rom, &output).ok())
+      << output;
+  const auto json = nlohmann::json::parse(output);
+  ASSERT_TRUE(json.contains("wall_lint_rules")) << output;
+  std::vector<std::string> rules;
+  for (const auto& rule : json.at("wall_lint_rules")) {
+    rules.push_back(rule.get<std::string>());
+  }
+  EXPECT_THAT(rules, ::testing::Contains("stacked_wall_face"));
+  EXPECT_THAT(rules, ::testing::Contains("wall_corner_missing_arm"));
+}
+
+TEST(DungeonDoctorTest, AcceptsCeilingFilledWallReturn) {
+  const auto findings = RunDoctorFindings(CeilingFilledWallReturn());
+  EXPECT_FALSE(HasFindingId(findings, "stacked_wall_face"));
+  EXPECT_FALSE(HasFindingId(findings, "wall_corner_missing_arm"));
+  EXPECT_FALSE(HasFindingId(findings, "closed_wall_rim_no_ceiling_fill"));
+  EXPECT_FALSE(
+      HasFindingId(findings, "closed_wall_rim_incomplete_ceiling_fill"));
+}
+
+TEST(DungeonDoctorTest, FlagsWallReturnFilledWithStackedFaces) {
+  // The rejected revision filled the same return with two extra 0x001 rows
+  // instead of a ceiling ("it needs ceiling tiles not repeated walls").
+  auto objects = CeilingFilledWallReturn();
+  objects.erase(objects.begin() + 3);  // drop the 0x0C0 fill
+  objects.emplace_back(0x001, 26, 38, 4, 0);
+  objects.emplace_back(0x001, 26, 41, 4, 0);
+  const auto findings = RunDoctorFindings(objects);
+  EXPECT_TRUE(HasFindingId(findings, "stacked_wall_face"));
+  EXPECT_FALSE(HasFindingId(findings, "wall_corner_missing_arm"));
+}
+
+TEST(DungeonDoctorTest, FlagsWallCornerWithoutJoiningRuns) {
+  // A convex SW corner alone on the floor joins nothing on its N or E side.
+  const auto lone =
+      RunDoctorFindings({zelda3::RoomObject(0x106, 30, 30, 0, 0)});
+  ASSERT_TRUE(HasFindingId(lone, "wall_corner_missing_arm"));
+  for (const auto& f : lone) {
+    if (f.value("id", "") == "wall_corner_missing_arm") {
+      EXPECT_THAT(f.value("message", ""), HasSubstr("0x106 at (30,30)"));
+      EXPECT_THAT(f.value("message", ""), HasSubstr("its NE side"));
+    }
+  }
+
+  // With only the west face above it, the east arm is still missing.
+  const auto half = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+  });
+  ASSERT_TRUE(HasFindingId(half, "wall_corner_missing_arm"));
+  for (const auto& f : half) {
+    if (f.value("id", "") == "wall_corner_missing_arm") {
+      EXPECT_THAT(f.value("message", ""), HasSubstr("its E side"));
+    }
+  }
+
+  // A stair closes an arm just as a wall run does.
+  const auto stair_join = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+      zelda3::RoomObject(0x131, 34, 30, 0, 0),
+  });
+  EXPECT_FALSE(HasFindingId(stair_join, "wall_corner_missing_arm"));
+
+  // An arm that runs off the room edge needs no join: convex SE 0x104 at the
+  // top edge, with its west arm joined by a north-side run.
+  const auto edge = RunDoctorFindings({
+      zelda3::RoomObject(0x001, 52, 0, 4, 0),
+      zelda3::RoomObject(0x104, 60, 0, 0, 0),
+  });
+  EXPECT_FALSE(HasFindingId(edge, "wall_corner_missing_arm"));
+}
+
 TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {
   const zelda3::RoomObject chest(0xF99, 4, 4, 0, 0);
   NativeChestRom fixture(NativeRoomWithChestsImage({chest}, {{0x0000, 0x24}}));
