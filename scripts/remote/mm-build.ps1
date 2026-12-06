@@ -268,26 +268,41 @@ if ($job.mode -eq 'unit' -or $job.mode -eq 'stable') {
     '--label-regex', $label, '--no-tests=error', '--output-on-failure', '--timeout', '300',
     '--parallel', "$jobs", '--output-junit', $junit)
 } elseif ($job.mode -eq 'filter') {
-  # Run the binary this job just built. A recursive search returns bin\Debug
-  # before bin\RelWithDebInfo, so a stale Debug build left by an earlier job
-  # would otherwise shadow every later RelWithDebInfo run.
-  $exe = Get-Item -ErrorAction SilentlyContinue `
-    (Join-Path $BuildDir "bin\$($job.config)\yaze_test_unit.exe")
-  if (-not $exe) {
-    $exe = Get-ChildItem -Path (Join-Path $BuildDir 'bin') -Recurse -Filter 'yaze_test_unit.exe' |
-      Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  # Run the binary (or layered binaries: yaze_test_core, yaze_test_cli,
+  # yaze_test_unit) this job just built. Match against each binary's test list
+  # when --filter is specified so headless CORE/CLI tests work identically.
+  $candidateNames = @('yaze_test_unit.exe', 'yaze_test_core.exe', 'yaze_test_cli.exe')
+  $exes = @()
+  foreach ($name in $candidateNames) {
+    $found = Get-Item -ErrorAction SilentlyContinue (Join-Path $BuildDir "bin\$($job.config)\$name")
+    if (-not $found) {
+      $found = Get-ChildItem -Path (Join-Path $BuildDir 'bin') -Recurse -Filter $name |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    }
+    if ($found) { $exes += $found }
   }
-  if (-not $exe) { Fail 2 'yaze_test_unit.exe not found under the build dir' }
-  # An empty --gtest_filter value matches nothing (gtest's default is "*", not
-  # ""), so only pass it when --filter was actually given; a bare --gtest-args
-  # run (e.g. --gtest_shuffle) then exercises the whole binary as one process,
-  # which is what reproduces test-order-dependent failures.
+  if ($exes.Count -eq 0) { Fail 2 'yaze_test_unit.exe not found under the build dir' }
+  $selectedExes = @()
+  if ($job.filter) {
+    foreach ($cand in $exes) {
+      $listed = & $cand.FullName --gtest_list_tests "--gtest_filter=$($job.filter)" 2>$null
+      if ($LASTEXITCODE -eq 0 -and ($listed | Where-Object { $_ -match '^[^ \t].*\.$' })) {
+        $selectedExes += $cand
+      }
+    }
+  }
+  if ($selectedExes.Count -eq 0) { $selectedExes = @($exes[0]) }
   $testArgs = @()
   if ($job.filter) { $testArgs += "--gtest_filter=$($job.filter)" }
   if ($job.gtest_args) { $testArgs += ($job.gtest_args -split '\s+' | Where-Object { $_ }) }
-  $testArgs += "--gtest_output=xml:$junit"
   Push-Location $BuildDir
-  $testRc = Run $testLog $exe.FullName $testArgs
+  $testRc = 0
+  for ($idx = 0; $idx -lt $selectedExes.Count; $idx++) {
+    $bin = $selectedExes[$idx]
+    $outXml = if ($idx -eq 0) { $junit } else { Join-Path $Out "junit-$($bin.BaseName).xml" }
+    $rc = Run $testLog $bin.FullName ($testArgs + @("--gtest_output=xml:$outXml"))
+    if ($rc -ne 0) { $testRc = $rc }
+  }
   Pop-Location
 }
 $times.test_s = [math]::Round($sw.Elapsed.TotalSeconds, 1)

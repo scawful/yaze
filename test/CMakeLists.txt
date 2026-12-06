@@ -39,10 +39,11 @@ if(YAZE_BUILD_TESTS)
   # suites. CI presets turn this off; build a quick target by name locally.
   option(YAZE_BUILD_QUICK_TESTS
     "Build quick test binaries that duplicate stable suite sources" ON)
-  # Shard counts: yaze_test_unit does about 130 s of Debug work on an M-series
-  # Mac, so 10 shards average about 13 s. The heaviest fixture
-  # (DungeonRoomCensusCommandTest, about 20 s) sets the floor for one shard.
-  set(YAZE_TEST_SHARDS_yaze_test_unit 10)
+  # Layered unit binaries split the 301 MB monolith into headless CORE/CLI
+  # targets plus the editor/GUI unit target; all three share the `unit` label.
+  set(YAZE_TEST_SHARDS_yaze_test_core 4)
+  set(YAZE_TEST_SHARDS_yaze_test_cli 2)
+  set(YAZE_TEST_SHARDS_yaze_test_unit 6)
   set(YAZE_TEST_SHARDS_yaze_test_integration 1)
   # A shard runs hundreds of cases. Under `taskpolicy -b` (efficiency cores,
   # about 5x slower) the heaviest unit shard takes about 180 s, so allow 600 s.
@@ -223,6 +224,126 @@ if(YAZE_BUILD_TESTS)
         target_link_options(${suite_name} PRIVATE -Wl,--stack,16777216)
       endif()
     endif()
+  endfunction()
+
+  # Adds a headless test executable (CORE or CLI layer) using the minimal
+  # yaze_headless_main.cc entry point with zero yaze_editor / yaze_test_support
+  # / ImGuiTestEngine link dependencies.
+  function(yaze_add_headless_test_executable suite_name layer)
+    set(sources ${ARGN})
+    add_executable(${suite_name} yaze_headless_main.cc ${sources})
+
+    target_precompile_headers(${suite_name} PRIVATE
+      "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/src/yaze_pch.h>"
+      <gtest/gtest.h>
+      <gmock/gmock.h>
+    )
+
+    target_include_directories(${suite_name} PUBLIC
+      ${YAZE_TEST_GENERATED_DIR}
+      ${CMAKE_SOURCE_DIR}/src
+      ${CMAKE_SOURCE_DIR}/inc
+      ${CMAKE_SOURCE_DIR}/test
+      ${CMAKE_SOURCE_DIR}/test/framework
+      ${CMAKE_SOURCE_DIR}/ext
+      ${PROJECT_BINARY_DIR}
+    )
+
+    set(_headless_libs
+      yaze_core_lib
+      yaze_zelda3
+      yaze_rom
+      yaze_gfx
+      yaze_util
+    )
+    if(layer STREQUAL "CLI")
+      if(TARGET yaze_agent)
+        list(PREPEND _headless_libs yaze_agent)
+      endif()
+      if(TARGET yaze_cli_core)
+        list(PREPEND _headless_libs yaze_cli_core)
+      endif()
+    elseif(NOT layer STREQUAL "CORE")
+      message(FATAL_ERROR "Unknown headless test layer '${layer}' for ${suite_name}")
+    endif()
+
+    if(UNIX AND NOT APPLE)
+      target_link_options(${suite_name} PRIVATE -Wl,--no-as-needed)
+      target_link_libraries(${suite_name} PRIVATE
+        -Wl,--start-group
+        ${_headless_libs}
+        -Wl,--end-group
+        gmock_main
+        gtest_main
+        absl::failure_signal_handler
+        absl::flags
+        absl::flags_parse
+        absl::hash
+      )
+    else()
+      target_link_libraries(${suite_name} PRIVATE
+        ${_headless_libs}
+        gmock_main
+        gtest_main
+        absl::failure_signal_handler
+        absl::flags
+        absl::flags_parse
+        absl::hash
+      )
+    endif()
+
+    if(YAZE_ENABLE_JSON AND TARGET nlohmann_json::nlohmann_json)
+      target_link_libraries(${suite_name} PRIVATE nlohmann_json::nlohmann_json)
+    endif()
+    if(layer STREQUAL "CLI" AND TARGET httplib::httplib)
+      target_link_libraries(${suite_name} PRIVATE httplib::httplib)
+    endif()
+    if(YAZE_ENABLE_Z3DK AND YAZE_Z3DK_FOUND AND TARGET yaze::z3dk)
+      target_link_libraries(${suite_name} PRIVATE yaze::z3dk)
+      target_compile_definitions(${suite_name} PRIVATE YAZE_WITH_Z3DK=1)
+    endif()
+
+    if(layer STREQUAL "CLI" AND WIN32 AND MSVC AND YAZE_WITH_GRPC AND YAZE_PROTOBUF_WHOLEARCHIVE_TARGETS)
+      foreach(_yaze_proto_target IN LISTS YAZE_PROTOBUF_WHOLEARCHIVE_TARGETS)
+        if(TARGET ${_yaze_proto_target})
+          get_target_property(_target_type ${_yaze_proto_target} TYPE)
+          if(_target_type MATCHES ".*_LIBRARY")
+            target_link_options(${suite_name} PRIVATE /WHOLEARCHIVE:$<TARGET_FILE:${_yaze_proto_target}>)
+          endif()
+        endif()
+      endforeach()
+    endif()
+
+    if(WIN32)
+      if(MSVC)
+        target_link_options(${suite_name} PRIVATE /STACK:16777216)
+      else()
+        target_link_options(${suite_name} PRIVATE -Wl,--stack,16777216)
+      endif()
+    endif()
+  endfunction()
+
+  function(yaze_add_headless_test_suite suite_name label layer)
+    yaze_add_headless_test_executable(${suite_name} ${layer} ${ARGN})
+    if(NOT YAZE_TEST_PER_CASE AND DEFINED YAZE_TEST_SHARDS_${suite_name})
+      yaze_add_test_shards(${suite_name} "${label}"
+        ${YAZE_TEST_SHARDS_${suite_name}} "*")
+      return()
+    endif()
+    include(GoogleTest)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.4")
+      string(REPLACE ";" "\\;" _suite_labels "${label}")
+    else()
+      string(REPLACE ";" "\\\\;" _suite_labels "${label}")
+    endif()
+    set(_gtest_discover_args
+      WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+      PROPERTIES LABELS "${_suite_labels}"
+    )
+    if(WIN32)
+      list(APPEND _gtest_discover_args DISCOVERY_TIMEOUT 60)
+    endif()
+    gtest_discover_tests(${suite_name} ${_gtest_discover_args})
   endfunction()
 
   # Helper function to create and configure a test executable for a suite of tests.
@@ -1019,7 +1140,86 @@ if(YAZE_BUILD_TESTS)
     )
   endif()
 
-  yaze_add_test_suite(yaze_test_unit "stable;unit" OFF ${STABLE_UNIT_TEST_SOURCES})
+  # Partition STABLE_UNIT_TEST_SOURCES across layered binaries so headless
+  # core and CLI tests compile/link without yaze_editor, yaze_test_support, or
+  # ImGuiTestEngine. yaze_test_unit keeps editor/GUI/emulator/platform tests
+  # and depends on yaze_test_core + yaze_test_cli so `--target yaze_test_unit`
+  # and `ctest -L ^unit$` continue to build and run 100% of unit tests.
+  set(_YAZE_UNIT_EDITOR_LAYER_OVERRIDES
+    unit/cli/dungeon_room_diff_commands_test.cc
+    unit/cli/graphics_context_command_test.cc
+    unit/core/project_capability_profile_test.cc
+    unit/gfx/arena_retirement_test.cc
+    unit/object_selection_test.cc
+    unit/palette_json_test.cc
+    unit/rom/lyra_layout_descriptor_test.cc
+    unit/rom/native_overworld_endpoint_session_test.cc
+    unit/rom/native_overworld_placement_save_test.cc
+    unit/rom/private_lyra_reservation_test.cc
+    unit/service/project_asset_watcher_test.cc
+    unit/snes_color_test.cc
+    unit/zelda3/dungeon/room_graphics_palette_test.cc
+    unit/zelda3/dungeon_component_unit_test.cc
+    unit/zelda3/dungeon_stream_auto_relocation_test.cc
+    unit/zelda3/overworld_entrance_door_test.cc
+    unit/zelda3/overworld_event_overlay_test.cc
+    unit/zelda3/overworld_graphics_preview_test.cc
+    unit/zelda3/overworld_sprite_io_test.cc
+    unit/zelda3/sprite_tier123a_test.cc
+  )
+  set(_YAZE_UNIT_CLI_LAYER_OVERRIDES
+    unit/core/tail_expansion_guard_test.cc
+    unit/deps/dependency_smoke_test.cc
+    unit/rom/lyra_old_table_audit_test.cc
+    unit/tools/project_graph_tool_test.cc
+    unit/zelda3/dungeon/custom_collision_bank_compaction_test.cc
+    unit/zelda3/dungeon/dungeon_path_audit_test.cc
+    unit/zelda3/dungeon/dungeon_room_layout_test.cc
+    unit/zelda3/dungeon/oracle_rom_safety_preflight_test.cc
+    unit/zelda3/dungeon/room_header_allocator_test.cc
+    unit/zelda3/gfx_sheet_inventory_test.cc
+    unit/zelda3/gfx_sheet_png_test.cc
+    unit/zelda3/menu_tilemap_test.cc
+  )
+
+  set(STABLE_UNIT_CORE_TEST_SOURCES)
+  set(STABLE_UNIT_CLI_TEST_SOURCES)
+  set(STABLE_UNIT_EDITOR_TEST_SOURCES)
+  foreach(_src IN LISTS STABLE_UNIT_TEST_SOURCES)
+    if(_src IN_LIST _YAZE_UNIT_EDITOR_LAYER_OVERRIDES
+       OR _src MATCHES "^(unit/editor/|unit/gui/|unit/emu/|platform/|\\.\\./src/)")
+      list(APPEND STABLE_UNIT_EDITOR_TEST_SOURCES "${_src}")
+    elseif(TARGET yaze_cli_core
+           AND (_src IN_LIST _YAZE_UNIT_CLI_LAYER_OVERRIDES
+                OR _src MATCHES "^(unit/cli/|cli/)"))
+      list(APPEND STABLE_UNIT_CLI_TEST_SOURCES "${_src}")
+    elseif(_src MATCHES "^(unit/util/|unit/rom/|unit/core/|unit/zelda3/|unit/gfx/|unit/diggable_tiles_test\\.cc$|unit/dungeon_object_drawer_test\\.cc$)")
+      list(APPEND STABLE_UNIT_CORE_TEST_SOURCES "${_src}")
+    else()
+      list(APPEND STABLE_UNIT_EDITOR_TEST_SOURCES "${_src}")
+    endif()
+  endforeach()
+
+  list(LENGTH STABLE_UNIT_TEST_SOURCES _total_unit_srcs)
+  list(LENGTH STABLE_UNIT_CORE_TEST_SOURCES _core_unit_srcs)
+  list(LENGTH STABLE_UNIT_CLI_TEST_SOURCES _cli_unit_srcs)
+  list(LENGTH STABLE_UNIT_EDITOR_TEST_SOURCES _editor_unit_srcs)
+  math(EXPR _partitioned_unit_srcs "${_core_unit_srcs} + ${_cli_unit_srcs} + ${_editor_unit_srcs}")
+  if(NOT _partitioned_unit_srcs EQUAL _total_unit_srcs)
+    message(FATAL_ERROR
+      "Unit test layer partition mismatch: ${_partitioned_unit_srcs} != ${_total_unit_srcs}")
+  endif()
+  message(STATUS "Unit test layers: yaze_test_core=${_core_unit_srcs}, yaze_test_cli=${_cli_unit_srcs}, yaze_test_unit=${_editor_unit_srcs} (total=${_total_unit_srcs})")
+
+  yaze_add_headless_test_suite(yaze_test_core "stable;unit;unit_core" CORE ${STABLE_UNIT_CORE_TEST_SOURCES})
+  if(STABLE_UNIT_CLI_TEST_SOURCES)
+    yaze_add_headless_test_suite(yaze_test_cli "stable;unit;unit_cli" CLI ${STABLE_UNIT_CLI_TEST_SOURCES})
+  endif()
+  yaze_add_test_suite(yaze_test_unit "stable;unit;unit_editor" OFF ${STABLE_UNIT_EDITOR_TEST_SOURCES})
+  add_dependencies(yaze_test_unit yaze_test_core)
+  if(TARGET yaze_test_cli)
+    add_dependencies(yaze_test_unit yaze_test_cli)
+  endif()
   add_test(
     NAME TestRunnerDiscoveryContract
     COMMAND ${CMAKE_COMMAND}
