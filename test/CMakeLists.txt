@@ -256,6 +256,12 @@ if(YAZE_BUILD_TESTS)
       yaze_gfx
       yaze_util
     )
+    if(APPLE AND TARGET yaze_app_core_lib)
+      # macOS provides FileDialogWrapper and GetBundleResourcePath via
+      # file_dialog.mm inside yaze_app_core_lib (non-Apple builds use
+      # file_dialog_nfd.cc inside yaze_gui_core).
+      list(APPEND _headless_libs yaze_app_core_lib)
+    endif()
     if(layer STREQUAL "CLI")
       if(TARGET yaze_agent)
         list(PREPEND _headless_libs yaze_agent)
