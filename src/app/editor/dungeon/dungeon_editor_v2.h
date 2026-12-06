@@ -65,6 +65,7 @@ struct GraphicsEditContext;
 class DungeonEditorPaletteRefreshTestPeer;
 class DungeonEditorV2MinecartTrackTestPeer;
 class DungeonEditorV2MinecartNodeTestPeer;
+class DungeonEditorV2MinecartRailEditingTestPeer;
 struct MinecartNodeBrush;
 class DungeonEditorV2ObjectTileEditorTestPeer;
 class DungeonEditorV2EntranceCameraTestPeer;
@@ -468,6 +469,7 @@ class DungeonEditorV2 : public Editor {
   friend class DungeonRoomTransferTestPeer;
   friend class DungeonEditorV2MinecartTrackTestPeer;
   friend class DungeonEditorV2MinecartNodeTestPeer;
+  friend class DungeonEditorV2MinecartRailEditingTestPeer;
   friend class DungeonEditorV2ObjectTileEditorTestPeer;
   friend class DungeonEditorV2EntranceCameraTestPeer;
   friend class DungeonEditorEntrancePropertiesTestPeer;
@@ -581,6 +583,10 @@ class DungeonEditorV2 : public Editor {
   absl::Status ApplyMinecartTrackEdit(const MinecartTrack& before,
                                       const MinecartTrack& after,
                                       bool move_cart);
+  absl::Status ApplyMinecartRailStroke(int room_id,
+                                       const zelda3::RailStrokePlan& plan);
+  absl::Status ApplyMinecartSwitchChannel(int room_id, size_t sprite_index,
+                                          int new_channel);
   absl::StatusOr<std::unique_ptr<UndoAction>> PairMinecartObjectCollision(
       int room_id, const std::vector<zelda3::RoomObject>& before,
       const std::vector<zelda3::RoomObject>& after,

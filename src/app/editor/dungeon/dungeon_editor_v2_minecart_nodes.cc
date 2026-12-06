@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
+#include "zelda3/dungeon/minecart_edit_ops.h"
 
 namespace yaze::editor {
 namespace {
@@ -116,6 +117,33 @@ absl::StatusOr<MinecartNodePlacement> PreviewMinecartNodePlacement(
       if (brush.collision < 0xB7 || brush.collision > 0xBA)
         return absl::InvalidArgumentError("Choose a cart stop B7..BA");
       break;
+    case MinecartNodeKind::kReturnDock: {
+      if (brush.collision < 0xB7 || brush.collision > 0xBA)
+        return absl::InvalidArgumentError("Choose a cart stop B7..BA");
+      std::vector<zelda3::MinecartTrackStart> starts;
+      starts.reserve(tracks.size());
+      for (const auto& t : tracks) {
+        starts.push_back(
+            zelda3::MinecartTrackStart{t.id, t.room_id, t.start_x, t.start_y});
+      }
+      const bool moving = brush.source_x != -1 || brush.source_y != -1;
+      MinecartNodePlacement result;
+      if (moving) {
+        ASSIGN_OR_RETURN(
+            auto plan, zelda3::PlanMoveReturnDock(
+                           room, brush.source_x, brush.source_y, tile_x, tile_y,
+                           brush.id, brush.collision, starts));
+        result.sprites = std::move(plan.sprites_after);
+        result.collision = std::move(plan.collision_after);
+      } else {
+        ASSIGN_OR_RETURN(auto plan, zelda3::PlanAttachReturnDock(
+                                        room, tile_x, tile_y, brush.id,
+                                        brush.collision, starts));
+        result.sprites = std::move(plan.sprites_after);
+        result.collision = std::move(plan.collision_after);
+      }
+      return result;
+    }
     case MinecartNodeKind::kSwitch:
       sprite_id = 0xAF;
       break;
@@ -330,11 +358,15 @@ absl::Status DungeonEditorV2::PlaceMinecartNode(
     return absl::OkStatus();
   };
   RETURN_IF_ERROR(restore(true));
-  const char* description = brush_snapshot.kind == MinecartNodeKind::kCartStart
-                                ? "Place cart start"
-                            : brush_snapshot.kind == MinecartNodeKind::kSwitch
-                                ? "Place minecart switch"
-                                : "Place switch track";
+  const bool moving_node =
+      brush_snapshot.source_x != -1 || brush_snapshot.source_y != -1;
+  const char* description =
+      brush_snapshot.kind == MinecartNodeKind::kCartStart ? "Place cart start"
+      : brush_snapshot.kind == MinecartNodeKind::kReturnDock
+          ? (moving_node ? "Move return dock" : "Attach return dock")
+      : brush_snapshot.kind == MinecartNodeKind::kSwitch
+          ? "Place minecart switch"
+          : "Place switch track";
   undo_manager_.Push(std::make_unique<MinecartNodeAction>(
       description, std::move(restore), bytes));
   return absl::OkStatus();

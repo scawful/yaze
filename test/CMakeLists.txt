@@ -470,6 +470,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/minecart_track_editor_panel_test.cc
     unit/editor/minecart_collision_tool_test.cc
     unit/editor/minecart_node_placement_test.cc
+    unit/editor/minecart_rail_editing_test.cc
     unit/editor/minecart_palette_workflow_test.cc
     unit/editor/project_manager_validator_test.cc
     unit/editor/tile_painting_manager_test.cc
@@ -857,6 +858,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon_fun_metrics_test.cc
     unit/zelda3/dungeon/dungeon_path_audit_test.cc
     unit/zelda3/dungeon/minecart_audit_test.cc
+    unit/zelda3/dungeon/minecart_route_model_test.cc
     unit/zelda3/dungeon/custom_collision_bank_compaction_test.cc
     unit/zelda3/dungeon/track_collision_generator_test.cc
     unit/zelda3/dungeon/room_layer_manager_test.cc

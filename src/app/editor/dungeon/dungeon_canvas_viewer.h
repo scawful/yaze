@@ -24,6 +24,7 @@
 #include "app/editor/dungeon/inspectors/dungeon_chest_editor.h"
 #include "app/editor/dungeon/inspectors/dungeon_connection_editor.h"
 #include "app/editor/dungeon/inspectors/dungeon_room_transfer_editor.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
 #include "app/editor/editor.h"
 #include "app/gfx/backend/irenderer.h"
 #include "app/gfx/types/snes_palette.h"
@@ -810,6 +811,15 @@ class DungeonCanvasViewer {
   void SetMinecartTrackPanel(MinecartTrackEditorPanel* panel) {
     minecart_track_panel_ = panel;
   }
+  MinecartTrackEditorPanel* minecart_track_panel() const {
+    return minecart_track_panel_;
+  }
+  MinecartRideInspectorState& minecart_ride_state() {
+    return minecart_ride_state_;
+  }
+  const MinecartRideInspectorState& minecart_ride_state() const {
+    return minecart_ride_state_;
+  }
   void SetPinned(bool pinned) { is_pinned_ = pinned; }
   void SetPinCallback(std::function<void(bool)> callback) {
     pin_callback_ = std::move(callback);
@@ -1343,6 +1353,7 @@ class DungeonCanvasViewer {
   std::function<void(int)> duplicate_room_view_callback_;
   std::function<void(int, const zelda3::RoomObject&)> edit_graphics_callback_;
   MinecartTrackEditorPanel* minecart_track_panel_ = nullptr;
+  MinecartRideInspectorState minecart_ride_state_;
   MinecartCanvasTool minecart_canvas_tool_;
   MinecartCollisionTool minecart_collision_tool_;
   bool minecart_owned_input_ = false;

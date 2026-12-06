@@ -226,6 +226,12 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonPauseMapApplyCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMinecartAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMinecartMapCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonMinecartRouteCommandHandler>());
+  handlers.push_back(
+      std::make_unique<DungeonMinecartAttachDockCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonMinecartDrawRailCommandHandler>());
+  handlers.push_back(
+      std::make_unique<DungeonMinecartLinkSwitchCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPathAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonDesignAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonDoorStampAuditCommandHandler>());

@@ -260,6 +260,28 @@ void DungeonEditorV2::ConfigureMinecartProjectCallbacks() {
         }
         return ApplyMinecartCollisionBatch(preview, options);
       });
+  minecart_track_editor_panel_->SetRailStrokeCallback(
+      [this, editor_manager, session_id](
+          int room, const zelda3::RailStrokePlan& plan) -> absl::Status {
+        if (editor_manager != nullptr &&
+            !editor_manager->IsCurrentProjectContextOwnedBySession(
+                session_id)) {
+          return absl::FailedPreconditionError(
+              "Activate this dungeon project before drawing rails");
+        }
+        return ApplyMinecartRailStroke(room, plan);
+      });
+  minecart_track_editor_panel_->SetSwitchChannelCallback(
+      [this, editor_manager, session_id](int room, size_t sprite_index,
+                                         int new_channel) -> absl::Status {
+        if (editor_manager != nullptr &&
+            !editor_manager->IsCurrentProjectContextOwnedBySession(
+                session_id)) {
+          return absl::FailedPreconditionError(
+              "Activate this dungeon project before linking switch channels");
+        }
+        return ApplyMinecartSwitchChannel(room, sprite_index, new_channel);
+      });
   if (editor_manager == nullptr) {
     minecart_track_editor_panel_->SetProjectChangedCallback({});
     minecart_track_editor_panel_->SetProjectDraftChangedCallback({});
