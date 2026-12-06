@@ -2117,6 +2117,314 @@ TEST(DungeonDoctorTest, RefusesUnrecognizedLayoutBeforeReportingCoverage) {
   EXPECT_THAT(output, Not(HasSubstr("total_rooms")));
 }
 
+// A closed 16x16 rim: 4x4 corners plus 8-tile faces enclose 8x8 Tile8 cells.
+// Wall faces 0x001/0x002/0x061/0x062 draw `size` 2-tile repeats (size 4 = 8).
+std::vector<zelda3::RoomObject> ClosedWallRimBox() {
+  return {
+      zelda3::RoomObject(0x100, 8, 8, 0, 0),
+      zelda3::RoomObject(0x001, 12, 8, 4, 0),
+      zelda3::RoomObject(0x102, 20, 8, 0, 0),
+      zelda3::RoomObject(0x062, 20, 12, 4, 0),
+      zelda3::RoomObject(0x103, 20, 20, 0, 0),
+      zelda3::RoomObject(0x002, 12, 20, 4, 0),
+      zelda3::RoomObject(0x101, 8, 20, 0, 0),
+      zelda3::RoomObject(0x061, 8, 12, 4, 0),
+  };
+}
+
+std::vector<nlohmann::json> ParseDoctorFindingObjects(
+    const nlohmann::json& report) {
+  std::vector<nlohmann::json> out;
+  for (const auto& entry : report.at("findings")) {
+    out.push_back(entry.is_string()
+                      ? nlohmann::json::parse(entry.get<std::string>())
+                      : entry);
+  }
+  return out;
+}
+
+bool HasFindingId(const std::vector<nlohmann::json>& findings,
+                  const std::string& id) {
+  for (const auto& f : findings) {
+    if (f.value("id", "") == id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+TEST(DungeonDoctorTest, FlagsStackedWallFaceRows) {
+  const zelda3::RoomObject wall_top(0x001, 10, 8, 3, 0);
+  const zelda3::RoomObject wall_stacked(0x001, 10, 12, 3, 0);
+  NativeChestRom stacked_horiz(
+      NativeRoomWithChestsImage({wall_top, wall_stacked}, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &stacked_horiz.rom, &output)
+          .ok())
+      << output;
+  const auto json = nlohmann::json::parse(output);
+  const auto findings = ParseDoctorFindingObjects(json);
+  EXPECT_TRUE(HasFindingId(findings, "stacked_wall_face")) << output;
+  EXPECT_FALSE(HasFindingId(findings, "closed_wall_rim_no_ceiling_fill"));
+  const auto room_entry =
+      nlohmann::json::parse(json.at("rooms").at(0).get<std::string>());
+  EXPECT_TRUE(room_entry.at("objects_valid").get<bool>());
+
+  // Vertical stacked wall faces (0x061 side-by-side) also trigger.
+  const zelda3::RoomObject v_left(0x061, 8, 10, 3, 0);
+  const zelda3::RoomObject v_right(0x061, 12, 10, 3, 0);
+  NativeChestRom stacked_vert(NativeRoomWithChestsImage({v_left, v_right}, {}));
+  output.clear();
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &stacked_vert.rom, &output)
+          .ok())
+      << output;
+  EXPECT_TRUE(
+      HasFindingId(ParseDoctorFindingObjects(nlohmann::json::parse(output)),
+                   "stacked_wall_face"))
+      << output;
+
+  // Separated opposite walls and collinear continuations stay clean.
+  const zelda3::RoomObject wall_ext(0x001, 18, 8, 3, 0);
+  const zelda3::RoomObject wall_south(0x002, 10, 20, 3, 0);
+  NativeChestRom valid(
+      NativeRoomWithChestsImage({wall_top, wall_ext, wall_south}, {}));
+  output.clear();
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &valid.rom, &output).ok())
+      << output;
+  EXPECT_FALSE(
+      HasFindingId(ParseDoctorFindingObjects(nlohmann::json::parse(output)),
+                   "stacked_wall_face"))
+      << output;
+}
+
+TEST(DungeonDoctorTest, FlagsClosedWallRimWithoutCeilingOrFloor) {
+  NativeChestRom no_fill(NativeRoomWithChestsImage(ClosedWallRimBox(), {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &no_fill.rom, &output).ok())
+      << output;
+  EXPECT_TRUE(
+      HasFindingId(ParseDoctorFindingObjects(nlohmann::json::parse(output)),
+                   "closed_wall_rim_no_ceiling_fill"))
+      << output;
+
+  // A partial 4x4 ceiling (0x0C0 size=0) leaves 48 of 64 interior cells open.
+  auto partial_objects = ClosedWallRimBox();
+  partial_objects.emplace_back(0x0C0, 12, 12, 0, 0);
+  NativeChestRom partial_fill(NativeRoomWithChestsImage(partial_objects, {}));
+  output.clear();
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &partial_fill.rom, &output)
+          .ok())
+      << output;
+  EXPECT_TRUE(
+      HasFindingId(ParseDoctorFindingObjects(nlohmann::json::parse(output)),
+                   "closed_wall_rim_incomplete_ceiling_fill"))
+      << output;
+}
+
+TEST(DungeonDoctorTest, AllowsClosedWallRimWithCeilingFillOrFloor) {
+  // Full 8x8 ceiling fill (0x0C0 size=0x05 -> 2x2 super-squares = 8x8 tiles).
+  auto ceiling_objects = ClosedWallRimBox();
+  ceiling_objects.emplace_back(0x0C0, 12, 12, 0x05, 0);
+  NativeChestRom filled_ceiling(NativeRoomWithChestsImage(ceiling_objects, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &filled_ceiling.rom, &output)
+          .ok())
+      << output;
+  const auto ceiling_findings =
+      ParseDoctorFindingObjects(nlohmann::json::parse(output));
+  EXPECT_FALSE(
+      HasFindingId(ceiling_findings, "closed_wall_rim_no_ceiling_fill"))
+      << output;
+  EXPECT_FALSE(
+      HasFindingId(ceiling_findings, "closed_wall_rim_incomplete_ceiling_fill"))
+      << output;
+  EXPECT_FALSE(HasFindingId(ceiling_findings, "stacked_wall_face")) << output;
+
+  // Explicit 8x8 floor tile object (0x0C4 Floor 1) inside the rim is valid.
+  auto floor_objects = ClosedWallRimBox();
+  floor_objects.emplace_back(0x0C4, 12, 12, 0x05, 0);
+  NativeChestRom filled_floor(NativeRoomWithChestsImage(floor_objects, {}));
+  output.clear();
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &filled_floor.rom, &output)
+          .ok())
+      << output;
+  const auto floor_findings =
+      ParseDoctorFindingObjects(nlohmann::json::parse(output));
+  EXPECT_FALSE(HasFindingId(floor_findings, "closed_wall_rim_no_ceiling_fill"))
+      << output;
+  EXPECT_FALSE(
+      HasFindingId(floor_findings, "closed_wall_rim_incomplete_ceiling_fill"))
+      << output;
+}
+
+TEST(DungeonDoctorTest, AllowsOpenSplitDividerAndPlayableChamberWithSprites) {
+  // Room-spanning horizontal divider wall stays open to exterior room bounds.
+  const zelda3::RoomObject split_left(0x002, 0, 16, 15, 0);
+  const zelda3::RoomObject split_right(0x002, 32, 16, 15, 0);
+  NativeChestRom split_rom(
+      NativeRoomWithChestsImage({split_left, split_right}, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &split_rom.rom, &output).ok())
+      << output;
+  const auto split_findings =
+      ParseDoctorFindingObjects(nlohmann::json::parse(output));
+  EXPECT_FALSE(HasFindingId(split_findings, "closed_wall_rim_no_ceiling_fill"))
+      << output;
+  EXPECT_FALSE(HasFindingId(split_findings, "stacked_wall_face")) << output;
+
+  // Closed rim with a sprite inside marks a playable enclosed sub-chamber.
+  // The fixture image is inspection-only once loaded, so the sprite pointer
+  // table and streams go into the image bytes before the ROM opens.
+  auto bytes = NativeRoomWithChestsImage(ClosedWallRimBox(), {});
+  bytes[zelda3::kRoomsSpritePointer] = 0x00;
+  bytes[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+  const auto set_sprite_pointer = [&](int room_id, int pc_addr) {
+    const uint32_t snes = PcToSnes(pc_addr);
+    bytes[table_pc + room_id * 2] = snes & 0xFF;
+    bytes[table_pc + room_id * 2 + 1] = (snes >> 8) & 0xFF;
+  };
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    set_sprite_pointer(room_id, zelda3::kSpritesData + 0x20);
+  }
+  set_sprite_pointer(0, zelda3::kSpritesData);
+  // Sort byte, then one sprite at 16px (7,7) = Tile8 (14,14), inside the rim.
+  const std::vector<uint8_t> room0_sprites = {0x00, 7, 7, 0x10, 0xFF};
+  std::copy(room0_sprites.begin(), room0_sprites.end(),
+            bytes.begin() + zelda3::kSpritesData);
+  bytes[zelda3::kSpritesData + 0x20] = 0x00;
+  bytes[zelda3::kSpritesData + 0x21] = 0xFF;
+  NativeChestRom sprite_rom(bytes);
+  output.clear();
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &sprite_rom.rom, &output).ok())
+      << output;
+  const auto sprite_json = nlohmann::json::parse(output);
+  EXPECT_EQ(sprite_json.at("total_sprites").get<int>(), 1) << output;
+  EXPECT_FALSE(HasFindingId(ParseDoctorFindingObjects(sprite_json),
+                            "closed_wall_rim_no_ceiling_fill"))
+      << output;
+}
+
+std::vector<nlohmann::json> RunDoctorFindings(
+    const std::vector<zelda3::RoomObject>& objects) {
+  NativeChestRom fixture(NativeRoomWithChestsImage(objects, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  EXPECT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &fixture.rom, &output).ok())
+      << output;
+  return ParseDoctorFindingObjects(nlohmann::json::parse(output));
+}
+
+// A wall return hanging from a north wall between two doors (Oracle D4 room
+// 0x46, accepted revision): concave joins at the outer wall, side faces,
+// convex corners, a bottom run, and a 0x0C0 ceiling filling the interior.
+std::vector<zelda3::RoomObject> CeilingFilledWallReturn() {
+  return {
+      zelda3::RoomObject(0x001, 6, 36, 0, 0),   // outer wall, 52 tiles
+      zelda3::RoomObject(0x102, 22, 36, 0, 0),  // concave NW join
+      zelda3::RoomObject(0x100, 34, 36, 0, 0),  // concave NE join
+      zelda3::RoomObject(0x0C0, 26, 36, 5, 0),  // 8x8 ceiling fill
+      zelda3::RoomObject(0x062, 22, 40, 2, 0),  // west face
+      zelda3::RoomObject(0x061, 34, 40, 2, 0),  // east face
+      zelda3::RoomObject(0x106, 22, 44, 0, 0),  // convex SW
+      zelda3::RoomObject(0x104, 34, 44, 0, 0),  // convex SE
+      zelda3::RoomObject(0x001, 26, 44, 4, 0),  // bottom run
+  };
+}
+
+TEST(DungeonDoctorTest, ListsWallLintRulesInJson) {
+  NativeChestRom fixture(NativeRoomWithChestsImage({}, {}));
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &fixture.rom, &output).ok())
+      << output;
+  const auto json = nlohmann::json::parse(output);
+  ASSERT_TRUE(json.contains("wall_lint_rules")) << output;
+  std::vector<std::string> rules;
+  for (const auto& rule : json.at("wall_lint_rules")) {
+    rules.push_back(rule.get<std::string>());
+  }
+  EXPECT_THAT(rules, ::testing::Contains("stacked_wall_face"));
+  EXPECT_THAT(rules, ::testing::Contains("wall_corner_missing_arm"));
+}
+
+TEST(DungeonDoctorTest, AcceptsCeilingFilledWallReturn) {
+  const auto findings = RunDoctorFindings(CeilingFilledWallReturn());
+  EXPECT_FALSE(HasFindingId(findings, "stacked_wall_face"));
+  EXPECT_FALSE(HasFindingId(findings, "wall_corner_missing_arm"));
+  EXPECT_FALSE(HasFindingId(findings, "closed_wall_rim_no_ceiling_fill"));
+  EXPECT_FALSE(
+      HasFindingId(findings, "closed_wall_rim_incomplete_ceiling_fill"));
+}
+
+TEST(DungeonDoctorTest, FlagsWallReturnFilledWithStackedFaces) {
+  // The rejected revision filled the same return with two extra 0x001 rows
+  // instead of a ceiling ("it needs ceiling tiles not repeated walls").
+  auto objects = CeilingFilledWallReturn();
+  objects.erase(objects.begin() + 3);  // drop the 0x0C0 fill
+  objects.emplace_back(0x001, 26, 38, 4, 0);
+  objects.emplace_back(0x001, 26, 41, 4, 0);
+  const auto findings = RunDoctorFindings(objects);
+  EXPECT_TRUE(HasFindingId(findings, "stacked_wall_face"));
+  EXPECT_FALSE(HasFindingId(findings, "wall_corner_missing_arm"));
+}
+
+TEST(DungeonDoctorTest, FlagsWallCornerWithoutJoiningRuns) {
+  // A convex SW corner alone on the floor joins nothing on its N or E side.
+  const auto lone =
+      RunDoctorFindings({zelda3::RoomObject(0x106, 30, 30, 0, 0)});
+  ASSERT_TRUE(HasFindingId(lone, "wall_corner_missing_arm"));
+  for (const auto& f : lone) {
+    if (f.value("id", "") == "wall_corner_missing_arm") {
+      EXPECT_THAT(f.value("message", ""), HasSubstr("0x106 at (30,30)"));
+      EXPECT_THAT(f.value("message", ""), HasSubstr("its NE side"));
+    }
+  }
+
+  // With only the west face above it, the east arm is still missing.
+  const auto half = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+  });
+  ASSERT_TRUE(HasFindingId(half, "wall_corner_missing_arm"));
+  for (const auto& f : half) {
+    if (f.value("id", "") == "wall_corner_missing_arm") {
+      EXPECT_THAT(f.value("message", ""), HasSubstr("its E side"));
+    }
+  }
+
+  // A stair closes an arm just as a wall run does.
+  const auto stair_join = RunDoctorFindings({
+      zelda3::RoomObject(0x062, 30, 26, 2, 0),
+      zelda3::RoomObject(0x106, 30, 30, 0, 0),
+      zelda3::RoomObject(0x131, 34, 30, 0, 0),
+  });
+  EXPECT_FALSE(HasFindingId(stair_join, "wall_corner_missing_arm"));
+
+  // An arm that runs off the room edge needs no join: convex SE 0x104 at the
+  // top edge, with its west arm joined by a north-side run.
+  const auto edge = RunDoctorFindings({
+      zelda3::RoomObject(0x001, 52, 0, 4, 0),
+      zelda3::RoomObject(0x104, 60, 0, 0, 0),
+  });
+  EXPECT_FALSE(HasFindingId(edge, "wall_corner_missing_arm"));
+}
+
 TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {
   const zelda3::RoomObject chest(0xF99, 4, 4, 0, 0);
   NativeChestRom fixture(NativeRoomWithChestsImage({chest}, {{0x0000, 0x24}}));
