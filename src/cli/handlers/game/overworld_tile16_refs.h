@@ -94,8 +94,8 @@ absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
     const project::YazeProject& project, const Rom& rom);
 
 // Aggregate protected Tile16 IDs from event overlay streams, loaded project
-// context, optional `--project` path, optional `--asm-root` directory, and
-// explicit `--pins` ledgers.
+// context, optional `--project` path, ROM-adjacent `project.yaze` / ancestor
+// `Data/` ledgers, optional `--asm-root` directory, and explicit `--pins`.
 absl::StatusOr<Tile16Users> ResolveTile16Protection(
     const Rom& rom, const project::YazeProject* project_context,
     const std::optional<std::string>& project_arg,

@@ -9,6 +9,7 @@
 #include <system_error>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -81,6 +82,67 @@ absl::StatusOr<bool> LoadPinLedgersInDataDir(
     MergeUsers(ledger, out_pins);
   }
   return found_ledger;
+}
+
+std::optional<std::filesystem::path> ReadCodeFolderFromProjectFile(
+    const std::filesystem::path& project_file) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(project_file, ec) || ec) {
+    return std::nullopt;
+  }
+  std::ifstream in(project_file, std::ios::binary);
+  if (!in) {
+    return std::nullopt;
+  }
+  std::string line;
+  while (std::getline(in, line)) {
+    const absl::string_view trimmed = absl::StripAsciiWhitespace(line);
+    if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') {
+      continue;
+    }
+    constexpr absl::string_view kKey = "code_folder=";
+    if (!absl::StartsWith(trimmed, kKey)) {
+      continue;
+    }
+    const absl::string_view value =
+        absl::StripAsciiWhitespace(trimmed.substr(kKey.size()));
+    if (value.empty()) {
+      return std::nullopt;
+    }
+    std::filesystem::path code_path{std::string(value)};
+    if (!code_path.is_absolute()) {
+      code_path = project_file.parent_path() / code_path;
+    }
+    return code_path.lexically_normal();
+  }
+  return std::nullopt;
+}
+
+absl::Status DiscoverTile16PinsNearRom(const Rom& rom, Tile16Users* out_pins) {
+  if (rom.filename().empty()) {
+    return absl::OkStatus();
+  }
+  const auto rom_dir = std::filesystem::path(rom.filename()).parent_path();
+  if (rom_dir.empty()) {
+    return absl::OkStatus();
+  }
+  if (const auto code_dir =
+          ReadCodeFolderFromProjectFile(rom_dir / "project.yaze");
+      code_dir.has_value()) {
+    ASSIGN_OR_RETURN(const auto code_pins,
+                     DiscoverTile16PinsNearPath(*code_dir));
+    MergeUsers(code_pins, out_pins);
+  }
+  std::filesystem::path cursor = rom_dir;
+  for (int depth = 0; depth < 3 && !cursor.empty(); ++depth) {
+    ASSIGN_OR_RETURN(const auto dir_pins, DiscoverTile16PinsNearPath(cursor));
+    MergeUsers(dir_pins, out_pins);
+    if (!cursor.has_parent_path() || cursor.parent_path() == cursor) {
+      break;
+    }
+    cursor = cursor.parent_path();
+  }
+  return absl::OkStatus();
 }
 
 // LoROM, mirror bit ignored: the same mapping the build check uses.
@@ -291,7 +353,7 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
       std::regex::ECMAScript | std::regex::icase);
   static const std::regex kLabel(R"(^\s*#?([A-Za-z_][A-Za-z0-9_]*):)");
   static const std::regex kTableLabel(
-      R"((Tile16|Map16|DoorStyles|UpdateTiles|FenceTile16|GapTile16|MawTiles|Boat_(?:Open|Closed)Tiles|Reveal|Overlay))",
+      R"((Tile16|Map16|DoorStyles|UpdateTiles|FenceTile16|GapTile16|MawTiles|(?:Open|Closed)Tiles|Reveal|Overlay))",
       std::regex::ECMAScript | std::regex::icase);
   static const std::regex kTableExclude(
       R"((_(?:end|End)\b|Offsets|Colors|Caches|Faces))");
@@ -537,6 +599,8 @@ absl::StatusOr<Tile16Users> ResolveTile16Protection(
                        LoadProjectTile16Protection(opened, rom));
       MergeUsers(proj_pins, &protected_ids);
     }
+  } else if (project_context == nullptr) {
+    RETURN_IF_ERROR(DiscoverTile16PinsNearRom(rom, &protected_ids));
   }
 
   if (asm_root.has_value() && !asm_root->empty()) {

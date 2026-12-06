@@ -147,6 +147,18 @@ void CommandRegistry::RegisterHandlers(
             "--rom=/tmp/oos-work.sfc --format=json",
             "z3ed dungeon-move-sprite --room=0x25 --index=0 --x=12 --y=9 "
             "--write --rom=/tmp/oos-work.sfc --format=json"};
+      } else if (name == "dungeon-create-room-header") {
+        metadata.description =
+            "Give a room with a null header pointer its first 14-byte header "
+            "(dry-run by default); placement stays inside --alloc-range or "
+            "the manifest's editor-managed regions";
+        metadata.examples = {
+            "z3ed dungeon-create-room-header --room=0x12E --from-room=0x128 "
+            "--alloc-range=0x22B790-0x22C000 --rom=/tmp/oos-work.sfc "
+            "--format=json",
+            "z3ed dungeon-create-room-header --room=0x12E "
+            "--alloc-range=0x22B790-0x22C000 --write --rom=/tmp/oos-work.sfc "
+            "--format=json"};
       } else if (name == "dungeon-import-room-objects") {
         metadata.description =
             "Copy a room's objects and doors from another ROM (dry-run by "

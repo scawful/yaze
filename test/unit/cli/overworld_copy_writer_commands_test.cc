@@ -1,4 +1,6 @@
 #include "cli/handlers/game/overworld_copy_writer_commands.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
+#include "cli/handlers/game/overworld_tile_catalog_commands.h"
 
 #include <array>
 #include <cstdint>
@@ -830,6 +832,130 @@ TEST_F(CopyWriterCommandTest,
   ASSERT_TRUE(status.ok()) << status << r_ok.dump();
   EXPECT_EQ(Word(ReadFile(out), kTable + 0x126 * 8), 0x0001);
   EXPECT_EQ(Word(ReadFile(out), kTable + 0x476 * 8), 0x0005);
+}
+
+TEST_F(CopyWriterCommandTest,
+       DefineAutoRespectsPinLedgersConsistentWithCatalogUnusedOnly) {
+  NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+  fixture.AddPageTile16(16);
+
+  // Fill every map with Tile32 #0 = [0, 0, 0, 0] so IDs >= 1 are unplaced.
+  const size_t stream_pc = 0x240100;
+  fixture.bytes[stream_pc + 0] = 0xE4;
+  fixture.bytes[stream_pc + 1] = 0xFF;
+  fixture.bytes[stream_pc + 2] = 0x00;
+  fixture.bytes[stream_pc + 3] = 0xFF;
+  for (int m = 0; m < 192; ++m) {
+    fixture.Long(fixture.Entry(20).pc_address + m * 3,
+                 NativeDirectoryFixture::Snes(stream_pc));
+    fixture.Long(fixture.Entry(21).pc_address + m * 3,
+                 NativeDirectoryFixture::Snes(stream_pc));
+  }
+  // Valid empty RTL overlay streams for maps $00..$9F.
+  const size_t rtl_pc = 0x078100;
+  fixture.bytes[rtl_pc] = 0x6B;
+  for (int map = 0; map < overworld::kOverlayStreamMapCount; ++map) {
+    fixture.Long(overworld::kOverlayStreamPointerPc + map * 3,
+                 NativeDirectoryFixture::Snes(rtl_pc));
+  }
+  fixture.Seal();
+
+  // Create a repo tree with Data/tile16_pins.json (pinning 0x126, 0x1A9,
+  // 0x1BB, 0x476, and warn-only 0x127) and a Roms/ copy inside it.
+  const auto repo_dir = dir_ / "repo";
+  std::filesystem::create_directories(repo_dir / "Data");
+  std::filesystem::create_directories(repo_dir / "Roms");
+  {
+    std::ofstream pins(repo_dir / "Data" / "tile16_pins.json");
+    pins << R"({"tile16": {
+      "126": {"def": "0000000000000000", "policy": "block", "users": ["Overworld/entrances.asm:OverworldDoorStyles"]},
+      "127": {"def": "0000000000000000", "policy": "warn",  "users": ["legacy"]},
+      "1A9": {"def": "0000000000000000", "policy": "block", "users": ["Overworld/entrances.asm:OverworldDoorStyles"]},
+      "1BB": {"def": "0000000000000000", "policy": "block", "users": ["Overworld/entrances.asm:OverworldDoorStyles"]},
+      "476": {"def": "0000000000000000", "policy": "block", "users": ["Overworld/entrances.asm:OverworldDoorStyles"]}
+    }})";
+  }
+  {
+    std::ofstream asm_file(repo_dir / "entrances.asm");
+    asm_file << "OverworldDoorStyles:\n  dw $0126, $01A9, $01BB, $0476\n";
+  }
+
+  const auto rom_path = repo_dir / "Roms" / "edit.sfc";
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+              static_cast<std::streamsize>(fixture.bytes.size()));
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+
+  const std::string defs =
+      R"([{"id":"auto","quads":["0001","0002","0003","0004"]}])";
+  handlers::OverworldTile16DefineCommandHandler define;
+  absl::Status status;
+
+  // 1. Without --asm-root: discovers <repo>/Data/tile16_pins.json from ROM dir.
+  // 0x126 is blocked -> allocates 0x127 (warn-only).
+  auto without_asm = RunJson(
+      define, rom,
+      {"--defs=" + defs, "--alloc-from=126", "--allow-lyra-layout-writes"},
+      &status);
+  ASSERT_TRUE(status.ok()) << status << without_asm.dump();
+  EXPECT_EQ(without_asm["pinned_excluded_count"], 4);
+  EXPECT_EQ(without_asm["tiles"][0]["tile16"], "0x127");
+
+  // 2. With --asm-root: respects both Data/tile16_pins.json and ASM constants.
+  auto with_asm =
+      RunJson(define, rom,
+              {"--defs=" + defs, "--alloc-from=126",
+               "--allow-lyra-layout-writes", "--asm-root=" + repo_dir.string()},
+              &status);
+  ASSERT_TRUE(status.ok()) << status << with_asm.dump();
+  EXPECT_EQ(with_asm["tiles"][0]["tile16"], "0x127");
+
+  // 3. Even on an isolated ROM outside repo_dir, --asm-root blocks 0x126/1A9/1BB/476.
+  const auto isolated_path = Save("isolated.sfc", fixture.bytes);
+  Rom isolated_rom;
+  ASSERT_TRUE(isolated_rom.LoadFromFile(isolated_path.string()).ok());
+  auto isolated_auto =
+      RunJson(define, isolated_rom,
+              {"--defs=" + defs, "--alloc-from=126",
+               "--allow-lyra-layout-writes", "--asm-root=" + repo_dir.string()},
+              &status);
+  ASSERT_TRUE(status.ok()) << status << isolated_auto.dump();
+  EXPECT_EQ(isolated_auto["tiles"][0]["tile16"], "0x127");
+
+  // 4. Consistent with overworld-tile-catalog --unused-only: 0x126/1A9/1BB/476
+  // are classified overlay_or_asm_pinned and never returned as unused.
+  handlers::OverworldTileCatalogCommandHandler catalog;
+  auto unused_json = RunJson(
+      catalog, isolated_rom,
+      {"--unused-only", "--top=0", "--asm-root=" + repo_dir.string()}, &status);
+  ASSERT_TRUE(status.ok()) << status << unused_json.dump();
+  const auto& body = unused_json.contains("Overworld Tile Abstraction Catalog")
+                         ? unused_json["Overworld Tile Abstraction Catalog"]
+                         : unused_json;
+  bool saw_126 = false;
+  bool saw_127 = false;
+  for (const auto& entry : body["tile16"]) {
+    const std::string tid = entry["tile16"];
+    if (tid == "0x126" || tid == "0x1A9" || tid == "0x1BB" || tid == "0x476") {
+      saw_126 = true;
+    }
+    if (tid == "0x127") {
+      saw_127 = true;
+    }
+  }
+  EXPECT_FALSE(saw_126);
+  EXPECT_TRUE(saw_127);
 }
 
 }  // namespace
