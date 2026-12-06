@@ -733,7 +733,8 @@ TEST_F(CopyWriterCommandTest,
 
   // 1. With --asm-root, 0x126 (tile16_pins block), 0x128 (overlay_tile16_pins),
   //    0x129 (!define), 0x12A (ov1B stream), and 0x12B (DoorStyles dw) are
-  //    excluded; 0x127 (warn policy) and 0x12C remain free!
+  //    excluded. Allocation through the ASM root also skips warning-class
+  //    consumers (0x127), so 0x12C and 0x12D are the first free IDs.
   auto dry_asm = RunJson(handler, rom,
                          {"--defs=" + auto_defs, "--alloc-from=0x126",
                           "--asm-root=" + code_root.string()},
@@ -741,8 +742,8 @@ TEST_F(CopyWriterCommandTest,
   ASSERT_TRUE(status.ok()) << status << "\n" << dry_asm.dump();
   EXPECT_EQ(dry_asm["pinned_excluded_count"], 3);
   ASSERT_EQ(dry_asm["tiles"].size(), 2u);
-  EXPECT_EQ(dry_asm["tiles"][0]["tile16"], "0x127");
-  EXPECT_EQ(dry_asm["tiles"][1]["tile16"], "0x12C");
+  EXPECT_EQ(dry_asm["tiles"][0]["tile16"], "0x12C");
+  EXPECT_EQ(dry_asm["tiles"][1]["tile16"], "0x12D");
 
   // 2. With --project-context (no --asm-root or --pins), Data/tile16_pins.json
   //    and Data/overlay_tile16_pins.json + ov1B stream are still auto-loaded!
@@ -912,14 +913,15 @@ TEST_F(CopyWriterCommandTest,
   EXPECT_EQ(without_asm["pinned_excluded_count"], 4);
   EXPECT_EQ(without_asm["tiles"][0]["tile16"], "0x127");
 
-  // 2. With --asm-root: respects both Data/tile16_pins.json and ASM constants.
+  // 2. With --asm-root: respects both Data/tile16_pins.json and ASM constants;
+  // allocation through the ASM root also skips the warn-only 0x127.
   auto with_asm =
       RunJson(define, rom,
               {"--defs=" + defs, "--alloc-from=126",
                "--allow-lyra-layout-writes", "--asm-root=" + repo_dir.string()},
               &status);
   ASSERT_TRUE(status.ok()) << status << with_asm.dump();
-  EXPECT_EQ(with_asm["tiles"][0]["tile16"], "0x127");
+  EXPECT_EQ(with_asm["tiles"][0]["tile16"], "0x128");
 
   // 3. Even on an isolated ROM outside repo_dir, --asm-root blocks 0x126/1A9/1BB/476.
   const auto isolated_path = Save("isolated.sfc", fixture.bytes);
@@ -931,7 +933,7 @@ TEST_F(CopyWriterCommandTest,
                "--allow-lyra-layout-writes", "--asm-root=" + repo_dir.string()},
               &status);
   ASSERT_TRUE(status.ok()) << status << isolated_auto.dump();
-  EXPECT_EQ(isolated_auto["tiles"][0]["tile16"], "0x127");
+  EXPECT_EQ(isolated_auto["tiles"][0]["tile16"], "0x128");
 
   // 4. Consistent with overworld-tile-catalog --unused-only: 0x126/1A9/1BB/476
   // are classified overlay_or_asm_pinned and never returned as unused.

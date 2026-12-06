@@ -3189,9 +3189,13 @@ void DungeonWorkbenchContent::DrawInspectorToolPicker(bool in_overflow) {
     if (ImGui::Button("Room tools")) {
       ImGui::OpenPopup("##WorkbenchToolPickerPopup");
     }
-    gui::AutoWidgetScope scope("Dungeon/Workbench");
-    gui::AutoRegisterLastItem("button", "tool_picker",
-                              "Specialized room tools");
+    {
+      // The scope pushes an ImGui ID; BeginPopup must see the same ID stack
+      // as OpenPopup above, so keep the scope closed around registration.
+      gui::AutoWidgetScope scope("Dungeon/Workbench");
+      gui::AutoRegisterLastItem("button", "tool_picker",
+                                "Specialized room tools");
+    }
     if (!ImGui::BeginPopup("##WorkbenchToolPickerPopup")) {
       return;
     }
