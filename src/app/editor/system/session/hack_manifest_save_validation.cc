@@ -5,6 +5,7 @@
 
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "core/manifest_write_policy.h"
 #include "util/log.h"
 
 namespace yaze::editor {
@@ -24,30 +25,7 @@ bool ConflictEquals(const core::WriteConflict& lhs,
 
 std::string FormatHackManifestConflictSummary(
     const std::vector<core::WriteConflict>& conflicts, size_t max_items) {
-  if (conflicts.empty() || max_items == 0) {
-    return "";
-  }
-  std::string summary;
-  const size_t limit = std::min(conflicts.size(), max_items);
-  for (size_t i = 0; i < limit; ++i) {
-    if (i > 0) {
-      absl::StrAppend(&summary, ", ");
-    }
-    const auto& conflict = conflicts[i];
-    absl::StrAppend(
-        &summary,
-        absl::StrFormat("$%06X (%s", conflict.address,
-                        core::AddressOwnershipToString(conflict.ownership)));
-    if (!conflict.module.empty()) {
-      absl::StrAppend(&summary, ", ", conflict.module);
-    }
-    absl::StrAppend(&summary, ")");
-  }
-  if (conflicts.size() > limit) {
-    absl::StrAppend(&summary,
-                    absl::StrFormat(" (+%zu more)", conflicts.size() - limit));
-  }
-  return summary;
+  return core::FormatWriteConflictSummary(conflicts, max_items);
 }
 
 ScopedHackManifestWriteConflictCollector::
@@ -86,10 +64,12 @@ absl::Status ValidateHackManifestSaveConflicts(
     const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
     absl::string_view save_scope, const char* log_tag,
     ToastManager* toast_manager) {
-  auto conflicts = manifest.AnalyzePcWriteRanges(ranges);
-  if (conflicts.empty()) {
+  const core::ManifestWriteDecision decision =
+      core::EvaluateManifestWrites(manifest, write_policy, ranges);
+  if (!decision.has_conflicts()) {
     return absl::OkStatus();
   }
+  const auto& conflicts = decision.conflicts;
 
   std::string error_msg = absl::StrFormat(
       "Hack manifest write conflicts while saving %s:\n\n", save_scope);
@@ -122,13 +102,13 @@ absl::Status ValidateHackManifestSaveConflicts(
 
   const std::string summary = FormatHackManifestConflictSummary(conflicts);
 
-  if (toast_manager && write_policy == project::RomWritePolicy::kWarn) {
+  if (toast_manager && decision.warns()) {
     toast_manager->Show(
         absl::StrFormat("Save warning (%s): %s", save_scope, summary),
         ToastType::kWarning, 5.0f);
   }
 
-  if (write_policy == project::RomWritePolicy::kBlock) {
+  if (decision.blocked()) {
     if (toast_manager) {
       toast_manager->Show(
           absl::StrFormat("Save blocked (%s): %s", save_scope, summary),

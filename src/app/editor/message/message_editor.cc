@@ -42,6 +42,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/empty_state.h"
+#include "core/manifest_write_policy.h"
 #include "imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -2523,11 +2524,8 @@ absl::Status MessageEditor::ValidateSavePlan(const SavePlan& plan) const {
   }
 
   const auto& yaze_project = *dependencies_.project;
-  if (yaze_project.rom_metadata.write_policy ==
-          project::RomWritePolicy::kBlock &&
-      plan.saves_expanded_messages &&
-      absl::StrContains(yaze_project.hack_manifest.hack_name(),
-                        "Oracle of Secrets")) {
+  if (plan.saves_expanded_messages &&
+      core::RefusesExpandedMessageRomWrite(yaze_project)) {
     return absl::PermissionDeniedError(kOracleExpandedRomWriteRefusal);
   }
 

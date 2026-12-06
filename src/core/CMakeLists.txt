@@ -26,6 +26,7 @@ set(YAZE_CORE_LIB_SOURCES
   gfx_sheet_source.cc
   graphics_sheet_labels.cc
   hack_manifest.cc
+  manifest_write_policy.cc
   native_save_receipt.cc
   oracle_menu_registry.cc
   oracle_progression.cc
