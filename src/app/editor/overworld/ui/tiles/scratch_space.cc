@@ -255,6 +255,7 @@ struct OverworldScratchUiState {
     std::map<int, int> gfx_slot_overrides;
     bool all_gfx_loaded = false;
     size_t tiles16_size = 0;
+    uint64_t source_data_hash = 0;
     std::optional<zelda3::OverworldMap> map;
   } override_cache;
 };
@@ -399,14 +400,56 @@ const zelda3::OverworldMap* ResolveScratchPreviewMap(
     return base_map;
   }
 
-  const size_t tiles16_size = overworld.tiles16().size();
+  const auto map_defs = overworld.Tiles16ForMap(render_map_id);
+  const size_t tiles16_size = map_defs.size();
+  // Hash sheet revisions for all 8 slots + page-referenced Tile16 definitions
+  // so live GFX/Tile16 edits immediately invalidate the override cache.
+  uint64_t source_hash = 1469598103934665603ULL;
+  const auto mix = [&source_hash](uint64_t v) {
+    source_hash = (source_hash ^ v) * 1099511628211ULL;
+  };
+  if (const auto* gd = base_map->game_data(); gd != nullptr) {
+    for (int s = 0; s < 8; ++s) {
+      auto it = page.gfx_slot_overrides.find(s);
+      const uint16_t sheet =
+          it != page.gfx_slot_overrides.end()
+              ? static_cast<uint16_t>(it->second)
+              : static_cast<uint16_t>(base_map->static_graphics(s));
+      mix(sheet);
+      mix(gd->GraphicsSheetRevision(sheet));
+    }
+  }
+  if (page.in_use && !map_defs.empty()) {
+    std::set<int> used_ids;
+    for (int y = 0; y < page.height; ++y) {
+      for (int x = 0; x < page.width; ++x) {
+        const int tid = page.tile_data[x][y];
+        if (!TileBrush::IsTransparent(tid) && tid >= 0 &&
+            static_cast<size_t>(tid) < map_defs.size()) {
+          used_ids.insert(tid);
+        }
+      }
+    }
+    for (int tid : used_ids) {
+      mix(static_cast<uint64_t>(tid));
+      for (const auto& q : map_defs[tid].tiles_info) {
+        mix(static_cast<uint64_t>(q.id_) |
+            (static_cast<uint64_t>(q.palette_) << 12) |
+            (q.horizontal_mirror_ ? (1ULL << 16) : 0ULL) |
+            (q.vertical_mirror_ ? (1ULL << 17) : 0ULL) |
+            (q.over_ ? (1ULL << 18) : 0ULL));
+      }
+    }
+  }
+
   const bool cache_hit =
       cache->map.has_value() && cache->render_map_id == render_map_id &&
       cache->base_bitmap_serial == base_map->bitmap_serial() &&
       cache->palette_override == page.palette_override &&
       cache->gfx_slot_overrides == page.gfx_slot_overrides &&
       cache->all_gfx_loaded == all_gfx_loaded &&
-      cache->tiles16_size == tiles16_size;
+      cache->tiles16_size == tiles16_size &&
+      cache->source_data_hash == source_hash;
   if (cache_hit) {
     return &(*cache->map);
   }
@@ -441,9 +484,10 @@ const zelda3::OverworldMap* ResolveScratchPreviewMap(
   }
   (void)override_map.LoadPalette();
   if (all_gfx_loaded && tiles16_size > 0) {
+    auto mutable_defs = map_defs;
     (void)override_map.BuildTileset();
-    (void)override_map.BuildTiles16Gfx(*overworld.mutable_tiles16(),
-                                       static_cast<int>(tiles16_size));
+    (void)override_map.BuildTiles16Gfx(mutable_defs,
+                                       static_cast<int>(mutable_defs.size()));
   }
   cache->render_map_id = render_map_id;
   cache->base_bitmap_serial = base_map->bitmap_serial();
@@ -451,6 +495,7 @@ const zelda3::OverworldMap* ResolveScratchPreviewMap(
   cache->gfx_slot_overrides = page.gfx_slot_overrides;
   cache->all_gfx_loaded = all_gfx_loaded;
   cache->tiles16_size = tiles16_size;
+  cache->source_data_hash = source_hash;
   return &override_map;
 }
 
@@ -2636,6 +2681,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         }
         SameLineIfFits(SmallButtonWidth(ICON_MD_REFRESH " Refresh Preview"));
         if (SmallButton(ICON_MD_REFRESH " Refresh Preview")) {
+          ui.override_cache.map.reset();
           report(RebuildScratchBitmapFromTileData());
         }
 

@@ -96,7 +96,8 @@ class OverworldScratchRenderCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "overworld-scratch-render [--file=<path>] --set=<name> "
-           "[--pattern=<pat>] [--map=<hex>] [--scale=1..4] --out=<png>";
+           "[--pattern=<pat>] [--map=<hex>] "
+           "[--graphics-preview=on|off|<manifest>] [--scale=1..4] --out=<png>";
   }
   bool RequiresRom() const override { return true; }
   bool AcceptsCompiledBuildReceipt() const override { return true; }

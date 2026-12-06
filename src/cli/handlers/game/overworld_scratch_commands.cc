@@ -15,6 +15,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "app/service/project_render_data.h"
+#include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/util/hex_util.h"
 #include "core/project.h"
 #include "core/rom_settings.h"
@@ -307,7 +308,8 @@ absl::Status OverworldScratchImportCommandHandler::Execute(
     const bool had_pristine_default =
         ws.state().pages.size() == 1 && !ws.current().in_use &&
         ws.current().name == "Scratch Space" && ws.current().patterns.empty() &&
-        ws.current().notes.empty();
+        ws.current().notes.empty() && ws.current().category.empty() &&
+        ws.current().source_map < 0;
     const uint64_t pristine_default_id =
         had_pristine_default ? ws.current().id : 0;
 
@@ -318,7 +320,10 @@ absl::Status OverworldScratchImportCommandHandler::Execute(
       if (replacement.state().pages.size() > 1 &&
           !replacement.state().pages.front().in_use &&
           replacement.state().pages.front().name == "Scratch Space" &&
-          replacement.state().pages.front().patterns.empty()) {
+          replacement.state().pages.front().patterns.empty() &&
+          replacement.state().pages.front().notes.empty() &&
+          replacement.state().pages.front().category.empty() &&
+          replacement.state().pages.front().source_map < 0) {
         replacement.Select(replacement.state().pages.front().id);
         (void)replacement.DeletePage();
       }
@@ -327,7 +332,8 @@ absl::Status OverworldScratchImportCommandHandler::Execute(
       RETURN_IF_ERROR(ws.ImportPatternBook(std::filesystem::path(*from_json)));
       if (had_pristine_default && ws.state().pages.size() > 1) {
         if (ws.Select(pristine_default_id) && !ws.current().in_use &&
-            ws.current().patterns.empty()) {
+            ws.current().patterns.empty() && ws.current().notes.empty() &&
+            ws.current().category.empty() && ws.current().source_map < 0) {
           (void)ws.DeletePage();
         }
       }
@@ -598,6 +604,8 @@ OverworldScratchRenderCommandHandler::Describe() const {
       {"--pattern", "Optional named pattern inside --set to crop & render", ""},
       {"--map", "Optional hex map ID override (defaults to set's preview_map)",
        ""},
+      {"--graphics-preview",
+       "DMA graphics preview transfers: on, off, or manifest JSON path", ""},
       {"--scale", "Integer nearest-neighbor zoom factor (1..4, default: 3)",
        "3"},
       {"--out", "Output PNG file path", ""},
@@ -714,12 +722,30 @@ absl::Status OverworldScratchRenderCommandHandler::ExecuteWithContext(
   }
 
   ScopedProjectRomAddresses scoped_overrides(project_);
+  ASSIGN_OR_RETURN(auto graphics_preview,
+                   ResolveOverworldRenderGraphicsPreview(
+                       project_, parser.GetString("graphics-preview")));
   auto game_data = std::make_unique<zelda3::GameData>();
   RETURN_IF_ERROR(
       app::service::LoadProjectRenderGameData(*rom, project_, *game_data));
   zelda3::Overworld ow(rom, game_data.get());
   RETURN_IF_ERROR(ow.Load(rom));
-  RETURN_IF_ERROR(ow.EnsureMapBuilt(render_map_id));
+  if (!graphics_preview.preview.empty()) {
+    ow.SetGraphicsPreview(graphics_preview.preview);
+  }
+  if (!graphics_preview.display_overrides.empty()) {
+    ow.SetGraphicsDisplayOverrides(graphics_preview.display_overrides);
+  }
+  if (render_map_id >= ow.materialized_map_count()) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Map 0x%02X was not materialized by the overworld loader",
+        render_map_id));
+  }
+  const int parent_map = ow.overworld_map(render_map_id)->parent();
+  RETURN_IF_ERROR(ow.EnsureMapBuilt(parent_map));
+  if (render_map_id != parent_map) {
+    RETURN_IF_ERROR(ow.EnsureMapBuilt(render_map_id));
+  }
 
   const zelda3::OverworldMap* base_map = ow.overworld_map(render_map_id);
   if (base_map == nullptr) {
@@ -727,6 +753,7 @@ absl::Status OverworldScratchRenderCommandHandler::ExecuteWithContext(
         absl::StrFormat("Failed to resolve map 0x%02X", render_map_id));
   }
 
+  auto map_tile16_defs = ow.Tiles16ForMap(render_map_id);
   std::optional<zelda3::OverworldMap> override_map;
   const zelda3::OverworldMap* render_map = base_map;
   if (page->HasPreviewOverrides()) {
@@ -761,13 +788,13 @@ absl::Status OverworldScratchRenderCommandHandler::ExecuteWithContext(
     RETURN_IF_ERROR(override_map->LoadPalette());
     RETURN_IF_ERROR(override_map->BuildTileset());
     RETURN_IF_ERROR(override_map->BuildTiles16Gfx(
-        *ow.mutable_tiles16(), static_cast<int>(ow.tiles16().size())));
+        map_tile16_defs, static_cast<int>(map_tile16_defs.size())));
     render_map = &(*override_map);
   }
 
   const auto& blockset = render_map->current_tile16_blockset();
   const auto& palette = render_map->current_palette();
-  const int tile16_cap = static_cast<int>(ow.tiles16().size());
+  const int tile16_cap = static_cast<int>(map_tile16_defs.size());
   const int out_w = w_tiles * 16 * scale;
   const int out_h = h_tiles * 16 * scale;
   std::vector<uint8_t> rgba(static_cast<size_t>(out_w) * out_h * 4u, 0);
