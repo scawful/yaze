@@ -2188,9 +2188,8 @@ bool WasSessionRestoreOverriddenByCliFlags(
     const bool same_resolved_type =
         cli_type.has_value() && saved_type.has_value() &&
         *cli_type != EditorType::kUnknown && *cli_type == *saved_type;
-    const bool matches_saved =
-        same_resolved_type ||
-        (!lower_saved.empty() && lower_cli == lower_saved);
+    const bool matches_saved = same_resolved_type || (!lower_saved.empty() &&
+                                                      lower_cli == lower_saved);
     const bool is_relaunch_dungeon =
         (lower_cli == "dungeon" || cli_type == EditorType::kDungeon) &&
         (state.relaunch_room >= 0 ||
@@ -2339,11 +2338,10 @@ void EditorManager::ApplyDungeonViewportSnapshot(
     return;
   }
   auto* editors = GetCurrentEditorSet();
-  auto* dungeon =
-      editors
-          ? static_cast<DungeonEditorV2*>(
-                editors->GetExistingEditor(EditorType::kDungeon))
-          : nullptr;
+  auto* dungeon = editors
+                      ? static_cast<DungeonEditorV2*>(
+                            editors->GetExistingEditor(EditorType::kDungeon))
+                      : nullptr;
   if (!dungeon) {
     return;
   }
@@ -2370,10 +2368,9 @@ void EditorManager::ApplyOverworldViewportSnapshot(
   }
   auto* editors = GetCurrentEditorSet();
   auto* overworld =
-      editors
-          ? static_cast<OverworldEditor*>(
-                editors->GetExistingEditor(EditorType::kOverworld))
-          : nullptr;
+      editors ? static_cast<OverworldEditor*>(
+                    editors->GetExistingEditor(EditorType::kOverworld))
+              : nullptr;
   if (!overworld) {
     return;
   }
@@ -2458,8 +2455,7 @@ void EditorManager::RestoreSessionStateOnStartup(
   }
   auto state_or = SessionRestoreState::Load(restore_path);
   if (!state_or.ok()) {
-    LOG_WARN("EditorManager",
-             "Ignoring malformed session restore file %s: %s",
+    LOG_WARN("EditorManager", "Ignoring malformed session restore file %s: %s",
              restore_path.string().c_str(),
              std::string(state_or.status().message()).c_str());
     (void)SessionRestoreState::Delete(restore_path);
@@ -2612,8 +2608,7 @@ void EditorManager::RestoreSessionStateOnStartup(
   if (!state.active_editor_type.empty()) {
     restored_editor = ParseEditorTypeFromString(state.active_editor_type);
   }
-  if (restored_editor.has_value() &&
-      *restored_editor != EditorType::kUnknown) {
+  if (restored_editor.has_value() && *restored_editor != EditorType::kUnknown) {
     startup_editor_hint_ = state.active_editor_type;
     if (ui_coordinator_) {
       ui_coordinator_->SetWelcomeScreenVisible(false);
@@ -2632,17 +2627,16 @@ void EditorManager::RestoreSessionStateOnStartup(
       !state.dungeon_viewport.zoom_scales.empty()) {
     rt.sessions[active_sid].suppress_dungeon_apply = true;
   }
-  const bool frame_deferred =
-      ImGui::GetCurrentContext() != nullptr &&
-      !ImGui::GetCurrentContext()->WithinFrameScope;
+  const bool frame_deferred = ImGui::GetCurrentContext() != nullptr &&
+                              !ImGui::GetCurrentContext()->WithinFrameScope;
 
   if (state.dungeon_viewport.has_snapshot) {
     if (state.dungeon_viewport.primary_room >= 0 &&
         current_project_.project_opened() &&
         IsCurrentProjectContextOwnedBySession(active_sid)) {
-      startup_room_target_ = StartupRoomTarget{
-          {active_sid, current_project_.filepath},
-          state.dungeon_viewport.primary_room};
+      startup_room_target_ =
+          StartupRoomTarget{{active_sid, current_project_.filepath},
+                            state.dungeon_viewport.primary_room};
     }
     if (!state.dungeon_viewport.was_workbench &&
         !state.dungeon_viewport.rooms.empty() &&

@@ -144,8 +144,8 @@
 #include "util/file_util.h"
 #include "util/i18n/language_manager.h"
 #include "util/log.h"
-#include "util/platform_paths.h"
 #include "util/macro.h"
+#include "util/platform_paths.h"
 #include "util/rom_hash.h"
 #include "yaze_config.h"
 #include "zelda3/dungeon/custom_object.h"
@@ -5558,23 +5558,21 @@ void EditorManager::PollLocalUpdateChannel() {
   }
   if (!local_update_ready_) {
     local_update_ready_ = true;
-    const std::string label =
-        cached_local_update_status_.staged_label.empty()
-            ? (cached_local_update_status_.channel.empty()
-                   ? std::string("latest")
-                   : cached_local_update_status_.channel)
-            : cached_local_update_status_.staged_label;
-    toast_manager_.Show(
-        absl::StrFormat("Yaze update available (%s)", label), ToastType::kInfo,
-        8.0f, "Update & Relaunch", [this]() {
-          QueueDeferredAction([this]() {
-            auto st = TriggerUpdateAndRelaunch();
-            if (!st.ok()) {
-              toast_manager_.Show(std::string(st.message()),
-                                  ToastType::kWarning);
-            }
-          });
-        });
+    const std::string label = cached_local_update_status_.staged_label.empty()
+                                  ? (cached_local_update_status_.channel.empty()
+                                         ? std::string("latest")
+                                         : cached_local_update_status_.channel)
+                                  : cached_local_update_status_.staged_label;
+    toast_manager_.Show(absl::StrFormat("Yaze update available (%s)", label),
+                        ToastType::kInfo, 8.0f, "Update & Relaunch", [this]() {
+                          QueueDeferredAction([this]() {
+                            auto st = TriggerUpdateAndRelaunch();
+                            if (!st.ok()) {
+                              toast_manager_.Show(std::string(st.message()),
+                                                  ToastType::kWarning);
+                            }
+                          });
+                        });
     if (!external_rom_change_noticed_) {
       std::string tooltip =
           "Install the latest staged Yaze build and reopen your project.";

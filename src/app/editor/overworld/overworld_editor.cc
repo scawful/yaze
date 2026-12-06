@@ -5343,7 +5343,8 @@ void OverworldEditor::RestoreViewportSnapshot(
   current_world_ =
       std::clamp(snapshot.current_world, 0, kOverworldWorldCount - 1);
   const int map_cap = DisplayedMapCount();
-  current_map_ = map_cap > 0 ? std::clamp(snapshot.current_map, 0, map_cap - 1) : 0;
+  current_map_ =
+      map_cap > 0 ? std::clamp(snapshot.current_map, 0, map_cap - 1) : 0;
   current_map_lock_ = snapshot.map_pinned;
   if (overworld_.is_loaded()) {
     if (const auto* map = overworld_.overworld_map(current_map_)) {

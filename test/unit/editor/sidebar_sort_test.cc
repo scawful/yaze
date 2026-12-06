@@ -235,9 +235,8 @@ TEST(SidebarSortTest, ReorderPreservesHiddenItemsInCurrentOrder) {
   const auto reordered = ActivityBar::ReorderCategories(
       visible, current_order, /*pinned=*/{}, "Sprite", "Overworld",
       /*insert_after=*/false);
-  EXPECT_EQ(
-      reordered,
-      (std::vector<std::string>{"Sprite", "Overworld", "Message", "Music"}));
+  EXPECT_EQ(reordered, (std::vector<std::string>{"Sprite", "Overworld",
+                                                 "Message", "Music"}));
 }
 
 TEST(SidebarSortTest, ReorderRejectsPinnedAndSelfDrops) {

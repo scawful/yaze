@@ -484,9 +484,9 @@ absl::StatusOr<fs::path> CanonicalProjectRoot(
         absl::StrFormat("Cannot resolve project descriptor %s: %s",
                         project.filepath, ec.message()));
   }
-  const fs::path root_candidate =
-      (fs::is_directory(descriptor, ec) && !ec) ? descriptor
-                                                : descriptor.parent_path();
+  const fs::path root_candidate = (fs::is_directory(descriptor, ec) && !ec)
+                                      ? descriptor
+                                      : descriptor.parent_path();
   ec.clear();
   fs::path root = fs::canonical(root_candidate, ec);
   if (ec) {

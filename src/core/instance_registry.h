@@ -67,8 +67,7 @@ class InstanceRegistry {
         override_dir != nullptr && *override_dir != '\0') {
       return std::filesystem::path(override_dir);
     }
-    const std::filesystem::path home =
-        util::PlatformPaths::GetHomeDirectory();
+    const std::filesystem::path home = util::PlatformPaths::GetHomeDirectory();
     if (home.empty()) {
       return {};
     }
@@ -90,9 +89,8 @@ class InstanceRegistry {
       return false;
     }
 #ifdef _WIN32
-    const HANDLE process =
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                    static_cast<DWORD>(pid));
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                       static_cast<DWORD>(pid));
     if (process == nullptr) {
       return GetLastError() == ERROR_ACCESS_DENIED;
     }
@@ -239,9 +237,9 @@ class InstanceRegistry {
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) {
-      return absl::PermissionDeniedError(absl::StrFormat(
-          "Cannot create instance registry directory %s: %s", dir.string(),
-          ec.message()));
+      return absl::PermissionDeniedError(
+          absl::StrFormat("Cannot create instance registry directory %s: %s",
+                          dir.string(), ec.message()));
     }
 
     PruneDeadEntries(dir);
@@ -285,16 +283,16 @@ class InstanceRegistry {
     {
       std::ofstream out(temp, std::ios::binary | std::ios::trunc);
       if (!out) {
-        return absl::PermissionDeniedError(absl::StrFormat(
-            "Cannot write instance file %s", temp.string()));
+        return absl::PermissionDeniedError(
+            absl::StrFormat("Cannot write instance file %s", temp.string()));
       }
       out.write(body.data(), static_cast<std::streamsize>(body.size()));
       out.flush();
       if (!out) {
         out.close();
         fs::remove(temp, ec);
-        return absl::DataLossError(absl::StrFormat(
-            "Short write to instance file %s", temp.string()));
+        return absl::DataLossError(
+            absl::StrFormat("Short write to instance file %s", temp.string()));
       }
     }
 
@@ -302,9 +300,9 @@ class InstanceRegistry {
     if (ec) {
       std::error_code cleanup_ec;
       fs::remove(temp, cleanup_ec);
-      return absl::PermissionDeniedError(absl::StrFormat(
-          "Cannot publish instance file %s: %s", target.string(),
-          ec.message()));
+      return absl::PermissionDeniedError(
+          absl::StrFormat("Cannot publish instance file %s: %s",
+                          target.string(), ec.message()));
     }
 
     registered_path_ = target;

@@ -525,8 +525,12 @@ void EditorManager::DrawInterface() {
     };
 
     config.has_project = current_project_.project_opened();
-    config.on_build_project = [this]() { QueueBuildCurrentProject(); };
-    config.on_run_project = [this]() { (void)RunCurrentProject(); };
+    config.on_build_project = [this]() {
+      QueueBuildCurrentProject();
+    };
+    config.on_run_project = [this]() {
+      (void)RunCurrentProject();
+    };
     config.on_open_session_switcher = [this]() {
       if (ui_coordinator_) {
         ui_coordinator_->ShowSessionSwitcher();

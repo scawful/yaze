@@ -42,8 +42,8 @@ constexpr size_t kMaxPreviewFileBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxMetadataJsonBytes = 256 * 1024;
 constexpr size_t kMaxMetadataExcerptChars = 4096;
 
-constexpr const char* kAssetScopeLabels[] = {
-    "All Project", "Preview Transfers", "Code Folder", "Custom Folder"};
+constexpr const char* kAssetScopeLabels[] = {"All Project", "Preview Transfers",
+                                             "Code Folder", "Custom Folder"};
 constexpr const char* kFormatFilterLabels[] = {"All",  "4bpp",       "3bpp",
                                                "2bpp", "Sheet JSON", "PNG"};
 constexpr const char* kPaletteSourceLabels[] = {
@@ -130,7 +130,8 @@ const char* CompactFormatTag(zelda3::ProjectGraphicsAssetFormat format) {
 
 std::string FormatByteSizeCompact(size_t bytes) {
   if (bytes >= 1024 * 1024) {
-    return absl::StrFormat("%.1fM", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    return absl::StrFormat("%.1fM",
+                           static_cast<double>(bytes) / (1024.0 * 1024.0));
   }
   if (bytes >= 1024) {
     return absl::StrFormat("%.1fK", static_cast<double>(bytes) / 1024.0);
@@ -206,12 +207,12 @@ std::string FormatMapBadge(const std::vector<int>& maps, size_t max_inline) {
 
 uint16_t SnesColorToBgr555(const gfx::SnesColor& color) {
   const ImVec4 rgb = color.rgb();
-  const int r = std::clamp(static_cast<int>(std::lround(rgb.x * 31.0f / 255.0f)),
-                           0, 31);
-  const int g = std::clamp(static_cast<int>(std::lround(rgb.y * 31.0f / 255.0f)),
-                           0, 31);
-  const int b = std::clamp(static_cast<int>(std::lround(rgb.z * 31.0f / 255.0f)),
-                           0, 31);
+  const int r =
+      std::clamp(static_cast<int>(std::lround(rgb.x * 31.0f / 255.0f)), 0, 31);
+  const int g =
+      std::clamp(static_cast<int>(std::lround(rgb.y * 31.0f / 255.0f)), 0, 31);
+  const int b =
+      std::clamp(static_cast<int>(std::lround(rgb.z * 31.0f / 255.0f)), 0, 31);
   return static_cast<uint16_t>(r | (g << 5) | (b << 10));
 }
 
@@ -451,7 +452,8 @@ void ProjectGraphicsAssetsPanel::RefreshAssetListMetadata(
   std::error_code ec;
   auto populate_swatches = [](AssetListMeta& meta,
                               const gfx::SnesPalette& pal) {
-    const int count = std::min(4, std::max(0, static_cast<int>(pal.size()) - 1));
+    const int count =
+        std::min(4, std::max(0, static_cast<int>(pal.size()) - 1));
     meta.swatch_count = count;
     for (int c = 0; c < count; ++c) {
       meta.swatch_bgr555[static_cast<size_t>(c)] =
@@ -483,8 +485,8 @@ void ProjectGraphicsAssetsPanel::RefreshAssetListMetadata(
       std::optional<std::filesystem::path> pal_path;
       const std::filesystem::path parent = asset.path.parent_path();
       const std::string stem = asset.path.stem().string();
-      for (const auto& candidate : {parent / (stem + "_yaze_palette.pal"),
-                                    parent / (stem + ".pal")}) {
+      for (const auto& candidate :
+           {parent / (stem + "_yaze_palette.pal"), parent / (stem + ".pal")}) {
         if (std::filesystem::exists(candidate, ec) &&
             std::filesystem::is_regular_file(candidate, ec)) {
           pal_path = candidate;
@@ -1128,7 +1130,8 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
   // Row 1: Scope switcher + Refresh button.
   const float refresh_w = ImGui::GetFrameHeight();
   const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-  const float scope_w = std::max(1.0f, avail_x - refresh_w - style.ItemSpacing.x);
+  const float scope_w =
+      std::max(1.0f, avail_x - refresh_w - style.ItemSpacing.x);
   int scope_idx = static_cast<int>(asset_scope_);
   ImGui::SetNextItemWidth(scope_w);
   if (ImGui::Combo("##asset_scope", &scope_idx, kAssetScopeLabels,
@@ -1189,10 +1192,10 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
   const float min_search_w = em * 6.5f;
   const bool fmt_same_line =
       filter_avail_x >= (min_search_w + clear_w + fmt_w + style.ItemSpacing.x);
-  const float search_w =
-      fmt_same_line
-          ? std::max(1.0f, filter_avail_x - clear_w - fmt_w - style.ItemSpacing.x)
-          : std::max(1.0f, filter_avail_x - clear_w);
+  const float search_w = fmt_same_line
+                             ? std::max(1.0f, filter_avail_x - clear_w - fmt_w -
+                                                  style.ItemSpacing.x)
+                             : std::max(1.0f, filter_avail_x - clear_w);
 
   ImGui::SetNextItemWidth(search_w);
   ImGui::InputTextWithHint("##asset_search", "Search name, map ($XX), path...",
@@ -1300,8 +1303,7 @@ void ProjectGraphicsAssetsPanel::DrawAssetList(
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       const char* fmt_tag = CompactFormatTag(asset.format);
-      const std::string row_label =
-          absl::StrFormat("%s##asset_%d", fmt_tag, i);
+      const std::string row_label = absl::StrFormat("%s##asset_%d", fmt_tag, i);
       const ImVec4 fmt_color =
           ((list_meta != nullptr && !list_meta->custom_asset_id.empty()) ||
            has_maps)
@@ -1325,13 +1327,15 @@ void ProjectGraphicsAssetsPanel::DrawAssetList(
           ImGui::TextDisabled("%s", asset.relative_path.c_str());
         }
         if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
-          ImGui::TextDisabled("%s · %d tiles (%zu bytes)",
-                              zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
-                              asset.tile_count, asset.file_size);
+          ImGui::TextDisabled(
+              "%s · %d tiles (%zu bytes)",
+              zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
+              asset.tile_count, asset.file_size);
         } else {
-          ImGui::TextDisabled("%s (%zu bytes)",
-                              zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
-                              asset.file_size);
+          ImGui::TextDisabled(
+              "%s (%zu bytes)",
+              zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
+              asset.file_size);
         }
         if (list_meta != nullptr && list_meta->has_palette) {
           ImGui::TextColored(gui::GetPrimaryVec4(), "Palette: %s",
@@ -1353,12 +1357,15 @@ void ProjectGraphicsAssetsPanel::DrawAssetList(
         const float cell_w = std::max(12.0f, ImGui::GetContentRegionAvail().x);
         const float sw_h = std::max(8.0f, em * 0.65f);
         const int n = std::min(list_meta->swatch_count, 4);
-        const float total_w = std::min(cell_w, static_cast<float>(n) * 5.0f + 2.0f);
+        const float total_w =
+            std::min(cell_w, static_cast<float>(n) * 5.0f + 2.0f);
         const ImVec2 p0 = ImGui::GetCursorScreenPos();
-        const float py = p0.y + std::max(0.0f, (ImGui::GetTextLineHeight() - sw_h) * 0.5f);
+        const float py =
+            p0.y + std::max(0.0f, (ImGui::GetTextLineHeight() - sw_h) * 0.5f);
         ImGui::Dummy(ImVec2(total_w, ImGui::GetTextLineHeight()));
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        const float sw_w = std::max(2.0f, (total_w - 2.0f) / static_cast<float>(n));
+        const float sw_w =
+            std::max(2.0f, (total_w - 2.0f) / static_cast<float>(n));
         for (int c = 0; c < n; ++c) {
           const float x0 = p0.x + 1.0f + static_cast<float>(c) * sw_w;
           const float x1 = (c == n - 1) ? (p0.x + total_w - 1.0f) : (x0 + sw_w);
@@ -1392,7 +1399,8 @@ void ProjectGraphicsAssetsPanel::DrawAssetList(
           ImGui::TextDisabled("%zu sh", asset.manifest_sheet_ids.size());
         }
       } else {
-        ImGui::TextDisabled("%s", FormatByteSizeCompact(asset.file_size).c_str());
+        ImGui::TextDisabled("%s",
+                            FormatByteSizeCompact(asset.file_size).c_str());
       }
     }
     ImGui::EndTable();
@@ -1475,8 +1483,8 @@ void ProjectGraphicsAssetsPanel::DrawActionBar(
 
   if (bpp > 0) {
     auto graphics = CurrentTypedWindowContext<GraphicsEditor>("Graphics");
-    const bool can_edit = static_cast<bool>(graphics) && active_pal != nullptr &&
-                          preview_error_.empty();
+    const bool can_edit = static_cast<bool>(graphics) &&
+                          active_pal != nullptr && preview_error_.empty();
     const char* edit_label = ResponsiveButtonLabel(
         ICON_MD_BRUSH " Edit in Pixel Editor###EditInPixelEditor",
         ICON_MD_BRUSH " Edit Pixels###EditInPixelEditor");
@@ -1495,16 +1503,16 @@ void ProjectGraphicsAssetsPanel::DrawActionBar(
         }
       }
     }
-    if (!can_edit && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s",
-                        graphics ? "Preview must decode cleanly to edit"
-                                 : "Open Graphics Editor to edit pixels");
+    if (!can_edit &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", graphics ? "Preview must decode cleanly to edit"
+                                       : "Open Graphics Editor to edit pixels");
     }
     has_prev_btn = true;
   }
 
-  const char* sheet_full =
-      ICON_MD_COLLECTIONS_BOOKMARK " Show in Sheet Browser###ShowInSheetBrowser";
+  const char* sheet_full = ICON_MD_COLLECTIONS_BOOKMARK
+      " Show in Sheet Browser###ShowInSheetBrowser";
   const char* sheet_compact =
       ICON_MD_COLLECTIONS_BOOKMARK " Sheet Browser###ShowInSheetBrowser";
   const char* sheet_label = sheet_full;
@@ -1536,9 +1544,9 @@ void ProjectGraphicsAssetsPanel::DrawActionBar(
       ImGui::SameLine();
     }
     const char* jump_label =
-        fit_full ? jump_full.c_str()
-                 : ResponsiveButtonLabel(jump_full.c_str(),
-                                         jump_compact.c_str());
+        fit_full
+            ? jump_full.c_str()
+            : ResponsiveButtonLabel(jump_full.c_str(), jump_compact.c_str());
     if (ImGui::Button(jump_label)) {
       JumpToOverworldMap((*bound_maps)[0]);
     }
@@ -1572,9 +1580,9 @@ void ProjectGraphicsAssetsPanel::DrawActionBar(
 
   if (!action_status_.empty()) {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextColored(action_status_is_error_ ? gui::GetErrorVec4()
-                                               : gui::GetPrimaryVec4(),
-                       "%s", action_status_.c_str());
+    ImGui::TextColored(
+        action_status_is_error_ ? gui::GetErrorVec4() : gui::GetPrimaryVec4(),
+        "%s", action_status_.c_str());
   }
 }
 
@@ -1619,9 +1627,8 @@ void ProjectGraphicsAssetsPanel::DrawPreviewCanvas(const char* child_id,
   const float em = EmSize();
   const float meta_reserve =
       ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-  const float preview_h =
-      std::clamp(ImGui::GetContentRegionAvail().y - meta_reserve, em * 6.5f,
-                 em * 26.0f);
+  const float preview_h = std::clamp(
+      ImGui::GetContentRegionAvail().y - meta_reserve, em * 6.5f, em * 26.0f);
 
   ImGuiWindowFlags child_flags = ImGuiWindowFlags_NoScrollWithMouse;
   if (zoom_mode_ == PreviewZoomMode::kFit) {
@@ -1680,10 +1687,12 @@ void ProjectGraphicsAssetsPanel::DrawPreviewCanvas(const char* child_id,
 
       const float draw_w = render_rect.max.x - render_rect.min.x;
       const float draw_h = render_rect.max.y - render_rect.min.y;
-      const float box_w =
-          (zoom_mode_ == PreviewZoomMode::kFit) ? avail_w : std::max(avail_w, draw_w);
-      const float box_h =
-          (zoom_mode_ == PreviewZoomMode::kFit) ? avail_h : std::max(avail_h, draw_h);
+      const float box_w = (zoom_mode_ == PreviewZoomMode::kFit)
+                              ? avail_w
+                              : std::max(avail_w, draw_w);
+      const float box_h = (zoom_mode_ == PreviewZoomMode::kFit)
+                              ? avail_h
+                              : std::max(avail_h, draw_h);
 
       ImGui::InvisibleButton("##preview_canvas_hit", ImVec2(box_w, box_h));
       if (ImGui::IsItemHovered() &&
@@ -1706,11 +1715,10 @@ void ProjectGraphicsAssetsPanel::DrawPreviewCanvas(const char* child_id,
       DrawCheckerboardBackdrop(draw, render_rect.min, render_rect.max, 6.0f);
       {
         gui::ScopedNearestSampling nearest_sampling(draw);
-        draw->AddImage(
-            static_cast<ImTextureID>(
-                reinterpret_cast<intptr_t>(preview_bitmap_.texture())),
-            render_rect.min, render_rect.max, ImVec2(0, 0), ImVec2(1, 1),
-            IM_COL32_WHITE);
+        draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(
+                           preview_bitmap_.texture())),
+                       render_rect.min, render_rect.max, ImVec2(0, 0),
+                       ImVec2(1, 1), IM_COL32_WHITE);
       }
       draw->AddRect(render_rect.min, render_rect.max,
                     IM_COL32(160, 160, 175, 160), 0.0f, 1.0f);
@@ -1933,8 +1941,8 @@ void ProjectGraphicsAssetsPanel::DrawManifestInspector(
   const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
   const float meta_reserve =
       ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-  const float table_h = std::clamp(ImGui::GetContentRegionAvail().y - meta_reserve,
-                                   em * 6.0f, em * 18.0f);
+  const float table_h = std::clamp(
+      ImGui::GetContentRegionAvail().y - meta_reserve, em * 6.0f, em * 18.0f);
 
   if (ImGui::BeginTable("##sheet_manifest_entries", 4,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
@@ -2037,8 +2045,8 @@ void ProjectGraphicsAssetsPanel::DrawAssetMetadataSection(
     ImGui::TextColored(gui::GetPrimaryVec4(), "Custom Manifest ID: %s",
                        list_meta->custom_asset_id.c_str());
   }
-  if (const auto meta_it = preview_metadata_paths_.find(
-          asset.path.lexically_normal().string());
+  if (const auto meta_it =
+          preview_metadata_paths_.find(asset.path.lexically_normal().string());
       meta_it != preview_metadata_paths_.end()) {
     draw_readonly_field("Preview metadata", "##meta_preview_json_path",
                         meta_it->second.string());
@@ -2060,8 +2068,8 @@ void ProjectGraphicsAssetsPanel::DrawAssetMetadataSection(
             ? "Raw JSON"
             : absl::StrFormat("Raw JSON (%s)", metadata_json_source_name_);
     if (ImGui::TreeNode(json_label.c_str())) {
-      if (ImGui::BeginChild("##meta_raw_json_box",
-                            ImVec2(0.0f, em * 7.5f), ImGuiChildFlags_Borders,
+      if (ImGui::BeginChild("##meta_raw_json_box", ImVec2(0.0f, em * 7.5f),
+                            ImGuiChildFlags_Borders,
                             ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::TextUnformatted(metadata_json_excerpt_.c_str());
       }

@@ -1033,8 +1033,7 @@ void RightDrawerManager::Draw() {
     const auto* side_panel = ImGui::FindWindowByName("##SidePanel");
     ChromeLayoutInput chrome_input;
     chrome_input.viewport = gui::ResolveActiveViewportLayoutState(
-        work_size,
-        ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f);
+        work_size, ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f);
     chrome_input.activity_bar_width = (activity_bar && activity_bar->Active)
                                           ? activity_bar->SizeFull.x
                                           : 0.0f;
@@ -1054,8 +1053,7 @@ void RightDrawerManager::Draw() {
     scrim_options.dismiss_on_escape = true;
     scrim_options.viewport_id = viewport_id;
     if (gui::DrawOverlayScrim(
-            "##RightDrawerScrim",
-            ImVec2(work_pos.x, work_pos.y + top_inset),
+            "##RightDrawerScrim", ImVec2(work_pos.x, work_pos.y + top_inset),
             ImVec2(viewport_width, viewport_height), scrim_options)) {
       CloseDrawer();
     }
@@ -1481,10 +1479,9 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
     const ImVec2 label_size = ImGui::CalcTextSize(tab_label.c_str());
     const ImVec2 label_pos(tab_rect_min.x + (tab_w - label_size.x) * 0.5f,
                            tab_rect_min.y + (tab_h - label_size.y) * 0.5f);
-    const ImVec4 icon_col = is_active
-                                ? gui::GetPrimaryVec4()
-                                : (hovered ? gui::GetTextPrimaryVec4()
-                                           : gui::GetTextSecondaryVec4());
+    const ImVec4 icon_col = is_active ? gui::GetPrimaryVec4()
+                                      : (hovered ? gui::GetTextPrimaryVec4()
+                                                 : gui::GetTextSecondaryVec4());
     draw_list->AddText(label_pos, ImGui::GetColorU32(icon_col),
                        tab_label.c_str());
 
@@ -1507,16 +1504,15 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
       const float badge_w =
           std::max(count_sz.x + badge_pad * 2.0f, gui::ScaledPx(12.0f));
       const float badge_h = count_sz.y + badge_pad;
-      const ImVec2 badge_min(
-          tab_rect_max.x - badge_w - gui::ScaledPx(1.0f),
-          tab_rect_min.y + gui::ScaledPx(1.0f));
+      const ImVec2 badge_min(tab_rect_max.x - badge_w - gui::ScaledPx(1.0f),
+                             tab_rect_min.y + gui::ScaledPx(1.0f));
       draw_list->AddRectFilled(
           badge_min, ImVec2(badge_min.x + badge_w, badge_min.y + badge_h),
           ImGui::GetColorU32(gui::GetPrimaryVec4()), gui::ScaledPx(6.0f));
-      draw_list->AddText(
-          ImVec2(badge_min.x + (badge_w - count_sz.x) * 0.5f,
-                 badge_min.y + (badge_h - count_sz.y) * 0.5f),
-          ImGui::GetColorU32(gui::GetOnPrimaryVec4()), count.c_str());
+      draw_list->AddText(ImVec2(badge_min.x + (badge_w - count_sz.x) * 0.5f,
+                                badge_min.y + (badge_h - count_sz.y) * 0.5f),
+                         ImGui::GetColorU32(gui::GetOnPrimaryVec4()),
+                         count.c_str());
     }
 
     if (hovered) {
@@ -1831,8 +1827,9 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
       DrawPanelLabel("Overworld");
       ImGui::Indent(indent);
       DrawPanelValue("1 / 2 / 3", "Select / Paint / Entrances");
-      DrawPanelValue(absl::StrFormat("%s+1 / %s+2 / %s+3", alt, alt, alt).c_str(),
-                     "Switch World (LW/DW/SP)");
+      DrawPanelValue(
+          absl::StrFormat("%s+1 / %s+2 / %s+3", alt, alt, alt).c_str(),
+          "Switch World (LW/DW/SP)");
       DrawPanelValue("Arrow Keys", "Navigate Maps");
       DrawPanelValue("E", "Entity Mode");
       DrawPanelValue("T", "Tile Mode");
@@ -2084,9 +2081,9 @@ void RightDrawerManager::DrawNotificationsPanel() {
   const float frame_pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
   const char* mark_label = ICON_MD_DONE_ALL " Mark All Read";
   const char* clear_label = ICON_MD_DELETE_SWEEP " Clear All";
-  const float min_btn_w = std::max(
-      ImGui::CalcTextSize(mark_label).x + frame_pad_x,
-      ImGui::CalcTextSize(clear_label).x + frame_pad_x);
+  const float min_btn_w =
+      std::max(ImGui::CalcTextSize(mark_label).x + frame_pad_x,
+               ImGui::CalcTextSize(clear_label).x + frame_pad_x);
   const bool stack_actions = avail < (min_btn_w * 2.0f + item_spacing_x);
   const float btn_width =
       stack_actions ? avail : std::max(1.0f, (avail - item_spacing_x) * 0.5f);
@@ -2377,10 +2374,9 @@ void RightDrawerManager::DrawToolOutputPanel() {
 
   if (ImGui::CollapsingHeader(tr("Raw Output"),
                               has_json ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::BeginChild("##tool_output_result",
-                          ImVec2(0.0f, gui::ScaledPx(220.0f)),
-                          ImGuiChildFlags_Borders,
-                          ImGuiWindowFlags_HorizontalScrollbar)) {
+    if (ImGui::BeginChild(
+            "##tool_output_result", ImVec2(0.0f, gui::ScaledPx(220.0f)),
+            ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
       ImGui::TextUnformatted(tool_output_content_.c_str());
     }
     ImGui::EndChild();

@@ -101,8 +101,8 @@ class ProjectManagementPanel {
   void SetUpdateRelaunchCallback(UpdateRelaunchCallback cb) {
     update_relaunch_callback_ = std::move(cb);
   }
-  void SetUpdateChannelDirOverride(
-      std::filesystem::path dir, std::string running_sha256_override = {}) {
+  void SetUpdateChannelDirOverride(std::filesystem::path dir,
+                                   std::string running_sha256_override = {}) {
     update_channel_dir_override_ = std::move(dir);
     running_sha256_override_ = std::move(running_sha256_override);
     update_status_checked_ = false;
@@ -112,8 +112,8 @@ class ProjectManagementPanel {
   }
   void RefreshUpdateStatus(bool show_toast = false);
   void FocusSoftwareUpdateSection() { scroll_to_update_section_ = true; }
-  const std::optional<absl::StatusOr<core::LocalUpdateStatus>>&
-  update_status() const {
+  const std::optional<absl::StatusOr<core::LocalUpdateStatus>>& update_status()
+      const {
     return update_status_;
   }
   const std::string& update_action_message() const {

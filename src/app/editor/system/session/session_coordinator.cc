@@ -187,9 +187,8 @@ bool SessionCoordinator::ProjectPathsReferToSameProject(
   if (norm_lhs.empty() || norm_rhs.empty()) {
     return false;
   }
-  return norm_lhs == norm_rhs ||
-         editor::PathsReferToSameBackingFile(norm_lhs.string(),
-                                             norm_rhs.string());
+  return norm_lhs == norm_rhs || editor::PathsReferToSameBackingFile(
+                                     norm_lhs.string(), norm_rhs.string());
 }
 
 std::string SessionCoordinator::FormatProjectPathLabel(

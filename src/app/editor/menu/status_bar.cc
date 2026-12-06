@@ -638,8 +638,7 @@ void StatusBar::DrawRootWorkspaceSwitcherPopup(
   };
 
   draw_quick_action("Build", "Build", ICON_MD_BUILD, config.has_project,
-                    config.on_build_project,
-                    tr("Open a project to build"));
+                    config.on_build_project, tr("Open a project to build"));
   draw_quick_action("Run", "Run", ICON_MD_PLAY_ARROW, config.has_project,
                     config.on_run_project, tr("Open a project to run"));
   draw_quick_action("Sessions", "Sessions", ICON_MD_SWITCH_ACCOUNT, true,
@@ -993,18 +992,18 @@ void StatusBar::Draw() {
           DrawBuildIdentityChip(button_pad_x, button_pad_y);
         }
       } else if (show_ui_annotate) {
-        const float annotate_start = std::max(
-            left_end_x + panel_spacing.x,
-            window_w - panel_padding.x - annotate_btn_width);
+        const float annotate_start =
+            std::max(left_end_x + panel_spacing.x,
+                     window_w - panel_padding.x - annotate_btn_width);
         if (annotate_start + annotate_btn_width <=
             window_w - panel_padding.x + gui::ScaledPx(1.0f)) {
           ImGui::SameLine(annotate_start);
           DrawUiAnnotateSegment(button_pad_x, button_pad_y);
         }
       } else if (show_build_chip_) {
-        const float chip_start = std::max(
-            left_end_x + panel_spacing.x,
-            window_w - panel_padding.x - build_chip_width);
+        const float chip_start =
+            std::max(left_end_x + panel_spacing.x,
+                     window_w - panel_padding.x - build_chip_width);
         if (chip_start + build_chip_width <=
             window_w - panel_padding.x + gui::ScaledPx(1.0f)) {
           ImGui::SameLine(chip_start);

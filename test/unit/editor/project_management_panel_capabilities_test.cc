@@ -667,7 +667,8 @@ TEST(ProjectManagementPanelCapabilitiesTest,
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(420.0f, 3000.0f));
-    ImGui::Begin("ProjectUpdateHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Begin("ProjectUpdateHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
     panel.Draw();
     ImGui::End();
     ImGui::Render();
@@ -733,7 +734,8 @@ TEST(ProjectManagementPanelCapabilitiesTest,
   click_button("Confirm Rollback");
   EXPECT_EQ(rollback_relaunch_calls, 1);
   EXPECT_EQ(fs::weakly_canonical(current_link), fs::weakly_canonical(rel_prev));
-  EXPECT_EQ(fs::weakly_canonical(previous_link), fs::weakly_canonical(rel_curr));
+  EXPECT_EQ(fs::weakly_canonical(previous_link),
+            fs::weakly_canonical(rel_curr));
   ASSERT_TRUE(panel.update_status().has_value());
   ASSERT_TRUE(panel.update_status()->ok());
   EXPECT_EQ((*panel.update_status())->build_number, 410);

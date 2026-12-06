@@ -246,9 +246,9 @@ void ActivityBar::Render(
   const gui::ViewportLayoutState viewport_state =
       gui::ResolveActiveViewportLayoutState(viewport_size, font_size);
   const float scaled_bar_width = GetScaledBarWidth();
-  const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
-      ChromeLayoutInput{.viewport = viewport_state,
-                        .activity_bar_width = scaled_bar_width});
+  const ChromeLayoutMetrics chrome =
+      ChromeLayoutSolver::SolveWorkspaceChrome(ChromeLayoutInput{
+          .viewport = viewport_state, .activity_bar_width = scaled_bar_width});
 
   // Dashboard suppresses the panel without changing the expanded preference.
   const bool dashboard_active =
@@ -349,12 +349,12 @@ void ActivityBar::DrawCategoryContextMenu(const std::string& category,
     items.push_back(std::move(hide_all));
   }
 
-  items.emplace_back(sidebar_expanded ? "Collapse Sidebar" : "Expand Sidebar",
-                     sidebar_expanded ? ICON_MD_CHEVRON_LEFT
-                                      : ICON_MD_CHEVRON_RIGHT,
-                     [this, sidebar_expanded]() {
-                       window_manager_.SetSidebarExpanded(!sidebar_expanded);
-                     });
+  items.emplace_back(
+      sidebar_expanded ? "Collapse Sidebar" : "Expand Sidebar",
+      sidebar_expanded ? ICON_MD_CHEVRON_LEFT : ICON_MD_CHEVRON_RIGHT,
+      [this, sidebar_expanded]() {
+        window_manager_.SetSidebarExpanded(!sidebar_expanded);
+      });
   items.back().separator_after = true;
 
   if (user_settings_) {
@@ -366,8 +366,7 @@ void ActivityBar::DrawCategoryContextMenu(const std::string& category,
     const bool none_hidden = prefs.sidebar_hidden.empty();
 
     items.emplace_back(is_pinned ? "Unpin from Top" : "Pin to Top",
-                       ICON_MD_PUSH_PIN,
-                       [&prefs, category, is_pinned, this]() {
+                       ICON_MD_PUSH_PIN, [&prefs, category, is_pinned, this]() {
                          if (is_pinned) {
                            prefs.sidebar_pinned.erase(category);
                          } else {
@@ -392,7 +391,9 @@ void ActivityBar::DrawCategoryContextMenu(const std::string& category,
                                     prefs.sidebar_order.clear();
                                     PersistSettings(user_settings_);
                                   });
-    reset_order.enabled_condition = [order_empty]() { return !order_empty; };
+    reset_order.enabled_condition = [order_empty]() {
+      return !order_empty;
+    };
     items.push_back(std::move(reset_order));
 
     gui::MenuItemSpec show_hidden(
@@ -401,7 +402,9 @@ void ActivityBar::DrawCategoryContextMenu(const std::string& category,
           prefs.sidebar_hidden.clear();
           PersistSettings(user_settings_);
         });
-    show_hidden.enabled_condition = [none_hidden]() { return !none_hidden; };
+    show_hidden.enabled_condition = [none_hidden]() {
+      return !none_hidden;
+    };
     items.push_back(std::move(show_hidden));
   }
 
@@ -412,19 +415,18 @@ void ActivityBar::DrawCategoryContextMenu(const std::string& category,
 void ActivityBar::DrawActivityBarBackgroundContextMenu() {
   if (!ImGui::BeginPopupContextWindow(
           "##ActivityBarBgCtx",
-          ImGuiPopupFlags_MouseButtonRight |
-              ImGuiPopupFlags_NoOpenOverItems)) {
+          ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
     return;
   }
 
   const bool sidebar_expanded = window_manager_.IsSidebarExpanded();
   std::vector<gui::MenuItemSpec> items;
-  items.emplace_back(sidebar_expanded ? "Collapse Sidebar" : "Expand Sidebar",
-                     sidebar_expanded ? ICON_MD_CHEVRON_LEFT
-                                      : ICON_MD_CHEVRON_RIGHT,
-                     [this, sidebar_expanded]() {
-                       window_manager_.SetSidebarExpanded(!sidebar_expanded);
-                     });
+  items.emplace_back(
+      sidebar_expanded ? "Collapse Sidebar" : "Expand Sidebar",
+      sidebar_expanded ? ICON_MD_CHEVRON_LEFT : ICON_MD_CHEVRON_RIGHT,
+      [this, sidebar_expanded]() {
+        window_manager_.SetSidebarExpanded(!sidebar_expanded);
+      });
 
   if (user_settings_) {
     auto& prefs = user_settings_->prefs();
@@ -438,7 +440,9 @@ void ActivityBar::DrawActivityBarBackgroundContextMenu() {
                                     prefs.sidebar_order.clear();
                                     PersistSettings(user_settings_);
                                   });
-    reset_order.enabled_condition = [order_empty]() { return !order_empty; };
+    reset_order.enabled_condition = [order_empty]() {
+      return !order_empty;
+    };
     items.push_back(std::move(reset_order));
 
     gui::MenuItemSpec show_hidden(
@@ -447,7 +451,9 @@ void ActivityBar::DrawActivityBarBackgroundContextMenu() {
           prefs.sidebar_hidden.clear();
           PersistSettings(user_settings_);
         });
-    show_hidden.enabled_condition = [none_hidden]() { return !none_hidden; };
+    show_hidden.enabled_condition = [none_hidden]() {
+      return !none_hidden;
+    };
     items.push_back(std::move(show_hidden));
   }
 
@@ -461,8 +467,8 @@ std::vector<std::string> ActivityBar::ReorderCategories(
     const std::unordered_set<std::string>& pinned,
     const std::string& source_category, const std::string& target_category,
     bool insert_after) {
-  if (source_category == target_category ||
-      pinned.count(source_category) > 0 || pinned.count(target_category) > 0) {
+  if (source_category == target_category || pinned.count(source_category) > 0 ||
+      pinned.count(target_category) > 0) {
     return current_order;
   }
 
@@ -573,9 +579,8 @@ void ActivityBar::DrawActivityBarStrip(
   const float top_inset = gui::LayoutHelpers::GetTopInset();
   const auto safe_area = gui::LayoutHelpers::GetSafeAreaInsets();
   const float bottom_reserved = GetBottomReservedHeight();
-  const float viewport_height =
-      std::max(0.0f, work_size.y - top_inset - safe_area.bottom -
-                         bottom_reserved);
+  const float viewport_height = std::max(
+      0.0f, work_size.y - top_inset - safe_area.bottom - bottom_reserved);
   const ImVec2 icon_size = gui::IconSize::ActivityBar();
   const float bar_width = GetScaledBarWidth();
 
@@ -583,17 +588,16 @@ void ActivityBar::DrawActivityBarStrip(
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoFocusOnAppearing |
       ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
-  gui::FixedPanel bar(
-      "##ActivityBar",
-      ImVec2(work_pos.x, work_pos.y + top_inset),
-      ImVec2(bar_width, viewport_height),
-      {.bg = gui::ConvertColorToImVec4(theme.surface),
-       .border = gui::ConvertColorToImVec4(theme.text_disabled),
-       .padding = {0.0f, gui::ScaledPx(6.0f)},
-       .spacing = {0.0f, gui::ScaledPx(4.0f)},
-       .border_size = 0.0f,
-       .rounding = 0.0f},
-      kExtraFlags);
+  gui::FixedPanel bar("##ActivityBar",
+                      ImVec2(work_pos.x, work_pos.y + top_inset),
+                      ImVec2(bar_width, viewport_height),
+                      {.bg = gui::ConvertColorToImVec4(theme.surface),
+                       .border = gui::ConvertColorToImVec4(theme.text_disabled),
+                       .padding = {0.0f, gui::ScaledPx(6.0f)},
+                       .spacing = {0.0f, gui::ScaledPx(4.0f)},
+                       .border_size = 0.0f,
+                       .rounding = 0.0f},
+                      kExtraFlags);
 
   if (bar) {
 
@@ -606,8 +610,8 @@ void ActivityBar::DrawActivityBarStrip(
             ? std::string("Global Search")
             : absl::StrFormat("Global Search (%s)", search_shortcut.c_str());
     if (gui::TransparentIconButton(ICON_MD_SEARCH, icon_size,
-                                   search_tooltip.c_str(), false,
-                                   ImVec4{}, "activity_bar", "search")) {
+                                   search_tooltip.c_str(), false, ImVec4{},
+                                   "activity_bar", "search")) {
       window_manager_.TriggerShowSearch();
     }
 
@@ -783,10 +787,9 @@ void ActivityBar::DrawActivityBarStrip(
               gui::ScaledPx(2.5f), ImGui::ColorConvertFloat4ToU32(pin_color));
         }
 
-        const int pending_rooms =
-            (cat == "Dungeon" && pending_dungeon_rooms)
-                ? pending_dungeon_rooms()
-                : 0;
+        const int pending_rooms = (cat == "Dungeon" && pending_dungeon_rooms)
+                                      ? pending_dungeon_rooms()
+                                      : 0;
         const bool dungeon_pending = cat == "Dungeon" && pending_rooms > 0;
 
         // Dirty-ROM dot badge on the currently selected category's icon.
@@ -836,9 +839,9 @@ void ActivityBar::DrawActivityBarStrip(
                 is_selected ? "Active editor" : "Editor open (click to focus)",
                 gui::ConvertColorToImVec4(theme.success));
           } else {
-            gui::ColoredText(is_selected ? "Selected category"
-                                         : "Click to view windows",
-                             gui::GetTextSecondaryVec4());
+            gui::ColoredText(
+                is_selected ? "Selected category" : "Click to view windows",
+                gui::GetTextSecondaryVec4());
           }
           if (is_selected && category_enabled) {
             if (panel_suppressed_by_drawer) {
@@ -918,9 +921,9 @@ void ActivityBar::DrawActivityBarStrip(
       const std::string hide_shortcut =
           ResolveShortcutHint(shortcut_manager_, "view.toggle_activity_bar",
                               gui::FormatCtrlShortcut(ImGuiKey_B));
-      if (ImGui::MenuItem(ICON_MD_VISIBILITY_OFF " Hide Activity Bar",
-                          hide_shortcut.empty() ? nullptr
-                                                : hide_shortcut.c_str())) {
+      if (ImGui::MenuItem(
+              ICON_MD_VISIBILITY_OFF " Hide Activity Bar",
+              hide_shortcut.empty() ? nullptr : hide_shortcut.c_str())) {
         window_manager_.ToggleSidebarVisibility();
       }
       ImGui::EndPopup();

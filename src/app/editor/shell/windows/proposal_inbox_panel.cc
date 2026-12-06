@@ -1109,10 +1109,9 @@ void ProposalInboxPanel::DrawCompactDrawer(
       gui::ColoredText(ICON_MD_COMPUTER " Local", gui::GetTextSecondaryVec4());
     }
 
-    const float actions_w =
-        ImGui::CalcTextSize(ICON_MD_REFRESH).x +
-        ImGui::CalcTextSize(ICON_MD_OPEN_IN_NEW).x + pad * 4.0f +
-        ImGui::GetStyle().ItemSpacing.x;
+    const float actions_w = ImGui::CalcTextSize(ICON_MD_REFRESH).x +
+                            ImGui::CalcTextSize(ICON_MD_OPEN_IN_NEW).x +
+                            pad * 4.0f + ImGui::GetStyle().ItemSpacing.x;
     ImGui::SameLine(std::max(
         ImGui::GetCursorPosX(),
         ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - actions_w));
@@ -1188,10 +1187,10 @@ void ProposalInboxPanel::DrawCompactDrawer(
   if (matching.empty()) {
     gui::EmptyStateOptions opts;
     opts.icon = ICON_MD_INBOX;
-    opts.title = !search_.empty() ? "No matching proposals"
-                                  : (compact_waiting_only_
-                                         ? "No proposals waiting"
-                                         : "No proposals");
+    opts.title =
+        !search_.empty()
+            ? "No matching proposals"
+            : (compact_waiting_only_ ? "No proposals waiting" : "No proposals");
     opts.detail = !search_.empty()
                       ? "Try a different search or switch to All."
                       : "New proposals will appear here for triage.";
@@ -1244,8 +1243,7 @@ void ProposalInboxPanel::DrawCompactDrawer(
                          KindIcon(kind));
       const float icon_w = ImGui::CalcTextSize(KindIcon(kind)).x;
       const float title_x = icon_pos.x + icon_w + pad;
-      const float title_right =
-          row_min.x + row_w - pad - badge_sz.x - pad;
+      const float title_right = row_min.x + row_w - pad - badge_sz.x - pad;
       ImGui::RenderTextEllipsis(
           list_draw, ImVec2(title_x, title_y),
           ImVec2(std::max(title_x, title_right), title_y + line), title_right,

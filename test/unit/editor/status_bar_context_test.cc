@@ -507,9 +507,11 @@ TEST_F(StatusBarContextClickTest,
   // rather than taking vertical space inline.
   Click(WidgetCenter("StatusBar/Button:RootWorkspaceSwitcher"));
   DrawFrame();
-  const auto hidden_dungeon_btn = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
-      "RootWorkspaceSwitcherPopup/Button:RootSwitcherDungeonModular");
-  EXPECT_FALSE(hidden_dungeon_btn.has_value() && hidden_dungeon_btn->bounds.valid);
+  const auto hidden_dungeon_btn =
+      gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+          "RootWorkspaceSwitcherPopup/Button:RootSwitcherDungeonModular");
+  EXPECT_FALSE(hidden_dungeon_btn.has_value() &&
+               hidden_dungeon_btn->bounds.valid);
   Click(WidgetCenter("RootWorkspaceSwitcherPopup/Editor:Dungeon"));
   EXPECT_EQ(selected_category, "Dungeon");
 

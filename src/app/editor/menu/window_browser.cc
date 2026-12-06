@@ -142,7 +142,8 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
     const float clear_w = ImGui::CalcTextSize(clear_label).x + frame_pad_x;
     const float show_w = ImGui::CalcTextSize(show_label).x + frame_pad_x;
     const float hide_w = ImGui::CalcTextSize(hide_label).x + frame_pad_x;
-    const float avail_toolbar_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float avail_toolbar_w =
+        std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const float min_search_w = gui::ScaledPx(140.0f);
     const float inline_buttons_w =
         clear_w + show_w + hide_w + item_spacing_x * 3.0f;
@@ -174,10 +175,11 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
     {
       gui::DisabledScope bulk_disabled(category_window_count == 0);
       const float bulk_row_w =
-          single_row_toolbar ? 0.0f
-                             : (show_w + hide_w + item_spacing_x <= avail_toolbar_w
-                                    ? std::max(1.0f, (avail_toolbar_w - item_spacing_x) * 0.5f)
-                                    : avail_toolbar_w);
+          single_row_toolbar
+              ? 0.0f
+              : (show_w + hide_w + item_spacing_x <= avail_toolbar_w
+                     ? std::max(1.0f, (avail_toolbar_w - item_spacing_x) * 0.5f)
+                     : avail_toolbar_w);
       const ImVec2 bulk_btn_size(bulk_row_w, 0.0f);
       if (ImGui::Button(show_label, bulk_btn_size)) {
         set_filtered_windows_visible(category_filter_, true);
@@ -350,8 +352,8 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
         }
       } else {
         const float table_avail_w = ImGui::GetContentRegionAvail().x;
-        const bool show_category_col =
-            (category_filter_ == "All") && table_avail_w >= gui::ScaledPx(500.0f);
+        const bool show_category_col = (category_filter_ == "All") &&
+                                       table_avail_w >= gui::ScaledPx(500.0f);
         const bool show_shortcut_col = table_avail_w >= gui::ScaledPx(360.0f);
         const int col_count =
             3 + (show_category_col ? 1 : 0) + (show_shortcut_col ? 1 : 0);
@@ -361,12 +363,12 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
                                   ImGuiTableFlags_Borders |
                                   ImGuiTableFlags_Resizable)) {
           const float visible_col_w = std::max(
-              gui::ScaledPx(54.0f),
-              ImGui::CalcTextSize("Visible").x + ImGui::GetStyle().CellPadding.x * 2.0f);
+              gui::ScaledPx(54.0f), ImGui::CalcTextSize("Visible").x +
+                                        ImGui::GetStyle().CellPadding.x * 2.0f);
           const ImVec2 action_btn_size = gui::ScaledSize(26.0f, 26.0f);
-          const float actions_col_w =
-              action_btn_size.x * 2.0f + ImGui::GetStyle().ItemSpacing.x +
-              ImGui::GetStyle().CellPadding.x * 2.0f;
+          const float actions_col_w = action_btn_size.x * 2.0f +
+                                      ImGui::GetStyle().ItemSpacing.x +
+                                      ImGui::GetStyle().CellPadding.x * 2.0f;
 
           ImGui::TableSetupColumn("Visible", ImGuiTableColumnFlags_WidthFixed,
                                   visible_col_w);
@@ -447,7 +449,8 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
                 popout_color.w *= 0.72f;
               }
               gui::IdScope popout_scope(
-                  absl::StrFormat("browser_popout_%s", window->card_id).c_str());
+                  absl::StrFormat("browser_popout_%s", window->card_id)
+                      .c_str());
               if (gui::TransparentIconButton(
                       popped_out ? ICON_MD_CALL_MERGE : ICON_MD_OPEN_IN_NEW,
                       action_btn_size,
@@ -469,17 +472,15 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
                   absl::StrFormat("browser_name_%s", window->card_id).c_str());
               gui::DisabledScope name_disabled(!window_enabled);
               const ImVec4 text_col =
-                  !window_enabled
-                      ? disabled_text
-                      : (visible ? gui::GetOnSurfaceVec4()
-                                 : gui::GetTextSecondaryVec4());
+                  !window_enabled ? disabled_text
+                                  : (visible ? gui::GetOnSurfaceVec4()
+                                             : gui::GetTextSecondaryVec4());
               gui::StyleColorGuard text_guard(ImGuiCol_Text, text_col);
-              const std::string row_label =
-                  absl::StrFormat("%s %s", window->icon.c_str(),
-                                  window->display_name.c_str());
-              if (ImGui::Selectable(
-                      row_label.c_str(), visible && window_enabled,
-                      ImGuiSelectableFlags_AllowDoubleClick) &&
+              const std::string row_label = absl::StrFormat(
+                  "%s %s", window->icon.c_str(), window->display_name.c_str());
+              if (ImGui::Selectable(row_label.c_str(),
+                                    visible && window_enabled,
+                                    ImGuiSelectableFlags_AllowDoubleClick) &&
                   ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
                   window_enabled) {
                 window_manager_.OpenWindow(session_id, window->card_id);
@@ -509,37 +510,36 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
                   gui::ColoredText("Popped out in separate window",
                                    gui::GetPrimaryVec4());
                 } else {
-                  gui::ColoredText(
-                      visible ? "Open • double-click to focus"
-                              : "Hidden • double-click to open",
-                      gui::GetTextSecondaryVec4());
+                  gui::ColoredText(visible ? "Open • double-click to focus"
+                                           : "Hidden • double-click to open",
+                                   gui::GetTextSecondaryVec4());
                 }
                 ImGui::EndTooltip();
               }
               if (ImGui::BeginPopupContextItem(
                       absl::StrFormat("##BrowserRowCtx_%s", window->card_id)
                           .c_str())) {
-                if (ImGui::MenuItem(
-                        visible ? ICON_MD_VISIBILITY_OFF " Hide"
-                                : ICON_MD_VISIBILITY " Show",
-                        formatted_shortcut.empty()
-                            ? nullptr
-                            : formatted_shortcut.c_str(),
-                        false, window_enabled)) {
+                if (ImGui::MenuItem(visible ? ICON_MD_VISIBILITY_OFF " Hide"
+                                            : ICON_MD_VISIBILITY " Show",
+                                    formatted_shortcut.empty()
+                                        ? nullptr
+                                        : formatted_shortcut.c_str(),
+                                    false, window_enabled)) {
                   window_manager_.ToggleWindow(session_id, window->card_id);
                 }
                 if (ImGui::MenuItem(is_pinned ? ICON_MD_PUSH_PIN " Unpin window"
-                                              : ICON_MD_PUSH_PIN " Pin window")) {
+                                              : ICON_MD_PUSH_PIN
+                                        " Pin window")) {
                   window_manager_.SetWindowPinned(session_id, window->card_id,
                                                   !is_pinned);
                 }
                 if (can_popout &&
-                    ImGui::MenuItem(
-                        popped_out ? ICON_MD_CALL_MERGE
-                            " Dock back into main window"
-                                   : ICON_MD_OPEN_IN_NEW
-                            " Pop out into separate window",
-                        nullptr, false, window_enabled || popped_out)) {
+                    ImGui::MenuItem(popped_out ? ICON_MD_CALL_MERGE
+                                        " Dock back into main window"
+                                               : ICON_MD_OPEN_IN_NEW
+                                        " Pop out into separate window",
+                                    nullptr, false,
+                                    window_enabled || popped_out)) {
                   if (popped_out) {
                     window_manager_.DockWindowToMain(session_id,
                                                      window->card_id);
