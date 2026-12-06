@@ -13,6 +13,7 @@
 #include <iterator>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2499,6 +2500,68 @@ TEST(DungeonNativeObjectRouteTest, RoomPropertyChangesOneHeaderByte) {
   }
   EXPECT_EQ(ReadFile(cleanup.rom_path), rom.vector());
   set_tag1(absl::StrFormat("0x%02X", kRoomHeaderSentinel[5]));
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(DungeonNativeObjectRouteTest, RoomStairPropertiesChangeOneHeaderByte) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+  WriteRomFile(rom, cleanup.rom_path);
+  const auto before = rom.vector();
+
+  const auto set_prop = [&rom](const std::string& property,
+                               const std::string& value) {
+    handlers::DungeonSetRoomPropertyCommandHandler handler;
+    std::string output;
+    const absl::Status status =
+        handler.Run({"--room=0x00", "--property=" + property,
+                     "--value=" + value, "--format=json"},
+                    &rom, &output);
+    return std::make_pair(status, output);
+  };
+
+  // Header bytes 10-13 are the stair1..stair4 destination rooms; accept both
+  // the short names and the dungeon-room-header field names.
+  for (int slot = 0; slot < 4; ++slot) {
+    for (const char* suffix : {"", "_room"}) {
+      const std::string property =
+          absl::StrFormat("stair%d%s", slot + 1, suffix);
+      SCOPED_TRACE(property);
+      const size_t field_pc =
+          static_cast<size_t>(kRoomHeaderDataPc + 10 + slot);
+      const uint8_t original = kRoomHeaderSentinel[10 + slot];
+      const uint8_t edited = static_cast<uint8_t>(original ^ 0x5A);
+      auto [status, output] =
+          set_prop(property, absl::StrFormat("0x%02X", edited));
+      ASSERT_TRUE(status.ok()) << status << output;
+      const auto out =
+          nlohmann::json::parse(output).at("Dungeon Room Property Set");
+      EXPECT_EQ(out.at("layout"), "native");
+      EXPECT_EQ(out.at("verified_reload"), true);
+      EXPECT_EQ(out.at("changed_bytes"), 1);
+      for (size_t pc = 0; pc < before.size(); ++pc) {
+        if (pc == field_pc) {
+          EXPECT_EQ(rom.vector()[pc], edited);
+        } else {
+          EXPECT_EQ(rom.vector()[pc], before[pc])
+              << absl::StrFormat("0x%06X", pc);
+        }
+      }
+      EXPECT_EQ(ReadFile(cleanup.rom_path), rom.vector());
+      EXPECT_EQ(zelda3::LoadRoomFromRom(&rom, 0).staircase_room(slot), edited);
+
+      auto [restore_status, restore_output] =
+          set_prop(property, absl::StrFormat("0x%02X", original));
+      ASSERT_TRUE(restore_status.ok()) << restore_status << restore_output;
+      EXPECT_EQ(rom.vector(), before);
+    }
+  }
+
+  auto [bad_status, bad_output] = set_prop("stair2", "0x100");
+  EXPECT_EQ(bad_status.code(), absl::StatusCode::kInvalidArgument);
   EXPECT_EQ(rom.vector(), before);
 }
 
@@ -5226,6 +5289,92 @@ TEST(DungeonEditCommandsTest,
   ASSERT_EQ(room.GetDoors().size(), 1u);
   EXPECT_EQ(room.GetDoors().front().EncodeBytes(), preserved.EncodeBytes());
   EXPECT_EQ(room.GetDoors().front().GetTileCoords(), preserved.GetTileCoords());
+}
+
+TEST(DungeonEditCommandsTest, RemoveDoorExpectTypePicksOneOfStackedDoors) {
+  // Room 0 stacks door 0 (type 0x18) and door 1 (type 0x00) on (46,58).
+  const auto run_remove = [](Rom* rom, const std::string& manifest,
+                             const std::string& expect_type, bool write,
+                             std::string* output) {
+    handlers::DungeonRemoveDoorCommandHandler handler;
+    std::vector<std::string> args = {"--room=0x00",
+                                     "--x=46",
+                                     "--y=58",
+                                     "--expect-type=" + expect_type,
+                                     "--manifest=" + manifest,
+                                     "--format=json"};
+    if (write) {
+      args.push_back("--write");
+    }
+    return handler.Run(args, rom, output);
+  };
+
+  for (const auto& [expect_type, removed_index, kept_type] :
+       std::vector<std::tuple<std::string, int, int>>{{"0x18", 0, 0x00},
+                                                      {"0x00", 1, 0x18}}) {
+    SCOPED_TRACE(expect_type);
+    Rom rom;
+    InitializeDoorTypeRom(&rom, /*duplicate_coordinate=*/true);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                       ".manifest.json");
+    WriteRomFile(rom, cleanup.rom_path);
+    WriteObjectCowManifest(manifest_cleanup.file_path);
+    rom.set_filename(cleanup.rom_path.string());
+    rom.set_dirty(false);
+    ASSERT_EQ(zelda3::LoadRoomFromRom(&rom, 0).GetDoors().size(), 2u);
+
+    std::string output;
+    const absl::Status status =
+        run_remove(&rom, manifest_cleanup.file_path.string(), expect_type,
+                   /*write=*/true, &output);
+    ASSERT_TRUE(status.ok()) << status << "\n" << output;
+    EXPECT_THAT(output, HasSubstr(absl::StrFormat("\"door_index\": %d",
+                                                  removed_index)));
+    EXPECT_THAT(output, HasSubstr("\"doors_after\": 1"));
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0);
+    ASSERT_EQ(room.GetDoors().size(), 1u);
+    EXPECT_EQ(static_cast<int>(room.GetDoors().front().type), kept_type);
+    EXPECT_EQ(room.GetDoors().front().GetTileCoords(), std::make_pair(46, 58));
+  }
+
+  ScopedFileCleanup manifest_cleanup(MakeUniqueTempRomPath().string() +
+                                     ".manifest.json");
+  WriteObjectCowManifest(manifest_cleanup.file_path);
+
+  // No stacked door has the expected type.
+  {
+    Rom rom;
+    InitializeDoorTypeRom(&rom, /*duplicate_coordinate=*/true);
+    const std::vector<uint8_t> before = rom.vector();
+    std::string output;
+    const absl::Status status =
+        run_remove(&rom, manifest_cleanup.file_path.string(), "0x02",
+                   /*write=*/false, &output);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+    EXPECT_THAT(std::string(status.message()), HasSubstr("compare-and-swap"));
+    EXPECT_EQ(rom.vector(), before);
+  }
+
+  // An exact (x, y, type) duplicate stays ambiguous.
+  {
+    Rom rom;
+    InitializeDoorTypeRom(&rom, /*duplicate_coordinate=*/true);
+    rom.mutable_data()[kObjectDataPc + 11] = 0x18;
+    rom.set_dirty(false);
+    const std::vector<uint8_t> before = rom.vector();
+    std::string output;
+    const absl::Status status =
+        run_remove(&rom, manifest_cleanup.file_path.string(), "0x18",
+                   /*write=*/false, &output);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+    EXPECT_THAT(std::string(status.message()),
+                HasSubstr("Multiple doors match"));
+    EXPECT_EQ(rom.vector(), before);
+  }
 }
 
 TEST(DungeonEditCommandsTest,

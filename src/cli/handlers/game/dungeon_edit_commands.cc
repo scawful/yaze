@@ -1148,9 +1148,12 @@ struct DoorTypeTarget {
   uint32_t type_pc = 0;
 };
 
+// When `stacked_door_type` is set and several doors share (x, y), only the
+// door of that type is selected; an exact (x, y, type) duplicate still fails.
 absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
     Rom* rom, int room_id, int x, int y,
-    const StreamSaveManifestContext& manifest_context) {
+    const StreamSaveManifestContext& manifest_context,
+    std::optional<int> stacked_door_type = std::nullopt) {
   // The runtime object and door pointer tables are contiguous through 0x13F.
   // OOSR v2 rooms 0x140..0x14F use split tables this path does not edit.
   const int room_count = zelda3::ResolveContiguousRoomCount(rom->vector());
@@ -1300,18 +1303,40 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
 
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
   const auto& doors = room.GetDoors();
-  int selected_index = -1;
+  std::vector<int> coordinate_matches;
   for (int index = 0; index < static_cast<int>(doors.size()); ++index) {
     const auto [door_x, door_y] = doors[index].GetTileCoords();
-    if (door_x != x || door_y != y) {
-      continue;
+    if (door_x == x && door_y == y) {
+      coordinate_matches.push_back(index);
     }
-    if (selected_index >= 0) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Multiple doors match tile coordinates (%d, %d)", x, y));
-    }
-    selected_index = index;
   }
+  if (coordinate_matches.size() > 1 && stacked_door_type.has_value()) {
+    std::vector<int> type_matches;
+    for (const int index : coordinate_matches) {
+      if (static_cast<int>(doors[index].type) == *stacked_door_type) {
+        type_matches.push_back(index);
+      }
+    }
+    if (type_matches.empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Door type compare-and-swap failed at (%d, %d): no door of type "
+          "0x%02X among %d stacked doors",
+          x, y, *stacked_door_type, coordinate_matches.size()));
+    }
+    coordinate_matches = std::move(type_matches);
+  }
+  if (coordinate_matches.size() > 1) {
+    return absl::FailedPreconditionError(
+        stacked_door_type.has_value()
+            ? absl::StrFormat(
+                  "Multiple doors match tile coordinates (%d, %d) and type "
+                  "0x%02X",
+                  x, y, *stacked_door_type)
+            : absl::StrFormat("Multiple doors match tile coordinates (%d, %d)",
+                              x, y));
+  }
+  const int selected_index =
+      coordinate_matches.empty() ? -1 : coordinate_matches.front();
   if (selected_index < 0) {
     return absl::NotFoundError(absl::StrFormat(
         "No door matches tile coordinates (%d, %d) in room 0x%03X", x, y,
@@ -4435,9 +4460,12 @@ absl::Status DungeonRemoveDoorCommandHandler::Execute(
         "--manifest is required for dungeon-remove-door");
   }
 
+  // Doors may be stacked on one tile (e.g. a small key door and a big key
+  // door); --expect-type picks which one to remove.
   DoorTypeTarget target;
-  ASSIGN_OR_RETURN(
-      target, ResolveDoorTypeTarget(rom, room_id, x, y, *manifest_context));
+  ASSIGN_OR_RETURN(target,
+                   ResolveDoorTypeTarget(rom, room_id, x, y, *manifest_context,
+                                         expected_type));
   const int old_type = static_cast<int>(target.door.type);
   if (old_type != expected_type) {
     return absl::FailedPreconditionError(absl::StrFormat(
