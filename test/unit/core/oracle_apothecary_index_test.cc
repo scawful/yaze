@@ -301,10 +301,15 @@ TEST(OracleApothecaryIndexTest, ScansNativeActorBankAndSplitLastRoom) {
   ASSERT_TRUE(scan->placements_by_sprite.contains(0x53));
   EXPECT_EQ(scan->placements_by_sprite.at(0x53).front().target, "room:0x14F");
 
-  // A bad checksum cannot be reported as an empty native placement list.
+  // A stale directory CRC (another tool edited the actor bank) loads with a
+  // warning. The edited row is read; it is never reported as an empty list.
   f.bytes[actors + 3] = 0xAC;
   ASSERT_TRUE(rom.LoadFromData(f.bytes).ok());
-  EXPECT_FALSE(ScanRomPlacements(&rom).ok());
+  const auto stale = ScanRomPlacements(&rom);
+  ASSERT_TRUE(stale.ok()) << stale.status();
+  EXPECT_FALSE(stale->placements_by_sprite.contains(0xAB));
+  ASSERT_TRUE(stale->placements_by_sprite.contains(0xAC));
+  EXPECT_EQ(stale->placements_by_sprite.at(0xAC).front().target, "ow:0xA4");
 }
 
 TEST(OracleApothecaryIndexTest, InspectsNightRosterOverriddenByBuild) {
