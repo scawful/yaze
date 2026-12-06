@@ -2382,7 +2382,7 @@ TEST_F(DungeonPotRepackOosIntegrationTest,
             {&*object_after, &object_empty_rooms},
             {&*sprite_after, &sprite_empty_rooms},
             {&*pot_after, &pot_empty_rooms},
-        };
+    };
     for (const auto& [after_inventory, empty_rooms] : empty_domains) {
       const DungeonStreamRecord* selected_after =
           FindRoomRecord(*after_inventory, selected_room);
