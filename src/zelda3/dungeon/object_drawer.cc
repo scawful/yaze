@@ -2288,12 +2288,7 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   // stamp tiles. In real room streams they commonly follow a physical door
   // at the same position, so treating them as art overwrites that door with
   // the marker table's mirrored shutter tiles.
-  const bool is_nonvisual_marker = door.type == DoorType::DungeonSwapMarker ||
-                                   door.type == DoorType::LayerSwapMarker ||
-                                   (door.type == DoorType::ExitMarker &&
-                                    (door.direction == DoorDirection::North ||
-                                     door.direction == DoorDirection::South));
-  if (is_nonvisual_marker) {
+  if (IsNonvisualDoorMarker(door.type, door.direction)) {
     return;
   }
 

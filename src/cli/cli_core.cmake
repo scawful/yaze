@@ -97,6 +97,9 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/dungeon_map_commands.cc
   cli/handlers/game/dungeon_abyss_gbc_commands.cc
   cli/handlers/game/dungeon_render_commands.cc
+  cli/handlers/game/dungeon_tile8_catalog.cc
+  cli/handlers/game/dungeon_tile8_report.cc
+  cli/handlers/game/dungeon_tile8_trace.cc
   cli/handlers/game/dungeon_room_states_commands.cc
   cli/handlers/game/dungeon_wall_profile_commands.cc
   cli/handlers/game/dungeon_door_stamp_audit_commands.cc
@@ -184,6 +187,8 @@ endif()
 
 # miniz comes from yaze_miniz (util.cmake) through yaze_util.
 add_library(yaze_cli_core STATIC ${YAZE_CLI_CORE_SOURCES})
+add_dependencies(yaze_cli_core yaze_build_commit)
+target_include_directories(yaze_cli_core PRIVATE ${CMAKE_BINARY_DIR})
 
 set_target_properties(yaze_cli_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
