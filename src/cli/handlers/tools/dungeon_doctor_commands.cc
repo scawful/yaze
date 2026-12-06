@@ -21,6 +21,7 @@
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_layout.h"
 #include "zelda3/dungeon/room_object.h"
 
 namespace yaze::cli {
@@ -60,6 +61,14 @@ struct RoomDiagnostic {
         objects_valid ? "true" : "false", sprites_valid ? "true" : "false",
         object_count, sprite_count, chest_count, findings_json);
   }
+};
+
+// Finding ids emitted by the wall lints below, listed in JSON output.
+constexpr const char* kWallLintRuleIds[] = {
+    "stacked_wall_face",
+    "closed_wall_rim_no_ceiling_fill",
+    "closed_wall_rim_incomplete_ceiling_fill",
+    "wall_corner_missing_arm",
 };
 
 constexpr int kRoomTile8Extent = 64;
@@ -445,6 +454,189 @@ void CheckWallFaceAndCeilingLint(const zelda3::Room& room, int room_id,
   }
 }
 
+// The two sides of a 4x4 wall corner that a wall run must join. Families
+// 0x100-0x103 (concave) and 0x104-0x10B (convex, two families) were measured
+// against every vanilla ALTTP room: with walls, layout walls, doors, stairs,
+// diagonals, wall columns and the room edge counted as joins, no vanilla
+// corner lacks an arm.
+// 0x10C-0x10F join other object families and are not checked.
+const char* WallCornerArmSides(int16_t id) {
+  switch (id) {
+    case 0x100:
+      return "SE";
+    case 0x101:
+      return "NE";
+    case 0x102:
+      return "SW";
+    case 0x103:
+      return "NW";
+    case 0x104:
+      return "NW";
+    case 0x105:
+      return "SW";
+    case 0x106:
+      return "NE";
+    case 0x107:
+      return "SE";
+    case 0x108:
+      return "SE";
+    case 0x109:
+      return "NE";
+    case 0x10A:
+      return "SW";
+    case 0x10B:
+      return "NW";
+    default:
+      return nullptr;
+  }
+}
+
+bool IsStairObjectId(int16_t id) {
+  const int v = id & 0xFFF;
+  return (v >= 0x12D && v <= 0x13F) || (v >= 0xF9B && v <= 0xFA2);
+}
+
+// Wall columns and deep walls (0x005-0x008) and diagonal walls (0x009-0x020).
+bool IsWallStructureObjectId(int16_t id) {
+  return id >= 0x005 && id <= 0x020;
+}
+
+bool CanJoinWallCorner(int16_t id) {
+  return IsWallRimObjectId(id) || IsStairObjectId(id) ||
+         IsWallStructureObjectId(id);
+}
+
+struct Tile8Box {
+  int x1 = 0;
+  int y1 = 0;
+  int x2 = 0;
+  int y2 = 0;
+};
+
+bool BoxesOverlap(const Tile8Box& a, const Tile8Box& b) {
+  return std::min(a.x2, b.x2) > std::max(a.x1, b.x1) &&
+         std::min(a.y2, b.y2) > std::max(a.y1, b.y1);
+}
+
+// True when `other` touches `corner` across `side` (sharing part of that
+// edge) or overlaps the corner's one-tile edge strip on that side.
+bool JoinsCornerSide(const Tile8Box& corner, const Tile8Box& other, char side) {
+  const bool x_overlap =
+      std::min(corner.x2, other.x2) > std::max(corner.x1, other.x1);
+  const bool y_overlap =
+      std::min(corner.y2, other.y2) > std::max(corner.y1, other.y1);
+  Tile8Box strip = corner;
+  switch (side) {
+    case 'N':
+      if (other.y2 == corner.y1 && x_overlap)
+        return true;
+      strip.y2 = corner.y1 + 1;
+      break;
+    case 'S':
+      if (other.y1 == corner.y2 && x_overlap)
+        return true;
+      strip.y1 = corner.y2 - 1;
+      break;
+    case 'W':
+      if (other.x2 == corner.x1 && y_overlap)
+        return true;
+      strip.x2 = corner.x1 + 1;
+      break;
+    case 'E':
+      if (other.x1 == corner.x2 && y_overlap)
+        return true;
+      strip.x1 = corner.x2 - 1;
+      break;
+    default:
+      return false;
+  }
+  return BoxesOverlap(strip, other);
+}
+
+void CheckWallCornerArms(Rom* rom, const zelda3::Room& room, int room_id,
+                         std::vector<DiagnosticFinding>* findings) {
+  const auto& dims = zelda3::DimensionService::Get();
+  const auto box_of = [&](const zelda3::RoomObject& obj) {
+    const auto [x, y, w, h] = dims.GetHitTestBounds(obj);
+    return Tile8Box{x, y, x + w, y + h};
+  };
+
+  // Joins can come from room objects on either layer, the room's fixed
+  // layout (which draws most outer walls), and doors.
+  std::vector<Tile8Box> joins;
+  const auto& objects = room.GetTileObjects();
+  for (const auto& obj : objects) {
+    if (zelda3::UsesRoomObjectStream(obj) && CanJoinWallCorner(obj.id_)) {
+      joins.push_back(box_of(obj));
+    }
+  }
+  zelda3::RoomLayout layout(rom);
+  if (layout.LoadLayout(room.layout_id()).ok()) {
+    for (const auto& obj : layout.GetObjects()) {
+      if (CanJoinWallCorner(obj.id_)) {
+        joins.push_back(box_of(obj));
+      }
+    }
+  }
+  for (const auto& door : room.GetDoors()) {
+    const auto [px, py, pw, ph] =
+        zelda3::DoorPositionManager::GetDoorEditorBounds(
+            door.position, door.direction, door.type);
+    joins.push_back(
+        Tile8Box{px / 8, py / 8, (px + pw + 7) / 8, (py + ph + 7) / 8});
+  }
+
+  for (size_t i = 0; i < objects.size(); ++i) {
+    const auto& obj = objects[i];
+    if (!zelda3::UsesRoomObjectStream(obj)) {
+      continue;
+    }
+    const char* sides = WallCornerArmSides(obj.id_);
+    if (sides == nullptr) {
+      continue;
+    }
+    const Tile8Box corner = box_of(obj);
+    std::string missing;
+    for (const char* side = sides; *side != '\0'; ++side) {
+      // An arm that runs off the 64x64 room needs nothing beyond the edge.
+      bool joined = (*side == 'N' && corner.y1 <= 0) ||
+                    (*side == 'S' && corner.y2 >= kRoomTile8Extent) ||
+                    (*side == 'W' && corner.x1 <= 0) ||
+                    (*side == 'E' && corner.x2 >= kRoomTile8Extent);
+      for (size_t j = 0; j < joins.size() && !joined; ++j) {
+        const auto& other = joins[j];
+        const bool is_self = other.x1 == corner.x1 && other.y1 == corner.y1 &&
+                             other.x2 == corner.x2 && other.y2 == corner.y2;
+        joined = !is_self && JoinsCornerSide(corner, other, *side);
+      }
+      if (!joined) {
+        missing.push_back(*side);
+      }
+    }
+    if (missing.empty()) {
+      continue;
+    }
+    DiagnosticFinding finding;
+    finding.id = "wall_corner_missing_arm";
+    finding.severity = DiagnosticSeverity::kWarning;
+    finding.message = absl::StrFormat(
+        "Room 0x%02X wall corner 0x%03X at (%d,%d) has no wall run joining "
+        "its %s side",
+        room_id, obj.id_ & 0xFFF, obj.x_, obj.y_, missing);
+    finding.location = absl::StrFormat("Room 0x%02X", room_id);
+    finding.suggested_action =
+        "Run a wall face, corner, stair or door into that side, or remove "
+        "the corner. Convex 0x104-0x107 and concave 0x100-0x103 each need "
+        "both arms.";
+    finding.fixable = false;
+    finding.finding_key = absl::StrFormat(
+        "dungeon_doctor.wall_corner_missing_arm.%03X.%03X.%d.%d", room_id,
+        obj.id_ & 0xFFF, obj.x_, obj.y_);
+    finding.jump_target = JumpTarget{"dungeon", room_id, obj.x_, obj.y_};
+    findings->push_back(std::move(finding));
+  }
+}
+
 RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
   RoomDiagnostic diag;
   diag.room_id = room_id;
@@ -547,6 +739,7 @@ RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
   }
 
   CheckWallFaceAndCeilingLint(room, room_id, &diag.findings);
+  CheckWallCornerArms(rom, room, room_id, &diag.findings);
 
   return diag;
 }
@@ -809,6 +1002,14 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   for (const auto& finding : deep_findings) {
     all_findings.push_back(finding);
   }
+
+  // Lets a caller tell a z3ed without the wall lint apart from a room with
+  // no wall findings.
+  formatter.BeginArray("wall_lint_rules");
+  for (const char* rule : kWallLintRuleIds) {
+    formatter.AddArrayItem(rule);
+  }
+  formatter.EndArray();
 
   formatter.BeginArray("findings");
   for (const auto& finding : all_findings) {
