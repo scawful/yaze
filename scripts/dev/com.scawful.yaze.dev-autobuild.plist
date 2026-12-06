@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.scawful.yaze.dev-autobuild</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/scawful/src/hobby/yaze/scripts/dev/install-dev-autobuild-agent.sh</string>
+    <string>--run</string>
+  </array>
+  <key>WatchPaths</key>
+  <array>
+    <string>/Users/scawful/src/hobby/yaze/.git/refs/heads/master</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/scawful</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/Users/scawful/.local/bin:/usr/bin:/bin</string>
+    <key>YAZE_CHANNEL</key>
+    <string>dev</string>
+    <key>YAZE_NIGHTLY_SOURCE_REPO</key>
+    <string>/Users/scawful/src/hobby/yaze</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>/Users/scawful/Library/Logs/yaze-dev-autobuild.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/scawful/Library/Logs/yaze-dev-autobuild.log</string>
+</dict>
+</plist>

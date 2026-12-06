@@ -122,6 +122,8 @@ class Controller {
 
   bool active_ = false;
   bool pending_resize_event_ = false;
+  mutable bool in_frame_render_ = false;
+  bool resize_event_watch_installed_ = false;
   bool captured_base_viewports_flag_ = false;
   bool base_viewports_enabled_ = false;
   gui::ViewportLayoutController viewport_layout_controller_;
@@ -129,6 +131,7 @@ class Controller {
   // whether the window is hidden, and the end of the previous frame.
   std::chrono::steady_clock::time_point last_event_time_ =
       std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point last_live_resize_render_{};
   bool window_hidden_ = false;
   // Written by DoRender() const.
   mutable std::chrono::steady_clock::time_point last_frame_end_ =
@@ -144,6 +147,11 @@ class Controller {
   app::EditorControlQueue editor_control_queue_;
 
   void ProcessScreenshotRequests() const;
+#if defined(__APPLE__) && !defined(YAZE_USE_SDL3)
+  static int SDLCALL HandleLiveResizeEventWatch(void* userdata,
+                                                 SDL_Event* event);
+  void RenderLiveResizeFrame();
+#endif
 };
 
 }  // namespace yaze

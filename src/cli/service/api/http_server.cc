@@ -16,6 +16,7 @@
 #include "app/service/project_render_data.h"
 #include "app/service/render_service.h"
 #include "cli/service/api/api_handlers.h"
+#include "core/instance_registry.h"
 #include "core/overworld_graphics_preview.h"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
@@ -347,6 +348,19 @@ absl::Status HttpServer::Start(int port, bool loopback_only) {
     is_running_ = false;
   });
 
+  if (instance_registry_enabled_) {
+    if (!instance_registry_) {
+      instance_registry_ =
+          std::make_unique<core::InstanceRegistry>(instance_registry_dir_);
+    }
+    const absl::Status reg_status =
+        instance_registry_->Register(bound_port, instance_channel_);
+    if (!reg_status.ok()) {
+      LOG_WARN("HttpServer", "Failed to register Yaze instance: %s",
+               std::string(reg_status.message()).c_str());
+    }
+  }
+
   // Publish Bonjour service for LAN discovery by iOS clients.
   if (loopback_only) {
     return absl::OkStatus();
@@ -378,6 +392,9 @@ absl::Status HttpServer::Start(int port, bool loopback_only) {
 }
 
 void HttpServer::Stop() {
+  if (instance_registry_) {
+    instance_registry_->Unregister();
+  }
   bonjour_.Unpublish();
   server_->stop();
   if (server_thread_ && server_thread_->joinable()) {

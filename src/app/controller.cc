@@ -5,6 +5,7 @@
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
+#include <pthread.h>
 #endif
 
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/editor_manager.h"
@@ -307,6 +309,16 @@ absl::Status Controller::OnEntry(std::string filename) {
   }
 
   active_ = true;
+#if defined(__APPLE__) && \
+    !(TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1) && \
+    !defined(YAZE_USE_SDL3)
+  if (!Application::Instance().GetConfig().headless &&
+      window_backend_->GetNativeWindow() != nullptr &&
+      !resize_event_watch_installed_) {
+    SDL_AddEventWatch(&Controller::HandleLiveResizeEventWatch, this);
+    resize_event_watch_installed_ = true;
+  }
+#endif
   return absl::OkStatus();
 }
 
@@ -462,6 +474,14 @@ absl::Status Controller::OnLoad() {
     util::UiThreadQueue::Get().Shutdown();
     return absl::OkStatus();
   }
+
+  in_frame_render_ = true;
+  bool keep_in_frame_for_render = false;
+  absl::Cleanup clear_frame_on_abort = [this, &keep_in_frame_for_render]() {
+    if (!keep_in_frame_for_render) {
+      in_frame_render_ = false;
+    }
+  };
 
   // Run work posted by gRPC and HTTP threads before the frame starts, so
   // the frame draws the state those tasks produced. Tasks must not call
@@ -640,10 +660,13 @@ absl::Status Controller::OnLoad() {
   }
 #endif
 
+  keep_in_frame_for_render = true;
   return absl::OkStatus();
 }
 
 void Controller::DoRender() const {
+  absl::Cleanup clear_in_frame = [this]() { in_frame_render_ = false; };
+  in_frame_render_ = true;
   if (!window_backend_ || !renderer_)
     return;
 
@@ -719,6 +742,14 @@ void Controller::DoRender() const {
 }
 
 void Controller::OnExit() {
+#if defined(__APPLE__) && \
+    !(TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1) && \
+    !defined(YAZE_USE_SDL3)
+  if (resize_event_watch_installed_) {
+    SDL_DelEventWatch(&Controller::HandleLiveResizeEventWatch, this);
+    resize_event_watch_installed_ = false;
+  }
+#endif
   if (auto* mgr = editor::ContentRegistry::Context::layout_manager()) {
     mgr->PrepareForExit();
   }
@@ -804,5 +835,61 @@ void Controller::ProcessScreenshotRequests() const {
     }
   }
 }
+
+#if defined(__APPLE__) && !defined(YAZE_USE_SDL3)
+int SDLCALL Controller::HandleLiveResizeEventWatch(void* userdata,
+                                                    SDL_Event* event) {
+#if TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1
+  (void)userdata;
+  (void)event;
+  return 1;
+#else
+  auto* controller = static_cast<Controller*>(userdata);
+  if (controller == nullptr || event == nullptr || pthread_main_np() == 0) {
+    return 1;
+  }
+  if (!controller->active_ || controller->in_frame_render_ ||
+      controller->window_hidden_ || !controller->window_backend_ ||
+      !controller->renderer_) {
+    return 1;
+  }
+  if (event->type != SDL_WINDOWEVENT ||
+      (event->window.event != SDL_WINDOWEVENT_SIZE_CHANGED &&
+       event->window.event != SDL_WINDOWEVENT_EXPOSED)) {
+    return 1;
+  }
+  SDL_Window* main_window = controller->window_backend_->GetNativeWindow();
+  if (main_window == nullptr ||
+      event->window.windowID != SDL_GetWindowID(main_window)) {
+    return 1;
+  }
+  if (ImGui::GetCurrentContext() == nullptr || GImGui->WithinFrameScope) {
+    return 1;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (controller->last_live_resize_render_ !=
+          std::chrono::steady_clock::time_point{} &&
+      (now - controller->last_live_resize_render_) <
+          std::chrono::milliseconds(16)) {
+    return 1;
+  }
+  controller->RenderLiveResizeFrame();
+  return 1;
+#endif
+}
+
+void Controller::RenderLiveResizeFrame() {
+  if (in_frame_render_ || !active_ || window_hidden_) {
+    return;
+  }
+  absl::Cleanup clear_render = [this]() { in_frame_render_ = false; };
+  pending_resize_event_ = true;
+  core::g_window_is_resizing = true;
+  last_live_resize_render_ = std::chrono::steady_clock::now();
+  if (OnLoad().ok() && active_) {
+    DoRender();
+  }
+}
+#endif
 
 }  // namespace yaze

@@ -13,6 +13,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/service/render_service.h"
 #include "cli/service/api/http_server.h"
+#include "util/build_identity.h"
 #include "util/log.h"
 #include "util/rom_hash.h"
 #include "util/ui_thread_queue.h"
@@ -20,21 +21,17 @@
 
 namespace yaze::app {
 
-// Both Cocoa and the ordinary desktop loop own this server locally. Create it
-// after Initialize succeeds, and Stop it before Application::Shutdown destroys
-// the controller captured by its callbacks.
-inline std::unique_ptr<cli::api::HttpServer> SetupEditorHttpServer(
-    const AppConfig& config) {
-  auto* controller = Application::Instance().GetController();
-  if (!config.enable_api || !controller || !controller->IsActive()) {
-    return nullptr;
-  }
+namespace detail {
 
+inline std::unique_ptr<cli::api::HttpServer> CreateConfiguredEditorHttpServer(
+    const AppConfig& config, Controller* controller) {
   auto server = std::make_unique<cli::api::HttpServer>();
   server->SetServiceName("yaze-desktop");
   server->SetVersion(YAZE_VERSION_STRING);
   server->SetRemoteApiEnabled(config.enable_remote_api);
   server->SetBoardProxyUrl(config.board_proxy_url);
+  server->SetInstanceRegistryEnabled(true);
+  server->SetInstanceChannel(util::ResolveBuildIdentity().channel);
 
   if (config.enable_remote_api || !config.auth_token_file.empty()) {
     auto token_status = server->LoadOrGenerateAuthToken(config.auth_token_file);
@@ -149,15 +146,45 @@ inline std::unique_ptr<cli::api::HttpServer> SetupEditorHttpServer(
       return controller->RequestEditorControl(request);
     });
   }
+  return server;
+}
+
+}  // namespace detail
+
+// Both Cocoa and the ordinary desktop loop own this server locally. Create it
+// after Initialize succeeds, and Stop it before Application::Shutdown destroys
+// the controller captured by its callbacks.
+inline std::unique_ptr<cli::api::HttpServer> SetupEditorHttpServer(
+    const AppConfig& config) {
+  auto* controller = Application::Instance().GetController();
+  if (!config.enable_api || !controller || !controller->IsActive()) {
+    return nullptr;
+  }
+
+  auto server = detail::CreateConfiguredEditorHttpServer(config, controller);
+  if (!server) {
+    return nullptr;
+  }
 
   const bool loopback_only = config.editor_control && !config.enable_remote_api;
   auto status = server->Start(config.api_port, loopback_only);
+  if (!status.ok() && loopback_only && config.api_port == 8080 &&
+      absl::IsUnavailable(status)) {
+    LOG_WARN("App",
+             "Default API port %d is in use; falling back to ephemeral port",
+             config.api_port);
+    server = detail::CreateConfiguredEditorHttpServer(config, controller);
+    if (!server) {
+      return nullptr;
+    }
+    status = server->Start(0, loopback_only);
+  }
   if (!status.ok()) {
     LOG_ERROR("App", "Failed to start API server: %s",
               std::string(status.message()).c_str());
     return nullptr;
   }
-  LOG_INFO("App", "API Server started on port %d", config.api_port);
+  LOG_INFO("App", "API Server started on port %d", server->port());
   return server;
 }
 

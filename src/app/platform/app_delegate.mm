@@ -11,12 +11,19 @@
 #import "app/editor/shell/coordinator/ui_coordinator.h"
 #import "app/editor/shell/feedback/popup_manager.h"
 #import "app/editor/shell/feedback/toast_manager.h"
+#import "app/editor/shell/windows/project_management_panel.h"
+#import "app/editor/menu/right_drawer_manager.h"
+#import "app/editor/session_types.h"
+#include "app/editor/session_restore.h"
+#include "app/editor/system/session/pending_rom_model_changes.h"
+#include "app/editor/system/session/session_coordinator.h"
 #include "absl/strings/str_format.h"
 #import "app/editor/system/commands/shortcut_configurator.h"
 #import "app/editor/system/commands/shortcut_manager.h"
 #import "app/editor/system/workspace/workspace_window_manager.h"
 #import "app/platform/native_menu_bridge.h"
 #import "app/platform/mac_document_delegate.h"
+#include "core/local_update_channel.h"
 #import "core/project.h"
 #include "core/project_workspace.h"
 #import "util/file_util.h"
@@ -26,8 +33,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE
 #include <filesystem>
+#if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE
 #include <fstream>
 #endif
 #include <string>
@@ -45,6 +52,7 @@
 #elif TARGET_OS_MAC == 1
 /* macOS */
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 
 #if defined(YAZE_HTTP_API_ENABLED)
 #include "app/service/editor_http_server.h"
@@ -97,7 +105,269 @@ void ShowNativeMainWindow() {
   [MainWindowOnActiveSpace() makeKeyAndOrderFront:nil];
 }
 
+void ConfigureMainWindowNoStretchResize() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return;
+  }
+  NSWindow* window =
+      (__bridge NSWindow*)ImGui::GetMainViewport()->PlatformHandleRaw;
+  if (window == nil) {
+    return;
+  }
+  NSView* content_view = [window contentView];
+  if (content_view == nil) {
+    return;
+  }
+  content_view.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
+  if (content_view.layer != nil) {
+    content_view.layer.contentsGravity = kCAGravityTopLeft;
+  }
+  for (NSView* subview in [content_view subviews]) {
+    subview.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
+    if (subview.layer != nil) {
+      subview.layer.contentsGravity = kCAGravityTopLeft;
+    }
+  }
+}
+
 uintptr_t FocusedDetachedWindowId();
+
+std::chrono::steady_clock::time_point g_last_local_update_probe{};
+bool g_cached_local_update_available = false;
+
+bool HasUnsavedSessionEdits(yaze::editor::EditorManager* manager) {
+  if (manager == nullptr) {
+    return false;
+  }
+  if (manager->IsCurrentProjectDirty() ||
+      manager->HasPendingUnsavedSessionAction() ||
+      manager->IsRomWriteConfirmPending() ||
+      manager->HasPendingPotItemSaveConfirmation() ||
+      manager->has_pending_descriptor_save_conflict()) {
+    return true;
+  }
+  if (auto* panel = manager->project_management_panel();
+      panel != nullptr && panel->IsProjectDirty()) {
+    return true;
+  }
+  if (auto* sc = manager->session_coordinator()) {
+    const size_t count = sc->GetTotalSessionCount();
+    for (size_t i = 0; i < count; ++i) {
+      auto* session =
+          static_cast<yaze::editor::RomSession*>(sc->GetSession(i));
+      if (session == nullptr) {
+        continue;
+      }
+      if ((session->rom.is_loaded() && session->rom.dirty()) ||
+          session->project_dirty ||
+          session->project_file_editor_state.modified ||
+          yaze::editor::HasPendingRomModelChanges(*session)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+absl::Status SaveBeforeUpdateOrRollback(yaze::editor::EditorManager* manager) {
+  if (manager == nullptr) {
+    return absl::FailedPreconditionError("EditorManager unavailable");
+  }
+  const absl::Status status =
+      manager->SaveCurrentSession(/*allow_dialogs=*/true);
+  if (!status.ok()) {
+    return status;
+  }
+  if (HasUnsavedSessionEdits(manager)) {
+    return absl::FailedPreconditionError(
+        "Other open tabs still have unsaved edits. Save or close them first.");
+  }
+  return absl::OkStatus();
+}
+
+std::string FormatUpdateBadge(const yaze::core::LocalUpdateStatus& status) {
+  std::string badge;
+  if (!status.version.empty()) {
+    badge = "v" + status.version;
+  }
+  if (status.build_number > 0) {
+    if (!badge.empty()) {
+      badge += " ";
+    }
+    absl::StrAppendFormat(&badge, "(build #%d)", status.build_number);
+  }
+  if (badge.empty() && !status.staged_label.empty()) {
+    badge = status.staged_label.size() > 9 ? status.staged_label.substr(0, 9)
+                                           : status.staged_label;
+  }
+  if (!status.channel.empty()) {
+    if (!badge.empty()) {
+      badge += " · ";
+    }
+    badge += status.channel;
+  }
+  return badge.empty() ? std::string("latest") : badge;
+}
+
+absl::Status TriggerChannelUpdateOrRollback(
+    yaze::editor::EditorManager* manager,
+    const yaze::core::LocalUpdateStatus& status, bool is_rollback) {
+  if (manager == nullptr) {
+    return absl::FailedPreconditionError("EditorManager unavailable");
+  }
+  if (HasUnsavedSessionEdits(manager)) {
+    return absl::FailedPreconditionError(
+        "Save or discard unsaved changes before updating Yaze");
+  }
+  if (!is_rollback && manager->CanTriggerUpdateAndRelaunch()) {
+    return manager->TriggerUpdateAndRelaunch();
+  }
+
+  std::string target_path;
+  const auto* project = manager->GetCurrentProject();
+  if (project != nullptr && project->project_opened() &&
+      manager->IsCurrentProjectContextOwnedBySession(
+          manager->GetCurrentSessionId()) &&
+      !project->filepath.empty()) {
+    const std::string canonical_target =
+        yaze::project::CanonicalProjectOpenTarget(project->filepath);
+    std::error_code ec;
+    const auto abs_path = std::filesystem::absolute(canonical_target, ec);
+    target_path = (ec || abs_path.empty()) ? canonical_target : abs_path.string();
+  } else if (auto* rom = manager->GetCurrentRom();
+             rom != nullptr && rom->is_loaded() && !rom->filename().empty()) {
+    std::error_code ec;
+    const auto abs_path =
+        std::filesystem::absolute(std::filesystem::path(rom->filename()), ec);
+    target_path = (ec || abs_path.empty()) ? rom->filename() : abs_path.string();
+  }
+
+  auto restore_state = manager->CaptureSessionRestoreState();
+  restore_state.relaunch_project_path = target_path;
+  int dungeon_room_id = -1;
+  if (auto* editor = manager->GetCurrentEditor();
+      editor != nullptr &&
+      editor->type() == yaze::editor::EditorType::kDungeon &&
+      restore_state.dungeon_viewport.primary_room >= 0) {
+    dungeon_room_id = restore_state.dungeon_viewport.primary_room;
+    restore_state.relaunch_room = dungeon_room_id;
+  }
+  if (const absl::Status save_status = restore_state.Save(); !save_status.ok()) {
+    LOG_WARN("App", "Failed to save session restore state before relaunch: %s",
+             std::string(save_status.message()).c_str());
+  }
+
+  const absl::Status relaunch_status =
+      yaze::core::RelaunchLocalUpdateChannelApp(status.app_path, target_path,
+                                                dungeon_room_id);
+  if (!relaunch_status.ok()) {
+    (void)yaze::editor::SessionRestoreState::Delete();
+    return relaunch_status;
+  }
+  manager->Quit();
+  return absl::OkStatus();
+}
+
+void ConfigureUpdatePanelCallbacks(yaze::editor::EditorManager* manager) {
+  if (manager == nullptr) {
+    return;
+  }
+  auto* panel = manager->project_management_panel();
+  if (panel == nullptr) {
+    return;
+  }
+  panel->SetHasUnsavedEditsCallback(
+      []() { return HasUnsavedSessionEdits(CurrentEditorManager()); });
+  panel->SetUpdateSaveBeforeRelaunchCallback(
+      []() { return SaveBeforeUpdateOrRollback(CurrentEditorManager()); });
+  panel->SetUpdateRelaunchCallback(
+      [](const yaze::core::LocalUpdateStatus& status, bool is_rollback) {
+        return TriggerChannelUpdateOrRollback(CurrentEditorManager(), status,
+                                              is_rollback);
+      });
+}
+
+bool CachedLocalChannelUpdateAvailable(yaze::editor::EditorManager* manager) {
+  if (manager == nullptr || manager->user_settings().prefs().test_mode) {
+    return false;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (g_last_local_update_probe != std::chrono::steady_clock::time_point{} &&
+      now - g_last_local_update_probe < std::chrono::seconds(10)) {
+    return g_cached_local_update_available;
+  }
+  g_last_local_update_probe = now;
+  const auto channel_dir = yaze::core::ResolveActiveLocalUpdateChannelDir();
+  if (channel_dir.empty()) {
+    g_cached_local_update_available = false;
+    return false;
+  }
+  const auto status_or = yaze::core::CheckLocalUpdateChannel(channel_dir);
+  g_cached_local_update_available =
+      status_or.ok() && status_or->update_available;
+  return g_cached_local_update_available;
+}
+
+void HandleCheckForUpdates(yaze::editor::EditorManager* manager) {
+  if (manager == nullptr) {
+    return;
+  }
+  const auto channel_dir = yaze::core::ResolveActiveLocalUpdateChannelDir();
+  const auto status_or = yaze::core::CheckLocalUpdateChannel(channel_dir);
+  g_last_local_update_probe = std::chrono::steady_clock::now();
+  g_cached_local_update_available =
+      status_or.ok() && status_or->update_available;
+
+  if (auto* panel = manager->project_management_panel()) {
+    panel->RefreshUpdateStatus(/*show_toast=*/false);
+    panel->FocusSoftwareUpdateSection();
+  }
+  if (auto* drawers = manager->right_drawer_manager()) {
+    if (!drawers->IsDrawerActive(
+            yaze::editor::RightDrawerManager::DrawerType::kProject)) {
+      if (manager->GetCurrentProject()->project_opened()) {
+        manager->ShowProjectManagement();
+      } else {
+        drawers->OpenDrawer(
+            yaze::editor::RightDrawerManager::DrawerType::kProject);
+      }
+    }
+  }
+
+  if (auto* toast = manager->toast_manager()) {
+    if (!status_or.ok()) {
+      toast->Show(
+          absl::StrFormat("Update check: %s", status_or.status().message()),
+          yaze::editor::ToastType::kWarning);
+    } else if (status_or->update_available) {
+      const yaze::core::LocalUpdateStatus staged = *status_or;
+      toast->Show(
+          absl::StrFormat("Update available: %s", FormatUpdateBadge(staged)),
+          yaze::editor::ToastType::kInfo, 6.0f, "Update & Relaunch",
+          [staged]() {
+            if (auto* m = CurrentEditorManager()) {
+              m->QueueDeferredAction([staged]() {
+                auto* live = CurrentEditorManager();
+                if (live == nullptr) {
+                  return;
+                }
+                if (const auto st = TriggerChannelUpdateOrRollback(
+                        live, staged, /*is_rollback=*/false);
+                    !st.ok()) {
+                  live->toast_manager()->Show(
+                      std::string(st.message()),
+                      yaze::editor::ToastType::kWarning);
+                }
+              });
+            }
+          });
+    } else {
+      toast->Show(absl::StrFormat("Yaze is up to date (%s)",
+                                  FormatUpdateBadge(*status_or)),
+                  yaze::editor::ToastType::kSuccess);
+    }
+  }
+}
 
 // NativeMenuHost over the live EditorManager. Every side effect is queued on
 // EditorManager's deferred-action queue so it runs inside the next ImGui
@@ -118,9 +388,14 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
     return rom != nullptr && rom->is_loaded();
   }
 
+  bool CanCheckForUpdates() const override {
+    return CurrentEditorManager() != nullptr;
+  }
+
   bool CanUpdateAndRelaunch() const override {
     auto* manager = CurrentEditorManager();
-    return manager && manager->CanTriggerUpdateAndRelaunch();
+    return manager && (manager->CanTriggerUpdateAndRelaunch() ||
+                       CachedLocalChannelUpdateAvailable(manager));
   }
 
   bool HasActiveProject() const override {
@@ -218,12 +493,34 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
             popups->Show(yaze::editor::PopupID::kAbout);
           }
           break;
-        case nm::MenuAction::kUpdateAndRelaunch:
-          if (const auto status = m->TriggerUpdateAndRelaunch(); !status.ok()) {
-            m->toast_manager()->Show(std::string(status.message()),
+        case nm::MenuAction::kCheckForUpdates:
+          ShowNativeMainWindow();
+          HandleCheckForUpdates(m);
+          break;
+        case nm::MenuAction::kUpdateAndRelaunch: {
+          if (m->CanTriggerUpdateAndRelaunch()) {
+            if (const auto status = m->TriggerUpdateAndRelaunch();
+                !status.ok()) {
+              m->toast_manager()->Show(std::string(status.message()),
+                                       yaze::editor::ToastType::kWarning);
+            }
+            break;
+          }
+          const auto channel_dir =
+              yaze::core::ResolveActiveLocalUpdateChannelDir();
+          const auto status_or =
+              yaze::core::CheckLocalUpdateChannel(channel_dir);
+          if (!status_or.ok() || !status_or->update_available) {
+            ShowNativeMainWindow();
+            HandleCheckForUpdates(m);
+          } else if (const auto st = TriggerChannelUpdateOrRollback(
+                         m, *status_or, /*is_rollback=*/false);
+                     !st.ok()) {
+            m->toast_manager()->Show(std::string(st.message()),
                                      yaze::editor::ToastType::kWarning);
           }
           break;
+        }
         case nm::MenuAction::kSettings:
           m->SwitchToEditor(yaze::editor::EditorType::kSettings);
           break;
@@ -730,6 +1027,7 @@ void InstallNativeMainMenu() {
   // App menu (title is replaced by the process name in the menu bar).
   NSMenu* appMenu = AddTopLevelMenu(mainMenu, @"yaze");
   AddActionItem(appMenu, nm::MenuAction::kAbout);
+  AddActionItem(appMenu, nm::MenuAction::kCheckForUpdates);
   AddActionItem(appMenu, nm::MenuAction::kUpdateAndRelaunch);
   [appMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(appMenu, nm::MenuAction::kSettings);
@@ -1216,6 +1514,8 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
               []() { return MainWindowOnActiveSpace() != nil; },
               ShowNativeMainWindow);
         }
+        ConfigureUpdatePanelCallbacks(manager);
+        ConfigureMainWindowNoStretchResize();
       }
       InstallNativeMainMenu();
       DumpNativeMenu("install");

@@ -19,6 +19,10 @@ class Server;
 }
 
 namespace yaze {
+namespace core {
+class InstanceRegistry;
+}  // namespace core
+
 namespace emu {
 namespace debug {
 class SymbolProvider;
@@ -138,6 +142,19 @@ class HttpServer {
   // Get current port.
   int port() const { return port_; }
 
+  // Register this running server in ~/.yaze/instances/<pid>.json on Start()
+  // and remove it on Stop()/destruction. Disabled by default so isolated unit
+  // tests do not write to the user's instance registry.
+  void SetInstanceRegistryEnabled(bool enabled) {
+    instance_registry_enabled_ = enabled;
+  }
+  void SetInstanceChannel(std::string channel) {
+    instance_channel_ = std::move(channel);
+  }
+  void SetInstanceRegistryDir(std::filesystem::path dir) {
+    instance_registry_dir_ = std::move(dir);
+  }
+
   // Optional window control hooks (GUI builds only)
   void SetWindowActions(WindowAction show, WindowAction hide) {
     window_show_ = std::move(show);
@@ -183,6 +200,10 @@ class HttpServer {
   WindowAction window_hide_;
   EditorControl editor_control_;
   UiDispatch ui_dispatch_;
+  bool instance_registry_enabled_ = false;
+  std::string instance_channel_;
+  std::filesystem::path instance_registry_dir_;
+  std::unique_ptr<core::InstanceRegistry> instance_registry_;
 
   mutable std::mutex watched_rom_mutex_;
   std::mutex command_rom_mutex_;

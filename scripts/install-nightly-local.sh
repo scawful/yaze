@@ -76,6 +76,56 @@ sha256_of() {
 
 # CHANGES.txt: commits since the previous release of this channel. Falls back to
 # the last 25 commits when there is no (reachable) previous release.
+group_changes_commits() {
+  local line=""
+  local subject=""
+  local prefix=""
+  local re_feat='^feat(\([^)]*\))?!?:'
+  local re_fix='^fix(\([^)]*\))?!?:'
+  local re_refactor='^refactor(\([^)]*\))?!?:'
+  local -a features=()
+  local -a fixes=()
+  local -a refactors=()
+  local -a other=()
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    subject="${line#* }"
+    prefix="$(printf '%s' "$subject" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$prefix" =~ $re_feat ]]; then
+      features+=("$line")
+    elif [[ "$prefix" =~ $re_fix ]]; then
+      fixes+=("$line")
+    elif [[ "$prefix" =~ $re_refactor ]]; then
+      refactors+=("$line")
+    else
+      other+=("$line")
+    fi
+  done
+
+  if (( ${#features[@]} == 0 && ${#fixes[@]} == 0 && ${#refactors[@]} == 0 && ${#other[@]} == 0 )); then
+    printf '# No changes since the previous %s release.\n' "$channel"
+    return 0
+  fi
+
+  if (( ${#features[@]} > 0 )); then
+    printf '## Features\n'
+    printf '%s\n' "${features[@]}"
+  fi
+  if (( ${#fixes[@]} > 0 )); then
+    printf '## Fixes\n'
+    printf '%s\n' "${fixes[@]}"
+  fi
+  if (( ${#refactors[@]} > 0 )); then
+    printf '## Refactors\n'
+    printf '%s\n' "${refactors[@]}"
+  fi
+  if (( ${#other[@]} > 0 )); then
+    printf '## Other\n'
+    printf '%s\n' "${other[@]}"
+  fi
+}
+
 write_changes_file() {
   local target_release_dir="$1"
   local target_source_repo="$2"
@@ -96,23 +146,28 @@ write_changes_file() {
       printf '# previous=%s\n# No changes since the previous %s release.\n' "$prev" "$channel"
     elif [[ -n "$prev" ]] && git -C "$target_source_repo" cat-file -e "${prev}^{commit}" 2>/dev/null; then
       printf '# previous=%s\n' "$prev"
-      git -C "$target_source_repo" log --oneline "${prev}..${head_commit}"
+      git -C "$target_source_repo" log --oneline "${prev}..${head_commit}" | group_changes_commits
     else
       printf '# previous=none (last 25 commits)\n'
-      git -C "$target_source_repo" log -n 25 --oneline "$head_commit"
+      git -C "$target_source_repo" log -n 25 --oneline "$head_commit" | group_changes_commits
     fi
   } > "$out"
 }
 
 stamp_manifest_channel() {
   local manifest_path="$1/manifest.json"
+  local build_num="${2:-0}"
   [[ -f "$manifest_path" ]] || return 0
-  python3 - "$manifest_path" "$channel" <<'STAMP_PY'
+  python3 - "$manifest_path" "$channel" "$build_num" <<'STAMP_PY'
 import json, sys
-path, channel = sys.argv[1:3]
+path, channel, build_num = sys.argv[1:4]
 with open(path) as handle:
     data = json.load(handle)
 data["channel"] = channel
+try:
+    data["build_number"] = int(build_num)
+except ValueError:
+    data["build_number"] = 0
 with open(path, "w") as handle:
     json.dump(data, handle, indent=2)
     handle.write("\n")
@@ -295,11 +350,60 @@ validate_release() {
       echo "[nightly-local] codesign is required before activating a macOS nightly." >&2
       return 1
     fi
+    local plist_path="$app_dir/Contents/Info.plist"
+    if [[ -f "$plist_path" ]]; then
+      local plist_build_number="${build_number:-${pre_build_number:-0}}"
+      if [[ -x /usr/libexec/PlistBuddy ]]; then
+        if /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$plist_path" >/dev/null 2>&1; then
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $plist_build_number" "$plist_path"
+        else
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $plist_build_number" "$plist_path"
+        fi
+      elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$plist_path" "$plist_build_number" <<'PLIST_PY'
+import plistlib, sys
+path, build_num = sys.argv[1:3]
+with open(path, "rb") as handle:
+    plist = plistlib.load(handle)
+plist["CFBundleVersion"] = str(build_num)
+with open(path, "wb") as handle:
+    plistlib.dump(plist, handle)
+PLIST_PY
+      fi
+    fi
     # All installation/resource copying is complete before sealing the bundle.
-    if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-      codesign --force --deep --options runtime --sign "$CODESIGN_IDENTITY" "$app_dir"
+    local effective_identity="${CODESIGN_IDENTITY:-}"
+    if [[ -z "$effective_identity" && "${YAZE_CODESIGN_AUTO:-1}" != "0" ]] &&
+       command -v security >/dev/null 2>&1; then
+      effective_identity="$(security find-identity -v -p codesigning 2>/dev/null |
+        sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
+    fi
+    if [[ -n "$effective_identity" && "$effective_identity" != "-" ]]; then
+      local entitlements_plist
+      entitlements_plist="$(mktemp "${TMPDIR:-/tmp}/yaze-entitlements.XXXXXX")"
+      cat > "$entitlements_plist" <<'ENTITLEMENTS_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>
+ENTITLEMENTS_EOF
+      if ! codesign --force --deep --options runtime --timestamp \
+           --entitlements "$entitlements_plist" \
+           --sign "$effective_identity" "$app_dir"; then
+        echo "[nightly-local] Timestamp server unavailable; retrying codesign without timestamp." >&2
+        codesign --force --deep --options runtime --timestamp=none \
+          --entitlements "$entitlements_plist" \
+          --sign "$effective_identity" "$app_dir"
+      fi
+      rm -f "$entitlements_plist"
+      echo "[nightly-local] Signed yaze.app with: $effective_identity"
     else
       codesign --force --deep --sign - "$app_dir"
+      echo "[nightly-local] Signed yaze.app with: ad-hoc (-)"
     fi
     codesign --verify --deep --strict "$app_dir"
   fi
@@ -314,9 +418,14 @@ validate_release() {
 
 activate_release() {
   local current="$nightly_prefix/current"
+  local previous="$nightly_prefix/previous"
   if [[ -e "$current" && ! -L "$current" ]]; then
     echo "[nightly-local] Refusing to replace non-symlink current path: $current" >&2
     return 1
+  fi
+  local prev_target=""
+  if [[ -L "$current" ]]; then
+    prev_target="$(readlink "$current" 2>/dev/null || true)"
   fi
   local activation_dir
   activation_dir="$(mktemp -d "$nightly_prefix/.activate.XXXXXX")"
@@ -330,6 +439,14 @@ activate_release() {
     rm -f "$activation_dir/current"
     rmdir "$activation_dir"
     return 1
+  fi
+  if [[ -n "$prev_target" && "$prev_target" != "$release_dir" && -d "$prev_target" ]]; then
+    if [[ ! -e "$previous" || -L "$previous" ]]; then
+      ln -s "$prev_target" "$activation_dir/previous"
+      if ! mv "$rename_flags" "$activation_dir/previous" "$previous"; then
+        rm -f "$activation_dir/previous"
+      fi
+    fi
   fi
   rmdir "$activation_dir"
 }
@@ -427,11 +544,16 @@ if [[ -f "$nightly_prefix/current/BUILD_INFO.txt" ]]; then
 fi
 pre_commit=""
 pre_short_commit=""
+pre_build_number="0"
 pre_status=""
 pre_dirty=""
 if git -C "$source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   pre_commit="$(git -C "$source_repo" rev-parse HEAD 2>/dev/null || true)"
   pre_short_commit="$(git -C "$source_repo" rev-parse --short HEAD 2>/dev/null || true)"
+  pre_build_number="$(git -C "$source_repo" rev-list --count HEAD 2>/dev/null || echo 0)"
+  if [[ ! "$pre_build_number" =~ ^[0-9]+$ ]]; then
+    pre_build_number="0"
+  fi
   pre_status="$(git -C "$source_repo" status --porcelain 2>/dev/null || true)"
   if [[ -n "$pre_status" ]]; then
     pre_dirty="true"
@@ -439,6 +561,7 @@ if git -C "$source_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     pre_dirty="false"
   fi
 fi
+build_number="$pre_build_number"
 
 export YAZE_BUILD_CHANNEL="$channel"
 echo "[nightly-local] Configuring build ($cmake_generator, $nightly_build_type, channel=$channel)"
@@ -488,6 +611,7 @@ fi
   [[ -n "$commit" ]] && echo "commit=$commit"
   [[ -n "$describe" ]] && echo "describe=$describe"
   [[ -n "$version" ]] && echo "version=$version"
+  echo "build_number=$build_number"
   [[ -n "$dirty" ]] && echo "dirty=$dirty"
   echo "source_repo=$source_repo"
   echo "channel=$channel"
@@ -497,7 +621,7 @@ fi
   echo "installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$release_dir/BUILD_INFO.txt"
 
-stamp_manifest_channel "$release_dir"
+stamp_manifest_channel "$release_dir" "$build_number"
 write_changes_file "$release_dir" "$source_repo" "$prev_commit"
 if ! "$release_dir/z3ed" --version | grep -Fq "· $channel"; then
   echo "[nightly-local] z3ed --version does not report channel '$channel'." >&2

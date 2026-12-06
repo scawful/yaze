@@ -88,6 +88,18 @@ if [[ "${1:-}" == "--install" ]]; then
     mkdir -p "$prefix/yaze.app/Contents/MacOS" "$prefix/yaze.app/Contents/Resources"
     write_binary "$prefix/yaze.app/Contents/MacOS/yaze"
     : >"$prefix/yaze.app/Contents/Resources/installed-resource"
+    cat >"$prefix/yaze.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleShortVersionString</key>
+	<string>9.8.7</string>
+	<key>CFBundleVersion</key>
+	<string>0.0.0</string>
+</dict>
+</plist>
+PLIST
   else
     install_bin="$prefix/bin"
     mkdir -p "$install_bin"
@@ -149,6 +161,10 @@ if [[ "${1:-}" == "--verify" ]]; then
   [[ "${TEST_CODESIGN_FAIL:-}" != "verify" ]] || exit 3
   [[ -f "$app/signed-fixture" ]] || exit 4
 else
+  # Verify CFBundleVersion was stamped before codesign runs.
+  if [[ -f "$app/Contents/Info.plist" ]]; then
+    grep -Fq "<string>1</string>" "$app/Contents/Info.plist" || exit 6
+  fi
   echo sign >>"$TEST_SIGN_LOG"
   [[ "${TEST_CODESIGN_FAIL:-}" != "sign" ]] || exit 5
   : >"$app/signed-fixture"
@@ -183,6 +199,7 @@ build_info="$nightly_prefix/current/BUILD_INFO.txt"
 [[ -f "$build_info" ]] || fail "installer did not create BUILD_INFO.txt"
 assert_build_info_line "commit=$expected_commit" "$build_info"
 assert_build_info_line "describe=v9.8.7-g$expected_short_commit" "$build_info"
+assert_build_info_line "build_number=1" "$build_info"
 assert_build_info_line "dirty=false" "$build_info"
 assert_build_info_line "source_repo=$fixture_worktree" "$build_info"
 first_release="$(readlink "$nightly_prefix/current")"
@@ -250,6 +267,8 @@ TEST_PLATFORM=Darwin run_installer
   fail "macOS installation did not sign then verify"
 [[ -f "$nightly_prefix/current/yaze.app/signed-fixture" ]] ||
   fail "activated app was not signed"
+[[ "$(readlink "$nightly_prefix/previous")" == "$previous_release" ]] ||
+  fail "previous symlink was not updated to prior release"
 [[ -L "$TMP_ROOT/apps/yaze.app" ]] || fail "app link was not installed"
 [[ "$(tr '\n' ' ' <"$TMP_ROOT/load.log")" == "yaze z3ed z3ed " ]] ||
   fail "validated installation did not load both executables"

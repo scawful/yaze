@@ -107,6 +107,9 @@ DEFINE_FLAG(
 DEFINE_FLAG(std::string, board_proxy_url, "http://127.0.0.1:55260",
             "Loopback upstream URL for /api/v1/board/* reverse proxy.");
 DEFINE_FLAG(int, api_port, 8080, "Port for the AI Agent API server.");
+DEFINE_FLAG(bool, follow_agent_rom_updates, false,
+            "Automatically reload the ROM from disk when modified externally "
+            "and the session has no unsaved edits.");
 
 DEFINE_FLAG(bool, headless, false,
             "Run in headless mode without a GUI window.");
@@ -434,6 +437,7 @@ yaze::AppConfig BuildAppConfig(yaze::util::LogLevel log_level,
   config.jump_to_room = FLAGS_room->Get();
   config.jump_to_rooms = ParseRoomIdList(FLAGS_rooms->Get());
   config.follow_agent_rom_updates =
+      FLAGS_follow_agent_rom_updates->Get() ||
       !FLAGS_proposal->Get().empty() || !config.jump_to_rooms.empty();
   config.graphics_entrance = FLAGS_graphics_entrance->Get();
   config.jump_to_map = FLAGS_map->Get();

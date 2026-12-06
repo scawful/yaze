@@ -33,6 +33,7 @@
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/menu/ui_area_annotator.h"
+#include "app/editor/session_restore.h"
 #include "app/editor/session_types.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/shell/coordinator/workspace_manager.h"
@@ -428,6 +429,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void SwitchToSession(size_t index);
   void RequestSwitchToSession(size_t index) override { SwitchToSession(index); }
   void RequestCloseSession(size_t index) override { RemoveSession(index); }
+  void RequestOpenProject() override;
+  void RequestOpenRomOrProject(const std::string& filepath) override;
   size_t GetActiveSessionCount() const;
 
   // Workspace layout management
@@ -483,6 +486,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void SetAutoReloadCleanOnExternalChange(bool enabled) {
     auto_reload_clean_on_external_change_ = enabled;
   }
+  void SetSessionRestorePathForTesting(const std::filesystem::path& path) {
+    session_restore_path_override_ = path;
+  }
+  SessionRestoreState CaptureSessionRestoreState();
+  std::pair<std::string, std::string> BuildLiveSyncStatusSegment() const;
   bool external_rom_dirty_conflict_pending() const {
     return external_rom_dirty_conflict_pending_;
   }
@@ -882,6 +890,25 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       bool allow_dialogs, std::function<absl::Status()> retry_action);
   void PollCanvasAnnotationsChange();
   void PollLocalUpdateChannel();
+  struct StartupRestoreContext {
+    bool hints_provided = false;
+    std::string rom_file;
+    std::string startup_editor;
+    std::vector<std::string> open_panels;
+    int jump_to_room = -1;
+    std::vector<int> jump_to_rooms;
+    int jump_to_map = -1;
+    bool headless = false;
+    bool service_mode = false;
+  };
+  std::filesystem::path ResolveSessionRestorePath() const;
+  void RestoreSessionStateOnStartup(const StartupRestoreContext& context);
+  void ApplyDungeonViewportSnapshot(
+      const SessionRestoreState::DungeonViewport& snapshot);
+  void ApplyOverworldViewportSnapshot(
+      const SessionRestoreState::OverworldViewport& snapshot);
+  void ApplyPendingSessionRestoreViewport(RomSession* session, EditorType type);
+  void UpdateLiveSyncStatusBarSegment();
   void RecordOpenedProjectPath(const std::string& project_filepath,
                                bool allow_dialogs);
   void MaybeAdoptGraphicsSpecSha1OnOpen(size_t previous_session_count);
@@ -938,6 +965,13 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   AssetLoadMode asset_load_mode_ = AssetLoadMode::kFull;
   std::string startup_editor_hint_;
   std::vector<std::string> startup_panel_hints_;
+  StartupRestoreContext startup_restore_context_;
+  bool startup_session_restore_attempted_ = false;
+  std::filesystem::path session_restore_path_override_;
+  std::map<size_t, SessionRestoreState::DungeonViewport>
+      pending_dungeon_viewport_restores_;
+  std::map<size_t, SessionRestoreState::OverworldViewport>
+      pending_overworld_viewport_restores_;
 
   // Properties panel for selection editing
   SelectionPropertiesPanel selection_properties_panel_;

@@ -161,5 +161,95 @@ TEST(LocalUpdateChannelTest, DisableLocalUpdateEnvVarsClearDefaultChannelDir) {
   }
 }
 
+TEST(LocalUpdateChannelTest,
+     ReadsBuildNumberChangesSummaryAndRollsBackPreviousRelease) {
+  ScopedDir dir(yaze::test::UniqueTempPath("local_update_rollback"));
+  const fs::path dev_root = dir.path() / "dev";
+  const fs::path rel_prev = dev_root / "releases" / "20261203-100000.prev";
+  const fs::path rel_curr = dev_root / "releases" / "20261204-120000.curr";
+
+  const fs::path prev_bin = rel_prev / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  const fs::path curr_bin = rel_curr / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  WriteText(prev_bin, "previous-yaze-binary");
+  WriteText(curr_bin, "current-yaze-binary-newer");
+
+  auto prev_sha_or = ComputeSourceArtifactFileSha256(prev_bin);
+  auto curr_sha_or = ComputeSourceArtifactFileSha256(curr_bin);
+  ASSERT_TRUE(prev_sha_or.ok()) << prev_sha_or.status();
+  ASSERT_TRUE(curr_sha_or.ok()) << curr_sha_or.status();
+
+  WriteText(rel_prev / "BUILD_INFO.txt",
+            "commit=aaaaaaa1111111\n"
+            "describe=v0.9.0-gaaaaaaa\n"
+            "version=0.9.0\n"
+            "build_number=410\n"
+            "channel=dev\n"
+            "binary_sha256=" +
+                *prev_sha_or + "\n");
+  WriteText(rel_prev / "CHANGES.txt",
+            "# channel=dev\n## Fixes\n1111111 fix: prior build\n");
+
+  WriteText(rel_curr / "BUILD_INFO.txt",
+            "commit=bbbbbbb2222222\n"
+            "describe=v0.9.0-gbbbbbbb\n"
+            "version=0.9.0\n"
+            "build_number=415\n"
+            "channel=dev\n"
+            "binary_sha256=" +
+                *curr_sha_or + "\n");
+  WriteText(rel_curr / "CHANGES.txt",
+            "# channel=dev\n## Features\n2222222 feat(ui): staged update\n");
+
+  const fs::path current_link = dev_root / "current";
+  const fs::path previous_link = dev_root / "previous";
+  fs::create_directory_symlink(rel_curr, current_link);
+  fs::create_directory_symlink(rel_prev, previous_link);
+
+  // Running on the current build: up to date, has previous release.
+  auto status_or = CheckLocalUpdateChannel(current_link, *curr_sha_or);
+  ASSERT_TRUE(status_or.ok()) << status_or.status();
+  EXPECT_FALSE(status_or->update_available);
+  EXPECT_EQ(status_or->version, "0.9.0");
+  EXPECT_EQ(status_or->channel, "dev");
+  EXPECT_EQ(status_or->build_number, 415);
+  EXPECT_THAT(status_or->changes_summary, HasSubstr("feat(ui): staged update"));
+  EXPECT_TRUE(status_or->has_previous_release);
+  EXPECT_EQ(status_or->previous_build_number, 410);
+  EXPECT_EQ(status_or->previous_label, "v0.9.0-gaaaaaaa");
+
+#ifdef _WIN32
+  // The atomic current/previous symlink swap is POSIX-only.
+  GTEST_SKIP() << "Atomic symlink swap is not supported on Windows";
+#endif
+  // Roll back current -> previous atomically.
+  auto rolled_or = RollbackLocalUpdateChannel(current_link, *curr_sha_or);
+  ASSERT_TRUE(rolled_or.ok()) << rolled_or.status();
+  EXPECT_TRUE(rolled_or->update_available);
+  EXPECT_EQ(rolled_or->build_number, 410);
+  EXPECT_EQ(rolled_or->staged_sha256, *prev_sha_or);
+  EXPECT_THAT(rolled_or->changes_summary, HasSubstr("fix: prior build"));
+  EXPECT_EQ(fs::weakly_canonical(current_link), fs::weakly_canonical(rel_prev));
+  EXPECT_EQ(fs::weakly_canonical(previous_link), fs::weakly_canonical(rel_curr));
+  EXPECT_TRUE(rolled_or->has_previous_release);
+  EXPECT_EQ(rolled_or->previous_build_number, 415);
+}
+
+TEST(LocalUpdateChannelTest, RollbackRefusesMissingOrNonSymlinkPaths) {
+  ScopedDir dir(yaze::test::UniqueTempPath("local_update_rollback_errors"));
+  const fs::path dev_root = dir.path() / "dev";
+  fs::create_directories(dev_root);
+
+  auto missing = RollbackLocalUpdateChannel(dev_root / "current",
+                                            std::string(64, 'a'));
+  EXPECT_EQ(missing.status().code(), absl::StatusCode::kNotFound);
+
+  // Non-symlink previous directory must be refused.
+  WriteText(dev_root / "previous" / "yaze.app" / "Contents" / "MacOS" / "yaze",
+            "bin");
+  auto non_symlink =
+      RollbackLocalUpdateChannel(dev_root / "current", std::string(64, 'a'));
+  EXPECT_EQ(non_symlink.status().code(), absl::StatusCode::kFailedPrecondition);
+}
+
 }  // namespace
 }  // namespace yaze::core

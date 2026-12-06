@@ -143,6 +143,7 @@
 #include "util/file_util.h"
 #include "util/i18n/language_manager.h"
 #include "util/log.h"
+#include "util/platform_paths.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "yaze_config.h"
@@ -753,14 +754,6 @@ void EditorManager::InitializeSubsystems() {
   right_drawer_manager_->SetProposalDrawer(&proposal_drawer_);
   proposal_drawer_.SetOpenProposalInboxCallback(
       [this]() { OpenProposalInbox(); });
-  right_drawer_manager_->SetProposalsRedirect([this]() {
-    if (!current_project_.project_opened()) {
-      toast_manager_.Show("Open a project to see its proposals.",
-                          ToastType::kInfo);
-      return;
-    }
-    OpenProposalInbox();
-  });
   right_drawer_manager_->SetPropertiesPanel(&selection_properties_panel_);
   right_drawer_manager_->SetShortcutManager(&shortcut_manager_);
   right_drawer_manager_->SetSettingsPanelProvider([this]() -> SettingsPanel* {
@@ -804,6 +797,11 @@ void EditorManager::InitializeSubsystems() {
   window_manager_.RegisterWindowContent(
       std::make_unique<workflow::ProjectWorkflowOutputPanel>());
   InitializeProposalWorkspace();
+  if (right_drawer_manager_) {
+    right_drawer_manager_->SetProposalInboxPanel(proposal_inbox_);
+    right_drawer_manager_->SetOpenProposalInboxCallback(
+        [this]() { OpenProposalInbox(); });
+  }
   project_management_panel_->SetSwapRomCallback([this]() {
     // Prompt user to select a new ROM for the project
     auto rom_path = util::FileDialogWrapper::ShowOpenFileDialog(
@@ -823,7 +821,7 @@ void EditorManager::InitializeSubsystems() {
   project_management_panel_->SetReloadRomCallback([this]() {
     if (current_project_.project_opened() &&
         !current_project_.rom_filename.empty()) {
-      auto status = ReloadProjectRom();
+      auto status = ReloadExternalRomNow();
       if (!status.ok()) {
         toast_manager_.Show(
             absl::StrFormat("Failed to reload ROM: %s", status.message()),
@@ -831,6 +829,9 @@ void EditorManager::InitializeSubsystems() {
       }
     }
   });
+  project_management_panel_->SetAutoReloadCallbacks(
+      [this]() { return auto_reload_clean_on_external_change(); },
+      [this](bool enabled) { SetAutoReloadCleanOnExternalChange(enabled); });
   project_management_panel_->SetSaveProjectCallback([this]() {
     auto status = SaveProject();
     if (status.ok()) {
@@ -1016,6 +1017,136 @@ void EditorManager::RegisterEditors() {
   }
 }
 
+namespace {
+
+struct CrossEditorSheetSyncState {
+  const EditorSet* editor_set = nullptr;
+  uint64_t last_revision = 0;
+  float last_midstroke_refresh_time = -1.0f;
+  bool pending_midstroke_flush = false;
+};
+
+std::unordered_map<const EditorManager*,
+                   std::unordered_map<size_t, CrossEditorSheetSyncState>>&
+GetCrossEditorSheetSyncStates() {
+  static auto* states = new std::unordered_map<
+      const EditorManager*,
+      std::unordered_map<size_t, CrossEditorSheetSyncState>>();
+  return *states;
+}
+
+bool OverworldMapUsesSheet(const zelda3::OverworldMap& map, uint16_t sheet_id) {
+  for (int slot = 0; slot < 8; ++slot) {
+    if (map.static_graphics(slot) == sheet_id) {
+      return true;
+    }
+  }
+  return map.animated_sheet() == sheet_id;
+}
+
+void SyncCrossEditorLiveSheetPreviews(const EditorManager* manager,
+                                      size_t session_id, EditorSet* editors,
+                                      WorkspaceWindowManager& window_manager) {
+  auto* graphics = editors ? editors->GetGraphicsEditor() : nullptr;
+  if (!graphics) {
+    return;
+  }
+  auto& session_states = GetCrossEditorSheetSyncStates()[manager];
+  auto& sync_state = session_states[session_id];
+  if (sync_state.editor_set != editors) {
+    sync_state = CrossEditorSheetSyncState{};
+    sync_state.editor_set = editors;
+    sync_state.last_revision = graphics->sheet_edit_revision();
+    return;
+  }
+
+  const uint64_t rev = graphics->sheet_edit_revision();
+  const bool stroke_active = graphics->HasActivePixelStroke();
+  const bool should_flush_release =
+      !stroke_active && sync_state.pending_midstroke_flush;
+  if (rev == sync_state.last_revision && !should_flush_release) {
+    return;
+  }
+
+  if (stroke_active && !graphics->IsLivePreviewEnabled()) {
+    sync_state.last_revision = rev;
+    sync_state.pending_midstroke_flush = true;
+    return;
+  }
+
+  const float now = TimingManager::Get().GetElapsedTime();
+  constexpr float kMidstrokeSyncIntervalSec = 0.06f;
+  if (stroke_active && sync_state.last_midstroke_refresh_time >= 0.0f &&
+      (now - sync_state.last_midstroke_refresh_time) <
+          kMidstrokeSyncIntervalSec) {
+    sync_state.pending_midstroke_flush = true;
+    return;
+  }
+
+  sync_state.last_revision = rev;
+  sync_state.pending_midstroke_flush = stroke_active;
+  sync_state.last_midstroke_refresh_time = now;
+
+  const std::optional<uint16_t> modified_sheet =
+      graphics->last_modified_sheet();
+
+  if (auto* ow = editors->GetOverworldEditor();
+      ow != nullptr && ow->overworld().is_loaded()) {
+    bool any_ow_dirty = false;
+    const int count = ow->overworld().materialized_map_count();
+    for (int m = 0; m < count; ++m) {
+      const auto* ow_map = ow->overworld().overworld_map(m);
+      if (ow_map == nullptr) {
+        continue;
+      }
+      const bool midstroke_hit =
+          stroke_active && modified_sheet.has_value() &&
+          OverworldMapUsesSheet(*ow_map, *modified_sheet);
+      if (ow_map->SourceSheetsChanged() || midstroke_hit) {
+        ow->InvalidateGraphicsCache(m);
+        any_ow_dirty = true;
+      }
+    }
+    if (any_ow_dirty) {
+      // Preserve SourceSheetsChanged() on OverworldMap so DrawOverworldCanvas()
+      // and OverworldEditor::Update() rebuild maps_bmp_ on the next pass, while
+      // updating Tile16 preview/blockset and clearing stale sheet textures now.
+      ow->SyncTile16PreviewWithGraphics().IgnoreError();
+    }
+  }
+
+  if (auto* dungeon = editors->GetDungeonEditor()) {
+    const int current_room = dungeon->current_room_id();
+    const bool workbench_or_gfx_open =
+        window_manager.IsWindowOpen(session_id,
+                                    DungeonEditorV2::kRoomGraphicsId) ||
+        window_manager.IsWindowOpen(session_id, "dungeon.workbench");
+    dungeon->rooms().ForEachMaterialized([&](int rid, zelda3::Room& room) {
+      if (!room.IsLoaded()) {
+        return;
+      }
+      bool midstroke_hit = false;
+      if (stroke_active && modified_sheet.has_value()) {
+        const auto& blocks = room.blocks();
+        midstroke_hit = std::find(blocks.begin(), blocks.end(),
+                                  *modified_sheet) != blocks.end();
+      }
+      if (room.SourceSheetsChanged() || midstroke_hit) {
+        room.MarkGraphicsDirty();
+        const bool room_open = window_manager.IsWindowOpen(
+            session_id,
+            EditorManager::ProjectViewKey(
+                "room", rid, EditorManager::ProjectViewMode::kFocused));
+        if (rid == current_room || room_open || workbench_or_gfx_open) {
+          room.PrepareForRender();
+        }
+      }
+    });
+  }
+}
+
+}  // namespace
+
 void EditorManager::SubscribeToEvents() {
   // Subscribe to session lifecycle events via EventBus
   // (replaces SessionObserver pattern)
@@ -1029,8 +1160,39 @@ void EditorManager::SubscribeToEvents() {
         HandleSessionCreated(e.index, e.session);
       });
 
-  event_bus_.Subscribe<SessionClosedEvent>(
-      [this](const SessionClosedEvent& e) { HandleSessionClosed(e.index); });
+  event_bus_.Subscribe<SessionClosedEvent>([this](const SessionClosedEvent& e) {
+    GetCrossEditorSheetSyncStates()[this].erase(e.index);
+    HandleSessionClosed(e.index);
+  });
+
+  event_bus_.Subscribe<OpenGraphicsSheetRequestEvent>(
+      [this](const OpenGraphicsSheetRequestEvent& e) {
+        const auto loaded = EnsureEditorAssetsLoaded(EditorType::kGraphics);
+        if (!loaded.ok()) {
+          toast_manager_.Show(std::string(loaded.message()),
+                              ToastType::kWarning);
+          return;
+        }
+        auto* editors = GetCurrentEditorSet();
+        auto* graphics = editors ? editors->GetGraphicsEditor() : nullptr;
+        if (!graphics) {
+          return;
+        }
+        if (e.switch_to_graphics) {
+          SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
+        }
+        const auto opened = graphics->OpenSheet(
+            e.sheet_id, e.palette, e.source_context, e.open_pixel_editor);
+        if (!opened.ok()) {
+          toast_manager_.Show(std::string(opened.message()),
+                              ToastType::kWarning);
+          return;
+        }
+        if (e.open_sheet_browser) {
+          window_manager_.OpenWindow(GetCurrentSessionId(),
+                                     "graphics.sheet_browser_v2");
+        }
+      });
 
   event_bus_.Subscribe<RomLoadedEvent>([this](const RomLoadedEvent& e) {
     HandleSessionRomLoaded(e.session_id, e.rom);
@@ -1061,6 +1223,9 @@ void EditorManager::SubscribeToEvents() {
         }
       }
     }
+
+    SyncCrossEditorLiveSheetPreviews(this, GetCurrentSessionId(),
+                                     GetCurrentEditorSet(), window_manager_);
   });
 
   // Subscribe to UIActionRequestEvent for activity bar actions
@@ -1099,6 +1264,7 @@ void EditorManager::SubscribeToEvents() {
 }
 
 EditorManager::~EditorManager() {
+  GetCrossEditorSheetSyncStates().erase(this);
   // ContentRegistry::Context holds non-owning pointers into our members
   // (event_bus_, editor_context_, user_settings_, layout_manager_, callbacks).
   // Clear them before our members destruct so widgets that read the singleton
@@ -1719,6 +1885,9 @@ void EditorManager::Initialize(gfx::IRenderer* renderer,
     // Scripts and test launches pass --rom_file; they must not wait on the
     // load options dialog.
     PRINT_IF_ERROR(OpenRomOrProject(filename, LoadOptionsPrompt::kNoPrompt));
+  } else if (!startup_session_restore_attempted_) {
+    startup_session_restore_attempted_ = true;
+    RestoreSessionStateOnStartup(startup_restore_context_);
   }
 }
 
@@ -2226,6 +2395,15 @@ void EditorManager::SetStartupLoadHints(const AppConfig& config) {
   welcome_mode_override_ = config.welcome_mode;
   dashboard_mode_override_ = config.dashboard_mode;
   sidebar_mode_override_ = config.sidebar_mode;
+  startup_restore_context_.hints_provided = true;
+  startup_restore_context_.rom_file = config.rom_file;
+  startup_restore_context_.startup_editor = config.startup_editor;
+  startup_restore_context_.open_panels = config.open_panels;
+  startup_restore_context_.jump_to_room = config.jump_to_room;
+  startup_restore_context_.jump_to_rooms = config.jump_to_rooms;
+  startup_restore_context_.jump_to_map = config.jump_to_map;
+  startup_restore_context_.headless = config.headless;
+  startup_restore_context_.service_mode = config.service_mode;
 }
 
 void EditorManager::ApplyLayoutDefaultsMigrationIfNeeded() {
@@ -2418,6 +2596,21 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
     // against the editor's displayed capacity (including project Lyra maps).
     event_bus_.Publish(JumpToMapRequestEvent::Create(config.jump_to_map,
                                                      GetCurrentSessionId()));
+  }
+
+  if (!startup_session_restore_attempted_) {
+    startup_session_restore_attempted_ = true;
+    StartupRestoreContext restore_ctx;
+    restore_ctx.hints_provided = true;
+    restore_ctx.rom_file = config.rom_file;
+    restore_ctx.startup_editor = config.startup_editor;
+    restore_ctx.open_panels = config.open_panels;
+    restore_ctx.jump_to_room = config.jump_to_room;
+    restore_ctx.jump_to_rooms = config.jump_to_rooms;
+    restore_ctx.jump_to_map = config.jump_to_map;
+    restore_ctx.headless = config.headless;
+    restore_ctx.service_mode = config.service_mode;
+    RestoreSessionStateOnStartup(restore_ctx);
   }
 }
 
@@ -2850,6 +3043,10 @@ absl::Status EditorManager::EnsureEditorAssetsLoaded(EditorType type) {
     }
     MarkEditorLoaded(session, type);
     loaded_now = true;
+  }
+
+  if (loaded_now) {
+    ApplyPendingSessionRestoreViewport(session, type);
   }
 
   if (initialized_now || loaded_now) {
@@ -3635,9 +3832,13 @@ bool EditorManager::ActivateExistingSessionForOpen(
       project_manager_.IsPendingRomSelection()) {
     return false;
   }
-  const bool is_project = absl::EndsWith(filename, ".yaze") ||
-                          absl::EndsWith(filename, ".zsproj") ||
-                          absl::EndsWith(filename, ".yazeproj");
+  std::string_view trimmed_filename = filename;
+  while (trimmed_filename.size() > 1 && trimmed_filename.back() == '/') {
+    trimmed_filename.remove_suffix(1);
+  }
+  const bool is_project = absl::EndsWith(trimmed_filename, ".yaze") ||
+                          absl::EndsWith(trimmed_filename, ".zsproj") ||
+                          absl::EndsWith(trimmed_filename, ".yazeproj");
   const size_t count = session_coordinator_->GetTotalSessionCount();
   // Prefer the active owner if an older app left duplicate sessions behind.
   for (size_t step = 0; step < count; ++step) {
@@ -3655,7 +3856,7 @@ bool EditorManager::ActivateExistingSessionForOpen(
           : session->project_context.has_value() ? &*session->project_context
                                                  : nullptr;
       matches = project && project->project_opened() &&
-                SessionCoordinator::PathsReferToSameBackingFile(
+                SessionCoordinator::ProjectPathsReferToSameProject(
                     filename, project->filepath);
     } else {
       matches = SessionCoordinator::PathsReferToSameBackingFile(
@@ -3762,9 +3963,14 @@ absl::Status EditorManager::OpenRomOrProjectInternal(
   } loading_guard{loading_handle};
 #endif
 
-  if (absl::EndsWith(filename, ".yaze") ||
-      absl::EndsWith(filename, ".zsproj") ||
-      absl::EndsWith(filename, ".yazeproj")) {
+  std::string_view trimmed_open_target = filename;
+  while (trimmed_open_target.size() > 1 && trimmed_open_target.back() == '/') {
+    trimmed_open_target.remove_suffix(1);
+  }
+  if (absl::EndsWith(trimmed_open_target, ".yaze") ||
+      absl::EndsWith(trimmed_open_target, ".zsproj") ||
+      absl::EndsWith(trimmed_open_target, ".yazeproj")) {
+    const std::string normalized_project_target(trimmed_open_target);
     staged_project_open_attention_.reset();
     pending_project_open_attention_.reset();
     if (popup_manager_) {
@@ -3773,7 +3979,7 @@ absl::Status EditorManager::OpenRomOrProjectInternal(
     // Parse first so a failed project open cannot destroy the active session's
     // working context. Detach only when the incoming project is ready.
     project::YazeProject incoming_project;
-    RETURN_IF_ERROR(incoming_project.Open(filename));
+    RETURN_IF_ERROR(incoming_project.Open(normalized_project_target));
     if (!incoming_project.rom_filename.empty()) {
       RETURN_IF_ERROR(session_coordinator_->CheckBackingFileAvailable(
           incoming_project.rom_filename));
@@ -3782,7 +3988,7 @@ absl::Status EditorManager::OpenRomOrProjectInternal(
         active_project_context_session_id_;
     pending_project_open_transition_ = true;
     pending_project_open_previous_session_id_ = previous_session_id;
-    current_project_open_target_path_ = filename;
+    current_project_open_target_path_ = normalized_project_target;
     current_project_open_prompt_ = prompt;
     DetachActiveProjectContext();
     current_project_ = std::move(incoming_project);
@@ -4483,6 +4689,60 @@ void EditorManager::PollExternalRomChangeForTest() {
   PollExternalRomChange();
 }
 
+std::pair<std::string, std::string> EditorManager::BuildLiveSyncStatusSegment()
+    const {
+  if (!auto_reload_clean_on_external_change_) {
+    return {"Auto-Reload", "Off"};
+  }
+  if (HasUnsavedWorkForExternalReload()) {
+    return {"Live Sync", "Paused (Unsaved)"};
+  }
+  return {"Live Sync", "Watching"};
+}
+
+void EditorManager::UpdateLiveSyncStatusBarSegment() {
+  auto* rom = GetCurrentRom();
+  if (!rom || !rom->is_loaded()) {
+    return;
+  }
+  const auto [key, value] = BuildLiveSyncStatusSegment();
+  StatusBarSegmentOptions sync_opts;
+  if (!auto_reload_clean_on_external_change_) {
+    sync_opts.tooltip =
+        "Live Sync auto-reload is off (external ROM changes prompt before "
+        "reloading). Click to enable.";
+  } else if (HasUnsavedWorkForExternalReload()) {
+    sync_opts.tooltip =
+        "Live Sync auto-reload is paused while you have unsaved edits. Save "
+        "or discard edits to resume, or click to turn Auto-Reload off.";
+  } else {
+    sync_opts.tooltip =
+        "Live Sync is watching the backing ROM on disk and auto-reloads clean "
+        "revisions. Click to turn Auto-Reload off.";
+  }
+  sync_opts.on_click = [this]() {
+    const bool next_enabled = !auto_reload_clean_on_external_change();
+    SetAutoReloadCleanOnExternalChange(next_enabled);
+    if (next_enabled && external_rom_change_noticed_ &&
+        !HasUnsavedWorkForExternalReload() &&
+        !HasPendingUnsavedSessionAction()) {
+      QueueDeferredAction([this]() {
+        if (auto_reload_clean_on_external_change() &&
+            !HasUnsavedWorkForExternalReload() &&
+            !HasPendingUnsavedSessionAction()) {
+          const auto st = ReloadExternalRomNow();
+          if (st.ok()) {
+            toast_manager_.Show("Updated by agent", ToastType::kInfo);
+          } else {
+            toast_manager_.Show(std::string(st.message()), ToastType::kError);
+          }
+        }
+      });
+    }
+  };
+  status_bar_.SetCustomSegment(key, value, std::move(sync_opts));
+}
+
 bool EditorManager::HasUnsavedWorkForExternalReload() const {
   if (!session_coordinator_) {
     return false;
@@ -4541,22 +4801,34 @@ absl::Status EditorManager::DiscardAndReloadExternalRomNow() {
 
 absl::Status EditorManager::ReloadExternalRomNowImpl(bool discard_unsaved) {
   std::optional<DungeonEditorV2::RoomViewportZoomSnapshot> snapshot;
+  std::optional<OverworldEditor::ViewportSnapshot> ow_snapshot;
   if (auto* editors = GetCurrentEditorSet()) {
     if (auto* dungeon =
             editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)) {
       snapshot = dungeon->CaptureRoomViewportSnapshot();
+    }
+    if (auto* overworld =
+            editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)) {
+      ow_snapshot = overworld->CaptureViewportSnapshot();
     }
   }
   const absl::Status status = ReloadProjectRomImpl(discard_unsaved);
   if (!status.ok()) {
     return status;
   }
-  if (snapshot.has_value()) {
-    if (auto* editors = GetCurrentEditorSet()) {
+  if (auto* editors = GetCurrentEditorSet()) {
+    if (snapshot.has_value()) {
       if (auto* dungeon =
               editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)) {
         dungeon->RestoreRoomViewportSnapshot(*snapshot);
       }
+    }
+    if (auto* overworld =
+            editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)) {
+      if (ow_snapshot.has_value()) {
+        overworld->RestoreViewportSnapshot(*ow_snapshot);
+      }
+      overworld->SyncProjectGraphicsPreview(/*force=*/true).IgnoreError();
     }
   }
   project_asset_watcher_.RefreshBaseline();
@@ -5214,10 +5486,48 @@ void EditorManager::PollExternalRomChange() {
   }
 }
 
+namespace {
+
+bool IsChannelManagedBuildExecutable() {
+  if (core::IsLocalUpdateChannelEnabledForCurrentProcess()) {
+    return true;
+  }
+#ifdef YAZE_LOCAL_UPDATE_CHANNEL_ENABLED
+  const auto channel_dir = core::ResolveActiveLocalUpdateChannelDir();
+  const auto channel_root = core::ResolveLocalChannelRoot();
+  const auto exe_or = util::PlatformPaths::GetExecutablePath();
+  if (channel_dir.empty() || channel_root.empty() || !exe_or.ok()) {
+    return false;
+  }
+  std::error_code ec;
+  const auto norm_root =
+      std::filesystem::weakly_canonical(channel_root, ec).lexically_normal();
+  if (ec || norm_root.empty()) {
+    return false;
+  }
+  const auto norm_exe =
+      std::filesystem::weakly_canonical(*exe_or, ec).lexically_normal();
+  if (ec || norm_exe.empty()) {
+    return false;
+  }
+  auto root_it = norm_root.begin();
+  auto exe_it = norm_exe.begin();
+  for (; root_it != norm_root.end(); ++root_it, ++exe_it) {
+    if (exe_it == norm_exe.end() || *root_it != *exe_it) {
+      return false;
+    }
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+
+}  // namespace
+
 void EditorManager::PollLocalUpdateChannel() {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
-  if (user_settings_.prefs().test_mode ||
-      !core::IsLocalUpdateChannelEnabledForCurrentProcess()) {
+  if (user_settings_.prefs().test_mode || !IsChannelManagedBuildExecutable()) {
     return;
   }
   const auto now = std::chrono::steady_clock::now();
@@ -5227,13 +5537,43 @@ void EditorManager::PollLocalUpdateChannel() {
   }
   last_update_poll_time_ = now;
 
-  auto status_or = core::CheckLocalUpdateChannel();
+  const auto channel_dir = core::ResolveActiveLocalUpdateChannelDir();
+  if (channel_dir.empty()) {
+    return;
+  }
+  auto status_or = core::CheckLocalUpdateChannel(channel_dir);
   if (!status_or.ok()) {
     return;
   }
   cached_local_update_status_ = *status_or;
-  if (cached_local_update_status_.update_available && !local_update_ready_) {
+  if (!cached_local_update_status_.update_available) {
+    if (local_update_ready_) {
+      local_update_ready_ = false;
+      if (!external_rom_change_noticed_) {
+        status_bar_.ClearNotification();
+      }
+    }
+    return;
+  }
+  if (!local_update_ready_) {
     local_update_ready_ = true;
+    const std::string label =
+        cached_local_update_status_.staged_label.empty()
+            ? (cached_local_update_status_.channel.empty()
+                   ? std::string("latest")
+                   : cached_local_update_status_.channel)
+            : cached_local_update_status_.staged_label;
+    toast_manager_.Show(
+        absl::StrFormat("Yaze update available (%s)", label), ToastType::kInfo,
+        8.0f, "Update & Relaunch", [this]() {
+          QueueDeferredAction([this]() {
+            auto st = TriggerUpdateAndRelaunch();
+            if (!st.ok()) {
+              toast_manager_.Show(std::string(st.message()),
+                                  ToastType::kWarning);
+            }
+          });
+        });
     if (!external_rom_change_noticed_) {
       std::string tooltip =
           "Install the latest staged Yaze build and reopen your project.";
@@ -5264,9 +5604,11 @@ void EditorManager::PollLocalUpdateChannel() {
 
 bool EditorManager::CanTriggerUpdateAndRelaunch() const {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
-  if (user_settings_.prefs().test_mode ||
-      !core::IsLocalUpdateChannelEnabledForCurrentProcess()) {
+  if (user_settings_.prefs().test_mode || !IsChannelManagedBuildExecutable()) {
     return false;
+  }
+  if (!core::ResolveActiveLocalUpdateChannelDir().empty()) {
+    return true;
   }
   return !cached_local_update_status_.updater_script_path.empty() ||
          !core::DefaultLocalUpdaterScriptPath().empty();
@@ -5281,17 +5623,70 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
     return absl::FailedPreconditionError(
         "Save or discard unsaved changes before updating Yaze");
   }
-  ASSIGN_OR_RETURN(const auto status, core::CheckLocalUpdateChannel());
-  cached_local_update_status_ = status;
-  std::error_code ec;
-  if (status.updater_script_path.empty() ||
-      !std::filesystem::is_regular_file(status.updater_script_path, ec) || ec) {
-    return absl::NotFoundError(
-        "yaze-update helper is not installed (~/.yaze/bin/yaze-update)");
+  const auto channel_dir = core::ResolveActiveLocalUpdateChannelDir();
+  if (channel_dir.empty()) {
+    return absl::FailedPreconditionError(
+        "No active local update channel directory configured");
   }
+  ASSIGN_OR_RETURN(const auto status,
+                   core::CheckLocalUpdateChannel(channel_dir));
+  cached_local_update_status_ = status;
   if (!status.update_available) {
     toast_manager_.Show("Yaze is already on the latest staged build",
                         ToastType::kInfo);
+    return absl::OkStatus();
+  }
+
+  std::error_code ec;
+  std::string resume_target;
+  int dungeon_room_id = -1;
+  if (current_project_.project_opened() &&
+      IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
+    const auto target =
+        project::CanonicalProjectOpenTarget(current_project_.filepath);
+    const auto abs_target = std::filesystem::absolute(target, ec);
+    if (ec) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "Cannot resolve the project path for relaunch: ", ec.message()));
+    }
+    resume_target = abs_target.string();
+    if (const auto* editor = GetCurrentEditor();
+        editor && editor->type() == EditorType::kDungeon) {
+      dungeon_room_id =
+          static_cast<const DungeonEditorV2*>(editor)->current_room_id();
+    }
+  } else if (const auto* rom = GetCurrentRom();
+             rom != nullptr && rom->is_loaded() && !rom->filename().empty()) {
+    const auto abs_rom =
+        std::filesystem::absolute(std::filesystem::path(rom->filename()), ec);
+    resume_target =
+        (ec || abs_rom.empty()) ? rom->filename() : abs_rom.string();
+  }
+
+  SessionRestoreState restore_state = CaptureSessionRestoreState();
+  restore_state.relaunch_project_path = resume_target;
+  if (dungeon_room_id >= 0) {
+    restore_state.relaunch_room = dungeon_room_id;
+  }
+  if (const auto save_status = restore_state.Save(ResolveSessionRestorePath());
+      !save_status.ok()) {
+    LOG_WARN("EditorManager",
+             "Failed to save session restore state before relaunch: %s",
+             std::string(save_status.message()).c_str());
+  }
+
+  const bool use_updater_script =
+      core::IsLocalUpdateChannelEnabledForCurrentProcess() &&
+      !status.updater_script_path.empty() &&
+      std::filesystem::is_regular_file(status.updater_script_path, ec) && !ec;
+  if (!use_updater_script) {
+    const absl::Status relaunch_status = core::RelaunchLocalUpdateChannelApp(
+        status.app_path, resume_target, dungeon_room_id);
+    if (!relaunch_status.ok()) {
+      (void)SessionRestoreState::Delete(ResolveSessionRestorePath());
+      return relaunch_status;
+    }
+    Quit();
     return absl::OkStatus();
   }
 
@@ -5305,27 +5700,12 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
   const std::string pid_str = std::to_string(static_cast<long>(getpid()));
   const std::string log_str =
       log_dir.empty() ? "/dev/null" : (log_dir / "yaze-update.log").string();
-
-  std::string resume_project;
-  std::string resume_room;
-  if (current_project_.project_opened() &&
-      IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
-    const auto target =
-        project::CanonicalProjectOpenTarget(current_project_.filepath);
-    resume_project = std::filesystem::absolute(target, ec).string();
-    if (ec) {
-      return absl::FailedPreconditionError(absl::StrCat(
-          "Cannot resolve the project path for relaunch: ", ec.message()));
-    }
-    if (const auto* editor = GetCurrentEditor();
-        editor && editor->type() == EditorType::kDungeon) {
-      const auto* dungeon = static_cast<const DungeonEditorV2*>(editor);
-      resume_room = std::to_string(dungeon->current_room_id());
-    }
-  }
+  const std::string resume_room =
+      dungeon_room_id >= 0 ? std::to_string(dungeon_room_id) : "";
 
   const pid_t child = fork();
   if (child < 0) {
+    (void)SessionRestoreState::Delete(ResolveSessionRestorePath());
     return absl::InternalError("Failed to spawn yaze-update helper process");
   }
   if (child == 0) {
@@ -5348,8 +5728,8 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
     }
     // execl stops at the first null flag, including the project-only path.
     execl(script_str.c_str(), script_str.c_str(), "--wait-pid", pid_str.c_str(),
-          "--relaunch", resume_project.empty() ? nullptr : "--project",
-          resume_project.c_str(), resume_room.empty() ? nullptr : "--room",
+          "--relaunch", resume_target.empty() ? nullptr : "--project",
+          resume_target.c_str(), resume_room.empty() ? nullptr : "--room",
           resume_room.c_str(), static_cast<char*>(nullptr));
     _exit(127);
   }

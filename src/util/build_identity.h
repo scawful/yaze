@@ -44,6 +44,7 @@ namespace yaze::util {
 
 struct BuildIdentity {
   std::string version;
+  std::string build_number;
   std::string git_sha;
   std::string channel;
   std::string built_at;
@@ -197,6 +198,7 @@ inline std::filesystem::path FindBuildInfoPath(
 struct ParsedBuildInfo {
   std::string channel;
   std::string build_preset;
+  std::string build_number;
   std::string short_sha;
   std::string commit;
   std::string branch;
@@ -232,6 +234,8 @@ inline ParsedBuildInfo ParseBuildInfoFile(const std::filesystem::path& path) {
       info.channel = val;
     } else if (key == "build_preset") {
       info.build_preset = val;
+    } else if (key == "build_number") {
+      info.build_number = val;
     } else if (key == "short_sha") {
       info.short_sha = val;
     } else if (key == "commit") {
@@ -306,6 +310,7 @@ inline BuildIdentity ResolveBuildIdentity(
     id.branch = parsed.branch;
     id.dirty = parsed.dirty;
     id.build_preset = parsed.build_preset;
+    id.build_number = parsed.build_number;
 
     if (id.git_sha == "unknown") {
       if (!parsed.short_sha.empty()) {

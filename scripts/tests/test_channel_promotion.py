@@ -163,6 +163,36 @@ class ChangesFileTest(unittest.TestCase):
             self.assertIn("previous=none", text)
             self.assertIn("change 0", text)
 
+    def test_groups_conventional_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            commits = []
+            for idx, msg in enumerate([
+                "baseline commit",
+                "feat(ui): add update card",
+                "fix: guard dirty rollback",
+                "refactor(core)!: simplify channel check",
+                "docs: mention autobuild",
+            ]):
+                (repo / "file.txt").write_text(f"{idx}\n")
+                git(repo, "add", "file.txt")
+                git(repo, "commit", "-q", "-m", msg)
+                commits.append(git(repo, "rev-parse", "HEAD"))
+            release = Path(tmp) / "release"
+            release.mkdir()
+            text = self.changes(release, repo, commits[0])
+            self.assertIn("## Features\n", text)
+            self.assertIn("## Fixes\n", text)
+            self.assertIn("## Refactors\n", text)
+            self.assertIn("## Other\n", text)
+            self.assertLess(text.index("## Features"), text.index("feat(ui): add update card"))
+            self.assertLess(text.index("## Fixes"), text.index("fix: guard dirty rollback"))
+            self.assertLess(text.index("## Refactors"), text.index("refactor(core)!: simplify channel check"))
+            self.assertLess(text.index("## Other"), text.index("docs: mention autobuild"))
+            self.assertNotIn("baseline commit", text)
+
 
 @unittest.skipUnless(Path("/usr/bin/ditto").exists(), "promotion uses macOS ditto")
 class PromoteChannelTest(unittest.TestCase):

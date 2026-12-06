@@ -429,6 +429,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/fly_location_layer_test.cc
     unit/editor/panel_admission_test.cc
     unit/editor/editor_manager_test.cc
+    unit/editor/session_restore_test.cc
     unit/editor/ui_coordinator_workflow_test.cc
     unit/editor/welcome_screen_test.cc
     unit/editor/proposal_preview_test.cc
@@ -731,6 +732,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_canvas_transform_test.cc
     unit/editor/map_properties_context_menu_test.cc
     unit/editor/overworld_tile16_reference_sidebar_test.cc
+    unit/editor/overworld_diagnostics_test.cc
     unit/editor/overworld_ui_ux_test.cc
     unit/editor/layout_presets_test.cc
     unit/editor/graphics_editor_window_ids_test.cc
