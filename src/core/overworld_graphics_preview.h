@@ -530,7 +530,8 @@ ListOverworldGraphicsPreviewAssets(const std::string& filename) {
 
     if (*version == 1) {
       if (!document.at("areas").is_array()) {
-        return absl::InvalidArgumentError("Unsupported graphics preview schema");
+        return absl::InvalidArgumentError(
+            "Unsupported graphics preview schema");
       }
       for (const auto& area : document.at("areas")) {
         auto parent = graphics_preview_internal::NonnegativeInt(

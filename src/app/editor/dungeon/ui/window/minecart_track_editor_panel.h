@@ -24,6 +24,10 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/track_collision_generator.h"
 
+namespace yaze::zelda3 {
+struct RailStrokePlan;
+}  // namespace yaze::zelda3
+
 namespace yaze::editor {
 
 class MinecartTrackEditorPanel : public WindowContent {
@@ -126,6 +130,21 @@ class MinecartTrackEditorPanel : public WindowContent {
   }
   const NodePlacementCallback& node_placement_callback() const {
     return place_node_;
+  }
+  using RailStrokeCallback =
+      std::function<absl::Status(int, const zelda3::RailStrokePlan&)>;
+  void SetRailStrokeCallback(RailStrokeCallback callback) {
+    apply_rail_stroke_ = std::move(callback);
+  }
+  const RailStrokeCallback& rail_stroke_callback() const {
+    return apply_rail_stroke_;
+  }
+  using SwitchChannelCallback = std::function<absl::Status(int, size_t, int)>;
+  void SetSwitchChannelCallback(SwitchChannelCallback callback) {
+    set_switch_channel_ = std::move(callback);
+  }
+  const SwitchChannelCallback& switch_channel_callback() const {
+    return set_switch_channel_;
   }
   const std::optional<MinecartToolPayload>& placement_brush() const {
     return placement_brush_;
@@ -264,6 +283,8 @@ class MinecartTrackEditorPanel : public WindowContent {
   bool automatic_rail_collision_ = true;
   std::optional<MinecartToolPayload> placement_brush_;
   NodePlacementCallback place_node_;
+  RailStrokeCallback apply_rail_stroke_;
+  SwitchChannelCallback set_switch_channel_;
   int node_id_ = 0;
   int node_departure_ = 0;
   int node_switch_orientation_ = 0;

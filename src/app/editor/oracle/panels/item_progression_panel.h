@@ -9,12 +9,20 @@
 #include <vector>
 
 #include "app/editor/oracle/planning_board_data.h"
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/core/icons.h"
 #include "core/hack_manifest.h"
 #include "core/project_plan.h"
 #include "imgui/imgui.h"
+
+namespace yaze {
+class Rom;
+namespace zelda3 {
+struct GameData;
+}  // namespace zelda3
+}  // namespace yaze
 
 namespace yaze::editor {
 
@@ -150,6 +158,8 @@ class ItemProgressionPanel : public WindowContent {
 
  private:
   void EnsureInitialized();
+  void SyncWithLiveRom();
+  bool IsLiveRomActive() const;
   void RefreshFromBoard();
   void ConsumeBridgeRequests();
   void RebuildIconTextures();
@@ -193,6 +203,8 @@ class ItemProgressionPanel : public WindowContent {
   core::HackManifest* manifest_ = nullptr;
   bool initialized_ = false;
   uint64_t bridge_serial_ = 0;
+  PlanningRomChangeTracker rom_changes_;
+  const zelda3::GameData* live_game_data_ptr_ = nullptr;
 
   std::unordered_map<std::string, std::unique_ptr<gfx::Bitmap>> icon_bitmaps_;
 

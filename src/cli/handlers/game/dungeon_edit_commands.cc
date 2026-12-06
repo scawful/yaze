@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -43,6 +44,7 @@
 #include "zelda3/dungeon/pot_item_position.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_collision.h"
+#include "zelda3/dungeon/room_header_allocator.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/dungeon/track_collision_generator.h"
 #include "zelda3/game_data.h"
@@ -538,10 +540,19 @@ absl::Status SavePlacedObject(
   return zelda3::ApplyChestSavePlan(rom, plan, lookup);
 }
 
+// Drops every object and door a room read from its stream.
+void ClearRoomObjectStream(zelda3::Room& room) {
+  room.ClearTileObjects();
+  while (!room.GetDoors().empty()) {
+    room.RemoveDoor(room.GetDoors().size() - 1);
+  }
+}
+
 absl::Status PreflightObjectSave(
     const Rom& source_rom, int room_id, const zelda3::RoomObject& object,
     const zelda3::Room& pending_room,
-    const StreamSaveManifestContext* manifest_context) {
+    const StreamSaveManifestContext* manifest_context,
+    bool start_empty = false) {
   if (manifest_context != nullptr) {
     RETURN_IF_ERROR(ValidateObjectSaveManifestConflicts(
         source_rom, room_id, pending_room, *manifest_context));
@@ -557,6 +568,9 @@ absl::Status PreflightObjectSave(
   RETURN_IF_ERROR(scratch_rom.LoadFromData(source_rom.vector(), options));
 
   zelda3::Room scratch_room = zelda3::LoadRoomFromRom(&scratch_rom, room_id);
+  if (start_empty) {
+    ClearRoomObjectStream(scratch_room);
+  }
   RETURN_IF_ERROR(scratch_room.AddObject(object));
   if (pending_room.chests_dirty()) {
     scratch_room.GetChests() = pending_room.GetChests();
@@ -1134,9 +1148,12 @@ struct DoorTypeTarget {
   uint32_t type_pc = 0;
 };
 
+// When `stacked_door_type` is set and several doors share (x, y), only the
+// door of that type is selected; an exact (x, y, type) duplicate still fails.
 absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
     Rom* rom, int room_id, int x, int y,
-    const StreamSaveManifestContext& manifest_context) {
+    const StreamSaveManifestContext& manifest_context,
+    std::optional<int> stacked_door_type = std::nullopt) {
   // The runtime object and door pointer tables are contiguous through 0x13F.
   // OOSR v2 rooms 0x140..0x14F use split tables this path does not edit.
   const int room_count = zelda3::ResolveContiguousRoomCount(rom->vector());
@@ -1286,18 +1303,40 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
 
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
   const auto& doors = room.GetDoors();
-  int selected_index = -1;
+  std::vector<int> coordinate_matches;
   for (int index = 0; index < static_cast<int>(doors.size()); ++index) {
     const auto [door_x, door_y] = doors[index].GetTileCoords();
-    if (door_x != x || door_y != y) {
-      continue;
+    if (door_x == x && door_y == y) {
+      coordinate_matches.push_back(index);
     }
-    if (selected_index >= 0) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Multiple doors match tile coordinates (%d, %d)", x, y));
-    }
-    selected_index = index;
   }
+  if (coordinate_matches.size() > 1 && stacked_door_type.has_value()) {
+    std::vector<int> type_matches;
+    for (const int index : coordinate_matches) {
+      if (static_cast<int>(doors[index].type) == *stacked_door_type) {
+        type_matches.push_back(index);
+      }
+    }
+    if (type_matches.empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Door type compare-and-swap failed at (%d, %d): no door of type "
+          "0x%02X among %d stacked doors",
+          x, y, *stacked_door_type, coordinate_matches.size()));
+    }
+    coordinate_matches = std::move(type_matches);
+  }
+  if (coordinate_matches.size() > 1) {
+    return absl::FailedPreconditionError(
+        stacked_door_type.has_value()
+            ? absl::StrFormat(
+                  "Multiple doors match tile coordinates (%d, %d) and type "
+                  "0x%02X",
+                  x, y, *stacked_door_type)
+            : absl::StrFormat("Multiple doors match tile coordinates (%d, %d)",
+                              x, y));
+  }
+  const int selected_index =
+      coordinate_matches.empty() ? -1 : coordinate_matches.front();
   if (selected_index < 0) {
     return absl::NotFoundError(absl::StrFormat(
         "No door matches tile coordinates (%d, %d) in room 0x%03X", x, y,
@@ -2043,9 +2082,31 @@ absl::Status CheckReopenedRoomObjects(const std::vector<uint8_t>& image,
                    zelda3::ReadDungeonObjectStream(*scratch_rom, room_id));
   ASSIGN_OR_RETURN(const uint32_t door_offset,
                    zelda3::DungeonObjectDoorListOffset(stream.encoded_stream));
-  ASSIGN_OR_RETURN(const uint32_t door_pointer,
-                   scratch_rom->ReadLong(zelda3::kDoorPointers + room_id * 3));
+  ASSIGN_OR_RETURN(const auto layout, zelda3::ResolveDungeonRoomLayout(image));
+  const uint32_t slot = layout.uses_v2_tables(room_id)
+                            ? *zelda3::ResolveV2RoomDoorSlotPc(layout, room_id)
+                            : zelda3::kDoorPointers + room_id * 3;
+  ASSIGN_OR_RETURN(const uint32_t door_pointer, scratch_rom->ReadLong(slot));
   if (SnesToPc(door_pointer & 0x7FFFFF) != stream.data_pc + door_offset) {
+    if (const auto* original = expected.rom()) {
+      ASSIGN_OR_RETURN(const auto source,
+                       zelda3::ReadDungeonObjectStream(*original, room_id));
+      ASSIGN_OR_RETURN(const auto source_pointer, original->ReadLong(slot));
+      ASSIGN_OR_RETURN(
+          const bool detached,
+          zelda3::KeepDetachedDungeonDoors(
+              source, source_pointer,
+              std::span(stream.encoded_stream).subspan(door_offset)));
+      if (detached && source_pointer == door_pointer) {
+        ASSIGN_OR_RETURN(const auto range,
+                         zelda3::ReadDungeonRoomDoorRange(*original, room_id));
+        if (range && range->end <= image.size() &&
+            std::equal(original->data() + range->begin,
+                       original->data() + range->end,
+                       image.begin() + range->begin))
+          return absl::OkStatus();
+      }
+    }
     return absl::FailedPreconditionError(absl::StrFormat(
         "Door pointer $%06X does not reach the saved door list at PC 0x%06X",
         door_pointer, stream.data_pc + door_offset));
@@ -2414,9 +2475,16 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
                              : (project_ ? &project_->hack_manifest : nullptr);
   // $F7 plan entries are named against the manifest's catalog overlay when one
   // is available; otherwise the ROM-compiled OOSO table resolves hex ids.
-  const auto expanded_catalog = TryLoadExpandedCliCatalog(*rom, parser);
+  ASSIGN_OR_RETURN(const auto catalog,
+                   LoadObjectPlanCatalog(*rom, parser, manifest));
   zelda3::ExpandedEntityCatalog::ScopedActiveCatalog active_catalog(
-      expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr);
+      catalog.expanded ? &catalog.expanded->catalog : nullptr);
+  if (catalog.companion) {
+    formatter.AddField("catalog_compiled_rom_sha256",
+                       catalog.companion->output_rom_sha256);
+    formatter.AddField("catalog_build_receipt_sha256",
+                       catalog.companion->receipt_sha256);
+  }
   ASSIGN_OR_RETURN(auto staged,
                    StageDungeonRenderObjectPlan(*rom, room_id, plan, manifest));
   // The preview has already reopened the normal serializer's exact result.
@@ -3042,6 +3110,37 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
     room.SetExpandedEntityCatalog(&expanded_catalog->catalog);
   }
 
+  // --start-empty: an unstaged room whose object pointer is a placeholder
+  // shared with other rooms starts from no objects and no doors, instead of
+  // copying the placeholder's bytes into its first copy-on-write stream.
+  const bool start_empty = parser.HasFlag("start-empty");
+  int discarded_objects = 0;
+  int discarded_doors = 0;
+  if (start_empty) {
+    if (!manifest_context.has_value()) {
+      return absl::InvalidArgumentError(
+          "--start-empty requires --manifest (copy-on-write allocation)");
+    }
+    ASSIGN_OR_RETURN(const auto inventory,
+                     zelda3::InventoryDungeonStreams(
+                         *rom, manifest_context->allocator_layout));
+    const bool shared = std::any_of(
+        inventory.aliases.begin(), inventory.aliases.end(),
+        [room_id](const zelda3::DungeonStreamAliasGroup& group) {
+          return std::find(group.room_ids.begin(), group.room_ids.end(),
+                           static_cast<uint32_t>(room_id)) !=
+                 group.room_ids.end();
+        });
+    if (!shared) {
+      return absl::FailedPreconditionError(
+          "--start-empty only applies to a room whose object stream is "
+          "shared with other rooms; this room owns its stream");
+    }
+    discarded_objects = static_cast<int>(room.GetTileObjects().size());
+    discarded_doors = static_cast<int>(room.GetDoors().size());
+    ClearRoomObjectStream(room);
+  }
+
   int count_before = static_cast<int>(room.GetTileObjects().size());
 
   // Create the new object
@@ -3100,6 +3199,11 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
       formatter, obj,
       expanded_catalog.has_value() ? &expanded_catalog->catalog : nullptr);
   formatter.AddField("layer", layer);
+  if (start_empty) {
+    formatter.AddField("start_empty", true);
+    formatter.AddField("discarded_shared_objects", discarded_objects);
+    formatter.AddField("discarded_shared_doors", discarded_doors);
+  }
   formatter.AddField("objects_before", count_before);
   if (const auto manifest_path = parser.GetString("manifest");
       manifest_path.has_value()) {
@@ -3141,7 +3245,7 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
 
   const auto preflight_status = PreflightObjectSave(
       *rom, room_id, obj, room,
-      manifest_context.has_value() ? &*manifest_context : nullptr);
+      manifest_context.has_value() ? &*manifest_context : nullptr, start_empty);
   if (!preflight_status.ok()) {
     formatter.AddField("preflight_status", "failed");
     formatter.AddField("preflight_error",
@@ -3558,6 +3662,165 @@ absl::Status DungeonPruneChestRowsCommandHandler::Execute(
 // ---------------------------------------------------------------------------
 // dungeon-import-room-objects
 // ---------------------------------------------------------------------------
+
+absl::Status DungeonCreateRoomHeaderCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+  std::optional<int> template_room;
+  if (parser.GetString("from-room").has_value()) {
+    int from_room = 0;
+    ASSIGN_OR_RETURN(from_room, GetRequiredHex(parser, "from-room"));
+    RETURN_IF_ERROR(ValidateRoomId(from_room, rom));
+    template_room = from_room;
+  }
+  const bool do_write = parser.HasFlag("write");
+  const auto alloc_range = parser.GetString("alloc-range");
+  const auto manifest_path = parser.GetString("manifest");
+  if (!alloc_range.has_value() && !manifest_path.has_value()) {
+    return absl::InvalidArgumentError(
+        "dungeon-create-room-header needs --alloc-range or --manifest; it "
+        "never scans the whole ROM for free space");
+  }
+
+  std::optional<core::HackManifest> manifest;
+  if (manifest_path.has_value()) {
+    manifest.emplace();
+    RETURN_IF_ERROR(manifest->LoadFromFile(*manifest_path));
+  }
+
+  std::vector<zelda3::DungeonStreamPcRange> ranges;
+  if (alloc_range.has_value()) {
+    const std::vector<std::string> parts = absl::StrSplit(*alloc_range, '-');
+    int begin_snes = 0;
+    int end_snes = 0;
+    if (parts.size() != 2 || !ParseHexString(parts[0], &begin_snes) ||
+        !ParseHexString(parts[1], &end_snes)) {
+      return absl::InvalidArgumentError(
+          "--alloc-range must be <snes_begin>-<snes_end>, e.g. "
+          "0x22B790-0x22C000");
+    }
+    // The end is exclusive and may sit on the next bank's boundary.
+    const uint32_t begin_pc = SnesToPc(begin_snes);
+    const uint32_t end_pc = SnesToPc(end_snes - 1) + 1;
+    if (begin_pc >= end_pc ||
+        (begin_snes & 0xFF0000) != ((end_snes - 1) & 0xFF0000)) {
+      return absl::InvalidArgumentError(
+          "--alloc-range must be a non-empty range inside one bank");
+    }
+    ranges.push_back({begin_pc, end_pc});
+  } else {
+    for (const auto& region : manifest->editor_managed_regions()) {
+      if (region.end <= region.start) {
+        continue;
+      }
+      ranges.push_back({SnesToPc(region.start), SnesToPc(region.end - 1) + 1});
+    }
+  }
+
+  formatter.BeginObject("Create Room Header");
+  formatter.AddHexField("room_id", room_id, 3);
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  if (template_room.has_value()) {
+    formatter.AddHexField("from_room", *template_room, 3);
+  }
+  formatter.BeginArray("alloc_ranges_pc");
+  for (const auto& range : ranges) {
+    formatter.AddArrayItem(
+        absl::StrFormat("0x%06X-0x%06X", range.begin, range.end));
+  }
+  formatter.EndArray();
+  if (manifest_path.has_value()) {
+    formatter.AddField("manifest", *manifest_path);
+    formatter.AddField("manifest_write_policy", "block");
+  }
+  const auto refuse = [&formatter](const absl::Status& status) {
+    formatter.AddField("status", "refused");
+    formatter.AddField("error", std::string(status.message()));
+    formatter.EndObject();
+    return status;
+  };
+
+  const auto plan_or = zelda3::PlanRoomHeaderAllocation(
+      std::span<const uint8_t>(rom->vector()), room_id, template_room, ranges);
+  if (!plan_or.ok()) {
+    return refuse(plan_or.status());
+  }
+  const zelda3::RoomHeaderAllocationPlan& plan = *plan_or;
+  formatter.AddHexField("slot_pc", plan.slot_pc, 6);
+  formatter.AddHexField("old_word", plan.old_word, 4);
+  formatter.AddHexField("new_word", plan.new_word, 4);
+  formatter.AddHexField("header_pc", plan.header_pc, 6);
+  formatter.AddHexField("header_snes", plan.header_snes, 6);
+  formatter.AddField("existing_headers_checked", plan.existing_header_count);
+  formatter.BeginArray("header_bytes");
+  for (uint8_t byte : plan.header_bytes) {
+    formatter.AddArrayItem(absl::StrFormat("0x%02X", byte));
+  }
+  formatter.EndArray();
+  formatter.BeginArray("write_ranges_pc");
+  for (const auto& [begin, end] : plan.WriteRanges()) {
+    formatter.AddArrayItem(absl::StrFormat("0x%06X-0x%06X", begin, end));
+  }
+  formatter.EndArray();
+
+  if (manifest.has_value()) {
+    const auto conflicts = manifest->AnalyzePcWriteRanges(plan.WriteRanges());
+    if (!conflicts.empty()) {
+      formatter.BeginArray("manifest_conflicts");
+      for (const auto& conflict : conflicts) {
+        formatter.AddArrayItem(
+            absl::StrFormat("$%06X %s %s", conflict.address,
+                            core::AddressOwnershipToString(conflict.ownership),
+                            conflict.module));
+      }
+      formatter.EndArray();
+      return refuse(
+          absl::PermissionDeniedError("Write conflict with Hack Manifest"));
+    }
+  }
+
+  if (!do_write) {
+    formatter.AddField("status", "planned");
+    formatter.EndObject();
+    return absl::OkStatus();
+  }
+
+  const absl::Status write_status =
+      MutateAndSaveRomWithBackup(rom, formatter, [&]() -> absl::Status {
+        // CAS: re-check the null slot and the erased run on the live image,
+        // apply on a copy with readback, then write only the two ranges.
+        const std::vector<uint8_t> baseline = rom->vector();
+        std::vector<uint8_t> image = baseline;
+        RETURN_IF_ERROR(zelda3::ApplyRoomHeaderAllocation(image, plan));
+        if (IsNativeDungeonLayout(*rom)) {
+          // Native special-overworld ROMs only accept exact non-overworld
+          // image commits limited to the planned ranges.
+          const auto ranges = plan.WriteRanges();
+          return rom->CommitNativeNonOverworldImage(baseline, std::move(image),
+                                                    ranges);
+        }
+        RETURN_IF_ERROR(
+            rom->WriteVector(static_cast<int>(plan.header_pc),
+                             std::vector<uint8_t>(plan.header_bytes.begin(),
+                                                  plan.header_bytes.end())));
+        return rom->WriteWord(static_cast<int>(plan.slot_pc), plan.new_word);
+      });
+  if (!write_status.ok()) {
+    return refuse(write_status);
+  }
+  const auto readback = zelda3::ResolveRoomHeaderPc(
+      std::span<const uint8_t>(rom->vector()), room_id);
+  if (!readback.ok() || *readback != plan.header_pc) {
+    return refuse(absl::InternalError("Saved room header did not read back"));
+  }
+  formatter.AddHexField("readback_header_pc", *readback, 6);
+  formatter.AddField("status", "written");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
 
 absl::Status DungeonImportRoomObjectsCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
@@ -4226,9 +4489,12 @@ absl::Status DungeonRemoveDoorCommandHandler::Execute(
         "--manifest is required for dungeon-remove-door");
   }
 
+  // Doors may be stacked on one tile (e.g. a small key door and a big key
+  // door); --expect-type picks which one to remove.
   DoorTypeTarget target;
-  ASSIGN_OR_RETURN(
-      target, ResolveDoorTypeTarget(rom, room_id, x, y, *manifest_context));
+  ASSIGN_OR_RETURN(target,
+                   ResolveDoorTypeTarget(rom, room_id, x, y, *manifest_context,
+                                         expected_type));
   const int old_type = static_cast<int>(target.door.type);
   if (old_type != expected_type) {
     return absl::FailedPreconditionError(absl::StrFormat(
@@ -4393,27 +4659,28 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
         "--manifest is required for dungeon-place-door");
   }
 
-  ExpandedCliCatalog expanded_catalog;
-  ASSIGN_OR_RETURN(
-      expanded_catalog,
-      LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
-                             *parser.GetString("manifest")));
-
   // A hex type below 0x80 is a vanilla door; everything else must resolve to a
-  // compiled OOSD entry (slug or 0x80..0xFE).
+  // compiled OOSD entry (slug or 0x80..0xFE). Only load the compiled OOSO/OOSD
+  // catalog when placing an expanded door so vanilla doors work on unbuilt edit
+  // ROMs that lack compiled OOSO/OOSD tables.
   int type = 0;
   const bool type_is_hex = ParseHexString(type_text, &type);
   const bool expanded = !type_is_hex || (type >= zelda3::kMinExpandedDoorType &&
                                          type <= zelda3::kMaxExpandedDoorType);
+  std::optional<ExpandedCliCatalog> expanded_catalog;
   const zelda3::ExpandedDoorDef* expanded_def = nullptr;
   if (expanded) {
-    uint8_t resolved = 0;
     ASSIGN_OR_RETURN(
-        resolved, ResolveExpandedDoorType(expanded_catalog.catalog, type_text));
+        expanded_catalog,
+        LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
+                               *parser.GetString("manifest")));
+    uint8_t resolved = 0;
+    ASSIGN_OR_RETURN(resolved, ResolveExpandedDoorType(
+                                   expanded_catalog->catalog, type_text));
     type = resolved;
-    expanded_def = expanded_catalog.catalog.FindDoor(resolved);
+    expanded_def = expanded_catalog->catalog.FindDoor(resolved);
     RETURN_IF_ERROR(
-        expanded_catalog.catalog.ValidateDoorFace(resolved, direction));
+        expanded_catalog->catalog.ValidateDoorFace(resolved, direction));
   } else {
     RETURN_IF_ERROR(ValidateDoorType(type, "type"));
   }

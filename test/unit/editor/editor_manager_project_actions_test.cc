@@ -1092,9 +1092,9 @@ TEST(EditorManagerProjectActionsTest,
   EXPECT_EQ(SessionCoordinator::FormatProjectPathLabel(
                 "/tmp/Oracle-of-Secrets.yazeproj/"),
             "Oracle-of-Secrets");
-  EXPECT_EQ(SessionCoordinator::FormatProjectPathLabel(
-                "/tmp/RegionalHandoff.yaze"),
-            "RegionalHandoff");
+  EXPECT_EQ(
+      SessionCoordinator::FormatProjectPathLabel("/tmp/RegionalHandoff.yaze"),
+      "RegionalHandoff");
 
   const auto bundle1 = directory.path / "live" / "Oracle.yazeproj";
   const auto bundle2 = directory.path / "review" / "Oracle.yazeproj";

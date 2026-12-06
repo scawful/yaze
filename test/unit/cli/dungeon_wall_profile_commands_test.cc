@@ -268,6 +268,15 @@ TEST(DungeonWallProfileCommandDiscoveryTest, RegistryExportsAllArguments) {
   }
   EXPECT_NE(registry.ExportFunctionSchemas().find("dungeon-wall-profile"),
             std::string::npos);
+  for (const auto* joint_opt :
+       {"--tile", "--layer", "--radius", "--project", "--graphics-entrance",
+        "--no-usage-scan", "--crop-out"}) {
+    EXPECT_NE(metadata->usage.find(joint_opt), std::string::npos)
+        << "Missing in usage: " << joint_opt;
+    EXPECT_NE(registry.ExportFunctionSchemas().find(joint_opt + 2),
+              std::string::npos)
+        << "Missing in schema: " << joint_opt;
+  }
 }
 
 TEST_F(DungeonWallProfileCommandsTest,
@@ -350,6 +359,67 @@ TEST(DungeonRenderTryWallKitTest, ValidatesKitIdAndReceiptConflict) {
        }) {
     resources::ArgumentParser parser(invalid_args);
     EXPECT_FALSE(handler.ValidateArgs(parser).ok());
+  }
+}
+
+TEST_F(DungeonWallProfileCommandsTest,
+       JointInspectorModeReturnsJsonAndProtectsCropOutput) {
+  const fs::path crop_existing = directory_ / "existing_crop.png";
+  Write(crop_existing, "keep");
+
+  // Rejects bad tile/layer/radius and conflicting entrances before running.
+  for (const std::vector<std::string>& bad : {
+           std::vector<std::string>{"--room=0x10", "--tile=bad", "--mock-rom"},
+           std::vector<std::string>{"--room=0x10", "--tile=64,0", "--mock-rom"},
+           std::vector<std::string>{"--room=0x10", "--tile=10,10",
+                                    "--layer=invalid", "--mock-rom"},
+           std::vector<std::string>{"--room=0x10", "--tile=10,10", "--radius=9",
+                                    "--mock-rom"},
+           std::vector<std::string>{"--room=0x10", "--tile=10,10",
+                                    "--entrance=0x01",
+                                    "--graphics-entrance=0x02", "--mock-rom"},
+       }) {
+    handlers::DungeonWallProfileCommandHandler handler;
+    std::string out;
+    EXPECT_FALSE(handler.Run(bad, nullptr, &out).ok());
+  }
+
+  // Valid joint inspection with --mock-rom and --no-usage-scan returns read-only JSON.
+  {
+    handlers::DungeonWallProfileCommandHandler handler;
+    std::string out;
+    ASSERT_TRUE(
+        handler
+            .Run({"--room=0x05", "--tile=10,10", "--layer=auto", "--radius=1",
+                  "--no-usage-scan", "--mock-rom", "--format=json"},
+                 nullptr, &out)
+            .ok())
+        << out;
+    const auto parsed = Json::parse(out);
+    EXPECT_EQ(parsed.at("mode"), "joint_inspector");
+    EXPECT_EQ(parsed.at("room"), 5);
+    EXPECT_EQ(parsed.at("tile").at("x"), 10);
+    EXPECT_EQ(parsed.at("tile").at("y"), 10);
+    EXPECT_EQ(parsed.at("layer_filter"), "auto");
+    EXPECT_FALSE(parsed.at("character_usage").at("scan_performed"));
+    EXPECT_EQ(parsed.at("neighbors").size(), 9u);
+    EXPECT_FALSE(parsed.at("rom_written"));
+  }
+
+  // --crop-out refuses existing artifacts without modifying them.
+  {
+    handlers::DungeonWallProfileCommandHandler handler;
+    std::string out;
+    EXPECT_FALSE(
+        handler
+            .Run({"--room=0x05", "--tile=10,10",
+                  "--crop-out=" + crop_existing.string(), "--mock-rom"},
+                 nullptr, &out)
+            .ok());
+    std::ifstream in(crop_existing);
+    std::string content;
+    std::getline(in, content);
+    EXPECT_EQ(content, "keep");
   }
 }
 

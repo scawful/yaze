@@ -24,6 +24,67 @@ Color RGBA(int r, int g, int b, int a = 255) {
   return {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f};
 }
 
+constexpr float kMinDisabledContrastTarget = 3.05f;
+constexpr float kMinStatusContrastTarget = 4.55f;
+constexpr float kMinNavCursorContrastTarget = 4.55f;
+
+Color ResolveContrastBackground(const Theme& theme) {
+  const ImVec4 bg = ConvertColorToImVec4(theme.background.WithAlpha(1.0f));
+  const ImVec4 win = CompositeColor(ConvertColorToImVec4(theme.window_bg), bg);
+  return Color{win.x, win.y, win.z, 1.0f};
+}
+
+bool IsLightContrastBackground(const Color& bg) {
+  return RelativeLuminance(ConvertColorToImVec4(bg.WithAlpha(1.0f))) >= 0.45f;
+}
+
+Color EnsureContrastAgainst(const Color& color, const Color& bg,
+                            float min_ratio) {
+  const ImVec4 bg_vec = ConvertColorToImVec4(bg.WithAlpha(1.0f));
+  const ImVec4 cur_vec = CompositeColor(ConvertColorToImVec4(color), bg_vec);
+  if (ContrastRatio(cur_vec, bg_vec) >= min_ratio) {
+    return color;
+  }
+
+  const bool light_bg = IsLightContrastBackground(bg);
+  const float target_chan = light_bg ? 0.0f : 1.0f;
+  float alpha = std::clamp(color.alpha, 0.0f, 1.0f);
+  const ImVec4 extreme_at_alpha = CompositeColor(
+      ImVec4(target_chan, target_chan, target_chan, alpha), bg_vec);
+  if (ContrastRatio(extreme_at_alpha, bg_vec) < min_ratio) {
+    float lo_a = alpha;
+    float hi_a = 1.0f;
+    for (int i = 0; i < 16; ++i) {
+      const float mid_a = 0.5f * (lo_a + hi_a);
+      const ImVec4 cand = CompositeColor(
+          ImVec4(target_chan, target_chan, target_chan, mid_a), bg_vec);
+      if (ContrastRatio(cand, bg_vec) >= min_ratio) {
+        hi_a = mid_a;
+      } else {
+        lo_a = mid_a;
+      }
+    }
+    alpha = hi_a;
+  }
+
+  float lo = 0.0f;
+  float hi = 1.0f;
+  for (int i = 0; i < 24; ++i) {
+    const float mid = 0.5f * (lo + hi);
+    const ImVec4 fg(color.red + (target_chan - color.red) * mid,
+                    color.green + (target_chan - color.green) * mid,
+                    color.blue + (target_chan - color.blue) * mid, alpha);
+    if (ContrastRatio(CompositeColor(fg, bg_vec), bg_vec) >= min_ratio) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return Color{color.red + (target_chan - color.red) * hi,
+               color.green + (target_chan - color.green) * hi,
+               color.blue + (target_chan - color.blue) * hi, alpha};
+}
+
 // Returns `color` moved toward black (on a light surface) or white (on a dark
 // one) just far enough to reach `min_ratio` contrast against the opaque
 // `surface`. Hue and alpha are kept; a color that already passes is returned
@@ -871,6 +932,24 @@ void ThemeManager::ApplySmartDefaults(
     theme.info = Color{0.35f, 0.70f, 0.95f, 1.0f};
   }
 
+  // WCAG contrast enforcement (audits R2 & R3):
+  // - Lift text_disabled to >= 3.0:1 against window_bg across all presets.
+  // - Darken status colors (error/warning/success/info) to >= 4.5:1 on light
+  //   themes so status text and pills stay legible on pale grounds.
+  const Color contrast_bg = ResolveContrastBackground(theme);
+  theme.text_disabled = EnsureContrastAgainst(theme.text_disabled, contrast_bg,
+                                              kMinDisabledContrastTarget);
+  if (IsLightContrastBackground(contrast_bg)) {
+    theme.error = EnsureContrastAgainst(theme.error, contrast_bg,
+                                        kMinStatusContrastTarget);
+    theme.warning = EnsureContrastAgainst(theme.warning, contrast_bg,
+                                          kMinStatusContrastTarget);
+    theme.success = EnsureContrastAgainst(theme.success, contrast_bg,
+                                          kMinStatusContrastTarget);
+    theme.info = EnsureContrastAgainst(theme.info, contrast_bg,
+                                       kMinStatusContrastTarget);
+  }
+
   // Helper to create a color with modified alpha
   auto with_alpha = [](const Color& color, float alpha) {
     return Color{color.red, color.green, color.blue, alpha};
@@ -996,6 +1075,9 @@ void ThemeManager::ApplySmartDefaults(
   if (is_unset(theme.nav_cursor, "nav_cursor")) {
     theme.nav_cursor = theme.accent;
   }
+  theme.nav_cursor =
+      EnsureContrastAgainst(theme.nav_cursor.WithAlpha(1.0f), contrast_bg,
+                            kMinNavCursorContrastTarget);
   if (is_unset(theme.nav_windowing_highlight, "nav_windowing_highlight")) {
     theme.nav_windowing_highlight = with_alpha(theme.accent, 0.8f);
   }

@@ -339,6 +339,7 @@ void OracleValidationPanel::DrawWorkflowMenuPopup() {
       {ICON_MD_ASSIGNMENT, "Plan Overview", "planning.overview"},
       {ICON_MD_TIMELINE, "Item Progression", "oracle.item_progression"},
       {ICON_MD_PUBLIC, "World Atlas", "oracle.world_atlas"},
+      {ICON_MD_SCIENCE, "Apothecary", "oracle.apothecary"},
       {ICON_MD_ACCOUNT_TREE, "Story Event Graph", "oracle.story_event_graph"},
       {ICON_MD_DASHBOARD, "Progression State", "oracle.progression_dashboard"},
       {ICON_MD_VIEW_MODULE, "Menu Inspector", "oracle.menu_inspector"},

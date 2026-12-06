@@ -346,7 +346,7 @@ std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
       .open = true,
       .fill = true,
       .preferred_em = 16.0f,
-      .min_em = 7.0f,
+      .min_em = 15.0f,
       .body_flags = ImGuiWindowFlags_None,
       .draw_body = [this, viewer](float) { DrawPlaceViewBody(viewer); },
   });
@@ -526,69 +526,31 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     gui::AutoRegisterLastItem("button", choice.id, choice.label);
   }
 
-  const std::string tools_label =
-      in_tools_mode ? absl::StrFormat("Tools: %s",
-                                      GetWorkbenchToolShortLabel(active_tool_))
-                    : std::string("Tools");
-  const float tools_btn_w = ImGui::CalcTextSize(tools_label.c_str()).x +
-                            ImGui::GetStyle().FramePadding.x * 2.0f;
-  if (ImGui::GetItemRectMax().x + spacing_x + tools_btn_w <= max_right) {
-    ImGui::SameLine();
-  }
-  {
-    gui::StyleColorGuard guard(ImGuiCol_Button,
-                               in_tools_mode ? active_col : idle_col);
-    if (ImGui::SmallButton(tools_label.c_str())) {
-      ImGui::OpenPopup("##PlaceToolsPickerPopup");
-    }
-    gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
-    gui::AutoRegisterLastItem("button", "tools", "Room tools");
-  }
-  if (ImGui::BeginPopup("##PlaceToolsPickerPopup")) {
-    constexpr WorkbenchTool kTools[] = {
-        WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
-        WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
-        WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
-        WorkbenchTool::ObjectCoverage, WorkbenchTool::FunMetrics,
-        WorkbenchTool::WallKitStudio};
-    for (const auto tool : kTools) {
-      const bool available = IsWorkbenchToolAvailable(tool);
-      const bool selected = in_tools_mode && active_tool_ == tool;
-      if (ImGui::MenuItem(GetWorkbenchToolShortLabel(tool), nullptr, selected,
-                          available)) {
-        OpenTool(tool);
-      }
-    }
-    ImGui::EndPopup();
-  }
-
   struct QuickToolChoice {
     const char* id;
-    const char* icon;
     const char* label;
+    const char* description;
     WorkbenchTool tool;
   };
   constexpr QuickToolChoice kQuickTools[] = {
-      {"quick_tool_wall_kit", ICON_MD_TEXTURE, "Wall-Kit & Room Studio",
+      {"quick_tool_wall_kit", "Walls", "Wall-Kit & Room Studio",
        WorkbenchTool::WallKitStudio},
-      {"quick_tool_palette", ICON_MD_PALETTE, "Palette Editor",
+      {"quick_tool_palette", "Palette", "Palette Editor",
        WorkbenchTool::Palette},
-      {"quick_tool_room_graphics", ICON_MD_IMAGE, "Room Graphics",
+      {"quick_tool_room_graphics", "Graphics", "Room Graphics",
        WorkbenchTool::RoomGraphics},
-      {"quick_tool_room_tags", ICON_MD_LOCAL_OFFER, "Room Tags",
-       WorkbenchTool::RoomTags},
-      {"quick_tool_custom_collision", ICON_MD_GRID_ON, "Custom Collision",
+      {"quick_tool_room_tags", "Tags", "Room Tags", WorkbenchTool::RoomTags},
+      {"quick_tool_custom_collision", "Collision", "Custom Collision",
        WorkbenchTool::CustomCollision},
-      {"quick_tool_water_fill", ICON_MD_WATER_DROP, "Water Fill",
+      {"quick_tool_water_fill", "Water Fill", "Water Fill",
        WorkbenchTool::WaterFill},
-      {"quick_tool_minecart_tracks", ICON_MD_DIRECTIONS_RAILWAY,
-       "Minecart Tracks", WorkbenchTool::MinecartTracks},
-      {"quick_tool_object_coverage", ICON_MD_ANALYTICS, "Object Coverage",
+      {"quick_tool_minecart_tracks", "Tracks", "Minecart Tracks",
+       WorkbenchTool::MinecartTracks},
+      {"quick_tool_object_coverage", "Coverage", "Object Coverage",
        WorkbenchTool::ObjectCoverage},
-      {"quick_tool_fun_metrics", ICON_MD_INSIGHTS, "Fun & Difficulty",
+      {"quick_tool_fun_metrics", "Difficulty", "Fun & Difficulty",
        WorkbenchTool::FunMetrics},
   };
-  const float quick_btn_size = ImGui::GetFrameHeight();
   const float line_start_x = ImGui::GetCursorScreenPos().x;
   const float quick_max_right = line_start_x + ImGui::GetContentRegionAvail().x;
   float quick_line_x = line_start_x;
@@ -596,8 +558,10 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     const auto& quick = kQuickTools[idx];
     const bool available = IsWorkbenchToolAvailable(quick.tool);
     const bool selected = in_tools_mode && active_tool_ == quick.tool;
-    if (idx > 0 &&
-        quick_line_x + spacing_x + quick_btn_size <= quick_max_right) {
+    const std::string label = absl::StrFormat("%s##%s", quick.label, quick.id);
+    const float width = ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
+                        ImGui::GetStyle().FramePadding.x * 2;
+    if (idx > 0 && quick_line_x + spacing_x + width <= quick_max_right) {
       ImGui::SameLine();
     } else if (idx > 0) {
       quick_line_x = line_start_x;
@@ -605,8 +569,7 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     gui::DisabledScope disabled(!available);
     gui::StyleColorGuard guard(ImGuiCol_Button,
                                selected ? active_col : idle_col);
-    const std::string btn_id = absl::StrFormat("%s##%s", quick.icon, quick.id);
-    if (ImGui::Button(btn_id.c_str(), ImVec2(quick_btn_size, quick_btn_size))) {
+    if (ImGui::SmallButton(label.c_str())) {
       if (selected) {
         CloseToolInspector();
       } else {
@@ -615,9 +578,9 @@ void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
     }
     quick_line_x = ImGui::GetItemRectMax().x;
     gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
-    gui::AutoRegisterLastItem("button", quick.id, quick.label);
+    gui::AutoRegisterLastItem("button", quick.id, quick.description);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s%s", quick.label,
+      ImGui::SetTooltip("%s%s", quick.description,
                         available ? "" : " (unavailable for current project)");
     }
   }
@@ -1499,8 +1462,8 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     params.forget_recent_room = forget_recent_room_;
     params.set_workflow_mode = set_workflow_mode_;
     params.on_save_room = on_save_room_;
-    params.draw_tools = [this]() {
-      DrawInspectorToolPicker();
+    params.draw_tools = [this](bool in_overflow) {
+      DrawInspectorToolPicker(in_overflow);
     };
     params.draw_save_content = [this]() {
       DrawApplyScopeControls(current_room_id_ ? *current_room_id_ : -1);
@@ -2399,8 +2362,11 @@ void DungeonWorkbenchContent::DrawSplitView(
 void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   room_dungeon_cache_.clear();
   room_dungeon_cache_built_ = true;  // Always set, even if ROM missing.
-  if (!rom_ || !rom_->is_loaded() ||
-      !zelda3::ResolveEntranceLayout(rom_->vector()).ok())
+  if (!rom_ || !rom_->is_loaded())
+    return;
+  const auto layout = zelda3::ResolveEntranceLayout(
+      rom_->vector(), zelda3::EntranceLayoutAccess::kInspect);
+  if (!layout.ok())
     return;
 
   // Short dungeon names for display in the inspector badge.
@@ -2430,13 +2396,7 @@ void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   };
 
   // Standard entrances — authoritative dungeon assignment.
-  int active_entrances = zelda3::kNumRegularDungeonEntrances;
-  if (rom_ && rom_->is_loaded()) {
-    if (auto layout = zelda3::ResolveEntranceLayout(rom_->vector());
-        layout.ok()) {
-      active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
-    }
-  }
+  const int active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
   for (int i = 0; i < active_entrances; ++i) {
     zelda3::RoomEntrance ent(rom_, static_cast<uint8_t>(i), false);
     if (!ent.load_status().ok() || ent.room_ < 0 || ent.room_ >= room_count)
@@ -3215,36 +3175,43 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
   ImGui::PopID();
 }
 
-void DungeonWorkbenchContent::DrawInspectorToolPicker() {
+void DungeonWorkbenchContent::DrawInspectorToolPicker(bool in_overflow) {
   constexpr WorkbenchTool tools[] = {
       WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
       WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
       WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
       WorkbenchTool::ObjectCoverage, WorkbenchTool::FunMetrics,
       WorkbenchTool::WallKitStudio};
-  const bool pressed = ImGui::Button("Room tools");
-  {
-    gui::AutoWidgetScope scope("Dungeon/Workbench");
-    gui::AutoRegisterLastItem("button", "tool_picker",
-                              "Specialized room tools");
-  }
-  if (pressed)
-    ImGui::OpenPopup("##WorkbenchToolPickerPopup");
-  if (ImGui::BeginPopup("##WorkbenchToolPickerPopup")) {
-    for (const auto tool : tools) {
-      const bool available = IsWorkbenchToolAvailable(tool);
-      const bool selected = ImGui::MenuItem(
-          GetWorkbenchToolShortLabel(tool), nullptr,
-          inspector_mode_ == InspectorMode::Tools && active_tool_ == tool,
-          available);
-      {
-        gui::AutoWidgetScope scope("Dungeon/Workbench");
-        gui::AutoRegisterLastItem(
-            "menu_item", absl::StrFormat("tool_%s", GetWorkbenchToolId(tool)));
-      }
-      if (selected)
-        OpenTool(tool);
+  if (!in_overflow) {
+    if (ImGui::Button("Room tools")) {
+      ImGui::OpenPopup("##WorkbenchToolPickerPopup");
     }
+    {
+      // The scope pushes an ImGui ID; BeginPopup must see the same ID stack
+      // as OpenPopup above, so keep the scope closed around registration.
+      gui::AutoWidgetScope scope("Dungeon/Workbench");
+      gui::AutoRegisterLastItem("button", "tool_picker",
+                                "Specialized room tools");
+    }
+    if (!ImGui::BeginPopup("##WorkbenchToolPickerPopup")) {
+      return;
+    }
+  } else {
+    ImGui::SeparatorText("Room tools");
+  }
+  for (const auto tool : tools) {
+    const bool pressed = ImGui::MenuItem(
+        GetWorkbenchToolShortLabel(tool), nullptr,
+        inspector_mode_ == InspectorMode::Tools && active_tool_ == tool,
+        IsWorkbenchToolAvailable(tool));
+    gui::AutoWidgetScope scope("Dungeon/Workbench");
+    gui::AutoRegisterLastItem(
+        "menu_item", absl::StrFormat("tool_%s", GetWorkbenchToolId(tool)));
+    if (pressed) {
+      OpenTool(tool);
+    }
+  }
+  if (!in_overflow) {
     ImGui::EndPopup();
   }
 }

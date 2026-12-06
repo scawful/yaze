@@ -249,56 +249,54 @@ void DoorEditorContent::DrawExpandedDoorSection(
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   gui::SectionHeader(ICON_MD_DOOR_SLIDING, "Expanded Doors ($80-$FE)",
                      theme.primary);
-  if (!ImGui::BeginChild("##ExpandedDoorGrid", ImVec2(0, height),
-                         ImGuiChildFlags_Borders)) {
-    ImGui::EndChild();
-    return;
-  }
-  gui::DisabledScope disabled_edit(!can_edit);
-  const ImGuiStyle& style = ImGui::GetStyle();
-  const float line_height = ImGui::GetTextLineHeight();
-  const float pad = std::max(2.0f, style.FramePadding.y * 0.5f);
-  const float row_height = line_height * 2.0f + pad * 2.0f;
-  for (const auto& [raw_type, def] : catalog.doors()) {
-    const auto type = static_cast<zelda3::DoorType>(raw_type);
-    gui::IdScope door_scope(static_cast<int>(raw_type));
-    const bool selected = selected_door_type_ == type;
-    const bool picked = ImGui::Selectable("##ExpandedDoorRow", selected, 0,
-                                          ImVec2(0.0f, row_height));
-    gui::AutoRegisterLastItem("selectable",
-                              absl::StrFormat("place_door_%02X", raw_type));
-    if (ImGui::IsItemVisible()) {
-      const ImVec2 min = ImGui::GetItemRectMin();
-      const ImVec2 max = ImGui::GetItemRectMax();
-      const float text_width = std::max(4.0f, max.x - min.x - pad * 2.0f);
-      std::string detail = def.slug.empty() ? std::string() : def.slug + "  ";
-      const std::string composition = FormatExpandedDoorComposition(def);
-      detail += composition.empty()
-                    ? FormatExpandedDoorFaces(def)
-                    : composition + "  " + FormatExpandedDoorFaces(def);
-      auto* draw = ImGui::GetWindowDrawList();
-      draw->PushClipRect(min, max, true);
-      draw->AddText(ImVec2(min.x + pad, min.y + pad),
-                    ImGui::GetColorU32(theme.text_primary),
-                    workbench::DungeonBrowserEllipsize(
-                        absl::StrFormat("0x%02X  %s", raw_type,
-                                        ExpandedDoorDisplayName(def)),
-                        text_width)
-                        .c_str());
-      draw->AddText(
-          ImVec2(min.x + pad, min.y + pad + line_height),
-          ImGui::GetColorU32(theme.text_secondary),
-          workbench::DungeonBrowserEllipsize(detail, text_width).c_str());
-      draw->PopClipRect();
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          tr("%s (0x%02X)\nBase: %s\nClick to select for placement"),
-          ExpandedDoorDisplayName(def).c_str(), raw_type,
-          ExpandedDoorBaseBehaviorLabel(def).c_str());
-    }
-    if (picked && can_edit) {
-      StartDoorPlacement(type);
+  if (ImGui::BeginChild("##ExpandedDoorGrid", ImVec2(0, height),
+                        ImGuiChildFlags_Borders)) {
+    gui::DisabledScope disabled_edit(!can_edit);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float line_height = ImGui::GetTextLineHeight();
+    const float pad = std::max(2.0f, style.FramePadding.y * 0.5f);
+    const float row_height = line_height * 2.0f + pad * 2.0f;
+    for (const auto& [raw_type, def] : catalog.doors()) {
+      const auto type = static_cast<zelda3::DoorType>(raw_type);
+      gui::IdScope door_scope(static_cast<int>(raw_type));
+      const bool selected = selected_door_type_ == type;
+      const bool picked = ImGui::Selectable("##ExpandedDoorRow", selected, 0,
+                                            ImVec2(0.0f, row_height));
+      gui::AutoRegisterLastItem("selectable",
+                                absl::StrFormat("place_door_%02X", raw_type));
+      if (ImGui::IsItemVisible()) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        const float text_width = std::max(4.0f, max.x - min.x - pad * 2.0f);
+        std::string detail = def.slug.empty() ? std::string() : def.slug + "  ";
+        const std::string composition = FormatExpandedDoorComposition(def);
+        detail += composition.empty()
+                      ? FormatExpandedDoorFaces(def)
+                      : composition + "  " + FormatExpandedDoorFaces(def);
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(min, max, true);
+        draw->AddText(ImVec2(min.x + pad, min.y + pad),
+                      ImGui::GetColorU32(theme.text_primary),
+                      workbench::DungeonBrowserEllipsize(
+                          absl::StrFormat("0x%02X  %s", raw_type,
+                                          ExpandedDoorDisplayName(def)),
+                          text_width)
+                          .c_str());
+        draw->AddText(
+            ImVec2(min.x + pad, min.y + pad + line_height),
+            ImGui::GetColorU32(theme.text_secondary),
+            workbench::DungeonBrowserEllipsize(detail, text_width).c_str());
+        draw->PopClipRect();
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            tr("%s (0x%02X)\nBase: %s\nClick to select for placement"),
+            ExpandedDoorDisplayName(def).c_str(), raw_type,
+            ExpandedDoorBaseBehaviorLabel(def).c_str());
+      }
+      if (picked && can_edit) {
+        StartDoorPlacement(type);
+      }
     }
   }
   ImGui::EndChild();

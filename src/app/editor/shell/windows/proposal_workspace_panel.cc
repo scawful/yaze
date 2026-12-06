@@ -4,9 +4,12 @@
 #include <filesystem>
 #include <system_error>
 
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
@@ -126,6 +129,7 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
       if (opened.ok())
         loaded_project_.clear();
     }
+    ImGui::SetItemTooltip("Open a proposal.json packet from disk");
     ImGui::TextWrapped("Open an editable proposal project to begin.");
     DrawWrappedStatusText(result_, result_is_error_);
     return;
@@ -136,6 +140,7 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
     result_is_error_ = false;
     note_error_.clear();
     note_.clear();
+    note_exported_ = false;
     workspace_ = core::ProposalWorkspace{};
     queue_dir_.clear();
     queue_stamp_.reset();
@@ -204,24 +209,47 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
     }
   };
 
-  ImGui::TextWrapped("%s", workspace_.proposal_id.c_str());
-  ImGui::TextDisabled("%s %03X",
-                      workspace_.domain == "dungeon" ? "Room" : "Map",
-                      workspace_.target);
-  if (ImGui::Button("Edit target"))
+  {
+    gui::TextRoleScope heading_role(gui::TextRole::kSubheading);
+    ImGui::TextWrapped("%s", workspace_.proposal_id.c_str());
+  }
+  {
+    gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+    gui::TextMuted("%s %03X", workspace_.domain == "dungeon" ? "Room" : "Map",
+                   workspace_.target);
+  }
+  if (gui::PrimaryButton("Edit target"))
     edit_(workspace_);
+  ImGui::SetItemTooltip("Focus the target %s canvas for this proposal",
+                        workspace_.domain == "dungeon" ? "room" : "map");
   same_line_if_fits(button_width("Save draft"));
   if (ImGui::Button("Save draft")) {
     const auto status = save_();
     result_ = status.ok() ? "Draft saved." : std::string(status.message());
     result_is_error_ = !status.ok();
   }
+  ImGui::SetItemTooltip("Save your changes into the isolated proposal draft");
+  if (open_inbox_ && !queue_dir_.empty()) {
+    const float inbox_btn_w = ImGui::GetFrameHeight();
+    same_line_if_fits(inbox_btn_w);
+    if (gui::SmallIconButton(ICON_MD_INBOX "##workbench-inbox")) {
+      const auto opened = open_inbox_(workspace_);
+      if (!opened.ok()) {
+        result_ = std::string(opened.message());
+        result_is_error_ = true;
+      }
+    }
+    ImGui::SetItemTooltip("Open the Proposals Inbox");
+  }
   if (workspace_.domain == "dungeon" && set_dungeon_workbench_) {
     const bool full_workbench =
         is_dungeon_workbench_ ? is_dungeon_workbench_() : false;
     ImGui::Spacing();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("Layout");
+    {
+      gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+      gui::TextMutedUnformatted("Layout");
+    }
     const char* mode_label =
         full_workbench ? "Lightweight Frame" : "Full Workbench";
     same_line_if_fits(button_width(mode_label));
@@ -249,6 +277,9 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
     if (ImGui::Checkbox("Follow Agent Updates", &follow)) {
       live_reload_.set_follow_enabled(follow);
     }
+    ImGui::SetItemTooltip(
+        "Automatically reload the open proposal when an agent writes updates "
+        "on disk");
   }
   if (live_reload_.has_conflict && live_reload_.has_conflict()) {
     ImGui::Spacing();
@@ -265,6 +296,8 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
                                      : std::string(reload_status.message());
         result_is_error_ = !reload_status.ok();
       }
+      ImGui::SetItemTooltip(
+          "Reload the proposal revision written by the agent");
       drew_reload = true;
     }
     if (live_reload_.keep_edits) {
@@ -276,6 +309,9 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
         result_ = "Kept local edits.";
         result_is_error_ = false;
       }
+      ImGui::SetItemTooltip(
+          "Keep your local unsaved changes and dismiss the agent update "
+          "prompt");
     }
   }
   if (workspace_.unbound_references > 0) {
@@ -287,16 +323,28 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
     ImGui::TextWrapped("%s", workspace_.context_note.c_str());
   ImGui::Separator();
   ImGui::TextUnformatted("What changed?");
+  ImGui::SameLine();
+  if (!note_error_.empty()) {
+    gui::StatusBadge("Save error", gui::ButtonType::Error, ICON_MD_ERROR);
+  } else if (note_exported_) {
+    gui::StatusBadge("Exported", gui::ButtonType::Success,
+                     ICON_MD_CHECK_CIRCLE);
+  } else if (!note_.empty()) {
+    gui::StatusBadge("Saved draft", gui::ButtonType::Info, ICON_MD_SAVE);
+  } else {
+    gui::StatusBadge("Empty", gui::ButtonType::Default, ICON_MD_NOTES);
+  }
   ImGui::InputTextMultiline(
       "##proposal_feedback_note", &note_,
-      ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4.5f));
+      ImVec2(-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 5.5f));
   if (ImGui::IsItemEdited()) {
+    note_exported_ = false;
     const auto stored = core::WriteProposalNoteDraft(workspace_, note_);
     note_error_ =
         stored.ok() ? "" : "Note not saved: " + std::string(stored.message());
   }
   DrawWrappedStatusText(note_error_, /*is_error=*/true);
-  if (ImGui::Button("Save and export feedback")) {
+  if (gui::PrimaryButton("Save and export feedback")) {
     const auto saved = save_();
     if (!saved.ok()) {
       result_ = std::string(saved.message());
@@ -307,8 +355,12 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
                     ? "Feedback saved: " + exported->filename().string()
                     : std::string(exported.status().message());
       result_is_error_ = !exported.ok();
+      note_exported_ = exported.ok();
     }
   }
+  ImGui::SetItemTooltip(
+      "Save the proposal draft project and export this note to feedback.json "
+      "for the agent");
   DrawWrappedStatusText(result_, result_is_error_);
 
   ImGui::Spacing();
@@ -321,6 +373,7 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
           result_is_error_ = true;
         }
       }
+      ImGui::SetItemTooltip("Switch to the main Proposals Inbox view");
       same_line_if_fits(button_width("Open proposal..."));
     }
     if (ImGui::Button("Open proposal...")) {
@@ -330,8 +383,10 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
       if (opened.ok())
         loaded_project_.clear();
     }
+    ImGui::SetItemTooltip("Open another proposal.json packet from disk");
     if (queue_rows_.empty()) {
-      ImGui::TextDisabled("No other active proposals in queue.");
+      gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+      gui::TextMutedUnformatted("No other active proposals in queue.");
     } else if (open_queued_) {
       std::optional<core::ProposalQueueEntry> pending_open;
       const float padding_y =
@@ -382,12 +437,26 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
   }
 
   if (ImGui::TreeNode("Baseline and draft")) {
-    ImGui::TextWrapped("Original: %s", workspace_.baseline_rom_sha256.c_str());
-    ImGui::TextWrapped("Your edits: %s",
-                       workspace_.project_file.string().c_str());
-    ImGui::TextWrapped(
-        "Edits stay in this draft. Applying them to another project is a "
-        "separate review.");
+    {
+      gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+      gui::TextMutedUnformatted("Original SHA:");
+      ImGui::SameLine();
+      gui::TextRoleScope mono_role(gui::TextRole::kMono);
+      ImGui::TextWrapped("%s", workspace_.baseline_rom_sha256.c_str());
+    }
+    {
+      gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+      gui::TextMutedUnformatted("Your edits:");
+      ImGui::SameLine();
+      gui::TextRoleScope mono_role(gui::TextRole::kMono);
+      ImGui::TextWrapped("%s", workspace_.project_file.string().c_str());
+    }
+    {
+      gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+      gui::TextMutedWrapped(
+          "Edits stay in this draft. Applying them to another project is a "
+          "separate review.");
+    }
     ImGui::TreePop();
   }
 }

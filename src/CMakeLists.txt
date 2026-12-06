@@ -84,6 +84,11 @@ if(YAZE_PLATFORM_MACOS)
   list(APPEND YAZE_RESOURCE_FILES ${YAZE_THEME_FILES})
 else()
   set(YAZE_RESOURCE_FILES
+    ${CMAKE_SOURCE_DIR}/assets/font/AtkinsonHyperlegible-Regular.ttf
+    ${CMAKE_SOURCE_DIR}/assets/font/OFL-AtkinsonHyperlegible.txt
+    ${CMAKE_SOURCE_DIR}/assets/font/OFL-Inter.txt
+    ${CMAKE_SOURCE_DIR}/assets/font/OFL-JetBrainsMono.txt
+    ${CMAKE_SOURCE_DIR}/assets/font/OFL-NotoSansJP.txt
     ${CMAKE_SOURCE_DIR}/assets/font/Inter-Regular.ttf
     ${CMAKE_SOURCE_DIR}/assets/font/JetBrainsMono-Regular.ttf
     ${CMAKE_SOURCE_DIR}/assets/font/Karla-Regular.ttf

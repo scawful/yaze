@@ -192,9 +192,27 @@ of Secrets, `Docs/Dev/Planning/oracle_resource_labels.json`. JSON rows carry
 - `dungeon-list-pot-items --room <hex> [--pair-liftables]`
 - `dungeon-set-pot-item --room <hex> --index <int> --expect-position <hex> --expect-item <hex> --item <hex> --manifest <path> [--write]`
 - `dungeon-get-room-tiles --room <hex>` *(stubbed)*
+- `dungeon-tile8-catalog [--room <hex> [--character <000..1FF>]] [--sheet <hex>] [--tile <00..3F> | --tiles <hex,...>] [--rooms <hex ranges>] [--world <0..3>] [--budget <class>] [--strict]`
 - `dungeon-tile-types --room <hex> [--layer upper|lower|both] [--type <hex>] [--no-rows]`
 - `dungeon-set-room-property --room <hex> --property <name> --value <value> [--manifest <path>]`
 - `dungeon-room-states --room <hex> [--room-states <manifest.json>] [--state-root <dir>]`
+
+Use `dungeon-tile8-catalog --room=099 --character=1EC --format=text` to see
+which physical sheet supplies Link's lamp graphics and which owners in the
+traced dungeon rooms still use those pixels. IDs and ranges are hexadecimal.
+`--room` selects the room whose sheets you want to inspect. Add
+`--rooms=097-099` to narrow the reference scan itself. Use
+`--budget=discretionary_retirement_review` to list cells with observed
+decoration-only uses. Each entry identifies the affected decorations and
+rooms. `unproven` means the trace gives insufficient grounds for retirement.
+
+Sheet edits can be assessed with `--sheet=0F --tiles=02,03,12,13`. The JSON
+includes resolved backing streams, private row and world remaps, exact
+indexed-art matches, palette-half compatibility and the room entrance used.
+Expanded pointer rows are counted separately on each available world plane.
+Alternate entrances, overworld maps, sprites, animations and untraced custom
+draws require separate checks. `--strict` returns an error for unresolved
+sources or skipped rooms.
 
 `dungeon-tile-types` prints the vanilla collision maps the game builds when a
 room loads on a new file: COLMAPA (`$7F2000`, from BG1) and COLMAPB

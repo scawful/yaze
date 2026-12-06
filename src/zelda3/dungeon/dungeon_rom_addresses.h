@@ -145,7 +145,8 @@ constexpr int kMessagesIdDungeon =
 static_assert(kMessagesIdDungeon == 0x3F61D);
 
 // === Custom Collision (ZScream expanded region) ===
-constexpr int kCustomCollisionRoomPointers = 0x128090;  // 296 rooms × 3 bytes
+constexpr int kCustomCollisionRoomPointers =
+    0x128090;  // 320 rooms ($000-$13F) × 3 bytes; data starts at 0x128450
 constexpr int kCustomCollisionDataPosition = 0x128450;
 constexpr int kCustomCollisionDataEnd = 0x130000;
 

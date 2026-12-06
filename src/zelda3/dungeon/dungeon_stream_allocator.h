@@ -2,8 +2,10 @@
 #define YAZE_ZELDA3_DUNGEON_DUNGEON_STREAM_ALLOCATOR_H_
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -74,6 +76,7 @@ struct DungeonStreamRecord {
   // Object streams only: the same flag for the room's kDoorPointers slot,
   // which a move keeps independently of the object pointer.
   bool door_high_bank_mirror = false;
+  uint32_t door_pointer_snes = 0;
   // Immutable logical payload captured with the inventory snapshot. Keeping
   // the bytes here lets a full repack preserve rooms that have no replacement
   // without consulting a ROM that may have changed since inventory.
@@ -124,6 +127,8 @@ struct DungeonStreamInventory {
   std::vector<DungeonStreamAliasGroup> aliases;
   std::vector<DungeonStreamOverlap> overlaps;
   std::vector<DungeonStreamIssue> issues;
+  // Live object streams outside this manifest's writable pointer table.
+  std::vector<std::pair<uint32_t, DungeonStreamPcRange>> runtime_references;
   std::vector<DungeonStreamPcRange> occupied_intervals;
   std::vector<DungeonStreamPcRange> free_intervals;
   std::vector<DungeonStreamPcRange> allocatable_free_intervals;
@@ -202,6 +207,22 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonSpriteStream(const Rom& rom,
                                                             int room_id);
 absl::StatusOr<DungeonStreamRecord> ReadDungeonPotItemStream(const Rom& rom,
                                                              int room_id);
+
+// Physical door bytes including their terminator, or null for an empty slot.
+absl::StatusOr<std::optional<DungeonStreamPcRange>> ReadDungeonRoomDoorRange(
+    const Rom& rom, int room_id);
+
+// An independent runtime door list stays in place when only objects or
+// header fields change. A slot pointing at the door delimiter is repaired.
+absl::StatusOr<bool> KeepDetachedDungeonDoors(
+    const DungeonStreamRecord& source, uint32_t pointer_snes,
+    std::span<const uint8_t> replacement_doors);
+
+// Refuses changes to any byte that a different room reads as live door data.
+absl::Status CheckDungeonObjectWriteDoors(const Rom& rom, int room_id,
+                                          uint32_t address,
+                                          std::span<const uint8_t> replacement,
+                                          bool preserve_own_doors = false);
 
 // Reads and strictly parses every pointer-table entry without modifying rom.
 // Fatal layout/source-table errors are returned as a non-OK status; per-room

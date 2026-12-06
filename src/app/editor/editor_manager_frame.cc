@@ -1,4 +1,5 @@
 #include "app/editor/editor_manager.h"
+#include "app/editor/menu/published_beta_panel.h"
 
 #include <array>
 #include <chrono>
@@ -524,8 +525,12 @@ void EditorManager::DrawInterface() {
     };
 
     config.has_project = current_project_.project_opened();
-    config.on_build_project = [this]() { QueueBuildCurrentProject(); };
-    config.on_run_project = [this]() { (void)RunCurrentProject(); };
+    config.on_build_project = [this]() {
+      QueueBuildCurrentProject();
+    };
+    config.on_run_project = [this]() {
+      (void)RunCurrentProject();
+    };
     config.on_open_session_switcher = [this]() {
       if (ui_coordinator_) {
         ui_coordinator_->ShowSessionSwitcher();
@@ -783,7 +788,16 @@ void EditorManager::DrawMainMenuBar() {
 
     // Delegate menu building to MenuOrchestrator
     if (menu_orchestrator_) {
+      auto* beta = PublishedBetaPanel::ForLauncher();
+      if (beta) {
+        beta->Update(
+            *this, [this]() { return HasUnsavedWorkForExternalReload(); },
+            project_manager_.HasActiveProjectBuildForOrigin(
+                GetCurrentSessionId(), current_project_.filepath));
+      }
       menu_orchestrator_->BuildMainMenu();
+      if (beta)
+        beta->Draw(*this);
     }
 
     // Delegate menu bar extras to UICoordinator

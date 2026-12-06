@@ -472,6 +472,11 @@ class Overworld {
     set_layout_inspect_options(options);
     return Load(rom);
   }
+  // Inspect runtime lists without binding authoring identities. Compiled patches
+  // can deliberately replace source sprites while retaining their positions.
+  static absl::StatusOr<std::unique_ptr<const Overworld>> InspectEntities(
+      Rom* rom, bool sprites_only);
+  int inspected_sprite_maps() const;
   // Historical revision-1/2 inspection path. Native special overworld uses normal Load.
   absl::Status LoadLyraTerrainPreview(Rom* rom);
   bool is_lyra_preview() const {
@@ -1036,6 +1041,8 @@ class Overworld {
     map32TilesBR = 3
   };
 
+  absl::Status InitializeEntityMaps();
+  absl::Status LoadEntrancesHolesAndItems();
   void FetchLargeMaps();
   absl::StatusOr<uint16_t> GetTile16ForTile32(int index, int quadrant,
                                               int dimension,
@@ -1098,6 +1105,7 @@ class Overworld {
   std::vector<int64_t> CaptureNativeItemState() const;
   absl::StatusOr<rom::NativeOverworldItemEdits> PrepareNativeItemSave() const;
   std::vector<int64_t> CaptureNativeSpriteState() const;
+  absl::Status LoadSpriteLists();
   absl::Status BindNativeSpritePlacements();
   absl::Status MarkNativeSpriteWitnessStale(std::string reason);
   // Not OK when a bound sprite witness disagrees with the loaded stream.

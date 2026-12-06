@@ -347,6 +347,30 @@ TEST(SpriteRenderPreviewTest, BabasuUsesSourcePaletteAndOverlappingLargeTiles) {
   EXPECT_EQ(sprite.y(), 3);
 }
 
+TEST(SpriteRenderPreviewTest, VitreousShowsPreparedEyeAtRoomPlacement) {
+  std::vector<uint8_t> graphics(kGraphicsBufferSize, 0);
+  // One off-center dot in each 8x8 tile distinguishes both CHR columns,
+  // all four rows, the mirror axis, and the transparent space around the eye.
+  std::vector<uint8_t> expected(kPreviewSize * kPreviewSize, 0);
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      const uint8_t color = 1 + row * 2 + col;
+      graphics[GraphicsIndexForTilePixel(0x3C4 + 16 * row + col, 2, 5)] = color;
+      const int x = col * 8 + 2;
+      const int y = row * 8 + 5;
+      expected[y * kPreviewSize + 16 + x] = 0xD0 + color;
+      expected[y * kPreviewSize + 16 + 31 - x] = 0xD0 + color;
+    }
+  }
+
+  Sprite sprite(0xBD, 15, 21, 0, 0);
+  sprite.RenderPreviewGraphics(graphics);
+  EXPECT_FALSE(sprite.preview_is_placeholder());
+  EXPECT_EQ(*sprite.preview_graphics(), expected);
+  EXPECT_EQ(sprite.x(), 15);
+  EXPECT_EQ(sprite.y(), 21);
+}
+
 TEST(SpriteRenderPreviewTest, ExpandedRomRetainsBabasuSourceFrameAndPalette) {
   const auto path = test::TestRomManager::GetRomPath(test::RomRole::kExpanded);
   if (std::getenv("YAZE_SKIP_ROM_TESTS") || path.empty()) {
@@ -768,6 +792,30 @@ TEST_F(SpritePreviewResourceCacheTest, InvalidatesOnProjectAssetsAndProfile) {
   cache.SetContext("project-b", (root_ / "b").string(), "Oracle of Secrets");
   ASSERT_EQ(cache.GetGraphics(layout).size(), first.size());
   EXPECT_EQ(cache.GetGraphics(layout)[0], first[0]);
+}
+
+TEST_F(SpritePreviewResourceCacheTest, ResolvesBundleOrDirectSpriteAssets) {
+  const auto* layout =
+      SpriteOamRegistry::GetPreviewOverride(0x88, "Oracle of Secrets");
+  const std::vector<uint8_t> bundled(0x2000, 0x55);
+  const std::vector<uint8_t> direct(0x2000, 0xAA);
+  WriteResource("bundle/Sprites", bundled);
+  SpritePreviewResourceCache cache;
+  const auto assets = (root_ / "bundle").string();
+  cache.SetContext("bundle-only", assets, "Oracle of Secrets");
+  const auto nested = cache.GetGraphics(layout);
+  ASSERT_EQ(nested.size(), bundled.size());
+  EXPECT_TRUE(std::equal(nested.begin(), nested.end(), bundled.begin()));
+
+  WriteResource("bundle", direct);
+  cache.SetContext("direct-and-bundled", assets, "Oracle of Secrets");
+  const auto preferred = cache.GetGraphics(layout);
+  ASSERT_EQ(preferred.size(), direct.size());
+  EXPECT_TRUE(std::equal(preferred.begin(), preferred.end(), direct.begin()));
+
+  WriteResource("bundle", {});
+  cache.SetContext("malformed-direct", assets, "Oracle of Secrets");
+  EXPECT_TRUE(cache.GetGraphics(layout).empty());
 }
 
 TEST_F(SpritePreviewResourceCacheTest, MissingAndMalformedAssetsClearOldArt) {

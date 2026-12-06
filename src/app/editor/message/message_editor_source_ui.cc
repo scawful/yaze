@@ -92,11 +92,11 @@ void MessageEditor::DrawExpandedSourceBanner() {
   }
   ImGui::TextWrapped("%s", tr("Expanded messages not loaded"));
   if (!message_bundle_status_.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, message_bundle_status_error_
-                                           ? gui::GetWarningVec4()
-                                           : gui::GetTextSecondaryVec4());
+    gui::StyleColorGuard status_color(ImGuiCol_Text,
+                                      message_bundle_status_error_
+                                          ? gui::GetWarningVec4()
+                                          : gui::GetTextSecondaryVec4());
     ImGui::TextWrapped("%s", message_bundle_status_.c_str());
-    ImGui::PopStyleColor();
   }
   // "Load from ROM" is the secondary inspection path; the canonical source
   // button stays last so it reads as the primary action.

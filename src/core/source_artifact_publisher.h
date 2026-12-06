@@ -67,6 +67,11 @@ class SourceArtifactPublicationLock {
       SourceArtifactReadbackValidator readback_validator);
 };
 
+// Serializes a read-modify-write with another application using the same
+// persistent lock file. The callback must not acquire a publication lock.
+absl::Status WithSourceFileLock(const std::filesystem::path& path,
+                                const std::function<absl::Status()>& action);
+
 // Validates the persistent lock paths without creating or acquiring them.
 // Dry-run workflows use this to retain the same fail-closed path checks as a
 // write without leaving lock files behind.

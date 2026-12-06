@@ -13,6 +13,7 @@
 #include "rom/snes.h"
 #include "util/log.h"
 #include "zelda3/dungeon/dimension_service.h"
+#include "zelda3/dungeon/door_frame_word.h"
 #include "zelda3/dungeon/door_surround_policy.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_types.h"
@@ -333,10 +334,14 @@ void ObjectDrawer::StampDfr1Pattern(
         continue;
       }
       uint16_t word = words[static_cast<size_t>(dy * width + dx)];
+      if (word == kDoorFrameKeepTile) {
+        // Keep both the current word and its object/layout pixel coverage.
+        continue;
+      }
       // EstateDoor_RestoreTerrain skips a grand exit's $FFFF (floor) cells.
-      const bool record =
-          door_terrain && !(door_terrain_always && word == 0xFFFFu);
-      if (word == 0xFFFFu) {
+      const bool record = door_terrain && !(door_terrain_always &&
+                                            word == kDoorFrameSampleFloor);
+      if (word == kDoorFrameSampleFloor) {
         word = read_floor_sample(tx + sample_dx, ty + sample_dy);
       }
       uint16_t original = 0;
@@ -2283,12 +2288,7 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   // stamp tiles. In real room streams they commonly follow a physical door
   // at the same position, so treating them as art overwrites that door with
   // the marker table's mirrored shutter tiles.
-  const bool is_nonvisual_marker = door.type == DoorType::DungeonSwapMarker ||
-                                   door.type == DoorType::LayerSwapMarker ||
-                                   (door.type == DoorType::ExitMarker &&
-                                    (door.direction == DoorDirection::North ||
-                                     door.direction == DoorDirection::South));
-  if (is_nonvisual_marker) {
+  if (IsNonvisualDoorMarker(door.type, door.direction)) {
     return;
   }
 

@@ -168,8 +168,10 @@ TEST(LocalUpdateChannelTest,
   const fs::path rel_prev = dev_root / "releases" / "20261203-100000.prev";
   const fs::path rel_curr = dev_root / "releases" / "20261204-120000.curr";
 
-  const fs::path prev_bin = rel_prev / "yaze.app" / "Contents" / "MacOS" / "yaze";
-  const fs::path curr_bin = rel_curr / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  const fs::path prev_bin =
+      rel_prev / "yaze.app" / "Contents" / "MacOS" / "yaze";
+  const fs::path curr_bin =
+      rel_curr / "yaze.app" / "Contents" / "MacOS" / "yaze";
   WriteText(prev_bin, "previous-yaze-binary");
   WriteText(curr_bin, "current-yaze-binary-newer");
 
@@ -229,7 +231,8 @@ TEST(LocalUpdateChannelTest,
   EXPECT_EQ(rolled_or->staged_sha256, *prev_sha_or);
   EXPECT_THAT(rolled_or->changes_summary, HasSubstr("fix: prior build"));
   EXPECT_EQ(fs::weakly_canonical(current_link), fs::weakly_canonical(rel_prev));
-  EXPECT_EQ(fs::weakly_canonical(previous_link), fs::weakly_canonical(rel_curr));
+  EXPECT_EQ(fs::weakly_canonical(previous_link),
+            fs::weakly_canonical(rel_curr));
   EXPECT_TRUE(rolled_or->has_previous_release);
   EXPECT_EQ(rolled_or->previous_build_number, 415);
 }
@@ -239,8 +242,8 @@ TEST(LocalUpdateChannelTest, RollbackRefusesMissingOrNonSymlinkPaths) {
   const fs::path dev_root = dir.path() / "dev";
   fs::create_directories(dev_root);
 
-  auto missing = RollbackLocalUpdateChannel(dev_root / "current",
-                                            std::string(64, 'a'));
+  auto missing =
+      RollbackLocalUpdateChannel(dev_root / "current", std::string(64, 'a'));
   EXPECT_EQ(missing.status().code(), absl::StatusCode::kNotFound);
 
   // Non-symlink previous directory must be refused.

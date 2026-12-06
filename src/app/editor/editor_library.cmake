@@ -95,6 +95,7 @@ set(
   app/editor/dungeon/workspace/dungeon_workbench_layout.cc
   app/editor/dungeon/workspace/room_graphics_content.cc
   app/editor/dungeon/workspace/room_matrix_census.cc
+  app/editor/dungeon/workspace/room_matrix_playtest.cc
   app/editor/editor_manager.cc
   app/editor/editor_manager_control.cc
   app/editor/editor_manager_frame.cc
@@ -157,6 +158,7 @@ set(
   app/editor/menu/activity_bar.cc
   app/editor/menu/activity_bar_actions_registry.cc
   app/editor/menu/menu_builder.cc
+  app/editor/menu/published_beta_panel.cc
   app/editor/menu/menu_orchestrator.cc
   app/editor/menu/menu_shortcut_labels.cc
   app/editor/menu/recent_files_menu_model.cc
@@ -190,6 +192,7 @@ set(
   app/editor/oracle/planning_board_data.cc
   app/editor/planning/planning_editor.cc
   app/editor/oracle/panels/annotation_overlay_panel.cc
+  app/editor/oracle/panels/apothecary_panel.cc
   app/editor/oracle/panels/item_progression_panel.cc
   app/editor/oracle/panels/menu_inspector_panel.cc
   app/editor/oracle/panels/oracle_validation_panel.cc
@@ -462,6 +465,7 @@ set_target_properties(yaze_overworld_tile16_view PROPERTIES POSITION_INDEPENDENT
 # their objects alongside the editor archive, so a view edit skips rearchiving.
 add_library(yaze_dungeon_inspectors OBJECT
   app/editor/dungeon/inspectors/dungeon_entity_inspector.cc
+  app/editor/dungeon/inspectors/minecart_ride_inspector.cc
   app/editor/dungeon/inspectors/dungeon_chest_editor.cc
   app/editor/dungeon/inspectors/dungeon_destination_editor.cc
   app/editor/dungeon/inspectors/dungeon_connection_editor.cc

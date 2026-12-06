@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
 #include "app/editor/dungeon/inspectors/dungeon_connection_editor.h"
+#include "app/editor/dungeon/inspectors/minecart_ride_inspector.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
@@ -352,6 +353,11 @@ void DrawSprite(DungeonCanvasViewer& viewer, size_t index,
             .entity_coordinator()
             .DeleteSelectedEntity();
       });
+
+  if (HasMinecartRideInspectorSelection(viewer)) {
+    ImGui::Separator();
+    DrawMinecartRideInspector(viewer);
+  }
 }
 
 void DrawItem(DungeonCanvasViewer& viewer, size_t index,

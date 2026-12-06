@@ -305,6 +305,9 @@ class ObjectDrawer {
     expanded_catalog_ = catalog;
   }
 
+  // Active room frame metadata, including optional upper spiral replacements.
+  const DoorFramePatternSet* ResolveDoorFrames();
+
  protected:
   // Draw routine function type
   using DrawRoutine = std::function<void(
@@ -402,7 +405,6 @@ class ObjectDrawer {
                              const gfx::TileInfo& tile_info, void* user_data);
 
   std::shared_ptr<const DungeonTilePatterns> ResolveActiveTilePatterns() const;
-  const DoorFramePatternSet* ResolveDoorFrames();
   void StampDfr1Pattern(
       gfx::BackgroundBuffer& target, const gfx::BackgroundBuffer* layout_bg,
       int origin_x, int origin_y, int width, int height, int sample_dx,

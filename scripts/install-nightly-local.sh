@@ -371,12 +371,17 @@ with open(path, "wb") as handle:
 PLIST_PY
       fi
     fi
+    # First "Developer ID Application" identity in the login keychain, if any.
+    find_developer_id_identity() {
+      security find-identity -v -p codesigning 2>/dev/null |
+        sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' |
+        head -n 1
+    }
     # All installation/resource copying is complete before sealing the bundle.
     local effective_identity="${CODESIGN_IDENTITY:-}"
     if [[ -z "$effective_identity" && "${YAZE_CODESIGN_AUTO:-1}" != "0" ]] &&
        command -v security >/dev/null 2>&1; then
-      effective_identity="$(security find-identity -v -p codesigning 2>/dev/null |
-        sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
+      effective_identity="$(find_developer_id_identity || true)"
     fi
     if [[ -n "$effective_identity" && "$effective_identity" != "-" ]]; then
       local entitlements_plist

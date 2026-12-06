@@ -10,6 +10,7 @@
 #include <fstream>
 #include <ios>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -36,6 +37,7 @@
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/track_collision_generator.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 
 #if defined(_WIN32)
@@ -1195,20 +1197,88 @@ absl::Status DungeonImportCustomCollisionJsonCommandHandler::Execute(
     report["populated_rooms"] = populated_rooms;
     report["cleared_rooms"] = cleared_rooms;
 
+    const bool compact = replace_all || parser.HasFlag("compact");
+    report["compact"] = compact;
+    std::optional<zelda3::CustomCollisionBankStats> bank_stats;
+    bool compaction_needed = false;
+    if (compact) {
+      // Pending room writes can create holes, so compaction always follows
+      // them. With nothing to write, skip an already packed bank entirely.
+      const auto before = zelda3::AnalyzeCustomCollisionBank(rom->vector());
+      compaction_needed =
+          changed_rooms > 0 || !before.ok() || before->hole_bytes > 0;
+    }
+
     if (!dry_run) {
-      if (changed_rooms == 0) {
+      if (changed_rooms == 0 && !compaction_needed) {
         report["write_status"] = "not-needed";
         report["save_status"] = "not-needed";
       } else {
-        RETURN_IF_ERROR(SerializeAndPersistImport(rom, parser, &report, [&]() {
-          return zelda3::SaveAllCollision(rom, absl::MakeSpan(rooms));
-        }));
+        RETURN_IF_ERROR(SerializeAndPersistImport(
+            rom, parser, &report, [&]() -> absl::Status {
+              if (compact && changed_rooms > 0) {
+                const auto pre =
+                    zelda3::AnalyzeCustomCollisionBank(rom->vector());
+                const uint32_t pre_high_water =
+                    pre.ok() ? pre->high_water_pc
+                             : static_cast<uint32_t>(
+                                   zelda3::kCustomCollisionDataPosition);
+                std::vector<int> dirty_rooms;
+                dirty_rooms.reserve(static_cast<size_t>(changed_rooms));
+                for (const auto& room : rooms) {
+                  if (room.custom_collision_dirty()) {
+                    dirty_rooms.push_back(room.id());
+                  }
+                }
+                RETURN_IF_ERROR(
+                    zelda3::CompactCustomCollisionBank(rom, dirty_rooms)
+                        .status());
+                RETURN_IF_ERROR(
+                    zelda3::SaveAllCollision(rom, absl::MakeSpan(rooms)));
+                ASSIGN_OR_RETURN(
+                    auto after_stats,
+                    zelda3::AnalyzeCustomCollisionBank(rom->vector()));
+                after_stats.compacted = true;
+                after_stats.bytes_reclaimed =
+                    pre_high_water > after_stats.high_water_pc
+                        ? pre_high_water - after_stats.high_water_pc
+                        : 0;
+                bank_stats = after_stats;
+                return absl::OkStatus();
+              }
+              if (changed_rooms > 0) {
+                RETURN_IF_ERROR(
+                    zelda3::SaveAllCollision(rom, absl::MakeSpan(rooms)));
+              }
+              if (compact) {
+                ASSIGN_OR_RETURN(auto stats,
+                                 zelda3::CompactCustomCollisionBank(rom));
+                bank_stats = stats;
+              }
+              return absl::OkStatus();
+            }));
       }
+    }
+    if (!bank_stats.has_value()) {
+      if (auto analyzed = zelda3::AnalyzeCustomCollisionBank(rom->vector());
+          analyzed.ok()) {
+        bank_stats = *analyzed;
+      }
+    }
+    if (bank_stats.has_value()) {
+      report["bank"] = {{"bytes_used", bank_stats->bytes_used},
+                        {"reserved_bytes", bank_stats->reserved_bytes},
+                        {"bytes_free", bank_stats->bytes_free},
+                        {"hole_bytes", bank_stats->hole_bytes},
+                        {"high_water_pc", bank_stats->high_water_pc},
+                        {"bytes_reclaimed", bank_stats->bytes_reclaimed},
+                        {"compacted", bank_stats->compacted}};
     }
 
     formatter.BeginObject("Custom Collision Import");
     formatter.AddField("in_path", in_path);
     formatter.AddField("replace_all", replace_all);
+    formatter.AddField("compact", compact);
     formatter.AddField("force", force);
     formatter.AddField("mode", dry_run ? "dry-run" : "write");
     formatter.AddField("imported_room_entries",
@@ -1218,6 +1288,20 @@ absl::Status DungeonImportCustomCollisionJsonCommandHandler::Execute(
     formatter.AddField("changed_rooms", changed_rooms);
     formatter.AddField("unchanged_rooms", unchanged_rooms);
     formatter.AddField("replace_all_clears", replace_all_clears);
+    if (bank_stats.has_value()) {
+      formatter.AddField("bytes_used",
+                         static_cast<int>(bank_stats->bytes_used));
+      formatter.AddField("reserved_bytes",
+                         static_cast<int>(bank_stats->reserved_bytes));
+      formatter.AddField("bytes_free",
+                         static_cast<int>(bank_stats->bytes_free));
+      formatter.AddField("hole_bytes",
+                         static_cast<int>(bank_stats->hole_bytes));
+      formatter.AddHexField("high_water_pc", bank_stats->high_water_pc, 6);
+      formatter.AddField("bytes_reclaimed",
+                         static_cast<int>(bank_stats->bytes_reclaimed));
+      formatter.AddField("compacted", bank_stats->compacted);
+    }
     if (!dry_run) {
       formatter.AddField("write_status",
                          report.value("write_status", std::string("unknown")));

@@ -13,6 +13,7 @@
 #include "absl/time/time.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
@@ -608,20 +609,9 @@ void WelcomeScreen::DrawHeader() {
     return;
   }
 
-  // Scale the current face instead of indexing the atlas. Every font in the
-  // registry is loaded at the same size and the icon/Japanese merges do not
-  // add entries, so the old Fonts[2] was Cousine — a monospace code face at
-  // body size. The wordmark had no size treatment at all, only a typeface
-  // change nobody asked for.
-  constexpr float kTitleFontScale = 2.0f;
-  // FontSizeBase starts at 0 and is resolved on the first frame; PushFont
-  // reads 0 as "keep current size", which would silently drop the scale.
-  const float base_font_size = ImGui::GetStyle().FontSizeBase > 0.0f
-                                   ? ImGui::GetStyle().FontSizeBase
-                                   : ImGui::GetFontSize();
   const float window_width = ImGui::GetWindowSize().x;
   {
-    gui::FontScope title_font(nullptr, base_font_size * kTitleFontScale);
+    gui::TextRoleScope title_font(gui::TextRole::kTitle);
 
     // Simple centered title
     const char* title = ICON_MD_CASTLE " yaze";

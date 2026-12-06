@@ -309,7 +309,7 @@ absl::Status Controller::OnEntry(std::string filename) {
   }
 
   active_ = true;
-#if defined(__APPLE__) && \
+#if defined(__APPLE__) &&                                       \
     !(TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1) && \
     !defined(YAZE_USE_SDL3)
   if (!Application::Instance().GetConfig().headless &&
@@ -665,7 +665,9 @@ absl::Status Controller::OnLoad() {
 }
 
 void Controller::DoRender() const {
-  absl::Cleanup clear_in_frame = [this]() { in_frame_render_ = false; };
+  absl::Cleanup clear_in_frame = [this]() {
+    in_frame_render_ = false;
+  };
   in_frame_render_ = true;
   if (!window_backend_ || !renderer_)
     return;
@@ -742,7 +744,7 @@ void Controller::DoRender() const {
 }
 
 void Controller::OnExit() {
-#if defined(__APPLE__) && \
+#if defined(__APPLE__) &&                                       \
     !(TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1) && \
     !defined(YAZE_USE_SDL3)
   if (resize_event_watch_installed_) {
@@ -838,7 +840,7 @@ void Controller::ProcessScreenshotRequests() const {
 
 #if defined(__APPLE__) && !defined(YAZE_USE_SDL3)
 int SDLCALL Controller::HandleLiveResizeEventWatch(void* userdata,
-                                                    SDL_Event* event) {
+                                                   SDL_Event* event) {
 #if TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1
   (void)userdata;
   (void)event;
@@ -882,7 +884,9 @@ void Controller::RenderLiveResizeFrame() {
   if (in_frame_render_ || !active_ || window_hidden_) {
     return;
   }
-  absl::Cleanup clear_render = [this]() { in_frame_render_ = false; };
+  absl::Cleanup clear_render = [this]() {
+    in_frame_render_ = false;
+  };
   pending_resize_event_ = true;
   core::g_window_is_resizing = true;
   last_live_resize_render_ = std::chrono::steady_clock::now();

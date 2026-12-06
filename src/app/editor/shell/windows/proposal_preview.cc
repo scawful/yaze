@@ -7,6 +7,9 @@
 #include <list>
 
 #include "app/editor/shell/windows/proposal_preview_data.h"
+#include "app/gui/core/font_roles.h"
+#include "app/gui/core/ui_config.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -69,6 +72,9 @@ void DrawDiagram(const Page& page, float width) {
       }
     }
   }
+  dl->AddRect(origin, {origin.x + width, origin.y + height},
+              ImGui::GetColorU32(ImGuiCol_Border),
+              ImGui::GetStyle().FrameRounding);
   ImGui::Dummy({width, height});
 }
 std::string_view PageRole(std::string_view label) {
@@ -270,7 +276,8 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
     }
   }
   if (s.pages.empty()) {
-    ImGui::TextDisabled("No preview available for this revision.");
+    gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+    gui::TextMutedUnformatted("No preview available for this revision.");
     return;
   }
   ImGui::PushID(this);
@@ -315,11 +322,14 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
     }
   }
   const auto& page = s.pages[s.current];
-  if (s.pages.size() == 1 || !PageRole(page.label).empty())
-    ImGui::TextWrapped("%s", page.label.c_str());
+  if (s.pages.size() == 1 || !PageRole(page.label).empty()) {
+    gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+    gui::TextMutedWrapped("%s", page.label.c_str());
+  }
   const float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
   if (page.image.empty()) {
-    DrawDiagram(page, page.byte_map ? width : std::min(300.f, width));
+    DrawDiagram(page,
+                page.byte_map ? width : std::min(gui::ScaledPx(300.f), width));
   } else {
     ImFontAtlasRect bounds;
     if (s.rect != ImFontAtlasRectId_Invalid && !s.Bounds(bounds))
@@ -327,11 +337,13 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
     if (s.rect == ImFontAtlasRectId_Invalid && s.error.empty())
       s.Upload(page);
     if (!s.error.empty()) {
-      ImGui::TextDisabled("%s", s.error.c_str());
+      gui::TextRoleScope caption_role(gui::TextRole::kCaption);
+      gui::TextMutedWrapped("%s", s.error.c_str());
     } else if (s.atlas->GetCustomRect(s.rect, &bounds)) {
       const auto origin = ImGui::GetCursorScreenPos();
       const float available =
-          std::clamp(ImGui::GetContentRegionAvail().y, 144.f, 480.f);
+          std::clamp(ImGui::GetContentRegionAvail().y, gui::ScaledPx(144.f),
+                     gui::ScaledPx(480.f));
       const float height = std::min(available, width * s.height / s.width);
       auto scale = std::min(width / s.width, height / s.height);
       if (scale > 1.f)
@@ -339,9 +351,9 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
       const auto left = std::floor(origin.x + (width - scale * s.width) * .5f);
       const auto top = std::floor(origin.y + (height - scale * s.height) * .5f);
       auto* dl = ImGui::GetWindowDrawList();
+      const float rounding = ImGui::GetStyle().FrameRounding;
       dl->AddRectFilled(origin, {origin.x + width, origin.y + height},
-                        ImGui::GetColorU32(ImGuiCol_FrameBg),
-                        ImGui::GetStyle().FrameRounding);
+                        ImGui::GetColorU32(ImGuiCol_FrameBg), rounding);
       auto& io = ImGui::GetPlatformIO();
       const bool nearest =
           io.DrawCallback_SetSamplerNearest && io.DrawCallback_SetSamplerLinear;
@@ -352,6 +364,8 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
                    bounds.uv1);
       if (nearest)
         dl->AddCallback(io.DrawCallback_SetSamplerLinear, nullptr);
+      dl->AddRect(origin, {origin.x + width, origin.y + height},
+                  ImGui::GetColorU32(ImGuiCol_Border), rounding);
       ImGui::Dummy({width, height});
     }
   }

@@ -299,7 +299,19 @@ bool IsExpectedEmptyState(int object_id, const StateProfile& profile) {
 
 zelda3::DimensionService::DimensionResult ResolveExpectedBounds(
     const zelda3::RoomObject& object, const zelda3::DungeonState* state,
-    bool expected_empty) {
+    bool expected_empty, zelda3::ObjectDrawer& drawer) {
+  if (object.id_ == 0x138 || object.id_ == 0x139) {
+    if (const auto* frames = drawer.ResolveDoorFrames()) {
+      const auto& words =
+          object.id_ == 0x138 ? frames->stair_up_n : frames->stair_down_n;
+      if (words.size() == zelda3::DungeonWallKitMetadata::kStairPatternWords) {
+        return {.offset_x_tiles = -1,
+                .offset_y_tiles = 0,
+                .width_tiles = 6,
+                .height_tiles = 4};
+      }
+    }
+  }
   auto geometry =
       zelda3::ObjectGeometry::Get().MeasureByObjectIdForState(object, state);
   if (geometry.ok() && (expected_empty || (geometry->width_tiles > 0 &&
@@ -765,7 +777,7 @@ absl::Status DungeonObjectValidateCommandHandler::Execute(
         const bool expected_empty = IsExpectedEmptyState(object_id, profile);
         const bool expected_has_tiles = !expected_empty;
         auto expected_bounds =
-            ResolveExpectedBounds(obj, profile.state, expected_empty);
+            ResolveExpectedBounds(obj, profile.state, expected_empty, drawer);
         if (expected_has_tiles) {
           expected_bounds = detail::ClipSelectionBoundsToRoom(
               object_id, obj.size_, expected_bounds, obj.x_, obj.y_);
@@ -877,8 +889,8 @@ absl::Status DungeonObjectValidateCommandHandler::Execute(
                                       static_cast<uint8_t>(size), 0);
           const bool expected_empty = IsExpectedEmptyState(object_id, profile);
           const bool expected_has_tiles = !expected_empty;
-          auto expected_bounds =
-              ResolveExpectedBounds(temp_obj, profile.state, expected_empty);
+          auto expected_bounds = ResolveExpectedBounds(temp_obj, profile.state,
+                                                       expected_empty, drawer);
           const auto [origin_x, origin_y] =
               expected_has_tiles
                   ? ChooseOriginForExpectedBounds(expected_bounds)
@@ -889,7 +901,7 @@ absl::Status DungeonObjectValidateCommandHandler::Execute(
           obj.layer_ = zelda3::RoomObject::LayerType::BG1;
 
           expected_bounds =
-              ResolveExpectedBounds(obj, profile.state, expected_empty);
+              ResolveExpectedBounds(obj, profile.state, expected_empty, drawer);
           if (expected_has_tiles) {
             expected_bounds = detail::ClipSelectionBoundsToRoom(
                 object_id, size, expected_bounds, obj.x_, obj.y_);

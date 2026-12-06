@@ -585,6 +585,85 @@ TEST(DungeonPathAuditTest, InnerShutterIsReachedAndLeftAtEitherFace) {
 }
 
 // ---------------------------------------------------------------------------
+// 5c. N/S paired 0x81 shutters ($097 N pos0 <-> $087 S pos6, x=16 rail)
+// ---------------------------------------------------------------------------
+
+TEST(DungeonPathAuditTest,
+     InterRoomNorthSouthPairedOosd081ShuttersAreCartOnlyAndAxisAligned) {
+  // $087 is directly north of $097. N pos0 anchor (14,4) pairs with S pos6
+  // anchor (14,58); aperture x=15..16, aligned rail x in [14..16].
+  auto r97 = MakeWalledFloorRoom(0x97);
+  r97.doors.push_back(MakeDoor(/*position=*/0, DoorDirection::North,
+                               kOosdMinecartPortalShutterDoorType));
+  AddVertRail(r97, 16, 5, 30, /*cap_north=*/false, /*cap_south=*/true);
+
+  auto r87 = MakeWalledFloorRoom(0x87);
+  r87.doors.push_back(MakeDoor(/*position=*/6, DoorDirection::South,
+                               kOosdMinecartPortalShutterDoorType));
+  AddVertRail(r87, 16, 40, 60, /*cap_north=*/true, /*cap_south=*/false);
+
+  const auto report = AuditDungeonPaths({r97, r87});
+  ASSERT_EQ(report.rooms.size(), 2u);
+  EXPECT_EQ(CountFindings(report.all_findings, "door_cart_mismatch"), 0);
+  EXPECT_EQ(CountFindings(report.all_findings, "cart_bypass_on_foot"), 0);
+  EXPECT_EQ(CountFindings(report.all_findings, "cart_bypass_with_feather"), 0);
+
+  bool found_cart_crossing = false;
+  for (const auto& pair : report.inter_room_pairs) {
+    if (pair.from_room_id == 0x97 && pair.to_room_id == 0x87 &&
+        pair.min_capability == PathCapability::kFootFeatherCart) {
+      found_cart_crossing = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_cart_crossing);
+
+  // Shifting the $087 rail to x=20 (outside the [14..16] slot) is a mismatch.
+  auto r87_bad = MakeWalledFloorRoom(0x87);
+  r87_bad.doors.push_back(MakeDoor(/*position=*/6, DoorDirection::South,
+                                   kOosdMinecartPortalShutterDoorType));
+  AddVertRail(r87_bad, 20, 40, 60, /*cap_north=*/true, /*cap_south=*/false);
+  const auto bad_report = AuditDungeonPaths({r97, r87_bad});
+  EXPECT_GE(CountFindings(bad_report.all_findings, "door_cart_mismatch"), 1);
+}
+
+TEST(DungeonPathAuditTest,
+     CrystalPegDown0x66WalkableWhilePegUp0x67BlocksFootAndWideFeather) {
+  auto make_peg_room = [](uint8_t tile_attr, int width) {
+    auto room = MakeWalledFloorRoom(0xB9);
+    room.doors.push_back(MakeDoor(/*position=*/2, DoorDirection::West, 0x00));
+    room.doors.push_back(MakeDoor(/*position=*/8, DoorDirection::East, 0x00));
+    FillRectAttr(room, 28, 4, 28 + width - 1, 59, tile_attr);
+    return room;
+  };
+
+  auto find_door_pair = [](const DungeonPathAuditReport& rep) {
+    for (const auto& pair : rep.rooms[0].portal_pairs) {
+      if (pair.from_portal_id.find("door_W") != std::string::npos &&
+          pair.to_portal_id.find("door_E") != std::string::npos) {
+        return pair.min_capability;
+      }
+    }
+    return PathCapability::kUnreachable;
+  };
+
+  DungeonPathAuditOptions opts;
+  opts.feather_span_tiles = 3;
+
+  // 0x66 (Crystal peg down / Orange 0x00B9) is lowered at entry ($7EC172 == 0)
+  // and therefore walkable on foot regardless of barrier width.
+  EXPECT_EQ(find_door_pair(AuditDungeonPaths({make_peg_room(0x66, 4)}, opts)),
+            PathCapability::kFoot);
+
+  // 0x67 (Crystal peg up / Blue 0x00B8) is raised at entry: 4 tiles exceeds
+  // feather_span_tiles=3 (unreachable), while 2 tiles is Feather-jumpable.
+  EXPECT_EQ(find_door_pair(AuditDungeonPaths({make_peg_room(0x67, 4)}, opts)),
+            PathCapability::kUnreachable);
+  EXPECT_EQ(find_door_pair(AuditDungeonPaths({make_peg_room(0x67, 2)}, opts)),
+            PathCapability::kFootFeather);
+}
+
+// ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------
 

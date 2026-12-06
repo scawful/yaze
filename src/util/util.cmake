@@ -17,6 +17,7 @@ set(YAZE_UTIL_SRC
   cli/service/ai/subprocess_runner.cc  # Shared direct-argv child process runner
   core/source_artifact_publisher.cc
   util/bps.cc
+  util/build_identity.cc
   util/crash_handler.cc
   util/flag.cc
   util/hex.cc
@@ -38,6 +39,11 @@ set_target_properties(yaze_miniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(yaze_miniz PUBLIC ${CMAKE_SOURCE_DIR}/ext/miniz)
 
 add_library(yaze_util STATIC ${YAZE_UTIL_SRC})
+add_dependencies(yaze_util yaze_build_commit)
+if(YAZE_HAS_EXPLICIT_GIT_SHA)
+  set_property(SOURCE util/build_identity.cc APPEND PROPERTY
+    COMPILE_DEFINITIONS YAZE_USE_CONFIGURED_GIT_SHA)
+endif()
 
 # Note: PCH disabled for yaze_util to avoid circular dependency with Abseil
 # The log.h header requires Abseil, but Abseil is built after yaze_util

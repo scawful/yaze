@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_DUNGEON_PANELS_SPRITE_EDITOR_PANEL_H_
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -32,6 +33,8 @@ class SpriteEditorPanel : public WindowContent {
   SpriteEditorPanel(int* current_room_id, DungeonRoomStore* rooms,
                     DungeonCanvasViewer* canvas_viewer = nullptr);
 
+  ~SpriteEditorPanel() override;
+
   std::string GetId() const override;
   std::string GetDisplayName() const override;
   std::string GetIcon() const override;
@@ -50,6 +53,9 @@ class SpriteEditorPanel : public WindowContent {
  private:
   void DrawContent(bool show_room_sprites);
   void DrawPlacementControls();
+  void DrawArtworkCheck(const zelda3::Room& room);
+  struct ArtworkCheck;
+  std::unique_ptr<ArtworkCheck> artwork_check_;
   void DrawSpriteSelector(bool show_room_sprites);
   void DrawRoomSprites();
 

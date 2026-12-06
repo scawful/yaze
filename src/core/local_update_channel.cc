@@ -170,11 +170,10 @@ ParsedChannelBuildInfo ReadChannelBuildInfo(
     if (eq == std::string::npos || eq == 0) {
       continue;
     }
-    const std::string key =
-        absl::AsciiStrToLower(absl::StripAsciiWhitespace(
-            std::string_view(trimmed).substr(0, eq)));
-    const std::string val(absl::StripAsciiWhitespace(
-        std::string_view(trimmed).substr(eq + 1)));
+    const std::string key = absl::AsciiStrToLower(
+        absl::StripAsciiWhitespace(std::string_view(trimmed).substr(0, eq)));
+    const std::string val(
+        absl::StripAsciiWhitespace(std::string_view(trimmed).substr(eq + 1)));
     if (val.empty()) {
       continue;
     }
@@ -197,8 +196,7 @@ ParsedChannelBuildInfo ReadChannelBuildInfo(
     }
   }
   if (out.staged_label.empty()) {
-    out.staged_label =
-        !out.describe.empty() ? out.describe : first_non_empty;
+    out.staged_label = !out.describe.empty() ? out.describe : first_non_empty;
   }
   return out;
 }
@@ -303,10 +301,10 @@ absl::Status AtomicReplaceSymlink(const std::filesystem::path& link_path,
   if (parent.empty()) {
     return absl::InvalidArgumentError("Symlink path must have a parent dir");
   }
-  const std::string tmp_name = absl::StrFormat(
-      ".rollback-%ld-%llu", static_cast<long>(getpid()),
-      static_cast<unsigned long long>(
-          counter.fetch_add(1, std::memory_order_relaxed)));
+  const std::string tmp_name =
+      absl::StrFormat(".rollback-%ld-%llu", static_cast<long>(getpid()),
+                      static_cast<unsigned long long>(
+                          counter.fetch_add(1, std::memory_order_relaxed)));
   const fs::path tmp_link = parent / tmp_name;
 
   std::error_code ec;
@@ -405,10 +403,8 @@ std::filesystem::path ResolveLocalChannelRoot(
   std::filesystem::path base_root = channel_root_override;
   if (base_root.empty()) {
     if (const char* env_root = std::getenv("YAZE_CHANNEL_ROOT");
-        env_root != nullptr &&
-        !absl::StripAsciiWhitespace(env_root).empty()) {
-      base_root =
-          std::filesystem::path(absl::StripAsciiWhitespace(env_root));
+        env_root != nullptr && !absl::StripAsciiWhitespace(env_root).empty()) {
+      base_root = std::filesystem::path(absl::StripAsciiWhitespace(env_root));
     } else {
       const auto home = ResolveHomeDir();
       if (home.empty()) {
@@ -563,8 +559,7 @@ absl::StatusOr<LocalUpdateStatus> CheckLocalUpdateChannel(
   }
 
   if (app_binary.empty()) {
-    const fs::path expected_binary =
-        app_bundle / "Contents" / "MacOS" / "yaze";
+    const fs::path expected_binary = app_bundle / "Contents" / "MacOS" / "yaze";
     return absl::NotFoundError(absl::StrFormat("Staged app binary missing: %s",
                                                expected_binary.string()));
   }
@@ -611,7 +606,8 @@ absl::StatusOr<LocalUpdateStatus> CheckLocalUpdateChannel(
           fs::equivalent(prev_link, resolved_dir, prev_ec) && !prev_ec;
       if (!same_release && !ResolveReleaseExecutable(prev_link).empty()) {
         out.has_previous_release = true;
-        const fs::path canonical_prev = fs::weakly_canonical(prev_link, prev_ec);
+        const fs::path canonical_prev =
+            fs::weakly_canonical(prev_link, prev_ec);
         out.previous_release_path =
             (!prev_ec && !canonical_prev.empty()) ? canonical_prev : prev_link;
         const ParsedChannelBuildInfo prev_info =
@@ -666,9 +662,9 @@ absl::StatusOr<LocalUpdateStatus> RollbackLocalUpdateChannel(
         "No previous release available in %s", channel_root.string()));
   }
   if (!fs::is_symlink(previous_link, ec) || ec) {
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Previous release pointer is not a symlink: %s",
-        previous_link.string()));
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Previous release pointer is not a symlink: %s",
+                        previous_link.string()));
   }
 
   const fs::path prev_raw_target = fs::read_symlink(previous_link, ec);
@@ -686,9 +682,9 @@ absl::StatusOr<LocalUpdateStatus> RollbackLocalUpdateChannel(
 
   if (fs::exists(current_link, ec) && !ec) {
     if (!fs::is_symlink(current_link, ec) || ec) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Refusing to replace non-symlink current path: %s",
-          current_link.string()));
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Refusing to replace non-symlink current path: %s",
+                          current_link.string()));
     }
     std::error_code eq_ec;
     if (fs::equivalent(current_link, previous_link, eq_ec) && !eq_ec) {
@@ -700,8 +696,7 @@ absl::StatusOr<LocalUpdateStatus> RollbackLocalUpdateChannel(
   std::error_code cur_ec;
   const bool had_current_symlink = fs::is_symlink(current_link, cur_ec);
   const fs::path prev_current_raw_target =
-      had_current_symlink ? fs::read_symlink(current_link, cur_ec)
-                          : fs::path{};
+      had_current_symlink ? fs::read_symlink(current_link, cur_ec) : fs::path{};
 
   absl::Status swap_status =
       AtomicReplaceSymlink(current_link, prev_raw_target);
@@ -737,9 +732,9 @@ absl::Status RelaunchLocalUpdateChannelApp(
         "Target app bundle not found for relaunch: %s", app_path.string()));
   }
   const fs::path canonical_app = fs::weakly_canonical(app_path, ec);
-  const std::string resolved_app =
-      (!ec && !canonical_app.empty()) ? canonical_app.string()
-                                      : app_path.string();
+  const std::string resolved_app = (!ec && !canonical_app.empty())
+                                       ? canonical_app.string()
+                                       : app_path.string();
 
   std::string launcher = launcher_script_override;
   if (launcher.empty()) {
@@ -813,7 +808,8 @@ absl::Status RelaunchLocalUpdateChannelApp(
                 static_cast<char*>(nullptr));
       }
     } else if (!project_or_rom_path.empty()) {
-      const std::string rom_arg = absl::StrCat("--rom_file=", project_or_rom_path);
+      const std::string rom_arg =
+          absl::StrCat("--rom_file=", project_or_rom_path);
       if (!room_arg.empty()) {
         ::execl("/usr/bin/open", "/usr/bin/open", "-n", "-a",
                 resolved_app.c_str(), "--args", rom_arg.c_str(),

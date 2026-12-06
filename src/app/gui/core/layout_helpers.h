@@ -12,6 +12,12 @@
 namespace yaze {
 namespace gui {
 
+enum class LayoutBreakpoint {
+  kCompact,   // Narrow laptop / split pane (< 42 em)
+  kStandard,  // Typical desktop panel / laptop full (42..75 em)
+  kWide,      // Wide desktop / 4K / ultrawide (>= 75 em)
+};
+
 /**
  * @brief Theme-aware sizing helpers for consistent UI layout
  *
@@ -68,6 +74,35 @@ class LayoutHelpers {
                                 bool border = false,
                                 ImGuiWindowFlags flags = 0);
   static void EndContentChild() { ImGui::EndChild(); }
+
+  // Crisp rounded card container with theme surface fill, subtle border, and
+  // balanced padding. Always pair with EndCard() regardless of return value
+  // (matching ImGui::BeginChild semantics).
+  static bool BeginCard(const char* id, const ImVec2& size = ImVec2(0, 0),
+                        float padding = -1.0f, bool border = true,
+                        ImGuiChildFlags extra_child_flags = 0,
+                        ImGuiWindowFlags flags = 0);
+  static void EndCard();
+
+  // Pure responsive breakpoint / multi-monitor scale / split-pane helpers.
+  // Safe to call without an ImGui context.
+  static LayoutBreakpoint GetResponsiveBreakpoint(float available_width,
+                                                  float em_size = 16.0f);
+  static float ComputeResponsiveUiScale(float viewport_width,
+                                        float viewport_height,
+                                        float dpi_scale = 1.0f,
+                                        float user_scale = 1.0f);
+  static bool ShouldUseSplitLayout(float available_width, float em_size = 16.0f,
+                                   float split_threshold_em = 42.0f);
+  static float ComputeMasterPaneWidth(float available_width,
+                                      float em_size = 16.0f,
+                                      float ratio = 0.34f, float min_em = 17.0f,
+                                      float max_em = 28.0f,
+                                      float split_threshold_em = 42.0f);
+  static int ComputeResponsiveColumns(float available_width,
+                                      float min_item_width,
+                                      float spacing = 8.0f,
+                                      int max_columns = 6);
 
   // Input field helpers
   static bool AutoSizedInputField(const char* label, char* buf, size_t buf_size,

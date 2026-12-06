@@ -31,6 +31,7 @@ set(YAZE_CORE_LIB_SOURCES
   oracle_menu_registry.cc
   oracle_progression.cc
   oracle_progression_loader.cc
+  oracle_apothecary_index.cc
   project.cc
   project_editor_lock.cc
   project_workspace.cc

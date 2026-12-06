@@ -25,6 +25,7 @@
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_stream_plan_commands.h"
+#include "cli/handlers/game/dungeon_tile8_catalog.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 #include "cli/handlers/game/dungeon_wall_profile_commands.h"
 #include "cli/handlers/game/message_commands.h"
@@ -50,6 +51,7 @@
 #include "cli/handlers/game/overworld_tile_catalog_commands.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "cli/handlers/game/overworld_walk_commands.h"
+#include "cli/handlers/game/playtest_report_commands.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/game/sprite_render_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
@@ -217,12 +219,19 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonRoomGraphCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomCensusCommandHandler>());
   handlers.push_back(std::make_unique<AtlasRenderCommandHandler>());
+  handlers.push_back(std::make_unique<PlaytestReportCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGroupCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMapCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPauseMapExportCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPauseMapApplyCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMinecartAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMinecartMapCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonMinecartRouteCommandHandler>());
+  handlers.push_back(
+      std::make_unique<DungeonMinecartAttachDockCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonMinecartDrawRailCommandHandler>());
+  handlers.push_back(
+      std::make_unique<DungeonMinecartLinkSwitchCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPathAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonDesignAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonDoorStampAuditCommandHandler>());
@@ -232,6 +241,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<DungeonListExpandedDoorsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRenderCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonTile8CatalogCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomStatesCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationListCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationReplyCommandHandler>());
@@ -251,6 +261,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonPlaceSpriteCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRemoveSpriteCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMoveSpriteCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonCreateRoomHeaderCommandHandler>());
   handlers.push_back(
       std::make_unique<DungeonImportRoomObjectsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPlaceObjectCommandHandler>());

@@ -9,14 +9,18 @@
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/catalog_tile_transfer.h"
+#include "app/editor/oracle/planning_rom_change_tracker.h"
 #include "app/gfx/core/bitmap.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/planning_ops_index.h"
 #include "core/project_plan.h"
 
-namespace yaze::core {
+namespace yaze {
+class Rom;
+namespace core {
 struct HackManifest;
-}  // namespace yaze::core
+}  // namespace core
+}  // namespace yaze
 
 namespace yaze::editor {
 
@@ -152,6 +156,8 @@ class PlanningEditor : public Editor {
   // Loads the plan when the project's [planning] path changes.
   absl::Status SyncWithProject();
   absl::Status Reload(bool discard_changes = false);
+  bool IsLiveRomActive() const;
+  void DrawQuickNavBar(std::string_view current_id);
   bool DrawPlanHeader(bool show_board_actions = true);
   void DrawPlanningNavigation();
   void DrawNoPlan();
@@ -246,6 +252,7 @@ class PlanningEditor : public Editor {
 
   std::shared_ptr<PlanningBoardSnapshot> board_snapshot_;
   std::string board_snapshot_project_path_;
+  PlanningRomChangeTracker rom_changes_;
   bool board_snapshot_dirty_ = true;
   PendingDesignFilter pending_design_filter_ = PendingDesignFilter::kAll;
   std::string pending_design_search_;

@@ -120,11 +120,11 @@ std::string FormatStagedBuildBadge(const core::LocalUpdateStatus& status) {
     absl::StrAppendFormat(&badge, "(build #%d)", status.build_number);
   }
   if (!status.staged_label.empty()) {
-    const std::string short_label = status.staged_label.size() > 12 &&
-                                            status.staged_label.find('-') ==
-                                                std::string::npos
-                                        ? status.staged_label.substr(0, 9)
-                                        : status.staged_label;
+    const std::string short_label =
+        status.staged_label.size() > 12 &&
+                status.staged_label.find('-') == std::string::npos
+            ? status.staged_label.substr(0, 9)
+            : status.staged_label;
     if (!badge.empty()) {
       badge += " · ";
     }
@@ -1118,8 +1118,8 @@ void ProjectManagementPanel::RefreshUpdateStatus(bool show_toast) {
   const auto& status = **update_status_;
   update_action_is_error_ = false;
   if (status.update_available) {
-    update_action_message_ = absl::StrFormat("Update available: %s",
-                                             FormatStagedBuildBadge(status));
+    update_action_message_ =
+        absl::StrFormat("Update available: %s", FormatStagedBuildBadge(status));
     if (toast_manager_) {
       toast_manager_->Show(update_action_message_, ToastType::kInfo);
     }
@@ -1205,7 +1205,8 @@ void ProjectManagementPanel::ConfirmPendingUpdateAction(bool save_first) {
       save_status = SaveProjectEdits();
     } else {
       save_status = absl::FailedPreconditionError(
-          "Save callback unavailable; save changes manually before proceeding.");
+          "Save callback unavailable; save changes manually before "
+          "proceeding.");
     }
     if (!save_status.ok()) {
       update_action_is_error_ = true;
@@ -1293,8 +1294,8 @@ void ProjectManagementPanel::ExecuteRollbackToPrevious() {
       update_channel_dir_override_.empty()
           ? core::ResolveActiveLocalUpdateChannelDir()
           : update_channel_dir_override_;
-  auto rolled_or = core::RollbackLocalUpdateChannel(target_dir,
-                                                    running_sha256_override_);
+  auto rolled_or =
+      core::RollbackLocalUpdateChannel(target_dir, running_sha256_override_);
   if (!rolled_or.ok()) {
     update_action_is_error_ = true;
     update_action_message_ = std::string(rolled_or.status().message());
@@ -1311,9 +1312,9 @@ void ProjectManagementPanel::ExecuteRollbackToPrevious() {
         update_relaunch_callback_(*rolled_or, /*is_rollback=*/true);
     if (!relaunch_status.ok()) {
       update_action_is_error_ = true;
-      update_action_message_ = absl::StrFormat(
-          "Rolled back channel, but relaunch failed: %s",
-          relaunch_status.message());
+      update_action_message_ =
+          absl::StrFormat("Rolled back channel, but relaunch failed: %s",
+                          relaunch_status.message());
       if (toast_manager_) {
         toast_manager_->Show(update_action_message_, ToastType::kWarning);
       }
@@ -1322,8 +1323,8 @@ void ProjectManagementPanel::ExecuteRollbackToPrevious() {
   }
 
   update_action_is_error_ = false;
-  update_action_message_ = absl::StrFormat("Rolled back to %s.",
-                                           FormatStagedBuildBadge(*rolled_or));
+  update_action_message_ =
+      absl::StrFormat("Rolled back to %s.", FormatStagedBuildBadge(*rolled_or));
   if (toast_manager_) {
     toast_manager_->Show(update_action_message_, ToastType::kSuccess);
   }
@@ -1352,12 +1353,11 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
       running_build_identity_override_.has_value()
           ? *running_build_identity_override_
           : util::ResolveBuildIdentity();
-  std::string current_ver =
-      running.version.empty() ? std::string(YAZE_VERSION_STRING)
-                              : running.version;
+  std::string current_ver = running.version.empty()
+                                ? std::string(YAZE_VERSION_STRING)
+                                : running.version;
   if (!running.build_number.empty()) {
-    absl::StrAppendFormat(&current_ver, " (build #%s)",
-                          running.build_number);
+    absl::StrAppendFormat(&current_ver, " (build #%s)", running.build_number);
   }
   if (!running.git_sha.empty() && running.git_sha != "unknown") {
     absl::StrAppendFormat(&current_ver, " · g%s", running.git_sha);
@@ -1393,8 +1393,7 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
                          badge.c_str());
     } else {
       ImGui::TextColored(gui::ConvertColorToImVec4(theme.success), "%s %s (%s)",
-                         ICON_MD_CHECK_CIRCLE, tr("Up to date"),
-                         badge.c_str());
+                         ICON_MD_CHECK_CIRCLE, tr("Up to date"), badge.c_str());
     }
     if (st.has_previous_release) {
       std::string prev_desc = st.previous_label;
@@ -1402,8 +1401,7 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
         prev_desc = absl::StrFormat("build #%d (%s)", st.previous_build_number,
                                     st.previous_label);
       }
-      ImGui::TextColored(gui::GetTextSecondaryVec4(),
-                         tr("Previous Release:"));
+      ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Previous Release:"));
       SameLineIfFits(prev_desc.c_str());
       ImGui::Text("%s", prev_desc.c_str());
     }
@@ -1412,13 +1410,13 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
 
   if (status_ok && !(*update_status_)->changes_summary.empty()) {
     ImGui::Spacing();
-    const ImGuiTreeNodeFlags notes_flags =
-        (*update_status_)->update_available ? ImGuiTreeNodeFlags_DefaultOpen
-                                            : 0;
+    const ImGuiTreeNodeFlags notes_flags = (*update_status_)->update_available
+                                               ? ImGuiTreeNodeFlags_DefaultOpen
+                                               : 0;
     if (ImGui::CollapsingHeader(ICON_MD_NOTES " Release Notes##update_notes",
                                 notes_flags)) {
-      const float notes_h =
-          std::clamp(ImGui::GetTextLineHeightWithSpacing() * 7.0f, 96.0f, 180.0f);
+      const float notes_h = std::clamp(
+          ImGui::GetTextLineHeightWithSpacing() * 7.0f, 96.0f, 180.0f);
       if (ImGui::BeginChild("##update_release_notes", ImVec2(avail_x, notes_h),
                             ImGuiChildFlags_Borders)) {
         ImGui::PushTextWrapPos(0.0f);
@@ -1446,10 +1444,10 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
 
   const float pad_x = style.FramePadding.x * 2.0f;
   const float min_pair_w =
-      std::max(ImGui::CalcTextSize(ICON_MD_REFRESH " Check Now").x,
-               ImGui::CalcTextSize(ICON_MD_SYSTEM_UPDATE_ALT
-                                   " Install & Relaunch")
-                   .x) +
+      std::max(
+          ImGui::CalcTextSize(ICON_MD_REFRESH " Check Now").x,
+          ImGui::CalcTextSize(ICON_MD_SYSTEM_UPDATE_ALT " Install & Relaunch")
+              .x) +
       pad_x + em * 0.25f;
   const bool pair_side_by_side =
       (avail_x - style.ItemSpacing.x) * 0.5f >= min_pair_w;
@@ -1472,17 +1470,16 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
   const bool can_install = status_ok && (*update_status_)->update_available;
   {
     gui::DisabledScope disabled(!can_install);
-    if (ImGui::Button(
-            ICON_MD_SYSTEM_UPDATE_ALT " Install & Relaunch##update_install",
-            ImVec2(pair_btn_w, 0))) {
+    if (ImGui::Button(ICON_MD_SYSTEM_UPDATE_ALT
+                      " Install & Relaunch##update_install",
+                      ImVec2(pair_btn_w, 0))) {
       RequestInstallAndRelaunch();
     }
     gui::AutoRegisterLastItem("button", "Install & Relaunch");
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s",
-                      can_install
-                          ? tr("Install the staged build and relaunch Yaze")
+    ImGui::SetTooltip(
+        "%s", can_install ? tr("Install the staged build and relaunch Yaze")
                           : tr("No newer staged build is available"));
   }
 
@@ -1490,20 +1487,18 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
       status_ok && (*update_status_)->has_previous_release;
   {
     gui::DisabledScope disabled(!can_rollback);
-    if (ImGui::Button(
-            ICON_MD_RESTORE " Rollback to Previous##update_rollback",
-            ImVec2(avail_x, 0))) {
+    if (ImGui::Button(ICON_MD_RESTORE " Rollback to Previous##update_rollback",
+                      ImVec2(avail_x, 0))) {
       RequestRollbackToPrevious();
     }
     gui::AutoRegisterLastItem("button", "Rollback to Previous");
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s",
-                      can_rollback
-                          ? tr("Swap current channel symlink back to the "
-                               "previous release and relaunch")
-                          : tr("No previous release is available in this "
-                               "channel"));
+    ImGui::SetTooltip("%s", can_rollback
+                                ? tr("Swap current channel symlink back to the "
+                                     "previous release and relaunch")
+                                : tr("No previous release is available in this "
+                                     "channel"));
   }
 
   if (pending_update_action_ != PendingUpdateAction::kNone) {
@@ -1521,10 +1516,9 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
           gui::ConvertColorToImVec4(theme.warning), "%s %s", ICON_MD_RESTORE,
           tr("Roll back channel to the previous release and relaunch?"));
     } else {
-      ImGui::TextColored(
-          gui::ConvertColorToImVec4(theme.info), "%s %s",
-          ICON_MD_SYSTEM_UPDATE_ALT,
-          tr("Install the staged update and relaunch Yaze?"));
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.info), "%s %s",
+                         ICON_MD_SYSTEM_UPDATE_ALT,
+                         tr("Install the staged update and relaunch Yaze?"));
     }
     ImGui::PopTextWrapPos();
 
@@ -1533,9 +1527,9 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
                     : (pending_update_action_ ==
                                PendingUpdateAction::kRollbackToPrevious
                            ? ICON_MD_RESTORE
-                             " Confirm Rollback##update_confirm_rollback"
+                           " Confirm Rollback##update_confirm_rollback"
                            : ICON_MD_SYSTEM_UPDATE_ALT
-                             " Confirm Update##update_confirm_install");
+                           " Confirm Update##update_confirm_install");
     const char* primary_reg_label =
         has_unsaved ? "Save & Continue"
                     : (pending_update_action_ ==
@@ -1544,13 +1538,11 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
                            : "Confirm Update");
     const bool show_primary = !has_unsaved || CanSaveBeforeUpdate();
 
-    const float confirm_min_w =
-        std::max(ImGui::CalcTextSize(primary_label).x,
-                 ImGui::CalcTextSize("Cancel").x) +
-        pad_x + em * 0.25f;
+    const float confirm_min_w = std::max(ImGui::CalcTextSize(primary_label).x,
+                                         ImGui::CalcTextSize("Cancel").x) +
+                                pad_x + em * 0.25f;
     const bool confirm_side_by_side =
-        show_primary &&
-        (avail_x - style.ItemSpacing.x) * 0.5f >= confirm_min_w;
+        show_primary && (avail_x - style.ItemSpacing.x) * 0.5f >= confirm_min_w;
     const float confirm_btn_w =
         confirm_side_by_side ? (avail_x - style.ItemSpacing.x) * 0.5f : avail_x;
 
@@ -1575,10 +1567,10 @@ void ProjectManagementPanel::DrawSoftwareUpdateSection() {
   if (!update_action_message_.empty()) {
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(
-        update_action_is_error_ ? gui::ConvertColorToImVec4(theme.warning)
-                                : gui::GetTextSecondaryVec4(),
-        "%s", update_action_message_.c_str());
+    ImGui::TextColored(update_action_is_error_
+                           ? gui::ConvertColorToImVec4(theme.warning)
+                           : gui::GetTextSecondaryVec4(),
+                       "%s", update_action_message_.c_str());
     ImGui::PopTextWrapPos();
   }
 }

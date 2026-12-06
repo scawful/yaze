@@ -19,6 +19,7 @@
 #include "util/file_util.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/door_frame_word.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
@@ -545,8 +546,6 @@ absl::Status DungeonWallKitStudioPanel::ChangePlacedCell(
         "This source has no room-copy adapter");
   if (p.grid().cells[cell].word != expected)
     return absl::AbortedError("Pattern cell changed");
-  if (p.frame && (expected == 0xffff || word == 0xffff))
-    return absl::InvalidArgumentError("Reserved floor sample");
   RETURN_IF_ERROR(SetFrameWord(cell, word));
   p.room_copy = local;
   affected_preview_.reset();
@@ -561,8 +560,9 @@ absl::Status DungeonWallKitStudioPanel::SetFrameWord(size_t index,
   if (index >= grid.cells.size())
     return absl::OutOfRangeError("Cell outside the pattern");
   if (placed_->frame &&
-      (placed_->baseline()[index] == 0xffff || word == 0xffff))
-    return absl::InvalidArgumentError("Reserved floor sample");
+      (zelda3::IsDoorFrameTerrainWord(placed_->baseline()[index]) ||
+       zelda3::IsDoorFrameTerrainWord(word)))
+    return absl::InvalidArgumentError("Reserved room terrain cell");
   const uint16_t old = grid.cells[index].word;
   if (old == word)
     return absl::OkStatus();

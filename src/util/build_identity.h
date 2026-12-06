@@ -273,6 +273,8 @@ inline std::string NormalizeTextFileContents(std::string raw) {
   return out;
 }
 
+std::string CompiledGitSha();
+
 }  // namespace detail
 
 inline BuildIdentity ResolveBuildIdentity(
@@ -283,7 +285,7 @@ inline BuildIdentity ResolveBuildIdentity(
     id.version = "0.8.0";
   }
 
-  id.git_sha = detail::TrimBuildToken(YAZE_GIT_SHA);
+  id.git_sha = detail::CompiledGitSha();
   if (id.git_sha.empty()) {
     id.git_sha = "unknown";
   }

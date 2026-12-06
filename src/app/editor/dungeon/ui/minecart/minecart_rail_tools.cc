@@ -161,6 +161,8 @@ void MinecartTrackEditorPanel::DrawNodeTools() {
       node_switch_orientation_);
   row("Cart spawn", "Adds a cart, its route start and a stop.",
       {{MinecartNodeKind::kCartStart, node_id_, stop}});
+  row("Return dock", "Attaches a partner dock without changing route starts.",
+      {{MinecartNodeKind::kReturnDock, node_id_, stop}});
   row("End stop", "Sets the cart's departure direction.", {{}, true, stop, 1});
   row("Switch", "Links a lever to this channel.",
       {{MinecartNodeKind::kSwitch, node_id_, 0}});

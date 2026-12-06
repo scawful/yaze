@@ -136,7 +136,7 @@ ToolbarGeometry DrawWorstCaseToolbarGeometry(const char* child_id, float width,
   };
   params.on_request_dungeon_map = []() {
   };
-  params.draw_tools = []() {
+  params.draw_tools = [](bool) {
     ImGui::Button("Tools");
   };
   params.draw_save_content = []() {
@@ -744,7 +744,7 @@ TEST_F(DungeonWorkbenchToolbarTest, SaveContentOpensOnlyFromToolbarMenu) {
   params.compare_room_id = &compare;
   params.split_view_enabled = &split;
   params.primary_viewer = &viewer;
-  params.draw_tools = []() {
+  params.draw_tools = [](bool) {
     ImGui::Button("Tools");
   };
   params.draw_save_content = [&]() {

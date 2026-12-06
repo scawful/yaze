@@ -7,10 +7,14 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "app/gfx/util/compression.h"
+#include "fixtures/lyra/native_directory_fixture.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "util/indexed_png.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_item.h"
 
 namespace yaze::cli {
 namespace {
@@ -120,6 +124,154 @@ TEST(OverworldWalkFloodTest, Tile16LookupUsesOwnCellsThenRing) {
   EXPECT_TRUE(WalkComponentsAtTile16(flood, grid, 9, 9).empty());
 }
 
+TEST(OverworldWalkFloodTest,
+     EdgeRunsPreserveDisjointIntervalsSingleCellContactsAndCorners) {
+  // 8x6 grid (4x3 tile16s):
+  // - Component 0 reaches all 4 edges with disconnected runs, single-cell
+  //   contacts (including gaps inside tile16 (3,1): row 2 blocked, row 3 open,
+  //   and inside tile16 (3,2): row 4 blocked, row 5 open), and corners (0,0),
+  //   (7,0), (0,5), (7,5) counted on both intersecting sides.
+  const auto grid = Grid({
+      "..#.#...",
+      "........",
+      ".###.###",
+      "#.......",
+      "....#..#",
+      "..###...",
+  });
+  const auto flood = FloodWalkComponents(grid, /*allow_bush=*/false);
+  ASSERT_EQ(flood.components.size(), 1u);
+  const auto& c = flood.components[0];
+
+  // Existing tile16 min/max ranges remain unchanged.
+  EXPECT_EQ(c.edge_tile16[0], (std::array<int, 2>{0, 3}));  // N
+  EXPECT_EQ(c.edge_tile16[1], (std::array<int, 2>{0, 3}));  // S
+  EXPECT_EQ(c.edge_tile16[2], (std::array<int, 2>{0, 2}));  // W
+  EXPECT_EQ(c.edge_tile16[3], (std::array<int, 2>{0, 2}));  // E
+
+  // Exact tile8 edge runs preserve all gaps and count corners on both sides.
+  EXPECT_EQ(c.edge_runs_tile8[0],
+            (std::vector<std::array<int, 2>>{{0, 1}, {3, 3}, {5, 7}}));
+  EXPECT_EQ(c.edge_runs_tile8[1],
+            (std::vector<std::array<int, 2>>{{0, 1}, {5, 7}}));
+  EXPECT_EQ(c.edge_runs_tile8[2],
+            (std::vector<std::array<int, 2>>{{0, 2}, {4, 5}}));
+  EXPECT_EQ(c.edge_runs_tile8[3],
+            (std::vector<std::array<int, 2>>{{0, 1}, {3, 3}, {5, 5}}));
+
+  // Isolated interior component has empty edge_runs_tile8 on every side.
+  const auto island = Grid({
+      "####",
+      "#..#",
+      "#..#",
+      "####",
+  });
+  const auto island_flood = FloodWalkComponents(island, false);
+  ASSERT_EQ(island_flood.components.size(), 1u);
+  for (size_t e = 0; e < 4; ++e) {
+    EXPECT_EQ(island_flood.components[0].edge_tile16[e],
+              (std::array<int, 2>{-1, -1}));
+    EXPECT_TRUE(island_flood.components[0].edge_runs_tile8[e].empty());
+  }
+}
+
+TEST(OverworldWalkCliTest, EdgeRunsJsonReportsOrderedTile8IntervalsViaCli) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.bytes[zelda3::overworldTilesType + 0x001] = 0x00;  // walkable
+  fixture.bytes[zelda3::overworldTilesType + 0x002] = 0x01;  // solid
+
+  auto set_tile16 = [&](int id, uint16_t tl, uint16_t tr, uint16_t bl,
+                        uint16_t br) {
+    const size_t pc = fixture.Entry(400).pc_address + id * 8;
+    fixture.Word(pc + 0, tl);
+    fixture.Word(pc + 2, tr);
+    fixture.Word(pc + 4, bl);
+    fixture.Word(pc + 6, br);
+  };
+  set_tile16(0, 0x002, 0x002, 0x002, 0x002);  // all solid
+  set_tile16(1, 0x001, 0x001, 0x001, 0x001);  // all walkable
+  set_tile16(2, 0x001, 0x002, 0x001, 0x001);  // TR solid, BR walkable
+
+  auto set_tile32 = [&](int id, uint8_t tl, uint8_t tr, uint8_t bl,
+                        uint8_t br) {
+    const int group = id / 4;
+    const int sub = id % 4;
+    fixture.bytes[fixture.Entry(401).pc_address + group * 6 + sub] = tl;
+    fixture.bytes[fixture.Entry(402).pc_address + group * 6 + sub] = tr;
+    fixture.bytes[fixture.Entry(403).pc_address + group * 6 + sub] = bl;
+    fixture.bytes[fixture.Entry(404).pc_address + group * 6 + sub] = br;
+  };
+  set_tile32(0, 0, 0, 0, 0);  // solid 4x4 tile8
+  set_tile32(1, 1, 1, 1, 1);  // open 4x4 tile8
+  set_tile32(2, 1, 0, 1,
+             1);  // east edge: top solid (20-21), bottom open (22-23)
+  set_tile32(3, 1, 0, 1, 2);  // east edge: 28-30 solid, 31 open
+  set_tile32(4, 1, 0, 1, 0);  // east edge: 24-27 solid
+  set_tile32(5, 1, 2, 1, 0);  // east edge: 32 solid, 33 open, 34-35 solid
+
+  // Empty stream (all Tile32 #0) for maps other than 0x02, high stream = all 0.
+  const size_t empty_stream_pc = 0x240100;
+  fixture.bytes[empty_stream_pc + 0] = 0xE4;
+  fixture.bytes[empty_stream_pc + 1] = 0xFF;
+  fixture.bytes[empty_stream_pc + 2] = 0x00;
+  fixture.bytes[empty_stream_pc + 3] = 0xFF;
+
+  std::vector<uint8_t> map02_low(256, 0);
+  for (int ty32 = 5; ty32 <= 8; ++ty32) {
+    map02_low[ty32 * 16 + 14] = 1;
+  }
+  map02_low[5 * 16 + 15] = 2;
+  map02_low[6 * 16 + 15] = 4;
+  map02_low[7 * 16 + 15] = 3;
+  map02_low[8 * 16 + 15] = 5;
+  int compressed_sz = 0;
+  auto packed = gfx::HyruleMagicCompress(
+      map02_low.data(), static_cast<int>(map02_low.size()), &compressed_sz, 1);
+  ASSERT_GT(compressed_sz, 0);
+  const size_t map02_low_pc = 0x240200;
+  std::copy(packed.begin(), packed.begin() + compressed_sz,
+            fixture.bytes.begin() + map02_low_pc);
+
+  for (int m = 0; m < 192; ++m) {
+    fixture.Long(
+        fixture.Entry(20).pc_address + m * 3,
+        test::native_overworld::NativeDirectoryFixture::Snes(empty_stream_pc));
+    fixture.Long(fixture.Entry(21).pc_address + m * 3,
+                 test::native_overworld::NativeDirectoryFixture::Snes(
+                     m == 0x02 ? map02_low_pc : empty_stream_pc));
+  }
+  fixture.Seal();
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  handlers::OverworldWalkCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {"--map=0x02", "--walkable=00", "--min-cells=1", "--format=json"}, &rom,
+      &output);
+  ASSERT_TRUE(status.ok()) << status << "\n" << output;
+
+  const auto doc = nlohmann::json::parse(output, nullptr, false);
+  ASSERT_TRUE(doc.is_object()) << output;
+  const auto& walk =
+      doc.contains("Overworld Walk") ? doc["Overworld Walk"] : doc;
+  ASSERT_EQ(walk["components"].size(), 1u);
+  const auto& comp = walk["components"][0];
+  EXPECT_EQ(comp["edges"], nlohmann::json::array({"E:11-16"}));
+  ASSERT_TRUE(comp.contains("edge_runs_tile8"));
+  const auto& runs = comp["edge_runs_tile8"];
+  EXPECT_EQ(runs["N"], nlohmann::json::array());
+  EXPECT_EQ(runs["S"], nlohmann::json::array());
+  EXPECT_EQ(runs["W"], nlohmann::json::array());
+  EXPECT_EQ(runs["E"], nlohmann::json::parse("[[22,23],[31,31],[33,33]]"));
+}
+
 class OverworldWalkRomTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -159,8 +311,13 @@ TEST_F(OverworldWalkRomTest, FloodsWholeAreaFromAnyChildScreen) {
   const int rows = parent["grid_cells_h"].get<int>() / 64;
   ASSERT_EQ(parent["screens"].size(), static_cast<size_t>(cols * rows));
   EXPECT_GT(parent["listed_component_count"].get<int>(), 0);
-  for (const auto& comp : parent["components"])
+  for (const auto& comp : parent["components"]) {
     EXPECT_GE(comp["cells"].get<int>(), 40);
+    ASSERT_TRUE(comp.contains("edge_runs_tile8"));
+    for (const char* side : {"N", "S", "W", "E"}) {
+      EXPECT_TRUE(comp["edge_runs_tile8"][side].is_array());
+    }
+  }
 
   // Every child screen of the area yields the same flood.
   for (const auto& screen : parent["screens"]) {

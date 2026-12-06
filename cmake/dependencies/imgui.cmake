@@ -61,6 +61,23 @@ target_compile_definitions(ImGui PUBLIC
   IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 )
 
+option(YAZE_IMGUI_FREETYPE "Rasterize editor fonts with FreeType light hinting" OFF)
+if(YAZE_IMGUI_FREETYPE)
+  # Prefer the toolchain's library over legacy Intel-only macOS frameworks.
+  if(APPLE)
+    set(_yaze_ft_find_framework "${CMAKE_FIND_FRAMEWORK}")
+    set(CMAKE_FIND_FRAMEWORK LAST)
+  endif()
+  find_package(Freetype REQUIRED)
+  if(APPLE)
+    set(CMAKE_FIND_FRAMEWORK "${_yaze_ft_find_framework}")
+    unset(_yaze_ft_find_framework)
+  endif()
+  target_sources(ImGui PRIVATE ${IMGUI_DIR}/misc/freetype/imgui_freetype.cpp)
+  target_link_libraries(ImGui PUBLIC Freetype::Freetype)
+  target_compile_definitions(ImGui PUBLIC IMGUI_ENABLE_FREETYPE)
+endif()
+
 # Set C++ standard requirement (ImGui 1.90+ requires C++11, we use C++17 for consistency)
 target_compile_features(ImGui PUBLIC cxx_std_17)
 

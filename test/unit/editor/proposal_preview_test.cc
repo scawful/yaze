@@ -1,3 +1,4 @@
+#include "app/editor/shell/windows/proposal_preview.h"
 #include "app/editor/shell/windows/proposal_preview_data.h"
 
 #include <chrono>
@@ -6,6 +7,7 @@
 
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui.h"
 #include "nlohmann/json.hpp"
 
 namespace yaze::editor {
@@ -81,6 +83,43 @@ TEST_F(ProposalPreviewTest,
   EXPECT_NE(pages[0].label.find("2 changed bytes"), std::string::npos);
   std::ofstream(draft, std::ios::binary) << "different";
   EXPECT_TRUE(LoadProposalPreviewPages(*row, root / "queue").empty());
+}
+
+TEST_F(ProposalPreviewTest, DrawHandlesEmptyByteMapAndPngAcrossWidths) {
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.Fonts->AddFontDefault();
+  io.DisplaySize = ImVec2(1280.0f, 800.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  const auto base = root / "base.sfc";
+  const auto draft = root / "draft.sfc";
+  std::ofstream(base, std::ios::binary) << "abcdef";
+  std::ofstream(draft, std::ios::binary) << "abcDef";
+  const auto byte_entry =
+      core::OfferPrivateRomToQueue(root / "queue", base, draft);
+  ASSERT_TRUE(byte_entry.ok()) << byte_entry.status();
+
+  core::ProposalQueueEntry empty_entry;
+  empty_entry.revision_sha256 = std::string(64, 'c');
+
+  ProposalPreview preview;
+  for (const float width : {320.0f, 920.0f}) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(width, 480.0f), ImGuiCond_Always);
+    ImGui::Begin("Preview Smoke");
+    preview.Draw(empty_entry, root / "queue");
+    preview.Draw(*byte_entry, root / "queue");
+    ImGui::End();
+    ImGui::Render();
+  }
+  preview.Clear();
+
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(previous);
 }
 }  // namespace
 }  // namespace yaze::editor

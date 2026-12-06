@@ -71,6 +71,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--try-wall-kit=<asset id>] "
            "[--compiled-build-receipt=<build.json>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
+           "[--catalog-build-receipt=<build.json>] [--project-root=<dir>] "
            "[--room-state=<name>] [--room-states=<manifest.json>] "
            "[--state-root=<dir>] "
            "[--abyss-gbc|--abyss-style=<name>] [--abyss-dir=<dir>]";
@@ -84,6 +85,11 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         "Render a room using inferred, direct-entry or inherited-entry "
         "graphics";
     descriptor.entries = {
+        {"catalog-build-receipt",
+         "Use the matched build's OOSO catalog for a base-ROM object plan; "
+         "requires its --manifest. Use --project-root to resolve catalog "
+         "slugs.",
+         ""},
         {"object-plan",
          "Read-only native-object edits pinned to the original ROM and room; "
          "staged and rendered in RAM without saving a ROM",

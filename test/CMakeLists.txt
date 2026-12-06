@@ -332,6 +332,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/gfx_sheet_source_test.cc
     unit/core/oracle_progression_test.cc
     unit/core/oracle_progression_loader_test.cc
+    unit/core/oracle_apothecary_index_test.cc
     unit/core/story_event_graph_test.cc
     unit/core/project_bundle_test.cc
     unit/core/project_native_import_test.cc
@@ -372,6 +373,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/sprite_directory_test.cc
     unit/zelda3/sprite_tier123a_test.cc
     unit/zelda3/dungeon/dungeon_stream_allocator_test.cc
+    unit/zelda3/dungeon/room_header_allocator_test.cc
     unit/zelda3/dungeon/dungeon_room_layout_test.cc
     unit/cli/dungeon_spawn_report_commands_test.cc
     unit/cli/dungeon_stream_plan_commands_test.cc
@@ -452,6 +454,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_layout_defaults_test.cc
     unit/editor/dungeon_selection_snapshot_test.cc
     unit/editor/dungeon_render_context_camera_test.cc
+    unit/editor/room_matrix_playtest_test.cc
     unit/editor/dungeon_canvas_viewer_navigation_test.cc
     unit/editor/dungeon_editor_palette_refresh_test.cc
     unit/editor/dungeon_palette_source_test.cc
@@ -470,6 +473,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/minecart_track_editor_panel_test.cc
     unit/editor/minecart_collision_tool_test.cc
     unit/editor/minecart_node_placement_test.cc
+    unit/editor/minecart_rail_editing_test.cc
     unit/editor/minecart_palette_workflow_test.cc
     unit/editor/project_manager_validator_test.cc
     unit/editor/tile_painting_manager_test.cc
@@ -532,6 +536,7 @@ if(YAZE_BUILD_TESTS)
     unit/gui/resize_handles_test.cc
     unit/gui/font_picker_test.cc
     unit/gui/font_roles_test.cc
+    unit/gui/theme_contrast_test.cc
     unit/gui/icon_browser_test.cc
     unit/gui/style_guard_scopes_test.cc
     unit/gui/centered_icon_button_test.cc
@@ -664,6 +669,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_room_census_commands_test.cc
     unit/cli/dungeon_graph_links_test.cc
     unit/cli/atlas_render_commands_test.cc
+    unit/cli/playtest_report_commands_test.cc
     unit/cli/dungeon_expanded_commands_test.cc
     unit/cli/dungeon_minecart_audit_test.cc
     unit/cli/dungeon_oracle_preflight_test.cc
@@ -843,6 +849,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/room_census_test.cc
     unit/zelda3/atlas/atlas_annotations_test.cc
     unit/zelda3/atlas/dungeon_atlas_synthetic_test.cc
+    unit/zelda3/playtest/playtest_report_test.cc
     unit/zelda3/atlas/dungeon_atlas_oracle_golden_test.cc
     unit/zelda3/dungeon/room_census_oracle_rom_test.cc
     unit/zelda3/dungeon/sprite_relocation_test.cc
@@ -855,6 +862,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon_fun_metrics_test.cc
     unit/zelda3/dungeon/dungeon_path_audit_test.cc
     unit/zelda3/dungeon/minecart_audit_test.cc
+    unit/zelda3/dungeon/minecart_route_model_test.cc
+    unit/zelda3/dungeon/custom_collision_bank_compaction_test.cc
     unit/zelda3/dungeon/track_collision_generator_test.cc
     unit/zelda3/dungeon/room_layer_manager_test.cc
     unit/zelda3/dungeon/draw_routine_mapping_test.cc
@@ -1130,10 +1139,12 @@ if(YAZE_BUILD_TESTS)
 
   # Planning model, ops index, agent status, editor lifecycle, CLI and shared publisher.
   set(FOCUS_PLANNING_TEST_SOURCES
+    unit/core/oracle_apothecary_index_test.cc
     unit/core/planning_ops_index_test.cc
     unit/core/project_plan_test.cc
     unit/core/project_plan_agent_test.cc
     unit/core/source_artifact_publisher_test.cc
+    unit/editor/oracle_planning_board_test.cc
     unit/editor/planning_editor_test.cc
     unit/editor/planning_popout_parity_test.cc
     unit/editor/agent_desk_panel_test.cc

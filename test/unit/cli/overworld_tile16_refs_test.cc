@@ -133,6 +133,9 @@ TEST(OverworldTile16RefsTest, RuntimePinsKeepWarnOnlySlotsWritable) {
               "users": ["old grave reveal"]}
     }})";
   }
+  const auto allocation = overworld::LoadTile16Pins(pins_path.string(), true);
+  ASSERT_TRUE(allocation.ok()) << allocation.status();
+  EXPECT_EQ(allocation->at(0xDD3), (std::set<std::string>{"old grave reveal"}));
   const auto pins = overworld::LoadTile16Pins(pins_path.string());
   std::filesystem::remove(pins_path);
   ASSERT_TRUE(pins.ok()) << pins.status();
@@ -319,6 +322,109 @@ TEST(OverworldTile16RefsTest, ResolveProtectionSurfacesCorruptOverlayStreams) {
   EXPECT_FALSE(resolved.ok());
   EXPECT_THAT(std::string(resolved.status().message()),
               HasSubstr("unexpected opcode $EA"));
+}
+
+TEST(OverworldTile16RefsTest,
+     AsmConstantsExtractDoorStyleAndRevealTablesWithoutNoisyDw) {
+  const std::string asm_text =
+      "OverworldDoorStyles:\n"
+      "  dw $00FB, $00FC, $0126, $01A9 ; house door\n"
+      "  dw $0B82, $0B83, $01BB, $0476 ; boat cabin\n"
+      "OverworldDoorStyles_end:\n"
+      "WoodenDoorOpenTiles:\n"
+      "  dw $0127\n"
+      "org $1BC955 ; @hook module=Overworld name=OverworldDoor_WoodenOpenL\n"
+      "  dw $0126\n"
+      "org $02AD32 ; @hook module=Overworld "
+      "name=Liftables_GraveyardRevealsPit\n"
+      "  dw $016A, $03E0, $066C, $0571\n"
+      "UnrelatedCoordTable:\n"
+      "  dw $0222, $0333 ; not tile16\n";
+  const auto ids = overworld::CollectAsmTile16Constants(asm_text);
+  EXPECT_TRUE(ids.contains(0x0126));
+  EXPECT_TRUE(ids.contains(0x0127));
+  EXPECT_TRUE(ids.contains(0x01A9));
+  EXPECT_TRUE(ids.contains(0x01BB));
+  EXPECT_TRUE(ids.contains(0x0476));
+  EXPECT_TRUE(ids.contains(0x016A));
+  EXPECT_FALSE(ids.contains(0x0222));
+  EXPECT_FALSE(ids.contains(0x0333));
+}
+
+TEST(OverworldTile16RefsTest,
+     ResolveProtectionDiscoversViaAsmRootAndProjectYaze) {
+  const auto base =
+      std::filesystem::temp_directory_path() /
+      ("tile16_ledger_discovery_" +
+       std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+  std::filesystem::remove_all(base);
+  std::filesystem::create_directories(base / "repo" / "Data");
+  std::filesystem::create_directories(base / "repo" / "Roms");
+  std::filesystem::create_directories(base / "bundle");
+  {
+    std::ofstream out(base / "repo" / "Data" / "tile16_pins.json");
+    out << R"({"tile16": {
+      "126": {"def": "0000000000000000", "policy": "block", "users": ["door"]},
+      "1A9": {"def": "0000000000000000", "policy": "block", "users": ["door"]},
+      "DD3": {"def": "0000000000000000", "policy": "warn", "users": ["legacy"]}
+    }})";
+  }
+  {
+    std::ofstream out(base / "repo" / "Data" / "overlay_tile16_pins.json");
+    out << R"({"tile16": {
+      "476": {"def": "0000000000000000", "users": ["boat"]}
+    }})";
+  }
+  {
+    std::ofstream out(base / "bundle" / "project.yaze");
+    out << "[files]\ncode_folder=../repo\n";
+  }
+  {
+    std::ofstream out(base / "bundle" / "rom");
+    std::string zero(0x200000, '\0');
+    out.write(zero.data(), static_cast<std::streamsize>(zero.size()));
+  }
+  {
+    std::ofstream out(base / "repo" / "Roms" / "edit.sfc");
+    std::string zero(0x200000, '\0');
+    out.write(zero.data(), static_cast<std::streamsize>(zero.size()));
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile((base / "bundle" / "rom").string()).ok());
+
+  // 1. Without --asm-root: discovers via <rom_dir>/project.yaze -> code_folder/Data.
+  auto via_bundle = overworld::ResolveTile16Protection(
+      rom, nullptr, std::nullopt, std::nullopt, {});
+  ASSERT_TRUE(via_bundle.ok()) << via_bundle.status();
+  EXPECT_TRUE(via_bundle->contains(0x126));
+  EXPECT_TRUE(via_bundle->contains(0x1A9));
+  EXPECT_TRUE(via_bundle->contains(0x476));
+  EXPECT_FALSE(via_bundle->contains(0xDD3));
+
+  // 2. Without --asm-root: discovers via ROM ancestor <repo>/Roms/edit.sfc -> <repo>/Data.
+  Rom repo_rom;
+  ASSERT_TRUE(
+      repo_rom.LoadFromFile((base / "repo" / "Roms" / "edit.sfc").string())
+          .ok());
+  auto via_ancestor = overworld::ResolveTile16Protection(
+      repo_rom, nullptr, std::nullopt, std::nullopt, {});
+  ASSERT_TRUE(via_ancestor.ok()) << via_ancestor.status();
+  EXPECT_TRUE(via_ancestor->contains(0x126));
+  EXPECT_TRUE(via_ancestor->contains(0x476));
+  EXPECT_FALSE(via_ancestor->contains(0xDD3));
+
+  // 3. With --asm-root on an unassociated ROM: discovers <asm_root>/Data ledgers.
+  Rom bare_rom;
+  ASSERT_TRUE(bare_rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto via_asm = overworld::ResolveTile16Protection(
+      bare_rom, nullptr, std::nullopt, (base / "repo").string(), {});
+  ASSERT_TRUE(via_asm.ok()) << via_asm.status();
+  EXPECT_TRUE(via_asm->contains(0x126));
+  EXPECT_TRUE(via_asm->contains(0x476));
+  EXPECT_FALSE(via_asm->contains(0xDD3));
+
+  std::filesystem::remove_all(base);
 }
 
 }  // namespace

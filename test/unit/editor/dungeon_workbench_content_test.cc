@@ -4033,7 +4033,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
 
   draw_place();
   for (const char* id :
-       {"objects", "sprites", "doors", "items", "tools", "quick_tool_wall_kit",
+       {"objects", "sprites", "doors", "items", "quick_tool_wall_kit",
         "quick_tool_palette", "quick_tool_room_graphics"}) {
     ASSERT_TRUE(Find(id).has_value()) << id;
   }

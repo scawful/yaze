@@ -45,6 +45,12 @@ absl::StatusOr<CompiledBuildIdentity> VerifyProjectBuildReceipt(
     const project::YazeProject& project,
     const std::filesystem::path& receipt_path);
 
+// Binds a detached authoring image and the selected manifest to a completed
+// build for read-only access to its object catalog.
+absl::StatusOr<CompiledBuildIdentity> VerifyCatalogBuildReceipt(
+    const std::filesystem::path& receipt_path, const uint8_t* base, size_t size,
+    const std::filesystem::path& manifest_path);
+
 // Requires loaded ROM bytes to be exactly the verified output.
 absl::Status CheckCompiledBuildBytes(const CompiledBuildIdentity& build,
                                      const uint8_t* data, size_t size);

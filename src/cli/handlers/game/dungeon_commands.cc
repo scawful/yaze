@@ -1190,16 +1190,27 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     return value_status;
   }
 
-  const std::string prop = absl::AsciiStrToLower(property);
+  std::string prop = absl::AsciiStrToLower(property);
+  // Header bytes 10-13: staircase 1..4 destination rooms. Accept the
+  // dungeon-room-header field names (stairN_room) as aliases.
+  int stair_index = -1;
+  for (int i = 0; i < 4; ++i) {
+    const std::string name = absl::StrFormat("stair%d", i + 1);
+    if (prop == name || prop == name + "_room") {
+      prop = name;
+      stair_index = i;
+      break;
+    }
+  }
   const bool is_layout = prop == "layout" || prop == "layout_id";
   const bool is_floor = prop == "floor1" || prop == "floor2";
   const bool is_object_stream_header = is_layout || is_floor;
-  const bool is_room_header = prop == "palette" || prop == "blockset" ||
-                              prop == "spriteset" || prop == "effect" ||
-                              prop == "tag1" || prop == "tag2" ||
-                              prop == "holewarp" || prop == "dark";
+  const bool is_room_header =
+      prop == "palette" || prop == "blockset" || prop == "spriteset" ||
+      prop == "effect" || prop == "tag1" || prop == "tag2" ||
+      prop == "holewarp" || prop == "dark" || stair_index >= 0;
   const int property_max = is_layout ? 0x07 : (is_floor ? 0x0F : 0xFF);
-  if (is_object_stream_header &&
+  if ((is_object_stream_header || stair_index >= 0) &&
       (parsed_value < 0 || parsed_value > property_max)) {
     const absl::Status property_status =
         absl::InvalidArgumentError(absl::StrFormat(
@@ -1272,6 +1283,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     room.SetTag2(static_cast<zelda3::TagKey>(parsed_value & 0xFF));
   } else if (prop == "holewarp") {
     room.SetHolewarp(static_cast<uint8_t>(parsed_value & 0xFF));
+  } else if (stair_index >= 0) {
+    // PlanRoomHeaderSave encodes bytes 10-13 from staircase_room(i).
+    room.SetStaircaseRoom(stair_index, static_cast<uint8_t>(parsed_value));
   } else if (prop == "dark") {
     // SetBg2 keeps the layer mode bits and updates both dark flags; the
     // header encoder writes bit 0 from them.
@@ -1291,7 +1305,10 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
   RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
   if (IsNativeDungeonLayout(*rom)) {
     formatter.AddField("layout", "native");
-    const auto property_value = [&prop](const zelda3::Room& r) -> int {
+    const auto property_value = [&prop,
+                                 stair_index](const zelda3::Room& r) -> int {
+      if (stair_index >= 0)
+        return r.staircase_room(stair_index);
       if (prop == "palette")
         return r.palette();
       if (prop == "blockset")
@@ -1329,7 +1346,8 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
       // change any byte besides the edited field.
       const std::map<std::string, uint32_t> kHeaderOffset = {
           {"palette", 1}, {"blockset", 2}, {"spriteset", 3}, {"effect", 4},
-          {"tag1", 5},    {"tag2", 6},     {"holewarp", 9},  {"dark", 0}};
+          {"tag1", 5},    {"tag2", 6},     {"holewarp", 9},  {"dark", 0},
+          {"stair1", 10}, {"stair2", 11},  {"stair3", 12},   {"stair4", 13}};
       const uint32_t field_pc = ranges->front().first + kHeaderOffset.at(prop);
       for (size_t pc = 0; pc < candidate.size(); ++pc) {
         if (candidate[pc] != baseline[pc] && pc != field_pc) {

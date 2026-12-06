@@ -13,6 +13,8 @@
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_collision.h"
+#include "zelda3/dungeon/room_layout.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/sprite/sprite.h"
@@ -113,50 +115,66 @@ void RuleSpiralStairs(const DungeonDesignRoomInput& room, const Lookup& lookup,
     const int partner_id = stair.id == kDesignObjectSpiralStairA
                                ? kDesignObjectSpiralStairB
                                : kDesignObjectSpiralStairA;
-    std::set<int> seen;
-    for (const int target : room.stair_targets) {
-      if (target < 0 || target == room.room_id || !seen.insert(target).second) {
-        continue;
-      }
-      const auto it = lookup.find(target);
-      if (it == lookup.end()) {
-        continue;
-      }
-      const DungeonDesignRoomInput& other = *it->second;
-      const bool links_back =
-          std::find(other.stair_targets.begin(), other.stair_targets.end(),
-                    room.room_id) != other.stair_targets.end();
-      if (!links_back) {
-        continue;
-      }
-      std::vector<const DungeonDesignObject*> partners;
-      for (const auto& o : other.objects) {
-        if (o.id == partner_id) {
-          partners.push_back(&o);
-        }
-      }
-      const int anchor_x = stair.x & 0x7F;
-      if (partners.empty()) {
+    if (stair.stair_slot < 0 ||
+        stair.stair_slot >= static_cast<int>(room.stair_targets.size())) {
+      if (std::any_of(room.stair_targets.begin(), room.stair_targets.end(),
+                      [](int target) { return target >= 0; })) {
         Add(out, kRuleSpiralStairAnchorMismatch,
-            DungeonDesignSeverity::kWarning, room.room_id, stair.x, stair.y,
-            target,
-            absl::StrFormat("Spiral stair 0x%03X links to room 0x%03X, which "
-                            "has no paired 0x%03X stair object.",
-                            stair.id, target, partner_id));
-        continue;
+            DungeonDesignSeverity::kWarning, room.room_id, stair.x, stair.y, -1,
+            "Spiral stair header slot is unresolved; cannot compare anchors.");
       }
-      const bool aligned = std::any_of(partners.begin(), partners.end(),
-                                       [&](const DungeonDesignObject* p) {
-                                         return (p->x & 0x7F) == anchor_x;
-                                       });
-      if (!aligned) {
-        Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kError,
-            room.room_id, stair.x, stair.y, target,
-            absl::StrFormat("Spiral stair 0x%03X anchor_x=%d (tile8) does not "
-                            "match room 0x%03X partner 0x%03X anchor_x=%d.",
-                            stair.id, anchor_x, target, partner_id,
-                            partners.front()->x & 0x7F));
+      continue;
+    }
+    const int target = room.stair_targets[stair.stair_slot];
+    if (target < 0) {
+      Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kWarning,
+          room.room_id, stair.x, stair.y, -1,
+          absl::StrFormat("Spiral stair slot %d has no header destination; "
+                          "check the runtime route.",
+                          stair.stair_slot));
+      continue;
+    }
+    if (target == room.room_id)
+      continue;
+    const auto it = lookup.find(target);
+    if (it == lookup.end()) {
+      continue;
+    }
+    const DungeonDesignRoomInput& other = *it->second;
+    const bool links_back =
+        std::find(other.stair_targets.begin(), other.stair_targets.end(),
+                  room.room_id) != other.stair_targets.end();
+    if (!links_back) {
+      continue;
+    }
+    std::vector<const DungeonDesignObject*> partners;
+    for (const auto& o : other.objects) {
+      if (o.id == partner_id && o.stair_slot >= 0 &&
+          o.stair_slot < static_cast<int>(other.stair_targets.size()) &&
+          other.stair_targets[o.stair_slot] == room.room_id) {
+        partners.push_back(&o);
       }
+    }
+    const int anchor_x = stair.x & 0x7F;
+    if (partners.empty()) {
+      Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kWarning,
+          room.room_id, stair.x, stair.y, target,
+          absl::StrFormat("Spiral stair 0x%03X links to room 0x%03X, which "
+                          "has no resolved return 0x%03X stair object.",
+                          stair.id, target, partner_id));
+      continue;
+    }
+    const bool aligned = std::any_of(partners.begin(), partners.end(),
+                                     [&](const DungeonDesignObject* p) {
+                                       return (p->x & 0x7F) == anchor_x;
+                                     });
+    if (!aligned) {
+      Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kError,
+          room.room_id, stair.x, stair.y, target,
+          absl::StrFormat("Spiral stair 0x%03X anchor_x=%d (tile8) does not "
+                          "match room 0x%03X partner 0x%03X anchor_x=%d.",
+                          stair.id, anchor_x, target, partner_id,
+                          partners.front()->x & 0x7F));
     }
   }
 }
@@ -755,6 +773,23 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
     out.is_solid_scenery =
         absl::StrContains(name, "wall") || absl::StrContains(name, "peg");
     input.objects.push_back(out);
+  }
+  if (std::any_of(input.objects.begin(), input.objects.end(), IsSpiralStair) &&
+      !room.has_custom_collision()) {
+    RoomLayout layout(rom);
+    const auto status = layout.LoadLayout(room.layout_id());
+    if (!status.ok())
+      return status;
+    const auto& prefix = layout.GetObjects();
+    auto collision = MakeRoomCollisionInput(room);
+    collision.objects.insert(collision.objects.begin(), prefix.begin(),
+                             prefix.end());
+    for (const auto& stair : ResolveVanillaStaircaseSlots(*rom, collision)) {
+      if (stair.object_index >= prefix.size() && stair.slot) {
+        input.objects[stair.object_index - prefix.size()].stair_slot =
+            *stair.slot;
+      }
+    }
   }
   int sprite_index = 0;
   for (const auto& sprite : room.GetSprites()) {

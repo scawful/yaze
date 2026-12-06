@@ -158,13 +158,14 @@ absl::Status OverworldTileCatalogCommandHandler::Execute(
   const bool unused_only = parser.HasFlag("unused-only");
 
   zelda3::TileAbstractionCatalogOptions cat_opts;
-  bool overlay_streams_available = false;
-  if (auto refs = overworld::CollectOverlayStreamTile16Refs(*rom); refs.ok()) {
-    cat_opts.overlay_users = std::move(*refs);
-    overlay_streams_available = true;
-  }
+  const auto asm_root = parser.GetString("asm-root");
+  ASSIGN_OR_RETURN(cat_opts.overlay_users,
+                   overworld::ResolveTile16Protection(
+                       *rom, project_, parser.GetString("project"), asm_root,
+                       parser.GetStrings("pins")));
+  const bool overlay_streams_available = true;
   int asm_files_scanned = 0;
-  if (auto asm_root = parser.GetString("asm-root"); asm_root.has_value()) {
+  if (asm_root.has_value()) {
     ASSIGN_OR_RETURN(cat_opts.asm_pinned_ids,
                      overworld::CollectAsmTile16ConstantsFromDir(
                          *asm_root, &asm_files_scanned));
@@ -183,6 +184,12 @@ absl::Status OverworldTileCatalogCommandHandler::Execute(
 
   ASSIGN_OR_RETURN(const auto catalog,
                    zelda3::BuildTileAbstractionCatalog(ow, cat_opts));
+  int pinned_excluded_count = 0;
+  for (const auto& [pinned_id, _] : cat_opts.overlay_users) {
+    if (pinned_id < catalog.global_tile16_count) {
+      ++pinned_excluded_count;
+    }
+  }
 
   const auto matches_map_world = [&](const std::vector<int>& screens,
                                      const std::map<int, int>& per_map) {
@@ -206,7 +213,8 @@ absl::Status OverworldTileCatalogCommandHandler::Execute(
   formatter.AddField("graphics_sources_resolved",
                      catalog.graphics_sources_resolved);
   formatter.AddField("overlay_streams_available", overlay_streams_available);
-  if (parser.GetString("asm-root").has_value()) {
+  formatter.AddField("pinned_excluded_count", pinned_excluded_count);
+  if (asm_root.has_value()) {
     formatter.AddField("asm_files_scanned", asm_files_scanned);
     formatter.AddField("asm_pinned_count",
                        static_cast<int>(cat_opts.asm_pinned_ids.size()));

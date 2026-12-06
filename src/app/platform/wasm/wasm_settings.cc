@@ -95,7 +95,11 @@ std::string WasmSettings::GetCurrentThemeData() {
 
 absl::Status WasmSettings::LoadUserFont(const std::string& name,
                                         const std::string& data, float size) {
-  return LoadFontFromMemory(name, data, size);
+  auto status = LoadFontFromMemory(name, data, size);
+  if (status.ok()) {
+    SetActiveFontIndex(ImGui::GetIO().Fonts->Fonts.Size - 1);
+  }
+  return status;
 }
 
 // Recent Files Management

@@ -13,6 +13,7 @@
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/shortcut_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/platform_keys.h"
@@ -333,9 +334,9 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const float scaled_bar_width = ActivityBar::GetScaledBarWidth();
   const gui::ViewportLayoutState viewport_state =
       gui::ResolveActiveViewportLayoutState(work_size, font_size);
-  const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
-      ChromeLayoutInput{.viewport = viewport_state,
-                        .activity_bar_width = scaled_bar_width});
+  const ChromeLayoutMetrics chrome =
+      ChromeLayoutSolver::SolveWorkspaceChrome(ChromeLayoutInput{
+          .viewport = viewport_state, .activity_bar_width = scaled_bar_width});
   const float bar_width = chrome.show_activity_bar ? scaled_bar_width : 0.0f;
 
   const auto side_bounds =
@@ -347,15 +348,16 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
         ChromeLayoutSolver::DefaultMinCanvasWidth(viewport_state, font_size);
     const float docked_budget =
         work_size.x - bar_width - right_drawer->SizeFull.x - min_canvas;
-    max_panel_width = std::min(
-        max_panel_width,
-        std::max(std::min(side_bounds.min_width, max_panel_width),
-                 docked_budget));
+    max_panel_width =
+        std::min(max_panel_width,
+                 std::max(std::min(side_bounds.min_width, max_panel_width),
+                          docked_budget));
   }
-  const float min_panel_width = std::min(side_bounds.min_width, max_panel_width);
-  const float panel_width = std::clamp(
-      window_manager_.GetActiveSidePanelWidth(work_size.x),
-      min_panel_width, max_panel_width);
+  const float min_panel_width =
+      std::min(side_bounds.min_width, max_panel_width);
+  const float panel_width =
+      std::clamp(window_manager_.GetActiveSidePanelWidth(work_size.x),
+                 min_panel_width, max_panel_width);
 
   const float top_inset = gui::LayoutHelpers::GetTopInset();
   const auto safe_area = gui::LayoutHelpers::GetSafeAreaInsets();
@@ -363,13 +365,11 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
       get_bottom_reserved_height_
           ? std::max(0.0f, get_bottom_reserved_height_())
           : 0.0f;
-  const float panel_height =
-      std::max(0.0f, work_size.y - top_inset - safe_area.bottom -
-                         bottom_reserved);
+  const float panel_height = std::max(
+      0.0f, work_size.y - top_inset - safe_area.bottom - bottom_reserved);
 
   gui::FixedPanel panel(
-      "##SidePanel",
-      ImVec2(work_pos.x + bar_width, work_pos.y + top_inset),
+      "##SidePanel", ImVec2(work_pos.x + bar_width, work_pos.y + top_inset),
       ImVec2(panel_width, panel_height),
       {.bg = gui::ConvertColorToImVec4(theme.surface),
        .padding = gui::ScaledSize(10.0f, 10.0f),
@@ -388,14 +388,10 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const std::string category_icon =
       WorkspaceWindowManager::GetCategoryIcon(category);
   const std::string header_title =
-      category_icon.empty()
-          ? category
-          : absl::StrFormat("%s %s", category_icon, category);
+      category_icon.empty() ? category
+                            : absl::StrFormat("%s %s", category_icon, category);
   {
-    const float header_size = ImGui::GetStyle().FontSizeBase > 0.0f
-                                  ? ImGui::GetStyle().FontSizeBase * 1.15f
-                                  : 0.0f;
-    gui::FontScope header_scope(ImGui::GetFont(), header_size);
+    gui::TextRoleScope header_scope(gui::TextRole::kSubheading);
     const float title_avail = std::max(
         1.0f, header_row_avail - chrome_icon_size.x - gui::ScaledPx(6.0f));
     const ImVec2 text_min = ImGui::GetCursorScreenPos();
@@ -405,8 +401,8 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), text_min, text_max,
                               text_max.x, header_title.c_str(), nullptr,
                               &title_size);
-    ImGui::Dummy(
-        ImVec2(std::min(title_size.x, title_avail), ImGui::GetTextLineHeight()));
+    ImGui::Dummy(ImVec2(std::min(title_size.x, title_avail),
+                        ImGui::GetTextLineHeight()));
     if (title_size.x > title_avail && ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", header_title.c_str());
     }
@@ -476,8 +472,9 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const bool actions_popup_open = ImGui::IsPopupOpen("##WindowSidebarActions");
   if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, search_button_size,
                                  "Window actions", actions_popup_open,
-                                 actions_popup_open ? gui::GetPrimaryVec4()
-                                                    : gui::GetTextSecondaryVec4(),
+                                 actions_popup_open
+                                     ? gui::GetPrimaryVec4()
+                                     : gui::GetTextSecondaryVec4(),
                                  "window_sidebar", "open_sidebar_actions")) {
     ImGui::OpenPopup("##WindowSidebarActions");
   }
@@ -507,9 +504,9 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
         shortcut_manager_
             ? shortcut_manager_->GetDisplayString("Window Browser")
             : gui::FormatCtrlShiftShortcut(ImGuiKey_B);
-    if (ImGui::MenuItem(ICON_MD_APPS " Window Browser",
-                        browser_shortcut.empty() ? nullptr
-                                                 : browser_shortcut.c_str())) {
+    if (ImGui::MenuItem(
+            ICON_MD_APPS " Window Browser",
+            browser_shortcut.empty() ? nullptr : browser_shortcut.c_str())) {
       window_manager_.TriggerShowWindowBrowser();
     }
     if (ImGui::MenuItem(ICON_MD_CALL_MERGE " Dock all popped windows", nullptr,
@@ -792,9 +789,8 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
           ImGui::CalcTextSize(label.c_str()).x > selectable_width;
       const std::string formatted_shortcut =
           FormatShortcutHint(window.shortcut_hint);
-      if (window_row_hovered &&
-          (truncated || !formatted_shortcut.empty() || !window_enabled ||
-           popped_out)) {
+      if (window_row_hovered && (truncated || !formatted_shortcut.empty() ||
+                                 !window_enabled || popped_out)) {
         ImGui::BeginTooltip();
         if (!formatted_shortcut.empty()) {
           ImGui::Text("%s (%s)", window.display_name.c_str(),
@@ -819,8 +815,8 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
           absl::StrFormat("##WindowRowCtx_%s%s",
                           in_pinned_section ? "pin_" : "", window.card_id);
       if (ImGui::BeginPopupContextItem(ctx_id.c_str())) {
-        if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_STRONG " Focus Window", nullptr,
-                            false, visible)) {
+        if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_STRONG " Focus Window",
+                            nullptr, false, visible)) {
           const std::string window_name =
               window_manager_.GetWorkspaceWindowName(window);
           if (!window_name.empty()) {
@@ -857,9 +853,9 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
         }
 
         ImGui::Separator();
-        const std::string close_others_label = absl::StrFormat(
-            "%s Close Other Windows in %s", ICON_MD_FILTER_NONE,
-            category.c_str());
+        const std::string close_others_label =
+            absl::StrFormat("%s Close Other Windows in %s", ICON_MD_FILTER_NONE,
+                            category.c_str());
         if (ImGui::MenuItem(close_others_label.c_str(), nullptr, false,
                             bulk_actions_enabled && has_category_windows)) {
           // Hide every other window in this category; keep `window` visible.
@@ -1046,9 +1042,12 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
         empty_opts.title = "No windows available";
         if (category == "Dungeon" && dungeon_workbench_mode) {
           empty_opts.detail =
-              "Room selector and entrance windows are hidden in Workbench mode.";
+              "Room selector and entrance windows are hidden in Workbench "
+              "mode.";
           empty_opts.action_label = "Switch to Windows";
-          empty_opts.on_action = [&]() { switch_to_dungeon_window_mode(); };
+          empty_opts.on_action = [&]() {
+            switch_to_dungeon_window_mode();
+          };
         } else {
           empty_opts.detail =
               "No dockable windows are registered for this category.";
@@ -1062,23 +1061,20 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     DrawEditorContext(session_id, category, context_snapshot);
 
   auto draw_sidebar_background_context_menu = [&]() {
-    if (!ImGui::BeginPopupContextWindow(
-            "##WindowSidebarBgCtx",
-            ImGuiPopupFlags_MouseButtonRight |
-                ImGuiPopupFlags_NoOpenOverItems)) {
+    if (!ImGui::BeginPopupContextWindow("##WindowSidebarBgCtx",
+                                        ImGuiPopupFlags_MouseButtonRight |
+                                            ImGuiPopupFlags_NoOpenOverItems)) {
       return;
     }
-    const bool category_bulk_ok =
-        bulk_actions_enabled && has_category_windows;
+    const bool category_bulk_ok = bulk_actions_enabled && has_category_windows;
     const std::string show_all_label = absl::StrFormat(
         "%s Show All Windows in %s", ICON_MD_VISIBILITY, category.c_str());
     if (ImGui::MenuItem(show_all_label.c_str(), nullptr, false,
                         category_bulk_ok)) {
       window_manager_.ShowAllWindowsInCategory(session_id, category);
     }
-    const std::string hide_all_label =
-        absl::StrFormat("%s Hide All Windows in %s", ICON_MD_VISIBILITY_OFF,
-                        category.c_str());
+    const std::string hide_all_label = absl::StrFormat(
+        "%s Hide All Windows in %s", ICON_MD_VISIBILITY_OFF, category.c_str());
     if (ImGui::MenuItem(hide_all_label.c_str(), nullptr, false,
                         category_bulk_ok)) {
       window_manager_.HideAllWindowsInCategory(session_id, category);
@@ -1104,8 +1100,8 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const float panel_draw_height = ImGui::GetWindowHeight();
   float splitter_width_val = panel_width;
   const float min_splitter_w = min_panel_width;
-  const float max_splitter_w =
-      std::max(min_splitter_w, std::min(side_bounds.max_width, max_panel_width));
+  const float max_splitter_w = std::max(
+      min_splitter_w, std::min(side_bounds.max_width, max_panel_width));
   gui::VerticalPanelSplitterOptions splitter_opts;
   splitter_opts.width = handle_width;
   splitter_opts.invert_delta = false;

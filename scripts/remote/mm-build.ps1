@@ -268,8 +268,15 @@ if ($job.mode -eq 'unit' -or $job.mode -eq 'stable') {
     '--label-regex', $label, '--no-tests=error', '--output-on-failure', '--timeout', '300',
     '--parallel', "$jobs", '--output-junit', $junit)
 } elseif ($job.mode -eq 'filter') {
-  $exe = Get-ChildItem -Path (Join-Path $BuildDir 'bin') -Recurse -Filter 'yaze_test_unit.exe' |
-    Select-Object -First 1
+  # Run the binary this job just built. A recursive search returns bin\Debug
+  # before bin\RelWithDebInfo, so a stale Debug build left by an earlier job
+  # would otherwise shadow every later RelWithDebInfo run.
+  $exe = Get-Item -ErrorAction SilentlyContinue `
+    (Join-Path $BuildDir "bin\$($job.config)\yaze_test_unit.exe")
+  if (-not $exe) {
+    $exe = Get-ChildItem -Path (Join-Path $BuildDir 'bin') -Recurse -Filter 'yaze_test_unit.exe' |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  }
   if (-not $exe) { Fail 2 'yaze_test_unit.exe not found under the build dir' }
   # An empty --gtest_filter value matches nothing (gtest's default is "*", not
   # ""), so only pass it when --filter was actually given; a bare --gtest-args

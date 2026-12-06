@@ -752,6 +752,12 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
   const auto& record = inventory.streams[room_id];
   const uint64_t replacement_end =
       static_cast<uint64_t>(record.data_pc) + replacement_size;
+  for (const auto& [owner, range] : inventory.runtime_references) {
+    if (owner != room_id && record.data_pc < range.end &&
+        range.begin < replacement_end) {
+      return true;
+    }
+  }
   const uint32_t bank_end = ((record.data_pc / 0x8000u) + 1u) * 0x8000u;
   const bool stays_in_declared_data =
       replacement_end <= bank_end &&
@@ -1707,6 +1713,10 @@ void Room::RenderComposite(const RoomLayerManager& layer_mgr,
 }
 
 void Room::RenderRoomGraphics() {
+  RenderRoomGraphicsChecked().IgnoreError();
+}
+
+absl::Status Room::RenderRoomGraphicsChecked() {
   // PERFORMANCE OPTIMIZATION: Check if room properties have changed
   bool properties_changed = false;
 
@@ -1744,7 +1754,7 @@ void Room::RenderRoomGraphics() {
         bg2_bmp.width() > 0) {
       LOG_DEBUG("[RenderRoomGraphics]",
                 "Room %d: No changes detected, skipping render", room_id_);
-      return;
+      return absl::OkStatus();
     }
   }
 
@@ -1772,7 +1782,7 @@ void Room::RenderRoomGraphics() {
         buffer->ClearBuffer();
       }
       MarkCompositeDirty();
-      return;
+      return compiled_wall_profile_status_;
     }
     CopyRoomGraphicsToBuffer();
     dirty_state_.graphics = false;
@@ -1845,10 +1855,10 @@ void Room::RenderRoomGraphics() {
 
   // Get and apply palette BEFORE rendering objects (so objects use correct colors)
   if (!game_data_)
-    return;
+    return absl::FailedPreconditionError("Room has no game data");
   auto& dungeon_pal_group = game_data_->palette_groups.dungeon_main;
   if (dungeon_pal_group.empty())
-    return;
+    return absl::FailedPreconditionError("Room has no dungeon palette");
 
   const int palette_id = ResolveRenderPaletteId();
   const bool palette_overridden = (dungeon_palette_override_.has_value() &&
@@ -1974,7 +1984,7 @@ void Room::RenderRoomGraphics() {
   // Render objects ON TOP of background tiles (AFTER palette is set)
   // ObjectDrawer will write indexed pixel data that uses the palette we just
   // set
-  RenderObjectsToBackground();
+  const auto object_status = RenderObjectsToBackgroundChecked();
 
   auto release_texture = [](gfx::Bitmap* bitmap) {
     if (bitmap->texture()) {
@@ -2000,6 +2010,7 @@ void Room::RenderRoomGraphics() {
   // gfx::Arena::Get().ProcessTextureQueue(nullptr);  // OLD: Caused slowdown!
   LOG_DEBUG("[RenderRoomGraphics]",
             "Texture commands queued for batch processing");
+  return object_status;
 }
 
 void Room::LoadLayoutTilesToBuffer() {
@@ -2083,12 +2094,16 @@ void Room::LoadLayoutTilesToBuffer() {
 }
 
 void Room::RenderObjectsToBackground() {
+  RenderObjectsToBackgroundChecked().IgnoreError();
+}
+
+absl::Status Room::RenderObjectsToBackgroundChecked() {
   LOG_DEBUG("[RenderObjectsToBackground]",
             "Starting object rendering for room %d", room_id_);
 
   if (!rom_ || !rom_->is_loaded()) {
     LOG_DEBUG("[RenderObjectsToBackground]", "ROM not loaded, aborting");
-    return;
+    return absl::FailedPreconditionError("Room ROM not loaded");
   }
 
   // PERFORMANCE OPTIMIZATION: Only render objects if they have changed or if
@@ -2102,7 +2117,7 @@ void Room::RenderObjectsToBackground() {
   if (!dirty_state_.objects && !dirty_state_.graphics && bitmaps_exist) {
     LOG_DEBUG("[RenderObjectsToBackground]",
               "Room %d: Objects not dirty, skipping render", room_id_);
-    return;
+    return absl::OkStatus();
   }
 
   // Handle rendering based on mode (currently using emulator-based rendering)
@@ -2111,10 +2126,10 @@ void Room::RenderObjectsToBackground() {
             "Room %d: Emulator rendering objects", room_id_);
   // Get palette group for object rendering (same lookup as other render paths).
   if (!game_data_)
-    return;
+    return absl::FailedPreconditionError("Room has no game data");
   auto& dungeon_pal_group = game_data_->palette_groups.dungeon_main;
   if (dungeon_pal_group.empty())
-    return;
+    return absl::FailedPreconditionError("Room has no dungeon palette");
 
   auto room_palette = ResolveActiveDungeonPalette();
   // Dungeon palettes are 90-color palettes for 3BPP graphics (8-color strides)
@@ -2131,7 +2146,7 @@ void Room::RenderObjectsToBackground() {
              "Room %03X: Wall-kit profile invalid: %s", room_id_,
              std::string(wall_status.message()).c_str());
     dirty_state_.objects = true;
-    return;
+    return wall_status;
   }
 
   // Use ObjectDrawer for pattern-based object rendering
@@ -2360,6 +2375,7 @@ void Room::RenderObjectsToBackground() {
     LOG_DEBUG("[RenderObjectsToBackground]",
               "Room %d: Objects rendered successfully", room_id_);
   }
+  return status;
 }
 
 // LoadGraphicsSheetsIntoArena() removed - using per-room graphics instead
@@ -3217,19 +3233,25 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
   uint32_t encoded_door_pointer = PcToSnes(write_pos + door_list_offset);
   encoded_door_pointer |= source_door_pointer & 0x800000u;
 
-  // Undo can restore the original payload while leaving the stream dirty.
-  // Compare the complete bounded stream, not a prefix, and require the runtime
-  // door pointer to agree before treating this as an allocation-free no-op.
-  // Layout validation above still applies even when no bytes need writing.
-  if (source_door_pointer == encoded_door_pointer) {
-    const auto source = ReadDungeonObjectStream(*rom_, room_id_);
-    if (source.ok() &&
-        source->data_pc == static_cast<uint32_t>(stream_info.address) &&
-        source->encoded_stream.size() == encoded_bytes.size() + 2u &&
-        std::equal(encoded_bytes.begin(), encoded_bytes.end(),
-                   source->encoded_stream.begin() + 2)) {
-      return plan;
-    }
+  const auto source = ReadDungeonObjectStream(*rom_, room_id_);
+  if (!source.ok() && source_door_pointer != 0 && !layout) {
+    return source.status();
+  }
+  bool keep_detached_doors = false;
+  if (source_door_pointer != 0 && source.ok()) {
+    ASSIGN_OR_RETURN(keep_detached_doors,
+                     KeepDetachedDungeonDoors(
+                         *source, source_door_pointer,
+                         std::span(encoded_bytes).subspan(door_list_offset)));
+  }
+  if (keep_detached_doors)
+    encoded_door_pointer = source_door_pointer;
+  if (source_door_pointer == encoded_door_pointer && source.ok() &&
+      source->data_pc == static_cast<uint32_t>(stream_info.address) &&
+      source->encoded_stream.size() == encoded_bytes.size() + 2u &&
+      std::equal(encoded_bytes.begin(), encoded_bytes.end(),
+                 source->encoded_stream.begin() + 2)) {
+    return plan;
   }
   const auto relocate = [&]() -> absl::StatusOr<StreamSavePlan> {
     if (stream_info.address + 2 > static_cast<int>(rom_data.size())) {
@@ -3272,9 +3294,18 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
         static_cast<int>(encoded_bytes.size()), available_payload_size));
   }
 
+  const auto door_status = CheckDungeonObjectWriteDoors(
+      *rom_, room_id_, write_pos, encoded_bytes, keep_detached_doors);
+  if (!door_status.ok()) {
+    if (layout)
+      return relocate();
+    return door_status;
+  }
   plan.direct_writes.emplace_back(write_pos, encoded_bytes);
-  plan.direct_long_write = std::make_pair(
-      static_cast<uint32_t>(door_pointer_slot), encoded_door_pointer);
+  if (!keep_detached_doors) {
+    plan.direct_long_write = std::make_pair(
+        static_cast<uint32_t>(door_pointer_slot), encoded_door_pointer);
+  }
   return plan;
 }
 
@@ -3378,7 +3409,12 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectStreamHeaderSave(
     return plan;
   }
 
-  if (requires_copy_on_write) {
+  // Header edits never own door data, including their own independent list.
+  const auto door_status = CheckDungeonObjectWriteDoors(
+      *rom_, room_id_, stream_info.address, header, true);
+  if (!door_status.ok() && !layout)
+    return door_status;
+  if (requires_copy_on_write || !door_status.ok()) {
     if (layout == nullptr) {
       return absl::FailedPreconditionError(absl::StrFormat(
           "Room %d object stream at PC 0x%06X is shared; a copy-on-write "
@@ -3773,16 +3809,20 @@ void Room::LoadSprites(bool resolve_names) {
   }
 
   // First byte is the SortSprites mode (0 or 1), not sprite data.
+  const int bank_end =
+      std::min<int>(rom_data.size(), (sprite_address | 0x7FFF) + 1);
   sprite_address += 1;
 
-  while (sprite_address + 2 < static_cast<int>(rom_data.size())) {
+  while (sprite_address < bank_end) {
     uint8_t b1 = rom_data[sprite_address];
+    if (b1 == 0xFF) {
+      sprites_loaded_ = true;
+      return;
+    }
+    if (bank_end - sprite_address < 3)
+      break;
     uint8_t b2 = rom_data[sprite_address + 1];
     uint8_t b3 = rom_data[sprite_address + 2];
-
-    if (b1 == 0xFF) {
-      break;
-    }
 
     // A marker modifies its carrier. A leading marker has no carrier and
     // remains an ordinary stream entry so it can round-trip without data loss.
@@ -3798,7 +3838,7 @@ void Room::LoadSprites(bool resolve_names) {
     sprite_address += 3;
   }
 
-  sprites_loaded_ = true;
+  sprites_.clear();
 }
 
 void Room::LoadChests() {

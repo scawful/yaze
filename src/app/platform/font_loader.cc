@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -16,6 +18,12 @@
 #include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "imgui/imgui.h"
+#ifdef IMGUI_ENABLE_FREETYPE
+#include "imgui/misc/freetype/imgui_freetype.h"
+#endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "util/file_util.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
@@ -33,7 +41,11 @@ static const char* IBM_PLEX_JP = "IBMPlexSansJP-Bold.ttf";
 
 static const float FONT_SIZE_DEFAULT = 16.0F;
 static const float FONT_SIZE_DROID_SANS = 18.0F;
-static const float ICON_FONT_SIZE = 18.0F;
+// Yaze's Material Icons use the BMP private-use area. ImGui's dynamic
+// loader tries sources in order and only honors GlyphRanges for legacy baking.
+constexpr ImWchar kIconRange[] = {ICON_MIN_MD, 0xf8ff, 0};
+constexpr ImWchar kOutsideIconRange[] = {1, ICON_MIN_MD - 1, 0xf900,
+                                         IM_UNICODE_CODEPOINT_MAX, 0};
 
 namespace {
 
@@ -62,139 +74,123 @@ std::string ResolveRepoFontPath(const std::string& font_path) {
 
 std::string SetFontPath(const std::string& font_path) {
 #ifdef __APPLE__
-#if TARGET_OS_IOS == 1
-  const std::string bundle_root = util::GetBundleResourcePath();
-  std::string bundle_path =
-      absl::StrCat(bundle_root, "assets/font/", font_path);
-  if (std::filesystem::exists(bundle_path)) {
-    return bundle_path;
-  }
-  bundle_path = absl::StrCat(bundle_root, font_path);
-  if (std::filesystem::exists(bundle_path)) {
-    return bundle_path;
-  }
-  return ResolveRepoFontPath(font_path);
+  const std::filesystem::path bundle = util::GetBundleResourcePath();
+#if TARGET_OS_IOS
+  const auto resources = bundle;
 #else
-  std::string bundle_path = absl::StrCat(util::GetBundleResourcePath(),
-                                         "Contents/Resources/font/", font_path);
-  if (std::filesystem::exists(bundle_path)) {
-    return bundle_path;
-  }
-  return ResolveRepoFontPath(font_path);
+  const auto resources = bundle / "Contents" / "Resources";
 #endif
-#else
-  return ResolveRepoFontPath(font_path);
+  for (const auto& dir :
+       {resources / "assets" / "font", resources / "font", resources}) {
+    const auto candidate = dir / font_path;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      return candidate.string();
+    }
+  }
 #endif
+  return ResolveRepoFontPath(font_path);
 }
 
-absl::Status LoadFont(const FontConfig& font_config) {
-  ImGuiIO& imgui_io = ImGui::GetIO();
-  std::string actual_font_path = SetFontPath(font_config.font_path);
-  // Check if the file exists with std library first, since ImGui IO will assert
-  // if the file does not exist
-  if (!std::filesystem::exists(actual_font_path)) {
-    return absl::InternalError(
-        absl::StrFormat("Font file %s does not exist", actual_font_path));
-  }
-
-  if (!imgui_io.Fonts->AddFontFromFileTTF(actual_font_path.data(),
-                                          font_config.font_size)) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to load font from %s", actual_font_path));
-  }
-  return absl::OkStatus();
+ImFontConfig TextConfig() {
+  ImFontConfig config;
+  config.GlyphExcludeRanges = kIconRange;
+  config.Flags |= ImFontFlags_NoLoadError;
+#ifdef IMGUI_ENABLE_FREETYPE
+  config.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
+#endif
+  return config;
 }
 
-absl::Status AddIconFont(const FontConfig& /*config*/) {
-  static const ImWchar icons_ranges[] = {ICON_MIN_MD, 0xf900, 0};
-  ImFontConfig icons_config{};
-  icons_config.MergeMode = true;
-  icons_config.GlyphOffset.y = 5.0F;
-  icons_config.GlyphMinAdvanceX = 13.0F;
-  icons_config.PixelSnapH = true;
-  std::string icon_font_path = SetFontPath(FONT_ICON_FILE_NAME_MD);
-  ImGuiIO& imgui_io = ImGui::GetIO();
-  if (!imgui_io.Fonts->AddFontFromFileTTF(icon_font_path.c_str(),
-                                          ICON_FONT_SIZE, &icons_config,
-                                          icons_ranges)) {
-    return absl::InternalError("Failed to add icon fonts");
-  }
-  return absl::OkStatus();
-}
-
-// NotoSansJP.ttf is ~9.5 MB and is merged into every base font; loading it
-// from file per merge kept one copy per font. All merges share this buffer.
-// ImGui 1.92 reads font source data for the life of the atlas, so the buffer
-// is never freed. An empty buffer means the file was missing or unreadable.
-std::vector<char>* JapaneseFontData() {
-  static std::vector<char>* data = [] {
-    auto* buffer = new std::vector<char>();
-    std::ifstream file(SetFontPath(NOTO_SANS_JP),
-                       std::ios::binary | std::ios::ate);
-    if (!file) {
-      return buffer;
+// Merged sources must outlive every atlas that uses them. Share each file's
+// bytes across faces and retry the read if the package was incomplete.
+absl::Status MergeSharedFont(ImFont* font, float size, const char* file_name,
+                             std::vector<char>& bytes, ImFontConfig config) {
+  if (bytes.empty()) {
+    const std::string path = SetFontPath(file_name);
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const std::streamsize length = file.tellg();
+    if (length <= 100 || length > std::numeric_limits<int>::max()) {
+      return absl::InternalError(absl::StrCat("Cannot read font: ", path));
     }
-    const std::streamsize size = file.tellg();
-    if (size <= 0) {
-      return buffer;
-    }
-    buffer->resize(static_cast<size_t>(size));
+    bytes.resize(static_cast<size_t>(length));
     file.seekg(0);
-    if (!file.read(buffer->data(), size)) {
-      buffer->clear();
+    if (!file.read(bytes.data(), length)) {
+      bytes.clear();
+      return absl::InternalError(absl::StrCat("Incomplete font: ", path));
     }
-    return buffer;
-  }();
-  return data;
-}
-
-absl::Status AddJapaneseFont(const FontConfig& /*config*/) {
-  std::vector<char>* font_data = JapaneseFontData();
-  if (font_data->empty()) {
-    return absl::InternalError("Failed to add Japanese fonts");
   }
-  ImFontConfig japanese_font_config{};
-  japanese_font_config.FontDataOwnedByAtlas = false;
-  japanese_font_config.MergeMode = true;
-  japanese_font_config.GlyphOffset.y = 5.0F;
-  japanese_font_config.GlyphMinAdvanceX = 13.0F;
-  japanese_font_config.PixelSnapH = true;
-  std::strncpy(japanese_font_config.Name, NOTO_SANS_JP,
-               sizeof(japanese_font_config.Name) - 1);
-  ImGuiIO& imgui_io = ImGui::GetIO();
-  if (!imgui_io.Fonts->AddFontFromMemoryTTF(
-          font_data->data(), static_cast<int>(font_data->size()),
-          ICON_FONT_SIZE, &japanese_font_config, nullptr)) {
-    return absl::InternalError("Failed to add Japanese fonts");
+
+  config.MergeMode = true;
+  config.DstFont = font;
+  config.FontDataOwnedByAtlas = false;
+  std::strncpy(config.Name, file_name, sizeof(config.Name) - 1);
+  if (!font->OwnerAtlas->AddFontFromMemoryTTF(
+          bytes.data(), static_cast<int>(bytes.size()), size, &config)) {
+    return absl::InternalError(absl::StrCat("Failed to merge ", file_name));
   }
   return absl::OkStatus();
+}
+
+absl::Status AddFallbacks(ImFont* font, float size) {
+  static std::vector<char> icon_data;
+  static std::vector<char> japanese_data;
+  ImFontConfig icons;
+  icons.GlyphRanges = kIconRange;
+  icons.GlyphExcludeRanges = kOutsideIconRange;
+  // The Material em square ends at the baseline. Measure the base ascent at
+  // a larger size so pixel rounding at 16px doesn't compound at heading sizes.
+  constexpr float kMetricsSize = 128.0f;
+  const ImFontBaked* metrics = font->GetFontBaked(kMetricsSize);
+  if (!metrics) {
+    return absl::InternalError("Cannot read base font metrics");
+  }
+  icons.GlyphOffset.y = size * (1.0f - metrics->Ascent / kMetricsSize);
+  icons.PixelSnapH = true;
+  RETURN_IF_ERROR(
+      MergeSharedFont(font, size, FONT_ICON_FILE_NAME_MD, icon_data, icons));
+  return MergeSharedFont(font, size, NOTO_SANS_JP, japanese_data, TextConfig());
+}
+
+// Return only complete faces to callers. A failed merge must not leave a
+// selectable, partially configured font behind.
+absl::Status FinishFont(ImFont* font, float size) {
+  auto status = AddFallbacks(font, size);
+  if (!status.ok()) {
+    font->OwnerAtlas->RemoveFont(font);
+  }
+  return status;
 }
 
 }  // namespace
 
 absl::Status LoadPackageFonts() {
   if (font_registry.fonts.empty()) {
-    // Initialize the font names and sizes with proper ImFontConfig
-    // initialization
-    // Index 0 is the default UI font. Indices 1-4 keep their pre-Inter
-    // positions so a saved font_family_index still picks the same face;
-    // Karla (the old default) and the code font are appended.
+    // The picker persists these indices. Append new faces after the old ones.
     font_registry.fonts = {
-        FontConfig{INTER_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
+        FontConfig{INTER_REGULAR, 18.0F, {}, {}},
         FontConfig{ROBOTO_MEDIUM, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{COUSINE_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{IBM_PLEX_JP, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{DROID_SANS, FONT_SIZE_DROID_SANS, {}, {}},
         FontConfig{KARLA_REGULAR, FONT_SIZE_DEFAULT, {}, {}},
         FontConfig{JETBRAINS_MONO, FONT_SIZE_DEFAULT, {}, {}},
+        FontConfig{
+            "AtkinsonHyperlegible-Regular.ttf", FONT_SIZE_DEFAULT, {}, {}},
     };
   }
 
-  // Load fonts with associated icon and Japanese merges
+  const int original_count = ImGui::GetIO().Fonts->Fonts.Size;
   for (const auto& font_config : font_registry.fonts) {
-    RETURN_IF_ERROR(LoadFont(font_config));
-    RETURN_IF_ERROR(AddIconFont(font_config));
-    RETURN_IF_ERROR(AddJapaneseFont(font_config));
+    const auto status = ReloadPackageFont(font_config);
+    if (!status.ok()) {
+      // Keep the original atlas and saved bundled indices valid on retry.
+      auto* atlas = ImGui::GetIO().Fonts;
+      while (atlas->Fonts.Size > original_count) {
+        atlas->RemoveFont(atlas->Fonts.back());
+      }
+      return status;
+    }
   }
   return absl::OkStatus();
 }
@@ -213,49 +209,41 @@ void SetActiveFontIndex(int index) {
 absl::Status ReloadPackageFont(const FontConfig& config) {
   ImGuiIO& imgui_io = ImGui::GetIO();
   std::string actual_font_path = SetFontPath(config.font_path);
-  if (!imgui_io.Fonts->AddFontFromFileTTF(actual_font_path.data(),
-                                          config.font_size)) {
+  auto source = TextConfig();
+  ImFont* font = imgui_io.Fonts->AddFontFromFileTTF(actual_font_path.c_str(),
+                                                    config.font_size, &source);
+  if (!font) {
     return absl::InternalError(
-        absl::StrFormat("Failed to load font from %s", actual_font_path));
+        absl::StrCat("Failed to load ", actual_font_path));
   }
-  RETURN_IF_ERROR(AddIconFont(config));
-  RETURN_IF_ERROR(AddJapaneseFont(config));
-  return absl::OkStatus();
+  return FinishFont(font, config.font_size);
 }
 
 absl::Status LoadFontFromMemory(const std::string& name,
                                 const std::string& data, float size_pixels) {
-  ImGuiIO& imgui_io = ImGui::GetIO();
-
-  // ImGui takes ownership of the data and will free it
+  if (data.size() <= 100 || data.size() > std::numeric_limits<int>::max() ||
+      !std::isfinite(size_pixels) || size_pixels < 1.0f) {
+    return absl::InvalidArgumentError("Invalid font data length or size");
+  }
+  auto config = TextConfig();
+  std::strncpy(config.Name, name.c_str(), sizeof(config.Name) - 1);
   void* font_data = ImGui::MemAlloc(data.size());
   if (!font_data) {
-    return absl::InternalError("Failed to allocate memory for font data");
+    return absl::ResourceExhaustedError("Failed to allocate font data");
   }
   std::memcpy(font_data, data.data(), data.size());
 
-  ImFontConfig config;
-  std::strncpy(config.Name, name.c_str(), sizeof(config.Name) - 1);
-  config.Name[sizeof(config.Name) - 1] = 0;
-
-  if (!imgui_io.Fonts->AddFontFromMemoryTTF(
-          font_data, static_cast<int>(data.size()), size_pixels, &config)) {
-    ImGui::MemFree(font_data);
-    return absl::InternalError("Failed to load font from memory");
+  // AddFontFromMemoryTTF owns the copy even if the parser rejects it.
+  auto& io = ImGui::GetIO();
+  const bool assert_on_error = io.ConfigErrorRecoveryEnableAssert;
+  io.ConfigErrorRecoveryEnableAssert = false;
+  ImFont* font = io.Fonts->AddFontFromMemoryTTF(
+      font_data, static_cast<int>(data.size()), size_pixels, &config);
+  io.ConfigErrorRecoveryEnableAssert = assert_on_error;
+  if (!font) {
+    return absl::InvalidArgumentError(absl::StrCat("Failed to load ", name));
   }
-
-  // We also need to add icons and Japanese characters to this new font
-  // Note: This is a simplified version of AddIconFont/AddJapaneseFont that
-  // works with the current font being added (since we can't easily merge into
-  // a font that's just been added without rebuilding atlas immediately)
-  // For now, we'll just load the base font. Merging requires more complex logic.
-
-  // Important: We must rebuild the font atlas!
-  // This is usually done by the backend, but since we changed fonts at runtime...
-  // Ideally, this should be done before NewFrame().
-  // If called during a frame, changes won't appear until texture is rebuilt.
-
-  return absl::OkStatus();
+  return FinishFont(font, size_pixels);
 }
 
 std::vector<InstalledFont> DiscoverInstalledFonts() {
@@ -343,7 +331,7 @@ absl::StatusOr<int> LoadInstalledFont(const std::string& path) {
         absl::StrFormat("Font file %s does not exist", path));
   }
 
-  ImFontConfig config{};
+  auto config = TextConfig();
   const std::string name = std::filesystem::path(path).stem().string();
   std::strncpy(config.Name, name.c_str(), sizeof(config.Name) - 1);
   config.Name[sizeof(config.Name) - 1] = 0;
@@ -360,9 +348,7 @@ absl::StatusOr<int> LoadInstalledFont(const std::string& path) {
         absl::StrFormat("%s is not a font yaze can read", name));
   }
   const int index = io.Fonts->Fonts.Size - 1;
-  const FontConfig merge_config{path.c_str(), FONT_SIZE_DEFAULT, {}, {}};
-  RETURN_IF_ERROR(AddIconFont(merge_config));
-  RETURN_IF_ERROR(AddJapaneseFont(merge_config));
+  RETURN_IF_ERROR(FinishFont(font, FONT_SIZE_DEFAULT));
   loaded[path] = index;
   return index;
 }

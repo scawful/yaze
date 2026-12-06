@@ -77,7 +77,8 @@ absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
 absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id);
 
 // Read blocking IDs and consumers from a Tile16 pin ledger.
-absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path);
+absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path,
+                                           bool include_warnings = false);
 
 // Read and merge blocking IDs from repeatable and/or comma-separated `--pins`
 // arguments.
@@ -94,13 +95,19 @@ absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
     const project::YazeProject& project, const Rom& rom);
 
 // Aggregate protected Tile16 IDs from event overlay streams, loaded project
-// context, optional `--project` path, optional `--asm-root` directory, and
-// explicit `--pins` ledgers.
+// context, optional `--project` path, ROM-adjacent `project.yaze` / ancestor
+// `Data/` ledgers, optional `--asm-root` directory, and explicit `--pins`.
 absl::StatusOr<Tile16Users> ResolveTile16Protection(
     const Rom& rom, const project::YazeProject* project_context,
     const std::optional<std::string>& project_arg,
     const std::optional<std::string>& asm_root,
     const std::vector<std::string>& raw_pin_args);
+
+// Allocation also excludes warning-class consumers. Manual writes continue
+// to use the blocking-only ledger.
+absl::StatusOr<Tile16Users> LoadTile16AllocationRefs(
+    const std::filesystem::path& root, int* files_scanned = nullptr,
+    int* constant_count = nullptr);
 
 struct Tile16PinChange {
   uint16_t id = 0;

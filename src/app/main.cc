@@ -436,9 +436,9 @@ yaze::AppConfig BuildAppConfig(yaze::util::LogLevel log_level,
   config.startup_editor = FLAGS_editor->Get();
   config.jump_to_room = FLAGS_room->Get();
   config.jump_to_rooms = ParseRoomIdList(FLAGS_rooms->Get());
-  config.follow_agent_rom_updates =
-      FLAGS_follow_agent_rom_updates->Get() ||
-      !FLAGS_proposal->Get().empty() || !config.jump_to_rooms.empty();
+  config.follow_agent_rom_updates = FLAGS_follow_agent_rom_updates->Get() ||
+                                    !FLAGS_proposal->Get().empty() ||
+                                    !config.jump_to_rooms.empty();
   config.graphics_entrance = FLAGS_graphics_entrance->Get();
   config.jump_to_map = FLAGS_map->Get();
   config.api_port = FLAGS_api_port->Get();

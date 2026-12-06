@@ -77,8 +77,7 @@ class ActivityBar {
       const std::vector<std::string>& visible_categories,
       const std::vector<std::string>& current_order,
       const std::unordered_set<std::string>& pinned,
-      const std::string& source_category,
-      const std::string& target_category,
+      const std::string& source_category, const std::string& target_category,
       bool insert_after);
 
   static bool IsCategoryRomRequired(const std::string& category);

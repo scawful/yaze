@@ -134,6 +134,19 @@ TEST_F(CompiledBuildReceiptTest, AcceptsCurrentBuildAndBindsOutputBytes) {
   EXPECT_NE(base.message().find("receipt's output"), std::string_view::npos);
 }
 
+TEST_F(CompiledBuildReceiptTest, DetachedCatalogRequiresExactBaseAndManifest) {
+  WriteFile(receipt_, receipt_json_.dump());
+  auto verify = [&](const auto& bytes, const auto& manifest) {
+    return VerifyCatalogBuildReceipt(receipt_, bytes.data(), bytes.size(),
+                                     manifest);
+  };
+  ASSERT_TRUE(verify(base_bytes_, manifest_).ok());
+  EXPECT_FALSE(verify(output_bytes_, manifest_).ok());
+  EXPECT_FALSE(verify(base_bytes_, dir_ / "stale.json").ok());
+  WriteFile(output_, base_bytes_);
+  EXPECT_FALSE(verify(base_bytes_, manifest_).ok());
+}
+
 TEST_F(CompiledBuildReceiptTest, ManifestIsOptionalProvenance) {
   receipt_json_["artifacts"].erase("manifest");
   const auto build = Verify();

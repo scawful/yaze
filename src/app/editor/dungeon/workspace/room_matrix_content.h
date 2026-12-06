@@ -18,6 +18,7 @@
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/workspace/room_matrix_census.h"
+#include "app/editor/dungeon/workspace/room_matrix_playtest.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
@@ -135,6 +136,7 @@ class RoomMatrixContent : public WindowContent {
     census_.SetManifestProvider(std::move(provider));
   }
   RoomMatrixCensusOverlay& census_overlay() { return census_; }
+  RoomMatrixPlaytestOverlay& playtest_overlay() { return playtest_; }
   // The window manager can retain this panel after its editor is destroyed.
   void DetachRuntimeContext() {
     census_.SetEnabled(false);
@@ -211,6 +213,7 @@ class RoomMatrixContent : public WindowContent {
     const int kRoomsPerCol = (end - first + kRoomsPerRow - 1) / kRoomsPerRow;
     constexpr float kCellSpacing = 1.0f;
     census_.Update(census_rom);
+    playtest_.Update();
     DrawMatrixHeader(census_rom);
     const bool census_on = census_.enabled() && census_.census() != nullptr;
 
@@ -282,6 +285,9 @@ class RoomMatrixContent : public WindowContent {
           // Keep the palette hue stable whether a room is loaded or unopened.
           ImU32 bg_color = census_on ? census_.FillColor(room_id)
                                      : GetRoomColor(room_id, theme);
+          if (playtest_.enabled()) {
+            bg_color = playtest_.Tint(room_id, bg_color);
+          }
           if (!matches_filter) {
             bg_color = BlendRoomColor(
                 bg_color,
@@ -433,6 +439,11 @@ class RoomMatrixContent : public WindowContent {
             if (census_on) {
               ImGui::Separator();
               census_.DrawTooltip(room_id);
+              ImGui::Separator();
+            }
+            if (playtest_.report() != nullptr) {
+              ImGui::Separator();
+              playtest_.DrawTooltip(room_id);
               ImGui::Separator();
             }
 
@@ -776,6 +787,8 @@ class RoomMatrixContent : public WindowContent {
       ImGui::TextUnformatted("Accent outline: current room");
       ImGui::Separator();
       census_.DrawControls(rom);
+      ImGui::Separator();
+      playtest_.DrawControls();
       ImGui::EndPopup();
     }
   }
@@ -950,6 +963,7 @@ class RoomMatrixContent : public WindowContent {
   std::function<void(int, RoomSelectionIntent)> on_room_intent_;
   RoomCompositeOutput tooltip_composite_output_;
   RoomMatrixCensusOverlay census_;
+  RoomMatrixPlaytestOverlay playtest_;
   bool navigation_shortcut_focus_ = false;
   int navigation_shortcut_last_draw_frame_ = -1;
   char search_filter_[64] = "";

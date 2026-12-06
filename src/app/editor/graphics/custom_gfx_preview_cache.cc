@@ -221,10 +221,8 @@ AspectFittedRect ComputeAspectFittedRect(ImVec2 frame_min, ImVec2 frame_max,
                           : std::min(frame_w / src_w, frame_h / src_h);
   const float draw_w = std::max(1.0f, src_w * scale);
   const float draw_h = std::max(1.0f, src_h * scale);
-  const float offset_x =
-      std::floor(std::max(0.0f, (frame_w - draw_w) * 0.5f));
-  const float offset_y =
-      std::floor(std::max(0.0f, (frame_h - draw_h) * 0.5f));
+  const float offset_x = std::floor(std::max(0.0f, (frame_w - draw_w) * 0.5f));
+  const float offset_y = std::floor(std::max(0.0f, (frame_h - draw_h) * 0.5f));
   const ImVec2 img_min(frame_min.x + offset_x, frame_min.y + offset_y);
   const ImVec2 img_max(img_min.x + draw_w, img_min.y + draw_h);
   return {img_min, img_max, scale};

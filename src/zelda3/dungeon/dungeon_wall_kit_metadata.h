@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze {
 class Rom;
@@ -94,7 +95,7 @@ struct DungeonWallKitMetadata {
   static constexpr uint8_t kMaxWindowWorldCount = 4;
   static constexpr uint8_t kNoOverride = 0xFF;
   static constexpr uint8_t kMaxPaletteOffset = 0x26;
-  static constexpr uint16_t kMaxRoomCount = 0x150;
+  static constexpr uint16_t kMaxRoomCount = kMaxExpandedDungeonRooms;
   static constexpr uint8_t kMaxClassCount = 128;
   static constexpr uint8_t kMaxProfileCount = 128;
   static constexpr uint16_t kMaxWordSpanBytes = 30;  // 16-word WRAM window

@@ -260,6 +260,28 @@ void DungeonEditorV2::ConfigureMinecartProjectCallbacks() {
         }
         return ApplyMinecartCollisionBatch(preview, options);
       });
+  minecart_track_editor_panel_->SetRailStrokeCallback(
+      [this, editor_manager, session_id](
+          int room, const zelda3::RailStrokePlan& plan) -> absl::Status {
+        if (editor_manager != nullptr &&
+            !editor_manager->IsCurrentProjectContextOwnedBySession(
+                session_id)) {
+          return absl::FailedPreconditionError(
+              "Activate this dungeon project before drawing rails");
+        }
+        return ApplyMinecartRailStroke(room, plan);
+      });
+  minecart_track_editor_panel_->SetSwitchChannelCallback(
+      [this, editor_manager, session_id](int room, size_t sprite_index,
+                                         int new_channel) -> absl::Status {
+        if (editor_manager != nullptr &&
+            !editor_manager->IsCurrentProjectContextOwnedBySession(
+                session_id)) {
+          return absl::FailedPreconditionError(
+              "Activate this dungeon project before linking switch channels");
+        }
+        return ApplyMinecartSwitchChannel(room, sprite_index, new_channel);
+      });
   if (editor_manager == nullptr) {
     minecart_track_editor_panel_->SetProjectChangedCallback({});
     minecart_track_editor_panel_->SetProjectDraftChangedCallback({});
@@ -664,6 +686,17 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
 
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
+    // A split-room-only cartridge can still use the matrix when its entrance
+    // tables are unavailable. Never carry preview data across a ROM reload.
+    entrances_ = {};
+    spawn_points_ = {};
+    const auto status = room_loader_.LoadRoomEntrances(entrances_);
+    if (!status.ok()) {
+      LOG_WARN("DungeonEditorV2", "Entrance previews unavailable: %s",
+               status.message().data());
+    }
+    RETURN_IF_ERROR(room_loader_.LoadDungeonSpawnPoints(spawn_points_));
+    InvalidateDungeonRenderContextCensus();
     // The expanded matrix reads each row from the current ROM. Clear history
     // captured against the pre-reload image, even when the Rom address is stable.
     undo_manager_.Clear();
@@ -1334,9 +1367,13 @@ absl::Status DungeonEditorV2::Load() {
   if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
     RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
     // Compiled output routes its loaders through JSL dispatchers that the
-    // entrance and room-canvas models cannot address: Initialize() registered
-    // both matrix surfaces for it. A staged authoring ROM loads normally.
+    // room-canvas model cannot address: Initialize() registered both matrix
+    // surfaces for it. Load its ROM inspection state and the read-only
+    // entrance contexts used by proposal previews. A staged authoring ROM
+    // loads normally.
     if (zelda3::IsCompiledSplitTableRom(rom_->vector())) {
+      RETURN_IF_ERROR(RefreshRomBackedState());
+      pending_graphics_preview_entrance_.reset();
       is_loaded_ = true;
       return absl::OkStatus();
     }
@@ -1851,7 +1888,7 @@ void DungeonEditorV2::HandleDungeonPaletteChanged(
     if (current_palette_id_ <
         static_cast<uint64_t>(dungeon_main_pal_group.size())) {
       current_palette_group_id_ = current_palette_id_;
-      current_palette_ = dungeon_main_pal_group[current_palette_id_];
+      current_palette_ = rooms_[current_room_id_].ResolveActiveDungeonPalette();
       current_palette_group_ =
           zelda3::BuildDungeonRenderPaletteGroupFromGameData(current_palette_,
                                                              game_data());
@@ -1878,7 +1915,7 @@ void DungeonEditorV2::HandleDungeonPaletteChanged(
         }
         const auto room_palette_group =
             zelda3::BuildDungeonRenderPaletteGroupFromGameData(
-                dungeon_main_pal_group.palette_ref(palette_id), game_data());
+                rooms_[room_id].ResolveActiveDungeonPalette(), game_data());
         if (viewer && viewer->object_interaction().IsObjectLoaded()) {
           render_once(room_id);
         }
@@ -1914,9 +1951,8 @@ void DungeonEditorV2::HandleDungeonPaletteChanged(
     return;
   }
   object_tile_editor_panel_->SetCurrentPaletteGroupForRoom(
-      tile_room_id,
-      zelda3::BuildDungeonRenderPaletteGroupFromGameData(
-          dungeon_palettes.palette_ref(tile_palette_id), game_data()));
+      tile_room_id, zelda3::BuildDungeonRenderPaletteGroupFromGameData(
+                        tile_room->ResolveActiveDungeonPalette(), game_data()));
 }
 
 void DungeonEditorV2::InvalidateDungeonPaletteUsers(
@@ -3177,36 +3213,35 @@ void DungeonEditorV2::ApplyCurrentRoomPalette(int room_id) {
     return;
   }
   ApplyEntranceRenderContext(room_id);
-  current_palette_id_ = room.ResolveDungeonPaletteId();
+  project_wall_kits_.ApplyToRoom(room);
+  current_palette_id_ = room.ResolveRenderPaletteId();
   current_palette_group_id_ = current_palette_id_;
   palette_editor_.SetCurrentPaletteId(current_palette_id_);
+  if (!game_data()) {
+    return;
+  }
+  auto active_palette = room.ResolveActiveDungeonPalette();
+  if (active_palette.empty()) {
+    return;
+  }
+  current_palette_ = std::move(active_palette);
+  current_palette_group_ = zelda3::BuildDungeonRenderPaletteGroupFromGameData(
+      current_palette_, game_data());
 
   if (auto* viewer = GetViewerForRoom(room_id)) {
     ConfigureViewerRenderContext(viewer, room_id);
     viewer->SetCurrentPaletteId(current_palette_id_);
-
-    if (game_data()) {
-      auto dungeon_main_pal_group = game_data()->palette_groups.dungeon_main;
-      if (current_palette_id_ <
-          static_cast<int>(dungeon_main_pal_group.size())) {
-        current_palette_ = dungeon_main_pal_group[current_palette_id_];
-        current_palette_group_ =
-            zelda3::BuildDungeonRenderPaletteGroupFromGameData(current_palette_,
-                                                               game_data());
-        viewer->SetCurrentPaletteGroup(current_palette_group_);
-        if (object_selector_panel_) {
-          object_selector_panel_->SetCurrentPaletteGroup(
-              current_palette_group_);
-        }
-        if (room_graphics_panel_) {
-          room_graphics_panel_->SetCurrentPaletteGroup(current_palette_group_);
-        }
-        if (object_tile_editor_panel_) {
-          object_tile_editor_panel_->SetCurrentPaletteGroupForRoom(
-              room_id, current_palette_group_);
-        }
-      }
-    }
+    viewer->SetCurrentPaletteGroup(current_palette_group_);
+  }
+  if (object_selector_panel_) {
+    object_selector_panel_->SetCurrentPaletteGroup(current_palette_group_);
+  }
+  if (room_graphics_panel_) {
+    room_graphics_panel_->SetCurrentPaletteGroup(current_palette_group_);
+  }
+  if (object_tile_editor_panel_) {
+    object_tile_editor_panel_->SetCurrentPaletteGroupForRoom(
+        room_id, current_palette_group_);
   }
 }
 
@@ -3448,7 +3483,8 @@ void DungeonEditorV2::SelectWorkspaceRoom(int room_id) {
 void DungeonEditorV2::OpenRegularEntrance(int entrance_id) {
   int active_count = zelda3::kNumRegularDungeonEntrances;
   if (rom() && rom()->is_loaded()) {
-    if (auto layout = zelda3::ResolveEntranceLayout(rom()->vector());
+    if (auto layout = zelda3::ResolveEntranceLayout(
+            rom()->vector(), zelda3::EntranceLayoutAccess::kInspect);
         layout.ok()) {
       active_count = zelda3::ActiveRegularEntranceCount(*layout);
     }
@@ -3786,16 +3822,14 @@ absl::Status DungeonEditorV2::OpenObjectTileEditorForObject(
   }
   ApplyExpandedEntityCatalogToRoom(room_id);
   ApplyEntranceRenderContext(room_id);
+  project_wall_kits_.ApplyToRoom(room);
   room.PrepareForRender();
 
-  const int palette_id = room.ResolveDungeonPaletteId();
-  const auto& dungeon_palettes = game_data_->palette_groups.dungeon_main;
-  if (palette_id < 0 ||
-      palette_id >= static_cast<int>(dungeon_palettes.size())) {
+  const auto room_palette = room.ResolveActiveDungeonPalette();
+  if (room_palette.empty()) {
     return absl::OutOfRangeError(
         "Room resolves to an unavailable dungeon palette");
   }
-  auto room_palette = dungeon_palettes[palette_id];
   const auto palette_group = zelda3::BuildDungeonRenderPaletteGroupFromGameData(
       room_palette, game_data_);
 

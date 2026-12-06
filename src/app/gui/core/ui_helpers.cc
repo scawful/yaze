@@ -150,6 +150,34 @@ void ThemedTextF(SemanticColor color, const char* fmt, ...) {
   va_end(args);
 }
 
+void TextMuted(const char* fmt, ...) {
+  StyleColorGuard text_guard(
+      ImGuiCol_Text, ResolveSemanticColor(SemanticColor::OnSurfaceVariant));
+  va_list args;
+  va_start(args, fmt);
+  ImGui::TextV(fmt, args);
+  va_end(args);
+}
+
+void TextMutedUnformatted(const char* text) {
+  if (text == nullptr) {
+    return;
+  }
+  StyleColorGuard text_guard(
+      ImGuiCol_Text, ResolveSemanticColor(SemanticColor::OnSurfaceVariant));
+  ImGui::TextUnformatted(text);
+}
+
+void TextMutedWrapped(const char* fmt, ...) {
+  StyleColorGuard text_guard(
+      ImGuiCol_Text, ResolveSemanticColor(SemanticColor::OnSurfaceVariant));
+  TextWrapScope wrap_scope(0.0f);
+  va_list args;
+  va_start(args, fmt);
+  ImGui::TextV(fmt, args);
+  va_end(args);
+}
+
 // ============================================================================
 // Button Color Sets
 // ============================================================================
@@ -375,7 +403,7 @@ bool ToggleButton(const char* label, bool active, const ImVec2& size) {
 }
 
 void HelpMarker(const char* desc) {
-  ImGui::TextDisabled(ICON_MD_HELP_OUTLINE);
+  TextMutedUnformatted(ICON_MD_HELP_OUTLINE);
   if (ImGui::IsItemHovered()) {
     ImGui::BeginTooltip();
     TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
@@ -388,32 +416,97 @@ void SeparatorText(const char* label) {
   ImGui::SeparatorText(label);
 }
 
-void StatusBadge(const char* text, ButtonType type) {
-  ImVec4 color;
-  switch (type) {
-    case ButtonType::Success:
-      color = GetSuccessColor();
-      break;
-    case ButtonType::Warning:
-      color = GetWarningColor();
-      break;
-    case ButtonType::Error:
-      color = GetErrorColor();
-      break;
-    case ButtonType::Info:
-      color = GetInfoColor();
-      break;
-    default:
-      color = GetThemeColor(ImGuiCol_Text);
-      break;
+void StatusBadge(const char* text, ButtonType type, const char* icon) {
+  if (ImGui::GetCurrentContext() == nullptr || text == nullptr) {
+    return;
   }
 
-  StyleColorGuard badge_color(ImGuiCol_Button, color);
-  StyleVarGuard badge_vars({
-      {ImGuiStyleVar_FrameRounding, 10.0f},
-      {ImGuiStyleVar_FramePadding, ImVec2(8, 3)},
-  });
-  ImGui::SmallButton(text);
+  ImVec4 accent;
+  const char* default_icon = ICON_MD_LABEL;
+  switch (type) {
+    case ButtonType::Success:
+      accent = GetSuccessColor();
+      default_icon = ICON_MD_CHECK_CIRCLE;
+      break;
+    case ButtonType::Warning:
+      accent = GetWarningColor();
+      default_icon = ICON_MD_WARNING;
+      break;
+    case ButtonType::Error:
+      accent = GetErrorColor();
+      default_icon = ICON_MD_ERROR;
+      break;
+    case ButtonType::Info:
+      accent = GetInfoColor();
+      default_icon = ICON_MD_INFO;
+      break;
+    default:
+      accent = ResolveSemanticColor(SemanticColor::OnSurfaceVariant);
+      default_icon = ICON_MD_LABEL;
+      break;
+  }
+  const char* effective_icon = (icon != nullptr) ? icon : default_icon;
+
+  const auto& theme = ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 win_bg =
+      CompositeColor(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg),
+                     ConvertColorToImVec4(theme.background.WithAlpha(1.0f)));
+  const ImVec4 pill_bg =
+      CompositeColor(ImVec4(accent.x, accent.y, accent.z, 0.16f), win_bg);
+  const ImVec4 pill_border(accent.x, accent.y, accent.z, 0.52f);
+
+  ImVec4 fg(accent.x, accent.y, accent.z, 1.0f);
+  if (ContrastRatio(fg, pill_bg) < 4.5f) {
+    fg = TextColorForFill(pill_bg, fg, ImGui::GetStyleColorVec4(ImGuiCol_Text),
+                          ConvertColorToImVec4(theme.text_primary),
+                          ImVec4(0.08f, 0.08f, 0.10f, 1.0f),
+                          ImVec4(0.96f, 0.96f, 0.98f, 1.0f));
+  }
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float pad_x = std::max(style.FramePadding.x, 7.0f);
+  const float pad_y = std::max(style.FramePadding.y * 0.55f, 2.5f);
+  const bool has_icon = effective_icon != nullptr && effective_icon[0] != '\0';
+  const bool has_text = text[0] != '\0';
+  const float icon_gap =
+      (has_icon && has_text) ? style.ItemInnerSpacing.x : 0.0f;
+  const ImVec2 icon_size =
+      has_icon ? ImGui::CalcTextSize(effective_icon) : ImVec2(0.0f, 0.0f);
+  const ImVec2 text_size =
+      has_text ? ImGui::CalcTextSize(text) : ImVec2(0.0f, 0.0f);
+  const float content_h =
+      std::max({icon_size.y, text_size.y, ImGui::GetTextLineHeight()});
+  const float pill_w = pad_x * 2.0f + icon_size.x + icon_gap + text_size.x;
+  const float pill_h = content_h + pad_y * 2.0f;
+
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(ImVec2(pill_w, pill_h));
+  const ImVec2 rect_max(origin.x + pill_w, origin.y + pill_h);
+  if (!ImGui::IsRectVisible(origin, rect_max)) {
+    return;
+  }
+
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  const float rounding = pill_h * 0.5f;
+  draw_list->AddRectFilled(origin, rect_max, ImGui::GetColorU32(pill_bg),
+                           rounding);
+  draw_list->AddRect(origin, rect_max, ImGui::GetColorU32(pill_border),
+                     rounding);
+
+  ImFont* font = ImGui::GetFont();
+  const float font_size = ImGui::GetFontSize();
+  const ImU32 fg_u32 = ImGui::GetColorU32(fg);
+  float cursor_x = origin.x + pad_x;
+  if (has_icon) {
+    const float icon_y = origin.y + (pill_h - icon_size.y) * 0.5f;
+    draw_list->AddText(font, font_size, ImVec2(cursor_x, icon_y), fg_u32,
+                       effective_icon);
+    cursor_x += icon_size.x + icon_gap;
+  }
+  if (has_text) {
+    const float text_y = origin.y + (pill_h - text_size.y) * 0.5f;
+    draw_list->AddText(font, font_size, ImVec2(cursor_x, text_y), fg_u32, text);
+  }
 }
 
 // ============================================================================

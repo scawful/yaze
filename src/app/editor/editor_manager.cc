@@ -80,6 +80,7 @@
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/activity_bar.h"
 #include "app/editor/menu/menu_orchestrator.h"
+#include "app/editor/menu/published_beta_panel.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
@@ -143,8 +144,8 @@
 #include "util/file_util.h"
 #include "util/i18n/language_manager.h"
 #include "util/log.h"
-#include "util/platform_paths.h"
 #include "util/macro.h"
+#include "util/platform_paths.h"
 #include "util/rom_hash.h"
 #include "yaze_config.h"
 #include "zelda3/dungeon/custom_object.h"
@@ -5557,23 +5558,21 @@ void EditorManager::PollLocalUpdateChannel() {
   }
   if (!local_update_ready_) {
     local_update_ready_ = true;
-    const std::string label =
-        cached_local_update_status_.staged_label.empty()
-            ? (cached_local_update_status_.channel.empty()
-                   ? std::string("latest")
-                   : cached_local_update_status_.channel)
-            : cached_local_update_status_.staged_label;
-    toast_manager_.Show(
-        absl::StrFormat("Yaze update available (%s)", label), ToastType::kInfo,
-        8.0f, "Update & Relaunch", [this]() {
-          QueueDeferredAction([this]() {
-            auto st = TriggerUpdateAndRelaunch();
-            if (!st.ok()) {
-              toast_manager_.Show(std::string(st.message()),
-                                  ToastType::kWarning);
-            }
-          });
-        });
+    const std::string label = cached_local_update_status_.staged_label.empty()
+                                  ? (cached_local_update_status_.channel.empty()
+                                         ? std::string("latest")
+                                         : cached_local_update_status_.channel)
+                                  : cached_local_update_status_.staged_label;
+    toast_manager_.Show(absl::StrFormat("Yaze update available (%s)", label),
+                        ToastType::kInfo, 8.0f, "Update & Relaunch", [this]() {
+                          QueueDeferredAction([this]() {
+                            auto st = TriggerUpdateAndRelaunch();
+                            if (!st.ok()) {
+                              toast_manager_.Show(std::string(st.message()),
+                                                  ToastType::kWarning);
+                            }
+                          });
+                        });
     if (!external_rom_change_noticed_) {
       std::string tooltip =
           "Install the latest staged Yaze build and reopen your project.";
@@ -6836,6 +6835,8 @@ ProjectWorkflowStatus EditorManager::MakeRunStatus(
 }
 
 absl::StatusOr<std::string> EditorManager::RunProjectBuildCommand() {
+  if (auto* beta = PublishedBetaPanel::ForLauncher())
+    beta->Refresh();
   ASSIGN_OR_RETURN(const auto request,
                    project_manager_.PrepareProjectBuildRequest(
                        MakeProjectBuildPrepareInputs()));
@@ -6883,6 +6884,8 @@ absl::Status EditorManager::BuildCurrentProject() {
 }
 
 void EditorManager::QueueBuildCurrentProject() {
+  if (auto* beta = PublishedBetaPanel::ForLauncher())
+    beta->Refresh();
   auto request_or = project_manager_.PrepareProjectBuildRequest(
       MakeProjectBuildPrepareInputs());
   if (!request_or.ok()) {
@@ -6941,6 +6944,8 @@ void EditorManager::CancelQueuedProjectBuild() {
 }
 
 absl::Status EditorManager::RunCurrentProject() {
+  if (auto* beta = PublishedBetaPanel::ForLauncher())
+    beta->Refresh();
   UpdateRunWorkflowStatus(
       &status_bar_, project_management_panel_.get(),
       MakeRunStatus("Run queued",

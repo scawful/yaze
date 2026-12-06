@@ -21,6 +21,7 @@ set(
   zelda3/dungeon/dungeon_tile_patterns.cc
   zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
+  zelda3/dungeon/dungeon_wall_joint_inspector.cc
   zelda3/dungeon/dungeon_wall_profile.cc
   zelda3/dungeon/wall_composer.cc
   zelda3/dungeon/room_pattern.cc
@@ -41,6 +42,7 @@ set(
   zelda3/dungeon/dungeon_object_registry.cc
   zelda3/dungeon/split_room_edit.cc
   zelda3/dungeon/dungeon_stream_allocator.cc
+  zelda3/dungeon/room_header_allocator.cc
   zelda3/dungeon/dungeon_validator.cc
   zelda3/dungeon/expanded_entity_catalog.cc
   zelda3/dungeon/expanded_pattern_document.cc
@@ -71,6 +73,8 @@ set(
   zelda3/dungeon/dungeon_fun_metrics.cc
   zelda3/dungeon/dungeon_path_audit.cc
   zelda3/dungeon/minecart_audit.cc
+  zelda3/dungeon/minecart_route_model.cc
+  zelda3/dungeon/minecart_edit_ops.cc
   zelda3/dungeon/track_collision_generator.cc
   zelda3/dungeon/room_state_manifest.cc
   zelda3/dungeon/water_fill_zone.cc
@@ -144,6 +148,7 @@ set(
   zelda3/zelda3_labels.cc
   zelda3/zelda3_version.cc
   zelda3/overworld/overworld_door_catalog.cc
+  zelda3/playtest/playtest_report.cc
   # Draw routine modules (Phase 2 modularization)
 )
 
