@@ -981,5 +981,74 @@ TEST(GfxSheetPngCommandTest,
             dw_orig);
 }
 
+TEST(GfxSheetPngCommandTest,
+     Bank23OracleSheetsExportImportAndRoomBackgroundWithoutWindowHeader) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+
+  // Seed block 0 of sheet 0xDF with incompressible pixels so clearing block 0
+  // fits cleanly in place without external free-space config.
+  auto seeded = fixture.sheets.at(0xDF);
+  for (int tile : zelda3::GfxSheetBlockTiles(0)) {
+    for (int i = 0; i < 24; ++i) {
+      seeded[static_cast<size_t>(tile) * 24u + i] =
+          static_cast<uint8_t>((tile * 37 + i * 73 + 11) & 0xFFu);
+    }
+  }
+  zelda3::GfxSheetWritePolicy policy;
+  policy.allocation_regions.push_back({0x130000u, 0x140000u});
+  ASSERT_TRUE(
+      zelda3::WriteGfxSheetForWorld(rom, 0xDF, std::nullopt, seeded, policy)
+          .ok());
+
+  const auto png_path = UniqueTempPath("bank23_df", ".png");
+  const auto out_rom_path = UniqueTempPath("bank23_df_out", ".sfc");
+  cli::GfxExportCommandHandler exporter;
+  RunCommand(exporter, {"--sheet=0xDF", "--png=" + png_path.string()}, rom);
+
+  auto png_bytes = util::ReadBinaryFile(png_path.string());
+  ASSERT_TRUE(png_bytes.ok());
+  auto image = Decode(*png_bytes);
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      image.indices[y * 128 + x] = 0;
+    }
+  }
+  std::vector<std::array<uint8_t, 4>> pal(8, {0, 0, 0, 255});
+  ASSERT_TRUE(
+      util::WriteBinaryFile(png_path.string(),
+                            *util::EncodeIndexedPng(image.width, image.height,
+                                                    image.indices, pal))
+          .ok());
+
+  cli::GfxImportCommandHandler importer;
+  const auto imported =
+      RunCommand(importer,
+                 {"--sheet=0xDF", "--png=" + png_path.string(), "--write",
+                  "--out=" + out_rom_path.string()},
+                 rom);
+  EXPECT_EQ(imported.value("write_status", ""), "ok");
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out_rom_path.string()).ok());
+  std::filesystem::remove(png_path);
+  std::filesystem::remove(out_rom_path);
+  EXPECT_NE(*zelda3::ReadGfxSheetDataForWorld(reopened, 0xDF, std::nullopt),
+            seeded);
+
+  // Room background export also decodes 0xDF/0xFE sheets and leaves 0xFF blank.
+  zelda3::RoomBackgroundSet set;
+  set.sheets = {0xDF, 0xFE, 0xFF, 0x10, 0x10, 0x10, 0x10, 0x10};
+  auto room_png = zelda3::ExportRoomBackgroundPng(
+      reopened, set, zelda3::GrayscaleSheetPalette());
+  ASSERT_TRUE(room_png.ok()) << room_png.status();
+  const auto decoded_room = Decode(*room_png);
+  EXPECT_EQ(decoded_room.width, 128);
+  EXPECT_EQ(decoded_room.height, 256);
+  EXPECT_EQ(decoded_room.indices[32 * 128], 0xFE & 7);
+  EXPECT_EQ(decoded_room.indices[64 * 128], 0);
+}
+
 }  // namespace
 }  // namespace yaze::test

@@ -936,5 +936,43 @@ TEST(GfxSheetStorageTest,
             fixture.sheets.at(0x10));
 }
 
+TEST(GfxSheetStorageTest,
+     OracleBank23ExpandedSheetsWorkWithoutWindowHeaderThroughWorldEntryPoints) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  Rom rom = LoadTestRom(fixture.bytes);
+  const auto window = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(window.ok() && !window->has_value());
+
+  EXPECT_EQ(zelda3::ResolveUsableGfxSheetCount(rom), 255u);
+  EXPECT_EQ(zelda3::ResolveActiveGfxSheetTables(rom, 0x20).bank,
+            zelda3::GfxSheetPointerTables{}.bank);
+  const auto df_tables = zelda3::ResolveActiveGfxSheetTables(rom, 0xDF);
+  EXPECT_EQ(df_tables.bank, OracleGfxSheetTables().bank);
+  EXPECT_EQ(df_tables.usable_rows, 255u);
+
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(rom, 0xDF, std::nullopt),
+            fixture.sheets.at(0xDF));
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(rom, 0xFE, std::nullopt),
+            fixture.sheets.at(0xFE));
+  EXPECT_EQ(
+      zelda3::ReadGfxSheetDataForWorld(rom, 0xFF, std::nullopt).status().code(),
+      absl::StatusCode::kInvalidArgument);
+
+  GfxSheetWritePolicy policy;
+  policy.allocation_regions.push_back({0x130000u, 0x140000u});
+  const auto edited = IncompressibleSheet(0xDF01);
+  auto written =
+      zelda3::WriteGfxSheetForWorld(rom, 0xDF, std::nullopt, edited, policy);
+  ASSERT_TRUE(written.ok()) << written.status();
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(rom, 0xDF, std::nullopt), edited);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(rom, 0xFE, std::nullopt),
+            fixture.sheets.at(0xFE));
+
+  auto jp_bytes = fixture.bytes;
+  jp_bytes[0x7FD9] = 0;
+  Rom jp_rom = LoadTestRom(jp_bytes);
+  EXPECT_EQ(zelda3::ResolveUsableGfxSheetCount(jp_rom), zelda3::kGfxSheetCount);
+}
+
 }  // namespace
 }  // namespace yaze::test

@@ -114,10 +114,7 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
   inventory.window_world = options.window_world;
 
   // Sheets.
-  const size_t total_sheets =
-      window.has_value()
-          ? static_cast<size_t>(window->window_base) + window->window_count
-          : kGfxSheetCount;
+  const size_t total_sheets = ResolveUsableGfxSheetCount(rom);
   inventory.sheets.resize(total_sheets);
   for (uint16_t gfx = 0; gfx < total_sheets; ++gfx) {
     auto& entry = inventory.sheets[gfx];
@@ -141,7 +138,7 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
           window->ContainsSheet(gfx) ? options.window_world : std::nullopt;
       pc = ReadGfxSheetPcForWorld(rom, gfx, *window, target_world);
     } else {
-      pc = ReadGfxSheetPc(rom, gfx);
+      pc = ReadGfxSheetPc(rom, gfx, ResolveActiveGfxSheetTables(rom, gfx));
     }
     if (!pc.ok()) {
       entry.error = std::string(pc.status().message());

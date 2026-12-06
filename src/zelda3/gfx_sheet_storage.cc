@@ -1348,6 +1348,43 @@ absl::StatusOr<std::optional<GfxSheetWindowLayout>> ResolveGfxSheetWindowLayout(
   return InspectGfxSheetWindowHeader(rom);
 }
 
+size_t ResolveUsableGfxSheetCount(const Rom& rom) {
+  if (!rom.is_loaded()) {
+    return kGfxSheetCount;
+  }
+  const auto window = InspectGfxSheetWindowHeader(rom);
+  if (window.ok() && window->has_value()) {
+    return kOracleExpandedSheetCount;
+  }
+  if (UsesJapaneseGfxSheetTables(rom)) {
+    return kGfxSheetCount;
+  }
+  const GfxSheetPointerTables legacy;
+  const GfxSheetPointerTable table =
+      ResolveGfxSheetPointerTable(rom, legacy.bank, legacy.high, legacy.low);
+  if (table.oracle_expanded || table.expanded_from_rom_data) {
+    return kOracleExpandedSheetCount;
+  }
+  return kGfxSheetCount;
+}
+
+GfxSheetPointerTables ResolveActiveGfxSheetTables(const Rom& rom,
+                                                  uint16_t sheet_id) {
+  const GfxSheetPointerTables legacy;
+  if (!rom.is_loaded() || UsesJapaneseGfxSheetTables(rom)) {
+    return legacy;
+  }
+  const GfxSheetPointerTable table =
+      ResolveGfxSheetPointerTable(rom, legacy.bank, legacy.high, legacy.low);
+  if (table.oracle_expanded ||
+      (table.expanded_from_rom_data && sheet_id >= kGfxSheetCount)) {
+    return GfxSheetPointerTables{table.bank_pc, table.high_pc, table.low_pc,
+                                 kOracleExpandedSheetCount,
+                                 kOracleExpandedTableRows};
+  }
+  return legacy;
+}
+
 absl::StatusOr<uint32_t> ReadGfxSheetPcForWorld(
     const Rom& rom, uint16_t sheet_id, const GfxSheetWindowLayout& window,
     std::optional<GfxSheetWindowWorld> world) {
@@ -1382,7 +1419,8 @@ absl::StatusOr<uint32_t> ReadGfxSheetPcForWorld(
         "ROM has no per-world graphics sheet window header at $0F:FED0 "
         "(PC 0x07FED0)");
   }
-  return ReadGfxSheetPc(rom, sheet_id);
+  return ReadGfxSheetPc(rom, sheet_id,
+                        ResolveActiveGfxSheetTables(rom, sheet_id));
 }
 
 absl::StatusOr<GfxSheetExtent> ReadGfxSheetExtentForWorld(
@@ -1413,7 +1451,8 @@ absl::StatusOr<std::vector<uint8_t>> ReadGfxSheetDataForWorld(
         "ROM has no per-world graphics sheet window header at $0F:FED0 "
         "(PC 0x07FED0)");
   }
-  return ReadGfxSheetData(rom, sheet_id);
+  return ReadGfxSheetData(rom, sheet_id,
+                          ResolveActiveGfxSheetTables(rom, sheet_id));
 }
 
 absl::StatusOr<GfxSheetWriteResult> WriteGfxSheetForWorld(
@@ -1426,7 +1465,8 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheetForWorld(
           "ROM has no per-world graphics sheet window header at $0F:FED0 "
           "(PC 0x07FED0)");
     }
-    return WriteGfxSheet(rom, sheet_id, snes_3bpp, policy);
+    return WriteGfxSheet(rom, sheet_id, snes_3bpp, policy,
+                         ResolveActiveGfxSheetTables(rom, sheet_id));
   }
   if (sheet_id >= kOracleExpandedSheetCount) {
     return absl::InvalidArgumentError(

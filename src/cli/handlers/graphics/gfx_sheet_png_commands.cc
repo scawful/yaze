@@ -90,8 +90,14 @@ ValidateWindowSheetSelection(const Rom& rom, uint16_t sheet,
           "ROM has no per-world graphics sheet window header at $0F:FED0 "
           "(PC 0x07FED0)");
     }
-    if (sheet >= zelda3::kGfxSheetCount) {
-      return absl::InvalidArgumentError("--sheet must be 0-222");
+    const size_t usable_sheets = zelda3::ResolveUsableGfxSheetCount(rom);
+    if (sheet >= usable_sheets) {
+      if (usable_sheets == zelda3::kGfxSheetCount) {
+        return absl::InvalidArgumentError("--sheet must be 0-222");
+      }
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--sheet must be 0-%zu (0x00-0x%02zX)",
+                          usable_sheets - 1, usable_sheets - 1));
     }
     return window;
   }
@@ -359,6 +365,8 @@ absl::Status ExportRoomBundle(Rom& rom, RoomContext& context,
                              {"palette_row", context.row},
                              {"source_rom", rom.filename()},
                              {"slots", nlohmann::json::array()}};
+  ASSIGN_OR_RETURN(const auto window, zelda3::ResolveGfxSheetWindowLayout(rom));
+  const size_t usable_sheets = zelda3::ResolveUsableGfxSheetCount(rom);
   for (int slot = 0; slot < 8; ++slot) {
     ASSIGN_OR_RETURN(
         const auto palette_context,
@@ -366,12 +374,22 @@ absl::Status ExportRoomBundle(Rom& rom, RoomContext& context,
                                         slot, context.row));
     auto entry = PaletteContextJson(palette_context);
     const uint16_t sheet = context.set.sheets[slot];
-    if (sheet >= zelda3::kGfxSheetCount ||
+    if (sheet >= usable_sheets ||
         zelda3::GetGfxSheetStorageKind(sheet) ==
             zelda3::GfxSheetStorageKind::kCompressed2bpp) {
       entry["status"] = "unsupported_sheet_format";
     } else {
-      ASSIGN_OR_RETURN(const auto raw, zelda3::ReadGfxSheetData(rom, sheet));
+      std::vector<uint8_t> raw;
+      if (window.has_value()) {
+        ASSIGN_OR_RETURN(raw, zelda3::ReadGfxSheetDataForWorld(
+                                  rom, sheet, *window,
+                                  zelda3::GfxSheetWindowWorld::kDungeon));
+      } else {
+        ASSIGN_OR_RETURN(
+            raw,
+            zelda3::ReadGfxSheetData(
+                rom, sheet, zelda3::ResolveActiveGfxSheetTables(rom, sheet)));
+      }
       ASSIGN_OR_RETURN(
           auto png, zelda3::ExportSheetBlocksPng(raw, palette_context.colors));
       const std::string name =
@@ -512,7 +530,8 @@ absl::Status GfxExportCommandHandler::Execute(
   const auto data_or =
       window.has_value()
           ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
-          : zelda3::ReadGfxSheetData(*rom, sheet);
+          : zelda3::ReadGfxSheetData(
+                *rom, sheet, zelda3::ResolveActiveGfxSheetTables(*rom, sheet));
   if (!data_or.ok()) {
     if (window.has_value() && window->ContainsSheet(sheet) &&
         !world.has_value() &&
@@ -604,19 +623,25 @@ absl::Status GfxImportCommandHandler::Execute(
                               PaletteContextJson(*context).dump());
   }
   std::vector<uint8_t> current;
-  if (window.has_value()) {
+  {
     auto read_or =
-        zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world);
-    if (read_or.status().code() == absl::StatusCode::kNotFound &&
-        world.has_value() && window->ContainsSheet(sheet)) {
+        window.has_value()
+            ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
+            : zelda3::ReadGfxSheetData(
+                  *rom, sheet,
+                  zelda3::ResolveActiveGfxSheetTables(*rom, sheet));
+    const bool unclaimed_new_slot =
+        read_or.status().code() == absl::StatusCode::kNotFound &&
+        ((window.has_value() && world.has_value() &&
+          window->ContainsSheet(sheet)) ||
+         (!window.has_value() && sheet >= zelda3::kGfxSheetCount));
+    if (unclaimed_new_slot) {
       current.assign(zelda3::kGfxSheet3bppBytes, 0);
     } else if (!read_or.ok()) {
       return read_or.status();
     } else {
       current = std::move(*read_or);
     }
-  } else {
-    ASSIGN_OR_RETURN(current, zelda3::ReadGfxSheetData(*rom, sheet));
   }
   const std::string png_path = *parser.GetString("png");
   const auto diff_png = parser.GetString("diff-png");

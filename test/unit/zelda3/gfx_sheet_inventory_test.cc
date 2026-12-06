@@ -292,5 +292,21 @@ TEST(GfxSheetInventoryTest, WindowedRomInventoryReportsWorldSpecificSheets) {
   EXPECT_NE(out.find("\"window_world\": \"dw\""), std::string::npos) << out;
 }
 
+TEST(GfxSheetInventoryTest,
+     Bank23OracleRomInventoryIncludesDfThroughFeWithoutWindow) {
+  const auto fixture = BuildOracleGfxSheetTestRom();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+
+  auto inv = zelda3::BuildGfxSheetInventory(rom, {}, {}, {});
+  ASSERT_TRUE(inv.ok()) << inv.status();
+  EXPECT_FALSE(inv->has_window);
+  EXPECT_EQ(inv->sheets.size(), 255u);
+  EXPECT_TRUE(inv->sheets[0xDF].has_block_stats);
+  EXPECT_TRUE(inv->sheets[0xDF].error.empty());
+  EXPECT_TRUE(inv->sheets[0xFE].has_block_stats);
+  EXPECT_TRUE(inv->sheets[0xFE].error.empty());
+}
+
 }  // namespace
 }  // namespace yaze::test

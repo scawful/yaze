@@ -285,6 +285,17 @@ struct GfxSheetWindowLayout {
 absl::StatusOr<std::optional<GfxSheetWindowLayout>> ResolveGfxSheetWindowLayout(
     const Rom& rom);
 
+// Returns 255 ($00-$FE) when either a $0F:FED0 per-world window header or
+// Oracle's bank-$23 expanded pointer table is active on a US-table ROM, or
+// kGfxSheetCount (223) on vanilla/Japanese ROMs.
+size_t ResolveUsableGfxSheetCount(const Rom& rom);
+
+// Resolves non-window pointer tables for `sheet_id`. Preserves legacy tables
+// for < 223 sheets on unbuilt bank-$23 ROMs (so RelocationMirror keeps bank $23
+// in sync) and routes $DF-$FE or hooked Oracle ROMs to bank $23.
+GfxSheetPointerTables ResolveActiveGfxSheetTables(const Rom& rom,
+                                                  uint16_t sheet_id);
+
 absl::StatusOr<uint32_t> ReadGfxSheetPcForWorld(
     const Rom& rom, uint16_t sheet_id, const GfxSheetWindowLayout& window,
     std::optional<GfxSheetWindowWorld> world);

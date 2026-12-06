@@ -396,8 +396,7 @@ std::vector<RoomBackgroundSet> ResolveAllRoomBackgroundSets(
 absl::StatusOr<std::vector<uint8_t>> ExportRoomBackgroundPng(
     const Rom& rom, const RoomBackgroundSet& set, const SheetPalette& palette) {
   ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
-  const size_t max_sheet =
-      window.has_value() ? gfx::kGraphicsSheetCapacity : kGfxSheetCount;
+  const size_t max_sheet = ResolveUsableGfxSheetCount(rom);
   constexpr int kHeight = kSheetHeight * 8;
   std::vector<uint8_t> indices(static_cast<size_t>(kSheetWidth) * kHeight, 0);
   for (int slot = 0; slot < 8; ++slot) {
@@ -412,7 +411,9 @@ absl::StatusOr<std::vector<uint8_t>> ExportRoomBackgroundPng(
                        ReadGfxSheetDataForWorld(rom, sheet, *window,
                                                 GfxSheetWindowWorld::kDungeon));
     } else {
-      ASSIGN_OR_RETURN(data, ReadGfxSheetData(rom, sheet));
+      ASSIGN_OR_RETURN(
+          data, ReadGfxSheetData(rom, sheet,
+                                 ResolveActiveGfxSheetTables(rom, sheet)));
     }
     const auto pixels = gfx::SnesTo8bppSheet(data, 3);
     for (int y = 0; y < kSheetHeight; ++y) {
@@ -439,8 +440,7 @@ absl::StatusOr<std::vector<RoomSheetImport>> ImportRoomBackgroundPng(
         png.width, png.height));
   }
   ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
-  const size_t max_sheet =
-      window.has_value() ? gfx::kGraphicsSheetCapacity : kGfxSheetCount;
+  const size_t max_sheet = ResolveUsableGfxSheetCount(rom);
   std::vector<RoomSheetImport> imports;
   std::map<uint16_t, std::pair<int, std::vector<uint8_t>>> seen;
   for (int slot = 0; slot < 8; ++slot) {
@@ -471,7 +471,16 @@ absl::StatusOr<std::vector<RoomSheetImport>> ImportRoomBackgroundPng(
             current, ReadGfxSheetDataForWorld(rom, sheet, *window,
                                               GfxSheetWindowWorld::kDungeon));
       } else {
-        ASSIGN_OR_RETURN(current, ReadGfxSheetData(rom, sheet));
+        auto data_or = ReadGfxSheetData(
+            rom, sheet, ResolveActiveGfxSheetTables(rom, sheet));
+        if (data_or.status().code() == absl::StatusCode::kNotFound &&
+            sheet >= kGfxSheetCount) {
+          // Unclaimed bank-$23 slots start zeroed before importing tiles.
+        } else if (!data_or.ok()) {
+          return data_or.status();
+        } else {
+          current = std::move(*data_or);
+        }
       }
     }
     auto result = ImportSheetBlocksPng(current, band, 0, palette);
