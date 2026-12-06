@@ -50,6 +50,7 @@
 #include "cli/handlers/game/overworld_tile_catalog_commands.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "cli/handlers/game/overworld_walk_commands.h"
+#include "cli/handlers/game/playtest_report_commands.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/game/sprite_render_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
@@ -217,6 +218,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonRoomGraphCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomCensusCommandHandler>());
   handlers.push_back(std::make_unique<AtlasRenderCommandHandler>());
+  handlers.push_back(std::make_unique<PlaytestReportCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGroupCommandHandler>());
   handlers.push_back(std::make_unique<DungeonMapCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPauseMapExportCommandHandler>());

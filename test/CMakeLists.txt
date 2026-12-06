@@ -451,6 +451,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_layout_defaults_test.cc
     unit/editor/dungeon_selection_snapshot_test.cc
     unit/editor/dungeon_render_context_camera_test.cc
+    unit/editor/room_matrix_playtest_test.cc
     unit/editor/dungeon_canvas_viewer_navigation_test.cc
     unit/editor/dungeon_editor_palette_refresh_test.cc
     unit/editor/dungeon_palette_source_test.cc
@@ -663,6 +664,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_room_census_commands_test.cc
     unit/cli/dungeon_graph_links_test.cc
     unit/cli/atlas_render_commands_test.cc
+    unit/cli/playtest_report_commands_test.cc
     unit/cli/dungeon_expanded_commands_test.cc
     unit/cli/dungeon_minecart_audit_test.cc
     unit/cli/dungeon_oracle_preflight_test.cc
@@ -842,6 +844,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/room_census_test.cc
     unit/zelda3/atlas/atlas_annotations_test.cc
     unit/zelda3/atlas/dungeon_atlas_synthetic_test.cc
+    unit/zelda3/playtest/playtest_report_test.cc
     unit/zelda3/atlas/dungeon_atlas_oracle_golden_test.cc
     unit/zelda3/dungeon/room_census_oracle_rom_test.cc
     unit/zelda3/dungeon/sprite_relocation_test.cc
