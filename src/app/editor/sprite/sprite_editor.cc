@@ -99,7 +99,7 @@ void SpriteEditor::Initialize() {
   // EditorPanels provide both metadata (icon, name, priority) and drawing logic
   window_manager->RegisterWindowContent(
       std::make_unique<VanillaSpriteEditorPanel>([this]() {
-        NoteShortcutFocus();
+        NoteShortcutFocus(SpriteMode::kVanilla);
         if (rom_ && rom_->is_loaded()) {
           DrawVanillaSpriteEditor();
         } else {
@@ -109,7 +109,7 @@ void SpriteEditor::Initialize() {
 
   window_manager->RegisterWindowContent(
       std::make_unique<CustomSpriteEditorPanel>([this]() {
-        NoteShortcutFocus();
+        NoteShortcutFocus(SpriteMode::kCustom);
         DrawCustomSprites();
       }));
   window_manager->RegisterWindowContent(
@@ -443,48 +443,60 @@ EditorContextSnapshot SpriteEditor::BuildContextSnapshot() const {
 }
 
 void SpriteEditor::HandleEditorShortcuts() {
-  // These keys are editor-wide, so they act only while one of this editor's
-  // panels has focus and no text field or popup is taking input.
-  const bool panel_focused = shortcut_focus_;
-  shortcut_focus_ = false;
-  const ImGuiIO& io = ImGui::GetIO();
-  if (!panel_focused || !gui::EditorKeyGuard::CanProcessShortcuts(false)) {
+  // These keys are editor-wide, so they act only while the matching sprite
+  // panel has focus and no text field, active widget, or popup is taking input.
+  const bool vanilla_focused = vanilla_shortcut_focus_;
+  const bool custom_focused = custom_shortcut_focus_;
+  vanilla_shortcut_focus_ = false;
+  custom_shortcut_focus_ = false;
+
+  if (!vanilla_focused && !custom_focused) {
+    return;
+  }
+  if (!gui::EditorKeyGuard::CanProcessShortcuts(false) ||
+      ImGui::IsAnyItemActive()) {
     return;
   }
 
-  // Animation playback
-  if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-    animation_playing_ = !animation_playing_;
-  }
-
-  // Frame navigation
+  const ImGuiIO& io = ImGui::GetIO();
   const bool bare_keys = !gui::EditorKeyGuard::IsModifierHeld();
-  if (const auto* sprite = current_custom_sprite(); sprite && bare_keys) {
-    const int frame_count = static_cast<int>(sprite->editor.Frames.size());
-    int step = 0;
-    if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket, false)) {
-      step = -1;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_RightBracket, false)) {
-      step = 1;
+
+  if (custom_focused) {
+    if (const auto* sprite = current_custom_sprite(); sprite && bare_keys) {
+      // Animation playback (bare Space only; ignore modified combos).
+      if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        animation_playing_ = !animation_playing_;
+      }
+
+      // Frame navigation ([ / ]) clamped to [0, frame_count - 1].
+      const int frame_count = static_cast<int>(sprite->editor.Frames.size());
+      int step = 0;
+      if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket, false)) {
+        step = -1;
+      } else if (ImGui::IsKeyPressed(ImGuiKey_RightBracket, false)) {
+        step = 1;
+      }
+      const int next =
+          internal::StepFrameIndex(current_frame_, step, frame_count);
+      if (step != 0 && next != current_frame_) {
+        current_frame_ = next;
+        preview_needs_update_ = true;
+      }
     }
-    const int next =
-        internal::StepFrameIndex(current_frame_, step, frame_count);
-    if (step != 0 && next != current_frame_) {
-      current_frame_ = next;
-      preview_needs_update_ = true;
-    }
+
+    HandleSelectedTileKeyboardNudge();
   }
 
-  HandleSelectedTileKeyboardNudge();
-
-  // Sprite navigation
-  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) {
-    if (current_sprite_id_ > 0) {
+  // Vanilla sprite navigation (Ctrl+Up/Down exclusively in Vanilla mode).
+  if (vanilla_focused && io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+      !io.KeyShift) {
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) &&
+        current_sprite_id_ > 0) {
       SelectVanillaSprite(current_sprite_id_ - 1);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false) &&
+               current_sprite_id_ < 255) {
+      SelectVanillaSprite(current_sprite_id_ + 1);
     }
-  }
-  if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) {
-    SelectVanillaSprite(current_sprite_id_ + 1);
   }
 }
 
@@ -572,6 +584,7 @@ const zelda3::SpriteOamLayout* SpriteEditor::CurrentPreviewLayout() const {
 }
 
 void SpriteEditor::DrawVanillaSpriteEditor() {
+  NoteShortcutFocus(SpriteMode::kVanilla);
   if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
     active_mode_ = SpriteMode::kVanilla;
   }
@@ -1222,6 +1235,7 @@ void SpriteEditor::DrawSpritesList() {
 // ============================================================
 
 void SpriteEditor::DrawCustomSprites() {
+  NoteShortcutFocus(SpriteMode::kCustom);
   if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
     active_mode_ = SpriteMode::kCustom;
   }

@@ -21,6 +21,9 @@ namespace gui {
 
 namespace {
 
+constexpr float kReferenceFps = 60.0f;
+constexpr float kMaxDeltaTime = 0.05f;
+
 // Static state for touch input system
 struct TouchInputState {
   bool initialized = false;
@@ -34,6 +37,8 @@ struct TouchInputState {
   // Gesture recognition state
   GestureState current_gesture;
   GestureState previous_gesture;
+  bool single_finger_drag_active = false;
+  bool pending_cancel = false;
 
   // Tap detection state
   ImVec2 last_tap_position = ImVec2(0, 0);
@@ -51,9 +56,10 @@ struct TouchInputState {
   float rotation = 0.0f;
   ImVec2 zoom_center = ImVec2(0, 0);
 
-  // Inertia state
+  // Inertia state (velocity in pixels per 60Hz reference frame)
   ImVec2 inertia_velocity = ImVec2(0, 0);
   bool inertia_active = false;
+  double last_update_time = 0.0;
 
   // Two-finger gesture tracking
   float initial_pinch_distance = 0.0f;
@@ -70,6 +76,13 @@ struct TouchInputState {
 TouchInputState g_touch_state;
 
 // Helper functions
+float ClampDeltaTime(float dt) {
+  if (!std::isfinite(dt) || dt <= 0.0f) {
+    return 0.0f;
+  }
+  return std::min(dt, kMaxDeltaTime);
+}
+
 float Distance(ImVec2 a, ImVec2 b) {
   float dx = b.x - a.x;
   float dy = b.y - a.y;
@@ -92,6 +105,21 @@ double GetTime() {
   auto duration = now.time_since_epoch();
   return std::chrono::duration<double>(duration).count();
 #endif
+}
+
+float ResolveFrameDeltaTime() {
+  if (ImGui::GetCurrentContext() != nullptr) {
+    return ClampDeltaTime(ImGui::GetIO().DeltaTime);
+  }
+  const double now = GetTime();
+  if (g_touch_state.last_update_time <= 0.0) {
+    g_touch_state.last_update_time = now;
+    return 1.0f / kReferenceFps;
+  }
+  const float elapsed =
+      static_cast<float>(now - g_touch_state.last_update_time);
+  g_touch_state.last_update_time = now;
+  return ClampDeltaTime(elapsed);
 }
 
 TouchPoint* FindTouchById(int id) {
@@ -169,19 +197,25 @@ void TouchInput::Shutdown() {
 }
 
 void TouchInput::Update() {
+  Update(ResolveFrameDeltaTime());
+}
+
+void TouchInput::Update(float dt) {
   if (!g_touch_state.initialized) {
     return;
   }
+
+  const float clamped_dt = ClampDeltaTime(dt);
 
   // Store previous gesture for phase detection
   g_touch_state.previous_gesture = g_touch_state.current_gesture;
 
   // Update gesture recognition
-  UpdateGestureRecognition();
+  UpdateGestureRecognition(clamped_dt);
 
   // Process inertia if active
   if (g_touch_state.inertia_active) {
-    ProcessInertia();
+    ProcessInertia(clamped_dt);
   }
 
   // Translate to ImGui events
@@ -190,9 +224,37 @@ void TouchInput::Update() {
   // Invoke callback if gesture state changed
   if (g_touch_state.gesture_callback &&
       (g_touch_state.current_gesture.gesture != TouchGesture::kNone ||
-       g_touch_state.previous_gesture.gesture != TouchGesture::kNone)) {
+       g_touch_state.previous_gesture.gesture != TouchGesture::kNone ||
+       g_touch_state.current_gesture.phase == TouchPhase::kCancelled)) {
     g_touch_state.gesture_callback(g_touch_state.current_gesture);
   }
+}
+
+bool TouchInput::IsDragActive() {
+  return g_touch_state.single_finger_drag_active;
+}
+
+void TouchInput::CancelActiveGestures() {
+  auto& state = g_touch_state;
+  for (auto& touch : state.touch_points) {
+    touch.active = false;
+  }
+  state.active_touch_count = 0;
+  state.potential_tap = false;
+  state.potential_double_tap = false;
+  state.long_press_detected = false;
+  state.single_finger_drag_active = false;
+  state.inertia_active = false;
+  state.inertia_velocity = ImVec2(0, 0);
+  state.pending_cancel = true;
+
+  auto& gesture = state.current_gesture;
+  gesture.phase = TouchPhase::kCancelled;
+  gesture.velocity = ImVec2(0, 0);
+  gesture.translation = ImVec2(0, 0);
+  gesture.scale_delta = 0.0f;
+  gesture.rotation_delta = 0.0f;
+  gesture.touch_count = 0;
 }
 
 bool TouchInput::IsTouchActive() {
@@ -275,7 +337,7 @@ void TouchInput::SetGestureCallback(
 
 // === Internal Implementation ===
 
-void TouchInput::UpdateGestureRecognition() {
+void TouchInput::UpdateGestureRecognition(float dt) {
   auto& state = g_touch_state;
   auto& gesture = state.current_gesture;
   auto& config = state.config;
@@ -286,11 +348,42 @@ void TouchInput::UpdateGestureRecognition() {
   // Update touch count in gesture state
   gesture.touch_count = state.active_touch_count;
 
+  if (state.pending_cancel) {
+    state.pending_cancel = false;
+    gesture.phase = TouchPhase::kCancelled;
+    gesture.velocity = ImVec2(0, 0);
+    gesture.translation = ImVec2(0, 0);
+    gesture.scale_delta = 0.0f;
+    gesture.rotation_delta = 0.0f;
+    state.inertia_active = false;
+    state.inertia_velocity = ImVec2(0, 0);
+    state.single_finger_drag_active = false;
+    state.potential_tap = false;
+    state.long_press_detected = false;
+    return;
+  }
+
   if (state.active_touch_count == 0) {
+    // Clear terminal gesture state on the frame after it was reported.
+    if (state.previous_gesture.phase == TouchPhase::kEnded ||
+        state.previous_gesture.phase == TouchPhase::kCancelled) {
+      gesture.gesture = TouchGesture::kNone;
+      gesture.phase = TouchPhase::kBegan;
+      gesture.velocity = ImVec2(0, 0);
+      gesture.translation = ImVec2(0, 0);
+      gesture.scale_delta = 0.0f;
+      gesture.rotation_delta = 0.0f;
+      state.potential_tap = false;
+      state.long_press_detected = false;
+      state.single_finger_drag_active = false;
+      return;
+    }
+
     // No touches - check for completed gestures
 
     // Check if we had a tap
-    if (state.potential_tap && !state.long_press_detected) {
+    if (state.potential_tap && !state.long_press_detected &&
+        !state.single_finger_drag_active) {
       double tap_duration = current_time - state.touch_start_time;
       if (tap_duration <= config.tap_max_duration) {
         // Check for double tap
@@ -316,23 +409,27 @@ void TouchInput::UpdateGestureRecognition() {
         gesture.gesture != TouchGesture::kLongPress) {
       // Start inertia for pan gestures
       if (gesture.gesture == TouchGesture::kPan && config.enable_inertia) {
-        state.inertia_active = true;
-        // Velocity was already being tracked during pan
+        const float vel_mag = Distance(ImVec2(0, 0), state.inertia_velocity);
+        if (vel_mag >= config.inertia_min_velocity) {
+          state.inertia_active = true;
+        } else {
+          state.inertia_active = false;
+          state.inertia_velocity = ImVec2(0, 0);
+        }
       }
 
       if (gesture.gesture != TouchGesture::kNone) {
         gesture.phase = TouchPhase::kEnded;
       }
+    } else if (gesture.gesture == TouchGesture::kLongPress) {
+      gesture.phase = TouchPhase::kEnded;
     }
 
     state.potential_tap = false;
     state.long_press_detected = false;
+    state.single_finger_drag_active = false;
 
-    // Only clear gesture after it's been reported as ended
-    if (gesture.phase == TouchPhase::kEnded) {
-      // Keep gesture info for one frame so consumers can see it ended
-      // It will be cleared next frame
-    } else {
+    if (gesture.phase != TouchPhase::kEnded) {
       gesture.gesture = TouchGesture::kNone;
     }
 
@@ -351,13 +448,27 @@ void TouchInput::UpdateGestureRecognition() {
   if (state.active_touch_count == 1) {
     auto touches = GetFirstTwoTouches();
     TouchPoint* touch = touches[0];
-    if (!touch) return;
+    if (!touch)
+      return;
 
     gesture.position = touch->position;
     gesture.start_position = touch->start_position;
 
     float movement = Distance(touch->position, touch->start_position);
+    float step_movement = Distance(touch->position, touch->previous_position);
     double duration = current_time - touch->timestamp;
+
+    // Once single-finger drag has started past drag_start_threshold, remain in
+    // drag mode using the smaller drag_continue_threshold hysteresis.
+    if (state.single_finger_drag_active) {
+      state.potential_tap = false;
+      if (step_movement >= config.drag_continue_threshold) {
+        gesture.translation =
+            ImVec2(touch->position.x - touch->start_position.x,
+                   touch->position.y - touch->start_position.y);
+      }
+      return;
+    }
 
     // Check for long press
     if (!state.long_press_detected && duration >= config.long_press_duration &&
@@ -377,6 +488,15 @@ void TouchInput::UpdateGestureRecognition() {
       return;
     }
 
+    // Engage drag once movement crosses the drag-start threshold
+    if (movement > config.drag_start_threshold) {
+      state.single_finger_drag_active = true;
+      state.potential_tap = false;
+      gesture.translation = ImVec2(touch->position.x - touch->start_position.x,
+                                   touch->position.y - touch->start_position.y);
+      return;
+    }
+
     // Check for potential tap (small movement, short duration still possible)
     if (movement <= config.tap_max_movement &&
         duration <= config.tap_max_duration) {
@@ -385,8 +505,7 @@ void TouchInput::UpdateGestureRecognition() {
       return;
     }
 
-    // Too much movement - not a tap, this is a drag
-    // Single finger drag acts as mouse drag (already handled by ImGui)
+    // Exceeded tap timing/movement without passing drag-start threshold yet
     state.potential_tap = false;
   }
 
@@ -395,21 +514,36 @@ void TouchInput::UpdateGestureRecognition() {
     auto touches = GetFirstTwoTouches();
     TouchPoint* touch1 = touches[0];
     TouchPoint* touch2 = touches[1];
-    if (!touch1 || !touch2) return;
+    if (!touch1 || !touch2)
+      return;
 
-    // Cancel any tap detection
+    // Cancel any single-finger detection
     state.potential_tap = false;
     state.long_press_detected = false;
+    state.single_finger_drag_active = false;
 
     // Calculate two-finger geometry
     ImVec2 center = Midpoint(touch1->position, touch2->position);
     float distance = Distance(touch1->position, touch2->position);
     float angle = Angle(touch1->position, touch2->position);
 
+    const bool had_two_finger =
+        (state.previous_gesture.gesture == TouchGesture::kPan ||
+         state.previous_gesture.gesture == TouchGesture::kPinchZoom ||
+         state.previous_gesture.gesture == TouchGesture::kRotate) &&
+        state.previous_gesture.phase != TouchPhase::kEnded &&
+        state.previous_gesture.phase != TouchPhase::kCancelled;
+
     // Initialize reference values on gesture start
-    if (gesture.gesture != TouchGesture::kPan &&
-        gesture.gesture != TouchGesture::kPinchZoom &&
-        gesture.gesture != TouchGesture::kRotate) {
+    if (!had_two_finger && state.initial_pinch_distance <= 0.0f &&
+        state.initial_pan_center.x == 0.0f &&
+        state.initial_pan_center.y == 0.0f) {
+      state.initial_pinch_distance = distance;
+      state.initial_rotation_angle = angle;
+      state.initial_pan_center = center;
+      gesture.scale = 1.0f;
+      gesture.rotation = 0.0f;
+    } else if (state.previous_gesture.touch_count < 2) {
       state.initial_pinch_distance = distance;
       state.initial_rotation_angle = angle;
       state.initial_pan_center = center;
@@ -418,37 +552,50 @@ void TouchInput::UpdateGestureRecognition() {
     }
 
     // Calculate deltas
-    float scale_ratio =
-        (state.initial_pinch_distance > 0.0f)
-            ? distance / state.initial_pinch_distance
-            : 1.0f;
+    float scale_ratio = (state.initial_pinch_distance > 0.0f)
+                            ? distance / state.initial_pinch_distance
+                            : 1.0f;
 
     float rotation_delta = angle - state.initial_rotation_angle;
     // Normalize rotation delta to [-PI, PI]
-    while (rotation_delta > M_PI) rotation_delta -= 2.0f * M_PI;
-    while (rotation_delta < -M_PI) rotation_delta += 2.0f * M_PI;
+    while (rotation_delta > M_PI)
+      rotation_delta -= 2.0f * static_cast<float>(M_PI);
+    while (rotation_delta < -M_PI)
+      rotation_delta += 2.0f * static_cast<float>(M_PI);
 
     ImVec2 pan_delta = ImVec2(center.x - state.initial_pan_center.x,
                               center.y - state.initial_pan_center.y);
 
-    // Determine dominant gesture
+    // Determine dominant gesture with distinct start vs. continue hysteresis
     float scale_change = std::abs(scale_ratio - 1.0f);
     float pan_distance = Distance(center, state.initial_pan_center);
     float rotation_change = std::abs(rotation_delta);
 
+    const bool pan_was_active =
+        state.previous_gesture.gesture == TouchGesture::kPan && had_two_finger;
+    const bool pinch_was_active =
+        state.previous_gesture.gesture == TouchGesture::kPinchZoom &&
+        had_two_finger;
+    const bool rotate_was_active =
+        state.previous_gesture.gesture == TouchGesture::kRotate &&
+        had_two_finger;
+
+    const float active_pan_threshold =
+        pan_was_active ? config.pan_continue_threshold : config.pan_threshold;
+
     bool is_pinch = scale_change > config.pinch_threshold / 100.0f;
-    bool is_pan = pan_distance > config.pan_threshold;
-    bool is_rotate = config.enable_rotation &&
-                     rotation_change > config.rotation_threshold;
+    bool is_pan = pan_distance > active_pan_threshold;
+    bool is_rotate =
+        config.enable_rotation && rotation_change > config.rotation_threshold;
 
     // Prioritize: pinch > rotate > pan
     if (is_pinch) {
+      const float prev_scale = gesture.scale;
       gesture.gesture = TouchGesture::kPinchZoom;
-      gesture.phase = (gesture.gesture == TouchGesture::kPinchZoom)
-                          ? TouchPhase::kChanged
-                          : TouchPhase::kBegan;
+      gesture.phase =
+          pinch_was_active ? TouchPhase::kChanged : TouchPhase::kBegan;
       gesture.scale = scale_ratio;
-      gesture.scale_delta = scale_ratio - gesture.scale;
+      gesture.scale_delta = scale_ratio - prev_scale;
 
       // Apply zoom
       float new_zoom = state.zoom_level * scale_ratio;
@@ -465,32 +612,39 @@ void TouchInput::UpdateGestureRecognition() {
       }
     } else if (is_rotate) {
       gesture.gesture = TouchGesture::kRotate;
-      gesture.phase = (gesture.gesture == TouchGesture::kRotate)
-                          ? TouchPhase::kChanged
-                          : TouchPhase::kBegan;
+      gesture.phase =
+          rotate_was_active ? TouchPhase::kChanged : TouchPhase::kBegan;
       gesture.rotation_delta = rotation_delta;
       gesture.rotation += rotation_delta;
       state.rotation = gesture.rotation;
       state.initial_rotation_angle = angle;
     } else if (is_pan) {
       gesture.gesture = TouchGesture::kPan;
-      gesture.phase = (gesture.gesture == TouchGesture::kPan)
-                          ? TouchPhase::kChanged
-                          : TouchPhase::kBegan;
+      gesture.phase =
+          pan_was_active ? TouchPhase::kChanged : TouchPhase::kBegan;
       gesture.translation = pan_delta;
 
       // Apply pan offset
       state.pan_offset.x += pan_delta.x;
       state.pan_offset.y += pan_delta.y;
 
-      // Track velocity for inertia
-      ImVec2 prev_center = Midpoint(touch1->previous_position,
-                                    touch2->previous_position);
-      state.inertia_velocity.x = center.x - prev_center.x;
-      state.inertia_velocity.y = center.y - prev_center.y;
+      // Track dt-normalized velocity (pixels per 60Hz reference frame)
+      const float safe_dt = std::max(dt, 1e-4f);
+      const float inv_frames = 1.0f / (safe_dt * kReferenceFps);
+      state.inertia_velocity.x = pan_delta.x * inv_frames;
+      state.inertia_velocity.y = pan_delta.y * inv_frames;
+      gesture.velocity = state.inertia_velocity;
 
       // Reset reference for continuous panning
       state.initial_pan_center = center;
+    } else if (pan_was_active) {
+      // Remain in pan state during brief sub-threshold pauses without carrying
+      // stale fling velocity into release.
+      gesture.gesture = TouchGesture::kPan;
+      gesture.phase = TouchPhase::kChanged;
+      gesture.translation = ImVec2(0, 0);
+      gesture.velocity = ImVec2(0, 0);
+      state.inertia_velocity = ImVec2(0, 0);
     }
 
     gesture.position = center;
@@ -498,11 +652,11 @@ void TouchInput::UpdateGestureRecognition() {
   }
 }
 
-void TouchInput::ProcessInertia() {
+void TouchInput::ProcessInertia(float dt) {
   auto& state = g_touch_state;
   auto& config = state.config;
 
-  if (!config.enable_inertia || !state.inertia_active) {
+  if (!config.enable_inertia || !state.inertia_active || dt <= 0.0f) {
     return;
   }
 
@@ -513,17 +667,31 @@ void TouchInput::ProcessInertia() {
     return;
   }
 
-  // Apply inertia to pan offset
-  state.pan_offset.x += state.inertia_velocity.x;
-  state.pan_offset.y += state.inertia_velocity.y;
+  // Exact dt-normalized exponential decay matching 60Hz feel at any frame rate.
+  const float frames = dt * kReferenceFps;
+  const float decel = std::clamp(config.inertia_deceleration, 1e-4f, 0.9999f);
+  const float decay = std::pow(decel, frames);
+  const float displacement_scale = (decay - 1.0f) / std::log(decel);
 
-  // Decay velocity
-  state.inertia_velocity.x *= config.inertia_deceleration;
-  state.inertia_velocity.y *= config.inertia_deceleration;
+  state.pan_offset.x += state.inertia_velocity.x * displacement_scale;
+  state.pan_offset.y += state.inertia_velocity.y * displacement_scale;
+
+  state.inertia_velocity.x *= decay;
+  state.inertia_velocity.y *= decay;
+
+  if (Distance(ImVec2(0, 0), state.inertia_velocity) <
+      config.inertia_min_velocity) {
+    state.inertia_active = false;
+    state.inertia_velocity = ImVec2(0, 0);
+  }
 }
 
 void TouchInput::TranslateToImGuiEvents() {
   auto& state = g_touch_state;
+
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return;
+  }
 
   if (!state.touch_mode && state.active_touch_count == 0) {
     return;
@@ -535,6 +703,12 @@ void TouchInput::TranslateToImGuiEvents() {
   if (state.active_touch_count > 0) {
     io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
     state.touch_mode = true;
+  }
+
+  if (state.current_gesture.phase == TouchPhase::kCancelled) {
+    // Release mouse button on cancellation without firing click/long-press.
+    io.AddMouseButtonEvent(0, false);
+    return;
   }
 
   // Handle single touch as mouse
@@ -569,6 +743,96 @@ void TouchInput::TranslateToImGuiEvents() {
 
 double TouchInput::GetCurrentTime() {
   return GetTime();
+}
+
+// === Touch & Gesture Injection Implementation ===
+
+void TouchInput::OnTouchEvent(int type, int id, float x, float y,
+                              float pressure, double timestamp) {
+  auto& state = g_touch_state;
+
+  switch (type) {
+    case 0: {  // Touch start
+      TouchPoint* touch = FindTouchById(id);
+      if (!touch) {
+        touch = FindInactiveSlot();
+      }
+      if (touch) {
+        const double effective_timestamp =
+            (timestamp > 0.0) ? timestamp : GetTime();
+        if (state.active_touch_count == 0) {
+          state.touch_start_time = effective_timestamp;
+          state.inertia_active = false;
+          state.inertia_velocity = ImVec2(0, 0);
+          state.pending_cancel = false;
+        }
+        touch->id = id;
+        touch->position = ImVec2(x, y);
+        touch->start_position = ImVec2(x, y);
+        touch->previous_position = ImVec2(x, y);
+        touch->pressure = pressure;
+        touch->timestamp = effective_timestamp;
+        touch->active = true;
+      }
+      break;
+    }
+    case 1: {  // Touch move
+      TouchPoint* touch = FindTouchById(id);
+      if (touch) {
+        touch->previous_position = touch->position;
+        touch->position = ImVec2(x, y);
+        touch->pressure = pressure;
+      }
+      break;
+    }
+    case 2: {  // Touch end
+      TouchPoint* touch = FindTouchById(id);
+      if (touch) {
+        touch->active = false;
+      }
+      break;
+    }
+    case 3: {  // Touch cancel
+      CancelActiveGestures();
+      state.touch_mode = true;
+      return;
+    }
+    default:
+      break;
+  }
+
+  CountActiveTouches();
+  state.touch_mode = true;
+}
+
+void TouchInput::OnGestureEvent(int type, int phase, float x, float y,
+                                float scale, float rotation) {
+  auto& state = g_touch_state;
+  const auto gesture_type = static_cast<TouchGesture>(type);
+  const auto gesture_phase = static_cast<TouchPhase>(phase);
+
+  if (gesture_phase == TouchPhase::kCancelled) {
+    state.current_gesture.gesture = gesture_type;
+    CancelActiveGestures();
+    return;
+  }
+
+  auto& gesture = state.current_gesture;
+  gesture.gesture = gesture_type;
+  gesture.phase = gesture_phase;
+  gesture.position = ImVec2(x, y);
+  gesture.scale = scale;
+  gesture.rotation = rotation;
+
+  // Apply gesture effects
+  if (gesture.gesture == TouchGesture::kPinchZoom) {
+    auto& config = state.config;
+    float new_zoom = state.zoom_level * scale;
+    state.zoom_level = std::clamp(new_zoom, config.min_zoom, config.max_zoom);
+    state.zoom_center = ImVec2(x, y);
+  } else if (gesture.gesture == TouchGesture::kRotate) {
+    state.rotation = rotation;
+  }
 }
 
 // === Platform-Specific Implementation ===
@@ -657,74 +921,6 @@ void OnGestureEvent(int type, int phase, float x, float y, float scale,
 }
 
 }  // extern "C"
-
-void TouchInput::OnTouchEvent(int type, int id, float x, float y,
-                              float pressure, double timestamp) {
-  auto& state = g_touch_state;
-
-  switch (type) {
-    case 0: {  // Touch start
-      TouchPoint* touch = FindInactiveSlot();
-      if (touch) {
-        touch->id = id;
-        touch->position = ImVec2(x, y);
-        touch->start_position = ImVec2(x, y);
-        touch->previous_position = ImVec2(x, y);
-        touch->pressure = pressure;
-        touch->timestamp = timestamp;
-        touch->active = true;
-
-        // Track touch start time for tap detection
-        if (state.active_touch_count == 0) {
-          state.touch_start_time = timestamp;
-        }
-      }
-      break;
-    }
-    case 1: {  // Touch move
-      TouchPoint* touch = FindTouchById(id);
-      if (touch) {
-        touch->previous_position = touch->position;
-        touch->position = ImVec2(x, y);
-        touch->pressure = pressure;
-      }
-      break;
-    }
-    case 2:    // Touch end
-    case 3: {  // Touch cancel
-      TouchPoint* touch = FindTouchById(id);
-      if (touch) {
-        touch->active = false;
-      }
-      break;
-    }
-  }
-
-  CountActiveTouches();
-  state.touch_mode = true;
-}
-
-void TouchInput::OnGestureEvent(int type, int phase, float x, float y,
-                                float scale, float rotation) {
-  auto& state = g_touch_state;
-  auto& gesture = state.current_gesture;
-
-  gesture.gesture = static_cast<TouchGesture>(type);
-  gesture.phase = static_cast<TouchPhase>(phase);
-  gesture.position = ImVec2(x, y);
-  gesture.scale = scale;
-  gesture.rotation = rotation;
-
-  // Apply gesture effects
-  if (gesture.gesture == TouchGesture::kPinchZoom) {
-    auto& config = state.config;
-    float new_zoom = state.zoom_level * scale;
-    state.zoom_level = std::clamp(new_zoom, config.min_zoom, config.max_zoom);
-    state.zoom_center = ImVec2(x, y);
-  } else if (gesture.gesture == TouchGesture::kRotate) {
-    state.rotation = rotation;
-  }
-}
 
 #else  // Non-Emscripten (desktop) builds
 

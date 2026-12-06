@@ -260,6 +260,148 @@ TEST(SessionRestoreStateTest, ResolvesDefaultPathUnderHomeDotYaze) {
             home.path / ".yaze" / "session_restore.json");
 }
 
+TEST(SessionRestoreStateTest, RoundTripsPanelScrollFiltersAndRightDrawerTab) {
+  ScopedDir dir(yaze::test::UniqueTempPath("session_restore_panels"));
+  const fs::path restore_path = dir.path / "session_restore.json";
+
+  SessionRestoreState state;
+  state.sessions = {{"", "/tmp/rom_a.sfc"}};
+  state.active_editor_type = "Dungeon";
+  state.has_auto_reload_clean_on_external_change = true;
+  state.panel_scroll_y = {
+      {"dungeon.room_list", 248.5f},
+      {"sprite.directory", 0.0f},
+      {"overworld.tile16", 1024.25f},
+  };
+  state.panel_filters = {
+      {"dungeon.room_list", "Boss"},
+      {"sprite.directory", "0x2A"},
+      {"message.list", ""},
+  };
+  state.active_right_drawer_tab = "properties";
+
+  ASSERT_OK(state.Save(restore_path));
+  SessionRestoreState loaded;
+  ASSERT_OK_AND_ASSIGN(loaded, SessionRestoreState::Load(restore_path));
+  EXPECT_EQ(loaded, state);
+  EXPECT_FLOAT_EQ(loaded.panel_scroll_y.at("dungeon.room_list"), 248.5f);
+  EXPECT_FLOAT_EQ(loaded.panel_scroll_y.at("sprite.directory"), 0.0f);
+  EXPECT_FLOAT_EQ(loaded.panel_scroll_y.at("overworld.tile16"), 1024.25f);
+  EXPECT_EQ(loaded.panel_filters.at("dungeon.room_list"), "Boss");
+  EXPECT_EQ(loaded.panel_filters.at("sprite.directory"), "0x2A");
+  EXPECT_EQ(loaded.panel_filters.at("message.list"), "");
+  EXPECT_EQ(loaded.active_right_drawer_tab, "properties");
+
+  // Verify operator== distinguishes changes in each new field.
+  SessionRestoreState diff_scroll = loaded;
+  diff_scroll.panel_scroll_y["dungeon.room_list"] = 12.0f;
+  EXPECT_NE(diff_scroll, loaded);
+
+  SessionRestoreState diff_filter = loaded;
+  diff_filter.panel_filters["dungeon.room_list"] = "Chest";
+  EXPECT_NE(diff_filter, loaded);
+
+  SessionRestoreState diff_drawer = loaded;
+  diff_drawer.active_right_drawer_tab = "agent";
+  EXPECT_NE(diff_drawer, loaded);
+}
+
+TEST(SessionRestoreStateTest, LegacyJsonWithoutPanelStateParsesWithDefaults) {
+  const nlohmann::json legacy_doc = {
+      {"version", SessionRestoreState::kCurrentVersion},
+      {"sessions", nlohmann::json::array({
+                       {{"project_path", "/tmp/legacy.yazeproj"},
+                        {"rom_path", "/tmp/legacy.sfc"}},
+                   })},
+      {"active_session_index", 0},
+      {"active_editor_type", "Overworld"},
+      {"auto_reload_clean_on_external_change", false},
+      {"dungeon_viewport", nullptr},
+      {"overworld_viewport", nullptr},
+  };
+
+  SessionRestoreState loaded;
+  ASSERT_OK_AND_ASSIGN(loaded, SessionRestoreState::FromJson(legacy_doc));
+  EXPECT_EQ(loaded.version, SessionRestoreState::kCurrentVersion);
+  ASSERT_EQ(loaded.sessions.size(), 1u);
+  EXPECT_EQ(loaded.active_editor_type, "Overworld");
+  EXPECT_TRUE(loaded.panel_scroll_y.empty());
+  EXPECT_TRUE(loaded.panel_filters.empty());
+  EXPECT_TRUE(loaded.active_right_drawer_tab.empty());
+}
+
+TEST(SessionRestoreStateTest,
+     SanitizesInvalidScrollOffsetsAndMalformedPanelFields) {
+  // Invalid values in C++ state must not serialize into panel_scroll_y.
+  SessionRestoreState dirty;
+  dirty.panel_scroll_y = {
+      {"valid_zero", 0.0f},
+      {"valid_pos", 315.5f},
+      {"neg", -12.0f},
+      {"nan_val", std::numeric_limits<float>::quiet_NaN()},
+      {"pos_inf", std::numeric_limits<float>::infinity()},
+      {"neg_inf", -std::numeric_limits<float>::infinity()},
+      {"", 42.0f},
+  };
+  dirty.panel_filters = {
+      {"valid_panel", "zelda"},
+      {"", "ignored"},
+  };
+
+  const nlohmann::json serialized = dirty.ToJson();
+  SessionRestoreState round_tripped;
+  ASSERT_OK_AND_ASSIGN(round_tripped,
+                       SessionRestoreState::FromJson(serialized));
+  ASSERT_EQ(round_tripped.panel_scroll_y.size(), 2u);
+  EXPECT_FLOAT_EQ(round_tripped.panel_scroll_y.at("valid_zero"), 0.0f);
+  EXPECT_FLOAT_EQ(round_tripped.panel_scroll_y.at("valid_pos"), 315.5f);
+  ASSERT_EQ(round_tripped.panel_filters.size(), 1u);
+  EXPECT_EQ(round_tripped.panel_filters.at("valid_panel"), "zelda");
+
+  // Direct JSON with negative, float-overflow, null, string, and empty keys.
+  const nlohmann::json raw_doc = nlohmann::json::parse(R"({
+    "version": 1,
+    "panel_scroll_y": {
+      "ok_zero": 0.0,
+      "ok_pos": 412.75,
+      "negative": -24.5,
+      "overflow_pos": 1e308,
+      "overflow_neg": -1e308,
+      "null_entry": null,
+      "string_entry": "not_a_number",
+      "": 10.0
+    },
+    "panel_filters": {
+      "ok": "room",
+      "bad_int": 123,
+      "bad_null": null,
+      "": "empty_key"
+    },
+    "active_right_drawer_tab": "inspector"
+  })");
+  SessionRestoreState sanitized;
+  ASSERT_OK_AND_ASSIGN(sanitized, SessionRestoreState::FromJson(raw_doc));
+  ASSERT_EQ(sanitized.panel_scroll_y.size(), 2u);
+  EXPECT_FLOAT_EQ(sanitized.panel_scroll_y.at("ok_zero"), 0.0f);
+  EXPECT_FLOAT_EQ(sanitized.panel_scroll_y.at("ok_pos"), 412.75f);
+  ASSERT_EQ(sanitized.panel_filters.size(), 1u);
+  EXPECT_EQ(sanitized.panel_filters.at("ok"), "room");
+  EXPECT_EQ(sanitized.active_right_drawer_tab, "inspector");
+
+  // Completely wrong top-level JSON types for the new fields are safely ignored.
+  const nlohmann::json wrong_types = nlohmann::json::parse(R"({
+    "version": 1,
+    "panel_scroll_y": [1, 2, 3],
+    "panel_filters": 42,
+    "active_right_drawer_tab": 99
+  })");
+  SessionRestoreState defaults;
+  ASSERT_OK_AND_ASSIGN(defaults, SessionRestoreState::FromJson(wrong_types));
+  EXPECT_TRUE(defaults.panel_scroll_y.empty());
+  EXPECT_TRUE(defaults.panel_filters.empty());
+  EXPECT_TRUE(defaults.active_right_drawer_tab.empty());
+}
+
 TEST(SessionRestoreIntegrationTest,
      RestoresMultiSessionActiveTabEditorAndLiveSync) {
   FeatureFlagsGuard flags_guard;

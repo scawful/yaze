@@ -8,6 +8,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -288,6 +289,7 @@ void PropertyRowHex(const char* label, uint8_t value) {
   ImGui::TableNextColumn();
   ImGui::Text("%s", label);
   ImGui::TableNextColumn();
+  ScopedTabularFont tabular_font;
   ImGui::Text(tr("0x%02X"), value);
 }
 
@@ -295,6 +297,7 @@ void PropertyRowHex(const char* label, uint16_t value) {
   ImGui::TableNextColumn();
   ImGui::Text("%s", label);
   ImGui::TableNextColumn();
+  ScopedTabularFont tabular_font;
   ImGui::Text(tr("0x%04X"), value);
 }
 
@@ -765,6 +768,7 @@ void EndTwoColumns() {
 bool LabeledInputHex(const char* label, uint8_t* value) {
   BeginField(label);
   ItemWidthScope width_scope(60);
+  ScopedTabularFont tabular_font;
   bool changed =
       ImGui::InputScalar("##hex", ImGuiDataType_U8, value, nullptr, nullptr,
                          "%02X", ImGuiInputTextFlags_CharsHexadecimal);
@@ -775,6 +779,7 @@ bool LabeledInputHex(const char* label, uint8_t* value) {
 bool LabeledInputHex(const char* label, uint16_t* value) {
   BeginField(label);
   ItemWidthScope width_scope(80);
+  ScopedTabularFont tabular_font;
   bool changed =
       ImGui::InputScalar("##hex", ImGuiDataType_U16, value, nullptr, nullptr,
                          "%04X", ImGuiInputTextFlags_CharsHexadecimal);
@@ -1023,6 +1028,136 @@ void SaveScopeBanner(const char* scope_label, const char* detail) {
                          inner_w);
     }
   }
+}
+
+// ============================================================================
+// Baseline Alignment & Tabular Readouts
+// ============================================================================
+
+void AlignIconLabelBaseline(const char* icon, const char* label,
+                            SemanticColor color, bool align_to_frame_padding) {
+  if (ImGui::GetCurrentContext() == nullptr ||
+      ImGui::GetCurrentWindowRead() == nullptr) {
+    return;
+  }
+  const bool has_icon = icon != nullptr && icon[0] != '\0';
+  const bool has_label = label != nullptr && label[0] != '\0';
+  if (!has_icon && !has_label) {
+    return;
+  }
+
+  if (align_to_frame_padding) {
+    ImGui::AlignTextToFramePadding();
+  }
+
+  const ImVec4 text_color = ResolveSemanticColor(color);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  if (has_icon) {
+    ColoredText(icon, text_color);
+  }
+  if (has_icon && has_label) {
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    if (align_to_frame_padding) {
+      ImGui::AlignTextToFramePadding();
+    }
+  }
+  if (has_label) {
+    ColoredText(label, text_color);
+  }
+}
+
+void DrawAlignedHexBadge(const char* value, const char* label, const char* icon,
+                         SemanticColor accent) {
+  if (ImGui::GetCurrentContext() == nullptr ||
+      ImGui::GetCurrentWindowRead() == nullptr || value == nullptr ||
+      value[0] == '\0') {
+    return;
+  }
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const bool has_icon = icon != nullptr && icon[0] != '\0';
+  const bool has_label = label != nullptr && label[0] != '\0';
+
+  ImGui::BeginGroup();
+  if (has_icon || has_label) {
+    AlignIconLabelBaseline(icon, label, SemanticColor::OnSurfaceVariant,
+                           /*align_to_frame_padding=*/true);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+  }
+
+  const ImVec4 accent_col = ResolveSemanticColor(accent);
+  const auto& theme = ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 win_bg =
+      CompositeColor(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg),
+                     ConvertColorToImVec4(theme.background.WithAlpha(1.0f)));
+  const ImVec4 badge_bg = CompositeColor(
+      ImVec4(accent_col.x, accent_col.y, accent_col.z, 0.16f), win_bg);
+  const ImVec4 badge_border(accent_col.x, accent_col.y, accent_col.z, 0.52f);
+
+  ImVec4 value_col(accent_col.x, accent_col.y, accent_col.z, 1.0f);
+  if (ContrastRatio(value_col, badge_bg) < 4.5f) {
+    value_col = TextColorForFill(badge_bg, value_col,
+                                 ResolveSemanticColor(SemanticColor::OnSurface),
+                                 ImGui::GetStyleColorVec4(ImGuiCol_Text),
+                                 ConvertColorToImVec4(theme.text_primary),
+                                 ConvertColorToImVec4(theme.background));
+  }
+
+  {
+    ScopedTabularFont tabular_font;
+    const ImVec2 text_size = ImGui::CalcTextSize(value);
+    const float pad_x = std::max(style.FramePadding.x, 6.0f);
+    const float badge_h = std::max(ImGui::GetFrameHeight(),
+                                   text_size.y + style.FramePadding.y * 2.0f);
+    const float badge_w = text_size.x + pad_x * 2.0f;
+
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(badge_w, badge_h));
+    const ImVec2 rect_max(origin.x + badge_w, origin.y + badge_h);
+    if (ImGui::IsRectVisible(origin, rect_max)) {
+      ImDrawList* draw_list = ImGui::GetWindowDrawList();
+      draw_list->AddRectFilled(origin, rect_max, ImGui::GetColorU32(badge_bg),
+                               style.FrameRounding);
+      draw_list->AddRect(origin, rect_max, ImGui::GetColorU32(badge_border),
+                         style.FrameRounding, 1.0f);
+      const ImVec2 text_pos(origin.x + pad_x,
+                            origin.y + (badge_h - text_size.y) * 0.5f);
+      draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
+                         ImGui::GetColorU32(value_col), value);
+    }
+  }
+  ImGui::EndGroup();
+}
+
+void DrawAlignedTabularReadout(const char* icon, const char* label,
+                               const char* value, SemanticColor label_color,
+                               SemanticColor value_color) {
+  if (ImGui::GetCurrentContext() == nullptr ||
+      ImGui::GetCurrentWindowRead() == nullptr) {
+    return;
+  }
+  const bool has_icon = icon != nullptr && icon[0] != '\0';
+  const bool has_label = label != nullptr && label[0] != '\0';
+  const bool has_value = value != nullptr && value[0] != '\0';
+  if (!has_icon && !has_label && !has_value) {
+    return;
+  }
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::BeginGroup();
+  if (has_icon || has_label) {
+    AlignIconLabelBaseline(icon, label, label_color,
+                           /*align_to_frame_padding=*/true);
+  }
+  if (has_value) {
+    if (has_icon || has_label) {
+      ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    }
+    ScopedTabularFont tabular_font;
+    ImGui::AlignTextToFramePadding();
+    ColoredText(value, ResolveSemanticColor(value_color));
+  }
+  ImGui::EndGroup();
 }
 
 }  // namespace gui

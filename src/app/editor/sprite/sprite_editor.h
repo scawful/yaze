@@ -254,11 +254,17 @@ class SpriteEditor : public Editor {
   // Editor-Level Methods
   // ============================================================
   void HandleEditorShortcuts();
-  // Called from inside a panel window: records that this editor has focus for
-  // the next HandleEditorShortcuts().
-  void NoteShortcutFocus() {
-    shortcut_focus_ |=
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+  // Called from inside a panel window: records which sprite editor mode has
+  // focus for the next HandleEditorShortcuts().
+  void NoteShortcutFocus(SpriteMode mode) {
+    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+      return;
+    }
+    if (mode == SpriteMode::kVanilla) {
+      vanilla_shortcut_focus_ = true;
+    } else {
+      custom_shortcut_focus_ = true;
+    }
   }
 
   // ============================================================
@@ -396,7 +402,10 @@ class SpriteEditor : public Editor {
 
   // Animation playback state
   bool animation_playing_ = false;
-  bool shortcut_focus_ = false;  // a sprite panel was focused this frame
+  bool vanilla_shortcut_focus_ =
+      false;  // vanilla sprite panel focused this frame
+  bool custom_shortcut_focus_ =
+      false;  // custom sprite panel focused this frame
   int current_frame_ = 0;
   int current_animation_index_ = 0;
   float frame_timer_ = 0.0f;

@@ -349,7 +349,8 @@ std::string TruncateLabel(std::string text, size_t max_chars) {
 }  // namespace
 
 void PixelEditorPanel::Initialize() {
-  // Canvas is initialized via member initializer list
+  // PixelEditorPanel owns cursor-anchored zoom via state_->zoom_level.
+  canvas_.SetWheelZoomEnabled(false);
 }
 
 PixelEditorPanel::~PixelEditorPanel() {
@@ -2633,6 +2634,7 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
         c_ptr = std::make_unique<gui::Canvas>(
             absl::StrCat("PopoutCanvas_", key), ImVec2(128.0f, 32.0f),
             gui::CanvasGridSize::k8x8);
+        c_ptr->SetWheelZoomEnabled(false);
       }
       active_canvas_ = c_ptr.get();
       rendering_popout_key_ = key;
@@ -3738,9 +3740,11 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
   }
 
   // Smooth cursor-anchored mouse-wheel zoom (Alt/Ctrl/Cmd + wheel, or wheel in
-  // Hand tool) without leaving the canvas.
+  // Hand tool) without leaving the canvas or stealing wheel from inputs/popups.
   const auto& wheel_io = ImGui::GetIO();
-  if (ImGui::IsWindowHovered() && wheel_io.MouseWheel != 0.0f &&
+  if (ImGui::IsWindowHovered() && !wheel_io.WantTextInput &&
+      !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+      wheel_io.MouseWheel != 0.0f &&
       (wheel_io.KeyAlt || wheel_io.KeyCtrl || wheel_io.KeySuper ||
        state_->current_tool == PixelTool::kHand)) {
     const float factor = std::pow(1.18f, wheel_io.MouseWheel);
@@ -3762,9 +3766,19 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     }
   }
 
-  // Show pixel info tooltip if enabled (or Alt held to peek)
-  if (ShouldShowHoverDetails() && cursor_in_canvas_) {
-    DrawPixelInfoTooltip(sheet);
+  // Show pixel info tooltip after hover-intent dwell (~250ms on the same
+  // pixel) when enabled, or immediately when Alt is held to peek.
+  const bool suppress_hover_tooltip =
+      is_drawing_ || dragging_paste_ ||
+      ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+  if (ShouldShowHoverDetails() && cursor_in_canvas_ &&
+      !suppress_hover_tooltip) {
+    if (pixel_hover_intent_.Update(cursor_in_canvas_, cursor_x_, cursor_y_,
+                                   ImGui::GetTime(), ImGui::GetIO().KeyAlt)) {
+      DrawPixelInfoTooltip(sheet);
+    }
+  } else {
+    pixel_hover_intent_.Reset();
   }
 }
 

@@ -51,6 +51,41 @@ using gfx::Bitmap;
 using gfx::BitmapTable;
 
 /**
+ * @brief Input snapshot for desktop canvas wheel-zoom disambiguation
+ */
+struct CanvasWheelZoomInput {
+  bool wheel_zoom_enabled = true;
+  bool host_owns_wheel = false;
+  bool canvas_hovered = false;
+  bool want_text_input = false;
+  bool any_popup_open = false;
+  bool any_item_active_other = false;
+  bool ctrl_or_super_down = false;
+  float wheel_y = 0.0f;
+};
+
+/**
+ * @brief Result of evaluating desktop canvas wheel zoom
+ */
+struct CanvasWheelZoomResult {
+  bool consumed = false;
+  float new_scale = 1.0f;
+  ImVec2 new_scrolling = ImVec2(0, 0);
+};
+
+/**
+ * @brief Pure gesture-disambiguation helper for desktop Ctrl/Cmd+Wheel zoom.
+ *
+ * Only consumes wheel input when the canvas owns hover/focus (not typing in a
+ * text input, no popup open, no other widget active, and host did not claim
+ * wheel navigation via ImGuiWindowFlags_NoScrollWithMouse).
+ */
+CanvasWheelZoomResult EvaluateDesktopWheelZoom(
+    const CanvasWheelZoomInput& input, const CanvasGeometry& geometry,
+    float current_scale, ImVec2 mouse_screen_pos, float min_scale = 0.25f,
+    float max_scale = 8.0f);
+
+/**
  * @class Canvas
  * @brief Modern, robust canvas for drawing and manipulating graphics.
  *
@@ -374,6 +409,11 @@ class Canvas {
   // COMPAT: prefer CanvasRuntime.scale for per-frame scale control
   void set_global_scale(float scale);
   void set_draggable(bool draggable) { draggable_ = draggable; }
+  void SetWheelZoomEnabled(bool enabled) {
+    wheel_zoom_enabled_ = enabled;
+    wheel_zoom_explicit_ = true;
+  }
+  bool IsWheelZoomEnabled() const { return wheel_zoom_enabled_; }
 
   // Modern accessors using modular structure
   bool IsSelectRectActive() const { return select_rect_active_; }
@@ -582,6 +622,9 @@ class Canvas {
   bool enable_context_menu_ = true;
   bool custom_canvas_size_ = false;
   bool draggable_ = false;
+  bool wheel_zoom_enabled_ = true;
+  bool wheel_zoom_explicit_ = false;
+  bool rect_drag_in_progress_ = false;
 };
 
 struct CanvasMenuAction {

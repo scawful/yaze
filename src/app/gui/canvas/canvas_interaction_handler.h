@@ -24,6 +24,42 @@ enum class TileInteractionMode {
 };
 
 /**
+ * @brief Explicit finite state machine state for pointer-driven canvas gestures
+ */
+enum class CanvasPointerState {
+  kIdle,
+  kPendingDrag,
+  kActiveDrag,
+  kActiveMarquee,
+  kActivePaint
+};
+
+/**
+ * @brief Transition outcome emitted by CanvasInteractionHandler::StepPointer
+ */
+enum class CanvasPointerEvent {
+  kNone,
+  kStarted,
+  kUpdated,
+  kCommitted,
+  kCancelled
+};
+
+/**
+ * @brief Per-frame pointer input snapshot for the canvas interaction FSM
+ */
+struct CanvasPointerInput {
+  ImVec2 pointer_screen_pos = ImVec2(0, 0);
+  ImVec2 pointer_canvas_pos = ImVec2(0, 0);
+  bool is_hovered = false;
+  bool primary_down = false;
+  bool primary_pressed = false;
+  bool primary_released = false;
+  bool cancel_requested = false;
+  bool want_text_input = false;
+};
+
+/**
  * @brief Result of a tile interaction operation
  */
 struct TileInteractionResult {
@@ -184,9 +220,45 @@ class CanvasInteractionHandler {
    */
   void SetSelectedTilePosition(ImVec2 pos) { selected_tile_pos_ = pos; }
 
+  // ==================== Pointer FSM & Capture ====================
+
+  static constexpr float kDefaultDragHysteresisPx = 4.0f;
+
+  CanvasPointerState GetPointerState() const { return pointer_state_; }
+  bool HasPointerCapture() const { return pointer_captured_; }
+  float GetDragHysteresis() const { return drag_hysteresis_px_; }
+  void SetDragHysteresis(float pixels);
+  ImVec2 GetPointerAnchorScreenPos() const { return pointer_anchor_screen_; }
+  ImVec2 GetPointerAnchorCanvasPos() const { return pointer_anchor_canvas_; }
+  ImVec2 GetPointerCurrentCanvasPos() const { return pointer_current_canvas_; }
+
+  /**
+   * @brief Advance the pointer interaction FSM with a per-frame input snapshot.
+   *
+   * Enforces deadband hysteresis before entering kActiveDrag/kActiveMarquee,
+   * retains pointer capture across canvas edges while held, and cancels cleanly
+   * without emitting a commit when cancel_requested is true (Esc/right-click).
+   */
+  CanvasPointerEvent StepPointer(const CanvasPointerInput& input);
+
+  /**
+   * @brief Cancel any in-progress drag/marquee/paint and clear transient state
+   *        without emitting a commit.
+   */
+  void CancelActiveInteraction();
+
  private:
   std::string canvas_id_;
   TileInteractionMode current_mode_ = TileInteractionMode::kNone;
+
+  // Pointer FSM state
+  CanvasPointerState pointer_state_ = CanvasPointerState::kIdle;
+  bool pointer_captured_ = false;
+  bool suppress_until_primary_release_ = false;
+  float drag_hysteresis_px_ = kDefaultDragHysteresisPx;
+  ImVec2 pointer_anchor_screen_ = ImVec2(0, 0);
+  ImVec2 pointer_anchor_canvas_ = ImVec2(0, 0);
+  ImVec2 pointer_current_canvas_ = ImVec2(0, 0);
 
   // Interaction state
   ImVector<ImVec2> hover_points_;              // Current hover preview points

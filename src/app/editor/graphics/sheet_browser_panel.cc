@@ -212,6 +212,7 @@ void SheetBrowserPanel::Initialize() {
   // Initialize with sensible defaults
   thumbnail_scale_ = 3.0f;
   columns_ = 2;
+  thumbnail_canvas_.SetWheelZoomEnabled(false);
 }
 
 void SheetBrowserPanel::Draw(bool* p_open) {
@@ -693,55 +694,70 @@ bool SheetBrowserPanel::DrawCustomPageQuickPicker(const std::string& asset_id,
   const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
   const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
 
-  for (size_t i = 0; i < target->pages.size(); ++i) {
-    if (cols > 1 && (i % static_cast<size_t>(cols)) != 0) {
-      ImGui::SameLine(0.0f, 6.0f);
-    }
-    const auto& page = target->pages[i];
-    gui::IdScope page_scope(static_cast<int>(i));
-    const ImVec2 min_pt = ImGui::GetCursorScreenPos();
-    const ImVec2 max_pt(min_pt.x + cell_w, min_pt.y + cell_h);
-    const bool clicked =
-        ImGui::InvisibleButton("##QuickPageCard", ImVec2(cell_w, cell_h));
-    gui::AutoRegisterLastItem(
-        "button", absl::StrFormat("Quick page %s %zu", target->id, i));
-    const bool hovered = ImGui::IsItemHovered();
-    const bool is_active = (i == current_page_index);
+  const int total_rows =
+      static_cast<int>((target->pages.size() + static_cast<size_t>(cols) - 1) /
+                       static_cast<size_t>(cols));
+  const float row_height = cell_h + ImGui::GetStyle().ItemSpacing.y;
+  ImGuiListClipper clipper;
+  clipper.Begin(total_rows, row_height);
+  while (clipper.Step()) {
+    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+      for (int col = 0; col < cols; ++col) {
+        const size_t i = static_cast<size_t>(row) * static_cast<size_t>(cols) +
+                         static_cast<size_t>(col);
+        if (i >= target->pages.size()) {
+          break;
+        }
+        if (col > 0) {
+          ImGui::SameLine(0.0f, 6.0f);
+        }
+        const auto& page = target->pages[i];
+        gui::IdScope page_scope(static_cast<int>(i));
+        const ImVec2 min_pt = ImGui::GetCursorScreenPos();
+        const ImVec2 max_pt(min_pt.x + cell_w, min_pt.y + cell_h);
+        const bool clicked =
+            ImGui::InvisibleButton("##QuickPageCard", ImVec2(cell_w, cell_h));
+        gui::AutoRegisterLastItem(
+            "button", absl::StrFormat("Quick page %s %zu", target->id, i));
+        const bool hovered = ImGui::IsItemHovered();
+        const bool is_active = (i == current_page_index);
 
-    const CustomGfxPagePreview* preview = nullptr;
-    if (ImGui::IsRectVisible(ImVec2(min_pt.x, min_pt.y - 80.0f),
-                             ImVec2(max_pt.x, max_pt.y + 80.0f))) {
-      preview = cache.GetOrLoad(*custom_manifest_, *target, i);
-    }
+        const CustomGfxPagePreview* preview = nullptr;
+        if (ImGui::IsRectVisible(ImVec2(min_pt.x, min_pt.y - 80.0f),
+                                 ImVec2(max_pt.x, max_pt.y + 80.0f))) {
+          preview = cache.GetOrLoad(*custom_manifest_, *target, i);
+        }
 
-    auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(min_pt, max_pt, hovered ? hover_bg : card_bg, 4.0f);
-    draw->AddRect(min_pt, max_pt, is_active ? active_border : normal_border,
-                  4.0f, is_active ? 2.0f : 1.0f);
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(min_pt, max_pt, hovered ? hover_bg : card_bg, 4.0f);
+        draw->AddRect(min_pt, max_pt, is_active ? active_border : normal_border,
+                      4.0f, is_active ? 2.0f : 1.0f);
 
-    const std::string header =
-        absl::StrFormat("#%zu %s %s", i + 1, page.hex, page.label);
-    DrawEllipsizedText(draw, ImVec2(min_pt.x + 6.0f, min_pt.y + 4.0f),
-                       cell_w - 12.0f, is_active ? active_border : text_col,
-                       header);
+        const std::string header =
+            absl::StrFormat("#%zu %s %s", i + 1, page.hex, page.label);
+        DrawEllipsizedText(draw, ImVec2(min_pt.x + 6.0f, min_pt.y + 4.0f),
+                           cell_w - 12.0f, is_active ? active_border : text_col,
+                           header);
 
-    const ImVec2 thumb_min(min_pt.x + 6.0f, min_pt.y + line_h + 8.0f);
-    const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
-    DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
-    draw->AddRect(thumb_min, thumb_max, muted_col, 0.0f, 1.0f);
+        const ImVec2 thumb_min(min_pt.x + 6.0f, min_pt.y + line_h + 8.0f);
+        const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
+        DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
+        draw->AddRect(thumb_min, thumb_max, muted_col, 0.0f, 1.0f);
 
-    if (hovered && ShouldShowHoverDetails()) {
-      ImGui::BeginTooltip();
-      ImGui::Text("#%zu (%s) — %s", i + 1, page.hex.c_str(),
-                  page.label.c_str());
-      if (!page.palette_key.empty() && page.palette_key != "primary") {
-        ImGui::TextDisabled("Palette: %s", page.palette_key.c_str());
+        if (hovered && ShouldShowHoverDetails()) {
+          ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+          ImGui::Text("#%zu (%s) — %s", i + 1, page.hex.c_str(),
+                      page.label.c_str());
+          if (!page.palette_key.empty() && page.palette_key != "primary") {
+            ImGui::TextDisabled("Palette: %s", page.palette_key.c_str());
+          }
+          ImGui::EndTooltip();
+        }
+        if (clicked) {
+          OpenCustomSheetPageAndReport(*custom_manifest_, *target, i);
+          picked = true;
+        }
       }
-      ImGui::EndTooltip();
-    }
-    if (clicked) {
-      OpenCustomSheetPageAndReport(*custom_manifest_, *target, i);
-      picked = true;
     }
   }
   ImGui::EndChild();
@@ -961,7 +977,8 @@ void SheetBrowserPanel::DrawCustomAssetGallery(
   const ImU32 warn_col = ImGui::ColorConvertFloat4ToU32(gui::GetWarningColor());
   const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
   const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-  const ImU32 badge_bg = IM_COL32(50, 56, 66, 220);
+  const ImU32 badge_bg = ImGui::GetColorU32(ImGuiCol_FrameBgActive);
+  const ImU32 subtle_badge_bg = ImGui::GetColorU32(ImGuiCol_FrameBg);
 
   const float line_h = ImGui::GetTextLineHeight();
   const float avail_w = std::max(160.0f, ImGui::GetContentRegionAvail().x);
@@ -973,159 +990,168 @@ void SheetBrowserPanel::DrawCustomAssetGallery(
       pad + line_h + 4.0f + thumb_h + 3.0f + swatch_h + 4.0f + line_h + pad;
 
   auto* draw = ImGui::GetWindowDrawList();
+  const float row_height = card_h + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+  ImGuiListClipper clipper;
+  clipper.Begin(static_cast<int>(filtered_indices.size()), row_height);
+  while (clipper.Step()) {
+    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+      const size_t idx = filtered_indices[static_cast<size_t>(row)];
+      const auto& asset = manifest.assets[idx];
+      gui::IdScope asset_scope(asset.id.c_str());
 
-  for (size_t idx : filtered_indices) {
-    const auto& asset = manifest.assets[idx];
-    gui::IdScope asset_scope(asset.id.c_str());
+      const ImVec2 card_min = ImGui::GetCursorScreenPos();
+      const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
+      const bool clicked =
+          ImGui::InvisibleButton("##CustomAssetCard", ImVec2(avail_w, card_h));
+      gui::AutoRegisterLastItem("button", "Custom asset " + asset.id);
+      const bool hovered = ImGui::IsItemHovered();
+      const bool double_clicked =
+          hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+      const bool is_editing =
+          active_custom.has_value() && active_custom->first == asset.id;
 
-    const ImVec2 card_min = ImGui::GetCursorScreenPos();
-    const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
-    const bool clicked =
-        ImGui::InvisibleButton("##CustomAssetCard", ImVec2(avail_w, card_h));
-    gui::AutoRegisterLastItem("button", "Custom asset " + asset.id);
-    const bool hovered = ImGui::IsItemHovered();
-    const bool double_clicked =
-        hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-    const bool is_editing =
-        active_custom.has_value() && active_custom->first == asset.id;
-
-    // Lazy visibility-culled preview load (with small prefetch margin).
-    const CustomGfxPagePreview* preview = nullptr;
-    if (!asset.pages.empty() &&
-        ImGui::IsRectVisible(ImVec2(card_min.x, card_min.y - 160.0f),
-                             ImVec2(card_max.x, card_max.y + 160.0f))) {
-      preview = cache.GetOrLoad(manifest, asset, 0);
-    }
-
-    draw->AddRectFilled(card_min, card_max, hovered ? hover_bg : card_bg, 4.0f);
-    draw->AddRect(
-        card_min, card_max,
-        is_editing ? primary_col : (hovered ? primary_col : normal_border),
-        4.0f, is_editing ? 2.0f : 1.0f);
-
-    // Header row: ellipsized asset title + right-aligned [Custom Xbpp] badges.
-    const bool multi_page = asset.pages.size() > 1;
-    const std::string page_badge =
-        multi_page ? absl::StrFormat("Custom %dbpp · %zu pg", asset.bpp,
-                                     asset.pages.size())
-                   : absl::StrFormat("Custom %dbpp", asset.bpp);
-    const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
-    const bool restricted =
-        (asset.allowed_index_mask & depth_mask) != depth_mask;
-
-    float right_cursor = card_max.x - pad;
-    const float badge_w = CalcPillBadgeWidth(page_badge);
-    right_cursor -= badge_w;
-    DrawPillBadge(draw, ImVec2(right_cursor, card_min.y + pad - 1.0f),
-                  page_badge, multi_page ? badge_bg : IM_COL32(42, 46, 54, 210),
-                  multi_page ? text_col : muted_col);
-    if (restricted) {
-      const float lock_w = ImGui::CalcTextSize(ICON_MD_LOCK).x;
-      right_cursor -= (lock_w + 4.0f);
-      draw->AddText(ImVec2(right_cursor, card_min.y + pad), warn_col,
-                    ICON_MD_LOCK);
-    }
-    const float title_max_w =
-        std::max(24.0f, right_cursor - (card_min.x + pad) - 6.0f);
-    DrawEllipsizedText(draw, ImVec2(card_min.x + pad, card_min.y + pad),
-                       title_max_w, text_col, asset.label);
-
-    // Page 0 Thumbnail preview.
-    const ImVec2 thumb_min(card_min.x + pad, card_min.y + pad + line_h + 4.0f);
-    const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
-    DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
-    draw->AddRect(thumb_min, thumb_max, IM_COL32(60, 64, 74, 200), 0.0f, 1.0f);
-
-    // Palette swatch strip.
-    const ImVec2 swatch_min(thumb_min.x, thumb_max.y + 3.0f);
-    const ImVec2 swatch_max(thumb_max.x, swatch_min.y + swatch_h);
-    if (preview != nullptr && preview->loaded) {
-      DrawPaletteSwatchStrip(draw, preview->palette, asset.bpp,
-                             asset.allowed_index_mask, swatch_min, swatch_max);
-    } else {
-      draw->AddRectFilled(swatch_min, swatch_max, IM_COL32(34, 37, 44, 200));
-    }
-
-    // Footer row: id + category on left; active / action hint on right.
-    const float footer_y = swatch_max.y + 4.0f;
-    std::string right_hint;
-    ImU32 right_hint_col = muted_col;
-    if (is_editing) {
-      right_hint = absl::StrFormat("EDITING #%zu", active_custom->second + 1);
-      right_hint_col = success_col;
-    } else if (hovered) {
-      right_hint = multi_page ? "Pages " ICON_MD_CHEVRON_RIGHT
-                              : "Edit " ICON_MD_CHEVRON_RIGHT;
-      right_hint_col = primary_col;
-    }
-    float footer_right = card_max.x - pad;
-    if (!right_hint.empty()) {
-      const float rw = ImGui::CalcTextSize(right_hint.c_str()).x;
-      footer_right -= rw;
-      draw->AddText(ImVec2(footer_right, footer_y), right_hint_col,
-                    right_hint.c_str());
-      footer_right -= 6.0f;
-    }
-    std::string meta = asset.id;
-    if (selected_custom_category_.empty() && !asset.category.empty()) {
-      meta += " | " + FormatCustomCategoryDisplayName(asset.category);
-    }
-    DrawEllipsizedText(draw, ImVec2(card_min.x + pad, footer_y),
-                       std::max(24.0f, footer_right - (card_min.x + pad)),
-                       muted_col, meta);
-
-    // Rich magnified hover tooltip.
-    if (hovered && ShouldShowHoverDetails()) {
-      ImGui::BeginTooltip();
-      ImGui::TextUnformatted(asset.label.c_str());
-      ImGui::TextDisabled(
-          "ID: %s | %s | %dbpp | %zu page(s)", asset.id.c_str(),
-          FormatCustomCategoryDisplayName(asset.category).c_str(), asset.bpp,
-          asset.pages.size());
-      if (preview != nullptr && preview->loaded) {
-        const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
-        const ImVec2 tip_sz(320.0f, 80.0f);
-        ImGui::Dummy(tip_sz);
-        auto* tip_draw = ImGui::GetWindowDrawList();
-        DrawCustomPageThumbnail(
-            tip_draw, preview, tip_pos,
-            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
-        tip_draw->AddRect(tip_pos,
-                          ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
-                          normal_border, 0.0f, 1.0f);
+      // Lazy visibility-culled preview load (with small prefetch margin).
+      const CustomGfxPagePreview* preview = nullptr;
+      if (!asset.pages.empty() &&
+          ImGui::IsRectVisible(ImVec2(card_min.x, card_min.y - 160.0f),
+                               ImVec2(card_max.x, card_max.y + 160.0f))) {
+        preview = cache.GetOrLoad(manifest, asset, 0);
       }
-      if (!asset.palette_label.empty()) {
-        ImGui::TextWrapped("Palette: %s", asset.palette_label.c_str());
-      }
+
+      draw->AddRectFilled(card_min, card_max, hovered ? hover_bg : card_bg,
+                          4.0f);
+      draw->AddRect(
+          card_min, card_max,
+          is_editing ? primary_col : (hovered ? primary_col : normal_border),
+          4.0f, is_editing ? 2.0f : 1.0f);
+
+      // Header row: ellipsized asset title + right-aligned [Custom Xbpp] badges.
+      const bool multi_page = asset.pages.size() > 1;
+      const std::string page_badge =
+          multi_page ? absl::StrFormat("Custom %dbpp · %zu pg", asset.bpp,
+                                       asset.pages.size())
+                     : absl::StrFormat("Custom %dbpp", asset.bpp);
+      const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
+      const bool restricted =
+          (asset.allowed_index_mask & depth_mask) != depth_mask;
+
+      float right_cursor = card_max.x - pad;
+      const float badge_w = CalcPillBadgeWidth(page_badge);
+      right_cursor -= badge_w;
+      DrawPillBadge(draw, ImVec2(right_cursor, card_min.y + pad - 1.0f),
+                    page_badge, multi_page ? badge_bg : subtle_badge_bg,
+                    multi_page ? text_col : muted_col);
       if (restricted) {
-        ImGui::TextColored(
-            gui::GetWarningColor(), ICON_MD_LOCK " Allowed indices: %s",
-            core::FormatAllowedIndexSummary(asset.allowed_index_mask, asset.bpp)
-                .c_str());
+        const float lock_w = ImGui::CalcTextSize(ICON_MD_LOCK).x;
+        right_cursor -= (lock_w + 4.0f);
+        draw->AddText(ImVec2(right_cursor, card_min.y + pad), warn_col,
+                      ICON_MD_LOCK);
       }
-      if (!asset.dma_budget.empty()) {
-        ImGui::TextDisabled("Budget: %s", asset.dma_budget.c_str());
-      }
-      ImGui::TextDisabled(
-          "%s", multi_page
-                    ? "Click to browse pages | double-click to edit Page 1"
-                    : "Click to open in Pixel Editor");
-      ImGui::EndTooltip();
-    }
+      const float title_max_w =
+          std::max(24.0f, right_cursor - (card_min.x + pad) - 6.0f);
+      DrawEllipsizedText(draw, ImVec2(card_min.x + pad, card_min.y + pad),
+                         title_max_w, text_col, asset.label);
 
-    if (double_clicked && !asset.pages.empty()) {
-      if (multi_page) {
-        selected_custom_asset_id_ = asset.id;
+      // Page 0 Thumbnail preview.
+      const ImVec2 thumb_min(card_min.x + pad,
+                             card_min.y + pad + line_h + 4.0f);
+      const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
+      DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
+      draw->AddRect(thumb_min, thumb_max, normal_border, 0.0f, 1.0f);
+
+      // Palette swatch strip.
+      const ImVec2 swatch_min(thumb_min.x, thumb_max.y + 3.0f);
+      const ImVec2 swatch_max(thumb_max.x, swatch_min.y + swatch_h);
+      if (preview != nullptr && preview->loaded) {
+        DrawPaletteSwatchStrip(draw, preview->palette, asset.bpp,
+                               asset.allowed_index_mask, swatch_min,
+                               swatch_max);
+      } else {
+        draw->AddRectFilled(swatch_min, swatch_max, subtle_badge_bg);
       }
-      OpenCustomSheetPageAndReport(manifest, asset, 0);
-    } else if (clicked) {
-      if (multi_page) {
-        selected_custom_asset_id_ = asset.id;
-      } else if (!asset.pages.empty()) {
+
+      // Footer row: id + category on left; active / action hint on right.
+      const float footer_y = swatch_max.y + 4.0f;
+      std::string right_hint;
+      ImU32 right_hint_col = muted_col;
+      if (is_editing) {
+        right_hint = absl::StrFormat("EDITING #%zu", active_custom->second + 1);
+        right_hint_col = success_col;
+      } else if (hovered) {
+        right_hint = multi_page ? "Pages " ICON_MD_CHEVRON_RIGHT
+                                : "Edit " ICON_MD_CHEVRON_RIGHT;
+        right_hint_col = primary_col;
+      }
+      float footer_right = card_max.x - pad;
+      if (!right_hint.empty()) {
+        const float rw = ImGui::CalcTextSize(right_hint.c_str()).x;
+        footer_right -= rw;
+        draw->AddText(ImVec2(footer_right, footer_y), right_hint_col,
+                      right_hint.c_str());
+        footer_right -= 6.0f;
+      }
+      std::string meta = asset.id;
+      if (selected_custom_category_.empty() && !asset.category.empty()) {
+        meta += " | " + FormatCustomCategoryDisplayName(asset.category);
+      }
+      DrawEllipsizedText(draw, ImVec2(card_min.x + pad, footer_y),
+                         std::max(24.0f, footer_right - (card_min.x + pad)),
+                         muted_col, meta);
+
+      // Rich magnified hover tooltip.
+      if (hovered && ShouldShowHoverDetails()) {
+        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+        ImGui::TextUnformatted(asset.label.c_str());
+        ImGui::TextDisabled(
+            "ID: %s | %s | %dbpp | %zu page(s)", asset.id.c_str(),
+            FormatCustomCategoryDisplayName(asset.category).c_str(), asset.bpp,
+            asset.pages.size());
+        if (preview != nullptr && preview->loaded) {
+          const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
+          const ImVec2 tip_sz(320.0f, 80.0f);
+          ImGui::Dummy(tip_sz);
+          auto* tip_draw = ImGui::GetWindowDrawList();
+          DrawCustomPageThumbnail(
+              tip_draw, preview, tip_pos,
+              ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
+          tip_draw->AddRect(tip_pos,
+                            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
+                            normal_border, 0.0f, 1.0f);
+        }
+        if (!asset.palette_label.empty()) {
+          ImGui::TextWrapped("Palette: %s", asset.palette_label.c_str());
+        }
+        if (restricted) {
+          ImGui::TextColored(gui::GetWarningColor(),
+                             ICON_MD_LOCK " Allowed indices: %s",
+                             core::FormatAllowedIndexSummary(
+                                 asset.allowed_index_mask, asset.bpp)
+                                 .c_str());
+        }
+        if (!asset.dma_budget.empty()) {
+          ImGui::TextDisabled("Budget: %s", asset.dma_budget.c_str());
+        }
+        ImGui::TextDisabled(
+            "%s", multi_page
+                      ? "Click to browse pages | double-click to edit Page 1"
+                      : "Click to open in Pixel Editor");
+        ImGui::EndTooltip();
+      }
+
+      if (double_clicked && !asset.pages.empty()) {
+        if (multi_page) {
+          selected_custom_asset_id_ = asset.id;
+        }
         OpenCustomSheetPageAndReport(manifest, asset, 0);
+      } else if (clicked) {
+        if (multi_page) {
+          selected_custom_asset_id_ = asset.id;
+        } else if (!asset.pages.empty()) {
+          OpenCustomSheetPageAndReport(manifest, asset, 0);
+        }
       }
+      ImGui::Spacing();
     }
-    ImGui::Spacing();
   }
 
   ImGui::EndChild();
@@ -1236,6 +1262,10 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
       ImGui::ColorConvertFloat4ToU32(gui::GetSuccessColor());
   const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
   const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  const ImU32 on_primary_col = ImGui::GetColorU32(gui::GetOnPrimaryVec4());
+  const ImU32 subtle_badge_bg = ImGui::GetColorU32(ImGuiCol_FrameBg);
+  const ImU32 companion_badge_bg = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.secondary.WithAlpha(0.85f)));
 
   const float line_h = ImGui::GetTextLineHeight();
   const float avail_w = std::max(160.0f, ImGui::GetContentRegionAvail().x);
@@ -1246,110 +1276,121 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
   const float card_h = pad + line_h + 4.0f + thumb_h + 3.0f + swatch_h + pad;
 
   auto* draw = ImGui::GetWindowDrawList();
+  const float row_height = card_h + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+  ImGuiListClipper clipper;
+  clipper.Begin(static_cast<int>(asset.pages.size()), row_height);
+  while (clipper.Step()) {
+    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+      const size_t page_idx = static_cast<size_t>(row);
+      const auto& page = asset.pages[page_idx];
+      gui::IdScope page_scope(static_cast<int>(page_idx));
 
-  for (size_t page_idx = 0; page_idx < asset.pages.size(); ++page_idx) {
-    const auto& page = asset.pages[page_idx];
-    gui::IdScope page_scope(static_cast<int>(page_idx));
+      const ImVec2 card_min = ImGui::GetCursorScreenPos();
+      const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
+      const bool clicked =
+          ImGui::InvisibleButton("##CustomPageCard", ImVec2(avail_w, card_h));
+      gui::AutoRegisterLastItem(
+          "button", absl::StrFormat("Custom page %s %zu", asset.id, page_idx));
+      const bool hovered = ImGui::IsItemHovered();
+      const bool is_active = active_custom.has_value() &&
+                             active_custom->first == asset.id &&
+                             active_custom->second == page_idx;
 
-    const ImVec2 card_min = ImGui::GetCursorScreenPos();
-    const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
-    const bool clicked =
-        ImGui::InvisibleButton("##CustomPageCard", ImVec2(avail_w, card_h));
-    gui::AutoRegisterLastItem(
-        "button", absl::StrFormat("Custom page %s %zu", asset.id, page_idx));
-    const bool hovered = ImGui::IsItemHovered();
-    const bool is_active = active_custom.has_value() &&
-                           active_custom->first == asset.id &&
-                           active_custom->second == page_idx;
-
-    const CustomGfxPagePreview* preview = nullptr;
-    if (ImGui::IsRectVisible(ImVec2(card_min.x, card_min.y - 160.0f),
-                             ImVec2(card_max.x, card_max.y + 160.0f))) {
-      preview = cache.GetOrLoad(manifest, asset, page_idx);
-    }
-
-    draw->AddRectFilled(card_min, card_max, hovered ? hover_bg : card_bg, 4.0f);
-    draw->AddRect(
-        card_min, card_max,
-        is_active ? primary_col : (hovered ? primary_col : normal_border), 4.0f,
-        is_active ? 2.0f : 1.0f);
-
-    // Header row: #N badge + hex + page label + optional palette/active chip.
-    float left_x = card_min.x + pad;
-    const std::string idx_badge = absl::StrFormat("#%zu", page_idx + 1);
-    const float idx_w = CalcPillBadgeWidth(idx_badge);
-    DrawPillBadge(draw, ImVec2(left_x, card_min.y + pad - 1.0f), idx_badge,
-                  is_active ? primary_col : IM_COL32(48, 54, 64, 230),
-                  is_active ? IM_COL32(15, 18, 22, 255) : text_col);
-    left_x += idx_w + 5.0f;
-
-    float right_x = card_max.x - pad;
-    if (is_active) {
-      const std::string edit_badge = "EDIT";
-      const float ew = CalcPillBadgeWidth(edit_badge);
-      right_x -= ew;
-      DrawPillBadge(draw, ImVec2(right_x, card_min.y + pad - 1.0f), edit_badge,
-                    success_col, IM_COL32(14, 18, 16, 255));
-      right_x -= 4.0f;
-    } else if (!page.palette_key.empty() && page.palette_key != "primary") {
-      const float pw = CalcPillBadgeWidth(page.palette_key);
-      right_x -= pw;
-      DrawPillBadge(draw, ImVec2(right_x, card_min.y + pad - 1.0f),
-                    page.palette_key, IM_COL32(54, 48, 70, 220), text_col);
-      right_x -= 4.0f;
-    }
-
-    const std::string page_title =
-        page.label.empty() ? page.hex
-                           : absl::StrFormat("%s - %s", page.hex, page.label);
-    DrawEllipsizedText(draw, ImVec2(left_x, card_min.y + pad),
-                       std::max(24.0f, right_x - left_x), text_col, page_title);
-
-    // Visual page thumbnail.
-    const ImVec2 thumb_min(card_min.x + pad, card_min.y + pad + line_h + 4.0f);
-    const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
-    DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
-    draw->AddRect(thumb_min, thumb_max, IM_COL32(60, 64, 74, 200), 0.0f, 1.0f);
-
-    // Per-page palette swatch strip.
-    const ImVec2 swatch_min(thumb_min.x, thumb_max.y + 3.0f);
-    const ImVec2 swatch_max(thumb_max.x, swatch_min.y + swatch_h);
-    if (preview != nullptr && preview->loaded) {
-      DrawPaletteSwatchStrip(draw, preview->palette, asset.bpp,
-                             asset.allowed_index_mask, swatch_min, swatch_max);
-    } else {
-      draw->AddRectFilled(swatch_min, swatch_max, IM_COL32(34, 37, 44, 200));
-    }
-
-    if (hovered && ShouldShowHoverDetails()) {
-      ImGui::BeginTooltip();
-      ImGui::Text("#%zu (%s) — %s", page_idx + 1, page.hex.c_str(),
-                  page.label.c_str());
-      if (!page.palette_key.empty() && page.palette_key != "primary") {
-        ImGui::TextDisabled("Companion palette: %s", page.palette_key.c_str());
+      const CustomGfxPagePreview* preview = nullptr;
+      if (ImGui::IsRectVisible(ImVec2(card_min.x, card_min.y - 160.0f),
+                               ImVec2(card_max.x, card_max.y + 160.0f))) {
+        preview = cache.GetOrLoad(manifest, asset, page_idx);
       }
+
+      draw->AddRectFilled(card_min, card_max, hovered ? hover_bg : card_bg,
+                          4.0f);
+      draw->AddRect(
+          card_min, card_max,
+          is_active ? primary_col : (hovered ? primary_col : normal_border),
+          4.0f, is_active ? 2.0f : 1.0f);
+
+      // Header row: #N badge + hex + page label + optional palette/active chip.
+      float left_x = card_min.x + pad;
+      const std::string idx_badge = absl::StrFormat("#%zu", page_idx + 1);
+      const float idx_w = CalcPillBadgeWidth(idx_badge);
+      DrawPillBadge(draw, ImVec2(left_x, card_min.y + pad - 1.0f), idx_badge,
+                    is_active ? primary_col : subtle_badge_bg,
+                    is_active ? on_primary_col : text_col);
+      left_x += idx_w + 5.0f;
+
+      float right_x = card_max.x - pad;
+      if (is_active) {
+        const std::string edit_badge = "EDIT";
+        const float ew = CalcPillBadgeWidth(edit_badge);
+        right_x -= ew;
+        DrawPillBadge(draw, ImVec2(right_x, card_min.y + pad - 1.0f),
+                      edit_badge, success_col, on_primary_col);
+        right_x -= 4.0f;
+      } else if (!page.palette_key.empty() && page.palette_key != "primary") {
+        const float pw = CalcPillBadgeWidth(page.palette_key);
+        right_x -= pw;
+        DrawPillBadge(draw, ImVec2(right_x, card_min.y + pad - 1.0f),
+                      page.palette_key, companion_badge_bg, text_col);
+        right_x -= 4.0f;
+      }
+
+      const std::string page_title =
+          page.label.empty() ? page.hex
+                             : absl::StrFormat("%s - %s", page.hex, page.label);
+      DrawEllipsizedText(draw, ImVec2(left_x, card_min.y + pad),
+                         std::max(24.0f, right_x - left_x), text_col,
+                         page_title);
+
+      // Visual page thumbnail.
+      const ImVec2 thumb_min(card_min.x + pad,
+                             card_min.y + pad + line_h + 4.0f);
+      const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
+      DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
+      draw->AddRect(thumb_min, thumb_max, normal_border, 0.0f, 1.0f);
+
+      // Per-page palette swatch strip.
+      const ImVec2 swatch_min(thumb_min.x, thumb_max.y + 3.0f);
+      const ImVec2 swatch_max(thumb_max.x, swatch_min.y + swatch_h);
       if (preview != nullptr && preview->loaded) {
-        const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
-        const ImVec2 tip_sz(384.0f, 96.0f);
-        ImGui::Dummy(tip_sz);
-        auto* tip_draw = ImGui::GetWindowDrawList();
-        DrawCustomPageThumbnail(
-            tip_draw, preview, tip_pos,
-            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
-        tip_draw->AddRect(tip_pos,
-                          ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
-                          normal_border, 0.0f, 1.0f);
-      } else if (preview != nullptr && preview->failed) {
-        ImGui::TextColored(gui::GetErrorColor(), "%s", preview->error.c_str());
+        DrawPaletteSwatchStrip(draw, preview->palette, asset.bpp,
+                               asset.allowed_index_mask, swatch_min,
+                               swatch_max);
+      } else {
+        draw->AddRectFilled(swatch_min, swatch_max, subtle_badge_bg);
       }
-      ImGui::TextDisabled("Click to edit this page in Pixel Editor");
-      ImGui::EndTooltip();
-    }
 
-    if (clicked) {
-      OpenCustomSheetPageAndReport(manifest, asset, page_idx);
+      if (hovered && ShouldShowHoverDetails()) {
+        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+        ImGui::Text("#%zu (%s) — %s", page_idx + 1, page.hex.c_str(),
+                    page.label.c_str());
+        if (!page.palette_key.empty() && page.palette_key != "primary") {
+          ImGui::TextDisabled("Companion palette: %s",
+                              page.palette_key.c_str());
+        }
+        if (preview != nullptr && preview->loaded) {
+          const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
+          const ImVec2 tip_sz(384.0f, 96.0f);
+          ImGui::Dummy(tip_sz);
+          auto* tip_draw = ImGui::GetWindowDrawList();
+          DrawCustomPageThumbnail(
+              tip_draw, preview, tip_pos,
+              ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
+          tip_draw->AddRect(tip_pos,
+                            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
+                            normal_border, 0.0f, 1.0f);
+        } else if (preview != nullptr && preview->failed) {
+          ImGui::TextColored(gui::GetErrorColor(), "%s",
+                             preview->error.c_str());
+        }
+        ImGui::TextDisabled("Click to edit this page in Pixel Editor");
+        ImGui::EndTooltip();
+      }
+
+      if (clicked) {
+        OpenCustomSheetPageAndReport(manifest, asset, page_idx);
+      }
+      ImGui::Spacing();
     }
-    ImGui::Spacing();
   }
 
   ImGui::EndChild();
@@ -3579,6 +3620,7 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
   frame_opts.render_popups = preview_opts.render_popups;
 
   {
+    thumbnail_canvas_.SetWheelZoomEnabled(false);
     thumbnail_canvas_.GetConfig().role = gui::CanvasRole::kPreviewOnly;
     auto rt = gui::BeginCanvas(thumbnail_canvas_, frame_opts);
     gui::DrawBitmapPreview(rt, bitmap, preview_opts);

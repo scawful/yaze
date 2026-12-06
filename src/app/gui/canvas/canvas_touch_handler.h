@@ -49,10 +49,17 @@ class CanvasTouchHandler {
     bool enable_smooth_zoom = true;
     float zoom_smoothing = 0.2f;
 
-    // Inertia settings
+    // Inertia settings (normalized to 60Hz reference frame rate)
     bool enable_inertia = true;
-    float inertia_deceleration = 0.92f;
-    float inertia_min_velocity = 0.5f;
+    float inertia_deceleration = 0.92f;  // Velocity decay per 60Hz frame
+    float inertia_min_velocity = 0.5f;   // Minimum velocity (px / 60Hz frame)
+
+    // Rubber-band overscroll & spring-back when pan bounds are configured
+    bool enable_rubber_band = true;
+    float rubber_band_resistance = 0.55f;       // Drag resistance past bounds
+    float rubber_band_stiffness = 180.0f;       // Spring-back stiffness (> 0)
+    float rubber_band_damping = 1.0f;           // Spring-back damping ratio
+    float rubber_band_max_overscroll = 120.0f;  // Soft resistance scale (px)
 
     // Canvas boundaries (0 = no limits)
     float max_pan_x = 0.0f;
@@ -78,6 +85,11 @@ class CanvasTouchHandler {
   void Update();
 
   /**
+   * @brief Update touch state using an explicit frame delta time (seconds)
+   */
+  void Update(float dt);
+
+  /**
    * @brief Check if touch input is currently active
    */
   bool IsTouchActive() const;
@@ -101,6 +113,31 @@ class CanvasTouchHandler {
    * @brief Get the zoom center point (for pivot-based zooming)
    */
   ImVec2 GetZoomCenter() const { return zoom_center_; }
+
+  /**
+   * @brief Get the current inertia velocity (px per 60Hz reference frame)
+   */
+  ImVec2 GetInertiaVelocity() const { return inertia_velocity_; }
+
+  /**
+   * @brief Check if inertial coasting is currently active
+   */
+  bool IsInertiaActive() const { return inertia_active_; }
+
+  /**
+   * @brief Check if scroll offset is currently in rubber-band overscroll
+   */
+  bool IsRubberBanding() const;
+
+  /**
+   * @brief Set inertia velocity (px per 60Hz frame) and start coasting if above threshold
+   */
+  void SetInertiaVelocity(ImVec2 velocity);
+
+  /**
+   * @brief Abort active pan/zoom/inertia state (e.g. on TouchPhase::kCancelled)
+   */
+  void CancelActiveGesture();
 
   /**
    * @brief Set the scroll offset (e.g., from Canvas state)
@@ -164,8 +201,11 @@ class CanvasTouchHandler {
 
  private:
   void ProcessGesture(const GestureState& gesture);
-  void ProcessInertia();
+  void ProcessInertiaAndBounds(float dt);
+  void ApplyPanDelta(ImVec2 delta);
   void ClampPanToBounds();
+  bool HasPanBoundsX() const;
+  bool HasPanBoundsY() const;
 
   std::string canvas_id_;
   Config config_;

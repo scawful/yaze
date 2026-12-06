@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "app/gui/core/ui_helpers.h"
 #include "app/platform/font_loader.h"
 #include "imgui/imgui.h"
 
@@ -302,6 +303,147 @@ TEST(FontScalePresetsTest, StepsCleanlyAcrossPresetsAndClampsOutward) {
   EXPECT_FLOAT_EQ(StepFontScalePreset(1.8f, -1), 1.5f);
 
   EXPECT_FLOAT_EQ(StepFontScalePreset(1.3f, 0), 1.0f);
+}
+
+TEST(ScopedTabularFontNoContextTest, SafeNoOpWithoutImGuiContext) {
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGui::SetCurrentContext(nullptr);
+
+  {
+    ScopedTabularFont tabular;
+    EXPECT_FALSE(tabular.pushed());
+    EXPECT_FALSE(tabular.active());
+    EXPECT_EQ(tabular.font(), nullptr);
+  }
+
+  // Baseline and hex badge helpers must also be safe no-ops without a context.
+  AlignIconLabelBaseline("I", "Label");
+  DrawAlignedHexBadge("$7E0010", "Addr");
+  DrawAlignedTabularReadout("I", "Pos", "X:00 Y:00");
+
+  ImGui::SetCurrentContext(previous);
+}
+
+TEST_F(FontRolesTest, ScopedTabularFontIsNoOpBeforeActiveFrame) {
+  AddNamedDefaultFont(kUiFontFile);
+  AddNamedDefaultFont(kMonoFontFile);
+  // Context exists, but ImGui::NewFrame() has not run so ctx->Font is null.
+  ScopedTabularFont tabular;
+  EXPECT_FALSE(tabular.pushed());
+  EXPECT_FALSE(tabular.active());
+  EXPECT_EQ(tabular.font(), nullptr);
+}
+
+TEST_F(FontRolesTest,
+       ScopedTabularFontBindsMonoWithTabularDigitsAndRestoresFont) {
+  const auto ui_path = AssetFont(kUiFontFile);
+  const auto mono_path = AssetFont(kMonoFontFile);
+  ASSERT_TRUE(std::filesystem::is_regular_file(ui_path)) << ui_path;
+  ASSERT_TRUE(std::filesystem::is_regular_file(mono_path)) << mono_path;
+
+  ImGuiIO& io = ImGui::GetIO();
+  ImFont* ui = io.Fonts->AddFontFromFileTTF(ui_path.string().c_str(), 16.0f);
+  ImFont* mono =
+      io.Fonts->AddFontFromFileTTF(mono_path.string().c_str(), 16.0f);
+  ASSERT_NE(ui, nullptr);
+  ASSERT_NE(mono, nullptr);
+  io.FontDefault = ui;
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  ImGui::NewFrame();
+  const float base_size = ImGui::GetFontSize();
+  EXPECT_EQ(ImGui::GetFont(), ui);
+
+  {
+    ScopedTabularFont tabular;
+    EXPECT_TRUE(tabular.pushed());
+    EXPECT_TRUE(tabular.active());
+    EXPECT_EQ(tabular.font(), mono);
+    EXPECT_EQ(ImGui::GetFont(), mono);
+    EXPECT_FLOAT_EQ(ImGui::GetFontSize(), base_size);
+
+    const float w_ones = ImGui::CalcTextSize("1111").x;
+    const float w_eights = ImGui::CalcTextSize("8888").x;
+    const float w_hex = ImGui::CalcTextSize("00FF").x;
+    EXPECT_GT(w_ones, 0.0f);
+    EXPECT_FLOAT_EQ(w_ones, w_eights);
+    EXPECT_FLOAT_EQ(w_ones, w_hex);
+
+    {
+      ScopedTabularFont sized(20.0f);
+      EXPECT_TRUE(sized.pushed());
+      EXPECT_TRUE(sized.active());
+      EXPECT_EQ(ImGui::GetFont(), mono);
+      EXPECT_GT(ImGui::GetFontSize(), base_size);
+    }
+    EXPECT_FLOAT_EQ(ImGui::GetFontSize(), base_size);
+  }
+
+  EXPECT_EQ(ImGui::GetFont(), ui);
+  EXPECT_FLOAT_EQ(ImGui::GetFontSize(), base_size);
+  ImGui::EndFrame();
+}
+
+TEST_F(FontRolesTest, ScopedTabularFontFallsBackCleanlyWithoutMonoFont) {
+  ImGuiIO& io = ImGui::GetIO();
+  ImFont* ui = AddNamedDefaultFont(kUiFontFile);
+  ASSERT_NE(ui, nullptr);
+  io.FontDefault = ui;
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  ImGui::NewFrame();
+  EXPECT_EQ(GetMonoFont(), nullptr);
+  {
+    ScopedTabularFont tabular;
+    EXPECT_TRUE(tabular.pushed());
+    EXPECT_FALSE(tabular.active());
+    EXPECT_EQ(tabular.font(), ui);
+    EXPECT_EQ(ImGui::GetFont(), ui);
+  }
+  EXPECT_EQ(ImGui::GetFont(), ui);
+  ImGui::EndFrame();
+}
+
+TEST_F(FontRolesTest, AlignedBaselineAndHexBadgeHelpersRenderAndRestoreFont) {
+  const auto ui_path = AssetFont(kUiFontFile);
+  const auto mono_path = AssetFont(kMonoFontFile);
+  ASSERT_TRUE(std::filesystem::is_regular_file(ui_path)) << ui_path;
+  ASSERT_TRUE(std::filesystem::is_regular_file(mono_path)) << mono_path;
+
+  ImGuiIO& io = ImGui::GetIO();
+  ImFont* ui = io.Fonts->AddFontFromFileTTF(ui_path.string().c_str(), 16.0f);
+  ImFont* mono =
+      io.Fonts->AddFontFromFileTTF(mono_path.string().c_str(), 16.0f);
+  ASSERT_NE(ui, nullptr);
+  ASSERT_NE(mono, nullptr);
+  io.FontDefault = ui;
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(400.0f, 200.0f), ImGuiCond_Always);
+  ASSERT_TRUE(ImGui::Begin("TabularBaselineHost", nullptr,
+                           ImGuiWindowFlags_NoSavedSettings));
+
+  const float expected_frame_h = ImGui::GetFrameHeight();
+  AlignIconLabelBaseline("*", "Room");
+  EXPECT_EQ(ImGui::GetFont(), ui);
+
+  DrawAlignedHexBadge("$002A", "Addr", "*", SemanticColor::Info);
+  const ImVec2 badge_size = ImGui::GetItemRectSize();
+  EXPECT_GT(badge_size.x, 0.0f);
+  EXPECT_GE(badge_size.y, expected_frame_h - 0.5f);
+  EXPECT_EQ(ImGui::GetFont(), ui);
+
+  DrawAlignedTabularReadout("*", "Tile", "X:12 Y:08");
+  EXPECT_GT(ImGui::GetItemRectSize().x, 0.0f);
+  EXPECT_EQ(ImGui::GetFont(), ui);
+
+  ImGui::End();
+  ImGui::Render();
 }
 
 }  // namespace

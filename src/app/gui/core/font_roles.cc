@@ -178,5 +178,26 @@ TextRoleScope::~TextRoleScope() {
   }
 }
 
+ScopedTabularFont::ScopedTabularFont(float font_size_base) {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx == nullptr || ctx->Font == nullptr) {
+    return;
+  }
+  ImFont* mono = GetMonoFont();
+  const float resolved_size =
+      (font_size_base > 0.0f && std::isfinite(font_size_base)) ? font_size_base
+                                                               : 0.0f;
+  ImGui::PushFont(mono, resolved_size);
+  font_ = mono != nullptr ? mono : ctx->Font;
+  pushed_ = true;
+  active_ = (mono != nullptr);
+}
+
+ScopedTabularFont::~ScopedTabularFont() {
+  if (pushed_ && ImGui::GetCurrentContext() != nullptr) {
+    ImGui::PopFont();
+  }
+}
+
 }  // namespace gui
 }  // namespace yaze

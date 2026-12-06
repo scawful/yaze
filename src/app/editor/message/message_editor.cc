@@ -765,7 +765,10 @@ void MessageEditor::DrawFindBar() {
   if (!replace_status_.empty()) {
     const ImVec4 color =
         replace_status_error_ ? gui::GetErrorColor() : gui::GetSuccessColor();
-    ImGui::TextColored(color, "%s", replace_status_.c_str());
+    const char* icon =
+        replace_status_error_ ? ICON_MD_ERROR_OUTLINE : ICON_MD_CHECK_CIRCLE;
+    gui::StyleColorGuard color_guard(ImGuiCol_Text, color);
+    ImGui::TextWrapped("%s %s", icon, replace_status_.c_str());
   }
 }
 

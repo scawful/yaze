@@ -437,9 +437,16 @@ void PaletteGroupPanel::DrawContent(bool embedded) {
         ExportToClipboard();
       if (ImGui::MenuItem(tr("Paste colors"))) {
         auto result = ImportFromClipboard();
-        if (!result.ok() && toast_manager_)
-          toast_manager_->Show(std::string(result.message()),
-                               ToastType::kError);
+        if (toast_manager_) {
+          if (result.ok()) {
+            toast_manager_->Show(
+                absl::StrFormat("Pasted colors into %s", display_name_),
+                ToastType::kSuccess);
+          } else {
+            toast_manager_->Show(std::string(result.message()),
+                                 ToastType::kError);
+          }
+        }
       }
       if (ImGui::MenuItem(tr("Batch operations...")))
         batch_requested = true;
@@ -532,8 +539,14 @@ void PaletteGroupPanel::DrawContent(bool embedded) {
       }
       if (ImGui::MenuItem(tr("Paste palette colors"))) {
         auto res = ImportFromClipboard();
-        if (!res.ok() && toast_manager_) {
-          toast_manager_->Show(std::string(res.message()), ToastType::kError);
+        if (toast_manager_) {
+          if (res.ok()) {
+            toast_manager_->Show(
+                absl::StrFormat("Pasted colors into %s", display_name_),
+                ToastType::kSuccess);
+          } else {
+            toast_manager_->Show(std::string(res.message()), ToastType::kError);
+          }
         }
       }
       ImGui::EndPopup();
@@ -589,6 +602,12 @@ void PaletteGroupPanel::DrawContent(bool embedded) {
   if (gui::ConfirmationDialog(kResetAllPopupId, "Reset all palettes?",
                               reset_message.c_str(), "Reset All", "Cancel")) {
     DiscardChanges();
+    if (toast_manager_) {
+      toast_manager_->Show(
+          absl::StrFormat("Discarded unsaved %s palette changes",
+                          display_name_),
+          ToastType::kInfo);
+    }
   }
 }
 
@@ -724,8 +743,15 @@ void PaletteGroupPanel::DrawPaletteGrid() {
         }
         if (ImGui::MenuItem(tr("Paste row colors"))) {
           auto st = PasteRowFromClipboard(selected_palette_, r);
-          if (!st.ok() && toast_manager_) {
-            toast_manager_->Show(std::string(st.message()), ToastType::kError);
+          if (toast_manager_) {
+            if (st.ok()) {
+              toast_manager_->Show(
+                  absl::StrFormat("Pasted colors into Row %d", r + 1),
+                  ToastType::kSuccess);
+            } else {
+              toast_manager_->Show(std::string(st.message()),
+                                   ToastType::kError);
+            }
           }
         }
         ImGui::EndPopup();
@@ -1225,8 +1251,15 @@ void PaletteGroupPanel::DrawBatchOperationsPopup() {
     }
 
     if (ThemedButton("Paste to Current Palette", ImVec2(-1, 0))) {
-      if (auto st = ImportFromClipboard(); !st.ok() && toast_manager_) {
-        toast_manager_->Show(std::string(st.message()), ToastType::kError);
+      auto st = ImportFromClipboard();
+      if (toast_manager_) {
+        if (st.ok()) {
+          toast_manager_->Show(
+              absl::StrFormat("Pasted colors into %s", display_name_),
+              ToastType::kSuccess);
+        } else {
+          toast_manager_->Show(std::string(st.message()), ToastType::kError);
+        }
       }
       ImGui::CloseCurrentPopup();
     }

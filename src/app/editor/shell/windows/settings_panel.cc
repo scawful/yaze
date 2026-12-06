@@ -197,32 +197,38 @@ constexpr std::array<SettingsPanel::CategoryDescriptor, 10>
     kSettingsCategories = {{
         {"appearance", "Appearance", ICON_MD_PALETTE,
          SettingsPanel::Scope::kApplication,
-         "theme font scale density motion colors"},
+         "theme font scale text size density reduced motion animations colors "
+         "dark light mode status bar emulator"},
         {"behavior", "Editor Behavior", ICON_MD_TUNE,
          SettingsPanel::Scope::kApplication,
-         "autosave backup tips editor defaults"},
+         "autosave interval backup recent files tips onboarding sprite names "
+         "hmagic test mode default editor"},
         {"performance", "Performance", ICON_MD_SPEED,
          SettingsPanel::Scope::kApplication,
-         "vsync fps cache undo performance"},
+         "vsync fps target cache memory undo history performance"},
         {"files", "Files & Sync", ICON_MD_STORAGE,
          SettingsPanel::Scope::kApplication,
-         "folders roots filesystem icloud sync"},
+         "folders project roots filesystem icloud sync documents ios"},
         {"ai", "AI Agent", ICON_MD_SMART_TOY,
          SettingsPanel::Scope::kApplication,
-         "agent provider model host ollama gemini openai"},
+         "agent provider api key keychain model host ollama gemini openai "
+         "anthropic lmstudio tailscale temperature tokens vision"},
         {"shortcuts", "Keyboard Shortcuts", ICON_MD_KEYBOARD,
-         SettingsPanel::Scope::kApplication, "keys bindings commands panels"},
+         SettingsPanel::Scope::kApplication,
+         "keys bindings hotkeys commands global editor panels"},
         {"layout", "Workspace Layout", ICON_MD_DASHBOARD_CUSTOMIZE,
          SettingsPanel::Scope::kWorkspace,
-         "layout dock windows named workspace"},
+         "layout designer dock windows named workspace"},
         {"project", "Project Configuration", ICON_MD_FOLDER,
          SettingsPanel::Scope::kProject,
-         "project rom identity paths build manifest"},
+         "project rom identity hash write policy paths build symbols hack "
+         "manifest backup retention minecart dungeon overlay"},
         {"features", "Feature Flags", ICON_MD_FLAG,
          SettingsPanel::Scope::kProject,
-         "experimental system overworld dungeon resources save flags"},
+         "experimental editors system overworld zscustomoverworld dungeon "
+         "resources save flags"},
         {"patches", "ASM Patches", ICON_MD_EXTENSION,
-         SettingsPanel::Scope::kProject, "asar asm patches parameters"},
+         SettingsPanel::Scope::kProject, "asar asm zscream patches parameters"},
     }};
 
 const char* ScopeLabel(SettingsPanel::Scope scope) {
@@ -241,15 +247,36 @@ const char* ScopeLabel(SettingsPanel::Scope scope) {
 
 std::vector<SettingsPanel::CategoryDescriptor> SettingsPanel::FilterCategories(
     Scope scope, const std::string& query) {
-  const std::string needle = absl::AsciiStrToLower(query);
+  const std::string needle =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(query));
   std::vector<CategoryDescriptor> result;
   for (const CategoryDescriptor& category : kSettingsCategories) {
     if (category.scope != scope) {
       continue;
     }
     if (!needle.empty()) {
-      const std::string haystack = absl::AsciiStrToLower(absl::StrFormat(
-          "%s %s %s", category.id, category.label, category.keywords));
+      const std::string haystack = absl::AsciiStrToLower(
+          absl::StrFormat("%s %s %s %s", category.id, category.label,
+                          ScopeLabel(category.scope), category.keywords));
+      if (haystack.find(needle) == std::string::npos) {
+        continue;
+      }
+    }
+    result.push_back(category);
+  }
+  return result;
+}
+
+std::vector<SettingsPanel::CategoryDescriptor>
+SettingsPanel::SearchAllCategories(const std::string& query) {
+  const std::string needle =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(query));
+  std::vector<CategoryDescriptor> result;
+  for (const CategoryDescriptor& category : kSettingsCategories) {
+    if (!needle.empty()) {
+      const std::string haystack = absl::AsciiStrToLower(
+          absl::StrFormat("%s %s %s %s", category.id, category.label,
+                          ScopeLabel(category.scope), category.keywords));
       if (haystack.find(needle) == std::string::npos) {
         continue;
       }
@@ -305,19 +332,32 @@ void SettingsPanel::Draw() {
   DrawScopeTabs();
   ImGui::SetNextItemWidth(-1.0f);
   ImGui::InputTextWithHint("##SettingsSearch",
-                           ICON_MD_SEARCH " Search settings",
+                           ICON_MD_SEARCH " Search all settings...",
                            settings_search_.data(), settings_search_.size());
   gui::WidgetIdRegistry::Instance().RegisterWidget("Settings/input:Search",
                                                    "input", ImGui::GetItemID());
 
-  const auto categories =
-      FilterCategories(active_scope_, settings_search_.data());
+  const std::string trimmed_search(
+      absl::StripAsciiWhitespace(settings_search_.data()));
+  const bool searching_all_scopes = !trimmed_search.empty();
+  const auto categories = searching_all_scopes
+                              ? SearchAllCategories(trimmed_search)
+                              : FilterCategories(active_scope_, "");
   EnsureActiveCategory(categories);
   if (categories.empty()) {
     ImGui::Spacing();
-    ImGui::TextDisabled(tr("No %s settings match \"%s\"."),
-                        ScopeLabel(active_scope_), settings_search_.data());
+    ImGui::TextDisabled(tr("No settings match \"%s\"."),
+                        settings_search_.data());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Clear"))) {
+      settings_search_.fill('\0');
+    }
     return;
+  }
+
+  if (searching_all_scopes) {
+    ImGui::TextDisabled(tr("Showing %zu match%s across all tabs"),
+                        categories.size(), categories.size() == 1 ? "" : "es");
   }
 
   ImGui::Spacing();
@@ -334,19 +374,19 @@ void SettingsPanel::Draw() {
     ImGui::TableSetupColumn("Settings", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
-    DrawCategoryNavigation(categories, false);
+    DrawCategoryNavigation(categories, false, searching_all_scopes);
     ImGui::TableNextColumn();
     if (ImGui::BeginChild("##SettingsContent", ImVec2(0.0f, 0.0f),
                           ImGuiChildFlags_None)) {
-      DrawCategoryContent(active_category_);
+      DrawCategoryContent(active_category_, searching_all_scopes);
     }
     ImGui::EndChild();
     ImGui::EndTable();
     return;
   }
 
-  DrawCategoryNavigation(categories, true);
-  DrawCategoryContent(active_category_);
+  DrawCategoryNavigation(categories, true, searching_all_scopes);
+  DrawCategoryContent(active_category_, searching_all_scopes);
 }
 
 void SettingsPanel::DrawScopeTabs() {
@@ -388,7 +428,14 @@ void SettingsPanel::EnsureActiveCategory(
 }
 
 void SettingsPanel::DrawCategoryNavigation(
-    const std::vector<CategoryDescriptor>& categories, bool compact) {
+    const std::vector<CategoryDescriptor>& categories, bool compact,
+    bool show_scope_badge) {
+  auto format_label = [show_scope_badge](const CategoryDescriptor& category) {
+    return show_scope_badge
+               ? absl::StrFormat("%s %s (%s)", category.icon, category.label,
+                                 ScopeLabel(category.scope))
+               : absl::StrFormat("%s %s", category.icon, category.label);
+  };
   if (compact) {
     const CategoryDescriptor* active = nullptr;
     for (const CategoryDescriptor& category : categories) {
@@ -398,14 +445,12 @@ void SettingsPanel::DrawCategoryNavigation(
       }
     }
     const std::string preview =
-        active ? absl::StrFormat("%s %s", active->icon, active->label)
-               : std::string("Select category");
+        active ? format_label(*active) : std::string("Select category");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::BeginCombo("##SettingsCategory", preview.c_str())) {
       for (const CategoryDescriptor& category : categories) {
         const bool selected = active_category_ == category.id;
-        const std::string label =
-            absl::StrFormat("%s %s", category.icon, category.label);
+        const std::string label = format_label(category);
         if (ImGui::Selectable(label.c_str(), selected)) {
           active_category_ = category.id;
         }
@@ -423,8 +468,7 @@ void SettingsPanel::DrawCategoryNavigation(
   if (nav_open) {
     for (const CategoryDescriptor& category : categories) {
       const bool selected = active_category_ == category.id;
-      const std::string label =
-          absl::StrFormat("%s %s", category.icon, category.label);
+      const std::string label = format_label(category);
       if (ImGui::Selectable(label.c_str(), selected)) {
         active_category_ = category.id;
       }
@@ -433,7 +477,8 @@ void SettingsPanel::DrawCategoryNavigation(
   ImGui::EndChild();
 }
 
-void SettingsPanel::DrawCategoryContent(const std::string& category_id) {
+void SettingsPanel::DrawCategoryContent(const std::string& category_id,
+                                        bool show_scope_badge) {
   const auto descriptor =
       std::find_if(kSettingsCategories.begin(), kSettingsCategories.end(),
                    [&category_id](const CategoryDescriptor& category) {
@@ -444,7 +489,10 @@ void SettingsPanel::DrawCategoryContent(const std::string& category_id) {
   }
 
   const std::string heading =
-      absl::StrFormat("%s %s", descriptor->icon, descriptor->label);
+      show_scope_badge
+          ? absl::StrFormat("%s %s · %s", descriptor->icon, descriptor->label,
+                            ScopeLabel(descriptor->scope))
+          : absl::StrFormat("%s %s", descriptor->icon, descriptor->label);
   ImGui::SeparatorText(heading.c_str());
   if (category_id == "appearance") {
     DrawAppearanceSettings();
@@ -1696,8 +1744,9 @@ void SettingsPanel::DrawAIAgentSettings() {
                         ImGui::GetStyle().ItemSpacing.x;
     bool stack = input_width < gui::ScaledPx(160.0f);
     ImGui::SetNextItemWidth(stack ? -1.0f : input_width);
-    if (ImGui::InputTextWithHint("##key", "API key...", key,
-                                 ImGuiInputTextFlags_Password)) {
+    ImGui::InputTextWithHint("##key", "API key...", key,
+                             ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
     if (!stack) {
@@ -1919,10 +1968,12 @@ void SettingsPanel::DrawAIAgentSettings() {
     ImGui::Spacing();
     ImGui::Text(tr("Host Details"));
     ImGui::Separator();
-    if (ImGui::InputText(tr("Label"), &host.label)) {
+    ImGui::InputText(tr("Label"), &host.label);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
-    if (ImGui::InputText(tr("Base URL"), &host.base_url)) {
+    ImGui::InputText(tr("Base URL"), &host.base_url);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
 
@@ -1941,11 +1992,13 @@ void SettingsPanel::DrawAIAgentSettings() {
       user_settings_->Save();
     }
 
-    if (ImGui::InputText(tr("API Key"), &host.api_key,
-                         ImGuiInputTextFlags_Password)) {
+    ImGui::InputText(tr("API Key"), &host.api_key,
+                     ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
-    if (ImGui::InputText(tr("Keychain ID"), &host.credential_id)) {
+    ImGui::InputText(tr("Keychain ID"), &host.credential_id);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
     ImGui::SameLine();

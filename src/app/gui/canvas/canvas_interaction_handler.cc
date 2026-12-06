@@ -1,5 +1,6 @@
 #include "canvas_interaction_handler.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "app/gui/canvas/canvas_interaction.h"
@@ -33,6 +34,150 @@ void CanvasInteractionHandler::ClearState() {
   mouse_pos_in_canvas_ = ImVec2(0, 0);
   selected_tile_pos_ = ImVec2(-1, -1);
   rect_select_active_ = false;
+  is_dragging_tile_ = false;
+  start_drag_pos_ = ImVec2(0, 0);
+  pointer_state_ = CanvasPointerState::kIdle;
+  pointer_captured_ = false;
+  suppress_until_primary_release_ = false;
+  pointer_anchor_screen_ = ImVec2(0, 0);
+  pointer_anchor_canvas_ = ImVec2(0, 0);
+  pointer_current_canvas_ = ImVec2(0, 0);
+}
+
+void CanvasInteractionHandler::SetDragHysteresis(float pixels) {
+  drag_hysteresis_px_ = std::isfinite(pixels) ? std::max(0.0f, pixels) : 0.0f;
+}
+
+void CanvasInteractionHandler::CancelActiveInteraction() {
+  pointer_state_ = CanvasPointerState::kIdle;
+  pointer_captured_ = false;
+  is_dragging_tile_ = false;
+  rect_select_active_ = false;
+  rectangle_drag_ = {};
+  selected_points_.clear();
+  selected_tiles_.clear();
+  hover_points_.clear();
+}
+
+CanvasPointerEvent CanvasInteractionHandler::StepPointer(
+    const CanvasPointerInput& input) {
+  if (suppress_until_primary_release_) {
+    if (!input.primary_down) {
+      suppress_until_primary_release_ = false;
+    }
+    return CanvasPointerEvent::kNone;
+  }
+
+  if (pointer_state_ == CanvasPointerState::kIdle) {
+    if (!input.is_hovered || !input.primary_pressed || input.want_text_input) {
+      return CanvasPointerEvent::kNone;
+    }
+    pointer_anchor_screen_ = input.pointer_screen_pos;
+    pointer_anchor_canvas_ = input.pointer_canvas_pos;
+    pointer_current_canvas_ = input.pointer_canvas_pos;
+    mouse_pos_in_canvas_ = input.pointer_canvas_pos;
+    pointer_captured_ = true;
+
+    const bool is_paint_mode =
+        current_mode_ == TileInteractionMode::kPaintSingle ||
+        current_mode_ == TileInteractionMode::kPaintDrag ||
+        current_mode_ == TileInteractionMode::kColorPaint;
+    if (is_paint_mode) {
+      pointer_state_ = CanvasPointerState::kActivePaint;
+      drawn_tile_pos_ = input.pointer_canvas_pos;
+      if (input.cancel_requested) {
+        const bool hold_suppress = input.primary_down;
+        CancelActiveInteraction();
+        suppress_until_primary_release_ = hold_suppress;
+        return CanvasPointerEvent::kCancelled;
+      }
+      if (!input.primary_down || input.primary_released) {
+        pointer_state_ = CanvasPointerState::kIdle;
+        pointer_captured_ = false;
+        return CanvasPointerEvent::kCommitted;
+      }
+      return CanvasPointerEvent::kStarted;
+    }
+
+    pointer_state_ = CanvasPointerState::kPendingDrag;
+    if (input.cancel_requested) {
+      const bool hold_suppress = input.primary_down;
+      CancelActiveInteraction();
+      suppress_until_primary_release_ = hold_suppress;
+      return CanvasPointerEvent::kCancelled;
+    }
+    if (!input.primary_down || input.primary_released) {
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+      return CanvasPointerEvent::kNone;
+    }
+    return CanvasPointerEvent::kNone;
+  }
+
+  // Active or pending gesture: check cancellation first (Esc / right-click).
+  if (input.cancel_requested) {
+    const bool hold_suppress = input.primary_down;
+    CancelActiveInteraction();
+    suppress_until_primary_release_ = hold_suppress;
+    return CanvasPointerEvent::kCancelled;
+  }
+
+  // Retain pointer capture even when moving outside the canvas bounds.
+  pointer_current_canvas_ = input.pointer_canvas_pos;
+  mouse_pos_in_canvas_ = input.pointer_canvas_pos;
+
+  if (!input.primary_down || input.primary_released) {
+    const CanvasPointerState prev = pointer_state_;
+    pointer_state_ = CanvasPointerState::kIdle;
+    pointer_captured_ = false;
+    is_dragging_tile_ = false;
+
+    if (prev == CanvasPointerState::kPendingDrag) {
+      rect_select_active_ = false;
+      selected_points_.clear();
+      return CanvasPointerEvent::kNone;
+    }
+    if (prev == CanvasPointerState::kActiveMarquee) {
+      selected_points_.clear();
+      selected_points_.push_back(pointer_anchor_canvas_);
+      selected_points_.push_back(pointer_current_canvas_);
+      rect_select_active_ = true;
+    } else if (prev == CanvasPointerState::kActivePaint) {
+      drawn_tile_pos_ = pointer_current_canvas_;
+    }
+    return CanvasPointerEvent::kCommitted;
+  }
+
+  pointer_captured_ = true;
+  if (pointer_state_ == CanvasPointerState::kPendingDrag) {
+    const float dx = input.pointer_screen_pos.x - pointer_anchor_screen_.x;
+    const float dy = input.pointer_screen_pos.y - pointer_anchor_screen_.y;
+    if (std::hypot(dx, dy) >= drag_hysteresis_px_) {
+      if (current_mode_ == TileInteractionMode::kSelectRectangle) {
+        pointer_state_ = CanvasPointerState::kActiveMarquee;
+        rect_select_active_ = true;
+        selected_points_.clear();
+        selected_points_.push_back(pointer_anchor_canvas_);
+        selected_points_.push_back(pointer_current_canvas_);
+      } else {
+        pointer_state_ = CanvasPointerState::kActiveDrag;
+        is_dragging_tile_ = true;
+        start_drag_pos_ = pointer_anchor_canvas_;
+      }
+      return CanvasPointerEvent::kStarted;
+    }
+    return CanvasPointerEvent::kNone;
+  }
+
+  if (pointer_state_ == CanvasPointerState::kActiveMarquee) {
+    selected_points_.clear();
+    selected_points_.push_back(pointer_anchor_canvas_);
+    selected_points_.push_back(pointer_current_canvas_);
+    rect_select_active_ = true;
+  } else if (pointer_state_ == CanvasPointerState::kActivePaint) {
+    drawn_tile_pos_ = pointer_current_canvas_;
+  }
+  return CanvasPointerEvent::kUpdated;
 }
 
 TileInteractionResult CanvasInteractionHandler::Update(
@@ -66,9 +211,34 @@ bool CanvasInteractionHandler::DrawTilePainter(
                          imgui_io.MousePos.y - origin.y);
   const auto scaled_size = tile_size * global_scale;
 
-  // Clear hover when not hovering
+  if (suppress_until_primary_release_) {
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      suppress_until_primary_release_ = false;
+    }
+    if (!is_hovered) {
+      hover_points_.clear();
+    }
+    return false;
+  }
+
+  const bool paint_captured =
+      pointer_captured_ && pointer_state_ == CanvasPointerState::kActivePaint;
+  if (paint_captured &&
+      ((!imgui_io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    const bool hold_suppress = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    CancelActiveInteraction();
+    suppress_until_primary_release_ = hold_suppress;
+    return false;
+  }
+
+  // Clear hover when not hovering (but retain pointer capture across edges).
   if (!is_hovered) {
     hover_points_.clear();
+    if (paint_captured && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+    }
     return false;
   }
 
@@ -95,11 +265,27 @@ bool CanvasInteractionHandler::DrawTilePainter(
                         ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
   }
 
-  // Check for paint action
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-      ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+  // Check for paint action with pointer capture
+  if (!imgui_io.WantTextInput && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    pointer_state_ = CanvasPointerState::kActivePaint;
+    pointer_captured_ = true;
+    pointer_anchor_screen_ = imgui_io.MousePos;
+    pointer_anchor_canvas_ = paint_pos;
+    pointer_current_canvas_ = paint_pos;
     drawn_tile_pos_ = paint_pos;
     return true;
+  }
+  if (pointer_captured_ && pointer_state_ == CanvasPointerState::kActivePaint) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      pointer_current_canvas_ = paint_pos;
+      if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        drawn_tile_pos_ = paint_pos;
+        return true;
+      }
+    } else {
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+    }
   }
 
   return false;
@@ -120,8 +306,33 @@ bool CanvasInteractionHandler::DrawTilemapPainter(
 
   const auto scaled_size = tilemap.tile_size.x * global_scale;
 
+  if (suppress_until_primary_release_) {
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      suppress_until_primary_release_ = false;
+    }
+    if (!is_hovered) {
+      hover_points_.clear();
+    }
+    return false;
+  }
+
+  const bool paint_captured =
+      pointer_captured_ && pointer_state_ == CanvasPointerState::kActivePaint;
+  if (paint_captured &&
+      ((!imgui_io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    const bool hold_suppress = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    CancelActiveInteraction();
+    suppress_until_primary_release_ = hold_suppress;
+    return false;
+  }
+
   if (!is_hovered) {
     hover_points_.clear();
+    if (paint_captured && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+    }
     return false;
   }
 
@@ -162,10 +373,26 @@ bool CanvasInteractionHandler::DrawTilemapPainter(
     }
   }
 
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-      ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+  if (!imgui_io.WantTextInput && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    pointer_state_ = CanvasPointerState::kActivePaint;
+    pointer_captured_ = true;
+    pointer_anchor_screen_ = imgui_io.MousePos;
+    pointer_anchor_canvas_ = paint_pos;
+    pointer_current_canvas_ = paint_pos;
     drawn_tile_pos_ = paint_pos;
     return true;
+  }
+  if (pointer_captured_ && pointer_state_ == CanvasPointerState::kActivePaint) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      pointer_current_canvas_ = paint_pos;
+      if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        drawn_tile_pos_ = paint_pos;
+        return true;
+      }
+    } else {
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+    }
   }
 
   return false;
@@ -180,8 +407,41 @@ bool CanvasInteractionHandler::DrawSolidTilePainter(
                          imgui_io.MousePos.y - origin.y);
   auto scaled_tile_size = tile_size * global_scale;
 
+  if (suppress_until_primary_release_) {
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      suppress_until_primary_release_ = false;
+    }
+    if (!is_hovered) {
+      hover_points_.clear();
+    }
+    return false;
+  }
+
+  const bool paint_captured =
+      pointer_captured_ && pointer_state_ == CanvasPointerState::kActivePaint;
+  if (paint_captured &&
+      ((!imgui_io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    const bool hold_suppress = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    CancelActiveInteraction();
+    suppress_until_primary_release_ = hold_suppress;
+    return false;
+  }
+
   if (!is_hovered) {
     hover_points_.clear();
+    if (paint_captured && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+      is_dragging_tile_ = false;
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+      drawn_tile_pos_ = start_drag_pos_;
+      return true;
+    }
+    if (paint_captured && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      is_dragging_tile_ = false;
+      pointer_state_ = CanvasPointerState::kIdle;
+      pointer_captured_ = false;
+    }
     return false;
   }
 
@@ -205,13 +465,20 @@ bool CanvasInteractionHandler::DrawSolidTilePainter(
         IM_COL32(color.x * 255, color.y * 255, color.z * 255, 255));
   }
 
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+  if (!imgui_io.WantTextInput && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     is_dragging_tile_ = true;
     start_drag_pos_ = paint_pos;
+    pointer_state_ = CanvasPointerState::kActivePaint;
+    pointer_captured_ = true;
+    pointer_anchor_screen_ = imgui_io.MousePos;
+    pointer_anchor_canvas_ = paint_pos;
+    pointer_current_canvas_ = paint_pos;
   }
 
   if (is_dragging_tile_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
     is_dragging_tile_ = false;
+    pointer_state_ = CanvasPointerState::kIdle;
+    pointer_captured_ = false;
     drawn_tile_pos_ = start_drag_pos_;
     return true;
   }
@@ -249,10 +516,43 @@ bool CanvasInteractionHandler::DrawTileSelector(ImDrawList* /*draw_list*/,
 bool CanvasInteractionHandler::DrawSelectRect(
     int current_map, ImDrawList* draw_list, ImVec2 canvas_p0, ImVec2 scrolling,
     float global_scale, float tile_size, bool is_hovered) {
+  const ImGuiIO& imgui_io = ImGui::GetIO();
+
+  if (suppress_until_primary_release_) {
+    rectangle_drag_.Update(false, ImGuiMouseButton_Right, {});
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+      suppress_until_primary_release_ = false;
+    }
+    return false;
+  }
+
+  const bool marquee_captured =
+      pointer_captured_ &&
+      (pointer_state_ == CanvasPointerState::kPendingDrag ||
+       pointer_state_ == CanvasPointerState::kActiveMarquee);
+  if (marquee_captured &&
+      ((!imgui_io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+    const bool hold_suppress = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    CancelActiveInteraction();
+    suppress_until_primary_release_ = hold_suppress;
+    return false;
+  }
+
   if (!is_hovered) {
     rectangle_drag_.Update(false, ImGuiMouseButton_Right, {});
-    if (selected_points_.empty())
-      rect_select_active_ = false;
+    if (marquee_captured && ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+      // Retain pointer capture while crossing canvas edges until release.
+      pointer_captured_ = true;
+    } else {
+      if (marquee_captured) {
+        pointer_state_ = CanvasPointerState::kIdle;
+        pointer_captured_ = false;
+      }
+      if (selected_points_.empty()) {
+        rect_select_active_ = false;
+      }
+    }
     return false;
   }
 
@@ -263,12 +563,32 @@ bool CanvasInteractionHandler::DrawSelectRect(
       ImVec2(tile_size * global_scale, tile_size * global_scale);
   geometry.canvas_sz = ImVec2(tile_size, tile_size);
 
+  if (!imgui_io.WantTextInput &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    pointer_state_ = CanvasPointerState::kPendingDrag;
+    pointer_captured_ = true;
+    pointer_anchor_screen_ = imgui_io.MousePos;
+  }
+
   // Call new event-based function
   RectSelectionEvent event = HandleRectangleSelection(
       rectangle_drag_, geometry, current_map, tile_size, draw_list, is_hovered);
 
   // Update internal state for backward compatibility
   if (event.is_complete) {
+    const float drag_distance =
+        std::hypot(imgui_io.MousePos.x - pointer_anchor_screen_.x,
+                   imgui_io.MousePos.y - pointer_anchor_screen_.y);
+    const bool exceeded_hysteresis =
+        pointer_state_ == CanvasPointerState::kActiveMarquee ||
+        drag_distance >= drag_hysteresis_px_;
+    pointer_state_ = CanvasPointerState::kIdle;
+    pointer_captured_ = false;
+    if (!exceeded_hysteresis) {
+      selected_points_.clear();
+      rect_select_active_ = false;
+      return false;
+    }
     selected_tiles_ = event.selected_tiles;
     selected_points_.clear();
     selected_points_.push_back(event.start_pos);
@@ -282,9 +602,28 @@ bool CanvasInteractionHandler::DrawSelectRect(
     selected_tile_pos_ = event.selected_tiles[0];
     selected_points_.clear();
     rect_select_active_ = false;
+    pointer_anchor_canvas_ = event.start_pos;
+    pointer_current_canvas_ = event.start_pos;
   }
 
-  rect_select_active_ = event.is_active;
+  if (event.is_active) {
+    pointer_captured_ = true;
+    pointer_current_canvas_ = event.end_pos;
+    if (pointer_state_ == CanvasPointerState::kPendingDrag) {
+      const float drag_distance =
+          std::hypot(imgui_io.MousePos.x - pointer_anchor_screen_.x,
+                     imgui_io.MousePos.y - pointer_anchor_screen_.y);
+      if (drag_distance >= drag_hysteresis_px_) {
+        pointer_state_ = CanvasPointerState::kActiveMarquee;
+      }
+    }
+    rect_select_active_ =
+        (pointer_state_ == CanvasPointerState::kActiveMarquee);
+  } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+    pointer_state_ = CanvasPointerState::kIdle;
+    pointer_captured_ = false;
+    rect_select_active_ = false;
+  }
 
   return false;
 }

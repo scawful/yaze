@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -79,7 +80,18 @@ struct SessionRestoreState {
   std::string relaunch_project_path;
   int relaunch_room = -1;
 
+  // Per-panel vertical scroll offsets (panel_id -> non-negative finite scroll_y).
+  std::map<std::string, float> panel_scroll_y;
+  // Per-panel search/filter strings (panel_id -> filter query).
+  std::map<std::string, std::string> panel_filters;
+  // Active tab identifier in the right utility drawer (empty when unset).
+  std::string active_right_drawer_tab;
+
   bool operator==(const SessionRestoreState&) const = default;
+
+  static bool IsValidScrollOffset(float value) {
+    return std::isfinite(value) && value >= 0.0f;
+  }
 
   static std::filesystem::path DefaultPath() {
     if (const char* override_path = std::getenv("YAZE_SESSION_RESTORE_PATH");
@@ -144,6 +156,36 @@ struct SessionRestoreState {
     }
     if (relaunch_room >= 0) {
       doc["relaunch_room"] = relaunch_room;
+    }
+
+    if (!panel_scroll_y.empty()) {
+      nlohmann::json scroll_obj = nlohmann::json::object();
+      for (const auto& [panel_id, scroll_y] : panel_scroll_y) {
+        if (panel_id.empty() || !IsValidScrollOffset(scroll_y)) {
+          continue;
+        }
+        scroll_obj[panel_id] = scroll_y;
+      }
+      if (!scroll_obj.empty()) {
+        doc["panel_scroll_y"] = std::move(scroll_obj);
+      }
+    }
+
+    if (!panel_filters.empty()) {
+      nlohmann::json filter_obj = nlohmann::json::object();
+      for (const auto& [panel_id, filter_text] : panel_filters) {
+        if (panel_id.empty()) {
+          continue;
+        }
+        filter_obj[panel_id] = filter_text;
+      }
+      if (!filter_obj.empty()) {
+        doc["panel_filters"] = std::move(filter_obj);
+      }
+    }
+
+    if (!active_right_drawer_tab.empty()) {
+      doc["active_right_drawer_tab"] = active_right_drawer_tab;
     }
 
     if (dungeon_viewport.has_snapshot) {
@@ -269,6 +311,39 @@ struct SessionRestoreState {
     if (const auto it = doc.find("relaunch_room");
         it != doc.end() && it->is_number_integer()) {
       state.relaunch_room = it->get<int>();
+    }
+
+    if (const auto it = doc.find("panel_scroll_y");
+        it != doc.end() && it->is_object()) {
+      for (const auto& [panel_id, raw_val] : it->items()) {
+        if (panel_id.empty() || !raw_val.is_number()) {
+          continue;
+        }
+        const double raw = raw_val.get<double>();
+        if (!std::isfinite(raw) || raw < 0.0) {
+          continue;
+        }
+        const float scroll_y = static_cast<float>(raw);
+        if (!IsValidScrollOffset(scroll_y)) {
+          continue;
+        }
+        state.panel_scroll_y[panel_id] = scroll_y;
+      }
+    }
+
+    if (const auto it = doc.find("panel_filters");
+        it != doc.end() && it->is_object()) {
+      for (const auto& [panel_id, raw_val] : it->items()) {
+        if (panel_id.empty() || !raw_val.is_string()) {
+          continue;
+        }
+        state.panel_filters[panel_id] = raw_val.get<std::string>();
+      }
+    }
+
+    if (const auto it = doc.find("active_right_drawer_tab");
+        it != doc.end() && it->is_string()) {
+      state.active_right_drawer_tab = it->get<std::string>();
     }
 
     if (const auto it = doc.find("dungeon_viewport");
