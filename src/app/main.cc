@@ -545,7 +545,14 @@ int main(int argc, char** argv) {
   // Room collision runs a ROM's own tile-type hooks (Oracle wall kits).
   yaze::emu::RegisterUnderworldTileTypeReplayer();
 
-  yaze::util::FlagParser parser(yaze::util::global_flag_registry());
+  // A dock item or .command launcher can be newer than this build and pass a
+  // flag it does not define. A GUI launch warns and opens anyway; headless,
+  // service, server and symbol-export runs still exit on an unknown flag.
+  yaze::util::FlagParserOptions parser_options;
+  parser_options.ignore_unknown_flags = !yaze::IsScriptedLaunch(
+      std::vector<std::string>(argv + std::min(argc, 1), argv + argc));
+  yaze::util::FlagParser parser(yaze::util::global_flag_registry(),
+                                parser_options);
   RETURN_IF_EXCEPTION(parser.Parse(argc, argv));
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
@@ -626,6 +633,13 @@ int main(int argc, char** argv) {
 
   for (const auto& [name, value] : project_workspace_env) {
     LOG_INFO("Main", "Project workspace: %s=%s", name.c_str(), value.c_str());
+  }
+  // Repeat the stderr warning in yaze.log: a dock launch has no terminal.
+  for (const auto& flag : parser.ignored_flags()) {
+    LOG_WARN("Main",
+             "Ignored unrecognized flag %s: this yaze build does not define "
+             "it (launcher newer than the installed build?)",
+             flag.c_str());
   }
 
   // Build AppConfig from flags

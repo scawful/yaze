@@ -28,6 +28,7 @@ void FlagParser::Parse(std::vector<std::string>* tokens) {
       // Found a token that starts with "--".
       std::string flag_name;
       std::string value_string;
+      bool value_given = true;
       if (!ExtractFlagAndValue(token, &flag_name, &value_string)) {
         // If no value found after '=', see if next token is a value.
         if ((i + 1) < tokens->size()) {
@@ -39,9 +40,11 @@ void FlagParser::Parse(std::vector<std::string>* tokens) {
           } else {
             // If no explicit value, treat it as boolean 'true'.
             value_string = "true";
+            value_given = false;
           }
         } else {
           value_string = "true";
+          value_given = false;
         }
         flag_name = token;
       }
@@ -49,7 +52,17 @@ void FlagParser::Parse(std::vector<std::string>* tokens) {
       // Attempt to parse the flag (strip leading dashes in the registry).
       IFlag* flag_ptr = registry_->GetFlag(flag_name);
       if (!flag_ptr) {
-        detail::FlagParseFatal("Unrecognized flag: " + flag_name);
+        if (!options_.ignore_unknown_flags) {
+          detail::FlagParseFatal("Unrecognized flag: " + flag_name);
+        }
+        // Name the value too: it may have been taken from the next token.
+        std::cerr << "[Flag Parser] Ignoring unrecognized flag: " << flag_name;
+        if (value_given) {
+          std::cerr << " (value \"" << value_string << "\")";
+        }
+        std::cerr << "; this yaze build does not define it" << std::endl;
+        ignored_flags_.push_back(flag_name);
+        continue;
       }
 
       // Set the parsed value on the matching flag.
