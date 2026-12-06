@@ -40,6 +40,7 @@
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_lyra_table_audit_commands.h"
 #include "cli/handlers/game/overworld_map_diff_commands.h"
+#include "cli/handlers/game/overworld_preview_pack_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/handlers/game/overworld_structure_audits.h"
@@ -57,6 +58,7 @@
 #include "cli/handlers/graphics/gfx_tilemap_render_command.h"
 #include "cli/handlers/graphics/graphics_context_commands.h"
 #include "cli/handlers/graphics/hex_commands.h"
+#include "cli/handlers/graphics/kit_page_import_commands.h"
 #include "cli/handlers/graphics/palette_commands.h"
 #include "cli/handlers/graphics/sprite_commands.h"
 #include "cli/handlers/mesen_handlers.h"
@@ -325,6 +327,11 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldAddSpriteCommandHandler>());
   handlers.push_back(std::make_unique<OverworldMoveSpriteCommandHandler>());
   handlers.push_back(std::make_unique<OverworldRemoveSpriteCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldPreviewPackExportCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldPreviewPackEditCommandHandler>());
+  handlers.push_back(std::make_unique<KitPageImportCommandHandler>());
 
   // GUI automation tools
   handlers.push_back(std::make_unique<GuiPlaceTileCommandHandler>());
