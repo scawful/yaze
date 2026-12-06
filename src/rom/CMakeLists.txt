@@ -12,6 +12,7 @@ set(YAZE_ROM_LIB_SOURCES
   private_rom_diff.cc
   rom_diff.cc
   rom_diagnostics.cc
+  planned_writes.cc
   expanded_tables_descriptor.cc
   lyra_layout_descriptor.cc
   oost_tile16_layout.cc

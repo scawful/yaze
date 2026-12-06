@@ -497,6 +497,7 @@ void AgentRunnerView::DrawContextChips() {
     if (ImGui::SmallButton(ICON_MD_CLEAR "##clear_seed")) {
       ClearSeededContext();
     }
+    ImGui::SetItemTooltip("%s", "Clear the seeded context");
   }
 }
 
@@ -594,6 +595,7 @@ void AgentRunnerView::DrawResponseArea(bool /*compact*/) {
       if (ImGui::SmallButton(ICON_MD_CONTENT_COPY)) {
         ImGui::SetClipboardText(full_cmd.c_str());
       }
+      ImGui::SetItemTooltip("%s", "Copy command");
       ImGui::SameLine();
       ImGui::TextWrapped("%s", full_cmd.c_str());
     }

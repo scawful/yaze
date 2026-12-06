@@ -693,6 +693,22 @@ std::vector<MessageData> ReadExpandedTextData(uint8_t* rom, int pos);
 // parsing stops there even when the 0xFF region terminator is missing.
 std::vector<MessageData> ReadExpandedTextData(uint8_t* rom, int pos, int end);
 
+// The serialized expanded message bank: every message encoded and terminated
+// with 0x7F, then one 0xFF region terminator.
+struct ExpandedMessageBankImage {
+  std::vector<uint8_t> bytes;
+  // PC address of each message, in input order.
+  std::vector<int> message_addresses;
+};
+
+// Encodes `messages` for the expanded region [start, end] (`end` inclusive)
+// without touching a ROM. Fails when a message does not parse, uses [BANK]
+// (valid only in the vanilla stream), or the bank would pass `end`. The one
+// encoder both the message editor and z3ed use.
+absl::StatusOr<ExpandedMessageBankImage> BuildExpandedMessageBankImage(
+    int start, int end, const std::vector<std::string>& messages,
+    const MessageCharmap* charmap = nullptr);
+
 // Writes encoded messages to the expanded region of a ROM buffer.
 // Each message text is encoded via ParseMessageToData, terminated with 0x7F.
 // The region is terminated with 0xFF.
@@ -701,6 +717,7 @@ std::vector<MessageData> ReadExpandedTextData(uint8_t* rom, int pos, int end);
 // Prefer the Rom* overload when possible:
 // - updates Rom dirty state
 // - is write-fence aware (ROM safety guardrails)
+// - commits through the native path on native special-overworld layouts
 absl::Status WriteExpandedTextData(Rom* rom, int start, int end,
                                    const std::vector<std::string>& messages);
 

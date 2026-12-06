@@ -1516,6 +1516,7 @@ void DungeonObjectSelector::DrawExpandedObjectBrowser(char* search,
       if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearExpandedSearch")) {
         search[0] = '\0';
       }
+      ImGui::SetItemTooltip("%s", tr("Clear search"));
     }
   }
 

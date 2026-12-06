@@ -550,21 +550,25 @@ void MessageEditor::DrawFontAtlas() {
       ShiftGlyph2bpp(raw_font_gfx_data_, slot, -1, 0);
       glyph_mutated = true;
     }
+    ImGui::SetItemTooltip("%s", tr("Shift glyph left 1 pixel"));
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_ARROW_UPWARD "##shift_u")) {
       ShiftGlyph2bpp(raw_font_gfx_data_, slot, 0, -1);
       glyph_mutated = true;
     }
+    ImGui::SetItemTooltip("%s", tr("Shift glyph up 1 pixel"));
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_ARROW_DOWNWARD "##shift_d")) {
       ShiftGlyph2bpp(raw_font_gfx_data_, slot, 0, 1);
       glyph_mutated = true;
     }
+    ImGui::SetItemTooltip("%s", tr("Shift glyph down 1 pixel"));
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD "##shift_r")) {
       ShiftGlyph2bpp(raw_font_gfx_data_, slot, 1, 0);
       glyph_mutated = true;
     }
+    ImGui::SetItemTooltip("%s", tr("Shift glyph right 1 pixel"));
     if (ImGui::SmallButton(ICON_MD_CLEAR " Clear glyph")) {
       ClearGlyph2bpp(raw_font_gfx_data_, slot);
       glyph_mutated = true;

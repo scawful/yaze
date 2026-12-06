@@ -3,6 +3,7 @@
 #include "app/editor/message/message_list_query.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <fstream>
 #include <optional>
@@ -14,10 +15,8 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "core/rom_settings.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/planned_writes.h"
 #include "rom/snes.h"
-#include "rom/transaction.h"
-#include "rom/write_fence.h"
 #include "util/log.h"
 #include "util/macro.h"
 
@@ -1311,6 +1310,56 @@ std::vector<MessageData> ReadExpandedTextData(uint8_t* rom, int pos, int end) {
   return ReadAllTextData(rom, pos, end + 1, /*allow_bank_switch=*/false);
 }
 
+absl::StatusOr<ExpandedMessageBankImage> BuildExpandedMessageBankImage(
+    int start, int end, const std::vector<std::string>& messages,
+    const MessageCharmap* charmap) {
+  if (start < 0 || end < start) {
+    return absl::InvalidArgumentError("Invalid expanded message region");
+  }
+
+  const int64_t capacity = static_cast<int64_t>(end) - start + 1;
+  ExpandedMessageBankImage image;
+  image.bytes.reserve(static_cast<size_t>(capacity));
+  image.message_addresses.reserve(messages.size());
+
+  for (size_t i = 0; i < messages.size(); ++i) {
+    auto parsed = ParseMessageToDataWithDiagnostics(messages[i], charmap);
+    if (!parsed.ok()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Expanded message %d is invalid: %s",
+                          static_cast<int>(i), parsed.errors.front()));
+    }
+    if (messages[i].find("[BANK]") != std::string::npos) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Expanded message %d contains [BANK], which is only valid in the "
+          "vanilla message stream",
+          static_cast<int>(i)));
+    }
+    const int64_t used = static_cast<int64_t>(image.bytes.size());
+    const int64_t needed = static_cast<int64_t>(parsed.bytes.size()) + 1;
+    // Always reserve space for the final 0xFF.
+    if (used + needed + 1 > capacity) {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Expanded message data exceeds bank boundary "
+          "(at message %d, used=%d, needed=%d, capacity=%d, end=0x%06X)",
+          static_cast<int>(i), static_cast<int>(used), static_cast<int>(needed),
+          static_cast<int>(capacity), end));
+    }
+
+    image.message_addresses.push_back(start + static_cast<int>(used));
+    image.bytes.insert(image.bytes.end(), parsed.bytes.begin(),
+                       parsed.bytes.end());
+    image.bytes.push_back(kMessageTerminator);
+  }
+
+  if (static_cast<int64_t>(image.bytes.size()) + 1 > capacity) {
+    return absl::ResourceExhaustedError(
+        "No space for end-of-region marker (0xFF)");
+  }
+  image.bytes.push_back(0xFF);
+  return image;
+}
+
 absl::Status WriteExpandedTextData(Rom* rom, int start, int end,
                                    const std::vector<std::string>& messages) {
   if (rom == nullptr || !rom->is_loaded()) {
@@ -1319,69 +1368,19 @@ absl::Status WriteExpandedTextData(Rom* rom, int start, int end,
   if (start < 0 || end < start) {
     return absl::InvalidArgumentError("Invalid expanded message region");
   }
-
-  const int capacity = end - start + 1;
-  if (capacity <= 0) {
-    return absl::InvalidArgumentError(
-        "Expanded message region has no capacity");
-  }
-
-  const auto& data = rom->vector();
-  if (end >= static_cast<int>(data.size())) {
+  if (end >= static_cast<int>(rom->vector().size())) {
     return absl::OutOfRangeError("Expanded message region out of ROM range");
   }
 
-  // Serialize into a contiguous buffer, then do a single ROM write for safety
-  // and determinism (and to honor write fences).
-  std::vector<uint8_t> blob;
-  blob.reserve(static_cast<size_t>(capacity));
-
-  int used = 0;
-  for (size_t i = 0; i < messages.size(); ++i) {
-    auto parsed = ParseMessageToDataWithDiagnostics(messages[i]);
-    if (!parsed.ok()) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Expanded message %d is invalid: %s",
-                          static_cast<int>(i), parsed.errors.front()));
-    }
-    if (messages[i].find("[BANK]") != std::string::npos) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "Expanded message %d contains [BANK], which is only valid in the "
-          "vanilla message stream",
-          static_cast<int>(i)));
-    }
-    auto bytes = std::move(parsed.bytes);
-    const int needed = static_cast<int>(bytes.size()) + 1;  // +0x7F
-
-    // Always reserve space for the final 0xFF.
-    if (used + needed + 1 > capacity) {
-      return absl::ResourceExhaustedError(absl::StrFormat(
-          "Expanded message data exceeds bank boundary "
-          "(at message %d, used=%d, needed=%d, capacity=%d, end=0x%06X)",
-          static_cast<int>(i), used, needed, capacity, end));
-    }
-
-    blob.insert(blob.end(), bytes.begin(), bytes.end());
-    blob.push_back(kMessageTerminator);
-    used += needed;
-  }
-
-  if (used + 1 > capacity) {
-    return absl::ResourceExhaustedError(
-        "No space for end-of-region marker (0xFF)");
-  }
-  blob.push_back(0xFF);
-
-  // ROM safety: this writer must only touch the expanded message region.
-  // NOTE: `end` is inclusive; convert to half-open for the fence.
-  yaze::rom::WriteFence fence;
-  const uint32_t fence_start = static_cast<uint32_t>(start);
-  const uint32_t fence_end =
-      static_cast<uint32_t>(static_cast<uint64_t>(end) + 1ULL);
-  RETURN_IF_ERROR(fence.Allow(fence_start, fence_end, "ExpandedMessageBank"));
-  yaze::rom::ScopedWriteFence scope(rom, &fence);
-
-  return rom->WriteVector(start, std::move(blob));
+  ASSIGN_OR_RETURN(ExpandedMessageBankImage image,
+                   BuildExpandedMessageBankImage(start, end, messages));
+  // One run, limited to the expanded message region. ApplyPlannedWrites
+  // picks the native commit on Oracle/Lyra layouts, so z3ed and the message
+  // editor reach the ROM the same way.
+  const std::array<yaze::rom::PlannedWrite, 1> writes = {
+      yaze::rom::PlannedWrite{static_cast<uint32_t>(start),
+                              std::move(image.bytes), "ExpandedMessageBank"}};
+  return yaze::rom::ApplyPlannedWrites(*rom, writes);
 }
 
 absl::Status WriteExpandedTextData(uint8_t* rom, int start, int end,
@@ -1389,48 +1388,9 @@ absl::Status WriteExpandedTextData(uint8_t* rom, int start, int end,
   if (rom == nullptr || start < 0 || end < start) {
     return absl::InvalidArgumentError("Invalid expanded message region");
   }
-
-  const int capacity = end - start + 1;
-  int used = 0;
-  std::vector<std::vector<uint8_t>> encoded_messages;
-  encoded_messages.reserve(messages.size());
-
-  for (size_t i = 0; i < messages.size(); ++i) {
-    auto parsed = ParseMessageToDataWithDiagnostics(messages[i]);
-    if (!parsed.ok()) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Expanded message %d is invalid: %s",
-                          static_cast<int>(i), parsed.errors.front()));
-    }
-    if (messages[i].find("[BANK]") != std::string::npos) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "Expanded message %d contains [BANK], which is only valid in the "
-          "vanilla message stream",
-          static_cast<int>(i)));
-    }
-    auto bytes = std::move(parsed.bytes);
-
-    const int needed = static_cast<int>(bytes.size()) + 1;  // +1 for 0x7F
-    if (used + needed + 1 > capacity) {
-      return absl::ResourceExhaustedError(
-          absl::StrFormat("Expanded message data exceeds bank boundary "
-                          "(at message %d, used %d, end 0x%06X)",
-                          static_cast<int>(i), used, end));
-    }
-    used += needed;
-    encoded_messages.push_back(std::move(bytes));
-  }
-
-  int pos = start;
-  for (const auto& bytes : encoded_messages) {
-    for (uint8_t byte : bytes) {
-      rom[pos++] = byte;
-    }
-    rom[pos++] = kMessageTerminator;
-  }
-
-  rom[pos++] = 0xFF;
-
+  ASSIGN_OR_RETURN(const ExpandedMessageBankImage image,
+                   BuildExpandedMessageBankImage(start, end, messages));
+  std::copy(image.bytes.begin(), image.bytes.end(), rom + start);
   return absl::OkStatus();
 }
 
@@ -1568,41 +1528,18 @@ absl::Status ApplyVanillaMessageSavePlan(Rom* rom,
     return absl::InvalidArgumentError("ROM not loaded");
   }
 
-  yaze::rom::WriteFence fence;
+  std::vector<yaze::rom::PlannedWrite> writes;
+  writes.reserve(plan.writes().size());
   for (const VanillaMessageWrite& write : plan.writes()) {
     if (write.end() > rom->size()) {
       return absl::OutOfRangeError(absl::StrFormat(
           "Vanilla message write range [0x%06X, 0x%06X) is outside the ROM",
           write.start(), write.end()));
     }
-    RETURN_IF_ERROR(
-        fence.Allow(write.start(), write.end(), "VanillaMessageBank"));
+    writes.push_back(yaze::rom::PlannedWrite{write.start(), write.bytes(),
+                                             "VanillaMessageBank"});
   }
-
-  // Native layouts refuse generic writes; their commit checks every changed
-  // byte against these ranges and the native overworld storage.
-  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
-    const auto baseline = rom->vector();
-    auto candidate = baseline;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    for (const VanillaMessageWrite& write : plan.writes()) {
-      std::copy(write.bytes().begin(), write.bytes().end(),
-                candidate.begin() + write.start());
-      ranges.emplace_back(static_cast<uint32_t>(write.start()),
-                          static_cast<uint32_t>(write.end()));
-    }
-    return rom->CommitNativeNonOverworldImage(baseline, std::move(candidate),
-                                              ranges);
-  }
-
-  ScopedRomTransaction transaction(*rom);
-  yaze::rom::ScopedWriteFence fence_scope(rom, &fence);
-  for (const VanillaMessageWrite& write : plan.writes()) {
-    RETURN_IF_ERROR(
-        rom->WriteVector(static_cast<int>(write.start()), write.bytes()));
-  }
-  transaction.Commit();
-  return absl::OkStatus();
+  return yaze::rom::ApplyPlannedWrites(*rom, writes);
 }
 
 absl::Status WriteAllTextData(Rom* rom,

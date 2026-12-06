@@ -433,6 +433,61 @@ TEST(VanillaMessageSavePlanTest, ApplyCommitsOnNativeLayout) {
                            rom.vector().begin() + begin));
 }
 
+// z3ed message-write --range expanded calls WriteExpandedTextData directly.
+// Oracle/Lyra layouts refuse Rom::WriteVector, so the writer must take the
+// native commit path, as the message editor does.
+TEST(ExpandedMessageWriteTest, CommitsOnNativeLayout) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  ASSERT_TRUE(rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout()));
+  const auto owned = rom::NativeOverworldOwnedRanges(
+      rom.InspectLyraLayout(), fixture.bytes.data(), fixture.bytes.size());
+  ASSERT_TRUE(owned.ok()) << owned.status();
+  constexpr int kStart = 0x2F0000;
+  constexpr int kEnd = 0x2F00FF;
+  for (const auto& [begin, end] : *owned) {
+    ASSERT_FALSE(kStart < static_cast<int>(end) &&
+                 static_cast<int>(begin) <= kEnd)
+        << "Test region overlaps native storage";
+  }
+
+  const auto status = WriteExpandedTextData(&rom, kStart, kEnd, {"ABC"});
+
+  ASSERT_TRUE(status.ok()) << status;
+  const auto expected = ParseMessageToData("ABC");
+  ASSERT_FALSE(expected.empty());
+  EXPECT_TRUE(std::equal(expected.begin(), expected.end(),
+                         rom.vector().begin() + kStart));
+  EXPECT_EQ(rom.vector()[kStart + expected.size()], kMessageTerminator);
+  EXPECT_EQ(rom.vector()[kStart + expected.size() + 1], 0xFF);
+  EXPECT_TRUE(rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout()));
+  for (const auto& [begin, end] : *owned) {
+    EXPECT_TRUE(std::equal(fixture.bytes.begin() + begin,
+                           fixture.bytes.begin() + end,
+                           rom.vector().begin() + begin));
+  }
+}
+
+TEST(ExpandedMessageBankImageTest, RecordsEachMessageAddress) {
+  const auto image = BuildExpandedMessageBankImage(0x1000, 0x10FF, {"AB", "C"});
+
+  ASSERT_TRUE(image.ok()) << image.status();
+  const size_t first_len = ParseMessageToData("AB").size();
+  ASSERT_EQ(image->message_addresses.size(), 2u);
+  EXPECT_EQ(image->message_addresses[0], 0x1000);
+  EXPECT_EQ(image->message_addresses[1],
+            0x1000 + static_cast<int>(first_len) + 1);
+  EXPECT_EQ(image->bytes.back(), 0xFF);
+}
+
+TEST(ExpandedMessageBankImageTest, RefusesBankThatPassesRegionEnd) {
+  // Room for one byte of text, its terminator, and the region terminator.
+  const auto image = BuildExpandedMessageBankImage(0x1000, 0x1002, {"AB"});
+
+  EXPECT_EQ(image.status().code(), absl::StatusCode::kResourceExhausted);
+}
+
 TEST(VanillaMessageSavePlanTest, ApplyOnNativeLayoutKeepsOuterFence) {
   test::native_overworld::NativeDirectoryFixture fixture;
   Rom rom;

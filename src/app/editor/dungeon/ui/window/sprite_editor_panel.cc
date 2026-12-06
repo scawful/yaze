@@ -484,6 +484,7 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
     if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearSpriteSearch")) {
       search_filter_[0] = '\0';
     }
+    ImGui::SetItemTooltip("%s", tr("Clear search"));
   }
   workbench::DrawDungeonBrowserViewControls(browser_state_);
 

@@ -3475,10 +3475,12 @@ void GraphicsEditor::DrawFocusedSheetCanvas(
   if (gui::SmallIconButton(ICON_MD_ZOOM_OUT "##FocusedSheetZoomOut")) {
     canvas->ZoomOut();
   }
+  ImGui::SetItemTooltip("%s", tr("Zoom out"));
   ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_ZOOM_IN "##FocusedSheetZoomIn")) {
     canvas->ZoomIn();
   }
+  ImGui::SetItemTooltip("%s", tr("Zoom in"));
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Full Graphics")) {
     SelectSheet(sheet_id);

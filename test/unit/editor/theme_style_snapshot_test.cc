@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -299,8 +300,20 @@ TEST_F(ThemeStyleSnapshotTest, ShippedThemesKeepTextReadable) {
       EXPECT_GE(ratio(text, over(*fill, base)), 3.0f)
           << name << ": text_primary on " << key << " (" << path << ")";
     }
-    EXPECT_GE(ratio(over(theme->text_disabled, base), base), 2.3f)
-        << name << ": text_disabled on window_bg";
+    // ApplySmartDefaults lifts hint and status text to 3:1 against the
+    // window as composited over the background (readability audit R2/R3).
+    const Color surface =
+        over(theme->window_bg, theme->background.WithAlpha(1.0f));
+    const std::pair<const char*, const Color*> hint_and_status[] = {
+        {"text_disabled", &theme->text_disabled},
+        {"error", &theme->error},
+        {"warning", &theme->warning},
+        {"success", &theme->success},
+        {"info", &theme->info}};
+    for (const auto& [key, color] : hint_and_status) {
+      EXPECT_GE(ratio(over(*color, surface), surface), 2.99f)
+          << name << ": " << key << " on window_bg";
+    }
     EXPECT_GE(ratio(over(theme->check_mark, base), over(theme->frame_bg, base)),
               3.0f)
         << name << ": check_mark on frame_bg";
@@ -685,6 +698,50 @@ TEST_F(ThemeStyleSnapshotTest, DeclaredBlackSurvivesSmartDefaults) {
                parsed->plot_histogram.green == 0.0f &&
                parsed->plot_histogram.blue == 0.0f)
       << "an undeclared field should still get a default";
+}
+
+// Light presets declared orange/green status colors and light-gray hint text
+// that read at 2.0-2.6:1 on white. The smart-default pass lifts them to 3:1
+// by darkening, keeps their hue, and leaves colors that already pass alone.
+TEST_F(ThemeStyleSnapshotTest, SmartDefaultsLiftFaintTextOnLightThemes) {
+  const auto path = TempThemePath("faint_text");
+  {
+    std::ofstream out(path);
+    out << "name=Yaze Faint Text Test\n"
+        << "[colors]\n"
+        << "primary=0,122,255,255\n"
+        << "accent=0,122,255,255\n"
+        << "background=255,255,255,255\n"
+        << "window_bg=255,255,255,255\n"
+        << "text_primary=28,28,30,255\n"
+        << "text_disabled=170,170,170,255\n"
+        << "warning=255,149,0,255\n"
+        << "success=52,199,89,255\n"
+        << "error=200,30,30,255\n";
+  }
+  auto& mgr = ThemeManager::Get();
+  const auto status = mgr.LoadThemeFromFile(path.string());
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  const Theme* parsed = mgr.GetTheme("Yaze Faint Text Test");
+  ASSERT_NE(parsed, nullptr);
+  const ImVec4 white(1.0f, 1.0f, 1.0f, 1.0f);
+  for (const auto& [key, color] :
+       std::initializer_list<std::pair<const char*, const Color*>>{
+           {"text_disabled", &parsed->text_disabled},
+           {"warning", &parsed->warning},
+           {"success", &parsed->success}}) {
+    EXPECT_GE(ContrastRatio(ConvertColorToImVec4(*color), white), 2.99f)
+        << key << " was not lifted";
+  }
+  // Darkened, not recolored: orange stays red > green > blue.
+  EXPECT_GT(parsed->warning.red, parsed->warning.green);
+  EXPECT_GT(parsed->warning.green, parsed->warning.blue);
+  EXPECT_LT(parsed->warning.red, 1.0f);
+  // Already readable (about 5.7:1), so untouched.
+  ExpectRgbNear(parsed->error, 200, 30, 30);
 }
 
 TEST_F(ThemeStyleSnapshotTest, GeneratedAccentThemeHydratesSemanticColors) {

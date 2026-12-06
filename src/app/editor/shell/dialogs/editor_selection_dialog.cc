@@ -494,14 +494,13 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
   ImU32 icon_bg = ImGui::GetColorU32(base_color);
   draw_list->AddCircleFilled(icon_center, icon_radius, icon_bg, 32);
 
-  // Draw icon using the active font's merged Material Icons at a semantic
-  // role size rather than hard-coding atlas font indices (audit R6).
+  // Draw icon
+  // Material Icons are merged into every loaded face, so the current font
+  // draws the glyph. Indexing the atlas picked whichever face happened to sit
+  // at that slot (Cousine, or an installed font) at its load size.
+  ImFont* icon_font = text_font;
   {
-    gui::TextRoleScope icon_scope(card_size.y >= kEditorSelectCardBaseHeight
-                                      ? gui::TextRole::kHeading
-                                      : gui::TextRole::kSubheading);
-    ImFont* icon_font = ImGui::GetFont();
-    const float icon_font_size = ImGui::GetFontSize();
+    const float icon_font_size = text_font_size;
     const ImVec2 icon_size =
         icon_font->CalcTextSizeA(icon_font_size, FLT_MAX, 0.0f, info.icon);
     const ImVec2 icon_text_pos(icon_center.x - icon_size.x * 0.5f,
