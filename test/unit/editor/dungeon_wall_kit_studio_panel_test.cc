@@ -21,6 +21,7 @@
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
+#include "unit/zelda3/compiled_wall_profile_test_rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/palette_constants.h"
@@ -659,6 +660,89 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_FALSE(panel.kit_palette_status_is_error());
   EXPECT_NE(ReadTextFile(kit_path).find("$2468"), std::string::npos);
 
+  panel.OnClose();
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       JointInspectorTabScalesInspectsAndNavigatesToPatternEditor) {
+  WriteTextFile(
+      words_path_,
+      R"({"profile":"stone_keep","classes":{"001":["$1580","$1581","$1580","$1581"],"100":["$1453","$1454"]}})");
+  WriteTextFile(wall_profiles_path_, R"({
+  "profiles": [
+    {"id": 1, "name": "stone_keep", "kit": "stone_keep", "words": "stone_keep.words.json"}
+  ],
+  "groups": [
+    {"name": "north_bastion", "profile": "stone_keep", "rooms": ["0x0AE"]}
+  ]
+})");
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(zelda3::test::CompiledWallProfileRom()).ok());
+
+  DungeonRoomStore rooms(&rom);
+  auto* room = rooms.TryEnsureRoom(0xBD);
+  ASSERT_NE(room, nullptr);
+  room->mutable_blocks()[6] = 0x33;
+  zelda3::RoomObject wall_obj(0x001, 10, 10, 0, 0);
+  wall_obj.SetRom(&rom);
+  room->GetTileObjects() = {wall_obj};
+  room->RenderObjectsToBackground();
+
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup = [&] {
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  DungeonWallKitStudioPanel panel;
+  panel.SetProject(&project_);
+  panel.SetRom(&rom);
+  panel.SetRooms(&rooms);
+  panel.SetCurrentRoomId(0xBD);
+  panel.SelectJointCell(10, 10);
+  panel.OpenJointInspectorTab();
+
+  auto draw_panel_frame = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(520.0f, 760.0f), ImGuiCond_Always);
+    if (ImGui::Begin("WallKitJointInspectorUiTest")) {
+      panel.Draw(nullptr);
+    }
+    ImGui::End();
+    ImGui::EndFrame();
+  };
+
+  // Warm up one frame so the Joint Inspector page settles before asserting.
+  draw_panel_frame();
+
+  // Draw cleanly at both 1.0x and 1.5x scale.
+  const float prev_scale = ImGui::GetStyle().FontScaleMain;
+  for (float font_scale : {1.0f, 1.5f}) {
+    ImGui::GetStyle().FontScaleMain = font_scale;
+    draw_panel_frame();
+    EXPECT_TRUE(panel.joint_error().empty()) << panel.joint_error();
+    ASSERT_TRUE(panel.joint_result().has_value());
+    EXPECT_EQ(panel.joint_result()->effective_tile.word, 0x1580);
+    EXPECT_EQ(panel.joint_result()->source_sheet_id, 0x33);
+  }
+  ImGui::GetStyle().FontScaleMain = prev_scale;
+
+  // Navigate to Pattern Editor for the inspected object.
+  EXPECT_TRUE(panel.NavigateJointToPatternEditor(*room));
+  EXPECT_EQ(panel.selected_class_id(), 0x001);
+
+  // Preserve existing words file loading and save behavior.
+  EXPECT_TRUE(panel.words_file().loaded());
+  ASSERT_TRUE(panel.SaveWordsFile().ok());
   panel.OnClose();
 }
 

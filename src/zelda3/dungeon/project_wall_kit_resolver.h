@@ -59,6 +59,8 @@ class ProjectWallKitResolver {
       std::string_view kit_id) const;
   std::string KitNameForProfile(std::string_view profile_name) const;
   std::string ProfileNameForKit(std::string_view kit_id) const;
+  std::string WordsFileForProfile(std::string_view profile_name) const;
+  std::vector<int> RoomsForProfile(std::string_view profile_name) const;
   std::vector<std::string> ListProfiles() const;
   std::vector<std::string> ListKits() const;
 

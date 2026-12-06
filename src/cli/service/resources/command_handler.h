@@ -126,6 +126,13 @@ class CommandHandler {
   virtual bool RequiresRom() const { return true; }
 
   /**
+   * @brief Check if the command requires a loaded ROM for parsed arguments.
+   */
+  virtual bool RequiresRomForArgs(const ArgumentParser& /*parser*/) const {
+    return RequiresRom();
+  }
+
+  /**
    * @brief Check if the command requires ROM labels
    *
    * Override to return false if labels are not needed.

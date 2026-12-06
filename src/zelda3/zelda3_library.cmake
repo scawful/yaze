@@ -21,6 +21,7 @@ set(
   zelda3/dungeon/dungeon_tile_patterns.cc
   zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
+  zelda3/dungeon/dungeon_wall_joint_inspector.cc
   zelda3/dungeon/dungeon_wall_profile.cc
   zelda3/dungeon/wall_composer.cc
   zelda3/dungeon/room_pattern.cc

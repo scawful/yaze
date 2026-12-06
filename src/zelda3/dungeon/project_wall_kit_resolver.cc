@@ -605,6 +605,27 @@ std::string ProjectWallKitResolver::ProfileNameForKit(
   return matches.front();
 }
 
+std::string ProjectWallKitResolver::WordsFileForProfile(
+    std::string_view profile_name) const {
+  const auto prof_it = profiles_.find(std::string(profile_name));
+  if (prof_it == profiles_.end() || prof_it->second.words.empty()) {
+    return std::string();
+  }
+  return (wall_profiles_dir_ / prof_it->second.words).string();
+}
+
+std::vector<int> ProjectWallKitResolver::RoomsForProfile(
+    std::string_view profile_name) const {
+  std::vector<int> rooms;
+  for (const auto& [room_id, mapped_profile] : room_to_profile_) {
+    if (mapped_profile == profile_name) {
+      rooms.push_back(room_id);
+    }
+  }
+  std::sort(rooms.begin(), rooms.end());
+  return rooms;
+}
+
 std::vector<std::string> ProjectWallKitResolver::ListProfiles() const {
   std::vector<std::string> out;
   out.reserve(profiles_.size());

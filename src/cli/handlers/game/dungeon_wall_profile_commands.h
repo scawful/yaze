@@ -11,11 +11,16 @@ class DungeonWallProfileCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-wall-profile"; }
   std::string GetUsage() const override {
-    return "dungeon-wall-profile --source=<profiles.json> --room=<id> "
-           "[--world=<0|1>] [--entrance=<id>] [--legacy-source=<patterns.asm>] "
-           "[--ignore-legacy-tile-patterns] "
-           "[--output=<fresh-preview.asm>]";
+    return "dungeon-wall-profile [--source=<profiles.json>] --room=<id> "
+           "[--world=<0|1>] [--entrance=<id>] [--graphics-entrance=<id>] "
+           "[--legacy-source=<patterns.asm>] [--ignore-legacy-tile-patterns] "
+           "[--output=<fresh-preview.asm>] [--tile=<x,y>] "
+           "[--layer=<auto|bg1|bg2>] [--radius=<0..8>] "
+           "[--project=<project.yaze>] [--no-usage-scan] "
+           "[--crop-out=<fresh-crop.png>]";
   }
+  bool RequiresRomForArgs(
+      const resources::ArgumentParser& parser) const override;
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,

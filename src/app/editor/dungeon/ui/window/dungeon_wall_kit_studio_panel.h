@@ -31,6 +31,7 @@
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
+#include "zelda3/dungeon/dungeon_wall_joint_inspector.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
@@ -200,6 +201,26 @@ class DungeonWallKitStudioPanel : public WindowContent {
   bool stage_status_is_error() const { return stage_status_is_error_; }
   bool cli_task_active() const { return cli_task_active_; }
 
+  void SelectJointCell(int tile_x, int tile_y);
+  void SetJointLayerFilter(zelda3::WallJointLayerFilter filter);
+  void SetJointPreviewRadius(int radius);
+  void OpenJointInspectorTab() { studio_page_ = StudioPage::JointInspector; }
+  void InspectCurrentJoint(zelda3::Room& room, bool scan_usage = false);
+  bool NavigateJointToPatternEditor(zelda3::Room& room);
+  const std::optional<zelda3::WallJointInspectResult>& joint_result() const {
+    return joint_result_;
+  }
+  const std::string& joint_error() const { return joint_error_; }
+  int joint_tile_x() const { return joint_tile_x_; }
+  int joint_tile_y() const { return joint_tile_y_; }
+  uint16_t selected_class_id() const { return selected_class_id_; }
+  int selected_pattern_cell_index() const {
+    return selected_pattern_cell_index_;
+  }
+  bool is_walls_pattern_target() const {
+    return pattern_target_ == PatternStudioTarget::kWalls;
+  }
+
  private:
   struct PlacedPattern {
     int room_id = -1;
@@ -297,7 +318,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
     Palette,
     Patterns,
     Stage,
-    Integrity
+    Integrity,
+    JointInspector
   };
   StudioPage studio_page_ = StudioPage::Gallery;
   bool placed_preview_active_ = false;
@@ -362,6 +384,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
       bool reserve_floor = false);
   void DrawStageKitTab(zelda3::Room& room);
   void DrawIntegrityTab(zelda3::Room& room);
+  void DrawJointInspectorTab(zelda3::Room& room);
   void DrawRoomTilePickerPopup(
       zelda3::Room& room, uint16_t current_word,
       const std::function<void(uint16_t next_word)>& on_pick);
@@ -552,6 +575,32 @@ class DungeonWallKitStudioPanel : public WindowContent {
 
   std::string edit_status_;
   bool edit_status_is_error_ = false;
+
+  // Read-only Joint Inspector page state.
+  int joint_tile_x_ = 26;
+  int joint_tile_y_ = 10;
+  zelda3::WallJointLayerFilter joint_layer_filter_ =
+      zelda3::WallJointLayerFilter::kAuto;
+  int joint_preview_radius_ = 4;
+  struct JointInspectCacheKey {
+    const Rom* rom = nullptr;
+    int room_id = -1;
+    int tile_x = -1;
+    int tile_y = -1;
+    uint8_t layer = 0;
+    int radius = 0;
+    uint64_t rom_revision = 0;
+    uint8_t preview_mode = 0;
+    uint8_t forced_profile_id = 0;
+    bool scan_usage = false;
+    std::string code_folder;
+
+    bool operator==(const JointInspectCacheKey& other) const = default;
+  };
+  bool joint_cache_valid_ = false;
+  JointInspectCacheKey joint_cache_key_{};
+  std::optional<zelda3::WallJointInspectResult> joint_result_;
+  std::string joint_error_;
 };
 
 }  // namespace editor
