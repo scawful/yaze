@@ -1441,6 +1441,7 @@ TEST_P(TilePaintingManagerZoomGestureTest,
   const auto brush =
       TilePaintingManager::CreateBrushFromTiles(2, 2, {1, 2, 3, 4});
   ASSERT_TRUE(brush.ok()) << brush.status();
+  manager_->SetBrushDragMode(TilePaintingManager::BrushDragMode::kStrideRepeat);
   manager_->SetSelectionBrush(*brush);
 
   // Start at (6, 6) and drag horizontally across +6 tiles with a 1-tile
@@ -1509,6 +1510,7 @@ TEST_P(TilePaintingManagerZoomGestureTest,
   const auto brush =
       TilePaintingManager::CreateBrushFromTiles(2, 2, {1, 2, 3, 4});
   ASSERT_TRUE(brush.ok()) << brush.status();
+  manager_->SetBrushDragMode(TilePaintingManager::BrushDragMode::kStrideRepeat);
   manager_->SetSelectionBrush(*brush);
 
   // Start at (6, 6) and drag vertically down across +4 tiles with 1-tile X

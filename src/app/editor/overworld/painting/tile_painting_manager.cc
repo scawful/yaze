@@ -31,15 +31,6 @@ int MapIndexForGridPosition(int world, int map_x, int map_y) {
   return OverworldCanvasLayout::MapIdFromLocal(world, map_x, map_y);
 }
 
-int FloorDiv(int num, int den) {
-  int q = num / den;
-  const int r = num % den;
-  if (r != 0 && ((r < 0) != (den < 0))) {
-    --q;
-  }
-  return q;
-}
-
 }  // namespace
 
 TilePaintingManager::TilePaintingManager(const TilePaintingDependencies& deps,
@@ -391,12 +382,12 @@ TilePaintingManager::TilePosition TilePaintingManager::DragRepeatPreviewAnchor(
     return drag_repeat_.origin;
   }
   if (drag_repeat_.axis == DragRepeatAxis::kHorizontal) {
-    const int step = FloorDiv(hovered_anchor.x - drag_repeat_.origin.x,
-                              std::max(1, drag_repeat_.brush_width));
+    const int step = (hovered_anchor.x - drag_repeat_.origin.x) /
+                     std::max(1, drag_repeat_.brush_width);
     return DragRepeatStepAnchor(step);
   }
-  const int step = FloorDiv(hovered_anchor.y - drag_repeat_.origin.y,
-                            std::max(1, drag_repeat_.brush_height));
+  const int step = (hovered_anchor.y - drag_repeat_.origin.y) /
+                   std::max(1, drag_repeat_.brush_height);
   return DragRepeatStepAnchor(step);
 }
 
@@ -431,8 +422,8 @@ void TilePaintingManager::UpdateDragRepeatAndStamp(int target_world,
   const int h = std::max(1, drag_repeat_.brush_height);
 
   if (drag_repeat_.axis == DragRepeatAxis::kNone) {
-    const int step_x = FloorDiv(dx, w);
-    const int step_y = FloorDiv(dy, h);
+    const int step_x = dx / w;
+    const int step_y = dy / h;
     if (step_x != 0 && std::abs(dx) >= std::abs(dy)) {
       drag_repeat_.axis = DragRepeatAxis::kHorizontal;
     } else if (step_y != 0 && std::abs(dy) >= std::abs(dx)) {
@@ -442,9 +433,8 @@ void TilePaintingManager::UpdateDragRepeatAndStamp(int target_world,
     }
   }
 
-  const int target_step = (drag_repeat_.axis == DragRepeatAxis::kHorizontal)
-                              ? FloorDiv(dx, w)
-                              : FloorDiv(dy, h);
+  const int target_step =
+      (drag_repeat_.axis == DragRepeatAxis::kHorizontal) ? (dx / w) : (dy / h);
   auto stamp_step = [&](int step) {
     const TilePosition pos = DragRepeatStepAnchor(step);
     if (gesture_project_ && !IsProjectTileForWorld(target_world, pos)) {
