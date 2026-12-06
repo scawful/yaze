@@ -11,6 +11,7 @@ This directory contains detailed architectural documentation for the YAZE (Yet A
   - Editor integration and GameData propagation
   - Transaction-based ROM access patterns
   - Migration guide from old architecture
+- **[shared-domain-writers.md](shared-domain-writers.md)** - One save path for yaze and z3ed (plan, policy, commit)
 
 ### Graphics System
 - **[graphics_system_architecture.md](graphics_system_architecture.md)** - Complete guide to the graphics rendering pipeline

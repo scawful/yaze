@@ -50,6 +50,8 @@ scope; cleanup supports that work rather than becoming a parallel rewrite.
 - If a prospective service still depends on editor-only helpers, keep it in the
   editor layer first. Do not force editor helpers into `src/zelda3/...` just to
   satisfy naming.
+- A domain save that yaze and z3ed both perform shares its plan, policy check,
+  and ROM commit; see [shared-domain-writers.md](shared-domain-writers.md).
 
 ### 4. Refactor where it helps the next feature
 
