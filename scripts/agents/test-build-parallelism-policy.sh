@@ -92,6 +92,41 @@ assignment_pattern = re.compile(
     r'^(BUILD_JOBS|nightly_build_jobs)="\$\{YAZE_BUILD_JOBS:-'
     r'\$\{CMAKE_BUILD_PARALLEL_LEVEL:-4\}\}"$'
 )
+
+
+def collect_build_commands(relative_path: str, lines: list[str]) -> list[list[str]]:
+    """Return every `cmake --build ...` token list found in `lines`.
+
+    Only lines that name cmake are tokenized: a build command cannot hide in a
+    line without that word, and shlex does not understand $(...) nesting, so a
+    command substitution that wraps after a pipe with quotes inside it (the
+    codesign lookup in install-nightly-local.sh) would otherwise fail the
+    whole policy. A cmake line that cannot be parsed still fails loudly.
+    """
+    build_commands: list[list[str]] = []
+    for line in lines:
+        if "cmake" not in line:
+            continue
+        try:
+            tokens = shlex.split(line)
+        except ValueError as error:
+            raise SystemExit(f"cannot parse {relative_path}: {line}: {error}") from error
+        for index, token in enumerate(tokens):
+            if token == "cmake" and tokens[index + 1 : index + 2] == ["--build"]:
+                build_commands.append(tokens[index:])
+    return build_commands
+
+
+# Self-test: a wrapped command substitution with nested quotes is skipped, and
+# a cmake build on the same logical line set is still found.
+_wrapped_substitution = r'''identity="$(security find-identity -v -p codesigning 2>/dev/null |
+sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
+cmake --build "$dir" --parallel "$BUILD_JOBS"'''.splitlines()
+if collect_build_commands("<self-test>", _wrapped_substitution) != [
+    ["cmake", "--build", "$dir", "--parallel", "$BUILD_JOBS"]
+]:
+    raise SystemExit("self-test: wrapped command substitution broke build detection")
+
 for relative_path, (expected_count, jobs_variable) in helper_specs.items():
     path = root / relative_path
     active_lines = active_shell_lines(path)
@@ -103,15 +138,7 @@ for relative_path, (expected_count, jobs_variable) in helper_specs.items():
     if jobs_variable not in assignments:
         raise SystemExit(f"{relative_path} lacks the bounded environment precedence")
 
-    build_commands: list[list[str]] = []
-    for line in active_lines:
-        try:
-            tokens = shlex.split(line)
-        except ValueError as error:
-            raise SystemExit(f"cannot parse {relative_path}: {line}: {error}") from error
-        for index, token in enumerate(tokens):
-            if token == "cmake" and tokens[index + 1 : index + 2] == ["--build"]:
-                build_commands.append(tokens[index:])
+    build_commands = collect_build_commands(relative_path, active_lines)
     if len(build_commands) != expected_count:
         raise SystemExit(
             f"{relative_path} has {len(build_commands)} active cmake builds; "
