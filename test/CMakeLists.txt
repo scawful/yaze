@@ -323,6 +323,7 @@ if(YAZE_BUILD_TESTS)
   # stable owns its Asar sources through its existing conditional block.
   set(QUICK_UNIT_CORE_TEST_SOURCES
     unit/core/hack_manifest_test.cc
+    unit/core/manifest_write_policy_test.cc
     unit/core/compiled_build_receipt_test.cc
     unit/core/custom_gfx_manifest_test.cc
     unit/core/custom_gfx_wall_kit_test.cc

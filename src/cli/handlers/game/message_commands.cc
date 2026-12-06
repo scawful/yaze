@@ -19,6 +19,7 @@
 
 #include "app/editor/message/message_data.h"
 #include "app/editor/message/message_source_sync.h"
+#include "core/manifest_write_policy.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "util/macro.h"
@@ -141,16 +142,6 @@ absl::Status EnsureConfiguredHackManifestLoaded(
       manifest_status.code(),
       absl::StrFormat("Cannot load project '%s': hack manifest '%s': %s",
                       project_path, manifest_path, manifest_status.message()));
-}
-
-std::string FormatManifestConflict(const core::WriteConflict& conflict) {
-  std::string result =
-      absl::StrFormat("address 0x%06X is %s", conflict.address,
-                      core::AddressOwnershipToString(conflict.ownership));
-  if (!conflict.module.empty()) {
-    absl::StrAppend(&result, " (Module: ", conflict.module, ")");
-  }
-  return result;
 }
 
 bool IsCanonicalMappedLoRomAddress(uint32_t address) {
@@ -306,28 +297,22 @@ absl::StatusOr<ExpandedMutationContext> PreflightExpandedMutation(
     context.message_limit = std::min(context.message_limit, declared_limit);
   }
 
-  const std::string lowered_hack_name =
-      absl::AsciiStrToLower(manifest.hack_name());
-  if (yaze_project.rom_metadata.write_policy ==
-          project::RomWritePolicy::kBlock &&
-      absl::StrContains(lowered_hack_name, "oracle of secrets")) {
+  if (core::RefusesExpandedMessageRomWrite(yaze_project)) {
     return absl::PermissionDeniedError(editor::kOracleExpandedRomWriteRefusal);
   }
 
-  const auto conflicts =
-      manifest.AnalyzePcWriteRanges({{start, static_cast<uint32_t>(end + 1u)}});
-  if (!conflicts.empty()) {
-    const std::string detail = FormatManifestConflict(conflicts.front());
-    if (yaze_project.rom_metadata.write_policy ==
-        project::RomWritePolicy::kBlock) {
-      return absl::PermissionDeniedError(absl::StrFormat(
-          "Expanded message mutation blocked by hack manifest: %s", detail));
-    }
-    if (yaze_project.rom_metadata.write_policy ==
-        project::RomWritePolicy::kWarn) {
-      context.policy_warning = absl::StrFormat(
-          "Expanded message region conflicts with hack manifest: %s", detail);
-    }
+  const core::ManifestWriteDecision decision = core::EvaluateManifestWrites(
+      manifest, yaze_project.rom_metadata.write_policy,
+      {{start, static_cast<uint32_t>(end + 1u)}});
+  if (decision.blocked()) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Expanded message mutation blocked by hack manifest: %s",
+        core::FormatWriteConflict(decision.conflicts.front())));
+  }
+  if (decision.warns()) {
+    context.policy_warning = absl::StrFormat(
+        "Expanded message region conflicts with hack manifest: %s",
+        core::FormatWriteConflict(decision.conflicts.front()));
   }
 
   return context;
@@ -392,25 +377,19 @@ absl::Status ValidateVanillaMutation(
     const project::YazeProject& yaze_project,
     const std::vector<std::pair<uint32_t, uint32_t>>& changed_ranges,
     std::string* policy_warning) {
-  const auto conflicts =
-      yaze_project.hack_manifest.AnalyzePcWriteRanges(changed_ranges);
-  if (conflicts.empty()) {
-    return absl::OkStatus();
-  }
-
-  const std::string detail = FormatManifestConflict(conflicts.front());
-  if (yaze_project.rom_metadata.write_policy ==
-      project::RomWritePolicy::kBlock) {
+  const core::ManifestWriteDecision decision = core::EvaluateManifestWrites(
+      yaze_project.hack_manifest, yaze_project.rom_metadata.write_policy,
+      changed_ranges);
+  if (decision.blocked()) {
     return absl::PermissionDeniedError(absl::StrFormat(
         "Vanilla message mutation blocked by hack manifest: %s; no message "
         "bytes were written",
-        detail));
+        core::FormatWriteConflict(decision.conflicts.front())));
   }
-  if (yaze_project.rom_metadata.write_policy ==
-          project::RomWritePolicy::kWarn &&
-      policy_warning != nullptr) {
+  if (decision.warns() && policy_warning != nullptr) {
     *policy_warning = absl::StrFormat(
-        "Vanilla message write conflicts with hack manifest: %s", detail);
+        "Vanilla message write conflicts with hack manifest: %s",
+        core::FormatWriteConflict(decision.conflicts.front()));
   }
   return absl::OkStatus();
 }
