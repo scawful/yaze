@@ -7,7 +7,7 @@
 
 #include "app/editor/overworld/panels/live_proposals_panel.h"
 #include "core/project.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"

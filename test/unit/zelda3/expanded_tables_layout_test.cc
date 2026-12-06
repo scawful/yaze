@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/expanded_tables_descriptor.h"
 #include "rom/native_overworld_endpoint_io.h"
 #include "rom/rom.h"

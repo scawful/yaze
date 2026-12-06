@@ -31,7 +31,7 @@
 #include "cli/handlers/tools/overworld_validate_commands.h"
 #include "core/features.h"
 #include "core/source_artifact_publisher.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "framework/rom_save_fault.h"
 #include "oracle_rom_fixture.h"
 #include "rom/lyra_layout_descriptor.h"

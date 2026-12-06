@@ -289,9 +289,12 @@ void SetupSharedPotItemTable(std::vector<uint8_t>* data) {
 
 TEST(EditorManagerWriteConflictTest,
      LyraInspectionOnlyRefusesSaveAndSaveAsBeforeSerialization) {
-  const char* fixture_dir = std::getenv("YAZE_LYRA_FIXTURE_DIR");
-  if (fixture_dir == nullptr)
-    GTEST_SKIP() << "Set YAZE_LYRA_FIXTURE_DIR";
+  const char* fixture_dir = std::getenv("YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR");
+  if (fixture_dir == nullptr || fixture_dir[0] == '\0') {
+    fixture_dir = std::getenv("YAZE_LYRA_FIXTURE_DIR");
+  }
+  if (fixture_dir == nullptr || fixture_dir[0] == '\0')
+    GTEST_SKIP() << "Set YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR";
   FeatureFlagsGuard flags_guard;
   ProjectRuntimeGuard runtime_guard;
   ScopedImGuiContext imgui;
@@ -370,9 +373,12 @@ TEST(EditorManagerWriteConflictTest,
 
 TEST(EditorManagerWriteConflictTest,
      LyraCanvasReplacementFailureRestoresBoundSession) {
-  const char* fixture_dir = std::getenv("YAZE_LYRA_FIXTURE_DIR");
-  if (fixture_dir == nullptr)
-    GTEST_SKIP() << "Set YAZE_LYRA_FIXTURE_DIR";
+  const char* fixture_dir = std::getenv("YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR");
+  if (fixture_dir == nullptr || fixture_dir[0] == '\0') {
+    fixture_dir = std::getenv("YAZE_LYRA_FIXTURE_DIR");
+  }
+  if (fixture_dir == nullptr || fixture_dir[0] == '\0')
+    GTEST_SKIP() << "Set YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR";
   FeatureFlagsGuard flags_guard;
   ProjectRuntimeGuard runtime_guard;
   ScopedImGuiContext imgui;
@@ -383,8 +389,13 @@ TEST(EditorManagerWriteConflictTest,
 
   const auto source = MakeTempFilePath("yaze_lyra_canvas_replacement.sfc");
   ScopedFileCleanup cleanup{source};
-  std::filesystem::copy_file(
-      std::filesystem::path(fixture_dir) / "LYRA_PREVIEW_A0_A1.bin", source);
+  const auto generic_preview = std::filesystem::path(fixture_dir) /
+                               "EXPANDED_OVERWORLD_PREVIEW_A0_A1.bin";
+  const auto preview_fixture =
+      std::filesystem::exists(generic_preview)
+          ? generic_preview
+          : std::filesystem::path(fixture_dir) / "LYRA_PREVIEW_A0_A1.bin";
+  std::filesystem::copy_file(preview_fixture, source);
   ASSERT_OK(manager->OpenRomOrProject(source.string()));
   ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kOverworld));
   auto* editor = manager->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(

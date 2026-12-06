@@ -10,7 +10,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/rom.h"
 
 namespace yaze::cli {

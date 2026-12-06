@@ -29,7 +29,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "cli/service/command_registry.h"
 #include "core/project.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "framework/rom_save_fault.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"

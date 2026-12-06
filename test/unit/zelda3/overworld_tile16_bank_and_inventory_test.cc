@@ -8,7 +8,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "core/features.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld.h"

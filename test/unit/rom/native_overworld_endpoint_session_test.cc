@@ -10,7 +10,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "editor_test_support.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "framework/headless_editor_test.h"
 #include "framework/rom_save_fault.h"
 #include "unique_temp_path.h"

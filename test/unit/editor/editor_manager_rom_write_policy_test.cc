@@ -56,7 +56,7 @@
 #include "core/project_editor_lock.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "framework/mock_renderer.h"
 #include "framework/rom_save_fault.h"
 #include "gmock/gmock.h"

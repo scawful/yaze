@@ -12,7 +12,7 @@
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/gfx/resource/arena.h"
 #include "core/features.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "unique_temp_path.h"

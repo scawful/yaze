@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "rom/write_fence.h"

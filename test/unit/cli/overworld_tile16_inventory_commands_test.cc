@@ -7,7 +7,7 @@
 
 #include "cli/handlers/tools/overworld_doctor_commands.h"
 #include "cli/handlers/tools/overworld_validate_commands.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"

@@ -36,8 +36,8 @@
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
 #include "editor_test_support.h"
-#include "fixtures/lyra/native_directory_fixture.h"
-#include "fixtures/lyra/synthetic_fixture_data.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/synthetic_fixture_data.h"
 #include "framework/headless_editor_test.h"
 #include "framework/rom_save_fault.h"
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
@@ -115,6 +115,7 @@ using test::native_overworld::NativeDirectoryFixture;
 using test::native_overworld::Put32;
 using test::native_overworld::ReadBytes;
 using test::native_overworld::Reseal;
+using test::native_overworld::ResolvePreviewFixturePath;
 using test::native_overworld::WriteBytes;
 
 // Compare the editable logical model, independently of the serializer's packed
@@ -1821,7 +1822,7 @@ bool PilotWriteOwns(size_t pc) {
 }
 
 TEST(LyraA0TerrainTest, Revision2CapabilityDoesNotEnableGenericWrites) {
-  auto bytes = ReadBytes("LYRA_WRITABLE_A0.bin");
+  auto bytes = ReadBytes("EXPANDED_OVERWORLD_WRITABLE_A0.bin");
   const auto offline = rom::InspectLyraLayout(bytes.data(), bytes.size());
   ASSERT_EQ(offline.presence, rom::LyraLayoutPresence::kValid) << offline.error;
   EXPECT_TRUE(offline.a0_terrain_write_supported);
@@ -1859,7 +1860,7 @@ TEST(LyraA0TerrainTest, Revision2CapabilityDoesNotEnableGenericWrites) {
 }
 
 TEST(LyraA0TerrainTest, RejectsSlotAliasesConsumedOverlapsAndOverflow) {
-  const auto bytes = ReadBytes("LYRA_WRITABLE_A0.bin");
+  const auto bytes = ReadBytes("EXPANDED_OVERWORLD_WRITABLE_A0.bin");
   const auto layout = rom::InspectLyraLayout(bytes.data(), bytes.size());
   ASSERT_EQ(layout.presence, rom::LyraLayoutPresence::kValid);
   auto invalid = bytes;
@@ -1907,7 +1908,7 @@ TEST(LyraA0TerrainTest, RejectsSlotAliasesConsumedOverlapsAndOverflow) {
 }
 
 TEST(LyraA0TerrainTest, AtomicSaveAsGuardsSourceSnapshotAndEntryAnchors) {
-  const auto bytes = ReadBytes("LYRA_WRITABLE_A0.bin");
+  const auto bytes = ReadBytes("EXPANDED_OVERWORLD_WRITABLE_A0.bin");
   const auto source = test::UniqueTempPath("lyra_a0_source", ".sfc");
   const auto target = test::UniqueTempPath("lyra_a0_target", ".sfc");
   WriteBytes(source, bytes);
@@ -4269,7 +4270,9 @@ class LyraA0EditorTest : public test::HeadlessEditorTest {};
 
 TEST_F(LyraA0EditorTest, CanvasBrushTargetsA0AndRefusesA1) {
   Rom loaded;
-  ASSERT_TRUE(loaded.LoadFromData(ReadBytes("LYRA_WRITABLE_A0.bin")).ok());
+  ASSERT_TRUE(
+      loaded.LoadFromData(ReadBytes("EXPANDED_OVERWORLD_WRITABLE_A0.bin"))
+          .ok());
   editor::EditorDependencies deps;
   deps.rom = &loaded;
   deps.renderer = renderer_.get();
@@ -4337,7 +4340,7 @@ TEST_F(LyraA0EditorTest, CanvasBrushTargetsA0AndRefusesA1) {
 }
 
 TEST_F(LyraA0EditorTest, EditorMutationUndoSaveAsAndFreshReopenPreserveRom) {
-  const auto original = ReadBytes("LYRA_WRITABLE_A0.bin");
+  const auto original = ReadBytes("EXPANDED_OVERWORLD_WRITABLE_A0.bin");
   const auto source = test::UniqueTempPath("lyra_a0_editor_source", ".sfc");
   const auto target = test::UniqueTempPath("lyra_a0_editor_saved", ".sfc");
   WriteBytes(source, original);
@@ -4516,7 +4519,7 @@ TEST(LyraLayoutDescriptorTest, PortableVectorsPreserveProductCompatibility) {
   const auto dir = FixtureDir();
   nlohmann::json cases;
   if (dir.empty()) {
-    cases = nlohmann::json::parse(test::lyra::kCases)["cases"];
+    cases = nlohmann::json::parse(test::expanded_overworld::kCases)["cases"];
   } else {
     std::ifstream in(dir / "editor_cases.json");
     ASSERT_TRUE(in.good());
@@ -4640,7 +4643,7 @@ TEST(LyraLayoutDescriptorTest, HeaderedImageAndTwoSessionsKeepSavePolicy) {
 }
 
 TEST(LyraLayoutDescriptorTest, SyntheticTerrainVectorsNeedNoGameGraphics) {
-  const auto bytes = ReadBytes("LYRA_PREVIEW_A0_A1.bin");
+  const auto bytes = ReadBytes("EXPANDED_OVERWORLD_PREVIEW_A0_A1.bin");
   ASSERT_FALSE(bytes.empty());
   const auto layout = rom::InspectLyraLayout(bytes.data(), bytes.size());
   ASSERT_EQ(layout.presence, rom::LyraLayoutPresence::kValid) << layout.error;
@@ -4726,10 +4729,10 @@ TEST(LyraLayoutDescriptorTest,
 }
 
 TEST(LyraLayoutDescriptorTest, InactiveA0A1TerrainUsesDescriptorRenderPath) {
-  const auto fixture = FixtureDir() / "LYRA_PREVIEW_A0_A1.bin";
-  if (!std::filesystem::exists(fixture)) {
-    GTEST_SKIP()
-        << "Set YAZE_LYRA_FIXTURE_DIR to the disposable preview packet";
+  const auto fixture = ResolvePreviewFixturePath();
+  if (fixture.empty() || !std::filesystem::exists(fixture)) {
+    GTEST_SKIP() << "Set YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR to the disposable "
+                    "preview packet";
   }
   Rom lyra;
   ASSERT_TRUE(lyra.LoadFromData(ReadBytes(fixture)).ok());
@@ -4804,9 +4807,10 @@ class LyraCanvasPreviewTest : public test::HeadlessEditorTest {
  protected:
   void SetUp() override {
     HeadlessEditorTest::SetUp();
-    const auto fixture = FixtureDir() / "LYRA_PREVIEW_A0_A1.bin";
-    if (!std::filesystem::exists(fixture)) {
-      GTEST_SKIP() << "Set YAZE_LYRA_FIXTURE_DIR to the preview packet";
+    const auto fixture = ResolvePreviewFixturePath();
+    if (fixture.empty() || !std::filesystem::exists(fixture)) {
+      GTEST_SKIP()
+          << "Set YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR to the preview packet";
     }
     rom_ = std::make_unique<Rom>();
     ASSERT_TRUE(rom_->LoadFromData(ReadBytes(fixture)).ok());

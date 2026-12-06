@@ -8,7 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/gfx/util/compression.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"

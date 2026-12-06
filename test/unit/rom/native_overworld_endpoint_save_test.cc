@@ -3,7 +3,7 @@
 #include <set>
 
 #include "absl/cleanup/cleanup.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "framework/rom_save_fault.h"
 #include "rom/native_overworld_endpoint_io.h"
 #include "rom/rom.h"

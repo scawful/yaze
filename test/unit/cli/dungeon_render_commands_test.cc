@@ -31,7 +31,7 @@
 #include "core/hack_manifest.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
 #include "unit/zelda3/compiled_wall_profile_test_rom.h"

@@ -13,7 +13,7 @@
 
 #include "app/editor/message/message_data.h"
 #include "app/editor/message/message_editor.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "rom/rom.h"
 
 namespace yaze::editor {

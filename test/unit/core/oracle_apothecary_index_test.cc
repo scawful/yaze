@@ -13,7 +13,7 @@
 
 #include "core/custom_gfx_manifest.h"
 #include "core/oracle_progression.h"
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/snes.h"

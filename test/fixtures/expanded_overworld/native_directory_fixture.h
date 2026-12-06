@@ -1,5 +1,5 @@
-#ifndef YAZE_TEST_FIXTURES_LYRA_NATIVE_DIRECTORY_FIXTURE_H_
-#define YAZE_TEST_FIXTURES_LYRA_NATIVE_DIRECTORY_FIXTURE_H_
+#ifndef YAZE_TEST_FIXTURES_EXPANDED_OVERWORLD_NATIVE_DIRECTORY_FIXTURE_H_
+#define YAZE_TEST_FIXTURES_EXPANDED_OVERWORLD_NATIVE_DIRECTORY_FIXTURE_H_
 
 #include <algorithm>
 #include <array>
@@ -12,7 +12,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#include "fixtures/lyra/synthetic_fixture_data.h"
+#include "fixtures/expanded_overworld/synthetic_fixture_data.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/rom.h"
@@ -28,7 +28,7 @@ inline std::vector<uint8_t> ReadBytes(const std::filesystem::path& path) {
   // Only bare fixture names use the built-in synthetic corpus. An explicitly
   // configured fixture directory must still exist and contain its own data.
   if (!path.has_parent_path()) {
-    const auto fixture = test::lyra::FindFixture(path.string());
+    const auto fixture = test::expanded_overworld::FindFixture(path.string());
     if (fixture.data != nullptr) {
       std::vector<uint8_t> bytes(fixture.image_size);
       mz_ulong size = static_cast<mz_ulong>(bytes.size());
@@ -45,9 +45,24 @@ inline std::vector<uint8_t> ReadBytes(const std::filesystem::path& path) {
 }
 
 inline std::filesystem::path FixtureDir() {
-  const char* path = std::getenv("YAZE_LYRA_FIXTURE_DIR");
-  return path == nullptr ? std::filesystem::path()
-                         : std::filesystem::path(path);
+  const char* path = std::getenv("YAZE_EXPANDED_OVERWORLD_FIXTURE_DIR");
+  if (path == nullptr || path[0] == '\0') {
+    path = std::getenv("YAZE_LYRA_FIXTURE_DIR");
+  }
+  return (path == nullptr || path[0] == '\0') ? std::filesystem::path()
+                                              : std::filesystem::path(path);
+}
+
+inline std::filesystem::path ResolvePreviewFixturePath() {
+  const auto dir = FixtureDir();
+  if (dir.empty()) {
+    return {};
+  }
+  const auto generic_path = dir / "EXPANDED_OVERWORLD_PREVIEW_A0_A1.bin";
+  if (std::filesystem::exists(generic_path)) {
+    return generic_path;
+  }
+  return dir / "LYRA_PREVIEW_A0_A1.bin";
 }
 
 inline void WriteBytes(const std::filesystem::path& path,
@@ -385,4 +400,4 @@ struct NativeDirectoryFixture {
 };
 
 }  // namespace yaze::test::native_overworld
-#endif
+#endif  // YAZE_TEST_FIXTURES_EXPANDED_OVERWORLD_NATIVE_DIRECTORY_FIXTURE_H_

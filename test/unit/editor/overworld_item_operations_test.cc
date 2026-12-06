@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-#include "fixtures/lyra/native_directory_fixture.h"
+#include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld_item.h"
