@@ -119,8 +119,8 @@ void RuleSpiralStairs(const DungeonDesignRoomInput& room, const Lookup& lookup,
         stair.stair_slot >= static_cast<int>(room.stair_targets.size())) {
       if (std::any_of(room.stair_targets.begin(), room.stair_targets.end(),
                       [](int target) { return target >= 0; })) {
-        Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kWarning,
-            room.room_id, stair.x, stair.y, -1,
+        Add(out, kRuleSpiralStairAnchorMismatch,
+            DungeonDesignSeverity::kWarning, room.room_id, stair.x, stair.y, -1,
             "Spiral stair header slot is unresolved; cannot compare anchors.");
       }
       continue;
@@ -130,10 +130,12 @@ void RuleSpiralStairs(const DungeonDesignRoomInput& room, const Lookup& lookup,
       Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kWarning,
           room.room_id, stair.x, stair.y, -1,
           absl::StrFormat("Spiral stair slot %d has no header destination; "
-                          "check the runtime route.", stair.stair_slot));
+                          "check the runtime route.",
+                          stair.stair_slot));
       continue;
     }
-    if (target == room.room_id) continue;
+    if (target == room.room_id)
+      continue;
     const auto it = lookup.find(target);
     if (it == lookup.end()) {
       continue;
@@ -155,9 +157,8 @@ void RuleSpiralStairs(const DungeonDesignRoomInput& room, const Lookup& lookup,
     }
     const int anchor_x = stair.x & 0x7F;
     if (partners.empty()) {
-      Add(out, kRuleSpiralStairAnchorMismatch,
-          DungeonDesignSeverity::kWarning, room.room_id, stair.x, stair.y,
-          target,
+      Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kWarning,
+          room.room_id, stair.x, stair.y, target,
           absl::StrFormat("Spiral stair 0x%03X links to room 0x%03X, which "
                           "has no resolved return 0x%03X stair object.",
                           stair.id, target, partner_id));
@@ -777,13 +778,16 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
       !room.has_custom_collision()) {
     RoomLayout layout(rom);
     const auto status = layout.LoadLayout(room.layout_id());
-    if (!status.ok()) return status;
+    if (!status.ok())
+      return status;
     const auto& prefix = layout.GetObjects();
     auto collision = MakeRoomCollisionInput(room);
-    collision.objects.insert(collision.objects.begin(), prefix.begin(), prefix.end());
+    collision.objects.insert(collision.objects.begin(), prefix.begin(),
+                             prefix.end());
     for (const auto& stair : ResolveVanillaStaircaseSlots(*rom, collision)) {
       if (stair.object_index >= prefix.size() && stair.slot) {
-        input.objects[stair.object_index - prefix.size()].stair_slot = *stair.slot;
+        input.objects[stair.object_index - prefix.size()].stair_slot =
+            *stair.slot;
       }
     }
   }

@@ -129,7 +129,8 @@ TEST(DungeonDesignAuditTest, SpiralStairPairsAcrossRoomsAndComparesAnchorX) {
   auto lower = Room(0x80);
   lower.stair_targets = {0x55, -1, -1, -1};
   lower.objects.push_back(Object(0x001, 10, 10, 0, 0));
-  lower.objects.push_back(Object(0x139, 14, 12, 0, 1, 0));  // 2 tile8 = 16px off
+  lower.objects.push_back(
+      Object(0x139, 14, 12, 0, 1, 0));  // 2 tile8 = 16px off
 
   auto report = Audit({upper, lower}, {0x55});
   ASSERT_EQ(CountRule(report, kRuleSpiralStairAnchorMismatch), 1u);
@@ -147,7 +148,8 @@ TEST(DungeonDesignAuditTest, SpiralStairPairsAcrossRoomsAndComparesAnchorX) {
   EXPECT_EQ(CountRule(report, kRuleSpiralStairAnchorMismatch), 0u);
 }
 
-TEST(DungeonDesignAuditTest, ComparesOnlyTheStairsThatReturnThroughMatchingSlots) {
+TEST(DungeonDesignAuditTest,
+     ComparesOnlyTheStairsThatReturnThroughMatchingSlots) {
   auto gallery = Room(0xCC);
   gallery.stair_targets = {0xDC, 0x12F, -1, -1};
   gallery.objects = {Object(0x001, 0, 0), Object(0x139, 9, 6, 0, 1, 0),
