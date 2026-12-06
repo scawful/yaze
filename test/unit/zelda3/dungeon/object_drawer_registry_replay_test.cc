@@ -7021,6 +7021,96 @@ TEST(ObjectDrawerRegistryReplayTest,
   EXPECT_EQ(layout_bg1.GetTileAt(24, 13), 0x1465);
 }
 
+// EstateDoor_Stamp keeps the room's own word for $FFFE and copies the roomward
+// sample for $FFFF. A $FFFE cell must not draw tile $1FE (black corner) and a
+// void $FFFF sample must not draw word 0 (tile 0 on palette 0 is black, the
+// game shows the backdrop there).
+TEST(ObjectDrawerRegistryReplayTest, Dfr1KeepsRoomWordAndSkipsVoidSamples) {
+  ScopedCustomObjectsFlag disable_custom(false);
+  std::vector<uint8_t> data(2 * 1024 * 1024, 0);
+  InstallDoorSurroundPolicy(data);
+  WriteWord(data, 0x4D9E, 0x1000);
+  WriteDoorObjectDataWords(data, 0x1000, 0x0300, 12);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  auto graphics = MakeOpaqueDoorGfx();
+
+  DoorFramePatternSet df;
+  std::vector<uint16_t> door_pat(24, 0x2801);
+  // North position 0 stamps a 6x4 pattern at (13, 4); row 3 samples y + 2 = 9.
+  door_pat[0] = 0xFFFE;   // (13, 4): room word lives in the object buffer.
+  door_pat[5] = 0xFFFE;   // (18, 4): room word lives in the layout buffer.
+  door_pat[18] = 0xFFFF;  // (13, 7): sample (13, 9) is void.
+  door_pat[19] = 0xFFFF;  // (14, 7): sample (14, 9) is layout floor.
+  door_pat[20] = 0xFFFF;  // (15, 7): sample (15, 9) is an explicit object zero.
+  door_pat[21] = 0xFFFF;  // (16, 7): sample (16, 9) is an object word.
+  df.door_patterns[0x1000] = door_pat;
+
+  WallKitRoomProfile profile;
+  profile.profile_id = 1;
+  profile.door_frames = df;
+  ObjectDrawer drawer(&rom, 0x0CB, graphics.data());
+  drawer.SetCompiledWallProfileOverride(profile);
+
+  gfx::BackgroundBuffer bg1(512, 512), bg2(512, 512), layout_bg1(512, 512);
+  InitializeEmptyDoorBuffer(bg1);
+  InitializeEmptyDoorBuffer(bg2);
+  InitializeEmptyDoorBuffer(layout_bg1);
+
+  bg1.SetTileAt(13, 4, 0x0555);
+  layout_bg1.SetTileAt(18, 4, 0x0666);
+  // Sentinels: a skipped cell must keep these, a written word 0 would not.
+  bg1.SetTileAt(13, 7, 0x0999);
+  bg1.SetTileAt(15, 7, 0x0999);
+  layout_bg1.SetTileAt(14, 9, 0x0042);
+  bg1.mutable_coverage_data()[(9 * 8) * 512 + 15 * 8] = 1;
+  bg1.SetTileAt(16, 9, 0x0123);
+
+  const ObjectDrawer::DoorDef north_door{DoorType::NormalDoor,
+                                         DoorDirection::North, 0};
+  drawer.DrawDoor(north_door, 0, bg1, bg2, nullptr, &layout_bg1, nullptr);
+
+  // $FFFE: the room's own word stays and no tile is drawn over it.
+  EXPECT_EQ(bg1.GetTileAt(13, 4), 0x0555);
+  EXPECT_EQ(bg1.bitmap().data()[(4 * 8) * 512 + 13 * 8], 255);
+  EXPECT_EQ(bg1.GetTileAt(18, 4), 0);
+  EXPECT_EQ(bg1.bitmap().data()[(4 * 8) * 512 + 18 * 8], 255);
+  // Void sample: the cell is left alone, so it draws nothing and gets no word 0.
+  EXPECT_EQ(bg1.GetTileAt(13, 7), 0x0999);
+  EXPECT_EQ(bg1.bitmap().data()[(7 * 8) * 512 + 13 * 8], 255);
+  // Real samples are still copied, an object's explicit word 0 included.
+  EXPECT_EQ(bg1.GetTileAt(14, 7), 0x0042);
+  EXPECT_EQ(bg1.GetTileAt(15, 7), 0);
+  EXPECT_EQ(bg1.GetTileAt(16, 7), 0x0123);
+  // Other pattern words and the unchanged body still draw.
+  EXPECT_EQ(bg1.GetTileAt(14, 4), 0x2801);
+  EXPECT_EQ(bg1.GetTileAt(17, 7), 0x2801);
+  // The raw marker never reaches the tilemap.
+  for (int y = 4; y < 8; ++y) {
+    for (int x = 13; x < 19; ++x) {
+      EXPECT_NE(bg1.GetTileAt(x, y), 0xFFFE) << x << "," << y;
+      EXPECT_NE(bg1.GetTileAt(x, y), 0xFFFF) << x << "," << y;
+    }
+  }
+
+  // Restoring a kept cell is a no-op: original and stamp words are the room's.
+  const auto& cells = drawer.dfr1_stamped_cells();
+  const auto kept_in_object = std::find_if(
+      cells.begin(), cells.end(), [](const ObjectDrawer::Dfr1StampedCell& c) {
+        return c.x == 13 && c.y == 4;
+      });
+  ASSERT_NE(kept_in_object, cells.end());
+  EXPECT_EQ(kept_in_object->original_word, 0x0555);
+  EXPECT_EQ(kept_in_object->stamp_word, 0x0555);
+  const auto kept_in_layout = std::find_if(
+      cells.begin(), cells.end(), [](const ObjectDrawer::Dfr1StampedCell& c) {
+        return c.x == 18 && c.y == 4;
+      });
+  ASSERT_NE(kept_in_layout, cells.end());
+  EXPECT_EQ(kept_in_layout->original_word, 0x0666);
+  EXPECT_EQ(kept_in_layout->stamp_word, 0x0666);
+}
+
 TEST(ObjectDrawerRegistryReplayTest,
      ExpandedObjectBg2UnderlayPreservesPixelsBeneathTransparentBg1) {
   std::vector<uint8_t> rom_bytes(0x400000, 0);

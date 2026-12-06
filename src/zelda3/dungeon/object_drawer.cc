@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 
 #include "absl/strings/str_format.h"
 #include "app/gfx/types/snes_tile.h"
@@ -312,16 +313,23 @@ void ObjectDrawer::StampDfr1Pattern(
   if (static_cast<int>(words.size()) != width * height) {
     return;
   }
-  auto read_floor_sample = [&](int sx, int sy) -> uint16_t {
+  // The cell's sampled floor word, or nullopt where the room never drew
+  // anything (void): no object word, no object coverage, no layout word.
+  auto read_floor_sample = [&](int sx, int sy) -> std::optional<uint16_t> {
     if (!IsValidTilePosition(sx, sy)) {
-      return 0;
+      return std::nullopt;
     }
     const uint16_t obj_word = target.GetTileAt(sx, sy);
     if (obj_word != 0 ||
         DrawRoutineUtils::TileHasObjectCoverage(target, sx, sy)) {
-      return obj_word;
+      return obj_word;  // May be an explicit word 0 painted by an object.
     }
-    return layout_bg != nullptr ? layout_bg->GetTileAt(sx, sy) : 0;
+    const uint16_t layout_word =
+        layout_bg != nullptr ? layout_bg->GetTileAt(sx, sy) : 0;
+    if (layout_word == 0) {
+      return std::nullopt;
+    }
+    return layout_word;
   };
   if (trace_obj != nullptr) {
     SetTraceContext(*trace_obj, trace_layer);
@@ -334,16 +342,9 @@ void ObjectDrawer::StampDfr1Pattern(
         continue;
       }
       uint16_t word = words[static_cast<size_t>(dy * width + dx)];
-      if (word == kDoorFrameKeepTile) {
-        // Keep both the current word and its object/layout pixel coverage.
-        continue;
-      }
       // EstateDoor_RestoreTerrain skips a grand exit's $FFFF (floor) cells.
       const bool record = door_terrain && !(door_terrain_always &&
                                             word == kDoorFrameSampleFloor);
-      if (word == kDoorFrameSampleFloor) {
-        word = read_floor_sample(tx + sample_dx, ty + sample_dy);
-      }
       uint16_t original = 0;
       if (record) {
         // The word the game's tilemap held here: object over layout.
@@ -352,11 +353,29 @@ void ObjectDrawer::StampDfr1Pattern(
           original = layout_bg->GetTileAt(tx, ty);
         }
       }
-      WriteTile8(target, tx, ty, gfx::WordToTileInfo(word));
+      // EstateDoor_Stamp: $FFFE keeps the room's own word at the cell (stair
+      // corners). $FFFF copies the word sampled roomward; where that sample is
+      // void, leave the cell untouched instead of stamping tile 0 black.
+      bool write = true;
+      if (word == kDoorFrameKeepTile) {
+        write = false;
+      } else if (word == kDoorFrameSampleFloor) {
+        const std::optional<uint16_t> sample =
+            read_floor_sample(tx + sample_dx, ty + sample_dy);
+        if (sample.has_value()) {
+          word = *sample;
+        } else {
+          write = false;
+        }
+      }
+      if (write) {
+        WriteTile8(target, tx, ty, gfx::WordToTileInfo(word));
+      }
       if (record) {
-        dfr1_stamped_cells_.push_back({&target, tx, ty, original,
-                                       target.GetTileAt(tx, ty),
-                                       door_terrain_always});
+        // A skipped cell keeps its own word, so restoring it is a no-op.
+        dfr1_stamped_cells_.push_back(
+            {&target, tx, ty, original,
+             write ? target.GetTileAt(tx, ty) : original, door_terrain_always});
       }
     }
   }
