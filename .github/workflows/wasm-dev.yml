@@ -112,6 +112,17 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Validate WASM bytecode
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const binary = fs.readFileSync('build/presets/wasm-smoke/dist/yaze.wasm');
+          WebAssembly.compile(binary).then(
+            () => console.log('WASM bytecode is valid'),
+            error => { console.error(error); process.exitCode = 1; }
+          );
+          JS
+
       - name: Run browser smoke tests
         run: |
           set -euo pipefail

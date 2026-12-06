@@ -91,7 +91,10 @@ if(YAZE_ENABLE_JSON)
   target_link_libraries(yaze_net PUBLIC nlohmann_json::nlohmann_json)
   target_compile_definitions(yaze_net PUBLIC YAZE_WITH_JSON)
   
-  # Add threading support (cross-platform)
+endif()
+
+if(YAZE_ENABLE_JSON AND NOT EMSCRIPTEN)
+  # Native transports require threads and optional TLS.
   find_package(Threads REQUIRED)
   target_link_libraries(yaze_net PUBLIC Threads::Threads)
   
