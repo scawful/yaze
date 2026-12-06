@@ -14,6 +14,7 @@
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -630,11 +631,15 @@ TEST_F(CatalogTileBrowserTest,
   ClickWidget("16x16 Grid");
   EXPECT_TRUE(browser_.show_grid_8x8);
   EXPECT_TRUE(browser_.show_grid_16x16);
+  ImVec4 expected_grid8 = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  expected_grid8.w = 0.28f;
+  ImVec4 expected_grid16 = gui::GetSelectedColor();
+  expected_grid16.w = 0.65f;
   EXPECT_GT(DrawAndCountChildColor("CatalogLogicalAsset",
-                                   IM_COL32(255, 255, 255, 72)),
+                                   ImGui::GetColorU32(expected_grid8)),
             0);
   EXPECT_GT(DrawAndCountChildColor("CatalogLogicalAsset",
-                                   IM_COL32(82, 199, 255, 165)),
+                                   ImGui::GetColorU32(expected_grid16)),
             0);
 
   // Nudge X by +8px: crop shifts to [8, 0, 16, 16] (green left, blue right).
