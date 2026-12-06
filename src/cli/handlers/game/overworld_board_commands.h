@@ -24,7 +24,11 @@ class OverworldBoardCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "overworld-board --maps=<hex,...> (--before=<rom> | "
            "--before-maps=<hex,...>) --out=<board.png> [--crop=x,y,w,h] "
+           "[--scale=1..4] [--layout=horizontal|vertical] "
            "[--labels=BEFORE,AFTER] [--highlight=outline|fill|none] "
+           "[--seams=auto|on|off] [--source-root=<dir>] "
+           "[--graphics-preview=on|off|<manifest.json>] "
+           "[--before-graphics-preview=on|off|<manifest.json>] "
            "[--max-changes=256]";
   }
   Descriptor Describe() const override;

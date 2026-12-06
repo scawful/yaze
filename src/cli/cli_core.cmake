@@ -117,6 +117,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_commands.cc
   cli/handlers/game/terrain_catalog_commands.cc
   cli/handlers/game/overworld_graph_commands.cc
+  cli/handlers/game/overworld_tile16_catalog_commands.cc
   cli/handlers/game/overworld_tile16_inventory_commands.cc
   cli/handlers/game/overworld_tile16_reuse_audit.cc
   cli/handlers/game/overworld_structure_audits.cc

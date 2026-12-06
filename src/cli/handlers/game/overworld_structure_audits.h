@@ -6,10 +6,16 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
+
+namespace yaze::zelda3 {
+class Overworld;
+}  // namespace yaze::zelda3
 
 namespace yaze::cli::handlers {
 
@@ -146,16 +152,30 @@ enum class TileTerrainClass {
 TileTerrainClass ClassifyOverworldTileType(uint8_t tile_type);
 const char* TileTerrainClassName(TileTerrainClass terrain_class);
 
+// Returns a short diagnostic description when a Tile16 combines suspiciously
+// mismatched quadrant Tile8 collision classes (for example 3 solid quadrants
+// plus 1 stray walkable Tile8 without a doorway threshold, or deep water +
+// solid + walkable in one tile). Returns std::nullopt for normal tiles.
+std::optional<std::string> DescribeTile16TypeAnomaly(
+    const std::array<TileTerrainClass, 4>& classes,
+    const std::array<uint8_t, 4>& types,
+    const std::array<uint16_t, 4>* tile8_ids = nullptr);
+
 // 4-quadrant OverworldTileTypes per Tile16, with optional per-map page
-// overrides (TL, TR, BL, BR).
+// overrides (TL, TR, BL, BR), Tile8 character IDs, and per-map collision
+// tables.
 struct Tile16CollisionCatalog {
   std::vector<std::array<uint8_t, 4>> base_quadrants;
+  std::vector<std::array<uint16_t, 4>> base_tile8_ids;
   struct Override {
     int map_id = 0;
     uint16_t tile_id = 0;
     std::array<uint8_t, 4> quadrants{};
+    std::array<uint16_t, 4> tile8_ids{};
+    bool has_tile8_ids = false;
   };
   std::vector<Override> page_overrides;
+  std::unordered_map<int, std::array<uint8_t, 0x200>> map_tile_types;
 };
 
 struct SpritePlacementInput {
@@ -178,6 +198,15 @@ struct PlacementAuditOptions {
   bool include_ok = false;
 };
 
+struct QuadrantTile8Mismatch {
+  int quadrant = 0;
+  std::string corner;
+  uint16_t tile8_id = 0;
+  bool has_tile8_id = false;
+  uint8_t tile_type = 0;
+  TileTerrainClass terrain_class = TileTerrainClass::kSolid;
+};
+
 struct PlacementFinding {
   std::string severity;  // "error", "warning", or "ok"
   std::string kind;
@@ -193,8 +222,12 @@ struct PlacementFinding {
   std::string habitat;
   uint16_t tile16 = 0;
   bool has_tile16 = false;
+  std::array<uint16_t, 4> quadrant_tile8_ids{};
+  bool has_quadrant_tile8_ids = false;
   std::array<uint8_t, 4> quadrant_types{};
   std::array<TileTerrainClass, 4> quadrant_classes{};
+  std::vector<QuadrantTile8Mismatch> mismatched_quadrants;
+  std::string tile_type_anomaly;
   int walkable_neighbors = 0;
   std::string detail;
 };
@@ -214,6 +247,12 @@ PlacementAuditReport AuditSpritePlacements(
     const std::vector<MapGrid>& maps, const Tile16CollisionCatalog& catalog,
     const std::vector<SpritePlacementInput>& sprites,
     const PlacementAuditOptions& options = {});
+
+// Convenience helper running AuditSpritePlacements directly against an
+// already-loaded Overworld model (reused by overworld-placement-audit and
+// overworld-set-tiles --check-placements).
+absl::StatusOr<PlacementAuditReport> RunOverworldPlacementAudit(
+    zelda3::Overworld& overworld, const PlacementAuditOptions& options = {});
 
 class OverworldSkyCliffRimCommandHandler : public resources::CommandHandler {
  public:

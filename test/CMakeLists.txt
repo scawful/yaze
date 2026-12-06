@@ -651,6 +651,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_preview_pack_commands_test.cc
     unit/cli/kit_page_import_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
+    unit/cli/overworld_tile16_catalog_commands_test.cc
     unit/cli/overworld_tile16_refs_test.cc
     unit/cli/overworld_tile16_inventory_commands_test.cc
     unit/cli/overworld_tile16_reuse_audit_test.cc
@@ -1173,6 +1174,12 @@ if(YAZE_BUILD_TESTS)
     unit/editor/tile16_slot_index_test.cc
     unit/editor/tile_painting_manager_test.cc
     unit/zelda3/overworld_graphics_preview_test.cc)
+
+  yaze_add_focused_test_target(yaze_test_focus_overworld_cli
+    unit/cli/overworld_structure_audits_test.cc
+    unit/cli/overworld_board_commands_test.cc
+    unit/cli/overworld_tile16_catalog_commands_test.cc
+    unit/cli/overworld_tile_commands_test.cc)
 
   yaze_add_test_suite(yaze_test_integration "stable;integration" OFF ${STABLE_INTEGRATION_TEST_SOURCES})
   if(TARGET yaze_screenshot_support)

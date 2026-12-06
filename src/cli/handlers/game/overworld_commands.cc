@@ -23,6 +23,7 @@
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
+#include "cli/handlers/game/overworld_structure_audits.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/util/hex_util.h"
 #include "cli/util/sprite_label_fields.h"
@@ -222,23 +223,96 @@ absl::StatusOr<std::vector<uint16_t>> ReadBackTiles(
   return tiles;
 }
 
+struct TileBatchApplyOptions {
+  bool do_write = false;
+  bool mock_rom = false;
+  std::string output_path;
+  bool check_placements = false;
+  bool fail_on_placement_error = false;
+};
+
+absl::Status RunAndFormatPlacementAuditForMaps(
+    zelda3::Overworld& overworld, const std::set<int>& parent_maps,
+    bool fail_on_error, resources::OutputFormatter& formatter) {
+  int total_placements = 0;
+  int total_ok = 0;
+  int total_errors = 0;
+  int total_warnings = 0;
+  nlohmann::json checked_maps = nlohmann::json::array();
+  nlohmann::json findings_json = nlohmann::json::array();
+
+  for (int parent_map : parent_maps) {
+    checked_maps.push_back(absl::StrFormat("0x%02X", parent_map));
+    PlacementAuditOptions audit_opts;
+    audit_opts.only_map = parent_map;
+    ASSIGN_OR_RETURN(const auto report,
+                     RunOverworldPlacementAudit(overworld, audit_opts));
+    total_placements += report.placements_scanned;
+    total_ok += report.ok_count;
+    total_errors += report.error_count;
+    total_warnings += report.warning_count;
+    for (const auto& f : report.findings) {
+      nlohmann::json fj = {
+          {"severity", f.severity},
+          {"kind", f.kind},
+          {"parent_map", absl::StrFormat("0x%02X", f.parent_map)},
+          {"map", absl::StrFormat("0x%02X", f.map_id)},
+          {"phase", f.phase},
+          {"x", f.x},
+          {"y", f.y},
+          {"sprite_id", absl::StrFormat("0x%02X", f.sprite_id)},
+          {"habitat", f.habitat},
+          {"detail", f.detail},
+      };
+      if (f.has_tile16) {
+        fj["tile16"] = absl::StrFormat("0x%03X", f.tile16);
+      }
+      findings_json.push_back(std::move(fj));
+    }
+  }
+
+  nlohmann::json audit_obj = {
+      {"maps_checked", std::move(checked_maps)},
+      {"placements_scanned", total_placements},
+      {"ok_count", total_ok},
+      {"error_count", total_errors},
+      {"warning_count", total_warnings},
+      {"findings", std::move(findings_json)},
+  };
+  formatter.AddRawJsonField("placement_audit", audit_obj.dump());
+  if (fail_on_error && total_errors > 0) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Placement audit found %d sprite error(s) after applying tile edits; "
+        "nothing was written",
+        total_errors));
+  }
+  return absl::OkStatus();
+}
+
 // Dry-run and --write run the same save path on the in-memory ROM and verify
 // that a fresh load reads back the edited grid; only --write commits it. All
 // edits share one transaction, one save and one backup. With `readback`, each
 // edited position is also read from a fresh load of the verified image.
 absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
-                            const std::vector<TileEdit>& edits, bool do_write,
-                            bool mock_rom,
+                            const std::vector<TileEdit>& edits,
+                            const TileBatchApplyOptions& apply_opts,
                             resources::OutputFormatter& formatter,
                             std::vector<uint16_t>* readback = nullptr) {
   std::vector<const TileEdit*> pending;
+  std::set<int> touched_parents;
   for (const auto& edit : edits) {
+    touched_parents.insert(edit.location.parent_map);
     ASSIGN_OR_RETURN(const uint16_t before,
                      overworld::ReadAreaTile(overworld, edit.location));
     if (before != edit.tile_id)
       pending.push_back(&edit);
   }
   if (pending.empty()) {
+    if (apply_opts.check_placements) {
+      RETURN_IF_ERROR(RunAndFormatPlacementAuditForMaps(
+          overworld, touched_parents, apply_opts.fail_on_placement_error,
+          formatter));
+    }
     formatter.AddField("write_status", "not-needed");
     if (readback != nullptr) {
       ASSIGN_OR_RETURN(*readback, ReadBackTiles(rom, edits));
@@ -263,6 +337,11 @@ absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
   for (const TileEdit* edit : pending) {
     RETURN_IF_ERROR(
         overworld::WriteAreaTile(overworld, edit->location, edit->tile_id));
+  }
+  if (apply_opts.check_placements) {
+    RETURN_IF_ERROR(RunAndFormatPlacementAuditForMaps(
+        overworld, touched_parents, apply_opts.fail_on_placement_error,
+        formatter));
   }
   RETURN_IF_ERROR(SaveOverworldTileGrid(rom, overworld));
   RETURN_IF_ERROR(VerifyTileGridRoundTrip(rom, overworld));
@@ -308,25 +387,31 @@ absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
   }
   formatter.AddField("verified_grid", true);
 
-  if (!do_write) {
+  if (!apply_opts.do_write) {
     formatter.AddField("write_status", "dry-run");
     return absl::OkStatus();  // the transaction restores the ROM
   }
-  if (mock_rom) {
+  if (apply_opts.mock_rom) {
     formatter.AddField("save_status", "mock-rom-skipped");
     return absl::OkStatus();
   }
 
+  const std::string dest_path =
+      apply_opts.output_path.empty() ? rom.filename() : apply_opts.output_path;
   Rom::SaveSettings save_settings;
+  save_settings.filename = dest_path;
   save_settings.require_backup = true;
   RETURN_IF_ERROR(rom.SaveToFile(save_settings));
   overworld.CommitSavedMapTiles();
   transaction.Commit();
   formatter.AddField("save_status", "saved");
+  if (!apply_opts.output_path.empty()) {
+    formatter.AddField("output_file", dest_path);
+  }
 
   // The file on disk must be exactly the verified image.
   Rom reopened;
-  RETURN_IF_ERROR(reopened.LoadFromFile(rom.filename()));
+  RETURN_IF_ERROR(reopened.LoadFromFile(dest_path));
   if (reopened.vector() != rom.vector()) {
     return absl::DataLossError(
         "Saved ROM file differs from the verified image");
@@ -339,8 +424,11 @@ absl::Status ApplyTileEdit(Rom& rom, zelda3::Overworld& overworld,
                            const overworld::AreaTileLocation& location,
                            uint16_t tile_id, bool do_write, bool mock_rom,
                            resources::OutputFormatter& formatter) {
-  return ApplyTileEdits(rom, overworld, {TileEdit{location, tile_id}}, do_write,
-                        mock_rom, formatter);
+  TileBatchApplyOptions opts;
+  opts.do_write = do_write;
+  opts.mock_rom = mock_rom;
+  return ApplyTileEdits(rom, overworld, {TileEdit{location, tile_id}}, opts,
+                        formatter);
 }
 
 }  // namespace
@@ -1996,7 +2084,17 @@ absl::StatusOr<int> JsonCoordinateValue(const nlohmann::json& value,
       "%s must be a decimal coordinate (or 0x-prefixed hex)", what));
 }
 
-absl::StatusOr<nlohmann::json> LoadChangesJson(const std::string& arg) {
+struct LoadedTileBatchDoc {
+  nlohmann::json changes = nlohmann::json::array();
+  nlohmann::json fills = nlohmann::json::array();
+  nlohmann::json stamps = nlohmann::json::array();
+  std::optional<int> default_map;
+  bool allow_override = false;
+  bool reject_stamp_overlap = false;
+  bool has_layered_ops = false;
+};
+
+absl::StatusOr<LoadedTileBatchDoc> LoadChangesJson(const std::string& arg) {
   std::string text = arg;
   const auto first = text.find_first_not_of(" \t\r\n");
   if (first == std::string::npos ||
@@ -2012,14 +2110,79 @@ absl::StatusOr<nlohmann::json> LoadChangesJson(const std::string& arg) {
   nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
   if (doc.is_discarded())
     return absl::InvalidArgumentError("--changes is not valid JSON");
-  if (doc.is_object() && doc.contains("changes"))
-    doc = doc["changes"];
-  if (!doc.is_array() || doc.empty()) {
-    return absl::InvalidArgumentError(
-        "--changes must be a non-empty JSON array of {map, x, y, before?, "
-        "after} (or an object with a \"changes\" array)");
+
+  LoadedTileBatchDoc out;
+  if (doc.is_array()) {
+    if (doc.empty()) {
+      return absl::InvalidArgumentError(
+          "--changes must be a non-empty JSON array of {map, x, y, before?, "
+          "after} (or an object with changes/fills/stamps)");
+    }
+    out.changes = std::move(doc);
+    return out;
   }
-  return doc;
+  if (!doc.is_object()) {
+    return absl::InvalidArgumentError(
+        "--changes must be a JSON array or object");
+  }
+  if (doc.contains("default_map") && !doc["default_map"].is_null()) {
+    ASSIGN_OR_RETURN(out.default_map,
+                     JsonHexValue(doc["default_map"], "default_map"));
+  }
+  if (doc.contains("allow_override") && doc["allow_override"].is_boolean()) {
+    out.allow_override = doc["allow_override"].get<bool>();
+  }
+  if (doc.contains("reject_stamp_overlap") &&
+      doc["reject_stamp_overlap"].is_boolean()) {
+    out.reject_stamp_overlap = doc["reject_stamp_overlap"].get<bool>();
+  }
+  if (doc.contains("changes")) {
+    if (!doc["changes"].is_array()) {
+      return absl::InvalidArgumentError("changes must be a JSON array");
+    }
+    out.changes = doc["changes"];
+  }
+  if (doc.contains("fills")) {
+    if (!doc["fills"].is_array()) {
+      return absl::InvalidArgumentError("fills must be a JSON array");
+    }
+    out.fills = doc["fills"];
+    if (!out.fills.empty()) {
+      out.has_layered_ops = true;
+    }
+  }
+  if (doc.contains("stamps")) {
+    if (!doc["stamps"].is_array()) {
+      return absl::InvalidArgumentError("stamps must be a JSON array");
+    }
+    out.stamps = doc["stamps"];
+    if (!out.stamps.empty()) {
+      out.has_layered_ops = true;
+    }
+  }
+  if (out.changes.empty() && out.fills.empty() && out.stamps.empty()) {
+    return absl::InvalidArgumentError(
+        "--changes object must contain at least one entry in changes, fills, "
+        "or stamps");
+  }
+  return out;
+}
+
+bool IsTransparentStampCell(const nlohmann::json& cell, int transparent_val) {
+  if (cell.is_null()) {
+    return true;
+  }
+  if (cell.is_number_integer()) {
+    return cell.get<int>() == transparent_val;
+  }
+  if (cell.is_string()) {
+    const std::string s = absl::AsciiStrToLower(
+        std::string(absl::StripAsciiWhitespace(cell.get<std::string>())));
+    if (s.empty() || s == "." || s == "skip" || s == "null" || s == "-1") {
+      return true;
+    }
+  }
+  return false;
 }
 
 struct BatchTileChange {
@@ -2049,10 +2212,16 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
     rom->EnableExperimentalPageTile16();
   const bool do_write = parser.HasFlag("write");
   const bool mock_rom = parser.HasFlag("mock-rom");
+  const bool check_placements = parser.HasFlag("check-placements") ||
+                                parser.HasFlag("fail-on-placement-error");
+  const bool fail_on_placement_error =
+      parser.HasFlag("fail-on-placement-error");
+  const bool summary_only = parser.HasFlag("summary-only");
+  const std::string output_path = parser.GetString("output").value_or("");
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
-  ASSIGN_OR_RETURN(const nlohmann::json changes_doc,
+  ASSIGN_OR_RETURN(const LoadedTileBatchDoc batch_doc,
                    LoadChangesJson(parser.GetString("changes").value_or("")));
 
   if (auto path = parser.GetString("manifest"); path.has_value()) {
@@ -2061,8 +2230,10 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
     RETURN_IF_ERROR(rom->AttachLyraPrivateReservation(manifest));
   }
 
-  const auto active_path = invocation_context.active_rom_path.value_or(
-      std::filesystem::path(rom->filename()));
+  const auto active_path = !output_path.empty()
+                               ? std::filesystem::path(output_path)
+                               : invocation_context.active_rom_path.value_or(
+                                     std::filesystem::path(rom->filename()));
   if (do_write && !mock_rom && !parser.HasFlag("allow-project-rom") &&
       IsOracleProjectRomPath(active_path)) {
     return absl::PermissionDeniedError(absl::StrFormat(
@@ -2082,16 +2253,216 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
   const int map_count = TileCommandMapCount(rom);
   const int tile16_count = static_cast<int>(overworld.tiles16().size());
 
+  std::optional<int> default_map = batch_doc.default_map;
+  if (const auto cli_map = parser.GetString("map");
+      cli_map.has_value() && !cli_map->empty()) {
+    ASSIGN_OR_RETURN(default_map, ParseMapIdArg(parser, "map", map_count));
+  }
+  if (default_map.has_value()) {
+    RETURN_IF_ERROR(ValidateMapId(*default_map, map_count));
+  }
+
+  const bool allow_override = batch_doc.allow_override ||
+                              batch_doc.has_layered_ops ||
+                              parser.HasFlag("allow-override");
+  const bool reject_stamp_overlap =
+      batch_doc.reject_stamp_overlap || parser.HasFlag("reject-stamp-overlap");
+
   // Resolve and guard every entry before any edit: one bad entry refuses the
-  // whole batch.
+  // whole batch. When fills/stamps are present (or --allow-override), layers
+  // resolve deterministically as fills -> changes -> stamps.
   std::vector<BatchTileChange> changes;
   std::vector<std::string> problems;
-  std::map<std::array<int, 3>, int> seen;  // world, world_x, world_y -> index
-  for (size_t i = 0; i < changes_doc.size(); ++i) {
-    const auto& entry = changes_doc[i];
-    const int index = static_cast<int>(i);
+  std::map<std::array<int, 3>, size_t> seen;  // world, world_x, world_y -> pos
+  std::map<std::array<int, 3>, std::string> stamp_owners;
+  int next_index = 0;
+
+  auto resolve_entry_map =
+      [&](const nlohmann::json& entry) -> absl::StatusOr<int> {
+    if (entry.contains("map") && !entry["map"].is_null()) {
+      ASSIGN_OR_RETURN(const int m, JsonHexValue(entry["map"], "map"));
+      RETURN_IF_ERROR(ValidateMapId(m, map_count));
+      return m;
+    }
+    if (default_map.has_value()) {
+      return *default_map;
+    }
+    return absl::InvalidArgumentError(
+        "needs map (or default_map / --map flag)");
+  };
+
+  auto stage_cell = [&](int map_id, int x, int y, int after,
+                        std::optional<int> expected_before,
+                        const std::string& label,
+                        const std::optional<std::string>& stamp_name) {
+    if (after < 0 || after >= tile16_count) {
+      problems.push_back(absl::StrFormat(
+          "%s: tile 0x%04X is past the last tile16 definition (0x%04X)", label,
+          after, tile16_count - 1));
+      return;
+    }
+    auto location = overworld::ResolveAreaTileForMap(overworld, map_id, x, y);
+    if (!location.ok()) {
+      problems.push_back(
+          absl::StrFormat("%s: %s", label, location.status().message()));
+      return;
+    }
+    auto current = overworld::ReadAreaTile(overworld, *location);
+    if (!current.ok()) {
+      problems.push_back(
+          absl::StrFormat("%s: %s", label, current.status().message()));
+      return;
+    }
+    const std::array<int, 3> key = {location->world, location->world_x,
+                                    location->world_y};
+    if (stamp_name.has_value() && reject_stamp_overlap) {
+      if (auto prev = stamp_owners.find(key); prev != stamp_owners.end()) {
+        problems.push_back(absl::StrFormat(
+            "%s: stamp '%s' overlaps stamp '%s' at map 0x%02X (%d,%d)", label,
+            *stamp_name, prev->second, map_id, x, y));
+        return;
+      }
+      stamp_owners.emplace(key, *stamp_name);
+    }
+
+    if (expected_before.has_value() && *expected_before != *current) {
+      problems.push_back(absl::StrFormat(
+          "%s: map 0x%02X (%d,%d) is 0x%04X, before says 0x%04X", label, map_id,
+          x, y, *current, *expected_before));
+    }
+
+    if (auto it = seen.find(key); it != seen.end()) {
+      if (!allow_override) {
+        problems.push_back(absl::StrFormat("%s: same world tile as change %zu",
+                                           label, it->second));
+        return;
+      }
+      auto& existing = changes[it->second];
+      existing.edit.tile_id = static_cast<uint16_t>(after);
+      if (expected_before.has_value()) {
+        existing.expected_before = expected_before;
+      }
+      return;
+    }
+
+    BatchTileChange change;
+    change.index = next_index++;
+    change.edit = TileEdit{*location, static_cast<uint16_t>(after)};
+    change.current = *current;
+    change.expected_before = expected_before;
+    seen.emplace(key, changes.size());
+    changes.push_back(change);
+  };
+
+  // Layer 1: rectangular fills (with optional only_if match list).
+  int fill_cells_staged = 0;
+  for (size_t fi = 0; fi < batch_doc.fills.size(); ++fi) {
+    const auto& fill = batch_doc.fills[fi];
+    const std::string label = absl::StrFormat("fill %zu", fi);
+    if (!fill.is_object()) {
+      problems.push_back(label + ": not an object");
+      continue;
+    }
+    auto map_id = resolve_entry_map(fill);
+    if (!map_id.ok()) {
+      problems.push_back(
+          absl::StrFormat("%s: %s", label, map_id.status().message()));
+      continue;
+    }
+    const auto* after_key = fill.contains("after")  ? "after"
+                            : fill.contains("tile") ? "tile"
+                                                    : nullptr;
+    const auto* w_key = fill.contains("w")       ? "w"
+                        : fill.contains("width") ? "width"
+                                                 : nullptr;
+    const auto* h_key = fill.contains("h")        ? "h"
+                        : fill.contains("height") ? "height"
+                                                  : nullptr;
+    if (!fill.contains("x") || !fill.contains("y") || w_key == nullptr ||
+        h_key == nullptr || after_key == nullptr) {
+      problems.push_back(label + ": needs x, y, w/width, h/height, and after");
+      continue;
+    }
+    auto x0 = JsonCoordinateValue(fill["x"], "x");
+    auto y0 = JsonCoordinateValue(fill["y"], "y");
+    auto w = JsonCoordinateValue(fill[w_key], w_key);
+    auto h = JsonCoordinateValue(fill[h_key], h_key);
+    auto after = JsonHexValue(fill[after_key], after_key);
+    if (!x0.ok() || !y0.ok() || !w.ok() || !h.ok() || !after.ok()) {
+      for (const absl::Status& s :
+           {x0.status(), y0.status(), w.status(), h.status(), after.status()}) {
+        if (!s.ok())
+          problems.push_back(absl::StrFormat("%s: %s", label, s.message()));
+      }
+      continue;
+    }
+    if (*w <= 0 || *h <= 0 || *w > 64 || *h > 64) {
+      problems.push_back(label + ": w and h must be in 1..64");
+      continue;
+    }
+    std::set<uint16_t> only_if;
+    bool has_only_if = false;
+    if (fill.contains("only_if") && !fill["only_if"].is_null()) {
+      has_only_if = true;
+      if (!fill["only_if"].is_array() || fill["only_if"].empty()) {
+        problems.push_back(label + ": only_if must be a non-empty array");
+        continue;
+      }
+      bool ok_only = true;
+      for (const auto& item : fill["only_if"]) {
+        auto tv = JsonHexValue(item, "only_if[]");
+        if (!tv.ok() || *tv < 0 || *tv >= tile16_count) {
+          problems.push_back(label + ": invalid tile in only_if");
+          ok_only = false;
+          break;
+        }
+        only_if.insert(static_cast<uint16_t>(*tv));
+      }
+      if (!ok_only)
+        continue;
+    }
+    for (int dy = 0; dy < *h; ++dy) {
+      for (int dx = 0; dx < *w; ++dx) {
+        const int cx = *x0 + dx;
+        const int cy = *y0 + dy;
+        if (has_only_if) {
+          auto loc =
+              overworld::ResolveAreaTileForMap(overworld, *map_id, cx, cy);
+          if (!loc.ok()) {
+            problems.push_back(
+                absl::StrFormat("%s: %s", label, loc.status().message()));
+            continue;
+          }
+          uint16_t effective_cur = 0;
+          const std::array<int, 3> key = {loc->world, loc->world_x,
+                                          loc->world_y};
+          if (auto prev = seen.find(key); prev != seen.end()) {
+            effective_cur = changes[prev->second].edit.tile_id;
+          } else {
+            auto cur = overworld::ReadAreaTile(overworld, *loc);
+            if (!cur.ok()) {
+              problems.push_back(
+                  absl::StrFormat("%s: %s", label, cur.status().message()));
+              continue;
+            }
+            effective_cur = *cur;
+          }
+          if (!only_if.contains(effective_cur)) {
+            continue;
+          }
+        }
+        stage_cell(*map_id, cx, cy, *after, std::nullopt, label, std::nullopt);
+        ++fill_cells_staged;
+      }
+    }
+  }
+
+  // Layer 2: explicit per-cell changes.
+  for (size_t i = 0; i < batch_doc.changes.size(); ++i) {
+    const auto& entry = batch_doc.changes[i];
+    const std::string label = absl::StrFormat("change %zu", i);
     auto fail = [&](const std::string& message) {
-      problems.push_back(absl::StrFormat("change %d: %s", index, message));
+      problems.push_back(absl::StrFormat("%s: %s", label, message));
     };
     if (!entry.is_object()) {
       fail("not an object");
@@ -2100,12 +2471,12 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
     const auto* after_key = entry.contains("after")  ? "after"
                             : entry.contains("tile") ? "tile"
                                                      : nullptr;
-    if (!entry.contains("map") || !entry.contains("x") ||
-        !entry.contains("y") || after_key == nullptr) {
+    if ((!entry.contains("map") && !default_map.has_value()) ||
+        !entry.contains("x") || !entry.contains("y") || after_key == nullptr) {
       fail("needs map, x, y and after");
       continue;
     }
-    auto map_id = JsonHexValue(entry["map"], "map");
+    auto map_id = resolve_entry_map(entry);
     auto x = JsonCoordinateValue(entry["x"], "x");
     auto y = JsonCoordinateValue(entry["y"], "y");
     auto after = JsonHexValue(entry[after_key], after_key);
@@ -2116,55 +2487,148 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
     }
     if (!map_id.ok() || !x.ok() || !y.ok() || !after.ok())
       continue;
-    if (auto status = ValidateMapId(*map_id, map_count); !status.ok()) {
-      fail(std::string(status.message()));
-      continue;
-    }
-    if (*after < 0 || *after >= tile16_count) {
-      fail(absl::StrFormat(
-          "tile 0x%04X is past the last tile16 definition (0x%04X)", *after,
-          tile16_count - 1));
-      continue;
-    }
-    auto location =
-        overworld::ResolveAreaTileForMap(overworld, *map_id, *x, *y);
-    if (!location.ok()) {
-      fail(std::string(location.status().message()));
-      continue;
-    }
-    const std::array<int, 3> key = {location->world, location->world_x,
-                                    location->world_y};
-    if (auto [it, inserted] = seen.emplace(key, index); !inserted) {
-      fail(absl::StrFormat("same world tile as change %d", it->second));
-      continue;
-    }
-    auto current = overworld::ReadAreaTile(overworld, *location);
-    if (!current.ok()) {
-      fail(std::string(current.status().message()));
-      continue;
-    }
-    BatchTileChange change;
-    change.index = index;
-    change.edit = TileEdit{*location, static_cast<uint16_t>(*after)};
-    change.current = *current;
+    std::optional<int> expected_before;
     if (entry.contains("before") && !entry["before"].is_null()) {
       auto before = JsonHexValue(entry["before"], "before");
       if (!before.ok()) {
         fail(std::string(before.status().message()));
         continue;
       }
-      change.expected_before = *before;
-      if (*before != *current) {
-        fail(absl::StrFormat("map 0x%02X (%d,%d) is 0x%04X, before says 0x%04X",
-                             *map_id, *x, *y, *current, *before));
+      expected_before = *before;
+    }
+    stage_cell(*map_id, *x, *y, *after, expected_before, label, std::nullopt);
+  }
+
+  // Layer 3: multi-tile 2D stamps (with transparent skips + optional overlap
+  // rejection).
+  int stamp_cells_staged = 0;
+  for (size_t si = 0; si < batch_doc.stamps.size(); ++si) {
+    const auto& stamp = batch_doc.stamps[si];
+    const std::string name =
+        (stamp.is_object() && stamp.contains("name") &&
+         stamp["name"].is_string() && !stamp["name"].get<std::string>().empty())
+            ? stamp["name"].get<std::string>()
+            : absl::StrFormat("stamp_%zu", si);
+    const std::string label = absl::StrFormat("stamp %zu (%s)", si, name);
+    if (!stamp.is_object()) {
+      problems.push_back(label + ": not an object");
+      continue;
+    }
+    auto map_id = resolve_entry_map(stamp);
+    if (!map_id.ok()) {
+      problems.push_back(
+          absl::StrFormat("%s: %s", label, map_id.status().message()));
+      continue;
+    }
+    if (!stamp.contains("x") || !stamp.contains("y")) {
+      problems.push_back(label + ": needs x and y");
+      continue;
+    }
+    auto x0 = JsonCoordinateValue(stamp["x"], "x");
+    auto y0 = JsonCoordinateValue(stamp["y"], "y");
+    if (!x0.ok() || !y0.ok()) {
+      if (!x0.ok())
+        problems.push_back(
+            absl::StrFormat("%s: %s", label, x0.status().message()));
+      if (!y0.ok())
+        problems.push_back(
+            absl::StrFormat("%s: %s", label, y0.status().message()));
+      continue;
+    }
+    int transparent_val = -1;
+    if (stamp.contains("transparent") &&
+        stamp["transparent"].is_number_integer()) {
+      transparent_val = stamp["transparent"].get<int>();
+    }
+
+    int w = 0;
+    int h = 0;
+    std::vector<nlohmann::json> cells;
+    if (stamp.contains("rows") && stamp["rows"].is_array() &&
+        !stamp["rows"].empty()) {
+      h = static_cast<int>(stamp["rows"].size());
+      bool rows_ok = true;
+      for (int r = 0; r < h; ++r) {
+        if (!stamp["rows"][r].is_array() || stamp["rows"][r].empty()) {
+          problems.push_back(label +
+                             ": each row in rows must be a non-empty array");
+          rows_ok = false;
+          break;
+        }
+        if (r == 0) {
+          w = static_cast<int>(stamp["rows"][r].size());
+        } else if (static_cast<int>(stamp["rows"][r].size()) != w) {
+          problems.push_back(label + ": rows must all have equal length");
+          rows_ok = false;
+          break;
+        }
+        for (const auto& cell : stamp["rows"][r]) {
+          cells.push_back(cell);
+        }
+      }
+      if (!rows_ok)
+        continue;
+    } else if (stamp.contains("tiles") && stamp["tiles"].is_array() &&
+               stamp.contains("width") && stamp.contains("height")) {
+      auto parsed_w = JsonCoordinateValue(stamp["width"], "width");
+      auto parsed_h = JsonCoordinateValue(stamp["height"], "height");
+      if (!parsed_w.ok() || !parsed_h.ok() || *parsed_w <= 0 ||
+          *parsed_h <= 0) {
+        problems.push_back(label +
+                           ": width and height must be positive integers");
+        continue;
+      }
+      w = *parsed_w;
+      h = *parsed_h;
+      if (static_cast<int>(stamp["tiles"].size()) != w * h) {
+        problems.push_back(
+            absl::StrFormat("%s: tiles length (%zu) != width*height (%d)",
+                            label, stamp["tiles"].size(), w * h));
+        continue;
+      }
+      for (const auto& cell : stamp["tiles"]) {
+        cells.push_back(cell);
+      }
+    } else {
+      problems.push_back(label +
+                         ": needs either rows[][] or width + height + tiles[]");
+      continue;
+    }
+
+    for (int dy = 0; dy < h; ++dy) {
+      for (int dx = 0; dx < w; ++dx) {
+        const auto& cell = cells[static_cast<size_t>(dy * w + dx)];
+        if (IsTransparentStampCell(cell, transparent_val)) {
+          continue;
+        }
+        auto tile_id = JsonHexValue(cell, "stamp tile");
+        if (!tile_id.ok()) {
+          problems.push_back(absl::StrFormat("%s (%d,%d): %s", label, dx, dy,
+                                             tile_id.status().message()));
+          continue;
+        }
+        stage_cell(*map_id, *x0 + dx, *y0 + dy, *tile_id, std::nullopt, label,
+                   name);
+        ++stamp_cells_staged;
       }
     }
-    changes.push_back(change);
   }
 
   formatter.BeginObject("Overworld Tiles Write");
   formatter.AddField("mode", do_write ? "write" : "dry-run");
-  formatter.AddField("change_count", static_cast<int>(changes_doc.size()));
+  formatter.AddField("change_count",
+                     batch_doc.has_layered_ops
+                         ? static_cast<int>(changes.size())
+                         : static_cast<int>(batch_doc.changes.size()));
+  if (!batch_doc.fills.empty()) {
+    formatter.AddField("fills_count", static_cast<int>(batch_doc.fills.size()));
+    formatter.AddField("fill_cells_staged", fill_cells_staged);
+  }
+  if (!batch_doc.stamps.empty()) {
+    formatter.AddField("stamps_count",
+                       static_cast<int>(batch_doc.stamps.size()));
+    formatter.AddField("stamp_cells_staged", stamp_cells_staged);
+  }
   int to_change = 0;
   for (const auto& change : changes)
     to_change += change.current != change.edit.tile_id ? 1 : 0;
@@ -2178,42 +2642,53 @@ absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
     formatter.AddField("write_status", "refused");
     formatter.EndObject();
     return absl::FailedPreconditionError(absl::StrFormat(
-        "%d of %d change(s) failed validation or their before guard; nothing "
-        "was written. First: %s",
-        static_cast<int>(problems.size()), static_cast<int>(changes_doc.size()),
-        problems.front()));
+        "%d problem(s) failed validation or guards; nothing was written. "
+        "First: %s",
+        static_cast<int>(problems.size()), problems.front()));
   }
 
   std::vector<TileEdit> edits;
   edits.reserve(changes.size());
   for (const auto& change : changes)
     edits.push_back(change.edit);
+  TileBatchApplyOptions apply_opts;
+  apply_opts.do_write = do_write;
+  apply_opts.mock_rom = mock_rom;
+  apply_opts.output_path = output_path;
+  apply_opts.check_placements = check_placements;
+  apply_opts.fail_on_placement_error = fail_on_placement_error;
   std::vector<uint16_t> readback;
-  absl::Status status = ApplyTileEdits(*rom, overworld, edits, do_write,
-                                       mock_rom, formatter, &readback);
+  absl::Status status =
+      ApplyTileEdits(*rom, overworld, edits, apply_opts, formatter, &readback);
   int readback_mismatches = 0;
   if (readback.size() == changes.size()) {
-    formatter.BeginArray("changes");
+    if (!summary_only) {
+      formatter.BeginArray("changes");
+    }
     for (size_t i = 0; i < changes.size(); ++i) {
       const auto& change = changes[i];
       const auto& loc = change.edit.location;
       const bool matches = readback[i] == change.edit.tile_id;
       readback_mismatches += matches ? 0 : 1;
-      formatter.BeginObject();
-      formatter.AddField("index", change.index);
-      formatter.AddHexField("map_id", loc.map_id, 2);
-      formatter.AddField("x", loc.area_x);
-      formatter.AddField("y", loc.area_y);
-      formatter.AddHexField("screen", loc.screen_id, 2);
-      formatter.AddField("screen_x", loc.screen_x);
-      formatter.AddField("screen_y", loc.screen_y);
-      formatter.AddHexField("tile_before", change.current, 4);
-      formatter.AddHexField("tile_after", change.edit.tile_id, 4);
-      formatter.AddHexField("readback", readback[i], 4);
-      formatter.AddField("readback_ok", matches);
-      formatter.EndObject();
+      if (!summary_only) {
+        formatter.BeginObject();
+        formatter.AddField("index", change.index);
+        formatter.AddHexField("map_id", loc.map_id, 2);
+        formatter.AddField("x", loc.area_x);
+        formatter.AddField("y", loc.area_y);
+        formatter.AddHexField("screen", loc.screen_id, 2);
+        formatter.AddField("screen_x", loc.screen_x);
+        formatter.AddField("screen_y", loc.screen_y);
+        formatter.AddHexField("tile_before", change.current, 4);
+        formatter.AddHexField("tile_after", change.edit.tile_id, 4);
+        formatter.AddHexField("readback", readback[i], 4);
+        formatter.AddField("readback_ok", matches);
+        formatter.EndObject();
+      }
     }
-    formatter.EndArray();
+    if (!summary_only) {
+      formatter.EndArray();
+    }
     formatter.AddField("readback_mismatches", readback_mismatches);
     if (status.ok() && readback_mismatches > 0) {
       status = absl::DataLossError(absl::StrFormat(

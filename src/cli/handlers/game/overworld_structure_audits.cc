@@ -950,8 +950,30 @@ bool IsWaterOnlySprite(uint8_t sprite_id) {
     case 0x56:  // Walking Zora
     case 0x81:  // Water Bug / Hover
     case 0x82:  // Bubbles
+    case 0xA2:  // Deep-water boss (Octoboss)
+    case 0xAB:  // Swimming aquatic enemy (Cheep-Cheep / Blooper)
     case 0xBA:  // Whirlpool
     case 0xC0:  // Catfish
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsCoastalSprite(uint8_t sprite_id) {
+  switch (sprite_id) {
+    case 0xAE:  // Sea Urchin (coastal water or beach)
+    case 0xB8:  // Coastal aquatic NPC (shore or water)
+    case 0xF0:  // Mermaid / coastal NPC (shore or water)
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsAmphibiousSprite(uint8_t sprite_id) {
+  switch (sprite_id) {
+    case 0x77:  // Lily pad / Deku flower (valid on walkable ground or water)
       return true;
     default:
       return false;
@@ -965,7 +987,25 @@ std::string SpriteHabitatName(uint8_t sprite_id) {
   if (IsWaterOnlySprite(sprite_id)) {
     return "water_only";
   }
+  if (IsCoastalSprite(sprite_id)) {
+    return "coastal";
+  }
+  if (IsAmphibiousSprite(sprite_id)) {
+    return "amphibious";
+  }
   return "ground";
+}
+
+constexpr std::array<const char*, 4> kQuadrantCorners = {"TL", "TR", "BL",
+                                                         "BR"};
+
+std::array<uint16_t, 4> Tile8IdsFromTile16(const gfx::Tile16& tile) {
+  return {
+      static_cast<uint16_t>(tile.tile0_.id_ & 0x3FF),
+      static_cast<uint16_t>(tile.tile1_.id_ & 0x3FF),
+      static_cast<uint16_t>(tile.tile2_.id_ & 0x3FF),
+      static_cast<uint16_t>(tile.tile3_.id_ & 0x3FF),
+  };
 }
 
 std::array<uint8_t, 4> QuadrantsFromTile16(
@@ -979,18 +1019,67 @@ std::array<uint8_t, 4> QuadrantsFromTile16(
   };
 }
 
-std::array<uint8_t, 4> ResolveQuadrants(const Tile16CollisionCatalog& catalog,
-                                        int map_id, uint16_t tile_id) {
+struct ResolvedQuadrants {
+  std::array<uint8_t, 4> types{};
+  std::array<uint16_t, 4> tile8_ids{};
+  bool has_tile8_ids = false;
+};
+
+ResolvedQuadrants ResolveQuadrants(const Tile16CollisionCatalog& catalog,
+                                   int map_id, uint16_t tile_id) {
+  ResolvedQuadrants out;
+  bool found = false;
   for (auto it = catalog.page_overrides.rbegin();
        it != catalog.page_overrides.rend(); ++it) {
     if (it->map_id == map_id && it->tile_id == tile_id) {
-      return it->quadrants;
+      out.types = it->quadrants;
+      out.tile8_ids = it->tile8_ids;
+      out.has_tile8_ids = it->has_tile8_ids;
+      found = true;
+      break;
     }
   }
-  if (tile_id < catalog.base_quadrants.size()) {
-    return catalog.base_quadrants[tile_id];
+  if (!found && tile_id < catalog.base_quadrants.size()) {
+    out.types = catalog.base_quadrants[tile_id];
+    if (tile_id < catalog.base_tile8_ids.size()) {
+      out.tile8_ids = catalog.base_tile8_ids[tile_id];
+      out.has_tile8_ids = true;
+    }
   }
-  return {0, 0, 0, 0};
+  if (out.has_tile8_ids) {
+    const auto table_it = catalog.map_tile_types.find(map_id);
+    if (table_it != catalog.map_tile_types.end()) {
+      for (int i = 0; i < 4; ++i) {
+        out.types[static_cast<size_t>(i)] =
+            table_it->second[static_cast<size_t>(
+                out.tile8_ids[static_cast<size_t>(i)] & 0x1FF)];
+      }
+    }
+  }
+  return out;
+}
+
+std::string FormatMismatchSummary(
+    const std::vector<QuadrantTile8Mismatch>& mismatches) {
+  if (mismatches.empty()) {
+    return "";
+  }
+  std::string text;
+  for (size_t i = 0; i < mismatches.size(); ++i) {
+    if (i > 0) {
+      text += ", ";
+    }
+    const auto& m = mismatches[i];
+    if (m.has_tile8_id) {
+      text +=
+          absl::StrFormat("%s=0x%03X[0x%02X:%s]", m.corner, m.tile8_id,
+                          m.tile_type, TileTerrainClassName(m.terrain_class));
+    } else {
+      text += absl::StrFormat("%s[0x%02X:%s]", m.corner, m.tile_type,
+                              TileTerrainClassName(m.terrain_class));
+    }
+  }
+  return text;
 }
 
 int PhysicalScreenForAreaTile(int parent_map, int area_x, int area_y) {
@@ -1050,7 +1139,8 @@ TileTerrainClass ClassifyOverworldTileType(uint8_t tile_type) {
   if (tile_type == 0x20) {
     return TileTerrainClass::kPit;
   }
-  if (tile_type == 0x08 || tile_type == 0x4B || tile_type == 0x80) {
+  if (tile_type == 0x08 || tile_type == 0x4B ||
+      (tile_type >= 0x68 && tile_type <= 0x6F) || tile_type == 0x80) {
     return TileTerrainClass::kDeepWater;
   }
   if (tile_type == 0x09) {
@@ -1092,6 +1182,76 @@ const char* TileTerrainClassName(TileTerrainClass terrain_class) {
       return "solid";
   }
   return "solid";
+}
+
+std::optional<std::string> DescribeTile16TypeAnomaly(
+    const std::array<TileTerrainClass, 4>& classes,
+    const std::array<uint8_t, 4>& types,
+    const std::array<uint16_t, 4>* tile8_ids) {
+  int n_solid = 0;
+  int n_walkable = 0;
+  int n_deep = 0;
+  int n_pit = 0;
+  bool has_door = false;
+  for (int i = 0; i < 4; ++i) {
+    if (types[static_cast<size_t>(i)] == kDoorThresholdTileType) {
+      has_door = true;
+    }
+    switch (classes[static_cast<size_t>(i)]) {
+      case TileTerrainClass::kSolid:
+        ++n_solid;
+        break;
+      case TileTerrainClass::kWalkable:
+        ++n_walkable;
+        break;
+      case TileTerrainClass::kDeepWater:
+        ++n_deep;
+        break;
+      case TileTerrainClass::kPit:
+        ++n_pit;
+        break;
+      default:
+        break;
+    }
+  }
+
+  auto describe_quad = [&](int q) {
+    if (tile8_ids != nullptr) {
+      return absl::StrFormat(
+          "%s=0x%03X[0x%02X:%s]", kQuadrantCorners[static_cast<size_t>(q)],
+          (*tile8_ids)[static_cast<size_t>(q)], types[static_cast<size_t>(q)],
+          TileTerrainClassName(classes[static_cast<size_t>(q)]));
+    }
+    return absl::StrFormat(
+        "%s[0x%02X:%s]", kQuadrantCorners[static_cast<size_t>(q)],
+        types[static_cast<size_t>(q)],
+        TileTerrainClassName(classes[static_cast<size_t>(q)]));
+  };
+
+  if (!has_door && n_solid == 3 && n_walkable == 1) {
+    for (int i = 0; i < 4; ++i) {
+      if (classes[static_cast<size_t>(i)] == TileTerrainClass::kWalkable) {
+        return absl::StrFormat("3/4 solid with stray walkable quadrant %s",
+                               describe_quad(i));
+      }
+    }
+  }
+  if (!has_door && n_deep > 0 && n_solid > 0 && n_walkable > 0) {
+    std::string walk_quads;
+    for (int i = 0; i < 4; ++i) {
+      if (classes[static_cast<size_t>(i)] == TileTerrainClass::kWalkable) {
+        if (!walk_quads.empty())
+          walk_quads += ", ";
+        walk_quads += describe_quad(i);
+      }
+    }
+    return absl::StrFormat(
+        "mixes deep_water, solid, and walkable quadrants (%s)", walk_quads);
+  }
+  if (n_pit > 0 && n_pit < 4) {
+    return absl::StrFormat("partial pit (%d/4 pit quadrants)", n_pit);
+  }
+  return std::nullopt;
 }
 
 PlacementAuditReport AuditSpritePlacements(
@@ -1175,7 +1335,10 @@ PlacementAuditReport AuditSpritePlacements(
     finding.map_id = screen;
     finding.tile16 = tid;
     finding.has_tile16 = true;
-    finding.quadrant_types = ResolveQuadrants(catalog, screen, tid);
+    const ResolvedQuadrants resolved = ResolveQuadrants(catalog, screen, tid);
+    finding.quadrant_types = resolved.types;
+    finding.quadrant_tile8_ids = resolved.tile8_ids;
+    finding.has_quadrant_tile8_ids = resolved.has_tile8_ids;
 
     int n_solid = 0;
     int n_deep = 0;
@@ -1216,6 +1379,32 @@ PlacementAuditReport AuditSpritePlacements(
           break;
       }
     }
+    if (auto anomaly = DescribeTile16TypeAnomaly(
+            finding.quadrant_classes, finding.quadrant_types,
+            finding.has_quadrant_tile8_ids ? &finding.quadrant_tile8_ids
+                                           : nullptr);
+        anomaly.has_value()) {
+      finding.tile_type_anomaly = *anomaly;
+    }
+
+    auto record_mismatches = [&](auto pred) {
+      finding.mismatched_quadrants.clear();
+      for (int i = 0; i < 4; ++i) {
+        const TileTerrainClass cls =
+            finding.quadrant_classes[static_cast<size_t>(i)];
+        if (!pred(cls)) {
+          continue;
+        }
+        QuadrantTile8Mismatch mm;
+        mm.quadrant = i;
+        mm.corner = kQuadrantCorners[static_cast<size_t>(i)];
+        mm.tile8_id = finding.quadrant_tile8_ids[static_cast<size_t>(i)];
+        mm.has_tile8_id = finding.has_quadrant_tile8_ids;
+        mm.tile_type = finding.quadrant_types[static_cast<size_t>(i)];
+        mm.terrain_class = cls;
+        finding.mismatched_quadrants.push_back(std::move(mm));
+      }
+    };
 
     constexpr int kDx[4] = {0, 0, -1, 1};
     constexpr int kDy[4] = {-1, 1, 0, 0};
@@ -1230,7 +1419,7 @@ PlacementAuditReport AuditSpritePlacements(
       if (!LookupAreaTile(by_id, sp.parent_map, nx, ny, &n_screen, &n_tid)) {
         continue;
       }
-      const auto n_quads = ResolveQuadrants(catalog, n_screen, n_tid);
+      const auto n_quads = ResolveQuadrants(catalog, n_screen, n_tid).types;
       bool has_passable = false;
       bool has_pit = false;
       for (uint8_t ntt : n_quads) {
@@ -1254,49 +1443,129 @@ PlacementAuditReport AuditSpritePlacements(
       // Exempt from ground-collision checks once verified in-bounds.
     } else if (finding.habitat == "water_only") {
       if (n_deep + n_shallow == 0) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls != TileTerrainClass::kDeepWater &&
+                 cls != TileTerrainClass::kShallowWater;
+        });
         finding.severity = "error";
         finding.kind = "water_required";
-        finding.detail =
-            absl::StrFormat("water-only sprite %s placed on dry tile %s",
-                            HexByte(sp.sprite_id), HexTile(tid));
+        finding.detail = absl::StrFormat(
+            "water-only sprite %s placed on dry tile %s (%s)",
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
       }
-    } else {
+    } else if (finding.habitat == "coastal" ||
+               finding.habitat == "amphibious") {
       if (n_pit > 0) {
+        record_mismatches(
+            [](TileTerrainClass cls) { return cls == TileTerrainClass::kPit; });
         finding.severity = "error";
         finding.kind = "pit";
-        finding.detail =
-            absl::StrFormat("ground sprite %s stands on pit tile %s",
-                            HexByte(sp.sprite_id), HexTile(tid));
+        finding.detail = absl::StrFormat(
+            "%s sprite %s stands on pit tile %s (%s)", finding.habitat,
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
       } else if (n_ledge > 0) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kLedge;
+        });
         finding.severity = "error";
         finding.kind = "ledge";
-        finding.detail =
-            absl::StrFormat("ground sprite %s stands on ledge tile %s",
-                            HexByte(sp.sprite_id), HexTile(tid));
+        finding.detail = absl::StrFormat(
+            "%s sprite %s stands on ledge tile %s (%s)", finding.habitat,
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
       } else if (!has_door && n_solid >= 3) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kSolid;
+        });
         finding.severity = "error";
         finding.kind = "solid_embedded";
         finding.detail = absl::StrFormat(
-            "ground sprite %s embedded in solid tile %s (%d/4 solid)",
-            HexByte(sp.sprite_id), HexTile(tid), n_solid);
-      } else if (n_deep >= 2 || (n_deep >= 1 && n_walkable == 0)) {
-        finding.severity = "error";
-        finding.kind = "deep_water";
-        finding.detail =
-            absl::StrFormat("ground sprite %s placed on deep-water tile %s",
-                            HexByte(sp.sprite_id), HexTile(tid));
+            "%s sprite %s embedded in solid tile %s (%d/4 solid; %s)",
+            finding.habitat, HexByte(sp.sprite_id), HexTile(tid), n_solid,
+            FormatMismatchSummary(finding.mismatched_quadrants));
       } else if (!has_door && n_solid > 0) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kSolid;
+        });
         finding.severity = "warning";
         finding.kind = "solid_edge";
         finding.detail = absl::StrFormat(
-            "ground sprite %s clips solid tile edge %s (%d/4 solid)",
-            HexByte(sp.sprite_id), HexTile(tid), n_solid);
+            "%s sprite %s clips solid tile edge %s (%d/4 solid; %s)",
+            finding.habitat, HexByte(sp.sprite_id), HexTile(tid), n_solid,
+            FormatMismatchSummary(finding.mismatched_quadrants));
       } else if (n_interactive >= 2) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kInteractive;
+        });
         finding.severity = "warning";
         finding.kind = "interactive_blocker";
         finding.detail = absl::StrFormat(
-            "ground sprite %s overlaps interactive blocker tile %s",
-            HexByte(sp.sprite_id), HexTile(tid));
+            "%s sprite %s overlaps interactive blocker tile %s (%s)",
+            finding.habitat, HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
+      }
+    } else {
+      if (n_pit > 0) {
+        record_mismatches(
+            [](TileTerrainClass cls) { return cls == TileTerrainClass::kPit; });
+        finding.severity = "error";
+        finding.kind = "pit";
+        finding.detail = absl::StrFormat(
+            "ground sprite %s stands on pit tile %s (%s)",
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
+      } else if (n_ledge > 0) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kLedge;
+        });
+        finding.severity = "error";
+        finding.kind = "ledge";
+        finding.detail = absl::StrFormat(
+            "ground sprite %s stands on ledge tile %s (%s)",
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
+      } else if (!has_door && n_solid >= 3) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kSolid;
+        });
+        finding.severity = "error";
+        finding.kind = "solid_embedded";
+        finding.detail = absl::StrFormat(
+            "ground sprite %s embedded in solid tile %s (%d/4 solid; %s)",
+            HexByte(sp.sprite_id), HexTile(tid), n_solid,
+            FormatMismatchSummary(finding.mismatched_quadrants));
+      } else if (n_deep >= 2 || (n_deep >= 1 && n_walkable == 0)) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kDeepWater;
+        });
+        finding.severity = "error";
+        finding.kind = "deep_water";
+        finding.detail = absl::StrFormat(
+            "ground sprite %s placed on deep-water tile %s (%s)",
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
+      } else if (!has_door && n_solid > 0) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kSolid;
+        });
+        finding.severity = "warning";
+        finding.kind = "solid_edge";
+        finding.detail = absl::StrFormat(
+            "ground sprite %s clips solid tile edge %s (%d/4 solid; %s)",
+            HexByte(sp.sprite_id), HexTile(tid), n_solid,
+            FormatMismatchSummary(finding.mismatched_quadrants));
+      } else if (n_interactive >= 2) {
+        record_mismatches([](TileTerrainClass cls) {
+          return cls == TileTerrainClass::kInteractive;
+        });
+        finding.severity = "warning";
+        finding.kind = "interactive_blocker";
+        finding.detail = absl::StrFormat(
+            "ground sprite %s overlaps interactive blocker tile %s (%s)",
+            HexByte(sp.sprite_id), HexTile(tid),
+            FormatMismatchSummary(finding.mismatched_quadrants));
       } else if (n_walkable > 0 && finding.walkable_neighbors == 0) {
         finding.severity = "warning";
         finding.kind = "trapped";
@@ -1305,6 +1574,10 @@ PlacementAuditReport AuditSpritePlacements(
             "neighbors",
             HexByte(sp.sprite_id), HexTile(tid));
       }
+    }
+    if (!finding.tile_type_anomaly.empty() && finding.severity != "ok") {
+      finding.detail +=
+          absl::StrFormat("; tile-type anomaly: %s", finding.tile_type_anomaly);
     }
 
     if (finding.severity == "error") {
@@ -1360,38 +1633,16 @@ absl::Status OverworldPlacementAuditCommandHandler::ValidateArgs(
   return ParsePlacementAuditOptions(parser).status();
 }
 
-absl::Status OverworldPlacementAuditCommandHandler::Execute(
-    Rom* rom, const ArgumentParser& parser, OutputFormatter& formatter) {
-  if (rom == nullptr || !rom->is_loaded()) {
-    return absl::FailedPreconditionError("ROM not loaded");
-  }
-  ASSIGN_OR_RETURN(const auto options, ParsePlacementAuditOptions(parser));
-
-  auto game_data = std::make_unique<zelda3::GameData>();
-  zelda3::GameData* game_data_ptr = game_data.get();
-  if (auto status = LoadNativeSourceGameData(*rom, project_, *game_data);
-      !status.ok()) {
-    if (project_ != nullptr) {
-      return status;
-    }
-    zelda3::LoadOptions fallback;
-    fallback.load_graphics = false;
-    fallback.load_palettes = false;
-    fallback.expand_rom = false;
-    if (!zelda3::LoadGameData(*rom, *game_data, fallback).ok()) {
-      game_data_ptr = nullptr;
-    }
-  }
-
-  zelda3::Overworld overworld(rom, game_data_ptr);
-  RETURN_IF_ERROR(overworld.Load(rom));
-
+absl::StatusOr<PlacementAuditReport> RunOverworldPlacementAudit(
+    zelda3::Overworld& overworld, const PlacementAuditOptions& options) {
   const auto tile_types = overworld.all_tiles_types();
   Tile16CollisionCatalog catalog;
   catalog.base_quadrants.resize(overworld.tiles16().size());
+  catalog.base_tile8_ids.resize(overworld.tiles16().size());
   for (size_t i = 0; i < overworld.tiles16().size(); ++i) {
     catalog.base_quadrants[i] =
         QuadrantsFromTile16(overworld.tiles16()[i], tile_types);
+    catalog.base_tile8_ids[i] = Tile8IdsFromTile16(overworld.tiles16()[i]);
   }
   for (const auto& row : overworld.page_tile16()) {
     gfx::Tile16 tile(
@@ -1401,6 +1652,8 @@ absl::Status OverworldPlacementAuditCommandHandler::Execute(
     ov.map_id = row.map_id;
     ov.tile_id = row.tile_id;
     ov.quadrants = QuadrantsFromTile16(tile, tile_types);
+    ov.tile8_ids = Tile8IdsFromTile16(tile);
+    ov.has_tile8_ids = true;
     catalog.page_overrides.push_back(std::move(ov));
   }
 
@@ -1412,6 +1665,15 @@ absl::Status OverworldPlacementAuditCommandHandler::Execute(
     grid.map_id = map_id;
     grid.cells = ExtractCells(overworld, map_id);
     maps.push_back(std::move(grid));
+    if ((options.world < 0 || OverworldWorld(map_id) == options.world) &&
+        (!options.only_map.has_value() || *options.only_map == map_id ||
+         (overworld.overworld_map(map_id) != nullptr &&
+          overworld.overworld_map(map_id)->parent() == *options.only_map))) {
+      if (auto per_map_types = overworld.GetTile8CollisionTypes(map_id);
+          per_map_types.ok()) {
+        catalog.map_tile_types[map_id] = *per_map_types;
+      }
+    }
   }
 
   overworld::SpriteQuery query;
@@ -1453,8 +1715,37 @@ absl::Status OverworldPlacementAuditCommandHandler::Execute(
     inputs.push_back(std::move(in));
   }
 
-  const PlacementAuditReport report =
-      AuditSpritePlacements(maps, catalog, inputs, options);
+  return AuditSpritePlacements(maps, catalog, inputs, options);
+}
+
+absl::Status OverworldPlacementAuditCommandHandler::Execute(
+    Rom* rom, const ArgumentParser& parser, OutputFormatter& formatter) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  ASSIGN_OR_RETURN(const auto options, ParsePlacementAuditOptions(parser));
+
+  auto game_data = std::make_unique<zelda3::GameData>();
+  zelda3::GameData* game_data_ptr = game_data.get();
+  if (auto status = LoadNativeSourceGameData(*rom, project_, *game_data);
+      !status.ok()) {
+    if (project_ != nullptr) {
+      return status;
+    }
+    zelda3::LoadOptions fallback;
+    fallback.load_graphics = false;
+    fallback.load_palettes = false;
+    fallback.expand_rom = false;
+    if (!zelda3::LoadGameData(*rom, *game_data, fallback).ok()) {
+      game_data_ptr = nullptr;
+    }
+  }
+
+  zelda3::Overworld overworld(rom, game_data_ptr);
+  RETURN_IF_ERROR(overworld.Load(rom));
+
+  ASSIGN_OR_RETURN(const PlacementAuditReport report,
+                   RunOverworldPlacementAudit(overworld, options));
 
   formatter.AddField("maps_scanned", report.maps_scanned);
   formatter.AddField("placements_scanned", report.placements_scanned);
@@ -1479,6 +1770,13 @@ absl::Status OverworldPlacementAuditCommandHandler::Execute(
     formatter.AddField("habitat", f.habitat);
     if (f.has_tile16) {
       formatter.AddField("tile16", HexTile(f.tile16));
+      if (f.has_quadrant_tile8_ids) {
+        formatter.BeginArray("quadrant_tile8_ids");
+        for (uint16_t t8 : f.quadrant_tile8_ids) {
+          formatter.AddArrayItem(absl::StrFormat("0x%03X", t8));
+        }
+        formatter.EndArray();
+      }
       formatter.BeginArray("quadrant_types");
       for (uint8_t tt : f.quadrant_types) {
         formatter.AddArrayItem(HexByte(tt));
@@ -1489,6 +1787,25 @@ absl::Status OverworldPlacementAuditCommandHandler::Execute(
         formatter.AddArrayItem(TileTerrainClassName(cls));
       }
       formatter.EndArray();
+      if (!f.mismatched_quadrants.empty()) {
+        formatter.BeginArray("mismatched_quadrants");
+        for (const auto& m : f.mismatched_quadrants) {
+          formatter.BeginObject();
+          formatter.AddField("quadrant", m.quadrant);
+          formatter.AddField("corner", m.corner);
+          if (m.has_tile8_id) {
+            formatter.AddField("tile8", absl::StrFormat("0x%03X", m.tile8_id));
+          }
+          formatter.AddField("tile_type", HexByte(m.tile_type));
+          formatter.AddField("terrain_class",
+                             TileTerrainClassName(m.terrain_class));
+          formatter.EndObject();
+        }
+        formatter.EndArray();
+      }
+      if (!f.tile_type_anomaly.empty()) {
+        formatter.AddField("tile_type_anomaly", f.tile_type_anomaly);
+      }
     }
     formatter.AddField("walkable_neighbors", f.walkable_neighbors);
     if (!f.detail.empty()) {

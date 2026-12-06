@@ -145,6 +145,20 @@ TEST_F(OverworldBoardRomTest, DifferentMapsListChangesInSetTilesShape) {
             2);
   EXPECT_EQ(cropped["board_width"], 32 * 2 + 30);
   EXPECT_EQ(cropped["board_height"], 16 + 40);
+
+  // Clean 2x vertical board with zero debug overlays on the art.
+  const auto clean_v =
+      Run({"--maps=" + json["after_parents"][0].get<std::string>(),
+           "--before-maps=" + json["before_parents"][0].get<std::string>(),
+           "--crop=0,0,32,16", "--scale=2", "--layout=vertical",
+           "--highlight=none"},
+          &status);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(clean_v["scale"], 2);
+  EXPECT_EQ(clean_v["layout"], "vertical");
+  EXPECT_EQ(clean_v["seams_drawn"], false);
+  EXPECT_EQ(clean_v["board_width"], 32 * 2 + 20);
+  EXPECT_EQ(clean_v["board_height"], 16 * 2 * 2 + 70);
 }
 
 TEST_F(OverworldBoardRomTest, RejectsBadArguments) {
@@ -157,6 +171,12 @@ TEST_F(OverworldBoardRomTest, RejectsBadArguments) {
   Run({"--maps=0x00", "--before-maps=0x00", "--crop=1,2,3"}, &status);
   EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
   Run({"--maps=0x00", "--before-maps=0x00", "--highlight=glow"}, &status);
+  EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+  Run({"--maps=0x00", "--before-maps=0x00", "--scale=5"}, &status);
+  EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+  Run({"--maps=0x00", "--before-maps=0x00", "--layout=diagonal"}, &status);
+  EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+  Run({"--maps=0x00", "--before-maps=0x00", "--seams=maybe"}, &status);
   EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
   Run({"--maps=0x00,0x40", "--before-maps=0x00"}, &status);  // two worlds
   EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);

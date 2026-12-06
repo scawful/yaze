@@ -55,14 +55,18 @@ class OverworldSetTilesCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const { return "overworld-set-tiles"; }
   std::string GetDescription() const {
-    return "Write many tile16 ids in one verified save (dry-run by default). "
-           "--changes is a JSON array (file or inline) of {map, x, y, "
-           "before?, after}; coordinates match overworld-get-tile. Any "
-           "before mismatch or bad entry refuses the whole batch. Reports a "
-           "per-tile readback from a fresh reload";
+    return "Write many tile16 ids, rectangular fills, and multi-tile stamps in "
+           "one verified atomic save (dry-run by default). --changes is a JSON "
+           "array of {map, x, y, before?, after} or an object with optional "
+           "default_map, fills[], changes[], stamps[], and "
+           "reject_stamp_overlap. Supports --check-placements / "
+           "--fail-on-placement-error and --output <new-rom>";
   }
   std::string GetUsage() const {
-    return "overworld-set-tiles --changes <file.json|inline-json> [--write] "
+    return "overworld-set-tiles --changes <file.json|inline-json> "
+           "[--map <hex>] [--output <new-rom>] [--allow-override] "
+           "[--reject-stamp-overlap] [--check-placements] "
+           "[--fail-on-placement-error] [--summary-only] [--write] "
            "[--allow-project-rom] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] [--format "
            "<json|text>]";

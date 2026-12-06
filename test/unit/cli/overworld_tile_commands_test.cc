@@ -1590,6 +1590,97 @@ TEST_F(OverworldTileRomTest, SetTilesWriteRefusesOracleCheckoutRom) {
 }
 
 TEST_F(OverworldTileRomTest,
+       SetTilesFillsStampsOverlapGuardOutputAndPlacementCheck) {
+  const auto dir = test::UniqueTempPath("ow_tiles_stamps");
+  const auto work = CopyRomTo(rom_path_, dir);
+  const auto out_rom = dir / "staged.sfc";
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(work.string()).ok());
+  const auto source_before = ReadBytes(work);
+
+  // First test stamp overlap rejection cleanly refuses without mutating ROM.
+  const nlohmann::json overlap_doc = {
+      {"default_map", "0x40"},
+      {"reject_stamp_overlap", true},
+      {"stamps", nlohmann::json::array({
+                     {{"name", "tree_a"},
+                      {"x", 4},
+                      {"y", 4},
+                      {"rows", nlohmann::json::array({
+                                   nlohmann::json::array({"0x0001", "0x0002"}),
+                                   nlohmann::json::array({"0x0003", "0x0004"}),
+                               })}},
+                     {{"name", "stele_b"},
+                      {"x", 5},
+                      {"y", 5},
+                      {"rows", nlohmann::json::array({
+                                   nlohmann::json::array({"0x0005", "0x0006"}),
+                               })}},
+                 })},
+  };
+  const auto overlap_path = WriteChangesFile(dir, overlap_doc);
+  handlers::OverworldSetTilesCommandHandler handler;
+  absl::Status overlap_status;
+  auto overlap_json = RunJson(handler, {"--changes=" + overlap_path.string()},
+                              &rom, &overlap_status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(overlap_status)) << overlap_status;
+  if (!overlap_json.is_discarded()) {
+    EXPECT_EQ(overlap_json["Overworld Tiles Write"]["write_status"], "refused");
+  }
+
+  // Now test layered fill + stamp (with transparent cell) + --check-placements
+  // + --output to a fresh ROM file (leaving source untouched).
+  const nlohmann::json layered_doc = {
+      {"default_map", "0x40"},
+      {"reject_stamp_overlap", true},
+      {"fills",
+       nlohmann::json::array({
+           {{"x", 4}, {"y", 4}, {"w", 3}, {"h", 2}, {"after", "0x0001"}},
+       })},
+      {"stamps", nlohmann::json::array({
+                     {{"name", "mini_plaza"},
+                      {"x", 4},
+                      {"y", 4},
+                      {"rows", nlohmann::json::array({
+                                   nlohmann::json::array({"0x0002", nullptr}),
+                                   nlohmann::json::array({".", "0x0003"}),
+                               })}},
+                 })},
+  };
+  const auto layered_path = WriteChangesFile(dir, layered_doc);
+  auto write_json =
+      RunJson(handler,
+              {"--changes=" + layered_path.string(),
+               "--output=" + out_rom.string(), "--check-placements", "--write"},
+              &rom);
+  const auto& write = write_json["Overworld Tiles Write"];
+  ASSERT_EQ(write["save_status"], "saved") << write_json.dump();
+  EXPECT_EQ(write["fills_count"], 1);
+  EXPECT_EQ(write["stamps_count"], 1);
+  EXPECT_EQ(write["readback_mismatches"], 0);
+  EXPECT_TRUE(write.contains("placement_audit"));
+  EXPECT_TRUE(std::filesystem::exists(out_rom));
+  EXPECT_EQ(ReadBytes(work), source_before);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out_rom.string()).ok());
+  zelda3::Overworld after(&reopened);
+  ASSERT_TRUE(after.Load(&reopened).ok());
+  auto loc00 = overworld::ResolveAreaTileForMap(after, 0x40, 4, 4);
+  auto loc10 = overworld::ResolveAreaTileForMap(after, 0x40, 5, 4);
+  auto loc01 = overworld::ResolveAreaTileForMap(after, 0x40, 4, 5);
+  auto loc11 = overworld::ResolveAreaTileForMap(after, 0x40, 5, 5);
+  ASSERT_TRUE(loc00.ok() && loc10.ok() && loc01.ok() && loc11.ok());
+  EXPECT_EQ(*overworld::ReadAreaTile(after, *loc00), 0x0002);
+  EXPECT_EQ(*overworld::ReadAreaTile(after, *loc10), 0x0001);  // transparent
+  EXPECT_EQ(*overworld::ReadAreaTile(after, *loc01), 0x0001);  // "." skip
+  EXPECT_EQ(*overworld::ReadAreaTile(after, *loc11), 0x0003);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_F(OverworldTileRomTest,
        NativeSetTileUsesNormalWriterAndPreservesDryRunFailureAndReopen) {
   const auto flags = core::FeatureFlags::get();
   auto restore_flags =

@@ -289,5 +289,63 @@ TEST(OverworldStructureAuditTest,
   EXPECT_EQ(p1.findings.size(), 3u);
 }
 
+TEST(OverworldStructureAuditTest,
+     PlacementAuditWaterCoastalAmphibiousAndTile8Mismatches) {
+  MapGrid map = Grid(0xA4, 0x010);  // walkable grass/sand
+  Put(&map, 5, 5, 0x2C3);           // deep water (0x08)
+  Put(&map, 6, 5, 0x2C4);           // rough water / sea current (0x6C)
+  Put(&map, 7, 5, 0xC80);           // 3 solid + 1 stray walkable Tile8 0x1F7
+
+  Tile16CollisionCatalog catalog;
+  catalog.base_quadrants.assign(0xD00, {0x00, 0x00, 0x00, 0x00});
+  catalog.base_tile8_ids.assign(0xD00, {0x040, 0x041, 0x042, 0x043});
+  catalog.base_quadrants[0x2C3] = {0x08, 0x08, 0x08, 0x08};
+  catalog.base_tile8_ids[0x2C3] = {0x090, 0x091, 0x092, 0x093};
+  catalog.base_quadrants[0x2C4] = {0x6C, 0x6C, 0x6C, 0x6C};
+  catalog.base_tile8_ids[0x2C4] = {0x094, 0x095, 0x096, 0x097};
+  catalog.base_quadrants[0xC80] = {0x00, 0x01, 0x01, 0x01};
+  catalog.base_tile8_ids[0xC80] = {0x1F7, 0x1F8, 0x1F9, 0x1FA};
+
+  const std::vector<SpritePlacementInput> sprites = {
+      {0xA4, 32, 32, 1, 0, 5, 5, 0xAB},  // Cheep-Cheep on deep water -> ok
+      {0xA4, 32, 32, 1, 1, 6, 5, 0xAB},  // Cheep-Cheep on rough water -> ok
+      {0xA4, 32, 32, 1, 2, 2, 2, 0xAB},  // Cheep-Cheep on dry -> error
+      {0xA4, 32, 32, 2, 0, 5, 5, 0xAE},  // Sea Urchin on deep water -> ok
+      {0xA4, 32, 32, 2, 1, 2, 2, 0xAE},  // Sea Urchin on beach -> ok
+      {0xA4, 32, 32, 1, 3, 2, 2, 0xB8},  // Coastal NPC on beach -> ok
+      {0xA4, 32, 32, 1, 4, 5, 5, 0x77},  // Amphibious flower/pad on water -> ok
+      {0xA4, 32, 32, 2, 2, 7, 5, 0xB4},  // Ground sprite on 0xC80 -> error
+  };
+
+  const PlacementAuditReport report =
+      AuditSpritePlacements({map}, catalog, sprites, {});
+  EXPECT_EQ(report.placements_scanned, 8);
+  EXPECT_EQ(report.ok_count, 6);
+  EXPECT_EQ(report.error_count, 2);
+  EXPECT_EQ(report.warning_count, 0);
+  ASSERT_EQ(report.findings.size(), 2u);
+
+  // Finding 0: 0xAB on dry tile (2,2) reports exact Tile8 IDs.
+  const auto& dry_ab = report.findings[0];
+  EXPECT_EQ(dry_ab.sprite_id, 0xAB);
+  EXPECT_EQ(dry_ab.habitat, "water_only");
+  EXPECT_EQ(dry_ab.kind, "water_required");
+  EXPECT_TRUE(dry_ab.has_quadrant_tile8_ids);
+  EXPECT_EQ(dry_ab.mismatched_quadrants.size(), 4u);
+  EXPECT_EQ(dry_ab.mismatched_quadrants[0].tile8_id, 0x040);
+  EXPECT_NE(dry_ab.detail.find("TL=0x040[0x00:walkable]"), std::string::npos);
+
+  // Finding 1: 0xB4 on 0xC80 reports exact 3 solid Tile8s + 0x1F7 anomaly.
+  const auto& c80 = report.findings[1];
+  EXPECT_EQ(c80.sprite_id, 0xB4);
+  EXPECT_EQ(c80.kind, "solid_embedded");
+  EXPECT_EQ(c80.mismatched_quadrants.size(), 3u);
+  EXPECT_EQ(c80.mismatched_quadrants[0].corner, "TR");
+  EXPECT_EQ(c80.mismatched_quadrants[0].tile8_id, 0x1F8);
+  EXPECT_NE(c80.tile_type_anomaly.find("TL=0x1F7[0x00:walkable]"),
+            std::string::npos);
+  EXPECT_NE(c80.detail.find("tile-type anomaly"), std::string::npos);
+}
+
 }  // namespace
 }  // namespace yaze::cli::handlers

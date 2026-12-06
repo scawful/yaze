@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <set>
@@ -20,6 +21,8 @@
 #include "app/service/render_service.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_render_commands.h"
+#include "core/gfx_sheet_source.h"
+#include "core/project.h"
 #include "rom/rom.h"
 #include "util/hex.h"
 #include "util/indexed_png.h"
@@ -107,6 +110,8 @@ struct BoardSource {
   const project::YazeProject* project = nullptr;
   std::unique_ptr<zelda3::Overworld> overworld;
   std::unique_ptr<zelda3::GameData> game_data;
+  OverworldRenderGraphicsPreview graphics_preview;
+  bool graphics_preview_applied = false;
   std::string gfx_source;  // project or rom
 };
 
@@ -118,13 +123,67 @@ struct BoardSide {
   std::vector<CanvasTile> tiles;  // row-major, width/16 per row
 };
 
-absl::Status OpenSource(BoardSource& source) {
+absl::StatusOr<const project::YazeProject*> ResolveBoardProject(
+    const project::YazeProject* project,
+    const std::optional<std::string>& source_root,
+    std::optional<project::YazeProject>* owned_project) {
+  if (!source_root.has_value() || source_root->empty()) {
+    return project;
+  }
+  if (project == nullptr) {
+    return absl::FailedPreconditionError(
+        "--source-root requires --project-context");
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_directory(*source_root, ec) || ec) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--source-root is not an existing directory: %s", *source_root));
+  }
+  const auto canonical = std::filesystem::canonical(*source_root, ec);
+  if (ec) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Cannot canonicalize --source-root '%s': %s",
+                        *source_root, ec.message()));
+  }
+  owned_project->emplace(*project);
+  (*owned_project)->code_folder = canonical.string();
+  if (!(*owned_project)->graphics_sheets.source_spec.empty()) {
+    const auto spec_path =
+        canonical / (*owned_project)->graphics_sheets.source_spec;
+    if (std::filesystem::is_regular_file(spec_path, ec) && !ec) {
+      std::ifstream spec_file(spec_path, std::ios::binary);
+      if (!spec_file) {
+        return absl::PermissionDeniedError(absl::StrFormat(
+            "Cannot read graphics source spec at --source-root: %s",
+            spec_path.string()));
+      }
+      const std::string bytes{std::istreambuf_iterator<char>(spec_file), {}};
+      (*owned_project)->graphics_sheets.source_spec_sha1 =
+          core::GfxSheetSource::SpecSha1(bytes);
+    }
+  }
+  return &(**owned_project);
+}
+
+absl::Status OpenSource(BoardSource& source, bool allow_project_fallback) {
   source.overworld = std::make_unique<zelda3::Overworld>(source.rom);
   RETURN_IF_ERROR(source.overworld->Load(source.rom));
   source.game_data = std::make_unique<zelda3::GameData>();
-  source.gfx_source = source.project != nullptr ? "project" : "rom";
-  return LoadNativeSourceGameData(*source.rom, source.project,
-                                  *source.game_data);
+  if (source.project != nullptr) {
+    auto status = LoadNativeSourceGameData(*source.rom, source.project,
+                                           *source.game_data);
+    if (status.ok()) {
+      source.gfx_source = "project";
+      return absl::OkStatus();
+    }
+    if (!allow_project_fallback) {
+      return status;
+    }
+    source.game_data = std::make_unique<zelda3::GameData>();
+    source.project = nullptr;
+  }
+  source.gfx_source = "rom";
+  return LoadNativeSourceGameData(*source.rom, nullptr, *source.game_data);
 }
 
 // Dedupes the maps to their area parents and places them on a canvas that is
@@ -192,8 +251,12 @@ absl::Status DrawSide(BoardSource& source, BoardSide& side) {
   for (const auto& area : side.areas) {
     app::service::OverworldRenderRequest req;
     req.screen_id = area.parent;
+    req.graphics_preview = source.graphics_preview.preview;
+    req.graphics_display_overrides = source.graphics_preview.display_overrides;
     ASSIGN_OR_RETURN(const auto render,
                      render_service.RenderOverworldArea(req));
+    source.graphics_preview_applied =
+        source.graphics_preview_applied || render.graphics_preview;
     ASSIGN_OR_RETURN(const auto image, util::DecodePng(render.png_data));
     if (image.indexed || image.width != area.cols * kScreenPx ||
         image.height != area.rows * kScreenPx) {
@@ -246,14 +309,37 @@ void Fill(std::vector<uint8_t>& rgba, int width, int x0, int y0, int w, int h,
   }
 }
 
-// Copies the crop of a side into the board at (bx, by).
-void BlitCrop(const BoardSide& side, const CropBox& crop,
-              std::vector<uint8_t>& board, int board_w, int bx, int by) {
+// Copies the crop of a side into the board at (bx, by) with crisp integer
+// nearest-neighbor scaling.
+void BlitCropScaled(const BoardSide& side, const CropBox& crop, int scale,
+                    std::vector<uint8_t>& board, int board_w, int bx, int by) {
+  if (scale <= 1) {
+    for (int y = 0; y < crop.h; ++y) {
+      std::memcpy(
+          &board[(static_cast<size_t>(by + y) * board_w + bx) * 4],
+          &side.rgba[(static_cast<size_t>(crop.y + y) * side.width + crop.x) *
+                     4],
+          static_cast<size_t>(crop.w) * 4);
+    }
+    return;
+  }
   for (int y = 0; y < crop.h; ++y) {
-    std::memcpy(
-        &board[(static_cast<size_t>(by + y) * board_w + bx) * 4],
-        &side.rgba[(static_cast<size_t>(crop.y + y) * side.width + crop.x) * 4],
-        static_cast<size_t>(crop.w) * 4);
+    const uint8_t* src_row =
+        &side.rgba[(static_cast<size_t>(crop.y + y) * side.width + crop.x) * 4];
+    for (int sy = 0; sy < scale; ++sy) {
+      uint8_t* dst_row =
+          &board[(static_cast<size_t>(by + y * scale + sy) * board_w + bx) * 4];
+      for (int x = 0; x < crop.w; ++x) {
+        const uint8_t* sp = &src_row[static_cast<size_t>(x) * 4];
+        for (int sx = 0; sx < scale; ++sx) {
+          uint8_t* dp = &dst_row[static_cast<size_t>(x * scale + sx) * 4];
+          dp[0] = sp[0];
+          dp[1] = sp[1];
+          dp[2] = sp[2];
+          dp[3] = sp[3];
+        }
+      }
+    }
   }
 }
 
@@ -283,10 +369,24 @@ resources::CommandHandler::Descriptor OverworldBoardCommandHandler::Describe()
        "--maps",
        ""},
       {"--out", "Board PNG path", ""},
-      {"--crop", "x,y,w,h in canvas pixels (default: whole canvas)", ""},
+      {"--crop", "x,y,w,h in 1x canvas pixels (default: whole canvas)", ""},
+      {"--scale", "Integer nearest-neighbor panel zoom (1..4, default 1)", "1"},
+      {"--layout", "horizontal (default) or vertical", "horizontal"},
       {"--labels", "Panel labels, comma separated (default BEFORE,AFTER)", ""},
-      {"--highlight", "outline (default), fill or none", ""},
-      {"--max-changes", "Tile16 changes listed in JSON (default 256)", ""},
+      {"--highlight", "outline (default), fill or none", "outline"},
+      {"--seams",
+       "Draw internal area seam lines: auto (off when highlight=none), on, "
+       "or off",
+       "auto"},
+      {"--source-root", "Optional project source root override", ""},
+      {"--graphics-preview",
+       "After-side runtime graphics preview: on, off, or manifest JSON path",
+       ""},
+      {"--before-graphics-preview",
+       "Optional before-side graphics preview override (defaults to "
+       "--graphics-preview)",
+       ""},
+      {"--max-changes", "Tile16 changes listed in JSON (default 256)", "256"},
   };
   return descriptor;
 }
@@ -312,10 +412,36 @@ absl::Status OverworldBoardCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError("--out=<board.png> is required");
   if (const auto crop = parser.GetString("crop"); crop.has_value())
     RETURN_IF_ERROR(ParseCrop(*crop).status());
+  if (const auto sc = parser.GetString("scale"); sc.has_value()) {
+    int scale = 0;
+    if (!absl::SimpleAtoi(*sc, &scale) || scale < 1 || scale > 4)
+      return absl::InvalidArgumentError("--scale must be an integer in 1..4");
+  }
+  if (const auto lay = parser.GetString("layout"); lay.has_value()) {
+    const std::string lower = absl::AsciiStrToLower(*lay);
+    if (lower != "horizontal" && lower != "vertical")
+      return absl::InvalidArgumentError(
+          "--layout must be horizontal or vertical");
+  }
   if (const auto hl = parser.GetString("highlight");
       hl.has_value() && *hl != "outline" && *hl != "fill" && *hl != "none") {
     return absl::InvalidArgumentError(
         "--highlight must be outline, fill or none");
+  }
+  if (const auto seams = parser.GetString("seams"); seams.has_value()) {
+    const std::string lower = absl::AsciiStrToLower(*seams);
+    if (lower != "auto" && lower != "on" && lower != "off")
+      return absl::InvalidArgumentError("--seams must be auto, on, or off");
+  }
+  if (const auto gp = parser.GetString("graphics-preview");
+      gp.has_value() && gp->empty()) {
+    return absl::InvalidArgumentError(
+        "--graphics-preview must be on, off, or a manifest path");
+  }
+  if (const auto bgp = parser.GetString("before-graphics-preview");
+      bgp.has_value() && bgp->empty()) {
+    return absl::InvalidArgumentError(
+        "--before-graphics-preview must be on, off, or a manifest path");
   }
   if (const auto mc = parser.GetString("max-changes"); mc.has_value()) {
     int value = 0;
@@ -356,6 +482,15 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
   }
   const std::string highlight =
       parser.GetString("highlight").value_or("outline");
+  const std::string layout =
+      absl::AsciiStrToLower(parser.GetString("layout").value_or("horizontal"));
+  const std::string seams_mode =
+      absl::AsciiStrToLower(parser.GetString("seams").value_or("auto"));
+  const bool draw_seams =
+      (seams_mode == "on") || (seams_mode == "auto" && highlight != "none");
+  int scale = 1;
+  if (const auto sc = parser.GetString("scale"); sc.has_value())
+    absl::SimpleAtoi(*sc, &scale);
   int max_changes = 256;
   if (const auto mc = parser.GetString("max-changes"); mc.has_value())
     absl::SimpleAtoi(*mc, &max_changes);
@@ -372,13 +507,26 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
   RETURN_IF_ERROR(resources::RejectArtifactRomAliases("--out", out_path,
                                                       invocation_context));
 
-  // Sources: the loaded ROM is always the after side. A separate --before
-  // ROM renders from its own graphics (the project binding names the loaded
-  // ROM, not this one).
+  std::optional<project::YazeProject> owned_project;
+  ASSIGN_OR_RETURN(
+      const project::YazeProject* effective_project,
+      ResolveBoardProject(project_, parser.GetString("source-root"),
+                          &owned_project));
+
+  const auto gp_flag = parser.GetString("graphics-preview");
+  const auto before_gp_flag = parser.GetString("before-graphics-preview");
+  ASSIGN_OR_RETURN(auto after_preview, ResolveOverworldRenderGraphicsPreview(
+                                           effective_project, gp_flag));
+
+  // Sources: the loaded ROM is always the after side. When a separate
+  // --before ROM is passed alongside --project-context, bind the project's
+  // graphics source when compatible and fall back cleanly to ROM graphics for
+  // foreign baseline ROMs.
   BoardSource after_source;
   after_source.rom = rom;
-  after_source.project = project_;
-  RETURN_IF_ERROR(OpenSource(after_source));
+  after_source.project = effective_project;
+  after_source.graphics_preview = std::move(after_preview);
+  RETURN_IF_ERROR(OpenSource(after_source, /*allow_project_fallback=*/false));
   Rom before_rom;
   BoardSource separate_before;
   BoardSource* before_source = &after_source;
@@ -389,15 +537,29 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
     if (out_aliases_before)
       return absl::InvalidArgumentError("--out must not overwrite --before");
     RETURN_IF_ERROR(before_rom.LoadFromFile(*before));
-    // The invocation's page-Tile16 admission (CLI flag, env, or project
-    // opt-in) covers both read-only sources; the runtime only applied it to
-    // the loaded ROM.
     if (rom->experimental_page_tile16())
       before_rom.EnableExperimentalPageTile16();
     separate_before.rom = &before_rom;
-    RETURN_IF_ERROR(OpenSource(separate_before));
+    separate_before.project = effective_project;
+    const auto effective_before_gp =
+        before_gp_flag.has_value() ? before_gp_flag : gp_flag;
+    ASSIGN_OR_RETURN(separate_before.graphics_preview,
+                     ResolveOverworldRenderGraphicsPreview(
+                         effective_project, effective_before_gp));
+    RETURN_IF_ERROR(
+        OpenSource(separate_before, /*allow_project_fallback=*/true));
     before_source = &separate_before;
     before_label = *before;
+  } else if (before_gp_flag.has_value()) {
+    // Same ROM with different --before-graphics-preview override.
+    separate_before.rom = rom;
+    separate_before.project = effective_project;
+    ASSIGN_OR_RETURN(separate_before.graphics_preview,
+                     ResolveOverworldRenderGraphicsPreview(effective_project,
+                                                           before_gp_flag));
+    RETURN_IF_ERROR(
+        OpenSource(separate_before, /*allow_project_fallback=*/false));
+    before_source = &separate_before;
   }
 
   ASSIGN_OR_RETURN(BoardSide after,
@@ -441,38 +603,62 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
     }
   }
 
-  // Compose: background, two cropped panels, seams, highlights, labels.
-  const int board_w = kMargin * 2 + kGap + box.w * 2;
-  const int board_h = kTopMargin + box.h + kMargin;
+  // Compose: background, two scaled cropped panels, optional seams/highlights,
+  // and dark header labels strictly ABOVE the pixel art.
+  const int panel_w = box.w * scale;
+  const int panel_h = box.h * scale;
+  const bool vertical = (layout == "vertical");
+  const int board_w =
+      vertical ? (kMargin * 2 + panel_w) : (kMargin * 2 + kGap + panel_w * 2);
+  const int board_h = vertical ? (kTopMargin * 2 + panel_h * 2 + kMargin)
+                               : (kTopMargin + panel_h + kMargin);
   std::vector<uint8_t> board(static_cast<size_t>(board_w) * board_h * 4);
   Fill(board, board_w, 0, 0, board_w, board_h, kBoardBackground);
-  const std::array<int, 2> panel_x = {kMargin, kMargin + box.w + kGap};
-  BlitCrop(before_side, box, board, board_w, panel_x[0], kTopMargin);
-  BlitCrop(after, box, board, board_w, panel_x[1], kTopMargin);
+
+  const std::array<int, 2> panel_x =
+      vertical ? std::array<int, 2>{kMargin, kMargin}
+               : std::array<int, 2>{kMargin, kMargin + panel_w + kGap};
+  const std::array<int, 2> panel_y =
+      vertical
+          ? std::array<int, 2>{kTopMargin, kTopMargin + panel_h + kTopMargin}
+          : std::array<int, 2>{kTopMargin, kTopMargin};
+  const std::array<int, 2> label_y =
+      vertical ? std::array<int, 2>{8, kTopMargin + panel_h + 8}
+               : std::array<int, 2>{8, 8};
+
+  BlitCropScaled(before_side, box, scale, board, board_w, panel_x[0],
+                 panel_y[0]);
+  BlitCropScaled(after, box, scale, board, board_w, panel_x[1], panel_y[1]);
 
   app::service::HeadlessOverlayRenderer draw(board, board_w, board_h);
   for (int p = 0; p < 2; ++p) {
     const BoardSide& side = p == 0 ? before_side : after;
-    const float ox = static_cast<float>(panel_x[p] - box.x);
-    const float oy = static_cast<float>(kTopMargin - box.y);
-    // Area edges strictly inside the crop show where areas meet.
-    for (const auto& area : side.areas) {
-      const int edges_x[2] = {area.px, area.px + area.cols * kScreenPx};
-      const int edges_y[2] = {area.py, area.py + area.rows * kScreenPx};
-      const int y0 = std::max(box.y, area.py);
-      const int y1 = std::min(box.y + box.h, edges_y[1]) - 1;
-      const int x0 = std::max(box.x, area.px);
-      const int x1 = std::min(box.x + box.w, edges_x[1]) - 1;
-      for (int ex : edges_x) {
-        if (ex > box.x && ex < box.x + box.w && y0 <= y1) {
-          draw.DrawLine(ox + ex, oy + y0, ox + ex, oy + y1, kSeamColor[0],
-                        kSeamColor[1], kSeamColor[2], 255);
+    const float sx = static_cast<float>(scale);
+    auto map_x = [&](int canvas_x) {
+      return static_cast<float>(panel_x[p]) + (canvas_x - box.x) * sx;
+    };
+    auto map_y = [&](int canvas_y) {
+      return static_cast<float>(panel_y[p]) + (canvas_y - box.y) * sx;
+    };
+    if (draw_seams) {
+      for (const auto& area : side.areas) {
+        const int edges_x[2] = {area.px, area.px + area.cols * kScreenPx};
+        const int edges_y[2] = {area.py, area.py + area.rows * kScreenPx};
+        const int y0 = std::max(box.y, area.py);
+        const int y1 = std::min(box.y + box.h, edges_y[1]) - 1;
+        const int x0 = std::max(box.x, area.px);
+        const int x1 = std::min(box.x + box.w, edges_x[1]) - 1;
+        for (int ex : edges_x) {
+          if (ex > box.x && ex < box.x + box.w && y0 <= y1) {
+            draw.DrawLine(map_x(ex), map_y(y0), map_x(ex), map_y(y1),
+                          kSeamColor[0], kSeamColor[1], kSeamColor[2], 255);
+          }
         }
-      }
-      for (int ey : edges_y) {
-        if (ey > box.y && ey < box.y + box.h && x0 <= x1) {
-          draw.DrawLine(ox + x0, oy + ey, ox + x1, oy + ey, kSeamColor[0],
-                        kSeamColor[1], kSeamColor[2], 255);
+        for (int ey : edges_y) {
+          if (ey > box.y && ey < box.y + box.h && x0 <= x1) {
+            draw.DrawLine(map_x(x0), map_y(ey), map_x(x1), map_y(ey),
+                          kSeamColor[0], kSeamColor[1], kSeamColor[2], 255);
+          }
         }
       }
     }
@@ -480,22 +666,23 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
       continue;
     for (const auto& d : diffs) {
       const auto& c = d.tile_changed ? kTileChangeColor : kPixelChangeColor;
-      // Clip the tile to the crop so marks never spill into the margin.
       const int x0 = std::max(box.x, d.tx * kTilePx);
       const int y0 = std::max(box.y, d.ty * kTilePx);
       const int x1 = std::min(box.x + box.w, (d.tx + 1) * kTilePx);
       const int y1 = std::min(box.y + box.h, (d.ty + 1) * kTilePx);
       if (highlight == "fill") {
-        draw.DrawFilledRect(ox + x0, oy + y0, x1 - x0, y1 - y0, c[0], c[1],
-                            c[2], 96);
+        draw.DrawFilledRect(map_x(x0), map_y(y0), (x1 - x0) * sx,
+                            (y1 - y0) * sx, c[0], c[1], c[2], 96);
       } else {
-        draw.DrawRect(ox + x0, oy + y0, x1 - x0, y1 - y0, c[0], c[1], c[2],
-                      255);
+        draw.DrawRect(map_x(x0), map_y(y0), (x1 - x0) * sx, (y1 - y0) * sx,
+                      c[0], c[1], c[2], 255);
       }
     }
   }
-  draw.DrawLabel(panel_x[0], 8, labels[0], 255, 255, 255);
-  draw.DrawLabel(panel_x[1], 8, labels[1], 255, 255, 255);
+  draw.DrawLabel(static_cast<float>(panel_x[0]), static_cast<float>(label_y[0]),
+                 labels[0], 255, 255, 255);
+  draw.DrawLabel(static_cast<float>(panel_x[1]), static_cast<float>(label_y[1]),
+                 labels[1], 255, 255, 255);
 
   ASSIGN_OR_RETURN(const auto png,
                    util::EncodeRgbaPng(board_w, board_h, board));
@@ -512,8 +699,19 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
   formatter.AddField("before_source", before_label);
   formatter.AddField("before_gfx", before_source->gfx_source);
   formatter.AddField("after_gfx", after_source.gfx_source);
+  formatter.AddField("before_graphics_preview",
+                     before_source->graphics_preview.mode);
+  formatter.AddField("before_graphics_preview_applied",
+                     before_source->graphics_preview_applied);
+  formatter.AddField("after_graphics_preview",
+                     after_source.graphics_preview.mode);
+  formatter.AddField("after_graphics_preview_applied",
+                     after_source.graphics_preview_applied);
   formatter.AddField("canvas_width", after.width);
   formatter.AddField("canvas_height", after.height);
+  formatter.AddField("scale", scale);
+  formatter.AddField("layout", layout);
+  formatter.AddField("seams_drawn", draw_seams);
   formatter.BeginObject("crop");
   formatter.AddField("x", box.x);
   formatter.AddField("y", box.y);
