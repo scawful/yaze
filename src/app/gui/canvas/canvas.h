@@ -427,6 +427,7 @@ class Canvas {
   void DrawBitmap(Bitmap& bitmap, int border_offset, float scale);
   void DrawBitmap(Bitmap& bitmap, int x_offset, int y_offset,
                   float scale = 1.0f, int alpha = 255);
+  void DrawBitmap(Bitmap& bitmap, ImVec2 offset, float scale, int alpha = 255);
   void DrawBitmap(Bitmap& bitmap, ImVec2 dest_pos, ImVec2 dest_size,
                   ImVec2 src_pos, ImVec2 src_size);
   void DrawBitmapTable(const BitmapTable& gfx_bin);

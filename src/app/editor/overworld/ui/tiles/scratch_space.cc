@@ -1,14 +1,21 @@
+#include "app/editor/overworld/ui/tiles/scratch_space.h"
+
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -17,20 +24,26 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
-#include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/painting/tile_brush_preview.h"
 #include "app/editor/registry/undo_action.h"
 #include "app/gfx/render/tilemap.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/draw_sampling.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/panel_splitter.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
+#include "nlohmann/json.hpp"
 #include "util/i18n/tr.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
@@ -43,13 +56,16 @@ constexpr const char* kPatternRoles[] = {"transition", "corner",   "edge",
 constexpr const char* kTileLabelCategories[] = {"transition", "sand",  "grass",
                                                 "water",      "cliff", "path",
                                                 "structure",  "custom"};
+constexpr const char* kRenamePagePopupId = "Rename Scratch Page##Popup";
 
 void CopyTextBuf(const std::string& src, char* dst, size_t dst_size) {
   if (dst_size == 0) {
     return;
   }
   const size_t n = std::min(src.size(), dst_size - 1);
-  std::memcpy(dst, src.data(), n);
+  if (n > 0) {
+    std::memcpy(dst, src.data(), n);
+  }
   dst[n] = '\0';
 }
 
@@ -63,29 +79,142 @@ int FindComboIndex(const char* const* items, int count,
   return count - 1;
 }
 
-ImU32 ColorForPatternRole(const std::string& role, bool selected) {
-  const uint8_t a = selected ? 250 : 210;
-  if (role == "corner") {
-    return IM_COL32(36, 224, 240, a);
-  }
-  if (role == "edge") {
-    return IM_COL32(72, 224, 118, a);
-  }
-  if (role == "transition") {
-    return IM_COL32(255, 206, 56, a);
-  }
-  if (role == "island" || role == "landmark") {
-    return IM_COL32(236, 108, 245, a);
-  }
-  return IM_COL32(118, 178, 255, a);
+float ButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
 }
 
-// Per-editor transient widget state for pattern/Tile16 labeling & Pattern Book
-// export so OverworldEditor's header stays untouched.
-struct ScratchLabelUiState {
+float SmallButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= line_right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
+bool DrawCompactActiveButton(const char* label, bool active,
+                             const char* tooltip = nullptr) {
+  std::optional<gui::StyleColorGuard> btn_guard;
+  std::optional<gui::StyleColorGuard> txt_guard;
+  if (active) {
+    const ImVec4 fill = gui::GetPrimaryVec4();
+    btn_guard.emplace(ImGuiCol_Button, fill);
+    txt_guard.emplace(ImGuiCol_Text,
+                      gui::TextColorForFill(fill, gui::GetTextPrimaryVec4(),
+                                            gui::GetOnPrimaryVec4()));
+  }
+  const bool pressed = ImGui::SmallButton(label);
+  if (tooltip && *tooltip &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+    ImGui::SetTooltip("%s", tooltip);
+  }
+  return pressed;
+}
+
+void DrawClippedEllipsisText(ImDrawList* draw, const ImVec2& pos, float max_w,
+                             ImU32 color, const std::string& text) {
+  if (!draw || max_w <= 2.0f || text.empty()) {
+    return;
+  }
+  const float line_h = ImGui::GetTextLineHeight();
+  const bool clipped = ImGui::CalcTextSize(text.c_str()).x > max_w;
+  const float ellipsis_w = clipped ? ImGui::CalcTextSize("...").x : 0.0f;
+  const float text_right = pos.x + std::max(0.0f, max_w - ellipsis_w);
+  draw->PushClipRect(pos, ImVec2(text_right, pos.y + line_h + 2.0f), true);
+  draw->AddText(pos, color, text.c_str());
+  draw->PopClipRect();
+  if (clipped && max_w >= ellipsis_w) {
+    draw->AddText(ImVec2(text_right, pos.y), color, "...");
+  }
+}
+
+void DrawThemeCheckerboard(ImDrawList* draw, ImVec2 min_pt, ImVec2 max_pt,
+                           float cell) {
+  if (!draw || max_pt.x <= min_pt.x || max_pt.y <= min_pt.y) {
+    return;
+  }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const float step = std::max(4.0f, cell);
+  const ImU32 dark = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.background.WithAlpha(235.0f / 255.0f)));
+  const ImU32 light = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.surface.WithAlpha(215.0f / 255.0f)));
+  draw->AddRectFilled(min_pt, max_pt, dark);
+  draw->PushClipRect(min_pt, max_pt, true);
+  int row = 0;
+  for (float y = min_pt.y; y < max_pt.y; y += step, ++row) {
+    const int col = row & 1;
+    for (float x = min_pt.x + (col ? step : 0.0f); x < max_pt.x;
+         x += step * 2.0f) {
+      draw->AddRectFilled(
+          ImVec2(x, y),
+          ImVec2(std::min(x + step, max_pt.x), std::min(y + step, max_pt.y)),
+          light);
+    }
+  }
+  draw->PopClipRect();
+}
+
+ImU32 ColorForPatternRole(const std::string& role, bool selected) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const float alpha = selected ? 0.98f : 0.82f;
+  if (role == "corner") {
+    return ImGui::GetColorU32(
+        static_cast<ImVec4>(theme.accent.WithAlpha(alpha)));
+  }
+  if (role == "edge") {
+    return ImGui::GetColorU32(
+        static_cast<ImVec4>(theme.success.WithAlpha(alpha)));
+  }
+  if (role == "transition") {
+    return ImGui::GetColorU32(
+        static_cast<ImVec4>(theme.warning.WithAlpha(alpha)));
+  }
+  if (role == "island" || role == "landmark") {
+    return ImGui::GetColorU32(
+        static_cast<ImVec4>(theme.selection_primary.WithAlpha(alpha)));
+  }
+  ImVec4 primary = gui::GetPrimaryVec4();
+  primary.w = alpha;
+  return ImGui::GetColorU32(primary);
+}
+
+// Per-editor transient widget state and persisted UI prefs so OverworldEditor's
+// header stays untouched.
+struct OverworldScratchUiState {
+  OverworldScratchPrefs prefs;
+  bool prefs_loaded = false;
+  std::filesystem::path bound_scratch_path;
+  bool was_initialized = false;
+
+  uint64_t renaming_page_id = 0;
+  bool focus_rename_input = false;
+  bool open_rename_popup = false;
+  std::array<char, 129> rename_buf{};
+
+  bool raw_dump_selection_only = false;
+  std::string status_notice;
+  bool status_notice_is_error = false;
+  std::chrono::steady_clock::time_point status_notice_time{};
+
+  // Pattern & Tile16 label editor state
   bool show_labels = true;
   bool force_open_drawer = false;
-  int active_tab = 0;
 
   uint64_t synced_page_id = 0;
   uint64_t selected_pattern_id = 0;
@@ -110,26 +239,34 @@ struct ScratchLabelUiState {
   bool export_status_is_error = false;
 };
 
-ScratchLabelUiState& LabelUiStateFor(const OverworldEditor* editor) {
-  static std::unordered_map<const OverworldEditor*, ScratchLabelUiState> states;
+OverworldScratchUiState& ScratchUiStateFor(const OverworldEditor* editor) {
+  static std::unordered_map<const OverworldEditor*, OverworldScratchUiState>
+      states;
   return states[editor];
 }
 
-std::string DefaultPatternBookPath(const project::YazeProject* project) {
-  if (project == nullptr || !project->project_opened()) {
-    return {};
+void LoadPrefsIntoState(OverworldScratchUiState& ui,
+                        const std::filesystem::path& scratch_path) {
+  ui.bound_scratch_path = scratch_path;
+  ui.prefs_loaded = true;
+  const auto prefs_path =
+      OverworldScratchPrefs::PrefsPathForScratchFile(scratch_path);
+  if (prefs_path.empty()) {
+    return;
   }
-  if (!project->code_folder.empty()) {
-    return (std::filesystem::path(project->code_folder) / "Data" / "overworld" /
-            "scratch_patterns.json")
-        .string();
+  auto loaded = OverworldScratchPrefs::Load(prefs_path);
+  if (loaded.ok()) {
+    ui.prefs = *loaded;
   }
-  if (!project->filepath.empty()) {
-    return (std::filesystem::path(project->filepath).parent_path() /
-            "scratch_patterns.json")
-        .string();
+}
+
+void PersistPrefsIfBound(const OverworldScratchUiState& ui,
+                         const std::filesystem::path& scratch_path) {
+  const auto prefs_path =
+      OverworldScratchPrefs::PrefsPathForScratchFile(scratch_path);
+  if (!prefs_path.empty()) {
+    (void)ui.prefs.Save(prefs_path);
   }
-  return {};
 }
 
 absl::StatusOr<std::filesystem::path> GetScratchPadPath() {
@@ -138,37 +275,89 @@ absl::StatusOr<std::filesystem::path> GetScratchPadPath() {
 }
 
 // DrawBitmap offsets are screen pixels; scrolling is already in screen space.
-// Canvas's old drawn_tile_position is owned by its bitmap painter, which this
-// Tile16 workspace does not invoke.
 ImVec2 ScratchMousePosition(const gui::Canvas& canvas) {
   const float scale = std::max(0.01f, canvas.GetGlobalScale());
   const auto mouse = ImGui::GetIO().MousePos;
   const auto origin = canvas.zero_point();
   const auto scroll = canvas.scrolling();
-  return ImVec2((mouse.x - origin.x - scroll.x - 2) / scale,
-                (mouse.y - origin.y - scroll.y - 2) / scale);
+  return ImVec2((mouse.x - origin.x - scroll.x - 2.0f) / scale,
+                (mouse.y - origin.y - scroll.y - 2.0f) / scale);
+}
+
+bool PalettesExactlyMatch(const gfx::SnesPalette& a,
+                          const gfx::SnesPalette& b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].snes() != b[i].snes() ||
+        a[i].is_transparent() != b[i].is_transparent()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const gfx::SnesPalette& ResolveActiveScratchPalette(
+    const zelda3::OverworldMap* active_map, const gfx::Tilemap& atlas) {
+  if (active_map != nullptr && active_map->is_built() &&
+      !active_map->current_palette().empty()) {
+    return active_map->current_palette();
+  }
+  return atlas.atlas.palette();
+}
+
+std::vector<uint8_t> ExtractActiveMapTile16Pixels(
+    const zelda3::OverworldMap* active_map, gfx::Tilemap& atlas, int tile_id) {
+  if (active_map != nullptr && active_map->is_built() &&
+      !active_map->current_tile16_blockset().empty()) {
+    auto pixels = Tile16PixelsFromBlockset(
+        active_map->current_tile16_blockset(), tile_id);
+    if (pixels.size() == 16 * 16) {
+      return pixels;
+    }
+  }
+  return gfx::GetTilemapData(atlas, tile_id);
 }
 
 uint64_t ScratchPreviewRevision(const ScratchPage& page, gfx::Tilemap& atlas,
-                                bool loaded) {
+                                const zelda3::OverworldMap* active_map,
+                                int current_map, bool map_blockset_loaded,
+                                bool all_gfx_loaded) {
   uint64_t hash = 1469598103934665603ULL;
   const auto add = [&hash](uint64_t value) {
     hash = (hash ^ value) * 1099511628211ULL;
   };
-  add(loaded);
-  add(atlas.atlas.width());
-  add(atlas.atlas.height());
-  for (size_t i = 0; i < atlas.atlas.palette().size(); ++i)
-    add(atlas.atlas.palette()[i].snes());
-  if (loaded && page.in_use) {
+  add(map_blockset_loaded ? 1ULL : 0ULL);
+  add(all_gfx_loaded ? 1ULL : 0ULL);
+  add(static_cast<uint64_t>(current_map));
+  add(active_map != nullptr ? active_map->bitmap_serial() : 0ULL);
+  add(active_map != nullptr && active_map->is_built() ? 1ULL : 0ULL);
+  add(static_cast<uint64_t>(page.width));
+  add(static_cast<uint64_t>(page.height));
+  add(page.in_use ? 1ULL : 0ULL);
+  add(static_cast<uint64_t>(atlas.atlas.width()));
+  add(static_cast<uint64_t>(atlas.atlas.height()));
+
+  const auto& palette = ResolveActiveScratchPalette(active_map, atlas);
+  add(static_cast<uint64_t>(palette.size()));
+  for (size_t i = 0; i < palette.size(); ++i) {
+    add(palette[i].snes());
+    add(palette[i].is_transparent() ? 1ULL : 0ULL);
+  }
+  if (map_blockset_loaded && page.in_use) {
     std::set<int> ids;
-    for (int y = 0; y < page.height; ++y)
-      for (int x = 0; x < page.width; ++x)
+    for (int y = 0; y < page.height; ++y) {
+      for (int x = 0; x < page.width; ++x) {
         ids.insert(page.tile_data[x][y]);
+      }
+    }
     for (const int id : ids) {
-      add(id);
-      for (const auto pixel : gfx::GetTilemapData(atlas, id))
+      add(static_cast<uint64_t>(id));
+      for (const auto pixel :
+           ExtractActiveMapTile16Pixels(active_map, atlas, id)) {
         add(pixel);
+      }
     }
   }
   return hash;
@@ -202,34 +391,324 @@ class ScratchWorkspaceUndoAction final : public UndoAction {
 
 }  // namespace
 
+float OverworldScratchPrefs::ClampPageListWidth(float width) {
+  if (!std::isfinite(width)) {
+    return kDefaultScratchPageListWidth;
+  }
+  return std::clamp(width, kMinScratchPageListWidth, kMaxScratchPageListWidth);
+}
+
+float OverworldScratchPrefs::ClampZoomScale(float scale) {
+  if (!std::isfinite(scale)) {
+    return 2.0f;
+  }
+  return std::clamp(scale, kMinScratchZoomScale, kMaxScratchZoomScale);
+}
+
+std::filesystem::path OverworldScratchPrefs::PrefsPathForScratchFile(
+    const std::filesystem::path& scratch_path) {
+  if (scratch_path.empty()) {
+    return {};
+  }
+  return scratch_path.parent_path() / "overworld_scratch_prefs.json";
+}
+
+std::string OverworldScratchPrefs::ToJsonString() const {
+  nlohmann::json doc;
+  doc["version"] = kCurrentVersion;
+  doc["page_list_width"] = ClampPageListWidth(page_list_width);
+  doc["zoom_mode"] = static_cast<int>(zoom_mode);
+  doc["custom_zoom"] = ClampZoomScale(custom_zoom);
+  doc["show_tile16_grid"] = show_tile16_grid;
+  doc["show_tile8_grid"] = show_tile8_grid;
+  doc["details_open"] = details_open;
+  return doc.dump(2) + "\n";
+}
+
+absl::StatusOr<OverworldScratchPrefs> OverworldScratchPrefs::FromJsonString(
+    absl::string_view contents) {
+  const auto doc =
+      nlohmann::json::parse(contents.begin(), contents.end(), nullptr,
+                            /*allow_exceptions=*/false);
+  if (doc.is_discarded() || !doc.is_object()) {
+    return absl::InvalidArgumentError(
+        "Overworld scratch prefs must be a JSON object");
+  }
+  OverworldScratchPrefs prefs;
+  if (const auto it = doc.find("version"); it != doc.end()) {
+    if (!it->is_number_integer() || it->get<int>() != kCurrentVersion) {
+      return absl::InvalidArgumentError(
+          "Unsupported overworld scratch prefs version");
+    }
+  }
+  if (const auto it = doc.find("page_list_width");
+      it != doc.end() && it->is_number()) {
+    prefs.page_list_width = ClampPageListWidth(it->get<float>());
+  }
+  if (const auto it = doc.find("zoom_mode");
+      it != doc.end() && it->is_number_integer()) {
+    const int raw_mode = it->get<int>();
+    if (raw_mode >= static_cast<int>(OverworldScratchZoomMode::kFit) &&
+        raw_mode <= static_cast<int>(OverworldScratchZoomMode::kCustom)) {
+      prefs.zoom_mode = static_cast<OverworldScratchZoomMode>(raw_mode);
+    }
+  }
+  if (const auto it = doc.find("custom_zoom");
+      it != doc.end() && it->is_number()) {
+    prefs.custom_zoom = ClampZoomScale(it->get<float>());
+  }
+  if (const auto it = doc.find("show_tile16_grid");
+      it != doc.end() && it->is_boolean()) {
+    prefs.show_tile16_grid = it->get<bool>();
+  }
+  if (const auto it = doc.find("show_tile8_grid");
+      it != doc.end() && it->is_boolean()) {
+    prefs.show_tile8_grid = it->get<bool>();
+  }
+  if (const auto it = doc.find("details_open");
+      it != doc.end() && it->is_boolean()) {
+    prefs.details_open = it->get<bool>();
+  }
+  return prefs;
+}
+
+absl::Status OverworldScratchPrefs::Save(
+    const std::filesystem::path& path) const {
+  if (path.empty()) {
+    return absl::FailedPreconditionError("Empty scratch prefs path");
+  }
+  std::error_code ec;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) {
+      return absl::InternalError(
+          absl::StrFormat("Failed creating scratch prefs directory %s: %s",
+                          path.parent_path().string(), ec.message()));
+    }
+  }
+  const std::string payload = ToJsonString();
+#ifndef __EMSCRIPTEN__
+  const bool exists = std::filesystem::exists(path, ec);
+  return project::WriteProjectFileAtomically(path.string(), payload, exists);
+#else
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  output << payload;
+  output.flush();
+  return output.good()
+             ? absl::OkStatus()
+             : absl::InternalError("Cannot save overworld scratch prefs");
+#endif
+}
+
+absl::StatusOr<OverworldScratchPrefs> OverworldScratchPrefs::Load(
+    const std::filesystem::path& path) {
+  if (path.empty()) {
+    return absl::FailedPreconditionError("Empty scratch prefs path");
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec) || ec) {
+    return absl::NotFoundError("Overworld scratch prefs file not found");
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return absl::PermissionDeniedError("Cannot open overworld scratch prefs");
+  }
+  std::string contents((std::istreambuf_iterator<char>(input)), {});
+  if (input.bad()) {
+    return absl::InternalError("Failed reading overworld scratch prefs");
+  }
+  return FromJsonString(contents);
+}
+
+float ResolveScratchZoomScale(OverworldScratchZoomMode mode, float custom_scale,
+                              float avail_w, float avail_h, int page_width,
+                              int page_height) {
+  switch (mode) {
+    case OverworldScratchZoomMode::k1x:
+      return 1.0f;
+    case OverworldScratchZoomMode::k2x:
+      return 2.0f;
+    case OverworldScratchZoomMode::k3x:
+      return 3.0f;
+    case OverworldScratchZoomMode::k4x:
+      return 4.0f;
+    case OverworldScratchZoomMode::kCustom:
+      return OverworldScratchPrefs::ClampZoomScale(custom_scale);
+    case OverworldScratchZoomMode::kFit:
+    default: {
+      const float bmp_w = static_cast<float>(std::max(1, page_width) * 16);
+      const float bmp_h = static_cast<float>(std::max(1, page_height) * 16);
+      const float fit_w = std::max(32.0f, avail_w - 16.0f);
+      const float fit_h = std::max(32.0f, avail_h - 16.0f);
+      return std::clamp(std::min(fit_w / bmp_w, fit_h / bmp_h),
+                        kMinScratchZoomScale, kMaxScratchZoomScale);
+    }
+  }
+}
+
+float StepScratchZoom(float current_scale, float wheel_delta,
+                      OverworldScratchZoomMode* out_mode) {
+  constexpr std::array<float, 4> kSteps = {1.0f, 2.0f, 3.0f, 4.0f};
+  constexpr std::array<OverworldScratchZoomMode, 4> kStepModes = {
+      OverworldScratchZoomMode::k1x, OverworldScratchZoomMode::k2x,
+      OverworldScratchZoomMode::k3x, OverworldScratchZoomMode::k4x};
+
+  int nearest = 0;
+  float best_diff = std::fabs(current_scale - kSteps[0]);
+  for (size_t i = 1; i < kSteps.size(); ++i) {
+    const float diff = std::fabs(current_scale - kSteps[i]);
+    if (diff < best_diff) {
+      best_diff = diff;
+      nearest = static_cast<int>(i);
+    }
+  }
+  const int dir = wheel_delta > 0.0f ? 1 : (wheel_delta < 0.0f ? -1 : 0);
+  const int next =
+      std::clamp(nearest + dir, 0, static_cast<int>(kSteps.size()) - 1);
+  if (out_mode != nullptr) {
+    *out_mode = kStepModes[next];
+  }
+  return kSteps[next];
+}
+
+int StepScratchPageIndex(int current_idx, int page_count, int delta) {
+  if (page_count <= 0) {
+    return 0;
+  }
+  return std::clamp(current_idx + delta, 0, page_count - 1);
+}
+
+int CountPopulatedScratchSlots(const ScratchPage& page) {
+  if (!page.in_use) {
+    return 0;
+  }
+  const int w = std::clamp(page.width, 1, 32);
+  const int h = std::clamp(page.height, 1, 32);
+  int count = 0;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      if (page.tile_data[x][y] != 0) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+std::string FormatScratchPageSlotSummary(const ScratchPage& page) {
+  const int w = std::clamp(page.width, 1, 32);
+  const int h = std::clamp(page.height, 1, 32);
+  const int total = w * h;
+  const int populated = CountPopulatedScratchSlots(page);
+  if (!page.in_use && populated == 0) {
+    return absl::StrFormat("%dx%d · empty", w, h);
+  }
+  return absl::StrFormat("%dx%d · %d/%d", w, h, populated, total);
+}
+
+TileBrush BuildScratchBrushFromRect(const ScratchPage& page, int min_x,
+                                    int min_y, int max_x, int max_y) {
+  const int w_bound = std::clamp(page.width, 1, 32);
+  const int h_bound = std::clamp(page.height, 1, 32);
+  const int x0 = std::clamp(std::min(min_x, max_x), 0, w_bound - 1);
+  const int x1 = std::clamp(std::max(min_x, max_x), 0, w_bound - 1);
+  const int y0 = std::clamp(std::min(min_y, max_y), 0, h_bound - 1);
+  const int y1 = std::clamp(std::max(min_y, max_y), 0, h_bound - 1);
+  TileBrush brush;
+  brush.width = x1 - x0 + 1;
+  brush.height = y1 - y0 + 1;
+  brush.tile_ids.reserve(static_cast<size_t>(brush.width) * brush.height);
+  for (int y = y0; y <= y1; ++y) {
+    for (int x = x0; x <= x1; ++x) {
+      brush.tile_ids.push_back(page.tile_data[x][y]);
+    }
+  }
+  return brush;
+}
+
+std::string FormatScratchRawTileIdsDump(const ScratchPage& page,
+                                        bool selection_only, int min_x,
+                                        int min_y, int max_x, int max_y) {
+  const int w_bound = std::clamp(page.width, 1, 32);
+  const int h_bound = std::clamp(page.height, 1, 32);
+  int x0 = 0;
+  int y0 = 0;
+  int x1 = w_bound - 1;
+  int y1 = h_bound - 1;
+  if (selection_only && min_x >= 0 && min_y >= 0 && max_x >= 0 && max_y >= 0) {
+    x0 = std::clamp(std::min(min_x, max_x), 0, w_bound - 1);
+    x1 = std::clamp(std::max(min_x, max_x), 0, w_bound - 1);
+    y0 = std::clamp(std::min(min_y, max_y), 0, h_bound - 1);
+    y1 = std::clamp(std::max(min_y, max_y), 0, h_bound - 1);
+  }
+  std::ostringstream out;
+  for (int y = y0; y <= y1; ++y) {
+    if (y > y0) {
+      out << '\n';
+    }
+    for (int x = x0; x <= x1; ++x) {
+      if (x > x0) {
+        out << ' ';
+      }
+      out << absl::StrFormat("$%03X", page.tile_data[x][y]);
+    }
+  }
+  return out.str();
+}
+
+OverworldScratchPrefs GetOverworldScratchPrefsForTesting(
+    const OverworldEditor* editor) {
+  return ScratchUiStateFor(editor).prefs;
+}
+
+void SetOverworldScratchPrefsForTesting(const OverworldEditor* editor,
+                                        const OverworldScratchPrefs& prefs) {
+  auto& ui = ScratchUiStateFor(editor);
+  ui.prefs = prefs;
+  ui.prefs.page_list_width =
+      OverworldScratchPrefs::ClampPageListWidth(prefs.page_list_width);
+  ui.prefs.custom_zoom =
+      OverworldScratchPrefs::ClampZoomScale(prefs.custom_zoom);
+  ui.prefs_loaded = true;
+}
+
 absl::Status OverworldEditor::LoadScratchPad() {
-  if (scratch_initialized_)
+  if (scratch_initialized_) {
     return RebuildScratchBitmapFromTileData();
+  }
   const auto path = GetScratchPadPath();
   if (!path.ok()) {
     scratch_load_status_ = path.status();
     return scratch_load_status_;
   }
   scratch_load_status_ = scratch_workspace_.Load(*path);
-  if (!scratch_load_status_.ok())
+  if (!scratch_load_status_.ok()) {
     return scratch_load_status_;
+  }
   scratch_initialized_ = true;
   scratch_path_ = *path;
   scratch_save_status_ = absl::OkStatus();
   scratch_space_dirty_ = false;
   scratch_edit_before_.reset();
+
+  auto& ui = ScratchUiStateFor(this);
+  ui = OverworldScratchUiState{};
+  ui.was_initialized = true;
+  LoadPrefsIntoState(ui, scratch_path_);
   return RebuildScratchBitmapFromTileData();
 }
 
 absl::Status OverworldEditor::SaveScratchPad() {
-  if (scratch_path_.empty())
+  if (scratch_path_.empty()) {
     return absl::FailedPreconditionError("Scratch workspace is not loaded");
+  }
   return scratch_workspace_.Save(scratch_path_);
 }
 
 absl::Status OverworldEditor::FlushScratchPadIfDirty() {
-  if (!scratch_space_dirty_)
+  if (!scratch_space_dirty_) {
     return absl::OkStatus();
+  }
   scratch_save_status_ = SaveScratchPad();
   RETURN_IF_ERROR(scratch_save_status_);
   scratch_space_dirty_ = false;
@@ -250,8 +729,9 @@ void OverworldEditor::BeginScratchEdit() {
 
 void OverworldEditor::FinishScratchEdit(const std::string& description) {
   scratch_paint_gesture_owned_ = false;
-  if (!scratch_edit_before_)
+  if (!scratch_edit_before_) {
     return;
+  }
   if (!(*scratch_edit_before_ == scratch_workspace_.state())) {
     MarkScratchSpaceDirty();
     undo_manager_.Push(std::make_unique<ScratchWorkspaceUndoAction>(
@@ -279,56 +759,142 @@ absl::Status OverworldEditor::RebuildScratchBitmapFromTileData() {
   const auto& page = scratch_workspace_.current();
   const int width = page.width * 16;
   const int height = page.height * 16;
-  std::vector<uint8_t> pixels(width * height, 0);
+
+  const zelda3::OverworldMap* active_map = nullptr;
+  if (overworld_.is_loaded() && !IsProjectTerrainMap(current_map_) &&
+      current_map_ >= 0 && current_map_ < overworld_.materialized_map_count()) {
+    active_map = overworld_.overworld_map(current_map_);
+    if (active_map != nullptr && !active_map->is_built() && all_gfx_loaded_) {
+      (void)overworld_.EnsureMapBuilt(current_map_);
+      active_map = overworld_.overworld_map(current_map_);
+    }
+  }
+
+  // Keep OverworldEditor's active blockset & palette synced with the current
+  // map so brush previews, tooltips, and scratch tiles never show stale colors.
+  if (all_gfx_loaded_ && map_blockset_loaded_ && active_map != nullptr &&
+      active_map->is_built() && !active_map->current_palette().empty() &&
+      !PalettesExactlyMatch(tile16_blockset_.atlas.palette(),
+                            active_map->current_palette())) {
+    if (map_refresh_ != nullptr) {
+      (void)RefreshTile16Blockset();
+      active_map = overworld_.overworld_map(current_map_);
+    } else if (tile16_blockset_.atlas.is_active()) {
+      if (!active_map->current_tile16_blockset().empty() &&
+          active_map->current_tile16_blockset().size() ==
+              tile16_blockset_.atlas.vector().size()) {
+        gfx::UpdateTilemap(renderer_, tile16_blockset_,
+                           active_map->current_tile16_blockset());
+      }
+      tile16_blockset_.atlas.SetPalette(active_map->current_palette());
+      gfx::Arena::Get().QueueTextureCommand(
+          tile16_blockset_.atlas.texture()
+              ? gfx::Arena::TextureCommandType::UPDATE
+              : gfx::Arena::TextureCommandType::CREATE,
+          &tile16_blockset_.atlas);
+    }
+  }
+
+  std::vector<uint8_t> pixels(static_cast<size_t>(width) * height, 0);
   if (map_blockset_loaded_ && page.in_use) {
     for (int ty = 0; ty < page.height; ++ty) {
       for (int tx = 0; tx < page.width; ++tx) {
-        const auto tile =
-            gfx::GetTilemapData(tile16_blockset_, page.tile_data[tx][ty]);
-        if (tile.size() != 16 * 16)
+        const auto tile = ExtractActiveMapTile16Pixels(
+            active_map, tile16_blockset_, page.tile_data[tx][ty]);
+        if (tile.size() != 16 * 16) {
           continue;
-        for (int y = 0; y < 16; ++y)
-          for (int x = 0; x < 16; ++x)
+        }
+        for (int y = 0; y < 16; ++y) {
+          for (int x = 0; x < 16; ++x) {
             pixels[(ty * 16 + y) * width + tx * 16 + x] = tile[y * 16 + x];
+          }
+        }
       }
     }
   }
-  scratch_bitmap_.Create(width, height, 8, pixels);
-  // The Tile16 atlas already carries the currently selected area's palette.
-  // Watch its actual colors, since in-place palette/Tile16 edits do not create
-  // a new Bitmap resource generation.
-  scratch_bitmap_.SetPalette(tile16_blockset_.atlas.palette());
-  if (all_gfx_loaded_) {
-    gfx::Arena::Get().QueueTextureCommand(
-        gfx::Arena::TextureCommandType::CREATE, &scratch_bitmap_);
+
+  const auto& active_palette =
+      ResolveActiveScratchPalette(active_map, tile16_blockset_);
+  const bool same_dimensions =
+      scratch_bitmap_.is_active() && scratch_bitmap_.width() == width &&
+      scratch_bitmap_.height() == height && scratch_bitmap_.depth() == 8;
+  if (same_dimensions) {
+    scratch_bitmap_.set_data(pixels);
+    scratch_bitmap_.SetPalette(active_palette);
+    if (all_gfx_loaded_) {
+      gfx::Arena::Get().QueueTextureCommand(
+          scratch_bitmap_.texture() ? gfx::Arena::TextureCommandType::UPDATE
+                                    : gfx::Arena::TextureCommandType::CREATE,
+          &scratch_bitmap_);
+    }
+  } else {
+    if (scratch_bitmap_.is_active()) {
+      gfx::Arena::Get().RetireBitmap(scratch_bitmap_);
+    }
+    scratch_bitmap_.Create(width, height, 8, pixels);
+    scratch_bitmap_.SetPalette(active_palette);
+    if (all_gfx_loaded_) {
+      gfx::Arena::Get().QueueTextureCommand(
+          gfx::Arena::TextureCommandType::CREATE, &scratch_bitmap_);
+    }
   }
+
   scratch_preview_map_ = current_map_;
   scratch_preview_revision_ =
-      ScratchPreviewRevision(page, tile16_blockset_, map_blockset_loaded_);
+      ScratchPreviewRevision(page, tile16_blockset_, active_map, current_map_,
+                             map_blockset_loaded_, all_gfx_loaded_);
   return absl::OkStatus();
 }
 
 absl::Status OverworldEditor::DrawScratchSpace() {
   using namespace ImGui;
+  gui::AutoWidgetScope scratch_scope("Overworld/Scratch");
   if (is_lyra_preview()) {
-    TextDisabled("Lyra preview: scratch editing unavailable");
+    TextDisabled("%s", tr("Lyra preview: scratch editing unavailable"));
     return absl::OkStatus();
   }
   if (!scratch_load_status_.ok()) {
     TextWrapped("Scratch workspace retained on disk: %s",
                 std::string(scratch_load_status_.message()).c_str());
-    if (Button(tr("Retry loading scratch workspace")))
+    if (Button(tr("Retry loading scratch workspace"))) {
       return LoadScratchPad();
+    }
     return absl::OkStatus();
   }
 
-  const auto report = [this](absl::Status status) {
-    scratch_action_status_ = std::move(status);
+  auto& ui = ScratchUiStateFor(this);
+  if ((ui.was_initialized && !scratch_initialized_) ||
+      ui.bound_scratch_path != scratch_path_) {
+    ui = OverworldScratchUiState{};
+    ui.was_initialized = scratch_initialized_;
+    LoadPrefsIntoState(ui, scratch_path_);
+  } else if (!ui.prefs_loaded) {
+    LoadPrefsIntoState(ui, scratch_path_);
+  }
+  ui.was_initialized = scratch_initialized_;
+
+  const auto report = [this, &ui](absl::Status status,
+                                  const char* success_msg = nullptr) {
+    scratch_action_status_ = status;
+    if (status.ok()) {
+      if (success_msg && *success_msg) {
+        ui.status_notice = success_msg;
+        ui.status_notice_is_error = false;
+        ui.status_notice_time = std::chrono::steady_clock::now();
+      }
+    } else {
+      ui.status_notice = std::string(status.message());
+      ui.status_notice_is_error = true;
+      ui.status_notice_time = std::chrono::steady_clock::now();
+    }
   };
 
-  // Escape clears any active scratch selection or tool brush
+  // Escape cancels inline rename or clears active scratch selection/brush.
   if (IsKeyPressed(ImGuiKey_Escape)) {
-    if (scratch_select_active_ || selection_brush() != nullptr) {
+    if (ui.renaming_page_id != 0) {
+      ui.renaming_page_id = 0;
+      ui.focus_rename_input = false;
+    } else if (scratch_select_active_ || selection_brush() != nullptr) {
       scratch_select_active_ = false;
       ClearSelectionBrush();
     }
@@ -344,254 +910,732 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
   }
 
-  // --- Responsive Compact Toolbar Header ---
-  const ImGuiStyle& style = GetStyle();
-  const float avail_toolbar = GetContentRegionAvail().x;
-  const float icon_btn_w =
-      std::max(GetFrameHeight(),
-               CalcTextSize(ICON_MD_ADD).x + style.FramePadding.x * 2.0f);
-  const float scale_ctrl_w =
-      CalcTextSize(tr("Scale")).x + style.ItemSpacing.x + gui::ScaledPx(80.0f);
-  const float full_controls_w =
-      7.0f * icon_btn_w + scale_ctrl_w + 8.0f * style.ItemSpacing.x;
-  const bool single_row_toolbar =
-      avail_toolbar >= full_controls_w + gui::ScaledPx(110.0f);
-  const float row1_controls_w =
-      single_row_toolbar ? full_controls_w
-                         : (3.0f * icon_btn_w + 3.0f * style.ItemSpacing.x);
-  auto wrap_same_line = [&](float next_item_w) {
-    SameLine();
-    if (GetContentRegionAvail().x < next_item_w) {
-      NewLine();
+  const auto select_page_by_index = [&](int target_idx) {
+    if (pages.empty()) {
+      return;
+    }
+    const int clamped =
+        std::clamp(target_idx, 0, static_cast<int>(pages.size()) - 1);
+    if (pages[clamped].id == scratch_workspace_.state().selected_id) {
+      return;
+    }
+    FinishScratchEdit("Switch scratch layout");
+    scratch_workspace_.Select(pages[clamped].id);
+    scratch_select_active_ = false;
+    ui.renaming_page_id = 0;
+    MarkScratchSpaceDirty();
+    report(RebuildScratchBitmapFromTileData());
+  };
+
+  const auto begin_page_rename = [&](const ScratchPage& target,
+                                     bool use_popup) {
+    CopyTextBuf(target.name, ui.rename_buf.data(), ui.rename_buf.size());
+    if (use_popup) {
+      ui.open_rename_popup = true;
+      ui.renaming_page_id = 0;
+    } else {
+      ui.renaming_page_id = target.id;
+      ui.focus_rename_input = true;
     }
   };
 
-  {
-    gui::DisabledScope disabled(current_page_idx <= 0);
-    if (Button(ICON_MD_CHEVRON_LEFT "##ScratchPrev")) {
-      FinishScratchEdit("Switch scratch layout");
-      scratch_workspace_.Select(pages[current_page_idx - 1].id);
-      MarkScratchSpaceDirty();
-      report(RebuildScratchBitmapFromTileData());
+  const auto commit_page_rename = [&](const std::string& raw_name) {
+    const std::string trimmed =
+        std::string(absl::StripAsciiWhitespace(raw_name));
+    if (!trimmed.empty() && trimmed != scratch_workspace_.current().name) {
+      BeginScratchEdit();
+      const auto st = scratch_workspace_.Rename(trimmed);
+      FinishScratchEdit("Rename scratch layout");
+      report(st);
+      if (st.ok()) {
+        (void)FlushScratchPadIfDirty();
+      }
+    }
+    ui.renaming_page_id = 0;
+    ui.focus_rename_input = false;
+  };
+
+  const auto save_current_page = [&]() {
+    FinishScratchEdit("Edit scratch layout");
+    if (scratch_path_.empty() && !scratch_initialized_) {
+      report(LoadScratchPad());
+      if (!scratch_load_status_.ok()) {
+        return;
+      }
+    }
+    const auto st = SaveScratchPad();
+    scratch_save_status_ = st;
+    if (st.ok()) {
+      scratch_space_dirty_ = false;
+      PersistPrefsIfBound(ui, scratch_path_);
+      const std::string msg = absl::StrFormat(
+          "Saved page \"%s\"", scratch_workspace_.current().name.c_str());
+      report(absl::OkStatus(), msg.c_str());
+    } else {
+      report(st);
+    }
+  };
+
+  const auto push_scratch_selection_as_brush = [&]() {
+    const auto& cur = scratch_workspace_.current();
+    TileBrush raw_brush;
+    if (scratch_select_active_) {
+      raw_brush = BuildScratchBrushFromRect(
+          cur, static_cast<int>(scratch_select_min_.x),
+          static_cast<int>(scratch_select_min_.y),
+          static_cast<int>(scratch_select_max_.x),
+          static_cast<int>(scratch_select_max_.y));
+    } else if (cur.in_use) {
+      raw_brush = cur.AsBrush();
+    }
+    auto validated = TilePaintingManager::CreateBrushFromTiles(
+        raw_brush.width, raw_brush.height, std::move(raw_brush.tile_ids));
+    if (!validated.ok()) {
+      report(absl::FailedPreconditionError(
+          "Draw or right-drag a non-empty region in scratch first"));
+      return;
+    }
+    TileBrush brush = std::move(*validated);
+    if (overworld_.is_loaded() && !overworld_.tiles16().empty() &&
+        std::any_of(
+            brush.tile_ids.begin(), brush.tile_ids.end(), [this](int id) {
+              return !TileBrush::IsTransparent(id) &&
+                     id >= static_cast<int>(overworld_.tiles16().size());
+            })) {
+      report(absl::FailedPreconditionError(
+          "Scratch layout references Tile16 IDs absent from this ROM"));
+      return;
+    }
+    SetSelectionBrush(brush);
+    if (current_mode == EditingMode::MOUSE) {
+      current_mode = EditingMode::DRAW_TILE;
+      ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kTilePainting);
+    }
+    const std::string msg = absl::StrFormat("Active paint brush set (%dx%d)",
+                                            brush.width, brush.height);
+    report(absl::OkStatus(), msg.c_str());
+  };
+
+  // Sync active Overworld map's Tile16 blockset and palette before building or
+  // rendering the canvas preview.
+  const zelda3::OverworldMap* active_map = nullptr;
+  if (overworld_.is_loaded() && !IsProjectTerrainMap(current_map_) &&
+      current_map_ >= 0 && current_map_ < overworld_.materialized_map_count()) {
+    active_map = overworld_.overworld_map(current_map_);
+    if (active_map != nullptr && !active_map->is_built() && all_gfx_loaded_) {
+      (void)overworld_.EnsureMapBuilt(current_map_);
+      active_map = overworld_.overworld_map(current_map_);
     }
   }
-  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-    SetTooltip("Previous layout");
+  const uint64_t target_rev =
+      ScratchPreviewRevision(page, tile16_blockset_, active_map, current_map_,
+                             map_blockset_loaded_, all_gfx_loaded_);
+  if (!scratch_bitmap_.is_active() ||
+      (all_gfx_loaded_ && !scratch_bitmap_.texture()) ||
+      scratch_preview_map_ != current_map_ ||
+      scratch_preview_revision_ != target_rev) {
+    report(RebuildScratchBitmapFromTileData());
   }
 
-  SameLine();
+  const float avail_x = GetContentRegionAvail().x;
+  const float avail_y = GetContentRegionAvail().y;
+  const bool compact_stacked = avail_x < gui::ScaledPx(440.0f);
 
-  SetNextItemWidth(std::clamp(avail_toolbar - row1_controls_w,
-                              gui::ScaledPx(80.0f), avail_toolbar));
-  if (BeginCombo("##ScratchLayout", page.name.c_str())) {
-    for (const auto& p : pages) {
-      gui::IdScope page_scope(std::to_string(p.id).c_str());
-      if (Selectable(p.name.c_str(),
-                     p.id == scratch_workspace_.state().selected_id)) {
+  const auto handle_page_step_key = [&](int delta) {
+    select_page_by_index(StepScratchPageIndex(
+        current_page_idx, static_cast<int>(pages.size()), delta));
+  };
+
+  // Keyboard shortcuts while Scratch Space is focused:
+  // - F2: rename active page
+  // - Up / Down: switch between scratch pages when not editing text
+  bool handled_page_nav = false;
+  if (IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      !GetIO().WantTextInput && !IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+    if (IsKeyPressed(ImGuiKey_F2)) {
+      begin_page_rename(page, compact_stacked);
+    } else if (ui.renaming_page_id == 0 && !IsAnyItemActive() &&
+               !scratch_selecting_ && !scratch_paint_gesture_owned_) {
+      if (IsKeyPressed(ImGuiKey_DownArrow)) {
+        handle_page_step_key(1);
+        handled_page_nav = true;
+      } else if (IsKeyPressed(ImGuiKey_UpArrow)) {
+        handle_page_step_key(-1);
+        handled_page_nav = true;
+      }
+    }
+  }
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImGuiStyle& style = GetStyle();
+  const ImVec4 primary_col = gui::GetPrimaryVec4();
+
+  // --- Left Resizable Page / Slot List (wide layout) ---
+  if (!compact_stacked) {
+    const float splitter_w = gui::ScaledPx(gui::UIConfig::kSplitterWidth);
+    const float min_canvas_w = gui::ScaledPx(220.0f);
+    const float min_list_w = gui::ScaledPx(kMinScratchPageListWidth);
+    const float max_list_w =
+        std::max(min_list_w, std::min(gui::ScaledPx(kMaxScratchPageListWidth),
+                                      avail_x - splitter_w - min_canvas_w));
+    const float scaled_pref = gui::ScaledPx(
+        OverworldScratchPrefs::ClampPageListWidth(ui.prefs.page_list_width));
+    const float draw_list_w = std::clamp(scaled_pref, min_list_w, max_list_w);
+
+    BeginChild("##OverworldScratchPagePane", ImVec2(draw_list_w, 0.0f),
+               ImGuiChildFlags_Borders);
+    {
+      const std::string hdr = absl::StrFormat("Pages (%zu/%zu)", pages.size(),
+                                              ScratchWorkspace::kMaxPages);
+      TextUnformatted(hdr.c_str());
+
+      // Compact page management actions.
+      const bool can_add = pages.size() < ScratchWorkspace::kMaxPages;
+      const float icon_btn_sz = GetFrameHeight();
+      {
+        gui::DisabledScope disabled(!can_add);
+        if (gui::SmallIconButton(ICON_MD_ADD "##PageNew", icon_btn_sz)) {
+          BeginScratchEdit();
+          const auto st = scratch_workspace_.AddPage();
+          FinishScratchEdit("New scratch layout");
+          scratch_select_active_ = false;
+          report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+        }
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s", "New scratch page");
+      }
+
+      SameLineIfFits(icon_btn_sz);
+      {
+        gui::DisabledScope disabled(!can_add);
+        if (gui::SmallIconButton(ICON_MD_CONTENT_COPY "##PageDup",
+                                 icon_btn_sz)) {
+          BeginScratchEdit();
+          const auto st = scratch_workspace_.AddPage(true);
+          FinishScratchEdit("Duplicate scratch layout");
+          scratch_select_active_ = false;
+          report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+        }
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s", "Duplicate selected page");
+      }
+
+      SameLineIfFits(icon_btn_sz);
+      if (gui::SmallIconButton(ICON_MD_EDIT "##PageRename", icon_btn_sz)) {
+        begin_page_rename(page, false);
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s", "Rename page (F2)");
+      }
+
+      SameLineIfFits(icon_btn_sz);
+      {
+        gui::DisabledScope disabled(pages.size() <= 1);
+        if (gui::SmallIconButton(ICON_MD_DELETE "##PageDel", icon_btn_sz)) {
+          BeginScratchEdit();
+          const auto st = scratch_workspace_.DeletePage();
+          FinishScratchEdit("Delete scratch layout");
+          scratch_select_active_ = false;
+          report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+        }
+      }
+      if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        SetTooltip("%s", "Delete selected page");
+      }
+      Separator();
+
+      BeginChild("##OverworldScratchPageList", ImVec2(0.0f, 0.0f),
+                 ImGuiChildFlags_None);
+      if (!handled_page_nav && !pages.empty() &&
+          IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+          !GetIO().WantTextInput && ui.renaming_page_id == 0) {
+        if (IsKeyPressed(ImGuiKey_DownArrow)) {
+          handle_page_step_key(1);
+        } else if (IsKeyPressed(ImGuiKey_UpArrow)) {
+          handle_page_step_key(-1);
+        }
+      }
+
+      const float row_h =
+          2.0f * GetTextLineHeight() + style.FramePadding.y * 2.0f + 2.0f;
+      std::optional<uint64_t> pending_select_id;
+      std::optional<uint64_t> pending_delete_id;
+      bool pending_duplicate = false;
+      bool pending_clear = false;
+
+      for (size_t i = 0; i < pages.size(); ++i) {
+        const auto& p = pages[i];
+        gui::IdScope pid(static_cast<int>(p.id));
+        const bool selected = (p.id == scratch_workspace_.state().selected_id);
+
+        if (ui.renaming_page_id == p.id) {
+          if (ui.focus_rename_input) {
+            SetKeyboardFocusHere();
+            ui.focus_rename_input = false;
+          }
+          SetNextItemWidth(-1.0f);
+          const bool submitted = InputText(
+              "##InlinePageRename", ui.rename_buf.data(), ui.rename_buf.size(),
+              ImGuiInputTextFlags_EnterReturnsTrue |
+                  ImGuiInputTextFlags_AutoSelectAll);
+          if (submitted) {
+            scratch_workspace_.Select(p.id);
+            commit_page_rename(ui.rename_buf.data());
+          } else if (IsItemDeactivated() && !IsKeyPressed(ImGuiKey_Escape)) {
+            scratch_workspace_.Select(p.id);
+            commit_page_rename(ui.rename_buf.data());
+          }
+          continue;
+        }
+
+        const ImVec2 row_min = GetCursorScreenPos();
+        if (Selectable("##ScratchPageRow", selected,
+                       ImGuiSelectableFlags_AllowDoubleClick,
+                       ImVec2(0.0f, row_h))) {
+          pending_select_id = p.id;
+          if (IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            begin_page_rename(p, false);
+          }
+        }
+        const ImVec2 row_max = GetItemRectMax();
+        const bool row_hovered = IsItemHovered(ImGuiHoveredFlags_DelayNormal);
+
+        if (BeginPopupContextItem("##ScratchPageCtx")) {
+          if (MenuItem("Rename", "F2")) {
+            pending_select_id = p.id;
+            begin_page_rename(p, false);
+          }
+          if (MenuItem("Duplicate", nullptr, false, can_add)) {
+            pending_select_id = p.id;
+            pending_duplicate = true;
+          }
+          if (MenuItem("Clear")) {
+            pending_select_id = p.id;
+            pending_clear = true;
+          }
+          if (MenuItem("Delete", nullptr, false, pages.size() > 1)) {
+            pending_delete_id = p.id;
+          }
+          EndPopup();
+        }
+
+        auto* dl = GetWindowDrawList();
+        if (selected) {
+          dl->AddRectFilled(row_min,
+                            ImVec2(row_min.x + gui::ScaledPx(3.0f), row_max.y),
+                            GetColorU32(primary_col));
+        }
+
+        const float text_x =
+            row_min.x + style.FramePadding.x + gui::ScaledPx(4.0f);
+        const float max_text_w =
+            std::max(10.0f, row_max.x - text_x - style.FramePadding.x - 10.0f);
+        DrawClippedEllipsisText(
+            dl, ImVec2(text_x, row_min.y + style.FramePadding.y), max_text_w,
+            GetColorU32(ImGuiCol_Text), p.name);
+
+        std::string meta = FormatScratchPageSlotSummary(p);
+        if (p.source_map >= 0) {
+          meta += absl::StrFormat(" · $%02X", p.source_map);
+        }
+        DrawClippedEllipsisText(
+            dl,
+            ImVec2(text_x, row_min.y + style.FramePadding.y +
+                               GetTextLineHeight() + 1.0f),
+            max_text_w, GetColorU32(ImGuiCol_TextDisabled), meta);
+
+        if (selected && scratch_space_dirty_) {
+          dl->AddCircleFilled(
+              ImVec2(row_max.x - gui::ScaledPx(7.0f), row_min.y + row_h * 0.5f),
+              gui::ScaledPx(3.5f), GetColorU32(gui::GetWarningVec4()));
+        }
+
+        if (row_hovered && CalcTextSize(p.name.c_str()).x > max_text_w) {
+          SetTooltip("%s (%s)", p.name.c_str(), meta.c_str());
+        }
+      }
+
+      if (pending_select_id.has_value() &&
+          *pending_select_id != scratch_workspace_.state().selected_id) {
         FinishScratchEdit("Switch scratch layout");
-        scratch_workspace_.Select(p.id);
+        scratch_workspace_.Select(*pending_select_id);
+        scratch_select_active_ = false;
         MarkScratchSpaceDirty();
         report(RebuildScratchBitmapFromTileData());
       }
+      if (pending_duplicate) {
+        BeginScratchEdit();
+        const auto st = scratch_workspace_.AddPage(true);
+        FinishScratchEdit("Duplicate scratch layout");
+        report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+      }
+      if (pending_clear) {
+        report(ClearScratchSpace());
+      }
+      if (pending_delete_id.has_value()) {
+        FinishScratchEdit("Switch scratch layout");
+        scratch_workspace_.Select(*pending_delete_id);
+        BeginScratchEdit();
+        const auto st = scratch_workspace_.DeletePage();
+        FinishScratchEdit("Delete scratch layout");
+        scratch_select_active_ = false;
+        report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+      }
+
+      EndChild();
     }
-    EndCombo();
-  }
+    EndChild();
 
-  SameLine();
-
-  {
-    gui::DisabledScope disabled(current_page_idx >=
-                                static_cast<int>(pages.size()) - 1);
-    if (Button(ICON_MD_CHEVRON_RIGHT "##ScratchNext")) {
-      FinishScratchEdit("Switch scratch layout");
-      scratch_workspace_.Select(pages[current_page_idx + 1].id);
-      MarkScratchSpaceDirty();
-      report(RebuildScratchBitmapFromTileData());
+    // Vertical draggable splitter between page list and canvas workspace.
+    SameLine(0.0f, 0.0f);
+    float splitter_size = ui.prefs.page_list_width;
+    const float ui_scale = std::max(0.5f, gui::ScaledPx(1.0f));
+    const float logical_max_w =
+        std::clamp(max_list_w / ui_scale, kMinScratchPageListWidth,
+                   kMaxScratchPageListWidth);
+    gui::VerticalPanelSplitterOptions splitter_opts;
+    splitter_opts.width = splitter_w;
+    splitter_opts.reset_value = kDefaultScratchPageListWidth;
+    splitter_opts.show_width_tooltip = true;
+    const ImVec2 splitter_pos = GetCursorScreenPos();
+    const float splitter_h = std::max(1.0f, avail_y);
+    const gui::PanelSplitterResult split_res = gui::DrawVerticalPanelSplitter(
+        "##OverworldScratchPageSplitter", splitter_h, &splitter_size,
+        kMinScratchPageListWidth, logical_max_w, splitter_opts);
+    gui::AutoRegisterLastItem("splitter", "OverworldScratchPageSplitter");
+    if (split_res.hovered || split_res.active) {
+      ImVec4 hi = primary_col;
+      hi.w = split_res.active ? 0.95f : 0.78f;
+      const float mid_x = splitter_pos.x + splitter_w * 0.5f;
+      GetWindowDrawList()->AddLine(
+          ImVec2(mid_x, splitter_pos.y + 4.0f),
+          ImVec2(mid_x, splitter_pos.y + std::max(5.0f, splitter_h - 4.0f)),
+          GetColorU32(hi), split_res.active ? 3.0f : 2.0f);
     }
-  }
-  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-    SetTooltip("Next layout");
-  }
-
-  SameLine();
-
-  {
-    gui::DisabledScope disabled(pages.size() >= ScratchWorkspace::kMaxPages);
-    if (Button(ICON_MD_ADD "##ScratchNew")) {
-      BeginScratchEdit();
-      const auto status = scratch_workspace_.AddPage();
-      FinishScratchEdit("New scratch layout");
-      report(status.ok() ? RebuildScratchBitmapFromTileData() : status);
+    if (split_res.reset_requested) {
+      ui.prefs.page_list_width = kDefaultScratchPageListWidth;
+      PersistPrefsIfBound(ui, scratch_path_);
+    } else if (split_res.dragging) {
+      ui.prefs.page_list_width =
+          OverworldScratchPrefs::ClampPageListWidth(splitter_size);
+    } else if (split_res.deactivated) {
+      ui.prefs.page_list_width =
+          OverworldScratchPrefs::ClampPageListWidth(splitter_size);
+      PersistPrefsIfBound(ui, scratch_path_);
     }
-  }
-  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-    SetTooltip("New layout");
+    SameLine(0.0f, 0.0f);
   }
 
-  if (single_row_toolbar) {
+  // --- Right Workspace Pane (or full pane in compact stacked mode) ---
+  const bool in_split_pane = !compact_stacked;
+  if (in_split_pane) {
+    BeginChild("##OverworldScratchWorkspace", ImVec2(0.0f, 0.0f),
+               ImGuiChildFlags_None);
+  }
+
+  // Compact page switcher strip when host window is narrow (< 440 px).
+  if (compact_stacked) {
+    const float icon_btn_w =
+        std::max(GetFrameHeight(),
+                 CalcTextSize(ICON_MD_ADD).x + style.FramePadding.x * 2.0f);
+    const float controls_w = 4.0f * icon_btn_w + 4.0f * style.ItemSpacing.x;
+    {
+      gui::DisabledScope disabled(current_page_idx <= 0);
+      if (Button(ICON_MD_CHEVRON_LEFT "##CompactScratchPrev")) {
+        select_page_by_index(current_page_idx - 1);
+      }
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s", "Previous page (Up)");
+    }
     SameLine();
-  }
-
-  const auto* active_brush = selection_brush();
-  const bool can_capture = (active_brush && active_brush->valid());
-  {
-    gui::DisabledScope disabled(pages.size() >= ScratchWorkspace::kMaxPages ||
-                                !can_capture);
-    if (Button(ICON_MD_FILE_DOWNLOAD "##ScratchCapture")) {
-      report(SaveCurrentSelectionToScratch());
-    }
-  }
-  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-    SetTooltip("Capture selection from map to scratch");
-  }
-
-  wrap_same_line(icon_btn_w);
-
-  const bool can_save_preset = scratch_select_active_ || page.in_use;
-  {
-    gui::DisabledScope disabled(!can_save_preset);
-    if (Button(ICON_MD_BOOKMARK_ADD "##ScratchSavePreset")) {
-      RequestSavePresetFromScratch();
-    }
-  }
-  if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    SetTooltip(can_save_preset
-                   ? "Save scratch selection or layout as a shape preset"
-                   : "Draw or select a region in scratch first");
-  }
-
-  wrap_same_line(icon_btn_w);
-
-  auto& label_ui = LabelUiStateFor(this);
-  {
-    std::optional<gui::StyleColorGuard> active_guard;
-    if (label_ui.show_labels) {
-      active_guard.emplace(
-          ImGuiCol_Button,
-          static_cast<ImVec4>(
-              gui::ThemeManager::Get().GetCurrentTheme().accent));
-    }
-    if (Button(ICON_MD_LABEL "##ScratchToggleLabels")) {
-      label_ui.show_labels = !label_ui.show_labels;
-    }
-  }
-  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-    SetTooltip(label_ui.show_labels ? "Hide pattern & Tile16 labels on canvas"
-                                    : "Show pattern & Tile16 labels on canvas");
-  }
-
-  wrap_same_line(scale_ctrl_w);
-
-  DrawSheetScaleControl("##ScratchScale", &scratch_scale_mode_);
-
-  wrap_same_line(icon_btn_w);
-
-  if (Button(ICON_MD_MORE_VERT "##ScratchMore")) {
-    OpenPopup("ScratchMoreMenu");
-  }
-  if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-    SetTooltip("Layout options");
-  }
-
-  if (BeginPopup("ScratchMoreMenu")) {
-    if (BeginMenu("Rename layout")) {
-      if (scratch_name_id_ != page.id || !IsAnyItemActive()) {
-        scratch_name_buffer_.fill('\0');
-        std::memcpy(
-            scratch_name_buffer_.data(), page.name.data(),
-            std::min(scratch_name_buffer_.size() - 1, page.name.size()));
-        scratch_name_id_ = page.id;
+    SetNextItemWidth(
+        std::max(gui::ScaledPx(80.0f), GetContentRegionAvail().x - controls_w));
+    const std::string combo_preview =
+        absl::StrFormat("%s (%s)", page.name.c_str(),
+                        FormatScratchPageSlotSummary(page).c_str());
+    if (BeginCombo("##CompactScratchPageCombo", combo_preview.c_str())) {
+      for (size_t i = 0; i < pages.size(); ++i) {
+        const auto& p = pages[i];
+        gui::IdScope pid(static_cast<int>(p.id));
+        const std::string item_lbl =
+            absl::StrFormat("%s  (%s)", p.name.c_str(),
+                            FormatScratchPageSlotSummary(p).c_str());
+        if (Selectable(item_lbl.c_str(),
+                       p.id == scratch_workspace_.state().selected_id)) {
+          select_page_by_index(static_cast<int>(i));
+        }
       }
-      SetNextItemWidth(gui::ScaledPx(140.0f));
-      if (InputText("##ScratchRenameInput", scratch_name_buffer_.data(),
-                    scratch_name_buffer_.size(),
-                    ImGuiInputTextFlags_EnterReturnsTrue)) {
+      EndCombo();
+    }
+    SameLine();
+    {
+      gui::DisabledScope disabled(current_page_idx >=
+                                  static_cast<int>(pages.size()) - 1);
+      if (Button(ICON_MD_CHEVRON_RIGHT "##CompactScratchNext")) {
+        select_page_by_index(current_page_idx + 1);
+      }
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s", "Next page (Down)");
+    }
+    SameLine();
+    {
+      gui::DisabledScope disabled(pages.size() >= ScratchWorkspace::kMaxPages);
+      if (Button(ICON_MD_ADD "##CompactScratchNew")) {
         BeginScratchEdit();
-        report(scratch_workspace_.Rename(scratch_name_buffer_.data()));
-        FinishScratchEdit("Rename scratch layout");
-        CloseCurrentPopup();
+        const auto st = scratch_workspace_.AddPage();
+        FinishScratchEdit("New scratch layout");
+        scratch_select_active_ = false;
+        report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
       }
-      EndMenu();
     }
-
-    if (BeginMenu("Resize layout")) {
-      if (scratch_resize_id_ != page.id || !IsAnyItemActive()) {
-        scratch_resize_dimensions_[0] = page.width;
-        scratch_resize_dimensions_[1] = page.height;
-        scratch_resize_id_ = page.id;
-      }
-      SetNextItemWidth(gui::ScaledPx(120.0f));
-      const bool enter_pressed = InputInt2(
-          "Tiles (W x H)##ScratchResize", scratch_resize_dimensions_.data(),
-          ImGuiInputTextFlags_EnterReturnsTrue);
-      SameLine();
-      const bool apply_clicked = Button("Apply##ScratchResize");
-      if (enter_pressed || apply_clicked) {
-        BeginScratchEdit();
-        const auto resize = scratch_workspace_.Resize(
-            scratch_resize_dimensions_[0], scratch_resize_dimensions_[1]);
-        FinishScratchEdit("Resize scratch layout");
-        if (resize.ok())
-          report(RebuildScratchBitmapFromTileData());
-        else
-          report(resize);
-        CloseCurrentPopup();
-      }
-      EndMenu();
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s", "New page");
     }
-
-    if (MenuItem("Duplicate layout", nullptr, false,
-                 pages.size() < ScratchWorkspace::kMaxPages)) {
-      BeginScratchEdit();
-      const auto status = scratch_workspace_.AddPage(true);
-      FinishScratchEdit("Duplicate scratch layout");
-      report(status.ok() ? RebuildScratchBitmapFromTileData() : status);
+    SameLine();
+    if (Button(ICON_MD_EDIT "##CompactScratchRename")) {
+      begin_page_rename(page, true);
     }
-
-    if (MenuItem("Clear layout")) {
-      report(ClearScratchSpace());
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s", "Rename page (F2)");
     }
+  }
 
-    if (MenuItem("Delete layout", nullptr, false, pages.size() > 1)) {
-      BeginScratchEdit();
-      const auto status = scratch_workspace_.DeletePage();
-      FinishScratchEdit("Delete scratch layout");
-      report(status.ok() ? RebuildScratchBitmapFromTileData() : status);
+  // Rename popover (used by F2/button in compact mode).
+  if (ui.open_rename_popup) {
+    OpenPopup(kRenamePagePopupId);
+    ui.open_rename_popup = false;
+  }
+  if (BeginPopup(kRenamePagePopupId)) {
+    if (IsWindowAppearing()) {
+      SetKeyboardFocusHere();
     }
-
-    Separator();
-
-    if (MenuItem("Copy layout as brush", nullptr, false, page.in_use)) {
-      report(LoadScratchToSelection());
+    SetNextItemWidth(gui::ScaledPx(180.0f));
+    const bool enter = InputText("##PopupPageRename", ui.rename_buf.data(),
+                                 ui.rename_buf.size(),
+                                 ImGuiInputTextFlags_EnterReturnsTrue |
+                                     ImGuiInputTextFlags_AutoSelectAll);
+    SameLine();
+    if (enter || Button("Apply##PopupRenameApply")) {
+      commit_page_rename(ui.rename_buf.data());
+      CloseCurrentPopup();
     }
-
-    if (MenuItem("Save as shape preset...", nullptr, false,
-                 scratch_select_active_ || page.in_use)) {
-      RequestSavePresetFromScratch();
-    }
-
-    if (MenuItem("Shape Presets...")) {
-      OpenShapePresetsWindow();
-    }
-
-    if (MenuItem("Refresh preview")) {
-      report(RebuildScratchBitmapFromTileData());
-    }
-
     EndPopup();
   }
 
-  if (!scratch_bitmap_.is_active() || scratch_preview_map_ != current_map_ ||
-      scratch_preview_revision_ !=
-          ScratchPreviewRevision(page, tile16_blockset_, map_blockset_loaded_))
-    report(RebuildScratchBitmapFromTileData());
+  // --- 1. Top Context Bar ---
+  {
+    AlignTextToFramePadding();
+    TextUnformatted(page.name.c_str());
 
-  const float available_width = GetContentRegionAvail().x;
-  const gui::AdaptiveSheetLayout scratch_layout =
-      gui::ResolveAdaptiveSheetLayout(available_width, page.width * 16,
-                                      page.height * 16, scratch_scale_mode_,
-                                      0.5f, 4.0f, 24.0f);
-  scratch_canvas_.SetGlobalScale(scratch_layout.display_scale);
+    const std::string slot_badge = FormatScratchPageSlotSummary(page);
+    SameLineIfFits(CalcTextSize(slot_badge.c_str()).x);
+    TextColored(primary_col, "%s", slot_badge.c_str());
+
+    if (active_map != nullptr || page.source_map >= 0) {
+      const int badge_map =
+          active_map != nullptr ? current_map_ : page.source_map;
+      const std::string map_badge = absl::StrFormat("Map $%02X", badge_map);
+      SameLineIfFits(CalcTextSize(map_badge.c_str()).x);
+      TextDisabled("%s", map_badge.c_str());
+    }
+
+    const auto* active_brush = selection_brush();
+    std::string tool_badge;
+    if (scratch_select_active_) {
+      const int sw =
+          static_cast<int>(scratch_select_max_.x - scratch_select_min_.x) + 1;
+      const int sh =
+          static_cast<int>(scratch_select_max_.y - scratch_select_min_.y) + 1;
+      tool_badge = absl::StrFormat("Sel %dx%d", sw, sh);
+    } else if (active_brush && active_brush->valid()) {
+      tool_badge = absl::StrFormat("Brush %dx%d", active_brush->width,
+                                   active_brush->height);
+    } else {
+      tool_badge = absl::StrFormat("Tile $%03X", current_tile16_);
+    }
+    SameLineIfFits(CalcTextSize(tool_badge.c_str()).x);
+    TextDisabled("%s", tool_badge.c_str());
+
+    if (scratch_space_dirty_) {
+      SameLineIfFits(CalcTextSize("Unsaved").x);
+      TextColored(gui::GetWarningVec4(), "%s", "Unsaved");
+    }
+  }
+
+  // --- 2. Primary Action Strip ---
+  {
+    const auto* active_brush = selection_brush();
+    const bool has_map_selection =
+        (active_brush && active_brush->valid()) ||
+        (tile_painting_ != nullptr && ow_map_canvas_.select_rect_active());
+    const bool can_capture =
+        has_map_selection && pages.size() < ScratchWorkspace::kMaxPages;
+    const bool can_push_brush = scratch_select_active_ || page.in_use;
+
+    const char* capture_lbl = compact_stacked ? ICON_MD_FILE_DOWNLOAD
+                                  " Capture Map -> Scratch"
+                                              : ICON_MD_FILE_DOWNLOAD
+                                  " Capture Map Selection -> Scratch";
+    {
+      gui::DisabledScope disabled(!can_capture);
+      if (Button(capture_lbl)) {
+        report(SaveCurrentSelectionToScratch());
+        if (scratch_action_status_.ok()) {
+          const std::string msg =
+              absl::StrFormat("Captured map selection into \"%s\"",
+                              scratch_workspace_.current().name.c_str());
+          report(absl::OkStatus(), msg.c_str());
+        }
+      }
+      gui::AutoRegisterLastItem("button", "CaptureMapToScratch");
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      SetTooltip(
+          "%s",
+          can_capture
+              ? "Capture active Overworld map selection into a new scratch page"
+              : (pages.size() >= ScratchWorkspace::kMaxPages
+                     ? "Scratch workspace is full (32 pages)"
+                     : "Right-drag a selection on the Overworld map first"));
+    }
+
+    const char* use_brush_lbl = compact_stacked ? ICON_MD_BRUSH " Use as Brush"
+                                                : ICON_MD_BRUSH
+                                    " Use Scratch Selection as Brush";
+    SameLineIfFits(ButtonWidth(use_brush_lbl));
+    {
+      gui::DisabledScope disabled(!can_push_brush);
+      if (Button(use_brush_lbl)) {
+        push_scratch_selection_as_brush();
+      }
+      gui::AutoRegisterLastItem("button", "UseScratchAsBrush");
+    }
+    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      SetTooltip("%s",
+                 can_push_brush
+                     ? (scratch_select_active_
+                            ? "Push the selected scratch rectangle to the "
+                              "Overworld paint brush"
+                            : "Push the full scratch page to the Overworld "
+                              "paint brush")
+                     : "Draw or right-drag a region in scratch first");
+    }
+
+    const char* clear_lbl = ICON_MD_CLEAR " Clear";
+    SameLineIfFits(ButtonWidth(clear_lbl));
+    if (Button(clear_lbl)) {
+      report(ClearScratchSpace(), "Cleared scratch page");
+    }
+    gui::AutoRegisterLastItem("button", "ClearScratchPage");
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s", "Clear all tiles on this scratch page");
+    }
+
+    const char* save_lbl = ICON_MD_SAVE " Save Page";
+    SameLineIfFits(ButtonWidth(save_lbl));
+    if (Button(save_lbl)) {
+      save_current_page();
+    }
+    gui::AutoRegisterLastItem("button", "SaveScratchPage");
+    if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+      SetTooltip("%s", "Save scratch pages and layout state to disk");
+    }
+  }
+
+  // --- 3. Canvas Viewer Toolbar (Zoom + Grid + Labels) ---
+  {
+    const auto zoom_btn = [&](const char* label, const char* reg_id,
+                              OverworldScratchZoomMode mode, float scale_val) {
+      if (DrawCompactActiveButton(label, ui.prefs.zoom_mode == mode,
+                                  "Set scratch canvas zoom")) {
+        ui.prefs.zoom_mode = mode;
+        if (mode != OverworldScratchZoomMode::kFit) {
+          ui.prefs.custom_zoom = scale_val;
+        }
+        PersistPrefsIfBound(ui, scratch_path_);
+      }
+      gui::AutoRegisterLastItem("button", reg_id);
+    };
+    zoom_btn("Fit##ScratchZoom", "ZoomFit", OverworldScratchZoomMode::kFit,
+             2.0f);
+    SameLineIfFits(SmallButtonWidth("1x"), gui::ScaledPx(3.0f));
+    zoom_btn("1x##ScratchZoom", "Zoom1x", OverworldScratchZoomMode::k1x, 1.0f);
+    SameLineIfFits(SmallButtonWidth("2x"), gui::ScaledPx(3.0f));
+    zoom_btn("2x##ScratchZoom", "Zoom2x", OverworldScratchZoomMode::k2x, 2.0f);
+    SameLineIfFits(SmallButtonWidth("3x"), gui::ScaledPx(3.0f));
+    zoom_btn("3x##ScratchZoom", "Zoom3x", OverworldScratchZoomMode::k3x, 3.0f);
+    SameLineIfFits(SmallButtonWidth("4x"), gui::ScaledPx(3.0f));
+    zoom_btn("4x##ScratchZoom", "Zoom4x", OverworldScratchZoomMode::k4x, 4.0f);
+
+    SameLineIfFits(SmallButtonWidth("16x16"), gui::ScaledPx(8.0f));
+    if (DrawCompactActiveButton("16x16##ScratchGrid16",
+                                ui.prefs.show_tile16_grid,
+                                "Toggle Tile16 (16x16) grid overlay")) {
+      ui.prefs.show_tile16_grid = !ui.prefs.show_tile16_grid;
+      PersistPrefsIfBound(ui, scratch_path_);
+    }
+    gui::AutoRegisterLastItem("button", "Grid16x16");
+    SameLineIfFits(SmallButtonWidth("8x8"), gui::ScaledPx(3.0f));
+    if (DrawCompactActiveButton("8x8##ScratchGrid8", ui.prefs.show_tile8_grid,
+                                "Toggle Tile8 (8x8) sub-tile grid overlay")) {
+      ui.prefs.show_tile8_grid = !ui.prefs.show_tile8_grid;
+      PersistPrefsIfBound(ui, scratch_path_);
+    }
+    gui::AutoRegisterLastItem("button", "Grid8x8");
+    SameLineIfFits(SmallButtonWidth(ICON_MD_LABEL " Labels"),
+                   gui::ScaledPx(3.0f));
+    if (DrawCompactActiveButton(
+            ICON_MD_LABEL " Labels##ScratchLabels", ui.show_labels,
+            "Toggle pattern annotations and Tile16 label badges")) {
+      ui.show_labels = !ui.show_labels;
+    }
+
+    const std::string px_info =
+        absl::StrFormat("%dx%d px · %.1fx", page.width * 16, page.height * 16,
+                        scratch_canvas_.GetGlobalScale());
+    SameLineIfFits(CalcTextSize(px_info.c_str()).x, gui::ScaledPx(8.0f));
+    TextDisabled("%s", px_info.c_str());
+  }
+
+  // --- 4. Aspect-Locked Canvas Viewer & Editor ---
+  float footer_h = GetFrameHeightWithSpacing() * 1.4f;
+  if (!scratch_action_status_.ok() || !scratch_save_status_.ok() ||
+      !ui.status_notice.empty()) {
+    footer_h += GetTextLineHeightWithSpacing() * 1.5f;
+  }
+  if (ui.prefs.details_open) {
+    footer_h += gui::ScaledPx(190.0f);
+  }
+  const float scroll_child_h =
+      std::max(gui::ScaledPx(150.0f), GetContentRegionAvail().y - footer_h);
+
+  BeginChild("##ScratchSpaceScrollRegion", ImVec2(0.0f, scroll_child_h),
+             ImGuiChildFlags_Borders,
+             ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                 ImGuiWindowFlags_HorizontalScrollbar);
+
+  const ImVec2 inner_avail = GetContentRegionAvail();
+  const float effective_scale = ResolveScratchZoomScale(
+      ui.prefs.zoom_mode, ui.prefs.custom_zoom, inner_avail.x, inner_avail.y,
+      page.width, page.height);
+  scratch_canvas_.SetGlobalScale(effective_scale);
+
+  // Ctrl/Cmd + MouseWheel zoom inside the canvas region.
+  const ImGuiIO& io = GetIO();
+  if (IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+      (io.KeyCtrl || io.KeySuper) && std::fabs(io.MouseWheel) > 0.01f) {
+    const float next_scale =
+        StepScratchZoom(effective_scale, io.MouseWheel, &ui.prefs.zoom_mode);
+    ui.prefs.custom_zoom = next_scale;
+    scratch_canvas_.SetGlobalScale(next_scale);
+    GetIO().MouseWheel = 0.0f;
+    GetIO().MouseWheelH = 0.0f;
+    PersistPrefsIfBound(ui, scratch_path_);
+  }
 
   gui::CanvasFrameOptions options;
   options.canvas_size = ImVec2(page.width * 16 + 4, page.height * 16 + 4);
@@ -601,16 +1645,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   options.render_popups = false;
   options.use_child_window = false;
 
-  const float scroll_child_h = std::max(
-      gui::ScaledPx(150.0f),
-      GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 1.5f);
-  BeginChild("##ScratchSpaceScrollRegion", ImVec2(0.0f, scroll_child_h),
-             ImGuiChildFlags_Borders,
-             ImGuiWindowFlags_AlwaysVerticalScrollbar |
-                 ImGuiWindowFlags_HorizontalScrollbar);
   auto canvas = gui::BeginCanvas(scratch_canvas_, options);
-  scratch_canvas_.DrawBitmap(scratch_bitmap_, 2, 2, canvas.scale);
-
   const ImVec2 origin = scratch_canvas_.zero_point();
   const ImVec2 scroll = scratch_canvas_.scrolling();
   const float scale = canvas.scale;
@@ -619,29 +1654,81 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const ImVec2 grid_max(grid_min.x + page.width * cell_size,
                         grid_min.y + page.height * cell_size);
 
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  // Middle-drag or Space+Left-drag pan inside the scrollable canvas.
+  const bool space_held = IsKeyDown(ImGuiKey_Space);
+  const bool middle_pan = IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                          IsMouseDragging(ImGuiMouseButton_Middle, 0.0f);
+  const bool space_pan = (canvas.hovered || scratch_paint_gesture_owned_) &&
+                         space_held &&
+                         IsMouseDragging(ImGuiMouseButton_Left, 0.0f);
+  if (middle_pan || space_pan) {
+    SetScrollX(GetScrollX() - io.MouseDelta.x);
+    SetScrollY(GetScrollY() - io.MouseDelta.y);
+    SetMouseCursor(ImGuiMouseCursor_Hand);
+  }
 
-  // Draw grid lines
-  if (map_blockset_loaded_) {
-    const ImU32 grid_color = ImGui::GetColorU32(
-        static_cast<ImVec4>(theme.editor_grid.WithAlpha(45.0f / 255.0f)));
+  // Backdrop behind scratch_bitmap_: fill with active map's palette[0] when
+  // tiles are present so transparent index-0 pixels match the Overworld map
+  // instead of washing out over dark gray.
+  const auto& active_palette =
+      ResolveActiveScratchPalette(active_map, tile16_blockset_);
+  if (page.in_use && !active_palette.empty()) {
+    const ImVec4 bg = active_palette[0].rgb();
+    canvas.draw_list->AddRectFilled(
+        grid_min, grid_max,
+        IM_COL32(static_cast<int>(bg.x), static_cast<int>(bg.y),
+                 static_cast<int>(bg.z), 255));  // yaze-lint: allow-color
+  } else {
+    DrawThemeCheckerboard(canvas.draw_list, grid_min, grid_max,
+                          std::max(4.0f, 4.0f * std::min(scale, 2.0f)));
+  }
+
+  {
+    gui::ScopedNearestSampling nearest_sampling(canvas.draw_list);
+    scratch_canvas_.DrawBitmap(scratch_bitmap_, 2, 2, scale);
+  }
+
+  // Optional Tile8 (8x8) and Tile16 (16x16) grid overlays.
+  if (ui.prefs.show_tile8_grid) {
+    const ImU32 grid8_col = GetColorU32(
+        static_cast<ImVec4>(theme.editor_grid.WithAlpha(34.0f / 255.0f)));
+    const float sub_step = 8.0f * scale;
+    for (int col = 1; col < page.width * 2; ++col) {
+      if (ui.prefs.show_tile16_grid && (col % 2 == 0)) {
+        continue;
+      }
+      const float x = grid_min.x + col * sub_step;
+      canvas.draw_list->AddLineV(x, grid_min.y, grid_max.y, grid8_col);
+    }
+    for (int row = 1; row < page.height * 2; ++row) {
+      if (ui.prefs.show_tile16_grid && (row % 2 == 0)) {
+        continue;
+      }
+      const float y = grid_min.y + row * sub_step;
+      canvas.draw_list->AddLineH(grid_min.x, grid_max.x, y, grid8_col);
+    }
+  }
+  if (ui.prefs.show_tile16_grid) {
+    const ImU32 grid16_col = GetColorU32(
+        static_cast<ImVec4>(theme.editor_grid.WithAlpha(64.0f / 255.0f)));
     for (int col = 0; col <= page.width; ++col) {
       const float x = grid_min.x + col * cell_size;
-      canvas.draw_list->AddLineV(x, grid_min.y, grid_max.y, grid_color);
+      canvas.draw_list->AddLineV(x, grid_min.y, grid_max.y, grid16_col);
     }
     for (int row = 0; row <= page.height; ++row) {
       const float y = grid_min.y + row * cell_size;
-      canvas.draw_list->AddLineH(grid_min.x, grid_max.x, y, grid_color);
+      canvas.draw_list->AddLineH(grid_min.x, grid_max.x, y, grid16_col);
     }
-    canvas.draw_list->AddRect(grid_min, grid_max,
-                              ImGui::GetColorU32(static_cast<ImVec4>(
-                                  theme.border.WithAlpha(60.0f / 255.0f))));
   }
+  canvas.draw_list->AddRect(
+      grid_min, grid_max,
+      GetColorU32(static_cast<ImVec4>(theme.border.WithAlpha(85.0f / 255.0f))));
 
   // Draw Tile16 label badges and named pattern sub-region overlays on canvas.
-  if (map_blockset_loaded_ && label_ui.show_labels) {
+  if (map_blockset_loaded_ && ui.show_labels) {
     if (page.in_use && !scratch_workspace_.state().tile_labels.empty()) {
-      const ImU32 badge_col = IM_COL32(255, 214, 64, 225);
+      const ImU32 badge_col = GetColorU32(
+          static_cast<ImVec4>(theme.warning.WithAlpha(225.0f / 255.0f)));
       const float tri = std::max(3.5f, 4.0f * scale);
       for (int ty = 0; ty < page.height; ++ty) {
         for (int tx = 0; tx < page.width; ++tx) {
@@ -657,155 +1744,160 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       }
     }
     for (const auto& pat : page.patterns) {
-      const bool is_selected = (pat.id == label_ui.selected_pattern_id);
+      const bool is_selected = (pat.id == ui.selected_pattern_id);
       const float px0 = grid_min.x + pat.x * cell_size;
       const float py0 = grid_min.y + pat.y * cell_size;
       const float px1 = grid_min.x + (pat.x + pat.width) * cell_size;
       const float py1 = grid_min.y + (pat.y + pat.height) * cell_size;
       const ImU32 border = ColorForPatternRole(pat.role, is_selected);
       if (is_selected) {
-        canvas.draw_list->AddRectFilled(ImVec2(px0, py0), ImVec2(px1, py1),
-                                        IM_COL32(255, 255, 255, 36));
+        canvas.draw_list->AddRectFilled(
+            ImVec2(px0, py0), ImVec2(px1, py1),
+            GetColorU32(static_cast<ImVec4>(
+                theme.text_primary.WithAlpha(36.0f / 255.0f))));
       }
       canvas.draw_list->AddRect(ImVec2(px0, py0), ImVec2(px1, py1), border,
                                 0.0f, is_selected ? 2.5f : 1.75f);
-      const ImVec2 label_sz = ImGui::CalcTextSize(pat.name.c_str());
+      const ImVec2 label_sz = CalcTextSize(pat.name.c_str());
       const ImVec2 pill_min(px0 + 1.0f, py0 + 1.0f);
       const ImVec2 pill_max(px0 + label_sz.x + 7.0f, py0 + label_sz.y + 3.0f);
-      canvas.draw_list->AddRectFilled(pill_min, pill_max,
-                                      IM_COL32(18, 22, 30, 210), 2.0f);
+      canvas.draw_list->AddRectFilled(
+          pill_min, pill_max,
+          GetColorU32(
+              static_cast<ImVec4>(theme.background.WithAlpha(210.0f / 255.0f))),
+          2.0f);
       canvas.draw_list->AddText(ImVec2(px0 + 4.0f, py0 + 2.0f), border,
                                 pat.name.c_str());
     }
   }
 
-  // Render existing selection rectangle if active
+  // Render active selection rectangle.
   if (scratch_select_active_) {
     const float x0 = grid_min.x + scratch_select_min_.x * cell_size;
     const float y0 = grid_min.y + scratch_select_min_.y * cell_size;
     const float x1 = grid_min.x + (scratch_select_max_.x + 1.0f) * cell_size;
     const float y1 = grid_min.y + (scratch_select_max_.y + 1.0f) * cell_size;
-    canvas.draw_list->AddRectFilled(
-        ImVec2(x0, y0), ImVec2(x1, y1),
-        ImGui::GetColorU32(static_cast<ImVec4>(
-            theme.editor_selection.WithAlpha(50.0f / 255.0f))));
-    canvas.draw_list->AddRect(
-        ImVec2(x0, y0), ImVec2(x1, y1),
-        ImGui::GetColorU32(
-            static_cast<ImVec4>(theme.text_primary.WithAlpha(220.0f / 255.0f))),
-        0.0f, 2.0f);
+    ImVec4 sel_fill = primary_col;
+    sel_fill.w = 0.20f;
+    ImVec4 sel_border = primary_col;
+    sel_border.w = 0.92f;
+    canvas.draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                                    GetColorU32(sel_fill));
+    canvas.draw_list->AddRect(ImVec2(x0, y0), ImVec2(x1, y1),
+                              GetColorU32(sel_border), 0.0f, 2.0f);
   }
 
+  const auto* active_brush = selection_brush();
   if (scratch_selecting_ || (canvas.hovered && map_blockset_loaded_)) {
     const auto cursor = ScratchMousePosition(scratch_canvas_);
     const int x = static_cast<int>(std::floor(cursor.x / 16.0f));
     const int y = static_cast<int>(std::floor(cursor.y / 16.0f));
 
-    // Right mouse drag-selection (Tile16 Select Rect)
+    // Right mouse drag-selection or single right-click Tile16 pick.
     if (canvas.hovered && map_blockset_loaded_ &&
         IsMouseClicked(ImGuiMouseButton_Right) && x >= 0 && y >= 0 &&
         x < page.width && y < page.height) {
       scratch_selecting_ = true;
-      scratch_drag_start_ = ImVec2(x, y);
+      scratch_drag_start_ =
+          ImVec2(static_cast<float>(x), static_cast<float>(y));
       scratch_select_min_ = scratch_drag_start_;
       scratch_select_max_ = scratch_drag_start_;
     }
 
     if (scratch_selecting_ && IsMouseDragging(ImGuiMouseButton_Right)) {
-      int cur_x = std::clamp(x, 0, page.width - 1);
-      int cur_y = std::clamp(y, 0, page.height - 1);
-      int min_x = std::min(static_cast<int>(scratch_drag_start_.x), cur_x);
-      int min_y = std::min(static_cast<int>(scratch_drag_start_.y), cur_y);
-      int max_x = std::max(static_cast<int>(scratch_drag_start_.x), cur_x);
-      int max_y = std::max(static_cast<int>(scratch_drag_start_.y), cur_y);
-      scratch_select_min_ = ImVec2(min_x, min_y);
-      scratch_select_max_ = ImVec2(max_x, max_y);
+      const int cur_x = std::clamp(x, 0, page.width - 1);
+      const int cur_y = std::clamp(y, 0, page.height - 1);
+      const int min_x =
+          std::min(static_cast<int>(scratch_drag_start_.x), cur_x);
+      const int min_y =
+          std::min(static_cast<int>(scratch_drag_start_.y), cur_y);
+      const int max_x =
+          std::max(static_cast<int>(scratch_drag_start_.x), cur_x);
+      const int max_y =
+          std::max(static_cast<int>(scratch_drag_start_.y), cur_y);
+      scratch_select_min_ =
+          ImVec2(static_cast<float>(min_x), static_cast<float>(min_y));
+      scratch_select_max_ =
+          ImVec2(static_cast<float>(max_x), static_cast<float>(max_y));
 
-      // Draw active dragging rect
       const float x0 = grid_min.x + min_x * cell_size;
       const float y0 = grid_min.y + min_y * cell_size;
       const float x1 = grid_min.x + (max_x + 1.0f) * cell_size;
       const float y1 = grid_min.y + (max_y + 1.0f) * cell_size;
-      canvas.draw_list->AddRectFilled(
-          ImVec2(x0, y0), ImVec2(x1, y1),
-          ImGui::GetColorU32(
-              static_cast<ImVec4>(theme.info.WithAlpha(70.0f / 255.0f))));
+      ImVec4 drag_fill = primary_col;
+      drag_fill.w = 0.28f;
+      canvas.draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                                      GetColorU32(drag_fill));
       canvas.draw_list->AddRect(
           ImVec2(x0, y0), ImVec2(x1, y1),
-          ImGui::GetColorU32(static_cast<ImVec4>(theme.text_primary)), 0.0f,
-          2.0f);
+          GetColorU32(static_cast<ImVec4>(theme.text_primary)), 0.0f, 2.0f);
     }
 
     if (scratch_selecting_ && !IsMouseDown(ImGuiMouseButton_Right)) {
       scratch_selecting_ = false;
-      int start_x = static_cast<int>(scratch_drag_start_.x);
-      int start_y = static_cast<int>(scratch_drag_start_.y);
-      int end_x = std::clamp(x, 0, page.width - 1);
-      int end_y = std::clamp(y, 0, page.height - 1);
+      const int start_x = static_cast<int>(scratch_drag_start_.x);
+      const int start_y = static_cast<int>(scratch_drag_start_.y);
+      const int end_x = std::clamp(x, 0, page.width - 1);
+      const int end_y = std::clamp(y, 0, page.height - 1);
 
       if (start_x == end_x && start_y == end_y) {
-        // Single right click: sample Tile16
         RequestTile16Selection(page.tile_data[start_x][start_y]);
         scratch_select_active_ = false;
       } else {
-        int min_x = std::min(start_x, end_x);
-        int max_x = std::max(start_x, end_x);
-        int min_y = std::min(start_y, end_y);
-        int max_y = std::max(start_y, end_y);
-        TileBrush brush;
-        brush.width = max_x - min_x + 1;
-        brush.height = max_y - min_y + 1;
-        brush.tile_ids.reserve(brush.width * brush.height);
-        for (int row = min_y; row <= max_y; ++row) {
-          for (int col = min_x; col <= max_x; ++col) {
-            brush.tile_ids.push_back(page.tile_data[col][row]);
-          }
-        }
-        SetSelectionBrush(std::move(brush));
+        const int min_x = std::min(start_x, end_x);
+        const int max_x = std::max(start_x, end_x);
+        const int min_y = std::min(start_y, end_y);
+        const int max_y = std::max(start_y, end_y);
+        SetSelectionBrush(
+            BuildScratchBrushFromRect(page, min_x, min_y, max_x, max_y));
         scratch_select_active_ = true;
-        scratch_select_min_ = ImVec2(min_x, min_y);
-        scratch_select_max_ = ImVec2(max_x, max_y);
+        scratch_select_min_ =
+            ImVec2(static_cast<float>(min_x), static_cast<float>(min_y));
+        scratch_select_max_ =
+            ImVec2(static_cast<float>(max_x), static_cast<float>(max_y));
       }
     }
 
-    if (canvas.hovered && map_blockset_loaded_) {
-      // Brush stamp or single-tile paint
+    if (canvas.hovered && map_blockset_loaded_ && !space_held) {
       if (x >= 0 && y >= 0 && x < page.width && y < page.height) {
         if (active_brush && active_brush->valid()) {
-          // Draw brush ghost preview with atlas textures
           const float bx0 = grid_min.x + x * cell_size;
           const float by0 = grid_min.y + y * cell_size;
           const float bx1 = grid_min.x + (x + active_brush->width) * cell_size;
           const float by1 = grid_min.y + (y + active_brush->height) * cell_size;
 
-          if (tile16_blockset_.atlas.is_active()) {
+          if (tile16_blockset_.atlas.is_active() &&
+              tile16_blockset_.atlas.texture()) {
             const int cols = std::max(1, tile16_blockset_.atlas.width() / 16);
             const float atlas_w =
                 static_cast<float>(tile16_blockset_.atlas.width());
             const float atlas_h =
                 static_cast<float>(tile16_blockset_.atlas.height());
             if (atlas_w > 0.0f && atlas_h > 0.0f) {
-              const ImU32 preview_tint = ImGui::GetColorU32(static_cast<ImVec4>(
+              const ImU32 preview_tint = GetColorU32(static_cast<ImVec4>(
                   gui::Color{1.0f, 1.0f, 1.0f, 170.0f / 255.0f}));
+              gui::ScopedNearestSampling ghost_nearest(canvas.draw_list);
               for (int by = 0; by < active_brush->height; ++by) {
                 for (int bx = 0; bx < active_brush->width; ++bx) {
                   if (x + bx < 0 || x + bx >= page.width || y + by < 0 ||
-                      y + by >= page.height)
+                      y + by >= page.height) {
                     continue;
+                  }
                   const int brush_idx = by * active_brush->width + bx;
                   if (brush_idx >=
-                      static_cast<int>(active_brush->tile_ids.size()))
+                      static_cast<int>(active_brush->tile_ids.size())) {
                     continue;
+                  }
                   const int tile_id = active_brush->tile_ids[brush_idx];
                   const float tx0 = grid_min.x + (x + bx) * cell_size;
                   const float ty0 = grid_min.y + (y + by) * cell_size;
                   if (TileBrush::IsTransparent(tile_id)) {
+                    ImVec4 transp = primary_col;
+                    transp.w = 0.35f;
                     canvas.draw_list->AddRect(
                         ImVec2(tx0, ty0),
                         ImVec2(tx0 + cell_size, ty0 + cell_size),
-                        ImGui::GetColorU32(static_cast<ImVec4>(
-                            theme.selection_primary.WithAlpha(90.0f /
-                                                              255.0f))));
+                        GetColorU32(transp));
                     continue;
                   }
                   const int tile_col = tile_id % cols;
@@ -823,79 +1915,81 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               }
             }
           }
-          canvas.draw_list->AddRect(
-              ImVec2(bx0, by0), ImVec2(bx1, by1),
-              ImGui::GetColorU32(static_cast<ImVec4>(
-                  theme.selection_primary.WithAlpha(220.0f / 255.0f))),
-              0.0f, 2.0f);
+          ImVec4 outline_col = primary_col;
+          outline_col.w = 0.88f;
+          canvas.draw_list->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1),
+                                    GetColorU32(outline_col), 0.0f, 2.0f);
 
           if (IsMouseClicked(ImGuiMouseButton_Left)) {
             BeginScratchEdit();
             const auto status = scratch_workspace_.Stamp(*active_brush, x, y);
             FinishScratchEdit("Stamp scratch layout");
-            if (!status.ok())
+            if (!status.ok()) {
               report(status);
-            else
+            } else {
               report(RebuildScratchBitmapFromTileData());
+            }
           }
         } else {
-          // Hover cursor box on single tile
           const float hx0 = grid_min.x + x * cell_size;
           const float hy0 = grid_min.y + y * cell_size;
-          canvas.draw_list->AddRect(
-              ImVec2(hx0, hy0), ImVec2(hx0 + cell_size, hy0 + cell_size),
-              ImGui::GetColorU32(static_cast<ImVec4>(
-                  theme.editor_cursor.WithAlpha(180.0f / 255.0f))),
-              0.0f, 1.5f);
+          ImVec4 hover_col = primary_col;
+          hover_col.w = 0.82f;
+          canvas.draw_list->AddRect(ImVec2(hx0, hy0),
+                                    ImVec2(hx0 + cell_size, hy0 + cell_size),
+                                    GetColorU32(hover_col), 0.0f, 1.5f);
 
           if (IsMouseClicked(ImGuiMouseButton_Left)) {
             BeginScratchEdit();
             scratch_paint_gesture_owned_ = true;
           }
           if (scratch_paint_gesture_owned_ &&
-              IsMouseDown(ImGuiMouseButton_Left))
+              IsMouseDown(ImGuiMouseButton_Left)) {
             DrawScratchSpaceEdits();
+          }
         }
 
-        // Hover to View tooltip: show tile info, Tile16 label, patterns, usage, preview
+        // Hover info tooltip (gated via TileSelectorWidget contract / Alt peek).
         if (!scratch_selecting_ && !IsMouseDown(ImGuiMouseButton_Left) &&
-            !IsMouseDown(ImGuiMouseButton_Right) && page.in_use) {
+            !IsMouseDown(ImGuiMouseButton_Right) && page.in_use &&
+            gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                show_tile_hover_tooltips(), io.KeyAlt)) {
           const int tile_id = page.tile_data[x][y];
-          if (ImGui::BeginTooltip()) {
-            ImGui::Text(tr("Tile %d (0x%03X)"), tile_id, tile_id);
+          if (BeginTooltip()) {
+            Text(tr("Tile %d (0x%03X)"), tile_id, tile_id);
             if (const auto* lbl = scratch_workspace_.FindTileLabel(tile_id);
                 lbl != nullptr) {
-              ImGui::TextColored(
-                  static_cast<ImVec4>(theme.accent), "%s%s", lbl->name.c_str(),
-                  lbl->category.empty()
-                      ? ""
-                      : absl::StrFormat(" [%s]", lbl->category.c_str())
-                            .c_str());
+              TextColored(static_cast<ImVec4>(theme.accent), "%s%s",
+                          lbl->name.c_str(),
+                          lbl->category.empty()
+                              ? ""
+                              : absl::StrFormat(" [%s]", lbl->category.c_str())
+                                    .c_str());
               if (!lbl->notes.empty()) {
-                ImGui::PushTextWrapPos(gui::ScaledPx(280.0f));
-                ImGui::TextUnformatted(lbl->notes.c_str());
-                ImGui::PopTextWrapPos();
+                PushTextWrapPos(gui::ScaledPx(280.0f));
+                TextUnformatted(lbl->notes.c_str());
+                PopTextWrapPos();
               }
             }
             const auto pat_hits = scratch_workspace_.PatternsAtCell(x, y);
             for (const auto* pat : pat_hits) {
-              ImGui::TextColored(
-                  static_cast<ImVec4>(theme.warning), "Pattern: %s (%s)",
-                  pat->name.c_str(),
-                  pat->role.empty() ? "pattern" : pat->role.c_str());
+              TextColored(static_cast<ImVec4>(theme.warning),
+                          "Pattern: %s (%s)", pat->name.c_str(),
+                          pat->role.empty() ? "pattern" : pat->role.c_str());
               if (!pat->notes.empty()) {
-                ImGui::PushTextWrapPos(gui::ScaledPx(280.0f));
-                ImGui::TextDisabled("%s", pat->notes.c_str());
-                ImGui::PopTextWrapPos();
+                PushTextWrapPos(gui::ScaledPx(280.0f));
+                TextDisabled("%s", pat->notes.c_str());
+                PopTextWrapPos();
               }
             }
-            ImGui::TextDisabled("Scratch: (%d, %d)", x, y);
+            TextDisabled("Scratch: (%d, %d)", x, y);
             const int usage = GetTile16UsageCount(tile_id);
             if (usage > 0) {
-              ImGui::Text(tr("Placed %d times (%s)"), usage,
-                          GetTile16ScopeLabel().c_str());
+              Text(tr("Placed %d times (%s)"), usage,
+                   GetTile16ScopeLabel().c_str());
             }
-            if (tile16_blockset_.atlas.is_active()) {
+            if (tile16_blockset_.atlas.is_active() &&
+                tile16_blockset_.atlas.texture()) {
               const int cols = std::max(1, tile16_blockset_.atlas.width() / 16);
               const int tile_col = tile_id % cols;
               const int tile_row = tile_id / cols;
@@ -903,18 +1997,18 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                   static_cast<float>(tile16_blockset_.atlas.width());
               const float atlas_h =
                   static_cast<float>(tile16_blockset_.atlas.height());
-              if (atlas_w > 0 && atlas_h > 0) {
+              if (atlas_w > 0.0f && atlas_h > 0.0f) {
                 const float uv0_x = (tile_col * 16.0f) / atlas_w;
                 const float uv0_y = (tile_row * 16.0f) / atlas_h;
                 const float uv1_x = ((tile_col + 1) * 16.0f) / atlas_w;
                 const float uv1_y = ((tile_row + 1) * 16.0f) / atlas_h;
-                ImGui::Image(
-                    (ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
-                    gui::ScaledSize(64.0f, 64.0f), ImVec2(uv0_x, uv0_y),
-                    ImVec2(uv1_x, uv1_y));
+                gui::ScopedNearestSampling tooltip_nearest(GetWindowDrawList());
+                Image((ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
+                      gui::ScaledSize(64.0f, 64.0f), ImVec2(uv0_x, uv0_y),
+                      ImVec2(uv1_x, uv1_y));
               }
             }
-            ImGui::EndTooltip();
+            EndTooltip();
           }
         }
       }
@@ -922,73 +2016,244 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
   gui::EndCanvas(scratch_canvas_, canvas, options);
   EndChild();
+
   if (!IsMouseDown(ImGuiMouseButton_Left)) {
     FinishScratchEdit("Paint scratch layout");
-    if (scratch_save_status_.ok())
+    if (scratch_save_status_.ok()) {
       (void)FlushScratchPadIfDirty();
-  }
-  if (!scratch_action_status_.ok())
-    TextWrapped("Scratch action: %s",
-                std::string(scratch_action_status_.message()).c_str());
-  if (!scratch_save_status_.ok()) {
-    TextWrapped("Unsaved scratch layouts: %s",
-                std::string(scratch_save_status_.message()).c_str());
-    if (Button(tr("Retry scratch save")))
-      (void)FlushScratchPadIfDirty();
+    }
   }
 
-  // --- Collapsible Patterns, Tile16 Labels & Agent Pattern Book Drawer ---
-  if (label_ui.synced_page_id != page.id) {
-    label_ui.synced_page_id = page.id;
-    label_ui.selected_pattern_id = 0;
-    CopyTextBuf(ScratchWorkspace::JoinTagsCsv(page.tags),
-                label_ui.page_tags.data(), label_ui.page_tags.size());
-    CopyTextBuf(page.notes, label_ui.page_notes.data(),
-                label_ui.page_notes.size());
+  // --- Status / Error Banner ---
+  if (!scratch_action_status_.ok()) {
+    TextColored(gui::GetErrorVec4(), "Scratch action: %s",
+                std::string(scratch_action_status_.message()).c_str());
+  } else if (!ui.status_notice.empty()) {
+    const auto elapsed =
+        std::chrono::steady_clock::now() - ui.status_notice_time;
+    if (ui.status_notice_is_error || elapsed < std::chrono::seconds(4)) {
+      TextColored(ui.status_notice_is_error ? gui::GetErrorVec4()
+                                            : gui::GetSuccessVec4(),
+                  "%s", ui.status_notice.c_str());
+    } else {
+      ui.status_notice.clear();
+    }
   }
-  if (label_ui.synced_tile_id != current_tile16_) {
-    label_ui.synced_tile_id = current_tile16_;
+  if (!scratch_save_status_.ok()) {
+    TextColored(gui::GetWarningVec4(), "Unsaved scratch layouts: %s",
+                std::string(scratch_save_status_.message()).c_str());
+    SameLineIfFits(ButtonWidth(tr("Retry scratch save")));
+    if (Button(tr("Retry scratch save"))) {
+      (void)FlushScratchPadIfDirty();
+    }
+  }
+
+  // --- Sync Page / Tile16 label buffers ---
+  if (ui.synced_page_id != page.id) {
+    ui.synced_page_id = page.id;
+    ui.selected_pattern_id = 0;
+    CopyTextBuf(ScratchWorkspace::JoinTagsCsv(page.tags), ui.page_tags.data(),
+                ui.page_tags.size());
+    CopyTextBuf(page.notes, ui.page_notes.data(), ui.page_notes.size());
+  }
+  if (ui.synced_tile_id != current_tile16_) {
+    ui.synced_tile_id = current_tile16_;
     if (const auto* lbl = scratch_workspace_.FindTileLabel(current_tile16_);
         lbl != nullptr) {
-      CopyTextBuf(lbl->name, label_ui.tile_name.data(),
-                  label_ui.tile_name.size());
-      label_ui.tile_cat_idx =
-          FindComboIndex(kTileLabelCategories, 8, lbl->category);
-      CopyTextBuf(ScratchWorkspace::JoinTagsCsv(lbl->tags),
-                  label_ui.tile_tags.data(), label_ui.tile_tags.size());
-      CopyTextBuf(lbl->notes, label_ui.tile_notes.data(),
-                  label_ui.tile_notes.size());
+      CopyTextBuf(lbl->name, ui.tile_name.data(), ui.tile_name.size());
+      ui.tile_cat_idx = FindComboIndex(kTileLabelCategories, 8, lbl->category);
+      CopyTextBuf(ScratchWorkspace::JoinTagsCsv(lbl->tags), ui.tile_tags.data(),
+                  ui.tile_tags.size());
+      CopyTextBuf(lbl->notes, ui.tile_notes.data(), ui.tile_notes.size());
     } else {
-      label_ui.tile_name[0] = '\0';
-      label_ui.tile_cat_idx = 0;
-      label_ui.tile_tags[0] = '\0';
-      label_ui.tile_notes[0] = '\0';
+      ui.tile_name[0] = '\0';
+      ui.tile_cat_idx = 0;
+      ui.tile_tags[0] = '\0';
+      ui.tile_notes[0] = '\0';
     }
   }
   {
-    const std::string default_book =
-        DefaultPatternBookPath(dependencies_.project);
-    if (default_book != label_ui.bound_project_dir) {
-      label_ui.bound_project_dir = default_book;
+    std::string default_book;
+    if (dependencies_.project != nullptr &&
+        dependencies_.project->project_opened()) {
+      if (!dependencies_.project->code_folder.empty()) {
+        default_book =
+            (std::filesystem::path(dependencies_.project->code_folder) /
+             "Data" / "overworld" / "scratch_patterns.json")
+                .string();
+      } else if (!dependencies_.project->filepath.empty()) {
+        default_book = (std::filesystem::path(dependencies_.project->filepath)
+                            .parent_path() /
+                        "scratch_patterns.json")
+                           .string();
+      }
+    }
+    if (default_book != ui.bound_project_dir) {
+      ui.bound_project_dir = default_book;
       if (!default_book.empty()) {
-        CopyTextBuf(default_book, label_ui.export_path.data(),
-                    label_ui.export_path.size());
+        CopyTextBuf(default_book, ui.export_path.data(), ui.export_path.size());
       }
     }
   }
 
-  const std::string drawer_title = absl::StrFormat(
-      ICON_MD_BOOKMARKS
-      " Patterns (%zu) & Tile16 Labels (%zu)###ScratchPatternBookDrawer",
-      page.patterns.size(), scratch_workspace_.state().tile_labels.size());
-  if (label_ui.force_open_drawer) {
+  // --- 5. Collapsible Details & Slot Setup Disclosure Section ---
+  if (ui.force_open_drawer) {
     SetNextItemOpen(true, ImGuiCond_Always);
-    label_ui.force_open_drawer = false;
+    ui.force_open_drawer = false;
+  } else {
+    SetNextItemOpen(ui.prefs.details_open, ImGuiCond_Once);
   }
-  if (CollapsingHeader(drawer_title.c_str())) {
-    if (BeginTabBar("##ScratchMetaTabs")) {
-      // --- Tab 1: Sub-region Pattern Labels ---
-      if (BeginTabItem("Patterns")) {
+  const bool details_open =
+      CollapsingHeader("Details & Slot Setup###ScratchDetailsSetup");
+  gui::AutoRegisterLastItem("collapsing", "DetailsAndSlotSetup");
+  if (details_open != ui.prefs.details_open) {
+    ui.prefs.details_open = details_open;
+    PersistPrefsIfBound(ui, scratch_path_);
+  }
+  if (details_open) {
+    if (BeginTabBar("##ScratchDetailsTabs")) {
+      // Tab 1: Slot Configuration & Storage
+      if (BeginTabItem("Slot & Storage")) {
+        if (scratch_name_id_ != page.id || !IsAnyItemActive()) {
+          CopyTextBuf(page.name, scratch_name_buffer_.data(),
+                      scratch_name_buffer_.size());
+          scratch_name_id_ = page.id;
+        }
+        const float apply_w = ButtonWidth("Rename") + style.ItemSpacing.x;
+        SetNextItemWidth(std::max(gui::ScaledPx(110.0f),
+                                  GetContentRegionAvail().x - apply_w));
+        const bool enter_rename = InputText(
+            "##DetailsRename", scratch_name_buffer_.data(),
+            scratch_name_buffer_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+        SameLine();
+        if (enter_rename || Button("Rename##DetailsRenameBtn")) {
+          commit_page_rename(scratch_name_buffer_.data());
+        }
+
+        if (scratch_resize_id_ != page.id || !IsAnyItemActive()) {
+          scratch_resize_dimensions_[0] = page.width;
+          scratch_resize_dimensions_[1] = page.height;
+          scratch_resize_id_ = page.id;
+        }
+        const float resize_btn_w = ButtonWidth("Apply") + style.ItemSpacing.x;
+        SetNextItemWidth(std::max(
+            gui::ScaledPx(110.0f),
+            GetContentRegionAvail().x - resize_btn_w - gui::ScaledPx(76.0f)));
+        const bool enter_resize = InputInt2(
+            "Tiles (W x H)##ScratchResize", scratch_resize_dimensions_.data(),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        SameLine();
+        if (enter_resize || Button("Apply##ScratchResize")) {
+          BeginScratchEdit();
+          const auto resize = scratch_workspace_.Resize(
+              scratch_resize_dimensions_[0], scratch_resize_dimensions_[1]);
+          FinishScratchEdit("Resize scratch layout");
+          report(resize.ok() ? RebuildScratchBitmapFromTileData() : resize);
+        }
+
+        const bool can_add = pages.size() < ScratchWorkspace::kMaxPages;
+        {
+          gui::DisabledScope disabled(!can_add);
+          if (SmallButton(ICON_MD_CONTENT_COPY " Duplicate Page")) {
+            BeginScratchEdit();
+            const auto st = scratch_workspace_.AddPage(true);
+            FinishScratchEdit("Duplicate scratch layout");
+            report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+          }
+        }
+        SameLineIfFits(SmallButtonWidth(ICON_MD_DELETE " Delete Page"));
+        {
+          gui::DisabledScope disabled(pages.size() <= 1);
+          if (SmallButton(ICON_MD_DELETE " Delete Page")) {
+            BeginScratchEdit();
+            const auto st = scratch_workspace_.DeletePage();
+            FinishScratchEdit("Delete scratch layout");
+            scratch_select_active_ = false;
+            report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
+          }
+        }
+        SameLineIfFits(
+            SmallButtonWidth(ICON_MD_BOOKMARK_ADD " Save Preset..."));
+        {
+          gui::DisabledScope disabled(!scratch_select_active_ && !page.in_use);
+          if (SmallButton(ICON_MD_BOOKMARK_ADD " Save Preset...")) {
+            RequestSavePresetFromScratch();
+          }
+        }
+        SameLineIfFits(SmallButtonWidth("Shape Presets..."));
+        if (SmallButton("Shape Presets...")) {
+          OpenShapePresetsWindow();
+        }
+        SameLineIfFits(SmallButtonWidth(ICON_MD_REFRESH " Refresh Preview"));
+        if (SmallButton(ICON_MD_REFRESH " Refresh Preview")) {
+          report(RebuildScratchBitmapFromTileData());
+        }
+
+        Separator();
+        TextDisabled(
+            "Populated slots: %d / %d (%dx%d)%s",
+            CountPopulatedScratchSlots(page), page.width * page.height,
+            page.width, page.height,
+            page.source_map >= 0
+                ? absl::StrFormat("  |  Source map: $%02X", page.source_map)
+                      .c_str()
+                : "");
+        if (!scratch_path_.empty()) {
+          TextDisabled("Scratch file: %s", scratch_path_.string().c_str());
+        }
+
+        SetNextItemWidth(-1.0f);
+        InputTextWithHint("##PageTags", "Layout tags (csv)",
+                          ui.page_tags.data(), ui.page_tags.size());
+        SetNextItemWidth(-1.0f);
+        InputTextWithHint("##PageNotes",
+                          "Layout notes / design rules for agents & team",
+                          ui.page_notes.data(), ui.page_notes.size());
+        if (SmallButton(ICON_MD_CHECK " Apply Page Notes")) {
+          BeginScratchEdit();
+          const auto st = scratch_workspace_.SetPageMetadata(
+              ScratchWorkspace::ParseTagsCsv(ui.page_tags.data()),
+              ui.page_notes.data());
+          FinishScratchEdit("Update scratch layout metadata");
+          report(st);
+          if (st.ok()) {
+            (void)FlushScratchPadIfDirty();
+          }
+        }
+        EndTabItem();
+      }
+
+      // Tab 2: Raw Tile IDs Dump
+      if (BeginTabItem("Raw Tile IDs")) {
+        if (scratch_select_active_) {
+          Checkbox("Selection only##RawTileSelOnly",
+                   &ui.raw_dump_selection_only);
+          SameLineIfFits(SmallButtonWidth(ICON_MD_CONTENT_COPY " Copy Hex"));
+        } else {
+          ui.raw_dump_selection_only = false;
+        }
+        const std::string dump = FormatScratchRawTileIdsDump(
+            page, ui.raw_dump_selection_only && scratch_select_active_,
+            static_cast<int>(scratch_select_min_.x),
+            static_cast<int>(scratch_select_min_.y),
+            static_cast<int>(scratch_select_max_.x),
+            static_cast<int>(scratch_select_max_.y));
+        if (SmallButton(ICON_MD_CONTENT_COPY " Copy Hex")) {
+          SetClipboardText(dump.c_str());
+          report(absl::OkStatus(), "Copied raw Tile16 hex grid to clipboard");
+        }
+        BeginChild("##ScratchRawTileIds", ImVec2(0.0f, gui::ScaledPx(110.0f)),
+                   ImGuiChildFlags_Borders,
+                   ImGuiWindowFlags_HorizontalScrollbar);
+        TextUnformatted(dump.c_str());
+        EndChild();
+        EndTabItem();
+      }
+
+      // Tab 3: Sub-region Pattern Labels
+      if (BeginTabItem(absl::StrFormat("Patterns (%zu)###ScratchPatTab",
+                                       page.patterns.size())
+                           .c_str())) {
         const int rx = scratch_select_active_
                            ? static_cast<int>(scratch_select_min_.x)
                            : 0;
@@ -1019,37 +2284,33 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      GetContentRegionAvail().x - role_w - style.ItemSpacing.x));
         SetNextItemWidth(pat_name_w);
         InputTextWithHint("##PatName", "Pattern name (e.g. sand_grass_nw)",
-                          label_ui.pattern_name.data(),
-                          label_ui.pattern_name.size());
+                          ui.pattern_name.data(), ui.pattern_name.size());
         SameLine();
         SetNextItemWidth(std::max(role_w, GetContentRegionAvail().x));
-        Combo("##PatRole", &label_ui.pattern_role_idx, kPatternRoles, 6);
+        Combo("##PatRole", &ui.pattern_role_idx, kPatternRoles, 6);
 
         SetNextItemWidth(-1.0f);
         InputTextWithHint("##PatTags", "Tags (csv, e.g. lyra_sea, shoreline)",
-                          label_ui.pattern_tags.data(),
-                          label_ui.pattern_tags.size());
+                          ui.pattern_tags.data(), ui.pattern_tags.size());
         SetNextItemWidth(-1.0f);
-        InputTextWithHint(
-            "##PatNotes", "Placement / corner spacing rules for agents & team",
-            label_ui.pattern_notes.data(), label_ui.pattern_notes.size());
+        InputTextWithHint("##PatNotes",
+                          "Placement / corner spacing rules for agents & team",
+                          ui.pattern_notes.data(), ui.pattern_notes.size());
 
         const bool editing_existing =
-            (label_ui.selected_pattern_id != 0 &&
-             scratch_workspace_.FindPattern(label_ui.selected_pattern_id) !=
-                 nullptr);
+            (ui.selected_pattern_id != 0 &&
+             scratch_workspace_.FindPattern(ui.selected_pattern_id) != nullptr);
         if (Button(editing_existing ? ICON_MD_SAVE " Update Pattern"
                                     : ICON_MD_ADD_BOX " Label Pattern")) {
           ScratchPatternAnnotation pat;
-          pat.id = label_ui.selected_pattern_id;
-          pat.name = label_ui.pattern_name.data();
-          pat.role = kPatternRoles[std::clamp(label_ui.pattern_role_idx, 0, 5)];
-          pat.tags =
-              ScratchWorkspace::ParseTagsCsv(label_ui.pattern_tags.data());
-          pat.notes = label_ui.pattern_notes.data();
+          pat.id = ui.selected_pattern_id;
+          pat.name = ui.pattern_name.data();
+          pat.role = kPatternRoles[std::clamp(ui.pattern_role_idx, 0, 5)];
+          pat.tags = ScratchWorkspace::ParseTagsCsv(ui.pattern_tags.data());
+          pat.notes = ui.pattern_notes.data();
           if (editing_existing && !scratch_select_active_) {
             const auto* prev =
-                scratch_workspace_.FindPattern(label_ui.selected_pattern_id);
+                scratch_workspace_.FindPattern(ui.selected_pattern_id);
             pat.x = prev->x;
             pat.y = prev->y;
             pat.width = prev->width;
@@ -1068,7 +2329,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             auto added = scratch_workspace_.AddPattern(std::move(pat));
             st = added.status();
             if (added.ok()) {
-              label_ui.selected_pattern_id = *added;
+              ui.selected_pattern_id = *added;
             }
           }
           FinishScratchEdit(editing_existing ? "Update scratch pattern label"
@@ -1081,38 +2342,36 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         if (editing_existing) {
           SameLine();
           if (Button("New...")) {
-            label_ui.selected_pattern_id = 0;
-            label_ui.pattern_name[0] = '\0';
-            label_ui.pattern_tags[0] = '\0';
-            label_ui.pattern_notes[0] = '\0';
+            ui.selected_pattern_id = 0;
+            ui.pattern_name[0] = '\0';
+            ui.pattern_tags[0] = '\0';
+            ui.pattern_notes[0] = '\0';
           }
         }
 
         if (!page.patterns.empty()) {
           Separator();
-          if (BeginChild("##ScratchPatList",
-                         ImVec2(0.0f, gui::ScaledPx(110.0f)),
+          if (BeginChild("##ScratchPatList", ImVec2(0.0f, gui::ScaledPx(96.0f)),
                          ImGuiChildFlags_Borders)) {
             uint64_t pending_delete = 0;
             for (const auto& pat : page.patterns) {
               gui::IdScope pid(static_cast<int>(pat.id));
-              const bool sel = (pat.id == label_ui.selected_pattern_id);
+              const bool sel = (pat.id == ui.selected_pattern_id);
               const std::string lbl = absl::StrFormat(
                   "%s [%s] (%dx%d @ %d,%d)", pat.name.c_str(),
                   pat.role.empty() ? "pattern" : pat.role.c_str(), pat.width,
                   pat.height, pat.x, pat.y);
               if (Selectable(lbl.c_str(), sel,
                              ImGuiSelectableFlags_AllowOverlap)) {
-                label_ui.selected_pattern_id = pat.id;
-                CopyTextBuf(pat.name, label_ui.pattern_name.data(),
-                            label_ui.pattern_name.size());
-                label_ui.pattern_role_idx =
+                ui.selected_pattern_id = pat.id;
+                CopyTextBuf(pat.name, ui.pattern_name.data(),
+                            ui.pattern_name.size());
+                ui.pattern_role_idx =
                     FindComboIndex(kPatternRoles, 6, pat.role);
                 CopyTextBuf(ScratchWorkspace::JoinTagsCsv(pat.tags),
-                            label_ui.pattern_tags.data(),
-                            label_ui.pattern_tags.size());
-                CopyTextBuf(pat.notes, label_ui.pattern_notes.data(),
-                            label_ui.pattern_notes.size());
+                            ui.pattern_tags.data(), ui.pattern_tags.size());
+                CopyTextBuf(pat.notes, ui.pattern_notes.data(),
+                            ui.pattern_notes.size());
               }
               const float pat_actions_w =
                   CalcTextSize("Brush").x + style.FramePadding.x * 2.0f +
@@ -1130,7 +2389,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               }
               SameLine();
               if (gui::CenteredIconButton(ICON_MD_DELETE "##DeletePattern",
-                                          ImGui::GetFrameHeight())) {
+                                          GetFrameHeight())) {
                 pending_delete = pat.id;
               }
             }
@@ -1138,8 +2397,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               BeginScratchEdit();
               const auto st = scratch_workspace_.RemovePattern(pending_delete);
               FinishScratchEdit("Remove scratch pattern label");
-              if (label_ui.selected_pattern_id == pending_delete) {
-                label_ui.selected_pattern_id = 0;
+              if (ui.selected_pattern_id == pending_delete) {
+                ui.selected_pattern_id = 0;
               }
               report(st);
               if (st.ok()) {
@@ -1152,10 +2411,14 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         EndTabItem();
       }
 
-      // --- Tab 2: Labeled Tile16 Dictionary ---
-      if (BeginTabItem("Tile16 Labels")) {
+      // Tab 4: Labeled Tile16 Dictionary
+      if (BeginTabItem(
+              absl::StrFormat("Tile16 Labels (%zu)###ScratchLblTab",
+                              scratch_workspace_.state().tile_labels.size())
+                  .c_str())) {
         Text("Active Tile16: $%03X (%d)", current_tile16_, current_tile16_);
-        SameLine();
+        SameLineIfFits(
+            CalcTextSize("(right-click any scratch cell to pick)").x);
         TextDisabled("(right-click any scratch cell to pick)");
 
         const float cat_w = gui::ScaledPx(105.0f);
@@ -1165,27 +2428,27 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                      GetContentRegionAvail().x - cat_w - style.ItemSpacing.x));
         SetNextItemWidth(tile_lbl_w);
         InputTextWithHint("##TileLblName", "Label (e.g. sand_grass_edge_n)",
-                          label_ui.tile_name.data(), label_ui.tile_name.size());
+                          ui.tile_name.data(), ui.tile_name.size());
         SameLine();
         SetNextItemWidth(std::max(cat_w, GetContentRegionAvail().x));
-        Combo("##TileLblCat", &label_ui.tile_cat_idx, kTileLabelCategories, 8);
+        Combo("##TileLblCat", &ui.tile_cat_idx, kTileLabelCategories, 8);
 
         SetNextItemWidth(-1.0f);
-        InputTextWithHint("##TileLblTags", "Tags (csv)",
-                          label_ui.tile_tags.data(), label_ui.tile_tags.size());
+        InputTextWithHint("##TileLblTags", "Tags (csv)", ui.tile_tags.data(),
+                          ui.tile_tags.size());
         SetNextItemWidth(-1.0f);
-        InputTextWithHint(
-            "##TileLblNotes", "Adjacency / collision / usage notes",
-            label_ui.tile_notes.data(), label_ui.tile_notes.size());
+        InputTextWithHint("##TileLblNotes",
+                          "Adjacency / collision / usage notes",
+                          ui.tile_notes.data(), ui.tile_notes.size());
 
         if (Button(ICON_MD_LABEL " Save Tile16 Label")) {
           ScratchTileLabel lbl;
           lbl.tile_id = current_tile16_;
-          lbl.name = label_ui.tile_name.data();
+          lbl.name = ui.tile_name.data();
           lbl.category =
-              kTileLabelCategories[std::clamp(label_ui.tile_cat_idx, 0, 7)];
-          lbl.tags = ScratchWorkspace::ParseTagsCsv(label_ui.tile_tags.data());
-          lbl.notes = label_ui.tile_notes.data();
+              kTileLabelCategories[std::clamp(ui.tile_cat_idx, 0, 7)];
+          lbl.tags = ScratchWorkspace::ParseTagsCsv(ui.tile_tags.data());
+          lbl.notes = ui.tile_notes.data();
           lbl.source_map = current_map_;
           BeginScratchEdit();
           const auto st = scratch_workspace_.SetTileLabel(std::move(lbl));
@@ -1201,9 +2464,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             BeginScratchEdit();
             scratch_workspace_.RemoveTileLabel(current_tile16_);
             FinishScratchEdit("Remove Tile16 label");
-            label_ui.tile_name[0] = '\0';
-            label_ui.tile_tags[0] = '\0';
-            label_ui.tile_notes[0] = '\0';
+            ui.tile_name[0] = '\0';
+            ui.tile_tags[0] = '\0';
+            ui.tile_notes[0] = '\0';
             (void)FlushScratchPadIfDirty();
           }
         }
@@ -1211,13 +2474,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         if (!scratch_workspace_.state().tile_labels.empty()) {
           Separator();
           SetNextItemWidth(-1.0f);
-          InputTextWithHint(
-              "##TileLblFilter", ICON_MD_SEARCH " Filter labeled Tile16s...",
-              label_ui.tile_filter.data(), label_ui.tile_filter.size());
-          const std::string filt = absl::AsciiStrToLower(
-              std::string_view(label_ui.tile_filter.data()));
+          InputTextWithHint("##TileLblFilter",
+                            ICON_MD_SEARCH " Filter labeled Tile16s...",
+                            ui.tile_filter.data(), ui.tile_filter.size());
+          const std::string filt =
+              absl::AsciiStrToLower(std::string_view(ui.tile_filter.data()));
           if (BeginChild("##ScratchTileLblList",
-                         ImVec2(0.0f, gui::ScaledPx(100.0f)),
+                         ImVec2(0.0f, gui::ScaledPx(96.0f)),
                          ImGuiChildFlags_Borders)) {
             for (const auto& [tid, lbl] :
                  scratch_workspace_.state().tile_labels) {
@@ -1238,76 +2501,58 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         EndTabItem();
       }
 
-      // --- Tab 3: Page Notes & Project Pattern Book Export ---
+      // Tab 5: Agent-Readable Pattern Book Export / Import
       if (BeginTabItem("Pattern Book")) {
-        TextDisabled("Layout metadata (%s):", page.name.c_str());
-        SetNextItemWidth(-1.0f);
-        InputTextWithHint("##PageTags", "Layout tags (csv)",
-                          label_ui.page_tags.data(), label_ui.page_tags.size());
-        SetNextItemWidth(-1.0f);
-        InputTextWithHint(
-            "##PageNotes", "Layout notes / design rules for agents & team",
-            label_ui.page_notes.data(), label_ui.page_notes.size());
-        if (Button(ICON_MD_CHECK " Apply Page Notes")) {
-          BeginScratchEdit();
-          const auto st = scratch_workspace_.SetPageMetadata(
-              ScratchWorkspace::ParseTagsCsv(label_ui.page_tags.data()),
-              label_ui.page_notes.data());
-          FinishScratchEdit("Update scratch layout metadata");
-          report(st);
-          if (st.ok()) {
-            (void)FlushScratchPadIfDirty();
-          }
-        }
-
-        Separator();
         TextUnformatted("Agent-Readable Project Pattern Book JSON:");
         SetNextItemWidth(-1.0f);
-        InputTextWithHint(
-            "##PatternBookPath", "Path to scratch_patterns.json...",
-            label_ui.export_path.data(), label_ui.export_path.size());
+        InputTextWithHint("##PatternBookPath",
+                          "Path to scratch_patterns.json...",
+                          ui.export_path.data(), ui.export_path.size());
         if (Button(ICON_MD_FILE_UPLOAD " Export Pattern Book")) {
           const auto st = scratch_workspace_.ExportPatternBook(
-              std::filesystem::path(label_ui.export_path.data()));
+              std::filesystem::path(ui.export_path.data()));
           if (st.ok()) {
-            label_ui.export_status =
+            ui.export_status =
                 absl::StrFormat("Exported %zu Tile16 labels & layouts to %s",
                                 scratch_workspace_.state().tile_labels.size(),
-                                label_ui.export_path.data());
-            label_ui.export_status_is_error = false;
+                                ui.export_path.data());
+            ui.export_status_is_error = false;
           } else {
-            label_ui.export_status = std::string(st.message());
-            label_ui.export_status_is_error = true;
+            ui.export_status = std::string(st.message());
+            ui.export_status_is_error = true;
           }
         }
-        SameLine();
+        SameLineIfFits(ButtonWidth(ICON_MD_FILE_DOWNLOAD " Import / Merge"));
         if (Button(ICON_MD_FILE_DOWNLOAD " Import / Merge")) {
           BeginScratchEdit();
           const auto st = scratch_workspace_.ImportPatternBook(
-              std::filesystem::path(label_ui.export_path.data()));
+              std::filesystem::path(ui.export_path.data()));
           FinishScratchEdit("Import pattern book into scratch workspace");
           if (st.ok()) {
-            label_ui.export_status = "Merged pattern book into scratch space.";
-            label_ui.export_status_is_error = false;
-            label_ui.synced_page_id = 0;
-            label_ui.synced_tile_id = -1;
+            ui.export_status = "Merged pattern book into scratch space.";
+            ui.export_status_is_error = false;
+            ui.synced_page_id = 0;
+            ui.synced_tile_id = -1;
             report(RebuildScratchBitmapFromTileData());
             (void)FlushScratchPadIfDirty();
           } else {
-            label_ui.export_status = std::string(st.message());
-            label_ui.export_status_is_error = true;
+            ui.export_status = std::string(st.message());
+            ui.export_status_is_error = true;
           }
         }
-        if (!label_ui.export_status.empty()) {
-          TextColored(label_ui.export_status_is_error
-                          ? static_cast<ImVec4>(theme.error)
-                          : static_cast<ImVec4>(theme.success),
-                      "%s", label_ui.export_status.c_str());
+        if (!ui.export_status.empty()) {
+          TextColored(ui.export_status_is_error ? gui::GetErrorVec4()
+                                                : gui::GetSuccessVec4(),
+                      "%s", ui.export_status.c_str());
         }
         EndTabItem();
       }
       EndTabBar();
     }
+  }
+
+  if (in_split_pane) {
+    EndChild();
   }
   return absl::OkStatus();
 }
@@ -1318,10 +2563,12 @@ void OverworldEditor::DrawScratchSpaceEdits() {
   const int y = static_cast<int>(std::floor(cursor.y / 16.0f));
   auto& page = scratch_workspace_.current();
   if (x < 0 || y < 0 || x >= page.width || y >= page.height ||
-      current_tile16_ < 0 || current_tile16_ > 0xFFFF)
+      current_tile16_ < 0 || current_tile16_ > 0xFFFF) {
     return;
-  if (page.in_use && page.tile_data[x][y] == current_tile16_)
+  }
+  if (page.in_use && page.tile_data[x][y] == current_tile16_) {
     return;
+  }
   if (scratch_workspace_.Stamp({1, 1, {current_tile16_}}, x, y).ok()) {
     MarkScratchSpaceDirty();
     UpdateScratchBitmapTile(x, y, current_tile16_);
@@ -1330,8 +2577,9 @@ void OverworldEditor::DrawScratchSpaceEdits() {
 
 void OverworldEditor::DrawScratchSpacePattern() {
   if (!dependencies_.shared_clipboard ||
-      !dependencies_.shared_clipboard->has_overworld_tile16)
+      !dependencies_.shared_clipboard->has_overworld_tile16) {
     return;
+  }
   const auto& clipboard = *dependencies_.shared_clipboard;
   const auto cursor = ScratchMousePosition(scratch_canvas_);
   BeginScratchEdit();
@@ -1341,52 +2589,78 @@ void OverworldEditor::DrawScratchSpacePattern() {
       static_cast<int>(std::floor(cursor.x / 16.0f)),
       static_cast<int>(std::floor(cursor.y / 16.0f)));
   FinishScratchEdit("Stamp scratch layout");
-  if (status.ok())
+  if (status.ok()) {
     (void)RebuildScratchBitmapFromTileData();
-  else
+  } else {
     status_ = status;
+  }
 }
 
 void OverworldEditor::UpdateScratchBitmapTile(int tile_x, int tile_y,
                                               int tile_id) {
-  const auto tile = gfx::GetTilemapData(tile16_blockset_, tile_id);
-  if (tile.size() != 16 * 16)
+  const zelda3::OverworldMap* active_map = nullptr;
+  if (overworld_.is_loaded() && !IsProjectTerrainMap(current_map_) &&
+      current_map_ >= 0 && current_map_ < overworld_.materialized_map_count()) {
+    active_map = overworld_.overworld_map(current_map_);
+  }
+  const auto tile =
+      ExtractActiveMapTile16Pixels(active_map, tile16_blockset_, tile_id);
+  if (tile.size() != 16 * 16) {
     return;
-  for (int y = 0; y < 16; ++y)
-    for (int x = 0; x < 16; ++x)
+  }
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
       scratch_bitmap_.WriteToPixel(
           (tile_y * 16 + y) * scratch_bitmap_.width() + tile_x * 16 + x,
           tile[y * 16 + x]);
+    }
+  }
   scratch_bitmap_.set_modified(true);
-  gfx::Arena::Get().QueueTextureCommand(gfx::Arena::TextureCommandType::UPDATE,
-                                        &scratch_bitmap_);
+  if (all_gfx_loaded_) {
+    gfx::Arena::Get().QueueTextureCommand(
+        scratch_bitmap_.texture() ? gfx::Arena::TextureCommandType::UPDATE
+                                  : gfx::Arena::TextureCommandType::CREATE,
+        &scratch_bitmap_);
+  }
+  scratch_preview_revision_ = ScratchPreviewRevision(
+      scratch_workspace_.current(), tile16_blockset_, active_map, current_map_,
+      map_blockset_loaded_, all_gfx_loaded_);
 }
 
 absl::Status OverworldEditor::SaveCurrentSelectionToScratch() {
-  const auto* brush =
-      tile_painting_ ? tile_painting_->selection_brush() : nullptr;
-  if (!brush)
+  TileBrush captured;
+  if (const auto* brush =
+          tile_painting_ ? tile_painting_->selection_brush() : nullptr;
+      brush != nullptr && brush->valid()) {
+    captured = *brush;
+  } else if (tile_painting_) {
+    ASSIGN_OR_RETURN(captured, tile_painting_->CreateBrushFromSelection());
+  } else {
     return absl::FailedPreconditionError("Select an overworld rectangle first");
+  }
   BeginScratchEdit();
-  const auto status = scratch_workspace_.Capture(*brush, current_map_);
+  const auto status = scratch_workspace_.Capture(captured, current_map_);
   FinishScratchEdit("Capture map selection in scratch layout");
   RETURN_IF_ERROR(status);
+  scratch_select_active_ = false;
   RETURN_IF_ERROR(RebuildScratchBitmapFromTileData());
   return FlushScratchPadIfDirty();
 }
 
 absl::Status OverworldEditor::LoadScratchToSelection() {
   const auto& page = scratch_workspace_.current();
-  if (!page.in_use)
+  if (!page.in_use) {
     return absl::FailedPreconditionError("Scratch layout is empty");
+  }
   const auto brush = page.AsBrush();
   if (overworld_.is_loaded() &&
       std::any_of(brush.tile_ids.begin(), brush.tile_ids.end(), [this](int id) {
         return !TileBrush::IsTransparent(id) &&
                id >= static_cast<int>(overworld_.tiles16().size());
-      }))
+      })) {
     return absl::FailedPreconditionError(
         "Scratch layout references Tile16 IDs absent from this ROM");
+  }
   SetSelectionBrush(brush);
   return absl::OkStatus();
 }

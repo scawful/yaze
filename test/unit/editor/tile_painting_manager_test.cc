@@ -1,11 +1,16 @@
 #include "app/editor/overworld/painting/tile_painting_manager.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/painting/tile_brush_preview.h"
+#include "app/editor/overworld/shape_presets.h"
+#include "app/editor/overworld/ui/tiles/shape_presets_view.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -15,6 +20,7 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/draw_sampling.h"
 #include "core/lyra_terrain_document.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
@@ -1163,8 +1169,396 @@ TEST_P(TilePaintingManagerZoomGestureTest,
                                                            {0, 0, 18, 15, 0}}));
 }
 
+volatile int g_fake_sampler_callback = 0;
+
+void FakeSetSamplerNearest(const ImDrawList*, const ImDrawCmd*) {
+  g_fake_sampler_callback = 1;
+}
+
+void FakeSetSamplerLinear(const ImDrawList*, const ImDrawCmd*) {
+  g_fake_sampler_callback = 2;
+}
+
+TEST_P(TilePaintingManagerZoomGestureTest,
+       SingleSelectHoverHighlightAndPaintAgreeAcrossZoomAndScroll) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(520, 460);
+  const float scale = GetParam();
+  auto& world = overworld_->mutable_map_tiles()->light_world;
+  world[12][10] = 3;  // Source Tile16 at world (192, 160).
+  initial_tiles_ = *overworld_->mutable_map_tiles();
+
+  SetView(scale, ImVec2(144.0f, 112.0f));
+  const ImVec2 pick_pos = AtWorld(12 * 16 + 3, 10 * 16 + 12);
+  Frame(pick_pos);
+  ASSERT_TRUE(canvas_.IsMouseHovering());
+  EXPECT_EQ(manager_->HoveredTile().x, 12);
+  EXPECT_EQ(manager_->HoveredTile().y, 10);
+  ASSERT_EQ(canvas_.points().size(), 2);
+  EXPECT_FLOAT_EQ(canvas_.points()[0].x, 12 * 16 * scale);
+  EXPECT_FLOAT_EQ(canvas_.points()[0].y, 10 * 16 * scale);
+  EXPECT_FLOAT_EQ(canvas_.points()[1].x, 13 * 16 * scale);
+  EXPECT_FLOAT_EQ(canvas_.points()[1].y, 11 * 16 * scale);
+
+  // Right-click eyedrops tile 3; releasing a single-tile right-click leaves a
+  // 1x1 brush or clears cleanly after hover move, then left-click paints at
+  // the exact hovered destination cell.
+  Frame(pick_pos, false, true);
+  EXPECT_EQ(current_tile_, 3);
+  Frame(pick_pos, false, false);
+  manager_->ClearSelectionBrush();
+
+  const ImVec2 paint_pos = AtWorld(15 * 16 + 13, 13 * 16 + 2);
+  Frame(paint_pos);
+  EXPECT_EQ(manager_->HoveredTile().x, 15);
+  EXPECT_EQ(manager_->HoveredTile().y, 13);
+  ASSERT_EQ(canvas_.points().size(), 2);
+  EXPECT_FLOAT_EQ(canvas_.points()[0].x, 15 * 16 * scale);
+  EXPECT_FLOAT_EQ(canvas_.points()[0].y, 13 * 16 * scale);
+  EXPECT_FLOAT_EQ(canvas_.points()[1].x, 16 * 16 * scale);
+  EXPECT_FLOAT_EQ(canvas_.points()[1].y, 14 * 16 * scale);
+
+  Frame(paint_pos, true, false);
+  Frame(paint_pos, false, false);
+
+  EXPECT_EQ(world[15][13], 3);
+  EXPECT_EQ((*maps_)[0].vector()[13 * 16 * 512 + 15 * 16], 0x33);
+  EXPECT_EQ(undo_points_, (std::vector<std::array<int, 5>>{{0, 0, 15, 13, 0}}));
+}
+
+TEST_P(TilePaintingManagerZoomGestureTest,
+       MultiSelectDragRectCapturePreviewAndStampRoundTripAcrossZoomAndScroll) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(520, 460);
+  const float scale = GetParam();
+  auto& world = overworld_->mutable_map_tiles()->light_world;
+  // Populate 3x2 distinct Tile16 IDs at tiles [10..12] x [8..9].
+  world[10][8] = 1;
+  world[11][8] = 2;
+  world[12][8] = 3;
+  world[10][9] = 4;
+  world[11][9] = 2;
+  world[12][9] = 1;
+  initial_tiles_ = *overworld_->mutable_map_tiles();
+
+  SetView(scale, ImVec2(144.0f, 112.0f));
+  const ImVec2 origin(canvas_.zero_point().x + canvas_.scrolling().x,
+                      canvas_.zero_point().y + canvas_.scrolling().y);
+  const ImVec2 drag_start = AtWorld(12 * 16 + 11, 9 * 16 + 11);
+  const ImVec2 drag_end = AtWorld(10 * 16 + 2, 8 * 16 + 3);
+
+  Frame(drag_start);
+  Frame(drag_start, false, true);
+  // Reverse drag up-left: verify live DrawSelectRect outline covers
+  // [10..12] x [8..9] inclusive in screen space while dragging.
+  Frame(drag_end, false, true);
+  const auto* draw_data = ImGui::GetDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  const ImVec2 expected_drag_min(origin.x + 10 * 16 * scale,
+                                 origin.y + 8 * 16 * scale);
+  const ImVec2 expected_drag_max(origin.x + 13 * 16 * scale,
+                                 origin.y + 10 * 16 * scale);
+  bool found_drag_rect = false;
+  for (const auto* draw_list : draw_data->CmdLists) {
+    ImVec2 bmin(std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::max());
+    ImVec2 bmax(std::numeric_limits<float>::lowest(),
+                std::numeric_limits<float>::lowest());
+    for (int i = 0; i < draw_list->VtxBuffer.Size; ++i) {
+      const ImVec2& p = draw_list->VtxBuffer[i].pos;
+      if (std::abs(p.x - expected_drag_min.x) < 1.5f &&
+          std::abs(p.y - expected_drag_min.y) < 1.5f) {
+        for (int j = i; j < draw_list->VtxBuffer.Size; ++j) {
+          bmin.x = std::min(bmin.x, draw_list->VtxBuffer[j].pos.x);
+          bmin.y = std::min(bmin.y, draw_list->VtxBuffer[j].pos.y);
+          bmax.x = std::max(bmax.x, draw_list->VtxBuffer[j].pos.x);
+          bmax.y = std::max(bmax.y, draw_list->VtxBuffer[j].pos.y);
+        }
+        if (std::abs(bmin.x - expected_drag_min.x) <= 1.5f &&
+            std::abs(bmin.y - expected_drag_min.y) <= 1.5f &&
+            std::abs(bmax.x - expected_drag_max.x) >= 0.0f) {
+          found_drag_rect = true;
+          break;
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(found_drag_rect);
+
+  Frame(drag_end, false, false);
+  ASSERT_TRUE(canvas_.select_rect_active());
+  ASSERT_EQ(canvas_.selected_tiles().size(), 6u);
+  ExpectPreview(10 * 16, 8 * 16, 12 * 16, 9 * 16);
+  ExpectBrush(3, 2, {1, 2, 3, 4, 2, 1});
+  ExpectUnchanged();
+
+  // Hover and stamp at a scrolled destination (14, 11) -> [14..16] x [11..12].
+  const ImVec2 dest_hover = AtWorld(14 * 16 + 13, 11 * 16 + 1);
+  Frame(dest_hover);
+  ExpectPreview(14 * 16, 11 * 16, 16 * 16, 12 * 16);
+
+  Frame(dest_hover, true, false);
+  Frame(dest_hover, false, false);
+  EXPECT_EQ(world[14][11], 1);
+  EXPECT_EQ(world[15][11], 2);
+  EXPECT_EQ(world[16][11], 3);
+  EXPECT_EQ(world[14][12], 4);
+  EXPECT_EQ(world[15][12], 2);
+  EXPECT_EQ(world[16][12], 1);
+  EXPECT_EQ((*maps_)[0].vector()[11 * 16 * 512 + 14 * 16], 0x11);
+  EXPECT_EQ((*maps_)[0].vector()[12 * 16 * 512 + 16 * 16], 0x11);
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       BrushPreviewWrapsImagesInNearestSamplingAtFractionalZoom) {
+  SelectFourTileBrush();
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(520, 460);
+  SetView(1.5f, ImVec2(96.0f, 80.0f));
+
+  ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+  const ImDrawCallback saved_nearest =
+      platform_io.DrawCallback_SetSamplerNearest;
+  const ImDrawCallback saved_linear = platform_io.DrawCallback_SetSamplerLinear;
+  platform_io.DrawCallback_SetSamplerNearest = &FakeSetSamplerNearest;
+  platform_io.DrawCallback_SetSamplerLinear = &FakeSetSamplerLinear;
+
+  int texture_tag = 0;
+  struct ScopedGuard {
+    gfx::Bitmap& bitmap;
+    ImGuiPlatformIO& pio;
+    ImDrawCallback nearest;
+    ImDrawCallback linear;
+    ~ScopedGuard() {
+      bitmap.set_texture(nullptr);
+      pio.DrawCallback_SetSamplerNearest = nearest;
+      pio.DrawCallback_SetSamplerLinear = linear;
+    }
+  } guard{blockset_.atlas, platform_io, saved_nearest, saved_linear};
+
+  blockset_.atlas.set_texture(&texture_tag);
+  const ImTextureID preview_texture = (ImTextureID)(intptr_t)&texture_tag;
+  Frame(AtWorld(200, 180));
+
+  std::string seq;
+  const auto* draw_data = ImGui::GetDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  for (const auto* draw_list : draw_data->CmdLists) {
+    for (const auto& cmd : draw_list->CmdBuffer) {
+      if (cmd.UserCallback == &FakeSetSamplerNearest) {
+        seq += 'N';
+      } else if (cmd.UserCallback == &FakeSetSamplerLinear) {
+        seq += 'L';
+      } else if (cmd.UserCallback == nullptr && cmd.ElemCount > 0 &&
+                 cmd.TexRef._TexData == nullptr &&
+                 cmd.GetTexID() == preview_texture) {
+        seq += 'I';
+      }
+    }
+  }
+  EXPECT_EQ(seq, "NIL");
+}
+
+TEST_P(TilePaintingManagerZoomGestureTest,
+       SingleClickMultiTilePatternBrushStampsExactTilesWithNearestPreview) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(640, 640);
+  const float scale = GetParam();
+  SetView(scale, ImVec2(64.0f, 64.0f));
+
+  const auto pattern_brush =
+      TilePaintingManager::CreateBrushFromTiles(2, 3, {1, 2, 3, 4, 2, 1});
+  ASSERT_TRUE(pattern_brush.ok()) << pattern_brush.status();
+  manager_->SetSelectionBrush(*pattern_brush);
+
+  ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+  const ImDrawCallback saved_nearest =
+      platform_io.DrawCallback_SetSamplerNearest;
+  const ImDrawCallback saved_linear = platform_io.DrawCallback_SetSamplerLinear;
+  platform_io.DrawCallback_SetSamplerNearest = &FakeSetSamplerNearest;
+  platform_io.DrawCallback_SetSamplerLinear = &FakeSetSamplerLinear;
+
+  int texture_tag = 0;
+  struct ScopedGuard {
+    gfx::Bitmap& bitmap;
+    ImGuiPlatformIO& pio;
+    ImDrawCallback nearest;
+    ImDrawCallback linear;
+    ~ScopedGuard() {
+      bitmap.set_texture(nullptr);
+      pio.DrawCallback_SetSamplerNearest = nearest;
+      pio.DrawCallback_SetSamplerLinear = linear;
+    }
+  } guard{blockset_.atlas, platform_io, saved_nearest, saved_linear};
+  blockset_.atlas.set_texture(&texture_tag);
+  const ImTextureID preview_texture = (ImTextureID)(intptr_t)&texture_tag;
+
+  const ImVec2 hover_pos = AtWorld(6 * 16 + 5, 5 * 16 + 9);
+  Frame(hover_pos);
+  ASSERT_TRUE(canvas_.IsMouseHovering());
+  ExpectPreview(6 * 16, 5 * 16, 7 * 16, 7 * 16);
+  ExpectUnchanged();
+
+  std::string seq;
+  const auto* draw_data = ImGui::GetDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  for (const auto* draw_list : draw_data->CmdLists) {
+    for (const auto& cmd : draw_list->CmdBuffer) {
+      if (cmd.UserCallback == &FakeSetSamplerNearest) {
+        seq += 'N';
+      } else if (cmd.UserCallback == &FakeSetSamplerLinear) {
+        seq += 'L';
+      } else if (cmd.UserCallback == nullptr && cmd.ElemCount > 0 &&
+                 cmd.TexRef._TexData == nullptr &&
+                 cmd.GetTexID() == preview_texture) {
+        seq += 'I';
+      }
+    }
+  }
+  EXPECT_EQ(seq, "NIL");
+
+  Frame(hover_pos, true, false);
+  Frame(hover_pos, false, false);
+
+  const auto& world = overworld_->mutable_map_tiles()->light_world;
+  EXPECT_EQ(world[6][5], 1);
+  EXPECT_EQ(world[7][5], 2);
+  EXPECT_EQ(world[6][6], 3);
+  EXPECT_EQ(world[7][6], 4);
+  EXPECT_EQ(world[6][7], 2);
+  EXPECT_EQ(world[7][7], 1);
+  EXPECT_EQ(undo_points_.size(), 6u);
+  EXPECT_EQ(finalize_count_, 1);
+}
+
+TEST_P(TilePaintingManagerZoomGestureTest,
+       HorizontalDragRepeatTilesBrushCleanlyAsSingleUndoBatch) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(640, 640);
+  const float scale = GetParam();
+  SetView(scale, ImVec2(64.0f, 64.0f));
+
+  const auto brush =
+      TilePaintingManager::CreateBrushFromTiles(2, 2, {1, 2, 3, 4});
+  ASSERT_TRUE(brush.ok()) << brush.status();
+  manager_->SetSelectionBrush(*brush);
+
+  // Start at (6, 6) and drag horizontally across +6 tiles with a 1-tile
+  // vertical wobble (dx=6 > dy=1). Should lock Horizontal and stamp at
+  // x = 6, 8, 10, 12 at fixed y = 6, without intermediate smears or y drift.
+  Frame(AtWorld(6 * 16 + 8, 6 * 16 + 8));
+  Frame(AtWorld(6 * 16 + 8, 6 * 16 + 8), true, false);
+  EXPECT_TRUE(manager_->is_drag_repeat_active());
+  EXPECT_EQ(finalize_count_, 0);
+
+  // Move within first footprint (x=7, y=6): should not smear at x=7.
+  Frame(AtWorld(7 * 16 + 4, 6 * 16 + 8), true, false);
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kNone);
+
+  // Drag right to x=12 with vertical wobble y=7 (jumps past x=8 and x=10).
+  Frame(AtWorld(12 * 16 + 4, 7 * 16 + 4), true, false);
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kHorizontal);
+  EXPECT_EQ(finalize_count_, 0);
+
+  // Release -> commits all 4 repeats as one undo batch.
+  Frame(AtWorld(12 * 16 + 4, 7 * 16 + 4), false, false);
+  EXPECT_FALSE(manager_->is_drag_repeat_active());
+  EXPECT_EQ(finalize_count_, 1);
+
+  const auto& world = overworld_->mutable_map_tiles()->light_world;
+  for (int rep = 0; rep < 4; ++rep) {
+    const int bx = 6 + rep * 2;
+    EXPECT_EQ(world[bx][6], 1) << "rep=" << rep;
+    EXPECT_EQ(world[bx + 1][6], 2) << "rep=" << rep;
+    EXPECT_EQ(world[bx][7], 3) << "rep=" << rep;
+    EXPECT_EQ(world[bx + 1][7], 4) << "rep=" << rep;
+    EXPECT_EQ(world[bx][8], 0) << "wobble leaked to y=8 at rep=" << rep;
+  }
+  EXPECT_EQ(world[14][6], 0);
+  EXPECT_EQ(undo_points_.size(), 16u);
+
+  // Also verify negative horizontal drag (dragging LEFT from (12, 10) to (8, 10)).
+  undo_points_.clear();
+  finalize_count_ = 0;
+  Frame(AtWorld(12 * 16 + 8, 10 * 16 + 8));
+  Frame(AtWorld(12 * 16 + 8, 10 * 16 + 8), true, false);
+  Frame(AtWorld(8 * 16 + 8, 10 * 16 + 8), true, false);
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kHorizontal);
+  Frame(AtWorld(8 * 16 + 8, 10 * 16 + 8), false, false);
+  EXPECT_EQ(finalize_count_, 1);
+  for (int rep = 0; rep < 3; ++rep) {
+    const int bx = 8 + rep * 2;
+    EXPECT_EQ(world[bx][10], 1) << "left rep=" << rep;
+    EXPECT_EQ(world[bx + 1][10], 2) << "left rep=" << rep;
+    EXPECT_EQ(world[bx][11], 3) << "left rep=" << rep;
+    EXPECT_EQ(world[bx + 1][11], 4) << "left rep=" << rep;
+  }
+  EXPECT_EQ(undo_points_.size(), 12u);
+}
+
+TEST_P(TilePaintingManagerZoomGestureTest,
+       VerticalDragRepeatTilesBrushCleanlyAsSingleUndoBatch) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(640, 640);
+  const float scale = GetParam();
+  SetView(scale, ImVec2(64.0f, 64.0f));
+
+  const auto brush =
+      TilePaintingManager::CreateBrushFromTiles(2, 2, {1, 2, 3, 4});
+  ASSERT_TRUE(brush.ok()) << brush.status();
+  manager_->SetSelectionBrush(*brush);
+
+  // Start at (6, 6) and drag vertically down across +4 tiles with 1-tile X
+  // wobble (dy=4 > dx=1). Should lock Vertical and stamp y = 6, 8, 10 at x=6.
+  Frame(AtWorld(6 * 16 + 8, 6 * 16 + 8));
+  Frame(AtWorld(6 * 16 + 8, 6 * 16 + 8), true, false);
+  Frame(AtWorld(7 * 16 + 4, 10 * 16 + 4), true, false);
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kVertical);
+  EXPECT_EQ(finalize_count_, 0);
+
+  Frame(AtWorld(7 * 16 + 4, 10 * 16 + 4), false, false);
+  EXPECT_FALSE(manager_->is_drag_repeat_active());
+  EXPECT_EQ(finalize_count_, 1);
+
+  const auto& world = overworld_->mutable_map_tiles()->light_world;
+  for (int rep = 0; rep < 3; ++rep) {
+    const int by = 6 + rep * 2;
+    EXPECT_EQ(world[6][by], 1) << "rep=" << rep;
+    EXPECT_EQ(world[7][by], 2) << "rep=" << rep;
+    EXPECT_EQ(world[6][by + 1], 3) << "rep=" << rep;
+    EXPECT_EQ(world[7][by + 1], 4) << "rep=" << rep;
+    EXPECT_EQ(world[8][by], 0) << "wobble leaked to x=8 at rep=" << rep;
+  }
+  EXPECT_EQ(world[6][12], 0);
+  EXPECT_EQ(undo_points_.size(), 12u);
+
+  // Also verify negative vertical drag (dragging UP from (10, 10) to (10, 6)).
+  undo_points_.clear();
+  finalize_count_ = 0;
+  Frame(AtWorld(10 * 16 + 8, 10 * 16 + 8));
+  Frame(AtWorld(10 * 16 + 8, 10 * 16 + 8), true, false);
+  Frame(AtWorld(10 * 16 + 8, 6 * 16 + 8), true, false);
+  EXPECT_EQ(manager_->drag_repeat_axis(),
+            TilePaintingManager::DragRepeatAxis::kVertical);
+  Frame(AtWorld(10 * 16 + 8, 6 * 16 + 8), false, false);
+  EXPECT_EQ(finalize_count_, 1);
+  for (int rep = 0; rep < 3; ++rep) {
+    const int by = 6 + rep * 2;
+    EXPECT_EQ(world[10][by], 1) << "up rep=" << rep;
+    EXPECT_EQ(world[11][by], 2) << "up rep=" << rep;
+    EXPECT_EQ(world[10][by + 1], 3) << "up rep=" << rep;
+    EXPECT_EQ(world[11][by + 1], 4) << "up rep=" << rep;
+  }
+  EXPECT_EQ(undo_points_.size(), 12u);
+}
+
 INSTANTIATE_TEST_SUITE_P(ZoomLevels, TilePaintingManagerZoomGestureTest,
-                         ::testing::Values(0.5f, 1.0f, 2.0f));
+                         ::testing::Values(0.5f, 0.75f, 1.0f, 1.5f, 2.0f,
+                                           3.0f));
 
 TEST_F(TilePaintingManagerGestureTest,
        StampAcrossFourScreensWritesEachDestinationBitmapAndUndoMap) {
@@ -1942,6 +2336,142 @@ TEST_F(TilePaintingManagerGestureTest,
   ASSERT_TRUE(applied_sw.ok()) << applied_sw.status();
   EXPECT_EQ(*applied_sw, 1);
   EXPECT_EQ(overworld_->mutable_map_tiles()->special_world[1][1], 3);
+}
+
+TEST(PatternBrushBrowserTest, CuratedCrenelAndKalyxoPatternsAreValidAndTagged) {
+  const auto& builtins = BuiltinCrenelAndKalyxoPatterns();
+  ASSERT_FALSE(builtins.empty());
+  for (const auto& preset : builtins) {
+    EXPECT_TRUE(preset.valid()) << preset.id;
+    EXPECT_TRUE(preset.AsBrush().valid()) << preset.id;
+  }
+
+  const ShapePreset* cliff_a =
+      FindBuiltinPatternPreset("builtin-crenel-cliff-5tier-a");
+  ASSERT_NE(cliff_a, nullptr);
+  EXPECT_EQ(cliff_a->width, 1);
+  EXPECT_EQ(cliff_a->height, 5);
+  EXPECT_EQ(cliff_a->tiles,
+            (std::vector<int>{0x46E, 0x3C6, 0x3C2, 0x54B, 0x766}));
+  EXPECT_EQ(InferPatternBrushCategory(*cliff_a), PatternBrushCategory::kCliff);
+
+  const ShapePreset* drop_l =
+      FindBuiltinPatternPreset("builtin-crenel-drop-left");
+  ASSERT_NE(drop_l, nullptr);
+  EXPECT_EQ(drop_l->tiles,
+            (std::vector<int>{0xC16, 0x935, 0xB26, 0xB26, 0x90C}));
+  EXPECT_EQ(InferPatternBrushCategory(*drop_l), PatternBrushCategory::kCorner);
+
+  const ShapePreset* drop_r =
+      FindBuiltinPatternPreset("builtin-crenel-drop-right");
+  ASSERT_NE(drop_r, nullptr);
+  EXPECT_EQ(drop_r->tiles,
+            (std::vector<int>{0xC72, 0x9D7, 0xD05, 0xD05, 0x6FC}));
+  EXPECT_EQ(InferPatternBrushCategory(*drop_r), PatternBrushCategory::kCorner);
+
+  const ShapePreset* stairs =
+      FindBuiltinPatternPreset("builtin-crenel-stairs-2x5");
+  ASSERT_NE(stairs, nullptr);
+  EXPECT_EQ(stairs->width, 2);
+  EXPECT_EQ(stairs->height, 5);
+  EXPECT_EQ(stairs->tiles,
+            (std::vector<int>{0x70F, 0x802, 0x9D5, 0x933, 0xAA1, 0x70A, 0xBBE,
+                              0x70A, 0x9C8, 0xA8B}));
+  EXPECT_EQ(InferPatternBrushCategory(*stairs), PatternBrushCategory::kStair);
+
+  const ShapePreset* bridge =
+      FindBuiltinPatternPreset("builtin-wood-bridge-1x3");
+  ASSERT_NE(bridge, nullptr);
+  EXPECT_EQ(bridge->width, 1);
+  EXPECT_EQ(bridge->height, 3);
+  EXPECT_EQ(bridge->tiles, (std::vector<int>{0xA4B, 0xA4A, 0xA43}));
+  EXPECT_EQ(InferPatternBrushCategory(*bridge), PatternBrushCategory::kBridge);
+
+  // Validate CreateBrushFromTiles error guards.
+  EXPECT_FALSE(TilePaintingManager::CreateBrushFromTiles(0, 1, {}).ok());
+  EXPECT_FALSE(TilePaintingManager::CreateBrushFromTiles(2, 2, {1, 2}).ok());
+  EXPECT_FALSE(TilePaintingManager::CreateBrushFromTiles(1, 1, {-1}).ok());
+  EXPECT_FALSE(TilePaintingManager::CreateBrushFromTiles(1, 1, {0x10000}).ok());
+  EXPECT_TRUE(TilePaintingManager::CreateBrushFromTiles(1, 2, {1, -1}).ok());
+}
+
+TEST_F(TilePaintingManagerGestureTest,
+       SaveSelectionAsBrushCapturesSelectionAndRoundTripsJson) {
+  canvas_.SetCanvasSize(ImVec2(1024, 1024));
+  host_size_ = ImVec2(640, 640);
+  auto& world = overworld_->mutable_map_tiles()->light_world;
+  const std::vector<int> expected_tiles = {
+      0x70F, 0x802, 0x9D5, 0x933, 0xAA1, 0x70A, 0xBBE, 0x70A, 0x9C8, 0xA8B,
+  };
+  for (int y = 0; y < 5; ++y) {
+    for (int x = 0; x < 2; ++x) {
+      world[4 + x][4 + y] = static_cast<uint16_t>(expected_tiles[y * 2 + x]);
+    }
+  }
+  initial_tiles_ = *overworld_->mutable_map_tiles();
+
+  SetView(1.5f, ImVec2(32.0f, 32.0f));
+  const ImVec2 drag_start = AtWorld(4 * 16 + 4, 4 * 16 + 4);
+  const ImVec2 drag_end = AtWorld(5 * 16 + 10, 8 * 16 + 12);
+  Frame(drag_start);
+  Frame(drag_start, false, true);
+  Frame(drag_end, false, true);
+  Frame(drag_end, false, false);
+  ASSERT_TRUE(canvas_.select_rect_active());
+  EXPECT_EQ(canvas_.selected_tiles().size(), 10u);
+
+  const auto captured = manager_->CreateBrushFromSelection();
+  ASSERT_TRUE(captured.ok()) << captured.status();
+  EXPECT_EQ(captured->width, 2);
+  EXPECT_EQ(captured->height, 5);
+  EXPECT_EQ(captured->tile_ids, expected_tiles);
+  EXPECT_EQ(manager_->ActiveSelectionWorld(), 0);
+
+  const auto nonce = static_cast<uint64_t>(
+      std::chrono::high_resolution_clock::now().time_since_epoch().count());
+  const auto temp_dir = std::filesystem::temp_directory_path() /
+                        ("tile_paint_brush_rt_" + std::to_string(nonce));
+  std::filesystem::create_directories(temp_dir);
+  const auto json_path = temp_dir / "overworld_shape_presets.json";
+
+  ShapePresetLibrary library;
+  ASSERT_TRUE(library.LoadScope(ShapePresetScope::kProject, json_path).ok());
+
+  SaveSelectionBrushOptions opts;
+  opts.name = "Red Rock Stairs";
+  opts.category = PatternBrushCategory::kStair;
+  opts.extra_tags = {"crenel", "2x5"};
+  opts.area_gfx = 0x42;
+  opts.note = "Saved from selection";
+  opts.scope = ShapePresetScope::kProject;
+
+  const auto saved = SaveManagerSelectionAsBrush(library, *manager_, opts);
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  EXPECT_EQ(saved->name, "Red Rock Stairs");
+  EXPECT_EQ(saved->width, 2);
+  EXPECT_EQ(saved->height, 5);
+  EXPECT_EQ(saved->tiles, expected_tiles);
+  EXPECT_EQ(InferPatternBrushCategory(*saved), PatternBrushCategory::kStair);
+  EXPECT_EQ(saved->compatibility.world, 0);
+  EXPECT_EQ(saved->compatibility.area_gfx, 0x42);
+  EXPECT_TRUE(std::filesystem::exists(json_path));
+
+  ShapePresetLibrary reloaded;
+  ASSERT_TRUE(reloaded.LoadScope(ShapePresetScope::kProject, json_path).ok());
+  const ShapePreset* round_tripped =
+      reloaded.Find(ShapePresetScope::kProject, saved->id);
+  ASSERT_NE(round_tripped, nullptr);
+  EXPECT_EQ(*round_tripped, *saved);
+
+  const auto stair_items = FilterPatternBrushItems(
+      reloaded, std::nullopt, /*include_library=*/true,
+      /*include_builtin=*/true, PatternBrushCategory::kStair, "", "Red Rock");
+  ASSERT_EQ(stair_items.size(), 1u);
+  EXPECT_FALSE(stair_items[0].is_builtin);
+  EXPECT_EQ(stair_items[0].preset->id, saved->id);
+
+  std::error_code ec;
+  std::filesystem::remove_all(temp_dir, ec);
 }
 
 }  // namespace

@@ -311,6 +311,7 @@ void OverworldEditor::Initialize() {
       &overworld_, &ow_map_canvas_, &sprite_previews_);
   flight_path_overlay_ = std::make_unique<FlightPathOverlay>();
   collision_overlay_ = std::make_unique<OverworldCollisionOverlay>();
+  diagnostics_overlay_ = std::make_unique<OverworldDiagnosticsOverlay>();
 
   sidebar_->SetRenameLabelCallback(
       [this](const std::string& type, int id, const std::string& label) {
@@ -451,6 +452,24 @@ void OverworldEditor::Initialize() {
   };
   toolbar_->are_fly_locations_visible = [this]() {
     return fly_locations_visible();
+  };
+  toolbar_->on_toggle_diagnostics_overlay = [this]() {
+    if (diagnostics_overlay_) {
+      diagnostics_overlay_->Toggle();
+    }
+  };
+  toolbar_->is_diagnostics_overlay_visible = [this]() {
+    return diagnostics_overlay_ && diagnostics_overlay_->visible();
+  };
+  toolbar_->on_open_diagnostics_panel = [this]() {
+    if (dependencies_.window_manager) {
+      const size_t session_id =
+          dependencies_.window_manager->GetActiveSessionId();
+      dependencies_.window_manager->OpenWindow(session_id,
+                                               OverworldPanelIds::kDiagnostics);
+      dependencies_.window_manager->MarkWindowRecentlyUsed(
+          OverworldPanelIds::kDiagnostics);
+    }
   };
   toolbar_->on_zoom_in = [this]() {
     ZoomIn();
@@ -920,10 +939,11 @@ void OverworldEditor::SetCurrentEntity(zelda3::GameEntity* entity) {
   }
 }
 
-void OverworldEditor::NotifyEntityModified(zelda3::GameEntity*) {
+void OverworldEditor::NotifyEntityModified(zelda3::GameEntity* entity) {
   if (rom_) {
     rom_->set_dirty(true);
   }
+  InvalidateDiagnosticsCache(entity ? entity->map_id_ : -1);
 }
 
 absl::Status OverworldEditor::CheckRomReplacement(
@@ -1213,6 +1233,7 @@ absl::Status OverworldEditor::Load() {
   if (flight_path_overlay_) {
     flight_path_overlay_->SyncWithProject(dependencies_.project);
   }
+  InvalidateDiagnosticsCache(-1);
   tile16_editor_.set_editable_tile16_count(EditableTile16Count());
   if (IsProjectTerrainMap(0xA0)) {
     SelectMapForEditing(0xA0, false);
@@ -3450,6 +3471,10 @@ absl::Status OverworldEditor::Clear() {
   if (collision_overlay_) {
     collision_overlay_->InvalidateCache();
   }
+  if (diagnostics_overlay_) {
+    diagnostics_overlay_->InvalidateAll();
+    diagnostics_overlay_->ClearHighlight();
+  }
   pending_tile16_selection_after_gfx_.reset();
   lyra_loaded_rom_sha1_.clear();
   if (is_lyra_preview()) {
@@ -3802,6 +3827,20 @@ void OverworldEditor::DrawEditorMenu() {
   ImGui::Separator();
 
   if (ImGui::BeginMenu("Diagnostics")) {
+    const bool overlay_on =
+        diagnostics_overlay_ && diagnostics_overlay_->visible();
+    if (ImGui::MenuItem("Diagnostics Overlay", nullptr, overlay_on)) {
+      if (diagnostics_overlay_) {
+        diagnostics_overlay_->Toggle();
+      }
+    }
+    if (ImGui::MenuItem("Overworld Diagnostics Inspector", nullptr, false)) {
+      if (window_manager) {
+        window_manager->OpenWindow(session_id, OverworldPanelIds::kDiagnostics);
+        window_manager->MarkWindowRecentlyUsed(OverworldPanelIds::kDiagnostics);
+      }
+    }
+    ImGui::Separator();
     if (ImGui::MenuItem("Usage Statistics", nullptr, false)) {
       if (window_manager) {
         window_manager->OpenWindow(session_id, OverworldPanelIds::kUsageStats);
@@ -4110,6 +4149,7 @@ void OverworldEditor::MarkTile16UsageDirty() {
   if (canvas_renderer_) {
     canvas_renderer_->MarkTile16SelectorOrderDirty();
   }
+  InvalidateDiagnosticsCache(-1);
 }
 
 const Tile16UsageSnapshot& OverworldEditor::tile16_usage_snapshot() {
@@ -5269,6 +5309,41 @@ absl::Status OverworldEditor::EraseEventOverlayTileFromContext(
       EraseEventOverlayTileAtWorld(target.world, wx, wy);
   FinalizeEventOverlayEdit();
   return status;
+}
+
+OverworldEditor::ViewportSnapshot OverworldEditor::CaptureViewportSnapshot()
+    const {
+  return ViewportSnapshot{
+      .current_map = current_map_,
+      .current_world = current_world_,
+      .map_pinned = current_map_lock_,
+      .scrolling = ow_map_canvas_.scrolling(),
+      .global_scale = ow_map_canvas_.global_scale(),
+  };
+}
+
+void OverworldEditor::RestoreViewportSnapshot(
+    const ViewportSnapshot& snapshot) {
+  current_world_ =
+      std::clamp(snapshot.current_world, 0, kOverworldWorldCount - 1);
+  const int map_cap = DisplayedMapCount();
+  current_map_ = map_cap > 0 ? std::clamp(snapshot.current_map, 0, map_cap - 1) : 0;
+  current_map_lock_ = snapshot.map_pinned;
+  if (overworld_.is_loaded()) {
+    if (const auto* map = overworld_.overworld_map(current_map_)) {
+      current_parent_ = map->parent();
+    } else {
+      current_parent_ = current_map_;
+    }
+    if (!IsProjectTerrainMap(current_map_)) {
+      overworld_.set_current_world(current_world_);
+      overworld_.set_current_map(current_map_);
+    }
+  }
+  if (snapshot.global_scale > 0.0f) {
+    ow_map_canvas_.set_global_scale(snapshot.global_scale);
+  }
+  ow_map_canvas_.set_scrolling(snapshot.scrolling);
 }
 
 }  // namespace yaze::editor

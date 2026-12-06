@@ -21,6 +21,7 @@
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/canvas/overworld_collision_overlay.h"
+#include "app/editor/overworld/canvas/overworld_diagnostics_overlay.h"
 #include "app/editor/overworld/canvas/overworld_split_view.h"
 #include "app/editor/overworld/core/interaction_coordinator.h"
 #include "app/editor/overworld/entity/entity_editing_target.h"
@@ -299,6 +300,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   /// @brief Access the underlying Overworld data
   zelda3::Overworld& overworld() { return overworld_; }
+  const zelda3::Overworld& overworld() const { return overworld_; }
   // One 512x512 overworld screen for tools that draw areas outside this
   // editor (the Cutscene Camera). Builds its texture on first use; nullptr
   // for an invalid ID or a screen that is not built yet.
@@ -444,8 +446,19 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   const gfx::Bitmap& map_bitmap(int map_id) const {
     return maps_bmp_.at(map_id);
   }
+  struct ViewportSnapshot {
+    int current_map = 0;
+    int current_world = 0;
+    bool map_pinned = false;
+    ImVec2 scrolling{0.0f, 0.0f};
+    float global_scale = 1.0f;
+  };
+  ViewportSnapshot CaptureViewportSnapshot() const;
+  void RestoreViewportSnapshot(const ViewportSnapshot& snapshot);
+
   bool map_pinned() const { return current_map_lock_; }
   int current_map_id() const { return current_map_; }
+  int current_world() const { return current_world_; }
   int current_world_id() const { return current_world_; }
   int hovered_map_id() const { return hovered_map_; }
 
@@ -521,6 +534,20 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
   const OverworldCollisionOverlay* collision_overlay() const {
     return collision_overlay_.get();
+  }
+
+  /// @brief Access the toggleable live seam, cliff & GFX diagnostics overlay
+  OverworldDiagnosticsOverlay* diagnostics_overlay() {
+    return diagnostics_overlay_.get();
+  }
+  const OverworldDiagnosticsOverlay* diagnostics_overlay() const {
+    return diagnostics_overlay_.get();
+  }
+
+  void InvalidateDiagnosticsCache(int map_id = -1) {
+    if (diagnostics_overlay_) {
+      diagnostics_overlay_->InvalidateMapAndNeighbors(map_id);
+    }
   }
   /// @brief Apply an undoable map property edit from external inspector panels
   absl::Status ApplyMapPropertyEdit(const OverworldPropertyEdit& edit) {
@@ -822,6 +849,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void InvalidateGraphicsCache(int map_id = -1) {
     if (map_refresh_)
       map_refresh_->InvalidateGraphicsCache(map_id);
+    InvalidateDiagnosticsCache(map_id);
   }
   absl::Status DrawScratchSpace();
   absl::Status DrawShapePresetsPanel();
@@ -1256,6 +1284,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::unique_ptr<OverworldEntityRenderer> entity_renderer_;
   std::unique_ptr<FlightPathOverlay> flight_path_overlay_;
   std::unique_ptr<OverworldCollisionOverlay> collision_overlay_;
+  std::unique_ptr<OverworldDiagnosticsOverlay> diagnostics_overlay_;
   std::unique_ptr<OverworldToolbar> toolbar_;
 
   // ===========================================================================

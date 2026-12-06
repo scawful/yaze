@@ -38,6 +38,7 @@ struct OverworldPanelIds {
   static constexpr const char* kV3Settings = "overworld.v3_settings";
   static constexpr const char* kDebugWindow = "overworld.debug";
   static constexpr const char* kLiveProposals = "overworld.proposals";
+  static constexpr const char* kDiagnostics = "overworld.diagnostics";
 };
 
 /// Canvas navigation, labeled drawing tools, view controls and editing windows.
@@ -86,6 +87,9 @@ class OverworldToolbar {
   std::function<bool()> is_flight_paths_visible;
   std::function<void()> on_toggle_fly_locations;
   std::function<bool()> are_fly_locations_visible;
+  std::function<void()> on_toggle_diagnostics_overlay;
+  std::function<bool()> is_diagnostics_overlay_visible;
+  std::function<void()> on_open_diagnostics_panel;
   std::function<void()> on_zoom_in;
   std::function<void()> on_zoom_out;
   std::function<void()> on_zoom_fit;

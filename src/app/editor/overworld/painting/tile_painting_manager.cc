@@ -11,6 +11,8 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas_usage_tracker.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/draw_sampling.h"
+#include "app/gui/core/theme_manager.h"
 #include "util/log.h"
 
 namespace yaze::editor {
@@ -27,6 +29,15 @@ int AllocatedRowsForMapCount(int world, int map_count) {
 
 int MapIndexForGridPosition(int world, int map_x, int map_y) {
   return OverworldCanvasLayout::MapIdFromLocal(world, map_x, map_y);
+}
+
+int FloorDiv(int num, int den) {
+  int q = num / den;
+  const int r = num % den;
+  if (r != 0 && ((r < 0) != (den < 0))) {
+    --q;
+  }
+  return q;
 }
 
 }  // namespace
@@ -197,6 +208,7 @@ void TilePaintingManager::SetSelectionBrush(TileBrush brush) {
     *deps_.selected_tile16_ids = brush_.tile_ids;
   }
   external_brush_active_ = brush_.valid();
+  ResetDragRepeat();
 }
 
 void TilePaintingManager::ClearSelectionBrush() {
@@ -205,9 +217,279 @@ void TilePaintingManager::ClearSelectionBrush() {
     deps_.selected_tile16_ids->clear();
   }
   external_brush_active_ = false;
+  ResetDragRepeat();
   if (deps_.ow_map_canvas) {
     deps_.ow_map_canvas->ClearSelection();
   }
+}
+
+absl::StatusOr<TileBrush> TilePaintingManager::CreateBrushFromTiles(
+    int width, int height, std::vector<int> tile_ids) {
+  if (width <= 0 || width > 256 || height <= 0 || height > 256) {
+    return absl::InvalidArgumentError(
+        "Brush dimensions must be between 1x1 and 256x256");
+  }
+  if (tile_ids.size() != static_cast<size_t>(width) * height) {
+    return absl::InvalidArgumentError(
+        "Brush tile count must match width * height");
+  }
+  TileBrush brush{width, height, std::move(tile_ids)};
+  if (!brush.valid()) {
+    return absl::InvalidArgumentError(
+        "Brush must contain valid Tile16 IDs and at least one opaque tile");
+  }
+  return brush;
+}
+
+absl::StatusOr<TileBrush> TilePaintingManager::CreateBrushFromWorldRect(
+    int world, int left, int top, int width, int height) const {
+  if (!deps_.overworld) {
+    return absl::FailedPreconditionError("Overworld model is unavailable");
+  }
+  if (width <= 0 || width > 256 || height <= 0 || height > 256) {
+    return absl::InvalidArgumentError(
+        "Selection dimensions must be between 1x1 and 256x256");
+  }
+  std::vector<int> tile_ids;
+  tile_ids.reserve(static_cast<size_t>(width) * height);
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      auto tile = ReadWorldTile(world, {left + x, top + y});
+      if (!tile.ok()) {
+        return tile.status();
+      }
+      tile_ids.push_back(*tile);
+    }
+  }
+  return CreateBrushFromTiles(width, height, std::move(tile_ids));
+}
+
+int TilePaintingManager::ActiveSelectionWorld() const {
+  if (deps_.ow_map_canvas && Layout().IsUnified()) {
+    const auto points = deps_.ow_map_canvas->selected_points();
+    if (points.size() == 2) {
+      if (const auto resolved = ResolveCanvasPoint(points[0])) {
+        return resolved->world;
+      }
+    }
+  }
+  return deps_.current_world ? *deps_.current_world : 0;
+}
+
+absl::StatusOr<TileBrush> TilePaintingManager::CreateBrushFromSelection()
+    const {
+  if (const TileBrush* active = selection_brush(); active && active->valid()) {
+    return *active;
+  }
+  if (deps_.ow_map_canvas && deps_.ow_map_canvas->select_rect_active() &&
+      deps_.overworld) {
+    const OverworldCanvasLayout layout = Layout();
+    const auto points = deps_.ow_map_canvas->selected_points();
+    if (points.size() == 2) {
+      int target_world = deps_.current_world ? *deps_.current_world : 0;
+      ImVec2 p0 = points[0];
+      ImVec2 p1 = points[1];
+      if (layout.IsUnified()) {
+        const auto resolved = ResolveCanvasPoint(points[0]);
+        if (!resolved) {
+          return absl::FailedPreconditionError(
+              "Active selection is outside a valid overworld map");
+        }
+        target_world = resolved->world;
+        const ImVec2 block_origin = layout.BlockOrigin(target_world);
+        p0 = ImVec2(points[0].x - block_origin.x, points[0].y - block_origin.y);
+        p1 = ImVec2(points[1].x - block_origin.x, points[1].y - block_origin.y);
+      }
+      const int max_rows = AllocatedRowsForWorld(target_world);
+      if (max_rows <= 0) {
+        return absl::FailedPreconditionError("Selected world has no maps");
+      }
+      const int left = std::clamp(
+          static_cast<int>(std::floor(std::min(p0.x, p1.x) / kTile16Size)), 0,
+          8 * kTilesPerMap - 1);
+      const int top = std::clamp(
+          static_cast<int>(std::floor(std::min(p0.y, p1.y) / kTile16Size)), 0,
+          max_rows * kTilesPerMap - 1);
+      const int right = std::clamp(
+          static_cast<int>(std::floor(std::max(p0.x, p1.x) / kTile16Size)), 0,
+          8 * kTilesPerMap - 1);
+      const int bottom = std::clamp(
+          static_cast<int>(std::floor(std::max(p0.y, p1.y) / kTile16Size)), 0,
+          max_rows * kTilesPerMap - 1);
+      return CreateBrushFromWorldRect(target_world, left, top, right - left + 1,
+                                      bottom - top + 1);
+    }
+
+    const auto& selected_tiles = deps_.ow_map_canvas->selected_tiles();
+    if (!selected_tiles.empty()) {
+      int min_x = static_cast<int>(std::lround(selected_tiles[0].x));
+      int max_x = min_x;
+      int min_y = static_cast<int>(std::lround(selected_tiles[0].y));
+      int max_y = min_y;
+      for (const auto& pt : selected_tiles) {
+        const int tx = static_cast<int>(std::lround(pt.x));
+        const int ty = static_cast<int>(std::lround(pt.y));
+        min_x = std::min(min_x, tx);
+        max_x = std::max(max_x, tx);
+        min_y = std::min(min_y, ty);
+        max_y = std::max(max_y, ty);
+      }
+      const int world = ActiveSelectionWorld();
+      const ImVec2 block_origin = layout.BlockOrigin(world);
+      const int offset_x =
+          layout.IsUnified()
+              ? static_cast<int>(std::lround(block_origin.x / kTile16Size))
+              : 0;
+      const int offset_y =
+          layout.IsUnified()
+              ? static_cast<int>(std::lround(block_origin.y / kTile16Size))
+              : 0;
+      return CreateBrushFromWorldRect(world, min_x - offset_x, min_y - offset_y,
+                                      max_x - min_x + 1, max_y - min_y + 1);
+    }
+  }
+  return absl::FailedPreconditionError(
+      "Select an overworld region first (right-drag)");
+}
+
+void TilePaintingManager::ResetDragRepeat() {
+  drag_repeat_ = {};
+}
+
+TilePaintingManager::TilePosition TilePaintingManager::DragRepeatStepAnchor(
+    int step) const {
+  if (drag_repeat_.axis == DragRepeatAxis::kHorizontal) {
+    return {
+        drag_repeat_.origin.x + step * std::max(1, drag_repeat_.brush_width),
+        drag_repeat_.origin.y};
+  }
+  if (drag_repeat_.axis == DragRepeatAxis::kVertical) {
+    return {
+        drag_repeat_.origin.x,
+        drag_repeat_.origin.y + step * std::max(1, drag_repeat_.brush_height)};
+  }
+  return drag_repeat_.origin;
+}
+
+TilePaintingManager::TilePosition TilePaintingManager::DragRepeatPreviewAnchor(
+    TilePosition hovered_anchor) const {
+  if (!drag_repeat_.active || drag_repeat_.axis == DragRepeatAxis::kNone) {
+    return drag_repeat_.origin;
+  }
+  if (drag_repeat_.axis == DragRepeatAxis::kHorizontal) {
+    const int step = FloorDiv(hovered_anchor.x - drag_repeat_.origin.x,
+                              std::max(1, drag_repeat_.brush_width));
+    return DragRepeatStepAnchor(step);
+  }
+  const int step = FloorDiv(hovered_anchor.y - drag_repeat_.origin.y,
+                            std::max(1, drag_repeat_.brush_height));
+  return DragRepeatStepAnchor(step);
+}
+
+void TilePaintingManager::BeginDragRepeat(int target_world,
+                                          const TileBrush& brush,
+                                          TilePosition anchor) {
+  drag_repeat_.active = true;
+  drag_repeat_.world = target_world;
+  drag_repeat_.origin = anchor;
+  drag_repeat_.brush_width = brush.width;
+  drag_repeat_.brush_height = brush.height;
+  drag_repeat_.axis = DragRepeatAxis::kNone;
+  drag_repeat_.min_step = 0;
+  drag_repeat_.max_step = 0;
+  (void)PaintPatternForWorld(target_world, brush, anchor, brush.width,
+                             brush.height, /*finalize=*/false);
+}
+
+void TilePaintingManager::UpdateDragRepeatAndStamp(int target_world,
+                                                   const TileBrush& brush,
+                                                   TilePosition anchor) {
+  if (!drag_repeat_.active || drag_repeat_.world != target_world ||
+      drag_repeat_.brush_width != brush.width ||
+      drag_repeat_.brush_height != brush.height) {
+    BeginDragRepeat(target_world, brush, anchor);
+    return;
+  }
+
+  const int dx = anchor.x - drag_repeat_.origin.x;
+  const int dy = anchor.y - drag_repeat_.origin.y;
+  const int w = std::max(1, drag_repeat_.brush_width);
+  const int h = std::max(1, drag_repeat_.brush_height);
+
+  if (drag_repeat_.axis == DragRepeatAxis::kNone) {
+    const int step_x = FloorDiv(dx, w);
+    const int step_y = FloorDiv(dy, h);
+    if (step_x != 0 && std::abs(dx) >= std::abs(dy)) {
+      drag_repeat_.axis = DragRepeatAxis::kHorizontal;
+    } else if (step_y != 0 && std::abs(dy) >= std::abs(dx)) {
+      drag_repeat_.axis = DragRepeatAxis::kVertical;
+    } else {
+      return;
+    }
+  }
+
+  const int target_step = (drag_repeat_.axis == DragRepeatAxis::kHorizontal)
+                              ? FloorDiv(dx, w)
+                              : FloorDiv(dy, h);
+  auto stamp_step = [&](int step) {
+    const TilePosition pos = DragRepeatStepAnchor(step);
+    if (gesture_project_ && !IsProjectTileForWorld(target_world, pos)) {
+      return;
+    }
+    (void)PaintPatternForWorld(target_world, brush, pos, w, h,
+                               /*finalize=*/false);
+  };
+
+  if (target_step > drag_repeat_.max_step) {
+    for (int s = drag_repeat_.max_step + 1; s <= target_step; ++s) {
+      stamp_step(s);
+    }
+    drag_repeat_.max_step = target_step;
+  } else if (target_step < drag_repeat_.min_step) {
+    for (int s = drag_repeat_.min_step - 1; s >= target_step; --s) {
+      stamp_step(s);
+    }
+    drag_repeat_.min_step = target_step;
+  }
+}
+
+void TilePaintingManager::DrawDragRepeatSpanOverlay(
+    const TileBrush& brush, ImVec2 block_origin_px) const {
+  if (!drag_repeat_.active || drag_repeat_.axis == DragRepeatAxis::kNone ||
+      !deps_.ow_map_canvas) {
+    return;
+  }
+  auto& canvas = *deps_.ow_map_canvas;
+  auto* draw = canvas.draw_list();
+  if (!draw) {
+    return;
+  }
+  const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
+  const ImVec2 canvas_origin(canvas.zero_point().x + canvas.scrolling().x,
+                             canvas.zero_point().y + canvas.scrolling().y);
+  const TilePosition min_pos = DragRepeatStepAnchor(drag_repeat_.min_step);
+  const TilePosition max_pos = DragRepeatStepAnchor(drag_repeat_.max_step);
+  const float world_x0 =
+      block_origin_px.x + static_cast<float>(min_pos.x * kTile16Size);
+  const float world_y0 =
+      block_origin_px.y + static_cast<float>(min_pos.y * kTile16Size);
+  const float world_x1 =
+      block_origin_px.x +
+      static_cast<float>((max_pos.x + brush.width) * kTile16Size);
+  const float world_y1 =
+      block_origin_px.y +
+      static_cast<float>((max_pos.y + brush.height) * kTile16Size);
+  const ImVec2 p0(canvas_origin.x + world_x0 * scale,
+                  canvas_origin.y + world_y0 * scale);
+  const ImVec2 p1(canvas_origin.x + world_x1 * scale,
+                  canvas_origin.y + world_y1 * scale);
+  draw->PushClipRect(
+      canvas.zero_point(),
+      ImVec2(canvas.zero_point().x + canvas.canvas_size().x * scale,
+             canvas.zero_point().y + canvas.canvas_size().y * scale),
+      true);
+  draw->AddRect(p0, p1, ImGui::GetColorU32(gui::GetPrimaryVec4()), 0.0f, 2.0f);
+  draw->PopClipRect();
 }
 
 void TilePaintingManager::FinalizePendingPaint() {
@@ -223,6 +505,7 @@ void TilePaintingManager::FinalizePendingPaint() {
     callbacks_.finalize_event_overlay_edit();
   }
   event_overlay_paint_pending_ = false;
+  ResetDragRepeat();
 }
 
 void TilePaintingManager::SuspendCanvasGestures() {
@@ -235,10 +518,15 @@ void TilePaintingManager::SuspendCanvasGestures() {
 void TilePaintingManager::CheckForOverworldEdits() {
   const bool event_overlay_edit = callbacks_.is_event_overlay_edit_mode &&
                                   callbacks_.is_event_overlay_edit_mode();
+  const bool suppress_rect_preview =
+      !event_overlay_edit && paint_gesture_owned_ && drag_repeat_.active &&
+      *deps_.current_mode == EditingMode::DRAW_TILE &&
+      ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (!event_overlay_edit) {
-    CheckForSelectRectangle();
+    CheckForSelectRectangleInternal(!suppress_rect_preview);
   }
   auto& canvas = *deps_.ow_map_canvas;
+  canvas.mutable_points()->clear();
   const OverworldCanvasLayout layout = Layout();
   const bool unified = layout.IsUnified();
   const std::optional<ResolvedCanvasTile> unified_target =
@@ -373,13 +661,19 @@ void TilePaintingManager::CheckForOverworldEdits() {
       if (canvas.IsMouseHovering() && valid_hover) {
         const float scale =
             canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
-        const float size = kTile16Size * scale;
         const ImVec2 block_origin = layout.BlockOrigin(target_world);
-        const float ox = block_origin.x * scale;
-        const float oy = block_origin.y * scale;
-        points->push_back(ImVec2(ox + anchor.x * size, oy + anchor.y * size));
+        points->push_back(ImVec2(
+            (block_origin.x + static_cast<float>(anchor.x * kTile16Size)) *
+                scale,
+            (block_origin.y + static_cast<float>(anchor.y * kTile16Size)) *
+                scale));
         points->push_back(
-            ImVec2(ox + (anchor.x + 1) * size, oy + (anchor.y + 1) * size));
+            ImVec2((block_origin.x +
+                    static_cast<float>((anchor.x + 1) * kTile16Size)) *
+                       scale,
+                   (block_origin.y +
+                    static_cast<float>((anchor.y + 1) * kTile16Size)) *
+                       scale));
         DrawBrushPreview(single, anchor, /*mark_selection=*/false, 255,
                          target_world, block_origin);
       }
@@ -406,10 +700,33 @@ void TilePaintingManager::CheckForOverworldEdits() {
     return;
   }
   if (selected) {
-    if (can_paint && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                      ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
-      (void)PaintPatternForWorld(target_world, *selected, anchor,
-                                 selected->width, selected->height, false);
+    if (suppress_rect_preview && !paint_gesture_owned_ &&
+        canvas.IsMouseHovering()) {
+      if (unified) {
+        if (unified_target) {
+          DrawBrushPreview(*selected, unified_target->position,
+                           /*mark_selection=*/true, 180, unified_target->world,
+                           layout.BlockOrigin(unified_target->world));
+        }
+      } else {
+        DrawBrushPreview(*selected, HoveredTile(), /*mark_selection=*/true,
+                         180);
+      }
+    }
+    if (can_paint) {
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        BeginDragRepeat(target_world, *selected, anchor);
+      } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        UpdateDragRepeatAndStamp(target_world, *selected, anchor);
+      }
+    }
+    if (suppress_rect_preview && paint_gesture_owned_ && drag_repeat_.active &&
+        canvas.IsMouseHovering()) {
+      const ImVec2 block_origin = layout.BlockOrigin(target_world);
+      const TilePosition preview_anchor = DragRepeatPreviewAnchor(anchor);
+      DrawBrushPreview(*selected, preview_anchor, /*mark_selection=*/true, 180,
+                       target_world, block_origin);
+      DrawDragRepeatSpanOverlay(*selected, block_origin);
     }
   } else if (single.valid()) {
     // The hovered tile shows the selected Tile16 as the map under the cursor
@@ -419,13 +736,16 @@ void TilePaintingManager::CheckForOverworldEdits() {
     if (canvas.IsMouseHovering() && valid_hover) {
       const float scale =
           canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
-      const float size = kTile16Size * scale;
       const ImVec2 block_origin = layout.BlockOrigin(target_world);
-      const float ox = block_origin.x * scale;
-      const float oy = block_origin.y * scale;
-      points->push_back(ImVec2(ox + anchor.x * size, oy + anchor.y * size));
-      points->push_back(
-          ImVec2(ox + (anchor.x + 1) * size, oy + (anchor.y + 1) * size));
+      points->push_back(ImVec2(
+          (block_origin.x + static_cast<float>(anchor.x * kTile16Size)) * scale,
+          (block_origin.y + static_cast<float>(anchor.y * kTile16Size)) *
+              scale));
+      points->push_back(ImVec2(
+          (block_origin.x + static_cast<float>((anchor.x + 1) * kTile16Size)) *
+              scale,
+          (block_origin.y + static_cast<float>((anchor.y + 1) * kTile16Size)) *
+              scale));
       DrawBrushPreview(single, anchor, /*mark_selection=*/false, 255,
                        target_world, block_origin);
     }
@@ -870,10 +1190,8 @@ void TilePaintingManager::DrawMapCellsGhost(int map_id,
 
   auto& canvas = *deps_.ow_map_canvas;
   const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
-  const float size = kTile16Size * scale;
-  const ImVec2 origin(
-      canvas.zero_point().x + canvas.scrolling().x + block_origin_px.x * scale,
-      canvas.zero_point().y + canvas.scrolling().y + block_origin_px.y * scale);
+  const ImVec2 canvas_origin(canvas.zero_point().x + canvas.scrolling().x,
+                             canvas.zero_point().y + canvas.scrolling().y);
   auto* draw = canvas.draw_list();
   if (!draw)
     return;
@@ -886,9 +1204,17 @@ void TilePaintingManager::DrawMapCellsGhost(int map_id,
     if (cell.x < 0 || cell.x >= kTilesPerMap || cell.y < 0 ||
         cell.y >= kTilesPerMap)
       continue;
-    const ImVec2 start(origin.x + (origin_x + cell.x) * size,
-                       origin.y + (origin_y + cell.y) * size);
-    const ImVec2 end(start.x + size, start.y + size);
+    const float world_x0 =
+        block_origin_px.x +
+        static_cast<float>((origin_x + cell.x) * kTile16Size);
+    const float world_y0 =
+        block_origin_px.y +
+        static_cast<float>((origin_y + cell.y) * kTile16Size);
+    const ImVec2 start(canvas_origin.x + world_x0 * scale,
+                       canvas_origin.y + world_y0 * scale);
+    const ImVec2 end(
+        canvas_origin.x + (world_x0 + static_cast<float>(kTile16Size)) * scale,
+        canvas_origin.y + (world_y0 + static_cast<float>(kTile16Size)) * scale);
     if (cell.fill_color != 0)
       draw->AddRectFilled(start, end, cell.fill_color);
     if (cell.outline_color != 0)
@@ -1048,19 +1374,22 @@ void TilePaintingManager::CaptureSelection() {
       captured.tile_ids.push_back(*tile);
     }
   }
-  if (layout.IsUnified()) {
-    auto* sel = canvas.mutable_selected_points();
-    sel->clear();
-    sel->push_back(ImVec2(block_origin.x + left * kTile16Size,
-                          block_origin.y + top * kTile16Size));
-    sel->push_back(ImVec2(block_origin.x + right * kTile16Size,
-                          block_origin.y + bottom * kTile16Size));
-  }
+  auto* sel = canvas.mutable_selected_points();
+  sel->clear();
+  sel->push_back(ImVec2(block_origin.x + left * kTile16Size,
+                        block_origin.y + top * kTile16Size));
+  sel->push_back(ImVec2(block_origin.x + right * kTile16Size,
+                        block_origin.y + bottom * kTile16Size));
   brush_ = std::move(captured);
   *deps_.selected_tile16_ids = brush_.tile_ids;
 }
 
 void TilePaintingManager::CheckForSelectRectangle() {
+  CheckForSelectRectangleInternal(/*draw_brush_preview=*/true);
+}
+
+void TilePaintingManager::CheckForSelectRectangleInternal(
+    bool draw_brush_preview) {
   auto& canvas = *deps_.ow_map_canvas;
   const OverworldCanvasLayout layout = Layout();
   const bool unified = layout.IsUnified();
@@ -1074,14 +1403,17 @@ void TilePaintingManager::CheckForSelectRectangle() {
   }
   const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
   canvas.DrawSelectRect(*deps_.current_map, kTile16Size, scale);
-  if (canvas.selected_tile_pos().x != -1) {
+  if (canvas.selected_tile_pos().x >= 0.0f &&
+      canvas.selected_tile_pos().y >= 0.0f) {
     absl::StatusOr<uint16_t> tile = absl::OutOfRangeError("Outside world");
     if (unified) {
       if (const auto resolved = ResolveHoveredCanvasTile()) {
         tile = ReadWorldTile(resolved->world, resolved->position);
       }
     } else {
-      tile = ReadTile(HoveredTile());
+      const ImVec2 picked = canvas.selected_tile_pos();
+      tile = ReadTile(TilePosition{static_cast<int>(std::lround(picked.x)),
+                                   static_cast<int>(std::lround(picked.y))});
     }
     if (selection_gesture_owned_ && tile.ok()) {
       // Same path as the I key: keeps staged Tile16 edits guarded.
@@ -1110,15 +1442,16 @@ void TilePaintingManager::CheckForSelectRectangle() {
     brush_ = {};
     deps_.selected_tile16_ids->clear();
   }
-  if (selection_brush() && canvas.IsMouseHovering()) {
+  if (draw_brush_preview && selection_brush() && canvas.IsMouseHovering()) {
     if (unified) {
       if (const auto resolved = ResolveHoveredCanvasTile()) {
-        DrawBrushPreview(brush_, resolved->position, /*mark_selection=*/true,
-                         180, resolved->world,
+        DrawBrushPreview(*selection_brush(), resolved->position,
+                         /*mark_selection=*/true, 180, resolved->world,
                          layout.BlockOrigin(resolved->world));
       }
     } else {
-      DrawBrushPreview(brush_, HoveredTile(), /*mark_selection=*/true, 180);
+      DrawBrushPreview(*selection_brush(), HoveredTile(),
+                       /*mark_selection=*/true, 180);
     }
   }
 }
@@ -1195,58 +1528,72 @@ void TilePaintingManager::DrawBrushPieces(
     }
   }
   const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
-  const float size = kTile16Size * scale;
-  const ImVec2 origin(
-      canvas.zero_point().x + canvas.scrolling().x + block_origin_px.x * scale,
-      canvas.zero_point().y + canvas.scrolling().y + block_origin_px.y * scale);
+  const ImVec2 canvas_origin(canvas.zero_point().x + canvas.scrolling().x,
+                             canvas.zero_point().y + canvas.scrolling().y);
   auto* draw = canvas.draw_list();
+  if (!draw) {
+    return;
+  }
   draw->PushClipRect(
       canvas.zero_point(),
       ImVec2(canvas.zero_point().x + canvas.canvas_size().x * scale,
              canvas.zero_point().y + canvas.canvas_size().y * scale),
       true);
-  for (int y = 0; y < brush.height; ++y) {
-    for (int x = 0; x < brush.width; ++x) {
-      if (mask && !(*mask)[y * brush.width + x])
-        continue;
-      const int id = brush.at(x, y);
-      const TilePosition position{anchor.x + x, anchor.y + y};
-      if (!IsValidTileForWorld(world, position))
-        continue;
-      const int map_id = MapIndexForGridPosition(
-          world, position.x / kTilesPerMap, position.y / kTilesPerMap);
-      const bool project_tile = IsProjectTileForWorld(world, position);
-      const bool use_piece = !project_tile && has_piece[map_id];
-      const gfx::Bitmap* source_atlas =
-          project_tile
-              ? (callbacks_.project_tile_atlas
-                     ? callbacks_.project_tile_atlas(map_id)
-                     : nullptr)
-              : (use_piece ? &storage[map_id] : &deps_.tile16_blockset->atlas);
-      if (!source_atlas)
-        continue;
-      const auto& atlas = *source_atlas;
-      if (!atlas.is_active() || !atlas.texture() || atlas.width() < 16 ||
-          atlas.height() < 16)
-        continue;
-      const int columns = atlas.width() / 16;
-      const int source_x = use_piece ? (position.x - pieces[map_id].tile_x) * 16
-                                     : id % columns * 16;
-      const int source_y = use_piece ? (position.y - pieces[map_id].tile_y) * 16
-                                     : id / columns * 16;
-      if (source_y + 16 > atlas.height())
-        continue;
-      const ImVec2 start(origin.x + position.x * size,
-                         origin.y + position.y * size);
-      const ImVec2 uv0(static_cast<float>(source_x) / atlas.width(),
-                       static_cast<float>(source_y) / atlas.height());
-      const ImVec2 uv1(uv0.x + 16.0f / atlas.width(),
-                       uv0.y + 16.0f / atlas.height());
-      draw->AddImage(
-          (ImTextureID)(intptr_t)atlas.texture(), start,
-          ImVec2(start.x + size, start.y + size), uv0, uv1,
-          ImGui::GetColorU32(static_cast<ImVec4>(gui::Color{
-              1.0f, 1.0f, 1.0f, static_cast<float>(alpha) / 255.0f})));
+  {
+    gui::ScopedNearestSampling nearest_sampling(draw);
+    for (int y = 0; y < brush.height; ++y) {
+      for (int x = 0; x < brush.width; ++x) {
+        if (mask && !(*mask)[y * brush.width + x])
+          continue;
+        const int id = brush.at(x, y);
+        const TilePosition position{anchor.x + x, anchor.y + y};
+        if (!IsValidTileForWorld(world, position))
+          continue;
+        const int map_id = MapIndexForGridPosition(
+            world, position.x / kTilesPerMap, position.y / kTilesPerMap);
+        const bool project_tile = IsProjectTileForWorld(world, position);
+        const bool use_piece = !project_tile && has_piece[map_id];
+        const gfx::Bitmap* source_atlas =
+            project_tile ? (callbacks_.project_tile_atlas
+                                ? callbacks_.project_tile_atlas(map_id)
+                                : nullptr)
+                         : (use_piece ? &storage[map_id]
+                                      : &deps_.tile16_blockset->atlas);
+        if (!source_atlas)
+          continue;
+        const auto& atlas = *source_atlas;
+        if (!atlas.is_active() || !atlas.texture() || atlas.width() < 16 ||
+            atlas.height() < 16)
+          continue;
+        const int columns = atlas.width() / 16;
+        const int source_x = use_piece
+                                 ? (position.x - pieces[map_id].tile_x) * 16
+                                 : id % columns * 16;
+        const int source_y = use_piece
+                                 ? (position.y - pieces[map_id].tile_y) * 16
+                                 : id / columns * 16;
+        if (source_y + 16 > atlas.height())
+          continue;
+        const float world_x0 =
+            block_origin_px.x + static_cast<float>(position.x * kTile16Size);
+        const float world_y0 =
+            block_origin_px.y + static_cast<float>(position.y * kTile16Size);
+        const ImVec2 start(canvas_origin.x + world_x0 * scale,
+                           canvas_origin.y + world_y0 * scale);
+        const ImVec2 end(
+            canvas_origin.x +
+                (world_x0 + static_cast<float>(kTile16Size)) * scale,
+            canvas_origin.y +
+                (world_y0 + static_cast<float>(kTile16Size)) * scale);
+        const ImVec2 uv0(static_cast<float>(source_x) / atlas.width(),
+                         static_cast<float>(source_y) / atlas.height());
+        const ImVec2 uv1(uv0.x + 16.0f / atlas.width(),
+                         uv0.y + 16.0f / atlas.height());
+        draw->AddImage(
+            (ImTextureID)(intptr_t)atlas.texture(), start, end, uv0, uv1,
+            ImGui::GetColorU32(static_cast<ImVec4>(gui::Color{
+                1.0f, 1.0f, 1.0f, static_cast<float>(alpha) / 255.0f})));
+      }
     }
   }
   draw->PopClipRect();

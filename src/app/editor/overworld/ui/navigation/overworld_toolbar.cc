@@ -314,6 +314,13 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
            "Annotation notes\nShow or hide map review marks and notes", nullptr,
            are_annotation_notes_visible, on_toggle_annotation_notes);
   }
+  if (on_toggle_diagnostics_overlay) {
+    toggle(ICON_MD_TROUBLESHOOT,
+           "Diagnostics Overlay\nShow or hide border seam, cliff TileType, "
+           "and GFX markers",
+           nullptr, is_diagnostics_overlay_visible,
+           on_toggle_diagnostics_overlay);
+  }
   if (in_menu) {
     ImGui::Separator();
   }
@@ -582,11 +589,15 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
            3.0f * small_gap;
   };
   const auto tools_width = [&](bool compact_labels) {
+    float diag_w = 0.0f;
+    if (on_toggle_diagnostics_overlay) {
+      diag_w = small_gap + button_width(ICON_MD_TROUBLESHOOT);
+    }
     return 3.0f * GroupSeparatorWidth() + drawing_width(compact_labels) +
            button_width(compact_labels ? ICON_MD_PLACE : entity_label) +
            button_width(compact_labels ? ICON_MD_VISIBILITY : "View") +
            small_gap +
-           button_width(compact_labels ? ICON_MD_WINDOW : "Windows");
+           button_width(compact_labels ? ICON_MD_WINDOW : "Windows") + diag_w;
   };
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
   const bool compact = tools_width(false) > remaining;
@@ -762,6 +773,22 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                  "Open overworld editing windows", false, "Windows")) {
     ImGui::OpenPopup("OverworldWindowsPopup");
   }
+  if (on_toggle_diagnostics_overlay) {
+    ImGui::SameLine(0, gui::ScaledPx(2.0f));
+    const bool diag_on =
+        is_diagnostics_overlay_visible && is_diagnostics_overlay_visible();
+    if (ToolButton(ICON_MD_TROUBLESHOOT,
+                   "Diagnostics Overlay\nShow or hide seam, cliff TileType, "
+                   "and GFX integrity markers\nRight-click to open "
+                   "Diagnostics Inspector",
+                   diag_on, "Diagnostics")) {
+      on_toggle_diagnostics_overlay();
+    }
+    if (on_open_diagnostics_panel &&
+        ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+      on_open_diagnostics_panel();
+    }
+  }
   if (ImGui::BeginPopup("OverworldWindowsPopup")) {
     const auto item = [&](const char* label, const char* panel_id,
                           const char* shortcut_name) {
@@ -797,6 +824,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     item(ICON_MD_IMAGE " Graphics", OverworldPanelIds::kAreaGraphics, nullptr);
     item(ICON_MD_LAYERS " GFX Groups", OverworldPanelIds::kGfxGroups, nullptr);
     ImGui::SeparatorText(tr("Workspace & Analysis"));
+    item(ICON_MD_TROUBLESHOOT " Diagnostics", OverworldPanelIds::kDiagnostics,
+         nullptr);
     item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
          nullptr);
     item(ICON_MD_WIDGETS " Shape Presets", OverworldPanelIds::kShapePresets,

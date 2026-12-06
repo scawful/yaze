@@ -1261,17 +1261,35 @@ bool Canvas::DrawTileSelector(int size, int size_y) {
 
 void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
   gfx::ScopedTimer timer("canvas_select_rect");
+  (void)current_map;
 
   // Update hover state
   is_hovered_ = IsItemHovered();
-  if (!is_hovered_) {
+  if (!is_hovered_ || !draw_list_ || tile_size <= 0) {
     selection_.rectangle_drag.Update(false, ImGuiMouseButton_Right, {});
     return;
   }
 
-  // Build runtime and delegate to stateless helper
-  CanvasRuntime rt = BuildCurrentRuntime();
-  rt.scale = scale;  // Use the passed scale, not global_scale_
+  const float effective_scale =
+      scale > 0.0f
+          ? scale
+          : (config_.global_scale > 0.0f ? config_.global_scale : 1.0f);
+  const ImGuiIO& io = ImGui::GetIO();
+  const ImVec2 origin(canvas_p0_.x + scrolling_.x, canvas_p0_.y + scrolling_.y);
+  const float raw_tile_x = (io.MousePos.x - origin.x) / effective_scale /
+                           static_cast<float>(tile_size);
+  const float raw_tile_y = (io.MousePos.y - origin.y) / effective_scale /
+                           static_cast<float>(tile_size);
+  if (!ImGui::IsMousePosValid(&io.MousePos) || !std::isfinite(raw_tile_x) ||
+      !std::isfinite(raw_tile_y)) {
+    selection_.rectangle_drag.Update(false, ImGuiMouseButton_Right, {});
+    return;
+  }
+
+  const int cur_tile_x = static_cast<int>(std::floor(raw_tile_x));
+  const int cur_tile_y = static_cast<int>(std::floor(raw_tile_y));
+  const ImVec2 snapped_world_pos(static_cast<float>(cur_tile_x * tile_size),
+                                 static_cast<float>(cur_tile_y * tile_size));
 
   // The in-progress drag belongs to selection_ across frames.
   selection_.selected_tiles = selected_tiles_;
@@ -1283,7 +1301,64 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
     selection_.selected_points.push_back(selected_points_[i]);
   }
 
-  gui::DrawSelectRect(rt, current_map, tile_size, scale, selection_);
+  // Keep RectangleDrag::anchor in world pixels so zooming mid-drag does not
+  // shift the origin corner.
+  const auto action = selection_.rectangle_drag.Update(
+      true, ImGuiMouseButton_Right, snapped_world_pos);
+  if (action != RectangleDrag::Event::kNone) {
+    const int anchor_tile_x = static_cast<int>(std::lround(
+        selection_.rectangle_drag.anchor.x / static_cast<float>(tile_size)));
+    const int anchor_tile_y = static_cast<int>(std::lround(
+        selection_.rectangle_drag.anchor.y / static_cast<float>(tile_size)));
+    const ImVec2 snapped_anchor_world_pos(
+        static_cast<float>(anchor_tile_x * tile_size),
+        static_cast<float>(anchor_tile_y * tile_size));
+
+    if (action == RectangleDrag::Event::kPressed) {
+      if (cur_tile_x >= 0 && cur_tile_y >= 0) {
+        selection_.selected_tile_pos = ImVec2(static_cast<float>(cur_tile_x),
+                                              static_cast<float>(cur_tile_y));
+      } else {
+        selection_.selected_tile_pos = ImVec2(-1.0f, -1.0f);
+      }
+      selection_.selected_points.clear();
+      selection_.select_rect_active = false;
+    } else if (action == RectangleDrag::Event::kDragging) {
+      const int min_tx = std::min(anchor_tile_x, cur_tile_x);
+      const int min_ty = std::min(anchor_tile_y, cur_tile_y);
+      const int max_tx = std::max(anchor_tile_x, cur_tile_x);
+      const int max_ty = std::max(anchor_tile_y, cur_tile_y);
+      const ImVec2 start(
+          origin.x + static_cast<float>(min_tx * tile_size) * effective_scale,
+          origin.y + static_cast<float>(min_ty * tile_size) * effective_scale);
+      const ImVec2 end(origin.x + static_cast<float>((max_tx + 1) * tile_size) *
+                                      effective_scale,
+                       origin.y + static_cast<float>((max_ty + 1) * tile_size) *
+                                      effective_scale);
+      draw_list_->AddRect(start, end, kWhiteColor);
+    } else if (action == RectangleDrag::Event::kCompleted) {
+      const int min_tx = std::min(anchor_tile_x, cur_tile_x);
+      const int min_ty = std::min(anchor_tile_y, cur_tile_y);
+      const int max_tx = std::max(anchor_tile_x, cur_tile_x);
+      const int max_ty = std::max(anchor_tile_y, cur_tile_y);
+
+      selection_.selected_tiles.clear();
+      selection_.selected_tiles.reserve(
+          static_cast<size_t>(max_tx - min_tx + 1) *
+          static_cast<size_t>(max_ty - min_ty + 1));
+      for (int ty = min_ty; ty <= max_ty; ++ty) {
+        for (int tx = min_tx; tx <= max_tx; ++tx) {
+          selection_.selected_tiles.emplace_back(static_cast<float>(tx),
+                                                 static_cast<float>(ty));
+        }
+      }
+
+      selection_.selected_points.clear();
+      selection_.selected_points.push_back(snapped_anchor_world_pos);
+      selection_.selected_points.push_back(snapped_world_pos);
+      selection_.select_rect_active = true;
+    }
+  }
 
   // Sync back to legacy members
   selected_tiles_ = selection_.selected_tiles;
@@ -1324,6 +1399,26 @@ void Canvas::DrawBitmap(Bitmap& bitmap, int x_offset, int y_offset, float scale,
   // Phase 1: Use rendering helper
   RenderBitmapOnCanvas(draw_list_, state_.geometry, bitmap, x_offset, y_offset,
                        scale, alpha);
+}
+
+void Canvas::DrawBitmap(Bitmap& bitmap, ImVec2 offset, float scale, int alpha) {
+  if (!bitmap.is_active()) {
+    return;
+  }
+  bitmap_ = &bitmap;
+  config_.content_size = ImVec2(bitmap.width(), bitmap.height());
+  if (!draw_list_ || !bitmap.texture()) {
+    return;
+  }
+
+  const ImVec2 rendered_size(bitmap.width() * scale, bitmap.height() * scale);
+  const ImVec2 pos(canvas_p0_.x + offset.x + scrolling_.x,
+                   canvas_p0_.y + offset.y + scrolling_.y);
+  ScopedNearestSampling nearest_sampling(draw_list_);
+  draw_list_->AddImage((ImTextureID)(intptr_t)bitmap.texture(), pos,
+                       ImVec2(pos.x + rendered_size.x, pos.y + rendered_size.y),
+                       ImVec2(0, 0), ImVec2(1, 1),
+                       ImGui::GetColorU32(IM_COL32(255, 255, 255, alpha)));
 }
 
 void Canvas::DrawBitmap(Bitmap& bitmap, ImVec2 dest_pos, ImVec2 dest_size,
@@ -1383,19 +1478,16 @@ void Canvas::DrawOutlineWithColor(int x, int y, int w, int h, uint32_t color) {
 void Canvas::DrawBitmapGroup(std::vector<int>& group, gfx::Tilemap& tilemap,
                              int tile_size, float /*scale*/, int local_map_size,
                              ImVec2 total_map_size) {
-  if (selected_points_.size() != 2) {
-    // points_ should contain exactly two points
-    return;
-  }
-  if (group.empty()) {
-    // group should not be empty
+  if (selected_points_.size() != 2 || group.empty() || tile_size <= 0 ||
+      draw_list_ == nullptr) {
     return;
   }
 
   // CRITICAL: Use config_.global_scale for consistency with DrawOverlay
   // which also uses config_.global_scale for the selection rectangle outline.
   // Using the passed 'scale' parameter would cause misalignment if they differ.
-  const float effective_scale = config_.global_scale;
+  const float effective_scale =
+      config_.global_scale > 0.0f ? config_.global_scale : 1.0f;
 
   // OPTIMIZATION: Use optimized rendering for large groups to improve
   // performance
@@ -1429,12 +1521,12 @@ void Canvas::DrawBitmapGroup(std::vector<int>& group, gfx::Tilemap& tilemap,
   if (start_tile_y > end_tile_y)
     std::swap(start_tile_y, end_tile_y);
 
-  // Calculate the size of the rectangle in 16x16 grid form
-  int rect_width = (end_tile_x - start_tile_x) * tile_size;
-  int rect_height = (end_tile_y - start_tile_y) * tile_size;
-
-  int tiles_per_row = rect_width / tile_size;
-  int tiles_per_col = rect_height / tile_size;
+  const int tiles_per_row = end_tile_x - start_tile_x;
+  const int tiles_per_col = end_tile_y - start_tile_y;
+  const float delta_width = static_cast<float>(tiles_per_row * tile_size);
+  const float delta_height = static_cast<float>(tiles_per_col * tile_size);
+  const float span_width = static_cast<float>((tiles_per_row + 1) * tile_size);
+  const float span_height = static_cast<float>((tiles_per_col + 1) * tile_size);
 
   // The rest of this function draws only these atlas tiles, so the scope can
   // end with the function. The tiles share a texture and stay in one command.
@@ -1452,9 +1544,12 @@ void Canvas::DrawBitmapGroup(std::vector<int>& group, gfx::Tilemap& tilemap,
       // Check if tile_id is within the range of tile16_individual_
       auto tilemap_size = tilemap.map_size.x;
       if (tile_id >= 0 && tile_id < tilemap_size) {
-        // Calculate the position of the tile within the rectangle
-        int tile_pos_x = (x + start_tile_x) * tile_size * effective_scale;
-        int tile_pos_y = (y + start_tile_y) * tile_size * effective_scale;
+        // Keep sub-pixel scaled tile positions as floats so fractional zooms
+        // stay aligned with DrawOverlay and the tile grid.
+        const float tile_pos_x =
+            static_cast<float>(x + start_tile_x) * tile_scale;
+        const float tile_pos_y =
+            static_cast<float>(y + start_tile_y) * tile_scale;
 
         // OPTIMIZATION: Use pre-calculated values for better performance with
         // large selections
@@ -1509,63 +1604,57 @@ void Canvas::DrawBitmapGroup(std::vector<int>& group, gfx::Tilemap& tilemap,
   // Performance optimization completed - tiles are now rendered with
   // pre-calculated values
 
-  // Reposition rectangle to follow mouse, but clamp to prevent wrapping across
-  // map boundaries
+  // Reposition rectangle to follow mouse in world space, clamping to prevent
+  // wrapping across map boundaries at any zoom scale.
   const ImGuiIO& io = GetIO();
   const ImVec2 origin(canvas_p0_.x + scrolling_.x, canvas_p0_.y + scrolling_.y);
-  const ImVec2 mouse_pos(io.MousePos.x - origin.x, io.MousePos.y - origin.y);
+  ImVec2 mouse_world((io.MousePos.x - origin.x) / effective_scale,
+                     (io.MousePos.y - origin.y) / effective_scale);
 
-  // CRITICAL FIX: Clamp BEFORE grid alignment for smoother dragging behavior
-  // This prevents the rectangle from even attempting to cross boundaries during
-  // drag
-  ImVec2 clamped_mouse_pos = mouse_pos;
+  if (config_.clamp_rect_to_local_maps && small_map > 0) {
+    const int mouse_local_map_x =
+        static_cast<int>(std::floor(mouse_world.x / small_map));
+    const int mouse_local_map_y =
+        static_cast<int>(std::floor(mouse_world.y / small_map));
 
-  if (config_.clamp_rect_to_local_maps) {
-    // Calculate which local map the mouse is in
-    int mouse_local_map_x = static_cast<int>(mouse_pos.x) / small_map;
-    int mouse_local_map_y = static_cast<int>(mouse_pos.y) / small_map;
+    const float potential_end_x = mouse_world.x + span_width;
+    const float potential_end_y = mouse_world.y + span_height;
 
-    // Calculate where the rectangle END would be if we place it at mouse
-    // position
-    float potential_end_x = mouse_pos.x + rect_width;
-    float potential_end_y = mouse_pos.y + rect_height;
+    const int potential_end_map_x =
+        static_cast<int>(std::floor((potential_end_x - 1.0f) / small_map));
+    const int potential_end_map_y =
+        static_cast<int>(std::floor((potential_end_y - 1.0f) / small_map));
 
-    // Check if this would cross local map boundary (512x512 blocks)
-    int potential_end_map_x = static_cast<int>(potential_end_x) / small_map;
-    int potential_end_map_y = static_cast<int>(potential_end_y) / small_map;
-
-    // Clamp mouse position to prevent crossing during drag
     if (potential_end_map_x != mouse_local_map_x) {
-      // Would cross horizontal boundary - clamp mouse to safe zone
-      float max_mouse_x = (mouse_local_map_x + 1) * small_map - rect_width;
-      clamped_mouse_pos.x = std::min(mouse_pos.x, max_mouse_x);
+      const float max_mouse_x =
+          static_cast<float>(mouse_local_map_x + 1) * small_map - span_width;
+      mouse_world.x = std::min(mouse_world.x, max_mouse_x);
     }
 
     if (potential_end_map_y != mouse_local_map_y) {
-      // Would cross vertical boundary - clamp mouse to safe zone
-      float max_mouse_y = (mouse_local_map_y + 1) * small_map - rect_height;
-      clamped_mouse_pos.y = std::min(mouse_pos.y, max_mouse_y);
+      const float max_mouse_y =
+          static_cast<float>(mouse_local_map_y + 1) * small_map - span_height;
+      mouse_world.y = std::min(mouse_world.y, max_mouse_y);
     }
   }
 
-  // Now grid-align the clamped position (in screen coords)
-  auto new_start_pos_screen =
-      AlignPosToGrid(clamped_mouse_pos, tile_size * effective_scale);
+  // Snap directly in world tile units to avoid scale multiply/divide drift.
+  const int snapped_tx =
+      static_cast<int>(std::floor(mouse_world.x / tile_size));
+  const int snapped_ty =
+      static_cast<int>(std::floor(mouse_world.y / tile_size));
+  ImVec2 new_start_pos_world(static_cast<float>(snapped_tx * tile_size),
+                             static_cast<float>(snapped_ty * tile_size));
 
-  // Convert to world coordinates for storage (selected_points_ stores world coords)
-  ImVec2 new_start_pos_world(new_start_pos_screen.x / effective_scale,
-                             new_start_pos_screen.y / effective_scale);
-
-  // Additional safety: clamp to overall map bounds (in world coordinates)
-  new_start_pos_world.x =
-      std::clamp(new_start_pos_world.x, 0.0f, large_map_width - rect_width);
-  new_start_pos_world.y =
-      std::clamp(new_start_pos_world.y, 0.0f, large_map_height - rect_height);
+  const float max_world_x = std::max(0.0f, large_map_width - span_width);
+  const float max_world_y = std::max(0.0f, large_map_height - span_height);
+  new_start_pos_world.x = std::clamp(new_start_pos_world.x, 0.0f, max_world_x);
+  new_start_pos_world.y = std::clamp(new_start_pos_world.y, 0.0f, max_world_y);
 
   selected_points_.clear();
   selected_points_.push_back(new_start_pos_world);
-  selected_points_.push_back(ImVec2(new_start_pos_world.x + rect_width,
-                                    new_start_pos_world.y + rect_height));
+  selected_points_.push_back(ImVec2(new_start_pos_world.x + delta_width,
+                                    new_start_pos_world.y + delta_height));
   select_rect_active_ = true;
 }
 
@@ -2083,6 +2172,7 @@ void Canvas::AddImageAt(ImTextureID texture, ImVec2 local_top_left,
                     canvas_p0_.y + local_top_left.y * global_scale_);
   ImVec2 screen_end(screen_pos.x + size.x * global_scale_,
                     screen_pos.y + size.y * global_scale_);
+  ScopedNearestSampling nearest_sampling(draw_list_);
   draw_list_->AddImage(texture, screen_pos, screen_end, ImVec2(0, 0),
                        ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
 }

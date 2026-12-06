@@ -204,6 +204,7 @@ set(
   app/editor/overworld/canvas/overworld_canvas_renderer.cc
   app/editor/overworld/canvas/overworld_collision_overlay.cc
   app/editor/overworld/canvas/overworld_context_actions.cc
+  app/editor/overworld/canvas/overworld_diagnostics_overlay.cc
   app/editor/overworld/canvas/overworld_navigation.cc
   app/editor/overworld/core/interaction_coordinator.cc
   app/editor/overworld/entity/entity.cc
@@ -236,6 +237,7 @@ set(
   app/editor/overworld/panels/debug_window_panel.cc
   app/editor/overworld/panels/gfx_groups_panel.cc
   app/editor/overworld/panels/map_properties_panel.cc
+  app/editor/overworld/panels/overworld_diagnostics_panel.cc
   app/editor/overworld/panels/overworld_item_list_panel.cc
   app/editor/overworld/panels/scratch_space_panel.cc
   app/editor/overworld/panels/shape_presets_panel.cc

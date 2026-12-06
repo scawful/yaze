@@ -1,6 +1,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/menu/status_bar.h"
@@ -602,8 +603,10 @@ bool OverworldEditor::ContributeHoverPosToStatusBar(
     status_bar->ClearCustomSegment("Pos");
     return false;
   }
-  const int tx = static_cast<int>(world_point->local_position.x / 16.0f) % 32;
-  const int ty = static_cast<int>(world_point->local_position.y / 16.0f) % 32;
+  const int tx =
+      static_cast<int>(std::floor(world_point->local_position.x / 16.0f)) % 32;
+  const int ty =
+      static_cast<int>(std::floor(world_point->local_position.y / 16.0f)) % 32;
   status_bar->SetCustomSegment("Pos", absl::StrFormat("(%d, %d)", tx, ty));
   return true;
 }

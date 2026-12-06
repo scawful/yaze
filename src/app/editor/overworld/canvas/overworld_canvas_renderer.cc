@@ -11,6 +11,7 @@
 
 // C++ standard library headers
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,6 +45,7 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/draw_sampling.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
@@ -331,10 +333,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
             ImGui::GetMousePos(), canvas_rt.canvas_p0, canvas_rt.scrolling,
             canvas_rt.scale, zelda3::kExpandedMapCount);
         if (target && target->map_id == 0xA0) {
+          const int local_x =
+              static_cast<int>(std::floor(target->world_position.x)) % 512 / 32;
+          const int local_y =
+              static_cast<int>(std::floor(target->world_position.y)) % 512 / 32;
           editor_->status_ = editor_->PaintLyraA0Terrain(
-              target->map_id,
-              static_cast<int>(target->world_position.x) % 512 / 32,
-              static_cast<int>(target->world_position.y) % 512 / 32,
+              target->map_id, local_x, local_y,
               static_cast<uint16_t>(editor_->lyra_terrain_brush_));
         }
       }
@@ -416,6 +420,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     // Draw toggleable overworld collision, record413, seam & entrance overlay.
     if (editor_->collision_overlay_ && editor_->collision_overlay_->visible()) {
       editor_->collision_overlay_->Draw(
+          canvas_rt, layout, editor_->current_world_, editor_->current_map_,
+          editor_->overworld_, editor_->rom_);
+    }
+    if (editor_->diagnostics_overlay_ &&
+        editor_->diagnostics_overlay_->visible()) {
+      editor_->diagnostics_overlay_->Draw(
           canvas_rt, layout, editor_->current_world_, editor_->current_map_,
           editor_->overworld_, editor_->rom_);
     }
@@ -1177,6 +1187,9 @@ void OverworldCanvasRenderer::DrawSplitPane(
           !split_tile_gesture_pane_.has_value()) {
         editor_->tile_painting_->SuspendCanvasGestures();
       }
+      if (!tile_tool || !owns_tile_pane) {
+        pane_canvas.mutable_points()->clear();
+      }
       if (is_active) {
         editor_->DrawLiveProposalGhost();
       }
@@ -1204,6 +1217,12 @@ void OverworldCanvasRenderer::DrawSplitPane(
         editor_->collision_overlay_->Draw(canvas_rt, split_layout,
                                           pane_state.world, pane_state.map_id,
                                           editor_->overworld_, editor_->rom_);
+      }
+      if (editor_->diagnostics_overlay_ &&
+          editor_->diagnostics_overlay_->visible()) {
+        editor_->diagnostics_overlay_->Draw(canvas_rt, single_layout,
+                                            pane_state.world, pane_state.map_id,
+                                            editor_->overworld_, editor_->rom_);
       }
 
       bool flight_path_consumed_input = false;
@@ -1377,6 +1396,38 @@ void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
 // subscreen overlay layer. The layer is built in the map's own palette;
 // background overlays (sky, pyramid, lava) only cover backdrop pixels and are
 // drawn opaque, front overlays (fog, canopy, rain, curtains) at half alpha.
+namespace {
+
+// Carries sub-pixel float map offsets from DrawOverworldMapsForCanvas into
+// DrawMapWithAreaLayersOnCanvas / DrawEventOverlayLayerForMap without altering
+// header signatures, keeping map textures aligned with tile grid overlays at
+// fractional zoom scales.
+thread_local const ImVec2* g_exact_map_offset = nullptr;
+
+class ScopedExactMapOffset {
+ public:
+  explicit ScopedExactMapOffset(const ImVec2& offset)
+      : value_(offset), prev_(g_exact_map_offset) {
+    g_exact_map_offset = &value_;
+  }
+  ~ScopedExactMapOffset() { g_exact_map_offset = prev_; }
+
+  ScopedExactMapOffset(const ScopedExactMapOffset&) = delete;
+  ScopedExactMapOffset& operator=(const ScopedExactMapOffset&) = delete;
+
+ private:
+  ImVec2 value_;
+  const ImVec2* prev_;
+};
+
+ImVec2 ResolveExactMapOffset(int map_x, int map_y) {
+  return g_exact_map_offset != nullptr
+             ? *g_exact_map_offset
+             : ImVec2(static_cast<float>(map_x), static_cast<float>(map_y));
+}
+
+}  // namespace
+
 void OverworldCanvasRenderer::DrawMapWithAreaLayers(int map_index, int map_x,
                                                     int map_y, float scale) {
   DrawMapWithAreaLayersOnCanvas(editor_->ow_map_canvas_, map_index, map_x,
@@ -1386,21 +1437,24 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayers(int map_index, int map_x,
 void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
     gui::Canvas& canvas, int map_index, int map_x, int map_y, float scale) {
   auto& bitmap = editor_->maps_bmp_[map_index];
+  const ImVec2 offset = ResolveExactMapOffset(map_x, map_y);
   const float size = kOverworldMapSize * scale;
-  const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
-                      canvas.zero_point().y + canvas.scrolling().y + map_y);
+  const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + offset.x,
+                      canvas.zero_point().y + canvas.scrolling().y + offset.y);
+  ImDrawList* draw_list =
+      canvas.draw_list() ? canvas.draw_list() : ImGui::GetWindowDrawList();
 
   // 1. Area backdrop color.
-  if (!bitmap.palette().empty()) {
+  if (draw_list && !bitmap.palette().empty()) {
     const ImVec4 rgb = bitmap.palette()[0].rgb();
-    ImGui::GetWindowDrawList()->AddRectFilled(
+    draw_list->AddRectFilled(
         origin, ImVec2(origin.x + size, origin.y + size),
         IM_COL32(static_cast<int>(rgb.x), static_cast<int>(rgb.y),
                  static_cast<int>(rgb.z), 255));  // yaze-lint: allow-color
   }
 
   // 2. Base terrain + Background Subscreen Layer (masked to backdrop pixels).
-  canvas.DrawBitmap(bitmap, map_x, map_y, scale);
+  canvas.DrawBitmap(bitmap, offset, scale);
 
   OverlayLayer* layer = nullptr;
   if (editor_->show_bg_subscreen_layer_ || editor_->show_fg_subscreen_layer_) {
@@ -1408,7 +1462,7 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   }
   if (editor_->show_bg_subscreen_layer_ && layer && layer->background &&
       layer->bitmap.is_active() && layer->bitmap.texture()) {
-    canvas.DrawBitmap(layer->bitmap, map_x, map_y, scale, 255);
+    canvas.DrawBitmap(layer->bitmap, offset, scale, 255);
   }
 
   // 3. Per-map Tile16 Event Overlay + ZScream-style perimeter border.
@@ -1420,7 +1474,7 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   // 4. Foreground Subscreen Layer (semi-transparent over terrain and events).
   if (editor_->show_fg_subscreen_layer_ && layer && !layer->background &&
       layer->bitmap.is_active() && layer->bitmap.texture()) {
-    canvas.DrawBitmap(layer->bitmap, map_x, map_y, scale, 128);
+    canvas.DrawBitmap(layer->bitmap, offset, scale, 128);
   }
 }
 
@@ -1514,10 +1568,12 @@ void OverworldCanvasRenderer::DrawEventOverlayLayerForMap(gui::Canvas& canvas,
       }
     }
 
+    const ImVec2 map_offset = ResolveExactMapOffset(map_x, map_y);
     auto* draw_list = canvas.draw_list();
     const float tile_px = 16.0f * scale;
-    const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
-                        canvas.zero_point().y + canvas.scrolling().y + map_y);
+    const ImVec2 origin(
+        canvas.zero_point().x + canvas.scrolling().x + map_offset.x,
+        canvas.zero_point().y + canvas.scrolling().y + map_offset.y);
     if (draw_list && !map->current_palette().empty()) {
       const ImVec4 bg = map->current_palette()[0].rgb();
       const ImU32 backdrop_col = IM_COL32(  // yaze-lint: allow-color
@@ -1532,7 +1588,7 @@ void OverworldCanvasRenderer::DrawEventOverlayLayerForMap(gui::Canvas& canvas,
       }
     }
     if (entry.bitmap.is_active() && entry.bitmap.texture()) {
-      canvas.DrawBitmap(entry.bitmap, map_x, map_y, scale);
+      canvas.DrawBitmap(entry.bitmap, map_offset, scale);
     }
   }
 
@@ -1540,9 +1596,11 @@ void OverworldCanvasRenderer::DrawEventOverlayLayerForMap(gui::Canvas& canvas,
   if (!draw_list) {
     return;
   }
+  const ImVec2 map_offset = ResolveExactMapOffset(map_x, map_y);
   const float tile_px = 16.0f * scale;
-  const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
-                      canvas.zero_point().y + canvas.scrolling().y + map_y);
+  const ImVec2 origin(
+      canvas.zero_point().x + canvas.scrolling().x + map_offset.x,
+      canvas.zero_point().y + canvas.scrolling().y + map_offset.y);
   // ZScream-style crisp white perimeter border around exposed overlay edges.
   // yaze-lint: allow-color
   const ImU32 border_col = IM_COL32(255, 255, 255, 240);
@@ -1657,6 +1715,9 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
 
   const int first_world = unified_layout ? 0 : active_world;
   const int end_world = unified_layout ? kOverworldWorldCount : first_world + 1;
+  ImDrawList* map_draw_list =
+      canvas.draw_list() ? canvas.draw_list() : ImGui::GetWindowDrawList();
+  gui::ScopedNearestSampling nearest_sampling(map_draw_list);
 
   for (int world = first_world; world < end_world; ++world) {
     if (unified_layout && !layout.IsWorldVisible(world)) {
@@ -1666,8 +1727,8 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
       const int world_index =
           OverworldCanvasLayout::MapIdFromLocalIndex(world, i);
       const ImVec2 map_origin_px = layout.MapOrigin(world_index);
-      const int map_x = static_cast<int>(map_origin_px.x * scale);
-      const int map_y = static_cast<int>(map_origin_px.y * scale);
+      const float map_x = map_origin_px.x * scale;
+      const float map_y = map_origin_px.y * scale;
 
       const float left = canvas_origin.x + map_x;
       const float top = canvas_origin.y + map_y;
@@ -1711,7 +1772,10 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
                       editor_->maps_bmp_[world_index].is_active();
 
       if (can_draw) {
-        DrawMapWithAreaLayersOnCanvas(canvas, world_index, map_x, map_y, scale);
+        ScopedExactMapOffset exact_offset(ImVec2(map_x, map_y));
+        DrawMapWithAreaLayersOnCanvas(
+            canvas, world_index, static_cast<int>(std::lround(map_x)),
+            static_cast<int>(std::lround(map_y)), scale);
       } else {
         // Draw a placeholder for maps that haven't loaded yet
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -1954,6 +2018,7 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
             gfx::Arena::TextureCommandType::CREATE, &sheet);
       }
       if (auto* tex = sheet.texture()) {
+        gui::ScopedNearestSampling nearest_sampling(canvas_rt.draw_list);
         canvas_rt.draw_list->AddImage((ImTextureID)(intptr_t)tex, p0, p1);
       } else {
         canvas_rt.draw_list->AddRectFilled(p0, p1, unclaimed_fill_col);
@@ -1975,7 +2040,7 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const float rel_x = mouse.x - origin.x;
     const float rel_y = mouse.y - origin.y;
-    const int hovered_row = static_cast<int>(rel_y / sheet_h);
+    const int hovered_row = static_cast<int>(std::floor(rel_y / sheet_h));
     if (rel_x >= 0.0f && rel_x < sheet_w && rel_y >= 0.0f && hovered_row >= 0 &&
         hovered_row < static_cast<int>(visible_sheets.size())) {
       const int hovered_sheet = visible_sheets[hovered_row];
@@ -2542,8 +2607,10 @@ void OverworldCanvasRenderer::DrawMapProperties() {
       absl::StatusOr<cli::overworld::AreaTileLocation> location =
           absl::OutOfRangeError("Outside overworld canvas");
       if (wp) {
-        const int tx = static_cast<int>(wp->local_position.x / kTile16Size);
-        const int ty = static_cast<int>(wp->local_position.y / kTile16Size);
+        const int tx =
+            static_cast<int>(std::floor(wp->local_position.x / kTile16Size));
+        const int ty =
+            static_cast<int>(std::floor(wp->local_position.y / kTile16Size));
         const int map_id =
             OverworldCanvasLayout::MapIdFromLocal(wp->world, tx / 32, ty / 32);
         location = cli::overworld::LocateScreenTile(editor_->overworld_, map_id,

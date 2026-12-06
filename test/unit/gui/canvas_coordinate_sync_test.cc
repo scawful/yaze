@@ -1,8 +1,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <functional>
+#include <string>
+
+#include "app/gfx/render/tilemap.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/canvas/canvas_draw.h"
+#include "app/gui/core/draw_sampling.h"
+#include "imgui/imgui.h"
 #include "testing.h"
 
 namespace yaze {
@@ -394,6 +401,224 @@ INSTANTIATE_TEST_SUITE_P(BothDrawPaths, CanvasRectangleCaptureTest,
                          [](const ::testing::TestParamInfo<bool>& info) {
                            return info.param ? "InteractionHandler" : "Runtime";
                          });
+
+namespace {
+
+volatile int g_canvas_test_sampler = 0;
+
+void CanvasTestSamplerNearest(const ImDrawList*, const ImDrawCmd*) {
+  g_canvas_test_sampler = 1;
+}
+
+void CanvasTestSamplerLinear(const ImDrawList*, const ImDrawCmd*) {
+  g_canvas_test_sampler = 2;
+}
+
+}  // namespace
+
+class CanvasZoomCoordinateRoundTripTest
+    : public ::testing::TestWithParam<float> {
+ protected:
+  void SetUp() override {
+    previous_context_ = ImGui::GetCurrentContext();
+    context_ = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context_);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1024, 768);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.ConfigInputTrickleEventQueue = false;
+    io.Fonts->AddFontDefault();
+
+    canvas_.Init("ZoomSyncCanvas", ImVec2(1024, 1024));
+  }
+
+  void TearDown() override {
+    ImGui::DestroyContext(context_);
+    ImGui::SetCurrentContext(previous_context_);
+  }
+
+  void RunFrame(ImVec2 mouse, bool right_down,
+                const std::function<void()>& body = {}) {
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, right_down);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(40, 30), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(640, 520), ImGuiCond_Always);
+    ImGui::Begin("ZoomSyncHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoResize);
+    canvas_.DrawBackground(ImVec2(1024, 1024));
+    canvas_.DrawSelectRect(0, 16, canvas_.global_scale());
+    if (body) {
+      body();
+    }
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  ImVec2 WorldToScreen(float wx, float wy) const {
+    return ImVec2(canvas_.zero_point().x + canvas_.scrolling().x +
+                      wx * canvas_.global_scale(),
+                  canvas_.zero_point().y + canvas_.scrolling().y +
+                      wy * canvas_.global_scale());
+  }
+
+  gui::Canvas canvas_;
+  ImGuiContext* previous_context_ = nullptr;
+  ImGuiContext* context_ = nullptr;
+};
+
+TEST_P(CanvasZoomCoordinateRoundTripTest,
+       SingleSelectAndMultiSelectRectRoundTripWithNonZeroScroll) {
+  const float scale = GetParam();
+  canvas_.set_global_scale(scale);
+  canvas_.set_scrolling(ImVec2(-112.0f * scale, -80.0f * scale));
+  RunFrame(ImVec2(-10, -10), false);
+
+  const ImVec2 p_press = WorldToScreen(10 * 16 + 13, 8 * 16 + 11);
+  const ImVec2 p_end = WorldToScreen(12 * 16 + 2, 10 * 16 + 4);
+
+  // Press at tile (10, 8), drag to tile (12, 10), release.
+  RunFrame(p_press, true);
+  EXPECT_FLOAT_EQ(canvas_.selected_tile_pos().x, 10.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_tile_pos().y, 8.0f);
+
+  RunFrame(p_end, true);
+  RunFrame(p_end, false);
+  ASSERT_TRUE(canvas_.select_rect_active());
+  ASSERT_EQ(canvas_.selected_points().size(), 2);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[0].x, 10 * 16.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[0].y, 8 * 16.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[1].x, 12 * 16.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[1].y, 10 * 16.0f);
+  ASSERT_EQ(canvas_.selected_tiles().size(), 9u);
+  EXPECT_FLOAT_EQ(canvas_.selected_tiles().front().x, 10.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_tiles().front().y, 8.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_tiles().back().x, 12.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_tiles().back().y, 10.0f);
+
+  // Reverse drag from tile (12, 10) back up-left to tile (10, 8).
+  RunFrame(p_end, true);
+  EXPECT_FLOAT_EQ(canvas_.selected_tile_pos().x, 12.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_tile_pos().y, 10.0f);
+  RunFrame(p_press, true);
+  RunFrame(p_press, false);
+  ASSERT_EQ(canvas_.selected_points().size(), 2);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[0].x, 12 * 16.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[0].y, 10 * 16.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[1].x, 10 * 16.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[1].y, 8 * 16.0f);
+  ASSERT_EQ(canvas_.selected_tiles().size(), 9u);
+  EXPECT_FLOAT_EQ(canvas_.selected_tiles().front().x, 10.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_tiles().back().x, 12.0f);
+}
+
+TEST_P(CanvasZoomCoordinateRoundTripTest,
+       DrawBitmapFloatOffsetAndAddImageAtKeepExactPositionAndNearestSampling) {
+  const float scale = GetParam();
+  canvas_.set_global_scale(scale);
+  canvas_.set_scrolling(ImVec2(-64.0f * scale, -48.0f * scale));
+  RunFrame(ImVec2(-10, -10), false);
+
+  gfx::Bitmap bmp;
+  std::vector<uint8_t> pixels(512 * 512, 1);
+  bmp.Create(512, 512, 8, pixels);
+  int tex_tag = 0;
+  bmp.set_texture(&tex_tag);
+  const ImTextureID tex_id = (ImTextureID)(intptr_t)&tex_tag;
+
+  ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+  const ImDrawCallback saved_nearest =
+      platform_io.DrawCallback_SetSamplerNearest;
+  const ImDrawCallback saved_linear = platform_io.DrawCallback_SetSamplerLinear;
+  platform_io.DrawCallback_SetSamplerNearest = &CanvasTestSamplerNearest;
+  platform_io.DrawCallback_SetSamplerLinear = &CanvasTestSamplerLinear;
+
+  const ImVec2 float_offset(512.0f * 0.7f, 512.0f * 0.3f);  // 358.4f, 153.6f
+  RunFrame(ImVec2(-10, -10), false, [&] {
+    canvas_.DrawBitmap(bmp, float_offset, scale, 255);
+    canvas_.AddImageAt(tex_id, ImVec2(100.0f, 120.0f), ImVec2(32.0f, 32.0f));
+  });
+
+  bmp.set_texture(nullptr);
+  platform_io.DrawCallback_SetSamplerNearest = saved_nearest;
+  platform_io.DrawCallback_SetSamplerLinear = saved_linear;
+
+  std::string seq;
+  float first_quad_x = -1.0f;
+  float first_quad_y = -1.0f;
+  const auto* draw_data = ImGui::GetDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  for (const auto* draw_list : draw_data->CmdLists) {
+    for (const auto& cmd : draw_list->CmdBuffer) {
+      if (cmd.UserCallback == &CanvasTestSamplerNearest) {
+        seq += 'N';
+      } else if (cmd.UserCallback == &CanvasTestSamplerLinear) {
+        seq += 'L';
+      } else if (cmd.UserCallback == nullptr && cmd.ElemCount > 0 &&
+                 cmd.TexRef._TexData == nullptr && cmd.GetTexID() == tex_id) {
+        seq += 'I';
+        if (first_quad_x < 0.0f) {
+          const auto vidx = draw_list->IdxBuffer[cmd.IdxOffset] + cmd.VtxOffset;
+          first_quad_x = draw_list->VtxBuffer[vidx].pos.x;
+          first_quad_y = draw_list->VtxBuffer[vidx].pos.y;
+        }
+      }
+    }
+  }
+  EXPECT_EQ(seq, "NILNIL");
+  EXPECT_FLOAT_EQ(first_quad_x, canvas_.zero_point().x + canvas_.scrolling().x +
+                                    float_offset.x);
+  EXPECT_FLOAT_EQ(first_quad_y, canvas_.zero_point().y + canvas_.scrolling().y +
+                                    float_offset.y);
+}
+
+TEST_P(CanvasZoomCoordinateRoundTripTest,
+       DrawBitmapGroupClampsInWorldSpaceAcrossZoomAndScroll) {
+  const float scale = GetParam();
+  canvas_.set_global_scale(scale);
+  canvas_.set_scrolling(ImVec2(-400.0f * scale, -400.0f * scale));
+  canvas_.GetConfig().clamp_rect_to_local_maps = true;
+  RunFrame(ImVec2(-10, -10), false);
+
+  auto* sel = canvas_.mutable_selected_points();
+  sel->clear();
+  sel->push_back(ImVec2(0.0f, 0.0f));
+  sel->push_back(ImVec2(32.0f, 16.0f));  // 3x2 tiles (span 48x32 world px).
+
+  gfx::Tilemap tilemap;
+  tilemap.tile_size = {16, 16};
+  tilemap.map_size = {8, 1};
+  std::vector<uint8_t> atlas_px(128 * 16, 1);
+  tilemap.atlas.Create(128, 16, 8, atlas_px);
+  int tex_tag = 0;
+  tilemap.atlas.set_texture(&tex_tag);
+  std::vector<int> group = {0, 1, 2, 3, 4, 5};
+
+  // Hover near the right/bottom boundary (500, 498) inside local map 0 (512px)
+  // at zoomed & scrolled view; a 3x2 footprint (48x32) must clamp top-left to
+  // tile (29, 30) -> world (464, 480) and bottom-right inclusive corner to
+  // (496, 496), staying inside [0..512).
+  const ImVec2 near_edge = WorldToScreen(500.0f, 498.0f);
+  RunFrame(near_edge, false, [&] {
+    canvas_.DrawBitmapGroup(group, tilemap, 16, scale, 0x200,
+                            ImVec2(0x1000, 0x1000));
+  });
+  tilemap.atlas.set_texture(nullptr);
+
+  ASSERT_EQ(canvas_.selected_points().size(), 2);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[0].x, 464.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[0].y, 480.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[1].x, 496.0f);
+  EXPECT_FLOAT_EQ(canvas_.selected_points()[1].y, 496.0f);
+}
+
+INSTANTIATE_TEST_SUITE_P(ZoomLevels, CanvasZoomCoordinateRoundTripTest,
+                         ::testing::Values(0.5f, 0.75f, 1.0f, 1.5f, 2.0f,
+                                           3.0f));
 
 }  // namespace test
 }  // namespace yaze
