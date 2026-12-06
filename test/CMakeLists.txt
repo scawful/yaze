@@ -857,6 +857,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon_fun_metrics_test.cc
     unit/zelda3/dungeon/dungeon_path_audit_test.cc
     unit/zelda3/dungeon/minecart_audit_test.cc
+    unit/zelda3/dungeon/custom_collision_bank_compaction_test.cc
     unit/zelda3/dungeon/track_collision_generator_test.cc
     unit/zelda3/dungeon/room_layer_manager_test.cc
     unit/zelda3/dungeon/draw_routine_mapping_test.cc

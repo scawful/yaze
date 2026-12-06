@@ -737,5 +737,22 @@ TEST(MinecartAuditTopologyTest,
   EXPECT_EQ(CountFindings(opt_out.rooms[0], "excessive_track_windiness"), 0);
 }
 
+TEST(MinecartAuditTopologyTest,
+     VisualAnyPieceOnSwitchTileUsesCollisionPortsForTermination) {
+  // 0x31 subtype 14 (track_any) at (20,20) over SwitchBL ($D1: N,S,E): the
+  // west port must not be reported as an unterminated end.
+  MinecartRoomInput room;
+  room.room_id = 0x87;
+  AddTrack31(room, 20, 20, 14);
+  SetTile(room, 20, 20, 0xD1);
+  const auto report = AuditMinecartRoomInputs({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  for (const auto& f : report.rooms[0].findings) {
+    if (f.code == "unterminated_track_end") {
+      EXPECT_EQ(f.message.find("ends west"), std::string::npos) << f.message;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

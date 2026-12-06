@@ -5,12 +5,15 @@
 #include <bitset>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
+#include "app/gfx/util/compression.h"
 #include "core/features.h"
 #include "rom/snes.h"
 #include "rom/write_fence.h"
@@ -19,6 +22,7 @@
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/game_data.h"
 
 namespace yaze {
 namespace zelda3 {
@@ -590,6 +594,141 @@ absl::StatusOr<TrackCollisionResult> GenerateTrackCollision(
   return result;
 }
 
+namespace {
+
+struct ReservedBankSpan {
+  uint32_t start = 0;
+  uint32_t end = 0;
+};
+
+// Collects foreign non-collision spans (e.g. compressed graphics sheets like
+// Oracle Sheet 0x29 at $A5:C800 / PC 0x12C800) that live inside
+// [kCustomCollisionDataPosition, kCustomCollisionDataSoftEnd). Scans both the
+// vanilla US GFX pointer table (0x4F80/0x505F/0x513E) and the Oracle Bank $23
+// expanded sheet pointer table ($23:FD00/$23:FE00/$23:FF00).
+absl::StatusOr<std::vector<ReservedBankSpan>> CollectReservedBankSpans(
+    const std::vector<uint8_t>& data) {
+  constexpr uint32_t kVanillaGfxPtrBank = 0x004F80;
+  constexpr uint32_t kVanillaGfxPtrHigh = 0x00505F;
+  constexpr uint32_t kVanillaGfxPtrLow = 0x00513E;
+  const uint32_t data_start =
+      static_cast<uint32_t>(kCustomCollisionDataPosition);
+  const uint32_t soft_end = static_cast<uint32_t>(kCustomCollisionDataSoftEnd);
+
+  std::vector<ReservedBankSpan> spans;
+  auto scan_table = [&](uint32_t bank_pc, uint32_t high_pc, uint32_t low_pc,
+                        uint32_t count) -> absl::Status {
+    if (static_cast<size_t>(bank_pc) + count > data.size() ||
+        static_cast<size_t>(high_pc) + count > data.size() ||
+        static_cast<size_t>(low_pc) + count > data.size()) {
+      return absl::OkStatus();
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t snes = (static_cast<uint32_t>(data[bank_pc + i]) << 16) |
+                            (static_cast<uint32_t>(data[high_pc + i]) << 8) |
+                            data[low_pc + i];
+      if (snes == 0x000000u || snes == 0xFFFFFFu) {
+        continue;
+      }
+      const uint8_t snes_bank = static_cast<uint8_t>(snes >> 16);
+      if ((snes & 0xFFFFu) < 0x8000u || snes_bank == 0x7Eu ||
+          snes_bank == 0x7Fu) {
+        continue;
+      }
+      const uint32_t pc = SnesToPc(snes);
+      if (pc < data_start || pc >= soft_end || pc >= data.size()) {
+        continue;
+      }
+      auto decoded = gfx::lc_lz2::DecompressExact(data.data(), data.size(), pc,
+                                                  /*max_output=*/0x8000,
+                                                  /*big_endian_copy=*/false);
+      if (!decoded.ok() || decoded->compressed_size == 0) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Graphics sheet 0x%02X at $%06X (PC 0x%06X) inside custom "
+            "collision bank failed LC-LZ2 decode: %s",
+            i, snes, pc, decoded.status().message()));
+      }
+      const uint32_t end_pc = static_cast<uint32_t>(std::min<size_t>(
+          static_cast<size_t>(pc) + decoded->compressed_size, soft_end));
+      spans.push_back(ReservedBankSpan{pc, end_pc});
+    }
+    return absl::OkStatus();
+  };
+
+  RETURN_IF_ERROR(scan_table(kVanillaGfxPtrBank, kVanillaGfxPtrHigh,
+                             kVanillaGfxPtrLow, kLegacyNumGfxSheets));
+  RETURN_IF_ERROR(scan_table(
+      SnesToPc(kOracleSheetBankArraySnes), SnesToPc(kOracleSheetHighArraySnes),
+      SnesToPc(kOracleSheetLowArraySnes), kNumGfxSheets));
+
+  std::sort(spans.begin(), spans.end(),
+            [](const ReservedBankSpan& a, const ReservedBankSpan& b) {
+              return std::tie(a.start, a.end) < std::tie(b.start, b.end);
+            });
+  std::vector<ReservedBankSpan> merged;
+  for (const auto& s : spans) {
+    if (!merged.empty() && s.start <= merged.back().end) {
+      merged.back().end = std::max(merged.back().end, s.end);
+    } else {
+      merged.push_back(s);
+    }
+  }
+  return merged;
+}
+
+uint32_t AdvancePastReserved(uint32_t cursor, uint32_t length,
+                             const std::vector<ReservedBankSpan>& reserved) {
+  for (const auto& r : reserved) {
+    if (cursor < r.end && cursor + length > r.start) {
+      cursor = r.end;
+    }
+  }
+  return cursor;
+}
+
+uint32_t ReservedBytesInRange(const std::vector<ReservedBankSpan>& reserved,
+                              uint32_t from, uint32_t to) {
+  uint32_t total = 0;
+  for (const auto& r : reserved) {
+    const uint32_t lo = std::max(from, r.start);
+    const uint32_t hi = std::min(to, r.end);
+    if (hi > lo) {
+      total += hi - lo;
+    }
+  }
+  return total;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> UnreservedDataSegments(
+    const std::vector<ReservedBankSpan>& reserved) {
+  const uint32_t data_start =
+      static_cast<uint32_t>(kCustomCollisionDataPosition);
+  const uint32_t soft_end = static_cast<uint32_t>(kCustomCollisionDataSoftEnd);
+  std::vector<std::pair<uint32_t, uint32_t>> segments;
+  uint32_t cur = data_start;
+  for (const auto& r : reserved) {
+    if (r.start > cur) {
+      segments.emplace_back(cur, std::min(r.start, soft_end));
+    }
+    cur = std::max(cur, std::min(r.end, soft_end));
+  }
+  if (cur < soft_end) {
+    segments.emplace_back(cur, soft_end);
+  }
+  return segments;
+}
+
+absl::Status AllowUnreservedDataFence(
+    yaze::rom::WriteFence* fence,
+    const std::vector<ReservedBankSpan>& reserved) {
+  for (const auto& [seg_start, seg_end] : UnreservedDataSegments(reserved)) {
+    RETURN_IF_ERROR(fence->Allow(seg_start, seg_end, "CustomCollisionData"));
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 absl::Status WriteTrackCollision(Rom* rom, int room_id,
                                  const CustomCollisionMap& map) {
   if (!rom || !rom->is_loaded()) {
@@ -626,17 +765,16 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
         "Custom collision data region truncated (ROM too small)");
   }
 
+  ASSIGN_OR_RETURN(const auto reserved, CollectReservedBankSpans(data));
+
   // Save-time guardrails: only allow writes to the collision pointer table and
-  // collision data bank (excluding the reserved WaterFill tail region).
+  // unreserved collision data segments (excluding WaterFill and Bank $25 GFX).
   yaze::rom::WriteFence fence;
   RETURN_IF_ERROR(fence.Allow(
       static_cast<uint32_t>(kCustomCollisionRoomPointers),
       static_cast<uint32_t>(kCustomCollisionRoomPointers + ptrs_size),
       "CustomCollisionPointers"));
-  RETURN_IF_ERROR(
-      fence.Allow(static_cast<uint32_t>(kCustomCollisionDataPosition),
-                  static_cast<uint32_t>(kCustomCollisionDataSoftEnd),
-                  "CustomCollisionData"));
+  RETURN_IF_ERROR(AllowUnreservedDataFence(&fence, reserved));
   yaze::rom::ScopedWriteFence scope(rom, &fence);
 
   // Preserve sparse F0F0 semantics for ordinary track maps (only HasOverride
@@ -749,6 +887,21 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
   }
   if (unique && encoded.size() <= target_size) {
     write_pos = target->start;
+  } else {
+    write_pos = AdvancePastReserved(
+        max_used_pc, static_cast<uint32_t>(encoded.size()), reserved);
+    if (write_pos + encoded.size() > kCustomCollisionDataSoftEnd) {
+      auto compact = EncodeCompactCollision(map);
+      if (compact.size() < encoded.size()) {
+        encoded = std::move(compact);
+        if (unique && encoded.size() <= target_size) {
+          write_pos = target->start;
+        } else {
+          write_pos = AdvancePastReserved(
+              max_used_pc, static_cast<uint32_t>(encoded.size()), reserved);
+        }
+      }
+    }
   }
 
   // Append when there is no safe reusable span, then check available space.
@@ -793,6 +946,260 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
   RETURN_IF_ERROR(rom->WriteByte(ptr_offset + 2, (snes_addr >> 16) & 0xFF));
 
   return absl::OkStatus();
+}
+
+namespace {
+
+struct BankBlob {
+  uint32_t start = 0;
+  uint32_t end = 0;
+  std::vector<int> rooms;
+};
+
+// Distinct payload spans (rooms aliasing the same span share one entry),
+// ordered by start address. Validates every non-zero room pointer.
+absl::StatusOr<std::vector<BankBlob>> CollectBankBlobs(
+    const std::vector<uint8_t>& data, int room_count) {
+  if (data.empty()) {
+    return absl::FailedPreconditionError("ROM vector is empty");
+  }
+  const size_t safe_end =
+      std::min(data.size(), static_cast<size_t>(kCustomCollisionDataSoftEnd));
+  std::map<std::pair<uint32_t, uint32_t>, std::vector<int>> grouped;
+  for (int r = 0; r < room_count; ++r) {
+    const int ptr_offset = kCustomCollisionRoomPointers + r * 3;
+    if (ptr_offset + 2 >= static_cast<int>(data.size())) {
+      continue;
+    }
+    const uint32_t snes_ptr = data[ptr_offset] | (data[ptr_offset + 1] << 8) |
+                              (data[ptr_offset + 2] << 16);
+    if (snes_ptr == 0) {
+      continue;
+    }
+    const uint32_t pc = SnesToPc(snes_ptr);
+    if (pc < static_cast<uint32_t>(kCustomCollisionDataPosition)) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Custom collision pointer for room 0x%02X points "
+                          "before data region (pc=0x%06X)",
+                          r, pc));
+    }
+    if (pc >= static_cast<uint32_t>(kCustomCollisionDataSoftEnd) ||
+        pc >= data.size()) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Custom collision pointer for room 0x%02X is "
+                          "outside the data region (pc=0x%06X)",
+                          r, pc));
+    }
+    ASSIGN_OR_RETURN(const uint32_t end_pc,
+                     FindCollisionBlobEnd(data, pc, safe_end, r, nullptr));
+    grouped[{pc, end_pc}].push_back(r);
+  }
+  std::vector<BankBlob> blobs;
+  blobs.reserve(grouped.size());
+  for (auto& [span, rooms] : grouped) {
+    blobs.push_back(BankBlob{span.first, span.second, std::move(rooms)});
+  }
+  return blobs;
+}
+
+CustomCollisionBankStats StatsFromBlobs(
+    const std::vector<BankBlob>& blobs,
+    const std::vector<ReservedBankSpan>& reserved) {
+  const uint32_t data_start =
+      static_cast<uint32_t>(kCustomCollisionDataPosition);
+  const uint32_t soft_end = static_cast<uint32_t>(kCustomCollisionDataSoftEnd);
+  CustomCollisionBankStats stats;
+  stats.high_water_pc = data_start;
+  stats.unique_blobs = static_cast<int>(blobs.size());
+  uint32_t covered_to = data_start;
+  for (const auto& blob : blobs) {  // sorted by (start, end)
+    stats.rooms_with_data += static_cast<int>(blob.rooms.size());
+    const uint32_t from = std::max(blob.start, covered_to);
+    if (blob.end > from) {
+      stats.bytes_used += blob.end - from;
+      covered_to = blob.end;
+    }
+    stats.high_water_pc = std::max(stats.high_water_pc, blob.end);
+  }
+  stats.reserved_bytes = ReservedBytesInRange(reserved, data_start, soft_end);
+  const uint32_t reserved_below =
+      ReservedBytesInRange(reserved, data_start, stats.high_water_pc);
+  const uint32_t reserved_above =
+      ReservedBytesInRange(reserved, stats.high_water_pc, soft_end);
+  const uint32_t span_below = stats.high_water_pc - data_start;
+  stats.hole_bytes = span_below > stats.bytes_used + reserved_below
+                         ? span_below - stats.bytes_used - reserved_below
+                         : 0;
+  const uint32_t span_above = soft_end - stats.high_water_pc;
+  stats.bytes_free =
+      span_above > reserved_above ? span_above - reserved_above : 0;
+  return stats;
+}
+
+}  // namespace
+
+absl::StatusOr<CustomCollisionBankStats> AnalyzeCustomCollisionBank(
+    const std::vector<uint8_t>& rom_data) {
+  if (!HasCustomCollisionDataRegion(rom_data.size())) {
+    return absl::FailedPreconditionError(
+        "Custom collision data region not present in this ROM");
+  }
+  ASSIGN_OR_RETURN(const auto blobs,
+                   CollectBankBlobs(rom_data, ResolveRoomCount(rom_data)));
+  ASSIGN_OR_RETURN(const auto reserved, CollectReservedBankSpans(rom_data));
+  return StatsFromBlobs(blobs, reserved);
+}
+
+absl::StatusOr<CustomCollisionBankStats> CompactCustomCollisionBank(
+    Rom* rom, std::span<const int> clear_rooms) {
+  if (!rom || !rom->is_loaded()) {
+    return absl::InvalidArgumentError("ROM not loaded");
+  }
+  const std::vector<uint8_t> data = rom->vector();
+  const int room_count = ResolveRoomCount(data);
+  if (!HasCustomCollisionPointerTable(data.size(), room_count) ||
+      !HasCustomCollisionDataRegion(data.size())) {
+    return absl::FailedPreconditionError(
+        "Custom collision region not present in this ROM");
+  }
+
+  ASSIGN_OR_RETURN(auto blobs, CollectBankBlobs(data, room_count));
+  ASSIGN_OR_RETURN(const auto reserved, CollectReservedBankSpans(data));
+  const CustomCollisionBankStats before_stats = StatsFromBlobs(blobs, reserved);
+  // Packing moves payloads independently, so partially overlapping spans (one
+  // payload starting inside another) or spans colliding with a reserved Bank
+  // $25 graphics sheet cannot be compacted safely.
+  uint32_t previous_end = 0;
+  for (const auto& blob : blobs) {
+    if (blob.start < previous_end) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Custom collision payloads overlap at 0x%06X (room 0x%02X); "
+          "refusing to compact",
+          blob.start, blob.rooms.front()));
+    }
+    for (const auto& r : reserved) {
+      if (blob.start < r.end && blob.end > r.start) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Custom collision payload for room 0x%02X (0x%06X..0x%06X) "
+            "overlaps reserved Bank $25 graphics sheet (0x%06X..0x%06X); "
+            "refusing to compact",
+            blob.rooms.front(), blob.start, blob.end, r.start, r.end));
+      }
+    }
+    previous_end = blob.end;
+  }
+
+  const std::vector<BankBlob> original_blobs = blobs;
+  std::vector<uint8_t> candidate = data;
+  if (!clear_rooms.empty()) {
+    std::vector<bool> clearing(static_cast<size_t>(room_count), false);
+    for (int r : clear_rooms) {
+      if (r >= 0 && r < room_count) {
+        clearing[static_cast<size_t>(r)] = true;
+        const int ptr_offset = kCustomCollisionRoomPointers + r * 3;
+        candidate[ptr_offset] = 0;
+        candidate[ptr_offset + 1] = 0;
+        candidate[ptr_offset + 2] = 0;
+      }
+    }
+    for (auto& blob : blobs) {
+      blob.rooms.erase(std::remove_if(blob.rooms.begin(), blob.rooms.end(),
+                                      [&](int r) {
+                                        return r >= 0 && r < room_count &&
+                                               clearing[static_cast<size_t>(r)];
+                                      }),
+                       blob.rooms.end());
+    }
+    blobs.erase(
+        std::remove_if(blobs.begin(), blobs.end(),
+                       [](const BankBlob& b) { return b.rooms.empty(); }),
+        blobs.end());
+  }
+
+  // Zero ONLY spans owned by original collision blobs (including cleared rooms)
+  // — never blindly zero unowned gaps or foreign Bank $25 graphics sheets.
+  for (const auto& orig : original_blobs) {
+    std::fill(candidate.begin() + orig.start, candidate.begin() + orig.end, 0);
+  }
+
+  const uint32_t old_high_water = before_stats.high_water_pc;
+  const uint32_t data_start =
+      static_cast<uint32_t>(kCustomCollisionDataPosition);
+  const uint32_t soft_end = static_cast<uint32_t>(kCustomCollisionDataSoftEnd);
+  uint32_t cursor = data_start;
+  std::vector<BankBlob> packed_blobs;
+  packed_blobs.reserve(blobs.size());
+  for (const auto& blob : blobs) {
+    const uint32_t length = blob.end - blob.start;
+    cursor = AdvancePastReserved(cursor, length, reserved);
+    if (cursor + length > soft_end) {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Compacted collision data would end at 0x%06X, past 0x%06X",
+          cursor + length, soft_end));
+    }
+    std::copy(data.begin() + blob.start, data.begin() + blob.end,
+              candidate.begin() + cursor);
+    const uint32_t snes = PcToSnes(cursor);
+    for (int r : blob.rooms) {
+      const int ptr_offset = kCustomCollisionRoomPointers + r * 3;
+      candidate[ptr_offset] = static_cast<uint8_t>(snes & 0xFF);
+      candidate[ptr_offset + 1] = static_cast<uint8_t>((snes >> 8) & 0xFF);
+      candidate[ptr_offset + 2] = static_cast<uint8_t>((snes >> 16) & 0xFF);
+    }
+    packed_blobs.push_back(BankBlob{cursor, cursor + length, blob.rooms});
+    cursor += length;
+  }
+
+  CustomCollisionBankStats stats = StatsFromBlobs(packed_blobs, reserved);
+  stats.bytes_reclaimed = old_high_water > stats.high_water_pc
+                              ? old_high_water - stats.high_water_pc
+                              : 0;
+  if (candidate == data) {
+    return stats;  // Already packed.
+  }
+  stats.compacted = true;
+
+  const int ptrs_size = room_count * 3;
+  yaze::rom::WriteFence fence;
+  RETURN_IF_ERROR(fence.Allow(
+      static_cast<uint32_t>(kCustomCollisionRoomPointers),
+      static_cast<uint32_t>(kCustomCollisionRoomPointers + ptrs_size),
+      "CustomCollisionPointers"));
+  RETURN_IF_ERROR(AllowUnreservedDataFence(&fence, reserved));
+  yaze::rom::ScopedWriteFence scope(rom, &fence);
+
+  // Collect only minimal modified subranges strictly within unreserved segments
+  // so no write ever touches a reserved Bank $25 graphics sheet.
+  std::vector<std::pair<uint32_t, uint32_t>> write_ranges;
+  for (const auto& [seg_start, seg_end] : UnreservedDataSegments(reserved)) {
+    uint32_t first_diff = seg_end;
+    uint32_t last_diff = seg_start;
+    for (uint32_t i = seg_start; i < seg_end; ++i) {
+      if (candidate[i] != data[i]) {
+        first_diff = std::min(first_diff, i);
+        last_diff = i + 1;
+      }
+    }
+    if (first_diff < last_diff) {
+      write_ranges.emplace_back(first_diff, last_diff);
+    }
+  }
+  write_ranges.emplace_back(
+      static_cast<uint32_t>(kCustomCollisionRoomPointers),
+      static_cast<uint32_t>(kCustomCollisionRoomPointers + ptrs_size));
+
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+        data, std::move(candidate), write_ranges));
+    return stats;
+  }
+  for (const auto& [range_start, range_end] : write_ranges) {
+    RETURN_IF_ERROR(
+        rom->WriteVector(static_cast<int>(range_start),
+                         std::vector<uint8_t>(candidate.begin() + range_start,
+                                              candidate.begin() + range_end)));
+  }
+  return stats;
 }
 
 std::string VisualizeCollisionMap(const CustomCollisionMap& map) {
