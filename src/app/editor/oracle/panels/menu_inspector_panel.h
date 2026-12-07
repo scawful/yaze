@@ -7,7 +7,7 @@
 #include "app/editor/core/content_registry.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
-#include "core/oracle_menu_registry.h"
+#include "hacks/oracle/oracle_menu_registry.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 

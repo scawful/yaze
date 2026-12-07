@@ -6,10 +6,10 @@
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "hacks/oracle/abyss_gbc_style.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
-#include "zelda3/dungeon/abyss_gbc_style.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room.h"

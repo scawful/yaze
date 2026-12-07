@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
-#include "zelda3/dungeon/abyss_gbc_style.h"
+#include "hacks/oracle/abyss_gbc_style.h"
 
 namespace yaze {
 namespace project {

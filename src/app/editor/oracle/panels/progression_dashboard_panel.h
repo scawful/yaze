@@ -23,9 +23,9 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/empty_state.h"
 #include "core/hack_manifest.h"
-#include "core/oracle_progression.h"
-#include "core/oracle_progression_loader.h"
 #include "core/project.h"
+#include "hacks/oracle/oracle_progression.h"
+#include "hacks/oracle/oracle_progression_loader.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 

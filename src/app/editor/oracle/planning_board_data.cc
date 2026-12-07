@@ -23,7 +23,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/strip.h"
 #include "app/editor/oracle/story_event_graph_navigation.h"
-#include "core/oracle_apothecary_index.h"
+#include "hacks/oracle/oracle_apothecary_index.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/indexed_png.h"

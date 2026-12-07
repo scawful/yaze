@@ -8,8 +8,8 @@
 #include "cli/handlers/game/oracle_menu_commands.h"
 #include "cli/handlers/game/oracle_smoke_check_commands.h"
 #include "core/hack_manifest.h"
-#include "core/oracle_progression_loader.h"
 #include "core/project.h"
+#include "hacks/oracle/oracle_progression_loader.h"
 
 namespace yaze::editor {
 namespace {

@@ -28,10 +28,6 @@ set(YAZE_CORE_LIB_SOURCES
   hack_manifest.cc
   manifest_write_policy.cc
   native_save_receipt.cc
-  oracle_menu_registry.cc
-  oracle_progression.cc
-  oracle_progression_loader.cc
-  oracle_apothecary_index.cc
   project.cc
   project_editor_lock.cc
   project_workspace.cc
@@ -88,6 +84,7 @@ endif()
 target_link_libraries(yaze_core_lib PUBLIC
   yaze_util          # Logging, file I/O, platform paths
   yaze_zelda3        # Resource labels and Zelda3 data model helpers
+  yaze_hack_oracle_base
   ${ABSL_TARGETS}    # Abseil for Status/StatusOr
   ${CMAKE_DL_LIBS}   # Dynamic library loading
 )

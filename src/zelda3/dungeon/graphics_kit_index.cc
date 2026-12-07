@@ -5,8 +5,8 @@
 #include <unordered_map>
 
 #include "absl/strings/str_format.h"
+#include "hacks/oracle/abyss_gbc_style.h"
 #include "rom/rom.h"
-#include "zelda3/dungeon/abyss_gbc_style.h"
 #include "zelda3/dungeon/dungeon_limits.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"

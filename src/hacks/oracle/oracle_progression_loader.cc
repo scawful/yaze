@@ -1,4 +1,4 @@
-#include "core/oracle_progression_loader.h"
+#include "hacks/oracle/oracle_progression_loader.h"
 
 #include <cstdint>
 #include <fstream>
@@ -42,4 +42,3 @@ absl::StatusOr<OracleProgressionState> LoadOracleProgressionFromSrmFile(
 }
 
 }  // namespace yaze::core
-

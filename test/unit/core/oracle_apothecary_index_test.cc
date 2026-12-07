@@ -1,4 +1,4 @@
-#include "core/oracle_apothecary_index.h"
+#include "hacks/oracle/oracle_apothecary_index.h"
 
 #include <gtest/gtest.h>
 
@@ -12,8 +12,8 @@
 #include <vector>
 
 #include "core/custom_gfx_manifest.h"
-#include "core/oracle_progression.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
+#include "hacks/oracle/oracle_progression.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/snes.h"

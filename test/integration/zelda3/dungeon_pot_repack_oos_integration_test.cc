@@ -34,6 +34,7 @@
 #include "core/features.h"
 #include "core/hack_manifest.h"
 #include "core/project.h"
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "rom/write_fence.h"
@@ -43,7 +44,6 @@
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_validator.h"
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/resource_labels.h"
 

@@ -1,4 +1,4 @@
-#include "core/oracle_progression_loader.h"
+#include "hacks/oracle/oracle_progression_loader.h"
 
 #include <chrono>
 #include <cstdint>
@@ -16,13 +16,13 @@ namespace yaze::core {
 namespace {
 
 std::filesystem::path MakeUniqueTempFile(const std::string& prefix,
-                                        const std::string& ext) {
+                                         const std::string& ext) {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
   const std::string name =
-      prefix + "_" + (info ? (std::string(info->test_suite_name()) + "_" +
-                              info->name())
-                          : "unknown_test") +
+      prefix + "_" +
+      (info ? (std::string(info->test_suite_name()) + "_" + info->name())
+            : "unknown_test") +
       "_" + std::to_string(now) + ext;
   return std::filesystem::temp_directory_path() / name;
 }
@@ -31,8 +31,8 @@ void WriteBinaryFile(const std::filesystem::path& path,
                      const std::vector<uint8_t>& data) {
   std::filesystem::create_directories(path.parent_path());
   std::ofstream file(path, std::ios::binary);
-  ASSERT_TRUE(file.is_open()) << "Failed to open file for writing: "
-                              << path.string();
+  ASSERT_TRUE(file.is_open())
+      << "Failed to open file for writing: " << path.string();
   if (!data.empty()) {
     file.write(reinterpret_cast<const char*>(data.data()),
                static_cast<std::streamsize>(data.size()));
@@ -57,9 +57,8 @@ TEST(OracleProgressionLoaderTest, LoadsFromSrmFile) {
 
   OracleProgressionState state;
   ASSERT_OK_AND_ASSIGN(state, LoadOracleProgressionFromSrmFile(path.string()));
-  EXPECT_EQ(state.crystal_bitfield,
-            OracleProgressionState::kCrystalD2 |
-                OracleProgressionState::kCrystalD7);
+  EXPECT_EQ(state.crystal_bitfield, OracleProgressionState::kCrystalD2 |
+                                        OracleProgressionState::kCrystalD7);
   EXPECT_EQ(state.game_state, 3);
   EXPECT_EQ(state.oosprog, 0x12);
   EXPECT_EQ(state.oosprog2, 0x34);

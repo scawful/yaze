@@ -398,6 +398,7 @@ target_link_libraries(yaze_editor_system_session PUBLIC
   yaze_editor_system_panels
   yaze_rom
   yaze_zelda3
+  yaze_hack_oracle
   yaze_gui
   yaze_util
   yaze_common
@@ -495,6 +496,7 @@ target_link_libraries(yaze_editor PUBLIC
   yaze_gfx
   yaze_gui
   yaze_zelda3
+  yaze_hack_oracle
   yaze_emulator  # Needed for emulator integration (APU, PPU, SNES)
   yaze_util
   yaze_common

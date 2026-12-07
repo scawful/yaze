@@ -1,4 +1,4 @@
-#include "core/oracle_progression.h"
+#include "hacks/oracle/oracle_progression.h"
 
 #include <cstdint>
 #include <vector>
@@ -19,9 +19,8 @@ TEST(OracleProgressionStateTest, ParsesSRAMAndCrystalMapping) {
 
   const auto state =
       OracleProgressionState::ParseFromSRAM(sram.data(), sram.size());
-  EXPECT_EQ(state.crystal_bitfield,
-            OracleProgressionState::kCrystalD1 |
-                OracleProgressionState::kCrystalD4);
+  EXPECT_EQ(state.crystal_bitfield, OracleProgressionState::kCrystalD1 |
+                                        OracleProgressionState::kCrystalD4);
   EXPECT_EQ(state.game_state, 2);
   EXPECT_EQ(state.oosprog, 0xAA);
   EXPECT_EQ(state.oosprog2, 0xBB);
@@ -37,4 +36,3 @@ TEST(OracleProgressionStateTest, ParsesSRAMAndCrystalMapping) {
 }
 
 }  // namespace yaze::core
-

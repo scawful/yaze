@@ -11,8 +11,8 @@
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
 #include "app/emu/mesen/mesen_client_registry.h"
 #include "core/hack_manifest.h"
-#include "core/oracle_progression.h"
-#include "core/oracle_progression_loader.h"
+#include "hacks/oracle/oracle_progression.h"
+#include "hacks/oracle/oracle_progression_loader.h"
 
 namespace yaze::editor {
 

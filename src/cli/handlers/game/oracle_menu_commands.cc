@@ -12,12 +12,12 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "cli/util/hex_util.h"
-#include "core/oracle_menu_registry.h"
+#include "hacks/oracle/oracle_menu_registry.h"
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 
 namespace yaze::cli::handlers {
 

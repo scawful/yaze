@@ -1,4 +1,4 @@
-#include "core/oracle_menu_registry.h"
+#include "hacks/oracle/oracle_menu_registry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -594,12 +594,11 @@ OracleMenuValidationReport ValidateOracleMenuRegistry(
       }
 
       AddValidationIssue(
-          &report, OracleMenuValidationSeverity::kError,
-          "component_index_gap",
-          absl::StrFormat(
-              "%s component indices are not contiguous from 0..%d "
-              "(missing: %s)",
-              table_label, state.component_count - 1, missing_list));
+          &report, OracleMenuValidationSeverity::kError, "component_index_gap",
+          absl::StrFormat("%s component indices are not contiguous from 0..%d "
+                          "(missing: %s)",
+                          table_label, state.component_count - 1,
+                          missing_list));
     }
   }
 

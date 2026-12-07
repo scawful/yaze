@@ -16,8 +16,8 @@
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/core/icons.h"
-#include "core/oracle_apothecary_index.h"
-#include "core/oracle_progression.h"
+#include "hacks/oracle/oracle_apothecary_index.h"
+#include "hacks/oracle/oracle_progression.h"
 
 namespace yaze::editor {
 

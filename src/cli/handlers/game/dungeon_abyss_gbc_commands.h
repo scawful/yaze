@@ -9,7 +9,7 @@
 
 #include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
-#include "zelda3/dungeon/abyss_gbc_style.h"
+#include "hacks/oracle/abyss_gbc_style.h"
 
 namespace yaze {
 namespace project {

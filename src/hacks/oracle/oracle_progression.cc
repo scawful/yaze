@@ -1,11 +1,12 @@
-#include "core/oracle_progression.h"
+#include "hacks/oracle/oracle_progression.h"
 
 namespace yaze::core {
 
 OracleProgressionState OracleProgressionState::ParseFromSRAM(
     const uint8_t* data, size_t len) {
   OracleProgressionState state;
-  if (!data) return state;
+  if (!data)
+    return state;
 
   auto read = [&](uint16_t offset) -> uint8_t {
     return (offset < len) ? data[offset] : 0;

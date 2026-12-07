@@ -1,4 +1,4 @@
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 
 #include <chrono>
 #include <cstdint>

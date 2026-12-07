@@ -6,7 +6,7 @@
 
 #include "absl/status/statusor.h"
 #include "app/editor/oracle/panels/oracle_validation_view_model.h"
-#include "core/oracle_progression.h"
+#include "hacks/oracle/oracle_progression.h"
 
 namespace yaze {
 class Rom;

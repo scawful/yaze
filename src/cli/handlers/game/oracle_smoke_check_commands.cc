@@ -9,11 +9,11 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "cli/handlers/game/minecart_commands.h"
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 
 namespace yaze::cli::handlers {
 

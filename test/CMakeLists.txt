@@ -250,6 +250,7 @@ if(YAZE_BUILD_TESTS)
     )
 
     set(_headless_libs
+      yaze_hack_oracle
       yaze_core_lib
       yaze_zelda3
       yaze_rom

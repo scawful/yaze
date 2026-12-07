@@ -60,6 +60,7 @@ target_link_libraries(yaze_cli_editor_shared PUBLIC
   yaze_core_lib
   yaze_rom
   yaze_zelda3
+  yaze_hack_oracle
   yaze_emulator
   ${ABSL_TARGETS}
 )
@@ -214,6 +215,7 @@ target_link_libraries(yaze_cli_core PUBLIC
   yaze_rom
   yaze_gfx
   yaze_zelda3
+  yaze_hack_oracle
   yaze_emulator
   ${ABSL_TARGETS}
 )

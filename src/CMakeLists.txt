@@ -133,6 +133,9 @@ include(zelda3/zelda3_library.cmake)
 # App-specific libraries
 include(app/gfx/gfx_library.cmake)
 
+# Oracle of Secrets hack-specific modules (isolated from generic ALTTP core)
+add_subdirectory(hacks/oracle)
+
 # Include net library for all builds (has WASM support now)
 include(app/net/net_library.cmake)
 
@@ -209,6 +212,8 @@ if (YAZE_BUILD_LIB)
     yaze_gui
     yaze_zelda3
     yaze_core_lib
+    yaze_hack_oracle_base
+    yaze_hack_oracle
     yaze_editor
     yaze_emulator
     ImGui
@@ -250,6 +255,8 @@ if(YAZE_PLATFORM_IOS)
     yaze_zelda3
     yaze_rom
     yaze_core_lib
+    yaze_hack_oracle_base
+    yaze_hack_oracle
     yaze_util
     ImGui
   )

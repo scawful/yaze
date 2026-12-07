@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "absl/status/status.h"
-#include "core/oracle_progression.h"
 #include "core/story_event_graph.h"
+#include "hacks/oracle/oracle_progression.h"
 
 namespace yaze::core {
 

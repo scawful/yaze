@@ -1,4 +1,4 @@
-#include "core/oracle_menu_registry.h"
+#include "hacks/oracle/oracle_menu_registry.h"
 
 #include <algorithm>
 #include <chrono>
@@ -206,16 +206,15 @@ TEST(OracleMenuRegistryTest, ValidateDetectsIndexGapsAndDuplicateCoordinates) {
   EXPECT_GE(report.errors, 1);
   EXPECT_GE(report.warnings, 1);
 
-  const bool has_gap = std::any_of(
-      report.issues.begin(), report.issues.end(),
-      [](const OracleMenuValidationIssue& issue) {
-        return issue.code == "component_index_gap";
-      });
-  const bool has_duplicate_coordinate = std::any_of(
-      report.issues.begin(), report.issues.end(),
-      [](const OracleMenuValidationIssue& issue) {
-        return issue.code == "duplicate_component_coordinate";
-      });
+  const bool has_gap = std::any_of(report.issues.begin(), report.issues.end(),
+                                   [](const OracleMenuValidationIssue& issue) {
+                                     return issue.code == "component_index_gap";
+                                   });
+  const bool has_duplicate_coordinate =
+      std::any_of(report.issues.begin(), report.issues.end(),
+                  [](const OracleMenuValidationIssue& issue) {
+                    return issue.code == "duplicate_component_coordinate";
+                  });
 
   EXPECT_TRUE(has_gap);
   EXPECT_TRUE(has_duplicate_coordinate);

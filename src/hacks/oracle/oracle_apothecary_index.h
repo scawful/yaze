@@ -15,7 +15,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "core/custom_gfx_manifest.h"
-#include "core/oracle_progression.h"
+#include "hacks/oracle/oracle_progression.h"
 
 namespace yaze {
 class Rom;

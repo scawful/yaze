@@ -28,8 +28,8 @@
 #if defined(YAZE_WITH_JSON) && !defined(__EMSCRIPTEN__)
 #include <nlohmann/json.hpp>
 #endif
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 #include "util/rom_hash.h"
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 
 namespace yaze::editor {
 

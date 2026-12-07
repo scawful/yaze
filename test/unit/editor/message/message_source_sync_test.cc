@@ -18,7 +18,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "cli/handlers/game/message_commands.h"
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 #include "zelda3/resource_labels.h"
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)

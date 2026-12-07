@@ -15,11 +15,11 @@
 #include "app/gfx/types/graphics_sheet_constants.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/project.h"
+#include "hacks/oracle/oracle_rom_safety_preflight.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/hex.h"
 #include "util/macro.h"
-#include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_storage.h"
 

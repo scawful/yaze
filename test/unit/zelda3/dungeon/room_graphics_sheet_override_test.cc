@@ -4,9 +4,9 @@
 #include <map>
 #include <vector>
 
+#include "hacks/oracle/abyss_gbc_style.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
-#include "zelda3/dungeon/abyss_gbc_style.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 

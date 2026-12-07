@@ -10,7 +10,7 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/platform/ios/ios_platform_state.h"
 #include "core/hack_manifest.h"
-#include "core/oracle_progression.h"
+#include "hacks/oracle/oracle_progression.h"
 #include "core/project.h"
 #include "rom/rom.h"
 
