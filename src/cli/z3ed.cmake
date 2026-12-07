@@ -60,9 +60,13 @@ if(YAZE_WITH_GRPC)
   target_link_libraries(z3ed PRIVATE yaze_proto_lib)
 endif()
 
-# Note: yaze_app_core_lib was previously linked here for FileDialogWrapper
-# symbols, but z3ed CLI does not use file dialogs. Removed to avoid pulling
-# in the entire editor GUI dependency graph.
+# Link standalone file dialog / macOS bundle path helpers (zero ImGui/editor
+# deps) needed by yaze_util::GetResourcePath and yaze_zelda3.
+if(APPLE AND TARGET yaze_apple_file_dialog)
+  target_link_libraries(z3ed PRIVATE yaze_apple_file_dialog)
+elseif(TARGET yaze_nfd_file_dialog)
+  target_link_libraries(z3ed PRIVATE yaze_nfd_file_dialog)
+endif()
 
 # Add Emscripten-specific flags for WASM builds
 if(EMSCRIPTEN)
