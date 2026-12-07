@@ -92,6 +92,21 @@ std::vector<OverworldAreaProfile> Overworld::CaptureNativeAreaProfiles() const {
   return profiles;
 }
 
+void Overworld::SyncNativeChildAreaProfile(
+    int child_map_id, std::optional<uint8_t> area_palette,
+    std::optional<uint8_t> area_graphics) {
+  if (child_map_id < 0 ||
+      child_map_id >= static_cast<int>(native_area_profiles_.size())) {
+    return;
+  }
+  if (area_palette.has_value()) {
+    native_area_profiles_[child_map_id].palette = *area_palette;
+  }
+  if (area_graphics.has_value()) {
+    native_area_profiles_[child_map_id].graphics = *area_graphics;
+  }
+}
+
 void Overworld::ApplyNativeAreaProfiles() {
   for (auto& map : overworld_maps_) {
     SetProfile(map, native_area_profiles_[map.parent()]);

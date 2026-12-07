@@ -498,7 +498,8 @@ class OverworldSetAreaPropertiesCommandHandler
            "[--area-palette <hex>] [--main-palette <hex>] "
            "[--area-graphics <hex>] [--animated-gfx <hex>] "
            "[--subscreen-overlay <hex>] [--area-specific-bg-color <hex>] "
-           "[--output <new-rom>] [--write] [--allow-project-rom] "
+           "[--sync-children] [--output <new-rom>] [--write] "
+           "[--allow-project-rom] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--project-context <project.yaze>] [--format <json|text>]";
   }

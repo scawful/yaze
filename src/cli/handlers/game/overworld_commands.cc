@@ -4349,6 +4349,7 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
 
   const bool do_write = parser.HasFlag("write");
   const bool dry_run_flag = parser.HasFlag("dry-run");
+  const bool sync_children = parser.HasFlag("sync-children");
   if (do_write && dry_run_flag) {
     return absl::InvalidArgumentError(
         "Pass either --write or --dry-run, not both");
@@ -4505,25 +4506,65 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
   const uint16_t before_area_specific_bg_color =
       target_map->area_specific_bg_color();
 
-  if (area_palette_opt.has_value()) {
-    target_map->set_area_palette(static_cast<uint8_t>(*area_palette_opt));
-  }
-  if (main_palette_opt.has_value()) {
-    target_map->set_main_palette(static_cast<uint8_t>(*main_palette_opt));
-  }
-  if (area_graphics_opt.has_value()) {
-    target_map->set_area_graphics(static_cast<uint8_t>(*area_graphics_opt));
-  }
-  if (animated_gfx_opt.has_value()) {
-    target_map->set_animated_gfx(static_cast<uint8_t>(*animated_gfx_opt));
-  }
-  if (subscreen_overlay_opt.has_value()) {
-    target_map->set_subscreen_overlay(
-        static_cast<uint16_t>(*subscreen_overlay_opt));
-  }
-  if (area_specific_bg_color_opt.has_value()) {
-    target_map->set_area_specific_bg_color(
-        static_cast<uint16_t>(*area_specific_bg_color_opt));
+  auto apply_properties = [&](zelda3::OverworldMap* map, bool is_child) {
+    if (area_palette_opt.has_value()) {
+      const auto val = static_cast<uint8_t>(*area_palette_opt);
+      map->set_area_palette(val);
+      if (is_child) {
+        map->SyncAreaInfoBaselineForSave(1, val);
+      }
+    }
+    if (main_palette_opt.has_value()) {
+      map->set_main_palette(static_cast<uint8_t>(*main_palette_opt));
+    }
+    if (area_graphics_opt.has_value()) {
+      const auto val = static_cast<uint8_t>(*area_graphics_opt);
+      map->set_area_graphics(val);
+      if (is_child) {
+        map->SyncAreaInfoBaselineForSave(0, val);
+      }
+    }
+    if (animated_gfx_opt.has_value()) {
+      map->set_animated_gfx(static_cast<uint8_t>(*animated_gfx_opt));
+    }
+    if (subscreen_overlay_opt.has_value()) {
+      map->set_subscreen_overlay(static_cast<uint16_t>(*subscreen_overlay_opt));
+    }
+    if (area_specific_bg_color_opt.has_value()) {
+      map->set_area_specific_bg_color(
+          static_cast<uint16_t>(*area_specific_bg_color_opt));
+    }
+  };
+
+  apply_properties(target_map, /*is_child=*/false);
+
+  std::vector<int> synced_children;
+  if (sync_children) {
+    const int total_maps = overworld.materialized_map_count();
+    for (int i = 0; i < total_maps; ++i) {
+      if (i == target_map_id) {
+        continue;
+      }
+      auto* child_map = overworld.mutable_overworld_map(i);
+      if (child_map == nullptr || child_map->parent() != target_map_id ||
+          child_map->uses_native_screen_appearance()) {
+        continue;
+      }
+      apply_properties(child_map, /*is_child=*/true);
+      if (area_palette_opt.has_value() || area_graphics_opt.has_value()) {
+        overworld.SyncNativeChildAreaProfile(
+            i,
+            area_palette_opt.has_value()
+                ? std::optional<uint8_t>(
+                      static_cast<uint8_t>(*area_palette_opt))
+                : std::nullopt,
+            area_graphics_opt.has_value()
+                ? std::optional<uint8_t>(
+                      static_cast<uint8_t>(*area_graphics_opt))
+                : std::nullopt);
+      }
+      synced_children.push_back(i);
+    }
   }
 
   const auto before_rom = target_rom->vector();
@@ -4565,52 +4606,109 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
     }
   }
 
-  auto verify_loaded = [&](zelda3::Overworld& check_ow,
-                           const char* phase_label) -> absl::Status {
-    const auto* check_map = check_ow.overworld_map(target_map_id);
+  auto verify_map_fields = [&](const zelda3::Overworld& check_ow,
+                               const Rom& check_rom, int check_map_id,
+                               bool check_raw_child,
+                               const char* phase_label) -> absl::Status {
+    const auto* check_map = check_ow.overworld_map(check_map_id);
     if (check_map == nullptr) {
       return absl::DataLossError(absl::StrFormat(
-          "%s: map 0x%02X missing on reload", phase_label, target_map_id));
+          "%s: map 0x%02X missing on reload", phase_label, check_map_id));
     }
-    if (area_palette_opt.has_value() &&
-        check_map->area_palette() != static_cast<uint8_t>(*area_palette_opt)) {
-      return absl::DataLossError(absl::StrFormat(
-          "%s: area_palette readback 0x%02X != expected 0x%02X", phase_label,
-          check_map->area_palette(), *area_palette_opt));
+    if (area_palette_opt.has_value()) {
+      const auto expected = static_cast<uint8_t>(*area_palette_opt);
+      if (check_map->area_palette() != expected) {
+        return absl::DataLossError(absl::StrFormat(
+            "%s: map 0x%02X area_palette readback 0x%02X != expected 0x%02X",
+            phase_label, check_map_id, check_map->area_palette(), expected));
+      }
+      if (check_raw_child) {
+        if (is_lyra_native) {
+          const auto check_layout = check_rom.InspectLyraLayout();
+          const auto rec =
+              rom::LyraLayoutRecord(check_layout, check_rom.data(),
+                                    check_rom.size(), 31, check_map_id);
+          if (!rec || rec->size() != 1 || (*rec)[0] != expected) {
+            return absl::DataLossError(absl::StrFormat(
+                "%s: child 0x%02X raw Lyra area_palette readback != 0x%02X",
+                phase_label, check_map_id, expected));
+          }
+        } else if (check_map->area_palette_for_save() != expected) {
+          return absl::DataLossError(absl::StrFormat(
+              "%s: child 0x%02X raw area_palette readback 0x%02X != 0x%02X",
+              phase_label, check_map_id, check_map->area_palette_for_save(),
+              expected));
+        }
+      }
     }
     if (main_palette_opt.has_value() &&
         check_map->main_palette() != static_cast<uint8_t>(*main_palette_opt)) {
       return absl::DataLossError(absl::StrFormat(
-          "%s: main_palette readback 0x%02X != expected 0x%02X", phase_label,
-          check_map->main_palette(), *main_palette_opt));
+          "%s: map 0x%02X main_palette readback 0x%02X != expected 0x%02X",
+          phase_label, check_map_id, check_map->main_palette(),
+          *main_palette_opt));
     }
-    if (area_graphics_opt.has_value() &&
-        check_map->area_graphics() !=
-            static_cast<uint8_t>(*area_graphics_opt)) {
-      return absl::DataLossError(absl::StrFormat(
-          "%s: area_graphics readback 0x%02X != expected 0x%02X", phase_label,
-          check_map->area_graphics(), *area_graphics_opt));
+    if (area_graphics_opt.has_value()) {
+      const auto expected = static_cast<uint8_t>(*area_graphics_opt);
+      if (check_map->area_graphics() != expected) {
+        return absl::DataLossError(absl::StrFormat(
+            "%s: map 0x%02X area_graphics readback 0x%02X != expected 0x%02X",
+            phase_label, check_map_id, check_map->area_graphics(), expected));
+      }
+      if (check_raw_child) {
+        if (is_lyra_native) {
+          const auto check_layout = check_rom.InspectLyraLayout();
+          const uint16_t gfx_table = check_map_id >= 128 ? 27 : 26;
+          const auto rec =
+              rom::LyraLayoutRecord(check_layout, check_rom.data(),
+                                    check_rom.size(), gfx_table, check_map_id);
+          if (!rec || rec->size() != 1 || (*rec)[0] != expected) {
+            return absl::DataLossError(absl::StrFormat(
+                "%s: child 0x%02X raw Lyra area_graphics readback != 0x%02X",
+                phase_label, check_map_id, expected));
+          }
+        } else if (check_map->area_graphics_for_save() != expected) {
+          return absl::DataLossError(absl::StrFormat(
+              "%s: child 0x%02X raw area_graphics readback 0x%02X != 0x%02X",
+              phase_label, check_map_id, check_map->area_graphics_for_save(),
+              expected));
+        }
+      }
     }
     if (animated_gfx_opt.has_value() &&
         check_map->animated_gfx() != static_cast<uint8_t>(*animated_gfx_opt)) {
       return absl::DataLossError(absl::StrFormat(
-          "%s: animated_gfx readback 0x%02X != expected 0x%02X", phase_label,
-          check_map->animated_gfx(), *animated_gfx_opt));
+          "%s: map 0x%02X animated_gfx readback 0x%02X != expected 0x%02X",
+          phase_label, check_map_id, check_map->animated_gfx(),
+          *animated_gfx_opt));
     }
     if (subscreen_overlay_opt.has_value() &&
         check_map->subscreen_overlay() !=
             static_cast<uint16_t>(*subscreen_overlay_opt)) {
       return absl::DataLossError(absl::StrFormat(
-          "%s: subscreen_overlay readback 0x%04X != expected 0x%04X",
-          phase_label, check_map->subscreen_overlay(), *subscreen_overlay_opt));
+          "%s: map 0x%02X subscreen_overlay readback 0x%04X != expected 0x%04X",
+          phase_label, check_map_id, check_map->subscreen_overlay(),
+          *subscreen_overlay_opt));
     }
     if (area_specific_bg_color_opt.has_value() &&
         check_map->area_specific_bg_color() !=
             static_cast<uint16_t>(*area_specific_bg_color_opt)) {
       return absl::DataLossError(absl::StrFormat(
-          "%s: area_specific_bg_color readback 0x%04X != expected 0x%04X",
-          phase_label, check_map->area_specific_bg_color(),
+          "%s: map 0x%02X area_specific_bg_color readback 0x%04X != expected "
+          "0x%04X",
+          phase_label, check_map_id, check_map->area_specific_bg_color(),
           *area_specific_bg_color_opt));
+    }
+    return absl::OkStatus();
+  };
+
+  auto verify_loaded = [&](zelda3::Overworld& check_ow, const Rom& check_rom,
+                           const char* phase_label) -> absl::Status {
+    RETURN_IF_ERROR(verify_map_fields(check_ow, check_rom, target_map_id,
+                                      /*check_raw_child=*/false, phase_label));
+    for (int child_id : synced_children) {
+      RETURN_IF_ERROR(verify_map_fields(check_ow, check_rom, child_id,
+                                        /*check_raw_child=*/true, phase_label));
     }
     return absl::OkStatus();
   };
@@ -4619,7 +4717,7 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
   {
     zelda3::Overworld reloaded(target_rom);
     RETURN_IF_ERROR(reloaded.Load(target_rom));
-    RETURN_IF_ERROR(verify_loaded(reloaded, "in-memory reload"));
+    RETURN_IF_ERROR(verify_loaded(reloaded, *target_rom, "in-memory reload"));
   }
 
   std::string dest_path;
@@ -4644,13 +4742,21 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
     }
     zelda3::Overworld cold(&reopened);
     RETURN_IF_ERROR(cold.Load(&reopened));
-    RETURN_IF_ERROR(verify_loaded(cold, "cold disk reload"));
+    RETURN_IF_ERROR(verify_loaded(cold, reopened, "cold disk reload"));
   }
 
   formatter.BeginObject("Overworld Area Properties");
   formatter.AddHexField("screen_id", screen_id, 2);
   formatter.AddHexField("parent_map", target_map_id, 2);
   formatter.AddField("storage_mode", storage_mode);
+  formatter.AddField("sync_children", sync_children);
+  if (sync_children) {
+    formatter.BeginArray("synced_children");
+    for (int child_id : synced_children) {
+      formatter.AddArrayItem(absl::StrFormat("0x%02X", child_id));
+    }
+    formatter.EndArray();
+  }
 
   formatter.BeginObject("changes");
   auto emit_change = [&](const std::string& name, uint32_t before_val,

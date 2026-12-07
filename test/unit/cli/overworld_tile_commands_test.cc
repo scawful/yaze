@@ -4661,5 +4661,115 @@ TEST(OverworldSetAreaPropertiesCommandTest,
   EXPECT_EQ(described["area_specific_bg_color"], "0x0000");
 }
 
+TEST(OverworldSetAreaPropertiesCommandTest,
+     SyncChildrenPropagatesPropertiesAndRawProfile) {
+  const std::string rom_path = test::FindOracleRomFixture();
+  if (rom_path.empty()) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a copy of an Oracle ROM";
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path).ok());
+  if (rom.InspectLyraLayout().presence == rom::LyraLayoutPresence::kInvalid &&
+      rom.InspectLyraLayout().error.find(
+          "explicit source-only prototype admission") != std::string::npos) {
+    rom.EnableExperimentalPageTile16();
+  }
+
+  const auto step1_path = test::UniqueTempPath("ow_sync_step1", ".sfc");
+  const auto step2_path = test::UniqueTempPath("ow_sync_step2", ".sfc");
+  const auto step3_path = test::UniqueTempPath("ow_sync_step3", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(step1_path, ec);
+    std::filesystem::remove(step2_path, ec);
+    std::filesystem::remove(step3_path, ec);
+  });
+
+  // Step 1: Set parent 0x30 subscreen_overlay to a distinct test value (0x009E)
+  // WITHOUT --sync-children so child 0x31 is guaranteed to diverge from 0x30.
+  absl::Status status;
+  const auto step1_json =
+      RunAreaPropertiesJson({"--screen=0x30", "--subscreen-overlay=0x009E",
+                             "--output=" + step1_path.string(), "--write"},
+                            &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << step1_json.dump();
+
+  Rom diverged;
+  ASSERT_TRUE(diverged.LoadFromFile(step1_path.string()).ok());
+  if (rom.experimental_page_tile16()) {
+    diverged.EnableExperimentalPageTile16();
+  }
+
+  // Step 2: Without --sync-children, targeting child 0x31 redirects to parent
+  // 0x30 (already 0x009E) and leaves child 0x31 untouched (0 changed bytes).
+  const auto no_sync_json = RunAreaPropertiesJson(
+      {"--screen=0x31", "--subscreen-overlay=0x009E"}, &diverged, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << no_sync_json.dump();
+  const auto& no_sync = no_sync_json["Overworld Area Properties"];
+  EXPECT_EQ(no_sync["parent_map"], "0x30");
+  EXPECT_EQ(no_sync["sync_children"], false);
+  EXPECT_EQ(no_sync["changed_bytes"], 0);
+
+  // Step 3: With --sync-children, child 0x31 is synced to 0x009E and verified
+  // on cold reload.
+  const auto sync_json = RunAreaPropertiesJson(
+      {"--screen=0x31", "--subscreen-overlay=0x009E", "--sync-children",
+       "--output=" + step2_path.string(), "--write"},
+      &diverged, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << sync_json.dump();
+  const auto& sync_body = sync_json["Overworld Area Properties"];
+  EXPECT_EQ(sync_body["parent_map"], "0x30");
+  EXPECT_EQ(sync_body["sync_children"], true);
+  ASSERT_TRUE(sync_body["synced_children"].is_array());
+  ASSERT_EQ(sync_body["synced_children"].size(), 1u);
+  EXPECT_EQ(sync_body["synced_children"][0], "0x31");
+  EXPECT_GT(sync_body["changed_bytes"].get<int>(), 0);
+  EXPECT_EQ(sync_body["verified_reload"], true);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(step2_path.string()).ok());
+  if (rom.experimental_page_tile16()) {
+    reopened.EnableExperimentalPageTile16();
+  }
+  handlers::OverworldDescribeMapCommandHandler describe;
+  std::string describe_out;
+  ASSERT_TRUE(
+      describe.Run({"--screen=0x31", "--format=json"}, &reopened, &describe_out)
+          .ok());
+  const auto described = nlohmann::json::parse(describe_out, nullptr, false);
+  ASSERT_FALSE(described.is_discarded()) << describe_out;
+  EXPECT_EQ(described["subscreen_overlay"], "0x009E");
+
+  // Step 4: Verify --sync-children also updates raw Lyra palette_set (table 31)
+  // on a Tall Special World child (0xB2/0xBA).
+  const auto tall_json = RunAreaPropertiesJson(
+      {"--screen=0xBA", "--area-palette=0x02", "--sync-children",
+       "--output=" + step3_path.string(), "--write"},
+      &reopened, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << tall_json.dump();
+  const auto& tall_body = tall_json["Overworld Area Properties"];
+  EXPECT_EQ(tall_body["parent_map"], "0xB2");
+  EXPECT_EQ(tall_body["sync_children"], true);
+  ASSERT_TRUE(tall_body["synced_children"].is_array());
+  ASSERT_EQ(tall_body["synced_children"].size(), 1u);
+  EXPECT_EQ(tall_body["synced_children"][0], "0xBA");
+  EXPECT_GT(tall_body["changed_bytes"].get<int>(), 0);
+  EXPECT_EQ(tall_body["verified_reload"], true);
+
+  Rom reopened_tall;
+  ASSERT_TRUE(reopened_tall.LoadFromFile(step3_path.string()).ok());
+  if (rom.experimental_page_tile16()) {
+    reopened_tall.EnableExperimentalPageTile16();
+  }
+  const auto tall_layout = reopened_tall.InspectLyraLayout();
+  if (rom::IsNativeSpecialOverworldLayout(tall_layout)) {
+    const auto child_pal = rom::LyraLayoutRecord(
+        tall_layout, reopened_tall.data(), reopened_tall.size(), 31, 0xBA);
+    ASSERT_TRUE(child_pal.has_value());
+    ASSERT_EQ(child_pal->size(), 1u);
+    EXPECT_EQ((*child_pal)[0], 0x02);
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli

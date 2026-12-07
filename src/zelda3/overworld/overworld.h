@@ -845,6 +845,9 @@ class Overworld {
     }
     return &overworld_maps_[i];
   }
+  void SyncNativeChildAreaProfile(int child_map_id,
+                                  std::optional<uint8_t> area_palette,
+                                  std::optional<uint8_t> area_graphics);
   auto exits() const { return &all_exits_; }
   auto mutable_exits() { return &all_exits_; }
   const std::vector<gfx::Tile16>& tiles16() const { return tiles16_; }

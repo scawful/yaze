@@ -573,6 +573,11 @@ class OverworldMap : public gfx::GfxContext {
 
   auto set_area_graphics(uint8_t value) { area_graphics_ = value; }
   auto set_area_palette(uint8_t value) { area_palette_ = value; }
+  void SyncAreaInfoBaselineForSave(size_t field, uint8_t value) {
+    if (area_info_baseline_valid_ && field < raw_area_info_.size()) {
+      raw_area_info_[field] = value;
+    }
+  }
   auto set_sprite_graphics(int i, uint8_t value) {
     sprite_graphics_[i] = value;
   }
