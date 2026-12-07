@@ -17,6 +17,7 @@
 #include <system_error>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "app/gfx/resource/arena.h"
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
@@ -864,8 +865,17 @@ TEST_F(ScratchWorkspaceUiTest,
 
 TEST_F(ScratchWorkspaceFileTest,
        PrimaryActionButtonsAndSplitterDragWorkEndToEnd) {
+  gfx::Arena::Get().Initialize(nullptr);
   gfx::Arena::Get().ClearTextureQueue();
-  ImGui::CreateContext();
+  gui::WidgetIdRegistry::Instance().Clear();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    gfx::Arena::Get().ClearTextureQueue();
+    gfx::Arena::Get().Initialize(nullptr);
+    ImGui::DestroyContext(ctx);
+  };
   auto& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1200, 1000);
@@ -972,10 +982,7 @@ TEST_F(ScratchWorkspaceFileTest,
   click_widget("Overworld/Scratch/button:ClearScratchPage");
   EXPECT_FALSE(OverworldScratchTestPeer::State(*editor).pages[1].in_use);
 
-  gui::WidgetIdRegistry::Instance().Clear();
-  gfx::Arena::Get().ClearTextureQueue();
   editor.reset();
-  ImGui::DestroyContext();
 }
 
 }  // namespace
