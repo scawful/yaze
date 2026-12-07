@@ -90,6 +90,9 @@ OverworldScratchPrefs GetOverworldScratchPrefsForTesting(
 void SetOverworldScratchPrefsForTesting(const OverworldEditor* editor,
                                         const OverworldScratchPrefs& prefs);
 
+/// @brief Release transient per-editor scratch UI state on editor teardown.
+void ClearOverworldScratchUiState(const OverworldEditor* editor);
+
 }  // namespace yaze::editor
 
 #endif  // YAZE_APP_EDITOR_OVERWORLD_UI_TILES_SCRATCH_SPACE_H_

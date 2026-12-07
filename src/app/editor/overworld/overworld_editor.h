@@ -1389,7 +1389,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   Rom* rom_;
   zelda3::GameData* game_data_ = nullptr;
-  gfx::IRenderer* renderer_;
+  gfx::IRenderer* renderer_ = nullptr;
 
   // Sub-editors
   Tile16Editor tile16_editor_{rom_, &tile16_blockset_};

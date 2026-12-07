@@ -6,6 +6,8 @@
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
+#include "app/editor/overworld/ui/tiles/scratch_space.h"
+#include "app/editor/overworld/ui/tiles/shape_presets_view.h"
 #include "app/editor/palette/palette_editor.h"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
@@ -164,6 +166,8 @@ bool ItemSnapshotsEqual(const OverworldItemsSnapshot& lhs,
 }  // namespace
 
 OverworldEditor::~OverworldEditor() {
+  ClearOverworldScratchUiState(this);
+  ClearBrushBrowserUiState(this);
   RetireShapePresetThumbnails();
   if (palette_listener_id_ >= 0) {
     gfx::Arena::Get().UnregisterPaletteListener(palette_listener_id_);

@@ -260,10 +260,15 @@ struct OverworldScratchUiState {
   } override_cache;
 };
 
-OverworldScratchUiState& ScratchUiStateFor(const OverworldEditor* editor) {
+std::unordered_map<const OverworldEditor*, OverworldScratchUiState>&
+ScratchUiStateMap() {
   static std::unordered_map<const OverworldEditor*, OverworldScratchUiState>
       states;
-  return states[editor];
+  return states;
+}
+
+OverworldScratchUiState& ScratchUiStateFor(const OverworldEditor* editor) {
+  return ScratchUiStateMap()[editor];
 }
 
 void LoadPrefsIntoState(OverworldScratchUiState& ui,
@@ -867,6 +872,10 @@ void SetOverworldScratchPrefsForTesting(const OverworldEditor* editor,
   ui.prefs_loaded = true;
 }
 
+void ClearOverworldScratchUiState(const OverworldEditor* editor) {
+  ScratchUiStateMap().erase(editor);
+}
+
 absl::Status OverworldEditor::LoadScratchPad() {
   if (scratch_initialized_) {
     return RebuildScratchBitmapFromTileData();
@@ -1134,14 +1143,21 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
 
   const auto& pages = scratch_workspace_.state().pages;
-  const auto& page = scratch_workspace_.current();
-  int current_page_idx = 0;
-  for (size_t i = 0; i < pages.size(); ++i) {
-    if (pages[i].id == scratch_workspace_.state().selected_id) {
-      current_page_idx = static_cast<int>(i);
-      break;
+  // Resolve the active page dynamically rather than caching a reference into
+  // `pages`: AddPage, DeletePage, Capture, and ImportPatternBook can reallocate
+  // or erase elements of `pages` mid-frame.
+  const auto current_page = [&]() -> const ScratchPage& {
+    return scratch_workspace_.current();
+  };
+  const auto current_page_index = [&]() -> int {
+    const uint64_t selected_id = scratch_workspace_.state().selected_id;
+    for (size_t i = 0; i < pages.size(); ++i) {
+      if (pages[i].id == selected_id) {
+        return static_cast<int>(i);
+      }
     }
-  }
+    return 0;
+  };
 
   const auto select_page_by_index = [&](int target_idx) {
     if (pages.empty()) {
@@ -1253,11 +1269,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   // rendering the canvas preview (honors page.lock_preview_map + overrides).
   int render_map_id = current_map_;
   const zelda3::OverworldMap* active_map = ResolveScratchPreviewMap(
-      page, overworld_, current_map_, IsProjectTerrainMap(current_map_),
-      all_gfx_loaded_, &ui.override_cache, &render_map_id);
-  const uint64_t target_rev =
-      ScratchPreviewRevision(page, tile16_blockset_, active_map, render_map_id,
-                             map_blockset_loaded_, all_gfx_loaded_);
+      current_page(), overworld_, current_map_,
+      IsProjectTerrainMap(current_map_), all_gfx_loaded_, &ui.override_cache,
+      &render_map_id);
+  const uint64_t target_rev = ScratchPreviewRevision(
+      current_page(), tile16_blockset_, active_map, render_map_id,
+      map_blockset_loaded_, all_gfx_loaded_);
   if (!scratch_bitmap_.is_active() ||
       (all_gfx_loaded_ && !scratch_bitmap_.texture()) ||
       scratch_preview_map_ != render_map_id ||
@@ -1271,7 +1288,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   const auto handle_page_step_key = [&](int delta) {
     select_page_by_index(StepScratchPageIndex(
-        current_page_idx, static_cast<int>(pages.size()), delta));
+        current_page_index(), static_cast<int>(pages.size()), delta));
   };
 
   // Keyboard shortcuts while Scratch Space is focused:
@@ -1281,7 +1298,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   if (IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
       !GetIO().WantTextInput && !IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
     if (IsKeyPressed(ImGuiKey_F2)) {
-      begin_page_rename(page, compact_stacked);
+      begin_page_rename(current_page(), compact_stacked);
     } else if (ui.renaming_page_id == 0 && !IsAnyItemActive() &&
                !scratch_selecting_ && !scratch_paint_gesture_owned_) {
       if (IsKeyPressed(ImGuiKey_DownArrow)) {
@@ -1352,7 +1369,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
       SameLineIfFits(icon_btn_sz);
       if (gui::SmallIconButton(ICON_MD_EDIT "##PageRename", icon_btn_sz)) {
-        begin_page_rename(page, false);
+        begin_page_rename(current_page(), false);
       }
       if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         SetTooltip("%s", "Rename page (F2)");
@@ -1651,9 +1668,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                  CalcTextSize(ICON_MD_ADD).x + style.FramePadding.x * 2.0f);
     const float controls_w = 4.0f * icon_btn_w + 4.0f * style.ItemSpacing.x;
     {
-      gui::DisabledScope disabled(current_page_idx <= 0);
+      const int active_idx = current_page_index();
+      gui::DisabledScope disabled(active_idx <= 0);
       if (Button(ICON_MD_CHEVRON_LEFT "##CompactScratchPrev")) {
-        select_page_by_index(current_page_idx - 1);
+        select_page_by_index(active_idx - 1);
       }
     }
     if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -1663,8 +1681,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     SetNextItemWidth(
         std::max(gui::ScaledPx(80.0f), GetContentRegionAvail().x - controls_w));
     const std::string combo_preview =
-        absl::StrFormat("%s (%s)", page.name.c_str(),
-                        FormatScratchPageSlotSummary(page).c_str());
+        absl::StrFormat("%s (%s)", current_page().name.c_str(),
+                        FormatScratchPageSlotSummary(current_page()).c_str());
     if (BeginCombo("##CompactScratchPageCombo", combo_preview.c_str())) {
       for (size_t i = 0; i < pages.size(); ++i) {
         const auto& p = pages[i];
@@ -1681,10 +1699,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
     SameLine();
     {
-      gui::DisabledScope disabled(current_page_idx >=
+      const int active_idx = current_page_index();
+      gui::DisabledScope disabled(active_idx >=
                                   static_cast<int>(pages.size()) - 1);
       if (Button(ICON_MD_CHEVRON_RIGHT "##CompactScratchNext")) {
-        select_page_by_index(current_page_idx + 1);
+        select_page_by_index(active_idx + 1);
       }
     }
     if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -1706,7 +1725,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
     SameLine();
     if (Button(ICON_MD_EDIT "##CompactScratchRename")) {
-      begin_page_rename(page, true);
+      begin_page_rename(current_page(), true);
     }
     if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
       SetTooltip("%s", "Rename page (F2)");
@@ -1736,46 +1755,53 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
 
   // Sync preview-context input buffers when switching pages.
-  if (ui.synced_ctx_page_id != page.id) {
-    ui.synced_ctx_page_id = page.id;
-    CopyTextBuf(
-        page.source_map >= 0 ? absl::StrFormat("%02X", page.source_map) : "",
-        ui.preview_map_buf.data(), ui.preview_map_buf.size());
-    CopyTextBuf(page.palette_override.has_value()
-                    ? absl::StrFormat("%02X", *page.palette_override)
+  if (const auto& ctx_page = current_page();
+      ui.synced_ctx_page_id != ctx_page.id) {
+    ui.synced_ctx_page_id = ctx_page.id;
+    CopyTextBuf(ctx_page.source_map >= 0
+                    ? absl::StrFormat("%02X", ctx_page.source_map)
+                    : "",
+                ui.preview_map_buf.data(), ui.preview_map_buf.size());
+    CopyTextBuf(ctx_page.palette_override.has_value()
+                    ? absl::StrFormat("%02X", *ctx_page.palette_override)
                     : "",
                 ui.palette_override_buf.data(), ui.palette_override_buf.size());
-    CopyTextBuf(page.category, ui.page_category_buf.data(),
+    CopyTextBuf(ctx_page.category, ui.page_category_buf.data(),
                 ui.page_category_buf.size());
   }
 
   // --- 1. Top Context Bar (Name + Palette/Map Lock Pill + Tool Badge) ---
   {
+    const auto& bar_page = current_page();
     AlignTextToFramePadding();
-    TextUnformatted(page.name.c_str());
+    TextUnformatted(bar_page.name.c_str());
 
-    const std::string slot_badge = FormatScratchPageSlotSummary(page);
+    const std::string slot_badge = FormatScratchPageSlotSummary(bar_page);
     SameLineIfFits(CalcTextSize(slot_badge.c_str()).x);
     TextColored(primary_col, "%s", slot_badge.c_str());
 
     // Map/Palette lock pill: [Lock $XX | Follow Active Map]
     const std::string lock_lbl =
-        page.lock_preview_map && page.source_map >= 0
+        bar_page.lock_preview_map && bar_page.source_map >= 0
             ? absl::StrFormat(ICON_MD_LOCK " Lock $%02X##ScratchMapLock",
-                              page.source_map)
+                              bar_page.source_map)
             : absl::StrFormat(ICON_MD_LOCK_OPEN " Follow $%02X##ScratchMapLock",
                               std::max(0, current_map_));
     SameLineIfFits(SmallButtonWidth(lock_lbl.c_str()) + gui::ScaledPx(6.0f));
     if (DrawCompactActiveButton(
-            lock_lbl.c_str(), page.lock_preview_map && page.source_map >= 0,
+            lock_lbl.c_str(),
+            bar_page.lock_preview_map && bar_page.source_map >= 0,
             "Lock scratch preview to this set's map palette/sheets instead of "
             "following the active map")) {
       BeginScratchEdit();
-      const bool next_lock = !(page.lock_preview_map && page.source_map >= 0);
-      const int next_map =
-          (next_lock && page.source_map < 0) ? current_map_ : page.source_map;
+      const bool next_lock =
+          !(bar_page.lock_preview_map && bar_page.source_map >= 0);
+      const int next_map = (next_lock && bar_page.source_map < 0)
+                               ? current_map_
+                               : bar_page.source_map;
       const auto st = scratch_workspace_.SetPagePreviewContext(
-          next_map, next_lock, page.palette_override, page.gfx_slot_overrides);
+          next_map, next_lock, bar_page.palette_override,
+          bar_page.gfx_slot_overrides);
       FinishScratchEdit("Toggle scratch preview map lock");
       ui.synced_ctx_page_id = 0;
       report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
@@ -1792,9 +1818,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                               ImGuiInputTextFlags_CharsHexadecimal)) {
       const auto parsed = ParseHexByteInput(ui.preview_map_buf.data(), 0, 0xBF);
       BeginScratchEdit();
+      const auto& cur = current_page();
       const auto st = scratch_workspace_.SetPagePreviewContext(
-          parsed.value_or(-1), parsed.has_value(), page.palette_override,
-          page.gfx_slot_overrides);
+          parsed.value_or(-1), parsed.has_value(), cur.palette_override,
+          cur.gfx_slot_overrides);
       FinishScratchEdit("Set scratch preview map");
       ui.synced_ctx_page_id = 0;
       report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
@@ -1817,9 +1844,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       const auto parsed =
           ParseHexByteInput(ui.palette_override_buf.data(), 0, 0xFF);
       BeginScratchEdit();
+      const auto& cur = current_page();
       const auto st = scratch_workspace_.SetPagePreviewContext(
-          page.source_map, page.lock_preview_map, parsed,
-          page.gfx_slot_overrides);
+          cur.source_map, cur.lock_preview_map, parsed, cur.gfx_slot_overrides);
       FinishScratchEdit("Set scratch palette override");
       ui.synced_ctx_page_id = 0;
       report(st.ok() ? RebuildScratchBitmapFromTileData() : st);
@@ -1861,7 +1888,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         (tile_painting_ != nullptr && ow_map_canvas_.select_rect_active());
     const bool can_capture =
         has_map_selection && pages.size() < ScratchWorkspace::kMaxPages;
-    const bool can_push_brush = scratch_select_active_ || page.in_use;
+    const bool can_push_brush = scratch_select_active_ || current_page().in_use;
 
     const char* capture_lbl = compact_stacked ? ICON_MD_FILE_DOWNLOAD
                                   " Capture Map -> Scratch"
@@ -2000,14 +2027,16 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       ui.show_labels = !ui.show_labels;
     }
 
-    const std::string px_info =
-        absl::StrFormat("%dx%d px · %.1fx", page.width * 16, page.height * 16,
-                        scratch_canvas_.GetGlobalScale());
+    const auto& toolbar_page = current_page();
+    const std::string px_info = absl::StrFormat(
+        "%dx%d px · %.1fx", toolbar_page.width * 16, toolbar_page.height * 16,
+        scratch_canvas_.GetGlobalScale());
     SameLineIfFits(CalcTextSize(px_info.c_str()).x, gui::ScaledPx(8.0f));
     TextDisabled("%s", px_info.c_str());
   }
 
   // --- 4. Aspect-Locked Canvas Viewer & Editor ---
+  const auto& canvas_page = current_page();
   float footer_h = GetFrameHeightWithSpacing() * 1.4f;
   if (!scratch_action_status_.ok() || !scratch_save_status_.ok() ||
       !ui.status_notice.empty()) {
@@ -2027,7 +2056,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const ImVec2 inner_avail = GetContentRegionAvail();
   const float effective_scale = ResolveScratchZoomScale(
       ui.prefs.zoom_mode, ui.prefs.custom_zoom, inner_avail.x, inner_avail.y,
-      page.width, page.height);
+      canvas_page.width, canvas_page.height);
   scratch_canvas_.SetGlobalScale(effective_scale);
 
   // Ctrl/Cmd + MouseWheel zoom inside the canvas region.
@@ -2044,7 +2073,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
 
   gui::CanvasFrameOptions options;
-  options.canvas_size = ImVec2(page.width * 16 + 4, page.height * 16 + 4);
+  options.canvas_size =
+      ImVec2(canvas_page.width * 16 + 4, canvas_page.height * 16 + 4);
   options.draw_grid = false;
   options.draw_context_menu = false;
   options.draw_overlay = false;
@@ -2057,8 +2087,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const float scale = canvas.scale;
   const float cell_size = 16.0f * scale;
   const ImVec2 grid_min(origin.x + scroll.x + 2.0f, origin.y + scroll.y + 2.0f);
-  const ImVec2 grid_max(grid_min.x + page.width * cell_size,
-                        grid_min.y + page.height * cell_size);
+  const ImVec2 grid_max(grid_min.x + canvas_page.width * cell_size,
+                        grid_min.y + canvas_page.height * cell_size);
 
   // Middle-drag or Space+Left-drag pan inside the scrollable canvas.
   const bool space_held = IsKeyDown(ImGuiKey_Space);
@@ -2078,7 +2108,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   // instead of washing out over dark gray.
   const auto& active_palette =
       ResolveActiveScratchPalette(active_map, tile16_blockset_);
-  if (page.in_use && !active_palette.empty()) {
+  if (canvas_page.in_use && !active_palette.empty()) {
     const ImVec4 bg = active_palette[0].rgb();
     canvas.draw_list->AddRectFilled(
         grid_min, grid_max,
@@ -2096,11 +2126,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   // Render transparent (-1) cells as checkerboard so Tile16 $000 stays distinct
   // from empty transparent slots.
-  if (page.in_use) {
+  if (canvas_page.in_use) {
     const float chk_step = std::max(4.0f, 4.0f * std::min(scale, 2.0f));
-    for (int ty = 0; ty < page.height; ++ty) {
-      for (int tx = 0; tx < page.width; ++tx) {
-        if (TileBrush::IsTransparent(page.tile_data[tx][ty])) {
+    for (int ty = 0; ty < canvas_page.height; ++ty) {
+      for (int tx = 0; tx < canvas_page.width; ++tx) {
+        if (TileBrush::IsTransparent(canvas_page.tile_data[tx][ty])) {
           const ImVec2 cmin(grid_min.x + tx * cell_size,
                             grid_min.y + ty * cell_size);
           const ImVec2 cmax(cmin.x + cell_size, cmin.y + cell_size);
@@ -2115,14 +2145,14 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     const ImU32 grid8_col = GetColorU32(
         static_cast<ImVec4>(theme.editor_grid.WithAlpha(34.0f / 255.0f)));
     const float sub_step = 8.0f * scale;
-    for (int col = 1; col < page.width * 2; ++col) {
+    for (int col = 1; col < canvas_page.width * 2; ++col) {
       if (ui.prefs.show_tile16_grid && (col % 2 == 0)) {
         continue;
       }
       const float x = grid_min.x + col * sub_step;
       canvas.draw_list->AddLineV(x, grid_min.y, grid_max.y, grid8_col);
     }
-    for (int row = 1; row < page.height * 2; ++row) {
+    for (int row = 1; row < canvas_page.height * 2; ++row) {
       if (ui.prefs.show_tile16_grid && (row % 2 == 0)) {
         continue;
       }
@@ -2133,11 +2163,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   if (ui.prefs.show_tile16_grid) {
     const ImU32 grid16_col = GetColorU32(
         static_cast<ImVec4>(theme.editor_grid.WithAlpha(64.0f / 255.0f)));
-    for (int col = 0; col <= page.width; ++col) {
+    for (int col = 0; col <= canvas_page.width; ++col) {
       const float x = grid_min.x + col * cell_size;
       canvas.draw_list->AddLineV(x, grid_min.y, grid_max.y, grid16_col);
     }
-    for (int row = 0; row <= page.height; ++row) {
+    for (int row = 0; row <= canvas_page.height; ++row) {
       const float y = grid_min.y + row * cell_size;
       canvas.draw_list->AddLineH(grid_min.x, grid_max.x, y, grid16_col);
     }
@@ -2148,13 +2178,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   // Draw Tile16 label badges and named pattern sub-region overlays on canvas.
   if (map_blockset_loaded_ && ui.show_labels) {
-    if (page.in_use && !scratch_workspace_.state().tile_labels.empty()) {
+    if (canvas_page.in_use && !scratch_workspace_.state().tile_labels.empty()) {
       const ImU32 badge_col = GetColorU32(
           static_cast<ImVec4>(theme.warning.WithAlpha(225.0f / 255.0f)));
       const float tri = std::max(3.5f, 4.0f * scale);
-      for (int ty = 0; ty < page.height; ++ty) {
-        for (int tx = 0; tx < page.width; ++tx) {
-          if (scratch_workspace_.FindTileLabel(page.tile_data[tx][ty]) !=
+      for (int ty = 0; ty < canvas_page.height; ++ty) {
+        for (int tx = 0; tx < canvas_page.width; ++tx) {
+          if (scratch_workspace_.FindTileLabel(canvas_page.tile_data[tx][ty]) !=
               nullptr) {
             const float cx = grid_min.x + (tx + 1) * cell_size;
             const float cy = grid_min.y + ty * cell_size;
@@ -2165,7 +2195,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         }
       }
     }
-    for (const auto& pat : page.patterns) {
+    for (const auto& pat : canvas_page.patterns) {
       const bool is_selected = (pat.id == ui.selected_pattern_id);
       const float px0 = grid_min.x + pat.x * cell_size;
       const float py0 = grid_min.y + pat.y * cell_size;
@@ -2218,7 +2248,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     // Right mouse drag-selection or single right-click Tile16 pick.
     if (canvas.hovered && map_blockset_loaded_ &&
         IsMouseClicked(ImGuiMouseButton_Right) && x >= 0 && y >= 0 &&
-        x < page.width && y < page.height) {
+        x < canvas_page.width && y < canvas_page.height) {
       scratch_selecting_ = true;
       scratch_drag_start_ =
           ImVec2(static_cast<float>(x), static_cast<float>(y));
@@ -2227,8 +2257,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
 
     if (scratch_selecting_ && IsMouseDragging(ImGuiMouseButton_Right)) {
-      const int cur_x = std::clamp(x, 0, page.width - 1);
-      const int cur_y = std::clamp(y, 0, page.height - 1);
+      const int cur_x = std::clamp(x, 0, canvas_page.width - 1);
+      const int cur_y = std::clamp(y, 0, canvas_page.height - 1);
       const int min_x =
           std::min(static_cast<int>(scratch_drag_start_.x), cur_x);
       const int min_y =
@@ -2259,11 +2289,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       scratch_selecting_ = false;
       const int start_x = static_cast<int>(scratch_drag_start_.x);
       const int start_y = static_cast<int>(scratch_drag_start_.y);
-      const int end_x = std::clamp(x, 0, page.width - 1);
-      const int end_y = std::clamp(y, 0, page.height - 1);
+      const int end_x = std::clamp(x, 0, canvas_page.width - 1);
+      const int end_y = std::clamp(y, 0, canvas_page.height - 1);
 
       if (start_x == end_x && start_y == end_y) {
-        const int picked = page.tile_data[start_x][start_y];
+        const int picked = canvas_page.tile_data[start_x][start_y];
         if (!TileBrush::IsTransparent(picked)) {
           RequestTile16Selection(picked);
         }
@@ -2274,7 +2304,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         const int min_y = std::min(start_y, end_y);
         const int max_y = std::max(start_y, end_y);
         SetSelectionBrush(
-            BuildScratchBrushFromRect(page, min_x, min_y, max_x, max_y));
+            BuildScratchBrushFromRect(canvas_page, min_x, min_y, max_x, max_y));
         scratch_select_active_ = true;
         scratch_select_min_ =
             ImVec2(static_cast<float>(min_x), static_cast<float>(min_y));
@@ -2284,7 +2314,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     }
 
     if (canvas.hovered && map_blockset_loaded_ && !space_held) {
-      if (x >= 0 && y >= 0 && x < page.width && y < page.height) {
+      if (x >= 0 && y >= 0 && x < canvas_page.width && y < canvas_page.height) {
         if (active_brush && active_brush->valid()) {
           const float bx0 = grid_min.x + x * cell_size;
           const float by0 = grid_min.y + y * cell_size;
@@ -2304,8 +2334,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               gui::ScopedNearestSampling ghost_nearest(canvas.draw_list);
               for (int by = 0; by < active_brush->height; ++by) {
                 for (int bx = 0; bx < active_brush->width; ++bx) {
-                  if (x + bx < 0 || x + bx >= page.width || y + by < 0 ||
-                      y + by >= page.height) {
+                  if (x + bx < 0 || x + bx >= canvas_page.width || y + by < 0 ||
+                      y + by >= canvas_page.height) {
                     continue;
                   }
                   const int brush_idx = by * active_brush->width + bx;
@@ -2376,10 +2406,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
         // Hover info tooltip (gated via TileSelectorWidget contract / Alt peek).
         if (!scratch_selecting_ && !IsMouseDown(ImGuiMouseButton_Left) &&
-            !IsMouseDown(ImGuiMouseButton_Right) && page.in_use &&
+            !IsMouseDown(ImGuiMouseButton_Right) && canvas_page.in_use &&
             gui::TileSelectorWidget::ShouldShowHoverTooltip(
                 show_tile_hover_tooltips(), io.KeyAlt)) {
-          const int tile_id = page.tile_data[x][y];
+          const int tile_id = canvas_page.tile_data[x][y];
           if (BeginTooltip()) {
             if (TileBrush::IsTransparent(tile_id)) {
               TextDisabled("%s", "Transparent / Empty (-1)");
@@ -2470,10 +2500,10 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   EndChild();
 
   // --- Quick-Stamp Formation Strip (1-click brush load without Details) ---
-  if (!page.patterns.empty()) {
+  if (const auto& stamp_page = current_page(); !stamp_page.patterns.empty()) {
     AlignTextToFramePadding();
     TextDisabled(ICON_MD_DASHBOARD " Stamps:");
-    for (const auto& pat : page.patterns) {
+    for (const auto& pat : stamp_page.patterns) {
       const std::string chip_text =
           absl::StrFormat("%s %dx%d", pat.name, pat.width, pat.height);
       const std::string chip_id =
@@ -2493,7 +2523,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         scratch_select_max_ =
             ImVec2(static_cast<float>(pat.x + pat.width - 1),
                    static_cast<float>(pat.y + pat.height - 1));
-        TileBrush pat_brush = page.PatternAsBrush(pat);
+        TileBrush pat_brush = stamp_page.PatternAsBrush(pat);
         auto validated = TilePaintingManager::CreateBrushFromTiles(
             pat_brush.width, pat_brush.height, std::move(pat_brush.tile_ids));
         if (validated.ok()) {
@@ -2544,12 +2574,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
 
   // --- Sync Page / Tile16 label buffers ---
-  if (ui.synced_page_id != page.id) {
-    ui.synced_page_id = page.id;
+  if (const auto& sync_page = current_page();
+      ui.synced_page_id != sync_page.id) {
+    ui.synced_page_id = sync_page.id;
     ui.selected_pattern_id = 0;
-    CopyTextBuf(ScratchWorkspace::JoinTagsCsv(page.tags), ui.page_tags.data(),
-                ui.page_tags.size());
-    CopyTextBuf(page.notes, ui.page_notes.data(), ui.page_notes.size());
+    CopyTextBuf(ScratchWorkspace::JoinTagsCsv(sync_page.tags),
+                ui.page_tags.data(), ui.page_tags.size());
+    CopyTextBuf(sync_page.notes, ui.page_notes.data(), ui.page_notes.size());
   }
   if (ui.synced_tile_id != current_tile16_) {
     ui.synced_tile_id = current_tile16_;
@@ -2609,10 +2640,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     if (BeginTabBar("##ScratchDetailsTabs")) {
       // Tab 1: Slot Configuration & Storage
       if (BeginTabItem("Slot & Storage")) {
-        if (scratch_name_id_ != page.id || !IsAnyItemActive()) {
-          CopyTextBuf(page.name, scratch_name_buffer_.data(),
+        if (const auto& name_page = current_page();
+            scratch_name_id_ != name_page.id || !IsAnyItemActive()) {
+          CopyTextBuf(name_page.name, scratch_name_buffer_.data(),
                       scratch_name_buffer_.size());
-          scratch_name_id_ = page.id;
+          scratch_name_id_ = name_page.id;
         }
         const float apply_w = ButtonWidth("Rename") + style.ItemSpacing.x;
         SetNextItemWidth(std::max(gui::ScaledPx(110.0f),
@@ -2625,10 +2657,11 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           commit_page_rename(scratch_name_buffer_.data());
         }
 
-        if (scratch_resize_id_ != page.id || !IsAnyItemActive()) {
-          scratch_resize_dimensions_[0] = page.width;
-          scratch_resize_dimensions_[1] = page.height;
-          scratch_resize_id_ = page.id;
+        if (const auto& resize_page = current_page();
+            scratch_resize_id_ != resize_page.id || !IsAnyItemActive()) {
+          scratch_resize_dimensions_[0] = resize_page.width;
+          scratch_resize_dimensions_[1] = resize_page.height;
+          scratch_resize_id_ = resize_page.id;
         }
         const float resize_btn_w = ButtonWidth("Apply") + style.ItemSpacing.x;
         SetNextItemWidth(std::max(
@@ -2670,7 +2703,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         SameLineIfFits(
             SmallButtonWidth(ICON_MD_BOOKMARK_ADD " Save Preset..."));
         {
-          gui::DisabledScope disabled(!scratch_select_active_ && !page.in_use);
+          gui::DisabledScope disabled(!scratch_select_active_ &&
+                                      !current_page().in_use);
           if (SmallButton(ICON_MD_BOOKMARK_ADD " Save Preset...")) {
             RequestSavePresetFromScratch();
           }
@@ -2686,14 +2720,18 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         }
 
         Separator();
-        TextDisabled(
-            "Populated slots: %d / %d (%dx%d)%s",
-            CountPopulatedScratchSlots(page), page.width * page.height,
-            page.width, page.height,
-            page.source_map >= 0
-                ? absl::StrFormat("  |  Source map: $%02X", page.source_map)
-                      .c_str()
-                : "");
+        {
+          const auto& stats_page = current_page();
+          TextDisabled("Populated slots: %d / %d (%dx%d)%s",
+                       CountPopulatedScratchSlots(stats_page),
+                       stats_page.width * stats_page.height, stats_page.width,
+                       stats_page.height,
+                       stats_page.source_map >= 0
+                           ? absl::StrFormat("  |  Source map: $%02X",
+                                             stats_page.source_map)
+                                 .c_str()
+                           : "");
+        }
         if (!scratch_path_.empty()) {
           TextDisabled("Scratch file: %s", scratch_path_.string().c_str());
         }
@@ -2729,7 +2767,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           ui.raw_dump_selection_only = false;
         }
         const std::string dump = FormatScratchRawTileIdsDump(
-            page, ui.raw_dump_selection_only && scratch_select_active_,
+            current_page(),
+            ui.raw_dump_selection_only && scratch_select_active_,
             static_cast<int>(scratch_select_min_.x),
             static_cast<int>(scratch_select_min_.y),
             static_cast<int>(scratch_select_max_.x),
@@ -2748,8 +2787,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
       // Tab 3: Sub-region Pattern Labels
       if (BeginTabItem(absl::StrFormat("Patterns (%zu)###ScratchPatTab",
-                                       page.patterns.size())
+                                       current_page().patterns.size())
                            .c_str())) {
+        const auto& pat_page = current_page();
         const int rx = scratch_select_active_
                            ? static_cast<int>(scratch_select_min_.x)
                            : 0;
@@ -2760,12 +2800,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                            ? static_cast<int>(scratch_select_max_.x -
                                               scratch_select_min_.x) +
                                  1
-                           : page.width;
+                           : pat_page.width;
         const int rh = scratch_select_active_
                            ? static_cast<int>(scratch_select_max_.y -
                                               scratch_select_min_.y) +
                                  1
-                           : page.height;
+                           : pat_page.height;
         TextDisabled(scratch_select_active_
                          ? "Target rect: selection (%d,%d) %dx%d"
                          : "Target rect: full layout (0,0) %dx%d (right-drag "
@@ -2845,12 +2885,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           }
         }
 
-        if (!page.patterns.empty()) {
+        if (const auto& list_page = current_page();
+            !list_page.patterns.empty()) {
           Separator();
           if (BeginChild("##ScratchPatList", ImVec2(0.0f, gui::ScaledPx(96.0f)),
                          ImGuiChildFlags_Borders)) {
             uint64_t pending_delete = 0;
-            for (const auto& pat : page.patterns) {
+            for (const auto& pat : list_page.patterns) {
               gui::IdScope pid(static_cast<int>(pat.id));
               const bool sel = (pat.id == ui.selected_pattern_id);
               const std::string lbl = absl::StrFormat(
@@ -2875,7 +2916,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
               SameLine(std::max(gui::ScaledPx(140.0f),
                                 GetContentRegionAvail().x - pat_actions_w));
               if (SmallButton("Brush")) {
-                SetSelectionBrush(page.PatternAsBrush(pat));
+                SetSelectionBrush(list_page.PatternAsBrush(pat));
                 scratch_select_active_ = true;
                 scratch_select_min_ = ImVec2(static_cast<float>(pat.x),
                                              static_cast<float>(pat.y));

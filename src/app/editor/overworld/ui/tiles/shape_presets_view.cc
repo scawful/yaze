@@ -62,9 +62,14 @@ struct BrushBrowserUiState {
   bool quick_status_is_error = false;
 };
 
-BrushBrowserUiState& BrushUiStateFor(const OverworldEditor* editor) {
+std::unordered_map<const OverworldEditor*, BrushBrowserUiState>&
+BrushUiStateMap() {
   static std::unordered_map<const OverworldEditor*, BrushBrowserUiState> states;
-  return states[editor];
+  return states;
+}
+
+BrushBrowserUiState& BrushUiStateFor(const OverworldEditor* editor) {
+  return BrushUiStateMap()[editor];
 }
 
 int CategoryToComboIdx(PatternBrushCategory category) {
@@ -1888,6 +1893,10 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   EndChild();
 
   return absl::OkStatus();
+}
+
+void ClearBrushBrowserUiState(const OverworldEditor* editor) {
+  BrushUiStateMap().erase(editor);
 }
 
 }  // namespace yaze::editor

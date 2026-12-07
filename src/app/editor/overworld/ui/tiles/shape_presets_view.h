@@ -14,6 +14,8 @@
 
 namespace yaze::editor {
 
+class OverworldEditor;
+
 /// Primary structural category for Overworld pattern / stamp brushes.
 enum class PatternBrushCategory {
   kAll = 0,
@@ -83,6 +85,9 @@ absl::StatusOr<ShapePreset> SaveSelectionAsBrush(
 absl::StatusOr<ShapePreset> SaveManagerSelectionAsBrush(
     ShapePresetLibrary& library, const TilePaintingManager& tile_painting,
     const SaveSelectionBrushOptions& options);
+
+/// Release transient per-editor brush browser UI state on editor teardown.
+void ClearBrushBrowserUiState(const OverworldEditor* editor);
 
 }  // namespace yaze::editor
 
