@@ -615,5 +615,42 @@ TEST_F(TileSelectorWidgetTest, HoverTooltipToggleAndAltPeek) {
       widget.show_hover_tooltip(), /*alt_held=*/true));
 }
 
+TEST_F(TileSelectorWidgetTest,
+       VisibleTileCountAndEmptyDisplayOrderRenderClearFilterState) {
+  ImGui::GetIO().IniFilename = nullptr;
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  gui::TileSelectorWidget widget("empty_filter_widget", config_);
+  widget.AttachCanvas(canvas_.get());
+  EXPECT_EQ(widget.VisibleTileCount(), 64);
+
+  widget.SetRangeFilter(0x10, 0x1F);
+  EXPECT_EQ(widget.VisibleTileCount(), 16);
+
+  widget.SetDisplayOrder({0x02, 0x12, 0x14, 0x30});
+  EXPECT_EQ(widget.VisibleTileCount(), 2);
+
+  // Empty display order reports 0 visible tiles and renders an empty state
+  // with a 1-click Clear filter action without crashing.
+  widget.ClearRangeFilter();
+  widget.SetDisplayOrder({});
+  EXPECT_EQ(widget.VisibleTileCount(), 0);
+
+  gfx::Bitmap atlas;
+  ImGui::NewFrame();
+  ImGui::SetNextWindowSize(ImVec2(320.0f, 240.0f));
+  ImGui::Begin("EmptyTileHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+  ImGui::LogToBuffer();
+  const auto res = widget.Render(atlas, /*atlas_ready=*/false);
+  const std::string log_text = GImGui->LogBuffer.c_str();
+  ImGui::LogFinish();
+  ImGui::End();
+  ImGui::Render();
+
+  EXPECT_FALSE(res.tile_clicked);
+  EXPECT_NE(log_text.find("No matching tiles"), std::string::npos);
+  EXPECT_NE(log_text.find("Clear filter"), std::string::npos);
+}
+
 }  // namespace test
 }  // namespace yaze

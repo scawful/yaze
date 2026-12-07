@@ -27,6 +27,11 @@ struct VerticalPanelSplitterOptions {
   float edge_line_x_offset = 0.0f;
   // Restore cursor to its position prior to DrawVerticalPanelSplitterAt.
   bool restore_cursor = false;
+  // Extra hit-target padding (px) on each side while visual chrome stays crisp.
+  // Values < 0 auto-expand for touch/comfortable density.
+  float hit_slop = -1.0f;
+  // Drag deadband hysteresis (px) before pointer movement mutates *size.
+  float drag_deadband = 3.0f;
 };
 
 struct HorizontalPanelSplitterOptions {
@@ -38,6 +43,11 @@ struct HorizontalPanelSplitterOptions {
   bool invert_delta = false;
   const char* tooltip = nullptr;
   bool draw_line = true;
+  // Extra hit-target padding (px) on each side while visual chrome stays crisp.
+  // Values < 0 auto-expand for touch/comfortable density.
+  float hit_slop = -1.0f;
+  // Drag deadband hysteresis (px) before pointer movement mutates *value.
+  float drag_deadband = 3.0f;
 };
 
 struct PanelSplitterResult {
@@ -45,6 +55,7 @@ struct PanelSplitterResult {
   bool active = false;
   bool dragging = false;
   bool deactivated = false;
+  bool cancelled = false;
   bool collapse_requested = false;
   bool reset_requested = false;
 };
@@ -70,6 +81,19 @@ PanelSplitterResult DrawHorizontalPanelSplitter(
     const char* id, float* value, float min_value, float max_value,
     float delta_scale = 1.0f,
     const HorizontalPanelSplitterOptions& options = {});
+
+namespace panel_splitter_internal {
+
+// Resolves symmetric per-side hit slop (px) for splitters. Visual strip remains
+// crisp at `visual_thickness`; hit-testing expands for touch/comfortable
+// density.
+float ResolveHitSlop(float visual_thickness, float explicit_hit_slop,
+                     bool expanded_touch_target);
+
+// Resets thread-local active splitter drag state (for isolated unit tests).
+void ResetDragStateForTest();
+
+}  // namespace panel_splitter_internal
 
 }  // namespace yaze::gui
 

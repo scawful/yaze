@@ -41,6 +41,7 @@ class Tile16SelectorView : public WindowContent {
 
  private:
   std::string last_error_;
+  std::string action_error_;
 };
 
 }  // namespace yaze::editor

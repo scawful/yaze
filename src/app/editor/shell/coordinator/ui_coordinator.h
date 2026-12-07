@@ -323,6 +323,8 @@ class UICoordinator {
   bool command_palette_initialized_ = false;
   bool command_history_loaded_ = false;
   char command_palette_query_[256] = {};
+  std::string command_palette_category_filter_ = CommandPalette::kCategoryAll;
+  std::string command_palette_prev_window_name_;
   int command_palette_selected_idx_ = 0;
   bool command_palette_scroll_to_selected_ = false;
   bool command_palette_refocus_input_ = false;

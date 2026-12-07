@@ -237,6 +237,8 @@ class PaletteEditor : public Editor {
   char new_preset_custom_zone_[64] = {};
   char new_preset_notes_[256] = {};
   bool live_audition_enabled_ = false;
+  std::optional<gfx::SnesColor> current_color_original_;
+  std::optional<gfx::SnesColor> custom_edit_original_color_;
   PaletteAuditionState audition_;
 
   // Legacy methods (for backward compatibility if needed)

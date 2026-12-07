@@ -58,6 +58,20 @@ inline float ComputeTile16PaletteButtonSize(float available_width_px) {
   return std::clamp((available_width_px - 16.0f) / 4.0f, 24.0f, 32.0f);
 }
 
+/// Font-relative palette swatch sizing that scales cleanly at higher UI scales
+/// while staying usable in narrow docks.
+inline float ComputeTile16PaletteButtonSizeForFont(float available_width_px,
+                                                   float font_size_px) {
+  const float base_font = std::max(font_size_px, 12.0f);
+  const float min_size = std::max(24.0f, base_font * 1.6f);
+  const float max_size = std::max(32.0f, base_font * 2.2f);
+  if (available_width_px <= 0.0f) {
+    return min_size;
+  }
+  const float padding = base_font;
+  return std::clamp((available_width_px - padding) / 4.0f, min_size, max_size);
+}
+
 }  // namespace editor
 }  // namespace yaze
 

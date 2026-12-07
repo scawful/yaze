@@ -2,6 +2,9 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/core/platform_keys.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 
@@ -19,8 +22,11 @@ std::optional<Tile16UsageFilter> DrawTile16UsagePicker(
         label += absl::StrFormat(" (%d)",
                                  CountMatchingTile16Slots(*usage, candidate));
       }
-      if (ImGui::Selectable(label.c_str(), selected))
-        choice = candidate;
+      {
+        gui::ScopedTabularFont tabular_font;
+        if (ImGui::Selectable(label.c_str(), selected))
+          choice = candidate;
+      }
       if (selected)
         ImGui::SetItemDefaultFocus();
     }
@@ -71,8 +77,18 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
       action.select_tile = next;
     }
     gui::AutoRegisterLastItem("menu_item", "tile16_next_unused");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (next)
+        ImGui::SetTooltip(tr("Select next unused slot 0x%03X."), *next);
+      else
+        ImGui::SetTooltip("%s", usage.ready()
+                                    ? tr("No unused Tile16 slot available.")
+                                    : tr("Usage index is not ready."));
+    }
     const auto dest = FindFirstUnusedTile16(usage, selected_tile);
-    if (ImGui::MenuItem(tr("Clone to unused tile"), "Ctrl+Shift+D", false,
+    const char* clone_shortcut =
+        gui::IsMacPlatform() ? "Cmd+Shift+D" : "Ctrl+Shift+D";
+    if (ImGui::MenuItem(tr("Clone to unused tile"), clone_shortcut, false,
                         dest.has_value())) {
       action.clone_selected = true;
     }
@@ -83,19 +99,33 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                           *dest);
       else
         ImGui::SetTooltip("%s", usage.ready()
-                                    ? tr("No unused slot available.")
+                                    ? tr("No unused Tile16 slot available.")
                                     : tr("Usage index is not ready."));
     }
     ImGui::EndPopup();
   }
+
+  // Actionable 1-click empty-filter recovery when usage filter yields 0 tiles.
+  if (filter != Tile16UsageFilter::kAll && usage.ready() &&
+      CountMatchingTile16Slots(usage, filter) == 0) {
+    ImGui::TextDisabled(ICON_MD_SEARCH_OFF " %s \"%s\"", tr("No tiles match"),
+                        tr(Tile16UsageFilterLabel(filter)));
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CLEAR " Clear filter##Tile16ClearFilter")) {
+      action.filter = Tile16UsageFilter::kAll;
+    }
+    gui::AutoRegisterLastItem("button", "tile16_clear_filter",
+                              "Clear active Tile16 usage filter");
+  }
+
   const ImGuiIO& io = ImGui::GetIO();
-  bool primary = io.KeyCtrl;
-#ifdef __APPLE__
-  primary = primary || io.KeySuper;
-#endif
-  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-      primary && io.KeyShift && !io.WantTextInput &&
-      ImGui::IsKeyPressed(ImGuiKey_D)) {
+  const bool primary = io.KeyCtrl || io.KeySuper;
+  const bool any_popup =
+      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+  if (ShouldTriggerTile16CloneShortcut(
+          ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows),
+          primary, io.KeyShift, io.KeyAlt, io.WantTextInput, any_popup,
+          ImGui::IsKeyPressed(ImGuiKey_D))) {
     action.clone_selected =
         FindFirstUnusedTile16(usage, selected_tile).has_value();
   }

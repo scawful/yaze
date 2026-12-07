@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/events/core_events.h"
@@ -169,6 +170,120 @@ int FrecencyBoost(int usage_count, int64_t last_used_ms, int64_t now_ms) {
     }
   }
   return boost;  // <= 110, below the 200-point gap between match tiers
+}
+
+std::vector<CommandMatchSpan> MergeSpans(std::vector<CommandMatchSpan> spans) {
+  if (spans.empty()) {
+    return spans;
+  }
+  std::sort(spans.begin(), spans.end(),
+            [](const CommandMatchSpan& a, const CommandMatchSpan& b) {
+              if (a.start != b.start)
+                return a.start < b.start;
+              return a.length < b.length;
+            });
+  std::vector<CommandMatchSpan> merged;
+  merged.reserve(spans.size());
+  for (const auto& span : spans) {
+    if (span.length == 0) {
+      continue;
+    }
+    if (!merged.empty() &&
+        span.start <= merged.back().start + merged.back().length) {
+      const size_t new_end = std::max(
+          merged.back().start + merged.back().length, span.start + span.length);
+      merged.back().length = new_end - merged.back().start;
+    } else {
+      merged.push_back(span);
+    }
+  }
+  return merged;
+}
+
+std::vector<CommandMatchSpan> ComputeSingleTokenSpans(
+    const std::string& text_lower, const std::string& query_lower) {
+  if (text_lower.empty() || query_lower.empty()) {
+    return {};
+  }
+  // Prefer substring match (word-start first, else first substring).
+  size_t first_pos = text_lower.find(query_lower);
+  if (first_pos != std::string::npos) {
+    size_t best_pos = first_pos;
+    for (size_t pos = first_pos; pos != std::string::npos;
+         pos = text_lower.find(query_lower, pos + 1)) {
+      if (IsWordStartAt(text_lower, pos)) {
+        best_pos = pos;
+        break;
+      }
+    }
+    return {CommandMatchSpan{best_pos, query_lower.size()}};
+  }
+
+  // Optimal in-order subsequence alignment matching BestSubsequenceScore.
+  const size_t n = text_lower.size();
+  const size_t m = query_lower.size();
+  if (m > n) {
+    return {};
+  }
+  constexpr int kNone = -1;
+  std::vector<std::vector<int>> dp(m, std::vector<int>(n, kNone));
+  std::vector<std::vector<int>> parent(m, std::vector<int>(n, -1));
+  for (size_t j = 0; j < m; ++j) {
+    int best_before = kNone;
+    int best_before_idx = -1;
+    for (size_t i = 0; i < n; ++i) {
+      if (j > 0 && i >= 2 && dp[j - 1][i - 2] > best_before) {
+        best_before = dp[j - 1][i - 2];
+        best_before_idx = static_cast<int>(i - 2);
+      }
+      if (text_lower[i] != query_lower[j]) {
+        continue;
+      }
+      int char_score = kCharBase;
+      if (IsWordStartAt(text_lower, i)) {
+        char_score += kCharWordStartBonus;
+      }
+      if (j == 0) {
+        dp[j][i] = char_score;
+        continue;
+      }
+      int best = kNone;
+      int best_parent = -1;
+      if (best_before != kNone) {
+        best = best_before + char_score;
+        best_parent = best_before_idx;
+      }
+      if (i >= 1 && dp[j - 1][i - 1] != kNone) {
+        const int consec =
+            dp[j - 1][i - 1] + char_score + kCharConsecutiveBonus;
+        if (consec >= best) {
+          best = consec;
+          best_parent = static_cast<int>(i - 1);
+        }
+      }
+      dp[j][i] = best;
+      parent[j][i] = best_parent;
+    }
+  }
+  int best_end_score = kNone;
+  int best_end_idx = -1;
+  for (size_t i = 0; i < n; ++i) {
+    if (dp[m - 1][i] > best_end_score) {
+      best_end_score = dp[m - 1][i];
+      best_end_idx = static_cast<int>(i);
+    }
+  }
+  if (best_end_idx < 0) {
+    return {};
+  }
+  std::vector<CommandMatchSpan> spans;
+  spans.reserve(m);
+  int cur_idx = best_end_idx;
+  for (size_t j = m; j > 0 && cur_idx >= 0; --j) {
+    spans.push_back(CommandMatchSpan{static_cast<size_t>(cur_idx), 1});
+    cur_idx = parent[j - 1][static_cast<size_t>(cur_idx)];
+  }
+  return MergeSpans(std::move(spans));
 }
 
 }  // namespace
@@ -344,6 +459,92 @@ bool CommandPalette::RecordUsage(const std::string& name) {
   if (score <= 0)
     return 0;
   return score + FrecencyBoost(entry.usage_count, entry.last_used_ms, now_ms);
+}
+
+/*static*/ std::vector<CommandMatchSpan> CommandPalette::ComputeMatchSpans(
+    std::string_view text, std::string_view query) {
+  const std::string text_lower = ToLower(text);
+  const std::string query_lower = ToLower(query);
+  const auto tokens = SplitWhitespace(query_lower);
+  if (text_lower.empty() || tokens.empty()) {
+    return {};
+  }
+
+  // Try trimmed whole query first (matches ScoreText's whole-query path).
+  const size_t first_non_ws = query_lower.find_first_not_of(" \t\r\n");
+  const size_t last_non_ws = query_lower.find_last_not_of(" \t\r\n");
+  const std::string trimmed =
+      query_lower.substr(first_non_ws, last_non_ws - first_non_ws + 1);
+  if (auto whole = ComputeSingleTokenSpans(text_lower, trimmed);
+      !whole.empty()) {
+    return whole;
+  }
+
+  if (tokens.size() < 2) {
+    return {};
+  }
+  std::vector<CommandMatchSpan> combined;
+  for (const auto& token : tokens) {
+    auto token_spans = ComputeSingleTokenSpans(text_lower, token);
+    combined.insert(combined.end(), token_spans.begin(), token_spans.end());
+  }
+  return MergeSpans(std::move(combined));
+}
+
+/*static*/ std::vector<CommandCategoryFacet>
+CommandPalette::BuildCategoryFacets(const std::vector<CommandMatch>& matches) {
+  std::vector<CommandCategoryFacet> facets;
+  facets.push_back(
+      CommandCategoryFacet{kCategoryAll, static_cast<int>(matches.size())});
+
+  int recent_count = 0;
+  std::map<std::string, int> per_category;
+  for (const auto& match : matches) {
+    if (match.entry.usage_count > 0) {
+      ++recent_count;
+    }
+    if (!match.entry.category.empty()) {
+      ++per_category[match.entry.category];
+    }
+  }
+  if (recent_count > 0) {
+    facets.push_back(CommandCategoryFacet{kCategoryRecent, recent_count});
+  }
+  for (const auto& [category, count] : per_category) {
+    facets.push_back(CommandCategoryFacet{category, count});
+  }
+  return facets;
+}
+
+/*static*/ std::vector<CommandMatch> CommandPalette::FilterMatchesByCategory(
+    const std::vector<CommandMatch>& matches,
+    std::string_view category_filter) {
+  if (category_filter.empty() || category_filter == kCategoryAll) {
+    return matches;
+  }
+  std::vector<CommandMatch> filtered;
+  filtered.reserve(matches.size());
+  if (category_filter == kCategoryRecent) {
+    for (const auto& match : matches) {
+      if (match.entry.usage_count > 0) {
+        filtered.push_back(match);
+      }
+    }
+    std::stable_sort(filtered.begin(), filtered.end(),
+                     [](const CommandMatch& a, const CommandMatch& b) {
+                       if (a.entry.last_used_ms != b.entry.last_used_ms) {
+                         return a.entry.last_used_ms > b.entry.last_used_ms;
+                       }
+                       return a.score > b.score;
+                     });
+    return filtered;
+  }
+  for (const auto& match : matches) {
+    if (match.entry.category == category_filter) {
+      filtered.push_back(match);
+    }
+  }
+  return filtered;
 }
 
 /*static*/ std::string CommandPalette::NormalizeCommandName(

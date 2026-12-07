@@ -43,15 +43,28 @@ struct PropertyOptions {
   // ImGui's default ("%d" for int, "%.3f" for float, etc.).
   const char* format = nullptr;
 
+  // Optional Material icon rendered before the label on the same baseline.
+  const char* icon = nullptr;
+
   // Optional tooltip shown when hovering the label cell.
   const char* tooltip = nullptr;
 
   // Disable interaction; the widget still renders but greyed out.
   bool read_only = false;
 
+  // Optional explicit tooltip explaining why a read-only/disabled property
+  // cannot be edited (shown via ImGuiHoveredFlags_AllowWhenDisabled).
+  const char* disabled_reason = nullptr;
+
   // Extra ImGui input flags (e.g., ImGuiInputTextFlags_EnterReturnsTrue).
   ImGuiInputTextFlags text_flags = 0;
 };
+
+// Compute a font-relative label column width for property tables, scaled by
+// the active ImGui font size and clamped cleanly to available pane width.
+float ComputePropertyLabelColumnWidth(float avail_width,
+                                      float min_chars = 10.0f,
+                                      float max_ratio = 0.45f);
 
 // Numeric / boolean / string / color property editors.
 bool DrawProperty(const char* label, bool* value,
@@ -137,7 +150,12 @@ bool IsInPropertyTable();
 
 // Emit the label cell (when in a table) or no-op (when inline). Sets the
 // next item width to fill the value column when in a table.
-void BeginRow(const char* label, const char* tooltip);
+void BeginRow(const char* label, const char* tooltip,
+              const char* icon = nullptr);
+
+// Resolve the effective tooltip for a property row/widget (preferring
+// disabled_reason when read_only is set).
+const char* ResolveTooltip(const PropertyOptions& opts);
 
 // Construct the ImGui widget ID. Inside a table we hide the label ("##") so
 // the label cell is the only visible label; otherwise we pass it through.
@@ -163,7 +181,9 @@ bool DrawPropertyCombo(const char* label, EnumT* value,
   if (current < 0 || current >= count)
     current = 0;
 
-  property_inspector_internal::BeginRow(label, opts.tooltip);
+  const char* effective_tooltip =
+      property_inspector_internal::ResolveTooltip(opts);
+  property_inspector_internal::BeginRow(label, effective_tooltip, opts.icon);
   const std::string id = property_inspector_internal::ResolveWidgetId(label);
 
   bool changed = false;
@@ -171,7 +191,7 @@ bool DrawPropertyCombo(const char* label, EnumT* value,
     DisabledScope disabled(opts.read_only);
     changed = ImGui::Combo(id.c_str(), &current, items, count);
   }
-  property_inspector_internal::ShowWidgetTooltip(opts.tooltip);
+  property_inspector_internal::ShowWidgetTooltip(effective_tooltip);
 
   if (changed && !opts.read_only) {
     *value = static_cast<EnumT>(current);

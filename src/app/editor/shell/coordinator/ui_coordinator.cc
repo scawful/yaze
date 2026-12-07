@@ -45,6 +45,7 @@
 #include "app/editor/system/workspace/panel_host.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/background_renderer.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -54,9 +55,12 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/layout/viewport_layout_state.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "util/file_util.h"
 #include "util/platform_paths.h"
 #include "util/ui_thread_queue.h"
@@ -882,7 +886,7 @@ void UICoordinator::DrawSessionButton(bool compact_icon_only) {
              {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighVec4()},
              {ImGuiCol_Text, is_modified ? gui::GetWarningVec4()
                                          : gui::GetTextSecondaryVec4()}});
-        if (ImGui::SmallButton(ICON_MD_CLOSE "##CloseSessionBtn")) {
+        if (gui::SmallIconButton(ICON_MD_CLOSE "##CloseSessionBtn")) {
           ImGui::CloseCurrentPopup();
           util::UiThreadQueue::Get().Post([mgr = editor_manager_, i]() {
             if (mgr) {
@@ -1013,6 +1017,17 @@ void UICoordinator::SetSessionSwitcherVisible(bool visible) {
 }
 
 void UICoordinator::ShowCommandPalette(const char* initial_query) {
+  if (!show_command_palette_) {
+    command_palette_prev_window_name_.clear();
+    if (ImGuiContext* ctx = ImGui::GetCurrentContext();
+        ctx && ctx->NavWindow && ctx->NavWindow->Name) {
+      const std::string_view nav_name(ctx->NavWindow->Name);
+      if (nav_name.find("Command Palette") == std::string_view::npos) {
+        command_palette_prev_window_name_ = std::string(nav_name);
+      }
+    }
+    command_palette_category_filter_ = CommandPalette::kCategoryAll;
+  }
   const size_t session_id = session_coordinator_.GetActiveSessionId();
   if (command_palette_initialized_) {
     RefreshCommandPalette(session_id);
@@ -1024,6 +1039,8 @@ void UICoordinator::ShowCommandPalette(const char* initial_query) {
                   initial_query);
     command_palette_selected_idx_ = 0;
   }
+  command_palette_refocus_input_ = true;
+  command_palette_scroll_to_selected_ = true;
   show_command_palette_ = true;
 }
 
@@ -1356,11 +1373,67 @@ void UICoordinator::ExecutePaletteCommand(const std::string& name,
   // Close first: the callback may reopen the palette (e.g. Window Finder
   // seeds "window: ") or refresh providers, which must not be undone here.
   show_command_palette_ = false;
+  command_palette_prev_window_name_.clear();
   callback();
   if (command_palette_.RecordUsage(name)) {
     SaveCommandPaletteHistory();
   }
 }
+
+namespace {
+
+void DrawHighlightedPaletteLabel(ImDrawList* draw_list, const ImVec2& pos,
+                                 const ImVec2& clip_max,
+                                 const std::string& label,
+                                 const std::vector<CommandMatchSpan>& spans,
+                                 ImU32 normal_col, ImU32 highlight_col,
+                                 ImU32 highlight_bg) {
+  if (!draw_list || label.empty()) {
+    return;
+  }
+  draw_list->PushClipRect(ImVec2(pos.x - 1.0f, pos.y - 1.0f), clip_max, true);
+  if (spans.empty()) {
+    draw_list->AddText(pos, normal_col, label.c_str(),
+                       label.c_str() + label.size());
+    draw_list->PopClipRect();
+    return;
+  }
+
+  float x = pos.x;
+  const float line_h = ImGui::GetTextLineHeight();
+  size_t cursor = 0;
+  for (const auto& span : spans) {
+    if (span.start > label.size()) {
+      break;
+    }
+    const size_t clamped_end = std::min(label.size(), span.start + span.length);
+    if (span.start > cursor) {
+      const char* seg_begin = label.data() + cursor;
+      const char* seg_end = label.data() + span.start;
+      draw_list->AddText(ImVec2(x, pos.y), normal_col, seg_begin, seg_end);
+      x += ImGui::CalcTextSize(seg_begin, seg_end).x;
+    }
+    if (clamped_end > span.start) {
+      const char* hi_begin = label.data() + span.start;
+      const char* hi_end = label.data() + clamped_end;
+      const float hi_w = ImGui::CalcTextSize(hi_begin, hi_end).x;
+      draw_list->AddRectFilled(ImVec2(x - 1.0f, pos.y - 1.0f),
+                               ImVec2(x + hi_w + 1.0f, pos.y + line_h + 1.0f),
+                               highlight_bg, 2.5f);
+      draw_list->AddText(ImVec2(x, pos.y), highlight_col, hi_begin, hi_end);
+      x += hi_w;
+    }
+    cursor = clamped_end;
+  }
+  if (cursor < label.size()) {
+    const char* tail_begin = label.data() + cursor;
+    const char* tail_end = label.data() + label.size();
+    draw_list->AddText(ImVec2(x, pos.y), normal_col, tail_begin, tail_end);
+  }
+  draw_list->PopClipRect();
+}
+
+}  // namespace
 
 void UICoordinator::DrawCommandPalette() {
   if (!show_command_palette_)
@@ -1488,16 +1561,85 @@ void UICoordinator::DrawCommandPalette() {
       command_palette_cached_query_ = query;
       command_palette_cached_generation_ = command_palette_.generation();
     }
-    const int goto_offset = goto_row ? 1 : 0;
+
+    // Faceted category filter chips (All, Recent, plus populated categories)
+    // with tabular counts so digits never jitter while filtering.
+    auto facets =
+        CommandPalette::BuildCategoryFacets(command_palette_cached_matches_);
+    if (command_palette_category_filter_ != CommandPalette::kCategoryAll) {
+      const bool active_present = std::any_of(
+          facets.begin(), facets.end(), [&](const CommandCategoryFacet& f) {
+            return f.category == command_palette_category_filter_;
+          });
+      if (!active_present) {
+        facets.push_back(
+            CommandCategoryFacet{command_palette_category_filter_, 0});
+      }
+    }
+    {
+      const ImGuiStyle& style = GetStyle();
+      const float row_right =
+          GetCursorScreenPos().x + GetContentRegionAvail().x;
+      gui::ScopedTabularFont tabular;
+      gui::StyleVarGuard chip_vars(
+          {{ImGuiStyleVar_FrameRounding, style.FrameRounding + 6.0f},
+           {ImGuiStyleVar_FramePadding,
+            ImVec2(std::max(8.0f, style.FramePadding.x),
+                   std::max(2.0f, style.FramePadding.y * 0.65f))}});
+      for (size_t fi = 0; fi < facets.size(); ++fi) {
+        const auto& facet = facets[fi];
+        const bool is_active =
+            (command_palette_category_filter_ == facet.category);
+        const std::string chip_text =
+            absl::StrFormat("%s (%d)", facet.category, facet.count);
+        const float chip_w =
+            CalcTextSize(chip_text.c_str()).x + style.FramePadding.x * 2.0f;
+        if (fi > 0 &&
+            GetItemRectMax().x + style.ItemSpacing.x + chip_w <= row_right) {
+          SameLine();
+        }
+        std::optional<gui::StyleColorGuard> active_guard;
+        if (is_active) {
+          active_guard.emplace(
+              std::initializer_list<gui::StyleColorGuard::Entry>{
+                  {ImGuiCol_Button,
+                   gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.28f))},
+                  {ImGuiCol_ButtonHovered,
+                   gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.40f))},
+                  {ImGuiCol_ButtonActive,
+                   gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.50f))},
+                  {ImGuiCol_Text,
+                   gui::ConvertColorToImVec4(theme.text_primary)},
+              });
+        }
+        const std::string chip_id =
+            absl::StrFormat("%s##cp_facet_%s", chip_text, facet.category);
+        if (Button(chip_id.c_str())) {
+          command_palette_category_filter_ = facet.category;
+          command_palette_selected_idx_ = 0;
+          command_palette_scroll_to_selected_ = true;
+          command_palette_refocus_input_ = true;
+        }
+      }
+    }
+    Separator();
+
+    const auto filtered_matches = CommandPalette::FilterMatchesByCategory(
+        command_palette_cached_matches_, command_palette_category_filter_);
+    const bool include_goto =
+        goto_row.has_value() &&
+        (command_palette_category_filter_ == CommandPalette::kCategoryAll ||
+         goto_row->category == command_palette_category_filter_);
+    const int goto_offset = include_goto ? 1 : 0;
     auto row_at = [&](int i) -> const CommandEntry& {
-      if (goto_row && i == 0)
+      if (include_goto && i == 0)
         return *goto_row;
-      return command_palette_cached_matches_[i - goto_offset].entry;
+      return filtered_matches[i - goto_offset].entry;
     };
 
     // Keyboard navigation (mirrors the Window Finder).
     const int row_count =
-        goto_offset + static_cast<int>(command_palette_cached_matches_.size());
+        goto_offset + static_cast<int>(filtered_matches.size());
     const bool palette_focused =
         IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (palette_focused && row_count > 0) {
@@ -1544,127 +1686,155 @@ void UICoordinator::DrawCommandPalette() {
       close_requested = true;
     }
 
-    // Display results with categories
-    if (gui::BeginThemedTabBar("CommandCategories")) {
-      if (BeginTabItem(
-              absl::StrFormat("%s All Commands", ICON_MD_LIST).c_str())) {
-        if (gui::LayoutHelpers::BeginTableWithTheming(
-                "CommandPaletteTable", 3,
-                ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
-                    ImGuiTableFlags_SizingStretchProp,
-                ImVec2(0, -30))) {
-          TableSetupScrollFreeze(0, 1);
-          TableSetupColumn("Command", ImGuiTableColumnFlags_WidthStretch,
-                           0.55f);
-          TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch,
-                           0.2f);
-          TableSetupColumn("Shortcut", ImGuiTableColumnFlags_WidthStretch,
-                           0.25f);
-          TableHeadersRow();
+    const float footer_reserve = GetFrameHeightWithSpacing() + 8.0f;
+    if (row_count == 0) {
+      if (BeginChild("##CommandPaletteEmpty", ImVec2(0, -footer_reserve),
+                     ImGuiChildFlags_Borders)) {
+        const std::string detail =
+            query.empty()
+                ? absl::StrFormat("No commands in %s.",
+                                  command_palette_category_filter_)
+                : absl::StrFormat("No commands match \"%s\" in %s.", query,
+                                  command_palette_category_filter_);
+        gui::EmptyStateOptions empty;
+        empty.icon = ICON_MD_SEARCH_OFF;
+        empty.title = tr("No matching commands");
+        empty.detail = detail.c_str();
+        empty.action_label = tr("Clear filter");
+        empty.on_action = [this]() {
+          command_palette_query_[0] = '\0';
+          command_palette_category_filter_ = CommandPalette::kCategoryAll;
+          command_palette_selected_idx_ = 0;
+          command_palette_scroll_to_selected_ = true;
+          command_palette_refocus_input_ = true;
+        };
+        gui::DrawEmptyState(empty);
+      }
+      EndChild();
+    } else if (gui::LayoutHelpers::BeginTableWithTheming(
+                   "CommandPaletteTable", 3,
+                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                       ImGuiTableFlags_SizingStretchProp,
+                   ImVec2(0, -footer_reserve))) {
+      TableSetupScrollFreeze(0, 1);
+      TableSetupColumn("Command", ImGuiTableColumnFlags_WidthStretch, 0.56f);
+      TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 0.19f);
+      TableSetupColumn("Shortcut", ImGuiTableColumnFlags_WidthStretch, 0.25f);
+      TableHeadersRow();
 
-          for (int i = 0; i < row_count; ++i) {
-            const CommandEntry& cmd = row_at(i);
+      const ImU32 normal_col = ColorConvertFloat4ToU32(
+          gui::ConvertColorToImVec4(theme.text_primary));
+      const ImU32 disabled_col = ColorConvertFloat4ToU32(
+          gui::ConvertColorToImVec4(theme.text_disabled));
+      const ImU32 highlight_col =
+          ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.accent));
+      const ImU32 highlight_bg = ColorConvertFloat4ToU32(
+          gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.20f)));
+      const ImU32 recent_icon_col = ColorConvertFloat4ToU32(
+          gui::ConvertColorToImVec4(theme.text_secondary));
+      const float text_h = GetTextLineHeight();
 
-            TableNextRow();
-            TableNextColumn();
+      ImGuiListClipper clipper;
+      clipper.Begin(row_count);
+      if (command_palette_scroll_to_selected_ &&
+          command_palette_selected_idx_ >= 0 &&
+          command_palette_selected_idx_ < row_count) {
+        clipper.IncludeItemByIndex(command_palette_selected_idx_);
+      }
+      while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          const CommandEntry& cmd = row_at(i);
 
-            {
-              gui::IdScope cmd_scope(i);
-              const bool is_selected = (i == command_palette_selected_idx_);
-              const ImGuiSelectableFlags flags =
-                  ImGuiSelectableFlags_SpanAllColumns |
-                  (cmd.enabled ? ImGuiSelectableFlags_None
-                               : ImGuiSelectableFlags_Disabled);
-              if (Selectable(cmd.name.c_str(), is_selected, flags)) {
-                command_palette_selected_idx_ = i;
-                if (cmd.enabled && cmd.callback) {
-                  pending_name = cmd.name;
-                  pending_callback = cmd.callback;
-                }
+          TableNextRow();
+          TableNextColumn();
+
+          {
+            gui::IdScope cmd_scope(i);
+            const bool is_selected = (i == command_palette_selected_idx_);
+            const ImGuiSelectableFlags flags =
+                ImGuiSelectableFlags_SpanAllColumns |
+                (cmd.enabled ? ImGuiSelectableFlags_None
+                             : ImGuiSelectableFlags_Disabled);
+            const ImVec2 cell_pos = GetCursorScreenPos();
+            const float cell_w = GetContentRegionAvail().x;
+            if (Selectable("##cmd_row", is_selected, flags)) {
+              command_palette_selected_idx_ = i;
+              if (cmd.enabled && cmd.callback) {
+                pending_name = cmd.name;
+                pending_callback = cmd.callback;
               }
-              if (is_selected && command_palette_scroll_to_selected_) {
-                SetScrollHereY();
-                command_palette_scroll_to_selected_ = false;
-              }
-              if (!cmd.note.empty() || !cmd.description.empty()) {
-                if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                  SetTooltip("%s", cmd.note.empty() ? cmd.description.c_str()
-                                                    : cmd.note.c_str());
-                }
+            }
+            if (is_selected && command_palette_scroll_to_selected_) {
+              SetScrollHereY(0.5f);
+              command_palette_scroll_to_selected_ = false;
+            }
+            if (!cmd.note.empty() || !cmd.description.empty()) {
+              if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                SetTooltip("%s", cmd.note.empty() ? cmd.description.c_str()
+                                                  : cmd.note.c_str());
               }
             }
 
-            TableNextColumn();
-            gui::ColoredText(cmd.category.c_str(),
+            // Draw highlighted command label + subtle recency glyph inside col 0.
+            ImDrawList* draw_list = GetWindowDrawList();
+            float label_x = cell_pos.x + 2.0f;
+            if (cmd.usage_count > 0) {
+              draw_list->AddText(ImVec2(label_x, cell_pos.y), recent_icon_col,
+                                 ICON_MD_HISTORY);
+              label_x += CalcTextSize(ICON_MD_HISTORY " ").x;
+            }
+            const auto spans =
+                CommandPalette::ComputeMatchSpans(cmd.name, query);
+            DrawHighlightedPaletteLabel(
+                draw_list, ImVec2(label_x, cell_pos.y),
+                ImVec2(cell_pos.x + cell_w, cell_pos.y + text_h + 2.0f),
+                cmd.name, spans, cmd.enabled ? normal_col : disabled_col,
+                highlight_col, highlight_bg);
+          }
+
+          TableNextColumn();
+          gui::ColoredText(cmd.category.c_str(),
+                           gui::ConvertColorToImVec4(theme.text_secondary));
+
+          TableNextColumn();
+          if (!cmd.enabled && !cmd.note.empty()) {
+            gui::ColoredText(cmd.note.c_str(),
+                             gui::ConvertColorToImVec4(theme.text_disabled));
+          } else {
+            gui::ScopedTabularFont tabular;
+            gui::ColoredText(cmd.shortcut.c_str(),
                              gui::ConvertColorToImVec4(theme.text_secondary));
-
-            TableNextColumn();
-            if (!cmd.enabled && !cmd.note.empty()) {
-              gui::ColoredText(cmd.note.c_str(),
-                               gui::ConvertColorToImVec4(theme.text_disabled));
-            } else {
-              gui::ColoredText(cmd.shortcut.c_str(),
-                               gui::ConvertColorToImVec4(theme.text_secondary));
-            }
-          }
-
-          gui::LayoutHelpers::EndTableWithTheming();
-        }
-        EndTabItem();
-      }
-
-      if (BeginTabItem(absl::StrFormat("%s Recent", ICON_MD_HISTORY).c_str())) {
-        auto recent = command_palette_.GetRecentCommands(10);
-        if (recent.empty()) {
-          Text(tr("No recent commands yet."));
-        } else {
-          for (const auto& entry : recent) {
-            if (Selectable(entry.name.c_str()) && entry.callback) {
-              pending_name = entry.name;
-              pending_callback = entry.callback;
-            }
           }
         }
-        EndTabItem();
       }
 
-      if (BeginTabItem(absl::StrFormat("%s Frequent", ICON_MD_STAR).c_str())) {
-        auto frequent = command_palette_.GetFrequentCommands(10);
-        if (frequent.empty()) {
-          Text(tr("No frequently used commands yet."));
-        } else {
-          for (const auto& entry : frequent) {
-            if (Selectable(absl::StrFormat("%s (%d uses)", entry.name,
-                                           entry.usage_count)
-                               .c_str()) &&
-                entry.callback) {
-              pending_name = entry.name;
-              pending_callback = entry.callback;
-            }
-          }
-        }
-        EndTabItem();
-      }
-
-      gui::EndThemedTabBar();
+      gui::LayoutHelpers::EndTableWithTheming();
     }
 
-    // Status bar with tips
+    // Status bar with tabular count & navigation hints
     Separator();
-    Text(tr("%s %d commands | Go to: room/map/msg <hex|#dec> | drawer: "
-            "window: layout:"),
-         ICON_MD_INFO, row_count);
+    {
+      gui::ScopedTabularFont tabular;
+      Text(tr("%s %d commands | Go to: room/map/msg <hex|#dec> | drawer: "
+              "window: layout:"),
+           ICON_MD_INFO, row_count);
+    }
     SameLine();
     gui::ColoredText("| ↑↓ PgUp/PgDn Home/End | Enter=Run | Esc=Close",
                      gui::ConvertColorToImVec4(theme.text_disabled));
   }
   End();
 
-  if (!show_palette || close_requested) {
-    show_command_palette_ = false;
-  }
   if (pending_callback) {
     ExecutePaletteCommand(pending_name, std::move(pending_callback));
+  } else if (!show_palette || close_requested) {
+    show_command_palette_ = false;
+    if (!command_palette_prev_window_name_.empty() &&
+        FindWindowByName(command_palette_prev_window_name_.c_str()) !=
+            nullptr) {
+      SetWindowFocus(command_palette_prev_window_name_.c_str());
+    }
+    command_palette_prev_window_name_.clear();
   }
 }
 

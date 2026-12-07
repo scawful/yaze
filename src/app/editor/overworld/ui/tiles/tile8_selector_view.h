@@ -27,10 +27,7 @@ class Tile8SelectorView : public WindowContent {
     return WindowPresentationPolicy::EmbeddedTool().WithHost(
         "Tile16 Editor source pane");
   }
-  float GetPreferredWidth() const override {
-    // Graphics bin width (256px) + padding = 276px
-    return 256.0f + 20.0f;
-  }
+  float GetPreferredWidth() const override;
   void Draw(bool* p_open) override;
 };
 

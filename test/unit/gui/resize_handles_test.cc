@@ -4,6 +4,7 @@
 
 #include "app/gui/core/color.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/panel_splitter.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -11,29 +12,42 @@ namespace yaze {
 namespace gui {
 namespace {
 
+using panel_splitter_internal::ResolveHitSlop;
 using resize_handles_internal::ApplyDragDelta;
+using resize_handles_internal::ExceedsDragDeadband;
 using resize_handles_internal::GetDefaultHandleColor;
 using resize_handles_internal::HitTestZone;
+using resize_handles_internal::ResolveHitTestSize;
 using resize_handles_internal::SnapCoord;
 
 class ResizeHandlesTest : public ::testing::Test {
  protected:
   void SetUp() override {
     IMGUI_CHECKVERSION();
+    resize_handles_internal::ResetDragStateForTest();
+    panel_splitter_internal::ResetDragStateForTest();
     context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(context_);
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(1280.0f, 720.0f);
     io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigInputTrickleEventQueue = false;
     io.Fonts->AddFontDefault();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
   }
 
   void TearDown() override {
+    resize_handles_internal::ResetDragStateForTest();
+    panel_splitter_internal::ResetDragStateForTest();
     ImGui::EndFrame();
     ImGui::DestroyContext(context_);
     context_ = nullptr;
+  }
+
+  void NextFrame() {
+    ImGui::EndFrame();
+    ImGui::NewFrame();
   }
 
   ImGuiContext* context_ = nullptr;
@@ -177,6 +191,154 @@ TEST_F(ResizeHandlesTest, ApplyDragWithNoneZoneIsNoop) {
   EXPECT_FLOAT_EQ(rect.Min.y, before.Min.y);
   EXPECT_FLOAT_EQ(rect.Max.x, before.Max.x);
   EXPECT_FLOAT_EQ(rect.Max.y, before.Max.y);
+}
+
+TEST_F(ResizeHandlesTest, TouchHitSlopExpandsHitTargetWithoutChangingVisual) {
+  // Normal desktop keeps exact visual handle size.
+  EXPECT_FLOAT_EQ(ResolveHitTestSize(8.0f, -1.0f, false), 8.0f);
+  // Touch / comfortable density expands hit box to at least 24px.
+  EXPECT_GE(ResolveHitTestSize(8.0f, -1.0f, true), 24.0f);
+  // Explicit slop adds symmetrically on both sides.
+  EXPECT_FLOAT_EQ(ResolveHitTestSize(8.0f, 6.0f, false), 20.0f);
+
+  // Off-edge point 10px from SE corner misses 8px hit size, hits 24px touch.
+  const ImRect rect(100.0f, 100.0f, 200.0f, 200.0f);
+  EXPECT_EQ(HitTestZone(ImVec2(210.0f, 210.0f), rect, HandleMask::kAll, 8.0f),
+            HandleZone::kNone);
+  EXPECT_EQ(HitTestZone(ImVec2(210.0f, 210.0f), rect, HandleMask::kAll,
+                        ResolveHitTestSize(8.0f, -1.0f, true)),
+            HandleZone::kSE);
+
+  EXPECT_FALSE(ExceedsDragDeadband(ImVec2(100, 100), ImVec2(102, 101), 3.0f));
+  EXPECT_TRUE(ExceedsDragDeadband(ImVec2(100, 100), ImVec2(103, 100), 3.0f));
+}
+
+TEST_F(ResizeHandlesTest,
+       DragDeadbandHysteresisAndEscCancelRestorePreDragRect) {
+  ImGuiIO& io = ImGui::GetIO();
+  ImRect rect(100.0f, 100.0f, 200.0f, 200.0f);
+  ResizeHandleStyle style;
+  style.handle_size = 8.0f;
+  style.drag_deadband = 4.0f;
+
+  auto run_frame = [&]() {
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(600, 600));
+    EXPECT_TRUE(ImGui::Begin("ResizeHost"));
+    const bool committed =
+        ResizeHandles(&rect, HandleMask::kAll, 0.0f, 777, style);
+    ImGui::End();
+    return committed;
+  };
+
+  // Frame 1: press on SE corner at (200, 200).
+  io.AddMousePosEvent(200.0f, 200.0f);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  NextFrame();
+  EXPECT_FALSE(run_frame());
+  EXPECT_FLOAT_EQ(rect.Max.x, 200.0f);
+  EXPECT_FLOAT_EQ(rect.Max.y, 200.0f);
+
+  // Frame 2: sub-deadband jitter (+2px) must not mutate rect.
+  io.AddMousePosEvent(202.0f, 201.0f);
+  NextFrame();
+  EXPECT_FALSE(run_frame());
+  EXPECT_FLOAT_EQ(rect.Max.x, 200.0f);
+  EXPECT_FLOAT_EQ(rect.Max.y, 200.0f);
+
+  // Frame 3: drag past deadband (+20px) mutates rect smoothly.
+  io.AddMousePosEvent(220.0f, 215.0f);
+  NextFrame();
+  EXPECT_FALSE(run_frame());
+  EXPECT_FLOAT_EQ(rect.Max.x, 220.0f);
+  EXPECT_FLOAT_EQ(rect.Max.y, 215.0f);
+
+  // Frame 4: press Escape during active drag restores exact pre-drag rect.
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  NextFrame();
+  EXPECT_FALSE(run_frame());
+  EXPECT_FLOAT_EQ(rect.Min.x, 100.0f);
+  EXPECT_FLOAT_EQ(rect.Min.y, 100.0f);
+  EXPECT_FLOAT_EQ(rect.Max.x, 200.0f);
+  EXPECT_FLOAT_EQ(rect.Max.y, 200.0f);
+
+  // Frame 5: releasing mouse after Esc cancel does not commit.
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  NextFrame();
+  EXPECT_FALSE(run_frame());
+  EXPECT_FLOAT_EQ(rect.Max.x, 200.0f);
+}
+
+TEST_F(ResizeHandlesTest, PanelSplitterTouchHitSlopHysteresisAndEscCancel) {
+  EXPECT_FLOAT_EQ(ResolveHitSlop(6.0f, -1.0f, false), 0.0f);
+  EXPECT_FLOAT_EQ(ResolveHitSlop(6.0f, -1.0f, true), 7.0f);
+  EXPECT_FLOAT_EQ(ResolveHitSlop(6.0f, 4.0f, false), 4.0f);
+
+  ImGuiIO& io = ImGui::GetIO();
+  float panel_width = 240.0f;
+  VerticalPanelSplitterOptions opts;
+  opts.width = 6.0f;
+  opts.hit_slop = 6.0f;
+  opts.drag_deadband = 4.0f;
+  opts.show_width_tooltip = false;
+
+  auto run_splitter = [&]() {
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(600, 400));
+    EXPECT_TRUE(ImGui::Begin(
+        "SplitterHost", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar));
+    const PanelSplitterResult res =
+        DrawVerticalPanelSplitterAt("##TestSplit", ImVec2(240.0f, 40.0f),
+                                    200.0f, &panel_width, 120.0f, 400.0f, opts);
+    ImGui::End();
+    return res;
+  };
+
+  // Warm up one frame so ImGui registers SplitterHost for hover hit-testing.
+  io.AddMousePosEvent(250.0f, 100.0f);
+  run_splitter();
+  NextFrame();
+
+  // Hover & press inside expanded hit slop (4px right of the 6px visual strip).
+  auto res = run_splitter();
+  EXPECT_TRUE(res.hovered);
+
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  NextFrame();
+  res = run_splitter();
+  EXPECT_TRUE(res.active);
+  EXPECT_FALSE(res.dragging);
+  EXPECT_FLOAT_EQ(panel_width, 240.0f);
+
+  // Sub-deadband movement (+2px) does not mutate panel_width.
+  io.AddMousePosEvent(252.0f, 100.0f);
+  NextFrame();
+  res = run_splitter();
+  EXPECT_FALSE(res.dragging);
+  EXPECT_FLOAT_EQ(panel_width, 240.0f);
+
+  // Dragging past deadband (+30px) updates panel_width smoothly.
+  io.AddMousePosEvent(280.0f, 100.0f);
+  NextFrame();
+  res = run_splitter();
+  EXPECT_TRUE(res.dragging);
+  EXPECT_FLOAT_EQ(panel_width, 270.0f);
+
+  // Pressing Escape cancels drag and restores original 240px width.
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  NextFrame();
+  res = run_splitter();
+  EXPECT_TRUE(res.cancelled);
+  EXPECT_FLOAT_EQ(panel_width, 240.0f);
+
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  NextFrame();
+  res = run_splitter();
+  EXPECT_FLOAT_EQ(panel_width, 240.0f);
 }
 
 }  // namespace

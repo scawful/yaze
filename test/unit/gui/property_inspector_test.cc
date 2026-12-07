@@ -1150,6 +1150,66 @@ TEST_F(UiHelpersMicroPrimitivesTest, DisabledTooltipAndSaveScopeBannerRender) {
   SUCCEED();
 }
 
+TEST_F(PropertyInspectorTest,
+       ComputePropertyLabelColumnWidthScalesWithFontAndClampsToAvail) {
+  const float default_w = ComputePropertyLabelColumnWidth(400.0f);
+  EXPECT_GT(default_w, 60.0f);
+  EXPECT_LE(default_w, 400.0f * 0.45f + 1.0f);
+
+  // Larger font scale increases preferred column width when space permits.
+  // ImGui 1.93 updates GetFontSize() from FontScaleMain at NewFrame().
+  ImGui::EndFrame();
+  ImGui::GetStyle().FontScaleMain = 1.5f;
+  ImGui::NewFrame();
+  const float large_w = ComputePropertyLabelColumnWidth(600.0f);
+  EXPECT_GT(large_w, default_w);
+  ImGui::EndFrame();
+  ImGui::GetStyle().FontScaleMain = 1.0f;
+  ImGui::NewFrame();
+
+  // Tight pane clamps cleanly to max_ratio.
+  const float tight_w = ComputePropertyLabelColumnWidth(180.0f, 12.0f, 0.45f);
+  EXPECT_LE(tight_w, 180.0f * 0.45f + 1.0f);
+}
+
+TEST_F(PropertyInspectorTest, ResolveTooltipPrefersDisabledReasonWhenReadOnly) {
+  PropertyOptions editable;
+  editable.tooltip = "Edits value";
+  editable.disabled_reason = "ROM is read-only";
+  EXPECT_STREQ(property_inspector_internal::ResolveTooltip(editable),
+               "Edits value");
+
+  PropertyOptions locked = editable;
+  locked.read_only = true;
+  EXPECT_STREQ(property_inspector_internal::ResolveTooltip(locked),
+               "ROM is read-only");
+
+  PropertyOptions locked_default;
+  locked_default.read_only = true;
+  EXPECT_STREQ(property_inspector_internal::ResolveTooltip(locked_default),
+               "Read-only");
+}
+
+TEST_F(PropertyInspectorTest,
+       DrawPropertyWithIconAndTabularNumericValuesPreservesValues) {
+  ASSERT_TRUE(ImGui::Begin("PropertyTabularHost"));
+  ASSERT_TRUE(BeginPropertyTable("##prop_tabular_test"));
+
+  std::uint16_t addr = 0x1234;
+  int count = 42;
+  PropertyOptions opts;
+  opts.icon = "\xef\x80\x82";
+  opts.read_only = true;
+  opts.disabled_reason = "Locked during verification";
+  EXPECT_FALSE(DrawPropertyHex("Address", &addr, opts));
+  EXPECT_FALSE(DrawProperty("Count", &count, opts));
+  EXPECT_EQ(addr, 0x1234u);
+  EXPECT_EQ(count, 42);
+
+  EndPropertyTable();
+  ImGui::End();
+}
+
 }  // namespace
 }  // namespace gui
 }  // namespace yaze

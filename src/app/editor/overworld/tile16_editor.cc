@@ -17,10 +17,12 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -72,9 +74,11 @@ absl::Status Tile16Editor::Initialize(
       session_.mutable_show_tile_collision_ids();
 
   gui::AddTableColumn(tile_edit_table_, "##tile16ID", [&]() {
+    gui::ScopedTabularFont tabular_font;
     Text(tr("Tile16: %02X"), session_.current_tile16());
   });
   gui::AddTableColumn(tile_edit_table_, "##tile8ID", [&]() {
+    gui::ScopedTabularFont tabular_font;
     Text(tr("Tile8: %02X"), session_.current_tile8());
   });
   gui::AddTableColumn(tile_edit_table_, "##tile16Flip", [&]() {
@@ -144,7 +148,10 @@ absl::Status Tile16Editor::UpdateAsPanel() {
                session_.active_quadrant() + 1);
   }
   SameLine();
-  TextDisabled("Q%d", session_.active_quadrant() + 1);
+  {
+    gui::ScopedTabularFont tabular_font;
+    TextDisabled("Q%d", session_.active_quadrant() + 1);
+  }
   SameLine();
   if (gui::ToggleButton(ICON_MD_INFO_OUTLINE " Tips##Tile16EditorTips",
                         show_hover_tooltips_)) {
@@ -166,8 +173,17 @@ absl::Status Tile16Editor::UpdateAsPanel() {
                          : tr("Brush stamp hover preview: OFF"));
   }
   if (!graphics_open_status_.ok()) {
-    ImGui::TextWrapped("Graphics edit unavailable: %s",
-                       graphics_open_status_.message().data());
+    const std::string err(graphics_open_status_.message());
+    {
+      gui::StyleColorGuard err_color(ImGuiCol_Text, gui::GetErrorVec4());
+      gui::TextWrapScope wrap(0.0f);
+      ImGui::Text("%s %s: %s", ICON_MD_ERROR_OUTLINE,
+                  tr("Graphics edit unavailable"), err.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Dismiss##Tile16GfxErr"))) {
+      graphics_open_status_ = absl::OkStatus();
+    }
   }
 
   // Handle keyboard shortcuts (shared implementation)
@@ -175,7 +191,17 @@ absl::Status Tile16Editor::UpdateAsPanel() {
 
   DrawTile16Editor();
   if (!status_.ok()) {
-    ImGui::TextWrapped("Tile16 edit failed: %s", status_.message().data());
+    const std::string err(status_.message());
+    {
+      gui::StyleColorGuard err_color(ImGuiCol_Text, gui::GetErrorVec4());
+      gui::TextWrapScope wrap(0.0f);
+      ImGui::Text("%s %s: %s", ICON_MD_ERROR_OUTLINE,
+                  tr("Could not update Tile16"), err.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Dismiss##Tile16EditErr"))) {
+      status_ = absl::OkStatus();
+    }
   }
   RETURN_IF_ERROR(UpdateLivePreview());
 
@@ -233,32 +259,37 @@ void Tile16Editor::HandleKeyboardShortcuts() {
   // Child windows of this panel only. RootAndChildWindows is true whenever
   // the overworld map canvas (a sibling under the same root) is focused, so
   // Command+Z was consumed as a Tile16 undo while hovering the map.
-  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
-      !ImGui::IsAnyItemActive()) {
-    const ImGuiIO& io = ImGui::GetIO();
-#if defined(__APPLE__)
-    const bool platform_primary_held = io.KeyCtrl || io.KeySuper;
-#else
-    const bool platform_primary_held = io.KeyCtrl;
-#endif
-    const bool ctrl_held = platform_primary_held ||
-                           ImGui::IsKeyDown(ImGuiKey_LeftCtrl) ||
-                           ImGui::IsKeyDown(ImGuiKey_RightCtrl);
+  const ImGuiIO& io = ImGui::GetIO();
+  Tile16ShortcutGateInput gate;
+  gate.window_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+  gate.any_item_active = ImGui::IsAnyItemActive();
+  gate.want_text_input = io.WantTextInput;
+  gate.any_popup_open = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+  if (!ShouldHandleTile16EditorShortcuts(gate)) {
+    return;
+  }
 
-    // Editing shortcuts (only fire without Ctrl to avoid conflicts)
+  const bool ctrl_held = io.KeyCtrl || io.KeySuper ||
+                         ImGui::IsKeyDown(ImGuiKey_LeftCtrl) ||
+                         ImGui::IsKeyDown(ImGuiKey_RightCtrl);
+  const bool alt_held = io.KeyAlt;
+  const bool bare_key = CanFireBareTile16Key(ctrl_held, alt_held, io.KeySuper);
+
+  // Editing shortcuts (only fire without Ctrl/Cmd/Alt to avoid mode errors)
+  if (bare_key) {
     if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
       status_ = ClearTile16();
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_H) && !ctrl_held) {
+    if (ImGui::IsKeyPressed(ImGuiKey_H)) {
       status_ = FlipTile16Horizontal();
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_V) && !ctrl_held) {
+    if (ImGui::IsKeyPressed(ImGuiKey_V)) {
       status_ = FlipTile16Vertical();
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_R) && !ctrl_held) {
+    if (ImGui::IsKeyPressed(ImGuiKey_R)) {
       status_ = RotateTile16();
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_F) && !ctrl_held) {
+    if (ImGui::IsKeyPressed(ImGuiKey_F)) {
       if (session_.current_tile8() >= 0 &&
           session_.current_tile8() <
               static_cast<int>(
@@ -266,22 +297,18 @@ void Tile16Editor::HandleKeyboardShortcuts() {
         status_ = FillTile16WithTile8(session_.current_tile8());
       }
     }
-
-    if (!ctrl_held) {
-      if (ImGui::IsKeyPressed(ImGuiKey_P)) {
-        session_.set_edit_mode(Tile16EditMode::kPaint);
-      }
-      if (ImGui::IsKeyPressed(ImGuiKey_I)) {
-        session_.set_edit_mode(Tile16EditMode::kPick);
-      }
-      if (ImGui::IsKeyPressed(ImGuiKey_U)) {
-        session_.set_edit_mode(Tile16EditMode::kUsageProbe);
-      }
-      if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_N)) {
-        status_ = SelectNextUnusedTile16();
-      }
+    if (ImGui::IsKeyPressed(ImGuiKey_P)) {
+      session_.set_edit_mode(Tile16EditMode::kPaint);
     }
-
+    if (ImGui::IsKeyPressed(ImGuiKey_I)) {
+      session_.set_edit_mode(Tile16EditMode::kPick);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_U)) {
+      session_.set_edit_mode(Tile16EditMode::kUsageProbe);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_N)) {
+      status_ = SelectNextUnusedTile16();
+    }
     // Palette shortcuts
     if (ImGui::IsKeyPressed(ImGuiKey_Q)) {
       status_ = CyclePalette(false);
@@ -289,10 +316,12 @@ void Tile16Editor::HandleKeyboardShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_E)) {
       status_ = CyclePalette(true);
     }
+  }
 
-    // Numeric shortcuts:
-    //  - 1..4 focus tile16 quadrants
-    //  - Ctrl+1..8 switch brush palette rows
+  // Numeric shortcuts:
+  //  - 1..4 focus tile16 quadrants (bare keys only)
+  //  - Ctrl/Cmd+1..8 switch brush palette rows
+  if (!alt_held) {
     for (int i = 0; i < 8; ++i) {
       if (!ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i))) {
         continue;
@@ -307,24 +336,24 @@ void Tile16Editor::HandleKeyboardShortcuts() {
         status_ = RefreshAllPalettes();
       }
     }
+  }
 
-    // Ctrl-modified shortcuts
-    if (ctrl_held) {
-      if (!session_.has_shared_history() && ImGui::IsKeyPressed(ImGuiKey_Z)) {
-        status_ = io.KeyShift ? Redo() : Undo();
-      }
-      if (!session_.has_shared_history() && ImGui::IsKeyPressed(ImGuiKey_Y)) {
-        status_ = Redo();
-      }
-      if (ImGui::IsKeyPressed(ImGuiKey_C)) {
-        status_ = CopyTile16ToClipboard(session_.current_tile16());
-      }
-      if (ImGui::IsKeyPressed(ImGuiKey_V)) {
-        status_ = PasteTile16FromClipboard();
-      }
-      if (io.KeyShift && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_D)) {
-        status_ = CloneCurrentToDestination(-1);
-      }
+  // Ctrl/Cmd-modified shortcuts
+  if (ctrl_held && !alt_held) {
+    if (!session_.has_shared_history() && ImGui::IsKeyPressed(ImGuiKey_Z)) {
+      status_ = io.KeyShift ? Redo() : Undo();
+    }
+    if (!session_.has_shared_history() && ImGui::IsKeyPressed(ImGuiKey_Y)) {
+      status_ = Redo();
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_C)) {
+      status_ = CopyTile16ToClipboard(session_.current_tile16());
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_V)) {
+      status_ = PasteTile16FromClipboard();
+    }
+    if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_D)) {
+      status_ = CloneCurrentToDestination(-1);
     }
   }
 }

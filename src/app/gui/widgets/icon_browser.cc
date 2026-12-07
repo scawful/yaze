@@ -1,11 +1,17 @@
 #include "app/gui/widgets/icon_browser.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "app/gui/core/common_icons.h"
+#include "app/gui/core/font_roles.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
@@ -14,6 +20,8 @@ namespace gui {
 namespace icon_browser_internal {
 
 namespace {
+
+thread_local std::string g_icon_browser_query;
 
 bool ContainsIgnoreCase(const char* haystack, const char* needle,
                         std::size_t needle_len) {
@@ -64,6 +72,20 @@ bool MatchesQuery(const char* search_key, const char* query) {
   return true;
 }
 
+int CountMatches(const char* query) {
+  int count = 0;
+  for (int i = 0; i < kCommonIconCount; ++i) {
+    if (MatchesQuery(kCommonIcons[i].search_key, query)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+void SetQueryForTest(const char* query) {
+  g_icon_browser_query = query ? query : "";
+}
+
 }  // namespace icon_browser_internal
 
 const char* IconBrowser(const char* label) {
@@ -71,11 +93,67 @@ const char* IconBrowser(const char* label) {
     label = "##icon_browser";
   IdScope browser_id(label);
 
-  static thread_local std::string s_query;
+  std::string& query = icon_browser_internal::g_icon_browser_query;
+  static thread_local bool s_refocus_search = false;
 
-  // Search box — the ID is scoped by the enclosing IdScope.
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  ImGui::InputTextWithHint("##search", "Search icons...", &s_query);
+  const bool has_query = !query.empty();
+  const float clear_btn_w =
+      has_query ? (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x)
+                : 0.0f;
+
+  // Search box — auto-focused when the window appears or after Clear filter.
+  if (ImGui::IsWindowAppearing() || s_refocus_search) {
+    ImGui::SetKeyboardFocusHere();
+    s_refocus_search = false;
+  }
+  ImGui::SetNextItemWidth(
+      std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_btn_w));
+  ImGui::InputTextWithHint("##search", "Search icons...", &query);
+  if (has_query && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    query.clear();
+  }
+  if (has_query) {
+    ImGui::SameLine();
+    if (SmallIconButton(ICON_MD_CLOSE "##clear_icon_search")) {
+      query.clear();
+      s_refocus_search = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear search filter");
+    }
+  }
+
+  std::vector<int> matching_indices;
+  matching_indices.reserve(kCommonIconCount);
+  for (int i = 0; i < kCommonIconCount; ++i) {
+    if (icon_browser_internal::MatchesQuery(kCommonIcons[i].search_key,
+                                            query.c_str())) {
+      matching_indices.push_back(i);
+    }
+  }
+
+  {
+    ScopedTabularFont tabular;
+    ImGui::TextDisabled("%d / %d icons",
+                        static_cast<int>(matching_indices.size()),
+                        kCommonIconCount);
+  }
+
+  if (matching_indices.empty()) {
+    EmptyStateOptions empty;
+    empty.icon = ICON_MD_SEARCH_OFF;
+    empty.title = "No matching icons";
+    empty.detail = "Try a different keyword or clear the search filter.";
+    empty.action_label = ICON_MD_CLOSE " Clear filter";
+    empty.compact = true;
+    empty.on_action = [&]() {
+      query.clear();
+      s_refocus_search = true;
+    };
+    DrawEmptyState(empty);
+    return nullptr;
+  }
 
   const char* selected_glyph = nullptr;
 
@@ -85,24 +163,30 @@ const char* IconBrowser(const char* label) {
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
   const int columns = std::max(
       1, static_cast<int>((avail_x + spacing) / (cell_size + spacing)));
+  const int match_count = static_cast<int>(matching_indices.size());
+  const int row_count = (match_count + columns - 1) / columns;
 
-  int column = 0;
-  for (int i = 0; i < kCommonIconCount; ++i) {
-    const CommonIcon& icon = kCommonIcons[i];
-    if (!icon_browser_internal::MatchesQuery(icon.search_key, s_query.c_str()))
-      continue;
-
-    if (column > 0)
-      ImGui::SameLine();
-    IdScope cell_id(i);
-    if (ImGui::Button(icon.glyph, ImVec2(cell_size, cell_size))) {
-      selected_glyph = icon.glyph;
+  ImGuiListClipper clipper;
+  clipper.Begin(row_count, cell_size + ImGui::GetStyle().ItemSpacing.y);
+  while (clipper.Step()) {
+    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+      for (int col = 0; col < columns; ++col) {
+        const int match_idx = row * columns + col;
+        if (match_idx >= match_count)
+          break;
+        if (col > 0)
+          ImGui::SameLine();
+        const int catalog_idx = matching_indices[match_idx];
+        const CommonIcon& icon = kCommonIcons[catalog_idx];
+        IdScope cell_id(catalog_idx);
+        if (CenteredIconButton(icon.glyph, cell_size)) {
+          selected_glyph = icon.glyph;
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s\nCategory: %s", icon.macro_name, icon.category);
+        }
+      }
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s\n%s", icon.macro_name, icon.category);
-    }
-
-    column = (column + 1) % columns;
   }
 
   return selected_glyph;

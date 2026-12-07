@@ -7,13 +7,16 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/overworld/tile16_editor.h"
+#include "app/editor/overworld/ui/tiles/tile16_selector_toolbar.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/render/tilemap.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/types/snes_tile.h"
+#include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/drag_drop.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/tile16_metadata.h"
@@ -110,6 +113,66 @@ TEST(Tile16EditorActionStateTest, PaletteButtonSizeStaysUsableWhenNarrow) {
   EXPECT_FLOAT_EQ(ComputeTile16PaletteButtonSize(144.0f), 32.0f);
   EXPECT_FLOAT_EQ(ComputeTile16PaletteButtonSize(80.0f), 24.0f);
   EXPECT_FLOAT_EQ(ComputeTile16PaletteButtonSize(0.0f), 24.0f);
+
+  // Font-relative sizing scales up cleanly at larger UI font sizes.
+  const float at_14px = ComputeTile16PaletteButtonSizeForFont(260.0f, 14.0f);
+  const float at_22px = ComputeTile16PaletteButtonSizeForFont(260.0f, 22.0f);
+  EXPECT_GT(at_22px, at_14px);
+  EXPECT_GE(ComputeTile16PaletteButtonSizeForFont(0.0f, 20.0f), 32.0f);
+}
+
+TEST(Tile16EditorActionStateTest,
+     SelectorToolbarRendersEmptyFilterClearButtonAndResetsToAll) {
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  // All 16 tiles used -> kUnused filter matches 0 tiles.
+  Tile16UsageSnapshot usage;
+  usage.tile_count = 16;
+  usage.map_counts.assign(16, 2);
+  usage.asm_hit.assign(16, 0);
+  FinalizeTile16UsageSnapshot(&usage);
+  ASSERT_TRUE(usage.ready());
+  ASSERT_EQ(CountMatchingTile16Slots(usage, Tile16UsageFilter::kUnused), 0);
+
+  auto draw_toolbar = [&]() {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 200.0f), ImGuiCond_Always);
+    ImGui::Begin("Tile16ToolbarEmptyHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    const Tile16ToolbarAction action =
+        DrawTile16SelectorToolbar(usage, Tile16UsageFilter::kUnused, 0);
+    ImGui::End();
+    ImGui::Render();
+    return action;
+  };
+
+  (void)draw_toolbar();
+  const auto clear_btn = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+      "button:tile16_clear_filter");
+  ASSERT_TRUE(clear_btn.has_value());
+  ASSERT_TRUE(clear_btn->visible);
+
+  // Clicking the 1-click Clear filter button resets the filter to kAll.
+  const float cx = (clear_btn->bounds.min_x + clear_btn->bounds.max_x) * 0.5f;
+  const float cy = (clear_btn->bounds.min_y + clear_btn->bounds.max_y) * 0.5f;
+  io.AddMousePosEvent(cx, cy);
+  (void)draw_toolbar();
+  io.AddMouseButtonEvent(0, true);
+  (void)draw_toolbar();
+  io.AddMouseButtonEvent(0, false);
+  const Tile16ToolbarAction clicked = draw_toolbar();
+  ASSERT_TRUE(clicked.filter.has_value());
+  EXPECT_EQ(*clicked.filter, Tile16UsageFilter::kAll);
+
+  ImGui::DestroyContext(ctx);
 }
 
 TEST(Tile16EditorActionStateTest,

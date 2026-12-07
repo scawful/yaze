@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
@@ -22,16 +23,27 @@ bool IsInPropertyTable() {
   return ctx != nullptr && ctx->CurrentTable != nullptr;
 }
 
-void BeginRow(const char* label, const char* tooltip) {
+void BeginRow(const char* label, const char* tooltip, const char* icon) {
   if (!IsInPropertyTable()) {
     return;
   }
   ImGui::TableNextColumn();
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted(label);
+  AlignIconLabelBaseline(icon, label, SemanticColor::OnSurface,
+                         /*align_to_frame_padding=*/true);
   DisabledTooltip(tooltip);
   ImGui::TableNextColumn();
   ImGui::SetNextItemWidth(-FLT_MIN);
+}
+
+const char* ResolveTooltip(const PropertyOptions& opts) {
+  if (opts.read_only && opts.disabled_reason != nullptr &&
+      opts.disabled_reason[0] != '\0') {
+    return opts.disabled_reason;
+  }
+  if (opts.tooltip != nullptr && opts.tooltip[0] != '\0') {
+    return opts.tooltip;
+  }
+  return opts.read_only ? "Read-only" : nullptr;
 }
 
 std::string ResolveWidgetId(const char* label) {
@@ -77,30 +89,49 @@ const char* FloatFormat(const PropertyOptions& opts, const char* fallback) {
 
 }  // namespace
 
+float ComputePropertyLabelColumnWidth(float avail_width, float min_chars,
+                                      float max_ratio) {
+  const float font_size = ImGui::GetCurrentContext()
+                              ? std::max(10.0f, ImGui::GetFontSize())
+                              : 16.0f;
+  const float preferred =
+      std::max(1.0f, min_chars) * font_size * 0.62f + font_size * 1.5f;
+  if (avail_width <= 0.0f) {
+    return preferred;
+  }
+  const float clamped_ratio = std::clamp(max_ratio, 0.2f, 0.7f);
+  const float max_width =
+      std::max(font_size * 5.0f, avail_width * clamped_ratio);
+  return std::clamp(preferred, font_size * 5.0f, max_width);
+}
+
 bool DrawProperty(const char* label, bool* value, const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
     changed = ImGui::Checkbox(id.c_str(), value);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   return changed && !opts.read_only;
 }
 
 bool DrawProperty(const char* label, int* value, const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const int step = static_cast<int>(opts.step);
   const int step_fast = static_cast<int>(opts.step_fast);
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed =
         ImGui::InputInt(id.c_str(), value, step, step_fast, opts.text_flags);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;
@@ -108,18 +139,20 @@ bool DrawProperty(const char* label, int* value, const PropertyOptions& opts) {
 
 bool DrawProperty(const char* label, std::uint8_t* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const std::uint8_t step = static_cast<std::uint8_t>(opts.step);
   const std::uint8_t step_fast = static_cast<std::uint8_t>(opts.step_fast);
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::InputScalar(
         id.c_str(), ImGuiDataType_U8, value, step ? &step : nullptr,
         step_fast ? &step_fast : nullptr, IntFormat(opts), opts.text_flags);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;
@@ -127,18 +160,20 @@ bool DrawProperty(const char* label, std::uint8_t* value,
 
 bool DrawProperty(const char* label, std::uint16_t* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const std::uint16_t step = static_cast<std::uint16_t>(opts.step);
   const std::uint16_t step_fast = static_cast<std::uint16_t>(opts.step_fast);
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::InputScalar(
         id.c_str(), ImGuiDataType_U16, value, step ? &step : nullptr,
         step_fast ? &step_fast : nullptr, IntFormat(opts), opts.text_flags);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;
@@ -146,18 +181,20 @@ bool DrawProperty(const char* label, std::uint16_t* value,
 
 bool DrawProperty(const char* label, std::uint32_t* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const std::uint32_t step = static_cast<std::uint32_t>(opts.step);
   const std::uint32_t step_fast = static_cast<std::uint32_t>(opts.step_fast);
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::InputScalar(
         id.c_str(), ImGuiDataType_U32, value, step ? &step : nullptr,
         step_fast ? &step_fast : nullptr, IntFormat(opts), opts.text_flags);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;
@@ -165,7 +202,8 @@ bool DrawProperty(const char* label, std::uint32_t* value,
 
 bool DrawProperty(const char* label, float* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const float step = static_cast<float>(opts.step > 0 ? opts.step : 0.0);
   const float step_fast =
@@ -173,10 +211,11 @@ bool DrawProperty(const char* label, float* value,
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::InputFloat(id.c_str(), value, step, step_fast,
                                 FloatFormat(opts, "%.3f"), opts.text_flags);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;
@@ -184,17 +223,19 @@ bool DrawProperty(const char* label, float* value,
 
 bool DrawProperty(const char* label, double* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const double step = opts.step > 0 ? opts.step : 0.0;
   const double step_fast = opts.step_fast > 0 ? opts.step_fast : 0.0;
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::InputDouble(id.c_str(), value, step, step_fast,
                                  FloatFormat(opts, "%.6f"), opts.text_flags);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;
@@ -215,7 +256,8 @@ int StringInputCallback(ImGuiInputTextCallbackData* data) {
 
 bool DrawProperty(const char* label, std::string* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   bool changed = false;
   {
@@ -229,34 +271,38 @@ bool DrawProperty(const char* label, std::string* value,
                          opts.text_flags | ImGuiInputTextFlags_CallbackResize,
                          &StringInputCallback, value);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   return changed && !opts.read_only;
 }
 
 bool DrawProperty(const char* label, ImVec4* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::ColorEdit4(id.c_str(), &value->x);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   return changed && !opts.read_only;
 }
 
 bool DrawProperty(const char* label, Color* value,
                   const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   float rgba[4] = {value->red, value->green, value->blue, value->alpha};
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::ColorEdit4(id.c_str(), rgba);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only) {
     value->red = rgba[0];
     value->green = rgba[1];
@@ -271,7 +317,8 @@ namespace {
 template <typename T>
 bool DrawHexScalar(const char* label, T* value, ImGuiDataType type,
                    const char* default_fmt, const PropertyOptions& opts) {
-  pi::BeginRow(label, opts.tooltip);
+  const char* tip = pi::ResolveTooltip(opts);
+  pi::BeginRow(label, tip, opts.icon);
   const std::string id = pi::ResolveWidgetId(label);
   const char* fmt = opts.format ? opts.format : default_fmt;
   const T step = static_cast<T>(opts.step);
@@ -279,13 +326,14 @@ bool DrawHexScalar(const char* label, T* value, ImGuiDataType type,
   bool changed = false;
   {
     DisabledScope disabled(opts.read_only);
+    ScopedTabularFont tabular;
     changed = ImGui::InputScalar(
         id.c_str(), type, value, step ? &step : nullptr,
         step_fast ? &step_fast : nullptr, fmt,
         opts.text_flags | ImGuiInputTextFlags_CharsHexadecimal |
             ImGuiInputTextFlags_CharsUppercase);
   }
-  pi::ShowWidgetTooltip(opts.tooltip);
+  pi::ShowWidgetTooltip(tip);
   if (changed && !opts.read_only)
     ClampIfBounded(value, opts);
   return changed && !opts.read_only;

@@ -73,6 +73,18 @@ struct CommandMatch {
   int score = 0;
 };
 
+/// A matched character range [start, start + length) within a command label.
+struct CommandMatchSpan {
+  size_t start = 0;
+  size_t length = 0;
+};
+
+/// Category filter chip metadata (name + matching entry count).
+struct CommandCategoryFacet {
+  std::string category;
+  int count = 0;
+};
+
 class CommandPalette {
  public:
   void AddCommand(const std::string& name, const std::string& category,
@@ -274,6 +286,25 @@ class CommandPalette {
   /// matched. Returns 0 when nothing matched.
   static int ScoreEntry(const CommandEntry& entry, std::string_view query,
                         int64_t now_ms);
+
+  /// Compute merged, sorted highlight spans in @p text for @p query, matching
+  /// the same exact/substring/subsequence/multi-token semantics as ScoreText().
+  static std::vector<CommandMatchSpan> ComputeMatchSpans(
+      std::string_view text, std::string_view query);
+
+  static constexpr const char* kCategoryAll = "All";
+  static constexpr const char* kCategoryRecent = "Recent";
+
+  /// Build category filter chips ("All", optional "Recent", then populated
+  /// categories in sorted order) with exact match counts from @p matches.
+  static std::vector<CommandCategoryFacet> BuildCategoryFacets(
+      const std::vector<CommandMatch>& matches);
+
+  /// Filter ranked @p matches by category chip ("All", "Recent", or a specific
+  /// category name). "Recent" orders matches most-recently-used first.
+  static std::vector<CommandMatch> FilterMatchesByCategory(
+      const std::vector<CommandMatch>& matches,
+      std::string_view category_filter);
 
   /// Lowercase, strip punctuation and "(Alt)" suffixes, collapse spaces, and
   /// treat the word "panel(s)" as "window(s)". "Switch to: Overworld Editor"

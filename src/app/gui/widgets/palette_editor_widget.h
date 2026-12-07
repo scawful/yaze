@@ -32,6 +32,32 @@ int ResolveDungeonRenderPaletteColumns(float available_width,
                                        float min_swatch_size = 14.0f,
                                        float item_spacing = 2.0f);
 
+// Live tabular readout for a SNES BGR555 color including RGB888 and OKLab
+// perceptual lightness (L in [0, 1]).
+struct PaletteColorReadout {
+  uint16_t snes_rgb555 = 0;
+  int r8 = 0;
+  int g8 = 0;
+  int b8 = 0;
+  float oklab_l = 0.0f;
+  std::string snes_hex;
+  std::string rgb888_text;
+  std::string oklab_l_text;
+};
+
+PaletteColorReadout FormatPaletteColorReadout(const gfx::SnesColor& color);
+
+// Draws a side-by-side Original vs. Current swatch comparison. Returns true
+// when the user clicks the Original swatch to revert a modified color.
+bool DrawColorBeforeAfterComparison(const char* id,
+                                    const gfx::SnesColor& original,
+                                    const gfx::SnesColor& current,
+                                    float swatch_size = 0.0f);
+
+// Renders live SNES RGB555 ($XXXX), RGB888, and OKLab lightness (L) inside
+// ScopedTabularFont so numeric digits never jitter during manipulation.
+void DrawPaletteColorReadout(const gfx::SnesColor& color);
+
 class PaletteEditorWidget {
  public:
   PaletteEditorWidget() = default;
@@ -126,6 +152,10 @@ class PaletteEditorWidget {
   // Color editing state
   int editing_color_index_ = -1;
   ImVec4 temp_color_ = ImVec4(0, 0, 0, 1);
+  std::optional<gfx::SnesColor> selected_original_color_;
+  int selected_original_palette_id_ = -1;
+  int selected_original_index_ = -1;
+  std::optional<gfx::SnesColor> modal_original_color_;
   bool dungeon_render_palette_mode_ = false;
 };
 

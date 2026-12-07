@@ -26,6 +26,12 @@ namespace icon_browser_internal {
 // `query` (case-insensitive substring). An empty query matches everything.
 bool MatchesQuery(const char* search_key, const char* query);
 
+// Counts how many catalog icons match `query`.
+int CountMatches(const char* query);
+
+// Sets or clears the thread-local search query (primarily for unit tests).
+void SetQueryForTest(const char* query);
+
 }  // namespace icon_browser_internal
 
 }  // namespace gui

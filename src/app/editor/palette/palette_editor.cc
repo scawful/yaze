@@ -21,12 +21,14 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/popup_id.h"
 #include "app/gui/core/search.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/palette_editor_widget.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -94,7 +96,7 @@ bool AcceptImGuiColorDrop(SnesColor* color, ImVec2 min, ImVec2 max) {
     if (const ImGuiPayload* payload = AcceptDragDropPayload(type, kFlags)) {
       DrawColorDropTargetOutline(min, max);
       if (payload->IsDelivery()) {
-        ImVec4 dropped(0, 0, 0, 1);
+        ImVec4 dropped{};
         std::memcpy(&dropped.x, payload->Data, sizeof(float) * components);
         if (components == 3) {
           dropped.w = 1.0f;
@@ -1177,20 +1179,28 @@ void PaletteEditor::DrawControlPanel() {
   const size_t modified_count = manager.GetModifiedColorCount();
   const bool pending =
       manager.HasUnsavedChanges() || (rom_ && rom_->dirty()) || catalog_dirty_;
+  const bool can_save = pending && dependencies_.window_manager != nullptr;
   {
-    gui::DisabledScope disabled_save(!pending || !dependencies_.window_manager);
+    gui::DisabledScope disabled_save(!can_save);
     const bool save = ImGui::Button(ICON_MD_SAVE " Save ROM");
     gui::AutoRegisterLastItem("button", "Save ROM");
     if (save)
       dependencies_.window_manager->TriggerSaveRom();
   }
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-    ImGui::SetTooltip(
-        "%s",
-        tr("Save through the application, including pending editor changes."));
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    const char* tip =
+        can_save ? tr("Save through the application, including pending editor "
+                      "changes.")
+                 : (!dependencies_.window_manager
+                        ? tr("Disabled: application save handler unavailable.")
+                        : tr("Disabled: no unsaved palette or ROM changes to "
+                             "save."));
+    ImGui::SetTooltip("%s", tip);
+  }
   ImGui::SameLine();
+  const bool can_undo = CanUndo();
   {
-    gui::DisabledScope disabled_undo(!CanUndo());
+    gui::DisabledScope disabled_undo(!can_undo);
     if (gui::ThemedIconButton(ICON_MD_UNDO, "Undo palette edit")) {
       if (auto st = Undo(); !st.ok() && dependencies_.toast_manager) {
         dependencies_.toast_manager->Show(std::string(st.message()),
@@ -1199,9 +1209,13 @@ void PaletteEditor::DrawControlPanel() {
     }
     gui::AutoRegisterLastItem("button", "Undo palette edit");
   }
+  if (!can_undo && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Disabled: no palette edits to undo."));
+  }
   ImGui::SameLine();
+  const bool can_redo = CanRedo();
   {
-    gui::DisabledScope disabled_redo(!CanRedo());
+    gui::DisabledScope disabled_redo(!can_redo);
     if (gui::ThemedIconButton(ICON_MD_REDO, "Redo palette edit")) {
       if (auto st = Redo(); !st.ok() && dependencies_.toast_manager) {
         dependencies_.toast_manager->Show(std::string(st.message()),
@@ -1209,6 +1223,9 @@ void PaletteEditor::DrawControlPanel() {
       }
     }
     gui::AutoRegisterLastItem("button", "Redo palette edit");
+  }
+  if (!can_redo && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Disabled: no undone palette edits to redo."));
   }
   ImGui::SameLine();
   if (gui::ThemedIconButton(ICON_MD_MORE_HORIZ, "Palette tools"))
@@ -1336,27 +1353,25 @@ void PaletteEditor::DrawControlPanel() {
 }
 
 void PaletteEditor::DrawQuickAccessPanel() {
-  // Current color picker with more options
+  // Current color picker with side-by-side comparison & tabular readouts
   ImGui::BeginGroup();
   ImGui::Text("%s", tr("Current Color"));
+  if (!current_color_original_.has_value()) {
+    current_color_original_ = current_color_;
+  }
+  if (gui::DrawColorBeforeAfterComparison(
+          "##QuickAccessCompare", *current_color_original_, current_color_)) {
+    current_color_ = *current_color_original_;
+  }
   gui::SnesColorEdit4("##CurrentColorPicker", &current_color_,
                       kColorPopupFlags);
 
-  char buf[64];
-  auto col = current_color_.rgb();
-  int cr = F32_TO_INT8_SAT(col.x / 255.0f);
-  int cg = F32_TO_INT8_SAT(col.y / 255.0f);
-  int cb = F32_TO_INT8_SAT(col.z / 255.0f);
+  gui::DrawPaletteColorReadout(current_color_);
+  const gui::PaletteColorReadout readout =
+      gui::FormatPaletteColorReadout(current_color_);
 
-  CustomFormatString(buf, IM_ARRAYSIZE(buf), "RGB: %d, %d, %d", cr, cg, cb);
-  ImGui::Text("%s", buf);
-
-  CustomFormatString(buf, IM_ARRAYSIZE(buf), "SNES: $%04X",
-                     current_color_.snes());
-  ImGui::Text("%s", buf);
-
-  if (ImGui::Button(tr("Copy to Clipboard"), ImVec2(-1, 0))) {
-    SetClipboardText(buf);
+  if (ImGui::Button(tr("Copy SNES Hex"), ImVec2(-1, 0))) {
+    SetClipboardText(readout.snes_hex.c_str());
   }
   ImGui::EndGroup();
 
@@ -1375,11 +1390,16 @@ void PaletteEditor::DrawQuickAccessPanel() {
           gui::ConvertSnesColorToImVec4(recently_used_colors_[i]);
       if (ImGui::ColorButton("##recent", displayColor, kPalButtonFlags,
                              ImVec2(28, 28))) {
-        // Set as current color
+        // Set as current color and update comparison baseline
         current_color_ = recently_used_colors_[i];
+        current_color_original_ = current_color_;
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(tr("SNES: $%04X"), recently_used_colors_[i].snes());
+        const auto tip =
+            gui::FormatPaletteColorReadout(recently_used_colors_[i]);
+        gui::ScopedTabularFont tabular_font;
+        ImGui::SetTooltip("%s  |  %s  |  %s", tip.snes_hex.c_str(),
+                          tip.rgb888_text.c_str(), tip.oklab_l_text.c_str());
       }
     }
   }
@@ -1418,6 +1438,8 @@ void PaletteEditor::DrawCustomPalettePanel() {
 
       if (open_color_picker) {
         current_color_ = custom_palette_[i];
+        current_color_original_ = custom_palette_[i];
+        custom_edit_original_color_ = custom_palette_[i];
         edit_palette_index_ = i;
         ImGui::OpenPopup(gui::MakePopupId(gui::EditorNames::kPalette,
                                           "PanelCustomPaletteColorEdit")
@@ -1443,24 +1465,38 @@ void PaletteEditor::DrawCustomPalettePanel() {
     custom_palette_.push_back(SnesColor(0x7FFF));
   }
 
+  const bool empty_custom = custom_palette_.empty();
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_DELETE " Clear All")) {
-    custom_palette_.clear();
+  {
+    gui::DisabledScope disabled_clear(empty_custom);
+    if (ImGui::Button(ICON_MD_DELETE " Clear All")) {
+      custom_palette_.clear();
+    }
+  }
+  if (empty_custom &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Disabled: custom palette is already empty."));
   }
 
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_CONTENT_COPY " Export")) {
-    std::string clipboard;
-    for (const auto& color : custom_palette_) {
-      clipboard += absl::StrFormat("$%04X,", color.snes());
+  {
+    gui::DisabledScope disabled_export(empty_custom);
+    if (ImGui::Button(ICON_MD_CONTENT_COPY " Export")) {
+      std::string clipboard;
+      for (const auto& color : custom_palette_) {
+        clipboard += absl::StrFormat("$%04X,", color.snes());
+      }
+      if (!clipboard.empty()) {
+        clipboard.pop_back();  // Remove trailing comma
+      }
+      SetClipboardText(clipboard.c_str());
     }
-    if (!clipboard.empty()) {
-      clipboard.pop_back();  // Remove trailing comma
-    }
-    SetClipboardText(clipboard.c_str());
   }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Copy palette as comma-separated SNES values"));
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s", empty_custom
+                  ? tr("Disabled: add at least one color before exporting.")
+                  : tr("Copy palette as comma-separated SNES values"));
   }
 
   // Color picker popup for custom palette editing
@@ -1469,12 +1505,20 @@ void PaletteEditor::DrawCustomPalettePanel() {
                             .c_str())) {
     if (edit_palette_index_ >= 0 &&
         edit_palette_index_ < static_cast<int>(custom_palette_.size())) {
+      const SnesColor orig = custom_edit_original_color_.value_or(
+          custom_palette_[edit_palette_index_]);
+      if (gui::DrawColorBeforeAfterComparison(
+              "##CustomPopupCompare", orig,
+              custom_palette_[edit_palette_index_])) {
+        custom_palette_[edit_palette_index_] = orig;
+      }
       if (gui::SnesColorEdit4(
               "Edit Color", &custom_palette_[edit_palette_index_],
               kColorPopupFlags | ImGuiColorEditFlags_PickerHueWheel)) {
         // Color was changed, add to recently used
         AddRecentlyUsedColor(custom_palette_[edit_palette_index_]);
       }
+      gui::DrawPaletteColorReadout(custom_palette_[edit_palette_index_]);
     }
     ImGui::EndPopup();
   }

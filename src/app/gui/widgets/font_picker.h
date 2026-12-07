@@ -35,6 +35,9 @@ const char* FontNameAt(int index);
 // or 0 when the ImGui context/font atlas isn't set up yet.
 int RegisteredFontCount();
 
+// Case-insensitive substring filter used when the font list is searchable.
+bool MatchesFontFilter(const char* font_name, const char* query);
+
 }  // namespace font_picker_internal
 
 }  // namespace gui
