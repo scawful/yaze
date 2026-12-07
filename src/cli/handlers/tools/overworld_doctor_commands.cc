@@ -542,44 +542,61 @@ absl::Status OverworldDoctorCommandHandler::Execute(
           "Restore or re-stage the OOST v1 World-1 Tile16 header at $0F:FF10.";
       finding.fixable = false;
       report.AddFinding(finding);
-    } else if (oost_or->has_value() && (*oost_or)->world1_active()) {
+    } else if (oost_or->has_value()) {
       const auto& oost = **oost_or;
-      bool all_empty = true;
-      for (const auto& [begin, end] : oost.World1PcSpans()) {
-        for (uint32_t pos = begin; pos < end && pos < rom->size(); pos += 64) {
-          if (rom->data()[pos] != 0x00 && rom->data()[pos] != 0xFF) {
-            all_empty = false;
-            break;
-          }
-        }
-        if (!all_empty) {
-          break;
-        }
+      auto inspect_world_bank =
+          [&](int world,
+              const std::vector<std::pair<uint32_t, uint32_t>>& spans,
+              const char* empty_id, const char* active_id,
+              const char* flag_desc) {
+            bool all_empty = true;
+            for (const auto& [begin, end] : spans) {
+              for (uint32_t pos = begin; pos < end && pos < rom->size();
+                   pos += 64) {
+                if (rom->data()[pos] != 0x00 && rom->data()[pos] != 0xFF) {
+                  all_empty = false;
+                  break;
+                }
+              }
+              if (!all_empty) {
+                break;
+              }
+            }
+            const std::string bank_desc =
+                zelda3::FormatTile16BankLabel(*oost_or, world, true);
+            if (all_empty) {
+              DiagnosticFinding finding;
+              finding.id = empty_id;
+              finding.severity = DiagnosticSeverity::kWarning;
+              finding.message = absl::StrFormat(
+                  "OOST v1 WORLD%d_ACTIVE is set, but the World-%d Tile16 bank "
+                  "appears empty/uninitialized",
+                  world, world);
+              finding.location = bank_desc;
+              finding.suggested_action =
+                  absl::StrFormat("Seed the World-%d Tile16 bank or clear %s.",
+                                  world, flag_desc);
+              finding.fixable = false;
+              report.AddFinding(finding);
+            } else {
+              DiagnosticFinding finding;
+              finding.id = active_id;
+              finding.severity = DiagnosticSeverity::kInfo;
+              finding.message = absl::StrFormat(
+                  "OOST v1 World-%d Tile16 bank active (%u entries: %s)", world,
+                  oost.tile16_count, bank_desc);
+              finding.location = "$0F:FF10 (0x07FF10)";
+              finding.fixable = false;
+              report.AddFinding(finding);
+            }
+          };
+      if (oost.world1_active()) {
+        inspect_world_bank(1, oost.World1PcSpans(), "empty_oost_world1_tile16",
+                           "oost_world1_active", "WORLD1_ACTIVE flag bit 0");
       }
-      const std::string bank_desc =
-          zelda3::FormatTile16BankLabel(*oost_or, 1, true);
-      if (all_empty) {
-        DiagnosticFinding finding;
-        finding.id = "empty_oost_world1_tile16";
-        finding.severity = DiagnosticSeverity::kWarning;
-        finding.message =
-            "OOST v1 WORLD1_ACTIVE is set, but the World-1 Tile16 bank "
-            "appears empty/uninitialized";
-        finding.location = bank_desc;
-        finding.suggested_action =
-            "Seed the World-1 Tile16 bank or clear WORLD1_ACTIVE flag bit 0.";
-        finding.fixable = false;
-        report.AddFinding(finding);
-      } else {
-        DiagnosticFinding finding;
-        finding.id = "oost_world1_active";
-        finding.severity = DiagnosticSeverity::kInfo;
-        finding.message = absl::StrFormat(
-            "OOST v1 World-1 Tile16 bank active (%u entries: %s)",
-            oost.tile16_count, bank_desc);
-        finding.location = "$0F:FF10 (0x07FF10)";
-        finding.fixable = false;
-        report.AddFinding(finding);
+      if (oost.world2_active()) {
+        inspect_world_bank(2, oost.World2PcSpans(), "empty_oost_world2_tile16",
+                           "oost_world2_active", "WORLD2_ACTIVE flag bit 1");
       }
     }
   }

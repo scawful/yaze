@@ -60,6 +60,7 @@ class Tile16InventoryPanel : public EditorPanel {
   int cached_world_ = -1;
   int cached_map_ = -1;
   bool cached_oost_w1_ = false;
+  bool cached_oost_w2_ = false;
   bool cached_catalog_loaded_ = false;
   bool inventory_dirty_ = true;
   bool filter_dirty_ = true;

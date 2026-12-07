@@ -36,6 +36,12 @@ absl::Status WriteOostWorld1TableToBuffer(
     std::vector<uint8_t>* rom_bytes, const OostTile16BankHeader& header,
     const std::vector<gfx::Tile16>& tiles);
 
+// Writes the full World-2 Tile16 table into a raw ROM byte buffer according to
+// `header` (handling both split 2x16 KiB and contiguous 32 KiB banks).
+absl::Status WriteOostWorld2TableToBuffer(
+    std::vector<uint8_t>* rom_bytes, const OostTile16BankHeader& header,
+    const std::vector<gfx::Tile16>& tiles);
+
 // Reads `count` 8-byte Tile16 definitions starting at `table_pc`.
 absl::StatusOr<std::vector<gfx::Tile16>> ReadMap16TableAtPc(const Rom& rom,
                                                             uint32_t table_pc,
@@ -54,6 +60,16 @@ absl::StatusOr<std::vector<gfx::Tile16>> ReadOostWorld1Table(
 // Writes the full World-1 Tile16 table described by `header` (handling both
 // split 2x16 KiB half-banks and contiguous 32 KiB banks transparently).
 absl::Status WriteOostWorld1Table(Rom* rom, const OostTile16BankHeader& header,
+                                  const std::vector<gfx::Tile16>& tiles);
+
+// Reads the full World-2 Tile16 table described by `header` (handling both
+// split 2x16 KiB half-banks and contiguous 32 KiB banks transparently).
+absl::StatusOr<std::vector<gfx::Tile16>> ReadOostWorld2Table(
+    const Rom& rom, const OostTile16BankHeader& header);
+
+// Writes the full World-2 Tile16 table described by `header` (handling both
+// split 2x16 KiB half-banks and contiguous 32 KiB banks transparently).
+absl::Status WriteOostWorld2Table(Rom* rom, const OostTile16BankHeader& header,
                                   const std::vector<gfx::Tile16>& tiles);
 
 // Human-readable short bank tag for UI badges and CLI output, e.g.:

@@ -90,11 +90,12 @@ void Tile16InventoryPanel::Draw(bool* p_open) {
   const int cur_world = editor->current_world_id();
   const int cur_map = editor->current_map_id();
   const bool oost_w1 = editor->overworld().HasWorld1Tile16Bank();
+  const bool oost_w2 = editor->overworld().HasWorld2Tile16Bank();
   const bool cat_loaded = editor->tile16_catalog() != nullptr;
   if (inventory_dirty_ || !report_.has_value() ||
       cached_usage_gen_ != usage.generation || cached_world_ != cur_world ||
       cached_map_ != cur_map || cached_oost_w1_ != oost_w1 ||
-      cached_catalog_loaded_ != cat_loaded) {
+      cached_oost_w2_ != oost_w2 || cached_catalog_loaded_ != cat_loaded) {
     RebuildInventory(editor);
   }
   if (filter_dirty_ && report_.has_value()) {
@@ -136,6 +137,7 @@ void Tile16InventoryPanel::RebuildInventory(OverworldEditor* editor) {
   cached_world_ = editor->current_world_id();
   cached_map_ = editor->current_map_id();
   cached_oost_w1_ = editor->overworld().HasWorld1Tile16Bank();
+  cached_oost_w2_ = editor->overworld().HasWorld2Tile16Bank();
   cached_catalog_loaded_ = editor->tile16_catalog() != nullptr;
   inventory_dirty_ = false;
   filter_dirty_ = true;

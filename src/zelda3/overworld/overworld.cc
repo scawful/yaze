@@ -1051,10 +1051,8 @@ absl::Status Overworld::AssembleMap16Tiles() {
                      ReadOostWorld1Table(*rom(), *oost_header_));
   }
   if (oost_header_.has_value() && oost_header_->world2_active()) {
-    ASSIGN_OR_RETURN(
-        world2_tiles16_,
-        ReadMap16TableAtPc(*rom(), oost_header_->world2_pc,
-                           static_cast<int>(oost_header_->tile16_count)));
+    ASSIGN_OR_RETURN(world2_tiles16_,
+                     ReadOostWorld2Table(*rom(), *oost_header_));
   }
   return absl::OkStatus();
 }
@@ -2408,10 +2406,8 @@ std::vector<std::pair<uint32_t, uint32_t>> Overworld::GetProjectedWriteRanges()
     for (const auto& span : oost_header_->World1PcSpans()) {
       ranges.emplace_back(span.first, span.second);
     }
-    if (oost_header_->world2_active()) {
-      ranges.emplace_back(
-          oost_header_->world2_pc,
-          oost_header_->world2_pc + oost_header_->TableByteSize());
+    for (const auto& span : oost_header_->World2PcSpans()) {
+      ranges.emplace_back(span.first, span.second);
     }
   }
 
@@ -3160,8 +3156,19 @@ absl::Status Overworld::SaveNativeTerrain() {
     }
   }
   if (HasDedicatedWorldTile16(2)) {
-    write_tile16_slice(oost_header_->world2_pc, world2_tiles16_, 0,
-                       world2_tiles16_.size());
+    if (oost_header_->world2_split_16k()) {
+      const size_t lo_count =
+          std::min<size_t>(world2_tiles16_.size(), kOostSplitHalfCount);
+      write_tile16_slice(oost_header_->world2_pc, world2_tiles16_, 0, lo_count);
+      if (world2_tiles16_.size() > kOostSplitHalfCount) {
+        write_tile16_slice(oost_header_->world2_hi_pc, world2_tiles16_,
+                           kOostSplitHalfCount,
+                           world2_tiles16_.size() - kOostSplitHalfCount);
+      }
+    } else {
+      write_tile16_slice(oost_header_->world2_pc, world2_tiles16_, 0,
+                         world2_tiles16_.size());
+    }
   }
   std::vector<gfx::Tile32> definitions;
   std::vector<uint16_t> indices;
@@ -3687,8 +3694,7 @@ absl::Status Overworld::SaveMap16Expanded() {
   }
   if (HasDedicatedWorldTile16(2)) {
     RETURN_IF_ERROR(
-        WriteMap16TableAtPc(rom(), oost_header_->world2_pc, world2_tiles16_,
-                            static_cast<int>(oost_header_->tile16_count)));
+        WriteOostWorld2Table(rom(), *oost_header_, world2_tiles16_));
   }
 
   return absl::OkStatus();
@@ -3709,8 +3715,7 @@ absl::Status Overworld::SaveMap16Tiles() {
   }
   if (HasDedicatedWorldTile16(2)) {
     RETURN_IF_ERROR(
-        WriteMap16TableAtPc(rom(), oost_header_->world2_pc, world2_tiles16_,
-                            static_cast<int>(oost_header_->tile16_count)));
+        WriteOostWorld2Table(rom(), *oost_header_, world2_tiles16_));
   }
   return absl::OkStatus();
 }
@@ -3866,6 +3871,26 @@ absl::Status Overworld::SaveMapOverlays() {
     return absl::OutOfRangeError(absl::StrFormat(
         "Expanded ROM size 0x%zX too small for overlay streams ending at 0x%X",
         rom_->size(), pos));
+  }
+  if (oost_header_.has_value()) {
+    auto check_oost_overlap =
+        [&](const std::vector<std::pair<uint32_t, uint32_t>>& spans,
+            const char* label) -> absl::Status {
+      for (const auto& [span_begin, span_end] : spans) {
+        if (static_cast<uint32_t>(kExpandedOverlaySpace) < span_end &&
+            span_begin < static_cast<uint32_t>(pos)) {
+          return absl::ResourceExhaustedError(absl::StrFormat(
+              "Event overlay streams [0x%06X..0x%06X) overlap OOST %s Tile16 "
+              "bank [0x%06X..0x%06X)",
+              kExpandedOverlaySpace, pos, label, span_begin, span_end));
+        }
+      }
+      return absl::OkStatus();
+    };
+    RETURN_IF_ERROR(
+        check_oost_overlap(oost_header_->World1PcSpans(), "World-1"));
+    RETURN_IF_ERROR(
+        check_oost_overlap(oost_header_->World2PcSpans(), "World-2"));
   }
 
   RETURN_IF_ERROR(rom()->WriteVector(kOverlayCodeStart, new_overlay_code));

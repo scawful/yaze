@@ -77,6 +77,7 @@ absl::StatusOr<std::optional<OostTile16BankHeader>> InspectOostTile16Layout(
   parsed.world1_snes = ReadLe24(hdr + 0x10);
   parsed.world2_snes = ReadLe24(hdr + 0x14);
   parsed.world1_hi_snes = ReadLe24(hdr + 0x18);
+  parsed.world2_hi_snes = ReadLe24(hdr + 0x1C);
 
   if (parsed.version != kOostSupportedVersion) {
     return absl::InvalidArgumentError(absl::StrFormat(
@@ -154,21 +155,55 @@ absl::StatusOr<std::optional<OostTile16BankHeader>> InspectOostTile16Layout(
     }
   }
 
-  if (parsed.world2_snes == 0) {
-    if ((parsed.flags & kOostFlagWorld2Active) != 0) {
+  if ((parsed.flags & kOostFlagWorld2Active) != 0) {
+    if (parsed.world2_snes == 0) {
       return absl::InvalidArgumentError(
           "Malformed OOST header at $0F:FF10: WORLD2_ACTIVE flag set with "
           "zero world2_snes pointer");
     }
-    parsed.world2_snes = parsed.world0_snes;
-    parsed.world2_pc = parsed.world0_pc;
-  } else if ((parsed.flags & kOostFlagWorld2Active) != 0) {
-    RETURN_IF_ERROR(ValidateBankSpan(image.size(), parsed.world2_snes,
-                                     table_bytes, "world2", &parsed.world2_pc));
-  } else if (IsValidLoRomAddress(parsed.world2_snes)) {
-    parsed.world2_pc = LoRomSnesToPc(parsed.world2_snes);
+    if (parsed.world2_split_16k()) {
+      const uint32_t lo_bytes =
+          std::min<uint32_t>(parsed.tile16_count, kOostSplitHalfCount) * 8u;
+      const uint32_t hi_count =
+          parsed.tile16_count > kOostSplitHalfCount
+              ? static_cast<uint32_t>(parsed.tile16_count - kOostSplitHalfCount)
+              : 0u;
+      RETURN_IF_ERROR(ValidateBankSpan(image.size(), parsed.world2_snes,
+                                       lo_bytes, "world2_lo",
+                                       &parsed.world2_pc));
+      if (hi_count > 0) {
+        if (parsed.world2_hi_snes == 0) {
+          return absl::InvalidArgumentError(
+              "Malformed OOST header at $0F:FF10: WORLD2_SPLIT_16K set with "
+              "zero world2_hi_snes pointer");
+        }
+        RETURN_IF_ERROR(ValidateBankSpan(image.size(), parsed.world2_hi_snes,
+                                         hi_count * 8u, "world2_hi",
+                                         &parsed.world2_hi_pc));
+      } else {
+        parsed.world2_hi_pc = parsed.world2_pc;
+      }
+    } else {
+      RETURN_IF_ERROR(ValidateBankSpan(image.size(), parsed.world2_snes,
+                                       table_bytes, "world2",
+                                       &parsed.world2_pc));
+      parsed.world2_hi_pc = parsed.world2_pc + kOostSplitHalfCount * 8u;
+    }
   } else {
-    parsed.world2_pc = parsed.world0_pc;
+    if (parsed.world2_snes == 0) {
+      parsed.world2_snes = parsed.world0_snes;
+      parsed.world2_pc = parsed.world0_pc;
+    } else if (IsValidLoRomAddress(parsed.world2_snes)) {
+      parsed.world2_pc = LoRomSnesToPc(parsed.world2_snes);
+    } else {
+      parsed.world2_pc = parsed.world0_pc;
+    }
+    if (parsed.world2_hi_snes != 0 &&
+        IsValidLoRomAddress(parsed.world2_hi_snes)) {
+      parsed.world2_hi_pc = LoRomSnesToPc(parsed.world2_hi_snes);
+    } else {
+      parsed.world2_hi_pc = parsed.world2_pc;
+    }
   }
 
   using Range = std::pair<uint32_t, uint32_t>;
@@ -182,7 +217,8 @@ absl::StatusOr<std::optional<OostTile16BankHeader>> InspectOostTile16Layout(
     if (parsed.world_count < 3 || !parsed.world2_active())
       return absl::InvalidArgumentError(
           "OOST active World-2 is missing or aliases World-0");
-    dedicated.emplace_back(parsed.world2_pc, parsed.world2_pc + table_bytes);
+    const auto world2_spans = parsed.World2PcSpans();
+    dedicated.insert(dedicated.end(), world2_spans.begin(), world2_spans.end());
   }
   if (dedicated.empty())
     return parsed;

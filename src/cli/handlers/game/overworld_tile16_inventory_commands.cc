@@ -376,6 +376,10 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
   formatter.AddField("oost_world1_split_16k",
                      overworld.oost_header().has_value() &&
                          overworld.oost_header()->world1_split_16k());
+  formatter.AddField("oost_world2_active", report.oost_world2_active);
+  formatter.AddField("oost_world2_split_16k",
+                     overworld.oost_header().has_value() &&
+                         overworld.oost_header()->world2_split_16k());
   if (overworld.oost_header().has_value()) {
     const auto& oost = *overworld.oost_header();
     formatter.AddField(
@@ -392,6 +396,12 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
                          absl::StrFormat("$%06X", oost.world1_hi_snes));
       formatter.AddField("active_bank_hi_pc",
                          absl::StrFormat("0x%06X", oost.world1_hi_pc));
+    } else if (report.target_world == 2 && oost.world2_active() &&
+               oost.world2_split_16k()) {
+      formatter.AddField("active_bank_hi_snes",
+                         absl::StrFormat("$%06X", oost.world2_hi_snes));
+      formatter.AddField("active_bank_hi_pc",
+                         absl::StrFormat("0x%06X", oost.world2_hi_pc));
     }
   }
   formatter.AddField("catalog_loaded", report.catalog_loaded);

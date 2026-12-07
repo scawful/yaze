@@ -327,7 +327,7 @@ absl::Status OverworldValidateCommandHandler::Execute(
     }
   }
 
-  // OOST v1 World-1 Tile16 bank metadata validation
+  // OOST v1 World-1 & World-2 Tile16 bank metadata validation
   ASSIGN_OR_RETURN(const auto oost_header, zelda3::InspectOostHeader(*rom));
   formatter.AddField("oost_present", oost_header.has_value());
   formatter.AddField("oost_world1_active",
@@ -335,6 +335,11 @@ absl::Status OverworldValidateCommandHandler::Execute(
   formatter.AddField(
       "oost_world1_split_16k",
       oost_header.has_value() && oost_header->world1_split_16k());
+  formatter.AddField("oost_world2_active",
+                     oost_header.has_value() && oost_header->world2_active());
+  formatter.AddField(
+      "oost_world2_split_16k",
+      oost_header.has_value() && oost_header->world2_split_16k());
   if (oost_header.has_value()) {
     formatter.AddField("oost_world1_snes",
                        absl::StrFormat("$%06X", oost_header->world1_snes));
@@ -346,28 +351,47 @@ absl::Status OverworldValidateCommandHandler::Execute(
       formatter.AddField("oost_world1_hi_pc",
                          absl::StrFormat("0x%06X", oost_header->world1_hi_pc));
     }
-    if (check_tile16 && oost_header->world1_active()) {
-      int world1_suspicious = 0;
-      for (const auto& [span_begin, span_end] : oost_header->World1PcSpans()) {
-        for (uint32_t addr = span_begin;
-             addr + 8 <= span_end && addr + 8 <= rom->size(); addr += 8) {
-          bool all_same = true;
-          const uint16_t first_val =
-              rom->data()[addr] | (rom->data()[addr + 1] << 8);
-          for (int q = 1; q < 4; ++q) {
-            const uint16_t val = rom->data()[addr + q * 2] |
-                                 (rom->data()[addr + q * 2 + 1] << 8);
-            if (val != first_val) {
-              all_same = false;
-              break;
+    formatter.AddField("oost_world2_snes",
+                       absl::StrFormat("$%06X", oost_header->world2_snes));
+    formatter.AddField("oost_world2_pc",
+                       absl::StrFormat("0x%06X", oost_header->world2_pc));
+    if (oost_header->world2_split_16k()) {
+      formatter.AddField("oost_world2_hi_snes",
+                         absl::StrFormat("$%06X", oost_header->world2_hi_snes));
+      formatter.AddField("oost_world2_hi_pc",
+                         absl::StrFormat("0x%06X", oost_header->world2_hi_pc));
+    }
+    auto count_suspicious =
+        [&](const std::vector<std::pair<uint32_t, uint32_t>>& spans) {
+          int suspicious = 0;
+          for (const auto& [span_begin, span_end] : spans) {
+            for (uint32_t addr = span_begin;
+                 addr + 8 <= span_end && addr + 8 <= rom->size(); addr += 8) {
+              bool all_same = true;
+              const uint16_t first_val =
+                  rom->data()[addr] | (rom->data()[addr + 1] << 8);
+              for (int q = 1; q < 4; ++q) {
+                const uint16_t val = rom->data()[addr + q * 2] |
+                                     (rom->data()[addr + q * 2 + 1] << 8);
+                if (val != first_val) {
+                  all_same = false;
+                  break;
+                }
+              }
+              if (all_same && first_val != 0x0000 && first_val != 0xFFFF) {
+                ++suspicious;
+              }
             }
           }
-          if (all_same && first_val != 0x0000 && first_val != 0xFFFF) {
-            ++world1_suspicious;
-          }
-        }
-      }
-      formatter.AddField("oost_world1_suspicious_count", world1_suspicious);
+          return suspicious;
+        };
+    if (check_tile16 && oost_header->world1_active()) {
+      formatter.AddField("oost_world1_suspicious_count",
+                         count_suspicious(oost_header->World1PcSpans()));
+    }
+    if (check_tile16 && oost_header->world2_active()) {
+      formatter.AddField("oost_world2_suspicious_count",
+                         count_suspicious(oost_header->World2PcSpans()));
     }
   }
 

@@ -866,6 +866,10 @@ class Overworld {
     return oost_header_.has_value() && oost_header_->world1_active() &&
            !world1_tiles16_.empty();
   }
+  bool HasWorld2Tile16Bank() const {
+    return oost_header_.has_value() && oost_header_->world2_active() &&
+           !world2_tiles16_.empty();
+  }
   bool HasDedicatedWorldTile16(int world) const {
     if (!oost_header_.has_value()) {
       return false;

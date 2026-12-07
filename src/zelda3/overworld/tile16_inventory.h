@@ -170,6 +170,7 @@ struct Tile16InventoryReport {
   std::string active_bank_label;
   bool oost_present = false;
   bool oost_world1_active = false;
+  bool oost_world2_active = false;
   bool catalog_loaded = false;
   std::string catalog_path;
 

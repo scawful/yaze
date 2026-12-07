@@ -262,9 +262,9 @@ TEST(OostTile16BankTest, RejectsMalformedVersionFlagsAndOutOfBoundsPointers) {
   ASSERT_TRUE(rom.WriteByte(kOostHeaderPc + 0x04, 0x02).ok());
   EXPECT_FALSE(InspectOostHeader(rom).ok());
 
-  // Restore version 1, set unsupported flag bit -> must fail closed.
+  // Restore version 1, set unsupported flag bit (bit 4) -> must fail closed.
   ASSERT_TRUE(WriteOostHeader(&rom, hdr).ok());
-  ASSERT_TRUE(rom.WriteByte(kOostHeaderPc + 0x06, 0x09).ok());
+  ASSERT_TRUE(rom.WriteByte(kOostHeaderPc + 0x06, 0x11).ok());
   EXPECT_FALSE(InspectOostHeader(rom).ok());
 }
 
@@ -648,6 +648,162 @@ TEST(Tile16SwapTest, SafeSwapRemapRelocateGuardsAndUndoRedo) {
   ASSERT_TRUE(UndoTile16Swap(&ow, *reloc_undo).ok());
   EXPECT_TRUE(SameTile16(ow.tiles16_for_world(1)[0x695], orig_w1_695));
   EXPECT_EQ(ow.GetMapTiles(1)[0][0], 0x695);
+}
+
+TEST(OverworldTile16BankTest, OostWorld2Split16KHeaderRoundTripAndGuards) {
+  auto stage = [](const OostTile16BankHeader& hdr) -> Rom {
+    Rom base = BuildTestOverworldRom(/*enable_oost_world1=*/true);
+    std::vector<uint8_t> bytes = base.vector();
+    auto hdr_bytes = EncodeOostHeaderBytes(hdr);
+    EXPECT_TRUE(hdr_bytes.ok()) << hdr_bytes.status();
+    if (hdr_bytes.ok()) {
+      std::copy(hdr_bytes->begin(), hdr_bytes->end(),
+                bytes.begin() + kOostHeaderPc);
+    }
+    Rom out;
+    EXPECT_TRUE(out.LoadFromData(bytes).ok());
+    return out;
+  };
+
+  OostTile16BankHeader hdr;
+  hdr.present = true;
+  hdr.version = kOostSupportedVersion;
+  hdr.flags = kOostFlagWorld1Active | kOostFlagWorld2Active |
+              kOostFlagWorld1Split16K | kOostFlagWorld2Split16K;
+  hdr.tile16_count = kOostDefaultTile16Count;
+  hdr.world_count = kOostDefaultWorldCount;
+  hdr.world0_snes = kOostDefaultWorld0Snes;
+  hdr.world1_snes = kOostDefaultWorld1Snes;
+  hdr.world2_snes = kOostDefaultWorld2LoSnes;
+  hdr.world1_hi_snes = kOostDefaultWorld1HiSnes;
+  hdr.world2_hi_snes = kOostDefaultWorld2HiSnes;
+  Rom rom = stage(hdr);
+
+  auto parsed_or = InspectOostHeader(rom);
+  ASSERT_TRUE(parsed_or.ok()) << parsed_or.status();
+  ASSERT_TRUE(parsed_or->has_value());
+  const auto& parsed = **parsed_or;
+  EXPECT_TRUE(parsed.world1_active());
+  EXPECT_TRUE(parsed.world1_split_16k());
+  EXPECT_TRUE(parsed.world2_active());
+  EXPECT_TRUE(parsed.world2_split_16k());
+  EXPECT_EQ(parsed.world2_snes, kOostDefaultWorld2LoSnes);
+  EXPECT_EQ(parsed.world2_hi_snes, kOostDefaultWorld2HiSnes);
+  EXPECT_EQ(parsed.world2_pc, kOostDefaultWorld2LoPc);
+  EXPECT_EQ(parsed.world2_hi_pc, kOostDefaultWorld2HiPc);
+  const auto w2_spans = parsed.World2PcSpans();
+  ASSERT_EQ(w2_spans.size(), 2u);
+  EXPECT_EQ(w2_spans[0], std::make_pair(0x10C000u, 0x110000u));
+  EXPECT_EQ(w2_spans[1], std::make_pair(0x124000u, 0x128000u));
+  EXPECT_EQ(FormatTile16BankLabel(*parsed_or, 2, true),
+            "World 2 OOST ($21:C000/$24:C000)");
+
+  // Missing world2_hi_snes while WORLD2_SPLIT_16K is set must fail closed.
+  OostTile16BankHeader bad_missing_hi = hdr;
+  bad_missing_hi.world2_hi_snes = 0u;
+  EXPECT_FALSE(InspectOostHeader(stage(bad_missing_hi)).ok());
+
+  // Overlapping World-2 hi against World-1 lo must fail closed.
+  OostTile16BankHeader bad_overlap = hdr;
+  bad_overlap.world2_hi_snes = kOostDefaultWorld1Snes;
+  EXPECT_FALSE(InspectOostHeader(stage(bad_overlap)).ok());
+}
+
+TEST(OverworldTile16BankTest, OverworldLoadSaveAndInventoryIsolateWorld2Split) {
+  Rom base = BuildTestOverworldRom(/*enable_oost_world1=*/true);
+  std::vector<uint8_t> bytes = base.vector();
+
+  OostTile16BankHeader hdr;
+  hdr.present = true;
+  hdr.version = kOostSupportedVersion;
+  hdr.flags = kOostFlagWorld1Active | kOostFlagWorld2Active |
+              kOostFlagWorld1Split16K | kOostFlagWorld2Split16K;
+  hdr.tile16_count = kOostDefaultTile16Count;
+  hdr.world_count = kOostDefaultWorldCount;
+  hdr.world0_snes = kOostDefaultWorld0Snes;
+  hdr.world1_snes = kOostDefaultWorld1Snes;
+  hdr.world2_snes = kOostDefaultWorld2LoSnes;
+  hdr.world1_hi_snes = kOostDefaultWorld1HiSnes;
+  hdr.world2_hi_snes = kOostDefaultWorld2HiSnes;
+  hdr.world0_pc = kOostDefaultWorld0Pc;
+  hdr.world1_pc = kOostDefaultWorld1Pc;
+  hdr.world2_pc = kOostDefaultWorld2LoPc;
+  hdr.world1_hi_pc = kOostDefaultWorld1HiPc;
+  hdr.world2_hi_pc = kOostDefaultWorld2HiPc;
+  auto hdr_bytes = EncodeOostHeaderBytes(hdr);
+  ASSERT_TRUE(hdr_bytes.ok()) << hdr_bytes.status();
+  std::copy(hdr_bytes->begin(), hdr_bytes->end(),
+            bytes.begin() + kOostHeaderPc);
+
+  std::vector<gfx::Tile16> w2_seed(kOostDefaultTile16Count);
+  const gfx::Tile16 w2_lo_tile = MakeTile(0x111, 0x112, 0x113, 0x114, 4);
+  const gfx::Tile16 w2_hi_tile = MakeTile(0x121, 0x122, 0x123, 0x124, 5);
+  w2_seed[0x010] = w2_lo_tile;
+  w2_seed[0x900] = w2_hi_tile;
+  ASSERT_TRUE(WriteOostWorld2TableToBuffer(&bytes, hdr, w2_seed).ok());
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  Overworld ow(&rom);
+  ASSERT_TRUE(ow.Load(&rom).ok());
+  EXPECT_TRUE(ow.HasWorld1Tile16Bank());
+  EXPECT_TRUE(ow.HasWorld2Tile16Bank());
+  EXPECT_TRUE(ow.HasDedicatedWorldTile16(2));
+  EXPECT_TRUE(SameTile16(ow.tiles16_for_world(2)[0x010], w2_lo_tile));
+  EXPECT_TRUE(SameTile16(ow.tiles16_for_world(2)[0x900], w2_hi_tile));
+  EXPECT_FALSE(SameTile16(ow.tiles16_for_world(0)[0x010],
+                          ow.tiles16_for_world(2)[0x010]));
+
+  // Mutate both low and high halves of World-2 and round-trip through Save.
+  const gfx::Tile16 w2_lo_updated = MakeTile(0x131, 0x132, 0x133, 0x134, 6);
+  const gfx::Tile16 w2_hi_updated = MakeTile(0x141, 0x142, 0x143, 0x144, 7);
+  (*ow.mutable_tiles16_for_world(2))[0x010] = w2_lo_updated;
+  (*ow.mutable_tiles16_for_world(2))[0x900] = w2_hi_updated;
+  {
+    auto& flags = core::FeatureFlags::get();
+    const auto saved_flags = flags;
+    absl::Cleanup restore([&]() { flags = saved_flags; });
+    flags.overworld.kSaveOverworldMaps = true;
+    flags.overworld.kSaveOverworldProperties = false;
+    flags.overworld.kSaveOverworldSprites = false;
+    flags.overworld.kSaveOverworldEntrances = false;
+    flags.overworld.kSaveOverworldExits = false;
+    flags.overworld.kSaveOverworldItems = false;
+    flags.kSaveAllPalettes = false;
+    flags.kSaveGfxGroups = false;
+    const auto save_status = ow.SaveNativeTerrain();
+    ASSERT_TRUE(save_status.ok()) << save_status;
+  }
+
+  Overworld reloaded(&rom);
+  ASSERT_TRUE(reloaded.Load(&rom).ok());
+  EXPECT_TRUE(SameTile16(reloaded.tiles16_for_world(2)[0x010], w2_lo_updated));
+  EXPECT_TRUE(SameTile16(reloaded.tiles16_for_world(2)[0x900], w2_hi_updated));
+  // World-0 remained completely untouched.
+  EXPECT_FALSE(SameTile16(reloaded.tiles16_for_world(0)[0x010], w2_lo_updated));
+
+  // Verify inventory counts World 0 and World 2 independently.
+  auto& lw = reloaded.GetMapTiles(0);
+  auto& sw = reloaded.GetMapTiles(2);
+  lw[0][0] = 0x010;
+  sw[0][0] = 0x900;
+  Tile16InventoryBuildOptions w0_opts;
+  w0_opts.target_world = 0;
+  auto w0_inv = BuildTile16Inventory(reloaded, w0_opts);
+  ASSERT_TRUE(w0_inv.ok()) << w0_inv.status();
+  EXPECT_TRUE(w0_inv->oost_world2_active);
+  EXPECT_EQ(w0_inv->entries[0x010].world_counts[0], 1);
+  EXPECT_EQ(w0_inv->entries[0x900].world_counts[0], 0);
+
+  Tile16InventoryBuildOptions w2_opts;
+  w2_opts.target_world = 2;
+  auto w2_inv = BuildTile16Inventory(reloaded, w2_opts);
+  ASSERT_TRUE(w2_inv.ok()) << w2_inv.status();
+  EXPECT_TRUE(w2_inv->oost_world2_active);
+  EXPECT_EQ(w2_inv->active_bank_label, "World 2 OOST ($21:C000/$24:C000)");
+  EXPECT_EQ(w2_inv->entries[0x900].world_counts[2], 1);
+  EXPECT_EQ(w2_inv->entries[0x010].world_counts[2], 0);
 }
 
 }  // namespace

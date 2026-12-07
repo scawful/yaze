@@ -1137,9 +1137,8 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
   if (oost) {
     const auto world1 = oost->World1PcSpans();
     ranges.insert(ranges.end(), world1.begin(), world1.end());
-    if (oost->world2_active())
-      ranges.emplace_back(oost->world2_pc,
-                          oost->world2_pc + oost->TableByteSize());
+    const auto world2 = oost->World2PcSpans();
+    ranges.insert(ranges.end(), world2.begin(), world2.end());
   }
   for (size_t pc = 0; pc < baseline.size(); ++pc) {
     if (baseline[pc] == candidate[pc])

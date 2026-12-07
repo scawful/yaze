@@ -455,6 +455,7 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
   report.oost_present =
       overworld.oost_header().has_value() && overworld.oost_header()->present;
   report.oost_world1_active = overworld.HasWorld1Tile16Bank();
+  report.oost_world2_active = overworld.HasWorld2Tile16Bank();
   report.catalog_loaded =
       options.catalog != nullptr && !options.catalog->empty();
   if (report.catalog_loaded) {
@@ -615,10 +616,16 @@ absl::StatusOr<Tile16InventoryReport> BuildTile16Inventory(
     }
     entry.top_maps = std::move(maps_vec);
 
-    // Update summary metrics (scope-sensitive for world-isolated bank!)
-    const int effective_count = overworld.HasDedicatedWorldTile16(target_world)
-                                    ? entry.world_counts[target_world]
-                                    : entry.total_count;
+    // Update summary metrics (scope-sensitive for world-isolated banks!).
+    // Sum only worlds that share `target_bank`: e.g. when both W1 and W2 are
+    // dedicated, World 0 counts only Light World maps ($00..$3F).
+    int effective_count = 0;
+    for (int w = 0; w < 3; ++w) {
+      const int bank = overworld.HasDedicatedWorldTile16(w) ? w : 0;
+      if (bank == target_bank) {
+        effective_count += entry.world_counts[w];
+      }
+    }
     if (effective_count > 0) {
       ++report.used_tiles;
       if (effective_count == 1 && !entry.asm_pinned) {
@@ -776,11 +783,11 @@ absl::StatusOr<Tile16SwapPreview> PreviewTile16Swap(
     return absl::InvalidArgumentError("Target world must be 0, 1, or 2");
   }
   if (request.scope == Tile16SwapScope::kAllWorlds && modifies_defs &&
-      overworld.HasWorld1Tile16Bank()) {
+      (overworld.HasWorld1Tile16Bank() || overworld.HasWorld2Tile16Bank())) {
     return absl::InvalidArgumentError(
-        "OOST v1 World-1 Tile16 bank is active: scope definition swaps to a "
-        "specific world (--scope=world --world=1 for Eon Abyss or --world=0 "
-        "for Light/Special World) to prevent cross-bank mismatch");
+        "Dedicated OOST v1 per-world Tile16 bank is active: scope definition "
+        "swaps to a specific world (--scope=world --world=0|1|2) to prevent "
+        "cross-bank mismatch");
   }
 
   const int world_bank = ResolveSwapWorldBank(overworld, request);

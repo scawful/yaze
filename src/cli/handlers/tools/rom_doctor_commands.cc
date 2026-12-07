@@ -643,9 +643,20 @@ absl::Status RomDoctorCommandHandler::Execute(
       formatter.AddField("oost_present", true);
       formatter.AddField("oost_valid", true);
       formatter.AddField("oost_world1_active", oost.world1_active());
+      formatter.AddField("oost_world2_active", oost.world2_active());
       if (verbose) {
         formatter.AddField("oost_world1_snes",
                            absl::StrFormat("$%06X", oost.world1_snes));
+        if (oost.world1_split_16k()) {
+          formatter.AddField("oost_world1_hi_snes",
+                             absl::StrFormat("$%06X", oost.world1_hi_snes));
+        }
+        formatter.AddField("oost_world2_snes",
+                           absl::StrFormat("$%06X", oost.world2_snes));
+        if (oost.world2_split_16k()) {
+          formatter.AddField("oost_world2_hi_snes",
+                             absl::StrFormat("$%06X", oost.world2_hi_snes));
+        }
       }
     } else if (verbose) {
       formatter.AddField("oost_present", false);

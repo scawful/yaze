@@ -39,6 +39,7 @@
 #include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_terrain_io.h"
+#include "zelda3/overworld/overworld_tile16_bank.h"
 
 namespace yaze {
 namespace cli {
@@ -809,6 +810,27 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
                         definition->count * definition->stride)}}},
       {"gameplay_areas", std::move(gameplay_areas)},
       {"pages", std::move(pages)}};
+  ASSIGN_OR_RETURN(const auto oost_header, zelda3::InspectOostHeader(*rom));
+  if (oost_header.has_value() && oost_header->world2_active()) {
+    std::vector<uint8_t> w2_bytes;
+    w2_bytes.reserve(oost_header->TableByteSize());
+    for (const auto& [span_begin, span_end] : oost_header->World2PcSpans()) {
+      w2_bytes.insert(w2_bytes.end(), rom->data() + span_begin,
+                      rom->data() + span_end);
+    }
+    nlohmann::json w2_dict = {
+        {"snes_address", oost_header->world2_snes},
+        {"pc_address", oost_header->world2_pc},
+        {"split_16k", oost_header->world2_split_16k()},
+        {"count", oost_header->tile16_count},
+        {"stride", 8},
+        {"sha256", hash(w2_bytes.data(), w2_bytes.size())}};
+    if (oost_header->world2_split_16k()) {
+      w2_dict["hi_snes_address"] = oost_header->world2_hi_snes;
+      w2_dict["hi_pc_address"] = oost_header->world2_hi_pc;
+    }
+    result["world2_tile16_dictionary"] = std::move(w2_dict);
+  }
   if (layout.revision == 5) {
     const auto page_entry = std::find_if(
         layout.entries.begin(), layout.entries.end(),
