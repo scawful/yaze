@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "app/editor/overworld/core/interaction_coordinator.h"
 #include "app/editor/overworld/maps/map_properties.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_item_list_panel.h"
@@ -396,6 +397,73 @@ TEST_F(OverworldUiUxTest, SecondaryOverworldPanelsScaleWithoutOverflow) {
                                      [&]() { editor_->DrawV3Settings(); });
     EXPECT_LE(v3_res.host_scroll_max_x, 2.0f) << "scale=" << scale;
   }
+}
+
+TEST_F(OverworldUiUxTest,
+       OverworldDefaultsToTrueSizeAcrossLayoutModesAndResetsReliably) {
+  // Default startup scale is exact 100% (1:1 true map size).
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+
+  // Switching to Unified and toggling visible worlds NEVER auto-zooms out.
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kUnified);
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+
+  editor_->SetUnifiedWorldVisibility(
+      OverworldWorldVisibility::FromMask(OverworldWorldVisibility::kLightBit));
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+
+  editor_->SetUnifiedWorldVisibility(OverworldWorldVisibility::All());
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+
+  // Switching to Split View inherits 100% (1:1) without auto-shrinking.
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSplitView);
+  EXPECT_FLOAT_EQ(
+      editor_->split_pane_canvas(OverworldSplitPane::kLeft).global_scale(),
+      1.0f);
+  EXPECT_FLOAT_EQ(
+      editor_->split_pane_canvas(OverworldSplitPane::kRight).global_scale(),
+      1.0f);
+
+  // Returning to Single World preserves 100% (1:1).
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSingleWorld);
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+
+  // Cmd/Ctrl+0 through OverworldInteractionCoordinator triggers 1:1 reset.
+  // Reuse the fixture's ImGuiContext so SetUp/TearDown own context lifetime.
+  int reset_calls = 0;
+  OverworldCommandSink sink;
+  sink.on_reset_zoom_true_size = [&]() {
+    ++reset_calls;
+  };
+  OverworldInteractionCoordinator coordinator(std::move(sink));
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigInputTrickleEventQueue = false;
+
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);
+  io.AddKeyEvent(ImGuiKey_0, true);
+  ImGui::NewFrame();
+  coordinator.Update(nullptr);
+  ImGui::Render();
+  EXPECT_EQ(reset_calls, 1);
+
+  // Release frame so the next Super+0 press registers as a fresh key edge.
+  io.AddKeyEvent(ImGuiKey_0, false);
+  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+  ImGui::NewFrame();
+  coordinator.Update(nullptr);
+  ImGui::Render();
+  EXPECT_EQ(reset_calls, 1);
+
+  io.AddKeyEvent(ImGuiMod_Super, true);
+  io.AddKeyEvent(ImGuiKey_0, true);
+  ImGui::NewFrame();
+  coordinator.Update(nullptr);
+  ImGui::Render();
+  EXPECT_EQ(reset_calls, 2);
+
+  io.AddKeyEvent(ImGuiKey_0, false);
+  io.AddKeyEvent(ImGuiMod_Super, false);
 }
 
 }  // namespace

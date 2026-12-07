@@ -280,6 +280,16 @@
         </div>
 
         <div class="toolbar-divider"></div>
+        <div class="toolbar-group zoom-toolbar-group" role="group" aria-label="Canvas Zoom Controls">
+          <button class="nav-btn" id="zoom-out-btn" onclick="zoomOut()" title="Zoom Out (Ctrl/Cmd+-)" aria-label="Zoom Out">
+            <span class="material-symbols-outlined" aria-hidden="true">zoom_out</span>
+          </button>
+          <button class="nav-btn tabular-nums" id="zoom-level" onclick="resetZoom()" title="Reset to 100% (1:1 true map size) — Ctrl/Cmd+0" aria-label="Reset zoom to 100 percent true map size" style="min-width: 48px; padding: 0 6px; font-size: 12px; font-weight: 600;">100%</button>
+          <button class="nav-btn" id="zoom-in-btn" onclick="zoomIn()" title="Zoom In (Ctrl/Cmd+=)" aria-label="Zoom In">
+            <span class="material-symbols-outlined" aria-hidden="true">zoom_in</span>
+          </button>
+        </div>
+        <div class="toolbar-divider"></div>
         <div class="toolbar-group">
           <button class="nav-btn" onclick="palette.show()" title="Command Palette (Ctrl+K / Cmd+K)" aria-label="Command Palette">
             <span class="material-symbols-outlined" aria-hidden="true">keyboard_command_key</span>

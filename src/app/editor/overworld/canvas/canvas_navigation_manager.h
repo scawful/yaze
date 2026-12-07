@@ -101,12 +101,12 @@ inline float NextOverworldZoomStop(float scale, int steps,
   return std::clamp(result, clamped_min, clamped_max);
 }
 
-/// Snap @p scale to the nearest pixel-art stop in kOverworldZoomStops when it
-/// falls within @p snap_tolerance of that stop, while clamping to
+/// Snap @p scale to the nearest stop in kOverworldZoomStops when it falls
+/// within @p snap_tolerance of that stop, while clamping to
 /// [@p min_zoom, @p max_zoom]. Scales farther away from any stop are preserved.
-inline float SnapOverworldZoomStop(float scale, float snap_tolerance = 0.03f,
-                                   float min_zoom = kOverworldMinZoom,
-                                   float max_zoom = kOverworldMaxZoom) {
+inline float SnapOverworldZoomStop(
+    float scale, float snap_tolerance = kOverworldZoomSnapTolerance,
+    float min_zoom = kOverworldMinZoom, float max_zoom = kOverworldMaxZoom) {
   if (!std::isfinite(scale) || !(scale > 0.0f)) {
     return std::clamp(1.0f, std::max(min_zoom, 0.01f),
                       std::max(std::max(min_zoom, 0.01f), max_zoom));
@@ -380,6 +380,11 @@ class CanvasNavigationManager {
 
   /// @brief Set zoom scale directly, anchored at the viewport center.
   void SetZoomScale(float new_scale);
+
+  /// @brief Reset zoom to exact 100% (1:1 true map size), keeping the view
+  ///        centered sensibly (or centered on the active map when leaving an
+  ///        overview fit).
+  void ResetZoomToTrueSize();
 
   /// @brief Reset scroll to top-left and scale to 1.0.
   void ResetOverworldView();

@@ -64,9 +64,9 @@
     inertiaDeceleration: 0.92,   // Velocity multiplier per 60Hz frame
     inertiaMinVelocity: 1.0,     // Minimum velocity (px per 60Hz frame)
 
-    // Scale limits & detents
+    // Scale limits & detents (aligned with Overworld 0.25x..5.0x ladder)
     minZoom: 0.25,
-    maxZoom: 4.0,
+    maxZoom: 5.0,
     zoomDetentTolerance: 0.04,
 
     // Touch visual feedback
@@ -114,8 +114,9 @@
     initialPanCenter: { x: 0, y: 0 },
     lastPanTimestamp: 0,
     currentScale: 1.0,
+    rawScale: 1.0,
     currentRotation: 0.0,
-    hitUnitZoomDetent: false,
+    hitUnitZoomDetent: true,
 
     // dt-normalized inertia (velocity in px per 60Hz reference frame)
     velocityX: 0,
@@ -174,6 +175,31 @@
 
   function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
+  }
+
+  function applyUnitZoomDetent(scale, tolerance) {
+    const tol = typeof tolerance === 'number' ? tolerance : config.zoomDetentTolerance;
+    if (!Number.isFinite(scale) || scale <= 0) return 1.0;
+    const clamped = clamp(scale, config.minZoom, config.maxZoom);
+    return Math.abs(clamped - 1.0) <= tol ? 1.0 : clamped;
+  }
+
+  function notifyHostZoom(scale) {
+    if (typeof globalScope.setZoom === 'function') {
+      try {
+        globalScope.setZoom(scale, { fromTouch: true, snap: false });
+        return;
+      } catch (_) {}
+    }
+    if (typeof Module !== 'undefined' && Module) {
+      try {
+        if (typeof Module._SetCanvasZoom === 'function') {
+          Module._SetCanvasZoom(scale);
+        } else if (typeof Module.ccall === 'function') {
+          Module.ccall('SetCanvasZoom', 'number', ['number'], [scale]);
+        }
+      } catch (_) {}
+    }
   }
 
   function clampDeltaTime(dtSeconds) {
@@ -677,12 +703,13 @@
 
         if (gestureType === GestureType.PINCH_ZOOM) {
           const prevScale = state.currentScale;
-          state.currentScale = clamp(
-            state.currentScale * scaleRatio,
+          state.rawScale = clamp(
+            state.rawScale * scaleRatio,
             config.minZoom,
             config.maxZoom
           );
-          const nearUnit = Math.abs(state.currentScale - 1.0) <= config.zoomDetentTolerance;
+          const nearUnit = Math.abs(state.rawScale - 1.0) <= config.zoomDetentTolerance;
+          state.currentScale = nearUnit ? 1.0 : state.rawScale;
           if (nearUnit && !state.hitUnitZoomDetent &&
               Math.abs(prevScale - 1.0) > config.zoomDetentTolerance) {
             state.hitUnitZoomDetent = true;
@@ -690,6 +717,7 @@
           } else if (!nearUnit) {
             state.hitUnitZoomDetent = false;
           }
+          notifyHostZoom(state.currentScale);
           state.initialPinchDistance = currentDistance;
         } else if (gestureType === GestureType.ROTATE) {
           state.currentRotation += rotationDelta;
@@ -772,12 +800,19 @@
 
             showTouchRipple(state.touchStartPosition.x, state.touchStartPosition.y, false);
             triggerHaptic([8, 20, 8]);
+            if (config.mobileDoubleTapZoom) {
+              if (Math.abs(state.currentScale - 1.0) > 0.05) {
+                api.resetZoom({ notifyHost: true });
+              } else {
+                api.setScale(2.0, { notifyHost: true });
+              }
+            }
             sendGestureEvent(
               GestureType.DOUBLE_TAP,
               GesturePhase.ENDED,
               state.touchStartPosition.x,
               state.touchStartPosition.y,
-              1.0,
+              state.currentScale,
               0.0
             );
           } else {
@@ -835,6 +870,7 @@
           }
         }
 
+        state.rawScale = state.currentScale;
         state.currentGesture = GestureType.NONE;
       }
       state.lockedGesture = GestureType.NONE;
@@ -979,6 +1015,40 @@
       cancelActiveGestures(null);
     },
 
+    setScale: function(scale, options) {
+      const opts = options || {};
+      const next = opts.snapDetent
+        ? applyUnitZoomDetent(scale, config.zoomDetentTolerance)
+        : clamp(Number.isFinite(scale) && scale > 0 ? scale : 1.0, config.minZoom, config.maxZoom);
+      state.currentScale = next;
+      state.rawScale = next;
+      state.hitUnitZoomDetent = Math.abs(next - 1.0) <= config.zoomDetentTolerance;
+      if (opts.notifyHost) {
+        notifyHostZoom(next);
+      }
+      return state.currentScale;
+    },
+
+    resetZoom: function(options) {
+      const opts = options || {};
+      state.currentScale = 1.0;
+      state.rawScale = 1.0;
+      state.currentRotation = 0.0;
+      state.hitUnitZoomDetent = true;
+      if (opts.notifyHost) {
+        if (typeof globalScope.resetZoom === 'function') {
+          try {
+            globalScope.resetZoom({ fromTouch: true });
+          } catch (_) {
+            notifyHostZoom(1.0);
+          }
+        } else {
+          notifyHostZoom(1.0);
+        }
+      }
+      return state.currentScale;
+    },
+
     reset: function() {
       stopInertia();
       clearLongPressTimeout();
@@ -993,15 +1063,17 @@
       state.potentialDoubleTap = false;
       state.longPressDetected = false;
       state.currentScale = 1.0;
+      state.rawScale = 1.0;
       state.currentRotation = 0.0;
       state.velocityX = 0;
       state.velocityY = 0;
-      state.hitUnitZoomDetent = false;
+      state.hitUnitZoomDetent = true;
     },
 
     // Pure helpers exported for deterministic unit verification
     stepInertia: stepInertia,
     resolveTwoFingerGesture: resolveTwoFingerGesture,
+    applyUnitZoomDetent: applyUnitZoomDetent,
     clampDeltaTime: clampDeltaTime,
     prefersReducedMotion: prefersReducedMotion,
 

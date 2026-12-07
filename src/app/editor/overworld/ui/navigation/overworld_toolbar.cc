@@ -212,30 +212,39 @@ void OverworldToolbar::DrawZoomReadoutButton() {
   const int zoom_percent = static_cast<int>(std::lround(current_zoom * 100.0f));
   const std::string label =
       absl::StrFormat("%3d%%##OverworldZoomReset", zoom_percent);
-  const bool at_100 = std::fabs(current_zoom - 1.0f) < 1e-3f;
+  const bool at_100 = std::fabs(current_zoom - kOverworldDefaultZoom) < 1e-3f;
   {
     gui::ScopedTabularFont tabular_font;
-    ImVec4 flat_bg = ImGui::GetStyleColorVec4(ImGuiCol_Button);
-    flat_bg.w = 0.0f;
-    gui::StyleColorGuard flat_btn(ImGuiCol_Button, flat_bg);
+    ImVec4 btn_bg = ImGui::GetStyleColorVec4(at_100 ? ImGuiCol_Button
+                                                    : ImGuiCol_ButtonActive);
+    btn_bg.w = at_100 ? 0.0f : 0.45f;
+    gui::StyleColorGuard zoom_btn(ImGuiCol_Button, btn_bg);
     if (ImGui::Button(label.c_str()) && on_set_zoom) {
-      on_set_zoom(1.0f);
+      on_set_zoom(kOverworldDefaultZoom);
     }
   }
   gui::WidgetIdRegistry::Instance().RegisterWidget(
       "OverworldToolbar/button:ZoomReset", "button", ImGui::GetItemID());
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
-        at_100 ? "Canvas zoom: 100%% (1:1 map pixels).\n"
+        at_100 ? "Canvas zoom: 100%% (1:1 true map size).\n"
                  "Right-click: choose zoom preset.\n"
-                 "Cmd/Ctrl+wheel or +/-: snap pixel-perfect zoom stops."
-               : "Canvas zoom: %d%% (100%% = 1:1 map pixels).\n"
-                 "Left-click: snap to 100%% (keeps current view centered).\n"
+                 "Cmd/Ctrl+wheel or +/-: smooth zoom steps."
+               : "Canvas zoom: %d%% (100%% = 1:1 true map size).\n"
+                 "Left-click or press 0 / Cmd+0: Reset to 100%% (1:1 true "
+                 "size).\n"
                  "Right-click: choose zoom preset.\n"
-                 "Cmd/Ctrl+wheel or +/-: snap pixel-perfect zoom stops.",
+                 "Cmd/Ctrl+wheel or +/-: smooth zoom steps.",
         zoom_percent);
   }
   if (on_set_zoom && ImGui::BeginPopupContextItem("##OverworldZoomPresets")) {
+    const std::string reset_keys =
+        shortcuts ? shortcuts->GetDisplayString("overworld.zoom_reset") : "";
+    if (ImGui::MenuItem(
+            ICON_MD_CENTER_FOCUS_WEAK " Reset to 100% (1:1 true size)",
+            reset_keys.empty() ? nullptr : reset_keys.c_str(), at_100)) {
+      on_set_zoom(kOverworldDefaultZoom);
+    }
     ImGui::SeparatorText(tr("Zoom Presets"));
     {
       gui::ScopedTabularFont tabular_font;
@@ -424,20 +433,25 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
   if (in_menu) {
     ImGui::Separator();
   }
-  action(ICON_MD_ZOOM_OUT, "Zoom out\nCmd/Ctrl+wheel snaps pixel-perfect stops",
+  action(ICON_MD_ZOOM_OUT,
+         "Zoom out\nCmd/Ctrl+wheel zooms smoothly through 100% (1:1)",
          "overworld.zoom_out", on_zoom_out);
   if (!in_menu && get_zoom) {
     DrawZoomReadoutButton();
     ImGui::SameLine(0, gui::ScaledPx(2.0f));
   }
-  action(ICON_MD_ZOOM_IN, "Zoom in\nCmd/Ctrl+wheel snaps pixel-perfect stops",
+  action(ICON_MD_ZOOM_IN,
+         "Zoom in\nCmd/Ctrl+wheel zooms smoothly through 100% (1:1)",
          "overworld.zoom_in", on_zoom_in);
   if (in_menu && on_set_zoom) {
-    const float current_zoom = get_zoom ? get_zoom() : 1.0f;
-    const bool at_100 = std::fabs(current_zoom - 1.0f) < 1e-3f;
-    if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_WEAK " Zoom 100% (1:1)", nullptr,
-                        at_100)) {
-      on_set_zoom(1.0f);
+    const float current_zoom = get_zoom ? get_zoom() : kOverworldDefaultZoom;
+    const bool at_100 = std::fabs(current_zoom - kOverworldDefaultZoom) < 1e-3f;
+    const std::string reset_keys =
+        shortcuts ? shortcuts->GetDisplayString("overworld.zoom_reset") : "";
+    if (ImGui::MenuItem(
+            ICON_MD_CENTER_FOCUS_WEAK " Reset to 100% (1:1 true size)",
+            reset_keys.empty() ? nullptr : reset_keys.c_str(), at_100)) {
+      on_set_zoom(kOverworldDefaultZoom);
     }
     if (ImGui::BeginMenu(ICON_MD_SEARCH " Zoom Presets")) {
       gui::ScopedTabularFont tabular_font;
@@ -1009,6 +1023,27 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     // the 680px laptop toolbar contract intact without collapsing into Tools.
     float post_remaining = right_edge - ImGui::GetItemRectMax().x;
     bool drew_trailing_group = false;
+    // Prioritize the zoom readout / 1:1 true-size reset button so it stays
+    // visible on medium viewports before optional paint toggles.
+    if (get_zoom && on_set_zoom) {
+      float zoom_w = 0.0f;
+      {
+        gui::ScopedTabularFont tabular_font;
+        zoom_w = button_width("500%");
+      }
+      const float needed =
+          (drew_trailing_group ? small_gap : GroupSeparatorWidth()) + zoom_w;
+      if (post_remaining >= needed) {
+        if (!drew_trailing_group) {
+          GroupSeparator();
+          drew_trailing_group = true;
+        } else {
+          ImGui::SameLine(0, small_gap);
+        }
+        DrawZoomReadoutButton();
+        post_remaining = right_edge - ImGui::GetItemRectMax().x;
+      }
+    }
     if (on_toggle_stride_repeat && is_stride_repeat_mode) {
       const float stride_w = button_width(ICON_MD_REPEAT);
       const float needed =
@@ -1037,24 +1072,6 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                     "Click to enable axis-locked Stride-Repeat, or hold "
                     "Shift+drag temporarily.");
         }
-        post_remaining = right_edge - ImGui::GetItemRectMax().x;
-      }
-    }
-    if (get_zoom && on_set_zoom) {
-      float zoom_w = 0.0f;
-      {
-        gui::ScopedTabularFont tabular_font;
-        zoom_w = button_width("500%");
-      }
-      const float needed =
-          (drew_trailing_group ? small_gap : GroupSeparatorWidth()) + zoom_w;
-      if (post_remaining >= needed) {
-        if (!drew_trailing_group) {
-          GroupSeparator();
-        } else {
-          ImGui::SameLine(0, small_gap);
-        }
-        DrawZoomReadoutButton();
       }
     }
   }

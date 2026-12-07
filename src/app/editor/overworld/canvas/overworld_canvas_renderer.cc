@@ -46,6 +46,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/draw_sampling.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
@@ -1031,30 +1032,50 @@ void OverworldCanvasRenderer::DrawSplitPane(
       ImGui::SameLine();
     }
     {
-      gui::StyleColorGuard flat_btn(ImGuiCol_Button,
-                                    ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-      if (ImGui::Button(absl::StrFormat("%s##PaneZoom", zoom_label).c_str())) {
-        editor_->ActivateSplitPane(pane);
-        editor_->SetSplitPaneZoomScale(pane, 1.0f);
+      const float pane_scale = pane_canvas.global_scale();
+      const bool at_100 = std::fabs(pane_scale - kOverworldDefaultZoom) < 1e-3f;
+      {
+        gui::ScopedTabularFont tabular_font;
+        ImVec4 btn_bg = ImGui::GetStyleColorVec4(
+            at_100 ? ImGuiCol_Button : ImGuiCol_ButtonActive);
+        btn_bg.w = at_100 ? 0.0f : 0.45f;
+        gui::StyleColorGuard zoom_btn(ImGuiCol_Button, btn_bg);
+        if (ImGui::Button(
+                absl::StrFormat("%s##PaneZoom", zoom_label).c_str())) {
+          editor_->ActivateSplitPane(pane);
+          editor_->SetSplitPaneZoomScale(pane, kOverworldDefaultZoom);
+        }
       }
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
-            "Left-click: snap zoom to 100%% (keeps view centered)\n"
-            "Right-click: choose zoom preset\n"
-            "Toolbar buttons and Cmd/Ctrl+wheel snap pixel-perfect stops");
+            at_100 ? "Pane zoom: 100%% (1:1 true map size).\n"
+                     "Right-click: choose zoom preset.\n"
+                     "Cmd/Ctrl+wheel or +/-: smooth zoom steps."
+                   : "Left-click or press 0 / Cmd+0: Reset to 100%% (1:1 true "
+                     "size).\n"
+                     "Right-click: choose zoom preset.\n"
+                     "Cmd/Ctrl+wheel or +/-: smooth zoom steps.");
       }
       if (ImGui::BeginPopupContextItem("##PaneZoomPresets")) {
+        if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_WEAK
+                            " Reset to 100% (1:1 true size)",
+                            "0", at_100)) {
+          editor_->ActivateSplitPane(pane);
+          editor_->SetSplitPaneZoomScale(pane, kOverworldDefaultZoom);
+        }
         ImGui::SeparatorText("Zoom Presets");
-        for (float stop : kOverworldZoomStops) {
-          const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
-          const std::string item_label =
-              stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
-                              : absl::StrFormat("%d%%", stop_pct);
-          const bool selected =
-              std::fabs(pane_canvas.global_scale() - stop) < 1e-3f;
-          if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
-            editor_->ActivateSplitPane(pane);
-            editor_->SetSplitPaneZoomScale(pane, stop);
+        {
+          gui::ScopedTabularFont tabular_font;
+          for (float stop : kOverworldZoomStops) {
+            const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+            const std::string item_label =
+                stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                                : absl::StrFormat("%d%%", stop_pct);
+            const bool selected = std::fabs(pane_scale - stop) < 1e-3f;
+            if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+              editor_->ActivateSplitPane(pane);
+              editor_->SetSplitPaneZoomScale(pane, stop);
+            }
           }
         }
         ImGui::Separator();

@@ -37,6 +37,7 @@ struct OverworldCommandSink {
   std::function<bool()> can_edit_items;
 
   // Global/Editor Commands
+  std::function<void()> on_reset_zoom_true_size;
   std::function<void()> on_undo;
   std::function<void()> on_redo;
 };

@@ -364,23 +364,27 @@ TEST_F(CanvasNavigationManagerTest, ProjectTerrainCenterAndFitUseEightRows) {
 TEST_F(CanvasNavigationManagerTest, ZoomInStepsThroughPixelPerfectStops) {
   canvas_.set_global_scale(1.0f);
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.25f);
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 3.0f);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.5f);
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.75f);
+  manager_.ZoomIn();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
 }
 
 TEST_F(CanvasNavigationManagerTest, ZoomOutStepsThroughPixelPerfectStops) {
-  // Start at 200% and step cleanly through 100%, 50%, 25%.
+  // Start at 200% and step smoothly down through 100% (1:1) to 25%.
   canvas_.set_global_scale(2.0f);
   manager_.Initialize(ctx_, callbacks_);
 
-  manager_.ZoomOut();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
-  manager_.ZoomOut();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.5f);
-  manager_.ZoomOut();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.25f);
-  // Stepping out from the lowest pixel-perfect stop holds at 25%.
+  const std::array<float, 10> expected = {1.75f, 1.5f,  1.25f, 1.0f,  0.85f,
+                                          0.75f, 0.67f, 0.5f,  0.33f, 0.25f};
+  for (float stop : expected) {
+    manager_.ZoomOut();
+    EXPECT_FLOAT_EQ(canvas_.global_scale(), stop);
+  }
+  // Stepping out from the lowest stop holds at 25%.
   manager_.ZoomOut();
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.25f);
 }
@@ -422,33 +426,35 @@ TEST_F(CanvasNavigationManagerTest, ZoomOutFromFractionalScaleSnapsDown) {
   manager_.Initialize(ctx_, callbacks_);
 
   manager_.ZoomOut();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.25f);
+  manager_.ZoomOut();
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
 }
 
 TEST_F(CanvasNavigationManagerTest, MultipleZoomInStepsAccumulate) {
-  canvas_.set_global_scale(0.25f);
+  canvas_.set_global_scale(kOverworldZoomStops.front());
   manager_.Initialize(ctx_, callbacks_);
 
-  manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 0.5f);
-  manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
-  manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
-  manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 3.0f);
-  manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 4.0f);
-  manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 5.0f);
+  bool hit_true_size = false;
+  for (size_t i = 1; i < kOverworldZoomStops.size(); ++i) {
+    manager_.ZoomIn();
+    EXPECT_FLOAT_EQ(canvas_.global_scale(), kOverworldZoomStops[i]);
+    if (std::fabs(canvas_.global_scale() - 1.0f) < 1e-6f) {
+      hit_true_size = true;
+    }
+  }
+  EXPECT_TRUE(hit_true_size);
 }
 
 TEST(NextOverworldZoomStopTest, CoversFullPixelPerfectLadder) {
-  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.25f, 1), 0.5f);
-  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.5f, 1), 1.0f);
-  EXPECT_FLOAT_EQ(NextOverworldZoomStop(1.0f, 1), 2.0f);
-  EXPECT_FLOAT_EQ(NextOverworldZoomStop(2.0f, 3), 5.0f);
-  EXPECT_FLOAT_EQ(NextOverworldZoomStop(5.0f, -6), 0.25f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.25f, 1), 0.33f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.85f, 1), 1.0f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(1.0f, 1), 1.25f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(1.25f, -1), 1.0f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(2.0f, 4), 5.0f);
+  EXPECT_FLOAT_EQ(NextOverworldZoomStop(
+                      5.0f, -static_cast<int>(kOverworldZoomStops.size() - 1)),
+                  0.25f);
   EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.15f, 1), 0.25f);
   EXPECT_FLOAT_EQ(NextOverworldZoomStop(0.15f, -1), 0.15f);
 }
@@ -715,7 +721,7 @@ TEST_F(CanvasNavigationManagerTest,
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
 
   const FrameView anchored = frame(0.4f, true, mouse);
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.25f);
   const ImVec2 anchor(mouse.x - before_step.inner_min.x,
                       mouse.y - before_step.inner_min.y);
   const ImVec2 expected_scroll = ScrollForZoomAtAnchor(
@@ -1050,6 +1056,9 @@ TEST(SnapOverworldZoomStopTest, SnapsNearStopsAndPreservesIntermediateScales) {
   EXPECT_FLOAT_EQ(SnapOverworldZoomStop(1.98f), 2.0f);
   EXPECT_FLOAT_EQ(SnapOverworldZoomStop(0.51f), 0.5f);
   EXPECT_FLOAT_EQ(SnapOverworldZoomStop(1.75f), 1.75f);
+  // Mid-gap scales outside snap tolerance are preserved without fighting stops.
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(1.37f), 1.37f);
+  EXPECT_FLOAT_EQ(SnapOverworldZoomStop(0.80f), 0.80f);
   EXPECT_FLOAT_EQ(SnapOverworldZoomStop(99.0f), kOverworldMaxZoom);
   EXPECT_FLOAT_EQ(SnapOverworldZoomStop(0.01f), kOverworldMinZoom);
 }
@@ -1144,10 +1153,103 @@ TEST_F(CanvasNavigationManagerTest,
   run_frame(1.0f, true, true, mouse);
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
 
-  // One full Ctrl+wheel notch zooms ONCE to the 2.0x stop (never double-zooms
-  // with Canvas::DrawBackground).
+  // One full Ctrl+wheel notch zooms ONCE to the next smooth stop (1.25x),
+  // never double-zooming with Canvas::DrawBackground.
   run_frame(1.0f, true, false, mouse);
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 2.0f);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.25f);
+
+  ImGui::DestroyContext(context);
+}
+
+TEST_F(CanvasNavigationManagerTest,
+       ResetZoomToTrueSizeSnapsFromUnifiedOverviewAndCentersActiveMap) {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900, 700);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  callbacks_.canvas_layout = []() {
+    return OverworldCanvasLayout(OverworldCanvasLayoutMode::kUnified);
+  };
+  callbacks_.displayed_map_count = []() {
+    return zelda3::kExpandedMapCount;
+  };
+  current_map_ = 0x12;  // Light World row 2, col 2 (center = 1280, 1280).
+  manager_.Initialize(ctx_, callbacks_);
+
+  auto run_frame = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(900, 700), ImGuiCond_Always);
+    ImGui::Begin("UnifiedResetHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    manager_.BeginCanvasViewport();
+    ImGui::BeginChild("UnifiedResetChild", ImVec2(640, 480),
+                      ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                          ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
+    manager_.EndCanvasViewport(true);
+    ImGui::Dummy(ImVec2(8224.0f * canvas_.global_scale(),
+                        8224.0f * canvas_.global_scale()));
+    const ImVec2 scroll = ImGui::GetCurrentWindow()->Scroll;
+    const ImVec2 inner_size = ImGui::GetCurrentWindow()->InnerRect.GetSize();
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+    return std::pair<ImVec2, ImVec2>{scroll, inner_size};
+  };
+
+  // Measure viewport at default 100% (1:1) with cursor inside the child so
+  // canvas_window_hovered_ is established for subsequent wheel zoom checks.
+  io.ConfigInputTrickleEventQueue = false;
+  io.AddMousePosEvent(200.0f, 200.0f);
+  run_frame();
+  run_frame();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+
+  // Explicit ZoomToFit shrinks Unified canvas below 0.25x.
+  manager_.ZoomToFit();
+  run_frame();
+  EXPECT_LT(canvas_.global_scale(), 0.25f);
+
+  // ResetZoomToTrueSize (and SetZoomScale(1.0f)) snaps cleanly back to exact
+  // 1.0f centered on active map $12 instead of jumping into empty bottom-right.
+  manager_.SetZoomScale(1.0f);
+  const auto [scroll, inner_size] = run_frame();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+  EXPECT_NEAR(scroll.x + inner_size.x * 0.5f, 1280.0f, 2.0f);
+  EXPECT_NEAR(scroll.y + inner_size.y * 0.5f, 1280.0f, 2.0f);
+
+  // Establish hover inside UnifiedResetChild before sending Super+wheel.
+  io.AddMousePosEvent(200.0f, 200.0f);
+  run_frame();
+
+  // Super+wheel (Cmd+wheel on macOS/WASM) also zooms smoothly without Ctrl.
+  io.AddMousePosEvent(200.0f, 200.0f);
+  io.AddKeyEvent(ImGuiMod_Super, true);
+  io.AddMouseWheelEvent(0.0f, 1.0f);
+  ImGui::NewFrame();
+  io.KeyCtrl = false;
+  io.KeySuper = true;
+  io.MousePos = ImVec2(200.0f, 200.0f);
+  ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(900, 700), ImGuiCond_Always);
+  ImGui::Begin("UnifiedResetHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+  manager_.BeginCanvasViewport();
+  ImGui::BeginChild("UnifiedResetChild", ImVec2(640, 480),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                        ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+                        ImGuiWindowFlags_NoScrollWithMouse);
+  manager_.EndCanvasViewport(true);
+  ImGui::Dummy(ImVec2(8224.0f * canvas_.global_scale(),
+                      8224.0f * canvas_.global_scale()));
+  ImGui::EndChild();
+  ImGui::End();
+  ImGui::Render();
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.25f);
 
   ImGui::DestroyContext(context);
 }

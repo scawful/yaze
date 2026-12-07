@@ -1250,8 +1250,13 @@ TEST_F(OverworldRecordEditLifecycleTest,
     }
   };
 
-  // Pump frames so viewport is measured and initial Unified overview fit runs.
+  // Entering Unified preserves exact 100% (1:1 true map size) and never
+  // auto-zooms out until the user explicitly invokes ZoomToFit().
   pump_canvas(3);
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+
+  editor_->ZoomToFit();
+  pump_canvas(2);
   const float scale_three_worlds = editor_->ow_map_canvas().global_scale();
   EXPECT_LT(scale_three_worlds, kOverworldMinZoom);
 

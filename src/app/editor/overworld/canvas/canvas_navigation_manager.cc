@@ -604,13 +604,15 @@ void CanvasNavigationManager::SetScaleAboutAnchor(float new_scale,
       LayoutFor(callbacks_)
           .MinZoom(viewport_size_, world, DisplayedMapCount(ctx_, callbacks_),
                    kOverworldMinZoom);
-  new_scale =
-      SnapOverworldZoomStop(new_scale, 0.03f, min_zoom, kOverworldMaxZoom);
+  new_scale = SnapOverworldZoomStop(new_scale, kOverworldZoomSnapTolerance,
+                                    min_zoom, kOverworldMaxZoom);
   if (new_scale == old_scale)
     return;
   const ImVec2 base = pending_scroll_.value_or(last_scroll_);
   ctx_.ow_map_canvas->set_global_scale(new_scale);
-  pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
+  if (old_scale > 0.0f) {
+    pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
+  }
 }
 
 void CanvasNavigationManager::ApplyZoomSteps(int steps, float /*factor*/,
@@ -690,8 +692,8 @@ void CanvasNavigationManager::BeginCanvasViewport() {
   }
 
   // ---- Wheel: pan in detents, Cmd/Ctrl+wheel zooms at the cursor -------------
-  const bool zoom_modifier =
-      io.KeyCtrl || (gui::IsMacPlatform() && io.KeySuper);
+  // Accept both Ctrl and Super (Cmd) so macOS browsers in WASM zoom reliably.
+  const bool zoom_modifier = io.KeyCtrl || io.KeySuper;
   ImVec2 wheel(io.MouseWheelH, io.MouseWheel);
   if (!gui::IsMacPlatform() && io.KeyShift && wheel.x == 0.0f) {
     wheel = ImVec2(wheel.y, 0.0f);  // Shift+wheel scrolls horizontally.
@@ -748,7 +750,7 @@ void CanvasNavigationManager::BeginCanvasViewport() {
   }
   if (!had_zoom_wheel) {
     zoom_idle_seconds_ += io.DeltaTime;
-    if (zoom_idle_seconds_ >= kOverworldWheelIdleResetSec) {
+    if (zoom_idle_seconds_ >= kOverworldWheelZoomIdleResetSec) {
       zoom_residual_ = 0.0f;
     }
   }
@@ -852,6 +854,10 @@ void CanvasNavigationManager::SetZoomScale(float new_scale) {
     return;
   }
   pending_zoom_to_fit_ = false;
+  if (std::fabs(new_scale - kOverworldDefaultZoom) <= 1e-4f) {
+    ResetZoomToTrueSize();
+    return;
+  }
   if (viewport_known_) {
     SetScaleAboutAnchor(
         new_scale, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
@@ -862,8 +868,36 @@ void CanvasNavigationManager::SetZoomScale(float new_scale) {
       LayoutFor(callbacks_)
           .MinZoom(viewport_size_, world, DisplayedMapCount(ctx_, callbacks_),
                    kOverworldMinZoom);
-  ctx_.ow_map_canvas->set_global_scale(
-      SnapOverworldZoomStop(new_scale, 0.03f, min_zoom, kOverworldMaxZoom));
+  ctx_.ow_map_canvas->set_global_scale(SnapOverworldZoomStop(
+      new_scale, kOverworldZoomSnapTolerance, min_zoom, kOverworldMaxZoom));
+}
+
+void CanvasNavigationManager::ResetZoomToTrueSize() {
+  if (!ctx_.ow_map_canvas) {
+    return;
+  }
+  pending_zoom_to_fit_ = false;
+  pending_center_world_tile_.reset();
+  pending_scroll_world_.reset();
+  if (!viewport_known_) {
+    ctx_.ow_map_canvas->set_global_scale(kOverworldDefaultZoom);
+    return;
+  }
+  const float old_scale = ctx_.ow_map_canvas->global_scale();
+  const ImVec2 canvas_size = LayoutFor(callbacks_).CanvasSize();
+  const ImVec2 old_content(canvas_size.x * old_scale,
+                           canvas_size.y * old_scale);
+  const bool zoomed_out_overview = old_scale < kOverworldDefaultZoom &&
+                                   (old_content.x <= viewport_size_.x + 1.0f ||
+                                    old_content.y <= viewport_size_.y + 1.0f);
+  if (zoomed_out_overview && ctx_.current_map && *ctx_.current_map >= 0 &&
+      *ctx_.current_map < DisplayedMapCount(ctx_, callbacks_)) {
+    ctx_.ow_map_canvas->set_global_scale(kOverworldDefaultZoom);
+    CenterOnMap(*ctx_.current_map);
+    return;
+  }
+  SetScaleAboutAnchor(kOverworldDefaultZoom,
+                      ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
 }
 
 void CanvasNavigationManager::ResetOverworldView() {
@@ -872,7 +906,7 @@ void CanvasNavigationManager::ResetOverworldView() {
   pending_scroll_world_.reset();
   pending_zoom_to_fit_ = false;
   if (ctx_.ow_map_canvas) {
-    ctx_.ow_map_canvas->set_global_scale(1.0f);
+    ctx_.ow_map_canvas->set_global_scale(kOverworldDefaultZoom);
   }
   pending_scroll_ = ImVec2(0.0f, 0.0f);
 }
