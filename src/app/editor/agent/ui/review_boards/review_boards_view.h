@@ -214,6 +214,7 @@ class ReviewBoardsView : public WindowContent {
   void ReleaseShowcaseTextures();
   void ReleaseShowcaseCardTextures(const std::string& card_id);
   void DismissShowcaseCard(const std::string& card_id);
+  static void DrawTrustCueRow(const TrustCalibrationCue& cue);
   void RequestDismissShowcaseCard(const std::string& card_id,
                                   const std::string& title);
   void CancelPendingShowcaseDismiss();

@@ -570,9 +570,10 @@ void CheckGeometryAndAsmSync(const DoorFramesDocumentData& doc,
       const auto it = asm_data->stamps.find(name);
       if (it == asm_data->stamps.end()) {
         // Some special non-lookup stamps may still exist or be omitted; check if in native_patterns.
-        const bool in_native =
-            std::any_of(doc.native_patterns.begin(), doc.native_patterns.end(),
-                        [&](const auto& kv) { return kv.second == name; });
+        const std::string& stamp_name = name;
+        const bool in_native = std::any_of(
+            doc.native_patterns.begin(), doc.native_patterns.end(),
+            [&stamp_name](const auto& kv) { return kv.second == stamp_name; });
         if (in_native) {
           RecordFinding(
               report, DoorStampAuditSeverity::kError, "asm_sync", name,
