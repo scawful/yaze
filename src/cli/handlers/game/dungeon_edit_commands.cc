@@ -277,13 +277,24 @@ absl::Status ValidateObjectSaveManifestConflicts(
   // Match DungeonEditorV2's conservative object-save prediction: validate the
   // selected in-place stream, the door pointer, every possible COW allocation,
   // and the selected object-pointer slot before exercising either save path.
-  uint32_t object_pointer_table_snes = 0;
-  ASSIGN_OR_RETURN(object_pointer_table_snes,
-                   source_rom.ReadLong(zelda3::kRoomObjectPointer));
-  const uint32_t object_pointer_table_pc = SnesToPc(object_pointer_table_snes);
-  const uint64_t current_pointer_slot =
-      static_cast<uint64_t>(object_pointer_table_pc) +
-      static_cast<uint64_t>(room_id) * 3u;
+  const auto room_layout =
+      zelda3::ResolveDungeonRoomLayout(source_rom.vector());
+  const bool is_v2_split =
+      room_layout.ok() && room_layout->uses_v2_tables(room_id);
+
+  uint64_t current_pointer_slot = 0;
+  if (is_v2_split) {
+    current_pointer_slot =
+        *zelda3::ResolveV2RoomObjectSlotPc(*room_layout, room_id);
+  } else {
+    uint32_t object_pointer_table_snes = 0;
+    ASSIGN_OR_RETURN(object_pointer_table_snes,
+                     source_rom.ReadLong(zelda3::kRoomObjectPointer));
+    const uint32_t object_pointer_table_pc =
+        SnesToPc(object_pointer_table_snes);
+    current_pointer_slot = static_cast<uint64_t>(object_pointer_table_pc) +
+                           static_cast<uint64_t>(room_id) * 3u;
+  }
   if (current_pointer_slot + 3u > source_rom.size()) {
     return absl::OutOfRangeError(
         "Selected object pointer slot is outside the ROM");
@@ -292,18 +303,25 @@ absl::Status ValidateObjectSaveManifestConflicts(
   uint32_t current_stream_snes = 0;
   ASSIGN_OR_RETURN(current_stream_snes,
                    source_rom.ReadLong(static_cast<int>(current_pointer_slot)));
-  const uint32_t current_stream_pc = SnesToPc(current_stream_snes);
-  const uint64_t current_stream_end = static_cast<uint64_t>(current_stream_pc) +
-                                      pending_room.EncodeObjects().size() + 2u;
-  if (current_stream_end > std::numeric_limits<uint32_t>::max()) {
-    return absl::OutOfRangeError("Selected object write range overflows");
+  const bool unstaged_v2_room =
+      is_v2_split && (current_stream_snes & 0xFFFFFFu) == 0u;
+  if (!unstaged_v2_room) {
+    const uint32_t current_stream_pc = SnesToPc(current_stream_snes);
+    const uint64_t current_stream_end =
+        static_cast<uint64_t>(current_stream_pc) +
+        pending_room.EncodeObjects().size() + 2u;
+    if (current_stream_end > std::numeric_limits<uint32_t>::max()) {
+      return absl::OutOfRangeError("Selected object write range overflows");
+    }
+    ranges.emplace_back(current_stream_pc,
+                        static_cast<uint32_t>(current_stream_end));
   }
-  ranges.emplace_back(current_stream_pc,
-                      static_cast<uint32_t>(current_stream_end));
 
   const uint64_t door_pointer_slot =
-      static_cast<uint64_t>(zelda3::kDoorPointers) +
-      static_cast<uint64_t>(room_id) * 3u;
+      is_v2_split ? static_cast<uint64_t>(
+                        *zelda3::ResolveV2RoomDoorSlotPc(*room_layout, room_id))
+                  : static_cast<uint64_t>(zelda3::kDoorPointers) +
+                        static_cast<uint64_t>(room_id) * 3u;
   if (door_pointer_slot + 3u > std::numeric_limits<uint32_t>::max()) {
     return absl::OutOfRangeError("Selected door pointer range overflows");
   }
@@ -318,8 +336,10 @@ absl::Status ValidateObjectSaveManifestConflicts(
                                      ? 3u
                                      : 2u;
   const uint64_t cow_pointer_slot =
-      static_cast<uint64_t>(context.allocator_layout.pointer_table_pc) +
-      static_cast<uint64_t>(room_id) * pointer_width;
+      is_v2_split
+          ? current_pointer_slot
+          : static_cast<uint64_t>(context.allocator_layout.pointer_table_pc) +
+                static_cast<uint64_t>(room_id) * pointer_width;
   if (cow_pointer_slot + pointer_width > std::numeric_limits<uint32_t>::max()) {
     return absl::OutOfRangeError("Selected COW pointer range overflows");
   }
@@ -604,28 +624,9 @@ absl::Status CommitNativeDungeonCandidate(
     formatter.AddField("preflight_error", std::string(status.message()));
     return status;
   };
-  if (manifest != nullptr) {
-    const auto room_layout = zelda3::ResolveDungeonRoomLayout(baseline);
-    std::vector<std::pair<uint32_t, uint32_t>> manifest_ranges;
-    manifest_ranges.reserve(ranges.size());
-    for (const auto& [begin, end] : ranges) {
-      const bool in_v2_obj_ptrs =
-          room_layout.ok() && room_layout->has_v2_tables() &&
-          begin >= room_layout->v2_object_pointer_pc &&
-          end <= room_layout->v2_object_pointer_pc + 48u;
-      const bool in_v2_door_ptrs = room_layout.ok() &&
-                                   room_layout->has_v2_tables() &&
-                                   begin >= room_layout->v2_door_pointer_pc &&
-                                   end <= room_layout->v2_door_pointer_pc + 48u;
-      if (!in_v2_obj_ptrs && !in_v2_door_ptrs) {
-        manifest_ranges.emplace_back(begin, end);
-      }
-    }
-    if (!manifest->AnalyzePcWriteRanges(manifest_ranges).empty()) {
-      return fail(
-          absl::PermissionDeniedError("Write conflict with Hack Manifest"));
-    }
-  }
+  if (manifest != nullptr && !manifest->AnalyzePcWriteRanges(ranges).empty())
+    return fail(
+        absl::PermissionDeniedError("Write conflict with Hack Manifest"));
   const auto owned = rom::NativeOverworldOwnedRanges(
       rom->InspectLyraLayout(), baseline.data(), baseline.size());
   if (!owned.ok())

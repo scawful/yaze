@@ -926,21 +926,14 @@ absl::StatusOr<uint32_t> FindWritableCopyOnWritePointerSlotPc(
   if (inventory.layout.kind == DungeonStreamKind::kObject &&
       inventory.layout.pointer_encoding == DungeonPointerEncoding::kLong24 &&
       inventory.room_layout.has_value() &&
+      inventory.room_layout->has_v2_tables() &&
+      room_id >= static_cast<uint32_t>(kOosrV2RoomBase) &&
       room_id < static_cast<uint32_t>(inventory.room_layout->room_count)) {
-    if (room_id >= static_cast<uint32_t>(kOosrV2RoomBase)) {
-      const auto slot =
-          ResolveV2RoomObjectSlotPc(*inventory.room_layout, room_id);
-      if (slot.has_value() && static_cast<uint64_t>(*slot) + pointer_width <=
-                                  inventory.source_size) {
-        return *slot;
-      }
-    } else {
-      const uint32_t slot =
-          inventory.layout.pointer_table_pc + room_id * pointer_width;
-      if (static_cast<uint64_t>(slot) + pointer_width <=
-          inventory.source_size) {
-        return slot;
-      }
+    const auto slot =
+        ResolveV2RoomObjectSlotPc(*inventory.room_layout, room_id);
+    if (slot.has_value() &&
+        static_cast<uint64_t>(*slot) + pointer_width <= inventory.source_size) {
+      return *slot;
     }
   }
   if (inventory.layout.kind == DungeonStreamKind::kSprite &&
@@ -1639,6 +1632,26 @@ absl::StatusOr<DungeonStreamInventory> InventoryDungeonStreams(
       record.pointer_slot_pc =
           table.pointer_table_pc +
           table_index * PointerWidth(table.pointer_encoding);
+      if (table.pointer_encoding == DungeonPointerEncoding::kLong24 &&
+          record.pointer_slot_pc + 2 < rom.size()) {
+        record.high_bank_mirror =
+            (bytes[record.pointer_slot_pc + 2] & 0x80) != 0;
+      }
+      if (inventory.layout.kind == DungeonStreamKind::kObject) {
+        std::optional<uint32_t> door_slot_pc;
+        if (rooms.ok() && rooms->uses_v2_tables(static_cast<int>(room_id))) {
+          door_slot_pc =
+              ResolveV2RoomDoorSlotPc(*rooms, static_cast<int>(room_id));
+        } else {
+          door_slot_pc = kDoorPointers + room_id * 3u;
+        }
+        if (door_slot_pc.has_value() && *door_slot_pc + 2 < rom.size()) {
+          ASSIGN_OR_RETURN(record.door_pointer_snes,
+                           ReadLongAt(rom, *door_slot_pc));
+          record.door_high_bank_mirror =
+              (record.door_pointer_snes & 0x800000) != 0;
+        }
+      }
       auto pointer = DecodePointer(rom, table, table_index);
       if (!pointer.ok()) {
         continue;

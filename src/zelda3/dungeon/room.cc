@@ -748,9 +748,11 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
     }
   } else if (expected_kind == DungeonStreamKind::kObject &&
              inventory.room_layout.has_value() &&
+             inventory.room_layout->has_v2_tables() &&
+             room_id >= kOosrV2RoomBase &&
              room_id < inventory.room_layout->room_count) {
-    // OOSR v1/v2 object rooms past pointer_count always relocate via COW so
-    // packed streams and null-pointer v2 rooms are handled safely.
+    // OOSR v2 split-table object rooms ($0140..$014F) always relocate via COW
+    // so packed streams and null-pointer v2 rooms are handled safely.
     return true;
   }
   if (record == nullptr) {

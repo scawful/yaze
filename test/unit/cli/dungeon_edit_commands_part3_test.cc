@@ -1512,5 +1512,212 @@ TEST(DungeonEditCommandsTest,
   EXPECT_EQ(vanilla_result.at("items")[0].at("item_snes"), "0x018002");
 }
 
+namespace {
+
+void InitializeOosrV2ObjectDoorRom(Rom* rom) {
+  InitializeTightObjectRom(rom);
+  // Populate rooms 0x128..0x13F in the primary 320-room table.
+  for (int room_id = zelda3::kNumberOfRooms;
+       room_id < zelda3::kMaxOosrV1DungeonRooms; ++room_id) {
+    SetRoomObjectPointer(rom, room_id, kObjectDataPc + 10);
+  }
+  for (int room_id = 0; room_id < zelda3::kMaxOosrV1DungeonRooms; ++room_id) {
+    const int base = room_id == 0 ? kObjectDataPc : kObjectDataPc + 10;
+    WriteLong(rom, zelda3::kDoorPointers + room_id * 3, PcToSnes(base + 8));
+  }
+
+  // Write a valid OOSR v2 descriptor (336 rooms) with unstaged v2 slots
+  // (0x000000 in $22:FE20 object pointers and $22:FE50 door pointers).
+  auto* bytes = rom->mutable_data();
+  const uint32_t d = zelda3::kExpandedRoomMetadataPc;
+  std::fill(bytes + d, bytes + d + zelda3::kExpandedRoomMetadataSize, 0);
+  std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+            zelda3::kExpandedRoomMetadataMagic.end(), bytes + d);
+  bytes[d + 4] = 0x02;
+  bytes[d + 6] = zelda3::kMaxOosrV2DungeonRooms & 0xFF;
+  bytes[d + 7] = zelda3::kMaxOosrV2DungeonRooms >> 8;
+  WriteLong(rom, d + 0x08, zelda3::kOosrV1SpritePointersSnes);
+  WriteLong(rom, d + 0x0C, zelda3::kOosrV1MessageIdsSnes);
+  bytes[d + 0x10] = 0xFF;
+  bytes[d + 0x11] = 0x00;
+  bytes[d + 0x12] = zelda3::kOosrV2RoomBase & 0xFF;
+  bytes[d + 0x13] = zelda3::kOosrV2RoomBase >> 8;
+  WriteLong(rom, d + 0x14, zelda3::kOosrV2HeaderPointersSnes);
+  WriteLong(rom, d + 0x18, zelda3::kOosrV2SpritePointersSnes);
+  WriteLong(rom, d + 0x1C, zelda3::kOosrV2MessageIdsSnes);
+
+  // Stage a valid v2 header pointer for room 0x0147 in bank $22.
+  const uint32_t v2_hdr_slot =
+      SnesToPc(zelda3::kOosrV2HeaderPointersSnes) + (0x147 - 0x140) * 2u;
+  constexpr uint32_t kV2RoomHeaderPc = 0x117C00;
+  const uint16_t header_word = PcToSnes(kV2RoomHeaderPc) & 0xFFFFu;
+  bytes[v2_hdr_slot] = header_word & 0xFFu;
+  bytes[v2_hdr_slot + 1] = (header_word >> 8) & 0xFFu;
+
+  // Give every fixed layout an empty body ($FF $FF) so CheckDoorLayout sees
+  // valid empty structure on the synthetic ROM.
+  for (const int layout_snes : zelda3::kRoomLayoutPointers) {
+    const uint32_t layout_pc = SnesToPc(layout_snes);
+    bytes[layout_pc] = 0xFF;
+    bytes[layout_pc + 1] = 0xFF;
+  }
+  rom->set_dirty(false);
+}
+
+}  // namespace
+
+TEST(DungeonEditCommandsTest,
+     OosrV2ObjectBootstrapHouseExitStackingAndDoorRemoval) {
+  Rom rom;
+  InitializeOosrV2ObjectDoorRom(&rom);
+  ASSERT_EQ(zelda3::ResolveRoomCount(rom.vector()),
+            zelda3::kMaxOosrV2DungeonRooms);
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                     ".manifest.json");
+  WriteRomFile(rom, cleanup.rom_path);
+  WriteObjectCowManifest(manifest_cleanup.file_path, false, -1,
+                         zelda3::kMaxOosrV1DungeonRooms);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const std::string manifest_arg =
+      absl::StrFormat("--manifest=%s", manifest_cleanup.file_path.string());
+  const uint32_t v2_obj_slot =
+      SnesToPc(zelda3::kOosrV2ObjectPointersSnes) + (0x147 - 0x140) * 3u;
+  const uint32_t v2_door_slot =
+      SnesToPc(zelda3::kOosrV2DoorPointersSnes) + (0x147 - 0x140) * 3u;
+
+  // 1. Bootstrap an unstaged OOSR v2 room (0x0147) via dungeon-place-object.
+  {
+    handlers::DungeonPlaceObjectCommandHandler handler;
+    std::string output;
+    const absl::Status status =
+        handler.Run({"--room=0x0147", "--id=0x0031", "--x=2", "--y=4",
+                     "--size=2", manifest_arg, "--write", "--format=json"},
+                    &rom, &output);
+    ASSERT_TRUE(status.ok()) << status << "\n" << output;
+    EXPECT_THAT(output, HasSubstr("\"write_status\": \"success\""));
+
+    const uint32_t obj_snes = *rom.ReadLong(v2_obj_slot);
+    const uint32_t door_snes = *rom.ReadLong(v2_door_slot);
+    EXPECT_NE(obj_snes, 0u);
+    EXPECT_NE(door_snes, 0u);
+    EXPECT_NE(obj_snes & 0x800000u, 0u);
+    EXPECT_NE(door_snes & 0x800000u, 0u);
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0x0147);
+    ASSERT_EQ(room.GetTileObjects().size(), 1u);
+    EXPECT_EQ(room.GetTileObjects()[0].id_, 0x0031);
+  }
+
+  // 2. Stack house exit door pair (0x00 + 0x12) on South pos=1, and reject an
+  //    invalid duplicate/third door type on the same slot.
+  {
+    handlers::DungeonPlaceDoorCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(
+        handler
+            .Run({"--room=0x0147", "--dir=south", "--pos=1", "--type=0x00",
+                  manifest_arg, "--write", "--format=json"},
+                 &rom, &output)
+            .ok())
+        << output;
+
+    output.clear();
+    ASSERT_TRUE(
+        handler
+            .Run({"--room=0x0147", "--dir=south", "--pos=1", "--type=0x12",
+                  manifest_arg, "--write", "--format=json"},
+                 &rom, &output)
+            .ok())
+        << output;
+
+    // Duplicate 0x00 or conflicting 0x18 on the stacked slot must fail closed.
+    for (const char* bad_type : {"--type=0x00", "--type=0x12", "--type=0x18"}) {
+      output.clear();
+      const absl::Status dup_status =
+          handler.Run({"--room=0x0147", "--dir=south", "--pos=1", bad_type,
+                       manifest_arg, "--format=json"},
+                      &rom, &output);
+      EXPECT_TRUE(absl::IsFailedPrecondition(dup_status))
+          << bad_type << ": " << dup_status;
+      EXPECT_THAT(std::string(dup_status.message()),
+                  HasSubstr("Door slot already used"));
+    }
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0x0147);
+    ASSERT_EQ(room.GetDoors().size(), 2u);
+    EXPECT_EQ(static_cast<uint8_t>(room.GetDoors()[0].type), 0x00);
+    EXPECT_EQ(static_cast<uint8_t>(room.GetDoors()[1].type), 0x12);
+  }
+
+  // 3. Remove the stacked 0x12 door via OOSR v2 split-table door removal and
+  //    verify 0x00 survives cleanly on cold reopen.
+  {
+    const auto [tx, ty] =
+        zelda3::LoadRoomFromRom(&rom, 0x0147).GetDoors()[1].GetTileCoords();
+    handlers::DungeonRemoveDoorCommandHandler handler;
+    std::string output;
+    const absl::Status status =
+        handler.Run({"--room=0x0147", absl::StrFormat("--x=%d", tx),
+                     absl::StrFormat("--y=%d", ty), "--expect-type=0x12",
+                     manifest_arg, "--write", "--format=json"},
+                    &rom, &output);
+    ASSERT_TRUE(status.ok()) << status << "\n" << output;
+    EXPECT_THAT(output, HasSubstr("\"doors_before\": 2"));
+    EXPECT_THAT(output, HasSubstr("\"doors_after\": 1"));
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    const zelda3::Room room = zelda3::LoadRoomFromRom(&reopened, 0x0147);
+    ASSERT_EQ(room.GetDoors().size(), 1u);
+    EXPECT_EQ(static_cast<uint8_t>(room.GetDoors()[0].type), 0x00);
+  }
+}
+
+TEST(DungeonEditCommandsTest,
+     OosrV2ProtectedPointerSlotsEnforceManifestBlocking) {
+  Rom rom;
+  InitializeOosrV2ObjectDoorRom(&rom);
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  ScopedFileCleanup manifest_cleanup(cleanup.rom_path.string() +
+                                     ".manifest.json");
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const uint32_t v2_obj_slot =
+      SnesToPc(zelda3::kOosrV2ObjectPointersSnes) + (0x147 - 0x140) * 3u;
+  const uint32_t v2_door_slot =
+      SnesToPc(zelda3::kOosrV2DoorPointersSnes) + (0x147 - 0x140) * 3u;
+
+  for (const uint32_t protected_slot : {v2_obj_slot, v2_door_slot}) {
+    SCOPED_TRACE(absl::StrFormat("protected_pc=0x%06X", protected_slot));
+    WriteObjectCowManifest(manifest_cleanup.file_path, false,
+                           static_cast<int>(protected_slot),
+                           zelda3::kMaxOosrV1DungeonRooms);
+    const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+    handlers::DungeonPlaceObjectCommandHandler handler;
+    std::string output;
+    const absl::Status status = handler.Run(
+        {"--room=0x0147", "--id=0x0031", "--x=2", "--y=4", "--size=2",
+         absl::StrFormat("--manifest=%s", manifest_cleanup.file_path.string()),
+         "--write", "--format=json"},
+        &rom, &output);
+    EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+    EXPECT_THAT(std::string(status.message()),
+                HasSubstr("Write conflict with Hack Manifest"));
+    EXPECT_EQ(rom.vector(), baseline.bytes);
+    EXPECT_EQ(ReadFile(cleanup.rom_path), baseline.disk_bytes);
+    EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli

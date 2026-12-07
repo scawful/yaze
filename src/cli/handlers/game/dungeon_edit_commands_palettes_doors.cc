@@ -409,8 +409,8 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
     Rom* rom, int room_id, int x, int y,
     const StreamSaveManifestContext& manifest_context,
     std::optional<int> stacked_door_type = std::nullopt) {
-  // The runtime object and door pointer tables are contiguous through 0x13F.
-  // OOSR v2 rooms 0x140..0x14F use split tables this path does not edit.
+  // Rooms 0x000..0x13F use the contiguous object and door pointer tables;
+  // OOSR v2 rooms 0x140..0x14F resolve through the split v2 tables.
   const int room_count = zelda3::ResolveContiguousRoomCount(rom->vector());
   const auto room_layout = zelda3::ResolveDungeonRoomLayout(rom->vector());
   const bool is_v2_split =
@@ -529,12 +529,22 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
           stream.logical_end_pc));
     }
   }
-  for (int other_room_id = 0; other_room_id < room_count; ++other_room_id) {
+  const int total_room_count =
+      room_layout.ok() ? room_layout->room_count : room_count;
+  for (int other_room_id = 0; other_room_id < total_room_count;
+       ++other_room_id) {
     if (other_room_id == room_id) {
       continue;
     }
+    const bool other_is_v2 =
+        room_layout.ok() && room_layout->uses_v2_tables(other_room_id);
     const uint32_t other_door_pointer_slot =
-        zelda3::kDoorPointers + static_cast<uint32_t>(other_room_id) * 3u;
+        other_is_v2
+            ? *zelda3::ResolveV2RoomDoorSlotPc(*room_layout, other_room_id)
+            : zelda3::kDoorPointers + static_cast<uint32_t>(other_room_id) * 3u;
+    if (static_cast<uint64_t>(other_door_pointer_slot) + 3u > rom->size()) {
+      continue;
+    }
     uint32_t other_door_pointer_snes = 0;
     ASSIGN_OR_RETURN(other_door_pointer_snes,
                      rom->ReadLong(static_cast<int>(other_door_pointer_slot)));

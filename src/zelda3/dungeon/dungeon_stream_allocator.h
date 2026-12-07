@@ -120,13 +120,13 @@ struct DungeonStreamInventory {
   std::vector<DungeonStreamRecord> streams;
   // Object and sprite layouts: live streams the runtime loads but the
   // declared table does not cover. A legacy 296-room object table on an OOSR
-  // ROM leaves rooms 0x128..0x13F of the same runtime table unlisted, OOSR v1
-  // sprite rooms 0x128..0x13F use the $09:EABC split table, and OOSR v2 rooms
-  // 0x140..0x14F use split tables. Object reserved rooms are never written;
-  // OOSR split-table sprite rooms (0x128..0x14F) may be rewritten via
-  // copy-on-write through their recorded bank-$09 split pointer slot. All
-  // reserved bytes (and the split pointer tables) stay occupied, and they join
-  // `aliases`/`overlaps` by room ID.
+  // ROM leaves rooms 0x128..0x13F of the same runtime table unlisted (and
+  // read-only), OOSR v2 rooms 0x140..0x14F use split object/door/sprite tables,
+  // and OOSR v1 sprite rooms 0x128..0x13F use the $09:EABC split table.
+  // OOSR v2 split-table object rooms (0x140..0x14F) and OOSR v1/v2 split-table
+  // sprite rooms (0x128..0x14F) may be rewritten via copy-on-write through
+  // their split pointer slots. All reserved bytes (and the split pointer
+  // tables) stay occupied, and they join `aliases`/`overlaps` by room ID.
   std::vector<DungeonStreamRecord> reserved_streams;
   std::vector<DungeonStreamAliasGroup> aliases;
   std::vector<DungeonStreamOverlap> overlaps;

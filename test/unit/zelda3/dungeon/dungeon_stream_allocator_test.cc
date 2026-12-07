@@ -1065,6 +1065,153 @@ TEST_F(DungeonStreamAllocatorTest,
   EXPECT_EQ(read_142->pointer_slot_pc, v2_split_pc + (0x142 - 0x140) * 2);
 }
 
+TEST_F(DungeonStreamAllocatorTest,
+       OosrV2SplitTableObjectCowAndUnstagedBootstrapPreservesMirrorsAndTables) {
+  // OOSR v2 header/object/door split tables live in bank $22 (PC 0x117E00+),
+  // so reload the fixture as a 2 MiB ROM before writing the OOSR v2 descriptor.
+  rom_ = std::make_unique<Rom>();
+  ASSERT_TRUE(rom_->LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  const uint32_t d = kExpandedRoomMetadataPc;
+  WriteBytes(d, {'O', 'O', 'S', 'R', 0x02, 0x00, kMaxOosrV2DungeonRooms & 0xFF,
+                 kMaxOosrV2DungeonRooms >> 8});
+  WriteLong(d + 0x08, kOosrV1SpritePointersSnes);
+  WriteLong(d + 0x0C, kOosrV1MessageIdsSnes);
+  WriteWord(d + 0x10, 0x00FF);
+  WriteWord(d + 0x12, kOosrV2RoomBase);
+  WriteLong(d + 0x14, kOosrV2HeaderPointersSnes);
+  WriteLong(d + 0x18, kOosrV2SpritePointersSnes);
+  WriteLong(d + 0x1C, kOosrV2MessageIdsSnes);
+
+  const uint32_t v2_obj_pc = SnesToPc(kOosrV2ObjectPointersSnes);
+  const uint32_t v2_door_pc = SnesToPc(kOosrV2DoorPointersSnes);
+  auto layout =
+      ObjectLayout(kMaxOosrV1DungeonRooms, {kObjectData, kObjectData + 0x200});
+  layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x180}};
+
+  const std::vector<uint8_t> empty_stream = {0x00, 0x00, 0xFF, 0xFF, 0xFF,
+                                             0xFF, 0xF0, 0xFF, 0xFF, 0xFF};
+  WriteBytes(kObjectData, empty_stream);
+  for (uint32_t room = 0; room < kMaxOosrV1DungeonRooms; ++room) {
+    SetPointer(layout, room, kObjectData);
+    WriteLong(kDoorPointers + room * 3u, PcToSnes(kObjectData + 8));
+  }
+
+  // Room 0x0147 stays unstaged (null 0x000000 object and door pointers).
+  // Room 0x0148 is staged with FastROM $80 mirror bits inside allocation space.
+  // Room 0x0149 is staged without FastROM $80 mirror bits.
+  const uint32_t staged_148_pc = kObjectData + 0x110;
+  const uint32_t staged_149_pc = kObjectData + 0x040;
+  WriteBytes(staged_148_pc, empty_stream);
+  WriteBytes(staged_149_pc, empty_stream);
+  WriteLong(v2_obj_pc + (0x148 - kOosrV2RoomBase) * 3u,
+            0x800000u | PcToSnes(staged_148_pc));
+  WriteLong(v2_door_pc + (0x148 - kOosrV2RoomBase) * 3u,
+            0x800000u | PcToSnes(staged_148_pc + 8));
+  WriteLong(v2_obj_pc + (0x149 - kOosrV2RoomBase) * 3u,
+            PcToSnes(staged_149_pc));
+  WriteLong(v2_door_pc + (0x149 - kOosrV2RoomBase) * 3u,
+            PcToSnes(staged_149_pc + 8));
+
+  const auto inventory = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  ASSERT_TRUE(inventory->ok());
+  ASSERT_EQ(inventory->reserved_streams.size(), 2u);
+  EXPECT_EQ(inventory->reserved_streams[0].room_id, 0x148u);
+  EXPECT_TRUE(inventory->reserved_streams[0].high_bank_mirror);
+  EXPECT_TRUE(inventory->reserved_streams[0].door_high_bank_mirror);
+  EXPECT_EQ(inventory->reserved_streams[1].room_id, 0x149u);
+  EXPECT_FALSE(inventory->reserved_streams[1].high_bank_mirror);
+  EXPECT_FALSE(inventory->reserved_streams[1].door_high_bank_mirror);
+  EXPECT_EQ(inventory->allocatable_free_intervals,
+            (std::vector<DungeonStreamPcRange>{
+                {kObjectData + 0x100, staged_148_pc},
+                {staged_148_pc + 10, kObjectData + 0x180}}));
+
+  // Out-of-range OOSR room ID must still be rejected.
+  const std::vector<uint8_t> with_door_a = {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                            0xF0, 0xFF, 0x11, 0x00, 0xFF, 0xFF};
+  const std::vector<uint8_t> with_door_b = {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                            0xF0, 0xFF, 0x11, 0x12, 0xFF, 0xFF};
+  const std::vector<uint8_t> with_door_c = {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                            0xF0, 0xFF, 0x20, 0x18, 0xFF, 0xFF};
+  EXPECT_EQ(PlanDungeonStreamWrites(*inventory, {{0x150, with_door_a}})
+                .status()
+                .code(),
+            absl::StatusCode::kOutOfRange);
+
+  // Plan COW writes for unstaged 0x0147 plus staged 0x0148 ($80) and 0x0149.
+  auto plan = PlanDungeonStreamWrites(
+      *inventory,
+      {{0x0147, with_door_a}, {0x0148, with_door_b}, {0x0149, with_door_c}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_EQ(plan->payload_writes.size(), 3u);
+  ASSERT_EQ(plan->pointer_writes.size(), 3u);
+  ASSERT_EQ(plan->auxiliary_pointer_writes.size(), 3u);
+  EXPECT_EQ(plan->payload_writes[0].address, kObjectData + 0x100);
+  EXPECT_EQ(plan->payload_writes[1].address, staged_148_pc + 10);
+  EXPECT_EQ(plan->payload_writes[2].address, staged_148_pc + 22);
+  EXPECT_EQ(plan->pointer_writes[0].address,
+            v2_obj_pc + (0x147 - kOosrV2RoomBase) * 3u);
+  EXPECT_EQ(plan->auxiliary_pointer_writes[0].address,
+            v2_door_pc + (0x147 - kOosrV2RoomBase) * 3u);
+
+  // Tampering with a v2 pointer slot must fail Apply cleanly.
+  DungeonStreamWritePlan tampered = *plan;
+  tampered.pointer_writes[0].address = v2_obj_pc;
+  EXPECT_FALSE(ApplyDungeonStreamWritePlan(rom_.get(), tampered).ok());
+
+  const std::vector<uint8_t> primary_table_before(
+      rom_->data() + kObjectTable,
+      rom_->data() + kObjectTable + kMaxOosrV1DungeonRooms * 3u);
+  ASSERT_TRUE(ApplyDungeonStreamWritePlan(rom_.get(), *plan).ok());
+
+  // Primary 320-room table and untouched sibling v2 slots stay unchanged.
+  EXPECT_TRUE(std::equal(primary_table_before.begin(),
+                         primary_table_before.end(),
+                         rom_->data() + kObjectTable));
+  EXPECT_EQ(*rom_->ReadLong(v2_obj_pc + (0x146 - kOosrV2RoomBase) * 3u), 0u);
+  EXPECT_EQ(*rom_->ReadLong(v2_door_pc + (0x146 - kOosrV2RoomBase) * 3u), 0u);
+
+  // Unstaged 0x0147 gets FastROM $80 mirror bits; staged 0x0148 preserves $80;
+  // staged 0x0149 preserves low-bank without $80.
+  const uint32_t obj_147 =
+      *rom_->ReadLong(v2_obj_pc + (0x147 - kOosrV2RoomBase) * 3u);
+  const uint32_t door_147 =
+      *rom_->ReadLong(v2_door_pc + (0x147 - kOosrV2RoomBase) * 3u);
+  EXPECT_NE(obj_147 & 0x800000u, 0u);
+  EXPECT_NE(door_147 & 0x800000u, 0u);
+  EXPECT_EQ(SnesToPc(door_147 & 0x7FFFFFu),
+            plan->payload_writes[0].address + 8);
+
+  const uint32_t obj_148 =
+      *rom_->ReadLong(v2_obj_pc + (0x148 - kOosrV2RoomBase) * 3u);
+  const uint32_t door_148 =
+      *rom_->ReadLong(v2_door_pc + (0x148 - kOosrV2RoomBase) * 3u);
+  EXPECT_NE(obj_148 & 0x800000u, 0u);
+  EXPECT_NE(door_148 & 0x800000u, 0u);
+  EXPECT_EQ(SnesToPc(door_148 & 0x7FFFFFu),
+            plan->payload_writes[1].address + 8);
+
+  const uint32_t obj_149 =
+      *rom_->ReadLong(v2_obj_pc + (0x149 - kOosrV2RoomBase) * 3u);
+  const uint32_t door_149 =
+      *rom_->ReadLong(v2_door_pc + (0x149 - kOosrV2RoomBase) * 3u);
+  EXPECT_EQ(obj_149 & 0x800000u, 0u);
+  EXPECT_EQ(door_149 & 0x800000u, 0u);
+  EXPECT_EQ(SnesToPc(door_149), plan->payload_writes[2].address + 8);
+
+  // Cold readback verifies all three v2 object streams byte-for-byte.
+  const auto read_147 = ReadDungeonObjectStream(*rom_, 0x0147);
+  ASSERT_TRUE(read_147.ok()) << read_147.status();
+  EXPECT_EQ(read_147->encoded_stream, with_door_a);
+  const auto read_148 = ReadDungeonObjectStream(*rom_, 0x0148);
+  ASSERT_TRUE(read_148.ok()) << read_148.status();
+  EXPECT_EQ(read_148->encoded_stream, with_door_b);
+  const auto read_149 = ReadDungeonObjectStream(*rom_, 0x0149);
+  ASSERT_TRUE(read_149.ok()) << read_149.status();
+  EXPECT_EQ(read_149->encoded_stream, with_door_c);
+}
+
 TEST_F(DungeonStreamAllocatorTest, ObjectDoorPointerTargetsFirstDoorByte) {
   auto layout = ObjectLayout(1, {kObjectData, kObjectData + 0x200});
   layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x140}};
