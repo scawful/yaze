@@ -5,6 +5,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "core/project.h"
@@ -225,56 +226,55 @@ void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
     return absl::StrFormat("%s (style %d)", style.name, style.style_id);
   };
 
-  if (read_only) {
-    ImGui::BeginDisabled();
-  }
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-  if (ImGui::BeginCombo("Style##AbyssStyle",
-                        style_label(edit_style_index_).c_str())) {
-    for (int i = 0; i <= static_cast<int>(styles.size()); ++i) {
-      if (ImGui::Selectable(style_label(i).c_str(), edit_style_index_ == i)) {
-        edit_style_index_ = i;
+  {
+    gui::DisabledScope disable_read_only(read_only);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    if (ImGui::BeginCombo("Style##AbyssStyle",
+                          style_label(edit_style_index_).c_str())) {
+      for (int i = 0; i <= static_cast<int>(styles.size()); ++i) {
+        if (ImGui::Selectable(style_label(i).c_str(), edit_style_index_ == i)) {
+          edit_style_index_ = i;
+        }
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope disable_voter(edit_style_index_ == 0);
+      ImGui::Checkbox("Voter##AbyssVoter", &edit_voter_);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "Voter rooms ('rooms') choose the style's shared GBC palette. "
+          "Others ('more_rooms') only draw with it.");
+    }
+
+    const std::string target =
+        edit_style_index_ == 0
+            ? ""
+            : styles[static_cast<size_t>(edit_style_index_ - 1)].name;
+    const bool target_voter = !target.empty() && edit_voter_;
+    const bool unchanged = target == current &&
+                           (target.empty() || target_voter == assignment.voter);
+    ImGui::SameLine();
+    {
+      gui::DisabledScope disable_apply(unchanged);
+      if (ImGui::Button(ICON_MD_SAVE " Apply##AbyssApply")) {
+        auto result = abyss::SetRoomStyleInFile(
+            data_dir_ / abyss::kStylesFileName, room_id, target, target_voter);
+        if (result.ok()) {
+          message_ok_ = true;
+          message_ = absl::StrFormat("styles.json: room %s -> %s",
+                                     abyss::FormatRoomId(room_id),
+                                     target.empty() ? "none" : target);
+          Reload();
+          edit_room_ = room_id;  // Keep the message for this room.
+        } else {
+          message_ok_ = false;
+          message_ = std::string(result.status().message());
+        }
       }
     }
-    ImGui::EndCombo();
-  }
-  ImGui::SameLine();
-  ImGui::BeginDisabled(edit_style_index_ == 0);
-  ImGui::Checkbox("Voter##AbyssVoter", &edit_voter_);
-  ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        "Voter rooms ('rooms') choose the style's shared GBC palette. "
-        "Others ('more_rooms') only draw with it.");
-  }
-
-  const std::string target =
-      edit_style_index_ == 0
-          ? ""
-          : styles[static_cast<size_t>(edit_style_index_ - 1)].name;
-  const bool target_voter = !target.empty() && edit_voter_;
-  const bool unchanged =
-      target == current && (target.empty() || target_voter == assignment.voter);
-  ImGui::SameLine();
-  ImGui::BeginDisabled(unchanged);
-  if (ImGui::Button(ICON_MD_SAVE " Apply##AbyssApply")) {
-    auto result = abyss::SetRoomStyleInFile(data_dir_ / abyss::kStylesFileName,
-                                            room_id, target, target_voter);
-    if (result.ok()) {
-      message_ok_ = true;
-      message_ = absl::StrFormat("styles.json: room %s -> %s",
-                                 abyss::FormatRoomId(room_id),
-                                 target.empty() ? "none" : target);
-      Reload();
-      edit_room_ = room_id;  // Keep the message for this room.
-    } else {
-      message_ok_ = false;
-      message_ = std::string(result.status().message());
-    }
-  }
-  ImGui::EndDisabled();
-  if (read_only) {
-    ImGui::EndDisabled();
   }
   ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_REFRESH "##AbyssReload")) {

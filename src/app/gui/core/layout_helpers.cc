@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/str_cat.h"
@@ -266,16 +267,18 @@ bool LayoutHelpers::BeginTableWithTheming(const char* str_id, int columns,
   const auto& theme = GetTheme();
 
   // Apply theme colors to table
-  ImGui::PushStyleColor(ImGuiCol_TableHeaderBg,
-                        ConvertColorToImVec4(theme.table_header_bg));
-  ImGui::PushStyleColor(ImGuiCol_TableBorderStrong,
-                        ConvertColorToImVec4(theme.table_border_strong));
-  ImGui::PushStyleColor(ImGuiCol_TableBorderLight,
-                        ConvertColorToImVec4(theme.table_border_light));
-  ImGui::PushStyleColor(ImGuiCol_TableRowBg,
-                        ConvertColorToImVec4(theme.table_row_bg));
-  ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt,
-                        ConvertColorToImVec4(theme.table_row_bg_alt));
+  const std::pair<ImGuiCol, ImVec4> table_colors[] = {
+      {ImGuiCol_TableHeaderBg, ConvertColorToImVec4(theme.table_header_bg)},
+      {ImGuiCol_TableBorderStrong,
+       ConvertColorToImVec4(theme.table_border_strong)},
+      {ImGuiCol_TableBorderLight,
+       ConvertColorToImVec4(theme.table_border_light)},
+      {ImGuiCol_TableRowBg, ConvertColorToImVec4(theme.table_row_bg)},
+      {ImGuiCol_TableRowBgAlt, ConvertColorToImVec4(theme.table_row_bg_alt)},
+  };
+  for (const auto& [col_idx, col_val] : table_colors) {
+    ImGui::PushStyleColor(col_idx, col_val);
+  }
 
   // Set row height if not overridden by caller. The var is pushed either way
   // (with the unchanged padding when the caller opts out) so the pop count
@@ -352,12 +355,22 @@ bool LayoutHelpers::BeginCard(const char* id, const ImVec2& size, float padding,
         std::min(card_border.w > 0.0f ? card_border.w : 0.45f, 0.45f);
   }
 
-  ImGui::PushStyleColor(ImGuiCol_ChildBg, card_bg);
-  ImGui::PushStyleColor(ImGuiCol_Border, card_border);
+  const std::pair<ImGuiCol, ImVec4> panel_colors[] = {
+      {ImGuiCol_ChildBg, card_bg},
+      {ImGuiCol_Border, card_border},
+  };
+  for (const auto& [col_idx, col_val] : panel_colors) {
+    ImGui::PushStyleColor(col_idx, col_val);
+  }
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                       ImVec2(effective_padding, effective_padding));
-  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, rounding);
-  ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, border_size);
+  const std::pair<ImGuiStyleVar, float> panel_scalar_vars[] = {
+      {ImGuiStyleVar_ChildRounding, rounding},
+      {ImGuiStyleVar_ChildBorderSize, border_size},
+  };
+  for (const auto& [var_idx, var_val] : panel_scalar_vars) {
+    ImGui::PushStyleVar(var_idx, var_val);
+  }
 
   const ImGuiChildFlags child_flags =
       (border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None) |

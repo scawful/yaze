@@ -268,13 +268,14 @@ void DungeonObjectEditor::DrawPropertyUI() {
     gui::SectionHeader(ICON_MD_ASPECT_RATIO, "Batch Size", theme.primary);
     static int batch_size = 0x02;
     ImGui::SetNextItemWidth(-1);
-    ImGui::BeginDisabled(!has_editable_size_object);
-    if (ImGui::InputInt("##BatchSize", &batch_size, 1, 16,
-                        ImGuiInputTextFlags_CharsHexadecimal)) {
-      batch_size = std::clamp(batch_size, 0, 15);
-      BatchResizeObjects(selection_state_.selected_objects, batch_size);
+    {
+      gui::DisabledScope disable_size(!has_editable_size_object);
+      if (ImGui::InputInt("##BatchSize", &batch_size, 1, 16,
+                          ImGuiInputTextFlags_CharsHexadecimal)) {
+        batch_size = std::clamp(batch_size, 0, 15);
+        BatchResizeObjects(selection_state_.selected_objects, batch_size);
+      }
     }
-    ImGui::EndDisabled();
 
     ImGui::Spacing();
 

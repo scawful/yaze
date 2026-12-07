@@ -20,7 +20,9 @@
 #include "app/editor/registry/event_bus.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/i18n/tr.h"
@@ -422,16 +424,15 @@ void MessageEditor::DrawMessageReferences(int display_id) {
   }
 
   if (refs.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled(
         "%s", tr("No references found. Code that picks the ID at run time "
                  "(for example from a computed table index) is not listed."));
-    ImGui::PopTextWrapPos();
   }
 
   for (size_t i = 0; i < refs.size(); ++i) {
     const MessageReference& ref = *refs[i];
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope ref_id(static_cast<int>(i));
     ImGui::TextColored(gui::GetInfoColor(), "%s",
                        tr(MessageRefKindName(ref.kind)));
     if (!ref.routine.empty()) {
@@ -445,7 +446,7 @@ void MessageEditor::DrawMessageReferences(int display_id) {
 
     const std::string location = ref.Location();
     ImGui::Indent();
-    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY)) {
+    if (gui::SmallIconButton(ICON_MD_CONTENT_COPY "##copy_ref_loc")) {
       ImGui::SetClipboardText(location.c_str());
       if (dependencies_.toast_manager) {
         dependencies_.toast_manager->Show(
@@ -581,18 +582,18 @@ void MessageEditor::DrawMessageReferences(int display_id) {
       }
     }
 
-    ImGui::PushTextWrapPos(0.0f);
-    for (const auto& line : DescribeReference(ref)) {
-      ImGui::TextDisabled("%s", line.c_str());
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      for (const auto& line : DescribeReference(ref)) {
+        ImGui::TextDisabled("%s", line.c_str());
+      }
+      if (ref.high_byte_assumed) {
+        ImGui::TextColored(gui::GetWarningColor(), "%s",
+                           tr("The code loads only the low byte here; the high "
+                              "byte is assumed to be $00."));
+      }
     }
-    if (ref.high_byte_assumed) {
-      ImGui::TextColored(gui::GetWarningColor(), "%s",
-                         tr("The code loads only the low byte here; the high "
-                            "byte is assumed to be $00."));
-    }
-    ImGui::PopTextWrapPos();
     ImGui::Unindent();
-    ImGui::PopID();
   }
   if (!context_index_status_.empty()) {
     ImGui::TextDisabled("%s", context_index_status_.c_str());
@@ -606,10 +607,9 @@ void MessageEditor::DrawMessageNotes(int display_id) {
     return;
   }
   if (message_notes_path_.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        message_notes_problem_.c_str());
-    ImGui::PopTextWrapPos();
     return;
   }
   if (notes_buffer_id_ != display_id) {

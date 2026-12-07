@@ -518,179 +518,180 @@ EditorFrameDrawResult DrawEditorViewStack(
       inputs, avail_y, em, ImGui::GetFrameHeight() + spacing,
       splitter_h + spacing);
 
-  ImGui::PushID(stack_id);
-  bool scroll_child_open = false;
   bool deferred_reset_invoke = false;
-  if (stack_layout.needs_scroll) {
-    scroll_child_open =
-        ImGui::BeginChild("##StackScroll", ImVec2(0.0f, 0.0f),
-                          ImGuiChildFlags_None, ImGuiWindowFlags_None);
-  }
-
-  for (int i = 0; i < static_cast<int>(side_specs.size()); ++i) {
-    EditorViewSpec* spec = side_specs[i];
-    auto& runtime = state.views[spec->id];
-    ImGui::PushID(spec->id.c_str());
-
-    const std::string header_label = spec->title + "###header";
-    ImGui::SetNextItemOpen(inputs[i].open, ImGuiCond_Always);
-    const bool open_next = ImGui::CollapsingHeader(
-        header_label.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
-    const ImVec2 header_min = ImGui::GetItemRectMin();
-    const ImVec2 header_max = ImGui::GetItemRectMax();
-    {
-      gui::AutoWidgetScope scope(auto_prefix + stack_id);
-      gui::AutoRegisterLastItem("section", spec->id, spec->title);
-    }
-    if (open_next != runtime.open) {
-      runtime.open = open_next;
-      result.layout_changed = true;
-      result.layout_dirty_on_release = true;
+  {
+    gui::IdScope stack_scope(stack_id);
+    bool scroll_child_open = false;
+    if (stack_layout.needs_scroll) {
+      scroll_child_open =
+          ImGui::BeginChild("##StackScroll", ImVec2(0.0f, 0.0f),
+                            ImGuiChildFlags_None, ImGuiWindowFlags_None);
     }
 
-    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
-      ImGui::SetDragDropPayload(kDragPayloadViewMove, spec->id.c_str(),
-                                spec->id.size() + 1);
-      ImGui::Text(tr("Move %s"), spec->title.c_str());
-      ImGui::EndDragDropSource();
-    }
+    for (int i = 0; i < static_cast<int>(side_specs.size()); ++i) {
+      EditorViewSpec* spec = side_specs[i];
+      auto& runtime = state.views[spec->id];
+      gui::IdScope spec_scope(spec->id.c_str());
 
-    if (ImGui::BeginDragDropTarget()) {
-      if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
-              kDragPayloadViewMove, ImGuiDragDropFlags_AcceptPeekOnly)) {
-        if (payload->Data && payload->DataSize > 1) {
-          const std::string dropped_id(static_cast<const char*>(payload->Data));
-          if (dropped_id != spec->id) {
-            ImGui::GetWindowDrawList()->AddLine(
-                ImVec2(header_min.x, header_min.y),
-                ImVec2(header_max.x, header_min.y),
-                ImGui::GetColorU32(ImGuiCol_DragDropTarget), 2.0f);
-            if (payload->IsDelivery() &&
-                state.MoveViewBefore(dropped_id, runtime.side, spec->id)) {
-              if (runtime.side == EditorFrameSide::kLeft) {
-                state.show_left = true;
-              } else {
-                state.show_right = true;
-              }
-              result.layout_changed = true;
-              result.layout_dirty_on_release = true;
-            }
-          }
-        }
+      const std::string header_label = spec->title + "###header";
+      ImGui::SetNextItemOpen(inputs[i].open, ImGuiCond_Always);
+      const bool open_next = ImGui::CollapsingHeader(
+          header_label.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
+      const ImVec2 header_min = ImGui::GetItemRectMin();
+      const ImVec2 header_max = ImGui::GetItemRectMax();
+      {
+        gui::AutoWidgetScope scope(auto_prefix + stack_id);
+        gui::AutoRegisterLastItem("section", spec->id, spec->title);
       }
-      ImGui::EndDragDropTarget();
-    }
-
-    if (ImGui::BeginPopupContextItem("##HeaderCtx")) {
-      if (ImGui::MenuItem(tr("Move up"), nullptr, false, i > 0)) {
-        if (state.MoveViewUp(spec->id)) {
-          result.layout_changed = true;
-          result.layout_dirty_on_release = true;
-        }
-      }
-      if (ImGui::MenuItem(tr("Move down"), nullptr, false,
-                          (i + 1) < static_cast<int>(side_specs.size()))) {
-        if (state.MoveViewDown(spec->id)) {
-          result.layout_changed = true;
-          result.layout_dirty_on_release = true;
-        }
-      }
-      ImGui::Separator();
-      const EditorFrameSide other_side = runtime.side == EditorFrameSide::kLeft
-                                             ? EditorFrameSide::kRight
-                                             : EditorFrameSide::kLeft;
-      const char* move_label = other_side == EditorFrameSide::kLeft
-                                   ? tr("Move to left side")
-                                   : tr("Move to right side");
-      if (ImGui::MenuItem(move_label)) {
-        if (state.SetViewSide(spec->id, other_side)) {
-          if (other_side == EditorFrameSide::kLeft) {
-            state.show_left = true;
-          } else {
-            state.show_right = true;
-          }
-          result.layout_changed = true;
-          result.layout_dirty_on_release = true;
-        }
-      }
-      if (ImGui::MenuItem(tr("Hide view"))) {
-        runtime.visible = false;
+      if (open_next != runtime.open) {
+        runtime.open = open_next;
         result.layout_changed = true;
         result.layout_dirty_on_release = true;
       }
-      if (on_reset_layout) {
+
+      if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+        ImGui::SetDragDropPayload(kDragPayloadViewMove, spec->id.c_str(),
+                                  spec->id.size() + 1);
+        ImGui::Text(tr("Move %s"), spec->title.c_str());
+        ImGui::EndDragDropSource();
+      }
+
+      if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+                kDragPayloadViewMove, ImGuiDragDropFlags_AcceptPeekOnly)) {
+          if (payload->Data && payload->DataSize > 1) {
+            const std::string dropped_id(
+                static_cast<const char*>(payload->Data));
+            if (dropped_id != spec->id) {
+              ImGui::GetWindowDrawList()->AddLine(
+                  ImVec2(header_min.x, header_min.y),
+                  ImVec2(header_max.x, header_min.y),
+                  ImGui::GetColorU32(ImGuiCol_DragDropTarget), 2.0f);
+              if (payload->IsDelivery() &&
+                  state.MoveViewBefore(dropped_id, runtime.side, spec->id)) {
+                if (runtime.side == EditorFrameSide::kLeft) {
+                  state.show_left = true;
+                } else {
+                  state.show_right = true;
+                }
+                result.layout_changed = true;
+                result.layout_dirty_on_release = true;
+              }
+            }
+          }
+        }
+        ImGui::EndDragDropTarget();
+      }
+
+      if (ImGui::BeginPopupContextItem("##HeaderCtx")) {
+        if (ImGui::MenuItem(tr("Move up"), nullptr, false, i > 0)) {
+          if (state.MoveViewUp(spec->id)) {
+            result.layout_changed = true;
+            result.layout_dirty_on_release = true;
+          }
+        }
+        if (ImGui::MenuItem(tr("Move down"), nullptr, false,
+                            (i + 1) < static_cast<int>(side_specs.size()))) {
+          if (state.MoveViewDown(spec->id)) {
+            result.layout_changed = true;
+            result.layout_dirty_on_release = true;
+          }
+        }
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Reset layout"))) {
-          deferred_reset_invoke = true;
-          result.reset_requested = true;
+        const EditorFrameSide other_side =
+            runtime.side == EditorFrameSide::kLeft ? EditorFrameSide::kRight
+                                                   : EditorFrameSide::kLeft;
+        const char* move_label = other_side == EditorFrameSide::kLeft
+                                     ? tr("Move to left side")
+                                     : tr("Move to right side");
+        if (ImGui::MenuItem(move_label)) {
+          if (state.SetViewSide(spec->id, other_side)) {
+            if (other_side == EditorFrameSide::kLeft) {
+              state.show_left = true;
+            } else {
+              state.show_right = true;
+            }
+            result.layout_changed = true;
+            result.layout_dirty_on_release = true;
+          }
+        }
+        if (ImGui::MenuItem(tr("Hide view"))) {
+          runtime.visible = false;
           result.layout_changed = true;
           result.layout_dirty_on_release = true;
         }
+        if (on_reset_layout) {
+          ImGui::Separator();
+          if (ImGui::MenuItem(tr("Reset layout"))) {
+            deferred_reset_invoke = true;
+            result.reset_requested = true;
+            result.layout_changed = true;
+            result.layout_dirty_on_release = true;
+          }
+        }
+        ImGui::EndPopup();
       }
-      ImGui::EndPopup();
-    }
 
-    if (!spec->summary.empty()) {
-      const ImVec2 min = ImGui::GetItemRectMin();
-      const ImVec2 max = ImGui::GetItemRectMax();
-      const float text_w = ImGui::CalcTextSize(spec->summary.c_str()).x;
-      const float title_end = min.x + style.FramePadding.x * 2.0f + em +
-                              ImGui::CalcTextSize(spec->title.c_str()).x;
-      const float x = max.x - style.FramePadding.x - text_w;
-      if (x > title_end + style.ItemInnerSpacing.x) {
-        ImGui::GetWindowDrawList()->AddText(
-            ImVec2(x, min.y + style.FramePadding.y),
-            ImGui::GetColorU32(ImGuiCol_TextDisabled), spec->summary.c_str());
-      }
-    }
-
-    if (inputs[i].open && stack_layout.heights_px[i] > 0.0f) {
-      if (ImGui::BeginChild("##body", ImVec2(0.0f, stack_layout.heights_px[i]),
-                            ImGuiChildFlags_None, spec->body_flags)) {
-        if (spec->draw_body) {
-          spec->draw_body(stack_layout.heights_px[i]);
+      if (!spec->summary.empty()) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        const float text_w = ImGui::CalcTextSize(spec->summary.c_str()).x;
+        const float title_end = min.x + style.FramePadding.x * 2.0f + em +
+                                ImGui::CalcTextSize(spec->title.c_str()).x;
+        const float x = max.x - style.FramePadding.x - text_w;
+        if (x > title_end + style.ItemInnerSpacing.x) {
+          ImGui::GetWindowDrawList()->AddText(
+              ImVec2(x, min.y + style.FramePadding.y),
+              ImGui::GetColorU32(ImGuiCol_TextDisabled), spec->summary.c_str());
         }
       }
-      ImGui::EndChild();
 
-      if (i != last_open) {
-        float drag_em = 0.0f;
-        gui::HorizontalPanelSplitterOptions options;
-        options.height = splitter_h;
-        const auto split = gui::DrawHorizontalPanelSplitter(
-            "##split", &drag_em, -60.0f, 60.0f, 1.0f / em, options);
-        if (split.dragging && std::fabs(drag_em) > 1e-5f) {
-          std::vector<EditorViewStackInput> live_inputs = inputs;
-          for (int k = 0; k < static_cast<int>(live_inputs.size()); ++k) {
-            if (live_inputs[k].open) {
-              live_inputs[k].preferred_em = std::max(
-                  live_inputs[k].min_em, stack_layout.heights_px[k] / em);
-            }
+      if (inputs[i].open && stack_layout.heights_px[i] > 0.0f) {
+        if (ImGui::BeginChild("##body",
+                              ImVec2(0.0f, stack_layout.heights_px[i]),
+                              ImGuiChildFlags_None, spec->body_flags)) {
+          if (spec->draw_body) {
+            spec->draw_body(stack_layout.heights_px[i]);
           }
-          if (ApplyEditorStackSplitterDrag(live_inputs, i, drag_em,
-                                           max_preferred_em)) {
-            for (int k = 0; k < static_cast<int>(side_specs.size()); ++k) {
+        }
+        ImGui::EndChild();
+
+        if (i != last_open) {
+          float drag_em = 0.0f;
+          gui::HorizontalPanelSplitterOptions options;
+          options.height = splitter_h;
+          const auto split = gui::DrawHorizontalPanelSplitter(
+              "##split", &drag_em, -60.0f, 60.0f, 1.0f / em, options);
+          if (split.dragging && std::fabs(drag_em) > 1e-5f) {
+            std::vector<EditorViewStackInput> live_inputs = inputs;
+            for (int k = 0; k < static_cast<int>(live_inputs.size()); ++k) {
               if (live_inputs[k].open) {
-                state.views[side_specs[k]->id].preferred_em =
-                    live_inputs[k].preferred_em;
+                live_inputs[k].preferred_em = std::max(
+                    live_inputs[k].min_em, stack_layout.heights_px[k] / em);
               }
             }
-            result.layout_changed = true;
+            if (ApplyEditorStackSplitterDrag(live_inputs, i, drag_em,
+                                             max_preferred_em)) {
+              for (int k = 0; k < static_cast<int>(side_specs.size()); ++k) {
+                if (live_inputs[k].open) {
+                  state.views[side_specs[k]->id].preferred_em =
+                      live_inputs[k].preferred_em;
+                }
+              }
+              result.layout_changed = true;
+            }
           }
-        }
-        if (split.deactivated) {
-          result.layout_dirty_on_release = true;
+          if (split.deactivated) {
+            result.layout_dirty_on_release = true;
+          }
         }
       }
     }
 
-    ImGui::PopID();
+    if (stack_layout.needs_scroll) {
+      ImGui::EndChild();
+    }
   }
-
-  if (stack_layout.needs_scroll) {
-    ImGui::EndChild();
-  }
-  ImGui::PopID();
   if (deferred_reset_invoke && on_reset_layout) {
     on_reset_layout();
   }
@@ -712,7 +713,7 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
     reset_deferred = true;
   };
 
-  ImGui::PushID(config.editor_id.c_str());
+  gui::IdScope editor_id_scope(config.editor_id.c_str());
 
   // 1. Unified Top Bar
   if (config.show_top_bar) {
@@ -990,7 +991,6 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
     ImGui::EndChild();
   }
 
-  ImGui::PopID();
   if (reset_deferred || result.reset_requested) {
     state.ResetLayout(views, config.default_left_width_em,
                       config.default_right_width_em);

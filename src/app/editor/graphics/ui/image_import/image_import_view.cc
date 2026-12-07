@@ -417,7 +417,7 @@ absl::Status ImageImportView::Update() {
                          i == 0 ? 0.25f : 1.0f);
         const bool locked =
             i > 0 && ((reduce_options_.excluded_slot_mask & (1u << i)) != 0);
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope slot_id(static_cast<int>(i));
         if (ImGui::ColorButton(
                 "##TargetPal", col,
                 ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
@@ -441,7 +441,6 @@ absl::Status ImageImportView::Update() {
                               locked ? "unlock" : "skip");
           }
         }
-        ImGui::PopID();
       }
     }
   }
@@ -675,7 +674,7 @@ void ImageImportView::DrawImage() {
     if (i % 16 != 0 && CanFitSameLine(swatch_px, 2.0f)) {
       ImGui::SameLine(0.0f, 2.0f);
     }
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope color_id(static_cast<int>(i));
     const ImVec4 color(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f,
                        c[3] / 255.0f);
     if (ImGui::ColorButton("##Color", color, ImGuiColorEditFlags_NoTooltip,
@@ -701,7 +700,6 @@ void ImageImportView::DrawImage() {
       }
       ImGui::EndPopup();
     }
-    ImGui::PopID();
   }
 
   if (use_as_donor_) {

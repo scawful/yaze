@@ -1195,10 +1195,10 @@ void PopupManager::DrawWhatsNewPopup() {
   Separator();
 
   if (ImGui::BeginChild("##WhatsNewChanges",
-                        ImVec2(0.0f, ::yaze::gui::ScaledPx(220.0f)), true)) {
-    ImGui::PushTextWrapPos(0.0f);
+                        ImVec2(0.0f, ::yaze::gui::ScaledPx(220.0f)),
+                        ImGuiChildFlags_Borders)) {
+    ::yaze::gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextUnformatted(changelog.text.c_str());
-    ImGui::PopTextWrapPos();
   }
   ImGui::EndChild();
 

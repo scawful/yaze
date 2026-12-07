@@ -19,6 +19,7 @@
 #include "app/editor/message/message_list_query.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -295,7 +296,7 @@ void MessageEditor::DrawNewMessageForm() {
       if (!MatchesFilter(filter, label) && !any_variant_matches) {
         continue;
       }
-      ImGui::PushID(entry.id);
+      gui::IdScope entry_id(entry.id);
       if (ImGui::Selectable(label.c_str(), request.sprite_id == entry.id &&
                                                request.subtype < 0)) {
         request.sprite_id = entry.id;
@@ -304,7 +305,7 @@ void MessageEditor::DrawNewMessageForm() {
       for (const auto& variant : entry.variants) {
         const std::string variant_label =
             absl::StrCat("    ", SpeakerLabel(entry, variant.subtype));
-        ImGui::PushID(variant.subtype);
+        gui::IdScope variant_id(variant.subtype);
         if (ImGui::Selectable(variant_label.c_str(),
                               request.sprite_id == entry.id &&
                                   request.subtype == variant.subtype)) {
@@ -314,9 +315,7 @@ void MessageEditor::DrawNewMessageForm() {
         if (!variant.placement_notes.empty() && ImGui::IsItemHovered()) {
           ImGui::SetTooltip("%s", variant.placement_notes.c_str());
         }
-        ImGui::PopID();
       }
-      ImGui::PopID();
     }
     ImGui::EndCombo();
   }
@@ -442,29 +441,28 @@ void MessageEditor::DrawNewMessageForm() {
   const std::string note_preview = NewMessageNoteText();
   if (!note_preview.empty()) {
     ImGui::TextDisabled("%s", tr("Shared note:"));
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextWrapped("%s", note_preview.c_str());
-    ImGui::PopTextWrapPos();
   }
 
   const std::string blocked = NewMessageBlockedReason();
   if (!blocked.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s", blocked.c_str());
-    ImGui::PopTextWrapPos();
   }
   if (!form.error.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetErrorColor(), "%s", form.error.c_str());
-    ImGui::PopTextWrapPos();
   }
 
   ImGui::Separator();
-  ImGui::BeginDisabled(!blocked.empty());
-  const std::string create_label =
-      absl::StrCat(ICON_MD_ADD " ", tr("Create message"));
-  const bool create = ImGui::Button(create_label.c_str());
-  ImGui::EndDisabled();
+  bool create = false;
+  {
+    gui::DisabledScope disabled(!blocked.empty());
+    const std::string create_label =
+        absl::StrCat(ICON_MD_ADD " ", tr("Create message"));
+    create = ImGui::Button(create_label.c_str());
+  }
   ImGui::SameLine();
   const bool cancel =
       ImGui::Button(tr("Cancel")) ||

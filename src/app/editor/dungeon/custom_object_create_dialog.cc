@@ -47,7 +47,7 @@ void WrappedColored(const ImVec4& color, const std::string& text) {
 
 // Read-only block with a Copy button.
 void CopyableBlock(const char* id, const std::string& text) {
-  ImGui::PushID(id);
+  gui::IdScope id_scope(id);
   const float lines =
       static_cast<float>(std::count(text.begin(), text.end(), '\n') + 1);
   const float height = ImGui::GetTextLineHeightWithSpacing() * lines +
@@ -61,7 +61,6 @@ void CopyableBlock(const char* id, const std::string& text) {
   if (ImGui::SmallButton(tr("Copy"))) {
     ImGui::SetClipboardText(text.c_str());
   }
-  ImGui::PopID();
 }
 
 }  // namespace
@@ -254,7 +253,7 @@ void CustomObjectCreateDialog::DrawOccupants() {
   ImGui::TableSetupColumn(tr("State"), ImGuiTableColumnFlags_WidthFixed);
   ImGui::TableHeadersRow();
   for (const auto& occupant : report_.occupants) {
-    ImGui::PushID(occupant.subtype);
+    gui::IdScope occupant_scope(occupant.subtype);
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::Text("%02X", occupant.subtype);
@@ -281,7 +280,6 @@ void CustomObjectCreateDialog::DrawOccupants() {
     } else {
       ImGui::TextDisabled("%s", StateLabel(occupant.state));
     }
-    ImGui::PopID();
   }
   ImGui::EndTable();
 }

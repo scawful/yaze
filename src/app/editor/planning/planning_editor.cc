@@ -1399,11 +1399,10 @@ void PlanningEditor::DrawReferences() {
                      ImVec2(w * scale, h * scale));
       }
     } else {
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextUnformatted(reference_text_.empty()
                                  ? "No local text preview available."
                                  : reference_text_.c_str());
-      ImGui::PopTextWrapPos();
     }
   }
   ImGui::EndChild();

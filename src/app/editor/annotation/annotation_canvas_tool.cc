@@ -10,6 +10,7 @@
 #include "app/editor/annotation/annotation_store_registry.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -346,16 +347,17 @@ void AnnotationCanvasTool::DrawControls(bool interactive,
   }
 
   gui::AutoWidgetScope scope("Annotations");
-  ImGui::PushID(this);
+  gui::IdScope tool_id(this);
 
   if (include_toggles) {
     bool active = active_;
-    ImGui::BeginDisabled(!interactive || !has_store);
-    if (ImGui::Checkbox(tr("Annotate##annot"), &active))
-      set_active(active);
-    gui::AutoRegisterLastItem("checkbox", "Annotate",
-                              "Draw notes on this canvas");
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled(!interactive || !has_store);
+      if (ImGui::Checkbox(tr("Annotate##annot"), &active))
+        set_active(active);
+      gui::AutoRegisterLastItem("checkbox", "Annotate",
+                                "Draw notes on this canvas");
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           "%s",
@@ -368,10 +370,11 @@ void AnnotationCanvasTool::DrawControls(bool interactive,
     }
 
     ImGui::SameLine();
-    ImGui::BeginDisabled(!has_store);
-    ImGui::Checkbox(tr("Notes##annot_layer"), &layer_visible_);
-    gui::AutoRegisterLastItem("checkbox", "Notes", "Show annotation marks");
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled(!has_store);
+      ImGui::Checkbox(tr("Notes##annot_layer"), &layer_visible_);
+      gui::AutoRegisterLastItem("checkbox", "Notes", "Show annotation marks");
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip("%s", tr("Show or hide annotation marks."));
     }
@@ -393,74 +396,78 @@ void AnnotationCanvasTool::DrawControls(bool interactive,
   }
 
   if (!active_) {
-    ImGui::PopID();
     return;
   }
 
-  ImGui::BeginDisabled(!interactive);
-  struct ToolButton {
-    AnnotationTool tool;
-    const char* label;
-    const char* automation_label;
-  };
-  const ToolButton tools[] = {
-      {AnnotationTool::kSelect, tr("Select##annot_tool"), "Annotation Select"},
-      {AnnotationTool::kEllipse, tr("Ellipse##annot_tool"),
-       "Annotation Ellipse"},
-      {AnnotationTool::kRect, tr("Box##annot_tool"), "Annotation Box"},
-      {AnnotationTool::kFreehand, tr("Draw##annot_tool"), "Annotation Draw"},
-      {AnnotationTool::kArrow, tr("Arrow##annot_tool"), "Annotation Arrow"},
-      {AnnotationTool::kPin, tr("Pin##annot_tool"), "Annotation Pin"},
-  };
-  bool first = true;
-  for (const ToolButton& button : tools) {
-    if (!first)
-      ImGui::SameLine();
-    first = false;
-    if (ImGui::RadioButton(button.label, controller_.tool() == button.tool))
-      controller_.set_tool(button.tool);
-    gui::AutoRegisterLastItem("radio", button.automation_label);
-  }
-
-  const bool can_undo = CanUndo();
-  ImGui::BeginDisabled(!can_undo);
-  if (ImGui::SmallButton(tr("Undo##annot")))
-    (void)Undo();
-  gui::AutoRegisterLastItem("button", "Annotation Undo");
-  ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", can_undo
-                                ? tr("Undo the last annotation change. Room, "
-                                     "map and sheet edits are not affected.")
-                                : tr("No annotation change to undo."));
-  }
-  ImGui::SameLine();
-  const bool can_redo = CanRedo();
-  ImGui::BeginDisabled(!can_redo);
-  if (ImGui::SmallButton(tr("Redo##annot")))
-    (void)Redo();
-  gui::AutoRegisterLastItem("button", "Annotation Redo");
-  ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", can_redo ? tr("Redo the annotation change.")
-                                     : tr("No annotation change to redo."));
-  }
-  ImGui::SameLine();
-  bool show_closed = controller_.show_closed();
-  if (ImGui::Checkbox(tr("Show closed##annot"), &show_closed))
-    controller_.set_show_closed(show_closed);
-  gui::AutoRegisterLastItem("checkbox", "Annotation Show Closed");
-  if (!include_toggles) {
-    ImGui::SameLine();
-    if (ImGui::SmallButton(
-            absl::StrCat(ICON_MD_CLOSE " ", tr("Done##annot_done")).c_str())) {
-      set_active(false);
+  {
+    gui::DisabledScope interactive_disabled(!interactive);
+    struct ToolButton {
+      AnnotationTool tool;
+      const char* label;
+      const char* automation_label;
+    };
+    const ToolButton tools[] = {
+        {AnnotationTool::kSelect, tr("Select##annot_tool"),
+         "Annotation Select"},
+        {AnnotationTool::kEllipse, tr("Ellipse##annot_tool"),
+         "Annotation Ellipse"},
+        {AnnotationTool::kRect, tr("Box##annot_tool"), "Annotation Box"},
+        {AnnotationTool::kFreehand, tr("Draw##annot_tool"), "Annotation Draw"},
+        {AnnotationTool::kArrow, tr("Arrow##annot_tool"), "Annotation Arrow"},
+        {AnnotationTool::kPin, tr("Pin##annot_tool"), "Annotation Pin"},
+    };
+    bool first = true;
+    for (const ToolButton& button : tools) {
+      if (!first)
+        ImGui::SameLine();
+      first = false;
+      if (ImGui::RadioButton(button.label, controller_.tool() == button.tool))
+        controller_.set_tool(button.tool);
+      gui::AutoRegisterLastItem("radio", button.automation_label);
     }
-    gui::AutoRegisterLastItem("button", "Annotation Done");
-  }
 
-  DrawSelectionControls();
-  ImGui::EndDisabled();
+    const bool can_undo = CanUndo();
+    {
+      gui::DisabledScope undo_disabled(!can_undo);
+      if (ImGui::SmallButton(tr("Undo##annot")))
+        (void)Undo();
+      gui::AutoRegisterLastItem("button", "Annotation Undo");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", can_undo
+                                  ? tr("Undo the last annotation change. Room, "
+                                       "map and sheet edits are not affected.")
+                                  : tr("No annotation change to undo."));
+    }
+    ImGui::SameLine();
+    const bool can_redo = CanRedo();
+    {
+      gui::DisabledScope redo_disabled(!can_redo);
+      if (ImGui::SmallButton(tr("Redo##annot")))
+        (void)Redo();
+      gui::AutoRegisterLastItem("button", "Annotation Redo");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", can_redo ? tr("Redo the annotation change.")
+                                       : tr("No annotation change to redo."));
+    }
+    ImGui::SameLine();
+    bool show_closed = controller_.show_closed();
+    if (ImGui::Checkbox(tr("Show closed##annot"), &show_closed))
+      controller_.set_show_closed(show_closed);
+    gui::AutoRegisterLastItem("checkbox", "Annotation Show Closed");
+    if (!include_toggles) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton(
+              absl::StrCat(ICON_MD_CLOSE " ", tr("Done##annot_done"))
+                  .c_str())) {
+        set_active(false);
+      }
+      gui::AutoRegisterLastItem("button", "Annotation Done");
+    }
+
+    DrawSelectionControls();
+  }
 
   if (!feedback_.empty()) {
     gui::ColoredText(feedback_.c_str(), feedback_is_error_
@@ -469,7 +476,6 @@ void AnnotationCanvasTool::DrawControls(bool interactive,
   } else {
     ImGui::TextDisabled("%s", ToolHint(controller_.tool()));
   }
-  ImGui::PopID();
 }
 
 void AnnotationCanvasTool::DrawSelectionControls() {
@@ -508,14 +514,13 @@ bool AnnotationCanvasTool::DrawCanvas(const AnnotationCanvasFrame& frame,
       active_ && interactive && controller_.store() != nullptr;
   if (frame.draw_list == nullptr || frame.pixels_per_unit <= 0.0f)
     return owns_input;
-  ImGui::PushID(this);
+  gui::IdScope canvas_id(this);
   if (owns_input)
     HandleInput(frame);
   if (layer_visible_ || active_)
     DrawLayer(frame, owns_input);
   if (owns_input || note_open_)
     DrawNotePopup(frame);
-  ImGui::PopID();
   return owns_input;
 }
 
@@ -653,23 +658,25 @@ void AnnotationCanvasTool::DrawLayer(const AnnotationCanvasFrame& frame,
 
   if (hovered != nullptr) {
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
-    ImGui::TextUnformatted(hovered->note.empty() ? tr("(no note)")
-                                                 : hovered->note.c_str());
-    ImGui::TextDisabled(
-        "%s", absl::StrFormat(
-                  "%s, %s, %s", core::AnnotationPriorityName(hovered->priority),
-                  core::AnnotationStatusName(hovered->status), hovered->id)
-                  .c_str());
-    if (!hovered->replies.empty()) {
-      const core::AnnotationReply& reply = hovered->replies.back();
-      ImGui::Separator();
-      ImGui::TextUnformatted(
-          absl::StrFormat("%s: %s", reply.author, reply.text).c_str());
-      if (!reply.link.empty())
-        ImGui::TextDisabled("%s", reply.link.c_str());
+    {
+      gui::TextWrapScope wrap_scope(ImGui::GetFontSize() * 28.0f);
+      ImGui::TextUnformatted(hovered->note.empty() ? tr("(no note)")
+                                                   : hovered->note.c_str());
+      ImGui::TextDisabled(
+          "%s", absl::StrFormat("%s, %s, %s",
+                                core::AnnotationPriorityName(hovered->priority),
+                                core::AnnotationStatusName(hovered->status),
+                                hovered->id)
+                    .c_str());
+      if (!hovered->replies.empty()) {
+        const core::AnnotationReply& reply = hovered->replies.back();
+        ImGui::Separator();
+        ImGui::TextUnformatted(
+            absl::StrFormat("%s: %s", reply.author, reply.text).c_str());
+        if (!reply.link.empty())
+          ImGui::TextDisabled("%s", reply.link.c_str());
+      }
     }
-    ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
 }

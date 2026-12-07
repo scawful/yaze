@@ -32,12 +32,6 @@ float ResolveEffectiveFontScale() {
       std::isfinite(ctx->CurrentWindow->FontWindowScale)) {
     scale *= ctx->CurrentWindow->FontWindowScale;
   }
-#ifndef IMGUI_DISABLE_OBSOLETE_FUNCTIONS
-  if (ImGui::GetIO().FontGlobalScale > 0.01f &&
-      std::isfinite(ImGui::GetIO().FontGlobalScale)) {
-    scale *= ImGui::GetIO().FontGlobalScale;
-  }
-#endif
   return std::max(0.01f, scale);
 }
 
@@ -168,15 +162,10 @@ TextRoleScope::TextRoleScope(TextRole role, float base_size_override) {
     return;
   }
   const float size_base = GetTextRoleFontSizeBase(role, base_size_override);
-  ImGui::PushFont(font, size_base);
-  pushed_ = true;
+  font_scope_.emplace(font, size_base);
 }
 
-TextRoleScope::~TextRoleScope() {
-  if (pushed_ && ImGui::GetCurrentContext() != nullptr) {
-    ImGui::PopFont();
-  }
-}
+TextRoleScope::~TextRoleScope() = default;
 
 ScopedTabularFont::ScopedTabularFont(float font_size_base) {
   ImGuiContext* ctx = ImGui::GetCurrentContext();
@@ -187,17 +176,12 @@ ScopedTabularFont::ScopedTabularFont(float font_size_base) {
   const float resolved_size =
       (font_size_base > 0.0f && std::isfinite(font_size_base)) ? font_size_base
                                                                : 0.0f;
-  ImGui::PushFont(mono, resolved_size);
+  font_scope_.emplace(mono, resolved_size);
   font_ = mono != nullptr ? mono : ctx->Font;
-  pushed_ = true;
   active_ = (mono != nullptr);
 }
 
-ScopedTabularFont::~ScopedTabularFont() {
-  if (pushed_ && ImGui::GetCurrentContext() != nullptr) {
-    ImGui::PopFont();
-  }
-}
+ScopedTabularFont::~ScopedTabularFont() = default;
 
 }  // namespace gui
 }  // namespace yaze

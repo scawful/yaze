@@ -462,14 +462,14 @@ void DungeonWorkbenchContent::DrawEntranceRail() {
                  ImGui::GetFrameHeightWithSpacing() * 8.0f);
   entrance_navigator_content_->DrawInWorkbench(list_height);
   DungeonCanvasViewer* viewer = get_viewer_ ? get_viewer_() : nullptr;
-  ImGui::BeginDisabled(viewer && (viewer->header_read_only() ||
-                                  !viewer->IsObjectInteractionEnabled()));
+  gui::DisabledScope disable_props(
+      viewer &&
+      (viewer->header_read_only() || !viewer->IsObjectInteractionEnabled()));
   if (ImGui::BeginChild("##EntranceProperties", ImVec2(0.0f, 0.0f),
                         ImGuiChildFlags_None)) {
     entrance_navigator_content_->DrawPropertiesInWorkbench();
   }
   ImGui::EndChild();
-  ImGui::EndDisabled();
 }
 
 void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
@@ -873,39 +873,39 @@ void DungeonWorkbenchContent::DrawProposalObjectGroups(
   }
   ImGui::TextDisabled("%s", tr("Object groups"));
   for (const auto& group : overlay.object_groups) {
-    ImGui::PushID(group.id.c_str());
+    gui::IdScope group_scope(group.id.c_str());
     const bool is_current_room =
         current_room_id_ && *current_room_id_ == group.room_id;
-    ImGui::BeginDisabled(!is_current_room);
-    if (ImGui::SmallButton(tr("Select in Workbench"))) {
-      auto* rooms = viewer.rooms();
-      const auto* room =
-          rooms ? rooms->GetIfMaterialized(group.room_id) : nullptr;
-      if (!room || !room->IsLoaded()) {
-        proposal_group_status_ =
-            tr("Open the room canvas to select this group.");
-      } else {
-        auto matches = ResolveProposalObjectGroup(group, group.room_id,
-                                                  room->GetTileObjects());
-        if (matches.ok()) {
-          layout_state_.show_connected_canvas_view = false;
-          split_view_enabled_ = false;
-          auto& interaction = viewer.object_interaction();
-          interaction.SetCurrentRoom(rooms, group.room_id);
-          interaction.SetSelectedObjects(*matches);
-          const auto& first = room->GetTileObjects()[matches->front()];
-          viewer.ScrollToTile(first.x(), first.y());
+    {
+      gui::DisabledScope disable_select(!is_current_room);
+      if (ImGui::SmallButton(tr("Select in Workbench"))) {
+        auto* rooms = viewer.rooms();
+        const auto* room =
+            rooms ? rooms->GetIfMaterialized(group.room_id) : nullptr;
+        if (!room || !room->IsLoaded()) {
           proposal_group_status_ =
-              tr("Group selected. Drag its objects together in the Workbench.");
+              tr("Open the room canvas to select this group.");
         } else {
-          proposal_group_status_ = std::string(matches.status().message());
+          auto matches = ResolveProposalObjectGroup(group, group.room_id,
+                                                    room->GetTileObjects());
+          if (matches.ok()) {
+            layout_state_.show_connected_canvas_view = false;
+            split_view_enabled_ = false;
+            auto& interaction = viewer.object_interaction();
+            interaction.SetCurrentRoom(rooms, group.room_id);
+            interaction.SetSelectedObjects(*matches);
+            const auto& first = room->GetTileObjects()[matches->front()];
+            viewer.ScrollToTile(first.x(), first.y());
+            proposal_group_status_ = tr(
+                "Group selected. Drag its objects together in the Workbench.");
+          } else {
+            proposal_group_status_ = std::string(matches.status().message());
+          }
         }
       }
     }
-    ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextWrapped("%s · $%02X", group.label.c_str(), group.room_id);
-    ImGui::PopID();
   }
   if (!proposal_group_status_.empty()) {
     ImGui::TextWrapped("%s", proposal_group_status_.c_str());
@@ -949,11 +949,12 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
     }
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(proposal_path_[0] == '\0');
-  if (ImGui::Button(ICON_MD_REFRESH " Reload")) {
-    (void)LoadProposalOverlay(proposal_path_);
+  {
+    gui::DisabledScope disable_reload(proposal_path_[0] == '\0');
+    if (ImGui::Button(ICON_MD_REFRESH " Reload")) {
+      (void)LoadProposalOverlay(proposal_path_);
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   ImGui::SetNextItemWidth(-1.0f);
   if (ImGui::InputTextWithHint("##ProposalPath", tr("overlay .json path"),
@@ -992,44 +993,46 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
       ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   const auto& style = ImGui::GetStyle();
   ImGui::Checkbox(tr("Show proposal"), &proposal_show_overlay_);
-  ImGui::BeginDisabled(!proposal_show_overlay_);
-  for (size_t i = 0; i < overlay.layers.size(); ++i) {
-    const auto& layer = overlay.layers[i];
-    const float swatch_size = std::max(10.0f, ImGui::GetFontSize() * 0.9f);
-    const float swatch_gap = std::max(3.0f, ImGui::GetFontSize() * 0.3f);
-    const float layer_width =
-        swatch_size + swatch_gap + ImGui::GetFrameHeight() +
-        style.ItemInnerSpacing.x +
-        ImGui::CalcTextSize(layer.label.c_str(), nullptr, true).x;
-    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + layer_width <=
-        layer_right) {
-      ImGui::SameLine();
-    }
-    const uint32_t c = layer.color_rgba;
-    ImGui::ColorButton(
-        absl::StrFormat("##ProposalLayerSwatch%d", i).c_str(),
-        gui::ConvertColorToImVec4(gui::Color{((c >> 24) & 0xFF) / 255.0f,
-                                             ((c >> 16) & 0xFF) / 255.0f,
-                                             ((c >> 8) & 0xFF) / 255.0f, 1.0f}),
-        ImGuiColorEditFlags_NoTooltip, ImVec2(swatch_size, swatch_size));
-    ImGui::SameLine(0, swatch_gap);
-    bool visible =
-        i < proposal_layer_visible_.size() && proposal_layer_visible_[i] != 0;
-    if (ImGui::Checkbox(
-            absl::StrFormat("%s##ProposalLayer%d", layer.label, i).c_str(),
-            &visible) &&
-        i < proposal_layer_visible_.size()) {
-      proposal_layer_visible_[i] = visible ? 1 : 0;
+  {
+    gui::DisabledScope disable_layers(!proposal_show_overlay_);
+    for (size_t i = 0; i < overlay.layers.size(); ++i) {
+      const auto& layer = overlay.layers[i];
+      const float swatch_size = std::max(10.0f, ImGui::GetFontSize() * 0.9f);
+      const float swatch_gap = std::max(3.0f, ImGui::GetFontSize() * 0.3f);
+      const float layer_width =
+          swatch_size + swatch_gap + ImGui::GetFrameHeight() +
+          style.ItemInnerSpacing.x +
+          ImGui::CalcTextSize(layer.label.c_str(), nullptr, true).x;
+      if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + layer_width <=
+          layer_right) {
+        ImGui::SameLine();
+      }
+      const uint32_t c = layer.color_rgba;
+      ImGui::ColorButton(
+          absl::StrFormat("##ProposalLayerSwatch%d", i).c_str(),
+          gui::ConvertColorToImVec4(gui::Color{
+              ((c >> 24) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f,
+              ((c >> 8) & 0xFF) / 255.0f, 1.0f}),
+          ImGuiColorEditFlags_NoTooltip, ImVec2(swatch_size, swatch_size));
+      ImGui::SameLine(0, swatch_gap);
+      bool visible =
+          i < proposal_layer_visible_.size() && proposal_layer_visible_[i] != 0;
+      if (ImGui::Checkbox(
+              absl::StrFormat("%s##ProposalLayer%d", layer.label, i).c_str(),
+              &visible) &&
+          i < proposal_layer_visible_.size()) {
+        proposal_layer_visible_[i] = visible ? 1 : 0;
+      }
     }
   }
-  ImGui::EndDisabled();
 
   ImGui::Checkbox(tr("Fit Room"), &proposal_fit_to_view_);
   ImGui::SameLine();
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.3f);
-  ImGui::BeginDisabled(proposal_fit_to_view_);
-  ImGui::SliderFloat(tr("Zoom"), &proposal_scale_, 0.25f, 2.0f, "%.2fx");
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disable_zoom(proposal_fit_to_view_);
+    ImGui::SliderFloat(tr("Zoom"), &proposal_scale_, 0.25f, 2.0f, "%.2fx");
+  }
   if (on_room_selected_) {
     for (const auto& room : overlay.rooms) {
       ImGui::SameLine();
@@ -1342,7 +1345,7 @@ void DungeonWorkbenchContent::DrawExplorerTabBar() {
 }
 
 void DungeonWorkbenchContent::DrawExplorerTabContent() {
-  ImGui::PushID("WorkbenchExplorerContent");
+  gui::IdScope explorer_scope("WorkbenchExplorerContent");
   switch (explorer_tab_) {
     case ExplorerTab::Rooms: {
       if (ImGui::BeginChild("##ExplorerRooms", ImVec2(0.0f, 0.0f),
@@ -1404,7 +1407,6 @@ void DungeonWorkbenchContent::DrawExplorerTabContent() {
       break;
     }
   }
-  ImGui::PopID();
 }
 
 void DungeonWorkbenchContent::Draw(bool* p_open) {
@@ -2099,7 +2101,7 @@ void DungeonWorkbenchContent::DrawAuthoringRail() {
         ImGuiCol_Button,
         ImGui::GetStyleColorVec4(selected ? ImGuiCol_ButtonActive
                                           : ImGuiCol_Button));
-    ImGui::PushID(id);
+    gui::IdScope rail_id(id);
     ImGui::SetCursorPosX(
         ImGui::GetCursorPosX() +
         std::max(0.0f, (ImGui::GetContentRegionAvail().x - size) * 0.5f));
@@ -2114,7 +2116,6 @@ void DungeonWorkbenchContent::DrawAuthoringRail() {
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", label);
-    ImGui::PopID();
   };
   struct Choice {
     const char* id;
@@ -2161,7 +2162,7 @@ void DungeonWorkbenchContent::DrawAuthoringContent(
     ImGui::TextDisabled("No active room");
     return;
   }
-  ImGui::PushID("WorkbenchSidebarMode");
+  gui::IdScope sidebar_scope("WorkbenchSidebarMode");
   if (sidebar_mode_ == SidebarMode::Room) {
     DrawInspectorShelfRoom(*viewer);
   } else if (sidebar_mode_ == SidebarMode::Tools) {
@@ -2202,7 +2203,6 @@ void DungeonWorkbenchContent::DrawAuthoringContent(
       content->Draw(nullptr);
     }
   }
-  ImGui::PopID();
 }
 
 void DungeonWorkbenchContent::DrawInspectorHeader(float button_size,
@@ -2469,9 +2469,10 @@ void DungeonWorkbenchContent::DrawApplyScopeControls(int room_id) {
     ImGui::TableNextRow();
     draw_checkbox("Custom collision", &flags.kSaveCollision);
     ImGui::TableNextColumn();
-    ImGui::BeginDisabled();
-    ImGui::Checkbox("Water Fill", &flags.kSaveWaterFillZones);
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disable_water;
+      ImGui::Checkbox("Water Fill", &flags.kSaveWaterFillZones);
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           "Water Fill saving is fixed when the project opens. Change "
@@ -2527,11 +2528,12 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
       get_pit_damage_table_ ? get_pit_damage_table_() : nullptr;
   if (!table) {
     bool enabled = false;
-    ImGui::BeginDisabled();
-    ImGui::Checkbox(
-        compact ? "##PitDamageEnabled" : tr("Pit damage##PitDamageEnabled"),
-        &enabled);
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disable_pit;
+      ImGui::Checkbox(
+          compact ? "##PitDamageEnabled" : tr("Pit damage##PitDamageEnabled"),
+          &enabled);
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(tr("Available after room data loads."));
     }
@@ -2575,14 +2577,13 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     if (pit_damage_status_message_.empty()) {
       return;
     }
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap(0.0f);
     ImGui::TextColored(
         pit_damage_status_error_ ? theme.agent.status_error
                                  : theme.agent.status_success,
         "%s %s",
         pit_damage_status_error_ ? ICON_MD_WARNING : ICON_MD_CHECK_CIRCLE,
         pit_damage_status_message_.c_str());
-    ImGui::PopTextWrapPos();
   };
 
   if (!ImGui::BeginPopup("##PitDamageSlotChooser")) {
@@ -2593,9 +2594,8 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
   // transfers a fixed-capacity slot; closing the chooser leaves it untouched.
   if (membership.deals_damage) {
     if (!membership.suggested_replacement_room.has_value()) {
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap(0.0f);
       ImGui::TextDisabled(tr("No available non-damaging room slot."));
-      ImGui::PopTextWrapPos();
       show_status();
       ImGui::EndPopup();
       return;
@@ -2640,9 +2640,8 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     }
   } else {
     if (!membership.suggested_victim_room.has_value()) {
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap(0.0f);
       ImGui::TextDisabled(tr("No existing pit-damage slot is available."));
-      ImGui::PopTextWrapPos();
       show_status();
       ImGui::EndPopup();
       return;
@@ -3083,7 +3082,7 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
     content->Draw(nullptr);
   };
 
-  ImGui::PushID(GetWorkbenchToolId(tool));
+  gui::IdScope tool_scope(GetWorkbenchToolId(tool));
   switch (tool) {
     case WorkbenchTool::RoomTags:
       if (!room_tag_panel_) {
@@ -3172,7 +3171,6 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
       ImGui::TextDisabled("%s", GetWorkbenchToolUnavailableMessage(tool));
       break;
   }
-  ImGui::PopID();
 }
 
 void DungeonWorkbenchContent::DrawInspectorToolPicker(bool in_overflow) {
@@ -3259,14 +3257,14 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
   const bool can_pop_out =
       IsWorkbenchToolAvailable(active_tool_) && open_and_focus_standalone_tool_;
   place_btn("Pop out");
-  ImGui::BeginDisabled(!can_pop_out);
-  const bool pop_out = ImGui::Button("Pop out");
-  line_x = ImGui::GetItemRectMax().x;
+  bool pop_out = false;
   {
+    gui::DisabledScope disable_pop_out(!can_pop_out);
+    pop_out = ImGui::Button("Pop out");
+    line_x = ImGui::GetItemRectMax().x;
     gui::AutoWidgetScope scope("Dungeon/Workbench");
     gui::AutoRegisterLastItem("button", "pop_out_tool");
   }
-  ImGui::EndDisabled();
   if (pop_out && can_pop_out) {
     (void)PopOutActiveTool();
     return;
@@ -3289,15 +3287,15 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
   const bool can_modular = static_cast<bool>(open_modular_workspace_) ||
                            static_cast<bool>(set_workflow_mode_);
   place_btn(modular_label);
-  ImGui::BeginDisabled(!can_modular);
-  const bool open_modular = ImGui::Button(modular_label);
-  line_x = ImGui::GetItemRectMax().x;
+  bool open_modular = false;
   {
+    gui::DisabledScope disable_modular(!can_modular);
+    open_modular = ImGui::Button(modular_label);
+    line_x = ImGui::GetItemRectMax().x;
     gui::AutoWidgetScope scope("Dungeon/Workbench");
     gui::AutoRegisterLastItem("button", "modular_windows_tool",
                               "Modular Windows");
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         "%s", tr("Switch to Modular Windows (room canvas + object selector)"));

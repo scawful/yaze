@@ -2427,9 +2427,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                         : absl::StrFormat(" [%s]", lbl->category.c_str())
                               .c_str());
                 if (!lbl->notes.empty()) {
-                  PushTextWrapPos(gui::ScaledPx(280.0f));
+                  gui::TextWrapScope wrap(gui::ScaledPx(280.0f));
                   TextUnformatted(lbl->notes.c_str());
-                  PopTextWrapPos();
                 }
               }
             }
@@ -2439,9 +2438,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                           "Pattern: %s (%s)", pat->name.c_str(),
                           pat->role.empty() ? "pattern" : pat->role.c_str());
               if (!pat->notes.empty()) {
-                PushTextWrapPos(gui::ScaledPx(280.0f));
+                gui::TextWrapScope wrap(gui::ScaledPx(280.0f));
                 TextDisabled("%s", pat->notes.c_str());
-                PopTextWrapPos();
               }
             }
             TextDisabled("Scratch: (%d, %d)", x, y);

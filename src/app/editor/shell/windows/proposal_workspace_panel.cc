@@ -400,8 +400,8 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
                             ImGuiChildFlags_Borders)) {
         for (const auto& entry : queue_rows_) {
           const bool current = entry.id == workspace_.proposal_id;
-          ImGui::PushID(entry.kind.c_str());
-          ImGui::PushID(entry.id.c_str());
+          gui::IdScope kind_id(entry.kind.c_str());
+          gui::IdScope entry_id(entry.id.c_str());
           std::string label = entry.title.empty() ? entry.id : entry.title;
           if (!entry.target.empty()) {
             label += "  [" + entry.target + "]";
@@ -417,8 +417,6 @@ void ProposalWorkspacePanel::Draw(bool* p_open) {
           if (ImGui::IsItemHovered()) {
             ImGui::SetItemTooltip("%s", label.c_str());
           }
-          ImGui::PopID();
-          ImGui::PopID();
         }
       }
       ImGui::EndChild();

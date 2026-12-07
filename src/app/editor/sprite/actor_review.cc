@@ -9,6 +9,7 @@
 #include "app/editor/graphics/graphics_scratch_storage.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/sprite/sprite_editor.h"
+#include "app/gui/core/style_guard.h"
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_png.h"
@@ -759,7 +760,7 @@ bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
     sprites.RefreshCustomGfxManifestIfChanged();
     const auto& manifest = sprites.custom_gfx_manifest();
     for (auto& [id, e] : entries_) {
-      ImGui::PushID(id.c_str());
+      gui::IdScope entry_id(id.c_str());
       const auto& offer = e.offered;
       std::array<int, 2> point{0, 0};
       if (offer.instance >= 0 &&
@@ -806,13 +807,12 @@ bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
       draw->AddText({cursor.x + (has_thumbnail ? 38.f : 0.f),
                      cursor.y + (height - ImGui::GetTextLineHeight()) / 2.f},
                     ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
-      ImGui::PopID();
     }
     ImGui::EndCombo();
   }
   auto& e = entries_.at(selected_);
   const auto& p = e.offered;
-  ImGui::PushID(p.id.c_str());
+  gui::IdScope selected_id(p.id.c_str());
   auto report = [&](absl::Status s) {
     e.notice = s.ok() ? "" : std::string(s.message());
     return s.ok();
@@ -841,11 +841,12 @@ bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
         ImGui::SmallButton("Review placement again"))
       e.placement = Decision::kPending;
     if (e.placement == Decision::kPending) {
-      ImGui::BeginDisabled(!guard.ok());
-      if (ImGui::Button("Accept placement")) {
-        report(AcceptPlacement(m));
+      {
+        gui::DisabledScope disabled(!guard.ok());
+        if (ImGui::Button("Accept placement")) {
+          report(AcceptPlacement(m));
+        }
       }
-      ImGui::EndDisabled();
       ImGui::SameLine();
       if (ImGui::Button("Reject placement"))
         e.placement = Decision::kRejected;
@@ -1033,7 +1034,6 @@ bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
   }
   if (!e.notice.empty())
     ImGui::TextWrapped("%s", e.notice.c_str());
-  ImGui::PopID();
   return true;
 }
 }  // namespace yaze::editor

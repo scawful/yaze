@@ -1322,10 +1322,9 @@ void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
         ImGui::Text(tr("Dirty: %s"), identity.dirty.c_str());
       }
       if (!identity.build_info_path.empty()) {
-        ImGui::PushTextWrapPos(0.0f);
+        gui::TextWrapScope wrap_scope(0.0f);
         gui::ColoredTextF(gui::GetTextSecondaryVec4(), "BUILD_INFO: %s",
                           identity.build_info_path.c_str());
-        ImGui::PopTextWrapPos();
       }
       ImGui::Spacing();
       if (gui::ThemedButton(tr("Copy Build ID"))) {
@@ -1337,17 +1336,15 @@ void StatusBar::DrawThisBuildPopover(float anchor_min_x, float anchor_min_y,
     if (ImGui::BeginTabItem(tr("What changed"))) {
       ImGui::Spacing();
       if (changelog.found && !changelog.source_path.empty()) {
-        ImGui::PushTextWrapPos(0.0f);
+        gui::TextWrapScope wrap_scope(0.0f);
         gui::ColoredTextF(gui::GetTextSecondaryVec4(), "%s",
                           changelog.source_path.c_str());
-        ImGui::PopTextWrapPos();
       }
       const float child_h = gui::ScaledPx(170.0f);
       if (ImGui::BeginChild("##ThisBuildChanges", ImVec2(0.0f, child_h),
-                            true)) {
-        ImGui::PushTextWrapPos(0.0f);
+                            ImGuiChildFlags_Borders)) {
+        gui::TextWrapScope wrap_scope(0.0f);
         ImGui::TextUnformatted(changelog.text.c_str());
-        ImGui::PopTextWrapPos();
       }
       ImGui::EndChild();
       ImGui::EndTabItem();

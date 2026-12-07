@@ -1087,7 +1087,7 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
   }
   DrawKitTryOnBanner(*room);
   ImGui::Separator();
-  ImGui::PushID(static_cast<int>(studio_page_));
+  gui::IdScope page_scope(static_cast<int>(studio_page_));
   if (ImGui::BeginChild("##StudioPageBody", ImVec2(0, 0))) {
     switch (studio_page_) {
       case StudioPage::Gallery:
@@ -1124,15 +1124,13 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
   }
   if (!edit_status_.empty()) {
     ImGui::Separator();
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap(0.0f);
     ImGui::TextColored(edit_status_is_error_
                            ? static_cast<ImVec4>(theme.error)
                            : static_cast<ImVec4>(theme.success),
                        "%s", edit_status_.c_str());
-    ImGui::PopTextWrapPos();
   }
   ImGui::EndChild();
-  ImGui::PopID();
 }
 
 const absl::StatusOr<std::optional<zelda3::DungeonWallKitMetadata>>&
@@ -1475,47 +1473,49 @@ void DungeonWallKitStudioPanel::DrawKitPaletteTab(zelda3::Room& room) {
       ImGui::GetColorU32(static_cast<ImVec4>(theme.warning));
   constexpr float kSwatchPx = 20.0f;
 
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 3.0f));
-  for (int row = 0; row < 6; ++row) {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("P%d", 2 + row);
-    for (int col = 0; col < 15; ++col) {
-      ImGui::SameLine();
-      const int idx = row * 15 + col;
-      const uint16_t word = doc.words[static_cast<size_t>(idx)];
-      const uint16_t base_word = doc.base_words[static_cast<size_t>(idx)];
-      const bool is_spliced = (word != base_word);
-      const bool is_selected = (idx == selected_palette_word_index_);
-      const ImVec4 rgba = gfx::SnesTo8bppColor(word);
+  {
+    gui::StyleVarGuard swatch_spacing(ImGuiStyleVar_ItemSpacing,
+                                      ImVec2(2.0f, 3.0f));
+    for (int row = 0; row < 6; ++row) {
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("P%d", 2 + row);
+      for (int col = 0; col < 15; ++col) {
+        ImGui::SameLine();
+        const int idx = row * 15 + col;
+        const uint16_t word = doc.words[static_cast<size_t>(idx)];
+        const uint16_t base_word = doc.base_words[static_cast<size_t>(idx)];
+        const bool is_spliced = (word != base_word);
+        const bool is_selected = (idx == selected_palette_word_index_);
+        const ImVec4 rgba = gfx::SnesTo8bppColor(word);
 
-      gui::IdScope sw_id(idx);
-      const ImVec2 p_min = ImGui::GetCursorScreenPos();
-      if (ImGui::ColorButton(
-              "##Swatch", rgba,
-              ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip,
-              ImVec2(kSwatchPx, kSwatchPx))) {
-        SetSelectedPaletteWordIndex(idx);
-      }
-      const ImVec2 p_max(p_min.x + kSwatchPx, p_min.y + kSwatchPx);
-      if (is_spliced) {
-        dl->AddTriangleFilled(ImVec2(p_max.x - 6.0f, p_min.y), p_max,
-                              ImVec2(p_max.x, p_min.y + 6.0f), splice_marker);
-      }
-      if (is_selected) {
-        dl->AddRect(ImVec2(p_min.x - 1.0f, p_min.y - 1.0f),
-                    ImVec2(p_max.x + 1.0f, p_max.y + 1.0f), sel_col, 0.0f, 2.0f,
-                    0);
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
-        ImGui::Text("Pal %d, Col %d (word #%d)%s", 2 + row, 1 + col, idx,
-                    is_spliced ? " [spliced]" : "");
-        ImGui::Text("Current: $%04X | Base: $%04X", word, base_word);
-        ImGui::EndTooltip();
+        gui::IdScope sw_id(idx);
+        const ImVec2 p_min = ImGui::GetCursorScreenPos();
+        if (ImGui::ColorButton(
+                "##Swatch", rgba,
+                ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip,
+                ImVec2(kSwatchPx, kSwatchPx))) {
+          SetSelectedPaletteWordIndex(idx);
+        }
+        const ImVec2 p_max(p_min.x + kSwatchPx, p_min.y + kSwatchPx);
+        if (is_spliced) {
+          dl->AddTriangleFilled(ImVec2(p_max.x - 6.0f, p_min.y), p_max,
+                                ImVec2(p_max.x, p_min.y + 6.0f), splice_marker);
+        }
+        if (is_selected) {
+          dl->AddRect(ImVec2(p_min.x - 1.0f, p_min.y - 1.0f),
+                      ImVec2(p_max.x + 1.0f, p_max.y + 1.0f), sel_col, 0.0f,
+                      2.0f, 0);
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+          ImGui::Text("Pal %d, Col %d (word #%d)%s", 2 + row, 1 + col, idx,
+                      is_spliced ? " [spliced]" : "");
+          ImGui::Text("Current: $%04X | Base: $%04X", word, base_word);
+          ImGui::EndTooltip();
+        }
       }
     }
   }
-  ImGui::PopStyleVar();
 
   ImGui::Spacing();
   ImGui::Separator();
@@ -1606,12 +1606,11 @@ void DungeonWallKitStudioPanel::DrawKitPaletteTab(zelda3::Room& room) {
 
   if (!kit_palette_status_.empty()) {
     ImGui::Spacing();
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap(0.0f);
     ImGui::TextColored(kit_palette_status_is_error_
                            ? static_cast<ImVec4>(theme.error)
                            : static_cast<ImVec4>(theme.success),
                        "%s", kit_palette_status_.c_str());
-    ImGui::PopTextWrapPos();
   }
 }
 
@@ -4036,11 +4035,10 @@ void DungeonWallKitStudioPanel::DrawKitPaletteEditor(
     for (int i = 1; i < 16; ++i) {
       if (!core::IsCustomGfxIndexAllowed(asset, i))
         continue;
-      ImGui::PushID(i);
+      gui::IdScope color_scope(i);
       ImVec4 color = gfx::SnesTo8bppColor(edit.colors[i]);
       if (ImGui::ColorEdit3(absl::StrFormat("Color %d", i).c_str(), &color.x))
         edit.colors[i] = gfx::SnesColor(color).snes();
-      ImGui::PopID();
     }
     if (ImGui::Button("Import .pal")) {
       const std::string path = util::FileDialogWrapper::ShowOpenFileDialog(
@@ -4089,13 +4087,14 @@ void DungeonWallKitStudioPanel::DrawKitTryOnBanner(zelda3::Room& room) {
   gui::IdScope banner_scope("##KitTryOnBanner");
 
   ImGui::Separator();
-  ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextColored(gui::GetInfoColor(),
-                     ICON_MD_VISIBILITY
-                     " Trying kit '%s' on room $%03X. "
-                     "Preview only; nothing is saved.",
-                     item.label.c_str(), room.id());
-  ImGui::PopTextWrapPos();
+  {
+    gui::TextWrapScope wrap(0.0f);
+    ImGui::TextColored(gui::GetInfoColor(),
+                       ICON_MD_VISIBILITY
+                       " Trying kit '%s' on room $%03X. "
+                       "Preview only; nothing is saved.",
+                       item.label.c_str(), room.id());
+  }
   if (ImGui::SmallButton(ICON_MD_CLOSE " Stop preview")) {
     StopKitTryOn(room);
     return;
@@ -4202,9 +4201,8 @@ void DungeonWallKitStudioPanel::DrawKitTryOnBanner(zelda3::Room& room) {
         "Wall words: the room's current profile (kit has no words file)");
   }
   for (const auto& note : try_on_notes_) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap(0.0f);
     ImGui::TextDisabled("- %s", note.c_str());
-    ImGui::PopTextWrapPos();
   }
 }
 
