@@ -143,6 +143,24 @@ class SpriteEditorUnitTestPeer {
     e.dirty_sprite_indices_.insert(idx);
     e.zsm_dirty_ = true;
   }
+  static void SetShortcutFocus(SpriteEditor& e, SpriteEditor::SpriteMode mode) {
+    if (mode == SpriteEditor::SpriteMode::kVanilla) {
+      e.vanilla_shortcut_focus_ = true;
+    } else {
+      e.custom_shortcut_focus_ = true;
+    }
+  }
+  static void HandleShortcuts(SpriteEditor& e) { e.HandleEditorShortcuts(); }
+  static int CurrentFrame(const SpriteEditor& e) { return e.current_frame_; }
+  static void SetCurrentFrame(SpriteEditor& e, int frame) {
+    e.current_frame_ = frame;
+  }
+  static bool AnimationPlaying(const SpriteEditor& e) {
+    return e.animation_playing_;
+  }
+  static int CurrentVanillaSpriteId(const SpriteEditor& e) {
+    return e.current_sprite_id_;
+  }
 };
 
 namespace {
@@ -686,6 +704,153 @@ TEST_F(SpriteEditorSafetyTest,
   EXPECT_EQ(find_meta(vanilla_snap, "sprite.active_mode"), "vanilla");
   EXPECT_EQ(find_meta(vanilla_snap, "sprite.vanilla_id"), "0x0B");
   EXPECT_FALSE(find_meta(vanilla_snap, "sprite.sheet_slots").empty());
+}
+
+TEST_F(SpriteEditorSafetyTest, ShortcutsBlockedWhenUnfocusedOrTextInputActive) {
+  SpriteEditor editor;
+  SpriteEditorUnitTestPeer::CreateCustomSprite(editor);
+  auto& custom = SpriteEditorUnitTestPeer::MutableCustomSprites(editor)[0];
+  custom.editor.Frames.resize(3);
+  SpriteEditorUnitTestPeer::SetCurrentFrame(editor, 1);
+  SpriteEditorUnitTestPeer::SelectVanilla(editor, 5);
+
+  auto run_shortcut_frame = [&](bool focus_custom, bool focus_vanilla,
+                                bool want_text_input, ImGuiKey key,
+                                bool ctrl = false) {
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, ctrl);
+    io.AddKeyEvent(key, true);
+    ImGui::NewFrame();
+    io.WantTextInput = want_text_input;
+    if (focus_custom) {
+      SpriteEditorUnitTestPeer::SetShortcutFocus(
+          editor, SpriteEditor::SpriteMode::kCustom);
+    }
+    if (focus_vanilla) {
+      SpriteEditorUnitTestPeer::SetShortcutFocus(
+          editor, SpriteEditor::SpriteMode::kVanilla);
+    }
+    SpriteEditorUnitTestPeer::HandleShortcuts(editor);
+    ImGui::EndFrame();
+    io.AddKeyEvent(key, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    ImGui::NewFrame();
+    ImGui::EndFrame();
+  };
+
+  // Unfocused: neither custom frame keys nor vanilla navigation should fire.
+  run_shortcut_frame(false, false, false, ImGuiKey_RightBracket);
+  run_shortcut_frame(false, false, false, ImGuiKey_Space);
+  run_shortcut_frame(false, false, false, ImGuiKey_DownArrow, /*ctrl=*/true);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 1);
+  EXPECT_FALSE(SpriteEditorUnitTestPeer::AnimationPlaying(editor));
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentVanillaSpriteId(editor), 5);
+
+  // Focused, but typing in a text field (e.g., Routine ASM box): blocked.
+  run_shortcut_frame(true, false, true, ImGuiKey_RightBracket);
+  run_shortcut_frame(true, false, true, ImGuiKey_LeftBracket);
+  run_shortcut_frame(true, false, true, ImGuiKey_Space);
+  run_shortcut_frame(false, true, true, ImGuiKey_DownArrow, /*ctrl=*/true);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 1);
+  EXPECT_FALSE(SpriteEditorUnitTestPeer::AnimationPlaying(editor));
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentVanillaSpriteId(editor), 5);
+}
+
+TEST_F(SpriteEditorSafetyTest, FrameAdvanceShortcutsClampToValidBounds) {
+  SpriteEditor editor;
+  SpriteEditorUnitTestPeer::CreateCustomSprite(editor);
+  auto& custom = SpriteEditorUnitTestPeer::MutableCustomSprites(editor)[0];
+  custom.editor.Frames.resize(3);
+  SpriteEditorUnitTestPeer::SetCurrentFrame(editor, 0);
+
+  auto press_custom_key = [&](ImGuiKey key) {
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(key, true);
+    ImGui::NewFrame();
+    io.WantTextInput = false;
+    SpriteEditorUnitTestPeer::SetShortcutFocus(
+        editor, SpriteEditor::SpriteMode::kCustom);
+    SpriteEditorUnitTestPeer::HandleShortcuts(editor);
+    ImGui::EndFrame();
+    io.AddKeyEvent(key, false);
+    ImGui::NewFrame();
+    ImGui::EndFrame();
+  };
+
+  // ']' advances up to last valid frame (2) and clamps there.
+  press_custom_key(ImGuiKey_RightBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 1);
+  press_custom_key(ImGuiKey_RightBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 2);
+  press_custom_key(ImGuiKey_RightBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 2);
+
+  // '[' steps down to 0 and clamps there.
+  press_custom_key(ImGuiKey_LeftBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 1);
+  press_custom_key(ImGuiKey_LeftBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 0);
+  press_custom_key(ImGuiKey_LeftBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 0);
+
+  // Empty frame list stays unchanged without incrementing out of bounds.
+  custom.editor.Frames.clear();
+  press_custom_key(ImGuiKey_RightBracket);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 0);
+}
+
+TEST_F(SpriteEditorSafetyTest,
+       ShortcutsEnforceModeIsolationAndModifierExclusivity) {
+  SpriteEditor editor;
+  SpriteEditorUnitTestPeer::CreateCustomSprite(editor);
+  auto& custom = SpriteEditorUnitTestPeer::MutableCustomSprites(editor)[0];
+  custom.editor.Frames.resize(3);
+  SpriteEditorUnitTestPeer::SetCurrentFrame(editor, 1);
+  SpriteEditorUnitTestPeer::SelectVanilla(editor, 10);
+
+  auto press = [&](SpriteEditor::SpriteMode focus_mode, ImGuiKey key,
+                   bool ctrl = false, bool alt = false, bool shift = false) {
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, ctrl);
+    io.AddKeyEvent(ImGuiMod_Alt, alt);
+    io.AddKeyEvent(ImGuiMod_Shift, shift);
+    io.AddKeyEvent(key, true);
+    ImGui::NewFrame();
+    io.WantTextInput = false;
+    SpriteEditorUnitTestPeer::SetShortcutFocus(editor, focus_mode);
+    SpriteEditorUnitTestPeer::HandleShortcuts(editor);
+    ImGui::EndFrame();
+    io.AddKeyEvent(key, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiMod_Alt, false);
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    ImGui::NewFrame();
+    ImGui::EndFrame();
+  };
+
+  // Vanilla focus: custom frame & playback keys must NOT leak; Ctrl+Down works.
+  press(SpriteEditor::SpriteMode::kVanilla, ImGuiKey_RightBracket);
+  press(SpriteEditor::SpriteMode::kVanilla, ImGuiKey_Space);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentFrame(editor), 1);
+  EXPECT_FALSE(SpriteEditorUnitTestPeer::AnimationPlaying(editor));
+
+  press(SpriteEditor::SpriteMode::kVanilla, ImGuiKey_DownArrow, /*ctrl=*/true);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentVanillaSpriteId(editor), 11);
+  // Extra modifiers (Ctrl+Shift+Down / Ctrl+Alt+Down) do not fire vanilla nav.
+  press(SpriteEditor::SpriteMode::kVanilla, ImGuiKey_DownArrow, /*ctrl=*/true,
+        /*alt=*/false, /*shift=*/true);
+  press(SpriteEditor::SpriteMode::kVanilla, ImGuiKey_DownArrow, /*ctrl=*/true,
+        /*alt=*/true, /*shift=*/false);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentVanillaSpriteId(editor), 11);
+
+  // Custom focus: Ctrl+Down must NOT steal vanilla sprite selection; Ctrl+Space
+  // must NOT toggle playback; bare Space toggles playback.
+  press(SpriteEditor::SpriteMode::kCustom, ImGuiKey_DownArrow, /*ctrl=*/true);
+  EXPECT_EQ(SpriteEditorUnitTestPeer::CurrentVanillaSpriteId(editor), 11);
+  press(SpriteEditor::SpriteMode::kCustom, ImGuiKey_Space, /*ctrl=*/true);
+  EXPECT_FALSE(SpriteEditorUnitTestPeer::AnimationPlaying(editor));
+  press(SpriteEditor::SpriteMode::kCustom, ImGuiKey_Space);
+  EXPECT_TRUE(SpriteEditorUnitTestPeer::AnimationPlaying(editor));
 }
 
 }  // namespace

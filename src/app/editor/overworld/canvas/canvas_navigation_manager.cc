@@ -237,6 +237,11 @@ void CanvasNavigationManager::Initialize(
     const CanvasNavigationCallbacks& callbacks) {
   ctx_ = context;
   callbacks_ = callbacks;
+  // CanvasNavigationManager owns Overworld wheel zoom (detent-snapped,
+  // cursor-anchored) so Canvas::DrawBackground must not double-zoom it.
+  if (ctx_.ow_map_canvas) {
+    ctx_.ow_map_canvas->SetWheelZoomEnabled(false);
+  }
 }
 
 // =============================================================================
@@ -599,12 +604,15 @@ void CanvasNavigationManager::SetScaleAboutAnchor(float new_scale,
       LayoutFor(callbacks_)
           .MinZoom(viewport_size_, world, DisplayedMapCount(ctx_, callbacks_),
                    kOverworldMinZoom);
-  new_scale = std::clamp(new_scale, min_zoom, kOverworldMaxZoom);
+  new_scale = SnapOverworldZoomStop(new_scale, kOverworldZoomSnapTolerance,
+                                    min_zoom, kOverworldMaxZoom);
   if (new_scale == old_scale)
     return;
   const ImVec2 base = pending_scroll_.value_or(last_scroll_);
   ctx_.ow_map_canvas->set_global_scale(new_scale);
-  pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
+  if (old_scale > 0.0f) {
+    pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
+  }
 }
 
 void CanvasNavigationManager::ApplyZoomSteps(int steps, float /*factor*/,
@@ -629,18 +637,23 @@ void CanvasNavigationManager::BeginCanvasViewport() {
   if (!ctx_.ow_map_canvas) {
     return;
   }
-  const ImGuiIO& io = ImGui::GetIO();
+  ImGuiIO& io = ImGui::GetIO();
+  const bool any_popup =
+      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+  const bool other_item_active =
+      ImGui::IsAnyItemActive() && !canvas_item_hovered_;
   std::optional<ImVec2> target = pending_scroll_;
   pending_scroll_.reset();
 
   // ---- Drag pan -------------------------------------------------------------
   // Only a press that lands on the canvas starts a pan; drags that begin on
-  // scrollbars, other panels or popups never move the map.
+  // scrollbars, other panels, text inputs or popups never move the map.
   const bool over_entity =
       callbacks_.is_entity_hovered && callbacks_.is_entity_hovered();
   const bool dragging_entity =
       ctx_.is_dragging_entity && *ctx_.is_dragging_entity;
-  if (pan_button_ < 0 && canvas_item_hovered_) {
+  if (pan_button_ < 0 && canvas_item_hovered_ && !io.WantTextInput &&
+      !any_popup) {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
       pan_button_ = ImGuiMouseButton_Middle;
       pan_active_ = true;  // Middle only pans: follow the cursor at once.
@@ -656,7 +669,12 @@ void CanvasNavigationManager::BeginCanvasViewport() {
     }
   }
   if (pan_button_ >= 0) {
-    if (!ImGui::IsMouseDown(pan_button_)) {
+    if (pan_active_ && !io.WantTextInput &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+      target = pan_anchor_scroll_;
+      pan_button_ = -1;
+      pan_active_ = false;
+    } else if (!ImGui::IsMouseDown(pan_button_)) {
       pan_button_ = -1;
       pan_active_ = false;
     } else {
@@ -674,48 +692,65 @@ void CanvasNavigationManager::BeginCanvasViewport() {
   }
 
   // ---- Wheel: pan in detents, Cmd/Ctrl+wheel zooms at the cursor -------------
-  const bool zoom_modifier =
-      io.KeyCtrl || (gui::IsMacPlatform() && io.KeySuper);
-  if (canvas_window_hovered_ && !pan_active_) {
-    ImVec2 wheel(io.MouseWheelH, io.MouseWheel);
-    if (!gui::IsMacPlatform() && io.KeyShift && wheel.x == 0.0f) {
-      wheel = ImVec2(wheel.y, 0.0f);  // Shift+wheel scrolls horizontally.
-    }
-    if (zoom_modifier) {
-      if (wheel.y != 0.0f) {
-        zoom_idle_seconds_ = 0.0f;
-        zoom_residual_ += wheel.y;
-        const int steps = static_cast<int>(
-            std::trunc(zoom_residual_ / kOverworldWheelZoomUnitsPerStep));
-        if (steps != 0) {
-          zoom_residual_ -= steps * kOverworldWheelZoomUnitsPerStep;
-          if (target) {
-            pending_scroll_ = target;
-          }
-          const ImVec2 anchor(io.MousePos.x - viewport_min_.x,
-                              io.MousePos.y - viewport_min_.y);
-          ZoomBySteps(steps, anchor);
-          target = pending_scroll_;
-          pending_scroll_.reset();
-        }
-      }
-    } else {
-      const float scale = ctx_.ow_map_canvas->global_scale();
-      // Whole-pixel detents. Multiplicative zoom is rarely a multiple of
-      // 0.25, and rounding 8*scale away on the next frame walks the view
-      // off the tile phase.
-      const float snap = OverworldPanSnapScreenPx(scale);
-      const float step = OverworldWheelPanStepPx(scale);
-      const ImVec2 delta = wheel_pan_.Consume(wheel, io.DeltaTime, step, snap);
-      if (delta.x != 0.0f || delta.y != 0.0f) {
-        const ImVec2 base = target.value_or(last_scroll_);
-        target = ImVec2(base.x + delta.x, base.y + delta.y);
-      }
-    }
+  // Accept both Ctrl and Super (Cmd) so macOS browsers in WASM zoom reliably.
+  const bool zoom_modifier = io.KeyCtrl || io.KeySuper;
+  ImVec2 wheel(io.MouseWheelH, io.MouseWheel);
+  if (!gui::IsMacPlatform() && io.KeyShift && wheel.x == 0.0f) {
+    wheel = ImVec2(wheel.y, 0.0f);  // Shift+wheel scrolls horizontally.
   }
-  if (!zoom_modifier || io.MouseWheel == 0.0f) {
+  OverworldWheelNavInput wheel_input;
+  wheel_input.canvas_window_hovered = canvas_window_hovered_;
+  wheel_input.pan_active = pan_active_;
+  wheel_input.want_text_input = io.WantTextInput;
+  wheel_input.any_popup_open = any_popup;
+  wheel_input.other_item_active = other_item_active;
+  wheel_input.zoom_modifier = zoom_modifier;
+  wheel_input.wheel_x = wheel.x;
+  wheel_input.wheel_y = wheel.y;
+
+  const OverworldWheelAction wheel_action =
+      ResolveOverworldWheelAction(wheel_input);
+  bool had_zoom_wheel = false;
+  if (wheel_action == OverworldWheelAction::kZoom) {
+    had_zoom_wheel = true;
+    zoom_idle_seconds_ = 0.0f;
+    if ((wheel.y > 0.0f) != (zoom_residual_ > 0.0f) && zoom_residual_ != 0.0f) {
+      zoom_residual_ = 0.0f;
+    }
+    zoom_residual_ += wheel.y;
+    const int steps = static_cast<int>(
+        std::trunc(zoom_residual_ / kOverworldWheelZoomUnitsPerStep));
+    if (steps != 0) {
+      zoom_residual_ -= steps * kOverworldWheelZoomUnitsPerStep;
+      if (target) {
+        pending_scroll_ = target;
+      }
+      const ImVec2 anchor(io.MousePos.x - viewport_min_.x,
+                          io.MousePos.y - viewport_min_.y);
+      ZoomBySteps(steps, anchor);
+      target = pending_scroll_;
+      pending_scroll_.reset();
+    }
+    // Consume wheel so downstream canvas/child handlers never double-zoom.
+    io.MouseWheel = 0.0f;
+  } else if (wheel_action == OverworldWheelAction::kPan) {
+    const float scale = ctx_.ow_map_canvas->global_scale();
+    // Whole-pixel detents. Multiplicative zoom is rarely a multiple of
+    // 0.25, and rounding 8*scale away on the next frame walks the view
+    // off the tile phase.
+    const float snap = OverworldPanSnapScreenPx(scale);
+    const float step = OverworldWheelPanStepPx(scale);
+    const ImVec2 delta = wheel_pan_.Consume(wheel, io.DeltaTime, step, snap);
+    if (delta.x != 0.0f || delta.y != 0.0f) {
+      const ImVec2 base = target.value_or(last_scroll_);
+      target = ImVec2(base.x + delta.x, base.y + delta.y);
+    }
+    io.MouseWheel = 0.0f;
+    io.MouseWheelH = 0.0f;
+  }
+  if (!had_zoom_wheel) {
     zoom_idle_seconds_ += io.DeltaTime;
-    if (zoom_idle_seconds_ >= kOverworldWheelIdleResetSec) {
+    if (zoom_idle_seconds_ >= kOverworldWheelZoomIdleResetSec) {
       zoom_residual_ = 0.0f;
     }
   }
@@ -819,6 +854,10 @@ void CanvasNavigationManager::SetZoomScale(float new_scale) {
     return;
   }
   pending_zoom_to_fit_ = false;
+  if (std::fabs(new_scale - kOverworldDefaultZoom) <= 1e-4f) {
+    ResetZoomToTrueSize();
+    return;
+  }
   if (viewport_known_) {
     SetScaleAboutAnchor(
         new_scale, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
@@ -829,8 +868,36 @@ void CanvasNavigationManager::SetZoomScale(float new_scale) {
       LayoutFor(callbacks_)
           .MinZoom(viewport_size_, world, DisplayedMapCount(ctx_, callbacks_),
                    kOverworldMinZoom);
-  ctx_.ow_map_canvas->set_global_scale(
-      std::clamp(new_scale, min_zoom, kOverworldMaxZoom));
+  ctx_.ow_map_canvas->set_global_scale(SnapOverworldZoomStop(
+      new_scale, kOverworldZoomSnapTolerance, min_zoom, kOverworldMaxZoom));
+}
+
+void CanvasNavigationManager::ResetZoomToTrueSize() {
+  if (!ctx_.ow_map_canvas) {
+    return;
+  }
+  pending_zoom_to_fit_ = false;
+  pending_center_world_tile_.reset();
+  pending_scroll_world_.reset();
+  if (!viewport_known_) {
+    ctx_.ow_map_canvas->set_global_scale(kOverworldDefaultZoom);
+    return;
+  }
+  const float old_scale = ctx_.ow_map_canvas->global_scale();
+  const ImVec2 canvas_size = LayoutFor(callbacks_).CanvasSize();
+  const ImVec2 old_content(canvas_size.x * old_scale,
+                           canvas_size.y * old_scale);
+  const bool zoomed_out_overview = old_scale < kOverworldDefaultZoom &&
+                                   (old_content.x <= viewport_size_.x + 1.0f ||
+                                    old_content.y <= viewport_size_.y + 1.0f);
+  if (zoomed_out_overview && ctx_.current_map && *ctx_.current_map >= 0 &&
+      *ctx_.current_map < DisplayedMapCount(ctx_, callbacks_)) {
+    ctx_.ow_map_canvas->set_global_scale(kOverworldDefaultZoom);
+    CenterOnMap(*ctx_.current_map);
+    return;
+  }
+  SetScaleAboutAnchor(kOverworldDefaultZoom,
+                      ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
 }
 
 void CanvasNavigationManager::ResetOverworldView() {
@@ -839,7 +906,7 @@ void CanvasNavigationManager::ResetOverworldView() {
   pending_scroll_world_.reset();
   pending_zoom_to_fit_ = false;
   if (ctx_.ow_map_canvas) {
-    ctx_.ow_map_canvas->set_global_scale(1.0f);
+    ctx_.ow_map_canvas->set_global_scale(kOverworldDefaultZoom);
   }
   pending_scroll_ = ImVec2(0.0f, 0.0f);
 }

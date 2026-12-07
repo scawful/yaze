@@ -97,13 +97,16 @@ inline ImVec4 HoverMapHighlightColor() {
 }
 
 // Zoom/pan constants - centralized for consistency across all zoom controls.
-// Interactive zoom steps snap through crisp pixel-art-preserving stops so
-// pixel boundaries never shimmer on fractional scales. Fit-to-view and direct
+// Interactive zoom steps move smoothly along a predictable ladder that always
+// passes cleanly through 100% (1:1 true map size). Fit-to-view and direct
 // SetZoomScale may still land outside the preset list within [min, max].
 inline constexpr float kOverworldMinZoom = 0.1f;
 inline constexpr float kOverworldMaxZoom = 5.0f;
-inline constexpr std::array<float, 7> kOverworldZoomStops = {
-    0.25f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+inline constexpr float kOverworldDefaultZoom = 1.0f;
+inline constexpr float kOverworldZoomSnapTolerance = 0.025f;
+inline constexpr std::array<float, 15> kOverworldZoomStops = {
+    0.25f, 0.33f, 0.5f, 0.67f, 0.75f, 0.85f, 1.0f, 1.25f,
+    1.5f,  1.75f, 2.0f, 2.5f,  3.0f,  4.0f,  5.0f};
 inline constexpr float kOverworldWheelZoomFactor = 1.10f;
 inline constexpr float kOverworldButtonZoomFactor = 1.25f;
 
@@ -118,9 +121,10 @@ inline constexpr float kOverworldWheelPanPx = 64.0f;  // per wheel notch
 inline constexpr float kOverworldPanSnapMapPx = 8.0f;
 inline constexpr float kOverworldWheelDeadzone = 0.05f;  // wheel units/frame
 inline constexpr float kOverworldWheelIdleResetSec = 0.08f;
-// Cmd/Ctrl+wheel: wheel units accumulated before one
-// kOverworldWheelZoomFactor is applied, anchored at the cursor. Fractions
-// carry across frames so a trackpad can take several small deltas per step.
+// Cmd/Ctrl+wheel: wheel units accumulated before one zoom stop is applied,
+// anchored at the cursor. Fractions carry across frames so a trackpad or
+// browser wheel burst can take several small deltas per step without dropping.
+inline constexpr float kOverworldWheelZoomIdleResetSec = 0.16f;
 inline constexpr float kOverworldWheelZoomUnitsPerStep = 1.0f;
 
 enum class EditingMode { MOUSE = 0, DRAW_TILE = 1, FILL_TILE = 2 };

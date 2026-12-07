@@ -40,24 +40,41 @@ struct BeforeAfterImageView: View {
   var beforeLabel: String = "Before"
   var afterLabel: String = "After"
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var sectionSpacing: CGFloat = 10
+  @ScaledMetric(relativeTo: .body) private var cornerRadius: CGFloat = 12
+  @ScaledMetric(relativeTo: .body) private var handleDiameter: CGFloat = 30
+  @ScaledMetric(relativeTo: .caption) private var percentMinWidth: CGFloat = 42
+
   @State private var mode: CompareMode = .curtain
   @State private var curtainFraction: CGFloat = 0.5
+  @State private var lastSnapDetent: Int? = 50
   @State private var onionOpacity: Double = 0.55
   @State private var isHoldingBefore: Bool = false
 
+  private static let snapDetents: [(percent: Int, fraction: CGFloat)] = [
+    (0, 0.0),
+    (50, 0.5),
+    (100, 1.0),
+  ]
+  private static let snapRadius: CGFloat = 0.035
+
   var body: some View {
-    VStack(spacing: 10) {
+    VStack(spacing: sectionSpacing) {
       Picker("Compare Mode", selection: $mode) {
         ForEach(CompareMode.allCases) { compareMode in
           Text(compareMode.rawValue).tag(compareMode)
         }
       }
       .pickerStyle(.segmented)
+      .onChange(of: mode) { _, _ in
+        CompanionHaptics.selectionTick()
+      }
 
       GeometryReader { proxy in
         let size = proxy.size
         ZStack {
-          RoundedRectangle(cornerRadius: 12)
+          RoundedRectangle(cornerRadius: cornerRadius)
             .fill(Color.black.opacity(0.92))
 
           if let beforeImage, let afterImage {
@@ -82,9 +99,9 @@ struct BeforeAfterImageView: View {
 
           compareLabelsOverlay
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay(
-          RoundedRectangle(cornerRadius: 12)
+          RoundedRectangle(cornerRadius: cornerRadius)
             .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
         )
       }
@@ -94,10 +111,45 @@ struct BeforeAfterImageView: View {
     }
   }
 
+  private func applySnappedCurtain(_ rawFraction: CGFloat) {
+    let clamped = min(max(rawFraction, 0.0), 1.0)
+    if let match = Self.snapDetents.first(where: { abs($0.fraction - clamped) <= Self.snapRadius }) {
+      curtainFraction = match.fraction
+      if lastSnapDetent != match.percent {
+        lastSnapDetent = match.percent
+        CompanionHaptics.selectionTick()
+      }
+    } else {
+      curtainFraction = clamped
+      lastSnapDetent = nil
+    }
+  }
+
+  private func snapToDetent(_ percent: Int, fraction: CGFloat) {
+    CompanionHaptics.selectionTick()
+    lastSnapDetent = percent
+    if reduceMotion {
+      curtainFraction = fraction
+    } else {
+      withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+        curtainFraction = fraction
+      }
+    }
+  }
+
+  private func setHoldingBefore(_ holding: Bool) {
+    guard isHoldingBefore != holding else { return }
+    if holding {
+      CompanionHaptics.lightImpact()
+    }
+    isHoldingBefore = holding
+  }
+
   @ViewBuilder
   private func curtainCanvas(before: UIImage, after: UIImage, size: CGSize) -> some View {
-    let clamped = min(max(curtainFraction, 0.02), 0.98)
+    let clamped = min(max(curtainFraction, 0.0), 1.0)
     let splitX = size.width * clamped
+    let handleX = min(max(splitX, handleDiameter * 0.5), max(handleDiameter * 0.5, size.width - handleDiameter * 0.5))
 
     ZStack {
       if isHoldingBefore {
@@ -114,24 +166,26 @@ struct BeforeAfterImageView: View {
               .frame(width: splitX, height: size.height)
           }
 
-        // Curtain divider line + handle
+        // Curtain divider line + handle (>=44pt hit envelope)
         ZStack {
           Rectangle()
             .fill(Color.white.opacity(0.9))
             .frame(width: 2, height: size.height)
             .shadow(color: .black.opacity(0.6), radius: 2)
+            .position(x: splitX, y: size.height / 2)
 
           Circle()
             .fill(Color.white)
-            .frame(width: 30, height: 30)
+            .frame(width: handleDiameter, height: handleDiameter)
             .shadow(color: .black.opacity(0.45), radius: 3)
             .overlay {
               Image(systemName: "arrow.left.and.right")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.black)
             }
+            .frame(minWidth: 44, minHeight: 44)
+            .position(x: handleX, y: size.height / 2)
         }
-        .position(x: splitX, y: size.height / 2)
       }
     }
     .contentShape(Rectangle())
@@ -139,9 +193,26 @@ struct BeforeAfterImageView: View {
       DragGesture(minimumDistance: 0)
         .onChanged { value in
           guard size.width > 1 else { return }
-          curtainFraction = min(max(value.location.x / size.width, 0.02), 0.98)
+          applySnappedCurtain(value.location.x / size.width)
         }
     )
+    .onTapGesture(count: 2) {
+      snapToDetent(50, fraction: 0.5)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Before and after comparison curtain")
+    .accessibilityValue("\(Int((curtainFraction * 100).rounded())) percent \(beforeLabel)")
+    .accessibilityHint("Swipe up or down to adjust split, or double tap to center")
+    .accessibilityAdjustableAction { direction in
+      switch direction {
+      case .increment:
+        applySnappedCurtain(curtainFraction + 0.1)
+      case .decrement:
+        applySnappedCurtain(curtainFraction - 0.1)
+      @unknown default:
+        break
+      }
+    }
   }
 
   @ViewBuilder
@@ -155,8 +226,11 @@ struct BeforeAfterImageView: View {
     }
     .contentShape(Rectangle())
     .onLongPressGesture(minimumDuration: 0.05, maximumDistance: 30, pressing: { pressing in
-      isHoldingBefore = pressing
+      setHoldingBefore(pressing)
     }, perform: {})
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Onion skin comparison")
+    .accessibilityValue("\(Int((onionOpacity * 100).rounded())) percent \(afterLabel)")
   }
 
   @ViewBuilder
@@ -164,8 +238,12 @@ struct BeforeAfterImageView: View {
     NearestNeighborImageView(image: isHoldingBefore ? before : after)
       .contentShape(Rectangle())
       .onLongPressGesture(minimumDuration: 0.01, maximumDistance: 40, pressing: { pressing in
-        isHoldingBefore = pressing
+        setHoldingBefore(pressing)
       }, perform: {})
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Hold to compare image")
+      .accessibilityValue(isHoldingBefore ? beforeLabel : afterLabel)
+      .accessibilityHint("Press and hold to view \(beforeLabel)")
   }
 
   private var compareLabelsOverlay: some View {
@@ -175,6 +253,8 @@ struct BeforeAfterImageView: View {
           pill(text: "HOLDING: \(beforeLabel.uppercased())", tint: .orange)
         } else if mode == .curtain {
           pill(text: beforeLabel.uppercased(), tint: .blue)
+          Spacer()
+          pill(text: "\(Int((curtainFraction * 100).rounded()))%", tint: .secondary)
           Spacer()
           pill(text: afterLabel.uppercased(), tint: .green)
         } else if mode == .onion {
@@ -193,46 +273,72 @@ struct BeforeAfterImageView: View {
   }
 
   private var controlsFooter: some View {
-    HStack(spacing: 12) {
-      if mode == .onion {
-        Image(systemName: "circle.lefthalf.filled")
-          .foregroundStyle(.secondary)
-        Slider(value: $onionOpacity, in: 0...1)
-        Text("\(Int((onionOpacity * 100).rounded()))%")
-          .font(.caption.monospacedDigit())
-          .frame(width: 40, alignment: .trailing)
-      } else if mode == .curtain {
-        Text("Drag across image to slide curtain")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer()
-      } else {
-        Text("Press & hold image to peek Before")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer()
-      }
+    VStack(spacing: 6) {
+      HStack(spacing: sectionSpacing) {
+        if mode == .onion {
+          Image(systemName: "circle.lefthalf.filled")
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+          Slider(value: $onionOpacity, in: 0...1)
+            .accessibilityLabel("After image opacity")
+          Text("\(Int((onionOpacity * 100).rounded()))%")
+            .font(.caption.monospacedDigit())
+            .frame(minWidth: percentMinWidth, alignment: .trailing)
+        } else if mode == .curtain {
+          HStack(spacing: 4) {
+            ForEach(Self.snapDetents, id: \.percent) { detent in
+              let selected = lastSnapDetent == detent.percent
+              Button {
+                snapToDetent(detent.percent, fraction: detent.fraction)
+              } label: {
+                Text("\(detent.percent)%")
+                  .font(.caption.monospacedDigit().weight(selected ? .semibold : .regular))
+                  .padding(.horizontal, 8)
+                  .padding(.vertical, 5)
+                  .background(selected ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.14))
+                  .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                  .clipShape(Capsule())
+                  .frame(minWidth: 44, minHeight: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Snap curtain to \(detent.percent) percent")
+              .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+          }
+          Spacer(minLength: 4)
+        } else {
+          Text("Press & hold image to peek \(beforeLabel)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer(minLength: 4)
+        }
 
-      Button {} label: {
-        Label("Hold Before", systemImage: "eye")
-          .font(.caption.weight(.semibold))
-          .padding(.horizontal, 10)
-          .padding(.vertical, 6)
-          .background(isHoldingBefore ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15))
-          .clipShape(Capsule())
+        Button {} label: {
+          Label("Hold \(beforeLabel)", systemImage: "eye")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(isHoldingBefore ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15))
+            .clipShape(Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(
+          DragGesture(minimumDistance: 0)
+            .onChanged { _ in setHoldingBefore(true) }
+            .onEnded { _ in setHoldingBefore(false) }
+        )
+        .accessibilityLabel("Hold to compare \(beforeLabel)")
+        .accessibilityHint("Press and hold to temporarily reveal \(beforeLabel)")
       }
-      .buttonStyle(.plain)
-      .simultaneousGesture(
-        DragGesture(minimumDistance: 0)
-          .onChanged { _ in isHoldingBefore = true }
-          .onEnded { _ in isHoldingBefore = false }
-      )
     }
   }
 
   private func pill(text: String, tint: Color) -> some View {
     Text(text)
-      .font(.caption2.weight(.bold))
+      .font(.caption2.monospacedDigit().weight(.bold))
       .padding(.horizontal, 8)
       .padding(.vertical, 3)
       .background(.ultraThinMaterial)

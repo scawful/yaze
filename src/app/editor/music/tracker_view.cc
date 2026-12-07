@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -127,6 +128,18 @@ constexpr CommandOption kCommandOptions[] = {
 };
 }  // namespace
 
+void TrackerView::SetSelection(int row, int col) {
+  selected_row_ = std::max(0, row);
+  selected_col_ = std::clamp(col, 1, 8);
+  selection_anchor_row_ = -1;
+  selection_anchor_col_ = -1;
+}
+
+bool TrackerView::ShouldAcceptNoteKey(bool want_text_input, bool popup_open,
+                                      bool ctrl, bool alt, bool super) {
+  return !want_text_input && !popup_open && !ctrl && !alt && !super;
+}
+
 void TrackerView::Draw(MusicSong* song, const MusicBank* bank) {
   if (!song) {
     ImGui::TextDisabled(tr("No song loaded"));
@@ -151,7 +164,10 @@ void TrackerView::Draw(MusicSong* song, const MusicBank* bank) {
 void TrackerView::DrawToolbar(MusicSong* song) {
   ImGui::Text("%s", song->name.empty() ? "Untitled" : song->name.c_str());
   ImGui::SameLine();
-  ImGui::TextDisabled(tr("(%d ticks)"), song->GetTotalDuration());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled(tr("(%d ticks)"), song->GetTotalDuration());
+  }
 
   ImGui::SameLine();
   ImGui::Text(tr("| Bank: %s"),
@@ -224,9 +240,12 @@ void TrackerView::DrawGrid(MusicSong* song, const MusicBank* bank) {
                                  GetColorBeatHighlight());
         }
 
-        // Tick Number Column
+        // Tick Number Column (tabular monospace hex alignment)
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextDisabled("%04X", tick_start);
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::TextDisabled("%04X", tick_start);
+        }
 
         // Channel Columns
         for (int ch = 0; ch < 8; ++ch) {
@@ -313,13 +332,17 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
   bool has_event = event_ptr != nullptr;
 
   if (!has_event) {
+    gui::ScopedTabularFont tabular;
     ImGui::TextDisabled("...");
   } else {
     auto& event = *event_ptr;
     switch (event.type) {
-      case TrackEvent::Type::Note:
-        ImGui::TextColored(ImColor(GetColorNote()), "%s",
-                           event.note.GetNoteName().c_str());
+      case TrackEvent::Type::Note: {
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::TextColored(ImColor(GetColorNote()), "%s",
+                             event.note.GetNoteName().c_str());
+        }
         if ((show_hover_details_ || ImGui::GetIO().KeyAlt) &&
             ImGui::IsItemHovered()) {
           ImGui::SetTooltip(tr("Note: %s\nDuration: %d\nVelocity: %d"),
@@ -327,6 +350,7 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
                             event.note.duration, event.note.velocity);
         }
         break;
+      }
 
       case TrackEvent::Type::Command: {
         ImU32 color = GetColorCommand();
@@ -364,7 +388,10 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
           label = absl::StrFormat("M.Vol: %d", event.command.params[0]);
         }
 
-        ImGui::TextColored(ImColor(color), "%s", label.c_str());
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::TextColored(ImColor(color), "%s", label.c_str());
+        }
         if ((show_hover_details_ || ImGui::GetIO().KeyAlt) &&
             ImGui::IsItemHovered()) {
           ImGui::SetTooltip(tr("%s\nOpcode: %02X\nParams: %02X %02X %02X"),
@@ -375,13 +402,17 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
         break;
       }
 
-      case TrackEvent::Type::SubroutineCall:
+      case TrackEvent::Type::SubroutineCall: {
+        gui::ScopedTabularFont tabular;
         ImGui::TextColored(ImColor(GetColorSubroutine()), tr("CALL"));
         break;
+      }
 
-      case TrackEvent::Type::End:
+      case TrackEvent::Type::End: {
+        gui::ScopedTabularFont tabular;
         ImGui::TextDisabled(tr("END"));
         break;
+      }
     }
   }
 
@@ -406,8 +437,14 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
       absl::StrFormat("EditEvent##%d_%d_%d", channel_idx, tick, event_index);
   if ((double_clicked || right_clicked) && has_event) {
     if (event_ptr->type == TrackEvent::Type::Note) {
-      edit_pitch_ = event_ptr->note.pitch;
-      edit_duration_ = event_ptr->note.duration;
+      edit_pitch_ =
+          std::clamp<int>(event_ptr->note.pitch, kNoteMinPitch, kNoteMaxPitch);
+      edit_duration_ = std::clamp<int>(event_ptr->note.duration, 1, 0xFF);
+    } else if (event_ptr->type == TrackEvent::Type::Command) {
+      edit_cmd_opcode_ = event_ptr->command.opcode;
+      edit_cmd_params_[0] = event_ptr->command.params[0];
+      edit_cmd_params_[1] = event_ptr->command.params[1];
+      edit_cmd_params_[2] = event_ptr->command.params[2];
     }
     ImGui::OpenPopup(popup_id.c_str());
   }
@@ -458,10 +495,14 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
         event.note.duration = static_cast<uint8_t>(edit_duration_);
         ImGui::CloseCurrentPopup();
       }
+      ImGui::SameLine();
+      if (ImGui::Button(tr("Cancel"))) {
+        ImGui::CloseCurrentPopup();
+      }
     } else if (event.type == TrackEvent::Type::Command) {
       int current_cmd_idx = 0;
       for (size_t i = 0; i < IM_ARRAYSIZE(kCommandOptions); ++i) {
-        if (kCommandOptions[i].opcode == event.command.opcode) {
+        if (kCommandOptions[i].opcode == edit_cmd_opcode_) {
           current_cmd_idx = static_cast<int>(i);
           break;
         }
@@ -473,6 +514,7 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
           bool sel = (static_cast<int>(i) == current_cmd_idx);
           if (ImGui::Selectable(kCommandOptions[i].name, sel)) {
             current_cmd_idx = static_cast<int>(i);
+            edit_cmd_opcode_ = kCommandOptions[i].opcode;
           }
           if (sel)
             ImGui::SetItemDefaultFocus();
@@ -480,26 +522,20 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
         ImGui::EndCombo();
       }
 
-      int p0 = event.command.params[0];
-      int p1 = event.command.params[1];
-      int p2 = event.command.params[2];
-
-      uint8_t opcode = kCommandOptions[current_cmd_idx].opcode;
-
-      if (opcode == 0xE0 && bank) {  // Set Instrument
-        // Instrument selector
-        const auto* inst = bank->GetInstrument(p0);
+      if (edit_cmd_opcode_ == 0xE0 && bank) {  // Set Instrument
+        const auto* inst = bank->GetInstrument(edit_cmd_params_[0]);
         std::string preview =
-            inst ? absl::StrFormat("%02X: %s", p0, inst->name.c_str())
-                 : absl::StrFormat("%02X", p0);
+            inst ? absl::StrFormat("%02X: %s", edit_cmd_params_[0],
+                                   inst->name.c_str())
+                 : absl::StrFormat("%02X", edit_cmd_params_[0]);
         if (ImGui::BeginCombo(tr("Instrument"), preview.c_str())) {
           for (size_t i = 0; i < bank->GetInstrumentCount(); ++i) {
             const auto* item = bank->GetInstrument(i);
-            bool is_selected = (static_cast<int>(i) == p0);
+            bool is_selected = (static_cast<int>(i) == edit_cmd_params_[0]);
             if (ImGui::Selectable(
                     absl::StrFormat("%02X: %s", i, item->name.c_str()).c_str(),
                     is_selected)) {
-              p0 = static_cast<int>(i);
+              edit_cmd_params_[0] = static_cast<int>(i);
             }
             if (is_selected)
               ImGui::SetItemDefaultFocus();
@@ -507,27 +543,37 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
           ImGui::EndCombo();
         }
       } else {
-        ImGui::InputInt(tr("Param 0 (hex)"), &p0, 1, 4,
+        ImGui::InputInt(tr("Param 0 (hex)"), &edit_cmd_params_[0], 1, 4,
                         ImGuiInputTextFlags_CharsHexadecimal);
+        edit_cmd_params_[0] = std::clamp(edit_cmd_params_[0], 0, 0xFF);
       }
 
-      ImGui::InputInt(tr("Param 1 (hex)"), &p1, 1, 4,
+      ImGui::InputInt(tr("Param 1 (hex)"), &edit_cmd_params_[1], 1, 4,
                       ImGuiInputTextFlags_CharsHexadecimal);
-      ImGui::InputInt(tr("Param 2 (hex)"), &p2, 1, 4,
+      edit_cmd_params_[1] = std::clamp(edit_cmd_params_[1], 0, 0xFF);
+      ImGui::InputInt(tr("Param 2 (hex)"), &edit_cmd_params_[2], 1, 4,
                       ImGuiInputTextFlags_CharsHexadecimal);
+      edit_cmd_params_[2] = std::clamp(edit_cmd_params_[2], 0, 0xFF);
 
       if (ImGui::Button(tr("Apply"))) {
         if (on_edit_) {
           on_edit_();
         }
-        event.command.opcode = opcode;
-        event.command.params[0] = static_cast<uint8_t>(p0 & 0xFF);
-        event.command.params[1] = static_cast<uint8_t>(p1 & 0xFF);
-        event.command.params[2] = static_cast<uint8_t>(p2 & 0xFF);
+        event.command.opcode = edit_cmd_opcode_;
+        event.command.params[0] =
+            static_cast<uint8_t>(edit_cmd_params_[0] & 0xFF);
+        event.command.params[1] =
+            static_cast<uint8_t>(edit_cmd_params_[1] & 0xFF);
+        event.command.params[2] =
+            static_cast<uint8_t>(edit_cmd_params_[2] & 0xFF);
         ImGui::CloseCurrentPopup();
       }
       ImGui::SameLine();
-      ImGui::TextDisabled("%s", DescribeCommand(event.command.opcode).c_str());
+      if (ImGui::Button(tr("Cancel"))) {
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", DescribeCommand(edit_cmd_opcode_).c_str());
     } else {
       ImGui::TextDisabled(tr("Unsupported edit type"));
     }
@@ -537,9 +583,11 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
 }
 
 void TrackerView::HandleNavigation() {
-  if (ImGui::GetIO().WantTextInput ||
-      ImGui::IsPopupOpen(
-          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+  const auto& io = ImGui::GetIO();
+  const bool popup_open = ImGui::IsPopupOpen(
+      "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+  if (!ShouldAcceptNoteKey(io.WantTextInput, popup_open, io.KeyCtrl, io.KeyAlt,
+                           io.KeySuper)) {
     return;
   }
 
@@ -602,9 +650,11 @@ void TrackerView::HandleNavigation() {
 void TrackerView::HandleKeyboardInput(MusicSong* song) {
   if (!song || song->segments.empty())
     return;
-  if (ImGui::GetIO().WantTextInput ||
-      ImGui::IsPopupOpen(
-          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+  const auto& io = ImGui::GetIO();
+  const bool popup_open = ImGui::IsPopupOpen(
+      "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+  if (!ShouldAcceptNoteKey(io.WantTextInput, popup_open, io.KeyCtrl, io.KeyAlt,
+                           io.KeySuper)) {
     return;
   }
 
@@ -645,44 +695,41 @@ void TrackerView::HandleKeyboardInput(MusicSong* song) {
   if (ImGui::IsKeyPressed(ImGuiKey_F2))
     base_octave_ = std::min(6, base_octave_ + 1);
 
-  // Check note keys (skip when Ctrl/Alt/Super modifiers are held so shortcuts
-  // like Ctrl+Z never enter notes).
-  const auto& io = ImGui::GetIO();
-  if (!(io.KeyCtrl || io.KeyAlt || io.KeySuper)) {
-    for (const auto& kn : key_map) {
-      if (ImGui::IsKeyPressed(kn.key)) {
-        TriggerEdit();
+  // Check note keys (modifiers already blocked above so Ctrl+Z never enters
+  // a note).
+  for (const auto& kn : key_map) {
+    if (ImGui::IsKeyPressed(kn.key)) {
+      TriggerEdit();
 
-        int octave = base_octave_ + kn.octave_offset;
-        if (octave > 6)
-          octave = 6;
+      int octave = base_octave_ + kn.octave_offset;
+      if (octave > 6)
+        octave = 6;
 
-        uint8_t pitch = kNoteMinPitch + (octave - 1) * 12 + kn.semitone;
+      uint8_t pitch = kNoteMinPitch + (octave - 1) * 12 + kn.semitone;
 
-        // Check for existing event at this tick
-        bool found = false;
-        for (auto& evt : track.events) {
-          if (evt.tick == tick) {
-            if (evt.type == TrackEvent::Type::Note) {
-              evt.note.pitch = pitch;  // Update pitch, keep duration
-            } else {
-              // Replace command/other with note
-              evt = TrackEvent::MakeNote(tick, pitch, kDurationSixteenth);
-            }
-            found = true;
-            break;
+      // Check for existing event at this tick
+      bool found = false;
+      for (auto& evt : track.events) {
+        if (evt.tick == tick) {
+          if (evt.type == TrackEvent::Type::Note) {
+            evt.note.pitch = pitch;  // Update pitch, keep duration
+          } else {
+            // Replace command/other with note
+            evt = TrackEvent::MakeNote(tick, pitch, kDurationSixteenth);
           }
+          found = true;
+          break;
         }
-
-        if (!found) {
-          track.InsertEvent(
-              TrackEvent::MakeNote(tick, pitch, kDurationSixteenth));
-        }
-
-        // Auto-advance
-        selected_row_++;
-        return;
       }
+
+      if (!found) {
+        track.InsertEvent(
+            TrackEvent::MakeNote(tick, pitch, kDurationSixteenth));
+      }
+
+      // Auto-advance
+      selected_row_++;
+      return;
     }
   }
 
@@ -742,10 +789,9 @@ void TrackerView::HandleKeyboardInput(MusicSong* song) {
     }
   }
 
-  // Special keys. Draw() already requires tracker-window focus. Modifiers
-  // stay out of note entry so a chord cannot also insert a rest.
-  if (ImGui::IsKeyPressed(ImGuiKey_Space) &&
-      !(io.KeyCtrl || io.KeyAlt || io.KeySuper)) {
+  // Insert Key Off / Rest with '.' (Period) instead of Space so Space remains
+  // unambiguously owned by music.play_pause in ShortcutManager.
+  if (ImGui::IsKeyPressed(ImGuiKey_Period)) {
     // Insert Key Off / Rest
     TriggerEdit();
 
@@ -794,9 +840,12 @@ void TrackerView::HandleEditShortcuts(MusicSong* song) {
       on_edit_();
   };
 
+  const auto& io = ImGui::GetIO();
+  const bool primary_only = (io.KeyCtrl || io.KeySuper) && !io.KeyAlt;
+  const bool alt_only = io.KeyAlt && !io.KeyCtrl && !io.KeySuper;
+
   // Insert simple SetInstrument command (Cmd+I / Ctrl+I)
-  if (ImGui::IsKeyPressed(ImGuiKey_I) &&
-      (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper)) {
+  if (primary_only && ImGui::IsKeyPressed(ImGuiKey_I)) {
     TriggerEdit();
     // default instrument 0
     TrackEvent cmd = TrackEvent::MakeCommand(tick, 0xE0, 0x00);
@@ -804,23 +853,21 @@ void TrackerView::HandleEditShortcuts(MusicSong* song) {
   }
 
   // Insert SetPan (Cmd+P)
-  if (ImGui::IsKeyPressed(ImGuiKey_P) &&
-      (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper)) {
+  if (primary_only && ImGui::IsKeyPressed(ImGuiKey_P)) {
     TriggerEdit();
     TrackEvent cmd = TrackEvent::MakeCommand(tick, 0xE1, 0x10);  // center pan
     track.InsertEvent(cmd);
   }
 
   // Insert Channel Volume (Cmd+V)
-  if (ImGui::IsKeyPressed(ImGuiKey_V) &&
-      (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper)) {
+  if (primary_only && ImGui::IsKeyPressed(ImGuiKey_V)) {
     TriggerEdit();
     TrackEvent cmd = TrackEvent::MakeCommand(tick, 0xED, 0x7F);
     track.InsertEvent(cmd);
   }
 
   // Quick duration tweak for the note at this tick (Alt+[ / Alt+])
-  if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket) && ImGui::GetIO().KeyAlt) {
+  if (alt_only && ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) {
     for (auto& evt : track.events) {
       if (evt.tick == tick && evt.type == TrackEvent::Type::Note) {
         TriggerEdit();
@@ -829,7 +876,7 @@ void TrackerView::HandleEditShortcuts(MusicSong* song) {
       }
     }
   }
-  if (ImGui::IsKeyPressed(ImGuiKey_RightBracket) && ImGui::GetIO().KeyAlt) {
+  if (alt_only && ImGui::IsKeyPressed(ImGuiKey_RightBracket)) {
     for (auto& evt : track.events) {
       if (evt.tick == tick && evt.type == TrackEvent::Type::Note) {
         TriggerEdit();

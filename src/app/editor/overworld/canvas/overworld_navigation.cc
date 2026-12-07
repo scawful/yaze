@@ -426,10 +426,16 @@ void OverworldEditor::SetUnifiedWorldVisibility(
     return;
   }
   const OverworldCanvasLayout new_layout = GetCanvasLayout();
+  const bool in_overview_fit =
+      ow_map_canvas_.global_scale() < kOverworldMinZoom;
   if (!visibility.IsVisible(active_world)) {
     SwitchToWorldUnified(visibility.FirstVisible());
     if (canvas_nav_) {
-      canvas_nav_->ZoomToFit();
+      if (in_overview_fit) {
+        canvas_nav_->ZoomToFit();
+      } else {
+        canvas_nav_->CenterOnMap(current_map_);
+      }
     }
   } else if (canvas_nav_) {
     const ImVec2 old_origin = old_layout.BlockOrigin(active_world);
@@ -439,7 +445,7 @@ void OverworldEditor::SetUnifiedWorldVisibility(
         old_layout.CanvasSize().y != new_layout.CanvasSize().y ||
         old_origin.x != new_origin.x || old_origin.y != new_origin.y;
     if (layout_changed) {
-      if (ow_map_canvas_.global_scale() <= kOverworldMinZoom + 0.05f) {
+      if (in_overview_fit) {
         canvas_nav_->ZoomToFit();
       } else {
         canvas_nav_->CenterOnMap(current_map_);
@@ -466,7 +472,8 @@ void OverworldEditor::SetCanvasLayoutMode(OverworldCanvasLayoutMode mode) {
   const auto old_mode = canvas_layout_mode_;
   SuspendCanvasInteraction();
 
-  if (old_mode == OverworldCanvasLayoutMode::kUnified) {
+  if (old_mode == OverworldCanvasLayoutMode::kUnified &&
+      ow_map_canvas_.global_scale() < kOverworldMinZoom) {
     const float restore_scale =
         std::clamp(pre_unified_scale_, kOverworldMinZoom, kOverworldMaxZoom);
     ow_map_canvas_.set_global_scale(restore_scale);
@@ -479,6 +486,7 @@ void OverworldEditor::SetCanvasLayoutMode(OverworldCanvasLayoutMode mode) {
             : ow_map_canvas_.global_scale();
     pre_unified_scale_ =
         std::clamp(active_scale, kOverworldMinZoom, kOverworldMaxZoom);
+    ow_map_canvas_.set_global_scale(pre_unified_scale_);
 
     if (old_mode == OverworldCanvasLayoutMode::kSplitView) {
       const int active_map = split_view_.active_state().map_id;
@@ -501,7 +509,7 @@ void OverworldEditor::SetCanvasLayoutMode(OverworldCanvasLayoutMode mode) {
       SwitchToWorldUnified(unified_world_visibility_.FirstVisible());
     }
     if (canvas_nav_) {
-      canvas_nav_->ZoomToFit();
+      canvas_nav_->CenterOnMap(current_map_);
     }
   } else if (mode == OverworldCanvasLayoutMode::kSplitView) {
     const int displayed = DisplayedMapCount();

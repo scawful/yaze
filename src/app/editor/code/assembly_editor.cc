@@ -28,6 +28,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/emu/debug/disassembler.h"
 #include "app/emu/mesen/mesen_client_registry.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
@@ -964,22 +965,44 @@ void AssemblyEditor::DrawCodeEditor() {
     ImGui::EndMenuBar();
   }
 
-  // Status line
+  // Handle Ctrl+F inside focused assembly editor without stealing from popups.
+  const ImGuiIO& io = ImGui::GetIO();
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      !ImGui::IsPopupOpen(
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
+      (io.KeyCtrl || io.KeySuper) && !io.KeyAlt &&
+      ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+    (void)Find();
+  }
+
+  // Status line (tabular digits prevent line/col readout jitter while typing).
   auto cpos = editor->GetCursorPosition();
   const char* file_label =
       current_file_.empty() ? "No file" : current_file_.c_str();
-  ImGui::Text(tr("%6d/%-6d %6d lines  | %s | %s | %s | %s"), cpos.mLine + 1,
-              cpos.mColumn + 1, editor->GetTotalLines(),
-              editor->IsOverwrite() ? "Ovr" : "Ins",
-              editor->CanUndo() ? "*" : " ",
-              editor->GetLanguageDefinition().mName.c_str(), file_label);
+  const bool dirty = IsActiveFileDirty();
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text(tr("%6d/%-6d %6d lines  | %s | %s | %s | %s"), cpos.mLine + 1,
+                cpos.mColumn + 1, editor->GetTotalLines(),
+                editor->IsOverwrite() ? "Ovr" : "Ins",
+                dirty ? tr("Modified") : tr("Saved"),
+                editor->GetLanguageDefinition().mName.c_str(), file_label);
+  }
+
+  if (find_bar_open_) {
+    DrawFindBar();
+  }
 
   // Main text editor
   editor->Render("##asm_editor",
                  ImVec2(0, -ImGui::GetFrameHeightWithSpacing()));
+  if (find_bar_open_ && editor->IsTextChanged()) {
+    RefreshFindMatches();
+  }
 
   // Draw open file tabs at bottom
   DrawFileTabView();
+  DrawCloseTabConfirm();
 }
 
 void AssemblyEditor::DrawFileBrowser() {
@@ -994,7 +1017,10 @@ void AssemblyEditor::DrawFileBrowser() {
   if (current_folder_.name.empty()) {
     if (gui::ThemedButton(ICON_MD_FOLDER_OPEN " Open Folder",
                           ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-      current_folder_ = LoadFolder(FileDialogWrapper::ShowOpenFolderDialog());
+      const auto folder = FileDialogWrapper::ShowOpenFolderDialog();
+      if (!folder.empty()) {
+        current_folder_ = LoadFolder(folder);
+      }
     }
     ImGui::Spacing();
     ImGui::TextDisabled(tr("No folder opened"));
@@ -1964,6 +1990,15 @@ void AssemblyEditor::DrawToolbarContent() {
       ReportActionFailure("Save failed", Save());
     }
   }
+  if (!can_save && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Open an assembly file before saving"));
+  }
+
+  ImGui::SameLine();
+  if (gui::ThemedIconButton(ICON_MD_SEARCH, tr("Find in File (Ctrl+F)"),
+                            ImVec2(button_size, button_size))) {
+    (void)Find();
+  }
 
   ImGui::SameLine();
   ImGui::Text("|");  // Visual separator
@@ -1985,6 +2020,9 @@ void AssemblyEditor::DrawToolbarContent() {
       }
     }
   }
+  if (!can_save && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Open an assembly file to validate"));
+  }
 
   ImGui::SameLine();
   bool can_apply = can_save && rom_ && rom_->is_loaded();
@@ -2003,59 +2041,10 @@ void AssemblyEditor::DrawToolbarContent() {
       }
     }
   }
-}
-
-void AssemblyEditor::DrawFileTabView() {
-  if (active_files_.empty()) {
-    return;
-  }
-
-  if (gui::BeginThemedTabBar("##OpenFileTabs",
-                             ImGuiTabBarFlags_Reorderable |
-                                 ImGuiTabBarFlags_AutoSelectNewTabs |
-                                 ImGuiTabBarFlags_FittingPolicyScroll)) {
-    for (int i = 0; i < active_files_.Size; i++) {
-      int file_id = active_files_[i];
-      if (file_id >= files_.size()) {
-        continue;
-      }
-
-      // Extract just the filename from the path
-      std::string filename = files_[file_id];
-      size_t pos = filename.find_last_of("/\\");
-      if (pos != std::string::npos) {
-        filename = filename.substr(pos + 1);
-      }
-
-      bool is_active = (active_file_id_ == file_id);
-      ImGuiTabItemFlags flags = is_active ? ImGuiTabItemFlags_SetSelected : 0;
-      bool tab_open = true;
-
-      if (ImGui::BeginTabItem(filename.c_str(), &tab_open, flags)) {
-        // When tab is selected, update active file
-        if (!is_active) {
-          active_file_id_ = file_id;
-          current_file_ = util::GetFileName(files_[file_id]);
-        }
-        ImGui::EndTabItem();
-      }
-
-      // Handle tab close
-      if (!tab_open) {
-        active_files_.erase(active_files_.Data + i);
-        if (active_file_id_ == file_id) {
-          active_file_id_ = active_files_.empty() ? -1 : active_files_[0];
-          if (active_file_id_ >= 0 &&
-              active_file_id_ < static_cast<int>(open_files_.size())) {
-            current_file_ = util::GetFileName(files_[active_file_id_]);
-          } else {
-            current_file_.clear();
-          }
-        }
-        i--;
-      }
-    }
-    gui::EndThemedTabBar();
+  if (!can_apply && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", !can_save
+                                ? tr("Open an assembly file before applying")
+                                : tr("Load a ROM before applying a patch"));
   }
 }
 
@@ -2089,11 +2078,14 @@ void AssemblyEditor::InlineUpdate() {
   auto cpos = editor->GetCursorPosition();
   const char* file_label =
       current_file_.empty() ? "No file" : current_file_.c_str();
-  ImGui::Text(tr("%6d/%-6d %6d lines  | %s | %s | %s | %s"), cpos.mLine + 1,
-              cpos.mColumn + 1, editor->GetTotalLines(),
-              editor->IsOverwrite() ? "Ovr" : "Ins",
-              editor->CanUndo() ? "*" : " ",
-              editor->GetLanguageDefinition().mName.c_str(), file_label);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text(tr("%6d/%-6d %6d lines  | %s | %s | %s | %s"), cpos.mLine + 1,
+                cpos.mColumn + 1, editor->GetTotalLines(),
+                editor->IsOverwrite() ? "Ovr" : "Ins",
+                IsActiveFileDirty() ? tr("Modified") : tr("Saved"),
+                editor->GetLanguageDefinition().mName.c_str(), file_label);
+  }
 
   editor->Render("##asm_editor", ImVec2(0, 0));
 }
@@ -2106,29 +2098,15 @@ void AssemblyEditor::UpdateCodeView() {
   DrawFileBrowser();
 }
 
-absl::Status AssemblyEditor::Save() {
-  if (!HasActiveFile()) {
-    return absl::FailedPreconditionError("No active file to save.");
-  }
-
-  const std::string& path = files_[active_file_id_];
-  std::ofstream file(path);
-  if (!file.is_open()) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("Cannot write file: ", path));
-  }
-
-  file << GetActiveEditor()->GetText();
-  file.close();
-  return absl::OkStatus();
-}
-
 void AssemblyEditor::DrawToolset() {
   gui::Toolset toolbar;
   toolbar.Begin();
 
   if (toolbar.AddAction(ICON_MD_FOLDER_OPEN, "Open Folder")) {
-    current_folder_ = LoadFolder(FileDialogWrapper::ShowOpenFolderDialog());
+    const auto folder = FileDialogWrapper::ShowOpenFolderDialog();
+    if (!folder.empty()) {
+      current_folder_ = LoadFolder(folder);
+    }
   }
   if (toolbar.AddAction(ICON_MD_SAVE, "Save File")) {
     ReportActionFailure("Save failed", Save());
@@ -2231,12 +2209,8 @@ void AssemblyEditor::DrawEditMenu() {
       GetActiveEditor()->Paste();
     }
     ImGui::Separator();
-    {
-      gui::DisabledScope disable_find(true);
-      ImGui::MenuItem(ICON_MD_SEARCH " Find", "Ctrl+F");
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", tr("Find in files is not yet implemented"));
+    if (ImGui::MenuItem(ICON_MD_SEARCH " Find", "Ctrl+F")) {
+      (void)Find();
     }
     ImGui::EndMenu();
   }
@@ -2254,6 +2228,9 @@ void AssemblyEditor::ChangeActiveFile(const std::string_view& filename) {
       // Optional: Focus window
       active_file_id_ = file_id;
       current_file_ = util::GetFileName(files_[file_id]);
+      if (find_bar_open_) {
+        RefreshFindMatches();
+      }
       return;
     }
   }
@@ -2265,20 +2242,26 @@ void AssemblyEditor::ChangeActiveFile(const std::string_view& filename) {
     files_.push_back(std::string(filename));
     active_files_.push_back(new_file_id);
 
-    // Resize open_files_ if needed
-    if (new_file_id >= open_files_.size()) {
+    // Resize open_files_ / saved_file_contents_ if needed
+    if (new_file_id >= static_cast<int>(open_files_.size())) {
       open_files_.resize(new_file_id + 1);
+    }
+    if (new_file_id >= static_cast<int>(saved_file_contents_.size())) {
+      saved_file_contents_.resize(new_file_id + 1);
     }
 
     open_files_[new_file_id].SetText(content);
     open_files_[new_file_id].SetLanguageDefinition(GetAssemblyLanguageDef());
     open_files_[new_file_id].SetPalette(TextEditor::GetDarkPalette());
     open_files_[new_file_id].SetShowWhitespaces(false);
+    saved_file_contents_[new_file_id] = open_files_[new_file_id].GetText();
     active_file_id_ = new_file_id;
     current_file_ = util::GetFileName(std::string(filename));
+    if (find_bar_open_) {
+      RefreshFindMatches();
+    }
   } catch (const std::exception& ex) {
-    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Error opening file: %s\n",
-                 ex.what());
+    ReportActionFailure("Failed to open file", absl::InternalError(ex.what()));
   }
 }
 

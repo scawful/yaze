@@ -14,13 +14,13 @@ namespace gui {
  * @brief Gesture types recognized by the touch input system
  */
 enum class TouchGesture {
-  kNone,         // No gesture active
-  kTap,          // Single finger tap (click)
-  kDoubleTap,    // Double tap (context menu or zoom to fit)
-  kLongPress,    // Long press (500ms+) for context menu
-  kPan,          // Two-finger pan/scroll
-  kPinchZoom,    // Two-finger pinch to zoom
-  kRotate        // Two-finger rotation (optional)
+  kNone,       // No gesture active
+  kTap,        // Single finger tap (click)
+  kDoubleTap,  // Double tap (context menu or zoom to fit)
+  kLongPress,  // Long press (500ms+) for context menu
+  kPan,        // Two-finger pan/scroll
+  kPinchZoom,  // Two-finger pinch to zoom
+  kRotate      // Two-finger rotation (optional)
 };
 
 /**
@@ -37,13 +37,13 @@ enum class TouchPhase {
  * @brief Individual touch point data
  */
 struct TouchPoint {
-  int id = -1;                      // Unique identifier for this touch
-  ImVec2 position = ImVec2(0, 0);   // Current position
-  ImVec2 start_position = ImVec2(0, 0);  // Position when touch started
+  int id = -1;                              // Unique identifier for this touch
+  ImVec2 position = ImVec2(0, 0);           // Current position
+  ImVec2 start_position = ImVec2(0, 0);     // Position when touch started
   ImVec2 previous_position = ImVec2(0, 0);  // Previous frame position
-  float pressure = 1.0f;            // Touch pressure (0.0 - 1.0)
-  double timestamp = 0.0;           // Time when touch started
-  bool active = false;              // Whether this touch is currently active
+  float pressure = 1.0f;                    // Touch pressure (0.0 - 1.0)
+  double timestamp = 0.0;                   // Time when touch started
+  bool active = false;  // Whether this touch is currently active
 };
 
 /**
@@ -54,10 +54,10 @@ struct GestureState {
   TouchPhase phase = TouchPhase::kBegan;
 
   // Position data
-  ImVec2 position = ImVec2(0, 0);       // Center position of gesture
-  ImVec2 start_position = ImVec2(0, 0); // Where gesture started
-  ImVec2 translation = ImVec2(0, 0);    // Pan/drag offset
-  ImVec2 velocity = ImVec2(0, 0);       // Movement velocity for inertia
+  ImVec2 position = ImVec2(0, 0);        // Center position of gesture
+  ImVec2 start_position = ImVec2(0, 0);  // Where gesture started
+  ImVec2 translation = ImVec2(0, 0);     // Pan/drag offset
+  ImVec2 velocity = ImVec2(0, 0);        // Movement velocity for inertia
 
   // Scale/rotation data
   float scale = 1.0f;           // Pinch zoom scale factor
@@ -82,19 +82,23 @@ struct TouchConfig {
   float long_press_duration = 0.5f;   // Duration to trigger long press
 
   // Distance thresholds (in pixels)
-  float tap_max_movement = 10.0f;     // Max movement for a tap
-  float pan_threshold = 10.0f;        // Min movement to start pan
-  float pinch_threshold = 5.0f;       // Min scale change to start pinch
-  float rotation_threshold = 0.1f;    // Min rotation to start rotate (radians)
+  float tap_max_movement = 10.0f;  // Max movement for a tap
+  float pan_threshold = 10.0f;     // Min movement to start pan (drag-start)
+  float pan_continue_threshold = 2.0f;  // Min movement to continue active pan
+  float drag_start_threshold =
+      10.0f;  // Min movement to start single-finger drag
+  float drag_continue_threshold = 2.0f;  // Min movement to continue active drag
+  float pinch_threshold = 5.0f;          // Min scale change to start pinch
+  float rotation_threshold = 0.1f;  // Min rotation to start rotate (radians)
 
   // Feature toggles
-  bool enable_pan_zoom = true;     // Enable two-finger pan/zoom
-  bool enable_rotation = false;    // Enable two-finger rotation
-  bool enable_inertia = true;      // Enable inertia scrolling after swipe
+  bool enable_pan_zoom = true;   // Enable two-finger pan/zoom
+  bool enable_rotation = false;  // Enable two-finger rotation
+  bool enable_inertia = true;    // Enable inertia scrolling after swipe
 
-  // Inertia settings
-  float inertia_deceleration = 0.95f;  // Velocity multiplier per frame
-  float inertia_min_velocity = 0.5f;   // Minimum velocity to continue inertia
+  // Inertia settings (normalized to 60Hz reference frame rate)
+  float inertia_deceleration = 0.95f;  // Velocity decay per 60Hz frame
+  float inertia_min_velocity = 0.5f;   // Minimum velocity (px / 60Hz frame)
 
   // Scale limits
   float min_zoom = 0.25f;
@@ -162,6 +166,21 @@ class TouchInput {
    * recognition state and translates touch events to ImGui mouse events.
    */
   static void Update();
+
+  /**
+   * @brief Process touch events using an explicit frame delta time (seconds)
+   */
+  static void Update(float dt);
+
+  /**
+   * @brief Check if a single-finger drag gesture has passed start hysteresis
+   */
+  static bool IsDragActive();
+
+  /**
+   * @brief Cancel all active touches/gestures and abort inertia cleanly
+   */
+  static void CancelActiveGestures();
 
   /**
    * @brief Check if touch input is currently being used
@@ -280,29 +299,27 @@ class TouchInput {
    * Optional callback invoked when gestures are recognized.
    * @param callback Function to call with gesture state
    */
-  static void SetGestureCallback(std::function<void(const GestureState&)> callback);
+  static void SetGestureCallback(
+      std::function<void(const GestureState&)> callback);
 
-  // === Platform-Specific Hooks ===
+  // === Touch & Gesture Injection Hooks ===
 
-#ifdef __EMSCRIPTEN__
   /**
-   * @brief Process touch event from JavaScript
+   * @brief Process raw touch event (platform callbacks or test injection)
    *
-   * Called from JavaScript touch event handlers.
    * @param type Event type (0=start, 1=move, 2=end, 3=cancel)
    * @param id Touch identifier
    * @param x X position
    * @param y Y position
    * @param pressure Touch pressure
-   * @param timestamp Event timestamp
+   * @param timestamp Event timestamp (seconds)
    */
-  static void OnTouchEvent(int type, int id, float x, float y,
-                           float pressure, double timestamp);
+  static void OnTouchEvent(int type, int id, float x, float y, float pressure,
+                           double timestamp);
 
   /**
-   * @brief Process gesture event from JavaScript
+   * @brief Process high-level gesture event
    *
-   * For high-level gestures computed in JavaScript.
    * @param type Gesture type
    * @param phase Gesture phase
    * @param x Center X
@@ -310,16 +327,15 @@ class TouchInput {
    * @param scale Pinch scale
    * @param rotation Rotation angle
    */
-  static void OnGestureEvent(int type, int phase, float x, float y,
-                             float scale, float rotation);
-#endif
+  static void OnGestureEvent(int type, int phase, float x, float y, float scale,
+                             float rotation);
 
  private:
   TouchInput() = delete;  // Static-only class
 
   // Internal state management
-  static void UpdateGestureRecognition();
-  static void ProcessInertia();
+  static void UpdateGestureRecognition(float dt);
+  static void ProcessInertia(float dt);
   static void TranslateToImGuiEvents();
   static double GetCurrentTime();
 

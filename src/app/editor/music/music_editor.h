@@ -133,6 +133,11 @@ class MusicEditor : public Editor {
 
   // Scoped editor actions (for ShortcutManager)
   bool IsPlaying() const { return music_player_ && music_player_->IsPlaying(); }
+  // Inline Space/Esc/=/− fallback only runs when no ShortcutManager is wired,
+  // avoiding duplicate firing alongside ShortcutConfigurator's music.* bindings.
+  bool ShouldHandleInlinePlaybackShortcuts() const {
+    return dependencies_.shortcut_manager == nullptr;
+  }
   void TogglePlayPause();
   void StopPlayback();
   void SpeedUp(float delta = 0.1f);

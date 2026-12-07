@@ -24,6 +24,58 @@ enum AnnotatorTool: String, CaseIterable, Identifiable {
   }
 }
 
+enum AnnotatorGridSnap: Int, CaseIterable, Identifiable {
+  case off = 0
+  case px8 = 8
+  case px16 = 16
+
+  var id: Int { rawValue }
+
+  var shortLabel: String {
+    switch self {
+    case .off: return "Free"
+    case .px8: return "8px"
+    case .px16: return "16px"
+    }
+  }
+
+  var accessibilityName: String {
+    switch self {
+    case .off: return "Grid snap off"
+    case .px8: return "Snap to 8 pixel grid"
+    case .px16: return "Snap to 16 pixel grid"
+    }
+  }
+
+  var next: AnnotatorGridSnap {
+    switch self {
+    case .off: return .px8
+    case .px8: return .px16
+    case .px16: return .off
+    }
+  }
+
+  func snapStep(in space: CanvasCoordinateSpace) -> Double? {
+    guard rawValue > 0 else { return nil }
+    switch space.kind {
+    case .room:
+      // Room space uses 8px tile units (0..64), so 8px = 1 tile, 16px = 2 tiles.
+      return Double(rawValue) / 8.0
+    case .map, .sheet:
+      return Double(rawValue)
+    }
+  }
+
+  func snapped(_ point: CanvasPoint, in space: CanvasCoordinateSpace) -> CanvasPoint {
+    guard let step = snapStep(in: space), step > 0 else {
+      return space.clamp(point)
+    }
+    let sx = (point.x / step).rounded() * step
+    let sy = (point.y / step).rounded() * step
+    return space.clamp(CanvasPoint(x: sx, y: sy))
+  }
+}
+
 /// Interactive nearest-neighbor zoom/pan viewer (`0.5x..16x`, double-tap fit/2x)
 /// with vector shape rendering (`marker`, `rect`, `ellipse`, `arrow`, `path`)
 /// and PencilKit freehand drawing simplified into `CanvasShape` polylines.
@@ -35,13 +87,20 @@ struct PixelImageAnnotatorView: View {
   var selectedAnnotationId: String? = nil
   var onSelectAnnotation: ((CanvasAnnotation) -> Void)? = nil
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var toolbarSpacing: CGFloat = 6
+  @ScaledMetric(relativeTo: .body) private var canvasCornerRadius: CGFloat = 12
+  @ScaledMetric(relativeTo: .body) private var minCanvasHeight: CGFloat = 260
+
   @State private var selectedTool: AnnotatorTool = .inspect
+  @State private var gridSnap: AnnotatorGridSnap = .px8
   @State private var pencilOnlyDrawing: Bool = UIDevice.current.userInterfaceIdiom == .pad
   @State private var currentZoomMultiplier: CGFloat = 1.0
+  @State private var lastSnappedPoint: CanvasPoint? = nil
   @State private var fitRequestedToken: Int = 0
 
   var body: some View {
-    VStack(spacing: 8) {
+    VStack(spacing: toolbarSpacing) {
       toolbarRow
 
       ZStack(alignment: .bottomTrailing) {
@@ -51,55 +110,87 @@ struct PixelImageAnnotatorView: View {
           existingAnnotations: existingAnnotations,
           draftShapes: $draftShapes,
           selectedTool: selectedTool,
+          gridSnap: gridSnap,
           pencilOnlyDrawing: pencilOnlyDrawing,
+          reduceMotion: reduceMotion,
           selectedAnnotationId: selectedAnnotationId,
           fitRequestedToken: fitRequestedToken,
           onZoomChanged: { zoom in
             currentZoomMultiplier = zoom
           },
+          onPointUpdated: { point in
+            lastSnappedPoint = point
+          },
           onSelectAnnotation: onSelectAnnotation
         )
         .background(Color.black.opacity(0.94))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: canvasCornerRadius))
         .overlay(
-          RoundedRectangle(cornerRadius: 12)
+          RoundedRectangle(cornerRadius: canvasCornerRadius)
             .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
         )
 
-        HStack(spacing: 8) {
+        HStack(spacing: toolbarSpacing) {
+          if let pt = lastSnappedPoint {
+            Text(formattedCoordinate(pt))
+              .font(.caption2.monospacedDigit().weight(.medium))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 5)
+              .background(.ultraThinMaterial)
+              .clipShape(Capsule())
+              .accessibilityLabel("Last point \(formattedCoordinate(pt))")
+          }
+
           Text(String(format: "%.1fx", currentZoomMultiplier))
             .font(.caption2.monospacedDigit().weight(.semibold))
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .background(.ultraThinMaterial)
             .clipShape(Capsule())
+            .accessibilityLabel(String(format: "Zoom %.1f times", currentZoomMultiplier))
 
           Button {
+            CompanionHaptics.selectionTick()
             fitRequestedToken += 1
           } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
               .font(.caption.weight(.semibold))
-              .padding(6)
+              .padding(8)
               .background(.ultraThinMaterial)
               .clipShape(Circle())
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .accessibilityLabel("Fit image to view")
+          .accessibilityHint("Resets zoom to 100 percent fit")
         }
-        .padding(10)
+        .padding(8)
       }
-      .frame(minHeight: 260)
+      .frame(minHeight: minCanvasHeight)
 
       footerHint
     }
   }
 
+  private func formattedCoordinate(_ pt: CanvasPoint) -> String {
+    switch coordinateSpace.kind {
+    case .room:
+      return String(format: "T %.1f, %.1f", pt.x, pt.y)
+    case .map, .sheet:
+      return String(format: "X %.0f, Y %.0f", pt.x.rounded(), pt.y.rounded())
+    }
+  }
+
   private var toolbarRow: some View {
     ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 6) {
+      HStack(spacing: toolbarSpacing) {
         ForEach(AnnotatorTool.allCases) { tool in
           let active = selectedTool == tool
           Button {
+            if selectedTool != tool {
+              CompanionHaptics.selectionTick()
+            }
             selectedTool = tool
           } label: {
             Label(tool.rawValue, systemImage: tool.systemImage)
@@ -109,37 +200,69 @@ struct PixelImageAnnotatorView: View {
               .background(active ? Color.accentColor : Color.secondary.opacity(0.14))
               .foregroundStyle(active ? Color.white : Color.primary)
               .clipShape(Capsule())
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+          .accessibilityLabel("\(tool.rawValue) tool")
+          .accessibilityAddTraits(active ? .isSelected : [])
         }
 
+        Divider().frame(height: 20)
+
+        Button {
+          CompanionHaptics.selectionTick()
+          gridSnap = gridSnap.next
+        } label: {
+          Label("Snap \(gridSnap.shortLabel)", systemImage: "grid")
+            .font(.caption.monospacedDigit().weight(gridSnap == .off ? .regular : .semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(gridSnap == .off ? Color.secondary.opacity(0.14) : Color.accentColor.opacity(0.2))
+            .foregroundStyle(gridSnap == .off ? Color.primary : Color.accentColor)
+            .clipShape(Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(gridSnap.accessibilityName)
+        .accessibilityHint("Cycles grid snap between Free, 8 pixel, and 16 pixel")
+
         if selectedTool == .pencil {
-          Divider().frame(height: 18)
+          Divider().frame(height: 20)
           Toggle(isOn: $pencilOnlyDrawing) {
             Label(pencilOnlyDrawing ? "Pencil Only" : "Finger + Pencil", systemImage: "applepencil")
               .font(.caption)
           }
           .toggleStyle(.button)
           .tint(.purple)
+          .frame(minHeight: 44)
+          .accessibilityHint("Switches between Apple Pencil only and finger plus Pencil input")
         }
 
         if !draftShapes.isEmpty {
-          Divider().frame(height: 18)
+          Divider().frame(height: 20)
           Button {
+            CompanionHaptics.selectionTick()
             _ = draftShapes.popLast()
           } label: {
             Label("Undo", systemImage: "arrow.uturn.backward")
               .font(.caption)
+              .frame(minWidth: 44, minHeight: 44)
           }
           .buttonStyle(.bordered)
+          .accessibilityLabel("Undo last shape")
 
           Button(role: .destructive) {
+            CompanionHaptics.notify(.warning)
             draftShapes.removeAll()
           } label: {
             Label("Clear (\(draftShapes.count))", systemImage: "trash")
-              .font(.caption)
+              .font(.caption.monospacedDigit())
+              .frame(minWidth: 44, minHeight: 44)
           }
           .buttonStyle(.bordered)
+          .accessibilityLabel("Clear all \(draftShapes.count) draft shapes")
         }
       }
       .padding(.horizontal, 2)
@@ -181,10 +304,13 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
   let existingAnnotations: [CanvasAnnotation]
   @Binding var draftShapes: [CanvasShape]
   let selectedTool: AnnotatorTool
+  let gridSnap: AnnotatorGridSnap
   let pencilOnlyDrawing: Bool
+  let reduceMotion: Bool
   let selectedAnnotationId: String?
   let fitRequestedToken: Int
   let onZoomChanged: (CGFloat) -> Void
+  let onPointUpdated: (CanvasPoint) -> Void
   let onSelectAnnotation: ((CanvasAnnotation) -> Void)?
 
   func makeCoordinator() -> Coordinator {
@@ -219,8 +345,9 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
 
     if context.coordinator.lastFitToken != fitRequestedToken {
       context.coordinator.lastFitToken = fitRequestedToken
+      let animate = !reduceMotion
       DispatchQueue.main.async {
-        uiView.resetZoomToFit(animated: true)
+        uiView.resetZoomToFit(animated: animate)
       }
     }
   }
@@ -231,6 +358,8 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
     var lastFitToken: Int = 0
     private var isExtractingStroke = false
     private var activeDragStart: CGPoint?
+    private var lastSnappedDragPoint: CanvasPoint?
+    private var wasAtZoomFitDetent = true
 
     init(_ parent: AnnotatorScrollCanvasRepresentable) {
       self.parent = parent
@@ -246,13 +375,21 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
       containerView.overlayView.zoomScale = scrollView.zoomScale
       containerView.overlayView.setNeedsDisplay()
       let fitScale = max(containerView.fitZoomScale, 0.0001)
-      parent.onZoomChanged(scrollView.zoomScale / fitScale)
+      let ratio = scrollView.zoomScale / fitScale
+      let nearFitDetent = abs(ratio - 1.0) < 0.04
+      if nearFitDetent && !wasAtZoomFitDetent && scrollView.isZooming {
+        CompanionHaptics.selectionTick()
+      }
+      wasAtZoomFitDetent = nearFitDetent
+      parent.onZoomChanged(ratio)
     }
 
     @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
       guard let container = containerView else { return }
       let scroll = container.scrollView
       let fit = container.fitZoomScale
+      let animate = !parent.reduceMotion
+      CompanionHaptics.selectionTick()
       if abs(scroll.zoomScale - fit) < fit * 0.15 {
         let targetScale = min(scroll.maximumZoomScale, fit * 2.0)
         let point = gesture.location(in: container.contentCanvasView)
@@ -264,9 +401,9 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
           width: width,
           height: height
         )
-        scroll.zoom(to: zoomRect, animated: true)
+        scroll.zoom(to: zoomRect, animated: animate)
       } else {
-        container.resetZoomToFit(animated: true)
+        container.resetZoomToFit(animated: animate)
       }
     }
 
@@ -277,14 +414,18 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
       guard bounds.width > 0, bounds.height > 0 else { return }
 
       if parent.selectedTool == .marker {
-        let gamePt = parent.coordinateSpace.viewPointToGamePoint(pointInCanvas, imageFrame: bounds, clamp: true)
-        parent.draftShapes.append(CanvasShape(type: .marker, points: [gamePt]))
+        let rawPt = parent.coordinateSpace.viewPointToGamePoint(pointInCanvas, imageFrame: bounds, clamp: true)
+        let snappedPt = parent.gridSnap.snapped(rawPt, in: parent.coordinateSpace)
+        parent.draftShapes.append(CanvasShape(type: .marker, points: [snappedPt]))
+        parent.onPointUpdated(snappedPt)
+        CompanionHaptics.lightImpact()
         return
       }
 
       if parent.selectedTool == .inspect {
         let gamePt = parent.coordinateSpace.viewPointToGamePoint(pointInCanvas, imageFrame: bounds, clamp: false)
         if let hit = hitTestAnnotation(at: gamePt) {
+          CompanionHaptics.selectionTick()
           parent.onSelectAnnotation?(hit)
         }
       }
@@ -301,23 +442,30 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
       switch gesture.state {
       case .began:
         activeDragStart = location
+        lastSnappedDragPoint = nil
         updatePreviewShape(tool: tool, from: location, to: location, in: bounds)
       case .changed:
         guard let start = activeDragStart else { return }
         updatePreviewShape(tool: tool, from: start, to: location, in: bounds)
       case .ended:
         guard let start = activeDragStart else { return }
-        let p0 = parent.coordinateSpace.viewPointToGamePoint(start, imageFrame: bounds, clamp: true)
-        let p1 = parent.coordinateSpace.viewPointToGamePoint(location, imageFrame: bounds, clamp: true)
+        let raw0 = parent.coordinateSpace.viewPointToGamePoint(start, imageFrame: bounds, clamp: true)
+        let raw1 = parent.coordinateSpace.viewPointToGamePoint(location, imageFrame: bounds, clamp: true)
+        let p0 = parent.gridSnap.snapped(raw0, in: parent.coordinateSpace)
+        let p1 = parent.gridSnap.snapped(raw1, in: parent.coordinateSpace)
         let shapeType: CanvasShapeType = tool == .rect ? .rect : (tool == .ellipse ? .ellipse : .arrow)
         if p0.distance(to: p1) > 0.05 {
           parent.draftShapes.append(CanvasShape(type: shapeType, points: [p0, p1]))
+          parent.onPointUpdated(p1)
+          CompanionHaptics.lightImpact()
         }
         activeDragStart = nil
+        lastSnappedDragPoint = nil
         container.overlayView.activePreviewShape = nil
         container.overlayView.setNeedsDisplay()
       case .cancelled, .failed:
         activeDragStart = nil
+        lastSnappedDragPoint = nil
         container.overlayView.activePreviewShape = nil
         container.overlayView.setNeedsDisplay()
       default:
@@ -327,8 +475,15 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
 
     private func updatePreviewShape(tool: AnnotatorTool, from start: CGPoint, to end: CGPoint, in bounds: CGRect) {
       guard let container = containerView else { return }
-      let p0 = parent.coordinateSpace.viewPointToGamePoint(start, imageFrame: bounds, clamp: true)
-      let p1 = parent.coordinateSpace.viewPointToGamePoint(end, imageFrame: bounds, clamp: true)
+      let raw0 = parent.coordinateSpace.viewPointToGamePoint(start, imageFrame: bounds, clamp: true)
+      let raw1 = parent.coordinateSpace.viewPointToGamePoint(end, imageFrame: bounds, clamp: true)
+      let p0 = parent.gridSnap.snapped(raw0, in: parent.coordinateSpace)
+      let p1 = parent.gridSnap.snapped(raw1, in: parent.coordinateSpace)
+      if parent.gridSnap != .off, let prev = lastSnappedDragPoint, prev != p1 {
+        CompanionHaptics.selectionTick()
+      }
+      lastSnappedDragPoint = p1
+      parent.onPointUpdated(p1)
       let shapeType: CanvasShapeType = tool == .rect ? .rect : (tool == .ellipse ? .ellipse : .arrow)
       container.overlayView.activePreviewShape = CanvasShape(type: shapeType, points: [p0, p1])
       container.overlayView.setNeedsDisplay()
@@ -366,6 +521,10 @@ private struct AnnotatorScrollCanvasRepresentable: UIViewRepresentable {
         }
         if simplified.count >= 2 {
           parent.draftShapes.append(CanvasShape(type: .path, points: simplified))
+          if let last = simplified.last {
+            parent.onPointUpdated(last)
+          }
+          CompanionHaptics.lightImpact()
         }
       }
     }

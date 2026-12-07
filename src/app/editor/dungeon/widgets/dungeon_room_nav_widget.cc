@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
@@ -21,10 +22,48 @@ std::optional<int> RoomIfValid(int candidate, int room_count) {
   return candidate;
 }
 
-std::string MakeTooltip(const std::optional<int>& target,
-                        const char* direction) {
+std::string MakeDisabledReason(int room_id, DungeonRoomNavWidget::Direction dir,
+                               int room_count) {
+  if (room_id < 0 || room_id >= room_count) {
+    return "Room ID out of range";
+  }
+  switch (dir) {
+    case DungeonRoomNavWidget::Direction::West:
+      return "No room to the West (column 0 grid edge)";
+    case DungeonRoomNavWidget::Direction::North:
+      return "No room to the North (row 0 grid edge)";
+    case DungeonRoomNavWidget::Direction::South:
+      return "No room to the South (bottom grid edge)";
+    case DungeonRoomNavWidget::Direction::East: {
+      const int col = room_id % kRoomMatrixCols;
+      if (col >= kRoomMatrixCols - 1) {
+        return "No room to the East (column 15 grid edge)";
+      }
+      return "No room to the East (end of room table)";
+    }
+  }
+  return "";
+}
+
+std::string MakeTooltip(int room_id, const std::optional<int>& target,
+                        DungeonRoomNavWidget::Direction dir, int room_count) {
   if (!target.has_value()) {
-    return "";
+    return MakeDisabledReason(room_id, dir, room_count);
+  }
+  const char* direction = "";
+  switch (dir) {
+    case DungeonRoomNavWidget::Direction::West:
+      direction = "West";
+      break;
+    case DungeonRoomNavWidget::Direction::North:
+      direction = "North";
+      break;
+    case DungeonRoomNavWidget::Direction::South:
+      direction = "South";
+      break;
+    case DungeonRoomNavWidget::Direction::East:
+      direction = "East";
+      break;
   }
   const auto label = zelda3::GetRoomLabel(*target);
   char buf[192];
@@ -45,7 +84,8 @@ bool ArrowButtonWithTooltip(const char* id, ImGuiDir dir,
     gui::DisabledScope disabled(!enabled);
     pressed = ImGui::ArrowButton(id, dir);
   }
-  if (enabled && ImGui::IsItemHovered() && !tooltip.empty()) {
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+      !tooltip.empty()) {
     ImGui::SetTooltip("%s", tooltip.c_str());
   }
   if (pressed && enabled && on_navigate) {
@@ -78,6 +118,28 @@ DungeonRoomNavWidget::Neighbors DungeonRoomNavWidget::GetNeighbors(
   return out;
 }
 
+std::string DungeonRoomNavWidget::GetDirectionTooltip(int room_id,
+                                                      Direction dir,
+                                                      int room_count) {
+  const Neighbors n = GetNeighbors(room_id, room_count);
+  std::optional<int> target;
+  switch (dir) {
+    case Direction::West:
+      target = n.west;
+      break;
+    case Direction::North:
+      target = n.north;
+      break;
+    case Direction::South:
+      target = n.south;
+      break;
+    case Direction::East:
+      target = n.east;
+      break;
+  }
+  return MakeTooltip(room_id, target, dir, room_count);
+}
+
 bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
                                 const std::function<void(int)>& on_navigate,
                                 int room_count) {
@@ -85,12 +147,15 @@ bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
 
   char room_text[9];
   snprintf(room_text, sizeof(room_text), "%03X", room_id);
-  ImGui::SetNextItemWidth(ImGui::CalcTextSize("00000").x +
-                          ImGui::GetStyle().FramePadding.x * 2.0f);
-  const bool submitted =
-      ImGui::InputText("##RoomId", room_text, sizeof(room_text),
-                       ImGuiInputTextFlags_CharsHexadecimal |
-                           ImGuiInputTextFlags_EnterReturnsTrue);
+  bool submitted = false;
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::SetNextItemWidth(ImGui::CalcTextSize("00000").x +
+                            ImGui::GetStyle().FramePadding.x * 2.0f);
+    submitted = ImGui::InputText("##RoomId", room_text, sizeof(room_text),
+                                 ImGuiInputTextFlags_CharsHexadecimal |
+                                     ImGuiInputTextFlags_EnterReturnsTrue);
+  }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Room ID (hexadecimal, 000-%03X). Press Enter to open.",
                       room_count - 1);
@@ -110,10 +175,14 @@ bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
   ImGui::SameLine();
 
   const Neighbors n = GetNeighbors(room_id, room_count);
-  const std::string tip_w = MakeTooltip(n.west, "West");
-  const std::string tip_n = MakeTooltip(n.north, "North");
-  const std::string tip_s = MakeTooltip(n.south, "South");
-  const std::string tip_e = MakeTooltip(n.east, "East");
+  const std::string tip_w =
+      MakeTooltip(room_id, n.west, Direction::West, room_count);
+  const std::string tip_n =
+      MakeTooltip(room_id, n.north, Direction::North, room_count);
+  const std::string tip_s =
+      MakeTooltip(room_id, n.south, Direction::South, room_count);
+  const std::string tip_e =
+      MakeTooltip(room_id, n.east, Direction::East, room_count);
 
   navigated |=
       ArrowButtonWithTooltip("West", ImGuiDir_Left, n.west, tip_w, on_navigate);

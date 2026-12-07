@@ -642,15 +642,112 @@
 }
 
 /* ============================================
+   Scroll Anchoring Pill & Clear Confirmation
+   ============================================ */
+
+.terminal-anchored-host {
+  position: relative;
+}
+
+.terminal-jump-latest {
+  position: absolute;
+  right: 16px;
+  bottom: 52px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--term-text-dim);
+  background: var(--term-bg-secondary);
+  color: var(--term-text-bright);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.terminal-jump-latest:hover {
+  background: var(--term-chrome-bg);
+  border-color: var(--term-text);
+  transform: translateY(-1px);
+}
+
+.terminal-jump-latest:focus-visible,
+.terminal-clear-confirm-btn:focus-visible {
+  outline: 2px solid var(--term-text-bright);
+  outline-offset: 2px;
+}
+
+.terminal-clear-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  background: var(--term-chrome-bg);
+  border-top: 1px solid var(--term-warning);
+  border-bottom: 1px solid var(--term-border);
+  color: var(--term-warning);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  position: relative;
+  z-index: 5;
+}
+
+.terminal-clear-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.terminal-clear-confirm-btn {
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--term-chrome-border);
+  background: var(--term-bg-secondary);
+  color: var(--term-text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.terminal-clear-confirm-btn:hover {
+  border-color: var(--term-text);
+}
+
+.terminal-clear-confirm-danger {
+  border-color: var(--term-warning);
+  color: var(--term-warning);
+  font-weight: 600;
+}
+
+.terminal-clear-confirm-danger:hover {
+  background: rgba(255, 170, 0, 0.15);
+}
+
+/* ============================================
    Accessibility
    ============================================ */
 
 @media (prefers-reduced-motion: reduce) {
   .terminal-container,
   .terminal-spinner,
-  .terminal-loading-ascii::after {
+  .terminal-loading-ascii::after,
+  .terminal-jump-latest,
+  .terminal-clear-confirm-btn {
     animation: none;
     transition: none;
+  }
+
+  .terminal-jump-latest:hover {
+    transform: none;
   }
 }
 

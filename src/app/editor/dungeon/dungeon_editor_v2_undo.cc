@@ -614,6 +614,34 @@ void DungeonEditorV2::FinalizeEntityUndoAction(int room_id,
           after.entities);
     }
   }
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer && viewer->object_interaction()
+                        .entity_coordinator()
+                        .tile_handler()
+                        .context()
+                        ->current_room_id == room_id) {
+    if (domain == MutationDomain::kDoors) {
+      viewer->TriggerDoorChangePing(pending.before.doors, after.doors);
+    } else if (domain == MutationDomain::kSprites) {
+      auto materialize_sprites =
+          [](const std::vector<DungeonSpriteSnapshot>& snapshots) {
+            std::vector<zelda3::Sprite> sprites;
+            sprites.reserve(snapshots.size());
+            for (const auto& sprite : snapshots) {
+              sprites.emplace_back(sprite.id, sprite.x, sprite.y,
+                                   sprite.subtype, sprite.layer);
+              sprites.back().set_key_drop(sprite.key_drop);
+              sprites.back().set_deleted(sprite.deleted);
+            }
+            return sprites;
+          };
+      viewer->TriggerSpriteChangePing(
+          materialize_sprites(pending.before.sprites),
+          materialize_sprites(after.sprites));
+    } else if (domain == MutationDomain::kItems) {
+      viewer->TriggerItemChangePing(pending.before.items, after.items);
+    }
+  }
   undo_manager_.Push(std::make_unique<DungeonEntitiesAction>(
       room_id, domain, std::move(pending.before), std::move(after),
       [this](int rid, MutationDomain restored_domain,
@@ -643,10 +671,15 @@ absl::Status DungeonEditorV2::RestoreRoomEntities(
     return absl::FailedPreconditionError(
         "Dungeon entity undo room is not loaded");
   }
+  std::vector<zelda3::Room::Door> previous_doors;
+  std::vector<zelda3::Sprite> previous_sprites;
+  std::vector<zelda3::PotItem> previous_items;
   if (domain == MutationDomain::kDoors) {
+    previous_doors = room->GetDoors();
     room->GetDoors() = snapshot.doors;
     room->MarkObjectStreamDirty();
   } else if (domain == MutationDomain::kSprites) {
+    previous_sprites = room->GetSprites();
     std::vector<zelda3::Sprite> restored;
     restored.reserve(snapshot.sprites.size());
     for (const auto& sprite : snapshot.sprites) {
@@ -658,6 +691,7 @@ absl::Status DungeonEditorV2::RestoreRoomEntities(
     room->GetSprites() = std::move(restored);
     room->MarkSpritesDirty();
   } else {
+    previous_items = room->GetPotItems();
     room->GetPotItems() = snapshot.items;
     room->MarkPotItemsDirty();
   }
@@ -684,7 +718,13 @@ absl::Status DungeonEditorV2::RestoreRoomEntities(
       interaction.SetSelectedObjects(objects);
       interaction.entity_coordinator().SetSelectedEntities(
           ValidEntitySelection(*room, snapshot.entities));
-      viewer->TriggerChangePing();
+      if (domain == MutationDomain::kDoors) {
+        viewer->TriggerDoorChangePing(previous_doors, room->GetDoors());
+      } else if (domain == MutationDomain::kSprites) {
+        viewer->TriggerSpriteChangePing(previous_sprites, room->GetSprites());
+      } else {
+        viewer->TriggerItemChangePing(previous_items, room->GetPotItems());
+      }
       undo_restore_triggered_ping_ = true;
     }
   }
@@ -748,6 +788,12 @@ void DungeonEditorV2::FinalizeUndoAction(int room_id) {
       room_id, pending_undo_.before_objects, after_objects, std::move(action));
   if (paired.ok()) {
     undo_manager_.Push(std::move(*paired));
+    if (auto* viewer = GetViewerForRoom(room_id);
+        viewer && (!IsWorkbenchWorkflowEnabled() ||
+                   viewer->current_room_id() == room_id)) {
+      viewer->TriggerObjectChangePing(pending_undo_.before_objects,
+                                      after_objects);
+    }
   } else {
     // The normal handlers preflight before mutation. Retain atomic rollback
     // for callers that finish an edit after its collision context changed.
@@ -857,6 +903,11 @@ void DungeonEditorV2::FinalizeCollisionUndoAction(int room_id) {
     return;
   }
 
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer &&
+      (!IsWorkbenchWorkflowEnabled() || viewer->current_room_id() == room_id)) {
+    viewer->TriggerCollisionChangePing(pending_collision_undo_.before, after);
+  }
   auto action = std::make_unique<DungeonCustomCollisionAction>(
       room_id, std::move(pending_collision_undo_.before), std::move(after),
       [this](int rid, const zelda3::CustomCollisionMap& map) {
@@ -878,8 +929,15 @@ void DungeonEditorV2::RestoreRoomCustomCollision(
     return;
 
   auto& room = rooms_[room_id];
+  const auto previous_map = room.custom_collision();
   room.custom_collision() = map;
   room.MarkCustomCollisionDirty();
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer &&
+      (!IsWorkbenchWorkflowEnabled() || viewer->current_room_id() == room_id)) {
+    viewer->TriggerCollisionChangePing(previous_map, map);
+    undo_restore_triggered_ping_ = true;
+  }
   InvalidateConnectedRoomGraphs();
   if (minecart_track_editor_panel_) {
     minecart_track_editor_panel_->InvalidateRoomAudit();
@@ -1103,9 +1161,13 @@ absl::Status DungeonEditorV2::ApplyMinecartCollisionBatch(
     minecart_track_editor_panel_->InvalidateRoomAudit();
   }
 
-  for (const auto& snapshot : after) {
-    if (auto* viewer = GetViewerForRoom(snapshot.room_id)) {
-      viewer->TriggerChangePing();
+  for (size_t i = 0; i < after.size(); ++i) {
+    if (auto* viewer = GetViewerForRoom(after[i].room_id)) {
+      if (i < before.size() && before[i].room_id == after[i].room_id) {
+        viewer->TriggerCollisionChangePing(before[i].map, after[i].map);
+      } else {
+        viewer->TriggerChangePing();
+      }
     }
   }
   return absl::OkStatus();
@@ -1199,9 +1261,13 @@ absl::Status DungeonEditorV2::ApplyCustomCollisionImportBatch(
     minecart_track_editor_panel_->InvalidateRoomAudit();
   }
 
-  for (const auto& snapshot : after) {
-    if (auto* viewer = GetViewerForRoom(snapshot.room_id)) {
-      viewer->TriggerChangePing();
+  for (size_t i = 0; i < after.size(); ++i) {
+    if (auto* viewer = GetViewerForRoom(after[i].room_id)) {
+      if (i < before.size() && before[i].room_id == after[i].room_id) {
+        viewer->TriggerCollisionChangePing(before[i].map, after[i].map);
+      } else {
+        viewer->TriggerChangePing();
+      }
     }
   }
   return absl::OkStatus();
@@ -1226,10 +1292,11 @@ absl::Status DungeonEditorV2::RestoreRoomCustomCollisionBatch(
 
   for (const auto& snapshot : snapshots) {
     auto& room = *rooms_.GetIfMaterialized(snapshot.room_id);
+    const auto previous_map = room.custom_collision();
     room.custom_collision() = snapshot.map;
     room.MarkCustomCollisionDirty();
     if (auto* viewer = GetViewerForRoom(snapshot.room_id)) {
-      viewer->TriggerChangePing();
+      viewer->TriggerCollisionChangePing(previous_map, snapshot.map);
       undo_restore_triggered_ping_ = true;
     }
   }
@@ -1286,6 +1353,12 @@ void DungeonEditorV2::FinalizeWaterFillUndoAction(int room_id) {
     return;
   }
 
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer &&
+      (!IsWorkbenchWorkflowEnabled() || viewer->current_room_id() == room_id)) {
+    viewer->TriggerWaterFillChangePing(pending_water_fill_undo_.before.offsets,
+                                       after.offsets);
+  }
   auto action = std::make_unique<DungeonWaterFillAction>(
       room_id, std::move(pending_water_fill_undo_.before), std::move(after),
       [this](int rid, const WaterFillSnapshot& snap) {
@@ -1303,6 +1376,7 @@ void DungeonEditorV2::RestoreRoomWaterFill(int room_id,
     return;
 
   auto& room = rooms_[room_id];
+  const auto previous = MakeWaterFillSnapshot(room);
   room.ClearWaterFillZone();
   room.set_water_fill_sram_bit_mask(snap.sram_bit_mask);
   for (uint16_t off : snap.offsets) {
@@ -1311,6 +1385,12 @@ void DungeonEditorV2::RestoreRoomWaterFill(int room_id,
     room.SetWaterFillTile(x, y, /*filled=*/true);
   }
   room.MarkWaterFillDirty();
+  if (auto* viewer = GetViewerForRoom(room_id);
+      viewer &&
+      (!IsWorkbenchWorkflowEnabled() || viewer->current_room_id() == room_id)) {
+    viewer->TriggerWaterFillChangePing(previous.offsets, snap.offsets);
+    undo_restore_triggered_ping_ = true;
+  }
 }
 
 }  // namespace yaze::editor

@@ -70,6 +70,11 @@ class SongBrowserView {
     on_import_asm_ = callback;
   }
 
+  bool CanExportAsm() const { return static_cast<bool>(on_export_asm_); }
+  bool CanImportAsm() const { return static_cast<bool>(on_import_asm_); }
+  const char* ExportAsmDisabledReason(bool has_valid_song = true) const;
+  const char* ImportAsmDisabledReason(bool has_custom_song = true) const;
+
   int GetSelectedSongIndex() const { return selected_song_index_; }
   void SetSelectedSongIndex(int index) { selected_song_index_ = index; }
 

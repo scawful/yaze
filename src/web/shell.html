@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description" content="A modern, cross-platform ROM editor for The Legend of Zelda: A Link to the Past">
 
     <!-- COI service worker for SharedArrayBuffer support (must be at root for proper scope) -->
@@ -45,17 +45,17 @@
       <div class="header-left">
         <img src="assets/yaze.png" alt="yaze" class="logo-icon" style="height: 20px; width: 20px; margin-right: 8px;">
         <span class="logo">yaze</span>
-        <span id="version-badge" class="version-badge" title="Click for debug info">v--</span>
+        <span id="version-badge" class="version-badge tabular-nums" title="Click for debug info">v--</span>
         <div class="toolbar-divider"></div>
         <div class="toolbar-group">
-          <button class="nav-btn" onclick="document.getElementById('rom-input').click()" title="Open ROM (Ctrl+O)">
-            <span class="material-symbols-outlined">folder_open</span>
+          <button class="nav-btn" onclick="document.getElementById('rom-input').click()" title="Open ROM (Ctrl+O)" aria-label="Open ROM">
+            <span class="material-symbols-outlined" aria-hidden="true">folder_open</span>
           </button>
           <!-- ROM Files Dropdown -->
           <div class="dropdown rom-dropdown">
-            <button class="nav-btn" onclick="toggleRomFilesMenu(event)" title="ROM Files">
-              <span class="material-symbols-outlined">description</span>
-              <span class="material-symbols-outlined" style="font-size: 12px; margin-left: -4px;">arrow_drop_down</span>
+            <button class="nav-btn" onclick="toggleRomFilesMenu(event)" title="ROM Files" aria-label="ROM Files" aria-haspopup="true" aria-expanded="false" aria-controls="rom-files-menu">
+              <span class="material-symbols-outlined" aria-hidden="true">description</span>
+              <span class="material-symbols-outlined nav-caret" aria-hidden="true">arrow_drop_down</span>
             </button>
             <div id="rom-files-menu" class="dropdown-content rom-files-dropdown">
               <div style="padding: 8px 12px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">ROM Files</div>
@@ -88,14 +88,14 @@
               </a>
             </div>
           </div>
-          <button class="nav-btn" onclick="saveRom(false)" title="Save ROM (Ctrl+S)">
-            <span class="material-symbols-outlined">save</span>
+          <button class="nav-btn" onclick="saveRom(false)" title="Save ROM (Ctrl+S)" aria-label="Save ROM">
+            <span class="material-symbols-outlined" aria-hidden="true">save</span>
           </button>
-          <button class="nav-btn" onclick="saveRom(true)" title="Save and Download ROM">
-            <span class="material-symbols-outlined">download</span>
+          <button class="nav-btn" onclick="saveRom(true)" title="Save and Download ROM" aria-label="Save and Download ROM">
+            <span class="material-symbols-outlined" aria-hidden="true">download</span>
           </button>
-          <button class="nav-btn" onclick="downloadSaves()" title="Download Emulator Saves (.srm/.sav)">
-            <span class="material-symbols-outlined">sd_card</span>
+          <button class="nav-btn" onclick="downloadSaves()" title="Download Emulator Saves (.srm/.sav)" aria-label="Download Emulator Saves">
+            <span class="material-symbols-outlined" aria-hidden="true">sd_card</span>
           </button>
           <input type="file" id="rom-input" accept=".sfc,.smc">
         </div>
@@ -103,10 +103,10 @@
       
       <!-- Editor Switcher Dropdown -->
       <div class="dropdown editor-dropdown">
-        <button class="nav-btn" onclick="toggleEditorMenu(event)" title="Switch Editor" id="editor-switcher-btn">
-          <span class="material-symbols-outlined">dashboard</span>
-          <span id="current-editor-name" style="font-size: 11px; margin-left: 4px;">Editor</span>
-          <span class="material-symbols-outlined" style="font-size: 12px; margin-left: -2px;">arrow_drop_down</span>
+        <button class="nav-btn" onclick="toggleEditorMenu(event)" title="Switch Editor" id="editor-switcher-btn" aria-haspopup="true" aria-expanded="false" aria-controls="editor-menu">
+          <span class="material-symbols-outlined" aria-hidden="true">dashboard</span>
+          <span id="current-editor-name">Editor</span>
+          <span class="material-symbols-outlined nav-caret" aria-hidden="true">arrow_drop_down</span>
         </button>
         <div id="editor-menu" class="dropdown-content editor-menu-dropdown">
           <div style="padding: 8px 12px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Editors</div>
@@ -148,16 +148,16 @@
         </div>
       </div>
 
-      <div class="header-center" id="header-status">
+      <div class="header-center tabular-nums" id="header-status" role="status" aria-live="polite">
         Ready
       </div>
 
       <div class="header-right">
         <!-- Emulator Controls -->
         <div class="dropdown emulator-dropdown">
-          <button class="nav-btn" onclick="toggleEmulatorMenu(event)" title="Emulator Controls" id="emulator-btn">
-            <span class="material-symbols-outlined">sports_esports</span>
-            <span class="material-symbols-outlined" style="font-size: 12px; margin-left: -4px;">arrow_drop_down</span>
+          <button class="nav-btn" onclick="toggleEmulatorMenu(event)" title="Emulator Controls" id="emulator-btn" aria-label="Emulator Controls" aria-haspopup="true" aria-expanded="false" aria-controls="emulator-menu">
+            <span class="material-symbols-outlined" aria-hidden="true">sports_esports</span>
+            <span class="material-symbols-outlined nav-caret" aria-hidden="true">arrow_drop_down</span>
           </button>
           <div id="emulator-menu" class="dropdown-content emulator-menu-dropdown">
             <div style="padding: 8px 12px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Emulator</div>
@@ -191,9 +191,9 @@
 
         <!-- Layouts Dropdown -->
         <div class="dropdown layout-dropdown">
-          <button class="nav-btn" onclick="toggleLayoutMenu(event)" title="Layout Presets">
-            <span class="material-symbols-outlined">view_quilt</span>
-            <span class="material-symbols-outlined" style="font-size: 12px; margin-left: -4px;">arrow_drop_down</span>
+          <button class="nav-btn" onclick="toggleLayoutMenu(event)" title="Layout Presets" aria-label="Layout Presets" aria-haspopup="true" aria-expanded="false" aria-controls="layout-menu">
+            <span class="material-symbols-outlined" aria-hidden="true">view_quilt</span>
+            <span class="material-symbols-outlined nav-caret" aria-hidden="true">arrow_drop_down</span>
           </button>
           <div id="layout-menu" class="dropdown-content layout-menu-dropdown">
             <div style="padding: 8px 12px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Layout Presets</div>
@@ -232,9 +232,9 @@
 
         <!-- AI Tools Dropdown (for Gemini Antigravity) -->
         <div class="dropdown ai-tools-dropdown">
-          <button class="nav-btn" onclick="toggleAIToolsMenu(event)" title="AI Assistant Tools" id="ai-tools-btn">
-            <span class="material-symbols-outlined">smart_toy</span>
-            <span class="material-symbols-outlined" style="font-size: 12px; margin-left: -4px;">arrow_drop_down</span>
+          <button class="nav-btn" onclick="toggleAIToolsMenu(event)" title="AI Assistant Tools" id="ai-tools-btn" aria-label="AI Assistant Tools" aria-haspopup="true" aria-expanded="false" aria-controls="ai-tools-menu">
+            <span class="material-symbols-outlined" aria-hidden="true">smart_toy</span>
+            <span class="material-symbols-outlined nav-caret" aria-hidden="true">arrow_drop_down</span>
           </button>
           <div id="ai-tools-menu" class="dropdown-content ai-tools-menu-dropdown">
             <div style="padding: 8px 12px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">AI Assistant Tools</div>
@@ -280,30 +280,40 @@
         </div>
 
         <div class="toolbar-divider"></div>
+        <div class="toolbar-group zoom-toolbar-group" role="group" aria-label="Canvas Zoom Controls">
+          <button class="nav-btn" id="zoom-out-btn" onclick="zoomOut()" title="Zoom Out (Ctrl/Cmd+-)" aria-label="Zoom Out">
+            <span class="material-symbols-outlined" aria-hidden="true">zoom_out</span>
+          </button>
+          <button class="nav-btn tabular-nums" id="zoom-level" onclick="resetZoom()" title="Reset to 100% (1:1 true map size) — Ctrl/Cmd+0" aria-label="Reset zoom to 100 percent true map size" style="min-width: 48px; padding: 0 6px; font-size: 12px; font-weight: 600;">100%</button>
+          <button class="nav-btn" id="zoom-in-btn" onclick="zoomIn()" title="Zoom In (Ctrl/Cmd+=)" aria-label="Zoom In">
+            <span class="material-symbols-outlined" aria-hidden="true">zoom_in</span>
+          </button>
+        </div>
+        <div class="toolbar-divider"></div>
         <div class="toolbar-group">
-          <button class="nav-btn" onclick="palette.show()" title="Command Palette (Ctrl+K / Cmd+K)">
-            <span class="material-symbols-outlined">keyboard_command_key</span>
+          <button class="nav-btn" onclick="palette.show()" title="Command Palette (Ctrl+K / Cmd+K)" aria-label="Command Palette">
+            <span class="material-symbols-outlined" aria-hidden="true">keyboard_command_key</span>
           </button>
-          <button class="nav-btn panel-toggle" data-panel="terminal" onclick="panels.toggle('terminal')" title="Toggle Terminal (`)">
-            <span class="material-symbols-outlined">terminal</span>
+          <button class="nav-btn panel-toggle" data-panel="terminal" onclick="panels.toggle('terminal')" title="Toggle Terminal (`)" aria-label="Toggle Terminal" aria-expanded="false">
+            <span class="material-symbols-outlined" aria-hidden="true">terminal</span>
           </button>
-          <button class="nav-btn panel-toggle" data-panel="problems" onclick="panels.toggle('problems')" title="Toggle Problems Panel">
-            <span class="material-symbols-outlined">bug_report</span>
+          <button class="nav-btn panel-toggle" data-panel="problems" onclick="panels.toggle('problems')" title="Toggle Problems Panel" aria-label="Toggle Problems Panel" aria-expanded="false">
+            <span class="material-symbols-outlined" aria-hidden="true">bug_report</span>
           </button>
-          <button class="nav-btn" onclick="pixelInspector.toggle()" title="Toggle Pixel Inspector (Debug)" id="pixel-inspector-btn">
-            <span class="material-symbols-outlined">colorize</span>
+          <button class="nav-btn" onclick="pixelInspector.toggle()" title="Toggle Pixel Inspector (Debug)" id="pixel-inspector-btn" aria-label="Toggle Pixel Inspector" aria-pressed="false">
+            <span class="material-symbols-outlined" aria-hidden="true">colorize</span>
           </button>
-          <button class="nav-btn" onclick="toggleCollabConsole()" title="Collaboration">
-            <span class="material-symbols-outlined">group</span>
+          <button class="nav-btn" onclick="toggleCollabConsole()" title="Collaboration" aria-label="Collaboration">
+            <span class="material-symbols-outlined" aria-hidden="true">group</span>
           </button>
-          <button class="nav-btn" onclick="toggleFullscreen()" title="Fullscreen (F11)" id="fullscreen-btn">
-            <span class="material-symbols-outlined">fullscreen</span>
+          <button class="nav-btn" onclick="toggleFullscreen()" title="Fullscreen (F11)" id="fullscreen-btn" aria-label="Toggle Fullscreen">
+            <span class="material-symbols-outlined" aria-hidden="true">fullscreen</span>
           </button>
         </div>
         <div class="toolbar-divider"></div>
         <div class="dropdown">
-          <button class="nav-btn" onclick="toggleHelpMenu(event)" title="Menu">
-            <span class="material-symbols-outlined">menu</span>
+          <button class="nav-btn" onclick="toggleHelpMenu(event)" title="Menu" aria-label="Menu" aria-haspopup="true" aria-expanded="false" aria-controls="help-menu">
+            <span class="material-symbols-outlined" aria-hidden="true">menu</span>
           </button>
           <div id="help-menu" class="dropdown-content">
             <a href="#" onclick="event.stopPropagation(); showSettings(); closeAllDropdowns(); return false;">
@@ -337,8 +347,8 @@
     <div id="canvas-container">
       <div id="loading-overlay" style="display: flex;">
         <div class="loading-content">
-          <div class="spinner" id="spinner"></div>
-          <div id="status">Initializing...</div>
+          <div class="spinner" id="spinner" aria-hidden="true"></div>
+          <div id="status" role="status" aria-live="polite" class="tabular-nums">Initializing...</div>
           <progress value="0" max="100" id="progress" hidden=1></progress>
         </div>
       </div>
@@ -355,46 +365,56 @@
               data-rom-loaded="false"></canvas>
 
       <!-- Pixel Inspector Overlay -->
-      <div id="pixel-inspector" class="pixel-inspector" style="display: none;">
+      <div id="pixel-inspector" class="pixel-inspector" style="display: none;" role="region" aria-label="Pixel Inspector" aria-hidden="true">
         <div class="pixel-inspector-header">
           <span>Pixel Inspector</span>
-          <button class="pixel-inspector-close" onclick="pixelInspector.toggle()">×</button>
+          <div class="pixel-inspector-actions">
+            <button type="button" id="inspector-dwell-toggle" class="pixel-inspector-toggle active" onclick="pixelInspector.toggleHoverIntent()" aria-pressed="true" title="Toggle hover-intent dwell delay">Dwell</button>
+            <button type="button" id="inspector-freeze-toggle" class="pixel-inspector-toggle" onclick="pixelInspector.toggleFreeze()" aria-pressed="false" title="Freeze or resume live sampling">Live</button>
+            <button type="button" class="pixel-inspector-close" onclick="pixelInspector.toggle()" aria-label="Close Pixel Inspector">×</button>
+          </div>
         </div>
         <div class="pixel-inspector-content">
           <div class="pixel-inspector-row">
             <span class="pixel-inspector-label">Position:</span>
-            <span id="inspector-xy">-</span>
+            <span id="inspector-xy" class="tabular-nums">-</span>
+          </div>
+          <div class="pixel-inspector-row">
+            <span class="pixel-inspector-label">Hex / 555:</span>
+            <span id="inspector-hex" class="tabular-nums">-</span>
+            <span id="inspector-rgb555" class="pixel-inspector-rgb555 tabular-nums">-</span>
           </div>
           <div class="pixel-inspector-row">
             <span class="pixel-inspector-label">Palette Index:</span>
-            <span id="inspector-index">-</span>
+            <span id="inspector-index" class="tabular-nums">-</span>
           </div>
           <div class="pixel-inspector-row">
             <span class="pixel-inspector-label">Actual:</span>
-            <span id="inspector-actual-rgb">-</span>
+            <span id="inspector-actual-rgb" class="tabular-nums">-</span>
             <div id="inspector-actual-swatch" class="color-swatch"></div>
           </div>
           <div class="pixel-inspector-row">
             <span class="pixel-inspector-label">Expected:</span>
-            <span id="inspector-expected-rgb">-</span>
+            <span id="inspector-expected-rgb" class="tabular-nums">-</span>
             <div id="inspector-expected-swatch" class="color-swatch"></div>
           </div>
           <div class="pixel-inspector-row">
             <span class="pixel-inspector-label">Status:</span>
-            <span id="inspector-status">-</span>
+            <span id="inspector-status" aria-live="polite">-</span>
           </div>
+          <div id="inspector-hint" class="pixel-inspector-hint">Hover 180ms to sample · Click to freeze/log · Esc closes</div>
         </div>
       </div>
     </div>
 
     <!-- VSCode-style bottom panel -->
     <div id="panel-container" class="panel-container panel-collapsed">
-      <div class="panel-resize-handle" id="panel-resize-handle"></div>
+      <div class="panel-resize-handle" id="panel-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Resize bottom panel"></div>
       <div class="panel-header">
-        <div class="panel-tabs">
-          <button class="panel-tab active" data-panel="terminal" onclick="panels.switchTab('terminal')">Terminal</button>
-          <button class="panel-tab" data-panel="problems" onclick="panels.switchTab('problems')">Problems</button>
-          <button class="panel-tab" data-panel="output" onclick="panels.switchTab('output')">Output</button>
+        <div class="panel-tabs" role="tablist" aria-label="Bottom panel views">
+          <button class="panel-tab active" data-panel="terminal" role="tab" aria-selected="true" onclick="panels.switchTab('terminal')">Terminal</button>
+          <button class="panel-tab" data-panel="problems" role="tab" aria-selected="false" onclick="panels.switchTab('problems')">Problems</button>
+          <button class="panel-tab" data-panel="output" role="tab" aria-selected="false" onclick="panels.switchTab('output')">Output</button>
         </div>
         <div class="panel-actions">
           <button class="panel-action-btn" onclick="panels.clear()" title="Clear">Clear</button>
@@ -456,7 +476,7 @@
     </div>
 
     <!-- About modal -->
-    <div id="about-modal" class="modal" style="display: none;">
+    <div id="about-modal" class="modal" role="dialog" aria-modal="true" aria-label="About yaze" style="display: none;">
       <div class="modal-content">
         <h2>yaze - Yet Another Zelda3 Editor</h2>
         <p>A modern ROM editor for The Legend of Zelda: A Link to the Past</p>
@@ -472,7 +492,7 @@
     </div>
 
     <!-- Settings Modal -->
-    <div id="settings-modal" class="modal" style="display: none;">
+    <div id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-label="Settings" style="display: none;">
       <div class="modal-content settings-content">
         <div class="modal-header">
           <h2>Settings</h2>
@@ -500,7 +520,7 @@
               <label for="settings-font-size">Font Size</label>
               <div class="setting-input-with-label">
                 <input type="range" id="settings-font-size" min="10" max="16" value="12" step="1" oninput="applyFontSizeSetting(this.value)">
-                <span id="font-size-display">12px</span>
+                <span id="font-size-display" class="tabular-nums">12px</span>
               </div>
             </div>
             <div class="setting-group">
@@ -521,7 +541,7 @@
               <label for="settings-terminal-height">Terminal Height (pixels)</label>
               <div class="setting-input-with-label">
                 <input type="range" id="settings-terminal-height" min="150" max="600" value="250" step="50" oninput="applyTerminalHeightSetting(this.value)">
-                <span id="terminal-height-display">250px</span>
+                <span id="terminal-height-display" class="tabular-nums">250px</span>
               </div>
             </div>
           </div>
@@ -549,7 +569,7 @@
     </div>
 
     <!-- File Manager Modal -->
-    <div id="file-manager-modal" class="modal" style="display: none;">
+    <div id="file-manager-modal" class="modal" role="dialog" aria-modal="true" aria-label="File Manager" style="display: none;">
       <div class="modal-content file-manager-content">
         <div class="modal-header">
           <h2>File Manager</h2>
@@ -577,7 +597,7 @@
             <div class="storage-bar-container">
               <div class="storage-bar" id="storage-bar" style="width: 0%;"></div>
             </div>
-            <span class="storage-text" id="storage-text">Calculating...</span>
+            <span class="storage-text tabular-nums" id="storage-text">Calculating...</span>
           </div>
           <!-- File List -->
           <div class="file-list-header">
@@ -601,7 +621,7 @@
     </div>
 
     <!-- AI Setup Modal -->
-    <div id="ai-setup-modal" class="modal" style="display: none;">
+    <div id="ai-setup-modal" class="modal" role="dialog" aria-modal="true" aria-label="Setup AI" style="display: none;">
       <div class="modal-content settings-content" style="width: 600px;">
         <div class="modal-header">
           <h2>Setup AI (Bring Your Own Key)</h2>
@@ -681,7 +701,7 @@
     </div>
 
     <!-- Delete Confirmation Dialog -->
-    <div id="delete-confirm-dialog" class="modal" style="display: none;">
+    <div id="delete-confirm-dialog" class="modal" role="alertdialog" aria-modal="true" aria-label="Delete File Confirmation" style="display: none;">
       <div class="modal-content confirm-dialog-content">
         <div class="confirm-dialog-icon">
           <span class="material-symbols-outlined">warning</span>
@@ -696,7 +716,7 @@
     </div>
 
     <!-- Rename Dialog -->
-    <div id="rename-dialog" class="modal" style="display: none;">
+    <div id="rename-dialog" class="modal" role="dialog" aria-modal="true" aria-label="Rename File" style="display: none;">
       <div class="modal-content rename-dialog-content">
         <h3>Rename File</h3>
         <input type="text" id="rename-input" class="rename-input" placeholder="Enter new name">

@@ -54,6 +54,50 @@ int RemapSubsetDropToTargetPalette(gui::GfxSubsetDragPayload& drop,
                                    const gfx::SnesPalette& src_palette,
                                    const gfx::SnesPalette& dst_palette);
 
+/// Tracks pixel hover dwell so inspector tooltips wait for deliberate hover
+/// intent (~250ms on the same pixel) instead of flickering during cursor
+/// sweeps.
+struct PixelHoverIntentTracker {
+  static constexpr double kDefaultDwellSeconds = 0.25;
+
+  int hovered_x = -1;
+  int hovered_y = -1;
+  double dwell_start_time = -1.0;
+  double dwell_seconds = kDefaultDwellSeconds;
+  bool active = false;
+
+  void Reset() {
+    hovered_x = -1;
+    hovered_y = -1;
+    dwell_start_time = -1.0;
+    active = false;
+  }
+
+  bool Update(bool cursor_in_canvas, int x, int y, double now_seconds,
+              bool bypass_dwell = false) {
+    if (!cursor_in_canvas || x < 0 || y < 0) {
+      Reset();
+      return false;
+    }
+    if (bypass_dwell) {
+      hovered_x = x;
+      hovered_y = y;
+      dwell_start_time = now_seconds;
+      active = true;
+      return true;
+    }
+    if (x != hovered_x || y != hovered_y || dwell_start_time < 0.0) {
+      hovered_x = x;
+      hovered_y = y;
+      dwell_start_time = now_seconds;
+      active = false;
+      return false;
+    }
+    active = (now_seconds - dwell_start_time) >= dwell_seconds;
+    return active;
+  }
+};
+
 /**
  * @brief Main pixel editing panel for graphics sheets
  *
@@ -64,7 +108,9 @@ class PixelEditorPanel : public WindowContent {
  public:
   explicit PixelEditorPanel(GraphicsEditorState* state, Rom* rom,
                             UndoManager* undo_manager = nullptr)
-      : state_(state), rom_(rom), undo_manager_(undo_manager) {}
+      : state_(state), rom_(rom), undo_manager_(undo_manager) {
+    canvas_.SetWheelZoomEnabled(false);
+  }
   ~PixelEditorPanel() override;
 
   // ==========================================================================
@@ -138,9 +184,18 @@ class PixelEditorPanel : public WindowContent {
   bool show_hover_details() const { return show_pixel_tooltip_; }
   void set_show_hover_details(bool show) {
     show_pixel_tooltip_ = show;
+    if (!show) {
+      pixel_hover_intent_.Reset();
+    }
     if (state_) {
       state_->show_pixel_info_tooltip = show;
     }
+  }
+  double hover_intent_dwell_seconds() const {
+    return pixel_hover_intent_.dwell_seconds;
+  }
+  void set_hover_intent_dwell_seconds(double seconds) {
+    pixel_hover_intent_.dwell_seconds = seconds > 0.0 ? seconds : 0.0;
   }
   bool auto_remap_out_of_depth() const { return auto_remap_out_of_depth_; }
   void set_auto_remap_out_of_depth(bool enable) {
@@ -582,6 +637,7 @@ class PixelEditorPanel : public WindowContent {
   int cursor_x_ = 0;
   int cursor_y_ = 0;
   bool cursor_in_canvas_ = false;
+  PixelHoverIntentTracker pixel_hover_intent_;
 
   // System clipboard (PNG). Copy takes the selection, or the whole sheet
   // when nothing is selected. Paste maps the image onto the sheet's colors

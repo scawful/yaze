@@ -906,10 +906,13 @@ void MusicEditor::DrawSongTrackerWindow(int song_index) {
     ImGui::SetTooltip(tr("Audio not ready - initialize music player first"));
   }
 
-  // Keyboard shortcuts (when window is focused)
-  if (can_play && gui::EditorKeyGuard::CanProcessShortcuts() &&
+  // Fallback playback shortcuts only when no ShortcutManager is wired; when
+  // ShortcutManager is present it owns Space/Esc/=/− via music.* bindings so
+  // each keypress fires exactly once.
+  if (can_play && ShouldHandleInlinePlaybackShortcuts() &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      !ImGui::IsAnyItemActive() && gui::EditorKeyGuard::CanProcessShortcuts() &&
       !gui::EditorKeyGuard::IsModifierHeld()) {
-    // Focused-window shortcuts remain as fallbacks; also registered with ShortcutManager.
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
       TogglePlayPause();
     }
@@ -1116,6 +1119,8 @@ void MusicEditor::DrawPlaybackControl() {
   if (ImGui::CollapsingHeader(ICON_MD_KEYBOARD " Keyboard Shortcuts")) {
     ImGui::BulletText(tr("Space: Play/Pause toggle"));
     ImGui::BulletText(tr("Escape: Stop playback"));
+    ImGui::BulletText(tr("= / -: Speed up / slow down"));
+    ImGui::BulletText(tr(". (Period): Insert Rest / Key-Off in Tracker"));
     ImGui::BulletText(tr("+/-: Increase/decrease speed"));
     ImGui::BulletText(tr("Arrow keys: Navigate in tracker/piano roll"));
     ImGui::BulletText(tr("Z,S,X,D,C,V,G,B,H,N,J,M: Piano keyboard (C to B)"));
@@ -1720,6 +1725,14 @@ void MusicEditor::DrawAsmPopups() {
           ImGui::CloseCurrentPopup();
         }
       }
+    }
+    if (!can_import &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          asm_import_target_index_ < 0
+              ? tr("Select a target song before importing.")
+              : tr("Paste ASM content into the buffer before importing."));
     }
 
     ImGui::SameLine();

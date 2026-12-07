@@ -103,6 +103,40 @@ void RegisterViewportWheelOwner(const ImRect& bounds) {
 
 }  // namespace
 
+CanvasWheelZoomResult EvaluateDesktopWheelZoom(
+    const CanvasWheelZoomInput& input, const CanvasGeometry& geometry,
+    float current_scale, ImVec2 mouse_screen_pos, float min_scale,
+    float max_scale) {
+  CanvasWheelZoomResult result;
+  const float safe_scale =
+      (std::isfinite(current_scale) && current_scale > 0.0f) ? current_scale
+                                                             : 1.0f;
+  result.new_scale = safe_scale;
+  result.new_scrolling = geometry.scrolling;
+
+  if (!input.wheel_zoom_enabled || input.host_owns_wheel ||
+      !input.canvas_hovered || input.want_text_input || input.any_popup_open ||
+      input.any_item_active_other || !input.ctrl_or_super_down ||
+      !std::isfinite(input.wheel_y) || std::abs(input.wheel_y) <= 1e-4f) {
+    return result;
+  }
+
+  constexpr float kDesktopWheelZoomStep = 1.15f;
+  const float clamped_min = std::max(0.05f, min_scale);
+  const float clamped_max = std::max(clamped_min, max_scale);
+  const float unclamped =
+      safe_scale * std::pow(kDesktopWheelZoomStep, input.wheel_y);
+  const float new_scale = std::clamp(unclamped, clamped_min, clamped_max);
+
+  result.consumed = true;
+  result.new_scale = new_scale;
+  if (new_scale != safe_scale) {
+    result.new_scrolling = ComputeScrollForZoomAtScreenPos(
+        geometry, safe_scale, new_scale, mouse_screen_pos);
+  }
+  return result;
+}
+
 // Define constructors and destructor in .cc to avoid incomplete type issues
 // with unique_ptr
 
@@ -364,6 +398,7 @@ void Canvas::ClearSelection() {
   selected_points_.clear();
   selected_tile_pos_ = ImVec2(-1, -1);
   select_rect_active_ = false;
+  rect_drag_in_progress_ = false;
   drawn_tile_pos_ = ImVec2(-1, -1);
 }
 
@@ -772,10 +807,12 @@ void Canvas::DrawBackground(ImVec2 canvas_size,
   // Consume them here to pan/zoom the canvas without triggering ImGui window scrolling.
   if (LayoutHelpers::IsTouchDevice() && IsItemHovered()) {
     ImGuiIO& io = GetIO();
+    const bool popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const float wheel_x = io.MouseWheelH;
     const float wheel_y = io.MouseWheel;
 
-    if (wheel_x != 0.0f || wheel_y != 0.0f) {
+    if (!io.WantTextInput && !popup_open &&
+        (wheel_x != 0.0f || wheel_y != 0.0f)) {
       // Prevent parent windows/child regions from scrolling on touch gestures.
       io.MouseWheelH = 0.0f;
       io.MouseWheel = 0.0f;
@@ -801,6 +838,38 @@ void Canvas::DrawBackground(ImVec2 canvas_size,
         ApplyScrollDelta(state_.geometry,
                          ImVec2(wheel_x * kTouchWheelToPixels,
                                 wheel_y * kTouchWheelToPixels));
+        SyncLegacyGeometryFromState();
+        config_.scrolling = scrolling_;
+      }
+    }
+  } else if (IsItemHovered()) {
+    // Desktop Ctrl/Cmd+Wheel cursor-anchored zoom with strict hover/focus
+    // ownership so wheel input is never stolen from text inputs, popups,
+    // other active widgets, or host viewports owning NoScrollWithMouse.
+    ImGuiIO& io = GetIO();
+    ImGuiWindow* current_window = ImGui::GetCurrentWindow();
+    CanvasWheelZoomInput wheel_input;
+    wheel_input.wheel_zoom_enabled = wheel_zoom_enabled_;
+    wheel_input.host_owns_wheel =
+        !wheel_zoom_explicit_ && current_window != nullptr &&
+        (current_window->Flags & ImGuiWindowFlags_NoScrollWithMouse) != 0;
+    wheel_input.canvas_hovered = true;
+    wheel_input.want_text_input = io.WantTextInput;
+    wheel_input.any_popup_open =
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    wheel_input.any_item_active_other =
+        ImGui::IsAnyItemActive() && !IsItemActive();
+    wheel_input.ctrl_or_super_down = io.KeyCtrl || io.KeySuper;
+    wheel_input.wheel_y = io.MouseWheel;
+
+    const CanvasWheelZoomResult zoom_result = EvaluateDesktopWheelZoom(
+        wheel_input, state_.geometry, global_scale_, io.MousePos);
+    if (zoom_result.consumed) {
+      io.MouseWheel = 0.0f;
+      ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+      if (zoom_result.new_scale != global_scale_) {
+        set_global_scale(zoom_result.new_scale);
+        state_.geometry.scrolling = zoom_result.new_scrolling;
         SyncLegacyGeometryFromState();
         config_.scrolling = scrolling_;
       }
@@ -1265,8 +1334,25 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
 
   // Update hover state
   is_hovered_ = IsItemHovered();
+  const ImGuiIO& cancel_io = ImGui::GetIO();
+  if (rect_drag_in_progress_ &&
+      ((!cancel_io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+    rect_drag_in_progress_ = false;
+    selection_.rectangle_drag = {};
+    selection_.selected_points.clear();
+    selection_.selected_tiles.clear();
+    selection_.select_rect_active = false;
+    selected_points_.clear();
+    selected_tiles_.clear();
+    select_rect_active_ = false;
+    return;
+  }
   if (!is_hovered_ || !draw_list_ || tile_size <= 0) {
     selection_.rectangle_drag.Update(false, ImGuiMouseButton_Right, {});
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+      rect_drag_in_progress_ = false;
+    }
     return;
   }
 
@@ -1315,6 +1401,7 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
         static_cast<float>(anchor_tile_y * tile_size));
 
     if (action == RectangleDrag::Event::kPressed) {
+      rect_drag_in_progress_ = true;
       if (cur_tile_x >= 0 && cur_tile_y >= 0) {
         selection_.selected_tile_pos = ImVec2(static_cast<float>(cur_tile_x),
                                               static_cast<float>(cur_tile_y));
@@ -1324,6 +1411,7 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
       selection_.selected_points.clear();
       selection_.select_rect_active = false;
     } else if (action == RectangleDrag::Event::kDragging) {
+      rect_drag_in_progress_ = true;
       const int min_tx = std::min(anchor_tile_x, cur_tile_x);
       const int min_ty = std::min(anchor_tile_y, cur_tile_y);
       const int max_tx = std::max(anchor_tile_x, cur_tile_x);
@@ -1337,6 +1425,7 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
                                       effective_scale);
       draw_list_->AddRect(start, end, kWhiteColor);
     } else if (action == RectangleDrag::Event::kCompleted) {
+      rect_drag_in_progress_ = false;
       const int min_tx = std::min(anchor_tile_x, cur_tile_x);
       const int min_ty = std::min(anchor_tile_y, cur_tile_y);
       const int max_tx = std::max(anchor_tile_x, cur_tile_x);

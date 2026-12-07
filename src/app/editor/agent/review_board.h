@@ -310,8 +310,29 @@ struct AgentReviewCard {
   std::string panel;
   std::vector<std::string> screenshot_paths;
   std::vector<AgentReviewActionChip> actions;
+  std::optional<bool> verified;
+  std::vector<std::string> verification_checks;
+  std::string provenance;
+  std::string diff_summary;
   std::filesystem::path file_path;
 };
+
+enum class TrustVerificationState {
+  kVerified = 0,    // Automated checks / integrity hashes verified
+  kUnverified = 1,  // No automated verification evidence attached
+  kWarning = 2,     // Warnings, stale/superseded state, or failed check
+};
+
+struct TrustCalibrationCue {
+  TrustVerificationState state = TrustVerificationState::kUnverified;
+  std::string badge_label;
+  std::string provenance_summary;
+  std::string diff_summary;
+};
+
+// Pure trust-calibration evaluators for Review Boards and Agent Review Cards.
+TrustCalibrationCue EvaluateReviewBoardTrust(const ReviewBoard& board);
+TrustCalibrationCue EvaluateReviewCardTrust(const AgentReviewCard& card);
 
 struct ReviewBoardScanError {
   std::string path;

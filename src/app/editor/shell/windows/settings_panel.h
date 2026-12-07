@@ -115,12 +115,17 @@ class SettingsPanel : public Editor {
 
   static std::vector<CategoryDescriptor> FilterCategories(
       Scope scope, const std::string& query);
+  // Searches settings categories across all scopes (Application, Workspace,
+  // Project) so users can locate any setting without guessing its tab first.
+  static std::vector<CategoryDescriptor> SearchAllCategories(
+      const std::string& query);
 
  private:
   void DrawScopeTabs();
   void DrawCategoryNavigation(const std::vector<CategoryDescriptor>& categories,
-                              bool compact);
-  void DrawCategoryContent(const std::string& category_id);
+                              bool compact, bool show_scope_badge = false);
+  void DrawCategoryContent(const std::string& category_id,
+                           bool show_scope_badge = false);
   void EnsureActiveCategory(const std::vector<CategoryDescriptor>& categories);
 
   friend class SettingsPanelTestPeer;

@@ -207,7 +207,7 @@ class WasmControlApi {
    * @return JSON array of action paths
    */
   static std::string GetAvailableMenuActions();
-  
+
   /**
    * @brief Toggle the visibility of the menu bar
    * @return JSON result with new visibility state
@@ -297,6 +297,18 @@ class WasmControlApi {
    */
   static std::string GetEditorSelection();
 
+  /**
+   * @brief Set the active editor canvas zoom scale (e.g. 1.0 = 100% true size)
+   * @param scale Target zoom scale (clamped to valid range [0.1, 5.0])
+   * @return JSON with success, applied scale, and active editor
+   */
+  static std::string SetCanvasZoom(float scale);
+  static std::string GetCanvasZoom();
+  static std::string ResetCanvasView();
+  static float SetCanvasZoomScale(float scale);
+  static float GetCanvasZoomScale();
+  static float ResetCanvasViewScale();
+
   // ============================================================================
   // Read-only Data APIs
   // ============================================================================
@@ -349,7 +361,8 @@ class WasmControlApi {
    * @param palette_id Palette ID within group
    * @return JSON with colors array
    */
-  static std::string GetPaletteData(const std::string& group_name, int palette_id);
+  static std::string GetPaletteData(const std::string& group_name,
+                                    int palette_id);
 
   /**
    * @brief Get list of available palette groups
@@ -364,7 +377,8 @@ class WasmControlApi {
    * @param size Font size
    * @return JSON result with success/error
    */
-  static std::string LoadFont(const std::string& name, const std::string& data, float size);
+  static std::string LoadFont(const std::string& name, const std::string& data,
+                              float size);
 
   // ============================================================================
   // GUI Automation APIs (for LLM agents)
@@ -551,8 +565,12 @@ class WasmControlApi {
   static std::string ShowAllPanels() { return ShowAllWindows(); }
   static std::string HideAllWindows() { return "{}"; }
   static std::string HideAllPanels() { return HideAllWindows(); }
-  static std::string ShowAllWindowsInCategory(const std::string&) { return "{}"; }
-  static std::string HideAllWindowsInCategory(const std::string&) { return "{}"; }
+  static std::string ShowAllWindowsInCategory(const std::string&) {
+    return "{}";
+  }
+  static std::string HideAllWindowsInCategory(const std::string&) {
+    return "{}";
+  }
   static std::string ShowOnlyWindow(const std::string&) { return "{}"; }
   static std::string SetPanelLayout(const std::string&) { return "{}"; }
   static std::string GetAvailableLayouts() { return "[]"; }
@@ -572,6 +590,14 @@ class WasmControlApi {
   static std::string GetCurrentDungeonRoom() { return "{}"; }
   static std::string GetCurrentOverworldMap() { return "{}"; }
   static std::string GetEditorSelection() { return "{}"; }
+  static std::string SetCanvasZoom(float) { return "{}"; }
+  static std::string GetCanvasZoom() { return "{\"scale\":1.0}"; }
+  static std::string ResetCanvasView() { return "{\"scale\":1.0}"; }
+  static float SetCanvasZoomScale(float scale) {
+    return scale > 0.0f ? scale : 1.0f;
+  }
+  static float GetCanvasZoomScale() { return 1.0f; }
+  static float ResetCanvasViewScale() { return 1.0f; }
   // Read-only Data APIs
   static std::string GetRoomTileData(int) { return "{}"; }
   static std::string GetRoomObjects(int) { return "[]"; }
@@ -597,7 +623,9 @@ class WasmControlApi {
   static std::string AgentGetProposals() { return "[]"; }
   static std::string AgentAcceptProposal(const std::string&) { return "{}"; }
   static std::string AgentRejectProposal(const std::string&) { return "{}"; }
-  static std::string AgentGetProposalDetails(const std::string&) { return "{}"; }
+  static std::string AgentGetProposalDetails(const std::string&) {
+    return "{}";
+  }
   static std::string AgentOpenSidebar() { return "{}"; }
   static std::string AgentCloseSidebar() { return "{}"; }
 };

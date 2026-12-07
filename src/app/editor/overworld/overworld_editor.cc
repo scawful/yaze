@@ -545,7 +545,7 @@ void OverworldEditor::Initialize() {
   map_properties_system_->SetOpenMapPropertiesCallback(
       [this]() { OpenMapPropertiesWindow(); });
   map_properties_system_->SetContextNavigationCallbacks(
-      [this]() { ResetOverworldView(); }, [this]() { ZoomIn(); },
+      [this]() { SetZoomScale(kOverworldDefaultZoom); }, [this]() { ZoomIn(); },
       [this]() { ZoomOut(); }, [this]() { ZoomToFit(); },
       [this]() { CenterOverworldView(); });
   map_properties_system_->SetContextViewToggles(
@@ -613,23 +613,21 @@ void OverworldEditor::InitInteractionCoordinator() {
     (void)DuplicateSelectedItem();
   };
   sink.on_nudge_selected = [this](int delta_x, int delta_y, bool shift_held) {
-    const int step = shift_held ? 16 : 1;
-    (void)this->NudgeSelectedItem(delta_x * step, delta_y * step);
+    (void)NudgeSelectedItem(delta_x * (shift_held ? 16 : 1),
+                            delta_y * (shift_held ? 16 : 1));
   };
   sink.on_entity_context_menu = [this](zelda3::GameEntity* entity) {
-    if (dependencies_.window_manager) {
-      auto* workbench = static_cast<OverworldEntityWorkbench*>(
-          dependencies_.window_manager->GetWindowContent(
-              "overworld.entity_workbench"));
-      if (workbench) {
-        workbench->OpenContextMenuFor(entity);
-      }
+    if (!dependencies_.window_manager)
+      return;
+    if (auto* workbench = static_cast<OverworldEntityWorkbench*>(
+            dependencies_.window_manager->GetWindowContent(
+                "overworld.entity_workbench"))) {
+      workbench->OpenContextMenuFor(entity);
     }
   };
   sink.on_entity_double_click = [this](zelda3::GameEntity* entity) {
-    if (!entity) {
+    if (!entity)
       return;
-    }
     switch (entity->entity_type_) {
       case zelda3::GameEntity::EntityType::kExit:
         this->jump_to_tab_ =
@@ -644,15 +642,13 @@ void OverworldEditor::InitInteractionCoordinator() {
     }
   };
   sink.can_edit_items = [this]() {
-    // Items mode, or no entity focus with an item selected, in select mode.
-    if (current_mode != EditingMode::MOUSE) {
-      return false;
-    }
-    if (entity_edit_mode_ == EntityEditMode::ITEMS) {
-      return true;
-    }
-    return entity_edit_mode_ == EntityEditMode::NONE &&
-           GetSelectedItem() != nullptr;
+    return current_mode == EditingMode::MOUSE &&
+           (entity_edit_mode_ == EntityEditMode::ITEMS ||
+            (entity_edit_mode_ == EntityEditMode::NONE &&
+             GetSelectedItem() != nullptr));
+  };
+  sink.on_reset_zoom_true_size = [this]() {
+    SetZoomScale(kOverworldDefaultZoom);
   };
   sink.on_undo = [this]() {
     status_ = Undo();
@@ -3902,6 +3898,10 @@ void OverworldEditor::DrawFocusedMapCanvas(
     canvas->ZoomOut();
   }
   ImGui::SameLine();
+  if (ImGui::SmallButton("1:1##FocusedOwZoomReset")) {
+    canvas->set_global_scale(kOverworldDefaultZoom);
+  }
+  ImGui::SameLine();
   if (gui::SmallIconButton(ICON_MD_ZOOM_IN "##FocusedOwZoomIn")) {
     canvas->ZoomIn();
   }
@@ -3974,9 +3974,9 @@ void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
                                absl::StrFormat("0x%03X", current_tile16_));
   StatusBarSegmentOptions zoom_options;
   zoom_options.tooltip =
-      "Canvas zoom (100% = 1:1 map pixels). Click to reset to 100%.";
+      "Canvas zoom (100% = 1:1 true size). Click or press 0 / Cmd+0 to reset.";
   zoom_options.on_click = [this]() {
-    SetZoomScale(1.0f);
+    SetZoomScale(kOverworldDefaultZoom);
   };
   status_bar->SetZoom(active_canvas.global_scale(), std::move(zoom_options));
   (void)ContributeHoverPosToStatusBar(status_bar);

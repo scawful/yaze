@@ -3,6 +3,9 @@
 
 #include "app/platform/wasm/wasm_control_api.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include <emscripten.h>
 #include <emscripten/bind.h>
 
@@ -11,12 +14,14 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/session_types.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/system/session/session_coordinator.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/automation/widget_measurement.h"
 #include "app/gui/core/platform_keys.h"
+#include "app/gui/core/touch_input.h"
 #include "app/platform/wasm/wasm_settings.h"
 #include "rom/rom.h"
 #include "nlohmann/json.hpp"
@@ -315,6 +320,52 @@ EM_JS(void, SetupYazeControlApi, (), {
     getPlatformInfo: function() {
       if (Module.controlGetPlatformInfo) {
         try { return JSON.parse(Module.controlGetPlatformInfo()); }
+        catch(e) { return {error: e.message}; }
+      }
+      return {error: "API not ready"};
+    },
+
+    // Canvas zoom control (true 1:1 size = 1.0)
+    setCanvasZoom: function(scale) {
+      if (Module.ccall && Module._SetCanvasZoom) {
+        try {
+          var applied = Module.ccall('SetCanvasZoom', 'number', ['number'], [scale]);
+          return {success: true, scale: applied};
+        }
+        catch(e) { return {error: e.message}; }
+      }
+      if (Module.controlSetCanvasZoom) {
+        try { return JSON.parse(Module.controlSetCanvasZoom(scale)); }
+        catch(e) { return {error: e.message}; }
+      }
+      return {error: "API not ready"};
+    },
+
+    getCanvasZoom: function() {
+      if (Module.ccall && Module._GetCanvasZoom) {
+        try {
+          var current = Module.ccall('GetCanvasZoom', 'number', [], []);
+          return {scale: current};
+        }
+        catch(e) { return {error: e.message}; }
+      }
+      if (Module.controlGetCanvasZoom) {
+        try { return JSON.parse(Module.controlGetCanvasZoom()); }
+        catch(e) { return {error: e.message}; }
+      }
+      return {error: "API not ready"};
+    },
+
+    resetCanvasView: function() {
+      if (Module.ccall && Module._ResetCanvasView) {
+        try {
+          var applied = Module.ccall('ResetCanvasView', 'number', [], []);
+          return {success: true, scale: applied};
+        }
+        catch(e) { return {error: e.message}; }
+      }
+      if (Module.controlResetCanvasView) {
+        try { return JSON.parse(Module.controlResetCanvasView()); }
         catch(e) { return {error: e.message}; }
       }
       return {error: "API not ready"};
@@ -1647,6 +1698,183 @@ std::string WasmControlApi::GetEditorSelection() {
   return result.dump();
 }
 
+namespace {
+
+constexpr float kWasmMinCanvasZoom = 0.1f;
+constexpr float kWasmMaxCanvasZoom = 5.0f;
+
+float QueryActiveCanvasZoom(editor::EditorManager* editor_manager,
+                            std::string* editor_name_out) {
+  if (editor_name_out) {
+    *editor_name_out = "none";
+  }
+  if (!editor_manager) {
+    const float touch_zoom = gui::TouchInput::GetZoomLevel();
+    return (std::isfinite(touch_zoom) && touch_zoom > 0.0f) ? touch_zoom : 1.0f;
+  }
+
+  auto* current = editor_manager->GetCurrentEditor();
+  auto* editor_set = editor_manager->GetCurrentEditorSet();
+  if (current && editor_set) {
+    if (current->type() == editor::EditorType::kOverworld) {
+      if (editor_name_out) *editor_name_out = "Overworld";
+      if (auto* overworld = editor_set->GetOverworldEditor()) {
+        const float scale = overworld->ActiveOverworldCanvas().global_scale();
+        if (std::isfinite(scale) && scale > 0.0f) {
+          return scale;
+        }
+      }
+    } else if (current->type() == editor::EditorType::kGraphics) {
+      if (editor_name_out) *editor_name_out = "Graphics";
+      if (auto* graphics = editor_set->GetGraphicsEditor()) {
+        const float scale = graphics->PixelEditorZoom();
+        if (std::isfinite(scale) && scale > 0.0f) {
+          return scale;
+        }
+      }
+    }
+  }
+
+  const float touch_zoom = gui::TouchInput::GetZoomLevel();
+  return (std::isfinite(touch_zoom) && touch_zoom > 0.0f) ? touch_zoom : 1.0f;
+}
+
+float ApplyActiveCanvasZoom(editor::EditorManager* editor_manager,
+                            float requested_scale,
+                            std::string* editor_name_out) {
+  const float clamped =
+      std::clamp(requested_scale, kWasmMinCanvasZoom, kWasmMaxCanvasZoom);
+  gui::TouchInput::SetZoomLevel(clamped);
+
+  if (editor_name_out) {
+    *editor_name_out = "none";
+  }
+  if (!editor_manager) {
+    return clamped;
+  }
+
+  auto* current = editor_manager->GetCurrentEditor();
+  auto* editor_set = editor_manager->GetCurrentEditorSet();
+  if (current && editor_set) {
+    if (current->type() == editor::EditorType::kOverworld) {
+      if (editor_name_out) *editor_name_out = "Overworld";
+      if (auto* overworld = editor_set->GetOverworldEditor()) {
+        overworld->SetZoomScale(clamped);
+        const float applied = overworld->ActiveOverworldCanvas().global_scale();
+        if (std::isfinite(applied) && applied > 0.0f) {
+          gui::TouchInput::SetZoomLevel(applied);
+          return applied;
+        }
+      }
+    } else if (current->type() == editor::EditorType::kGraphics) {
+      if (editor_name_out) *editor_name_out = "Graphics";
+      if (auto* graphics = editor_set->GetGraphicsEditor()) {
+        graphics->SetPixelEditorZoom(clamped);
+        const float applied = graphics->PixelEditorZoom();
+        if (std::isfinite(applied) && applied > 0.0f) {
+          gui::TouchInput::SetZoomLevel(applied);
+          return applied;
+        }
+      }
+    }
+  }
+
+  return clamped;
+}
+
+float ResetActiveCanvasView(editor::EditorManager* editor_manager,
+                            std::string* editor_name_out) {
+  gui::TouchInput::ResetCanvasState();
+
+  if (editor_name_out) {
+    *editor_name_out = "none";
+  }
+  if (!editor_manager) {
+    return 1.0f;
+  }
+
+  auto* current = editor_manager->GetCurrentEditor();
+  auto* editor_set = editor_manager->GetCurrentEditorSet();
+  if (current && editor_set) {
+    if (current->type() == editor::EditorType::kOverworld) {
+      if (editor_name_out) *editor_name_out = "Overworld";
+      if (auto* overworld = editor_set->GetOverworldEditor()) {
+        overworld->ResetOverworldView();
+        // Guarantee exact 1.0f true 1:1 size even if ResetOverworldView deferred
+        // or left a non-unit scale.
+        if (std::fabs(overworld->ActiveOverworldCanvas().global_scale() - 1.0f) >
+            1e-4f) {
+          overworld->SetZoomScale(1.0f);
+        }
+        return overworld->ActiveOverworldCanvas().global_scale();
+      }
+    } else if (current->type() == editor::EditorType::kGraphics) {
+      if (editor_name_out) *editor_name_out = "Graphics";
+      if (auto* graphics = editor_set->GetGraphicsEditor()) {
+        graphics->SetPixelEditorZoom(1.0f);
+        return graphics->PixelEditorZoom();
+      }
+    }
+  }
+
+  return 1.0f;
+}
+
+}  // namespace
+
+std::string WasmControlApi::SetCanvasZoom(float scale) {
+  nlohmann::json result;
+  if (!std::isfinite(scale) || scale <= 0.0f) {
+    result["error"] = "Invalid zoom scale";
+    return result.dump();
+  }
+
+  std::string editor_name;
+  const float applied = ApplyActiveCanvasZoom(
+      IsReady() ? editor_manager_ : nullptr, scale, &editor_name);
+  result["success"] = true;
+  result["scale"] = applied;
+  result["editor"] = editor_name;
+  return result.dump();
+}
+
+std::string WasmControlApi::GetCanvasZoom() {
+  nlohmann::json result;
+  std::string editor_name;
+  const float scale = QueryActiveCanvasZoom(
+      IsReady() ? editor_manager_ : nullptr, &editor_name);
+  result["scale"] = scale;
+  result["editor"] = editor_name;
+  return result.dump();
+}
+
+std::string WasmControlApi::ResetCanvasView() {
+  nlohmann::json result;
+  std::string editor_name;
+  const float applied = ResetActiveCanvasView(
+      IsReady() ? editor_manager_ : nullptr, &editor_name);
+  result["success"] = true;
+  result["scale"] = applied;
+  result["editor"] = editor_name;
+  return result.dump();
+}
+
+float WasmControlApi::SetCanvasZoomScale(float scale) {
+  if (!std::isfinite(scale) || scale <= 0.0f) {
+    return GetCanvasZoomScale();
+  }
+  return ApplyActiveCanvasZoom(IsReady() ? editor_manager_ : nullptr, scale,
+                               nullptr);
+}
+
+float WasmControlApi::GetCanvasZoomScale() {
+  return QueryActiveCanvasZoom(IsReady() ? editor_manager_ : nullptr, nullptr);
+}
+
+float WasmControlApi::ResetCanvasViewScale() {
+  return ResetActiveCanvasView(IsReady() ? editor_manager_ : nullptr, nullptr);
+}
+
 // ============================================================================
 // Read-only Data APIs Implementation
 // ============================================================================
@@ -2429,6 +2657,9 @@ EMSCRIPTEN_BINDINGS(wasm_control_api) {
   emscripten::function("editorGetCurrentDungeonRoom", &WasmControlApi::GetCurrentDungeonRoom);
   emscripten::function("editorGetCurrentOverworldMap", &WasmControlApi::GetCurrentOverworldMap);
   emscripten::function("editorGetSelection", &WasmControlApi::GetEditorSelection);
+  emscripten::function("controlSetCanvasZoom", &WasmControlApi::SetCanvasZoom);
+  emscripten::function("controlGetCanvasZoom", &WasmControlApi::GetCanvasZoom);
+  emscripten::function("controlResetCanvasView", &WasmControlApi::ResetCanvasView);
 
   // Read-only Data APIs
   emscripten::function("dataGetRoomTileData", &WasmControlApi::GetRoomTileData);
@@ -2527,6 +2758,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* SwitchEditorFromWeb(
   result = yaze::app::platform::WasmControlApi::SwitchEditor(
       editor_name ? editor_name : "");
   return result.c_str();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE float SetCanvasZoom(float scale) {
+  return yaze::app::platform::WasmControlApi::SetCanvasZoomScale(scale);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE float GetCanvasZoom() {
+  return yaze::app::platform::WasmControlApi::GetCanvasZoomScale();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE float ResetCanvasView() {
+  return yaze::app::platform::WasmControlApi::ResetCanvasViewScale();
 }
 
 #endif  // __EMSCRIPTEN__

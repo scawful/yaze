@@ -509,16 +509,26 @@ void ScreenEditor::DrawInventoryToolset() {
 
     ImGui::TableNextColumn();
     {
-      gui::DisabledScope disabled_undo(!undo_manager_.CanUndo());
+      const bool can_undo = undo_manager_.CanUndo();
+      gui::DisabledScope disabled_undo(!can_undo);
       if (gui::ToolbarIconButton(ICON_MD_UNDO, "Undo")) {
         status_ = Undo();
+      }
+      if (!can_undo &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("Nothing to undo."));
       }
     }
     ImGui::TableNextColumn();
     {
-      gui::DisabledScope disabled_redo(!undo_manager_.CanRedo());
+      const bool can_redo = undo_manager_.CanRedo();
+      gui::DisabledScope disabled_redo(!can_redo);
       if (gui::ToolbarIconButton(ICON_MD_REDO, "Redo")) {
         status_ = Redo();
+      }
+      if (!can_redo &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("Nothing to redo."));
       }
     }
     ImGui::TableNextColumn();
@@ -534,12 +544,22 @@ void ScreenEditor::DrawInventoryToolset() {
     ImGui::TableNextColumn();
     ImGui::Text(ICON_MD_MORE_VERT);
     ImGui::TableNextColumn();
-    if (gui::ToolbarIconButton(ICON_MD_DRAW, "Draw Mode")) {
-      current_mode_ = EditingMode::DRAW;
+    {
+      gui::DisabledScope disabled_draw(true);
+      gui::ToolbarIconButton(ICON_MD_DRAW);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", tr("Inventory canvas editing is not yet wired; preview only."));
     }
     ImGui::TableNextColumn();
-    if (gui::ToolbarIconButton(ICON_MD_BUILD, "Build Mode")) {
-      // current_mode_ = EditingMode::BUILD;
+    {
+      gui::DisabledScope disabled_build(true);
+      gui::ToolbarIconButton(ICON_MD_BUILD);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", tr("Inventory canvas editing is not yet wired; preview only."));
     }
 
     ImGui::EndTable();
@@ -796,15 +816,35 @@ void ScreenEditor::DrawDungeonMapsTabs() {
     status_ = ChangeDungeonMapFloorCount(/*basement=*/false, /*add=*/true);
   }
   ImGui::SameLine();
-  if (gui::AutoButton(tr("Remove Floor"), button_size)) {
-    status_ = ChangeDungeonMapFloorCount(/*basement=*/false, /*add=*/false);
+  {
+    const bool can_remove_floor = CanRemoveDungeonFloor(/*basement=*/false);
+    gui::DisabledScope disabled(!can_remove_floor);
+    if (gui::AutoButton(tr("Remove Floor"), button_size)) {
+      status_ = ChangeDungeonMapFloorCount(/*basement=*/false, /*add=*/false);
+    }
+    if (!can_remove_floor &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          GetDungeonMapRemoveFloorDisabledReason(/*basement=*/false).c_str());
+    }
   }
   if (gui::AutoButton(tr("Add Basement"), button_size)) {
     status_ = ChangeDungeonMapFloorCount(/*basement=*/true, /*add=*/true);
   }
   ImGui::SameLine();
-  if (gui::AutoButton(tr("Remove Basement"), button_size)) {
-    status_ = ChangeDungeonMapFloorCount(/*basement=*/true, /*add=*/false);
+  {
+    const bool can_remove_basement = CanRemoveDungeonFloor(/*basement=*/true);
+    gui::DisabledScope disabled(!can_remove_basement);
+    if (gui::AutoButton(tr("Remove Basement"), button_size)) {
+      status_ = ChangeDungeonMapFloorCount(/*basement=*/true, /*add=*/false);
+    }
+    if (!can_remove_basement &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          GetDungeonMapRemoveFloorDisabledReason(/*basement=*/true).c_str());
+    }
   }
 
   if (gui::AutoButton(tr("Copy Floor"), button_size)) {
@@ -819,7 +859,7 @@ void ScreenEditor::DrawDungeonMapsTabs() {
   }
   if (!has_copied_floor_ &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(tr("Copy a floor first before pasting."));
+    ImGui::SetTooltip("%s", tr("Copy a floor first before pasting."));
   }
 }
 
@@ -1047,31 +1087,34 @@ void ScreenEditor::DrawDungeonMapsEditor() {
     return;
   }
 
-  // Dungeon map editing uses the floor room grid and Tile16 palette directly;
-  // title/overworld mode toggles do not apply here.
+  // Dungeon maps are edited directly via the floor room grid and Tile16
+  // palette below (no Draw/Edit canvas mode toggle applies here).
   {
-    gui::DisabledScope disabled(true);
-    gui::ToolbarIconButton(ICON_MD_DRAW);
-  }
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        tr("Dungeon map tiles are edited via the grid and Tile16 palette "
-           "below."));
+    const bool can_undo = undo_manager_.CanUndo();
+    gui::DisabledScope disabled_undo(!can_undo);
+    if (gui::ToolbarIconButton(ICON_MD_UNDO, "Undo dungeon map edit")) {
+      status_ = Undo();
+    }
+    if (!can_undo &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Nothing to undo."));
+    }
   }
   ImGui::SameLine();
   {
-    gui::DisabledScope disabled(true);
-    gui::ToolbarIconButton(ICON_MD_EDIT);
-  }
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        tr("Dungeon map tiles are edited via the grid and Tile16 palette "
-           "below."));
+    const bool can_redo = undo_manager_.CanRedo();
+    gui::DisabledScope disabled_redo(!can_redo);
+    if (gui::ToolbarIconButton(ICON_MD_REDO, "Redo dungeon map edit")) {
+      status_ = Redo();
+    }
+    if (!can_redo &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Nothing to redo."));
+    }
   }
   ImGui::SameLine();
-  const bool can_save_tiles =
-      core::FeatureFlags::get().kSaveDungeonMaps &&
-      (HasPendingDungeonMapTile16Changes() || HasPendingDungeonMapChanges());
+  const std::string save_disabled_reason = GetDungeonMapSaveDisabledReason();
+  const bool can_save_tiles = save_disabled_reason.empty();
   {
     gui::DisabledScope disabled_save(!can_save_tiles);
     if (gui::ToolbarIconButton(ICON_MD_SAVE, "Save dungeon map tiles")) {
@@ -1079,11 +1122,18 @@ void ScreenEditor::DrawDungeonMapsEditor() {
     }
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        tr("Writes dungeon-map records and Tile16 composition through the "
-           "coordinated Save path when Save Dungeon Maps is enabled "
-           "(File → Save Scope). Prefer File → Save ROM for a durable write."));
+    if (!can_save_tiles) {
+      ImGui::SetTooltip("%s", save_disabled_reason.c_str());
+    } else {
+      ImGui::SetTooltip(
+          "%s", tr("Writes pending dungeon-map records and Tile16 composition "
+                   "through the coordinated Save path. Prefer File -> Save ROM "
+                   "for a durable write."));
+    }
   }
+  ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled(ICON_MD_GRID_VIEW " %s", tr("Grid & Tile16 Editing"));
 
   const auto dungeon_names =
       zelda3::ResolveDungeonMapSlotLabels(ProjectRegistryOrNull());
@@ -1149,7 +1199,9 @@ void ScreenEditor::DrawDungeonMapsEditor() {
       status_ = OpenDungeonMapTileGraphics();
     }
     if (!status_.ok()) {
-      ImGui::TextWrapped("%s", std::string(status_.message()).c_str());
+      gui::StyleColorGuard error_guard(ImGuiCol_Text, gui::GetErrorVec4());
+      ImGui::TextWrapped(ICON_MD_ERROR_OUTLINE " %s",
+                         std::string(status_.message()).c_str());
     }
     ImGui::Separator();
     ImGui::Text(tr("Oracle map art: Dungeons/dungeon_maps.bin (DMA sheets)."));
@@ -1157,8 +1209,9 @@ void ScreenEditor::DrawDungeonMapsEditor() {
       ImGui::TextWrapped("%s%s", tr("Project BIN: "),
                          project_map_gfx_path_.c_str());
       if (pending_map_gfx_bin_changes_) {
-        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "%s",
-                           tr("Map GFX BIN has unsaved edits"));
+        gui::StyleColorGuard warn_guard(ImGuiCol_Text, gui::GetWarningVec4());
+        ImGui::TextUnformatted(ICON_MD_WARNING
+                               " Map GFX BIN has unsaved edits");
       }
       if (ImGui::Button(tr("Save map GFX to project BIN"))) {
         status_ = SaveProjectDungeonMapGfx();
@@ -1804,6 +1857,50 @@ void ScreenEditor::DrawOverworldMapEditor() {
 // ---------------------------------------------------------------------------
 // Undo/redo helpers
 // ---------------------------------------------------------------------------
+
+std::string ScreenEditor::GetDungeonMapRemoveFloorDisabledReason(
+    bool basement) const {
+  if (!rom_backed_state_valid_ || !HasValidDungeonSelection() ||
+      has_pending_dungeon_undo_ || has_pending_tile16_undo_) {
+    return "Dungeon map editing is unavailable.";
+  }
+  const auto& map = dungeon_maps_[selected_dungeon];
+  const auto& labels = dungeon_map_labels_[selected_dungeon];
+  const size_t total = map.nbr_of_basement + map.nbr_of_floor;
+  const int count = basement ? map.nbr_of_basement : map.nbr_of_floor;
+  if (map.floor_rooms.size() != total || map.floor_gfx.size() != total ||
+      labels.size() != total) {
+    return "Dungeon map floor data is inconsistent.";
+  }
+  if (count == 0) {
+    return basement ? "No basements to remove." : "No upper floors to remove.";
+  }
+  if (total <= 1) {
+    return "At least one floor must remain in the dungeon map.";
+  }
+  const size_t index = basement ? 0 : (total - 1);
+  if (map.boss_room != 0x000F && map.boss_room != 0xFFFF) {
+    const auto& rooms = map.floor_rooms[index];
+    if (std::find(rooms.begin(), rooms.end(), map.boss_room) != rooms.end()) {
+      return "Move or clear the boss room before removing this floor.";
+    }
+  }
+  return "";
+}
+
+bool ScreenEditor::CanRemoveDungeonFloor(bool basement) const {
+  return GetDungeonMapRemoveFloorDisabledReason(basement).empty();
+}
+
+std::string ScreenEditor::GetDungeonMapSaveDisabledReason() const {
+  if (!core::FeatureFlags::get().kSaveDungeonMaps) {
+    return "Save Dungeon Maps is disabled (enable it in File -> Save Scope).";
+  }
+  if (!HasPendingDungeonMapTile16Changes() && !HasPendingDungeonMapChanges()) {
+    return "No unsaved dungeon-map or Tile16 changes.";
+  }
+  return "";
+}
 
 absl::Status ScreenEditor::ChangeDungeonMapFloorCount(bool basement, bool add) {
   if (!rom_backed_state_valid_ || !HasValidDungeonSelection() ||

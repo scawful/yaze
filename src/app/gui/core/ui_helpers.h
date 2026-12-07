@@ -281,6 +281,32 @@ bool ZoomControl(const char* id, float* zoom, float min_zoom = 0.25f,
 // Compact themed status strip showing save scope and optional secondary detail.
 void SaveScopeBanner(const char* scope_label, const char* detail = nullptr);
 
+// ============================================================================
+// Baseline Alignment & Tabular Readouts
+// ============================================================================
+
+// Aligns a Material icon and proportional label onto a shared baseline
+// (optionally calling ImGui::AlignTextToFramePadding() so they match adjacent
+// buttons, inputs, or hex badges). Safe no-op without an active ImGui window.
+void AlignIconLabelBaseline(const char* icon, const char* label,
+                            SemanticColor color = SemanticColor::OnSurface,
+                            bool align_to_frame_padding = true);
+
+// Renders an optional Material icon + proportional label followed by a
+// theme-compliant monospace/tabular hex or numeric badge aligned to the same
+// frame-padded baseline. Safe no-op without an active ImGui window.
+void DrawAlignedHexBadge(const char* value, const char* label = nullptr,
+                         const char* icon = nullptr,
+                         SemanticColor accent = SemanticColor::Info);
+
+// Renders an optional Material icon + proportional label + inline monospace
+// tabular value (for live coordinates, offsets, and counters) on one baseline.
+// Safe no-op without an active ImGui window.
+void DrawAlignedTabularReadout(
+    const char* icon, const char* label, const char* value,
+    SemanticColor label_color = SemanticColor::OnSurfaceVariant,
+    SemanticColor value_color = SemanticColor::OnSurface);
+
 }  // namespace gui
 }  // namespace yaze
 

@@ -1394,32 +1394,376 @@ document.addEventListener('mousemove', function(e) {
   }
 });
 
-// Zoom logic shared with shell.html
-let currentZoom = 1.0;
+// Zoom logic shared with shell.html, touch_gestures.js, and WasmControlApi
+const ZOOM_STOPS = [
+  0.25, 0.33, 0.5, 0.67, 0.75, 0.85, 1.0,
+  1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0
+];
+const ABSOLUTE_MIN_ZOOM = 0.1;
 const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 4.0;
+const MAX_ZOOM = 5.0;
+const UNIT_ZOOM = 1.0;
+const ZOOM_SNAP_TOLERANCE = 0.02;
+
+let currentZoom = UNIT_ZOOM;
+let canvasZoomHovered = false;
+let zoomSyncRafId = null;
+let zoomSyncTimerId = null;
+
+function clampZoom(scale, minZoom, maxZoom) {
+  const lo = (typeof minZoom === 'number' && Number.isFinite(minZoom) && minZoom > 0)
+    ? minZoom : ABSOLUTE_MIN_ZOOM;
+  const hi = (typeof maxZoom === 'number' && Number.isFinite(maxZoom) && maxZoom >= lo)
+    ? maxZoom : MAX_ZOOM;
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    return UNIT_ZOOM;
+  }
+  return Math.min(Math.max(scale, lo), hi);
+}
+
+function snapZoomStop(scale, tolerance) {
+  const clamped = clampZoom(scale, ABSOLUTE_MIN_ZOOM, MAX_ZOOM);
+  const tol = (typeof tolerance === 'number' && Number.isFinite(tolerance))
+    ? tolerance : ZOOM_SNAP_TOLERANCE;
+  if (tol <= 0) return clamped;
+
+  let best = clamped;
+  let bestDist = tol + 1e-4;
+  for (let i = 0; i < ZOOM_STOPS.length; i++) {
+    const stop = ZOOM_STOPS[i];
+    const dist = Math.abs(clamped - stop);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = stop;
+    }
+  }
+  return best;
+}
+
+function nextZoomStop(scale, steps) {
+  let result = clampZoom(scale, ABSOLUTE_MIN_ZOOM, MAX_ZOOM);
+  const count = Math.trunc(steps || 0);
+  if (count === 0) return result;
+  const eps = 1e-4;
+
+  if (count > 0) {
+    for (let s = 0; s < count; s++) {
+      let found = false;
+      for (let i = 0; i < ZOOM_STOPS.length; i++) {
+        if (ZOOM_STOPS[i] > result + eps) {
+          result = ZOOM_STOPS[i];
+          found = true;
+          break;
+        }
+      }
+      if (!found) result = MAX_ZOOM;
+    }
+  } else {
+    for (let s = 0; s < -count; s++) {
+      let found = false;
+      for (let i = ZOOM_STOPS.length - 1; i >= 0; i--) {
+        if (ZOOM_STOPS[i] < result - eps) {
+          result = ZOOM_STOPS[i];
+          found = true;
+          break;
+        }
+      }
+      if (!found) result = Math.min(result, MIN_ZOOM);
+    }
+  }
+  return clampZoom(result, ABSOLUTE_MIN_ZOOM, MAX_ZOOM);
+}
+
+function formatZoomPercent(scale) {
+  return Math.round(clampZoom(scale, ABSOLUTE_MIN_ZOOM, MAX_ZOOM) * 100) + '%';
+}
+
+function isEditableZoomTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  const tag = target.tagName ? String(target.tagName).toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  if (target.isContentEditable === true) {
+    return true;
+  }
+  if (typeof target.getAttribute === 'function') {
+    const role = target.getAttribute('role');
+    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') {
+      return true;
+    }
+    const ce = target.getAttribute('contenteditable');
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') {
+      return true;
+    }
+  }
+  if (typeof target.closest === 'function') {
+    if (target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveZoomShortcutAction(event, options) {
+  if (!event || event.altKey) return null;
+  if (!event.ctrlKey && !event.metaKey) return null;
+  const opts = options || {};
+  if (isEditableZoomTarget(event.target) || isEditableZoomTarget(opts.activeElement)) {
+    return null;
+  }
+
+  const key = event.key || '';
+  const code = event.code || '';
+  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') {
+    return 'in';
+  }
+  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') {
+    return 'out';
+  }
+  if (key === '0' || code === 'Digit0' || code === 'Numpad0') {
+    return 'reset';
+  }
+  return null;
+}
+
+function renderZoomReadout(scale, options) {
+  const opts = options || {};
+  currentZoom = clampZoom(scale, ABSOLUTE_MIN_ZOOM, MAX_ZOOM);
+  const label = formatZoomPercent(currentZoom);
+
+  if (typeof document !== 'undefined') {
+    const el = document.getElementById('zoom-level');
+    if (el) {
+      el.textContent = label;
+      el.setAttribute('aria-label', `Reset zoom to 100% true map size (currently ${label})`);
+    }
+    const canvasEl = document.getElementById('canvas');
+    if (canvasEl && canvasEl.dataset) {
+      canvasEl.dataset.zoomLevel = Math.abs(currentZoom - UNIT_ZOOM) < 1e-4
+        ? '1.0'
+        : currentZoom.toFixed(2);
+    }
+  }
+
+  if (!opts.fromTouch && window.YazeTouchGestures &&
+      typeof window.YazeTouchGestures.setScale === 'function') {
+    window.YazeTouchGestures.setScale(currentZoom, { notifyHost: false });
+  }
+  return currentZoom;
+}
+
+function readCanvasZoomFromWasm() {
+  const mod = window.Module || (typeof Module !== 'undefined' ? Module : null);
+  if (!mod) return null;
+  try {
+    let value = null;
+    if (typeof mod._GetCanvasZoom === 'function') {
+      value = mod._GetCanvasZoom();
+    } else if (typeof mod.ccall === 'function') {
+      value = mod.ccall('GetCanvasZoom', 'number', [], []);
+    }
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return value;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function pushCanvasZoomToWasm(targetScale) {
+  const mod = window.Module || (typeof Module !== 'undefined' ? Module : null);
+  if (!mod) return null;
+  try {
+    let applied = null;
+    if (typeof mod._SetCanvasZoom === 'function') {
+      applied = mod._SetCanvasZoom(targetScale);
+    } else if (typeof mod.ccall === 'function') {
+      applied = mod.ccall('SetCanvasZoom', 'number', ['number'], [targetScale]);
+    }
+    if (typeof applied === 'number' && Number.isFinite(applied) && applied > 0) {
+      return applied;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function syncZoomFromWasm() {
+  const wasmZoom = readCanvasZoomFromWasm();
+  if (wasmZoom !== null) {
+    return renderZoomReadout(wasmZoom);
+  }
+  return currentZoom;
+}
+
+function scheduleZoomDisplaySync() {
+  if (typeof requestAnimationFrame === 'function') {
+    if (zoomSyncRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(zoomSyncRafId);
+    }
+    zoomSyncRafId = requestAnimationFrame(function() {
+      zoomSyncRafId = null;
+      syncZoomFromWasm();
+    });
+  }
+  if (typeof setTimeout === 'function') {
+    if (zoomSyncTimerId !== null) clearTimeout(zoomSyncTimerId);
+    zoomSyncTimerId = setTimeout(function() {
+      zoomSyncTimerId = null;
+      syncZoomFromWasm();
+    }, 60);
+  }
+}
+
+window.setZoom = function(scale, options) {
+  const opts = options || {};
+  const target = opts.snap === false ? clampZoom(scale) : snapZoomStop(scale);
+  let effective = target;
+  if (!opts.fromWasm) {
+    const applied = pushCanvasZoomToWasm(target);
+    if (applied !== null) {
+      effective = applied;
+    }
+  }
+  return renderZoomReadout(effective, opts);
+};
 
 window.zoomIn = function() {
-  currentZoom = Math.min(currentZoom * 1.25, MAX_ZOOM);
-  updateZoom();
+  const target = nextZoomStop(currentZoom, 1);
+  return window.setZoom(target, { snap: false });
 };
 
 window.zoomOut = function() {
-  currentZoom = Math.max(currentZoom / 1.25, MIN_ZOOM);
-  updateZoom();
+  const target = nextZoomStop(currentZoom, -1);
+  return window.setZoom(target, { snap: false });
 };
 
-window.resetZoom = function() {
-  currentZoom = 1.0;
-  updateZoom();
-  if (Module._ResetCanvasView) Module._ResetCanvasView();
+window.resetZoom = function(options) {
+  const opts = options || {};
+  const mod = window.Module || (typeof Module !== 'undefined' ? Module : null);
+  let applied = null;
+  if (mod && !opts.fromWasm) {
+    try {
+      if (typeof mod._ResetCanvasView === 'function') {
+        applied = mod._ResetCanvasView();
+      } else if (typeof mod.ccall === 'function') {
+        applied = mod.ccall('ResetCanvasView', 'number', [], []);
+      }
+    } catch (e) {}
+    if (applied === null || !Number.isFinite(applied) || Math.abs(applied - UNIT_ZOOM) > 1e-3) {
+      applied = pushCanvasZoomToWasm(UNIT_ZOOM);
+    }
+  }
+  if (!opts.fromTouch && window.YazeTouchGestures &&
+      typeof window.YazeTouchGestures.resetZoom === 'function') {
+    window.YazeTouchGestures.resetZoom({ notifyHost: false });
+  }
+  return renderZoomReadout(UNIT_ZOOM, opts);
 };
 
 function updateZoom() {
-  const el = document.getElementById('zoom-level');
-  if(el) el.textContent = Math.round(currentZoom * 100) + '%';
-  if (Module.ccall) {
-    try { Module.ccall('SetCanvasZoom', null, ['number'], [currentZoom]); } catch(e){}
+  return window.setZoom(currentZoom, { snap: false });
+}
+
+function shouldForwardKeyboardZoomToCanvas(canvasEl) {
+  if (!canvasEl) return false;
+  if (canvasZoomHovered) return true;
+  if (typeof canvasEl.matches === 'function') {
+    try {
+      if (canvasEl.matches(':hover')) return true;
+    } catch (e) {}
+  }
+  const active = document.activeElement;
+  if (!active || active === canvasEl || active === document.body ||
+      active === document.documentElement) {
+    return true;
+  }
+  if (typeof active.closest === 'function' && active.closest('.zoom-toolbar-group')) {
+    return true;
+  }
+  return false;
+}
+
+function installCanvasZoomInterceptors() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  if (window.__yazeCanvasZoomInterceptorsInstalled) return;
+  window.__yazeCanvasZoomInterceptorsInstalled = true;
+
+  const canvasEl = document.getElementById('canvas');
+  const containerEl = document.getElementById('canvas-container');
+  const wheelTarget = canvasEl || containerEl;
+
+  if (canvasEl) {
+    canvasEl.addEventListener('pointerenter', function() { canvasZoomHovered = true; });
+    canvasEl.addEventListener('pointerleave', function() { canvasZoomHovered = false; });
+    canvasEl.addEventListener('mouseenter', function() { canvasZoomHovered = true; });
+    canvasEl.addEventListener('mouseleave', function() { canvasZoomHovered = false; });
+
+    // Prevent Safari trackpad pinch gesture from zooming the entire browser page
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach(function(evtName) {
+      canvasEl.addEventListener(evtName, function(e) {
+        e.preventDefault();
+      }, { passive: false });
+    });
+  }
+
+  if (wheelTarget) {
+    // Non-passive capture listener: stop browser page zoom on Ctrl/Cmd+wheel and
+    // trackpad pinch (which browsers report as wheel + ctrlKey), while letting
+    // the event continue into SDL/ImGui for smooth cursor-anchored canvas zoom.
+    wheelTarget.addEventListener('wheel', function(e) {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        scheduleZoomDisplaySync();
+      }
+    }, { passive: false, capture: true });
+  }
+
+  // Intercept browser Ctrl/Cmd + =/-/0 page zoom so keyboard zoom targets the
+  // editor canvas (and never scales the browser viewport or ImGui font scale).
+  window.addEventListener('keydown', function(e) {
+    const action = resolveZoomShortcutAction(e, { activeElement: document.activeElement });
+    if (!action) return;
+
+    const targetCanvas = document.getElementById('canvas');
+    if (!targetCanvas) return;
+
+    e.preventDefault();
+    if (shouldForwardKeyboardZoomToCanvas(targetCanvas)) {
+      e.stopPropagation();
+      if (action === 'in') {
+        window.zoomIn();
+      } else if (action === 'out') {
+        window.zoomOut();
+      } else if (action === 'reset') {
+        window.resetZoom();
+      }
+    }
+  }, { capture: true });
+
+  renderZoomReadout(UNIT_ZOOM);
+}
+
+window.yazeZoomUtils = {
+  ZOOM_STOPS: ZOOM_STOPS.slice(),
+  ABSOLUTE_MIN_ZOOM: ABSOLUTE_MIN_ZOOM,
+  MIN_ZOOM: MIN_ZOOM,
+  MAX_ZOOM: MAX_ZOOM,
+  UNIT_ZOOM: UNIT_ZOOM,
+  ZOOM_SNAP_TOLERANCE: ZOOM_SNAP_TOLERANCE,
+  clampZoom: clampZoom,
+  snapZoomStop: snapZoomStop,
+  nextZoomStop: nextZoomStop,
+  formatZoomPercent: formatZoomPercent,
+  isEditableZoomTarget: isEditableZoomTarget,
+  resolveZoomShortcutAction: resolveZoomShortcutAction,
+  installCanvasZoomInterceptors: installCanvasZoomInterceptors
+};
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', installCanvasZoomInterceptors);
+  } else {
+    installCanvasZoomInterceptors();
   }
 }
 
@@ -1566,6 +1910,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
           window.yaze.control.waitUntilReady().then(() => {
             console.log('[WASM] EditorManager is ready, registering AI driver...');
+            syncZoomFromWasm();
             if (window.Module && window.Module.registerExternalAiDriver) {
               try {
                 const result = window.Module.registerExternalAiDriver();
@@ -1673,7 +2018,10 @@ document.addEventListener('DOMContentLoaded', function() {
   window.yaze.utils.zoom = {
     in: window.zoomIn,
     out: window.zoomOut,
+    set: window.setZoom,
     reset: window.resetZoom,
+    sync: syncZoomFromWasm,
+    stops: ZOOM_STOPS.slice(),
     get current() { return currentZoom; }
   };
   window.yaze.utils.debounce = debounce;

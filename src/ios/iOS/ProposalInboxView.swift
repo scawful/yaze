@@ -17,15 +17,24 @@ struct ProposalInboxView: View {
   @ObservedObject var apiClient: DesktopAPIClient
   @Binding var waitingCount: Int
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var chipSpacing: CGFloat = 6
+
   @State private var proposals: [ProposalSummary] = []
   @State private var stateFilter: StateFilter = .waiting
   @State private var selectedKind: String = "all"
   @State private var searchText = ""
   @State private var isLoading = false
   @State private var errorMessage = ""
+  @State private var offlineBannerMessage = ""
+
+  private var displayProposals: [ProposalSummary] {
+    let source = proposals.isEmpty ? apiClient.cachedProposals : proposals
+    return apiClient.applyOptimisticOverlay(to: source)
+  }
 
   private var filteredProposals: [ProposalSummary] {
-    proposals.filter { item in
+    displayProposals.filter { item in
       let matchesState: Bool
       switch stateFilter {
       case .waiting: matchesState = item.state.isWaiting
@@ -56,12 +65,18 @@ struct ProposalInboxView: View {
   var body: some View {
     NavigationStack {
       Group {
-        if !apiClient.isConnected {
-          ContentUnavailableView(
-            "Desktop Disconnected",
-            systemImage: "tray.and.arrow.down",
-            description: Text("Connect to Yaze Desktop or z3ed in the Connect tab to triage proposals.")
-          )
+        if !apiClient.isConnected && displayProposals.isEmpty {
+          VStack(spacing: 12) {
+            if apiClient.pendingOfflineActionCount > 0 {
+              syncFreshnessPill
+                .padding(.horizontal)
+            }
+            ContentUnavailableView(
+              "Desktop Disconnected",
+              systemImage: "tray.and.arrow.down",
+              description: Text("Connect to Yaze Desktop or z3ed in the Connect tab to triage proposals.")
+            )
+          }
         } else {
           listContent
         }
@@ -72,27 +87,125 @@ struct ProposalInboxView: View {
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
           Button {
-            Task { await loadProposals() }
+            CompanionHaptics.selectionTick()
+            Task { await syncAndLoadProposals() }
           } label: {
-            if isLoading {
+            if isLoading || apiClient.isReplayingOfflineQueue {
               ProgressView()
+                .frame(minWidth: 44, minHeight: 44)
             } else {
               Image(systemName: "arrow.clockwise")
+                .frame(minWidth: 44, minHeight: 44)
             }
           }
-          .disabled(!apiClient.isConnected || isLoading)
+          .disabled(!apiClient.isConnected || isLoading || apiClient.isReplayingOfflineQueue)
+          .accessibilityLabel("Refresh and sync proposals")
+        }
+      }
+      .onAppear {
+        if proposals.isEmpty && !apiClient.cachedProposals.isEmpty {
+          proposals = apiClient.cachedProposals
+          waitingCount = displayProposals.filter(\.state.isWaiting).count
         }
       }
       .task(id: apiClient.isConnected) {
         if apiClient.isConnected {
-          await loadProposals()
+          await syncAndLoadProposals()
+        } else if proposals.isEmpty && !apiClient.cachedProposals.isEmpty {
+          proposals = apiClient.cachedProposals
+          waitingCount = displayProposals.filter(\.state.isWaiting).count
         }
       }
     }
   }
 
+  private var syncFreshnessPill: some View {
+    let pendingCount = apiClient.pendingOfflineActionCount
+    let iconName: String
+    let statusText: String
+    let tint: Color
+
+    if apiClient.isReplayingOfflineQueue {
+      iconName = "arrow.triangle.2.circlepath"
+      statusText = "Syncing \(pendingCount) queued…"
+      tint = .blue
+    } else if !apiClient.isConnected {
+      iconName = "icloud.slash"
+      statusText = pendingCount > 0 ? "Offline · \(pendingCount) queued" : "Offline · Cached"
+      tint = pendingCount > 0 ? .orange : .secondary
+    } else if pendingCount > 0 {
+      iconName = "clock.arrow.2.circlepath"
+      statusText = "\(pendingCount) pending sync"
+      tint = .orange
+    } else {
+      iconName = "checkmark.icloud.fill"
+      statusText = "Synced"
+      tint = .green
+    }
+
+    return HStack(spacing: 8) {
+      Label(statusText, systemImage: iconName)
+        .font(.caption.monospacedDigit().weight(.semibold))
+        .foregroundStyle(tint)
+
+      if let lastSync = apiClient.lastProposalsSyncDate {
+        Text("·")
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+        Text(lastSync, style: .relative)
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer(minLength: 4)
+
+      if apiClient.isConnected && pendingCount > 0 && !apiClient.isReplayingOfflineQueue {
+        Button("Sync Now") {
+          CompanionHaptics.selectionTick()
+          Task { await syncAndLoadProposals() }
+        }
+        .font(.caption.weight(.semibold))
+        .frame(minHeight: 44)
+        .accessibilityHint("Replays queued offline triage actions to desktop")
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .background(tint.opacity(0.12))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .accessibilityElement(children: .combine)
+  }
+
   private var listContent: some View {
     List {
+      Section {
+        syncFreshnessPill
+          .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+      }
+
+      if !offlineBannerMessage.isEmpty {
+        Section {
+          HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.2.circlepath")
+              .foregroundStyle(.orange)
+            Text(offlineBannerMessage)
+              .font(.caption)
+            Spacer()
+          }
+        }
+      }
+
+      if !apiClient.lastQueueReplayError.isEmpty {
+        Section {
+          HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(.orange)
+            Text(apiClient.lastQueueReplayError)
+              .font(.caption)
+          }
+        }
+      }
+
       if !errorMessage.isEmpty {
         Section {
           HStack(spacing: 8) {
@@ -102,9 +215,11 @@ struct ProposalInboxView: View {
               .font(.caption)
             Spacer()
             Button("Retry") {
-              Task { await loadProposals() }
+              CompanionHaptics.selectionTick()
+              Task { await syncAndLoadProposals() }
             }
             .font(.caption.weight(.semibold))
+            .frame(minWidth: 44, minHeight: 44)
           }
         }
       }
@@ -171,36 +286,52 @@ struct ProposalInboxView: View {
           }
         } header: {
           Text("\(filteredProposals.count) Shown · \(waitingCount) Waiting")
+            .font(.caption.monospacedDigit())
         }
       }
     }
     .refreshable {
-      await loadProposals()
+      await syncAndLoadProposals()
     }
   }
 
   private var filterHeader: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: chipSpacing) {
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
+        HStack(spacing: chipSpacing) {
           ForEach(StateFilter.allCases) { filter in
             filterChip(
               title: filter.rawValue,
               isSelected: stateFilter == filter
             ) {
-              stateFilter = filter
+              if stateFilter != filter {
+                CompanionHaptics.selectionTick()
+              }
+              if reduceMotion {
+                stateFilter = filter
+              } else {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                  stateFilter = filter
+                }
+              }
             }
           }
         }
       }
 
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
+        HStack(spacing: chipSpacing) {
           filterChip(title: "All Kinds", isSelected: selectedKind == "all") {
+            if selectedKind != "all" {
+              CompanionHaptics.selectionTick()
+            }
             selectedKind = "all"
           }
           ForEach(ProposalKind.knownCases, id: \.rawValue) { kind in
             filterChip(title: kind.displayName, isSelected: selectedKind == kind.rawValue) {
+              if selectedKind != kind.rawValue {
+                CompanionHaptics.selectionTick()
+              }
               selectedKind = kind.rawValue
             }
           }
@@ -214,28 +345,38 @@ struct ProposalInboxView: View {
       Text(title)
         .font(.caption.weight(isSelected ? .semibold : .regular))
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
         .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
         .foregroundStyle(isSelected ? Color.white : Color.primary)
         .clipShape(Capsule())
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityLabel("\(title) filter")
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   private func proposalRow(_ item: ProposalSummary) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
+    let pendingActions = apiClient.pendingOfflineActions(for: item.compositeID)
+    let trustCue = ProposalTrustCue.evaluate(
+      summary: item,
+      pendingOfflineCount: pendingActions.count
+    )
+    return VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         if item.state.isWaiting {
           Circle()
             .fill(item.state == .queued ? Color.blue : Color.orange)
             .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
         }
         Label(item.proposalKind.displayName, systemImage: item.proposalKind.systemImage)
           .font(.caption2.weight(.semibold))
           .foregroundStyle(.secondary)
         if !item.target.isEmpty {
           Text(item.target)
-            .font(.caption2.monospaced())
+            .font(.caption2.monospaced().monospacedDigit())
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
             .background(Color.secondary.opacity(0.14))
@@ -256,7 +397,13 @@ struct ProposalInboxView: View {
           .lineLimit(2)
       }
 
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
+        trustBadge(trustCue.state)
+        if !pendingActions.isEmpty {
+          Label("Queued", systemImage: "clock.arrow.2.circlepath")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+        }
         if !item.author.isEmpty {
           Text(item.author)
             .font(.caption2)
@@ -264,23 +411,39 @@ struct ProposalInboxView: View {
         }
         if item.previewCount > 0 {
           Label("\(item.previewCount)", systemImage: "photo")
-            .font(.caption2)
+            .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
         }
         if item.commentCount > 0 {
           Label("\(item.commentCount)", systemImage: "bubble.right")
-            .font(.caption2)
+            .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
         }
         Spacer()
         if item.verdict != .none {
-          Text(item.verdict.displayName)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(item.verdict == .approved ? .green : .orange)
+          Label(
+            item.verdict.displayName,
+            systemImage: item.verdict == .approved ? "checkmark.circle.fill" : "exclamationmark.bubble.fill"
+          )
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(item.verdict == .approved ? .green : .orange)
         }
       }
     }
     .padding(.vertical, 4)
+  }
+
+  private func trustBadge(_ state: ProposalTrustState) -> some View {
+    let color: Color = {
+      switch state {
+      case .verified: return .green
+      case .needsAttention: return .orange
+      case .unverified: return .secondary
+      }
+    }()
+    return Label(state.label, systemImage: state.systemImage)
+      .font(.caption2.weight(.semibold))
+      .foregroundStyle(color)
   }
 
   private func stateBadge(_ state: ProposalQueueState) -> some View {
@@ -303,7 +466,20 @@ struct ProposalInboxView: View {
       .clipShape(Capsule())
   }
 
-  // MARK: - Networking
+  // MARK: - Networking & Offline Sync
+
+  private func syncAndLoadProposals() async {
+    if apiClient.isConnected && apiClient.pendingOfflineActionCount > 0 {
+      let result = await apiClient.replayOfflineProposalQueue()
+      await MainActor.run {
+        if result.replayed > 0 {
+          offlineBannerMessage = ""
+          CompanionHaptics.notify(.success)
+        }
+      }
+    }
+    await loadProposals()
+  }
 
   private func loadProposals() async {
     guard apiClient.isConnected else { return }
@@ -314,8 +490,9 @@ struct ProposalInboxView: View {
     do {
       let response = try await apiClient.fetchProposals()
       await MainActor.run {
-        proposals = response.proposals
-        waitingCount = response.waitingCount
+        apiClient.cacheProposals(response.proposals)
+        proposals = apiClient.cachedProposals
+        waitingCount = displayProposals.filter(\.state.isWaiting).count
         isLoading = false
       }
     } catch {
@@ -328,28 +505,37 @@ struct ProposalInboxView: View {
 
   private func transitionState(_ proposal: ProposalSummary, to nextState: ProposalQueueState) async {
     do {
-      let updated = try await apiClient.updateProposalState(
-        kind: proposal.kind,
-        id: proposal.id,
-        state: nextState,
-        expectedRevisionSha256: proposal.revisionSha256
+      let result = try await apiClient.enqueueOrUpdateProposalState(
+        proposal: proposal,
+        state: nextState
       )
       await MainActor.run {
-        applyLocalUpdate(updated)
+        applyLocalUpdate(result.summary)
+        if result.queuedOffline {
+          offlineBannerMessage = "Queued \"\(nextState.displayName)\" offline — will sync when reconnected."
+          CompanionHaptics.notify(.warning)
+        } else {
+          offlineBannerMessage = ""
+          CompanionHaptics.notify(nextState == .dismissed ? .warning : .success)
+        }
       }
     } catch {
       await MainActor.run {
         errorMessage = error.localizedDescription
+        CompanionHaptics.notify(.error)
       }
     }
   }
 
   private func applyLocalUpdate(_ updated: ProposalSummary) {
+    if proposals.isEmpty && !apiClient.cachedProposals.isEmpty {
+      proposals = apiClient.cachedProposals
+    }
     if let idx = proposals.firstIndex(where: { $0.compositeID == updated.compositeID }) {
       proposals[idx] = updated
     } else {
       proposals.insert(updated, at: 0)
     }
-    waitingCount = proposals.filter(\.state.isWaiting).count
+    waitingCount = displayProposals.filter(\.state.isWaiting).count
   }
 }

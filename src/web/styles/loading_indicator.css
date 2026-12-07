@@ -62,6 +62,48 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
+/* Staged loading steps */
+.yaze-loading-stages {
+  list-style: none;
+  margin: 0 0 18px 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.yaze-loading-stage-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #aeb8c2;
+}
+
+.yaze-loading-stage-item.active {
+  background: rgba(52, 152, 219, 0.22);
+  border-color: rgba(79, 195, 247, 0.65);
+  color: #f4f7fa;
+  font-weight: 600;
+}
+
+.yaze-loading-stage-item.completed {
+  background: rgba(46, 204, 113, 0.18);
+  border-color: rgba(46, 204, 113, 0.5);
+  color: #d4f5e2;
+}
+
+.yaze-loading-stage-glyph {
+  font-size: 11px;
+  line-height: 1;
+}
+
 /* Progress container */
 .yaze-progress-container {
   position: relative;
@@ -132,6 +174,7 @@
   color: #ecf0f1;
   font-size: 14px;
   font-weight: bold;
+  font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   z-index: 1;
   pointer-events: none;
@@ -139,29 +182,45 @@
 
 /* Status message */
 .yaze-loading-message {
-  color: #bdc3c7;
+  color: #d5dce0;
   font-size: 14px;
-  margin: 12px 0 16px 0;
+  font-variant-numeric: tabular-nums;
+  margin: 12px 0 6px 0;
   text-align: center;
   min-height: 20px;
   line-height: 1.4;
 }
 
+.yaze-loading-eta {
+  color: #9aa7b2;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 0 0 14px 0;
+  text-align: center;
+  min-height: 16px;
+}
+
 /* Cancel button */
 .yaze-cancel-button {
-  display: inline-block;
   background: linear-gradient(135deg, #e74c3c, #c0392b);
   color: white;
   border: none;
+  min-width: 120px;
+  min-height: 44px;
   padding: 10px 24px;
   border-radius: 6px;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
   margin: 8px auto 0;
   display: block;
+}
+
+.yaze-cancel-button:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
 }
 
 .yaze-cancel-button:hover:not(:disabled) {
@@ -245,19 +304,19 @@
 /* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
   .yaze-loading-overlay,
-  .yaze-progress-fill {
+  .yaze-progress-fill,
+  .yaze-cancel-button {
     transition: none;
   }
 
-  .yaze-loading-container {
-    animation: none;
-  }
-
-  .yaze-progress-fill::before {
-    animation: none;
-  }
-
+  .yaze-loading-container,
+  .yaze-progress-fill::before,
   .yaze-progress-fill:not(.yaze-progress-animated) {
     animation: none;
+  }
+
+  .yaze-cancel-button:hover:not(:disabled),
+  .yaze-cancel-button:active:not(:disabled) {
+    transform: none;
   }
 }

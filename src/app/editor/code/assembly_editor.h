@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -38,6 +39,17 @@ struct AsmSymbolLocation {
   int line = 0;    // 0-based
   int column = 0;  // 0-based
 };
+
+struct AsmFindMatch {
+  int line = 0;    // 0-based
+  int column = 0;  // 0-based
+  int length = 0;
+};
+
+// Pure in-buffer search helper (unit-tested directly without an ImGui frame).
+std::vector<AsmFindMatch> FindMatchesInLines(
+    const std::vector<std::string>& lines, std::string_view query,
+    bool case_sensitive = false);
 
 /**
  * @class AssemblyEditor
@@ -79,7 +91,8 @@ class AssemblyEditor : public Editor {
 
   absl::Status Undo() override;
   absl::Status Redo() override;
-  absl::Status Find() override { return absl::UnimplementedError("Find"); }
+  absl::Status Find() override;
+  bool CanFind() const override { return true; }
   // Undo history lives in the active TextEditor widget.
   bool CanUndo() const override;
   bool CanRedo() const override;
@@ -87,6 +100,31 @@ class AssemblyEditor : public Editor {
   absl::Status Update() override;
 
   absl::Status Save() override;
+
+  // Unsaved-buffer tracking & tab-close confirmation (unit-testable).
+  bool IsFileDirty(int file_id) const;
+  bool IsActiveFileDirty() const;
+  bool HasUnsavedFiles() const;
+  void RequestCloseTab(int file_id);
+  bool ConfirmCloseTab(bool save_before_close);
+  void CancelCloseTab();
+  int pending_close_file_id() const { return pending_close_file_id_; }
+  int active_file_id() const { return active_file_id_; }
+  size_t open_tab_count() const {
+    return static_cast<size_t>(active_files_.Size);
+  }
+  void SetActiveBufferTextForTest(const std::string& text);
+
+  // In-buffer Find API (also drives the Find bar UI).
+  size_t FindInActiveBuffer(std::string_view query,
+                            bool case_sensitive = false);
+  bool JumpToNextFindMatch();
+  bool JumpToPrevFindMatch();
+  bool is_find_bar_open() const { return find_bar_open_; }
+  int current_find_match_index() const { return find_match_index_; }
+  const std::vector<AsmFindMatch>& find_matches() const {
+    return find_matches_;
+  }
 
   void OpenFolder(const std::string& folder_path);
 
@@ -138,8 +176,14 @@ class AssemblyEditor : public Editor {
   // Helper drawing
   void DrawCurrentFolder();
   void DrawFileTabView();
+  void DrawCloseTabConfirm();
+  void DrawFindBar();
   void DrawToolset();
   void DrawSymbolPanel();
+  absl::Status SaveFileById(int file_id);
+  void CloseTabImmediate(int file_id);
+  void RefreshFindMatches();
+  bool SelectFindMatch(int match_index);
 
   void ClearSymbolJumpCache();
   void ReportActionFailure(const std::string& context,
@@ -173,7 +217,19 @@ class AssemblyEditor : public Editor {
 
   std::vector<std::string> files_;
   std::vector<TextEditor> open_files_;
+  std::vector<std::string> saved_file_contents_;
   ImVector<int> active_files_;
+
+  int pending_close_file_id_ = -1;
+  bool open_close_confirm_popup_ = false;
+
+  // In-buffer Find bar state.
+  bool find_bar_open_ = false;
+  bool focus_find_input_ = false;
+  bool find_case_sensitive_ = false;
+  std::string find_query_;
+  std::vector<AsmFindMatch> find_matches_;
+  int find_match_index_ = -1;
 
   std::string current_file_;
   FolderItem current_folder_;

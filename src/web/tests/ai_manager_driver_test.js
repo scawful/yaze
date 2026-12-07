@@ -32,6 +32,7 @@ async function main() {
     setInterval,
     clearInterval,
     URLSearchParams,
+    AbortController,
     localStorage,
     sessionStorage,
     document: {
@@ -181,6 +182,118 @@ async function main() {
   if (capturedResponse.text !== 'Listed dungeon resources.') {
     throw new Error('Gemini text payload mismatch');
   }
+  assert.strictEqual(capturedResponse.trust.state, 'verified');
+  assert.strictEqual(capturedResponse.trust.toolCallCount, 1);
+
+  // Adjustable autonomy persistence + prompt directive
+  assert.strictEqual(ai.getAutonomyMode(), 'stage_proposal');
+  ai.setAutonomyMode('suggest_only');
+  assert.strictEqual(localStorage.getItem('yaze_ai_autonomy_mode'), 'suggest_only');
+  ai.reloadConfigFromStorage();
+  assert.strictEqual(ai.getConfigSnapshot().autonomyMode, 'suggest_only');
+  assert.ok(ai.buildAgentDriverSystemPrompt().includes('SUGGEST_ONLY'));
+
+  // suggest_only blocks mutating tools while forwarding read-only inspection tools
+  capturedResponse = null;
+  ai.config.provider = 'openai';
+  ai.config.model = 'gpt-4o-mini';
+  ai.config.openaiBaseUrl = 'https://api.openai.com/v1';
+  context.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            text: 'Inspecting room and proposing tile edit.',
+            tool_calls: [
+              { tool_name: 'room-inspect', args: { room_id: 5 } },
+              { tool_name: 'room-edit', args: { room_id: 5, tile: 12 } }
+            ]
+          })
+        }
+      }]
+    }),
+    text: async () => 'ok'
+  });
+  context.window.fetch = context.fetch;
+
+  await ai.processAgentRequest(JSON.stringify([
+    { role: 'user', parts: [{ text: 'inspect and edit room 5' }] }
+  ]));
+
+  assert.strictEqual(capturedResponse.autonomy_mode, 'suggest_only');
+  assert.strictEqual(capturedResponse.tool_calls.length, 1);
+  assert.strictEqual(capturedResponse.tool_calls[0].name, 'room-inspect');
+  assert.strictEqual(capturedResponse.blocked_tool_calls.length, 1);
+  assert.strictEqual(capturedResponse.blocked_tool_calls[0].name, 'room-edit');
+  assert.strictEqual(capturedResponse.trust.state, 'needs_review');
+  assert.strictEqual(capturedResponse.trust.blockedToolCount, 1);
+
+  // stage_proposal forwards mutating tool calls marked requires_confirmation
+  capturedResponse = null;
+  ai.setAutonomyMode('stage_proposal');
+  await ai.processAgentRequest(JSON.stringify([
+    { role: 'user', parts: [{ text: 'stage edit for room 5' }] }
+  ]));
+
+  assert.strictEqual(capturedResponse.autonomy_mode, 'stage_proposal');
+  assert.strictEqual(capturedResponse.tool_calls.length, 2);
+  assert.strictEqual(capturedResponse.blocked_tool_calls.length, 0);
+  const stagedEdit = capturedResponse.tool_calls.find(c => c.name === 'room-edit');
+  assert.ok(stagedEdit);
+  assert.strictEqual(stagedEdit.mutating, true);
+  assert.strictEqual(stagedEdit.requires_confirmation, true);
+  assert.strictEqual(capturedResponse.trust.state, 'needs_review');
+
+  // auto_verify dispatches mutating tools without confirmation gate and marks verified
+  capturedResponse = null;
+  ai.setAutonomyMode('auto_verify');
+  await ai.processAgentRequest(JSON.stringify([
+    { role: 'user', parts: [{ text: 'auto-verify room 5 edit' }] }
+  ]));
+
+  assert.strictEqual(capturedResponse.autonomy_mode, 'auto_verify');
+  assert.strictEqual(capturedResponse.tool_calls.length, 2);
+  const autoEdit = capturedResponse.tool_calls.find(c => c.name === 'room-edit');
+  assert.strictEqual(autoEdit.requires_confirmation, false);
+  assert.strictEqual(capturedResponse.trust.state, 'verified');
+
+  // AbortController cancellation for in-flight requests
+  capturedResponse = null;
+  let fetchSignalSeen = null;
+  let notifyFetchStarted = null;
+  const fetchStarted = new Promise(resolve => { notifyFetchStarted = resolve; });
+  context.fetch = (_url, opts) => new Promise((_resolve, reject) => {
+    fetchSignalSeen = opts && opts.signal;
+    if (notifyFetchStarted) notifyFetchStarted();
+    const rejectAbort = () => {
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    if (fetchSignalSeen) {
+      if (fetchSignalSeen.aborted) {
+        rejectAbort();
+        return;
+      }
+      fetchSignalSeen.addEventListener('abort', rejectAbort, { once: true });
+    }
+  });
+  context.window.fetch = context.fetch;
+
+  const inflightPromise = ai.processAgentRequest(JSON.stringify([
+    { role: 'user', parts: [{ text: 'slow request to cancel' }] }
+  ]));
+  await fetchStarted;
+  assert.strictEqual(ai.isRequestInFlight(), true);
+  assert.strictEqual(ai.cancelActiveRequest('User pressed Stop'), true);
+  await inflightPromise;
+
+  assert.ok(fetchSignalSeen && fetchSignalSeen.aborted);
+  assert.strictEqual(ai.isRequestInFlight(), false);
+  assert.strictEqual(capturedResponse.cancelled, true);
+  assert.strictEqual(capturedResponse.trust.state, 'cancelled');
+  assert.strictEqual(capturedResponse.tool_calls.length, 0);
 
   console.log('ai_manager_driver_test passed');
 }

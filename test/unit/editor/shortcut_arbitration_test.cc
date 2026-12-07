@@ -6,6 +6,9 @@
 #include <vector>
 
 #include "app/editor/editor.h"
+#include "app/editor/music/music_editor.h"
+#include "app/editor/music/song_browser_view.h"
+#include "app/editor/music/tracker_view.h"
 #include "app/editor/overworld/core/interaction_coordinator.h"
 #include "app/editor/system/commands/shortcut_configurator.h"
 #include "app/editor/system/commands/shortcut_manager.h"
@@ -409,6 +412,147 @@ TEST_F(ShortcutArbitrationTest, OverworldDigitsIgnoreModifiedPresses) {
   EXPECT_EQ(entity_modes[0], EntityEditMode::ENTRANCES);
   ASSERT_EQ(modes.size(), 1u);
   EXPECT_EQ(modes[0], EditingMode::DRAW_TILE);
+}
+
+TEST_F(ShortcutArbitrationTest, TrackerNoteKeysIgnoreModifiersAndTextInput) {
+  zelda3::music::MusicSong song;
+  song.name = "Test Song";
+  song.segments.emplace_back();
+
+  music::TrackerView tracker;
+  tracker.SetSelection(0, 1);
+  int edit_count = 0;
+  tracker.SetOnEditCallback([&]() { ++edit_count; });
+
+  auto press_in_tracker = [&](std::vector<ImGuiKey> keys,
+                              bool want_text_input = false) {
+    RunFrame(
+        [&](ImGuiIO& io) {
+          for (ImGuiKey key : keys) {
+            io.AddKeyEvent(key, true);
+          }
+        },
+        [&]() {
+          ImGui::GetIO().WantTextInput = want_text_input;
+          tracker.Draw(&song);
+        });
+    RunFrame(
+        [&](ImGuiIO& io) {
+          for (ImGuiKey key : keys) {
+            io.AddKeyEvent(key, false);
+          }
+        },
+        nullptr);
+  };
+
+  // Ctrl+Z, Alt+Z, Super+Z, and text-input Z must never enter tracker notes.
+  press_in_tracker({ImGuiMod_Ctrl, ImGuiKey_Z});
+  press_in_tracker({ImGuiMod_Alt, ImGuiKey_Z});
+  press_in_tracker({ImGuiMod_Super, ImGuiKey_Z});
+  press_in_tracker({ImGuiKey_Z}, /*want_text_input=*/true);
+
+  EXPECT_EQ(edit_count, 0);
+  EXPECT_TRUE(song.segments[0].tracks[0].events.empty());
+  EXPECT_EQ(tracker.selected_row(), 0);
+
+  // Plain Z enters a note on channel 1 and advances the cursor row.
+  press_in_tracker({ImGuiKey_Z});
+  EXPECT_EQ(edit_count, 1);
+  ASSERT_EQ(song.segments[0].tracks[0].events.size(), 1u);
+  EXPECT_EQ(song.segments[0].tracks[0].events[0].type,
+            zelda3::music::TrackEvent::Type::Note);
+  EXPECT_EQ(tracker.selected_row(), 1);
+}
+
+TEST_F(ShortcutArbitrationTest,
+       TrackerLeavesSpaceToPlaybackAndInsertsRestOnPeriod) {
+  ShortcutManager shortcuts;
+  shortcuts.SetActiveEditorProvider(
+      []() -> std::optional<EditorType> { return EditorType::kMusic; });
+  int play_pause_calls = 0;
+  shortcuts.RegisterEditorShortcut(
+      "music.play_pause", {ImGuiKey_Space}, [&]() { ++play_pause_calls; },
+      EditorType::kMusic);
+
+  zelda3::music::MusicSong song;
+  song.name = "Space Test";
+  song.segments.emplace_back();
+
+  music::TrackerView tracker;
+  tracker.SetSelection(0, 1);
+  int edit_count = 0;
+  tracker.SetOnEditCallback([&]() { ++edit_count; });
+
+  auto press_both = [&](std::vector<ImGuiKey> keys) {
+    RunFrame(
+        [&](ImGuiIO& io) {
+          for (ImGuiKey key : keys) {
+            io.AddKeyEvent(key, true);
+          }
+        },
+        [&]() {
+          ExecuteShortcuts(shortcuts);
+          tracker.Draw(&song);
+        });
+    RunFrame(
+        [&](ImGuiIO& io) {
+          for (ImGuiKey key : keys) {
+            io.AddKeyEvent(key, false);
+          }
+        },
+        nullptr);
+  };
+
+  // Space toggles playback once via ShortcutManager and never inserts a rest.
+  press_both({ImGuiKey_Space});
+  EXPECT_EQ(play_pause_calls, 1);
+  EXPECT_EQ(edit_count, 0);
+  EXPECT_TRUE(song.segments[0].tracks[0].events.empty());
+  EXPECT_EQ(tracker.selected_row(), 0);
+
+  // Period ('.') inserts a Rest/Key-Off in the tracker and advances the row.
+  press_both({ImGuiKey_Period});
+  EXPECT_EQ(play_pause_calls, 1);
+  EXPECT_EQ(edit_count, 1);
+  ASSERT_EQ(song.segments[0].tracks[0].events.size(), 1u);
+  EXPECT_EQ(song.segments[0].tracks[0].events[0].note.pitch,
+            zelda3::music::kNoteRest);
+  EXPECT_EQ(tracker.selected_row(), 1);
+
+  // Modified Period (Ctrl/Cmd+.) is ignored by tracker note/rest entry.
+  press_both({Primary(), ImGuiKey_Period});
+  EXPECT_EQ(edit_count, 1);
+  EXPECT_EQ(song.segments[0].tracks[0].events.size(), 1u);
+}
+
+TEST_F(ShortcutArbitrationTest,
+       MusicEditorDisablesInlinePlaybackFallbackWhenShortcutManagerWired) {
+  MusicEditor editor;
+  EXPECT_TRUE(editor.ShouldHandleInlinePlaybackShortcuts());
+
+  ShortcutManager shortcuts;
+  EditorDependencies deps;
+  deps.shortcut_manager = &shortcuts;
+  editor.SetDependencies(deps);
+  EXPECT_FALSE(editor.ShouldHandleInlinePlaybackShortcuts());
+}
+
+TEST_F(ShortcutArbitrationTest,
+       SongBrowserViewReportsDisabledReasonsUntilAsmCallbacksWired) {
+  music::SongBrowserView browser;
+  EXPECT_FALSE(browser.CanExportAsm());
+  EXPECT_FALSE(browser.CanImportAsm());
+  EXPECT_STRNE(browser.ExportAsmDisabledReason(true), "");
+  EXPECT_STRNE(browser.ImportAsmDisabledReason(true), "");
+
+  browser.SetOnExportAsm([](int) {});
+  browser.SetOnImportAsm([](int) {});
+  EXPECT_TRUE(browser.CanExportAsm());
+  EXPECT_TRUE(browser.CanImportAsm());
+  EXPECT_STREQ(browser.ExportAsmDisabledReason(true), "");
+  EXPECT_STRNE(browser.ExportAsmDisabledReason(false), "");
+  EXPECT_STREQ(browser.ImportAsmDisabledReason(true), "");
+  EXPECT_STRNE(browser.ImportAsmDisabledReason(false), "");
 }
 
 }  // namespace

@@ -6,6 +6,9 @@ var fileManager = {
   currentCategory: 'roms',
   pendingDeletePath: null,
   pendingRenamePath: null,
+  lastSyncedAt: null,
+  previousFocusEl: null,
+  _fallbackDeleteDialog: null,
 
   // Category to directory mapping
   categoryDirs: {
@@ -29,11 +32,37 @@ var fileManager = {
 
   init: function() {
     this.el = document.getElementById('file-manager-modal');
+    if (!this.el) {
+      return;
+    }
 
     // Close on backdrop click
     this.el.addEventListener('click', (e) => {
       if (e.target === this.el) this.hide();
     });
+
+    // Global Escape handling for file manager & confirmation dialogs
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (this.pendingDeletePath) {
+        e.preventDefault();
+        this.cancelDelete();
+        return;
+      }
+      if (this.pendingRenamePath) {
+        e.preventDefault();
+        this.cancelRename();
+        return;
+      }
+      if (this.el && this.el.style.display === 'flex') {
+        e.preventDefault();
+        this.hide();
+      }
+    });
+
+    // Listen for online/offline transitions to refresh local-first badge
+    window.addEventListener('online', () => this.updateOfflineFreshnessBanner());
+    window.addEventListener('offline', () => this.updateOfflineFreshnessBanner());
 
     // Setup file upload handler
     var uploadInput = document.getElementById('file-upload-input');
@@ -46,7 +75,7 @@ var fileManager = {
       });
     }
 
-    // Handle Enter key in rename input
+    // Handle Enter/Escape keys in rename input
     var renameInput = document.getElementById('rename-input');
     if (renameInput) {
       renameInput.addEventListener('keydown', (e) => {
@@ -54,20 +83,137 @@ var fileManager = {
           e.preventDefault();
           this.confirmRename();
         } else if (e.key === 'Escape') {
+          e.preventDefault();
           this.cancelRename();
         }
       });
     }
+
+    this.ensureFreshnessBanner();
+    this.updateOfflineFreshnessBanner();
   },
 
   show: function() {
+    if (!this.el) return;
+    this.previousFocusEl = document.activeElement || null;
     this.el.style.display = 'flex';
+    this.ensureFreshnessBanner();
+    this.updateOfflineFreshnessBanner();
     this.refreshList();
     this.updateStorageInfo();
   },
 
   hide: function() {
+    if (!this.el) return;
     this.el.style.display = 'none';
+    this.restoreFocus();
+  },
+
+  restoreFocus: function() {
+    if (this.previousFocusEl && typeof this.previousFocusEl.focus === 'function') {
+      try {
+        this.previousFocusEl.focus();
+      } catch (e) {
+        // Ignore if element is detached
+      }
+    }
+    this.previousFocusEl = null;
+  },
+
+  formatRelativeTime: function(timestamp, nowMs) {
+    if (!timestamp || !Number.isFinite(timestamp)) return 'not synced yet';
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var elapsedSec = Math.max(0, Math.floor((now - timestamp) / 1000));
+    if (elapsedSec < 15) return 'just now';
+    if (elapsedSec < 60) return elapsedSec + 's ago';
+    if (elapsedSec < 3600) return Math.floor(elapsedSec / 60) + 'm ago';
+    if (elapsedSec < 86400) return Math.floor(elapsedSec / 3600) + 'h ago';
+    return Math.floor(elapsedSec / 86400) + 'd ago';
+  },
+
+  getOfflineFreshnessState: function(options) {
+    var opts = options || {};
+    var online = typeof opts.online === 'boolean'
+      ? opts.online
+      : (typeof navigator !== 'undefined' ? navigator.onLine !== false : true);
+    var syncedAt = opts.lastSyncedAt !== undefined ? opts.lastSyncedAt : this.lastSyncedAt;
+    var nowMs = opts.nowMs !== undefined ? opts.nowMs : Date.now();
+    var syncLabel = syncedAt ? ('Saved ' + this.formatRelativeTime(syncedAt, nowMs)) : 'Local IndexedDB ready';
+
+    return {
+      online: online,
+      icon: online ? 'cloud_done' : 'cloud_off',
+      symbol: online ? '\u25CF' : '\u25CB',
+      statusLabel: online ? 'Online · Local-first' : 'Offline · Local-first',
+      freshnessLabel: syncLabel
+    };
+  },
+
+  formatStorageSummary: function(info) {
+    var safeInfo = info || {};
+    var usage = Number.isFinite(safeInfo.usage) && safeInfo.usage > 0 ? safeInfo.usage : 0;
+    var quota = Number.isFinite(safeInfo.quota) && safeInfo.quota > 0 ? safeInfo.quota : 0;
+    var percent = Number.isFinite(safeInfo.percent)
+      ? Math.max(0, Math.min(100, Math.round(safeInfo.percent)))
+      : (quota > 0 ? Math.max(0, Math.min(100, Math.round((usage / quota) * 100))) : 0);
+    var usedMB = (usage / (1024 * 1024)).toFixed(1);
+    var totalMB = (quota / (1024 * 1024)).toFixed(0);
+    var severity = percent > 90 ? 'critical' : (percent > 70 ? 'warning' : 'normal');
+    return {
+      percent: percent,
+      usedMB: usedMB,
+      totalMB: totalMB,
+      severity: severity,
+      text: percent + '% (' + usedMB + ' MB / ' + totalMB + ' MB)'
+    };
+  },
+
+  ensureFreshnessBanner: function() {
+    if (!this.el || typeof document === 'undefined') return null;
+    var existing = document.getElementById('file-manager-freshness-banner');
+    if (existing) return existing;
+
+    var host = this.el.querySelector('.file-manager-content') ||
+      this.el.querySelector('.modal-body') ||
+      this.el.querySelector('.file-manager-header') ||
+      this.el.firstElementChild;
+    if (!host) return null;
+
+    var banner = document.createElement('div');
+    banner.id = 'file-manager-freshness-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    banner.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' +
+      'padding:6px 10px;margin:0 0 8px 0;border-radius:6px;font-size:12px;' +
+      'background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);' +
+      'font-variant-numeric:tabular-nums;';
+    banner.innerHTML =
+      '<span class="fm-freshness-status" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;"></span>' +
+      '<span class="fm-freshness-meta" style="opacity:0.8;font-variant-numeric:tabular-nums;"></span>';
+
+    var listEl = document.getElementById('file-list');
+    if (listEl && listEl.parentNode) {
+      listEl.parentNode.insertBefore(banner, listEl);
+    } else {
+      host.appendChild(banner);
+    }
+    return banner;
+  },
+
+  updateOfflineFreshnessBanner: function() {
+    var banner = this.ensureFreshnessBanner();
+    if (!banner) return;
+    var state = this.getOfflineFreshnessState();
+    var statusEl = banner.querySelector('.fm-freshness-status');
+    var metaEl = banner.querySelector('.fm-freshness-meta');
+    if (statusEl) {
+      statusEl.textContent = state.symbol + ' ' + state.statusLabel;
+      statusEl.style.color = state.online ? 'var(--color-success, #4ade80)' : 'var(--color-warning, #f59e0b)';
+    }
+    if (metaEl) {
+      metaEl.textContent = state.freshnessLabel;
+    }
   },
 
   switchCategory: function(category) {
@@ -134,8 +280,8 @@ var fileManager = {
           '<span class="material-symbols-outlined">' + icon + '</span>' +
           '<span>' + self.escapeHtml(file.name) + '</span>' +
         '</div>' +
-        '<div class="file-item-size">' + size + '</div>' +
-        '<div class="file-item-date">' + date + '</div>' +
+        '<div class="file-item-size" style="font-variant-numeric: tabular-nums;">' + size + '</div>' +
+        '<div class="file-item-date" style="font-variant-numeric: tabular-nums;">' + date + '</div>' +
         '<div class="file-item-actions">' +
           '<button class="file-action-btn" onclick="fileManager.renameFile(\'' + self.escapeHtml(file.path) + '\')" title="Rename">' +
             '<span class="material-symbols-outlined">edit</span>' +
@@ -154,25 +300,27 @@ var fileManager = {
   },
 
   updateStorageInfo: function() {
+    var self = this;
     FilesystemManager.getStorageUsage().then(function(info) {
       var bar = document.getElementById('storage-bar');
       var text = document.getElementById('storage-text');
+      var summary = self.formatStorageSummary(info);
 
       if (bar) {
-        bar.style.width = info.percent + '%';
+        bar.style.width = summary.percent + '%';
         bar.classList.remove('warning', 'critical');
-        if (info.percent > 90) {
+        if (summary.severity === 'critical') {
           bar.classList.add('critical');
-        } else if (info.percent > 70) {
+        } else if (summary.severity === 'warning') {
           bar.classList.add('warning');
         }
       }
 
       if (text) {
-        var usedMB = (info.usage / (1024 * 1024)).toFixed(1);
-        var totalMB = (info.quota / (1024 * 1024)).toFixed(0);
-        text.textContent = info.percent + '% (' + usedMB + 'MB / ' + totalMB + 'MB)';
+        text.style.fontVariantNumeric = 'tabular-nums';
+        text.textContent = summary.text;
       }
+      self.updateOfflineFreshnessBanner();
     });
   },
 
@@ -204,35 +352,117 @@ var fileManager = {
     return div.innerHTML.replace(/'/g, "\\'");
   },
 
-  // Delete file with confirmation
+  describeDeleteConfirmation: function(path, fileInfo) {
+    var filename = (path || '').split('/').pop() || 'this file';
+    var extMatch = filename.toLowerCase().match(/\.[^.]+$/);
+    var ext = extMatch ? extMatch[0] : '';
+    var isCachedAsset = ext === '.sfc' || ext === '.smc' || ext === '.yaze' || ext === '.yproj' || ext === '.srm' || ext === '.sav';
+    var sizeText = fileInfo && typeof fileInfo.size === 'number' && fileInfo.size > 0
+      ? (' (' + this.formatSize(fileInfo.size) + ')')
+      : '';
+    var scopeNote = isCachedAsset
+      ? 'This removes the cached local copy from browser storage and cannot be undone.'
+      : 'This action cannot be undone.';
+    return {
+      filename: filename,
+      isCachedAsset: isCachedAsset,
+      message: 'Delete "' + filename + '"' + sizeText + '? ' + scopeNote
+    };
+  },
+
+  ensureDeleteConfirmDialog: function() {
+    var existing = document.getElementById('delete-confirm-dialog');
+    if (existing) return existing;
+    if (this._fallbackDeleteDialog) return this._fallbackDeleteDialog;
+    if (typeof document === 'undefined' || !document.body) return null;
+
+    var overlay = document.createElement('div');
+    overlay.id = 'delete-confirm-dialog';
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'delete-confirm-title');
+    overlay.setAttribute('aria-describedby', 'delete-confirm-message');
+    overlay.style.cssText =
+      'display:none;position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,0.65);' +
+      'align-items:center;justify-content:center;padding:16px;';
+    overlay.innerHTML =
+      '<div style="background:#22262e;color:#e6ebf2;border:1px solid #3a414e;border-radius:10px;max-width:420px;width:100%;padding:20px;">' +
+        '<h3 id="delete-confirm-title" style="margin:0 0 8px 0;font-size:16px;">Confirm Local File Deletion</h3>' +
+        '<p id="delete-confirm-message" style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#c3cbd8;"></p>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px;">' +
+          '<button type="button" id="delete-cancel-btn" style="min-height:44px;padding:8px 16px;border-radius:6px;border:1px solid #4a5262;background:#2b303a;color:#e6ebf2;cursor:pointer;">Cancel</button>' +
+          '<button type="button" id="delete-confirm-btn" style="min-height:44px;padding:8px 16px;border-radius:6px;border:none;background:#dc2626;color:#ffffff;font-weight:600;cursor:pointer;">Delete Permanently</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    var cancelBtn = overlay.querySelector('#delete-cancel-btn');
+    var confirmBtn = overlay.querySelector('#delete-confirm-btn');
+    if (cancelBtn) cancelBtn.addEventListener('click', () => this.cancelDelete());
+    if (confirmBtn) confirmBtn.addEventListener('click', () => this.confirmDelete());
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) this.cancelDelete();
+    });
+    this._fallbackDeleteDialog = overlay;
+    return overlay;
+  },
+
+  // Delete file with explicit confirmation (prevents premature destructive removal)
   deleteFile: function(path) {
+    if (!path) return false;
     this.pendingDeletePath = path;
-    var filename = path.split('/').pop();
+    var fileInfo = (typeof FilesystemManager !== 'undefined' && typeof FilesystemManager.getFileInfo === 'function')
+      ? FilesystemManager.getFileInfo(path)
+      : null;
+    var details = this.describeDeleteConfirmation(path, fileInfo);
+    var dialog = this.ensureDeleteConfirmDialog();
     var msg = document.getElementById('delete-confirm-message');
     if (msg) {
-      msg.textContent = 'Are you sure you want to delete "' + filename + '"? This action cannot be undone.';
+      msg.textContent = details.message;
     }
-    document.getElementById('delete-confirm-dialog').style.display = 'flex';
+    if (dialog) {
+      dialog.style.display = 'flex';
+      var cancelBtn = dialog.querySelector('#delete-cancel-btn') || dialog.querySelector('button');
+      if (cancelBtn && typeof cancelBtn.focus === 'function') {
+        cancelBtn.focus();
+      }
+      return true;
+    }
+    return false;
   },
 
   confirmDelete: function() {
+    var deleted = false;
     if (this.pendingDeletePath) {
-      var success = FilesystemManager.deleteFile(this.pendingDeletePath);
+      var targetPath = this.pendingDeletePath;
+      var success = FilesystemManager.deleteFile(targetPath);
       if (success) {
-        console.log('File deleted:', this.pendingDeletePath);
+        deleted = true;
+        this.lastSyncedAt = Date.now();
+        console.log('File deleted:', targetPath);
       } else {
-        alert('Failed to delete file');
+        if (typeof window !== 'undefined' && window.showYazeToast) {
+          window.showYazeToast('Failed to delete file', 'error', 4000);
+        } else if (typeof alert === 'function') {
+          alert('Failed to delete file');
+        }
       }
       this.pendingDeletePath = null;
     }
-    document.getElementById('delete-confirm-dialog').style.display = 'none';
+    var dialog = document.getElementById('delete-confirm-dialog');
+    if (dialog) {
+      dialog.style.display = 'none';
+    }
     this.refreshList();
     this.updateStorageInfo();
+    return deleted;
   },
 
   cancelDelete: function() {
     this.pendingDeletePath = null;
-    document.getElementById('delete-confirm-dialog').style.display = 'none';
+    var dialog = document.getElementById('delete-confirm-dialog');
+    if (dialog) {
+      dialog.style.display = 'none';
+    }
   },
 
   // Rename file with dialog
@@ -307,6 +537,7 @@ var fileManager = {
 
         // Sync to IndexedDB
         FilesystemManager.syncAll();
+        self.lastSyncedAt = Date.now();
 
         self.refreshList();
         self.updateStorageInfo();
@@ -325,6 +556,11 @@ var fileManager = {
 };
 
 // Initialize file manager on load
-document.addEventListener('DOMContentLoaded', function() {
-  fileManager.init();
-});
+if (typeof window !== 'undefined') {
+  window.fileManager = fileManager;
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('DOMContentLoaded', function() {
+    fileManager.init();
+  });
+}

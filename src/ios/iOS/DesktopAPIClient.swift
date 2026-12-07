@@ -1,5 +1,162 @@
 import Foundation
 import Combine
+#if os(iOS)
+import UIKit
+#endif
+
+/// Lightweight iOS haptic feedback helpers used across companion canvas,
+/// before/after comparison, room viewer, and proposal triage interactions.
+enum CompanionHaptics {
+  enum NotificationKind {
+    case success
+    case warning
+    case error
+  }
+
+  static func selectionTick() {
+    #if os(iOS)
+    DispatchQueue.main.async {
+      let generator = UISelectionFeedbackGenerator()
+      generator.prepare()
+      generator.selectionChanged()
+    }
+    #endif
+  }
+
+  static func lightImpact() {
+    #if os(iOS)
+    DispatchQueue.main.async {
+      let generator = UIImpactFeedbackGenerator(style: .light)
+      generator.prepare()
+      generator.impactOccurred()
+    }
+    #endif
+  }
+
+  static func notify(_ kind: NotificationKind) {
+    #if os(iOS)
+    DispatchQueue.main.async {
+      let generator = UINotificationFeedbackGenerator()
+      generator.prepare()
+      switch kind {
+      case .success:
+        generator.notificationOccurred(.success)
+      case .warning:
+        generator.notificationOccurred(.warning)
+      case .error:
+        generator.notificationOccurred(.error)
+      }
+    }
+    #endif
+  }
+}
+
+/// Trust calibration state matching desktop ReviewBoard verification cues.
+enum ProposalTrustState: Equatable {
+  case verified
+  case needsAttention
+  case unverified
+
+  var label: String {
+    switch self {
+    case .verified: return "Verified"
+    case .needsAttention: return "Needs Review"
+    case .unverified: return "Unverified"
+    }
+  }
+
+  var systemImage: String {
+    switch self {
+    case .verified: return "checkmark.seal.fill"
+    case .needsAttention: return "exclamationmark.triangle.fill"
+    case .unverified: return "questionmark.circle.fill"
+    }
+  }
+}
+
+struct ProposalTrustCue: Equatable {
+  let state: ProposalTrustState
+  let reason: String
+  let provenanceSummary: String
+
+  static func evaluate(
+    summary: ProposalSummary,
+    previews: [ProposalPreviewRef] = [],
+    pendingOfflineCount: Int = 0
+  ) -> ProposalTrustCue {
+    var provenanceParts: [String] = []
+    if !summary.author.isEmpty {
+      provenanceParts.append(summary.author)
+    }
+    if !summary.branch.isEmpty {
+      provenanceParts.append(summary.branch)
+    }
+    if !summary.revisionSha256.isEmpty {
+      provenanceParts.append("SHA \(summary.revisionSha256.prefix(8))")
+    }
+    let provenance = provenanceParts.joined(separator: " · ")
+
+    let hasRevisionHash = !summary.revisionSha256.isEmpty
+    let hasPreviewEvidence = summary.previewCount > 0 || !previews.isEmpty
+    let hasVerifiedPreviewHashes = !previews.isEmpty && previews.allSatisfy { !$0.sha256.isEmpty }
+
+    if pendingOfflineCount > 0 {
+      return ProposalTrustCue(
+        state: .needsAttention,
+        reason: "\(pendingOfflineCount) offline triage action(s) awaiting desktop confirmation",
+        provenanceSummary: provenance
+      )
+    }
+    if summary.verdict == .needsChanges {
+      return ProposalTrustCue(
+        state: .needsAttention,
+        reason: "Changes requested in prior review",
+        provenanceSummary: provenance
+      )
+    }
+    if hasRevisionHash && (summary.verdict == .approved || summary.state == .applied || summary.state == .landed || hasVerifiedPreviewHashes || hasPreviewEvidence) {
+      let reason = summary.verdict == .approved
+        ? "Revision hash & review approval recorded"
+        : (hasVerifiedPreviewHashes ? "Revision & preview checksums verified" : "Revision checksum & preview evidence attached")
+      return ProposalTrustCue(
+        state: .verified,
+        reason: reason,
+        provenanceSummary: provenance
+      )
+    }
+    return ProposalTrustCue(
+      state: .unverified,
+      reason: hasRevisionHash ? "No preview or check evidence attached yet" : "Missing revision checksum",
+      provenanceSummary: provenance
+    )
+  }
+}
+
+/// Persistent offline-first triage mutation queued for idempotent replay on reconnect.
+struct QueuedProposalAction: Identifiable, Codable, Equatable {
+  enum Payload: Codable, Equatable {
+    case stateUpdate(ProposalQueueState)
+    case feedback(ProposalFeedbackRequest)
+  }
+
+  let id: String
+  let kind: String
+  let proposalId: String
+  let expectedRevisionSha256: String
+  let payload: Payload
+  let createdAt: Date
+
+  var compositeID: String { "\(kind):\(proposalId)" }
+
+  var summaryLabel: String {
+    switch payload {
+    case .stateUpdate(let state):
+      return "Move to \(state.displayName)"
+    case .feedback(let req):
+      return req.decision.displayName
+    }
+  }
+}
 
 /// Response types for the desktop API (Wire Contract v1).
 struct HealthResponse: Codable, Equatable {
@@ -176,27 +333,40 @@ final class DesktopAPIClient: ObservableObject {
   @Published var connectedHost: DiscoveredHost?
   @Published private(set) var health: HealthResponse?
   @Published var authToken: String = ""
+  @Published private(set) var cachedProposals: [ProposalSummary] = []
+  @Published private(set) var queuedProposalActions: [QueuedProposalAction] = []
+  @Published private(set) var lastProposalsSyncDate: Date?
+  @Published private(set) var isReplayingOfflineQueue: Bool = false
+  @Published private(set) var lastQueueReplayError: String = ""
 
   private var baseURL: URL?
   private let session: URLSession
   private let decoder: JSONDecoder
   private let encoder: JSONEncoder
+  private let userDefaults: UserDefaults
   private var connectionGeneration = UUID()
   private var connectionTask: Task<Void, Never>?
 
-  init(session: URLSession? = nil, authToken: String = "", loadKeychainToken: Bool = true) {
+  init(
+    session: URLSession? = nil,
+    authToken: String = "",
+    loadKeychainToken: Bool = true,
+    userDefaults: UserDefaults = .standard
+  ) {
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = 10
     config.timeoutIntervalForResource = 30
     self.session = session ?? URLSession(configuration: config)
     self.decoder = JSONDecoder()
     self.encoder = JSONEncoder()
+    self.userDefaults = userDefaults
     if !authToken.isEmpty {
       self.authToken = authToken
     } else if loadKeychainToken,
               let stored = try? KeychainStore.load(key: YazeSettingsStore.remoteTokenKeychainKey) {
       self.authToken = stored
     }
+    loadOfflineProposalState()
   }
 
   // MARK: - Auth Token Persistence
@@ -245,6 +415,9 @@ final class DesktopAPIClient: ObservableObject {
         isConnected = true
         isConnecting = false
         lastError = ""
+        if !queuedProposalActions.isEmpty {
+          _ = await replayOfflineProposalQueue()
+        }
       } catch {
         guard !Task.isCancelled, generation == connectionGeneration else { return }
         isConnecting = false
@@ -384,6 +557,245 @@ final class DesktopAPIClient: ObservableObject {
       path: "/api/v1/proposals/\(urlSegment(kind))/\(urlSegment(id))/feedback",
       encodable: request
     )
+  }
+
+  // MARK: - Offline-First Proposal Triage Queue & Cache
+
+  var pendingOfflineActionCount: Int {
+    queuedProposalActions.count
+  }
+
+  func pendingOfflineActions(for compositeID: String) -> [QueuedProposalAction] {
+    queuedProposalActions.filter { $0.compositeID == compositeID }
+  }
+
+  func hasPendingOfflineActions(for compositeID: String) -> Bool {
+    queuedProposalActions.contains { $0.compositeID == compositeID }
+  }
+
+  @MainActor
+  func cacheProposals(_ proposals: [ProposalSummary], syncedAt: Date = Date()) {
+    cachedProposals = applyOptimisticOverlay(to: proposals)
+    lastProposalsSyncDate = syncedAt
+    persistOfflineProposalState()
+  }
+
+  func applyOptimisticOverlay(to proposals: [ProposalSummary]) -> [ProposalSummary] {
+    guard !queuedProposalActions.isEmpty else { return proposals }
+    var overlaid = proposals
+    for action in queuedProposalActions {
+      guard let idx = overlaid.firstIndex(where: { $0.compositeID == action.compositeID }) else {
+        continue
+      }
+      switch action.payload {
+      case .stateUpdate(let nextState):
+        overlaid[idx].state = nextState
+      case .feedback(let req):
+        if req.decision == .approve {
+          overlaid[idx].verdict = .approved
+        } else if req.decision == .needsChanges {
+          overlaid[idx].verdict = .needsChanges
+        }
+        overlaid[idx].commentCount += 1
+      }
+    }
+    return overlaid
+  }
+
+  @MainActor
+  func enqueueOrUpdateProposalState(
+    proposal: ProposalSummary,
+    state nextState: ProposalQueueState
+  ) async throws -> (summary: ProposalSummary, queuedOffline: Bool) {
+    if isConnected {
+      do {
+        let updated = try await updateProposalState(
+          kind: proposal.kind,
+          id: proposal.id,
+          state: nextState,
+          expectedRevisionSha256: proposal.revisionSha256
+        )
+        upsertCachedProposal(updated)
+        return (updated, false)
+      } catch where Self.isOfflineRetryableError(error) {
+        // Fall through to offline queue on transient transport errors.
+      }
+    }
+
+    let action = QueuedProposalAction(
+      id: UUID().uuidString,
+      kind: proposal.kind,
+      proposalId: proposal.id,
+      expectedRevisionSha256: proposal.revisionSha256,
+      payload: .stateUpdate(nextState),
+      createdAt: Date()
+    )
+    // Supersede any earlier queued state update for the same proposal so
+    // eventual replay is idempotent and applies only the latest triage state.
+    queuedProposalActions.removeAll { existing in
+      if existing.compositeID != action.compositeID { return false }
+      if case .stateUpdate = existing.payload { return true }
+      return false
+    }
+    queuedProposalActions.append(action)
+
+    var optimistic = proposal
+    optimistic.state = nextState
+    upsertCachedProposal(optimistic)
+    persistOfflineProposalState()
+    return (optimistic, true)
+  }
+
+  @MainActor
+  func enqueueOrSubmitProposalFeedback(
+    proposal: ProposalSummary,
+    request: ProposalFeedbackRequest
+  ) async throws -> (entry: ProposalFeedbackEntry, queuedOffline: Bool) {
+    if isConnected {
+      do {
+        let entry = try await submitProposalFeedback(
+          kind: proposal.kind,
+          id: proposal.id,
+          request: request
+        )
+        return (entry, false)
+      } catch where Self.isOfflineRetryableError(error) {
+        // Fall through to offline queue on transient transport errors.
+      }
+    }
+
+    let actionId = UUID().uuidString
+    let action = QueuedProposalAction(
+      id: actionId,
+      kind: proposal.kind,
+      proposalId: proposal.id,
+      expectedRevisionSha256: request.revisionSha256,
+      payload: .feedback(request),
+      createdAt: Date()
+    )
+    queuedProposalActions.append(action)
+
+    var optimisticSummary = proposal
+    if request.decision == .approve {
+      optimisticSummary.verdict = .approved
+    } else if request.decision == .needsChanges {
+      optimisticSummary.verdict = .needsChanges
+    }
+    optimisticSummary.commentCount += 1
+    upsertCachedProposal(optimisticSummary)
+    persistOfflineProposalState()
+
+    let formatter = ISO8601DateFormatter()
+    let optimisticEntry = ProposalFeedbackEntry(
+      id: "offline-\(actionId)",
+      at: formatter.string(from: action.createdAt),
+      author: request.author,
+      decision: request.decision,
+      comment: request.comment,
+      revisionSha256: request.revisionSha256,
+      shapes: request.shapes.isEmpty ? nil : request.shapes
+    )
+    return (optimisticEntry, true)
+  }
+
+  @MainActor
+  @discardableResult
+  func replayOfflineProposalQueue() async -> (replayed: Int, failed: Int) {
+    guard isConnected, !isReplayingOfflineQueue, !queuedProposalActions.isEmpty else {
+      return (0, 0)
+    }
+    isReplayingOfflineQueue = true
+    lastQueueReplayError = ""
+    defer { isReplayingOfflineQueue = false }
+
+    var replayed = 0
+    var failed = 0
+    let snapshot = queuedProposalActions
+
+    for action in snapshot {
+      guard isConnected else { break }
+      do {
+        switch action.payload {
+        case .stateUpdate(let nextState):
+          let updated = try await updateProposalState(
+            kind: action.kind,
+            id: action.proposalId,
+            state: nextState,
+            expectedRevisionSha256: action.expectedRevisionSha256
+          )
+          upsertCachedProposal(updated)
+        case .feedback(let req):
+          _ = try await submitProposalFeedback(
+            kind: action.kind,
+            id: action.proposalId,
+            request: req
+          )
+        }
+        queuedProposalActions.removeAll { $0.id == action.id }
+        replayed += 1
+        persistOfflineProposalState()
+      } catch where Self.isOfflineRetryableError(error) {
+        failed += 1
+        lastQueueReplayError = error.localizedDescription
+        break
+      } catch {
+        // Drop non-retryable conflicts/4xx after surfacing so one stale revision
+        // does not permanently wedge subsequent queued triage actions.
+        failed += 1
+        lastQueueReplayError = "\(action.summaryLabel) (\(action.proposalId)): \(error.localizedDescription)"
+        queuedProposalActions.removeAll { $0.id == action.id }
+        persistOfflineProposalState()
+      }
+    }
+
+    if replayed > 0 && failed == 0 {
+      lastProposalsSyncDate = Date()
+      persistOfflineProposalState()
+    }
+    return (replayed, failed)
+  }
+
+  private static func isOfflineRetryableError(_ error: Error) -> Bool {
+    if case APIError.notConnected = error {
+      return true
+    }
+    return error is URLError
+  }
+
+  @MainActor
+  private func upsertCachedProposal(_ summary: ProposalSummary) {
+    if let idx = cachedProposals.firstIndex(where: { $0.compositeID == summary.compositeID }) {
+      cachedProposals[idx] = summary
+    } else {
+      cachedProposals.insert(summary, at: 0)
+    }
+  }
+
+  private func loadOfflineProposalState() {
+    if let queueData = userDefaults.data(forKey: YazeSettingsStore.offlineProposalQueueDefaultsKey),
+       let decodedQueue = try? decoder.decode([QueuedProposalAction].self, from: queueData) {
+      queuedProposalActions = decodedQueue
+    }
+    if let cachedData = userDefaults.data(forKey: YazeSettingsStore.cachedProposalsDefaultsKey),
+       let decodedProposals = try? decoder.decode([ProposalSummary].self, from: cachedData) {
+      cachedProposals = applyOptimisticOverlay(to: decodedProposals)
+    }
+    let syncTimestamp = userDefaults.double(forKey: YazeSettingsStore.lastProposalSyncDefaultsKey)
+    if syncTimestamp > 0 {
+      lastProposalsSyncDate = Date(timeIntervalSince1970: syncTimestamp)
+    }
+  }
+
+  private func persistOfflineProposalState() {
+    if let queueData = try? encoder.encode(queuedProposalActions) {
+      userDefaults.set(queueData, forKey: YazeSettingsStore.offlineProposalQueueDefaultsKey)
+    }
+    if let cachedData = try? encoder.encode(cachedProposals) {
+      userDefaults.set(cachedData, forKey: YazeSettingsStore.cachedProposalsDefaultsKey)
+    }
+    if let syncDate = lastProposalsSyncDate {
+      userDefaults.set(syncDate.timeIntervalSince1970, forKey: YazeSettingsStore.lastProposalSyncDefaultsKey)
+    }
   }
 
   // MARK: - Canvas Annotations v1

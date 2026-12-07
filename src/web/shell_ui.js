@@ -47,20 +47,35 @@ function applyThemeSetting(theme) {
 }
 
 function applyFontSizeSetting(size) {
-  document.getElementById('font-size-display').textContent = size + 'px';
+  var display = document.getElementById('font-size-display');
+  if (display) display.textContent = size + 'px';
+  document.documentElement.style.setProperty('--ui-font-size', size + 'px');
   document.body.style.fontSize = size + 'px';
-  localStorage.setItem('yaze-font-size', size);
+  try {
+    localStorage.setItem('yaze-font-size', size);
+  } catch (e) {
+    // Ignore storage errors
+  }
 }
 
 function applyTerminalHeightSetting(height) {
-  document.getElementById('terminal-height-display').textContent = height + 'px';
-  if (panels && panels.container) {
-    panels.height = parseInt(height);
+  var display = document.getElementById('terminal-height-display');
+  if (display) display.textContent = height + 'px';
+  if (typeof panels !== 'undefined' && panels && panels.container) {
+    panels.height = parseInt(height, 10);
+    panels.maximized = false;
     if (!panels.container.classList.contains('panel-collapsed')) {
       panels.container.style.height = height + 'px';
     }
+    if (typeof panels.saveState === 'function') {
+      panels.saveState();
+    }
   }
-  localStorage.setItem('yaze-terminal-height', height);
+  try {
+    localStorage.setItem('yaze-terminal-height', height);
+  } catch (e) {
+    // Ignore storage errors
+  }
 }
 
 function applyTouchModeSetting(enabled) {
@@ -83,15 +98,21 @@ function resetSettings() {
   localStorage.removeItem('yaze-theme');
   localStorage.removeItem('yaze-font-size');
   localStorage.removeItem('yaze-terminal-height');
+  localStorage.removeItem('yaze-panels-state');
+  localStorage.removeItem('yaze-pixel-inspector-dwell');
   localStorage.removeItem('yaze-touch-mode');
   localStorage.removeItem('yaze-pixel-grid');
 
   // Apply defaults
+  document.documentElement.style.removeProperty('--ui-font-size');
   setTheme('default');
   applyFontSizeSetting('12');
   applyTerminalHeightSetting('250');
   applyTouchModeSetting(false);
   applyPixelGridSetting(false);
+  if (typeof pixelInspector !== 'undefined' && typeof pixelInspector.setHoverIntent === 'function') {
+    pixelInspector.setHoverIntent(true);
+  }
 
   // Reload settings UI
   loadSettingsFromStorage();
@@ -263,6 +284,7 @@ function loadUserFont() {
   // Font size
   const savedFontSize = localStorage.getItem('yaze-font-size');
   if (savedFontSize) {
+    document.documentElement.style.setProperty('--ui-font-size', savedFontSize + 'px');
     document.body.style.fontSize = savedFontSize + 'px';
   }
 
@@ -298,6 +320,19 @@ function loadUserFont() {
   }, 500);
 })();
 
+// Helper to sync aria-expanded on dropdown triggers
+function syncDropdownAria() {
+  var menus = ['help-menu', 'rom-files-menu', 'editor-menu', 'emulator-menu', 'layout-menu', 'ai-tools-menu'];
+  menus.forEach(function(id) {
+    var menu = document.getElementById(id);
+    var isOpen = !!(menu && menu.classList.contains('show'));
+    var trigger = document.querySelector('[aria-controls="' + id + '"]');
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
+  });
+}
+
 // Helper to close all dropdown menus
 function closeAllDropdowns() {
   var menus = ['help-menu', 'rom-files-menu', 'editor-menu', 'emulator-menu', 'layout-menu', 'ai-tools-menu'];
@@ -305,6 +340,7 @@ function closeAllDropdowns() {
     var menu = document.getElementById(id);
     if (menu) menu.classList.remove('show');
   });
+  syncDropdownAria();
 }
 
 var yazeEditorFallbackOrder = [
@@ -433,6 +469,7 @@ function toggleEditorMenu(e) {
     menu.classList.add('show');
     updateEditorMenuState();
   }
+  syncDropdownAria();
 }
 
 // Emulator menu toggle
@@ -442,6 +479,7 @@ function toggleEmulatorMenu(e) {
   var wasOpen = menu.classList.contains('show');
   closeAllDropdowns();
   if (!wasOpen) menu.classList.add('show');
+  syncDropdownAria();
 }
 
 // Layout menu toggle
@@ -451,6 +489,7 @@ function toggleLayoutMenu(e) {
   var wasOpen = menu.classList.contains('show');
   closeAllDropdowns();
   if (!wasOpen) menu.classList.add('show');
+  syncDropdownAria();
 }
 
 // AI Tools menu toggle
@@ -460,6 +499,7 @@ function toggleAIToolsMenu(e) {
   var wasOpen = menu.classList.contains('show');
   closeAllDropdowns();
   if (!wasOpen) menu.classList.add('show');
+  syncDropdownAria();
 }
 
 // Switch to a specific editor using yaze.control API
@@ -586,24 +626,23 @@ async function setLayout(layoutName) {
 function toggleHelpMenu(e) {
   if (e) e.stopPropagation();
   var menu = document.getElementById('help-menu');
-  menu.classList.toggle('show');
-  // Close ROM files menu if open
-  var romMenu = document.getElementById('rom-files-menu');
-  if (romMenu) romMenu.classList.remove('show');
+  var wasOpen = menu && menu.classList.contains('show');
+  closeAllDropdowns();
+  if (menu && !wasOpen) menu.classList.add('show');
+  syncDropdownAria();
 }
 
 function toggleRomFilesMenu(e) {
   if (e) e.stopPropagation();
   var menu = document.getElementById('rom-files-menu');
-  menu.classList.toggle('show');
-  // Close help menu if open
-  var helpMenu = document.getElementById('help-menu');
-  if (helpMenu) helpMenu.classList.remove('show');
-  // Refresh ROM info and recent files when opening
-  if (menu.classList.contains('show')) {
+  var wasOpen = menu && menu.classList.contains('show');
+  closeAllDropdowns();
+  if (menu && !wasOpen) {
+    menu.classList.add('show');
     updateRomFilesList();
     updateRecentFilesList();
   }
+  syncDropdownAria();
 }
 
 async function updateRomFilesList() {
@@ -625,7 +664,7 @@ async function updateRomFilesList() {
       html += '<span class="material-symbols-outlined rom-icon">description</span>';
       html += '<div class="rom-info">';
       html += '<div class="rom-name">' + (sessions.current_rom.title || 'Unknown') + '</div>';
-      html += '<div class="rom-details">' + formatFileSize(sessions.current_rom.size) + ' - ' + (sessions.current_rom.filename || 'N/A') + '</div>';
+      html += '<div class="rom-details tabular-nums">' + formatFileSize(sessions.current_rom.size) + ' - ' + (sessions.current_rom.filename || 'N/A') + '</div>';
       html += '</div></div>';
     } else {
       html = '<div style="padding: 8px 12px; color: var(--text-muted); font-style: italic; cursor: pointer;" onclick="document.getElementById(\'rom-input\').click()">No ROM loaded (Click to Open)</div>';
@@ -662,7 +701,7 @@ function updateRecentFilesList() {
         html += '<a href="#" class="recent-file-item" onclick="event.stopPropagation(); loadRecentFile(\'' + file.filename.replace(/'/g, "\\'") + '\'); closeAllDropdowns(); return false;" style="display: flex; align-items: center; gap: 8px; padding: 6px 12px;">';
         html += '<span class="material-symbols-outlined" style="font-size: 16px; color: var(--accent-color);">history</span>';
         html += '<span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">' + filename + '</span>';
-        html += '<span style="font-size: 10px; color: var(--text-muted);">' + timeAgo + '</span>';
+        html += '<span class="tabular-nums" style="font-size: 10px; color: var(--text-muted);">' + timeAgo + '</span>';
         html += '</a>';
       });
     }
@@ -841,13 +880,19 @@ function initVersionBadge() {
 
 initVersionBadge();
 
-// Close help menu when clicking outside
+// Close all dropdown menus when clicking outside or pressing Escape
 document.addEventListener('click', function(e) {
   if (!e.target.closest('.dropdown')) {
-    var menu = document.getElementById('help-menu');
-    if (menu) menu.classList.remove('show');
-    var romMenu = document.getElementById('rom-files-menu');
-    if (romMenu) romMenu.classList.remove('show');
+    closeAllDropdowns();
+  }
+});
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') {
+    var openMenu = document.querySelector('.dropdown-content.show');
+    if (openMenu) {
+      closeAllDropdowns();
+    }
   }
 });
 

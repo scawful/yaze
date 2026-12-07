@@ -226,7 +226,11 @@ const std::vector<EditorShortcutDef> kOverworldShortcuts = {
     {"overworld.zoom_out_keypad",
      {ImGuiKey_KeypadSubtract},
      "Zoom out (keypad)"},
-    {"overworld.zoom_fit", {ImGuiKey_0}, "Zoom to fit world"},
+    {"overworld.zoom_reset", {ImGuiKey_0}, "Reset zoom to 100% (1:1)"},
+    {"overworld.zoom_reset_keypad",
+     {ImGuiKey_Keypad0},
+     "Reset zoom to 100% (1:1, keypad)"},
+    {"overworld.zoom_fit", {ImGuiMod_Shift, ImGuiKey_0}, "Zoom to fit world"},
     {"overworld.center_map", {ImGuiKey_Home}, "Center on selected map"},
     {"overworld.toggle_entities", {ImGuiKey_E}, "Show/hide entities"},
     {"overworld.toggle_grid", {ImGuiKey_G}, "Show/hide grid"},
@@ -774,6 +778,9 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
             } else if (id == "overworld.zoom_out" ||
                        id == "overworld.zoom_out_keypad") {
               overworld_editor->ZoomOut();
+            } else if (id == "overworld.zoom_reset" ||
+                       id == "overworld.zoom_reset_keypad") {
+              overworld_editor->SetZoomScale(1.0f);
             } else if (id == "overworld.zoom_fit") {
               overworld_editor->ZoomToFit();
             } else if (id == "overworld.center_map") {

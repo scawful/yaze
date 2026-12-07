@@ -82,7 +82,12 @@ void MessageEditor::DrawMessageSourceSync() {
   if (!source_sync_status_.empty()) {
     const ImVec4 color = source_sync_status_error_ ? gui::GetErrorColor()
                                                    : gui::GetSuccessColor();
-    ImGui::TextWrapped("%s", source_sync_status_.c_str());
+    const char* icon = source_sync_status_error_ ? ICON_MD_ERROR_OUTLINE
+                                                 : ICON_MD_CHECK_CIRCLE;
+    const char* prefix =
+        source_sync_status_error_ ? tr("Sync error:") : tr("Sync OK:");
+    gui::StyleColorGuard color_guard(ImGuiCol_Text, color);
+    ImGui::TextWrapped("%s %s %s", icon, prefix, source_sync_status_.c_str());
   }
 }
 
@@ -92,11 +97,13 @@ void MessageEditor::DrawExpandedSourceBanner() {
   }
   ImGui::TextWrapped("%s", tr("Expanded messages not loaded"));
   if (!message_bundle_status_.empty()) {
+    const char* icon =
+        message_bundle_status_error_ ? ICON_MD_WARNING : ICON_MD_INFO_OUTLINE;
     gui::StyleColorGuard status_color(ImGuiCol_Text,
                                       message_bundle_status_error_
                                           ? gui::GetWarningVec4()
                                           : gui::GetTextSecondaryVec4());
-    ImGui::TextWrapped("%s", message_bundle_status_.c_str());
+    ImGui::TextWrapped("%s %s", icon, message_bundle_status_.c_str());
   }
   // "Load from ROM" is the secondary inspection path; the canonical source
   // button stays last so it reads as the primary action.

@@ -839,39 +839,6 @@ void ReviewBoardsView::ReleaseShowcaseTextures() {
   showcase_textures_.clear();
 }
 
-void ReviewBoardsView::DismissShowcaseCard(const std::string& card_id) {
-  ReleaseShowcaseCardTextures(card_id);
-  expanded_showcase_cards_.erase(card_id);
-  const absl::Status status = DismissAgentReviewCard(reviews_dir_, card_id);
-  if (!status.ok()) {
-    showcase_status_ = std::string(status.message());
-    showcase_status_is_error_ = true;
-    NotifyToast(showcase_status_, /*is_error=*/true);
-    return;
-  }
-  showcase_status_ = absl::StrFormat("Dismissed card '%s'", card_id);
-  showcase_status_is_error_ = false;
-  RescanShowcase(/*reset_watcher=*/false);
-}
-
-void ReviewBoardsView::TriggerActionChip(const AgentReviewActionChip& chip) {
-  if (!action_handler_) {
-    showcase_status_ = "Editor action handler is not connected";
-    showcase_status_is_error_ = true;
-    NotifyToast(showcase_status_, /*is_error=*/true);
-    return;
-  }
-  const absl::Status status = action_handler_(chip);
-  if (status.ok()) {
-    showcase_status_ = absl::StrFormat("Ran %s (%s)", chip.label, chip.command);
-    showcase_status_is_error_ = false;
-  } else {
-    showcase_status_ = std::string(status.message());
-    showcase_status_is_error_ = true;
-    NotifyToast(showcase_status_, /*is_error=*/true);
-  }
-}
-
 bool ReviewBoardsView::ShouldShowHoverTooltip() const {
   if (ImGui::GetCurrentContext() == nullptr) {
     return show_hover_details_;
@@ -1954,6 +1921,7 @@ void ReviewBoardsView::DrawShowcase() {
   }
 
   std::string pending_dismiss;
+  std::string pending_dismiss_title;
   if (ImGui::BeginChild("##showcase_cards", ImVec2(0, 0),
                         ImGuiChildFlags_None)) {
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -1991,10 +1959,13 @@ void ReviewBoardsView::DrawShowcase() {
       }
       if (gui::CenteredIconButton(ICON_MD_CLOSE "##dismiss", icon_btn_size)) {
         pending_dismiss = card.id;
+        pending_dismiss_title = card.title;
       }
       if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", tr("Dismiss review card"));
       }
+
+      DrawTrustCueRow(EvaluateReviewCardTrust(card));
 
       if (!card.summary.empty()) {
         ImGui::TextWrapped("%s", card.summary.c_str());
@@ -2087,8 +2058,9 @@ void ReviewBoardsView::DrawShowcase() {
   ImGui::EndChild();
 
   if (!pending_dismiss.empty()) {
-    DismissShowcaseCard(pending_dismiss);
+    RequestDismissShowcaseCard(pending_dismiss, pending_dismiss_title);
   }
+  DrawShowcaseDismissConfirm();
 }
 
 void ReviewBoardsView::DrawToolbar() {
@@ -2406,6 +2378,7 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
   }
   ImGui::TextDisabled("%s  %s  %s", board.author.c_str(),
                       board.created_at.c_str(), board.group.c_str());
+  DrawTrustCueRow(EvaluateReviewBoardTrust(board));
 
   // Board path + Copy button.
   if (!board.folder.empty()) {

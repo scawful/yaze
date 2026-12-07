@@ -8,6 +8,7 @@
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/ui/workbench/dungeon_workbench_chrome.h"
+#include "app/editor/dungeon/widgets/dungeon_room_nav_widget.h"
 #include "app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "core/features.h"
@@ -783,6 +784,147 @@ TEST_F(DungeonWorkbenchToolbarTest, SaveContentOpensOnlyFromToolbarMenu) {
   frame();
   EXPECT_GT(save_choices_drawn, 0);
   gui::WidgetIdRegistry::Instance().Clear();
+}
+
+TEST_F(DungeonWorkbenchToolbarTest,
+       DescribeInteractionModeReflectsViewerModes) {
+  EXPECT_FALSE(
+      DungeonWorkbenchToolbar::DescribeInteractionMode(nullptr).is_non_select);
+
+  DungeonCanvasViewer viewer;
+  auto info = DungeonWorkbenchToolbar::DescribeInteractionMode(&viewer);
+  EXPECT_FALSE(info.is_non_select);
+  EXPECT_STREQ(info.label, tool_mode_names::kSelect);
+
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PlaceObject);
+  info = DungeonWorkbenchToolbar::DescribeInteractionMode(&viewer);
+  EXPECT_TRUE(info.is_non_select);
+  EXPECT_STREQ(info.label, tool_mode_names::kObjects);
+
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PlaceSprite);
+  info = DungeonWorkbenchToolbar::DescribeInteractionMode(&viewer);
+  EXPECT_TRUE(info.is_non_select);
+  EXPECT_STREQ(info.label, tool_mode_names::kSprites);
+
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PlaceDoor);
+  info = DungeonWorkbenchToolbar::DescribeInteractionMode(&viewer);
+  EXPECT_TRUE(info.is_non_select);
+  EXPECT_STREQ(info.label, tool_mode_names::kDoors);
+
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PaintCollision);
+  info = DungeonWorkbenchToolbar::DescribeInteractionMode(&viewer);
+  EXPECT_TRUE(info.is_non_select);
+  EXPECT_STREQ(info.label, tool_mode_names::kCollision);
+
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PaintWaterFill);
+  info = DungeonWorkbenchToolbar::DescribeInteractionMode(&viewer);
+  EXPECT_TRUE(info.is_non_select);
+  EXPECT_STREQ(info.label, tool_mode_names::kWaterFill);
+}
+
+TEST_F(DungeonWorkbenchToolbarTest,
+       InteractionModePillShowsEscapeAffordanceAndReturnsToSelectOnClick) {
+  DungeonWorkbenchLayoutState layout;
+  DungeonCanvasViewer viewer;
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PlaceSprite);
+  int room = 0x89, compare = -1;
+  bool split = false;
+  DungeonWorkbenchToolbarParams params;
+  params.layout = &layout;
+  params.current_room_id = &room;
+  params.compare_room_id = &compare;
+  params.split_view_enabled = &split;
+  params.primary_viewer = &viewer;
+
+  const auto frame = [&]() {
+    ImGui::End();
+    ImGui::EndFrame();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(1100, 240), ImGuiCond_Always);
+    ImGui::Begin("ToolbarHost");
+    gui::WidgetIdRegistry::Instance().Clear();
+    DungeonWorkbenchToolbar::Draw(params);
+    EXPECT_LE(ImGui::GetCurrentWindow()->DC.CursorMaxPos.x,
+              ImGui::GetCurrentWindow()->ContentRegionRect.Max.x + 0.5f);
+  };
+
+  frame();
+  frame();
+  ImVec2 pill_center;
+  std::string pill_desc;
+  bool found_pill = false;
+  for (const auto& [path, widget] :
+       gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+    if (widget.label == "InteractionModePill" && widget.bounds.valid) {
+      found_pill = true;
+      pill_desc = widget.description;
+      pill_center = ImVec2((widget.bounds.min_x + widget.bounds.max_x) * 0.5f,
+                           (widget.bounds.min_y + widget.bounds.max_y) * 0.5f);
+    }
+  }
+  ASSERT_TRUE(found_pill);
+  EXPECT_NE(pill_desc.find("Sprites"), std::string::npos);
+  EXPECT_NE(pill_desc.find("Esc"), std::string::npos);
+
+  ImGui::GetIO().AddMousePosEvent(pill_center.x, pill_center.y);
+  frame();
+  ImGui::GetIO().AddMouseButtonEvent(0, true);
+  frame();
+  ImGui::GetIO().AddMouseButtonEvent(0, false);
+  frame();
+
+  EXPECT_EQ(viewer.object_interaction().mode_manager().GetMode(),
+            InteractionMode::Select);
+  gui::WidgetIdRegistry::Instance().Clear();
+}
+
+TEST_F(DungeonWorkbenchToolbarTest,
+       ActiveModalModePillFitsNarrowAndScaledWidthsWithoutOverflow) {
+  DungeonCanvasViewer viewer;
+  viewer.object_interaction().mode_manager().SetMode(
+      InteractionMode::PaintCollision);
+  const auto narrow = DrawWorstCaseToolbarGeometry("##ModeNarrow", 320.0f,
+                                                   &viewer, false, false);
+  EXPECT_LE(narrow.cursor_max_right, narrow.content_right + 0.5f);
+
+  const float prev_scale = ImGui::GetStyle().FontScaleMain;
+  ImGui::GetStyle().FontScaleMain = 1.5f;
+  const auto scaled = DrawWorstCaseToolbarGeometry("##ModeScaled", 420.0f,
+                                                   &viewer, false, false);
+  ImGui::GetStyle().FontScaleMain = prev_scale;
+  EXPECT_LE(scaled.cursor_max_right, scaled.content_right + 0.5f);
+}
+
+TEST_F(DungeonWorkbenchToolbarTest,
+       DisabledRoomNavArrowsProvideExplicitReasonTooltips) {
+  const std::string west_at_zero = DungeonRoomNavWidget::GetDirectionTooltip(
+      0x000, DungeonRoomNavWidget::Direction::West);
+  const std::string north_at_zero = DungeonRoomNavWidget::GetDirectionTooltip(
+      0x000, DungeonRoomNavWidget::Direction::North);
+  const std::string east_at_zero = DungeonRoomNavWidget::GetDirectionTooltip(
+      0x000, DungeonRoomNavWidget::Direction::East);
+  EXPECT_NE(west_at_zero.find("column 0"), std::string::npos);
+  EXPECT_NE(north_at_zero.find("row 0"), std::string::npos);
+  EXPECT_NE(east_at_zero.find("[001]"), std::string::npos);
+
+  const std::string east_at_col15 = DungeonRoomNavWidget::GetDirectionTooltip(
+      0x00F, DungeonRoomNavWidget::Direction::East);
+  EXPECT_NE(east_at_col15.find("column 15"), std::string::npos);
+
+  const std::string south_at_last = DungeonRoomNavWidget::GetDirectionTooltip(
+      zelda3::kNumberOfRooms - 1, DungeonRoomNavWidget::Direction::South);
+  EXPECT_NE(south_at_last.find("bottom"), std::string::npos);
+
+  const std::string out_of_range = DungeonRoomNavWidget::GetDirectionTooltip(
+      -1, DungeonRoomNavWidget::Direction::East);
+  EXPECT_NE(out_of_range.find("out of range"), std::string::npos);
 }
 }  // namespace
 }  // namespace yaze::editor

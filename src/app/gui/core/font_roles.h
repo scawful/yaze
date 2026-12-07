@@ -81,6 +81,29 @@ class TextRoleScope {
   bool pushed_ = false;
 };
 
+// RAII scope guard that enforces monospace/tabular numerals via GetMonoFont()
+// for live coordinates, counters, addresses, and hex readouts so changing
+// digits do not jitter horizontally. Preserves the active font size when
+// `font_size_base` is 0.0f. Safe as a no-op when no ImGui context or active
+// frame font exists (headless / unit-test safe).
+class ScopedTabularFont {
+ public:
+  explicit ScopedTabularFont(float font_size_base = 0.0f);
+  ~ScopedTabularFont();
+
+  ScopedTabularFont(const ScopedTabularFont&) = delete;
+  ScopedTabularFont& operator=(const ScopedTabularFont&) = delete;
+
+  bool pushed() const { return pushed_; }
+  bool active() const { return active_; }
+  ImFont* font() const { return font_; }
+
+ private:
+  ImFont* font_ = nullptr;
+  bool pushed_ = false;
+  bool active_ = false;
+};
+
 }  // namespace gui
 }  // namespace yaze
 

@@ -5,114 +5,424 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>YAZE - Offline</title>
     <style>
+        :root {
+            --bg-primary: #181a1f;
+            --bg-surface: #22262e;
+            --bg-elevated: #2b303a;
+            --border-subtle: #3a414e;
+            --text-primary: #e6ebf2;
+            --text-secondary: #a5b0c0;
+            --accent: #3b82f6;
+            --accent-hover: #2563eb;
+            --status-online: #22c55e;
+            --status-offline: #f59e0b;
+            --focus-ring: #60a5fa;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
         body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background-color: #1e1e1e;
-            color: #d4d4d4;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
             margin: 0;
-            padding: 0;
+            padding: clamp(1rem, 4vw, 2.5rem);
+            min-height: 100vh;
             display: flex;
             justify-content: center;
             align-items: center;
-            height: 100vh;
-            text-align: center;
+            line-height: 1.5;
         }
 
         .offline-container {
-            padding: 40px;
-            max-width: 500px;
+            width: 100%;
+            max-width: 34rem;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            padding: clamp(1.25rem, 4vw, 2.25rem);
+            text-align: left;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
         }
 
-        .offline-icon {
-            width: 100px;
-            height: 100px;
-            margin: 0 auto 20px;
-            background: #3a3d41;
-            border-radius: 50%;
+        .status-row {
             display: flex;
             align-items: center;
-            justify-content: center;
-            font-size: 48px;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            padding: 0.35rem 0.75rem;
+            border-radius: 999px;
+            font-size: clamp(0.75rem, 1.8vw, 0.85rem);
+            font-weight: 600;
+            border: 1px solid var(--border-subtle);
+            background: var(--bg-elevated);
+            color: var(--status-offline);
+        }
+
+        .status-pill.is-online {
+            color: var(--status-online);
+            border-color: rgba(34, 197, 94, 0.45);
+        }
+
+        .status-pill.is-offline {
+            color: var(--status-offline);
+            border-color: rgba(245, 158, 11, 0.45);
+        }
+
+        .cache-version {
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            font-variant-numeric: tabular-nums;
         }
 
         h1 {
-            color: #cccccc;
-            font-size: 28px;
-            margin-bottom: 10px;
+            margin: 0 0 0.5rem 0;
+            font-size: clamp(1.35rem, 3.5vw, 1.75rem);
+            font-weight: 650;
+            color: var(--text-primary);
         }
 
-        p {
-            color: #999;
-            font-size: 16px;
-            line-height: 1.6;
-            margin: 20px 0;
+        .lead {
+            margin: 0 0 1.25rem 0;
+            font-size: clamp(0.92rem, 2.2vw, 1rem);
+            color: var(--text-secondary);
         }
 
-        .retry-button {
-            background-color: #0e639c;
-            color: white;
-            border: none;
-            padding: 12px 24px;
-            border-radius: 4px;
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+            gap: 0.75rem;
+            margin-bottom: 1.25rem;
+        }
+
+        .metric-card {
+            background: var(--bg-elevated);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+            padding: 0.75rem 0.85rem;
+        }
+
+        .metric-label {
+            display: block;
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            margin-bottom: 0.25rem;
+        }
+
+        .metric-value {
+            font-size: clamp(0.95rem, 2.2vw, 1.05rem);
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            color: var(--text-primary);
+        }
+
+        .actions-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            margin-bottom: 1.25rem;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.45rem;
+            min-height: 44px;
+            min-width: 44px;
+            padding: 0.65rem 1.15rem;
+            border-radius: 8px;
+            font-size: clamp(0.9rem, 2vw, 0.95rem);
+            font-weight: 600;
             cursor: pointer;
-            font-size: 16px;
-            transition: background-color 0.2s;
-            margin-top: 20px;
+            border: 1px solid transparent;
+            text-decoration: none;
+            transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
         }
 
-        .retry-button:hover {
-            background-color: #1177bb;
+        .btn:focus-visible {
+            outline: 2px solid var(--focus-ring);
+            outline-offset: 2px;
+        }
+
+        .btn-primary {
+            background-color: var(--accent);
+            color: #ffffff;
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background-color: var(--accent-hover);
+        }
+
+        .btn-secondary {
+            background-color: var(--bg-elevated);
+            border-color: var(--border-subtle);
+            color: var(--text-primary);
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            border-color: var(--focus-ring);
+        }
+
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .retry-feedback {
+            min-height: 1.25rem;
+            margin: 0 0 1rem 0;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
         }
 
         .cached-notice {
-            background: #252526;
-            border: 1px solid #3e3e42;
-            border-radius: 4px;
-            padding: 15px;
-            margin-top: 30px;
+            background: var(--bg-elevated);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+            padding: 0.9rem 1rem;
         }
 
-        .cached-notice h3 {
-            color: #0e639c;
-            margin-top: 0;
-            font-size: 14px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
+        .cached-notice h2 {
+            color: var(--text-primary);
+            margin: 0 0 0.4rem 0;
+            font-size: 0.88rem;
+            font-weight: 650;
+            letter-spacing: 0.02em;
         }
 
         .cached-notice p {
-            font-size: 14px;
-            margin: 10px 0 0 0;
+            margin: 0;
+            font-size: 0.86rem;
+            color: var(--text-secondary);
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .btn {
+                transition: none;
+            }
         }
     </style>
 </head>
 <body>
-    <div class="offline-container">
-        <div class="offline-icon">⚡</div>
-        <h1>You're Offline</h1>
-        <p>
-            It looks like you've lost your internet connection.
-            YAZE needs to load additional resources that aren't available offline yet.
+    <main class="offline-container" role="main">
+        <div class="status-row">
+            <span id="network-status-pill" class="status-pill is-offline" role="status" aria-live="polite">
+                <span id="network-status-icon" aria-hidden="true">&#9675;</span>
+                <span id="network-status-label">Offline</span>
+            </span>
+            <span id="cache-version-label" class="cache-version">Checking cache…</span>
+        </div>
+
+        <h1>Working Offline</h1>
+        <p class="lead">
+            The requested YAZE resource isn't cached locally yet. Local ROMs and projects saved in browser storage remain safe while you're offline.
         </p>
 
-        <button class="retry-button" onclick="window.location.reload()">
-            Try Again
-        </button>
+        <section class="metrics-grid" aria-label="Cached offline status">
+            <div class="metric-card">
+                <span class="metric-label">Cached Assets</span>
+                <span id="cached-asset-count" class="metric-value">--</span>
+            </div>
+            <div class="metric-card">
+                <span class="metric-label">Editor Runtime</span>
+                <span id="cached-runtime-status" class="metric-value">Checking…</span>
+            </div>
+            <div class="metric-card">
+                <span class="metric-label">Local Storage</span>
+                <span id="storage-usage-value" class="metric-value">--</span>
+            </div>
+        </section>
 
-        <div class="cached-notice">
-            <h3>Tip: Enable Offline Mode</h3>
-            <p>
-                Visit YAZE while online to cache all resources.
-                Once cached, you'll be able to use the editor even without an internet connection.
-            </p>
+        <div class="actions-row">
+            <button id="retry-button" type="button" class="btn btn-primary">
+                <span aria-hidden="true">&#8635;</span>
+                <span>Retry Connection</span>
+            </button>
+            <a id="open-cached-btn" href="../index.html" class="btn btn-secondary" hidden>
+                <span aria-hidden="true">&#8592;</span>
+                <span>Open Cached Editor</span>
+            </a>
         </div>
-    </div>
+
+        <p id="retry-feedback" class="retry-feedback" role="status" aria-live="polite"></p>
+
+        <aside class="cached-notice">
+            <h2>Offline Readiness</h2>
+            <p>
+                Visit YAZE once while online so the service worker can cache the WebAssembly binary and core UI scripts. Your local ROMs and saves stay stored in IndexedDB.
+            </p>
+        </aside>
+    </main>
 
     <script>
-        // Check if we come back online
-        window.addEventListener('online', () => {
-            window.location.reload();
-        });
+        (function() {
+            'use strict';
+
+            var pill = document.getElementById('network-status-pill');
+            var icon = document.getElementById('network-status-icon');
+            var label = document.getElementById('network-status-label');
+            var versionEl = document.getElementById('cache-version-label');
+            var assetCountEl = document.getElementById('cached-asset-count');
+            var runtimeEl = document.getElementById('cached-runtime-status');
+            var storageEl = document.getElementById('storage-usage-value');
+            var retryBtn = document.getElementById('retry-button');
+            var openCachedBtn = document.getElementById('open-cached-btn');
+            var feedbackEl = document.getElementById('retry-feedback');
+
+            function updateNetworkPill(online) {
+                if (!pill || !icon || !label) return;
+                pill.classList.toggle('is-online', !!online);
+                pill.classList.toggle('is-offline', !online);
+                icon.textContent = online ? '\u25CF' : '\u25CB';
+                label.textContent = online ? 'Online — Ready to reload' : 'Offline';
+            }
+
+            function formatMegabytes(bytes) {
+                if (!bytes || !Number.isFinite(bytes)) return '0.0 MB';
+                return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+            }
+
+            async function inspectCachedAssets() {
+                if (typeof caches === 'undefined') {
+                    if (versionEl) versionEl.textContent = 'Cache API unavailable';
+                    if (assetCountEl) assetCountEl.textContent = '0';
+                    if (runtimeEl) runtimeEl.textContent = 'Unavailable';
+                    return;
+                }
+
+                try {
+                    var swStatus = await queryServiceWorkerCacheStatus();
+                    if (swStatus) {
+                        if (versionEl) versionEl.textContent = swStatus.version || 'Cached';
+                        if (assetCountEl) assetCountEl.textContent = String(swStatus.totalAssetCount || 0) + ' files';
+                        if (runtimeEl) {
+                            runtimeEl.textContent = swStatus.hasWasm ? 'WASM Cached' : 'Not Cached';
+                        }
+                        if (openCachedBtn && swStatus.hasAppShell && swStatus.hasWasm) {
+                            openCachedBtn.hidden = false;
+                        }
+                        return;
+                    }
+
+                    var names = await caches.keys();
+                    var yazeNames = names.filter(function(n) { return n.indexOf('yaze-') === 0; });
+                    var total = 0;
+                    var hasWasm = false;
+                    var hasShell = false;
+                    for (var i = 0; i < yazeNames.length; i++) {
+                        var cache = await caches.open(yazeNames[i]);
+                        var keys = await cache.keys();
+                        total += keys.length;
+                        for (var j = 0; j < keys.length; j++) {
+                            var url = keys[j].url;
+                            if (url.endsWith('.wasm')) hasWasm = true;
+                            if (url.endsWith('/index.html') || url.endsWith('/')) hasShell = true;
+                        }
+                    }
+                    if (versionEl) versionEl.textContent = yazeNames[0] || 'No cache';
+                    if (assetCountEl) assetCountEl.textContent = total + ' files';
+                    if (runtimeEl) runtimeEl.textContent = hasWasm ? 'WASM Cached' : 'Not Cached';
+                    if (openCachedBtn && hasShell && hasWasm) {
+                        openCachedBtn.hidden = false;
+                    }
+                } catch (err) {
+                    if (versionEl) versionEl.textContent = 'Cache check failed';
+                    if (assetCountEl) assetCountEl.textContent = '--';
+                    if (runtimeEl) runtimeEl.textContent = 'Unknown';
+                }
+            }
+
+            function queryServiceWorkerCacheStatus() {
+                return new Promise(function(resolve) {
+                    if (!navigator.serviceWorker || !navigator.serviceWorker.controller) {
+                        resolve(null);
+                        return;
+                    }
+                    var channel = new MessageChannel();
+                    var timer = setTimeout(function() { resolve(null); }, 1200);
+                    channel.port1.onmessage = function(evt) {
+                        clearTimeout(timer);
+                        resolve(evt.data || null);
+                    };
+                    navigator.serviceWorker.controller.postMessage(
+                        { type: 'GET_CACHE_STATUS' },
+                        [channel.port2]
+                    );
+                });
+            }
+
+            async function inspectStorage() {
+                if (!storageEl) return;
+                if (!navigator.storage || typeof navigator.storage.estimate !== 'function') {
+                    storageEl.textContent = 'Unavailable';
+                    return;
+                }
+                try {
+                    var est = await navigator.storage.estimate();
+                    var used = est.usage || 0;
+                    var quota = est.quota || 0;
+                    var pct = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
+                    storageEl.textContent = formatMegabytes(used) + ' (' + pct + '%)';
+                } catch (err) {
+                    storageEl.textContent = 'Unavailable';
+                }
+            }
+
+            async function retryConnection() {
+                if (!retryBtn) return;
+                retryBtn.disabled = true;
+                if (feedbackEl) feedbackEl.textContent = 'Checking connection…';
+                try {
+                    var response = await fetch('../index.html', { cache: 'no-store' });
+                    if (response && response.ok) {
+                        updateNetworkPill(true);
+                        if (feedbackEl) feedbackEl.textContent = 'Connection restored. Reloading…';
+                        window.location.reload();
+                        return;
+                    }
+                } catch (err) {
+                    // Still offline
+                }
+                updateNetworkPill(navigator.onLine);
+                if (feedbackEl) {
+                    feedbackEl.textContent = navigator.onLine
+                        ? 'Server is still unreachable. Try again shortly.'
+                        : 'Still offline. Reconnect to load uncached assets.';
+                }
+                retryBtn.disabled = false;
+            }
+
+            if (retryBtn) {
+                retryBtn.addEventListener('click', retryConnection);
+            }
+
+            window.addEventListener('online', function() {
+                updateNetworkPill(true);
+                if (feedbackEl) feedbackEl.textContent = 'Back online. Reloading…';
+                window.location.reload();
+            });
+
+            window.addEventListener('offline', function() {
+                updateNetworkPill(false);
+            });
+
+            updateNetworkPill(navigator.onLine);
+            inspectCachedAssets();
+            inspectStorage();
+        })();
     </script>
 </body>
 </html>

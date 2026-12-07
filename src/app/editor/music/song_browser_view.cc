@@ -6,6 +6,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
@@ -42,6 +43,28 @@ gui::MenuItemSpec MakeSongCallbackMenuItem(
 }
 
 }  // namespace
+
+const char* SongBrowserView::ExportAsmDisabledReason(
+    bool has_valid_song) const {
+  if (!on_export_asm_) {
+    return "ASM export is not wired in this view";
+  }
+  if (!has_valid_song) {
+    return "Select a song to export to ASM";
+  }
+  return "";
+}
+
+const char* SongBrowserView::ImportAsmDisabledReason(
+    bool has_custom_song) const {
+  if (!on_import_asm_) {
+    return "ASM import is not wired in this view";
+  }
+  if (!has_custom_song) {
+    return "Select a custom song to import ASM into";
+  }
+  return "";
+}
 
 void SongBrowserView::Draw(MusicBank& bank) {
   // Search filter
@@ -97,6 +120,7 @@ void SongBrowserView::Draw(MusicBank& bank) {
       // Progress bar
       {
         gui::StyleColorGuard bar_guard(ImGuiCol_PlotHistogram, bar_color);
+        gui::ScopedTabularFont tabular;
         float fraction = space.usage_percent / 100.0f;
         std::string overlay =
             absl::StrFormat("%d / %d bytes (%.1f%%)", space.used_bytes,
@@ -143,12 +167,33 @@ void SongBrowserView::Draw(MusicBank& bank) {
     }
   }
   ImGui::SameLine();
+  const bool has_selected_song = selected_song_index_ >= 0 &&
+                                 bank.GetSong(selected_song_index_) != nullptr;
+  const bool has_custom_selection =
+      has_selected_song && !bank.IsVanilla(selected_song_index_);
+  const bool can_export_toolbar = CanExportAsm() && has_selected_song;
   {
-    gui::DisabledScope disabled_import(true);
-    ImGui::Button(ICON_MD_FILE_UPLOAD " Import");
+    gui::DisabledScope disabled_export(!can_export_toolbar);
+    if (ImGui::Button(ICON_MD_FILE_DOWNLOAD " Export ASM")) {
+      on_export_asm_(selected_song_index_);
+    }
   }
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", tr("SPC/MML import is not yet implemented"));
+  if (!can_export_toolbar &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr(ExportAsmDisabledReason(has_selected_song)));
+  }
+
+  ImGui::SameLine();
+  const bool can_import_toolbar = CanImportAsm() && has_custom_selection;
+  {
+    gui::DisabledScope disabled_import(!can_import_toolbar);
+    if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import ASM")) {
+      on_import_asm_(selected_song_index_);
+    }
+  }
+  if (!can_import_toolbar &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr(ImportAsmDisabledReason(has_custom_selection)));
   }
 
   ImGui::Separator();
@@ -215,7 +260,7 @@ void SongBrowserView::Draw(MusicBank& bank) {
           items.back().separator_after = true;
           items.push_back(MakeSongCallbackMenuItem(
               "Export to ASM...", ICON_MD_FILE_DOWNLOAD, on_export_asm_, i,
-              "ASM export is not wired in this view"));
+              ExportAsmDisabledReason(true)));
           return items;
         });
       }
@@ -297,10 +342,10 @@ void SongBrowserView::Draw(MusicBank& bank) {
             items.back().separator_after = true;
             items.push_back(MakeSongCallbackMenuItem(
                 "Export to ASM...", ICON_MD_FILE_DOWNLOAD, on_export_asm_, i,
-                "ASM export is not wired in this view"));
+                ExportAsmDisabledReason(true)));
             items.push_back(MakeSongCallbackMenuItem(
                 "Import from ASM...", ICON_MD_FILE_UPLOAD, on_import_asm_, i,
-                "ASM import is not wired in this view"));
+                ImportAsmDisabledReason(true)));
             items.back().separator_after = true;
             // Deleting a custom song has no undo; require confirmation.
             items.push_back(gui::MenuItemSpec::Destructive(

@@ -9,9 +9,9 @@
  */
 
 if (typeof window === 'undefined') {
-    const CACHE_NAME = 'yaze-cache-v5';
-    const RUNTIME_CACHE = 'yaze-runtime-v5';
-    const CACHE_METADATA = 'yaze-metadata-v2';
+    const CACHE_NAME = 'yaze-cache-v6';
+    const RUNTIME_CACHE = 'yaze-runtime-v6';
+    const CACHE_METADATA = 'yaze-metadata-v3';
     const MAX_RUNTIME_CACHE_SIZE = 50;
     const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const STALE_WHILE_REVALIDATE_PATTERNS = [
@@ -32,10 +32,12 @@ if (typeof window === 'undefined') {
             'yaze.js',
             'yaze.wasm',
             'app.js',
+            'shell_ui.js',
             'coi-serviceworker.js',
             'pwa/offline.html',
             'core/namespace.js',
             'core/config.js',
+            'core/theme_definitions.js',
             'core/filesystem_manager.js',
             'core/loading_indicator.js',
             'core/error_handler.js',
@@ -47,6 +49,10 @@ if (typeof window === 'undefined') {
             'components/collab_console.js',
             'components/touch_gestures.js',
             'components/drop_zone.js',
+            'components/pixel_inspector.js',
+            'components/panels.js',
+            'components/command_palette.js',
+            'components/file_manager_ui.js',
             'styles/main.css',
             'styles/loading_indicator.css',
             'styles/error_handler.css',
@@ -216,6 +222,32 @@ if (typeof window === 'undefined') {
         );
     });
 
+    async function getCacheStatus() {
+        const [staticCache, runtimeCache] = await Promise.all([
+            caches.open(CACHE_NAME),
+            caches.open(RUNTIME_CACHE)
+        ]);
+        const [staticKeys, runtimeKeys] = await Promise.all([
+            staticCache.keys(),
+            runtimeCache.keys()
+        ]);
+        const urls = staticKeys.concat(runtimeKeys).map((req) => req.url);
+        const hasWasm = urls.some((u) => u.endsWith('/yaze.wasm') || u.endsWith('yaze.wasm'));
+        const hasData = urls.some((u) => u.endsWith('/yaze.data') || u.endsWith('yaze.data'));
+        const hasAppShell = urls.some((u) => u.endsWith('/index.html') || u.endsWith('/')) &&
+                            urls.some((u) => u.endsWith('/app.js') || u.endsWith('app.js'));
+        return {
+            version: CACHE_NAME,
+            staticAssetCount: staticKeys.length,
+            runtimeAssetCount: runtimeKeys.length,
+            totalAssetCount: staticKeys.length + runtimeKeys.length,
+            hasWasm: hasWasm,
+            hasData: hasData,
+            hasAppShell: hasAppShell,
+            lastUpdated: Date.now()
+        };
+    }
+
     self.addEventListener("message", (ev) => {
         if (!ev.data) {
             return;
@@ -232,6 +264,28 @@ if (typeof window === 'undefined') {
             self.skipWaiting();
         } else if (ev.data.type === "CACHE_VERSION" && ev.ports && ev.ports[0]) {
             ev.ports[0].postMessage({ version: CACHE_NAME });
+        } else if (ev.data.type === "GET_CACHE_STATUS") {
+            const replyPort = ev.ports && ev.ports[0] ? ev.ports[0] : null;
+            const replyClient = ev.source || null;
+            ev.waitUntil(
+                getCacheStatus()
+                    .then((status) => {
+                        if (replyPort) {
+                            replyPort.postMessage(status);
+                        } else if (replyClient && typeof replyClient.postMessage === 'function') {
+                            replyClient.postMessage({ type: 'CACHE_STATUS', status: status });
+                        }
+                    })
+                    .catch((error) => {
+                        const fallback = {
+                            version: CACHE_NAME,
+                            error: error ? (error.message || String(error)) : 'Unknown cache error'
+                        };
+                        if (replyPort) {
+                            replyPort.postMessage(fallback);
+                        }
+                    })
+            );
         }
     });
 
@@ -268,45 +322,72 @@ if (typeof window === 'undefined') {
             return;
         }
 
+        // Network-first for HTML navigations so newly deployed Pages builds take
+        // effect immediately while preserving offline cache + offline.html fallback.
         if (r.mode === 'navigate') {
             event.respondWith(
-                caches.match(cacheKey).then((cachedResponse) => {
-                    if (cachedResponse) {
-                        return addCoiHeaders(cachedResponse, isWorker);
-                    }
-                    return fetchWithCoi(r, isWorker)
-                        .then(async (networkResponse) => {
-                            if (networkResponse && networkResponse.status === 200) {
-                                await addToRuntimeCacheWithEviction(
-                                    cacheKey,
-                                    networkResponse.clone()
-                                );
-                            }
-                            return networkResponse;
-                        })
-                        .catch(() => caches.match(scopeUrl('pwa/offline.html')));
-                })
+                fetchWithCoi(r, isWorker)
+                    .then(async (networkResponse) => {
+                        if (networkResponse && networkResponse.status === 200) {
+                            const cache = await caches.open(CACHE_NAME);
+                            await cache.put(cacheKey, networkResponse.clone());
+                        }
+                        return networkResponse;
+                    })
+                    .catch(async () => {
+                        const cached = await caches.match(cacheKey);
+                        if (cached) {
+                            return addCoiHeaders(cached, isWorker);
+                        }
+                        const offlinePage = await caches.match(scopeUrl('pwa/offline.html'));
+                        if (offlinePage) {
+                            return addCoiHeaders(offlinePage, false);
+                        }
+                        return new Response('Offline', {
+                            status: 503,
+                            statusText: 'Service Unavailable',
+                            headers: new Headers({
+                                "Content-Type": "text/plain; charset=utf-8",
+                                "Cross-Origin-Embedder-Policy": "require-corp",
+                                "Cross-Origin-Opener-Policy": "same-origin",
+                                "Cross-Origin-Resource-Policy": "same-origin"
+                            })
+                        });
+                    })
             );
             return;
         }
 
+        // Network-first (backed by HTTP ETag/304 validation) for JS/WASM/data so
+        // updated builds never stay pinned to a stale cache, falling back to cache
+        // seamlessly when offline.
         if (r.url.endsWith('.wasm') ||
             r.url.endsWith('.data') ||
             r.url.endsWith('.js')) {
             event.respondWith(
-                caches.match(cacheKey).then((cachedResponse) => {
-                    if (cachedResponse) {
-                        return addCoiHeaders(cachedResponse, isWorker);
-                    }
-                    return fetchWithCoi(r, isWorker)
-                        .then(async (networkResponse) => {
-                            if (networkResponse && networkResponse.status === 200) {
-                                const cache = await caches.open(CACHE_NAME);
-                                await cache.put(cacheKey, networkResponse.clone());
-                            }
-                            return networkResponse;
+                fetchWithCoi(r, isWorker)
+                    .then(async (networkResponse) => {
+                        if (networkResponse && networkResponse.status === 200) {
+                            const cache = await caches.open(CACHE_NAME);
+                            await cache.put(cacheKey, networkResponse.clone());
+                        }
+                        return networkResponse;
+                    })
+                    .catch(async () => {
+                        const cached = await caches.match(cacheKey);
+                        if (cached) {
+                            return addCoiHeaders(cached, isWorker);
+                        }
+                        return new Response(null, {
+                            status: 503,
+                            statusText: 'Offline Asset Unavailable',
+                            headers: new Headers({
+                                "Cross-Origin-Embedder-Policy": "require-corp",
+                                "Cross-Origin-Opener-Policy": "same-origin",
+                                "Cross-Origin-Resource-Policy": "same-origin"
+                            })
                         });
-                })
+                    })
             );
             return;
         }

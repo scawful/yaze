@@ -83,6 +83,16 @@ void OverworldInteractionCoordinator::Update(
     }
   }
 
+  // 4. Cmd/Ctrl+0 (including keypad 0) resets Overworld zoom to exact 100%
+  // (1:1 true map size). Accepts both Ctrl and Super so macOS WASM matches.
+  if ((io.KeyCtrl || io.KeySuper) && !alt_held && !shift_held &&
+      (ImGui::IsKeyPressed(ImGuiKey_0, false) ||
+       ImGui::IsKeyPressed(ImGuiKey_Keypad0, false))) {
+    if (sink_.on_reset_zoom_true_size) {
+      sink_.on_reset_zoom_true_size();
+    }
+  }
+
   // 5. Item workflow shortcuts (duplicate + nudge). Available whenever an
   // item is selected with the select tool, not only in Items mode.
   if (sink_.can_edit_items && sink_.can_edit_items()) {

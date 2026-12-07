@@ -71,6 +71,16 @@ class SettingsPanelTestPeer {
   static std::string& NewRootPath(SettingsPanel& panel) {
     return panel.new_root_path_;
   }
+
+  static void SetSearchQuery(SettingsPanel& panel, const std::string& query) {
+    panel.settings_search_.fill('\0');
+    const size_t n = std::min(query.size(), panel.settings_search_.size() - 1);
+    std::copy_n(query.data(), n, panel.settings_search_.data());
+  }
+
+  static const std::string& ActiveCategory(const SettingsPanel& panel) {
+    return panel.active_category_;
+  }
 };
 
 namespace {
@@ -187,6 +197,68 @@ TEST(SettingsPanelTest, CategorySearchMatchesKeywordsWithinScope) {
   EXPECT_TRUE(SettingsPanel::FilterCategories(SettingsPanel::Scope::kWorkspace,
                                               "experimental")
                   .empty());
+}
+
+TEST(SettingsPanelTest, SearchAllCategoriesFindsMatchesAcrossAllScopes) {
+  const auto patches = SettingsPanel::SearchAllCategories("patches");
+  ASSERT_EQ(patches.size(), 1U);
+  EXPECT_EQ(patches.front().id, std::string("patches"));
+  EXPECT_EQ(patches.front().scope, SettingsPanel::Scope::kProject);
+
+  const auto layout = SettingsPanel::SearchAllCategories("dock");
+  ASSERT_EQ(layout.size(), 1U);
+  EXPECT_EQ(layout.front().id, std::string("layout"));
+  EXPECT_EQ(layout.front().scope, SettingsPanel::Scope::kWorkspace);
+
+  const auto ai = SettingsPanel::SearchAllCategories("ollama");
+  ASSERT_EQ(ai.size(), 1U);
+  EXPECT_EQ(ai.front().id, std::string("ai"));
+  EXPECT_EQ(ai.front().scope, SettingsPanel::Scope::kApplication);
+
+  // "backup" spans both Application (Editor Behavior) and Project scopes.
+  const auto backup = SettingsPanel::SearchAllCategories("backup");
+  EXPECT_GE(backup.size(), 2U);
+  EXPECT_TRUE(
+      std::any_of(backup.begin(), backup.end(), [](const auto& category) {
+        return category.scope == SettingsPanel::Scope::kApplication &&
+               std::string(category.id) == "behavior";
+      }));
+  EXPECT_TRUE(
+      std::any_of(backup.begin(), backup.end(), [](const auto& category) {
+        return category.scope == SettingsPanel::Scope::kProject &&
+               std::string(category.id) == "project";
+      }));
+
+  EXPECT_TRUE(
+      SettingsPanel::SearchAllCategories("no-such-setting-xyz").empty());
+  EXPECT_EQ(SettingsPanel::SearchAllCategories("   ").size(), 10U);
+}
+
+TEST(SettingsPanelTest, CrossScopeSearchSelectsMatchingCategoryFromOtherTab) {
+  ScopedImGuiContext imgui;
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900.0f, 700.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  UserSettings settings;
+  SettingsPanel panel;
+  panel.SetUserSettings(&settings);
+  // Start on Application scope, then search for a Project-scoped category.
+  SettingsPanelTestPeer::SelectCategory(
+      panel, SettingsPanel::Scope::kApplication, "appearance");
+  SettingsPanelTestPeer::SetSearchQuery(panel, "experimental");
+
+  ImGui::NewFrame();
+  ImGui::SetNextWindowSize(ImVec2(800.0f, 650.0f), ImGuiCond_Always);
+  if (ImGui::Begin("SettingsCrossScopeSearchHost", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings)) {
+    EXPECT_NO_FATAL_FAILURE(panel.Draw());
+  }
+  ImGui::End();
+  ImGui::Render();
+
+  EXPECT_EQ(SettingsPanelTestPeer::ActiveCategory(panel), "features");
 }
 
 TEST(SettingsPanelTest, ScopedLayoutRendersAtNarrowAndWideWidths) {

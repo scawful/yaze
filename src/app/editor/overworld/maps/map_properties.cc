@@ -946,6 +946,10 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
                   "overworld.zoom_in");
   add_view_action(ICON_MD_ZOOM_OUT, "Zoom Out", zoom_out_callback_,
                   "overworld.zoom_out");
+  if (reset_view_callback_) {
+    add_view_action(ICON_MD_CENTER_FOCUS_WEAK, "Reset to 100% (1:1)",
+                    reset_view_callback_, "overworld.zoom_reset");
+  }
   if (zoom_fit_callback_) {
     add_view_action(ICON_MD_FIT_SCREEN, "Zoom to Fit", zoom_fit_callback_,
                     "overworld.zoom_fit");

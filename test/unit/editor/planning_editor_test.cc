@@ -28,6 +28,7 @@
 #include "editor_test_support.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "unique_temp_path.h"
 
@@ -86,6 +87,21 @@ class PlanningEditorTestPeer {
   }
   static bool IsLiveRomActive(const PlanningEditor* editor) {
     return editor->IsLiveRomActive();
+  }
+  static bool HasPendingRemoval(const PlanningEditor* editor) {
+    return editor->pending_removal_ != PlanningEditor::RemovalKind::kNone;
+  }
+  static void SetStepIdDraftWithoutCommit(PlanningEditor* editor,
+                                          const std::string& step_id,
+                                          const std::string& draft) {
+    editor->step_id_edit_for_ = step_id;
+    editor->step_id_edit_ = draft;
+  }
+  static void CommitStepId(PlanningEditor* editor, const std::string& step_id) {
+    editor->CommitStepIdEdit(step_id);
+  }
+  static void DrawRemovalConfirm(PlanningEditor* editor) {
+    editor->DrawRemovalConfirm();
   }
 };
 
@@ -214,6 +230,95 @@ TEST_F(PlanningEditorTest, ConfirmedRemovalRemovesNamedEntryAndMarksDirty) {
   PlanningEditorTestPeer::RequestRemoveItem(editor_, "bow");
   ASSERT_TRUE(PlanningEditorTestPeer::ConfirmRemoval(editor_));
   EXPECT_TRUE(editor_->plan()->route_items.empty());
+}
+
+TEST_F(PlanningEditorTest, BufferedStepIdEditDoesNotRenameBeforeCommit) {
+  PlanningEditorTestPeer::AddStep(editor_, "S1");
+  PlanningEditorTestPeer::AddStep(editor_, "S2");
+  PlanningEditorTestPeer::SetStepIdDraftWithoutCommit(editor_, "S1", "S1_wip");
+  // Typing into the buffered Id field must not mutate the plan before commit.
+  EXPECT_EQ(editor_->plan()->route_steps[0].id, "S1");
+  EXPECT_FALSE(editor_->dirty());
+  EXPECT_EQ(PlanningEditorTestPeer::StepIdBuffer(editor_), "S1_wip");
+
+  PlanningEditorTestPeer::CommitStepId(editor_, "S1");
+  EXPECT_EQ(editor_->plan()->route_steps[0].id, "S1_wip");
+  EXPECT_TRUE(editor_->dirty());
+}
+
+TEST_F(PlanningEditorTest, PendingRemovalClearsOnReloadAndDiscard) {
+  PlanningEditorTestPeer::AddStep(editor_, "S1");
+  PlanningEditorTestPeer::RequestRemoveStep(editor_, "S1");
+  ASSERT_TRUE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+
+  ASSERT_TRUE(PlanningEditorTestPeer::Reload(editor_, true).ok());
+  EXPECT_FALSE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+  EXPECT_FALSE(PlanningEditorTestPeer::ConfirmRemoval(editor_));
+
+  PlanningEditorTestPeer::AddStep(editor_, "S1");
+  PlanningEditorTestPeer::RequestRemoveStep(editor_, "S1");
+  ASSERT_TRUE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+  editors_->DiscardPlanningProjectDraft();
+  EXPECT_FALSE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+}
+
+TEST_F(PlanningEditorTest, RemovalConfirmModalCancelClearsPendingRemoval) {
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  PlanningEditorTestPeer::AddStep(editor_, "S1");
+  PlanningEditorTestPeer::RequestRemoveStep(editor_, "S1");
+  ASSERT_TRUE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+
+  auto draw_modal_frame = [&](bool open_popup) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(800.0f, 600.0f), ImGuiCond_Always);
+    ImGui::Begin("RemovalHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    if (open_popup) {
+      ImGui::OpenPopup("Remove entry##confirm");
+    }
+    PlanningEditorTestPeer::DrawRemovalConfirm(editor_);
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  draw_modal_frame(/*open_popup=*/true);
+  draw_modal_frame(/*open_popup=*/false);
+  draw_modal_frame(/*open_popup=*/false);
+  EXPECT_TRUE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+
+  ImGuiWindow* popup = ImGui::FindWindowByName("Remove entry##confirm");
+  ASSERT_NE(popup, nullptr);
+  ASSERT_GT(popup->DC.PrevLineSize.y, 0.0f);
+  // ConfirmationDialog renders "Cancel" (width 120) as the final item in the
+  // popup, so CursorPosPrevLine records its exact right edge and top edge.
+  const float cancel_x = popup->DC.CursorPosPrevLine.x - 60.0f;
+  const float cancel_y =
+      popup->DC.CursorPosPrevLine.y + popup->DC.PrevLineSize.y * 0.5f;
+  ASSERT_TRUE(popup->Rect().Contains(ImVec2(cancel_x, cancel_y)));
+
+  io.AddMousePosEvent(cancel_x, cancel_y);
+  draw_modal_frame(/*open_popup=*/false);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  draw_modal_frame(/*open_popup=*/false);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  draw_modal_frame(/*open_popup=*/false);
+
+  EXPECT_FALSE(PlanningEditorTestPeer::HasPendingRemoval(editor_));
+  ASSERT_EQ(editor_->plan()->route_steps.size(), 1u);
+  EXPECT_EQ(editor_->plan()->route_steps[0].id, "S1");
+  EXPECT_FALSE(editor_->dirty());
+
+  ImGui::SetCurrentContext(prev);
+  ImGui::DestroyContext(ctx);
 }
 
 TEST_F(PlanningEditorTest, FailedSaveAndReloadKeepDraftAndRecoveryBytes) {

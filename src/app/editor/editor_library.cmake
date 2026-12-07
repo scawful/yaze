@@ -6,7 +6,9 @@ set(
   app/editor/agent/play_session.cc
   app/editor/agent/review_board.cc
   app/editor/agent/ui/review_boards/review_boards_view.cc
+  app/editor/agent/ui/review_boards/review_boards_trust_ui.cc
   app/editor/code/assembly_editor.cc
+  app/editor/code/assembly_editor_find_ui.cc
   app/editor/code/diagnostics_panel.cc
   app/editor/code/memory_editor.cc
   app/editor/code/project_file_editor.cc

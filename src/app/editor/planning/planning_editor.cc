@@ -497,6 +497,7 @@ absl::Status PlanningEditor::SyncWithProject() {
   dirty_ = false;
   selected_step_ = -1;
   selected_item_ = -1;
+  CancelPendingRemoval();
   ClearReference();
   ops_snapshot_dirty_ = true;
   ops_snapshot_.reset();
@@ -526,6 +527,7 @@ absl::Status PlanningEditor::Reload(bool discard_changes) {
   save_error_.clear();
   step_id_edit_for_.clear();
   step_id_error_.clear();
+  CancelPendingRemoval();
   dirty_ = false;
   ops_snapshot_dirty_ = true;
   if (selected_step_ >= static_cast<int>(plan_->route_steps.size())) {
@@ -546,6 +548,7 @@ void PlanningEditor::DiscardProjectDraftChanges() {
   save_error_.clear();
   step_id_edit_for_.clear();
   step_id_error_.clear();
+  CancelPendingRemoval();
   (void)SyncWithProject();
 }
 
@@ -1608,13 +1611,20 @@ bool PlanningEditor::ConfirmPendingRemoval() {
 }
 
 void PlanningEditor::DrawRemovalConfirm() {
+  if (pending_removal_ == RemovalKind::kNone) {
+    return;
+  }
   const std::string message = absl::StrFormat(
       "Remove %s? Planning edits have no undo; reloading the saved plan is "
       "the only way back.",
       pending_removal_label_);
+  const bool was_open = ImGui::IsPopupOpen(kRemoveConfirmPopupId);
   if (gui::ConfirmationDialog(kRemoveConfirmPopupId, "Remove from plan?",
                               message.c_str(), "Remove", "Cancel")) {
     ConfirmPendingRemoval();
+  } else if (was_open && !ImGui::IsPopupOpen(kRemoveConfirmPopupId)) {
+    // User clicked Cancel or dismissed the modal with Escape.
+    CancelPendingRemoval();
   }
 }
 
@@ -1654,15 +1664,22 @@ void PlanningEditor::DrawStepDetail() {
     };
 
     row_label("Id");
-    ImGui::InputText("##step_id", &step_id_edit_);
+    const bool enter_pressed = ImGui::InputText(
+        "##step_id", &step_id_edit_, ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemActivated()) {
       step_id_error_.clear();
     }
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
+    if (enter_pressed || ImGui::IsItemDeactivatedAfterEdit()) {
       CommitStepIdEdit(step.id);
+    } else if (ImGui::IsItemDeactivated()) {
+      // Escaped or deactivated without edit: restore the step's committed Id.
+      step_id_edit_ = step.id;
+      step_id_edit_for_ = step.id;
+      step_id_error_.clear();
     }
     if (!step_id_error_.empty()) {
-      gui::ColoredText(step_id_error_.c_str(), gui::GetErrorColor());
+      gui::ColoredTextF(gui::GetErrorColor(), "%s %s", ICON_MD_ERROR_OUTLINE,
+                        step_id_error_.c_str());
     }
 
     row_label("Code");

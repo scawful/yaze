@@ -25,9 +25,11 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_tile.h"
+#include "app/gui/animation/animator.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas_pipelines.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "dungeon_workbench_test_peer.h"
@@ -4815,6 +4817,207 @@ TEST_F(DungeonCanvasRoomInformationTest,
                 1.0f);
     EXPECT_LT(bottom, 60 + scroll.y + 24 * 8 * scale);
   }
+}
+
+TEST(DungeonCanvasViewerSpatialContinuityTest,
+     ComputeRoomTransitionDirectionMapsCardinalNeighborsAndRejectsWrap) {
+  const auto north =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x15);
+  EXPECT_TRUE(north.is_cardinal);
+  EXPECT_EQ(north.dx, 0);
+  EXPECT_EQ(north.dy, -1);
+
+  const auto south =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x35);
+  EXPECT_TRUE(south.is_cardinal);
+  EXPECT_EQ(south.dx, 0);
+  EXPECT_EQ(south.dy, 1);
+
+  const auto west =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x24);
+  EXPECT_TRUE(west.is_cardinal);
+  EXPECT_EQ(west.dx, -1);
+  EXPECT_EQ(west.dy, 0);
+
+  const auto east =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x25, 0x26);
+  EXPECT_TRUE(east.is_cardinal);
+  EXPECT_EQ(east.dx, 1);
+  EXPECT_EQ(east.dy, 0);
+
+  // Row wraparound (column 15 -> next row column 0) is NOT an East neighbor.
+  const auto wrap =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x1F, 0x20);
+  EXPECT_FALSE(wrap.is_cardinal);
+  EXPECT_EQ(wrap.dx, 0);
+  EXPECT_EQ(wrap.dy, 0);
+
+  // Initial load or same-room transition produces no direction.
+  const auto initial =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(-1, 0x10);
+  EXPECT_FALSE(initial.is_cardinal);
+  const auto same =
+      DungeonCanvasViewer::ComputeRoomTransitionDirection(0x10, 0x10);
+  EXPECT_FALSE(same.is_cardinal);
+}
+
+TEST(DungeonCanvasViewerSpatialContinuityTest,
+     RoomArrivalSpringDecaysToZeroAndHonorsReducedMotion) {
+  IMGUI_CHECKVERSION();
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+
+  auto& animator = gui::GetAnimator();
+  const bool prev_reduced = animator.reduced_motion();
+  const auto prev_profile = animator.motion_profile();
+  const gui::Theme prev_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  gui::Theme animated_theme = prev_theme;
+  animated_theme.enable_animations = true;
+  gui::ThemeManager::Get().ApplyTheme(animated_theme);
+  animator.SetMotionPreferences(false, gui::MotionProfile::kStandard);
+
+  {
+    DungeonCanvasViewer viewer;
+
+    // Initial load (-1 -> room) does not trigger arrival displacement.
+    viewer.TriggerRoomArrivalTransition(-1, 0x10);
+    EXPECT_FALSE(viewer.is_room_arrival_active());
+    EXPECT_FLOAT_EQ(viewer.StepRoomArrivalOffset().x, 0.0f);
+    EXPECT_FLOAT_EQ(viewer.StepRoomArrivalOffset().y, 0.0f);
+
+    // Moving East starts with positive X offset and settles smoothly to 0.
+    viewer.TriggerRoomArrivalTransition(0x10, 0x11);
+    ASSERT_TRUE(viewer.is_room_arrival_active());
+    EXPECT_GT(viewer.room_arrival_offset().x, 0.0f);
+    EXPECT_FLOAT_EQ(viewer.room_arrival_offset().y, 0.0f);
+
+    const float first_x = viewer.StepRoomArrivalOffset().x;
+    EXPECT_GT(first_x, 0.0f);
+    EXPECT_LT(first_x, 22.0f);
+
+    float prev_x = first_x;
+    for (int frame = 0; frame < 90 && viewer.is_room_arrival_active();
+         ++frame) {
+      const ImVec2 step = viewer.StepRoomArrivalOffset();
+      EXPECT_LE(step.x, prev_x + 1e-3f);
+      EXPECT_FLOAT_EQ(step.y, 0.0f);
+      prev_x = step.x;
+    }
+    EXPECT_FALSE(viewer.is_room_arrival_active());
+    EXPECT_FLOAT_EQ(viewer.room_arrival_offset().x, 0.0f);
+
+    // Reduced motion immediately cancels mid-flight arrival and suppresses new
+    // ones.
+    viewer.TriggerRoomArrivalTransition(0x11, 0x21);
+    ASSERT_TRUE(viewer.is_room_arrival_active());
+    EXPECT_GT(viewer.room_arrival_offset().y, 0.0f);
+
+    animator.SetMotionPreferences(true, gui::MotionProfile::kStandard);
+    const ImVec2 snapped = viewer.StepRoomArrivalOffset();
+    EXPECT_FLOAT_EQ(snapped.x, 0.0f);
+    EXPECT_FLOAT_EQ(snapped.y, 0.0f);
+    EXPECT_FALSE(viewer.is_room_arrival_active());
+
+    viewer.TriggerRoomArrivalTransition(0x21, 0x11);
+    EXPECT_FALSE(viewer.is_room_arrival_active());
+    EXPECT_FLOAT_EQ(viewer.room_arrival_offset().y, 0.0f);
+  }
+
+  gui::ThemeManager::Get().ApplyTheme(prev_theme);
+  animator.SetMotionPreferences(prev_reduced, prev_profile);
+  ImGui::DestroyContext(context);
+}
+
+TEST(DungeonCanvasViewerPingTest,
+     EntityAndTileChangePingsCaptureExactMutatedBounds) {
+  DungeonCanvasViewer viewer;
+
+  // Sprites: unchanged snapshot does not trigger; moved sprite captures both
+  // previous and next 16x16 bounds.
+  const std::vector<zelda3::Sprite> sprites_before = {
+      zelda3::Sprite(0x12, 4, 6, 0, 0),
+      zelda3::Sprite(0x15, 10, 12, 0, 0),
+  };
+  viewer.TriggerSpriteChangePing(sprites_before, sprites_before);
+  EXPECT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 0u);
+  EXPECT_LT(DungeonCanvasViewerTestPeer::ChangePingStartTime(viewer), 0.0);
+
+  const std::vector<zelda3::Sprite> sprites_after = {
+      zelda3::Sprite(0x12, 4, 6, 0, 0),
+      zelda3::Sprite(0x15, 14, 12, 0, 0),
+  };
+  viewer.TriggerSpriteChangePing(sprites_before, sprites_after);
+  ASSERT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 2u);
+  const PingRectSnapshot moved_from =
+      DungeonCanvasViewerTestPeer::ChangePingRectAt(viewer, 0);
+  const PingRectSnapshot moved_to =
+      DungeonCanvasViewerTestPeer::ChangePingRectAt(viewer, 1);
+  EXPECT_EQ(moved_from.x, 10 * 16);
+  EXPECT_EQ(moved_from.y, 12 * 16);
+  EXPECT_EQ(moved_from.w, 16);
+  EXPECT_EQ(moved_from.h, 16);
+  EXPECT_EQ(moved_to.x, 14 * 16);
+  EXPECT_EQ(moved_to.y, 12 * 16);
+
+  // Pot items: inserting one item highlights only the added item bounds.
+  const std::vector<zelda3::PotItem> items_before = {
+      zelda3::PotItem{static_cast<uint16_t>((4 << 7) | (3 << 1)), 0x05},
+  };
+  const std::vector<zelda3::PotItem> items_after = {
+      items_before[0],
+      zelda3::PotItem{static_cast<uint16_t>((12 << 7) | (8 << 1)), 0x09},
+  };
+  viewer.TriggerItemChangePing(items_before, items_after);
+  ASSERT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 1u);
+  const PingRectSnapshot item_rect =
+      DungeonCanvasViewerTestPeer::ChangePingRectAt(viewer, 0);
+  EXPECT_EQ(item_rect.x, items_after[1].GetPixelX());
+  EXPECT_EQ(item_rect.y, items_after[1].GetPixelY());
+  EXPECT_EQ(item_rect.w, 16);
+  EXPECT_EQ(item_rect.h, 16);
+
+  // Doors: adding a door captures its editor bounds.
+  const zelda3::Room::Door north_door{0, zelda3::DoorType::NormalDoor,
+                                      zelda3::DoorDirection::North, 0, 0};
+  viewer.TriggerDoorChangePing({}, {north_door});
+  ASSERT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 1u);
+  const auto [dx, dy, dw, dh] = north_door.GetEditorBounds();
+  const PingRectSnapshot door_rect =
+      DungeonCanvasViewerTestPeer::ChangePingRectAt(viewer, 0);
+  EXPECT_EQ(door_rect.x, dx);
+  EXPECT_EQ(door_rect.y, dy);
+  EXPECT_EQ(door_rect.w, std::max(dw, 8));
+  EXPECT_EQ(door_rect.h, std::max(dh, 8));
+
+  // Custom collision: tight pixel bounding box around modified tiles.
+  zelda3::CustomCollisionMap col_before;
+  zelda3::CustomCollisionMap col_after;
+  col_after.SetOverride(10 * 64 + 5, 0x01);
+  col_after.SetOverride(12 * 64 + 8, 0x01);
+  viewer.TriggerCollisionChangePing(col_before, col_after);
+  ASSERT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 1u);
+  const PingRectSnapshot col_rect =
+      DungeonCanvasViewerTestPeer::ChangePingRectAt(viewer, 0);
+  EXPECT_EQ(col_rect.x, 5 * 8);
+  EXPECT_EQ(col_rect.y, 10 * 8);
+  EXPECT_EQ(col_rect.w, 4 * 8);
+  EXPECT_EQ(col_rect.h, 3 * 8);
+
+  // Water fill: tight bounding box of symmetric-difference offsets.
+  const std::vector<uint16_t> wf_before = {static_cast<uint16_t>(2 * 64 + 3)};
+  const std::vector<uint16_t> wf_after = {static_cast<uint16_t>(2 * 64 + 3),
+                                          static_cast<uint16_t>(6 * 64 + 9)};
+  viewer.TriggerWaterFillChangePing(wf_before, wf_after);
+  ASSERT_EQ(DungeonCanvasViewerTestPeer::ChangePingRectCount(viewer), 1u);
+  const PingRectSnapshot wf_rect =
+      DungeonCanvasViewerTestPeer::ChangePingRectAt(viewer, 0);
+  EXPECT_EQ(wf_rect.x, 9 * 8);
+  EXPECT_EQ(wf_rect.y, 6 * 8);
+  EXPECT_EQ(wf_rect.w, 8);
+  EXPECT_EQ(wf_rect.h, 8);
 }
 
 }  // namespace yaze::editor

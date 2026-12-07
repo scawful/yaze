@@ -496,6 +496,25 @@ void TilePaintingManager::DrawDragRepeatSpanOverlay(
   draw->PopClipRect();
 }
 
+void TilePaintingManager::SetDragHysteresis(float pixels) {
+  drag_hysteresis_px_ = std::isfinite(pixels) ? std::max(0.0f, pixels) : 0.0f;
+}
+
+void TilePaintingManager::RecordStrokeSnapshotIfNeeded(
+    int world, int map_id, TilePosition position, uint16_t original_tile_id) {
+  if (!paint_gesture_owned_) {
+    return;
+  }
+  for (const auto& existing : active_stroke_snapshots_) {
+    if (existing.world == world && existing.position.x == position.x &&
+        existing.position.y == position.y) {
+      return;
+    }
+  }
+  active_stroke_snapshots_.push_back(
+      StrokeCellSnapshot{world, map_id, position, original_tile_id});
+}
+
 void TilePaintingManager::FinalizePendingPaint() {
   if (single_paint_pending_ && callbacks_.finalize_paint_operation) {
     callbacks_.finalize_paint_operation();
@@ -509,6 +528,8 @@ void TilePaintingManager::FinalizePendingPaint() {
     callbacks_.finalize_event_overlay_edit();
   }
   event_overlay_paint_pending_ = false;
+  paint_drag_engaged_ = false;
+  active_stroke_snapshots_.clear();
   ResetDragRepeat();
 }
 
@@ -517,11 +538,109 @@ void TilePaintingManager::SuspendCanvasGestures() {
   paint_gesture_owned_ = false;
   erase_gesture_owned_ = false;
   selection_gesture_owned_ = false;
+  suppress_paint_until_release_ = false;
+  suppress_selection_until_release_ = false;
+}
+
+bool TilePaintingManager::CancelActiveGesture() {
+  const bool had_gesture =
+      HasActiveGesture() || !active_stroke_snapshots_.empty();
+  if (!had_gesture) {
+    return false;
+  }
+
+  if (deps_.overworld && !active_stroke_snapshots_.empty()) {
+    ChangedMaps changed_maps{};
+    for (auto it = active_stroke_snapshots_.rbegin();
+         it != active_stroke_snapshots_.rend(); ++it) {
+      auto& tiles = deps_.overworld->GetMapTiles(it->world);
+      if (it->position.x >= 0 &&
+          it->position.x < static_cast<int>(tiles.size()) &&
+          it->position.y >= 0 &&
+          it->position.y < static_cast<int>(tiles[it->position.x].size())) {
+        tiles[it->position.x][it->position.y] = it->original_tile_id;
+        if (it->map_id >= 0 &&
+            it->map_id < static_cast<int>(changed_maps.size())) {
+          changed_maps[it->map_id] = true;
+        }
+        const auto pixels =
+            Tile16PixelsForMap(it->map_id, it->original_tile_id);
+        if (!pixels.empty()) {
+          RenderMapTile(it->map_id, it->position, pixels);
+        }
+      }
+    }
+    RefreshChangedMaps(changed_maps);
+  }
+  active_stroke_snapshots_.clear();
+
+  if (single_paint_pending_ && callbacks_.cancel_paint_operation) {
+    callbacks_.cancel_paint_operation();
+  }
+  single_paint_pending_ = false;
+  project_paint_pending_ = false;
+  event_overlay_paint_pending_ = false;
+  paint_gesture_owned_ = false;
+  erase_gesture_owned_ = false;
+  paint_drag_engaged_ = false;
+  ResetDragRepeat();
+
+  if (selection_gesture_owned_) {
+    selection_gesture_owned_ = false;
+    if (deps_.ow_map_canvas) {
+      deps_.ow_map_canvas->ClearSelection();
+    }
+    if (!external_brush_active_) {
+      brush_ = {};
+      if (deps_.selected_tile16_ids) {
+        deps_.selected_tile16_ids->clear();
+      }
+    }
+  }
+  return true;
 }
 
 void TilePaintingManager::CheckForOverworldEdits() {
+  const ImGuiIO& io = ImGui::GetIO();
   const bool event_overlay_edit = callbacks_.is_event_overlay_edit_mode &&
                                   callbacks_.is_event_overlay_edit_mode();
+
+  if (suppress_paint_until_release_ &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    suppress_paint_until_release_ = false;
+  }
+  if (suppress_selection_until_release_ &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+    suppress_selection_until_release_ = false;
+  }
+
+  // Pointer cancellation: Esc or right-click during an active left-button
+  // paint / stride-repeat gesture aborts cleanly and rolls back partial tile
+  // mutations without triggering eyedropper or rectangle selection.
+  if (paint_gesture_owned_ &&
+      ((!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       (!event_overlay_edit &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right)))) {
+    const bool hold_left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const bool hold_right = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    CancelActiveGesture();
+    suppress_paint_until_release_ = hold_left;
+    suppress_selection_until_release_ = hold_right;
+    return;
+  }
+
+  // Pointer cancellation for active right-drag marquee selection.
+  if (selection_gesture_owned_ &&
+      ((!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
+       ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+    const bool hold_left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const bool hold_right = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    CancelActiveGesture();
+    suppress_paint_until_release_ = hold_left;
+    suppress_selection_until_release_ = hold_right;
+    return;
+  }
+
   const bool suppress_rect_preview =
       !event_overlay_edit && paint_gesture_owned_ && drag_repeat_.active &&
       *deps_.current_mode == EditingMode::DRAW_TILE &&
@@ -544,7 +663,8 @@ void TilePaintingManager::CheckForOverworldEdits() {
       !(event_overlay_edit && ImGui::IsMouseDown(ImGuiMouseButton_Right))) {
     FinalizePendingPaint();
   }
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+  if (!suppress_paint_until_release_ && !io.WantTextInput &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     if (unified) {
       if (unified_target && canvas.IsMouseHovering() && ImGui::IsItemActive()) {
         paint_gesture_owned_ = true;
@@ -561,8 +681,21 @@ void TilePaintingManager::CheckForOverworldEdits() {
       gesture_world_ = *deps_.current_world;
       gesture_mode_ = *deps_.current_mode;
     }
+    if (paint_gesture_owned_) {
+      paint_drag_anchor_screen_ = io.MousePos;
+      paint_drag_engaged_ = false;
+      active_stroke_snapshots_.clear();
+    }
   } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     paint_gesture_owned_ = false;
+    paint_drag_engaged_ = false;
+  } else if (paint_gesture_owned_ && !paint_drag_engaged_) {
+    const float drag_dist =
+        std::hypot(io.MousePos.x - paint_drag_anchor_screen_.x,
+                   io.MousePos.y - paint_drag_anchor_screen_.y);
+    if (drag_dist >= drag_hysteresis_px_) {
+      paint_drag_engaged_ = true;
+    }
   }
 
   if (event_overlay_edit) {
@@ -728,10 +861,11 @@ void TilePaintingManager::CheckForOverworldEdits() {
           (void)PaintPatternForWorld(target_world, *selected, anchor,
                                      selected->width, selected->height, false);
         }
-      } else if (drag_repeat_.active &&
+      } else if (drag_repeat_.active && paint_drag_engaged_ &&
                  ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         UpdateDragRepeatAndStamp(target_world, *selected, anchor);
-      } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+      } else if (paint_drag_engaged_ &&
+                 ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         (void)PaintPatternForWorld(target_world, *selected, anchor,
                                    selected->width, selected->height, false);
       }
@@ -766,7 +900,8 @@ void TilePaintingManager::CheckForOverworldEdits() {
                        target_world, block_origin);
     }
     if (can_paint && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                      ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
+                      (paint_drag_engaged_ &&
+                       ImGui::IsMouseDragging(ImGuiMouseButton_Left)))) {
       (void)PaintPatternForWorld(target_world, single, anchor, 1, 1, false);
     }
   }
@@ -1269,6 +1404,7 @@ bool TilePaintingManager::PaintWorldTile(int world, TilePosition position,
   }
   const int map = MapIndexForGridPosition(world, position.x / kTilesPerMap,
                                           position.y / kTilesPerMap);
+  RecordStrokeSnapshotIfNeeded(world, map, position, old_id);
   callbacks_.create_undo_point(map, world, position.x, position.y, old_id);
   old_id = tile_id;
   changed_maps[map] = true;
@@ -1410,7 +1546,11 @@ void TilePaintingManager::CheckForSelectRectangleInternal(
   const OverworldCanvasLayout layout = Layout();
   const bool unified = layout.IsUnified();
   const bool was_active = canvas.select_rect_active();
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+  if (suppress_selection_until_release_) {
+    return;
+  }
+  if (!ImGui::GetIO().WantTextInput &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
     // Shift+right-click opens the map context menu instead of sampling.
     selection_gesture_owned_ =
         canvas.IsMouseHovering() && ImGui::IsItemActive() &&

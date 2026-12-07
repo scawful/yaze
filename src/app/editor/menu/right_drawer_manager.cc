@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -584,6 +585,52 @@ void RightDrawerManager::SetToolOutput(std::string title, std::string query,
   tool_output_actions_ = std::move(actions);
 }
 
+namespace {
+
+std::atomic<uint64_t> g_next_drawer_animator_id{1};
+constexpr char kDrawerSpringAnimId[] = "open_progress";
+
+gui::SpringConfig DrawerSpringConfig() {
+  gui::SpringConfig config;
+  config.stiffness = 420.0f;
+  config.damping_ratio = 1.0f;  // Critically damped (no width overshoot)
+  config.mass = 1.0f;
+  config.rest_threshold = gui::UIConfig::kAnimationSnapThreshold;
+  return config;
+}
+
+}  // namespace
+
+RightDrawerManager::RightDrawerManager()
+    : animator_key_(absl::StrFormat(
+          "right_drawer.%llu",
+          static_cast<unsigned long long>(g_next_drawer_animator_id.fetch_add(
+              1, std::memory_order_relaxed)))) {}
+
+RightDrawerManager::~RightDrawerManager() {
+  gui::GetAnimator().ClearAnimationsForPanel(animator_key_);
+}
+
+float RightDrawerManager::GetAnimationVelocity() const {
+  if (!spring_seeded_) {
+    return 0.0f;
+  }
+  return gui::GetAnimator().GetVelocity(animator_key_, kDrawerSpringAnimId);
+}
+
+void RightDrawerManager::SeedDrawerSpringIfNeeded() {
+  if (!spring_seeded_) {
+    gui::GetAnimator().AnimateSpring(animator_key_, kDrawerSpringAnimId,
+                                     panel_animation_, DrawerSpringConfig());
+    spring_seeded_ = true;
+  }
+}
+
+void RightDrawerManager::ResetDrawerSpring() {
+  gui::GetAnimator().ClearAnimationsForPanel(animator_key_);
+  spring_seeded_ = false;
+}
+
 bool RightDrawerManager::IsDrawerExpanded() const {
   return active_panel_ != PanelType::kNone || closing_;
 }
@@ -598,7 +645,7 @@ void RightDrawerManager::OpenDrawer(PanelType type) {
     return;
   }
 
-  // If we were closing, cancel the close animation
+  // If we were closing, cancel the close state while keeping spring continuity.
   closing_ = false;
   closing_panel_ = PanelType::kNone;
 
@@ -606,34 +653,52 @@ void RightDrawerManager::OpenDrawer(PanelType type) {
   if (FindRightPanelIndex(type) >= 0) {
     last_active_panel_ = type;
   }
-  animating_ = true;
   animation_target_ = 1.0f;
 
-  // Check if animations are enabled
+  // Honor reduced motion / disabled animations immediately.
   if (!gui::GetAnimator().IsEnabled()) {
     panel_animation_ = 1.0f;
     animating_ = false;
+    ResetDrawerSpring();
+    return;
   }
-  // Otherwise keep current panel_animation_ for smooth transition
+
+  // Keep existing spring position and velocity when interrupting mid-flight;
+  // only seed when starting fresh.
+  SeedDrawerSpringIfNeeded();
+  const float velocity = GetAnimationVelocity();
+  animating_ = (std::abs(animation_target_ - panel_animation_) >
+                gui::UIConfig::kAnimationSnapThreshold) ||
+               (std::abs(velocity) > 1e-3f);
 }
 
 void RightDrawerManager::CloseDrawer() {
+  if (active_panel_ == PanelType::kNone && !closing_) {
+    return;
+  }
+
   if (!gui::GetAnimator().IsEnabled()) {
     // Instant close
     active_panel_ = PanelType::kNone;
     closing_ = false;
     closing_panel_ = PanelType::kNone;
     panel_animation_ = 0.0f;
+    animation_target_ = 0.0f;
     animating_ = false;
+    ResetDrawerSpring();
     return;
   }
 
-  // Start close animation — keep the panel type so we can still draw it
+  // Start close animation — keep the panel type so we can still draw it while
+  // reversing smoothly from current spring position & velocity.
+  if (active_panel_ != PanelType::kNone) {
+    closing_panel_ = active_panel_;
+    active_panel_ = PanelType::kNone;
+  }
   closing_ = true;
-  closing_panel_ = active_panel_;
-  active_panel_ = PanelType::kNone;
   animating_ = true;
   animation_target_ = 0.0f;
+  SeedDrawerSpringIfNeeded();
 }
 
 void RightDrawerManager::CycleDrawer(int direction) {
@@ -661,6 +726,7 @@ void RightDrawerManager::OnHostVisibilityChanged(bool visible) {
 
   panel_animation_ = (active_panel_ == PanelType::kNone) ? 0.0f : 1.0f;
   animation_target_ = panel_animation_;
+  ResetDrawerSpring();
 }
 
 float RightDrawerManager::GetDrawerWidth() const {
@@ -957,9 +1023,11 @@ void RightDrawerManager::Draw() {
   }
 
   const bool animations_enabled = gui::GetAnimator().IsEnabled();
-  if (!animations_enabled && animating_) {
+  if (!animations_enabled &&
+      (animating_ || panel_animation_ != animation_target_)) {
     panel_animation_ = animation_target_;
     animating_ = false;
+    ResetDrawerSpring();
     if (closing_ && animation_target_ == 0.0f) {
       closing_ = false;
       closing_panel_ = PanelType::kNone;
@@ -967,28 +1035,17 @@ void RightDrawerManager::Draw() {
     }
   }
 
-  // Advance animation
+  // Advance interruptible spring animation with velocity continuity.
   if (animating_ && animations_enabled) {
-    // Clamp dt to avoid giant interpolation jumps after focus/space changes.
-    float delta_time = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 1.0f / 20.0f);
-    float speed = gui::UIConfig::kAnimationSpeed;
-    switch (gui::GetAnimator().motion_profile()) {
-      case gui::MotionProfile::kSnappy:
-        speed *= 1.20f;
-        break;
-      case gui::MotionProfile::kRelaxed:
-        speed *= 0.75f;
-        break;
-      case gui::MotionProfile::kStandard:
-      default:
-        break;
-    }
-    float diff = animation_target_ - panel_animation_;
-    panel_animation_ += diff * std::min(1.0f, delta_time * speed);
+    SeedDrawerSpringIfNeeded();
+    const gui::SpringConfig spring = DrawerSpringConfig();
+    const float raw_progress = gui::GetAnimator().AnimateSpring(
+        animator_key_, kDrawerSpringAnimId, animation_target_, spring);
+    panel_animation_ = std::clamp(raw_progress, 0.0f, 1.0f);
+    const float velocity = GetAnimationVelocity();
 
-    // Snap to target when close enough
-    if (std::abs(animation_target_ - panel_animation_) <
-        gui::UIConfig::kAnimationSnapThreshold) {
+    if (std::abs(animation_target_ - raw_progress) <= spring.rest_threshold &&
+        std::abs(velocity) <= 1e-3f) {
       panel_animation_ = animation_target_;
       animating_ = false;
 

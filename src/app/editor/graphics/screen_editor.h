@@ -106,6 +106,10 @@ class ScreenEditor : public Editor {
            HasPendingDungeonMapTile16Changes() ||
            HasPendingTitleScreenChanges() || HasPendingOverworldMapChanges();
   }
+  bool HasCopiedDungeonFloor() const { return has_copied_floor_; }
+  bool CanRemoveDungeonFloor(bool basement) const;
+  std::string GetDungeonMapRemoveFloorDisabledReason(bool basement) const;
+  std::string GetDungeonMapSaveDisabledReason() const;
   void InvalidateRomBackedState();
   absl::Status RefreshRomBackedState();
   bool IsRomBackedStateValid() const { return rom_backed_state_valid_; }

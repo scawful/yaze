@@ -3,6 +3,7 @@
 #include <memory>
 #include <utility>
 
+#include "absl/strings/ascii.h"
 #include "app/editor/agent/review_board.h"
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #include "app/editor/events/core_events.h"
@@ -10,6 +11,7 @@
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/icons.h"
 
 #ifdef YAZE_HAS_AGENT_DESK_UI
 #include "app/editor/agent/ui/window/agent_desk_panel.h"
@@ -17,6 +19,92 @@
 #endif
 
 namespace yaze::editor {
+
+const char* AgentAutonomyModeLabel(AgentAutonomyMode mode) {
+  switch (mode) {
+    case AgentAutonomyMode::kSuggestOnly:
+      return "Suggest Only";
+    case AgentAutonomyMode::kStageProposal:
+      return "Stage Proposal";
+    case AgentAutonomyMode::kAutoVerify:
+      return "Auto-Verify";
+  }
+  return "Suggest Only";
+}
+
+const char* AgentAutonomyModeKey(AgentAutonomyMode mode) {
+  switch (mode) {
+    case AgentAutonomyMode::kSuggestOnly:
+      return "suggest_only";
+    case AgentAutonomyMode::kStageProposal:
+      return "stage_proposal";
+    case AgentAutonomyMode::kAutoVerify:
+      return "auto_verify";
+  }
+  return "suggest_only";
+}
+
+const char* AgentAutonomyModeIcon(AgentAutonomyMode mode) {
+  switch (mode) {
+    case AgentAutonomyMode::kSuggestOnly:
+      return ICON_MD_LIGHTBULB_OUTLINE;
+    case AgentAutonomyMode::kStageProposal:
+      return ICON_MD_EDIT_NOTE;
+    case AgentAutonomyMode::kAutoVerify:
+      return ICON_MD_VERIFIED_USER;
+  }
+  return ICON_MD_LIGHTBULB_OUTLINE;
+}
+
+const char* AgentAutonomyModeDescription(AgentAutonomyMode mode) {
+  switch (mode) {
+    case AgentAutonomyMode::kSuggestOnly:
+      return "Read-only analysis and advice. Never stages proposals or edits "
+             "files.";
+    case AgentAutonomyMode::kStageProposal:
+      return "Prepares reviewable proposals and review boards for explicit "
+             "approval before any write.";
+    case AgentAutonomyMode::kAutoVerify:
+      return "Runs read-only verification checks and attaches pass/fail "
+             "evidence to staged proposals.";
+  }
+  return "Read-only analysis and advice.";
+}
+
+const char* AgentAutonomyModePromptDirective(AgentAutonomyMode mode) {
+  switch (mode) {
+    case AgentAutonomyMode::kSuggestOnly:
+      return "Autonomy policy: SUGGEST_ONLY. Provide read-only analysis and "
+             "suggested commands only; do not propose direct ROM/file writes.";
+    case AgentAutonomyMode::kStageProposal:
+      return "Autonomy policy: STAGE_PROPOSAL. Stage changes as inspectable "
+             "proposals or review boards requiring explicit human approval.";
+    case AgentAutonomyMode::kAutoVerify:
+      return "Autonomy policy: AUTO_VERIFY. Run read-only verification checks "
+             "and report concrete pass/fail evidence and diff summaries with "
+             "any staged proposal.";
+  }
+  return "Autonomy policy: SUGGEST_ONLY.";
+}
+
+std::optional<AgentAutonomyMode> ParseAgentAutonomyMode(
+    std::string_view token) {
+  const std::string normalized =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(token));
+  if (normalized == "suggest_only" || normalized == "suggest" ||
+      normalized == "suggest only") {
+    return AgentAutonomyMode::kSuggestOnly;
+  }
+  if (normalized == "stage_proposal" || normalized == "stage" ||
+      normalized == "stage proposal") {
+    return AgentAutonomyMode::kStageProposal;
+  }
+  if (normalized == "auto_verify" || normalized == "auto-verify" ||
+      normalized == "auto verify") {
+    return AgentAutonomyMode::kAutoVerify;
+  }
+  return std::nullopt;
+}
 
 AgentUiController::AgentUiController() = default;
 
@@ -102,6 +190,10 @@ void AgentUiController::Initialize(ToastManager* toast_manager,
     return {};
   });
   runner_view_->SetOpenDeskCallback([this]() { OpenFullDesk(); });
+  runner_view_->SetAutonomyMode(autonomy_mode_);
+  desk_view_->SetAutonomyMode(autonomy_mode_);
+  runner_view_->SetAutonomyModeChangedCallback(
+      [this](AgentAutonomyMode mode) { SetAutonomyMode(mode); });
 
   if (window_manager_) {
     window_manager_->RegisterWindowContent(
@@ -398,6 +490,18 @@ void AgentUiController::OpenFullDesk() {
   window_manager_->SetActiveCategory("Agent");
   window_manager_->OpenWindow("agent.desk");
   window_manager_->OpenWindow("agent.runner");
+#endif
+}
+
+void AgentUiController::SetAutonomyMode(AgentAutonomyMode mode) {
+  autonomy_mode_ = mode;
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  if (runner_view_ && runner_view_->autonomy_mode() != mode) {
+    runner_view_->SetAutonomyMode(mode);
+  }
+  if (desk_view_ && desk_view_->autonomy_mode() != mode) {
+    desk_view_->SetAutonomyMode(mode);
+  }
 #endif
 }
 
