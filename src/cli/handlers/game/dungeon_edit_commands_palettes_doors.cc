@@ -412,12 +412,15 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
   // The runtime object and door pointer tables are contiguous through 0x13F.
   // OOSR v2 rooms 0x140..0x14F use split tables this path does not edit.
   const int room_count = zelda3::ResolveContiguousRoomCount(rom->vector());
+  const auto room_layout = zelda3::ResolveDungeonRoomLayout(rom->vector());
+  const bool is_v2_split =
+      room_layout.ok() && room_layout->uses_v2_tables(room_id);
   if (manifest_context.allocator_layout.pointer_encoding !=
       zelda3::DungeonPointerEncoding::kLong24) {
     return absl::FailedPreconditionError(
         "Dungeon object manifest pointer encoding must be long24");
   }
-  if (room_id >= room_count) {
+  if (!is_v2_split && room_id >= room_count) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Room 0x%03X uses the OOSR v2 split door tables; door edits cover "
         "rooms 0x000-0x%03X",
@@ -437,7 +440,7 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
                               room_count),
         declared));
   }
-  if (static_cast<uint32_t>(room_id) >= declared) {
+  if (!is_v2_split && static_cast<uint32_t>(room_id) >= declared) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Room 0x%03X is outside the manifest's %u-room object table", room_id,
         declared));
@@ -464,9 +467,25 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
   zelda3::DungeonStreamInventory inventory;
   ASSIGN_OR_RETURN(inventory, zelda3::InventoryDungeonStreams(
                                   *rom, manifest_context.allocator_layout));
-  if (static_cast<size_t>(room_id) >= inventory.streams.size()) {
-    return absl::FailedPreconditionError(
-        "Selected room is absent from the object stream inventory");
+  const zelda3::DungeonStreamRecord* selected_stream = nullptr;
+  if (!is_v2_split) {
+    if (static_cast<size_t>(room_id) >= inventory.streams.size()) {
+      return absl::FailedPreconditionError(
+          "Selected room is absent from the object stream inventory");
+    }
+    selected_stream = &inventory.streams[room_id];
+  } else {
+    for (const auto& candidate : inventory.reserved_streams) {
+      if (candidate.room_id == static_cast<uint32_t>(room_id)) {
+        selected_stream = &candidate;
+        break;
+      }
+    }
+    if (selected_stream == nullptr) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "OOSR v2 room 0x%03X is absent from the object stream inventory",
+          room_id));
+    }
   }
   for (const auto& issue : inventory.issues) {
     if (issue.room_id == static_cast<uint32_t>(room_id)) {
@@ -475,7 +494,7 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
     }
   }
 
-  const auto& stream = inventory.streams[room_id];
+  const auto& stream = *selected_stream;
   if (!stream.valid) {
     return absl::FailedPreconditionError("Selected object stream is invalid");
   }
@@ -534,8 +553,10 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
   }
 
   const uint64_t runtime_pointer_slot =
-      static_cast<uint64_t>(runtime_pointer_table_pc) +
-      static_cast<uint64_t>(room_id) * 3u;
+      is_v2_split ? static_cast<uint64_t>(*zelda3::ResolveV2RoomObjectSlotPc(
+                        *room_layout, room_id))
+                  : static_cast<uint64_t>(runtime_pointer_table_pc) +
+                        static_cast<uint64_t>(room_id) * 3u;
   if (runtime_pointer_slot + 3u > rom->size() ||
       runtime_pointer_slot != stream.pointer_slot_pc) {
     return absl::FailedPreconditionError(
@@ -599,8 +620,10 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
   }
 
   const uint64_t door_pointer_slot =
-      static_cast<uint64_t>(zelda3::kDoorPointers) +
-      static_cast<uint64_t>(room_id) * 3u;
+      is_v2_split ? static_cast<uint64_t>(
+                        *zelda3::ResolveV2RoomDoorSlotPc(*room_layout, room_id))
+                  : static_cast<uint64_t>(zelda3::kDoorPointers) +
+                        static_cast<uint64_t>(room_id) * 3u;
   if (door_pointer_slot + 3u > rom->size()) {
     return absl::OutOfRangeError("Selected door pointer slot is outside ROM");
   }
@@ -1359,10 +1382,15 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
   for (const auto& existing : room.GetDoors()) {
     if (existing.direction == direction &&
         existing.position == static_cast<uint8_t>(position)) {
-      return absl::FailedPreconditionError(
-          absl::StrFormat("Door slot already used: %s pos=%d holds type 0x%02X",
-                          zelda3::GetDoorDirectionName(direction), position,
-                          static_cast<uint8_t>(existing.type)));
+      const uint8_t existing_raw = static_cast<uint8_t>(existing.type);
+      const bool valid_exit_marker_pair =
+          (existing_raw == 0x00 && type == 0x12) ||
+          (existing_raw == 0x12 && type == 0x00);
+      if (!valid_exit_marker_pair) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Door slot already used: %s pos=%d holds type 0x%02X",
+            zelda3::GetDoorDirectionName(direction), position, existing_raw));
+      }
     }
   }
 
