@@ -25,6 +25,7 @@
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_collision_audit.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/resource_labels.h"
@@ -106,6 +107,48 @@ TileColor WaterClassColor(zelda3::WaterCellClass cell_class) {
   const zelda3::WaterCellClassRgba tint =
       zelda3::WaterCellClassTint(cell_class);
   return {tint.r, tint.g, tint.b, tint.a};
+}
+
+// Semi-transparent RGBA tint for one 8x8 overworld Tile8 collision byte from
+// the ROM's OverworldTileTypes table. Walkable/open ground returns alpha=0 so
+// underlying terrain stays completely untinted.
+TileColor OverworldCollisionColor(uint8_t tile_type) {
+  if (zelda3::ClassifyOverworldTileType(tile_type) ==
+      zelda3::OverworldCollisionCategory::kWalkable) {
+    return {0, 0, 0, 0};
+  }
+  // Doorway / entrance / warp triggers -> bright green.
+  if (tile_type == 0x27 || tile_type == 0x43 || tile_type == 0x4B ||
+      (tile_type >= 0x80 && tile_type <= 0x8F)) {
+    return {20, 235, 80, 130};
+  }
+  // Pit / spike / hazard / damage -> magenta.
+  if (tile_type == 0x20 || tile_type == 0x0D || tile_type == 0x44 ||
+      tile_type == 0xDE || tile_type == 0xE8 || tile_type == 0xE9) {
+    return {230, 40, 225, 130};
+  }
+  // Deep and swim-gated rough water -> blue.
+  if (tile_type == 0x08 || (tile_type >= 0x68 && tile_type <= 0x6F)) {
+    return {30, 95, 240, 120};
+  }
+  // Shallow water -> cyan.
+  if (tile_type == 0x09) {
+    return {0, 215, 240, 115};
+  }
+  // Ledge / jump -> yellow.
+  if (tile_type >= 0x28 && tile_type <= 0x2F) {
+    return {245, 215, 20, 125};
+  }
+  // Stairs -> mint/teal (passable elevation transition).
+  if (tile_type == 0x22) {
+    return {60, 220, 165, 105};
+  }
+  // Interactive (bushes, liftable rocks, signs) -> orange.
+  if (tile_type >= 0x50 && tile_type <= 0x57) {
+    return {255, 145, 20, 115};
+  }
+  // Solid / wall / slope -> red.
+  return {230, 35, 35, 115};
 }
 
 // 3x5 glyphs for overlay labels; each row is 3 bits, MSB = left column.
@@ -667,6 +710,134 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
   auto in_area = [&](int lx, int ly) {
     return lx >= 0 && ly >= 0 && lx < width && ly < height;
   };
+
+  if (flags & OverworldOverlay::kCollision) {
+    // Semi-transparent color coding per 8x8 quadrant from the ROM's
+    // OverworldTileTypes table (per-map via GetTile8CollisionTypes when
+    // available, falling back to all_tiles_types()). Drawn before priority,
+    // grid, and entity markers so outlines and labels stay legible.
+    for (int dy = 0; dy < rows; ++dy) {
+      for (int dx = 0; dx < cols; ++dx) {
+        const int screen = parent + dx + dy * 8;
+        const int world = zelda3::WorldForOverworldMap(screen);
+        const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
+        if (local_index < 0)
+          continue;
+        std::array<uint8_t, zelda3::kNumTileTypes> tile_types{};
+        if (auto resolved = overworld.GetTile8CollisionTypes(screen);
+            resolved.ok()) {
+          tile_types = *resolved;
+        } else {
+          tile_types = overworld.all_tiles_types();
+        }
+        const auto& world_blockset = overworld.GetMapTiles(world);
+        const auto tiles16 = overworld.Tiles16ForMap(screen);
+        const int super_y = local_index / 8;
+        const int super_x = local_index % 8;
+
+        for (int ty = 0; ty < 32; ++ty) {
+          for (int tx = 0; tx < 32; ++tx) {
+            const int xt = tx + super_x * 32;
+            const int yt = ty + super_y * 32;
+            if (xt < 0 || yt < 0 ||
+                xt >= static_cast<int>(world_blockset.size()) ||
+                yt >= static_cast<int>(world_blockset[xt].size())) {
+              continue;
+            }
+            const uint16_t tile16_id = world_blockset[xt][yt];
+            if (tile16_id >= tiles16.size()) {
+              continue;
+            }
+            const float base_x = static_cast<float>(dx * kScreen + tx * 16);
+            const float base_y = static_cast<float>(dy * kScreen + ty * 16);
+            for (int q = 0; q < 4; ++q) {
+              const uint16_t tile8_id = tiles16[tile16_id].tiles_info[q].id_;
+              const uint8_t tile_type = tile_types[tile8_id & 0x1FFu];
+              const TileColor c = OverworldCollisionColor(tile_type);
+              if (c.a == 0)
+                continue;
+              const float qx = base_x + static_cast<float>((q & 1) * 8);
+              const float qy = base_y + static_cast<float>((q >> 1) * 8);
+              draw.DrawFilledRect(qx, qy, 8.0f, 8.0f, c.r, c.g, c.b, c.a);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (flags & OverworldOverlay::kPriority) {
+    // Highlight every 8x8 BG quadrant whose Tile16 SNES priority bit (0x2000)
+    // is set. Drawn before grid/entity markers so labels stay legible.
+    constexpr uint8_t kTintR = 0;
+    constexpr uint8_t kTintG = 225;
+    constexpr uint8_t kTintB = 225;
+    constexpr uint8_t kTintA = 110;
+    constexpr uint8_t kBorderR = 0;
+    constexpr uint8_t kBorderG = 255;
+    constexpr uint8_t kBorderB = 255;
+    constexpr uint8_t kBorderA = 210;
+
+    const std::map<uint16_t, std::array<uint16_t, 4>>* display_words = nullptr;
+    if (auto it = req.graphics_display_overrides.find(parent);
+        it != req.graphics_display_overrides.end() &&
+        !it->second.display_words.empty()) {
+      display_words = &it->second.display_words;
+    }
+
+    for (int dy = 0; dy < rows; ++dy) {
+      for (int dx = 0; dx < cols; ++dx) {
+        const int screen = parent + dx + dy * 8;
+        const int world = zelda3::WorldForOverworldMap(screen);
+        const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
+        if (local_index < 0)
+          continue;
+        const auto& world_blockset = overworld.GetMapTiles(world);
+        const auto tiles16 = overworld.Tiles16ForMap(screen);
+        const int super_y = local_index / 8;
+        const int super_x = local_index % 8;
+
+        for (int ty = 0; ty < 32; ++ty) {
+          for (int tx = 0; tx < 32; ++tx) {
+            const int xt = tx + super_x * 32;
+            const int yt = ty + super_y * 32;
+            if (xt < 0 || yt < 0 ||
+                xt >= static_cast<int>(world_blockset.size()) ||
+                yt >= static_cast<int>(world_blockset[xt].size())) {
+              continue;
+            }
+            const uint16_t tile16_id = world_blockset[xt][yt];
+            const std::array<uint16_t, 4>* override_words = nullptr;
+            if (display_words != nullptr) {
+              if (auto ov = display_words->find(tile16_id);
+                  ov != display_words->end()) {
+                override_words = &ov->second;
+              }
+            }
+            if (override_words == nullptr && tile16_id >= tiles16.size()) {
+              continue;
+            }
+            const float base_x = static_cast<float>(dx * kScreen + tx * 16);
+            const float base_y = static_cast<float>(dy * kScreen + ty * 16);
+            for (int q = 0; q < 4; ++q) {
+              const bool priority =
+                  override_words != nullptr
+                      ? gfx::WordToTileInfo((*override_words)[q]).over_
+                      : tiles16[tile16_id].tiles_info[q].over_;
+              if (!priority)
+                continue;
+              const float qx = base_x + static_cast<float>((q & 1) * 8);
+              const float qy = base_y + static_cast<float>((q >> 1) * 8);
+              draw.DrawFilledRect(qx, qy, 8.0f, 8.0f, kTintR, kTintG, kTintB,
+                                  kTintA);
+              draw.DrawRect(qx, qy, 8.0f, 8.0f, kBorderR, kBorderG, kBorderB,
+                            kBorderA);
+            }
+          }
+        }
+      }
+    }
+  }
 
   if (flags & OverworldOverlay::kGrid) {
     for (int x = 0; x <= width; x += 16) {
