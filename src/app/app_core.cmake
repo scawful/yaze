@@ -317,6 +317,7 @@ function(yaze_link_app_runtime_rescan target_name)
       yaze_editor_system_shortcuts
       yaze_app_core_lib
       yaze_screenshot_support
+      yaze_emulator_core
       yaze_emulator
       yaze_emulator_ui
       yaze_agent

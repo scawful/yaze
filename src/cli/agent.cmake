@@ -84,10 +84,8 @@ target_link_libraries(yaze_agent PUBLIC
   yaze_common
   yaze_util
   yaze_gfx
-  yaze_gui
-  yaze_app_core_lib
   yaze_zelda3
-  yaze_emulator
+  yaze_emulator_core
   ${ABSL_TARGETS}
 )
 

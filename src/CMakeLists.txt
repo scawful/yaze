@@ -22,9 +22,6 @@ set(
   app/emu/debug/step_controller.cc
   app/emu/debug/symbol_provider.cc
   app/emu/debug/watchpoint_manager.cc
-  app/emu/emulator.cc
-  app/emu/input/input_backend.cc
-  app/emu/input/input_manager.cc
   app/emu/memory/dma.cc
   app/emu/memory/memory.cc
   app/emu/mesen/mesen_client_registry.cc
@@ -38,15 +35,23 @@ set(
 )
 
 set(
+  YAZE_EMU_FRONTEND_SRC
+  app/emu/emulator.cc
+  app/emu/input/input_backend.cc
+  app/emu/input/input_manager.cc
+)
+
+set(
   YAZE_EMU_GUI_SRC
   app/emu/ui/debugger_ui.cc
+  app/emu/ui/disassembly_viewer_ui.cc
   app/emu/ui/emulator_ui.cc
   app/emu/ui/input_handler.cc
 )
 
 # Add SDL3-specific backends when SDL3 is enabled
 if(YAZE_USE_SDL3)
-  list(APPEND YAZE_APP_EMU_SRC app/emu/input/sdl3_input_backend.cc)
+  list(APPEND YAZE_EMU_FRONTEND_SRC app/emu/input/sdl3_input_backend.cc)
   list(APPEND YAZE_APP_EMU_SRC app/emu/audio/sdl3_audio_backend.cc)
 endif()
 
@@ -215,6 +220,7 @@ if (YAZE_BUILD_LIB)
     yaze_hack_oracle_base
     yaze_hack_oracle
     yaze_editor
+    yaze_emulator_core
     yaze_emulator
     ImGui
   )
@@ -237,6 +243,7 @@ if(YAZE_PLATFORM_IOS)
 	    yaze_editor_system_panels
 	    yaze_editor_system_session
 	    yaze_editor_system_shortcuts
+    yaze_emulator_core
     yaze_emulator
     yaze_emulator_ui
     yaze_gui_core

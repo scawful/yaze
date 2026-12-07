@@ -65,7 +65,7 @@ target_link_libraries(yaze_cli_editor_shared PUBLIC
   yaze_rom
   yaze_zelda3
   yaze_hack_oracle
-  yaze_emulator
+  yaze_emulator_core
   ${ABSL_TARGETS}
 )
 
@@ -220,7 +220,7 @@ target_link_libraries(yaze_cli_core PUBLIC
   yaze_gfx
   yaze_zelda3
   yaze_hack_oracle
-  yaze_emulator
+  yaze_emulator_core
   ${ABSL_TARGETS}
 )
 
@@ -243,11 +243,7 @@ if(NOT EMSCRIPTEN AND YAZE_HTTPLIB_TARGETS)
   target_link_libraries(yaze_cli_core PUBLIC ${YAZE_HTTPLIB_TARGETS})
 endif()
 
-# When gRPC is enabled, cli_core needs proto files to be generated first
-# (gui_automation_client.h includes protos/imgui_test_harness.grpc.pb.h)
-if(YAZE_ENABLE_GRPC AND TARGET yaze_proto_gen)
-  add_dependencies(yaze_cli_core yaze_proto_gen)
-  target_link_libraries(yaze_cli_core PUBLIC yaze_grpc_support)
-endif()
+# When gRPC is enabled, app/service/grpc_support.cmake wires yaze_cli_core to
+# yaze_proto_gen + yaze_proto_lib (generated client stubs only, no ImGuiTestEngine).
 
 message(STATUS "✓ yaze_cli_core configured")

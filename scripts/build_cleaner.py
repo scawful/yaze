@@ -263,6 +263,7 @@ STATIC_CONFIG: Sequence[CMakeSourceBlock] = (
         cmake_path=SOURCE_ROOT / "CMakeLists.txt",
         # Scan the emu tree but exclude:
         #  - emu.cc        : standalone executable entry point (has main())
+        #  - frontend      : emulator.cc + input/ belong to YAZE_EMU_FRONTEND_SRC
         #  - ui/           : covered by the separate YAZE_EMU_GUI_SRC variable
         #  - platform/wasm : platform-conditional, added via list(APPEND) guards
         #  - input/sdl3_*  : SDL3-conditional, added via list(APPEND) guards
@@ -271,7 +272,11 @@ STATIC_CONFIG: Sequence[CMakeSourceBlock] = (
         directories=(DirectorySpec(SOURCE_ROOT / "app/emu"),),
         exclude={
             Path("app/emu/emu.cc"),
+            Path("app/emu/emulator.cc"),
+            Path("app/emu/input/input_backend.cc"),
+            Path("app/emu/input/input_manager.cc"),
             Path("app/emu/ui/debugger_ui.cc"),
+            Path("app/emu/ui/disassembly_viewer_ui.cc"),
             Path("app/emu/ui/emulator_ui.cc"),
             Path("app/emu/ui/input_handler.cc"),
             Path("app/emu/platform/wasm/wasm_audio.cc"),

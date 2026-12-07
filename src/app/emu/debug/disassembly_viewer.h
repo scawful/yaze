@@ -6,13 +6,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/strings/str_format.h"
-#include "app/emu/cpu/cpu.h"
-#include "app/gfx/core/bitmap.h"
-#include "app/gui/core/icons.h"
-#include "rom/rom.h"
-#include "imgui/imgui.h"
-
 namespace yaze {
 namespace emu {
 namespace debug {
@@ -158,9 +151,6 @@ class DisassemblyViewer {
   void RenderSearchBar();
 
   // Formatting helpers
-  ImVec4 GetAddressColor(const DisassemblyEntry& entry,
-                         uint32_t current_pc) const;
-  ImVec4 GetMnemonicColor(const DisassemblyEntry& entry) const;
   std::string FormatHexDump(const DisassemblyEntry& entry) const;
 
   // Filter helper

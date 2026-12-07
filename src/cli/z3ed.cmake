@@ -55,9 +55,9 @@ if(Z3ED_AI)
 endif()
 
 if(YAZE_WITH_GRPC)
-  message(STATUS "Adding gRPC support to z3ed CLI")
-  # Link to consolidated gRPC support library
-  target_link_libraries(z3ed PRIVATE yaze_grpc_support)
+  message(STATUS "Adding headless gRPC proto client support to z3ed CLI")
+  # Link generated proto/gRPC stubs only (no ImGuiTestEngine or GUI gRPC servers)
+  target_link_libraries(z3ed PRIVATE yaze_proto_lib)
 endif()
 
 # Note: yaze_app_core_lib was previously linked here for FileDialogWrapper

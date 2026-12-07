@@ -128,6 +128,8 @@ target_include_directories(
 )
 
 # Package proto objects into a single static lib to avoid duplicate symbols.
+# Headless CLI targets (yaze_cli_core, z3ed, yaze_test_cli) link only this
+# library so they never pull in ImGuiTestEngine or GUI gRPC server services.
 add_library(yaze_proto_lib STATIC)
 target_sources(yaze_proto_lib PRIVATE $<TARGET_OBJECTS:yaze_proto_gen>)
 target_include_directories(
@@ -138,24 +140,14 @@ target_include_directories(
     ${_gRPC_PROTOBUF_WELLKNOWN_INCLUDE_DIR}
     $<TARGET_PROPERTY:${_YAZE_GRPCPP_TARGET},INTERFACE_INCLUDE_DIRECTORIES>
 )
-target_link_libraries(yaze_proto_lib PUBLIC ${YAZE_PROTOBUF_TARGETS})
-
-target_include_directories(yaze_grpc_support PUBLIC
-  ${CMAKE_BINARY_DIR}/gens
-  ${_YAZE_GRPC_INCLUDE_DIR}
-  ${_gRPC_PROTOBUF_WELLKNOWN_INCLUDE_DIR}
-)
-
-if(TARGET yaze_emulator)
-  target_link_libraries(yaze_emulator PUBLIC yaze_proto_lib)
-endif()
-
-# Link gRPC and protobuf libraries (single point of linking)
-target_link_libraries(yaze_grpc_support PUBLIC
-  yaze_proto_lib
+target_link_libraries(yaze_proto_lib PUBLIC
   ${_YAZE_GRPCPP_TARGET}
-  ${_YAZE_GRPCPP_REFLECTION_TARGET}
   ${YAZE_PROTOBUF_TARGETS}
+)
+set_target_properties(yaze_proto_lib PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
 
 # Some system gRPC configs omit libgrpc++ in INTERFACE_LINK_LIBRARIES.
@@ -165,12 +157,36 @@ if((YAZE_PREFER_SYSTEM_GRPC OR YAZE_USE_SYSTEM_DEPS) AND NOT WIN32)
   if(_is_imported)
     find_library(_YAZE_GRPCPP_LIB NAMES grpc++ grpc++_unsecure)
     if(_YAZE_GRPCPP_LIB)
-      target_link_libraries(yaze_grpc_support PUBLIC ${_YAZE_GRPCPP_LIB})
+      target_link_libraries(yaze_proto_lib PUBLIC ${_YAZE_GRPCPP_LIB})
     else()
       message(WARNING "System gRPC detected but libgrpc++ not found in link path")
     endif()
   endif()
 endif()
+
+target_include_directories(yaze_grpc_support PUBLIC
+  ${CMAKE_BINARY_DIR}/gens
+  ${_YAZE_GRPC_INCLUDE_DIR}
+  ${_gRPC_PROTOBUF_WELLKNOWN_INCLUDE_DIR}
+)
+
+if(TARGET yaze_emulator)
+  add_dependencies(yaze_emulator yaze_proto_gen)
+  target_link_libraries(yaze_emulator PUBLIC yaze_proto_lib)
+endif()
+
+if(TARGET yaze_cli_core)
+  add_dependencies(yaze_cli_core yaze_proto_gen)
+  target_link_libraries(yaze_cli_core PUBLIC yaze_proto_lib)
+endif()
+
+# Link gRPC and protobuf libraries (single point of linking)
+target_link_libraries(yaze_grpc_support PUBLIC
+  yaze_proto_lib
+  ${_YAZE_GRPCPP_TARGET}
+  ${_YAZE_GRPCPP_REFLECTION_TARGET}
+  ${YAZE_PROTOBUF_TARGETS}
+)
 
 set_target_properties(yaze_grpc_support PROPERTIES
   POSITION_INDEPENDENT_CODE ON

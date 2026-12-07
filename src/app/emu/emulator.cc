@@ -8,6 +8,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gfx/backend/irenderer.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "util/log.h"
 
