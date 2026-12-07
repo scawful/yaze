@@ -1239,11 +1239,14 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
       }
     }
     for (const auto& row : palettes->selectors) {
-      if (row.group_index >= 31 || row.value[3] != row.expected[3])
+      using gfx::palette_group_internal::OverworldPaletteLayout;
+      if (row.group_index >= palettes->layout.PaletteSetCount() ||
+          row.value[3] != row.expected[3])
         return absl::InvalidArgumentError(
             "Native palette selector row or reserved fourth byte is invalid");
       // The US native carrier's OW rows overlap UnderworldPaletteSets $29-$47.
-      if (dungeon_palette_sets.count(0x29 + row.group_index))
+      if (row.group_index < OverworldPaletteLayout::kLegacyPaletteSetCount &&
+          dungeon_palette_sets.count(0x29 + row.group_index))
         return absl::PermissionDeniedError(
             "Native palette selector row is owned by a dungeon room");
       for (int slot = 0; slot < 2; ++slot)
@@ -1257,8 +1260,10 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
                             .Resolve(OverworldPaletteKind::kAnimated,
                                      row.value[2], baseline.size())
                             .status());
-      RETURN_IF_ERROR(stage_palette(0x75504 + row.group_index * 4, row.expected,
-                                    row.value));
+      ASSIGN_OR_RETURN(const uint32_t row_pc,
+                       palettes->layout.ResolvePaletteSetAddress(
+                           row.group_index, 0x75504, baseline.size()));
+      RETURN_IF_ERROR(stage_palette(row_pc, row.expected, row.value));
     }
     for (const auto& color : palettes->colors) {
       const char* group = nullptr;

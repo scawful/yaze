@@ -3718,6 +3718,571 @@ absl::Status OverworldSetGfxSlotCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+namespace {
+
+absl::Status ValidateWriteDryRunFlags(const resources::ArgumentParser& parser,
+                                      bool* write_out,
+                                      std::string* output_path_out) {
+  const bool write = parser.HasFlag("write");
+  const bool dry_run = parser.HasFlag("dry-run");
+  if (write && dry_run) {
+    return absl::InvalidArgumentError("Cannot combine --write and --dry-run");
+  }
+  const std::string output_path = parser.GetString("output").value_or("");
+  if (write) {
+    if (output_path.empty()) {
+      return absl::InvalidArgumentError("--write requires --output <new-rom>");
+    }
+    if (std::filesystem::exists(output_path)) {
+      return absl::InvalidArgumentError(
+          "--output must be a new file path (refusing overwrite)");
+    }
+  }
+  *write_out = write;
+  *output_path_out = output_path;
+  return absl::OkStatus();
+}
+
+absl::Status WriteSealedRomFile(const std::string& output_path,
+                                const std::vector<uint8_t>& image) {
+  std::ofstream out(output_path, std::ios::binary);
+  if (!out) {
+    return absl::InternalError("failed to open --output for write");
+  }
+  out.write(reinterpret_cast<const char*>(image.data()),
+            static_cast<std::streamsize>(image.size()));
+  if (!out) {
+    return absl::InternalError("failed to write --output");
+  }
+  return absl::OkStatus();
+}
+
+const char* OverworldVersionLabel(zelda3::OverworldVersion version) {
+  switch (version) {
+    case zelda3::OverworldVersion::kZSCustomV3:
+      return "zscustom_v3";
+    case zelda3::OverworldVersion::kZSCustomV2:
+      return "zscustom_v2";
+    case zelda3::OverworldVersion::kZSCustomV1:
+      return "zscustom_v1";
+    case zelda3::OverworldVersion::kVanilla:
+      return "vanilla";
+  }
+  return "vanilla";
+}
+
+}  // namespace
+
+absl::Status OverworldSetAreaPaletteCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr) {
+    return absl::InvalidArgumentError("ROM is required");
+  }
+  uint32_t map_id = 0;
+  if (!ParseHexString(parser.GetString("map").value(), &map_id)) {
+    return absl::InvalidArgumentError("Invalid --map hex value");
+  }
+
+  std::optional<uint32_t> palette_opt;
+  if (const auto raw = parser.GetString("palette"); raw.has_value()) {
+    uint32_t val = 0;
+    if (!ParseHexString(*raw, &val)) {
+      return absl::InvalidArgumentError("Invalid --palette hex value");
+    }
+    palette_opt = val;
+  }
+
+  std::optional<uint32_t> main_opt;
+  if (const auto raw = parser.GetString("main"); raw.has_value()) {
+    uint32_t val = 0;
+    if (!ParseHexString(*raw, &val)) {
+      return absl::InvalidArgumentError("Invalid --main hex value");
+    }
+    main_opt = val;
+  }
+
+  bool write = false;
+  std::string output_path;
+  RETURN_IF_ERROR(ValidateWriteDryRunFlags(parser, &write, &output_path));
+
+  using gfx::palette_group_internal::OverworldPaletteKind;
+  using gfx::palette_group_internal::OverworldPaletteLayout;
+  ASSIGN_OR_RETURN(
+      const auto pal_layout,
+      OverworldPaletteLayout::FromOverrides(
+          core::RomSettings::Get().address_overrides(), rom->size()));
+
+  constexpr uint32_t kLegacyPaletteGroupPc = 0x75504;
+  if (palette_opt.has_value()) {
+    const int max_pal_set = pal_layout.MaxPaletteSetSelector();
+    if (*palette_opt > static_cast<uint32_t>(max_pal_set)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--palette 0x%02X exceeds max palette set 0x%02X",
+                          *palette_opt, max_pal_set));
+    }
+    RETURN_IF_ERROR(
+        pal_layout
+            .ResolvePaletteSetAddress(static_cast<int>(*palette_opt),
+                                      kLegacyPaletteGroupPc, rom->size())
+            .status());
+  }
+
+  if (main_opt.has_value()) {
+    const int main_count = pal_layout.RecordCount(OverworldPaletteKind::kMain);
+    if (*main_opt != 0xFF && *main_opt >= static_cast<uint32_t>(main_count)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--main 0x%02X exceeds main palette count 0x%02X (or 0xFF inherit)",
+          *main_opt, main_count));
+    }
+  }
+
+  const auto layout = rom->InspectLyraLayout();
+  if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    if (layout.error.find("explicit source-only prototype admission") !=
+        std::string::npos) {
+      return absl::FailedPreconditionError(
+          "Revision5 area palette writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    return absl::FailedPreconditionError(
+        "Invalid native special-overworld descriptor: " + layout.error);
+  }
+
+  const bool is_lyra_native =
+      layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(layout);
+
+  const auto baseline = rom->vector();
+  std::vector<uint8_t> sealed = baseline;
+  std::string storage_mode;
+  std::vector<size_t> owned_pcs;
+
+  std::optional<size_t> pal_table_pc;
+  std::optional<size_t> pal_entry_pc;
+  std::optional<size_t> pal_legacy_pc;
+  std::optional<size_t> main_table_pc;
+  std::optional<size_t> main_entry_pc;
+  std::optional<size_t> main_legacy_pc;
+
+  constexpr size_t kDescriptorPc = 0x147000;
+  constexpr size_t kDescriptorSize = 1024;
+  constexpr uint32_t kZsOverworldMapCount = 0xA0;
+
+  if (is_lyra_native) {
+    storage_mode = "lyra_native";
+    if (map_id >= layout.capacity) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--map 0x%02X exceeds native map capacity 0x%02X",
+                          map_id, layout.capacity));
+    }
+    if (write && layout.revision == 5 && !rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(
+          "Revision5 area palette writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+
+    auto find_entry = [&](uint16_t id) -> const rom::LyraLayoutEntry* {
+      for (const auto& e : layout.entries) {
+        if (e.id == id) {
+          return &e;
+        }
+      }
+      return nullptr;
+    };
+
+    std::vector<rom::NativeOverworldPropertyEdit> edits;
+    if (palette_opt.has_value()) {
+      constexpr uint16_t kAreaPaletteTableId = 31;
+      const auto* entry = find_entry(kAreaPaletteTableId);
+      if (entry == nullptr || entry->count < map_id + 1 || entry->stride != 1) {
+        return absl::FailedPreconditionError(
+            "Directory entry id=31 (area_palette) missing or too small");
+      }
+      pal_table_pc = entry->pc_address;
+      pal_entry_pc = entry->pc_address + map_id;
+      if (*pal_entry_pc >= baseline.size()) {
+        return absl::OutOfRangeError("area_palette byte is outside the ROM");
+      }
+      owned_pcs.push_back(*pal_entry_pc);
+      if (map_id < kZsOverworldMapCount) {
+        pal_legacy_pc =
+            static_cast<size_t>(zelda3::kOverworldPalettesScreenToSetNew) +
+            map_id;
+        if (*pal_legacy_pc >= baseline.size()) {
+          return absl::OutOfRangeError(
+              "legacy area_palette byte is outside the ROM");
+        }
+        owned_pcs.push_back(*pal_legacy_pc);
+      }
+      edits.push_back({kAreaPaletteTableId,
+                       static_cast<uint16_t>(map_id),
+                       {static_cast<uint8_t>(*palette_opt)}});
+    }
+
+    if (main_opt.has_value()) {
+      constexpr uint16_t kMainPaletteTableId = 2;
+      const auto* entry = find_entry(kMainPaletteTableId);
+      if (entry == nullptr || entry->count < map_id + 1 || entry->stride != 1) {
+        return absl::FailedPreconditionError(
+            "Directory entry id=2 (main_palette) missing or too small");
+      }
+      main_table_pc = entry->pc_address;
+      main_entry_pc = entry->pc_address + map_id;
+      if (*main_entry_pc >= baseline.size()) {
+        return absl::OutOfRangeError("main_palette byte is outside the ROM");
+      }
+      owned_pcs.push_back(*main_entry_pc);
+      if (map_id < kZsOverworldMapCount) {
+        main_legacy_pc =
+            static_cast<size_t>(zelda3::OverworldCustomMainPaletteArray) +
+            map_id;
+        if (*main_legacy_pc >= baseline.size()) {
+          return absl::OutOfRangeError(
+              "legacy main_palette byte is outside the ROM");
+        }
+        owned_pcs.push_back(*main_legacy_pc);
+      }
+      edits.push_back({kMainPaletteTableId,
+                       static_cast<uint16_t>(map_id),
+                       {static_cast<uint8_t>(*main_opt)}});
+    }
+
+    ASSIGN_OR_RETURN(
+        sealed, rom::SealNativeOverworldTerrain(
+                    baseline, baseline, edits, /*sprites=*/{},
+                    /*baseline_metadata=*/nullptr, /*publish_metadata=*/nullptr,
+                    /*palettes=*/nullptr, /*endpoints=*/nullptr,
+                    /*page_tile16=*/nullptr,
+                    /*allow_experimental_page_tile16=*/layout.revision == 5));
+    if (sealed.size() != baseline.size()) {
+      return absl::InternalError("sealed image changed size");
+    }
+    const auto sealed_layout =
+        rom::InspectLyraLayout(sealed.data(), sealed.size());
+    if (sealed_layout.presence != rom::LyraLayoutPresence::kValid) {
+      return absl::InternalError("sealed image fails descriptor inspection: " +
+                                 sealed_layout.error);
+    }
+    for (uint16_t id : sealed_layout.stale_crc_entry_ids) {
+      if (std::find(layout.stale_crc_entry_ids.begin(),
+                    layout.stale_crc_entry_ids.end(),
+                    id) == layout.stale_crc_entry_ids.end()) {
+        return absl::InternalError(
+            absl::StrFormat("sealed image left entry %d CRC stale", id));
+      }
+    }
+    if (sealed_layout.descriptor_crc_stale) {
+      return absl::InternalError("sealed image left the descriptor CRC stale");
+    }
+  } else {
+    const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom);
+    storage_mode = OverworldVersionLabel(version);
+    const bool use_zscustom_palette_table =
+        zelda3::OverworldVersionHelper::SupportsCustomBGColors(version);
+    const uint32_t max_maps = use_zscustom_palette_table ? 0xA0 : 0x80;
+    if (map_id >= max_maps) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--map 0x%02X exceeds %s map range (0x00..0x%02X)",
+                          map_id, storage_mode, max_maps - 1));
+    }
+    if (palette_opt.has_value()) {
+      const size_t table_pc =
+          use_zscustom_palette_table
+              ? static_cast<size_t>(zelda3::kOverworldPalettesScreenToSetNew)
+              : static_cast<size_t>(zelda3::kOverworldMapPaletteIds);
+      const size_t entry_pc = table_pc + map_id;
+      if (entry_pc >= sealed.size()) {
+        return absl::OutOfRangeError("area_palette byte is outside the ROM");
+      }
+      pal_table_pc = table_pc;
+      pal_entry_pc = entry_pc;
+      owned_pcs.push_back(entry_pc);
+      sealed[entry_pc] = static_cast<uint8_t>(*palette_opt);
+    }
+    if (main_opt.has_value()) {
+      if (!use_zscustom_palette_table ||
+          static_cast<size_t>(zelda3::OverworldCustomMainPaletteEnabled) >=
+              sealed.size() ||
+          sealed[zelda3::OverworldCustomMainPaletteEnabled] == 0x00) {
+        return absl::FailedPreconditionError(
+            "--main requires ZSCustomOverworld v2/v3 with custom main "
+            "palettes enabled");
+      }
+      const size_t table_pc =
+          static_cast<size_t>(zelda3::OverworldCustomMainPaletteArray);
+      const size_t entry_pc = table_pc + map_id;
+      if (entry_pc >= sealed.size()) {
+        return absl::OutOfRangeError("main_palette byte is outside the ROM");
+      }
+      main_table_pc = table_pc;
+      main_entry_pc = entry_pc;
+      owned_pcs.push_back(entry_pc);
+      sealed[entry_pc] = static_cast<uint8_t>(*main_opt);
+    }
+  }
+
+  std::vector<size_t> changed;
+  for (size_t pc = 0; pc < baseline.size(); ++pc) {
+    if (baseline[pc] == sealed[pc]) {
+      continue;
+    }
+    const bool in_owned =
+        std::find(owned_pcs.begin(), owned_pcs.end(), pc) != owned_pcs.end();
+    const bool in_descriptor = is_lyra_native && pc >= kDescriptorPc &&
+                               pc < kDescriptorPc + kDescriptorSize;
+    if (!in_owned && !in_descriptor) {
+      return absl::InternalError(absl::StrFormat(
+          "area palette write changed an unowned byte at PC 0x%06X", pc));
+    }
+    changed.push_back(pc);
+  }
+
+  const char* status_text = "dry-run";
+  if (write) {
+    RETURN_IF_ERROR(WriteSealedRomFile(output_path, sealed));
+    status_text = "written";
+  }
+
+  formatter.BeginObject("Overworld Area Palette Write");
+  formatter.AddHexField("map", map_id, 2);
+  formatter.AddField("storage_mode", storage_mode);
+  formatter.AddHexField("max_palette_set", pal_layout.MaxPaletteSetSelector(),
+                        2);
+  if (palette_opt.has_value()) {
+    formatter.AddHexField("palette", *palette_opt, 2);
+    formatter.AddHexField("table_pc", *pal_table_pc, 6);
+    formatter.AddHexField("entry_pc", *pal_entry_pc, 6);
+    formatter.AddHexField("before", baseline[*pal_entry_pc], 2);
+    formatter.AddHexField("after", sealed[*pal_entry_pc], 2);
+    formatter.AddField("legacy_mirror", pal_legacy_pc.has_value());
+    if (pal_legacy_pc.has_value()) {
+      formatter.AddHexField("legacy_pc", *pal_legacy_pc, 6);
+      formatter.AddHexField("legacy_before", baseline[*pal_legacy_pc], 2);
+      formatter.AddHexField("legacy_after", sealed[*pal_legacy_pc], 2);
+    }
+  }
+  if (main_opt.has_value()) {
+    formatter.AddHexField("main", *main_opt, 2);
+    formatter.AddHexField("main_table_pc", *main_table_pc, 6);
+    formatter.AddHexField("main_entry_pc", *main_entry_pc, 6);
+    formatter.AddHexField("main_before", baseline[*main_entry_pc], 2);
+    formatter.AddHexField("main_after", sealed[*main_entry_pc], 2);
+    if (main_legacy_pc.has_value()) {
+      formatter.AddHexField("main_legacy_pc", *main_legacy_pc, 6);
+      formatter.AddHexField("main_legacy_before", baseline[*main_legacy_pc], 2);
+      formatter.AddHexField("main_legacy_after", sealed[*main_legacy_pc], 2);
+    }
+  }
+  formatter.AddField("changed_byte_count", static_cast<int>(changed.size()));
+  formatter.BeginArray("changed_bytes");
+  for (size_t pc : changed) {
+    formatter.AddArrayItem(absl::StrFormat("0x%06X", pc));
+  }
+  formatter.EndArray();
+  formatter.AddField("write", write);
+  formatter.AddField("output", output_path);
+  formatter.AddField("status", status_text);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+absl::Status OverworldSetPaletteGroupCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr) {
+    return absl::InvalidArgumentError("ROM is required");
+  }
+  uint32_t group_id = 0;
+  if (!ParseHexString(parser.GetString("group").value(), &group_id)) {
+    return absl::InvalidArgumentError("Invalid --group hex value");
+  }
+
+  auto parse_opt_byte = [&](const std::string& flag,
+                            std::optional<uint32_t>* out) -> absl::Status {
+    if (const auto raw = parser.GetString(flag); raw.has_value()) {
+      uint32_t val = 0;
+      if (!ParseHexString(*raw, &val) || val > 0xFF) {
+        return absl::InvalidArgumentError("Invalid --" + flag + " hex value");
+      }
+      *out = val;
+    }
+    return absl::OkStatus();
+  };
+
+  std::optional<uint32_t> aux1_opt;
+  std::optional<uint32_t> aux2_opt;
+  std::optional<uint32_t> anim_opt;
+  RETURN_IF_ERROR(parse_opt_byte("aux1", &aux1_opt));
+  RETURN_IF_ERROR(parse_opt_byte("aux2", &aux2_opt));
+  RETURN_IF_ERROR(parse_opt_byte("anim", &anim_opt));
+
+  bool write = false;
+  std::string output_path;
+  RETURN_IF_ERROR(ValidateWriteDryRunFlags(parser, &write, &output_path));
+
+  using gfx::palette_group_internal::OverworldPaletteKind;
+  using gfx::palette_group_internal::OverworldPaletteLayout;
+  ASSIGN_OR_RETURN(
+      const auto pal_layout,
+      OverworldPaletteLayout::FromOverrides(
+          core::RomSettings::Get().address_overrides(), rom->size()));
+
+  const int max_group = pal_layout.MaxPaletteSetSelector();
+  if (group_id > static_cast<uint32_t>(max_group)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("--group 0x%02X exceeds max palette group 0x%02X",
+                        group_id, max_group));
+  }
+
+  const int aux_count =
+      pal_layout.RecordCount(OverworldPaletteKind::kAuxiliary);
+  const int anim_count =
+      pal_layout.RecordCount(OverworldPaletteKind::kAnimated);
+  if (aux1_opt.has_value() && *aux1_opt != 0xFF &&
+      *aux1_opt >= static_cast<uint32_t>(aux_count)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--aux1 0x%02X exceeds aux palette count 0x%02X (or 0xFF inherit)",
+        *aux1_opt, aux_count));
+  }
+  if (aux2_opt.has_value() && *aux2_opt != 0xFF &&
+      *aux2_opt >= static_cast<uint32_t>(aux_count)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--aux2 0x%02X exceeds aux palette count 0x%02X (or 0xFF inherit)",
+        *aux2_opt, aux_count));
+  }
+  if (anim_opt.has_value() && *anim_opt != 0xFF &&
+      *anim_opt >= static_cast<uint32_t>(anim_count)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--anim 0x%02X exceeds animated palette count 0x%02X (or 0xFF inherit)",
+        *anim_opt, anim_count));
+  }
+
+  constexpr uint32_t kLegacyPaletteGroupPc = 0x75504;
+  ASSIGN_OR_RETURN(
+      const uint32_t row_pc,
+      pal_layout.ResolvePaletteSetAddress(static_cast<int>(group_id),
+                                          kLegacyPaletteGroupPc, rom->size()));
+
+  const auto layout = rom->InspectLyraLayout();
+  if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    if (layout.error.find("explicit source-only prototype admission") !=
+        std::string::npos) {
+      return absl::FailedPreconditionError(
+          "Revision5 palette group writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    return absl::FailedPreconditionError(
+        "Invalid native special-overworld descriptor: " + layout.error);
+  }
+
+  const bool is_lyra_native =
+      layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(layout);
+
+  const auto baseline = rom->vector();
+  std::array<uint8_t, 4> row_before = {baseline[row_pc], baseline[row_pc + 1],
+                                       baseline[row_pc + 2],
+                                       baseline[row_pc + 3]};
+  std::array<uint8_t, 4> row_after = row_before;
+  if (aux1_opt.has_value()) {
+    row_after[0] = static_cast<uint8_t>(*aux1_opt);
+  }
+  if (aux2_opt.has_value()) {
+    row_after[1] = static_cast<uint8_t>(*aux2_opt);
+  }
+  if (anim_opt.has_value()) {
+    row_after[2] = static_cast<uint8_t>(*anim_opt);
+  }
+
+  std::vector<uint8_t> sealed = baseline;
+  std::string storage_mode;
+  if (is_lyra_native) {
+    storage_mode = "lyra_native";
+    if (write && layout.revision == 5 && !rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(
+          "Revision5 palette group writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    rom::NativeOverworldPaletteEdits pal_edits;
+    pal_edits.layout = pal_layout;
+    pal_edits.selectors.push_back(
+        {static_cast<uint16_t>(group_id), row_before, row_after});
+    ASSIGN_OR_RETURN(
+        sealed, rom::SealNativeOverworldTerrain(
+                    baseline, baseline, /*properties=*/{}, /*sprites=*/{},
+                    /*baseline_metadata=*/nullptr, /*publish_metadata=*/nullptr,
+                    &pal_edits, /*endpoints=*/nullptr, /*page_tile16=*/nullptr,
+                    /*allow_experimental_page_tile16=*/layout.revision == 5));
+    if (sealed.size() != baseline.size()) {
+      return absl::InternalError("sealed image changed size");
+    }
+    const auto sealed_layout =
+        rom::InspectLyraLayout(sealed.data(), sealed.size());
+    if (sealed_layout.presence != rom::LyraLayoutPresence::kValid) {
+      return absl::InternalError("sealed image fails descriptor inspection: " +
+                                 sealed_layout.error);
+    }
+  } else {
+    storage_mode =
+        OverworldVersionLabel(zelda3::OverworldVersionHelper::GetVersion(*rom));
+    for (size_t i = 0; i < 3; ++i) {
+      sealed[row_pc + i] = row_after[i];
+    }
+  }
+
+  std::vector<size_t> changed;
+  for (size_t pc = 0; pc < baseline.size(); ++pc) {
+    if (baseline[pc] == sealed[pc]) {
+      continue;
+    }
+    const bool in_row = pc >= row_pc && pc < row_pc + 3;
+    if (!in_row) {
+      return absl::InternalError(absl::StrFormat(
+          "palette group write changed an unowned byte at PC 0x%06X", pc));
+    }
+    changed.push_back(pc);
+  }
+
+  const char* status_text = "dry-run";
+  if (write) {
+    RETURN_IF_ERROR(WriteSealedRomFile(output_path, sealed));
+    status_text = "written";
+  }
+
+  formatter.BeginObject("Overworld Palette Group Write");
+  formatter.AddHexField("group", group_id, 2);
+  formatter.AddField("storage_mode", storage_mode);
+  formatter.AddField(
+      "extended_group",
+      group_id >= static_cast<uint32_t>(
+                      OverworldPaletteLayout::kLegacyPaletteSetCount));
+  formatter.AddHexField("max_group", max_group, 2);
+  formatter.AddHexField("aux_palette_count", aux_count, 2);
+  formatter.AddHexField("anim_palette_count", anim_count, 2);
+  formatter.AddHexField("row_pc", row_pc, 6);
+  formatter.AddHexField("aux1_before", row_before[0], 2);
+  formatter.AddHexField("aux1_after", row_after[0], 2);
+  formatter.AddHexField("aux2_before", row_before[1], 2);
+  formatter.AddHexField("aux2_after", row_after[1], 2);
+  formatter.AddHexField("anim_before", row_before[2], 2);
+  formatter.AddHexField("anim_after", row_after[2], 2);
+  formatter.AddHexField("reserved", row_before[3], 2);
+  formatter.AddField("row_before", HexRow(row_before.data(), 4));
+  formatter.AddField("row_after", HexRow(row_after.data(), 4));
+  formatter.AddField("changed_byte_count", static_cast<int>(changed.size()));
+  formatter.BeginArray("changed_bytes");
+  for (size_t pc : changed) {
+    formatter.AddArrayItem(absl::StrFormat("0x%06X", pc));
+  }
+  formatter.EndArray();
+  formatter.AddField("write", write);
+  formatter.AddField("output", output_path);
+  formatter.AddField("status", status_text);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

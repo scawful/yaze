@@ -390,6 +390,89 @@ class OverworldSetGfxSlotCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Set one overworld map's area_palette (palette set index) and/or
+ * per-map main_palette. Supports native Lyra descriptor ROMs (directory tables
+ * 31 and 2 + legacy mirrors with CRC-safe seal), ZSCustomOverworld v2/v3, and
+ * vanilla ROMs. Dry-run by default; --write requires a new --output path.
+ */
+class OverworldSetAreaPaletteCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "overworld-set-area-palette"; }
+  std::string GetDescription() const {
+    return "Set an overworld map's area_palette (palette set selector) and/or "
+           "main_palette. Validates bounds against vanilla or project-extended "
+           "palette counts and supports Lyra native, ZSCustomOverworld v2/v3, "
+           "and vanilla save paths. Dry-run unless --write; --output must be a "
+           "new file";
+  }
+  std::string GetUsage() const override {
+    return "overworld-set-area-palette --map <hex> [--palette <hex>] "
+           "[--main <hex>] [--output <new-rom>] [--write|--dry-run] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--project-context <project.yaze>] [--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (auto status = parser.RequireArgs({"map"}); !status.ok()) {
+      return status;
+    }
+    if (!parser.GetString("palette").has_value() &&
+        !parser.GetString("main").has_value()) {
+      return absl::InvalidArgumentError(
+          "At least one of --palette or --main is required");
+    }
+    return absl::OkStatus();
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
+ * @brief Set aux1, aux2, and/or anim selectors on an overworld palette group
+ * row (4-byte entry in OverworldPaletteSets or bound palette-set extension).
+ * Validates bounds against vanilla or project-extended aux/anim counts and
+ * checks dungeon palette-set ownership on legacy rows. Dry-run by default;
+ * --write requires a new --output path.
+ */
+class OverworldSetPaletteGroupCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "overworld-set-palette-group"; }
+  std::string GetDescription() const {
+    return "Set aux1, aux2, and/or anim palette indices on an overworld "
+           "palette group row. Validates bounds against vanilla or "
+           "project-extended palette counts. Dry-run unless --write; --output "
+           "must be a new file";
+  }
+  std::string GetUsage() const override {
+    return "overworld-set-palette-group --group <hex> [--aux1 <hex>] "
+           "[--aux2 <hex>] [--anim <hex>] [--output <new-rom>] "
+           "[--write|--dry-run] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--project-context <project.yaze>] [--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (auto status = parser.RequireArgs({"group"}); !status.ok()) {
+      return status;
+    }
+    if (parser.GetString("main").has_value()) {
+      return absl::InvalidArgumentError(
+          "Overworld palette groups only store --aux1, --aux2, and --anim; "
+          "set per-map main palette with overworld-set-area-palette --map "
+          "<hex> --main <hex>");
+    }
+    if (!parser.GetString("aux1").has_value() &&
+        !parser.GetString("aux2").has_value() &&
+        !parser.GetString("anim").has_value()) {
+      return absl::InvalidArgumentError(
+          "At least one of --aux1, --aux2, or --anim is required");
+    }
+    return absl::OkStatus();
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

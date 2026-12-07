@@ -4266,5 +4266,280 @@ TEST_F(OverworldTileRomTest, DefineAutoAllocatesTheIdsRefsFreeReports) {
   EXPECT_EQ(rom_.vector(), memory_before);
 }
 
+nlohmann::json RunAreaPaletteJson(const std::vector<std::string>& args,
+                                  Rom* rom, absl::Status* status) {
+  handlers::OverworldSetAreaPaletteCommandHandler handler;
+  std::string output;
+  auto all = args;
+  all.push_back("--format=json");
+  *status = handler.Run(all, rom, &output);
+  return nlohmann::json::parse(output, nullptr, false);
+}
+
+nlohmann::json RunPaletteGroupJson(const std::vector<std::string>& args,
+                                   Rom* rom, absl::Status* status) {
+  handlers::OverworldSetPaletteGroupCommandHandler handler;
+  std::string output;
+  auto all = args;
+  all.push_back("--format=json");
+  *status = handler.Run(all, rom, &output);
+  return nlohmann::json::parse(output, nullptr, false);
+}
+
+void SeedEmptyDungeonPaletteOwnership(std::vector<uint8_t>* bytes) {
+  // Put 296 room header pointers at SNES $04:8000 (PC 0x20000), all pointing
+  // to a 14-byte header at SNES $04:8400 (PC 0x20400) with pal_set = 0x00.
+  (*bytes)[0xB5DD] = 0x00;
+  (*bytes)[0xB5DE] = 0x80;
+  (*bytes)[0xB5DF] = 0x04;
+  (*bytes)[0xB5E7] = 0x04;
+  for (int room = 0; room < 296; ++room) {
+    (*bytes)[0x20000 + room * 2] = 0x00;
+    (*bytes)[0x20000 + room * 2 + 1] = 0x84;
+  }
+  std::fill(bytes->begin() + 0x20400, bytes->begin() + 0x2040E, 0x00);
+}
+
+TEST(OverworldSetAreaPaletteCommandTest, WriteLyraMainMapSetsDirAndMirror) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.UpgradeToRevision4();
+  fixture.AddPageTile16();
+  const size_t dir_at = fixture.Entry(31).pc_address + 0x52;
+  const size_t legacy_at = zelda3::kOverworldPalettesScreenToSetNew + 0x52;
+  fixture.bytes[dir_at] = 0x10;
+  fixture.Seal();
+  fixture.bytes[legacy_at] = 0x10;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("ow_area_pal_main", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+
+  absl::Status status;
+  const auto json = RunAreaPaletteJson(
+      {"--map=52", "--palette=1E", "--output=" + out.string(),
+       "--allow-lyra-layout-writes", "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Area Palette Write"];
+  EXPECT_EQ(body["status"], "written");
+  EXPECT_EQ(body["storage_mode"], "lyra_native");
+  EXPECT_EQ(body["before"], "0x10");
+  EXPECT_EQ(body["after"], "0x1E");
+  EXPECT_EQ(body["legacy_mirror"], true);
+  EXPECT_EQ(body["legacy_after"], "0x1E");
+  EXPECT_EQ(rom.vector(), before);
+
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), before.size());
+  EXPECT_EQ(written[dir_at], 0x1E);
+  EXPECT_EQ(written[legacy_at], 0x1E);
+  const auto sealed = rom::InspectLyraLayout(written.data(), written.size());
+  ASSERT_EQ(sealed.presence, rom::LyraLayoutPresence::kValid) << sealed.error;
+  EXPECT_FALSE(sealed.has_stale_crcs());
+}
+
+TEST(OverworldSetAreaPaletteCommandTest, WriteLyraTailMapTouchesDirOnly) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const size_t dir_at = fixture.Entry(31).pc_address + 0xB0;
+  const auto out = test::UniqueTempPath("ow_area_pal_tail", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+
+  absl::Status status;
+  const auto json = RunAreaPaletteJson(
+      {"--map=B0", "--palette=0x15", "--output=" + out.string(),
+       "--allow-lyra-layout-writes", "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Area Palette Write"];
+  EXPECT_EQ(body["legacy_mirror"], false);
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), before.size());
+  EXPECT_EQ(written[dir_at], 0x15);
+  EXPECT_FALSE(
+      rom::InspectLyraLayout(written.data(), written.size()).has_stale_crcs());
+}
+
+TEST(OverworldSetAreaPaletteCommandTest, WriteZSCustomV3AndVanillaPaths) {
+  // ZSCustomOverworld v3 (non-Lyra): writes 0x4C635 + map and 0x140160 + map.
+  std::vector<uint8_t> v3_bytes(0x200000, 0x00);
+  v3_bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  v3_bytes[zelda3::OverworldCustomMainPaletteEnabled] = 0x01;
+  v3_bytes[zelda3::kOverworldPalettesScreenToSetNew + 0x52] = 0x10;
+  v3_bytes[zelda3::OverworldCustomMainPaletteArray + 0x52] = 0x01;
+  Rom v3_rom;
+  ASSERT_TRUE(v3_rom.LoadFromData(v3_bytes).ok());
+  const auto v3_out = test::UniqueTempPath("ow_area_pal_v3", ".sfc");
+  auto v3_cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(v3_out, ec);
+  });
+  absl::Status status;
+  const auto v3_json =
+      RunAreaPaletteJson({"--map=0x52", "--palette=0x1E", "--main=0x02",
+                          "--output=" + v3_out.string(), "--write"},
+                         &v3_rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << v3_json.dump();
+  const auto& v3_body = v3_json["Overworld Area Palette Write"];
+  EXPECT_EQ(v3_body["storage_mode"], "zscustom_v3");
+  EXPECT_EQ(v3_body["changed_byte_count"], 2);
+  const auto v3_written = ReadAll(v3_out);
+  EXPECT_EQ(v3_written[zelda3::kOverworldPalettesScreenToSetNew + 0x52], 0x1E);
+  EXPECT_EQ(v3_written[zelda3::OverworldCustomMainPaletteArray + 0x52], 0x02);
+
+  // Vanilla (non-Lyra): writes 0x7D1C + map; refuses maps >= 0x80.
+  std::vector<uint8_t> vanilla_bytes(0x100000, 0x00);
+  vanilla_bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0xFF;
+  vanilla_bytes[zelda3::kOverworldMapPaletteIds + 0x12] = 0x04;
+  Rom vanilla_rom;
+  ASSERT_TRUE(vanilla_rom.LoadFromData(vanilla_bytes).ok());
+  const auto van_out = test::UniqueTempPath("ow_area_pal_van", ".sfc");
+  auto van_cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(van_out, ec);
+  });
+  const auto van_json =
+      RunAreaPaletteJson({"--map=0x12", "--palette=0x07",
+                          "--output=" + van_out.string(), "--write"},
+                         &vanilla_rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << van_json.dump();
+  EXPECT_EQ(van_json["Overworld Area Palette Write"]["storage_mode"],
+            "vanilla");
+  const auto van_written = ReadAll(van_out);
+  EXPECT_EQ(van_written[zelda3::kOverworldMapPaletteIds + 0x12], 0x07);
+
+  RunAreaPaletteJson({"--map=0x80", "--palette=0x07", "--dry-run"},
+                     &vanilla_rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+}
+
+TEST(OverworldSetPaletteGroupCommandTest, WriteLyraLegacyGroupFixesAux2) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.UpgradeToRevision4();
+  fixture.AddPageTile16();
+  SeedEmptyDungeonPaletteOwnership(&fixture.bytes);
+  constexpr size_t kRowPc = 0x75504 + 0x10 * 4;
+  fixture.bytes[kRowPc + 0] = 0x10;
+  fixture.bytes[kRowPc + 1] = 0xFF;
+  fixture.bytes[kRowPc + 2] = 0x06;
+  fixture.bytes[kRowPc + 3] = 0xFF;
+  fixture.Seal();
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("ow_pal_group_lyra", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+
+  // Dry-run first (no --output needed)
+  absl::Status status;
+  const auto dry =
+      RunPaletteGroupJson({"--group=0x10", "--aux2=0x0F",
+                           "--allow-lyra-layout-writes", "--dry-run"},
+                          &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << dry.dump();
+  EXPECT_EQ(dry["Overworld Palette Group Write"]["status"], "dry-run");
+  EXPECT_EQ(dry["Overworld Palette Group Write"]["aux2_before"], "0xFF");
+  EXPECT_EQ(dry["Overworld Palette Group Write"]["aux2_after"], "0x0F");
+  EXPECT_EQ(rom.vector(), before);
+
+  // Write
+  const auto json = RunPaletteGroupJson(
+      {"--group=0x10", "--aux2=0x0F", "--output=" + out.string(),
+       "--allow-lyra-layout-writes", "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Palette Group Write"];
+  EXPECT_EQ(body["status"], "written");
+  EXPECT_EQ(body["storage_mode"], "lyra_native");
+  EXPECT_EQ(body["changed_byte_count"], 1);
+  EXPECT_EQ(body["row_before"], "10 FF 06 FF");
+  EXPECT_EQ(body["row_after"], "10 0F 06 FF");
+
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), before.size());
+  EXPECT_EQ(written[kRowPc + 0], 0x10);
+  EXPECT_EQ(written[kRowPc + 1], 0x0F);
+  EXPECT_EQ(written[kRowPc + 2], 0x06);
+  EXPECT_EQ(written[kRowPc + 3], 0xFF);
+  int diffs = 0;
+  for (size_t pc = 0; pc < before.size(); ++pc) {
+    if (written[pc] != before[pc]) {
+      ++diffs;
+      EXPECT_EQ(pc, kRowPc + 1);
+    }
+  }
+  EXPECT_EQ(diffs, 1);
+}
+
+TEST(OverworldSetPaletteGroupCommandTest, ExtendedLayoutBoundsAndRejections) {
+  std::vector<uint8_t> bytes(0x400000, 0x00);
+  bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  const auto saved = core::RomSettings::Get().address_overrides();
+  auto restore = absl::MakeCleanup(
+      [&] { core::RomSettings::Get().SetAddressOverrides(saved); });
+
+  core::RomAddressOverrides overrides;
+  overrides.addresses[core::RomAddressKey::kOverworldAuxPaletteExtensionPc] =
+      0x22F900;
+  overrides.addresses[core::RomAddressKey::kOverworldAuxPaletteExtensionCount] =
+      0x20;
+  overrides.addresses[core::RomAddressKey::kOverworldAuxPaletteExtensionAbi] =
+      1;
+  overrides.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionPc] =
+      0x22FF20;
+  overrides.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionCount] =
+      0x38;
+  overrides.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionAbi] =
+      1;
+  core::RomSettings::Get().SetAddressOverrides(overrides);
+
+  const auto out = test::UniqueTempPath("ow_pal_group_ext", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+
+  // Group 0x20 (extended), aux1=0x25 (extended aux), anim=0x06
+  absl::Status status;
+  const auto json = RunPaletteGroupJson(
+      {"--group=0x20", "--aux1=0x25", "--aux2=0x0F", "--anim=0x06",
+       "--output=" + out.string(), "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Palette Group Write"];
+  EXPECT_EQ(body["extended_group"], true);
+  EXPECT_EQ(body["row_pc"], "0x22FF24");
+  const auto written = ReadAll(out);
+  EXPECT_EQ(written[0x22FF24 + 0], 0x25);
+  EXPECT_EQ(written[0x22FF24 + 1], 0x0F);
+  EXPECT_EQ(written[0x22FF24 + 2], 0x06);
+
+  // Reject --main on palette-group, out-of-range aux, out-of-range group
+  RunPaletteGroupJson({"--group=0x10", "--main=0x01", "--dry-run"}, &rom,
+                      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  RunPaletteGroupJson({"--group=0x10", "--aux2=0x34", "--dry-run"}, &rom,
+                      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  RunPaletteGroupJson({"--group=0x57", "--aux2=0x0F", "--dry-run"}, &rom,
+                      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+}
+
 }  // namespace
 }  // namespace yaze::cli

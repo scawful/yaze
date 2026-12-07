@@ -78,6 +78,9 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldSetTilesCommandHandler>());
   handlers.push_back(std::make_unique<OverworldSetMosaicCommandHandler>());
   handlers.push_back(std::make_unique<OverworldSetGfxSlotCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldSetAreaPaletteCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldSetPaletteGroupCommandHandler>());
   handlers.push_back(std::make_unique<OverworldFindTileCommandHandler>());
   handlers.push_back(std::make_unique<OverworldDescribeMapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldListWarpsCommandHandler>());
