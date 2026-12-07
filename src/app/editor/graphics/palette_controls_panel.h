@@ -1,7 +1,11 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_PALETTE_CONTROLS_PANEL_H
 #define YAZE_APP_EDITOR_GRAPHICS_PALETTE_CONTROLS_PANEL_H
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <string>
+#include <string_view>
 
 #include "absl/status/status.h"
 #include "app/editor/graphics/graphics_editor_state.h"
@@ -76,6 +80,13 @@ class PaletteControlsPanel : public WindowContent {
       std::function<const core::PaletteCatalog*()> getter) {
     catalog_getter_ = std::move(getter);
   }
+
+  static std::string FormatPaletteSwatchTooltip(int row_index,
+                                                std::string_view row_label,
+                                                size_t slot,
+                                                uint16_t snes_color);
+  static const char* RowStepDisabledReason(int row_index, int row_count,
+                                           int delta);
 
  private:
   const core::PaletteCatalog* EffectiveCatalog() const {

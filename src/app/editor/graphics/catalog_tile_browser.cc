@@ -20,6 +20,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
@@ -296,7 +297,10 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
     if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
             show_hover_details, ImGui::GetIO().KeyAlt)) {
       ImGui::BeginTooltip();
-      ImGui::Text("Tile $%02X (%d, %d)", tile_idx, x, y);
+      {
+        gui::ScopedTabularFont tabular;
+        ImGui::Text("Tile $%02X (%d, %d)", tile_idx, x, y);
+      }
       constexpr float kPreviewZoom = 4.0f;
       const ImVec2 preview_origin = ImGui::GetCursorScreenPos();
       auto* tip_draw = ImGui::GetWindowDrawList();
@@ -331,9 +335,12 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       active_source ? EffectiveSymmetryMode(browser, *active_source)
                     : std::string();
 
-  ImGui::Text("Complete asset: %d x %d pixels; %s", image.width, image.height,
-              image.is_rgba ? "RGBA + 3bpp"
-                            : (std::to_string(image.bpp) + " bpp").c_str());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("Complete asset: %d x %d pixels; %s", image.width, image.height,
+                image.is_rgba ? "RGBA + 3bpp"
+                              : (std::to_string(image.bpp) + " bpp").c_str());
+  }
   if (!active_sym.empty()) {
     ImGui::SameLine();
     gui::StatusBadge(active_sym.c_str(), active_sym == "full"
@@ -498,6 +505,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
                                 active_image.width - 1);
       const int py = std::clamp(int((mouse.y - origin.y) / scale), 0,
                                 active_image.height - 1);
+      gui::ScopedTabularFont tabular;
       if (draw_rgba) {
         const size_t idx =
             (static_cast<size_t>(py) * active_image.width + px) * 4;
@@ -671,7 +679,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     const auto draw_nudge_axis = [&](const char* input_label,
                                      const char* axis_tag, int& value,
                                      int min_val, int max_val) {
-      ImGui::SetNextItemWidth(gui::ScaledPx(90));
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.5f);
       const bool typed = ImGui::InputInt(input_label, &value, 0, 0,
                                          ImGuiInputTextFlags_EnterReturnsTrue);
       gui::AutoRegisterLastItem("input", input_label);
@@ -744,6 +752,11 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
         }
       }
     }
+    if (!can_save &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "Load a writable catalog JSON entry to persist bbox updates.");
+    }
     fit_same_line(button_width("Reset Bbox"));
     if (gui::AutoButton("Reset Bbox")) {
       browser.nudge_bbox = active_source->source_bbox;
@@ -755,17 +768,20 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       if (!status.ok())
         browser.status = std::string(status.message());
     }
-    ImGui::Text("Active bbox [%d, %d, %d, %d] | Crop %d,%d: %d x %d px",
-                browser.nudge_bbox.x, browser.nudge_bbox.y,
-                browser.nudge_bbox.width, browser.nudge_bbox.height, selected.x,
-                selected.y, selected.width, selected.height);
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::Text("Active bbox [%d, %d, %d, %d] | Crop %d,%d: %d x %d px",
+                  browser.nudge_bbox.x, browser.nudge_bbox.y,
+                  browser.nudge_bbox.width, browser.nudge_bbox.height,
+                  selected.x, selected.y, selected.width, selected.height);
+    }
     return;
   }
 
   int crop_x = selected.x / 8, crop_y = selected.y / 8;
   int crop_width = selected.width / 8, crop_height = selected.height / 8;
   const auto edit_crop = [](const char* label, int& value) {
-    ImGui::SetNextItemWidth(gui::ScaledPx(140));
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
     // A scalar input retains its own item ID for keyboard focus and widget
     // discovery. Step buttons wrap InputInt in a group whose final ID is zero.
     const bool changed = ImGui::InputInt(label, &value, 0, 0,
@@ -795,8 +811,11 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     CancelCatalogArtPreview(browser);
   }
   ImGui::SameLine();
-  ImGui::Text("Crop %d,%d: %d x %d pixels", selected.x, selected.y,
-              selected.width, selected.height);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("Crop %d,%d: %d x %d pixels", selected.x, selected.y,
+                selected.width, selected.height);
+  }
 }
 
 void DrawStagedPreview(CatalogTileBrowserState& browser) {
@@ -1163,6 +1182,18 @@ int CatalogKindFilterIndexFor(std::optional<CatalogResourceKind> kind,
   return 0;
 }
 
+bool HasActiveCatalogFilters(const CatalogTileBrowserState& browser) {
+  return !browser.search.empty() || browser.kind_filter != 0 ||
+         !browser.group_filter.empty() || !browser.category_filter.empty();
+}
+
+void ClearCatalogFilters(CatalogTileBrowserState& browser) {
+  browser.search.clear();
+  browser.kind_filter = 0;
+  browser.group_filter.clear();
+  browser.category_filter.clear();
+}
+
 int FindCatalogSourceMatchIndex(const std::vector<CatalogSheetSource>& sources,
                                 const std::string& query) {
   const std::string needle = ToLowerAscii(query);
@@ -1395,11 +1426,30 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     return;
   }
   ImGui::TextWrapped("Loaded source: %s", browser.loaded_path.c_str());
-  ImGui::SetNextItemWidth(-FLT_MIN);
+  const float clear_search_reserve =
+      browser.search.empty()
+          ? 0.0f
+          : (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x);
+  ImGui::SetNextItemWidth(
+      std::max(ImGui::GetFontSize() * 8.0f,
+               ImGui::GetContentRegionAvail().x - clear_search_reserve));
   ImGui::InputTextWithHint("##FilterSources",
                            "Filter sources (project or sheet name)",
                            &browser.search);
   gui::AutoRegisterLastItem("input", "Filter sources");
+  if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape) && !browser.search.empty()) {
+    browser.search.clear();
+  }
+  if (!browser.search.empty()) {
+    ImGui::SameLine();
+    if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearCatalogSearch")) {
+      browser.search.clear();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+      ImGui::SetTooltip("Clear search (Esc)");
+    }
+  }
   std::set<std::string> groups, categories;
   size_t total_assets = 0;
   for (const auto& source : browser.sources) {
@@ -1421,58 +1471,62 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     if (source.page == 0 && CatalogSourceMatches(source, filter))
       matching_indices.push_back(i);
   }
-  const bool has_active_filter =
-      !browser.search.empty() || browser.kind_filter != 0 ||
-      !browser.group_filter.empty() || !browser.category_filter.empty();
+  const bool has_active_filter = HasActiveCatalogFilters(browser);
   const auto clear_filters = [&]() {
-    browser.search.clear();
-    browser.kind_filter = 0;
-    browser.group_filter.clear();
-    browser.category_filter.clear();
+    ClearCatalogFilters(browser);
   };
   gui::AutoCheckbox("Hover details (Alt)", &browser.show_hover_details_);
   ImGui::SameLine();
-  ImGui::TextDisabled("%zu / %zu", matching_indices.size(), total_assets);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled("%zu / %zu", matching_indices.size(), total_assets);
+  }
   if (has_active_filter) {
     ImGui::SameLine();
-    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearCatalogFilters",
-                                ImGui::GetFrameHeight())) {
+    if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearCatalogFilters")) {
       clear_filters();
     }
-    if (ImGui::IsItemHovered() &&
-        gui::TileSelectorWidget::ShouldShowHoverTooltip(
-            browser.show_hover_details_, ImGui::GetIO().KeyAlt))
-      ImGui::SetTooltip("Reset catalog filters");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+      ImGui::SetTooltip("Clear all catalog filters");
+    }
   }
   if (matching_indices.empty()) {
     gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No matching catalog entries",
                          "No sheets or assets match the current filter.",
-                         "Reset filters", clear_filters, true});
-  } else if (ImGui::BeginListBox("##CatalogSources", ImVec2(-1, 130))) {
-    for (size_t i : matching_indices) {
-      const auto& source = browser.sources[i];
-      gui::IdScope source_id(static_cast<int>(i));
-      const auto* current_source = SelectedSource(browser);
-      const bool selected =
-          current_source && (source.asset_id.empty()
-                                 ? current_source->id == source.id
-                                 : current_source->asset_id == source.asset_id);
-      const auto& name = source.name.empty() ? source.title : source.name;
-      const auto label =
-          filter.palettes_only
-              ? name + " palette (" + std::to_string(source.palette.size()) +
-                    " colors)"
-          : source.is_mcgfx_entry
-              ? name + " [" +
-                    (source.category.empty() ? "mcgfx" : source.category) +
-                    ", " + std::to_string(source.pixel_width) + "x" +
-                    std::to_string(source.pixel_height) + "]"
-              : name + " (" + std::to_string(source.bpp) + "bpp)";
-      if (ImGui::Selectable(label.c_str(), selected)) {
-        ResetSourceSelection(browser, static_cast<int>(i));
-        browser.palette = source.palette.empty() ? -1 : -3;
+                         "Clear filter", clear_filters, true});
+  } else if (ImGui::BeginListBox(
+                 "##CatalogSources",
+                 ImVec2(-1, ImGui::GetTextLineHeightWithSpacing() * 7.5f))) {
+    const auto* current_source = SelectedSource(browser);
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(matching_indices.size()));
+    while (clipper.Step()) {
+      for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+        const size_t i = matching_indices[static_cast<size_t>(row)];
+        const auto& source = browser.sources[i];
+        gui::IdScope source_id(static_cast<int>(i));
+        const bool selected =
+            current_source &&
+            (source.asset_id.empty()
+                 ? current_source->id == source.id
+                 : current_source->asset_id == source.asset_id);
+        const auto& name = source.name.empty() ? source.title : source.name;
+        const auto label =
+            filter.palettes_only
+                ? name + " palette (" + std::to_string(source.palette.size()) +
+                      " colors)"
+            : source.is_mcgfx_entry
+                ? name + " [" +
+                      (source.category.empty() ? "mcgfx" : source.category) +
+                      ", " + std::to_string(source.pixel_width) + "x" +
+                      std::to_string(source.pixel_height) + "]"
+                : name + " (" + std::to_string(source.bpp) + "bpp)";
+        if (ImGui::Selectable(label.c_str(), selected)) {
+          ResetSourceSelection(browser, static_cast<int>(i));
+          browser.palette = source.palette.empty() ? -1 : -3;
+        }
+        gui::AutoRegisterLastItem("selectable", name);
       }
-      gui::AutoRegisterLastItem("selectable", name);
     }
     ImGui::EndListBox();
   }
@@ -1500,6 +1554,19 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   ImGui::InputTextWithHint("Filter palettes", "ROM, walls, sprites, overworld",
                            &browser.palette_search);
   gui::AutoRegisterLastItem("input", "Filter palettes");
+  if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape) && !browser.palette_search.empty()) {
+    browser.palette_search.clear();
+  }
+  if (!browser.palette_search.empty()) {
+    ImGui::SameLine();
+    if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearPaletteFilter")) {
+      browser.palette_search.clear();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+      ImGui::SetTooltip("Clear palette filter (Esc)");
+    }
+  }
   const char* palette_label =
       browser.palette == -3   ? "Source asset palette"
       : browser.palette == -1 ? "Grayscale"
@@ -1618,39 +1685,68 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   if (destination.source_context) {
     const auto& context = *destination.source_context;
     ImGui::TextWrapped("Selected object: %s", context.label.c_str());
-    ImGui::Text("Target pattern: %d x %d pixels; %zu source targets",
-                context.pattern_width, context.pattern_height,
-                context.targets.size());
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::Text("Target pattern: %d x %d pixels; %zu source targets",
+                  context.pattern_width, context.pattern_height,
+                  context.targets.size());
+    }
   } else {
     ImGui::TextWrapped(
         "Open an object's graphics source to try this art on its existing "
         "pattern.");
   }
   {
-    gui::DisabledScope try_disabled(
+    const bool try_is_disabled =
         !rom_sheet_depth.ok() || !destination.source_context ||
-        !destination.source_context->render_staged_preview);
-    if (gui::AutoButton("Try on selected object")) {
-      const auto status = TryCatalogArtOnObject(browser, destination);
-      browser.status =
-          status.ok()
-              ? "Detached candidate ready. Apply changes pixel indices only."
-              : std::string(status.message());
+        !destination.source_context->render_staged_preview;
+    {
+      gui::DisabledScope try_disabled(try_is_disabled);
+      if (gui::AutoButton("Try on selected object")) {
+        const auto status = TryCatalogArtOnObject(browser, destination);
+        browser.status =
+            status.ok()
+                ? "Detached candidate ready. Apply changes pixel indices only."
+                : std::string(status.message());
+      }
+    }
+    if (try_is_disabled &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (!rom_sheet_depth.ok()) {
+        ImGui::SetTooltip("%s", std::string(rom_sheet_depth.message()).c_str());
+      } else if (!destination.source_context) {
+        ImGui::SetTooltip("Open an object's graphics source first.");
+      } else {
+        ImGui::SetTooltip(
+            "Current object context does not support staged previews.");
+      }
     }
   }
   if (browser.object_pending) {
     DrawStagedPreview(browser);
     {
-      gui::DisabledScope apply_disabled(!undo_manager ||
-                                        destination.selection.is_floating);
-      if (gui::AutoButton("Apply imported art")) {
-        const bool changed = !browser.object_pending->sheets.empty();
-        const auto status =
-            ApplyCatalogArtToObject(browser, destination, *undo_manager);
-        browser.status =
-            !status.ok() ? std::string(status.message())
-            : changed    ? "Applied imported art. Undo restores prior pixels."
-                         : "No pixels changed; no Undo step was added.";
+      const bool apply_is_disabled =
+          !undo_manager || destination.selection.is_floating;
+      {
+        gui::DisabledScope apply_disabled(apply_is_disabled);
+        if (gui::AutoButton("Apply imported art")) {
+          const bool changed = !browser.object_pending->sheets.empty();
+          const auto status =
+              ApplyCatalogArtToObject(browser, destination, *undo_manager);
+          browser.status =
+              !status.ok() ? std::string(status.message())
+              : changed    ? "Applied imported art. Undo restores prior pixels."
+                           : "No pixels changed; no Undo step was added.";
+        }
+      }
+      if (apply_is_disabled &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s",
+            destination.selection.is_floating
+                ? "Commit or cancel the floating pixel selection before "
+                  "applying."
+                : "Undo history is unavailable for applying imported art.");
       }
     }
     ImGui::SameLine();
@@ -1688,8 +1784,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       ImGui::EndCombo();
     }
   }
-  ImGui::Text("Page %d/%d: %dbpp, %d bytes planar", source.page + 1,
-              source.page_count, source.bpp, 64 * 8 * source.bpp);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("Page %d/%d: %dbpp, %d bytes planar", source.page + 1,
+                source.page_count, source.bpp, 64 * 8 * source.bpp);
+  }
   ImGui::TextUnformatted(
       "Click tiles, drag a rectangle, or Shift-click a range.");
   int hovered_source = -1;
@@ -1772,8 +1871,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   }
   const auto current = store->Sheet(destination.current_sheet_id);
   const std::vector<uint8_t> before(current.begin(), current.end());
-  ImGui::Text("Destination sheet $%02X — click its first tile",
-              destination.current_sheet_id);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("Destination sheet $%02X — click its first tile",
+                destination.current_sheet_id);
+  }
   std::set<int> target_tiles;
   if (!browser.selected.empty()) {
     int min_x = 15, min_y = 3;
@@ -1803,29 +1905,48 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   }
   if (!destination_usage.empty())
     ImGui::TextWrapped("Used by: %s", destination_usage.c_str());
-  ImGui::Text("%zu selected tiles; %s", browser.selected.size(),
-              browser.preserve_layout ? "source layout preserved"
-                                      : "packed in row-major order");
   {
-    gui::DisabledScope preview_disabled(
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("%zu selected tiles; %s", browser.selected.size(),
+                browser.preserve_layout ? "source layout preserved"
+                                        : "packed in row-major order");
+  }
+  {
+    const bool preview_is_disabled =
         !rom_sheet_depth.ok() || browser.selected.empty() || !undo_manager ||
-        destination.selection.is_floating);
-    if (gui::AutoButton("Preview tile copy")) {
-      const std::vector<int> selected(browser.selected.begin(),
-                                      browser.selected.end());
-      auto plan = PreviewCatalogTileTransfer(
-          destination.current_sheet_id, before,
-          SelectedSource(browser)->indexed_pixels, selected,
-          browser.first_destination_tile, browser.preserve_layout);
-      browser.pending.reset();
-      if (!plan.ok())
-        browser.status = std::string(plan.status().message());
-      else {
-        plan->destination_owner = destination.game_data;
-        plan->destination_revision =
-            store->Revision(destination.current_sheet_id);
-        browser.pending = std::move(*plan);
-        browser.status = "Ready to apply one undoable tile copy.";
+        destination.selection.is_floating;
+    {
+      gui::DisabledScope preview_disabled(preview_is_disabled);
+      if (gui::AutoButton("Preview tile copy")) {
+        const std::vector<int> selected(browser.selected.begin(),
+                                        browser.selected.end());
+        auto plan = PreviewCatalogTileTransfer(
+            destination.current_sheet_id, before,
+            SelectedSource(browser)->indexed_pixels, selected,
+            browser.first_destination_tile, browser.preserve_layout);
+        browser.pending.reset();
+        if (!plan.ok())
+          browser.status = std::string(plan.status().message());
+        else {
+          plan->destination_owner = destination.game_data;
+          plan->destination_revision =
+              store->Revision(destination.current_sheet_id);
+          browser.pending = std::move(*plan);
+          browser.status = "Ready to apply one undoable tile copy.";
+        }
+      }
+    }
+    if (preview_is_disabled &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (!rom_sheet_depth.ok()) {
+        ImGui::SetTooltip("%s", std::string(rom_sheet_depth.message()).c_str());
+      } else if (browser.selected.empty()) {
+        ImGui::SetTooltip("Select one or more source tiles first.");
+      } else if (destination.selection.is_floating) {
+        ImGui::SetTooltip(
+            "Commit or cancel the floating pixel selection before copying.");
+      } else {
+        ImGui::SetTooltip("Undo history is unavailable for tile copy.");
       }
     }
   }
@@ -1837,8 +1958,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       browser.status = "Destination changed; preview the copy again.";
       return;
     }
-    ImGui::Text("After copy: %zu changed tiles",
-                browser.pending->changed_tiles.size());
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::Text("After copy: %zu changed tiles",
+                  browser.pending->changed_tiles.size());
+    }
     DrawSheet("##CatalogAfterPixels", browser.pending->after_pixels,
               destination_colors, target_tiles, nullptr,
               browser.show_hover_details_);

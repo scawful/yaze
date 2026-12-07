@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
@@ -20,6 +21,11 @@
 #include "zelda3/gfx_sheet_inventory.h"
 
 namespace yaze::editor {
+
+// Matches a traced shared-use entry against a user filter query (room hex like
+// "$04A"/"0x4a"/"4a", object hex, or reason keywords like "pixels"/"palette").
+bool MatchesSharedUseFilter(int room_id, uint16_t object_id, bool shares_pixels,
+                            bool shares_palette, std::string_view query);
 
 /**
  * @brief Shows how the game uses the current graphics sheet while it is
@@ -213,6 +219,7 @@ class UsagePreviewView {
   bool shared_scan_ready_ = false;
   uint64_t shared_scan_hash_ = 0;
   std::string shared_scan_status_;
+  char shared_use_filter_[64] = {};
   std::vector<GraphicsEditTarget> shared_targets_;
   std::vector<usage_preview::LoadedRoomSourceUses> shared_uses_;
   usage_preview::RoomUsagePreview shared_room_preview_;

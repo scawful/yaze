@@ -42,6 +42,10 @@ absl::StatusOr<ClipboardPaste> MapClipboardPng(
     const std::vector<uint8_t>& png_bytes, const SheetColors& colors,
     int max_width = 128, int max_height = 32);
 
+/// Returns true when the paste required lossy color remapping or had source
+/// indices above the destination bit-depth and should be reviewed by the user.
+bool ClipboardPasteRequiresReview(const ClipboardPaste& paste);
+
 /// "16x16: 200 kept" / "16x8: 90 exact, 38 remapped, 4 above color 7".
 std::string DescribeClipboardPaste(const ClipboardPaste& paste);
 

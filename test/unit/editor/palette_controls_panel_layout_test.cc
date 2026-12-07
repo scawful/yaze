@@ -2,8 +2,12 @@
 
 #include <gtest/gtest.h>
 
+#include "app/editor/graphics/palette_controls_panel.h"
+#include "app/editor/graphics/paletteset_editor_panel.h"
 #include "app/gui/widgets/palette_editor_widget.h"
 #include "imgui/imgui.h"
+#include "rom/rom.h"
+#include "zelda3/game_data.h"
 
 namespace yaze {
 namespace editor {
@@ -195,6 +199,53 @@ TEST(PaletteColorReadoutTest,
   EXPECT_FALSE(
       gui::DrawColorBeforeAfterComparison("##Modified", orig, modified));
   gui::DrawPaletteColorReadout(modified);
+  ImGui::End();
+  ImGui::EndFrame();
+
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev);
+}
+
+TEST(PaletteControlsPanelLayoutTest,
+     RowStepDisabledReasonsAndSwatchTooltipFormatting) {
+  EXPECT_STREQ(PaletteControlsPanel::RowStepDisabledReason(0, 1, -1),
+               "This palette has only one row");
+  EXPECT_STREQ(PaletteControlsPanel::RowStepDisabledReason(0, 4, -1),
+               "Already on the first palette row");
+  EXPECT_EQ(PaletteControlsPanel::RowStepDisabledReason(0, 4, +1), nullptr);
+  EXPECT_STREQ(PaletteControlsPanel::RowStepDisabledReason(3, 4, +1),
+               "Already on the last palette row");
+  EXPECT_EQ(PaletteControlsPanel::RowStepDisabledReason(3, 4, -1), nullptr);
+
+  EXPECT_EQ(
+      PaletteControlsPanel::FormatPaletteSwatchTooltip(1, "Walls", 5, 0x03E0),
+      "Row 2 (Walls), slot 5: $03E0");
+}
+
+TEST(PaletteControlsPanelLayoutTest,
+     PaletteControlsAndPalettesetPanelsRenderCleanly) {
+  IMGUI_CHECKVERSION();
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  GraphicsEditorState state;
+  PaletteControlsPanel controls(&state);
+  PalettesetEditorPanel paletteset_panel;
+  paletteset_panel.set_selected_paletteset(200);
+  EXPECT_EQ(paletteset_panel.selected_paletteset(), 71);
+
+  ImGui::NewFrame();
+  ASSERT_TRUE(ImGui::Begin("PalettePanelsHost"));
+  EXPECT_TRUE(controls.Update().ok());
+  DrawGraphicsPreviewPaletteSelector(state,
+                                     GraphicsPaletteSelectorLayout::kInline);
+  EXPECT_TRUE(paletteset_panel.Update().ok());
   ImGui::End();
   ImGui::EndFrame();
 

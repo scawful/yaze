@@ -101,6 +101,34 @@ TEST(PixelClipboardTest, RefusesImagesLargerThanTheSheet) {
   EXPECT_FALSE(EncodeClipboardPng({1, 2}, 3, 1, TestColors()).ok());
 }
 
+TEST(PixelClipboardTest, RefusesOutOfDepthIndicesAndReportsReviewScent) {
+  const auto out_of_range = EncodeClipboardPng({0, 8}, 2, 1, TestColors());
+  EXPECT_FALSE(out_of_range.ok());
+  EXPECT_NE(out_of_range.status().message().find("exceeds destination depth"),
+            std::string::npos);
+
+  ClipboardPaste empty;
+  EXPECT_FALSE(ClipboardPasteRequiresReview(empty));
+  EXPECT_EQ(DescribeClipboardPaste(empty), "0x0: empty");
+
+  ClipboardPaste lossless;
+  lossless.width = 8;
+  lossless.height = 8;
+  lossless.kept = 64;
+  EXPECT_FALSE(ClipboardPasteRequiresReview(lossless));
+
+  ClipboardPaste lossy;
+  lossy.width = 8;
+  lossy.height = 8;
+  lossy.exact = 60;
+  lossy.remapped = 4;
+  lossy.above_depth = 2;
+  lossy.highest_color = 7;
+  EXPECT_TRUE(ClipboardPasteRequiresReview(lossy));
+  EXPECT_EQ(DescribeClipboardPaste(lossy),
+            "8x8: 60 exact, 4 remapped, 2 above color 7");
+}
+
 TEST(ImageClipboardTest, PngRoundTripsThroughAPrivatePasteboard) {
   if (!util::ImageClipboardSupported()) {
     GTEST_SKIP() << "No image clipboard on this platform";

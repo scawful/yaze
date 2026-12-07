@@ -11,11 +11,16 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/empty_state.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "core/graphics_sheet_labels.h"
 #include "imgui/imgui.h"
+#include "util/i18n/tr.h"
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_storage.h"
 
@@ -45,13 +50,17 @@ class GraphicsSheetAssignmentAction final : public UndoAction {
 };
 
 void DrawIds(const char* label, const std::vector<int>& ids, int digits) {
-  ImGui::TextWrapped("%s (%zu)", label, ids.size());
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextWrapped("%s (%zu)", label, ids.size());
+  }
   std::string text;
   for (const int id : ids) {
     if (!text.empty())
       text += ", ";
-    text += absl::StrFormat("%0*X", digits, id);
+    text += absl::StrFormat("$%0*X", digits, id);
   }
+  gui::ScopedTabularFont tabular_font;
   ImGui::TextWrapped("%s", text.empty() ? "None" : text.c_str());
 }
 
@@ -84,6 +93,9 @@ void GfxGroupEditor::SetRom(Rom* rom) {
     usage_areas_.reset();
     usage_rooms_.reset();
     current_palette_ = nullptr;
+    baseline_captured_ = false;
+    open_reset_confirm_modal_ = false;
+    pending_reset_group_ = -1;
   }
   rom_ = rom;
   assignment_session_->rom = rom;
@@ -96,6 +108,9 @@ void GfxGroupEditor::SetGameData(zelda3::GameData* data) {
   ++assignment_session_->generation;
   ResetSheetPicker();
   current_palette_ = nullptr;
+  baseline_captured_ = false;
+  open_reset_confirm_modal_ = false;
+  pending_reset_group_ = -1;
   game_data_ = data;
   assignment_session_->data = data;
 }
@@ -124,12 +139,276 @@ absl::Status GfxGroupEditor::EditSpritesetGraphicsSheet(int group, int slot,
   return EditGraphicsSheet(GroupKind::kSpriteset, group, slot, sheet);
 }
 
+void GfxGroupEditor::EnsureBaselineCaptured() {
+  if (baseline_captured_ || !game_data_ || !game_data_->gfx_groups_loaded) {
+    return;
+  }
+  baseline_main_blocksets_ = game_data_->main_blockset_ids;
+  baseline_room_blocksets_ = game_data_->room_blockset_ids;
+  baseline_spritesets_ = game_data_->spriteset_ids;
+  baseline_captured_ = true;
+}
+
+uint8_t GfxGroupEditor::BaselineEntry(GroupKind kind, int group,
+                                      int slot) const {
+  if (!baseline_captured_) {
+    return 0;
+  }
+  switch (kind) {
+    case GroupKind::kMain:
+      if (group >= 0 &&
+          group < static_cast<int>(baseline_main_blocksets_.size()) &&
+          slot >= 0 && slot < 8) {
+        return baseline_main_blocksets_[group][slot];
+      }
+      break;
+    case GroupKind::kRoomset:
+      if (group >= 0 &&
+          group < static_cast<int>(baseline_room_blocksets_.size()) &&
+          slot >= 0 && slot < 4) {
+        return baseline_room_blocksets_[group][slot];
+      }
+      break;
+    case GroupKind::kSpriteset:
+      if (group >= 0 && group < static_cast<int>(baseline_spritesets_.size()) &&
+          slot >= 0 && slot < 4) {
+        return baseline_spritesets_[group][slot];
+      }
+      break;
+  }
+  return 0;
+}
+
+bool GfxGroupEditor::IsSlotModified(GroupKind kind, int group, int slot) const {
+  if (!baseline_captured_ || !game_data_ || !game_data_->gfx_groups_loaded) {
+    return false;
+  }
+  switch (kind) {
+    case GroupKind::kMain:
+      if (group < 0 ||
+          group >= static_cast<int>(game_data_->main_blockset_ids.size()) ||
+          slot < 0 || slot >= 8) {
+        return false;
+      }
+      return game_data_->main_blockset_ids[group][slot] !=
+             baseline_main_blocksets_[group][slot];
+    case GroupKind::kRoomset:
+      if (group < 0 ||
+          group >= static_cast<int>(game_data_->room_blockset_ids.size()) ||
+          slot < 0 || slot >= 4) {
+        return false;
+      }
+      return game_data_->room_blockset_ids[group][slot] !=
+             baseline_room_blocksets_[group][slot];
+    case GroupKind::kSpriteset:
+      if (group < 0 ||
+          group >= static_cast<int>(game_data_->spriteset_ids.size()) ||
+          slot < 0 || slot >= 4) {
+        return false;
+      }
+      return game_data_->spriteset_ids[group][slot] !=
+             baseline_spritesets_[group][slot];
+  }
+  return false;
+}
+
+bool GfxGroupEditor::IsMainSlotModified(int group, int slot) const {
+  return IsSlotModified(GroupKind::kMain, group, slot);
+}
+
+bool GfxGroupEditor::IsRoomsetSlotModified(int group, int entry) const {
+  return IsSlotModified(GroupKind::kRoomset, group, entry);
+}
+
+bool GfxGroupEditor::IsSpritesetSlotModified(int group, int slot) const {
+  return IsSlotModified(GroupKind::kSpriteset, group, slot);
+}
+
+int GfxGroupEditor::ModifiedSlotCount(GroupKind kind, int group) const {
+  const int slots = (kind == GroupKind::kMain) ? 8 : 4;
+  int count = 0;
+  for (int i = 0; i < slots; ++i) {
+    if (IsSlotModified(kind, group, i)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+int GfxGroupEditor::ModifiedSlotCountForBlockset(int group) const {
+  return ModifiedSlotCount(GroupKind::kMain, group);
+}
+
+int GfxGroupEditor::ModifiedSlotCountForRoomset(int group) const {
+  return ModifiedSlotCount(GroupKind::kRoomset, group);
+}
+
+int GfxGroupEditor::ModifiedSlotCountForSpriteset(int group) const {
+  return ModifiedSlotCount(GroupKind::kSpriteset, group);
+}
+
+absl::Status GfxGroupEditor::ResetGroupToBaseline(GroupKind kind, int group) {
+  EnsureBaselineCaptured();
+  if (!baseline_captured_ || !game_data_ || !game_data_->gfx_groups_loaded) {
+    return absl::FailedPreconditionError("No baseline graphics group loaded");
+  }
+  const int slots = (kind == GroupKind::kMain) ? 8 : 4;
+  for (int slot = 0; slot < slots; ++slot) {
+    if (!IsSlotModified(kind, group, slot)) {
+      continue;
+    }
+    const uint8_t target_raw = BaselineEntry(kind, group, slot);
+    const int sheet_id = (kind == GroupKind::kSpriteset)
+                             ? (115 + static_cast<int>(target_raw))
+                             : static_cast<int>(target_raw);
+    if (undo_ != nullptr && rom_ != nullptr && rom_->is_loaded()) {
+      RETURN_IF_ERROR(EditGraphicsSheet(kind, group, slot, sheet_id));
+    } else {
+      switch (kind) {
+        case GroupKind::kMain:
+          game_data_->main_blockset_ids[group][slot] = target_raw;
+          break;
+        case GroupKind::kRoomset:
+          game_data_->room_blockset_ids[group][slot] = target_raw;
+          break;
+        case GroupKind::kSpriteset:
+          game_data_->spriteset_ids[group][slot] = target_raw;
+          break;
+      }
+      if (rom_ != nullptr && rom_->is_loaded()) {
+        rom_->set_dirty(true);
+      }
+      if (assignment_changed_ && kind != GroupKind::kSpriteset) {
+        assignment_changed_(kind == GroupKind::kRoomset, group);
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status GfxGroupEditor::ResetBlocksetToBaseline(int group) {
+  return ResetGroupToBaseline(GroupKind::kMain, group);
+}
+
+absl::Status GfxGroupEditor::ResetRoomsetToBaseline(int group) {
+  return ResetGroupToBaseline(GroupKind::kRoomset, group);
+}
+
+absl::Status GfxGroupEditor::ResetSpritesetToBaseline(int group) {
+  return ResetGroupToBaseline(GroupKind::kSpriteset, group);
+}
+
+void GfxGroupEditor::DrawResetGroupControls(GroupKind kind, int group) {
+  EnsureBaselineCaptured();
+  const int modified_slots = ModifiedSlotCount(kind, group);
+  if (modified_slots > 0) {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextColored(gui::GetWarningColor(),
+                       ICON_MD_EDIT " Modified (%d slot%s)", modified_slots,
+                       modified_slots == 1 ? "" : "s");
+    ImGui::SameLine();
+  }
+  {
+    gui::DisabledScope disabled(modified_slots == 0);
+    if (ImGui::SmallButton(ICON_MD_RESTORE " Reset Group...##GfxResetGroup")) {
+      pending_reset_kind_ = kind;
+      pending_reset_group_ = group;
+      open_reset_confirm_modal_ = true;
+      ImGui::OpenPopup("Reset Graphics Group?###ConfirmResetGfxGroup");
+    }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (modified_slots == 0) {
+      ImGui::SetTooltip(
+          "%s", tr("Disabled: all slots match the loaded ROM baseline."));
+    } else {
+      ImGui::SetTooltip(
+          "%s", tr("Restore modified slots in this group back to the loaded "
+                   "ROM baseline (confirmation required)."));
+    }
+  }
+  DrawResetGroupConfirmModal();
+}
+
+void GfxGroupEditor::DrawResetGroupConfirmModal() {
+  if (!ImGui::BeginPopupModal("Reset Graphics Group?###ConfirmResetGfxGroup",
+                              &open_reset_confirm_modal_,
+                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    open_reset_confirm_modal_ = false;
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  const GroupKind kind = pending_reset_kind_;
+  const int group = pending_reset_group_;
+  const char* kind_name =
+      kind == GroupKind::kRoomset
+          ? "Roomset"
+          : (kind == GroupKind::kSpriteset ? "Spriteset" : "Blockset");
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextColored(gui::GetWarningColor(),
+                       ICON_MD_WARNING " Reset %s $%02X to ROM baseline?",
+                       kind_name, group);
+  }
+  ImGui::TextWrapped("%s",
+                     tr("The following modified slots will be reverted:"));
+  ImGui::Separator();
+  const int slots = (kind == GroupKind::kMain) ? 8 : 4;
+  {
+    gui::ScopedTabularFont tabular_font;
+    for (int slot = 0; slot < slots; ++slot) {
+      if (!IsSlotModified(kind, group, slot)) {
+        continue;
+      }
+      const int display_slot = (kind == GroupKind::kRoomset) ? slot + 3 : slot;
+      const uint8_t curr_raw =
+          kind == GroupKind::kRoomset
+              ? game_data_->room_blockset_ids[group][slot]
+              : (kind == GroupKind::kSpriteset
+                     ? game_data_->spriteset_ids[group][slot]
+                     : game_data_->main_blockset_ids[group][slot]);
+      const uint8_t base_raw = BaselineEntry(kind, group, slot);
+      const auto fmt_entry = [&](uint8_t raw) -> std::string {
+        if (kind == GroupKind::kRoomset && raw == 0) {
+          return "Inherit ($00)";
+        }
+        if (kind == GroupKind::kSpriteset) {
+          return absl::StrFormat("$%02X (sheet $%02X)", raw,
+                                 115 + static_cast<int>(raw));
+        }
+        return absl::StrFormat("$%02X", raw);
+      };
+      ImGui::Text("Slot %d: %s  %s  %s", display_slot,
+                  fmt_entry(curr_raw).c_str(), ICON_MD_ARROW_FORWARD,
+                  fmt_entry(base_raw).c_str());
+    }
+  }
+  ImGui::Separator();
+  if (gui::DangerButton(ICON_MD_RESTORE " Reset Group##ConfirmResetBtn")) {
+    const auto status = ResetGroupToBaseline(kind, group);
+    assignment_error_ = status.ok() ? "" : std::string(status.message());
+    open_reset_confirm_modal_ = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel##CancelResetBtn")) {
+    open_reset_confirm_modal_ = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
 absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
                                                int slot, int sheet) {
   if (!rom_ || !rom_->is_loaded() || !game_data_ ||
       !game_data_->gfx_groups_loaded || !undo_) {
     return absl::FailedPreconditionError("No editable graphics session");
   }
+  EnsureBaselineCaptured();
   const bool roomset = kind == GroupKind::kRoomset;
   const bool spriteset = kind == GroupKind::kSpriteset;
   const int groups =
@@ -295,11 +574,19 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
   ImGui::TextWrapped("Drop a sheet on a slot or choose a replacement below.");
   for (int slot = 0; slot < (roomset ? 4 : 8); ++slot) {
     const int display_slot = roomset ? slot + 3 : slot;
-    const auto label = roomset && entries[slot] == 0
-                           ? absl::StrFormat("Slot %d / Inherit", display_slot)
-                           : absl::StrFormat("Slot %d / Sheet %02X",
-                                             display_slot, entries[slot]);
-    if (ImGui::Selectable(label.c_str(), selected == slot)) {
+    const bool slot_mod = IsSlotModified(kind, group, slot);
+    const auto label =
+        roomset && entries[slot] == 0
+            ? absl::StrFormat("Slot %d / Inherit%s", display_slot,
+                              slot_mod ? "  [Modified]" : "")
+            : absl::StrFormat("Slot %d / Sheet $%02X%s", display_slot,
+                              entries[slot], slot_mod ? "  [Modified]" : "");
+    bool clicked = false;
+    {
+      gui::ScopedTabularFont tabular_font;
+      clicked = ImGui::Selectable(label.c_str(), selected == slot);
+    }
+    if (clicked) {
       if (selected != slot)
         ResetSheetPicker();
       selected = slot;
@@ -325,10 +612,12 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
     DrawRoomsetUsage();
   else
     DrawMainUsage();
+  const bool can_replace = undo_ != nullptr &&
+                           (roomset ? static_cast<bool>(roomset_usage_)
+                                    : static_cast<bool>(main_usage_)) &&
+                           game_data_->gfx_groups_loaded;
   {
-    gui::DisabledScope disabled(!undo_ ||
-                                (roomset ? !roomset_usage_ : !main_usage_) ||
-                                !game_data_->gfx_groups_loaded);
+    gui::DisabledScope disabled(!can_replace);
     if (ImGui::Button("Choose replacement sheet")) {
       const bool open = !show_sheet_picker_;
       ResetSheetPicker();
@@ -337,6 +626,17 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
       picker_expected_sheet_ = entries[selected];
     }
     gui::AutoRegisterLastItem("button", "Choose replacement sheet");
+  }
+  if (!can_replace &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    const char* reason =
+        !game_data_->gfx_groups_loaded
+            ? "Disabled: graphics group tables are not loaded."
+            : (undo_ == nullptr
+                   ? "Disabled: undo manager unavailable for group edits."
+                   : "Disabled: group usage checker is unavailable in this "
+                     "view.");
+    ImGui::SetTooltip("%s", reason);
   }
   if (show_sheet_picker_)
     DrawSheetPicker();
@@ -377,10 +677,12 @@ void GfxGroupEditor::DrawSheetPicker() {
       }
     }
     gui::AutoRegisterLastItem("button", apply_label);
-    if (roomset && pending_sheet_ == 0)
+    if (roomset && pending_sheet_ == 0) {
       ImGui::TextUnformatted("Selected: Inherit");
-    else
-      ImGui::Text("Selected sheet %02X", pending_sheet_);
+    } else {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text("Selected sheet $%02X", pending_sheet_);
+    }
   }
   if (ImGui::BeginChild("##SheetPicker", ImVec2(0, 220),
                         ImGuiChildFlags_Borders)) {
@@ -404,10 +706,15 @@ void GfxGroupEditor::DrawSheetPicker() {
                                         : gfx::RoleForBlocksetSlot(selected),
                                 picker_previews_[id], preview_slot);
         const auto position = ImGui::GetCursorScreenPos();
-        const auto label = absl::StrFormat("Sheet %02X##replacement", id);
+        const auto label = absl::StrFormat("Sheet $%02X##replacement", id);
         gui::IdScope sheet_scope(id);
-        if (ImGui::Selectable(label.c_str(), pending_sheet_ == id, 0,
-                              ImVec2(0, 50)))
+        bool clicked = false;
+        {
+          gui::ScopedTabularFont tabular_font;
+          clicked = ImGui::Selectable(label.c_str(), pending_sheet_ == id, 0,
+                                      ImVec2(0, 50));
+        }
+        if (clicked)
           pending_sheet_ = id;
         gui::AutoRegisterLastItem(
             "selectable",
@@ -457,15 +764,23 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
   ImGui::SetNextItemWidth(combo_w);
   const std::string combo_id =
       absl::StrFormat("##SwapSlot_%d_%d", static_cast<int>(kind), slot);
-  if (ImGui::BeginCombo(combo_id.c_str(), preview_str.c_str(),
-                        ImGuiComboFlags_HeightLarge)) {
+  bool combo_open = false;
+  {
+    gui::ScopedTabularFont tabular_font;
+    combo_open = ImGui::BeginCombo(combo_id.c_str(), preview_str.c_str(),
+                                   ImGuiComboFlags_HeightLarge);
+  }
+  if (combo_open) {
     if (ImGui::IsWindowAppearing()) {
       swap_search_buf_[0] = '\0';
       ImGui::SetKeyboardFocusHere();
     }
-    ImGui::SetNextItemWidth(gui::ScaledPx(220.0f));
-    ImGui::InputTextWithHint("##SwapFilter", "Hex ($2A) or label...",
-                             swap_search_buf_, sizeof(swap_search_buf_));
+    gui::SearchBox("##SwapFilter", swap_search_buf_, sizeof(swap_search_buf_),
+                   "Hex ($2A) or label...", gui::ScaledPx(240.0f));
+    if (swap_search_buf_[0] != '\0' &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      swap_search_buf_[0] = '\0';
+    }
 
     std::string filter = swap_search_buf_;
     std::transform(
@@ -477,10 +792,13 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
       filter.erase(0, 1);
     }
 
-    if (roomset && (filter.empty() ||
+    const bool show_inherit =
+        roomset && (filter.empty() ||
                     std::string("inherit").find(filter) != std::string::npos ||
-                    filter == "0" || filter == "00")) {
-      if (ImGui::Selectable("00  Inherit (from main group)",
+                    filter == "0" || filter == "00");
+    if (show_inherit) {
+      gui::ScopedTabularFont tabular_font;
+      if (ImGui::Selectable("$00  Inherit (from main group)",
                             current_sheet == 0)) {
         const auto st = EditGraphicsSheet(kind, group, slot, 0);
         assignment_error_ = st.ok() ? "" : std::string(st.message());
@@ -490,6 +808,7 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
     }
 
     std::vector<int> candidates;
+    size_t total_sheets = 0;
     for (int id = min_sheet; id < zelda3::GraphicsSheetStore::kSheetCount;
          ++id) {
       if (!game_data_->sheet_store.HasSheet(id) ||
@@ -497,6 +816,7 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
               zelda3::GfxSheetStorageKind::kCompressed2bpp) {
         continue;
       }
+      ++total_sheets;
       if (!filter.empty()) {
         std::string hex = absl::StrFormat("%02x", id);
         std::string label;
@@ -516,38 +836,63 @@ void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
       candidates.push_back(id);
     }
 
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::TextDisabled("Showing %zu / %zu sheets", candidates.size(),
+                          total_sheets);
+    }
+
     if (ImGui::BeginChild("##SwapSheetList", ImVec2(280.0f, 220.0f),
                           ImGuiChildFlags_Borders)) {
-      ImGuiListClipper clipper;
-      clipper.Begin(static_cast<int>(candidates.size()), 36.0f);
-      while (clipper.Step()) {
-        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-          const int id = candidates[row];
-          gui::IdScope row_scope(id);
-          auto* preview =
-              PrepareSheetPreview(id, role, picker_previews_[id], preview_slot);
-          const ImVec2 pos = ImGui::GetCursorScreenPos();
-          std::string lbl;
-          if (rom_->resource_label()) {
-            lbl = rom_->resource_label()->GetLabel("graphics_sheet",
-                                                   std::to_string(id));
-          }
-          const std::string item_text =
-              lbl.empty()
-                  ? absl::StrFormat("$%02X##SwapCand", id)
-                  : absl::StrFormat("$%02X  %s##SwapCand", id, lbl.c_str());
-          if (ImGui::Selectable(item_text.c_str(), id == current_sheet, 0,
-                                ImVec2(0, 32.0f))) {
-            const auto st = EditGraphicsSheet(kind, group, slot, id);
-            assignment_error_ = st.ok() ? "" : std::string(st.message());
-            ImGui::CloseCurrentPopup();
-          }
-          if (preview && preview->texture()) {
-            ImGui::GetWindowDrawList()->AddImage(
-                (ImTextureID)(intptr_t)preview->texture(),
-                ImVec2(pos.x + 148.0f, pos.y + 4.0f),
-                ImVec2(pos.x + 244.0f, pos.y + 28.0f), ImVec2(0, 0),
-                ImVec2(1, 1), IM_COL32_WHITE);
+      if (candidates.empty() && !show_inherit) {
+        gui::EmptyStateOptions empty;
+        empty.icon = ICON_MD_FILTER_LIST_OFF;
+        empty.title = tr("No matching sheets");
+        empty.detail = tr("No loaded 3bpp sheet matches this filter.");
+        empty.action_label = tr("Clear filter");
+        empty.on_action = [this]() {
+          swap_search_buf_[0] = '\0';
+        };
+        empty.compact = true;
+        gui::DrawEmptyState(empty);
+      } else {
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(candidates.size()), 36.0f);
+        while (clipper.Step()) {
+          for (int row = clipper.DisplayStart; row < clipper.DisplayEnd;
+               ++row) {
+            const int id = candidates[row];
+            gui::IdScope row_scope(id);
+            auto* preview = PrepareSheetPreview(id, role, picker_previews_[id],
+                                                preview_slot);
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            std::string lbl;
+            if (rom_->resource_label()) {
+              lbl = rom_->resource_label()->GetLabel("graphics_sheet",
+                                                     std::to_string(id));
+            }
+            const std::string item_text =
+                lbl.empty()
+                    ? absl::StrFormat("$%02X##SwapCand", id)
+                    : absl::StrFormat("$%02X  %s##SwapCand", id, lbl.c_str());
+            bool clicked = false;
+            {
+              gui::ScopedTabularFont tabular_font;
+              clicked = ImGui::Selectable(
+                  item_text.c_str(), id == current_sheet, 0, ImVec2(0, 32.0f));
+            }
+            if (clicked) {
+              const auto st = EditGraphicsSheet(kind, group, slot, id);
+              assignment_error_ = st.ok() ? "" : std::string(st.message());
+              ImGui::CloseCurrentPopup();
+            }
+            if (preview && preview->texture()) {
+              ImGui::GetWindowDrawList()->AddImage(
+                  (ImTextureID)(intptr_t)preview->texture(),
+                  ImVec2(pos.x + 148.0f, pos.y + 4.0f),
+                  ImVec2(pos.x + 244.0f, pos.y + 28.0f), ImVec2(0, 0),
+                  ImVec2(1, 1), IM_COL32_WHITE);
+            }
           }
         }
       }

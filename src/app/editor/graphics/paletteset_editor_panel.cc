@@ -5,9 +5,11 @@
 #include "absl/strings/str_format.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/empty_state.h"
 #include "imgui/imgui.h"
@@ -74,22 +76,18 @@ absl::Status PalettesetEditorPanel::Update() {
 
 void PalettesetEditorPanel::DrawPalettesetList() {
   if (BeginChild("##PalettesetListChild", ImVec2(0, 400))) {
-    for (uint8_t idx = 0; idx < 72; idx++) {
-      gui::IdScope paletteset_scope(idx);
-
-      std::string label = absl::StrFormat("0x%02X", idx);
-      bool is_selected = (selected_paletteset_ == idx);
-
-      // Show custom name if available
-      std::string display_name = label;
-      // if (rom()->resource_label()->HasLabel("paletteset", label)) {
-      //   display_name =
-      //       rom()->resource_label()->GetLabel("paletteset", label) + " (" +
-      //       label + ")";
-      // }
-
-      if (Selectable(display_name.c_str(), is_selected)) {
-        selected_paletteset_ = idx;
+    gui::ScopedTabularFont tabular;
+    ImGuiListClipper clipper;
+    clipper.Begin(72);
+    while (clipper.Step()) {
+      for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+        const auto idx = static_cast<uint8_t>(row);
+        gui::IdScope paletteset_scope(row);
+        const std::string label = absl::StrFormat("0x%02X", idx);
+        const bool is_selected = (selected_paletteset_ == idx);
+        if (Selectable(label.c_str(), is_selected)) {
+          selected_paletteset_ = idx;
+        }
       }
     }
   }
@@ -104,7 +102,10 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
   // Paletteset name editing
   std::string paletteset_label =
       absl::StrFormat("Paletteset 0x%02X", selected_paletteset_);
-  Text("%s", paletteset_label.c_str());
+  {
+    gui::ScopedTabularFont tabular;
+    Text("%s", paletteset_label.c_str());
+  }
 
   rom()->resource_label()->SelectableLabelWithNameEdit(
       false, "paletteset", std::to_string(selected_paletteset_),
@@ -118,16 +119,22 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
   // Dungeon Main Palette
   BeginGroup();
   Text(ICON_MD_LANDSCAPE " Dungeon Main Palette");
-  SetNextItemWidth(gui::ScaledPx(80.f));
-  gui::InputHexByte("##DungeonMainIdx", &paletteset_ids[0]);
-  SameLine();
-  Text(tr("Index: %d"), paletteset_ids[0]);
+  {
+    gui::ScopedTabularFont tabular;
+    SetNextItemWidth(gui::ScaledPx(80.f));
+    gui::InputHexByte("##DungeonMainIdx", &paletteset_ids[0]);
+    SameLine();
+    Text(tr("Index: %d ($%02X)"), paletteset_ids[0], paletteset_ids[0]);
+  }
 
   auto* dungeon_palette =
       game_data()->palette_groups.dungeon_main.mutable_palette(
           paletteset_ids[0]);
   if (dungeon_palette) {
     DrawPalettePreview(*dungeon_palette, "dungeon_main");
+  } else {
+    ImGui::TextColored(gui::GetWarningVec4(),
+                       ICON_MD_WARNING " Palette index out of range");
   }
   EndGroup();
 
@@ -148,15 +155,22 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
     BeginGroup();
 
     Text("%s %s", sprite_icons[slot], sprite_labels[slot]);
-    SetNextItemWidth(gui::ScaledPx(80.f));
-    gui::InputHexByte("##SpriteAuxIdx", &paletteset_ids[slot + 1]);
-    SameLine();
-    Text(tr("Index: %d"), paletteset_ids[slot + 1]);
+    {
+      gui::ScopedTabularFont tabular;
+      SetNextItemWidth(gui::ScaledPx(80.f));
+      gui::InputHexByte("##SpriteAuxIdx", &paletteset_ids[slot + 1]);
+      SameLine();
+      Text(tr("Index: %d ($%02X)"), paletteset_ids[slot + 1],
+           paletteset_ids[slot + 1]);
+    }
 
     auto* sprite_palette =
         sprite_groups[slot]->mutable_palette(paletteset_ids[slot + 1]);
     if (sprite_palette) {
       DrawPalettePreview(*sprite_palette, sprite_labels[slot]);
+    } else {
+      ImGui::TextColored(gui::GetWarningVec4(),
+                         ICON_MD_WARNING " Palette index out of range");
     }
 
     EndGroup();
@@ -202,15 +216,18 @@ void PalettesetEditorPanel::DrawPaletteGrid(gfx::SnesPalette& palette,
 
     if (ImGui::IsItemHovered()) {
       auto& color = palette[color_idx];
-      ImGui::SetTooltip(tr("Color %zu\nRGB: %d, %d, %d\nSNES: $%04X"),
-                        color_idx, color.rom_color().red,
-                        color.rom_color().green, color.rom_color().blue,
-                        color.snes());
+      ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+      gui::ScopedTabularFont tabular;
+      ImGui::Text(tr("Color %zu\nRGB: %d, %d, %d\nSNES: $%04X"), color_idx,
+                  color.rom_color().red, color.rom_color().green,
+                  color.rom_color().blue, color.snes());
+      ImGui::EndTooltip();
     }
   }
 
   if (!show_all_colors_ && palette.size() > 8) {
     SameLine();
+    gui::ScopedTabularFont tabular;
     Text(tr("(+%zu more)"), palette.size() - 8);
   }
 }

@@ -23,6 +23,35 @@ class GraphicsScratchView;
 class UndoManager;
 
 /**
+ * @brief Structured Before/After diagnostic summary for an imported sheet image.
+ */
+struct ImageImportDiagnostics {
+  int source_width = 0;
+  int source_height = 0;
+  int result_width = 0;
+  int result_height = 0;
+  int target_bpp = 3;
+  int max_colors_for_bpp = 8;
+  size_t unique_indices_used = 0;
+  int max_index = 0;
+  size_t opaque_pixels = 0;
+  size_t clipped_pixels = 0;
+  size_t transparent_pixels = 0;
+  bool padded_to_tile8 = false;
+  bool exceeds_bpp = false;
+  bool fits_sheet_dimensions = true;
+  bool tile8_aligned = true;
+  bool strip_removed = false;
+};
+
+/**
+ * @brief Computes Before/After import diagnostics for display and unit tests.
+ */
+ImageImportDiagnostics SummarizeImageImportDiagnostics(
+    const util::PngImage& original, const ImportedSheetImage& result,
+    int target_bpp);
+
+/**
  * @brief Import view hosted by the existing graphics Image Import WindowContent.
  * Imports exact indexed sheets or converts ordinary artwork to SNES colors.
  *
@@ -60,10 +89,21 @@ class ImageImportView {
     scratch_view_ = scratch_view;
   }
 
+  // Cancels active picking/crop state (and optionally discards the staged
+  // import) without mutating any ROM sheet or scratch asset.
+  void CancelPendingImport(bool clear_loaded_image = true);
+
+  bool has_loaded_image() const { return image_.has_value(); }
+  bool is_picking_color_key() const { return picking_color_key_; }
+  const std::string& status() const { return status_; }
+  bool status_is_error() const { return status_is_error_; }
+  std::optional<ImageImportDiagnostics> CurrentDiagnostics() const;
+
  private:
   void Load(absl::StatusOr<std::vector<uint8_t>> png_bytes,
             const std::string& source);
   void Prepare();
+  void DrawDiagnosticsSummary(const ImageImportDiagnostics& diag);
   void DrawImage();
   void DrawSaveButtons();
   void DrawStampSlicerModal();

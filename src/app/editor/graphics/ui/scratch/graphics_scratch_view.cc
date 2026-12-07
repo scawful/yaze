@@ -17,11 +17,14 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/draw_sampling.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/panel_splitter.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
@@ -505,63 +508,6 @@ absl::Status GraphicsScratchView::Flush() {
   return absl::OkStatus();
 }
 
-GraphicsScratchAsset* GraphicsScratchView::AssetById(uint64_t asset_id) {
-  for (auto& asset : library_.assets)
-    if (asset.id == asset_id)
-      return &asset;
-  return nullptr;
-}
-
-const GraphicsScratchAsset* GraphicsScratchView::AssetById(
-    uint64_t asset_id) const {
-  for (const auto& asset : library_.assets)
-    if (asset.id == asset_id)
-      return &asset;
-  return nullptr;
-}
-
-bool GraphicsScratchView::SelectAsset(uint64_t asset_id) {
-  auto* asset = AssetById(asset_id);
-  if (!asset)
-    return false;
-  selected_id_ = asset_id;
-  SyncRenameBuffer();
-  return true;
-}
-
-void GraphicsScratchView::SyncRenameBuffer() {
-  const auto* asset = Selected();
-  if (!asset) {
-    rename_asset_id_ = 0;
-    rename_buffer_.clear();
-    return;
-  }
-  if (rename_asset_id_ != asset->id) {
-    rename_asset_id_ = asset->id;
-    rename_buffer_ = asset->name;
-  }
-}
-
-GraphicsScratchAsset* GraphicsScratchView::Selected() {
-  return AssetById(selected_id_);
-}
-
-const GraphicsScratchAsset* GraphicsScratchView::Selected() const {
-  return AssetById(selected_id_);
-}
-
-const GraphicsScratchView::CustomSheetBinding* GraphicsScratchView::BindingFor(
-    uint64_t asset_id) const {
-  const auto it = custom_bindings_.find(asset_id);
-  return it == custom_bindings_.end() ? nullptr : &it->second;
-}
-
-const GraphicsScratchView::CustomSheetBinding*
-GraphicsScratchView::SelectedBinding() const {
-  const auto* asset = Selected();
-  return asset ? BindingFor(asset->id) : nullptr;
-}
-
 void GraphicsScratchView::DrawReservedTiles(uint64_t id, ImDrawList* draw,
                                             ImVec2 origin, float zoom) const {
   const auto* binding = BindingFor(id);
@@ -580,53 +526,6 @@ void GraphicsScratchView::DrawReservedTiles(uint64_t id, ImDrawList* draw,
       draw->AddRectFilled(tl, br, shade);
       draw->AddLine(tl, br, stroke);
     }
-  }
-}
-
-bool GraphicsScratchView::CanEditPixel(uint64_t asset_id, int x, int y) const {
-  const auto* asset = AssetById(asset_id);
-  if (!asset || !asset->ContainsPixel(x, y))
-    return false;
-  const auto* binding = BindingFor(asset_id);
-  return !binding ||
-         (binding->editable_tiles & (uint64_t{1} << ((y / 8) * 16 + x / 8)));
-}
-
-bool GraphicsScratchView::IsColorAllowedForAsset(uint64_t asset_id,
-                                                 int index) const {
-  const auto* asset = AssetById(asset_id);
-  if (!asset) {
-    return false;
-  }
-  if (index < 0 || index >= (1 << asset->bpp)) {
-    return false;
-  }
-  const auto* binding = BindingFor(asset->id);
-  if (!binding) {
-    return true;
-  }
-  return core::IsCustomGfxIndexAllowed(binding->allowed_index_mask, index);
-}
-
-bool GraphicsScratchView::IsColorAllowedForSelected(int index) const {
-  return IsColorAllowedForAsset(selected_id_, index);
-}
-
-void GraphicsScratchView::EnsureSelectedColorAllowed(
-    const GraphicsScratchAsset& asset) {
-  const int max_colors = 1 << asset.bpp;
-  color_ = std::clamp(color_, 0, max_colors - 1);
-  if (IsColorAllowedForSelected(color_)) {
-    return;
-  }
-  for (int i = 1; i < max_colors; ++i) {
-    if (IsColorAllowedForSelected(i)) {
-      color_ = i;
-      return;
-    }
-  }
-  if (IsColorAllowedForSelected(0)) {
-    color_ = 0;
   }
 }
 
@@ -847,6 +746,7 @@ absl::Status GraphicsScratchView::BeginExternalStroke(uint64_t asset_id) {
   SyncRenameBuffer();
   stroke_ = library_;
   stroke_asset_id_ = asset_id;
+  stroke_had_dirty_asset_ = dirty_asset_ids_.contains(asset_id);
   external_stroke_active_ = true;
   return absl::OkStatus();
 }
@@ -867,6 +767,7 @@ void GraphicsScratchView::EndExternalStroke() {
   stroke_.reset();
   stroke_asset_id_ = 0;
   external_stroke_active_ = false;
+  stroke_had_dirty_asset_ = false;
   const auto* prev = [&]() -> const GraphicsScratchAsset* {
     for (const auto& entry : before.assets)
       if (entry.id == asset_id)
@@ -913,6 +814,7 @@ void GraphicsScratchView::FinishGesture() {
   const uint64_t asset_id = stroke_asset_id_;
   stroke_.reset();
   stroke_asset_id_ = 0;
+  stroke_had_dirty_asset_ = false;
   Record(std::move(before), asset_id);
 }
 
@@ -2151,9 +2053,19 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
 
   const bool pixels_hovered = ImGui::IsItemHovered();
   const bool pixels_active = ImGui::IsItemActive();
-  const bool space_pan = ImGui::IsKeyDown(ImGuiKey_Space) &&
-                         ImGui::IsMouseDown(ImGuiMouseButton_Left);
   const auto& io = ImGui::GetIO();
+  const bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+  const bool shortcuts_ok = !io.WantTextInput && !any_popup;
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    suppress_paint_until_release_ = false;
+  }
+  if (stroke_.has_value() && !external_stroke_active_ && shortcuts_ok &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    CancelActiveStroke();
+    suppress_paint_until_release_ = true;
+  }
+  const bool space_pan = shortcuts_ok && ImGui::IsKeyDown(ImGuiKey_Space) &&
+                         ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
       (io.KeyCtrl || io.KeySuper) && std::fabs(io.MouseWheel) > 0.01f) {
     constexpr float kSteps[] = {1.0f, 2.0f, 4.0f, 6.0f, 8.0f};
@@ -2276,13 +2188,15 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
                               static_cast<unsigned>(pixel))));
         }
       }
-      if (!space_pan && CanEditPixel(asset.id, x, y) &&
+      if (!space_pan && !suppress_paint_until_release_ &&
+          CanEditPixel(asset.id, x, y) &&
           ImGui::IsMouseDown(ImGuiMouseButton_Left) && pixel != color_) {
         if (!binding || core::IsCustomGfxIndexAllowed(
                             binding->allowed_index_mask, color_)) {
           if (!stroke_) {
             stroke_ = library_;
             stroke_asset_id_ = asset.id;
+            stroke_had_dirty_asset_ = dirty_asset_ids_.contains(asset.id);
             external_stroke_active_ = false;
           }
           pixel = static_cast<uint8_t>(color_);
@@ -2297,16 +2211,21 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
   }
   ImGui::Dummy(ImVec2(4.0f, 4.0f));
   ImGui::EndChild();
-  if (hovered_x >= 0) {
-    const int tile_idx = (hovered_y / 8) * 16 + (hovered_x / 8);
-    ImGui::TextDisabled("Cursor: (%d, %d) | Tile 0x%02X | Index %d (0x%X)",
-                        hovered_x, hovered_y, tile_idx, hovered_idx,
-                        hovered_idx);
-  } else {
-    ImGui::TextDisabled(
-        "128x32 px | %d/64 tiles | %.1fx (Middle/Space-drag to pan, Ctrl+Wheel "
-        "to zoom)",
-        asset.TileCount(), effective_zoom);
+  {
+    gui::ScopedTabularFont tabular;
+    if (hovered_x >= 0) {
+      const int tile_idx = (hovered_y / 8) * 16 + (hovered_x / 8);
+      ImGui::TextDisabled(
+          stroke_.has_value()
+              ? "Cursor: (%d, %d) | Tile 0x%02X | Index %d (0x%X) | Esc cancel"
+              : "Cursor: (%d, %d) | Tile 0x%02X | Index %d (0x%X)",
+          hovered_x, hovered_y, tile_idx, hovered_idx, hovered_idx);
+    } else {
+      ImGui::TextDisabled(
+          "128x32 px | %d/64 tiles | %.1fx (Middle/Space-drag pan, Ctrl+Wheel "
+          "zoom)",
+          asset.TileCount(), effective_zoom);
+    }
   }
 }
 
@@ -2531,10 +2450,11 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked, float width) {
       SetStatus(CaptureSheet());
     }
   }
-  if (state_) {
-    HOVER_HINT(has_rom_store
-                   ? "Capture active ROM sheet into Scratch"
-                   : "Load graphics in a ROM session to capture a sheet");
+  if (state_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s", has_rom_store
+                  ? "Capture active ROM sheet into Scratch"
+                  : "Load graphics in a ROM session to capture a sheet");
   }
   if (!error_.empty())
     ImGui::TextColored(gui::GetWarningColor(), "%s", error_.c_str());
@@ -2542,17 +2462,34 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked, float width) {
   const float clear_btn_w =
       asset_filter_.empty()
           ? 0.0f
-          : (SmallButtonWidth(ICON_MD_CLOSE) + ImGui::GetStyle().ItemSpacing.x);
+          : (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x);
   ImGui::SetNextItemWidth(
-      std::max(40.0f, ImGui::GetContentRegionAvail().x - clear_btn_w));
+      std::max(ImGui::GetFontSize() * 4.0f,
+               ImGui::GetContentRegionAvail().x - clear_btn_w));
   const bool filter_changed = ImGui::InputTextWithHint(
       "##ScratchFilter", "Filter name or source...", &asset_filter_);
+  if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape) && !asset_filter_.empty()) {
+    asset_filter_.clear();
+  }
   if (!asset_filter_.empty()) {
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_CLOSE "##ClearScratchFilter")) {
+    if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearScratchFilter")) {
       asset_filter_.clear();
     }
-    HOVER_HINT("Clear filter");
+    HOVER_HINT("Clear filter (Esc)");
+  }
+  RefreshAssetFilter(filter_changed);
+  const bool filtering = !asset_filter_.empty();
+  const int count = static_cast<int>(filtering ? filtered_asset_indices_.size()
+                                               : library_.assets.size());
+  {
+    gui::ScopedTabularFont tabular;
+    if (filtering) {
+      ImGui::TextDisabled("%d / %zu sheets", count, library_.assets.size());
+    } else {
+      ImGui::TextDisabled("%zu sheets", library_.assets.size());
+    }
   }
   ImGui::Separator();
   ImGui::BeginChild("##ScratchAssetList", ImVec2(0, 0), ImGuiChildFlags_None);
@@ -2563,16 +2500,14 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked, float width) {
   const ImU32 sync_err_col =
       ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.error));
   const ImU32 active_canvas_col = ImGui::GetColorU32(gui::GetPrimaryVec4());
-  RefreshAssetFilter(filter_changed);
-  const bool filtering = !asset_filter_.empty();
   const ImGuiStyle& style = ImGui::GetStyle();
   const float row_height =
       2 * (ImGui::GetTextLineHeight() + style.FramePadding.y) +
       style.ItemInnerSpacing.y;
-  const int count = static_cast<int>(filtering ? filtered_asset_indices_.size()
-                                               : library_.assets.size());
-  if (count > 0 && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
-      !ImGui::GetIO().WantTextInput) {
+  if (count > 0 && CanHandleScratchShortcuts(
+                       ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows),
+                       ImGui::GetIO().WantTextInput,
+                       ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))) {
     int current_pos = -1;
     for (int idx = 0; idx < count; ++idx) {
       const auto& candidate =
@@ -2701,11 +2636,14 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked, float width) {
     ImGui::EndPopup();
   }
   if (library_.assets.empty()) {
-    ImGui::TextWrapped("Drop a sheet here or create one.");
+    gui::DrawEmptyState({ICON_MD_LAYERS, "No scratch sheets",
+                         "Drop a sheet here or create one.", nullptr, nullptr,
+                         true});
   } else if (count == 0) {
-    ImGui::TextDisabled("No matching sheets");
-    if (ImGui::SmallButton("Clear filter"))
-      asset_filter_.clear();
+    gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No matching sheets",
+                         "No scratch assets match the current filter.",
+                         "Clear filter", [this]() { asset_filter_.clear(); },
+                         true});
   }
   ImGui::EndChild();
 
@@ -2805,8 +2743,11 @@ void GraphicsScratchView::DrawPrimaryActions(GraphicsScratchAsset& asset) {
         }
       }
     }
-    HOVER_HINT(has_store ? "Capture active ROM sheet into a new scratch asset"
-                         : "Load graphics in a ROM session to capture");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", has_store ? "Capture active ROM sheet into a new scratch asset"
+                          : "Load graphics in a ROM session to capture");
+    }
 
     const char* stamp_label = ICON_MD_LAYERS " Stamp to Sheet";
     place_action(stamp_label);
@@ -2865,16 +2806,24 @@ void GraphicsScratchView::DrawPrimaryActions(GraphicsScratchAsset& asset) {
   if (binding) {
     const char* sync_label = ICON_MD_SYNC " Save & Sync";
     place_action(sync_label);
+    const bool sync_disabled =
+        stroke_.has_value() || snapshot.running || pending_sync_.has_value();
     {
-      gui::DisabledScope disabled_sync(
-          stroke_.has_value() || snapshot.running || pending_sync_.has_value());
+      gui::DisabledScope disabled_sync(sync_disabled);
       if (ImGui::Button(sync_label)) {
         SetStatus(SaveAndSyncSelected());
       }
     }
-    HOVER_HINT(
-        "Stage this page into its .bin file, run the configured repository "
-        "sync command, and roll back cleanly on failure");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          stroke_.has_value()
+              ? "Finish or cancel the active stroke before syncing"
+          : (snapshot.running || pending_sync_.has_value())
+              ? "A sync operation is already in progress"
+              : "Stage this page into its .bin file, run the configured "
+                "repository sync command, and roll back cleanly on failure");
+    }
 
     if (snapshot.running) {
       const char* cancel_label = ICON_MD_STOP " Cancel";
@@ -2940,24 +2889,58 @@ void GraphicsScratchView::DrawToolsAndActions(GraphicsScratchAsset& asset) {
     SameLineIfFits(SmallButtonWidth("Remove"));
     {
       auto* active = AssetById(current_id);
-      gui::DisabledScope disable_remove(!active || IsAssetSyncing(current_id));
-      if (ImGui::SmallButton("Remove") && active) {
-        auto before = library_;
-        library_.assets.erase(
-            std::remove_if(library_.assets.begin(), library_.assets.end(),
-                           [current_id](const auto& entry) {
-                             return entry.id == current_id;
-                           }),
-            library_.assets.end());
-        custom_bindings_.erase(current_id);
-        preview_palette_overrides_.erase(current_id);
-        dirty_asset_ids_.erase(current_id);
-        failed_sync_asset_ids_.erase(current_id);
-        state_->CloseScratchAssetInPixelEditor(current_id);
-        selected_id_ = library_.assets.empty() ? 0 : library_.assets.front().id;
-        SyncRenameBuffer();
-        SetStatus(Record(std::move(before), current_id));
-        return;
+      const bool remove_disabled = !active || IsAssetSyncing(current_id);
+      if (confirm_remove_asset_id_ == current_id && !remove_disabled) {
+        if (!ImGui::GetIO().WantTextInput &&
+            !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+            ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+          confirm_remove_asset_id_ = 0;
+        }
+        bool confirmed = false;
+        {
+          const ImVec4 fill = gui::GetErrorVec4();
+          gui::StyleColorGuard danger_btn(ImGuiCol_Button, fill);
+          gui::StyleColorGuard danger_txt(
+              ImGuiCol_Text,
+              gui::TextColorForFill(fill, gui::GetTextPrimaryVec4(),
+                                    gui::GetOnPrimaryVec4()));
+          confirmed = ImGui::SmallButton("Confirm Remove");
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel##CancelRemove")) {
+          confirm_remove_asset_id_ = 0;
+        }
+        if (confirmed && active) {
+          confirm_remove_asset_id_ = 0;
+          auto before = library_;
+          library_.assets.erase(
+              std::remove_if(library_.assets.begin(), library_.assets.end(),
+                             [current_id](const auto& entry) {
+                               return entry.id == current_id;
+                             }),
+              library_.assets.end());
+          custom_bindings_.erase(current_id);
+          preview_palette_overrides_.erase(current_id);
+          dirty_asset_ids_.erase(current_id);
+          failed_sync_asset_ids_.erase(current_id);
+          state_->CloseScratchAssetInPixelEditor(current_id);
+          selected_id_ =
+              library_.assets.empty() ? 0 : library_.assets.front().id;
+          SyncRenameBuffer();
+          SetStatus(Record(std::move(before), current_id));
+          return;
+        }
+      } else {
+        {
+          gui::DisabledScope disable_remove(remove_disabled);
+          if (ImGui::SmallButton("Remove") && active) {
+            confirm_remove_asset_id_ = current_id;
+          }
+        }
+        if (remove_disabled &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("Wait for active sync to finish before removing.");
+        }
       }
     }
   }
@@ -2965,10 +2948,20 @@ void GraphicsScratchView::DrawToolsAndActions(GraphicsScratchAsset& asset) {
   if (binding) {
     ImGui::Separator();
     {
-      gui::DisabledScope disabled_sync(
-          stroke_.has_value() || snapshot.running || pending_sync_.has_value());
-      if (ImGui::SmallButton("Replace page...")) {
-        SetStatus(PickReplacementPage(current_id));
+      const bool replace_disabled =
+          stroke_.has_value() || snapshot.running || pending_sync_.has_value();
+      {
+        gui::DisabledScope disabled_sync(replace_disabled);
+        if (ImGui::SmallButton("Replace page...")) {
+          SetStatus(PickReplacementPage(current_id));
+        }
+      }
+      if (replace_disabled &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s", stroke_.has_value()
+                      ? "Finish or cancel the active stroke first."
+                      : "Wait for active sync to finish before replacing.");
       }
     }
     if (ImGui::TreeNode("Copy tile from another page")) {
@@ -2987,14 +2980,13 @@ void GraphicsScratchView::DrawToolsAndActions(GraphicsScratchAsset& asset) {
       if (ImGui::BeginCombo("Source page", donor ? donor->name.c_str()
                                                  : "Choose an open page")) {
         for (const auto& item : library_.assets) {
-          ImGui::PushID(static_cast<int>(item.id));
+          gui::IdScope item_scope(static_cast<int>(item.id));
           if (ImGui::Selectable(item.name.c_str(),
                                 donor && item.id == donor->id)) {
             donor = &item;
             storage->SetInt(source_key,
                             static_cast<int>(&item - library_.assets.data()));
           }
-          ImGui::PopID();
         }
         ImGui::EndCombo();
       }
@@ -3027,14 +3019,18 @@ void GraphicsScratchView::DrawMetadataAndStorage(
   const auto* binding = BindingFor(asset.id);
   const auto snapshot = sync_task_.GetSnapshot();
 
-  ImGui::TextDisabled("Asset ID: %llu  |  %dbpp  |  %d/64 tiles (128x32 px)",
-                      static_cast<unsigned long long>(asset.id), asset.bpp,
-                      asset.TileCount());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled("Asset ID: %llu  |  %dbpp  |  %d/64 tiles (128x32 px)",
+                        static_cast<unsigned long long>(asset.id), asset.bpp,
+                        asset.TileCount());
+  }
   if (!asset.source.empty()) {
     ImGui::TextWrapped("Source: %s", asset.source.c_str());
   }
   if (!asset.source_path.empty()) {
     ImGui::TextWrapped("BIN Path: %s", asset.source_path.c_str());
+    gui::ScopedTabularFont tabular;
     ImGui::TextDisabled("Offset: 0x%llX  |  Chunk: %zu B",
                         static_cast<unsigned long long>(asset.source_offset),
                         asset.original_chunk.size());
@@ -3045,12 +3041,14 @@ void GraphicsScratchView::DrawMetadataAndStorage(
                        ICON_MD_PALETTE " Custom Manifest: %s",
                        binding->asset_label.c_str());
     if (!binding->page_label.empty()) {
+      gui::ScopedTabularFont tabular;
       ImGui::TextDisabled("Page 0x%04llX (%zu/%zu): %s",
                           static_cast<unsigned long long>(binding->page_offset),
                           binding->page_index + 1, binding->page_count,
                           binding->page_label.c_str());
     }
     if (binding->oosg_global_sheet) {
+      gui::ScopedTabularFont tabular;
       ImGui::TextDisabled("Global Sheet: $%02X", *binding->oosg_global_sheet);
     }
     if (!binding->palette_label.empty()) {

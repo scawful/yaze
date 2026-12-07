@@ -28,9 +28,11 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/sheet_role.h"
 #include "app/gfx/types/sheet_role_palette_table.h"
+#include "app/gui/animation/animator.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
@@ -447,47 +449,25 @@ bool PixelEditorPanel::WriteActivePixel(int x, int y, uint8_t color) {
 void PixelEditorPanel::ComputeSymmetryBounds(int x, int y, int* min_x,
                                              int* min_y, int* max_x,
                                              int* max_y) const {
-  const int w = ActiveCanvasWidth();
-  const int h = ActiveCanvasHeight();
-  if (state_->symmetry_scope == PixelSymmetryScope::kSelection &&
-      state_->selection.is_active && state_->selection.width > 0 &&
-      state_->selection.height > 0) {
-    *min_x = state_->selection.x;
-    *min_y = state_->selection.y;
-    *max_x = state_->selection.x + state_->selection.width - 1;
-    *max_y = state_->selection.y + state_->selection.height - 1;
-    return;
-  }
-  const int cell =
-      state_->symmetry_scope == PixelSymmetryScope::kTile8x8 ? 8 : 16;
-  const int bx = (std::clamp(x, 0, w - 1) / cell) * cell;
-  const int by = (std::clamp(y, 0, h - 1) / cell) * cell;
-  *min_x = bx;
-  *min_y = by;
-  *max_x = std::min(w - 1, bx + cell - 1);
-  *max_y = std::min(h - 1, by + cell - 1);
+  const auto b = ComputePixelSymmetryBounds(
+      x, y, state_->symmetry_scope, state_->selection.is_active,
+      state_->selection.x, state_->selection.y, state_->selection.width,
+      state_->selection.height, ActiveCanvasWidth(), ActiveCanvasHeight());
+  *min_x = b.min_x;
+  *min_y = b.min_y;
+  *max_x = b.max_x;
+  *max_y = b.max_y;
 }
 
 bool PixelEditorPanel::WriteSymmetryPixel(int x, int y, uint8_t color) {
-  bool changed = WriteActivePixel(x, y, color);
-  if (state_->symmetry_mode == PixelSymmetryMode::kNone)
-    return changed;
-  int min_x = 0, min_y = 0, max_x = 0, max_y = 0;
-  ComputeSymmetryBounds(x, y, &min_x, &min_y, &max_x, &max_y);
-  if (x < min_x || x > max_x || y < min_y || y > max_y)
-    return changed;
-  const int mx = min_x + (max_x - x);
-  const int my = min_y + (max_y - y);
-  if (state_->symmetry_mode == PixelSymmetryMode::kMirrorX ||
-      state_->symmetry_mode == PixelSymmetryMode::kFourWay) {
-    changed |= WriteActivePixel(mx, y, color);
-  }
-  if (state_->symmetry_mode == PixelSymmetryMode::kMirrorY ||
-      state_->symmetry_mode == PixelSymmetryMode::kFourWay) {
-    changed |= WriteActivePixel(x, my, color);
-  }
-  if (state_->symmetry_mode == PixelSymmetryMode::kFourWay) {
-    changed |= WriteActivePixel(mx, my, color);
+  const auto bounds = ComputePixelSymmetryBounds(
+      x, y, state_->symmetry_scope, state_->selection.is_active,
+      state_->selection.x, state_->selection.y, state_->selection.width,
+      state_->selection.height, ActiveCanvasWidth(), ActiveCanvasHeight());
+  bool changed = false;
+  for (const auto& pt :
+       ComputePixelSymmetryTargets(x, y, state_->symmetry_mode, bounds)) {
+    changed |= WriteActivePixel(pt.x, pt.y, color);
   }
   return changed;
 }
@@ -682,6 +662,13 @@ absl::Status PixelEditorPanel::Update() {
   }
   const bool external_zoom_changed =
       std::abs(state_->zoom_level - last_seen_state_zoom_) > 1e-4f;
+  const auto& frame_io = ImGui::GetIO();
+  if (ShouldCancelPixelStroke(is_drawing_, frame_io.WantTextInput,
+                              ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+                              ImGui::IsMouseClicked(ImGuiMouseButton_Right),
+                              frame_io.KeyShift)) {
+    CancelActiveStroke();
+  }
   HandleFloatingPasteKeys();
   HandleCanvasShortcuts(external_zoom_changed);
 
@@ -1548,36 +1535,40 @@ void PixelEditorPanel::DrawZoomCluster() {
   const float zoom = ActiveZoom();
   const std::string zoom_text =
       absl::StrFormat("%d%%", static_cast<int>(std::lround(zoom * 100.0f)));
-  ImGui::SetNextItemWidth(combo_w);
-  if (ImGui::BeginCombo("##CtxZoomCombo", zoom_text.c_str())) {
-    for (int z : {1, 2, 3, 4, 6, 8, 12, 16}) {
-      const std::string item = absl::StrFormat("%d%% (%dx)", z * 100, z);
-      if (ImGui::Selectable(item.c_str(), std::abs(zoom - z) < 0.05f)) {
-        fit_to_pane_ = false;
-        fit_canvas_requested_ = false;
-        if (last_canvas_geometry_valid_ && rendering_popout_key_.empty()) {
-          const ImVec2 center(
-              last_canvas_inner_min_.x + last_canvas_inner_size_.x * 0.5f,
-              last_canvas_inner_min_.y + last_canvas_inner_size_.y * 0.5f);
-          ApplyCenteredZoom(static_cast<float>(z), center, false);
-        } else {
-          SetActiveZoom(static_cast<float>(z));
+  {
+    gui::ScopedTabularFont tabular_zoom;
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::BeginCombo("##CtxZoomCombo", zoom_text.c_str())) {
+      for (int z : {1, 2, 3, 4, 6, 8, 12, 16}) {
+        const std::string item = absl::StrFormat("%d%% (%dx)", z * 100, z);
+        if (ImGui::Selectable(item.c_str(), std::abs(zoom - z) < 0.05f)) {
+          fit_to_pane_ = false;
+          fit_canvas_requested_ = false;
+          if (last_canvas_geometry_valid_ && rendering_popout_key_.empty()) {
+            const ImVec2 center(
+                last_canvas_inner_min_.x + last_canvas_inner_size_.x * 0.5f,
+                last_canvas_inner_min_.y + last_canvas_inner_size_.y * 0.5f);
+            ApplyCenteredZoom(static_cast<float>(z), center, false);
+          } else {
+            SetActiveZoom(static_cast<float>(z));
+          }
         }
       }
-    }
-    ImGui::Separator();
-    if (ImGui::MenuItem("Fit to Canvas", "0")) {
-      RequestActiveFit();
-    }
-    if (ImGui::Checkbox(tr("Auto-fit on resize"), &fit_to_pane_)) {
-      if (fit_to_pane_) {
-        fit_canvas_requested_ = true;
+      ImGui::Separator();
+      if (ImGui::MenuItem("Fit to Canvas", "0 / Cmd+0")) {
+        RequestActiveFit();
       }
+      if (ImGui::Checkbox(tr("Auto-fit on resize"), &fit_to_pane_)) {
+        if (fit_to_pane_) {
+          fit_canvas_requested_ = true;
+        }
+      }
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Zoom %.1fx (%d%%) — Alt/Cmd+Wheel or +/-/0", zoom,
+    gui::ScopedTabularFont tabular_tip;
+    ImGui::SetTooltip("Zoom %.1fx (%d%%) — Cmd/Ctrl/Alt+Wheel or +/-/0", zoom,
                       static_cast<int>(std::lround(zoom * 100.0f)));
   }
 
@@ -1713,8 +1704,7 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
     gui::DisabledScope undo_dis(HasActiveStroke() || !undo_manager_ ||
                                 !undo_manager_->CanUndo());
     if (ImGui::SmallButton("Undo##StripUndo") && undo_manager_) {
-      const auto status = undo_ ? undo_() : undo_manager_->Undo();
-      history_error_ = status.ok() ? "" : std::string(status.message());
+      ExecuteHistoryStep(false);
     }
     gui::AutoRegisterLastItem("button", "Strip Undo");
     HOVER_HINT("Undo (Cmd/Ctrl+Z)");
@@ -1725,8 +1715,7 @@ void PixelEditorPanel::DrawPrimaryToolStrip() {
     gui::DisabledScope redo_dis(HasActiveStroke() || !undo_manager_ ||
                                 !undo_manager_->CanRedo());
     if (ImGui::SmallButton("Redo##StripRedo") && undo_manager_) {
-      const auto status = redo_ ? redo_() : undo_manager_->Redo();
-      history_error_ = status.ok() ? "" : std::string(status.message());
+      ExecuteHistoryStep(true);
     }
     gui::AutoRegisterLastItem("button", "Strip Redo");
     HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
@@ -2453,8 +2442,7 @@ void PixelEditorPanel::DrawLeftToolbox() {
                                      !undo_manager_->CanUndo());
     if (gui::CenteredIconButton(ICON_MD_UNDO "##ToolboxUndo", btn_size) &&
         undo_manager_) {
-      const auto status = undo_ ? undo_() : undo_manager_->Undo();
-      history_error_ = status.ok() ? "" : std::string(status.message());
+      ExecuteHistoryStep(false);
     }
     gui::AutoRegisterLastItem("button", "Undo pixels");
     HOVER_HINT("Undo (Cmd/Ctrl+Z)");
@@ -2465,8 +2453,7 @@ void PixelEditorPanel::DrawLeftToolbox() {
                                      !undo_manager_->CanRedo());
     if (gui::CenteredIconButton(ICON_MD_REDO "##ToolboxRedo", btn_size) &&
         undo_manager_) {
-      const auto status = redo_ ? redo_() : undo_manager_->Redo();
-      history_error_ = status.ok() ? "" : std::string(status.message());
+      ExecuteHistoryStep(true);
     }
     gui::AutoRegisterLastItem("button", "Redo pixels");
     HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
@@ -3426,8 +3413,7 @@ void PixelEditorPanel::DrawToolbar() {
     gui::DisabledScope undo_disabled(HasActiveStroke() || !undo_manager_ ||
                                      !undo_manager_->CanUndo());
     if (gui::CenteredIconButton(ICON_MD_UNDO, button_size) && undo_manager_) {
-      const auto status = undo_ ? undo_() : undo_manager_->Undo();
-      history_error_ = status.ok() ? "" : std::string(status.message());
+      ExecuteHistoryStep(false);
     }
     gui::AutoRegisterLastItem("button", "Undo pixels");
     HOVER_HINT("Undo (Cmd/Ctrl+Z)");
@@ -3439,8 +3425,7 @@ void PixelEditorPanel::DrawToolbar() {
     gui::DisabledScope redo_disabled(HasActiveStroke() || !undo_manager_ ||
                                      !undo_manager_->CanRedo());
     if (gui::CenteredIconButton(ICON_MD_REDO, button_size) && undo_manager_) {
-      const auto status = redo_ ? redo_() : undo_manager_->Redo();
-      history_error_ = status.ok() ? "" : std::string(status.message());
+      ExecuteHistoryStep(true);
     }
     gui::AutoRegisterLastItem("button", "Redo pixels");
     HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
@@ -3535,6 +3520,8 @@ void PixelEditorPanel::DrawViewControls() {
   ImGui::Checkbox(tr("16x16 block grid"), &state_->show_tile_boundaries);
   ImGui::Checkbox(tr("Cursor crosshair"), &state_->show_cursor_crosshair);
   ImGui::Checkbox(tr("Brush preview"), &state_->show_brush_preview);
+  DrawActualSizePreviewControls(&state_->show_actual_size_preview,
+                                &state_->actual_size_preview_scale);
   ImGui::Checkbox(tr("Transparency grid"), &state_->show_transparency_grid);
   if (ImGui::Checkbox(tr("Fit to pane"), &fit_to_pane_)) {
     if (fit_to_pane_) {
@@ -3678,6 +3665,11 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
   }
 
   DrawFloatingPaste();
+  SyncHistoryPingObserver(sheet);
+  DrawPixelChangePing(ActiveCanvas().draw_list(), ActiveCanvas().zero_point(),
+                      zoom, &change_ping_, state_->current_sheet_id,
+                      state_->active_scratch_asset_id, ImGui::GetTime(),
+                      gui::GetAnimator().reduced_motion());
 
   // Draw symmetry axis guide when mirroring is active
   if (state_->symmetry_mode != PixelSymmetryMode::kNone && cursor_in_canvas_) {
@@ -3686,22 +3678,13 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
 
   // Draw tool preview (line/rectangle)
   if (show_tool_preview_ && is_drawing_) {
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-    const ImU32 preview_line_color = ImGui::GetColorU32(
-        gui::ConvertColorToImVec4(theme.selection_primary.WithAlpha(0.78f)));
-    const ImVec2 start = PixelToScreen(static_cast<int>(tool_start_pixel_.x),
-                                       static_cast<int>(tool_start_pixel_.y));
-    const ImVec2 end = PixelToScreen(static_cast<int>(preview_end_.x),
-                                     static_cast<int>(preview_end_.y));
-
-    if (state_->current_tool == PixelTool::kLine) {
-      ActiveCanvas().draw_list()->AddLine(start, end, preview_line_color, 2.0f);
-    } else if (state_->current_tool == PixelTool::kRectangle) {
-      // Dragging up or left puts end before start; ImGui 1.93 draws nothing
-      // for an inverted rect.
-      ActiveCanvas().draw_list()->AddRect(ImMin(start, end), ImMax(start, end),
-                                          preview_line_color, 0.0f, 2.0f);
-    }
+    DrawPixelShapeDragPreview(
+        ActiveCanvas().draw_list(),
+        PixelToScreen(static_cast<int>(tool_start_pixel_.x),
+                      static_cast<int>(tool_start_pixel_.y)),
+        PixelToScreen(static_cast<int>(preview_end_.x),
+                      static_cast<int>(preview_end_.y)),
+        state_->current_tool);
   }
 
   // Draw cursor crosshair overlay if enabled and cursor in canvas
@@ -3709,11 +3692,19 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     DrawCursorCrosshair();
   }
 
-  // Draw brush preview if using brush/eraser tool
+  // Draw brush + symmetry mirror preview for pencil/brush/eraser tools
   if (state_->show_brush_preview && cursor_in_canvas_ &&
-      (state_->current_tool == PixelTool::kBrush ||
+      (state_->current_tool == PixelTool::kPencil ||
+       state_->current_tool == PixelTool::kBrush ||
        state_->current_tool == PixelTool::kEraser)) {
     DrawBrushPreview();
+  }
+
+  if (state_->show_actual_size_preview && zoom >= 4.0f) {
+    DrawActualSizeTilePreviewOverlay(
+        ImGui::GetWindowDrawList(),
+        ImVec2(entry_screen.x + scroll.x, entry_screen.y + scroll.y), available,
+        sheet, cursor_x_, cursor_y_, state_->actual_size_preview_scale);
   }
 
   ActiveCanvas().DrawOverlay();
@@ -3956,32 +3947,13 @@ void PixelEditorPanel::AcceptCanvasExternalDrops() {
 }
 
 void PixelEditorPanel::DrawSymmetryGuide(int sheet_w, int sheet_h) {
-  int min_x = 0, min_y = 0, max_x = 0, max_y = 0;
-  ComputeSymmetryBounds(cursor_x_, cursor_y_, &min_x, &min_y, &max_x, &max_y);
-  min_x = std::clamp(min_x, 0, sheet_w - 1);
-  min_y = std::clamp(min_y, 0, sheet_h - 1);
-  max_x = std::clamp(max_x, min_x, sheet_w - 1);
-  max_y = std::clamp(max_y, min_y, sheet_h - 1);
-
-  const float zoom = ActiveZoom();
-  const ImVec2 origin = ActiveCanvas().zero_point();
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const ImU32 axis_col = ImGui::GetColorU32(
-      gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.85f)));
-  auto* dl = ActiveCanvas().draw_list();
-
-  if (state_->symmetry_mode == PixelSymmetryMode::kMirrorX ||
-      state_->symmetry_mode == PixelSymmetryMode::kFourWay) {
-    const float mid_x = origin.x + (min_x + max_x + 1) * 0.5f * zoom;
-    dl->AddLine(ImVec2(mid_x, origin.y + min_y * zoom),
-                ImVec2(mid_x, origin.y + (max_y + 1) * zoom), axis_col, 1.5f);
-  }
-  if (state_->symmetry_mode == PixelSymmetryMode::kMirrorY ||
-      state_->symmetry_mode == PixelSymmetryMode::kFourWay) {
-    const float mid_y = origin.y + (min_y + max_y + 1) * 0.5f * zoom;
-    dl->AddLine(ImVec2(origin.x + min_x * zoom, mid_y),
-                ImVec2(origin.x + (max_x + 1) * zoom, mid_y), axis_col, 1.5f);
-  }
+  const auto bounds = ComputePixelSymmetryBounds(
+      cursor_x_, cursor_y_, state_->symmetry_scope, state_->selection.is_active,
+      state_->selection.x, state_->selection.y, state_->selection.width,
+      state_->selection.height, sheet_w, sheet_h);
+  DrawPixelSymmetryAxisGuide(ActiveCanvas().draw_list(),
+                             ActiveCanvas().zero_point(), ActiveZoom(),
+                             state_->symmetry_mode, bounds);
 }
 
 void PixelEditorPanel::SyncAnnotationTarget() {
@@ -4243,89 +4215,29 @@ void PixelEditorPanel::DrawCanvas() {
 
 void PixelEditorPanel::DrawTransparencyGrid(float canvas_width,
                                             float canvas_height) {
-  const float cell_size = 8.0f;  // Checkerboard cell size
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const bool light_surface = theme.surface.ToHSL().l > 0.5f;
-  const gui::Color base_cell = theme.surface;
-  const gui::Color alt_cell =
-      light_surface ? base_cell.Darker(0.10f) : base_cell.Lighter(0.10f);
-  const ImU32 color1 = ImGui::GetColorU32(gui::ConvertColorToImVec4(base_cell));
-  const ImU32 color2 = ImGui::GetColorU32(gui::ConvertColorToImVec4(alt_cell));
-
-  ImVec2 origin = ActiveCanvas().zero_point();
-  int cols = static_cast<int>(canvas_width / cell_size) + 1;
-  int rows = static_cast<int>(canvas_height / cell_size) + 1;
-
-  for (int row = 0; row < rows; row++) {
-    for (int col = 0; col < cols; col++) {
-      bool is_light = (row + col) % 2 == 0;
-      ImVec2 p_min(origin.x + col * cell_size, origin.y + row * cell_size);
-      ImVec2 p_max(std::min(p_min.x + cell_size, origin.x + canvas_width),
-                   std::min(p_min.y + cell_size, origin.y + canvas_height));
-      ActiveCanvas().draw_list()->AddRectFilled(p_min, p_max,
-                                                is_light ? color1 : color2);
-    }
-  }
+  DrawPixelTransparencyGrid(ActiveCanvas().draw_list(),
+                            ActiveCanvas().zero_point(), canvas_width,
+                            canvas_height);
 }
 
 void PixelEditorPanel::DrawCursorCrosshair() {
-  ImVec2 cursor_screen = PixelToScreen(cursor_x_, cursor_y_);
-  float pixel_size = ActiveZoom();
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const ImU32 crosshair_color = ImGui::GetColorU32(
-      gui::ConvertColorToImVec4(theme.error.WithAlpha(0.39f)));
-
-  // Vertical line through cursor pixel
-  ImVec2 v_start(cursor_screen.x + pixel_size / 2,
-                 ActiveCanvas().zero_point().y);
-  ImVec2 v_end(cursor_screen.x + pixel_size / 2,
-               ActiveCanvas().zero_point().y + ActiveCanvas().canvas_size().y);
-  ActiveCanvas().draw_list()->AddLine(v_start, v_end, crosshair_color, 1.0f);
-
-  // Horizontal line through cursor pixel
-  ImVec2 h_start(ActiveCanvas().zero_point().x,
-                 cursor_screen.y + pixel_size / 2);
-  ImVec2 h_end(ActiveCanvas().zero_point().x + ActiveCanvas().canvas_size().x,
-               cursor_screen.y + pixel_size / 2);
-  ActiveCanvas().draw_list()->AddLine(h_start, h_end, crosshair_color, 1.0f);
-
-  // Highlight current pixel with a bright outline
-  ImVec2 pixel_min = cursor_screen;
-  ImVec2 pixel_max(cursor_screen.x + pixel_size, cursor_screen.y + pixel_size);
-  ActiveCanvas().draw_list()->AddRect(
-      pixel_min, pixel_max,
-      ImGui::GetColorU32(
-          gui::ConvertColorToImVec4(theme.text_primary.WithAlpha(0.78f))),
-      0.0f, 2.0f);
+  DrawPixelCursorCrosshair(ActiveCanvas().draw_list(),
+                           ActiveCanvas().zero_point(),
+                           ActiveCanvas().canvas_size(),
+                           PixelToScreen(cursor_x_, cursor_y_), ActiveZoom());
 }
 
 void PixelEditorPanel::DrawBrushPreview() {
-  ImVec2 cursor_screen = PixelToScreen(cursor_x_, cursor_y_);
-  float pixel_size = ActiveZoom();
-  int brush = state_->brush_size;
-  int half = brush / 2;
-
-  // Draw preview of brush area
-  ImVec2 brush_min(cursor_screen.x - half * pixel_size,
-                   cursor_screen.y - half * pixel_size);
-  ImVec2 brush_max(cursor_screen.x + (brush - half) * pixel_size,
-                   cursor_screen.y + (brush - half) * pixel_size);
-
-  // Fill with semi-transparent color preview
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const gui::Color tone = (state_->current_tool == PixelTool::kEraser)
-                              ? theme.error
-                              : theme.success;
-  ImU32 preview_color =
-      ImGui::GetColorU32(gui::ConvertColorToImVec4(tone.WithAlpha(0.20f)));
-  ActiveCanvas().draw_list()->AddRectFilled(brush_min, brush_max,
-                                            preview_color);
-
-  // Outline
-  ImU32 outline_color =
-      ImGui::GetColorU32(gui::ConvertColorToImVec4(tone.WithAlpha(0.78f)));
-  ActiveCanvas().draw_list()->AddRect(brush_min, brush_max, outline_color, 0.0f,
-                                      1.0f);
+  const int w = ActiveCanvasWidth();
+  const int h = ActiveCanvasHeight();
+  const auto bounds = ComputePixelSymmetryBounds(
+      cursor_x_, cursor_y_, state_->symmetry_scope, state_->selection.is_active,
+      state_->selection.x, state_->selection.y, state_->selection.width,
+      state_->selection.height, w, h);
+  DrawPixelBrushAndSymmetryPreview(
+      ActiveCanvas().draw_list(), ActiveCanvas().zero_point(), ActiveZoom(),
+      cursor_x_, cursor_y_, w, h, state_->current_tool, state_->brush_size,
+      state_->symmetry_mode, bounds);
 }
 
 bool PixelEditorPanel::ShouldShowHoverDetails() const {
@@ -4345,12 +4257,16 @@ void PixelEditorPanel::DrawPixelInfoTooltip(const gfx::Bitmap& sheet) {
   const auto& palette = DisplayPalette();
 
   ImGui::BeginTooltip();
-  ImGui::Text(tr("Pos: %d, %d"), cursor_x_, cursor_y_);
-  ImGui::Text(tr("Tile: %d, %d"), cursor_x_ / 8, cursor_y_ / 8);
-  ImGui::Text(tr("Index: %d"), color_index);
-
+  {
+    gui::ScopedTabularFont tabular_tip;
+    ImGui::Text(tr("Pos: %d, %d"), cursor_x_, cursor_y_);
+    ImGui::Text(tr("Tile: %d, %d"), cursor_x_ / 8, cursor_y_ / 8);
+    ImGui::Text(tr("Index: %d"), color_index);
+    if (color_index < palette.size()) {
+      ImGui::Text(tr("SNES: $%04X"), palette[color_index].snes());
+    }
+  }
   if (color_index < palette.size()) {
-    ImGui::Text(tr("SNES: $%04X"), palette[color_index].snes());
     ImVec4 color = gui::ConvertSnesColorToImVec4(palette[color_index]);
     color.w = 1.0f;
     ImGui::ColorButton("##ColorPreview", color, ImGuiColorEditFlags_NoTooltip,
@@ -4364,53 +4280,11 @@ void PixelEditorPanel::DrawPixelInfoTooltip(const gfx::Bitmap& sheet) {
 }
 
 void PixelEditorPanel::DrawTileHighlight(const gfx::Bitmap& sheet) {
-  if (!state_->tile_highlight.active) {
-    return;
-  }
-  if (state_->tile_highlight.sheet_id != state_->current_sheet_id) {
-    return;
-  }
-
-  const double now = ImGui::GetTime();
-  const double elapsed = now - state_->tile_highlight.start_time;
-  if (elapsed > state_->tile_highlight.duration) {
-    state_->tile_highlight.Clear();
-    return;
-  }
-
-  const int tiles_per_row = sheet.width() / 8;
-  if (tiles_per_row <= 0) {
-    return;
-  }
-  const uint16_t tile_index = state_->tile_highlight.tile_index;
-  const int tile_x = static_cast<int>(tile_index % tiles_per_row);
-  const int tile_y = static_cast<int>(tile_index / tiles_per_row);
-
-  const float pulse =
-      0.5f + 0.5f * std::sin(static_cast<float>(elapsed) * 6.0f);
-  const float alpha = 0.25f + (pulse * 0.35f);
-
-  ImVec2 min = PixelToScreen(tile_x * 8, tile_y * 8);
-  ImVec2 max = PixelToScreen(tile_x * 8 + 8, tile_y * 8 + 8);
-
-  ImVec4 sel = gui::GetSelectedColor();
-  sel.w = alpha;
-  const ImU32 fill_color = ImGui::GetColorU32(sel);
-  ImVec4 sel_outline = gui::GetSelectedColor();
-  sel_outline.w = 0.9f;
-  const ImU32 outline_color = ImGui::GetColorU32(sel_outline);
-  ActiveCanvas().draw_list()->AddRectFilled(min, max, fill_color);
-  ActiveCanvas().draw_list()->AddRect(min, max, outline_color, 0.0f, 2.0f);
-
-  if (ShouldShowHoverDetails() && ImGui::IsMouseHoveringRect(min, max)) {
-    ImGui::BeginTooltip();
-    ImGui::Text(tr("Focus tile: %d (sheet %02X)"), tile_index,
-                state_->tile_highlight.sheet_id);
-    if (!state_->tile_highlight.label.empty()) {
-      ImGui::Text("%s", state_->tile_highlight.label.c_str());
-    }
-    ImGui::EndTooltip();
-  }
+  DrawPixelTileHighlight(ActiveCanvas().draw_list(),
+                         ActiveCanvas().zero_point(), ActiveZoom(), sheet,
+                         &state_->tile_highlight, state_->current_sheet_id,
+                         ImGui::GetTime(), gui::GetAnimator().reduced_motion(),
+                         ShouldShowHoverDetails());
 }
 
 void PixelEditorPanel::DrawColorPicker() {
@@ -4491,9 +4365,12 @@ void PixelEditorPanel::DrawColorPicker() {
         state_->current_color_index = static_cast<uint8_t>(i);
       }
       if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        ImGui::Text(tr("Index: %d (0x%X)"), i, i);
-        ImGui::Text(tr("SNES: $%04X"), c);
+        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+        {
+          gui::ScopedTabularFont tabular_swatch;
+          ImGui::Text(tr("Index: %d (0x%X)"), i, i);
+          ImGui::Text(tr("SNES: $%04X"), c);
+        }
         if (i == 0)
           ImGui::TextDisabled(tr("(Transparent)"));
         if (locked_upper) {
@@ -4595,13 +4472,15 @@ void PixelEditorPanel::DrawColorPicker() {
       }
 
       if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
+        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
         if (locked) {
+          gui::ScopedTabularFont tabular_locked;
           ImGui::Text(tr("Index: %d (unavailable)"), i);
           ImGui::TextDisabled("%s",
                               tr("3BPP ROM sheets store indices 0–7; "
                                  "half-offset selects 8–15 at render time."));
         } else {
+          gui::ScopedTabularFont tabular_swatch;
           ImGui::Text(tr("Index: %d (3BPP %s)"), i,
                       high_half ? tr("Hi 8–15") : tr("Lo 0–7"));
           ImGui::Text(tr("SNES: $%04X"), palette[i].snes());
@@ -4796,8 +4675,12 @@ void PixelEditorPanel::DrawStatusBar() {
       "##PixelStatus", ImVec2(0, status_h), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted(status.c_str());
+  {
+    gui::ScopedTabularFont tabular_status;
+    ImGui::TextUnformatted(status.c_str());
+  }
   if (ImGui::IsWindowHovered()) {
+    gui::ScopedTabularFont tabular_status_tip;
     ImGui::SetTooltip("%s", status.c_str());
   }
   ImGui::EndChild();
@@ -4830,10 +4713,12 @@ void PixelEditorPanel::HandleCanvasInput() {
     return;
   }
 
-  // Shift+Right-Click opens the pixel canvas context menu; ordinary Right-Click
-  // acts as an instant eyedropper without altering active_stroke_popout_key_.
+  // Right-Click cancels an active drag/stroke cleanly; otherwise Shift+Right
+  // opens the canvas context menu and plain Right-Click acts as an eyedropper.
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-    if (ImGui::GetIO().KeyShift) {
+    if (is_drawing_ && !ImGui::GetIO().KeyShift) {
+      CancelActiveStroke();
+    } else if (ImGui::GetIO().KeyShift) {
       ImGui::OpenPopup("##PixelCanvasContextMenu");
     } else {
       ApplyEyedropper(cursor_x_, cursor_y_);
@@ -5439,16 +5324,29 @@ void PixelEditorPanel::TransformNudge(int dx, int dy) {
 }
 
 void PixelEditorPanel::HandleCanvasShortcuts(bool skip_zoom_step_hotkeys) {
-  if (!gui::EditorKeyGuard::CanProcessShortcuts())
-    return;
-  if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
-    return;
   const auto& io = ImGui::GetIO();
+  const PixelEditorShortcutGateInput gate{
+      gui::EditorKeyGuard::CanProcessShortcuts(),
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows),
+      io.WantTextInput,
+      ImGui::IsAnyItemActive(),
+      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId),
+  };
+  if (!ShouldHandlePixelEditorShortcuts(gate)) {
+    return;
+  }
+  const bool key_0 =
+      ImGui::IsKeyPressed(ImGuiKey_0) || ImGui::IsKeyPressed(ImGuiKey_Keypad0);
+  if (IsPixelZoomResetShortcut(key_0, io.KeyCtrl, io.KeySuper, io.KeyAlt,
+                               io.KeyShift)) {
+    RequestActiveFit();
+    return;
+  }
   if (io.KeyCtrl || io.KeySuper || io.KeyAlt)
     return;
 
-  // '+'/'-'/'0' zoom & fit hotkeys (skip +/- when GraphicsEditor shortcuts
-  // already stepped zoom this frame so we don't double-zoom).
+  // '+'/'-' zoom hotkeys (skip +/- when GraphicsEditor shortcuts already
+  // stepped zoom this frame so we don't double-zoom).
   if (!skip_zoom_step_hotkeys) {
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) ||
         ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) {
@@ -5457,10 +5355,6 @@ void PixelEditorPanel::HandleCanvasShortcuts(bool skip_zoom_step_hotkeys) {
                ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) {
       StepZoom(-1);
     }
-  }
-  if (!io.KeyShift && (ImGui::IsKeyPressed(ImGuiKey_0) ||
-                       ImGui::IsKeyPressed(ImGuiKey_Keypad0))) {
-    RequestActiveFit();
   }
 
   // Number keys 1-9 pick palette indices directly (respecting depth & guardrails;
@@ -5507,7 +5401,11 @@ void PixelEditorPanel::HandleCanvasShortcuts(bool skip_zoom_step_hotkeys) {
 void PixelEditorPanel::BeginStroke() {
   EndStroke();  // a stroke left open ends here
   pending_stroke_description_.clear();
+  scratch_cancel_asset_id_.reset();
+  scratch_cancel_snapshot_.clear();
   if (auto* scratch = ActiveScratchAsset()) {
+    scratch_cancel_asset_id_ = scratch->id;
+    scratch_cancel_snapshot_ = scratch->pixels;
     scratch_view_->BeginExternalStroke(scratch->id).IgnoreError();
     return;
   }
@@ -5515,6 +5413,8 @@ void PixelEditorPanel::BeginStroke() {
   if (store == nullptr) {
     return;
   }
+  stroke_sheet_was_modified_ =
+      state_->modified_sheets.contains(state_->current_sheet_id);
   stroke_.emplace(*store, state_->current_sheet_id);
   if (!stroke_->ok()) {
     stroke_.reset();
@@ -5545,6 +5445,8 @@ void PixelEditorPanel::ShowStrokeChanges(bool changed) {
 }
 
 void PixelEditorPanel::EndStroke() {
+  scratch_cancel_asset_id_.reset();
+  scratch_cancel_snapshot_.clear();
   if (scratch_view_ && scratch_view_->HasActiveStroke()) {
     scratch_view_->EndExternalStroke();
   }
@@ -5571,8 +5473,94 @@ void PixelEditorPanel::EndStroke() {
             : pending_stroke_description_;
     undo_manager_->Push(std::make_unique<GraphicsPixelEditAction>(
         state_, std::move(diff), description));
+    if (auto* store = ActiveSheetStore(*state_);
+        store != nullptr && store->HasSheet(sheet)) {
+      history_ping_observer_.Sync(
+          sheet, std::nullopt, store->Sheet(sheet),
+          static_cast<int>(zelda3::GraphicsSheetStore::kSheetWidth),
+          static_cast<int>(zelda3::GraphicsSheetStore::kSheetHeight),
+          undo_manager_->UndoStackSize(), undo_manager_->RedoStackSize());
+    }
   }
   pending_stroke_description_.clear();
+}
+
+void PixelEditorPanel::CancelActiveStroke() {
+  const uint16_t saved_sheet = state_->current_sheet_id;
+  const auto saved_scratch = state_->active_scratch_asset_id;
+  gui::Canvas* saved_canvas = active_canvas_;
+  const std::string saved_key = rendering_popout_key_;
+  const bool switched = !active_stroke_popout_key_.empty() &&
+                        ApplyPopoutTarget(active_stroke_popout_key_);
+  if (gesture_tool_ == PixelTool::kSelect) {
+    state_->is_selecting = false;
+    state_->selection.Clear();
+  }
+  if (scratch_view_ && scratch_cancel_asset_id_.has_value()) {
+    if (auto* scratch = scratch_view_->AssetById(*scratch_cancel_asset_id_);
+        scratch != nullptr &&
+        scratch->pixels.size() == scratch_cancel_snapshot_.size()) {
+      scratch->pixels = scratch_cancel_snapshot_;
+      scratch_view_->NotifyAssetPixelsMutated(*scratch_cancel_asset_id_);
+    }
+    if (scratch_view_->HasActiveStroke()) {
+      scratch_view_->EndExternalStroke();
+    }
+  }
+  scratch_cancel_asset_id_.reset();
+  scratch_cancel_snapshot_.clear();
+  if (stroke_) {
+    const uint16_t sheet = stroke_->sheet();
+    const bool restored = RestoreSheetPixelsToSnapshot(*stroke_) > 0;
+    stroke_.reset();
+    if (restored) {
+      RefreshArenaSheet(*state_, sheet);
+    }
+    if (!stroke_sheet_was_modified_) {
+      state_->modified_sheets.erase(sheet);
+    }
+  }
+  is_drawing_ = false;
+  show_tool_preview_ = false;
+  pending_stroke_description_.clear();
+  active_stroke_popout_key_.clear();
+  if (switched) {
+    state_->current_sheet_id = saved_sheet;
+    state_->active_scratch_asset_id = saved_scratch;
+    active_canvas_ = saved_canvas ? saved_canvas : &canvas_;
+    rendering_popout_key_ = saved_key;
+  }
+}
+
+void PixelEditorPanel::ExecuteHistoryStep(bool is_redo) {
+  if (!undo_manager_) {
+    return;
+  }
+  const auto status = is_redo ? (redo_ ? redo_() : undo_manager_->Redo())
+                              : (undo_ ? undo_() : undo_manager_->Undo());
+  history_error_ = status.ok() ? "" : std::string(status.message());
+}
+
+void PixelEditorPanel::SyncHistoryPingObserver(const gfx::Bitmap& sheet) {
+  if (!undo_manager_) {
+    return;
+  }
+  if (const auto* scratch = ActiveScratchAsset()) {
+    history_ping_observer_.Observe(
+        state_->current_sheet_id, scratch->id, scratch->pixels, sheet.width(),
+        sheet.height(), undo_manager_->UndoStackSize(),
+        undo_manager_->RedoStackSize(), is_drawing_, ImGui::GetTime(),
+        &change_ping_);
+    return;
+  }
+  if (auto* store = ActiveSheetStore(*state_);
+      store != nullptr && store->HasSheet(state_->current_sheet_id)) {
+    history_ping_observer_.Observe(
+        state_->current_sheet_id, std::nullopt,
+        store->Sheet(state_->current_sheet_id), sheet.width(), sheet.height(),
+        undo_manager_->UndoStackSize(), undo_manager_->RedoStackSize(),
+        is_drawing_, ImGui::GetTime(), &change_ping_);
+  }
 }
 
 bool PixelEditorPanel::HandlePanInput() {
@@ -5589,29 +5577,9 @@ bool PixelEditorPanel::HandlePanInput() {
 }
 
 void PixelEditorPanel::DrawPixelGrids(float canvas_width, float canvas_height) {
-  auto* draw_list = ActiveCanvas().draw_list();
-  const ImVec2 origin = ActiveCanvas().zero_point();
-  const float zoom = ActiveZoom();
-  auto lines = [&](float step, ImU32 color, float thickness) {
-    for (float x = step; x < canvas_width; x += step) {
-      draw_list->AddLineV(origin.x + x, origin.y, origin.y + canvas_height,
-                          color, thickness);
-    }
-    for (float y = step; y < canvas_height; y += step) {
-      draw_list->AddLineH(origin.x, origin.x + canvas_width, origin.y + y,
-                          color, thickness);
-    }
-  };
-  if (state_->show_pixel_grid && zoom >= 6.0f) {
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-    lines(zoom,
-          ImGui::GetColorU32(
-              gui::ConvertColorToImVec4(theme.editor_grid.WithAlpha(0.11f))),
-          1.0f);
-  }
-  if (state_->show_tile_boundaries) {
-    lines(16.0f * zoom, ImGui::GetColorU32(gui::GetInfoColor()), 1.5f);
-  }
+  DrawPixelCanvasGrids(ActiveCanvas().draw_list(), ActiveCanvas().zero_point(),
+                       canvas_width, canvas_height, ActiveZoom(),
+                       state_->show_pixel_grid, state_->show_tile_boundaries);
 }
 
 void PixelEditorPanel::DrawPaletteRowPicker() {

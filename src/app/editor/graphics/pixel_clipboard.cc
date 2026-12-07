@@ -20,6 +20,13 @@ absl::StatusOr<std::vector<uint8_t>> EncodeClipboardPng(
       indices.size() != static_cast<size_t>(width) * height) {
     return absl::InvalidArgumentError("Clipboard image has no pixels");
   }
+  for (uint8_t index : indices) {
+    if (index >= colors.size()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Clipboard pixel index %u exceeds destination depth (%zu colors)",
+          static_cast<unsigned>(index), colors.size()));
+    }
+  }
   std::vector<std::array<uint8_t, 4>> palette;
   for (size_t i = 0; i < colors.size(); ++i) {
     palette.push_back({colors[i][0], colors[i][1], colors[i][2],
@@ -104,6 +111,10 @@ absl::StatusOr<ClipboardPaste> MapClipboardPng(
   return paste;
 }
 
+bool ClipboardPasteRequiresReview(const ClipboardPaste& paste) {
+  return paste.remapped > 0 || paste.above_depth > 0;
+}
+
 std::string DescribeClipboardPaste(const ClipboardPaste& paste) {
   std::vector<std::string> parts;
   if (paste.kept > 0) {
@@ -121,6 +132,9 @@ std::string DescribeClipboardPaste(const ClipboardPaste& paste) {
   if (paste.above_depth > 0) {
     parts.push_back(absl::StrFormat("%d above color %d", paste.above_depth,
                                     paste.highest_color));
+  }
+  if (parts.empty()) {
+    return absl::StrFormat("%dx%d: empty", paste.width, paste.height);
   }
   return absl::StrFormat("%dx%d: %s", paste.width, paste.height,
                          absl::StrJoin(parts, ", "));

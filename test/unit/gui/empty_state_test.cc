@@ -164,6 +164,22 @@ TEST_F(EmptyStateTest, ActionActivationReturnsTrueAndInvokesCallbackOnce) {
   EXPECT_EQ(calls, 1);
 }
 
+TEST_F(EmptyStateTest,
+       CompactEmptyStateUsesMinimalTopPaddingInsteadOfOpticalSlack) {
+  // Inline compact empty states inside drawers/inspectors must stay tight
+  // regardless of available height so sibling sections below remain reachable.
+  EXPECT_FLOAT_EQ(ComputeEmptyStateTopPadding(600.0f, 80.0f, /*compact=*/true),
+                  8.0f);
+  EXPECT_FLOAT_EQ(ComputeEmptyStateTopPadding(90.0f, 80.0f, /*compact=*/true),
+                  8.0f);
+
+  // Full-pane empty states retain ~45% optical vertical centering on a 4px grid.
+  const float full_pad =
+      ComputeEmptyStateTopPadding(600.0f, 80.0f, /*compact=*/false);
+  EXPECT_GT(full_pad, 24.0f);
+  EXPECT_FLOAT_EQ(full_pad, 232.0f);  // floor((520 * 0.45) / 4) * 4 = 232
+}
+
 }  // namespace
 }  // namespace gui
 }  // namespace yaze

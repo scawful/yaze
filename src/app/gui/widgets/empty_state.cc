@@ -32,7 +32,13 @@ void CenterNextItem(float width) {
 float ComputeEmptyStateTopPadding(float avail_height, float content_height,
                                   bool compact) {
   const float min_top_pad = compact ? 8.0f : 24.0f;
-  const float min_bottom_pad = compact ? 8.0f : 16.0f;
+  // Compact empty states sit inline inside drawers/inspectors alongside other
+  // sections; applying full-pane vertical slack would push sibling sections
+  // off the bottom of the pane.
+  if (compact) {
+    return min_top_pad;
+  }
+  const float min_bottom_pad = 16.0f;
   if (avail_height <= 0.0f || content_height < 0.0f) {
     return min_top_pad;
   }

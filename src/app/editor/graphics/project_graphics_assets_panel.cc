@@ -21,8 +21,11 @@
 #include "app/editor/registry/window_context.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/draw_sampling.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/overworld_graphics_preview.h"
 #include "core/project.h"
@@ -1148,8 +1151,7 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
     RescanForScope();
   }
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_REFRESH "##rescan_assets",
-                    ImVec2(refresh_w, refresh_w))) {
+  if (gui::SmallIconButton(ICON_MD_REFRESH "##rescan_assets", refresh_w)) {
     const auto* project = ContentRegistry::Context::current_project();
     EnsureCustomManifestLoaded(project);
     RefreshPreviewAssets(project);
@@ -1200,15 +1202,18 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
   ImGui::SetNextItemWidth(search_w);
   ImGui::InputTextWithHint("##asset_search", "Search name, map ($XX), path...",
                            search_buf_.data(), search_buf_.size());
+  if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape) && search_buf_[0] != '\0') {
+    search_buf_[0] = '\0';
+  }
   if (has_search) {
     ImGui::SameLine();
     const float btn_sz = ImGui::GetFrameHeight();
-    if (ImGui::Button(ICON_MD_CLOSE "##clear_asset_search",
-                      ImVec2(btn_sz, btn_sz))) {
+    if (gui::SmallIconButton(ICON_MD_CLOSE "##clear_asset_search", btn_sz)) {
       search_buf_[0] = '\0';
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Clear search filter");
+      ImGui::SetTooltip("Clear search filter (Esc)");
     }
   }
   if (fmt_same_line) {
@@ -1229,6 +1234,7 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
   }
 
   {
+    gui::ScopedTabularFont tabular;
     gui::TextWrapScope wrap_scope(0.0f);
     if (filtered_count != static_cast<int>(assets_.size())) {
       ImGui::TextDisabled("%d / %zu assets", filtered_count, assets_.size());
@@ -1237,6 +1243,7 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
     }
   }
   if (!preview_assets_.empty()) {
+    gui::ScopedTabularFont tabular;
     const std::string prev_text =
         absl::StrFormat("· Preview:%zu", preview_assets_.size());
     SameLineIfFits(ImGui::CalcTextSize(prev_text.c_str()).x);
@@ -1244,6 +1251,7 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls(int filtered_count) {
     ImGui::TextColored(gui::GetPrimaryVec4(), "%s", prev_text.c_str());
   }
   if (count_expanded_slots > 0) {
+    gui::ScopedTabularFont tabular;
     const std::string exp_text =
         absl::StrFormat("· %d expanded (>=$DF)", count_expanded_slots);
     SameLineIfFits(ImGui::CalcTextSize(exp_text.c_str()).x);
@@ -1266,6 +1274,31 @@ void ProjectGraphicsAssetsPanel::DrawAssetList(
       !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
   HandleAssetListKeyboardNav(visible_indices, can_keyboard_nav);
 
+  if (visible_indices.empty()) {
+    if (ImGui::BeginChild("##project_gfx_assets_empty",
+                          ImVec2(0.0f, list_height), ImGuiChildFlags_Borders)) {
+      if (assets_.empty()) {
+        gui::DrawEmptyState(
+            {ICON_MD_FOLDER_OPEN, "No graphics assets found",
+             "Scan a project or custom folder to browse planar sheets, "
+             "manifests, and PNGs.",
+             nullptr, nullptr, true});
+      } else {
+        gui::DrawEmptyState(
+            {ICON_MD_FILTER_ALT_OFF, "No assets match filter",
+             "No project graphics assets match the current search or format "
+             "filter.",
+             HasActiveFilters() ? "Clear filter" : nullptr,
+             [this]() { ClearFilters(); }, true});
+      }
+    }
+    ImGui::EndChild();
+    return;
+  }
+
+  const ImU32 swatch_border_col = ImGui::GetColorU32(gui::ConvertColorToImVec4(
+      gui::ThemeManager::Get().GetCurrentTheme().border.WithAlpha(0.78f)));
+
   if (ImGui::BeginTable("##project_gfx_assets_table", 4,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                             ImGuiTableFlags_ScrollY |
@@ -1281,126 +1314,142 @@ void ProjectGraphicsAssetsPanel::DrawAssetList(
                             std::min(avail_x * 0.25f, em * 5.8f));
     ImGui::TableHeadersRow();
 
-    if (visible_indices.empty()) {
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::TableNextColumn();
-      ImGui::TextDisabled(assets_.empty() ? "No graphics assets found"
-                                          : "No assets match filter");
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(visible_indices.size()));
+    if (scroll_to_selected_) {
+      for (int row = 0; row < static_cast<int>(visible_indices.size()); ++row) {
+        if (visible_indices[static_cast<size_t>(row)] == selected_index_) {
+          clipper.IncludeItemByIndex(row);
+          break;
+        }
+      }
     }
+    while (clipper.Step()) {
+      for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+        const int i = visible_indices[static_cast<size_t>(row)];
+        const auto& asset = assets_[i];
+        const bool selected = (i == selected_index_);
+        const std::string norm_key = asset.path.lexically_normal().string();
+        const auto badge_it = preview_map_badges_.find(norm_key);
+        const auto meta_it = asset_meta_.find(norm_key);
+        const AssetListMeta* list_meta =
+            meta_it != asset_meta_.end() ? &meta_it->second : nullptr;
+        const bool has_maps =
+            badge_it != preview_map_badges_.end() && !badge_it->second.empty();
 
-    for (int i : visible_indices) {
-      const auto& asset = assets_[i];
-      const bool selected = (i == selected_index_);
-      const std::string norm_key = asset.path.lexically_normal().string();
-      const auto badge_it = preview_map_badges_.find(norm_key);
-      const auto meta_it = asset_meta_.find(norm_key);
-      const AssetListMeta* list_meta =
-          meta_it != asset_meta_.end() ? &meta_it->second : nullptr;
-      const bool has_maps =
-          badge_it != preview_map_badges_.end() && !badge_it->second.empty();
-
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      const char* fmt_tag = CompactFormatTag(asset.format);
-      const std::string row_label = absl::StrFormat("%s##asset_%d", fmt_tag, i);
-      const ImVec4 fmt_color =
-          ((list_meta != nullptr && !list_meta->custom_asset_id.empty()) ||
-           has_maps)
-              ? gui::GetPrimaryVec4()
-              : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-      {
-        gui::StyleColorGuard fmt_guard(ImGuiCol_Text, fmt_color);
-        if (ImGui::Selectable(row_label.c_str(), selected,
-                              ImGuiSelectableFlags_SpanAllColumns)) {
-          SelectAsset(i);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        const char* fmt_tag = CompactFormatTag(asset.format);
+        const std::string row_label =
+            absl::StrFormat("%s##asset_%d", fmt_tag, i);
+        const ImVec4 fmt_color =
+            ((list_meta != nullptr && !list_meta->custom_asset_id.empty()) ||
+             has_maps)
+                ? gui::GetPrimaryVec4()
+                : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        {
+          gui::StyleColorGuard fmt_guard(ImGuiCol_Text, fmt_color);
+          if (ImGui::Selectable(row_label.c_str(), selected,
+                                ImGuiSelectableFlags_SpanAllColumns)) {
+            SelectAsset(i);
+          }
         }
-      }
-      if (selected && scroll_to_selected_) {
-        ImGui::SetScrollHereY(0.5f);
-        scroll_to_selected_ = false;
-      }
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-        ImGui::BeginTooltip();
+        if (selected && scroll_to_selected_) {
+          ImGui::SetScrollHereY(0.5f);
+          scroll_to_selected_ = false;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+          ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+          ImGui::TextUnformatted(asset.name.c_str());
+          if (asset.relative_path != asset.name) {
+            ImGui::TextDisabled("%s", asset.relative_path.c_str());
+          }
+          {
+            gui::ScopedTabularFont tabular;
+            if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
+              ImGui::TextDisabled(
+                  "%s · %d tiles (%zu bytes)",
+                  zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
+                  asset.tile_count, asset.file_size);
+            } else {
+              ImGui::TextDisabled(
+                  "%s (%zu bytes)",
+                  zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
+                  asset.file_size);
+            }
+          }
+          if (list_meta != nullptr && list_meta->has_palette) {
+            ImGui::TextColored(gui::GetPrimaryVec4(), "Palette: %s",
+                               list_meta->palette_hint.c_str());
+          }
+          if (has_maps) {
+            gui::ScopedTabularFont tabular;
+            ImGui::TextColored(gui::GetSuccessVec4(), "Maps: %s",
+                               FormatMapBadge(badge_it->second, 0).c_str());
+          }
+          ImGui::EndTooltip();
+        }
+
+        ImGui::TableNextColumn();
         ImGui::TextUnformatted(asset.name.c_str());
-        if (asset.relative_path != asset.name) {
-          ImGui::TextDisabled("%s", asset.relative_path.c_str());
-        }
-        if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
-          ImGui::TextDisabled(
-              "%s · %d tiles (%zu bytes)",
-              zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
-              asset.tile_count, asset.file_size);
+
+        ImGui::TableNextColumn();
+        if (list_meta != nullptr && list_meta->has_palette &&
+            list_meta->swatch_count > 0) {
+          const float cell_w =
+              std::max(12.0f, ImGui::GetContentRegionAvail().x);
+          const float sw_h = std::max(8.0f, em * 0.65f);
+          const int n = std::min(list_meta->swatch_count, 4);
+          const float total_w =
+              std::min(cell_w, static_cast<float>(n) * 5.0f + 2.0f);
+          const ImVec2 p0 = ImGui::GetCursorScreenPos();
+          const float py =
+              p0.y + std::max(0.0f, (ImGui::GetTextLineHeight() - sw_h) * 0.5f);
+          ImGui::Dummy(ImVec2(total_w, ImGui::GetTextLineHeight()));
+          ImDrawList* draw = ImGui::GetWindowDrawList();
+          const float sw_w =
+              std::max(2.0f, (total_w - 2.0f) / static_cast<float>(n));
+          for (int c = 0; c < n; ++c) {
+            const float x0 = p0.x + 1.0f + static_cast<float>(c) * sw_w;
+            const float x1 =
+                (c == n - 1) ? (p0.x + total_w - 1.0f) : (x0 + sw_w);
+            draw->AddRectFilled(
+                ImVec2(x0, py), ImVec2(x1, py + sw_h),
+                Bgr555ToImU32(
+                    list_meta->swatch_bgr555[static_cast<size_t>(c)]));
+          }
+          draw->AddRect(ImVec2(p0.x, py), ImVec2(p0.x + total_w, py + sw_h),
+                        swatch_border_col);
+        } else if (asset.format == zelda3::ProjectGraphicsAssetFormat::kPng) {
+          ImGui::TextDisabled("img");
+        } else if (asset.format ==
+                   zelda3::ProjectGraphicsAssetFormat::kSheetManifestJson) {
+          ImGui::TextDisabled("-");
         } else {
-          ImGui::TextDisabled(
-              "%s (%zu bytes)",
-              zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
-              asset.file_size);
+          ImGui::TextDisabled("gray");
         }
-        if (list_meta != nullptr && list_meta->has_palette) {
-          ImGui::TextColored(gui::GetPrimaryVec4(), "Palette: %s",
-                             list_meta->palette_hint.c_str());
-        }
-        if (has_maps) {
-          ImGui::TextColored(gui::GetSuccessVec4(), "Maps: %s",
-                             FormatMapBadge(badge_it->second, 0).c_str());
-        }
-        ImGui::EndTooltip();
-      }
 
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(asset.name.c_str());
-
-      ImGui::TableNextColumn();
-      if (list_meta != nullptr && list_meta->has_palette &&
-          list_meta->swatch_count > 0) {
-        const float cell_w = std::max(12.0f, ImGui::GetContentRegionAvail().x);
-        const float sw_h = std::max(8.0f, em * 0.65f);
-        const int n = std::min(list_meta->swatch_count, 4);
-        const float total_w =
-            std::min(cell_w, static_cast<float>(n) * 5.0f + 2.0f);
-        const ImVec2 p0 = ImGui::GetCursorScreenPos();
-        const float py =
-            p0.y + std::max(0.0f, (ImGui::GetTextLineHeight() - sw_h) * 0.5f);
-        ImGui::Dummy(ImVec2(total_w, ImGui::GetTextLineHeight()));
-        ImDrawList* draw = ImGui::GetWindowDrawList();
-        const float sw_w =
-            std::max(2.0f, (total_w - 2.0f) / static_cast<float>(n));
-        for (int c = 0; c < n; ++c) {
-          const float x0 = p0.x + 1.0f + static_cast<float>(c) * sw_w;
-          const float x1 = (c == n - 1) ? (p0.x + total_w - 1.0f) : (x0 + sw_w);
-          draw->AddRectFilled(
-              ImVec2(x0, py), ImVec2(x1, py + sw_h),
-              Bgr555ToImU32(list_meta->swatch_bgr555[static_cast<size_t>(c)]));
+        ImGui::TableNextColumn();
+        {
+          gui::ScopedTabularFont tabular;
+          if (has_maps) {
+            const std::string badge = FormatMapBadge(badge_it->second, 2);
+            ImGui::TextColored(gui::GetSuccessVec4(), "%s", badge.c_str());
+          } else if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
+            ImGui::TextDisabled("%dt", asset.tile_count);
+          } else if (asset.format ==
+                     zelda3::ProjectGraphicsAssetFormat::kSheetManifestJson) {
+            if (asset.manifest_expanded_sheet_count > 0) {
+              ImGui::TextColored(gui::GetSuccessVec4(), "%d>$DF",
+                                 asset.manifest_expanded_sheet_count);
+            } else {
+              ImGui::TextDisabled("%zu sh", asset.manifest_sheet_ids.size());
+            }
+          } else {
+            ImGui::TextDisabled("%s",
+                                FormatByteSizeCompact(asset.file_size).c_str());
+          }
         }
-        draw->AddRect(ImVec2(p0.x, py), ImVec2(p0.x + total_w, py + sw_h),
-                      IM_COL32(72, 76, 86, 200));
-      } else if (asset.format == zelda3::ProjectGraphicsAssetFormat::kPng) {
-        ImGui::TextDisabled("img");
-      } else if (asset.format ==
-                 zelda3::ProjectGraphicsAssetFormat::kSheetManifestJson) {
-        ImGui::TextDisabled("-");
-      } else {
-        ImGui::TextDisabled("gray");
-      }
-
-      ImGui::TableNextColumn();
-      if (has_maps) {
-        const std::string badge = FormatMapBadge(badge_it->second, 2);
-        ImGui::TextColored(gui::GetSuccessVec4(), "%s", badge.c_str());
-      } else if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
-        ImGui::TextDisabled("%dt", asset.tile_count);
-      } else if (asset.format ==
-                 zelda3::ProjectGraphicsAssetFormat::kSheetManifestJson) {
-        if (asset.manifest_expanded_sheet_count > 0) {
-          ImGui::TextColored(gui::GetSuccessVec4(), "%d>$DF",
-                             asset.manifest_expanded_sheet_count);
-        } else {
-          ImGui::TextDisabled("%zu sh", asset.manifest_sheet_ids.size());
-        }
-      } else {
-        ImGui::TextDisabled("%s",
-                            FormatByteSizeCompact(asset.file_size).c_str());
       }
     }
     ImGui::EndTable();
@@ -1606,6 +1655,7 @@ void ProjectGraphicsAssetsPanel::DrawZoomBar(const char* detail_suffix) {
   }
 
   if (preview_width_ > 0 && preview_height_ > 0) {
+    gui::ScopedTabularFont tabular;
     const float shown_scale =
         (zoom_mode_ == PreviewZoomMode::kFit)
             ? last_effective_scale_
@@ -1720,8 +1770,12 @@ void ProjectGraphicsAssetsPanel::DrawPreviewCanvas(const char* child_id,
                        render_rect.min, render_rect.max, ImVec2(0, 0),
                        ImVec2(1, 1), IM_COL32_WHITE);
       }
-      draw->AddRect(render_rect.min, render_rect.max,
-                    IM_COL32(160, 160, 175, 160), 0.0f, 1.0f);
+      const ImU32 preview_border_col =
+          ImGui::GetColorU32(gui::ConvertColorToImVec4(
+              gui::ThemeManager::Get().GetCurrentTheme().border.WithAlpha(
+                  0.65f)));
+      draw->AddRect(render_rect.min, render_rect.max, preview_border_col, 0.0f,
+                    1.0f);
     } else {
       ImGui::TextDisabled("%s", prep_label);
     }
@@ -1745,11 +1799,12 @@ void ProjectGraphicsAssetsPanel::DrawAssetInspector(
     gui::TextWrapScope wrap_scope(0.0f);
     ImGui::Text("%s %s", ICON_MD_IMAGE, asset.name.c_str());
   }
-  const std::string meta_text = absl::StrFormat(
-      "(%s, %s)", zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
-      FormatByteSizeCompact(asset.file_size));
-  SameLineIfFits(ImGui::CalcTextSize(meta_text.c_str()).x);
   {
+    gui::ScopedTabularFont tabular;
+    const std::string meta_text = absl::StrFormat(
+        "(%s, %s)", zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
+        FormatByteSizeCompact(asset.file_size));
+    SameLineIfFits(ImGui::CalcTextSize(meta_text.c_str()).x);
     gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", meta_text.c_str());
   }
@@ -2016,17 +2071,20 @@ void ProjectGraphicsAssetsPanel::DrawAssetMetadataSection(
   gui::TextWrapScope wrap_scope(0.0f);
   draw_readonly_field("Relative path", "##meta_rel_path", asset.relative_path);
   draw_readonly_field("Full path", "##meta_full_path", asset.path.string());
-  ImGui::TextDisabled("Size: %zu bytes | Format: %s", asset.file_size,
-                      zelda3::ProjectGraphicsAssetFormatLabel(asset.format));
-  if (preview_width_ > 0 && preview_height_ > 0) {
-    if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
-      ImGui::TextDisabled("Geometry: %dx%d px (%d tiles, %dbpp)",
-                          preview_width_, preview_height_, asset.tile_count,
-                          decoded_planar_.bpp);
-    } else {
-      ImGui::TextDisabled("Geometry: %dx%d px (%s)", preview_width_,
-                          preview_height_,
-                          preview_is_rgba_ ? "RGBA" : "Indexed");
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled("Size: %zu bytes | Format: %s", asset.file_size,
+                        zelda3::ProjectGraphicsAssetFormatLabel(asset.format));
+    if (preview_width_ > 0 && preview_height_ > 0) {
+      if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
+        ImGui::TextDisabled("Geometry: %dx%d px (%d tiles, %dbpp)",
+                            preview_width_, preview_height_, asset.tile_count,
+                            decoded_planar_.bpp);
+      } else {
+        ImGui::TextDisabled("Geometry: %dx%d px (%s)", preview_width_,
+                            preview_height_,
+                            preview_is_rgba_ ? "RGBA" : "Indexed");
+      }
     }
   }
   if (!metadata_sha256_.empty()) {

@@ -16,6 +16,7 @@
 #include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/graphics/palette_reorder_control.h"
 #include "app/editor/graphics/pixel_clipboard.h"
+#include "app/editor/graphics/pixel_editor_ux_helpers.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
@@ -527,6 +528,18 @@ class PixelEditorPanel : public WindowContent {
    */
   void EndStroke();
 
+  /**
+   * @brief Aborts an in-progress stroke/shape/selection gesture and restores
+   *        the pre-stroke pixels cleanly without polluting Undo.
+   */
+  void CancelActiveStroke();
+
+  /// Executes an Undo or Redo step and triggers the dirty-bounds change-ping.
+  void ExecuteHistoryStep(bool is_redo);
+
+  /// Tracks undo/redo depth transitions for keyboard-triggered Undo/Redo pings.
+  void SyncHistoryPingObserver(const gfx::Bitmap& sheet);
+
   /// The stroke's edit on the current sheet (starting one if needed), or
   /// null when the sheet cannot be edited: graphics are not loaded, or the
   /// Arena shows another open ROM's sheets.
@@ -623,6 +636,11 @@ class PixelEditorPanel : public WindowContent {
   // The stroke in progress (mouse-down to mouse-up, or one paste or cut).
   std::optional<zelda3::GraphicsSheetStore::Edit> stroke_;
   std::string pending_stroke_description_;
+  bool stroke_sheet_was_modified_ = false;
+  std::optional<uint64_t> scratch_cancel_asset_id_;
+  std::vector<uint8_t> scratch_cancel_snapshot_;
+  PixelChangePingState change_ping_;
+  PixelHistoryPingObserver history_ping_observer_;
 
   // Mouse tracking for tools
   bool is_drawing_ = false;
