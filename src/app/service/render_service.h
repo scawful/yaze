@@ -58,7 +58,11 @@ constexpr uint32_t kExits = 1 << 2;      // exit player spawns (X + room id)
 constexpr uint32_t kHoles = 1 << 3;      // hole entrances (H + entrance id)
 constexpr uint32_t kItems = 1 << 4;      // hidden items (I + item id)
 constexpr uint32_t kGrid = 1 << 5;       // 16px grid + screen boundaries
-constexpr uint32_t kAll = ~0u;
+// Tint each 8x8 BG quadrant whose Tile16 SNES priority bit (0x2000) is set.
+// Kept opt-in (excluded from kAll), like RenderOverlay::kWater, so existing
+// --overlays=all renders remain backward-compatible.
+constexpr uint32_t kPriority = 1 << 6;
+constexpr uint32_t kAll = ~0u & ~kPriority;
 }  // namespace OverworldOverlay
 
 struct OverworldRenderRequest {

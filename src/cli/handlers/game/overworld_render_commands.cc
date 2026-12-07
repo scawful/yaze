@@ -68,39 +68,6 @@ class ScopedLyraRomAddresses {
   core::RomAddressOverrides saved_;
 };
 
-absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s) {
-  uint32_t flags = ow::kNone;
-  std::istringstream ss(s);
-  std::string tok;
-  while (std::getline(ss, tok, ',')) {
-    tok.erase(0, tok.find_first_not_of(" \t"));
-    if (!tok.empty())
-      tok.erase(tok.find_last_not_of(" \t") + 1);
-    if (tok.empty())
-      continue;
-    if (tok == "sprites")
-      flags |= ow::kSprites;
-    else if (tok == "entrances")
-      flags |= ow::kEntrances;
-    else if (tok == "exits")
-      flags |= ow::kExits;
-    else if (tok == "holes")
-      flags |= ow::kHoles;
-    else if (tok == "items")
-      flags |= ow::kItems;
-    else if (tok == "grid")
-      flags |= ow::kGrid;
-    else if (tok == "all")
-      flags = ow::kAll & ~ow::kGrid;  // grid stays opt-in
-    else
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Unknown overlay '%s' (expected sprites, entrances, "
-                          "exits, holes, items, grid, all)",
-                          tok));
-  }
-  return flags;
-}
-
 absl::StatusOr<bool> ParseAreaOverlay(const std::string& value) {
   if (value == "on" || value == "true" || value == "1")
     return true;
@@ -411,6 +378,41 @@ ResolveEffectiveProjectForSourceRoot(
 }
 
 }  // namespace
+
+absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s) {
+  uint32_t flags = ow::kNone;
+  std::istringstream ss(s);
+  std::string tok;
+  while (std::getline(ss, tok, ',')) {
+    const size_t first = tok.find_first_not_of(" \t");
+    if (first == std::string::npos)
+      continue;
+    tok.erase(0, first);
+    tok.erase(tok.find_last_not_of(" \t") + 1);
+    if (tok == "sprites")
+      flags |= ow::kSprites;
+    else if (tok == "entrances")
+      flags |= ow::kEntrances;
+    else if (tok == "exits")
+      flags |= ow::kExits;
+    else if (tok == "holes")
+      flags |= ow::kHoles;
+    else if (tok == "items")
+      flags |= ow::kItems;
+    else if (tok == "grid")
+      flags |= ow::kGrid;
+    else if (tok == "priority")
+      flags |= ow::kPriority;
+    else if (tok == "all")
+      flags |= ow::kAll & ~ow::kGrid;  // grid and priority stay opt-in
+    else
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Unknown overlay '%s' (expected sprites, entrances, "
+                          "exits, holes, items, grid, priority, all)",
+                          tok));
+  }
+  return flags;
+}
 
 nlohmann::json BuildNativeSourceGraphicsProvenance(
     const std::string& spec_rel_path, const core::GfxSheetSource& source) {

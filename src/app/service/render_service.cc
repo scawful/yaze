@@ -668,6 +668,79 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     return lx >= 0 && ly >= 0 && lx < width && ly < height;
   };
 
+  if (flags & OverworldOverlay::kPriority) {
+    // Highlight every 8x8 BG quadrant whose Tile16 SNES priority bit (0x2000)
+    // is set. Drawn before grid/entity markers so labels stay legible.
+    constexpr uint8_t kTintR = 0;
+    constexpr uint8_t kTintG = 225;
+    constexpr uint8_t kTintB = 225;
+    constexpr uint8_t kTintA = 110;
+    constexpr uint8_t kBorderR = 0;
+    constexpr uint8_t kBorderG = 255;
+    constexpr uint8_t kBorderB = 255;
+    constexpr uint8_t kBorderA = 210;
+
+    const std::map<uint16_t, std::array<uint16_t, 4>>* display_words = nullptr;
+    if (auto it = req.graphics_display_overrides.find(parent);
+        it != req.graphics_display_overrides.end() &&
+        !it->second.display_words.empty()) {
+      display_words = &it->second.display_words;
+    }
+
+    for (int dy = 0; dy < rows; ++dy) {
+      for (int dx = 0; dx < cols; ++dx) {
+        const int screen = parent + dx + dy * 8;
+        const int world = zelda3::WorldForOverworldMap(screen);
+        const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
+        if (local_index < 0)
+          continue;
+        const auto& world_blockset = overworld.GetMapTiles(world);
+        const auto tiles16 = overworld.Tiles16ForMap(screen);
+        const int super_y = local_index / 8;
+        const int super_x = local_index % 8;
+
+        for (int ty = 0; ty < 32; ++ty) {
+          for (int tx = 0; tx < 32; ++tx) {
+            const int xt = tx + super_x * 32;
+            const int yt = ty + super_y * 32;
+            if (xt < 0 || yt < 0 ||
+                xt >= static_cast<int>(world_blockset.size()) ||
+                yt >= static_cast<int>(world_blockset[xt].size())) {
+              continue;
+            }
+            const uint16_t tile16_id = world_blockset[xt][yt];
+            const std::array<uint16_t, 4>* override_words = nullptr;
+            if (display_words != nullptr) {
+              if (auto ov = display_words->find(tile16_id);
+                  ov != display_words->end()) {
+                override_words = &ov->second;
+              }
+            }
+            if (override_words == nullptr && tile16_id >= tiles16.size()) {
+              continue;
+            }
+            const float base_x = static_cast<float>(dx * kScreen + tx * 16);
+            const float base_y = static_cast<float>(dy * kScreen + ty * 16);
+            for (int q = 0; q < 4; ++q) {
+              const bool priority =
+                  override_words != nullptr
+                      ? gfx::WordToTileInfo((*override_words)[q]).over_
+                      : tiles16[tile16_id].tiles_info[q].over_;
+              if (!priority)
+                continue;
+              const float qx = base_x + static_cast<float>((q & 1) * 8);
+              const float qy = base_y + static_cast<float>((q >> 1) * 8);
+              draw.DrawFilledRect(qx, qy, 8.0f, 8.0f, kTintR, kTintG, kTintB,
+                                  kTintA);
+              draw.DrawRect(qx, qy, 8.0f, 8.0f, kBorderR, kBorderG, kBorderB,
+                            kBorderA);
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (flags & OverworldOverlay::kGrid) {
     for (int x = 0; x <= width; x += 16) {
       const bool edge = x % kScreen == 0;

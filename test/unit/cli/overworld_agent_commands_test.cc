@@ -1038,5 +1038,204 @@ TEST(OverworldExportNativeSourceCommandTest, SourceRootValidation) {
   }
 }
 
+TEST(OverworldRenderPriorityOverlayTest, ParsesPriorityAndPreservesAllCompat) {
+  namespace ow = app::service::OverworldOverlay;
+
+  auto priority_only = handlers::ParseOverworldOverlays("priority");
+  ASSERT_TRUE(priority_only.ok()) << priority_only.status();
+  EXPECT_EQ(*priority_only, ow::kPriority);
+
+  auto combined = handlers::ParseOverworldOverlays("sprites, priority");
+  ASSERT_TRUE(combined.ok()) << combined.status();
+  EXPECT_EQ(*combined, ow::kSprites | ow::kPriority);
+
+  // `all` stays backward-compatible: grid and priority remain opt-in.
+  auto all_only = handlers::ParseOverworldOverlays("all");
+  ASSERT_TRUE(all_only.ok()) << all_only.status();
+  EXPECT_EQ(*all_only, ow::kAll & ~ow::kGrid);
+  EXPECT_EQ(*all_only & ow::kPriority, 0u);
+  EXPECT_EQ(*all_only & ow::kGrid, 0u);
+
+  // Combining `all` with `priority` works in either order.
+  auto all_then_priority = handlers::ParseOverworldOverlays("all,priority");
+  ASSERT_TRUE(all_then_priority.ok()) << all_then_priority.status();
+  EXPECT_EQ(*all_then_priority, (ow::kAll & ~ow::kGrid) | ow::kPriority);
+
+  auto priority_then_all = handlers::ParseOverworldOverlays("priority,all");
+  ASSERT_TRUE(priority_then_all.ok()) << priority_then_all.status();
+  EXPECT_EQ(*priority_then_all, (ow::kAll & ~ow::kGrid) | ow::kPriority);
+
+  auto unknown = handlers::ParseOverworldOverlays("bogus");
+  EXPECT_TRUE(absl::IsInvalidArgument(unknown.status()));
+  EXPECT_THAT(std::string(unknown.status().message()),
+              ::testing::HasSubstr("priority"));
+
+  handlers::OverworldRenderCommandHandler render_cmd;
+  EXPECT_THAT(render_cmd.GetUsage(), ::testing::HasSubstr("priority"));
+  resources::ArgumentParser valid_args(
+      {"--screen=0x23", "--out=/tmp/ow-priority.png", "--overlays=priority"});
+  EXPECT_TRUE(render_cmd.ValidateArgs(valid_args).ok());
+  resources::ArgumentParser combo_args({"--screen=0x23",
+                                        "--out=/tmp/ow-priority.png",
+                                        "--overlays=priority,entrances"});
+  EXPECT_TRUE(render_cmd.ValidateArgs(combo_args).ok());
+}
+
+TEST(OverworldRenderPriorityOverlayTest,
+     HighlightsPriorityQuadrantsAndLeavesNonPriorityUnchanged) {
+  const auto rom_path = test::FindOracleRomFixture();
+  if (rom_path.empty()) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM fixture";
+  }
+
+  const auto previous_addresses = core::RomSettings::Get().address_overrides();
+  const auto previous_flags = core::FeatureFlags::get();
+  absl::Cleanup restore = [&] {
+    core::RomSettings::Get().SetAddressOverrides(previous_addresses);
+    core::FeatureFlags::get() = previous_flags;
+  };
+  core::RomSettings::Get().ClearOverrides();
+  core::FeatureFlags::get().overworld.kLoadCustomOverworld = true;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path).ok());
+  if (rom::InspectLyraLayout(rom.data(), rom.size()).revision == 5) {
+    rom.EnableExperimentalPageTile16();
+  }
+  zelda3::GameData game_data;
+  zelda3::LoadOptions options;
+  options.expand_rom = false;
+  ASSERT_TRUE(zelda3::LoadGameData(rom, game_data, options).ok());
+
+  zelda3::Overworld overworld(&rom, &game_data);
+  ASSERT_TRUE(overworld.Load(&rom).ok());
+
+  app::service::RenderService service(&rom, &game_data);
+  constexpr int kScreen = 0x23;  // Wayward Village
+
+  for (const int scale : {1, 2}) {
+    app::service::OverworldRenderRequest base_req;
+    base_req.screen_id = kScreen;
+    base_req.scale = static_cast<float>(scale);
+    base_req.area_overlay = false;
+    base_req.overlay_flags = app::service::OverworldOverlay::kNone;
+    auto base_res_or = service.RenderOverworldArea(base_req);
+    ASSERT_TRUE(base_res_or.ok()) << base_res_or.status();
+    const auto& base_res = *base_res_or;
+
+    app::service::OverworldRenderRequest prio_req = base_req;
+    prio_req.overlay_flags = app::service::OverworldOverlay::kPriority;
+    auto prio_res_or = service.RenderOverworldArea(prio_req);
+    ASSERT_TRUE(prio_res_or.ok()) << prio_res_or.status();
+    const auto& prio_res = *prio_res_or;
+
+    ASSERT_EQ(base_res.width, prio_res.width);
+    ASSERT_EQ(base_res.height, prio_res.height);
+    EXPECT_NE(base_res.png_data, prio_res.png_data);
+
+    auto base_img_or = util::DecodePng(base_res.png_data);
+    ASSERT_TRUE(base_img_or.ok()) << base_img_or.status();
+    const auto& base_img = *base_img_or;
+    auto prio_img_or = util::DecodePng(prio_res.png_data);
+    ASSERT_TRUE(prio_img_or.ok()) << prio_img_or.status();
+    const auto& prio_img = *prio_img_or;
+    ASSERT_FALSE(base_img.indexed);
+    ASSERT_FALSE(prio_img.indexed);
+    ASSERT_EQ(base_img.width, prio_img.width);
+    ASSERT_EQ(base_img.height, prio_img.height);
+
+    const int parent = base_res.parent_screen;
+    const int cols = base_img.width / (512 * scale);
+    const int rows = base_img.height / (512 * scale);
+    ASSERT_GE(cols, 1);
+    ASSERT_GE(rows, 1);
+
+    int p1_quadrants = 0;
+    int p0_quadrants = 0;
+    int p1_changed_quadrants = 0;
+    int p0_changed_quadrants = 0;
+
+    for (int dy = 0; dy < rows; ++dy) {
+      for (int dx = 0; dx < cols; ++dx) {
+        const int screen = parent + dx + dy * 8;
+        const int world = zelda3::WorldForOverworldMap(screen);
+        const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
+        const int super_y = local_index / 8;
+        const int super_x = local_index % 8;
+        const auto& world_blockset = overworld.GetMapTiles(world);
+        const auto tiles16 = overworld.Tiles16ForMap(screen);
+
+        for (int ty = 0; ty < 32; ++ty) {
+          for (int tx = 0; tx < 32; ++tx) {
+            const uint16_t tile16_id =
+                world_blockset[tx + super_x * 32][ty + super_y * 32];
+            ASSERT_LT(tile16_id, tiles16.size());
+            for (int q = 0; q < 4; ++q) {
+              const bool priority = tiles16[tile16_id].tiles_info[q].over_;
+              const int px0 = (dx * 512 + tx * 16 + (q & 1) * 8) * scale;
+              const int py0 = (dy * 512 + ty * 16 + (q >> 1) * 8) * scale;
+              const int q_size = 8 * scale;
+
+              bool any_diff = false;
+              for (int py = py0; py < py0 + q_size && !any_diff; ++py) {
+                for (int px = px0; px < px0 + q_size; ++px) {
+                  const size_t idx =
+                      (static_cast<size_t>(py) * base_img.width + px) * 4;
+                  if (base_img.rgba[idx + 0] != prio_img.rgba[idx + 0] ||
+                      base_img.rgba[idx + 1] != prio_img.rgba[idx + 1] ||
+                      base_img.rgba[idx + 2] != prio_img.rgba[idx + 2] ||
+                      base_img.rgba[idx + 3] != prio_img.rgba[idx + 3]) {
+                    any_diff = true;
+                    break;
+                  }
+                }
+              }
+
+              if (priority) {
+                ++p1_quadrants;
+                if (any_diff)
+                  ++p1_changed_quadrants;
+              } else {
+                ++p0_quadrants;
+                if (any_diff)
+                  ++p0_changed_quadrants;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    EXPECT_GT(p1_quadrants, 0) << "scale=" << scale;
+    EXPECT_GT(p0_quadrants, 0) << "scale=" << scale;
+    EXPECT_EQ(p1_changed_quadrants, p1_quadrants) << "scale=" << scale;
+    EXPECT_EQ(p0_changed_quadrants, 0) << "scale=" << scale;
+  }
+
+  // End-to-end CLI handler smoke check with --overlays=priority.
+  const auto root = UniqueDir("ow_priority_cli");
+  std::filesystem::create_directories(root);
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+  };
+  const auto out_path = root / "wayward_priority.png";
+  handlers::OverworldRenderCommandHandler render_cmd;
+  resources::ArgumentParser args({"--screen=0x23", "--scale=2",
+                                  "--overlays=priority", "--area-overlay=off",
+                                  "--graphics-preview=off",
+                                  "--out=" + out_path.string()});
+  resources::OutputFormatter out(resources::OutputFormatter::Format::kJson);
+  const auto status = render_cmd.Execute(&rom, args, out);
+  ASSERT_TRUE(status.ok()) << status;
+  ASSERT_TRUE(std::filesystem::exists(out_path));
+  auto disk_bytes_or = util::ReadBinaryFile(out_path.string());
+  ASSERT_TRUE(disk_bytes_or.ok()) << disk_bytes_or.status();
+  auto disk_img_or = util::DecodePng(*disk_bytes_or);
+  ASSERT_TRUE(disk_img_or.ok()) << disk_img_or.status();
+  EXPECT_GE(disk_img_or->width, 1024);
+  EXPECT_GE(disk_img_or->height, 1024);
+}
+
 }  // namespace
 }  // namespace yaze::cli
