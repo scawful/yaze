@@ -14,7 +14,7 @@
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/util/hex_util.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"

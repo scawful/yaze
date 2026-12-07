@@ -10,8 +10,8 @@
 
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/expanded_tables_descriptor.h"
-#include "rom/lyra_layout_descriptor.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "rom/write_fence.h"

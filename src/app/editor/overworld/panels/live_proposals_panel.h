@@ -16,7 +16,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/core/icons.h"
 #include "core/rom_settings.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 
 namespace yaze {
 class Rom;

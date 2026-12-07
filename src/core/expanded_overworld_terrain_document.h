@@ -1,5 +1,5 @@
-#ifndef YAZE_CORE_LYRA_TERRAIN_DOCUMENT_H_
-#define YAZE_CORE_LYRA_TERRAIN_DOCUMENT_H_
+#ifndef YAZE_CORE_EXPANDED_OVERWORLD_TERRAIN_DOCUMENT_H_
+#define YAZE_CORE_EXPANDED_OVERWORLD_TERRAIN_DOCUMENT_H_
 
 #include <array>
 #include <cstddef>
@@ -229,4 +229,4 @@ class LyraTerrainDocument {
 
 }  // namespace yaze::core
 
-#endif  // YAZE_CORE_LYRA_TERRAIN_DOCUMENT_H_
+#endif  // YAZE_CORE_EXPANDED_OVERWORLD_TERRAIN_DOCUMENT_H_

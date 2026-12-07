@@ -13,7 +13,7 @@
 
 #include <gtest/gtest.h>
 #include "fixtures/expanded_overworld/synthetic_fixture_data.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/rom.h"
 #include "rom/snes.h"

@@ -1,4 +1,4 @@
-#include "cli/handlers/game/overworld_lyra_table_audit_commands.h"
+#include "cli/handlers/game/overworld_expanded_table_audit_commands.h"
 
 #include <cstdint>
 #include <optional>
@@ -7,7 +7,7 @@
 
 #include "absl/strings/str_format.h"
 #include "cli/util/hex_util.h"
-#include "rom/lyra_old_table_audit.h"
+#include "rom/expanded_overworld_old_table_audit.h"
 #include "util/macro.h"
 
 namespace yaze::cli::handlers {

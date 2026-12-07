@@ -4,7 +4,7 @@
 
 #include "absl/strings/str_format.h"
 #include "core/rom_settings.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/snes.h"
 #include "util/macro.h"
 #include "zelda3/common.h"

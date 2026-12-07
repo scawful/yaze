@@ -31,7 +31,7 @@
 #include "core/project.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "framework/rom_save_fault.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"

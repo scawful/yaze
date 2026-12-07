@@ -468,7 +468,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_bundle_test.cc
     unit/core/project_native_import_test.cc
     unit/core/terrain_catalog_test.cc
-    unit/core/lyra_terrain_document_test.cc
+    unit/core/expanded_overworld_terrain_document_test.cc
     unit/editor/lyra_terrain_canvas_test.cc
     unit/core/palette_catalog_test.cc
     unit/core/sheet_associations_test.cc
@@ -749,7 +749,7 @@ if(YAZE_BUILD_TESTS)
     unit/rom/expanded_overworld_layout_descriptor_part2_test.cc
     unit/rom/expanded_overworld_layout_descriptor_part3_test.cc
     unit/rom/expanded_overworld_layout_descriptor_part4_test.cc
-    unit/rom/lyra_old_table_audit_test.cc
+    unit/rom/expanded_overworld_old_table_audit_test.cc
     unit/rom/native_overworld_authoring_metadata_test.cc
     unit/rom/native_overworld_endpoint_save_test.cc
     unit/rom/native_overworld_endpoint_session_test.cc
@@ -1202,7 +1202,7 @@ if(YAZE_BUILD_TESTS)
   set(_YAZE_UNIT_CLI_LAYER_OVERRIDES
     unit/core/tail_expansion_guard_test.cc
     unit/deps/dependency_smoke_test.cc
-    unit/rom/lyra_old_table_audit_test.cc
+    unit/rom/expanded_overworld_old_table_audit_test.cc
     unit/tools/project_graph_tool_test.cc
     unit/zelda3/dungeon/custom_collision_bank_compaction_test.cc
     unit/zelda3/dungeon/dungeon_path_audit_test.cc

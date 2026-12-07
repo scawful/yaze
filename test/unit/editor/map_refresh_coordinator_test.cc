@@ -14,7 +14,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/types/snes_tile.h"
 #include "gtest/gtest.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "test_utils/overworld_model_test_peer.h"
 #include "zelda3/common.h"

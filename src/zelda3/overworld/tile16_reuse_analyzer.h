@@ -13,7 +13,7 @@
 #include "absl/status/statusor.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/types/snes_tile.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 
 namespace yaze::zelda3 {
 

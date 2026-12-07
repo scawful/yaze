@@ -27,7 +27,7 @@
 #include "core/project.h"
 #include "core/rom_settings.h"
 #include "nlohmann/json.hpp"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/indexed_png.h"
 #include "util/macro.h"

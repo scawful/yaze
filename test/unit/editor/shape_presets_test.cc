@@ -20,7 +20,7 @@
 #include "app/editor/overworld/scratch_workspace.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
 #include "rom/rom.h"

@@ -1,15 +1,15 @@
-#include "rom/lyra_old_table_audit.h"
+#include "rom/expanded_overworld_old_table_audit.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-#include "cli/handlers/game/overworld_lyra_table_audit_commands.h"
+#include "cli/handlers/game/overworld_expanded_table_audit_commands.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_storage.h"
 #include "rom/rom.h"
 

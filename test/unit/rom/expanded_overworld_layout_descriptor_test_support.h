@@ -46,7 +46,7 @@
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include "miniz/miniz.h"
 #undef MINIZ_NO_ZLIB_COMPATIBLE_NAMES
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
@@ -57,7 +57,7 @@
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/game_data.h"
-#include "zelda3/overworld/lyra_terrain_source.h"
+#include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_geometry.h"
 #include "zelda3/overworld/overworld_sprite_io.h"

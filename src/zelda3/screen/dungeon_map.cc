@@ -11,7 +11,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/platform/window.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "util/file_util.h"

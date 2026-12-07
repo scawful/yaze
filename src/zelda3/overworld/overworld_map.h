@@ -14,7 +14,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/types/snes_tile.h"
 #include "core/rom_settings.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 #include "zelda3/graphics/resolved_graphics_context.h"

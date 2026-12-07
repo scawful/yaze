@@ -22,7 +22,7 @@
 #include "core/native_save_receipt.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #if defined(YAZE_WITH_JSON) && !defined(__EMSCRIPTEN__)

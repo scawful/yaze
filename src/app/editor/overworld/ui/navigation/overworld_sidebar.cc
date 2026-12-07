@@ -25,7 +25,7 @@
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "zelda3/common.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_layout.h"

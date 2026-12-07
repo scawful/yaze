@@ -10,7 +10,7 @@
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/entity/entity_operations.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze {

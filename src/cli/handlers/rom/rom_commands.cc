@@ -11,7 +11,7 @@
 #include "absl/strings/str_split.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/util/hex_util.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"

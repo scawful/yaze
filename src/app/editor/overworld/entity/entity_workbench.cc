@@ -24,7 +24,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "zelda3/zelda3_labels.h"
 

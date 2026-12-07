@@ -28,7 +28,7 @@
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/indexed_png.h"
 #include "zelda3/game_data.h"
-#include "zelda3/overworld/lyra_terrain_source.h"
+#include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::cli {

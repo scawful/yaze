@@ -14,7 +14,7 @@
 #include "core/features.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "unique_temp_path.h"
 #include "zelda3/common.h"
 #include "zelda3/overworld/tile16_metadata.h"

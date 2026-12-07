@@ -14,7 +14,7 @@
 #include "app/editor/overworld/painting/tile_brush.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld.h"

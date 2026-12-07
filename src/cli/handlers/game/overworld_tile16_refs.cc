@@ -17,7 +17,7 @@
 #include "cli/handlers/game/overworld_inspect.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/hex.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate deterministic expanded special-overworld test data from zeros, never from a game ROM.
 
-The directory follows src/rom/lyra_layout_descriptor.cc revision 1. These
+The directory follows src/rom/expanded_overworld_layout_descriptor.cc revision 1. These
 images contain metadata, empty sprite lists and synthetic Tile32 numbers only;
 they cannot boot or supply the game's graphics. Product writes remain refused.
 """

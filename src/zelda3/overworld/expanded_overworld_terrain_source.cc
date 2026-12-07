@@ -1,4 +1,4 @@
-#include "zelda3/overworld/lyra_terrain_source.h"
+#include "zelda3/overworld/expanded_overworld_terrain_source.h"
 
 #include <algorithm>
 #include <span>

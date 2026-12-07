@@ -11,7 +11,7 @@
 
 #include "app/gfx/types/snes_palette.h"
 #include "gtest/gtest.h"
-#include "zelda3/overworld/lyra_terrain_source.h"
+#include "zelda3/overworld/expanded_overworld_terrain_source.h"
 
 namespace yaze::editor {
 

@@ -59,7 +59,7 @@
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
 #include "editor/core/content_registry.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "rom/rom_diff.h"
 #include "rom/snes.h"

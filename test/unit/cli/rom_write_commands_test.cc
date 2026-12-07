@@ -13,7 +13,7 @@
 #include "cli/handlers/rom/rom_commands.h"
 #include "cli/handlers/tools/rom_compare_commands.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 

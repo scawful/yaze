@@ -1,5 +1,5 @@
-#ifndef YAZE_ROM_LYRA_OLD_TABLE_AUDIT_H_
-#define YAZE_ROM_LYRA_OLD_TABLE_AUDIT_H_
+#ifndef YAZE_ROM_EXPANDED_OVERWORLD_OLD_TABLE_AUDIT_H_
+#define YAZE_ROM_EXPANDED_OVERWORLD_OLD_TABLE_AUDIT_H_
 
 #include <array>
 #include <cstddef>
@@ -91,4 +91,4 @@ absl::StatusOr<LyraOldTableAudit> AuditLyraOldTables(
 
 }  // namespace yaze::rom
 
-#endif  // YAZE_ROM_LYRA_OLD_TABLE_AUDIT_H_
+#endif  // YAZE_ROM_EXPANDED_OVERWORLD_OLD_TABLE_AUDIT_H_

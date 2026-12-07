@@ -48,7 +48,7 @@ set(YAZE_CORE_LIB_SOURCES
   project_plan.cc
   project_plan_agent.cc
   terrain_catalog.cc
-  lyra_terrain_document.cc
+  expanded_overworld_terrain_document.cc
   palette_catalog.cc
   palette_preset_library.cc
   sheet_associations.cc

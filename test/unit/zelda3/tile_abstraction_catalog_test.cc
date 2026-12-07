@@ -9,7 +9,7 @@
 #include "core/features.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
 #include "gtest/gtest.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"

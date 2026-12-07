@@ -15,7 +15,7 @@
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_tile.h"
 #include "core/project.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/rom_diagnostics.h"
 

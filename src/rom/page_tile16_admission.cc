@@ -6,7 +6,7 @@
 #include <string>
 
 #include "absl/strings/strip.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/project_open_rom_identity.h"
 
 namespace yaze {

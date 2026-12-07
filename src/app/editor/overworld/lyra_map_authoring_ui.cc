@@ -20,7 +20,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/i18n/tr.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"

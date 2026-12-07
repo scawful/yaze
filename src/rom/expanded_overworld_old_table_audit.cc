@@ -1,10 +1,10 @@
-#include "rom/lyra_old_table_audit.h"
+#include "rom/expanded_overworld_old_table_audit.h"
 
 #include <algorithm>
 #include <string>
 
 #include "absl/status/status.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 
 namespace yaze::rom {
 

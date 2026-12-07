@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::zelda3 {

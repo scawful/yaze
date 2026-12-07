@@ -1,5 +1,5 @@
-#ifndef YAZE_ZELDA3_OVERWORLD_LYRA_TERRAIN_SOURCE_H_
-#define YAZE_ZELDA3_OVERWORLD_LYRA_TERRAIN_SOURCE_H_
+#ifndef YAZE_ZELDA3_OVERWORLD_EXPANDED_OVERWORLD_TERRAIN_SOURCE_H_
+#define YAZE_ZELDA3_OVERWORLD_EXPANDED_OVERWORLD_TERRAIN_SOURCE_H_
 
 #include <array>
 #include <cstdint>
@@ -9,7 +9,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "nlohmann/json_fwd.hpp"
 #include "zelda3/overworld/overworld_geometry.h"
 #include "zelda3/overworld/overworld_map.h"

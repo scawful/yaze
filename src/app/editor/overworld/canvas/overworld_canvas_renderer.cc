@@ -55,7 +55,7 @@
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "cli/handlers/game/overworld_inspect.h"
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "rom/rom.h"
 #include "util/log.h"
 #include "zelda3/common.h"

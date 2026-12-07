@@ -11,7 +11,7 @@
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
 #include "rom/snes.h"
-#include "zelda3/overworld/lyra_terrain_source.h"
+#include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
 

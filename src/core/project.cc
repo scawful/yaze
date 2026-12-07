@@ -26,7 +26,7 @@
 #include "absl/strings/strip.h"
 #include "app/gui/core/icons.h"
 #include "core/compiled_build_receipt.h"
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "core/native_save_receipt.h"
 #include "core/source_artifact_publisher.h"
 #include "rom/expanded_tables_descriptor.h"

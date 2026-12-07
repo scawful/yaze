@@ -15,7 +15,7 @@
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/util/hex_util.h"
 #include "core/features.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"

@@ -1,5 +1,5 @@
-#ifndef YAZE_ROM_LYRA_LAYOUT_DESCRIPTOR_H_
-#define YAZE_ROM_LYRA_LAYOUT_DESCRIPTOR_H_
+#ifndef YAZE_ROM_EXPANDED_OVERWORLD_LAYOUT_DESCRIPTOR_H_
+#define YAZE_ROM_EXPANDED_OVERWORLD_LAYOUT_DESCRIPTOR_H_
 
 #include <array>
 #include <cstddef>
@@ -286,4 +286,4 @@ absl::StatusOr<std::vector<uint8_t>> SerializeLyraA0Terrain(
 
 }  // namespace yaze::rom
 
-#endif  // YAZE_ROM_LYRA_LAYOUT_DESCRIPTOR_H_
+#endif  // YAZE_ROM_EXPANDED_OVERWORLD_LAYOUT_DESCRIPTOR_H_

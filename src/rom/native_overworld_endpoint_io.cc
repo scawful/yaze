@@ -7,8 +7,8 @@
 #include <utility>
 
 #include "absl/strings/str_format.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/expanded_tables_descriptor.h"
-#include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld_exit.h"
 

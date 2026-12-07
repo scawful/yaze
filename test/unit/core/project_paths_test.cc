@@ -1,4 +1,4 @@
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "core/project.h"
 
 #include <algorithm>

@@ -14,10 +14,10 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/source_artifact_publisher.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
-#include "zelda3/overworld/lyra_terrain_source.h"
+#include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/sprite/sprite.h"
 
 namespace yaze::editor {

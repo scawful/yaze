@@ -6,7 +6,7 @@
 #include <map>
 #include <utility>
 
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/json.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"

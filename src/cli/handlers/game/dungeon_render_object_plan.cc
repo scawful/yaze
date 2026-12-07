@@ -23,7 +23,7 @@
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
 #include "core/source_artifact_publisher.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"

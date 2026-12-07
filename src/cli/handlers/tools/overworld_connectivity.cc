@@ -2,7 +2,7 @@
 
 #include "absl/strings/str_format.h"
 #include "core/rom_settings.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_links.h"
 #include "zelda3/overworld/overworld.h"

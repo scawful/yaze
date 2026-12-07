@@ -21,7 +21,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/draw_sampling.h"
-#include "core/lyra_terrain_document.h"
+#include "core/expanded_overworld_terrain_document.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
 #include "test_utils/overworld_model_test_peer.h"

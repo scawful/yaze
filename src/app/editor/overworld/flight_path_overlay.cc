@@ -15,7 +15,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/sprite/sprite.h"

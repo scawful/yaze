@@ -20,7 +20,7 @@
 #include "absl/strings/str_format.h"
 #include "cli/service/resources/command_context.h"
 #include "fixtures/expanded_overworld/native_directory_fixture.h"
-#include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
