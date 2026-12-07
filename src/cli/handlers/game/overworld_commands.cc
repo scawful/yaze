@@ -4801,6 +4801,638 @@ absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
   return absl::OkStatus();
 }
 
+namespace {
+
+absl::Status ParseBoolFlagOpt(const resources::ArgumentParser& parser,
+                              const std::string& flag,
+                              std::optional<bool>* out) {
+  const auto raw = parser.GetString(flag);
+  if (!raw.has_value()) {
+    return absl::OkStatus();
+  }
+  const std::string lower = absl::AsciiStrToLower(*raw);
+  if (lower == "true" || lower == "1" || lower == "yes") {
+    *out = true;
+    return absl::OkStatus();
+  }
+  if (lower == "false" || lower == "0" || lower == "no") {
+    *out = false;
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(
+      absl::StrFormat("--%s must be true/false (got '%s')", flag, *raw));
+}
+
+absl::Status ParseIntFlagOpt(const resources::ArgumentParser& parser,
+                             const std::string& flag, int min_v, int max_v,
+                             std::optional<int>* out) {
+  const auto raw = parser.GetString(flag);
+  if (!raw.has_value()) {
+    return absl::OkStatus();
+  }
+  int value = 0;
+  if (absl::StartsWithIgnoreCase(*raw, "0x")) {
+    uint32_t hex = 0;
+    if (!ParseHexString(*raw, &hex) || static_cast<int>(hex) < min_v ||
+        static_cast<int>(hex) > max_v) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--%s out of range %d..%d (got '%s')", flag, min_v, max_v, *raw));
+    }
+    value = static_cast<int>(hex);
+  } else {
+    if (!absl::SimpleAtoi(*raw, &value) || value < min_v || value > max_v) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--%s out of range %d..%d (got '%s')", flag, min_v, max_v, *raw));
+    }
+  }
+  *out = value;
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::Status OverworldSetEntranceCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  resources::CommandInvocationContext invocation_context;
+  if (rom != nullptr && !rom->filename().empty()) {
+    invocation_context.source_rom_path = std::filesystem::path(rom->filename());
+    invocation_context.active_rom_path = std::filesystem::path(rom->filename());
+  }
+  return ExecuteWithContext(rom, parser, formatter, invocation_context);
+}
+
+absl::Status OverworldSetEntranceCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+
+  const bool do_write = parser.HasFlag("write");
+  const bool dry_run_flag = parser.HasFlag("dry-run");
+  if (do_write && dry_run_flag) {
+    return absl::InvalidArgumentError(
+        "Pass either --write or --dry-run, not both");
+  }
+  const std::string output_path = parser.GetString("output").value_or("");
+  const auto active_path = !output_path.empty()
+                               ? std::filesystem::path(output_path)
+                               : invocation_context.active_rom_path.value_or(
+                                     std::filesystem::path(rom->filename()));
+  if (do_write && !parser.HasFlag("allow-project-rom") &&
+      IsOracleProjectRomPath(active_path)) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Refusing --write to %s: it is inside an Oracle of Secrets checkout "
+        "(Oracle_main.asm next to its Roms/ folder). Copy the ROM and write "
+        "the copy, or pass --allow-project-rom deliberately.",
+        active_path.string()));
+  }
+
+  const int map_count = TileCommandMapCount(rom);
+  std::optional<int> index_opt;
+  std::optional<int> entrance_sel_opt;
+  std::optional<int> from_map_opt;
+  std::optional<int> target_map_opt;
+  std::optional<int> x_opt;
+  std::optional<int> y_opt;
+  std::optional<int> tile_x_opt;
+  std::optional<int> tile_y_opt;
+  std::optional<int> new_entrance_id_opt;
+  std::optional<bool> hole_opt;
+  std::optional<bool> deleted_opt;
+
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "index", 0, 1024, &index_opt));
+  RETURN_IF_ERROR(
+      ParseIntFlagOpt(parser, "entrance", 0, 0xFF, &entrance_sel_opt));
+  if (parser.GetString("from-map").has_value()) {
+    ASSIGN_OR_RETURN(from_map_opt,
+                     ParseMapIdArg(parser, "from-map", map_count));
+  }
+  if (parser.GetString("screen").has_value()) {
+    ASSIGN_OR_RETURN(target_map_opt,
+                     ParseMapIdArg(parser, "screen", map_count));
+  } else if (parser.GetString("map").has_value()) {
+    ASSIGN_OR_RETURN(target_map_opt, ParseMapIdArg(parser, "map", map_count));
+  }
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "x", 0, 4095, &x_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "y", 0, 4095, &y_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "tile-x", 0, 63, &tile_x_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "tile-y", 0, 63, &tile_y_opt));
+  RETURN_IF_ERROR(
+      ParseIntFlagOpt(parser, "entrance-id", 0, 0xFF, &new_entrance_id_opt));
+  RETURN_IF_ERROR(ParseBoolFlagOpt(parser, "hole", &hole_opt));
+  RETURN_IF_ERROR(ParseBoolFlagOpt(parser, "deleted", &deleted_opt));
+
+  if ((x_opt.has_value() || y_opt.has_value()) &&
+      (tile_x_opt.has_value() || tile_y_opt.has_value())) {
+    return absl::InvalidArgumentError(
+        "Pass either --x/--y or --tile-x/--tile-y, not both");
+  }
+
+  std::optional<Rom> preview_rom;
+  Rom* target_rom = rom;
+  if (!do_write) {
+    preview_rom.emplace(*rom);
+    target_rom = &*preview_rom;
+  }
+
+  zelda3::Overworld overworld(target_rom);
+  RETURN_IF_ERROR(overworld.Load(target_rom));
+  auto* entrances = overworld.mutable_entrances();
+  if (entrances == nullptr || entrances->empty()) {
+    return absl::FailedPreconditionError("Overworld entrances not loaded");
+  }
+
+  size_t match_idx = 0;
+  if (index_opt.has_value()) {
+    if (static_cast<size_t>(*index_opt) >= entrances->size()) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("--index %d out of range (count=%zu)", *index_opt,
+                          entrances->size()));
+    }
+    match_idx = static_cast<size_t>(*index_opt);
+  } else {
+    std::vector<size_t> matches;
+    for (size_t i = 0; i < entrances->size(); ++i) {
+      const auto& e = (*entrances)[i];
+      if (e.deleted)
+        continue;
+      if (e.entrance_id_ != static_cast<uint8_t>(*entrance_sel_opt))
+        continue;
+      if (from_map_opt.has_value() && e.map_id_ != *from_map_opt)
+        continue;
+      matches.push_back(i);
+    }
+    if (matches.empty()) {
+      return absl::NotFoundError(absl::StrFormat(
+          "No active overworld entrance found with entrance_id=0x%02X",
+          *entrance_sel_opt));
+    }
+    if (matches.size() > 1) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Multiple active entrances (%zu) match entrance_id=0x%02X; pass "
+          "--from-map or --index",
+          matches.size(), *entrance_sel_opt));
+    }
+    match_idx = matches.front();
+  }
+
+  auto& entry = (*entrances)[match_idx];
+  const uint16_t before_map = entry.map_id_;
+  const int before_x = entry.x_;
+  const int before_y = entry.y_;
+  const uint8_t before_id = entry.entrance_id_;
+  const bool before_hole = entry.is_hole_;
+  const bool before_deleted = entry.deleted;
+
+  const uint16_t new_map = target_map_opt.has_value()
+                               ? static_cast<uint16_t>(*target_map_opt)
+                               : entry.map_id_;
+  int new_x = x_opt.value_or(entry.x_);
+  int new_y = y_opt.value_or(entry.y_);
+  if (tile_x_opt.has_value() || tile_y_opt.has_value()) {
+    const uint8_t norm = static_cast<uint8_t>(new_map % 0x40);
+    const int origin_x = (norm % 8) * 512;
+    const int origin_y = (norm / 8) * 512;
+    if (tile_x_opt.has_value())
+      new_x = origin_x + (*tile_x_opt * 16);
+    if (tile_y_opt.has_value())
+      new_y = origin_y + (*tile_y_opt * 16);
+  }
+  if (new_entrance_id_opt.has_value()) {
+    entry.entrance_id_ = static_cast<uint8_t>(*new_entrance_id_opt);
+    entry.entity_id_ = entry.entrance_id_;
+  }
+  if (hole_opt.has_value())
+    entry.is_hole_ = *hole_opt;
+  if (deleted_opt.has_value())
+    entry.deleted = *deleted_opt;
+  entry.x_ = new_x;
+  entry.y_ = new_y;
+  entry.map_id_ = new_map;
+  entry.UpdateMapProperties(new_map, &overworld);
+
+  const uint16_t after_map = entry.map_id_;
+  const int after_x = entry.x_;
+  const int after_y = entry.y_;
+  const uint8_t after_id = entry.entrance_id_;
+  const uint16_t after_pos = entry.map_pos_;
+  const bool after_hole = entry.is_hole_;
+  const bool after_deleted = entry.deleted;
+
+  const auto lyra_layout = target_rom->InspectLyraLayout();
+  const bool is_lyra_native =
+      lyra_layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(lyra_layout);
+  if (do_write && is_lyra_native && lyra_layout.revision == 5 &&
+      !target_rom->experimental_page_tile16()) {
+    return absl::FailedPreconditionError(
+        "Revision5 entrance writes require --allow-lyra-layout-writes "
+        "(or --experimental-page-tile16)");
+  }
+
+  const std::vector<uint8_t> before_bytes = target_rom->vector();
+  ScopedRomTransaction transaction(*target_rom);
+  if (is_lyra_native) {
+    const auto old_flags = core::FeatureFlags::get();
+    auto restore_flags =
+        absl::MakeCleanup([&] { core::FeatureFlags::get() = old_flags; });
+    auto& flags = core::FeatureFlags::get();
+    flags.overworld.kSaveOverworldMaps = false;
+    flags.overworld.kSaveOverworldProperties = false;
+    flags.overworld.kSaveOverworldSprites = false;
+    flags.overworld.kSaveOverworldEntrances = true;
+    flags.overworld.kSaveOverworldExits = false;
+    flags.overworld.kSaveOverworldItems = false;
+    flags.kSaveAllPalettes = false;
+    flags.kSaveGfxGroups = false;
+    RETURN_IF_ERROR(overworld.SaveNativeTerrain());
+  } else {
+    RETURN_IF_ERROR(overworld.SaveEntrances());
+  }
+
+  size_t changed_bytes = 0;
+  const auto& after_bytes = target_rom->vector();
+  for (size_t i = 0; i < std::min(before_bytes.size(), after_bytes.size());
+       ++i) {
+    if (before_bytes[i] != after_bytes[i])
+      ++changed_bytes;
+  }
+
+  auto verify_loaded = [&](const zelda3::Overworld& check_ow,
+                           const char* stage) -> absl::Status {
+    const auto& check_list = check_ow.entrances();
+    if (match_idx >= check_list.size()) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: entrance index %zu missing on reload", stage, match_idx));
+    }
+    const auto& c = check_list[match_idx];
+    if (c.deleted != after_deleted) {
+      return absl::DataLossError(
+          absl::StrFormat("%s: deleted mismatch on reload", stage));
+    }
+    if (!after_deleted &&
+        (c.map_id_ != after_map || c.entrance_id_ != after_id ||
+         c.map_pos_ != after_pos || c.is_hole_ != after_hole)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: entrance reload mismatch (got map=0x%02X id=0x%02X pos=0x%04X, "
+          "expected map=0x%02X id=0x%02X pos=0x%04X)",
+          stage, c.map_id_, c.entrance_id_, c.map_pos_, after_map, after_id,
+          after_pos));
+    }
+    return absl::OkStatus();
+  };
+
+  {
+    zelda3::Overworld reloaded(target_rom);
+    RETURN_IF_ERROR(reloaded.Load(target_rom));
+    RETURN_IF_ERROR(verify_loaded(reloaded, "in-memory reload"));
+  }
+
+  std::string dest_path;
+  if (do_write) {
+    dest_path = output_path.empty() ? target_rom->filename() : output_path;
+    Rom::SaveSettings save_settings;
+    save_settings.filename = dest_path;
+    save_settings.require_backup = true;
+    RETURN_IF_ERROR(target_rom->SaveToFile(save_settings));
+    transaction.Commit();
+
+    Rom reopened;
+    RETURN_IF_ERROR(reopened.LoadFromFile(dest_path));
+    if (is_lyra_native && lyra_layout.revision == 5 &&
+        target_rom->experimental_page_tile16()) {
+      reopened.EnableExperimentalPageTile16();
+    }
+    if (reopened.vector() != target_rom->vector()) {
+      return absl::DataLossError(
+          "Saved ROM file differs from the verified image");
+    }
+    zelda3::Overworld cold(&reopened);
+    RETURN_IF_ERROR(cold.Load(&reopened));
+    RETURN_IF_ERROR(verify_loaded(cold, "cold disk reload"));
+  }
+
+  formatter.BeginObject("Overworld Set Entrance");
+  formatter.AddField("index", static_cast<int>(match_idx));
+  formatter.BeginObject("before");
+  formatter.AddHexField("map_id", before_map, 2);
+  formatter.AddField("x", before_x);
+  formatter.AddField("y", before_y);
+  formatter.AddHexField("entrance_id", before_id, 2);
+  formatter.AddField("is_hole", before_hole);
+  formatter.AddField("deleted", before_deleted);
+  formatter.EndObject();
+  formatter.BeginObject("after");
+  formatter.AddHexField("map_id", after_map, 2);
+  formatter.AddField("x", after_x);
+  formatter.AddField("y", after_y);
+  formatter.AddHexField("entrance_id", after_id, 2);
+  formatter.AddHexField("map_pos", after_pos, 4);
+  formatter.AddField("is_hole", after_hole);
+  formatter.AddField("deleted", after_deleted);
+  formatter.EndObject();
+  formatter.AddField("changed_bytes", static_cast<int>(changed_bytes));
+  formatter.AddField("write", do_write);
+  formatter.AddField("write_status", do_write ? "saved" : "dry-run");
+  if (do_write) {
+    formatter.AddField("output_file", dest_path);
+  }
+  formatter.AddField("verified_reload", true);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+absl::Status OverworldSetExitCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  resources::CommandInvocationContext invocation_context;
+  if (rom != nullptr && !rom->filename().empty()) {
+    invocation_context.source_rom_path = std::filesystem::path(rom->filename());
+    invocation_context.active_rom_path = std::filesystem::path(rom->filename());
+  }
+  return ExecuteWithContext(rom, parser, formatter, invocation_context);
+}
+
+absl::Status OverworldSetExitCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+
+  const bool do_write = parser.HasFlag("write");
+  const bool dry_run_flag = parser.HasFlag("dry-run");
+  if (do_write && dry_run_flag) {
+    return absl::InvalidArgumentError(
+        "Pass either --write or --dry-run, not both");
+  }
+  const std::string output_path = parser.GetString("output").value_or("");
+  const auto active_path = !output_path.empty()
+                               ? std::filesystem::path(output_path)
+                               : invocation_context.active_rom_path.value_or(
+                                     std::filesystem::path(rom->filename()));
+  if (do_write && !parser.HasFlag("allow-project-rom") &&
+      IsOracleProjectRomPath(active_path)) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Refusing --write to %s: it is inside an Oracle of Secrets checkout "
+        "(Oracle_main.asm next to its Roms/ folder). Copy the ROM and write "
+        "the copy, or pass --allow-project-rom deliberately.",
+        active_path.string()));
+  }
+
+  const int map_count = TileCommandMapCount(rom);
+  std::optional<int> index_opt;
+  std::optional<int> room_sel_opt;
+  std::optional<int> from_map_opt;
+  std::optional<int> target_map_opt;
+  std::optional<int> x_opt;
+  std::optional<int> y_opt;
+  std::optional<int> tile_x_opt;
+  std::optional<int> tile_y_opt;
+  std::optional<int> new_room_id_opt;
+  std::optional<bool> deleted_opt;
+
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "index", 0, 0xFF, &index_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "room", 0, 0xFFFF, &room_sel_opt));
+  if (parser.GetString("from-map").has_value()) {
+    ASSIGN_OR_RETURN(from_map_opt,
+                     ParseMapIdArg(parser, "from-map", map_count));
+  }
+  if (parser.GetString("screen").has_value()) {
+    ASSIGN_OR_RETURN(target_map_opt,
+                     ParseMapIdArg(parser, "screen", map_count));
+  } else if (parser.GetString("map").has_value()) {
+    ASSIGN_OR_RETURN(target_map_opt, ParseMapIdArg(parser, "map", map_count));
+  }
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "x", 0, 4095, &x_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "y", 0, 4095, &y_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "tile-x", 0, 63, &tile_x_opt));
+  RETURN_IF_ERROR(ParseIntFlagOpt(parser, "tile-y", 0, 63, &tile_y_opt));
+  RETURN_IF_ERROR(
+      ParseIntFlagOpt(parser, "room-id", 0, 0xFFFF, &new_room_id_opt));
+  RETURN_IF_ERROR(ParseBoolFlagOpt(parser, "deleted", &deleted_opt));
+
+  if ((x_opt.has_value() || y_opt.has_value()) &&
+      (tile_x_opt.has_value() || tile_y_opt.has_value())) {
+    return absl::InvalidArgumentError(
+        "Pass either --x/--y or --tile-x/--tile-y, not both");
+  }
+
+  std::optional<Rom> preview_rom;
+  Rom* target_rom = rom;
+  if (!do_write) {
+    preview_rom.emplace(*rom);
+    target_rom = &*preview_rom;
+  }
+
+  zelda3::Overworld overworld(target_rom);
+  RETURN_IF_ERROR(overworld.Load(target_rom));
+  auto* exits = overworld.mutable_exits();
+  if (exits == nullptr || exits->empty()) {
+    return absl::FailedPreconditionError("Overworld exits not loaded");
+  }
+
+  size_t match_idx = 0;
+  if (index_opt.has_value()) {
+    if (static_cast<size_t>(*index_opt) >= exits->size()) {
+      return absl::OutOfRangeError(absl::StrFormat(
+          "--index %d out of range (count=%zu)", *index_opt, exits->size()));
+    }
+    match_idx = static_cast<size_t>(*index_opt);
+  } else {
+    std::vector<size_t> matches;
+    for (size_t i = 0; i < exits->size(); ++i) {
+      const auto& ex = (*exits)[i];
+      if (ex.deleted_)
+        continue;
+      if (ex.room_id_ != static_cast<uint16_t>(*room_sel_opt))
+        continue;
+      if (from_map_opt.has_value() && ex.map_id_ != *from_map_opt)
+        continue;
+      matches.push_back(i);
+    }
+    if (matches.empty()) {
+      return absl::NotFoundError(absl::StrFormat(
+          "No active overworld exit found with room_id=0x%04X", *room_sel_opt));
+    }
+    if (matches.size() > 1) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Multiple active exits (%zu) match room_id=0x%04X; pass --from-map "
+          "or --index",
+          matches.size(), *room_sel_opt));
+    }
+    match_idx = matches.front();
+  }
+
+  auto& ex = (*exits)[match_idx];
+  const uint16_t before_map = ex.map_id_;
+  const uint16_t before_room = ex.room_id_;
+  const int before_x = ex.x_player_;
+  const int before_y = ex.y_player_;
+  const bool before_deleted = ex.deleted_;
+
+  const uint16_t new_map = target_map_opt.has_value()
+                               ? static_cast<uint16_t>(*target_map_opt)
+                               : ex.map_id_;
+  int new_x = x_opt.value_or(ex.x_player_);
+  int new_y = y_opt.value_or(ex.y_player_);
+  if (tile_x_opt.has_value() || tile_y_opt.has_value()) {
+    const uint8_t norm = static_cast<uint8_t>(new_map % 0x40);
+    const int origin_x = (norm % 8) * 512;
+    const int origin_y = (norm / 8) * 512;
+    if (tile_x_opt.has_value())
+      new_x = origin_x + (*tile_x_opt * 16) + 8;
+    if (tile_y_opt.has_value())
+      new_y = origin_y + (*tile_y_opt * 16) - 8;
+  }
+  if (new_room_id_opt.has_value()) {
+    ex.room_id_ = static_cast<uint16_t>(*new_room_id_opt);
+  }
+  if (deleted_opt.has_value())
+    ex.deleted_ = *deleted_opt;
+  ex.x_ = new_x;
+  ex.y_ = new_y;
+  ex.x_player_ = static_cast<uint16_t>(new_x);
+  ex.y_player_ = static_cast<uint16_t>(new_y);
+  ex.map_id_ = new_map;
+  ex.is_automatic_ = true;
+  ex.UpdateMapProperties(new_map, &overworld);
+
+  const uint16_t after_map = ex.map_id_;
+  const uint16_t after_room = ex.room_id_;
+  const uint16_t after_x = ex.x_player_;
+  const uint16_t after_y = ex.y_player_;
+  const uint16_t after_scroll_x = ex.x_scroll_;
+  const uint16_t after_scroll_y = ex.y_scroll_;
+  const bool after_deleted = ex.deleted_;
+
+  const auto lyra_layout = target_rom->InspectLyraLayout();
+  const bool is_lyra_native =
+      lyra_layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(lyra_layout);
+  if (do_write && is_lyra_native && lyra_layout.revision == 5 &&
+      !target_rom->experimental_page_tile16()) {
+    return absl::FailedPreconditionError(
+        "Revision5 exit writes require --allow-lyra-layout-writes "
+        "(or --experimental-page-tile16)");
+  }
+
+  const std::vector<uint8_t> before_bytes = target_rom->vector();
+  ScopedRomTransaction transaction(*target_rom);
+  if (is_lyra_native) {
+    const auto old_flags = core::FeatureFlags::get();
+    auto restore_flags =
+        absl::MakeCleanup([&] { core::FeatureFlags::get() = old_flags; });
+    auto& flags = core::FeatureFlags::get();
+    flags.overworld.kSaveOverworldMaps = false;
+    flags.overworld.kSaveOverworldProperties = false;
+    flags.overworld.kSaveOverworldSprites = false;
+    flags.overworld.kSaveOverworldEntrances = false;
+    flags.overworld.kSaveOverworldExits = true;
+    flags.overworld.kSaveOverworldItems = false;
+    flags.kSaveAllPalettes = false;
+    flags.kSaveGfxGroups = false;
+    RETURN_IF_ERROR(overworld.SaveNativeTerrain());
+  } else {
+    RETURN_IF_ERROR(overworld.SaveExits());
+  }
+
+  size_t changed_bytes = 0;
+  const auto& after_bytes = target_rom->vector();
+  for (size_t i = 0; i < std::min(before_bytes.size(), after_bytes.size());
+       ++i) {
+    if (before_bytes[i] != after_bytes[i])
+      ++changed_bytes;
+  }
+
+  auto verify_loaded = [&](const zelda3::Overworld& check_ow,
+                           const char* stage) -> absl::Status {
+    const auto* check_list = check_ow.exits();
+    if (check_list == nullptr || match_idx >= check_list->size()) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: exit index %zu missing on reload", stage, match_idx));
+    }
+    const auto& c = (*check_list)[match_idx];
+    if (c.deleted_ != after_deleted) {
+      return absl::DataLossError(
+          absl::StrFormat("%s: deleted mismatch on reload", stage));
+    }
+    if (!after_deleted && (c.map_id_ != after_map || c.room_id_ != after_room ||
+                           c.x_player_ != after_x || c.y_player_ != after_y)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: exit reload mismatch (got map=0x%02X room=0x%04X x=%u y=%u, "
+          "expected map=0x%02X room=0x%04X x=%u y=%u)",
+          stage, c.map_id_, c.room_id_, c.x_player_, c.y_player_, after_map,
+          after_room, after_x, after_y));
+    }
+    return absl::OkStatus();
+  };
+
+  {
+    zelda3::Overworld reloaded(target_rom);
+    RETURN_IF_ERROR(reloaded.Load(target_rom));
+    RETURN_IF_ERROR(verify_loaded(reloaded, "in-memory reload"));
+  }
+
+  std::string dest_path;
+  if (do_write) {
+    dest_path = output_path.empty() ? target_rom->filename() : output_path;
+    Rom::SaveSettings save_settings;
+    save_settings.filename = dest_path;
+    save_settings.require_backup = true;
+    RETURN_IF_ERROR(target_rom->SaveToFile(save_settings));
+    transaction.Commit();
+
+    Rom reopened;
+    RETURN_IF_ERROR(reopened.LoadFromFile(dest_path));
+    if (is_lyra_native && lyra_layout.revision == 5 &&
+        target_rom->experimental_page_tile16()) {
+      reopened.EnableExperimentalPageTile16();
+    }
+    if (reopened.vector() != target_rom->vector()) {
+      return absl::DataLossError(
+          "Saved ROM file differs from the verified image");
+    }
+    zelda3::Overworld cold(&reopened);
+    RETURN_IF_ERROR(cold.Load(&reopened));
+    RETURN_IF_ERROR(verify_loaded(cold, "cold disk reload"));
+  }
+
+  formatter.BeginObject("Overworld Set Exit");
+  formatter.AddField("index", static_cast<int>(match_idx));
+  formatter.BeginObject("before");
+  formatter.AddHexField("map_id", before_map, 2);
+  formatter.AddHexField("room_id", before_room, 4);
+  formatter.AddField("x", before_x);
+  formatter.AddField("y", before_y);
+  formatter.AddField("deleted", before_deleted);
+  formatter.EndObject();
+  formatter.BeginObject("after");
+  formatter.AddHexField("map_id", after_map, 2);
+  formatter.AddHexField("room_id", after_room, 4);
+  formatter.AddField("x", static_cast<int>(after_x));
+  formatter.AddField("y", static_cast<int>(after_y));
+  formatter.AddHexField("x_scroll", after_scroll_x, 4);
+  formatter.AddHexField("y_scroll", after_scroll_y, 4);
+  formatter.AddField("deleted", after_deleted);
+  formatter.EndObject();
+  formatter.AddField("changed_bytes", static_cast<int>(changed_bytes));
+  formatter.AddField("write", do_write);
+  formatter.AddField("write_status", do_write ? "saved" : "dry-run");
+  if (do_write) {
+    formatter.AddField("output_file", dest_path);
+  }
+  formatter.AddField("verified_reload", true);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

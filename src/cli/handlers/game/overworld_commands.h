@@ -529,6 +529,107 @@ class OverworldSetAreaPropertiesCommandHandler
       const resources::CommandInvocationContext& invocation_context) override;
 };
 
+/**
+ * @brief Move or update an overworld entrance via native Overworld::SaveEntrances.
+ * Dry-run by default; --write persists (in-place with backup or to --output)
+ * and verifies on cold reload.
+ */
+class OverworldSetEntranceCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-set-entrance"; }
+  std::string GetDescription() const {
+    return "Move or update an overworld entrance (map, x/y or tile-x/tile-y, "
+           "entrance-id, hole, deleted) via native Overworld::SaveEntrances "
+           "(dry-run by default)";
+  }
+  std::string GetUsage() const override {
+    return "overworld-set-entrance (--entrance <id> | --index <row>) "
+           "[--from-map <hex>] [--map <hex> | --screen <hex>] "
+           "[--x <px> --y <px> | --tile-x <tx> --tile-y <ty>] "
+           "[--entrance-id <hex>] [--hole <true|false>] "
+           "[--deleted <true|false>] [--output <new-rom>] [--write] "
+           "[--allow-project-rom] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--project-context <project.yaze>] [--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (!parser.GetString("entrance").has_value() &&
+        !parser.GetString("index").has_value()) {
+      return absl::InvalidArgumentError(
+          "One of --entrance or --index is required");
+    }
+    if (!parser.GetString("map").has_value() &&
+        !parser.GetString("screen").has_value() &&
+        !parser.GetString("x").has_value() &&
+        !parser.GetString("y").has_value() &&
+        !parser.GetString("tile-x").has_value() &&
+        !parser.GetString("tile-y").has_value() &&
+        !parser.GetString("entrance-id").has_value() &&
+        !parser.GetString("hole").has_value() &&
+        !parser.GetString("deleted").has_value()) {
+      return absl::InvalidArgumentError(
+          "At least one field to update is required (--map/--screen, --x/--y, "
+          "--tile-x/--tile-y, --entrance-id, --hole, or --deleted)");
+    }
+    return absl::OkStatus();
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+};
+
+/**
+ * @brief Move or update an overworld exit via native Overworld::SaveExits.
+ * Dry-run by default; --write persists (in-place with backup or to --output)
+ * and verifies on cold reload.
+ */
+class OverworldSetExitCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-set-exit"; }
+  std::string GetDescription() const {
+    return "Move or update an overworld exit (map, x/y or tile-x/tile-y, "
+           "room-id, deleted) via native Overworld::SaveExits (dry-run by "
+           "default)";
+  }
+  std::string GetUsage() const override {
+    return "overworld-set-exit (--room <hex> | --index <row>) "
+           "[--from-map <hex>] [--map <hex> | --screen <hex>] "
+           "[--x <px> --y <px> | --tile-x <tx> --tile-y <ty>] "
+           "[--room-id <hex>] [--deleted <true|false>] "
+           "[--output <new-rom>] [--write] [--allow-project-rom] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--project-context <project.yaze>] [--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (!parser.GetString("room").has_value() &&
+        !parser.GetString("index").has_value()) {
+      return absl::InvalidArgumentError("One of --room or --index is required");
+    }
+    if (!parser.GetString("map").has_value() &&
+        !parser.GetString("screen").has_value() &&
+        !parser.GetString("x").has_value() &&
+        !parser.GetString("y").has_value() &&
+        !parser.GetString("tile-x").has_value() &&
+        !parser.GetString("tile-y").has_value() &&
+        !parser.GetString("room-id").has_value() &&
+        !parser.GetString("deleted").has_value()) {
+      return absl::InvalidArgumentError(
+          "At least one field to update is required (--map/--screen, --x/--y, "
+          "--tile-x/--tile-y, --room-id, or --deleted)");
+    }
+    return absl::OkStatus();
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

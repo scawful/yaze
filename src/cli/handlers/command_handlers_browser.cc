@@ -81,6 +81,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldSetAreaPaletteCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldSetAreaPropertiesCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldSetEntranceCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldSetExitCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldSetPaletteGroupCommandHandler>());
   handlers.push_back(std::make_unique<OverworldFindTileCommandHandler>());
