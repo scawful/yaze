@@ -719,7 +719,8 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
     return absl::InvalidArgumentError(absl::StrFormat(
         "Room %d save layout has the wrong dungeon stream kind", room_id));
   }
-  if (room_id < 0 || static_cast<uint32_t>(room_id) >= layout.pointer_count) {
+  if (room_id < 0 || (expected_kind != DungeonStreamKind::kSprite &&
+                      static_cast<uint32_t>(room_id) >= layout.pointer_count)) {
     return absl::OutOfRangeError(
         "Room ID is outside the dungeon stream layout");
   }
@@ -731,6 +732,24 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
         "Dungeon stream inventory has %zu issue(s); refusing an in-place "
         "save",
         inventory.issues.size()));
+  }
+
+  const DungeonStreamRecord* record = nullptr;
+  if (static_cast<uint32_t>(room_id) < inventory.streams.size()) {
+    record = &inventory.streams[room_id];
+  } else if (expected_kind == DungeonStreamKind::kSprite &&
+             room_id >= kNumberOfRooms) {
+    for (const auto& reserved : inventory.reserved_streams) {
+      if (reserved.room_id == static_cast<uint32_t>(room_id) &&
+          reserved.valid && reserved.pointer_slot_pc != 0) {
+        record = &reserved;
+        break;
+      }
+    }
+  }
+  if (record == nullptr) {
+    return absl::OutOfRangeError(
+        "Room ID is outside the dungeon stream layout");
   }
 
   const auto contains_room = [room_id](const std::vector<uint32_t>& owners) {
@@ -749,21 +768,20 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
     }
   }
 
-  const auto& record = inventory.streams[room_id];
   const uint64_t replacement_end =
-      static_cast<uint64_t>(record.data_pc) + replacement_size;
+      static_cast<uint64_t>(record->data_pc) + replacement_size;
   for (const auto& [owner, range] : inventory.runtime_references) {
-    if (owner != room_id && record.data_pc < range.end &&
+    if (owner != room_id && record->data_pc < range.end &&
         range.begin < replacement_end) {
       return true;
     }
   }
-  const uint32_t bank_end = ((record.data_pc / 0x8000u) + 1u) * 0x8000u;
+  const uint32_t bank_end = ((record->data_pc / 0x8000u) + 1u) * 0x8000u;
   const bool stays_in_declared_data =
       replacement_end <= bank_end &&
       std::any_of(inventory.layout.data_ranges.begin(),
                   inventory.layout.data_ranges.end(), [&](const auto& range) {
-                    return range.begin <= record.data_pc &&
+                    return range.begin <= record->data_pc &&
                            replacement_end <= range.end;
                   });
   return !stays_in_declared_data;
@@ -2988,8 +3006,83 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
   }
 
   const uint8_t sort_mode = rom_data[old_sprite_address];
-  const int write_pos = FindMaxUsedSpriteAddressInData(rom_data);
+  int write_pos = FindMaxUsedSpriteAddressInData(rom_data);
   const size_t required_size = 1u + encoded_bytes.size();
+  const int hard_end =
+      std::min(static_cast<int>(rom_data.size()), kSpritesDataEndExclusive);
+  // On OOSR expanded ROMs, the split sprite pointer table ($09:EABC) and its
+  // reserved bank-$09 sprite pool can sit before a trailing vanilla room near
+  // kSpritesDataEndExclusive (e.g., room $00F7 at $09:EC88). When the tail
+  // cannot fit the stream, fall back to the first verified zero-filled gap
+  // after the OOSR v1 split pointer table that avoids all live sprite streams
+  // and split pointer tables.
+  if (room_layout.is_expanded() && ext_spr_table_end >= kSpritesData &&
+      ext_spr_table_end >= sprite_table_end && ext_spr_table_end < hard_end &&
+      (write_pos < kSpritesData || write_pos < sprite_table_end ||
+       static_cast<size_t>(write_pos) + required_size >
+           static_cast<size_t>(hard_end))) {
+    std::vector<std::pair<int, int>> occupied;
+    if (v2_spr_table_begin >= ext_spr_table_end &&
+        v2_spr_table_begin < hard_end) {
+      occupied.emplace_back(v2_spr_table_begin,
+                            std::min(hard_end, v2_spr_table_end));
+    }
+    std::unordered_set<int> visited;
+    for (int r = 0; r < room_layout.room_count; ++r) {
+      const int addr = ReadRoomSpriteAddressPc(rom_data, sprite_pointer, r);
+      if (addr < 0 || addr >= hard_end || in_pointer_table(addr)) {
+        continue;
+      }
+      if (!visited.insert(addr).second) {
+        continue;
+      }
+      const int end = std::min(
+          hard_end, addr + MeasureSpriteStreamSize(rom_data, addr, hard_end));
+      if (end > ext_spr_table_end) {
+        occupied.emplace_back(std::max(ext_spr_table_end, addr), end);
+      }
+    }
+    std::sort(occupied.begin(), occupied.end());
+    std::vector<std::pair<int, int>> merged;
+    for (const auto& interval : occupied) {
+      if (merged.empty() || interval.first > merged.back().second) {
+        merged.push_back(interval);
+      } else {
+        merged.back().second = std::max(merged.back().second, interval.second);
+      }
+    }
+    auto find_zero_run = [&](int gap_begin, int gap_end) -> int {
+      size_t run = 0;
+      for (int pos = gap_begin; pos < gap_end; ++pos) {
+        if (rom_data[pos] == 0x00) {
+          ++run;
+          if (run >= required_size) {
+            return pos - static_cast<int>(required_size) + 1;
+          }
+        } else {
+          run = 0;
+        }
+      }
+      return -1;
+    };
+    int cursor = ext_spr_table_end;
+    int gap_pos = -1;
+    for (const auto& interval : merged) {
+      if (interval.first > cursor) {
+        gap_pos = find_zero_run(cursor, interval.first);
+        if (gap_pos >= 0) {
+          break;
+        }
+      }
+      cursor = std::max(cursor, interval.second);
+    }
+    if (gap_pos < 0 && cursor < hard_end) {
+      gap_pos = find_zero_run(cursor, hard_end);
+    }
+    if (gap_pos >= 0) {
+      write_pos = gap_pos;
+    }
+  }
   if (write_pos < kSpritesData || write_pos < sprite_table_end ||
       static_cast<size_t>(write_pos) + required_size >
           static_cast<size_t>(kSpritesDataEndExclusive)) {

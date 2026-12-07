@@ -1634,5 +1634,168 @@ TEST(DungeonEditCommandsTest,
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
 }
 
+TEST(DungeonEditCommandsTest,
+     PlaceAndRemoveSpriteOnOosrRoom012CWithAndWithoutManifest) {
+  auto make_oosr_sprite_rom = [](Rom* rom) {
+    InitializeRoomHeaderRom(rom);
+    // OOSR v2 split tables live in bank $22 (PC 0x117E00+), requiring >= 2 MiB.
+    rom->Expand(0x200000);
+    const uint32_t d = zelda3::kExpandedRoomMetadataPc;
+    auto* bytes = rom->mutable_data();
+    std::fill(bytes + d, bytes + d + zelda3::kExpandedRoomMetadataSize, 0);
+    std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+              zelda3::kExpandedRoomMetadataMagic.end(), bytes + d);
+    bytes[d + 4] = 0x02;
+    bytes[d + 6] = zelda3::kMaxOosrV2DungeonRooms & 0xFF;
+    bytes[d + 7] = zelda3::kMaxOosrV2DungeonRooms >> 8;
+    WriteLong(rom, d + 0x08, zelda3::kOosrV1SpritePointersSnes);
+    WriteLong(rom, d + 0x0C, zelda3::kOosrV1MessageIdsSnes);
+    bytes[d + 0x10] = 0xFF;
+    bytes[d + 0x12] = zelda3::kOosrV2RoomBase & 0xFF;
+    bytes[d + 0x13] = zelda3::kOosrV2RoomBase >> 8;
+    WriteLong(rom, d + 0x14, zelda3::kOosrV2HeaderPointersSnes);
+    WriteLong(rom, d + 0x18, zelda3::kOosrV2SpritePointersSnes);
+    WriteLong(rom, d + 0x1C, zelda3::kOosrV2MessageIdsSnes);
+
+    // Stage room $012C header pointer at v1 expanded header slot.
+    const int header_slot = kRoomHeaderPointerTablePc + 0x012C * 2;
+    const uint32_t header_snes = PcToSnes(kRoomHeaderDataPc);
+    bytes[header_slot] = header_snes & 0xFF;
+    bytes[header_slot + 1] = (header_snes >> 8) & 0xFF;
+
+    // Standard bank-$09 sprite pointer table ($09:D2B2).
+    constexpr int kTablePc = 0x04D2B2;
+    const uint32_t table_snes = PcToSnes(kTablePc);
+    bytes[zelda3::kRoomsSpritePointer] = table_snes & 0xFF;
+    bytes[zelda3::kRoomsSpritePointer + 1] = (table_snes >> 8) & 0xFF;
+
+    const int v1_pc = SnesToPc(zelda3::kOosrV1SpritePointersSnes);
+    const int v2_pc = SnesToPc(zelda3::kOosrV2SpritePointersSnes);
+    const int empty_pc = v1_pc + 24 * 2;  // 0x04EAEC
+    // 1-sprite stream is 5 bytes (sort_mode + 3-byte sprite + 0xFF terminator).
+    const int tail_pc = zelda3::kSpritesDataEndExclusive - 5;
+    WriteSpriteStream(rom, zelda3::kSpritesData, 0x00, EncodeSpritePayload(0));
+    WriteSpriteStream(rom, empty_pc, 0x00, EncodeSpritePayload(0));
+    WriteSpriteStream(rom, tail_pc, 0x00, EncodeSpritePayload(1, 0x20));
+    for (int r = 0; r < zelda3::kNumberOfRooms; ++r) {
+      SetRoomSpritePointer(rom, kTablePc, r,
+                           r == 0xF7 ? tail_pc : zelda3::kSpritesData);
+    }
+    for (int r = zelda3::kNumberOfRooms; r < zelda3::kMaxOosrV1DungeonRooms;
+         ++r) {
+      const uint16_t word = PcToSnes(empty_pc) & 0xFFFF;
+      const int slot = v1_pc + (r - zelda3::kNumberOfRooms) * 2;
+      bytes[slot] = word & 0xFF;
+      bytes[slot + 1] = (word >> 8) & 0xFF;
+    }
+    for (int r = zelda3::kOosrV2RoomBase; r < zelda3::kMaxOosrV2DungeonRooms;
+         ++r) {
+      const uint16_t word = PcToSnes(empty_pc) & 0xFFFF;
+      const int slot = v2_pc + (r - zelda3::kOosrV2RoomBase) * 2;
+      bytes[slot] = word & 0xFF;
+      bytes[slot + 1] = (word >> 8) & 0xFF;
+    }
+    rom->set_dirty(false);
+  };
+
+  // Case 1: With --manifest (COW through OOSR split table).
+  {
+    Rom rom;
+    make_oosr_sprite_rom(&rom);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_filename(cleanup.rom_path.string());
+
+    const auto manifest_path = cleanup.rom_path.string() + ".manifest.json";
+    {
+      std::ofstream out(manifest_path, std::ios::trunc);
+      ASSERT_TRUE(out.is_open());
+      out << R"json({
+  "manifest_version": 3,
+  "dungeon_stream_regions": {
+    "sprites": {
+      "pointer_table": "0x09D2B2",
+      "pointer_count": 296,
+      "pointer_encoding": "bank16",
+      "pointer_bank": "0x09",
+      "strategy": "copy_on_write",
+      "data_regions": [{"start": "0x09D502", "end": "0x09EC9F"}],
+      "allocation_regions": [{"start": "0x09D502", "end": "0x09EC9F"}]
+    }
+  }
+})json";
+    }
+
+    handlers::DungeonPlaceSpriteCommandHandler place_handler;
+    std::string out_json;
+    const absl::Status status = place_handler.Run(
+        {"--room=0x012C", "--id=0xD3", "--x=7", "--y=23",
+         "--manifest=" + manifest_path, "--write", "--format=json"},
+        &rom, &out_json);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out_json;
+    EXPECT_THAT(out_json, HasSubstr("\"preflight_status\": \"passed\""));
+    EXPECT_THAT(out_json, HasSubstr("\"storage_strategy\": \"relocate\""));
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    zelda3::Room check_room = zelda3::LoadRoomHeaderFromRom(&reopened, 0x012C);
+    check_room.LoadSprites();
+    ASSERT_EQ(check_room.GetSprites().size(), 1u);
+    EXPECT_EQ(check_room.GetSprites()[0].id(), 0xD3);
+    EXPECT_EQ(check_room.GetSprites()[0].x(), 7);
+    EXPECT_EQ(check_room.GetSprites()[0].y(), 23);
+
+    // Sibling OOSR room $012B remains empty (shared $09:EAEC preserved).
+    zelda3::Room sibling = zelda3::LoadRoomHeaderFromRom(&reopened, 0x012B);
+    sibling.LoadSprites();
+    EXPECT_TRUE(sibling.GetSprites().empty());
+
+    // Remove sprite back to empty cleanly.
+    handlers::DungeonRemoveSpriteCommandHandler remove_handler;
+    std::string remove_out;
+    const absl::Status remove_status = remove_handler.Run(
+        {"--room=0x012C", "--index=0", "--manifest=" + manifest_path, "--write",
+         "--format=json"},
+        &reopened, &remove_out);
+    ASSERT_TRUE(remove_status.ok()) << remove_status << "\n" << remove_out;
+    Rom reopened_after;
+    ASSERT_TRUE(reopened_after.LoadFromFile(cleanup.rom_path.string()).ok());
+    zelda3::Room empty_room =
+        zelda3::LoadRoomHeaderFromRom(&reopened_after, 0x012C);
+    empty_room.LoadSprites();
+    EXPECT_TRUE(empty_room.GetSprites().empty());
+
+    std::error_code ec;
+    std::filesystem::remove(manifest_path, ec);
+  }
+
+  // Case 2: Without --manifest (verified-zero OOSR bank-$09 pool fallback).
+  {
+    Rom rom;
+    make_oosr_sprite_rom(&rom);
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_filename(cleanup.rom_path.string());
+
+    handlers::DungeonPlaceSpriteCommandHandler place_handler;
+    std::string out_json;
+    const absl::Status status =
+        place_handler.Run({"--room=0x012C", "--id=0xD3", "--x=7", "--y=23",
+                           "--write", "--format=json"},
+                          &rom, &out_json);
+    ASSERT_TRUE(status.ok()) << status << "\n" << out_json;
+    EXPECT_THAT(out_json, HasSubstr("\"preflight_status\": \"passed\""));
+
+    Rom reopened;
+    ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+    zelda3::Room check_room = zelda3::LoadRoomHeaderFromRom(&reopened, 0x012C);
+    check_room.LoadSprites();
+    ASSERT_EQ(check_room.GetSprites().size(), 1u);
+    EXPECT_EQ(check_room.GetSprites()[0].id(), 0xD3);
+    EXPECT_EQ(check_room.GetSprites()[0].x(), 7);
+    EXPECT_EQ(check_room.GetSprites()[0].y(), 23);
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli

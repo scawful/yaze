@@ -221,11 +221,15 @@ absl::StatusOr<DungeonStreamLayout> ValidateAndNormalizeLayout(
   if (rom.size() > std::numeric_limits<uint32_t>::max()) {
     return absl::OutOfRangeError("ROM is too large for PC-native layout");
   }
-  // Contiguous pointer tables never index past 0x13F (320); OOSR v2 rooms
-  // 0x140..0x14F live in separate split tables.
+  // Contiguous pointer tables never index past 0x13F (320); bank-$09's primary
+  // sprite pointer table ($09:D2B2) stays at kNumberOfRooms (296) while OOSR
+  // rooms 0x128..0x14F live in separate split tables.
   const auto room_layout = ResolveDungeonRoomLayout(rom.vector());
-  const int max_rooms = room_layout.ok() ? room_layout->contiguous_room_count()
-                                         : kLegacyDungeonRoomCount;
+  const int max_rooms =
+      input.kind == DungeonStreamKind::kSprite
+          ? kNumberOfRooms
+          : (room_layout.ok() ? room_layout->contiguous_room_count()
+                              : kLegacyDungeonRoomCount);
   if (input.pointer_count == 0 ||
       input.pointer_count > static_cast<uint32_t>(max_rooms)) {
     return absl::InvalidArgumentError(
@@ -869,6 +873,35 @@ bool IsSortedUniqueByRoom(const std::vector<DungeonStreamWrite>& writes) {
   return true;
 }
 
+// Resolves the pointer-table slot PC for a copy-on-write replacement.
+// Primary-table rooms (< pointer_count) write into layout.pointer_table_pc.
+// On OOSR ROMs, split-table sprite rooms (>= kNumberOfRooms, i.e. 0x128..0x14F)
+// inventoried in reserved_streams write into their bank-$09 split slot
+// ($09:EABC..$09:EAEB or $09:EC00..$09:EC1F). Object/pot-item reserved rooms
+// remain read-only.
+absl::StatusOr<uint32_t> FindWritableCopyOnWritePointerSlotPc(
+    const DungeonStreamInventory& inventory, uint32_t room_id) {
+  const uint32_t pointer_width =
+      PointerWidth(inventory.layout.pointer_encoding);
+  if (room_id < inventory.layout.pointer_count) {
+    return inventory.layout.pointer_table_pc + room_id * pointer_width;
+  }
+  if (inventory.layout.kind == DungeonStreamKind::kSprite &&
+      inventory.layout.pointer_encoding ==
+          DungeonPointerEncoding::kFixedBank16 &&
+      room_id >= static_cast<uint32_t>(kNumberOfRooms)) {
+    for (const auto& record : inventory.reserved_streams) {
+      if (record.room_id == room_id && record.valid &&
+          record.pointer_slot_pc != 0 &&
+          static_cast<uint64_t>(record.pointer_slot_pc) + pointer_width <=
+              inventory.source_size) {
+        return record.pointer_slot_pc;
+      }
+    }
+  }
+  return absl::OutOfRangeError("Replacement room ID is out of range");
+}
+
 absl::Status ValidatePlanAgainstInventory(
     const DungeonStreamWritePlan& plan,
     const DungeonStreamInventory& inventory) {
@@ -948,7 +981,18 @@ absl::Status ValidatePlanAgainstInventory(
   const uint32_t pointer_width = PointerWidth(plan.layout.pointer_encoding);
   for (size_t i = 0; i < plan.payload_writes.size(); ++i) {
     const auto& payload = plan.payload_writes[i];
-    if (payload.room_id >= plan.layout.pointer_count || payload.bytes.empty()) {
+    if (payload.bytes.empty()) {
+      return absl::InvalidArgumentError("Write plan room mapping is invalid");
+    }
+    uint32_t expected_cow_slot = 0;
+    if (plan.mode == DungeonStreamWriteMode::kCopyOnWrite) {
+      auto slot_or =
+          FindWritableCopyOnWritePointerSlotPc(inventory, payload.room_id);
+      if (!slot_or.ok()) {
+        return absl::InvalidArgumentError("Write plan room mapping is invalid");
+      }
+      expected_cow_slot = *slot_or;
+    } else if (payload.room_id >= plan.layout.pointer_count) {
       return absl::InvalidArgumentError("Write plan room mapping is invalid");
     }
     auto encoded_status =
@@ -1008,10 +1052,8 @@ absl::Status ValidatePlanAgainstInventory(
 
     if (plan.mode == DungeonStreamWriteMode::kCopyOnWrite) {
       const auto& pointer = plan.pointer_writes[i];
-      const uint32_t expected_slot =
-          plan.layout.pointer_table_pc + payload.room_id * pointer_width;
       if (pointer.room_id != payload.room_id ||
-          pointer.address != expected_slot ||
+          pointer.address != expected_cow_slot ||
           pointer.bytes != *expected_pointer) {
         return absl::InvalidArgumentError(
             "Pointer write does not match its planned payload");
@@ -1617,10 +1659,13 @@ absl::StatusOr<DungeonStreamWritePlan> PlanDungeonStreamWrites(
   std::vector<DungeonStreamReplacement> replacements = requested_replacements;
   std::sort(replacements.begin(), replacements.end(),
             [](const auto& a, const auto& b) { return a.room_id < b.room_id; });
+  std::vector<uint32_t> replacement_slots;
+  replacement_slots.reserve(replacements.size());
   for (size_t i = 0; i < replacements.size(); ++i) {
-    if (replacements[i].room_id >= inventory.layout.pointer_count) {
-      return absl::OutOfRangeError("Replacement room ID is out of range");
-    }
+    ASSIGN_OR_RETURN(const uint32_t slot_pc,
+                     FindWritableCopyOnWritePointerSlotPc(
+                         inventory, replacements[i].room_id));
+    replacement_slots.push_back(slot_pc);
     if (i > 0 && replacements[i - 1].room_id == replacements[i].room_id) {
       return absl::InvalidArgumentError("Replacement room IDs must be unique");
     }
@@ -1646,8 +1691,8 @@ absl::StatusOr<DungeonStreamWritePlan> PlanDungeonStreamWrites(
         "Object door-pointer table is outside the source ROM");
   }
   std::vector<DungeonStreamPcRange> free = inventory.allocatable_free_intervals;
-  const uint32_t pointer_width = PointerWidth(plan.layout.pointer_encoding);
-  for (const auto& replacement : replacements) {
+  for (size_t i = 0; i < replacements.size(); ++i) {
+    const auto& replacement = replacements[i];
     const uint32_t size =
         static_cast<uint32_t>(replacement.encoded_stream.size());
     auto address = FindFirstFit(free, plan.layout, size);
@@ -1663,9 +1708,7 @@ absl::StatusOr<DungeonStreamWritePlan> PlanDungeonStreamWrites(
     plan.payload_writes.push_back(
         {replacement.room_id, *address, replacement.encoded_stream});
     plan.pointer_writes.push_back(
-        {replacement.room_id,
-         plan.layout.pointer_table_pc + replacement.room_id * pointer_width,
-         std::move(*pointer_bytes)});
+        {replacement.room_id, replacement_slots[i], std::move(*pointer_bytes)});
     if (plan.layout.kind == DungeonStreamKind::kObject) {
       auto door_pointer = EncodeRoomDoorPointer(
           inventory, replacement.room_id, *address, replacement.encoded_stream);

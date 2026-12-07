@@ -954,6 +954,117 @@ TEST_F(DungeonStreamAllocatorTest,
                    }));
 }
 
+TEST_F(DungeonStreamAllocatorTest,
+       OosrV1AndV2SplitTableSpriteCowRelocatesWithoutClobberingTables) {
+  // OOSR v2 header/object/door split tables live in bank $22 (PC 0x117E00+),
+  // so reload the fixture as a 2 MiB ROM before writing the OOSR v2 descriptor.
+  rom_ = std::make_unique<Rom>();
+  ASSERT_TRUE(rom_->LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  // OOSR v2 descriptor: 336 rooms (0x000..0x14F), v1 split sprite pointers at
+  // $09:EABC..$09:EAEB, v2 split sprite pointers at $09:EC00..$09:EC1F.
+  const uint32_t d = kExpandedRoomMetadataPc;
+  WriteBytes(d, {'O', 'O', 'S', 'R', 0x02, 0x00, kMaxOosrV2DungeonRooms & 0xFF,
+                 kMaxOosrV2DungeonRooms >> 8});
+  WriteLong(d + 0x08, kOosrV1SpritePointersSnes);
+  WriteLong(d + 0x0C, kOosrV1MessageIdsSnes);
+  WriteWord(d + 0x10, 0x00FF);
+  WriteWord(d + 0x12, kOosrV2RoomBase);
+  WriteLong(d + 0x14, kOosrV2HeaderPointersSnes);
+  WriteLong(d + 0x18, kOosrV2SpritePointersSnes);
+  WriteLong(d + 0x1C, kOosrV2MessageIdsSnes);
+
+  const uint32_t v1_split_pc = SnesToPc(kOosrV1SpritePointersSnes);
+  const uint32_t v2_split_pc = SnesToPc(kOosrV2SpritePointersSnes);
+  const uint32_t shared_empty_pc = v1_split_pc + 24 * 2;  // 0x04EAEC
+  const uint32_t vanilla_tail_pc = 0x04EC88;
+
+  // Point live sprite pointer operand at the standard bank-$09 table ($09:D2B2).
+  constexpr uint32_t kStdSpriteTablePc = 0x04D2B2;
+  WriteWord(kRoomsSpritePointer, PcToSnes(kStdSpriteTablePc) & 0xFFFF);
+
+  DungeonStreamLayout layout;
+  layout.kind = DungeonStreamKind::kSprite;
+  layout.pointer_table_pc = kStdSpriteTablePc;
+  layout.pointer_count = kNumberOfRooms;
+  layout.pointer_encoding = DungeonPointerEncoding::kFixedBank16;
+  layout.pointer_bank = 0x09;
+  layout.data_ranges = {{0x04D502, 0x04EC9F}};
+  layout.allocation_ranges = {{0x04D502, 0x04EC9F}};
+
+  WriteBytes(0x04D502, {0x00, 0xFF});
+  WriteBytes(shared_empty_pc, {0x00, 0xFF});
+  WriteBytes(vanilla_tail_pc, {0x00, 0x10, 0x10, 0x20, 0xFF});
+  for (uint32_t room = 0; room < kNumberOfRooms; ++room) {
+    const uint32_t target = room == 0xF7 ? vanilla_tail_pc : 0x04D502;
+    SetPointer(layout, room, target);
+  }
+  for (uint32_t room = kNumberOfRooms; room < kMaxOosrV1DungeonRooms; ++room) {
+    WriteWord(v1_split_pc + (room - kNumberOfRooms) * 2,
+              PcToSnes(shared_empty_pc) & 0xFFFF);
+  }
+  for (uint32_t room = kOosrV2RoomBase; room < kMaxOosrV2DungeonRooms; ++room) {
+    WriteWord(v2_split_pc + (room - kOosrV2RoomBase) * 2,
+              PcToSnes(shared_empty_pc) & 0xFFFF);
+  }
+
+  const auto inventory = InventoryDungeonStreams(*rom_, layout);
+  ASSERT_TRUE(inventory.ok()) << inventory.status();
+  ASSERT_TRUE(inventory->ok());
+  EXPECT_EQ(inventory->reserved_streams.size(),
+            static_cast<size_t>(kMaxOosrV2DungeonRooms - kNumberOfRooms));
+
+  // Out-of-range OOSR room ID must still be rejected.
+  const std::vector<uint8_t> ganondorf_stream = {0x00, 0x17, 0x07, 0xD3, 0xFF};
+  EXPECT_EQ(PlanDungeonStreamWrites(*inventory, {{0x150, ganondorf_stream}})
+                .status()
+                .code(),
+            absl::StatusCode::kOutOfRange);
+
+  // Plan COW replacements for both v1 room $012C and v2 room $0142.
+  const std::vector<uint8_t> v2_stream = {0x00, 0x08, 0x09, 0x41, 0xFF};
+  auto plan = PlanDungeonStreamWrites(
+      *inventory, {{0x012C, ganondorf_stream}, {0x0142, v2_stream}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_EQ(plan->payload_writes.size(), 2u);
+  ASSERT_EQ(plan->pointer_writes.size(), 2u);
+  EXPECT_EQ(plan->pointer_writes[0].address, v1_split_pc + (0x12C - 0x128) * 2);
+  EXPECT_EQ(plan->pointer_writes[1].address, v2_split_pc + (0x142 - 0x140) * 2);
+
+  // A tampered pointer slot must fail validation cleanly.
+  DungeonStreamWritePlan tampered = *plan;
+  tampered.pointer_writes[0].address = v1_split_pc;
+  EXPECT_FALSE(ApplyDungeonStreamWritePlan(rom_.get(), tampered).ok());
+
+  const std::vector<uint8_t> vanilla_table_before(
+      rom_->data() + kStdSpriteTablePc,
+      rom_->data() + kStdSpriteTablePc + kNumberOfRooms * 2);
+  const auto apply_status = ApplyDungeonStreamWritePlan(rom_.get(), *plan);
+  ASSERT_TRUE(apply_status.ok()) << apply_status;
+
+  // Vanilla primary table, sibling OOSR pointers, and shared empty list stay
+  // completely untouched.
+  EXPECT_TRUE(std::equal(vanilla_table_before.begin(),
+                         vanilla_table_before.end(),
+                         rom_->data() + kStdSpriteTablePc));
+  EXPECT_EQ(rom_->data()[shared_empty_pc], 0x00);
+  EXPECT_EQ(rom_->data()[shared_empty_pc + 1], 0xFF);
+  EXPECT_EQ(*rom_->ReadWord(v1_split_pc + (0x12B - 0x128) * 2),
+            PcToSnes(shared_empty_pc) & 0xFFFF);
+  EXPECT_EQ(*rom_->ReadWord(v2_split_pc + (0x141 - 0x140) * 2),
+            PcToSnes(shared_empty_pc) & 0xFFFF);
+
+  // Cold readback of both relocated OOSR streams succeeds byte-for-byte.
+  const auto read_12c = ReadDungeonSpriteStream(*rom_, 0x012C);
+  ASSERT_TRUE(read_12c.ok()) << read_12c.status();
+  EXPECT_EQ(read_12c->encoded_stream, ganondorf_stream);
+  EXPECT_EQ(read_12c->pointer_slot_pc, v1_split_pc + (0x12C - 0x128) * 2);
+
+  const auto read_142 = ReadDungeonSpriteStream(*rom_, 0x0142);
+  ASSERT_TRUE(read_142.ok()) << read_142.status();
+  EXPECT_EQ(read_142->encoded_stream, v2_stream);
+  EXPECT_EQ(read_142->pointer_slot_pc, v2_split_pc + (0x142 - 0x140) * 2);
+}
+
 TEST_F(DungeonStreamAllocatorTest, ObjectDoorPointerTargetsFirstDoorByte) {
   auto layout = ObjectLayout(1, {kObjectData, kObjectData + 0x200});
   layout.allocation_ranges = {{kObjectData + 0x100, kObjectData + 0x140}};

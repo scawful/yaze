@@ -375,6 +375,108 @@ TEST_F(SpriteRelocationTest,
   EXPECT_EQ(outside.status().code(), absl::StatusCode::kResourceExhausted);
 }
 
+TEST_F(
+    SpriteRelocationTest,
+    PlanBank09SpriteRelocation_OosrFallbackUsesVerifiedZeroPoolWhenTailFull) {
+  // Set up an OOSR v2 ROM where a trailing vanilla room ($00F7) occupies the
+  // tail right up to kSpritesDataEndExclusive, while the OOSR bank-$09 pool
+  // between $09:EAEC and $09:EC00 (and $09:EC20..$09:EC88) holds verified zero
+  // bytes.
+  const uint32_t d = kExpandedRoomMetadataPc;
+  auto* raw = rom_->mutable_data();
+  std::copy(kExpandedRoomMetadataMagic.begin(),
+            kExpandedRoomMetadataMagic.end(), raw + d);
+  raw[d + 4] = 0x02;
+  raw[d + 5] = 0x00;
+  raw[d + 6] = kMaxOosrV2DungeonRooms & 0xFF;
+  raw[d + 7] = kMaxOosrV2DungeonRooms >> 8;
+  auto write_long = [&](uint32_t pc, uint32_t val) {
+    raw[pc] = val & 0xFF;
+    raw[pc + 1] = (val >> 8) & 0xFF;
+    raw[pc + 2] = (val >> 16) & 0xFF;
+  };
+  auto write_word = [&](uint32_t pc, uint16_t val) {
+    raw[pc] = val & 0xFF;
+    raw[pc + 1] = (val >> 8) & 0xFF;
+  };
+  write_long(d + 0x08, kOosrV1SpritePointersSnes);
+  write_long(d + 0x0C, kOosrV1MessageIdsSnes);
+  write_word(d + 0x10, 0x00FF);
+  write_word(d + 0x12, kOosrV2RoomBase);
+  write_long(d + 0x14, kOosrV2HeaderPointersSnes);
+  write_long(d + 0x18, kOosrV2SpritePointersSnes);
+  write_long(d + 0x1C, kOosrV2MessageIdsSnes);
+
+  const uint32_t v1_pc = SnesToPc(kOosrV1SpritePointersSnes);  // 0x04EABC
+  const uint32_t v2_pc = SnesToPc(kOosrV2SpritePointersSnes);  // 0x04EC00
+  const uint32_t empty_pc = v1_pc + 24 * 2;                    // 0x04EAEC
+  const uint32_t tail_pc = kSpritesEndData - 4;                // 0x04EC9B
+
+  SetAllRoomPointers(kSpritesData);
+  WriteSpriteStream(kSpritesData, 0x00, EncodeSpritePayload(0));
+  SetRoomPointer(0xF7, tail_pc);
+  WriteSpriteStream(tail_pc, 0x00, EncodeSpritePayload(1, 0x20));
+
+  // Shared empty list at $09:EAEC + unreferenced non-zero bytes at $09:EAEE.
+  WriteSpriteStream(empty_pc, 0x00, EncodeSpritePayload(0));
+  raw[empty_pc + 2] = 0x55;
+  raw[empty_pc + 3] = 0xAA;
+
+  for (int r = kNumberOfRooms; r < kMaxOosrV1DungeonRooms; ++r) {
+    write_word(v1_pc + (r - kNumberOfRooms) * 2, PcToSnes(empty_pc) & 0xFFFF);
+  }
+  for (int r = kOosrV2RoomBase; r < kMaxOosrV2DungeonRooms; ++r) {
+    write_word(v2_pc + (r - kOosrV2RoomBase) * 2, PcToSnes(empty_pc) & 0xFFFF);
+  }
+
+  // Relocating OOSR room $012C must skip empty_pc and the non-zero bytes,
+  // landing cleanly at empty_pc + 4 (0x04EAF0) without clobbering anything.
+  const std::vector<uint8_t> ganondorf_payload = {0x17, 0x07, 0xD3, 0xFF};
+  const auto plan =
+      PlanBank09SpriteRelocation(rom_->vector(), 0x012C, ganondorf_payload,
+                                 /*require_inhabited_vanilla_region=*/true);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->target_data_pc, empty_pc + 4);
+  EXPECT_EQ(plan->pointer_slot_pc, v1_pc + (0x12C - kNumberOfRooms) * 2);
+
+  ASSERT_TRUE(RelocateSpriteData(rom_.get(), 0x012C, ganondorf_payload).ok());
+
+  // Second OOSR room ($0142) must skip $012C's 5-byte stream and update the v2
+  // split table at $09:EC04.
+  const std::vector<uint8_t> v2_payload = {0x08, 0x09, 0x41, 0xFF};
+  const auto plan2 =
+      PlanBank09SpriteRelocation(rom_->vector(), 0x0142, v2_payload,
+                                 /*require_inhabited_vanilla_region=*/true);
+  ASSERT_TRUE(plan2.ok()) << plan2.status();
+  EXPECT_EQ(plan2->target_data_pc, empty_pc + 4 + 5);
+  EXPECT_EQ(plan2->pointer_slot_pc, v2_pc + (0x142 - kOosrV2RoomBase) * 2);
+  ASSERT_TRUE(RelocateSpriteData(rom_.get(), 0x0142, v2_payload).ok());
+
+  // Verify cold Room::LoadSprites readback on $012C and $0142.
+  Room room_12c(0x012C, rom_.get());
+  room_12c.LoadSprites();
+  ASSERT_EQ(room_12c.GetSprites().size(), 1u);
+  EXPECT_EQ(room_12c.GetSprites()[0].id(), 0xD3);
+  EXPECT_EQ(room_12c.GetSprites()[0].x(), 7);
+  EXPECT_EQ(room_12c.GetSprites()[0].y(), 23);
+
+  Room room_142(0x0142, rom_.get());
+  room_142.LoadSprites();
+  ASSERT_EQ(room_142.GetSprites().size(), 1u);
+  EXPECT_EQ(room_142.GetSprites()[0].id(), 0x41);
+  EXPECT_EQ(room_142.GetSprites()[0].x(), 9);
+  EXPECT_EQ(room_142.GetSprites()[0].y(), 8);
+
+  // Fill every remaining byte in the OOSR pool with non-zero bytes and verify
+  // relocation fails closed with kResourceExhausted.
+  std::fill(raw + empty_pc + 4 + 10, raw + v2_pc, 0xEE);
+  std::fill(raw + v2_pc + kOosrV2ExtraRoomCount * 2, raw + tail_pc, 0xEE);
+  const auto exhausted =
+      PlanBank09SpriteRelocation(rom_->vector(), 0x012D, ganondorf_payload,
+                                 /*require_inhabited_vanilla_region=*/true);
+  EXPECT_EQ(exhausted.status().code(), absl::StatusCode::kResourceExhausted);
+}
+
 }  // namespace test
 }  // namespace zelda3
 }  // namespace yaze
