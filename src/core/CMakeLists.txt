@@ -29,6 +29,9 @@ set(YAZE_CORE_LIB_SOURCES
   manifest_write_policy.cc
   native_save_receipt.cc
   project.cc
+  project_json.cc
+  project_serialization.cc
+  project_templates_and_labels.cc
   project_editor_lock.cc
   project_workspace.cc
   local_update_channel.cc
