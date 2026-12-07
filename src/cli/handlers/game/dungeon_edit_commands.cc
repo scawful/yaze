@@ -187,7 +187,10 @@ absl::Status SaveNativeRoomObjects(
     return status;
   };
   const auto source = zelda3::ReadDungeonObjectStream(*rom, room_id);
-  if (!source.ok())
+  const bool unstaged_v2 = !source.ok() && manifest_context != nullptr &&
+                           room_id >= zelda3::kMaxOosrV1DungeonRooms &&
+                           room_id < zelda3::ResolveRoomCount(rom);
+  if (!source.ok() && !unstaged_v2)
     return fail(source.status());
   const auto baseline = rom->vector();
   auto candidate = baseline;
@@ -247,11 +250,12 @@ absl::Status SaveNativeRoomObjects(
   const auto planned = zelda3::ReadDungeonObjectStream(**scratch_rom, room_id);
   if (!planned.ok())
     return fail(planned.status());
-  formatter.AddHexField("source_data_pc", source->data_pc, 6);
+  const uint32_t source_data_pc = source.ok() ? source->data_pc : 0u;
+  formatter.AddHexField("source_data_pc", source_data_pc, 6);
   formatter.AddHexField("planned_data_pc", planned->data_pc, 6);
   formatter.AddField("planned_stream_bytes",
                      static_cast<int>(planned->encoded_stream.size()));
-  formatter.AddField("storage_strategy", planned->data_pc == source->data_pc
+  formatter.AddField("storage_strategy", planned->data_pc == source_data_pc
                                              ? "native_in_place"
                                              : "native_copy_on_write");
   const bool check_chests = room.chests_dirty();

@@ -719,7 +719,7 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
     return absl::InvalidArgumentError(absl::StrFormat(
         "Room %d save layout has the wrong dungeon stream kind", room_id));
   }
-  if (room_id < 0 || (expected_kind != DungeonStreamKind::kSprite &&
+  if (room_id < 0 || (expected_kind == DungeonStreamKind::kPotItem &&
                       static_cast<uint32_t>(room_id) >= layout.pointer_count)) {
     return absl::OutOfRangeError(
         "Room ID is outside the dungeon stream layout");
@@ -746,6 +746,12 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
         break;
       }
     }
+  } else if (expected_kind == DungeonStreamKind::kObject &&
+             inventory.room_layout.has_value() &&
+             room_id < inventory.room_layout->room_count) {
+    // OOSR v1/v2 object rooms past pointer_count always relocate via COW so
+    // packed streams and null-pointer v2 rooms are handled safely.
+    return true;
   }
   if (record == nullptr) {
     return absl::OutOfRangeError(
@@ -3289,9 +3295,27 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectSave(
   }
 
   const auto& rom_data = rom_->vector();
-  ASSIGN_OR_RETURN(const PhysicalStreamInfo stream_info,
-                   GetObjectStreamInfo(rom_data, room_id_));
   const auto encoded_bytes = EncodeObjects();
+  const auto stream_info_or = GetObjectStreamInfo(rom_data, room_id_);
+  if (!stream_info_or.ok()) {
+    if (layout != nullptr && room_id_ >= kMaxOosrV1DungeonRooms &&
+        room_id_ < ResolveRoomCount(rom_data)) {
+      std::vector<uint8_t> replacement = {
+          static_cast<uint8_t>((floor1_graphics_ & 0x0F) |
+                               ((floor2_graphics_ & 0x0F) << 4)),
+          static_cast<uint8_t>((layout_id_ & 0x07) << 2)};
+      replacement.insert(replacement.end(), encoded_bytes.begin(),
+                         encoded_bytes.end());
+      ASSIGN_OR_RETURN(
+          auto relocation,
+          PlanRelocateDungeonStream(*rom_, room_id_, DungeonStreamKind::kObject,
+                                    *layout, std::move(replacement)));
+      plan.relocation = std::move(relocation);
+      return plan;
+    }
+    return stream_info_or.status();
+  }
+  const PhysicalStreamInfo stream_info = *stream_info_or;
   bool requires_copy_on_write = false;
   if (layout != nullptr) {
     ASSIGN_OR_RETURN(requires_copy_on_write,
@@ -3479,12 +3503,24 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanObjectStreamHeaderSave(
           "header save",
           inventory.issues.size()));
     }
-    if (room_id_ < 0 ||
-        static_cast<size_t>(room_id_) >= inventory.streams.size()) {
+    const DungeonStreamRecord* header_record = nullptr;
+    if (room_id_ >= 0 &&
+        static_cast<size_t>(room_id_) < inventory.streams.size()) {
+      header_record = &inventory.streams[room_id_];
+    } else if (room_id_ >= 0) {
+      for (const auto& reserved : inventory.reserved_streams) {
+        if (reserved.room_id == static_cast<uint32_t>(room_id_) &&
+            reserved.valid) {
+          header_record = &reserved;
+          break;
+        }
+      }
+    }
+    if (header_record == nullptr) {
       return absl::OutOfRangeError(
           "Room ID is outside the dungeon stream layout");
     }
-    replacement = inventory.streams[room_id_].encoded_stream;
+    replacement = header_record->encoded_stream;
     bool layout_requires_copy_on_write = false;
     ASSIGN_OR_RETURN(layout_requires_copy_on_write,
                      DungeonStreamRequiresCopyOnWrite(

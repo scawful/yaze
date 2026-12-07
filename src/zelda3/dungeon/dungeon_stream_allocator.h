@@ -10,6 +10,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze {
 
@@ -113,6 +114,7 @@ struct DungeonStreamOverlap {
 // by PlanDungeonStreamWrites.
 struct DungeonStreamInventory {
   DungeonStreamLayout layout;
+  std::optional<DungeonRoomLayout> room_layout;
   uint32_t source_size = 0;
   uint32_t source_crc32 = 0;
   std::vector<DungeonStreamRecord> streams;

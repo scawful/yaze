@@ -259,7 +259,17 @@ absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlanImpl(
       return editable.status();
     }
   } else {
-    ASSIGN_OR_RETURN(stream, zelda3::ReadDungeonObjectStream(source, room_id));
+    auto editable = zelda3::ReadDungeonObjectStream(source, room_id);
+    if (editable.ok()) {
+      stream = std::move(*editable);
+    } else if (room_id >= zelda3::kMaxOosrV1DungeonRooms &&
+               room_id < zelda3::ResolveRoomCount(&source)) {
+      stream.room_id = static_cast<uint32_t>(room_id);
+      stream.encoded_stream = {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+      stream.valid = true;
+    } else {
+      return editable.status();
+    }
   }
   const auto stream_hash = HashBytes(stream.encoded_stream);
   if (plan.contains("object_stream_sha256") &&
