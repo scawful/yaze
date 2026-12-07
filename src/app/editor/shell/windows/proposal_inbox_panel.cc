@@ -597,7 +597,7 @@ void ProposalInboxPanel::DrawAddRom() {
     return;
   }
   const auto choose = [](const char* label, std::string& path) {
-    ImGui::PushID(label);
+    gui::IdScope choose_id(label);
     ImGui::TextUnformatted(label);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 23);
     ImGui::InputTextWithHint("##rom", "Choose a ROM file…", &path);
@@ -608,28 +608,28 @@ void ProposalInboxPanel::DrawAddRom() {
       if (!file.empty())
         path = std::move(file);
     }
-    ImGui::PopID();
   };
   choose("Baseline ROM", baseline_);
   choose("Private ROM", candidate_);
   if (!add_error_.empty())
     ImGui::TextWrapped("%s", add_error_.c_str());
-  ImGui::BeginDisabled(baseline_.empty() || candidate_.empty());
-  if (ImGui::Button("Add to inbox")) {
-    auto result =
-        core::OfferPrivateRomToQueue(add_owner_, baseline_, candidate_);
-    if (result.ok()) {
-      history_ = false;
-      search_.clear();
-      selected_kind_ = result->kind;
-      selected_id_ = result->id;
-      refresh_requested_ = true;
-      ImGui::CloseCurrentPopup();
-    } else {
-      add_error_ = std::string(result.status().message());
+  {
+    gui::DisabledScope disable_add(baseline_.empty() || candidate_.empty());
+    if (ImGui::Button("Add to inbox")) {
+      auto result =
+          core::OfferPrivateRomToQueue(add_owner_, baseline_, candidate_);
+      if (result.ok()) {
+        history_ = false;
+        search_.clear();
+        selected_kind_ = result->kind;
+        selected_id_ = result->id;
+        refresh_requested_ = true;
+        ImGui::CloseCurrentPopup();
+      } else {
+        add_error_ = std::string(result.status().message());
+      }
     }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   if (ImGui::Button("Cancel"))
     ImGui::CloseCurrentPopup();
@@ -660,8 +660,8 @@ void ProposalInboxPanel::DrawRow(const ReviewRow& row) {
   const std::string kind = RowKind(row);
   const std::string id = RowId(row);
   const std::string title = RowTitle(row);
-  ImGui::PushID(kind.c_str());
-  ImGui::PushID(id.c_str());
+  gui::IdScope row_kind_id(kind.c_str());
+  gui::IdScope row_entry_id(id.c_str());
   const float line = ImGui::GetTextLineHeight();
   const auto pos = ImGui::GetCursorScreenPos();
   const float width = ImGui::GetContentRegionAvail().x;
@@ -750,8 +750,6 @@ void ProposalInboxPanel::DrawRow(const ReviewRow& row) {
                               ImVec2(right, pos.y + line * 2.8f), right,
                               meta.c_str(), nullptr, nullptr);
   }
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 void ProposalInboxPanel::DrawChanges(const ReviewRow& row) {
@@ -897,8 +895,8 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
   }
   const std::string kind = RowKind(row);
   const std::string id = RowId(row);
-  ImGui::PushID(kind.c_str());
-  ImGui::PushID(id.c_str());
+  gui::IdScope detail_kind_id(kind.c_str());
+  gui::IdScope detail_entry_id(id.c_str());
   const auto health = HealthFor(row);
   const auto* decision =
       local ? core::FindProposalMergeDecision(decisions_, *local) : nullptr;
@@ -1020,12 +1018,13 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
   if (can_send_back) {
     place("Send back");
     const bool has_note = !absl::StripAsciiWhitespace(note_).empty();
-    ImGui::BeginDisabled(!has_note);
-    if (ImGui::Button("Send back")) {
-      requested_ = Request{local ? *local : Entry{}, Action::kSendBack,
-                           std::nullopt, board->id, note_};
+    {
+      gui::DisabledScope disable_send_back(!has_note);
+      if (ImGui::Button("Send back")) {
+        requested_ = Request{local ? *local : Entry{}, Action::kSendBack,
+                             std::nullopt, board->id, note_};
+      }
     }
-    ImGui::EndDisabled();
     if (!has_note) {
       gui::DisabledTooltip("Write a note to the agent first.");
     } else {
@@ -1054,9 +1053,10 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
   }
   if (show_disabled_apply) {
     place("Apply");
-    ImGui::BeginDisabled(true);
-    ImGui::Button("Apply");
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disable_apply(true);
+      ImGui::Button("Apply");
+    }
     gui::DisabledTooltip(health.detail.c_str());
   } else if (can_apply) {
     place("Apply");
@@ -1188,8 +1188,6 @@ void ProposalInboxPanel::DrawDetails(const ReviewRow& row, bool compact) {
       ImGui::TreePop();
     }
   }
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 void ProposalInboxPanel::DrawBoardStatus() {
@@ -1272,7 +1270,7 @@ void ProposalInboxPanel::DrawCompactDrawer(
     ImGui::SameLine(std::max(
         ImGui::GetCursorPosX(),
         ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - actions_w));
-    if (ImGui::SmallButton(ICON_MD_REFRESH "##compact_refresh")) {
+    if (gui::SmallIconButton(ICON_MD_REFRESH "##compact_refresh")) {
       refresh_requested_ = true;
       if (actions_.board_http) {
         StartBoardFetch(true);
@@ -1282,7 +1280,7 @@ void ProposalInboxPanel::DrawCompactDrawer(
       ImGui::SetTooltip("Refresh proposals");
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW "##compact_open_full") &&
+    if (gui::SmallIconButton(ICON_MD_OPEN_IN_NEW "##compact_open_full") &&
         on_open_full_inbox) {
       on_open_full_inbox();
     }
@@ -1366,8 +1364,8 @@ void ProposalInboxPanel::DrawCompactDrawer(
       const std::string kind = RowKind(row);
       const std::string id = RowId(row);
       const std::string title = RowTitle(row);
-      ImGui::PushID(kind.c_str());
-      ImGui::PushID(id.c_str());
+      gui::IdScope compact_kind_id(kind.c_str());
+      gui::IdScope compact_entry_id(id.c_str());
 
       const ImVec2 row_min = ImGui::GetCursorScreenPos();
       const float row_w = ImGui::GetContentRegionAvail().x;
@@ -1443,8 +1441,6 @@ void ProposalInboxPanel::DrawCompactDrawer(
       ImGui::SetCursorScreenPos(ImVec2(
           row_min.x, row_min.y + row_h + ImGui::GetStyle().ItemSpacing.y));
       ImGui::Dummy(ImVec2(row_w, 0.0f));
-      ImGui::PopID();
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -1575,7 +1571,7 @@ void ProposalInboxPanel::Draw(bool*) {
           }
           const int index = static_cast<int>(entry.group);
           const bool open = searching || group_open_[index];
-          ImGui::PushID(index + 1);
+          gui::IdScope group_id(index + 1);
           const auto pos = ImGui::GetCursorScreenPos();
           if (ImGui::Selectable(
                   "##group", false, 0,
@@ -1589,7 +1585,6 @@ void ProposalInboxPanel::Draw(bool*) {
               ImVec2(pos.x + .5f * line_height,
                      pos.y + .5f * (row_height - line_height)),
               ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
-          ImGui::PopID();
         }
       }
     }

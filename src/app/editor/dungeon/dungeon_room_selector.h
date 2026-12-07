@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <optional>
 #include <string>
@@ -176,6 +177,18 @@ class DungeonRoomSelector {
   }
   const std::vector<std::string>& cached_room_labels_for_testing() const {
     return cached_room_labels_;
+  }
+  void SetRoomFilterForTesting(const char* text) {
+    snprintf(room_filter_.InputBuf, sizeof(room_filter_.InputBuf), "%s",
+             text ? text : "");
+    room_filter_.Build();
+    room_filter_cache_dirty_ = true;
+  }
+  void SetFlatListViewForTesting(bool flat) {
+    view_mode_ = flat ? kViewList : kViewGrouped;
+  }
+  bool has_pending_room_scroll_for_testing() const {
+    return pending_scroll_room_id_ >= 0;
   }
 
  private:

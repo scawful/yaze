@@ -94,14 +94,13 @@ bool ChipButton(const char* label, bool active, const ImVec4& tint) {
   const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
   const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
   const ImVec4 surface = gui::ConvertColorToImVec4(theme.surface);
-  const ImVec4 fill = active ? tint : ImVec4(tint.x, tint.y, tint.z, 0.16f);
+  const ImVec4 fill = active ? tint : WithAlpha(tint, 0.16f);
   const ImVec4 composite = active ? fill : gui::CompositeColor(fill, surface);
   gui::StyleColorGuard colors({
       {ImGuiCol_Button, active ? fill : surface},
-      {ImGuiCol_ButtonHovered,
-       ImVec4(tint.x, tint.y, tint.z, active ? 0.92f : 0.32f)},
+      {ImGuiCol_ButtonHovered, WithAlpha(tint, active ? 0.92f : 0.32f)},
       {ImGuiCol_ButtonActive, tint},
-      {ImGuiCol_Border, ImVec4(tint.x, tint.y, tint.z, 0.65f)},
+      {ImGuiCol_Border, WithAlpha(tint, 0.65f)},
       {ImGuiCol_Text, gui::TextColorForFill(composite, text_primary, bg)},
   });
   gui::StyleVarGuard vars({
@@ -117,8 +116,7 @@ void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
   const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
-  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.92f)
-                            : ImVec4(accent.x, accent.y, accent.z, 0.20f);
+  const ImVec4 fill = WithAlpha(accent, solid ? 0.92f : 0.20f);
   const ImVec4 composite = gui::CompositeColor(fill, bg);
   const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
 
@@ -134,8 +132,7 @@ void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
     draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
                         ImGui::ColorConvertFloat4ToU32(fill), rounding);
     draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
-                  ImGui::ColorConvertFloat4ToU32(
-                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
+                  ImGui::ColorConvertFloat4ToU32(WithAlpha(accent, 0.65f)),
                   rounding, 1.0f);
     draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
                   ImGui::ColorConvertFloat4ToU32(fg), text);

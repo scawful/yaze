@@ -2,6 +2,7 @@
 #include "app/editor/sprite/sprite_authoring.h"
 #include "app/editor/sprite/sprite_drawer.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/theme_manager.h"
 
 namespace yaze::editor {
 usage_preview::PreviewImage RenderActorFrame(
@@ -65,7 +66,7 @@ void ActorCanvasPreview::Draw(ImDrawList* draw, ImVec2 origin,
   DrawPixels(draw, x, y, scale);
   if (art.empty())
     draw->AddRect({x, y}, {x + 16 * scale, y + 16 * scale},
-                  IM_COL32(255, 200, 80, 255));
+                  ImGui::ColorConvertFloat4ToU32(gui::GetWarningVec4()));
   if (!name.empty())
     draw->AddText({x, y - ImGui::GetTextLineHeight()}, IM_COL32_WHITE,
                   name.c_str());
@@ -83,9 +84,13 @@ void ActorCanvasPreview::DrawPixels(ImDrawList* draw, float x, float y,
         ++end;
       if (color != 0 || !art.index0_transparent) {
         const auto c = art.colors[color];
+        const ImU32 pixel_col = (static_cast<ImU32>(255) << IM_COL32_A_SHIFT) |
+                                (static_cast<ImU32>(c.b) << IM_COL32_B_SHIFT) |
+                                (static_cast<ImU32>(c.g) << IM_COL32_G_SHIFT) |
+                                (static_cast<ImU32>(c.r) << IM_COL32_R_SHIFT);
         draw->AddRectFilled({x + col * scale, y + row * scale},
                             {x + end * scale, y + (row + 1) * scale},
-                            IM_COL32(c.r, c.g, c.b, 255));
+                            pixel_col);
       }
       col = end;
     }

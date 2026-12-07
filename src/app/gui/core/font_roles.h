@@ -2,7 +2,9 @@
 #define YAZE_APP_GUI_CORE_FONT_ROLES_H
 
 #include <array>
+#include <optional>
 
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -53,7 +55,7 @@ float GetTextRoleScale(TextRole role);
 ImFont* GetFontForRole(TextRole role);
 
 // Returns the unscaled font size (before FontScaleMain * FontScaleDpi) to pass
-// to ImGui::PushFont() for `role`. Enforces kMinCaptionEffectiveSizePx on
+// to gui::FontScope for `role`. Enforces kMinCaptionEffectiveSizePx on
 // kCaption and kLabel after active global/DPI scaling factors.
 float GetTextRoleFontSizeBase(TextRole role, float base_size_override = 0.0f);
 
@@ -78,7 +80,7 @@ class TextRoleScope {
   TextRoleScope& operator=(const TextRoleScope&) = delete;
 
  private:
-  bool pushed_ = false;
+  std::optional<FontScope> font_scope_;
 };
 
 // RAII scope guard that enforces monospace/tabular numerals via GetMonoFont()
@@ -94,13 +96,13 @@ class ScopedTabularFont {
   ScopedTabularFont(const ScopedTabularFont&) = delete;
   ScopedTabularFont& operator=(const ScopedTabularFont&) = delete;
 
-  bool pushed() const { return pushed_; }
+  bool pushed() const { return font_scope_.has_value(); }
   bool active() const { return active_; }
   ImFont* font() const { return font_; }
 
  private:
   ImFont* font_ = nullptr;
-  bool pushed_ = false;
+  std::optional<FontScope> font_scope_;
   bool active_ = false;
 };
 

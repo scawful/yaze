@@ -8,8 +8,12 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/empty_state.h"
 
 namespace yaze::gui {
 
@@ -160,6 +164,22 @@ int TileSelectorWidget::CellCount() const {
                                : total_tiles_;
 }
 
+int TileSelectorWidget::VisibleTileCount() const {
+  if (!filter_range_active_) {
+    return CellCount();
+  }
+  if (!display_order_active_) {
+    return std::max(0, filter_range_max_ - filter_range_min_ + 1);
+  }
+  int count = 0;
+  for (int tile_id : display_order_) {
+    if (IsInFilterRange(tile_id)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 int TileSelectorWidget::TileAtCell(int cell) const {
   if (cell < 0 || cell >= CellCount()) {
     return -1;
@@ -204,6 +224,20 @@ TileSelectorWidget::RenderResult TileSelectorWidget::Render(gfx::Bitmap& atlas,
   RenderResult result;
 
   if (!canvas_) {
+    return result;
+  }
+
+  if (display_order_active_ && display_order_.empty()) {
+    EmptyStateOptions empty;
+    empty.icon = ICON_MD_GRID_OFF;
+    empty.title = tr("No matching tiles");
+    empty.detail = tr("No tiles match the active filter.");
+    empty.action_label = ICON_MD_CLOSE " Clear filter";
+    empty.compact = true;
+    empty.on_action = [this]() {
+      ClearDisplayOrder();
+    };
+    DrawEmptyState(empty);
     return result;
   }
 
@@ -256,7 +290,10 @@ TileSelectorWidget::RenderResult TileSelectorWidget::Render(gfx::Bitmap& atlas,
       int hovered_tile = ResolveTileAtCursor(tile_display_size);
       if (IsValidTileId(hovered_tile)) {
         ImGui::BeginTooltip();
-        ImGui::Text(tr("Tile %d (0x%03X)"), hovered_tile, hovered_tile);
+        {
+          ScopedTabularFont tabular;
+          ImGui::Text(tr("Tile %d (0x%03X)"), hovered_tile, hovered_tile);
+        }
         if (hover_detail_) {
           const std::string detail = hover_detail_(hovered_tile);
           if (!detail.empty()) {
@@ -456,16 +493,17 @@ void TileSelectorWidget::DrawGridLines(float tile_display_size) const {
     return;
   }
 
-  constexpr ImU32 kGridColor = IM_COL32(200, 200, 200, 50);
+  const ImU32 grid_color = ImGui::GetColorU32(
+      ThemeManager::Get().GetCurrentTheme().editor_grid.WithAlpha(0.28f));
   const float top = grid_min.y + first_row * tile_display_size;
   const float bottom = grid_min.y + last_row * tile_display_size;
   for (int column = 0; column <= config_.tiles_per_row; ++column) {
     const float x = grid_min.x + column * tile_display_size;
-    draw_list->AddLineV(x, top, bottom, kGridColor);
+    draw_list->AddLineV(x, top, bottom, grid_color);
   }
   for (int row = first_row; row <= last_row; ++row) {
     const float y = grid_min.y + row * tile_display_size;
-    draw_list->AddLineH(grid_min.x, grid_max.x, y, kGridColor);
+    draw_list->AddLineH(grid_min.x, grid_max.x, y, grid_color);
   }
 }
 
@@ -553,9 +591,14 @@ bool TileSelectorWidget::DrawFilterBar() {
   ImGui::SetNextWindowSizeConstraints(ImVec2(300.0f, 0.0f),
                                       ImVec2(380.0f, 500.0f));
   if (ImGui::BeginPopup("TileLookup")) {
-    jumped = DrawFilterControls();
-    if (jumped) {
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
       ImGui::CloseCurrentPopup();
+    } else {
+      jumped = DrawFilterControls();
+      if (jumped) {
+        ImGui::CloseCurrentPopup();
+      }
     }
     ImGui::EndPopup();
   }
@@ -586,16 +629,22 @@ bool TileSelectorWidget::DrawFilterControls() {
   ImGui::TextUnformatted(tr("Go:"));
   ImGui::SameLine();
 
+  if (ImGui::IsWindowAppearing()) {
+    ImGui::SetKeyboardFocusHere();
+  }
   ImGui::SetNextItemWidth(jump_input_width);
-  if (ImGui::InputText("##TileFilterID", filter_buf_, sizeof(filter_buf_),
-                       kInputFlags)) {
-    switch (JumpToTileFromInput(filter_buf_)) {
-      case JumpToTileResult::kSuccess:
-        jumped = true;
-        break;
-      case JumpToTileResult::kInvalidFormat:
-      case JumpToTileResult::kOutOfRange:
-        break;
+  {
+    ScopedTabularFont tabular;
+    if (ImGui::InputText("##TileFilterID", filter_buf_, sizeof(filter_buf_),
+                         kInputFlags)) {
+      switch (JumpToTileFromInput(filter_buf_)) {
+        case JumpToTileResult::kSuccess:
+          jumped = true;
+          break;
+        case JumpToTileResult::kInvalidFormat:
+        case JumpToTileResult::kOutOfRange:
+          break;
+      }
     }
   }
   WidgetIdRegistry::Instance().RegisterWidget(widget_id_ + "/input:TileID",
@@ -608,12 +657,20 @@ bool TileSelectorWidget::DrawFilterControls() {
   }
 
   ImGui::SameLine();
-  ImGui::TextDisabled(tr("/ 0x%03X"), max_tile_id);
+  {
+    ScopedTabularFont tabular;
+    ImGui::TextDisabled(tr("/ 0x%03X"), max_tile_id);
+  }
 
   if (last_jump_result_ == JumpToTileResult::kInvalidFormat) {
-    ImGui::TextUnformatted(tr("Invalid tile ID (hex or d:decimal)"));
+    ImGui::TextColored(GetErrorColor(), ICON_MD_ERROR_OUTLINE " %s",
+                       tr("Invalid tile ID (hex or d:decimal)"));
   } else if (last_jump_result_ == JumpToTileResult::kOutOfRange) {
-    ImGui::Text(tr("Out of range (max: 0x%03X)"), max_tile_id);
+    ScopedTabularFont tabular;
+    ImGui::TextColored(GetErrorColor(), "%s", ICON_MD_ERROR_OUTLINE);
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::TextColored(GetErrorColor(), tr("Out of range (max: 0x%03X)"),
+                       max_tile_id);
   }
 
   // Range filter inputs
@@ -626,9 +683,12 @@ bool TileSelectorWidget::DrawFilterControls() {
 
   bool range_changed = false;
   ImGui::SetNextItemWidth(range_input_width);
-  if (ImGui::InputText("##RangeMin", filter_min_buf_, sizeof(filter_min_buf_),
-                       kInputFlags)) {
-    range_changed = true;
+  {
+    ScopedTabularFont tabular;
+    if (ImGui::InputText("##RangeMin", filter_min_buf_, sizeof(filter_min_buf_),
+                         kInputFlags)) {
+      range_changed = true;
+    }
   }
   WidgetIdRegistry::Instance().RegisterWidget(widget_id_ + "/input:RangeMin",
                                               "input", ImGui::GetItemID());
@@ -642,9 +702,12 @@ bool TileSelectorWidget::DrawFilterControls() {
   ImGui::TextUnformatted("-");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(range_input_width);
-  if (ImGui::InputText("##RangeMax", filter_max_buf_, sizeof(filter_max_buf_),
-                       kInputFlags)) {
-    range_changed = true;
+  {
+    ScopedTabularFont tabular;
+    if (ImGui::InputText("##RangeMax", filter_max_buf_, sizeof(filter_max_buf_),
+                         kInputFlags)) {
+      range_changed = true;
+    }
   }
   WidgetIdRegistry::Instance().RegisterWidget(widget_id_ + "/input:RangeMax",
                                               "input", ImGui::GetItemID());
@@ -707,21 +770,28 @@ bool TileSelectorWidget::DrawFilterControls() {
     if (!compact_layout) {
       ImGui::SameLine(0, 8.0f);
     }
-    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+    ImGui::TextColored(GetErrorColor(), ICON_MD_ERROR_OUTLINE " %s",
                        tr("Min must be <= Max"));
   } else if (filter_out_of_range_) {
     if (!compact_layout) {
       ImGui::SameLine(0, 8.0f);
     }
-    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
-                       tr("Out of range (max: 0x%03X)"), GetMaxTileId());
+    ScopedTabularFont tabular;
+    ImGui::TextColored(GetErrorColor(), "%s", ICON_MD_ERROR_OUTLINE);
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::TextColored(GetErrorColor(), tr("Out of range (max: 0x%03X)"),
+                       GetMaxTileId());
   } else if (filter_range_active_) {
-    int range_count = filter_range_max_ - filter_range_min_ + 1;
+    const int range_count = VisibleTileCount();
+    if (!compact_layout) {
+      ImGui::SameLine(0, 8.0f);
+    }
+    ScopedTabularFont tabular;
     if (range_count <= 0) {
-      if (!compact_layout) {
-        ImGui::SameLine(0, 8.0f);
-      }
       ImGui::TextDisabled(tr("(no tiles in range)"));
+    } else {
+      ImGui::TextDisabled("%d / %d (0x%03X-0x%03X)", range_count, total_tiles_,
+                          filter_range_min_, filter_range_max_);
     }
   }
 

@@ -1317,11 +1317,11 @@ void MessageEditor::DrawMessageHeader() {
 
   const bool has_message = HasCurrentMessage();
   ImGui::SameLine();
-  ImGui::BeginDisabled(!has_message);
-  if (ImGui::Button(ICON_MD_CONTENT_COPY "##copy_message_text")) {
-    (void)Copy();
+  {
+    gui::DisabledScope disabled(!has_message);
+    if (ImGui::Button(ICON_MD_CONTENT_COPY "##copy_message_text"))
+      (void)Copy();
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(has_message
                           ? "Copy this message's text with its control codes "
@@ -1329,22 +1329,22 @@ void MessageEditor::DrawMessageHeader() {
                           : "Select a message first");
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!has_message);
-  if (ImGui::Button(ICON_MD_TAG "##copy_message_id")) {
-    (void)CopyCurrentMessageId();
+  {
+    gui::DisabledScope disabled(!has_message);
+    if (ImGui::Button(ICON_MD_TAG "##copy_message_id"))
+      (void)CopyCurrentMessageId();
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         has_message ? "Copy the message ID (%s)" : "Select a message first",
         CurrentMessageIdLabel().c_str());
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!has_message);
-  if (ImGui::Button(ICON_MD_CONTENT_PASTE "##paste_message_text")) {
-    (void)Paste();
+  {
+    gui::DisabledScope disabled(!has_message);
+    if (ImGui::Button(ICON_MD_CONTENT_PASTE "##paste_message_text"))
+      (void)Paste();
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(has_message
                           ? "Paste clipboard text at the text cursor "
@@ -1382,11 +1382,11 @@ void MessageEditor::DrawMessageList() {
   ImGui::SameLine();
   {
     const std::string blocked = NewMessageBlockedReason();
-    ImGui::BeginDisabled(!blocked.empty());
-    if (gui::LayoutHelpers::ToolbarButton(ICON_MD_ADD)) {
-      OpenNewMessageForm();
+    {
+      gui::DisabledScope disabled(!blocked.empty());
+      if (gui::LayoutHelpers::ToolbarButton(ICON_MD_ADD))
+        OpenNewMessageForm();
     }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip("%s",
                         blocked.empty()
@@ -1948,13 +1948,13 @@ void MessageEditor::DrawExpandedMessageSettings() {
 
   {
     const std::string blocked = NewMessageBlockedReason();
-    ImGui::BeginDisabled(!blocked.empty());
-    const std::string label =
-        absl::StrCat(ICON_MD_ADD " ", tr("New message"), "##new_expanded");
-    if (ImGui::Button(label.c_str())) {
-      OpenNewMessageForm();
+    {
+      gui::DisabledScope disabled(!blocked.empty());
+      const std::string label =
+          absl::StrCat(ICON_MD_ADD " ", tr("New message"), "##new_expanded");
+      if (ImGui::Button(label.c_str()))
+        OpenNewMessageForm();
     }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           "%s", blocked.empty()
@@ -2874,10 +2874,9 @@ void MessageEditor::DrawSaveStateLine() {
     ImGui::TextDisabled("%s %s", ICON_MD_CHECK, tr("All changes saved"));
     return;
   }
-  ImGui::PushTextWrapPos(0.0f);
+  gui::TextWrapScope wrap_scope(0.0f);
   ImGui::TextColored(gui::GetWarningColor(), "%s %s", ICON_MD_EDIT,
                      unsaved.c_str());
-  ImGui::PopTextWrapPos();
 }
 
 std::string MessageEditor::NewMessageBlockedReason() const {

@@ -675,7 +675,8 @@ void ApothecaryPanel::DrawFilterBar() {
 }
 
 void ApothecaryPanel::DrawEntryList(float height) {
-  if (!ImGui::BeginChild("##apoth_list", ImVec2(0.0f, height), true)) {
+  if (!ImGui::BeginChild("##apoth_list", ImVec2(0.0f, height),
+                         ImGuiChildFlags_Borders)) {
     ImGui::EndChild();
     return;
   }
@@ -686,7 +687,7 @@ void ApothecaryPanel::DrawEntryList(float height) {
       continue;
     ++visible_count;
     const bool selected = (entry.id == selected_id_);
-    ImGui::PushID(entry.id.c_str());
+    gui::IdScope entry_id(entry.id.c_str());
 
     const std::string line_title =
         absl::StrFormat("[%s] %s", entry.sprite_id, entry.title);
@@ -715,7 +716,6 @@ void ApothecaryPanel::DrawEntryList(float height) {
                          entry.feedback->verdict.c_str());
     }
     ImGui::Unindent(10.0f);
-    ImGui::PopID();
   }
 
   if (visible_count == 0) {
@@ -871,7 +871,7 @@ void ApothecaryPanel::DrawPlacementsSection(
       const auto& p = entry.placements[i];
       if (i % 3 != 0)
         ImGui::SameLine();
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope placement_id(static_cast<int>(i));
       if (ImGui::SmallButton(p.label.c_str())) {
         DispatchProjectWorkflowTargetJump(p.target,
                                           &index_.custom_gfx_manifest);
@@ -892,7 +892,6 @@ void ApothecaryPanel::DrawPlacementsSection(
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Locate %s in World Atlas", p.target.c_str());
       }
-      ImGui::PopID();
     }
     if (entry.placements.size() > show_max) {
       ImGui::TextDisabled("... +%zu additional placement(s)",
@@ -1044,7 +1043,8 @@ void ApothecaryPanel::DrawFeedbackForm(core::ApothecaryEntry& entry) {
 }
 
 void ApothecaryPanel::DrawDetailPane(float height) {
-  if (!ImGui::BeginChild("##apoth_detail", ImVec2(0.0f, height), true)) {
+  if (!ImGui::BeginChild("##apoth_detail", ImVec2(0.0f, height),
+                         ImGuiChildFlags_Borders)) {
     ImGui::EndChild();
     return;
   }

@@ -8,6 +8,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/palette_catalog.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -124,8 +125,9 @@ bool DrawInlineColorEdit(const char* label, gfx::SnesColor* color,
   // Draw jump button
   ImGui::SameLine();
   {
-    gui::StyleColorGuard btn_guard(ImGuiCol_Button,
-                                   ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    gui::StyleColorGuard btn_guard(
+        ImGuiCol_Button,
+        gui::ConvertColorToImVec4(gui::GetSurface().WithAlpha(0.0f)));
     if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
       if (editor) {
         editor->JumpToPalette(group_name, palette_index);

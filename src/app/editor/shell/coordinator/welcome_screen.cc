@@ -19,6 +19,8 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "app/platform/timing.h"
 #include "imgui/imgui.h"
@@ -260,6 +262,85 @@ float GetStaggeredEntryProgress(float entry_time, int section_index,
   return 1.0f - (inv * inv * inv);
 }
 
+float WelcomeScreen::ComputeOpticalCardCenterY(float work_pos_y,
+                                               float work_height,
+                                               float card_height) {
+  const float slack = std::max(0.0f, work_height - card_height);
+  const float min_margin = std::min(12.0f, slack * 0.5f);
+  const float max_top = std::max(min_margin, slack - min_margin);
+  const float optical_top = std::clamp(
+      slack * gui::kEmptyStateOpticalVerticalBias, min_margin, max_top);
+  return work_pos_y + optical_top + card_height * 0.5f;
+}
+
+std::string WelcomeScreen::FormatRecentSize(std::uint64_t size_bytes) {
+  if (size_bytes == 0) {
+    return {};
+  }
+  constexpr double kKiB = 1024.0;
+  constexpr double kMiB = 1024.0 * 1024.0;
+  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+  if (static_cast<double>(size_bytes) >= kGiB) {
+    return absl::StrFormat("%.1f GB", static_cast<double>(size_bytes) / kGiB);
+  }
+  if (static_cast<double>(size_bytes) >= kMiB) {
+    return absl::StrFormat("%.1f MB", static_cast<double>(size_bytes) / kMiB);
+  }
+  if (static_cast<double>(size_bytes) >= kKiB) {
+    return absl::StrFormat("%.0f KB", static_cast<double>(size_bytes) / kKiB);
+  }
+  return absl::StrFormat("%llu B", static_cast<unsigned long long>(size_bytes));
+}
+
+std::string WelcomeScreen::BuildRecentSecondaryMeta(
+    const RecentProject& project) {
+  if (project.is_missing) {
+    return "Missing on disk · Right-click to locate";
+  }
+  if (project.unavailable) {
+    return "Access required · Re-open from Start";
+  }
+  std::string meta;
+  auto append_part = [&](const std::string& part) {
+    if (part.empty()) {
+      return;
+    }
+    if (!meta.empty()) {
+      meta.append(" · ");
+    }
+    meta.append(part);
+  };
+  append_part(project.last_modified);
+  append_part(FormatRecentSize(project.size_bytes));
+  if (!project.metadata_summary.empty()) {
+    append_part(project.metadata_summary);
+  } else if (!project.rom_title.empty()) {
+    append_part(project.rom_title);
+  }
+  if (meta.empty()) {
+    return project.filepath;
+  }
+  return meta;
+}
+
+std::string WelcomeScreen::BuildRecentTypeBadge(const RecentProject& project) {
+  if (project.is_missing) {
+    return std::string(ICON_MD_ERROR_OUTLINE) + " Missing";
+  }
+  if (project.unavailable) {
+    return std::string(ICON_MD_LOCK) + " Unavailable";
+  }
+  if (project.item_type == "ROM") {
+    return std::string(ICON_MD_MEMORY) + " ROM";
+  }
+  if (project.item_type == "Project") {
+    return std::string(ICON_MD_FOLDER_SPECIAL) + " Project";
+  }
+  const std::string label =
+      project.item_type.empty() ? "File" : project.item_type;
+  return std::string(ICON_MD_INSERT_DRIVE_FILE) + " " + label;
+}
+
 bool WelcomeScreen::Show(bool* p_open) {
   // Update theme colors each frame
   UpdateWelcomeAccentPalette();
@@ -290,11 +371,10 @@ bool WelcomeScreen::Show(bool* p_open) {
     dockspace_width = viewport_size.x;
   }
   float dockspace_center_x = dockspace_x + dockspace_width / 2.0f;
-  float dockspace_center_y = viewport->WorkPos.y + viewport_size.y / 2.0f;
-  ImVec2 center(dockspace_center_x, dockspace_center_y);
 
-  // Compact start card centered in the dockspace. Leave the surrounding canvas
-  // visible so this reads like a launcher, not a stretched full-bleed pane.
+  // Compact start card optically centered (~45% vertical midpoint) in the
+  // dockspace. Leave the surrounding canvas visible so this reads like a
+  // launcher, not a stretched full-bleed pane.
   const float font_scale = ImGui::GetFontSize() / 16.0f;
   float width = std::clamp(dockspace_width * 0.70f, 560.0f * font_scale,
                            kWelcomeCardMaxWidth * font_scale);
@@ -305,6 +385,10 @@ bool WelcomeScreen::Show(bool* p_open) {
   // off-screen.
   width = std::min(width, std::max(1.0f, dockspace_width - 24.0f));
   height = std::min(height, std::max(1.0f, viewport_size.y - 24.0f));
+
+  const float card_center_y =
+      ComputeOpticalCardCenterY(viewport->WorkPos.y, viewport_size.y, height);
+  ImVec2 center(dockspace_center_x, card_center_y);
 
   ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
   ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
@@ -816,7 +900,14 @@ void WelcomeScreen::DrawQuickActions() {
       open_project_callback_(resume_path);
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", resume_path.c_str());
+      const std::string meta = BuildRecentSecondaryMeta(*last_recent);
+      ImGui::BeginTooltip();
+      ImGui::TextUnformatted(resume_path.c_str());
+      if (!meta.empty() && meta != resume_path) {
+        gui::ScopedTabularFont tabular;
+        ImGui::TextColored(gui::GetTextSecondaryVec4(), "%s", meta.c_str());
+      }
+      ImGui::EndTooltip();
     }
   }
 
@@ -903,11 +994,8 @@ void WelcomeScreen::DrawRecentProjects() {
   ImGui::TextColored(SectionHeadingColor(), ICON_MD_HISTORY " Recent");
 
   const float header_spacing = ImGui::GetStyle().ItemSpacing.x;
-  const float manage_width = ImGui::CalcTextSize(ICON_MD_FOLDER_SPECIAL).x +
-                             ImGui::GetStyle().FramePadding.x * 2.0f;
-  const float clear_width = ImGui::CalcTextSize(ICON_MD_DELETE_SWEEP).x +
-                            ImGui::GetStyle().FramePadding.x * 2.0f;
-  const float total_width = manage_width + clear_width + header_spacing;
+  const float icon_btn_size = ImGui::GetFrameHeight();
+  const float total_width = icon_btn_size * 2.0f + header_spacing;
 
   ImGui::SameLine();
   const float start_x = ImGui::GetCursorPosX();
@@ -918,17 +1006,20 @@ void WelcomeScreen::DrawRecentProjects() {
   bool can_manage = open_project_management_callback_ != nullptr;
   {
     gui::DisabledScope disabled(!can_manage);
-    if (ImGui::SmallButton(ICON_MD_FOLDER_SPECIAL "##manage_recents")) {
+    if (gui::SmallIconButton(ICON_MD_FOLDER_SPECIAL "##manage_recents",
+                             icon_btn_size)) {
       if (open_project_management_callback_) {
         open_project_management_callback_();
       }
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", tr("Manage projects"));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", can_manage ? tr("Manage projects")
+                                         : tr("Project manager unavailable"));
     }
   }
   ImGui::SameLine(0.0f, header_spacing);
-  if (ImGui::SmallButton(ICON_MD_DELETE_SWEEP "##clear_recents")) {
+  if (gui::SmallIconButton(ICON_MD_DELETE_SWEEP "##clear_recents",
+                           icon_btn_size)) {
     recent_projects_model_.ClearAll();
     RefreshRecentProjects();
   }
@@ -941,9 +1032,21 @@ void WelcomeScreen::DrawRecentProjects() {
   ImGui::Spacing();
 
   if (recent_projects_model_.entries().empty()) {
-    const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
-    gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
-    ImGui::TextWrapped(tr("No recent files yet. Open a ROM to begin."));
+    const float avail_y = ImGui::GetContentRegionAvail().y;
+    if (avail_y >= ImGui::GetTextLineHeightWithSpacing() * 6.5f) {
+      gui::EmptyStateOptions empty_opts;
+      empty_opts.icon = ICON_MD_HISTORY;
+      empty_opts.title = tr("No recent files yet");
+      empty_opts.detail =
+          tr("Open a ROM or create a project from Start to build your "
+             "quick-resume list.");
+      empty_opts.compact = true;
+      gui::DrawEmptyState(empty_opts);
+    } else {
+      const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
+      gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
+      ImGui::TextWrapped(tr("No recent files yet. Open a ROM to begin."));
+    }
     return;
   }
 
@@ -963,6 +1066,7 @@ void WelcomeScreen::DrawRecentProjects() {
   if (entries.size() > visible) {
     const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
     gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
+    gui::ScopedTabularFont tabular;
     ImGui::Text(tr("+%zu more in Manage"), entries.size() - visible);
   }
 
@@ -1013,6 +1117,14 @@ void WelcomeScreen::DrawRecentAnnotationPopup() {
   if (ImGui::BeginPopupModal(kPopupId, nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize |
                                  ImGuiWindowFlags_NoSavedSettings)) {
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+      pending_annotation_kind_ = RecentAnnotationKind::None;
+      pending_annotation_path_.clear();
+      ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+      return;
+    }
     const bool renaming =
         pending_annotation_kind_ == RecentAnnotationKind::Rename;
     ImGui::TextUnformatted(renaming ? ICON_MD_EDIT " Rename"
@@ -1025,8 +1137,12 @@ void WelcomeScreen::DrawRecentAnnotationPopup() {
     ImGui::Spacing();
 
     bool committed = false;
+    const bool appearing = ImGui::IsWindowAppearing();
     if (renaming) {
       ImGui::SetNextItemWidth(-1);
+      if (appearing) {
+        ImGui::SetKeyboardFocusHere();
+      }
       if (ImGui::InputText("##rename_input", rename_buffer_,
                            sizeof(rename_buffer_),
                            ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -1040,8 +1156,16 @@ void WelcomeScreen::DrawRecentAnnotationPopup() {
       }
     } else {
       ImGui::SetNextItemWidth(-1);
+      if (appearing) {
+        ImGui::SetKeyboardFocusHere();
+      }
       ImGui::InputTextMultiline("##notes_input", notes_buffer_,
                                 sizeof(notes_buffer_), ImVec2(-1, 120));
+      const ImGuiIO& io = ImGui::GetIO();
+      if ((io.KeyCtrl || io.KeySuper) &&
+          ImGui::IsKeyPressed(ImGuiKey_Enter, /*repeat=*/false)) {
+        committed = true;
+      }
       {
         gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
         ImGui::TextWrapped(
@@ -1113,8 +1237,7 @@ void WelcomeScreen::DrawUndoRemovalBanner() {
   // Right-align the action buttons inside the banner.
   const float undo_width = ImGui::CalcTextSize(ICON_MD_UNDO " Undo").x +
                            ImGui::GetStyle().FramePadding.x * 2.0f;
-  const float dismiss_width = ImGui::CalcTextSize(ICON_MD_CLOSE).x +
-                              ImGui::GetStyle().FramePadding.x * 2.0f;
+  const float dismiss_width = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
   const float button_row = undo_width + dismiss_width + spacing;
   const float right_edge =
@@ -1127,7 +1250,7 @@ void WelcomeScreen::DrawUndoRemovalBanner() {
     RefreshRecentProjects(/*force=*/true);
   }
   ImGui::SameLine(0.0f, spacing);
-  if (ImGui::SmallButton(ICON_MD_CLOSE "##dismiss_undo")) {
+  if (gui::SmallIconButton(ICON_MD_CLOSE "##dismiss_undo", dismiss_width)) {
     recent_projects_model_.DismissLastRemoval();
   }
   ImGui::SetItemTooltip("%s", tr("Dismiss (keep the project removed)"));
@@ -1296,11 +1419,10 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
                               icon_center.y - icon_size.y * 0.5f),
                        ImGui::GetColorU32(text_primary), item_icon);
 
-    const std::string badge_text =
-        project.item_type.empty() ? "File" : project.item_type;
+    const std::string badge_text = BuildRecentTypeBadge(project);
     const ImVec2 badge_text_size = ImGui::CalcTextSize(badge_text.c_str());
-    const float badge_pad_x = 5.0f;
-    const float badge_pad_y = 1.0f;
+    const float badge_pad_x = 6.0f;
+    const float badge_pad_y = 2.0f;
     const ImVec2 badge_min(
         item_max.x - padding_x - badge_text_size.x - (badge_pad_x * 2.0f),
         cursor_pos.y + (row_h - badge_text_size.y - badge_pad_y * 2.0f) * 0.5f);
@@ -1309,7 +1431,7 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
         badge_min.y + badge_text_size.y + (badge_pad_y * 2.0f));
     draw_list->AddRectFilled(badge_min, badge_max,
                              ImGui::GetColorU32(ColorWithAlpha(accent, 0.22f)),
-                             3.0f);
+                             4.0f);
 
     const float content_x = icon_center.x + icon_radius + 10.0f;
     const float content_right = badge_min.x - 8.0f;
@@ -1328,14 +1450,15 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
                        ImGui::GetColorU32(text_primary), visible_name.c_str());
 
     text_y += line_h + 2.0f;
-    const std::string secondary =
-        !project.last_modified.empty()
-            ? project.last_modified
-            : (!project.rom_title.empty() ? project.rom_title
-                                          : project.filepath);
-    draw_list->AddText(ImVec2(content_x, text_y),
-                       ImGui::GetColorU32(text_secondary),
-                       EllipsizeText(secondary, text_max_w).c_str());
+    const std::string secondary = BuildRecentSecondaryMeta(project);
+    {
+      gui::ScopedTabularFont tabular;
+      const std::string visible_secondary =
+          EllipsizeText(secondary, text_max_w);
+      draw_list->AddText(
+          ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(content_x, text_y),
+          ImGui::GetColorU32(text_secondary), visible_secondary.c_str());
+    }
     draw_list->AddText(
         ImVec2(badge_min.x + badge_pad_x, badge_min.y + badge_pad_y),
         ImGui::GetColorU32(text_primary), badge_text.c_str());
@@ -1345,9 +1468,14 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
       // and last-opened were all already on the row or its badge; repeating
       // them in a seven-line panel made hovering a recent feel like opening a
       // properties dialog. The path is genuinely hidden (the row ellipsizes
-      // it), and an unavailable entry needs to say what to do about it.
+      // it), notes are hover-only, and an unavailable entry needs to say what
+      // to do about it.
       ImGui::BeginTooltip();
       ImGui::TextUnformatted(project.filepath.c_str());
+      if (!project.notes.empty()) {
+        ImGui::TextColored(text_secondary, ICON_MD_NOTE " %s",
+                           project.notes.c_str());
+      }
       if (project.is_missing) {
         ImGui::TextColored(kTriforceGold,
                            ICON_MD_SEARCH " Right-click to locate");
@@ -1379,7 +1507,10 @@ void WelcomeScreen::DrawFooterBar() {
   const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
 
   const std::string version = absl::StrFormat("v%s", YAZE_VERSION_STRING);
-  ImGui::TextColored(text_secondary, "%s", version.c_str());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextColored(text_secondary, "%s", version.c_str());
+  }
   ImGui::SameLine(0.0f, style.ItemSpacing.x);
 
   if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Release notes")) {

@@ -19,6 +19,7 @@
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/minecart_object_semantics.h"
@@ -297,7 +298,7 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
     }
     for (size_t i = 0; i < tr.issues.size(); ++i) {
       const auto& issue = tr.issues[i];
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope issue_scope(static_cast<int>(i));
       std::string btn = absl::StrFormat("Go -> 0x%03X (%d,%d)", issue.room_id,
                                         issue.tile_x, issue.tile_y);
       if (ImGui::SmallButton(btn.c_str())) {
@@ -305,7 +306,6 @@ void DrawTraceSection(DungeonCanvasViewer& viewer,
       }
       ImGui::SameLine();
       ImGui::TextWrapped("%s", issue.message.c_str());
-      ImGui::PopID();
     }
   }
 }
@@ -545,7 +545,7 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
             if (rd.room_id == room_id && rd.sprite_index == sel.index) {
               continue;
             }
-            ImGui::PushID(static_cast<int>(ri));
+            gui::IdScope dock_scope(static_cast<int>(ri));
             std::string jump_label =
                 absl::StrFormat("Go to return dock (0x%03X %d,%d)", rd.room_id,
                                 rd.tile_x, rd.tile_y);
@@ -553,7 +553,6 @@ void DrawMinecartRideInspector(DungeonCanvasViewer& viewer) {
                                             ImVec2(-1, 0))) {
               FocusRideTile(viewer, rd.room_id, rd.tile_x, rd.tile_y);
             }
-            ImGui::PopID();
           }
           if (!summary->competing_route_ids.empty()) {
             ImGui::TextColored(ThemeColorVec4(theme.error),

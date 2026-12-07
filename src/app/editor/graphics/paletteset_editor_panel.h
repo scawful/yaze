@@ -30,6 +30,10 @@ class PalettesetEditorPanel {
   Rom* rom() const { return rom_; }
   void SetGameData(zelda3::GameData* data) { game_data_ = data; }
   zelda3::GameData* game_data() const { return game_data_; }
+  uint8_t selected_paletteset() const { return selected_paletteset_; }
+  void set_selected_paletteset(uint8_t index) {
+    selected_paletteset_ = index < 72 ? index : 71;
+  }
 
  private:
   void DrawPalettesetList();
@@ -48,4 +52,3 @@ class PalettesetEditorPanel {
 }  // namespace yaze
 
 #endif  // YAZE_APP_EDITOR_GRAPHICS_PALETTESET_EDITOR_PANEL_H_
-

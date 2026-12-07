@@ -8,6 +8,7 @@
 
 #include "app/editor/shell/windows/proposal_preview_data.h"
 #include "app/gui/core/font_roles.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
@@ -280,7 +281,7 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
     gui::TextMutedUnformatted("No preview available for this revision.");
     return;
   }
-  ImGui::PushID(this);
+  gui::IdScope preview_id(this);
   if (s.pages.size() > 1) {
     const bool roles =
         s.pages.size() <= 3 &&
@@ -293,7 +294,7 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
         const std::string label(PageRole(s.pages[i].label));
         const auto width = ImGui::CalcTextSize(label.c_str()).x +
                            2 * ImGui::GetStyle().FramePadding.x;
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope page_id(static_cast<int>(i));
         if (ImGui::Selectable(label.c_str(), s.current == i, 0,
                               {width, ImGui::GetFrameHeight()}) &&
             s.current != i) {
@@ -302,20 +303,18 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
           ImGui::SetTooltip("%s", s.pages[i].label.c_str());
-        ImGui::PopID();
       }
     } else {
       ImGui::SetNextItemWidth(-1);
       if (ImGui::BeginCombo("##PreviewPage",
                             s.pages[s.current].label.c_str())) {
         for (size_t i = 0; i < s.pages.size(); ++i) {
-          ImGui::PushID(static_cast<int>(i));
+          gui::IdScope page_id(static_cast<int>(i));
           if (ImGui::Selectable(s.pages[i].label.c_str(), s.current == i) &&
               s.current != i) {
             s.Release();
             s.current = i;
           }
-          ImGui::PopID();
         }
         ImGui::EndCombo();
       }
@@ -369,6 +368,5 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
       ImGui::Dummy({width, height});
     }
   }
-  ImGui::PopID();
 }
 }  // namespace yaze::editor

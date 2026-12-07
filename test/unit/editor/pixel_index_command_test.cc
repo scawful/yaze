@@ -12,6 +12,7 @@
 
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
+#include "app/editor/graphics/pixel_editor_ux_helpers.h"
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
@@ -855,6 +856,170 @@ TEST_F(PixelIndexCommandTest,
   ASSERT_TRUE(history_.Redo().ok());
   EXPECT_EQ(Pixels(kFirstSheet)[0], 8);
   EXPECT_EQ(Pixels(kFirstSheet)[2], 15);
+}
+
+TEST(PixelEditorUxHelpersTest, ShortcutGateAndZoomResetRespectModeSafety) {
+  PixelEditorShortcutGateInput base{
+      .editor_keys_allowed = true,
+      .window_focused = true,
+      .want_text_input = false,
+      .any_item_active = false,
+      .any_popup_open = false,
+  };
+  EXPECT_TRUE(ShouldHandlePixelEditorShortcuts(base));
+
+  auto blocked = base;
+  blocked.window_focused = false;
+  EXPECT_FALSE(ShouldHandlePixelEditorShortcuts(blocked));
+
+  blocked = base;
+  blocked.want_text_input = true;
+  EXPECT_FALSE(ShouldHandlePixelEditorShortcuts(blocked));
+
+  blocked = base;
+  blocked.any_item_active = true;
+  EXPECT_FALSE(ShouldHandlePixelEditorShortcuts(blocked));
+
+  blocked = base;
+  blocked.any_popup_open = true;
+  EXPECT_FALSE(ShouldHandlePixelEditorShortcuts(blocked));
+
+  blocked = base;
+  blocked.editor_keys_allowed = false;
+  EXPECT_FALSE(ShouldHandlePixelEditorShortcuts(blocked));
+
+  // Bare 0, Cmd+0, and Ctrl+0 reset zoom cleanly; Alt+0 and Shift+0 do not.
+  EXPECT_TRUE(
+      IsPixelZoomResetShortcut(/*key_0=*/true, false, false, false, false));
+  EXPECT_TRUE(
+      IsPixelZoomResetShortcut(/*key_0=*/true, true, false, false, false));
+  EXPECT_TRUE(
+      IsPixelZoomResetShortcut(/*key_0=*/true, false, true, false, false));
+  EXPECT_FALSE(
+      IsPixelZoomResetShortcut(/*key_0=*/true, false, false, true, false));
+  EXPECT_FALSE(
+      IsPixelZoomResetShortcut(/*key_0=*/true, false, false, false, true));
+  EXPECT_FALSE(
+      IsPixelZoomResetShortcut(/*key_0=*/false, true, false, false, false));
+}
+
+TEST_F(PixelIndexCommandTest,
+       StrokeCancelTriggerAndSnapshotRestoreLeaveUndoClean) {
+  EXPECT_TRUE(ShouldCancelPixelStroke(/*is_drawing=*/true,
+                                      /*want_text_input=*/false,
+                                      /*esc_pressed=*/true,
+                                      /*right_clicked=*/false,
+                                      /*shift_held=*/false));
+  EXPECT_TRUE(ShouldCancelPixelStroke(/*is_drawing=*/true,
+                                      /*want_text_input=*/false,
+                                      /*esc_pressed=*/false,
+                                      /*right_clicked=*/true,
+                                      /*shift_held=*/false));
+  // Shift+Right-Click opens context menu and must not cancel a stroke.
+  EXPECT_FALSE(ShouldCancelPixelStroke(/*is_drawing=*/true,
+                                       /*want_text_input=*/false,
+                                       /*esc_pressed=*/false,
+                                       /*right_clicked=*/true,
+                                       /*shift_held=*/true));
+  EXPECT_FALSE(ShouldCancelPixelStroke(/*is_drawing=*/true,
+                                       /*want_text_input=*/true,
+                                       /*esc_pressed=*/true,
+                                       /*right_clicked=*/false,
+                                       /*shift_held=*/false));
+  EXPECT_FALSE(ShouldCancelPixelStroke(/*is_drawing=*/false,
+                                       /*want_text_input=*/false,
+                                       /*esc_pressed=*/true,
+                                       /*right_clicked=*/true,
+                                       /*shift_held=*/false));
+
+  const auto original = Pixels(kFirstSheet);
+  {
+    zelda3::GraphicsSheetStore::Edit edit(data_->sheet_store, kFirstSheet);
+    ASSERT_TRUE(edit.ok());
+    edit.Set(3, 4, 7);
+    edit.Set(10, 12, 6);
+    edit.Set(127, 31, 5);
+    EXPECT_NE(Pixels(kFirstSheet), original);
+
+    const int restored = RestoreSheetPixelsToSnapshot(edit);
+    EXPECT_GT(restored, 0);
+  }
+  EXPECT_EQ(Pixels(kFirstSheet), original);
+  EXPECT_EQ(history_.UndoStackSize(), 0u);
+}
+
+TEST(PixelEditorUxHelpersTest, SymmetryBoundsAndMirroredTargets) {
+  const auto tile_bounds = ComputePixelSymmetryBounds(
+      9, 10, PixelSymmetryScope::kTile8x8, false, 0, 0, 0, 0, 128, 32);
+  EXPECT_EQ(tile_bounds, (PixelSymmetryBounds{8, 8, 15, 15}));
+
+  const auto block_bounds = ComputePixelSymmetryBounds(
+      17, 2, PixelSymmetryScope::kBlock16x16, false, 0, 0, 0, 0, 128, 32);
+  EXPECT_EQ(block_bounds, (PixelSymmetryBounds{16, 0, 31, 15}));
+
+  const auto sel_bounds = ComputePixelSymmetryBounds(
+      5, 5, PixelSymmetryScope::kSelection, true, 4, 4, 5, 5, 128, 32);
+  EXPECT_EQ(sel_bounds, (PixelSymmetryBounds{4, 4, 8, 8}));
+
+  const auto four_way = ComputePixelSymmetryTargets(
+      9, 10, PixelSymmetryMode::kFourWay, tile_bounds);
+  ASSERT_EQ(four_way.size(), 4u);
+  EXPECT_EQ(four_way[0], (PixelPoint{9, 10}));
+  EXPECT_EQ(four_way[1], (PixelPoint{14, 10}));
+  EXPECT_EQ(four_way[2], (PixelPoint{9, 13}));
+  EXPECT_EQ(four_way[3], (PixelPoint{14, 13}));
+
+  // On an odd-width selection's center pixel (6, 6 in [4..8]), all mirrors
+  // collapse onto (6, 6) and must be deduplicated.
+  const auto center = ComputePixelSymmetryTargets(
+      6, 6, PixelSymmetryMode::kFourWay, sel_bounds);
+  ASSERT_EQ(center.size(), 1u);
+  EXPECT_EQ(center[0], (PixelPoint{6, 6}));
+}
+
+TEST(PixelEditorUxHelpersTest, MutationBoundsPingAndReducedMotion) {
+  std::vector<uint8_t> before(16 * 16, 0);
+  std::vector<uint8_t> after = before;
+  EXPECT_FALSE(ComputePixelMutationBounds(before, after, 16, 16).has_value());
+
+  after[2 * 16 + 3] = 5;
+  after[7 * 16 + 11] = 4;
+  const auto bounds = ComputePixelMutationBounds(before, after, 16, 16);
+  ASSERT_TRUE(bounds.has_value());
+  EXPECT_EQ(*bounds, (PixelMutationBounds{3, 2, 11, 7, 2}));
+
+  PixelChangePingState ping;
+  ping.Trigger(0x21, std::nullopt, *bounds, /*now_sec=*/10.0);
+  EXPECT_TRUE(ping.MatchesTarget(0x21, std::nullopt));
+  EXPECT_FALSE(ping.MatchesTarget(0x22, std::nullopt));
+
+  // Standard motion eases out smoothly from high alpha toward zero.
+  const float alpha_start = ping.AlphaAt(10.05, /*reduced_motion=*/false);
+  const float alpha_mid = ping.AlphaAt(10.40, /*reduced_motion=*/false);
+  EXPECT_GT(alpha_start, alpha_mid);
+  EXPECT_GT(alpha_mid, 0.0f);
+  EXPECT_FLOAT_EQ(ping.AlphaAt(10.70, /*reduced_motion=*/false), 0.0f);
+
+  // Reduced motion holds a steady, non-pulsing alpha and finishes cleanly.
+  const float rm_early = ping.AlphaAt(10.05, /*reduced_motion=*/true);
+  const float rm_late = ping.AlphaAt(10.35, /*reduced_motion=*/true);
+  EXPECT_FLOAT_EQ(rm_early, rm_late);
+  EXPECT_GT(rm_early, 0.0f);
+  EXPECT_FLOAT_EQ(ping.AlphaAt(10.50, /*reduced_motion=*/true), 0.0f);
+
+  // History observer fires on Undo/Redo transitions, never during active draw.
+  PixelHistoryPingObserver observer;
+  PixelChangePingState observed_ping;
+  observer.Sync(0x21, std::nullopt, after, 16, 16, /*undo_size=*/1,
+                /*redo_size=*/0);
+  EXPECT_FALSE(observer.Observe(0x21, std::nullopt, before, 16, 16,
+                                /*undo_size=*/0, /*redo_size=*/1,
+                                /*is_drawing=*/true, 20.0, &observed_ping));
+  EXPECT_TRUE(observer.Observe(0x21, std::nullopt, before, 16, 16,
+                               /*undo_size=*/0, /*redo_size=*/1,
+                               /*is_drawing=*/false, 20.0, &observed_ping));
+  EXPECT_TRUE(observed_ping.active);
+  EXPECT_EQ(observed_ping.bounds, *bounds);
 }
 
 }  // namespace

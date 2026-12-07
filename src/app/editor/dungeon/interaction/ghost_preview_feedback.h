@@ -88,20 +88,20 @@ inline void DrawPlacementCapacityBadge(ImDrawList* draw_list,
   const float height = primary_size.y + status_size.y + 14.0f;
   const ImVec2 badge_max(badge_min.x + width, badge_min.y + height);
 
-  draw_list->AddRectFilled(
-      badge_min, badge_max,
-      ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.18f)), 5.0f);
-  draw_list->AddRect(
-      badge_min, badge_max,
-      ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.92f)), 5.0f,
-      2.0f);
+  auto with_alpha = [](ImVec4 c, float a) {
+    c.w = a;
+    return c;
+  };
+  draw_list->AddRectFilled(badge_min, badge_max,
+                           ImGui::GetColorU32(with_alpha(accent, 0.18f)), 5.0f);
+  draw_list->AddRect(badge_min, badge_max,
+                     ImGui::GetColorU32(with_alpha(accent, 0.92f)), 5.0f, 2.0f);
   draw_list->AddText(ImVec2(badge_min.x + 7.0f, badge_min.y + 4.0f),
                      ImGui::GetColorU32(theme.text_primary),
                      primary_text.data());
   draw_list->AddText(
       ImVec2(badge_min.x + 7.0f, badge_min.y + 8.0f + primary_size.y),
-      ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 1.0f)),
-      status_text.data());
+      ImGui::GetColorU32(with_alpha(accent, 1.0f)), status_text.data());
 }
 
 inline ImVec4 GetPlacementSummaryColor(const gui::Theme& theme,

@@ -28,6 +28,8 @@ class Rom;
 
 namespace editor {
 
+class ToastManager;
+
 /**
  * @brief Dedicated panel for viewing and editing Link, Mask & Wardrobe forms
  *
@@ -115,6 +117,9 @@ class LinkSpritePanel : public WindowContent {
   void SetCustomPreviewCache(CustomGfxPreviewCache* cache) {
     external_preview_cache_ = cache;
   }
+  void SetToastManager(ToastManager* toast_manager) {
+    toast_manager_ = toast_manager;
+  }
 
   /**
    * @brief Invalidate cached preview thumbnails for a synced custom asset page
@@ -129,9 +134,31 @@ class LinkSpritePanel : public WindowContent {
   void ClearUnsavedChanges() {
     has_unsaved_changes_ = false;
     pre_import_backup_.reset();
+    confirm_reset_to_pre_import_ = false;
   }
   void SetHasUnsavedChanges(bool dirty) { has_unsaved_changes_ = dirty; }
   bool has_pre_import_backup() const { return pre_import_backup_.has_value(); }
+  bool is_reset_confirmation_pending() const {
+    return confirm_reset_to_pre_import_;
+  }
+  void RequestResetConfirmation();
+  void CancelResetConfirmation();
+  void ConfirmResetToPreImport();
+
+  // Sheet preview animation playback & shortcut gating (testable headless)
+  static bool CanHandlePlaybackShortcuts(bool window_focused,
+                                         bool want_text_input,
+                                         bool any_popup_open,
+                                         bool has_modifier);
+  bool is_playing() const { return is_playing_; }
+  int selected_sheet() const { return selected_sheet_; }
+  float playback_fps() const { return playback_fps_; }
+  void set_playback_fps(float fps);
+  void TogglePlayback();
+  void StepSheet(int delta);
+  void AdvancePlayback(float delta_seconds);
+  const std::string& action_status() const { return action_status_; }
+  bool action_status_is_error() const { return action_status_is_error_; }
   int selected_form_index() const { return selected_form_index_; }
   struct SelectedLinkForm {
     int index = 0;
@@ -199,6 +226,9 @@ class LinkSpritePanel : public WindowContent {
   void ApplyZsprToRomWithBackup(const gfx::ZsprData& zspr);
   void ResetToVanilla();
   void OpenSheetInPixelEditor();
+  void SetActionStatus(const std::string& message, bool is_error,
+                       bool emit_toast = true);
+  void HandlePlaybackShortcuts();
 
   absl::Status LoadLinkSheets();
   absl::Status LoadCustomFormSheets(size_t form_list_index);
@@ -212,6 +242,7 @@ class LinkSpritePanel : public WindowContent {
 
   GraphicsEditorState* state_;
   Rom* rom_;
+  ToastManager* toast_manager_ = nullptr;
   ProjectGetter project_getter_;
   CustomSheetPageOpener custom_sheet_opener_;
 
@@ -232,6 +263,10 @@ class LinkSpritePanel : public WindowContent {
   int selected_sheet_ = 0;
   PaletteType selected_palette_ = PaletteType::kGreenMail;
   bool ShouldShowHoverDetails() const;
+  bool is_playing_ = false;
+  float playback_fps_ = 4.0f;
+  float playback_accum_seconds_ = 0.0f;
+  bool confirm_reset_to_pre_import_ = false;
 
   bool has_unsaved_changes_ = false;
   struct PreImportBackup {

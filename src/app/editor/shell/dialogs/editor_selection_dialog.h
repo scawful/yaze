@@ -55,12 +55,24 @@ class EditorSelectionDialog {
   /**
    * @brief Open the dialog
    */
-  void Open() { is_open_ = true; }
+  void Open() {
+    is_open_ = true;
+    focus_search_on_open_ = true;
+    search_buffer_[0] = '\0';
+  }
 
   /**
    * @brief Close the dialog
    */
-  void Close() { is_open_ = false; }
+  void Close() {
+    is_open_ = false;
+    focus_search_on_open_ = false;
+  }
+
+  /**
+   * @brief Case-insensitive filter predicate used by the search box.
+   */
+  static bool MatchesFilter(const EditorInfo& info, const char* query);
 
   /**
    * @brief Set callback for when editor is selected
@@ -106,6 +118,10 @@ class EditorSelectionDialog {
   // Recently used tracking
   std::vector<EditorType> recent_editors_;
   static constexpr int kMaxRecentEditors = 5;
+
+  // Search filter & focus state
+  char search_buffer_[128] = {};
+  bool focus_search_on_open_ = false;
 };
 
 }  // namespace editor

@@ -11,6 +11,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
@@ -118,12 +119,18 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
   if (!inline_controls)
     ImGui::TextUnformatted(tr("Preview palette"));
   {
-    gui::DisabledScope disabled_preview(!CanPreview(state));
+    const bool can_preview = CanPreview(state);
+    gui::DisabledScope disabled_preview(!can_preview);
     const float combo_w =
         std::min(11 * font, std::max(48.0f, ImGui::GetContentRegionAvail().x));
     ImGui::SetNextItemWidth(inline_controls ? combo_w : -1);
     const bool open = ImGui::BeginCombo("##PreviewPalette", label);
     gui::AutoRegisterLastItem("combo", "Preview palette");
+    if (!can_preview &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s",
+                        tr("Load this ROM's graphics to preview palettes."));
+    }
     if (open) {
       if (ImGui::Selectable(tr("Loaded colors"), !selected))
         Choose(state, std::nullopt, scope);
@@ -171,10 +178,13 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
   if (resolved->palette_count > 1) {
     int index = choice.palette;
     next_control(6 * font);
-    if (ImGui::InputInt("##PreviewPaletteIndex", &index)) {
-      choice.palette = std::clamp(index, 0, resolved->palette_count - 1);
-      choice.row = 0;
-      Choose(state, choice, scope);
+    {
+      gui::ScopedTabularFont tabular;
+      if (ImGui::InputInt("##PreviewPaletteIndex", &index)) {
+        choice.palette = std::clamp(index, 0, resolved->palette_count - 1);
+        choice.row = 0;
+        Choose(state, choice, scope);
+      }
     }
     // InputInt's step buttons form a group with ID zero while idle. Register
     // the visible group explicitly so automation can discover it before focus.
@@ -188,15 +198,21 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
         "input:preview_palette_index", "input",
         ImGui::GetID("##PreviewPaletteIndex"), "", metadata);
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("$%02X %s\nPalette index in %s; changes only this preview"),
-          choice.palette, pal_label.c_str(), GroupLabel(choice.group));
+      ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+      {
+        gui::ScopedTabularFont tabular;
+        ImGui::Text(
+            tr("$%02X %s\nPalette index in %s; changes only this preview"),
+            choice.palette, pal_label.c_str(), GroupLabel(choice.group));
+      }
+      ImGui::EndTooltip();
     }
 
     if (!inline_controls && !choice.group.empty()) {
       const auto* grp = state.game_data->palette_groups.get_group(choice.group);
       const std::string combo_preview =
           absl::StrFormat("$%02X  %s", choice.palette, pal_label);
+      gui::ScopedTabularFont tabular;
       ImGui::SetNextItemWidth(-1);
       if (ImGui::BeginCombo("##PreviewPaletteNamed", combo_preview.c_str())) {
         for (int p = 0; grp && p < static_cast<int>(grp->size()); ++p) {
@@ -220,6 +236,7 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
       }
     }
   } else if (!inline_controls && !choice.group.empty()) {
+    gui::ScopedTabularFont tabular;
     gui::StyleColorGuard text_guard(ImGuiCol_Text, gui::GetPrimaryVec4());
     ImGui::TextWrapped("$%02X %s", choice.palette, pal_label.c_str());
   }
@@ -233,21 +250,38 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
     ImGui::BeginGroup();
     bool previous = false;
     {
-      gui::DisabledScope disabled_prev(choice.row == 0);
+      const bool prev_disabled = (choice.row == 0);
+      gui::DisabledScope disabled_prev(prev_disabled);
       previous = ImGui::ArrowButton("##RowDown", ImGuiDir_Left);
       gui::AutoRegisterLastItem("button", "Previous palette row");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        const char* reason = PaletteControlsPanel::RowStepDisabledReason(
+            choice.row, resolved->row_count, -1);
+        ImGui::SetTooltip(
+            "%s", reason != nullptr ? tr(reason) : tr("Previous palette row"));
+      }
     }
     ImGui::SameLine();
-    ImGui::TextUnformatted(row_label.c_str());
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::TextUnformatted(row_label.c_str());
+    }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", row_name.c_str());
     }
     ImGui::SameLine();
     bool next = false;
     {
-      gui::DisabledScope disabled_next(choice.row + 1 >= resolved->row_count);
+      const bool next_disabled = (choice.row + 1 >= resolved->row_count);
+      gui::DisabledScope disabled_next(next_disabled);
       next = ImGui::ArrowButton("##RowUp", ImGuiDir_Right);
       gui::AutoRegisterLastItem("button", "Next palette row");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        const char* reason = PaletteControlsPanel::RowStepDisabledReason(
+            choice.row, resolved->row_count, +1);
+        ImGui::SetTooltip(
+            "%s", reason != nullptr ? tr(reason) : tr("Next palette row"));
+      }
     }
     if (previous || next) {
       choice.row += next ? 1 : -1;
@@ -275,6 +309,28 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
         "3bpp sheets use eight colors from the LOW (0-7) or HIGH (8-15) half "
         "of this CGRAM row. Index 0 stays transparent.");
   }
+}
+
+std::string PaletteControlsPanel::FormatPaletteSwatchTooltip(
+    int row_index, std::string_view row_label, size_t slot,
+    uint16_t snes_color) {
+  return absl::StrFormat("Row %d (%s), slot %zu: $%04X", row_index + 1,
+                         row_label, slot, snes_color);
+}
+
+const char* PaletteControlsPanel::RowStepDisabledReason(int row_index,
+                                                        int row_count,
+                                                        int delta) {
+  if (row_count <= 1) {
+    return "This palette has only one row";
+  }
+  if (delta < 0 && row_index <= 0) {
+    return "Already on the first palette row";
+  }
+  if (delta > 0 && row_index + 1 >= row_count) {
+    return "Already on the last palette row";
+  }
+  return nullptr;
 }
 
 void PaletteControlsPanel::Draw(bool* /*p_open*/) {
@@ -305,6 +361,12 @@ absl::Status PaletteControlsPanel::Update() {
             gui::ConvertSnesColorToImVec4(target->palette[i]),
             ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
             ImVec2(22, 22));
+        if (ImGui::IsItemHovered()) {
+          ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+          gui::ScopedTabularFont tabular;
+          ImGui::Text("Slot %zu: $%04X", i, target->palette[i].snes());
+          ImGui::EndTooltip();
+        }
       }
     }
     if (ImGui::Button(tr("Use manual palette")))
@@ -355,17 +417,24 @@ void PaletteControlsPanel::DrawPresets() {
     }
     const auto* group =
         state_->game_data->palette_groups.get_group(preset.name);
+    const bool preset_unavailable = !group || group->empty();
     {
-      gui::DisabledScope disabled_preset(!group || group->empty());
-      if (ImGui::Button(tr(preset.label))) {
+      gui::DisabledScope disabled_preset(preset_unavailable);
+      if (ImGui::Button(tr(preset.label)) && !preset_unavailable) {
         GraphicsPaletteSelection preset_choice;
         preset_choice.group = preset.name;
         Choose(*state_, preset_choice, rail_scope_);
       }
       gui::AutoRegisterLastItem("button",
                                 absl::StrFormat("%s preview", preset.label));
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s",
+            preset_unavailable
+                ? tr("No palettes loaded in this group for the active ROM")
+                : tr("Apply this palette to the current sheet preview"));
+      }
     }
-    HOVER_HINT("Apply this palette to the current sheet preview");
   }
 }
 
@@ -439,6 +508,7 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
                                    catalog, choice.group, choice.palette, row);
     const bool active_row = (row == choice.row);
     {
+      gui::ScopedTabularFont tabular;
       gui::StyleColorGuard row_text_guard(
           ImGuiCol_Text, active_row
                              ? gui::GetPrimaryVec4()
@@ -470,8 +540,12 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
         Choose(*state_, choice, rail_scope_);
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(tr("Row %d (%s), slot %zu: $%04X"), row + 1,
-                          row_label.c_str(), local_idx, palette[i].snes());
+        ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+        gui::ScopedTabularFont tabular;
+        const std::string tip = FormatPaletteSwatchTooltip(
+            row, row_label, local_idx, palette[i].snes());
+        ImGui::TextUnformatted(tip.c_str());
+        ImGui::EndTooltip();
       }
     }
   }
@@ -487,9 +561,25 @@ void PaletteControlsPanel::DrawApplyButtons() {
     return;
   const auto choice = *selected;
   if (ImGui::CollapsingHeader(tr("Batch Preview"))) {
-    if (!state_->selected_sheets.empty() &&
-        ImGui::Button(tr("Preview on selected sheets"), ImVec2(-1, 0))) {
-      Choose(*state_, choice, GraphicsPaletteSelectorScope::kSelectedSheets);
+    const bool has_selection = !state_->selected_sheets.empty();
+    {
+      gui::ScopedTabularFont tabular;
+      gui::DisabledScope sel_dis(!has_selection);
+      const std::string sel_label =
+          has_selection
+              ? absl::StrFormat("%s (%zu)", tr("Preview on selected sheets"),
+                                state_->selected_sheets.size())
+              : std::string(tr("Preview on selected sheets"));
+      if (ImGui::Button(sel_label.c_str(), ImVec2(-1, 0)) && has_selection) {
+        Choose(*state_, choice, GraphicsPaletteSelectorScope::kSelectedSheets);
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s",
+            has_selection
+                ? tr("Apply this preview palette to every selected sheet")
+                : tr("Select one or more sheets in the Sheet Browser first"));
+      }
     }
     if (ImGui::Button(tr("Preview on all sheets"), ImVec2(-1, 0))) {
       Choose(*state_, choice, GraphicsPaletteSelectorScope::kAllSheets);

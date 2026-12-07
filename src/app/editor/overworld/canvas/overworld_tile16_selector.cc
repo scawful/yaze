@@ -14,9 +14,11 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "util/i18n/tr.h"
 #include "zelda3/resource_labels.h"
@@ -196,7 +198,10 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
           gui::TileSelectorWidget::CurrentScrollbarSize());
   editor_->blockset_selector_->SetDisplayScale(selector_layout.display_scale);
   ImGui::SameLine();
-  ImGui::TextDisabled("%.2fx", selector_layout.display_scale);
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextDisabled("%.2fx", selector_layout.display_scale);
+  }
 
   // Tile lookup and filtering share the scale row; only the grid scrolls.
   // The child fills the panel width (the panel's preferred width is grid +
@@ -241,9 +246,12 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   gfx::Bitmap* atlas_ptr =
       ResolveTile16SelectorAtlas(&atlas_ready, &using_scope_preview);
   if (using_scope_preview) {
-    ImGui::TextDisabled(
-        tr("Graphics: %02X %s"), tile16_scope_area_,
-        zelda3::GetOverworldMapLabel(tile16_scope_area_).c_str());
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::TextDisabled(
+          tr("Graphics: %02X %s"), tile16_scope_area_,
+          zelda3::GetOverworldMapLabel(tile16_scope_area_).c_str());
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Current map##ResetTile16ScopeGfx"))) {
       tile16_scope_ = Tile16UsageScope::kCurrentArea;
@@ -263,8 +271,11 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   }
   if (editor_->current_tile16_ >= 0 &&
       editor_->blockset_selector_->CellOfTile(editor_->current_tile16_) < 0) {
-    ImGui::TextDisabled(tr("Selected 0x%03X hidden by filter"),
-                        editor_->current_tile16_);
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::TextDisabled(tr("Selected 0x%03X hidden by filter"),
+                          editor_->current_tile16_);
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Show##ShowHiddenTile16"))) {
       tile16_hide_unused_ = false;
@@ -296,6 +307,22 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   // Adaptive tile cells can extend beyond the legacy fixed canvas bounds.
   // Size this selector's hit area to its displayed grid, including filters.
   const ImVec2 grid_size = editor_->blockset_selector_->GetGridContentSize();
+  if (grid_size.y <= 0.0f) {
+    ImGui::Spacing();
+    ImGui::TextDisabled(ICON_MD_SEARCH_OFF " %s",
+                        tr("No Tile16 entries match the current filter."));
+    if (ImGui::SmallButton(ICON_MD_CLEAR " Clear filter##ClearTile16Grid")) {
+      tile16_hide_unused_ = false;
+      tile16_only_unused_ = false;
+      tile16_scope_ = Tile16UsageScope::kAllMaps;
+      editor_->SetTile16UsageFilter(Tile16UsageFilter::kAll);
+      tile16_order_dirty_ = true;
+    }
+    gui::AutoRegisterLastItem("button", "tile16_grid_clear_filter",
+                              "Clear Tile16 selector filters");
+    ImGui::EndChild();
+    return absl::OkStatus();
+  }
   const float canvas_scale = editor_->blockset_canvas_.global_scale();
   editor_->blockset_canvas_.SetCanvasSize(
       ImVec2(grid_size.x / canvas_scale, grid_size.y / canvas_scale));
@@ -320,7 +347,9 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   }
 
   tile16_grid_hovered_ = ImGui::IsWindowHovered();
-  if (tile16_grid_hovered_ && !ImGui::GetIO().WantTextInput) {
+  const bool any_popup =
+      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+  if (tile16_grid_hovered_ && !ImGui::GetIO().WantTextInput && !any_popup) {
     if (tile16_range_.active() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       tile16_range_ = {};
     }
@@ -913,16 +942,32 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
 
 void OverworldCanvasRenderer::DrawTile16AreaPicker() {
   ImGui::TextDisabled("%s", tr("Area"));
-  ImGui::SetNextItemWidth(-1.0f);
+  const bool has_search = tile16_area_search_[0] != '\0';
+  const float clear_w =
+      has_search
+          ? (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x)
+          : 0.0f;
+  ImGui::SetNextItemWidth(
+      std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_w));
   ImGui::InputTextWithHint("##Tile16AreaSearch",
                            tr("Search map names or IDs..."),
                            tile16_area_search_, sizeof(tile16_area_search_));
+  if (has_search) {
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearTile16AreaSearch")) {
+      tile16_area_search_[0] = '\0';
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Clear area filter"));
+    }
+  }
   const std::string needle = absl::AsciiStrToLower(tile16_area_search_);
 
   if (ImGui::BeginChild("##Tile16AreaList",
-                        ImVec2(0.0f, gui::ScaledSize(0.0f, 200.0f).y),
+                        ImVec2(0.0f, ImGui::GetFrameHeightWithSpacing() * 9.0f),
                         ImGuiChildFlags_Borders)) {
     const auto& maps = editor_->overworld_.overworld_maps();
+    int matched = 0;
     for (int id = 0; id < static_cast<int>(maps.size()); ++id) {
       if (maps[id].parent() != id) {
         continue;  // One row per area; large areas list only their parent.
@@ -934,15 +979,30 @@ void OverworldCanvasRenderer::DrawTile16AreaPicker() {
           absl::AsciiStrToLower(row).find(needle) == std::string::npos) {
         continue;
       }
+      ++matched;
       const bool selected =
           tile16_scope_ == Tile16UsageScope::kArea && tile16_scope_area_ == id;
-      if (ImGui::Selectable(row.c_str(), selected)) {
+      bool clicked = false;
+      {
+        gui::ScopedTabularFont tabular_font;
+        clicked = ImGui::Selectable(row.c_str(), selected);
+      }
+      if (clicked) {
         tile16_scope_ = Tile16UsageScope::kArea;
         tile16_scope_area_ = id;
         tile16_hide_unused_ = true;
         tile16_only_unused_ = false;
         tile16_order_dirty_ = true;
         ImGui::CloseCurrentPopup();
+      }
+    }
+    if (matched == 0 && !needle.empty()) {
+      ImGui::Spacing();
+      ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No areas match \"%s\"",
+                          tile16_area_search_);
+      if (ImGui::SmallButton(ICON_MD_CLEAR
+                             " Clear filter##ClearTile16AreaEmpty")) {
+        tile16_area_search_[0] = '\0';
       }
     }
   }

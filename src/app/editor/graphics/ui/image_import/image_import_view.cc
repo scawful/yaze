@@ -16,6 +16,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/util/palette_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -93,12 +94,16 @@ void SameLineIfFits(float next_width, float spacing = -1.0f) {
 }
 
 ImU32 ToImU32(const std::array<uint8_t, 4>& color) {
-  return IM_COL32(color[0], color[1], color[2], color[3]);
+  return (static_cast<ImU32>(color[3]) << IM_COL32_A_SHIFT) |
+         (static_cast<ImU32>(color[2]) << IM_COL32_B_SHIFT) |
+         (static_cast<ImU32>(color[1]) << IM_COL32_G_SHIFT) |
+         (static_cast<ImU32>(color[0]) << IM_COL32_R_SHIFT);
 }
 
 ImVec4 ToImVec4(const gfx::SnesColor& color) {
   const auto rgb = color.rgb();
-  return ImVec4(rgb.x / 255.0f, rgb.y / 255.0f, rgb.z / 255.0f, 1.0f);
+  return gui::ConvertColorToImVec4(
+      gui::Color{rgb.x / 255.0f, rgb.y / 255.0f, rgb.z / 255.0f, 1.0f});
 }
 
 void DrawSwatch(const char* id, const ImVec4& color, const std::string& tip) {
@@ -164,6 +169,80 @@ std::optional<std::array<int, 2>> DrawPreview(int width, int height,
 }
 
 }  // namespace
+
+ImageImportDiagnostics SummarizeImageImportDiagnostics(
+    const util::PngImage& original, const ImportedSheetImage& result,
+    int target_bpp) {
+  ImageImportDiagnostics diag;
+  const int safe_bpp = std::clamp(target_bpp, 2, 4);
+  diag.source_width = original.width;
+  diag.source_height = original.height - (result.strip_removed ? 8 : 0);
+  diag.result_width = result.width;
+  diag.result_height = result.height;
+  diag.target_bpp = safe_bpp;
+  diag.max_colors_for_bpp = 1 << safe_bpp;
+  diag.max_index = result.max_index;
+  diag.opaque_pixels = result.mapped_opaque_pixels;
+  diag.clipped_pixels = result.clipped_color_pixels;
+  diag.transparent_pixels = result.transparent_pixels;
+  diag.unique_indices_used = result.unique_target_indices_used;
+  if (diag.unique_indices_used == 0 && !result.indices.empty()) {
+    std::array<bool, 256> seen{};
+    size_t opaque = 0;
+    size_t transparent = 0;
+    size_t unique = 0;
+    for (const uint8_t idx : result.indices) {
+      if (!seen[idx]) {
+        seen[idx] = true;
+        ++unique;
+      }
+      if (idx == 0) {
+        ++transparent;
+      } else {
+        ++opaque;
+      }
+    }
+    diag.unique_indices_used = unique;
+    if (diag.opaque_pixels == 0 && diag.transparent_pixels == 0) {
+      diag.opaque_pixels = opaque;
+      diag.transparent_pixels = transparent;
+    }
+  }
+  diag.padded_to_tile8 = (diag.result_width != diag.source_width) ||
+                         (diag.result_height != diag.source_height);
+  diag.exceeds_bpp = diag.max_index >= diag.max_colors_for_bpp;
+  diag.fits_sheet_dimensions =
+      diag.result_width <= kSheetWidth && diag.result_height <= kSheetHeight;
+  diag.tile8_aligned =
+      (diag.result_width % 8 == 0) && (diag.result_height % 8 == 0);
+  diag.strip_removed = result.strip_removed;
+  return diag;
+}
+
+void ImageImportView::CancelPendingImport(bool clear_loaded_image) {
+  picking_color_key_ = false;
+  picked_x_ = -1;
+  picked_y_ = -1;
+  write_src_x_ = 0;
+  write_src_y_ = 0;
+  write_crop_w_ = 0;
+  write_crop_h_ = 0;
+  if (clear_loaded_image) {
+    original_.reset();
+    image_.reset();
+    source_.clear();
+    last_prepared_target_palette_.clear();
+    SetStatus("Import cancelled — no sheet data modified.", false);
+  }
+}
+
+std::optional<ImageImportDiagnostics> ImageImportView::CurrentDiagnostics()
+    const {
+  if (!original_.has_value() || !image_.has_value()) {
+    return std::nullopt;
+  }
+  return SummarizeImageImportDiagnostics(*original_, *image_, bpp_);
+}
 
 void ImageImportView::SetStatus(std::string message, bool is_error) {
   status_ = std::move(message);
@@ -308,6 +387,18 @@ void ImageImportView::Prepare() {
 }
 
 absl::Status ImageImportView::Update() {
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+      !ImGui::GetIO().WantTextInput &&
+      !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    if (picking_color_key_) {
+      picking_color_key_ = false;
+      SetStatus("Color key picking cancelled.", false);
+    } else if (picked_x_ >= 0) {
+      picked_x_ = -1;
+      picked_y_ = -1;
+    }
+  }
   const float em = EmSize();
   const char* modes[] = {"Automatic", "Keep exact indices",
                          "Reduce to SNES colors", "Match Active Palette"};
@@ -383,8 +474,8 @@ absl::Status ImageImportView::Update() {
     if (reduce_options_.target_palette_bgr555.empty()) {
       gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextColored(
-          gui::GetWarningColor(),
-          "Pick a preview palette in Palette Controls or open Edit Graphics.");
+          gui::GetWarningColor(), ICON_MD_WARNING
+          " Pick a preview palette in Palette Controls or open Edit Graphics.");
     } else {
       {
         gui::TextWrapScope wrap_scope(0.0f);
@@ -409,11 +500,12 @@ absl::Status ImageImportView::Update() {
         }
         const auto c =
             gfx::ConvertSnesToRgb(reduce_options_.target_palette_bgr555[i]);
-        const ImVec4 col(c.red / 255.0f, c.green / 255.0f, c.blue / 255.0f,
-                         i == 0 ? 0.25f : 1.0f);
+        const ImVec4 col = gui::ConvertColorToImVec4(
+            gui::Color{c.red / 255.0f, c.green / 255.0f, c.blue / 255.0f,
+                       i == 0 ? 0.25f : 1.0f});
         const bool locked =
             i > 0 && ((reduce_options_.excluded_slot_mask & (1u << i)) != 0);
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope slot_id(static_cast<int>(i));
         if (ImGui::ColorButton(
                 "##TargetPal", col,
                 ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
@@ -429,15 +521,16 @@ absl::Status ImageImportView::Update() {
               p0, p1, ImGui::GetColorU32(ImGuiCol_TextDisabled), 2.0f);
         }
         if (ImGui::IsItemHovered()) {
+          gui::ScopedTabularFont tabular_font;
           if (i == 0) {
-            ImGui::SetTooltip("Slot 0 (transparent)");
+            ImGui::SetTooltip("Slot 0 (reserved transparent on SNES)");
           } else {
-            ImGui::SetTooltip("Target slot %zu%s (click to %s)", i,
+            ImGui::SetTooltip("Target slot %zu ($%04X)%s (click to %s)", i,
+                              reduce_options_.target_palette_bgr555[i],
                               locked ? " [LOCKED]" : "",
                               locked ? "unlock" : "skip");
           }
         }
-        ImGui::PopID();
       }
     }
   }
@@ -468,15 +561,21 @@ absl::Status ImageImportView::Update() {
       Load(util::GetClipboardPng(), "clipboard");
     }
   }
-  HOVER_HINT(clipboard ? "Use copied artwork with the selected color mode."
-                       : "The image clipboard is only available on macOS.");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s",
+        clipboard
+            ? "Use copied artwork with the selected color mode."
+            : "Disabled: image clipboard import is only available on macOS.");
+  }
 
   if (!status_.empty()) {
     gui::TextWrapScope wrap_scope(0.0f);
     if (status_is_error_) {
-      ImGui::TextColored(gui::GetErrorColor(), "%s", status_.c_str());
+      ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR_OUTLINE " %s",
+                         status_.c_str());
     } else {
-      ImGui::TextDisabled("%s", status_.c_str());
+      ImGui::TextDisabled(ICON_MD_CHECK_CIRCLE " %s", status_.c_str());
     }
   }
   if (!image_) {
@@ -493,19 +592,70 @@ absl::Status ImageImportView::Update() {
   return absl::OkStatus();
 }
 
+void ImageImportView::DrawDiagnosticsSummary(
+    const ImageImportDiagnostics& diag) {
+  {
+    gui::ScopedTabularFont tabular_font;
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::Text(
+        "Before %dx%d -> After %dx%d px  |  %dbpp (%d colors)  |  "
+        "%zu/%d indices (max %d)",
+        diag.source_width, diag.source_height, diag.result_width,
+        diag.result_height, diag.target_bpp, diag.max_colors_for_bpp,
+        diag.unique_indices_used, diag.max_colors_for_bpp, diag.max_index);
+    ImGui::TextDisabled(
+        "Opaque: %zu  |  Remapped/clipped: %zu  |  Transparent (idx 0): %zu",
+        diag.opaque_pixels, diag.clipped_pixels, diag.transparent_pixels);
+  }
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    if (diag.fits_sheet_dimensions && diag.tile8_aligned) {
+      ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CHECK_CIRCLE
+                         " Fits 128x32 SNES sheet (8x8 tile aligned)");
+    } else if (!diag.fits_sheet_dimensions) {
+      ImGui::TextColored(
+          gui::GetWarningColor(), ICON_MD_WARNING
+          " Larger than 128x32 sheet — crop Src/W/H or use Slice to Stamp.");
+    } else {
+      ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING
+                         " Dimensions are not 8x8 tile aligned — reduce or pad "
+                         "before export.");
+    }
+    if (diag.clipped_pixels > 0) {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::TextColored(gui::GetWarningColor(),
+                         ICON_MD_WARNING
+                         " %zu pixel(s) approximated to nearest palette color.",
+                         diag.clipped_pixels);
+    }
+    ImGui::TextDisabled(
+        ICON_MD_LOCK
+        " Index 0 is reserved transparent on SNES; ROM sheets stay unchanged "
+        "until Write.");
+  }
+}
+
 void ImageImportView::DrawImage() {
   const float em = EmSize();
   auto& image = *image_;
   const auto& source = *original_;
-  const int art_height = source.height - (image.strip_removed ? 8 : 0);
+  const ImageImportDiagnostics diag =
+      SummarizeImageImportDiagnostics(source, image, bpp_);
+  const int art_height = diag.source_height;
   {
     gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextUnformatted(DescribeImportedSheetImage(image).c_str());
   }
-  if (image.max_index >= (1 << bpp_)) {
+  DrawDiagnosticsSummary(diag);
+  if (diag.exceeds_bpp) {
     {
       gui::TextWrapScope wrap_scope(0.0f);
-      ImGui::Text("Source index %d exceeds %dbpp.", image.max_index, bpp_);
+      gui::ScopedTabularFont tabular_font;
+      ImGui::TextColored(gui::GetWarningColor(),
+                         ICON_MD_WARNING
+                         " Source index %d exceeds %dbpp "
+                         "(max %d).",
+                         image.max_index, bpp_, diag.max_colors_for_bpp - 1);
     }
     const std::string reduce_label = absl::StrFormat("Reduce to %dbpp", bpp_);
     SameLineIfFits(ButtonWidth(reduce_label.c_str()));
@@ -541,12 +691,16 @@ void ImageImportView::DrawImage() {
     SameLineIfFits(key_swatch_px);
     ImGui::ColorButton(
         "##ColorKeySwatch",
-        ImVec4(key[0] / 255.0f, key[1] / 255.0f, key[2] / 255.0f, 1.0f),
+        gui::ConvertColorToImVec4(gui::Color{key[0] / 255.0f, key[1] / 255.0f,
+                                             key[2] / 255.0f, 1.0f}),
         ImGuiColorEditFlags_NoTooltip, ImVec2(key_swatch_px, key_swatch_px));
     const std::string key_hex =
         absl::StrFormat("#%02X%02X%02X", key[0], key[1], key[2]);
     SameLineIfFits(ImGui::CalcTextSize(key_hex.c_str()).x);
-    ImGui::TextDisabled("%s", key_hex.c_str());
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::TextDisabled("%s", key_hex.c_str());
+    }
     SameLineIfFits(LabeledControlWidth("Tolerance##ColorKeyTol", em * 7.0f));
     ImGui::SetNextItemWidth(
         ResponsiveLabeledItemWidth("Tolerance##ColorKeyTol", 7.0f));
@@ -568,7 +722,8 @@ void ImageImportView::DrawImage() {
     ImGui::TableNextColumn();
     {
       gui::TextWrapScope wrap_scope(0.0f);
-      ImGui::Text("Original  %d x %d", source.width, art_height);
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text("Before (Original)  %d x %d", source.width, art_height);
     }
     auto picked =
         DrawPreview(source.width, art_height, true, [&](int x, int y) {
@@ -599,7 +754,8 @@ void ImageImportView::DrawImage() {
     ImGui::TableNextColumn();
     {
       gui::TextWrapScope wrap_scope(0.0f);
-      ImGui::Text("Result  %d x %d", image.width, image.height);
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text("After (Result)  %d x %d", image.width, image.height);
     }
     DrawPreview(image.width, image.height, false, [&](int x, int y) {
       const auto index =
@@ -613,19 +769,16 @@ void ImageImportView::DrawImage() {
   }
   if (image.width != source.width || image.height != art_height) {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("Transparent padding completes the edge tiles.");
+    ImGui::TextDisabled(
+        ICON_MD_INFO_OUTLINE
+        " Transparent padding completes edge tiles to 8x8 boundaries.");
   }
   if (image.source == ImportedImageSource::kReduced) {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("Alpha below 128 uses transparent index 0.");
-  }
-  {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled(
-        "Mapped %zu opaque (%zu approximated/clipped), %zu transparent · "
-        "%zu/%d indices",
-        image.mapped_opaque_pixels, image.clipped_color_pixels,
-        image.transparent_pixels, image.unique_target_indices_used, 1 << bpp_);
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextDisabled(ICON_MD_INFO_OUTLINE
+                        " Alpha below %u maps to transparent index 0.",
+                        static_cast<unsigned>(reduce_options_.alpha_threshold));
   }
 
   if (picked_x_ >= 0) {
@@ -637,6 +790,7 @@ void ImageImportView::DrawImage() {
         image.indices[static_cast<size_t>(picked_y_) * image.width + picked_x_];
     {
       gui::TextWrapScope wrap_scope(0.0f);
+      gui::ScopedTabularFont tabular_font;
       ImGui::Text("Source #%02X%02X%02X at (%d, %d)", picked[0], picked[1],
                   picked[2], picked_x_, picked_y_);
     }
@@ -670,17 +824,19 @@ void ImageImportView::DrawImage() {
     if (i % 16 != 0 && CanFitSameLine(swatch_px, 2.0f)) {
       ImGui::SameLine(0.0f, 2.0f);
     }
-    ImGui::PushID(static_cast<int>(i));
-    const ImVec4 color(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f,
-                       c[3] / 255.0f);
+    gui::IdScope color_id(static_cast<int>(i));
+    const ImVec4 color = gui::ConvertColorToImVec4(
+        gui::Color{c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, c[3] / 255.0f});
     if (ImGui::ColorButton("##Color", color, ImGuiColorEditFlags_NoTooltip,
                            ImVec2(swatch_px, swatch_px)) &&
         i > 0) {
       ImGui::OpenPopup("Edit color");
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Index %zu  #%02X%02X%02X%s", i, c[0], c[1], c[2],
-                        i == 0 ? " (reserved on SNES)" : " (click to edit)");
+      gui::ScopedTabularFont tabular_font;
+      ImGui::SetTooltip(
+          "Index %zu  #%02X%02X%02X%s", i, c[0], c[1], c[2],
+          i == 0 ? " (reserved transparent on SNES)" : " (click to edit)");
     }
     if (ImGui::BeginPopup("Edit color")) {
       ImGui::Text("Index %zu", i);
@@ -696,25 +852,41 @@ void ImageImportView::DrawImage() {
       }
       ImGui::EndPopup();
     }
-    ImGui::PopID();
   }
 
   if (use_as_donor_) {
-    gui::DisabledScope disabled(image.max_index > 15);
-    const char* donor_label = ResponsiveButtonLabel(
-        ICON_MD_CONTENT_COPY " Use as donor sheet###UseAsDonorSheet",
-        ICON_MD_CONTENT_COPY " Use as donor###UseAsDonorSheet");
-    if (ImGui::Button(donor_label)) {
-      use_as_donor_(image);
+    const bool donor_disabled = image.max_index > 15;
+    {
+      gui::DisabledScope disabled(donor_disabled);
+      const char* donor_label = ResponsiveButtonLabel(
+          ICON_MD_CONTENT_COPY " Use as donor sheet###UseAsDonorSheet",
+          ICON_MD_CONTENT_COPY " Use as donor###UseAsDonorSheet");
+      if (ImGui::Button(donor_label)) {
+        use_as_donor_(image);
+      }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (donor_disabled) {
+        ImGui::SetTooltip(
+            "Disabled: source uses index %d (max 15 for donor sheet). Choose "
+            "Reduce to SNES colors.",
+            image.max_index);
+      } else {
+        ImGui::SetTooltip(
+            "Select a rectangle in the Donor Sheet. Stamping uses these color "
+            "indices with the destination palette.");
+      }
     }
   }
-  HOVER_HINT(image.max_index > 15
-                 ? "Choose Reduce to SNES colors to fit indices 0-15."
-                 : "Select a rectangle in the Donor Sheet. Stamping uses these "
-                   "color indices with the destination palette.");
   if (ImGui::SmallButton("Reset result"))
     Prepare();
   HOVER_HINT("Restore the original color mapping and palette for this mode.");
+  SameLineIfFits(ButtonWidth(ICON_MD_CANCEL " Cancel import"));
+  if (ImGui::SmallButton(ICON_MD_CANCEL " Cancel import")) {
+    CancelPendingImport(true);
+    return;
+  }
+  HOVER_HINT("Discard staged import without modifying any sheet or palette.");
 }
 
 void ImageImportView::DrawSaveButtons() {
@@ -749,9 +921,21 @@ void ImageImportView::DrawSaveButtons() {
            absl::StrFormat("import_%dbpp", bpp_), "bin");
     }
   }
-  HOVER_HINT(!fits || !aligned ? "Choose Reduce to SNES colors to fit the "
-                                 "depth and pad to 8x8 tiles."
-                               : "Save SNES planar tiles in row-major order.");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!fits) {
+      ImGui::SetTooltip(
+          "Disabled: source index %d exceeds %dbpp (max %d). Choose Reduce to "
+          "SNES colors.",
+          image.max_index, bpp_, (1 << bpp_) - 1);
+    } else if (!aligned) {
+      ImGui::SetTooltip(
+          "Disabled: image %dx%d is not 8x8 tile aligned. Choose Reduce to pad "
+          "edge tiles.",
+          image.width, image.height);
+    } else {
+      ImGui::SetTooltip("Save SNES planar tiles in row-major order.");
+    }
+  }
   SameLineIfFits(ButtonWidth(ICON_MD_PALETTE " Save SNES .pal"));
   {
     gui::DisabledScope disabled(!fits);
@@ -759,8 +943,17 @@ void ImageImportView::DrawSaveButtons() {
       save(EncodeImportedSheetPalette(image, bpp_), "import_palette", "pal");
     }
   }
-  HOVER_HINT(
-      "Save the edited SNES palette row as little-endian 15-bit colors.");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!fits) {
+      ImGui::SetTooltip(
+          "Disabled: source index %d exceeds %dbpp (max %d). Choose Reduce to "
+          "SNES colors.",
+          image.max_index, bpp_, (1 << bpp_) - 1);
+    } else {
+      ImGui::SetTooltip(
+          "Save the edited SNES palette row as little-endian 15-bit colors.");
+    }
+  }
   const char* png_label = ResponsiveButtonLabel(
       ICON_MD_SAVE " Save indexed PNG###SaveIndexedPngBtn",
       ICON_MD_SAVE " Save PNG###SaveIndexedPngBtn");
@@ -815,9 +1008,18 @@ void ImageImportView::DrawSaveButtons() {
       ImGui::OpenPopup("Slice to Stamp / Object##ArtStampSlicerModal");
     }
   }
-  HOVER_HINT(
-      "Deduplicate 8x8 tiles (H/V/HV flips) and export as an Overworld V2 "
-      "formation pack or Dungeon Custom Object 0x6E (.bin + sheet).");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!fits || !aligned) {
+      ImGui::SetTooltip(
+          "Disabled: requires indices within %dbpp and 8x8 tile-aligned "
+          "dimensions.",
+          bpp_);
+    } else {
+      ImGui::SetTooltip(
+          "Deduplicate 8x8 tiles (H/V/HV flips) and export as an Overworld V2 "
+          "formation pack or Dungeon Custom Object 0x6E (.bin + sheet).");
+    }
+  }
 
   DrawStampSlicerModal();
 }
@@ -829,6 +1031,13 @@ void ImageImportView::DrawStampSlicerModal() {
   if (!ImGui::BeginPopupModal("Slice to Stamp / Object##ArtStampSlicerModal",
                               &open_slicer_modal_,
                               ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  if (!ImGui::GetIO().WantTextInput &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    open_slicer_modal_ = false;
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
     return;
   }
   const float em = EmSize();
@@ -850,12 +1059,15 @@ void ImageImportView::DrawStampSlicerModal() {
 
   const auto slice = SliceImportedSheet(*image_, slicer_options_);
   if (!slice.ok()) {
-    ImGui::TextColored(gui::GetErrorColor(), "%s",
+    ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR_OUTLINE " %s",
                        std::string(slice.status().message()).c_str());
   } else {
+    gui::ScopedTabularFont tabular_font;
     ImGui::TextColored(
         slice->exceeds_budget ? gui::GetWarningColor() : gui::GetSuccessColor(),
-        "Unique Tile8: %d / %d budget  (%d duplicates saved, %d empty skipped)",
+        "%s Unique Tile8: %d / %d budget  (%d duplicates saved, %d empty "
+        "skipped)",
+        slice->exceeds_budget ? ICON_MD_WARNING : ICON_MD_CHECK_CIRCLE,
         slice->unique_tile_count, slicer_options_.max_tile_budget,
         slice->duplicates_eliminated, slice->empty_tile_count);
     ImGui::TextDisabled("Grid: %dx%d Tile8 (%dx%d px)", slice->tile_width,
@@ -887,19 +1099,34 @@ void ImageImportView::DrawStampSlicerModal() {
     }
     const bool can_export =
         slice.ok() && !slice->exceeds_budget && !slicer_output_dir_.empty();
-    gui::DisabledScope disabled_ow(!can_export);
-    if (ImGui::Button(ICON_MD_DOWNLOAD " Export Overworld V2 Pack")) {
-      auto res = ExportOverworldProjectPack(*image_, slicer_output_dir_,
-                                            slicer_options_);
-      if (!res.ok()) {
-        slicer_status_ = std::string(res.status().message());
-        slicer_status_is_error_ = true;
+    {
+      gui::DisabledScope disabled_ow(!can_export);
+      if (ImGui::Button(ICON_MD_DOWNLOAD " Export Overworld V2 Pack")) {
+        auto res = ExportOverworldProjectPack(*image_, slicer_output_dir_,
+                                              slicer_options_);
+        if (!res.ok()) {
+          slicer_status_ = std::string(res.status().message());
+          slicer_status_is_error_ = true;
+        } else {
+          slicer_status_ = absl::StrFormat(
+              "Exported %d Tile8 (%dx%d Tile16) to %s", res->unique_tile_count,
+              res->tile16_width, res->tile16_height,
+              res->formation_json_path.string());
+          slicer_status_is_error_ = false;
+        }
+      }
+    }
+    if (!can_export &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (!slice.ok()) {
+        ImGui::SetTooltip("Disabled: %s",
+                          std::string(slice.status().message()).c_str());
+      } else if (slice->exceeds_budget) {
+        ImGui::SetTooltip("Disabled: unique tiles (%d) exceed budget (%d).",
+                          slice->unique_tile_count,
+                          slicer_options_.max_tile_budget);
       } else {
-        slicer_status_ = absl::StrFormat(
-            "Exported %d Tile8 (%dx%d Tile16) to %s", res->unique_tile_count,
-            res->tile16_width, res->tile16_height,
-            res->formation_json_path.string());
-        slicer_status_is_error_ = false;
+        ImGui::SetTooltip("Disabled: choose an output folder first.");
       }
     }
   } else {
@@ -944,20 +1171,37 @@ void ImageImportView::DrawStampSlicerModal() {
     const bool can_export = slice.ok() && !slice->exceeds_budget &&
                             !slicer_object_bin_path_.empty() &&
                             !slicer_sheet_bin_path_.empty();
-    gui::DisabledScope disabled_dun(!can_export);
-    if (ImGui::Button(ICON_MD_DOWNLOAD " Export Object 0x6E (.bin + sheet)")) {
-      auto res =
-          ExportDungeonCustomObject(*image_, slicer_object_bin_path_,
-                                    slicer_sheet_bin_path_, slicer_options_);
-      if (!res.ok()) {
-        slicer_status_ = std::string(res.status().message());
-        slicer_status_is_error_ = true;
+    {
+      gui::DisabledScope disabled_dun(!can_export);
+      if (ImGui::Button(ICON_MD_DOWNLOAD
+                        " Export Object 0x6E (.bin + sheet)")) {
+        auto res =
+            ExportDungeonCustomObject(*image_, slicer_object_bin_path_,
+                                      slicer_sheet_bin_path_, slicer_options_);
+        if (!res.ok()) {
+          slicer_status_ = std::string(res.status().message());
+          slicer_status_is_error_ = true;
+        } else {
+          slicer_status_ = absl::StrFormat(
+              "Exported %d entries (%zuB .bin) + %d Tile8 (%zuB sheet)",
+              res->tile_entry_count, res->object_bytes, res->unique_tile_count,
+              res->sheet_bytes);
+          slicer_status_is_error_ = false;
+        }
+      }
+    }
+    if (!can_export &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (!slice.ok()) {
+        ImGui::SetTooltip("Disabled: %s",
+                          std::string(slice.status().message()).c_str());
+      } else if (slice->exceeds_budget) {
+        ImGui::SetTooltip("Disabled: unique tiles (%d) exceed budget (%d).",
+                          slice->unique_tile_count,
+                          slicer_options_.max_tile_budget);
       } else {
-        slicer_status_ = absl::StrFormat(
-            "Exported %d entries (%zuB .bin) + %d Tile8 (%zuB sheet)",
-            res->tile_entry_count, res->object_bytes, res->unique_tile_count,
-            res->sheet_bytes);
-        slicer_status_is_error_ = false;
+        ImGui::SetTooltip(
+            "Disabled: set both Object .bin and Sheet .bin output paths.");
       }
     }
   }
@@ -1025,6 +1269,7 @@ void ImageImportView::DrawWriteIntoSheet() {
 
   {
     gui::TextWrapScope wrap_scope(0.0f);
+    gui::ScopedTabularFont tabular_font;
     ImGui::TextDisabled("Target: %s", target_label.c_str());
   }
   if (image.max_index >= (1 << target_bpp)) {
@@ -1184,9 +1429,23 @@ void ImageImportView::DrawWriteIntoSheet() {
       }
     }
   }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!preview_write.has_value()) {
+      ImGui::SetTooltip("Disabled: %s",
+                        unavailable_reason.empty()
+                            ? "Target sheet is not ready for import."
+                            : unavailable_reason.c_str());
+    } else {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::SetTooltip(
+          "Write %zu tile(s) (%d px changed) into %s as one undoable edit.",
+          preview_write->changed_tiles.size(), preview_write->changed_pixels,
+          target_label.c_str());
+    }
+  }
   if (!unavailable_reason.empty()) {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextColored(gui::GetWarningColor(), "%s",
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_LOCK " %s",
                        unavailable_reason.c_str());
   } else if (preview_write.has_value()) {
     const int eff_w = write_crop_w_ > 0
@@ -1198,6 +1457,7 @@ void ImageImportView::DrawWriteIntoSheet() {
                           : std::min(image.height - write_src_y_,
                                      kSheetHeight - write_dst_tile_y_);
     gui::TextWrapScope wrap_scope(0.0f);
+    gui::ScopedTabularFont tabular_font;
     ImGui::TextDisabled(
         "Region: %dx%d px at (%d, %d) · updates %zu tile(s), %d px. Palette "
         "unchanged.",
@@ -1247,19 +1507,33 @@ void ImageImportView::DrawPaletteImport() {
       ImGui::OpenPopup("Import palette colors?###ImageImportPaletteConfirm");
     }
   }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!slots.ok()) {
+      ImGui::SetTooltip("Disabled: %s",
+                        std::string(slots.status().message()).c_str());
+    } else if (count < 1) {
+      ImGui::SetTooltip("Disabled: imported image has no opaque colors (1-7).");
+    } else {
+      ImGui::SetTooltip(
+          "Writes the image's colors 1-7 into the sheet's preview palette row, "
+          "after a confirmation. Undo reverts it. Index 0 stays transparent.");
+    }
+  }
   if (!slots.ok()) {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextColored(gui::GetWarningColor(), "%s",
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s",
                        std::string(slots.status().message()).c_str());
     return;
   }
-  HOVER_HINT(
-      "Writes the image's colors 1-7 into the sheet's preview palette row, "
-      "after a confirmation. Undo reverts it. Index 0 stays transparent.");
 
   if (!ImGui::BeginPopupModal(
           "Import palette colors?###ImageImportPaletteConfirm", nullptr,
           ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
     return;
   }
   ImGui::Text(
@@ -1271,16 +1545,28 @@ void ImageImportView::DrawPaletteImport() {
     const auto& c = image.palette[i + 1];
     colors.emplace_back(c[0], c[1], c[2]);
     const int slot = (*slots)[i];
+    const uint16_t old_snes = target[slot].snes();
+    const uint16_t new_snes = colors[i].snes();
+    const bool slot_changed = (old_snes != new_snes);
     DrawSwatch(absl::StrFormat("##Old%d", slot).c_str(), ToImVec4(target[slot]),
-               absl::StrFormat("Slot %d now", slot));
+               absl::StrFormat("Slot %d before ($%04X)", slot, old_snes));
     ImGui::SameLine();
     ImGui::TextUnformatted(ICON_MD_ARROW_FORWARD);
     ImGui::SameLine();
     DrawSwatch(absl::StrFormat("##New%d", slot).c_str(), ToImVec4(colors[i]),
-               absl::StrFormat("Image color %d: #%02X%02X%02X", i + 1, c[0],
-                               c[1], c[2]));
+               absl::StrFormat("Image color %d: #%02X%02X%02X ($%04X)", i + 1,
+                               c[0], c[1], c[2], new_snes));
     ImGui::SameLine();
-    ImGui::Text("slot %d <- image color %d", slot, i + 1);
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text("slot %2d: $%04X -> $%04X", slot, old_snes, new_snes);
+    }
+    ImGui::SameLine();
+    if (slot_changed) {
+      ImGui::TextColored(gui::GetWarningColor(), ICON_MD_EDIT " Changed");
+    } else {
+      ImGui::TextDisabled(ICON_MD_CHECK " Same");
+    }
   }
   if (ImGui::Button("Import colors")) {
     auto& manager = gfx::PaletteManager::Get();

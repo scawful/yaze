@@ -278,9 +278,10 @@ void BeginWindowWithDisplaySettings(const char* id, bool* active,
   static float childBgOpacity = 0.75f;
   auto color = ref->Colors[ImGuiCol_WindowBg];
 
-  ImGui::PushStyleColor(ImGuiCol_WindowBg, color);
-  ImGui::PushStyleColor(ImGuiCol_ChildBg, color);
-  ImGui::PushStyleColor(ImGuiCol_Border, color);
+  for (const ImGuiCol col_idx :
+       {ImGuiCol_WindowBg, ImGuiCol_ChildBg, ImGuiCol_Border}) {
+    ImGui::PushStyleColor(col_idx, color);
+  }
 
   ImGui::Begin(id, active, flags | ImGuiWindowFlags_MenuBar);
   ImGui::BeginMenuBar();
@@ -298,16 +299,18 @@ void EndWindowWithDisplaySettings() {
 }
 
 void BeginPadding(int i) {
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(i, i));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(i, i));
+  const ImVec2 pad(static_cast<float>(i), static_cast<float>(i));
+  for (const ImGuiStyleVar var_idx :
+       {ImGuiStyleVar_FramePadding, ImGuiStyleVar_WindowPadding}) {
+    ImGui::PushStyleVar(var_idx, pad);
+  }
 }
 void EndPadding() {
   EndNoPadding();
 }
 
 void BeginNoPadding() {
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+  BeginPadding(0);
 }
 void EndNoPadding() {
   ImGui::PopStyleVar(2);

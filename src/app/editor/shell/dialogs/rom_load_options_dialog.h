@@ -183,14 +183,18 @@ class RomLoadOptionsDialog {
                                   core::FeatureFlags::Flags& flags);
   static LoadOptions OptionsFromFeatureFlags(
       const core::FeatureFlags::Flags& flags);
+  // Returns an empty string when options are valid to submit, or a human-
+  // readable validation message explaining why Continue/Apply is disabled.
+  static std::string ValidateOptions(const LoadOptions& options);
 
  private:
   void DrawVersionInfo();
   void DrawOverworldOptions();
   void DrawFeatureFlagPresets();
   void DrawFeatureFlagDetails();
-  void DrawProjectOptions();
-  void DrawActionButtons();
+  void DrawProjectOptions(bool* enter_submitted);
+  void DrawActionButtons(bool enter_submitted);
+  void TryConfirmOptions();
 
   void ApplyPreset(const std::string& preset_name);
   void ApplyOptionsToFeatureFlags();
@@ -228,6 +232,8 @@ class RomLoadOptionsDialog {
   // UI state
   char project_name_buffer_[256] = {};
   char project_path_buffer_[512] = {};
+  bool focus_primary_control_ = false;
+  bool focus_project_name_ = false;
 };
 
 }  // namespace editor

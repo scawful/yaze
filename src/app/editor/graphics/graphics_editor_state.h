@@ -174,9 +174,11 @@ class GraphicsEditorState {
 
   // --- Overlay State (for enhanced UX) ---
   bool show_cursor_crosshair = true;     // Crosshair at cursor position
-  bool show_brush_preview = true;        // Preview circle for brush/eraser
+  bool show_brush_preview = true;        // Preview footprint for brush/eraser
   bool show_transparency_grid = true;    // Checkerboard for transparent pixels
   bool show_pixel_info_tooltip = false;  // Tooltip with pixel info on hover
+  bool show_actual_size_preview = true;  // Floating 1x/2x 16x16 SNES preview
+  int actual_size_preview_scale = 0;     // 0 = 1x+2x, 1 = 1x, 2 = 2x
 
   // No entry means the sheet's loaded colors. This editor state belongs to one
   // session; choices survive sheet/session navigation, not a ROM replacement.

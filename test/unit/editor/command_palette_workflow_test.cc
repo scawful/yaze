@@ -320,5 +320,43 @@ TEST_F(CommandPaletteWindowFocusTest, WindowFinderFocusesAlreadyOpenWindow) {
   ImGui::Render();
 }
 
+TEST(CommandPaletteWorkflowTest,
+     CategoryFacetsFilterDrawerAndWorkflowCommandsWithRecency) {
+  CommandPalette palette;
+  palette.RegisterDrawerCommands([](int) {}, [] {}, [] {});
+  palette.AddCommand("Build: Compile ROM", CommandCategory::kWorkflow,
+                     "Compile active ROM", "F7", [] {});
+  palette.AddCommand("Open Settings", CommandCategory::kFile, "Open settings",
+                     "Ctrl+,", [] {});
+
+  ASSERT_TRUE(palette.RecordUsage("drawer: Project"));
+
+  const auto matches = palette.Search("");
+  const auto facets = CommandPalette::BuildCategoryFacets(matches);
+  ASSERT_GE(facets.size(), 4u);
+  EXPECT_EQ(facets[0].category, CommandPalette::kCategoryAll);
+  EXPECT_EQ(facets[1].category, CommandPalette::kCategoryRecent);
+  EXPECT_EQ(facets[1].count, 1);
+
+  const auto drawer_only = CommandPalette::FilterMatchesByCategory(
+      matches, CommandCategory::kDrawer);
+  ASSERT_FALSE(drawer_only.empty());
+  EXPECT_EQ(drawer_only[0].entry.name, "drawer: Project");
+  for (const auto& m : drawer_only) {
+    EXPECT_EQ(m.entry.category, CommandCategory::kDrawer);
+  }
+
+  const auto workflow_only = CommandPalette::FilterMatchesByCategory(
+      matches, CommandCategory::kWorkflow);
+  ASSERT_EQ(workflow_only.size(), 1u);
+  EXPECT_EQ(workflow_only[0].entry.name, "Build: Compile ROM");
+
+  const auto spans =
+      CommandPalette::ComputeMatchSpans("drawer: Project", "proj");
+  ASSERT_EQ(spans.size(), 1u);
+  EXPECT_EQ(spans[0].start, 8u);
+  EXPECT_EQ(spans[0].length, 4u);
+}
+
 }  // namespace
 }  // namespace yaze::editor

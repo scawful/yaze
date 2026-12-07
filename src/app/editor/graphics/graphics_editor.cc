@@ -707,6 +707,7 @@ void GraphicsEditor::Initialize() {
         }
       });
   link_sprite_panel_ = std::make_unique<LinkSpritePanel>(&state_, rom_);
+  link_sprite_panel_->SetToastManager(dependencies_.toast_manager);
   link_sprite_panel_->SetProjectGetter(
       [this]() -> const project::YazeProject* { return project(); });
   link_sprite_panel_->SetCustomPreviewCache(custom_preview_cache_.get());
@@ -2273,7 +2274,7 @@ void GraphicsEditor::DrawPrototypeViewer() {
     ImGui::Spacing();
   }
   if (!prototype_import_feedback_.empty()) {
-    ImGui::TextColored(gui::GetErrorColor(), "%s",
+    ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR_OUTLINE " %s",
                        prototype_import_feedback_.c_str());
     if (ImGui::SmallButton(tr("Dismiss##prototype_import_feedback"))) {
       prototype_import_feedback_.clear();
@@ -2345,36 +2346,72 @@ void GraphicsEditor::DrawPrototypeViewer() {
 // Prototype Viewer Import Methods
 // =============================================================================
 
+namespace {
+
+std::optional<std::string> PickFileRow(const char* input_id,
+                                       const char* btn_label,
+                                       std::string* value,
+                                       bool same_line = true) {
+  ImGui::InputText(input_id, value);
+  if (same_line)
+    ImGui::SameLine();
+  if (!ImGui::Button(btn_label))
+    return std::nullopt;
+  std::string chosen = util::FileDialogWrapper::ShowOpenFileDialog();
+  return chosen.empty() ? std::nullopt : std::optional<std::string>(chosen);
+}
+
+void ReportImport(ToastManager* toasts, std::string& feedback, const char* tag,
+                  const absl::Status& status, const std::string& ok_msg) {
+  if (!status.ok()) {
+    feedback = absl::StrCat("[", tag, "] ", status.message());
+    if (toasts)
+      toasts->Show(feedback, ToastType::kError);
+    return;
+  }
+  feedback.clear();
+  if (toasts && !ok_msg.empty())
+    toasts->Show(ok_msg, ToastType::kSuccess);
+}
+
+bool DrawActionBtn(const char* label, bool disabled, const char* reason) {
+  gui::DisabledScope scope(disabled);
+  const bool clicked = ImGui::Button(label);
+  if (disabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    ImGui::SetTooltip("%s", reason);
+  return clicked && !disabled;
+}
+
+void DrawCopyPathBtn(const char* label, const std::string& path,
+                     const char* tag, ToastManager* toasts,
+                     std::string& feedback) {
+  if (DrawActionBtn(label, path.empty(), tr("Select a file first"))) {
+    ImGui::SetClipboardText(path.c_str());
+    ReportImport(toasts, feedback, tag, absl::OkStatus(), "Copied path");
+  }
+}
+
+}  // namespace
+
 absl::Status GraphicsEditor::DrawCgxImport() {
+  auto* tm = dependencies_.toast_manager;
+  auto& fb = prototype_import_feedback_;
   gui::TextWithSeparators("Cgx Import");
   InputInt(tr("BPP"), &current_bpp_);
-
-  InputText("##CGXFile", &cgx_file_name_);
-  SameLine();
-
-  if (ImGui::Button(tr("Open CGX"))) {
-    auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!filename.empty()) {
-      cgx_file_name_ = filename;
-      cgx_file_path_ = std::filesystem::absolute(filename).string();
-      is_open_ = true;
-      cgx_loaded_ = true;
-    }
+  if (auto f = PickFileRow("##CGXFile", tr("Open CGX"), &cgx_file_name_)) {
+    cgx_file_name_ = *f;
+    cgx_file_path_ = std::filesystem::absolute(*f).string();
+    is_open_ = cgx_loaded_ = true;
+    ReportImport(tm, fb, "CGX", absl::OkStatus(), "Selected CGX: " + *f);
   }
-
-  if (ImGui::Button(tr("Copy CGX Path"))) {
-    ImGui::SetClipboardText(cgx_file_path_.c_str());
-  }
-
-  if (ImGui::Button(tr("Load CGX Data"))) {
+  DrawCopyPathBtn(tr("Copy CGX Path"), cgx_file_path_, "CGX", tm, fb);
+  if (DrawActionBtn(tr("Load CGX Data"), cgx_file_path_.empty(),
+                    tr("Select a CGX file before loading"))) {
     status_ = gfx::LoadCgx(current_bpp_, cgx_file_path_, cgx_data_,
                            decoded_cgx_, extra_cgx_data_);
-    if (!status_.ok()) {
-      prototype_import_feedback_ = absl::StrCat("[CGX] ", status_.message());
+    ReportImport(tm, fb, "CGX", status_, "Loaded CGX graphics");
+    if (!status_.ok())
       return absl::OkStatus();
-    }
-    prototype_import_feedback_.clear();
-
     cgx_bitmap_.Create(0x80, 0x200, 8, decoded_cgx_);
     if (col_file_) {
       cgx_bitmap_.SetPalette(decoded_col_);
@@ -2382,42 +2419,33 @@ absl::Status GraphicsEditor::DrawCgxImport() {
           gfx::Arena::TextureCommandType::UPDATE, &cgx_bitmap_);
     }
   }
-
   return absl::OkStatus();
 }
 
 absl::Status GraphicsEditor::DrawScrImport() {
-  InputText("##ScrFile", &scr_file_name_);
-
-  if (ImGui::Button(tr("Open SCR"))) {
-    auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!filename.empty()) {
-      scr_file_name_ = filename;
-      scr_file_path_ = std::filesystem::absolute(filename).string();
-      is_open_ = true;
-      scr_loaded_ = true;
-    }
+  auto* tm = dependencies_.toast_manager;
+  auto& fb = prototype_import_feedback_;
+  if (auto f =
+          PickFileRow("##ScrFile", tr("Open SCR"), &scr_file_name_, false)) {
+    scr_file_name_ = *f;
+    scr_file_path_ = std::filesystem::absolute(*f).string();
+    is_open_ = scr_loaded_ = true;
+    ReportImport(tm, fb, "SCR", absl::OkStatus(), "Selected SCR: " + *f);
   }
-
   InputInt(tr("SCR Mod"), &scr_mod_value_);
-
-  if (ImGui::Button(tr("Load Scr Data"))) {
+  if (DrawActionBtn(tr("Load Scr Data"), scr_file_path_.empty(),
+                    tr("Select an SCR file before loading"))) {
     status_ = gfx::LoadScr(scr_file_path_, scr_mod_value_, scr_data_);
     if (!status_.ok()) {
-      prototype_import_feedback_ = absl::StrCat("[SCR] ", status_.message());
+      ReportImport(tm, fb, "SCR", status_, "");
       return absl::OkStatus();
     }
-
     decoded_scr_data_.resize(0x100 * 0x100);
     status_ = gfx::DrawScrWithCgx(current_bpp_, scr_data_, decoded_scr_data_,
                                   decoded_cgx_);
-    if (!status_.ok()) {
-      prototype_import_feedback_ =
-          absl::StrCat("[SCR draw] ", status_.message());
+    ReportImport(tm, fb, "SCR draw", status_, "Loaded SCR tilemap");
+    if (!status_.ok())
       return absl::OkStatus();
-    }
-    prototype_import_feedback_.clear();
-
     scr_bitmap_.Create(0x100, 0x100, 8, decoded_scr_data_);
     if (scr_loaded_) {
       scr_bitmap_.SetPalette(decoded_col_);
@@ -2425,44 +2453,31 @@ absl::Status GraphicsEditor::DrawScrImport() {
           gfx::Arena::TextureCommandType::UPDATE, &scr_bitmap_);
     }
   }
-
   return absl::OkStatus();
 }
 
 absl::Status GraphicsEditor::DrawPaletteControls() {
+  auto* tm = dependencies_.toast_manager;
+  auto& fb = prototype_import_feedback_;
   gui::TextWithSeparators("COL Import");
-  InputText("##ColFile", &col_file_name_);
-  SameLine();
-
-  if (ImGui::Button(tr("Open COL"))) {
-    auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!filename.empty()) {
-      col_file_name_ = filename;
-      col_file_path_ = std::filesystem::absolute(filename).string();
-      status_ = temp_rom_.LoadFromFile(col_file_path_);
-      auto col_data_ = gfx::GetColFileData(temp_rom_.mutable_data());
-      if (col_file_palette_group_.size() != 0) {
-        col_file_palette_group_.clear();
-      }
-      auto col_file_palette_group_status =
-          gfx::CreatePaletteGroupFromColFile(col_data_);
-      if (col_file_palette_group_status.ok()) {
-        col_file_palette_group_ = col_file_palette_group_status.value();
-      }
-      col_file_palette_ = gfx::SnesPalette(col_data_);
-
-      // gigaleak dev format based code
+  if (auto f = PickFileRow("##ColFile", tr("Open COL"), &col_file_name_)) {
+    const std::string abs = std::filesystem::absolute(*f).string();
+    status_ = temp_rom_.LoadFromFile(abs);
+    if (status_.ok()) {
+      col_file_name_ = *f;
+      col_file_path_ = abs;
+      auto col_data = gfx::GetColFileData(temp_rom_.mutable_data());
+      col_file_palette_group_.clear();
+      if (auto grp = gfx::CreatePaletteGroupFromColFile(col_data); grp.ok())
+        col_file_palette_group_ = *grp;
+      col_file_palette_ = gfx::SnesPalette(col_data);
       decoded_col_ = gfx::DecodeColFile(col_file_path_);
-      col_file_ = true;
-      is_open_ = true;
+      col_file_ = is_open_ = true;
     }
+    ReportImport(tm, fb, "COL", status_, "Loaded COL palette: " + *f);
   }
   HOVER_HINT(".COL, .BAK");
-
-  if (ImGui::Button(tr("Copy Col Path"))) {
-    ImGui::SetClipboardText(col_file_path_.c_str());
-  }
-
+  DrawCopyPathBtn(tr("Copy Col Path"), col_file_path_, "COL", tm, fb);
   if (rom_ && rom_->is_loaded()) {
     gui::TextWithSeparators("ROM Palette");
     gui::InputHex("Palette Index", &current_palette_index_);
@@ -2472,91 +2487,73 @@ absl::Status GraphicsEditor::DrawPaletteControls() {
     ImGui::Combo(tr("Palette"), &current_palette_, kPaletteGroupAddressesKeys,
                  IM_ARRAYSIZE(kPaletteGroupAddressesKeys));
   }
-
-  if (col_file_palette_.size() != 0) {
+  if (col_file_palette_.size() != 0)
     gui::SelectablePalettePipeline(current_palette_index_, refresh_graphics_,
                                    col_file_palette_);
-  }
-
   return absl::OkStatus();
 }
 
 absl::Status GraphicsEditor::DrawObjImport() {
   gui::TextWithSeparators("OBJ Import");
-
-  InputText("##ObjFile", &obj_file_path_);
-  SameLine();
-
-  if (ImGui::Button(tr("Open OBJ"))) {
-    auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!filename.empty()) {
-      obj_file_path_ = std::filesystem::absolute(filename).string();
-      status_ = temp_rom_.LoadFromFile(obj_file_path_);
-      is_open_ = true;
-      obj_loaded_ = true;
+  if (auto f = PickFileRow("##ObjFile", tr("Open OBJ"), &obj_file_path_)) {
+    const std::string abs = std::filesystem::absolute(*f).string();
+    status_ = temp_rom_.LoadFromFile(abs);
+    if (status_.ok()) {
+      obj_file_path_ = abs;
+      is_open_ = obj_loaded_ = true;
     }
+    ReportImport(dependencies_.toast_manager, prototype_import_feedback_, "OBJ",
+                 status_, "Loaded OBJ file");
   }
   HOVER_HINT(".OBJ, .BAK");
-
   return absl::OkStatus();
 }
 
 absl::Status GraphicsEditor::DrawTilemapImport() {
   gui::TextWithSeparators("Tilemap Import");
-
-  InputText("##TMapFile", &tilemap_file_path_);
-  SameLine();
-
-  if (ImGui::Button(tr("Open Tilemap"))) {
-    auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!filename.empty()) {
-      tilemap_file_path_ = std::filesystem::absolute(filename).string();
-      status_ = tilemap_rom_.LoadFromFile(tilemap_file_path_);
-
-      // Extract the high and low bytes from the file.
-      auto decomp_sheet = gfx::lc_lz2::DecompressV2(
-          tilemap_rom_.data(), 0, 0x800, gfx::lc_lz2::kNintendoMode1,
-          tilemap_rom_.size());
-      tilemap_loaded_ = true;
-      is_open_ = true;
+  if (auto f =
+          PickFileRow("##TMapFile", tr("Open Tilemap"), &tilemap_file_path_)) {
+    const std::string abs = std::filesystem::absolute(*f).string();
+    status_ = tilemap_rom_.LoadFromFile(abs);
+    if (status_.ok()) {
+      status_ = gfx::lc_lz2::DecompressV2(tilemap_rom_.data(), 0, 0x800,
+                                          gfx::lc_lz2::kNintendoMode1,
+                                          tilemap_rom_.size())
+                    .status();
+      if (status_.ok()) {
+        tilemap_file_path_ = abs;
+        tilemap_loaded_ = is_open_ = true;
+      }
     }
+    ReportImport(dependencies_.toast_manager, prototype_import_feedback_,
+                 "Tilemap", status_, "Loaded tilemap file");
   }
   HOVER_HINT(".DAT, .BIN, .HEX");
-
   return absl::OkStatus();
 }
 
 absl::Status GraphicsEditor::DrawFileImport() {
+  auto* tm = dependencies_.toast_manager;
+  auto& fb = prototype_import_feedback_;
   gui::TextWithSeparators("BIN Import");
-
-  InputText("##ROMFile", &file_path_);
-  SameLine();
-
-  if (ImGui::Button(tr("Open BIN"))) {
-    auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!filename.empty()) {
-      file_path_ = filename;
-      status_ = temp_rom_.LoadFromFile(file_path_);
+  if (auto f = PickFileRow("##ROMFile", tr("Open BIN"), &file_path_)) {
+    status_ = temp_rom_.LoadFromFile(*f);
+    if (status_.ok()) {
+      file_path_ = *f;
       is_open_ = true;
     }
+    ReportImport(tm, fb, "BIN", status_, "Loaded BIN file: " + *f);
   }
   HOVER_HINT(".BIN, .HEX");
-
-  if (Button(tr("Copy File Path"))) {
-    ImGui::SetClipboardText(file_path_.c_str());
-  }
-
+  DrawCopyPathBtn(tr("Copy File Path"), file_path_, "BIN", tm, fb);
   gui::InputHex("BIN Offset", &current_offset_);
   gui::InputHex("BIN Size", &bin_size_);
-
-  if (Button(tr("Decompress BIN"))) {
-    if (file_path_.empty()) {
-      return absl::InvalidArgumentError(
-          "Please select a file before decompressing.");
-    }
-    RETURN_IF_ERROR(DecompressImportData(bin_size_))
+  if (DrawActionBtn(tr("Decompress BIN"), file_path_.empty(),
+                    tr("Select a BIN file before decompressing"))) {
+    status_ = DecompressImportData(bin_size_);
+    ReportImport(tm, fb, "BIN", status_, "Decompressed BIN graphics");
+    RETURN_IF_ERROR(status_);
   }
-
   return absl::OkStatus();
 }
 

@@ -69,6 +69,20 @@ class GfxGroupEditor {
   absl::Status EditRoomsetGraphicsSheet(int group, int entry, int sheet);
   // Spriteset entries 0-3 store sheet_id - 115 (base sprite sheet 115+).
   absl::Status EditSpritesetGraphicsSheet(int group, int slot, int sheet);
+
+  // Captures the current ROM graphics-group tables as the unmodified baseline
+  // (called automatically once gfx_groups_loaded becomes true).
+  void EnsureBaselineCaptured();
+  bool IsMainSlotModified(int group, int slot) const;
+  bool IsRoomsetSlotModified(int group, int entry) const;
+  bool IsSpritesetSlotModified(int group, int slot) const;
+  int ModifiedSlotCountForBlockset(int group) const;
+  int ModifiedSlotCountForRoomset(int group) const;
+  int ModifiedSlotCountForSpriteset(int group) const;
+  absl::Status ResetBlocksetToBaseline(int group);
+  absl::Status ResetRoomsetToBaseline(int group);
+  absl::Status ResetSpritesetToBaseline(int group);
+
   using RoomsetUsageCallback =
       std::function<absl::StatusOr<zelda3::RoomsetUsageReport>(int)>;
   void SetRoomsetUsageCallback(RoomsetUsageCallback callback) {
@@ -116,6 +130,12 @@ class GfxGroupEditor {
   enum class GroupKind { kMain, kRoomset, kSpriteset };
   absl::Status EditGraphicsSheet(GroupKind kind, int group, int slot,
                                  int sheet);
+  bool IsSlotModified(GroupKind kind, int group, int slot) const;
+  int ModifiedSlotCount(GroupKind kind, int group) const;
+  uint8_t BaselineEntry(GroupKind kind, int group, int slot) const;
+  absl::Status ResetGroupToBaseline(GroupKind kind, int group);
+  void DrawResetGroupControls(GroupKind kind, int group);
+  void DrawResetGroupConfirmModal();
   void DrawAssignmentControls(GroupKind kind);
   void DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
                             int current_sheet, gfx::SheetRole role,
@@ -145,6 +165,17 @@ class GfxGroupEditor {
   bool show_sheet_picker_ = false;
   std::string assignment_error_;
   char swap_search_buf_[32] = {};
+  char matrix_filter_[48] = {};
+  bool baseline_captured_ = false;
+  std::array<std::array<uint8_t, 8>, zelda3::kNumMainBlocksets>
+      baseline_main_blocksets_{};
+  std::array<std::array<uint8_t, 4>, zelda3::kNumRoomBlocksets>
+      baseline_room_blocksets_{};
+  std::array<std::array<uint8_t, 4>, zelda3::kNumSpritesets>
+      baseline_spritesets_{};
+  bool open_reset_confirm_modal_ = false;
+  GroupKind pending_reset_kind_ = GroupKind::kMain;
+  int pending_reset_group_ = -1;
   std::map<int, gfx::Bitmap> picker_previews_;
   gfx::Bitmap* PrepareSheetPreview(int sheet_id, gfx::SheetRole role,
                                    gfx::Bitmap& preview, int slot = -1);

@@ -27,6 +27,7 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
@@ -34,6 +35,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
@@ -783,12 +785,37 @@ bool SpriteDirectoryView::ShouldShowHoverDetails() const {
                                                          ImGui::GetIO().KeyAlt);
 }
 
+size_t SpriteDirectoryView::MatchingEntryCount() const {
+  size_t count = 0;
+  for (const auto& entry : entries_) {
+    if (Matches(entry)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
-  ImGui::SetNextItemWidth(gui::ScaledPx(220.0f));
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 14.0f));
   ImGui::InputTextWithHint("##sprite_directory_filter",
                            tr("Filter: ID, name, label, note"), &filter_);
+  if (!filter_.empty() && ImGui::IsItemActive() &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    filter_.clear();
+  }
+  if (HasActiveFilters()) {
+    ImGui::SameLine();
+    if (gui::SmallIconButton(ICON_MD_CLOSE "##clear_sprite_filters")) {
+      ClearFilters();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Clear all directory filters"));
+    }
+  }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(gui::ScaledPx(130.0f));
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 8.5f));
   ImGui::Combo("##sprite_directory_status", &status_filter_,
                kStatusFilters.data(), static_cast<int>(kStatusFilters.size()));
   ImGui::SameLine();
@@ -821,11 +848,29 @@ void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
   }
 
   int counts[3] = {0, 0, 0};
-  for (const auto& entry : entries_)
+  size_t matched = 0;
+  for (const auto& entry : entries_) {
     ++counts[static_cast<int>(entry.status)];
-  ImGui::TextDisabled("%s", absl::StrFormat("%d vanilla, %d overridden, %d new",
-                                            counts[0], counts[1], counts[2])
-                                .c_str());
+    if (Matches(entry)) {
+      ++matched;
+    }
+  }
+  {
+    gui::ScopedTabularFont tabular;
+    if (HasActiveFilters()) {
+      ImGui::TextDisabled(
+          "%s", absl::StrFormat("Showing %zu / %zu · %d vanilla, %d "
+                                "overridden, %d new",
+                                matched, entries_.size(), counts[0], counts[1],
+                                counts[2])
+                    .c_str());
+    } else {
+      ImGui::TextDisabled(
+          "%s", absl::StrFormat("%d vanilla, %d overridden, %d new", counts[0],
+                                counts[1], counts[2])
+                    .c_str());
+    }
+  }
   if (!directory_problem_.empty()) {
     ImGui::SameLine();
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s",
@@ -847,89 +892,143 @@ void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
 }
 
 void SpriteDirectoryView::DrawTable() {
+  std::vector<const zelda3::SpriteDirectoryEntry*> visible;
+  visible.reserve(entries_.size());
+  int selected_row = -1;
+  for (const auto& entry : entries_) {
+    if (!Matches(entry))
+      continue;
+    if (entry.id == selected_) {
+      selected_row = static_cast<int>(visible.size());
+    }
+    visible.push_back(&entry);
+  }
+
+  if (visible.empty()) {
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_SEARCH_OFF;
+    empty.title = tr("No matching sprites");
+    empty.detail = HasActiveFilters()
+                       ? tr("No sprites match the active filters. Clear "
+                            "filters to show all entries.")
+                       : tr("No sprite directory entries loaded.");
+    if (HasActiveFilters()) {
+      empty.action_label = ICON_MD_CLOSE " Clear filter";
+      empty.on_action = [this]() {
+        ClearFilters();
+      };
+    }
+    gui::DrawEmptyState(empty);
+    return;
+  }
+
   constexpr ImGuiTableFlags kFlags =
       ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
       ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable |
       ImGuiTableFlags_SizingStretchProp;
   if (!ImGui::BeginTable("##sprite_directory_table", 6, kFlags))
     return;
+  const float pad_x = ImGui::GetStyle().CellPadding.x * 2.0f;
+  const float id_col_w =
+      std::max(gui::ScaledPx(38.0f), ImGui::CalcTextSize("$FF").x + pad_x);
+  const float status_col_w = std::max(
+      gui::ScaledPx(84.0f), ImGui::CalcTextSize("Overridden").x + pad_x);
+  const float placed_col_w = std::max(
+      gui::ScaledPx(52.0f), ImGui::CalcTextSize(tr("Placed")).x + pad_x);
+  const float msgs_col_w =
+      std::max(gui::ScaledPx(42.0f), ImGui::CalcTextSize(tr("Msgs")).x + pad_x);
+  const float notes_col_w = std::max(
+      gui::ScaledPx(46.0f), ImGui::CalcTextSize(tr("Notes")).x + pad_x);
   ImGui::TableSetupScrollFreeze(0, 1);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed,
-                          gui::ScaledPx(36.0f));
+                          ImGuiTableColumnFlags_WidthFixed, id_col_w);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
                           ImGuiTableColumnFlags_WidthStretch);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed,
-                          gui::ScaledPx(80.0f));
+                          ImGuiTableColumnFlags_WidthFixed, status_col_w);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Placed"), "placed").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed,
-                          gui::ScaledPx(52.0f));
+                          ImGuiTableColumnFlags_WidthFixed, placed_col_w);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Msgs"), "messages").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed,
-                          gui::ScaledPx(40.0f));
+                          ImGuiTableColumnFlags_WidthFixed, msgs_col_w);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Notes"), "notes").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed,
-                          gui::ScaledPx(44.0f));
+                          ImGuiTableColumnFlags_WidthFixed, notes_col_w);
   ImGui::TableHeadersRow();
 
-  for (const auto& entry : entries_) {
-    if (!Matches(entry))
-      continue;
-    gui::IdScope row_scope(entry.id);
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    const std::string id_text = absl::StrFormat("$%02X", entry.id);
-    if (ImGui::Selectable(id_text.c_str(), selected_ == entry.id,
-                          ImGuiSelectableFlags_SpanAllColumns)) {
-      selected_ = entry.id;
-    }
-    if (scroll_to_selection_ && selected_ == entry.id) {
-      ImGui::SetScrollHereY(0.25f);
-      scroll_to_selection_ = false;
-    }
-    ImGui::TableNextColumn();
-    const std::string name = entry.DisplayName();
-    if (entry.variants.size() > 1) {
-      ImGui::Text("%s  (%zu variants)", name.c_str(), entry.variants.size());
-    } else {
-      ImGui::TextUnformatted(name.c_str());
-    }
-    ImGui::TableNextColumn();
-    ImGui::TextColored(StatusColor(entry.status), "%s",
-                       zelda3::SpriteIdStatusName(entry.status));
-    ImGui::TableNextColumn();
-    if (placements_scanned_) {
-      int total = 0;
-      if (auto it = placements_.find(entry.id); it != placements_.end()) {
-        for (const auto& placement : it->second)
-          total += placement.count;
+  ImGuiListClipper clipper;
+  clipper.Begin(static_cast<int>(visible.size()));
+  if (scroll_to_selection_ && selected_row >= 0) {
+    clipper.IncludeItemByIndex(selected_row);
+  }
+  while (clipper.Step()) {
+    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+      const auto& entry = *visible[static_cast<size_t>(row)];
+      gui::IdScope row_scope(entry.id);
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      {
+        gui::ScopedTabularFont tabular;
+        const std::string id_text = absl::StrFormat("$%02X", entry.id);
+        if (ImGui::Selectable(id_text.c_str(), selected_ == entry.id,
+                              ImGuiSelectableFlags_SpanAllColumns)) {
+          selected_ = entry.id;
+        }
       }
-      if (total > 0)
-        ImGui::Text("%d", total);
-      else
-        ImGui::TextDisabled("0");
-    } else {
-      ImGui::TextDisabled("-");
-    }
-    ImGui::TableNextColumn();
-    if (messages_scanned_) {
-      auto it = message_links_.find(entry.id);
-      const size_t count = it == message_links_.end() ? 0 : it->second.size();
-      if (count > 0)
-        ImGui::Text("%zu", count);
-      else
-        ImGui::TextDisabled("0");
-    } else {
-      ImGui::TextDisabled("-");
-    }
-    ImGui::TableNextColumn();
-    if (auto it = notes_->notes.find(entry.id);
-        it != notes_->notes.end() && !it->second.empty()) {
-      if (it->second.ideas.empty())
-        ImGui::TextUnformatted(ICON_MD_NOTES);
-      else
-        ImGui::Text(ICON_MD_LIGHTBULB "%zu", it->second.ideas.size());
+      if (scroll_to_selection_ && selected_ == entry.id) {
+        ImGui::SetScrollHereY(0.25f);
+        scroll_to_selection_ = false;
+      }
+      ImGui::TableNextColumn();
+      const std::string name = entry.DisplayName();
+      if (entry.variants.size() > 1) {
+        ImGui::Text("%s  (%zu variants)", name.c_str(), entry.variants.size());
+      } else {
+        ImGui::TextUnformatted(name.c_str());
+      }
+      ImGui::TableNextColumn();
+      ImGui::TextColored(StatusColor(entry.status), "%s",
+                         zelda3::SpriteIdStatusName(entry.status));
+      ImGui::TableNextColumn();
+      {
+        gui::ScopedTabularFont tabular;
+        if (placements_scanned_) {
+          int total = 0;
+          if (auto it = placements_.find(entry.id); it != placements_.end()) {
+            for (const auto& placement : it->second)
+              total += placement.count;
+          }
+          if (total > 0)
+            ImGui::Text("%d", total);
+          else
+            ImGui::TextDisabled("0");
+        } else {
+          ImGui::TextDisabled("-");
+        }
+      }
+      ImGui::TableNextColumn();
+      {
+        gui::ScopedTabularFont tabular;
+        if (messages_scanned_) {
+          auto it = message_links_.find(entry.id);
+          const size_t count =
+              it == message_links_.end() ? 0 : it->second.size();
+          if (count > 0)
+            ImGui::Text("%zu", count);
+          else
+            ImGui::TextDisabled("0");
+        } else {
+          ImGui::TextDisabled("-");
+        }
+      }
+      ImGui::TableNextColumn();
+      if (auto it = notes_->notes.find(entry.id);
+          it != notes_->notes.end() && !it->second.empty()) {
+        if (it->second.ideas.empty()) {
+          ImGui::TextUnformatted(ICON_MD_NOTES);
+        } else {
+          gui::ScopedTabularFont tabular;
+          ImGui::Text(ICON_MD_LIGHTBULB "%zu", it->second.ideas.size());
+        }
+      }
     }
   }
   ImGui::EndTable();
@@ -952,7 +1051,12 @@ void SpriteDirectoryView::DrawDetail(const SpriteDirectoryContext& context) {
     return;
   }
   const auto& entry = *found;
-  ImGui::Text("$%02X  %s", entry.id, entry.DisplayName().c_str());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("$%02X", entry.id);
+  }
+  ImGui::SameLine();
+  ImGui::TextUnformatted(entry.DisplayName().c_str());
   ImGui::SameLine();
   ImGui::TextColored(StatusColor(entry.status), "[%s]",
                      zelda3::SpriteIdStatusName(entry.status));

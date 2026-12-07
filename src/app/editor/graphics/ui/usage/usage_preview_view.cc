@@ -1,6 +1,7 @@
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <set>
 
@@ -9,10 +10,13 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -92,6 +96,43 @@ void QueueTexture(gfx::Bitmap& bitmap) {
 
 }  // namespace
 
+bool MatchesSharedUseFilter(int room_id, uint16_t object_id, bool shares_pixels,
+                            bool shares_palette, std::string_view query) {
+  std::string needle;
+  needle.reserve(query.size());
+  for (unsigned char ch : query) {
+    if (!std::isspace(ch)) {
+      needle.push_back(static_cast<char>(std::tolower(ch)));
+    }
+  }
+  if (needle.empty()) {
+    return true;
+  }
+  std::string hex_needle = needle;
+  if (hex_needle.rfind("0x", 0) == 0) {
+    hex_needle.erase(0, 2);
+  } else if (!hex_needle.empty() && hex_needle[0] == '$') {
+    hex_needle.erase(0, 1);
+  }
+  const std::string room_hex3 = absl::StrFormat("%03x", room_id);
+  const std::string room_hex2 = absl::StrFormat("%02x", room_id);
+  const std::string obj_hex3 = absl::StrFormat("%03x", object_id);
+  if (!hex_needle.empty() && (room_hex3.find(hex_needle) != std::string::npos ||
+                              room_hex2.find(hex_needle) != std::string::npos ||
+                              obj_hex3.find(hex_needle) != std::string::npos)) {
+    return true;
+  }
+  if (shares_pixels &&
+      std::string("pixels").find(needle) != std::string::npos) {
+    return true;
+  }
+  if (shares_palette &&
+      std::string("palette").find(needle) != std::string::npos) {
+    return true;
+  }
+  return false;
+}
+
 void UsagePreviewView::SetRom(Rom* rom) {
   rom_ = rom;
   // Explicit rebinding also covers replacement at the same Rom address.
@@ -106,6 +147,7 @@ void UsagePreviewView::SetGameData(zelda3::GameData* game_data) {
 void UsagePreviewView::InvalidateTables() {
   shared_scan_ready_ = false;
   shared_scan_status_.clear();
+  shared_use_filter_[0] = '\0';
   shared_targets_.clear();
   shared_uses_.clear();
   shared_preview_room_ = -1;
@@ -326,8 +368,8 @@ void UsagePreviewView::DrawSourcePreview(bool show_controls) {
     SameLineIfFits(CheckboxWidth(tr("Live")));
     ImGui::Checkbox(tr("Live"), &live_);
     gui::AutoRegisterLastItem("checkbox", "Live source preview");
-    SameLineIfFits(ButtonWidth(ICON_MD_REFRESH "##SourceRefresh"));
-    if (ImGui::SmallButton(ICON_MD_REFRESH "##SourceRefresh")) {
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::SmallIconButton(ICON_MD_REFRESH "##SourceRefresh")) {
       source_dirty_ = true;
       source_render_time_ = -1.0;
     }
@@ -510,24 +552,59 @@ void UsagePreviewView::DrawSharedUses() {
     ImGui::TextWrapped("%s", shared_scan_status_.c_str());
   if (!shared_scan_ready_)
     return;
-  size_t matches = 0, unknown = 0, failed = 0;
+  if (gui::SearchBox("##SharedUseFilter", shared_use_filter_,
+                     sizeof(shared_use_filter_),
+                     tr("Filter room ($04A), object, or pixels/palette..."))) {
+    // Filtering happens immediately on the next pass.
+  }
+  if (shared_use_filter_[0] != '\0' &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    shared_use_filter_[0] = '\0';
+  }
+
+  struct SharedUseRow {
+    int room_id = -1;
+    std::string error;
+    const usage_preview::SourceObjectUse* object = nullptr;
+  };
+  std::vector<SharedUseRow> filtered_rows;
+  size_t matches = 0, filtered_matches = 0, unknown = 0, failed = 0;
   for (const auto& room : shared_uses_) {
     matches += room.objects.size();
     unknown += room.unknown_objects;
     failed += !room.error.empty();
+    if (!room.error.empty() && shared_use_filter_[0] == '\0') {
+      filtered_rows.push_back(SharedUseRow{room.room_id, room.error, nullptr});
+    }
+    for (const auto& object : room.objects) {
+      if (MatchesSharedUseFilter(room.room_id, object.object_id,
+                                 object.shares_pixels, object.shares_palette,
+                                 shared_use_filter_)) {
+        ++filtered_matches;
+        filtered_rows.push_back(SharedUseRow{room.room_id, {}, &object});
+      }
+    }
   }
   {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::Text(tr("%zu objects / %zu loaded rooms"), matches,
-                shared_uses_.size());
-    ImGui::Text(tr("%zu unknown objects; %zu rooms unavailable"), unknown,
-                failed);
+    gui::ScopedTabularFont tabular_font;
+    if (shared_use_filter_[0] != '\0') {
+      ImGui::Text(tr("Showing %zu / %zu objects (%zu loaded rooms)"),
+                  filtered_matches, matches, shared_uses_.size());
+    } else {
+      ImGui::Text(tr("%zu objects / %zu loaded rooms"), matches,
+                  shared_uses_.size());
+    }
+    ImGui::TextDisabled(tr("%zu unknown objects; %zu rooms unavailable"),
+                        unknown, failed);
   }
   ImGui::TextWrapped("%s", tr("Pixels = same sheet and tile. Palette = shared "
                               "source color addresses; unmapped colors are "
                               "not counted."));
   if (ImGui::TreeNodeEx(tr("Source tiles and palettes"),
                         ImGuiTreeNodeFlags_NoAutoOpenOnLog)) {
+    gui::ScopedTabularFont tabular_font;
     for (const auto& target : shared_targets_) {
       ImGui::Text("Sheet $%02X / tile $%02X", target.sheet_id,
                   target.tile_index);
@@ -547,53 +624,91 @@ void UsagePreviewView::DrawSharedUses() {
     }
     ImGui::TreePop();
   }
-  if (matches == 0) {
-    ImGui::TextWrapped("%s", tr("No traced matches in these loaded rooms. "
-                                "This does not establish exclusive use."));
-  }
-  ImGui::BeginChild("##SharedUseResults", ImVec2(0, 8 * ImGui::GetFontSize()),
-                    ImGuiChildFlags_Borders);
-  for (const auto& room : shared_uses_) {
-    if (!room.error.empty())
-      ImGui::TextWrapped("$%03X: %s", room.room_id, room.error.c_str());
-    for (const auto& object : room.objects) {
-      const auto label = absl::StrFormat(
-          "$%03X / object %03X #%zu: %s%s%s", room.room_id, object.object_id,
-          object.object_index, object.shares_pixels ? "Pixels" : "",
-          object.shares_pixels && object.shares_palette ? " + " : "",
-          object.shares_palette ? "Palette" : "");
-      if (ImGui::Selectable(
-              label.c_str(),
-              shared_preview_room_ == room.room_id &&
-                  shared_preview_object_ == object.object_index)) {
-        const auto live = rooms.find(room.room_id);
-        const auto status =
-            live == rooms.end()
-                ? absl::FailedPreconditionError("Room is no longer loaded")
-                : shared_room_preview_.Render(rom_, game_data_, room.room_id,
-                                              {}, false, live->second.room);
-        shared_scan_status_ =
-            status.ok() ? std::string() : std::string(status.message());
-        if (status.ok()) {
-          shared_preview_room_ = room.room_id;
-          shared_preview_object_ = object.object_index;
-          QueueTexture(shared_room_preview_.mutable_bitmap());
-          shared_scan_hash_ = SharedUsesHash(rooms);
-        }
+  if (ImGui::BeginChild("##SharedUseResults",
+                        ImVec2(0, 8 * ImGui::GetFontSize()),
+                        ImGuiChildFlags_Borders)) {
+    if (filtered_rows.empty()) {
+      gui::EmptyStateOptions empty;
+      empty.compact = true;
+      if (shared_use_filter_[0] != '\0') {
+        empty.icon = ICON_MD_FILTER_LIST_OFF;
+        empty.title = tr("No matching shared uses");
+        empty.detail =
+            tr("No traced room or object matches the active filter.");
+        empty.action_label = tr("Clear filter");
+        empty.on_action = [this]() {
+          shared_use_filter_[0] = '\0';
+        };
+      } else {
+        empty.icon = ICON_MD_SEARCH_OFF;
+        empty.title = tr("No traced matches in loaded rooms");
+        empty.detail =
+            tr("This does not establish exclusive use across unloaded rooms.");
       }
-      gui::AutoRegisterLastItem("selectable", label);
-      if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        for (const auto& reference : object.references)
-          ImGui::Text("Sheet $%02X / tile $%02X / row %d / slot %d",
-                      reference.sheet, reference.tile_word & 0x3F,
-                      (reference.tile_word >> 10) & 7, reference.slot);
-        ImGui::EndTooltip();
+      gui::DrawEmptyState(empty);
+    } else {
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(filtered_rows.size()));
+      while (clipper.Step()) {
+        for (int row_idx = clipper.DisplayStart; row_idx < clipper.DisplayEnd;
+             ++row_idx) {
+          const auto& row = filtered_rows[static_cast<size_t>(row_idx)];
+          gui::IdScope row_scope(row_idx);
+          if (row.object == nullptr) {
+            gui::ScopedTabularFont tabular_font;
+            ImGui::TextColored(gui::GetWarningColor(),
+                               ICON_MD_WARNING " $%03X: %s", row.room_id,
+                               row.error.c_str());
+            continue;
+          }
+          const auto& object = *row.object;
+          const auto label = absl::StrFormat(
+              "$%03X / object $%03X #%zu: %s%s%s", row.room_id,
+              object.object_id, object.object_index,
+              object.shares_pixels ? "Pixels" : "",
+              object.shares_pixels && object.shares_palette ? " + " : "",
+              object.shares_palette ? "Palette" : "");
+          bool clicked = false;
+          {
+            gui::ScopedTabularFont tabular_font;
+            clicked = ImGui::Selectable(
+                label.c_str(),
+                shared_preview_room_ == row.room_id &&
+                    shared_preview_object_ == object.object_index);
+          }
+          if (clicked) {
+            const auto live = rooms.find(row.room_id);
+            const auto status =
+                live == rooms.end()
+                    ? absl::FailedPreconditionError("Room is no longer loaded")
+                    : shared_room_preview_.Render(rom_, game_data_, row.room_id,
+                                                  {}, false, live->second.room);
+            shared_scan_status_ =
+                status.ok() ? std::string() : std::string(status.message());
+            if (status.ok()) {
+              shared_preview_room_ = row.room_id;
+              shared_preview_object_ = object.object_index;
+              QueueTexture(shared_room_preview_.mutable_bitmap());
+              shared_scan_hash_ = SharedUsesHash(rooms);
+            }
+          }
+          gui::AutoRegisterLastItem("selectable", label);
+          if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
+            gui::ScopedTabularFont tabular_font;
+            for (const auto& reference : object.references)
+              ImGui::Text("Sheet $%02X / tile $%02X / row %d / slot %d",
+                          reference.sheet, reference.tile_word & 0x3F,
+                          (reference.tile_word >> 10) & 7, reference.slot);
+            ImGui::EndTooltip();
+          }
+        }
       }
     }
   }
   ImGui::EndChild();
   if (shared_preview_room_ >= 0) {
+    gui::ScopedTabularFont tabular_font;
     ImGui::Text("Room $%03X / object #%zu", shared_preview_room_,
                 shared_preview_object_);
     DrawBitmapFit(
@@ -626,9 +741,12 @@ void UsagePreviewView::Draw() {
   }
 
   if (!has_rom && !has_scratch) {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("%s",
-                        tr("Load a ROM or open a custom sheet to preview."));
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_PREVIEW;
+    empty.title = tr("No usage preview");
+    empty.detail = tr("Load a ROM or open a custom sheet to preview.");
+    empty.compact = true;
+    gui::DrawEmptyState(empty);
     return;
   }
 
@@ -685,7 +803,10 @@ void UsagePreviewView::Draw() {
       dirty_ = true;
     }
 
-    ImGui::Text(tr("Sheet 0x%02X"), sheet);
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text(tr("Sheet $%02X"), sheet);
+    }
     SameLineIfFits(CheckboxWidth(tr("Live")));
     ImGui::Checkbox(tr("Live"), &live_);
     HOVER_HINT(
@@ -701,8 +822,8 @@ void UsagePreviewView::Draw() {
     }
     HOVER_HINT(
         "Keep the current room / spriteset / Tile16 area when changing sheets");
-    SameLineIfFits(ButtonWidth(ICON_MD_REFRESH));
-    if (ImGui::SmallButton(ICON_MD_REFRESH)) {
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::SmallIconButton(ICON_MD_REFRESH "##UsageRefresh")) {
       dirty_ = true;
       last_render_time_ = -1.0;
       source_dirty_ = true;
@@ -823,32 +944,46 @@ void UsagePreviewView::DrawCompact() {
 
 void UsagePreviewView::DrawRoomContext(bool render_now) {
   if (rooms_for_sheet_.empty()) {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("%s", tr("No dungeon room loads this sheet."));
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_MEETING_ROOM;
+    empty.title = tr("No rooms load this sheet");
+    empty.detail = tr("No dungeon room loads this sheet in its blockset.");
+    empty.compact = true;
+    gui::DrawEmptyState(empty);
     return;
   }
   room_choice_ = std::clamp(room_choice_, 0,
                             static_cast<int>(rooms_for_sheet_.size()) - 1);
   const int room_id = rooms_for_sheet_[room_choice_];
   ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Room"), 10.0f));
-  if (ImGui::BeginCombo(tr("Room"),
-                        absl::StrFormat("0x%03X", room_id).c_str())) {
-    for (int i = 0; i < static_cast<int>(rooms_for_sheet_.size()); ++i) {
-      const bool selected = i == room_choice_;
-      if (ImGui::Selectable(
-              absl::StrFormat("0x%03X", rooms_for_sheet_[i]).c_str(),
-              selected)) {
-        room_choice_ = i;
-        dirty_ = true;
+  {
+    gui::ScopedTabularFont tabular_font;
+    if (ImGui::BeginCombo(tr("Room"),
+                          absl::StrFormat("$%03X", room_id).c_str())) {
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(rooms_for_sheet_.size()));
+      while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          const bool selected = i == room_choice_;
+          if (ImGui::Selectable(
+                  absl::StrFormat("$%03X", rooms_for_sheet_[i]).c_str(),
+                  selected)) {
+            room_choice_ = i;
+            dirty_ = true;
+          }
+        }
       }
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
   }
   const std::string room_count_est =
       absl::StrFormat("%zu rooms", rooms_for_sheet_.size());
   SameLineIfFits(std::max(ImGui::CalcTextSize(room_count_est.c_str()).x,
                           ImGui::CalcTextSize(tr("%zu rooms")).x));
-  ImGui::TextDisabled(tr("%zu rooms"), rooms_for_sheet_.size());
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextDisabled(tr("%zu rooms"), rooms_for_sheet_.size());
+  }
   if (ImGui::Checkbox(tr("Objects only"), &objects_only_)) {
     dirty_ = true;
   }
@@ -889,17 +1024,21 @@ void UsagePreviewView::DrawRoomContext(bool render_now) {
                         loads_sheet ? "" : " · Sheet not loaded");
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::BeginTooltip();
+    ImGui::BeginTooltip();  // yaze-lint: allow-tooltip
     ImGui::TextUnformatted(
         context ? context->provenance.c_str()
                 : "ROM room header / default entrance (not live room edits)");
     ImGui::TextUnformatted(
         "Session sheet pixels and graphics-group assignments");
-    ImGui::Text("%zu objects with traced references; %zu unknown/unattributed",
-                object_rects_.size(), room_preview_.unknown_objects());
-    ImGui::Text("BG sheets: %02X %02X %02X %02X %02X %02X %02X %02X", blocks[0],
-                blocks[1], blocks[2], blocks[3], blocks[4], blocks[5],
-                blocks[6], blocks[7]);
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text(
+          "%zu objects with traced references; %zu unknown/unattributed",
+          object_rects_.size(), room_preview_.unknown_objects());
+      ImGui::Text("BG sheets: %02X %02X %02X %02X %02X %02X %02X %02X",
+                  blocks[0], blocks[1], blocks[2], blocks[3], blocks[4],
+                  blocks[5], blocks[6], blocks[7]);
+    }
     ImGui::TextUnformatted(
         "Object traces only; doors, layout and sprites are unscanned.");
     ImGui::TextUnformatted(
@@ -909,17 +1048,21 @@ void UsagePreviewView::DrawRoomContext(bool render_now) {
         "Coverage can be partial. Unknown includes covered, custom or untraced "
         "drawing.");
     int shown = 0;
-    for (const auto& use : room_preview_.tile_references()) {
-      if (use.sheet != state_->current_sheet_id)
-        continue;
-      if (++shown > 12) {
-        ImGui::TextDisabled("Additional traced references omitted here.");
-        break;
+    {
+      gui::ScopedTabularFont tabular_font;
+      for (const auto& use : room_preview_.tile_references()) {
+        if (use.sheet != state_->current_sheet_id)
+          continue;
+        if (++shown > 12) {
+          ImGui::TextDisabled("Additional traced references omitted here.");
+          break;
+        }
+        ImGui::Text(
+            "Object $%03X: slot %d, tile $%03X, palette row %d, H:%d V:%d",
+            use.object_id, use.slot, use.tile_word & 0x3FF,
+            (use.tile_word >> 10) & 7, (use.tile_word >> 14) & 1,
+            (use.tile_word >> 15) & 1);
       }
-      ImGui::Text("Object %03X: slot %d, tile %03X, palette row %d, H:%d V:%d",
-                  use.object_id, use.slot, use.tile_word & 0x3FF,
-                  (use.tile_word >> 10) & 7, (use.tile_word >> 14) & 1,
-                  (use.tile_word >> 15) & 1);
     }
     ImGui::EndTooltip();
   }
@@ -930,9 +1073,12 @@ void UsagePreviewView::DrawRoomContext(bool render_now) {
 
 void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
   if (spritesets_for_sheet_.empty()) {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("%s",
-                        tr("No spriteset loads this sheet in slots 4-7."));
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_PEST_CONTROL;
+    empty.title = tr("No spritesets load this sheet");
+    empty.detail = tr("No spriteset loads this sheet in slots 4-7.");
+    empty.compact = true;
+    gui::DrawEmptyState(empty);
     return;
   }
   ImGui::TextWrapped(
@@ -944,17 +1090,24 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
       spriteset_choice_, 0, static_cast<int>(spritesets_for_sheet_.size()) - 1);
   const int spriteset = spritesets_for_sheet_[spriteset_choice_];
   ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Spriteset"), 10.0f));
-  if (ImGui::BeginCombo(tr("Spriteset"),
-                        absl::StrFormat("0x%02X", spriteset).c_str())) {
-    for (int i = 0; i < static_cast<int>(spritesets_for_sheet_.size()); ++i) {
-      if (ImGui::Selectable(
-              absl::StrFormat("0x%02X", spritesets_for_sheet_[i]).c_str(),
-              i == spriteset_choice_)) {
-        spriteset_choice_ = i;
-        configured_spriteset_ = -1;
+  {
+    gui::ScopedTabularFont tabular_font;
+    if (ImGui::BeginCombo(tr("Spriteset"),
+                          absl::StrFormat("$%02X", spriteset).c_str())) {
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(spritesets_for_sheet_.size()));
+      while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          if (ImGui::Selectable(
+                  absl::StrFormat("$%02X", spritesets_for_sheet_[i]).c_str(),
+                  i == spriteset_choice_)) {
+            spriteset_choice_ = i;
+            configured_spriteset_ = -1;
+          }
+        }
       }
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
   }
 
   const bool spriteset_changed = configured_spriteset_ != spriteset;
@@ -1019,19 +1172,26 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
   if (load_same_line) {
     ImGui::SameLine();
   }
-  if (ImGui::Button(tr("Load"))) {
-    zsprite::ZSprite zsm;
-    const auto status = zsm.Load(zsm_path_);
-    if (status.ok()) {
-      zsm_ = std::move(zsm);
-      zsm_loaded_path_ = zsm_path_;
-      zsm_animation_ = 0;
-      sprite_preview_.SetZsm(*zsm_, zsm_animation_);
-      status_.clear();
-    } else {
-      status_ = std::string(status.message());
+  const bool has_zsm_path = zsm_path_[0] != '\0';
+  {
+    gui::DisabledScope disabled_load(!has_zsm_path);
+    if (ImGui::Button(tr("Load"))) {
+      zsprite::ZSprite zsm;
+      const auto status = zsm.Load(zsm_path_);
+      if (status.ok()) {
+        zsm_ = std::move(zsm);
+        zsm_loaded_path_ = zsm_path_;
+        zsm_animation_ = 0;
+        sprite_preview_.SetZsm(*zsm_, zsm_animation_);
+        status_.clear();
+      } else {
+        status_ = std::string(status.message());
+      }
+      render_now = true;
     }
-    render_now = true;
+  }
+  if (!has_zsm_path) {
+    gui::DisabledTooltip(tr("Disabled: enter a .zsm file path first."));
   }
   if (zsm_.has_value() && !zsm_->animations.empty()) {
     zsm_animation_ = std::clamp(zsm_animation_, 0,
@@ -1050,18 +1210,20 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
       }
       ImGui::EndCombo();
     }
-    if (ImGui::SmallButton(playing_ ? ICON_MD_PAUSE : ICON_MD_PLAY_ARROW)) {
+    if (gui::SmallIconButton(playing_ ? ICON_MD_PAUSE "##ZsmPlayPause"
+                                      : ICON_MD_PLAY_ARROW "##ZsmPlayPause")) {
       playing_ = !playing_;
     }
-    SameLineIfFits(ButtonWidth(ICON_MD_SKIP_PREVIOUS));
-    if (ImGui::SmallButton(ICON_MD_SKIP_PREVIOUS)) {
+    ImGui::SetItemTooltip("%s", playing_ ? tr("Pause") : tr("Play"));
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::SmallIconButton(ICON_MD_SKIP_PREVIOUS "##ZsmPrevFrame")) {
       playing_ = false;
       sprite_preview_.SetFrame(sprite_preview_.frame() - 1);
       render_now = true;
     }
     ImGui::SetItemTooltip("%s", tr("Previous frame"));
-    SameLineIfFits(ButtonWidth(ICON_MD_SKIP_NEXT));
-    if (ImGui::SmallButton(ICON_MD_SKIP_NEXT)) {
+    SameLineIfFits(ImGui::GetFrameHeight());
+    if (gui::SmallIconButton(ICON_MD_SKIP_NEXT "##ZsmNextFrame")) {
       playing_ = false;
       sprite_preview_.SetFrame(sprite_preview_.frame() + 1);
       render_now = true;
@@ -1072,8 +1234,11 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
                         sprite_preview_.frame_count());
     SameLineIfFits(std::max(ImGui::CalcTextSize(frame_est.c_str()).x,
                             ImGui::CalcTextSize(tr("Frame %d / %d")).x));
-    ImGui::Text(tr("Frame %d / %d"), sprite_preview_.frame(),
-                sprite_preview_.frame_count());
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text(tr("Frame %d / %d"), sprite_preview_.frame(),
+                  sprite_preview_.frame_count());
+    }
     // Game speed: frame_speed ticks at 60 per second. Frame changes render
     // immediately; the pixel data comes from the live Arena sheets, so edits
     // show up without restarting playback.
@@ -1093,6 +1258,7 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
   const auto& slots = sprite_preview_.slots();
   {
     gui::TextWrapScope wrap_scope(0.0f);
+    gui::ScopedTabularFont tabular_font;
     ImGui::TextDisabled(
         tr("OAM slots: %02X %02X %02X %02X | %02X %02X %02X %02X"), slots[0],
         slots[1], slots[2], slots[3], slots[4], slots[5], slots[6], slots[7]);
@@ -1123,12 +1289,13 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
       std::rotate(choices.begin(), preferred, preferred + 1);
   }
   if (!areas_.has_value() && choices.empty()) {
-    {
-      gui::TextWrapScope wrap_scope(0.0f);
-      ImGui::TextDisabled(
-          "%s", tr("Open an overworld area or load ROM area assignments."));
-    }
-    if (ImGui::Button(tr("Load overworld areas"))) {
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_MAP;
+    empty.title = tr("Overworld areas not loaded");
+    empty.detail = tr("Open an overworld area or load ROM area assignments.");
+    empty.action_label = tr("Load overworld areas");
+    empty.compact = true;
+    if (gui::DrawEmptyState(empty)) {
       areas_ = zelda3::CollectOverworldAreaGfx(*rom_, game_data_);
       last_sheet_ = 0xFFFF;
     }
@@ -1163,24 +1330,37 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
     render_now = true;
   }
   if (areas_for_sheet_.empty()) {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("%s", tr("No overworld area loads this sheet."));
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_GRID_OFF;
+    empty.title = tr("No overworld area loads this sheet");
+    empty.detail =
+        tr("Select an overworld graphics sheet ($00-$7F) to inspect "
+           "Tile16 references.");
+    empty.compact = true;
+    gui::DrawEmptyState(empty);
     return;
   }
   area_choice_ = std::clamp(area_choice_, 0,
                             static_cast<int>(areas_for_sheet_.size()) - 1);
   const int area = areas_for_sheet_[area_choice_];
   ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Area"), 10.0f));
-  if (ImGui::BeginCombo(tr("Area"), absl::StrFormat("0x%02X", area).c_str())) {
-    for (int i = 0; i < static_cast<int>(areas_for_sheet_.size()); ++i) {
-      if (ImGui::Selectable(
-              absl::StrFormat("0x%02X", areas_for_sheet_[i]).c_str(),
-              i == area_choice_)) {
-        area_choice_ = i;
-        render_now = true;
+  {
+    gui::ScopedTabularFont tabular_font;
+    if (ImGui::BeginCombo(tr("Area"), absl::StrFormat("$%02X", area).c_str())) {
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(areas_for_sheet_.size()));
+      while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          if (ImGui::Selectable(
+                  absl::StrFormat("$%02X", areas_for_sheet_[i]).c_str(),
+                  i == area_choice_)) {
+            area_choice_ = i;
+            render_now = true;
+          }
+        }
       }
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
   }
   ImGui::Checkbox(tr("Follow selection"), &follow_selection_);
   HOVER_HINT("Use the 8x8 tile at the pixel editor's selection origin.");
@@ -1245,8 +1425,18 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
     tile16s_ = tile16s;
     render_now = true;
   }
-  ImGui::Text(tr("8x8 tile 0x%02X: %zu tile16s"), tile_index, tile16s_.size());
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::Text(tr("8x8 tile $%02X: %zu tile16s"), tile_index, tile16s_.size());
+  }
   if (tile16s_.empty()) {
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_GRID_OFF;
+    empty.title = tr("Unused 8x8 tile in this area");
+    empty.detail =
+        tr("No Tile16 in this overworld area references the selected tile.");
+    empty.compact = true;
+    gui::DrawEmptyState(empty);
     return;
   }
   if (render_now || !tile16_bitmap_.is_active()) {
@@ -1580,6 +1770,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
 
   if (custom_asset.has_value()) {
     gui::TextWrapScope wrap_scope(0.0f);
+    gui::ScopedTabularFont tabular_font;
     ImGui::TextDisabled("Live %dx%d from Custom: %s · Page %zu/%zu (%dbpp)",
                         assembled_cols_ * 8, assembled_rows_ * 8,
                         custom_asset->asset.label.c_str(),
@@ -1588,12 +1779,14 @@ void UsagePreviewView::DrawMetatileAssembler() {
                         custom_asset->asset.bpp);
   } else if (scratch != nullptr) {
     gui::TextWrapScope wrap_scope(0.0f);
+    gui::ScopedTabularFont tabular_font;
     ImGui::TextDisabled("Live %dx%d from %dbpp Scratch: %s",
                         assembled_cols_ * 8, assembled_rows_ * 8, scratch->bpp,
                         scratch->name.c_str());
   } else if (state_ != nullptr) {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("Live %dx%d from ROM Sheet 0x%02X", assembled_cols_ * 8,
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextDisabled("Live %dx%d from ROM Sheet $%02X", assembled_cols_ * 8,
                         assembled_rows_ * 8, state_->current_sheet_id);
   }
 
@@ -1637,14 +1830,14 @@ void UsagePreviewView::DrawMetatileAssembler() {
         pose_playing_ = !pose_playing_;
       }
       gui::AutoRegisterLastItem("button", "Pose play pause");
-      SameLineIfFits(ButtonWidth(ICON_MD_SKIP_PREVIOUS "##PrevPoseFrame"));
-      if (ImGui::SmallButton(ICON_MD_SKIP_PREVIOUS "##PrevPoseFrame")) {
+      SameLineIfFits(ImGui::GetFrameHeight());
+      if (gui::SmallIconButton(ICON_MD_SKIP_PREVIOUS "##PrevPoseFrame")) {
         pose_playing_ = false;
         StepPoseFrame(pose, -1);
       }
       gui::AutoRegisterLastItem("button", "Previous pose frame");
-      SameLineIfFits(ButtonWidth(ICON_MD_SKIP_NEXT "##NextPoseFrame"));
-      if (ImGui::SmallButton(ICON_MD_SKIP_NEXT "##NextPoseFrame")) {
+      SameLineIfFits(ImGui::GetFrameHeight());
+      if (gui::SmallIconButton(ICON_MD_SKIP_NEXT "##NextPoseFrame")) {
         pose_playing_ = false;
         StepPoseFrame(pose, +1);
       }
@@ -1654,7 +1847,10 @@ void UsagePreviewView::DrawMetatileAssembler() {
       const std::string frame_lbl =
           absl::StrFormat("F%zu/%zu", fidx + 1, pose.frames.size());
       SameLineIfFits(ImGui::CalcTextSize(frame_lbl.c_str()).x);
-      ImGui::TextDisabled("%s", frame_lbl.c_str());
+      {
+        gui::ScopedTabularFont tabular_font;
+        ImGui::TextDisabled("%s", frame_lbl.c_str());
+      }
     }
   }
 

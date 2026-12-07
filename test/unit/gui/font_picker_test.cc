@@ -88,6 +88,24 @@ TEST_F(FontPickerTest, FontPickerNullIndexReturnsFalse) {
   ImGui::End();
 }
 
+TEST_F(FontPickerTest, MatchesFontFilterIsCaseInsensitiveAndHandlesEmpty) {
+  EXPECT_TRUE(font_picker_internal::MatchesFontFilter("JetBrainsMono", ""));
+  EXPECT_TRUE(font_picker_internal::MatchesFontFilter("JetBrainsMono", "   "));
+  EXPECT_TRUE(
+      font_picker_internal::MatchesFontFilter("JetBrainsMono", "brains"));
+  EXPECT_FALSE(
+      font_picker_internal::MatchesFontFilter("JetBrainsMono", "cousine"));
+  EXPECT_FALSE(font_picker_internal::MatchesFontFilter(nullptr, "mono"));
+}
+
+TEST_F(FontPickerTest, ZeroMaxFontsShowsDisabledFallbackWithoutMutatingIndex) {
+  ASSERT_TRUE(ImGui::Begin("root"));
+  int index = 2;
+  EXPECT_FALSE(FontPicker("##font_empty", &index, /*max_fonts=*/0));
+  EXPECT_EQ(index, 2);
+  ImGui::End();
+}
+
 }  // namespace
 }  // namespace gui
 }  // namespace yaze

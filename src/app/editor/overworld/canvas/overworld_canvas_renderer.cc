@@ -950,9 +950,10 @@ void OverworldCanvasRenderer::DrawSplitPane(
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 active_col = theme.agent.status_active;
 
-  ImGui::PushID(pane_index);
-  ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, is_active ? 2.0f : 1.0f);
-  ImGui::PushStyleColor(
+  gui::IdScope pane_id(pane_index);
+  gui::StyleVarGuard border_var(ImGuiStyleVar_ChildBorderSize,
+                                is_active ? 2.0f : 1.0f);
+  gui::StyleColorGuard border_col(
       ImGuiCol_Border,
       is_active ? active_col : ImGui::GetStyleColorVec4(ImGuiCol_Border));
   const char* child_id =
@@ -962,132 +963,136 @@ void OverworldCanvasRenderer::DrawSplitPane(
           child_id, pane_size, ImGuiChildFlags_Borders,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
     // Minimal 1-line pane title strip (active dot + world selector + map + zoom).
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 2.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
-
-    ImGui::AlignTextToFramePadding();
-    if (is_active) {
-      ImGui::TextColored(active_col, "%s", ICON_MD_RADIO_BUTTON_CHECKED);
-    } else {
-      ImGui::TextDisabled("%s", ICON_MD_RADIO_BUTTON_UNCHECKED);
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", is_active ? "Active split pane"
-                                        : "Click to focus this split pane");
-    }
-    if (ImGui::IsItemHovered() &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-      editor_->ActivateSplitPane(pane);
-    }
-
-    static constexpr const char* kWorldDisplayNames[3] = {
-        "Light World",
-        "Dark World",
-        "Special World",
-    };
-    static constexpr const char* kWorldMenuFull[3] = {
-        "Light World ($00-$3F)",
-        "Dark World ($40-$7F)",
-        "Special World ($80+)",
-    };
-    const int displayed_count = editor_->DisplayedMapCount();
-    const int cur_world =
-        std::clamp(pane_state.world, 0, kOverworldWorldCount - 1);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(104.0f);
-    if (ImGui::BeginCombo("##PaneWorld", kWorldDisplayNames[cur_world])) {
-      for (int w = 0; w < kOverworldWorldCount; ++w) {
-        const bool available =
-            OverworldCanvasLayout::WorldStartMap(w) < displayed_count;
-        ImGui::BeginDisabled(!available);
-        if (ImGui::Selectable(kWorldMenuFull[w], pane_state.world == w)) {
-          editor_->ActivateSplitPane(pane);
-          editor_->SwitchSplitPaneWorld(pane, w, /*center=*/true);
-        }
-        ImGui::EndDisabled();
-      }
-      ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", kWorldMenuFull[cur_world]);
-    }
-
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("$%02X", pane_state.map_id);
-
-    const int zoom_pct =
-        static_cast<int>(std::round(pane_canvas.global_scale() * 100.0f));
-    const std::string zoom_label = absl::StrFormat("%d%%", zoom_pct);
-    const float zoom_btn_w = ImGui::CalcTextSize(zoom_label.c_str()).x +
-                             ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float right_pos_x =
-        ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - zoom_btn_w;
-    const float last_end_x = ImGui::GetItemRectMax().x -
-                             ImGui::GetWindowPos().x + ImGui::GetScrollX();
-    if (right_pos_x > last_end_x + 4.0f) {
-      ImGui::SameLine();
-      ImGui::SetCursorPosX(right_pos_x);
-    } else {
-      ImGui::SameLine();
-    }
     {
-      const float pane_scale = pane_canvas.global_scale();
-      const bool at_100 = std::fabs(pane_scale - kOverworldDefaultZoom) < 1e-3f;
-      {
-        gui::ScopedTabularFont tabular_font;
-        ImVec4 btn_bg = ImGui::GetStyleColorVec4(
-            at_100 ? ImGuiCol_Button : ImGuiCol_ButtonActive);
-        btn_bg.w = at_100 ? 0.0f : 0.45f;
-        gui::StyleColorGuard zoom_btn(ImGuiCol_Button, btn_bg);
-        if (ImGui::Button(
-                absl::StrFormat("%s##PaneZoom", zoom_label).c_str())) {
-          editor_->ActivateSplitPane(pane);
-          editor_->SetSplitPaneZoomScale(pane, kOverworldDefaultZoom);
-        }
+      gui::StyleVarGuard strip_vars({
+          {ImGuiStyleVar_FramePadding, ImVec2(4.0f, 2.0f)},
+          {ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f)},
+      });
+
+      ImGui::AlignTextToFramePadding();
+      if (is_active) {
+        ImGui::TextColored(active_col, "%s", ICON_MD_RADIO_BUTTON_CHECKED);
+      } else {
+        ImGui::TextDisabled("%s", ICON_MD_RADIO_BUTTON_UNCHECKED);
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            at_100 ? "Pane zoom: 100%% (1:1 true map size).\n"
-                     "Right-click: choose zoom preset.\n"
-                     "Cmd/Ctrl+wheel or +/-: smooth zoom steps."
-                   : "Left-click or press 0 / Cmd+0: Reset to 100%% (1:1 true "
-                     "size).\n"
-                     "Right-click: choose zoom preset.\n"
-                     "Cmd/Ctrl+wheel or +/-: smooth zoom steps.");
+        ImGui::SetTooltip("%s", is_active ? "Active split pane"
+                                          : "Click to focus this split pane");
       }
-      if (ImGui::BeginPopupContextItem("##PaneZoomPresets")) {
-        if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_WEAK
-                            " Reset to 100% (1:1 true size)",
-                            "0", at_100)) {
-          editor_->ActivateSplitPane(pane);
-          editor_->SetSplitPaneZoomScale(pane, kOverworldDefaultZoom);
-        }
-        ImGui::SeparatorText("Zoom Presets");
-        {
-          gui::ScopedTabularFont tabular_font;
-          for (float stop : kOverworldZoomStops) {
-            const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
-            const std::string item_label =
-                stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
-                                : absl::StrFormat("%d%%", stop_pct);
-            const bool selected = std::fabs(pane_scale - stop) < 1e-3f;
-            if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
-              editor_->ActivateSplitPane(pane);
-              editor_->SetSplitPaneZoomScale(pane, stop);
-            }
+      if (ImGui::IsItemHovered() &&
+          ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        editor_->ActivateSplitPane(pane);
+      }
+
+      static constexpr const char* kWorldDisplayNames[3] = {
+          "Light World",
+          "Dark World",
+          "Special World",
+      };
+      static constexpr const char* kWorldMenuFull[3] = {
+          "Light World ($00-$3F)",
+          "Dark World ($40-$7F)",
+          "Special World ($80+)",
+      };
+      const int displayed_count = editor_->DisplayedMapCount();
+      const int cur_world =
+          std::clamp(pane_state.world, 0, kOverworldWorldCount - 1);
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x,
+                                       ImGui::GetFontSize() * 7.0f));
+      if (ImGui::BeginCombo("##PaneWorld", kWorldDisplayNames[cur_world])) {
+        for (int w = 0; w < kOverworldWorldCount; ++w) {
+          const bool available =
+              OverworldCanvasLayout::WorldStartMap(w) < displayed_count;
+          gui::DisabledScope disabled(!available);
+          if (ImGui::Selectable(kWorldMenuFull[w], pane_state.world == w)) {
+            editor_->ActivateSplitPane(pane);
+            editor_->SwitchSplitPaneWorld(pane, w, /*center=*/true);
           }
         }
-        ImGui::Separator();
-        if (ImGui::MenuItem(ICON_MD_FIT_SCREEN " Zoom to fit world")) {
-          editor_->ActivateSplitPane(pane);
-          editor_->ZoomFitSplitPane(pane);
+        ImGui::EndCombo();
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", kWorldMenuFull[cur_world]);
+      }
+
+      ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("$%02X", pane_state.map_id);
+
+      const int zoom_pct =
+          static_cast<int>(std::round(pane_canvas.global_scale() * 100.0f));
+      const std::string zoom_label = absl::StrFormat("%d%%", zoom_pct);
+      const float zoom_btn_w = ImGui::CalcTextSize(zoom_label.c_str()).x +
+                               ImGui::GetStyle().FramePadding.x * 2.0f;
+      const float right_pos_x = ImGui::GetCursorPosX() +
+                                ImGui::GetContentRegionAvail().x - zoom_btn_w;
+      const float last_end_x = ImGui::GetItemRectMax().x -
+                               ImGui::GetWindowPos().x + ImGui::GetScrollX();
+      if (right_pos_x > last_end_x + 4.0f) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(right_pos_x);
+      } else {
+        ImGui::SameLine();
+      }
+      {
+        const float pane_scale = pane_canvas.global_scale();
+        const bool at_100 =
+            std::fabs(pane_scale - kOverworldDefaultZoom) < 1e-3f;
+        {
+          gui::ScopedTabularFont tabular_font;
+          ImVec4 btn_bg = ImGui::GetStyleColorVec4(
+              at_100 ? ImGuiCol_Button : ImGuiCol_ButtonActive);
+          btn_bg.w = at_100 ? 0.0f : 0.45f;
+          gui::StyleColorGuard zoom_btn(ImGuiCol_Button, btn_bg);
+          if (ImGui::Button(
+                  absl::StrFormat("%s##PaneZoom", zoom_label).c_str())) {
+            editor_->ActivateSplitPane(pane);
+            editor_->SetSplitPaneZoomScale(pane, kOverworldDefaultZoom);
+          }
         }
-        ImGui::EndPopup();
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              at_100
+                  ? "Pane zoom: 100%% (1:1 true map size).\n"
+                    "Right-click: choose zoom preset.\n"
+                    "Cmd/Ctrl+wheel or +/-: smooth zoom steps."
+                  : "Left-click or press 0 / Cmd+0: Reset to 100%% (1:1 true "
+                    "size).\n"
+                    "Right-click: choose zoom preset.\n"
+                    "Cmd/Ctrl+wheel or +/-: smooth zoom steps.");
+        }
+        if (ImGui::BeginPopupContextItem("##PaneZoomPresets")) {
+          if (ImGui::MenuItem(ICON_MD_CENTER_FOCUS_WEAK
+                              " Reset to 100% (1:1 true size)",
+                              "0", at_100)) {
+            editor_->ActivateSplitPane(pane);
+            editor_->SetSplitPaneZoomScale(pane, kOverworldDefaultZoom);
+          }
+          ImGui::SeparatorText("Zoom Presets");
+          {
+            gui::ScopedTabularFont tabular_font;
+            for (float stop : kOverworldZoomStops) {
+              const int stop_pct = static_cast<int>(std::lround(stop * 100.0f));
+              const std::string item_label =
+                  stop_pct == 100 ? absl::StrFormat("%d%% (1:1)", stop_pct)
+                                  : absl::StrFormat("%d%%", stop_pct);
+              const bool selected = std::fabs(pane_scale - stop) < 1e-3f;
+              if (ImGui::MenuItem(item_label.c_str(), nullptr, selected)) {
+                editor_->ActivateSplitPane(pane);
+                editor_->SetSplitPaneZoomScale(pane, stop);
+              }
+            }
+          }
+          ImGui::Separator();
+          if (ImGui::MenuItem(ICON_MD_FIT_SCREEN " Zoom to fit world")) {
+            editor_->ActivateSplitPane(pane);
+            editor_->ZoomFitSplitPane(pane);
+          }
+          ImGui::EndPopup();
+        }
       }
     }
-
-    ImGui::PopStyleVar(2);
 
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_None) &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -1354,9 +1359,6 @@ void OverworldCanvasRenderer::DrawSplitPane(
     ImGui::EndChild();
   }
   ImGui::EndChild();
-  ImGui::PopStyleColor();
-  ImGui::PopStyleVar();
-  ImGui::PopID();
 }
 
 void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
@@ -1492,8 +1494,8 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
     const ImVec4 rgb = bitmap.palette()[0].rgb();
     draw_list->AddRectFilled(
         origin, ImVec2(origin.x + size, origin.y + size),
-        IM_COL32(static_cast<int>(rgb.x), static_cast<int>(rgb.y),
-                 static_cast<int>(rgb.z), 255));  // yaze-lint: allow-color
+        ImGui::ColorConvertFloat4ToU32(
+            gui::Color{rgb.x / 255.0f, rgb.y / 255.0f, rgb.z / 255.0f, 1.0f}));
   }
 
   // 2. Base terrain + Background Subscreen Layer (masked to backdrop pixels).
@@ -1619,9 +1621,8 @@ void OverworldCanvasRenderer::DrawEventOverlayLayerForMap(gui::Canvas& canvas,
         canvas.zero_point().y + canvas.scrolling().y + map_offset.y);
     if (draw_list && !map->current_palette().empty()) {
       const ImVec4 bg = map->current_palette()[0].rgb();
-      const ImU32 backdrop_col = IM_COL32(  // yaze-lint: allow-color
-          static_cast<int>(bg.x), static_cast<int>(bg.y),
-          static_cast<int>(bg.z), 255);
+      const ImU32 backdrop_col = ImGui::ColorConvertFloat4ToU32(
+          gui::Color{bg.x / 255.0f, bg.y / 255.0f, bg.z / 255.0f, 1.0f});
       for (const auto& tile : quad_tiles) {
         const float lx = static_cast<float>(tile.x - dx);
         const float ly = static_cast<float>(tile.y - dy);
@@ -1644,11 +1645,12 @@ void OverworldCanvasRenderer::DrawEventOverlayLayerForMap(gui::Canvas& canvas,
   const ImVec2 origin(
       canvas.zero_point().x + canvas.scrolling().x + map_offset.x,
       canvas.zero_point().y + canvas.scrolling().y + map_offset.y);
-  // ZScream-style crisp white perimeter border around exposed overlay edges.
-  // yaze-lint: allow-color
-  const ImU32 border_col = IM_COL32(255, 255, 255, 240);
-  // yaze-lint: allow-color
-  const ImU32 edit_grid_col = IM_COL32(255, 255, 255, 64);
+  // Crisp perimeter border & edit grid derived from active editor theme tokens.
+  const auto& overlay_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 border_col = ImGui::ColorConvertFloat4ToU32(
+      overlay_theme.editor_cursor.WithAlpha(0.94f));
+  const ImU32 edit_grid_col = ImGui::ColorConvertFloat4ToU32(
+      overlay_theme.editor_grid.WithAlpha(0.32f));
   for (const auto& tile : quad_tiles) {
     const float lx = static_cast<float>(tile.x - dx);
     const float ly = static_cast<float>(tile.y - dy);

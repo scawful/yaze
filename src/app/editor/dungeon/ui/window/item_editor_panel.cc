@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "util/i18n/tr.h"
@@ -56,7 +57,8 @@ void ItemEditorPanel::DrawInWorkbench() {
   if (ImGui::BeginChild("##ItemLibrary", ImVec2(0, 0), ImGuiChildFlags_None)) {
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const float min_icon_w = std::max(56.0f, ImGui::GetFontSize() * 4.2f);
+    const float min_icon_w =
+        std::max(ImGui::GetFrameHeight() * 2.4f, ImGui::GetFontSize() * 4.2f);
     const int cols = std::max(
         1, static_cast<int>((avail_w + spacing) / (min_icon_w + spacing)));
     const float icon_w = std::max(
@@ -110,8 +112,28 @@ void ItemEditorPanel::DrawInWorkbench() {
         }
       }
     }
-    if (entries.empty())
-      ImGui::TextDisabled("No matches");
+    if (entries.empty()) {
+      const bool has_filter =
+          browser_state_.search[0] != '\0' || browser_state_.category != 0;
+      ImGui::Spacing();
+      if (browser_state_.search[0] != '\0') {
+        ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No items match \"%s\"",
+                            browser_state_.search);
+      } else if (browser_state_.category == 1) {
+        ImGui::TextDisabled(ICON_MD_INFO " No pot items used in this room");
+      } else {
+        ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No matching items");
+      }
+      if (has_filter) {
+        if (ImGui::SmallButton(ICON_MD_CLEAR
+                               " Clear filter##ClearWbItemFilter")) {
+          browser_state_.search[0] = '\0';
+          browser_state_.category = 0;
+        }
+        gui::AutoRegisterLastItem("button", "clear_item_filter",
+                                  "Clear active item filter");
+      }
+    }
   }
   ImGui::EndChild();
 }
@@ -235,18 +257,21 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
                               workbench::DungeonBrowserFold(b.second);
                      });
 
-  // Item grid/list with responsive sizing
-  float available_height = ImGui::GetContentRegionAvail().y;
-  float reserved_height = 120.0f;
+  // Item grid/list with font-relative responsive sizing
+  const float available_height = ImGui::GetContentRegionAvail().y;
+  const float frame_h = ImGui::GetFrameHeight();
+  const float reserved_height = ImGui::GetFrameHeightWithSpacing() * 5.0f;
+  const float min_grid_h = frame_h * 6.0f;
+  const float max_grid_h = frame_h * 16.0f;
   const float grid_height =
       show_room_items
-          ? std::max(150.0f,
-                     std::min(400.0f, available_height - reserved_height))
+          ? std::max(min_grid_h,
+                     std::min(max_grid_h, available_height - reserved_height))
           : std::max(1.0f, available_height);
 
   float panel_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
   float spacing = ImGui::GetStyle().ItemSpacing.x;
-  float min_item_w = std::max(44.0f, ImGui::GetFontSize() * 3.6f);
+  float min_item_w = std::max(frame_h * 2.0f, ImGui::GetFontSize() * 3.6f);
   int items_per_row = std::max(
       1, static_cast<int>((panel_width + spacing) / (min_item_w + spacing)));
   float item_size =
@@ -327,8 +352,28 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
                           name.c_str(), id);
       }
     }
-    if (entries.empty())
-      ImGui::TextDisabled("No matches");
+    if (entries.empty()) {
+      const bool has_filter =
+          browser_state_.search[0] != '\0' || browser_state_.category != 0;
+      ImGui::Spacing();
+      if (browser_state_.search[0] != '\0') {
+        ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No items match \"%s\"",
+                            browser_state_.search);
+      } else if (browser_state_.category == 1) {
+        ImGui::TextDisabled(ICON_MD_INFO " No pot items used in this room");
+      } else {
+        ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No matching items");
+      }
+      if (has_filter) {
+        if (ImGui::SmallButton(ICON_MD_CLEAR
+                               " Clear filter##ClearStandaloneItemFilter")) {
+          browser_state_.search[0] = '\0';
+          browser_state_.category = 0;
+        }
+        gui::AutoRegisterLastItem("button", "clear_item_filter",
+                                  "Clear active item filter");
+      }
+    }
   }
   ImGui::EndChild();
 }
@@ -347,7 +392,10 @@ void ItemEditorPanel::DrawRoomItems() {
     }
   }
 
-  ImGui::Text(ICON_MD_LIST " Room Items (%zu):", items.size());
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::Text(ICON_MD_LIST " Room Items (%zu):", items.size());
+  }
   if (selected_item_index >= 0 && open_selection_inspector_callback_) {
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Inspect Selected")) {
@@ -371,13 +419,20 @@ void ItemEditorPanel::DrawRoomItems() {
       ImGui::AlignTextToFramePadding();
       ImGui::TextUnformatted(tr("Selected raw type"));
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(72.0f);
-      type_changed = gui::InputScalarDeferred(
-          "##SelectedItemRawType", ImGuiDataType_U8, &raw_item_type, "%02X",
-          ImGuiInputTextFlags_CharsHexadecimal,
-          {reinterpret_cast<uintptr_t>(rooms_),
-           static_cast<uint64_t>(*current_room_id_),
-           static_cast<uint64_t>(selected_item_index)});
+      {
+        gui::ScopedTabularFont tabular_font;
+        const float raw_type_w =
+            std::max(ImGui::GetFrameHeight() * 2.5f,
+                     ImGui::CalcTextSize("0xFF").x +
+                         ImGui::GetStyle().FramePadding.x * 4.0f);
+        ImGui::SetNextItemWidth(raw_type_w);
+        type_changed = gui::InputScalarDeferred(
+            "##SelectedItemRawType", ImGuiDataType_U8, &raw_item_type, "%02X",
+            ImGuiInputTextFlags_CharsHexadecimal,
+            {reinterpret_cast<uintptr_t>(rooms_),
+             static_cast<uint64_t>(*current_room_id_),
+             static_cast<uint64_t>(selected_item_index)});
+      }
       gui::AutoRegisterLastItem("input_scalar", "selected_item_raw_type",
                                 "Selected pot item raw type byte");
     }
@@ -389,7 +444,8 @@ void ItemEditorPanel::DrawRoomItems() {
     }
   }
 
-  float list_height = std::max(100.0f, ImGui::GetContentRegionAvail().y);
+  float list_height = std::max(ImGui::GetFrameHeight() * 4.0f,
+                               ImGui::GetContentRegionAvail().y);
   const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
   ImGui::BeginChild("##ItemList", ImVec2(0, list_height),
@@ -461,7 +517,11 @@ void ItemEditorPanel::DrawRoomItems() {
         absl::StrFormat("[%zu] %s (0x%02X)", i, item_name, item.item);
     const std::string coords_label =
         absl::StrFormat("@ (%d,%d)", item.GetTileX(), item.GetTileY());
-    const ImVec2 coords_size = ImGui::CalcTextSize(coords_label.c_str());
+    ImVec2 coords_size(0.0f, 0.0f);
+    {
+      gui::ScopedTabularFont tabular_font;
+      coords_size = ImGui::CalcTextSize(coords_label.c_str());
+    }
     const float gap = std::max(4.0f, style.ItemInnerSpacing.x);
     const float right_margin = pad * 2.0f;
     const float label_x = preview_max.x + gap;
@@ -477,6 +537,7 @@ void ItemEditorPanel::DrawRoomItems() {
                        display_label.c_str());
 
     if (coords_x > label_x + gap) {
+      gui::ScopedTabularFont tabular_font;
       draw_list->AddText(ImVec2(coords_x, text_y),
                          ImGui::GetColorU32(theme.text_secondary),
                          coords_label.c_str());

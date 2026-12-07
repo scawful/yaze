@@ -106,6 +106,8 @@ int FindCatalogSourceMatchIndex(const std::vector<CatalogSheetSource>& sources,
                                 const std::string& query);
 int CatalogKindFilterIndexFor(std::optional<CatalogResourceKind> kind,
                               bool palettes_only = false);
+bool HasActiveCatalogFilters(const CatalogTileBrowserState& browser);
+void ClearCatalogFilters(CatalogTileBrowserState& browser);
 
 void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
                             GraphicsEditorState& destination,

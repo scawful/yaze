@@ -1441,25 +1441,27 @@ void ReviewBoardsView::DrawImageViewerModal(const ReviewBoard& board) {
   }
   viewer_last_modal_size_ = modal_win_size;
 
-  ImGui::BeginDisabled(viewer_media_index_ <= 0);
-  if (gui::ThemedButton(ICON_MD_CHEVRON_LEFT)) {
-    --viewer_media_index_;
-    viewer_state_ = ReviewBoardViewerState{};
-    viewer_dragging_ = false;
+  {
+    gui::DisabledScope disable_prev(viewer_media_index_ <= 0);
+    if (gui::ThemedButton(ICON_MD_CHEVRON_LEFT)) {
+      --viewer_media_index_;
+      viewer_state_ = ReviewBoardViewerState{};
+      viewer_dragging_ = false;
+    }
   }
-  ImGui::EndDisabled();
   if (viewer_media_index_ <= 0 &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("%s", tr("Already at the first media item."));
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(viewer_media_index_ >= count - 1);
-  if (gui::ThemedButton(ICON_MD_CHEVRON_RIGHT)) {
-    ++viewer_media_index_;
-    viewer_state_ = ReviewBoardViewerState{};
-    viewer_dragging_ = false;
+  {
+    gui::DisabledScope disable_next(viewer_media_index_ >= count - 1);
+    if (gui::ThemedButton(ICON_MD_CHEVRON_RIGHT)) {
+      ++viewer_media_index_;
+      viewer_state_ = ReviewBoardViewerState{};
+      viewer_dragging_ = false;
+    }
   }
-  ImGui::EndDisabled();
   if (viewer_media_index_ >= count - 1 &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("%s", tr("Already at the last media item."));
@@ -1926,7 +1928,7 @@ void ReviewBoardsView::DrawShowcase() {
                         ImGuiChildFlags_None)) {
     const ImGuiStyle& style = ImGui::GetStyle();
     for (const auto& card : showcase_scan_.cards) {
-      ImGui::PushID(card.id.c_str());
+      gui::IdScope card_id(card.id.c_str());
       const bool selected =
           !selected_showcase_id_.empty() && card.id == selected_showcase_id_;
       {
@@ -1977,7 +1979,7 @@ void ReviewBoardsView::DrawShowcase() {
             ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
         for (size_t i = 0; i < actions.size(); ++i) {
           const auto& chip = actions[i];
-          ImGui::PushID(static_cast<int>(i));
+          gui::IdScope chip_id(static_cast<int>(i));
           const float est_w = ImGui::CalcTextSize(chip.label.c_str()).x +
                               style.FramePadding.x * 2.0f + style.ItemSpacing.x;
           if (i > 0 && ImGui::GetItemRectMax().x + est_w <= max_screen_x) {
@@ -1990,7 +1992,6 @@ void ReviewBoardsView::DrawShowcase() {
           if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%s", chip.command.c_str());
           }
-          ImGui::PopID();
         }
       }
 
@@ -2052,7 +2053,6 @@ void ReviewBoardsView::DrawShowcase() {
 
       ImGui::Spacing();
       ImGui::Separator();
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -2259,7 +2259,7 @@ void ReviewBoardsView::DrawList() {
         right_meta += age;
       }
 
-      ImGui::PushID(board.id.c_str());
+      gui::IdScope board_row_id(board.id.c_str());
       const ImVec2 pos = ImGui::GetCursorScreenPos();
       const float avail_w = ImGui::GetContentRegionAvail().x;
       if (ImGui::Selectable("##board_row", board.id == selected_id_,
@@ -2349,7 +2349,6 @@ void ReviewBoardsView::DrawList() {
       }
 
       draw->PopClipRect();
-      ImGui::PopID();
     }
   }
 }
@@ -2367,10 +2366,11 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
     ImGui::TextDisabled("[%s]", tr("low"));
     ImGui::SameLine();
   }
-  ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextUnformatted(board.title.empty() ? board.id.c_str()
-                                             : board.title.c_str());
-  ImGui::PopTextWrapPos();
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextUnformatted(board.title.empty() ? board.id.c_str()
+                                               : board.title.c_str());
+  }
 
   const std::string subject = SubjectLine(board);
   if (!subject.empty()) {
@@ -2399,11 +2399,10 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
 
   if (board.status != "current") {
     gui::StyleColorGuard warn(ImGuiCol_Text, gui::GetWarningColor());
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::Text("%s %s%s%s", ICON_MD_HISTORY, board.status.c_str(),
                 board.status_reason.empty() ? "" : ": ",
                 board.status_reason.c_str());
-    ImGui::PopTextWrapPos();
   }
 
   auto link_row = [this](const char* label,
@@ -2426,27 +2425,24 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
 
   if (!board.feedback_error.empty()) {
     gui::StyleColorGuard error(ImGuiCol_Text, gui::GetErrorColor());
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::Text("%s %s", ICON_MD_ERROR, board.feedback_error.c_str());
-    ImGui::PopTextWrapPos();
   }
 
   for (const auto& warning : board.question_warnings) {
     gui::StyleColorGuard warn(ImGuiCol_Text, gui::GetWarningColor());
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::Text("%s %s", ICON_MD_WARNING, warning.c_str());
-    ImGui::PopTextWrapPos();
   }
 
   if (draft.stale_after_republish) {
     {
       gui::StyleColorGuard warn(ImGuiCol_Text, gui::GetWarningColor());
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::Text(
           "%s %s", ICON_MD_WARNING,
           tr("This board was updated on disk while you had unsaved draft "
              "answers."));
-      ImGui::PopTextWrapPos();
     }
     if (ImGui::SmallButton(tr("Reload from board"))) {
       ReloadDraftFromBoard(board);
@@ -2464,9 +2460,8 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
   if (!board.ask.empty()) {
     {
       gui::StyleColorGuard ask_col(ImGuiCol_Text, gui::GetAccentColor());
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::Text("%s %s", ICON_MD_HELP_OUTLINE, board.ask.c_str());
-      ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
   }
@@ -2480,9 +2475,10 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
 
   if (!board.why.empty()) {
     ImGui::SeparatorText(tr("Context"));
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(board.why.c_str());
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextUnformatted(board.why.c_str());
+    }
     ImGui::Spacing();
   }
 
@@ -2491,9 +2487,8 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
     for (const auto& [label, text] : board.details) {
       ImGui::TextDisabled("%s", label.c_str());
       ImGui::SameLine();
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextUnformatted(text.c_str());
-      ImGui::PopTextWrapPos();
     }
   }
 
@@ -2553,12 +2548,13 @@ void ReviewBoardsView::DrawQuestions(const ReviewBoard& board,
   for (size_t qi = 0; qi < board.questions.size(); ++qi) {
     const ReviewBoardQuestion& q = board.questions[qi];
     const bool answered = IsReviewBoardQuestionAnswered(q, draft.answers);
-    ImGui::PushID(q.id.c_str());
+    gui::IdScope q_id(q.id.c_str());
 
     // Question prompt + required / answered status.
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::Text("%d. %s", static_cast<int>(qi + 1), q.prompt.c_str());
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::Text("%d. %s", static_cast<int>(qi + 1), q.prompt.c_str());
+    }
     if (q.required) {
       ImGui::SameLine();
       gui::StyleColorGuard req_col(ImGuiCol_Text, answered
@@ -2576,7 +2572,7 @@ void ReviewBoardsView::DrawQuestions(const ReviewBoard& board,
       bool& other_sel = draft.single_other_selected[q.id];
 
       for (const auto& opt : q.options) {
-        ImGui::PushID(opt.id.c_str());
+        gui::IdScope opt_id(opt.id.c_str());
         const bool selected = !other_sel && (cur_opt == opt.id);
         if (ImGui::RadioButton(opt.label.c_str(), selected)) {
           ans.value = opt.id;
@@ -2596,7 +2592,6 @@ void ReviewBoardsView::DrawQuestions(const ReviewBoard& board,
           DrawOptionThumbnail(board, *opt.media);
           ImGui::Unindent();
         }
-        ImGui::PopID();
       }
       if (q.allow_other) {
         if (ImGui::RadioButton(tr("Other"), other_sel)) {
@@ -2622,7 +2617,7 @@ void ReviewBoardsView::DrawQuestions(const ReviewBoard& board,
         selected_ids = std::get<std::vector<std::string>>(ans.value);
       }
       for (const auto& opt : q.options) {
-        ImGui::PushID(opt.id.c_str());
+        gui::IdScope opt_id(opt.id.c_str());
         bool checked = std::find(selected_ids.begin(), selected_ids.end(),
                                  opt.id) != selected_ids.end();
         if (ImGui::Checkbox(opt.label.c_str(), &checked)) {
@@ -2649,7 +2644,6 @@ void ReviewBoardsView::DrawQuestions(const ReviewBoard& board,
           DrawOptionThumbnail(board, *opt.media);
           ImGui::Unindent();
         }
-        ImGui::PopID();
       }
       if (q.allow_other) {
         char other_buf[512] = {};
@@ -2726,7 +2720,6 @@ void ReviewBoardsView::DrawQuestions(const ReviewBoard& board,
     }
 
     ImGui::Spacing();
-    ImGui::PopID();
   }
 }
 
@@ -2741,17 +2734,16 @@ void ReviewBoardsView::DrawMedia(const ReviewBoard& board) {
       ImGui::GetIO().DisplayFramebufferScale);
   for (size_t i = 0; i < board.media.size(); ++i) {
     const auto& media = board.media[i];
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope media_id(static_cast<int>(i));
     if (media.kind != "image") {
       ImGui::TextDisabled("%s %s", ICON_MD_VIDEOCAM, media.path.c_str());
       if (ShouldShowHoverTooltip() && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Videos are listed, not played, in yaze."));
     } else if (!image_errors_[i].empty()) {
       gui::StyleColorGuard error(ImGuiCol_Text, gui::GetErrorColor());
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::Text("%s %s: %s", ICON_MD_BROKEN_IMAGE, media.path.c_str(),
                   image_errors_[i].c_str());
-      ImGui::PopTextWrapPos();
     } else if (images_[i] && images_[i]->is_active()) {
       const float w = static_cast<float>(images_[i]->width());
       const float h = static_cast<float>(images_[i]->height());
@@ -2817,12 +2809,10 @@ void ReviewBoardsView::DrawMedia(const ReviewBoard& board) {
       ImGui::TextDisabled("%s %s", ICON_MD_IMAGE, tr("Loading image..."));
     }
     if (!media.caption.empty()) {
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextDisabled("%s", media.caption.c_str());
-      ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
-    ImGui::PopID();
   }
 }
 
@@ -2840,9 +2830,8 @@ void ReviewBoardsView::DrawConversation(const ReviewBoard& board) {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s %s", comment.author.c_str(), comment.at.c_str());
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextUnformatted(comment.text.c_str());
-    ImGui::PopTextWrapPos();
   }
   for (const auto& entry : board.feedback) {
     const StateLook look = DecisionLook(entry.decision);
@@ -2859,9 +2848,8 @@ void ReviewBoardsView::DrawConversation(const ReviewBoard& board) {
       }
     }
     if (!entry.comment.empty()) {
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextUnformatted(entry.comment.c_str());
-      ImGui::PopTextWrapPos();
     }
   }
 }
@@ -2953,13 +2941,14 @@ void ReviewBoardsView::DrawReply(ReviewBoard& board) {
       draft.decision != "looks_good" && !has_comment && board.questions.empty();
   const bool can_submit = (missing_q == nullptr) && !needs_comment;
 
-  ImGui::BeginDisabled(!can_submit);
-  if (gui::SuccessButton(
-          absl::StrFormat("%s %s###submit_feedback", ICON_MD_SEND, tr("Submit"))
-              .c_str())) {
-    SubmitFeedback(board, draft);
+  {
+    gui::DisabledScope disable_submit(!can_submit);
+    if (gui::SuccessButton(absl::StrFormat("%s %s###submit_feedback",
+                                           ICON_MD_SEND, tr("Submit"))
+                               .c_str())) {
+      SubmitFeedback(board, draft);
+    }
   }
-  ImGui::EndDisabled();
   if (!can_submit &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     if (missing_q != nullptr) {
@@ -2980,10 +2969,9 @@ void ReviewBoardsView::DrawReply(ReviewBoard& board) {
     gui::StyleColorGuard color(ImGuiCol_Text, status_is_error_
                                                   ? gui::GetErrorColor()
                                                   : gui::GetSuccessColor());
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::Text("%s %s", status_is_error_ ? ICON_MD_ERROR : ICON_MD_CHECK,
                 status_.c_str());
-    ImGui::PopTextWrapPos();
   }
 }
 

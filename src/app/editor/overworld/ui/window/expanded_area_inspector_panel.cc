@@ -336,13 +336,11 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
       for (size_t i = 0; i < audit.endpoint_audits.size(); ++i) {
         const auto& ep = audit.endpoint_audits[i];
         gui::IdScope row(static_cast<int>(i));
-        ImGui::PushStyleColor(ImGuiCol_Text,
-                              ep.blocked ? static_cast<ImVec4>(theme.error)
-                                         : static_cast<ImVec4>(theme.success));
+        gui::StyleColorGuard text_color(
+            ImGuiCol_Text, ep.blocked ? theme.error : theme.success);
         if (ImGui::Selectable(ep.summary.c_str())) {
           editor.LocateOverworldTile(ep.map_id, ep.world_x, ep.world_y);
         }
-        ImGui::PopStyleColor();
       }
       ImGui::EndChild();
     }

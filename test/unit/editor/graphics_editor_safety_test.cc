@@ -47,6 +47,21 @@ class GraphicsEditorUnitTestPeer {
   static absl::Status DrawClipboardImport(GraphicsEditor& editor) {
     return editor.DrawClipboardImport();
   }
+  static absl::Status DrawCgxImport(GraphicsEditor& editor) {
+    return editor.DrawCgxImport();
+  }
+  static absl::Status DrawScrImport(GraphicsEditor& editor) {
+    return editor.DrawScrImport();
+  }
+  static absl::Status DrawFileImport(GraphicsEditor& editor) {
+    return editor.DrawFileImport();
+  }
+  static absl::Status DrawObjImport(GraphicsEditor& editor) {
+    return editor.DrawObjImport();
+  }
+  static absl::Status DrawTilemapImport(GraphicsEditor& editor) {
+    return editor.DrawTilemapImport();
+  }
   static absl::Status DrawPaletteControls(GraphicsEditor& editor) {
     return editor.DrawPaletteControls();
   }
@@ -118,6 +133,12 @@ class GraphicsEditorUnitTestPeer {
   static const core::CustomGfxManifest* CustomManifest(
       const LinkSpritePanel& panel) {
     return panel.custom_manifest_ ? &*panel.custom_manifest_ : nullptr;
+  }
+  static void SeedDummyLinkSheets(LinkSpritePanel& panel, size_t count) {
+    panel.link_sheets_.clear();
+    panel.link_sheets_.resize(count);
+    panel.sheets_loaded_ = true;
+    panel.selected_sheet_ = 0;
   }
 };
 
@@ -1221,6 +1242,141 @@ TEST(LinkSpriteStudioTest,
   // Blue companion palette (row 1 = byte offset 30) reads wardrobe_blue.pal (0x03E0).
   EXPECT_EQ(reloaded->palette_data[30], 0xE0);
   EXPECT_EQ(reloaded->palette_data[31], 0x03);
+}
+
+TEST(LinkSpriteStudioTest,
+     PlaybackShortcutsRequireFocusNoTextInputNoPopupAndNoModifiers) {
+  EXPECT_TRUE(LinkSpritePanel::CanHandlePlaybackShortcuts(
+      /*window_focused=*/true, /*want_text_input=*/false,
+      /*any_popup_open=*/false, /*has_modifier=*/false));
+  EXPECT_FALSE(LinkSpritePanel::CanHandlePlaybackShortcuts(
+      /*window_focused=*/false, /*want_text_input=*/false,
+      /*any_popup_open=*/false, /*has_modifier=*/false));
+  EXPECT_FALSE(LinkSpritePanel::CanHandlePlaybackShortcuts(
+      /*window_focused=*/true, /*want_text_input=*/true,
+      /*any_popup_open=*/false, /*has_modifier=*/false));
+  EXPECT_FALSE(LinkSpritePanel::CanHandlePlaybackShortcuts(
+      /*window_focused=*/true, /*want_text_input=*/false,
+      /*any_popup_open=*/true, /*has_modifier=*/false));
+  EXPECT_FALSE(LinkSpritePanel::CanHandlePlaybackShortcuts(
+      /*window_focused=*/true, /*want_text_input=*/false,
+      /*any_popup_open=*/false, /*has_modifier=*/true));
+}
+
+TEST(LinkSpriteStudioTest, PlaybackStepWrapsAndAdvancesByFrameRate) {
+  GraphicsEditorState state;
+  Rom rom;
+  LinkSpritePanel panel(&state, &rom);
+  GraphicsEditorUnitTestPeer::SeedDummyLinkSheets(panel, 14);
+
+  EXPECT_EQ(panel.selected_sheet(), 0);
+  EXPECT_FALSE(panel.is_playing());
+
+  // Stepping backwards from sheet 0 wraps to sheet 13; forwards wraps to 0.
+  panel.StepSheet(-1);
+  EXPECT_EQ(panel.selected_sheet(), 13);
+  panel.StepSheet(1);
+  EXPECT_EQ(panel.selected_sheet(), 0);
+
+  // Playback at 4 fps advances 1 sheet per 0.25s.
+  panel.set_playback_fps(4.0f);
+  panel.TogglePlayback();
+  EXPECT_TRUE(panel.is_playing());
+  panel.AdvancePlayback(0.25f);
+  EXPECT_EQ(panel.selected_sheet(), 1);
+  panel.AdvancePlayback(0.25f);
+  EXPECT_EQ(panel.selected_sheet(), 2);
+
+  // Manual stepping pauses active playback.
+  panel.StepSheet(1);
+  EXPECT_FALSE(panel.is_playing());
+  EXPECT_EQ(panel.selected_sheet(), 3);
+}
+
+TEST(LinkSpriteStudioTest, ResetToPreImportRequiresTwoStepConfirmation) {
+  constexpr uint32_t kLinkGfxBase = gfx::ZsprLoader::kLinkGfxBaseUS;
+  constexpr uint32_t kLinkPalBase = gfx::ZsprLoader::kLinkPaletteBaseUS;
+  constexpr uint32_t kLinkGloveBase = gfx::ZsprLoader::kLinkGloveColorsOffsetUS;
+
+  Rom rom;
+  std::vector<uint8_t> rom_bytes(0x100000, 0x00);
+  rom_bytes[kLinkGfxBase] = 0x5A;
+  rom_bytes[kLinkPalBase] = 0x33;
+  rom_bytes[kLinkGloveBase] = 0x12;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  GraphicsEditorState state;
+  LinkSpritePanel panel(&state, &rom);
+
+  // Requesting confirmation with no backup is a no-op.
+  panel.RequestResetConfirmation();
+  EXPECT_FALSE(panel.is_reset_confirmation_pending());
+
+  gfx::ZsprData zspr;
+  zspr.metadata.display_name = "ConfirmHero";
+  zspr.metadata.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
+  zspr.sprite_data.assign(gfx::ZsprLoader::kExpectedSpriteDataSize, 0xAB);
+  zspr.palette_data.assign(gfx::ZsprLoader::kExpectedPaletteDataSize, 0xCD);
+  zspr.glove_colors = {0x1111, 0x2222};
+  GraphicsEditorUnitTestPeer::ApplyZsprToPanel(panel, zspr);
+
+  ASSERT_TRUE(panel.has_pre_import_backup());
+  ASSERT_EQ(rom.vector()[kLinkGfxBase], 0xAB);
+
+  // Step 1: arming confirmation must NOT mutate ROM bytes yet.
+  panel.RequestResetConfirmation();
+  EXPECT_TRUE(panel.is_reset_confirmation_pending());
+  EXPECT_EQ(rom.vector()[kLinkGfxBase], 0xAB);
+
+  // Cancelling disarms without modifying ROM bytes.
+  panel.CancelResetConfirmation();
+  EXPECT_FALSE(panel.is_reset_confirmation_pending());
+  EXPECT_EQ(rom.vector()[kLinkGfxBase], 0xAB);
+
+  // Confirming while disarmed is a no-op.
+  panel.ConfirmResetToPreImport();
+  EXPECT_EQ(rom.vector()[kLinkGfxBase], 0xAB);
+
+  // Step 2: arm then confirm restores exact pre-import bytes.
+  panel.RequestResetConfirmation();
+  panel.ConfirmResetToPreImport();
+  EXPECT_FALSE(panel.is_reset_confirmation_pending());
+  EXPECT_FALSE(panel.has_pre_import_backup());
+  EXPECT_FALSE(panel.HasUnsavedChanges());
+  EXPECT_EQ(rom.vector()[kLinkGfxBase], 0x5A);
+  EXPECT_EQ(rom.vector()[kLinkPalBase], 0x33);
+  EXPECT_EQ(rom.vector()[kLinkGloveBase], 0x12);
+}
+
+TEST(LinkSpriteStudioTest, EmptyFileDialogPathsReturnCleanlyWithoutMutation) {
+  GraphicsEditorState state;
+  Rom rom;
+  LinkSpritePanel panel(&state, &rom);
+
+  panel.ScanZsprLibrary("");
+  EXPECT_TRUE(panel.zspr_entries().empty());
+  EXPECT_FALSE(panel.action_status_is_error());
+
+  EXPECT_TRUE(absl::IsCancelled(panel.SelectZsprPreviewFile("")));
+  EXPECT_FALSE(panel.preview_zspr().has_value());
+
+  gfx::ZsprMetadata meta;
+  EXPECT_TRUE(absl::IsCancelled(panel.ExportActiveFormToZsprFile("", meta)));
+}
+
+TEST_F(GraphicsEditorSafetyTest,
+       PrototypeImportPanelsRenderDisabledGuardsWhenPathsEmpty) {
+  GraphicsEditor editor;
+  ImGui::NewFrame();
+  ASSERT_TRUE(ImGui::Begin("PrototypeImportHost"));
+  EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawCgxImport(editor).ok());
+  EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawScrImport(editor).ok());
+  EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawPaletteControls(editor).ok());
+  EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawObjImport(editor).ok());
+  EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawTilemapImport(editor).ok());
+  EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawFileImport(editor).ok());
+  ImGui::End();
+  ImGui::EndFrame();
 }
 
 }  // namespace

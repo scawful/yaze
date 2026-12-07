@@ -150,6 +150,11 @@ class WelcomeScreen {
                                          float more_line_height);
   static const RecentProject* FindResumeProject(
       const std::vector<RecentProject>& entries);
+  static float ComputeOpticalCardCenterY(float work_pos_y, float work_height,
+                                         float card_height);
+  static std::string FormatRecentSize(std::uint64_t size_bytes);
+  static std::string BuildRecentSecondaryMeta(const RecentProject& project);
+  static std::string BuildRecentTypeBadge(const RecentProject& project);
 
   RecentProjectsModel recent_projects_model_;
   bool manually_closed_ = false;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include "app/gfx/types/snes_color.h"  // For SnesColor
 #include "app/gui/animation/animator.h"
@@ -570,15 +571,16 @@ bool BeginThemedTabBar(const char* id, ImGuiTabBarFlags flags) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
 
   // Push tab styling
-  ImGui::PushStyleColor(ImGuiCol_Tab, ConvertColorToImVec4(theme.secondary));
-  ImGui::PushStyleColor(ImGuiCol_TabHovered,
-                        ConvertColorToImVec4(theme.accent));
-  ImGui::PushStyleColor(ImGuiCol_TabSelected,
-                        ConvertColorToImVec4(theme.primary));
-  ImGui::PushStyleColor(ImGuiCol_TabDimmed,
-                        ConvertColorToImVec4(theme.secondary));
-  ImGui::PushStyleColor(ImGuiCol_TabDimmedSelected,
-                        ConvertColorToImVec4(theme.primary));
+  const std::pair<ImGuiCol, ImVec4> tab_colors[] = {
+      {ImGuiCol_Tab, ConvertColorToImVec4(theme.secondary)},
+      {ImGuiCol_TabHovered, ConvertColorToImVec4(theme.accent)},
+      {ImGuiCol_TabSelected, ConvertColorToImVec4(theme.primary)},
+      {ImGuiCol_TabDimmed, ConvertColorToImVec4(theme.secondary)},
+      {ImGuiCol_TabDimmedSelected, ConvertColorToImVec4(theme.primary)},
+  };
+  for (const auto& [col_idx, col_val] : tab_colors) {
+    ImGui::PushStyleColor(col_idx, col_val);
+  }
 
   // Thicker tabs for premium feel
   const ImVec2 pad = ImGui::GetStyle().FramePadding;

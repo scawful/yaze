@@ -322,18 +322,20 @@ void DungeonCanvasViewer::DrawProposalPreview(
   }
   if (markup) {
     ImGui::Checkbox(tr("Show markup"), &gesture.show);
-    ImGui::BeginDisabled(!gesture.show || !markup->ready() || gesture.draft);
-    const auto tool_button = [&](const char* label, Tool tool) {
-      ImGui::SameLine();
-      if (ImGui::RadioButton(label, gesture.tool == tool)) {
-        gesture.tool = tool;
-      }
-    };
-    tool_button(tr("Inspect"), Tool::kInspect);
-    tool_button(tr("Pen"), Tool::kPen);
-    tool_button(tr("Arrow"), Tool::kArrow);
-    tool_button(tr("Comment"), Tool::kComment);
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disable_tools(!gesture.show || !markup->ready() ||
+                                       gesture.draft);
+      const auto tool_button = [&](const char* label, Tool tool) {
+        ImGui::SameLine();
+        if (ImGui::RadioButton(label, gesture.tool == tool)) {
+          gesture.tool = tool;
+        }
+      };
+      tool_button(tr("Inspect"), Tool::kInspect);
+      tool_button(tr("Pen"), Tool::kPen);
+      tool_button(tr("Arrow"), Tool::kArrow);
+      tool_button(tr("Comment"), Tool::kComment);
+    }
     if (gesture.draft && !gesture.dragging &&
         gesture.draft->kind != ProposalMarkupKind::kComment) {
       if (ImGui::SmallButton(tr("Retry saving markup")) &&
@@ -561,16 +563,17 @@ void DungeonCanvasViewer::DrawProposalPreview(
                                 gesture.comment.data(), gesture.comment.size(),
                                 ImVec2(300.0f, 85.0f));
       const std::string text(gesture.comment.data());
-      ImGui::BeginDisabled(text.find_first_not_of(" \t\r\n") ==
-                           std::string::npos);
-      if (ImGui::Button(tr("Save comment"))) {
-        gesture.draft->text = text;
-        if (markup->Add(*gesture.draft)) {
-          gesture.draft.reset();
-          ImGui::CloseCurrentPopup();
+      {
+        gui::DisabledScope disable_save(text.find_first_not_of(" \t\r\n") ==
+                                        std::string::npos);
+        if (ImGui::Button(tr("Save comment"))) {
+          gesture.draft->text = text;
+          if (markup->Add(*gesture.draft)) {
+            gesture.draft.reset();
+            ImGui::CloseCurrentPopup();
+          }
         }
       }
-      ImGui::EndDisabled();
       ImGui::SameLine();
       if (ImGui::Button(tr("Cancel"))) {
         gesture.draft.reset();

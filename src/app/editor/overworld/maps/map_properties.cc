@@ -1439,12 +1439,12 @@ void MapPropertiesSystem::DrawOverlayPreviewOnMap(int current_map,
   const bool is_background_overlay = overworld_->overworld_map(current_map)
                                          ->effective_subscreen_is_background();
 
-  // Set alpha for semi-transparent preview
-  ImU32 overlay_color =
-      is_background_overlay ? IM_COL32(255, 255, 255, 128)
-                            :  // Background subscreen overlays - lighter
-          IM_COL32(255, 255, 255,
-                   180);  // Foreground subscreen overlays - more opaque
+  // Set alpha for semi-transparent preview (lighter for background, more opaque
+  // for foreground subscreen overlays).
+  const float overlay_alpha =
+      is_background_overlay ? (128.0f / 255.0f) : (180.0f / 255.0f);
+  const ImU32 overlay_color = ImGui::ColorConvertFloat4ToU32(
+      gui::Color{1.0f, 1.0f, 1.0f, overlay_alpha});
 
   // Draw the subscreen overlay bitmap with semi-transparency
   canvas_->draw_list()->AddImage(

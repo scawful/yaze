@@ -102,6 +102,29 @@ void ApplyDragDelta(ImRect* rect, HandleZone zone, ImVec2 delta, float snap,
     rect->Max.y = rect->Min.y + min_height;
 }
 
+float ResolveHitTestSize(float visual_size, float explicit_hit_slop,
+                         bool expanded_touch_target) {
+  const float base = std::max(visual_size, 1.0f);
+  if (explicit_hit_slop >= 0.0f) {
+    return base + explicit_hit_slop * 2.0f;
+  }
+  if (expanded_touch_target) {
+    constexpr float kMinTouchHandleHitSize = 24.0f;
+    return std::max(base, kMinTouchHandleHitSize);
+  }
+  return base;
+}
+
+bool ExceedsDragDeadband(ImVec2 start_pos, ImVec2 current_pos,
+                         float deadband_px) {
+  if (deadband_px <= 0.0f) {
+    return true;
+  }
+  const float dx = current_pos.x - start_pos.x;
+  const float dy = current_pos.y - start_pos.y;
+  return (dx * dx + dy * dy) >= (deadband_px * deadband_px);
+}
+
 ImVec4 GetDefaultHandleColor() {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
   return ConvertColorToImVec4(theme.selection_handle);
@@ -110,6 +133,32 @@ ImVec4 GetDefaultHandleColor() {
 }  // namespace resize_handles_internal
 
 namespace {
+
+struct ResizeDragState {
+  HandleZone active_zone = HandleZone::kNone;
+  ImGuiID active_id = 0;
+  ImVec2 start_mouse = ImVec2(0.0f, 0.0f);
+  ImRect start_rect;
+  bool drag_engaged = false;
+  bool cancelled_until_release = false;
+};
+
+ResizeDragState& ActiveResizeDragState() {
+  static thread_local ResizeDragState state;
+  return state;
+}
+
+bool IsExpandedTouchTargetActive() {
+  const auto& theme = ThemeManager::Get().GetCurrentTheme();
+  if (theme.density_preset == DensityPreset::kComfortable) {
+    return true;
+  }
+  if (ImGui::GetCurrentContext() != nullptr &&
+      (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_IsTouchScreen) != 0) {
+    return true;
+  }
+  return false;
+}
 
 ImGuiMouseCursor CursorForZone(HandleZone zone) {
   switch (zone) {
@@ -158,6 +207,14 @@ ImRect HandleRect(HandleZone zone, const ImRect& rect, float handle_size) {
 
 }  // namespace
 
+namespace resize_handles_internal {
+
+void ResetDragStateForTest() {
+  ActiveResizeDragState() = ResizeDragState{};
+}
+
+}  // namespace resize_handles_internal
+
 bool ResizeHandles(ImRect* rect, HandleMask mask, float snap, ImGuiID id,
                    const ResizeHandleStyle& style) {
   if (!rect)
@@ -175,35 +232,57 @@ bool ResizeHandles(ImRect* rect, HandleMask mask, float snap, ImGuiID id,
     id = window->GetID(rect);
   }
 
+  const float hit_size = resize_handles_internal::ResolveHitTestSize(
+      style.handle_size, style.hit_slop, IsExpandedTouchTargetActive());
   const ImVec2 mouse = ImGui::GetMousePos();
-  const HandleZone hovered_zone = resize_handles_internal::HitTestZone(
-      mouse, *rect, mask, style.handle_size);
+  const HandleZone hovered_zone =
+      resize_handles_internal::HitTestZone(mouse, *rect, mask, hit_size);
 
-  // Per-zone button behavior: tracks which zone owns the active drag.
-  static thread_local HandleZone s_active_zone = HandleZone::kNone;
-  static thread_local ImGuiID s_active_id = 0;
-  static thread_local ImVec2 s_last_mouse = ImVec2(0, 0);
-
+  ResizeDragState& drag = ActiveResizeDragState();
   bool committed = false;
 
-  if (s_active_id == id && s_active_zone != HandleZone::kNone) {
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-      const ImVec2 delta(mouse.x - s_last_mouse.x, mouse.y - s_last_mouse.y);
-      resize_handles_internal::ApplyDragDelta(
-          rect, s_active_zone, delta, snap, style.min_width, style.min_height);
-      s_last_mouse = mouse;
-      ImGui::SetMouseCursor(CursorForZone(s_active_zone));
+  if (drag.active_id == id && drag.active_zone != HandleZone::kNone) {
+    if (drag.cancelled_until_release) {
+      if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        drag = ResizeDragState{};
+      }
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      // Cancel active resize and restore pre-drag rect cleanly.
+      *rect = drag.start_rect;
+      drag.drag_engaged = false;
+      drag.cancelled_until_release = true;
+      if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        drag = ResizeDragState{};
+      }
+    } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      if (!drag.drag_engaged &&
+          resize_handles_internal::ExceedsDragDeadband(drag.start_mouse, mouse,
+                                                       style.drag_deadband)) {
+        drag.drag_engaged = true;
+      }
+      if (drag.drag_engaged) {
+        const ImVec2 total_delta(mouse.x - drag.start_mouse.x,
+                                 mouse.y - drag.start_mouse.y);
+        ImRect next_rect = drag.start_rect;
+        resize_handles_internal::ApplyDragDelta(
+            &next_rect, drag.active_zone, total_delta, snap, style.min_width,
+            style.min_height);
+        *rect = next_rect;
+      }
+      ImGui::SetMouseCursor(CursorForZone(drag.active_zone));
     } else {
-      // Mouse released — commit the drag.
-      committed = true;
-      s_active_zone = HandleZone::kNone;
-      s_active_id = 0;
+      // Mouse released — commit only if the pointer crossed the drag deadband.
+      committed = drag.drag_engaged;
+      drag = ResizeDragState{};
     }
   } else if (hovered_zone != HandleZone::kNone &&
              ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-    s_active_id = id;
-    s_active_zone = hovered_zone;
-    s_last_mouse = mouse;
+    drag.active_id = id;
+    drag.active_zone = hovered_zone;
+    drag.start_mouse = mouse;
+    drag.start_rect = *rect;
+    drag.drag_engaged = (style.drag_deadband <= 0.0f);
+    drag.cancelled_until_release = false;
     ImGui::SetMouseCursor(CursorForZone(hovered_zone));
   } else if (hovered_zone != HandleZone::kNone) {
     ImGui::SetMouseCursor(CursorForZone(hovered_zone));

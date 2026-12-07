@@ -391,5 +391,49 @@ TEST(SpriteDirectoryViewTest,
   fs::remove_all(root);
 }
 
+TEST(SpriteDirectoryViewTest,
+     ZeroMatchFilterRendersEmptyStateAndClearFiltersResetsState) {
+  SpriteDirectoryView view;
+  SpriteDirectoryContext ctx;
+  view.Refresh(ctx);
+  ASSERT_GT(view.MatchingEntryCount(), 0u);
+
+  zelda3::SpriteDirectoryEntry dummy;
+  dummy.id = 0x00;
+  dummy.vanilla_name = "Raven";
+  EXPECT_FALSE(view.MatchesEntryForTest(dummy, "zzz_unmatched_sprite_999"));
+  EXPECT_TRUE(view.HasActiveFilters());
+  EXPECT_EQ(view.MatchingEntryCount(), 0u);
+
+  auto* previous = ImGui::GetCurrentContext();
+  auto* imgui = ImGui::CreateContext();
+  ImGui::SetCurrentContext(imgui);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1000, 700);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ImGui::NewFrame();
+  ImGui::SetNextWindowSize(io.DisplaySize);
+  ImGui::Begin("SpriteDirectoryEmptyHost");
+  ImGui::LogToBuffer(10);
+  view.Draw(ctx);
+  const std::string rendered = imgui->LogBuffer.c_str();
+  ImGui::LogFinish();
+  ImGui::End();
+  ImGui::Render();
+
+  EXPECT_NE(rendered.find("Showing 0 /"), std::string::npos);
+  EXPECT_NE(rendered.find("No matching sprites"), std::string::npos);
+  EXPECT_NE(rendered.find("Clear filter"), std::string::npos);
+
+  view.ClearFilters();
+  EXPECT_FALSE(view.HasActiveFilters());
+  EXPECT_GT(view.MatchingEntryCount(), 0u);
+
+  ImGui::DestroyContext(imgui);
+  ImGui::SetCurrentContext(previous);
+}
+
 }  // namespace
 }  // namespace yaze::editor

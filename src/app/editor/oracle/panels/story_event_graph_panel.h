@@ -226,7 +226,8 @@ class StoryEventGraphPanel : public WindowContent {
       zoom_ = 1.0f;
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(110.0f);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x,
+                                     ImGui::GetFontSize() * 7.0f));
     ImGui::SliderFloat(tr("Zoom"), &zoom_, 0.3f, 2.0f, "%.1f");
     ImGui::SameLine();
     ImGui::Text(tr("Nodes: %zu  Edges: %zu"), graph->nodes().size(),
@@ -431,9 +432,8 @@ class StoryEventGraphPanel : public WindowContent {
           hovered_node->locations.size(), hovered_node->flags.size(),
           hovered_node->text_ids.size(), hovered_node->scripts.size());
       if (!hovered_node->notes.empty()) {
-        ImGui::PushTextWrapPos(320.0f);
+        gui::TextWrapScope wrap_scope(320.0f);
         ImGui::TextUnformatted(hovered_node->notes.c_str());
-        ImGui::PopTextWrapPos();
       }
       ImGui::EndTooltip();
     }
@@ -711,7 +711,8 @@ class StoryEventGraphPanel : public WindowContent {
 
     ImGui::Text(tr("Filter"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(260.0f);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x,
+                                     ImGui::GetFontSize() * 16.0f));
     if (ImGui::InputTextWithHint("##story_graph_filter",
                                  "Search id/name/text/script/flag/room...",
                                  &filter_query_)) {

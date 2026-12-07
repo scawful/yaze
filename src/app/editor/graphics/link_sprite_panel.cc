@@ -13,8 +13,10 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
@@ -238,11 +240,110 @@ void LinkSpritePanel::SetRom(Rom* rom, uint64_t reload_generation,
     custom_manifest_key_.clear();
     loaded_zspr_.reset();
     pre_import_backup_.reset();
+    confirm_reset_to_pre_import_ = false;
+    is_playing_ = false;
+    playback_accum_seconds_ = 0.0f;
     has_unsaved_changes_ = false;
     action_status_.clear();
     action_status_is_error_ = false;
     last_seeded_export_form_ = -1;
     PreviewCache().Clear();
+  }
+}
+
+void LinkSpritePanel::SetActionStatus(const std::string& message, bool is_error,
+                                      bool emit_toast) {
+  action_status_ = message;
+  action_status_is_error_ = is_error;
+  if (emit_toast && toast_manager_ != nullptr && !message.empty()) {
+    toast_manager_->Show(message,
+                         is_error ? ToastType::kError : ToastType::kSuccess);
+  }
+}
+
+bool LinkSpritePanel::CanHandlePlaybackShortcuts(bool window_focused,
+                                                 bool want_text_input,
+                                                 bool any_popup_open,
+                                                 bool has_modifier) {
+  return window_focused && !want_text_input && !any_popup_open && !has_modifier;
+}
+
+void LinkSpritePanel::set_playback_fps(float fps) {
+  playback_fps_ = std::clamp(fps, 1.0f, 30.0f);
+}
+
+void LinkSpritePanel::TogglePlayback() {
+  if (link_sheets_.size() <= 1) {
+    is_playing_ = false;
+    return;
+  }
+  is_playing_ = !is_playing_;
+  playback_accum_seconds_ = 0.0f;
+}
+
+void LinkSpritePanel::StepSheet(int delta) {
+  if (link_sheets_.empty()) {
+    return;
+  }
+  is_playing_ = false;
+  playback_accum_seconds_ = 0.0f;
+  const int count = static_cast<int>(link_sheets_.size());
+  selected_sheet_ = ((selected_sheet_ + delta) % count + count) % count;
+}
+
+void LinkSpritePanel::AdvancePlayback(float delta_seconds) {
+  if (!is_playing_ || link_sheets_.size() <= 1 || delta_seconds <= 0.0f) {
+    return;
+  }
+  const float frame_duration = 1.0f / std::clamp(playback_fps_, 1.0f, 30.0f);
+  playback_accum_seconds_ += std::min(delta_seconds, 0.25f);
+  while (playback_accum_seconds_ >= frame_duration) {
+    playback_accum_seconds_ -= frame_duration;
+    selected_sheet_ =
+        (selected_sheet_ + 1) % static_cast<int>(link_sheets_.size());
+  }
+}
+
+void LinkSpritePanel::RequestResetConfirmation() {
+  if (pre_import_backup_.has_value()) {
+    confirm_reset_to_pre_import_ = true;
+  }
+}
+
+void LinkSpritePanel::CancelResetConfirmation() {
+  confirm_reset_to_pre_import_ = false;
+}
+
+void LinkSpritePanel::ConfirmResetToPreImport() {
+  if (!confirm_reset_to_pre_import_) {
+    return;
+  }
+  confirm_reset_to_pre_import_ = false;
+  ResetToVanilla();
+}
+
+void LinkSpritePanel::HandlePlaybackShortcuts() {
+  const ImGuiIO& io = ImGui::GetIO();
+  const bool focused =
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+  const bool any_popup = ImGui::IsPopupOpen(
+      "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+  const bool has_modifier = io.KeyCtrl || io.KeyAlt || io.KeySuper;
+
+  if (focused && confirm_reset_to_pre_import_ &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    CancelResetConfirmation();
+  }
+  if (!CanHandlePlaybackShortcuts(focused, io.WantTextInput, any_popup,
+                                  has_modifier)) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+    TogglePlayback();
+  } else if (ImGui::IsKeyPressed(ImGuiKey_Comma, true)) {
+    StepSheet(-1);
+  } else if (ImGui::IsKeyPressed(ImGuiKey_Period, true)) {
+    StepSheet(1);
   }
 }
 
@@ -380,6 +481,9 @@ absl::Status LinkSpritePanel::Update() {
     }
   }
 
+  HandlePlaybackShortcuts();
+  AdvancePlayback(ImGui::GetIO().DeltaTime);
+
   DrawToolbar();
   if (custom_manifest_.has_value() && !mask_asset_indices_.empty()) {
     DrawVisualFormStrip();
@@ -432,7 +536,12 @@ absl::Status LinkSpritePanel::Update() {
 
   if (!action_status_.empty()) {
     ImGui::Separator();
-    ImGui::TextWrapped("%s", action_status_.c_str());
+    const char* status_icon =
+        action_status_is_error_ ? ICON_MD_ERROR_OUTLINE : ICON_MD_CHECK_CIRCLE;
+    const ImVec4 status_col =
+        action_status_is_error_ ? gui::GetErrorColor() : gui::GetSuccessColor();
+    gui::StyleColorGuard status_guard(ImGuiCol_Text, status_col);
+    ImGui::TextWrapped("%s %s", status_icon, action_status_.c_str());
   }
   ImGui::EndChild();
 
@@ -474,6 +583,9 @@ absl::Status LinkSpritePanel::SelectForm(int index) {
   }
   selected_form_index_ = index;
   selected_sheet_ = 0;
+  is_playing_ = false;
+  playback_accum_seconds_ = 0.0f;
+  confirm_reset_to_pre_import_ = false;
   sheets_loaded_ = false;
   load_status_ = absl::OkStatus();
   action_status_.clear();
@@ -491,35 +603,48 @@ void LinkSpritePanel::DrawToolbar() {
   if (total_forms > 1) {
     const float nav_size = ImGui::GetFrameHeight();
     {
-      gui::DisabledScope prev_dis(selected_form_index_ <= 0);
+      const bool prev_disabled = selected_form_index_ <= 0;
+      gui::DisabledScope prev_dis(prev_disabled);
       if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevForm",
                                   nav_size) &&
-          selected_form_index_ > 0) {
+          !prev_disabled) {
         (void)SelectForm(selected_form_index_ - 1);
       }
       gui::AutoRegisterLastItem("button", "Previous form");
-      HOVER_HINT("Previous player/mask/wardrobe form");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", prev_disabled
+                                    ? tr("Already on the first form (ROM Link)")
+                                    : tr("Previous player/mask/wardrobe form"));
+      }
     }
     ImGui::SameLine();
     {
-      gui::DisabledScope next_dis(selected_form_index_ + 1 >= total_forms);
+      const bool next_disabled = selected_form_index_ + 1 >= total_forms;
+      gui::DisabledScope next_dis(next_disabled);
       if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextForm",
                                   nav_size) &&
-          selected_form_index_ + 1 < total_forms) {
+          !next_disabled) {
         (void)SelectForm(selected_form_index_ + 1);
       }
       gui::AutoRegisterLastItem("button", "Next form");
-      HOVER_HINT("Next player/mask/wardrobe form");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", next_disabled
+                                    ? tr("Already on the last form")
+                                    : tr("Next player/mask/wardrobe form"));
+      }
     }
     ImGui::SameLine();
   }
 
-  if (active_custom != nullptr) {
-    ImGui::TextColored(gui::GetInfoColor(), "%s (%zu pg)",
-                       active_custom->label.c_str(),
-                       active_custom->pages.size());
-  } else {
-    ImGui::TextUnformatted("ROM Link (Base ROM — 14 sheets)");
+  {
+    gui::ScopedTabularFont tabular;
+    if (active_custom != nullptr) {
+      ImGui::TextColored(gui::GetInfoColor(), "%s (%zu pg)",
+                         active_custom->label.c_str(),
+                         active_custom->pages.size());
+    } else {
+      ImGui::TextUnformatted("ROM Link (Base ROM — 14 sheets)");
+    }
   }
 
   ImGui::SameLine();
@@ -531,28 +656,57 @@ void LinkSpritePanel::DrawToolbar() {
     RefreshCustomForms();
     sheets_loaded_ = false;
     load_status_ = absl::OkStatus();
-    action_status_ = selected_form_index_ == 0
-                         ? "Reloaded Link sheets from current ROM."
-                         : "Reloaded forms from manifest.";
-    action_status_is_error_ = false;
+    SetActionStatus(selected_form_index_ == 0
+                        ? "Reloaded Link sheets from current ROM."
+                        : "Reloaded forms from manifest.",
+                    /*is_error=*/false, /*emit_toast=*/true);
   }
 
   if (selected_form_index_ == 0) {
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import ZSPR")) {
-      ImportZspr();
+    {
+      const bool no_rom = (rom_ == nullptr || !rom_->is_loaded());
+      gui::DisabledScope import_dis(no_rom);
+      if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import ZSPR") && !no_rom) {
+        ImportZspr();
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s", no_rom ? tr("Load a ROM before importing a .zspr Link sprite")
+                         : tr("Import a .zspr Link sprite file into ROM"));
+      }
     }
-    HOVER_HINT("Import a .zspr Link sprite file into ROM");
 
     ImGui::SameLine();
-    {
-      gui::DisabledScope reset_dis(!pre_import_backup_.has_value());
-      if (ImGui::Button(ICON_MD_RESTORE " Reset to Pre-Import") &&
-          pre_import_backup_.has_value()) {
-        ResetToVanilla();
+    if (confirm_reset_to_pre_import_ && pre_import_backup_.has_value()) {
+      {
+        gui::StyleColorGuard warn_btn(ImGuiCol_Button, gui::GetErrorColor());
+        if (ImGui::Button(ICON_MD_WARNING " Confirm Reset")) {
+          ConfirmResetToPreImport();
+        }
       }
       HOVER_HINT(
-          "Restore ROM Link graphics, mail palettes, and gloves to pre-import");
+          "Confirm restoring ROM Link graphics, mail palettes, and gloves to "
+          "pre-import state");
+      ImGui::SameLine();
+      if (ImGui::Button(tr("Cancel##CancelResetPreImport"))) {
+        CancelResetConfirmation();
+      }
+      HOVER_HINT("Keep imported ZSPR changes (Esc)");
+    } else {
+      const bool no_backup = !pre_import_backup_.has_value();
+      gui::DisabledScope reset_dis(no_backup);
+      if (ImGui::Button(ICON_MD_RESTORE " Reset to Pre-Import") && !no_backup) {
+        RequestResetConfirmation();
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s",
+            no_backup
+                ? tr("Import a .zspr first to capture a pre-import backup")
+                : tr("Restore ROM Link graphics, mail palettes, and gloves to "
+                     "pre-import (asks for confirmation)"));
+      }
     }
   } else {
     ImGui::SameLine();
@@ -565,26 +719,38 @@ void LinkSpritePanel::DrawToolbar() {
   }
 
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_FILE_DOWNLOAD " Export .zspr")) {
-    const std::string default_name =
-        active_custom != nullptr ? active_custom->id : "link_sprite";
-    const std::string save_path =
-        util::FileDialogWrapper::ShowSaveFileDialog(default_name, "zspr");
-    if (!save_path.empty()) {
-      gfx::ZsprMetadata meta;
-      meta.display_name = export_display_name_.data();
-      meta.author = export_author_.data();
-      meta.author_rom_name = export_rom_name_.data();
-      meta.version = gfx::ZsprLoader::kCurrentVersion;
-      meta.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
-      const auto status = ExportActiveFormToZsprFile(save_path, meta);
-      action_status_is_error_ = !status.ok();
-      action_status_ =
-          status.ok() ? ("Exported ZSPR: " + save_path)
-                      : ("Export failed: " + std::string(status.message()));
+  {
+    const bool cannot_export =
+        active_custom == nullptr && (rom_ == nullptr || !rom_->is_loaded());
+    gui::DisabledScope export_dis(cannot_export);
+    if (ImGui::SmallButton(ICON_MD_FILE_DOWNLOAD " Export .zspr") &&
+        !cannot_export) {
+      const std::string default_name =
+          active_custom != nullptr ? active_custom->id : "link_sprite";
+      const std::string save_path =
+          util::FileDialogWrapper::ShowSaveFileDialog(default_name, "zspr");
+      if (!save_path.empty()) {
+        gfx::ZsprMetadata meta;
+        meta.display_name = export_display_name_.data();
+        meta.author = export_author_.data();
+        meta.author_rom_name = export_rom_name_.data();
+        meta.version = gfx::ZsprLoader::kCurrentVersion;
+        meta.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
+        const auto status = ExportActiveFormToZsprFile(save_path, meta);
+        SetActionStatus(
+            status.ok() ? ("Exported ZSPR: " + save_path)
+                        : ("Export failed: " + std::string(status.message())),
+            !status.ok(), /*emit_toast=*/true);
+      }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", cannot_export
+                    ? tr("Load a ROM before exporting ROM Link as .zspr")
+                    : tr("Export the active Link, Mask, or Wardrobe form as "
+                         ".zspr"));
     }
   }
-  HOVER_HINT("Export the active Link, Mask, or Wardrobe form as .zspr");
 
   if (loaded_zspr_.has_value() && selected_form_index_ == 0) {
     ImGui::SameLine();
@@ -640,23 +806,26 @@ void LinkSpritePanel::DrawVisualFormStrip() {
     gui::AutoRegisterLastItem("button", label);
   };
 
-  draw_filter_btn(
-      absl::StrFormat("All (%zu)##FormFilterAll", mask_asset_indices_.size())
-          .c_str(),
-      FormCategoryFilter::kAll);
-  ImGui::SameLine();
-  draw_filter_btn(
-      absl::StrFormat("Masks (%d)##FormFilterMasks", count_masks).c_str(),
-      FormCategoryFilter::kMasks);
-  ImGui::SameLine();
-  draw_filter_btn(
-      absl::StrFormat("Wardrobe (%d)##FormFilterWardrobe", count_wardrobe)
-          .c_str(),
-      FormCategoryFilter::kWardrobe);
-  ImGui::SameLine();
-  draw_filter_btn(
-      absl::StrFormat("Player (%d)##FormFilterPlayer", count_player).c_str(),
-      FormCategoryFilter::kPlayer);
+  {
+    gui::ScopedTabularFont tabular;
+    draw_filter_btn(
+        absl::StrFormat("All (%zu)##FormFilterAll", mask_asset_indices_.size())
+            .c_str(),
+        FormCategoryFilter::kAll);
+    ImGui::SameLine();
+    draw_filter_btn(
+        absl::StrFormat("Masks (%d)##FormFilterMasks", count_masks).c_str(),
+        FormCategoryFilter::kMasks);
+    ImGui::SameLine();
+    draw_filter_btn(
+        absl::StrFormat("Wardrobe (%d)##FormFilterWardrobe", count_wardrobe)
+            .c_str(),
+        FormCategoryFilter::kWardrobe);
+    ImGui::SameLine();
+    draw_filter_btn(
+        absl::StrFormat("Player (%d)##FormFilterPlayer", count_player).c_str(),
+        FormCategoryFilter::kPlayer);
+  }
 
   auto& cache = PreviewCache();
   cache.BeginFrame(8);
@@ -790,10 +959,14 @@ void LinkSpritePanel::DrawVisualFormStrip() {
 
 void LinkSpritePanel::DrawSheetGrid() {
   const auto* active_custom = ActiveCustomForm();
-  if (active_custom != nullptr) {
-    ImGui::Text("%s (%zu pg)", active_custom->id.c_str(), link_sheets_.size());
-  } else {
-    ImGui::Text(tr("Link Sheets (%zu)"), link_sheets_.size());
+  {
+    gui::ScopedTabularFont tabular;
+    if (active_custom != nullptr) {
+      ImGui::Text("%s (%zu pg)", active_custom->id.c_str(),
+                  link_sheets_.size());
+    } else {
+      ImGui::Text(tr("Link Sheets (%zu)"), link_sheets_.size());
+    }
   }
   ImGui::Separator();
 
@@ -863,7 +1036,10 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
   }
 
   ImGui::SetCursorPosY(ImGui::GetCursorPosY() + kThumbnailSize / 4 + 2);
-  ImGui::Text("%d", sheet_index);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("%02d", sheet_index);
+  }
 
   ImGui::EndChild();
   sel_bg_guard.reset();
@@ -871,6 +1047,7 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
   const bool show_hover = ShouldShowHoverDetails();
   if (ImGui::IsItemHovered() && show_hover) {
     ImGui::BeginTooltip();
+    gui::ScopedTabularFont tabular;
     const auto* active_custom = ActiveCustomForm();
     if (active_custom != nullptr &&
         static_cast<size_t>(sheet_index) < active_custom->pages.size()) {
@@ -878,7 +1055,7 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
       ImGui::Text("%s (%s)", page.label.c_str(), page.hex.c_str());
       ImGui::TextUnformatted("Double-click to edit in Scratch Pad");
     } else {
-      ImGui::Text(tr("Link Sheet %d"), sheet_index);
+      ImGui::Text(tr("Link Sheet %02d"), sheet_index);
       ImGui::TextUnformatted(
           "Select a custom form in the visual form strip to edit & sync to "
           "repo");
@@ -896,14 +1073,18 @@ void LinkSpritePanel::DrawPreviewCanvas() {
       std::clamp(selected_sheet_, 0, static_cast<int>(link_sheets_.size()) - 1);
 
   const auto* active_custom = ActiveCustomForm();
-  if (active_custom != nullptr &&
-      static_cast<size_t>(selected_sheet_) < active_custom->pages.size()) {
-    const auto& page =
-        active_custom->pages[static_cast<size_t>(selected_sheet_)];
-    ImGui::Text("Page %d Preview — %s (%s)", selected_sheet_,
-                page.label.c_str(), page.hex.c_str());
-  } else {
-    ImGui::Text(tr("Sheet %d Preview"), selected_sheet_);
+  {
+    gui::ScopedTabularFont tabular;
+    if (active_custom != nullptr &&
+        static_cast<size_t>(selected_sheet_) < active_custom->pages.size()) {
+      const auto& page =
+          active_custom->pages[static_cast<size_t>(selected_sheet_)];
+      ImGui::Text("Page %02d/%02zu Preview — %s (%s)", selected_sheet_ + 1,
+                  link_sheets_.size(), page.label.c_str(), page.hex.c_str());
+    } else {
+      ImGui::Text(tr("Sheet %02d/%02zu Preview"), selected_sheet_ + 1,
+                  link_sheets_.size());
+    }
   }
 
   const float canvas_width =
@@ -947,8 +1128,62 @@ void LinkSpritePanel::DrawPreviewCanvas() {
       "editing and 1-click Save & Sync to Repo");
 
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
-  ImGui::SliderFloat(tr("Zoom"), &preview_zoom_, 1.0f, 8.0f, "%.1fx");
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
+    ImGui::SliderFloat(tr("Zoom"), &preview_zoom_, 1.0f, 8.0f, "%.1fx");
+  }
+
+  // Sheet/pose animation preview controls (Space=Play/Pause, ,/.=Step)
+  const bool multi_sheet = link_sheets_.size() > 1;
+  const float ctrl_h = ImGui::GetFrameHeight();
+  {
+    gui::DisabledScope step_dis(!multi_sheet);
+    if (gui::CenteredIconButton(ICON_MD_SKIP_PREVIOUS "##LinkStepPrev",
+                                ctrl_h) &&
+        multi_sheet) {
+      StepSheet(-1);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", multi_sheet
+                                  ? tr("Previous sheet (,)")
+                                  : tr("Need at least 2 sheets to step"));
+    }
+    ImGui::SameLine();
+    const char* play_icon = is_playing_ ? ICON_MD_PAUSE "##LinkPlayPause"
+                                        : ICON_MD_PLAY_ARROW "##LinkPlayPause";
+    if (gui::CenteredIconButton(play_icon, ctrl_h) && multi_sheet) {
+      TogglePlayback();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", !multi_sheet
+                                  ? tr("Need at least 2 sheets to animate")
+                              : is_playing_ ? tr("Pause sheet cycle (Space)")
+                                            : tr("Play sheet cycle (Space)"));
+    }
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_SKIP_NEXT "##LinkStepNext", ctrl_h) &&
+        multi_sheet) {
+      StepSheet(1);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", multi_sheet
+                                  ? tr("Next sheet (.)")
+                                  : tr("Need at least 2 sheets to step"));
+    }
+    ImGui::SameLine();
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.5f);
+      if (ImGui::DragFloat("##LinkPlaybackFps", &playback_fps_, 0.25f, 1.0f,
+                           30.0f, "%.1f fps")) {
+        set_playback_fps(playback_fps_);
+      }
+      ImGui::SameLine();
+      ImGui::TextDisabled("Sheet %02d / %02zu", selected_sheet_ + 1,
+                          link_sheets_.size());
+    }
+  }
 }
 
 void LinkSpritePanel::DrawPaletteSelector() {
@@ -976,6 +1211,7 @@ void LinkSpritePanel::DrawPaletteSelector() {
 }
 
 void LinkSpritePanel::DrawInfoPanel() {
+  gui::ScopedTabularFont tabular;
   const auto* active_custom = ActiveCustomForm();
   if (active_custom != nullptr) {
     ImGui::TextUnformatted("Custom Form Info:");
@@ -1034,8 +1270,17 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
     }
   }
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_REFRESH " Scan")) {
-    ScanZsprLibrary(zspr_library_dir_buf_.data());
+  {
+    const bool dir_empty = zspr_library_dir_buf_[0] == '\0';
+    gui::DisabledScope scan_dis(dir_empty);
+    if (ImGui::Button(ICON_MD_REFRESH " Scan") && !dir_empty) {
+      ScanZsprLibrary(zspr_library_dir_buf_.data());
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", dir_empty ? tr("Enter or browse a ZSPR library folder first")
+                          : tr("Scan folder recursively for *.zspr files"));
+    }
   }
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_FILE_OPEN " Open...")) {
@@ -1043,8 +1288,16 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
     if (!file.empty()) {
       const auto st = SelectZsprPreviewFile(file);
       if (!st.ok()) {
-        action_status_ = std::string(st.message());
-        action_status_is_error_ = true;
+        SetActionStatus("Failed to open ZSPR: " + std::string(st.message()),
+                        /*is_error=*/true, /*emit_toast=*/true);
+      } else {
+        const std::string label =
+            preview_zspr_.has_value() &&
+                    !preview_zspr_->metadata.display_name.empty()
+                ? preview_zspr_->metadata.display_name
+                : std::filesystem::path(file).filename().string();
+        SetActionStatus("Loaded ZSPR preview: " + label,
+                        /*is_error=*/false, /*emit_toast=*/true);
       }
     }
   }
@@ -1053,10 +1306,13 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
   if (ImGui::CollapsingHeader(ICON_MD_FILE_DOWNLOAD
                               " Export Active Form as .zspr")) {
     const auto* active_custom = ActiveCustomForm();
-    ImGui::TextDisabled("Source: %s",
-                        active_custom != nullptr
-                            ? active_custom->label.c_str()
-                            : "ROM Link (0x80000 + 0x0DD308 + 0x0DEDF5)");
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::TextDisabled("Source: %s",
+                          active_custom != nullptr
+                              ? active_custom->label.c_str()
+                              : "ROM Link ($80000 + $0DD308 + $0DEDF5)");
+    }
     ImGui::SetNextItemWidth(
         std::min(ImGui::GetContentRegionAvail().x, em * 18.0f));
     ImGui::InputText("Display Name##ZsprExpName", export_display_name_.data(),
@@ -1069,23 +1325,36 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
         std::min(ImGui::GetContentRegionAvail().x, em * 12.0f));
     ImGui::InputText("ROM Author##ZsprExpRom", export_rom_name_.data(),
                      export_rom_name_.size());
-    if (ImGui::Button(ICON_MD_SAVE " Export Active Form (.zspr)...")) {
-      const std::string default_name =
-          active_custom != nullptr ? active_custom->id : "link_sprite";
-      const std::string save_path =
-          util::FileDialogWrapper::ShowSaveFileDialog(default_name, "zspr");
-      if (!save_path.empty()) {
-        gfx::ZsprMetadata meta;
-        meta.display_name = export_display_name_.data();
-        meta.author = export_author_.data();
-        meta.author_rom_name = export_rom_name_.data();
-        meta.version = gfx::ZsprLoader::kCurrentVersion;
-        meta.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
-        const auto status = ExportActiveFormToZsprFile(save_path, meta);
-        action_status_is_error_ = !status.ok();
-        action_status_ =
-            status.ok() ? ("Exported ZSPR: " + save_path)
-                        : ("Export failed: " + std::string(status.message()));
+    const bool cannot_export =
+        active_custom == nullptr && (rom_ == nullptr || !rom_->is_loaded());
+    {
+      gui::DisabledScope exp_dis(cannot_export);
+      if (ImGui::Button(ICON_MD_SAVE " Export Active Form (.zspr)...") &&
+          !cannot_export) {
+        const std::string default_name =
+            active_custom != nullptr ? active_custom->id : "link_sprite";
+        const std::string save_path =
+            util::FileDialogWrapper::ShowSaveFileDialog(default_name, "zspr");
+        if (!save_path.empty()) {
+          gfx::ZsprMetadata meta;
+          meta.display_name = export_display_name_.data();
+          meta.author = export_author_.data();
+          meta.author_rom_name = export_rom_name_.data();
+          meta.version = gfx::ZsprLoader::kCurrentVersion;
+          meta.sprite_type = gfx::ZsprLoader::kLinkSpriteType;
+          const auto status = ExportActiveFormToZsprFile(save_path, meta);
+          SetActionStatus(
+              status.ok() ? ("Exported ZSPR: " + save_path)
+                          : ("Export failed: " + std::string(status.message())),
+              !status.ok(), /*emit_toast=*/true);
+        }
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s",
+            cannot_export
+                ? tr("Load a ROM before exporting ROM Link as .zspr")
+                : tr("Save active Link, Mask, or Wardrobe form as .zspr"));
       }
     }
   }
@@ -1097,7 +1366,10 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
       std::min(ImGui::GetContentRegionAvail().x, em * 18.0f));
   zspr_search_filter_.Draw("##ZsprLibSearch");
   ImGui::SameLine();
-  ImGui::TextDisabled("%zu files", zspr_entries_.size());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled("%zu files", zspr_entries_.size());
+  }
 
   const float list_h = std::clamp(ImGui::GetContentRegionAvail().y * 0.30f,
                                   em * 6.0f, em * 12.0f);
@@ -1143,10 +1415,13 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
                         ? preview_zspr_path_.c_str()
                         : zspr.metadata.display_name.c_str());
   ImGui::SameLine();
-  ImGui::TextDisabled(
-      "by %s | %zu tiles | type=%u",
-      zspr.metadata.author.empty() ? "Unknown" : zspr.metadata.author.c_str(),
-      zspr.tile_count(), zspr.metadata.sprite_type);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled(
+        "by %s | %zu tiles | type=%u",
+        zspr.metadata.author.empty() ? "Unknown" : zspr.metadata.author.c_str(),
+        zspr.tile_count(), zspr.metadata.sprite_type);
+  }
 
   const char* mail_labels[] = {"Green Mail", "Blue Mail", "Red Mail", "Bunny"};
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetComboWidth());
@@ -1161,14 +1436,22 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
   // Action buttons
   ImGui::Separator();
   {
-    const bool can_rom =
-        rom_ != nullptr && rom_->is_loaded() && zspr.is_link_sprite();
+    const bool rom_loaded = (rom_ != nullptr && rom_->is_loaded());
+    const bool can_rom = rom_loaded && zspr.is_link_sprite();
     gui::DisabledScope rom_dis(!can_rom);
-    if (ImGui::Button(ICON_MD_FILE_UPLOAD " Apply to ROM Link")) {
+    if (ImGui::Button(ICON_MD_FILE_UPLOAD " Apply to ROM Link") && can_rom) {
       ApplyZsprToRomWithBackup(zspr);
     }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      const char* tip =
+          !rom_loaded ? tr("Load a ROM before applying a .zspr to ROM Link")
+          : !zspr.is_link_sprite()
+              ? tr("Selected .zspr is not a Link sprite (sprite_type != 1)")
+              : tr("Apply this .zspr sprite + all 4 mail palettes + gloves to "
+                   "ROM");
+      ImGui::SetTooltip("%s", tip);
+    }
   }
-  HOVER_HINT("Apply this .zspr sprite + all 4 mail palettes + gloves to ROM");
 
   if (custom_manifest_.has_value() && !mask_asset_indices_.empty()) {
     ImGui::SameLine();
@@ -1192,20 +1475,28 @@ void LinkSpritePanel::DrawZsprLibraryTab() {
       ImGui::SameLine();
     }
     {
-      gui::DisabledScope form_dis(target_form == nullptr ||
-                                  zspr.sprite_data.size() !=
-                                      gfx::ZsprLoader::kExpectedSpriteDataSize);
-      if (ImGui::Button(ICON_MD_INPUT " Import into Form") &&
-          target_form != nullptr) {
+      const bool valid_size =
+          zspr.sprite_data.size() == gfx::ZsprLoader::kExpectedSpriteDataSize;
+      const bool form_disabled = target_form == nullptr || !valid_size;
+      gui::DisabledScope form_dis(form_disabled);
+      if (ImGui::Button(ICON_MD_INPUT " Import into Form") && !form_disabled) {
         const auto st = ImportZsprIntoCustomForm(zspr, *target_form,
                                                  preview_zspr_mail_index_,
                                                  zspr_import_update_palette_);
-        action_status_is_error_ = !st.ok();
-        action_status_ =
+        SetActionStatus(
             st.ok() ? absl::StrFormat("Imported '%s' into custom form '%s'.",
                                       zspr.metadata.display_name,
                                       target_form->label)
-                    : ("Import into form failed: " + std::string(st.message()));
+                    : ("Import into form failed: " + std::string(st.message())),
+            !st.ok(), /*emit_toast=*/true);
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        const char* tip =
+            target_form == nullptr ? tr("Select a target custom form first")
+            : !valid_size
+                ? tr("ZSPR sprite data must be 28,672 bytes (14 sheets, 4BPP)")
+                : tr("Write this .zspr graphics into the selected custom form");
+        ImGui::SetTooltip("%s", tip);
       }
     }
     ImGui::Checkbox("Also update form .pal from selected mail row",
@@ -1264,8 +1555,11 @@ void LinkSpritePanel::DrawZsprMailAndGloveSwatches(const gfx::ZsprData& zspr) {
   draw->AddRectFilled(g1a, g1b, Bgr555ToImU32(zspr.glove_colors[1]));
   draw->AddRect(g1a, g1b, border_col);
   ImGui::SameLine();
-  ImGui::TextDisabled("Power 0x%04X / Titan 0x%04X", zspr.glove_colors[0],
-                      zspr.glove_colors[1]);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextDisabled("Power $%04X / Titan $%04X", zspr.glove_colors[0],
+                        zspr.glove_colors[1]);
+  }
 }
 
 void LinkSpritePanel::DrawZsprPreviewSheetGrid() {
@@ -1325,18 +1619,18 @@ void LinkSpritePanel::DrawZsprPreviewSheetGrid() {
 }
 
 void LinkSpritePanel::ScanZsprLibrary(const std::string& folder_path) {
-  zspr_entries_.clear();
-  selected_zspr_entry_ = -1;
   if (folder_path.empty()) {
     return;
   }
+  zspr_entries_.clear();
+  selected_zspr_entry_ = -1;
 
   std::error_code ec;
   const std::filesystem::path root(folder_path);
   if (!std::filesystem::exists(root, ec) ||
       !std::filesystem::is_directory(root, ec)) {
-    action_status_ = "ZSPR folder not found: " + folder_path;
-    action_status_is_error_ = true;
+    SetActionStatus("ZSPR folder not found: " + folder_path, /*is_error=*/true,
+                    /*emit_toast=*/true);
     return;
   }
 
@@ -1378,13 +1672,16 @@ void LinkSpritePanel::ScanZsprLibrary(const std::string& folder_path) {
     zspr_entries_.push_back(std::move(item));
   }
 
-  action_status_ = absl::StrFormat("Found %zu .zspr file(s) in %s",
-                                   zspr_entries_.size(), folder_path);
-  action_status_is_error_ = false;
+  SetActionStatus(absl::StrFormat("Found %zu .zspr file(s) in %s",
+                                  zspr_entries_.size(), folder_path),
+                  /*is_error=*/false, /*emit_toast=*/true);
 }
 
 absl::Status LinkSpritePanel::SelectZsprPreviewFile(
     const std::string& file_path) {
+  if (file_path.empty()) {
+    return absl::CancelledError("No ZSPR file selected");
+  }
   auto loaded = gfx::ZsprLoader::LoadFromFile(file_path);
   if (!loaded.ok()) {
     return loaded.status();
@@ -1606,6 +1903,9 @@ absl::StatusOr<gfx::ZsprData> LinkSpritePanel::BuildZsprFromActiveForm(
 
 absl::Status LinkSpritePanel::ExportActiveFormToZsprFile(
     const std::string& path, const gfx::ZsprMetadata& meta) const {
+  if (path.empty()) {
+    return absl::CancelledError("Export path is empty");
+  }
   auto built = BuildZsprFromActiveForm(meta);
   if (!built.ok()) {
     return built.status();
@@ -1644,16 +1944,16 @@ void LinkSpritePanel::ImportZspr() {
 
   auto zspr_result = gfx::ZsprLoader::LoadFromFile(file_path);
   if (!zspr_result.ok()) {
-    action_status_ =
-        "Failed to load ZSPR: " + std::string(zspr_result.status().message());
-    action_status_is_error_ = true;
+    SetActionStatus(
+        "Failed to load ZSPR: " + std::string(zspr_result.status().message()),
+        /*is_error=*/true, /*emit_toast=*/true);
     return;
   }
 
   loaded_zspr_ = std::move(zspr_result.value());
   if (!loaded_zspr_->is_link_sprite()) {
-    action_status_ = "ZSPR is not a Link sprite";
-    action_status_is_error_ = true;
+    SetActionStatus("ZSPR is not a Link sprite", /*is_error=*/true,
+                    /*emit_toast=*/true);
     loaded_zspr_.reset();
     return;
   }
@@ -1717,15 +2017,16 @@ void LinkSpritePanel::ApplyZsprToRomWithBackup(const gfx::ZsprData& zspr) {
 
   auto status = gfx::ZsprLoader::ApplyToRom(*rom_, zspr);
   if (!status.ok()) {
-    action_status_ =
-        "Failed to apply ZSPR to ROM: " + std::string(status.message());
-    action_status_is_error_ = true;
+    SetActionStatus(
+        "Failed to apply ZSPR to ROM: " + std::string(status.message()),
+        /*is_error=*/true, /*emit_toast=*/true);
     return;
   }
 
   if (captured_backup.has_value()) {
     pre_import_backup_ = std::move(captured_backup);
   }
+  confirm_reset_to_pre_import_ = false;
 
   loaded_zspr_ = zspr;
   const auto pal_status = gfx::ZsprLoader::ApplyPaletteToRom(*rom_, zspr);
@@ -1734,26 +2035,29 @@ void LinkSpritePanel::ApplyZsprToRomWithBackup(const gfx::ZsprData& zspr) {
   }
   has_unsaved_changes_ = true;
   if (!pal_status.ok()) {
-    action_status_ = absl::StrFormat(
-        "Imported ZSPR '%s' graphics to ROM (palette skipped: %s)",
-        zspr.metadata.display_name, pal_status.message());
+    SetActionStatus(
+        absl::StrFormat(
+            "Imported ZSPR '%s' graphics to ROM (palette skipped: %s)",
+            zspr.metadata.display_name, pal_status.message()),
+        /*is_error=*/false, /*emit_toast=*/true);
   } else {
-    action_status_ = absl::StrFormat("Imported ZSPR '%s' to ROM",
-                                     zspr.metadata.display_name);
+    SetActionStatus(absl::StrFormat("Imported ZSPR '%s' to ROM",
+                                    zspr.metadata.display_name),
+                    /*is_error=*/false, /*emit_toast=*/true);
   }
-  action_status_is_error_ = false;
 }
 
 void LinkSpritePanel::ResetToVanilla() {
+  confirm_reset_to_pre_import_ = false;
   if (pre_import_backup_.has_value() && rom_ && rom_->is_loaded()) {
     if (!pre_import_backup_->gfx_bytes.empty()) {
       auto gfx_status =
           rom_->WriteVector(static_cast<int>(pre_import_backup_->gfx_offset),
                             pre_import_backup_->gfx_bytes);
       if (!gfx_status.ok()) {
-        action_status_ = "Failed to restore Link graphics: " +
-                         std::string(gfx_status.message());
-        action_status_is_error_ = true;
+        SetActionStatus("Failed to restore Link graphics: " +
+                            std::string(gfx_status.message()),
+                        /*is_error=*/true, /*emit_toast=*/true);
         return;
       }
     }
@@ -1762,9 +2066,9 @@ void LinkSpritePanel::ResetToVanilla() {
           static_cast<int>(pre_import_backup_->palette_offset),
           pre_import_backup_->palette_bytes);
       if (!pal_status.ok()) {
-        action_status_ = "Failed to restore Link palettes: " +
-                         std::string(pal_status.message());
-        action_status_is_error_ = true;
+        SetActionStatus("Failed to restore Link palettes: " +
+                            std::string(pal_status.message()),
+                        /*is_error=*/true, /*emit_toast=*/true);
         return;
       }
     }
@@ -1773,9 +2077,9 @@ void LinkSpritePanel::ResetToVanilla() {
           rom_->WriteVector(static_cast<int>(pre_import_backup_->glove_offset),
                             pre_import_backup_->glove_bytes);
       if (!glove_status.ok()) {
-        action_status_ = "Failed to restore Link gloves: " +
-                         std::string(glove_status.message());
-        action_status_is_error_ = true;
+        SetActionStatus("Failed to restore Link gloves: " +
+                            std::string(glove_status.message()),
+                        /*is_error=*/true, /*emit_toast=*/true);
         return;
       }
     }
@@ -1784,15 +2088,15 @@ void LinkSpritePanel::ResetToVanilla() {
     has_unsaved_changes_ = false;
     sheets_loaded_ = false;
     load_status_ = absl::OkStatus();
-    action_status_ = "Restored Link sheets to pre-import ROM state.";
-    action_status_is_error_ = false;
+    SetActionStatus("Restored Link sheets to pre-import ROM state.",
+                    /*is_error=*/false, /*emit_toast=*/true);
     return;
   }
   loaded_zspr_.reset();
   sheets_loaded_ = false;
   load_status_ = absl::OkStatus();
-  action_status_ = "Reloaded Link sheets from current ROM.";
-  action_status_is_error_ = false;
+  SetActionStatus("Reloaded Link sheets from current ROM.",
+                  /*is_error=*/false, /*emit_toast=*/true);
 }
 
 void LinkSpritePanel::OpenSheetInPixelEditor() {

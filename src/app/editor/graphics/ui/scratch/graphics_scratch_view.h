@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_UI_SCRATCH_GRAPHICS_SCRATCH_VIEW_H_
 #define YAZE_APP_EDITOR_GRAPHICS_UI_SCRATCH_GRAPHICS_SCRATCH_VIEW_H_
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <optional>
@@ -180,14 +181,91 @@ class GraphicsScratchView : public WindowContent {
   const std::string& last_error() const { return error_; }
   void CancelSync() { sync_task_.Cancel(); }
   absl::Status WaitForSync();
-  const CustomSheetBinding* SelectedBinding() const;
-  const CustomSheetBinding* BindingFor(uint64_t asset_id) const;
-  GraphicsScratchAsset* AssetById(uint64_t asset_id);
-  const GraphicsScratchAsset* AssetById(uint64_t asset_id) const;
-  bool SelectAsset(uint64_t asset_id);
-  bool CanEditPixel(uint64_t asset_id, int x, int y) const;
-  bool IsColorAllowedForAsset(uint64_t asset_id, int index) const;
-  bool IsColorAllowedForSelected(int index) const;
+  const CustomSheetBinding* SelectedBinding() const {
+    const auto* asset = Selected();
+    return asset ? BindingFor(asset->id) : nullptr;
+  }
+  const CustomSheetBinding* BindingFor(uint64_t asset_id) const {
+    const auto it = custom_bindings_.find(asset_id);
+    return it == custom_bindings_.end() ? nullptr : &it->second;
+  }
+  GraphicsScratchAsset* AssetById(uint64_t asset_id) {
+    for (auto& asset : library_.assets) {
+      if (asset.id == asset_id)
+        return &asset;
+    }
+    return nullptr;
+  }
+  const GraphicsScratchAsset* AssetById(uint64_t asset_id) const {
+    for (const auto& asset : library_.assets) {
+      if (asset.id == asset_id)
+        return &asset;
+    }
+    return nullptr;
+  }
+  bool SelectAsset(uint64_t asset_id) {
+    if (!AssetById(asset_id))
+      return false;
+    selected_id_ = asset_id;
+    SyncRenameBuffer();
+    return true;
+  }
+  bool CanEditPixel(uint64_t asset_id, int x, int y) const {
+    const auto* asset = AssetById(asset_id);
+    if (!asset || !asset->ContainsPixel(x, y))
+      return false;
+    const auto* binding = BindingFor(asset_id);
+    return !binding ||
+           (binding->editable_tiles & (uint64_t{1} << ((y / 8) * 16 + x / 8)));
+  }
+  bool IsColorAllowedForAsset(uint64_t asset_id, int index) const {
+    const auto* asset = AssetById(asset_id);
+    if (!asset || index < 0 || index >= (1 << asset->bpp))
+      return false;
+    const auto* binding = BindingFor(asset->id);
+    return !binding ||
+           core::IsCustomGfxIndexAllowed(binding->allowed_index_mask, index);
+  }
+  bool IsColorAllowedForSelected(int index) const {
+    return IsColorAllowedForAsset(selected_id_, index);
+  }
+  // Mode-safety shortcut gate: shortcuts only fire when focused and no text
+  // field or modal/context popup holds input.
+  static bool CanHandleScratchShortcuts(bool focused, bool want_text_input,
+                                        bool any_popup) {
+    return focused && !want_text_input && !any_popup;
+  }
+  // Cancels an in-progress paint/external stroke, restoring pre-stroke pixels
+  // and dirty state without pushing an Undo entry.
+  bool CancelActiveStroke() {
+    if (!stroke_)
+      return false;
+    const uint64_t canceled_id = stroke_asset_id_;
+    const bool was_dirty = stroke_had_dirty_asset_;
+    library_ = std::move(*stroke_);
+    stroke_.reset();
+    stroke_asset_id_ = 0;
+    external_stroke_active_ = false;
+    stroke_had_dirty_asset_ = false;
+    if (canceled_id != 0 && !was_dirty) {
+      dirty_asset_ids_.erase(canceled_id);
+    }
+    ++revision_;
+    if (canceled_id != 0 && on_asset_mutated_) {
+      on_asset_mutated_(canceled_id);
+    }
+    viewer_status_ = "Stroke canceled; pixels restored.";
+    viewer_status_is_error_ = false;
+    return true;
+  }
+  bool HasPendingRemoveConfirm() const {
+    return confirm_remove_asset_id_ != 0 &&
+           confirm_remove_asset_id_ == selected_id_;
+  }
+  void RequestRemoveConfirm(uint64_t asset_id) {
+    confirm_remove_asset_id_ = asset_id;
+  }
+  void CancelRemoveConfirm() { confirm_remove_asset_id_ = 0; }
   absl::Status CopyTileFrom(uint64_t source_id, int source_tile,
                             int target_tile);
   absl::Status PaintSelectedPixel(int x, int y, int color_index);
@@ -271,7 +349,20 @@ class GraphicsScratchView : public WindowContent {
   absl::Status FinalizeFailedSync(const absl::Status& failure,
                                   const BackgroundCommandTask::Snapshot& snap);
   void SetStatus(absl::Status status);
-  void SyncRenameBuffer();
+  void SyncRenameBuffer() {
+    const auto* asset = Selected();
+    if (!asset) {
+      rename_asset_id_ = 0;
+      rename_buffer_.clear();
+      confirm_remove_asset_id_ = 0;
+      return;
+    }
+    if (rename_asset_id_ != asset->id) {
+      rename_asset_id_ = asset->id;
+      rename_buffer_ = asset->name;
+      confirm_remove_asset_id_ = 0;
+    }
+  }
   void RefreshAssetFilter(bool query_changed);
   void DrawAssetLibrary(bool compact_stacked, float width);
   void DrawSelectedAsset();
@@ -289,17 +380,35 @@ class GraphicsScratchView : public WindowContent {
   gfx::Bitmap* EnsureAssetBitmap(const GraphicsScratchAsset& asset);
   void RetireUnusedAssetBitmaps();
   void AcceptSheetDrops();
-  GraphicsScratchAsset* Selected();
-  const GraphicsScratchAsset* Selected() const;
-  void EnsureSelectedColorAllowed(const GraphicsScratchAsset& asset);
+  GraphicsScratchAsset* Selected() { return AssetById(selected_id_); }
+  const GraphicsScratchAsset* Selected() const {
+    return AssetById(selected_id_);
+  }
+  void EnsureSelectedColorAllowed(const GraphicsScratchAsset& asset) {
+    const int max_colors = 1 << asset.bpp;
+    color_ = std::clamp(color_, 0, max_colors - 1);
+    if (IsColorAllowedForSelected(color_))
+      return;
+    for (int i = 1; i < max_colors; ++i) {
+      if (IsColorAllowedForSelected(i)) {
+        color_ = i;
+        return;
+      }
+    }
+    if (IsColorAllowedForSelected(0))
+      color_ = 0;
+  }
   GraphicsEditorState* state_;
   UndoManager* history_;
   GraphicsScratchLibrary library_;
   std::optional<GraphicsScratchLibrary> stroke_;
   uint64_t stroke_asset_id_ = 0;
   bool external_stroke_active_ = false;
+  bool stroke_had_dirty_asset_ = false;
+  bool suppress_paint_until_release_ = false;
   uint64_t selected_id_ = 0;
   uint64_t rename_asset_id_ = 0;
+  uint64_t confirm_remove_asset_id_ = 0;
   uint64_t revision_ = 1;
   std::set<uint64_t> dirty_asset_ids_;
   std::string path_;

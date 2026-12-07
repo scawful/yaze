@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "app/editor/graphics/sheet_png_transfer.h"
+#include "app/editor/graphics/ui/image_import/image_import_view.h"
+#include "app/editor/registry/undo_manager.h"
 #include "app/gfx/types/snes_tile.h"
 #include "util/indexed_png.h"
 #include "zelda3/gfx_sheet_png.h"
@@ -620,6 +622,73 @@ TEST(SheetImageImport, ApplyImportedSheetRegion4bppEnforcesDepthAndMask) {
   opts.max_bpp = 4;
   opts.allowed_index_mask = static_cast<uint16_t>(~(1u << 14));
   EXPECT_FALSE(ApplyImportedSheetRegion(base, patch, opts).ok());
+}
+
+TEST(SheetImageImport,
+     SummarizeImageImportDiagnosticsReportsDimensionsBppAndFit) {
+  const auto strip = StripImage(128, 32);
+  auto exact =
+      PrepareImportedSheetImage(strip, SheetImageColorMode::kAutomatic, 3);
+  ASSERT_TRUE(exact.ok()) << exact.status();
+
+  const auto diag3 = SummarizeImageImportDiagnostics(strip, *exact, 3);
+  EXPECT_EQ(diag3.source_width, 128);
+  EXPECT_EQ(diag3.source_height, 32);
+  EXPECT_EQ(diag3.result_width, 128);
+  EXPECT_EQ(diag3.result_height, 32);
+  EXPECT_EQ(diag3.target_bpp, 3);
+  EXPECT_EQ(diag3.max_colors_for_bpp, 8);
+  EXPECT_TRUE(diag3.strip_removed);
+  EXPECT_FALSE(diag3.padded_to_tile8);
+  EXPECT_FALSE(diag3.exceeds_bpp);
+  EXPECT_TRUE(diag3.fits_sheet_dimensions);
+  EXPECT_TRUE(diag3.tile8_aligned);
+  EXPECT_EQ(diag3.max_index, 7);
+  EXPECT_EQ(diag3.unique_indices_used, 8u);
+
+  const auto diag2 = SummarizeImageImportDiagnostics(strip, *exact, 2);
+  EXPECT_TRUE(diag2.exceeds_bpp);
+  EXPECT_EQ(diag2.max_colors_for_bpp, 4);
+
+  // Non-8x8 oversized source pads to Tile8 and flags sheet-dimension overflow.
+  util::PngImage wide;
+  wide.width = 130;
+  wide.height = 10;
+  wide.rgba.assign(static_cast<size_t>(wide.width) * wide.height * 4, 255);
+  auto reduced =
+      PrepareImportedSheetImage(wide, SheetImageColorMode::kReduce, 3);
+  ASSERT_TRUE(reduced.ok()) << reduced.status();
+  const auto diag_wide = SummarizeImageImportDiagnostics(wide, *reduced, 3);
+  EXPECT_TRUE(diag_wide.padded_to_tile8);
+  EXPECT_EQ(diag_wide.result_width, 136);
+  EXPECT_EQ(diag_wide.result_height, 16);
+  EXPECT_FALSE(diag_wide.fits_sheet_dimensions);
+  EXPECT_TRUE(diag_wide.tile8_aligned);
+}
+
+TEST(SheetImageImport,
+     ImageImportViewCancelPendingImportClearsStageWithoutMutatingSheet) {
+  GraphicsEditorState state;
+  UndoManager undo;
+  ImageImportView view(&state, &undo);
+
+  const auto strip = StripImage(64, 16);
+  view.LoadFromPngImage(strip, "test_strip.png", 3);
+  ASSERT_TRUE(view.has_loaded_image());
+  const auto diag = view.CurrentDiagnostics();
+  ASSERT_TRUE(diag.has_value());
+  EXPECT_EQ(diag->result_width, 64);
+  EXPECT_EQ(diag->result_height, 16);
+  EXPECT_TRUE(diag->fits_sheet_dimensions);
+  EXPECT_TRUE(state.modified_sheets.empty());
+
+  view.CancelPendingImport(true);
+  EXPECT_FALSE(view.has_loaded_image());
+  EXPECT_FALSE(view.CurrentDiagnostics().has_value());
+  EXPECT_FALSE(view.status_is_error());
+  EXPECT_NE(view.status().find("cancelled"), std::string::npos);
+  EXPECT_TRUE(state.modified_sheets.empty());
+  EXPECT_FALSE(undo.CanUndo());
 }
 
 }  // namespace

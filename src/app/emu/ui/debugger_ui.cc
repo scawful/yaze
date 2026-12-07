@@ -1,13 +1,21 @@
 #include "app/emu/ui/debugger_ui.h"
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "app/emu/cpu/cpu.h"
+#include "app/emu/debug/breakpoint_manager.h"
 #include "app/emu/emulator.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/imgui_memory_editor.h"
 #include "imgui/imgui.h"
 #include "util/log.h"
@@ -34,7 +42,62 @@ void AddSectionSpacing() {
   ImGui::Spacing();
 }
 
+int HexNibble(char ch) {
+  if (ch >= '0' && ch <= '9') {
+    return ch - '0';
+  }
+  if (ch >= 'a' && ch <= 'f') {
+    return 10 + (ch - 'a');
+  }
+  if (ch >= 'A' && ch <= 'F') {
+    return 10 + (ch - 'A');
+  }
+  return -1;
+}
+
+bool HasEnabledCpuBreakpoint(const BreakpointManager& bp_manager) {
+  for (const auto& bp :
+       bp_manager.GetBreakpoints(BreakpointManager::CpuType::CPU_65816)) {
+    if (bp.enabled) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const char* CpuTypeShortLabel(BreakpointManager::CpuType cpu_type) {
+  return cpu_type == BreakpointManager::CpuType::SPC700 ? "SPC700" : "65816";
+}
+
 }  // namespace
+
+std::optional<uint32_t> ParseBreakpointAddress(std::string_view raw) {
+  std::string_view text = absl::StripAsciiWhitespace(raw);
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  if (text.front() == '$') {
+    text.remove_prefix(1);
+  } else if (text.size() >= 2 && text[0] == '0' &&
+             (text[1] == 'x' || text[1] == 'X')) {
+    text.remove_prefix(2);
+  }
+  if (text.empty() || text.size() > 6) {
+    return std::nullopt;
+  }
+  uint32_t value = 0;
+  for (char ch : text) {
+    const int nibble = HexNibble(ch);
+    if (nibble < 0) {
+      return std::nullopt;
+    }
+    value = (value << 4) | static_cast<uint32_t>(nibble);
+  }
+  if (value > 0xFFFFFFu) {
+    return std::nullopt;
+  }
+  return value;
+}
 
 void RenderModernCpuDebugger(Emulator* emu) {
   if (!emu)
@@ -58,23 +121,41 @@ void RenderModernCpuDebugger(Emulator* emu) {
   if (ImGui::CollapsingHeader(ICON_MD_SETTINGS " Controls",
                               ImGuiTreeNodeFlags_DefaultOpen)) {
     gui::StyleVarGuard frame_padding(ImGuiStyleVar_FramePadding, ImVec2(8, 6));
+    const bool is_running = emu->running();
 
-    if (ImGui::Button(ICON_MD_SKIP_NEXT " Step", ImVec2(100, kButtonHeight))) {
-      cpu.RunOpcode();
+    {
+      gui::DisabledScope disable_step(is_running);
+      if (ImGui::Button(ICON_MD_SKIP_NEXT " Step",
+                        ImVec2(100, kButtonHeight))) {
+        cpu.RunOpcode();
+      }
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Execute single instruction");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(is_running
+                            ? "Pause emulation before stepping one instruction"
+                            : "Execute single 65816 instruction");
     }
 
     ImGui::SameLine();
+    const bool has_enabled_bp =
+        HasEnabledCpuBreakpoint(emu->breakpoint_manager());
+    const bool can_run_to_bp = !is_running && has_enabled_bp;
     {
-      gui::DisabledScope disabled_run_to_bp(true);
-      ImGui::Button(ICON_MD_FAST_FORWARD " Run to BP",
-                    ImVec2(120, kButtonHeight));
+      gui::DisabledScope disabled_run_to_bp(!can_run_to_bp);
+      if (ImGui::Button(ICON_MD_FAST_FORWARD " Run to BP",
+                        ImVec2(120, kButtonHeight))) {
+        emu->set_running(true);
+      }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          "CPU execution does not currently hook interactive breakpoints");
+      if (is_running) {
+        ImGui::SetTooltip("Emulation is already running");
+      } else if (!has_enabled_bp) {
+        ImGui::SetTooltip("Add and enable a 65816 execute breakpoint first");
+      } else {
+        ImGui::SetTooltip(
+            "Resume execution until an enabled 65816 breakpoint hits");
+      }
     }
   }
 
@@ -90,6 +171,8 @@ void RenderModernCpuDebugger(Emulator* emu) {
       ImGui::TableSetupColumn("Reg", ImGuiTableColumnFlags_WidthFixed, 40.0f);
       ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 70.0f);
       ImGui::TableHeadersRow();
+
+      gui::ScopedTabularFont tabular;
 
       // Row 1: A, X
       ImGui::TableNextRow();
@@ -170,30 +253,66 @@ void RenderModernCpuDebugger(Emulator* emu) {
 
   AddSpacing();
 
-  // Breakpoint Management
+  // Breakpoint Management (wired to live BreakpointManager checked by CPU)
   if (ImGui::CollapsingHeader(ICON_MD_STOP_CIRCLE " Breakpoints")) {
-    static char bp_input[10] = "";
-    auto breakpoints = emu->GetBreakpoints();
+    static char bp_input[16] = "00FFD9";
+    static bool confirm_clear_cpu_bps = false;
+    auto& bp_manager = emu->breakpoint_manager();
+    auto breakpoints =
+        bp_manager.GetBreakpoints(BreakpointManager::CpuType::CPU_65816);
 
+    const auto parsed_addr = ParseBreakpointAddress(bp_input);
+    bool submit_add = false;
     {
-      gui::DisabledScope disabled_add_bp(true);
-      ImGui::SetNextItemWidth(150);
-      ImGui::InputTextWithHint("##BP", "Address (hex)", bp_input,
-                               sizeof(bp_input),
-                               ImGuiInputTextFlags_CharsHexadecimal);
-      ImGui::SameLine();
-      ImGui::Button(ICON_MD_ADD " Add Breakpoint");
+      gui::ScopedTabularFont tabular;
+      ImGui::SetNextItemWidth(130);
+      if (ImGui::InputTextWithHint("##BP", "$00FFD9", bp_input,
+                                   sizeof(bp_input),
+                                   ImGuiInputTextFlags_CharsUppercase |
+                                       ImGuiInputTextFlags_EnterReturnsTrue)) {
+        submit_add = true;
+      }
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope disabled_add_bp(!parsed_addr.has_value());
+      if (ImGui::Button(ICON_MD_ADD " Add")) {
+        submit_add = true;
+      }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
-          "CPU execution does not currently hook interactive breakpoints");
+          parsed_addr.has_value()
+              ? "Add 65816 execute breakpoint at this 24-bit SNES address"
+              : "Enter a valid 24-bit hex address (e.g. $00FFD9)");
+    }
+
+    if (submit_add && parsed_addr.has_value()) {
+      bp_manager.AddBreakpoint(*parsed_addr, BreakpointManager::Type::EXECUTE,
+                               BreakpointManager::CpuType::CPU_65816, "",
+                               absl::StrFormat("BP at $%06X", *parsed_addr));
+      confirm_clear_cpu_bps = false;
     }
 
     ImGui::SameLine();
-    {
+    if (!confirm_clear_cpu_bps) {
       gui::DisabledScope disabled_clear(breakpoints.empty());
-      if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All", ImVec2(100, 0))) {
-        emu->ClearAllBreakpoints();
+      if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All")) {
+        confirm_clear_cpu_bps = true;
+      }
+      if (breakpoints.empty() &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("No 65816 breakpoints to clear");
+      }
+    } else {
+      if (gui::ColoredButton(ICON_MD_WARNING " Confirm Clear",
+                             gui::ButtonType::Warning)) {
+        bp_manager.ClearAll(BreakpointManager::CpuType::CPU_65816);
+        confirm_clear_cpu_bps = false;
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Cancel##clear_cpu_bp")) {
+        confirm_clear_cpu_bps = false;
       }
     }
 
@@ -202,16 +321,26 @@ void RenderModernCpuDebugger(Emulator* emu) {
     // List breakpoints
     if (!breakpoints.empty()) {
       ImGui::BeginChild("##BPList", ImVec2(0, 150), ImGuiChildFlags_Borders);
-      for (size_t i = 0; i < breakpoints.size(); ++i) {
-        uint32_t bp = breakpoints[i];
-        gui::IdScope bp_id(static_cast<int>(i));
+      for (const auto& bp : breakpoints) {
+        gui::IdScope bp_id(static_cast<int>(bp.id));
 
-        ImGui::TextColored(ConvertColorToImVec4(theme.accent),
-                           ICON_MD_STOP " $%06X", bp);
-
-        ImGui::SameLine(200);
+        bool enabled = bp.enabled;
+        if (ImGui::Checkbox("##en", &enabled)) {
+          bp_manager.SetEnabled(bp.id, enabled);
+        }
+        ImGui::SameLine();
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::TextColored(
+              ConvertColorToImVec4(bp.enabled ? theme.accent
+                                              : theme.text_disabled),
+              ICON_MD_STOP " $%06X", bp.address);
+          ImGui::SameLine();
+          ImGui::TextDisabled("(hits: %u)", bp.hit_count);
+        }
+        ImGui::SameLine();
         if (ImGui::SmallButton(ICON_MD_DELETE " Remove")) {
-          cpu.ClearBreakpoint(bp);
+          bp_manager.RemoveBreakpoint(bp.id);
         }
       }
       ImGui::EndChild();
@@ -236,41 +365,121 @@ void RenderBreakpointList(Emulator* emu) {
                      ICON_MD_STOP_CIRCLE " Breakpoint Manager");
   AddSectionSpacing();
 
-  auto breakpoints = emu->GetBreakpoints();
+  auto& bp_manager = emu->breakpoint_manager();
+  auto breakpoints = bp_manager.GetAllBreakpoints();
 
-  ImGui::Text("Active Breakpoints: %zu", breakpoints.size());
   {
-    gui::DisabledScope disabled_add_bp(true);
-    ImGui::Button(ICON_MD_ADD " Add Breakpoint");
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("Active Breakpoints: %zu", breakpoints.size());
+  }
+
+  static char bp_addr_input[16] = "00FFD9";
+  static bool confirm_clear_all = false;
+  const auto parsed_addr = ParseBreakpointAddress(bp_addr_input);
+  bool submit_add = false;
+
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::InputTextWithHint("##bp_mgr_addr", "$00FFD9", bp_addr_input,
+                                 sizeof(bp_addr_input),
+                                 ImGuiInputTextFlags_CharsUppercase |
+                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
+      submit_add = true;
+    }
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disabled_add_bp(!parsed_addr.has_value());
+    if (ImGui::Button(ICON_MD_ADD " Add Breakpoint")) {
+      submit_add = true;
+    }
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
-        "CPU execution does not currently hook interactive breakpoints");
+        parsed_addr.has_value()
+            ? "Add 65816 execute breakpoint (checked during CPU execution)"
+            : "Enter a valid 24-bit hex address (e.g. $00FFD9 or 0x00FFD9)");
+  }
+
+  if (submit_add && parsed_addr.has_value()) {
+    bp_manager.AddBreakpoint(*parsed_addr, BreakpointManager::Type::EXECUTE,
+                             BreakpointManager::CpuType::CPU_65816, "",
+                             absl::StrFormat("BP at $%06X", *parsed_addr));
+    confirm_clear_all = false;
+  }
+
+  ImGui::SameLine();
+  if (!confirm_clear_all) {
+    gui::DisabledScope disabled_clear(breakpoints.empty());
+    if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All")) {
+      confirm_clear_all = true;
+    }
+    if (breakpoints.empty() &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("No breakpoints to clear");
+    }
+  } else {
+    if (gui::ColoredButton(ICON_MD_WARNING " Confirm Clear",
+                           gui::ButtonType::Warning)) {
+      bp_manager.ClearAll();
+      confirm_clear_all = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel##clear_all_bp")) {
+      confirm_clear_all = false;
+    }
+  }
+
+  if (!parsed_addr.has_value() && bp_addr_input[0] != '\0') {
+    ImGui::TextColored(
+        ConvertColorToImVec4(theme.error), ICON_MD_ERROR_OUTLINE
+        " Invalid 24-bit hex address (expected $000000-$FFFFFF)");
   }
   AddSpacing();
 
+  breakpoints = bp_manager.GetAllBreakpoints();
   if (!breakpoints.empty()) {
-    if (ImGui::BeginTable("BreakpointTable", 3,
+    if (ImGui::BeginTable("BreakpointTable", 5,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-      ImGui::TableSetupColumn(ICON_MD_TAG, ImGuiTableColumnFlags_WidthFixed,
-                              40);
-      ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, 100);
+      ImGui::TableSetupColumn("On", ImGuiTableColumnFlags_WidthFixed, 34);
+      ImGui::TableSetupColumn("CPU", ImGuiTableColumnFlags_WidthFixed, 56);
+      ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, 84);
+      ImGui::TableSetupColumn("Hits", ImGuiTableColumnFlags_WidthFixed, 54);
       ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableHeadersRow();
 
-      for (size_t i = 0; i < breakpoints.size(); ++i) {
+      for (const auto& bp : breakpoints) {
+        gui::IdScope bp_id(static_cast<int>(bp.id));
         ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::TextColored(ConvertColorToImVec4(theme.error), ICON_MD_STOP);
 
         ImGui::TableNextColumn();
-        ImGui::TextColored(ConvertColorToImVec4(theme.accent), "$%06X",
-                           breakpoints[i]);
+        bool enabled = bp.enabled;
+        if (ImGui::Checkbox("##bp_enabled", &enabled)) {
+          bp_manager.SetEnabled(bp.id, enabled);
+        }
 
         ImGui::TableNextColumn();
-        gui::IdScope bp_id(static_cast<int>(i));
+        ImGui::TextDisabled("%s", CpuTypeShortLabel(bp.cpu));
+
+        ImGui::TableNextColumn();
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::TextColored(
+              ConvertColorToImVec4(bp.enabled ? theme.accent
+                                              : theme.text_disabled),
+              "$%06X", bp.address);
+        }
+
+        ImGui::TableNextColumn();
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::Text("%u", bp.hit_count);
+        }
+
+        ImGui::TableNextColumn();
         if (ImGui::SmallButton(ICON_MD_DELETE " Remove")) {
-          emu->snes().cpu().ClearBreakpoint(breakpoints[i]);
+          bp_manager.RemoveBreakpoint(bp.id);
         }
       }
 
@@ -348,8 +557,11 @@ void RenderCpuInstructionLog(Emulator* emu, uint32_t log_size) {
 
   // Show DisassemblyViewer stats instead
   ImGui::Text(ICON_MD_INFO " DisassemblyViewer Active:");
-  ImGui::BulletText("Unique addresses: %zu",
-                    emu->disassembly_viewer().GetInstructionCount());
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::BulletText("Unique addresses: %zu",
+                      emu->disassembly_viewer().GetInstructionCount());
+  }
   ImGui::BulletText("Recording: %s",
                     emu->disassembly_viewer().IsRecording() ? "ON" : "OFF");
   ImGui::BulletText("Auto-scroll: Available in viewer");
@@ -428,8 +640,11 @@ void RenderApuDebugger(Emulator* emu) {
       AddSpacing();
       ImGui::Text(ICON_MD_CLOUD_UPLOAD " Transfer Progress:");
       ImGui::Indent();
-      ImGui::BulletText("Bytes: %d", tracker.GetBytesTransferred());
-      ImGui::BulletText("Blocks: %d", tracker.GetBlockCount());
+      {
+        gui::ScopedTabularFont tabular;
+        ImGui::BulletText("Bytes: %d", tracker.GetBytesTransferred());
+        ImGui::BulletText("Blocks: %d", tracker.GetBlockCount());
+      }
 
       auto progress = tracker.GetTransferProgress();
       if (!progress.empty()) {
@@ -456,6 +671,7 @@ void RenderApuDebugger(Emulator* emu) {
                          ICON_MD_INFO " No port activity yet");
     } else {
       // Show last 50 entries
+      gui::ScopedTabularFont tabular;
       int start_idx = std::max(0, static_cast<int>(history.size()) - 50);
       for (size_t i = start_idx; i < history.size(); ++i) {
         const auto& entry = history[i];
@@ -494,6 +710,7 @@ void RenderApuDebugger(Emulator* emu) {
       ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableHeadersRow();
 
+      gui::ScopedTabularFont tabular;
       for (int i = 0; i < 4; ++i) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
@@ -623,10 +840,13 @@ void RenderAIAgentPanel(Emulator* emu) {
                               ImGuiTreeNodeFlags_DefaultOpen)) {
     auto metrics = emu->GetMetrics();
 
-    ImGui::BulletText("FPS: %.2f", metrics.fps);
-    ImGui::BulletText("Cycles: %llu", metrics.cycles);
-    ImGui::BulletText("CPU PC: $%02X:%04X", metrics.cpu_pb, metrics.cpu_pc);
-    ImGui::BulletText("Audio Queued: %u frames", metrics.audio_frames_queued);
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::BulletText("FPS: %.2f", metrics.fps);
+      ImGui::BulletText("Cycles: %llu", metrics.cycles);
+      ImGui::BulletText("CPU PC: $%02X:%04X", metrics.cpu_pb, metrics.cpu_pc);
+      ImGui::BulletText("Audio Queued: %u frames", metrics.audio_frames_queued);
+    }
     ImGui::BulletText("Running: %s", metrics.is_running ? "YES" : "NO");
   }
 

@@ -9,6 +9,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/system/session/pending_rom_model_changes.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
 #include "core/proposal_queue.h"
 #include "imgui/imgui.h"
@@ -88,7 +89,7 @@ struct PrivateRomDiffView {
       for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row) {
         const size_t index = visible[row];
         const auto& h = diff.ranges[index];
-        ImGui::PushID(static_cast<int>(index));
+        gui::IdScope row_id(static_cast<int>(index));
         ImGui::TableNextRow(0, ImGui::GetFrameHeightWithSpacing());
         ImGui::TableSetColumnIndex(0);
         if (h.state == State::kApplicable) {
@@ -110,7 +111,6 @@ struct PrivateRomDiffView {
         ImGui::Text("%zu%s", h.end - h.begin, h.resizes_rom ? " (resize)" : "");
         ImGui::TableSetColumnIndex(3);
         ImGui::TextUnformatted(StateName(h.state));
-        ImGui::PopID();
       }
     }
     ImGui::EndTable();
@@ -248,39 +248,40 @@ void EditorManager::DrawPrivateRomDiffForReview() {
       }
       view->DrawRanges();
       view->DrawBytes();
-      ImGui::BeginDisabled(!same_session || !view->selected_count);
-      if (ImGui::Button("Save merged copy…")) {
-        const char* ext = view->diff.current_header.empty() ? "sfc" : "smc";
-        const auto ready = CheckComparisonSource(*this);
-        std::string path;
-        if (ready.ok()) {
-          path = util::FileDialogWrapper::ShowSaveFileDialog("merged", ext);
-        } else {
-          view->status = std::string(ready.message());
-        }
-        if (!path.empty()) {
-          view->exported.clear();
-          std::vector<size_t> indices;
-          for (size_t i = 0; i < view->selected.size(); ++i)
-            if (view->selected[i])
-              indices.push_back(i);
-          auto status = owns_view() ? CheckComparisonSource(*this)
-                                    : absl::FailedPreconditionError(
-                                          "Return to the original session to "
-                                          "export this comparison.");
-          if (status.ok()) {
-            const auto* current = GetCurrentRom();
-            status = rom::ExportPrivateRomMerge(
-                view->diff, indices, current->vector(),
-                current->copier_header(), path, &view->exported_sha256);
+      {
+        gui::DisabledScope disable_save(!same_session || !view->selected_count);
+        if (ImGui::Button("Save merged copy…")) {
+          const char* ext = view->diff.current_header.empty() ? "sfc" : "smc";
+          const auto ready = CheckComparisonSource(*this);
+          std::string path;
+          if (ready.ok()) {
+            path = util::FileDialogWrapper::ShowSaveFileDialog("merged", ext);
+          } else {
+            view->status = std::string(ready.message());
           }
-          view->status =
-              status.ok() ? "Saved " + path : std::string(status.message());
-          if (status.ok())
-            view->exported = path;
+          if (!path.empty()) {
+            view->exported.clear();
+            std::vector<size_t> indices;
+            for (size_t i = 0; i < view->selected.size(); ++i)
+              if (view->selected[i])
+                indices.push_back(i);
+            auto status = owns_view() ? CheckComparisonSource(*this)
+                                      : absl::FailedPreconditionError(
+                                            "Return to the original session to "
+                                            "export this comparison.");
+            if (status.ok()) {
+              const auto* current = GetCurrentRom();
+              status = rom::ExportPrivateRomMerge(
+                  view->diff, indices, current->vector(),
+                  current->copier_header(), path, &view->exported_sha256);
+            }
+            view->status =
+                status.ok() ? "Saved " + path : std::string(status.message());
+            if (status.ok())
+              view->exported = path;
+          }
         }
       }
-      ImGui::EndDisabled();
       ImGui::SameLine();
       ImGui::Text("%zu selected", view->selected_count);
     }

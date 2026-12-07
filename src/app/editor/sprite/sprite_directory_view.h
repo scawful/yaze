@@ -95,6 +95,15 @@ class SpriteDirectoryView {
     filter_ = std::string(filter);
     return Matches(entry);
   }
+  bool HasActiveFilters() const {
+    return !filter_.empty() || status_filter_ != 0 || only_with_notes_;
+  }
+  void ClearFilters() {
+    filter_.clear();
+    status_filter_ = 0;
+    only_with_notes_ = false;
+  }
+  size_t MatchingEntryCount() const;
 
   // Notes and ideas shared with Draft dialogue callbacks, which may run
   // after this view moves on to another project.

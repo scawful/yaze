@@ -1,5 +1,8 @@
+#include "app/editor/graphics/gfx_group_editor.h"
 #include "app/editor/graphics/graphics_edit_context.h"
+#include "app/editor/graphics/ui/usage/usage_preview_view.h"
 #include "app/editor/graphics/usage_preview.h"
+#include "app/editor/registry/undo_manager.h"
 
 #include <gtest/gtest.h>
 
@@ -339,6 +342,59 @@ TEST(GraphicsUsagePreviewTest, SharedUsesGroupByPlacementAndRetainBothReasons) {
   EXPECT_TRUE(pattern.front().shares_palette);
   EXPECT_EQ(pattern.front().references.size(), 2u);
   EXPECT_EQ(pattern.back().object_index, 1u);
+}
+
+TEST(GraphicsUsagePreviewTest,
+     MatchesSharedUseFilterHandlesHexPrefixesObjectsAndReasons) {
+  EXPECT_TRUE(MatchesSharedUseFilter(0x04A, 0x105, true, false, ""));
+  EXPECT_TRUE(MatchesSharedUseFilter(0x04A, 0x105, true, false, "$04A"));
+  EXPECT_TRUE(MatchesSharedUseFilter(0x04A, 0x105, true, false, "0x4a"));
+  EXPECT_TRUE(MatchesSharedUseFilter(0x04A, 0x105, true, false, "105"));
+  EXPECT_TRUE(MatchesSharedUseFilter(0x04A, 0x105, true, false, "pix"));
+  EXPECT_FALSE(MatchesSharedUseFilter(0x04A, 0x105, true, false, "palette"));
+  EXPECT_TRUE(MatchesSharedUseFilter(0x04A, 0x105, false, true, "PAL"));
+  EXPECT_FALSE(MatchesSharedUseFilter(0x04A, 0x105, true, true, "$099"));
+}
+
+TEST(GraphicsUsagePreviewTest,
+     GfxGroupEditorTracksModifiedSlotsAndResetsToBaseline) {
+  SyntheticGame game(0);
+  game.game_data.gfx_groups_loaded = true;
+  game.game_data.main_blockset_ids[2] = {0x10, 0x11, 0x12, 0x13,
+                                         0x14, 0x15, 0x16, 0x17};
+  game.game_data.room_blockset_ids[5] = {0x00, 0x20, 0x21, 0x22};
+
+  UndoManager undo;
+  GfxGroupEditor editor;
+  editor.SetRom(&game.rom);
+  editor.SetGameData(&game.game_data);
+  editor.SetUndoManager(&undo);
+  editor.EnsureBaselineCaptured();
+
+  EXPECT_EQ(editor.ModifiedSlotCountForBlockset(2), 0);
+  EXPECT_FALSE(editor.IsMainSlotModified(2, 1));
+
+  ASSERT_TRUE(editor.EditMainGraphicsSheet(2, 1, 0x24).ok());
+  ASSERT_TRUE(editor.EditMainGraphicsSheet(2, 5, 0x25).ok());
+  EXPECT_TRUE(editor.IsMainSlotModified(2, 1));
+  EXPECT_TRUE(editor.IsMainSlotModified(2, 5));
+  EXPECT_FALSE(editor.IsMainSlotModified(2, 0));
+  EXPECT_EQ(editor.ModifiedSlotCountForBlockset(2), 2);
+
+  ASSERT_TRUE(editor.EditRoomsetGraphicsSheet(5, 0, 0x26).ok());
+  EXPECT_TRUE(editor.IsRoomsetSlotModified(5, 0));
+  EXPECT_EQ(editor.ModifiedSlotCountForRoomset(5), 1);
+
+  ASSERT_TRUE(editor.ResetBlocksetToBaseline(2).ok());
+  EXPECT_EQ(editor.ModifiedSlotCountForBlockset(2), 0);
+  EXPECT_EQ(game.game_data.main_blockset_ids[2][1], 0x11);
+  EXPECT_EQ(game.game_data.main_blockset_ids[2][5], 0x15);
+
+  // Resetting a blockset leaves roomset modifications intact until confirmed.
+  EXPECT_EQ(editor.ModifiedSlotCountForRoomset(5), 1);
+  ASSERT_TRUE(editor.ResetRoomsetToBaseline(5).ok());
+  EXPECT_EQ(editor.ModifiedSlotCountForRoomset(5), 0);
+  EXPECT_EQ(game.game_data.room_blockset_ids[5][0], 0x00);
 }
 
 class GraphicsUsagePreviewRomTest : public ::testing::Test {

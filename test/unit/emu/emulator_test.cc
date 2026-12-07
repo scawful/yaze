@@ -11,9 +11,13 @@
 #include "app/editor/music/music_editor.h"
 #include "app/editor/music/music_player.h"
 #include "app/emu/audio/audio_backend.h"
+#include "app/emu/ui/debugger_ui.h"
+#include "app/emu/ui/emulator_ui.h"
+#include "app/emu/ui/input_handler.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/widgets/dungeon_object_emulator_preview.h"
+#include "imgui/imgui.h"
 #ifdef YAZE_ENABLE_GRPC
 #include "app/emu/internal_emulator_adapter.h"
 #endif
@@ -291,6 +295,89 @@ TEST(EmulatorTest, PpuOutOfBoundsScanlinesDoNotCorruptMemory) {
 
   // Destruction exercises BackgroundLayer::~BackgroundLayer() integrity.
   snes.reset();
+}
+
+TEST(EmulatorUiTest, ShortcutsGateOnTextInputAndPopups) {
+  EXPECT_TRUE(ui::ShouldHandleEmulatorShortcuts(/*want_text_input=*/false,
+                                                /*any_popup_open=*/false));
+  EXPECT_FALSE(ui::ShouldHandleEmulatorShortcuts(/*want_text_input=*/true,
+                                                 /*any_popup_open=*/false));
+  EXPECT_FALSE(ui::ShouldHandleEmulatorShortcuts(/*want_text_input=*/false,
+                                                 /*any_popup_open=*/true));
+  EXPECT_FALSE(ui::ShouldHandleEmulatorShortcuts(/*want_text_input=*/true,
+                                                 /*any_popup_open=*/true));
+}
+
+TEST(EmulatorUiTest, TabHoldTurboPreservesManualCheckboxState) {
+  ui::TurboHoldState state;
+
+  // Manual turbo off -> Tab hold turns turbo on, release restores off.
+  EXPECT_FALSE(ui::ComputeTurboModeForTabHold(false, true, false, &state));
+  EXPECT_TRUE(ui::ComputeTurboModeForTabHold(true, true, false, &state));
+  EXPECT_TRUE(state.tab_held_active);
+  EXPECT_FALSE(ui::ComputeTurboModeForTabHold(false, true, true, &state));
+  EXPECT_FALSE(state.tab_held_active);
+
+  // Manual turbo on -> idle frames do not overwrite it to false; Tab hold
+  // keeps it on and release restores it to on.
+  EXPECT_TRUE(ui::ComputeTurboModeForTabHold(false, true, true, &state));
+  EXPECT_TRUE(ui::ComputeTurboModeForTabHold(true, true, true, &state));
+  EXPECT_TRUE(ui::ComputeTurboModeForTabHold(false, true, true, &state));
+
+  // If text input takes focus while Tab is held, temporary turbo releases.
+  EXPECT_TRUE(ui::ComputeTurboModeForTabHold(true, true, false, &state));
+  EXPECT_FALSE(ui::ComputeTurboModeForTabHold(true, false, true, &state));
+  EXPECT_FALSE(state.tab_held_active);
+}
+
+TEST(EmulatorUiTest, ParseBreakpointAddressValidates24BitHexFormats) {
+  EXPECT_EQ(ui::ParseBreakpointAddress("00FFD9"), 0x00FFD9u);
+  EXPECT_EQ(ui::ParseBreakpointAddress("$7E0010"), 0x7E0010u);
+  EXPECT_EQ(ui::ParseBreakpointAddress("  0x808000 "), 0x808000u);
+  EXPECT_EQ(ui::ParseBreakpointAddress("0"), 0x000000u);
+  EXPECT_EQ(ui::ParseBreakpointAddress("$FFFFFF"), 0xFFFFFFu);
+
+  EXPECT_EQ(ui::ParseBreakpointAddress(""), std::nullopt);
+  EXPECT_EQ(ui::ParseBreakpointAddress("   "), std::nullopt);
+  EXPECT_EQ(ui::ParseBreakpointAddress("$"), std::nullopt);
+  EXPECT_EQ(ui::ParseBreakpointAddress("0x"), std::nullopt);
+  EXPECT_EQ(ui::ParseBreakpointAddress("ZZZZ"), std::nullopt);
+  EXPECT_EQ(ui::ParseBreakpointAddress("1000000"), std::nullopt);
+}
+
+TEST(EmulatorUiTest, RenderPanelsSmokeWithLiveBreakpointManager) {
+  ImGuiContext* prev_ctx = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  Emulator emulator;
+  const uint32_t bp_id = emulator.breakpoint_manager().AddBreakpoint(
+      0x00FFD9, BreakpointManager::Type::EXECUTE,
+      BreakpointManager::CpuType::CPU_65816, "", "Test BP");
+  ASSERT_EQ(emulator.breakpoint_manager().GetAllBreakpoints().size(), 1u);
+
+  ImGui::NewFrame();
+  if (ImGui::Begin("EmuUiSmoke")) {
+    ui::RenderNavBar(&emulator);
+    ui::RenderBreakpointList(&emulator);
+    ui::RenderModernCpuDebugger(&emulator);
+    ui::RenderSaveStates(&emulator);
+  }
+  ImGui::End();
+  bool show_shortcuts = true;
+  ui::RenderKeyboardShortcuts(&show_shortcuts);
+  EXPECT_TRUE(show_shortcuts);
+  ImGui::EndFrame();
+
+  emulator.breakpoint_manager().RemoveBreakpoint(bp_id);
+  EXPECT_TRUE(emulator.breakpoint_manager().GetAllBreakpoints().empty());
+
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev_ctx);
 }
 
 }  // namespace

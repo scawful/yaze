@@ -10,6 +10,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/draw_sampling.h"
+#include "app/gui/core/theme_manager.h"
 #include "zelda3/graphics/project_graphics_asset_catalog.h"
 
 namespace yaze::editor {
@@ -180,7 +181,10 @@ ImU32 Bgr555ToImU32(uint16_t bgr555, uint8_t alpha) {
   const int r = (bgr555 & 31) * 255 / 31;
   const int g = ((bgr555 >> 5) & 31) * 255 / 31;
   const int b = ((bgr555 >> 10) & 31) * 255 / 31;
-  return IM_COL32(r, g, b, alpha);
+  return (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT) |
+         (static_cast<ImU32>(b) << IM_COL32_B_SHIFT) |
+         (static_cast<ImU32>(g) << IM_COL32_G_SHIFT) |
+         (static_cast<ImU32>(r) << IM_COL32_R_SHIFT);
 }
 
 void DrawCheckerboardBackdrop(ImDrawList* draw, ImVec2 min, ImVec2 max,
@@ -189,8 +193,16 @@ void DrawCheckerboardBackdrop(ImDrawList* draw, ImVec2 min, ImVec2 max,
     return;
   }
   const float step = std::max(3.0f, cell);
-  const ImU32 dark = IM_COL32(28, 31, 36, 255);
-  const ImU32 light = IM_COL32(42, 46, 53, 255);
+  const auto& tm = gui::ThemeManager::Get();
+  const auto& theme = tm.GetCurrentTheme();
+  const bool is_light = tm.IsLightAppearance();
+  const gui::Color base = theme.child_bg.WithAlpha(1.0f);
+  const gui::Color alt =
+      gui::AdjustPerceptualLightness(base, is_light ? -0.06f : 0.06f);
+  const ImU32 dark =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(base));
+  const ImU32 light =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(alt));
   draw->AddRectFilled(min, max, dark);
   draw->PushClipRect(min, max, true);
   int row = 0;
@@ -234,6 +246,7 @@ void DrawCustomPageThumbnail(ImDrawList* draw,
   if (!draw || max.x <= min.x || max.y <= min.y) {
     return;
   }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (preview == nullptr) {
     DrawCheckerboardBackdrop(draw, min, max, 5.0f);
     if (loading_hint) {
@@ -241,24 +254,33 @@ void DrawCustomPageThumbnail(ImDrawList* draw,
       const ImVec2 sz = ImGui::CalcTextSize(text);
       draw->AddText(ImVec2(min.x + (max.x - min.x - sz.x) * 0.5f,
                            min.y + (max.y - min.y - sz.y) * 0.5f),
-                    IM_COL32(150, 156, 166, 200), text);
+                    ImGui::ColorConvertFloat4ToU32(
+                        gui::ConvertColorToImVec4(theme.text_secondary)),
+                    text);
     }
     return;
   }
   if (preview->failed || !preview->loaded || preview->width <= 0 ||
       preview->height <= 0) {
     DrawCheckerboardBackdrop(draw, min, max, 5.0f);
-    draw->AddRectFilled(min, max, IM_COL32(20, 20, 24, 150));
+    draw->AddRectFilled(
+        min, max,
+        ImGui::ColorConvertFloat4ToU32(
+            gui::ConvertColorToImVec4(theme.background.WithAlpha(0.65f))));
     const char* text = "Preview unavailable";
     const ImVec2 sz = ImGui::CalcTextSize(text);
     draw->AddText(ImVec2(min.x + (max.x - min.x - sz.x) * 0.5f,
                          min.y + (max.y - min.y - sz.y) * 0.5f),
-                  IM_COL32(180, 140, 120, 220), text);
+                  ImGui::ColorConvertFloat4ToU32(
+                      gui::ConvertColorToImVec4(theme.warning)),
+                  text);
     return;
   }
 
-  // Fill letterbox margins darkly so the true sheet bounds stay distinct.
-  draw->AddRectFilled(min, max, IM_COL32(20, 22, 26, 255));
+  // Fill letterbox margins with surface backdrop so true sheet bounds stay distinct.
+  draw->AddRectFilled(min, max,
+                      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(
+                          theme.background.WithAlpha(1.0f))));
   const AspectFittedRect fitted =
       ComputeAspectFittedRect(min, max, preview->width, preview->height);
   DrawCheckerboardBackdrop(draw, fitted.min, fitted.max, 5.0f);
@@ -294,8 +316,10 @@ void DrawCustomPageThumbnail(ImDrawList* draw,
 
   if (fitted.min.x > min.x + 0.5f || fitted.min.y > min.y + 0.5f ||
       fitted.max.x < max.x - 0.5f || fitted.max.y < max.y - 0.5f) {
-    draw->AddRect(fitted.min, fitted.max, IM_COL32(72, 78, 88, 170), 0.0f,
-                  1.0f);
+    draw->AddRect(fitted.min, fitted.max,
+                  ImGui::ColorConvertFloat4ToU32(
+                      gui::ConvertColorToImVec4(theme.border.WithAlpha(0.70f))),
+                  0.0f, 1.0f);
   }
 }
 
@@ -306,10 +330,15 @@ void DrawPaletteSwatchStrip(ImDrawList* draw,
   if (!draw || max.x <= min.x || max.y <= min.y) {
     return;
   }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const int color_count = std::clamp(1 << std::clamp(bpp, 2, 4), 4, 16);
   const int visible_slots = std::max(1, color_count - 1);
   const float slot_w = (max.x - min.x) / static_cast<float>(visible_slots);
-  draw->AddRectFilled(min, max, IM_COL32(20, 22, 26, 255));
+  draw->AddRectFilled(min, max,
+                      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(
+                          theme.background.WithAlpha(1.0f))));
+  const ImU32 disallowed_col = ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(theme.error.WithAlpha(0.70f)));
   for (int i = 1; i < color_count; ++i) {
     const float x0 = min.x + static_cast<float>(i - 1) * slot_w;
     const float x1 = (i == color_count - 1) ? max.x : (x0 + slot_w);
@@ -318,11 +347,12 @@ void DrawPaletteSwatchStrip(ImDrawList* draw,
     draw->AddRectFilled(ImVec2(x0, min.y), ImVec2(x1, max.y),
                         Bgr555ToImU32(palette[static_cast<size_t>(i)], alpha));
     if (!allowed) {
-      draw->AddLine(ImVec2(x0, max.y), ImVec2(x1, min.y),
-                    IM_COL32(180, 70, 70, 170), 1.0f);
+      draw->AddLine(ImVec2(x0, max.y), ImVec2(x1, min.y), disallowed_col, 1.0f);
     }
   }
-  draw->AddRect(min, max, IM_COL32(60, 64, 72, 180));
+  draw->AddRect(min, max,
+                ImGui::ColorConvertFloat4ToU32(
+                    gui::ConvertColorToImVec4(theme.border.WithAlpha(0.75f))));
 }
 
 std::string FormatCustomCategoryDisplayName(std::string_view raw_category) {

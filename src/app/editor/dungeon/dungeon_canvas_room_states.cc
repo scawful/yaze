@@ -28,10 +28,17 @@ constexpr zelda3::WaterCellClass kLegendClasses[] = {
     zelda3::WaterCellClass::kUnknownWater,
 };
 
+ImU32 PackRgbaU32(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  return (static_cast<ImU32>(a) << IM_COL32_A_SHIFT) |
+         (static_cast<ImU32>(b) << IM_COL32_B_SHIFT) |
+         (static_cast<ImU32>(g) << IM_COL32_G_SHIFT) |
+         (static_cast<ImU32>(r) << IM_COL32_R_SHIFT);
+}
+
 ImU32 WaterClassColor(zelda3::WaterCellClass cell_class) {
   const zelda3::WaterCellClassRgba tint =
       zelda3::WaterCellClassTint(cell_class);
-  return IM_COL32(tint.r, tint.g, tint.b, tint.a);
+  return PackRgbaU32(tint.r, tint.g, tint.b, tint.a);
 }
 
 std::string StateDisplayName(const zelda3::RoomStateDefinition& state) {
@@ -208,8 +215,10 @@ void DungeonCanvasViewer::DrawRoomStatePreviewContent(
   const ImVec2 badge_min(rt.canvas_p0.x + 8.0f, rt.canvas_p0.y + 8.0f);
   const ImVec2 badge_max(badge_min.x + text_size.x + 12.0f,
                          badge_min.y + text_size.y + 8.0f);
-  rt.draw_list->AddRectFilled(badge_min, badge_max, IM_COL32(0, 0, 0, 200),
-                              4.0f);
+  const auto& badge_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 badge_bg = ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(badge_theme.popup_bg.WithAlpha(0.86f)));
+  rt.draw_list->AddRectFilled(badge_min, badge_max, badge_bg, 4.0f);
   rt.draw_list->AddRect(badge_min, badge_max,
                         ImGui::GetColorU32(status_warning), 4.0f);
   rt.draw_list->AddText(ImVec2(badge_min.x + 6.0f, badge_min.y + 4.0f),
@@ -235,7 +244,9 @@ void DungeonCanvasViewer::DrawRoomWaterClassOverlay(
   rt.draw_list->PushClipRect(rt.canvas_p0, canvas_max, true);
 
   constexpr int kMapWidth = 64;
-  const ImU32 state_outline = IM_COL32(255, 235, 60, 230);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 state_outline = ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.90f)));
   for (int y = 0; y < kMapWidth; ++y) {
     for (int x = 0; x < kMapWidth; ++x) {
       const int cell = y * kMapWidth + x;
@@ -268,8 +279,13 @@ void DungeonCanvasViewer::DrawRoomWaterClassOverlay(
   const ImVec2 legend_max(
       legend_min.x + legend_width,
       legend_min.y + line * std::size(kLegendClasses) + 8.0f);
-  rt.draw_list->AddRectFilled(legend_min, legend_max, IM_COL32(0, 0, 0, 190),
-                              4.0f);
+  const ImVec4 legend_bg_vec =
+      gui::ConvertColorToImVec4(theme.popup_bg.WithAlpha(0.86f));
+  const ImU32 legend_bg = ImGui::ColorConvertFloat4ToU32(legend_bg_vec);
+  const ImU32 legend_ink = ImGui::ColorConvertFloat4ToU32(gui::TextColorForFill(
+      legend_bg_vec, gui::ConvertColorToImVec4(theme.text_primary),
+      gui::ConvertColorToImVec4(theme.background)));
+  rt.draw_list->AddRectFilled(legend_min, legend_max, legend_bg, 4.0f);
   float row_y = legend_min.y + 4.0f;
   for (const zelda3::WaterCellClass cell_class : kLegendClasses) {
     const zelda3::WaterCellClassRgba tint =
@@ -277,12 +293,12 @@ void DungeonCanvasViewer::DrawRoomWaterClassOverlay(
     const ImVec2 swatch_min(legend_min.x + 6.0f, row_y);
     rt.draw_list->AddRectFilled(
         swatch_min, ImVec2(swatch_min.x + swatch, swatch_min.y + swatch),
-        IM_COL32(tint.r, tint.g, tint.b, 255));
+        PackRgbaU32(tint.r, tint.g, tint.b, 255));
     const std::string row =
         absl::StrFormat("%s %d", zelda3::WaterCellClassName(cell_class),
                         view->classes.count(cell_class));
     rt.draw_list->AddText(ImVec2(swatch_min.x + swatch + 6.0f, row_y),
-                          IM_COL32(235, 235, 235, 255), row.c_str());
+                          legend_ink, row.c_str());
     row_y += line;
   }
   rt.draw_list->PopClipRect();

@@ -44,6 +44,14 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
 
   void Draw(bool* p_open) override;
 
+  bool HasActiveFilters() const {
+    return search_buf_[0] != '\0' || format_filter_ != 0;
+  }
+  void ClearFilters() {
+    search_buf_[0] = '\0';
+    format_filter_ = 0;
+  }
+
   // Resolves a companion .pal file (<stem>_yaze_palette.pal, <stem>.pal, or
   // matching CustomGfxManifest yaze_pal) for a raw planar asset path.
   static std::optional<std::filesystem::path> DiscoverCompanionPalettePath(

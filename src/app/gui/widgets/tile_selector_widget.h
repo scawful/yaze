@@ -111,6 +111,8 @@ class TileSelectorWidget {
   void ClearDisplayOrder();
   bool has_display_order() const { return display_order_active_; }
   const std::vector<int>& display_order() const { return display_order_; }
+  /// Number of tiles visible under active display-order / range filters.
+  int VisibleTileCount() const;
   /// Tile shown in a grid cell, or -1 past the last cell.
   int TileAtCell(int cell) const;
   /// Grid cell showing a tile, or -1 when the display order hides it.

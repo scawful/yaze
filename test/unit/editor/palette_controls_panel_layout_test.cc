@@ -2,6 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include "app/editor/graphics/palette_controls_panel.h"
+#include "app/editor/graphics/paletteset_editor_panel.h"
+#include "app/gui/widgets/palette_editor_widget.h"
+#include "imgui/imgui.h"
+#include "rom/rom.h"
+#include "zelda3/game_data.h"
+
 namespace yaze {
 namespace editor {
 namespace {
@@ -144,6 +151,106 @@ TEST(PaletteControlsPanelLayoutTest, RowCountIsOneForZeroOrNegativeWidth) {
   // Defensive: divide-by-zero guard returns 1 instead of UB.
   EXPECT_EQ(GetPaletteRowCount(/*size=*/100, /*colors_per_row=*/0), 1);
   EXPECT_EQ(GetPaletteRowCount(/*size=*/100, /*colors_per_row=*/-3), 1);
+}
+
+TEST(PaletteColorReadoutTest, FormatsSnesRgb555Rgb888AndOklabLightness) {
+  const auto black = gui::FormatPaletteColorReadout(gfx::SnesColor(0x0000));
+  EXPECT_EQ(black.snes_rgb555, 0x0000);
+  EXPECT_EQ(black.snes_hex, "$0000");
+  EXPECT_EQ(black.r8, 0);
+  EXPECT_EQ(black.g8, 0);
+  EXPECT_EQ(black.b8, 0);
+  EXPECT_NEAR(black.oklab_l, 0.0f, 1e-3f);
+  EXPECT_EQ(black.oklab_l_text, "OKLab L 0.000");
+
+  const auto white = gui::FormatPaletteColorReadout(gfx::SnesColor(0x7FFF));
+  EXPECT_EQ(white.snes_rgb555, 0x7FFF);
+  EXPECT_EQ(white.snes_hex, "$7FFF");
+  EXPECT_EQ(white.r8, 255);
+  EXPECT_EQ(white.g8, 255);
+  EXPECT_EQ(white.b8, 255);
+  EXPECT_NEAR(white.oklab_l, 1.0f, 1e-2f);
+
+  // Perceptual OKLab lightness ordering: pure green > pure red > pure blue.
+  const auto red = gui::FormatPaletteColorReadout(gfx::SnesColor(0x001F));
+  const auto green = gui::FormatPaletteColorReadout(gfx::SnesColor(0x03E0));
+  const auto blue = gui::FormatPaletteColorReadout(gfx::SnesColor(0x7C00));
+  EXPECT_GT(green.oklab_l, red.oklab_l);
+  EXPECT_GT(red.oklab_l, blue.oklab_l);
+}
+
+TEST(PaletteColorReadoutTest,
+     BeforeAfterComparisonAndTabularReadoutRenderCleanly) {
+  IMGUI_CHECKVERSION();
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ImGui::NewFrame();
+  ASSERT_TRUE(ImGui::Begin("PaletteReadoutHost"));
+  const gfx::SnesColor orig(0x03E0);
+  const gfx::SnesColor modified(0x7C00);
+  EXPECT_FALSE(gui::DrawColorBeforeAfterComparison("##Unchanged", orig, orig));
+  EXPECT_FALSE(
+      gui::DrawColorBeforeAfterComparison("##Modified", orig, modified));
+  gui::DrawPaletteColorReadout(modified);
+  ImGui::End();
+  ImGui::EndFrame();
+
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev);
+}
+
+TEST(PaletteControlsPanelLayoutTest,
+     RowStepDisabledReasonsAndSwatchTooltipFormatting) {
+  EXPECT_STREQ(PaletteControlsPanel::RowStepDisabledReason(0, 1, -1),
+               "This palette has only one row");
+  EXPECT_STREQ(PaletteControlsPanel::RowStepDisabledReason(0, 4, -1),
+               "Already on the first palette row");
+  EXPECT_EQ(PaletteControlsPanel::RowStepDisabledReason(0, 4, +1), nullptr);
+  EXPECT_STREQ(PaletteControlsPanel::RowStepDisabledReason(3, 4, +1),
+               "Already on the last palette row");
+  EXPECT_EQ(PaletteControlsPanel::RowStepDisabledReason(3, 4, -1), nullptr);
+
+  EXPECT_EQ(
+      PaletteControlsPanel::FormatPaletteSwatchTooltip(1, "Walls", 5, 0x03E0),
+      "Row 2 (Walls), slot 5: $03E0");
+}
+
+TEST(PaletteControlsPanelLayoutTest,
+     PaletteControlsAndPalettesetPanelsRenderCleanly) {
+  IMGUI_CHECKVERSION();
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  GraphicsEditorState state;
+  PaletteControlsPanel controls(&state);
+  PalettesetEditorPanel paletteset_panel;
+  paletteset_panel.set_selected_paletteset(200);
+  EXPECT_EQ(paletteset_panel.selected_paletteset(), 71);
+
+  ImGui::NewFrame();
+  ASSERT_TRUE(ImGui::Begin("PalettePanelsHost"));
+  EXPECT_TRUE(controls.Update().ok());
+  DrawGraphicsPreviewPaletteSelector(state,
+                                     GraphicsPaletteSelectorLayout::kInline);
+  EXPECT_TRUE(paletteset_panel.Update().ok());
+  ImGui::End();
+  ImGui::EndFrame();
+
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev);
 }
 
 }  // namespace

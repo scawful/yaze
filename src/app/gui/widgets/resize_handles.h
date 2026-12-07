@@ -56,6 +56,13 @@ struct ResizeHandleStyle {
   float handle_size = 8.0f;
   float min_width = 4.0f;
   float min_height = 4.0f;
+  // Extra hit-test padding in pixels around each handle while keeping visual
+  // chrome crisp at `handle_size`. Values < 0 auto-expand for touch/comfortable
+  // density and remain 0 for compact/normal desktop density.
+  float hit_slop = -1.0f;
+  // Pointer movement threshold (px) before a handle press engages a resize
+  // drag (prevents accidental micro-resizes on click).
+  float drag_deadband = 3.0f;
   // If alpha == 0, the theme's selection_handle color is used at draw time.
   ImVec4 color = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
 };
@@ -95,6 +102,20 @@ HandleZone HitTestZone(ImVec2 mouse, const ImRect& rect, HandleMask mask,
 // not touched.
 void ApplyDragDelta(ImRect* rect, HandleZone zone, ImVec2 delta, float snap,
                     float min_width, float min_height);
+
+// Returns the effective hit-test handle size in pixels given visual size,
+// optional explicit `hit_slop` (< 0 for auto), and whether expanded touch/
+// comfortable hit tolerance is active. Visual chrome remains at `visual_size`.
+float ResolveHitTestSize(float visual_size, float explicit_hit_slop,
+                         bool expanded_touch_target);
+
+// Returns true when pointer displacement from `start_pos` to `current_pos`
+// meets or exceeds `deadband_px` (or when `deadband_px <= 0`).
+bool ExceedsDragDeadband(ImVec2 start_pos, ImVec2 current_pos,
+                         float deadband_px);
+
+// Resets thread-local active drag state (for isolated unit tests).
+void ResetDragStateForTest();
 
 // Returns the theme's selection_handle color as an ImVec4. Read at call time
 // so theme swaps take effect immediately.

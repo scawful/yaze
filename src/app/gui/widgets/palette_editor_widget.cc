@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 #include "absl/strings/str_format.h"
@@ -10,6 +11,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/popup_id.h"
@@ -142,6 +144,87 @@ int ResolveDungeonRenderPaletteColumns(float available_width,
   return 1;
 }
 
+PaletteColorReadout FormatPaletteColorReadout(const gfx::SnesColor& color) {
+  PaletteColorReadout out;
+  const ImVec4 rgba = ConvertSnesColorToImVec4(color);
+  out.snes_rgb555 = color.snes();
+  out.r8 = std::clamp(static_cast<int>(std::lround(rgba.x * 255.0f)), 0, 255);
+  out.g8 = std::clamp(static_cast<int>(std::lround(rgba.y * 255.0f)), 0, 255);
+  out.b8 = std::clamp(static_cast<int>(std::lround(rgba.z * 255.0f)), 0, 255);
+  out.oklab_l = std::clamp(RgbToOklab(rgba).l, 0.0f, 1.0f);
+  out.snes_hex = absl::StrFormat("$%04X", out.snes_rgb555);
+  out.rgb888_text =
+      absl::StrFormat("RGB %3d, %3d, %3d", out.r8, out.g8, out.b8);
+  out.oklab_l_text = absl::StrFormat("OKLab L %.3f", out.oklab_l);
+  return out;
+}
+
+bool DrawColorBeforeAfterComparison(const char* id,
+                                    const gfx::SnesColor& original,
+                                    const gfx::SnesColor& current,
+                                    float swatch_size) {
+  IdScope scope(id ? id : "##ColorCompare");
+  const float dim = swatch_size > 0.0f
+                        ? swatch_size
+                        : std::max(ImGui::GetFrameHeight() * 1.25f, 22.0f);
+  const bool modified = (current.snes() != original.snes());
+  const ImVec4 orig_vec = ConvertSnesColorToImVec4(original);
+  const ImVec4 curr_vec = ConvertSnesColorToImVec4(current);
+  const PaletteColorReadout orig_info = FormatPaletteColorReadout(original);
+
+  bool revert_clicked = false;
+  ImGui::BeginGroup();
+  ImGui::TextDisabled("%s", tr("Before / After"));
+  if (ImGui::ColorButton(
+          "##before_swatch", orig_vec,
+          ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip,
+          ImVec2(dim, dim))) {
+    if (modified) {
+      revert_clicked = true;
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ScopedTabularFont tabular_font;
+    ImGui::SetTooltip(
+        modified ? tr("Original %s (%s)\nClick to revert to original color")
+                 : tr("Original %s (%s)\nMatches current color"),
+        orig_info.snes_hex.c_str(), orig_info.oklab_l_text.c_str());
+  }
+
+  ImGui::SameLine(0.0f, 6.0f);
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("%s", ICON_MD_ARROW_FORWARD);
+
+  ImGui::SameLine(0.0f, 6.0f);
+  ImGui::ColorButton(
+      "##after_swatch", curr_vec,
+      ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip,
+      ImVec2(dim, dim));
+  if (ImGui::IsItemHovered()) {
+    const PaletteColorReadout curr_info = FormatPaletteColorReadout(current);
+    ScopedTabularFont tabular_font;
+    ImGui::SetTooltip(tr("Current %s (%s)"), curr_info.snes_hex.c_str(),
+                      curr_info.oklab_l_text.c_str());
+  }
+
+  ImGui::SameLine(0.0f, 8.0f);
+  ImGui::AlignTextToFramePadding();
+  if (modified) {
+    ImGui::TextColored(GetWarningVec4(), "%s %s", ICON_MD_EDIT, tr("Modified"));
+  } else {
+    ImGui::TextDisabled("%s %s", ICON_MD_CHECK, tr("Unchanged"));
+  }
+  ImGui::EndGroup();
+  return revert_clicked;
+}
+
+void DrawPaletteColorReadout(const gfx::SnesColor& color) {
+  const PaletteColorReadout info = FormatPaletteColorReadout(color);
+  ScopedTabularFont tabular_font;
+  ImGui::Text("%s  |  %s  |  %s", info.snes_hex.c_str(),
+              info.rgb888_text.c_str(), info.oklab_l_text.c_str());
+}
+
 // Merged implementation from PaletteWidget and PaletteEditorWidget
 
 void PaletteEditorWidget::Initialize(zelda3::GameData* game_data) {
@@ -203,7 +286,7 @@ absl::Status PaletteEditorWidget::ApplyDungeonRenderColorEdit(
 // --- Embedded Draw Method (from simple editor) ---
 void PaletteEditorWidget::Draw() {
   if (!game_data_) {
-    ImGui::TextColored(ImVec4(1, 0, 0, 1), tr("GameData not loaded"));
+    ImGui::TextColored(GetErrorVec4(), "%s", tr("GameData not loaded"));
     return;
   }
 
@@ -311,43 +394,61 @@ void PaletteEditorWidget::DrawColorPicker() {
   if (selected_color_index_ < 0 ||
       selected_color_index_ >= static_cast<int>(palette.size())) {
     selected_color_index_ = -1;
+    selected_original_color_.reset();
     return;
   }
-  auto original_color = palette[selected_color_index_];
+
+  if (!selected_original_color_.has_value() ||
+      selected_original_palette_id_ != current_palette_id_ ||
+      selected_original_index_ != selected_color_index_) {
+    auto& palette_manager = gfx::PaletteManager::Get();
+    selected_original_color_ =
+        palette_manager.IsManaging(game_data_)
+            ? palette_manager.GetOriginalColor(
+                  "dungeon_main", current_palette_id_, selected_color_index_)
+            : palette[selected_color_index_];
+    selected_original_palette_id_ = current_palette_id_;
+    selected_original_index_ = selected_color_index_;
+  }
+  const gfx::SnesColor original_color = *selected_original_color_;
+
+  auto apply_color = [&](const gfx::SnesColor& next_color) {
+    palette[selected_color_index_] = next_color;
+    dungeon_pal_group[current_palette_id_] = palette;
+    editing_color_ = gui::ConvertSnesColorToImVec4(next_color);
+    if (on_palette_changed_) {
+      on_palette_changed_(
+          {current_palette_id_, DungeonRenderPaletteSource::kDungeonMain});
+    }
+  };
+
+  if (DrawColorBeforeAfterComparison("##EmbedColorCompare", original_color,
+                                     palette[selected_color_index_])) {
+    apply_color(original_color);
+  }
 
   // Use standardized SnesColorEdit4 for consistency
   if (gui::SnesColorEdit4(
           "Color", &palette[selected_color_index_],
           ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_PickerHueWheel)) {
-    // Update the palette group with the modified palette
-    dungeon_pal_group[current_palette_id_] = palette;
-
-    // Update editing_color_ to match (for consistency with other parts of the
-    // widget)
-    editing_color_ =
-        gui::ConvertSnesColorToImVec4(palette[selected_color_index_]);
-
-    if (on_palette_changed_) {
-      on_palette_changed_(
-          {current_palette_id_, DungeonRenderPaletteSource::kDungeonMain});
-    }
+    apply_color(palette[selected_color_index_]);
   }
 
-  ImGui::Text(tr("RGB (0-255): (%d, %d, %d)"),
-              static_cast<int>(editing_color_.x * 255),
-              static_cast<int>(editing_color_.y * 255),
-              static_cast<int>(editing_color_.z * 255));
-  ImGui::Text(tr("SNES BGR555: 0x%04X"), original_color.snes());
+  DrawPaletteColorReadout(palette[selected_color_index_]);
 
-  if (gui::ThemedButton("Reset to Original")) {
-    editing_color_ = gui::ConvertSnesColorToImVec4(original_color);
-    // Also reset the actual palette color
-    palette[selected_color_index_] = original_color;
-    dungeon_pal_group[current_palette_id_] = palette;
-    if (on_palette_changed_) {
-      on_palette_changed_(
-          {current_palette_id_, DungeonRenderPaletteSource::kDungeonMain});
+  const bool is_modified =
+      (palette[selected_color_index_].snes() != original_color.snes());
+  {
+    DisabledScope disabled_reset(!is_modified);
+    if (gui::ThemedButton("Reset to Original")) {
+      apply_color(original_color);
     }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ScopedTabularFont tabular_font;
+    ImGui::SetTooltip(is_modified ? tr("Revert color back to original $%04X")
+                                  : tr("Color already matches original $%04X"),
+                      original_color.snes());
   }
 }
 
@@ -483,6 +584,33 @@ void PaletteEditorWidget::DrawDungeonRenderColorPicker() {
                            .c_str());
 
   const gfx::SnesColor current_color = palette[target->color_index];
+  auto& palette_manager = gfx::PaletteManager::Get();
+  const gfx::SnesColor original_color =
+      palette_manager.IsManaging(game_data_)
+          ? palette_manager.GetOriginalColor(
+                PaletteManagerGroupName(target->source), target->palette_index,
+                target->color_index)
+          : current_color;
+
+  auto reset_to_original = [&]() {
+    const absl::Status status =
+        ApplyDungeonRenderColorEdit(selected_color_index_, std::nullopt);
+    if (status.ok()) {
+      const gfx::SnesColor reset_color = gfx::PaletteManager::Get().GetColor(
+          PaletteManagerGroupName(target->source), target->palette_index,
+          target->color_index);
+      editing_color_ = gui::ConvertSnesColorToImVec4(reset_color);
+    } else {
+      LOG_ERROR("PaletteEditorWidget", "Failed to reset palette color: %s",
+                status.message().data());
+    }
+  };
+
+  if (DrawColorBeforeAfterComparison("##DungeonRenderColorCompare",
+                                     original_color, current_color)) {
+    reset_to_original();
+  }
+
   gfx::SnesColor edited_color = current_color;
   if (gui::SnesColorEdit4(
           "Color", &edited_color,
@@ -501,14 +629,19 @@ void PaletteEditorWidget::DrawDungeonRenderColorPicker() {
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(tr("Raw BGR555"));
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(96.0f);
-  const bool raw_changed = gui::InputScalarDeferred(
-      "##SelectedDungeonPaletteBgr555", ImGuiDataType_U16, &raw_color, "%04X",
-      ImGuiInputTextFlags_CharsHexadecimal,
-      {reinterpret_cast<uintptr_t>(game_data_),
-       static_cast<uint64_t>(target->source),
-       static_cast<uint64_t>(target->palette_index),
-       static_cast<uint64_t>(target->color_index)});
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 6.5f));
+  bool raw_changed = false;
+  {
+    ScopedTabularFont tabular_font;
+    raw_changed = gui::InputScalarDeferred(
+        "##SelectedDungeonPaletteBgr555", ImGuiDataType_U16, &raw_color, "%04X",
+        ImGuiInputTextFlags_CharsHexadecimal,
+        {reinterpret_cast<uintptr_t>(game_data_),
+         static_cast<uint64_t>(target->source),
+         static_cast<uint64_t>(target->palette_index),
+         static_cast<uint64_t>(target->color_index)});
+  }
   gui::AutoRegisterLastItem("input_scalar", "selected_palette_bgr555",
                             "Selected dungeon palette raw BGR555 color");
   if (raw_changed) {
@@ -524,24 +657,21 @@ void PaletteEditorWidget::DrawDungeonRenderColorPicker() {
     }
   }
 
-  ImGui::Text(tr("RGB (0-255): (%d, %d, %d)"),
-              static_cast<int>(editing_color_.x * 255),
-              static_cast<int>(editing_color_.y * 255),
-              static_cast<int>(editing_color_.z * 255));
-  ImGui::Text(tr("SNES BGR555: 0x%04X"), current_color.snes());
+  DrawPaletteColorReadout(current_color);
 
-  if (gui::ThemedButton("Reset to Original")) {
-    const absl::Status status =
-        ApplyDungeonRenderColorEdit(selected_color_index_, std::nullopt);
-    if (status.ok()) {
-      const gfx::SnesColor reset_color = gfx::PaletteManager::Get().GetColor(
-          PaletteManagerGroupName(target->source), target->palette_index,
-          target->color_index);
-      editing_color_ = gui::ConvertSnesColorToImVec4(reset_color);
-    } else {
-      LOG_ERROR("PaletteEditorWidget", "Failed to reset palette color: %s",
-                status.message().data());
+  const bool is_modified = (current_color.snes() != original_color.snes());
+  {
+    DisabledScope disabled_reset(!is_modified);
+    if (gui::ThemedButton("Reset to Original")) {
+      reset_to_original();
     }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ScopedTabularFont tabular_font;
+    ImGui::SetTooltip(is_modified
+                          ? tr("Revert slot back to ROM original $%04X")
+                          : tr("Color already matches ROM original $%04X"),
+                      original_color.snes());
   }
 }
 
@@ -564,12 +694,19 @@ void PaletteEditorWidget::ShowPaletteEditor(gfx::SnesPalette& palette,
     if (ImGui::CollapsingHeader(tr("ROM Palette Manager")) && rom_) {
       DrawROMPaletteSelector();
 
-      if (gui::PrimaryButton("Apply ROM Palette") &&
-          !rom_palette_groups_.empty()) {
-        if (current_group_index_ <
-            static_cast<int>(rom_palette_groups_.size())) {
-          palette = rom_palette_groups_[current_group_index_];
+      const bool has_rom_palettes = !rom_palette_groups_.empty();
+      {
+        DisabledScope disabled_apply(!has_rom_palettes);
+        if (gui::PrimaryButton("Apply ROM Palette") && has_rom_palettes) {
+          if (current_group_index_ <
+              static_cast<int>(rom_palette_groups_.size())) {
+            palette = rom_palette_groups_[current_group_index_];
+          }
         }
+      }
+      if (!has_rom_palettes &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("No ROM palette groups loaded to apply"));
       }
     }
 
@@ -579,8 +716,17 @@ void PaletteEditorWidget::ShowPaletteEditor(gfx::SnesPalette& palette,
       SavePaletteBackup(palette);
     }
     ImGui::SameLine();
-    if (gui::ThemedButton("Restore Backup")) {
-      RestorePaletteBackup(palette);
+    const bool has_backup = backup_palette_.size() > 0;
+    {
+      DisabledScope disabled_restore(!has_backup);
+      if (gui::ThemedButton("Restore Backup")) {
+        RestorePaletteBackup(palette);
+      }
+    }
+    if (!has_backup &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s",
+                        tr("Click 'Save Backup' first to snapshot palette"));
     }
     ImGui::SameLine();
     if (gui::ThemedButton("Close")) {
@@ -749,6 +895,7 @@ void PaletteEditorWidget::DrawPaletteGrid(gfx::SnesPalette& palette, int cols) {
       selected_color_index_ = i;
       temp_color_ = display_color;
       editing_color_ = display_color;
+      modal_original_color_ = color;
     }
     if (AcceptImGuiColorDrop(&palette[i], swatch_min, swatch_max)) {
       selected_color_index_ = i;
@@ -805,6 +952,20 @@ void PaletteEditorWidget::DrawPaletteGrid(gfx::SnesPalette& palette, int cols) {
     if (ImGui::BeginPopupModal(popup_id.c_str(), nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
       ImGui::Text(tr("Editing Color %d"), editing_color_index_);
+      const gfx::SnesColor modal_orig =
+          modal_original_color_.value_or(palette[editing_color_index_]);
+      if (DrawColorBeforeAfterComparison("##ModalColorCompare", modal_orig,
+                                         palette[editing_color_index_])) {
+        palette[editing_color_index_] = modal_orig;
+        temp_color_ = gui::ConvertSnesColorToImVec4(modal_orig);
+        if (selected_color_index_ == editing_color_index_) {
+          editing_color_ = temp_color_;
+        }
+        if (on_palette_changed_) {
+          on_palette_changed_(
+              {current_palette_id_, DungeonRenderPaletteSource::kDungeonMain});
+        }
+      }
       if (ImGui::ColorEdit4(
               "Color", &temp_color_.x,
               ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_DisplayRGB)) {
@@ -818,13 +979,21 @@ void PaletteEditorWidget::DrawPaletteGrid(gfx::SnesPalette& palette, int cols) {
               {current_palette_id_, DungeonRenderPaletteSource::kDungeonMain});
         }
       }
+      DrawPaletteColorReadout(palette[editing_color_index_]);
       if (gui::PrimaryButton("Apply")) {
         editing_color_index_ = -1;
+        modal_original_color_.reset();
         ImGui::CloseCurrentPopup();
       }
       ImGui::SameLine();
-      if (gui::ThemedButton("Cancel")) {
+      if (gui::ThemedButton("Cancel") ||
+          ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        palette[editing_color_index_] = modal_orig;
+        if (selected_color_index_ == editing_color_index_) {
+          editing_color_ = gui::ConvertSnesColorToImVec4(modal_orig);
+        }
         editing_color_index_ = -1;
+        modal_original_color_.reset();
         ImGui::CloseCurrentPopup();
       }
       ImGui::EndPopup();
@@ -910,7 +1079,7 @@ void PaletteEditorWidget::DrawPaletteAnalysis(const gfx::SnesPalette& palette) {
   ImGui::Text(tr("Unique Colors: %zu"), color_frequency.size());
 
   if (color_frequency.size() < palette.size()) {
-    ImGui::TextColored(ImVec4(1, 1, 0, 1),
+    ImGui::TextColored(GetWarningVec4(), "%s",
                        tr("Warning: Duplicate colors detected!"));
     if (ImGui::TreeNode("Duplicate Colors")) {
       for (const auto& [snes_color, count] : color_frequency) {

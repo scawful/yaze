@@ -675,5 +675,53 @@ TEST_F(CatalogTileBrowserTest,
   EXPECT_EQ(reloaded.sources[0].source_bbox, (CatalogArtRect{8, 0, 24, 16}));
   EXPECT_EQ(reloaded.sources[0].symmetry_mode, "mirror_h_half");
 }
+
+TEST_F(CatalogTileBrowserTest,
+       FilterStateHelpersEmptyStateAndEscapeResetWorkCleanly) {
+  EXPECT_FALSE(HasActiveCatalogFilters(browser_));
+  browser_.search = "no-such-sheet-xyz";
+  browser_.kind_filter = 1;
+  browser_.group_filter = "Dungeon";
+  browser_.category_filter = "doors";
+  EXPECT_TRUE(HasActiveCatalogFilters(browser_));
+
+  // Zero-match empty state renders cleanly without crashing.
+  DrawAndCountColor(0);
+  EXPECT_FALSE(HasWidget("Source sheet"));
+
+  ClearCatalogFilters(browser_);
+  EXPECT_FALSE(HasActiveCatalogFilters(browser_));
+  EXPECT_TRUE(browser_.search.empty());
+  EXPECT_EQ(browser_.kind_filter, 0);
+  EXPECT_TRUE(browser_.group_filter.empty());
+  EXPECT_TRUE(browser_.category_filter.empty());
+
+  DrawAndCountColor(0);
+  EXPECT_TRUE(HasWidget("Source sheet"));
+
+  // Focus the source filter input, seed a query, and press Esc to reset it.
+  browser_.search = "wall";
+  DrawAndCountColor(0);
+  const auto widgets = gui::WidgetIdRegistry::Instance().GetAllWidgets();
+  const auto filter_it =
+      std::find_if(widgets.begin(), widgets.end(), [](const auto& item) {
+        return item.second.label == "Filter sources" && item.second.visible;
+      });
+  ASSERT_NE(filter_it, widgets.end());
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent(
+      filter_it->second.bounds.min_x + 12.0f,
+      (filter_it->second.bounds.min_y + filter_it->second.bounds.max_y) * 0.5f);
+  DrawAndCountColor(0);
+  io.AddMouseButtonEvent(0, true);
+  DrawAndCountColor(0);
+  io.AddMouseButtonEvent(0, false);
+  DrawAndCountColor(0);
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  DrawAndCountColor(0);
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  DrawAndCountColor(0);
+  EXPECT_TRUE(browser_.search.empty());
+}
 }  // namespace
 }  // namespace yaze::editor

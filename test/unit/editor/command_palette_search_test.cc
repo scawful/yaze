@@ -435,5 +435,92 @@ TEST(CommandPaletteGotoTest,
   EXPECT_EQ(jumps.back().session_id, 9u);
 }
 
+// ---------------------------------------------------------------------------
+// Match Highlighting & Category Facets (Wave 7)
+// ---------------------------------------------------------------------------
+
+TEST(CommandPaletteFacetTest, ComputeMatchSpansHighlightsSubstringAndFuzzy) {
+  EXPECT_TRUE(CommandPalette::ComputeMatchSpans("Save ROM", "").empty());
+  EXPECT_TRUE(CommandPalette::ComputeMatchSpans("Save ROM", "   ").empty());
+  EXPECT_TRUE(CommandPalette::ComputeMatchSpans("Save ROM", "xyz").empty());
+
+  // Word-start substring preference ("over" matches "Overworld", not inner).
+  const auto word_spans =
+      CommandPalette::ComputeMatchSpans("Show: Overworld Editor", "over");
+  ASSERT_EQ(word_spans.size(), 1u);
+  EXPECT_EQ(word_spans[0].start, 6u);
+  EXPECT_EQ(word_spans[0].length, 4u);
+
+  // Subsequence alignment highlights matched initials/characters in order.
+  const auto fuzzy_spans =
+      CommandPalette::ComputeMatchSpans("Show Advanced", "shad");
+  ASSERT_EQ(fuzzy_spans.size(), 2u);
+  EXPECT_EQ(fuzzy_spans[0].start, 0u);
+  EXPECT_EQ(fuzzy_spans[0].length, 2u);  // "Sh"
+  EXPECT_EQ(fuzzy_spans[1].start, 5u);
+  EXPECT_EQ(fuzzy_spans[1].length, 2u);  // "Ad"
+
+  // Multi-token query highlights each matched token regardless of order.
+  const auto multi_spans = CommandPalette::ComputeMatchSpans(
+      "Dungeon: Open Room [04A]", "room dungeon");
+  ASSERT_EQ(multi_spans.size(), 2u);
+  EXPECT_EQ(multi_spans[0].start, 0u);
+  EXPECT_EQ(multi_spans[0].length, 7u);  // "Dungeon"
+  EXPECT_EQ(multi_spans[1].start, 14u);
+  EXPECT_EQ(multi_spans[1].length, 4u);  // "Room"
+}
+
+TEST(CommandPaletteFacetTest,
+     BuildAndFilterCategoryFacetsTrackCountsAndRecent) {
+  CommandPalette palette;
+  palette.AddCommand("Save ROM", CommandCategory::kFile, "Save active ROM",
+                     "Ctrl+S", [] {});
+  palette.AddCommand("Open ROM", CommandCategory::kFile, "Open a ROM", "Ctrl+O",
+                     [] {});
+  palette.AddCommand("Switch to: Dungeon Editor", CommandCategory::kEditor,
+                     "Switch to dungeon", "", [] {});
+  palette.AddCommand("Show: Room List", CommandCategory::kPanel,
+                     "Open room list", "", [] {});
+
+  // Before any usage, Recent chip is omitted.
+  const auto initial_matches = palette.Search("");
+  const auto initial_facets =
+      CommandPalette::BuildCategoryFacets(initial_matches);
+  ASSERT_EQ(initial_facets.size(), 4u);
+  EXPECT_EQ(initial_facets[0].category, CommandPalette::kCategoryAll);
+  EXPECT_EQ(initial_facets[0].count, 4);
+  EXPECT_EQ(initial_facets[1].category, CommandCategory::kEditor);
+  EXPECT_EQ(initial_facets[1].count, 1);
+  EXPECT_EQ(initial_facets[2].category, CommandCategory::kFile);
+  EXPECT_EQ(initial_facets[2].count, 2);
+  EXPECT_EQ(initial_facets[3].category, CommandCategory::kPanel);
+  EXPECT_EQ(initial_facets[3].count, 1);
+
+  // Recording usage exposes the Recent chip right after All and boosts recents.
+  ASSERT_TRUE(palette.RecordUsage("Open ROM"));
+  const auto updated_matches = palette.Search("");
+  const auto updated_facets =
+      CommandPalette::BuildCategoryFacets(updated_matches);
+  ASSERT_GE(updated_facets.size(), 2u);
+  EXPECT_EQ(updated_facets[0].category, CommandPalette::kCategoryAll);
+  EXPECT_EQ(updated_facets[0].count, 4);
+  EXPECT_EQ(updated_facets[1].category, CommandPalette::kCategoryRecent);
+  EXPECT_EQ(updated_facets[1].count, 1);
+
+  const auto recent_only = CommandPalette::FilterMatchesByCategory(
+      updated_matches, CommandPalette::kCategoryRecent);
+  ASSERT_EQ(recent_only.size(), 1u);
+  EXPECT_EQ(recent_only[0].entry.name, "Open ROM");
+
+  const auto file_only = CommandPalette::FilterMatchesByCategory(
+      updated_matches, CommandCategory::kFile);
+  ASSERT_EQ(file_only.size(), 2u);
+  EXPECT_EQ(file_only[0].entry.name, "Open ROM");
+
+  const auto empty_cat = CommandPalette::FilterMatchesByCategory(
+      updated_matches, CommandCategory::kHelp);
+  EXPECT_TRUE(empty_cat.empty());
+}
+
 }  // namespace
 }  // namespace yaze::editor

@@ -1,5 +1,7 @@
 #include "app/editor/overworld/scratch_workspace.h"
 
+#include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/scratch_space_panel.h"
 #include "app/editor/overworld/ui/tiles/scratch_space.h"
@@ -983,6 +985,77 @@ TEST_F(ScratchWorkspaceFileTest,
   EXPECT_FALSE(OverworldScratchTestPeer::State(*editor).pages[1].in_use);
 
   editor.reset();
+}
+
+TEST(GraphicsScratchViewSafetyTest,
+     ShortcutGateBlocksTextInputAndPopupsAndCancelRestoresStrokeWithoutUndo) {
+  EXPECT_TRUE(GraphicsScratchView::CanHandleScratchShortcuts(
+      /*focused=*/true, /*want_text_input=*/false, /*any_popup=*/false));
+  EXPECT_FALSE(GraphicsScratchView::CanHandleScratchShortcuts(
+      /*focused=*/false, /*want_text_input=*/false, /*any_popup=*/false));
+  EXPECT_FALSE(GraphicsScratchView::CanHandleScratchShortcuts(
+      /*focused=*/true, /*want_text_input=*/true, /*any_popup=*/false));
+  EXPECT_FALSE(GraphicsScratchView::CanHandleScratchShortcuts(
+      /*focused=*/true, /*want_text_input=*/false, /*any_popup=*/true));
+
+  const auto temp_dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_gfx_scratch_safety_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(temp_dir);
+  absl::Cleanup cleanup_dir = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+  };
+
+  GraphicsEditorState state;
+  UndoManager undo;
+  GraphicsScratchView view(&state, &undo,
+                           (temp_dir / "scratch_library.json").string());
+  ASSERT_TRUE(view.CreateBlankAsset("Alpha", 3, {}, "").ok());
+  ASSERT_TRUE(view.CreateBlankAsset("Beta", 3, {}, "").ok());
+  ASSERT_EQ(view.library().assets.size(), 2u);
+  const uint64_t alpha_id = view.library().assets[0].id;
+  const uint64_t beta_id = view.library().assets[1].id;
+  ASSERT_TRUE(view.SelectAsset(alpha_id));
+  ASSERT_TRUE(view.Flush().ok());
+  const size_t undo_before_stroke = undo.UndoStackSize();
+
+  // No active stroke -> CancelActiveStroke is a safe no-op.
+  EXPECT_FALSE(view.HasActiveStroke());
+  EXPECT_FALSE(view.CancelActiveStroke());
+
+  // Start a stroke, mutate pixels, then cancel -> pixels & clean state restore
+  // without pushing an Undo entry.
+  ASSERT_TRUE(view.BeginExternalStroke(alpha_id).ok());
+  EXPECT_TRUE(view.HasActiveStroke());
+  auto* alpha = view.AssetById(alpha_id);
+  ASSERT_NE(alpha, nullptr);
+  const auto original_pixels = alpha->pixels;
+  alpha->pixels[0] = 5;
+  alpha->pixels[17] = 6;
+  view.NotifyAssetPixelsMutated(alpha_id);
+  EXPECT_TRUE(view.IsAssetDirty(alpha_id));
+
+  EXPECT_TRUE(view.CancelActiveStroke());
+  EXPECT_FALSE(view.HasActiveStroke());
+  EXPECT_FALSE(view.IsAssetDirty(alpha_id));
+  EXPECT_EQ(undo.UndoStackSize(), undo_before_stroke);
+  ASSERT_NE(view.AssetById(alpha_id), nullptr);
+  EXPECT_EQ(view.AssetById(alpha_id)->pixels, original_pixels);
+
+  // Two-step destructive Remove confirmation resets on cancel or asset switch.
+  EXPECT_FALSE(view.HasPendingRemoveConfirm());
+  view.RequestRemoveConfirm(alpha_id);
+  EXPECT_TRUE(view.HasPendingRemoveConfirm());
+  view.CancelRemoveConfirm();
+  EXPECT_FALSE(view.HasPendingRemoveConfirm());
+
+  view.RequestRemoveConfirm(alpha_id);
+  EXPECT_TRUE(view.HasPendingRemoveConfirm());
+  ASSERT_TRUE(view.SelectAsset(beta_id));
+  EXPECT_FALSE(view.HasPendingRemoveConfirm());
 }
 
 }  // namespace

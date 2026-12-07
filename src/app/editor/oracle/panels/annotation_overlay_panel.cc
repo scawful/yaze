@@ -14,6 +14,7 @@
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
@@ -241,7 +242,7 @@ void AnnotationOverlayPanel::DrawList(core::CanvasAnnotationStore* store) {
     while (clipper.Step()) {
       for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
         const core::CanvasAnnotation& annotation = *rows_[i];
-        ImGui::PushID(annotation.id.c_str());
+        gui::IdScope row_id(annotation.id.c_str());
         const ImVec2 cursor = ImGui::GetCursorScreenPos();
         const float line = ImGui::GetTextLineHeight();
         ImGui::GetWindowDrawList()->AddCircleFilled(
@@ -264,7 +265,6 @@ void AnnotationOverlayPanel::DrawList(core::CanvasAnnotationStore* store) {
           label += tr("  (no mark)");
         if (ImGui::Selectable(label.c_str(), selected_id_ == annotation.id))
           selected_id_ = annotation.id;
-        ImGui::PopID();
       }
     }
   }
@@ -273,10 +273,11 @@ void AnnotationOverlayPanel::DrawList(core::CanvasAnnotationStore* store) {
 
 void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   const bool can_undo = store->CanUndo();
-  ImGui::BeginDisabled(!can_undo);
-  if (ImGui::SmallButton(tr("Undo##annot_panel")))
-    Report(store->Undo(), tr("Annotation change undone."));
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled(!can_undo);
+    if (ImGui::SmallButton(tr("Undo##annot_panel")))
+      Report(store->Undo(), tr("Annotation change undone."));
+  }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
       ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", can_undo ? tr("Undo the last annotation change.")
@@ -284,10 +285,11 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   }
   ImGui::SameLine();
   const bool can_redo = store->CanRedo();
-  ImGui::BeginDisabled(!can_redo);
-  if (ImGui::SmallButton(tr("Redo##annot_panel")))
-    Report(store->Redo(), tr("Annotation change redone."));
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled(!can_redo);
+    if (ImGui::SmallButton(tr("Redo##annot_panel")))
+      Report(store->Redo(), tr("Annotation change redone."));
+  }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
       ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", can_redo ? tr("Redo the annotation change.")
@@ -343,18 +345,19 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   ImGui::SameLine();
   const bool changed = edit_note_ != selected->note ||
                        edit_priority_ != static_cast<int>(selected->priority);
-  ImGui::BeginDisabled(!changed);
-  if (ImGui::Button(tr("Save note##annot_panel"))) {
-    core::CanvasAnnotation updated = *selected;
-    updated.note = edit_note_;
-    updated.priority =
-        static_cast<core::AnnotationPriority>(std::clamp(edit_priority_, 0, 2));
-    Report(store->Update(updated), tr("Note saved to annotations.json."));
-    selected = store->Find(selected_id_);
-    if (selected == nullptr)
-      return;
+  {
+    gui::DisabledScope disabled(!changed);
+    if (ImGui::Button(tr("Save note##annot_panel"))) {
+      core::CanvasAnnotation updated = *selected;
+      updated.note = edit_note_;
+      updated.priority = static_cast<core::AnnotationPriority>(
+          std::clamp(edit_priority_, 0, 2));
+      Report(store->Update(updated), tr("Note saved to annotations.json."));
+      selected = store->Find(selected_id_);
+      if (selected == nullptr)
+        return;
+    }
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !changed &&
       ShouldShowHoverDetails(show_hover_details_))
     ImGui::SetTooltip("%s", tr("The note and priority are unchanged."));
@@ -388,7 +391,7 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
     if (!reply.text.empty())
       ImGui::TextWrapped("%s", reply.text.c_str());
     if (!reply.link.empty()) {
-      ImGui::PushID(&reply);
+      gui::IdScope reply_id(&reply);
       gui::ColoredText(reply.link.c_str(), gui::GetInfoColor());
       if (ResolveWorkflowTarget(reply.link).kind !=
           WorkflowTargetKind::kUnknown) {
@@ -402,7 +405,6 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
                                   ImGui::GetFrameHeight())) {
         ImGui::SetClipboardText(reply.link.c_str());
       }
-      ImGui::PopID();
     }
   }
 
@@ -411,9 +413,11 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
       "##annot_panel_reply", tr("Reply to the agent"), &reply_text_,
       ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  ImGui::BeginDisabled(reply_text_.empty());
-  const bool send = ImGui::Button(tr("Reply##annot_panel"));
-  ImGui::EndDisabled();
+  bool send = false;
+  {
+    gui::DisabledScope disabled(reply_text_.empty());
+    send = ImGui::Button(tr("Reply##annot_panel"));
+  }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
       reply_text_.empty() && ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", tr("Type a reply first."));
@@ -445,25 +449,26 @@ void AnnotationOverlayPanel::DrawAddRoomNote(
                "Note\0Bug\0Blocker\0");
   ImGui::InputTextMultiline("##annot_new_note", &new_room_note_,
                             {-1.0f, ImGui::GetTextLineHeight() * 3.0f});
-  ImGui::BeginDisabled(new_room_note_.empty());
-  if (ImGui::Button(tr("Add note##annot_new"))) {
-    core::CanvasAnnotation annotation;
-    annotation.target = {core::AnnotationTargetKind::kRoom, new_room_id_};
-    annotation.note = new_room_note_;
-    annotation.priority = static_cast<core::AnnotationPriority>(
-        std::clamp(new_room_priority_, 0, 2));
-    if (const project::YazeProject* project =
-            ContentRegistry::Context::current_project()) {
-      annotation.rom_sha1 = core::ComputeProjectRomSha1(*project);
-    }
-    auto id = store->Add(std::move(annotation));
-    Report(id.status(), tr("Room note saved to annotations.json."));
-    if (id.ok()) {
-      selected_id_ = *id;
-      new_room_note_.clear();
+  {
+    gui::DisabledScope disabled(new_room_note_.empty());
+    if (ImGui::Button(tr("Add note##annot_new"))) {
+      core::CanvasAnnotation annotation;
+      annotation.target = {core::AnnotationTargetKind::kRoom, new_room_id_};
+      annotation.note = new_room_note_;
+      annotation.priority = static_cast<core::AnnotationPriority>(
+          std::clamp(new_room_priority_, 0, 2));
+      if (const project::YazeProject* project =
+              ContentRegistry::Context::current_project()) {
+        annotation.rom_sha1 = core::ComputeProjectRomSha1(*project);
+      }
+      auto id = store->Add(std::move(annotation));
+      Report(id.status(), tr("Room note saved to annotations.json."));
+      if (id.ok()) {
+        selected_id_ = *id;
+        new_room_note_.clear();
+      }
     }
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
       new_room_note_.empty() && ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", tr("Type the note first."));

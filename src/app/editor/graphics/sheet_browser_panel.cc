@@ -1748,7 +1748,8 @@ void SheetBrowserPanel::DrawInspectorSummaryCard(
     const float role_w = CalcPillBadgeWidth(info.label);
     const float bpp_w = CalcPillBadgeWidth(info.bpp_label);
     const ImVec2 bpp_pos(pos.x + role_w + 5.0f, pos.y);
-    DrawPillBadge(draw, bpp_pos, info.bpp_label, IM_COL32(55, 62, 74, 210),
+    DrawPillBadge(draw, bpp_pos, info.bpp_label,
+                  ImGui::GetColorU32(ImGuiCol_Header),
                   ImGui::GetColorU32(ImGuiCol_Text));
     ImGui::Dummy(
         ImVec2(role_w + bpp_w + 8.0f, ImGui::GetTextLineHeight() + 4.0f));
@@ -1802,12 +1803,11 @@ void SheetBrowserPanel::DrawInspectorSummaryCard(
     const ImVec4 primary_text = gui::TextColorForFill(
         primary_col, ImGui::GetStyleColorVec4(ImGuiCol_Text),
         ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
+    const auto hover_col =
+        gui::ThemeManager::Get().DeriveInteractiveHover(gui::GetPrimary());
     gui::StyleColorGuard btn_col({
         {ImGuiCol_Button, primary_col},
-        {ImGuiCol_ButtonHovered,
-         ImVec4(std::min(1.0f, primary_col.x * 1.12f),
-                std::min(1.0f, primary_col.y * 1.12f),
-                std::min(1.0f, primary_col.z * 1.12f), primary_col.w)},
+        {ImGuiCol_ButtonHovered, hover_col},
         {ImGuiCol_Text, primary_text},
     });
     if (ImGui::Button(ICON_MD_BRUSH " Edit in Pixel Editor")) {

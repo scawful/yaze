@@ -308,13 +308,14 @@ class DungeonEntrancesPanel : public WindowContent {
     const float label_width =
         std::max(1.0f, ImGui::GetContentRegionAvail().x - width -
                            ImGui::GetStyle().ItemSpacing.x);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + label_width);
     bool changed = false;
-    if constexpr (sizeof(T) == 1)
-      changed = gui::InputHexByte(label, value, width, true);
-    else
-      changed = gui::InputHexWord(label, value, width, true);
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap(ImGui::GetCursorPosX() + label_width);
+      if constexpr (sizeof(T) == 1)
+        changed = gui::InputHexByte(label, value, width, true);
+      else
+        changed = gui::InputHexWord(label, value, width, true);
+    }
     RegisterPropertyInput(label, widget_label);
     return changed;
   }
@@ -400,24 +401,26 @@ class DungeonEntrancesPanel : public WindowContent {
       ImGui::TextWrapped("Repair failed: %s", camera_repair_error_.c_str());
     }
 
-    ImGui::BeginDisabled(!validation.can_repair() || !camera_repair_callback_);
-    if (ImGui::Button("Apply Safe Repair")) {
-      const absl::Status status =
-          camera_repair_callback_
-              ? camera_repair_callback_(camera_repair_slot_)
-              : absl::FailedPreconditionError(
-                    "Camera repair callback is unavailable");
-      if (status.ok()) {
-        camera_repair_preview_.reset();
-        camera_repair_slot_ = -1;
-        camera_repair_error_.clear();
-        ImGui::CloseCurrentPopup();
-      } else {
-        camera_repair_error_ = std::string(status.message());
+    {
+      gui::DisabledScope disable_repair(!validation.can_repair() ||
+                                        !camera_repair_callback_);
+      if (ImGui::Button("Apply Safe Repair")) {
+        const absl::Status status =
+            camera_repair_callback_
+                ? camera_repair_callback_(camera_repair_slot_)
+                : absl::FailedPreconditionError(
+                      "Camera repair callback is unavailable");
+        if (status.ok()) {
+          camera_repair_preview_.reset();
+          camera_repair_slot_ = -1;
+          camera_repair_error_.clear();
+          ImGui::CloseCurrentPopup();
+        } else {
+          camera_repair_error_ = std::string(status.message());
+        }
       }
+      gui::AutoRegisterLastItem("button", "ApplyCameraRepair");
     }
-    gui::AutoRegisterLastItem("button", "ApplyCameraRepair");
-    ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Cancel")) {
       camera_repair_preview_.reset();
@@ -439,57 +442,57 @@ class DungeonEntrancesPanel : public WindowContent {
     }
     const auto validation = ValidateDungeonEntranceCamera(*state);
     ImGui::SeparatorText("Camera safety");
-    ImGui::PushTextWrapPos(0.0f);
-    if (!validation.geometry_valid()) {
-      ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.30f, 1.0f),
-                         "Unsafe camera geometry");
-      for (const auto& error : validation.errors) {
-        ImGui::Bullet();
-        ImGui::SameLine();
-        ImGui::TextWrapped("%s", error.c_str());
-      }
-      if (validation.can_repair()) {
+    {
+      gui::TextWrapScope wrap(0.0f);
+      if (!validation.geometry_valid()) {
+        ImGui::TextColored(gui::GetErrorVec4(), "Unsafe camera geometry");
+        for (const auto& error : validation.errors) {
+          ImGui::Bullet();
+          ImGui::SameLine();
+          ImGui::TextWrapped("%s", error.c_str());
+        }
+        if (validation.can_repair()) {
+          ImGui::TextWrapped(
+              "The room and player position are valid, so a previewed repair "
+              "can replace these derived fields.");
+        }
+      } else if (validation.matches_derived()) {
+        ImGui::TextColored(gui::GetSuccessVec4(),
+                           "Camera values match the player position.");
+      } else {
         ImGui::TextWrapped(
-            "The room and player position are valid, so a previewed repair "
-            "can replace these derived fields.");
-      }
-    } else if (validation.matches_derived()) {
-      ImGui::TextColored(ImVec4(0.35f, 0.80f, 0.45f, 1.0f),
-                         "Camera values match the player position.");
-    } else {
-      ImGui::TextWrapped(
-          "Camera geometry is safe, but %zu derived value group(s) differ.",
-          validation.differences.size());
-      for (const auto& difference : validation.differences) {
-        ImGui::Bullet();
-        ImGui::SameLine();
-        ImGui::TextWrapped("%s", difference.c_str());
+            "Camera geometry is safe, but %zu derived value group(s) differ.",
+            validation.differences.size());
+        for (const auto& difference : validation.differences) {
+          ImGui::Bullet();
+          ImGui::SameLine();
+          ImGui::TextWrapped("%s", difference.c_str());
+        }
       }
     }
-
-    ImGui::PopTextWrapPos();
-    ImGui::BeginDisabled(!validation.can_repair() || !camera_repair_callback_);
-    if (ImGui::Button("Preview Camera Repair", ImVec2(-1, 0))) {
-      camera_repair_preview_ = *state;
-      camera_repair_slot_ = slot_index;
-      camera_repair_error_.clear();
-      ImGui::OpenPopup("Camera Repair Preview##DungeonEntrance");
+    {
+      gui::DisabledScope disable_preview(!validation.can_repair() ||
+                                         !camera_repair_callback_);
+      if (ImGui::Button("Preview Camera Repair", ImVec2(-1, 0))) {
+        camera_repair_preview_ = *state;
+        camera_repair_slot_ = slot_index;
+        camera_repair_error_.clear();
+        ImGui::OpenPopup("Camera Repair Preview##DungeonEntrance");
+      }
+      gui::AutoRegisterLastItem("button", "PreviewCameraRepair");
     }
-    gui::AutoRegisterLastItem("button", "PreviewCameraRepair");
-    ImGui::EndDisabled();
     DrawCameraRepairPreview();
   }
 
   void DrawSelectedProperties() {
     ObservePropertyEditGesture();
     gui::AutoWidgetScope scope("Dungeon/Entrances");
-    ImGui::PushID(*current_entrance_id_);
+    gui::IdScope entrance_scope(*current_entrance_id_);
     if (*current_entrance_id_ < zelda3::kNumDungeonSpawnPoints) {
       DrawSpawnPointProperties(*current_entrance_id_);
     } else {
       DrawRegularEntranceProperties(*current_entrance_id_);
     }
-    ImGui::PopID();
   }
 
   bool DrawCameraBoundaries(const char* table_id,
@@ -537,12 +540,11 @@ class DungeonEntrancesPanel : public WindowContent {
           ImGui::TextWrapped("%s %s", label, directions[direction]);
         }
         ImGui::TableNextColumn();
-        ImGui::PushID(index);
+        gui::IdScope boundary_scope(index);
         changed |= gui::InputHexByte("##Boundary", boundaries[index],
                                      value_width, true);
         RegisterPropertyInput(
             "##Boundary", absl::StrFormat("CameraBoundary%d", index).c_str());
-        ImGui::PopID();
       }
     };
     draw_row("Quadrant", kQuadrantOrder);
@@ -630,25 +632,27 @@ class DungeonEntrancesPanel : public WindowContent {
       ImGui::TextWrapped(tr(
           "Spawn point data is unavailable; reload the ROM before editing."));
     }
-    ImGui::BeginDisabled(!properties_editable);
+    {
+      gui::DisabledScope disable_spawn(!properties_editable);
 
-    changed |=
-        DrawHexProperty("Entrance ID", &spawn.entrance_id, "SpawnEntranceId");
-    changed |= DrawHexProperty("Room ID", &spawn.room_id, "SpawnRoomId");
-    changed |= DrawHexProperty("Dungeon ID", &spawn.dungeon_id,
-                               "SpawnDungeonId", true);
-    changed |= DrawHexProperty("Main GFX", &spawn.main_gfx, "SpawnMainGfx");
-    changed |= DrawHexProperty("Song", &spawn.song, "SpawnSong", true);
-    changed |= DrawHexProperty("Floor", &spawn.floor, "SpawnFloor", true);
+      changed |=
+          DrawHexProperty("Entrance ID", &spawn.entrance_id, "SpawnEntranceId");
+      changed |= DrawHexProperty("Room ID", &spawn.room_id, "SpawnRoomId");
+      changed |= DrawHexProperty("Dungeon ID", &spawn.dungeon_id,
+                                 "SpawnDungeonId", true);
+      changed |= DrawHexProperty("Main GFX", &spawn.main_gfx, "SpawnMainGfx");
+      changed |= DrawHexProperty("Song", &spawn.song, "SpawnSong", true);
+      changed |= DrawHexProperty("Floor", &spawn.floor, "SpawnFloor", true);
 
-    ImGui::Separator();
-    changed |= DrawHexProperty("Player X", &spawn.x_coordinate, "SpawnPlayerX");
-    changed |=
-        DrawHexProperty("Player Y", &spawn.y_coordinate, "SpawnPlayerY", true);
-    changed |=
-        DrawHexProperty("Overworld Door Tilemap", &spawn.overworld_door_tilemap,
-                        "SpawnDoorTilemap");
-    ImGui::EndDisabled();
+      ImGui::Separator();
+      changed |=
+          DrawHexProperty("Player X", &spawn.x_coordinate, "SpawnPlayerX");
+      changed |= DrawHexProperty("Player Y", &spawn.y_coordinate,
+                                 "SpawnPlayerY", true);
+      changed |=
+          DrawHexProperty("Overworld Door Tilemap",
+                          &spawn.overworld_door_tilemap, "SpawnDoorTilemap");
+    }
 
     CommitSpawnPropertyEdit(slot_index, before, changed);
     DrawCameraSafety(slot_index);
@@ -666,7 +670,7 @@ class DungeonEntrancesPanel : public WindowContent {
     const bool camera_open = ImGui::CollapsingHeader(camera_header_label);
     gui::AutoRegisterLastItem("header", "AdvancedCameraData");
     if (camera_open) {
-      ImGui::BeginDisabled(!properties_editable);
+      gui::DisabledScope disable_camera(!properties_editable);
       changed |= DrawHexProperty("Camera Trigger X", &spawn.camera_trigger_x,
                                  "SpawnCameraTriggerX");
       changed |= DrawHexProperty("Camera Trigger Y", &spawn.camera_trigger_y,
@@ -692,7 +696,6 @@ class DungeonEntrancesPanel : public WindowContent {
                                        &spawn.camera_scroll_boundaries[5],
                                        &spawn.camera_scroll_boundaries[6],
                                        &spawn.camera_scroll_boundaries[7]});
-      ImGui::EndDisabled();
     }
 
     CommitSpawnPropertyEdit(slot_index, camera_before, changed);
@@ -706,100 +709,103 @@ class DungeonEntrancesPanel : public WindowContent {
     bool changed = false;
 
     ImGui::Text(tr("Entrance ID: %04X"), entrance.entrance_id_);
-    ImGui::BeginDisabled(!properties_editable);
-    changed |= DrawHexProperty("Room ID", &entrance.room_, "RegularRoomId");
-    changed |= DrawHexProperty("Dungeon ID", &entrance.dungeon_id_,
-                               "RegularDungeonId", true);
-    changed |= DrawHexProperty("Music", &entrance.music_, "RegularMusic");
-    changed |= DrawHexProperty("Blockset", &entrance.blockset_,
-                               "RegularBlockset", true);
-    changed |= DrawHexProperty("Floor", &entrance.floor_, "RegularFloor");
     {
-      const std::string floor_label = FormatDungeonFloorName(entrance.floor_);
-      const float avail_w = ImGui::GetContentRegionAvail().x;
-      ImGui::SetNextItemWidth(std::min(std::max(52.0f, avail_w * 0.45f),
-                                       ImGui::GetFontSize() * 5.0f));
-      if (ImGui::BeginCombo("Level##RegularFloorPreset", floor_label.c_str())) {
-        for (int level = -8; level <= 7; ++level) {
-          const uint8_t value =
-              static_cast<uint8_t>(static_cast<int8_t>(level));
-          const std::string option = FormatDungeonFloorName(value);
-          const bool selected = (entrance.floor_ == value);
-          if (ImGui::Selectable(option.c_str(), selected)) {
-            entrance.floor_ = value;
-            changed = true;
-          }
-          if (selected) {
-            ImGui::SetItemDefaultFocus();
-          }
-        }
-        ImGui::EndCombo();
-      }
-    }
-
-    ImGui::Separator();
-    changed |=
-        DrawHexProperty("Player X   ", &entrance.x_position_, "RegularPlayerX");
-    changed |= DrawHexProperty("Player Y   ", &entrance.y_position_,
-                               "RegularPlayerY", true);
-    changed |= DrawHexProperty("Exit", &entrance.exit_, "RegularExit");
-
-    ImGui::Separator();
-    {
-      bool layer2 = (entrance.ladder_bg_ & 0x10) != 0;
-      if (ImGui::Checkbox(tr("Layer 2##RegularLayer2"), &layer2)) {
-        entrance.ladder_bg_ = static_cast<uint8_t>(
-            (entrance.ladder_bg_ & ~0x10u) | (layer2 ? 0x10u : 0x00u));
-        changed = true;
-      }
-
-      bool use_door = (entrance.door_ & 0x01) != 0;
-      if (ImGui::Checkbox(tr("Use door##RegularUseDoor"), &use_door)) {
-        entrance.door_ = static_cast<uint8_t>((entrance.door_ & ~0x01u) |
-                                              (use_door ? 0x01u : 0x00u));
-        changed = true;
-      }
-
-      const auto layout_kind = entrance.loaded_layout_kind();
-      const bool face_down_vanilla_locked =
-          layout_kind.has_value() &&
-          *layout_kind == zelda3::EntranceLayoutKind::kLegacy;
-      bool face_down = entrance.faces_down();
+      gui::DisabledScope disable_entrance(!properties_editable);
+      changed |= DrawHexProperty("Room ID", &entrance.room_, "RegularRoomId");
+      changed |= DrawHexProperty("Dungeon ID", &entrance.dungeon_id_,
+                                 "RegularDungeonId", true);
+      changed |= DrawHexProperty("Music", &entrance.music_, "RegularMusic");
+      changed |= DrawHexProperty("Blockset", &entrance.blockset_,
+                                 "RegularBlockset", true);
+      changed |= DrawHexProperty("Floor", &entrance.floor_, "RegularFloor");
       {
-        ImGui::BeginDisabled(face_down_vanilla_locked);
-        if (ImGui::Checkbox(tr("Face down##RegularFaceDown"), &face_down)) {
-          entrance.set_faces_down(face_down);
+        const std::string floor_label = FormatDungeonFloorName(entrance.floor_);
+        const float avail_w = ImGui::GetContentRegionAvail().x;
+        ImGui::SetNextItemWidth(std::min(std::max(52.0f, avail_w * 0.45f),
+                                         ImGui::GetFontSize() * 5.0f));
+        if (ImGui::BeginCombo("Level##RegularFloorPreset",
+                              floor_label.c_str())) {
+          for (int level = -8; level <= 7; ++level) {
+            const uint8_t value =
+                static_cast<uint8_t>(static_cast<int8_t>(level));
+            const std::string option = FormatDungeonFloorName(value);
+            const bool selected = (entrance.floor_ == value);
+            if (ImGui::Selectable(option.c_str(), selected)) {
+              entrance.floor_ = value;
+              changed = true;
+            }
+            if (selected) {
+              ImGui::SetItemDefaultFocus();
+            }
+          }
+          ImGui::EndCombo();
+        }
+      }
+
+      ImGui::Separator();
+      changed |= DrawHexProperty("Player X   ", &entrance.x_position_,
+                                 "RegularPlayerX");
+      changed |= DrawHexProperty("Player Y   ", &entrance.y_position_,
+                                 "RegularPlayerY", true);
+      changed |= DrawHexProperty("Exit", &entrance.exit_, "RegularExit");
+
+      ImGui::Separator();
+      {
+        bool layer2 = (entrance.ladder_bg_ & 0x10) != 0;
+        if (ImGui::Checkbox(tr("Layer 2##RegularLayer2"), &layer2)) {
+          entrance.ladder_bg_ = static_cast<uint8_t>(
+              (entrance.ladder_bg_ & ~0x10u) | (layer2 ? 0x10u : 0x00u));
           changed = true;
         }
-        ImGui::EndDisabled();
-        if (face_down_vanilla_locked &&
-            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-          ImGui::SetTooltip("%s", tr("Requires expanded entrance table"));
+
+        bool use_door = (entrance.door_ & 0x01) != 0;
+        if (ImGui::Checkbox(tr("Use door##RegularUseDoor"), &use_door)) {
+          entrance.door_ = static_cast<uint8_t>((entrance.door_ & ~0x01u) |
+                                                (use_door ? 0x01u : 0x00u));
+          changed = true;
         }
-      }
 
-      bool scroll_x = (entrance.scrolling_ & 0x20) != 0;
-      if (ImGui::Checkbox(tr("Scroll X-axis##RegularScrollX"), &scroll_x)) {
-        entrance.scrolling_ = static_cast<uint8_t>(
-            (entrance.scrolling_ & ~0x20u) | (scroll_x ? 0x20u : 0x00u));
-        changed = true;
-      }
+        const auto layout_kind = entrance.loaded_layout_kind();
+        const bool face_down_vanilla_locked =
+            layout_kind.has_value() &&
+            *layout_kind == zelda3::EntranceLayoutKind::kLegacy;
+        bool face_down = entrance.faces_down();
+        {
+          {
+            gui::DisabledScope disable_face_down(face_down_vanilla_locked);
+            if (ImGui::Checkbox(tr("Face down##RegularFaceDown"), &face_down)) {
+              entrance.set_faces_down(face_down);
+              changed = true;
+            }
+          }
+          if (face_down_vanilla_locked &&
+              ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", tr("Requires expanded entrance table"));
+          }
+        }
 
-      bool scroll_y = (entrance.scrolling_ & 0x02) != 0;
-      if (ImGui::Checkbox(tr("Scroll Y-axis##RegularScrollY"), &scroll_y)) {
-        entrance.scrolling_ = static_cast<uint8_t>(
-            (entrance.scrolling_ & ~0x02u) | (scroll_y ? 0x02u : 0x00u));
-        changed = true;
-      }
+        bool scroll_x = (entrance.scrolling_ & 0x20) != 0;
+        if (ImGui::Checkbox(tr("Scroll X-axis##RegularScrollX"), &scroll_x)) {
+          entrance.scrolling_ = static_cast<uint8_t>(
+              (entrance.scrolling_ & ~0x20u) | (scroll_x ? 0x20u : 0x00u));
+          changed = true;
+        }
 
-      changed |=
-          DrawHexProperty("Layer", &entrance.ladder_bg_, "RegularLayerByte");
-      changed |=
-          DrawHexProperty("Door", &entrance.door_, "RegularDoorByte", true);
-      changed |= DrawHexProperty("Scroll", &entrance.scrolling_,
-                                 "RegularScrollByte", true);
+        bool scroll_y = (entrance.scrolling_ & 0x02) != 0;
+        if (ImGui::Checkbox(tr("Scroll Y-axis##RegularScrollY"), &scroll_y)) {
+          entrance.scrolling_ = static_cast<uint8_t>(
+              (entrance.scrolling_ & ~0x02u) | (scroll_y ? 0x02u : 0x00u));
+          changed = true;
+        }
+
+        changed |=
+            DrawHexProperty("Layer", &entrance.ladder_bg_, "RegularLayerByte");
+        changed |=
+            DrawHexProperty("Door", &entrance.door_, "RegularDoorByte", true);
+        changed |= DrawHexProperty("Scroll", &entrance.scrolling_,
+                                   "RegularScrollByte", true);
+      }
     }
-    ImGui::EndDisabled();
 
     CommitEntrancePropertyEdit(slot_index, before, changed);
     DrawCameraSafety(slot_index);
@@ -817,7 +823,7 @@ class DungeonEntrancesPanel : public WindowContent {
     const bool camera_open = ImGui::CollapsingHeader(camera_header_label);
     gui::AutoRegisterLastItem("header", "AdvancedCameraData");
     if (camera_open) {
-      ImGui::BeginDisabled(!properties_editable);
+      gui::DisabledScope disable_camera(!properties_editable);
       changed |=
           DrawHexProperty("Camera Trigger X", &entrance.camera_trigger_x_,
                           "RegularCameraTriggerX");
@@ -838,7 +844,6 @@ class DungeonEntrancesPanel : public WindowContent {
            &entrance.camera_boundary_qs_, &entrance.camera_boundary_fs_,
            &entrance.camera_boundary_qw_, &entrance.camera_boundary_fw_,
            &entrance.camera_boundary_qe_, &entrance.camera_boundary_fe_});
-      ImGui::EndDisabled();
     }
 
     CommitEntrancePropertyEdit(slot_index, camera_before, changed);
@@ -881,7 +886,7 @@ class DungeonEntrancesPanel : public WindowContent {
     const auto validation = ValidateDungeonEntranceCamera(cam);
 
     ImGui::SeparatorText(tr("Visual Camera"));
-    ImGui::BeginDisabled(!properties_editable);
+    gui::DisabledScope disable_visual(!properties_editable);
 
     const float side =
         std::clamp(ImGui::GetContentRegionAvail().x, 148.0f, 240.0f);
@@ -1126,8 +1131,6 @@ class DungeonEntrancesPanel : public WindowContent {
       apply_state(repaired);
     }
     gui::AutoRegisterLastItem("button", "SnapCameraToPlayer");
-
-    ImGui::EndDisabled();
   }
 
   void CommitEntrancePropertyEdit(int slot_index,

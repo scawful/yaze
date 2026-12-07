@@ -15,6 +15,8 @@
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/gfx/types/snes_tile.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/canvas_annotation.h"
 #include "imgui/imgui.h"
@@ -39,15 +41,21 @@ uint32_t StateColor(LiveProposalCellState state, int alpha) {
 
 // 0xRRGGBBAA -> ImU32 with `alpha` replacing the packet alpha.
 ImU32 GroupColor(uint32_t rgba, int alpha) {
-  return IM_COL32((rgba >> 24) & 0xFF, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF,
-                  alpha);
+  const float r = static_cast<float>((rgba >> 24) & 0xFF) / 255.0f;
+  const float g = static_cast<float>((rgba >> 16) & 0xFF) / 255.0f;
+  const float b = static_cast<float>((rgba >> 8) & 0xFF) / 255.0f;
+  const float a = std::clamp(static_cast<float>(alpha) / 255.0f, 0.0f, 1.0f);
+  return ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(gui::Color{r, g, b, a}));
 }
 
 void OutlinedText(ImDrawList* draw, ImVec2 at, ImU32 color,
                   const std::string& text) {
   if (text.empty())
     return;
-  const ImU32 shadow = IM_COL32(0, 0, 0, 220);
+  ImVec4 shadow_vec = gui::GetShadowVec4();
+  shadow_vec.w = 0.86f;
+  const ImU32 shadow = ImGui::ColorConvertFloat4ToU32(shadow_vec);
   for (int dx = -1; dx <= 1; ++dx) {
     for (int dy = -1; dy <= 1; ++dy) {
       if (dx != 0 || dy != 0)
@@ -78,8 +86,10 @@ void DrawNote(const LiveProposalNote& note, const MapOverlayFrame& frame,
   auto* draw = frame.draw;
   // The panel lists the whole label; the map shows a short form.
   const std::string label = ShortNoteLabel(note.label);
-  const ImU32 text = IM_COL32(255, 255, 255, 255);
-  const ImU32 fill = (stroke & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 70);
+  const ImU32 text = ImGui::ColorConvertFloat4ToU32(gui::TextColorForFill(
+      gui::GetShadowVec4(), gui::GetTextPrimaryVec4(), gui::GetSurfaceVec4()));
+  const ImU32 fill = (stroke & ~IM_COL32_A_MASK) |
+                     (static_cast<ImU32>(70) << IM_COL32_A_SHIFT);
   auto at = [&](int x, int y) {
     return ImVec2(frame.origin.x + x * frame.scale,
                   frame.origin.y + y * frame.scale);

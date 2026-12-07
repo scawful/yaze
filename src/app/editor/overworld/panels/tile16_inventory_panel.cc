@@ -504,7 +504,7 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
       const bool is_selected = (editor->current_tile16_id() == e.tile_id);
 
       ImGui::TableNextRow();
-      ImGui::PushID(static_cast<int>(e.tile_id));
+      gui::IdScope row_scope(static_cast<int>(e.tile_id));
 
       // Col 0: Hex ID selectable + row context menu
       ImGui::TableSetColumnIndex(0);
@@ -660,8 +660,6 @@ void Tile16InventoryPanel::DrawInventoryTable(OverworldEditor* editor) {
           swap_section_open_requested_ = true;
         }
       }
-
-      ImGui::PopID();
     }
   }
   ImGui::EndTable();
@@ -723,28 +721,30 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
   const auto& usage = editor->tile16_usage_snapshot();
   const bool reference_data_ready =
       usage.asm_data_available && editor->tile16_protection_status_.ok();
-  ImGui::BeginDisabled(!report_ || !reference_data_ready);
-  if (ImGui::SmallButton(tr("Find unused##SwapBUnused"))) {
-    const int count = report_->total_tiles;
-    bool found = false;
-    for (int n = 1; n <= count; ++n) {
-      const int id = (swap_tile_b_ + n) % count;
-      const auto& entry = report_->entries[id];
-      if (id == swap_tile_a_ || entry.asm_pinned || entry.total_count ||
-          id >= static_cast<int>(usage.map_counts.size()) ||
-          usage.map_counts[id] ||
-          editor->overworld().HasPageTile16Override(editor->current_map_id(),
-                                                    id))
-        continue;
-      swap_tile_b_ = id;
-      override_safety_guard_ = false;
-      found = true;
-      break;
+  {
+    gui::DisabledScope disable_unused(!report_ || !reference_data_ready);
+    if (ImGui::SmallButton(tr("Find unused##SwapBUnused"))) {
+      const int count = report_->total_tiles;
+      bool found = false;
+      for (int n = 1; n <= count; ++n) {
+        const int id = (swap_tile_b_ + n) % count;
+        const auto& entry = report_->entries[id];
+        if (id == swap_tile_a_ || entry.asm_pinned || entry.total_count ||
+            id >= static_cast<int>(usage.map_counts.size()) ||
+            usage.map_counts[id] ||
+            editor->overworld().HasPageTile16Override(editor->current_map_id(),
+                                                      id))
+          continue;
+        swap_tile_b_ = id;
+        override_safety_guard_ = false;
+        found = true;
+        break;
+      }
+      swap_feedback_ =
+          found ? "" : "No unused target is available on this page.";
+      swap_feedback_is_error_ = !found;
     }
-    swap_feedback_ = found ? "" : "No unused target is available on this page.";
-    swap_feedback_is_error_ = !found;
   }
-  ImGui::EndDisabled();
   if (report_ && swap_tile_a_ < report_->total_tiles) {
     const auto& source = report_->entries[swap_tile_a_];
     if (!source.pin_sources.empty())
@@ -783,13 +783,13 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
   const bool page_replace = swap_mode_idx_ == 4;
   if (page_replace)
     swap_scope_idx_ = 0;
-  ImGui::BeginDisabled(page_replace);
-  if (ImGui::Combo("##SwapScope", &swap_scope_idx_, scope_items,
-                   IM_ARRAYSIZE(scope_items))) {
-    override_safety_guard_ = false;
+  {
+    gui::DisabledScope disable_scope(page_replace);
+    if (ImGui::Combo("##SwapScope", &swap_scope_idx_, scope_items,
+                     IM_ARRAYSIZE(scope_items))) {
+      override_safety_guard_ = false;
+    }
   }
-
-  ImGui::EndDisabled();
   if (page_replace && !reference_data_ready) {
     ImGui::TextWrapped(
         "Cannot check unused IDs: %s",
@@ -863,25 +863,26 @@ void Tile16InventoryPanel::DrawSwapTool(OverworldEditor* editor) {
   }
 
   const bool can_apply = !preview.requires_force || override_safety_guard_;
-  ImGui::BeginDisabled(!can_apply);
-  if (ImGui::Button(tr("Apply (Undoable)##ApplyTile16Swap"))) {
-    req.allow_pinned = override_safety_guard_;
-    req.allow_overwrite_used_target = override_safety_guard_;
-    auto status = editor->ApplyUndoableTile16Swap(req);
-    if (status.ok()) {
-      swap_feedback_ = absl::StrFormat(
-          "Applied %s: 0x%03X / 0x%03X (%d cells). Cmd/Ctrl+Z to undo.",
-          zelda3::Tile16SwapModeName(req.mode), req.tile_a, req.tile_b,
-          preview.total_affected_cells);
-      swap_feedback_is_error_ = false;
-      override_safety_guard_ = false;
-      inventory_dirty_ = true;
-    } else {
-      swap_feedback_ = std::string(status.message());
-      swap_feedback_is_error_ = true;
+  {
+    gui::DisabledScope disable_apply(!can_apply);
+    if (ImGui::Button(tr("Apply (Undoable)##ApplyTile16Swap"))) {
+      req.allow_pinned = override_safety_guard_;
+      req.allow_overwrite_used_target = override_safety_guard_;
+      auto status = editor->ApplyUndoableTile16Swap(req);
+      if (status.ok()) {
+        swap_feedback_ = absl::StrFormat(
+            "Applied %s: 0x%03X / 0x%03X (%d cells). Cmd/Ctrl+Z to undo.",
+            zelda3::Tile16SwapModeName(req.mode), req.tile_a, req.tile_b,
+            preview.total_affected_cells);
+        swap_feedback_is_error_ = false;
+        override_safety_guard_ = false;
+        inventory_dirty_ = true;
+      } else {
+        swap_feedback_ = std::string(status.message());
+        swap_feedback_is_error_ = true;
+      }
     }
   }
-  ImGui::EndDisabled();
 }
 
 REGISTER_PANEL(Tile16InventoryPanel);

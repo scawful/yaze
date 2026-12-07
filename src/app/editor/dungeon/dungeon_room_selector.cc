@@ -15,6 +15,8 @@
 #include "app/gfx/resource/bitmap_texture_queue.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -94,6 +96,11 @@ uint64_t MixLabelBucket(
   hash = MixHashValue(hash, bucket.size());
   hash = MixHashValue(hash, order_independent_sum);
   return MixHashValue(hash, order_independent_xor);
+}
+
+ImVec4 WithAlpha(ImVec4 color, float alpha) {
+  color.w = std::clamp(alpha, 0.0f, 1.0f);
+  return color;
 }
 
 }  // namespace
@@ -228,9 +235,24 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
 
   const float hover_btn_size = ImGui::GetFrameHeight();
   const float filter_spacing = ImGui::GetStyle().ItemSpacing.x;
+  const bool has_room_filter = room_filter_.IsActive();
+  const float clear_room_w =
+      has_room_filter ? (hover_btn_size + ImGui::GetStyle().ItemInnerSpacing.x)
+                      : 0.0f;
   ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x -
-                                             hover_btn_size - filter_spacing));
+                                             hover_btn_size - filter_spacing -
+                                             clear_room_w));
   room_filter_.DrawWithHint("##RoomFilter", tr("Filter room name..."));
+  if (has_room_filter) {
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearRoomFilter")) {
+      room_filter_.Clear();
+      room_filter_cache_dirty_ = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Clear room filter"));
+    }
+  }
   ImGui::SameLine();
   if (gui::SmallIconButton(show_hover_details_
                                ? ICON_MD_VISIBILITY "##RoomHoverDetails"
@@ -278,6 +300,21 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
   }
 
   // Dispatch to appropriate view mode
+  if (filtered_room_indices_.empty() && room_filter_.IsActive()) {
+    ImGui::Spacing();
+    ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No rooms match \"%s\"",
+                        room_filter_.InputBuf);
+    if (ImGui::SmallButton(ICON_MD_CLEAR
+                           " Clear filter##ClearRoomFilterEmpty")) {
+      room_filter_.Clear();
+      room_filter_cache_dirty_ = true;
+    }
+    gui::AutoRegisterLastItem("button", "clear_room_filter",
+                              "Clear active dungeon room filter");
+    DrawRenamePopups();
+    return;
+  }
+
   if (view_mode_ == kViewGrouped) {
     DrawGroupedRoomList(single_click_intent);
     return;
@@ -288,16 +325,34 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
                         ImGuiTableFlags_ScrollY | ImGuiTableFlags_Borders |
                             ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_Resizable)) {
-    const float id_col_w = std::max(
-        gui::ScaledPx(44.0f),
-        ImGui::CalcTextSize("0000").x + ImGui::GetStyle().CellPadding.x * 2.0f);
+    float id_col_w = 0.0f;
+    {
+      gui::ScopedTabularFont tabular_font;
+      id_col_w = std::max(ImGui::GetFrameHeight() * 1.8f,
+                          ImGui::CalcTextSize("0000").x +
+                              ImGui::GetStyle().CellPadding.x * 2.0f);
+    }
     ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, id_col_w);
     ImGui::TableSetupColumn("Name");
     ImGui::TableHeadersRow();
 
+    int pending_row = -1;
+    if (pending_scroll_room_id_ >= 0) {
+      for (int idx = 0; idx < static_cast<int>(filtered_room_indices_.size());
+           ++idx) {
+        if (filtered_room_indices_[idx] == pending_scroll_room_id_) {
+          pending_row = idx;
+          break;
+        }
+      }
+    }
+
     // Use ImGuiListClipper for virtualized rendering
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(filtered_room_indices_.size()));
+    if (pending_row >= 0) {
+      clipper.IncludeItemByIndex(pending_row);
+    }
 
     while (clipper.Step()) {
       for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
@@ -309,9 +364,15 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
 
         char label[32];
         snprintf(label, sizeof(label), "%03X", room_id);
-        if (ImGui::Selectable(label, current_room_id_ == room_id,
-                              ImGuiSelectableFlags_SpanAllColumns |
-                                  ImGuiSelectableFlags_AllowDoubleClick)) {
+        bool row_activated = false;
+        {
+          gui::ScopedTabularFont tabular_font;
+          row_activated =
+              ImGui::Selectable(label, current_room_id_ == room_id,
+                                ImGuiSelectableFlags_SpanAllColumns |
+                                    ImGuiSelectableFlags_AllowDoubleClick);
+        }
+        if (row_activated) {
           current_room_id_ = room_id;
 
           // Publish selection changed event
@@ -334,6 +395,10 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
               room_selected_callback_(room_id);
             }
           }
+        }
+        if (pending_scroll_room_id_ == room_id) {
+          ImGui::SetScrollHereY(0.5f);
+          pending_scroll_room_id_ = -1;
         }
 
         // Context menu
@@ -434,87 +499,124 @@ void DungeonRoomSelector::DrawEntranceSelectorInternal(bool show_properties) {
     if (!properties_editable) {
       ImGui::TextWrapped(tr(kDungeonSpawnReadOnlyReason));
     }
-    ImGui::BeginDisabled(!properties_editable);
-    if (ImGui::BeginTable("EntranceProps", 4, ImGuiTableFlags_Borders)) {
-      ImGui::TableSetupColumn("Core", ImGuiTableColumnFlags_WidthStretch);
-      ImGui::TableSetupColumn("Position", ImGuiTableColumnFlags_WidthStretch);
-      ImGui::TableSetupColumn("Camera", ImGuiTableColumnFlags_WidthStretch);
-      ImGui::TableSetupColumn("Scroll", ImGuiTableColumnFlags_WidthStretch);
-      ImGui::TableHeadersRow();
+    {
+      gui::DisabledScope disable_props(!properties_editable);
+      if (ImGui::BeginTable("EntranceProps", 4, ImGuiTableFlags_Borders)) {
+        ImGui::TableSetupColumn("Core", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Position", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Camera", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Scroll", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
 
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::Text(tr("Entr ID: %04X"), current_entrance.entrance_id_);
-      changed |= gui::InputHexWord("Room ID", &current_entrance.room_);
-      changed |= gui::InputHexByte("Dungeon", &current_entrance.dungeon_id_);
-      changed |= gui::InputHexByte("Music", &current_entrance.music_);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        {
+          gui::ScopedTabularFont tabular_font;
+          ImGui::Text(tr("Entr ID: %04X"), current_entrance.entrance_id_);
+        }
+        changed |= gui::InputHexWord("Room ID", &current_entrance.room_);
+        changed |= gui::InputHexByte("Dungeon", &current_entrance.dungeon_id_);
+        changed |= gui::InputHexByte("Music", &current_entrance.music_);
 
-      ImGui::TableNextColumn();
-      changed |= gui::InputHexWord("Player X", &current_entrance.x_position_);
-      changed |= gui::InputHexWord("Player Y", &current_entrance.y_position_);
-      changed |= gui::InputHexByte("Blockset", &current_entrance.blockset_);
-      changed |= gui::InputHexByte("Floor", &current_entrance.floor_);
+        ImGui::TableNextColumn();
+        changed |= gui::InputHexWord("Player X", &current_entrance.x_position_);
+        changed |= gui::InputHexWord("Player Y", &current_entrance.y_position_);
+        changed |= gui::InputHexByte("Blockset", &current_entrance.blockset_);
+        changed |= gui::InputHexByte("Floor", &current_entrance.floor_);
 
-      ImGui::TableNextColumn();
-      changed |=
-          gui::InputHexWord("Cam Trg X", &current_entrance.camera_trigger_x_);
-      changed |=
-          gui::InputHexWord("Cam Trg Y", &current_entrance.camera_trigger_y_);
-      changed |= gui::InputHexWord("Exit", &current_entrance.exit_);
+        ImGui::TableNextColumn();
+        changed |=
+            gui::InputHexWord("Cam Trg X", &current_entrance.camera_trigger_x_);
+        changed |=
+            gui::InputHexWord("Cam Trg Y", &current_entrance.camera_trigger_y_);
+        changed |= gui::InputHexWord("Exit", &current_entrance.exit_);
 
-      ImGui::TableNextColumn();
-      changed |= gui::InputHexWord("Scroll X", &current_entrance.camera_x_);
-      changed |= gui::InputHexWord("Scroll Y", &current_entrance.camera_y_);
+        ImGui::TableNextColumn();
+        changed |= gui::InputHexWord("Scroll X", &current_entrance.camera_x_);
+        changed |= gui::InputHexWord("Scroll Y", &current_entrance.camera_y_);
 
-      ImGui::EndTable();
+        ImGui::EndTable();
+      }
     }
-    ImGui::EndDisabled();
 
     ImGui::Separator();
     if (ImGui::CollapsingHeader(tr("Camera Boundaries"))) {
+      const float byte_w =
+          std::max(ImGui::GetFrameHeight() * 1.6f,
+                   ImGui::CalcTextSize("00").x +
+                       ImGui::GetStyle().FramePadding.x * 2.5f);
       ImGui::Text(tr("                North   East    South   West"));
-      ImGui::BeginDisabled(!properties_editable);
+      gui::DisabledScope disable_bounds(!properties_editable);
       ImGui::Text(tr("Quadrant      "));
       SameLine();
-      changed |= gui::InputHexByte("##QN",
-                                   &current_entrance.camera_boundary_qn_, 40.f);
+      changed |= gui::InputHexByte(
+          "##QN", &current_entrance.camera_boundary_qn_, byte_w);
       SameLine();
-      changed |= gui::InputHexByte("##QE",
-                                   &current_entrance.camera_boundary_qe_, 40.f);
+      changed |= gui::InputHexByte(
+          "##QE", &current_entrance.camera_boundary_qe_, byte_w);
       SameLine();
-      changed |= gui::InputHexByte("##QS",
-                                   &current_entrance.camera_boundary_qs_, 40.f);
+      changed |= gui::InputHexByte(
+          "##QS", &current_entrance.camera_boundary_qs_, byte_w);
       SameLine();
-      changed |= gui::InputHexByte("##QW",
-                                   &current_entrance.camera_boundary_qw_, 40.f);
+      changed |= gui::InputHexByte(
+          "##QW", &current_entrance.camera_boundary_qw_, byte_w);
 
       ImGui::Text(tr("Full Room     "));
       SameLine();
-      changed |= gui::InputHexByte("##FN",
-                                   &current_entrance.camera_boundary_fn_, 40.f);
+      changed |= gui::InputHexByte(
+          "##FN", &current_entrance.camera_boundary_fn_, byte_w);
       SameLine();
-      changed |= gui::InputHexByte("##FE",
-                                   &current_entrance.camera_boundary_fe_, 40.f);
+      changed |= gui::InputHexByte(
+          "##FE", &current_entrance.camera_boundary_fe_, byte_w);
       SameLine();
-      changed |= gui::InputHexByte("##FS",
-                                   &current_entrance.camera_boundary_fs_, 40.f);
+      changed |= gui::InputHexByte(
+          "##FS", &current_entrance.camera_boundary_fs_, byte_w);
       SameLine();
-      changed |= gui::InputHexByte("##FW",
-                                   &current_entrance.camera_boundary_fw_, 40.f);
-      ImGui::EndDisabled();
+      changed |= gui::InputHexByte(
+          "##FW", &current_entrance.camera_boundary_fw_, byte_w);
     }
     MarkDungeonEntranceDirtyIfEditable(current_entrance_id_, current_entrance,
                                        changed);
     ImGui::Separator();
   }
 
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-  entrance_filter_.DrawWithHint("Filter", tr("entrance name or room ID"));
+  const bool has_entrance_filter = entrance_filter_.IsActive();
+  const float clear_ent_w =
+      has_entrance_filter
+          ? (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x)
+          : 0.0f;
+  ImGui::SetNextItemWidth(
+      std::max(1.0f, ImGui::GetContentRegionAvail().x - clear_ent_w));
+  entrance_filter_.DrawWithHint("##EntranceFilter",
+                                tr("Filter entrance name or room ID..."));
+  if (has_entrance_filter) {
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    if (gui::SmallIconButton(ICON_MD_CLEAR "##ClearEntranceFilter")) {
+      entrance_filter_.Clear();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Clear entrance filter"));
+    }
+  }
 
   // Target-room ownership can change while the filter text stays the same.
   std::string current_filter(entrance_filter_.InputBuf);
   last_entrance_filter_ = current_filter;
   RebuildEntranceFilterCache();
+
+  if (filtered_entrance_indices_.empty() && entrance_filter_.IsActive()) {
+    ImGui::Spacing();
+    ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No entrances match \"%s\"",
+                        entrance_filter_.InputBuf);
+    if (ImGui::SmallButton(ICON_MD_CLEAR
+                           " Clear filter##ClearEntranceFilterEmpty")) {
+      entrance_filter_.Clear();
+    }
+    gui::AutoRegisterLastItem("button", "clear_entrance_filter",
+                              "Clear active dungeon entrance filter");
+    DrawRenamePopups();
+    return;
+  }
 
   constexpr int kNumSpawnPoints = zelda3::kNumDungeonSpawnPoints;
 
@@ -522,8 +624,20 @@ void DungeonRoomSelector::DrawEntranceSelectorInternal(bool show_properties) {
                         ImGuiTableFlags_ScrollY | ImGuiTableFlags_Borders |
                             ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_Resizable)) {
-    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 40.0f);
-    ImGui::TableSetupColumn("Room", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+    float ent_id_col_w = 0.0f;
+    float ent_room_col_w = 0.0f;
+    {
+      gui::ScopedTabularFont tabular_font;
+      const float cell_pad = ImGui::GetStyle().CellPadding.x * 2.0f;
+      ent_id_col_w = std::max(ImGui::GetFrameHeight() * 1.5f,
+                              ImGui::CalcTextSize("E00").x + cell_pad);
+      ent_room_col_w = std::max(ImGui::GetFrameHeight() * 1.8f,
+                                ImGui::CalcTextSize("Room").x + cell_pad);
+    }
+    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed,
+                            ent_id_col_w);
+    ImGui::TableSetupColumn("Room", ImGuiTableColumnFlags_WidthFixed,
+                            ent_room_col_w);
     ImGui::TableSetupColumn("Name");
     ImGui::TableHeadersRow();
 
@@ -558,8 +672,13 @@ void DungeonRoomSelector::DrawEntranceSelectorInternal(bool show_properties) {
         snprintf(label, sizeof(label), "%c%02X",
                  i < kNumSpawnPoints ? 'S' : 'E',
                  i < kNumSpawnPoints ? i : i - kNumSpawnPoints);
-        if (ImGui::Selectable(label, current_entrance_id_ == i,
-                              ImGuiSelectableFlags_SpanAllColumns)) {
+        bool row_selected = false;
+        {
+          gui::ScopedTabularFont tabular_font;
+          row_selected = ImGui::Selectable(label, current_entrance_id_ == i,
+                                           ImGuiSelectableFlags_SpanAllColumns);
+        }
+        if (row_selected) {
           current_entrance_id_ = i;
           if (i < static_cast<int>(entrances_->size())) {
             // Publish selection changed event
@@ -578,7 +697,10 @@ void DungeonRoomSelector::DrawEntranceSelectorInternal(bool show_properties) {
         }
 
         ImGui::TableNextColumn();
-        ImGui::Text("%03X", room_id);
+        {
+          gui::ScopedTabularFont tabular_font;
+          ImGui::Text("%03X", room_id);
+        }
 
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(display_name.c_str());
@@ -910,16 +1032,17 @@ void DungeonRoomSelector::DrawGroupedRoomList(
 
       const ImVec4 accent_vec =
           ImGui::ColorConvertU32ToFloat4(group.accent_color);
+      const bool light_surface = gui::RelativeLuminance(theme.surface) > 0.45f;
       const bool tint_header = group.is_dungeon_group || group.has_custom_color;
       std::optional<gui::StyleColorGuard> header_guard;
       if (tint_header) {
         header_guard.emplace(std::initializer_list<gui::StyleColorGuard::Entry>{
             {ImGuiCol_Header,
-             ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.22f)},
+             WithAlpha(accent_vec, light_surface ? 0.18f : 0.22f)},
             {ImGuiCol_HeaderHovered,
-             ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.34f)},
+             WithAlpha(accent_vec, light_surface ? 0.28f : 0.34f)},
             {ImGuiCol_HeaderActive,
-             ImVec4(accent_vec.x, accent_vec.y, accent_vec.z, 0.46f)},
+             WithAlpha(accent_vec, light_surface ? 0.38f : 0.46f)},
         });
       }
 
@@ -938,8 +1061,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
       if (draw_list != nullptr) {
         const ImU32 bar_col =
             tint_header ? group.accent_color
-                        : ImGui::GetColorU32(ImVec4(accent_vec.x, accent_vec.y,
-                                                    accent_vec.z, 0.35f));
+                        : ImGui::GetColorU32(WithAlpha(accent_vec, 0.35f));
         draw_list->AddRectFilled(
             hdr_min, ImVec2(hdr_min.x + accent_w, hdr_max.y), bar_col, 1.0f);
         if (tint_header && (hdr_max.x - hdr_min.x) > font * 6.0f) {
@@ -1003,7 +1125,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
                 ImGui::SameLine();
               }
               const ImVec4 c = ImGui::ColorConvertU32ToFloat4(palette[i]);
-              ImGui::PushID(static_cast<int>(i));
+              gui::IdScope swatch_scope(static_cast<int>(i));
               if (ImGui::ColorButton("##MatrixColor", c,
                                      ImGuiColorEditFlags_NoTooltip,
                                      ImVec2(swatch_btn, swatch_btn))) {
@@ -1013,7 +1135,6 @@ void DungeonRoomSelector::DrawGroupedRoomList(
                   InvalidateRoomLabelCache();
                 }
               }
-              ImGui::PopID();
             }
             ImGui::Separator();
             static float picker_rgb[3] = {0.25f, 0.66f, 0.63f};
@@ -1029,8 +1150,10 @@ void DungeonRoomSelector::DrawGroupedRoomList(
                               ImGuiColorEditFlags_NoInputs);
             ImGui::SameLine();
             if (ImGui::SmallButton(tr("Apply"))) {
-              const ImU32 custom_col = ImGui::ColorConvertFloat4ToU32(
-                  ImVec4(picker_rgb[0], picker_rgb[1], picker_rgb[2], 1.0f));
+              const gui::Color picked_color{picker_rgb[0], picker_rgb[1],
+                                            picker_rgb[2], 1.0f};
+              const ImU32 custom_col =
+                  dungeon_project_labels::ColorToPackedU32(picked_color);
               const auto st =
                   group_color_edit_callback_(group.storage_key, custom_col);
               if (st.ok()) {

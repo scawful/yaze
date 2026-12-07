@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <fstream>
 #include <sstream>
@@ -15,6 +16,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/empty_state.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 
@@ -136,7 +138,49 @@ ImVec4 GetEditorAccentColor(EditorType type, const gui::Theme& theme) {
   }
 }
 
+bool ContainsCaseInsensitive(const char* haystack, const std::string& needle) {
+  if (needle.empty()) {
+    return true;
+  }
+  if (!haystack || haystack[0] == '\0') {
+    return false;
+  }
+  std::string lower_haystack(haystack);
+  std::transform(
+      lower_haystack.begin(), lower_haystack.end(), lower_haystack.begin(),
+      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return lower_haystack.find(needle) != std::string::npos;
+}
+
 }  // namespace
+
+bool EditorSelectionDialog::MatchesFilter(const EditorInfo& info,
+                                          const char* query) {
+  if (!query || query[0] == '\0') {
+    return true;
+  }
+  std::string needle(query);
+  size_t start = 0;
+  while (start < needle.size() &&
+         std::isspace(static_cast<unsigned char>(needle[start]))) {
+    ++start;
+  }
+  size_t end = needle.size();
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(needle[end - 1]))) {
+    --end;
+  }
+  needle = needle.substr(start, end - start);
+  if (needle.empty()) {
+    return true;
+  }
+  std::transform(
+      needle.begin(), needle.end(), needle.begin(),
+      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return ContainsCaseInsensitive(info.name, needle) ||
+         ContainsCaseInsensitive(info.description, needle) ||
+         ContainsCaseInsensitive(info.shortcut.c_str(), needle);
+}
 
 EditorSelectionDialog::EditorSelectionDialog() {
   // Use platform-aware shortcut strings (Cmd on macOS, Ctrl elsewhere)
@@ -201,7 +245,7 @@ EditorSelectionDialog::EditorSelectionDialog() {
 bool EditorSelectionDialog::Show(bool* p_open) {
   // Sync internal state with external flag
   if (p_open && *p_open && !is_open_) {
-    is_open_ = true;
+    Open();
   }
 
   if (!is_open_) {
@@ -216,10 +260,14 @@ bool EditorSelectionDialog::Show(bool* p_open) {
   // Set window properties immediately before Begin to prevent them from
   // affecting tooltips
   ImGuiViewport* viewport = ImGui::GetMainViewport();
-  ImVec2 center = viewport->GetCenter();
   ImVec2 view_size = viewport->WorkSize;
   float target_width = std::clamp(view_size.x * 0.9f, 520.0f, 980.0f);
   float target_height = std::clamp(view_size.y * 0.88f, 420.0f, 760.0f);
+  const float slack_y = std::max(0.0f, view_size.y - target_height);
+  ImVec2 center(viewport->WorkPos.x + view_size.x * 0.5f,
+                viewport->WorkPos.y +
+                    slack_y * gui::kEmptyStateOpticalVerticalBias +
+                    target_height * 0.5f);
   ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   ImGui::SetNextWindowSize(ImVec2(target_width, target_height),
                            ImGuiCond_Appearing);
@@ -228,86 +276,183 @@ bool EditorSelectionDialog::Show(bool* p_open) {
 
   if (ImGui::Begin("Editor Selection", window_open,
                    ImGuiWindowFlags_NoCollapse)) {
-    DrawWelcomeHeader();
-
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Quick access buttons for recently used
-    if (!recent_editors_.empty()) {
-      DrawQuickAccessButtons();
-      ImGui::Separator();
-      ImGui::Spacing();
+    const bool window_focused =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (window_focused &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+      Close();
+      if (p_open) {
+        *p_open = false;
+      }
+      ImGui::End();
+      return false;
     }
 
-    // Main editor grid
-    ImGui::Text(ICON_MD_APPS " All Editors");
-    ImGui::Spacing();
+    DrawWelcomeHeader();
 
-    const float scale = GetEditorSelectScale();
-    const float compact_scale =
-        ImGui::GetContentRegionAvail().x < 620.0f ? 0.85f : 1.0f;
-    const float min_width = kEditorSelectCardBaseWidth * scale * compact_scale;
-    const float max_width = kEditorSelectCardBaseWidth *
-                            kEditorSelectCardWidthMaxFactor * scale *
-                            compact_scale;
-    const float min_height =
-        kEditorSelectCardBaseHeight * scale * compact_scale;
-    const float max_height = kEditorSelectCardBaseHeight *
-                             kEditorSelectCardHeightMaxFactor * scale *
-                             compact_scale;
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float aspect_ratio = min_height / std::max(min_width, 1.0f);
-    GridLayout layout = ComputeGridLayout(
-        ImGui::GetContentRegionAvail().x, min_width, max_width, min_height,
-        max_height, min_width, aspect_ratio, spacing);
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
-    int column = 0;
-    for (size_t i = 0; i < editors_.size(); ++i) {
-      if (column == 0) {
-        ImGui::SetCursorPosX(layout.row_start_x);
+    // Search / filter bar with auto-focus on open and Enter-to-open
+    bool enter_submit = false;
+    const bool has_query = search_buffer_[0] != '\0';
+    const float clear_btn_w =
+        has_query ? (ImGui::CalcTextSize(ICON_MD_CLOSE " Clear").x +
+                     ImGui::GetStyle().FramePadding.x * 2.0f +
+                     ImGui::GetStyle().ItemSpacing.x)
+                  : 0.0f;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(gui::GetTextSecondaryVec4(), "%s", ICON_MD_SEARCH);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(
+        std::max(120.0f, ImGui::GetContentRegionAvail().x - clear_btn_w));
+    if (focus_search_on_open_ || ImGui::IsWindowAppearing()) {
+      ImGui::SetKeyboardFocusHere();
+      focus_search_on_open_ = false;
+    }
+    if (ImGui::InputTextWithHint("##editor_search",
+                                 tr("Filter editors (Enter to open, Esc to "
+                                    "close)..."),
+                                 search_buffer_, sizeof(search_buffer_),
+                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
+      enter_submit = true;
+    }
+    if (has_query) {
+      ImGui::SameLine();
+      if (ImGui::Button(ICON_MD_CLOSE " Clear")) {
+        search_buffer_[0] = '\0';
       }
+    }
 
-      EditorType prev_selection = selected_editor_;
-      DrawEditorPanel(editors_[i], static_cast<int>(i),
-                      ImVec2(layout.item_width, layout.item_height));
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
-      // Check if an editor was just selected
-      if (selected_editor_ != prev_selection) {
+    // Quick access buttons for recently used (hidden while filtering so
+    // filtered matches sit immediately below the search bar)
+    if (!has_query && !recent_editors_.empty()) {
+      const EditorType prev_recent_sel = selected_editor_;
+      DrawQuickAccessButtons();
+      if (selected_editor_ != prev_recent_sel) {
         editor_selected = true;
         MarkRecentlyUsed(selected_editor_);
         if (selection_callback_) {
           selection_callback_(selected_editor_);
         }
-        // Auto-dismiss after selection
-        is_open_ = false;
+        Close();
         if (p_open) {
           *p_open = false;
         }
       }
+      ImGui::Separator();
+      ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    }
 
-      column += 1;
-      if (column < layout.columns) {
-        ImGui::SameLine(0.0f, layout.spacing);
-      } else {
-        column = 0;
-        ImGui::Spacing();
+    std::vector<size_t> matched_indices;
+    matched_indices.reserve(editors_.size());
+    for (size_t i = 0; i < editors_.size(); ++i) {
+      if (MatchesFilter(editors_[i], search_buffer_)) {
+        matched_indices.push_back(i);
       }
     }
 
-    if (column != 0) {
-      ImGui::NewLine();
+    // Main editor grid header with tabular match count
+    ImGui::Text(ICON_MD_APPS " All Editors");
+    if (has_query) {
+      ImGui::SameLine();
+      gui::ScopedTabularFont tabular;
+      ImGui::TextColored(gui::GetTextSecondaryVec4(), "(%zu / %zu)",
+                         matched_indices.size(), editors_.size());
+    }
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+    if (!editor_selected && enter_submit && !matched_indices.empty()) {
+      selected_editor_ = editors_[matched_indices.front()].type;
+      editor_selected = true;
+      MarkRecentlyUsed(selected_editor_);
+      if (selection_callback_) {
+        selection_callback_(selected_editor_);
+      }
+      Close();
+      if (p_open) {
+        *p_open = false;
+      }
+    } else if (matched_indices.empty()) {
+      gui::EmptyStateOptions empty_opts;
+      empty_opts.icon = ICON_MD_SEARCH_OFF;
+      empty_opts.title = tr("No matching editors");
+      empty_opts.detail =
+          tr("No editors matched your filter. Clear the search query to see "
+             "all available editors.");
+      empty_opts.action_label = ICON_MD_CLOSE " Clear filter";
+      empty_opts.on_action = [&]() {
+        search_buffer_[0] = '\0';
+        focus_search_on_open_ = true;
+      };
+      gui::DrawEmptyState(empty_opts);
+    } else {
+      const float scale = GetEditorSelectScale();
+      const float compact_scale =
+          ImGui::GetContentRegionAvail().x < 620.0f ? 0.85f : 1.0f;
+      const float min_width =
+          kEditorSelectCardBaseWidth * scale * compact_scale;
+      const float max_width = kEditorSelectCardBaseWidth *
+                              kEditorSelectCardWidthMaxFactor * scale *
+                              compact_scale;
+      const float min_height =
+          kEditorSelectCardBaseHeight * scale * compact_scale;
+      const float max_height = kEditorSelectCardBaseHeight *
+                               kEditorSelectCardHeightMaxFactor * scale *
+                               compact_scale;
+      const float spacing = ImGui::GetStyle().ItemSpacing.x;
+      const float aspect_ratio = min_height / std::max(min_width, 1.0f);
+      GridLayout layout = ComputeGridLayout(
+          ImGui::GetContentRegionAvail().x, min_width, max_width, min_height,
+          max_height, min_width, aspect_ratio, spacing);
+
+      int column = 0;
+      for (size_t idx : matched_indices) {
+        if (column == 0) {
+          ImGui::SetCursorPosX(layout.row_start_x);
+        }
+
+        EditorType prev_selection = selected_editor_;
+        DrawEditorPanel(editors_[idx], static_cast<int>(idx),
+                        ImVec2(layout.item_width, layout.item_height));
+
+        // Check if an editor was just selected
+        if (selected_editor_ != prev_selection) {
+          editor_selected = true;
+          MarkRecentlyUsed(selected_editor_);
+          if (selection_callback_) {
+            selection_callback_(selected_editor_);
+          }
+          // Auto-dismiss after selection
+          Close();
+          if (p_open) {
+            *p_open = false;
+          }
+        }
+
+        column += 1;
+        if (column < layout.columns) {
+          ImGui::SameLine(0.0f, layout.spacing);
+        } else {
+          column = 0;
+          ImGui::Spacing();
+        }
+      }
+
+      if (column != 0) {
+        ImGui::NewLine();
+      }
     }
   }
   ImGui::End();
 
   // Sync state back
   if (p_open && !(*p_open)) {
-    is_open_ = false;
+    Close();
   }
-
-  // DO NOT auto-dismiss here. Let the callback/EditorManager handle it.
-  // This allows the dialog to be used as a persistent switcher if desired.
 
   return editor_selected;
 }
@@ -525,11 +670,12 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
 
   // Draw shortcut hint if available
   if (!info.shortcut.empty()) {
+    gui::ScopedTabularFont tabular;
     const ImVec2 shortcut_pos(cursor_pos.x + padding_x, footer_y);
     const ImVec4 shortcut_clip(cursor_pos.x + padding_x, footer_y,
                                cursor_pos.x + card_size.x - padding_x,
                                cursor_pos.y + card_size.y - padding_y);
-    draw_list->AddText(text_font, text_font_size, shortcut_pos,
+    draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize(), shortcut_pos,
                        ImGui::GetColorU32(text_secondary),
                        info.shortcut.c_str(), nullptr, 0.0f, &shortcut_clip);
   }
@@ -560,6 +706,7 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
     }
     if (!info.shortcut.empty()) {
       ImGui::Spacing();
+      gui::ScopedTabularFont tabular;
       ImGui::TextColored(base_color, ICON_MD_KEYBOARD " %s",
                          info.shortcut.c_str());
     }
