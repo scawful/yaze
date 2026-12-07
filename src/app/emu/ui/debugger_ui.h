@@ -2,6 +2,8 @@
 #define YAZE_APP_EMU_UI_DEBUGGER_UI_H_
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 #include "imgui/imgui.h"
 
@@ -12,6 +14,12 @@ namespace emu {
 class Emulator;
 
 namespace ui {
+
+/**
+ * @brief Parse a 24-bit SNES hex address (supports optional `$` or `0x` prefix).
+ * Returns std::nullopt for empty, malformed, or out-of-range (> 0xFFFFFF) input.
+ */
+std::optional<uint32_t> ParseBreakpointAddress(std::string_view raw);
 
 /**
  * @brief Modern CPU debugger with registers, flags, and controls

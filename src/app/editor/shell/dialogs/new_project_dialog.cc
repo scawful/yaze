@@ -1,14 +1,17 @@
 #include "app/editor/shell/dialogs/new_project_dialog.h"
 #include "util/i18n/tr.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <system_error>
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 
@@ -70,7 +73,46 @@ int FindTemplateIndex(const std::string& name) {
   return 0;
 }
 
+std::string TrimWhitespace(const std::string& value) {
+  size_t start = 0;
+  while (start < value.size() &&
+         std::isspace(static_cast<unsigned char>(value[start]))) {
+    ++start;
+  }
+  size_t end = value.size();
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(value[end - 1]))) {
+    --end;
+  }
+  return value.substr(start, end - start);
+}
+
 }  // namespace
+
+NewProjectDialog::ValidationResult NewProjectDialog::ValidateInputs(
+    const std::string& rom_path, const std::string& project_name) {
+  ValidationResult result;
+  const std::string trimmed_rom = TrimWhitespace(rom_path);
+  const std::string trimmed_name = TrimWhitespace(project_name);
+
+  if (trimmed_rom.empty()) {
+    result.rom_valid = false;
+  } else {
+    std::error_code ec;
+    result.rom_valid = std::filesystem::exists(trimmed_rom, ec) && !ec;
+  }
+  result.name_valid = !trimmed_name.empty();
+  result.can_create = result.rom_valid && result.name_valid;
+
+  if (!result.rom_valid && trimmed_rom.empty()) {
+    result.reason = "Select an existing source ROM to continue";
+  } else if (!result.rom_valid) {
+    result.reason = "Source ROM path does not exist";
+  } else if (!result.name_valid) {
+    result.reason = "Enter a project name to continue";
+  }
+  return result;
+}
 
 void NewProjectDialog::Open(const std::string& initial_template) {
   selected_template_ = FindTemplateIndex(initial_template);
@@ -82,11 +124,13 @@ void NewProjectDialog::Open(const std::string& initial_template) {
   status_message_.clear();
   open_requested_ = true;
   just_opened_ = true;
+  focus_primary_input_ = true;
 }
 
 void NewProjectDialog::Reset() {
   open_requested_ = false;
   just_opened_ = false;
+  focus_primary_input_ = false;
   status_message_.clear();
 }
 
@@ -111,6 +155,19 @@ bool NewProjectDialog::Draw() {
                                   ImGuiWindowFlags_NoSavedSettings)) {
     // Popup closed externally (escape key inside ImGui's own machinery, etc.).
     Reset();
+    return false;
+  }
+
+  const bool combo_open =
+      ImGui::IsPopupOpen("##template_combo", ImGuiPopupFlags_None);
+  const bool cancel_via_esc =
+      !combo_open &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false);
+  if (cancel_via_esc) {
+    ImGui::CloseCurrentPopup();
+    Reset();
+    ImGui::EndPopup();
     return false;
   }
 
@@ -161,12 +218,25 @@ bool NewProjectDialog::Draw() {
   ImGui::Spacing();
 
   // --- ROM picker -----------------------------------------------------------
+  bool submit_requested = false;
+  const bool focus_rom = focus_primary_input_ && rom_path_buffer_[0] == '\0';
+  const bool focus_name = focus_primary_input_ && !focus_rom;
+  if (focus_primary_input_) {
+    focus_primary_input_ = false;
+  }
+
   ImGui::TextUnformatted(tr("Source ROM"));
   const float browse_width = ImGui::CalcTextSize(" Browse…").x +
                              ImGui::CalcTextSize(ICON_MD_FOLDER_OPEN).x +
                              ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
   ImGui::SetNextItemWidth(-browse_width - ImGui::GetStyle().ItemSpacing.x);
-  ImGui::InputText("##rom_path", rom_path_buffer_, sizeof(rom_path_buffer_));
+  if (focus_rom) {
+    ImGui::SetKeyboardFocusHere();
+  }
+  if (ImGui::InputText("##rom_path", rom_path_buffer_, sizeof(rom_path_buffer_),
+                       ImGuiInputTextFlags_EnterReturnsTrue)) {
+    submit_requested = true;
+  }
   ImGui::SameLine();
   if (ImGui::Button(
           absl::StrFormat("%s Browse…", ICON_MD_FOLDER_OPEN).c_str())) {
@@ -178,13 +248,19 @@ bool NewProjectDialog::Draw() {
     }
   }
 
-  ImGui::Spacing();
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
   // --- Project name ---------------------------------------------------------
   ImGui::TextUnformatted(tr("Project name"));
   ImGui::SetNextItemWidth(-1);
-  ImGui::InputText("##project_name", project_name_buffer_,
-                   sizeof(project_name_buffer_));
+  if (focus_name) {
+    ImGui::SetKeyboardFocusHere();
+  }
+  if (ImGui::InputText("##project_name", project_name_buffer_,
+                       sizeof(project_name_buffer_),
+                       ImGuiInputTextFlags_EnterReturnsTrue)) {
+    submit_requested = true;
+  }
   {
     gui::StyleColorGuard text_guard(ImGuiCol_Text, text_secondary);
     ImGui::TextWrapped(tr(
@@ -192,33 +268,47 @@ bool NewProjectDialog::Draw() {
         "Spaces are replaced with underscores."));
   }
 
-  ImGui::Spacing();
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
   ImGui::Separator();
-  ImGui::Spacing();
+  ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
   // --- Actions --------------------------------------------------------------
-  const std::string rom_path(rom_path_buffer_);
-  const std::string project_name(project_name_buffer_);
-  const bool rom_valid = !rom_path.empty() && std::filesystem::exists(rom_path);
-  const bool name_valid = !project_name.empty();
-  const bool can_create = rom_valid && name_valid;
+  const std::string rom_path = TrimWhitespace(std::string(rom_path_buffer_));
+  const std::string project_name =
+      TrimWhitespace(std::string(project_name_buffer_));
+  const ValidationResult validation = ValidateInputs(rom_path, project_name);
+  const bool can_create = validation.can_create;
+
+  if (!combo_open && can_create &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+      (ImGui::IsKeyPressed(ImGuiKey_Enter, /*repeat=*/false) ||
+       ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, /*repeat=*/false))) {
+    submit_requested = true;
+  }
 
   bool created = false;
+  bool create_clicked = false;
   {
     gui::DisabledScope disabled(!can_create);
     if (ImGui::Button(ICON_MD_ROCKET_LAUNCH " Create project",
                       ImVec2(180, 0))) {
-      const auto status =
-          create_callback_ ? create_callback_(kTemplates[selected_template_].id,
-                                              rom_path, project_name)
-                           : absl::FailedPreconditionError(
-                                 "Project creation callback is not configured");
-      if (!status.ok()) {
-        status_message_ =
-            absl::StrFormat("Create failed: %s", status.message());
-      } else {
-        created = true;
-      }
+      create_clicked = true;
+    }
+    if (!can_create &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s %s", ICON_MD_WARNING, validation.reason.c_str());
+    }
+  }
+  if (create_clicked || (submit_requested && can_create)) {
+    const auto status =
+        create_callback_ ? create_callback_(kTemplates[selected_template_].id,
+                                            rom_path, project_name)
+                         : absl::FailedPreconditionError(
+                               "Project creation callback is not configured");
+    if (!status.ok()) {
+      status_message_ = absl::StrFormat("Create failed: %s", status.message());
+    } else {
+      created = true;
     }
   }
   if (created) {
@@ -229,8 +319,7 @@ bool NewProjectDialog::Draw() {
   }
 
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_CLOSE " Cancel", ImVec2(100, 0)) ||
-      ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+  if (ImGui::Button(ICON_MD_CLOSE " Cancel", ImVec2(100, 0))) {
     ImGui::CloseCurrentPopup();
     Reset();
     ImGui::EndPopup();
@@ -243,16 +332,14 @@ bool NewProjectDialog::Draw() {
     const ImVec4 warn = gui::ConvertColorToImVec4(
         gui::ThemeManager::Get().GetCurrentTheme().warning);
     gui::StyleColorGuard warn_guard(ImGuiCol_Text, warn);
-    if (!rom_valid && rom_path.empty()) {
-      ImGui::TextUnformatted(ICON_MD_WARNING " Pick a ROM to continue");
-    } else if (!rom_valid) {
-      ImGui::TextUnformatted(ICON_MD_WARNING " ROM path does not exist");
-    } else if (!name_valid) {
-      ImGui::TextUnformatted(ICON_MD_WARNING " Give the project a name");
-    }
+    ImGui::TextUnformatted(
+        absl::StrFormat("%s %s", ICON_MD_WARNING, validation.reason).c_str());
   } else if (!status_message_.empty()) {
     ImGui::SameLine();
-    ImGui::TextUnformatted(status_message_.c_str());
+    gui::StyleColorGuard err_guard(ImGuiCol_Text, gui::GetErrorColor());
+    ImGui::TextUnformatted(
+        absl::StrFormat("%s %s", ICON_MD_ERROR_OUTLINE, status_message_)
+            .c_str());
   }
 
   ImGui::EndPopup();

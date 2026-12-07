@@ -17,6 +17,7 @@
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -297,7 +298,8 @@ void SpriteEditorPanel::DrawInWorkbench() {
                         ImGuiChildFlags_None)) {
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const float min_icon_w = std::max(56.0f, ImGui::GetFontSize() * 4.2f);
+    const float min_icon_w =
+        std::max(ImGui::GetFrameHeight() * 2.4f, ImGui::GetFontSize() * 4.2f);
     const int cols = std::max(
         1, static_cast<int>((avail_w + spacing) / (min_icon_w + spacing)));
     const float icon_w = std::max(
@@ -349,8 +351,28 @@ void SpriteEditorPanel::DrawInWorkbench() {
         }
       }
     }
-    if (entries.empty())
-      ImGui::TextDisabled("No matches");
+    if (entries.empty()) {
+      const bool has_filter =
+          browser_state_.search[0] != '\0' || browser_state_.category != 0;
+      ImGui::Spacing();
+      if (browser_state_.search[0] != '\0') {
+        ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No sprites match \"%s\"",
+                            browser_state_.search);
+      } else if (browser_state_.category == 1) {
+        ImGui::TextDisabled(ICON_MD_INFO " No sprites used in this room");
+      } else {
+        ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No matching sprites");
+      }
+      if (has_filter) {
+        if (ImGui::SmallButton(ICON_MD_CLEAR
+                               " Clear filter##ClearWbSpriteFilter")) {
+          browser_state_.search[0] = '\0';
+          browser_state_.category = 0;
+        }
+        gui::AutoRegisterLastItem("button", "clear_sprite_filter",
+                                  "Clear active sprite filter");
+      }
+    }
   }
   ImGui::EndChild();
 }
@@ -405,7 +427,10 @@ void SpriteEditorPanel::DrawPlacementControls() {
                               .entity_coordinator()
                               .sprite_handler()
                               .GetSpriteId();
-    ImGui::Text("Placing sprite %02X", selected_sprite_id_);
+    {
+      gui::ScopedTabularFont tabular_font;
+      ImGui::Text("Placing sprite %02X", selected_sprite_id_);
+    }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", SpriteName(selected_sprite_id_).c_str());
     ImGui::SameLine();
@@ -505,18 +530,21 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const float min_icon_w = std::max(56.0f, ImGui::GetFontSize() * 4.2f);
+    const float min_icon_w =
+        std::max(ImGui::GetFrameHeight() * 2.4f, ImGui::GetFontSize() * 4.2f);
     const int cols = std::max(
         1, static_cast<int>((avail_w + spacing) / (min_icon_w + spacing)));
     const float icon_w = std::max(
         1.0f, (avail_w - (cols - 1) * spacing) / static_cast<float>(cols));
     int col = 0;
+    int matched_count = 0;
 
     {
       gui::DisabledScope disabled_place(!can_place);
       for (int id = 0; id < 256; ++id) {
         if (!MatchesFilter(id))
           continue;
+        ++matched_count;
         const std::string name = SpriteName(id);
         gui::IdScope sprite_scope(id);
         auto draw_preview = [&, id = id](ImVec2 pos, ImVec2 size) {
@@ -575,6 +603,19 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
                                 : "Select an editable room to place sprites.");
       }
     }
+    if (matched_count == 0) {
+      ImGui::Spacing();
+      ImGui::TextDisabled(ICON_MD_SEARCH_OFF " No sprites match \"%s\"",
+                          search_filter_);
+      if (has_search) {
+        if (ImGui::SmallButton(ICON_MD_CLEAR
+                               " Clear filter##ClearStandaloneSpriteFilter")) {
+          search_filter_[0] = '\0';
+        }
+        gui::AutoRegisterLastItem("button", "clear_sprite_filter",
+                                  "Clear active sprite search");
+      }
+    }
   }
   ImGui::EndChild();
 }
@@ -598,8 +639,11 @@ void SpriteEditorPanel::DrawRoomSprites() {
   // Sprite count with limit warning
   int sprite_count = static_cast<int>(sprites.size());
   ImVec4 count_color = sprite_count > 16 ? theme.error : theme.text_primary;
-  ImGui::TextColored(count_color, ICON_MD_LIST " Room Sprites: %d/16",
-                     sprite_count);
+  {
+    gui::ScopedTabularFont tabular_font;
+    ImGui::TextColored(count_color, ICON_MD_LIST " Room Sprites: %d/16",
+                       sprite_count);
+  }
   if (selected_sprite_list_index >= 0 && open_selection_inspector_callback_) {
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Inspect Selected")) {
@@ -625,7 +669,8 @@ void SpriteEditorPanel::DrawRoomSprites() {
 
   // Split view: list on top, properties below
   float available = ImGui::GetContentRegionAvail().y;
-  float list_height = std::max(100.0f, available * 0.4f);
+  float list_height =
+      std::max(ImGui::GetFrameHeight() * 4.0f, available * 0.4f);
 
   const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
@@ -708,7 +753,11 @@ void SpriteEditorPanel::DrawRoomSprites() {
 
     std::string pos_text =
         absl::StrFormat("(%d,%d) L%d", sprite.x(), sprite.y(), sprite.layer());
-    const ImVec2 pos_size = ImGui::CalcTextSize(pos_text.c_str());
+    ImVec2 pos_size(0.0f, 0.0f);
+    {
+      gui::ScopedTabularFont tabular_font;
+      pos_size = ImGui::CalcTextSize(pos_text.c_str());
+    }
     const float gap = std::max(4.0f, style.ItemInnerSpacing.x);
     const float right_margin = pad * 2.0f;
     const float label_x = preview_max.x + gap;
@@ -724,6 +773,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
                        display_label.c_str());
 
     if (pos_x > label_x + gap) {
+      gui::ScopedTabularFont tabular_font;
       draw_list->AddText(ImVec2(pos_x, text_y),
                          ImGui::GetColorU32(theme.text_secondary),
                          pos_text.c_str());

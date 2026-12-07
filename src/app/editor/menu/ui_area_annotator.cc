@@ -972,10 +972,14 @@ void UiAreaAnnotator::DrawCaptureOverlay(const UiAnnotatorContext& ctx) {
       gui::ThemeManager::Get().GetCurrentTheme().modal_window_dim_bg);
   scrim_vec.w = scrim_vec.w > 0.05f ? std::min(scrim_vec.w, 0.36f) : 0.34f;
   const ImU32 scrim_col = ImGui::ColorConvertFloat4ToU32(scrim_vec);
+  auto with_alpha = [](ImVec4 c, float a) {
+    c.w = a;
+    return c;
+  };
   const ImVec4 primary_vec = gui::GetPrimaryVec4();
   const ImU32 accent_col = ImGui::ColorConvertFloat4ToU32(primary_vec);
-  const ImU32 accent_fill = ImGui::ColorConvertFloat4ToU32(
-      ImVec4(primary_vec.x, primary_vec.y, primary_vec.z, 0.14f));
+  const ImU32 accent_fill =
+      ImGui::ColorConvertFloat4ToU32(with_alpha(primary_vec, 0.14f));
 
   if (dragging_) {
     const UiRectPx drag_rect =
@@ -1006,11 +1010,9 @@ void UiAreaAnnotator::DrawCaptureOverlay(const UiAnnotatorContext& ctx) {
     const ImVec4 surface = gui::GetSurfaceContainerVec4();
     const ImVec4 ink = gui::TextColorForFill(surface, gui::GetTextPrimaryVec4(),
                                              gui::GetSurfaceVec4());
-    draw_list->AddRectFilled(ImVec2(pill_x, pill_y),
-                             ImVec2(pill_x + pill_w, pill_y + pill_h),
-                             ImGui::ColorConvertFloat4ToU32(ImVec4(
-                                 surface.x, surface.y, surface.z, 0.94f)),
-                             em * 0.3f);
+    draw_list->AddRectFilled(
+        ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + pill_h),
+        ImGui::ColorConvertFloat4ToU32(with_alpha(surface, 0.94f)), em * 0.3f);
     draw_list->AddText(ImVec2(pill_x + pad_x, pill_y + pad_y),
                        ImGui::ColorConvertFloat4ToU32(ink), dim_label.c_str());
   } else {
@@ -1023,8 +1025,8 @@ void UiAreaAnnotator::DrawCaptureOverlay(const UiAnnotatorContext& ctx) {
         if (const ImGuiWindow* win =
                 ImGui::FindWindowByName(hover_target.window_name.c_str());
             win != nullptr) {
-          const ImU32 hover_border = ImGui::ColorConvertFloat4ToU32(
-              ImVec4(primary_vec.x, primary_vec.y, primary_vec.z, 0.55f));
+          const ImU32 hover_border =
+              ImGui::ColorConvertFloat4ToU32(with_alpha(primary_vec, 0.55f));
           draw_list->AddRect(
               win->Pos,
               ImVec2(win->Pos.x + win->Size.x, win->Pos.y + win->Size.y),
@@ -1056,11 +1058,10 @@ void UiAreaAnnotator::DrawCaptureOverlay(const UiAnnotatorContext& ctx) {
   const ImVec4 banner_bg = gui::GetSurfaceContainerVec4();
   const ImVec4 banner_text_col = gui::TextColorForFill(
       banner_bg, gui::GetTextPrimaryVec4(), gui::GetSurfaceVec4());
-  draw_list->AddRectFilled(ImVec2(banner_x, banner_y),
-                           ImVec2(banner_x + banner_w, banner_y + banner_h),
-                           ImGui::ColorConvertFloat4ToU32(ImVec4(
-                               banner_bg.x, banner_bg.y, banner_bg.z, 0.94f)),
-                           em * 0.4f);
+  draw_list->AddRectFilled(
+      ImVec2(banner_x, banner_y),
+      ImVec2(banner_x + banner_w, banner_y + banner_h),
+      ImGui::ColorConvertFloat4ToU32(with_alpha(banner_bg, 0.94f)), em * 0.4f);
   draw_list->AddRect(ImVec2(banner_x, banner_y),
                      ImVec2(banner_x + banner_w, banner_y + banner_h),
                      accent_col, em * 0.4f, std::max(1.0f, em * 0.09f));
@@ -1267,8 +1268,9 @@ void UiAreaAnnotator::DrawSavedPins() const {
   ImVec4 border_vec = ink;
   border_vec.w = 0.82f;
   const ImU32 border_col = ImGui::ColorConvertFloat4ToU32(border_vec);
-  const ImU32 box_col = ImGui::ColorConvertFloat4ToU32(
-      ImVec4(primary.x, primary.y, primary.z, 0.45f));
+  ImVec4 box_vec = primary;
+  box_vec.w = 0.45f;
+  const ImU32 box_col = ImGui::ColorConvertFloat4ToU32(box_vec);
 
   const ImVec2 mouse_pos = ImGui::GetIO().MousePos;
   const bool mouse_valid = ImGui::IsMousePosValid(&mouse_pos);

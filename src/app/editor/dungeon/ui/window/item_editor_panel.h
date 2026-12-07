@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_PANELS_ITEM_EDITOR_PANEL_H_
 #define YAZE_APP_EDITOR_DUNGEON_PANELS_ITEM_EDITOR_PANEL_H_
 
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -53,6 +54,10 @@ class ItemEditorPanel : public WindowContent {
   }
   void SetOpenSelectionInspectorCallback(std::function<void()> callback) {
     open_selection_inspector_callback_ = std::move(callback);
+  }
+  void SetSearchFilterForTesting(const char* text) {
+    snprintf(browser_state_.search, sizeof(browser_state_.search), "%s",
+             text ? text : "");
   }
 
  private:

@@ -962,8 +962,7 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
     (void)LoadProposalOverlay(proposal_path_);
   }
   if (!proposal_error_.empty()) {
-    gui::StyleColorGuard error_color(ImGuiCol_Text,
-                                     ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
+    gui::StyleColorGuard error_color(ImGuiCol_Text, gui::GetErrorVec4());
     ImGui::TextWrapped("%s", proposal_error_.c_str());
   }
 
@@ -1009,8 +1008,9 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
     const uint32_t c = layer.color_rgba;
     ImGui::ColorButton(
         absl::StrFormat("##ProposalLayerSwatch%d", i).c_str(),
-        ImVec4(((c >> 24) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f,
-               ((c >> 8) & 0xFF) / 255.0f, 1.0f),
+        gui::ConvertColorToImVec4(gui::Color{((c >> 24) & 0xFF) / 255.0f,
+                                             ((c >> 16) & 0xFF) / 255.0f,
+                                             ((c >> 8) & 0xFF) / 255.0f, 1.0f}),
         ImGuiColorEditFlags_NoTooltip, ImVec2(swatch_size, swatch_size));
     ImGui::SameLine(0, swatch_gap);
     bool visible =

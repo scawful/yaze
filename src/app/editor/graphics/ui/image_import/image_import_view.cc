@@ -93,12 +93,16 @@ void SameLineIfFits(float next_width, float spacing = -1.0f) {
 }
 
 ImU32 ToImU32(const std::array<uint8_t, 4>& color) {
-  return IM_COL32(color[0], color[1], color[2], color[3]);
+  return (static_cast<ImU32>(color[3]) << IM_COL32_A_SHIFT) |
+         (static_cast<ImU32>(color[2]) << IM_COL32_B_SHIFT) |
+         (static_cast<ImU32>(color[1]) << IM_COL32_G_SHIFT) |
+         (static_cast<ImU32>(color[0]) << IM_COL32_R_SHIFT);
 }
 
 ImVec4 ToImVec4(const gfx::SnesColor& color) {
   const auto rgb = color.rgb();
-  return ImVec4(rgb.x / 255.0f, rgb.y / 255.0f, rgb.z / 255.0f, 1.0f);
+  return gui::ConvertColorToImVec4(
+      gui::Color{rgb.x / 255.0f, rgb.y / 255.0f, rgb.z / 255.0f, 1.0f});
 }
 
 void DrawSwatch(const char* id, const ImVec4& color, const std::string& tip) {
@@ -541,7 +545,8 @@ void ImageImportView::DrawImage() {
     SameLineIfFits(key_swatch_px);
     ImGui::ColorButton(
         "##ColorKeySwatch",
-        ImVec4(key[0] / 255.0f, key[1] / 255.0f, key[2] / 255.0f, 1.0f),
+        gui::ConvertColorToImVec4(gui::Color{key[0] / 255.0f, key[1] / 255.0f,
+                                             key[2] / 255.0f, 1.0f}),
         ImGuiColorEditFlags_NoTooltip, ImVec2(key_swatch_px, key_swatch_px));
     const std::string key_hex =
         absl::StrFormat("#%02X%02X%02X", key[0], key[1], key[2]);

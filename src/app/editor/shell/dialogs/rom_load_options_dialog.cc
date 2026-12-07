@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <system_error>
 #include <unordered_map>
@@ -12,11 +13,13 @@
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "app/editor/system/session/project_manager.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/empty_state.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -164,6 +167,9 @@ void RomLoadOptionsDialog::Open(Rom* rom, const std::string& rom_filename,
 
   ApplyPreset(kPresetNames[selected_preset_index_]);
   options_.create_project = suggest_project_creation;
+  options_.project_name = project_name_buffer_;
+  focus_primary_control_ = !suggest_project_creation;
+  focus_project_name_ = suggest_project_creation;
 }
 
 void RomLoadOptionsDialog::OpenForReview(
@@ -199,6 +205,7 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
     return false;
 
   const ImVec2 viewport_work = ImGui::GetMainViewport()->WorkSize;
+  const ImVec2 viewport_pos = ImGui::GetMainViewport()->WorkPos;
   const ImVec2 desired_size = gui::ScaledSize(600.0f, 500.0f);
   const ImVec2 clamped_size(
       viewport_work.x > 0.0f ? std::min(desired_size.x, viewport_work.x * 0.9f)
@@ -206,8 +213,13 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
       viewport_work.y > 0.0f ? std::min(desired_size.y, viewport_work.y * 0.9f)
                              : desired_size.y);
   ImGui::SetNextWindowSize(clamped_size, ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
-                          ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+  const float slack_y = std::max(0.0f, viewport_work.y - clamped_size.y);
+  const ImVec2 optical_center(
+      viewport_pos.x + viewport_work.x * 0.5f,
+      viewport_pos.y + slack_y * gui::kEmptyStateOpticalVerticalBias +
+          clamped_size.y * 0.5f);
+  ImGui::SetNextWindowPos(optical_center, ImGuiCond_FirstUseEver,
+                          ImVec2(0.5f, 0.5f));
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
 
@@ -215,6 +227,16 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
   if (ImGui::Begin(
           absl::StrFormat("%s ROM Load Options", ICON_MD_SETTINGS).c_str(),
           &is_open_, flags)) {
+    const bool window_focused =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    const bool any_popup_open =
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    if (window_focused && !any_popup_open &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+      is_open_ = false;
+      confirmed_ = false;
+    }
+
     const ImGuiStyle& style = ImGui::GetStyle();
     float remember_note_h = 0.0f;
     if (options_.remember_for_rom) {
@@ -232,6 +254,7 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
         ImGui::GetFrameHeightWithSpacing() +  // Cancel / Continue row
         style.WindowPadding.y * 0.25f;
 
+    bool enter_submitted = false;
     if (ImGui::BeginChild("##RomLoadOptionsBody", ImVec2(0.0f, -footer_height),
                           ImGuiChildFlags_None)) {
       DrawVersionInfo();
@@ -257,13 +280,20 @@ bool RomLoadOptionsDialog::Show(bool* p_open) {
       // The ROM already has a session; a project comes from Save Project As.
       if (!reviewing_) {
         ImGui::Separator();
-        DrawProjectOptions();
+        DrawProjectOptions(&enter_submitted);
       }
     }
     ImGui::EndChild();
 
+    if (is_open_ && !enter_submitted && window_focused && !any_popup_open &&
+        !ImGui::IsAnyItemActive() &&
+        (ImGui::IsKeyPressed(ImGuiKey_Enter, /*repeat=*/false) ||
+         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, /*repeat=*/false))) {
+      enter_submitted = true;
+    }
+
     ImGui::Separator();
-    DrawActionButtons();
+    DrawActionButtons(enter_submitted);
 
     result = confirmed_;
   }
@@ -314,6 +344,12 @@ void RomLoadOptionsDialog::DrawVersionInfo() {
 
   ImGui::TextColored(version_color, tr("%s Detected: %s"), ICON_MD_VERIFIED,
                      version_name);
+  if (zso_version_byte_ >= 0) {
+    ImGui::SameLine();
+    gui::ScopedTabularFont tabular;
+    ImGui::TextColored(gui::GetTextSecondaryVec4(), "(0x%02X)",
+                       zso_version_byte_);
+  }
 
   // The upgrade lives in the Overworld toolbar; this dialog only sets flags.
   if (detected_version_ == zelda3::OverworldVersion::kVanilla) {
@@ -368,6 +404,10 @@ void RomLoadOptionsDialog::DrawFeatureFlagPresets() {
   ImGui::Spacing();
 
   // Preset selection combo
+  if (focus_primary_control_) {
+    ImGui::SetKeyboardFocusHere();
+    focus_primary_control_ = false;
+  }
   if (ImGui::BeginCombo("##PresetCombo",
                         kPresetNames[selected_preset_index_])) {
     for (int i = 0; i < kNumPresets; i++) {
@@ -428,21 +468,41 @@ void RomLoadOptionsDialog::DrawFeatureFlagDetails() {
   }
 }
 
-void RomLoadOptionsDialog::DrawProjectOptions() {
+void RomLoadOptionsDialog::DrawProjectOptions(bool* enter_submitted) {
   ImGui::Text(tr("%s Project Options"), ICON_MD_FOLDER);
   ImGui::Spacing();
 
-  ImGui::Checkbox(tr("Create associated project file"),
-                  &options_.create_project);
+  const bool was_creating = options_.create_project;
+  if (ImGui::Checkbox(tr("Create associated project file"),
+                      &options_.create_project)) {
+    if (!was_creating && options_.create_project) {
+      focus_project_name_ = true;
+    }
+  }
 
   if (options_.create_project) {
     ImGui::Indent();
 
     ImGui::Text(tr("Project Name:"));
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##ProjectName", project_name_buffer_,
-                     sizeof(project_name_buffer_));
+    if (focus_project_name_) {
+      ImGui::SetKeyboardFocusHere();
+      focus_project_name_ = false;
+    }
+    if (ImGui::InputText("##ProjectName", project_name_buffer_,
+                         sizeof(project_name_buffer_),
+                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+      if (enter_submitted) {
+        *enter_submitted = true;
+      }
+    }
     options_.project_name = project_name_buffer_;
+
+    const std::string validation_error = ValidateOptions(options_);
+    if (!validation_error.empty()) {
+      gui::StyleColorGuard warn_color(ImGuiCol_Text, gui::GetWarningColor());
+      ImGui::TextWrapped("%s %s", ICON_MD_WARNING, validation_error.c_str());
+    }
 
     ImGui::TextColored(
         gui::GetTextSecondaryVec4(),
@@ -462,7 +522,41 @@ void RomLoadOptionsDialog::DrawProjectOptions() {
   }
 }
 
-void RomLoadOptionsDialog::DrawActionButtons() {
+std::string RomLoadOptionsDialog::ValidateOptions(const LoadOptions& options) {
+  if (!options.create_project) {
+    return {};
+  }
+  const bool has_non_space =
+      std::any_of(options.project_name.begin(), options.project_name.end(),
+                  [](unsigned char c) { return !std::isspace(c); });
+  if (!has_non_space) {
+    return "Enter a project name to create a project file";
+  }
+  return {};
+}
+
+void RomLoadOptionsDialog::TryConfirmOptions() {
+  if (!ValidateOptions(options_).empty()) {
+    return;
+  }
+  if (apply_guard_ && !apply_guard_()) {
+    Close();
+    return;
+  }
+  // Apply options
+  ApplyOptionsToFeatureFlags();
+  options_.selected_preset = kPresetNames[selected_preset_index_];
+
+  confirmed_ = true;
+  is_open_ = false;
+
+  // Call confirm callback
+  if (confirm_callback_) {
+    confirm_callback_(options_);
+  }
+}
+
+void RomLoadOptionsDialog::DrawActionButtons(bool enter_submitted) {
   ImGui::Checkbox(tr("Remember for this ROM file"), &options_.remember_for_rom);
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
@@ -507,6 +601,8 @@ void RomLoadOptionsDialog::DrawActionButtons() {
   // Confirm button with accent color
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const gui::Color& accent = theme.accent;
+  const std::string validation_error = ValidateOptions(options_);
+  const bool can_confirm = validation_error.empty();
 
   {
     gui::StyleColorGuard btn_guard(
@@ -514,29 +610,27 @@ void RomLoadOptionsDialog::DrawActionButtons() {
          {ImGuiCol_ButtonHovered, accent.Lighter(0.06f)},
          {ImGuiCol_ButtonActive, accent.Darker(0.06f)}});
 
-    // StrFormat needs a literal format, so pick the whole string.
-    if (ImGui::Button(confirm_label.c_str(), ImVec2(button_width, 0))) {
-      if (apply_guard_ && !apply_guard_()) {
-        Close();
-        return;
+    bool confirm_clicked = false;
+    {
+      gui::DisabledScope disabled(!can_confirm);
+      // StrFormat needs a literal format, so pick the whole string.
+      if (ImGui::Button(confirm_label.c_str(), ImVec2(button_width, 0))) {
+        confirm_clicked = true;
       }
-      // Apply options
-      ApplyOptionsToFeatureFlags();
-      options_.selected_preset = kPresetNames[selected_preset_index_];
-
-      confirmed_ = true;
-      is_open_ = false;
-
-      // Call confirm callback
-      if (confirm_callback_) {
-        confirm_callback_(options_);
+      if (!can_confirm &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s %s", ICON_MD_WARNING, validation_error.c_str());
       }
+      const ImVec2 rect_min = ImGui::GetItemRectMin();
+      const ImVec2 rect_max = ImGui::GetItemRectMax();
+      continue_button_id_ = ImGui::GetItemID();
+      continue_button_center_ = ImVec2((rect_min.x + rect_max.x) * 0.5f,
+                                       (rect_min.y + rect_max.y) * 0.5f);
     }
-    const ImVec2 rect_min = ImGui::GetItemRectMin();
-    const ImVec2 rect_max = ImGui::GetItemRectMax();
-    continue_button_id_ = ImGui::GetItemID();
-    continue_button_center_ = ImVec2((rect_min.x + rect_max.x) * 0.5f,
-                                     (rect_min.y + rect_max.y) * 0.5f);
+
+    if (is_open_ && can_confirm && (confirm_clicked || enter_submitted)) {
+      TryConfirmOptions();
+    }
   }
 }
 

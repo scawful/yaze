@@ -14,7 +14,9 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
@@ -65,12 +67,16 @@ gfx::SnesPalette MessageEditor::BuildFallbackFontPalette() const {
   colors.reserve(32);
   for (int i = 0; i < 32; ++i) {
     const float value = static_cast<float>(i % 16) / 15.0f;
-    colors.emplace_back(ImVec4(value, value, value, 1.0f));
+    colors.emplace_back(
+        gui::ConvertColorToImVec4(gui::Color{value, value, value, 1.0f}));
   }
 
-  colors[25] = gfx::SnesColor(ImVec4(0.0f, 0.0f, 0.44f, 1.0f));
-  colors[26] = gfx::SnesColor(ImVec4(0.97f, 0.97f, 0.97f, 1.0f));
-  colors[27] = gfx::SnesColor(ImVec4(0.75f, 0.0f, 0.0f, 1.0f));
+  colors[25] = gfx::SnesColor(
+      gui::ConvertColorToImVec4(gui::Color{0.0f, 0.0f, 0.44f, 1.0f}));
+  colors[26] = gfx::SnesColor(
+      gui::ConvertColorToImVec4(gui::Color{0.97f, 0.97f, 0.97f, 1.0f}));
+  colors[27] = gfx::SnesColor(
+      gui::ConvertColorToImVec4(gui::Color{0.75f, 0.0f, 0.0f, 1.0f}));
 
   if (!colors.empty()) {
     colors[0].set_transparent(true);
@@ -438,14 +444,18 @@ void MessageEditor::DrawFontAtlas() {
       }
     }
     // Highlight selected 8x16 glyph cell on the 2x atlas.
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     {
       const int sel_col = selected_font_glyph_ & 0x0F;
       const int sel_row = selected_font_glyph_ >> 4;
       const ImVec2 p0(canvas_origin.x + sel_col * 16.0f,
                       canvas_origin.y + sel_row * 32.0f);
       const ImVec2 p1(p0.x + 16.0f, p0.y + 32.0f);
-      ImGui::GetWindowDrawList()->AddRect(p0, p1, IM_COL32(255, 220, 64, 255),
-                                          0.0f, 2.0f);
+      ImGui::GetWindowDrawList()->AddRect(
+          p0, p1,
+          ImGui::ColorConvertFloat4ToU32(
+              gui::ConvertColorToImVec4(theme.warning)),
+          0.0f, 2.0f);
     }
     gui::EndCanvas(font_gfx_canvas_);
 
@@ -467,18 +477,22 @@ void MessageEditor::DrawFontAtlas() {
         dirty_font_glyph_slots_.count(slot) ? "  [Edited]" : "");
 
     // Color picker (2bpp colors 0..3).
+    const ImVec4 bg_cell =
+        gui::ConvertColorToImVec4(theme.child_bg.WithAlpha(1.0f));
     const char* color_labels[4] = {"0 Bg", "1 Outline", "2 Ink", "3 Accent"};
     for (int c = 0; c < 4; ++c) {
       if (c > 0) {
         ImGui::SameLine();
       }
       const size_t pal_idx = static_cast<size_t>(kDialogueFontPalette * 4 + c);
-      ImVec4 swatch = (pal_idx < font_preview_colors_.size())
-                          ? font_preview_colors_[pal_idx].rgb()
-                          : ImVec4(c / 3.0f, c / 3.0f, c / 3.0f, 1.0f);
+      const float gray = static_cast<float>(c) / 3.0f;
+      ImVec4 swatch =
+          (pal_idx < font_preview_colors_.size())
+              ? font_preview_colors_[pal_idx].rgb()
+              : gui::ConvertColorToImVec4(gui::Color{gray, gray, gray, 1.0f});
       swatch.w = 1.0f;
       if (c == 0) {
-        swatch = ImVec4(0.10f, 0.10f, 0.14f, 1.0f);
+        swatch = bg_cell;
       }
       ImGui::ColorButton(absl::StrFormat("##pal_%d", c).c_str(), swatch,
                          ImGuiColorEditFlags_NoTooltip, ImVec2(14, 14));
@@ -497,33 +511,40 @@ void MessageEditor::DrawFontAtlas() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     bool glyph_mutated = false;
 
+    const ImU32 grid_line = ImGui::ColorConvertFloat4ToU32(
+        gui::ConvertColorToImVec4(theme.editor_grid.WithAlpha(0.55f)));
     for (int y = 0; y < 16; ++y) {
       for (int x = 0; x < 8; ++x) {
         const uint8_t px = GetGlyphPixel(raw_font_gfx_data_, slot, x, y);
         const size_t pal_idx =
             static_cast<size_t>(kDialogueFontPalette * 4 + px);
-        ImVec4 col =
-            (px == 0) ? ImVec4(0.08f, 0.08f, 0.12f, 1.0f)
-                      : ((pal_idx < font_preview_colors_.size())
-                             ? font_preview_colors_[pal_idx].rgb()
-                             : ImVec4(px / 3.0f, px / 3.0f, px / 3.0f, 1.0f));
+        const float gray = static_cast<float>(px) / 3.0f;
+        ImVec4 col = (px == 0) ? bg_cell
+                               : ((pal_idx < font_preview_colors_.size())
+                                      ? font_preview_colors_[pal_idx].rgb()
+                                      : gui::ConvertColorToImVec4(gui::Color{
+                                            gray, gray, gray, 1.0f}));
         col.w = 1.0f;
         const ImVec2 p0(grid_pos.x + x * kCellPx, grid_pos.y + y * kCellPx);
         const ImVec2 p1(p0.x + kCellPx, p0.y + kCellPx);
         dl->AddRectFilled(p0, p1, ImGui::GetColorU32(col));
-        dl->AddRect(p0, p1, IM_COL32(60, 60, 75, 140));
+        dl->AddRect(p0, p1, grid_line);
       }
     }
     // Horizontal divider between top and bottom 8x8 tiles + width guide line.
     dl->AddLine(ImVec2(grid_pos.x, grid_pos.y + 8.0f * kCellPx),
                 ImVec2(grid_pos.x + grid_size.x, grid_pos.y + 8.0f * kCellPx),
-                IM_COL32(120, 180, 255, 180), 1.5f);
+                ImGui::ColorConvertFloat4ToU32(
+                    gui::ConvertColorToImVec4(theme.info.WithAlpha(0.75f))),
+                1.5f);
     const int width_px =
         std::clamp<int>(message_preview_.width_array[slot], 1, 8);
     const float guide_x = grid_pos.x + static_cast<float>(width_px) * kCellPx;
     dl->AddLine(ImVec2(guide_x, grid_pos.y),
                 ImVec2(guide_x, grid_pos.y + grid_size.y),
-                IM_COL32(255, 200, 64, 220), 2.0f);
+                ImGui::ColorConvertFloat4ToU32(
+                    gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.86f))),
+                2.0f);
 
     if (grid_hovered && (ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
                          ImGui::IsMouseDown(ImGuiMouseButton_Right))) {

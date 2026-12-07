@@ -9,6 +9,8 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/resource_labels.h"
@@ -247,28 +249,68 @@ inline void ClearDungeonGroupLabel(project::YazeProject* project,
   }
 }
 
+inline constexpr ImU32 PackRgbaU32(uint8_t r, uint8_t g, uint8_t b,
+                                   uint8_t a = 255) {
+  return (static_cast<ImU32>(a) << IM_COL32_A_SHIFT) |
+         (static_cast<ImU32>(b) << IM_COL32_B_SHIFT) |
+         (static_cast<ImU32>(g) << IM_COL32_G_SHIFT) |
+         (static_cast<ImU32>(r) << IM_COL32_R_SHIFT);
+}
+
+inline ImU32 ColorToPackedU32(const gui::Color& color) {
+  const auto to_u8 = [](float v) -> uint8_t {
+    const float clamped = std::clamp(v, 0.0f, 1.0f);
+    return static_cast<uint8_t>(clamped * 255.0f + 0.5f);
+  };
+  return PackRgbaU32(to_u8(color.red), to_u8(color.green), to_u8(color.blue),
+                     to_u8(color.alpha));
+}
+
 inline const std::array<ImU32, 16>& DungeonMatrixGroupPalette() {
-  // Matches RoomMatrixCensusOverlay::kOwnerPalette 16-entry categorical palette
-  // so dungeon group headers align 1:1 with dungeon matrix owner colors.
-  static constexpr std::array<ImU32, 16> kPalette = {{
-      IM_COL32(64, 168, 161, 255),   // teal  // yaze-lint: allow-color
-      IM_COL32(224, 135, 59, 255),   // orange  // yaze-lint: allow-color
-      IM_COL32(209, 87, 77, 255),    // red  // yaze-lint: allow-color
-      IM_COL32(74, 128, 212, 255),   // blue  // yaze-lint: allow-color
-      IM_COL32(107, 194, 224, 255),  // ice  // yaze-lint: allow-color
-      IM_COL32(166, 120, 64, 255),   // brown  // yaze-lint: allow-color
-      IM_COL32(92, 107, 191, 255),   // indigo  // yaze-lint: allow-color
-      IM_COL32(153, 92, 199, 255),   // purple  // yaze-lint: allow-color
-      IM_COL32(212, 107, 158, 255),  // pink  // yaze-lint: allow-color
-      IM_COL32(176, 140, 107, 255),  // tan  // yaze-lint: allow-color
-      IM_COL32(122, 143, 166, 255),  // slate  // yaze-lint: allow-color
-      IM_COL32(143, 59, 69, 255),    // maroon  // yaze-lint: allow-color
-      IM_COL32(77, 133, 115, 255),   // pine  // yaze-lint: allow-color
-      IM_COL32(140, 77, 128, 255),   // plum  // yaze-lint: allow-color
-      IM_COL32(51, 102, 140, 255),   // deep blue  // yaze-lint: allow-color
-      IM_COL32(191, 102, 51, 255),   // rust  // yaze-lint: allow-color
+  // 16-entry categorical palette aligned to RoomMatrixCensusOverlay's hue
+  // families (teal, orange, red, blue, ice, brown, indigo, purple, pink, tan,
+  // slate, maroon, pine, plum, deep blue, rust) with lightness calibrated
+  // against the active theme surface so both dark and light themes stay crisp.
+  struct HueSpec {
+    float h;
+    float s;
+    float dark_l;
+    float light_l;
+  };
+  static constexpr std::array<HueSpec, 16> kSpecs = {{
+      {176.0f, 0.45f, 0.46f, 0.36f},  // teal
+      {28.0f, 0.74f, 0.56f, 0.43f},   // orange
+      {5.0f, 0.59f, 0.56f, 0.45f},    // red
+      {217.0f, 0.61f, 0.56f, 0.44f},  // blue
+      {195.0f, 0.65f, 0.65f, 0.42f},  // ice
+      {33.0f, 0.44f, 0.45f, 0.37f},   // brown
+      {231.0f, 0.44f, 0.56f, 0.45f},  // indigo
+      {274.0f, 0.49f, 0.57f, 0.45f},  // purple
+      {331.0f, 0.55f, 0.63f, 0.46f},  // pink
+      {29.0f, 0.30f, 0.56f, 0.42f},   // tan
+      {211.0f, 0.20f, 0.57f, 0.42f},  // slate
+      {353.0f, 0.42f, 0.40f, 0.35f},  // maroon
+      {161.0f, 0.27f, 0.41f, 0.33f},  // pine
+      {311.0f, 0.29f, 0.43f, 0.36f},  // plum
+      {206.0f, 0.47f, 0.38f, 0.33f},  // deep blue
+      {22.0f, 0.58f, 0.47f, 0.39f},   // rust
   }};
-  return kPalette;
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const bool light_surface = gui::RelativeLuminance(theme.surface) > 0.45f;
+  thread_local bool initialized = false;
+  thread_local bool cached_light = false;
+  thread_local std::array<ImU32, 16> cached_palette{};
+  if (!initialized || cached_light != light_surface) {
+    for (size_t i = 0; i < kSpecs.size(); ++i) {
+      const float l = light_surface ? kSpecs[i].light_l : kSpecs[i].dark_l;
+      const gui::Color c = gui::Color::FromHSL(kSpecs[i].h, kSpecs[i].s, l);
+      cached_palette[i] = ColorToPackedU32(c);
+    }
+    cached_light = light_surface;
+    initialized = true;
+  }
+  return cached_palette;
 }
 
 inline std::optional<ImU32> ParseGroupColorHex(const std::string& raw) {
@@ -294,7 +336,7 @@ inline std::optional<ImU32> ParseGroupColorHex(const std::string& raw) {
   const uint8_t r = static_cast<uint8_t>((rgb >> 16) & 0xFF);
   const uint8_t g = static_cast<uint8_t>((rgb >> 8) & 0xFF);
   const uint8_t b = static_cast<uint8_t>(rgb & 0xFF);
-  return IM_COL32(r, g, b, 255);  // yaze-lint: allow-color
+  return PackRgbaU32(r, g, b, 255);
 }
 
 inline std::string FormatGroupColorHex(ImU32 color) {

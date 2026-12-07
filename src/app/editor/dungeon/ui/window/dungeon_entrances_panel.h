@@ -441,8 +441,7 @@ class DungeonEntrancesPanel : public WindowContent {
     ImGui::SeparatorText("Camera safety");
     ImGui::PushTextWrapPos(0.0f);
     if (!validation.geometry_valid()) {
-      ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.30f, 1.0f),
-                         "Unsafe camera geometry");
+      ImGui::TextColored(gui::GetErrorVec4(), "Unsafe camera geometry");
       for (const auto& error : validation.errors) {
         ImGui::Bullet();
         ImGui::SameLine();
@@ -454,7 +453,7 @@ class DungeonEntrancesPanel : public WindowContent {
             "can replace these derived fields.");
       }
     } else if (validation.matches_derived()) {
-      ImGui::TextColored(ImVec4(0.35f, 0.80f, 0.45f, 1.0f),
+      ImGui::TextColored(gui::GetSuccessVec4(),
                          "Camera values match the player position.");
     } else {
       ImGui::TextWrapped(

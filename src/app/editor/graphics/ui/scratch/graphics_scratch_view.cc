@@ -7,6 +7,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_scratch_storage.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
@@ -133,26 +134,8 @@ std::string NamedPaletteEntryLabel(const std::string& group_name, int index) {
   return absl::StrFormat("Pal %d", index);
 }
 
-void DrawCheckerboardBackdrop(ImDrawList* draw, ImVec2 min, ImVec2 max,
-                              float cell) {
-  if (!draw || max.x <= min.x || max.y <= min.y) {
-    return;
-  }
-  const float step = std::max(3.0f, cell);
-  const ImU32 dark = IM_COL32(28, 31, 36, 255);
-  const ImU32 light = IM_COL32(42, 46, 53, 255);
-  draw->AddRectFilled(min, max, dark);
-  draw->PushClipRect(min, max, true);
-  int row = 0;
-  for (float y = min.y; y < max.y; y += step, ++row) {
-    const int col = row & 1;
-    for (float x = min.x + (col ? step : 0.0f); x < max.x; x += step * 2.0f) {
-      draw->AddRectFilled(
-          ImVec2(x, y),
-          ImVec2(std::min(x + step, max.x), std::min(y + step, max.y)), light);
-    }
-  }
-  draw->PopClipRect();
+inline ImU32 ThemeColorU32(const gui::Color& color) {
+  return ImGui::ColorConvertFloat4ToU32(color);
 }
 
 float SmallButtonWidth(const char* label) {
@@ -2088,21 +2071,24 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
       dl->AddRectFilled(pos, end, ImGui::ColorConvertFloat4ToU32(swatch_col),
                         2.0f);
     }
+    const auto& st = gui::ThemeManager::Get().GetCurrentTheme();
     if (!allowed) {
-      dl->AddLine(pos, end, IM_COL32(220, 50, 50, 230), 2.0f);
-      dl->AddRect(pos, end, IM_COL32(180, 60, 60, 200), 2.0f);
+      dl->AddLine(pos, end, ThemeColorU32(st.error.WithAlpha(0.90f)), 2.0f);
+      dl->AddRect(pos, end, ThemeColorU32(st.error.WithAlpha(0.78f)), 2.0f);
     } else if (color_ == i) {
-      dl->AddRect(pos, end, IM_COL32(255, 255, 255, 255), 2.0f, 2.5f);
+      dl->AddRect(pos, end, ImGui::GetColorU32(gui::GetSelectedColor()), 2.0f,
+                  2.5f);
     } else {
-      dl->AddRect(pos, end, IM_COL32(90, 90, 90, 200), 2.0f, 1.0f);
+      dl->AddRect(pos, end, ThemeColorU32(st.border.WithAlpha(0.78f)), 2.0f,
+                  1.0f);
     }
     const std::string idx_text = absl::StrFormat("%X", i);
-    const float luma =
-        (i == 0) ? 0.15f : (0.299f * r + 0.587f * g + 0.114f * b);
-    dl->AddText(
-        ImVec2(pos.x + 6.0f, pos.y + 4.0f),
-        luma > 0.55f ? IM_COL32(15, 15, 15, 235) : IM_COL32(245, 245, 245, 235),
-        idx_text.c_str());
+    const ImVec4 fill_ref =
+        (i == 0) ? gui::ConvertColorToImVec4(st.child_bg) : swatch_col;
+    dl->AddText(ImVec2(pos.x + 6.0f, pos.y + 4.0f),
+                ImGui::ColorConvertFloat4ToU32(gui::TextColorForFill(
+                    fill_ref, st.text_primary, st.background)),
+                idx_text.c_str());
     if (clicked && allowed) {
       color_ = i;
     }
@@ -2219,9 +2205,7 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
           continue;
         }
         const uint16_t c = effective_palette[idx];
-        const auto color =
-            IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
-                     ((c >> 10) & 31) * 255 / 31, 255);
+        const ImU32 color = Bgr555ToImU32(c, 255);
         // Pixel cells must share hard edges at fractional zoom. ImGui 1.93
         // antialiases AddRectFilled when its bounds are fractional.
         draw->PrimReserve(6, 4);
@@ -2234,8 +2218,10 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
     }
   }
   DrawReservedTiles(asset.id, draw, origin, effective_zoom);
+  const auto& grid_theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (show_grid_8x8_) {
-    const ImU32 grid8_col = IM_COL32(255, 255, 255, 45);
+    const ImU32 grid8_col =
+        ThemeColorU32(grid_theme.editor_grid.WithAlpha(0.24f));
     for (int x = 8; x < 128; x += 8) {
       if (show_grid_16x16_ && (x % 16 == 0)) {
         continue;
@@ -2254,7 +2240,8 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
     }
   }
   if (show_grid_16x16_) {
-    const ImU32 grid16_col = IM_COL32(255, 255, 255, 115);
+    const ImU32 grid16_col =
+        ThemeColorU32(grid_theme.editor_grid.WithAlpha(0.55f));
     for (int x = 16; x < 128; x += 16) {
       const float px = origin.x + x * effective_zoom;
       draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + draw_h),
@@ -2265,7 +2252,7 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
                   grid16_col, 1.5f);
   }
   draw->AddRect(origin, ImVec2(origin.x + draw_w, origin.y + draw_h),
-                IM_COL32(130, 136, 150, 170));
+                ThemeColorU32(grid_theme.border.WithAlpha(0.75f)));
 
   int hovered_x = -1;
   int hovered_y = -1;
@@ -2479,7 +2466,7 @@ void GraphicsScratchView::DrawAssetThumb(const GraphicsScratchAsset& asset,
                    ImVec2(origin.x + width, origin.y + height), ImVec2(0, 0),
                    ImVec2(1, 1), IM_COL32_WHITE);
     draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
-                  IM_COL32(75, 80, 92, 160));
+                  ThemeColorU32(gui::GetOutline().WithAlpha(0.68f)));
     return;
   }
   const auto palette = EffectivePaletteForAsset(asset);
@@ -2492,16 +2479,14 @@ void GraphicsScratchView::DrawAssetThumb(const GraphicsScratchAsset& asset,
         continue;
       }
       const uint16_t c = palette[idx];
-      const ImU32 color =
-          IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
-                   ((c >> 10) & 31) * 255 / 31, 255);
+      const ImU32 color = Bgr555ToImU32(c, 255);
       draw->AddRectFilled(
           ImVec2(origin.x + x * sx, origin.y + y * sy),
           ImVec2(origin.x + (x + 2) * sx, origin.y + (y + 2) * sy), color);
     }
   }
   draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
-                IM_COL32(75, 80, 92, 160));
+                ThemeColorU32(gui::GetOutline().WithAlpha(0.68f)));
 }
 
 void GraphicsScratchView::RefreshAssetFilter(bool query_changed) {

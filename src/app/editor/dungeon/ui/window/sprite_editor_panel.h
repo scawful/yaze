@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_PANELS_SPRITE_EDITOR_PANEL_H_
 #define YAZE_APP_EDITOR_DUNGEON_PANELS_SPRITE_EDITOR_PANEL_H_
 
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
@@ -49,6 +50,11 @@ class SpriteEditorPanel : public WindowContent {
   void SetSpritePlacedCallback(
       std::function<void(const zelda3::Sprite&)> callback);
   void SetOpenSelectionInspectorCallback(std::function<void()> callback);
+  void SetSearchFilterForTesting(const char* text) {
+    snprintf(search_filter_, sizeof(search_filter_), "%s", text ? text : "");
+    snprintf(browser_state_.search, sizeof(browser_state_.search), "%s",
+             text ? text : "");
+  }
 
  private:
   void DrawContent(bool show_room_sprites);

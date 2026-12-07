@@ -1352,13 +1352,7 @@ void Emulator::RenderCpuInstructionLog(
 }
 
 void Emulator::RenderSaveStates() {
-  // TODO: Create ui::RenderSaveStates() when save state system is implemented
-  auto& theme_manager = gui::ThemeManager::Get();
-  const auto& theme = theme_manager.GetCurrentTheme();
-
-  ImGui::TextColored(ConvertColorToImVec4(theme.warning),
-                     ICON_MD_SAVE " Save States - Coming Soon");
-  ImGui::TextWrapped("Save state functionality will be implemented here.");
+  ui::RenderSaveStates(this);
 }
 
 void Emulator::RenderKeyboardConfig() {

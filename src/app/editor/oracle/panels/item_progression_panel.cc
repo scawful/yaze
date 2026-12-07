@@ -112,14 +112,14 @@ bool ChipButton(const char* label, bool active, const ImVec4& tint) {
   const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
   const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
   const ImVec4 surface = gui::ConvertColorToImVec4(theme.surface);
-  const ImVec4 fill = active ? tint : ImVec4(tint.x, tint.y, tint.z, 0.16f);
+  const ImVec4 fill = {tint.x, tint.y, tint.z, active ? tint.w : 0.16f};
   const ImVec4 composite = active ? fill : gui::CompositeColor(fill, surface);
   gui::StyleColorGuard colors({
       {ImGuiCol_Button, active ? fill : surface},
       {ImGuiCol_ButtonHovered,
-       ImVec4(tint.x, tint.y, tint.z, active ? 0.92f : 0.32f)},
+       {tint.x, tint.y, tint.z, active ? 0.92f : 0.32f}},
       {ImGuiCol_ButtonActive, tint},
-      {ImGuiCol_Border, ImVec4(tint.x, tint.y, tint.z, 0.65f)},
+      {ImGuiCol_Border, {tint.x, tint.y, tint.z, 0.65f}},
       {ImGuiCol_Text, gui::TextColorForFill(composite, text_primary, bg)},
   });
   gui::StyleVarGuard vars({
@@ -135,8 +135,7 @@ void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
   const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
-  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.92f)
-                            : ImVec4(accent.x, accent.y, accent.z, 0.20f);
+  const ImVec4 fill = {accent.x, accent.y, accent.z, solid ? 0.92f : 0.20f};
   const ImVec4 composite = gui::CompositeColor(fill, bg);
   const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
 
@@ -151,10 +150,10 @@ void DrawPillBadge(const char* text, const ImVec4& accent, bool solid = false) {
     const float rounding = em * 0.45f;
     draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
                         ImGui::ColorConvertFloat4ToU32(fill), rounding);
-    draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
-                  ImGui::ColorConvertFloat4ToU32(
-                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
-                  rounding, 1.0f);
+    draw->AddRect(
+        p0, ImVec2(p0.x + size.x, p0.y + size.y),
+        ImGui::ColorConvertFloat4ToU32({accent.x, accent.y, accent.z, 0.65f}),
+        rounding, 1.0f);
     draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
                   ImGui::ColorConvertFloat4ToU32(fg), text);
   }
@@ -544,7 +543,7 @@ void ItemProgressionPanel::DrawIconOrGlyph(ImDrawList* draw,
                    min.y + (box_h - ts.y) * 0.5f);
   DrawClippedText(draw, glyph_fs, pos,
                   ToU32(gui::ConvertColorToImVec4(theme.text_primary)), glyph,
-                  ImVec4(min.x, min.y, max.x, max.y));
+                  {min.x, min.y, max.x, max.y});
 }
 
 void ItemProgressionPanel::DrawInlineIcon(const std::string& icon_key,
@@ -1056,7 +1055,7 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
         p0.y + std::max(2.0f, (p1.y - p0.y - typo.title_px) * 0.5f);
     DrawClippedText(draw, typo.title_px, ImVec2(p0.x + pad_x, text_y),
                     ToU32(text_primary), title.c_str(),
-                    ImVec4(p0.x, p0.y, p1.x - pad_x, p1.y));
+                    {p0.x, p0.y, p1.x - pad_x, p1.y});
   }
 
   // Beat columns and headers
@@ -1142,7 +1141,7 @@ void ItemProgressionPanel::DrawPhaseBeatsView() {
                     ImVec2(e0.x + em * 0.6f, e0.y + em * 0.35f),
                     ToU32(ColorForKind("maple")),
                     "MAPLE STORY EVENTS (ambushes, not inventory)",
-                    ImVec4(e0.x, e0.y, e1.x - em * 0.5f, e1.y));
+                    {e0.x, e0.y, e1.x - em * 0.5f, e1.y});
   }
 
   // Collect card centers for ladder Bezier arcs when an item is selected
@@ -1576,10 +1575,10 @@ void ItemProgressionPanel::DrawStoryGraphView() {
                      static_cast<float>(act.act - 1) * (node_h + row_gap_y);
     const ImVec2 lp = to_screen(pad_x, wy);
     const std::string act_lbl = absl::StrCat(act.name, " — ", act.subtitle);
-    DrawClippedText(
-        draw, typo.title_px, lp, ToU32(ColorForAct(act.act)), act_lbl.c_str(),
-        ImVec4(canvas_pos.x, canvas_pos.y, canvas_pos.x + canvas_size.x,
-               canvas_pos.y + canvas_size.y));
+    DrawClippedText(draw, typo.title_px, lp, ToU32(ColorForAct(act.act)),
+                    act_lbl.c_str(),
+                    {canvas_pos.x, canvas_pos.y, canvas_pos.x + canvas_size.x,
+                     canvas_pos.y + canvas_size.y});
   }
 
   // Draw beat-to-beat DAG edges

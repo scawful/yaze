@@ -134,8 +134,11 @@ void DrawSemanticBadge(const char* text, gui::ButtonType type,
   }
   const ImVec4 text_primary = gui::ConvertColorToImVec4(theme.text_primary);
   const ImVec4 bg = gui::ConvertColorToImVec4(theme.background);
-  const ImVec4 fill = solid ? ImVec4(accent.x, accent.y, accent.z, 0.90f)
-                            : ImVec4(accent.x, accent.y, accent.z, 0.22f);
+  auto with_alpha = [](ImVec4 c, float a) {
+    c.w = a;
+    return c;
+  };
+  const ImVec4 fill = with_alpha(accent, solid ? 0.90f : 0.22f);
   const ImVec4 composite = gui::CompositeColor(fill, bg);
   const ImVec4 fg = gui::TextColorForFill(composite, text_primary, bg);
 
@@ -151,8 +154,7 @@ void DrawSemanticBadge(const char* text, gui::ButtonType type,
     draw->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
                         ImGui::ColorConvertFloat4ToU32(fill), rounding);
     draw->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y),
-                  ImGui::ColorConvertFloat4ToU32(
-                      ImVec4(accent.x, accent.y, accent.z, 0.65f)),
+                  ImGui::ColorConvertFloat4ToU32(with_alpha(accent, 0.65f)),
                   rounding, 1.0f);
     draw->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y),
                   ImGui::ColorConvertFloat4ToU32(fg), text);

@@ -7,9 +7,11 @@
 #include "app/emu/emulator.h"
 #include "app/emu/input/input_backend.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/font_roles.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/plots/implot_support.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
@@ -43,6 +45,29 @@ void AddSectionSpacing() {
 
 }  // namespace
 
+bool ShouldHandleEmulatorShortcuts(bool want_text_input, bool any_popup_open) {
+  return !want_text_input && !any_popup_open;
+}
+
+bool ComputeTurboModeForTabHold(bool tab_pressed, bool shortcuts_allowed,
+                                bool current_turbo, TurboHoldState* state) {
+  if (!state) {
+    return current_turbo;
+  }
+  if (shortcuts_allowed && tab_pressed) {
+    if (!state->tab_held_active) {
+      state->turbo_before_tab = current_turbo;
+      state->tab_held_active = true;
+    }
+    return true;
+  }
+  if (state->tab_held_active) {
+    state->tab_held_active = false;
+    return state->turbo_before_tab;
+  }
+  return current_turbo;
+}
+
 void RenderNavBar(Emulator* emu) {
   if (!emu)
     return;
@@ -50,18 +75,45 @@ void RenderNavBar(Emulator* emu) {
   auto& theme_manager = ThemeManager::Get();
   const auto& theme = theme_manager.GetCurrentTheme();
 
-  // Handle keyboard shortcuts for emulator control
-  // IMPORTANT: Use Shortcut() to avoid conflicts with game input
-  // Space - toggle play/pause (only when not typing in text fields)
-  if (ImGui::Shortcut(ImGuiKey_Space, ImGuiInputFlags_RouteGlobal)) {
-    emu->set_running(!emu->running());
+  // Gate emulator shortcuts so typing in text fields or modal dialogs never
+  // triggers play/pause, frame step, shortcuts help, or turbo hold.
+  ImGuiIO& io = ImGui::GetIO();
+  const bool any_popup_open = ImGui::IsPopupOpen(
+      "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+  const bool shortcuts_allowed =
+      ShouldHandleEmulatorShortcuts(io.WantTextInput, any_popup_open);
+
+  static bool show_shortcuts = false;
+  static TurboHoldState tab_turbo_state;
+
+  if (shortcuts_allowed) {
+    // Space - toggle play/pause
+    if (ImGui::Shortcut(ImGuiKey_Space, ImGuiInputFlags_RouteGlobal)) {
+      emu->set_running(!emu->running());
+    }
+
+    // F10 - step one frame (when paused)
+    if (ImGui::Shortcut(ImGuiKey_F10, ImGuiInputFlags_RouteGlobal)) {
+      if (!emu->running()) {
+        emu->snes().RunFrame();
+      }
+    }
+
+    // F1 - toggle keyboard shortcuts help overlay
+    if (ImGui::IsKeyPressed(ImGuiKey_F1, false)) {
+      show_shortcuts = !show_shortcuts;
+    }
   }
 
-  // F10 - step one frame
-  if (ImGui::Shortcut(ImGuiKey_F10, ImGuiInputFlags_RouteGlobal)) {
-    if (!emu->running()) {
-      emu->snes().RunFrame();
-    }
+  // Tab key: hold for temporary turbo without clobbering manual Turbo checkbox.
+  platform::KeyboardState keyboard_state = SDL_GetKeyboardState(nullptr);
+  const bool tab_pressed =
+      keyboard_state != nullptr &&
+      platform::IsKeyPressed(keyboard_state, SDL_SCANCODE_TAB);
+  const bool effective_turbo = ComputeTurboModeForTabHold(
+      tab_pressed, shortcuts_allowed, emu->is_turbo_mode(), &tab_turbo_state);
+  if (effective_turbo != emu->is_turbo_mode()) {
+    emu->set_turbo_mode(effective_turbo);
   }
 
   // Navbar with theme colors
@@ -91,25 +143,28 @@ void RenderNavBar(Emulator* emu) {
 
   ImGui::SameLine();
 
-  // Step button
-  if (ImGui::Button(ICON_MD_SKIP_NEXT, ImVec2(50, kButtonHeight))) {
-    if (!is_running) {
+  // Step button (disabled while running with explicit reason)
+  {
+    gui::DisabledScope disable_step(is_running);
+    if (ImGui::Button(ICON_MD_SKIP_NEXT, ImVec2(50, kButtonHeight))) {
       emu->snes().RunFrame();
     }
   }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Step one frame (F10)");
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(is_running ? "Pause emulation to step one frame (F10)"
+                                 : "Step one frame (F10)");
   }
 
   ImGui::SameLine();
 
-  // Reset button
+  // Reset button (no conflicting global Ctrl+R binding; Ctrl+R reloads ROM)
   if (ImGui::Button(ICON_MD_RESTART_ALT, ImVec2(50, kButtonHeight))) {
     emu->snes().Reset();
     LOG_INFO("Emulator", "System reset");
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Reset SNES");
+    ImGui::SetTooltip(
+        "Reset SNES console\n(Global Ctrl+R reloads the last ROM)");
   }
 
   ImGui::SameLine();
@@ -201,7 +256,7 @@ void RenderNavBar(Emulator* emu) {
   ImGui::Separator();
   ImGui::SameLine();
 
-  // FPS Counter with color coding
+  // FPS Counter with color coding and tabular digits
   double fps = emu->GetCurrentFPS();
   ImVec4 fps_color;
   if (fps >= 58.0) {
@@ -212,7 +267,10 @@ void RenderNavBar(Emulator* emu) {
     fps_color = ConvertColorToImVec4(theme.error);  // Red for bad FPS
   }
 
-  ImGui::TextColored(fps_color, ICON_MD_SPEED " %.1f FPS", fps);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::TextColored(fps_color, ICON_MD_SPEED " %.1f FPS", fps);
+  }
 
   ImGui::SameLine();
 
@@ -223,9 +281,12 @@ void RenderNavBar(Emulator* emu) {
                              ? ConvertColorToImVec4(theme.success)
                              : ConvertColorToImVec4(theme.text_disabled);
 
-    ImGui::TextColored(audio_color, ICON_MD_VOLUME_UP " %s | %u frames",
-                       emu->audio_backend()->GetBackendName().c_str(),
-                       audio_status.queued_frames);
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::TextColored(audio_color, ICON_MD_VOLUME_UP " %s | %u frames",
+                         emu->audio_backend()->GetBackendName().c_str(),
+                         audio_status.queued_frames);
+    }
 
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Audio Backend: %s\nQueued: %u frames\nPlaying: %s",
@@ -235,7 +296,7 @@ void RenderNavBar(Emulator* emu) {
     }
 
     ImGui::SameLine();
-    static bool use_sdl_audio_stream = emu->use_sdl_audio_stream();
+    bool use_sdl_audio_stream = emu->use_sdl_audio_stream();
     if (ImGui::Checkbox(ICON_MD_SETTINGS " SDL Audio Stream",
                         &use_sdl_audio_stream)) {
       emu->set_use_sdl_audio_stream(use_sdl_audio_stream);
@@ -253,7 +314,6 @@ void RenderNavBar(Emulator* emu) {
   ImGui::SameLine();
 
   // Input capture status indicator (like modern emulators)
-  ImGuiIO& io = ImGui::GetIO();
   const auto input_config = emu->input_manager().GetConfig();
   if (io.WantCaptureKeyboard && !input_config.ignore_imgui_text_input) {
     // ImGui is capturing keyboard (typing in UI)
@@ -311,6 +371,17 @@ void RenderNavBar(Emulator* emu) {
         "Prevents Tab from cycling through UI elements.\n"
         "Enable this if Tab isn't working for turbo mode.");
   }
+
+  ImGui::SameLine();
+  if (ImGui::Button(ICON_MD_HELP_OUTLINE " Shortcuts",
+                    ImVec2(0, kButtonHeight))) {
+    show_shortcuts = !show_shortcuts;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Toggle keyboard shortcuts help (F1)");
+  }
+
+  RenderKeyboardShortcuts(&show_shortcuts);
 }
 
 void RenderSnesPpu(Emulator* emu) {
@@ -399,9 +470,12 @@ void RenderPerformanceMonitor(Emulator* emu) {
   // FPS Graph
   if (ImGui::CollapsingHeader(ICON_MD_SHOW_CHART " Frame Rate",
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::Text("Current: %.2f FPS", metrics.fps);
-    ImGui::Text("Target: %.2f FPS",
-                emu->snes().memory().pal_timing() ? 50.0 : 60.0);
+    {
+      gui::ScopedTabularFont tabular;
+      ImGui::Text("Current: %.2f FPS", metrics.fps);
+      ImGui::Text("Target: %.2f FPS",
+                  emu->snes().memory().pal_timing() ? 50.0 : 60.0);
+    }
 
     const float target_ms =
         emu->snes().memory().pal_timing() ? 1000.0f / 50.0f : 1000.0f / 60.0f;
@@ -528,6 +602,7 @@ void RenderPerformanceMonitor(Emulator* emu) {
   // CPU Stats
   if (ImGui::CollapsingHeader(ICON_MD_MEMORY " CPU Status",
                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    gui::ScopedTabularFont tabular;
     ImGui::Text("PC: $%02X:%04X", metrics.cpu_pb, metrics.cpu_pc);
     ImGui::Text("Cycles: %llu", metrics.cycles);
   }
@@ -539,7 +614,10 @@ void RenderPerformanceMonitor(Emulator* emu) {
       auto audio_status = emu->audio_backend()->GetStatus();
       ImGui::Text("Backend: %s",
                   emu->audio_backend()->GetBackendName().c_str());
-      ImGui::Text("Queued: %u frames", audio_status.queued_frames);
+      {
+        gui::ScopedTabularFont tabular;
+        ImGui::Text("Queued: %u frames", audio_status.queued_frames);
+      }
       ImGui::Text("Playing: %s", audio_status.is_playing ? "YES" : "NO");
 
       auto audio_history = emu->AudioQueueHistory();
@@ -600,6 +678,50 @@ void RenderPerformanceMonitor(Emulator* emu) {
   }
 }
 
+void RenderSaveStates(Emulator* emu) {
+  auto& theme_manager = ThemeManager::Get();
+  const auto& theme = theme_manager.GetCurrentTheme();
+
+  gui::StyledChild save_child("##SaveStates", ImVec2(0, 0),
+                              {.bg = ConvertColorToImVec4(theme.child_bg)},
+                              true);
+
+  ImGui::TextColored(ConvertColorToImVec4(theme.accent),
+                     ICON_MD_SAVE " Save States");
+  AddSectionSpacing();
+
+  ImGui::TextColored(ConvertColorToImVec4(theme.warning),
+                     ICON_MD_INFO_OUTLINE " Interactive slots unavailable");
+  ImGui::TextWrapped(
+      "Interactive UI save-state slots are not yet connected to the internal "
+      "SNES emulator panel. Use Mesen2 socket sync or automated test fixtures "
+      "for savestate loading.");
+  AddSpacing();
+
+  constexpr const char* kDisabledTooltip =
+      "Interactive Save/Load slot serialization is not yet wired to the "
+      "emulator panel";
+  const bool has_rom = emu && emu->is_snes_initialized();
+  {
+    gui::DisabledScope disable_slots(true);
+    ImGui::Button(ICON_MD_SAVE " Save Slot 1", ImVec2(140, kButtonHeight));
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s%s", kDisabledTooltip,
+                      has_rom ? "" : " (no ROM running)");
+  }
+
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disable_load(true);
+    ImGui::Button(ICON_MD_FOLDER_OPEN " Load Slot 1",
+                  ImVec2(140, kButtonHeight));
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", kDisabledTooltip);
+  }
+}
+
 void RenderKeyboardShortcuts(bool* show) {
   if (!show || !*show)
     return;
@@ -619,6 +741,11 @@ void RenderKeyboardShortcuts(bool* show) {
 
   if (ImGui::Begin(ICON_MD_KEYBOARD " Keyboard Shortcuts", show,
                    ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      *show = false;
+    }
+
     // Emulator controls section
     ImGui::TextColored(ConvertColorToImVec4(theme.accent),
                        ICON_MD_VIDEOGAME_ASSET " Emulator Controls");
@@ -633,15 +760,19 @@ void RenderKeyboardShortcuts(bool* show) {
       auto AddRow = [](const char* key, const char* action) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::Text("%s", key);
+        {
+          gui::ScopedTabularFont tabular;
+          ImGui::Text("%s", key);
+        }
         ImGui::TableNextColumn();
         ImGui::Text("%s", action);
       };
 
       AddRow("Space", "Play/Pause emulation");
-      AddRow("F10", "Step one frame");
+      AddRow("F10", "Step one frame (when paused)");
       AddRow("Tab (hold)", "Turbo mode (fast forward)");
       AddRow("F1", "Show/hide this help");
+      AddRow("Toolbar", "Reset SNES (Ctrl+R reloads last ROM)");
 
       ImGui::EndTable();
     }
@@ -711,7 +842,8 @@ void RenderEmulatorInterface(Emulator* emu) {
   auto& theme_manager = ThemeManager::Get();
   const auto& theme = theme_manager.GetCurrentTheme();
 
-  // Main layout
+  // Main layout (F1 shortcuts overlay and Tab turbo hold are handled inside
+  // RenderNavBar so both standalone and PanelWindow hosts get them).
   gui::StyleColorGuard main_bg(ImGuiCol_ChildBg,
                                ConvertColorToImVec4(theme.window_bg));
 
@@ -721,20 +853,6 @@ void RenderEmulatorInterface(Emulator* emu) {
 
   // Main content area
   RenderSnesPpu(emu);
-
-  // Keyboard shortcuts overlay (F1 to toggle)
-  static bool show_shortcuts = false;
-  if (ImGui::IsKeyPressed(ImGuiKey_F1)) {
-    show_shortcuts = !show_shortcuts;
-  }
-  RenderKeyboardShortcuts(&show_shortcuts);
-
-  // Tab key: Hold for turbo mode
-  // Use SDL directly to bypass ImGui's keyboard navigation capture
-  // Use SDL directly to bypass ImGui's keyboard navigation capture
-  platform::KeyboardState keyboard_state = SDL_GetKeyboardState(nullptr);
-  bool tab_pressed = platform::IsKeyPressed(keyboard_state, SDL_SCANCODE_TAB);
-  emu->set_turbo_mode(tab_pressed);
 }
 
 void RenderVirtualController(Emulator* emu) {
@@ -858,8 +976,11 @@ void RenderVirtualController(Emulator* emu) {
   // Debug info - show current button state
   ImGui::TextColored(ConvertColorToImVec4(theme.text_disabled), "Debug:");
   uint16_t input_state = emu->snes().GetInput1State();
-  ImGui::Text("current_state: 0x%04X", input_state);
-  ImGui::Text("virtual_pressed: 0x%04X", virtual_buttons_pressed);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("current_state: 0x%04X", input_state);
+    ImGui::Text("virtual_pressed: 0x%04X", virtual_buttons_pressed);
+  }
   ImGui::Text("Input registered: %s", input_state != 0 ? "YES" : "NO");
 
   // Show which buttons are detected
@@ -896,17 +1017,22 @@ void RenderVirtualController(Emulator* emu) {
   // Show what the game actually reads ($4218/$4219)
   auto& snes = emu->snes();
   uint16_t port_read = snes.GetPortAutoRead(0);
-  ImGui::Text("port_auto_read[0]: 0x%04X", port_read);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("port_auto_read[0]: 0x%04X", port_read);
+  }
   ImGui::Text("auto_joy_read: %s", snes.IsAutoJoyReadEnabled() ? "ON" : "OFF");
 
   // Show $4218/$4219 values (what game reads)
   uint8_t reg_4218 = port_read & 0xFF;         // Low byte
   uint8_t reg_4219 = (port_read >> 8) & 0xFF;  // High byte
-  ImGui::Text("$4218: 0x%02X  $4219: 0x%02X", reg_4218, reg_4219);
-
-  // Decode $4218 (A, X, L, R in bits 7-4, unused 3-0)
-  ImGui::Text("$4218 bits: A=%d X=%d L=%d R=%d", (reg_4218 >> 7) & 1,
-              (reg_4218 >> 6) & 1, (reg_4218 >> 5) & 1, (reg_4218 >> 4) & 1);
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("$4218: 0x%02X  $4219: 0x%02X", reg_4218, reg_4219);
+    // Decode $4218 (A, X, L, R in bits 7-4, unused 3-0)
+    ImGui::Text("$4218 bits: A=%d X=%d L=%d R=%d", (reg_4218 >> 7) & 1,
+                (reg_4218 >> 6) & 1, (reg_4218 >> 5) & 1, (reg_4218 >> 4) & 1);
+  }
 
   // Edge detection debug - track state changes
   static uint16_t last_port_read = 0;
@@ -933,11 +1059,15 @@ void RenderVirtualController(Emulator* emu) {
   last_port_read = port_read;
 
   ImGui::Spacing();
-  ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Edge Detection:");
-  ImGui::Text("A held for: %d frames", frames_a_pressed);
-  ImGui::Text("Released for: %d frames", frames_since_release);
+  ImGui::TextColored(ConvertColorToImVec4(theme.warning), "Edge Detection:");
+  {
+    gui::ScopedTabularFont tabular;
+    ImGui::Text("A held for: %d frames", frames_a_pressed);
+    ImGui::Text("Released for: %d frames", frames_since_release);
+  }
   if (detected_edge) {
-    ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), ">>> EDGE DETECTED <<<");
+    ImGui::TextColored(ConvertColorToImVec4(theme.success),
+                       ICON_MD_BOLT " EDGE DETECTED");
   }
 }
 

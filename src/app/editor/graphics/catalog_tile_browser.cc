@@ -412,10 +412,13 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
           if (alpha < 128) {
             return (px / 4 + y / 4) % 2 ? checker.light : checker.dark;
           }
-          return IM_COL32(  // yaze-lint: allow-color
-              active_image.rgba_pixels[idx + 0],
-              active_image.rgba_pixels[idx + 1],
-              active_image.rgba_pixels[idx + 2], alpha);
+          return (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT) |
+                 (static_cast<ImU32>(active_image.rgba_pixels[idx + 2])
+                  << IM_COL32_B_SHIFT) |
+                 (static_cast<ImU32>(active_image.rgba_pixels[idx + 1])
+                  << IM_COL32_G_SHIFT) |
+                 (static_cast<ImU32>(active_image.rgba_pixels[idx + 0])
+                  << IM_COL32_R_SHIFT);
         };
         const auto color = color_at(x);
         int end = x + 1;
@@ -859,9 +862,16 @@ void DrawKindFilter(CatalogTileBrowserState& browser) {
   ImGui::EndCombo();
 }
 
+ImU32 PackRgbaU32(int r, int g, int b, int a = 255) {
+  return (static_cast<ImU32>(a & 0xFF) << IM_COL32_A_SHIFT) |
+         (static_cast<ImU32>(b & 0xFF) << IM_COL32_B_SHIFT) |
+         (static_cast<ImU32>(g & 0xFF) << IM_COL32_G_SHIFT) |
+         (static_cast<ImU32>(r & 0xFF) << IM_COL32_R_SHIFT);
+}
+
 ImU32 Bgr555Color(uint16_t color) {
-  return IM_COL32((color & 31) * 255 / 31, ((color >> 5) & 31) * 255 / 31,
-                  ((color >> 10) & 31) * 255 / 31, 255);
+  return PackRgbaU32((color & 31) * 255 / 31, ((color >> 5) & 31) * 255 / 31,
+                     ((color >> 10) & 31) * 255 / 31, 255);
 }
 
 void DrawPaletteSwatches(const std::vector<uint16_t>& palette,
@@ -1478,7 +1488,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   for (int i = 0; i < 16; ++i) {
     const int level =
         std::min(255, i * 255 / ((1 << browser.asset_preview->bpp) - 1));
-    colors[i] = IM_COL32(level, level, level, 255);
+    colors[i] = PackRgbaU32(level, level, level, 255);
   }
   if (browser.palette >= int(browser.palettes.size()))
     browser.palette = -3;
@@ -1529,17 +1539,15 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   if (browser.palette == -3 && browser.asset_preview) {
     for (size_t i = 0;
          i < browser.asset_preview->palette.size() && i < colors.size(); ++i) {
-      const auto c = browser.asset_preview->palette[i];
-      colors[i] = IM_COL32((c & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31,
-                           ((c >> 10) & 31) * 255 / 31, 255);
+      colors[i] = Bgr555Color(browser.asset_preview->palette[i]);
     }
   }
   if (browser.palette >= 0) {
     const auto& palette = browser.palettes[browser.palette];
     ImGui::TextWrapped("Palette source: %s", palette.source_path.c_str());
     for (int i = 0; i < 8; ++i)
-      colors[i] = IM_COL32(palette.colors[i][0], palette.colors[i][1],
-                           palette.colors[i][2], 255);
+      colors[i] = PackRgbaU32(palette.colors[i][0], palette.colors[i][1],
+                              palette.colors[i][2], 255);
   }
   ImGui::TextUnformatted("Destination sheet colors");
   DrawGraphicsPreviewPaletteSelector(destination);
@@ -1554,7 +1562,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
         for (int i = 0; i < 8; ++i) {
           const auto rgb = resolved->colors[i].rgb();
           destination_colors[i] =
-              IM_COL32(int(rgb.x), int(rgb.y), int(rgb.z), 255);
+              PackRgbaU32(int(rgb.x), int(rgb.y), int(rgb.z), 255);
         }
         destination_colors_available = true;
       }
@@ -1568,7 +1576,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       if (loaded && loaded->ncolors >= 8) {
         for (int i = 0; i < 8; ++i) {
           const auto color = loaded->colors[i];
-          destination_colors[i] = IM_COL32(color.r, color.g, color.b, 255);
+          destination_colors[i] = PackRgbaU32(color.r, color.g, color.b, 255);
         }
         destination_colors_available = true;
       }

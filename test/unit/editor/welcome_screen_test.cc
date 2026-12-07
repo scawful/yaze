@@ -1,14 +1,22 @@
 #include "app/editor/shell/coordinator/welcome_screen.h"
 
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "app/editor/shell/dialogs/editor_selection_dialog.h"
+#include "app/editor/shell/dialogs/new_project_dialog.h"
+#include "app/editor/shell/dialogs/rom_load_options_dialog.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/empty_state.h"
+#include "core/features.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -49,6 +57,24 @@ class WelcomeScreenTestPeer {
   static const RecentProject* FindResumeProject(
       const std::vector<RecentProject>& entries) {
     return WelcomeScreen::FindResumeProject(entries);
+  }
+
+  static float ComputeOpticalCardCenterY(float work_pos_y, float work_height,
+                                         float card_height) {
+    return WelcomeScreen::ComputeOpticalCardCenterY(work_pos_y, work_height,
+                                                    card_height);
+  }
+
+  static std::string FormatRecentSize(std::uint64_t size_bytes) {
+    return WelcomeScreen::FormatRecentSize(size_bytes);
+  }
+
+  static std::string BuildRecentSecondaryMeta(const RecentProject& project) {
+    return WelcomeScreen::BuildRecentSecondaryMeta(project);
+  }
+
+  static std::string BuildRecentTypeBadge(const RecentProject& project) {
+    return WelcomeScreen::BuildRecentTypeBadge(project);
   }
 
   static ImGuiID ProjectPanelId(int index) {
@@ -669,6 +695,211 @@ TEST_F(WelcomeScreenTest, ReleaseNotesOpenerPreservesUrlAndPropagatesFailure) {
   ImGui::SetCurrentContext(context_);
 }
 #endif
+
+TEST(WelcomeScreenOpticalLayoutTest,
+     EmptyStateAndWelcomeCardUseOpticalVerticalCentering) {
+  // Generous container: top padding sits near ~45% of slack (snapped to 4px)
+  // rather than sagging at geometric 50%.
+  const float avail_h = 400.0f;
+  const float content_h = 80.0f;
+  const float optical_top =
+      gui::ComputeEmptyStateTopPadding(avail_h, content_h, /*compact=*/false);
+  const float geometric_top = (avail_h - content_h) * 0.5f;
+  EXPECT_LT(optical_top, geometric_top);
+  EXPECT_GE(optical_top, 24.0f);
+  EXPECT_FLOAT_EQ(std::fmod(optical_top, 4.0f), 0.0f);
+
+  // Tight container falls back cleanly to the minimum rhythm floor.
+  EXPECT_FLOAT_EQ(gui::ComputeEmptyStateTopPadding(100.0f, 80.0f, false),
+                  24.0f);
+  EXPECT_FLOAT_EQ(gui::ComputeEmptyStateTopPadding(90.0f, 80.0f, true), 8.0f);
+
+  // Welcome card sits slightly above geometric center when headroom exists,
+  // and stays clamped inside cramped viewports.
+  const float card_center_tall =
+      WelcomeScreenTestPeer::ComputeOpticalCardCenterY(0.0f, 1000.0f, 500.0f);
+  EXPECT_LT(card_center_tall, 500.0f);
+  EXPECT_GT(card_center_tall, 450.0f);
+
+  const float card_center_tight =
+      WelcomeScreenTestPeer::ComputeOpticalCardCenterY(0.0f, 260.0f, 236.0f);
+  EXPECT_GE(card_center_tight - 118.0f, 0.0f);
+  EXPECT_LE(card_center_tight + 118.0f, 260.0f);
+}
+
+TEST(WelcomeScreenScentTest, RecentMetadataAndBadgesProvideNonColorScent) {
+  EXPECT_EQ(WelcomeScreenTestPeer::FormatRecentSize(0), "");
+  EXPECT_EQ(WelcomeScreenTestPeer::FormatRecentSize(512), "512 B");
+  EXPECT_EQ(WelcomeScreenTestPeer::FormatRecentSize(512 * 1024), "512 KB");
+  EXPECT_EQ(WelcomeScreenTestPeer::FormatRecentSize(2 * 1024 * 1024), "2.0 MB");
+
+  RecentProject rom;
+  rom.name = "oos168.sfc";
+  rom.filepath = "/roms/oos168.sfc";
+  rom.item_type = "ROM";
+  rom.last_modified = "2h ago";
+  rom.size_bytes = 2 * 1024 * 1024;
+  rom.metadata_summary = "USA - LoROM";
+
+  const std::string meta = WelcomeScreenTestPeer::BuildRecentSecondaryMeta(rom);
+  EXPECT_NE(meta.find("2h ago"), std::string::npos);
+  EXPECT_NE(meta.find("2.0 MB"), std::string::npos);
+  EXPECT_NE(meta.find("USA - LoROM"), std::string::npos);
+
+  const std::string rom_badge =
+      WelcomeScreenTestPeer::BuildRecentTypeBadge(rom);
+  EXPECT_NE(rom_badge.find("ROM"), std::string::npos);
+  EXPECT_NE(rom_badge.find(ICON_MD_MEMORY), std::string::npos);
+
+  RecentProject missing = rom;
+  missing.is_missing = true;
+  EXPECT_NE(
+      WelcomeScreenTestPeer::BuildRecentTypeBadge(missing).find("Missing"),
+      std::string::npos);
+  EXPECT_NE(
+      WelcomeScreenTestPeer::BuildRecentSecondaryMeta(missing).find("Missing"),
+      std::string::npos);
+}
+
+TEST_F(WelcomeScreenTest, NewProjectDialogValidatesAndCancelsOnEscape) {
+  const auto empty_res = NewProjectDialog::ValidateInputs("", "My Hack");
+  EXPECT_FALSE(empty_res.can_create);
+  EXPECT_FALSE(empty_res.rom_valid);
+  EXPECT_FALSE(empty_res.reason.empty());
+
+  const auto missing_res =
+      NewProjectDialog::ValidateInputs("/nonexistent/missing.sfc", "My Hack");
+  EXPECT_FALSE(missing_res.can_create);
+  EXPECT_FALSE(missing_res.rom_valid);
+
+  const auto temp_rom =
+      std::filesystem::temp_directory_path() / "yaze_wave5_new_proj_test.sfc";
+  {
+    std::ofstream out(temp_rom, std::ios::binary);
+    out << "TEST";
+  }
+  const auto blank_name =
+      NewProjectDialog::ValidateInputs(temp_rom.string(), "   ");
+  EXPECT_FALSE(blank_name.can_create);
+  EXPECT_TRUE(blank_name.rom_valid);
+  EXPECT_FALSE(blank_name.name_valid);
+
+  const auto valid_res =
+      NewProjectDialog::ValidateInputs(temp_rom.string(), "Oracle Hack");
+  EXPECT_TRUE(valid_res.can_create);
+  EXPECT_TRUE(valid_res.reason.empty());
+  std::error_code ec;
+  std::filesystem::remove(temp_rom, ec);
+
+  // Escape closes modal cleanly without firing create callback.
+  NewProjectDialog dialog;
+  int create_calls = 0;
+  dialog.SetCreateCallback(
+      [&](const std::string&, const std::string&, const std::string&) {
+        ++create_calls;
+        return absl::OkStatus();
+      });
+  dialog.Open("Vanilla ROM Hack");
+  ASSERT_TRUE(dialog.IsOpen());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigInputTrickleEventQueue = false;
+  ImGui::NewFrame();
+  EXPECT_TRUE(dialog.Draw());
+  ImGui::EndFrame();
+
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  ImGui::NewFrame();
+  EXPECT_FALSE(dialog.Draw());
+  ImGui::EndFrame();
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+
+  EXPECT_FALSE(dialog.IsOpen());
+  EXPECT_EQ(create_calls, 0);
+}
+
+TEST_F(WelcomeScreenTest, EditorSelectionDialogFiltersAndCancelsOnEscape) {
+  EditorInfo dungeon{EditorType::kDungeon, "Dungeon", ICON_MD_CASTLE,
+                     "Design dungeon rooms, layouts, and mechanics", "Cmd+2"};
+  EXPECT_TRUE(EditorSelectionDialog::MatchesFilter(dungeon, ""));
+  EXPECT_TRUE(EditorSelectionDialog::MatchesFilter(dungeon, "   "));
+  EXPECT_TRUE(EditorSelectionDialog::MatchesFilter(dungeon, "dUnGeOn"));
+  EXPECT_TRUE(EditorSelectionDialog::MatchesFilter(dungeon, "rooms"));
+  EXPECT_TRUE(EditorSelectionDialog::MatchesFilter(dungeon, "cmd+2"));
+  EXPECT_FALSE(EditorSelectionDialog::MatchesFilter(dungeon, "overworld"));
+
+  EditorSelectionDialog dialog;
+  int selection_calls = 0;
+  dialog.SetSelectionCallback([&](EditorType) { ++selection_calls; });
+  bool open = true;
+  dialog.Open();
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigInputTrickleEventQueue = false;
+  ImGui::NewFrame();
+  EXPECT_FALSE(dialog.Show(&open));
+  ImGui::EndFrame();
+  EXPECT_TRUE(open);
+  EXPECT_TRUE(dialog.IsOpen());
+
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  ImGui::NewFrame();
+  EXPECT_FALSE(dialog.Show(&open));
+  ImGui::EndFrame();
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+
+  EXPECT_FALSE(open);
+  EXPECT_FALSE(dialog.IsOpen());
+  EXPECT_EQ(selection_calls, 0);
+}
+
+TEST_F(WelcomeScreenTest,
+       RomLoadOptionsDialogValidatesProjectNameAndCancelsOnEscape) {
+  RomLoadOptionsDialog::LoadOptions opts;
+  opts.create_project = false;
+  opts.project_name = "";
+  EXPECT_TRUE(RomLoadOptionsDialog::ValidateOptions(opts).empty());
+
+  opts.create_project = true;
+  opts.project_name = "   ";
+  EXPECT_FALSE(RomLoadOptionsDialog::ValidateOptions(opts).empty());
+
+  opts.project_name = "oracle_hack";
+  EXPECT_TRUE(RomLoadOptionsDialog::ValidateOptions(opts).empty());
+
+  const core::FeatureFlags::Flags saved_flags = core::FeatureFlags::get();
+  core::FeatureFlags::get().overworld.kSaveOverworldMaps = false;
+
+  RomLoadOptionsDialog dialog;
+  int cancel_calls = 0;
+  int confirm_calls = 0;
+  dialog.SetCancelCallback([&]() { ++cancel_calls; });
+  dialog.SetConfirmCallback(
+      [&](const RomLoadOptionsDialog::LoadOptions&) { ++confirm_calls; });
+  dialog.Open(nullptr, "oracle.sfc", false);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigInputTrickleEventQueue = false;
+  bool open = true;
+  ImGui::NewFrame();
+  EXPECT_FALSE(dialog.Show(&open));
+  ImGui::EndFrame();
+  ASSERT_TRUE(open);
+
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  ImGui::NewFrame();
+  EXPECT_FALSE(dialog.Show(&open));
+  ImGui::EndFrame();
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+
+  EXPECT_FALSE(open);
+  EXPECT_FALSE(dialog.WasConfirmed());
+  EXPECT_EQ(confirm_calls, 0);
+  EXPECT_EQ(cancel_calls, 1);
+  EXPECT_FALSE(core::FeatureFlags::get().overworld.kSaveOverworldMaps);
+
+  core::FeatureFlags::get() = saved_flags;
+}
 
 }  // namespace
 }  // namespace yaze::editor

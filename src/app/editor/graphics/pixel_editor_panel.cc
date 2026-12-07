@@ -334,7 +334,7 @@ ImVec4 ContrastTextForFill(const ImVec4& bg) {
   return gui::TextColorForFill(
       bg, ImGui::GetStyleColorVec4(ImGuiCol_Text),
       gui::ResolveSemanticColor(gui::SemanticColor::OnSurface),
-      ImVec4(1.0f, 1.0f, 1.0f, 1.0f), ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+      gui::Color{1.0f, 1.0f, 1.0f, 1.0f}, gui::Color{0.0f, 0.0f, 0.0f, 1.0f});
 }
 
 std::string TruncateLabel(std::string text, size_t max_chars) {
@@ -4473,21 +4473,19 @@ void PixelEditorPanel::DrawColorPicker() {
       dl->AddRectFilled(pos, end, ImGui::ColorConvertFloat4ToU32(swatch_col),
                         2.0f);
       if (!allowed) {
-        dl->AddLine(pos, end, IM_COL32(220, 50, 50, 230), 2.0f);
-        dl->AddRect(pos, end, IM_COL32(180, 60, 60, 200), 2.0f, 1.0f);
+        dl->AddLine(pos, end, ImGui::GetColorU32(gui::GetErrorVec4()), 2.0f);
+        dl->AddRect(pos, end, ImGui::GetColorU32(gui::GetErrorVec4()), 2.0f);
       } else if (state_->current_color_index == i) {
         dl->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(end.x + 1, end.y + 1),
                     ImGui::GetColorU32(gui::GetSelectedColor()), 2.0f, 2.0f);
       } else {
-        dl->AddRect(pos, end, IM_COL32(90, 90, 90, 180), 2.0f, 1.0f);
+        dl->AddRect(pos, end, ImGui::GetColorU32(ImGuiCol_Border), 2.0f, 1.0f);
       }
       const std::string idx_text = absl::StrFormat("%X", i);
-      const float luma = 0.299f * r + 0.587f * g + 0.114f * b;
       const ImVec2 tsz = ImGui::CalcTextSize(idx_text.c_str());
       dl->AddText(ImVec2(pos.x + (swatch_size - tsz.x) * 0.5f,
                          pos.y + (swatch_size - tsz.y) * 0.5f),
-                  luma > 0.55f ? IM_COL32(15, 15, 15, 235)
-                               : IM_COL32(245, 245, 245, 235),
+                  ImGui::GetColorU32(ContrastTextForFill(swatch_col)),
                   idx_text.c_str());
       if (clicked && allowed) {
         state_->current_color_index = static_cast<uint8_t>(i);
@@ -6179,7 +6177,9 @@ void PixelEditorPanel::DrawFloatingPaste() {
       // Keep adjacent pixels hard-edged at fractional zoom, as in dungeon
       // sprite previews. AddRectFilled adds an AA fringe to fractional bounds.
       draw_list->PrimReserve(6, 4);
-      draw_list->PrimRect(p0, p1, IM_COL32(r, g, b, 230));
+      draw_list->PrimRect(p0, p1,
+                          ImGui::ColorConvertFloat4ToU32(
+                              {r / 255.0f, g / 255.0f, b / 255.0f, 0.902f}));
     }
   }
   draw_list->AddRect(PixelToScreen(selection.x, selection.y),

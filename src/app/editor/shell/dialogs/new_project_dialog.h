@@ -17,11 +17,21 @@ namespace editor {
 // transitions.
 class NewProjectDialog {
  public:
+  struct ValidationResult {
+    bool rom_valid = false;
+    bool name_valid = false;
+    bool can_create = false;
+    std::string reason;
+  };
+
   // Invoked when the user hits "Create". All three strings are non-empty by
   // the time the callback fires; the dialog enforces it on the UI side.
   using CreateCallback = std::function<absl::Status(
       const std::string& template_name, const std::string& rom_path,
       const std::string& project_name)>;
+
+  static ValidationResult ValidateInputs(const std::string& rom_path,
+                                         const std::string& project_name);
 
   void SetCreateCallback(CreateCallback cb) {
     create_callback_ = std::move(cb);
@@ -45,6 +55,7 @@ class NewProjectDialog {
 
   bool open_requested_ = false;
   bool just_opened_ = false;
+  bool focus_primary_input_ = false;
 
   int selected_template_ = 0;
   char rom_path_buffer_[1024] = {};

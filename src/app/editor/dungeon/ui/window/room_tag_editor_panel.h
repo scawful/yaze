@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -77,6 +78,10 @@ class RoomTagEditorPanel : public WindowContent {
     on_metadata_edit_ = std::move(callback);
   }
   void InvalidateUsageCache() { cache_dirty_ = true; }
+  void SetFilterTextForTesting(const char* text) {
+    snprintf(filter_text_, sizeof(filter_text_), "%s", text ? text : "");
+  }
+  const char* filter_text_for_testing() const { return filter_text_; }
 
  private:
   void DrawTagTable();

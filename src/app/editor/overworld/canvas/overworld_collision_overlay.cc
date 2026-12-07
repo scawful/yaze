@@ -5,6 +5,8 @@
 #include <filesystem>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -17,7 +19,8 @@ ImU32 ColorForCategory(const zelda3::OverworldCollisionRuleSet& rules,
                        zelda3::OverworldCollisionCategory cat, float opacity) {
   const auto& c = rules.category_colors[static_cast<size_t>(cat)];
   const float a = std::clamp(opacity * c[3], 0.05f, 0.92f);
-  return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], a));
+  return ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(gui::Color{c[0], c[1], c[2], a}));
 }
 
 }  // namespace
@@ -74,10 +77,13 @@ void OverworldCollisionOverlay::DrawMapAudit(
     return;
   }
 
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const float tile_px = 16.0f * scale;
   const float quad_px = 8.0f * scale;
-  const ImU32 stairs_border = IM_COL32(0, 255, 255, 240);
-  const ImU32 r413_border = IM_COL32(255, 214, 48, 240);
+  const ImU32 stairs_border = ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(theme.info.WithAlpha(0.94f)));
+  const ImU32 r413_border = ImGui::ColorConvertFloat4ToU32(
+      gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.94f)));
 
   for (int ty = 0; ty < 32; ++ty) {
     for (int tx = 0; tx < 32; ++tx) {
@@ -119,9 +125,10 @@ void OverworldCollisionOverlay::DrawMapAudit(
     }
   }
 
-  // Highlight 4-edge neighbor seam mismatches with bright red edge bars.
+  // Highlight 4-edge neighbor seam mismatches with bright error edge bars.
   if (show_seam_mismatches_) {
-    const ImU32 seam_col = IM_COL32(255, 42, 42, 245);
+    const ImU32 seam_col = ImGui::ColorConvertFloat4ToU32(
+        gui::ConvertColorToImVec4(theme.error.WithAlpha(0.96f)));
     const float bar = std::max(3.0f, 3.5f * scale);
     for (const auto& m : audit.seam_mismatches) {
       const float x0 = map_screen_origin.x + m.local_tx * tile_px;
@@ -151,20 +158,30 @@ void OverworldCollisionOverlay::DrawMapAudit(
 
   // Draw entrance/exit standing-tile audit pins.
   if (show_endpoint_pins_) {
+    const ImU32 blocked_ring =
+        ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.error));
+    const ImU32 clear_ring = ImGui::ColorConvertFloat4ToU32(
+        gui::ConvertColorToImVec4(theme.success.WithAlpha(0.92f)));
+    const ImVec4 blocked_fill_vec =
+        gui::ConvertColorToImVec4(theme.error.WithAlpha(0.55f));
+    const ImU32 blocked_fill = ImGui::ColorConvertFloat4ToU32(blocked_fill_vec);
+    const ImU32 clear_fill = ImGui::ColorConvertFloat4ToU32(
+        gui::ConvertColorToImVec4(theme.success.WithAlpha(0.37f)));
+    const ImU32 badge_ink =
+        ImGui::ColorConvertFloat4ToU32(gui::TextColorForFill(
+            blocked_fill_vec, gui::ConvertColorToImVec4(theme.text_primary),
+            gui::ConvertColorToImVec4(theme.background)));
     for (const auto& ep : audit.endpoint_audits) {
       const float cx = map_screen_origin.x + (ep.local_tx + 0.5f) * tile_px;
       const float cy = map_screen_origin.y + (ep.local_ty + 0.5f) * tile_px;
       const float radius = std::max(5.0f, 6.5f * scale);
-      const ImU32 ring =
-          ep.blocked ? IM_COL32(255, 48, 48, 255) : IM_COL32(48, 235, 110, 235);
-      const ImU32 fill =
-          ep.blocked ? IM_COL32(200, 20, 20, 140) : IM_COL32(20, 140, 60, 95);
+      const ImU32 ring = ep.blocked ? blocked_ring : clear_ring;
+      const ImU32 fill = ep.blocked ? blocked_fill : clear_fill;
       draw_list->AddCircleFilled(ImVec2(cx, cy), radius, fill);
       draw_list->AddCircle(ImVec2(cx, cy), radius, ring, 0,
                            std::max(1.8f, 2.0f * scale));
       if (ep.blocked) {
-        draw_list->AddText(ImVec2(cx - 3.0f, cy - 6.0f),
-                           IM_COL32(255, 255, 255, 255), "!");
+        draw_list->AddText(ImVec2(cx - 3.0f, cy - 6.0f), badge_ink, "!");
       }
     }
   }
@@ -238,7 +255,7 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
             ImGui::Text("Map $%02X (%d, %d)  |  Tile16 $%03X", *hovered_map, tx,
                         ty, cell.tile16_id);
             if (cell.has_semantic_override) {
-              ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.20f, 1.0f),
+              ImGui::TextColored(gui::GetWarningVec4(),
                                  "OOSOW192 record413 page-local override");
             }
             constexpr const char* kQuadNames[4] = {"TL", "TR", "BL", "BR"};

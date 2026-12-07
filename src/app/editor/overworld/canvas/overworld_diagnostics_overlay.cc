@@ -952,8 +952,14 @@ OverworldMapDiagnosticReport AnalyzeMapWithLookup(
 }
 
 ImVec4 BlendThemeColors(const ImVec4& a, const ImVec4& b, float t) {
-  return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
-                a.z + (b.z - a.z) * t, 1.0f);
+  ImVec4 mixed = gui::MixOklab(a, b, t);
+  mixed.w = 1.0f;
+  return mixed;
+}
+
+inline ImVec4 WithAlpha(ImVec4 c, float a) {
+  c.w = a;
+  return c;
 }
 
 ImVec4 BaseColorForFinding(const OverworldDiagnosticFinding& f) {
@@ -1259,10 +1265,10 @@ void OverworldDiagnosticsOverlay::Draw(const gui::CanvasRuntime& rt,
                                  &has_edge);
 
       ImVec4 color = BaseColorForFinding(f);
-      const ImU32 fill_u32 = ImGui::ColorConvertFloat4ToU32(
-          ImVec4(color.x, color.y, color.z, fill_alpha));
-      const ImU32 border_u32 = ImGui::ColorConvertFloat4ToU32(
-          ImVec4(color.x, color.y, color.z, 0.94f));
+      const ImU32 fill_u32 =
+          ImGui::ColorConvertFloat4ToU32(WithAlpha(color, fill_alpha));
+      const ImU32 border_u32 =
+          ImGui::ColorConvertFloat4ToU32(WithAlpha(color, 0.94f));
 
       rt.draw_list->AddRectFilled(fill_min, fill_max, fill_u32);
       rt.draw_list->AddRect(fill_min, fill_max, border_u32, 0.0f,
@@ -1306,8 +1312,8 @@ void OverworldDiagnosticsOverlay::Draw(const gui::CanvasRuntime& rt,
       const ImVec2 hmax(hx0 + tile_sz + 2.0f, hy0 + tile_sz + 2.0f);
       ImVec4 shadow_vec = gui::GetShadowVec4();
       shadow_vec.w = 0.82f;
-      const ImU32 primary_u32 = ImGui::ColorConvertFloat4ToU32(
-          ImVec4(primary_col.x, primary_col.y, primary_col.z, 0.98f));
+      const ImU32 primary_u32 =
+          ImGui::ColorConvertFloat4ToU32(WithAlpha(primary_col, 0.98f));
       rt.draw_list->AddRect(hmin, hmax,
                             ImGui::ColorConvertFloat4ToU32(shadow_vec), 2.0f,
                             border_thickness + 2.0f);
