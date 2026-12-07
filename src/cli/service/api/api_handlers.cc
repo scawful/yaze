@@ -715,6 +715,8 @@ void HandleRenderOverworld(
         overlay_flags |= yaze::app::service::OverworldOverlay::kGrid;
       else if (tok == "priority")
         overlay_flags |= yaze::app::service::OverworldOverlay::kPriority;
+      else if (tok == "collision")
+        overlay_flags |= yaze::app::service::OverworldOverlay::kCollision;
       else if (tok == "all")
         overlay_flags |= yaze::app::service::OverworldOverlay::kAll;
     }

@@ -30,6 +30,7 @@
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/expanded_overworld_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_collision_audit.h"
 
 namespace yaze::cli {
 namespace {
@@ -1235,6 +1236,339 @@ TEST(OverworldRenderPriorityOverlayTest,
   ASSERT_TRUE(disk_img_or.ok()) << disk_img_or.status();
   EXPECT_GE(disk_img_or->width, 1024);
   EXPECT_GE(disk_img_or->height, 1024);
+}
+
+TEST(OverworldRenderCollisionOverlayTest,
+     ParsesCollisionAndPreservesAllCompat) {
+  namespace ow = app::service::OverworldOverlay;
+
+  auto collision_only = handlers::ParseOverworldOverlays("collision");
+  ASSERT_TRUE(collision_only.ok()) << collision_only.status();
+  EXPECT_EQ(*collision_only, ow::kCollision);
+
+  auto combined = handlers::ParseOverworldOverlays("sprites, collision");
+  ASSERT_TRUE(combined.ok()) << combined.status();
+  EXPECT_EQ(*combined, ow::kSprites | ow::kCollision);
+
+  auto prio_and_collision =
+      handlers::ParseOverworldOverlays("priority,collision");
+  ASSERT_TRUE(prio_and_collision.ok()) << prio_and_collision.status();
+  EXPECT_EQ(*prio_and_collision, ow::kPriority | ow::kCollision);
+
+  // `all` stays backward-compatible: grid, priority, and collision are opt-in.
+  auto all_only = handlers::ParseOverworldOverlays("all");
+  ASSERT_TRUE(all_only.ok()) << all_only.status();
+  EXPECT_EQ(*all_only, ow::kAll & ~ow::kGrid);
+  EXPECT_EQ(*all_only & ow::kCollision, 0u);
+  EXPECT_EQ(*all_only & ow::kPriority, 0u);
+  EXPECT_EQ(*all_only & ow::kGrid, 0u);
+
+  // Combining `all` with `collision` works in either order.
+  auto all_then_collision = handlers::ParseOverworldOverlays("all,collision");
+  ASSERT_TRUE(all_then_collision.ok()) << all_then_collision.status();
+  EXPECT_EQ(*all_then_collision, (ow::kAll & ~ow::kGrid) | ow::kCollision);
+
+  auto collision_then_all = handlers::ParseOverworldOverlays("collision,all");
+  ASSERT_TRUE(collision_then_all.ok()) << collision_then_all.status();
+  EXPECT_EQ(*collision_then_all, (ow::kAll & ~ow::kGrid) | ow::kCollision);
+
+  auto unknown = handlers::ParseOverworldOverlays("bogus");
+  EXPECT_TRUE(absl::IsInvalidArgument(unknown.status()));
+  EXPECT_THAT(std::string(unknown.status().message()),
+              ::testing::HasSubstr("collision"));
+
+  handlers::OverworldRenderCommandHandler render_cmd;
+  EXPECT_THAT(render_cmd.GetUsage(), ::testing::HasSubstr("collision"));
+  resources::ArgumentParser valid_args(
+      {"--screen=0x23", "--out=/tmp/ow-collision.png", "--overlays=collision"});
+  EXPECT_TRUE(render_cmd.ValidateArgs(valid_args).ok());
+  resources::ArgumentParser combo_args({"--screen=0x23",
+                                        "--out=/tmp/ow-collision.png",
+                                        "--overlays=priority,collision"});
+  EXPECT_TRUE(render_cmd.ValidateArgs(combo_args).ok());
+}
+
+TEST(OverworldRenderCollisionOverlayTest,
+     TintsNonWalkableQuadrantsAndComposesWithPriority) {
+  const auto rom_path = test::FindOracleRomFixture();
+  if (rom_path.empty()) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM fixture";
+  }
+
+  const auto previous_addresses = core::RomSettings::Get().address_overrides();
+  const auto previous_flags = core::FeatureFlags::get();
+  absl::Cleanup restore = [&] {
+    core::RomSettings::Get().SetAddressOverrides(previous_addresses);
+    core::FeatureFlags::get() = previous_flags;
+  };
+  core::RomSettings::Get().ClearOverrides();
+  core::FeatureFlags::get().overworld.kLoadCustomOverworld = true;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(rom_path).ok());
+  if (rom::InspectLyraLayout(rom.data(), rom.size()).revision == 5) {
+    rom.EnableExperimentalPageTile16();
+  }
+  zelda3::GameData game_data;
+  zelda3::LoadOptions options;
+  options.expand_rom = false;
+  ASSERT_TRUE(zelda3::LoadGameData(rom, game_data, options).ok());
+
+  zelda3::Overworld overworld(&rom, &game_data);
+  ASSERT_TRUE(overworld.Load(&rom).ok());
+
+  app::service::RenderService service(&rom, &game_data);
+  constexpr int kScreen = 0x23;  // Wayward Village
+
+  auto quadrant_has_diff = [](const util::PngImage& a, const util::PngImage& b,
+                              int px0, int py0, int q_size) {
+    for (int py = py0; py < py0 + q_size; ++py) {
+      for (int px = px0; px < px0 + q_size; ++px) {
+        const size_t idx = (static_cast<size_t>(py) * a.width + px) * 4;
+        if (a.rgba[idx + 0] != b.rgba[idx + 0] ||
+            a.rgba[idx + 1] != b.rgba[idx + 1] ||
+            a.rgba[idx + 2] != b.rgba[idx + 2] ||
+            a.rgba[idx + 3] != b.rgba[idx + 3]) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const int scale : {1, 2}) {
+    app::service::OverworldRenderRequest base_req;
+    base_req.screen_id = kScreen;
+    base_req.scale = static_cast<float>(scale);
+    base_req.area_overlay = false;
+    base_req.overlay_flags = app::service::OverworldOverlay::kNone;
+    auto base_res_or = service.RenderOverworldArea(base_req);
+    ASSERT_TRUE(base_res_or.ok()) << base_res_or.status();
+    const auto& base_res = *base_res_or;
+
+    app::service::OverworldRenderRequest col_req = base_req;
+    col_req.overlay_flags = app::service::OverworldOverlay::kCollision;
+    auto col_res_or = service.RenderOverworldArea(col_req);
+    ASSERT_TRUE(col_res_or.ok()) << col_res_or.status();
+    const auto& col_res = *col_res_or;
+
+    ASSERT_EQ(base_res.width, col_res.width);
+    ASSERT_EQ(base_res.height, col_res.height);
+    EXPECT_NE(base_res.png_data, col_res.png_data);
+
+    auto base_img_or = util::DecodePng(base_res.png_data);
+    ASSERT_TRUE(base_img_or.ok()) << base_img_or.status();
+    const auto& base_img = *base_img_or;
+    auto col_img_or = util::DecodePng(col_res.png_data);
+    ASSERT_TRUE(col_img_or.ok()) << col_img_or.status();
+    const auto& col_img = *col_img_or;
+    ASSERT_FALSE(base_img.indexed);
+    ASSERT_FALSE(col_img.indexed);
+    ASSERT_EQ(base_img.width, col_img.width);
+    ASSERT_EQ(base_img.height, col_img.height);
+
+    const int parent = base_res.parent_screen;
+    const int cols = base_img.width / (512 * scale);
+    const int rows = base_img.height / (512 * scale);
+    ASSERT_GE(cols, 1);
+    ASSERT_GE(rows, 1);
+
+    int walkable_quadrants = 0;
+    int walkable_changed = 0;
+    int non_walkable_quadrants = 0;
+    int non_walkable_changed = 0;
+    int solid_red_dominant = 0;
+    int water_blue_dominant = 0;
+    int doorway_green_dominant = 0;
+
+    for (int dy = 0; dy < rows; ++dy) {
+      for (int dx = 0; dx < cols; ++dx) {
+        const int screen = parent + dx + dy * 8;
+        const int world = zelda3::WorldForOverworldMap(screen);
+        const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
+        const int super_y = local_index / 8;
+        const int super_x = local_index % 8;
+        const auto& world_blockset = overworld.GetMapTiles(world);
+        const auto tiles16 = overworld.Tiles16ForMap(screen);
+        auto tile_types_or = overworld.GetTile8CollisionTypes(screen);
+        const auto tile_types =
+            tile_types_or.ok() ? *tile_types_or : overworld.all_tiles_types();
+
+        for (int ty = 0; ty < 32; ++ty) {
+          for (int tx = 0; tx < 32; ++tx) {
+            const uint16_t tile16_id =
+                world_blockset[tx + super_x * 32][ty + super_y * 32];
+            ASSERT_LT(tile16_id, tiles16.size());
+            for (int q = 0; q < 4; ++q) {
+              const uint16_t tile8_id = tiles16[tile16_id].tiles_info[q].id_;
+              const uint8_t tt = tile_types[tile8_id & 0x1FFu];
+              const bool walkable =
+                  zelda3::ClassifyOverworldTileType(tt) ==
+                  zelda3::OverworldCollisionCategory::kWalkable;
+              const int px0 = (dx * 512 + tx * 16 + (q & 1) * 8) * scale;
+              const int py0 = (dy * 512 + ty * 16 + (q >> 1) * 8) * scale;
+              const int q_size = 8 * scale;
+              const bool any_diff =
+                  quadrant_has_diff(base_img, col_img, px0, py0, q_size);
+
+              if (walkable) {
+                ++walkable_quadrants;
+                if (any_diff)
+                  ++walkable_changed;
+              } else {
+                ++non_walkable_quadrants;
+                if (any_diff)
+                  ++non_walkable_changed;
+                // Sample quadrant center pixel channel deltas to verify
+                // distinct semantic tinting (solid=red, deep water=blue,
+                // doorway=green).
+                const size_t cidx =
+                    (static_cast<size_t>(py0 + q_size / 2) * base_img.width +
+                     (px0 + q_size / 2)) *
+                    4;
+                const int dr = static_cast<int>(col_img.rgba[cidx + 0]) -
+                               static_cast<int>(base_img.rgba[cidx + 0]);
+                const int dg = static_cast<int>(col_img.rgba[cidx + 1]) -
+                               static_cast<int>(base_img.rgba[cidx + 1]);
+                const int db = static_cast<int>(col_img.rgba[cidx + 2]) -
+                               static_cast<int>(base_img.rgba[cidx + 2]);
+                if (tt == 0x01 && dr > dg && dr > db) {
+                  ++solid_red_dominant;
+                } else if (tt == 0x08 && db > dr && db > dg) {
+                  ++water_blue_dominant;
+                } else if (tt == 0x27 && dg > dr && dg > db) {
+                  ++doorway_green_dominant;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    EXPECT_GT(walkable_quadrants, 0) << "scale=" << scale;
+    EXPECT_GT(non_walkable_quadrants, 0) << "scale=" << scale;
+    EXPECT_EQ(walkable_changed, 0) << "scale=" << scale;
+    EXPECT_EQ(non_walkable_changed, non_walkable_quadrants)
+        << "scale=" << scale;
+    EXPECT_GT(solid_red_dominant, 0) << "scale=" << scale;
+    EXPECT_GT(water_blue_dominant, 0) << "scale=" << scale;
+    EXPECT_GT(doorway_green_dominant, 0) << "scale=" << scale;
+  }
+
+  // Composition check: priority + collision composes cleanly and leaves
+  // walkable P=0 quadrants untouched while combining both overlays on P=1
+  // non-walkable quadrants.
+  app::service::OverworldRenderRequest base_req;
+  base_req.screen_id = kScreen;
+  base_req.scale = 2.0f;
+  base_req.area_overlay = false;
+  base_req.overlay_flags = app::service::OverworldOverlay::kNone;
+  auto base_res = service.RenderOverworldArea(base_req);
+  ASSERT_TRUE(base_res.ok()) << base_res.status();
+
+  auto col_req = base_req;
+  col_req.overlay_flags = app::service::OverworldOverlay::kCollision;
+  auto col_res = service.RenderOverworldArea(col_req);
+  ASSERT_TRUE(col_res.ok()) << col_res.status();
+
+  auto prio_req = base_req;
+  prio_req.overlay_flags = app::service::OverworldOverlay::kPriority;
+  auto prio_res = service.RenderOverworldArea(prio_req);
+  ASSERT_TRUE(prio_res.ok()) << prio_res.status();
+
+  auto combo_req = base_req;
+  combo_req.overlay_flags = app::service::OverworldOverlay::kPriority |
+                            app::service::OverworldOverlay::kCollision;
+  auto combo_res = service.RenderOverworldArea(combo_req);
+  ASSERT_TRUE(combo_res.ok()) << combo_res.status();
+
+  EXPECT_NE(combo_res->png_data, base_res->png_data);
+  EXPECT_NE(combo_res->png_data, col_res->png_data);
+  EXPECT_NE(combo_res->png_data, prio_res->png_data);
+
+  auto base_img = util::DecodePng(base_res->png_data);
+  auto col_img = util::DecodePng(col_res->png_data);
+  auto prio_img = util::DecodePng(prio_res->png_data);
+  auto combo_img = util::DecodePng(combo_res->png_data);
+  ASSERT_TRUE(base_img.ok() && col_img.ok() && prio_img.ok() && combo_img.ok());
+
+  const int parent = base_res->parent_screen;
+  const int cols = base_img->width / (512 * 2);
+  const int rows = base_img->height / (512 * 2);
+  int walkable_p0_total = 0;
+  int walkable_p0_changed = 0;
+  int both_overlaid_quadrants = 0;
+  for (int dy = 0; dy < rows; ++dy) {
+    for (int dx = 0; dx < cols; ++dx) {
+      const int screen = parent + dx + dy * 8;
+      const int world = zelda3::WorldForOverworldMap(screen);
+      const int local_index = screen - (world * zelda3::kNumMapsPerWorld);
+      const int super_y = local_index / 8;
+      const int super_x = local_index % 8;
+      const auto& world_blockset = overworld.GetMapTiles(world);
+      const auto tiles16 = overworld.Tiles16ForMap(screen);
+      auto tile_types_or = overworld.GetTile8CollisionTypes(screen);
+      const auto tile_types =
+          tile_types_or.ok() ? *tile_types_or : overworld.all_tiles_types();
+      for (int ty = 0; ty < 32; ++ty) {
+        for (int tx = 0; tx < 32; ++tx) {
+          const uint16_t tile16_id =
+              world_blockset[tx + super_x * 32][ty + super_y * 32];
+          for (int q = 0; q < 4; ++q) {
+            const auto& info = tiles16[tile16_id].tiles_info[q];
+            const uint8_t tt = tile_types[info.id_ & 0x1FFu];
+            const bool walkable = zelda3::ClassifyOverworldTileType(tt) ==
+                                  zelda3::OverworldCollisionCategory::kWalkable;
+            const bool priority = info.over_;
+            const int px0 = (dx * 512 + tx * 16 + (q & 1) * 8) * 2;
+            const int py0 = (dy * 512 + ty * 16 + (q >> 1) * 8) * 2;
+            if (walkable && !priority) {
+              ++walkable_p0_total;
+              if (quadrant_has_diff(*base_img, *combo_img, px0, py0, 16)) {
+                ++walkable_p0_changed;
+              }
+            } else if (!walkable && priority) {
+              if (quadrant_has_diff(*col_img, *combo_img, px0, py0, 16) &&
+                  quadrant_has_diff(*prio_img, *combo_img, px0, py0, 16)) {
+                ++both_overlaid_quadrants;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(walkable_p0_total, 0);
+  EXPECT_EQ(walkable_p0_changed, 0);
+  EXPECT_GT(both_overlaid_quadrants, 0);
+
+  // End-to-end CLI handler smoke check with --overlays=collision and
+  // --overlays=priority,collision.
+  const auto root = UniqueDir("ow_collision_cli");
+  std::filesystem::create_directories(root);
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+  };
+  handlers::OverworldRenderCommandHandler render_cmd;
+  for (const std::string& overlay_arg : {"collision", "priority,collision"}) {
+    const auto out_path = root / ("wayward_" + overlay_arg + ".png");
+    resources::ArgumentParser args(
+        {"--screen=0x23", "--scale=2", "--overlays=" + overlay_arg,
+         "--area-overlay=off", "--graphics-preview=off",
+         "--out=" + out_path.string()});
+    resources::OutputFormatter out(resources::OutputFormatter::Format::kJson);
+    const auto status = render_cmd.Execute(&rom, args, out);
+    ASSERT_TRUE(status.ok()) << overlay_arg << ": " << status;
+    ASSERT_TRUE(std::filesystem::exists(out_path));
+    auto disk_bytes_or = util::ReadBinaryFile(out_path.string());
+    ASSERT_TRUE(disk_bytes_or.ok()) << disk_bytes_or.status();
+    auto disk_img_or = util::DecodePng(*disk_bytes_or);
+    ASSERT_TRUE(disk_img_or.ok()) << disk_img_or.status();
+    EXPECT_GE(disk_img_or->width, 1024);
+    EXPECT_GE(disk_img_or->height, 1024);
+  }
 }
 
 }  // namespace

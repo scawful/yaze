@@ -403,12 +403,15 @@ absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s) {
       flags |= ow::kGrid;
     else if (tok == "priority")
       flags |= ow::kPriority;
+    else if (tok == "collision")
+      flags |= ow::kCollision;
     else if (tok == "all")
-      flags |= ow::kAll & ~ow::kGrid;  // grid and priority stay opt-in
+      flags |= ow::kAll & ~ow::kGrid;  // grid, priority, collision stay opt-in
     else
       return absl::InvalidArgumentError(
           absl::StrFormat("Unknown overlay '%s' (expected sprites, entrances, "
-                          "exits, holes, items, grid, priority, all)",
+                          "exits, holes, items, grid, priority, collision, "
+                          "all)",
                           tok));
   }
   return flags;

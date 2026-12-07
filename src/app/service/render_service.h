@@ -62,7 +62,12 @@ constexpr uint32_t kGrid = 1 << 5;       // 16px grid + screen boundaries
 // Kept opt-in (excluded from kAll), like RenderOverlay::kWater, so existing
 // --overlays=all renders remain backward-compatible.
 constexpr uint32_t kPriority = 1 << 6;
-constexpr uint32_t kAll = ~0u & ~kPriority;
+// Tint each 8x8 BG quadrant by its Tile8 OverworldTileTypes collision class
+// (walkable untinted, solid red, deep water blue, shallow water cyan, ledge
+// yellow, doorway/entrance/warp bright green, pit/hazard magenta, interactive
+// orange, stairs mint). Opt-in (excluded from kAll) for backward compatibility.
+constexpr uint32_t kCollision = 1 << 7;
+constexpr uint32_t kAll = ~0u & ~kPriority & ~kCollision;
 }  // namespace OverworldOverlay
 
 struct OverworldRenderRequest {

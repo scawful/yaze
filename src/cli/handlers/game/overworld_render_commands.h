@@ -105,8 +105,8 @@ absl::StatusOr<OverworldRenderGraphicsPreview>
 ResolveOverworldRenderGraphicsPreview(const project::YazeProject* project,
                                       const std::optional<std::string>& flag);
 
-// Parses comma-separated --overlays names for overworld-render. `grid` and
-// `priority` are opt-in and excluded from `all`.
+// Parses comma-separated --overlays names for overworld-render. `grid`,
+// `priority`, and `collision` are opt-in and excluded from `all`.
 absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s);
 
 // Render the overworld area containing a screen to a PNG file from current
@@ -115,12 +115,13 @@ absl::StatusOr<uint32_t> ParseOverworldOverlays(const std::string& s);
 //
 // Usage:
 //   overworld-render --screen=<hex> --out=<path.png>
-//       [--overlays=sprites,entrances,exits,holes,items,grid,priority,all]
+//       [--overlays=sprites,entrances,exits,holes,items,grid,priority,collision,all]
 //       [--phase=0|1|2] [--scale=<float>] [--area-overlay=on|off]
 //       [--graphics-preview=on|off|<manifest.json>]
 //
-// `grid` and `priority` (SNES 0x2000 Tile16 quadrant priority tint) are opt-in
-// and excluded from `all` so existing `--overlays=all` renders stay unchanged.
+// `grid`, `priority` (SNES 0x2000 Tile16 quadrant priority tint), and
+// `collision` (Tile8 OverworldTileTypes collision tint) are opt-in and
+// excluded from `all` so existing `--overlays=all` renders stay unchanged.
 //
 // The area's subscreen overlay (sky, fog, lava, canopy, rain, ...) is
 // composited by default the way the game layers it; --area-overlay=off
@@ -140,7 +141,8 @@ class OverworldRenderCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "overworld-render --screen=<hex> --out=<path.png> "
            "[--source-root=<dir>] "
-           "[--overlays=sprites,entrances,exits,holes,items,grid,priority,all] "
+           "[--overlays=sprites,entrances,exits,holes,items,grid,priority,"
+           "collision,all] "
            "[--phase=0|1|2] [--scale=<float>] [--area-overlay=on|off] "
            "[--graphics-preview=on|off|<manifest.json>]";
   }
