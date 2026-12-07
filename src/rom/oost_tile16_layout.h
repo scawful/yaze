@@ -129,8 +129,9 @@ struct OostTile16BankHeader {
       return false;
     }
     if (world2_split_16k()) {
-      return (tile16_count <= kOostSplitHalfCount || world2_hi_snes != 0) &&
-             world2_pc != world0_pc && world2_hi_pc != world0_pc;
+      return (tile16_count <= kOostSplitHalfCount ||
+              (world2_hi_snes != 0 && world2_hi_pc != world0_pc)) &&
+             world2_pc != world0_pc;
     }
     return world2_pc != world0_pc;
   }
