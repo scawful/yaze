@@ -4541,5 +4541,125 @@ TEST(OverworldSetPaletteGroupCommandTest, ExtendedLayoutBoundsAndRejections) {
   EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
 }
 
+nlohmann::json RunAreaPropertiesJson(const std::vector<std::string>& args,
+                                     Rom* rom, absl::Status* status) {
+  handlers::OverworldSetAreaPropertiesCommandHandler handler;
+  std::string output;
+  auto all = args;
+  all.push_back("--format=json");
+  *status = handler.Run(all, rom, &output);
+  return nlohmann::json::parse(output, nullptr, false);
+}
+
+TEST(OverworldSetAreaPropertiesCommandTest, ValidationErrors) {
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  absl::Status status;
+  // Missing --map/--screen
+  RunAreaPropertiesJson({"--area-palette=0x1B"}, &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+
+  // Missing any property flag
+  RunAreaPropertiesJson({"--map=0x04"}, &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+
+  // Conflicting --map and --screen
+  RunAreaPropertiesJson({"--map=0x04", "--screen=0x05", "--area-palette=0x1B"},
+                        &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+
+  // BGR555 overflow (> 0x7FFF)
+  RunAreaPropertiesJson({"--map=0x04", "--area-specific-bg-color=0x8000"}, &rom,
+                        &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+
+  // Conflicting --write and --dry-run
+  RunAreaPropertiesJson(
+      {"--map=0x04", "--area-palette=0x1B", "--write", "--dry-run"}, &rom,
+      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+}
+
+TEST(OverworldSetAreaPropertiesCommandTest,
+     DryRunAndWriteRoundTripOnOracleRom) {
+  const std::string rom_path = test::FindOracleRomFixture();
+  if (rom_path.empty()) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to a copy of an Oracle ROM";
+  }
+  Rom rom;
+  const auto load_status = rom.LoadFromFile(rom_path);
+  ASSERT_TRUE(load_status.ok()) << load_status;
+  if (rom.InspectLyraLayout().presence == rom::LyraLayoutPresence::kInvalid &&
+      rom.InspectLyraLayout().error.find(
+          "explicit source-only prototype admission") != std::string::npos) {
+    rom.EnableExperimentalPageTile16();
+  }
+  {
+    zelda3::Overworld probe(&rom);
+    const auto ow_status = probe.Load(&rom);
+    ASSERT_TRUE(ow_status.ok()) << ow_status;
+  }
+
+  const auto memory_before = rom.vector();
+  absl::Status status;
+
+  // Dry-run preview via --screen alias must not mutate the ROM in memory or on
+  // disk, yet still runs serializer + in-memory reload verification.
+  const auto dry_json = RunAreaPropertiesJson(
+      {"--screen=0x04", "--area-palette=0x1B", "--subscreen-overlay=0x0095",
+       "--area-specific-bg-color=0x0000"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << dry_json.dump();
+  const auto& dry_body = dry_json["Overworld Area Properties"];
+  EXPECT_EQ(dry_body["screen_id"], "0x04");
+  EXPECT_EQ(dry_body["write"], false);
+  EXPECT_EQ(dry_body["write_status"], "dry-run");
+  EXPECT_EQ(dry_body["verified_reload"], true);
+  EXPECT_EQ(dry_body["changes"]["area_palette"]["after"], "0x1B");
+  EXPECT_EQ(dry_body["changes"]["subscreen_overlay"]["after"], "0x0095");
+  EXPECT_EQ(dry_body["changes"]["area_specific_bg_color"]["after"], "0x0000");
+  EXPECT_EQ(rom.vector(), memory_before);
+
+  // --write with --output persists to a new ROM and verifies cold reload.
+  const auto out = test::UniqueTempPath("ow_set_area_props", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  const auto write_json = RunAreaPropertiesJson(
+      {"--map=0x04", "--area-palette=0x1B", "--subscreen-overlay=0x0095",
+       "--area-specific-bg-color=0x0000", "--output=" + out.string(),
+       "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << write_json.dump();
+  const auto& write_body = write_json["Overworld Area Properties"];
+  EXPECT_EQ(write_body["write"], true);
+  EXPECT_EQ(write_body["write_status"], "saved");
+  EXPECT_EQ(write_body["save_status"], "saved");
+  EXPECT_EQ(write_body["verified_reload"], true);
+  EXPECT_EQ(write_body["output_file"], out.string());
+
+  // Reopen written ROM and confirm overworld-describe-map reports the new
+  // values.
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out.string()).ok());
+  if (rom.experimental_page_tile16()) {
+    reopened.EnableExperimentalPageTile16();
+  }
+  handlers::OverworldDescribeMapCommandHandler describe;
+  std::string describe_out;
+  ASSERT_TRUE(
+      describe.Run({"--screen=0x04", "--format=json"}, &reopened, &describe_out)
+          .ok());
+  const auto described = nlohmann::json::parse(describe_out, nullptr, false);
+  ASSERT_FALSE(described.is_discarded()) << describe_out;
+  EXPECT_EQ(described["area_palette"], "0x1B");
+  EXPECT_EQ(described["subscreen_overlay"], "0x0095");
+  EXPECT_EQ(described["area_specific_bg_color"], "0x0000");
+}
+
 }  // namespace
 }  // namespace yaze::cli

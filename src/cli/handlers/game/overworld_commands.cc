@@ -4283,6 +4283,418 @@ absl::Status OverworldSetPaletteGroupCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+absl::Status OverworldSetAreaPropertiesCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  resources::CommandInvocationContext invocation_context;
+  if (rom != nullptr && !rom->filename().empty()) {
+    invocation_context.source_rom_path = std::filesystem::path(rom->filename());
+    invocation_context.active_rom_path = std::filesystem::path(rom->filename());
+  }
+  return ExecuteWithContext(rom, parser, formatter, invocation_context);
+}
+
+absl::Status OverworldSetAreaPropertiesCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+
+  const bool has_screen = parser.GetString("screen").has_value();
+  const bool has_map = parser.GetString("map").has_value();
+  const int map_count = TileCommandMapCount(rom);
+  ASSIGN_OR_RETURN(
+      const int screen_id,
+      ParseMapIdArg(parser, has_screen ? "screen" : "map", map_count));
+  if (has_screen && has_map) {
+    ASSIGN_OR_RETURN(const int other, ParseMapIdArg(parser, "map", map_count));
+    if (other != screen_id) {
+      return absl::InvalidArgumentError(
+          "--screen and --map name different screens; pass one");
+    }
+  }
+
+  auto parse_opt_hex = [&](const std::string& flag, uint32_t max_value,
+                           std::optional<uint32_t>* out) -> absl::Status {
+    if (const auto raw = parser.GetString(flag); raw.has_value()) {
+      uint32_t val = 0;
+      if (!ParseHexString(*raw, &val) || val > max_value) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("--%s must be a hex value in 0x0..0x%X (got '%s')",
+                            flag, max_value, *raw));
+      }
+      *out = val;
+    }
+    return absl::OkStatus();
+  };
+
+  std::optional<uint32_t> area_palette_opt;
+  std::optional<uint32_t> main_palette_opt;
+  std::optional<uint32_t> area_graphics_opt;
+  std::optional<uint32_t> animated_gfx_opt;
+  std::optional<uint32_t> subscreen_overlay_opt;
+  std::optional<uint32_t> area_specific_bg_color_opt;
+
+  RETURN_IF_ERROR(parse_opt_hex("area-palette", 0xFF, &area_palette_opt));
+  RETURN_IF_ERROR(parse_opt_hex("main-palette", 0xFF, &main_palette_opt));
+  RETURN_IF_ERROR(parse_opt_hex("area-graphics", 0xFF, &area_graphics_opt));
+  RETURN_IF_ERROR(parse_opt_hex("animated-gfx", 0xFF, &animated_gfx_opt));
+  RETURN_IF_ERROR(
+      parse_opt_hex("subscreen-overlay", 0xFFFF, &subscreen_overlay_opt));
+  RETURN_IF_ERROR(parse_opt_hex("area-specific-bg-color", 0x7FFF,
+                                &area_specific_bg_color_opt));
+
+  const bool do_write = parser.HasFlag("write");
+  const bool dry_run_flag = parser.HasFlag("dry-run");
+  if (do_write && dry_run_flag) {
+    return absl::InvalidArgumentError(
+        "Pass either --write or --dry-run, not both");
+  }
+  const std::string output_path = parser.GetString("output").value_or("");
+
+  // Validate palette bounds against vanilla or project-extended counts.
+  using gfx::palette_group_internal::OverworldPaletteKind;
+  using gfx::palette_group_internal::OverworldPaletteLayout;
+  ASSIGN_OR_RETURN(
+      const auto pal_layout,
+      OverworldPaletteLayout::FromOverrides(
+          core::RomSettings::Get().address_overrides(), rom->size()));
+
+  constexpr uint32_t kLegacyPaletteGroupPc = 0x75504;
+  if (area_palette_opt.has_value()) {
+    const int max_pal_set = pal_layout.MaxPaletteSetSelector();
+    if (*area_palette_opt > static_cast<uint32_t>(max_pal_set)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--area-palette 0x%02X exceeds max palette set 0x%02X",
+          *area_palette_opt, max_pal_set));
+    }
+    RETURN_IF_ERROR(
+        pal_layout
+            .ResolvePaletteSetAddress(static_cast<int>(*area_palette_opt),
+                                      kLegacyPaletteGroupPc, rom->size())
+            .status());
+  }
+  if (main_palette_opt.has_value()) {
+    const int main_count = pal_layout.RecordCount(OverworldPaletteKind::kMain);
+    if (*main_palette_opt != 0xFF &&
+        *main_palette_opt >= static_cast<uint32_t>(main_count)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--main-palette 0x%02X exceeds main palette count 0x%02X "
+          "(or 0xFF inherit)",
+          *main_palette_opt, main_count));
+    }
+  }
+
+  // Same guard as overworld-set-tiles / overworld-add-sprite: never write a
+  // ROM inside an Oracle of Secrets checkout unless --allow-project-rom.
+  const auto active_path = !output_path.empty()
+                               ? std::filesystem::path(output_path)
+                               : invocation_context.active_rom_path.value_or(
+                                     std::filesystem::path(rom->filename()));
+  if (do_write && !parser.HasFlag("allow-project-rom") &&
+      IsOracleProjectRomPath(active_path)) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Refusing --write to %s: it is inside an Oracle of Secrets checkout "
+        "(Oracle_main.asm next to its Roms/ folder). Copy the ROM and write "
+        "the copy, or pass --allow-project-rom deliberately.",
+        active_path.string()));
+  }
+
+  const auto lyra_layout = rom->InspectLyraLayout();
+  if (lyra_layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    if (lyra_layout.error.find("explicit source-only prototype admission") !=
+        std::string::npos) {
+      return absl::FailedPreconditionError(
+          "Revision5 area property writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    return absl::FailedPreconditionError(
+        "Invalid native special-overworld descriptor: " + lyra_layout.error);
+  }
+  const bool is_lyra_native =
+      lyra_layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(lyra_layout);
+  if (do_write && is_lyra_native && lyra_layout.revision == 5 &&
+      !rom->experimental_page_tile16()) {
+    return absl::FailedPreconditionError(
+        "Revision5 area property writes require --allow-lyra-layout-writes "
+        "(or --experimental-page-tile16)");
+  }
+
+  // Run dry-run previews through the real serializer on an independent copy so
+  // the caller's ROM is never mutated during preview.
+  std::optional<Rom> preview_rom;
+  Rom* target_rom = rom;
+  if (!do_write) {
+    preview_rom.emplace(*rom);
+    target_rom = &*preview_rom;
+  }
+
+  zelda3::Overworld overworld(target_rom);
+  RETURN_IF_ERROR(overworld.Load(target_rom));
+  RETURN_IF_ERROR(overworld.resolved_layout().CheckOperation(
+      zelda3::OverworldLayoutDomain::kMapProperties,
+      do_write ? zelda3::OverworldLayoutOperation::kMutateModel
+               : zelda3::OverworldLayoutOperation::kInspect,
+      screen_id, 0));
+
+  const auto* screen_map = overworld.overworld_map(screen_id);
+  if (screen_map == nullptr) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Map 0x%02X is out of range", screen_id));
+  }
+  const int target_map_id = screen_map->uses_native_screen_appearance()
+                                ? screen_id
+                                : screen_map->parent();
+  auto* target_map = overworld.mutable_overworld_map(target_map_id);
+  if (target_map == nullptr) {
+    return absl::NotFoundError(
+        absl::StrFormat("Parent map 0x%02X is unavailable", target_map_id));
+  }
+
+  std::string storage_mode;
+  if (is_lyra_native) {
+    storage_mode = "lyra_native";
+  } else {
+    const auto version =
+        zelda3::OverworldVersionHelper::GetVersion(*target_rom);
+    storage_mode = OverworldVersionLabel(version);
+    const auto custom_flag_enabled = [&](int addr) -> bool {
+      auto b = target_rom->ReadByte(addr);
+      return b.ok() && *b != 0x00;
+    };
+    if (main_palette_opt.has_value() &&
+        (!zelda3::OverworldVersionHelper::SupportsCustomBGColors(version) ||
+         !custom_flag_enabled(zelda3::OverworldCustomMainPaletteEnabled))) {
+      return absl::FailedPreconditionError(
+          "--main-palette requires ZSCustomOverworld v2/v3 with custom main "
+          "palettes enabled");
+    }
+    if (area_specific_bg_color_opt.has_value() &&
+        (!zelda3::OverworldVersionHelper::SupportsCustomBGColors(version) ||
+         !custom_flag_enabled(zelda3::OverworldCustomAreaSpecificBGEnabled))) {
+      return absl::FailedPreconditionError(
+          "--area-specific-bg-color requires ZSCustomOverworld v2/v3 with "
+          "area-specific BG colors enabled");
+    }
+    if (subscreen_overlay_opt.has_value() &&
+        (!zelda3::OverworldVersionHelper::SupportsAreaEnum(version) ||
+         !custom_flag_enabled(
+             zelda3::OverworldCustomSubscreenOverlayEnabled))) {
+      return absl::FailedPreconditionError(
+          "--subscreen-overlay requires ZSCustomOverworld v3 with custom "
+          "subscreen overlays enabled");
+    }
+    if (animated_gfx_opt.has_value() &&
+        (!zelda3::OverworldVersionHelper::SupportsAnimatedGFX(version) ||
+         !custom_flag_enabled(zelda3::OverworldCustomAnimatedGFXEnabled))) {
+      return absl::FailedPreconditionError(
+          "--animated-gfx requires ZSCustomOverworld v3 with custom animated "
+          "GFX enabled");
+    }
+  }
+
+  const uint8_t before_area_palette = target_map->area_palette();
+  const uint8_t before_main_palette = target_map->main_palette();
+  const uint8_t before_area_graphics = target_map->area_graphics();
+  const uint8_t before_animated_gfx = target_map->animated_gfx();
+  const uint16_t before_subscreen_overlay = target_map->subscreen_overlay();
+  const uint16_t before_area_specific_bg_color =
+      target_map->area_specific_bg_color();
+
+  if (area_palette_opt.has_value()) {
+    target_map->set_area_palette(static_cast<uint8_t>(*area_palette_opt));
+  }
+  if (main_palette_opt.has_value()) {
+    target_map->set_main_palette(static_cast<uint8_t>(*main_palette_opt));
+  }
+  if (area_graphics_opt.has_value()) {
+    target_map->set_area_graphics(static_cast<uint8_t>(*area_graphics_opt));
+  }
+  if (animated_gfx_opt.has_value()) {
+    target_map->set_animated_gfx(static_cast<uint8_t>(*animated_gfx_opt));
+  }
+  if (subscreen_overlay_opt.has_value()) {
+    target_map->set_subscreen_overlay(
+        static_cast<uint16_t>(*subscreen_overlay_opt));
+  }
+  if (area_specific_bg_color_opt.has_value()) {
+    target_map->set_area_specific_bg_color(
+        static_cast<uint16_t>(*area_specific_bg_color_opt));
+  }
+
+  const auto before_rom = target_rom->vector();
+  ScopedRomTransaction transaction(*target_rom);
+
+  if (is_lyra_native) {
+    const auto old_flags = core::FeatureFlags::get();
+    auto restore_flags =
+        absl::MakeCleanup([&] { core::FeatureFlags::get() = old_flags; });
+    auto& flags = core::FeatureFlags::get();
+    flags.overworld.kSaveOverworldMaps = false;
+    flags.overworld.kSaveOverworldProperties = true;
+    flags.overworld.kSaveOverworldSprites = false;
+    flags.overworld.kSaveOverworldEntrances = false;
+    flags.overworld.kSaveOverworldExits = false;
+    flags.overworld.kSaveOverworldItems = false;
+    flags.kSaveAllPalettes = false;
+    flags.kSaveGfxGroups = false;
+    RETURN_IF_ERROR(overworld.SaveNativeTerrain());
+  } else {
+    if (area_palette_opt.has_value() || area_graphics_opt.has_value()) {
+      RETURN_IF_ERROR(overworld.SaveMapProperties());
+    }
+    if (main_palette_opt.has_value() || animated_gfx_opt.has_value() ||
+        subscreen_overlay_opt.has_value() ||
+        area_specific_bg_color_opt.has_value()) {
+      RETURN_IF_ERROR(overworld.SaveCustomOverworldData());
+    }
+  }
+
+  int changed_bytes = 0;
+  const auto& after_rom = target_rom->vector();
+  if (after_rom.size() != before_rom.size()) {
+    return absl::DataLossError("Area property save resized the ROM");
+  }
+  for (size_t pc = 0; pc < after_rom.size(); ++pc) {
+    if (after_rom[pc] != before_rom[pc]) {
+      ++changed_bytes;
+    }
+  }
+
+  auto verify_loaded = [&](zelda3::Overworld& check_ow,
+                           const char* phase_label) -> absl::Status {
+    const auto* check_map = check_ow.overworld_map(target_map_id);
+    if (check_map == nullptr) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: map 0x%02X missing on reload", phase_label, target_map_id));
+    }
+    if (area_palette_opt.has_value() &&
+        check_map->area_palette() != static_cast<uint8_t>(*area_palette_opt)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: area_palette readback 0x%02X != expected 0x%02X", phase_label,
+          check_map->area_palette(), *area_palette_opt));
+    }
+    if (main_palette_opt.has_value() &&
+        check_map->main_palette() != static_cast<uint8_t>(*main_palette_opt)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: main_palette readback 0x%02X != expected 0x%02X", phase_label,
+          check_map->main_palette(), *main_palette_opt));
+    }
+    if (area_graphics_opt.has_value() &&
+        check_map->area_graphics() !=
+            static_cast<uint8_t>(*area_graphics_opt)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: area_graphics readback 0x%02X != expected 0x%02X", phase_label,
+          check_map->area_graphics(), *area_graphics_opt));
+    }
+    if (animated_gfx_opt.has_value() &&
+        check_map->animated_gfx() != static_cast<uint8_t>(*animated_gfx_opt)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: animated_gfx readback 0x%02X != expected 0x%02X", phase_label,
+          check_map->animated_gfx(), *animated_gfx_opt));
+    }
+    if (subscreen_overlay_opt.has_value() &&
+        check_map->subscreen_overlay() !=
+            static_cast<uint16_t>(*subscreen_overlay_opt)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: subscreen_overlay readback 0x%04X != expected 0x%04X",
+          phase_label, check_map->subscreen_overlay(), *subscreen_overlay_opt));
+    }
+    if (area_specific_bg_color_opt.has_value() &&
+        check_map->area_specific_bg_color() !=
+            static_cast<uint16_t>(*area_specific_bg_color_opt)) {
+      return absl::DataLossError(absl::StrFormat(
+          "%s: area_specific_bg_color readback 0x%04X != expected 0x%04X",
+          phase_label, check_map->area_specific_bg_color(),
+          *area_specific_bg_color_opt));
+    }
+    return absl::OkStatus();
+  };
+
+  // Verify in-memory reload before committing to disk.
+  {
+    zelda3::Overworld reloaded(target_rom);
+    RETURN_IF_ERROR(reloaded.Load(target_rom));
+    RETURN_IF_ERROR(verify_loaded(reloaded, "in-memory reload"));
+  }
+
+  std::string dest_path;
+  if (do_write) {
+    dest_path = output_path.empty() ? target_rom->filename() : output_path;
+    Rom::SaveSettings save_settings;
+    save_settings.filename = dest_path;
+    save_settings.require_backup = true;
+    RETURN_IF_ERROR(target_rom->SaveToFile(save_settings));
+    transaction.Commit();
+
+    // Cold reopen from disk and verify exact bytes + model readback.
+    Rom reopened;
+    RETURN_IF_ERROR(reopened.LoadFromFile(dest_path));
+    if (is_lyra_native && lyra_layout.revision == 5 &&
+        target_rom->experimental_page_tile16()) {
+      reopened.EnableExperimentalPageTile16();
+    }
+    if (reopened.vector() != target_rom->vector()) {
+      return absl::DataLossError(
+          "Saved ROM file differs from the verified image");
+    }
+    zelda3::Overworld cold(&reopened);
+    RETURN_IF_ERROR(cold.Load(&reopened));
+    RETURN_IF_ERROR(verify_loaded(cold, "cold disk reload"));
+  }
+
+  formatter.BeginObject("Overworld Area Properties");
+  formatter.AddHexField("screen_id", screen_id, 2);
+  formatter.AddHexField("parent_map", target_map_id, 2);
+  formatter.AddField("storage_mode", storage_mode);
+
+  formatter.BeginObject("changes");
+  auto emit_change = [&](const std::string& name, uint32_t before_val,
+                         uint32_t after_val, int digits) {
+    formatter.BeginObject(name);
+    formatter.AddHexField("before", before_val, digits);
+    formatter.AddHexField("after", after_val, digits);
+    formatter.AddField("changed", before_val != after_val);
+    formatter.EndObject();
+  };
+  if (area_palette_opt.has_value()) {
+    emit_change("area_palette", before_area_palette, *area_palette_opt, 2);
+  }
+  if (main_palette_opt.has_value()) {
+    emit_change("main_palette", before_main_palette, *main_palette_opt, 2);
+  }
+  if (area_graphics_opt.has_value()) {
+    emit_change("area_graphics", before_area_graphics, *area_graphics_opt, 2);
+  }
+  if (animated_gfx_opt.has_value()) {
+    emit_change("animated_gfx", before_animated_gfx, *animated_gfx_opt, 2);
+  }
+  if (subscreen_overlay_opt.has_value()) {
+    emit_change("subscreen_overlay", before_subscreen_overlay,
+                *subscreen_overlay_opt, 4);
+  }
+  if (area_specific_bg_color_opt.has_value()) {
+    emit_change("area_specific_bg_color", before_area_specific_bg_color,
+                *area_specific_bg_color_opt, 4);
+  }
+  formatter.EndObject();
+
+  formatter.AddField("changed_bytes", changed_bytes);
+  formatter.AddField("write", do_write);
+  formatter.AddField("write_status", do_write ? "saved" : "dry-run");
+  if (do_write) {
+    formatter.AddField("save_status", "saved");
+    formatter.AddField("output_file", dest_path);
+  }
+  formatter.AddField("verified_reload", true);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

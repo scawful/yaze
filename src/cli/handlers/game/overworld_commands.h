@@ -473,6 +473,61 @@ class OverworldSetPaletteGroupCommandHandler
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Update ZSCustomOverworld or native overworld area properties
+ * (area_palette, main_palette, area_graphics, animated_gfx, subscreen_overlay,
+ * area_specific_bg_color) on one map via native zelda3::Overworld save paths.
+ * Dry-run by default; --write persists (in-place with backup or to --output)
+ * and verifies on cold reload.
+ */
+class OverworldSetAreaPropertiesCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "overworld-set-area-properties";
+  }
+  std::string GetDescription() const {
+    return "Set ZSCustomOverworld or native overworld area properties "
+           "(area_palette, main_palette, area_graphics, animated_gfx, "
+           "subscreen_overlay, area_specific_bg_color) on one map (dry-run by "
+           "default). Persists via native Overworld save methods and verifies "
+           "reload";
+  }
+  std::string GetUsage() const override {
+    return "overworld-set-area-properties (--map <hex> | --screen <hex>) "
+           "[--area-palette <hex>] [--main-palette <hex>] "
+           "[--area-graphics <hex>] [--animated-gfx <hex>] "
+           "[--subscreen-overlay <hex>] [--area-specific-bg-color <hex>] "
+           "[--output <new-rom>] [--write] [--allow-project-rom] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--project-context <project.yaze>] [--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (!parser.GetString("map").has_value() &&
+        !parser.GetString("screen").has_value()) {
+      return absl::InvalidArgumentError("One of --map or --screen is required");
+    }
+    if (!parser.GetString("area-palette").has_value() &&
+        !parser.GetString("main-palette").has_value() &&
+        !parser.GetString("area-graphics").has_value() &&
+        !parser.GetString("animated-gfx").has_value() &&
+        !parser.GetString("subscreen-overlay").has_value() &&
+        !parser.GetString("area-specific-bg-color").has_value()) {
+      return absl::InvalidArgumentError(
+          "At least one property flag is required (--area-palette, "
+          "--main-palette, --area-graphics, --animated-gfx, "
+          "--subscreen-overlay, or --area-specific-bg-color)");
+    }
+    return absl::OkStatus();
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze
