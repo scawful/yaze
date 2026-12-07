@@ -48,7 +48,6 @@ void Inventory::ResetForReload() {
   palette_.clear();
   tiles_.clear();
   item_icons_.clear();
-  canvas_.ClearSelection();
   game_data_ = nullptr;
 }
 

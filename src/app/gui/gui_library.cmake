@@ -37,10 +37,25 @@ list(APPEND GUI_CORE_SRC
 )
 
 if(WIN32 OR (UNIX AND NOT APPLE AND NOT EMSCRIPTEN))
-  list(APPEND GUI_CORE_SRC app/platform/file_dialog_nfd.cc)
   if(NOT TARGET nfd)
     add_subdirectory(${CMAKE_SOURCE_DIR}/ext/nativefiledialog-extended ${CMAKE_BINARY_DIR}/nfd EXCLUDE_FROM_ALL)
   endif()
+  # Standalone NFD file dialog archive (mirrors macOS yaze_apple_file_dialog) so
+  # headless core/CLI test binaries can link FileDialogWrapper without yaze_gui_core
+  # or ImGui/ImGuiTestEngine.
+  add_library(yaze_nfd_file_dialog STATIC app/platform/file_dialog_nfd.cc)
+  target_include_directories(yaze_nfd_file_dialog PUBLIC
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/inc
+    ${CMAKE_SOURCE_DIR}/ext/nativefiledialog-extended/src/include
+    ${PROJECT_BINARY_DIR}
+  )
+  target_link_libraries(yaze_nfd_file_dialog PUBLIC yaze_util nfd)
+  set_target_properties(yaze_nfd_file_dialog PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+  )
 endif()
 
 # build_cleaner:auto-maintain
@@ -66,6 +81,10 @@ set(CANVAS_SRC
   app/gui/canvas/coordinate_mapper.cc
   app/gui/canvas/item_context_menu.cc
 )
+
+# PerformanceDashboard renders ImGui debug overlays for canvas/editor views;
+# compiled in yaze_canvas so yaze_gfx_debug remains headless (zero ImGui).
+list(APPEND CANVAS_SRC app/gfx/debug/performance/performance_dashboard.cc)
 
 # build_cleaner:auto-maintain
 set(GUI_WIDGETS_SRC
@@ -122,8 +141,7 @@ if(TARGET ImPlot)
   target_link_libraries(yaze_gui_core PUBLIC ImPlot)
 endif()
 if(WIN32 OR (UNIX AND NOT APPLE AND NOT EMSCRIPTEN))
-  target_link_libraries(yaze_gui_core PUBLIC nfd)
-  target_include_directories(yaze_gui_core PUBLIC ${CMAKE_SOURCE_DIR}/ext/nativefiledialog-extended/src/include)
+  target_link_libraries(yaze_gui_core PUBLIC yaze_nfd_file_dialog)
 endif()
 target_link_libraries(yaze_canvas PUBLIC yaze_gui_core yaze_gfx)
 target_link_libraries(yaze_gui_widgets PUBLIC yaze_gui_core yaze_canvas yaze_gfx)

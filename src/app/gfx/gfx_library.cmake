@@ -104,7 +104,6 @@ set(GFX_RENDER_SRC
 # build_cleaner:auto-maintain
 set(GFX_DEBUG_SRC
   app/gfx/debug/graphics_optimizer.cc
-  app/gfx/debug/performance/performance_dashboard.cc
   app/gfx/debug/performance/performance_profiler.cc
   zelda3/dungeon/palette_debug.cc
 )
@@ -117,6 +116,15 @@ set(GFX_DEBUG_SRC
 # Layer 1: Foundation types (no dependencies)
 add_library(yaze_gfx_types STATIC ${GFX_TYPES_SRC})
 configure_gfx_library(yaze_gfx_types)
+# SnesColor/SnesPalette use header-only ImVec4/ImVec2 POD types from imgui.h
+# without linking ImGui/ImGuiTestEngine into headless core or CLI binaries.
+target_include_directories(yaze_gfx_types PUBLIC
+  ${CMAKE_SOURCE_DIR}/ext/imgui
+)
+target_compile_definitions(yaze_gfx_types PUBLIC
+  "IMGUI_USER_CONFIG=\"app/gui/core/yaze_imconfig.h\""
+  IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+)
 # Debug: message(STATUS "YAZE_SDL2_TARGETS for gfx_types: '${YAZE_SDL2_TARGETS}'")
 target_link_libraries(yaze_gfx_types PUBLIC ${YAZE_SDL2_TARGETS})
 
@@ -150,7 +158,6 @@ target_link_libraries(yaze_gfx_debug PUBLIC
   yaze_gfx_types
   yaze_gfx_resource
   yaze_gfx_render
-  ImGui
   ${YAZE_SDL2_TARGETS}
 )
 

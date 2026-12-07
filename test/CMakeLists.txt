@@ -258,9 +258,13 @@ if(YAZE_BUILD_TESTS)
     )
     if(APPLE AND TARGET yaze_apple_file_dialog)
       # macOS provides FileDialogWrapper and GetBundleResourcePath via the
-      # standalone yaze_apple_file_dialog target (zero ImGuiTestEngine/editor
-      # dependencies). Non-Apple builds get file_dialog_nfd.cc via yaze_gui_core.
+      # standalone yaze_apple_file_dialog target (zero ImGui/ImGuiTestEngine/editor
+      # dependencies).
       list(APPEND _headless_libs yaze_apple_file_dialog)
+    elseif(TARGET yaze_nfd_file_dialog)
+      # Windows/Linux provide FileDialogWrapper via the standalone
+      # yaze_nfd_file_dialog target (zero ImGui/ImGuiTestEngine/editor deps).
+      list(APPEND _headless_libs yaze_nfd_file_dialog)
     endif()
     if(layer STREQUAL "CLI")
       if(TARGET yaze_agent)

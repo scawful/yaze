@@ -5,7 +5,6 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gfx/types/snes_tile.h"
-#include "app/gui/canvas/canvas.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 
@@ -71,7 +70,6 @@ class Inventory {
   gfx::Bitmap tilesheets_bmp_;
   gfx::SnesPalette palette_;
 
-  gui::Canvas canvas_;
   std::vector<gfx::TileInfo> tiles_;
   std::vector<ItemIcon> item_icons_;
   GameData* game_data_ = nullptr;

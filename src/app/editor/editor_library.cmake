@@ -45,6 +45,7 @@ set(
   app/editor/dungeon/dungeon_room_document_file.cc
   app/editor/dungeon/dungeon_room_transfer_json.cc
   app/editor/dungeon/dungeon_editor_v2_object_coverage.cc
+  app/editor/dungeon/dungeon_object_editor_ui.cc
   app/editor/dungeon/dungeon_object_interaction.cc
   app/editor/dungeon/custom_object_create_dialog.cc
   app/editor/dungeon/dungeon_object_selector.cc
@@ -96,6 +97,7 @@ set(
   app/editor/dungeon/workspace/room_graphics_content.cc
   app/editor/dungeon/workspace/room_matrix_census.cc
   app/editor/dungeon/workspace/room_matrix_playtest.cc
+  app/editor/core/resource_label_ui.cc
   app/editor/editor_manager.cc
   app/editor/editor_manager_control.cc
   app/editor/editor_manager_frame.cc
@@ -437,7 +439,7 @@ target_link_libraries(yaze_tile16_selector PRIVATE yaze_gui yaze_util ImGui)
 set_target_properties(yaze_tile16_selector PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(yaze_editor_widgets STATIC app/editor/dungeon/widgets/dungeon_room_nav_widget.cc)
-target_link_libraries(yaze_editor_widgets PRIVATE yaze_zelda3 ImGui)
+target_link_libraries(yaze_editor_widgets PRIVATE yaze_zelda3 yaze_gui_core ImGui)
 set_target_properties(yaze_editor_widgets PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # SpriteEditor owns the view by value. Link the object into final consumers so

@@ -70,7 +70,6 @@ target_compile_features(yaze_core_lib PUBLIC cxx_std_20)
 target_include_directories(yaze_core_lib PUBLIC
   ${CMAKE_SOURCE_DIR}/src
   ${CMAKE_SOURCE_DIR}/src/app  # Needed for app/gui/core/icons.h temporarily
-  ${CMAKE_SOURCE_DIR}/ext/imgui  # Needed for ImGui in project.cc temporarily
   ${CMAKE_SOURCE_DIR}/inc
   ${PROJECT_BINARY_DIR}
 )
