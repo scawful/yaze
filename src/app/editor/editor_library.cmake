@@ -99,12 +99,15 @@ set(
   app/editor/dungeon/workspace/room_matrix_playtest.cc
   app/editor/core/resource_label_ui.cc
   app/editor/editor_manager.cc
+  app/editor/editor_manager_assets.cc
   app/editor/editor_manager_control.cc
   app/editor/editor_manager_frame.cc
+  app/editor/editor_manager_project_build.cc
   app/editor/editor_manager_project_io.cc
   app/editor/editor_manager_private_rom_diff.cc
   app/editor/editor_manager_proposals.cc
   app/editor/editor_manager_project_views.cc
+  app/editor/editor_manager_rom_lifecycle.cc
   app/editor/editor_manager_sessions.cc
   app/editor/graphics/custom_gfx_preview_cache.cc
   app/editor/graphics/gfx_group_editor.cc
