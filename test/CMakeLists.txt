@@ -565,6 +565,9 @@ if(YAZE_BUILD_TESTS)
     unit/editor/welcome_screen_test.cc
     unit/editor/proposal_preview_test.cc
     unit/editor/editor_manager_project_actions_test.cc
+    unit/editor/editor_manager_project_actions_part2_test.cc
+    unit/editor/editor_manager_project_actions_part3_test.cc
+    unit/editor/editor_manager_project_actions_part4_test.cc
     unit/editor/build_log_view_model_test.cc
     unit/editor/project_build_workflow_state_test.cc
     unit/editor/project_playtest_preset_test.cc
@@ -573,6 +576,9 @@ if(YAZE_BUILD_TESTS)
     unit/editor/cutscene_camera_panel_test.cc
     unit/editor/collision_source_pairing_test.cc
     unit/editor/editor_manager_rom_write_policy_test.cc
+    unit/editor/editor_manager_rom_write_policy_part2_test.cc
+    unit/editor/editor_manager_rom_write_policy_part3_test.cc
+    unit/editor/editor_manager_rom_write_policy_part4_test.cc
     unit/editor/menu_orchestrator_helpers_test.cc
     unit/editor/editor_manager_write_conflict_test.cc
     unit/editor/editor_manager_oracle_rom_safety_test.cc
@@ -735,7 +741,10 @@ if(YAZE_BUILD_TESTS)
     unit/core/oracle_menu_registry_test.cc
     unit/core/story_event_graph_query_test.cc
     unit/core/rom_hash_test.cc
-    unit/rom/lyra_layout_descriptor_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_part2_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_part3_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_part4_test.cc
     unit/rom/lyra_old_table_audit_test.cc
     unit/rom/native_overworld_authoring_metadata_test.cc
     unit/rom/native_overworld_endpoint_save_test.cc
@@ -871,6 +880,9 @@ if(YAZE_BUILD_TESTS)
     unit/editor/screen_editor_undo_test.cc
     unit/editor/dashboard_panel_test.cc
     unit/editor/authoring_save_workflow_test.cc
+    unit/editor/authoring_save_workflow_part2_test.cc
+    unit/editor/authoring_save_workflow_part3_test.cc
+    unit/editor/authoring_save_workflow_part4_test.cc
     unit/editor/oracle_chest_recovery_save_test.cc
     unit/editor/oracle_hack_workflow_backend_test.cc
     unit/editor/dungeon_canvas_transform_test.cc
@@ -1165,7 +1177,10 @@ if(YAZE_BUILD_TESTS)
     unit/gfx/arena_retirement_test.cc
     unit/object_selection_test.cc
     unit/palette_json_test.cc
-    unit/rom/lyra_layout_descriptor_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_part2_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_part3_test.cc
+    unit/rom/expanded_overworld_layout_descriptor_part4_test.cc
     unit/rom/native_overworld_endpoint_session_test.cc
     unit/rom/native_overworld_placement_save_test.cc
     unit/rom/private_lyra_reservation_test.cc
@@ -1274,6 +1289,9 @@ if(YAZE_BUILD_TESTS)
   if(YAZE_ENABLE_JSON)
     yaze_add_focused_test_target(yaze_test_save_receipt
       unit/editor/editor_manager_rom_write_policy_test.cc
+      unit/editor/editor_manager_rom_write_policy_part2_test.cc
+      unit/editor/editor_manager_rom_write_policy_part3_test.cc
+      unit/editor/editor_manager_rom_write_policy_part4_test.cc
       unit/editor/oracle_chest_recovery_save_test.cc)
   endif()
 
