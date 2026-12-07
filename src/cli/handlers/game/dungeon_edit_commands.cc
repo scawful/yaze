@@ -63,6 +63,19 @@ absl::Status SaveRomWithBackup(Rom* rom,
   return absl::OkStatus();
 }
 
+absl::StatusOr<std::optional<std::string>> LayoutIntent(
+    const resources::ArgumentParser& parser) {
+  auto intent = parser.GetString("layout-intent");
+  if ((parser.HasFlag("layout-intent") ||
+       parser.HasExplicitValue("layout-intent")) &&
+      (!intent || intent->starts_with("--") ||
+       intent->find_first_not_of(" \t\n\r") == std::string::npos)) {
+    return absl::InvalidArgumentError("--layout-intent needs a written reason");
+  }
+  return intent;
+}
+
+absl::StatusOr<std::optional<StreamSaveManifestContext>>
 LoadStreamSaveManifestContext(const resources::ArgumentParser& parser,
                               core::DungeonStreamType stream_type) {
   const auto manifest_path = parser.GetString("manifest");

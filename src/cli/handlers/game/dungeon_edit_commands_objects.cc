@@ -115,19 +115,6 @@ absl::Status PreflightObjectRemoval(
 
 }  // namespace
 
-namespace {
-absl::StatusOr<std::optional<std::string>> LayoutIntent(
-    const resources::ArgumentParser& parser) {
-  auto intent = parser.GetString("layout-intent");
-  if ((parser.HasFlag("layout-intent") ||
-       parser.HasExplicitValue("layout-intent")) &&
-      (!intent || intent->starts_with("--") ||
-       intent->find_first_not_of(" \t\n\r") == std::string::npos))
-    return absl::InvalidArgumentError("--layout-intent needs a written reason");
-  return intent;
-}
-}  // namespace
-
 absl::Status DungeonPlaceObjectCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {

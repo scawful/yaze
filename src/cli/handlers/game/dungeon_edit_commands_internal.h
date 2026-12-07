@@ -108,10 +108,10 @@ struct StreamSaveManifestContext {
 };
 
 absl::StatusOr<std::optional<StreamSaveManifestContext>>
-
-    absl::StatusOr<std::optional<StreamSaveManifestContext>>
-    LoadStreamSaveManifestContext(const resources::ArgumentParser& parser,
-                                  core::DungeonStreamType stream_type);
+LoadStreamSaveManifestContext(const resources::ArgumentParser& parser,
+                              core::DungeonStreamType stream_type);
+absl::StatusOr<std::optional<std::string>> LayoutIntent(
+    const resources::ArgumentParser& parser);
 absl::StatusOr<std::unique_ptr<Rom>> LoadScratchRom(
     const std::vector<uint8_t>& image, const Rom* admission_source = nullptr);
 int TotalWriteRangeBytes(
