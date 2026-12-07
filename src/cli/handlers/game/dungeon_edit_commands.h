@@ -632,6 +632,72 @@ class DungeonSetCollisionTileCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Update regular dungeon entrance metadata in vanilla or expanded tables.
+ *
+ * Uses ResolveEntranceLayout and RoomEntrance::Save so Bank $0F expanded
+ * tables ($0F:8000..) and vanilla Bank $02 tables ($02:C813..) are handled
+ * consistently. On expanded ROMs, edits to IDs 0x00-0x84 mirror the edited
+ * fields to the legacy Bank $02 tables by default (disable with
+ * --no-sync-legacy). Dry-run by default; --write commits with backup and
+ * disk readback verification.
+ */
+class DungeonSetEntranceCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-set-entrance"; }
+  std::string GetDescription() const {
+    return "Update regular dungeon entrance fields (dry-run by default; "
+           "--write persists with backup and readback)";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-set-entrance --entrance <hex> [--dungeon-id <hex>] "
+           "[--exit <hex>] [--room <hex>] [--blockset <hex>] [--floor <hex>] "
+           "[--door <hex>] [--ladder-bg <hex>] [--scrolling <hex>] "
+           "[--scroll-quadrant <hex>] [--music <hex>] [--x <hex>] [--y <hex>] "
+           "[--camera-x <hex>] [--camera-y <hex>] "
+           "[--camera-trigger-x <hex>] [--camera-trigger-y <hex>] "
+           "[--faces-down <0|1>] [--expect-dungeon-id <hex>] "
+           "[--expect-exit <hex>] [--expect-room <hex>] "
+           "[--no-sync-legacy] [--manifest <path>] [--write] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--format <json|text>]";
+  }
+  Descriptor Describe() const override {
+    auto descriptor = resources::CommandHandler::Describe();
+    descriptor.summary = GetDescription();
+    descriptor.entries = {
+        {"entrance",
+         "Regular dungeon entrance ID in hex (0x00-0x84 legacy, "
+         "0x00-0xFE/0xFF expanded)",
+         ""},
+        {"dungeon-id", "Dungeon ID byte (0x00-0xFF; e.g. 0x2A, 0xFF for cave)",
+         ""},
+        {"exit", "Overworld door tilemap word kEntranceExit (0x0000-0xFFFF)",
+         ""},
+        {"room", "Destination room ID in hex", ""},
+        {"expect-dungeon-id", "Optional CAS guard for current dungeon_id byte",
+         ""},
+        {"expect-exit", "Optional CAS guard for current kEntranceExit word",
+         ""},
+        {"expect-room", "Optional CAS guard for current room word", ""},
+        {"no-sync-legacy",
+         "On expanded Bank $0F ROMs, skip mirroring edited fields to legacy "
+         "Bank $02 tables for entrance IDs 0x00-0x84",
+         ""},
+        {"manifest", "Optional hack_manifest.json for protected-range checks",
+         ""},
+        {"write",
+         "Persist once with backup and verified disk reload; default is "
+         "dry-run",
+         ""}};
+    return descriptor;
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

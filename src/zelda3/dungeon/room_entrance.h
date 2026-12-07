@@ -388,6 +388,88 @@ class RoomEntrance {
     return absl::OkStatus();
   }
 
+  // Stage the bytes Save would write into `image`, a same-size copy of `rom`,
+  // without mutating `rom` directly. Callers whose layout refuses generic
+  // writes (such as native special-overworld ROMs) can validate and commit the
+  // staged image as a whole through Rom::CommitNativeDungeonImage.
+  absl::StatusOr<std::vector<DungeonEntranceWriteRange>> StageSave(
+      const Rom& rom, int entrance_id, std::vector<uint8_t>& image) const {
+    if (!rom.is_loaded()) {
+      return absl::FailedPreconditionError("ROM not loaded");
+    }
+    if (is_spawn_point_) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Dungeon spawn point 0x%02X cannot be saved: spawn writes are "
+          "disabled through the legacy RoomEntrance model; use the dedicated "
+          "spawn ROM schema in DungeonSpawnPoint",
+          entrance_id));
+    }
+    if (image.size() != rom.size()) {
+      return absl::InvalidArgumentError(
+          "Staged entrance image size must match ROM size");
+    }
+    RETURN_IF_ERROR(
+        ValidateRegularDungeonEntranceForSave(rom, *this, entrance_id));
+    ASSIGN_OR_RETURN(const auto layout, ResolveEntranceLayout(rom.vector()));
+
+    const auto write_word = [&](uint32_t pc, uint16_t val) {
+      image[pc] = static_cast<uint8_t>(val & 0xFFu);
+      image[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+    };
+    const auto write_byte = [&](uint32_t pc, uint8_t val) {
+      image[pc] = val;
+    };
+
+    write_word(layout.table(EntranceField::kRoom) + (entrance_id * 2),
+               static_cast<uint16_t>(room_));
+    write_word(layout.table(EntranceField::kYPosition) + (entrance_id * 2),
+               y_position_);
+    write_word(layout.table(EntranceField::kXPosition) + (entrance_id * 2),
+               x_position_);
+    write_word(layout.table(EntranceField::kYScroll) + (entrance_id * 2),
+               camera_y_);
+    write_word(layout.table(EntranceField::kXScroll) + (entrance_id * 2),
+               camera_x_);
+    write_word(layout.table(EntranceField::kCameraXTrigger) + (entrance_id * 2),
+               camera_trigger_x_);
+    write_word(layout.table(EntranceField::kCameraYTrigger) + (entrance_id * 2),
+               camera_trigger_y_);
+    write_word(layout.table(EntranceField::kExit) + (entrance_id * 2),
+               static_cast<uint16_t>(exit_));
+    write_byte(layout.table(EntranceField::kBlockset) + entrance_id, blockset_);
+    write_byte(layout.table(EntranceField::kMusic) + entrance_id, music_);
+    write_byte(layout.table(EntranceField::kDungeon) + entrance_id,
+               dungeon_id_);
+    write_byte(layout.table(EntranceField::kDoor) + entrance_id, door_);
+    write_byte(layout.table(EntranceField::kFloor) + entrance_id, floor_);
+    write_byte(layout.table(EntranceField::kLadderBG) + entrance_id,
+               ladder_bg_);
+    write_byte(layout.table(EntranceField::kScrolling) + entrance_id,
+               scrolling_);
+    write_byte(layout.table(EntranceField::kScrollQuadrant) + entrance_id,
+               scroll_quadrant_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 0 + (entrance_id * 8),
+               camera_boundary_qn_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 1 + (entrance_id * 8),
+               camera_boundary_fn_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 2 + (entrance_id * 8),
+               camera_boundary_qs_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 3 + (entrance_id * 8),
+               camera_boundary_fs_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 4 + (entrance_id * 8),
+               camera_boundary_qw_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 5 + (entrance_id * 8),
+               camera_boundary_fw_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 6 + (entrance_id * 8),
+               camera_boundary_qe_);
+    write_byte(layout.table(EntranceField::kScrollEdge) + 7 + (entrance_id * 8),
+               camera_boundary_fe_);
+    if (layout.extra_table != 0) {
+      write_byte(layout.extra_table + entrance_id, extra_);
+    }
+    return RegularDungeonEntranceWriteRanges(layout, entrance_id);
+  }
+
   uint16_t entrance_id_ = 0;
   uint16_t x_position_ = 0;
   uint16_t y_position_ = 0;

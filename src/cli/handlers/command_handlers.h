@@ -76,6 +76,7 @@ class DungeonPlaceObjectCommandHandler;
 class DungeonGetPaletteCommandHandler;
 class DungeonSetPaletteColorCommandHandler;
 class DungeonSetCollisionTileCommandHandler;
+class DungeonSetEntranceCommandHandler;
 class OracleMenuIndexCommandHandler;
 class OracleMenuSetOffsetCommandHandler;
 class OracleMenuValidateCommandHandler;

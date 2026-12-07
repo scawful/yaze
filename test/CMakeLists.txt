@@ -507,6 +507,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_stream_allocator_test.cc
     unit/zelda3/dungeon/room_header_allocator_test.cc
     unit/zelda3/dungeon/dungeon_room_layout_test.cc
+    unit/cli/dungeon_entrance_edit_commands_test.cc
     unit/cli/dungeon_spawn_report_commands_test.cc
     unit/cli/dungeon_stream_plan_commands_test.cc
     unit/cli/message_commands_policy_test.cc

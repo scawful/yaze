@@ -329,6 +329,18 @@ void CommandRegistry::RegisterHandlers(
             "z3ed dungeon-set-collision-tile --room=0xB8 "
             "--tiles=\"10,5,0xB7;50,45,0xBA\" --write "
             "--rom=/tmp/oos-work.sfc --format=json"};
+      } else if (name == "dungeon-set-entrance") {
+        metadata.description =
+            "Update regular dungeon entrance fields in vanilla or expanded "
+            "Bank $0F tables with automatic legacy sync and readback "
+            "(dry-run by default)";
+        metadata.examples = {
+            "z3ed dungeon-set-entrance --entrance=0x18 --dungeon-id=0x2A "
+            "--rom=/tmp/oos-work.sfc --format=json",
+            "z3ed dungeon-set-entrance --entrance=0x18 --dungeon-id=0x2A "
+            "--write --rom=/tmp/oos-work.sfc --format=json",
+            "z3ed dungeon-set-entrance --entrance=0x4A --exit=0x0000 "
+            "--write --rom=/tmp/oos-work.sfc --format=json"};
       }
     } else if (name.find("overworld-") == 0) {
       metadata.category = "overworld";
