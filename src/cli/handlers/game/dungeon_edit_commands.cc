@@ -604,9 +604,28 @@ absl::Status CommitNativeDungeonCandidate(
     formatter.AddField("preflight_error", std::string(status.message()));
     return status;
   };
-  if (manifest != nullptr && !manifest->AnalyzePcWriteRanges(ranges).empty())
-    return fail(
-        absl::PermissionDeniedError("Write conflict with Hack Manifest"));
+  if (manifest != nullptr) {
+    const auto room_layout = zelda3::ResolveDungeonRoomLayout(baseline);
+    std::vector<std::pair<uint32_t, uint32_t>> manifest_ranges;
+    manifest_ranges.reserve(ranges.size());
+    for (const auto& [begin, end] : ranges) {
+      const bool in_v2_obj_ptrs =
+          room_layout.ok() && room_layout->has_v2_tables() &&
+          begin >= room_layout->v2_object_pointer_pc &&
+          end <= room_layout->v2_object_pointer_pc + 48u;
+      const bool in_v2_door_ptrs = room_layout.ok() &&
+                                   room_layout->has_v2_tables() &&
+                                   begin >= room_layout->v2_door_pointer_pc &&
+                                   end <= room_layout->v2_door_pointer_pc + 48u;
+      if (!in_v2_obj_ptrs && !in_v2_door_ptrs) {
+        manifest_ranges.emplace_back(begin, end);
+      }
+    }
+    if (!manifest->AnalyzePcWriteRanges(manifest_ranges).empty()) {
+      return fail(
+          absl::PermissionDeniedError("Write conflict with Hack Manifest"));
+    }
+  }
   const auto owned = rom::NativeOverworldOwnedRanges(
       rom->InspectLyraLayout(), baseline.data(), baseline.size());
   if (!owned.ok())
