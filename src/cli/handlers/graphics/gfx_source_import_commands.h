@@ -70,17 +70,25 @@ absl::StatusOr<std::map<int, std::string>> ParseExpectedTileTypes(
  * collision type (the row's collision_attributes when it has them), and
  * --expect-types refuses a mismatch. --colors converts a color PNG to the
  * nearest of one palette row's seven colors and refuses pixels farther than
- * --max-error (default 24 per channel). --dry-run reports; --write replaces the
- * files atomically and reads them back. The project's source_spec_sha1 pin is
- * refreshed by the normal Oracle reconcile, not here.
+ * --max-error (default 24 per channel). --dry-run reports, including the
+ * write_pins (--expect-spec-sha1 of the spec, --expect-sha256 of the source
+ * file or "absent") that make a later --write refuse if either changed.
+ * --write publishes the source, spec and claims as one CAS-guarded,
+ * rollback-protected transaction and reads them back. When --project names a
+ * .yaze that selects this spec with a current pin, its source_spec_sha1 is
+ * refreshed in the same transaction; otherwise source_spec_sha1_pin says why
+ * not. Every row's source must stay inside Data/graphics (no "..", absolute
+ * path or escaping link).
  */
 class GfxSourceImportCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "gfx-source-import"; }
   std::string GetUsage() const override {
     return "gfx-source-import --project <repo|bundle|project.yaze> "
-           "--sheet <DF-FE> --world <lw|dw|special|dungeon> --png <indexed "
-           "PNG> [--chars <hex,...>] [--protect <hex,...>] [--base-sheet <id> "
+           "--sheet <DF-FE> --world <lw|dw|special|dungeon|minish> --png "
+           "<indexed PNG> [--chars <hex,...>] [--protect <hex,...>] "
+           "[--expect-spec-sha1 <sha1>] [--expect-sha256 <sha256|absent>] "
+           "[--base-sheet <id> "
            "--source <Data/graphics/...txt> --why <text>] [--claim-maps "
            "<0B,0C,...>] [--slot <0-7> [--expect-types <10-1F=walkable,...>]] "
            "[--colors <#rgb x7> [--transparent <#rgb,...>] [--map "

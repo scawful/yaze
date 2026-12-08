@@ -1,5 +1,6 @@
 #include "cli/handlers/graphics/gfx_source_import_commands.h"
 
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -11,6 +12,8 @@
 
 #include "cli/handlers/game/overworld_structure_audits.h"
 #include "core/gfx_sheet_source.h"
+#include "core/project.h"
+#include "core/source_artifact_publisher.h"
 #include "unique_temp_path.h"
 #include "util/indexed_png.h"
 
@@ -96,7 +99,9 @@ class GfxSourceImportTest : public ::testing::Test {
   absl::Status Run(std::vector<std::string> args, nlohmann::json* json) {
     GfxSourceImportCommandHandler handler;
     std::string output;
-    args.insert(args.begin(), {"--project", repo_.string()});
+    args.insert(args.begin(),
+                {"--project", project_arg_.empty() ? repo_.string()
+                                                   : project_arg_.string()});
     args.push_back("--format=json");
     auto status = handler.Run(args, nullptr, &output);
     *json = nlohmann::json::parse(output, nullptr, false);
@@ -114,7 +119,14 @@ class GfxSourceImportTest : public ::testing::Test {
     return ReadText(repo_ / "Data/graphics/source_sprite_sheets.json");
   }
 
-  fs::path root_, repo_;
+  void WriteSpec(const Json& spec) {
+    spec_ = spec.dump(2) + "\n";
+    std::ofstream(repo_ / "Data/graphics/source_sprite_sheets.json",
+                  std::ios::binary)
+        << spec_;
+  }
+
+  fs::path root_, repo_, project_arg_;
   std::string spec_, claims_;
 };
 
@@ -280,6 +292,156 @@ TEST_F(GfxSourceImportTest, ChecksRowCollisionAttributes) {
            "--chars", "10", "--slot", "1", "--dry-run"},
           &report)
           .ok());
+}
+
+TEST_F(GfxSourceImportTest, WriteRefusesSpecOrSourceChangedSinceDryRun) {
+  nlohmann::json dry;
+  ASSERT_TRUE(Run({"--sheet", "E1", "--world", "lw", "--png",
+                   Png(8, 8, 2).string(), "--chars", "00", "--dry-run"},
+                  &dry)
+                  .ok())
+      << dry.dump(2);
+  const std::string spec_pin = dry["spec_sha1_before"];
+  const std::string source_pin = dry["source_sha256_before"];
+  EXPECT_EQ(spec_pin, GfxSheetSource::SpecSha1(spec_));
+  EXPECT_EQ(source_pin,
+            core::ComputeSourceArtifactSha256(ReadText(Source("gE1.txt"))));
+  EXPECT_EQ(dry["source_spec_sha1_pin"],
+            "not_refreshed: --project names no .yaze descriptor");
+
+  // The source changed after the preview: the write refuses, nothing moves.
+  const std::string edited = ReadText(Source("gE1.txt")) + "\n";
+  std::ofstream(Source("gE1.txt"), std::ios::binary) << edited;
+  nlohmann::json report;
+  auto status =
+      Run({"--sheet", "E1", "--world", "lw", "--png", Png(8, 8, 2).string(),
+           "--chars", "00", "--write", "--expect-spec-sha1=" + spec_pin,
+           "--expect-sha256=" + source_pin},
+          &report);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+  EXPECT_EQ(ReadText(Source("gE1.txt")), edited);
+  EXPECT_EQ(SpecText(), spec_);
+  status = Run({"--sheet", "E1", "--world", "lw", "--png",
+                Png(8, 8, 2).string(), "--chars", "00", "--write",
+                "--expect-spec-sha1=" + std::string(40, '0')},
+               &report);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+  EXPECT_EQ(SpecText(), spec_);
+
+  // Current pins (upper-case accepted) write all files together.
+  const std::string fresh =
+      core::ComputeSourceArtifactSha256(ReadText(Source("gE1.txt")));
+  std::string upper = spec_pin;
+  for (char& c : upper)
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  ASSERT_TRUE(
+      Run({"--sheet", "E1", "--world", "lw", "--png", Png(8, 8, 2).string(),
+           "--chars", "00", "--claim-maps", "0B", "--write",
+           "--expect-spec-sha1=" + upper, "--expect-sha256=" + fresh},
+          &report)
+          .ok())
+      << report.dump(2);
+  EXPECT_TRUE(report["written"].get<bool>());
+  EXPECT_EQ(CharPixel(Sheet(Source("gE1.txt")), 0), 2);
+  EXPECT_EQ(Json::parse(SpecText())["sheets"][0]["decoded_sha256"],
+            GfxSheetSource::DecodedSha256(Sheet(Source("gE1.txt"))));
+  EXPECT_NE(ReadText(repo_ / "Data/graphics/window_sheet_claims.json"),
+            claims_);
+}
+
+TEST_F(GfxSourceImportTest, RefusesExistingRowSourceOutsideDataGraphics) {
+  std::ofstream(repo_ / "outside.txt", std::ios::binary)
+      << GfxSheetSource::EncodeText(std::vector<uint8_t>(4096, 0));
+  Json spec = Json::parse(spec_);
+  spec["sheets"][0]["source"] = "../../outside.txt";
+  WriteSpec(spec);
+  nlohmann::json report;
+  EXPECT_EQ(Run({"--sheet", "E1", "--world", "lw", "--png",
+                 Png(8, 8, 2).string(), "--chars", "00", "--dry-run"},
+                &report)
+                .code(),
+            absl::StatusCode::kInvalidArgument)
+      << report.dump(2);
+
+  // A link inside Data/graphics that leads outside it is refused too.
+  std::error_code ec;
+  fs::create_symlink(repo_ / "outside.txt",
+                     repo_ / "Data/graphics/castle/link.txt", ec);
+  if (!ec) {
+    spec["sheets"][0]["source"] = "castle/link.txt";
+    WriteSpec(spec);
+    EXPECT_EQ(Run({"--sheet", "E1", "--world", "lw", "--png",
+                   Png(8, 8, 2).string(), "--chars", "00", "--dry-run"},
+                  &report)
+                  .code(),
+              absl::StatusCode::kFailedPrecondition)
+        << report.dump(2);
+  }
+}
+
+TEST_F(GfxSourceImportTest, RefusesMalformedSpecFieldsAndLooseNumbers) {
+  nlohmann::json report;
+  EXPECT_EQ(
+      Run({"--sheet", "F0", "--world", "lw", "--png", Png(8, 8, 1).string(),
+           "--chars", "10", "--slot", "1x", "--dry-run"},
+          &report)
+          .code(),
+      absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(Run({"--sheet", "E1", "--world", "lw", "--png",
+                 Png(8, 8, 1).string(), "--chars", "10", "--colors",
+                 "#000000,-,-,-,-,-,-", "--max-error", "big", "--dry-run"},
+                &report)
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(Run({"--sheet", "E1", "--world", "minish", "--png",
+                 Png(8, 8, 1).string(), "--chars", "10", "--dry-run"},
+                &report)
+                .code(),
+            absl::StatusCode::kNotFound)
+      << report.dump(2);
+
+  Json spec = Json::parse(spec_);
+  spec["sheets"][0]["worlds"] = "0";
+  WriteSpec(spec);
+  EXPECT_EQ(Run({"--sheet", "E1", "--world", "lw", "--png",
+                 Png(8, 8, 1).string(), "--chars", "10", "--dry-run"},
+                &report)
+                .code(),
+            absl::StatusCode::kDataLoss);
+  spec["sheets"][0]["worlds"] = Json::array({0});
+  spec["sheets"][0]["source"] = 7;
+  WriteSpec(spec);
+  EXPECT_EQ(Run({"--sheet", "E1", "--world", "lw", "--png",
+                 Png(8, 8, 1).string(), "--chars", "10", "--dry-run"},
+                &report)
+                .code(),
+            absl::StatusCode::kDataLoss);
+}
+
+TEST_F(GfxSourceImportTest, WriteRefreshesTheProjectSpecPin) {
+  project::YazeProject project;
+  project.filepath = (repo_ / "oracle.yaze").string();
+  project.code_folder = repo_.string();
+  project.name = "Source import pin";
+  project.graphics_sheets.source_spec =
+      "Data/graphics/source_sprite_sheets.json";
+  project.graphics_sheets.source_spec_sha1 = GfxSheetSource::SpecSha1(spec_);
+  ASSERT_TRUE(project.Save().ok());
+  project_arg_ = repo_ / "oracle.yaze";
+
+  nlohmann::json report;
+  ASSERT_TRUE(Run({"--sheet", "E1", "--world", "lw", "--png",
+                   Png(8, 8, 4).string(), "--chars", "00", "--write"},
+                  &report)
+                  .ok())
+      << report.dump(2);
+  EXPECT_EQ(report["source_spec_sha1_pin"], "refreshed");
+  project::YazeProject reopened;
+  ASSERT_TRUE(reopened.Open(project_arg_.string()).ok());
+  EXPECT_EQ(reopened.graphics_sheets.source_spec_sha1,
+            GfxSheetSource::SpecSha1(SpecText()));
+  EXPECT_NE(SpecText(), spec_);
+  EXPECT_EQ(CharPixel(Sheet(Source("gE1.txt")), 0), 4);
 }
 
 }  // namespace

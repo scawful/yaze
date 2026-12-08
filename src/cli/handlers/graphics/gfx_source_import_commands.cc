@@ -15,6 +15,7 @@
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -22,7 +23,10 @@
 #include "absl/strings/strip.h"
 #include "cli/handlers/game/overworld_structure_audits.h"
 #include "cli/handlers/graphics/kit_page_import_commands.h"
+#include "core/custom_gfx_manifest.h"
 #include "core/gfx_sheet_source.h"
+#include "core/project.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "util/indexed_png.h"
 #include "util/macro.h"
@@ -53,24 +57,6 @@ absl::StatusOr<std::string> ReadText(const fs::path& path) {
                      std::istreambuf_iterator<char>());
 }
 
-absl::Status WriteAtomic(const fs::path& path, const std::string& bytes) {
-  const fs::path temp = path.string() + ".yaze-tmp";
-  {
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out.write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
-      return absl::InternalError("Cannot write " + temp.string());
-  }
-  std::error_code ec;
-  fs::rename(temp, path, ec);
-  if (ec)
-    return absl::InternalError("Cannot replace " + path.string() + ": " +
-                               ec.message());
-  ASSIGN_OR_RETURN(const auto readback, ReadText(path));
-  if (readback != bytes)
-    return absl::DataLossError("Readback differs: " + path.string());
-  return absl::OkStatus();
-}
-
 absl::StatusOr<int> ParseHexByte(std::string_view text, const char* what) {
   text = absl::StripAsciiWhitespace(text);
   if (!absl::ConsumePrefix(&text, "0x") && !absl::ConsumePrefix(&text, "0X"))
@@ -86,6 +72,44 @@ absl::StatusOr<int> ParseHexByte(std::string_view text, const char* what) {
                               : absl::ascii_tolower(c) - 'a' + 10);
   }
   return value;
+}
+
+// Strict decimal flag value in [lo, hi]: "3x" or "" is an error, not 3 or 0.
+absl::StatusOr<int> ParseDecimalFlag(std::string_view text, const char* flag,
+                                     int lo, int hi) {
+  int value = 0;
+  if (!absl::SimpleAtoi(absl::StripAsciiWhitespace(text), &value))
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s must be a decimal number (got '%s')", flag, text));
+  if (value < lo || value > hi)
+    return absl::OutOfRangeError(
+        absl::StrFormat("%s must be %d-%d (got %d)", flag, lo, hi, value));
+  return value;
+}
+
+// Checked JSON access: a hand-edited spec or claims file reports which field
+// is wrong instead of throwing from get<>().
+absl::StatusOr<std::string> JsonString(const Json& object, const char* key,
+                                       const std::string& where) {
+  if (!object.is_object() || !object.contains(key) ||
+      !object.at(key).is_string())
+    return absl::DataLossError(
+        absl::StrFormat("%s: \"%s\" must be a string", where, key));
+  return object.at(key).get<std::string>();
+}
+
+absl::StatusOr<std::vector<int>> JsonWorlds(const Json& entry,
+                                            const std::string& where) {
+  const Json& worlds = entry.at("worlds");
+  if (!worlds.is_array())
+    return absl::DataLossError(where + ": \"worlds\" must be an array");
+  std::vector<int> out;
+  for (const auto& w : worlds) {
+    if (!w.is_number_integer() || w.get<int>() < 0 || w.get<int>() > 4)
+      return absl::DataLossError(where + ": \"worlds\" holds integers 0-4");
+    out.push_back(w.get<int>());
+  }
+  return out;
 }
 
 absl::StatusOr<int> JsonSheetId(const Json& value) {
@@ -133,23 +157,75 @@ absl::StatusOr<std::vector<uint8_t>> HexBytes(const std::string& hex) {
   return out;
 }
 
-// Source paths stay under Data/graphics: relative, no "..", a .txt sheet.
-absl::StatusOr<fs::path> CheckNewSource(const fs::path& spec_dir,
-                                        const std::string& name) {
+// True when `path` (already resolved) lies inside `dir` (already resolved).
+bool InsideDir(const fs::path& path, const fs::path& dir) {
+  const fs::path rel = path.lexically_relative(dir);
+  return !rel.empty() && *rel.begin() != "..";
+}
+
+// Source paths stay under Data/graphics, for new and existing rows alike and
+// as GfxSheetSource::Load requires: relative, no NUL, no "..", and the path
+// with symlinks followed must not escape the spec directory or alias the
+// spec. An existing row's source must be a regular file; a new row's target
+// must not exist at all (not even as a dangling link), and its nearest
+// existing folder must resolve inside the spec directory.
+absl::StatusOr<fs::path> CheckSourcePath(const fs::path& spec_dir,
+                                         const fs::path& spec_path,
+                                         const std::string& name,
+                                         bool must_exist) {
+  const char* what = must_exist ? "Row source" : "--source";
   const fs::path relative(name);
-  if (name.empty() || relative.is_absolute())
-    return absl::InvalidArgumentError("--source must be relative");
+  if (name.empty() || name.find('\0') != std::string::npos ||
+      relative.is_absolute() || relative.has_root_name() ||
+      relative.has_root_directory())
+    return absl::InvalidArgumentError(
+        absl::StrCat(what, " must be a relative path: ", name));
   for (const auto& part : relative)
     if (part == "..")
-      return absl::InvalidArgumentError("--source must not contain ..");
-  if (relative.extension() != ".txt")
-    return absl::InvalidArgumentError("--source must be a .txt sheet");
+      return absl::InvalidArgumentError(
+          absl::StrCat(what, " must not contain ..: ", name));
   std::error_code ec;
+  const fs::path dir = fs::canonical(spec_dir, ec);
+  if (ec)
+    return absl::FailedPreconditionError("Cannot resolve " + spec_dir.string());
   const fs::path full = spec_dir / relative;
-  if (fs::exists(full, ec))
+  if (must_exist) {
+    const fs::path resolved = fs::canonical(full, ec);
+    if (ec || !fs::is_regular_file(resolved, ec))
+      return absl::NotFoundError("Row source is missing: " + full.string());
+    if (!InsideDir(resolved, dir))
+      return absl::FailedPreconditionError(
+          "Row source escapes Data/graphics through a link: " + name);
+    if (fs::equivalent(resolved, spec_path, ec) || ec)
+      return absl::FailedPreconditionError("Row source aliases the spec");
+    return full;
+  }
+  const auto status = fs::symlink_status(full, ec);
+  if (!ec && status.type() != fs::file_type::not_found)
     return absl::AlreadyExistsError(
         "--source already exists; pick a new file: " + full.string());
+  fs::path probe = full.parent_path();
+  while (!fs::exists(probe, ec) && probe.has_parent_path() &&
+         probe != probe.parent_path())
+    probe = probe.parent_path();
+  const fs::path resolved = fs::canonical(probe, ec);
+  if (ec || !InsideDir(resolved, dir))
+    return absl::FailedPreconditionError(
+        "--source folder escapes Data/graphics through a link: " + name);
   return full;
+}
+
+// The .yaze descriptor --project names, if any, by the same rules
+// ResolveKitCodeRoot follows (a file, or a bundle's project.yaze).
+std::optional<fs::path> ProjectDescriptorOf(const fs::path& project) {
+  const fs::path manifest = core::CustomGfxManifest::kDefaultRelativePath;
+  std::error_code ec;
+  if (fs::is_regular_file(project, ec))
+    return project;
+  if (!fs::exists(project / manifest, ec) &&
+      fs::is_regular_file(project / "project.yaze", ec))
+    return project / "project.yaze";
+  return std::nullopt;
 }
 
 // Overworld tile behaviors 0x00-0x81, from usdasm bank_07 (TileBehavior_*
@@ -539,26 +615,48 @@ absl::Status GfxSourceImportCommandHandler::Execute(
     return absl::FailedPreconditionError(
         "Spec is not in canonical 2-space JSON; rewriting it would reformat "
         "unrelated rows");
+  if (!spec.is_object() || !spec.contains("sheets") ||
+      !spec.at("sheets").is_array())
+    return absl::DataLossError("Spec has no \"sheets\" array");
+
+  // Pin the spec bytes this run reads: a write after a dry run refuses if the
+  // spec changed in between.
+  const std::string spec_sha1_before =
+      core::GfxSheetSource::SpecSha1(spec_bytes);
+  if (const auto expect = parser.GetString("expect-spec-sha1");
+      expect.has_value() && absl::AsciiStrToLower(absl::StripAsciiWhitespace(
+                                *expect)) != spec_sha1_before)
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Spec SHA1 changed since the preview (expected %s, now %s); nothing "
+        "written",
+        *expect, spec_sha1_before));
 
   // Find this (sheet, world) row. A row shared with other worlds, an unscoped
   // row or a flagged variant is refused: editing it would reach other maps.
   Json* entry = nullptr;
+  int row_number = -1;
   for (auto& e : spec["sheets"]) {
+    ++row_number;
+    const std::string where = absl::StrFormat("Spec row %d", row_number);
+    if (!e.is_object())
+      return absl::DataLossError(where + " is not an object");
     if (!e.contains("global_sheet"))
       continue;
-    ASSIGN_OR_RETURN(const int id, JsonSheetId(e["global_sheet"]));
+    ASSIGN_OR_RETURN(const int id, JsonSheetId(e.at("global_sheet")));
     if (id != sheet)
       continue;
     if (!e.contains("worlds"))
       return absl::FailedPreconditionError(absl::StrFormat(
           "$%02X has an unscoped row for every world; split it first", sheet));
-    std::vector<int> worlds = e["worlds"].get<std::vector<int>>();
+    ASSIGN_OR_RETURN(const std::vector<int> worlds, JsonWorlds(e, where));
     if (std::find(worlds.begin(), worlds.end(), world) == worlds.end())
       continue;
-    if (e.contains("flag"))
-      return absl::FailedPreconditionError(
-          absl::StrFormat("W%d $%02X is a flagged variant (%s); not supported",
-                          world, sheet, e["flag"].get<std::string>()));
+    if (e.contains("flag")) {
+      const auto flag = JsonString(e, "flag", where);
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "W%d $%02X is a flagged variant (%s); not supported", world, sheet,
+          flag.ok() ? *flag : std::string("invalid flag")));
+    }
     if (worlds.size() != 1)
       return absl::FailedPreconditionError(absl::StrFormat(
           "W%d $%02X shares its source with worlds [%s]; split it first", world,
@@ -572,19 +670,53 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   fs::path source_path;
   std::string source_before;
   std::string row_state;
+  // Pin the source bytes too ("absent" for a new row's file), checked before
+  // any decoding so every change since the preview refuses the same way.
+  std::string source_sha256_before = "absent";
+  const auto check_source_pin = [&]() -> absl::Status {
+    const auto expect = parser.GetString("expect-sha256");
+    if (expect.has_value() && absl::AsciiStrToLower(absl::StripAsciiWhitespace(
+                                  *expect)) != source_sha256_before)
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Source %s changed since the preview (expected SHA256 %s, now %s); "
+          "nothing written",
+          source_path.string(), *expect, source_sha256_before));
+    return absl::OkStatus();
+  };
   if (entry != nullptr) {
     if (parser.GetString("base-sheet").has_value() ||
         parser.GetString("source").has_value())
       return absl::InvalidArgumentError(
           "Row exists; --base-sheet and --source only create rows");
-    source_path = spec_dir / (*entry)["source"].get<std::string>();
-    if (source_path.extension() != ".txt")
+    const std::string where = absl::StrFormat("W%d $%02X row", world, sheet);
+    ASSIGN_OR_RETURN(const std::string source_name,
+                     JsonString(*entry, "source", where));
+    ASSIGN_OR_RETURN(const std::string recorded_digest,
+                     JsonString(*entry, "decoded_sha256", where));
+    if (fs::path(source_name).extension() != ".txt")
       return absl::FailedPreconditionError(
           "gfx-source-import edits .txt source sheets only");
+    ASSIGN_OR_RETURN(source_path,
+                     CheckSourcePath(spec_dir, spec_path, source_name,
+                                     /*must_exist=*/true));
+    // Another row naming the same file (directly or through a link) would
+    // change with this one.
+    for (const auto& other : spec.at("sheets")) {
+      if (&other == entry || !other.is_object() || !other.contains("source") ||
+          !other.at("source").is_string())
+        continue;
+      const fs::path other_path =
+          spec_dir / other.at("source").get<std::string>();
+      if (fs::equivalent(other_path, source_path, ec))
+        return absl::FailedPreconditionError(
+            "Another spec row shares this source file: " +
+            other.at("source").get<std::string>());
+    }
     ASSIGN_OR_RETURN(source_before, ReadText(source_path));
+    source_sha256_before = core::ComputeSourceArtifactSha256(source_before);
+    RETURN_IF_ERROR(check_source_pin());
     ASSIGN_OR_RETURN(before, core::GfxSheetSource::DecodeText(source_before));
-    if (core::GfxSheetSource::DecodedSha256(before) !=
-        (*entry)["decoded_sha256"].get<std::string>())
+    if (core::GfxSheetSource::DecodedSha256(before) != recorded_digest)
       return absl::DataLossError(
           "Source pixels disagree with decoded_sha256: " +
           source_path.string());
@@ -643,8 +775,12 @@ absl::Status GfxSourceImportCommandHandler::Execute(
                               sheet, file.path().filename().string()));
       }
     }
-    ASSIGN_OR_RETURN(source_path, CheckNewSource(spec_dir, *source));
+    if (fs::path(*source).extension() != ".txt")
+      return absl::InvalidArgumentError("--source must be a .txt sheet");
+    ASSIGN_OR_RETURN(source_path, CheckSourcePath(spec_dir, spec_path, *source,
+                                                  /*must_exist=*/false));
     row_state = absl::StrFormat("new (from $%02X)", base_id);
+    RETURN_IF_ERROR(check_source_pin());
   }
 
   // PNG: the whole sheet (128 px wide, at least 32 rows) or exactly --chars
@@ -680,16 +816,20 @@ absl::Status GfxSourceImportCommandHandler::Execute(
         if (eq == std::string_view::npos)
           return absl::InvalidArgumentError("--map entries are #rrggbb=<0-7>");
         ASSIGN_OR_RETURN(const auto rgb, ParseRgb(part.substr(0, eq)));
-        const int index = std::atoi(std::string(part.substr(eq + 1)).c_str());
-        if (index < 0 || index > 7 || (index > 0 && !colors[index]))
+        ASSIGN_OR_RETURN(
+            const int index,
+            ParseDecimalFlag(part.substr(eq + 1), "--map index", 0, 7));
+        if (index > 0 && !colors[index])
           return absl::InvalidArgumentError(
               "--map index must be 0 or a --colors index");
         fixed[rgb] = static_cast<uint8_t>(index);
       }
     }
     int max_error = 24;
-    if (const auto text = parser.GetString("max-error"))
-      max_error = std::atoi(text->c_str());
+    if (const auto text = parser.GetString("max-error")) {
+      ASSIGN_OR_RETURN(max_error,
+                       ParseDecimalFlag(*text, "--max-error", 0, 255));
+    }
     ASSIGN_OR_RETURN(const auto remap,
                      RemapToRowColors(png, colors, clear, max_error, fixed));
     if (const auto preview = parser.GetString("preview")) {
@@ -762,15 +902,15 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   Json types = Json::array();
   std::vector<std::string> type_mismatches;
   if (const auto slot_text = parser.GetString("slot")) {
-    const int slot = std::atoi(slot_text->c_str());
-    if (slot < 0 || slot > 7)
-      return absl::OutOfRangeError("--slot is 0-7");
+    ASSIGN_OR_RETURN(const int slot,
+                     ParseDecimalFlag(*slot_text, "--slot", 0, 7));
     std::vector<uint8_t> table(kSheetChars);
     std::string type_source;
     if (entry != nullptr && entry->contains("collision_attributes_hex")) {
-      ASSIGN_OR_RETURN(
-          table,
-          HexBytes((*entry)["collision_attributes_hex"].get<std::string>()));
+      ASSIGN_OR_RETURN(const std::string hex,
+                       JsonString(*entry, "collision_attributes_hex",
+                                  "collision_attributes_hex"));
+      ASSIGN_OR_RETURN(table, HexBytes(hex));
       type_source = "row collision_attributes";
     } else {
       if (rom == nullptr || !rom->is_loaded())
@@ -839,10 +979,22 @@ absl::Status GfxSourceImportCommandHandler::Execute(
     } catch (const std::exception& e) {
       return absl::DataLossError(absl::StrCat("Invalid claims: ", e.what()));
     }
+    if (!claims_json.is_object() || !claims_json.contains("claims") ||
+        !claims_json.at("claims").is_object())
+      return absl::DataLossError("Claims file has no \"claims\" object");
+    ASSIGN_OR_RETURN(const std::string why,
+                     JsonString(claims_json, "why", "Claims file"));
     std::map<std::string, std::vector<std::string>> claims;
-    for (const auto& [key, maps] : claims_json["claims"].items())
-      claims[key] = maps.get<std::vector<std::string>>();
-    const std::string why = claims_json["why"].get<std::string>();
+    for (const auto& [key, maps] : claims_json.at("claims").items()) {
+      if (!maps.is_array())
+        return absl::DataLossError("Claims row " + key + " is not an array");
+      for (const auto& map : maps) {
+        if (!map.is_string())
+          return absl::DataLossError("Claims row " + key +
+                                     " holds a non-string map");
+        claims[key].push_back(map.get<std::string>());
+      }
+    }
     if (FormatWindowSheetClaims(why, claims) != claims_before)
       return absl::FailedPreconditionError(
           "Claims file is not in its one-row-per-line style; not rewriting");
@@ -868,41 +1020,168 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   formatter.AddField("decoded_sha256_before",
                      core::GfxSheetSource::DecodedSha256(before));
   formatter.AddField("decoded_sha256_after", digest_after);
-  formatter.AddField("spec_sha1_before",
-                     core::GfxSheetSource::SpecSha1(spec_bytes));
+  formatter.AddField("spec_sha1_before", spec_sha1_before);
   formatter.AddField("spec_sha1_after",
                      core::GfxSheetSource::SpecSha1(spec_after));
+  formatter.AddField("source_sha256_before", source_sha256_before);
+  // Pass these to the --write run so it refuses if the spec or source
+  // changed since this preview.
+  formatter.AddField("write_pins",
+                     absl::StrFormat("--expect-spec-sha1=%s --expect-sha256=%s",
+                                     spec_sha1_before, source_sha256_before));
   formatter.AddField("claims_changed",
                      !claims_after.empty() && claims_after != claims_before);
   if (!types.empty())
     formatter.AddField("types", types.dump());
 
+  // The project's source_spec_sha1 pin moves with the spec in the same
+  // transaction when --project names a .yaze that selects this spec and its
+  // pin matches the spec this run read. Otherwise say why it is left alone.
+  const fs::path project_arg(*parser.GetString("project"));
+  std::optional<project::YazeProject> pinned_project;
+  std::string pin_state;
+  if (const auto descriptor = ProjectDescriptorOf(project_arg); !descriptor) {
+    pin_state = "not_refreshed: --project names no .yaze descriptor";
+  } else {
+    project::YazeProject loaded;
+    RETURN_IF_ERROR(loaded.Open(descriptor->string()));
+    if (!core::GfxSheetSource::Selected(loaded)) {
+      pin_state = "not_refreshed: the project selects no source_spec";
+    } else if (loaded.graphics_sheets.source_spec != kSpec ||
+               !fs::equivalent(
+                   fs::path(loaded.GetAbsolutePath(loaded.code_folder)) / kSpec,
+                   spec_path, ec)) {
+      pin_state = "not_refreshed: the project selects a different spec";
+    } else if (loaded.graphics_sheets.source_spec_sha1 != spec_sha1_before) {
+      pin_state = absl::StrFormat(
+          "not_refreshed: the project pin %s was already stale (spec is %s); "
+          "reconcile it",
+          loaded.graphics_sheets.source_spec_sha1, spec_sha1_before);
+    } else {
+      pin_state = "refreshed";
+      pinned_project = std::move(loaded);
+    }
+  }
+  formatter.AddField("source_spec_sha1_pin", pin_state);
+
   if (parser.HasFlag("dry-run")) {
     formatter.AddField("written", false);
     return absl::OkStatus();
   }
-  if (source_after != source_before) {
-    // A new row may name a new folder under Data/graphics.
-    fs::create_directories(source_path.parent_path(), ec);
-    if (ec)
-      return absl::InternalError("Cannot create " +
-                                 source_path.parent_path().string());
-    RETURN_IF_ERROR(WriteAtomic(source_path, source_after));
+  if (pinned_project.has_value() && pinned_project->rom_metadata.write_policy ==
+                                        project::RomWritePolicy::kReadOnly)
+    return absl::PermissionDeniedError(
+        "The project's read-only policy refuses graphics source writes");
+
+  // One CAS-guarded, rollback-protected transaction: source, spec, claims and
+  // (when pinned) the project descriptor all land or none do. Unchanged files
+  // stay as read-only guards.
+  std::vector<core::SourceArtifactUpdate> updates;
+  updates.push_back({spec_path, spec_bytes, spec_after});
+  updates.push_back({source_path,
+                     entry != nullptr
+                         ? std::optional<std::string>(source_before)
+                         : std::nullopt,
+                     source_after});
+  if (!claims_after.empty())
+    updates.push_back({claims_path, claims_before, claims_after});
+  const auto changes = [](const core::SourceArtifactUpdate& u) {
+    return !u.before || *u.before != u.after;
+  };
+  // The publisher's primary CAS entry is the first one; lead with a changed
+  // file that has preflight bytes.
+  std::stable_partition(updates.begin(), updates.end(),
+                        [&](const core::SourceArtifactUpdate& u) {
+                          return changes(u) && u.before.has_value();
+                        });
+  if (std::none_of(updates.begin(), updates.end(), changes)) {
+    formatter.AddField("written", false);
+    formatter.AddField("unchanged", true);
+    return absl::OkStatus();
   }
-  if (spec_after != spec_bytes)
-    RETURN_IF_ERROR(WriteAtomic(spec_path, spec_after));
-  if (!claims_after.empty() && claims_after != claims_before)
-    RETURN_IF_ERROR(WriteAtomic(claims_path, claims_after));
-  ASSIGN_OR_RETURN(const auto readback_text, ReadText(source_path));
-  ASSIGN_OR_RETURN(const auto readback,
-                   core::GfxSheetSource::DecodeText(readback_text));
-  if (readback != after)
-    return absl::DataLossError("Source readback differs");
+  if (!updates.front().before.has_value())
+    return absl::InternalError("No preflight bytes for the primary update");
+
+  // A new row may name a new folder under Data/graphics; remove what this run
+  // created if the transaction fails.
+  fs::path created_top;
+  for (fs::path dir = source_path.parent_path();
+       !fs::exists(dir, ec) && dir.has_parent_path() &&
+       dir != dir.parent_path();
+       dir = dir.parent_path())
+    created_top = dir;
+  fs::create_directories(source_path.parent_path(), ec);
+  if (ec)
+    return absl::InternalError("Cannot create " +
+                               source_path.parent_path().string());
+  auto remove_created = [&] {
+    if (created_top.empty())
+      return;
+    std::error_code rm;
+    for (fs::path dir = source_path.parent_path();; dir = dir.parent_path()) {
+      fs::remove(dir / core::kSourceArtifactPublicationLockBasename, rm);
+      fs::remove(dir, rm);  // only removes an empty folder
+      if (dir == created_top || !dir.has_parent_path())
+        break;
+    }
+  };
+
+  const auto validator = [&source_path, &after]() -> absl::Status {
+    ASSIGN_OR_RETURN(const auto text, ReadText(source_path));
+    ASSIGN_OR_RETURN(const auto pixels, core::GfxSheetSource::DecodeText(text));
+    if (pixels != after)
+      return absl::DataLossError("Source readback differs");
+    return absl::OkStatus();
+  };
+  absl::Status published;
+  if (pinned_project.has_value()) {
+    auto candidate = *pinned_project;
+    candidate.graphics_sheets.source_spec_sha1 =
+        core::GfxSheetSource::SpecSha1(spec_after);
+    const auto& baseline = pinned_project->loaded_descriptor_bytes();
+    auto descriptor_bytes = baseline.has_value()
+                                ? absl::StatusOr<std::string>(*baseline)
+                                : ReadText(pinned_project->filepath);
+    published = descriptor_bytes.status();
+    if (published.ok()) {
+      published =
+          candidate
+              .SaveWithSourceArtifacts(updates, validator, *descriptor_bytes)
+              .status();
+    }
+  } else {
+    std::vector<fs::path> targets, guards;
+    for (const auto& u : updates)
+      (changes(u) ? targets : guards).push_back(u.target);
+    auto lock = core::AcquireSourceArtifactPublicationLock(
+        targets, {"graphics source", "graphics source row"}, guards);
+    published = lock.status();
+    if (published.ok()) {
+      published = core::PublishSourceArtifacts(
+          **lock, updates,
+          core::ComputeSourceArtifactSha256(*updates.front().before),
+          validator);
+    }
+  }
+  if (!published.ok()) {
+    remove_created();
+    return published;
+  }
+  std::vector<std::string> changed_files;
+  for (const auto& u : updates)
+    if (changes(u))
+      changed_files.push_back(u.target.string());
+  if (pinned_project.has_value())
+    changed_files.push_back(pinned_project->filepath);
+  formatter.AddField("changed_files", absl::StrJoin(changed_files, ","));
   formatter.AddField("written", true);
   formatter.AddField("readback_verified", true);
-  formatter.AddField("next",
-                     "Rebuild (sheet_overrides) and refresh the project's "
-                     "source_spec_sha1 pin through the Oracle reconcile.");
+  formatter.AddField(
+      "next", pinned_project.has_value()
+                  ? "Rebuild (sheet_overrides); the project's source_spec_sha1 "
+                    "pin was refreshed with the spec."
+                  : "Rebuild (sheet_overrides) and refresh the project's "
+                    "source_spec_sha1 pin through the Oracle reconcile.");
   return absl::OkStatus();
 }
 
