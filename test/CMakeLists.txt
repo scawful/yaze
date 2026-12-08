@@ -954,6 +954,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/expanded_tables_layout_test.cc
     unit/zelda3/zscream_custom_layout_test.cc
     unit/zelda3/overworld_allocation_test.cc
+    unit/zelda3/oosv_overlay_table_test.cc
     unit/zelda3/overworld_grouping_preflight_test.cc
     unit/zelda3/special_entrance_inspector_test.cc
     unit/zelda3/zelda3_version_test.cc

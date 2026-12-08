@@ -347,6 +347,8 @@ absl::Status Overworld::Load(Rom* rom) {
     gfx::ScopedTimer assembly_timer("AssembleTiles");
     RETURN_IF_ERROR(AssembleMap32Tiles());
     RETURN_IF_ERROR(AssembleMap16Tiles());
+    ASSIGN_OR_RETURN(oosv_header_, InspectOosvHeader(*rom_));
+    oosv_inspected_ = true;
     if (native && layout.revision == 5) {
       const auto entry = std::find_if(
           layout.entries.begin(), layout.entries.end(),
@@ -482,6 +484,8 @@ absl::Status Overworld::BuildLyraTerrainPreview(
   world2_tiles16_.clear();
   loaded_world2_tiles16_.clear();
   oost_header_.reset();
+  oosv_header_.reset();
+  oosv_inspected_ = false;
   page_tile16_.clear();
   loaded_page_tile16_.clear();
   staged_page_tile16_.reset();
@@ -491,6 +495,8 @@ absl::Status Overworld::BuildLyraTerrainPreview(
   tileset_cache_.clear();
   RETURN_IF_ERROR(AssembleMap32Tiles());
   RETURN_IF_ERROR(AssembleMap16Tiles());
+  ASSIGN_OR_RETURN(oosv_header_, InspectOosvHeader(*rom_));
+  oosv_inspected_ = true;
   const auto model_layout =
       std::make_shared<const rom::LyraLayoutInspection>(descriptor_layout_);
   for (int map_index = 0; map_index < descriptor_layout_.capacity;
@@ -1034,6 +1040,8 @@ absl::Status Overworld::AssembleMap16Tiles() {
   world1_tiles16_.clear();
   world2_tiles16_.clear();
   oost_header_.reset();
+  oosv_header_.reset();
+  oosv_inspected_ = false;
 
   ASSIGN_OR_RETURN(auto oost, InspectOostHeader(*rom()));
   oost_header_ = oost;
@@ -1711,9 +1719,50 @@ Overworld::BuildSubscreenOverlayLayer(int map_index) {
     return absl::InvalidArgumentError("Invalid map index");
   }
   RETURN_IF_ERROR(EnsureMapBuilt(map_index));
+  if (!oosv_inspected_ && rom_ != nullptr) {
+    ASSIGN_OR_RETURN(oosv_header_, InspectOosvHeader(*rom_));
+    oosv_inspected_ = true;
+  }
   const auto& map = overworld_maps_[map_index];
   SubscreenOverlayLayer layer;
   layer.overlay_id = map.render_subscreen_overlay();
+
+  // OOSV v1 relocated overlay streams (Bank $5D:E000+): when present and
+  // populated for this overlay ID, decode Map32 High/Low directly from OOSV
+  // rather than reading playable special-world map tiles. This also allows a
+  // reclaimed playable screen (e.g. $94) to render relocated overlay $94.
+  if (rom_ != nullptr && oosv_header_.has_value()) {
+    if (const auto* oosv_entry = oosv_header_->FindEntry(layer.overlay_id)) {
+      ASSIGN_OR_RETURN(const auto tile32_grid,
+                       DecodeOosvOverlayTile32(*rom_, *oosv_entry));
+      OverworldBlockset overlay_blockset(32, std::vector<uint16_t>(32, 0));
+      for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+          const uint16_t tpos = tile32_grid[static_cast<size_t>(y * 16 + x)];
+          if (tpos < tiles32_unique_.size()) {
+            const auto& t32 = tiles32_unique_[tpos];
+            overlay_blockset[x * 2][y * 2] = t32.tile0_;
+            overlay_blockset[x * 2 + 1][y * 2] = t32.tile1_;
+            overlay_blockset[x * 2][y * 2 + 1] = t32.tile2_;
+            overlay_blockset[x * 2 + 1][y * 2 + 1] = t32.tile3_;
+          }
+        }
+      }
+      layer.overlay_screen = static_cast<int>(layer.overlay_id);
+      if (map.subscreen_layer_placement() == SubscreenLayerPlacement::kAuto &&
+          oosv_entry->profile.is_populated()) {
+        layer.background = oosv_entry->profile.is_backdrop_only();
+      } else {
+        layer.background = map.effective_subscreen_is_background();
+      }
+      RETURN_IF_ERROR(
+          map.BuildSubscreenOverlayLayer(overlay_blockset, /*overlay_screen=*/0,
+                                         layer.background, &layer.pixels));
+      return layer;
+    }
+  }
+
+  // Legacy / vanilla fallback: read overlay tiles from the special-world screen.
   const int screen = SubscreenOverlayScreen(layer.overlay_id);
   if (screen < 0 || screen >= materialized_map_count() || screen == map_index) {
     return layer;

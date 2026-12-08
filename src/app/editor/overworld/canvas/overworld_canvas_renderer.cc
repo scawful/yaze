@@ -1685,7 +1685,9 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
   }
   const uint16_t overlay_id = map->render_subscreen_overlay();
   const bool want_background = map->effective_subscreen_is_background();
-  const bool has_overlay = zelda3::SubscreenOverlayScreen(overlay_id) >= 0;
+  const bool has_overlay =
+      zelda3::SubscreenOverlayScreen(
+          overlay_id, editor_->overworld_.oosv_header_ptr()) >= 0;
   auto it = overlay_layers_.find(map_index);
   const bool missing =
       it == overlay_layers_.end() || it->second.has_overlay != has_overlay ||

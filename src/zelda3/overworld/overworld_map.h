@@ -19,6 +19,7 @@
 #include "zelda3/game_data.h"
 #include "zelda3/graphics/resolved_graphics_context.h"
 #include "zelda3/overworld/graphics_preview.h"
+#include "zelda3/overworld/oosv_overlay_table.h"
 #include "zelda3/overworld/overworld_event_overlay.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 
@@ -217,6 +218,17 @@ inline int SubscreenOverlayScreen(uint16_t overlay_id) {
   return -1;
 }
 
+/// OOSV v1-aware overlay resolver: when the ROM carries a valid OOSV v1 header
+/// with a populated relocated entry for `overlay_id`, returns `overlay_id`;
+/// otherwise falls back cleanly to the legacy special-world screen range.
+inline int SubscreenOverlayScreen(uint16_t overlay_id,
+                                  const OosvOverlayHeader* oosv) {
+  if (oosv != nullptr && oosv->HasRelocatedOverlay(overlay_id)) {
+    return static_cast<int>(overlay_id);
+  }
+  return SubscreenOverlayScreen(overlay_id);
+}
+
 /// True for overlays the game places behind the area (sky, pyramid, lava):
 /// they show only through backdrop (color 0) pixels. Other overlays (fog,
 /// curtains, canopy, rain) sit in front of the area.
@@ -224,6 +236,17 @@ inline int SubscreenOverlayScreen(uint16_t overlay_id) {
 inline bool IsBackgroundSubscreenOverlay(uint16_t overlay_id) {
   return overlay_id == 0x0094 || overlay_id == 0x0095 || overlay_id == 0x0096 ||
          overlay_id == 0x009C;
+}
+
+inline bool IsBackgroundSubscreenOverlay(uint16_t overlay_id,
+                                         const OosvOverlayHeader* oosv) {
+  if (oosv != nullptr) {
+    if (const auto* entry = oosv->FindEntry(overlay_id);
+        entry != nullptr && entry->profile.is_populated()) {
+      return entry->profile.is_backdrop_only();
+    }
+  }
+  return IsBackgroundSubscreenOverlay(overlay_id);
 }
 
 enum class SubscreenLayerPlacement {

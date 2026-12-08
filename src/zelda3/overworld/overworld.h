@@ -26,6 +26,7 @@
 #include "zelda3/common.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/diggable_tiles.h"
+#include "zelda3/overworld/oosv_overlay_table.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/overworld_geometry.h"
@@ -574,6 +575,13 @@ class Overworld {
   void SetGraphicsPreview(OverworldGraphicsPreview preview);
   void SetGraphicsDisplayOverrides(OverworldGraphicsDisplayOverrides overrides);
 
+  const std::optional<OosvOverlayHeader>& oosv_header() const {
+    return oosv_header_;
+  }
+  const OosvOverlayHeader* oosv_header_ptr() const {
+    return oosv_header_.has_value() ? &(*oosv_header_) : nullptr;
+  }
+
   /// Subscreen overlay layer for one screen, in that screen's palette.
   struct SubscreenOverlayLayer {
     uint16_t overlay_id = 0x00FF;
@@ -791,6 +799,8 @@ class Overworld {
     world2_tiles16_.clear();
     loaded_world2_tiles16_.clear();
     oost_header_.reset();
+    oosv_header_.reset();
+    oosv_inspected_ = false;
     page_tile16_.clear();
     loaded_page_tile16_.clear();
     native_nonterrain_baseline_ = {};
@@ -1220,6 +1230,8 @@ class Overworld {
   std::vector<OverworldItem> all_items_;
 
   std::optional<OostTile16BankHeader> oost_header_;
+  std::optional<OosvOverlayHeader> oosv_header_;
+  bool oosv_inspected_ = false;
   std::vector<gfx::Tile16> tiles16_;
   std::vector<gfx::Tile16> world1_tiles16_;
   std::vector<gfx::Tile16> loaded_world1_tiles16_;

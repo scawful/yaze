@@ -93,6 +93,7 @@ set(
   zelda3/overworld/diggable_tiles.cc
   zelda3/overworld/diggable_tiles_patch.cc
   zelda3/overworld/expanded_overworld_terrain_source.cc
+  zelda3/overworld/oosv_overlay_table.cc
   zelda3/overworld/overworld_sprite_io.cc
   zelda3/overworld/overworld_terrain_io.cc
   zelda3/overworld/overworld_area_edit.cc

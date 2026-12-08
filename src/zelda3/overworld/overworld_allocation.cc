@@ -13,6 +13,7 @@
 #include "nlohmann/json.hpp"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/macro.h"
+#include "zelda3/overworld/oosv_overlay_table.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
@@ -798,6 +799,18 @@ absl::StatusOr<OverworldAllocationReport> BuildOverworldAllocationReport(
   }
 
   // Subscreen overlay users (the game reads the parent's entry).
+  // When OOSV v1 is present, relocated overlay streams live in Bank $5D instead
+  // of occupying Special Overworld screen slots ($93-$97, $9C-$9F), so those
+  // slots are permitted as playable Special Overworld screens.
+  const auto oosv_header_or = InspectOosvHeader(*rom);
+  const OosvOverlayHeader* oosv_header =
+      (oosv_header_or.ok() && oosv_header_or->has_value()) ? &(**oosv_header_or)
+                                                           : nullptr;
+  const auto is_relocated_oosv_overlay = [oosv_header](int area_id) {
+    return oosv_header != nullptr &&
+           oosv_header->HasRelocatedOverlay(static_cast<uint16_t>(area_id));
+  };
+
   if (zs_v3) {
     for (int id = 0; id <= 0x9F; ++id) {
       const AreaAllocation& area = report.areas[id];
@@ -805,16 +818,21 @@ absl::StatusOr<OverworldAllocationReport> BuildOverworldAllocationReport(
         continue;
       }
       const uint16_t overlay = ReadWord(*rom, kPoolOverlayPc + 2 * id);
-      if (overlay >= 0x80 && overlay < kAllocationAreaCount) {
+      if (overlay >= 0x80 && overlay < kAllocationAreaCount &&
+          !is_relocated_oosv_overlay(overlay)) {
         report.areas[overlay].overlay_users.push_back(id);
       }
     }
     for (int overlay : kZsCodeOverlayIds) {
-      report.areas[overlay].overlay_named_in_code = true;
+      if (!is_relocated_oosv_overlay(overlay)) {
+        report.areas[overlay].overlay_named_in_code = true;
+      }
     }
   } else {
     for (int overlay : kVanillaCodeOverlayIds) {
-      report.areas[overlay].overlay_named_in_code = true;
+      if (!is_relocated_oosv_overlay(overlay)) {
+        report.areas[overlay].overlay_named_in_code = true;
+      }
     }
   }
 
@@ -908,7 +926,8 @@ absl::StatusOr<OverworldAllocationReport> BuildOverworldAllocationReport(
       const int user = map.index();
       const int overlay = map.subscreen_overlay();
       if (native_tail(user) && map.parent() == user && overlay >= 0x80 &&
-          overlay < kAllocationAreaCount) {
+          overlay < kAllocationAreaCount &&
+          !is_relocated_oosv_overlay(overlay)) {
         report.areas[overlay].overlay_users.push_back(user);
       }
     }
