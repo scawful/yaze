@@ -1,0 +1,237 @@
+#include "cli/handlers/graphics/gfx_source_import_commands.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include "cli/handlers/game/overworld_structure_audits.h"
+#include "core/gfx_sheet_source.h"
+#include "unique_temp_path.h"
+#include "util/indexed_png.h"
+
+namespace yaze::cli::handlers {
+namespace {
+
+namespace fs = std::filesystem;
+using Json = nlohmann::ordered_json;
+using core::GfxSheetSource;
+
+std::string ReadText(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+std::vector<uint8_t> Sheet(const fs::path& path) {
+  auto pixels = GfxSheetSource::DecodeText(ReadText(path));
+  EXPECT_TRUE(pixels.ok()) << pixels.status();
+  return pixels.ok() ? *pixels : std::vector<uint8_t>{};
+}
+
+uint8_t CharPixel(const std::vector<uint8_t>& sheet, int c) {
+  return sheet[(c / 16) * 8 * 128 + (c % 16) * 8];
+}
+
+class GfxSourceImportTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    root_ = test::UniqueTempPath("gfx_source_import");
+    repo_ = root_ / "repo";
+    fs::create_directories(repo_ / "Data/graphics/castle");
+    std::ofstream(repo_ / "Data/graphics/yaze_editable_manifest.json")
+        << R"({"schema_version": 1, "assets": []})";
+    const std::vector<uint8_t> blank(4096, 0);
+    for (const char* name :
+         {"castle/gE1.txt", "castle/gF0.txt", "castle/gE2.txt"})
+      std::ofstream(repo_ / "Data/graphics" / name, std::ios::binary)
+          << GfxSheetSource::EncodeText(blank);
+    const std::string digest = GfxSheetSource::DecodedSha256(blank);
+    Json spec = {{"schema_version", 2}, {"sheets", Json::array()}};
+    spec["sheets"].push_back({{"global_sheet", "0xE1"},
+                              {"worlds", {0}},
+                              {"source", "castle/gE1.txt"},
+                              {"decoded_sha256", digest},
+                              {"why", "test row"}});
+    spec["sheets"].push_back(
+        {{"global_sheet", "0xF0"},
+         {"worlds", {0}},
+         {"source", "castle/gF0.txt"},
+         {"decoded_sha256", digest},
+         {"collision_attributes_hex", std::string(128, '0')},
+         {"collision_attributes_sha256", std::string(64, '0')},
+         {"why", "typed row"}});
+    spec["sheets"].push_back({{"global_sheet", "0xE2"},
+                              {"worlds", {0, 1}},
+                              {"source", "castle/gE2.txt"},
+                              {"decoded_sha256", digest},
+                              {"why", "shared row"}});
+    spec_ = spec.dump(2) + "\n";
+    std::ofstream(repo_ / "Data/graphics/source_sprite_sheets.json") << spec_;
+    claims_ = FormatWindowSheetClaims("claims", {{"W0 $E3", {"30"}}});
+    std::ofstream(repo_ / "Data/graphics/window_sheet_claims.json") << claims_;
+  }
+  void TearDown() override {
+    std::error_code ec;
+    fs::remove_all(root_, ec);
+  }
+
+  fs::path Png(int width, int height, uint8_t fill) {
+    std::vector<uint8_t> indices(width * height, fill);
+    std::vector<std::array<uint8_t, 4>> palette(16, {0, 0, 0, 255});
+    auto png = util::EncodeIndexedPng(width, height, indices, palette);
+    EXPECT_TRUE(png.ok());
+    const auto path = root_ / "in.png";
+    EXPECT_TRUE(util::WriteBinaryFile(path.string(), *png).ok());
+    return path;
+  }
+
+  absl::Status Run(std::vector<std::string> args, nlohmann::json* json) {
+    GfxSourceImportCommandHandler handler;
+    std::string output;
+    args.insert(args.begin(), {"--project", repo_.string()});
+    args.push_back("--format=json");
+    auto status = handler.Run(args, nullptr, &output);
+    *json = nlohmann::json::parse(output, nullptr, false);
+    if (json->is_discarded())
+      *json = nlohmann::json::object();
+    return status;
+  }
+
+  fs::path Source(const char* name) {
+    return repo_ / "Data/graphics/castle" / name;
+  }
+  std::string SpecText() {
+    return ReadText(repo_ / "Data/graphics/source_sprite_sheets.json");
+  }
+
+  fs::path root_, repo_;
+  std::string spec_, claims_;
+};
+
+TEST(GfxSourceImportHelpersTest, DecodesSnes3bppPlanes) {
+  std::vector<uint8_t> snes(0x600, 0);
+  snes[0] = 0x80;        // tile 0 row 0 plane 0: pixel 0
+  snes[1] = 0x40;        // plane 1: pixel 1
+  snes[16] = 0xC0;       // plane 2: pixels 0 and 1
+  snes[24 * 17] = 0xFF;  // tile 17 row 0 plane 0
+  const auto pixels = DecodeSnes3bppSheet(snes);
+  ASSERT_EQ(pixels.size(), 4096u);
+  EXPECT_EQ(pixels[0], 5);
+  EXPECT_EQ(pixels[1], 6);
+  EXPECT_EQ(pixels[2], 0);
+  EXPECT_EQ(pixels[8 * 128 + 8], 1);  // tile 17 is at (8, 8)
+}
+
+TEST(GfxSourceImportHelpersTest, ParsesExpectedTypes) {
+  auto types = ParseExpectedTileTypes("10-12=walkable,3F=solid");
+  ASSERT_TRUE(types.ok()) << types.status();
+  EXPECT_EQ(types->size(), 4u);
+  EXPECT_EQ(types->at(0x11), "walkable");
+  EXPECT_EQ(types->at(0x3F), "solid");
+  EXPECT_FALSE(ParseExpectedTileTypes("10=lava").ok());
+  EXPECT_FALSE(ParseExpectedTileTypes("40=solid").ok());
+  EXPECT_FALSE(ParseExpectedTileTypes("10=solid,10=pit").ok());
+}
+
+TEST_F(GfxSourceImportTest, CellsPngWritesOnlyNamedCharsAndHash) {
+  nlohmann::json report;
+  ASSERT_TRUE(Run({"--sheet", "E1", "--world", "lw", "--png",
+                   Png(16, 8, 3).string(), "--chars", "05,16", "--write"},
+                  &report)
+                  .ok())
+      << report.dump(2);
+  EXPECT_EQ(report["changed_chars"], "05,16");
+  EXPECT_TRUE(report["readback_verified"].get<bool>());
+  const auto sheet = Sheet(Source("gE1.txt"));
+  for (int c = 0; c < 64; ++c)
+    EXPECT_EQ(CharPixel(sheet, c), (c == 0x05 || c == 0x16) ? 3 : 0) << c;
+  const auto spec = Json::parse(SpecText());
+  EXPECT_EQ(spec["sheets"][0]["decoded_sha256"],
+            GfxSheetSource::DecodedSha256(sheet));
+  EXPECT_EQ(spec["sheets"][1], Json::parse(spec_)["sheets"][1]);
+  EXPECT_EQ(report["spec_sha1_after"], GfxSheetSource::SpecSha1(SpecText()));
+}
+
+TEST_F(GfxSourceImportTest, DryRunWritesNothing) {
+  nlohmann::json report;
+  ASSERT_TRUE(
+      Run({"--sheet", "0xE1", "--world", "0", "--png", Png(8, 8, 2).string(),
+           "--chars", "00", "--claim-maps", "0B", "--dry-run"},
+          &report)
+          .ok())
+      << report.dump(2);
+  EXPECT_FALSE(report["written"].get<bool>());
+  EXPECT_TRUE(report["claims_changed"].get<bool>());
+  EXPECT_EQ(SpecText(), spec_);
+  EXPECT_EQ(CharPixel(Sheet(Source("gE1.txt")), 0), 0);
+  EXPECT_EQ(ReadText(repo_ / "Data/graphics/window_sheet_claims.json"),
+            claims_);
+}
+
+TEST_F(GfxSourceImportTest, MergesClaimMapsInFileStyle) {
+  nlohmann::json report;
+  ASSERT_TRUE(
+      Run({"--sheet", "E1", "--world", "lw", "--png", Png(8, 8, 2).string(),
+           "--chars", "00", "--claim-maps", "0c,0B", "--write"},
+          &report)
+          .ok())
+      << report.dump(2);
+  EXPECT_EQ(ReadText(repo_ / "Data/graphics/window_sheet_claims.json"),
+            FormatWindowSheetClaims(
+                "claims", {{"W0 $E1", {"0B", "0C"}}, {"W0 $E3", {"30"}}}));
+}
+
+TEST_F(GfxSourceImportTest, RefusesProtectedSharedMissingAndHighIndex) {
+  nlohmann::json report;
+  EXPECT_FALSE(
+      Run({"--sheet", "E1", "--world", "lw", "--png", Png(8, 8, 2).string(),
+           "--chars", "07", "--protect", "07", "--write"},
+          &report)
+          .ok());
+  EXPECT_FALSE(Run({"--sheet", "E2", "--world", "lw", "--png",
+                    Png(8, 8, 2).string(), "--chars", "07", "--write"},
+                   &report)
+                   .ok());
+  EXPECT_EQ(Run({"--sheet", "DF", "--world", "lw", "--png",
+                 Png(8, 8, 2).string(), "--chars", "07", "--write"},
+                &report)
+                .code(),
+            absl::StatusCode::kNotFound);
+  EXPECT_FALSE(Run({"--sheet", "E1", "--world", "lw", "--png",
+                    Png(8, 8, 9).string(), "--chars", "07", "--write"},
+                   &report)
+                   .ok());
+  EXPECT_EQ(SpecText(), spec_);
+}
+
+TEST_F(GfxSourceImportTest, ChecksRowCollisionAttributes) {
+  const std::string zero_class =
+      TileTerrainClassName(ClassifyOverworldTileType(0));
+  const std::string other = zero_class == "solid" ? "walkable" : "solid";
+  nlohmann::json report;
+  ASSERT_TRUE(Run({"--sheet", "F0", "--world", "lw", "--png",
+                   Png(8, 8, 1).string(), "--chars", "10", "--slot", "1",
+                   "--expect-types", "10=" + zero_class, "--dry-run"},
+                  &report)
+                  .ok())
+      << report.dump(2);
+  EXPECT_EQ(report["type_source"], "row collision_attributes");
+  EXPECT_FALSE(Run({"--sheet", "F0", "--world", "lw", "--png",
+                    Png(8, 8, 1).string(), "--chars", "10", "--slot", "1",
+                    "--expect-types", "10=" + other, "--dry-run"},
+                   &report)
+                   .ok());
+  // No collision payload and no ROM: --slot cannot resolve types.
+  EXPECT_FALSE(
+      Run({"--sheet", "E1", "--world", "lw", "--png", Png(8, 8, 1).string(),
+           "--chars", "10", "--slot", "1", "--dry-run"},
+          &report)
+          .ok());
+}
+
+}  // namespace
+}  // namespace yaze::cli::handlers

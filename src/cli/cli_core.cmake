@@ -139,6 +139,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_sprite_edit_commands.cc
   cli/handlers/game/overworld_preview_pack_commands.cc
   cli/handlers/graphics/kit_page_import_commands.cc
+  cli/handlers/graphics/gfx_source_import_commands.cc
 
   cli/handlers/net/net_commands.cc
 
