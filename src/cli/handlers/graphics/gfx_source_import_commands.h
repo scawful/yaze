@@ -42,15 +42,18 @@ struct RowRemap {
   int max_error = 0;    // worst per-channel distance to the chosen color
   int mean_error = 0;   // over opaque pixels, rounded
   int pixels_over = 0;  // pixels farther than max_error allowed
+  std::vector<std::string> unmatched;  // "#rrggbb xN", most frequent first
 };
 
 // Maps every pixel of a color PNG (indexed or RGBA) to the nearest of
-// `colors` by largest channel difference. Alpha below 128, or exactly
-// `transparent`, becomes index 0.
+// `colors` by largest channel difference. Alpha below 128, or exactly one
+// of `transparent`, becomes index 0. A color in `fixed` takes its index
+// without a distance check (a hand-picked ramp).
 absl::StatusOr<RowRemap> RemapToRowColors(
     const util::PngImage& png,
     const std::array<std::optional<RgbColor>, 8>& colors,
-    const std::optional<RgbColor>& transparent, int max_error);
+    const std::vector<RgbColor>& transparent, int max_error,
+    const std::map<RgbColor, uint8_t>& fixed = {});
 
 // Parses "10-1F=walkable,30=solid" into local Tile8 index -> class name.
 absl::StatusOr<std::map<int, std::string>> ParseExpectedTileTypes(
@@ -80,7 +83,9 @@ class GfxSourceImportCommandHandler : public resources::CommandHandler {
            "PNG> [--chars <hex,...>] [--protect <hex,...>] [--base-sheet <id> "
            "--source <Data/graphics/...txt> --why <text>] [--claim-maps "
            "<0B,0C,...>] [--slot <0-7> [--expect-types <10-1F=walkable,...>]] "
-           "[--colors <#rgb x7> [--transparent <#rgb>] [--max-error <n>]] "
+           "[--colors <#rgb x7> [--transparent <#rgb,...>] [--map "
+           "<#rgb=i,...>] "
+           "[--max-error <n>] [--preview <png>]] "
            "[--rom <rom>] (--dry-run | --write)";
   }
   std::string GetDefaultFormat() const override { return "json"; }

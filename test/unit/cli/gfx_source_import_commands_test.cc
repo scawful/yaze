@@ -138,6 +138,7 @@ TEST(GfxSourceImportHelpersTest, ParsesExpectedTypes) {
   EXPECT_EQ(types->size(), 4u);
   EXPECT_EQ(types->at(0x11), "walkable");
   EXPECT_EQ(types->at(0x3F), "solid");
+  EXPECT_TRUE(ParseExpectedTileTypes("10=wall,11=floor").ok());
   EXPECT_FALSE(ParseExpectedTileTypes("10=lava").ok());
   EXPECT_FALSE(ParseExpectedTileTypes("40=solid").ok());
   EXPECT_FALSE(ParseExpectedTileTypes("10=solid,10=pit").ok());
@@ -153,15 +154,22 @@ TEST(GfxSourceImportHelpersTest, RemapsColorsToRowIndices) {
               0x00, 0x00, 0xff, 0};   // clear -> 0
   auto colors = ParseRowColors("#634232,-,#d6ad7b,-,-,-,-");
   ASSERT_TRUE(colors.ok()) << colors.status();
-  auto remap = RemapToRowColors(png, *colors, RgbColor{0x4a, 0x9c, 0x4a}, 4);
+  auto remap = RemapToRowColors(png, *colors, {RgbColor{0x4a, 0x9c, 0x4a}}, 4);
   ASSERT_TRUE(remap.ok()) << remap.status();
   EXPECT_EQ(remap->indices, (std::vector<uint8_t>{1, 3, 0, 0}));
   EXPECT_EQ(remap->max_error, 1);
   EXPECT_EQ(remap->pixels_over, 0);
   png.rgba[4] = 0x00;  // pixel 1 is now 0xd6 away in red from both colors
-  remap = RemapToRowColors(png, *colors, std::nullopt, 4);
+  remap = RemapToRowColors(png, *colors, {}, 4);
   ASSERT_TRUE(remap.ok());
   EXPECT_EQ(remap->pixels_over, 2);  // pixel 1 and the unmasked backdrop
+  EXPECT_EQ(remap->unmatched.size(), 2u);
+  remap = RemapToRowColors(
+      png, *colors, {}, 4,
+      {{RgbColor{0x00, 0xad, 0x7b}, 3}, {RgbColor{0x4a, 0x9c, 0x4a}, 0}});
+  ASSERT_TRUE(remap.ok());
+  EXPECT_EQ(remap->indices, (std::vector<uint8_t>{1, 3, 0, 0}));
+  EXPECT_EQ(remap->pixels_over, 0);
   EXPECT_FALSE(ParseRowColors("#000000").ok());
   EXPECT_FALSE(ParseRowColors("#zz0000,-,-,-,-,-,-").ok());
 }
@@ -249,6 +257,18 @@ TEST_F(GfxSourceImportTest, ChecksRowCollisionAttributes) {
                   .ok())
       << report.dump(2);
   EXPECT_EQ(report["type_source"], "row collision_attributes");
+  // Type 0x00 does nothing: "floor" accepts it and "wall" refuses it.
+  EXPECT_TRUE(Run({"--sheet", "F0", "--world", "lw", "--png",
+                   Png(8, 8, 1).string(), "--chars", "10", "--slot", "1",
+                   "--expect-types", "10=floor", "--dry-run"},
+                  &report)
+                  .ok())
+      << report.dump(2);
+  EXPECT_FALSE(Run({"--sheet", "F0", "--world", "lw", "--png",
+                    Png(8, 8, 1).string(), "--chars", "10", "--slot", "1",
+                    "--expect-types", "10=wall", "--dry-run"},
+                   &report)
+                   .ok());
   EXPECT_FALSE(Run({"--sheet", "F0", "--world", "lw", "--png",
                     Png(8, 8, 1).string(), "--chars", "10", "--slot", "1",
                     "--expect-types", "10=" + other, "--dry-run"},

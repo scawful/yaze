@@ -12,6 +12,8 @@
 #include <system_error>
 #include <utility>
 
+#include "absl/flags/declare.h"
+#include "absl/flags/flag.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -26,6 +28,8 @@
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
+
+ABSL_DECLARE_FLAG(std::string, rom);
 
 namespace yaze {
 namespace cli {
@@ -148,6 +152,157 @@ absl::StatusOr<fs::path> CheckNewSource(const fs::path& spec_dir,
   return full;
 }
 
+// Overworld tile behaviors 0x00-0x81, from usdasm bank_07 (TileBehavior_*
+// handlers, the "OW" half of the table at $07:DA2A).
+constexpr const char* kOverworldBehaviors[] = {"NothingOW",
+                                               "StandardCollision",
+                                               "StandardCollision",
+                                               "StandardCollision",
+                                               "ThickGrass",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "DeepWater",
+                                               "ShallowWater",
+                                               "ShortWaterLadder",
+                                               "UnusedDeepWater",
+                                               "OverlayMask_0C",
+                                               "SpikeFloor",
+                                               "GanonIce",
+                                               "PalaceIce",
+                                               "Slope",
+                                               "Slope",
+                                               "Slope",
+                                               "Slope",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "SlopeOuter",
+                                               "SlopeOuter",
+                                               "SlopeOuter",
+                                               "SlopeOuter",
+                                               "OverlayMask_1C",
+                                               "NorthSingleLayerStairs",
+                                               "NorthSwapLayerStairs",
+                                               "NorthSwapLayerStairs",
+                                               "Pit",
+                                               "NothingOW",
+                                               "ManualStairs",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "StandardCollision",
+                                               "Hookshottables",
+                                               "Ledge_North",
+                                               "Ledge_South",
+                                               "Ledge_EastWest",
+                                               "Ledge_EastWest",
+                                               "Ledge_NorthDiagonal",
+                                               "Ledge_SouthDiagonal",
+                                               "Ledge_NorthDiagonal",
+                                               "Ledge_SouthDiagonal",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "ManualStairs",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "SouthSingleLayerStairs",
+                                               "SouthSwapLayerStairs",
+                                               "SouthSwapLayerStairs",
+                                               "ThickGrass",
+                                               "NothingOW",
+                                               "GraveStone",
+                                               "StandardCollision",
+                                               "Spike",
+                                               "NothingOW",
+                                               "HylianPlaque",
+                                               "NothingOW",
+                                               "DiggableGround",
+                                               "NothingOW",
+                                               "DiggableGround",
+                                               "Warp",
+                                               "UnusedCornerType",
+                                               "UnusedCornerType",
+                                               "EasternRuinsCorner",
+                                               "EasternRuinsCorner",
+                                               "Liftable",
+                                               "Liftable",
+                                               "Liftable",
+                                               "Liftable",
+                                               "Liftable",
+                                               "Liftable",
+                                               "Liftable",
+                                               "BonkRocks",
+                                               "Chest",
+                                               "Chest",
+                                               "Chest",
+                                               "Chest",
+                                               "Chest",
+                                               "Chest",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "MinigameChest",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "CrystalPeg_Up",
+                                               "Conveyor_Upwards",
+                                               "Conveyor_Downwards",
+                                               "Conveyor_Leftwards",
+                                               "Conveyor_Rightwards",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "NothingOW",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "ManipulablyReplaced",
+                                               "Door",
+                                               "Door"};
+
+std::string BehaviorName(uint8_t type) {
+  return type < std::size(kOverworldBehaviors) ? kOverworldBehaviors[type]
+                                               : "unknown";
+}
+
+// "wall" and "floor" name exact behaviors: a wall is StandardCollision, a
+// floor does nothing. The coarse classes (solid, walkable, ...) also accept
+// slopes, spikes, stairs and corner types.
+bool MatchesExpected(const std::string& expected, uint8_t type,
+                     const std::string& coarse) {
+  const std::string behavior = BehaviorName(type);
+  if (expected == "wall")
+    return behavior == "StandardCollision";
+  if (expected == "floor")
+    return behavior == "NothingOW";
+  return expected == coarse;
+}
+
 }  // namespace
 
 absl::StatusOr<RgbColor> ParseRgb(std::string_view text) {
@@ -181,8 +336,10 @@ absl::StatusOr<std::array<std::optional<RgbColor>, 8>> ParseRowColors(
 absl::StatusOr<RowRemap> RemapToRowColors(
     const util::PngImage& png,
     const std::array<std::optional<RgbColor>, 8>& colors,
-    const std::optional<RgbColor>& transparent, int max_error) {
+    const std::vector<RgbColor>& transparent, int max_error,
+    const std::map<RgbColor, uint8_t>& fixed) {
   RowRemap out;
+  std::map<RgbColor, int> over_colors;
   const size_t count = static_cast<size_t>(png.width) * png.height;
   out.indices.assign(count, 0);
   double total = 0;
@@ -201,9 +358,16 @@ absl::StatusOr<RowRemap> RemapToRowColors(
     }
     if (rgba[3] < 128)
       continue;
-    if (transparent.has_value() && rgba[0] == (*transparent)[0] &&
-        rgba[1] == (*transparent)[1] && rgba[2] == (*transparent)[2])
+    const RgbColor rgb{static_cast<uint8_t>(rgba[0]),
+                       static_cast<uint8_t>(rgba[1]),
+                       static_cast<uint8_t>(rgba[2])};
+    if (std::find(transparent.begin(), transparent.end(), rgb) !=
+        transparent.end())
       continue;
+    if (const auto it = fixed.find(rgb); it != fixed.end()) {
+      out.indices[p] = it->second;
+      continue;
+    }
     int best = -1, best_distance = 0;
     for (int i = 1; i < 8; ++i) {
       if (!colors[i])
@@ -220,12 +384,22 @@ absl::StatusOr<RowRemap> RemapToRowColors(
       return absl::InvalidArgumentError("--colors names no color");
     out.indices[p] = static_cast<uint8_t>(best);
     out.max_error = std::max(out.max_error, best_distance);
-    if (best_distance > max_error)
+    if (best_distance > max_error) {
       ++out.pixels_over;
+      ++over_colors[rgb];
+    }
     total += best_distance;
     ++opaque;
   }
   out.mean_error = opaque ? static_cast<int>(total / opaque + 0.5) : 0;
+  std::vector<std::pair<int, RgbColor>> ranked;
+  for (const auto& [rgb, n] : over_colors)
+    ranked.push_back({-n, rgb});
+  std::sort(ranked.begin(), ranked.end());
+  for (size_t i = 0; i < ranked.size() && i < 6; ++i)
+    out.unmatched.push_back(absl::StrFormat(
+        "#%02x%02x%02x x%d", ranked[i].second[0], ranked[i].second[1],
+        ranked[i].second[2], -ranked[i].first));
   return out;
 }
 
@@ -270,8 +444,8 @@ std::string FormatWindowSheetClaims(
 absl::StatusOr<std::map<int, std::string>> ParseExpectedTileTypes(
     const std::string& text) {
   static const std::set<std::string> kClasses = {
-      "walkable", "shallow_water", "deep_water", "ledge",
-      "pit",      "interactive",   "solid"};
+      "walkable",    "shallow_water", "deep_water", "ledge", "pit",
+      "interactive", "solid",         "wall",       "floor"};
   std::map<int, std::string> expected;
   for (std::string_view group : absl::StrSplit(text, ',')) {
     const auto eq = group.find('=');
@@ -305,8 +479,10 @@ bool GfxSourceImportCommandHandler::RequiresRomForArgs(
     const resources::ArgumentParser& parser) const {
   // --slot reads the ROM's type table only when the row has no
   // collision_attributes, so it loads the ROM only when --rom is given.
+  // z3ed's main reads --rom into the global flag, so check both.
   return parser.GetString("base-sheet").has_value() ||
-         parser.GetString("rom").has_value();
+         parser.GetString("rom").has_value() ||
+         !absl::GetFlag(FLAGS_rom).empty();
 }
 
 resources::CommandHandler::Descriptor GfxSourceImportCommandHandler::Describe()
@@ -460,15 +636,43 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   ASSIGN_OR_RETURN(auto png, util::DecodePng(png_bytes));
   if (const auto colors_text = parser.GetString("colors")) {
     ASSIGN_OR_RETURN(const auto colors, ParseRowColors(*colors_text));
-    std::optional<RgbColor> clear;
+    std::vector<RgbColor> clear;
     if (const auto text = parser.GetString("transparent")) {
-      ASSIGN_OR_RETURN(clear, ParseRgb(*text));
+      for (std::string_view part : absl::StrSplit(*text, ',')) {
+        ASSIGN_OR_RETURN(const auto rgb, ParseRgb(part));
+        clear.push_back(rgb);
+      }
+    }
+    std::map<RgbColor, uint8_t> fixed;
+    if (const auto text = parser.GetString("map")) {
+      for (std::string_view part : absl::StrSplit(*text, ',')) {
+        const auto eq = part.find('=');
+        if (eq == std::string_view::npos)
+          return absl::InvalidArgumentError("--map entries are #rrggbb=<0-7>");
+        ASSIGN_OR_RETURN(const auto rgb, ParseRgb(part.substr(0, eq)));
+        const int index = std::atoi(std::string(part.substr(eq + 1)).c_str());
+        if (index < 0 || index > 7 || (index > 0 && !colors[index]))
+          return absl::InvalidArgumentError(
+              "--map index must be 0 or a --colors index");
+        fixed[rgb] = static_cast<uint8_t>(index);
+      }
     }
     int max_error = 24;
     if (const auto text = parser.GetString("max-error"))
       max_error = std::atoi(text->c_str());
     ASSIGN_OR_RETURN(const auto remap,
-                     RemapToRowColors(png, colors, clear, max_error));
+                     RemapToRowColors(png, colors, clear, max_error, fixed));
+    if (const auto preview = parser.GetString("preview")) {
+      std::vector<std::array<uint8_t, 4>> palette(8, {0, 0, 0, 0});
+      for (int i = 1; i < 8; ++i)
+        if (colors[i])
+          palette[i] = {(*colors[i])[0], (*colors[i])[1], (*colors[i])[2], 255};
+      ASSIGN_OR_RETURN(const auto bytes,
+                       util::EncodeIndexedPng(png.width, png.height,
+                                              remap.indices, palette));
+      RETURN_IF_ERROR(util::WriteBinaryFile(*preview, bytes));
+      formatter.AddField("preview", *preview);
+    }
     png.indices = remap.indices;
     png.indexed = true;
     formatter.AddField("remap_max_error", remap.max_error);
@@ -477,8 +681,9 @@ absl::Status GfxSourceImportCommandHandler::Execute(
     if (remap.pixels_over > 0)
       return absl::FailedPreconditionError(absl::StrFormat(
           "%d pixels are farther than --max-error %d from every row color "
-          "(worst %d); pick another row or redraw them",
-          remap.pixels_over, max_error, remap.max_error));
+          "(worst %d; colors %s); pick another row or redraw them",
+          remap.pixels_over, max_error, remap.max_error,
+          absl::StrJoin(remap.unmatched, ", ")));
   } else if (!png.indexed) {
     return absl::InvalidArgumentError(
         "PNG must be indexed (indices 0-7), or pass --colors");
@@ -559,12 +764,14 @@ absl::Status GfxSourceImportCommandHandler::Execute(
           TileTerrainClassName(ClassifyOverworldTileType(table[c]));
       Json row = {{"char", Hex2(c)},
                   {"tile_type", absl::StrFormat("0x%02X", table[c])},
-                  {"class", cls}};
+                  {"class", cls},
+                  {"behavior", BehaviorName(table[c])}};
       if (auto it = expected.find(c); it != expected.end()) {
         row["expected"] = it->second;
-        if (it->second != cls)
+        if (!MatchesExpected(it->second, table[c], cls))
           type_mismatches.push_back(
-              absl::StrFormat("%s is %s, not %s", Hex2(c), cls, it->second));
+              absl::StrFormat("%s is %s (%s), not %s", Hex2(c), cls,
+                              BehaviorName(table[c]), it->second));
       }
       types.push_back(row);
     }
