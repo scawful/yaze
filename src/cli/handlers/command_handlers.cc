@@ -60,6 +60,7 @@
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_window_commands.h"
+#include "cli/handlers/graphics/gfx_source_import_commands.h"
 #include "cli/handlers/graphics/gfx_tilemap_render_command.h"
 #include "cli/handlers/graphics/graphics_context_commands.h"
 #include "cli/handlers/graphics/hex_commands.h"
@@ -365,6 +366,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<OverworldPreviewPackEditCommandHandler>());
   handlers.push_back(std::make_unique<KitPageImportCommandHandler>());
+  handlers.push_back(std::make_unique<GfxSourceImportCommandHandler>());
 
   // GUI automation tools
   handlers.push_back(std::make_unique<GuiPlaceTileCommandHandler>());
