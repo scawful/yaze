@@ -1643,6 +1643,7 @@ void YazeProject::NormalizePathsToAbsolute() {
   normalize(&overworld_shape_presets);
   normalize(&overworld_scratch);
   normalize(&overworld_flight_paths);
+  normalize(&sprite_requirements_file);
   normalize(&dungeon_tile_patterns);
   normalize(&custom_collision_json);
   normalize(&terrain_catalog_file);
@@ -1774,6 +1775,24 @@ std::string YazeProject::OverworldFlightPathsPath() const {
     std::filesystem::path candidate =
         std::filesystem::path(GetAbsolutePath(code_folder)) / "Data" /
         "overworld" / "magic_bean_spots.json";
+    candidate = candidate.lexically_normal();
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      candidate.make_preferred();
+      return candidate.string();
+    }
+  }
+  return {};
+}
+
+std::string YazeProject::SpriteRequirementsPath() const {
+  if (!sprite_requirements_file.empty()) {
+    return GetAbsolutePath(sprite_requirements_file);
+  }
+  if (!code_folder.empty()) {
+    std::filesystem::path candidate =
+        std::filesystem::path(GetAbsolutePath(code_folder)) / "Data" / "qa" /
+        "sprite_requirements.json";
     candidate = candidate.lexically_normal();
     std::error_code ec;
     if (std::filesystem::is_regular_file(candidate, ec)) {
@@ -2346,6 +2365,7 @@ void YazeProject::InitializeDefaults() {
   overworld_shape_presets.clear();
   overworld_scratch.clear();
   overworld_flight_paths.clear();
+  sprite_requirements_file.clear();
   dungeon_tile_patterns.clear();
   if (metadata.project_id.empty()) {
     metadata.project_id = GenerateProjectId();

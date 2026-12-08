@@ -1,4 +1,5 @@
 #include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 #include <algorithm>
 #include <cctype>
@@ -153,6 +154,67 @@ std::optional<std::array<uint8_t, 4>> SpriteOamRegistry::GetRequiredSheets(
   const auto* layout = GetLayout(sprite_id);
   if (layout) {
     return layout->required_sheets;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::array<uint8_t, 4>> SpriteOamRegistry::GetRequiredSheets(
+    uint8_t sprite_id, const SpriteRequirementsCatalog* project_overrides,
+    const SpriteLocationContext* location) {
+  if (project_overrides == nullptr ||
+      !project_overrides->is_project_catalog()) {
+    return GetRequiredSheets(sprite_id);
+  }
+  auto to_raw = [](uint8_t global_sheet) -> uint8_t {
+    return global_sheet >= kSpriteBlocksetGlobalSheetBase
+               ? static_cast<uint8_t>(global_sheet -
+                                      kSpriteBlocksetGlobalSheetBase)
+               : global_sheet;
+  };
+  if (location != nullptr) {
+    const auto eval =
+        EvaluateSpriteLocationLoad(sprite_id, *location, project_overrides);
+    if (eval.status == SpriteLoadStatus::kExemptPage0 ||
+        eval.status == SpriteLoadStatus::kExemptDynamic ||
+        eval.status == SpriteLoadStatus::kExemptOverride) {
+      return std::array<uint8_t, 4>{0, 0, 0, 0};
+    }
+    if (eval.expected_primary.has_value() && eval.expected_primary->slot < 4 &&
+        !eval.expected_primary->allowed_sheets.empty()) {
+      std::array<uint8_t, 4> sheets{};
+      sheets[eval.expected_primary->slot] =
+          to_raw(eval.expected_primary->allowed_sheets.front());
+      if (eval.expected_alt.has_value() && eval.expected_alt->slot < 4 &&
+          eval.expected_alt->slot != eval.expected_primary->slot &&
+          !eval.expected_alt->allowed_sheets.empty()) {
+        sheets[eval.expected_alt->slot] =
+            to_raw(eval.expected_alt->allowed_sheets.front());
+      }
+      return sheets;
+    }
+    return std::nullopt;
+  }
+
+  const auto* entry = project_overrides->Find(sprite_id);
+  if (entry == nullptr) {
+    return GetRequiredSheets(sprite_id);
+  }
+  if (entry->kind == SpriteRequirementKind::kPage0 ||
+      entry->kind == SpriteRequirementKind::kDynamicVram) {
+    return std::array<uint8_t, 4>{0, 0, 0, 0};
+  }
+  if (entry->primary.has_value() && entry->primary->slot < 4 &&
+      !entry->primary->allowed_sheets.empty()) {
+    std::array<uint8_t, 4> sheets{};
+    sheets[entry->primary->slot] =
+        to_raw(entry->primary->allowed_sheets.front());
+    if (entry->alt_slot.has_value() && entry->alt_slot->slot < 4 &&
+        entry->alt_slot->slot != entry->primary->slot &&
+        !entry->alt_slot->allowed_sheets.empty()) {
+      sheets[entry->alt_slot->slot] =
+          to_raw(entry->alt_slot->allowed_sheets.front());
+    }
+    return sheets;
   }
   return std::nullopt;
 }

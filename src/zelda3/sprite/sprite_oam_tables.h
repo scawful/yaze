@@ -12,6 +12,9 @@
 namespace yaze {
 namespace zelda3 {
 
+class SpriteRequirementsCatalog;
+struct SpriteLocationContext;
+
 /**
  * @brief Single OAM entry for sprite rendering
  *
@@ -272,6 +275,14 @@ class SpriteOamRegistry {
    */
   static std::optional<std::array<uint8_t, 4>> GetRequiredSheets(
       uint8_t sprite_id);
+
+  /**
+   * @brief Override-aware required sheets lookup honoring project
+   *        Data/qa/sprite_requirements.json without global mutable state.
+   */
+  static std::optional<std::array<uint8_t, 4>> GetRequiredSheets(
+      uint8_t sprite_id, const SpriteRequirementsCatalog* project_overrides,
+      const SpriteLocationContext* location = nullptr);
 
   /**
    * @brief Check if a sprite has a defined layout

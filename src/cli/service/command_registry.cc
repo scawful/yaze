@@ -381,6 +381,15 @@ void CommandRegistry::RegisterHandlers(
         metadata.examples = {
             "z3ed overworld-exit-camera-audit --rom=zelda3.sfc",
             "z3ed overworld-exit-camera-audit --rom=oos168x.sfc --format=json"};
+      } else if (name == "overworld-sprite-load-audit") {
+        metadata.description =
+            "Read-only audit of overworld sprite sheets, VRAM slots, and OAM "
+            "load across areas ($00-$BF) and game states (0..2)";
+        metadata.examples = {
+            "z3ed overworld-sprite-load-audit --rom=oos168x.sfc "
+            "--project=Oracle-of-Secrets.yaze --only-issues --format=json",
+            "z3ed overworld-sprite-load-audit --rom=oos168x.sfc "
+            "--map=0x40 --state=0 --format=json"};
       } else if (name == "overworld-grouping-preflight") {
         metadata.description =
             "Read-only tall/wide/large grouping preflight before Save";

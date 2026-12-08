@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -12,10 +14,15 @@
 #include "absl/strings/string_view.h"
 
 #include "cli/service/command_registry.h"
+#include "core/project.h"
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room_links.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_map.h"
+#include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze::cli::handlers {
 namespace {
@@ -257,6 +264,426 @@ TEST(DungeonSpriteAuditTest, SpriteLoadFlagsMissingSheetsAndSlowRooms) {
   EXPECT_FALSE(reports[2].slow_risk);
   ASSERT_EQ(reports[2].missing_sheets.size(), 1u);
   EXPECT_EQ(reports[2].missing_sheets[0], 0x58);
+}
+
+constexpr const char* kTestSpriteRequirementsJson = R"json({
+  "schema": "oracle.sprite_requirements.v1",
+  "sprites": [
+    {
+      "id": "0x00",
+      "name": "Raven",
+      "kind": "static_sheet",
+      "slot": 3,
+      "allowed_sheets": ["0x84", "0x8C"],
+      "alt_slot": { "slot": 2, "allowed_sheets": ["0xBD"] },
+      "scope": "both",
+      "overrides": [],
+      "palette_row": 2,
+      "oam_tiles_max": 4
+    },
+    {
+      "id": "0x01",
+      "name": "Vulture",
+      "kind": "static_sheet",
+      "slot": 3,
+      "allowed_sheets": ["0x85"],
+      "alt_slot": null,
+      "scope": "ow",
+      "overrides": []
+    },
+    {
+      "id": "0x03",
+      "name": "Portal",
+      "kind": "page0",
+      "slot": null,
+      "allowed_sheets": [],
+      "alt_slot": null,
+      "scope": "both",
+      "overrides": []
+    },
+    {
+      "id": "0x0A",
+      "name": "EonOwl",
+      "kind": "static_sheet",
+      "slot": 0,
+      "allowed_sheets": ["0xB5"],
+      "alt_slot": null,
+      "scope": "ow",
+      "overrides": []
+    },
+    {
+      "id": "0x07",
+      "name": "BeanVendor",
+      "kind": "static_sheet",
+      "slot": 2,
+      "allowed_sheets": ["0xBD"],
+      "alt_slot": null,
+      "scope": "both",
+      "overrides": [
+        {
+          "when": {
+            "loaded_slot_not_in": { "slot": 2, "sheets": ["0xBD"] }
+          },
+          "exempt": true,
+          "note": "Dynamic NMI outside ranch"
+        }
+      ]
+    },
+    {
+      "id": "0x9E",
+      "name": "GirlMaku",
+      "kind": "static_sheet",
+      "slot": 0,
+      "allowed_sheets": ["0x88"],
+      "alt_slot": null,
+      "scope": "ow",
+      "overrides": [
+        {
+          "when": { "scope": "ow", "contract_area": "girl_maku_area" },
+          "exempt": true,
+          "note": "GirlMaku custom VRAM hook"
+        }
+      ]
+    },
+    {
+      "id": "0xB8",
+      "name": "SeaZoraCast",
+      "kind": "static_sheet",
+      "slot": 2,
+      "allowed_sheets": ["0x90"],
+      "alt_slot": null,
+      "scope": "ow",
+      "overrides": [
+        {
+          "when": { "scope": "ow", "contract_area_set": "sea_zora_cast_ow_areas" },
+          "name": "SeaZoraCast_Slot1",
+          "slot": 1,
+          "allowed_sheets": ["0x91"],
+          "alt_slot": null
+        }
+      ]
+    },
+    {
+      "id": "0xF1",
+      "name": "Korok",
+      "kind": "dynamic_vram",
+      "slot": null,
+      "allowed_sheets": [],
+      "alt_slot": null,
+      "scope": "both",
+      "overrides": [],
+      "palette_row": 3,
+      "oam_tiles_max": 9
+    }
+  ]
+})json";
+
+TEST(DungeonSpriteAuditsTest, OverworldCommandIsRegistered) {
+  auto& registry = CommandRegistry::Instance();
+  EXPECT_TRUE(registry.HasCommand("dungeon-sprite-load-audit"));
+  EXPECT_TRUE(registry.HasCommand("overworld-sprite-load-audit"));
+}
+
+TEST(DungeonSpriteAuditsTest, SpriteRequirementsParseAndEvaluate) {
+  // Break-it: malformed JSON and wrong schema must fail closed.
+  EXPECT_FALSE(zelda3::SpriteRequirementsCatalog::ParseJson("{bad json").ok());
+  EXPECT_FALSE(zelda3::SpriteRequirementsCatalog::ParseJson(
+                   R"({"schema":"wrong.v1","sprites":[]})")
+                   .ok());
+
+  auto catalog_or =
+      zelda3::SpriteRequirementsCatalog::ParseJson(kTestSpriteRequirementsJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+  const auto& catalog = *catalog_or;
+  EXPECT_TRUE(catalog.is_project_catalog());
+  EXPECT_EQ(catalog.size(), 8u);
+
+  // Break-it: raw 0 must map to 0x00, never 0x73.
+  const auto global =
+      zelda3::RawSpritesetToGlobalSheets({0x00, 0x11, 0x00, 0x12});
+  EXPECT_EQ(global, (std::array<uint8_t, 4>{0x00, 0x84, 0x00, 0x85}));
+
+  // Dungeon effective spr_gfx special-case room 0x00C9 ss 0x22.
+  EXPECT_EQ(zelda3::DungeonEffectiveSprGfx(0x00C9, 0x22), 0x22);
+  EXPECT_EQ(zelda3::DungeonEffectiveSprGfx(0x0010, 0x22), 0x62);
+
+  // Break-it: sheet present in wrong slot (slot 1 instead of slot 3) MUST fail.
+  zelda3::SpriteLocationContext wrong_slot_ctx;
+  wrong_slot_ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  wrong_slot_ctx.context_id = 0x00;
+  wrong_slot_ctx.phase = 0;
+  wrong_slot_ctx.effective_sheets = {0x00, 0x85, 0x00, 0x00};
+  const auto wrong_slot =
+      zelda3::EvaluateSpriteLocationLoad(0x01, wrong_slot_ctx, &catalog);
+  EXPECT_FALSE(wrong_slot.ok());
+  EXPECT_EQ(wrong_slot.status, zelda3::SpriteLoadStatus::kMissingSheet);
+  EXPECT_EQ(wrong_slot.diagnostic_code, "SPR-GFX-001");
+  ASSERT_TRUE(wrong_slot.expected_primary.has_value());
+  EXPECT_EQ(wrong_slot.expected_primary->slot, 3);
+  EXPECT_EQ(wrong_slot.actual_primary_sheet, 0x00);
+
+  // Alt-slot match (Raven 0x00: primary slot 3, alt_slot slot 2 = 0xBD).
+  zelda3::SpriteLocationContext alt_ctx;
+  alt_ctx.scope = zelda3::SpriteRequirementScope::kOverworld;
+  alt_ctx.effective_sheets = {0x00, 0x00, 0xBD, 0x00};
+  const auto alt_eval =
+      zelda3::EvaluateSpriteLocationLoad(0x00, alt_ctx, &catalog);
+  EXPECT_TRUE(alt_eval.ok());
+  EXPECT_EQ(alt_eval.status, zelda3::SpriteLoadStatus::kSatisfied);
+  EXPECT_EQ(alt_eval.matched_slot, 2);
+
+  // Page-0 and dynamic_vram exemptions.
+  EXPECT_EQ(
+      zelda3::EvaluateSpriteLocationLoad(0x03, wrong_slot_ctx, &catalog).status,
+      zelda3::SpriteLoadStatus::kExemptPage0);
+  EXPECT_EQ(
+      zelda3::EvaluateSpriteLocationLoad(0xF1, wrong_slot_ctx, &catalog).status,
+      zelda3::SpriteLoadStatus::kExemptDynamic);
+
+  // Contextual overrides: loaded_slot_not_in, contract_area, contract_area_set.
+  EXPECT_EQ(
+      zelda3::EvaluateSpriteLocationLoad(0x07, wrong_slot_ctx, &catalog).status,
+      zelda3::SpriteLoadStatus::kExemptOverride);
+
+  zelda3::SpriteLocationContext maku_ctx = wrong_slot_ctx;
+  maku_ctx.context_id = 0x5A;
+  EXPECT_EQ(zelda3::EvaluateSpriteLocationLoad(0x9E, maku_ctx, &catalog).status,
+            zelda3::SpriteLoadStatus::kExemptOverride);
+
+  zelda3::SpriteLocationContext zora_ctx = wrong_slot_ctx;
+  zora_ctx.context_id = 0xA6;
+  zora_ctx.effective_sheets = {0x00, 0x91, 0x00, 0x00};
+  const auto zora_eval =
+      zelda3::EvaluateSpriteLocationLoad(0xB8, zora_ctx, &catalog);
+  EXPECT_TRUE(zora_eval.ok());
+  EXPECT_EQ(zora_eval.matched_slot, 1);
+  EXPECT_EQ(zora_eval.resolved_name, "SeaZoraCast_Slot1");
+
+  // Unmapped sprite returns kUnmapped / SPR-GFX-002.
+  const auto unmapped =
+      zelda3::EvaluateSpriteLocationLoad(0xEE, wrong_slot_ctx, &catalog);
+  EXPECT_FALSE(unmapped.ok());
+  EXPECT_EQ(unmapped.status, zelda3::SpriteLoadStatus::kUnmapped);
+  EXPECT_EQ(unmapped.diagnostic_code, "SPR-GFX-002");
+
+  // Load-time sheet overrides (OW 0x40 + 0x18 + 0x0A, Rooms 0x00A8/A9/131).
+  const std::array<uint8_t, 1> eon_owl = {0x0A};
+  const auto ow40_eff = zelda3::ApplyLoadTimeSheetOverrides(
+      {0x89, 0x00, 0x00, 0x00}, zelda3::SpriteRequirementScope::kOverworld,
+      0x40, 0x18, eon_owl, &catalog.contracts());
+  EXPECT_EQ(ow40_eff[0], 0xB5);
+
+  const auto rA8_eff = zelda3::ApplyLoadTimeSheetOverrides(
+      {0xA2, 0x82, 0x90, 0xC5}, zelda3::SpriteRequirementScope::kDungeon,
+      0x00A8, 0x4A, {}, &catalog.contracts());
+  EXPECT_EQ(rA8_eff[3], 0xB2);
+
+  const auto rA9_eff = zelda3::ApplyLoadTimeSheetOverrides(
+      {0xA2, 0x82, 0x90, 0xC5}, zelda3::SpriteRequirementScope::kDungeon,
+      0x00A9, 0x4A, {}, &catalog.contracts());
+  EXPECT_EQ(rA9_eff[1], 0xB2);
+
+  const auto r131_eff = zelda3::ApplyLoadTimeSheetOverrides(
+      {0x92, 0x00, 0x95, 0xC6}, zelda3::SpriteRequirementScope::kDungeon,
+      0x0131, 0x51, {}, &catalog.contracts());
+  EXPECT_EQ(r131_eff[2], 0x8F);
+
+  // SpriteOamRegistry override-aware GetRequiredSheets honors project catalog.
+  const auto req_sheets =
+      zelda3::SpriteOamRegistry::GetRequiredSheets(0x00, &catalog, &alt_ctx);
+  ASSERT_TRUE(req_sheets.has_value());
+  EXPECT_EQ((*req_sheets)[3], static_cast<uint8_t>(0x84 - 0x73));
+  EXPECT_EQ((*req_sheets)[2], static_cast<uint8_t>(0xBD - 0x73));
+}
+
+TEST(DungeonSpriteAuditsTest, YazeProjectSpriteRequirementsRoundTrip) {
+  namespace fs = std::filesystem;
+  const fs::path tmp_dir =
+      fs::temp_directory_path() / "yaze_l343_project_req_test";
+  std::error_code ec;
+  fs::remove_all(tmp_dir, ec);
+  fs::create_directories(tmp_dir / "code" / "Data" / "qa", ec);
+
+  const fs::path req_file =
+      tmp_dir / "code" / "Data" / "qa" / "sprite_requirements.json";
+  {
+    std::ofstream out(req_file);
+    out << kTestSpriteRequirementsJson;
+  }
+
+  project::YazeProject proj;
+  proj.name = "TestProj";
+  proj.filepath = (tmp_dir / "test.yaze").string();
+  proj.code_folder = (tmp_dir / "code").string();
+  // Auto-discovery when sprite_requirements_file is empty.
+  EXPECT_EQ(fs::path(proj.SpriteRequirementsPath()).lexically_normal(),
+            req_file.lexically_normal());
+
+  // Explicit [files] sprite_requirements_file round-trip via .yaze INI.
+  const fs::path custom_req = tmp_dir / "custom_req.json";
+  proj.sprite_requirements_file = custom_req.string();
+  ASSERT_TRUE(proj.Save().ok());
+
+  project::YazeProject loaded;
+  ASSERT_TRUE(loaded.Open(proj.filepath).ok());
+  EXPECT_EQ(fs::path(loaded.SpriteRequirementsPath()).lexically_normal(),
+            custom_req.lexically_normal());
+
+  fs::remove_all(tmp_dir, ec);
+}
+
+TEST(DungeonSpriteAuditsTest, OverworldSpriteLoadAuditSyntheticRom) {
+  namespace fs = std::filesystem;
+  const fs::path tmp_dir =
+      fs::temp_directory_path() / "yaze_l343_ow_audit_test";
+  std::error_code ec;
+  fs::remove_all(tmp_dir, ec);
+  fs::create_directories(tmp_dir, ec);
+  const fs::path req_path = tmp_dir / "sprite_requirements.json";
+  {
+    std::ofstream out(req_path);
+    out << kTestSpriteRequirementsJson;
+  }
+
+  // Build a minimal 2MB ZSv3 synthetic ROM.
+  std::vector<uint8_t> data(0x200000, 0x00);
+  data[0x140145] = 0x03;  // ZSCustomOverworld v3 marker
+  // Identity parent table at kOverworldMapParentIdExpanded (0x140998) for 160 maps.
+  for (int m = 0; m < 160; ++m) {
+    data[zelda3::kOverworldMapParentIdExpanded + m] = static_cast<uint8_t>(m);
+  }
+  // Empty 0xFF sprite list at 0x4CB41 (SNES $09:CB41 -> ptr 0xCB41).
+  data[0x4CB41] = 0xFF;
+  constexpr uint16_t kEmptyPtr = 0xCB41;
+  // Expanded pointer tables at 0x141438, 0x141578, 0x1416B8 (160 entries each).
+  const int tables[3] = {0x141438, 0x141578, 0x1416B8};
+  for (int st = 0; st < 3; ++st) {
+    for (int m = 0; m < 160; ++m) {
+      data[tables[st] + m * 2] = kEmptyPtr & 0xFF;
+      data[tables[st] + m * 2 + 1] = (kEmptyPtr >> 8) & 0xFF;
+    }
+  }
+
+  // Map 0x00 Phase 0: spr_gfx = 0x01 -> slot 3 = 0x84 (raw 0x11).
+  // Sprite list at 0x4CB50 ($09:CB50): Raven (0x00) + OW Overlord (0xF4).
+  data[zelda3::kOverworldSpriteset + 0x00] = 0x01;
+  data[zelda3::kSpriteBlocksetTablePc + 0x01 * 4 + 3] = 0x11;  // 0x73+0x11=0x84
+  data[0x4CB50] = 0x04;
+  data[0x4CB51] = 0x08;
+  data[0x4CB52] = 0x00;  // Raven
+  data[0x4CB53] = 0x05;
+  data[0x4CB54] = 0x09;
+  data[0x4CB55] = 0xF4;  // OW Overlord (must be skipped)
+  data[0x4CB56] = 0xFF;
+  data[tables[0] + 0x00 * 2] = 0x50;
+  data[tables[0] + 0x00 * 2 + 1] = 0xCB;
+
+  // Map 0x00 Phase 1: spr_gfx = 0x02 -> slot 1 = 0x85 (wrong slot for Vulture 0x01!).
+  // Sprite list at 0x4CB60 ($09:CB60): Vulture (0x01).
+  data[zelda3::kOverworldSpriteset + 0x00 + 0x40] = 0x02;
+  data[zelda3::kSpriteBlocksetTablePc + 0x02 * 4 + 1] =
+      0x12;  // 0x73+0x12=0x85 in slot 1
+  data[0x4CB60] = 0x06;
+  data[0x4CB61] = 0x0A;
+  data[0x4CB62] = 0x01;  // Vulture (requires slot 3 = 0x85)
+  data[0x4CB63] = 0xFF;
+  data[tables[1] + 0x00 * 2] = 0x60;
+  data[tables[1] + 0x00 * 2 + 1] = 0xCB;
+
+  // Map 0x40 Phase 0: spr_gfx = 0x18 -> slot 0 = 0x89 (raw 0x16), EonOwl (0x0A) present ->
+  // load-time override maps slot 0 to 0xB5 so EonOwl passes!
+  data[zelda3::kOverworldSpriteset + 0x40 + 0x80] = 0x18;
+  data[zelda3::kSpriteBlocksetTablePc + 0x18 * 4 + 0] = 0x16;  // 0x73+0x16=0x89
+  data[0x4CB70] = 0x02;
+  data[0x4CB71] = 0x03;
+  data[0x4CB72] = 0x0A;  // EonOwl
+  data[0x4CB73] = 0xFF;
+  data[tables[0] + 0x40 * 2] = 0x70;
+  data[tables[0] + 0x40 * 2 + 1] = 0xCB;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  OverworldSpriteLoadAuditCommandHandler handler;
+  std::string out;
+  const auto status = handler.Run(
+      {"--requirements=" + req_path.string(), "--only-issues", "--format=json"},
+      &rom, &out);
+  ASSERT_TRUE(status.ok()) << status;
+
+  const auto doc = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << out;
+  EXPECT_EQ(doc["requirements_source"].get<std::string>(), "project_json");
+  EXPECT_EQ(doc["map_capacity"].get<int>(), 160);
+  EXPECT_EQ(doc["missing_gfx_area_phases"].get<int>(), 1);
+  EXPECT_EQ(doc["missing_gfx_placements"].get<int>(), 1);
+  EXPECT_EQ(doc["unmapped_placements"].get<int>(), 0);
+  ASSERT_EQ(doc["findings"].size(), 1u);
+  EXPECT_EQ(doc["findings"][0]["id"].get<std::string>(),
+            "overworld_sprite_missing_gfx");
+  EXPECT_EQ(doc["findings"][0]["finding_key"].get<std::string>(),
+            "overworld_sprite_load_audit.missing_gfx.m00.p1.i0.s01");
+  EXPECT_EQ(doc["findings"][0]["jump_target"]["kind"].get<std::string>(),
+            "overworld");
+  EXPECT_EQ(doc["findings"][0]["jump_target"]["id"].get<int>(), 0);
+
+  // Verify Map 0x00 Phase 0 skipped the overlord and passed cleanly.
+  std::string p0_out;
+  ASSERT_TRUE(handler
+                  .Run({"--requirements=" + req_path.string(), "--map=0x00",
+                        "--state=0", "--format=json"},
+                       &rom, &p0_out)
+                  .ok());
+  const auto p0_doc = nlohmann::json::parse(p0_out, nullptr, false);
+  ASSERT_FALSE(p0_doc.is_discarded());
+  ASSERT_EQ(p0_doc["areas"].size(), 1u);
+  EXPECT_EQ(p0_doc["areas"][0]["sprite_count"].get<int>(), 1);
+  EXPECT_EQ(p0_doc["areas"][0]["overlord_count"].get<int>(), 1);
+  EXPECT_TRUE(p0_doc["findings"].empty());
+
+  // Verify Map 0x40 Phase 0 satisfied EonOwl via load-time override.
+  std::string m40_out;
+  ASSERT_TRUE(handler
+                  .Run({"--requirements=" + req_path.string(), "--map=0x40",
+                        "--state=0", "--format=json"},
+                       &rom, &m40_out)
+                  .ok());
+  const auto m40_doc = nlohmann::json::parse(m40_out, nullptr, false);
+  ASSERT_FALSE(m40_doc.is_discarded());
+  EXPECT_TRUE(m40_doc["findings"].empty());
+  EXPECT_EQ(m40_doc["areas"][0]["effective_sheets"][0].get<std::string>(),
+            "0xB5");
+
+  fs::remove_all(tmp_dir, ec);
+}
+
+TEST(DungeonSpriteAuditsTest, AuditSpriteLoadsHonorsProjectCatalogSlotRules) {
+  auto catalog_or =
+      zelda3::SpriteRequirementsCatalog::ParseJson(kTestSpriteRequirementsJson);
+  ASSERT_TRUE(catalog_or.ok());
+
+  RoomSpriteLoadInput room;
+  room.room_id = 0x0010;
+  room.spriteset = 0x05;
+  room.effective_spr_gfx = 0x45;
+  // Slot 1 has 0x85 (raw 0x12), Slot 3 is 0x00 -> Vulture (0x01) must fail!
+  room.spriteset_values = {0x00, 0x12, 0x4A, 0x00};  // slot 2 = 0xBD
+  room.sprite_placements = {
+      EncounterSprite{0x00, 4, 5, false,
+                      0},  // Raven: alt_slot slot 2 = 0xBD -> OK
+      EncounterSprite{0x01, 6, 7, false, 0},  // Vulture: slot 3 != 0x85 -> FAIL
+      EncounterSprite{0x03, 8, 9, false, 0},  // Portal: page0 -> OK
+      EncounterSprite{0x0C, 1, 2, true, 0},   // Overlord -> skipped
+  };
+
+  const auto reports = AuditSpriteLoads({room}, nullptr, {}, &*catalog_or);
+  ASSERT_EQ(reports.size(), 1u);
+  EXPECT_TRUE(reports[0].missing_gfx);
+  EXPECT_EQ(reports[0].sprite_count, 3);
+  ASSERT_EQ(reports[0].placement_issues.size(), 1u);
+  EXPECT_EQ(reports[0].placement_issues[0].sprite_id, 0x01);
+  EXPECT_EQ(reports[0].placement_issues[0].required_slot, 3);
+  EXPECT_EQ(reports[0].placement_issues[0].diagnostic_code, "SPR-GFX-001");
 }
 
 }  // namespace

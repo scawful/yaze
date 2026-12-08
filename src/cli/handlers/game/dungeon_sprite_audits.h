@@ -4,11 +4,14 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze::cli::handlers {
 
@@ -135,13 +138,31 @@ struct SpriteDrawCost {
 
 using SpriteDrawLookup = std::function<SpriteDrawCost(int sprite_id)>;
 
+struct SpriteAuditPlacementIssue {
+  int actor_index = 0;
+  uint8_t sprite_id = 0;
+  std::string sprite_name;
+  int x = 0;
+  int y = 0;
+  int required_slot = -1;
+  uint8_t loaded_sheet = 0;
+  std::vector<uint8_t> expected_sheets;
+  std::optional<zelda3::SpriteSlotRequirement> alt_slot;
+  std::string status;           // "missing_sheet" or "unmapped"
+  std::string diagnostic_code;  // "SPR-GFX-001" or "SPR-GFX-002"
+  std::string note;
+};
+
 struct RoomSpriteLoadInput {
   int room_id = 0;
   int spriteset = 0;
+  uint8_t effective_spr_gfx = 0;
   bool spriteset_ok = true;
   std::array<uint8_t, 4> spriteset_values{};
+  std::array<uint8_t, 4> effective_sheets{};
   std::array<uint8_t, 8> sheets{};
   std::vector<int> sprite_ids;
+  std::vector<EncounterSprite> sprite_placements;
 };
 
 struct SpriteTypeLoad {
@@ -155,8 +176,10 @@ struct SpriteTypeLoad {
 struct RoomSpriteLoadReport {
   int room_id = 0;
   int spriteset = 0;
+  uint8_t effective_spr_gfx = 0;
   bool spriteset_ok = true;
   std::array<uint8_t, 4> spriteset_values{};
+  std::array<uint8_t, 4> effective_sheets{};
   std::array<uint8_t, 8> sheets{};
   int sprite_count = 0;
   int oam_estimate = 0;
@@ -165,6 +188,7 @@ struct RoomSpriteLoadReport {
   bool slow_risk = false;
   std::vector<uint8_t> missing_sheets;
   std::vector<SpriteTypeLoad> types;
+  std::vector<SpriteAuditPlacementIssue> placement_issues;
 };
 
 struct SpriteLoadThresholds {
@@ -173,12 +197,49 @@ struct SpriteLoadThresholds {
   int slow_cost = 32;
 };
 
-// `required_sheets` are compared with the room's four spriteset bytes.
-// `missing_gfx` is an unreadable spriteset or a required value the room does
-// not load. `slow_risk` is count, OAM, or cost at the thresholds.
+// `required_sheets` are compared with the room's four spriteset bytes when
+// `requirements == nullptr` (legacy vanilla behavior). When `requirements` is
+// a project catalog (`oracle.sprite_requirements.v1`), slot-specific Page-1
+// matching, `alt_slot`, `page0`/`dynamic_vram` exemptions, and contextual
+// overrides are evaluated per placement.
 std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     const std::vector<RoomSpriteLoadInput>& rooms,
-    const SpriteDrawLookup& lookup, const SpriteLoadThresholds& thresholds);
+    const SpriteDrawLookup& lookup, const SpriteLoadThresholds& thresholds,
+    const zelda3::SpriteRequirementsCatalog* requirements = nullptr);
+
+struct OverworldAreaPhaseSpriteAudit {
+  int map_id = 0;
+  int parent_map_id = 0;
+  int game_state = 0;  // 0, 1, 2
+  uint8_t spr_gfx = 0;
+  bool spriteset_ok = true;
+  std::array<uint8_t, 4> effective_sheets{};
+  int sprite_count = 0;
+  int overlord_count = 0;
+  int estimated_oam_tiles = 0;
+  bool likely_lag = false;
+  std::string stream_error;
+  std::vector<SpriteAuditPlacementIssue> missing_gfx;
+};
+
+struct OverworldSpriteLoadAuditOptions {
+  std::optional<int> map_id;      // Filter to a single map (0x00..0xBF)
+  std::optional<int> game_state;  // Filter to phase 0, 1, or 2
+  bool include_tail = true;       // Scan 0xA0..0xBF when OOSOW192 is valid
+  bool roots_only = false;        // Skip child maps (parent != map_id)
+  int slow_sprite_threshold = 12;
+  int slow_tile_threshold = 44;
+  bool only_issues = false;
+};
+
+struct OverworldSpriteLoadAuditResult {
+  int map_capacity = 160;
+  std::vector<OverworldAreaPhaseSpriteAudit> areas;
+};
+
+absl::StatusOr<OverworldSpriteLoadAuditResult> AuditOverworldSpriteLoads(
+    const Rom& rom, const OverworldSpriteLoadAuditOptions& options,
+    const zelda3::SpriteRequirementsCatalog* requirements = nullptr);
 
 class DungeonEncounterCensusCommandHandler : public resources::CommandHandler {
  public:
@@ -219,8 +280,30 @@ class DungeonSpriteLoadAuditCommandHandler : public resources::CommandHandler {
     return "Dungeon Sprite Load Audit";
   }
   std::string GetUsage() const override {
-    return "dungeon-sprite-load-audit [--room <hex>] [--slow-sprites <n>] "
-           "[--slow-oam <n>] [--slow-cost <n>] [--format <json|text>]";
+    return "dungeon-sprite-load-audit [--room <hex>] [--project <path>] "
+           "[--code-folder <dir>] [--requirements <json>] [--only-issues] "
+           "[--slow-sprites <n>] [--slow-oam <n>] [--slow-cost <n>] "
+           "[--format <json|text>]";
+  }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+class OverworldSpriteLoadAuditCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-sprite-load-audit"; }
+  std::string GetOutputTitle() const override {
+    return "Overworld Sprite Load Audit";
+  }
+  std::string GetUsage() const override {
+    return "overworld-sprite-load-audit [--map <hex>] [--state <0|1|2>] "
+           "[--project <path>] [--code-folder <dir>] [--requirements <json>] "
+           "[--no-tail] [--roots-only] [--slow-sprites <n>] [--slow-tiles <n>] "
+           "[--only-issues] [--format <json|text>]";
   }
   bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;

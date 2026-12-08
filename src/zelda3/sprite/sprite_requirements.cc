@@ -1,0 +1,909 @@
+#include "zelda3/sprite/sprite_requirements.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <regex>
+#include <sstream>
+#include <utility>
+
+#include "absl/status/status.h"
+#include "absl/strings/str_format.h"
+#include "nlohmann/json.hpp"
+#include "zelda3/sprite/sprite_oam_tables.h"
+
+namespace yaze::zelda3 {
+namespace {
+
+using nlohmann::json;
+
+absl::StatusOr<int> ParseHexOrInt(const json& value, std::string_view field) {
+  if (value.is_number_integer()) {
+    return value.get<int>();
+  }
+  if (!value.is_string()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "sprite_requirements: '%s' must be an integer or hex string", field));
+  }
+  std::string text = value.get<std::string>();
+  size_t pos = 0;
+  while (pos < text.size() &&
+         std::isspace(static_cast<unsigned char>(text[pos]))) {
+    ++pos;
+  }
+  text = text.substr(pos);
+  while (!text.empty() &&
+         std::isspace(static_cast<unsigned char>(text.back()))) {
+    text.pop_back();
+  }
+  if (text.empty()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("sprite_requirements: '%s' is empty", field));
+  }
+  int base = 10;
+  std::string digits = text;
+  if (digits[0] == '$') {
+    base = 16;
+    digits.erase(digits.begin());
+  } else if (digits.size() >= 2 && digits[0] == '0' &&
+             (digits[1] == 'x' || digits[1] == 'X')) {
+    base = 16;
+    digits = digits.substr(2);
+  }
+  if (digits.empty()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "sprite_requirements: invalid value '%s' for '%s'", text, field));
+  }
+  try {
+    size_t consumed = 0;
+    const int parsed = std::stoi(digits, &consumed, base);
+    if (consumed != digits.size()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "sprite_requirements: invalid value '%s' for '%s'", text, field));
+    }
+    return parsed;
+  } catch (const std::exception&) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "sprite_requirements: invalid value '%s' for '%s'", text, field));
+  }
+}
+
+absl::StatusOr<uint8_t> ParseByte(const json& value, std::string_view field) {
+  auto parsed = ParseHexOrInt(value, field);
+  if (!parsed.ok()) {
+    return parsed.status();
+  }
+  if (*parsed < 0 || *parsed > 0xFF) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("sprite_requirements: '%s' value %d out of byte range",
+                        field, *parsed));
+  }
+  return static_cast<uint8_t>(*parsed);
+}
+
+absl::StatusOr<SpriteRequirementScope> ParseScope(const json& value,
+                                                  std::string_view field) {
+  if (!value.is_string()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("sprite_requirements: '%s' must be a string", field));
+  }
+  const std::string s = value.get<std::string>();
+  if (s == "both")
+    return SpriteRequirementScope::kBoth;
+  if (s == "ow" || s == "overworld")
+    return SpriteRequirementScope::kOverworld;
+  if (s == "dungeon")
+    return SpriteRequirementScope::kDungeon;
+  return absl::InvalidArgumentError(absl::StrFormat(
+      "sprite_requirements: unknown scope '%s' in '%s'", s, field));
+}
+
+absl::StatusOr<SpriteRequirementKind> ParseKind(const json& value) {
+  if (!value.is_string()) {
+    return absl::InvalidArgumentError(
+        "sprite_requirements: 'kind' must be a string");
+  }
+  const std::string k = value.get<std::string>();
+  if (k == "static_sheet")
+    return SpriteRequirementKind::kStaticSheet;
+  if (k == "page0")
+    return SpriteRequirementKind::kPage0;
+  if (k == "dynamic_vram")
+    return SpriteRequirementKind::kDynamicVram;
+  return absl::InvalidArgumentError(
+      absl::StrFormat("sprite_requirements: unknown kind '%s'", k));
+}
+
+absl::StatusOr<std::vector<uint8_t>> ParseByteArray(const json& arr,
+                                                    std::string_view field) {
+  if (!arr.is_array()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("sprite_requirements: '%s' must be an array", field));
+  }
+  std::vector<uint8_t> out;
+  out.reserve(arr.size());
+  for (const auto& item : arr) {
+    auto b = ParseByte(item, field);
+    if (!b.ok())
+      return b.status();
+    out.push_back(*b);
+  }
+  return out;
+}
+
+absl::StatusOr<std::vector<int>> ParseIntArray(const json& arr,
+                                               std::string_view field) {
+  if (!arr.is_array()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("sprite_requirements: '%s' must be an array", field));
+  }
+  std::vector<int> out;
+  out.reserve(arr.size());
+  for (const auto& item : arr) {
+    auto v = ParseHexOrInt(item, field);
+    if (!v.ok())
+      return v.status();
+    out.push_back(*v);
+  }
+  return out;
+}
+
+absl::StatusOr<SpriteSlotRequirement> ParseSlotRequirement(
+    const json& slot_val, const json& sheets_val, std::string_view field) {
+  auto slot = ParseByte(slot_val, field);
+  if (!slot.ok())
+    return slot.status();
+  if (*slot > 3) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "sprite_requirements: '%s' slot %d outside 0..3", field, *slot));
+  }
+  auto sheets = ParseByteArray(sheets_val, field);
+  if (!sheets.ok())
+    return sheets.status();
+  return SpriteSlotRequirement{*slot, std::move(*sheets)};
+}
+
+std::string ReadTextFileIfExists(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) {
+    return {};
+  }
+  std::ifstream in(path);
+  if (!in.is_open()) {
+    return {};
+  }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+SpriteRuntimeContracts ParseRuntimeContracts(
+    const std::filesystem::path& code_root) {
+  SpriteRuntimeContracts contracts;
+  if (code_root.empty()) {
+    return contracts;
+  }
+
+  // !GirlMakuArea = $5A in Core/symbols.asm
+  if (std::string sym_txt =
+          ReadTextFileIfExists(code_root / "Core" / "symbols.asm");
+      !sym_txt.empty()) {
+    std::smatch m;
+    static const std::regex kGirlMakuRe(
+        R"(!GirlMakuArea\s*=\s*\$([0-9A-Fa-f]{2}))");
+    if (std::regex_search(sym_txt, m, kGirlMakuRe)) {
+      contracts.girl_maku_area = std::stoi(m[1].str(), nullptr, 16);
+    }
+  }
+
+  // SeaZoraCast_OwAreaTable in Sprites/NPCs/sea_zora_cast.asm
+  if (std::string szc_txt = ReadTextFileIfExists(code_root / "Sprites" /
+                                                 "NPCs" / "sea_zora_cast.asm");
+      !szc_txt.empty()) {
+    const size_t start = szc_txt.find("SeaZoraCast_OwAreaTable:");
+    const size_t end = szc_txt.find("SeaZoraCast_OwAreaTableEnd:", start);
+    if (start != std::string::npos && end != std::string::npos && end > start) {
+      const std::string block = szc_txt.substr(start, end - start);
+      static const std::regex kEntryRe(
+          R"(db\s+\$([0-9A-Fa-f]{2}),\s*!Sub_SeaZora_)");
+      std::vector<int> parsed;
+      for (std::sregex_iterator it(block.begin(), block.end(), kEntryRe), last;
+           it != last; ++it) {
+        const int area = std::stoi((*it)[1].str(), nullptr, 16);
+        if (std::find(parsed.begin(), parsed.end(), area) == parsed.end()) {
+          parsed.push_back(area);
+        }
+      }
+      if (!parsed.empty()) {
+        contracts.sea_zora_cast_ow_areas = std::move(parsed);
+      }
+    }
+  }
+
+  // EonOwl_ArrivalSheet in Sprites/NPCs/eon_owl.asm
+  if (std::string eo_txt =
+          ReadTextFileIfExists(code_root / "Sprites" / "NPCs" / "eon_owl.asm");
+      !eo_txt.empty()) {
+    const size_t start = eo_txt.find("EonOwl_ArrivalSheet:");
+    if (start != std::string::npos) {
+      const std::string tail = eo_txt.substr(start, 512);
+      static const std::regex kSsRe(
+          R"(\$0AA3\s*:\s*CMP\.b\s+#\$([0-9A-Fa-f]{2}))");
+      static const std::regex kAreaRe(
+          R"(\$8A\s*:\s*CMP\.b\s+#\$([0-9A-Fa-f]{2}))");
+      static const std::regex kSheetRe(R"(LDY\.b\s+#\$([0-9A-Fa-f]{2}))");
+      std::smatch m_ss, m_area, m_sheet;
+      if (std::regex_search(tail, m_ss, kSsRe) &&
+          std::regex_search(tail, m_area, kAreaRe) &&
+          std::regex_search(tail, m_sheet, kSheetRe)) {
+        contracts.eon_owl_spriteset =
+            static_cast<uint8_t>(std::stoi(m_ss[1].str(), nullptr, 16));
+        contracts.eon_owl_area = std::stoi(m_area[1].str(), nullptr, 16);
+        contracts.eon_owl_slot = 0;
+        contracts.eon_owl_sheet =
+            static_cast<uint8_t>(std::stoi(m_sheet[1].str(), nullptr, 16) +
+                                 kSpriteBlocksetGlobalSheetBase);
+      }
+    }
+  }
+
+  return contracts;
+}
+
+bool MatchesOverrideCondition(const SpriteOverrideCondition& when,
+                              const SpriteLocationContext& ctx,
+                              const SpriteRuntimeContracts& contracts) {
+  if (when.scope.has_value() && *when.scope != SpriteRequirementScope::kBoth &&
+      *when.scope != ctx.scope) {
+    return false;
+  }
+  if (!when.context_ids.empty() &&
+      std::find(when.context_ids.begin(), when.context_ids.end(),
+                ctx.context_id) == when.context_ids.end()) {
+    return false;
+  }
+  if (when.context_min.has_value() && ctx.context_id < *when.context_min) {
+    return false;
+  }
+  if (when.context_max.has_value() && ctx.context_id > *when.context_max) {
+    return false;
+  }
+  if (!when.phases.empty() && std::find(when.phases.begin(), when.phases.end(),
+                                        ctx.phase) == when.phases.end()) {
+    return false;
+  }
+  if (!when.spr_gfx.empty() &&
+      std::find(when.spr_gfx.begin(), when.spr_gfx.end(),
+                ctx.effective_spr_gfx) == when.spr_gfx.end()) {
+    return false;
+  }
+  if (when.loaded_slot_not_in.has_value()) {
+    const auto& cond = *when.loaded_slot_not_in;
+    if (cond.slot >= 4) {
+      return false;
+    }
+    const uint8_t loaded = ctx.effective_sheets[cond.slot];
+    if (std::find(cond.allowed_sheets.begin(), cond.allowed_sheets.end(),
+                  loaded) != cond.allowed_sheets.end()) {
+      return false;
+    }
+  }
+  if (!when.contract_area.empty()) {
+    int target_area = -1;
+    if (when.contract_area == "girl_maku_area") {
+      target_area = contracts.girl_maku_area;
+    }
+    if (ctx.context_id != target_area) {
+      return false;
+    }
+  }
+  if (!when.contract_area_set.empty()) {
+    if (when.contract_area_set == "sea_zora_cast_ow_areas") {
+      if (std::find(contracts.sea_zora_cast_ow_areas.begin(),
+                    contracts.sea_zora_cast_ow_areas.end(),
+                    ctx.context_id) == contracts.sea_zora_cast_ow_areas.end()) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ContainsByte(const std::vector<uint8_t>& vec, uint8_t value) {
+  return std::find(vec.begin(), vec.end(), value) != vec.end();
+}
+
+}  // namespace
+
+absl::StatusOr<SpriteRequirementsCatalog> SpriteRequirementsCatalog::ParseJson(
+    std::string_view json_text, const std::filesystem::path& code_root,
+    std::string_view source_path) {
+  const json doc = json::parse(json_text.begin(), json_text.end(),
+                               /*cb=*/nullptr, /*allow_exceptions=*/false);
+  if (doc.is_discarded() || !doc.is_object()) {
+    return absl::InvalidArgumentError(
+        "sprite_requirements: invalid JSON object");
+  }
+  if (!doc.contains("schema") || !doc["schema"].is_string() ||
+      doc["schema"].get<std::string>() != kSpriteRequirementsSchemaV1) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("sprite_requirements: expected schema '%s'",
+                        kSpriteRequirementsSchemaV1));
+  }
+  if (!doc.contains("sprites") || !doc["sprites"].is_array()) {
+    return absl::InvalidArgumentError(
+        "sprite_requirements: missing 'sprites' array");
+  }
+
+  SpriteRequirementsCatalog catalog;
+  catalog.source_path_ = std::string(source_path);
+  catalog.is_project_catalog_ = true;
+  catalog.contracts_ = ParseRuntimeContracts(code_root);
+
+  for (const auto& item : doc["sprites"]) {
+    if (!item.is_object()) {
+      return absl::InvalidArgumentError(
+          "sprite_requirements: each sprite entry must be an object");
+    }
+    if (!item.contains("id") || !item.contains("kind")) {
+      return absl::InvalidArgumentError(
+          "sprite_requirements: sprite entry missing 'id' or 'kind'");
+    }
+    SpriteRequirementEntry entry;
+    auto id = ParseByte(item["id"], "sprites[].id");
+    if (!id.ok())
+      return id.status();
+    entry.id = *id;
+    entry.name = item.value("name", absl::StrFormat("Sprite_0x%02X", entry.id));
+
+    auto kind = ParseKind(item["kind"]);
+    if (!kind.ok())
+      return kind.status();
+    entry.kind = *kind;
+
+    if (item.contains("scope") && !item["scope"].is_null()) {
+      auto scope = ParseScope(item["scope"], "sprites[].scope");
+      if (!scope.ok())
+        return scope.status();
+      entry.scope = *scope;
+    }
+
+    if (entry.kind == SpriteRequirementKind::kStaticSheet) {
+      if (!item.contains("slot") || item["slot"].is_null() ||
+          !item.contains("allowed_sheets")) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "sprite_requirements: static_sheet sprite 0x%02X missing slot or "
+            "allowed_sheets",
+            entry.id));
+      }
+      auto primary = ParseSlotRequirement(item["slot"], item["allowed_sheets"],
+                                          "sprites[].slot");
+      if (!primary.ok())
+        return primary.status();
+      entry.primary = std::move(*primary);
+    }
+
+    if (item.contains("alt_slot") && !item["alt_slot"].is_null()) {
+      const auto& alt = item["alt_slot"];
+      if (!alt.is_object() || !alt.contains("slot") ||
+          !alt.contains("allowed_sheets")) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "sprite_requirements: sprite 0x%02X has invalid alt_slot",
+            entry.id));
+      }
+      auto parsed_alt = ParseSlotRequirement(alt["slot"], alt["allowed_sheets"],
+                                             "sprites[].alt_slot");
+      if (!parsed_alt.ok())
+        return parsed_alt.status();
+      entry.alt_slot = std::move(*parsed_alt);
+    }
+
+    if (item.contains("palette_row") && !item["palette_row"].is_null()) {
+      auto row = ParseByte(item["palette_row"], "sprites[].palette_row");
+      if (!row.ok())
+        return row.status();
+      entry.palette_row = *row;
+    }
+    if (item.contains("oam_tiles_max") && !item["oam_tiles_max"].is_null()) {
+      auto oam =
+          ParseHexOrInt(item["oam_tiles_max"], "sprites[].oam_tiles_max");
+      if (!oam.ok())
+        return oam.status();
+      entry.oam_tiles_max = *oam;
+    }
+
+    if (item.contains("dynamic_vram") && item["dynamic_vram"].is_object()) {
+      const auto& dyn = item["dynamic_vram"];
+      SpriteDynamicVramInfo info;
+      if (dyn.contains("reads_slots") && dyn["reads_slots"].is_array()) {
+        auto v = ParseByteArray(dyn["reads_slots"], "dynamic_vram.reads_slots");
+        if (!v.ok())
+          return v.status();
+        info.reads_slots = std::move(*v);
+      }
+      if (dyn.contains("vram_slots") && dyn["vram_slots"].is_array()) {
+        auto v = ParseByteArray(dyn["vram_slots"], "dynamic_vram.vram_slots");
+        if (!v.ok())
+          return v.status();
+        info.vram_slots = std::move(*v);
+      }
+      if (dyn.contains("full_slots") && dyn["full_slots"].is_array()) {
+        auto v = ParseByteArray(dyn["full_slots"], "dynamic_vram.full_slots");
+        if (!v.ok())
+          return v.status();
+        info.full_slots = std::move(*v);
+      }
+      if (dyn.contains("tiles") && dyn["tiles"].is_array()) {
+        auto v = ParseByteArray(dyn["tiles"], "dynamic_vram.tiles");
+        if (!v.ok())
+          return v.status();
+        info.tiles = std::move(*v);
+      }
+      info.boss_dma = dyn.value("boss_dma", false);
+      entry.dynamic_vram = std::move(info);
+    }
+
+    if (item.contains("specific_tiles") && item["specific_tiles"].is_array()) {
+      for (const auto& st : item["specific_tiles"]) {
+        if (!st.is_object() || !st.contains("slot") || !st.contains("tiles")) {
+          return absl::InvalidArgumentError(
+              "sprite_requirements: invalid specific_tiles entry");
+        }
+        auto slot = ParseByte(st["slot"], "specific_tiles[].slot");
+        if (!slot.ok())
+          return slot.status();
+        auto tiles = ParseByteArray(st["tiles"], "specific_tiles[].tiles");
+        if (!tiles.ok())
+          return tiles.status();
+        entry.specific_tiles.push_back(
+            SpriteSpecificTiles{*slot, std::move(*tiles)});
+      }
+    }
+
+    if (item.contains("overrides") && item["overrides"].is_array()) {
+      for (const auto& ov : item["overrides"]) {
+        if (!ov.is_object() || !ov.contains("when") ||
+            !ov["when"].is_object()) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "sprite_requirements: sprite 0x%02X override missing 'when'",
+              entry.id));
+        }
+        SpriteRequirementOverride parsed_ov;
+        const auto& when = ov["when"];
+        if (when.contains("scope") && !when["scope"].is_null()) {
+          auto scope = ParseScope(when["scope"], "overrides[].when.scope");
+          if (!scope.ok())
+            return scope.status();
+          parsed_ov.when.scope = *scope;
+        }
+        if (when.contains("context_ids")) {
+          auto ids = ParseIntArray(when["context_ids"],
+                                   "overrides[].when.context_ids");
+          if (!ids.ok())
+            return ids.status();
+          parsed_ov.when.context_ids = std::move(*ids);
+        }
+        if (when.contains("context_min") && !when["context_min"].is_null()) {
+          auto v = ParseHexOrInt(when["context_min"],
+                                 "overrides[].when.context_min");
+          if (!v.ok())
+            return v.status();
+          parsed_ov.when.context_min = *v;
+        }
+        if (when.contains("context_max") && !when["context_max"].is_null()) {
+          auto v = ParseHexOrInt(when["context_max"],
+                                 "overrides[].when.context_max");
+          if (!v.ok())
+            return v.status();
+          parsed_ov.when.context_max = *v;
+        }
+        if (when.contains("phases")) {
+          auto ph = ParseIntArray(when["phases"], "overrides[].when.phases");
+          if (!ph.ok())
+            return ph.status();
+          parsed_ov.when.phases = std::move(*ph);
+        }
+        if (when.contains("spr_gfx")) {
+          auto sg = ParseByteArray(when["spr_gfx"], "overrides[].when.spr_gfx");
+          if (!sg.ok())
+            return sg.status();
+          parsed_ov.when.spr_gfx = std::move(*sg);
+        }
+        if (when.contains("loaded_slot_not_in") &&
+            when["loaded_slot_not_in"].is_object()) {
+          const auto& lsn = when["loaded_slot_not_in"];
+          if (!lsn.contains("slot") || !lsn.contains("sheets")) {
+            return absl::InvalidArgumentError(
+                "sprite_requirements: invalid loaded_slot_not_in");
+          }
+          auto req =
+              ParseSlotRequirement(lsn["slot"], lsn["sheets"],
+                                   "overrides[].when.loaded_slot_not_in");
+          if (!req.ok())
+            return req.status();
+          parsed_ov.when.loaded_slot_not_in = std::move(*req);
+        }
+        if (when.contains("contract_area") &&
+            when["contract_area"].is_string()) {
+          parsed_ov.when.contract_area =
+              when["contract_area"].get<std::string>();
+        }
+        if (when.contains("contract_area_set") &&
+            when["contract_area_set"].is_string()) {
+          parsed_ov.when.contract_area_set =
+              when["contract_area_set"].get<std::string>();
+        }
+
+        parsed_ov.exempt = ov.value("exempt", false);
+        parsed_ov.unmapped = ov.value("unmapped", false);
+        parsed_ov.name = ov.value("name", entry.name);
+        parsed_ov.note = ov.value("note", "");
+        if (!parsed_ov.exempt && !parsed_ov.unmapped) {
+          if (ov.contains("slot") && !ov["slot"].is_null() &&
+              ov.contains("allowed_sheets")) {
+            auto primary = ParseSlotRequirement(
+                ov["slot"], ov["allowed_sheets"], "overrides[].slot");
+            if (!primary.ok())
+              return primary.status();
+            parsed_ov.primary = std::move(*primary);
+          }
+          if (ov.contains("alt_slot") && !ov["alt_slot"].is_null()) {
+            const auto& alt = ov["alt_slot"];
+            if (!alt.is_object() || !alt.contains("slot") ||
+                !alt.contains("allowed_sheets")) {
+              return absl::InvalidArgumentError(
+                  "sprite_requirements: invalid override alt_slot");
+            }
+            auto parsed_alt = ParseSlotRequirement(
+                alt["slot"], alt["allowed_sheets"], "overrides[].alt_slot");
+            if (!parsed_alt.ok())
+              return parsed_alt.status();
+            parsed_ov.alt_slot = std::move(*parsed_alt);
+          }
+        }
+        entry.overrides.push_back(std::move(parsed_ov));
+      }
+    }
+
+    catalog.entries_[entry.id] = std::move(entry);
+  }
+
+  return catalog;
+}
+
+absl::StatusOr<SpriteRequirementsCatalog>
+SpriteRequirementsCatalog::LoadFromFile(
+    const std::filesystem::path& json_path,
+    const std::filesystem::path& code_root) {
+  std::ifstream in(json_path);
+  if (!in.is_open()) {
+    return absl::NotFoundError(absl::StrFormat(
+        "sprite_requirements: cannot open '%s'", json_path.string()));
+  }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+
+  std::filesystem::path resolved_code_root = code_root;
+  if (resolved_code_root.empty()) {
+    // If json_path is <code_root>/Data/qa/sprite_requirements.json, infer
+    // code_root from its parent hierarchy.
+    const auto qa_dir = json_path.parent_path();
+    const auto data_dir = qa_dir.parent_path();
+    if (qa_dir.filename() == "qa" && data_dir.filename() == "Data") {
+      resolved_code_root = data_dir.parent_path();
+    }
+  }
+  return ParseJson(ss.str(), resolved_code_root, json_path.string());
+}
+
+SpriteRequirementsCatalog SpriteRequirementsCatalog::BuiltinVanillaFallback() {
+  SpriteRequirementsCatalog catalog;
+  catalog.source_path_ = "<builtin_vanilla>";
+  catalog.is_project_catalog_ = false;
+  for (const SpriteOamLayout* layout : SpriteOamRegistry::GetAllLayouts()) {
+    if (layout == nullptr)
+      continue;
+    SpriteRequirementEntry entry;
+    entry.id = layout->sprite_id;
+    entry.name = layout->name ? layout->name : "";
+    entry.kind = SpriteRequirementKind::kStaticSheet;
+    entry.scope = SpriteRequirementScope::kBoth;
+    entry.oam_tiles_max = static_cast<int>(layout->tiles.size());
+    std::vector<uint8_t> allowed;
+    for (uint8_t raw : layout->required_sheets) {
+      if (raw != 0) {
+        allowed.push_back(
+            static_cast<uint8_t>(raw + kSpriteBlocksetGlobalSheetBase));
+      }
+    }
+    if (!allowed.empty()) {
+      entry.primary = SpriteSlotRequirement{0, std::move(allowed)};
+    }
+    catalog.entries_[entry.id] = std::move(entry);
+  }
+  return catalog;
+}
+
+const SpriteRequirementEntry* SpriteRequirementsCatalog::Find(
+    uint8_t sprite_id) const {
+  auto it = entries_.find(sprite_id);
+  return it == entries_.end() ? nullptr : &it->second;
+}
+
+absl::StatusOr<SpriteRequirementsCatalog> LoadSpriteRequirementsFromFile(
+    const std::filesystem::path& path, const std::filesystem::path& code_root) {
+  return SpriteRequirementsCatalog::LoadFromFile(path, code_root);
+}
+
+absl::StatusOr<SpriteRequirementsCatalog> LoadSpriteRequirementsFromJson(
+    std::string_view json_text, std::string_view source_path,
+    const std::filesystem::path& code_root) {
+  return SpriteRequirementsCatalog::ParseJson(json_text, code_root,
+                                              source_path);
+}
+
+uint8_t DungeonEffectiveSprGfx(int room_id, uint8_t room_spriteset) {
+  if (room_id == 0x00C9 && room_spriteset == 0x22) {
+    return 0x22;
+  }
+  return static_cast<uint8_t>(room_spriteset + 0x40);
+}
+
+std::array<uint8_t, 4> RawSpritesetToGlobalSheets(
+    const std::array<uint8_t, 4>& raw_bytes) {
+  std::array<uint8_t, 4> out{};
+  for (size_t i = 0; i < 4; ++i) {
+    out[i] = raw_bytes[i] == 0
+                 ? 0x00
+                 : static_cast<uint8_t>(kSpriteBlocksetGlobalSheetBase +
+                                        raw_bytes[i]);
+  }
+  return out;
+}
+
+absl::StatusOr<std::array<uint8_t, 4>> ReadSpriteBlocksetRaw(
+    const Rom& rom, uint8_t effective_spr_gfx) {
+  if (effective_spr_gfx >= kSpriteBlocksetTableCount) {
+    return absl::OutOfRangeError(
+        absl::StrFormat("effective sprite blockset 0x%02X outside 0x00..0x%02X",
+                        effective_spr_gfx, kSpriteBlocksetTableCount - 1));
+  }
+  std::array<uint8_t, 4> raw{};
+  const int pc =
+      kSpriteBlocksetTablePc + static_cast<int>(effective_spr_gfx) * 4;
+  for (int i = 0; i < 4; ++i) {
+    auto b = rom.ReadByte(pc + i);
+    if (!b.ok())
+      return b.status();
+    raw[i] = *b;
+  }
+  return raw;
+}
+
+std::array<uint8_t, 4> ApplyLoadTimeSheetOverrides(
+    const std::array<uint8_t, 4>& raw_global_sheets,
+    SpriteRequirementScope scope, int context_id, uint8_t effective_spr_gfx,
+    std::span<const uint8_t> present_sprite_ids,
+    const SpriteRuntimeContracts* contracts) {
+  std::array<uint8_t, 4> eff = raw_global_sheets;
+  const SpriteRuntimeContracts default_contracts;
+  const SpriteRuntimeContracts& c =
+      contracts != nullptr ? *contracts : default_contracts;
+
+  // 1. OW $40 ss=$18 + EonOwl ($0A) present -> Slot 0 = $B5.
+  if (scope == SpriteRequirementScope::kOverworld &&
+      context_id == c.eon_owl_area &&
+      effective_spr_gfx == c.eon_owl_spriteset && c.eon_owl_slot < 4 &&
+      std::find(present_sprite_ids.begin(), present_sprite_ids.end(), 0x0A) !=
+          present_sprite_ids.end()) {
+    eff[c.eon_owl_slot] = c.eon_owl_sheet;
+  }
+
+  // 2 & 3. D6 Goron Mines AntiKirby ($B2) slot-isolated overrides ($00A8/$00A9).
+  if (scope == SpriteRequirementScope::kDungeon && effective_spr_gfx == 0x4A) {
+    if (context_id == 0x00A8 && eff[3] == 0xC5) {
+      eff[3] = 0xB2;
+    } else if (context_id == 0x00A9 && eff[1] == 0x82) {
+      eff[1] = 0xB2;
+    }
+  }
+
+  // 4. D4 Zora Temple $0131 ss=$51 -> Slot 2 = $8F.
+  if (scope == SpriteRequirementScope::kDungeon && context_id == 0x0131 &&
+      effective_spr_gfx == 0x51) {
+    eff[2] = 0x8F;
+  }
+
+  return eff;
+}
+
+absl::StatusOr<std::array<uint8_t, 4>> ResolveEffectiveSpriteSheets(
+    const Rom& rom, SpriteRequirementScope scope, int context_id,
+    uint8_t effective_spr_gfx, std::span<const uint8_t> present_sprite_ids,
+    bool apply_oracle_load_overrides, const SpriteRuntimeContracts* contracts) {
+  auto raw = ReadSpriteBlocksetRaw(rom, effective_spr_gfx);
+  if (!raw.ok())
+    return raw.status();
+  const auto global = RawSpritesetToGlobalSheets(*raw);
+  if (!apply_oracle_load_overrides) {
+    return global;
+  }
+  return ApplyLoadTimeSheetOverrides(global, scope, context_id,
+                                     effective_spr_gfx, present_sprite_ids,
+                                     contracts);
+}
+
+absl::StatusOr<SpriteLocationContext> BuildDungeonSpriteLocationContext(
+    const Rom& rom, int room_id, uint8_t room_spriteset,
+    std::span<const uint8_t> present_sprite_ids,
+    bool apply_oracle_load_overrides, const SpriteRuntimeContracts* contracts) {
+  SpriteLocationContext ctx;
+  ctx.scope = SpriteRequirementScope::kDungeon;
+  ctx.context_id = room_id;
+  ctx.parent_id = room_id;
+  ctx.phase = -1;
+  ctx.effective_spr_gfx = DungeonEffectiveSprGfx(room_id, room_spriteset);
+  auto raw = ReadSpriteBlocksetRaw(rom, ctx.effective_spr_gfx);
+  if (!raw.ok())
+    return raw.status();
+  ctx.raw_sheets = RawSpritesetToGlobalSheets(*raw);
+  ctx.effective_sheets =
+      apply_oracle_load_overrides
+          ? ApplyLoadTimeSheetOverrides(ctx.raw_sheets, ctx.scope,
+                                        ctx.context_id, ctx.effective_spr_gfx,
+                                        present_sprite_ids, contracts)
+          : ctx.raw_sheets;
+  return ctx;
+}
+
+absl::StatusOr<SpriteLocationContext> BuildOverworldSpriteLocationContext(
+    const Rom& rom, int map_id, int parent_id, int phase, uint8_t spr_gfx,
+    std::span<const uint8_t> present_sprite_ids,
+    bool apply_oracle_load_overrides, const SpriteRuntimeContracts* contracts) {
+  SpriteLocationContext ctx;
+  ctx.scope = SpriteRequirementScope::kOverworld;
+  ctx.context_id = map_id;
+  ctx.parent_id = parent_id;
+  ctx.phase = phase;
+  ctx.effective_spr_gfx = spr_gfx;
+  auto raw = ReadSpriteBlocksetRaw(rom, ctx.effective_spr_gfx);
+  if (!raw.ok())
+    return raw.status();
+  ctx.raw_sheets = RawSpritesetToGlobalSheets(*raw);
+  ctx.effective_sheets =
+      apply_oracle_load_overrides
+          ? ApplyLoadTimeSheetOverrides(ctx.raw_sheets, ctx.scope,
+                                        ctx.context_id, ctx.effective_spr_gfx,
+                                        present_sprite_ids, contracts)
+          : ctx.raw_sheets;
+  return ctx;
+}
+
+SpriteLoadEvaluation EvaluateSpriteLocationLoad(
+    uint8_t sprite_id, const SpriteLocationContext& ctx,
+    const SpriteRequirementsCatalog* catalog) {
+  SpriteLoadEvaluation eval;
+  eval.sprite_id = sprite_id;
+
+  // Legacy vanilla fallback when no project catalog is supplied.
+  if (catalog == nullptr || !catalog->is_project_catalog()) {
+    const SpriteOamLayout* layout = SpriteOamRegistry::GetLayout(sprite_id);
+    if (layout == nullptr) {
+      eval.status = SpriteLoadStatus::kSatisfied;
+      eval.resolved_name = absl::StrFormat("Sprite_0x%02X", sprite_id);
+      return eval;
+    }
+    eval.resolved_name = layout->name ? layout->name : "";
+    eval.oam_tiles_max = static_cast<int>(layout->tiles.size());
+    std::vector<uint8_t> required_global;
+    for (uint8_t raw : layout->required_sheets) {
+      if (raw != 0) {
+        required_global.push_back(
+            static_cast<uint8_t>(raw + kSpriteBlocksetGlobalSheetBase));
+      }
+    }
+    if (required_global.empty()) {
+      eval.status = SpriteLoadStatus::kSatisfied;
+      return eval;
+    }
+    // Legacy SpriteOamLayout stores an unordered list of required sheets.
+    std::vector<uint8_t> missing;
+    for (uint8_t sheet : required_global) {
+      if (std::find(ctx.effective_sheets.begin(), ctx.effective_sheets.end(),
+                    sheet) == ctx.effective_sheets.end()) {
+        missing.push_back(sheet);
+      }
+    }
+    if (missing.empty()) {
+      eval.status = SpriteLoadStatus::kSatisfied;
+      eval.matched_slot = 0;
+    } else {
+      eval.status = SpriteLoadStatus::kMissingSheet;
+      eval.expected_primary = SpriteSlotRequirement{0, std::move(missing)};
+      eval.actual_primary_sheet = ctx.effective_sheets[0];
+      eval.diagnostic_code = "SPR-GFX-001";
+    }
+    return eval;
+  }
+
+  const SpriteRequirementEntry* entry = catalog->Find(sprite_id);
+  if (entry == nullptr) {
+    eval.status = SpriteLoadStatus::kUnmapped;
+    eval.resolved_name = absl::StrFormat("Unknown_0x%02X", sprite_id);
+    eval.diagnostic_code = "SPR-GFX-002";
+    return eval;
+  }
+
+  eval.resolved_name = entry->name;
+  eval.oam_tiles_max = entry->oam_tiles_max;
+  eval.palette_row = entry->palette_row;
+
+  if (entry->kind == SpriteRequirementKind::kPage0) {
+    eval.status = SpriteLoadStatus::kExemptPage0;
+    return eval;
+  }
+  if (entry->kind == SpriteRequirementKind::kDynamicVram) {
+    eval.status = SpriteLoadStatus::kExemptDynamic;
+    return eval;
+  }
+
+  // Evaluate contextual overrides in order before falling back to base rule.
+  std::optional<SpriteSlotRequirement> primary = entry->primary;
+  std::optional<SpriteSlotRequirement> alt_slot = entry->alt_slot;
+  for (const auto& ov : entry->overrides) {
+    if (MatchesOverrideCondition(ov.when, ctx, catalog->contracts())) {
+      eval.matched_override = true;
+      eval.note = ov.note;
+      if (!ov.name.empty()) {
+        eval.resolved_name = ov.name;
+      }
+      if (ov.exempt) {
+        eval.status = SpriteLoadStatus::kExemptOverride;
+        return eval;
+      }
+      if (ov.unmapped) {
+        eval.status = SpriteLoadStatus::kUnmapped;
+        eval.diagnostic_code = "SPR-GFX-002";
+        return eval;
+      }
+      if (ov.primary.has_value()) {
+        primary = ov.primary;
+      }
+      alt_slot = ov.alt_slot;
+      break;
+    }
+  }
+
+  if (!primary.has_value() || primary->slot >= 4) {
+    eval.status = SpriteLoadStatus::kUnmapped;
+    eval.diagnostic_code = "SPR-GFX-002";
+    return eval;
+  }
+
+  eval.expected_primary = primary;
+  eval.expected_alt = alt_slot;
+  eval.actual_primary_sheet = ctx.effective_sheets[primary->slot];
+
+  if (ContainsByte(primary->allowed_sheets,
+                   ctx.effective_sheets[primary->slot])) {
+    eval.status = SpriteLoadStatus::kSatisfied;
+    eval.matched_slot = static_cast<int>(primary->slot);
+    return eval;
+  }
+
+  if (alt_slot.has_value() && alt_slot->slot < 4 &&
+      ContainsByte(alt_slot->allowed_sheets,
+                   ctx.effective_sheets[alt_slot->slot])) {
+    eval.status = SpriteLoadStatus::kSatisfied;
+    eval.matched_slot = static_cast<int>(alt_slot->slot);
+    return eval;
+  }
+
+  eval.status = SpriteLoadStatus::kMissingSheet;
+  eval.diagnostic_code = "SPR-GFX-001";
+  return eval;
+}
+
+}  // namespace yaze::zelda3

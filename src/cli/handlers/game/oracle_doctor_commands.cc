@@ -659,9 +659,22 @@ absl::Status OracleDoctorCommandHandler::Execute(
     }
     return RunSuite("dungeon-key-balance", handler, args, rom, false, report);
   });
+  std::vector<std::string> sprite_audit_args = {"--format=json",
+                                                "--only-issues"};
+  if (auto project_arg = parser.GetString("project")) {
+    sprite_audit_args.push_back("--project=" + *project_arg);
+  }
+  if (!code_root.empty()) {
+    sprite_audit_args.push_back("--code-folder=" + code_root.string());
+  }
   maybe_heavy("dungeon-sprite-load-audit", full, [&] {
     DungeonSpriteLoadAuditCommandHandler handler;
-    return RunSuite("dungeon-sprite-load-audit", handler, {"--format=json"},
+    return RunSuite("dungeon-sprite-load-audit", handler, sprite_audit_args,
+                    rom, false, report);
+  });
+  maybe_heavy("overworld-sprite-load-audit", full, [&] {
+    OverworldSpriteLoadAuditCommandHandler handler;
+    return RunSuite("overworld-sprite-load-audit", handler, sprite_audit_args,
                     rom, false, report);
   });
 

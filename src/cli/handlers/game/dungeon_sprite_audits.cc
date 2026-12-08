@@ -1,6 +1,7 @@
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -8,16 +9,24 @@
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
+#include "cli/handlers/tools/diagnostic_types.h"
 #include "cli/util/hex_util.h"
+#include "core/project.h"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/common.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_layout.h"
+#include "zelda3/overworld/overworld_map.h"
+#include "zelda3/overworld/overworld_sprite_io.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_oam_tables.h"
+#include "zelda3/sprite/sprite_requirements.h"
 #include "zelda3/sprite/sprite_sheet_slots.h"
 
 namespace yaze::cli::handlers {
@@ -154,22 +163,6 @@ absl::Status ReadProperties(const Rom& rom,
   return absl::OkStatus();
 }
 
-absl::StatusOr<std::array<uint8_t, 4>> ReadSpritesetValues(const Rom& rom,
-                                                           int spriteset) {
-  std::array<uint8_t, 4> values{};
-  const int index = spriteset + kUnderworldSpritesetBase;
-  if (spriteset < 0 || index < 0 || index >= kSpritesetCount) {
-    return absl::OutOfRangeError(
-        absl::StrFormat("spriteset 0x%02X is outside 0x00-0x%02X", spriteset,
-                        kSpritesetCount - kUnderworldSpritesetBase - 1));
-  }
-  const int pc = kSpritesetTablePc + index * 4;
-  for (int i = 0; i < 4; ++i) {
-    ASSIGN_OR_RETURN(values[i], rom.ReadByte(pc + i));
-  }
-  return values;
-}
-
 SpriteDrawCost CostForSprite(int sprite_id, const SpriteProperty& property) {
   SpriteDrawCost cost;
   if (const zelda3::SpriteOamLayout* layout =
@@ -233,6 +226,226 @@ void EmitReasons(resources::OutputFormatter& formatter,
   for (const std::string& reason : reasons)
     formatter.AddArrayItem(reason);
   formatter.EndArray();
+}
+
+std::string FormatHexList(const std::vector<uint8_t>& bytes) {
+  std::vector<std::string> parts;
+  parts.reserve(bytes.size());
+  for (uint8_t b : bytes) {
+    parts.push_back(Hex2(b));
+  }
+  return absl::StrJoin(parts, ",");
+}
+
+void EmitFindingObject(resources::OutputFormatter& formatter,
+                       const DiagnosticFinding& finding) {
+  formatter.BeginObject();
+  formatter.AddField("id", finding.id);
+  formatter.AddField("severity", SeverityToString(finding.severity));
+  formatter.AddField("message", finding.message);
+  formatter.AddField("location", finding.location);
+  formatter.AddField("suggested_action", finding.suggested_action);
+  formatter.AddField("fixable", finding.fixable);
+  if (!finding.finding_key.empty()) {
+    formatter.AddField("finding_key", finding.finding_key);
+  }
+  if (finding.jump_target.has_value()) {
+    formatter.BeginObject("jump_target");
+    formatter.AddField("kind", finding.jump_target->kind);
+    formatter.AddField("id", finding.jump_target->id);
+    formatter.AddField("x", finding.jump_target->x);
+    formatter.AddField("y", finding.jump_target->y);
+    formatter.EndObject();
+  }
+  formatter.EndObject();
+}
+
+void EmitPlacementIssue(resources::OutputFormatter& formatter,
+                        const SpriteAuditPlacementIssue& issue) {
+  formatter.BeginObject();
+  formatter.AddField("actor_index", issue.actor_index);
+  formatter.AddField("sprite_id", Hex2(issue.sprite_id));
+  formatter.AddField("sprite_name", issue.sprite_name);
+  formatter.AddField("x", issue.x);
+  formatter.AddField("y", issue.y);
+  formatter.AddField("status", issue.status);
+  formatter.AddField("diagnostic_code", issue.diagnostic_code);
+  formatter.AddField("required_slot", issue.required_slot);
+  formatter.AddField("loaded_sheet", Hex2(issue.loaded_sheet));
+  formatter.BeginArray("expected_sheets");
+  for (uint8_t sheet : issue.expected_sheets) {
+    formatter.AddArrayItem(Hex2(sheet));
+  }
+  formatter.EndArray();
+  if (issue.alt_slot.has_value()) {
+    formatter.BeginObject("alt_slot");
+    formatter.AddField("slot", static_cast<int>(issue.alt_slot->slot));
+    formatter.BeginArray("allowed_sheets");
+    for (uint8_t sheet : issue.alt_slot->allowed_sheets) {
+      formatter.AddArrayItem(Hex2(sheet));
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  if (!issue.note.empty()) {
+    formatter.AddField("note", issue.note);
+  }
+  formatter.EndObject();
+}
+
+struct ResolvedRequirements {
+  zelda3::SpriteRequirementsCatalog catalog;
+  std::string source = "vanilla_fallback";
+  std::string path;
+};
+
+absl::StatusOr<ResolvedRequirements> ResolveRequirementsCatalog(
+    const Rom* rom, const resources::ArgumentParser& parser) {
+  namespace fs = std::filesystem;
+  std::filesystem::path code_root;
+  if (auto code_arg = parser.GetString("code-folder");
+      code_arg.has_value() && !code_arg->empty()) {
+    code_root = fs::path(*code_arg);
+  }
+
+  // 1. Explicit --requirements <json> (fails closed).
+  if (auto req_arg = parser.GetString("requirements");
+      req_arg.has_value() && !req_arg->empty()) {
+    ASSIGN_OR_RETURN(auto catalog,
+                     zelda3::SpriteRequirementsCatalog::LoadFromFile(
+                         fs::path(*req_arg), code_root));
+    return ResolvedRequirements{std::move(catalog), "project_json", *req_arg};
+  }
+
+  // 2. Explicit --project <path.yaze|.yazeproj>.
+  if (auto proj_arg = parser.GetString("project");
+      proj_arg.has_value() && !proj_arg->empty()) {
+    project::YazeProject project;
+    RETURN_IF_ERROR(project.Open(*proj_arg));
+    if (code_root.empty() && !project.code_folder.empty()) {
+      code_root = fs::path(project.GetAbsolutePath(project.code_folder));
+    }
+    const std::string req_path = project.SpriteRequirementsPath();
+    if (!req_path.empty()) {
+      ASSIGN_OR_RETURN(auto catalog,
+                       zelda3::SpriteRequirementsCatalog::LoadFromFile(
+                           fs::path(req_path), code_root));
+      return ResolvedRequirements{std::move(catalog), "project_json", req_path};
+    }
+  }
+
+  // 3. Explicit --code-folder <dir>.
+  if (!code_root.empty()) {
+    const fs::path candidate =
+        code_root / zelda3::kProjectSpriteRequirementsPath;
+    std::error_code ec;
+    if (fs::is_regular_file(candidate, ec)) {
+      ASSIGN_OR_RETURN(auto catalog,
+                       zelda3::SpriteRequirementsCatalog::LoadFromFile(
+                           candidate, code_root));
+      return ResolvedRequirements{std::move(catalog), "project_json",
+                                  candidate.string()};
+    }
+  }
+
+  // 4. Auto-discover from ROM path parent directories.
+  if (rom != nullptr && !rom->filename().empty()) {
+    std::error_code ec;
+    fs::path dir = fs::path(rom->filename()).parent_path();
+    for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+      const fs::path candidate = dir / zelda3::kProjectSpriteRequirementsPath;
+      if (fs::is_regular_file(candidate, ec)) {
+        ASSIGN_OR_RETURN(
+            auto catalog,
+            zelda3::SpriteRequirementsCatalog::LoadFromFile(candidate, dir));
+        return ResolvedRequirements{std::move(catalog), "project_json",
+                                    candidate.string()};
+      }
+      const fs::path parent = dir.parent_path();
+      if (parent == dir)
+        break;
+      dir = parent;
+    }
+  }
+
+  return ResolvedRequirements{
+      zelda3::SpriteRequirementsCatalog::BuiltinVanillaFallback(),
+      "vanilla_fallback", ""};
+}
+
+absl::StatusOr<int> ResolveOverworldParentId(
+    const Rom& rom, const zelda3::OverworldLayout& ow_layout, int map_id) {
+  if (rom::IsNativeSpecialOverworldLayout(ow_layout.lyra_layout)) {
+    auto rec = rom::LyraLayoutRecord(ow_layout.lyra_layout, rom.data(),
+                                     rom.size(), 7, map_id);
+    if (!rec || rec->empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Native parent_id unavailable for map 0x%02X", map_id));
+    }
+    return static_cast<int>((*rec)[0]);
+  }
+  if (ow_layout.supports_area_enum && map_id < zelda3::kNumOverworldMaps) {
+    ASSIGN_OR_RETURN(
+        uint8_t parent,
+        rom.ReadByte(zelda3::kOverworldMapParentIdExpanded + map_id));
+    return static_cast<int>(parent);
+  }
+  if (map_id < zelda3::kDarkWorldMapIdStart) {
+    ASSIGN_OR_RETURN(uint8_t parent,
+                     rom.ReadByte(zelda3::kOverworldMapParentId + map_id));
+    return static_cast<int>(parent);
+  }
+  if (map_id < zelda3::kSpecialWorldMapIdStart) {
+    ASSIGN_OR_RETURN(uint8_t lw_parent,
+                     rom.ReadByte(zelda3::kOverworldMapParentId +
+                                  (map_id - zelda3::kDarkWorldMapIdStart)));
+    return static_cast<int>(lw_parent + zelda3::kDarkWorldMapIdStart);
+  }
+  if (map_id == 0x81 || map_id == 0x82 || map_id == 0x89 || map_id == 0x8A) {
+    return 0x81;
+  }
+  return map_id;
+}
+
+absl::StatusOr<uint8_t> ResolveOverworldSprGfx(
+    const Rom& rom, const zelda3::OverworldLayout& ow_layout, int parent_id,
+    int phase) {
+  if (parent_id < zelda3::kDarkWorldMapIdStart) {
+    return rom.ReadByte(zelda3::kOverworldSpriteset + parent_id +
+                        phase * zelda3::kDarkWorldMapIdStart);
+  }
+  if (parent_id < zelda3::kSpecialWorldMapIdStart) {
+    return rom.ReadByte(zelda3::kOverworldSpriteset + parent_id +
+                        zelda3::kSpecialWorldMapIdStart);
+  }
+  if (rom::IsNativeSpecialOverworldLayout(ow_layout.lyra_layout)) {
+    constexpr std::array<uint16_t, 3> kGfxIds = {24, 36, 39};
+    auto rec = rom::LyraLayoutRecord(ow_layout.lyra_layout, rom.data(),
+                                     rom.size(), kGfxIds[phase], parent_id);
+    if (!rec || rec->empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Native sprite_gfx unavailable for parent 0x%02X phase %d", parent_id,
+          phase));
+    }
+    return (*rec)[0];
+  }
+  if (ow_layout.supports_area_enum) {
+    return rom.ReadByte(zelda3::kOverworldSpecialSpriteGfxGroupExpandedTemp +
+                        (parent_id - zelda3::kSpecialWorldMapIdStart));
+  }
+  return rom.ReadByte(zelda3::kOverworldSpecialSpriteGFXGroup +
+                      (parent_id - zelda3::kSpecialWorldMapIdStart));
+}
+
+int EstimateOverworldSpriteOam(uint8_t sprite_id,
+                               const zelda3::SpriteLoadEvaluation& eval) {
+  if (eval.oam_tiles_max.has_value() && *eval.oam_tiles_max > 0) {
+    return *eval.oam_tiles_max;
+  }
+  if (const auto* layout = zelda3::SpriteOamRegistry::GetLayout(sprite_id)) {
+    return static_cast<int>(layout->tiles.size());
+  }
+  return 2;
 }
 
 }  // namespace
@@ -342,29 +555,124 @@ EncounterCensus BuildEncounterCensus(
 
 std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
     const std::vector<RoomSpriteLoadInput>& rooms,
-    const SpriteDrawLookup& lookup, const SpriteLoadThresholds& thresholds) {
+    const SpriteDrawLookup& lookup, const SpriteLoadThresholds& thresholds,
+    const zelda3::SpriteRequirementsCatalog* requirements) {
+  const bool use_project_catalog =
+      requirements != nullptr && requirements->is_project_catalog();
   std::vector<RoomSpriteLoadReport> reports;
   for (const RoomSpriteLoadInput& room : rooms) {
-    if (room.sprite_ids.empty() && room.spriteset_ok)
+    const bool has_placements = !room.sprite_placements.empty();
+    if (!has_placements && room.sprite_ids.empty() && room.spriteset_ok)
       continue;
     RoomSpriteLoadReport report;
     report.room_id = room.room_id;
     report.spriteset = room.spriteset;
+    report.effective_spr_gfx =
+        room.effective_spr_gfx != 0
+            ? room.effective_spr_gfx
+            : zelda3::DungeonEffectiveSprGfx(
+                  room.room_id, static_cast<uint8_t>(room.spriteset));
     report.spriteset_ok = room.spriteset_ok;
     report.spriteset_values = room.spriteset_values;
-    report.sheets = room.sheets;
-    std::map<int, int> counts;
-    for (int id : room.sprite_ids) {
-      if (id < 0 || id > 255)
-        continue;
-      ++counts[id];
-      ++report.sprite_count;
+    report.effective_sheets = room.effective_sheets;
+    if (report.effective_sheets == std::array<uint8_t, 4>{0, 0, 0, 0} &&
+        room.spriteset_ok) {
+      const auto raw_global =
+          zelda3::RawSpritesetToGlobalSheets(room.spriteset_values);
+      report.effective_sheets =
+          use_project_catalog
+              ? zelda3::ApplyLoadTimeSheetOverrides(
+                    raw_global, zelda3::SpriteRequirementScope::kDungeon,
+                    room.room_id, report.effective_spr_gfx, {},
+                    &requirements->contracts())
+              : raw_global;
     }
+    report.sheets = room.sheets;
+
+    std::map<int, int> counts;
+    if (has_placements) {
+      for (const auto& sp : room.sprite_placements) {
+        if (sp.overlord || sp.id < 0 || sp.id > 255)
+          continue;
+        ++counts[sp.id];
+        ++report.sprite_count;
+      }
+    } else {
+      for (int id : room.sprite_ids) {
+        if (id < 0 || id > 255)
+          continue;
+        ++counts[id];
+        ++report.sprite_count;
+      }
+    }
+
     std::set<uint8_t> loaded(room.spriteset_values.begin(),
                              room.spriteset_values.end());
     std::set<uint8_t> missing_union;
+
+    zelda3::SpriteLocationContext loc_ctx;
+    loc_ctx.scope = zelda3::SpriteRequirementScope::kDungeon;
+    loc_ctx.context_id = room.room_id;
+    loc_ctx.parent_id = room.room_id;
+    loc_ctx.phase = -1;
+    loc_ctx.effective_spr_gfx = report.effective_spr_gfx;
+    loc_ctx.raw_sheets =
+        zelda3::RawSpritesetToGlobalSheets(room.spriteset_values);
+    loc_ctx.effective_sheets = report.effective_sheets;
+
+    if (use_project_catalog && room.spriteset_ok) {
+      int actor_index = 0;
+      auto eval_one = [&](int id, int x, int y) {
+        const auto eval = zelda3::EvaluateSpriteLocationLoad(
+            static_cast<uint8_t>(id), loc_ctx, requirements);
+        if (!eval.ok()) {
+          SpriteAuditPlacementIssue issue;
+          issue.actor_index = actor_index;
+          issue.sprite_id = static_cast<uint8_t>(id);
+          issue.sprite_name = eval.resolved_name;
+          issue.x = x;
+          issue.y = y;
+          issue.status = eval.status == zelda3::SpriteLoadStatus::kUnmapped
+                             ? "unmapped"
+                             : "missing_sheet";
+          issue.diagnostic_code = eval.diagnostic_code;
+          issue.note = eval.note;
+          if (eval.expected_primary.has_value()) {
+            issue.required_slot = static_cast<int>(eval.expected_primary->slot);
+            issue.loaded_sheet = eval.actual_primary_sheet;
+            issue.expected_sheets = eval.expected_primary->allowed_sheets;
+            for (uint8_t s : issue.expected_sheets) {
+              missing_union.insert(s);
+            }
+          }
+          issue.alt_slot = eval.expected_alt;
+          report.placement_issues.push_back(std::move(issue));
+        }
+        ++actor_index;
+      };
+      if (has_placements) {
+        for (const auto& sp : room.sprite_placements) {
+          if (sp.overlord || sp.id < 0 || sp.id > 255)
+            continue;
+          eval_one(sp.id, sp.x, sp.y);
+        }
+      } else {
+        for (int id : room.sprite_ids) {
+          if (id < 0 || id > 255)
+            continue;
+          eval_one(id, 0, 0);
+        }
+      }
+    }
+
     for (const auto& [id, count] : counts) {
-      const SpriteDrawCost cost = lookup ? lookup(id) : SpriteDrawCost{};
+      SpriteDrawCost cost = lookup ? lookup(id) : SpriteDrawCost{};
+      if (use_project_catalog) {
+        if (const auto* entry = requirements->Find(static_cast<uint8_t>(id));
+            entry != nullptr && entry->oam_tiles_max.has_value()) {
+          cost.oam = *entry->oam_tiles_max;
+        }
+      }
       SpriteTypeLoad type;
       type.sprite_id = id;
       type.count = count;
@@ -374,19 +682,28 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
       report.cost_weight += cost.cost * count;
       if (!room.spriteset_ok) {
         type.missing_sheets = cost.required_sheets;
+        for (uint8_t sheet : type.missing_sheets)
+          missing_union.insert(sheet);
+      } else if (use_project_catalog) {
+        const auto eval = zelda3::EvaluateSpriteLocationLoad(
+            static_cast<uint8_t>(id), loc_ctx, requirements);
+        if (!eval.ok() && eval.expected_primary.has_value()) {
+          type.missing_sheets = eval.expected_primary->allowed_sheets;
+        }
       } else {
         for (uint8_t sheet : cost.required_sheets) {
           if (sheet != 0 && loaded.count(sheet) == 0) {
             type.missing_sheets.push_back(sheet);
           }
         }
+        for (uint8_t sheet : type.missing_sheets)
+          missing_union.insert(sheet);
       }
-      for (uint8_t sheet : type.missing_sheets)
-        missing_union.insert(sheet);
       report.types.push_back(std::move(type));
     }
     report.missing_sheets.assign(missing_union.begin(), missing_union.end());
-    report.missing_gfx = !room.spriteset_ok || !report.missing_sheets.empty();
+    report.missing_gfx = !room.spriteset_ok || !report.missing_sheets.empty() ||
+                         !report.placement_issues.empty();
     report.slow_risk = report.sprite_count >= thresholds.slow_sprites ||
                        report.oam_estimate >= thresholds.slow_oam ||
                        report.cost_weight >= thresholds.slow_cost;
@@ -397,6 +714,158 @@ std::vector<RoomSpriteLoadReport> AuditSpriteLoads(
               return a.room_id < b.room_id;
             });
   return reports;
+}
+
+absl::StatusOr<OverworldSpriteLoadAuditResult> AuditOverworldSpriteLoads(
+    const Rom& rom, const OverworldSpriteLoadAuditOptions& options,
+    const zelda3::SpriteRequirementsCatalog* requirements) {
+  if (!rom.is_loaded()) {
+    return absl::FailedPreconditionError("ROM is not loaded");
+  }
+  const auto ow_layout = zelda3::InspectOverworldLayout(
+      rom, zelda3::OverworldLayoutOptions::Defaults());
+  const bool native_special =
+      rom::IsNativeSpecialOverworldLayout(ow_layout.lyra_layout);
+  const int raw_capacity = native_special ? ow_layout.lyra_layout.capacity
+                                          : zelda3::kNumOverworldMaps;
+  const int map_capacity =
+      options.include_tail ? raw_capacity
+                           : std::min(raw_capacity, zelda3::kNumOverworldMaps);
+  const auto sprite_layout = zelda3::ResolveOverworldSpriteLayout(ow_layout);
+  const bool use_project_catalog =
+      requirements != nullptr && requirements->is_project_catalog();
+  const zelda3::SpriteRuntimeContracts* contracts =
+      use_project_catalog ? &requirements->contracts() : nullptr;
+
+  OverworldSpriteLoadAuditResult result;
+  result.map_capacity = map_capacity;
+
+  const int first_map = options.map_id.value_or(0);
+  const int last_map = options.map_id.value_or(map_capacity - 1);
+  if (first_map < 0 || last_map >= map_capacity) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("map ID out of range 0x00..0x%02X", map_capacity - 1));
+  }
+  const int first_state = options.game_state.value_or(0);
+  const int last_state = options.game_state.value_or(2);
+  if (first_state < 0 || last_state > 2) {
+    return absl::InvalidArgumentError("--state must be 0, 1, or 2");
+  }
+
+  for (int map_id = first_map; map_id <= last_map; ++map_id) {
+    ASSIGN_OR_RETURN(const int parent_id,
+                     ResolveOverworldParentId(rom, ow_layout, map_id));
+    if (options.roots_only && parent_id != map_id) {
+      continue;
+    }
+    for (int state = first_state; state <= last_state; ++state) {
+      OverworldAreaPhaseSpriteAudit audit;
+      audit.map_id = map_id;
+      audit.parent_map_id = parent_id;
+      audit.game_state = state;
+
+      auto spr_gfx_or =
+          ResolveOverworldSprGfx(rom, ow_layout, parent_id, state);
+      if (!spr_gfx_or.ok()) {
+        audit.spriteset_ok = false;
+        audit.stream_error = std::string(spr_gfx_or.status().message());
+        result.areas.push_back(std::move(audit));
+        continue;
+      }
+      audit.spr_gfx = *spr_gfx_or;
+
+      // Read raw sprite stream for (map_id, state) without full Overworld::Load().
+      absl::StatusOr<zelda3::OverworldSpriteBytes> bytes_or;
+      if (native_special) {
+        bytes_or = zelda3::ReadOverworldSpriteList(rom, ow_layout.lyra_layout,
+                                                   state, map_id);
+      } else if (map_id < sprite_layout.counts[state]) {
+        bytes_or = zelda3::ReadOverworldSpriteList(
+            rom, sprite_layout.tables[state] + map_id * 2);
+      } else {
+        bytes_or = zelda3::OverworldSpriteBytes{0xFF};
+      }
+      if (!bytes_or.ok()) {
+        audit.stream_error = std::string(bytes_or.status().message());
+        if (!options.only_issues || !audit.stream_error.empty()) {
+          result.areas.push_back(std::move(audit));
+        }
+        continue;
+      }
+
+      struct RawOwActor {
+        uint8_t y = 0;
+        uint8_t x = 0;
+        uint8_t id = 0;
+      };
+      std::vector<RawOwActor> actors;
+      std::vector<uint8_t> present_ids;
+      const auto& bytes = *bytes_or;
+      for (size_t pos = 0; pos + 2 < bytes.size() && bytes[pos] != 0xFF;
+           pos += 3) {
+        const uint8_t sy = bytes[pos] & 0x3F;
+        const uint8_t sx = bytes[pos + 1] & 0x3F;
+        const uint8_t sid = bytes[pos + 2];
+        if (sid >= 0xF3) {
+          ++audit.overlord_count;
+          continue;
+        }
+        actors.push_back(RawOwActor{sy, sx, sid});
+        present_ids.push_back(sid);
+      }
+      audit.sprite_count = static_cast<int>(actors.size());
+
+      auto loc_or = zelda3::BuildOverworldSpriteLocationContext(
+          rom, map_id, parent_id, state, audit.spr_gfx, present_ids,
+          /*apply_oracle_load_overrides=*/use_project_catalog, contracts);
+      if (!loc_or.ok()) {
+        audit.spriteset_ok = false;
+        audit.stream_error = std::string(loc_or.status().message());
+        result.areas.push_back(std::move(audit));
+        continue;
+      }
+      const auto& loc = *loc_or;
+      audit.effective_sheets = loc.effective_sheets;
+
+      for (size_t idx = 0; idx < actors.size(); ++idx) {
+        const auto& actor = actors[idx];
+        const auto eval =
+            zelda3::EvaluateSpriteLocationLoad(actor.id, loc, requirements);
+        audit.estimated_oam_tiles += EstimateOverworldSpriteOam(actor.id, eval);
+        if (!eval.ok()) {
+          SpriteAuditPlacementIssue issue;
+          issue.actor_index = static_cast<int>(idx);
+          issue.sprite_id = actor.id;
+          issue.sprite_name = eval.resolved_name;
+          issue.x = actor.x;
+          issue.y = actor.y;
+          issue.status = eval.status == zelda3::SpriteLoadStatus::kUnmapped
+                             ? "unmapped"
+                             : "missing_sheet";
+          issue.diagnostic_code = eval.diagnostic_code;
+          issue.note = eval.note;
+          if (eval.expected_primary.has_value()) {
+            issue.required_slot = static_cast<int>(eval.expected_primary->slot);
+            issue.loaded_sheet = eval.actual_primary_sheet;
+            issue.expected_sheets = eval.expected_primary->allowed_sheets;
+          }
+          issue.alt_slot = eval.expected_alt;
+          audit.missing_gfx.push_back(std::move(issue));
+        }
+      }
+
+      audit.likely_lag =
+          audit.sprite_count >= options.slow_sprite_threshold ||
+          audit.estimated_oam_tiles >= options.slow_tile_threshold;
+
+      const bool has_issue = !audit.missing_gfx.empty() ||
+                             !audit.stream_error.empty() || !audit.spriteset_ok;
+      if (!options.only_issues || has_issue) {
+        result.areas.push_back(std::move(audit));
+      }
+    }
+  }
+  return result;
 }
 
 resources::CommandHandler::Descriptor
@@ -624,9 +1093,18 @@ DungeonSpriteLoadAuditCommandHandler::Describe() const {
   descriptor.display_name = GetName();
   descriptor.summary =
       "Per-room sprite count, spriteset sheets, OAM estimate and cost. Flags "
-      "missing sheets and rooms over the slow thresholds.";
+      "missing sheets (slot-aware with project sprite_requirements.json) and "
+      "rooms over the slow thresholds.";
   descriptor.entries = {
       {"--room", "Limit the report to one room.", ""},
+      {"--project",
+       "Project file (.yaze/.yazeproj) to locate sprite_requirements.json.",
+       ""},
+      {"--code-folder",
+       "Project code folder containing Data/qa/sprite_requirements.json.", ""},
+      {"--requirements", "Explicit path to sprite_requirements.json.", ""},
+      {"--only-issues",
+       "Only emit rooms with missing graphics or unreadable spritesets.", ""},
       {"--slow-sprites", "Sprite count that marks a room slow.", "8"},
       {"--slow-oam", "OAM estimate that marks a room slow.", "16"},
       {"--slow-cost", "Cost weight that marks a room slow.", "32"},
@@ -658,6 +1136,13 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
                    OptionalPositive(parser, "slow-oam", 16));
   ASSIGN_OR_RETURN(thresholds.slow_cost,
                    OptionalPositive(parser, "slow-cost", 32));
+  const bool only_issues = parser.HasFlag("only-issues");
+
+  ASSIGN_OR_RETURN(const auto resolved_req,
+                   ResolveRequirementsCatalog(rom, parser));
+  const zelda3::SpriteRequirementsCatalog* req_ptr =
+      resolved_req.catalog.is_project_catalog() ? &resolved_req.catalog
+                                                : nullptr;
 
   std::array<SpriteProperty, 256> properties{};
   RETURN_IF_ERROR(ReadProperties(*rom, &properties));
@@ -671,51 +1156,139 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     RoomSpriteLoadInput input;
     input.room_id = room_id;
     input.spriteset = room.spriteset();
-    if (auto values = ReadSpritesetValues(*rom, input.spriteset); values.ok()) {
+    input.effective_spr_gfx = zelda3::DungeonEffectiveSprGfx(
+        room_id, static_cast<uint8_t>(room.spriteset()));
+    if (auto values =
+            zelda3::ReadSpriteBlocksetRaw(*rom, input.effective_spr_gfx);
+        values.ok()) {
       input.spriteset_values = *values;
       input.sheets = zelda3::SpriteSheetSlots(input.spriteset_values, true);
+      const auto raw_global =
+          zelda3::RawSpritesetToGlobalSheets(input.spriteset_values);
+      input.effective_sheets =
+          req_ptr != nullptr
+              ? zelda3::ApplyLoadTimeSheetOverrides(
+                    raw_global, zelda3::SpriteRequirementScope::kDungeon,
+                    room_id, input.effective_spr_gfx, {}, &req_ptr->contracts())
+              : raw_global;
     } else {
       input.spriteset_ok = false;
     }
     for (const auto& sprite : room.GetSprites()) {
       if (sprite.deleted())
         continue;
+      // Underworld Overlord check ($09:C353 CMP #$E0 -> subtype low 3 bits == 7).
+      const bool is_overlord =
+          sprite.IsOverlord() || ((sprite.subtype() & 0x07) == 0x07);
+      if (is_overlord) {
+        continue;
+      }
       input.sprite_ids.push_back(sprite.id());
+      input.sprite_placements.push_back(EncounterSprite{
+          sprite.id(), sprite.nx(), sprite.ny(), false, sprite.key_drop()});
     }
     inputs.push_back(std::move(input));
   }
 
-  const auto reports = AuditSpriteLoads(
+  const auto all_reports = AuditSpriteLoads(
       inputs,
       [&](int sprite_id) {
         return CostForSprite(sprite_id, properties[sprite_id]);
       },
-      thresholds);
+      thresholds, req_ptr);
 
   int missing_rooms = 0;
+  int missing_placements = 0;
+  int unmapped_placements = 0;
   int slow_rooms = 0;
-  for (const auto& report : reports) {
+  std::vector<DiagnosticFinding> findings;
+  std::vector<const RoomSpriteLoadReport*> emitted_reports;
+  for (const auto& report : all_reports) {
     if (report.missing_gfx)
       ++missing_rooms;
     if (report.slow_risk)
       ++slow_rooms;
+    for (const auto& issue : report.placement_issues) {
+      if (issue.status == "unmapped") {
+        ++unmapped_placements;
+      } else {
+        ++missing_placements;
+      }
+      DiagnosticFinding f;
+      f.id = issue.status == "unmapped" ? "dungeon_sprite_unmapped"
+                                        : "dungeon_sprite_missing_gfx";
+      f.severity = DiagnosticSeverity::kError;
+      f.location = absl::StrFormat("room %s (%d,%d)", HexRoom(report.room_id),
+                                   issue.x, issue.y);
+      f.finding_key = absl::StrFormat(
+          "dungeon_sprite_load_audit.%s.r%03X.i%d.s%02X",
+          issue.status == "unmapped" ? "unmapped" : "missing_gfx",
+          report.room_id, issue.actor_index, issue.sprite_id);
+      if (issue.status == "unmapped") {
+        f.message = absl::StrFormat(
+            "%s: unmapped sprite %s (%s) in room %s", issue.diagnostic_code,
+            Hex2(issue.sprite_id), issue.sprite_name, HexRoom(report.room_id));
+        f.suggested_action =
+            "Add a sprite rule in Data/qa/sprite_requirements.json";
+      } else {
+        f.message = absl::StrFormat(
+            "%s: sprite %s (%s) requires slot %d in [%s], loaded %s (ss=%s)",
+            issue.diagnostic_code, Hex2(issue.sprite_id), issue.sprite_name,
+            issue.required_slot, FormatHexList(issue.expected_sheets),
+            Hex2(issue.loaded_sheet), Hex2(report.spriteset));
+        f.suggested_action =
+            "Change the room spriteset or swap the sprite to match loaded "
+            "Page-1 sheets";
+      }
+      f.jump_target = JumpTarget{"dungeon", report.room_id, issue.x, issue.y};
+      findings.push_back(std::move(f));
+    }
+    if (!report.spriteset_ok) {
+      DiagnosticFinding f;
+      f.id = "dungeon_spriteset_invalid";
+      f.severity = DiagnosticSeverity::kError;
+      f.location = absl::StrFormat("room %s", HexRoom(report.room_id));
+      f.finding_key = absl::StrFormat(
+          "dungeon_sprite_load_audit.invalid_spriteset.r%03X", report.room_id);
+      f.message =
+          absl::StrFormat("Room %s has out-of-range spriteset %s",
+                          HexRoom(report.room_id), Hex2(report.spriteset));
+      f.suggested_action = "Set a valid dungeon spriteset index";
+      f.jump_target = JumpTarget{"dungeon", report.room_id, 0, 0};
+      findings.push_back(std::move(f));
+    }
+    if (!only_issues || report.missing_gfx) {
+      emitted_reports.push_back(&report);
+    }
   }
+
   formatter.AddField("command", GetName());
-  formatter.AddField("room_count", static_cast<int>(reports.size()));
+  formatter.AddField("requirements_source", resolved_req.source);
+  formatter.AddField("requirements_path", resolved_req.path);
+  formatter.AddField("room_count", static_cast<int>(emitted_reports.size()));
   formatter.AddField("missing_gfx_rooms", missing_rooms);
+  formatter.AddField("missing_gfx_placements", missing_placements);
+  formatter.AddField("unmapped_placements", unmapped_placements);
   formatter.AddField("slow_rooms", slow_rooms);
   formatter.AddField("slow_sprites", thresholds.slow_sprites);
   formatter.AddField("slow_oam", thresholds.slow_oam);
   formatter.AddField("slow_cost", thresholds.slow_cost);
   formatter.BeginArray("rooms");
-  for (const RoomSpriteLoadReport& report : reports) {
+  for (const RoomSpriteLoadReport* report_ptr : emitted_reports) {
+    const RoomSpriteLoadReport& report = *report_ptr;
     formatter.BeginObject();
     formatter.AddField("room", HexRoom(report.room_id));
     formatter.AddField("spriteset", Hex2(report.spriteset));
+    formatter.AddField("effective_spr_gfx", Hex2(report.effective_spr_gfx));
     formatter.AddField("spriteset_ok", report.spriteset_ok);
     formatter.BeginArray("spriteset_values");
     for (uint8_t value : report.spriteset_values) {
       formatter.AddArrayItem(Hex2(value));
+    }
+    formatter.EndArray();
+    formatter.BeginArray("effective_sheets");
+    for (uint8_t sheet : report.effective_sheets) {
+      formatter.AddArrayItem(Hex2(sheet));
     }
     formatter.EndArray();
     formatter.BeginArray("sheets");
@@ -730,6 +1303,11 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     formatter.BeginArray("missing_sheets");
     for (uint8_t sheet : report.missing_sheets) {
       formatter.AddArrayItem(Hex2(sheet));
+    }
+    formatter.EndArray();
+    formatter.BeginArray("mismatches");
+    for (const auto& issue : report.placement_issues) {
+      EmitPlacementIssue(formatter, issue);
     }
     formatter.EndArray();
     formatter.BeginArray("sprites");
@@ -750,6 +1328,199 @@ absl::Status DungeonSpriteLoadAuditCommandHandler::Execute(
     }
     formatter.EndArray();
     formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("findings");
+  for (const auto& f : findings) {
+    EmitFindingObject(formatter, f);
+  }
+  formatter.EndArray();
+  return absl::OkStatus();
+}
+
+resources::CommandHandler::Descriptor
+OverworldSpriteLoadAuditCommandHandler::Describe() const {
+  resources::CommandHandler::Descriptor descriptor;
+  descriptor.display_name = GetName();
+  descriptor.summary =
+      "Read-only audit of overworld sprite sheets, Page-1 VRAM slots, and OAM "
+      "load across areas ($00-$BF) and game states (0..2).";
+  descriptor.entries = {
+      {"--map", "Limit the audit to one overworld map (hex 0x00..0xBF).", ""},
+      {"--state", "Limit the audit to one game state (0, 1, or 2).", ""},
+      {"--project",
+       "Project file (.yaze/.yazeproj) to locate sprite_requirements.json.",
+       ""},
+      {"--code-folder",
+       "Project code folder containing Data/qa/sprite_requirements.json.", ""},
+      {"--requirements", "Explicit path to sprite_requirements.json.", ""},
+      {"--no-tail", "Skip tail special-world maps 0xA0..0xBF.", ""},
+      {"--roots-only", "Only audit root parent maps (parent == map_id).", ""},
+      {"--slow-sprites", "Sprite count that marks an area-phase slow.", "12"},
+      {"--slow-tiles", "OAM tile estimate that marks an area-phase slow.",
+       "44"},
+      {"--only-issues",
+       "Only emit area-phases with missing graphics or stream errors.", ""},
+      {"--format", "json or text. JSON is the default.", "json"},
+  };
+  return descriptor;
+}
+
+absl::Status OverworldSpriteLoadAuditCommandHandler::ValidateArgs(
+    const resources::ArgumentParser&) {
+  return absl::OkStatus();
+}
+
+absl::Status OverworldSpriteLoadAuditCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM is not loaded");
+  }
+  OverworldSpriteLoadAuditOptions options;
+  options.include_tail = !parser.HasFlag("no-tail");
+  options.roots_only = parser.HasFlag("roots-only");
+  options.only_issues = parser.HasFlag("only-issues");
+  ASSIGN_OR_RETURN(
+      options.map_id,
+      OptionalHex(parser, "map", zelda3::kExpandedMapCount - 1, "map ID"));
+  if (auto state_str = parser.GetString("state");
+      state_str.has_value() && !state_str->empty()) {
+    ASSIGN_OR_RETURN(const int state_val, parser.GetInt("state"));
+    if (state_val < 0 || state_val > 2) {
+      return absl::InvalidArgumentError("--state must be 0, 1, or 2");
+    }
+    options.game_state = state_val;
+  }
+  ASSIGN_OR_RETURN(options.slow_sprite_threshold,
+                   OptionalPositive(parser, "slow-sprites", 12));
+  ASSIGN_OR_RETURN(options.slow_tile_threshold,
+                   OptionalPositive(parser, "slow-tiles", 44));
+
+  ASSIGN_OR_RETURN(const auto resolved_req,
+                   ResolveRequirementsCatalog(rom, parser));
+  const zelda3::SpriteRequirementsCatalog* req_ptr =
+      resolved_req.catalog.is_project_catalog() ? &resolved_req.catalog
+                                                : nullptr;
+
+  ASSIGN_OR_RETURN(const auto audit_result,
+                   AuditOverworldSpriteLoads(*rom, options, req_ptr));
+
+  int missing_area_phases = 0;
+  int missing_placements = 0;
+  int unmapped_placements = 0;
+  int stream_error_count = 0;
+  int slow_area_phases = 0;
+  std::vector<DiagnosticFinding> findings;
+
+  for (const auto& area : audit_result.areas) {
+    if (!area.missing_gfx.empty())
+      ++missing_area_phases;
+    if (!area.stream_error.empty() || !area.spriteset_ok)
+      ++stream_error_count;
+    if (area.likely_lag)
+      ++slow_area_phases;
+
+    if (!area.stream_error.empty()) {
+      DiagnosticFinding f;
+      f.id = "overworld_sprite_stream_error";
+      f.severity = DiagnosticSeverity::kError;
+      f.location = absl::StrFormat("map %s phase %d", Hex2(area.map_id),
+                                   area.game_state);
+      f.finding_key =
+          absl::StrFormat("overworld_sprite_load_audit.stream_error.m%02X.p%d",
+                          area.map_id, area.game_state);
+      f.message = absl::StrFormat("Map %s phase %d sprite stream error: %s",
+                                  Hex2(area.map_id), area.game_state,
+                                  area.stream_error);
+      f.suggested_action = "Inspect overworld sprite pointer table and stream";
+      f.jump_target = JumpTarget{"overworld", area.map_id, 0, 0};
+      findings.push_back(std::move(f));
+    }
+
+    for (const auto& issue : area.missing_gfx) {
+      if (issue.status == "unmapped") {
+        ++unmapped_placements;
+      } else {
+        ++missing_placements;
+      }
+      DiagnosticFinding f;
+      f.id = issue.status == "unmapped" ? "overworld_sprite_unmapped"
+                                        : "overworld_sprite_missing_gfx";
+      f.severity = DiagnosticSeverity::kError;
+      f.location = absl::StrFormat("map %s phase %d (%d,%d)", Hex2(area.map_id),
+                                   area.game_state, issue.x, issue.y);
+      f.finding_key = absl::StrFormat(
+          "overworld_sprite_load_audit.%s.m%02X.p%d.i%d.s%02X",
+          issue.status == "unmapped" ? "unmapped" : "missing_gfx", area.map_id,
+          area.game_state, issue.actor_index, issue.sprite_id);
+      if (issue.status == "unmapped") {
+        f.message = absl::StrFormat(
+            "%s: unmapped sprite %s (%s) on map %s phase %d",
+            issue.diagnostic_code, Hex2(issue.sprite_id), issue.sprite_name,
+            Hex2(area.map_id), area.game_state);
+        f.suggested_action =
+            "Add a sprite rule in Data/qa/sprite_requirements.json";
+      } else {
+        f.message = absl::StrFormat(
+            "%s: sprite %s (%s) requires slot %d in [%s], loaded %s (ss=%s)",
+            issue.diagnostic_code, Hex2(issue.sprite_id), issue.sprite_name,
+            issue.required_slot, FormatHexList(issue.expected_sheets),
+            Hex2(issue.loaded_sheet), Hex2(area.spr_gfx));
+        f.suggested_action =
+            "Change the area sprite graphicset or swap the sprite to match "
+            "loaded Page-1 sheets";
+      }
+      f.jump_target = JumpTarget{"overworld", area.map_id, issue.x, issue.y};
+      findings.push_back(std::move(f));
+    }
+  }
+
+  formatter.AddField("command", GetName());
+  formatter.AddField("requirements_source", resolved_req.source);
+  formatter.AddField("requirements_path", resolved_req.path);
+  formatter.AddField("map_capacity", audit_result.map_capacity);
+  formatter.AddField("area_phase_count",
+                     static_cast<int>(audit_result.areas.size()));
+  formatter.AddField("missing_gfx_area_phases", missing_area_phases);
+  formatter.AddField("missing_gfx_placements", missing_placements);
+  formatter.AddField("unmapped_placements", unmapped_placements);
+  formatter.AddField("stream_error_count", stream_error_count);
+  formatter.AddField("slow_area_phases", slow_area_phases);
+
+  formatter.BeginArray("areas");
+  for (const auto& area : audit_result.areas) {
+    formatter.BeginObject();
+    formatter.AddField("map_id", Hex2(area.map_id));
+    formatter.AddField("parent_id", Hex2(area.parent_map_id));
+    formatter.AddField("state", area.game_state);
+    formatter.AddField("spriteset", Hex2(area.spr_gfx));
+    formatter.AddField("spriteset_ok", area.spriteset_ok);
+    formatter.BeginArray("effective_sheets");
+    for (uint8_t sheet : area.effective_sheets) {
+      formatter.AddArrayItem(Hex2(sheet));
+    }
+    formatter.EndArray();
+    formatter.AddField("sprite_count", area.sprite_count);
+    formatter.AddField("overlord_count", area.overlord_count);
+    formatter.AddField("estimated_oam_tiles", area.estimated_oam_tiles);
+    formatter.AddField("likely_lag", area.likely_lag);
+    if (!area.stream_error.empty()) {
+      formatter.AddField("stream_error", area.stream_error);
+    }
+    formatter.BeginArray("missing_gfx");
+    for (const auto& issue : area.missing_gfx) {
+      EmitPlacementIssue(formatter, issue);
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  formatter.BeginArray("findings");
+  for (const auto& f : findings) {
+    EmitFindingObject(formatter, f);
   }
   formatter.EndArray();
   return absl::OkStatus();

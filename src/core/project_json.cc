@@ -35,6 +35,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   overworld_shape_presets.clear();
   overworld_scratch.clear();
   overworld_flight_paths.clear();
+  sprite_requirements_file.clear();
   dungeon_tile_patterns.clear();
 #ifdef __EMSCRIPTEN__
   return absl::UnimplementedError(
@@ -100,6 +101,9 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
       if (proj.contains("overworld_flight_paths"))
         overworld_flight_paths =
             proj["overworld_flight_paths"].get<std::string>();
+      if (proj.contains("sprite_requirements_file"))
+        sprite_requirements_file =
+            proj["sprite_requirements_file"].get<std::string>();
       if (proj.contains("palette_catalog_file"))
         palette_catalog_file = proj["palette_catalog_file"].get<std::string>();
       if (proj.contains("art_catalog_file"))
@@ -509,6 +513,10 @@ absl::Status YazeProject::SaveToJsonFormat() {
   if (!overworld_flight_paths.empty()) {
     proj["overworld_flight_paths"] =
         GetRelativePath(GetAbsolutePath(overworld_flight_paths));
+  }
+  if (!sprite_requirements_file.empty()) {
+    proj["sprite_requirements_file"] =
+        GetRelativePath(GetAbsolutePath(sprite_requirements_file));
   }
   proj["palette_catalog_file"] =
       GetRelativePath(GetAbsolutePath(palette_catalog_file));

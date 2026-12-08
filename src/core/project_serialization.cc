@@ -418,6 +418,10 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
     file << "overworld_flight_paths="
          << GetRelativePath(GetAbsolutePath(overworld_flight_paths)) << "\n";
   }
+  if (!sprite_requirements_file.empty()) {
+    file << "sprite_requirements_file="
+         << GetRelativePath(GetAbsolutePath(sprite_requirements_file)) << "\n";
+  }
   if (!dungeon_tile_patterns.empty()) {
     file << "dungeon_tile_patterns="
          << GetRelativePath(GetAbsolutePath(dungeon_tile_patterns)) << "\n";
@@ -890,6 +894,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   overworld_shape_presets.clear();
   overworld_scratch.clear();
   overworld_flight_paths.clear();
+  sprite_requirements_file.clear();
   dungeon_tile_patterns.clear();
   file_passthrough = ProjectFilePassthrough{};
   atlas = AtlasSettings{};
@@ -986,6 +991,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         overworld_scratch = value;
       else if (key == "overworld_flight_paths")
         overworld_flight_paths = value;
+      else if (key == "sprite_requirements_file")
+        sprite_requirements_file = value;
       else if (key == "dungeon_tile_patterns")
         dungeon_tile_patterns = value;
       else if (key == "cutscene_shots")

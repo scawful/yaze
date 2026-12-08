@@ -487,6 +487,10 @@ struct YazeProject {
   // overworld_flight_paths). When empty, OverworldFlightPathsPath() checks
   // `<code_folder>/Data/overworld/magic_bean_spots.json` if present.
   std::string overworld_flight_paths;
+  // Optional project-scoped sprite sheet requirements JSON ([files]
+  // sprite_requirements_file). When empty, SpriteRequirementsPath() checks
+  // `<code_folder>/Data/qa/sprite_requirements.json` if present.
+  std::string sprite_requirements_file;
   // Read-only literal ASM tile patterns for the standard dungeon renderer.
   std::string dungeon_tile_patterns;
   // Tracked custom collision source kept in step with the ROM on every save
@@ -761,6 +765,11 @@ struct YazeProject {
   // `<code_folder>/Data/overworld/magic_bean_spots.json` when it exists.
   // Empty when neither is configured or present.
   std::string OverworldFlightPathsPath() const;
+  // Project-scoped sprite requirements JSON path. Honors [files]
+  // sprite_requirements_file when set; otherwise auto-discovers
+  // `<code_folder>/Data/qa/sprite_requirements.json` when it exists.
+  // Empty when neither is configured or present.
+  std::string SpriteRequirementsPath() const;
   // Configured patched/output ROM path when readable on disk (resolved from
   // hack_manifest.build_pipeline.patched_rom, build_target, or output_folder).
   // Empty when no matching output ROM exists.
