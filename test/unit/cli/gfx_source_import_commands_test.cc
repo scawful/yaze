@@ -70,9 +70,13 @@ class GfxSourceImportTest : public ::testing::Test {
                               {"decoded_sha256", digest},
                               {"why", "shared row"}});
     spec_ = spec.dump(2) + "\n";
-    std::ofstream(repo_ / "Data/graphics/source_sprite_sheets.json") << spec_;
+    std::ofstream(repo_ / "Data/graphics/source_sprite_sheets.json",
+                  std::ios::binary)
+        << spec_;
     claims_ = FormatWindowSheetClaims("claims", {{"W0 $E3", {"30"}}});
-    std::ofstream(repo_ / "Data/graphics/window_sheet_claims.json") << claims_;
+    std::ofstream(repo_ / "Data/graphics/window_sheet_claims.json",
+                  std::ios::binary)
+        << claims_;
   }
   void TearDown() override {
     std::error_code ec;
@@ -98,6 +102,8 @@ class GfxSourceImportTest : public ::testing::Test {
     *json = nlohmann::json::parse(output, nullptr, false);
     if (json->is_discarded())
       *json = nlohmann::json::object();
+    if (!status.ok())
+      (*json)["status"] = status.ToString();
     return status;
   }
 
