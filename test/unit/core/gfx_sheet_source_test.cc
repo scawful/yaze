@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -941,8 +942,14 @@ TEST_F(GfxSheetSourceTest,
   Bind();
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 
+  // World 4 (minish) is valid; 5 is not.
   spec = valid;
   spec["sheets"][0]["worlds"] = {4};
+  Bind();
+  EXPECT_TRUE(GfxSheetSource::Load(project).ok());
+
+  spec = valid;
+  spec["sheets"][0]["worlds"] = {5};
   Bind();
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 
@@ -955,6 +962,41 @@ TEST_F(GfxSheetSourceTest,
                             {"why", "invalid on legacy sprite_sheet"}});
   Bind();
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+}
+
+TEST_F(GfxSheetSourceTest, WindowWorldsAssignMapsAndRoomsUnderTheirFlags) {
+  fs::create_directories(root / "Config");
+  Write(root / "Config/feature_flags.asm",
+        "!ENABLE_MINISH_WORLD_CONTENT = 1\n!ENABLE_OFF_THING = 0\n");
+  spec["window_worlds"] = Json::array({
+      {{"map", "0x93"},
+       {"world", 4},
+       {"flag", "ENABLE_MINISH_WORLD_CONTENT"},
+       {"why", "Minish Village"}},
+      {{"room", "0x14D"}, {"world", 4}},
+      {{"map", "0x94"}, {"world", 4}, {"flag", "ENABLE_OFF_THING"}},
+  });
+  const Json valid = spec;
+  Bind();
+  auto loaded = GfxSheetSource::Load(project);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  EXPECT_EQ(loaded->window_map_worlds(), (std::map<int, uint8_t>{{0x93, 4}}));
+  EXPECT_EQ(loaded->window_room_worlds(), (std::map<int, uint8_t>{{0x14D, 4}}));
+
+  const auto expect_bad = [&](auto mutate) {
+    spec = valid;
+    mutate(spec["window_worlds"]);
+    Bind();
+    EXPECT_FALSE(GfxSheetSource::Load(project).ok()) << spec.dump();
+  };
+  expect_bad([](Json& w) { w[0]["world"] = 3; });  // maps never read dungeon
+  expect_bad([](Json& w) { w[0]["world"] = 5; });
+  expect_bad([](Json& w) { w[0]["map"] = "0xC0"; });
+  expect_bad([](Json& w) { w[1]["map"] = "0x10"; });  // both map and room
+  expect_bad([](Json& w) { w[1]["color"] = "red"; });
+  expect_bad([](Json& w) { w.push_back({{"map", "0x93"}, {"world", 0}}); });
+  expect_bad([](Json& w) { w[0]["flag"] = "ENABLE_UNDEFINED_X"; });
+  expect_bad([](Json& w) { w = Json::object(); });
 }
 
 TEST_F(GfxSheetSourceTest, MultipleFlaggedVariantsExposeActiveFlaggedVariant) {

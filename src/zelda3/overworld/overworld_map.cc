@@ -28,6 +28,12 @@ namespace yaze::zelda3 {
 
 namespace {
 
+std::optional<GfxSheetWindowWorld> MapWindowWorld(const GameData* game_data,
+                                                  int map_id) {
+  return game_data != nullptr ? game_data->OverworldMapWindowWorld(map_id)
+                              : WindowWorldForOverworldMap(map_id);
+}
+
 bool IsDeathMountainArea(int area) {
   return area == 0x03 || area == 0x05 || area == 0x07 || area == 0x43 ||
          area == 0x45 || area == 0x47;
@@ -1283,7 +1289,7 @@ void OverworldMap::LoadAreaGraphics() {
 
   graphics_warning_.clear();
   if (game_data_ != nullptr) {
-    const auto window_world = WindowWorldForOverworldMap(index_);
+    const auto window_world = game_data_->OverworldMapWindowWorld(index_);
     std::string unclaimed;
     for (int slot = 0; slot < 8; ++slot) {
       const uint8_t sheet = static_graphics_[slot];
@@ -1776,7 +1782,7 @@ bool OverworldMap::HasSourceSheet(int i) const {
 void OverworldMap::RecordSourceSheetRevisions() {
   source_assignments_recorded_ = true;
   source_explicit_zero_bg_mask_ = explicit_zero_bg_mask();
-  const auto window_world = WindowWorldForOverworldMap(index_);
+  const auto window_world = MapWindowWorld(game_data_, index_);
   for (int i = 0; i < kNumSourceSheets; i++) {
     const uint16_t sheet = SourceSheetForRevision(i);
     source_sheet_revisions_[i] =
@@ -1797,7 +1803,7 @@ bool OverworldMap::SourceSheetsChanged() const {
       ResolveStaticGraphics() != static_graphics_) {
     return true;
   }
-  const auto window_world = WindowWorldForOverworldMap(index_);
+  const auto window_world = MapWindowWorld(game_data_, index_);
   for (int i = 0; i < kNumSourceSheets; i++) {
     const uint16_t sheet = SourceSheetForRevision(i);
     if (HasSourceSheet(i) && graphics_sheet_overrides_.count(sheet) == 0 &&
@@ -1822,7 +1828,7 @@ void OverworldMap::ProcessGraphicsBuffer(int index, int static_graphics_offset,
              static_graphics_offset >= 0 && static_graphics_offset <= 0xFFFF) {
     const auto span = game_data_->GraphicsSheetPixels(
         static_cast<uint16_t>(static_graphics_offset),
-        WindowWorldForOverworldMap(index_));
+        MapWindowWorld(game_data_, index_));
     if (span.size() != static_cast<size_t>(size)) {
       for (int i = 0; i < size; i++) {
         current_gfx_[(index * size) + i] = 0x00;
@@ -1865,7 +1871,7 @@ OverworldMap::GraphicsCharacterSource OverworldMap::GraphicsSourceForCharacter(
   if (game_data_ == nullptr) {
     return source;
   }
-  const auto window_world = WindowWorldForOverworldMap(index_);
+  const auto window_world = MapWindowWorld(game_data_, index_);
   // Mirrors CopyAnimatedSheetIntoSlot7(); a character row is 0x400 bytes.
   const int row_offset = (character % 64) / 16 * 0x400;
   const bool animated_top =
@@ -1972,7 +1978,7 @@ void OverworldMap::CopyAnimatedSheetIntoSlot7() {
     return;
   }
   const auto span = game_data_->GraphicsSheetPixels(
-      animated_sheet_, WindowWorldForOverworldMap(index_));
+      animated_sheet_, MapWindowWorld(game_data_, index_));
   if (span.size() < static_cast<size_t>(kAnimatedSheetSlotBytes) ||
       dst + kAnimatedSheetSlotBytes > current_gfx_.size()) {
     return;

@@ -745,7 +745,9 @@ OverworldMapDiagnosticReport AnalyzeMapWithLookup(
     const zelda3::OverworldMap* ow_map = overworld.overworld_map(map_id);
     if (ow_map != nullptr) {
       const zelda3::GameData* game_data = ow_map->game_data();
-      const auto window_world = zelda3::WindowWorldForOverworldMap(map_id);
+      const auto window_world =
+          game_data != nullptr ? game_data->OverworldMapWindowWorld(map_id)
+                               : zelda3::WindowWorldForOverworldMap(map_id);
 
       bool slots_loaded = false;
       for (int s = 0; s < 8; ++s) {

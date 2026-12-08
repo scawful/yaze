@@ -1608,7 +1608,7 @@ Overworld::TilesetCacheKey Overworld::MakeTilesetCacheKey(
   uint8_t window_tag = 0xFF;
   const OverworldTilesetKey tileset_key = map.tileset_key();
   if (game_data_ != nullptr) {
-    if (const auto w = WindowWorldForOverworldMap(map_index)) {
+    if (const auto w = game_data_->OverworldMapWindowWorld(map_index)) {
       if (game_data_->gfx_sheet_window.has_value()) {
         const auto& win = *game_data_->gfx_sheet_window;
         if (std::any_of(tileset_key.begin(), tileset_key.end(),

@@ -166,6 +166,26 @@ struct GameData : GraphicsSheetStoreHolder {
   // Present when the loaded ROM contains a valid 32-byte per-world $DF..$FE
   // sheet window header at $0F:FED0 (PC 0x07FED0).
   std::optional<GfxSheetWindowLayout> gfx_sheet_window;
+  // Window world an overworld map / dungeon room reads: the version 2
+  // world-select block when present, else the default by map index / kDungeon.
+  // Without a ROM header (authoring ROMs), the bound source spec's
+  // window_worlds assignments apply; a ROM header always wins.
+  std::optional<GfxSheetWindowWorld> OverworldMapWindowWorld(int map_id) const {
+    if (!gfx_sheet_window.has_value() && gfx_sheet_source.has_value()) {
+      const auto& maps = gfx_sheet_source->window_map_worlds();
+      if (const auto it = maps.find(map_id); it != maps.end())
+        return static_cast<GfxSheetWindowWorld>(it->second);
+    }
+    return WindowWorldForOverworldMap(gfx_sheet_window, map_id);
+  }
+  GfxSheetWindowWorld RoomWindowWorld(int room_id) const {
+    if (!gfx_sheet_window.has_value() && gfx_sheet_source.has_value()) {
+      const auto& rooms = gfx_sheet_source->window_room_worlds();
+      if (const auto it = rooms.find(room_id); it != rooms.end())
+        return static_cast<GfxSheetWindowWorld>(it->second);
+    }
+    return WindowWorldForRoom(gfx_sheet_window, room_id);
+  }
   std::array<std::vector<uint8_t>, kGfxSheetWindowMaxWorlds>
       window_graphics_buffers;
   std::array<std::array<bool, kGfxSheetWindowDefaultCount>,

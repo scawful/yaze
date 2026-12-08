@@ -1653,8 +1653,8 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   }
   if (game_data_ == nullptr)
     return nullptr;
-  const auto span =
-      game_data_->GraphicsSheetPixels(key, GfxSheetWindowWorld::kDungeon);
+  const auto span = game_data_->GraphicsSheetPixels(
+      key, game_data_->RoomWindowWorld(room_id_));
   if (span.size() != kSheetBytes) {
     return nullptr;
   }
@@ -1678,7 +1678,7 @@ void Room::RecordSourceSheet(int sheet_id) {
     return;
   }
   uint16_t sheet = orig_sheet;
-  GfxSheetWindowWorld world = GfxSheetWindowWorld::kDungeon;
+  GfxSheetWindowWorld world = game_data_->RoomWindowWorld(room_id_);
   if (compiled_wall_profile_) {
     const auto remap =
         compiled_wall_profile_->sheet_window_remaps.find(orig_sheet);
@@ -1701,8 +1701,9 @@ bool Room::SourceSheetsChanged() const {
   if (game_data_ == nullptr) {
     return false;
   }
+  const GfxSheetWindowWorld room_world = game_data_->RoomWindowWorld(room_id_);
   for (const auto& entry : source_sheet_revisions_) {
-    if (entry.world == GfxSheetWindowWorld::kDungeon &&
+    if (entry.world == room_world &&
         graphics_sheet_overrides_.count(entry.sheet) != 0) {
       continue;
     }

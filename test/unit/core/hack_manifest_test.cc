@@ -1890,7 +1890,7 @@ TEST(HackManifestTest, RejectsMalformedGraphicsSheetWindowAndWorldClaims) {
   }
   {
     auto d = base;
-    d["source_sprite_sheets"]["world_sheet_ids"] = {{"4", {"0xF7"}}};
+    d["source_sprite_sheets"]["world_sheet_ids"] = {{"5", {"0xF7"}}};
     ExpectManifestLoadFailure(d.dump(), "invalid world key");
   }
   {
@@ -1903,6 +1903,51 @@ TEST(HackManifestTest, RejectsMalformedGraphicsSheetWindowAndWorldClaims) {
     d["graphics_sheet_window"]["layout"] = "interleaved";
     ExpectManifestLoadFailure(d.dump(), "plane_soa");
   }
+  {
+    // Version 2 still needs the version 1 geometry fields to agree.
+    auto d = base;
+    d["graphics_sheet_window"]["header_version"] = 2;
+    ExpectManifestLoadFailure(d.dump(), "world_count must be integer 5");
+  }
+}
+
+TEST(HackManifestTest, GraphicsSheetWindowVersion2HasFiveWorlds) {
+  auto d = Json::parse(R"json({
+    "manifest_version": 3,
+    "graphics_sheet_window": {
+      "schema_version": 1,
+      "header_magic": "OOSG",
+      "header_version": 2,
+      "header_snes": "0x0FFED0",
+      "header_pc": "0x07FED0",
+      "header_size": 32,
+      "window_base": "0xDF",
+      "window_count": 32,
+      "default_sheet_id": "0xFF",
+      "world_count": 5,
+      "plane_stride": 160,
+      "window_tables_snes": "0x5DFC00",
+      "window_tables_pc": "0x2EFC00",
+      "window_tables_size": 480,
+      "layout": "plane_soa",
+      "worlds": [
+        {"id": 0, "name": "LW", "selector": "w0", "reserved_sheets": []},
+        {"id": 1, "name": "DW", "selector": "w1", "reserved_sheets": []},
+        {"id": 2, "name": "Special", "selector": "w2", "reserved_sheets": []},
+        {"id": 3, "name": "Dungeon", "selector": "w3", "reserved_sheets": []},
+        {"id": 4, "name": "Minish", "selector": "select", "reserved_sheets": ["0xFA"]}
+      ]
+    }
+  })json");
+  HackManifest manifest;
+  auto status = manifest.LoadFromString(d.dump());
+  ASSERT_TRUE(status.ok()) << status;
+  ASSERT_TRUE(manifest.graphics_sheet_window().has_value());
+  EXPECT_EQ(manifest.graphics_sheet_window()->world_count, 5u);
+  EXPECT_EQ(manifest.graphics_sheet_window()->worlds.size(), 5u);
+
+  d["graphics_sheet_window"]["worlds"][4]["id"] = 5;
+  ExpectManifestLoadFailure(d.dump(), ".id");
 }
 
 }  // namespace yaze::core

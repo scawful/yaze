@@ -81,6 +81,15 @@ class GfxSheetSource {
   const std::map<std::pair<uint8_t, uint16_t>, Sheet>& world_sheets() const {
     return world_sheets_;
   }
+  // Active `window_worlds` assignments: the per-world window an overworld map
+  // ($00-$BF) or dungeon room reads, 0-4 (lw, dw, special, dungeon, minish).
+  // The built ROM's OOSG v2 world-select block carries the same table.
+  const std::map<int, uint8_t>& window_map_worlds() const {
+    return window_map_worlds_;
+  }
+  const std::map<int, uint8_t>& window_room_worlds() const {
+    return window_room_worlds_;
+  }
   const Sheet* FindSheet(uint16_t id,
                          std::optional<uint8_t> world = std::nullopt) const;
   const std::map<std::string, std::string>& inputs() const { return inputs_; }
@@ -116,6 +125,8 @@ class GfxSheetSource {
   std::optional<std::string> alternate_spec_;
   std::map<uint16_t, Sheet> sheets_;
   std::map<std::pair<uint8_t, uint16_t>, Sheet> world_sheets_;
+  std::map<int, uint8_t> window_map_worlds_;
+  std::map<int, uint8_t> window_room_worlds_;
 };
 }  // namespace yaze::core
 #endif

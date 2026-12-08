@@ -974,5 +974,277 @@ TEST(GfxSheetStorageTest,
   EXPECT_EQ(zelda3::ResolveUsableGfxSheetCount(jp_rom), zelda3::kGfxSheetCount);
 }
 
+// --- Version 2 window: fifth (minish) world + world-select block ---------
+
+TEST(GfxSheetWindowV2Test, UpgradeKeepsEveryWorldReadAndDefaults) {
+  auto fixture = BuildWindowGfxSheetTestRom();
+  const auto lw = MakeTestSheetContents(0x501, zelda3::kGfxSheet3bppBytes);
+  const auto dw = MakeTestSheetContents(0x502, zelda3::kGfxSheet3bppBytes);
+  const auto dg = MakeTestSheetContents(0x504, zelda3::kGfxSheet3bppBytes);
+  uint32_t cursor = 0x2F0000u;
+  cursor = StoreWindowCompressedSheet(fixture.bytes,
+                                      zelda3::GfxSheetWindowWorld::kLightWorld,
+                                      0xF7, cursor, lw);
+  cursor = StoreWindowCompressedSheet(
+      fixture.bytes, zelda3::GfxSheetWindowWorld::kDarkWorld, 0xFE, cursor, dw);
+  cursor = StoreWindowCompressedSheet(
+      fixture.bytes, zelda3::GfxSheetWindowWorld::kDungeon, 0xDF, cursor, dg);
+  Rom rom = LoadTestRom(fixture.bytes);
+
+  auto plan = zelda3::UpgradeGfxSheetWindowToV2(rom);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->before.version, 1);
+  EXPECT_EQ(plan->after.world_count, 5);
+
+  const auto win = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(win.ok()) << win.status();
+  ASSERT_TRUE(win->has_value());
+  EXPECT_EQ((*win)->version, zelda3::kGfxSheetWindowVersion2);
+  EXPECT_EQ((*win)->world_count, 5);
+  EXPECT_EQ((*win)->plane_stride, 0xA0);
+  EXPECT_EQ((*win)->world_select_snes, 0x5DFDE0u);
+  EXPECT_TRUE((*win)->room_worlds.empty());
+
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                rom, 0xF7, zelda3::GfxSheetWindowWorld::kLightWorld),
+            lw);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                rom, 0xFE, zelda3::GfxSheetWindowWorld::kDarkWorld),
+            dw);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                rom, 0xDF, zelda3::GfxSheetWindowWorld::kDungeon),
+            dg);
+  for (uint16_t s = 0xDF; s <= 0xFE; ++s) {
+    EXPECT_TRUE((*win)->IsWorldSlotUnclaimed(
+        rom, zelda3::GfxSheetWindowWorld::kMinish, s))
+        << s;
+  }
+  for (int m = 0; m < 0xC0; ++m) {
+    EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, m),
+              zelda3::WindowWorldForOverworldMap(m))
+        << m;
+  }
+  EXPECT_EQ(zelda3::WindowWorldForRoom(*win, 0x14D),
+            zelda3::GfxSheetWindowWorld::kDungeon);
+
+  // Already version 2.
+  EXPECT_FALSE(zelda3::PlanGfxSheetWindowUpgradeV2(rom).ok());
+}
+
+TEST(GfxSheetWindowV2Test, UpgradeRefusesUsedBytesAfterTables) {
+  auto fixture = BuildWindowGfxSheetTestRom();
+  fixture.bytes[0x2EFD80u + 0x100u] = 0x12;
+  Rom rom = LoadTestRom(fixture.bytes);
+  const auto before = rom.vector();
+  auto plan = zelda3::UpgradeGfxSheetWindowToV2(rom);
+  EXPECT_EQ(plan.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(GfxSheetWindowV2Test, AssignMapsAndRoomsToMinishWorld) {
+  auto fixture = BuildWindowGfxSheetTestRom();
+  const auto lw = MakeTestSheetContents(0x601, zelda3::kGfxSheet3bppBytes);
+  StoreWindowCompressedSheet(fixture.bytes,
+                             zelda3::GfxSheetWindowWorld::kLightWorld, 0xFA,
+                             0x2F0000u, lw);
+  Rom rom = LoadTestRom(fixture.bytes);
+
+  // Version 1 has no world-select block.
+  EXPECT_FALSE(zelda3::SetGfxSheetWindowOverworldMapWorld(
+                   rom, 0x93, zelda3::GfxSheetWindowWorld::kMinish)
+                   .ok());
+  ASSERT_TRUE(zelda3::UpgradeGfxSheetWindowToV2(rom).ok());
+
+  auto map = zelda3::SetGfxSheetWindowOverworldMapWorld(
+      rom, 0x93, zelda3::GfxSheetWindowWorld::kMinish);
+  ASSERT_TRUE(map.ok()) << map.status();
+  EXPECT_EQ(map->before, zelda3::GfxSheetWindowWorld::kSpecialWorld);
+  EXPECT_EQ(map->writes.size(), 1u);
+  EXPECT_FALSE(zelda3::SetGfxSheetWindowOverworldMapWorld(
+                   rom, 0x93, zelda3::GfxSheetWindowWorld::kDungeon)
+                   .ok());
+  EXPECT_FALSE(zelda3::SetGfxSheetWindowOverworldMapWorld(
+                   rom, 0xC0, zelda3::GfxSheetWindowWorld::kMinish)
+                   .ok());
+
+  ASSERT_TRUE(zelda3::SetGfxSheetWindowRoomWorld(
+                  rom, 0x14D, zelda3::GfxSheetWindowWorld::kMinish)
+                  .ok());
+  ASSERT_TRUE(zelda3::SetGfxSheetWindowRoomWorld(
+                  rom, 0x020, zelda3::GfxSheetWindowWorld::kMinish)
+                  .ok());
+
+  auto win = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(win.ok() && win->has_value()) << win.status();
+  EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, 0x93),
+            zelda3::GfxSheetWindowWorld::kMinish);
+  EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, 0x94),
+            zelda3::GfxSheetWindowWorld::kSpecialWorld);
+  ASSERT_EQ((*win)->room_worlds.size(), 2u);
+  EXPECT_EQ((*win)->room_worlds[0].room_id, 0x020);  // kept sorted
+  EXPECT_EQ(zelda3::WindowWorldForRoom(*win, 0x14D),
+            zelda3::GfxSheetWindowWorld::kMinish);
+
+  // A minish sheet is independent of the light-world one.
+  const auto minish = IncompressibleSheet(0x6602);
+  auto write = zelda3::WriteGfxSheetForWorld(
+      rom, 0xFA, zelda3::GfxSheetWindowWorld::kMinish, minish,
+      PolicyWithFreeSpace());
+  ASSERT_TRUE(write.ok()) << write.status();
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                rom, 0xFA, zelda3::GfxSheetWindowWorld::kMinish),
+            minish);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                rom, 0xFA, zelda3::GfxSheetWindowWorld::kLightWorld),
+            lw);
+
+  // Setting a room back to dungeon removes its override.
+  auto removed = zelda3::SetGfxSheetWindowRoomWorld(
+      rom, 0x020, zelda3::GfxSheetWindowWorld::kDungeon);
+  ASSERT_TRUE(removed.ok()) << removed.status();
+  EXPECT_EQ(removed->before, zelda3::GfxSheetWindowWorld::kMinish);
+  win = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(win.ok() && win->has_value());
+  ASSERT_EQ((*win)->room_worlds.size(), 1u);
+  EXPECT_EQ((*win)->room_worlds[0].room_id, 0x14D);
+
+  // Unchanged assignment plans no writes.
+  auto same = zelda3::PlanGfxSheetWindowRoomWorld(
+      rom, 0x14D, zelda3::GfxSheetWindowWorld::kMinish);
+  ASSERT_TRUE(same.ok());
+  EXPECT_TRUE(same->writes.empty());
+}
+
+TEST(GfxSheetWindowV2Test, RoomOverrideCapacityIsEnforced) {
+  auto fixture = BuildWindowGfxSheetTestRom();
+  Rom rom = LoadTestRom(fixture.bytes);
+  ASSERT_TRUE(zelda3::UpgradeGfxSheetWindowToV2(rom).ok());
+  for (int r = 0;
+       r < static_cast<int>(zelda3::kGfxSheetWindowRoomOverrideCapacity); ++r) {
+    ASSERT_TRUE(zelda3::SetGfxSheetWindowRoomWorld(
+                    rom, 0x100 + r, zelda3::GfxSheetWindowWorld::kMinish)
+                    .ok())
+        << r;
+  }
+  EXPECT_EQ(zelda3::SetGfxSheetWindowRoomWorld(
+                rom, 0x200, zelda3::GfxSheetWindowWorld::kMinish)
+                .status()
+                .code(),
+            absl::StatusCode::kResourceExhausted);
+}
+
+TEST(GfxSheetWindowV2Test, InvalidWorldSelectFailsClosed) {
+  auto make = [](auto mutate) {
+    auto fixture = BuildWindowGfxSheetTestRom();
+    Rom rom = LoadTestRom(fixture.bytes);
+    EXPECT_TRUE(zelda3::UpgradeGfxSheetWindowToV2(rom).ok());
+    std::vector<uint8_t> bytes = rom.vector();
+    mutate(bytes);
+    Rom bad = LoadTestRom(bytes);
+    return zelda3::ResolveGfxSheetWindowLayout(bad);
+  };
+  constexpr uint32_t kSelect = 0x2EFC00u + 3u * 0xA0u;
+  EXPECT_TRUE(make([](auto&) {}).ok());
+  // A map may not read the dungeon world.
+  EXPECT_FALSE(make([](auto& b) { b[kSelect + 2 + 0x93] = 3; }).ok());
+  EXPECT_FALSE(make([](auto& b) { b[kSelect + 2 + 0x10] = 5; }).ok());
+  EXPECT_FALSE(make([](auto& b) { b[kSelect] = 0x80; }).ok());
+  EXPECT_FALSE(make([](auto& b) { b[kSelect + 1] = 33; }).ok());
+  // Room overrides must be sorted and not name the dungeon world.
+  EXPECT_FALSE(make([](auto& b) {
+                 b[kSelect + 1] = 1;
+                 WriteLe16(b, kSelect + 0xC2, 0x14D);
+                 b[kSelect + 0xC4] = 3;
+               }).ok());
+  // Version 2 with only four worlds.
+  EXPECT_FALSE(
+      make([](auto& b) { b[zelda3::kGfxSheetWindowHeaderPc + 8] = 4; }).ok());
+}
+
+// On a real Oracle ROM, upgrading the version 1 window must leave every
+// world 0-3 read exactly as it was, leave world 4 empty, keep every map on its
+// default world, and touch only the header and the table region.
+TEST(GfxSheetWindowV2RomTest, OracleWindowUpgradeKeepsEveryRead) {
+  const char* env = std::getenv("YAZE_TEST_ROM_OOS");
+  if (env == nullptr || !std::filesystem::exists(env)) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM";
+  }
+  std::ifstream file(env, std::ios::binary);
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
+                             std::istreambuf_iterator<char>());
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  auto before_win = zelda3::ResolveGfxSheetWindowLayout(rom);
+  ASSERT_TRUE(before_win.ok()) << before_win.status();
+  if (!before_win->has_value() || (*before_win)->version != 1) {
+    GTEST_SKIP() << "ROM has no version 1 sheet window";
+  }
+
+  using Read = std::pair<absl::StatusCode, std::vector<uint8_t>>;
+  auto read_all = [](const Rom& r) {
+    std::vector<Read> out;
+    for (uint8_t w = 0; w < 4; ++w) {
+      for (uint16_t s = 0xDF; s <= 0xFE; ++s) {
+        auto data = zelda3::ReadGfxSheetDataForWorld(
+            r, s, static_cast<zelda3::GfxSheetWindowWorld>(w));
+        out.emplace_back(data.status().code(),
+                         data.ok() ? *data : std::vector<uint8_t>{});
+      }
+    }
+    return out;
+  };
+  const auto reads_before = read_all(rom);
+
+  // Built Oracle ROMs use the native expanded layout, whose commit guard
+  // refuses in-memory edits without source admission; apply the planned bytes
+  // to a copy instead so this checks the plan itself.
+  auto plan = zelda3::PlanGfxSheetWindowUpgradeV2(rom);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  std::vector<uint8_t> upgraded_bytes = bytes;
+  for (const auto& w : plan->writes) {
+    ASSERT_LE(w.pc + w.after.size(), upgraded_bytes.size());
+    std::copy(w.after.begin(), w.after.end(), upgraded_bytes.begin() + w.pc);
+  }
+  Rom upgraded;
+  ASSERT_TRUE(upgraded.LoadFromData(upgraded_bytes).ok());
+  EXPECT_EQ(read_all(upgraded), reads_before);
+
+  const auto win = zelda3::ResolveGfxSheetWindowLayout(upgraded);
+  ASSERT_TRUE(win.ok() && win->has_value()) << win.status();
+  EXPECT_EQ((*win)->version, 2);
+  for (uint16_t s = 0xDF; s <= 0xFE; ++s) {
+    EXPECT_TRUE((*win)->IsWorldSlotUnclaimed(
+        upgraded, zelda3::GfxSheetWindowWorld::kMinish, s));
+  }
+  for (int m = 0; m < 0xC0; ++m) {
+    EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, m),
+              zelda3::WindowWorldForOverworldMap(m));
+  }
+
+  const uint32_t tables = (*before_win)->window_tables_pc;
+  const uint32_t tables_end =
+      tables + 3u * 0xA0u +
+      static_cast<uint32_t>(zelda3::kGfxSheetWindowWorldSelectSize);
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    if (rom.vector()[i] == bytes[i])
+      continue;
+    const bool in_header =
+        i >= zelda3::kGfxSheetWindowHeaderPc &&
+        i < zelda3::kGfxSheetWindowHeaderPc + zelda3::kGfxSheetWindowHeaderSize;
+    const bool in_tables = i >= tables && i < tables_end;
+    EXPECT_TRUE(in_header || in_tables) << "changed PC 0x" << std::hex << i;
+  }
+}
+
+TEST(GfxSheetWindowV2Test, ParsesMinishWorldName) {
+  EXPECT_EQ(*zelda3::ParseGfxSheetWindowWorld("minish"),
+            zelda3::GfxSheetWindowWorld::kMinish);
+  EXPECT_EQ(*zelda3::ParseGfxSheetWindowWorld("4"),
+            zelda3::GfxSheetWindowWorld::kMinish);
+  EXPECT_EQ(
+      zelda3::GfxSheetWindowWorldName(zelda3::GfxSheetWindowWorld::kMinish),
+      "minish");
+}
+
 }  // namespace
 }  // namespace yaze::test
