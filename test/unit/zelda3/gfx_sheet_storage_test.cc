@@ -1195,16 +1195,26 @@ TEST(GfxSheetWindowV2RomTest, OracleWindowUpgradeKeepsEveryRead) {
   };
   const auto reads_before = read_all(rom);
 
-  auto plan = zelda3::UpgradeGfxSheetWindowToV2(rom);
+  // Built Oracle ROMs use the native expanded layout, whose commit guard
+  // refuses in-memory edits without source admission; apply the planned bytes
+  // to a copy instead so this checks the plan itself.
+  auto plan = zelda3::PlanGfxSheetWindowUpgradeV2(rom);
   ASSERT_TRUE(plan.ok()) << plan.status();
-  EXPECT_EQ(read_all(rom), reads_before);
+  std::vector<uint8_t> upgraded_bytes = bytes;
+  for (const auto& w : plan->writes) {
+    ASSERT_LE(w.pc + w.after.size(), upgraded_bytes.size());
+    std::copy(w.after.begin(), w.after.end(), upgraded_bytes.begin() + w.pc);
+  }
+  Rom upgraded;
+  ASSERT_TRUE(upgraded.LoadFromData(upgraded_bytes).ok());
+  EXPECT_EQ(read_all(upgraded), reads_before);
 
-  const auto win = zelda3::ResolveGfxSheetWindowLayout(rom);
+  const auto win = zelda3::ResolveGfxSheetWindowLayout(upgraded);
   ASSERT_TRUE(win.ok() && win->has_value()) << win.status();
   EXPECT_EQ((*win)->version, 2);
   for (uint16_t s = 0xDF; s <= 0xFE; ++s) {
     EXPECT_TRUE((*win)->IsWorldSlotUnclaimed(
-        rom, zelda3::GfxSheetWindowWorld::kMinish, s));
+        upgraded, zelda3::GfxSheetWindowWorld::kMinish, s));
   }
   for (int m = 0; m < 0xC0; ++m) {
     EXPECT_EQ(zelda3::WindowWorldForOverworldMap(*win, m),
