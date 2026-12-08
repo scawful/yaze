@@ -966,9 +966,13 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
   plan.descriptor = descriptor_;
   plan.sheets = sheets_;
   plan.world_sheets = world_sheets_;
-  auto spec = Json::parse(spec_);
+  // Keep the spec's key order: nlohmann::json sorts object keys, which would
+  // rewrite every entry of a hand-ordered spec to change one digest.
+  auto spec = nlohmann::ordered_json::parse(spec_);
   // Shared artwork must retain equal hashes in both specs, whichever is open.
-  auto alternate = alternate_spec_ ? Json::parse(*alternate_spec_) : Json();
+  auto alternate = alternate_spec_
+                       ? nlohmann::ordered_json::parse(*alternate_spec_)
+                       : nlohmann::ordered_json();
   bool spec_changed = false, alternate_changed = false;
   for (const auto& [id, edited] : pixels) {
     auto found = plan.sheets.find(id);
@@ -1009,11 +1013,11 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
         spec_changed = true;
         const auto digest = DecodedSha256(edited);
         for (auto& entry : spec["sheets"])
-          if (MatchesSheet(entry, id, sheet.flag, sheet.worlds))
+          if (MatchesSheet(Json(entry), id, sheet.flag, sheet.worlds))
             entry["decoded_sha256"] = digest;
         if (alternate_spec_)
           for (auto& entry : alternate["sheets"])
-            if (MatchesSheet(entry, id, sheet.flag, sheet.worlds) &&
+            if (MatchesSheet(Json(entry), id, sheet.flag, sheet.worlds) &&
                 entry["decoded_sha256"] != digest) {
               entry["decoded_sha256"] = digest;
               alternate_changed = true;
@@ -1030,14 +1034,15 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
         // ROM sheet and never store `decoded_sha256`. Leave `base_sha256`
         // untouched; only clear `identity` if an identical entry is edited.
         for (auto& entry : spec["sheets"]) {
-          if (MatchesLegacySheet(entry, id) && entry.value("identity", false)) {
+          if (MatchesLegacySheet(Json(entry), id) &&
+              entry.value("identity", false)) {
             entry["identity"] = false;
             spec_changed = true;
           }
         }
         if (alternate_spec_) {
           for (auto& entry : alternate["sheets"]) {
-            if (MatchesLegacySheet(entry, id) &&
+            if (MatchesLegacySheet(Json(entry), id) &&
                 entry.value("identity", false)) {
               entry["identity"] = false;
               alternate_changed = true;

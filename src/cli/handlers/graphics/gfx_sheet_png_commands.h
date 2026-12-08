@@ -80,6 +80,47 @@ class GfxImportCommandHandler : public resources::CommandHandler {
 };
 
 /**
+ * @brief Import a whole 128x32 sheet (indexed PNG or the sheet text format)
+ * into a project *source* sheet: one listed in the project's
+ * Data/graphics/source_sprite_sheets.json under its code_folder (or
+ * --source-root). Dry run by default: lists the Tile8 chars that change with
+ * old/new per-char and sheet decoded SHA256s. --chars refuses changes outside
+ * an allow-list. --write publishes through GfxSheetSource's Save plan (source
+ * file, spec decoded_sha256, the .yaze source_spec_sha1) with CAS guards;
+ * --expect-spec-sha1/--expect-sha256 pin the state a dry run previewed.
+ * No ROM is read or written.
+ */
+class GfxSheetSourceImportCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "gfx-sheet-source-import"; }
+  std::string GetUsage() const override {
+    return "gfx-sheet-source-import --project-context <path.yaze> --sheet <id> "
+           "(--png <file> | --text <file>) [--world <lw|dw|special|dungeon|"
+           "0-3>] [--chars <0x24,0x28,...>] [--source-root <dir> "
+           "[--rebind-project]] [--expect-spec-sha1 <sha1>] "
+           "[--expect-sha256 <decoded sha256>] [--json <file>] "
+           "[--dry-run | --write]";
+  }
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override {
+    return "Graphics Source Import";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override {
+    Descriptor desc;
+    desc.display_name = "gfx-sheet-source-import";
+    desc.summary =
+        "Import a 128x32 sheet into a project source sheet "
+        "(source_sprite_sheets.json): preview changed chars, then publish "
+        "the source, spec hash and project pin together.";
+    return desc;
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
  * @brief Export a dungeon room's 8 background sheets as one 128x256 indexed
  * PNG with one uniform palette, plus an optional JSON sidecar listing each
  * slot's sheet and which rooms share the main blockset, room blockset and

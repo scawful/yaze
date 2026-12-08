@@ -99,6 +99,30 @@ retains that information. Pass `--project-context /path/to/project.yaze` on impo
 to apply the project's protected regions and graphics allocation policy. Writes
 use the existing sheet writer and refuse unsupported growth or protection conflicts.
 
+## Project source sheets
+
+Some projects keep sheets as source files listed in the project's graphics source
+spec (`source_sprite_sheets.json`); the ROM copy is a build product. `gfx-export`
+with `--project-context` exports those from the source file, and `gfx-import`
+refuses them. Edit the full 128×32 export (or the sheet text) and import it with
+`gfx-sheet-source-import`:
+
+```sh
+z3ed gfx-sheet-source-import --project-context /path/to/project.yaze \
+  --sheet 0xF9 --text edited.txt --chars 0x24,0x28 --dry-run
+z3ed gfx-sheet-source-import --project-context /path/to/project.yaze \
+  --sheet 0xF9 --text edited.txt --chars 0x24,0x28 --write
+```
+
+The dry run lists each changed 8×8 char with its old and new SHA256. `--chars`
+refuses changes to any other char. `--write` saves the source file (text keeps
+its layout; PNG keeps its palette), the spec's `decoded_sha256`, and the
+project's `source_spec_sha1` together, and refuses if any of them changed since
+the preview. Renders with that project read the source directly, so no ROM
+rebuild is needed to see the change. To work on a copy, point a separate `.yaze`
+at it with `code_folder`; `--source-root <dir>` previews a copy without editing
+the project.
+
 ## Export the room's sheets
 
 ```sh

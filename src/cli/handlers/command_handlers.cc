@@ -432,6 +432,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<GraphicsContextCommandHandler>());
   handlers.push_back(std::make_unique<GfxExportCommandHandler>());
   handlers.push_back(std::make_unique<GfxImportCommandHandler>());
+  handlers.push_back(std::make_unique<GfxSheetSourceImportCommandHandler>());
   handlers.push_back(std::make_unique<GfxRoomExportCommandHandler>());
   handlers.push_back(std::make_unique<GfxRoomImportCommandHandler>());
   handlers.push_back(std::make_unique<GfxCopyCharsCommandHandler>());

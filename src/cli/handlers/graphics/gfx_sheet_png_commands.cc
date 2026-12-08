@@ -12,12 +12,16 @@
 #include "absl/status/status.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "app/gfx/types/graphics_sheet_constants.h"
+#include "app/gfx/types/snes_tile.h"
 #include "core/gfx_sheet_policy_adapter.h"
+#include "core/gfx_sheet_source.h"
+#include "core/gfx_sheet_source_import.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
@@ -31,6 +35,7 @@
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_png.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/resource_labels.h"
 
 namespace yaze {
 namespace cli {
@@ -601,6 +606,31 @@ absl::Status RejectUnreadProjectFlags(const resources::ArgumentParser& parser) {
 constexpr char kNoProjectHint[] =
     "no --project-context given, so no hack manifest free space was used";
 
+// A project source sheet (source_sprite_sheets.json) is the authoring truth
+// for its ID: the ROM's compiled copy may be stale, and the $DF-$FE rows the
+// source build owns have no pointer row in the ROM at all.
+struct ProjectSourceSheet {
+  std::vector<uint8_t> snes_3bpp;
+  std::string path;
+  bool is_global = false;
+};
+absl::StatusOr<std::optional<ProjectSourceSheet>> ReadProjectSourceSheet(
+    const project::YazeProject* project, uint16_t sheet,
+    std::optional<zelda3::GfxSheetWindowWorld> world) {
+  if (project == nullptr || !core::GfxSheetSource::Selected(*project))
+    return std::optional<ProjectSourceSheet>{};
+  ASSIGN_OR_RETURN(auto source, core::GfxSheetSource::Load(*project));
+  std::optional<uint8_t> window_world;
+  if (world.has_value())
+    window_world = static_cast<uint8_t>(*world);
+  const auto* found = source.FindSheet(sheet, window_world);
+  if (found == nullptr)
+    return std::optional<ProjectSourceSheet>{};
+  return std::optional<ProjectSourceSheet>(
+      ProjectSourceSheet{gfx::IndexedToSnesSheet(found->pixels, 3), found->path,
+                         found->is_global});
+}
+
 }  // namespace
 
 absl::Status GfxExportCommandHandler::ValidateArgs(
@@ -614,31 +644,52 @@ absl::Status GfxExportCommandHandler::Execute(
   RETURN_IF_ERROR(RequireUsGfxTables(*rom));
   ASSIGN_OR_RETURN(const uint16_t sheet, ParseSheet(parser));
   ASSIGN_OR_RETURN(const auto world, ParseOptionalWorld(parser));
-  ASSIGN_OR_RETURN(const auto window, ValidateWindowSheetSelection(
-                                          *rom, sheet, world,
-                                          /*require_world_in_window=*/false));
   ASSIGN_OR_RETURN(const int block, ParseIntArg(parser, "block", 0));
   ASSIGN_OR_RETURN(const int count, ParseIntArg(parser, "count", 16 - block));
   std::optional<zelda3::RoomSheetPaletteContext> context;
   ASSIGN_OR_RETURN(const auto palette,
                    ResolvePalette(*rom, parser, sheet, &context));
-  const auto data_or =
-      window.has_value()
-          ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
-          : zelda3::ReadGfxSheetData(
-                *rom, sheet, zelda3::ResolveActiveGfxSheetTables(*rom, sheet));
-  if (!data_or.ok()) {
-    if (window.has_value() && window->ContainsSheet(sheet) &&
-        !world.has_value() &&
-        data_or.status().code() == absl::StatusCode::kNotFound) {
-      return absl::NotFoundError(absl::StrFormat(
-          "Sheet 0x%02X has an unclaimed global fallback row; pass --world "
-          "<lw|dw|special|dungeon>",
-          sheet));
+  const auto source_sheet = ReadProjectSourceSheet(project_, sheet, world);
+  std::vector<uint8_t> data;
+  std::string source_path;
+  if (source_sheet.ok() && source_sheet->has_value()) {
+    data = (*source_sheet)->snes_3bpp;
+    source_path = (*source_sheet)->path;
+  } else {
+    // A broken source binding must not hide the ROM copy; report it only
+    // when the ROM cannot supply the sheet either.
+    const auto with_source_error = [&](const absl::Status& status) {
+      if (source_sheet.ok())
+        return status;
+      return absl::Status(
+          status.code(),
+          absl::StrFormat("%s (project graphics source: %s)", status.message(),
+                          source_sheet.status().message()));
+    };
+    const auto window_or = ValidateWindowSheetSelection(
+        *rom, sheet, world, /*require_world_in_window=*/false);
+    if (!window_or.ok())
+      return with_source_error(window_or.status());
+    const auto& window = *window_or;
+    auto data_or =
+        window.has_value()
+            ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
+            : zelda3::ReadGfxSheetData(
+                  *rom, sheet,
+                  zelda3::ResolveActiveGfxSheetTables(*rom, sheet));
+    if (!data_or.ok()) {
+      if (window.has_value() && window->ContainsSheet(sheet) &&
+          !world.has_value() &&
+          data_or.status().code() == absl::StatusCode::kNotFound) {
+        return with_source_error(absl::NotFoundError(absl::StrFormat(
+            "Sheet 0x%02X has an unclaimed global fallback row; pass --world "
+            "<lw|dw|special|dungeon>",
+            sheet)));
+      }
+      return with_source_error(data_or.status());
     }
-    return data_or.status();
+    data = std::move(*data_or);
   }
-  const auto& data = *data_or;
   ASSIGN_OR_RETURN(const auto png,
                    zelda3::ExportSheetBlocksPng(data, palette, block, count));
   const std::string path = *parser.GetString("png");
@@ -653,6 +704,8 @@ absl::Status GfxExportCommandHandler::Execute(
   if (world.has_value()) {
     metadata["world"] = std::string(zelda3::GfxSheetWindowWorldName(*world));
   }
+  if (!source_path.empty())
+    metadata["project_source"] = source_path;
   if (context.has_value())
     metadata["room_context"] = PaletteContextJson(*context);
   RETURN_IF_ERROR(util::WriteBinaryFile(path, png));
@@ -665,6 +718,12 @@ absl::Status GfxExportCommandHandler::Execute(
                        std::string(zelda3::GfxSheetWindowWorldName(*world)));
   }
   formatter.AddField("png", path);
+  if (!source_path.empty()) {
+    formatter.AddField("project_source", source_path);
+    formatter.AddField("hint",
+                       "project source sheet: edit the full 128x32 export, "
+                       "then gfx-sheet-source-import");
+  }
   formatter.AddField("blocks",
                      absl::StrFormat("%d-%d", block, block + count - 1));
   formatter.AddField("width", std::min(count, 8) * 16);
@@ -706,6 +765,24 @@ absl::Status GfxImportCommandHandler::Execute(
   RETURN_IF_ERROR(RequireUsGfxTables(*rom));
   ASSIGN_OR_RETURN(const uint16_t sheet, ParseSheet(parser));
   ASSIGN_OR_RETURN(const auto world, ParseOptionalWorld(parser));
+  // The source build owns global source rows ($DF-$FE): a ROM write there
+  // is refused by the writer and replaced by the next build anyway.
+  const auto source_sheet = ReadProjectSourceSheet(project_, sheet, world);
+  if (source_sheet.ok() && source_sheet->has_value() &&
+      (*source_sheet)->is_global) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Sheet 0x%02X is a project source sheet (%s) that the build compiles "
+        "into the ROM; use gfx-sheet-source-import --project-context "
+        "<path.yaze> --sheet 0x%02X --png <file>",
+        sheet, (*source_sheet)->path, sheet));
+  }
+  if (source_sheet.ok() && source_sheet->has_value()) {
+    formatter.AddField(
+        "project_source_warning",
+        absl::StrFormat("Sheet 0x%02X is overridden by project source %s; "
+                        "project renders show the source, not this ROM write",
+                        sheet, (*source_sheet)->path));
+  }
   ASSIGN_OR_RETURN(const auto window, ValidateWindowSheetSelection(
                                           *rom, sheet, world,
                                           /*require_world_in_window=*/true));
@@ -856,6 +933,180 @@ absl::Status GfxImportCommandHandler::Execute(
   RETURN_IF_ERROR(util::WriteBinaryFile(out, simulated.vector()));
   formatter.AddField("mode", "write");
   formatter.AddField("out", out);
+  return absl::OkStatus();
+}
+
+absl::Status GfxSheetSourceImportCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(parser.RequireArgs({"sheet", "project-context"}));
+  RETURN_IF_ERROR(RejectUnreadProjectFlags(parser));
+  if (parser.GetString("png").has_value() ==
+      parser.GetString("text").has_value()) {
+    return absl::InvalidArgumentError(
+        "Pass exactly one of --png <indexed 128x32 PNG>, --text <sheet text>");
+  }
+  if (parser.HasFlag("dry-run") && parser.HasFlag("write")) {
+    return absl::InvalidArgumentError("Pass at most one of --dry-run, --write");
+  }
+  if (parser.GetString("out").has_value()) {
+    return absl::InvalidArgumentError(
+        "gfx-sheet-source-import writes the project's source files, not a ROM; "
+        "--out is not read");
+  }
+  if (parser.HasFlag("rebind-project") &&
+      !parser.GetString("source-root").has_value()) {
+    return absl::InvalidArgumentError("--rebind-project needs --source-root");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status GfxSheetSourceImportCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  namespace fs = std::filesystem;
+  const bool write = parser.HasFlag("write");
+  ASSIGN_OR_RETURN(const uint16_t sheet, ParseSheet(parser));
+  ASSIGN_OR_RETURN(const auto world, ParseOptionalWorld(parser));
+  core::GfxSheetSourceImportRequest request;
+  request.sheet = sheet;
+  request.write = write;
+  if (world.has_value())
+    request.world = static_cast<uint8_t>(*world);
+  if (const auto chars = parser.GetString("chars"); chars.has_value()) {
+    // Char ids are written in hex everywhere else (receipts, sheet notes), and
+    // a bare "24" would silently mean 0x18 here, so require the prefix.
+    std::string normalized;
+    for (absl::string_view part : absl::StrSplit(*chars, ',')) {
+      part = absl::StripAsciiWhitespace(part);
+      if (absl::ConsumePrefix(&part, "$")) {
+        absl::StrAppend(&normalized, normalized.empty() ? "" : ",", "0x", part);
+        continue;
+      }
+      if (!absl::StartsWithIgnoreCase(part, "0x")) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "--chars entries must be hex with a 0x or $ prefix (got '%s')",
+            part));
+      }
+      absl::StrAppend(&normalized, normalized.empty() ? "" : ",", part);
+    }
+    ASSIGN_OR_RETURN(const auto list, ParseCharList(normalized, "--chars"));
+    request.allowed_chars = std::set<int>(list.begin(), list.end());
+  }
+  request.expect_spec_sha1 = parser.GetString("expect-spec-sha1");
+  request.expect_decoded_sha256 = parser.GetString("expect-sha256");
+
+  const std::string input =
+      parser.GetString("png").value_or(parser.GetString("text").value_or(""));
+  ASSIGN_OR_RETURN(request.pixels, core::ReadGfxSheetSourceFile(input));
+
+  const std::string project_path = *parser.GetString("project-context");
+  project::YazeProject project;
+  {
+    const auto label_state = zelda3::GetResourceLabels().SnapshotState();
+    const auto opened = project.Open(project_path);
+    if (!opened.ok()) {
+      zelda3::GetResourceLabels().RestoreState(label_state);
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Failed to open project context '%s': %s",
+                          project_path, opened.message()));
+    }
+  }
+  std::error_code ec;
+  const fs::path recorded_root =
+      fs::weakly_canonical(project.GetAbsolutePath(project.code_folder), ec);
+  bool rebound = false;
+  if (const auto root = parser.GetString("source-root"); root.has_value()) {
+    const fs::path override_root = fs::canonical(*root, ec);
+    if (ec || !fs::is_directory(override_root)) {
+      return absl::InvalidArgumentError("--source-root is not a directory: " +
+                                        *root);
+    }
+    if (override_root != recorded_root) {
+      if (write && !parser.HasFlag("rebind-project")) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "--source-root %s differs from the project's code_folder %s. "
+            "--write saves the project descriptor, so it would rebind "
+            "code_folder; pass --rebind-project to accept that (use a scratch "
+            ".yaze), or set code_folder in the .yaze instead",
+            override_root.string(), recorded_root.string()));
+      }
+      project.code_folder = override_root.string();
+      rebound = true;
+    }
+  }
+  // Preview first, refuse an input that aliases a file the import writes,
+  // then publish pinned to the previewed spec and sheet hashes.
+  auto preview_request = request;
+  preview_request.write = false;
+  ASSIGN_OR_RETURN(auto result,
+                   core::ImportGfxSheetSource(project, preview_request));
+  for (const auto& target : result.changed_files) {
+    if (fs::equivalent(input, target, ec)) {
+      return absl::InvalidArgumentError(
+          "The import file is one of the files the import writes; export to "
+          "a separate file first");
+    }
+    ec.clear();
+  }
+  if (write && !result.changes.empty() && result.refused_chars.empty()) {
+    request.expect_spec_sha1 = result.spec_sha1_before;
+    request.expect_decoded_sha256 = result.decoded_sha256_before;
+    ASSIGN_OR_RETURN(result, core::ImportGfxSheetSource(project, request));
+  }
+
+  nlohmann::json changes = nlohmann::json::array();
+  std::vector<std::string> changed_hex;
+  for (const auto& change : result.changes) {
+    changes.push_back({{"char", absl::StrFormat("0x%02X", change.ch)},
+                       {"old_sha256", change.old_sha256},
+                       {"new_sha256", change.new_sha256}});
+    changed_hex.push_back(absl::StrFormat("0x%02X", change.ch));
+  }
+  std::vector<std::string> refused_hex;
+  for (int ch : result.refused_chars)
+    refused_hex.push_back(absl::StrFormat("0x%02X", ch));
+  const char* mode = result.written                    ? "write"
+                     : write && result.changes.empty() ? "write (no change)"
+                                                       : "dry-run";
+  nlohmann::json receipt = {
+      {"sheet", absl::StrFormat("0x%02X", sheet)},
+      {"project", project.filepath},
+      {"code_folder", result.code_folder},
+      {"source_root_override", rebound},
+      {"spec", result.spec_path},
+      {"source", result.source_path},
+      {"source_format", result.source_is_png ? "png" : "text"},
+      {"worlds", result.worlds},
+      {"input", input},
+      {"spec_sha1_before", result.spec_sha1_before},
+      {"spec_sha1_after", result.spec_sha1_after},
+      {"decoded_sha256_before", result.decoded_sha256_before},
+      {"decoded_sha256_after", result.decoded_sha256_after},
+      {"changed_chars", changed_hex},
+      {"changes", changes},
+      {"refused_chars", refused_hex},
+      {"changed_files", result.changed_files},
+      {"written", result.written},
+      {"mode", mode}};
+  if (request.allowed_chars) {
+    std::vector<std::string> allowed;
+    for (int ch : *request.allowed_chars)
+      allowed.push_back(absl::StrFormat("0x%02X", ch));
+    receipt["allowed_chars"] = allowed;
+  }
+  if (const auto json_path = parser.GetString("json"); json_path.has_value())
+    RETURN_IF_ERROR(WriteJson(*json_path, receipt));
+  for (const auto& [key, value] : receipt.items()) {
+    if (value.is_string())
+      formatter.AddField(key, value.get<std::string>());
+    else
+      formatter.AddRawJsonField(key, value.dump());
+  }
+  if (!result.refused_chars.empty()) {
+    return absl::FailedPreconditionError(
+        "Changes outside --chars refused; nothing written: " +
+        absl::StrJoin(refused_hex, ","));
+  }
   return absl::OkStatus();
 }
 
