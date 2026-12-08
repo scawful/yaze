@@ -228,13 +228,37 @@ inline constexpr uint16_t kGfxSheetWindowDefaultBase = 0xDF;
 inline constexpr uint16_t kGfxSheetWindowDefaultCount = 0x20;
 inline constexpr uint8_t kGfxSheetWindowDefaultWorldCount = 4;
 inline constexpr uint16_t kGfxSheetWindowDefaultPlaneStride = 0x0080;
-inline constexpr size_t kGfxSheetWindowMaxWorlds = 4;
+
+// Version 2 adds a fifth window world (an independent sheet set, used by the
+// Oracle Minish world) and a world-select block that says which window world
+// each overworld map and dungeon room reads. The block pointer lives in the
+// header's +0x1C field (reserved, zero, in version 1).
+//
+// World-select block (kGfxSheetWindowWorldSelectSize bytes):
+//   +0x00 (1B): overworld map count, always 0xC0
+//   +0x01 (1B): room override count, 0..kGfxSheetWindowRoomOverrideCapacity
+//   +0x02 (0xC0 B): window world per overworld map $00..$BF
+//   +0xC2 (capacity * 3 B): room overrides {u16 room id LE, u8 world}, sorted
+//         by room id; unused entries are 0xFF. Rooms without an override read
+//         the dungeon world.
+inline constexpr uint16_t kGfxSheetWindowVersion2 = 2;
+inline constexpr uint8_t kGfxSheetWindowV2WorldCount = 5;
+inline constexpr uint16_t kGfxSheetWindowV2PlaneStride = 0x00A0;
+inline constexpr size_t kGfxSheetWindowMaxWorlds = 5;
+inline constexpr size_t kGfxSheetWindowOverworldMapCount = 0xC0;
+inline constexpr size_t kGfxSheetWindowRoomOverrideCapacity = 32;
+inline constexpr size_t kGfxSheetWindowWorldSelectSize =
+    2 + kGfxSheetWindowOverworldMapCount +
+    kGfxSheetWindowRoomOverrideCapacity * 3;
 
 enum class GfxSheetWindowWorld : uint8_t {
   kLightWorld = 0,
   kDarkWorld = 1,
   kSpecialWorld = 2,
   kDungeon = 3,
+  // Version 2 only: an independent window shared by the overworld maps and
+  // rooms the world-select block assigns to it.
+  kMinish = 4,
 };
 
 std::string_view GfxSheetWindowWorldName(GfxSheetWindowWorld world);
@@ -242,8 +266,25 @@ absl::StatusOr<GfxSheetWindowWorld> ParseGfxSheetWindowWorld(
     absl::string_view text);
 
 // Maps overworld area index ($00..$3F LW, $40..$7F DW, $80..$BF Special) to
-// its per-world window selector; indices >= $C0 fall back to the global table.
+// its default per-world window selector; indices >= $C0 fall back to the
+// global table. Version 2 ROMs may assign another world: use the overloads
+// below that take the ROM's layout.
 std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(int map_id);
+
+struct GfxSheetWindowLayout;
+
+// Window world an overworld map reads on a ROM with `window` (version 2
+// world-select block), else the default for its map index.
+std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(
+    const std::optional<GfxSheetWindowLayout>& window, int map_id);
+// Window world a dungeon room reads: its version 2 override, else kDungeon.
+GfxSheetWindowWorld WindowWorldForRoom(
+    const std::optional<GfxSheetWindowLayout>& window, int room_id);
+
+struct GfxSheetWindowRoomWorld {
+  uint16_t room_id = 0;
+  GfxSheetWindowWorld world = GfxSheetWindowWorld::kDungeon;
+};
 
 struct GfxSheetWindowLayout {
   uint16_t version = 0;
@@ -262,6 +303,14 @@ struct GfxSheetWindowLayout {
   uint32_t global_high_snes = 0;
   uint32_t global_low_snes = 0;
   GfxSheetPointerTables global_tables;
+
+  // Version 2 world-select block (empty/zero in version 1).
+  uint32_t world_select_snes = 0;
+  uint32_t world_select_pc = 0;
+  std::array<uint8_t, kGfxSheetWindowOverworldMapCount> overworld_worlds{};
+  std::vector<GfxSheetWindowRoomWorld> room_worlds;
+
+  bool HasWorldSelect() const { return version >= kGfxSheetWindowVersion2; }
 
   bool ContainsSheet(uint16_t sheet_id) const {
     return sheet_id >= window_base &&
@@ -318,6 +367,62 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheetForWorld(
     Rom& rom, uint16_t sheet_id, std::optional<GfxSheetWindowWorld> world,
     const std::vector<uint8_t>& snes_3bpp,
     const GfxSheetWritePolicy& policy = GfxSheetWritePolicy{});
+
+// ---------------------------------------------------------------------------
+// Version 1 -> 2 upgrade and world assignment
+// ---------------------------------------------------------------------------
+
+struct GfxSheetWindowByteWrite {
+  uint32_t pc = 0;
+  std::vector<uint8_t> before;
+  std::vector<uint8_t> after;
+};
+
+// Byte-level plan for upgrading a version 1 window to version 2. The planes
+// grow in place from 128 to 160 entries (worlds 0..3 keep their pointers,
+// world 4 starts unclaimed) and the world-select block follows them. Every
+// overworld map keeps its default world and no room is overridden, so the
+// game reads exactly the same sheets until a map or room is assigned.
+struct GfxSheetWindowUpgradePlan {
+  GfxSheetWindowLayout before;
+  GfxSheetWindowLayout after;
+  std::vector<GfxSheetWindowByteWrite> writes;
+};
+
+// Fails when the ROM has no window header, is already version 2, or the
+// bytes the larger tables need (after the version 1 planes) are not all 0x00
+// or all 0xFF, or would cross the LoROM bank.
+absl::StatusOr<GfxSheetWindowUpgradePlan> PlanGfxSheetWindowUpgradeV2(
+    const Rom& rom);
+// Applies the plan as one journaled write (restored on failure) and returns
+// it. Native special-overworld layouts commit through
+// Rom::CommitNativeNonOverworldImage.
+absl::StatusOr<GfxSheetWindowUpgradePlan> UpgradeGfxSheetWindowToV2(Rom& rom);
+
+struct GfxSheetWindowWorldAssignment {
+  std::string target;  // "map" or "room"
+  int id = 0;
+  GfxSheetWindowWorld before = GfxSheetWindowWorld::kDungeon;
+  GfxSheetWindowWorld after = GfxSheetWindowWorld::kDungeon;
+  std::vector<GfxSheetWindowByteWrite> writes;  // empty when unchanged
+};
+
+// Plans/assigns the window world an overworld map ($00..$BF) reads. A map may
+// read lw, dw, special or minish (not dungeon). Requires a version 2 window.
+absl::StatusOr<GfxSheetWindowWorldAssignment>
+PlanGfxSheetWindowOverworldMapWorld(const Rom& rom, int map_id,
+                                    GfxSheetWindowWorld world);
+absl::StatusOr<GfxSheetWindowWorldAssignment>
+SetGfxSheetWindowOverworldMapWorld(Rom& rom, int map_id,
+                                   GfxSheetWindowWorld world);
+
+// Plans/assigns the window world a dungeon room ($0000..$FFFE) reads.
+// kDungeon removes the override; other worlds add or update one (at most
+// kGfxSheetWindowRoomOverrideCapacity overrides). Requires a version 2 window.
+absl::StatusOr<GfxSheetWindowWorldAssignment> PlanGfxSheetWindowRoomWorld(
+    const Rom& rom, int room_id, GfxSheetWindowWorld world);
+absl::StatusOr<GfxSheetWindowWorldAssignment> SetGfxSheetWindowRoomWorld(
+    Rom& rom, int room_id, GfxSheetWindowWorld world);
 
 }  // namespace yaze::zelda3
 

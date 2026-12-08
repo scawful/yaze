@@ -922,7 +922,7 @@ absl::Status ImportNativeSourcePages(
       // stored row. That row is still written, so it must name real sheets
       // too ($FF means "world default").
       const auto& stored = desired.pages[map].graphics;
-      const auto window_world = zelda3::WindowWorldForOverworldMap(map);
+      const auto window_world = game_data->OverworldMapWindowWorld(map);
       for (size_t slot = 0; slot < stored.size(); ++slot) {
         if (stored[slot] != 0xFF &&
             !game_data->HasGraphicsSheetForWorld(stored[slot], window_world))

@@ -466,7 +466,7 @@ nlohmann::json BuildNativeSourceGraphicsProvenance(
 absl::Status CheckNativeResolvedSheets(const zelda3::OverworldMap& resolved,
                                        const zelda3::GameData& game_data,
                                        int map_id, int state) {
-  const auto window_world = zelda3::WindowWorldForOverworldMap(map_id);
+  const auto window_world = game_data.OverworldMapWindowWorld(map_id);
   for (int slot = 0; slot < 16; ++slot) {
     if (!game_data.HasGraphicsSheetForWorld(resolved.static_graphics(slot),
                                             window_world))
@@ -703,7 +703,7 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
       // Hash the rows this map's world loads: a world-2 page keeps base
       // rows that source sheets scoped to other worlds overwrite in the
       // shared buffer.
-      const auto window_world = zelda3::WindowWorldForOverworldMap(map_id);
+      const auto window_world = game_data.OverworldMapWindowWorld(map_id);
       const auto sheet_hash = [&](size_t sheet) {
         const auto span = game_data.GraphicsSheetPixels(
             static_cast<uint16_t>(sheet), window_world);
@@ -1280,7 +1280,7 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   formatter.AddField("graphics_preview_applied", result.graphics_preview);
   if (game_data.gfx_sheet_window.has_value()) {
     const auto window_world =
-        zelda3::WindowWorldForOverworldMap(result.parent_screen);
+        game_data.OverworldMapWindowWorld(result.parent_screen);
     formatter.AddField(
         "graphics_window_world",
         window_world.has_value()

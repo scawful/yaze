@@ -59,6 +59,7 @@
 #include "cli/handlers/game/terrain_catalog_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
+#include "cli/handlers/graphics/gfx_sheet_window_commands.h"
 #include "cli/handlers/graphics/gfx_tilemap_render_command.h"
 #include "cli/handlers/graphics/graphics_context_commands.h"
 #include "cli/handlers/graphics/hex_commands.h"
@@ -426,6 +427,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<SpriteDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetInventoryCommandHandler>());
+  handlers.push_back(std::make_unique<GfxSheetWindowUpgradeCommandHandler>());
+  handlers.push_back(std::make_unique<GfxSheetWindowSetWorldCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsContextCommandHandler>());
   handlers.push_back(std::make_unique<GfxExportCommandHandler>());
   handlers.push_back(std::make_unique<GfxImportCommandHandler>());

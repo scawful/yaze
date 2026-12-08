@@ -134,7 +134,9 @@ uint64_t HashOverworldTile8AreaGraphics(absl::Span<const uint8_t> pixels,
 uint64_t ComputeOverworldMapSheetRevisionsHash(
     const zelda3::OverworldMap& map, const zelda3::GameData* game_data) {
   uint64_t hash = 14695981039346656037ull;
-  const auto window_world = zelda3::WindowWorldForOverworldMap(map.index());
+  const auto window_world =
+      game_data != nullptr ? game_data->OverworldMapWindowWorld(map.index())
+                           : zelda3::WindowWorldForOverworldMap(map.index());
   for (int slot = 0; slot < 16; ++slot) {
     const uint16_t sheet = map.static_graphics(slot);
     hash = MixHash(hash, sheet);

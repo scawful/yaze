@@ -472,7 +472,7 @@ absl::StatusOr<std::string> DescribeLyraNativeMapAssets(
       palette.size() != 256)
     return absl::FailedPreconditionError(
         "Lyra inspection requires complete native resolved assets");
-  const auto window_world = WindowWorldForOverworldMap(source.index());
+  const auto window_world = data->OverworldMapWindowWorld(source.index());
   for (int slot = 0; slot < 16; ++slot) {
     if (data->GraphicsSheetPixels(source.static_graphics(slot), window_world)
             .size() != 0x1000u)

@@ -941,9 +941,9 @@ absl::StatusOr<std::vector<uint32_t>> ParseSourceGraphicsReservationIds(
     }
     for (const auto& [world_key, list] : world_map.items()) {
       if (world_key != "0" && world_key != "1" && world_key != "2" &&
-          world_key != "3") {
+          world_key != "3" && world_key != "4") {
         return absl::InvalidArgumentError(absl::StrFormat(
-            "%s.world_sheet_ids has invalid world key '%s' (expected 0-3)",
+            "%s.world_sheet_ids has invalid world key '%s' (expected 0-4)",
             kSection, world_key));
       }
       if (!list.is_array()) {
@@ -1150,9 +1150,9 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
                    ParseBoundedNonnegativeInteger(
                        section["header_version"],
                        "graphics_sheet_window.header_version", 10));
-  if (parsed.header_version != 1) {
+  if (parsed.header_version != 1 && parsed.header_version != 2) {
     return absl::InvalidArgumentError(
-        "graphics_sheet_window.header_version must be integer 1");
+        "graphics_sheet_window.header_version must be integer 1 or 2");
   }
 
   ASSIGN_OR_RETURN(parsed.header_snes,
@@ -1212,9 +1212,14 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
       const int world_count_int,
       ParseBoundedNonnegativeInteger(section["world_count"],
                                      "graphics_sheet_window.world_count", 16));
-  if (world_count_int != 4) {
-    return absl::InvalidArgumentError(
-        "graphics_sheet_window.world_count must be integer 4");
+  // Version 1 has four worlds (lw, dw, special, dungeon); version 2 adds a
+  // fifth (minish) and a world-select block.
+  const int expected_world_count = parsed.header_version == 2 ? 5 : 4;
+  if (world_count_int != expected_world_count) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "graphics_sheet_window.world_count must be integer %d for "
+        "header_version %d",
+        expected_world_count, parsed.header_version));
   }
   parsed.world_count = static_cast<uint8_t>(world_count_int);
 
@@ -1223,9 +1228,10 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
       ParseBoundedNonnegativeInteger(
           section["plane_stride"], "graphics_sheet_window.plane_stride", 4096));
   if (plane_stride_int != parsed.window_count * parsed.world_count) {
-    return absl::InvalidArgumentError(
+    return absl::InvalidArgumentError(absl::StrFormat(
         "graphics_sheet_window.plane_stride must equal window_count * "
-        "world_count (128)");
+        "world_count (%d)",
+        parsed.window_count * parsed.world_count));
   }
   parsed.plane_stride = static_cast<uint16_t>(plane_stride_int);
 
@@ -1248,9 +1254,10 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
                        section["window_tables_size"],
                        "graphics_sheet_window.window_tables_size", 0x8000));
   if (window_tables_size_int != 3 * parsed.plane_stride) {
-    return absl::InvalidArgumentError(
+    return absl::InvalidArgumentError(absl::StrFormat(
         "graphics_sheet_window.window_tables_size must equal 3 * plane_stride "
-        "(384)");
+        "(%d)",
+        3 * parsed.plane_stride));
   }
   parsed.window_tables_size = static_cast<uint32_t>(window_tables_size_int);
   if ((parsed.window_tables_snes & 0xFFFFu) + parsed.window_tables_size >
@@ -1279,10 +1286,11 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
 
   const Json& worlds = section["worlds"];
   if (!worlds.is_array() || worlds.size() != parsed.world_count) {
-    return absl::InvalidArgumentError(
-        "graphics_sheet_window.worlds must be an array of 4 objects");
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "graphics_sheet_window.worlds must be an array of %d objects",
+        parsed.world_count));
   }
-  std::array<bool, 4> seen_worlds{};
+  std::array<bool, 5> seen_worlds{};
   constexpr std::array<absl::string_view, 4> kWorldKeys = {
       "id", "name", "selector", "reserved_sheets"};
   for (size_t w_idx = 0; w_idx < worlds.size(); ++w_idx) {
@@ -1308,7 +1316,8 @@ ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
     }
     GraphicsSheetWindowWorldManifest world;
     ASSIGN_OR_RETURN(world.id, ParseBoundedNonnegativeInteger(
-                                   world_json["id"], world_path + ".id", 3));
+                                   world_json["id"], world_path + ".id",
+                                   parsed.world_count - 1));
     if (seen_worlds[static_cast<size_t>(world.id)]) {
       return absl::InvalidArgumentError(absl::StrFormat(
           "graphics_sheet_window.worlds has duplicate world id %d", world.id));

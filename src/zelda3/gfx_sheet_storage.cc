@@ -183,6 +183,52 @@ absl::StatusOr<uint32_t> ValidateWindowLoRomSpan(uint32_t snes,
   return pc;
 }
 
+// Validates and loads a version 2 world-select block into `layout`.
+absl::Status ParseWindowWorldSelect(const uint8_t* block,
+                                    GfxSheetWindowLayout& layout) {
+  if (block[0] != kGfxSheetWindowOverworldMapCount) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Graphics sheet window world-select map count %u (expected %zu)",
+        block[0], kGfxSheetWindowOverworldMapCount));
+  }
+  const uint8_t room_count = block[1];
+  if (room_count > kGfxSheetWindowRoomOverrideCapacity) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Graphics sheet window world-select has %u room overrides (max %zu)",
+        room_count, kGfxSheetWindowRoomOverrideCapacity));
+  }
+  for (size_t m = 0; m < kGfxSheetWindowOverworldMapCount; ++m) {
+    const uint8_t world = block[2 + m];
+    if (world >= layout.world_count ||
+        world == static_cast<uint8_t>(GfxSheetWindowWorld::kDungeon)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Graphics sheet window world-select map $%02X reads world %u "
+          "(maps read lw, dw, special or minish)",
+          m, world));
+    }
+    layout.overworld_worlds[m] = world;
+  }
+  layout.room_worlds.clear();
+  const uint8_t* rooms = block + 2 + kGfxSheetWindowOverworldMapCount;
+  int previous = -1;
+  for (size_t i = 0; i < room_count; ++i) {
+    const uint16_t room_id = ReadLe16(rooms + i * 3);
+    const uint8_t world = rooms[i * 3 + 2];
+    if (room_id == 0xFFFF || world >= layout.world_count ||
+        world == static_cast<uint8_t>(GfxSheetWindowWorld::kDungeon) ||
+        static_cast<int>(room_id) <= previous) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Graphics sheet window world-select room override %zu (room "
+          "$%04X, world %u) is invalid or out of order",
+          i, room_id, world));
+    }
+    previous = room_id;
+    layout.room_worlds.push_back(
+        {room_id, static_cast<GfxSheetWindowWorld>(world)});
+  }
+  return absl::OkStatus();
+}
+
 absl::StatusOr<std::optional<GfxSheetWindowLayout>> InspectGfxSheetWindowHeader(
     const Rom& rom) {
   if (!rom.is_loaded()) {
@@ -200,10 +246,11 @@ absl::StatusOr<std::optional<GfxSheetWindowLayout>> InspectGfxSheetWindowHeader(
 
   GfxSheetWindowLayout layout;
   layout.version = ReadLe16(h + 0x04);
-  if (layout.version != kGfxSheetWindowVersion) {
+  if (layout.version != kGfxSheetWindowVersion &&
+      layout.version != kGfxSheetWindowVersion2) {
     return absl::InvalidArgumentError(absl::StrFormat(
-        "Unsupported graphics sheet window version %u (expected %u)",
-        layout.version, kGfxSheetWindowVersion));
+        "Unsupported graphics sheet window version %u (expected %u or %u)",
+        layout.version, kGfxSheetWindowVersion, kGfxSheetWindowVersion2));
   }
   layout.window_base = h[0x06];
   layout.window_count = h[0x07];
@@ -211,15 +258,18 @@ absl::StatusOr<std::optional<GfxSheetWindowLayout>> InspectGfxSheetWindowHeader(
   layout.flags = h[0x09];
   layout.plane_stride = ReadLe16(h + 0x0A);
 
+  const uint8_t expected_worlds = layout.version == kGfxSheetWindowVersion2
+                                      ? kGfxSheetWindowV2WorldCount
+                                      : kGfxSheetWindowDefaultWorldCount;
   if (layout.window_base != kGfxSheetWindowDefaultBase ||
       layout.window_count != kGfxSheetWindowDefaultCount ||
-      layout.world_count != kGfxSheetWindowDefaultWorldCount) {
+      layout.world_count != expected_worlds) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "Unsupported graphics sheet window geometry base=0x%02X count=%u "
-        "worlds=%u (expected 0x%02X/%u/%u)",
+        "worlds=%u (expected 0x%02X/%u/%u for version %u)",
         layout.window_base, layout.window_count, layout.world_count,
         kGfxSheetWindowDefaultBase, kGfxSheetWindowDefaultCount,
-        kGfxSheetWindowDefaultWorldCount));
+        expected_worlds, layout.version));
   }
   const uint16_t expected_stride =
       static_cast<uint16_t>(layout.window_count) * layout.world_count;
@@ -254,12 +304,24 @@ absl::StatusOr<std::optional<GfxSheetWindowLayout>> InspectGfxSheetWindowHeader(
   layout.global_tables = {global_bank_pc, global_high_pc, global_low_pc,
                           /*usable_rows=*/255, /*physical_rows=*/256};
 
+  uint32_t world_select_size = 0;
+  if (layout.HasWorldSelect()) {
+    layout.world_select_snes = layout.reserved;
+    world_select_size = static_cast<uint32_t>(kGfxSheetWindowWorldSelectSize);
+    ASSIGN_OR_RETURN(
+        layout.world_select_pc,
+        ValidateWindowLoRomSpan(layout.world_select_snes, world_select_size,
+                                rom.size(), "world_select_snes"));
+    RETURN_IF_ERROR(
+        ParseWindowWorldSelect(rom.data() + layout.world_select_pc, layout));
+  }
+
   struct Span {
     uint32_t begin;
     uint32_t end;
     const char* name;
   };
-  const std::array<Span, 5> spans = {{
+  const std::array<Span, 6> spans = {{
       {kGfxSheetWindowHeaderPc,
        static_cast<uint32_t>(kGfxSheetWindowHeaderPc +
                              kGfxSheetWindowHeaderSize),
@@ -269,9 +331,14 @@ absl::StatusOr<std::optional<GfxSheetWindowLayout>> InspectGfxSheetWindowHeader(
       {global_bank_pc, global_bank_pc + 256u, "global_bank"},
       {global_high_pc, global_high_pc + 256u, "global_high"},
       {global_low_pc, global_low_pc + 256u, "global_low"},
+      {layout.world_select_pc, layout.world_select_pc + world_select_size,
+       "world_select"},
   }};
   for (size_t i = 0; i < spans.size(); ++i) {
     for (size_t j = i + 1; j < spans.size(); ++j) {
+      if (spans[i].begin == spans[i].end || spans[j].begin == spans[j].end) {
+        continue;
+      }
       if (Overlaps(spans[i].begin, spans[i].end, spans[j].begin,
                    spans[j].end)) {
         return absl::InvalidArgumentError(absl::StrFormat(
@@ -1275,6 +1342,8 @@ std::string_view GfxSheetWindowWorldName(GfxSheetWindowWorld world) {
       return "special";
     case GfxSheetWindowWorld::kDungeon:
       return "dungeon";
+    case GfxSheetWindowWorld::kMinish:
+      return "minish";
   }
   return "unknown";
 }
@@ -1298,9 +1367,12 @@ absl::StatusOr<GfxSheetWindowWorld> ParseGfxSheetWindowWorld(
   if (lower == "3" || lower == "dungeon" || lower == "dungeons") {
     return GfxSheetWindowWorld::kDungeon;
   }
+  if (lower == "4" || lower == "minish" || lower == "minish_world") {
+    return GfxSheetWindowWorld::kMinish;
+  }
   return absl::InvalidArgumentError(absl::StrFormat(
-      "Unknown graphics window world '%s' (expected 0-3, lw, dw, special, "
-      "or dungeon)",
+      "Unknown graphics window world '%s' (expected 0-4, lw, dw, special, "
+      "dungeon or minish)",
       std::string(text)));
 }
 
@@ -1315,6 +1387,28 @@ std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(int map_id) {
     return GfxSheetWindowWorld::kSpecialWorld;
   }
   return std::nullopt;
+}
+
+std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(
+    const std::optional<GfxSheetWindowLayout>& window, int map_id) {
+  if (window.has_value() && window->HasWorldSelect() && map_id >= 0 &&
+      static_cast<size_t>(map_id) < kGfxSheetWindowOverworldMapCount) {
+    return static_cast<GfxSheetWindowWorld>(
+        window->overworld_worlds[static_cast<size_t>(map_id)]);
+  }
+  return WindowWorldForOverworldMap(map_id);
+}
+
+GfxSheetWindowWorld WindowWorldForRoom(
+    const std::optional<GfxSheetWindowLayout>& window, int room_id) {
+  if (window.has_value() && window->HasWorldSelect()) {
+    for (const auto& entry : window->room_worlds) {
+      if (entry.room_id == room_id) {
+        return entry.world;
+      }
+    }
+  }
+  return GfxSheetWindowWorld::kDungeon;
 }
 
 uint32_t GfxSheetWindowLayout::ReadWorldSlotSnes(const Rom& rom,
@@ -1510,6 +1604,251 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheetForWorld(
   return WriteCompressedOrRawSheetInternal(rom, sheet_id, snes_3bpp, policy,
                                            window->global_tables, window,
                                            std::nullopt);
+}
+
+// ---------------------------------------------------------------------------
+// Version 1 -> 2 upgrade and world assignment
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr uint32_t kWindowV1TablesSize = 3u * kGfxSheetWindowDefaultPlaneStride;
+constexpr uint32_t kWindowV2TablesSize = 3u * kGfxSheetWindowV2PlaneStride;
+constexpr size_t kWorldSelectRoomsOffset = 2 + kGfxSheetWindowOverworldMapCount;
+
+std::vector<uint8_t> BuildWorldSelectRooms(
+    const std::vector<GfxSheetWindowRoomWorld>& rooms) {
+  std::vector<uint8_t> out(1 + kGfxSheetWindowRoomOverrideCapacity * 3, 0xFF);
+  out[0] = static_cast<uint8_t>(rooms.size());
+  for (size_t i = 0; i < rooms.size(); ++i) {
+    out[1 + i * 3] = static_cast<uint8_t>(rooms[i].room_id & 0xFF);
+    out[1 + i * 3 + 1] = static_cast<uint8_t>(rooms[i].room_id >> 8);
+    out[1 + i * 3 + 2] = static_cast<uint8_t>(rooms[i].world);
+  }
+  return out;
+}
+
+GfxSheetWindowByteWrite MakeWrite(const Rom& rom, uint32_t pc,
+                                  std::vector<uint8_t> after) {
+  GfxSheetWindowByteWrite write;
+  write.pc = pc;
+  write.before.assign(rom.vector().begin() + pc,
+                      rom.vector().begin() + pc + after.size());
+  write.after = std::move(after);
+  return write;
+}
+
+absl::Status ApplyWindowWrites(Rom& rom,
+                               const std::vector<GfxSheetWindowByteWrite>& ws) {
+  RomWriteJournal journal(rom);
+  for (const auto& w : ws) {
+    if (w.before != w.after) {
+      RETURN_IF_ERROR(journal.Write(w.pc, w.after));
+    }
+  }
+  return journal.Commit();
+}
+
+absl::StatusOr<GfxSheetWindowLayout> RequireWindowV2(const Rom& rom) {
+  ASSIGN_OR_RETURN(const auto window, InspectGfxSheetWindowHeader(rom));
+  if (!window.has_value()) {
+    return absl::FailedPreconditionError(
+        "ROM has no graphics sheet window header at $0F:FED0");
+  }
+  if (!window->HasWorldSelect()) {
+    return absl::FailedPreconditionError(
+        "Graphics sheet window is version 1; run gfx-sheet-window-upgrade "
+        "first");
+  }
+  return *window;
+}
+
+}  // namespace
+
+absl::StatusOr<GfxSheetWindowUpgradePlan> PlanGfxSheetWindowUpgradeV2(
+    const Rom& rom) {
+  ASSIGN_OR_RETURN(const auto window, InspectGfxSheetWindowHeader(rom));
+  if (!window.has_value()) {
+    return absl::FailedPreconditionError(
+        "ROM has no graphics sheet window header at $0F:FED0");
+  }
+  if (window->version != kGfxSheetWindowVersion) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Graphics sheet window is already version %u", window->version));
+  }
+  if (window->reserved != 0) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Graphics sheet window header +0x1C is $%08X, not zero",
+                        window->reserved));
+  }
+  const uint32_t region = kWindowV2TablesSize +
+                          static_cast<uint32_t>(kGfxSheetWindowWorldSelectSize);
+  ASSIGN_OR_RETURN(const uint32_t tables_pc,
+                   ValidateWindowLoRomSpan(window->window_tables_snes, region,
+                                           rom.size(), "upgraded window"));
+  const uint8_t* old = rom.data() + tables_pc;
+  for (uint32_t i = kWindowV1TablesSize; i < region; ++i) {
+    if (old[i] != 0x00 && old[i] != 0xFF) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "PC 0x%06X ($%06X) holds 0x%02X; the version 2 tables need "
+          "[0x%06X, 0x%06X) free (0x00/0xFF)",
+          tables_pc + i, PcToSnes(tables_pc + i), old[i],
+          tables_pc + kWindowV1TablesSize, tables_pc + region));
+    }
+  }
+
+  GfxSheetWindowUpgradePlan plan;
+  plan.before = *window;
+  std::vector<uint8_t> tables(region, 0x00);
+  const uint32_t count = window->window_count;
+  for (uint32_t plane = 0; plane < 3; ++plane) {
+    for (uint32_t w = 0; w < kGfxSheetWindowDefaultWorldCount; ++w) {
+      for (uint32_t s = 0; s < count; ++s) {
+        tables[plane * kGfxSheetWindowV2PlaneStride + w * count + s] =
+            old[plane * kGfxSheetWindowDefaultPlaneStride + w * count + s];
+      }
+    }
+  }
+  // Map count, zero room overrides, default world per map, unused room
+  // entries 0xFF.
+  std::vector<uint8_t> block(kGfxSheetWindowWorldSelectSize, 0xFF);
+  block[0] = static_cast<uint8_t>(kGfxSheetWindowOverworldMapCount);
+  block[1] = 0;
+  std::array<uint8_t, kGfxSheetWindowOverworldMapCount> defaults{};
+  for (size_t m = 0; m < kGfxSheetWindowOverworldMapCount; ++m) {
+    defaults[m] =
+        static_cast<uint8_t>(*WindowWorldForOverworldMap(static_cast<int>(m)));
+    block[2 + m] = defaults[m];
+  }
+  std::copy(block.begin(), block.end(), tables.begin() + kWindowV2TablesSize);
+
+  const uint32_t select_snes = window->window_tables_snes + kWindowV2TablesSize;
+  std::vector<uint8_t> header(rom.vector().begin() + kGfxSheetWindowHeaderPc,
+                              rom.vector().begin() + kGfxSheetWindowHeaderPc +
+                                  kGfxSheetWindowHeaderSize);
+  header[0x04] = static_cast<uint8_t>(kGfxSheetWindowVersion2 & 0xFF);
+  header[0x05] = static_cast<uint8_t>(kGfxSheetWindowVersion2 >> 8);
+  header[0x08] = kGfxSheetWindowV2WorldCount;
+  header[0x0A] = static_cast<uint8_t>(kGfxSheetWindowV2PlaneStride & 0xFF);
+  header[0x0B] = static_cast<uint8_t>(kGfxSheetWindowV2PlaneStride >> 8);
+  header[0x1C] = static_cast<uint8_t>(select_snes & 0xFF);
+  header[0x1D] = static_cast<uint8_t>((select_snes >> 8) & 0xFF);
+  header[0x1E] = static_cast<uint8_t>((select_snes >> 16) & 0xFF);
+  header[0x1F] = 0x00;
+
+  plan.writes.push_back(MakeWrite(rom, kGfxSheetWindowHeaderPc, header));
+  plan.writes.push_back(MakeWrite(rom, tables_pc, tables));
+
+  plan.after = *window;
+  plan.after.version = kGfxSheetWindowVersion2;
+  plan.after.world_count = kGfxSheetWindowV2WorldCount;
+  plan.after.plane_stride = kGfxSheetWindowV2PlaneStride;
+  plan.after.reserved = select_snes;
+  plan.after.window_tables_size = kWindowV2TablesSize;
+  plan.after.world_select_snes = select_snes;
+  plan.after.world_select_pc = tables_pc + kWindowV2TablesSize;
+  plan.after.overworld_worlds = defaults;
+  plan.after.room_worlds.clear();
+  return plan;
+}
+
+absl::StatusOr<GfxSheetWindowUpgradePlan> UpgradeGfxSheetWindowToV2(Rom& rom) {
+  ASSIGN_OR_RETURN(auto plan, PlanGfxSheetWindowUpgradeV2(rom));
+  RETURN_IF_ERROR(ApplyWindowWrites(rom, plan.writes));
+  return plan;
+}
+
+absl::StatusOr<GfxSheetWindowWorldAssignment>
+PlanGfxSheetWindowOverworldMapWorld(const Rom& rom, int map_id,
+                                    GfxSheetWindowWorld world) {
+  ASSIGN_OR_RETURN(const auto window, RequireWindowV2(rom));
+  if (map_id < 0 ||
+      static_cast<size_t>(map_id) >= kGfxSheetWindowOverworldMapCount) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Overworld map $%X is outside $00..$BF", map_id));
+  }
+  if (world == GfxSheetWindowWorld::kDungeon ||
+      static_cast<uint8_t>(world) >= window.world_count) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Overworld maps read lw, dw, special or minish, not %s",
+                        std::string(GfxSheetWindowWorldName(world))));
+  }
+  GfxSheetWindowWorldAssignment out;
+  out.target = "map";
+  out.id = map_id;
+  out.before = static_cast<GfxSheetWindowWorld>(
+      window.overworld_worlds[static_cast<size_t>(map_id)]);
+  out.after = world;
+  if (out.before != out.after) {
+    out.writes.push_back(MakeWrite(
+        rom, window.world_select_pc + 2 + static_cast<uint32_t>(map_id),
+        {static_cast<uint8_t>(world)}));
+  }
+  return out;
+}
+
+absl::StatusOr<GfxSheetWindowWorldAssignment>
+SetGfxSheetWindowOverworldMapWorld(Rom& rom, int map_id,
+                                   GfxSheetWindowWorld world) {
+  ASSIGN_OR_RETURN(auto out,
+                   PlanGfxSheetWindowOverworldMapWorld(rom, map_id, world));
+  RETURN_IF_ERROR(ApplyWindowWrites(rom, out.writes));
+  return out;
+}
+
+absl::StatusOr<GfxSheetWindowWorldAssignment> PlanGfxSheetWindowRoomWorld(
+    const Rom& rom, int room_id, GfxSheetWindowWorld world) {
+  ASSIGN_OR_RETURN(const auto window, RequireWindowV2(rom));
+  if (room_id < 0 || room_id >= 0xFFFF) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Room $%X is outside $0000..$FFFE", room_id));
+  }
+  if (static_cast<uint8_t>(world) >= window.world_count) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("World %u is outside this window's %u worlds",
+                        static_cast<unsigned>(world), window.world_count));
+  }
+  GfxSheetWindowWorldAssignment out;
+  out.target = "room";
+  out.id = room_id;
+  out.before = WindowWorldForRoom(window, room_id);
+  out.after = world;
+  if (out.before == out.after) {
+    return out;
+  }
+  std::vector<GfxSheetWindowRoomWorld> rooms;
+  for (const auto& entry : window.room_worlds) {
+    if (entry.room_id != room_id) {
+      rooms.push_back(entry);
+    }
+  }
+  if (world != GfxSheetWindowWorld::kDungeon) {
+    if (rooms.size() >= kGfxSheetWindowRoomOverrideCapacity) {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Graphics sheet window already has %zu room overrides (max %zu)",
+          rooms.size(), kGfxSheetWindowRoomOverrideCapacity));
+    }
+    rooms.push_back({static_cast<uint16_t>(room_id), world});
+    std::sort(rooms.begin(), rooms.end(), [](const auto& a, const auto& b) {
+      return a.room_id < b.room_id;
+    });
+  }
+  const std::vector<uint8_t> encoded = BuildWorldSelectRooms(rooms);
+  // Count byte at +1, entries at +0xC2.
+  out.writes.push_back(
+      MakeWrite(rom, window.world_select_pc + 1, {encoded[0]}));
+  out.writes.push_back(MakeWrite(
+      rom,
+      window.world_select_pc + static_cast<uint32_t>(kWorldSelectRoomsOffset),
+      std::vector<uint8_t>(encoded.begin() + 1, encoded.end())));
+  return out;
+}
+
+absl::StatusOr<GfxSheetWindowWorldAssignment> SetGfxSheetWindowRoomWorld(
+    Rom& rom, int room_id, GfxSheetWindowWorld world) {
+  ASSIGN_OR_RETURN(auto out, PlanGfxSheetWindowRoomWorld(rom, room_id, world));
+  RETURN_IF_ERROR(ApplyWindowWrites(rom, out.writes));
+  return out;
 }
 
 }  // namespace yaze::zelda3

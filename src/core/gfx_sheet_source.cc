@@ -340,11 +340,12 @@ absl::StatusOr<std::vector<uint8_t>> ParseEntryWorlds(const Json& entry) {
   }
   for (const Json& elem : value) {
     if (!elem.is_number_integer() || elem.is_boolean()) {
-      return Bad("worlds entries must be integer world IDs 0..3");
+      return Bad("worlds entries must be integer world IDs 0..4");
     }
     const int64_t raw = elem.get<int64_t>();
-    if (raw < 0 || raw > 3) {
-      return Bad("worlds entries must be in 0..3");
+    // 0-3: lw, dw, special, dungeon; 4: minish (version 2 window only).
+    if (raw < 0 || raw > 4) {
+      return Bad("worlds entries must be in 0..4");
     }
     const uint8_t world = static_cast<uint8_t>(raw);
     if (std::find(worlds.begin(), worlds.end(), world) != worlds.end()) {
