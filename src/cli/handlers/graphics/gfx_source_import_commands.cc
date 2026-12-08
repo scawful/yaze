@@ -1,6 +1,7 @@
 #include "cli/handlers/graphics/gfx_source_import_commands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -148,6 +149,85 @@ absl::StatusOr<fs::path> CheckNewSource(const fs::path& spec_dir,
 }
 
 }  // namespace
+
+absl::StatusOr<RgbColor> ParseRgb(std::string_view text) {
+  text = absl::StripAsciiWhitespace(text);
+  absl::ConsumePrefix(&text, "#");
+  if (text.size() != 6)
+    return absl::InvalidArgumentError(absl::StrCat("Color is #rrggbb: ", text));
+  RgbColor rgb{};
+  for (int i = 0; i < 3; ++i) {
+    ASSIGN_OR_RETURN(const int v, ParseHexByte(text.substr(i * 2, 2), "color"));
+    rgb[i] = static_cast<uint8_t>(v);
+  }
+  return rgb;
+}
+
+absl::StatusOr<std::array<std::optional<RgbColor>, 8>> ParseRowColors(
+    const std::string& text) {
+  std::array<std::optional<RgbColor>, 8> colors{};
+  const std::vector<std::string> parts = absl::StrSplit(text, ',');
+  if (parts.size() != 7)
+    return absl::InvalidArgumentError(
+        "--colors lists 7 colors for indices 1-7 (\"-\" skips an index)");
+  for (int i = 0; i < 7; ++i) {
+    if (absl::StripAsciiWhitespace(parts[i]) == "-")
+      continue;
+    ASSIGN_OR_RETURN(colors[i + 1], ParseRgb(parts[i]));
+  }
+  return colors;
+}
+
+absl::StatusOr<RowRemap> RemapToRowColors(
+    const util::PngImage& png,
+    const std::array<std::optional<RgbColor>, 8>& colors,
+    const std::optional<RgbColor>& transparent, int max_error) {
+  RowRemap out;
+  const size_t count = static_cast<size_t>(png.width) * png.height;
+  out.indices.assign(count, 0);
+  double total = 0;
+  int opaque = 0;
+  for (size_t p = 0; p < count; ++p) {
+    std::array<int, 4> rgba{};
+    if (png.indexed) {
+      const uint8_t i = png.indices[p];
+      if (i >= png.palette.size())
+        return absl::InvalidArgumentError("PNG index outside its palette");
+      for (int k = 0; k < 4; ++k)
+        rgba[k] = png.palette[i][k];
+    } else {
+      for (int k = 0; k < 4; ++k)
+        rgba[k] = png.rgba[p * 4 + k];
+    }
+    if (rgba[3] < 128)
+      continue;
+    if (transparent.has_value() && rgba[0] == (*transparent)[0] &&
+        rgba[1] == (*transparent)[1] && rgba[2] == (*transparent)[2])
+      continue;
+    int best = -1, best_distance = 0;
+    for (int i = 1; i < 8; ++i) {
+      if (!colors[i])
+        continue;
+      int distance = 0;
+      for (int k = 0; k < 3; ++k)
+        distance = std::max(distance, std::abs(rgba[k] - (*colors[i])[k]));
+      if (best < 0 || distance < best_distance) {
+        best = i;
+        best_distance = distance;
+      }
+    }
+    if (best < 0)
+      return absl::InvalidArgumentError("--colors names no color");
+    out.indices[p] = static_cast<uint8_t>(best);
+    out.max_error = std::max(out.max_error, best_distance);
+    if (best_distance > max_error)
+      ++out.pixels_over;
+    total += best_distance;
+    ++opaque;
+  }
+  out.mean_error = opaque ? static_cast<int>(total / opaque + 0.5) : 0;
+  return out;
+}
 
 std::vector<uint8_t> DecodeSnes3bppSheet(const std::vector<uint8_t>& snes) {
   std::vector<uint8_t> pixels(kSheetPixels, 0);
@@ -377,9 +457,32 @@ absl::Status GfxSourceImportCommandHandler::Execute(
   }
   ASSIGN_OR_RETURN(const auto png_bytes,
                    util::ReadBinaryFile(*parser.GetString("png")));
-  ASSIGN_OR_RETURN(const auto png, util::DecodePng(png_bytes));
-  if (!png.indexed)
-    return absl::InvalidArgumentError("PNG must be indexed (indices 0-7)");
+  ASSIGN_OR_RETURN(auto png, util::DecodePng(png_bytes));
+  if (const auto colors_text = parser.GetString("colors")) {
+    ASSIGN_OR_RETURN(const auto colors, ParseRowColors(*colors_text));
+    std::optional<RgbColor> clear;
+    if (const auto text = parser.GetString("transparent")) {
+      ASSIGN_OR_RETURN(clear, ParseRgb(*text));
+    }
+    int max_error = 24;
+    if (const auto text = parser.GetString("max-error"))
+      max_error = std::atoi(text->c_str());
+    ASSIGN_OR_RETURN(const auto remap,
+                     RemapToRowColors(png, colors, clear, max_error));
+    png.indices = remap.indices;
+    png.indexed = true;
+    formatter.AddField("remap_max_error", remap.max_error);
+    formatter.AddField("remap_mean_error", remap.mean_error);
+    formatter.AddField("remap_pixels_over", remap.pixels_over);
+    if (remap.pixels_over > 0)
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "%d pixels are farther than --max-error %d from every row color "
+          "(worst %d); pick another row or redraw them",
+          remap.pixels_over, max_error, remap.max_error));
+  } else if (!png.indexed) {
+    return absl::InvalidArgumentError(
+        "PNG must be indexed (indices 0-7), or pass --colors");
+  }
   const bool whole = png.width == 128 && png.height >= 32;
   const int columns = png.width / 8;
   if (!whole && (png.width % 8 || png.height % 8 ||

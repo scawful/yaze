@@ -4,11 +4,14 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
+#include "util/indexed_png.h"
 
 namespace yaze {
 namespace cli {
@@ -24,6 +27,31 @@ std::string FormatWindowSheetClaims(
     const std::string& why,
     const std::map<std::string, std::vector<std::string>>& claims);
 
+using RgbColor = std::array<uint8_t, 3>;
+
+// "#rrggbb" (the # is optional).
+absl::StatusOr<RgbColor> ParseRgb(std::string_view text);
+
+// Seven comma-separated colors for indices 1-7 of one CGRAM row half, as the
+// tile will show them; "-" leaves an index unused. Index 0 is empty.
+absl::StatusOr<std::array<std::optional<RgbColor>, 8>> ParseRowColors(
+    const std::string& text);
+
+struct RowRemap {
+  std::vector<uint8_t> indices;  // one 0-7 index per pixel
+  int max_error = 0;    // worst per-channel distance to the chosen color
+  int mean_error = 0;   // over opaque pixels, rounded
+  int pixels_over = 0;  // pixels farther than max_error allowed
+};
+
+// Maps every pixel of a color PNG (indexed or RGBA) to the nearest of
+// `colors` by largest channel difference. Alpha below 128, or exactly
+// `transparent`, becomes index 0.
+absl::StatusOr<RowRemap> RemapToRowColors(
+    const util::PngImage& png,
+    const std::array<std::optional<RgbColor>, 8>& colors,
+    const std::optional<RgbColor>& transparent, int max_error);
+
 // Parses "10-1F=walkable,30=solid" into local Tile8 index -> class name.
 absl::StatusOr<std::map<int, std::string>> ParseExpectedTileTypes(
     const std::string& text);
@@ -37,7 +65,9 @@ absl::StatusOr<std::map<int, std::string>> ParseExpectedTileTypes(
  * --chars change (default: every changed Tile8); --protect chars must keep
  * their pixels. With --rom and --slot each changed Tile8 reports its engine
  * collision type (the row's collision_attributes when it has them), and
- * --expect-types refuses a mismatch. --dry-run reports; --write replaces the
+ * --expect-types refuses a mismatch. --colors converts a color PNG to the
+ * nearest of one palette row's seven colors and refuses pixels farther than
+ * --max-error (default 24 per channel). --dry-run reports; --write replaces the
  * files atomically and reads them back. The project's source_spec_sha1 pin is
  * refreshed by the normal Oracle reconcile, not here.
  */
@@ -50,6 +80,7 @@ class GfxSourceImportCommandHandler : public resources::CommandHandler {
            "PNG> [--chars <hex,...>] [--protect <hex,...>] [--base-sheet <id> "
            "--source <Data/graphics/...txt> --why <text>] [--claim-maps "
            "<0B,0C,...>] [--slot <0-7> [--expect-types <10-1F=walkable,...>]] "
+           "[--colors <#rgb x7> [--transparent <#rgb>] [--max-error <n>]] "
            "[--rom <rom>] (--dry-run | --write)";
   }
   std::string GetDefaultFormat() const override { return "json"; }
