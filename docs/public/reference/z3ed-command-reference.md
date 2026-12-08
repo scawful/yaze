@@ -680,6 +680,17 @@ inside an Oracle of Secrets checkout (`Roms/` next to `Oracle_main.asm`) unless
   `--headroom` reports per-sheet stored/slot/slack bytes, sheets at `>= 90%` of
   the 1,541-byte LC-LZ2 ceiling, and free bytes / largest gap per
   `graphics_sheet_regions.allocation_regions`.
+- `gfx-sheet-window-upgrade (--dry-run | --write --out <rom>)` upgrades the
+  `$0F:FED0` per-world `$DF-$FE` sheet window (OOSG) from version 1 to 2:
+  a fifth window world, `minish` (4), plus a world-select block naming the
+  world each overworld map `$00-$BF` reads and up to 32 dungeon-room
+  overrides. Every map and room keeps the world it read before. Refused when
+  the bytes after the version 1 tables are in use.
+- `gfx-sheet-window-set-world (--map <id> | --room <id>) --world <lw|dw|special|dungeon|minish|0-4> (--dry-run | --write --out <rom>)`
+  assigns a map or room to a window world (version 2). Maps cannot read
+  `dungeon`; `--world dungeon` on a room removes its override. Authoring
+  projects declare the same choices in the source sheet spec's
+  `window_worlds` list, which yaze applies when the ROM has no window header.
 
 Example:
 ```bash
