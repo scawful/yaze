@@ -169,9 +169,9 @@ absl::Status GfxSheetWindowSetWorldCommandHandler::Execute(
         result, zelda3::SetGfxSheetWindowRoomWorld(simulated, room, world));
   }
   formatter.AddField("target", result.target);
-  formatter.AddField(
-      "id",
-      absl::StrFormat(result.target == "map" ? "0x%02X" : "0x%03X", result.id));
+  formatter.AddField("id", result.target == "map"
+                               ? absl::StrFormat("0x%02X", result.id)
+                               : absl::StrFormat("0x%03X", result.id));
   formatter.AddField(
       "before", std::string(zelda3::GfxSheetWindowWorldName(result.before)));
   formatter.AddField(
