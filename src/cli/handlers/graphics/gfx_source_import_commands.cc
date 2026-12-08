@@ -541,8 +541,14 @@ absl::Status GfxSourceImportCommandHandler::Execute(
     formatter.AddField("written", false);
     return absl::OkStatus();
   }
-  if (source_after != source_before)
+  if (source_after != source_before) {
+    // A new row may name a new folder under Data/graphics.
+    fs::create_directories(source_path.parent_path(), ec);
+    if (ec)
+      return absl::InternalError("Cannot create " +
+                                 source_path.parent_path().string());
     RETURN_IF_ERROR(WriteAtomic(source_path, source_after));
+  }
   if (spec_after != spec_bytes)
     RETURN_IF_ERROR(WriteAtomic(spec_path, spec_after));
   if (!claims_after.empty() && claims_after != claims_before)
