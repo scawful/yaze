@@ -65,6 +65,34 @@ class OverworldRemoveSpriteCommandHandler
       : OverworldSpriteEditCommandHandler(OverworldSpriteEditAction::kRemove) {}
 };
 
+// Dry-run by default: prints the secret-item list before/after and verifies
+// the staged save. --write commits through the native item writer (or legacy
+// SaveItems on non-native ROMs), saves with a required backup, then reopens
+// the saved file and verifies the change.
+class OverworldAddItemCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-add-item"; }
+  std::string GetDescription() const {
+    return "Add a secret item to an overworld area (dry-run by default)";
+  }
+  std::string GetUsage() const override {
+    return "overworld-add-item --screen <hex> --id <hex> --x <tile> --y <tile>"
+           " [--write] [--allow-project-rom] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+
+ private:
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override { return "Overworld Item Edit"; }
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

@@ -400,6 +400,14 @@ void CommandRegistry::RegisterHandlers(
             "z3ed overworld-grouping-preflight --rom=private.sfc "
             "--parent=0xA0 --size=wide --members=0xA0,0xA1 "
             "--experimental-page-tile16 --format=text"};
+      } else if (name == "overworld-add-item") {
+        metadata.description =
+            "Add a secret item to an overworld area (dry-run by default)";
+        metadata.examples = {
+            "z3ed overworld-add-item --rom=work.sfc --screen=0x40 "
+            "--id=0x01 --x=16 --y=12 --format=json",
+            "z3ed overworld-add-item --rom=work.sfc --screen=0x40 "
+            "--id=0x86 --x=10 --y=8 --write --format=json"};
       }
     } else if (name.find("project-bundle-") == 0) {
       metadata.category = "project";

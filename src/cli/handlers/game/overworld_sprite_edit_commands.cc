@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -22,6 +23,7 @@
 #include "rom/transaction.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_item.h"
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_sprite_io.h"
@@ -269,6 +271,130 @@ absl::StatusOr<std::vector<int>> CheckNativeSpriteOwnership(
     if (owner == layout.entries.end() || !sprite_owned(owner->id))
       return absl::DataLossError(absl::StrFormat(
           "Native sprite Save changed unowned byte PC $%06X%s", pc,
+          owner == layout.entries.end()
+              ? ""
+              : absl::StrFormat(" (table %d)", owner->id)));
+    if (std::find(tables.begin(), tables.end(), owner->id) == tables.end())
+      tables.push_back(owner->id);
+  }
+  std::sort(tables.begin(), tables.end());
+  return tables;
+}
+
+struct ItemEntry {
+  uint8_t x;
+  uint8_t y;
+  uint8_t id;
+};
+
+bool operator==(const ItemEntry& a, const ItemEntry& b) {
+  return a.x == b.x && a.y == b.y && a.id == b.id;
+}
+
+std::string ResolveSecretItemName(uint8_t id) {
+  size_t index = zelda3::kSecretItemNames.size();
+  if (id <= 0x16) {
+    index = static_cast<size_t>(id);
+  } else if (id >= 0x80 && (id & 1) == 0) {
+    index = 23 + static_cast<size_t>((id - 0x80) / 2);
+  }
+  if (index < zelda3::kSecretItemNames.size()) {
+    return std::string(
+        absl::StripTrailingAsciiWhitespace(zelda3::kSecretItemNames[index]));
+  }
+  return absl::StrFormat("Item 0x%02X", id);
+}
+
+void AddItemEntries(resources::OutputFormatter& formatter,
+                    const std::string& key,
+                    const std::vector<ItemEntry>& entries) {
+  formatter.BeginArray(key);
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const auto& e = entries[i];
+    const uint16_t map_pos =
+        static_cast<uint16_t>(((static_cast<uint16_t>(e.y) << 6) | e.x) << 1);
+    formatter.BeginObject();
+    formatter.AddField("index", static_cast<int>(i));
+    formatter.AddField("item_id", absl::StrFormat("0x%02X", e.id));
+    formatter.AddField("name", ResolveSecretItemName(e.id));
+    formatter.AddField("tile", absl::StrFormat("(%d,%d)", e.x, e.y));
+    formatter.AddField("bytes",
+                       absl::StrFormat("%02X %02X %02X", map_pos & 0xFF,
+                                       (map_pos >> 8) & 0x1F, e.id));
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+}
+
+using ItemLists = std::map<int, std::vector<ItemEntry>>;
+
+ItemLists CaptureItemLists(const zelda3::Overworld& overworld) {
+  ItemLists lists;
+  for (const auto& item : overworld.all_items()) {
+    if (!item.deleted) {
+      lists[static_cast<int>(item.room_map_id_)].push_back(
+          {item.game_x_, item.game_y_, item.id_});
+    }
+  }
+  return lists;
+}
+
+absl::Status SaveNativeItems(zelda3::Overworld& overworld) {
+  const auto old_flags = core::FeatureFlags::get();
+  auto restore_flags =
+      absl::MakeCleanup([&] { core::FeatureFlags::get() = old_flags; });
+  auto& flags = core::FeatureFlags::get();
+  flags.overworld.kSaveOverworldMaps = false;
+  flags.overworld.kSaveOverworldProperties = false;
+  flags.overworld.kSaveOverworldSprites = false;
+  flags.overworld.kSaveOverworldEntrances = false;
+  flags.overworld.kSaveOverworldExits = false;
+  flags.overworld.kSaveOverworldItems = true;
+  flags.kSaveAllPalettes = false;
+  flags.kSaveGfxGroups = false;
+  return overworld.SaveNativeTerrain();
+}
+
+// A native item Save may only rewrite the storage PlanNativeOverworldItemSave
+// owns: bank $1B item streams, legacy bomb-door and pointer mirrors (< $A0),
+// descriptor tables 22/23, and the directory CRCs at PC 0x147000.
+constexpr std::array<std::pair<size_t, size_t>, 4> kNativeItemFixedRanges = {{
+    {0x0DC2F9, 0x0DC89C},
+    {0x012644, 0x012644 + 320},
+    {0x012784, 0x012784 + 320},
+    {0x147000, 0x147000 + 1024},
+}};
+
+absl::StatusOr<std::vector<int>> CheckNativeItemOwnership(
+    const std::vector<uint8_t>& before, const Rom& after, int* changed_bytes) {
+  const auto layout = after.InspectLyraLayout();
+  if (!rom::IsNativeSpecialOverworldLayout(layout))
+    return absl::DataLossError("Native directory is no longer valid");
+  const auto& bytes = after.vector();
+  if (bytes.size() != before.size())
+    return absl::DataLossError("Native item Save resized the ROM");
+  auto item_owned = [](uint16_t id) {
+    return id == 22 || id == 23;
+  };
+  std::vector<int> tables;
+  *changed_bytes = 0;
+  for (size_t pc = 0; pc < bytes.size(); ++pc) {
+    if (bytes[pc] == before[pc])
+      continue;
+    ++*changed_bytes;
+    if (std::any_of(kNativeItemFixedRanges.begin(),
+                    kNativeItemFixedRanges.end(), [pc](const auto& range) {
+                      return pc >= range.first && pc < range.second;
+                    }))
+      continue;
+    const auto owner = std::find_if(
+        layout.entries.begin(), layout.entries.end(), [pc](const auto& e) {
+          return pc >= e.pc_address &&
+                 pc < e.pc_address + size_t{e.count} * e.stride;
+        });
+    if (owner == layout.entries.end() || !item_owned(owner->id))
+      return absl::DataLossError(absl::StrFormat(
+          "Native item Save changed unowned byte PC $%06X%s", pc,
           owner == layout.entries.end()
               ? ""
               : absl::StrFormat(" (table %d)", owner->id)));
@@ -720,6 +846,233 @@ absl::Status OverworldSpriteEditCommandHandler::ExecuteWithContext(
   }
   formatter.AddField("verified_reload", true);
   formatter.AddField("changed_bytes", changed);
+  return absl::OkStatus();
+}
+
+absl::Status OverworldAddItemCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  return parser.RequireArgs({"screen", "id", "x", "y"});
+}
+
+absl::Status OverworldAddItemCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  resources::CommandInvocationContext invocation_context;
+  if (rom != nullptr && !rom->filename().empty()) {
+    invocation_context.source_rom_path = std::filesystem::path(rom->filename());
+    invocation_context.active_rom_path = std::filesystem::path(rom->filename());
+  }
+  return ExecuteWithContext(rom, parser, formatter, invocation_context);
+}
+
+absl::Status OverworldAddItemCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  if (!rom || !rom->is_loaded())
+    return absl::FailedPreconditionError("ROM not loaded");
+
+  int screen = 0;
+  if (!util::ParseHexString(*parser.GetString("screen"), &screen))
+    return absl::InvalidArgumentError("--screen must be hex (e.g. 0x40)");
+  int id = 0;
+  if (!util::ParseHexString(*parser.GetString("id"), &id) || id < 0 ||
+      id > 0xFF) {
+    return absl::InvalidArgumentError("--id must be hex 0x00-0xFF");
+  }
+  ASSIGN_OR_RETURN(int x, RequiredInt(parser, "x"));
+  ASSIGN_OR_RETURN(int y, RequiredInt(parser, "y"));
+  const bool do_write = parser.HasFlag("write");
+
+  const auto active_path = invocation_context.active_rom_path.value_or(
+      std::filesystem::path(rom->filename()));
+  if (do_write && !parser.HasFlag("allow-project-rom") &&
+      IsOracleProjectRomPath(active_path)) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Refusing --write to %s: it is inside an Oracle of Secrets checkout "
+        "(Oracle_main.asm next to its Roms/ folder). Copy the ROM (with "
+        "Data/dungeons/custom_collision.json) and write the copy, or pass "
+        "--allow-project-rom deliberately.",
+        active_path.string()));
+  }
+
+  zelda3::Overworld overworld(rom);
+  RETURN_IF_ERROR(overworld.Load(rom));
+
+  const auto* map = overworld.overworld_map(screen);
+  if (map == nullptr)
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Screen 0x%02X is out of range", screen));
+  RETURN_IF_ERROR(overworld.resolved_layout().CheckOperation(
+      zelda3::OverworldLayoutDomain::kEntities,
+      do_write ? zelda3::OverworldLayoutOperation::kMutateModel
+               : zelda3::OverworldLayoutOperation::kInspect,
+      screen, /*phase=*/0));
+  const int parent = map->parent();
+  const auto* parent_map = overworld.overworld_map(parent);
+  if (parent_map == nullptr)
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Parent area 0x%02X is out of range", parent));
+
+  int cols = 1, rows = 1;
+  switch (parent_map->area_size()) {
+    case zelda3::AreaSizeEnum::LargeArea:
+      cols = rows = 2;
+      break;
+    case zelda3::AreaSizeEnum::WideArea:
+      cols = 2;
+      break;
+    case zelda3::AreaSizeEnum::TallArea:
+      rows = 2;
+      break;
+    default:
+      if (parent_map->is_large_map())
+        cols = rows = 2;
+      break;
+  }
+
+  if (x < 0 || y < 0 || x >= cols * 32 || y >= rows * 32) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Tile (%d,%d) is outside area 0x%02X (%dx%d tiles of 16px)", x, y,
+        parent, cols * 32, rows * 32));
+  }
+
+  const bool native =
+      rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout());
+  if (native) {
+    if (parent < 0 || parent >= overworld.materialized_map_count()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Area 0x%02X is outside the native %d-map model",
+                          parent, overworld.materialized_map_count()));
+    }
+  } else {
+    const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom);
+    const int pointer_count =
+        zelda3::OverworldVersionHelper::SupportsAreaEnum(version)
+            ? zelda3::kNumOverworldMaps
+            : zelda3::kNumOverworldMapItemPointers;
+    if (parent < 0 || parent >= pointer_count) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Area 0x%02X has no item list in this ROM (%d entries)", parent,
+          pointer_count));
+    }
+  }
+
+  const auto before_lists = CaptureItemLists(overworld);
+  std::vector<ItemEntry> before;
+  if (auto it = before_lists.find(parent); it != before_lists.end()) {
+    before = it->second;
+  }
+  auto after = before;
+  after.push_back({static_cast<uint8_t>(x), static_cast<uint8_t>(y),
+                   static_cast<uint8_t>(id)});
+
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.AddField("action", GetName());
+  formatter.AddField("requested_screen", absl::StrFormat("0x%02X", screen));
+  formatter.AddField("parent_area", absl::StrFormat("0x%02X", parent));
+  formatter.AddField("area_tiles",
+                     absl::StrFormat("%dx%d", cols * 32, rows * 32));
+  formatter.AddField("item_id", absl::StrFormat("0x%02X", id));
+  formatter.AddField("item_name",
+                     ResolveSecretItemName(static_cast<uint8_t>(id)));
+  formatter.AddField("tile", absl::StrFormat("(%d,%d)", x, y));
+  AddItemEntries(formatter, "list_before", before);
+  AddItemEntries(formatter, "list_after", after);
+
+  // Stage dry-runs on a private ROM copy so the session ROM never holds
+  // unsaved mutations.
+  std::optional<Rom> staged;
+  std::optional<zelda3::Overworld> staged_overworld;
+  Rom* target = rom;
+  zelda3::Overworld* model = &overworld;
+  if (!do_write) {
+    Rom::LoadOptions rom_options;
+    rom_options.load_resource_labels = false;
+    staged.emplace();
+    RETURN_IF_ERROR(staged->LoadFromData(rom->vector(), rom_options));
+    PropagateExperimentalPageTile16Admission(parser, *rom, &*staged, project_);
+    staged_overworld.emplace(&*staged);
+    RETURN_IF_ERROR(staged_overworld->Load(&*staged));
+    target = &*staged;
+    model = &*staged_overworld;
+  }
+
+  auto expected = CaptureItemLists(*model);
+  expected[parent] = after;
+
+  const auto before_rom = rom->vector();
+  ScopedRomTransaction transaction(*target);
+  const int world_x = AreaOriginX(parent) + x * 16;
+  const int world_y = AreaOriginY(parent) + y * 16;
+  zelda3::OverworldItem new_item(static_cast<uint8_t>(id),
+                                 static_cast<uint16_t>(parent), world_x,
+                                 world_y, /*bg2=*/false);
+  new_item.game_x_ = static_cast<uint8_t>(x);
+  new_item.game_y_ = static_cast<uint8_t>(y);
+  model->mutable_all_items()->push_back(new_item);
+
+  if (native) {
+    formatter.AddField("strategy", "native-save");
+    if (auto status = SaveNativeItems(*model); !status.ok()) {
+      formatter.AddField("save_error", std::string(status.message()));
+      return status;
+    }
+    int changed = 0;
+    ASSIGN_OR_RETURN(auto tables,
+                     CheckNativeItemOwnership(before_rom, *target, &changed));
+    formatter.BeginArray("changed_tables");
+    for (int table_id : tables)
+      formatter.AddArrayItem(absl::StrFormat("%d", table_id));
+    formatter.EndArray();
+    formatter.AddField("changed_bytes", changed);
+  } else {
+    formatter.AddField("strategy", "legacy-save");
+    if (auto status = model->SaveItems(); !status.ok()) {
+      formatter.AddField("save_error", std::string(status.message()));
+      return status;
+    }
+    const auto& after_bytes = target->vector();
+    if (after_bytes.size() != before_rom.size())
+      return absl::DataLossError("Item Save resized the ROM");
+    int changed = 0;
+    for (size_t pc = 0; pc < after_bytes.size(); ++pc) {
+      if (after_bytes[pc] != before_rom[pc])
+        ++changed;
+    }
+    formatter.AddField("changed_bytes", changed);
+  }
+
+  zelda3::Overworld reloaded(target);
+  RETURN_IF_ERROR(reloaded.Load(target));
+  if (CaptureItemLists(reloaded) != expected)
+    return absl::DataLossError("Item lists did not read back as planned");
+
+  if (!do_write) {
+    formatter.AddField("write_status", "dry-run");
+    return absl::OkStatus();
+  }
+
+  Rom::SaveSettings save_settings;
+  save_settings.require_backup = true;
+  if (auto status = rom->SaveToFile(save_settings); !status.ok()) {
+    formatter.AddField("save_error", std::string(status.message()));
+    return status;
+  }
+  transaction.Commit();
+  formatter.AddField("save_status", "saved");
+
+  Rom reopened;
+  RETURN_IF_ERROR(reopened.LoadFromFile(rom->filename()));
+  PropagateExperimentalPageTile16Admission(parser, *rom, &reopened, project_);
+  if (reopened.vector() != rom->vector())
+    return absl::DataLossError("Saved ROM does not read back");
+  zelda3::Overworld cold(&reopened);
+  RETURN_IF_ERROR(cold.Load(&reopened));
+  if (CaptureItemLists(cold) != expected)
+    return absl::DataLossError("Cold item lists did not read back as planned");
+  formatter.AddField("verified_reload", true);
   return absl::OkStatus();
 }
 

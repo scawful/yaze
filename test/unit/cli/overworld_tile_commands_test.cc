@@ -2051,6 +2051,163 @@ TEST(OverworldSpriteAdmissionTest, MoveSpriteIdChangesCodeInPlace) {
   EXPECT_EQ(live[1].id(), 0xE3);
 }
 
+TEST(OverworldItemEditTest, AddItemDryRunWriteAndReadback) {
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.UpgradeToRevision4();
+
+  const auto dir = test::UniqueTempPath("ow_native_item_add");
+  std::filesystem::create_directories(dir);
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  });
+  const auto path = dir / "edit.sfc";
+  {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+               fixture.bytes.size());
+  }
+
+  auto run_json = [](resources::CommandHandler& handler,
+                     const std::vector<std::string>& args, Rom* rom,
+                     absl::Status* status_out) {
+    std::string output;
+    auto all_args = args;
+    all_args.push_back("--format=json");
+    *status_out = handler.Run(all_args, rom, &output);
+    return nlohmann::json::parse(output, nullptr, /*allow_exceptions=*/false);
+  };
+
+  handlers::OverworldAddItemCommandHandler add_item;
+  absl::Status status;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(path.string()).ok());
+  const auto initial = rom.vector();
+
+  // Dry-run leaves the session ROM untouched and reports the planned list.
+  const std::vector<std::string> base_args = {"--screen=0x00", "--id=0x01",
+                                              "--x=16", "--y=20"};
+  const auto dry = run_json(add_item, base_args, &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << dry.dump();
+  EXPECT_EQ(dry["mode"], "dry-run");
+  EXPECT_EQ(dry["strategy"], "native-save");
+  EXPECT_EQ(dry["write_status"], "dry-run");
+  EXPECT_EQ(dry["item_id"], "0x01");
+  EXPECT_EQ(dry["item_name"], "Green Rupee");
+  EXPECT_EQ(dry["list_before"].size(), 0u);
+  ASSERT_EQ(dry["list_after"].size(), 1u);
+  EXPECT_EQ(dry["list_after"][0]["item_id"], "0x01");
+  EXPECT_EQ(dry["list_after"][0]["tile"], "(16,20)");
+  EXPECT_EQ(rom.vector(), initial);
+
+  // --write persists, creates backup, and passes cold reload verification.
+  auto write_args = base_args;
+  write_args.push_back("--write");
+  const auto saved = run_json(add_item, write_args, &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << saved.dump();
+  EXPECT_EQ(saved["mode"], "write");
+  EXPECT_EQ(saved["save_status"], "saved");
+  EXPECT_EQ(saved["verified_reload"], true);
+
+  // Also add a bombable secret item on a tail map ($AB).
+  const auto tail_saved = run_json(
+      add_item, {"--screen=0xAB", "--id=0x86", "--x=5", "--y=7", "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << tail_saved.dump();
+  EXPECT_EQ(tail_saved["item_name"], "Bombable");
+  EXPECT_EQ(tail_saved["save_status"], "saved");
+  EXPECT_EQ(tail_saved["verified_reload"], true);
+
+  // Cold reopen from disk verifies both items read back identically.
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(path.string()).ok());
+  zelda3::Overworld world(&reopened);
+  ASSERT_TRUE(world.Load(&reopened).ok());
+  std::vector<zelda3::OverworldItem> live;
+  for (const auto& item : world.all_items()) {
+    if (!item.deleted)
+      live.push_back(item);
+  }
+  ASSERT_EQ(live.size(), 2u);
+  EXPECT_EQ(live[0].room_map_id_, 0x00);
+  EXPECT_EQ(live[0].id_, 0x01);
+  EXPECT_EQ(live[0].game_x_, 16);
+  EXPECT_EQ(live[0].game_y_, 20);
+  EXPECT_EQ(live[1].room_map_id_, 0xAB);
+  EXPECT_EQ(live[1].id_, 0x86);
+  EXPECT_EQ(live[1].game_x_, 5);
+  EXPECT_EQ(live[1].game_y_, 7);
+}
+
+TEST(OverworldItemEditTest, AddItemOutOfRangeGuards) {
+  test::native_overworld::NativeDirectoryFixture fixture(192);
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.UpgradeToRevision4();
+
+  const auto dir = test::UniqueTempPath("ow_native_item_guards");
+  std::filesystem::create_directories(dir / "Roms");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  });
+  {
+    std::ofstream marker(dir / "Oracle_main.asm");
+    marker << "; marker\n";
+  }
+  const auto project_rom_path = dir / "Roms" / "edit.sfc";
+  {
+    std::ofstream file(project_rom_path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+               fixture.bytes.size());
+  }
+
+  auto run_status = [](resources::CommandHandler& handler,
+                       const std::vector<std::string>& args, Rom* rom) {
+    std::string output;
+    auto all_args = args;
+    all_args.push_back("--format=json");
+    return handler.Run(all_args, rom, &output);
+  };
+
+  handlers::OverworldAddItemCommandHandler add_item;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(project_rom_path.string()).ok());
+  const auto initial = rom.vector();
+
+  // Out-of-range screen
+  EXPECT_TRUE(absl::IsInvalidArgument(run_status(
+      add_item, {"--screen=0xFF", "--id=0x01", "--x=4", "--y=4"}, &rom)));
+  // Out-of-range item ID
+  EXPECT_TRUE(absl::IsInvalidArgument(run_status(
+      add_item, {"--screen=0x00", "--id=0x100", "--x=4", "--y=4"}, &rom)));
+  // Negative coordinate
+  EXPECT_TRUE(absl::IsOutOfRange(run_status(
+      add_item, {"--screen=0x00", "--id=0x01", "--x=-1", "--y=4"}, &rom)));
+  // Out-of-bounds X for 32x32 SmallArea
+  EXPECT_TRUE(absl::IsOutOfRange(run_status(
+      add_item, {"--screen=0x00", "--id=0x01", "--x=32", "--y=4"}, &rom)));
+  // Out-of-bounds Y for 32x32 SmallArea
+  EXPECT_TRUE(absl::IsOutOfRange(run_status(
+      add_item, {"--screen=0x00", "--id=0x01", "--x=4", "--y=32"}, &rom)));
+  // Refuses --write to project ROM without --allow-project-rom
+  EXPECT_TRUE(absl::IsPermissionDenied(run_status(
+      add_item, {"--screen=0x00", "--id=0x01", "--x=4", "--y=4", "--write"},
+      &rom)));
+  EXPECT_EQ(rom.vector(), initial);
+}
+
 TEST_F(OverworldTileRomTest,
        SelectedImportStagesNative192AndPublishesOnlyNewVerifiedOutput) {
   test::native_overworld::NativeDirectoryFixture fixture(192);

@@ -335,6 +335,7 @@ absl::Status OverworldLayout::CheckOperation(OverworldLayoutDomain domain,
          domain == OverworldLayoutDomain::kMessages ||
          domain == OverworldLayoutDomain::kMusic ||
          domain == OverworldLayoutDomain::kSprites ||
+         domain == OverworldLayoutDomain::kEntities ||
          domain == OverworldLayoutDomain::kGeometry))
       return absl::OkStatus();
     if (rom::IsNativeSpecialOverworldLayout(lyra_layout) &&

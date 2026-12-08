@@ -356,6 +356,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldAddSpriteCommandHandler>());
   handlers.push_back(std::make_unique<OverworldMoveSpriteCommandHandler>());
   handlers.push_back(std::make_unique<OverworldRemoveSpriteCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldAddItemCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldPreviewPackExportCommandHandler>());
   handlers.push_back(
