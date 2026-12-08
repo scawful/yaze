@@ -29,6 +29,19 @@ namespace {
 
 constexpr size_t kMaxDisplayedRowsPerGroup = 200;
 
+const char* PanelSpritePhaseLabel(int phase) {
+  switch (phase) {
+    case 0:
+      return "Beginning";
+    case 1:
+      return "Pendants";
+    case 2:
+      return "Crystals";
+    default:
+      return "Unknown";
+  }
+}
+
 ImVec4 FindingTintColor(const OverworldDiagnosticFinding& f) {
   if (f.severity == OverworldDiagnosticSeverity::kError) {
     return gui::GetErrorVec4();
@@ -64,9 +77,14 @@ void DrawFindingRow(const OverworldDiagnosticFinding& f, int row_idx,
   const char* sev_badge = f.severity == OverworldDiagnosticSeverity::kError
                               ? ICON_MD_ERROR
                               : ICON_MD_WARNING;
-  const std::string full_text = absl::StrFormat(
-      "%s [%s] $%02X (%d,%d) $%03X  %s", sev_badge, f.code.c_str(), f.map_id,
-      f.local_tile_x, f.local_tile_y, f.tile16_id, f.summary.c_str());
+  const std::string full_text =
+      f.sprite_id >= 0
+          ? absl::StrFormat("%s [%s] $%02X (%d,%d) Spr $%02X  %s", sev_badge,
+                            f.code.c_str(), f.map_id, f.local_tile_x,
+                            f.local_tile_y, f.sprite_id, f.summary.c_str())
+          : absl::StrFormat("%s [%s] $%02X (%d,%d) $%03X  %s", sev_badge,
+                            f.code.c_str(), f.map_id, f.local_tile_x,
+                            f.local_tile_y, f.tile16_id, f.summary.c_str());
   const float text_max_w =
       std::max(gui::ScaledPx(48.0f),
                avail_width - ImGui::GetStyle().FramePadding.x * 2.0f);
@@ -90,17 +108,31 @@ void DrawFindingRow(const OverworldDiagnosticFinding& f, int row_idx,
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
     if (ImGui::
             BeginTooltip()) {  // yaze-lint: allow-tooltip (inspector row details)
-      ImGui::TextColored(primary, "%s  |  Map $%02X (%d, %d)  |  Tile16 $%03X",
-                         f.code.c_str(), f.map_id, f.local_tile_x,
-                         f.local_tile_y, f.tile16_id);
-      ImGui::TextColored(sev_color, "Severity: %s  |  Scope: %s",
-                         OverworldDiagnosticSeverityLabel(f.severity),
-                         OverworldDiagnosticSubQuadLabel(f.sub_quad));
-      if (f.tile8_id != 0 || f.tile_type != 0 || f.gfx_sheet >= 0) {
-        ImGui::TextDisabled(
-            "Tile8: $%03X  TileType: $%02X  Sheet: %s", f.tile8_id, f.tile_type,
+      if (f.sprite_id >= 0) {
+        ImGui::TextColored(
+            primary, "%s  |  Map $%02X (%d, %d)  |  Sprite $%02X (%s)",
+            f.code.c_str(), f.map_id, f.local_tile_x, f.local_tile_y,
+            f.sprite_id, PanelSpritePhaseLabel(f.sprite_phase));
+        ImGui::TextColored(
+            sev_color, "Severity: %s  |  Slot %d -> Loaded %s",
+            OverworldDiagnosticSeverityLabel(f.severity), f.gfx_slot,
             f.gfx_sheet >= 0 ? absl::StrFormat("$%02X", f.gfx_sheet).c_str()
                              : "-");
+      } else {
+        ImGui::TextColored(primary,
+                           "%s  |  Map $%02X (%d, %d)  |  Tile16 $%03X",
+                           f.code.c_str(), f.map_id, f.local_tile_x,
+                           f.local_tile_y, f.tile16_id);
+        ImGui::TextColored(sev_color, "Severity: %s  |  Scope: %s",
+                           OverworldDiagnosticSeverityLabel(f.severity),
+                           OverworldDiagnosticSubQuadLabel(f.sub_quad));
+        if (f.tile8_id != 0 || f.tile_type != 0 || f.gfx_sheet >= 0) {
+          ImGui::TextDisabled(
+              "Tile8: $%03X  TileType: $%02X  Sheet: %s", f.tile8_id,
+              f.tile_type,
+              f.gfx_sheet >= 0 ? absl::StrFormat("$%02X", f.gfx_sheet).c_str()
+                               : "-");
+        }
       }
       ImGui::Separator();
       ImGui::TextWrapped("%s", f.detail.c_str());
@@ -146,17 +178,27 @@ bool OverworldDiagnosticsPanel::MatchesFilter(
         return false;
       }
       break;
+    case OverworldDiagnosticRule::kSpriteSheetMismatch:
+      if (!show_sprite_gfx_rule_) {
+        return false;
+      }
+      break;
   }
 
   const std::string needle(search_buf_.data());
   if (!needle.empty()) {
     const std::string map_hex = absl::StrFormat("%02X", finding.map_id);
     const std::string tile_hex = absl::StrFormat("%03X", finding.tile16_id);
+    const std::string sprite_hex =
+        finding.sprite_id >= 0 ? absl::StrFormat("%02X", finding.sprite_id)
+                               : std::string();
     const bool matched = absl::StrContainsIgnoreCase(finding.code, needle) ||
                          absl::StrContainsIgnoreCase(finding.summary, needle) ||
                          absl::StrContainsIgnoreCase(finding.detail, needle) ||
                          absl::StrContainsIgnoreCase(map_hex, needle) ||
-                         absl::StrContainsIgnoreCase(tile_hex, needle);
+                         absl::StrContainsIgnoreCase(tile_hex, needle) ||
+                         (!sprite_hex.empty() &&
+                          absl::StrContainsIgnoreCase(sprite_hex, needle));
     if (!matched) {
       return false;
     }
@@ -350,13 +392,15 @@ void OverworldDiagnosticsPanel::DrawForEditor(OverworldEditor* editor,
       bool* ptr;
       void (OverworldDiagnosticsOverlay::*setter)(bool);
     };
-    const std::array<RuleToggle, 4> toggles = {{
+    const std::array<RuleToggle, 5> toggles = {{
         {"SEAM-001", &show_seam_rule_,
          &OverworldDiagnosticsOverlay::set_show_seam_rule},
         {"CLIFF-TT-001", &show_cliff_rule_,
          &OverworldDiagnosticsOverlay::set_show_cliff_rule},
         {"GFX-INT-001", &show_gfx_rule_,
          &OverworldDiagnosticsOverlay::set_show_gfx_rule},
+        {"SPR-GFX-001", &show_sprite_gfx_rule_,
+         &OverworldDiagnosticsOverlay::set_show_sprite_gfx_rule},
         {"Errors only", &errors_only_,
          &OverworldDiagnosticsOverlay::set_errors_only},
     }};
@@ -425,10 +469,11 @@ void OverworldDiagnosticsPanel::DrawForEditor(OverworldEditor* editor,
       };
 
   if (grouping_ == OverworldDiagnosticsGrouping::kByRule) {
-    const std::array<OverworldDiagnosticRule, 3> rules = {
+    const std::array<OverworldDiagnosticRule, 4> rules = {
         OverworldDiagnosticRule::kSeamMismatch,
         OverworldDiagnosticRule::kCliffTileTypeLeak,
         OverworldDiagnosticRule::kGfxIntegrity,
+        OverworldDiagnosticRule::kSpriteSheetMismatch,
     };
     for (const auto rule : rules) {
       std::vector<const OverworldDiagnosticFinding*> bucket;

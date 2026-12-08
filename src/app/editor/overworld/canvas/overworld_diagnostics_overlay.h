@@ -18,14 +18,16 @@ class Rom;
 
 namespace zelda3 {
 class Overworld;
-}
+class SpriteRequirementsCatalog;
+}  // namespace zelda3
 
 namespace editor {
 
 enum class OverworldDiagnosticRule : uint8_t {
-  kSeamMismatch = 0,       // SEAM-001
-  kCliffTileTypeLeak = 1,  // CLIFF-TT-001
-  kGfxIntegrity = 2,       // GFX-INT-001
+  kSeamMismatch = 0,         // SEAM-001
+  kCliffTileTypeLeak = 1,    // CLIFF-TT-001
+  kGfxIntegrity = 2,         // GFX-INT-001
+  kSpriteSheetMismatch = 3,  // SPR-GFX-001
 };
 
 enum class OverworldDiagnosticSeverity : uint8_t {
@@ -62,6 +64,8 @@ struct OverworldDiagnosticFinding {
   int neighbor_map_id = -1;
   int gfx_slot = -1;
   int gfx_sheet = -1;
+  int sprite_id = -1;
+  int sprite_phase = -1;  // 0=Beginning, 1=Pendants, 2=Crystals
   std::string summary;
   std::string detail;
 };
@@ -70,6 +74,8 @@ struct OverworldDiagnosticOptions {
   bool check_seams = true;
   bool check_cliff_leaks = true;
   bool check_gfx_integrity = true;
+  bool check_sprite_gfx = true;
+  const zelda3::SpriteRequirementsCatalog* sprite_requirements = nullptr;
   zelda3::OverworldCollisionRuleSet collision_rules =
       zelda3::OverworldCollisionRuleSet::Default();
 };
@@ -81,6 +87,7 @@ struct OverworldMapDiagnosticReport {
   int seam_count = 0;
   int cliff_count = 0;
   int gfx_count = 0;
+  int sprite_gfx_count = 0;
   int error_count = 0;
   int warning_count = 0;
 };
@@ -128,6 +135,9 @@ class OverworldDiagnosticsOverlay {
 
   bool show_gfx_rule() const { return show_gfx_rule_; }
   void set_show_gfx_rule(bool show) { show_gfx_rule_ = show; }
+
+  bool show_sprite_gfx_rule() const { return show_sprite_gfx_rule_; }
+  void set_show_sprite_gfx_rule(bool show) { show_sprite_gfx_rule_ = show; }
 
   bool errors_only() const { return errors_only_; }
   void set_errors_only(bool errors_only) { errors_only_ = errors_only; }
@@ -177,6 +187,7 @@ class OverworldDiagnosticsOverlay {
   bool show_seam_rule_ = true;
   bool show_cliff_rule_ = true;
   bool show_gfx_rule_ = true;
+  bool show_sprite_gfx_rule_ = true;
   bool errors_only_ = false;
   bool current_map_only_ = false;
   bool show_hover_tooltip_ = true;

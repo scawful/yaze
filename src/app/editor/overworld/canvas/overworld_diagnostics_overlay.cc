@@ -3,15 +3,20 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
@@ -20,6 +25,7 @@
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/overworld_map.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze::editor {
 namespace {
@@ -28,6 +34,108 @@ constexpr int kMapGridCols = 8;
 constexpr int kTilesPerMapSide = 32;
 constexpr size_t kSheetByteSize = 0x1000;
 constexpr int kTile8SheetStridePx = 128;
+constexpr uint8_t kMinOverlordSpriteId = 0xF3;
+
+const char* SpritePhaseLabel(int phase) {
+  switch (phase) {
+    case 0:
+      return "Beginning";
+    case 1:
+      return "Pendants";
+    case 2:
+      return "Crystals";
+    default:
+      return "Unknown";
+  }
+}
+
+struct CachedOverworldSpriteCatalog {
+  std::mutex mutex;
+  std::filesystem::path resolved_path;
+  std::filesystem::path code_root;
+  std::filesystem::file_time_type last_write_time{};
+  bool loaded = false;
+  zelda3::SpriteRequirementsCatalog catalog;
+};
+
+const zelda3::SpriteRequirementsCatalog* ResolveOverworldSpriteRequirements(
+    const Rom* rom) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path candidate;
+  fs::path code_root;
+
+  if (auto* project = ContentRegistry::Context::current_project()) {
+    const std::string req_path = project->SpriteRequirementsPath();
+    if (!req_path.empty() && fs::is_regular_file(req_path, ec)) {
+      candidate = fs::path(req_path);
+      if (!project->code_folder.empty()) {
+        code_root = fs::path(project->GetAbsolutePath(project->code_folder));
+      } else {
+        code_root = candidate.parent_path().parent_path().parent_path();
+      }
+    }
+  }
+
+  if (candidate.empty() && rom != nullptr && !rom->filename().empty()) {
+    fs::path dir = fs::path(rom->filename()).parent_path();
+    for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+      const fs::path probe = dir / zelda3::kProjectSpriteRequirementsPath;
+      ec.clear();
+      if (fs::is_regular_file(probe, ec)) {
+        candidate = probe;
+        code_root = dir;
+        break;
+      }
+      const fs::path parent = dir.parent_path();
+      if (parent == dir) {
+        break;
+      }
+      dir = parent;
+    }
+  }
+
+  if (candidate.empty()) {
+    return nullptr;
+  }
+
+  ec.clear();
+  const auto mtime = fs::last_write_time(candidate, ec);
+  if (ec) {
+    return nullptr;
+  }
+
+  static CachedOverworldSpriteCatalog cache;
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  if (cache.loaded && cache.resolved_path == candidate &&
+      cache.code_root == code_root && cache.last_write_time == mtime) {
+    return &cache.catalog;
+  }
+
+  auto loaded =
+      zelda3::SpriteRequirementsCatalog::LoadFromFile(candidate, code_root);
+  if (!loaded.ok()) {
+    return nullptr;
+  }
+  cache.resolved_path = candidate;
+  cache.code_root = code_root;
+  cache.last_write_time = mtime;
+  cache.catalog = std::move(*loaded);
+  cache.loaded = true;
+  return &cache.catalog;
+}
+
+std::string FormatAllowedSheetList(const std::vector<uint8_t>& sheets) {
+  if (sheets.empty()) {
+    return "none";
+  }
+  std::vector<std::string> parts;
+  parts.reserve(sheets.size());
+  for (uint8_t s : sheets) {
+    parts.push_back(absl::StrFormat("$%02X", s));
+  }
+  return absl::StrJoin(parts, "/");
+}
 
 const char* QuadrantShortLabel(int q) {
   switch (q) {
@@ -282,6 +390,9 @@ OverworldMapDiagnosticReport AnalyzeMapWithLookup(
         break;
       case OverworldDiagnosticRule::kGfxIntegrity:
         ++report.gfx_count;
+        break;
+      case OverworldDiagnosticRule::kSpriteSheetMismatch:
+        ++report.sprite_gfx_count;
         break;
     }
     if (f.severity == OverworldDiagnosticSeverity::kError) {
@@ -948,6 +1059,110 @@ OverworldMapDiagnosticReport AnalyzeMapWithLookup(
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 4. SPR-GFX-001: Overworld sprite sheet load checks across all 3 phases
+  // ---------------------------------------------------------------------------
+  if (options.check_sprite_gfx && rom != nullptr && rom->is_loaded()) {
+    const zelda3::OverworldMap* ow_map = overworld.overworld_map(map_id);
+    int parent_id = map_id;
+    if (ow_map != nullptr) {
+      const int candidate_parent = static_cast<int>(ow_map->parent());
+      if (candidate_parent >= 0 && candidate_parent < max_maps) {
+        parent_id = candidate_parent;
+      }
+    }
+    const zelda3::OverworldMap* parent_map = overworld.overworld_map(parent_id);
+    if (parent_map == nullptr) {
+      parent_map = ow_map;
+    }
+
+    const zelda3::SpriteRequirementsCatalog* catalog =
+        options.sprite_requirements != nullptr
+            ? options.sprite_requirements
+            : ResolveOverworldSpriteRequirements(rom);
+
+    for (int phase = 0; phase < 3; ++phase) {
+      std::vector<const zelda3::Sprite*> map_sprites;
+      std::vector<uint8_t> present_ids;
+      for (const auto& sprite : overworld.sprites(phase)) {
+        if (sprite.deleted() || sprite.map_id() != map_id) {
+          continue;
+        }
+        map_sprites.push_back(&sprite);
+        present_ids.push_back(sprite.id());
+      }
+      if (map_sprites.empty()) {
+        continue;
+      }
+
+      const uint8_t spr_gfx =
+          parent_map != nullptr ? parent_map->sprite_graphics(phase) : 0;
+      const auto loc_ctx = zelda3::BuildOverworldSpriteLocationContext(
+          *rom, map_id, parent_id, phase, spr_gfx, present_ids,
+          /*apply_oracle_load_overrides=*/true,
+          catalog ? &catalog->contracts() : nullptr);
+      if (!loc_ctx.ok()) {
+        continue;
+      }
+
+      for (const auto* sprite : map_sprites) {
+        if (sprite->id() >= kMinOverlordSpriteId) {
+          continue;
+        }
+        const auto eval =
+            zelda3::EvaluateSpriteLocationLoad(sprite->id(), *loc_ctx, catalog);
+        if (eval.status != zelda3::SpriteLoadStatus::kMissingSheet) {
+          continue;
+        }
+
+        int lx = 0;
+        int ly = 0;
+        if (sprite->x() > 0 || sprite->y() > 0) {
+          lx = std::clamp((sprite->x() / 16) - world_tile_x0, 0,
+                          kTilesPerMapSide - 1);
+          ly = std::clamp((sprite->y() / 16) - world_tile_y0, 0,
+                          kTilesPerMapSide - 1);
+        } else {
+          lx = std::clamp<int>(sprite->nx(), 0, kTilesPerMapSide - 1);
+          ly = std::clamp<int>(sprite->ny(), 0, kTilesPerMapSide - 1);
+        }
+
+        const std::string sprite_label =
+            !eval.resolved_name.empty() ? eval.resolved_name : sprite->name();
+        const int req_slot = eval.expected_primary.has_value()
+                                 ? static_cast<int>(eval.expected_primary->slot)
+                                 : -1;
+        const std::string allowed_str =
+            eval.expected_primary.has_value()
+                ? FormatAllowedSheetList(eval.expected_primary->allowed_sheets)
+                : "unknown";
+
+        OverworldDiagnosticFinding f;
+        f.rule = OverworldDiagnosticRule::kSpriteSheetMismatch;
+        f.severity = OverworldDiagnosticSeverity::kWarning;
+        f.code = OverworldDiagnosticRuleCode(f.rule);
+        f.local_tile_x = lx;
+        f.local_tile_y = ly;
+        f.sub_quad = OverworldDiagnosticSubQuad::kAll;
+        f.quadrant_index = -1;
+        f.gfx_slot = req_slot;
+        f.gfx_sheet = static_cast<int>(eval.actual_primary_sheet);
+        f.sprite_id = static_cast<int>(sprite->id());
+        f.sprite_phase = phase;
+        f.summary =
+            absl::StrFormat("Sprite $%02X %s missing sheet (%s)", sprite->id(),
+                            sprite_label.c_str(), SpritePhaseLabel(phase));
+        f.detail = absl::StrFormat(
+            "Map $%02X (parent $%02X, %s spr_gfx $%02X): sprite $%02X (%s) at "
+            "(%d,%d) requires slot %d in {%s}, loaded $%02X.",
+            map_id, parent_id, SpritePhaseLabel(phase), spr_gfx, sprite->id(),
+            sprite_label.c_str(), lx, ly, req_slot, allowed_str.c_str(),
+            eval.actual_primary_sheet);
+        append_finding(std::move(f));
+      }
+    }
+  }
+
   return report;
 }
 
@@ -978,6 +1193,8 @@ ImVec4 BaseColorForFinding(const OverworldDiagnosticFinding& f) {
       return f.severity == OverworldDiagnosticSeverity::kError
                  ? accent
                  : BlendThemeColors(accent, primary, 0.4f);
+    case OverworldDiagnosticRule::kSpriteSheetMismatch:
+      return warn;
   }
   return err;
 }
@@ -1053,6 +1270,8 @@ const char* OverworldDiagnosticRuleCode(OverworldDiagnosticRule rule) {
       return "CLIFF-TT-001";
     case OverworldDiagnosticRule::kGfxIntegrity:
       return "GFX-INT-001";
+    case OverworldDiagnosticRule::kSpriteSheetMismatch:
+      return "SPR-GFX-001";
   }
   return "SEAM-001";
 }
@@ -1065,6 +1284,8 @@ const char* OverworldDiagnosticRuleLabel(OverworldDiagnosticRule rule) {
       return "Cliff TileType Leak";
     case OverworldDiagnosticRule::kGfxIntegrity:
       return "GFX Integrity / Anim Clobber";
+    case OverworldDiagnosticRule::kSpriteSheetMismatch:
+      return "Sprite Sheet Not Loaded";
   }
   return "Unknown";
 }
@@ -1188,6 +1409,8 @@ bool OverworldDiagnosticsOverlay::MatchesOverlayFilter(
       return show_cliff_rule_;
     case OverworldDiagnosticRule::kGfxIntegrity:
       return show_gfx_rule_;
+    case OverworldDiagnosticRule::kSpriteSheetMismatch:
+      return show_sprite_gfx_rule_;
   }
   return true;
 }
@@ -1279,11 +1502,21 @@ void OverworldDiagnosticsOverlay::Draw(const gui::CanvasRuntime& rt,
 
       // Draw crisp rule badge dot or code when zoomed in far enough
       if (tile_sz >= 22.0f) {
-        const char* tag =
-            f.rule == OverworldDiagnosticRule::kSeamMismatch
-                ? "S"
-                : (f.rule == OverworldDiagnosticRule::kCliffTileTypeLeak ? "C"
-                                                                         : "G");
+        const char* tag = "G";
+        switch (f.rule) {
+          case OverworldDiagnosticRule::kSeamMismatch:
+            tag = "S";
+            break;
+          case OverworldDiagnosticRule::kCliffTileTypeLeak:
+            tag = "C";
+            break;
+          case OverworldDiagnosticRule::kGfxIntegrity:
+            tag = "G";
+            break;
+          case OverworldDiagnosticRule::kSpriteSheetMismatch:
+            tag = "SP";
+            break;
+        }
         const ImVec2 badge_pos(fill_min.x + 2.0f, fill_min.y + 1.0f);
         ImVec4 shadow_vec = gui::GetShadowVec4();
         shadow_vec.w = 0.86f;
@@ -1368,11 +1601,20 @@ void OverworldDiagnosticsOverlay::Draw(const gui::CanvasRuntime& rt,
         if (!hits.empty() &&
             ImGui::
                 BeginTooltip()) {  // yaze-lint: allow-tooltip (gated by show_hover_details)
-          ImGui::TextColored(
-              primary_col,
-              "Map $%02X (%d, %d)  |  Tile16 $%03X  (%zu finding%s)",
-              *hovered_map, tx, ty, hits.front()->tile16_id, hits.size(),
-              hits.size() == 1 ? "" : "s");
+          if (hits.front()->sprite_id >= 0) {
+            ImGui::TextColored(
+                primary_col,
+                "Map $%02X (%d, %d)  |  Sprite $%02X (%s)  (%zu finding%s)",
+                *hovered_map, tx, ty, hits.front()->sprite_id,
+                SpritePhaseLabel(hits.front()->sprite_phase), hits.size(),
+                hits.size() == 1 ? "" : "s");
+          } else {
+            ImGui::TextColored(
+                primary_col,
+                "Map $%02X (%d, %d)  |  Tile16 $%03X  (%zu finding%s)",
+                *hovered_map, tx, ty, hits.front()->tile16_id, hits.size(),
+                hits.size() == 1 ? "" : "s");
+          }
           ImGui::Separator();
           const size_t shown = std::min<size_t>(hits.size(), 6);
           for (size_t i = 0; i < shown; ++i) {

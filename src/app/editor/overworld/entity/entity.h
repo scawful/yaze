@@ -232,6 +232,7 @@ struct SpriteTableState {
 struct SpriteEditorPopupState {
   int selected_id = 0;
   SpriteTableState table;
+  std::string placement_warning;
 };
 
 struct DiggableTilesEditorPopupState {

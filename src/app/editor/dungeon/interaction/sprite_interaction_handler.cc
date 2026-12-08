@@ -5,17 +5,181 @@
 // C++ standard library
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
 
 // Third-party library headers
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "imgui/imgui.h"
 
 // Project headers
 #include "app/editor/dungeon/dungeon_coordinates.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/gui/core/theme_manager.h"
+#include "core/project.h"
 #include "zelda3/dungeon/dungeon_limits.h"
 
 namespace yaze::editor {
+namespace {
+
+constexpr uint8_t kMinOverlordSpriteId = 0xF3;
+
+struct CachedProjectSpriteCatalog {
+  std::mutex mutex;
+  std::filesystem::path resolved_path;
+  std::filesystem::path code_root;
+  std::filesystem::file_time_type last_write_time{};
+  bool loaded = false;
+  zelda3::SpriteRequirementsCatalog catalog;
+};
+
+const zelda3::SpriteRequirementsCatalog* ResolveProjectSpriteRequirements(
+    const Rom* rom) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path candidate;
+  fs::path code_root;
+
+  if (auto* project = ContentRegistry::Context::current_project()) {
+    const std::string req_path = project->SpriteRequirementsPath();
+    if (!req_path.empty() && fs::is_regular_file(req_path, ec)) {
+      candidate = fs::path(req_path);
+      if (!project->code_folder.empty()) {
+        code_root = fs::path(project->GetAbsolutePath(project->code_folder));
+      } else {
+        code_root = candidate.parent_path().parent_path().parent_path();
+      }
+    }
+  }
+
+  if (candidate.empty() && rom != nullptr && !rom->filename().empty()) {
+    fs::path dir = fs::path(rom->filename()).parent_path();
+    for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+      const fs::path probe = dir / zelda3::kProjectSpriteRequirementsPath;
+      ec.clear();
+      if (fs::is_regular_file(probe, ec)) {
+        candidate = probe;
+        code_root = dir;
+        break;
+      }
+      const fs::path parent = dir.parent_path();
+      if (parent == dir) {
+        break;
+      }
+      dir = parent;
+    }
+  }
+
+  if (candidate.empty()) {
+    return nullptr;
+  }
+
+  ec.clear();
+  const auto mtime = fs::last_write_time(candidate, ec);
+  if (ec) {
+    return nullptr;
+  }
+
+  static CachedProjectSpriteCatalog cache;
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  if (cache.loaded && cache.resolved_path == candidate &&
+      cache.code_root == code_root && cache.last_write_time == mtime) {
+    return &cache.catalog;
+  }
+
+  auto loaded =
+      zelda3::SpriteRequirementsCatalog::LoadFromFile(candidate, code_root);
+  if (!loaded.ok()) {
+    return nullptr;
+  }
+  cache.resolved_path = candidate;
+  cache.code_root = code_root;
+  cache.last_write_time = mtime;
+  cache.catalog = std::move(*loaded);
+  cache.loaded = true;
+  return &cache.catalog;
+}
+
+std::string FormatAllowedSheets(const std::vector<uint8_t>& sheets) {
+  if (sheets.empty()) {
+    return "none";
+  }
+  std::vector<std::string> parts;
+  parts.reserve(sheets.size());
+  for (uint8_t s : sheets) {
+    parts.push_back(absl::StrFormat("$%02X", s));
+  }
+  return absl::StrJoin(parts, "/");
+}
+
+std::string FormatMissingSheetSummary(const zelda3::SpriteLoadEvaluation& eval,
+                                      uint8_t room_spriteset) {
+  const std::string name =
+      eval.resolved_name.empty() ? "Sprite" : eval.resolved_name;
+  if (eval.expected_primary.has_value()) {
+    const std::string allowed =
+        FormatAllowedSheets(eval.expected_primary->allowed_sheets);
+    return absl::StrFormat(
+        "[SPR-GFX-001] SHEET NOT LOADED\n"
+        "Sprite $%02X (%s): slot %u needs %s (room spriteset $%02X loads "
+        "$%02X)",
+        eval.sprite_id, name.c_str(), eval.expected_primary->slot,
+        allowed.c_str(), room_spriteset, eval.actual_primary_sheet);
+  }
+  return absl::StrFormat(
+      "[SPR-GFX-001] SHEET NOT LOADED\n"
+      "Sprite $%02X (%s) missing required sheet in room spriteset $%02X",
+      eval.sprite_id, name.c_str(), room_spriteset);
+}
+
+}  // namespace
+
+const zelda3::SpriteRequirementsCatalog*
+SpriteInteractionHandler::ResolveSpriteRequirementsCatalog() const {
+  if (ctx_ && ctx_->sprite_requirements != nullptr) {
+    return ctx_->sprite_requirements;
+  }
+  return ResolveProjectSpriteRequirements(ctx_ ? ctx_->rom : nullptr);
+}
+
+std::optional<zelda3::SpriteLoadEvaluation>
+SpriteInteractionHandler::EvaluateRoomSpriteLoad(
+    uint8_t sprite_id, bool include_sprite_in_present) const {
+  if (!HasValidContext() || !ctx_->rom || !ctx_->rom->is_loaded() ||
+      sprite_id >= kMinOverlordSpriteId) {
+    return std::nullopt;
+  }
+  const auto* room = ctx_->GetCurrentRoomConst();
+  if (!room) {
+    return std::nullopt;
+  }
+
+  std::vector<uint8_t> present_ids;
+  const auto& sprites = room->GetSprites();
+  present_ids.reserve(sprites.size() + (include_sprite_in_present ? 1u : 0u));
+  for (const auto& sprite : sprites) {
+    if (!sprite.deleted()) {
+      present_ids.push_back(sprite.id());
+    }
+  }
+  if (include_sprite_in_present) {
+    present_ids.push_back(sprite_id);
+  }
+
+  const auto* catalog = ResolveSpriteRequirementsCatalog();
+  const auto loc_ctx = zelda3::BuildDungeonSpriteLocationContext(
+      *ctx_->rom, ctx_->current_room_id, room->spriteset(), present_ids,
+      /*apply_oracle_load_overrides=*/true,
+      catalog ? &catalog->contracts() : nullptr);
+  if (!loc_ctx.ok()) {
+    return std::nullopt;
+  }
+  return zelda3::EvaluateSpriteLocationLoad(sprite_id, *loc_ctx, catalog);
+}
 
 SpriteInteractionHandler::GhostCapacityState
 SpriteInteractionHandler::GetPlacementGhostCapacityState() const {
@@ -115,6 +279,11 @@ void SpriteInteractionHandler::DrawGhostPreview() {
   auto* room = GetCurrentRoom();
   const size_t current_sprite_count = room ? room->GetSprites().size() : 0;
   const auto capacity_state = GetPlacementGhostCapacityState();
+  const auto load_eval = EvaluateRoomSpriteLoad(
+      preview_sprite_id_, /*include_sprite_in_present=*/true);
+  const bool missing_sheet =
+      load_eval.has_value() &&
+      load_eval->status == zelda3::SpriteLoadStatus::kMissingSheet;
 
   // Draw ghost rectangle for sprite preview
   const ImVec2 rect_min = transform.RoomPixelsToScreen(
@@ -124,8 +293,10 @@ void SpriteInteractionHandler::DrawGhostPreview() {
   const ImVec2 rect_max(rect_min.x + rect_size.x, rect_min.y + rect_size.y);
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const ImVec4 base_color = GetPlacementAccentColor(theme, capacity_state,
-                                                    theme.agent.status_success);
+  const ImVec4 normal_color =
+      missing_sheet ? theme.agent.status_warning : theme.agent.status_success;
+  const ImVec4 base_color =
+      GetPlacementAccentColor(theme, capacity_state, normal_color);
   ImVec4 fill_color = base_color;
   fill_color.w = 0.40f;
   ImVec4 outline_color = base_color;
@@ -141,19 +312,146 @@ void SpriteInteractionHandler::DrawGhostPreview() {
   canvas->draw_list()->AddText(rect_min, ImGui::GetColorU32(theme.text_primary),
                                label.c_str());
 
-  // Capacity tooltip when at/near limit
-  if (capacity_state != GhostCapacityState::kNormal &&
-      ImGui::IsMouseHoveringRect(rect_min, rect_max)) {
-    ImGui::SetTooltip(tr("Sprites: %zu/%zu\n%s"), current_sprite_count,
-                      zelda3::kMaxTotalSprites,
-                      GetPlacementCapacityTooltipSuffix(capacity_state).data());
-  }
-
   const std::string badge_text = absl::StrFormat(
       "Sprites %zu/%zu", current_sprite_count, zelda3::kMaxTotalSprites);
   DrawPlacementCapacityBadge(canvas->draw_list(),
                              ImVec2(rect_min.x, rect_max.y + 6.0f), theme,
                              capacity_state, badge_text);
+
+  PlacementBadgeRect warning_badge{};
+  if (missing_sheet) {
+    const int vertical_slot =
+        capacity_state == GhostCapacityState::kNormal ? 0 : 1;
+    warning_badge =
+        DrawPlacementWarningBadge(canvas->draw_list(), rect_min, rect_max,
+                                  theme, "SHEET NOT LOADED", vertical_slot);
+  }
+
+  // Capacity and/or missing-sheet hover tooltip
+  const bool hovering_ghost =
+      ImGui::IsMouseHoveringRect(rect_min, rect_max) ||
+      (missing_sheet &&
+       ImGui::IsMouseHoveringRect(warning_badge.min, warning_badge.max));
+  if ((capacity_state != GhostCapacityState::kNormal || missing_sheet) &&
+      hovering_ghost &&
+      ImGui::
+          BeginTooltip()) {  // yaze-lint: allow-tooltip (ghost placement warning)
+    if (capacity_state != GhostCapacityState::kNormal) {
+      ImGui::Text(tr("Sprites: %zu/%zu\n%s"), current_sprite_count,
+                  zelda3::kMaxTotalSprites,
+                  GetPlacementCapacityTooltipSuffix(capacity_state).data());
+      if (missing_sheet) {
+        ImGui::Separator();
+      }
+    }
+    if (missing_sheet && room != nullptr) {
+      const std::string msg =
+          FormatMissingSheetSummary(*load_eval, room->spriteset());
+      ImGui::TextColored(theme.agent.status_warning, "%s", msg.c_str());
+    }
+    ImGui::EndTooltip();
+  }
+}
+
+void SpriteInteractionHandler::DrawPlacedSpriteWarnings() {
+  if (!HasValidContext() || !ctx_->rom || !ctx_->rom->is_loaded()) {
+    return;
+  }
+  const auto* room = ctx_->GetCurrentRoomConst();
+  if (!room || room->GetSprites().empty()) {
+    return;
+  }
+
+  const auto& sprites = room->GetSprites();
+  std::vector<uint8_t> present_ids;
+  present_ids.reserve(sprites.size());
+  for (const auto& sprite : sprites) {
+    if (!sprite.deleted()) {
+      present_ids.push_back(sprite.id());
+    }
+  }
+  if (present_ids.empty()) {
+    return;
+  }
+
+  const auto* catalog = ResolveSpriteRequirementsCatalog();
+  const auto loc_ctx = zelda3::BuildDungeonSpriteLocationContext(
+      *ctx_->rom, ctx_->current_room_id, room->spriteset(), present_ids,
+      /*apply_oracle_load_overrides=*/true,
+      catalog ? &catalog->contracts() : nullptr);
+  if (!loc_ctx.ok()) {
+    return;
+  }
+
+  ImDrawList* draw_list = ctx_->canvas->draw_list();
+  if (!draw_list) {
+    draw_list = ImGui::GetWindowDrawList();
+  }
+  if (!draw_list) {
+    return;
+  }
+
+  const DungeonCanvasTransform transform = GetCanvasTransform();
+  const float scale = transform.scale();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 outline_color = theme.agent.status_warning;
+  outline_color.w = 0.92f;
+  const ImU32 outline_u32 = ImGui::GetColorU32(outline_color);
+  const bool can_show_tooltip = !ImGui::IsAnyMouseDown();
+  bool tooltip_shown = false;
+
+  for (size_t i = 0; i < sprites.size(); ++i) {
+    const auto& sprite = sprites[i];
+    if (sprite.deleted() || sprite.id() >= kMinOverlordSpriteId) {
+      continue;
+    }
+
+    const auto eval =
+        zelda3::EvaluateSpriteLocationLoad(sprite.id(), *loc_ctx, catalog);
+    if (eval.status != zelda3::SpriteLoadStatus::kMissingSheet) {
+      continue;
+    }
+
+    int pixel_x = sprite.x() * dungeon_coords::kSpriteTileSize;
+    int pixel_y = sprite.y() * dungeon_coords::kSpriteTileSize;
+    const bool is_selected =
+        selected_sprite_index_.has_value() && *selected_sprite_index_ == i;
+    if (is_selected && is_dragging_) {
+      auto [tile_x, tile_y] =
+          CanvasToSpriteCoords(static_cast<int>(drag_current_pos_.x),
+                               static_cast<int>(drag_current_pos_.y));
+      tile_x = std::clamp(tile_x, 0, dungeon_coords::kSpriteGridMax);
+      tile_y = std::clamp(tile_y, 0, dungeon_coords::kSpriteGridMax);
+      pixel_x = tile_x * dungeon_coords::kSpriteTileSize;
+      pixel_y = tile_y * dungeon_coords::kSpriteTileSize;
+    }
+
+    const ImVec2 entity_min = transform.RoomPixelsToScreen(
+        ImVec2(static_cast<float>(pixel_x), static_cast<float>(pixel_y)));
+    const ImVec2 entity_size = transform.RoomSizeToScreen(ImVec2(
+        dungeon_coords::kSpriteTileSize, dungeon_coords::kSpriteTileSize));
+    const ImVec2 entity_max(entity_min.x + entity_size.x,
+                            entity_min.y + entity_size.y);
+
+    draw_list->AddRect(entity_min, entity_max, outline_u32, 0.0f, 2.0f);
+
+    const bool hovered_entity =
+        ImGui::IsMouseHoveringRect(entity_min, entity_max);
+    const PlacementBadgeRect badge =
+        DrawPlacedSpriteWarningBadge(draw_list, entity_min, entity_max, theme,
+                                     scale, is_selected || hovered_entity);
+
+    if (can_show_tooltip && !tooltip_shown &&
+        (hovered_entity || ImGui::IsMouseHoveringRect(badge.min, badge.max)) &&
+        ImGui::
+            BeginTooltip()) {  // yaze-lint: allow-tooltip (placed sprite warning)
+      const std::string msg =
+          FormatMissingSheetSummary(eval, room->spriteset());
+      ImGui::TextColored(theme.agent.status_warning, "%s", msg.c_str());
+      ImGui::EndTooltip();
+      tooltip_shown = true;
+    }
+  }
 }
 
 void SpriteInteractionHandler::DrawSelectionHighlight() {

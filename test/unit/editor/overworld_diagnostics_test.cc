@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "app/editor/core/undo_manager.h"
+#include "app/editor/overworld/entity/entity_mutation_service.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_diagnostics_panel.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
@@ -22,6 +24,7 @@
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/overworld_map.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 #include <gtest/gtest.h>
 
@@ -581,6 +584,155 @@ TEST_F(OverworldDiagnosticsFixture,
 
   ContentRegistry::Context::SetEditorWindowContext("Overworld", nullptr);
   ImGui::DestroyContext(ctx);
+}
+
+TEST_F(OverworldDiagnosticsFixture,
+       DetectsSpriteSheetMismatchAcrossPhasesAndReactsToLiveSpritesetEdit) {
+  // SpriteBlockset 0x10 -> slot 3 raw 0x1C (global 0x8F, mismatch).
+  // SpriteBlockset 0x11 -> slot 3 raw 0x52 (global 0xC5, match).
+  rom_[zelda3::kSpriteBlocksetTablePc + 0x10 * 4 + 3] = 0x1C;
+  rom_[zelda3::kSpriteBlocksetTablePc + 0x11 * 4 + 3] = 0x52;
+
+  const char* kCatalogJson = R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      {
+        "id": "0x42",
+        "name": "TestOverworldNpc",
+        "kind": "static_sheet",
+        "scope": "both",
+        "slot": 3,
+        "allowed_sheets": ["0xC5"]
+      }
+    ]
+  })json";
+  auto catalog_or = zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+
+  overworld_->mutable_overworld_map(0x00)->set_sprite_graphics(1, 0x10);
+  zelda3::Sprite sprite(0x42, 6, 8, 0, 0);
+  sprite.SetOverworldArea(0x00, 6, 8);
+  sprite.x_ = 6 * 16;
+  sprite.y_ = 8 * 16;
+  overworld_->mutable_sprites(1)->push_back(sprite);
+
+  OverworldDiagnosticOptions opts;
+  opts.check_seams = false;
+  opts.check_cliff_leaks = false;
+  opts.check_gfx_integrity = false;
+  opts.check_sprite_gfx = true;
+  opts.sprite_requirements = &(*catalog_or);
+
+  const auto report =
+      AnalyzeOverworldMapDiagnostics(*overworld_, &rom_, 0x00, opts);
+  ASSERT_TRUE(report.valid);
+  EXPECT_EQ(report.sprite_gfx_count, 1);
+  EXPECT_EQ(report.warning_count, 1);
+  ASSERT_EQ(report.findings.size(), 1u);
+  const auto& f = report.findings[0];
+  EXPECT_EQ(f.rule, OverworldDiagnosticRule::kSpriteSheetMismatch);
+  EXPECT_EQ(f.severity, OverworldDiagnosticSeverity::kWarning);
+  EXPECT_EQ(f.code, "SPR-GFX-001");
+  EXPECT_EQ(f.sprite_id, 0x42);
+  EXPECT_EQ(f.sprite_phase, 1);
+  EXPECT_EQ(f.local_tile_x, 6);
+  EXPECT_EQ(f.local_tile_y, 8);
+  EXPECT_EQ(f.gfx_slot, 3);
+  EXPECT_EQ(f.gfx_sheet, 0x8F);
+
+  // Live in-memory spriteset change clears SPR-GFX-001 without saving to ROM.
+  overworld_->mutable_overworld_map(0x00)->set_sprite_graphics(1, 0x11);
+  const auto cleared =
+      AnalyzeOverworldMapDiagnostics(*overworld_, &rom_, 0x00, opts);
+  ASSERT_TRUE(cleared.valid);
+  EXPECT_EQ(cleared.sprite_gfx_count, 0);
+  EXPECT_TRUE(cleared.findings.empty());
+}
+
+TEST_F(OverworldDiagnosticsFixture, OverlayAndPanelFilterSpriteGfxRule) {
+  OverworldDiagnosticFinding spr_finding;
+  spr_finding.rule = OverworldDiagnosticRule::kSpriteSheetMismatch;
+  spr_finding.severity = OverworldDiagnosticSeverity::kWarning;
+  spr_finding.code = "SPR-GFX-001";
+  spr_finding.map_id = 0x02;
+  spr_finding.sprite_id = 0x42;
+  spr_finding.sprite_phase = 1;
+  spr_finding.summary = "Sprite $42 TestNpc missing sheet (Pendants)";
+
+  OverworldDiagnosticFinding seam_finding;
+  seam_finding.rule = OverworldDiagnosticRule::kSeamMismatch;
+  seam_finding.severity = OverworldDiagnosticSeverity::kError;
+  seam_finding.code = "SEAM-001";
+  seam_finding.map_id = 0x02;
+
+  OverworldDiagnosticsOverlay overlay;
+  EXPECT_TRUE(overlay.MatchesOverlayFilter(spr_finding));
+  overlay.set_show_sprite_gfx_rule(false);
+  EXPECT_FALSE(overlay.MatchesOverlayFilter(spr_finding));
+  EXPECT_TRUE(overlay.MatchesOverlayFilter(seam_finding));
+  overlay.set_show_sprite_gfx_rule(true);
+  overlay.set_errors_only(true);
+  EXPECT_FALSE(overlay.MatchesOverlayFilter(spr_finding));
+  EXPECT_TRUE(overlay.MatchesOverlayFilter(seam_finding));
+
+  OverworldDiagnosticsPanel panel;
+  EXPECT_TRUE(panel.MatchesFilter(spr_finding));
+  panel.set_show_sprite_gfx_rule(false);
+  EXPECT_FALSE(panel.MatchesFilter(spr_finding));
+  EXPECT_TRUE(panel.MatchesFilter(seam_finding));
+  panel.set_show_sprite_gfx_rule(true);
+
+  // Search box matches sprite hex ID cleanly.
+  panel.set_search_text("42");
+  EXPECT_TRUE(panel.MatchesFilter(spr_finding));
+  panel.set_search_text("99");
+  EXPECT_FALSE(panel.MatchesFilter(spr_finding));
+}
+
+TEST_F(OverworldDiagnosticsFixture,
+       InsertSpriteAtEmitsNonBlockingSprGfxWarningAndPreservesUndoRedo) {
+  rom_[zelda3::kSpriteBlocksetTablePc + 0x10 * 4 + 3] = 0x1C;
+  const char* kCatalogJson = R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      {
+        "id": "0x42",
+        "name": "TestOverworldNpc",
+        "kind": "static_sheet",
+        "scope": "both",
+        "slot": 3,
+        "allowed_sheets": ["0xC5"]
+      }
+    ]
+  })json";
+  auto catalog_or = zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+
+  overworld_->mutable_overworld_map(0x00)->set_sprite_graphics(1, 0x10);
+  UndoManager history;
+  EntityMutationService service(*overworld_, &history);
+  service.set_sprite_requirements(&(*catalog_or));
+
+  const auto res =
+      service.InsertSpriteAt(ImVec2(96.0f, 128.0f), 0x00, /*phase=*/1, 0x42);
+  ASSERT_TRUE(res.ok()) << res.status;
+  ASSERT_NE(res.entity, nullptr);
+  EXPECT_TRUE(res.has_warning());
+  EXPECT_EQ(res.warning_code, "SPR-GFX-001");
+  EXPECT_NE(res.warning_message.find("SPR-GFX-001"), std::string::npos);
+
+  ASSERT_EQ(overworld_->sprites(1).size(), 1u);
+  EXPECT_FALSE(overworld_->sprites(1)[0].deleted());
+
+  // Undo marks the inserted sprite deleted; Redo restores it identically.
+  ASSERT_TRUE(history.CanUndo());
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_TRUE(overworld_->sprites(1)[0].deleted());
+
+  ASSERT_TRUE(history.CanRedo());
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_FALSE(overworld_->sprites(1)[0].deleted());
+  EXPECT_EQ(overworld_->sprites(1)[0].id(), 0x42);
 }
 
 }  // namespace

@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "rom/rom.h"
+#include "zelda3/sprite/sprite_requirements.h"
 namespace yaze::editor {
 namespace {
 
@@ -233,6 +235,128 @@ TEST_F(SpriteInteractionHandlerTest,
   EXPECT_EQ(rooms_[0].GetSprites()[1].y(), 0);
   EXPECT_EQ(mutation_count_, 2);
   EXPECT_EQ(invalidate_count_, 2);
+}
+
+TEST_F(SpriteInteractionHandlerTest,
+       EvaluateRoomSpriteLoadDetectsMissingSheetAndSatisfiedSheet) {
+  std::vector<uint8_t> rom_bytes(0x20000, 0);
+  // Dungeon effective spr_gfx = room_spriteset + 0x40.
+  // Room spriteset 0x05 -> effective 0x45 -> slot 3 raw byte 0x1C (global 0x8F).
+  // Room spriteset 0x06 -> effective 0x46 -> slot 3 raw byte 0x52 (global 0xC5).
+  rom_bytes[zelda3::kSpriteBlocksetTablePc + 0x45 * 4 + 3] = 0x1C;
+  rom_bytes[zelda3::kSpriteBlocksetTablePc + 0x46 * 4 + 3] = 0x52;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  const char* kCatalogJson = R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      {
+        "id": "0x42",
+        "name": "TestGuard",
+        "kind": "static_sheet",
+        "scope": "both",
+        "slot": 3,
+        "allowed_sheets": ["0xC5"],
+        "overrides": [
+          {
+            "when": {"scope": "dungeon", "context_ids": [1]},
+            "exempt": true,
+            "note": "Test room override"
+          }
+        ]
+      }
+    ]
+  })json";
+  auto catalog_or = zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+
+  ctx_.rom = &rom;
+  ctx_.sprite_requirements = &(*catalog_or);
+  rooms_[0].SetSpriteset(0x05);
+
+  const auto missing = handler_.EvaluateRoomSpriteLoad(0x42);
+  ASSERT_TRUE(missing.has_value());
+  EXPECT_EQ(missing->status, zelda3::SpriteLoadStatus::kMissingSheet);
+  EXPECT_EQ(missing->diagnostic_code, "SPR-GFX-001");
+  EXPECT_EQ(missing->actual_primary_sheet, 0x8F);
+
+  // Live in-memory room spriteset edit immediately satisfies the sprite sheet.
+  rooms_[0].SetSpriteset(0x06);
+  const auto satisfied = handler_.EvaluateRoomSpriteLoad(0x42);
+  ASSERT_TRUE(satisfied.has_value());
+  EXPECT_EQ(satisfied->status, zelda3::SpriteLoadStatus::kSatisfied);
+
+  // Overlords (>= 0xF3) are excluded from sheet warnings.
+  EXPECT_FALSE(handler_.EvaluateRoomSpriteLoad(0xF3).has_value());
+
+  // Contextual room override marks sprite exempt even with mismatched spriteset.
+  rooms_[1].SetSpriteset(0x05);
+  ctx_.current_room_id = 1;
+  const auto exempt = handler_.EvaluateRoomSpriteLoad(0x42);
+  ASSERT_TRUE(exempt.has_value());
+  EXPECT_EQ(exempt->status, zelda3::SpriteLoadStatus::kExemptOverride);
+}
+
+TEST_F(SpriteInteractionHandlerTest,
+       PlaceSpriteWithMissingSheetWarnsWithoutBlockingOrBreakingUndo) {
+  std::vector<uint8_t> rom_bytes(0x20000, 0);
+  rom_bytes[zelda3::kSpriteBlocksetTablePc + 0x45 * 4 + 3] = 0x1C;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  const char* kCatalogJson = R"json({
+    "schema": "oracle.sprite_requirements.v1",
+    "sprites": [
+      {
+        "id": "0x42",
+        "name": "TestGuard",
+        "kind": "static_sheet",
+        "scope": "both",
+        "slot": 3,
+        "allowed_sheets": ["0xC5"]
+      }
+    ]
+  })json";
+  auto catalog_or = zelda3::SpriteRequirementsCatalog::ParseJson(kCatalogJson);
+  ASSERT_TRUE(catalog_or.ok()) << catalog_or.status();
+
+  std::vector<std::vector<zelda3::Sprite>> undo_stack;
+  ctx_.rom = &rom;
+  ctx_.sprite_requirements = &(*catalog_or);
+  ctx_.on_mutation = [&]() {
+    mutation_count_++;
+    undo_stack.push_back(rooms_[0].GetSprites());
+  };
+  rooms_[0].SetSpriteset(0x05);
+
+  const auto pre_eval = handler_.EvaluateRoomSpriteLoad(0x42);
+  ASSERT_TRUE(pre_eval.has_value());
+  EXPECT_EQ(pre_eval->status, zelda3::SpriteLoadStatus::kMissingSheet);
+
+  // Placement must still succeed (warn, never block) and push Undo snapshot.
+  handler_.SetSpriteId(0x42);
+  handler_.BeginPlacement();
+  ASSERT_TRUE(handler_.HandleClick(80, 96));
+
+  EXPECT_FALSE(handler_.was_placement_blocked());
+  EXPECT_EQ(mutation_count_, 1);
+  EXPECT_EQ(invalidate_count_, 1);
+  ASSERT_EQ(rooms_[0].GetSprites().size(), 1u);
+  EXPECT_EQ(rooms_[0].GetSprites()[0].id(), 0x42);
+
+  // Undo restores the prior empty sprite list cleanly.
+  ASSERT_EQ(undo_stack.size(), 1u);
+  rooms_[0].GetSprites() = undo_stack.back();
+  EXPECT_TRUE(rooms_[0].GetSprites().empty());
+
+  // Direct AddSpriteAt also succeeds without blocking.
+  const auto add_status = handler_.AddSpriteAt(0x42, 6, 7);
+  EXPECT_TRUE(add_status.ok()) << add_status;
+  ASSERT_EQ(rooms_[0].GetSprites().size(), 1u);
+  EXPECT_EQ(rooms_[0].GetSprites()[0].x(), 6);
+  EXPECT_EQ(rooms_[0].GetSprites()[0].y(), 7);
 }
 
 class SpriteMoveFeedbackTest : public SpriteInteractionHandlerTest,

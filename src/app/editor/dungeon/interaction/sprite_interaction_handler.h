@@ -9,6 +9,7 @@
 #include "app/editor/dungeon/interaction/base_entity_handler.h"
 #include "app/editor/dungeon/interaction/ghost_preview_feedback.h"
 #include "zelda3/sprite/sprite.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze {
 namespace editor {
@@ -122,7 +123,19 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   }
   GhostCapacityState GetPlacementGhostCapacityState() const;
 
+  // Evaluates whether a sprite's required graphics sheet is loaded by the
+  // current room's spriteset (and any load-time overrides). Returns nullopt
+  // when ROM/room context is unavailable or the sprite is an overlord (>=0xF3).
+  std::optional<zelda3::SpriteLoadEvaluation> EvaluateRoomSpriteLoad(
+      uint8_t sprite_id, bool include_sprite_in_present = true) const;
+
+  // Draws non-blocking "SHEET NOT LOADED" warning badges and hover tooltips
+  // for placed sprites in the current room whose required sheet is missing.
+  void DrawPlacedSpriteWarnings();
+
  private:
+  const zelda3::SpriteRequirementsCatalog* ResolveSpriteRequirementsCatalog()
+      const;
   // Placement state
   bool sprite_placement_mode_ = false;
   uint8_t preview_sprite_id_ = 0;

@@ -1,15 +1,22 @@
 #include "app/editor/overworld/entity/entity_mutation_service.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/entity/entity_operations.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
+#include "app/editor/registry/content_registry.h"
+#include "core/project.h"
 #include "rom/expanded_overworld_layout_descriptor.h"
 #include "zelda3/overworld/overworld.h"
 
@@ -291,12 +298,173 @@ EntityMutationService::MutationResult EntityMutationService::InsertSpriteAt(
     }
     if (sprite_notify_)
       sprite_notify_(*res);
+
+    const int resolved_map_id = (*res)->map_id();
+    const std::string warning =
+        FormatSpritePlacementWarning(resolved_map_id, game_state, sprite_id);
+    if (!warning.empty()) {
+      result.warning_code = "SPR-GFX-001";
+      result.warning_message = warning;
+    }
   } else {
     result.status = res.status();
     result.error_message =
         "Cannot insert sprite: " + std::string(res.status().message());
   }
   return result;
+}
+
+const zelda3::SpriteRequirementsCatalog*
+EntityMutationService::ResolveSpriteRequirementsCatalog() const {
+  if (sprite_requirements_ != nullptr) {
+    return sprite_requirements_;
+  }
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path candidate;
+  fs::path code_root;
+
+  if (auto* project = ContentRegistry::Context::current_project()) {
+    const std::string req_path = project->SpriteRequirementsPath();
+    if (!req_path.empty() && fs::is_regular_file(req_path, ec)) {
+      candidate = fs::path(req_path);
+      if (!project->code_folder.empty()) {
+        code_root = fs::path(project->GetAbsolutePath(project->code_folder));
+      } else {
+        code_root = candidate.parent_path().parent_path().parent_path();
+      }
+    }
+  }
+
+  const Rom* rom = overworld_.rom();
+  if (candidate.empty() && rom != nullptr && !rom->filename().empty()) {
+    fs::path dir = fs::path(rom->filename()).parent_path();
+    for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+      const fs::path probe = dir / zelda3::kProjectSpriteRequirementsPath;
+      ec.clear();
+      if (fs::is_regular_file(probe, ec)) {
+        candidate = probe;
+        code_root = dir;
+        break;
+      }
+      const fs::path parent = dir.parent_path();
+      if (parent == dir) {
+        break;
+      }
+      dir = parent;
+    }
+  }
+
+  if (candidate.empty()) {
+    return nullptr;
+  }
+
+  ec.clear();
+  const auto mtime = fs::last_write_time(candidate, ec);
+  if (ec) {
+    return nullptr;
+  }
+
+  struct CachedCatalog {
+    std::mutex mutex;
+    fs::path resolved_path;
+    fs::path code_root;
+    fs::file_time_type last_write_time{};
+    bool loaded = false;
+    zelda3::SpriteRequirementsCatalog catalog;
+  };
+  static CachedCatalog cache;
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  if (cache.loaded && cache.resolved_path == candidate &&
+      cache.code_root == code_root && cache.last_write_time == mtime) {
+    return &cache.catalog;
+  }
+
+  auto loaded =
+      zelda3::SpriteRequirementsCatalog::LoadFromFile(candidate, code_root);
+  if (!loaded.ok()) {
+    return nullptr;
+  }
+  cache.resolved_path = candidate;
+  cache.code_root = code_root;
+  cache.last_write_time = mtime;
+  cache.catalog = std::move(*loaded);
+  cache.loaded = true;
+  return &cache.catalog;
+}
+
+std::optional<zelda3::SpriteLoadEvaluation>
+EntityMutationService::EvaluateSpritePlacement(int map_id, int phase,
+                                               uint8_t sprite_id) const {
+  constexpr uint8_t kMinOverlordSpriteId = 0xF3;
+  const Rom* rom = overworld_.rom();
+  if (rom == nullptr || !rom->is_loaded() || phase < 0 || phase >= 3 ||
+      map_id < 0 || sprite_id >= kMinOverlordSpriteId) {
+    return std::nullopt;
+  }
+
+  const int max_maps = overworld_.inspected_map_count();
+  const auto* ow_map = overworld_.overworld_map(map_id);
+  int parent_id = map_id;
+  if (ow_map != nullptr) {
+    const int candidate_parent = static_cast<int>(ow_map->parent());
+    if (candidate_parent >= 0 && candidate_parent < max_maps) {
+      parent_id = candidate_parent;
+    }
+  }
+  const auto* parent_map = overworld_.overworld_map(parent_id);
+  if (parent_map == nullptr) {
+    parent_map = ow_map;
+  }
+  if (parent_map == nullptr) {
+    return std::nullopt;
+  }
+
+  std::vector<uint8_t> present_ids;
+  for (const auto& sprite : overworld_.sprites(phase)) {
+    if (!sprite.deleted() && sprite.map_id() == map_id) {
+      present_ids.push_back(sprite.id());
+    }
+  }
+  present_ids.push_back(sprite_id);
+
+  const auto* catalog = ResolveSpriteRequirementsCatalog();
+  const uint8_t spr_gfx = parent_map->sprite_graphics(phase);
+  const auto loc_ctx = zelda3::BuildOverworldSpriteLocationContext(
+      *rom, map_id, parent_id, phase, spr_gfx, present_ids,
+      /*apply_oracle_load_overrides=*/true,
+      catalog ? &catalog->contracts() : nullptr);
+  if (!loc_ctx.ok()) {
+    return std::nullopt;
+  }
+  return zelda3::EvaluateSpriteLocationLoad(sprite_id, *loc_ctx, catalog);
+}
+
+std::string EntityMutationService::FormatSpritePlacementWarning(
+    int map_id, int phase, uint8_t sprite_id) const {
+  const auto eval = EvaluateSpritePlacement(map_id, phase, sprite_id);
+  if (!eval.has_value() ||
+      eval->status != zelda3::SpriteLoadStatus::kMissingSheet) {
+    return {};
+  }
+  const std::string name =
+      eval->resolved_name.empty() ? "Sprite" : eval->resolved_name;
+  if (eval->expected_primary.has_value()) {
+    std::vector<std::string> allowed;
+    allowed.reserve(eval->expected_primary->allowed_sheets.size());
+    for (uint8_t s : eval->expected_primary->allowed_sheets) {
+      allowed.push_back(absl::StrFormat("$%02X", s));
+    }
+    return absl::StrFormat(
+        "[SPR-GFX-001] Sheet not loaded: Sprite $%02X (%s) needs slot %u in "
+        "{%s}, map $%02X loads $%02X",
+        sprite_id, name.c_str(), eval->expected_primary->slot,
+        absl::StrJoin(allowed, "/").c_str(), map_id,
+        eval->actual_primary_sheet);
+  }
+  return absl::StrFormat(
+      "[SPR-GFX-001] Sheet not loaded: Sprite $%02X (%s) on map $%02X",
+      sprite_id, name.c_str(), map_id);
 }
 
 EntityMutationService::MutationResult EntityMutationService::DuplicateItem(

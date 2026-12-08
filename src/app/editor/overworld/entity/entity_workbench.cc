@@ -1,4 +1,6 @@
 #include "app/editor/overworld/entity/entity_workbench.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "util/i18n/tr.h"
 
 #include <algorithm>
@@ -1176,6 +1178,19 @@ void OverworldEntityWorkbench::DrawPopups() {
       }
     }
   }
+  if (editing_entity &&
+      editing_entity->entity_type_ == zelda3::GameEntity::EntityType::kSprite) {
+    if (auto* mutator = editor->entity_mutation_service()) {
+      sprite_popup_state_.placement_warning =
+          mutator->FormatSpritePlacementWarning(editor->edit_sprite().map_id(),
+                                                editor->game_state(),
+                                                editor->edit_sprite().id());
+    } else {
+      sprite_popup_state_.placement_warning.clear();
+    }
+  } else {
+    sprite_popup_state_.placement_warning.clear();
+  }
   if (DrawSpriteEditorPopup(editor->edit_sprite(), &sprite_popup_state_)) {
     if (editing_entity && editing_entity->entity_type_ ==
                               zelda3::GameEntity::EntityType::kSprite) {
@@ -1184,6 +1199,15 @@ void OverworldEntityWorkbench::DrawPopups() {
       if (!status.ok()) {
         editor->insert_error() = std::string(status.message());
         ImGui::OpenPopup("Entity Edit Error");
+      } else {
+        editor->NotifyEntityModified(editing_entity);
+        if (!editor->edit_sprite().deleted() &&
+            !sprite_popup_state_.placement_warning.empty()) {
+          if (auto* toasts = ContentRegistry::Context::toast_manager()) {
+            toasts->Show(sprite_popup_state_.placement_warning,
+                         ToastType::kWarning);
+          }
+        }
       }
     }
   }
@@ -1230,6 +1254,11 @@ void OverworldEntityWorkbench::ProcessPendingInsertion(
   if (res.ok()) {
     OpenEditorFor(res.entity);
     editor->NotifyEntityModified(res.entity);
+    if (res.has_warning()) {
+      if (auto* toasts = ContentRegistry::Context::toast_manager()) {
+        toasts->Show(res.warning_message, ToastType::kWarning);
+      }
+    }
   } else {
     editor->insert_error() = res.error_message;
     ImGui::OpenPopup("Entity Insert Error");

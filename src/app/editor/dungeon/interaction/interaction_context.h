@@ -15,6 +15,10 @@
 #include "zelda3/dungeon/room.h"
 
 namespace yaze {
+namespace zelda3 {
+class SpriteRequirementsCatalog;
+}  // namespace zelda3
+
 namespace editor {
 
 class ObjectSelection;
@@ -83,6 +87,11 @@ struct InteractionContext {
   DungeonRoomStore* rooms = nullptr;
   int current_room_id = 0;
   ObjectSelection* selection = nullptr;
+
+  // Optional sprite graphics requirements catalog override (tests or project).
+  // When null, handlers resolve the active project catalog or fall back to
+  // built-in vanilla sprite sheet expectations.
+  const zelda3::SpriteRequirementsCatalog* sprite_requirements = nullptr;
 
   // Palette for rendering previews
   gfx::PaletteGroup current_palette_group;

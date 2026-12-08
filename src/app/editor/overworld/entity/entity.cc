@@ -485,6 +485,14 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
     ImGui::EndGroup();
     EndChild();
 
+    if (!state->placement_warning.empty()) {
+      gui::StyleColorGuard warn_text(ImGuiCol_Text, gui::GetWarningVec4());
+      ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 350.0f);
+      ImGui::TextWrapped(ICON_MD_WARNING " %s",
+                         state->placement_warning.c_str());
+      ImGui::PopTextWrapPos();
+    }
+
     if (Button(ICON_MD_DONE)) {
       set_done = true;  // FIX: Save changes when Done is clicked
       ImGui::CloseCurrentPopup();

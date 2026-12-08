@@ -515,6 +515,9 @@ void InteractionCoordinator::DrawSelectionHighlights() {
 }
 
 void InteractionCoordinator::DrawPostPlacementOverlays() {
+  // Draw non-blocking placed sprite graphics warnings in all modes.
+  sprite_handler_.DrawPlacedSpriteWarnings();
+
   // Render placement success toasts for all handlers unconditionally so they
   // remain visible even after the user exits placement mode immediately.
   door_handler_.DrawPostPlacementToast();

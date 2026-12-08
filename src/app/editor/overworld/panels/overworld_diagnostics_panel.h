@@ -72,6 +72,9 @@ class OverworldDiagnosticsPanel : public EditorPanel {
   bool show_gfx_rule() const { return show_gfx_rule_; }
   void set_show_gfx_rule(bool show) { show_gfx_rule_ = show; }
 
+  bool show_sprite_gfx_rule() const { return show_sprite_gfx_rule_; }
+  void set_show_sprite_gfx_rule(bool show) { show_sprite_gfx_rule_ = show; }
+
   bool errors_only() const { return errors_only_; }
   void set_errors_only(bool errors_only) { errors_only_ = errors_only; }
 
@@ -92,6 +95,7 @@ class OverworldDiagnosticsPanel : public EditorPanel {
   bool show_seam_rule_ = true;
   bool show_cliff_rule_ = true;
   bool show_gfx_rule_ = true;
+  bool show_sprite_gfx_rule_ = true;
   bool errors_only_ = false;
   std::array<char, 128> search_buf_{};
 };

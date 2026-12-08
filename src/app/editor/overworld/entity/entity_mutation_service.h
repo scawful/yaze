@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld_door_catalog.h"
 #include "zelda3/overworld/overworld_item.h"
+#include "zelda3/sprite/sprite_requirements.h"
 
 namespace yaze {
 
@@ -89,8 +91,11 @@ class EntityMutationService {
     absl::Status status;
     zelda3::GameEntity* entity = nullptr;
     std::string error_message;
+    std::string warning_code;
+    std::string warning_message;
 
     bool ok() const { return status.ok(); }
+    bool has_warning() const { return !warning_message.empty(); }
   };
 
   explicit EntityMutationService(
@@ -134,10 +139,25 @@ class EntityMutationService {
 
   UndoManager* history() const { return history_; }
 
+  void set_sprite_requirements(
+      const zelda3::SpriteRequirementsCatalog* catalog) {
+    sprite_requirements_ = catalog;
+  }
+
+  std::optional<zelda3::SpriteLoadEvaluation> EvaluateSpritePlacement(
+      int map_id, int phase, uint8_t sprite_id) const;
+
+  std::string FormatSpritePlacementWarning(int map_id, int phase,
+                                           uint8_t sprite_id) const;
+
  private:
+  const zelda3::SpriteRequirementsCatalog* ResolveSpriteRequirementsCatalog()
+      const;
+
   zelda3::Overworld& overworld_;
   UndoManager* history_ = nullptr;
   std::function<void(zelda3::Sprite*)> sprite_notify_;
+  const zelda3::SpriteRequirementsCatalog* sprite_requirements_ = nullptr;
 };
 
 }  // namespace editor
