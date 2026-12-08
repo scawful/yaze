@@ -4362,6 +4362,24 @@ absl::Status OverworldSetPaletteColorCommandHandler::Execute(
   std::string output_path;
   RETURN_IF_ERROR(ValidateWriteDryRunFlags(parser, &write, &output_path));
 
+  // Stale-input guard for every mode (--colors, --copy-from, --index): the
+  // loaded ROM image must still be the one the caller previewed.
+  auto image_sha256 = [](const std::vector<uint8_t>& image) {
+    return core::ComputeSourceArtifactSha256(std::string_view(
+        reinterpret_cast<const char*>(image.data()), image.size()));
+  };
+  const std::string input_sha256 = image_sha256(rom->vector());
+  if (const auto expect = parser.GetString("expect-sha256");
+      expect.has_value()) {
+    if (absl::AsciiStrToLower(absl::StripAsciiWhitespace(*expect)) !=
+        input_sha256) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "--expect-sha256 %s does not match the input ROM (%s); re-run the "
+          "dry run against the current ROM",
+          *expect, input_sha256));
+    }
+  }
+
   ASSIGN_OR_RETURN(
       const auto pal_layout,
       OverworldPaletteLayout::FromOverrides(
@@ -4454,9 +4472,13 @@ absl::Status OverworldSetPaletteColorCommandHandler::Execute(
   }
 
   // Palette-set rows that select this record (aux: either slot; anim: slot 2).
+  // Main records are chosen per area (main_palette), not by palette-set rows,
+  // so this scan does not apply to them; the result says so explicitly rather
+  // than reporting an empty (seemingly unused) list.
   constexpr uint32_t kLegacyPaletteGroupPc = 0x75504;
   std::vector<int> selecting_rows;
-  if (kind != OverworldPaletteKind::kMain) {
+  const bool consumers_computed = kind != OverworldPaletteKind::kMain;
+  if (consumers_computed) {
     for (int row = 0; row < pal_layout.PaletteSetCount(); ++row) {
       const auto row_pc = pal_layout.ResolvePaletteSetAddress(
           row, kLegacyPaletteGroupPc, rom->size());
@@ -4552,9 +4574,39 @@ absl::Status OverworldSetPaletteColorCommandHandler::Execute(
     changed.push_back(pc);
   }
 
+  const std::string output_sha256 = image_sha256(sealed);
   const char* status_text = "dry-run";
+  std::vector<uint16_t> readback;
   if (write) {
     RETURN_IF_ERROR(WriteSealedRomFile(output_path, sealed));
+    // Cold readback: the file on disk must be exactly the sealed image and
+    // the record must hold the requested colors. A bad file is removed.
+    auto discard = absl::MakeCleanup([&] {
+      std::error_code ec;
+      std::filesystem::remove(output_path, ec);
+    });
+    std::ifstream in(output_path, std::ios::binary);
+    if (!in) {
+      return absl::DataLossError("failed to reopen --output for readback");
+    }
+    const std::vector<uint8_t> on_disk((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+    if (on_disk.size() != sealed.size() ||
+        image_sha256(on_disk) != output_sha256) {
+      return absl::DataLossError(
+          "--output readback differs from the sealed image; file removed");
+    }
+    for (int i = 0; i < color_count; ++i) {
+      ASSIGN_OR_RETURN(const uint32_t pc, target.ColorAddress(i));
+      readback.push_back(
+          static_cast<uint16_t>(on_disk[pc] | (on_disk[pc + 1] << 8)));
+    }
+    if (readback != after) {
+      return absl::DataLossError(
+          "--output palette record readback differs from the requested "
+          "colors; file removed");
+    }
+    std::move(discard).Cancel();
     status_text = "written";
   }
 
@@ -4568,11 +4620,21 @@ absl::Status OverworldSetPaletteColorCommandHandler::Execute(
   if (copy_from.has_value()) {
     formatter.AddHexField("copy_from", *copy_from, 2);
   }
-  formatter.BeginArray("selecting_palette_sets");
-  for (int row : selecting_rows) {
-    formatter.AddArrayItem(absl::StrFormat("0x%02X", row));
+  if (consumers_computed) {
+    formatter.AddField("consumer_scan", "palette_set_rows");
+    formatter.BeginArray("selecting_palette_sets");
+    for (int row : selecting_rows) {
+      formatter.AddArrayItem(absl::StrFormat("0x%02X", row));
+    }
+    formatter.EndArray();
+  } else {
+    // No selecting_palette_sets key: an empty list would read as "unused".
+    formatter.AddField("consumer_scan", "not_computed");
+    formatter.AddField(
+        "consumer_scan_note",
+        "main records are selected per area (main_palette), not by "
+        "palette-set rows; check area main_palette before writing");
   }
-  formatter.EndArray();
   formatter.BeginArray("colors_before");
   for (uint16_t c : before) {
     formatter.AddArrayItem(Bgr555Hex(c));
@@ -4592,6 +4654,16 @@ absl::Status OverworldSetPaletteColorCommandHandler::Execute(
   }
   formatter.EndArray();
   formatter.AddField("changed_byte_count", static_cast<int>(changed.size()));
+  formatter.AddField("input_sha256", input_sha256);
+  formatter.AddField("output_sha256", output_sha256);
+  if (write) {
+    formatter.BeginArray("readback_colors");
+    for (uint16_t c : readback) {
+      formatter.AddArrayItem(Bgr555Hex(c));
+    }
+    formatter.EndArray();
+    formatter.AddField("readback_ok", true);
+  }
   formatter.AddField("write", write);
   formatter.AddField("output", output_path);
   formatter.AddField("status", status_text);

@@ -479,8 +479,10 @@ class OverworldSetPaletteGroupCommandHandler
  * record from another record of the same family; --colors / --index+--color
  * then override single entries (RRGGBB, quantized to BGR555). Reports the
  * palette-set rows that select the record so shared rows are visible before a
- * write. Dry-run by default; --write requires a new --output path and only
- * the record's own color bytes may change.
+ * write (aux/anim only; main reports consumer_scan "not_computed").
+ * --expect-sha256 refuses a stale input ROM in every mode. Dry-run by default;
+ * --write requires a new --output path, only the record's own color bytes may
+ * change, and the written file is read back (removed on mismatch).
  */
 class OverworldSetPaletteColorCommandHandler
     : public resources::CommandHandler {
@@ -495,7 +497,8 @@ class OverworldSetPaletteColorCommandHandler
     return "overworld-set-palette-color --family <main|aux|anim> "
            "--palette <hex> [--copy-from <hex>] "
            "[--colors <i=RRGGBB,...> | --index <n> --color <RRGGBB> "
-           "[--expect-color <RRGGBB>]] [--output <new-rom>] "
+           "[--expect-color <RRGGBB>]] [--expect-sha256 <input-rom-sha256>] "
+           "[--output <new-rom>] "
            "[--write|--dry-run] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--project-context <project.yaze>] [--format <json|text>]";
