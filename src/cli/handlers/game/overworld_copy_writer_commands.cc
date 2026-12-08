@@ -24,6 +24,7 @@
 #include "util/hex.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_tile16_bank.h"
 
 namespace yaze {
 namespace cli {
@@ -168,18 +169,89 @@ void AddCrcReport(resources::OutputFormatter& formatter,
 
 struct Tile16Table {
   size_t pc = 0;
+  size_t hi_pc = 0;
+  bool split_16k = false;
   int count = zelda3::NumberOfMap16Ex;
+  int world = 0;
   std::string source;
   bool lyra = false;
+
+  size_t EntryOffset(int id) const {
+    if (split_16k && id >= 0x800) {
+      return hi_pc + static_cast<size_t>(id - 0x800) * kTile16Bytes;
+    }
+    return pc + static_cast<size_t>(id) * kTile16Bytes;
+  }
+
+  absl::Status ValidateBounds(size_t image_size) const {
+    if (split_16k) {
+      const size_t lo_count = static_cast<size_t>(std::min(count, 0x800));
+      const size_t hi_count =
+          count > 0x800 ? static_cast<size_t>(count - 0x800) : 0;
+      const size_t lo_end = pc + lo_count * kTile16Bytes;
+      const size_t hi_end = hi_pc + hi_count * kTile16Bytes;
+      if (lo_end > image_size || hi_end > image_size) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "Split Tile16 table 0x%06X..0x%06X / 0x%06X..0x%06X lies outside "
+            "the %zu-byte image",
+            pc, lo_end, hi_pc, hi_end, image_size));
+      }
+      return absl::OkStatus();
+    }
+    const size_t table_end = pc + static_cast<size_t>(count) * kTile16Bytes;
+    if (table_end > image_size) {
+      return absl::OutOfRangeError(absl::StrFormat(
+          "Tile16 table 0x%06X..0x%06X lies outside the %zu-byte image", pc,
+          table_end, image_size));
+    }
+    return absl::OkStatus();
+  }
+
+  bool OverlapsSpan(size_t span_pc, size_t span_len) const {
+    const size_t span_end = span_pc + span_len;
+    if (split_16k) {
+      const size_t lo_end =
+          pc + static_cast<size_t>(std::min(count, 0x800)) * kTile16Bytes;
+      const size_t hi_count =
+          count > 0x800 ? static_cast<size_t>(count - 0x800) : 0;
+      const size_t hi_end = hi_pc + hi_count * kTile16Bytes;
+      const bool hit_lo = span_pc < lo_end && span_end > pc;
+      const bool hit_hi = hi_count > 0 && span_pc < hi_end && span_end > hi_pc;
+      return hit_lo || hit_hi;
+    }
+    const size_t table_end = pc + static_cast<size_t>(count) * kTile16Bytes;
+    return span_pc < table_end && span_end > pc;
+  }
 };
 
-// Admits the image for a tile16 table write and finds the table: Lyra
-// directory entry 400 on a native OOSOW192 image, otherwise the expanded map16
-// table. An image loaded as Lyra stays protected even if its descriptor was
-// damaged in memory (Rom::InspectLyraLayout reports kInvalid).
+absl::StatusOr<int> ParseOptionalWorldArg(
+    const resources::ArgumentParser& parser) {
+  const auto raw = parser.GetString("world");
+  if (!raw.has_value() || raw->empty())
+    return 0;
+  const std::string lower = absl::AsciiStrToLower(*raw);
+  if (lower == "0" || lower == "lw" || lower == "light" || lower == "shared") {
+    return 0;
+  }
+  if (lower == "1" || lower == "dw" || lower == "dark" || lower == "abyss") {
+    return 1;
+  }
+  if (lower == "2" || lower == "sw" || lower == "special") {
+    return 2;
+  }
+  return absl::InvalidArgumentError(
+      absl::StrFormat("--world must be 0|1|2|lw|dw|sw (got '%s')", *raw));
+}
+
+// Admits the image for a tile16 table write and finds the table: OOST v1
+// per-world bank when --world=1|2 is requested, otherwise Lyra directory entry
+// 400 on a native OOSOW192 image or the expanded map16 table. An image loaded
+// as Lyra stays protected even if its descriptor was damaged in memory
+// (Rom::InspectLyraLayout reports kInvalid).
 absl::StatusOr<Tile16Table> ResolveTile16Table(
     Rom* rom, const resources::ArgumentParser& parser,
     absl::string_view command) {
+  ASSIGN_OR_RETURN(const int world, ParseOptionalWorldArg(parser));
   if (parser.HasLyraWriteAdmission()) {
     rom->EnableExperimentalPageTile16();
   }
@@ -206,6 +278,39 @@ absl::StatusOr<Tile16Table> ResolveTile16Table(
   }
   Tile16Table table;
   table.lyra = layout.presence == rom::LyraLayoutPresence::kValid;
+  table.world = world;
+  if (world == 1 || world == 2) {
+    ASSIGN_OR_RETURN(const auto oost, zelda3::InspectOostHeader(*rom));
+    if (!oost.has_value()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "%s --world=%d requires an OOST v1 header at $0F:FF10", command,
+          world));
+    }
+    if (world == 1) {
+      if (!oost->world1_active()) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "%s --world=1 requested, but OOST World 1 bank is inactive",
+            command));
+      }
+      table.pc = oost->world1_pc;
+      table.split_16k = oost->world1_split_16k();
+      table.hi_pc = table.split_16k ? oost->world1_hi_pc : 0;
+      table.count = oost->tile16_count;
+      table.source = table.split_16k ? "oost_world1_split_16k" : "oost_world1";
+      return table;
+    }
+    if (!oost->world2_active()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "%s --world=2 requested, but OOST World 2 bank is inactive",
+          command));
+    }
+    table.pc = oost->world2_pc;
+    table.split_16k = oost->world2_split_16k();
+    table.hi_pc = table.split_16k ? oost->world2_hi_pc : 0;
+    table.count = oost->tile16_count;
+    table.source = table.split_16k ? "oost_world2_split_16k" : "oost_world2";
+    return table;
+  }
   if (rom::IsNativeSpecialOverworldLayout(layout)) {
     // The descriptor owns table addresses; ROM settings are not consulted.
     const auto entry =
@@ -248,13 +353,10 @@ absl::Status RefreshTile16TableCrcs(std::vector<uint8_t>& staged,
     return absl::InternalError(
         "Edited Lyra image still has stale directory CRCs");
   }
-  const size_t table_end =
-      table.pc + static_cast<size_t>(table.count) * kTile16Bytes;
   for (const auto& entry : before.entries) {
     if (!entry.stale())
       continue;
-    if (entry.pc_address >= table_end ||
-        entry.pc_address + entry.length <= table.pc) {
+    if (!table.OverlapsSpan(entry.pc_address, entry.length)) {
       return absl::InternalError(absl::StrFormat(
           "Tile16 edit staled Lyra entry %d outside the tile16 table",
           entry.id));
@@ -728,6 +830,11 @@ OverworldTile16DefineCommandHandler::Describe() const {
       {"--defs",
        "JSON file or inline JSON: [{id|\"auto\", quads[4], before?, name?}]",
        ""},
+      {"--world",
+       "Target Tile16 table world: 0|lw (shared, default), 1|dw (OOST World "
+       "1), "
+       "or 2|sw (OOST World 2)",
+       ""},
       {"--out", "Write the edited image to this new file", ""},
       {"--pins",
        "Repeatable or comma-separated Tile16 pin manifest path(s) (also "
@@ -869,18 +976,12 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
   }
 
   std::vector<uint8_t> staged = rom->vector();
-  const size_t table_end =
-      table.pc + static_cast<size_t>(table.count) * kTile16Bytes;
-  if (table_end > staged.size()) {
-    return absl::OutOfRangeError(absl::StrFormat(
-        "Tile16 table 0x%06X..0x%06X lies outside the %d-byte image", table.pc,
-        table_end, staged.size()));
-  }
+  RETURN_IF_ERROR(table.ValidateBounds(staged.size()));
   int changed_count = 0;
   for (auto& def : defs) {
     if (def.id < 0)
       continue;
-    const size_t base = table.pc + static_cast<size_t>(def.id) * kTile16Bytes;
+    const size_t base = table.EntryOffset(def.id);
     for (size_t q = 0; q < 4; ++q)
       def.old_words[q] = ReadWord(staged, base + q * 2);
     if (def.before.has_value() && *def.before != def.old_words) {
@@ -905,7 +1006,11 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
   }
 
   formatter.AddField("mode", std::string(output ? "copy" : "dry-run"));
+  formatter.AddField("world", table.world);
   formatter.AddField("tile16_table_pc", Hex(table.pc, 6));
+  if (table.split_16k) {
+    formatter.AddField("tile16_table_hi_pc", Hex(table.hi_pc, 6));
+  }
   formatter.AddField("tile16_table_source", table.source);
   formatter.AddField("tile16_table_count", table.count);
   formatter.AddField("lyra_layout",
@@ -935,7 +1040,7 @@ absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
   }
 
   for (const auto& def : defs) {
-    const size_t base = table.pc + static_cast<size_t>(def.id) * kTile16Bytes;
+    const size_t base = table.EntryOffset(def.id);
     for (size_t q = 0; q < 4; ++q) {
       staged[base + q * 2] = static_cast<uint8_t>(def.words[q]);
       staged[base + q * 2 + 1] = static_cast<uint8_t>(def.words[q] >> 8);
