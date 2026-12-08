@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -147,8 +148,9 @@ struct GfxSheetWritePolicy {
   std::vector<GfxSheetPcRange> allocation_regions;
   // Sheets that must never be written.
   std::set<uint16_t> reserved_sheets;
-  // Per-world sheets in the $DF..$FE window that must never be written.
-  std::array<std::set<uint16_t>, 4> world_reserved_sheets;
+  // Per-world sheets in the $DF..$FE window that must never be written,
+  // indexed by window world 0..4 (kGfxSheetWindowMaxWorlds).
+  std::array<std::set<uint16_t>, 5> world_reserved_sheets;
   // When true, world_reserved_sheets governs $DF..$FE world writes instead of
   // reserved_sheets alone (reserved_sheets still protects global slots).
   bool has_world_reserved_sheets = false;
@@ -245,6 +247,10 @@ inline constexpr uint16_t kGfxSheetWindowVersion2 = 2;
 inline constexpr uint8_t kGfxSheetWindowV2WorldCount = 5;
 inline constexpr uint16_t kGfxSheetWindowV2PlaneStride = 0x00A0;
 inline constexpr size_t kGfxSheetWindowMaxWorlds = 5;
+static_assert(
+    std::tuple_size_v<decltype(GfxSheetWritePolicy::world_reserved_sheets)> ==
+        kGfxSheetWindowMaxWorlds,
+    "world_reserved_sheets must cover every window world");
 inline constexpr size_t kGfxSheetWindowOverworldMapCount = 0xC0;
 inline constexpr size_t kGfxSheetWindowRoomOverrideCapacity = 32;
 inline constexpr size_t kGfxSheetWindowWorldSelectSize =

@@ -941,8 +941,14 @@ TEST_F(GfxSheetSourceTest,
   Bind();
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 
+  // World 4 (minish) is valid; 5 is not.
   spec = valid;
   spec["sheets"][0]["worlds"] = {4};
+  Bind();
+  EXPECT_TRUE(GfxSheetSource::Load(project).ok());
+
+  spec = valid;
+  spec["sheets"][0]["worlds"] = {5};
   Bind();
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 

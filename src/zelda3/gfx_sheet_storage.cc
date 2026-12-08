@@ -1582,6 +1582,12 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheetForWorld(
       world.has_value() && window->ContainsSheet(sheet_id);
   if (target_window) {
     const size_t w_idx = static_cast<size_t>(*world);
+    if (w_idx >= window->world_count ||
+        w_idx >= policy.world_reserved_sheets.size()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Window world %zu is outside this ROM's %u window worlds", w_idx,
+          window->world_count));
+    }
     if (policy.world_reserved_sheets[w_idx].count(sheet_id) != 0 ||
         (!policy.has_world_reserved_sheets &&
          policy.reserved_sheets.count(sheet_id) != 0)) {
