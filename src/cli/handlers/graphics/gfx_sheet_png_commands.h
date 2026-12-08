@@ -13,6 +13,10 @@ namespace cli {
 //   room-slot:<room>:<slot>:<row>  loaded slot's palette half (single sheet)
 //   room-sprite:<room>:<row>  dungeon room sprite palette (OAM row 0-7);
 //                             the high half for sheets vanilla loads there
+//   ow-area:<map>:<row>[:<slot>|low|high]  overworld area BG row 0-7 as the
+//                             map composes it (--project-context overrides
+//                             apply); the half follows the BG slot that loads
+//                             --sheet on that map unless a slot/half is given
 
 /**
  * @brief Export 16x16 blocks of a 3bpp graphics sheet to an indexed PNG.
@@ -24,8 +28,8 @@ class GfxExportCommandHandler : public resources::CommandHandler {
     return "gfx-export --sheet <id> --png <file> "
            "[--world <lw|dw|special|dungeon|0-3>] [--block <0-15>] "
            "[--count <n>] [--palette gray|rgb:...|room-bg:<room>:<row>|"
-           "room-sprite:<room>:<row>|room-slot:<room>:<slot>:<row>] [--json "
-           "<file>]";
+           "room-sprite:<room>:<row>|room-slot:<room>:<slot>:<row>|"
+           "ow-area:<map>:<row>[:<slot>|low|high]] [--json <file>]";
   }
   std::string GetDefaultFormat() const override { return "json"; }
   std::string GetOutputTitle() const override { return "Graphics Export"; }
@@ -52,6 +56,19 @@ class GfxExportCommandHandler : public resources::CommandHandler {
  * than its current stream can move only into the free space of the hack
  * manifest loaded by --project-context. A dry run whose write would be
  * refused still prints the preview and exits nonzero.
+ *
+ * --src-rect <x>,<y>,<w>,<h> imports a crop of a larger donor PNG.
+ * --remap-to-palette <spec> (any --palette spec, e.g. ow-area:0x23:2) maps
+ * every donor pixel of any color to the nearest color of that row first
+ * (index 0 stays transparent). A tile with more distinct colors than the row
+ * holds, or whose distinct colors would share one index (collapsed), is
+ * refused and listed, unless --allow-color-merge. The "remap" field
+ * reports per-tile color error (--report lists every tile);
+ * --remap-preview <png> writes donor | remapped | error panels at
+ * --preview-scale (default 4). --transparent-rgb <#RRGGBB> makes a donor
+ * backdrop color index 0. --write reads the sheet back from --out and
+ * removes it if the readback fails. ow-area palettes need --project-context
+ * on a native/expanded overworld ROM and warn without one otherwise.
  */
 class GfxImportCommandHandler : public resources::CommandHandler {
  public:
@@ -59,7 +76,10 @@ class GfxImportCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "gfx-import --sheet <id> --png <file> "
            "[--world <lw|dw|special|dungeon|0-3>] [--block <0-15>] "
-           "[--palette ...] [--diff-png <file>] "
+           "[--palette ... | --remap-to-palette <spec> [--report] "
+           "[--remap-preview <png>] [--preview-scale <n>] "
+           "[--transparent-rgb <#RRGGBB>] [--allow-color-merge]] "
+           "[--src-rect <x>,<y>,<w>,<h>] [--diff-png <file>] "
            "[--project-context <path.yaze>] "
            "(--dry-run | --write --out <rom file>)";
   }
@@ -70,8 +90,9 @@ class GfxImportCommandHandler : public resources::CommandHandler {
     Descriptor desc;
     desc.display_name = "gfx-import";
     desc.summary =
-        "Import an indexed PNG into a graphics sheet: preview the "
-        "exact changes, then write a new ROM file.";
+        "Import an indexed PNG (or a donor crop remapped to one palette "
+        "row) into a graphics sheet: preview the exact changes, then write "
+        "a new ROM file.";
     return desc;
   }
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

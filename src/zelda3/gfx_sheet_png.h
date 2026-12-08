@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -82,6 +83,102 @@ struct SheetImportResult {
 absl::StatusOr<SheetImportResult> ImportSheetBlocksPng(
     const std::vector<uint8_t>& snes_3bpp, const util::PngImage& png,
     int first_block, const SheetPalette& palette);
+
+// ---------------------------------------------------------------------------
+// Donor art remapping
+// ---------------------------------------------------------------------------
+
+/// A pixel rectangle of a PNG.
+struct PngRect {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+};
+
+/// Copies `rect` out of `png`. Indexed images keep their palette.
+absl::StatusOr<util::PngImage> CropPng(const util::PngImage& png,
+                                       const PngRect& rect);
+
+struct PaletteRemapOptions {
+  /// Remap tiles that merge distinct donor colors anyway: tiles that need
+  /// more colors than the row holds (`over_budget`) and tiles whose nearest
+  /// colors land two donor colors on one index (`collapsed`). They are still
+  /// listed.
+  bool merge_over_budget = false;
+  /// A donor color that becomes index 0 (transparent), e.g. the donor's
+  /// baked backdrop. Pixels with alpha below 128 are always index 0.
+  std::optional<SheetColor> transparent_color;
+};
+
+/// One 8x8 tile of a remapped image.
+struct PaletteRemapTile {
+  int x = 0;  // pixel origin in the source image
+  int y = 0;
+  int opaque_pixels = 0;
+  /// Distinct opaque donor colors, counted after rounding to SNES BGR555
+  /// (the hardware cannot tell finer differences apart).
+  int source_colors = 0;
+  /// Distinct palette indices the tile uses after remapping.
+  int used_indices = 0;
+  /// Mean and maximum RGB distance (0-441) between a donor pixel and the
+  /// palette color it became.
+  double mean_error = 0.0;
+  int max_error = 0;
+  bool over_budget = false;
+  /// Two or more distinct (BGR555) donor colors became one palette index,
+  /// e.g. a 5-color tile whose shades share a nearest row color. Implied by
+  /// `over_budget`, but also happens within budget.
+  bool collapsed = false;
+  /// Extra donor colors sharing an index: the sum over indices of
+  /// (distinct donor colors on that index - 1).
+  int merged_colors = 0;
+};
+
+struct PaletteRemapResult {
+  /// Indexed image: indices 0..palette.size()-1, palette = the row colors
+  /// (index 0 transparent). Empty when over-budget tiles were refused.
+  util::PngImage image;
+  std::vector<PaletteRemapTile> tiles;  // row-major 8x8 tiles
+  std::vector<int> over_budget;         // positions in `tiles`
+  std::vector<int> collapsed;  // positions in `tiles` (incl. over budget)
+  int colors_available = 0;    // palette.size() - 1
+  int source_colors = 0;       // distinct opaque BGR555 colors
+  int opaque_pixels = 0;
+  double mean_error = 0.0;
+  int max_error = 0;
+  /// Over-budget or collapsed tiles without merge_over_budget.
+  bool refused = false;
+};
+
+/**
+ * @brief Maps every pixel of a donor PNG (indexed or RGBA, any colors) to
+ * the nearest color of one palette row.
+ *
+ * `palette` is one 3bpp (8 colors) or 4bpp (16 colors) row; index 0 is
+ * transparent, so opaque pixels map to indices 1 and up by RGB distance.
+ * Width and height must be multiples of 8. A tile with more distinct
+ * colors than the row holds is over budget; a tile where two distinct donor
+ * colors map to one index is collapsed (over budget implies collapsed).
+ * Unless `merge_over_budget`, either makes the result `refused` with no
+ * image, so callers list those tiles instead of silently merging colors.
+ * Invalid input (sizes, indices) is an error.
+ */
+absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
+    const util::PngImage& png, const std::vector<SheetColor>& palette,
+    const PaletteRemapOptions& options = {});
+
+/**
+ * @brief RGBA review image for a remap, every pixel `scale` x `scale`:
+ * donor | remapped (or blank when refused) | per-pixel error (black = exact,
+ * white = 64+ away). Over-budget tiles are outlined magenta and other
+ * collapsed tiles orange in every panel;
+ * transparent pixels show a gray checkerboard.
+ */
+absl::StatusOr<std::vector<uint8_t>> ExportPaletteRemapPreviewPng(
+    const util::PngImage& source, const std::vector<SheetColor>& palette,
+    const PaletteRemapResult& result, const PaletteRemapOptions& options,
+    int scale);
 
 // ---------------------------------------------------------------------------
 // Dungeon room background sets
