@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <set>
 #include <string>
@@ -299,6 +300,266 @@ absl::StatusOr<SheetImportResult> ImportSheetBlocksPng(
     i = end;
   }
   return result;
+}
+
+absl::StatusOr<util::PngImage> CropPng(const util::PngImage& png,
+                                       const PngRect& rect) {
+  if (rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
+      rect.x + rect.width > png.width || rect.y + rect.height > png.height) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Crop %d,%d %dx%d is outside the %dx%d PNG", rect.x, rect.y, rect.width,
+        rect.height, png.width, png.height));
+  }
+  util::PngImage out;
+  out.width = rect.width;
+  out.height = rect.height;
+  out.indexed = png.indexed;
+  out.palette = png.palette;
+  const size_t channels = png.indexed ? 1 : 4;
+  const auto& src = png.indexed ? png.indices : png.rgba;
+  auto& dst = png.indexed ? out.indices : out.rgba;
+  dst.reserve(static_cast<size_t>(rect.width) * rect.height * channels);
+  for (int y = rect.y; y < rect.y + rect.height; ++y) {
+    const size_t begin =
+        (static_cast<size_t>(y) * png.width + rect.x) * channels;
+    dst.insert(dst.end(), src.begin() + begin,
+               src.begin() + begin + rect.width * channels);
+  }
+  return out;
+}
+
+namespace {
+
+constexpr int kRemapTile = 8;
+
+// RGBA of pixel `i`, or an error for an index past the PNG palette.
+absl::StatusOr<std::array<uint8_t, 4>> PixelRgba(const util::PngImage& png,
+                                                 size_t i) {
+  if (!png.indexed) {
+    return std::array<uint8_t, 4>{png.rgba[i * 4], png.rgba[i * 4 + 1],
+                                  png.rgba[i * 4 + 2], png.rgba[i * 4 + 3]};
+  }
+  const uint8_t index = png.indices[i];
+  if (index >= png.palette.size()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Pixel %zu uses index %d past the PNG's %zu-color palette", i, index,
+        png.palette.size()));
+  }
+  return png.palette[index];
+}
+
+bool IsRemapTransparent(const std::array<uint8_t, 4>& p,
+                        const PaletteRemapOptions& options) {
+  if (p[3] < 128) {
+    return true;
+  }
+  const auto& key = options.transparent_color;
+  return key.has_value() && (*key)[0] == p[0] && (*key)[1] == p[1] &&
+         (*key)[2] == p[2];
+}
+
+int ColorDistanceSquared(const std::array<uint8_t, 4>& p, const SheetColor& c) {
+  const int dr = p[0] - c[0];
+  const int dg = p[1] - c[1];
+  const int db = p[2] - c[2];
+  return dr * dr + dg * dg + db * db;
+}
+
+uint16_t Bgr555(const std::array<uint8_t, 4>& p) {
+  return static_cast<uint16_t>((p[0] >> 3) | ((p[1] >> 3) << 5) |
+                               ((p[2] >> 3) << 10));
+}
+
+}  // namespace
+
+absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
+    const util::PngImage& png, const std::vector<SheetColor>& palette,
+    const PaletteRemapOptions& options) {
+  if (palette.size() != 8 && palette.size() != 16) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "A palette row has 8 (3bpp) or 16 (4bpp) colors, not %zu",
+        palette.size()));
+  }
+  if (png.width <= 0 || png.height <= 0 || png.width % kRemapTile != 0 ||
+      png.height % kRemapTile != 0) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("PNG is %dx%d; width and height must be multiples of 8",
+                        png.width, png.height));
+  }
+  PaletteRemapResult result;
+  result.colors_available = static_cast<int>(palette.size()) - 1;
+  const size_t pixel_count = static_cast<size_t>(png.width) * png.height;
+  std::vector<uint8_t> indices(pixel_count, 0);
+  std::vector<int> errors(pixel_count, 0);
+  std::map<uint32_t, std::pair<uint8_t, int>> nearest;  // rgb -> index, d^2
+  std::set<uint16_t> all_colors;
+  double total_error = 0.0;
+
+  const int tiles_wide = png.width / kRemapTile;
+  const int tiles_high = png.height / kRemapTile;
+  for (int ty = 0; ty < tiles_high; ++ty) {
+    for (int tx = 0; tx < tiles_wide; ++tx) {
+      PaletteRemapTile tile;
+      tile.x = tx * kRemapTile;
+      tile.y = ty * kRemapTile;
+      std::set<uint16_t> colors;
+      std::set<uint8_t> used;
+      double tile_error = 0.0;
+      for (int y = tile.y; y < tile.y + kRemapTile; ++y) {
+        for (int x = tile.x; x < tile.x + kRemapTile; ++x) {
+          const size_t i = static_cast<size_t>(y) * png.width + x;
+          ASSIGN_OR_RETURN(const auto p, PixelRgba(png, i));
+          if (IsRemapTransparent(p, options)) {
+            continue;
+          }
+          const uint32_t rgb = (p[0] << 16) | (p[1] << 8) | p[2];
+          auto it = nearest.find(rgb);
+          if (it == nearest.end()) {
+            uint8_t best = 1;
+            int best_d = ColorDistanceSquared(p, palette[1]);
+            for (size_t c = 2; c < palette.size(); ++c) {
+              const int d = ColorDistanceSquared(p, palette[c]);
+              if (d < best_d) {
+                best = static_cast<uint8_t>(c);
+                best_d = d;
+              }
+            }
+            it = nearest.emplace(rgb, std::make_pair(best, best_d)).first;
+          }
+          const int error = static_cast<int>(
+              std::lround(std::sqrt(static_cast<double>(it->second.second))));
+          indices[i] = it->second.first;
+          errors[i] = error;
+          colors.insert(Bgr555(p));
+          used.insert(it->second.first);
+          tile_error += std::sqrt(static_cast<double>(it->second.second));
+          tile.max_error = std::max(tile.max_error, error);
+          ++tile.opaque_pixels;
+        }
+      }
+      tile.source_colors = static_cast<int>(colors.size());
+      tile.used_indices = static_cast<int>(used.size());
+      tile.mean_error =
+          tile.opaque_pixels > 0 ? tile_error / tile.opaque_pixels : 0.0;
+      tile.over_budget = tile.source_colors > result.colors_available;
+      if (tile.over_budget) {
+        result.over_budget.push_back(static_cast<int>(result.tiles.size()));
+      }
+      all_colors.insert(colors.begin(), colors.end());
+      total_error += tile_error;
+      result.opaque_pixels += tile.opaque_pixels;
+      result.max_error = std::max(result.max_error, tile.max_error);
+      result.tiles.push_back(tile);
+    }
+  }
+  result.source_colors = static_cast<int>(all_colors.size());
+  result.mean_error =
+      result.opaque_pixels > 0 ? total_error / result.opaque_pixels : 0.0;
+  result.refused = !result.over_budget.empty() && !options.merge_over_budget;
+  if (result.refused) {
+    return result;
+  }
+  result.image.width = png.width;
+  result.image.height = png.height;
+  result.image.indexed = true;
+  result.image.indices = std::move(indices);
+  result.image.palette.reserve(palette.size());
+  for (size_t c = 0; c < palette.size(); ++c) {
+    result.image.palette.push_back({palette[c][0], palette[c][1], palette[c][2],
+                                    static_cast<uint8_t>(c == 0 ? 0 : 255)});
+  }
+  return result;
+}
+
+absl::StatusOr<std::vector<uint8_t>> ExportPaletteRemapPreviewPng(
+    const util::PngImage& source, const std::vector<SheetColor>& palette,
+    const PaletteRemapResult& result, const PaletteRemapOptions& options,
+    int scale) {
+  if (scale < 1 || scale > 16) {
+    return absl::InvalidArgumentError("Preview scale must be 1-16");
+  }
+  const int w = source.width;
+  const int h = source.height;
+  if (result.tiles.size() != static_cast<size_t>(w / kRemapTile) *
+                                 static_cast<size_t>(h / kRemapTile)) {
+    return absl::InvalidArgumentError("Remap result does not match the PNG");
+  }
+  constexpr int kGap = 4;
+  const int panel_w = w * scale;
+  const int out_w = panel_w * 3 + kGap * 2;
+  const int out_h = h * scale;
+  std::vector<uint8_t> rgba(static_cast<size_t>(out_w) * out_h * 4, 0);
+  auto put = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+    uint8_t* p = &rgba[(static_cast<size_t>(y) * out_w + x) * 4];
+    p[0] = r;
+    p[1] = g;
+    p[2] = b;
+    p[3] = 255;
+  };
+  for (int y = 0; y < out_h; ++y) {
+    for (int x = 0; x < out_w; ++x) {
+      put(x, y, 0x20, 0x20, 0x28);  // gaps
+    }
+  }
+  auto fill = [&](int panel, int px, int py, uint8_t r, uint8_t g, uint8_t b) {
+    const int ox = panel * (panel_w + kGap) + px * scale;
+    for (int dy = 0; dy < scale; ++dy) {
+      for (int dx = 0; dx < scale; ++dx) {
+        put(ox + dx, py * scale + dy, r, g, b);
+      }
+    }
+  };
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t i = static_cast<size_t>(y) * w + x;
+      ASSIGN_OR_RETURN(const auto p, PixelRgba(source, i));
+      const bool transparent = IsRemapTransparent(p, options);
+      const uint8_t check = ((x / 4 + y / 4) % 2) ? 0xC0 : 0x90;
+      if (transparent) {
+        fill(0, x, y, check, check, check);
+      } else {
+        fill(0, x, y, p[0], p[1], p[2]);
+      }
+      if (result.refused || result.image.indices.size() <= i) {
+        fill(1, x, y, 0x30, 0x30, 0x30);
+      } else {
+        const uint8_t index = result.image.indices[i];
+        if (index == 0) {
+          fill(1, x, y, check, check, check);
+        } else {
+          const auto& c = palette[index];
+          fill(1, x, y, c[0], c[1], c[2]);
+        }
+      }
+      if (transparent) {
+        fill(2, x, y, check, check, check);
+      } else {
+        int nearest = ColorDistanceSquared(p, palette[1]);
+        for (size_t c = 2; c < palette.size(); ++c) {
+          nearest = std::min(nearest, ColorDistanceSquared(p, palette[c]));
+        }
+        const int error = static_cast<int>(
+            std::lround(std::sqrt(static_cast<double>(nearest))));
+        const auto level = static_cast<uint8_t>(std::min(255, error * 4));
+        fill(2, x, y, level, level, level);
+      }
+    }
+  }
+  for (int t : result.over_budget) {
+    const auto& tile = result.tiles[t];
+    for (int panel = 0; panel < 3; ++panel) {
+      const int ox = panel * (panel_w + kGap) + tile.x * scale;
+      const int oy = tile.y * scale;
+      const int size = kRemapTile * scale;
+      for (int k = 0; k < size; ++k) {
+        put(ox + k, oy, 0xFF, 0x00, 0xFF);
+        put(ox + k, oy + size - 1, 0xFF, 0x00, 0xFF);
+        put(ox, oy + k, 0xFF, 0x00, 0xFF);
+        put(ox + size - 1, oy + k, 0xFF, 0x00, 0xFF);
+      }
+    }
+  }
+  return util::EncodeRgbaPng(out_w, out_h, rgba);
 }
 
 namespace {

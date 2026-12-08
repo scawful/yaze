@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/strings/str_format.h"
 #include "app/gfx/types/snes_tile.h"
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
 #include "core/project.h"
@@ -1407,6 +1408,249 @@ TEST(GfxSheetPngCommandTest, GfxCopyCharsCommandRelocatesGrownSheetOnly) {
   }
   EXPECT_EQ(changed_outside, 0u);
   EXPECT_GT(changed_inside, 0u);
+  std::filesystem::remove_all(dir);
+}
+
+// ---------------------------------------------------------------------------
+// Donor remap (--remap-to-palette)
+// ---------------------------------------------------------------------------
+
+std::vector<zelda3::SheetColor> RemapTestRow() {
+  return {{0x00, 0x00, 0x00}, {0xF8, 0x00, 0x00}, {0x00, 0xF8, 0x00},
+          {0x00, 0x00, 0xF8}, {0xF8, 0xF8, 0x00}, {0x00, 0xF8, 0xF8},
+          {0xF8, 0x00, 0xF8}, {0xF8, 0xF8, 0xF8}};
+}
+
+// RGBA donor: every pixel slightly off one of the row's opaque colors, so
+// it only imports through the nearest-color remap.
+util::PngImage NearMissDonor(int width, int height, int colors = 7) {
+  util::PngImage image;
+  image.width = width;
+  image.height = height;
+  image.rgba.assign(static_cast<size_t>(width) * height * 4, 0);
+  const auto row = RemapTestRow();
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      uint8_t* p = &image.rgba[(static_cast<size_t>(y) * width + x) * 4];
+      const auto& c = row[1 + (x / 2 + y) % colors];
+      p[0] = static_cast<uint8_t>(c[0] == 0 ? 6 : c[0] - 6);
+      p[1] = c[1];
+      p[2] = c[2];
+      p[3] = 255;
+    }
+  }
+  return image;
+}
+
+TEST(GfxSheetPngTest, RemapMapsDonorColorsToNearestRowColor) {
+  // Six base colors, so the near-black pixel below is tile 0's seventh.
+  auto donor = NearMissDonor(16, 16, 6);
+  donor.rgba[3] = 0;  // pixel (0,0) transparent
+  // A near-black opaque pixel must not become transparent index 0.
+  donor.rgba[4] = donor.rgba[5] = donor.rgba[6] = 0x08;
+  const auto row = RemapTestRow();
+  auto remapped = zelda3::RemapPngToPalette(donor, row);
+  ASSERT_TRUE(remapped.ok()) << remapped.status();
+  ASSERT_FALSE(remapped->refused);
+  EXPECT_TRUE(remapped->over_budget.empty());
+  ASSERT_EQ(remapped->tiles.size(), 4u);
+  EXPECT_EQ(remapped->colors_available, 7);
+  EXPECT_EQ(remapped->image.indices[0], 0);
+  EXPECT_EQ(remapped->image.indices[1], 1);  // ties keep the lowest index
+  EXPECT_EQ(remapped->image.indices[2], 2);
+  EXPECT_EQ(remapped->max_error, 240);  // #080808 -> #F80000
+  EXPECT_EQ(remapped->tiles[0].opaque_pixels, 63);
+  EXPECT_GT(remapped->mean_error, 0.0);
+  EXPECT_EQ(remapped->image.palette.size(), 8u);
+  EXPECT_EQ(remapped->image.palette[0][3], 0);
+
+  // The remapped image is a legal gfx-import input.
+  const std::vector<uint8_t> blank(zelda3::kGfxSheet3bppBytes, 0x00);
+  zelda3::SheetPalette sheet_palette;
+  std::copy(row.begin(), row.end(), sheet_palette.begin());
+  auto imported =
+      zelda3::ImportSheetBlocksPng(blank, remapped->image, 3, sheet_palette);
+  ASSERT_TRUE(imported.ok()) << imported.status();
+  EXPECT_EQ(imported->changed_blocks, (std::vector<int>{3}));
+
+  // A 4bpp row is accepted; other sizes are not.
+  std::vector<zelda3::SheetColor> row16(16, {0x10, 0x10, 0x10});
+  EXPECT_TRUE(zelda3::RemapPngToPalette(donor, row16).ok());
+  EXPECT_FALSE(zelda3::RemapPngToPalette(donor, {{0, 0, 0}}).ok());
+  donor.width = 12;
+  EXPECT_FALSE(zelda3::RemapPngToPalette(donor, row).ok());
+}
+
+TEST(GfxSheetPngTest, RemapRefusesTilesWithMoreColorsThanTheRow) {
+  auto donor = NearMissDonor(16, 8);
+  // Tile 1 (x 8-15) gets 9 distinct opaque colors; differences below one
+  // SNES step (8) would not count, so use steps of 16.
+  for (int k = 0; k < 9; ++k) {
+    uint8_t* p = &donor.rgba[(8 + k % 8 + (k / 8) * 16) * 4];
+    p[0] = p[1] = p[2] = static_cast<uint8_t>(16 * (k + 1));
+  }
+  // Two colors one BGR555 step apart count once in tile 0.
+  donor.rgba[0] = 0xF0;
+  donor.rgba[4] = 0xF4;
+  const auto row = RemapTestRow();
+  auto refused = zelda3::RemapPngToPalette(donor, row);
+  ASSERT_TRUE(refused.ok()) << refused.status();
+  EXPECT_TRUE(refused->refused);
+  EXPECT_TRUE(refused->image.indices.empty());
+  EXPECT_EQ(refused->over_budget, (std::vector<int>{1}));
+  EXPECT_FALSE(refused->tiles[0].over_budget);
+  EXPECT_LE(refused->tiles[0].source_colors, 7);
+  EXPECT_GT(refused->tiles[1].source_colors, 7);
+  EXPECT_EQ(refused->tiles[1].x, 8);
+
+  zelda3::PaletteRemapOptions merge;
+  merge.merge_over_budget = true;
+  auto merged = zelda3::RemapPngToPalette(donor, row, merge);
+  ASSERT_TRUE(merged.ok());
+  EXPECT_FALSE(merged->refused);
+  EXPECT_EQ(merged->over_budget, (std::vector<int>{1}));
+  EXPECT_EQ(merged->image.indices.size(), 16u * 8u);
+
+  // Preview: donor | remapped | error, at 2x, over-budget tile outlined.
+  auto preview =
+      zelda3::ExportPaletteRemapPreviewPng(donor, row, *refused, {}, 2);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+  const auto image = Decode(*preview);
+  EXPECT_EQ(image.width, 16 * 2 * 3 + 8);
+  EXPECT_EQ(image.height, 16);
+  EXPECT_FALSE(image.indexed);
+  const uint8_t* outline = &image.rgba[(8 * 2) * 4];  // tile 1, top-left
+  EXPECT_EQ(outline[0], 0xFF);
+  EXPECT_EQ(outline[1], 0x00);
+  EXPECT_EQ(outline[2], 0xFF);
+}
+
+TEST(GfxSheetPngTest, CropPngKeepsIndexedPaletteAndRejectsOutOfBounds) {
+  util::PngImage image = SolidBlock(2, 2);
+  image.indices[1 * 32 + 17] = 5;
+  auto crop = zelda3::CropPng(image, {16, 16, 16, 16});
+  EXPECT_FALSE(crop.ok());  // only 16 rows tall
+  crop = zelda3::CropPng(image, {16, 0, 16, 16});
+  ASSERT_TRUE(crop.ok()) << crop.status();
+  EXPECT_TRUE(crop->indexed);
+  EXPECT_EQ(crop->palette.size(), image.palette.size());
+  EXPECT_EQ(crop->indices[1 * 16 + 1], 5);
+}
+
+TEST(GfxSheetPngCommandTest, RemapToPaletteImportsADonorCropAndReadsBack) {
+  auto fixture = BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 0x01;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  const auto dir = UniqueTempPath("gfx_remap");
+  std::filesystem::create_directories(dir);
+  // 40x24 donor; the crop at (8,8) is one 16x16 block.
+  auto donor = NearMissDonor(40, 24);
+  const auto donor_path = dir / "donor.png";
+  ASSERT_TRUE(util::WriteBinaryFile(
+                  donor_path.string(),
+                  *util::EncodeRgbaPng(donor.width, donor.height, donor.rgba))
+                  .ok());
+  std::string rgb = "--remap-to-palette=rgb:";
+  for (size_t i = 0; i < 8; ++i) {
+    const auto& c = RemapTestRow()[i];
+    rgb += absl::StrFormat("%s#%02X%02X%02X", i ? "," : "", c[0], c[1], c[2]);
+  }
+  {
+    std::ofstream manifest(dir / "manifest.json");
+    manifest << R"json({"manifest_version":3,
+      "graphics_sheet_regions":{"allocation_regions":[
+        {"start":"0x1C8000","end":"0x1E8000"}]}})json";
+    std::ofstream project_file(dir / "gfx.yaze");
+    project_file << "[project]\nname=Gfx remap\n\n[files]\n"
+                    "hack_manifest_file=manifest.json\n";
+  }
+  const std::string project_arg =
+      "--project-context=" + (dir / "gfx.yaze").string();
+  cli::GfxImportCommandHandler importer;
+
+  // Without the remap, the donor's off-palette colors are refused.
+  absl::Status plain_status;
+  RunCommand(
+      importer,
+      {"--sheet=0x40", "--png=" + donor_path.string(), "--src-rect=8,8,16,16",
+       "--dry-run", project_arg, "--format=json"},
+      rom, &plain_status);
+  EXPECT_EQ(plain_status.code(), absl::StatusCode::kInvalidArgument)
+      << plain_status;
+
+  // Remap-only flags need --remap-to-palette; --palette conflicts with it.
+  absl::Status flag_status;
+  RunCommand(importer,
+             {"--sheet=0x40", "--png=" + donor_path.string(), "--report",
+              "--dry-run", "--format=json"},
+             rom, &flag_status);
+  EXPECT_EQ(flag_status.code(), absl::StatusCode::kInvalidArgument);
+  RunCommand(importer,
+             {"--sheet=0x40", "--png=" + donor_path.string(), rgb,
+              "--palette=gray", "--dry-run", "--format=json"},
+             rom, &flag_status);
+  EXPECT_EQ(flag_status.code(), absl::StatusCode::kInvalidArgument);
+
+  const auto preview_path = dir / "preview.png";
+  const auto dry = RunCommand(
+      importer,
+      {"--sheet=0x40", "--png=" + donor_path.string(), "--src-rect=8,8,16,16",
+       "--block=2", rgb, "--report", "--remap-preview=" + preview_path.string(),
+       "--preview-scale=2", "--dry-run", project_arg, "--format=json"},
+      rom);
+  ASSERT_TRUE(dry.contains("remap")) << dry.dump(2);
+  const auto& remap = dry["remap"];
+  EXPECT_FALSE(remap.value("refused", true));
+  EXPECT_EQ(remap.value("over_budget_count", -1), 0);
+  EXPECT_EQ(remap.value("tiles", 0), 4);
+  EXPECT_EQ(remap.value("max_error", 0), 6);
+  ASSERT_EQ(remap["tile_report"].size(), 4u);
+  EXPECT_EQ(remap["tile_report"][0].value("donor_x", -1), 8);
+  EXPECT_EQ(remap["tile_report"][3].value("donor_y", -1), 16);
+  // Block 2 starts at sheet Tile8 4; its lower-right tile is 4 + 17.
+  EXPECT_EQ(remap["tile_report"][3].value("sheet_tile8", -1), 21);
+  EXPECT_EQ(dry.value("src_rect", ""), "8,8,16,16");
+  EXPECT_EQ(dry.value("changed_blocks", ""), "2") << dry.dump(2);
+  EXPECT_EQ(dry.value("write_status", ""), "ok") << dry.dump(2);
+  const auto preview_bytes = util::ReadBinaryFile(preview_path.string());
+  ASSERT_TRUE(preview_bytes.ok());
+  EXPECT_EQ(Decode(*preview_bytes).width, 16 * 2 * 3 + 8);
+  EXPECT_EQ(rom.vector(), fixture.bytes);
+
+  // Over budget: the whole 40x24 donor has 8x8 tiles with 7 colors at most,
+  // so paint one tile with 9 colors and expect a listed refusal.
+  for (int k = 0; k < 9; ++k) {
+    uint8_t* p = &donor.rgba[((8 + k / 8) * 40 + 8 + k % 8) * 4];
+    p[0] = p[1] = p[2] = static_cast<uint8_t>(16 * (k + 1));
+  }
+  const auto busy_path = dir / "busy.png";
+  ASSERT_TRUE(util::WriteBinaryFile(
+                  busy_path.string(),
+                  *util::EncodeRgbaPng(donor.width, donor.height, donor.rgba))
+                  .ok());
+  absl::Status busy_status;
+  const auto busy = RunCommand(
+      importer,
+      {"--sheet=0x40", "--png=" + busy_path.string(), "--src-rect=8,8,16,16",
+       rgb, "--dry-run", project_arg, "--format=json"},
+      rom, &busy_status);
+  EXPECT_EQ(busy_status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(std::string(busy_status.message()).find("Tiles: (8,8) "),
+            std::string::npos)
+      << busy_status;
+
+  // Write: the sheet reads back from the new file as imported.
+  const auto out_path = dir / "out.sfc";
+  const auto written =
+      RunCommand(importer,
+                 {"--sheet=0x40", "--png=" + donor_path.string(),
+                  "--src-rect=8,8,16,16", "--block=2", rgb, "--write",
+                  "--out=" + out_path.string(), project_arg, "--format=json"},
+                 rom);
+  EXPECT_EQ(written.value("readback", ""), "ok") << written.dump(2);
+  EXPECT_EQ(written.value("mode", ""), "write");
+  EXPECT_EQ(rom.vector(), fixture.bytes);
   std::filesystem::remove_all(dir);
 }
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -18,7 +19,9 @@
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "app/gfx/types/graphics_sheet_constants.h"
+#include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_tile.h"
+#include "app/service/project_render_data.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "core/gfx_sheet_source_import.h"
@@ -35,6 +38,8 @@
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_png.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_map.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -204,10 +209,113 @@ absl::StatusOr<int> ParseIntArg(const resources::ArgumentParser& parser,
   return ParseNumber(*text, name);
 }
 
+// ow-area:<map>:<row>[:<slot>|low|high] -- the composed BG palette of an
+// overworld area (project address overrides and palette layout included), row
+// 0-7. The half follows the BG slot that loads `sheet` on that map, unless a
+// slot or half is given (a sheet the map does not load yet).
+absl::StatusOr<zelda3::SheetPalette> ResolveOverworldAreaPalette(
+    Rom& rom, const std::string& spec, int sheet,
+    const project::YazeProject* project, nlohmann::json* context) {
+  const std::vector<std::string> parts = absl::StrSplit(spec, ':');
+  if (parts.size() != 3 && parts.size() != 4) {
+    return absl::InvalidArgumentError(
+        "Overworld palettes are ow-area:<map>:<row>[:<slot>|low|high]");
+  }
+  ASSIGN_OR_RETURN(const int requested, ParseNumber(parts[1], "map"));
+  ASSIGN_OR_RETURN(const int row, ParseNumber(parts[2], "row"));
+  if (row < 0 || row > 7) {
+    return absl::InvalidArgumentError("ow-area row must be 0-7 (BG rows)");
+  }
+  auto data = std::make_unique<zelda3::GameData>();
+  RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(rom, project, *data));
+  auto ow = std::make_unique<zelda3::Overworld>(&rom, data.get());
+  RETURN_IF_ERROR(ow->Load(&rom));
+  if (requested < 0 || requested >= ow->materialized_map_count()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Map 0x%02X was not materialized by the overworld loader", requested));
+  }
+  const int parent = ow->overworld_map(requested)->parent();
+  RETURN_IF_ERROR(ow->EnsureMapBuilt(parent));
+  if (requested != parent) {
+    RETURN_IF_ERROR(ow->EnsureMapBuilt(requested));
+  }
+  const auto* map = ow->overworld_map(requested);
+  const auto& cgram = map->current_palette();
+  std::vector<int> slots_loading;
+  for (int slot = 0; slot < 8; ++slot) {
+    if (sheet >= 0 && map->static_graphics(slot) == sheet) {
+      slots_loading.push_back(slot);
+    }
+  }
+  bool high = false;
+  std::string half_source;
+  if (parts.size() == 4 && (parts[3] == "low" || parts[3] == "high")) {
+    high = parts[3] == "high";
+    half_source = "explicit";
+  } else if (parts.size() == 4) {
+    ASSIGN_OR_RETURN(const int slot, ParseNumber(parts[3], "slot"));
+    if (slot < 0 || slot > 7) {
+      return absl::InvalidArgumentError("ow-area slot must be 0-7");
+    }
+    high = zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot);
+    half_source = absl::StrFormat("slot %d", slot);
+  } else {
+    if (slots_loading.empty()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Map 0x%02X does not load sheet 0x%02X in BG slots 0-7; pass "
+          "ow-area:<map>:<row>:<slot> or :low/:high for the half it will use",
+          requested, sheet));
+    }
+    high = zelda3::OverworldMap::SlotUsesHighPaletteHalf(slots_loading[0]);
+    for (int slot : slots_loading) {
+      if (zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot) != high) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Map 0x%02X loads sheet 0x%02X in slots of both palette halves; "
+            "pass :low or :high",
+            requested, sheet));
+      }
+    }
+    half_source = absl::StrFormat("slot %d", slots_loading[0]);
+  }
+  const int base = row * 16 + (high ? 8 : 0);
+  if (cgram.size() < static_cast<size_t>(base + 8)) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Map 0x%02X palette resolved to %zu colors", requested, cgram.size()));
+  }
+  zelda3::SheetPalette palette;
+  std::vector<int> cgram_indices;
+  for (int i = 0; i < 8; ++i) {
+    const auto rgb = gfx::ConvertSnesToRgb(cgram[base + i].snes());
+    palette[i] = {static_cast<uint8_t>(rgb.red),
+                  static_cast<uint8_t>(rgb.green),
+                  static_cast<uint8_t>(rgb.blue)};
+    cgram_indices.push_back(base + i);
+  }
+  if (context != nullptr) {
+    *context = {{"map", requested},
+                {"parent", parent},
+                {"area_palette", map->area_palette()},
+                {"main_palette", map->main_palette()},
+                {"palette_row", row},
+                {"palette_half", high ? "high" : "low"},
+                {"half_from", half_source},
+                {"slots_loading_sheet", slots_loading},
+                {"raw_index_to_cgram", cgram_indices},
+                {"colors_rgb", palette},
+                {"transparent_index", 0}};
+  }
+  return palette;
+}
+
 absl::StatusOr<zelda3::SheetPalette> ResolvePalette(
     Rom& rom, const resources::ArgumentParser& parser, int sheet = -1,
-    std::optional<zelda3::RoomSheetPaletteContext>* context = nullptr) {
-  const std::string spec = parser.GetString("palette").value_or("gray");
+    std::optional<zelda3::RoomSheetPaletteContext>* context = nullptr,
+    const project::YazeProject* project = nullptr,
+    nlohmann::json* ow_context = nullptr, const char* flag = "palette") {
+  const std::string spec = parser.GetString(flag).value_or("gray");
+  if (absl::StartsWith(spec, "ow-area:")) {
+    return ResolveOverworldAreaPalette(rom, spec, sheet, project, ow_context);
+  }
   if (spec == "gray") {
     return zelda3::GrayscaleSheetPalette();
   }
@@ -647,8 +755,10 @@ absl::Status GfxExportCommandHandler::Execute(
   ASSIGN_OR_RETURN(const int block, ParseIntArg(parser, "block", 0));
   ASSIGN_OR_RETURN(const int count, ParseIntArg(parser, "count", 16 - block));
   std::optional<zelda3::RoomSheetPaletteContext> context;
-  ASSIGN_OR_RETURN(const auto palette,
-                   ResolvePalette(*rom, parser, sheet, &context));
+  nlohmann::json ow_context;
+  ASSIGN_OR_RETURN(
+      const auto palette,
+      ResolvePalette(*rom, parser, sheet, &context, project_, &ow_context));
   const auto source_sheet = ReadProjectSourceSheet(project_, sheet, world);
   std::vector<uint8_t> data;
   std::string source_path;
@@ -708,6 +818,8 @@ absl::Status GfxExportCommandHandler::Execute(
     metadata["project_source"] = source_path;
   if (context.has_value())
     metadata["room_context"] = PaletteContextJson(*context);
+  if (!ow_context.is_null())
+    metadata["palette_context"] = ow_context;
   RETURN_IF_ERROR(util::WriteBinaryFile(path, png));
   if (json_path.has_value())
     RETURN_IF_ERROR(WriteJson(*json_path, metadata));
@@ -734,6 +846,8 @@ absl::Status GfxExportCommandHandler::Execute(
   if (context.has_value()) {
     formatter.AddRawJsonField("room_context", metadata["room_context"].dump());
   }
+  if (!ow_context.is_null())
+    formatter.AddRawJsonField("palette_context", ow_context.dump());
   return absl::OkStatus();
 }
 
@@ -750,8 +864,97 @@ absl::Status GfxImportCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError(
         "--write needs --out <rom file>; the input ROM is never overwritten");
   }
+  const bool remap = parser.GetString("remap-to-palette").has_value();
+  if (remap && parser.GetString("palette").has_value()) {
+    return absl::InvalidArgumentError(
+        "--remap-to-palette names the palette; drop --palette");
+  }
+  if (!remap) {
+    for (const char* flag :
+         {"remap-preview", "transparent-rgb", "preview-scale"}) {
+      if (parser.GetString(flag).has_value()) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("--%s needs --remap-to-palette", flag));
+      }
+    }
+    for (const char* flag : {"report", "allow-color-merge"}) {
+      if (parser.HasFlag(flag)) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("--%s needs --remap-to-palette", flag));
+      }
+    }
+  }
   return absl::OkStatus();
 }
+
+namespace {
+
+absl::StatusOr<zelda3::PngRect> ParseSrcRect(absl::string_view text) {
+  const std::vector<absl::string_view> parts = absl::StrSplit(text, ',');
+  if (parts.size() != 4) {
+    return absl::InvalidArgumentError("--src-rect is <x>,<y>,<w>,<h>");
+  }
+  zelda3::PngRect rect;
+  ASSIGN_OR_RETURN(rect.x, ParseNumber(parts[0], "--src-rect x"));
+  ASSIGN_OR_RETURN(rect.y, ParseNumber(parts[1], "--src-rect y"));
+  ASSIGN_OR_RETURN(rect.width, ParseNumber(parts[2], "--src-rect w"));
+  ASSIGN_OR_RETURN(rect.height, ParseNumber(parts[3], "--src-rect h"));
+  return rect;
+}
+
+absl::StatusOr<zelda3::SheetColor> ParseRgb(absl::string_view text,
+                                            const char* flag) {
+  text = absl::StripAsciiWhitespace(text);
+  absl::ConsumePrefix(&text, "#");
+  uint32_t rgb = 0;
+  if (text.size() != 6 ||
+      !std::all_of(text.begin(), text.end(),
+                   [](unsigned char c) { return std::isxdigit(c) != 0; }) ||
+      !yaze::util::ParseHexString(text, &rgb)) {
+    return absl::InvalidArgumentError(absl::StrFormat("%s is #RRGGBB", flag));
+  }
+  return zelda3::SheetColor{static_cast<uint8_t>(rgb >> 16),
+                            static_cast<uint8_t>(rgb >> 8),
+                            static_cast<uint8_t>(rgb)};
+}
+
+// Sheet Tile8 a remapped 8x8 tile lands on, when the PNG is whole 16x16
+// blocks placed from `first_block`; -1 otherwise.
+int RemapTileToSheetTile8(const util::PngImage& png, int first_block, int x,
+                          int y) {
+  if (png.width % 16 != 0 || png.height % 16 != 0) {
+    return -1;
+  }
+  const int columns = png.width / 16;
+  const int block = first_block + (y / 16) * columns + x / 16;
+  if (block < 0 || block >= 16) {
+    return -1;
+  }
+  return (block / 8) * 32 + (block % 8) * 2 + ((y % 16) / 8) * 16 +
+         (x % 16) / 8;
+}
+
+nlohmann::json RemapTileJson(const zelda3::PaletteRemapTile& tile,
+                             const zelda3::PngRect& origin,
+                             const util::PngImage& png, int first_block) {
+  nlohmann::json entry = {
+      {"donor_x", origin.x + tile.x},
+      {"donor_y", origin.y + tile.y},
+      {"opaque_pixels", tile.opaque_pixels},
+      {"source_colors", tile.source_colors},
+      {"used_indices", tile.used_indices},
+      {"mean_error", std::round(tile.mean_error * 100.0) / 100.0},
+      {"max_error", tile.max_error},
+      {"over_budget", tile.over_budget}};
+  const int sheet_tile =
+      RemapTileToSheetTile8(png, first_block, tile.x, tile.y);
+  if (sheet_tile >= 0) {
+    entry["sheet_tile8"] = sheet_tile;
+  }
+  return entry;
+}
+
+}  // namespace
 
 absl::Status GfxImportCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
@@ -787,21 +990,34 @@ absl::Status GfxImportCommandHandler::Execute(
                                           *rom, sheet, world,
                                           /*require_world_in_window=*/true));
   ASSIGN_OR_RETURN(const int block, ParseIntArg(parser, "block", 0));
+  const bool remap = parser.GetString("remap-to-palette").has_value();
   std::optional<zelda3::RoomSheetPaletteContext> context;
-  ASSIGN_OR_RETURN(const auto palette,
-                   ResolvePalette(*rom, parser, sheet, &context));
+  nlohmann::json ow_context;
+  ASSIGN_OR_RETURN(
+      const auto palette,
+      ResolvePalette(*rom, parser, sheet, &context, project_, &ow_context,
+                     remap ? "remap-to-palette" : "palette"));
   if (context.has_value()) {
     formatter.AddRawJsonField("room_context",
                               PaletteContextJson(*context).dump());
   }
+  if (!ow_context.is_null()) {
+    formatter.AddRawJsonField("palette_context", ow_context.dump());
+  }
+  auto read_sheet =
+      [&](const Rom& source) -> absl::StatusOr<std::vector<uint8_t>> {
+    ASSIGN_OR_RETURN(const auto source_window,
+                     zelda3::ResolveGfxSheetWindowLayout(source));
+    return source_window.has_value()
+               ? zelda3::ReadGfxSheetDataForWorld(source, sheet, *source_window,
+                                                  world)
+               : zelda3::ReadGfxSheetData(
+                     source, sheet,
+                     zelda3::ResolveActiveGfxSheetTables(source, sheet));
+  };
   std::vector<uint8_t> current;
   {
-    auto read_or =
-        window.has_value()
-            ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
-            : zelda3::ReadGfxSheetData(
-                  *rom, sheet,
-                  zelda3::ResolveActiveGfxSheetTables(*rom, sheet));
+    auto read_or = read_sheet(*rom);
     const bool unclaimed_new_slot =
         read_or.status().code() == absl::StatusCode::kNotFound &&
         ((window.has_value() && world.has_value() &&
@@ -824,9 +1040,86 @@ absl::Status GfxImportCommandHandler::Execute(
     paths.push_back(*parser.GetString("out"));
   if (diff_png.has_value())
     paths.push_back(*diff_png);
+  const auto remap_preview = parser.GetString("remap-preview");
+  if (remap_preview.has_value())
+    paths.push_back(*remap_preview);
   RETURN_IF_ERROR(ValidateExportPaths(*rom, paths));
   ASSIGN_OR_RETURN(const auto png_bytes, util::ReadBinaryFile(png_path));
-  ASSIGN_OR_RETURN(const auto png, util::DecodePng(png_bytes));
+  ASSIGN_OR_RETURN(util::PngImage png, util::DecodePng(png_bytes));
+  zelda3::PngRect origin{0, 0, png.width, png.height};
+  if (auto rect_text = parser.GetString("src-rect"); rect_text.has_value()) {
+    ASSIGN_OR_RETURN(origin, ParseSrcRect(*rect_text));
+    ASSIGN_OR_RETURN(png, zelda3::CropPng(png, origin));
+    formatter.AddField("src_rect",
+                       absl::StrFormat("%d,%d,%d,%d", origin.x, origin.y,
+                                       origin.width, origin.height));
+  }
+  if (remap) {
+    zelda3::PaletteRemapOptions options;
+    options.merge_over_budget = parser.HasFlag("allow-color-merge");
+    if (auto key = parser.GetString("transparent-rgb"); key.has_value()) {
+      ASSIGN_OR_RETURN(options.transparent_color,
+                       ParseRgb(*key, "--transparent-rgb"));
+    }
+    const std::vector<zelda3::SheetColor> row(palette.begin(), palette.end());
+    ASSIGN_OR_RETURN(const auto remapped,
+                     zelda3::RemapPngToPalette(png, row, options));
+    nlohmann::json over = nlohmann::json::array();
+    for (int t : remapped.over_budget) {
+      over.push_back(RemapTileJson(remapped.tiles[t], origin, png, block));
+    }
+    nlohmann::json summary = {
+        {"palette_spec", *parser.GetString("remap-to-palette")},
+        {"colors_available", remapped.colors_available},
+        {"source_colors", remapped.source_colors},
+        {"tiles", static_cast<int>(remapped.tiles.size())},
+        {"opaque_pixels", remapped.opaque_pixels},
+        {"mean_error", std::round(remapped.mean_error * 100.0) / 100.0},
+        {"max_error", remapped.max_error},
+        {"over_budget_count", static_cast<int>(remapped.over_budget.size())},
+        {"over_budget_tiles", over},
+        {"merged_over_budget",
+         options.merge_over_budget && !remapped.over_budget.empty()},
+        {"refused", remapped.refused}};
+    if (parser.HasFlag("report")) {
+      nlohmann::json tiles = nlohmann::json::array();
+      for (const auto& tile : remapped.tiles) {
+        tiles.push_back(RemapTileJson(tile, origin, png, block));
+      }
+      summary["tile_report"] = std::move(tiles);
+    }
+    formatter.AddRawJsonField("remap", summary.dump());
+    if (remap_preview.has_value()) {
+      ASSIGN_OR_RETURN(const int scale,
+                       ParseIntArg(parser, "preview-scale", 4));
+      ASSIGN_OR_RETURN(const auto preview,
+                       zelda3::ExportPaletteRemapPreviewPng(png, row, remapped,
+                                                            options, scale));
+      RETURN_IF_ERROR(util::WriteBinaryFile(*remap_preview, preview));
+      formatter.AddField("remap_preview", *remap_preview);
+    }
+    if (remapped.refused) {
+      std::vector<std::string> where;
+      for (int t : remapped.over_budget) {
+        const auto& tile = remapped.tiles[t];
+        where.push_back(absl::StrFormat("(%d,%d) %d colors", origin.x + tile.x,
+                                        origin.y + tile.y, tile.source_colors));
+      }
+      if (where.size() > 12) {
+        where.resize(12);
+        where.push_back("...");
+      }
+      formatter.AddField("mode",
+                         parser.HasFlag("dry-run") ? "dry-run" : "write");
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "%zu tile(s) need more than the %d colors palette row %s holds; "
+          "nothing was imported (crop them out or pass --allow-color-merge). "
+          "Tiles: %s",
+          remapped.over_budget.size(), remapped.colors_available,
+          *parser.GetString("remap-to-palette"), absl::StrJoin(where, ", ")));
+    }
+    png = remapped.image;
+  }
   ASSIGN_OR_RETURN(const auto imported,
                    zelda3::ImportSheetBlocksPng(current, png, block, palette));
   if (diff_png.has_value()) {
@@ -933,6 +1226,23 @@ absl::Status GfxImportCommandHandler::Execute(
   RETURN_IF_ERROR(util::WriteBinaryFile(out, simulated.vector()));
   formatter.AddField("mode", "write");
   formatter.AddField("out", out);
+  // Read the sheet back from the file just written: it must decode to
+  // exactly the imported pixels.
+  Rom readback;
+  RETURN_IF_ERROR(readback.LoadFromFile(out));
+  auto read_back = read_sheet(readback);
+  if (!read_back.ok()) {
+    formatter.AddField("readback", std::string(read_back.status().message()));
+    return absl::DataLossError("Readback of the written sheet failed: " +
+                               std::string(read_back.status().message()));
+  }
+  if (*read_back != imported.snes_3bpp) {
+    formatter.AddField("readback", "mismatch");
+    return absl::DataLossError(absl::StrFormat(
+        "Sheet 0x%02X in %s does not read back as the imported pixels", sheet,
+        out));
+  }
+  formatter.AddField("readback", "ok");
   return absl::OkStatus();
 }
 

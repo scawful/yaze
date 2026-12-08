@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -82,6 +83,88 @@ struct SheetImportResult {
 absl::StatusOr<SheetImportResult> ImportSheetBlocksPng(
     const std::vector<uint8_t>& snes_3bpp, const util::PngImage& png,
     int first_block, const SheetPalette& palette);
+
+// ---------------------------------------------------------------------------
+// Donor art remapping
+// ---------------------------------------------------------------------------
+
+/// A pixel rectangle of a PNG.
+struct PngRect {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+};
+
+/// Copies `rect` out of `png`. Indexed images keep their palette.
+absl::StatusOr<util::PngImage> CropPng(const util::PngImage& png,
+                                       const PngRect& rect);
+
+struct PaletteRemapOptions {
+  /// Remap tiles that need more colors than the row holds anyway, merging
+  /// their colors. They are still listed in `over_budget`.
+  bool merge_over_budget = false;
+  /// A donor color that becomes index 0 (transparent), e.g. the donor's
+  /// baked backdrop. Pixels with alpha below 128 are always index 0.
+  std::optional<SheetColor> transparent_color;
+};
+
+/// One 8x8 tile of a remapped image.
+struct PaletteRemapTile {
+  int x = 0;  // pixel origin in the source image
+  int y = 0;
+  int opaque_pixels = 0;
+  /// Distinct opaque donor colors, counted after rounding to SNES BGR555
+  /// (the hardware cannot tell finer differences apart).
+  int source_colors = 0;
+  /// Distinct palette indices the tile uses after remapping.
+  int used_indices = 0;
+  /// Mean and maximum RGB distance (0-441) between a donor pixel and the
+  /// palette color it became.
+  double mean_error = 0.0;
+  int max_error = 0;
+  bool over_budget = false;
+};
+
+struct PaletteRemapResult {
+  /// Indexed image: indices 0..palette.size()-1, palette = the row colors
+  /// (index 0 transparent). Empty when over-budget tiles were refused.
+  util::PngImage image;
+  std::vector<PaletteRemapTile> tiles;  // row-major 8x8 tiles
+  std::vector<int> over_budget;         // positions in `tiles`
+  int colors_available = 0;             // palette.size() - 1
+  int source_colors = 0;                // distinct opaque BGR555 colors
+  int opaque_pixels = 0;
+  double mean_error = 0.0;
+  int max_error = 0;
+  bool refused = false;  // over-budget tiles without merge_over_budget
+};
+
+/**
+ * @brief Maps every pixel of a donor PNG (indexed or RGBA, any colors) to
+ * the nearest color of one palette row.
+ *
+ * `palette` is one 3bpp (8 colors) or 4bpp (16 colors) row; index 0 is
+ * transparent, so opaque pixels map to indices 1 and up by RGB distance.
+ * Width and height must be multiples of 8. A tile with more distinct
+ * colors than the row holds is over budget: unless `merge_over_budget`, the
+ * result is `refused` with no image, so callers list those tiles instead of
+ * silently merging colors. Invalid input (sizes, indices) is an error.
+ */
+absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
+    const util::PngImage& png, const std::vector<SheetColor>& palette,
+    const PaletteRemapOptions& options = {});
+
+/**
+ * @brief RGBA review image for a remap, every pixel `scale` x `scale`:
+ * donor | remapped (or blank when refused) | per-pixel error (black = exact,
+ * white = 64+ away). Over-budget tiles are outlined magenta in every panel;
+ * transparent pixels show a gray checkerboard.
+ */
+absl::StatusOr<std::vector<uint8_t>> ExportPaletteRemapPreviewPng(
+    const util::PngImage& source, const std::vector<SheetColor>& palette,
+    const PaletteRemapResult& result, const PaletteRemapOptions& options,
+    int scale);
 
 // ---------------------------------------------------------------------------
 // Dungeon room background sets

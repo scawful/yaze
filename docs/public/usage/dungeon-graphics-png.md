@@ -123,6 +123,39 @@ rebuild is needed to see the change. To work on a copy, point a separate `.yaze`
 at it with `code_folder`; `--source-root <dir>` previews a copy without editing
 the project.
 
+## Import donor art with a palette remap
+
+Donor art (for example a ripped GBA tileset with 100+ colors) does not use any
+row's exact colors. `--remap-to-palette <spec>` replaces `--palette` and maps
+each donor pixel to the nearest color of that one row by RGB distance; alpha 0
+stays index 0, and `--transparent-rgb '#RRGGBB'` also sends a baked donor
+backdrop color to index 0. `--src-rect <x>,<y>,<w>,<h>` imports a crop of a
+larger sheet (whole 16x16 blocks).
+
+```sh
+z3ed gfx-import --rom /path/to/scratch.sfc \
+  --project-context /path/to/scratch.yaze --sheet 0xF8 --world lw --block 4 \
+  --png donor.png --src-rect 48,128,32,32 \
+  --remap-to-palette ow-area:0x23:2 --report \
+  --remap-preview /path/to/remap.png --dry-run
+```
+
+`ow-area:<map>:<row>[:<slot>|low|high]` is an overworld area's composed BG
+palette row 0–7 (project palette layout and address overrides apply, so native
+overworld ROMs need `--project-context`). Slots 0, 3, 4 and 5 use the row's
+high half; the half follows the BG slot that loads `--sheet` on that map, and a
+sheet the map does not load yet needs `:<slot>`, `:low` or `:high`. The same
+spec works for `gfx-export --palette`.
+
+An 8x8 tile with more distinct colors (counted in SNES BGR555) than the row
+holds (7 for 3bpp) is refused: nothing is imported, the command exits nonzero
+and lists the tiles in donor coordinates. `--allow-color-merge` remaps them
+anyway and still lists them. The `remap` output field gives the overall and
+per-tile color error (`--report` lists every tile with its destination Tile8);
+`--remap-preview` writes donor, remapped and error panels side by side at
+`--preview-scale` (default 4), with over-budget tiles outlined magenta. After
+`--write` the command reads the sheet back from `--out` and reports `readback`.
+
 ## Export the room's sheets
 
 ```sh
