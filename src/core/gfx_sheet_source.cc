@@ -320,9 +320,11 @@ absl::StatusOr<std::map<std::string, std::optional<int64_t>>> ReadFlags(
   return values;
 }
 bool SupportedHeader(const Json& spec) {
-  return Keys(spec,
-              {"schema_version", "start", "capacity", "encoding", "sheets"}) &&
-         spec.at("schema_version").is_number_integer() &&
+  std::set<std::string> keys{"schema_version", "start", "capacity", "encoding",
+                             "sheets"};
+  if (spec.is_object() && spec.contains("window_worlds"))
+    keys.insert("window_worlds");
+  return Keys(spec, keys) && spec.at("schema_version").is_number_integer() &&
          spec.at("schema_version") == 2 &&
          Number(spec.at("start")) == 0x40D000 &&
          Number(spec.at("capacity")) == 0x3000 &&
@@ -768,7 +770,63 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
     }
     if (!has_global)
       return Bad("no declared DF..FE source sheets");
+    // Optional window_worlds: [{"map"|"room": id, "world": 0-4,
+    //                           "flag"?: "ENABLE_*", "why"?: text}]
+    struct WindowWorld {
+      bool map = true;
+      int id = 0;
+      uint8_t world = 0;
+      std::string flag;
+    };
+    std::vector<WindowWorld> window_worlds;
+    if (spec.contains("window_worlds")) {
+      const auto& list = spec.at("window_worlds");
+      if (!list.is_array())
+        return Bad("window_worlds must be an array");
+      std::set<std::pair<bool, int>> seen_targets;
+      for (const auto& entry : list) {
+        if (!entry.is_object())
+          return Bad("window_worlds entries must be objects");
+        WindowWorld ww;
+        ww.map = entry.contains("map");
+        if (ww.map == entry.contains("room"))
+          return Bad("window_worlds entry needs exactly one of map, room");
+        for (const auto& item : entry.items()) {
+          const auto& key = item.key();
+          if (key != "map" && key != "room" && key != "world" &&
+              key != "flag" && key != "why")
+            return Bad("window_worlds entry has unknown key " + key);
+        }
+        if (!entry.contains("world"))
+          return Bad("window_worlds entry needs world");
+        const int64_t id = Number(entry.at(ww.map ? "map" : "room"));
+        const int64_t world = Number(entry.at("world"));
+        if (ww.map ? (id < 0 || id > 0xBF) : (id < 0 || id > 0xFFFE))
+          return Bad(absl::StrFormat("window_worlds %s 0x%X is out of range",
+                                     ww.map ? "map" : "room", id));
+        if (world < 0 || world > 4)
+          return Bad("window_worlds world must be 0..4");
+        if (ww.map && world == 3)
+          return Bad("window_worlds maps read lw, dw, special or minish");
+        if (!seen_targets.emplace(ww.map, static_cast<int>(id)).second)
+          return Bad(absl::StrFormat("window_worlds names %s 0x%X twice",
+                                     ww.map ? "map" : "room", id));
+        if (entry.contains("flag")) {
+          if (!entry.at("flag").is_string() ||
+              !FlagName(ww.flag = entry.at("flag").get<std::string>()))
+            return Bad("window_worlds flag must be ENABLE_*");
+        }
+        if (entry.contains("why") && !entry.at("why").is_string())
+          return Bad("window_worlds why must be a string");
+        ww.id = static_cast<int>(id);
+        ww.world = static_cast<uint8_t>(world);
+        window_worlds.push_back(std::move(ww));
+      }
+    }
     std::set<std::string> names{kD4Flag};
+    for (const auto& ww : window_worlds)
+      if (!ww.flag.empty())
+        names.insert(ww.flag);
     for (const auto& [id, sheet] : flagged_list)
       names.insert(sheet.flag);
     for (const auto& [key, sheet] : world_flagged)
@@ -801,6 +859,21 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
       if (*value->second != 0)
         result.world_sheets_.insert_or_assign(key, std::move(sheet));
     }
+    for (const auto& ww : window_worlds) {
+      if (!ww.flag.empty()) {
+        const auto value = values.find(ww.flag);
+        if (value == values.end())
+          return Bad("!" + ww.flag + " is not defined");
+        if (!value->second)
+          return Bad("!" + ww.flag + " is not a literal integer");
+        if (*value->second == 0)
+          continue;
+      }
+      (ww.map ? result.window_map_worlds_ : result.window_room_worlds_)
+          .emplace(ww.id, ww.world);
+    }
+    if (result.window_room_worlds_.size() > 32)
+      return Bad("window_worlds assigns more than 32 rooms");
   } catch (const std::exception& e) {
     return Bad(e.what());
   }
