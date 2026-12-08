@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "app/gfx/types/snes_tile.h"
@@ -4696,6 +4697,200 @@ TEST(OverworldSetPaletteGroupCommandTest, ExtendedLayoutBoundsAndRejections) {
   RunPaletteGroupJson({"--group=0x57", "--aux2=0x0F", "--dry-run"}, &rom,
                       &status);
   EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+}
+
+nlohmann::json RunPaletteColorJson(const std::vector<std::string>& args,
+                                   Rom* rom, absl::Status* status) {
+  handlers::OverworldSetPaletteColorCommandHandler handler;
+  std::string output;
+  auto all = args;
+  all.push_back("--format=json");
+  *status = handler.Run(all, rom, &output);
+  return nlohmann::json::parse(output, nullptr, false);
+}
+
+TEST(OverworldSetPaletteColorCommandTest, CopyExtendedAuxRecordAndOverride) {
+  const auto HexField = [](const nlohmann::json& value) {
+    return static_cast<uint32_t>(
+        std::stoul(value.get<std::string>(), nullptr, 16));
+  };
+  std::vector<uint8_t> bytes(0x400000, 0x00);
+  bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+
+  const auto saved = core::RomSettings::Get().address_overrides();
+  auto restore = absl::MakeCleanup(
+      [&] { core::RomSettings::Get().SetAddressOverrides(saved); });
+  core::RomAddressOverrides overrides;
+  overrides.addresses[core::RomAddressKey::kOverworldAuxPaletteExtensionPc] =
+      0x22F900;
+  overrides.addresses[core::RomAddressKey::kOverworldAuxPaletteExtensionCount] =
+      0x20;
+  overrides.addresses[core::RomAddressKey::kOverworldAuxPaletteExtensionAbi] =
+      1;
+  overrides.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionPc] =
+      0x22FF20;
+  overrides.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionCount] =
+      0x38;
+  overrides.addresses[core::RomAddressKey::kOverworldPaletteSetExtensionAbi] =
+      1;
+  core::RomSettings::Get().SetAddressOverrides(overrides);
+
+  // Locate the extended source (0x25) and target (0x31) aux records.
+  absl::Status status;
+  {
+    Rom probe;
+    ASSERT_TRUE(probe.LoadFromData(bytes).ok());
+    const auto src = RunPaletteColorJson(
+        {"--family=aux", "--palette=0x25", "--index=0", "--color=000000"},
+        &probe, &status);
+    ASSERT_TRUE(status.ok()) << status << "\n" << src.dump();
+    const uint32_t src_pc =
+        HexField(src["Overworld Palette Color Write"]["record_pc"]);
+    ASSERT_EQ(src["Overworld Palette Color Write"]["color_count"], 21);
+    for (int i = 0; i < 21; ++i) {
+      bytes[src_pc + i * 2] = static_cast<uint8_t>(i + 1);
+      bytes[src_pc + i * 2 + 1] = 0x01;
+    }
+  }
+  // Extended palette-set row 0x20 selects aux 0x31 in its aux2 slot.
+  bytes[0x22FF24 + 1] = 0x31;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  const auto out = test::UniqueTempPath("ow_pal_color_ext", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  const auto json = RunPaletteColorJson(
+      {"--family=aux", "--palette=0x31", "--copy-from=0x25",
+       "--colors=7=9C6339", "--output=" + out.string(), "--write"},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Palette Color Write"];
+  EXPECT_EQ(body["status"], "written");
+  EXPECT_EQ(body["changed_byte_count"], 42);
+  ASSERT_EQ(body["selecting_palette_sets"].size(), 1u);
+  EXPECT_EQ(body["selecting_palette_sets"][0], "0x20");
+  const uint32_t dst_pc = HexField(body["record_pc"]);
+  EXPECT_GE(dst_pc, 0x22F900u);
+
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), bytes.size());
+  for (int i = 0; i < 21; ++i) {
+    const uint16_t value = static_cast<uint16_t>(
+        written[dst_pc + i * 2] | (written[dst_pc + i * 2 + 1] << 8));
+    // 9C6339 -> BGR555 (7 << 10) | (12 << 5) | 19.
+    EXPECT_EQ(value, i == 7 ? 0x1D93 : 0x0100 + i + 1) << "color " << i;
+  }
+  EXPECT_EQ(body["consumer_scan"], "palette_set_rows");
+  EXPECT_EQ(body["readback_ok"], true);
+  ASSERT_EQ(body["readback_colors"].size(), 21u);
+  EXPECT_EQ(body["readback_colors"], body["colors_after"]);
+  EXPECT_EQ(body["input_sha256"],
+            core::ComputeSourceArtifactSha256(std::string_view(
+                reinterpret_cast<const char*>(bytes.data()), bytes.size())));
+  EXPECT_EQ(
+      body["output_sha256"],
+      core::ComputeSourceArtifactSha256(std::string_view(
+          reinterpret_cast<const char*>(written.data()), written.size())));
+  EXPECT_NE(body["input_sha256"], body["output_sha256"]);
+  for (size_t pc = 0; pc < bytes.size(); ++pc) {
+    if (pc < dst_pc || pc >= dst_pc + 42) {
+      ASSERT_EQ(written[pc], bytes[pc]) << "unowned byte at " << pc;
+    }
+  }
+
+  // Guards: stale expectation, bad index, bad record, bad family.
+  RunPaletteColorJson({"--family=aux", "--palette=0x25", "--index=0",
+                       "--color=FFFFFF", "--expect-color=FFFFFF"},
+                      &rom, &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  RunPaletteColorJson(
+      {"--family=aux", "--palette=0x31", "--index=21", "--color=FFFFFF"}, &rom,
+      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  RunPaletteColorJson(
+      {"--family=aux", "--palette=0x34", "--index=0", "--color=FFFFFF"}, &rom,
+      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  RunPaletteColorJson(
+      {"--family=sky", "--palette=0x01", "--index=0", "--color=FFFFFF"}, &rom,
+      &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  RunPaletteColorJson({"--family=aux", "--palette=0x31"}, &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+}
+
+TEST(OverworldSetPaletteColorCommandTest,
+     MainFamilyDryRunReportsUncomputedConsumersAndShaGuardRefuses) {
+  std::vector<uint8_t> bytes(0x200000, 0x00);
+  bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const std::string input_sha256 =
+      core::ComputeSourceArtifactSha256(std::string_view(
+          reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+  const auto out = test::UniqueTempPath("ow_pal_color_main", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+
+  // Dry run: reports the plan and both hashes, writes no file, keeps memory.
+  absl::Status status;
+  const auto dry = RunPaletteColorJson(
+      {"--family=main", "--palette=0x01", "--colors=3=FF0000",
+       "--output=" + out.string(), "--expect-sha256=" + input_sha256},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << dry.dump();
+  const auto& body = dry["Overworld Palette Color Write"];
+  EXPECT_EQ(body["status"], "dry-run");
+  // Color 3 goes 0x0000 -> 0x001F: only the low byte changes.
+  EXPECT_EQ(body["changed_byte_count"], 1);
+  EXPECT_EQ(body["consumer_scan"], "not_computed");
+  EXPECT_FALSE(body.contains("selecting_palette_sets"));
+  EXPECT_FALSE(body.contains("readback_colors"));
+  EXPECT_EQ(body["input_sha256"], input_sha256);
+  EXPECT_NE(body["output_sha256"], input_sha256);
+  EXPECT_FALSE(std::filesystem::exists(out));
+  EXPECT_EQ(rom.vector(), bytes);
+
+  // Stale input: a mismatched --expect-sha256 refuses in every mode and
+  // leaves no output behind, even with --write.
+  const std::string stale(64, '0');
+  for (const std::vector<std::string>& mode :
+       {std::vector<std::string>{"--colors=3=FF0000"},
+        std::vector<std::string>{"--copy-from=0x02"},
+        std::vector<std::string>{"--index=3", "--color=FF0000"}}) {
+    auto args = mode;
+    args.insert(args.begin(), {"--family=main", "--palette=0x01"});
+    args.push_back("--output=" + out.string());
+    args.push_back("--write");
+    args.push_back("--expect-sha256=" + stale);
+    RunPaletteColorJson(args, &rom, &status);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+    EXPECT_FALSE(std::filesystem::exists(out));
+  }
+
+  // Matching (upper-case) hash writes and reads back the main record.
+  const auto json = RunPaletteColorJson(
+      {"--family=main", "--palette=0x01", "--index=3", "--color=FF0000",
+       "--output=" + out.string(), "--write",
+       "--expect-sha256=" + absl::AsciiStrToUpper(input_sha256)},
+      &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& written_body = json["Overworld Palette Color Write"];
+  EXPECT_EQ(written_body["status"], "written");
+  EXPECT_EQ(written_body["readback_ok"], true);
+  EXPECT_EQ(written_body["readback_colors"][3], "#FF0000");
+  EXPECT_EQ(written_body["consumer_scan"], "not_computed");
+  const auto written = ReadAll(out);
+  ASSERT_EQ(written.size(), bytes.size());
+  EXPECT_EQ(
+      written_body["output_sha256"],
+      core::ComputeSourceArtifactSha256(std::string_view(
+          reinterpret_cast<const char*>(written.data()), written.size())));
 }
 
 nlohmann::json RunAreaPropertiesJson(const std::vector<std::string>& args,

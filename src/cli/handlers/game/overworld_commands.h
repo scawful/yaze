@@ -474,6 +474,65 @@ class OverworldSetPaletteGroupCommandHandler
 };
 
 /**
+ * @brief Write colors of one overworld main/aux/animated palette record,
+ * legacy or in a project-bound palette extension. --copy-from seeds the whole
+ * record from another record of the same family; --colors / --index+--color
+ * then override single entries (RRGGBB, quantized to BGR555). Reports the
+ * palette-set rows that select the record so shared rows are visible before a
+ * write (aux/anim only; main reports consumer_scan "not_computed").
+ * --expect-sha256 refuses a stale input ROM in every mode. Dry-run by default;
+ * --write requires a new --output path, only the record's own color bytes may
+ * change, and the written file is read back (removed on mismatch).
+ */
+class OverworldSetPaletteColorCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "overworld-set-palette-color"; }
+  std::string GetDescription() const {
+    return "Write colors of an overworld main/aux/animated palette record "
+           "(legacy or project-extended); optional --copy-from seeds the "
+           "record. Dry-run unless --write; --output must be a new file";
+  }
+  std::string GetUsage() const override {
+    return "overworld-set-palette-color --family <main|aux|anim> "
+           "--palette <hex> [--copy-from <hex>] "
+           "[--colors <i=RRGGBB,...> | --index <n> --color <RRGGBB> "
+           "[--expect-color <RRGGBB>]] [--expect-sha256 <input-rom-sha256>] "
+           "[--output <new-rom>] "
+           "[--write|--dry-run] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--project-context <project.yaze>] [--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    if (auto status = parser.RequireArgs({"family", "palette"}); !status.ok()) {
+      return status;
+    }
+    const bool has_index = parser.GetString("index").has_value();
+    const bool has_color = parser.GetString("color").has_value();
+    const bool has_colors = parser.GetString("colors").has_value();
+    if (has_index != has_color) {
+      return absl::InvalidArgumentError(
+          "--index and --color must be passed together");
+    }
+    if (has_colors && has_index) {
+      return absl::InvalidArgumentError(
+          "Pass either --colors or --index/--color, not both");
+    }
+    if (parser.GetString("expect-color").has_value() && !has_index) {
+      return absl::InvalidArgumentError("--expect-color requires --index");
+    }
+    if (!has_colors && !has_index &&
+        !parser.GetString("copy-from").has_value()) {
+      return absl::InvalidArgumentError(
+          "Nothing to write: pass --copy-from, --colors or --index/--color");
+    }
+    return absl::OkStatus();
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
  * @brief Update ZSCustomOverworld or native overworld area properties
  * (area_palette, main_palette, area_graphics, animated_gfx, subscreen_overlay,
  * area_specific_bg_color) on one map via native zelda3::Overworld save paths.
