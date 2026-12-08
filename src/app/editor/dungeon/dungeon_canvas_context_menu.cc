@@ -558,7 +558,7 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
           interaction.ClearSelection();
           interaction.ClearEntitySelection();
         },
-        placing_object ? nullptr : "Esc");
+        placing_object ? "" : "Esc");
   } else if (!has_entity_selection) {
     items.push_back(paste_item());
     items.push_back(disabled_item("Delete", ICON_MD_DELETE, "Delete"));

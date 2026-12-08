@@ -5020,4 +5020,27 @@ TEST(DungeonCanvasViewerPingTest,
   EXPECT_EQ(wf_rect.h, 8);
 }
 
+TEST(DungeonCanvasViewerNavigationTest,
+     SelectedObjectWithPlacementBrushBuildsContextMenuWithoutCrash) {
+  ScopedImGuiContext imgui;
+  DungeonRoomStore rooms;
+  rooms[0].GetTileObjects().push_back(
+      zelda3::RoomObject{0x01, 10, 10, 0x00, 0});
+
+  DungeonCanvasViewer viewer;
+  viewer.SetRooms(&rooms);
+  viewer.object_interaction().SetCurrentRoom(&rooms, 0);
+  viewer.object_interaction().SetSelectedObjects({0});
+  viewer.SetPreviewObject(zelda3::RoomObject{0x02, 12, 12, 0x00, 0});
+
+  const auto items = DungeonCanvasViewerTestPeer::SelectionContextMenuItems(
+      viewer, 0, std::nullopt);
+  const auto clear_it = std::find_if(items.begin(), items.end(),
+                                     [](const gui::CanvasMenuItem& item) {
+                                       return item.label == "Clear Selection";
+                                     });
+  ASSERT_NE(clear_it, items.end());
+  EXPECT_TRUE(clear_it->shortcut.empty());
+}
+
 }  // namespace yaze::editor
