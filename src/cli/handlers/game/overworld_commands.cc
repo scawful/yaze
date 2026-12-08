@@ -20,6 +20,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
+#include "app/gfx/types/snes_color.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
@@ -4276,6 +4277,321 @@ absl::Status OverworldSetPaletteGroupCommandHandler::Execute(
     formatter.AddArrayItem(absl::StrFormat("0x%06X", pc));
   }
   formatter.EndArray();
+  formatter.AddField("write", write);
+  formatter.AddField("output", output_path);
+  formatter.AddField("status", status_text);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+namespace {
+
+absl::StatusOr<uint16_t> ParseRgbToBgr555(const std::string& flag,
+                                          const std::string& raw) {
+  std::string hex = raw;
+  if (!hex.empty() && hex[0] == '#') {
+    hex = hex.substr(1);
+  }
+  if (hex.size() >= 2 && hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) {
+    hex = hex.substr(2);
+  }
+  uint32_t rgb = 0;
+  if (hex.size() != 6 || !ParseHexString(hex, &rgb) || rgb > 0xFFFFFF) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--%s must be a 6-digit RRGGBB hex color (got '%s')", flag, raw));
+  }
+  snes_color color;
+  color.red = static_cast<uint16_t>((rgb >> 16) & 0xFF);
+  color.green = static_cast<uint16_t>((rgb >> 8) & 0xFF);
+  color.blue = static_cast<uint16_t>(rgb & 0xFF);
+  return gfx::ConvertRgbToSnes(color);
+}
+
+std::string Bgr555Hex(uint16_t value) {
+  const auto rgb = gfx::ConvertSnesToRgb(value);
+  return absl::StrFormat("#%02X%02X%02X", rgb.red, rgb.green, rgb.blue);
+}
+
+}  // namespace
+
+absl::Status OverworldSetPaletteColorCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  using gfx::palette_group_internal::OverworldPaletteKind;
+  using gfx::palette_group_internal::OverworldPaletteLayout;
+
+  const std::string family = parser.GetString("family").value();
+  OverworldPaletteKind kind;
+  rom::NativeOverworldPaletteKind native_kind;
+  const char* group_name = nullptr;
+  if (family == "main") {
+    kind = OverworldPaletteKind::kMain;
+    native_kind = rom::NativeOverworldPaletteKind::kMain;
+    group_name = "ow_main";
+  } else if (family == "aux") {
+    kind = OverworldPaletteKind::kAuxiliary;
+    native_kind = rom::NativeOverworldPaletteKind::kAuxiliary;
+    group_name = "ow_aux";
+  } else if (family == "anim") {
+    kind = OverworldPaletteKind::kAnimated;
+    native_kind = rom::NativeOverworldPaletteKind::kAnimated;
+    group_name = "ow_animated";
+  } else {
+    return absl::InvalidArgumentError(
+        "--family must be one of main, aux, anim");
+  }
+
+  uint32_t palette_id = 0;
+  if (!ParseHexString(parser.GetString("palette").value(), &palette_id) ||
+      palette_id > 0xFF) {
+    return absl::InvalidArgumentError("Invalid --palette hex value");
+  }
+  std::optional<uint32_t> copy_from;
+  if (const auto raw = parser.GetString("copy-from"); raw.has_value()) {
+    uint32_t val = 0;
+    if (!ParseHexString(*raw, &val) || val > 0xFF) {
+      return absl::InvalidArgumentError("Invalid --copy-from hex value");
+    }
+    copy_from = val;
+  }
+
+  bool write = false;
+  std::string output_path;
+  RETURN_IF_ERROR(ValidateWriteDryRunFlags(parser, &write, &output_path));
+
+  ASSIGN_OR_RETURN(
+      const auto pal_layout,
+      OverworldPaletteLayout::FromOverrides(
+          core::RomSettings::Get().address_overrides(), rom->size()));
+  const int record_count = pal_layout.RecordCount(kind);
+  if (palette_id >= static_cast<uint32_t>(record_count)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("--palette 0x%02X exceeds %s palette count 0x%02X",
+                        palette_id, family, record_count));
+  }
+  ASSIGN_OR_RETURN(
+      const auto target,
+      pal_layout.Resolve(kind, static_cast<int>(palette_id), rom->size()));
+  const int color_count = target.color_count();
+
+  const auto baseline = rom->vector();
+  auto read_color = [&](uint32_t pc) -> uint16_t {
+    return static_cast<uint16_t>(baseline[pc] | (baseline[pc + 1] << 8));
+  };
+  std::vector<uint16_t> before(color_count);
+  for (int i = 0; i < color_count; ++i) {
+    ASSIGN_OR_RETURN(const uint32_t pc, target.ColorAddress(i));
+    before[i] = read_color(pc);
+  }
+  std::vector<uint16_t> after = before;
+
+  if (copy_from.has_value()) {
+    if (*copy_from >= static_cast<uint32_t>(record_count)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--copy-from 0x%02X exceeds %s palette count 0x%02X",
+                          *copy_from, family, record_count));
+    }
+    ASSIGN_OR_RETURN(
+        const auto source,
+        pal_layout.Resolve(kind, static_cast<int>(*copy_from), rom->size()));
+    if (source.color_count() != color_count) {
+      return absl::InternalError("--copy-from record has a different size");
+    }
+    for (int i = 0; i < color_count; ++i) {
+      ASSIGN_OR_RETURN(const uint32_t pc, source.ColorAddress(i));
+      after[i] = read_color(pc);
+    }
+  }
+
+  std::vector<std::pair<int, uint16_t>> sets;
+  if (const auto raw = parser.GetString("colors"); raw.has_value()) {
+    for (absl::string_view item :
+         absl::StrSplit(*raw, ',', absl::SkipWhitespace())) {
+      const std::vector<std::string> kv =
+          absl::StrSplit(absl::StripAsciiWhitespace(item), '=');
+      int index = -1;
+      if (kv.size() != 2 || !absl::SimpleAtoi(kv[0], &index)) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "--colors entries must be <index>=RRGGBB (got '%s')", item));
+      }
+      ASSIGN_OR_RETURN(const uint16_t value, ParseRgbToBgr555("colors", kv[1]));
+      sets.emplace_back(index, value);
+    }
+  } else if (const auto raw_index = parser.GetString("index");
+             raw_index.has_value()) {
+    int index = -1;
+    if (!absl::SimpleAtoi(*raw_index, &index)) {
+      return absl::InvalidArgumentError("Invalid --index (decimal expected)");
+    }
+    ASSIGN_OR_RETURN(const uint16_t value,
+                     ParseRgbToBgr555("color", *parser.GetString("color")));
+    if (const auto expect = parser.GetString("expect-color");
+        expect.has_value()) {
+      ASSIGN_OR_RETURN(const uint16_t expected,
+                       ParseRgbToBgr555("expect-color", *expect));
+      if (index >= 0 && index < color_count && before[index] != expected) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "--expect-color %s does not match color %d (%s)",
+            Bgr555Hex(expected), index, Bgr555Hex(before[index])));
+      }
+    }
+    sets.emplace_back(index, value);
+  }
+  std::set<int> seen;
+  for (const auto& [index, value] : sets) {
+    if (index < 0 || index >= color_count) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Color index %d out of range [0, %d)", index, color_count));
+    }
+    if (!seen.insert(index).second) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Color index %d given twice", index));
+    }
+    after[index] = value;
+  }
+
+  // Palette-set rows that select this record (aux: either slot; anim: slot 2).
+  constexpr uint32_t kLegacyPaletteGroupPc = 0x75504;
+  std::vector<int> selecting_rows;
+  if (kind != OverworldPaletteKind::kMain) {
+    for (int row = 0; row < pal_layout.PaletteSetCount(); ++row) {
+      const auto row_pc = pal_layout.ResolvePaletteSetAddress(
+          row, kLegacyPaletteGroupPc, rom->size());
+      if (!row_pc.ok()) {
+        continue;
+      }
+      const bool selects = kind == OverworldPaletteKind::kAuxiliary
+                               ? (baseline[*row_pc] == palette_id ||
+                                  baseline[*row_pc + 1] == palette_id)
+                               : baseline[*row_pc + 2] == palette_id;
+      if (selects) {
+        selecting_rows.push_back(row);
+      }
+    }
+  }
+
+  const auto layout = rom->InspectLyraLayout();
+  if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    if (layout.error.find("explicit source-only prototype admission") !=
+        std::string::npos) {
+      return absl::FailedPreconditionError(
+          "Revision5 palette color writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    return absl::FailedPreconditionError(
+        "Invalid native special-overworld descriptor: " + layout.error);
+  }
+  const bool is_lyra_native =
+      layout.presence == rom::LyraLayoutPresence::kValid &&
+      rom::IsNativeSpecialOverworldLayout(layout);
+
+  std::vector<uint8_t> sealed = baseline;
+  std::string storage_mode;
+  if (is_lyra_native) {
+    storage_mode = "lyra_native";
+    if (write && layout.revision == 5 && !rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(
+          "Revision5 palette color writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16)");
+    }
+    rom::NativeOverworldPaletteEdits pal_edits;
+    pal_edits.layout = pal_layout;
+    for (int i = 0; i < color_count; ++i) {
+      if (after[i] != before[i]) {
+        pal_edits.colors.push_back(
+            {native_kind, static_cast<uint16_t>(palette_id),
+             static_cast<uint16_t>(i), before[i], after[i]});
+      }
+    }
+    if (!pal_edits.colors.empty()) {
+      ASSIGN_OR_RETURN(
+          sealed,
+          rom::SealNativeOverworldTerrain(
+              baseline, baseline, /*properties=*/{}, /*sprites=*/{},
+              /*baseline_metadata=*/nullptr, /*publish_metadata=*/nullptr,
+              &pal_edits, /*endpoints=*/nullptr, /*page_tile16=*/nullptr,
+              /*allow_experimental_page_tile16=*/layout.revision == 5));
+      if (sealed.size() != baseline.size()) {
+        return absl::InternalError("sealed image changed size");
+      }
+      const auto sealed_layout =
+          rom::InspectLyraLayout(sealed.data(), sealed.size());
+      if (sealed_layout.presence != rom::LyraLayoutPresence::kValid) {
+        return absl::InternalError(
+            "sealed image fails descriptor inspection: " + sealed_layout.error);
+      }
+    }
+  } else {
+    storage_mode =
+        OverworldVersionLabel(zelda3::OverworldVersionHelper::GetVersion(*rom));
+    for (int i = 0; i < color_count; ++i) {
+      ASSIGN_OR_RETURN(const uint32_t pc,
+                       gfx::palette_group_internal::ResolvePaletteColorAddress(
+                           pal_layout, group_name, static_cast<int>(palette_id),
+                           i, rom->size()));
+      sealed[pc] = static_cast<uint8_t>(after[i] & 0xFF);
+      sealed[pc + 1] = static_cast<uint8_t>(after[i] >> 8);
+    }
+  }
+
+  const uint32_t record_pc = target.pc_address();
+  const uint32_t record_end =
+      record_pc + static_cast<uint32_t>(color_count * 2);
+  std::vector<size_t> changed;
+  for (size_t pc = 0; pc < baseline.size(); ++pc) {
+    if (baseline[pc] == sealed[pc]) {
+      continue;
+    }
+    if (pc < record_pc || pc >= record_end) {
+      return absl::InternalError(absl::StrFormat(
+          "palette color write changed an unowned byte at PC 0x%06X", pc));
+    }
+    changed.push_back(pc);
+  }
+
+  const char* status_text = "dry-run";
+  if (write) {
+    RETURN_IF_ERROR(WriteSealedRomFile(output_path, sealed));
+    status_text = "written";
+  }
+
+  formatter.BeginObject("Overworld Palette Color Write");
+  formatter.AddField("family", family);
+  formatter.AddHexField("palette", palette_id, 2);
+  formatter.AddField("storage_mode", storage_mode);
+  formatter.AddHexField("record_count", record_count, 2);
+  formatter.AddHexField("record_pc", record_pc, 6);
+  formatter.AddField("color_count", color_count);
+  if (copy_from.has_value()) {
+    formatter.AddHexField("copy_from", *copy_from, 2);
+  }
+  formatter.BeginArray("selecting_palette_sets");
+  for (int row : selecting_rows) {
+    formatter.AddArrayItem(absl::StrFormat("0x%02X", row));
+  }
+  formatter.EndArray();
+  formatter.BeginArray("colors_before");
+  for (uint16_t c : before) {
+    formatter.AddArrayItem(Bgr555Hex(c));
+  }
+  formatter.EndArray();
+  formatter.BeginArray("colors_after");
+  for (uint16_t c : after) {
+    formatter.AddArrayItem(Bgr555Hex(c));
+  }
+  formatter.EndArray();
+  formatter.BeginArray("changed_colors");
+  for (int i = 0; i < color_count; ++i) {
+    if (after[i] != before[i]) {
+      formatter.AddArrayItem(absl::StrFormat(
+          "%d: %s -> %s", i, Bgr555Hex(before[i]), Bgr555Hex(after[i])));
+    }
+  }
+  formatter.EndArray();
+  formatter.AddField("changed_byte_count", static_cast<int>(changed.size()));
   formatter.AddField("write", write);
   formatter.AddField("output", output_path);
   formatter.AddField("status", status_text);

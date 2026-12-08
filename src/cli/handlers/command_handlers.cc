@@ -300,6 +300,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldSetExitCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldSetPaletteGroupCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldSetPaletteColorCommandHandler>());
   handlers.push_back(std::make_unique<OverworldImportMapsCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldApplyEndpointPlanCommandHandler>());
