@@ -613,6 +613,36 @@ absl::Status GfxSourceImportCommandHandler::Execute(
     if (snes.size() < 0x600)
       return absl::DataLossError("Base sheet is not a 3bpp sheet");
     before = DecodeSnes3bppSheet(snes);
+    // Other specs in Data/graphics (snowpeak_sheet.json, ...) also claim
+    // window rows; the build refuses a second claim on (world, sheet).
+    for (const auto& file : fs::directory_iterator(spec_dir, ec)) {
+      if (file.path().extension() != ".json" ||
+          file.path().filename() == fs::path(kSpec).filename())
+        continue;
+      auto text = ReadText(file.path());
+      if (!text.ok())
+        continue;
+      const Json other = Json::parse(*text, nullptr, false);
+      if (!other.is_object() || !other.contains("sheets") ||
+          !other["sheets"].is_array())
+        continue;
+      for (const auto& e : other["sheets"]) {
+        if (!e.is_object() || !e.contains("global_sheet"))
+          continue;
+        const auto id = JsonSheetId(e["global_sheet"]);
+        if (!id.ok() || *id != sheet)
+          continue;
+        bool reaches = !e.contains("worlds");
+        if (e.contains("worlds") && e["worlds"].is_array())
+          for (const auto& w : e["worlds"])
+            reaches =
+                reaches || (w.is_number_integer() && w.get<int>() == world);
+        if (reaches)
+          return absl::AlreadyExistsError(
+              absl::StrFormat("W%d $%02X is already claimed by %s", world,
+                              sheet, file.path().filename().string()));
+      }
+    }
     ASSIGN_OR_RETURN(source_path, CheckNewSource(spec_dir, *source));
     row_state = absl::StrFormat("new (from $%02X)", base_id);
   }
