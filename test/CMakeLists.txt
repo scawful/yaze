@@ -462,6 +462,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/trade_chain_manifest_test.cc
     unit/core/gfx_sheet_policy_adapter_test.cc
     unit/core/gfx_sheet_source_test.cc
+    unit/core/gfx_sheet_source_import_test.cc
     unit/core/oracle_progression_test.cc
     unit/core/oracle_progression_loader_test.cc
     unit/core/oracle_apothecary_index_test.cc

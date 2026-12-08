@@ -24,6 +24,7 @@ set(YAZE_CORE_LIB_SOURCES
   dungeon_stream_layout_adapter.cc
   gfx_sheet_policy_adapter.cc
   gfx_sheet_source.cc
+  gfx_sheet_source_import.cc
   graphics_sheet_labels.cc
   hack_manifest.cc
   manifest_write_policy.cc
