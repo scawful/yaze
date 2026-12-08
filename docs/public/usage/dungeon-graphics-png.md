@@ -142,19 +142,24 @@ z3ed gfx-import --rom /path/to/scratch.sfc \
 
 `ow-area:<map>:<row>[:<slot>|low|high]` is an overworld area's composed BG
 palette row 0–7 (project palette layout and address overrides apply, so native
-overworld ROMs need `--project-context`). Slots 0, 3, 4 and 5 use the row's
+overworld ROMs need `--project-context` and are refused without it; other ROMs
+resolve the legacy layout and `palette_context.warning` says so). Slots 0, 3, 4 and 5 use the row's
 high half; the half follows the BG slot that loads `--sheet` on that map, and a
 sheet the map does not load yet needs `:<slot>`, `:low` or `:high`. The same
 spec works for `gfx-export --palette`.
 
 An 8x8 tile with more distinct colors (counted in SNES BGR555) than the row
 holds (7 for 3bpp) is refused: nothing is imported, the command exits nonzero
-and lists the tiles in donor coordinates. `--allow-color-merge` remaps them
-anyway and still lists them. The `remap` output field gives the overall and
+and lists the tiles in donor coordinates. A tile within budget whose distinct
+colors would land on one palette index (two shades sharing a nearest row
+color) is collapsed and refused the same way. `--allow-color-merge` remaps
+both anyway and still lists them (`over_budget_tiles`, `collapsed_tiles` with
+`merged_colors`). The `remap` output field gives the overall and
 per-tile color error (`--report` lists every tile with its destination Tile8);
 `--remap-preview` writes donor, remapped and error panels side by side at
-`--preview-scale` (default 4), with over-budget tiles outlined magenta. After
-`--write` the command reads the sheet back from `--out` and reports `readback`.
+`--preview-scale` (default 4), with over-budget tiles outlined magenta and
+other collapsed tiles orange. After `--write` the command reads the sheet back
+from `--out` and reports `readback`; a failed readback removes `--out`.
 
 ## Export the room's sheets
 

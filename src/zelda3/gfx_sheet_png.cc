@@ -404,6 +404,7 @@ absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
       tile.y = ty * kRemapTile;
       std::set<uint16_t> colors;
       std::set<uint8_t> used;
+      std::map<uint8_t, std::set<uint16_t>> colors_by_index;
       double tile_error = 0.0;
       for (int y = tile.y; y < tile.y + kRemapTile; ++y) {
         for (int x = tile.x; x < tile.x + kRemapTile; ++x) {
@@ -432,6 +433,7 @@ absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
           errors[i] = error;
           colors.insert(Bgr555(p));
           used.insert(it->second.first);
+          colors_by_index[it->second.first].insert(Bgr555(p));
           tile_error += std::sqrt(static_cast<double>(it->second.second));
           tile.max_error = std::max(tile.max_error, error);
           ++tile.opaque_pixels;
@@ -445,6 +447,17 @@ absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
       if (tile.over_budget) {
         result.over_budget.push_back(static_cast<int>(result.tiles.size()));
       }
+      // Distinct donor colors per index; any index holding two is a merge
+      // the art did not ask for, even when the tile fits the row's budget.
+      for (const auto& [index, donor_colors] : colors_by_index) {
+        if (donor_colors.size() > 1) {
+          tile.collapsed = true;
+          tile.merged_colors += static_cast<int>(donor_colors.size()) - 1;
+        }
+      }
+      if (tile.collapsed) {
+        result.collapsed.push_back(static_cast<int>(result.tiles.size()));
+      }
       all_colors.insert(colors.begin(), colors.end());
       total_error += tile_error;
       result.opaque_pixels += tile.opaque_pixels;
@@ -455,7 +468,8 @@ absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
   result.source_colors = static_cast<int>(all_colors.size());
   result.mean_error =
       result.opaque_pixels > 0 ? total_error / result.opaque_pixels : 0.0;
-  result.refused = !result.over_budget.empty() && !options.merge_over_budget;
+  result.refused = (!result.over_budget.empty() || !result.collapsed.empty()) &&
+                   !options.merge_over_budget;
   if (result.refused) {
     return result;
   }
@@ -545,17 +559,20 @@ absl::StatusOr<std::vector<uint8_t>> ExportPaletteRemapPreviewPng(
       }
     }
   }
-  for (int t : result.over_budget) {
+  for (int t : result.collapsed) {
     const auto& tile = result.tiles[t];
+    // Magenta: over budget; orange: collapsed within budget.
+    const uint8_t g = tile.over_budget ? 0x00 : 0x80;
+    const uint8_t b = tile.over_budget ? 0xFF : 0x00;
     for (int panel = 0; panel < 3; ++panel) {
       const int ox = panel * (panel_w + kGap) + tile.x * scale;
       const int oy = tile.y * scale;
       const int size = kRemapTile * scale;
       for (int k = 0; k < size; ++k) {
-        put(ox + k, oy, 0xFF, 0x00, 0xFF);
-        put(ox + k, oy + size - 1, 0xFF, 0x00, 0xFF);
-        put(ox, oy + k, 0xFF, 0x00, 0xFF);
-        put(ox + size - 1, oy + k, 0xFF, 0x00, 0xFF);
+        put(ox + k, oy, 0xFF, g, b);
+        put(ox + k, oy + size - 1, 0xFF, g, b);
+        put(ox, oy + k, 0xFF, g, b);
+        put(ox + size - 1, oy + k, 0xFF, g, b);
       }
     }
   }

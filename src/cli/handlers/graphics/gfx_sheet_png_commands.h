@@ -61,11 +61,14 @@ class GfxExportCommandHandler : public resources::CommandHandler {
  * --remap-to-palette <spec> (any --palette spec, e.g. ow-area:0x23:2) maps
  * every donor pixel of any color to the nearest color of that row first
  * (index 0 stays transparent). A tile with more distinct colors than the row
- * holds is refused and listed, unless --allow-color-merge. The "remap" field
+ * holds, or whose distinct colors would share one index (collapsed), is
+ * refused and listed, unless --allow-color-merge. The "remap" field
  * reports per-tile color error (--report lists every tile);
  * --remap-preview <png> writes donor | remapped | error panels at
  * --preview-scale (default 4). --transparent-rgb <#RRGGBB> makes a donor
- * backdrop color index 0. --write reads the sheet back from --out.
+ * backdrop color index 0. --write reads the sheet back from --out and
+ * removes it if the readback fails. ow-area palettes need --project-context
+ * on a native/expanded overworld ROM and warn without one otherwise.
  */
 class GfxImportCommandHandler : public resources::CommandHandler {
  public:

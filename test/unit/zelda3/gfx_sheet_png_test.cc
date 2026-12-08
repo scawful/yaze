@@ -17,6 +17,7 @@
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
@@ -1449,10 +1450,37 @@ TEST(GfxSheetPngTest, RemapMapsDonorColorsToNearestRowColor) {
   // A near-black opaque pixel must not become transparent index 0.
   donor.rgba[4] = donor.rgba[5] = donor.rgba[6] = 0x08;
   const auto row = RemapTestRow();
+  // #080808's nearest row color is index 1, which tile 0's near-red pixels
+  // already use: tile 0 fits the budget (7 colors) but would merge two donor
+  // colors, so it is refused by default and listed as collapsed.
   auto remapped = zelda3::RemapPngToPalette(donor, row);
+  ASSERT_TRUE(remapped.ok()) << remapped.status();
+  EXPECT_TRUE(remapped->refused);
+  EXPECT_TRUE(remapped->image.indices.empty());
+  EXPECT_TRUE(remapped->over_budget.empty());
+  EXPECT_EQ(remapped->collapsed, (std::vector<int>{0}));
+  EXPECT_TRUE(remapped->tiles[0].collapsed);
+  EXPECT_FALSE(remapped->tiles[0].over_budget);
+  EXPECT_EQ(remapped->tiles[0].source_colors, 7);
+  EXPECT_EQ(remapped->tiles[0].used_indices, 6);
+  EXPECT_EQ(remapped->tiles[0].merged_colors, 1);
+  EXPECT_FALSE(remapped->tiles[1].collapsed);
+  // Preview outlines the collapsed (within budget) tile orange.
+  auto collapsed_preview =
+      zelda3::ExportPaletteRemapPreviewPng(donor, row, *remapped, {}, 1);
+  ASSERT_TRUE(collapsed_preview.ok()) << collapsed_preview.status();
+  const auto collapsed_image = Decode(*collapsed_preview);
+  EXPECT_EQ(collapsed_image.rgba[0], 0xFF);
+  EXPECT_EQ(collapsed_image.rgba[1], 0x80);
+  EXPECT_EQ(collapsed_image.rgba[2], 0x00);
+
+  zelda3::PaletteRemapOptions merge;
+  merge.merge_over_budget = true;
+  remapped = zelda3::RemapPngToPalette(donor, row, merge);
   ASSERT_TRUE(remapped.ok()) << remapped.status();
   ASSERT_FALSE(remapped->refused);
   EXPECT_TRUE(remapped->over_budget.empty());
+  EXPECT_EQ(remapped->collapsed, (std::vector<int>{0}));
   ASSERT_EQ(remapped->tiles.size(), 4u);
   EXPECT_EQ(remapped->colors_available, 7);
   EXPECT_EQ(remapped->image.indices[0], 0);
@@ -1498,6 +1526,9 @@ TEST(GfxSheetPngTest, RemapRefusesTilesWithMoreColorsThanTheRow) {
   EXPECT_TRUE(refused->refused);
   EXPECT_TRUE(refused->image.indices.empty());
   EXPECT_EQ(refused->over_budget, (std::vector<int>{1}));
+  // Over budget implies collapsed; tile 0's one-step reds count once.
+  EXPECT_EQ(refused->collapsed, (std::vector<int>{1}));
+  EXPECT_FALSE(refused->tiles[0].collapsed);
   EXPECT_FALSE(refused->tiles[0].over_budget);
   EXPECT_LE(refused->tiles[0].source_colors, 7);
   EXPECT_GT(refused->tiles[1].source_colors, 7);
@@ -1603,6 +1634,7 @@ TEST(GfxSheetPngCommandTest, RemapToPaletteImportsADonorCropAndReadsBack) {
   const auto& remap = dry["remap"];
   EXPECT_FALSE(remap.value("refused", true));
   EXPECT_EQ(remap.value("over_budget_count", -1), 0);
+  EXPECT_EQ(remap.value("collapsed_count", -1), 0);
   EXPECT_EQ(remap.value("tiles", 0), 4);
   EXPECT_EQ(remap.value("max_error", 0), 6);
   ASSERT_EQ(remap["tile_report"].size(), 4u);
@@ -1640,6 +1672,49 @@ TEST(GfxSheetPngCommandTest, RemapToPaletteImportsADonorCropAndReadsBack) {
             std::string::npos)
       << busy_status;
 
+  // Within budget but collapsing: in donor tile (8,16) the near-cyan pixels
+  // become gray #E0E0E0, whose nearest row color is white (index 7), already
+  // used by the tile's near-white pixels. Still 7 colors, so not over
+  // budget; refused by default and listed, and with --allow-color-merge it
+  // imports and is still reported per tile.
+  auto shades = NearMissDonor(40, 24);
+  for (int y = 16; y < 24; ++y) {
+    for (int x = 8; x < 16; ++x) {
+      if ((x / 2 + y) % 7 == 4) {  // row color 5, cyan
+        uint8_t* p = &shades.rgba[(y * 40 + x) * 4];
+        p[0] = p[1] = p[2] = 0xE0;
+      }
+    }
+  }
+  const auto shades_path = dir / "shades.png";
+  ASSERT_TRUE(
+      util::WriteBinaryFile(
+          shades_path.string(),
+          *util::EncodeRgbaPng(shades.width, shades.height, shades.rgba))
+          .ok());
+  absl::Status shades_status;
+  RunCommand(
+      importer,
+      {"--sheet=0x40", "--png=" + shades_path.string(), "--src-rect=8,8,16,16",
+       rgb, "--dry-run", project_arg, "--format=json"},
+      rom, &shades_status);
+  EXPECT_EQ(shades_status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(std::string(shades_status.message()).find("Tiles: (8,16) "),
+            std::string::npos)
+      << shades_status;
+  const auto merged = RunCommand(
+      importer,
+      {"--sheet=0x40", "--png=" + shades_path.string(), "--src-rect=8,8,16,16",
+       rgb, "--allow-color-merge", "--dry-run", project_arg, "--format=json"},
+      rom);
+  ASSERT_TRUE(merged.contains("remap")) << merged.dump(2);
+  EXPECT_EQ(merged["remap"].value("collapsed_count", -1), 1);
+  EXPECT_TRUE(merged["remap"].value("merged_collapsed", false));
+  ASSERT_EQ(merged["remap"]["collapsed_tiles"].size(), 1u);
+  EXPECT_EQ(merged["remap"]["collapsed_tiles"][0].value("donor_y", -1), 16);
+  EXPECT_EQ(merged["remap"]["collapsed_tiles"][0].value("merged_colors", -1),
+            1);
+
   // Write: the sheet reads back from the new file as imported.
   const auto out_path = dir / "out.sfc";
   const auto written =
@@ -1650,6 +1725,39 @@ TEST(GfxSheetPngCommandTest, RemapToPaletteImportsADonorCropAndReadsBack) {
                  rom);
   EXPECT_EQ(written.value("readback", ""), "ok") << written.dump(2);
   EXPECT_EQ(written.value("mode", ""), "write");
+  EXPECT_EQ(rom.vector(), fixture.bytes);
+  std::filesystem::remove_all(dir);
+}
+
+TEST(GfxSheetPngCommandTest, OwAreaPaletteOnNativeOverworldNeedsProject) {
+  auto fixture = BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 0x01;
+  // An OOSOW descriptor signature marks a native/expanded overworld ROM.
+  fixture.bytes.resize(0x200000, 0x00);
+  const char kMagic[] = "OOSOW";
+  std::copy(kMagic, kMagic + 5, fixture.bytes.begin() + 0x147000);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  ASSERT_NE(rom.InspectLyraLayout().presence, rom::LyraLayoutPresence::kAbsent);
+  const auto dir = UniqueTempPath("gfx_remap_ow");
+  std::filesystem::create_directories(dir);
+  const auto donor = NearMissDonor(16, 16);
+  const auto donor_path = dir / "donor.png";
+  ASSERT_TRUE(util::WriteBinaryFile(
+                  donor_path.string(),
+                  *util::EncodeRgbaPng(donor.width, donor.height, donor.rgba))
+                  .ok());
+  cli::GfxImportCommandHandler importer;
+  absl::Status status;
+  RunCommand(
+      importer,
+      {"--sheet=0x40", "--png=" + donor_path.string(),
+       "--remap-to-palette=ow-area:0x00:2:low", "--dry-run", "--format=json"},
+      rom, &status);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition) << status;
+  EXPECT_NE(std::string(status.message()).find("--project-context"),
+            std::string::npos)
+      << status;
   EXPECT_EQ(rom.vector(), fixture.bytes);
   std::filesystem::remove_all(dir);
 }

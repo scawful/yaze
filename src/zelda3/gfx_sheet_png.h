@@ -101,8 +101,10 @@ absl::StatusOr<util::PngImage> CropPng(const util::PngImage& png,
                                        const PngRect& rect);
 
 struct PaletteRemapOptions {
-  /// Remap tiles that need more colors than the row holds anyway, merging
-  /// their colors. They are still listed in `over_budget`.
+  /// Remap tiles that merge distinct donor colors anyway: tiles that need
+  /// more colors than the row holds (`over_budget`) and tiles whose nearest
+  /// colors land two donor colors on one index (`collapsed`). They are still
+  /// listed.
   bool merge_over_budget = false;
   /// A donor color that becomes index 0 (transparent), e.g. the donor's
   /// baked backdrop. Pixels with alpha below 128 are always index 0.
@@ -124,6 +126,13 @@ struct PaletteRemapTile {
   double mean_error = 0.0;
   int max_error = 0;
   bool over_budget = false;
+  /// Two or more distinct (BGR555) donor colors became one palette index,
+  /// e.g. a 5-color tile whose shades share a nearest row color. Implied by
+  /// `over_budget`, but also happens within budget.
+  bool collapsed = false;
+  /// Extra donor colors sharing an index: the sum over indices of
+  /// (distinct donor colors on that index - 1).
+  int merged_colors = 0;
 };
 
 struct PaletteRemapResult {
@@ -132,12 +141,14 @@ struct PaletteRemapResult {
   util::PngImage image;
   std::vector<PaletteRemapTile> tiles;  // row-major 8x8 tiles
   std::vector<int> over_budget;         // positions in `tiles`
-  int colors_available = 0;             // palette.size() - 1
-  int source_colors = 0;                // distinct opaque BGR555 colors
+  std::vector<int> collapsed;  // positions in `tiles` (incl. over budget)
+  int colors_available = 0;    // palette.size() - 1
+  int source_colors = 0;       // distinct opaque BGR555 colors
   int opaque_pixels = 0;
   double mean_error = 0.0;
   int max_error = 0;
-  bool refused = false;  // over-budget tiles without merge_over_budget
+  /// Over-budget or collapsed tiles without merge_over_budget.
+  bool refused = false;
 };
 
 /**
@@ -147,9 +158,11 @@ struct PaletteRemapResult {
  * `palette` is one 3bpp (8 colors) or 4bpp (16 colors) row; index 0 is
  * transparent, so opaque pixels map to indices 1 and up by RGB distance.
  * Width and height must be multiples of 8. A tile with more distinct
- * colors than the row holds is over budget: unless `merge_over_budget`, the
- * result is `refused` with no image, so callers list those tiles instead of
- * silently merging colors. Invalid input (sizes, indices) is an error.
+ * colors than the row holds is over budget; a tile where two distinct donor
+ * colors map to one index is collapsed (over budget implies collapsed).
+ * Unless `merge_over_budget`, either makes the result `refused` with no
+ * image, so callers list those tiles instead of silently merging colors.
+ * Invalid input (sizes, indices) is an error.
  */
 absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
     const util::PngImage& png, const std::vector<SheetColor>& palette,
@@ -158,7 +171,8 @@ absl::StatusOr<PaletteRemapResult> RemapPngToPalette(
 /**
  * @brief RGBA review image for a remap, every pixel `scale` x `scale`:
  * donor | remapped (or blank when refused) | per-pixel error (black = exact,
- * white = 64+ away). Over-budget tiles are outlined magenta in every panel;
+ * white = 64+ away). Over-budget tiles are outlined magenta and other
+ * collapsed tiles orange in every panel;
  * transparent pixels show a gray checkerboard.
  */
 absl::StatusOr<std::vector<uint8_t>> ExportPaletteRemapPreviewPng(

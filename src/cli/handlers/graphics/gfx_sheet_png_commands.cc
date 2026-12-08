@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
@@ -28,6 +29,7 @@
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
+#include "rom/expanded_overworld_layout_descriptor.h"
 #include "rom/rom.h"
 #include "rom/rom_diff.h"
 #include "util/hex.h"
@@ -226,6 +228,22 @@ absl::StatusOr<zelda3::SheetPalette> ResolveOverworldAreaPalette(
   if (row < 0 || row > 7) {
     return absl::InvalidArgumentError("ow-area row must be 0-7 (BG rows)");
   }
+  // Without a project the legacy palette layout is used: a native/expanded
+  // overworld ROM's palettes (extended aux records, palette-set rows, address
+  // overrides from its hack manifest) would resolve to the wrong colors.
+  std::string no_project_warning;
+  if (project == nullptr) {
+    if (rom.InspectLyraLayout().presence != rom::LyraLayoutPresence::kAbsent) {
+      return absl::FailedPreconditionError(
+          "ow-area palettes on a native/expanded overworld ROM need "
+          "--project-context <project.yaze>: its palette layout and hack "
+          "manifest address overrides are not applied without it");
+    }
+    no_project_warning =
+        "resolved without --project-context: hack manifest palette "
+        "extensions (expanded aux palettes, palette-set rows) and address "
+        "overrides are not applied; pass --project-context for a project ROM";
+  }
   auto data = std::make_unique<zelda3::GameData>();
   RETURN_IF_ERROR(app::service::LoadProjectRenderGameData(rom, project, *data));
   auto ow = std::make_unique<zelda3::Overworld>(&rom, data.get());
@@ -302,7 +320,11 @@ absl::StatusOr<zelda3::SheetPalette> ResolveOverworldAreaPalette(
                 {"slots_loading_sheet", slots_loading},
                 {"raw_index_to_cgram", cgram_indices},
                 {"colors_rgb", palette},
-                {"transparent_index", 0}};
+                {"transparent_index", 0},
+                {"project_context", project != nullptr}};
+    if (!no_project_warning.empty()) {
+      (*context)["warning"] = no_project_warning;
+    }
   }
   return palette;
 }
@@ -945,7 +967,9 @@ nlohmann::json RemapTileJson(const zelda3::PaletteRemapTile& tile,
       {"used_indices", tile.used_indices},
       {"mean_error", std::round(tile.mean_error * 100.0) / 100.0},
       {"max_error", tile.max_error},
-      {"over_budget", tile.over_budget}};
+      {"over_budget", tile.over_budget},
+      {"collapsed", tile.collapsed},
+      {"merged_colors", tile.merged_colors}};
   const int sheet_tile =
       RemapTileToSheetTile8(png, first_block, tile.x, tile.y);
   if (sheet_tile >= 0) {
@@ -1068,6 +1092,15 @@ absl::Status GfxImportCommandHandler::Execute(
     for (int t : remapped.over_budget) {
       over.push_back(RemapTileJson(remapped.tiles[t], origin, png, block));
     }
+    // Within-budget tiles whose distinct donor colors share an index: the
+    // per-tile warning list (over-budget tiles are listed above).
+    nlohmann::json collapsed = nlohmann::json::array();
+    for (int t : remapped.collapsed) {
+      if (!remapped.tiles[t].over_budget) {
+        collapsed.push_back(
+            RemapTileJson(remapped.tiles[t], origin, png, block));
+      }
+    }
     nlohmann::json summary = {
         {"palette_spec", *parser.GetString("remap-to-palette")},
         {"colors_available", remapped.colors_available},
@@ -1080,6 +1113,9 @@ absl::Status GfxImportCommandHandler::Execute(
         {"over_budget_tiles", over},
         {"merged_over_budget",
          options.merge_over_budget && !remapped.over_budget.empty()},
+        {"collapsed_count", static_cast<int>(collapsed.size())},
+        {"collapsed_tiles", collapsed},
+        {"merged_collapsed", options.merge_over_budget && !collapsed.empty()},
         {"refused", remapped.refused}};
     if (parser.HasFlag("report")) {
       nlohmann::json tiles = nlohmann::json::array();
@@ -1100,10 +1136,12 @@ absl::Status GfxImportCommandHandler::Execute(
     }
     if (remapped.refused) {
       std::vector<std::string> where;
-      for (int t : remapped.over_budget) {
+      for (int t : remapped.collapsed) {
         const auto& tile = remapped.tiles[t];
-        where.push_back(absl::StrFormat("(%d,%d) %d colors", origin.x + tile.x,
-                                        origin.y + tile.y, tile.source_colors));
+        where.push_back(absl::StrFormat(
+            "(%d,%d) %d colors -> %d indices%s", origin.x + tile.x,
+            origin.y + tile.y, tile.source_colors, tile.used_indices,
+            tile.over_budget ? " (over budget)" : ""));
       }
       if (where.size() > 12) {
         where.resize(12);
@@ -1112,11 +1150,13 @@ absl::Status GfxImportCommandHandler::Execute(
       formatter.AddField("mode",
                          parser.HasFlag("dry-run") ? "dry-run" : "write");
       return absl::FailedPreconditionError(absl::StrFormat(
-          "%zu tile(s) need more than the %d colors palette row %s holds; "
-          "nothing was imported (crop them out or pass --allow-color-merge). "
+          "%zu tile(s) would merge distinct donor colors onto one index of "
+          "palette row %s (%zu need more than its %d colors); nothing was "
+          "imported (crop or recolor them, or pass --allow-color-merge). "
           "Tiles: %s",
+          remapped.collapsed.size(), *parser.GetString("remap-to-palette"),
           remapped.over_budget.size(), remapped.colors_available,
-          *parser.GetString("remap-to-palette"), absl::StrJoin(where, ", ")));
+          absl::StrJoin(where, ", ")));
     }
     png = remapped.image;
   }
@@ -1227,21 +1267,35 @@ absl::Status GfxImportCommandHandler::Execute(
   formatter.AddField("mode", "write");
   formatter.AddField("out", out);
   // Read the sheet back from the file just written: it must decode to
-  // exactly the imported pixels.
+  // exactly the imported pixels. A file that does not is removed, so no
+  // unverified ROM is left at --out.
+  auto discard_out = absl::MakeCleanup([&out] {
+    std::error_code remove_ec;
+    std::filesystem::remove(out, remove_ec);
+  });
   Rom readback;
-  RETURN_IF_ERROR(readback.LoadFromFile(out));
+  if (auto load = readback.LoadFromFile(out); !load.ok()) {
+    formatter.AddField("readback", std::string(load.message()));
+    formatter.AddField("out_removed", true);
+    return absl::DataLossError("Reopening the written ROM failed: " +
+                               std::string(load.message()));
+  }
   auto read_back = read_sheet(readback);
   if (!read_back.ok()) {
     formatter.AddField("readback", std::string(read_back.status().message()));
+    formatter.AddField("out_removed", true);
     return absl::DataLossError("Readback of the written sheet failed: " +
                                std::string(read_back.status().message()));
   }
   if (*read_back != imported.snes_3bpp) {
     formatter.AddField("readback", "mismatch");
+    formatter.AddField("out_removed", true);
     return absl::DataLossError(absl::StrFormat(
-        "Sheet 0x%02X in %s does not read back as the imported pixels", sheet,
-        out));
+        "Sheet 0x%02X in %s does not read back as the imported pixels; the "
+        "file was removed",
+        sheet, out));
   }
+  std::move(discard_out).Cancel();
   formatter.AddField("readback", "ok");
   return absl::OkStatus();
 }
