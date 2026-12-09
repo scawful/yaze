@@ -557,6 +557,13 @@ bool MatchesDungeonArg(const DungeonKeyBalance& balance,
       Lower(balance.owner_name) == lowered ||
       Lower(balance.oracle_name) == lowered)
     return true;
+  // Oracle stop labels (d1..d7) are also valid hex ("d3" == 0xD3). Resolve
+  // aliases before bare hex so --dungeon=d3 means Kalyxo, not IDD3.
+  const int alias_id = OracleDungeonIdFromAlias(lowered);
+  if (alias_id >= 0) {
+    return Lower(balance.owner_id) ==
+           Lower(absl::StrFormat("ID%02X", alias_id));
+  }
   // A bare hex dungeon ID matches the derived "IDnn" owner.
   std::string text = lowered;
   if (absl::StartsWith(text, "$"))
@@ -564,11 +571,6 @@ bool MatchesDungeonArg(const DungeonKeyBalance& balance,
   int id = 0;
   if (util::ParseHexString(text, &id)) {
     return Lower(balance.owner_id) == Lower(absl::StrFormat("ID%02X", id));
-  }
-  const int alias_id = OracleDungeonIdFromAlias(lowered);
-  if (alias_id >= 0) {
-    return Lower(balance.owner_id) ==
-           Lower(absl::StrFormat("ID%02X", alias_id));
   }
   // Substring match on oracle label ("kalyxo" in "D3 Kalyxo Castle").
   if (!balance.oracle_name.empty() &&
