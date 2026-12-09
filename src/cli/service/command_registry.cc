@@ -594,7 +594,8 @@ void CommandRegistry::RegisterHandlers(
       if (name == "message-source-sync") {
         metadata.description =
             "Dry-run or CAS-publish a complete canonical expanded-message "
-            "bundle and deterministic no-org Asar include";
+            "bundle and deterministic Asar include; messages past the "
+            "primary range spill into the bundle's overflow.slots";
         metadata.examples = {
             "z3ed message-source-sync --project=Oracle-of-Secrets.yaze "
             "--file=/tmp/message-edits.json --format=json",

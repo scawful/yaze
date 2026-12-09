@@ -20,6 +20,7 @@
 #include "app/editor/message/message_data.h"
 #include "app/editor/message/message_source_sync.h"
 #include "core/manifest_write_policy.h"
+#include "nlohmann/json.hpp"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "util/macro.h"
@@ -1869,6 +1870,27 @@ absl::Status MessageSourceSyncCommandHandler::Execute(
   formatter.AddField("incoming_updates", result.incoming_updates);
   formatter.AddField("encoded_size", static_cast<int>(result.encoded_size));
   formatter.AddField("capacity", static_cast<int>(result.capacity));
+  formatter.AddField("primary_used", static_cast<int>(result.primary_used));
+  formatter.AddField("primary_capacity",
+                     static_cast<int>(result.primary_capacity));
+  formatter.AddField("spilled_count", result.spilled_count);
+  if (result.spilled_count > 0) {
+    formatter.AddHexField("first_spilled_id", result.first_spilled_id, 3);
+  }
+  formatter.BeginArray("overflow_slots");
+  for (const auto& slot : result.overflow_slots) {
+    nlohmann::json entry = {
+        {"name", slot.name},
+        {"start", absl::StrFormat("0x%06X", slot.start)},
+        {"end", absl::StrFormat("0x%06X", slot.end)},
+        {"used", slot.used},
+        {"capacity", slot.capacity},
+        {"messages", slot.message_count},
+        {"hosts_install_routine", slot.hosts_install_routine},
+    };
+    formatter.AddRawJsonArrayItem(entry.dump());
+  }
+  formatter.EndArray();
   formatter.AddField("source_sha256_before", result.source_sha256_before);
   formatter.AddField("proposed_source_sha256", result.proposed_source_sha256);
   formatter.EndObject();
