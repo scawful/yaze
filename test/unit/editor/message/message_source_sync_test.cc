@@ -19,6 +19,7 @@
 #include "absl/strings/string_view.h"
 #include "cli/handlers/game/message_commands.h"
 #include "hacks/oracle/oracle_rom_safety_preflight.h"
+#include "rom/snes.h"
 #include "zelda3/resource_labels.h"
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
@@ -32,6 +33,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using ::testing::HasSubstr;
+using ::testing::Not;
 using Json = nlohmann::json;
 
 class ScopedTempDir {
@@ -753,6 +755,334 @@ TEST(MessageSourceSyncTest, AppendStillRespectsManifestCapacity) {
   EXPECT_EQ(result_or.status().code(), absl::StatusCode::kResourceExhausted);
   EXPECT_THAT(std::string(result_or.status().message()),
               HasSubstr("manifest capacity"));
+}
+
+Json OverflowSlots(const std::vector<Json>& slots) {
+  Json overflow;
+  overflow["slots"] = Json::array();
+  for (const auto& slot : slots) {
+    overflow["slots"].push_back(slot);
+  }
+  return overflow;
+}
+
+Json Slot(const std::string& name, const std::string& start,
+          const std::string& end) {
+  return {{"name", name},
+          {"start", start},
+          {"end", end},
+          {"owner", "test neighbour " + name}};
+}
+
+std::string BundleWithOverflow(
+    const std::vector<std::pair<int, std::string>>& messages,
+    const Json& overflow) {
+  Json document = Json::parse(Bundle(messages));
+  document["overflow"] = overflow;
+  return document.dump(2) + "\n";
+}
+
+// Primary range 0x2F8026..0x2F802D holds 8 bytes.
+project::YazeProject MakeSmallPrimaryProject(const fs::path& root) {
+  return MakeProject(root, Manifest("Core/generated/messages.asm",
+                                    /*data_end=*/"0x2F802D"));
+}
+
+TEST(MessageSourceSyncTest, OverflowSpillsTailIntoSlotsInIdOrder) {
+  ScopedTempDir temp;
+  auto project = MakeSmallPrimaryProject(temp.path());
+  const fs::path canonical = temp.path() / "Data/Messages/expanded.json";
+  const fs::path include_path = temp.path() / "Core/generated/messages.asm";
+  const fs::path incoming = temp.path() / "incoming.json";
+  WriteText(canonical, Bundle({{0, "A"}, {1, "B"}, {2, "C"}}));
+  Json small_slot = Slot("bank6a_small", "0x6A8380", "0x6A8387");
+  small_slot["before_label"] = "NextOwner_Start";
+  Json tail_slot = Slot("bank63_tail", "0x63FA00", "0x63FA7F");
+  tail_slot["after_label"] = "PrevOwner_End";
+  const Json overflow = OverflowSlots({small_slot, tail_slot});
+  // Sizes with $7F: 2, 7, 11, 2. The primary range keeps ID 0 next to three
+  // stubs and $FF (6 bytes); ID 1 fills the 8-byte slot; IDs 2-3 and the
+  // install routine go to the tail slot.
+  WriteText(
+      incoming,
+      BundleWithOverflow({{0, "A"}, {1, "BBBBBB"}, {2, "CCCCCCCCCC"}, {3, "D"}},
+                         overflow));
+  const std::string sha_before =
+      ComputeMessageSourceSha256(ReadText(canonical));
+
+  auto result_or = SyncMessageSource(
+      project, incoming, {.write = true, .expected_source_sha256 = sha_before});
+
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  EXPECT_TRUE(result_or->wrote);
+  EXPECT_EQ(result_or->spilled_count, 3);
+  EXPECT_EQ(result_or->first_spilled_id, 0x18E);
+  EXPECT_EQ(result_or->primary_used, 6u);
+  ASSERT_EQ(result_or->overflow_slots.size(), 2u);
+  EXPECT_EQ(result_or->overflow_slots[0].message_count, 1);
+  EXPECT_EQ(result_or->overflow_slots[0].used, 7u);
+  EXPECT_FALSE(result_or->overflow_slots[0].hosts_install_routine);
+  EXPECT_EQ(result_or->overflow_slots[1].message_count, 2);
+  EXPECT_TRUE(result_or->overflow_slots[1].hosts_install_routine);
+  // 11 + 2 message bytes, 13 + 17-byte routine (one run), 3 x 3 pointers.
+  EXPECT_EQ(result_or->overflow_slots[1].used, 52u);
+
+  // The canonical bundle adopts the incoming slot declaration.
+  const Json written = Json::parse(ReadText(canonical));
+  EXPECT_EQ(written["overflow"], Json::parse(overflow.dump()));
+
+  const std::string include = ReadText(include_path);
+  EXPECT_THAT(include, HasSubstr("Message_18D:\n  db $00, $7F\n"));
+  EXPECT_THAT(include, HasSubstr("MessageStub_18E: ; text in overflow slot "
+                                 "bank6a_small\n  db $7F\n"));
+  EXPECT_THAT(include, HasSubstr("MessageStub_190: ; text in overflow slot "
+                                 "bank63_tail\n  db $7F\n\ndb $FF\n"));
+  EXPECT_THAT(include, HasSubstr("org $6A8380 ; @manifest-org-bank=$6A\n"
+                                 "MessageOverflow_bank6a_small_Start:\n"
+                                 "Message_18E:\n"));
+  EXPECT_THAT(include, HasSubstr("org $63FA00 ; @manifest-org-bank=$63\n"
+                                 "MessageOverflow_bank63_tail_Start:\n"
+                                 "Message_18F:\n"));
+  EXPECT_THAT(include,
+              HasSubstr("  LDX.w #$04AA\n"
+                        ".run0\n"
+                        "  LDA.l MessageOverflow_PointerTable+$0000-$04AA,X\n"
+                        "  STA.l $7F71C0,X\n"
+                        "  INX\n"
+                        "  CPX.w #$04B3\n"
+                        "  BCC .run0\n"));
+  EXPECT_THAT(include, HasSubstr("; Spilled: Message_18E-Message_190 "
+                                 "(3 messages).\n"));
+  EXPECT_THAT(include,
+              HasSubstr("MessageOverflow_PointerTable:\n"
+                        "  dl Message_18E, Message_18F, Message_190\n"));
+  EXPECT_THAT(include, HasSubstr("assert pc() <= $6A8388, \"Message overflow "
+                                 "slot bank6a_small overran $6A8387\"\n"));
+  EXPECT_THAT(include, HasSubstr("assert NextOwner_Start > $6A8387,"));
+  EXPECT_THAT(include, HasSubstr("assert PrevOwner_End <= $63FA00,"));
+  EXPECT_THAT(include, HasSubstr("pushpc\n"));
+  EXPECT_THAT(include, HasSubstr("pullpc\n"));
+  // Messages stay whole and in ID order: no ID is emitted twice.
+  EXPECT_EQ(include.find("Message_18E:"), include.rfind("Message_18E:"));
+
+  // Every ID resolves to where its text lives.
+  auto snapshot_or = LoadMessageSource(project);
+  ASSERT_TRUE(snapshot_or.ok()) << snapshot_or.status();
+  ASSERT_EQ(snapshot_or->messages.size(), 4u);
+  EXPECT_EQ(snapshot_or->messages[0].Address,
+            static_cast<int>(SnesToPc(0x2F8026)));
+  EXPECT_EQ(snapshot_or->messages[1].Address,
+            static_cast<int>(SnesToPc(0x6A8380)));
+  EXPECT_EQ(snapshot_or->messages[2].Address,
+            static_cast<int>(SnesToPc(0x63FA00)));
+  EXPECT_EQ(snapshot_or->messages[3].Address,
+            static_cast<int>(SnesToPc(0x63FA0B)));
+  ASSERT_EQ(snapshot_or->overflow_slots.size(), 2u);
+  EXPECT_EQ(snapshot_or->overflow_slots[1].after_label, "PrevOwner_End");
+
+  // An editor export without overflow keeps the canonical slots, and an
+  // unchanged export is a no-op against the generated include.
+  WriteText(incoming, Subset(3, "D"));
+  auto second_or = SyncMessageSource(project, incoming);
+  ASSERT_TRUE(second_or.ok()) << second_or.status();
+  EXPECT_FALSE(second_or->changed);
+  EXPECT_EQ(second_or->spilled_count, 3);
+}
+
+TEST(MessageSourceSyncTest, EmptyMessagesStayInPrimaryBetweenSpilledRuns) {
+  ScopedTempDir temp;
+  auto project = MakeSmallPrimaryProject(temp.path());
+  const fs::path canonical = temp.path() / "Data/Messages/expanded.json";
+  const fs::path include_path = temp.path() / "Core/generated/messages.asm";
+  const fs::path incoming = temp.path() / "incoming.json";
+  WriteText(canonical, Bundle({{0, "A"}, {1, "B"}, {2, "C"}}));
+  // Sizes 2, 7, 1, 3: ID 1 no longer fits, so it and ID 3 spill; the empty
+  // ID 2 is already just its $7F and stays.
+  WriteText(incoming,
+            BundleWithOverflow(
+                {{0, "A"}, {1, "BBBBBB"}, {2, ""}, {3, "CC"}},
+                OverflowSlots({Slot("only", "0x6A8380", "0x6A83FF")})));
+  const std::string sha_before =
+      ComputeMessageSourceSha256(ReadText(canonical));
+
+  auto result_or = SyncMessageSource(
+      project, incoming, {.write = true, .expected_source_sha256 = sha_before});
+
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  EXPECT_EQ(result_or->spilled_count, 2);
+  EXPECT_EQ(result_or->first_spilled_id, 0x18E);
+  // 7 + 3 message bytes, 13 + 2 x 17 routine, 2 x 3 pointers.
+  EXPECT_EQ(result_or->overflow_slots[0].used, 63u);
+  const std::string include = ReadText(include_path);
+  EXPECT_THAT(include, HasSubstr("MessageStub_18E: ; text in overflow slot "
+                                 "only\n  db $7F\n\nMessage_18F:\n  db $7F\n\n"
+                                 "MessageStub_190:"));
+  EXPECT_THAT(include, HasSubstr("; Spilled: Message_18E, Message_190 "
+                                 "(2 messages).\n"));
+  EXPECT_THAT(include,
+              HasSubstr("  LDX.w #$04B0\n"
+                        ".run1\n"
+                        "  LDA.l MessageOverflow_PointerTable+$0003-$04B0,X\n"
+                        "  STA.l $7F71C0,X\n"
+                        "  INX\n"
+                        "  CPX.w #$04B3\n"
+                        "  BCC .run1\n"));
+  EXPECT_THAT(include, HasSubstr("  dl Message_18E, Message_190\n"));
+
+  auto snapshot_or = LoadMessageSource(project);
+  ASSERT_TRUE(snapshot_or.ok()) << snapshot_or.status();
+  EXPECT_EQ(snapshot_or->messages[2].Address,
+            static_cast<int>(SnesToPc(0x2F8029)));
+  EXPECT_EQ(snapshot_or->messages[3].Address,
+            static_cast<int>(SnesToPc(0x6A8387)));
+}
+
+TEST(MessageSourceSyncTest, OverflowWithNothingSpilledKeepsReturnOnlyInstall) {
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  WriteText(
+      fixture.incoming,
+      BundleWithOverflow(
+          {{1, "X"}}, OverflowSlots({Slot("only", "0x6A8380", "0x6A83FF")})));
+  const std::string sha_before =
+      ComputeMessageSourceSha256(ReadText(fixture.canonical));
+
+  auto result_or =
+      SyncMessageSource(fixture.project, fixture.incoming,
+                        {.write = true, .expected_source_sha256 = sha_before});
+
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  EXPECT_EQ(result_or->spilled_count, 0);
+  const std::string include = ReadText(fixture.include);
+  EXPECT_THAT(include, Not(HasSubstr("MessageStub_")));
+  EXPECT_THAT(include, HasSubstr("MessageOverflow_only_Start:\n"
+                                 "MessageOverflow_InstallPointers:\n"
+                                 "  RTL\n"));
+  EXPECT_THAT(include, Not(HasSubstr("MessageOverflow_PointerTable")));
+}
+
+TEST(MessageSourceSyncTest, WithoutOverflowIncludeHasNoOrgOrStubs) {
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  WriteText(fixture.incoming, Subset(1, "X"));
+  const std::string sha_before =
+      ComputeMessageSourceSha256(ReadText(fixture.canonical));
+
+  auto result_or =
+      SyncMessageSource(fixture.project, fixture.incoming,
+                        {.write = true, .expected_source_sha256 = sha_before});
+
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  const std::string include = ReadText(fixture.include);
+  EXPECT_THAT(include, Not(HasSubstr("org ")));
+  EXPECT_THAT(include, Not(HasSubstr("MessageStub_")));
+  EXPECT_THAT(include, Not(HasSubstr("pushpc")));
+  EXPECT_TRUE(
+      absl::EndsWith(include, "Message_18F:\n  db $02, $7F\n\ndb $FF\n"))
+      << include;
+  EXPECT_FALSE(Json::parse(ReadText(fixture.canonical)).contains("overflow"));
+}
+
+TEST(MessageSourceSyncTest, PrimaryTailReserveKeepsRoomAfterTheStream) {
+  ScopedTempDir temp;
+  auto project = MakeSmallPrimaryProject(temp.path());
+  const fs::path canonical = temp.path() / "Data/Messages/expanded.json";
+  const fs::path include_path = temp.path() / "Core/generated/messages.asm";
+  const fs::path incoming = temp.path() / "incoming.json";
+  WriteText(canonical, Bundle({{0, "A"}, {1, "B"}, {2, "C"}}));
+  Json overflow = OverflowSlots({Slot("only", "0x6A8380", "0x6A83FF")});
+  overflow["primary_tail_reserve"] = 2;
+  WriteText(incoming, BundleWithOverflow({{1, "B"}}, overflow));
+  const std::string sha_before =
+      ComputeMessageSourceSha256(ReadText(canonical));
+
+  auto result_or = SyncMessageSource(
+      project, incoming, {.write = true, .expected_source_sha256 = sha_before});
+
+  // 8 bytes less a 2-byte reserve: IDs 0-1 stay, ID 2 spills.
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  EXPECT_EQ(result_or->primary_capacity, 6u);
+  EXPECT_EQ(result_or->spilled_count, 1);
+  EXPECT_EQ(result_or->first_spilled_id, 0x18F);
+  const std::string include = ReadText(include_path);
+  EXPECT_THAT(include,
+              HasSubstr("assert pc() <= $2F802C, \"Expanded messages ran into "
+                        "the 2-byte primary_tail_reserve\"\npushpc\n"));
+  EXPECT_EQ(
+      Json::parse(ReadText(canonical))["overflow"]["primary_tail_reserve"], 2);
+
+  Json too_big = OverflowSlots({Slot("only", "0x6A8380", "0x6A83FF")});
+  too_big["primary_tail_reserve"] = 8;
+  WriteText(incoming, BundleWithOverflow({{1, "B"}}, too_big));
+  auto rejected_or = SyncMessageSource(project, incoming);
+  ASSERT_FALSE(rejected_or.ok());
+  EXPECT_THAT(std::string(rejected_or.status().message()),
+              HasSubstr("primary_tail_reserve must be an integer"));
+}
+
+TEST(MessageSourceSyncTest, OverflowReportsWhenEverySlotIsFull) {
+  ScopedTempDir temp;
+  auto project = MakeSmallPrimaryProject(temp.path());
+  const fs::path canonical = temp.path() / "Data/Messages/expanded.json";
+  const fs::path incoming = temp.path() / "incoming.json";
+  WriteText(canonical, Bundle({{0, "A"}, {1, "B"}, {2, "C"}}));
+  WriteText(incoming,
+            BundleWithOverflow(
+                {{0, "A"}, {1, "BBBBBBBBBBBBBBBBBBBB"}, {2, "C"}},
+                OverflowSlots({Slot("tiny", "0x6A8380", "0x6A8387")})));
+
+  auto result_or = SyncMessageSource(project, incoming);
+
+  ASSERT_FALSE(result_or.ok());
+  EXPECT_EQ(result_or.status().code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_THAT(std::string(result_or.status().message()),
+              HasSubstr("declare another slot"));
+}
+
+TEST(MessageSourceSyncTest, RejectsInvalidOverflowSlots) {
+  struct Case {
+    Json slot;
+    std::string expected;
+  };
+  Json unknown_key = Slot("a", "0x6A8380", "0x6A83FF");
+  unknown_key["size"] = 1;
+  Json bad_label = Slot("a", "0x6A8380", "0x6A83FF");
+  bad_label["after_label"] = "Bad Label";
+  Json no_owner = Slot("a", "0x6A8380", "0x6A83FF");
+  no_owner.erase("owner");
+  const std::vector<Case> cases = {
+      {Slot("a", "0x2F8030", "0x2F8040"), "overlaps the primary"},
+      {Slot("a", "0x6A8380", "0x6B8000"), "ascending range in one bank"},
+      {Slot("a", "0x7E2000", "0x7E20FF"), "canonical mapped LoROM"},
+      {Slot("Bad-Name", "0x6A8380", "0x6A83FF"), "lowercase letters"},
+      {Slot("a", "$6A8380", "0x6A83FF"), "0xBBAAAA"},
+      {unknown_key, "unknown key 'size'"},
+      {bad_label, "Asar label"},
+      {no_owner, "owner must be"},
+  };
+  for (const auto& test_case : cases) {
+    ScopedTempDir temp;
+    SourceFixture fixture(temp.path());
+    WriteText(fixture.incoming,
+              BundleWithOverflow({{1, "X"}}, OverflowSlots({test_case.slot})));
+    auto result_or = SyncMessageSource(fixture.project, fixture.incoming);
+    ASSERT_FALSE(result_or.ok()) << test_case.slot.dump();
+    EXPECT_THAT(std::string(result_or.status().message()),
+                HasSubstr(test_case.expected))
+        << test_case.slot.dump();
+  }
+
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  WriteText(
+      fixture.incoming,
+      BundleWithOverflow({{1, "X"}},
+                         OverflowSlots({Slot("a", "0x6A8380", "0x6A83FF"),
+                                        Slot("b", "0x6A83F0", "0x6A847F")})));
+  auto overlap_or = SyncMessageSource(fixture.project, fixture.incoming);
+  ASSERT_FALSE(overlap_or.ok());
+  EXPECT_THAT(std::string(overlap_or.status().message()),
+              HasSubstr("overlaps slot 'a'"));
 }
 
 TEST(MessageSourceSyncTest, RejectsCaseVariantOfPersistentLockAsTarget) {
