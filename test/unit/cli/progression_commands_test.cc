@@ -111,18 +111,39 @@ TEST(DungeonKeyBalanceTest, UnpairedDoorsAndStairsAreShort) {
 
 TEST(DungeonKeyBalanceTest, BigKeyStatusAndKeyDropSprites) {
   ProgressionRoom room = MakeRoom(0x020, "D2");
-  room.content.chests.push_back({0x0C, true, "Boomerang"});  // big chest
+  // Oracle OOSD: 0xFB1 big chests are Compass-gated, not Big Key sinks.
+  room.content.chests.push_back({0x0C, true, "Boomerang"});
   room.content.sprites.push_back({.id = 0x8F, .key_drop = 1, .name = "Popo"});
+  const auto compass_only = ComputeDungeonKeyBalances({room}, TestIds());
+  EXPECT_EQ(Find(compass_only, "D2").compass_big_chests, 1);
+  EXPECT_EQ(Find(compass_only, "D2").big_key_sinks, 0);
+  EXPECT_EQ(Find(compass_only, "D2").small_keys, 1);
+  EXPECT_EQ(Find(compass_only, "D2").status, "surplus");
+
+  // A Big Key door with no Big Key source is still "no_big_key".
+  room.doors.push_back(Door(0, 0x1E, 0, 8));
   const auto no_big = ComputeDungeonKeyBalances({room}, TestIds());
   EXPECT_EQ(Find(no_big, "D2").status, "no_big_key");
   EXPECT_EQ(Find(no_big, "D2").big_key_sinks, 1);
-  EXPECT_EQ(Find(no_big, "D2").small_keys, 1);
 
   room.content.sprites.push_back({.id = 0x41, .key_drop = 2, .name = "Guard"});
   const auto with_big = ComputeDungeonKeyBalances({room}, TestIds());
   EXPECT_EQ(Find(with_big, "D2").big_key_sources, 1);
-  // One spare small key and no locks: surplus.
+  // One spare small key and no small-key locks: surplus.
   EXPECT_EQ(Find(with_big, "D2").status, "surplus");
+}
+
+TEST(DungeonKeyBalanceTest, KeyBlocksCountAsSmallKeySinks) {
+  ProgressionRoom room = MakeRoom(0x080, "ID02");
+  room.key_block_count = 2;
+  room.content.pots.push_back({kSmallKeyPot, 0, 0, 0, "Key"});
+  const auto all = ComputeDungeonKeyBalances({room}, TestIds());
+  const auto& d3 = Find(all, "ID02");
+  EXPECT_EQ(d3.key_blocks, 2);
+  EXPECT_EQ(d3.small_keys, 1);
+  EXPECT_EQ(d3.balance, -1);
+  EXPECT_EQ(d3.status, "short");
+  EXPECT_EQ(d3.oracle_name, "D3 Kalyxo Castle");
 }
 
 TEST(DungeonKeyBalanceTest, RoomsWithoutOwnerAreSkipped) {
@@ -237,6 +258,67 @@ TEST(ProgressionAuditTest, RulesPassAndFail) {
   EXPECT_EQ(audit.items.at("Lamp").required_by,
             (std::vector<int>{0x099, 0x0C0}));
   EXPECT_EQ(audit.items.at("Boomerang").given_by, std::vector<int>{0x02A});
+}
+
+TEST(ProgressionSpecTest, ParsesOrderedClaims) {
+  constexpr char kOrdered[] = R"({
+    "regions": {"D3": {"owners": ["ID02"]}},
+    "rules": [{
+      "name": "d3_prison_break ordered claims",
+      "contract": "d3_prison_break",
+      "ordered_claims": ["meadow_blade", "capture", "escape", "bow", "boss"],
+      "regions": ["D3"]
+    }]
+  })";
+  auto spec = ParseProgressionSpec(kOrdered);
+  ASSERT_TRUE(spec.ok()) << spec.status();
+  ASSERT_EQ(spec->rules.size(), 1u);
+  EXPECT_EQ(spec->rules[0].kind, handlers::ProgressionRuleKind::kOrderedClaims);
+  EXPECT_EQ(spec->rules[0].contract, "d3_prison_break");
+  EXPECT_EQ(spec->rules[0].ordered_claims,
+            (std::vector<std::string>{"meadow_blade", "capture", "escape",
+                                      "bow", "boss"}));
+  EXPECT_FALSE(ParseProgressionSpec(R"({
+    "regions": {"D3": {"owners": ["ID02"]}},
+    "rules": [{"name": "bad", "ordered_claims": [], "regions": ["D3"]}]
+  })")
+                   .ok());
+}
+
+TEST(ProgressionAuditTest, OrderedClaimsStaticAndRuntime) {
+  constexpr char kOrdered[] = R"({
+    "regions": {"D3": {"owners": ["ID02"]}},
+    "item_ids": {"chest": {"0x01": "Meadow Blade", "0x0B": "Bow"}},
+    "rules": [{
+      "name": "d3_prison_break ordered claims",
+      "contract": "d3_prison_break",
+      "ordered_claims": ["meadow_blade", "capture", "escape", "bow", "boss"],
+      "regions": ["D3"]
+    }]
+  })";
+  auto spec = ParseProgressionSpec(kOrdered);
+  ASSERT_TRUE(spec.ok()) << spec.status();
+
+  ProgressionRoom blade = MakeRoom(0x056, "ID02");
+  blade.content.chests.push_back({0x01, false, "Item 01"});
+  ProgressionRoom bow = MakeRoom(0x054, "ID02");
+  bow.content.chests.push_back({0x0B, true, "Item 0B"});
+
+  const auto pass = RunProgressionAudit({blade, bow}, *spec);
+  ASSERT_EQ(pass.rules.size(), 1u);
+  EXPECT_TRUE(pass.rules[0].pass);
+  EXPECT_EQ(pass.rules[0].contract, "d3_prison_break");
+  EXPECT_TRUE(pass.rules[0].missing_claims.empty());
+  EXPECT_EQ(pass.rules[0].runtime_claims,
+            (std::vector<std::string>{"capture", "escape", "boss"}));
+
+  // Drop the Bow chest: static claim fails, runtime claims still acknowledged.
+  const auto fail = RunProgressionAudit({blade}, *spec);
+  ASSERT_EQ(fail.rules.size(), 1u);
+  EXPECT_FALSE(fail.rules[0].pass);
+  EXPECT_EQ(fail.rules[0].missing_claims, std::vector<std::string>{"bow"});
+  EXPECT_EQ(fail.rules[0].runtime_claims,
+            (std::vector<std::string>{"capture", "escape", "boss"}));
 }
 
 // --- Handlers on the synthetic census ROM ---------------------------------

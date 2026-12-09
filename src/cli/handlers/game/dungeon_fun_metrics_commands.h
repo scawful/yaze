@@ -21,8 +21,9 @@ class DungeonFunScoreCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-fun-score [--room <hex> | --rooms <hex,hex,...> | "
-           "--dungeon <id>] [--mail <green|blue|red>] [--hearts <N>] "
-           "[--vanilla] [--registry <path>] [--format <json|text>]";
+           "--dungeon <owner|hex|d3|kalyxo|...>] [--mail <green|blue|red>] "
+           "[--hearts <N>] [--vanilla] [--registry <path>] "
+           "[--format <json|text>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

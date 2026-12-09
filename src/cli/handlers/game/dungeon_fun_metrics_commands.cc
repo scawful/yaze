@@ -79,6 +79,40 @@ bool MatchesDungeonFilter(const zelda3::RoomCensusOwner& owner,
   if (ParseHexString(needle, &numeric_id) && numeric_id == owner.dungeon_id) {
     return true;
   }
+  // Oracle stop labels (D1..D8) map onto the reused ALTTP dungeon_id slots that
+  // room-census still exposes as ID0C / "Palace of Darkness", etc.
+  static constexpr struct {
+    const char* label;
+    int dungeon_id;
+  } kOracleAliases[] = {
+      {"d1", 0x0C},
+      {"mushroom", 0x0C},
+      {"mushroom_grotto", 0x0C},
+      {"mushroom grotto", 0x0C},
+      {"d2", 0x0A},
+      {"tail", 0x0A},
+      {"tail_palace", 0x0A},
+      {"d3", 0x02},
+      {"kalyxo", 0x02},
+      {"kalyxo_castle", 0x02},
+      {"kalyxo castle", 0x02},
+      {"d4", 0x0B},
+      {"zora", 0x0B},
+      {"d5", 0x0D},
+      {"glacia", 0x0D},
+      {"d6", 0x0E},
+      {"goron", 0x0E},
+      {"d7", 0x08},
+      {"dragon", 0x08},
+      {"s1", 0x14},
+      {"s2", 0x06},
+      {"s3", 0x00},
+  };
+  for (const auto& alias : kOracleAliases) {
+    if (needle == alias.label && owner.dungeon_id == alias.dungeon_id) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -366,6 +400,19 @@ absl::Status DungeonFunScoreCommandHandler::Execute(
   formatter.AddField("max_pressure_streak", rollup.max_pressure_streak);
   formatter.AddField("total_doorway_hazards", rollup.total_doorway_hazards);
   formatter.AddField("total_tag_warnings", rollup.total_tag_warnings);
+  // Oracle Act I/II target band for zero-enemy combat rest rhythm (AGENTS /
+  // alttp-dungeon-design). Outside the band is a design smell, not a hard fail.
+  constexpr double kRestRhythmMin = 0.18;
+  constexpr double kRestRhythmMax = 0.45;
+  const char* rest_gate = "ok";
+  if (rollup.combat_rest_rhythm < kRestRhythmMin) {
+    rest_gate = "low";
+  } else if (rollup.combat_rest_rhythm > kRestRhythmMax) {
+    rest_gate = "high";
+  }
+  formatter.AddField("combat_rest_rhythm_gate", rest_gate);
+  AddDoubleField(formatter, "combat_rest_rhythm_min", kRestRhythmMin);
+  AddDoubleField(formatter, "combat_rest_rhythm_max", kRestRhythmMax);
   formatter.EndObject();
 
   if (vanilla_ref.has_value()) {

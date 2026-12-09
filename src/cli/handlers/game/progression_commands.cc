@@ -140,8 +140,20 @@ std::string RuleKindName(ProgressionRuleKind kind) {
       return "forbid_requires";
     case ProgressionRuleKind::kRequireSource:
       return "require_source";
+    case ProgressionRuleKind::kOrderedClaims:
+      return "ordered_claims";
   }
   return "unknown";
+}
+
+// Built-in claim_id -> item name for well-known Oracle contracts. Claims with
+// no mapping are treated as runtime/SRAM beats (not ROM-static).
+std::map<std::string, std::string> DefaultClaimSources(
+    const std::string& contract) {
+  if (Lower(contract) == "d3_prison_break") {
+    return {{"meadow_blade", "Meadow Blade"}, {"bow", "Bow"}};
+  }
+  return {};
 }
 
 std::string RoomHex(int room_id) {
@@ -194,6 +206,7 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
     }
 
     std::set<int> object_ids;
+    int key_block_count = 0;
     for (const auto& object : room.GetTileObjects()) {
       const auto object_options = static_cast<int>(object.options());
       if ((object_options & static_cast<int>(zelda3::ObjectOption::Torch)) !=
@@ -202,9 +215,16 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
               0) {
         continue;
       }
-      object_ids.insert(static_cast<int>(object.id_) & 0xFFFF);
+      const int object_id = static_cast<int>(object.id_) & 0xFFFF;
+      // Yaze 0xF98 / ASM 0x218 Big Key Lock — Oracle keyblock.asm spends a
+      // small key. Count every placement (object_ids is unique-only).
+      if (object_id == 0xF98) {
+        ++key_block_count;
+      }
+      object_ids.insert(object_id);
     }
     out.object_ids.assign(object_ids.begin(), object_ids.end());
+    out.key_block_count = key_block_count;
 
     // Custom collision is read straight from its table so the result does not
     // depend on which loaders the census ran.
@@ -246,6 +266,31 @@ absl::StatusOr<int> ParseRoomArg(const resources::ArgumentParser& parser) {
 
 // ---------------------------------------------------------------------------
 // dungeon-key-balance
+
+namespace {
+
+// Oracle stop labels for reused ALTTP dungeon_id slots (room-census IDnn).
+// Keep in sync with dungeon_fun_metrics_commands.cc kOracleAliases.
+std::string OracleDungeonLabel(const std::string& owner_id) {
+  const std::string id = Lower(owner_id);
+  static constexpr struct {
+    const char* owner;
+    const char* label;
+  } kLabels[] = {
+      {"id0c", "D1 Mushroom Grotto"}, {"id0a", "D2 Tail Palace"},
+      {"id02", "D3 Kalyxo Castle"},   {"id0b", "D4 Zora Temple"},
+      {"id0d", "D5 Glacia Estate"},   {"id0e", "D6 Goron Mines"},
+      {"id08", "D7 Dragon Ship"},     {"id14", "S1 Shrine of Wisdom"},
+      {"id06", "S2 Shrine of Power"}, {"id00", "S3 Shrine of Courage"},
+  };
+  for (const auto& row : kLabels) {
+    if (id == row.owner)
+      return row.label;
+  }
+  return "";
+}
+
+}  // namespace
 
 KeyItemIds ResolveKeyItemIds() {
   KeyItemIds ids;
@@ -404,9 +449,16 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
         const auto& chest = room->content.chests[i];
         if (!chest.is_big)
           continue;
-        balance.sinks.push_back(
-            {room->room_id, "big_chest", static_cast<int>(i), chest.id, true});
-        ++balance.big_key_sinks;
+        // Oracle OOSD_CheckCompass_Long gates 0xFB1 big chests on Compass
+        // ($7EF364), not Big Key. Flag them separately so big_key_sinks stays
+        // meaningful for door/block Big Key demand.
+        balance.sinks.push_back({room->room_id, "compass_big_chest",
+                                 static_cast<int>(i), chest.id, true});
+        ++balance.compass_big_chests;
+      }
+      for (int kb = 0; kb < room->key_block_count; ++kb) {
+        balance.sinks.push_back({room->room_id, "key_block", kb, 0xF98, false});
+        ++balance.key_blocks;
       }
     }
 
@@ -416,7 +468,8 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
       else
         ++balance.small_keys;
     }
-    balance.balance = balance.small_keys - balance.small_key_doors;
+    balance.balance =
+        balance.small_keys - (balance.small_key_doors + balance.key_blocks);
     if (balance.balance < 0)
       balance.status = "short";
     else if (balance.big_key_sinks > 0 && balance.big_key_sources == 0)
@@ -426,8 +479,20 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
     else
       balance.status = "ok";
 
-    balance.notes.push_back(
-        "key blocks are not modeled by yaze; they are not counted as sinks");
+    balance.oracle_name = OracleDungeonLabel(balance.owner_id);
+    if (!balance.oracle_name.empty() &&
+        balance.oracle_name != balance.owner_name) {
+      balance.notes.push_back(
+          absl::StrFormat("oracle_name=%s", balance.oracle_name));
+    }
+    if (balance.key_blocks > 0) {
+      balance.notes.push_back(
+          "key_blocks (0xF98) counted as small-key sinks via keyblock.asm");
+    }
+    if (balance.compass_big_chests > 0) {
+      balance.notes.push_back(
+          "compass_big_chests: Oracle 0xFB1 opens with Compass, not Big Key");
+    }
     if (!balance.unopenable_big_key_door_rooms.empty()) {
       balance.notes.push_back(
           "unopenable big key doors (0x2C) are listed, not counted");
@@ -450,11 +515,47 @@ absl::Status DungeonKeyBalanceCommandHandler::ValidateArgs(
 
 namespace {
 
+int OracleDungeonIdFromAlias(const std::string& needle) {
+  static constexpr struct {
+    const char* label;
+    int dungeon_id;
+  } kOracleAliases[] = {
+      {"d1", 0x0C},
+      {"mushroom", 0x0C},
+      {"mushroom_grotto", 0x0C},
+      {"mushroom grotto", 0x0C},
+      {"d2", 0x0A},
+      {"tail", 0x0A},
+      {"tail_palace", 0x0A},
+      {"d3", 0x02},
+      {"kalyxo", 0x02},
+      {"kalyxo_castle", 0x02},
+      {"kalyxo castle", 0x02},
+      {"d4", 0x0B},
+      {"zora", 0x0B},
+      {"d5", 0x0D},
+      {"glacia", 0x0D},
+      {"d6", 0x0E},
+      {"goron", 0x0E},
+      {"d7", 0x08},
+      {"dragon", 0x08},
+      {"s1", 0x14},
+      {"s2", 0x06},
+      {"s3", 0x00},
+  };
+  for (const auto& alias : kOracleAliases) {
+    if (needle == alias.label)
+      return alias.dungeon_id;
+  }
+  return -1;
+}
+
 bool MatchesDungeonArg(const DungeonKeyBalance& balance,
                        const std::string& arg) {
   const std::string lowered = Lower(arg);
   if (Lower(balance.owner_id) == lowered ||
-      Lower(balance.owner_name) == lowered)
+      Lower(balance.owner_name) == lowered ||
+      Lower(balance.oracle_name) == lowered)
     return true;
   // A bare hex dungeon ID matches the derived "IDnn" owner.
   std::string text = lowered;
@@ -464,21 +565,34 @@ bool MatchesDungeonArg(const DungeonKeyBalance& balance,
   if (util::ParseHexString(text, &id)) {
     return Lower(balance.owner_id) == Lower(absl::StrFormat("ID%02X", id));
   }
+  const int alias_id = OracleDungeonIdFromAlias(lowered);
+  if (alias_id >= 0) {
+    return Lower(balance.owner_id) ==
+           Lower(absl::StrFormat("ID%02X", alias_id));
+  }
+  // Substring match on oracle label ("kalyxo" in "D3 Kalyxo Castle").
+  if (!balance.oracle_name.empty() &&
+      Lower(balance.oracle_name).find(lowered) != std::string::npos) {
+    return true;
+  }
   return false;
 }
 
 std::string FormatKeyBalanceTable(
     const std::vector<const DungeonKeyBalance*>& balances) {
-  std::string out =
-      absl::StrFormat("%-6s %-24s %5s %5s %5s %4s %4s  %s\n", "owner", "name",
-                      "keys", "locks", "bal", "bk+", "bk-", "status");
+  std::string out = absl::StrFormat(
+      "%-6s %-24s %5s %5s %4s %5s %4s %4s %4s  %s\n", "owner", "name", "keys",
+      "locks", "blk", "bal", "bk+", "bk-", "cmp", "status");
   for (const DungeonKeyBalance* balance : balances) {
-    out += absl::StrFormat("%-6s %-24s %5d %5d %+5d %4d %4d  %s%s\n",
-                           balance->owner_id, balance->owner_name.substr(0, 24),
-                           balance->small_keys, balance->small_key_doors,
-                           balance->balance, balance->big_key_sources,
-                           balance->big_key_sinks, balance->status,
-                           balance->interior ? " (interior)" : "");
+    const std::string display = !balance->oracle_name.empty()
+                                    ? balance->oracle_name
+                                    : balance->owner_name;
+    out += absl::StrFormat(
+        "%-6s %-24s %5d %5d %4d %+5d %4d %4d %4d  %s%s\n", balance->owner_id,
+        display.substr(0, 24), balance->small_keys, balance->small_key_doors,
+        balance->key_blocks, balance->balance, balance->big_key_sources,
+        balance->big_key_sinks, balance->compass_big_chests, balance->status,
+        balance->interior ? " (interior)" : "");
   }
   return out;
 }
@@ -511,14 +625,19 @@ absl::Status DungeonKeyBalanceCommandHandler::Execute(
     formatter.BeginObject();
     formatter.AddField("owner", balance->owner_id);
     formatter.AddField("name", balance->owner_name);
+    if (!balance->oracle_name.empty()) {
+      formatter.AddField("oracle_name", balance->oracle_name);
+    }
     formatter.AddField("interior", balance->interior);
     formatter.AddRawJsonField("rooms", RoomListJson(balance->rooms));
     formatter.AddField("small_keys", balance->small_keys);
     formatter.AddField("small_key_doors", balance->small_key_doors);
     formatter.AddField("small_key_door_sides", balance->small_key_door_sides);
+    formatter.AddField("key_blocks", balance->key_blocks);
     formatter.AddField("balance", balance->balance);
     formatter.AddField("big_key_sources", balance->big_key_sources);
     formatter.AddField("big_key_sinks", balance->big_key_sinks);
+    formatter.AddField("compass_big_chests", balance->compass_big_chests);
     formatter.AddField("status", balance->status);
     formatter.BeginArray("sources");
     for (const auto& source : balance->sources) {
@@ -792,10 +911,50 @@ absl::StatusOr<ProgressionSpec> ParseSpecObject(const nlohmann::json& root) {
         rule.kind = ProgressionRuleKind::kRequireSource;
         rule.value = rule_json["require_source"].get<std::string>();
       }
+      if (rule_json.contains("ordered_claims")) {
+        ++kinds;
+        rule.kind = ProgressionRuleKind::kOrderedClaims;
+        if (!rule_json["ordered_claims"].is_array() ||
+            rule_json["ordered_claims"].empty()) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "rule '%s' ordered_claims must be a non-empty array", rule.name));
+        }
+        for (const auto& claim : rule_json["ordered_claims"]) {
+          if (!claim.is_string() || claim.get<std::string>().empty()) {
+            return absl::InvalidArgumentError(absl::StrFormat(
+                "rule '%s' ordered_claims entries must be non-empty strings",
+                rule.name));
+          }
+          rule.ordered_claims.push_back(claim.get<std::string>());
+        }
+        rule.value = absl::StrJoin(rule.ordered_claims, " -> ");
+        if (rule_json.contains("contract")) {
+          if (!rule_json["contract"].is_string()) {
+            return absl::InvalidArgumentError(absl::StrFormat(
+                "rule '%s' contract must be a string", rule.name));
+          }
+          rule.contract = rule_json["contract"].get<std::string>();
+        }
+        if (rule_json.contains("claim_sources")) {
+          const auto& sources = rule_json["claim_sources"];
+          if (!sources.is_object()) {
+            return absl::InvalidArgumentError(absl::StrFormat(
+                "rule '%s' claim_sources must be an object", rule.name));
+          }
+          for (const auto& [claim_id, item] : sources.items()) {
+            if (!item.is_string() || item.get<std::string>().empty()) {
+              return absl::InvalidArgumentError(absl::StrFormat(
+                  "rule '%s' claim_sources.%s must be an item name", rule.name,
+                  claim_id));
+            }
+            rule.claim_sources[claim_id] = item.get<std::string>();
+          }
+        }
+      }
       if (kinds != 1) {
         return absl::InvalidArgumentError(absl::StrFormat(
             "rule '%s' needs exactly one of forbid_feature, forbid_requires, "
-            "require_source",
+            "require_source, ordered_claims",
             rule.name));
       }
       rule.regions = StringOrArray(FieldOrNull(rule_json, "regions"));
@@ -931,19 +1090,22 @@ ProgressionAudit RunProgressionAudit(const std::vector<ProgressionRoom>& rooms,
     result.kind = RuleKindName(rule.kind);
     result.value = rule.value;
     result.regions = rule.regions;
+    result.contract = rule.contract;
+    result.ordered_claims = rule.ordered_claims;
     const std::string wanted = Lower(rule.value);
     bool any_source = false;
     int rooms_checked = 0;
-    for (const auto& room : audit.rooms) {
-      bool in_scope = false;
+    auto room_in_rule_regions = [&](const ProgressionRoomResult& room) {
       for (const auto& region : rule.regions) {
         if (std::find(room.regions.begin(), room.regions.end(), region) !=
             room.regions.end()) {
-          in_scope = true;
-          break;
+          return true;
         }
       }
-      if (!in_scope)
+      return false;
+    };
+    for (const auto& room : audit.rooms) {
+      if (!room_in_rule_regions(room))
         continue;
       ++rooms_checked;
       switch (rule.kind) {
@@ -967,6 +1129,8 @@ ProgressionAudit RunProgressionAudit(const std::vector<ProgressionRoom>& rooms,
               any_source = true;
           }
           break;
+        case ProgressionRuleKind::kOrderedClaims:
+          break;
       }
     }
     if (rule.kind == ProgressionRuleKind::kRequireSource) {
@@ -975,13 +1139,54 @@ ProgressionAudit RunProgressionAudit(const std::vector<ProgressionRoom>& rooms,
           any_source ? "source found"
                      : absl::StrFormat("no chest or pot gives '%s' in %d rooms",
                                        rule.value, rooms_checked);
+    } else if (rule.kind == ProgressionRuleKind::kOrderedClaims) {
+      auto sources = DefaultClaimSources(rule.contract);
+      for (const auto& [claim, item] : rule.claim_sources)
+        sources[claim] = item;
+      std::vector<std::string> checked;
+      for (const auto& claim : rule.ordered_claims) {
+        auto it = sources.find(claim);
+        if (it == sources.end()) {
+          result.runtime_claims.push_back(claim);
+          continue;
+        }
+        const std::string item_wanted = Lower(it->second);
+        bool found = false;
+        for (const auto& room : audit.rooms) {
+          if (!room_in_rule_regions(room))
+            continue;
+          for (const auto& item : room.give_items) {
+            if (Lower(item) == item_wanted) {
+              found = true;
+              break;
+            }
+          }
+          if (found)
+            break;
+        }
+        checked.push_back(claim);
+        if (!found)
+          result.missing_claims.push_back(claim);
+      }
+      result.pass = result.missing_claims.empty();
+      result.detail = absl::StrFormat(
+          "contract=%s static=%d/%d missing=[%s] runtime=[%s]",
+          rule.contract.empty() ? "(none)" : rule.contract,
+          static_cast<int>(checked.size() - result.missing_claims.size()),
+          static_cast<int>(checked.size()),
+          absl::StrJoin(result.missing_claims, ","),
+          absl::StrJoin(result.runtime_claims, ","));
+      if (rooms_checked == 0)
+        result.detail = "no rooms in these regions";
     } else {
       result.pass = result.offending_rooms.empty();
       result.detail = absl::StrFormat(
           "%d of %d rooms offend",
           static_cast<int>(result.offending_rooms.size()), rooms_checked);
     }
-    if (rooms_checked == 0 && rule.kind != ProgressionRuleKind::kRequireSource)
+    if (rooms_checked == 0 &&
+        rule.kind != ProgressionRuleKind::kRequireSource &&
+        rule.kind != ProgressionRuleKind::kOrderedClaims)
       result.detail = "no rooms in these regions";
     if (!result.pass)
       ++audit.rules_failed;
@@ -1025,6 +1230,21 @@ absl::Status ProgressionAuditCommandHandler::Execute(
     formatter.AddField("name", rule.name);
     formatter.AddField("kind", rule.kind);
     formatter.AddField("value", rule.value);
+    if (!rule.contract.empty()) {
+      formatter.AddField("contract", rule.contract);
+    }
+    if (!rule.ordered_claims.empty()) {
+      formatter.AddRawJsonField("ordered_claims",
+                                StringListJson(rule.ordered_claims));
+    }
+    if (!rule.missing_claims.empty()) {
+      formatter.AddRawJsonField("missing_claims",
+                                StringListJson(rule.missing_claims));
+    }
+    if (!rule.runtime_claims.empty()) {
+      formatter.AddRawJsonField("runtime_claims",
+                                StringListJson(rule.runtime_claims));
+    }
     formatter.AddRawJsonField("regions", StringListJson(rule.regions));
     formatter.AddField("pass", rule.pass);
     formatter.AddRawJsonField("offending_rooms",
