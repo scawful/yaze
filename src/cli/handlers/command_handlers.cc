@@ -277,6 +277,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonSetDoorTypeCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRemoveDoorCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPlaceDoorCommandHandler>());
+  handlers.push_back(
+      std::make_unique<DungeonWriteCompiledRoomDoorsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonListPotItemsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSetPotItemCommandHandler>());
   handlers.push_back(std::make_unique<DungeonAppendPotItemCommandHandler>());
@@ -313,6 +315,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldTileStatsCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16RefsCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16StatsCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldTile16WorkspaceCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16SwapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16CatalogCommandHandler>());
   handlers.push_back(std::make_unique<OverworldScratchListCommandHandler>());

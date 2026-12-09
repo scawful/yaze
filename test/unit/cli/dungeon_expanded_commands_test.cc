@@ -698,6 +698,31 @@ TEST_F(ExpandedCommandsTest, PlaceDoorPlacesVanillaTypesToo) {
   EXPECT_EQ(placed.at("door_byte2"), "0x18");
 }
 
+TEST_F(ExpandedCommandsTest, WriteCompiledRoomDoorsDryRunReplacesList) {
+  Load({}, {{DoorByte1(4, 1), 0x00}});
+  Persist();
+  const auto doors_json = rom_file_.path.parent_path() / "room_doors.json";
+  WriteTextFile(
+      doors_json,
+      R"json([{"dir":"east","pos":1,"type":"0x18"},{"dir":"west","pos":3,"type":"0x80"}])json");
+  WriteTextFile(doors_file_.path, kDoorsOverlay);
+  const std::vector<uint8_t> before = rom_.vector();
+  handlers::DungeonWriteCompiledRoomDoorsCommandHandler handler;
+  std::string output;
+  const absl::Status status = handler.Run(
+      {absl::StrFormat("--room=0x%02X", kTestRoom),
+       absl::StrFormat("--room-doors-json=%s", doors_json.string()),
+       ManifestArg(),
+       absl::StrFormat("--doors-json=%s", doors_file_.path.string()),
+       "--format=json"},
+      &rom_, &output);
+  ASSERT_TRUE(status.ok()) << status << output;
+  const Json written = Json::parse(output).at("Write Compiled Room Doors");
+  EXPECT_EQ(written.at("mode"), "dry-run");
+  EXPECT_EQ(written.at("doors_after"), 2);
+  EXPECT_EQ(rom_.vector(), before);
+}
+
 TEST_F(ExpandedCommandsTest, PlaceDoorRefusesDuplicatesAndUncompiledTypes) {
   Load({}, {{DoorByte1(2, 0), 0x00}});
   Persist();
