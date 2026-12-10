@@ -141,9 +141,18 @@ class RunTestsActionTest(unittest.TestCase):
 
     def test_source_labels_cover_unit_integration_and_cli_in_stable(self):
         cmake = (ROOT / "test/CMakeLists.txt").read_text()
-        for suite in ("unit", "integration"):
-            self.assertIn(
-                f'yaze_add_test_suite(yaze_test_{suite} "stable;{suite}"', cmake)
+        # Layered unit binaries keep the shared `unit` label plus a layer tag.
+        self.assertIn(
+            'yaze_add_headless_test_suite(yaze_test_core "stable;unit;unit_core"',
+            cmake)
+        self.assertIn(
+            'yaze_add_headless_test_suite(yaze_test_cli "stable;unit;unit_cli"',
+            cmake)
+        self.assertIn(
+            'yaze_add_test_suite(yaze_test_unit "stable;unit;unit_editor"', cmake)
+        self.assertIn(
+            'yaze_add_test_suite(yaze_test_integration "stable;integration"',
+            cmake)
         self.assertRegex(cmake, r'set_tests_properties\(z3ed_self_test PROPERTIES\s+'
                          r'LABELS "stable;cli;z3ed"')
         action = ACTION.read_text()
