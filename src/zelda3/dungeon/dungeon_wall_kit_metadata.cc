@@ -435,9 +435,12 @@ DungeonWallKitMetadata::LookupObjectWords(const Rom& rom, uint8_t profile_id,
 }
 
 absl::StatusOr<std::optional<WallKitRoomProfile>>
-DungeonWallKitMetadata::ResolveProfile(
-    const Rom& rom, uint8_t profile_id,
-    std::optional<uint8_t> header_blockset) const {
+DungeonWallKitMetadata::ResolveProfile(const Rom& rom, uint8_t profile_id,
+                                       std::optional<uint8_t> header_blockset,
+                                       std::optional<int> room_id) const {
+  if (room_id && (*room_id < 0 || *room_id >= room_count)) {
+    return absl::OutOfRangeError("Compiled wall profile room is out of range");
+  }
   if (profile_id > profile_count) {
     return MalformedDescriptorError();
   }
@@ -682,7 +685,7 @@ DungeonWallKitMetadata::ResolveProfile(
             return MalformedDescriptorError();
           }
           seen[native_room] = true;
-          native_grand_exit |= native_room == room_id;
+          native_grand_exit |= room_id.has_value() && native_room == *room_id;
         }
       }
       for (size_t i = 0; i < door_frame_style_count; ++i) {
@@ -809,7 +812,7 @@ DungeonWallKitMetadata::ResolveRoom(
   if (!profile_or.ok()) {
     return profile_or.status();
   }
-  return ResolveProfile(rom, *profile_or, header_blockset);
+  return ResolveProfile(rom, *profile_or, header_blockset, room_id);
 }
 
 }  // namespace yaze::zelda3

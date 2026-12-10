@@ -169,9 +169,11 @@ struct DungeonWallKitMetadata {
   // Resolves the complete read-only render profile for an explicit 1-based
   // `profile_id` (or 0 for vanilla with optional kit high-palette mask from
   // `header_blockset`). Enables live read-only profile auditioning in the UI.
+  // ResolveRoom supplies room context for room-specific native drawing choices.
   absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveProfile(
       const Rom& rom, uint8_t profile_id,
-      std::optional<uint8_t> header_blockset = std::nullopt) const;
+      std::optional<uint8_t> header_blockset = std::nullopt,
+      std::optional<int> room_id = std::nullopt) const;
 
   // Resolves the complete read-only render profile for `room_id`. The optional
   // current (possibly unsaved) `header_blockset` can select a kit high-palette
