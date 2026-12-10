@@ -21,6 +21,7 @@ require chasing separate floating panels.
 **Related Documentation:**
 - [Architecture Overview](../developer/architecture.md)
 - [Canvas System](../developer/canvas-system.md)
+- [Dungeon validation, player kits and route comparison](../reference/dungeon-design-validation.md)
 
 ---
 
