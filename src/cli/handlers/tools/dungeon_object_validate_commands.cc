@@ -15,6 +15,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "core/features.h"
 #include "rom/rom.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_types.h"
@@ -747,6 +748,7 @@ absl::Status DungeonObjectValidateCommandHandler::Execute(
   if (room_mode) {
     zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
     room.LoadObjects();
+    RETURN_IF_ERROR(room.object_load_status());
     for (auto& drawer : profile_drawers) {
       drawer->SetRoomFloorGraphics(room.floor1(), room.floor2());
     }

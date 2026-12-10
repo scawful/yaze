@@ -650,6 +650,16 @@ RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
 
   // Load objects
   room.LoadObjects();
+  if (!room.object_load_status().ok()) {
+    DiagnosticFinding finding;
+    finding.id = "object_load_failed";
+    finding.severity = DiagnosticSeverity::kError;
+    finding.message = std::string(room.object_load_status().message());
+    finding.location = absl::StrFormat("Room 0x%02X", room_id);
+    finding.fixable = false;
+    diag.findings.push_back(std::move(finding));
+    return diag;
+  }
   diag.object_count = static_cast<int>(room.GetTileObjects().size());
 
   // Load sprites

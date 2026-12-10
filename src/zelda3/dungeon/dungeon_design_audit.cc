@@ -739,7 +739,9 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
         "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
   }
   Room room = LoadRoomFromRom(rom, room_id);
-  room.LoadObjects();
+  if (!room.object_load_status().ok()) {
+    return room.object_load_status();
+  }
   room.LoadSprites(false);
   room.LoadPotItems();
 

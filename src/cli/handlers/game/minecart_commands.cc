@@ -21,6 +21,7 @@
 #include "zelda3/dungeon/dungeon_path_audit.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/minecart_audit.h"
 #include "zelda3/dungeon/minecart_edit_ops.h"
 #include "zelda3/dungeon/minecart_route_model.h"
@@ -643,6 +644,10 @@ absl::Status DungeonPathAuditCommandHandler::Execute(
     ASSIGN_OR_RETURN(rooms, ParseRooms(rom, parser));
   }
 
+  // An unreadable stream must not become an empty, apparently safe path map.
+  for (int room_id : rooms) {
+    RETURN_IF_ERROR(zelda3::InspectDungeonObjectStream(*rom, room_id).status());
+  }
   const zelda3::DungeonPathAuditReport report =
       zelda3::AuditDungeonPathsFromRom(rom, rooms, options);
 

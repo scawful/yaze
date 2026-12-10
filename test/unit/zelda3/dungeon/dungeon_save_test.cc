@@ -16,6 +16,7 @@
 #include "test_utils/expanded_entrance_fixture.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
+#include "zelda3/dungeon/dungeon_design_audit.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/room.h"
@@ -220,6 +221,19 @@ class DungeonSaveTest : public ::testing::Test {
             .ok());
     WriteLongPointer(0x280014, table_snes + 1);
     WriteLongPointer(0x28001A, table_snes);
+  }
+
+  void InstallCompiledFourRoomObjectHook() {
+    InstallCompiledThreeRoomD4ObjectHook();
+    ASSERT_TRUE(
+        rom_->WriteVector(
+                0x280000,
+                {0xAF, 0xA0, 0x00, 0x7E, 0xC9, 0x25, 0x00, 0xF0, 0x1C, 0xC9,
+                 0x26, 0x00, 0xF0, 0x3F, 0xC9, 0x37, 0x00, 0xF0, 0x5E, 0xC9,
+                 0x36, 0x00, 0xF0, 0x75, 0xBF, 0x01, 0x80, 0x1F, 0x85, 0xB8,
+                 0xBF, 0x00, 0x80, 0x1F, 0x85, 0xB7, 0x6B})
+            .ok());
+    ASSERT_TRUE(rom_->WriteVector(0x28008D, {0x5C, 0x09, 0xC0, 0x6F}).ok());
   }
 
   DungeonStreamLayout MakeObjectLayout(DungeonStreamPcRange allocation = {
@@ -542,6 +556,67 @@ TEST_F(DungeonSaveTest, CompiledThreeRoomD4InspectionLoadsAndRefusesRoom26) {
     EXPECT_TRUE(room.GetTileObjects().empty());
   }
   EXPECT_EQ(rom_->vector(), valid);
+}
+
+TEST_F(DungeonSaveTest, FourRoomDispatcherPreservesOrdinaryStreamsReadOnly) {
+  ASSERT_TRUE(
+      rom_->WriteVector(0x100000, {0x21, 0x04, 0xC4, 0x0C, 0x05, 0xFF, 0xFF,
+                                   0xFF, 0xFF, 0xF0, 0xFF, 0xFF, 0xFF})
+          .ok());
+  const auto expected = InspectDungeonObjectStream(*rom_, 0);
+  ASSERT_TRUE(expected.ok()) << expected.status();
+  InstallCompiledFourRoomObjectHook();
+  const auto before = rom_->vector();
+  const auto actual = InspectDungeonObjectStream(*rom_, 0);
+  ASSERT_TRUE(actual.ok()) << actual.status();
+  EXPECT_EQ(actual->encoded_stream, expected->encoded_stream);
+  EXPECT_EQ(actual->pointer_slot_pc, expected->pointer_slot_pc);
+  auto room = LoadRoomFromRom(rom_.get(), 0);
+  ASSERT_TRUE(room.object_load_status().ok()) << room.object_load_status();
+  EXPECT_TRUE(room.IsLoaded());
+  ASSERT_EQ(room.GetTileObjects().size(), 1u);
+  EXPECT_EQ(room.GetTileObjects().front().id_, 5);
+  EXPECT_FALSE(ResolveRoomObjectTableForAuthoring(*rom_, 0).ok());
+  EXPECT_EQ(rom_->vector(), before);
+}
+
+TEST_F(DungeonSaveTest, FourRoomDispatcherRefusesEveryStateDependentRoom) {
+  InstallCompiledFourRoomObjectHook();
+  const auto before = rom_->vector();
+  for (int id : {0x25, 0x26, 0x37, 0x36}) {
+    SCOPED_TRACE(id);
+    const auto stream = InspectDungeonObjectStream(*rom_, id);
+    EXPECT_TRUE(absl::IsFailedPrecondition(stream.status()));
+    EXPECT_NE(stream.status().message().find("explicit runtime water state"),
+              std::string_view::npos);
+    auto room = LoadRoomFromRom(rom_.get(), id);
+    EXPECT_EQ(room.object_load_status(), stream.status());
+    EXPECT_FALSE(room.AreObjectsLoaded());
+    EXPECT_FALSE(room.IsLoaded());
+    EXPECT_FALSE(LoadDungeonDesignRoomInput(rom_.get(), id).ok());
+  }
+  EXPECT_EQ(rom_->vector(), before);
+}
+
+TEST_F(DungeonSaveTest,
+       FourRoomDispatcherRejectsMalformedFourthArmAndRecovers) {
+  InstallCompiledFourRoomObjectHook();
+  const auto valid = rom_->vector();
+  for (int offset : {0x280014, 0x280017, 0x280018, 0x28008D, 0x280090}) {
+    SCOPED_TRACE(offset);
+    auto malformed = valid;
+    // Wrong room, branch displacement, fallback, jump opcode or WRAM target.
+    malformed[offset] = offset == 0x280090 ? 0x7E : (malformed[offset] ^ 1);
+    ASSERT_TRUE(rom_->LoadFromData(malformed).ok());
+    auto room = LoadRoomFromRom(rom_.get(), 0);
+    EXPECT_TRUE(absl::IsFailedPrecondition(room.object_load_status()));
+    EXPECT_FALSE(room.IsLoaded());
+    EXPECT_FALSE(LoadDungeonDesignRoomInput(rom_.get(), 0).ok());
+    ASSERT_TRUE(rom_->LoadFromData(valid).ok());
+    room.LoadObjects();
+    EXPECT_TRUE(room.object_load_status().ok()) << room.object_load_status();
+    EXPECT_TRUE(room.AreObjectsLoaded());
+  }
 }
 
 TEST_F(DungeonSaveTest, TwoRoomD4ReservoirLetsSpillwayUseTheOrdinaryTable) {

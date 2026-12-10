@@ -420,6 +420,7 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
 
   // Load full room to get objects, doors, and stairs
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  RETURN_IF_ERROR(room.object_load_status());
   const bool include_objects =
       export_room || relationships || parser.HasFlag("include-objects");
   const auto& tile_objects = room.GetTileObjects();

@@ -460,11 +460,11 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
     constexpr size_t kD4FallbackSize = 13;
     // SelectObjects loads the room ID, then emits a 16-bit CMP/BEQ per
     // state room before the ordinary pointer load. Two-room versions select
-    // either $26 or $37 second. The three-room version selects both.
+    // either $26 or $37 second. Later versions select both, then $36.
     constexpr std::array<uint8_t, 4> kLoadRoomId = {0xAF, 0xA0, 0x00, 0x7E};
     constexpr size_t kRoomCheckSize = 5;
-    std::array<int, 3> state_rooms = {};
-    std::array<size_t, 3> branch_targets = {};
+    std::array<int, 4> state_rooms = {};
+    std::array<size_t, 4> branch_targets = {};
     size_t count = 0;
     size_t fallback_pc = kD4SelectObjectsPc + kLoadRoomId.size();
     if (fallback_pc <= rom_data.size() &&
@@ -482,12 +482,24 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
     // Branches must reach the known starts after the fallback, the 40-byte
     // dam handler and (if present) the 36-byte reservoir handler.
     const size_t dam_pc = fallback_pc + kD4FallbackSize;
+    const size_t fourth_handler_pc = dam_pc + 40 + 36 + 28;
+    // The fourth arm tail-calls a state selector. Do not interpret its table
+    // as the ordinary stream: this room remains state-dependent below.
+    const bool fourth_handler_valid =
+        fourth_handler_pc + 4 <= rom_data.size() &&
+        rom_data[fourth_handler_pc] == 0x5C &&
+        (read_long(fourth_handler_pc + 1) & 0xFFFF) >= 0x8000 &&
+        ((read_long(fourth_handler_pc + 1) >> 16) & 0x7F) < 0x7E &&
+        SnesToPc(read_long(fourth_handler_pc + 1)) < rom_data.size();
     const bool supported_dispatch =
         state_rooms[0] == 0x25 && branch_targets[0] == dam_pc &&
         branch_targets[1] == dam_pc + 40 &&
         ((count == 2 && (state_rooms[1] == 0x26 || state_rooms[1] == 0x37)) ||
          (count == 3 && state_rooms[1] == 0x26 && state_rooms[2] == 0x37 &&
-          branch_targets[2] == dam_pc + 40 + 36));
+          branch_targets[2] == dam_pc + 40 + 36) ||
+         (count == 4 && state_rooms[1] == 0x26 && state_rooms[2] == 0x37 &&
+          state_rooms[3] == 0x36 && branch_targets[2] == dam_pc + 40 + 36 &&
+          branch_targets[3] == fourth_handler_pc && fourth_handler_valid));
     if (kObjectLoaderHookPc + 12 > rom_data.size() ||
         rom_data[kObjectLoaderHookPc] != 0x22 ||
         read_long(kObjectLoaderHookPc + 1) != kD4SelectObjectsSnes ||
@@ -871,6 +883,9 @@ Room LoadRoomFromRom(Rom* rom, int room_id,
   // blocks ($7EF940) and torches ($7EFB40). These "special" objects are not
   // part of the room object stream and must not be saved into it.
   room.LoadObjects();
+  if (!room.object_load_status().ok()) {
+    return room;
+  }
   room.LoadChests();
   room.LoadPotItems();
   room.LoadTorches();
@@ -2469,6 +2484,11 @@ void Room::LoadAnimatedGraphics() {
 
 void Room::LoadObjects() {
   LOG_DEBUG("[LoadObjects]", "Starting LoadObjects for room %d", room_id_);
+  objects_loaded_ = false;
+  if (rom_ == nullptr || !rom_->is_loaded()) {
+    object_load_status_ = absl::FailedPreconditionError("ROM not loaded");
+    return;
+  }
   const auto& rom_data = rom()->vector();
 
   // Enhanced object loading with comprehensive validation
@@ -2476,13 +2496,16 @@ void Room::LoadObjects() {
   const auto table_status =
       GetObjectPointerTablePc(rom_data, &object_pointer, true, room_id_);
   if (!table_status.ok()) {
+    object_load_status_ = table_status;
     LOG_ERROR("[LoadObjects]", "%s", table_status.ToString().c_str());
     return;
   }
 
   const int objects_location =
       ReadRoomObjectAddressPc(rom_data, object_pointer, room_id_);
-  if (objects_location < 0 || objects_location >= (int)rom_->size()) {
+  if (objects_location < 0 || objects_location + 1 >= (int)rom_->size()) {
+    object_load_status_ =
+        absl::FailedPreconditionError("Room object stream pointer is invalid");
     return;
   }
 
@@ -2523,6 +2546,7 @@ void Room::LoadObjects() {
     custom_collision_dirty_ = false;
   }
   objects_loaded_ = true;
+  object_load_status_ = absl::OkStatus();
   MarkGraphicsDirty();
   MarkLayoutDirty();
   MarkObjectsDirty();
@@ -2530,6 +2554,7 @@ void Room::LoadObjects() {
 
 void Room::LoadObjectsFromEncodedStream(
     absl::Span<const uint8_t> encoded_stream) {
+  object_load_status_ = absl::OkStatus();
   // Same steps as LoadObjects(), with the stream bytes supplied by the caller
   // instead of the room's pointer-table slot. Nothing here marks the room as
   // having unsaved changes; the ROM is only read.

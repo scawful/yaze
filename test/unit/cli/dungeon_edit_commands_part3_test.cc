@@ -1069,6 +1069,27 @@ TEST(DungeonEditCommandsTest, DescribeRelationshipsRejectsUnknownObjectLoader) {
   }
 }
 
+TEST(DungeonEditCommandsTest,
+     DescribeWithoutRelationshipsRejectsObjectLoadFailure) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  rom.mutable_data()[0x8745] = 0x22;
+  const auto before = rom.vector();
+  for (bool include_objects : {false, true}) {
+    SCOPED_TRACE(include_objects);
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::vector<std::string> args = {"--room=0", "--format=json"};
+    if (include_objects)
+      args.push_back("--include-objects");
+    std::string output;
+    const auto status = handler.Run(args, &rom, &output);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status));
+    EXPECT_THAT(std::string(status.message()),
+                HasSubstr("Unsupported compiled room-object loader"));
+    EXPECT_EQ(rom.vector(), before);
+  }
+}
+
 TEST(DungeonEditCommandsTest, DescribeRelationshipsRefusesUnknownRoom) {
   Rom rom;
   InitializePotPairingRom(&rom);

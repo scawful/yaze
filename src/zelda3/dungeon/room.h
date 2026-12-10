@@ -386,6 +386,9 @@ class Room {
   }
   void LoadAnimatedGraphics();
   void LoadObjects();
+  // Preserve pointer/compiled-loader failures for data readers. An empty room
+  // and an unreadable room must not produce the same successful inspection.
+  const absl::Status& object_load_status() const { return object_load_status_; }
   // Loads objects, doors, floors and layout from an encoded object stream
   // (two header bytes first) that is not the room's saved stream, for example
   // a room state's stream. Read-only with respect to the ROM and to the room's
@@ -1516,6 +1519,7 @@ class Room {
   bool is_light_ = false;
   bool is_loaded_ = false;
   bool objects_loaded_ = false;
+  absl::Status object_load_status_;
   bool sprites_loaded_ = false;
   bool chests_loaded_ = false;
   bool pot_items_loaded_ = false;
