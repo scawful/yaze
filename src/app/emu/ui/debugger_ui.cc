@@ -380,7 +380,7 @@ void RenderBreakpointList(Emulator* emu) {
 
   {
     gui::ScopedTabularFont tabular;
-    ImGui::SetNextItemWidth(140);
+    ImGui::SetNextItemWidth(std::min(140.0f, ImGui::GetContentRegionAvail().x));
     if (ImGui::InputTextWithHint("##bp_mgr_addr", "$00FFD9", bp_addr_input,
                                  sizeof(bp_addr_input),
                                  ImGuiInputTextFlags_CharsUppercase |
@@ -388,16 +388,16 @@ void RenderBreakpointList(Emulator* emu) {
       submit_add = true;
     }
   }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(170);
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
   if (ImGui::InputTextWithHint("##bp_mgr_condition", "Condition (optional)",
-                              bp_condition_input, sizeof(bp_condition_input),
-                              ImGuiInputTextFlags_EnterReturnsTrue)) {
+                               bp_condition_input, sizeof(bp_condition_input),
+                               ImGuiInputTextFlags_EnterReturnsTrue)) {
     submit_add = true;
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Compare A, X, Y, or PC, e.g. A == $0010. A/X/Y are "
-                      "full 16-bit register values.");
+    ImGui::SetTooltip(
+        "Compare A, X, Y, or PC, e.g. A == $0010. A/X/Y are "
+        "full 16-bit register values.");
   }
 
   const auto parsed_addr = ParseBreakpointAddress(bp_addr_input);
@@ -412,7 +412,7 @@ void RenderBreakpointList(Emulator* emu) {
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(can_add ? "Add a 65816 execute breakpoint"
-                             : "Enter a valid address and optional condition");
+                              : "Enter a valid address and optional condition");
   }
 
   if (submit_add && can_add) {
@@ -423,7 +423,6 @@ void RenderBreakpointList(Emulator* emu) {
     confirm_clear_all = false;
   }
 
-  ImGui::SameLine();
   if (!confirm_clear_all) {
     gui::DisabledScope disabled_clear(breakpoints.empty());
     if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All")) {
@@ -439,7 +438,6 @@ void RenderBreakpointList(Emulator* emu) {
       bp_manager.ClearAll();
       confirm_clear_all = false;
     }
-    ImGui::SameLine();
     if (ImGui::Button("Cancel##clear_all_bp")) {
       confirm_clear_all = false;
     }

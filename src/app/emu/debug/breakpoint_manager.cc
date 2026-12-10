@@ -163,7 +163,8 @@ bool EvaluateCondition(
 
 }  // namespace
 
-bool BreakpointManager::IsValidCondition(Type type, std::string_view condition) {
+bool BreakpointManager::IsValidCondition(Type type,
+                                         std::string_view condition) {
   if (Trim(condition).empty()) {
     return type != Type::CONDITIONAL;
   }

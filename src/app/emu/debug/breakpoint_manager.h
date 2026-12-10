@@ -147,7 +147,6 @@ class BreakpointManager {
   std::unordered_map<uint32_t, Breakpoint> breakpoints_;
   uint32_t next_id_ = 1;
   const Breakpoint* last_hit_ = nullptr;
-
 };
 
 }  // namespace emu

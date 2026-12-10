@@ -2,6 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#ifdef YAZE_ENABLE_GRPC
+#include "app/emu/internal_emulator_adapter.h"
+#endif
+
 namespace yaze::emu {
 namespace {
 
@@ -46,9 +50,9 @@ TEST(BreakpointManagerTest, SupportsConditionsOnOrdinaryExecuteBreakpoints) {
 }
 
 TEST(BreakpointManagerTest, InvalidOrMissingRequiredConditionsDoNotBreak) {
-  for (const auto* condition : {"", " ", "A = 1", "X == 65536", "Y == -1",
-                                "A == 0x", "A == 1 extra", "value == 0",
-                                "A == 9999999999999999999999"}) {
+  for (const auto* condition :
+       {"", " ", "A = 1", "X == 65536", "Y == -1", "A == 0x", "A == 1 extra",
+        "value == 0", "A == 9999999999999999999999"}) {
     SCOPED_TRACE(condition);
     BreakpointManager manager;
     EXPECT_FALSE(
@@ -73,6 +77,38 @@ TEST(BreakpointManagerTest, ComparesMemoryValueOnlyForTheSelectedAccessType) {
   ASSERT_NE(manager.GetLastHit(), nullptr);
   EXPECT_EQ(manager.GetLastHit()->hit_count, 1u);
 }
+
+#ifdef YAZE_ENABLE_GRPC
+TEST(BreakpointManagerTest, InternalAdapterRejectsUnsupportedSpc700Conditions) {
+  Emulator emulator;
+  InternalEmulatorAdapter adapter(&emulator);
+
+  for (const auto kind :
+       {BreakpointKind::kConditional, BreakpointKind::kExecute}) {
+    EXPECT_EQ(
+        adapter.AddBreakpoint(0x1234, kind, CpuKind::kSpc700, "A == 1", "")
+            .status()
+            .code(),
+        absl::StatusCode::kUnimplemented);
+  }
+  EXPECT_EQ(adapter
+                .AddBreakpoint(0x1234, BreakpointKind::kConditional,
+                               CpuKind::kSpc700, "", "")
+                .status()
+                .code(),
+            absl::StatusCode::kUnimplemented);
+  EXPECT_TRUE(adapter.ListBreakpoints().empty());
+  EXPECT_TRUE(adapter
+                  .AddBreakpoint(0x1234, BreakpointKind::kExecute,
+                                 CpuKind::kSpc700, " \t", "")
+                  .ok());
+  EXPECT_TRUE(adapter
+                  .AddBreakpoint(kPc, BreakpointKind::kConditional,
+                                 CpuKind::k65816, "A == 1", "")
+                  .ok());
+  EXPECT_EQ(adapter.ListBreakpoints().size(), 2u);
+}
+#endif
 
 }  // namespace
 }  // namespace yaze::emu

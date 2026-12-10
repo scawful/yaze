@@ -1,5 +1,6 @@
 #include "app/emu/internal_emulator_adapter.h"
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 
 #include <chrono>
@@ -336,6 +337,12 @@ absl::StatusOr<uint32_t> InternalEmulatorAdapter::AddBreakpoint(
   if (!emulator_)
     return absl::UnavailableError("Emulator not initialized");
   const auto manager_type = ToBreakpointType(type);
+  if (cpu == CpuKind::kSpc700 &&
+      (manager_type == BreakpointManager::Type::CONDITIONAL ||
+       !absl::StripAsciiWhitespace(condition).empty())) {
+    return absl::UnimplementedError(
+        "Conditional breakpoints are not supported on the internal SPC700");
+  }
   if (!BreakpointManager::IsValidCondition(manager_type, condition)) {
     return absl::InvalidArgumentError("Invalid breakpoint condition");
   }
