@@ -335,35 +335,18 @@ std::map<int, OverworldAreaGfxInfo> CollectOverworldAreaGfx(
 std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom) {
   std::map<int, RoomGfxInfo> rooms;
   const auto& bytes = rom.vector();
-  auto in_range = [&bytes](int64_t pc, int64_t count) {
-    return pc >= 0 && pc + count <= static_cast<int64_t>(bytes.size());
-  };
-  if (!in_range(kRoomHeaderPointer, 3) ||
-      !in_range(kRoomHeaderPointerBank, 1)) {
+  const auto layout = ResolveDungeonRoomLayout(bytes);
+  if (!layout.ok()) {
     return rooms;
   }
-  const uint32_t table = SnesToPc((bytes[kRoomHeaderPointer + 2] << 16) |
-                                  (bytes[kRoomHeaderPointer + 1] << 8) |
-                                  bytes[kRoomHeaderPointer]);
-  const int room_count =
-      rom.is_loaded() ? ResolveRoomCount(bytes) : kNumDungeonRooms;
-  for (int room = 0; room < room_count; ++room) {
-    const int64_t slot = static_cast<int64_t>(table) + room * 2;
-    if (!in_range(slot, 2)) {
+  for (int room = 0; room < layout->room_count; ++room) {
+    // Compiled split-header ROMs replace the vanilla pointer operand with
+    // a JSL. Use the same resolver as header editing, including split rooms.
+    const auto header = ResolveRoomHeaderPc(bytes, room);
+    if (!header.ok()) {
       continue;
     }
-    const uint16_t ptr_word = static_cast<uint16_t>(bytes[slot]) |
-                              (static_cast<uint16_t>(bytes[slot + 1]) << 8);
-    if (room >= kNumDungeonRooms && ptr_word < 0x8000u) {
-      continue;
-    }
-    const uint32_t header =
-        SnesToPc((bytes[kRoomHeaderPointerBank] << 16) | ptr_word);
-    // LoadRoomHeaderFromRom requires 14 readable header bytes.
-    if (!in_range(header, 14)) {
-      continue;
-    }
-    rooms[room] = {bytes[header + 2], bytes[header + 3]};
+    rooms[room] = {bytes[*header + 2], bytes[*header + 3]};
   }
   return rooms;
 }

@@ -16,6 +16,7 @@
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/overworld/overworld.h"
 
@@ -194,6 +195,50 @@ Rom LoadRomFile(const std::string& path) {
   Rom rom;
   EXPECT_TRUE(rom.LoadFromData(bytes).ok());
   return rom;
+}
+
+TEST(GfxSheetInventoryTest, RoomCollectorResolvesCompiledSplitHeaders) {
+  using namespace zelda3;
+  std::vector<uint8_t> bytes(0x200000, 0);
+  const auto put = [&bytes](size_t pc, uint32_t value, int count) {
+    for (int i = 0; i < count; ++i) {
+      bytes[pc + i] = static_cast<uint8_t>(value >> (8 * i));
+    }
+  };
+  const size_t d = kExpandedRoomMetadataPc;
+  std::copy(kExpandedRoomMetadataMagic.begin(),
+            kExpandedRoomMetadataMagic.end(), bytes.begin() + d);
+  put(d + 0x04, 2, 2);
+  put(d + 0x06, 336, 2);
+  put(d + 0x08, kOosrV1SpritePointersSnes, 4);
+  put(d + 0x0C, kOosrV1MessageIdsSnes, 4);
+  put(d + 0x12, kOosrV2RoomBase, 2);
+  put(d + 0x14, kOosrV2HeaderPointersSnes, 4);
+  put(d + 0x18, kOosrV2SpritePointersSnes, 4);
+  put(d + 0x1C, kOosrV2MessageIdsSnes, 4);
+  // Real compiled loader: JSL $6CA8AC, not a vanilla header-table operand.
+  put(0xB5DC, 0x6CA8AC22, 4);
+  put(0x110000 + 0x00C * 2, 0x9000, 2);
+  put(0x117E00, 0x9020, 2);
+  bytes[0x111002] = 14;
+  bytes[0x111003] = 23;
+  bytes[0x111022] = 10;
+  bytes[0x111023] = 41;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const auto rooms = CollectRoomGfx(rom);
+  ASSERT_EQ(rooms.size(), 2u);  // Null slots must not become fake consumers.
+  ASSERT_TRUE(rooms.contains(0x00C));
+  ASSERT_TRUE(rooms.contains(0x140));
+  EXPECT_EQ(rooms.at(0x00C).blockset, 14);
+  EXPECT_EQ(rooms.at(0x00C).spriteset, 23);
+  EXPECT_EQ(rooms.at(0x140).blockset, 10);
+  EXPECT_EQ(rooms.at(0x140).spriteset, 41);
+  for (const auto& [id, info] : rooms) {
+    const auto room = LoadRoomHeaderFromRom(&rom, id);
+    EXPECT_EQ(info.blockset, room.blockset());
+    EXPECT_EQ(info.spriteset, room.spriteset());
+  }
 }
 
 // The cheap room collector must read what LoadRoomHeaderFromRom reads.
