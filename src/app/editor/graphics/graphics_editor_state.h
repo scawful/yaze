@@ -135,8 +135,10 @@ class GraphicsEditorState {
   // GameData has a gfx_sheet_window (or source world sheets).
   zelda3::GfxSheetWindowWorld oosg_edit_world =
       zelda3::GfxSheetWindowWorld::kDungeon;
-  // Sheet id -> world last painted, so Save can call WriteGfxSheetForWorld.
-  std::map<uint16_t, zelda3::GfxSheetWindowWorld> oosg_modified_worlds;
+  // Track every edited plane. The displayed sheet store changes on navigation;
+  // per-world pixels remain in GameData until their save commits.
+  std::map<uint16_t, std::set<zelda3::GfxSheetWindowWorld>>
+      oosg_modified_worlds;
 
   // --- Editing State ---
   PixelTool current_tool = PixelTool::kPencil;

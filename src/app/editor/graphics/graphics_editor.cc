@@ -199,6 +199,7 @@ absl::Status GraphicsEditor::BeginSaveTransaction() {
           "Finish the pixel stroke before saving");
   }
   save_transaction_modified_sheets_ = state_.modified_sheets;
+  save_transaction_modified_worlds_ = state_.oosg_modified_worlds;
   if (auto* data = game_data()) {
     save_transaction_unclaimed_sheets_ = data->unclaimed_gfx_sheets;
   } else {
@@ -214,6 +215,10 @@ absl::Status GraphicsEditor::BeginSaveTransaction() {
 }
 
 void GraphicsEditor::RollbackSaveTransaction() {
+  if (save_transaction_modified_worlds_.has_value()) {
+    state_.oosg_modified_worlds = std::move(*save_transaction_modified_worlds_);
+    save_transaction_modified_worlds_.reset();
+  }
   if (save_transaction_modified_sheets_.has_value()) {
     state_.modified_sheets = std::move(*save_transaction_modified_sheets_);
     save_transaction_modified_sheets_.reset();
@@ -238,6 +243,7 @@ void GraphicsEditor::RollbackSaveTransaction() {
 }
 
 void GraphicsEditor::CommitSaveTransaction() {
+  save_transaction_modified_worlds_.reset();
   if (dependencies_.toast_manager != nullptr) {
     if (!save_transaction_asm_owned_warning_.empty()) {
       dependencies_.toast_manager->Show(save_transaction_asm_owned_warning_,
@@ -586,7 +592,7 @@ void GraphicsEditor::Initialize() {
     ++sheet_edit_revision_;
     if (CanEditOosgWorldSheet(state_, sheet_id)) {
       SyncEditorSheetToOosgWindow(state_, sheet_id, state_.oosg_edit_world);
-      state_.oosg_modified_worlds[sheet_id] = state_.oosg_edit_world;
+      state_.oosg_modified_worlds[sheet_id].insert(state_.oosg_edit_world);
     }
   };
   pixel_editor_panel_->SetSaveCallback([this]() { return Save(); });
@@ -1277,6 +1283,51 @@ GraphicsEditor::PrepareGraphicsSave() {
   return prepared;
 }
 
+absl::Status GraphicsEditor::VerifyEditedWorlds(const Rom& target,
+                                                uint16_t sheet_id) {
+  const auto found = state_.oosg_modified_worlds.find(sheet_id);
+  if (found == state_.oosg_modified_worlds.end())
+    return absl::OkStatus();
+  for (const auto world : found->second) {
+    const auto expected = game_data()->GraphicsSheetPixels(sheet_id, world);
+    ASSIGN_OR_RETURN(const auto bytes,
+                     zelda3::ReadGfxSheetDataForWorld(target, sheet_id, world));
+    const auto actual = gfx::SnesTo8bppSheet(bytes, 3);
+    if (actual.size() != expected.size() ||
+        !std::equal(actual.begin(), actual.end(), expected.begin())) {
+      return absl::DataLossError(
+          absl::StrFormat("Sheet 0x%02X world %d reopens with different pixels",
+                          sheet_id, static_cast<int>(world)));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<zelda3::GfxSheetWriteResult> GraphicsEditor::WriteEditedSheet(
+    Rom& target, uint16_t sheet_id, const PreparedGraphicsSave& prepared) {
+  const auto found = state_.oosg_modified_worlds.find(sheet_id);
+  if (found == state_.oosg_modified_worlds.end()) {
+    const auto pixels = game_data()->sheet_store.Sheet(sheet_id);
+    return zelda3::WriteGfxSheet(
+        target, sheet_id,
+        gfx::IndexedToSnesSheet(
+            std::vector<uint8_t>(pixels.begin(), pixels.end()), 3),
+        prepared.policy, prepared.tables);
+  }
+  zelda3::GfxSheetWriteResult result;
+  for (const auto world : found->second) {
+    const auto pixels = game_data()->GraphicsSheetPixels(sheet_id, world);
+    ASSIGN_OR_RETURN(
+        result, zelda3::WriteGfxSheetForWorld(
+                    target, sheet_id, world,
+                    gfx::IndexedToSnesSheet(
+                        std::vector<uint8_t>(pixels.begin(), pixels.end()), 3),
+                    prepared.policy));
+  }
+  RETURN_IF_ERROR(VerifyEditedWorlds(target, sheet_id));
+  return result;
+}
+
 absl::Status GraphicsEditor::SaveScratchAssets(
     const std::function<absl::Status()>& save_project) {
   if (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges()) {
@@ -1578,14 +1629,25 @@ GraphicsEditor::PrepareSourceProjectSave() {
     return absl::FailedPreconditionError(
         "Graphics source belongs to another active session");
   std::map<uint16_t, std::vector<uint8_t>> edited;
+  std::map<std::pair<uint8_t, uint16_t>, std::vector<uint8_t>> world_edited;
   for (uint16_t id : state_.modified_sheets) {
     // Unbound vanilla sheets save into the ROM (SaveRomOwnedSheetsInPlace).
     if (IsSharedRomSheet(id))
       continue;
+    if (const auto found = state_.oosg_modified_worlds.find(id);
+        found != state_.oosg_modified_worlds.end()) {
+      for (const auto world : found->second) {
+        const auto pixels = game_data()->GraphicsSheetPixels(id, world);
+        world_edited[{static_cast<uint8_t>(world), id}] =
+            std::vector<uint8_t>(pixels.begin(), pixels.end());
+      }
+      continue;
+    }
     const auto pixels = game_data()->sheet_store.Sheet(id);
     edited[id] = std::vector<uint8_t>(pixels.begin(), pixels.end());
   }
-  return game_data()->gfx_sheet_source->Prepare(*project(), edited);
+  return game_data()->gfx_sheet_source->Prepare(*project(), edited,
+                                                world_edited);
 }
 
 void GraphicsEditor::ProjectSourceSaveCommitted(core::GfxSheetSource::Plan plan,
@@ -1773,17 +1835,7 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
   for (uint16_t id : sheet_ids) {
     const auto stored = game_data()->sheet_store.Sheet(id);
     std::vector<uint8_t> pixels(stored.begin(), stored.end());
-    const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
-    std::optional<zelda3::GfxSheetWindowWorld> world;
-    if (const auto it = state_.oosg_modified_worlds.find(id);
-        it != state_.oosg_modified_worlds.end()) {
-      world = it->second;
-    }
-    auto result = world.has_value()
-                      ? zelda3::WriteGfxSheetForWorld(
-                            scratch, id, world, snes_data, prepared.policy)
-                      : zelda3::WriteGfxSheet(scratch, id, snes_data,
-                                              prepared.policy, prepared.tables);
+    auto result = WriteEditedSheet(scratch, id, prepared);
     if (!result.ok()) {
       return absl::Status(result.status().code(),
                           absl::StrFormat("Graphics sheet 0x%02X not saved: %s",
@@ -1817,14 +1869,17 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
       sheet_table.bank_pc, sheet_table.high_pc, sheet_table.low_pc};
   for (const auto& [id, pixels] : pixels_by_id) {
     const absl::Status verified =
-        verify_written_sheet_(scratch, id, pixels, prepared.tables);
+        state_.oosg_modified_worlds.contains(id)
+            ? VerifyEditedWorlds(scratch, id)
+            : verify_written_sheet_(scratch, id, pixels, prepared.tables);
     if (!verified.ok()) {
       return absl::Status(
           verified.code(),
           absl::StrFormat("Graphics save stopped; nothing was written: %s",
                           verified.message()));
     }
-    if (sheet_table.expanded_from_rom_data) {
+    if (sheet_table.expanded_from_rom_data &&
+        !state_.oosg_modified_worlds.contains(id)) {
       const absl::Status mirrored =
           verify_written_sheet_(scratch, id, pixels, bank23_tables);
       if (!mirrored.ok()) {
@@ -1949,18 +2004,7 @@ absl::Status GraphicsEditor::SaveRomData() {
       for (uint16_t sheet_id : prepared.sheet_ids) {
         const auto stored = game_data()->sheet_store.Sheet(sheet_id);
         std::vector<uint8_t> pixels(stored.begin(), stored.end());
-        const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
-        std::optional<zelda3::GfxSheetWindowWorld> world;
-        if (const auto it = state_.oosg_modified_worlds.find(sheet_id);
-            it != state_.oosg_modified_worlds.end()) {
-          world = it->second;
-        }
-        auto result =
-            world.has_value()
-                ? zelda3::WriteGfxSheetForWorld(*rom_, sheet_id, world,
-                                                snes_data, prepared.policy)
-                : zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
-                                        prepared.policy, prepared.tables);
+        auto result = WriteEditedSheet(*rom_, sheet_id, prepared);
         if (!result.ok()) {
           restore();
           return absl::Status(
@@ -2008,8 +2052,12 @@ absl::Status GraphicsEditor::SaveRomData() {
       // decoder and with the editor's loader, before the ROM goes to disk (the
       // caller writes the file only when this returns OK).
       for (uint16_t sheet_id : prepared.sheet_ids) {
-        const absl::Status verified = verify_written_sheet_(
-            *rom_, sheet_id, pixels_by_id.at(sheet_id), prepared.tables);
+        const absl::Status verified =
+            state_.oosg_modified_worlds.contains(sheet_id)
+                ? VerifyEditedWorlds(*rom_, sheet_id)
+                : verify_written_sheet_(*rom_, sheet_id,
+                                        pixels_by_id.at(sheet_id),
+                                        prepared.tables);
         if (!verified.ok()) {
           restore();
           return absl::Status(
@@ -2150,18 +2198,7 @@ GraphicsEditor::PlanGraphicsSave() {
     entry.sheet_id = sheet_id;
     const auto stored = game_data()->sheet_store.Sheet(sheet_id);
     const std::vector<uint8_t> pixels(stored.begin(), stored.end());
-    const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
-    std::optional<zelda3::GfxSheetWindowWorld> world;
-    if (const auto it = state_.oosg_modified_worlds.find(sheet_id);
-        it != state_.oosg_modified_worlds.end()) {
-      world = it->second;
-    }
-    auto result =
-        world.has_value()
-            ? zelda3::WriteGfxSheetForWorld(scratch, sheet_id, world, snes_data,
-                                            prepared.policy)
-            : zelda3::WriteGfxSheet(scratch, sheet_id, snes_data,
-                                    prepared.policy, prepared.tables);
+    auto result = WriteEditedSheet(scratch, sheet_id, prepared);
     if (!result.ok()) {
       entry.refusal = std::string(result.status().message());
     } else {
@@ -2171,7 +2208,10 @@ GraphicsEditor::PlanGraphicsSave() {
       entry.old_stored_size = result->old_stored_size;
       entry.new_stored_size = result->new_stored_size;
       const absl::Status verified =
-          verify_written_sheet_(scratch, sheet_id, pixels, prepared.tables);
+          state_.oosg_modified_worlds.contains(sheet_id)
+              ? VerifyEditedWorlds(scratch, sheet_id)
+              : verify_written_sheet_(scratch, sheet_id, pixels,
+                                      prepared.tables);
       if (!verified.ok()) {
         entry.refusal = std::string(verified.message());
       }

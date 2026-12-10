@@ -959,7 +959,9 @@ absl::Status GfxSheetSource::CheckDisk() const {
 }
 absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
     const project::YazeProject& project,
-    const std::map<uint16_t, std::vector<uint8_t>>& pixels) const {
+    const std::map<uint16_t, std::vector<uint8_t>>& pixels,
+    const std::map<std::pair<uint8_t, uint16_t>, std::vector<uint8_t>>&
+        world_pixels) const {
   RETURN_IF_ERROR(CheckBinding(project));
   RETURN_IF_ERROR(CheckDisk());
   Plan plan;
@@ -974,13 +976,37 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
                        ? nlohmann::ordered_json::parse(*alternate_spec_)
                        : nlohmann::ordered_json();
   bool spec_changed = false, alternate_changed = false;
+  struct Edit {
+    uint16_t id;
+    const std::vector<uint8_t>* pixels;
+    Sheet* sheet;
+  };
+  std::vector<Edit> edits;
   for (const auto& [id, edited] : pixels) {
     auto found = plan.sheets.find(id);
-    if (found == plan.sheets.end() || edited.size() != 4096 ||
-        std::any_of(edited.begin(), edited.end(),
-                    [](uint8_t i) { return i > 7; }))
+    if (found == plan.sheets.end())
+      return Bad("save contains an unbound sheet");
+    edits.push_back({id, &edited, &found->second});
+  }
+  for (const auto& [key, edited] : world_pixels) {
+    auto found = plan.world_sheets.find(key);
+    if (found == plan.world_sheets.end())
+      return Bad("save contains an unbound world sheet");
+    edits.push_back({key.second, &edited, &found->second});
+  }
+  std::map<std::string, std::vector<uint8_t>> edited_paths;
+  for (const auto& edit : edits) {
+    const auto id = edit.id;
+    const auto& edited = *edit.pixels;
+    auto& sheet = *edit.sheet;
+    if (auto previous = edited_paths.find(sheet.path);
+        previous != edited_paths.end() && previous->second != edited)
+      return Bad("world edits disagree on a shared source file");
+    edited_paths[sheet.path] = edited;
+    if (edited.size() != 4096 || std::any_of(edited.begin(), edited.end(),
+                                             [](uint8_t i) { return i > 7; }))
       return Bad("save contains an unbound sheet or invalid indices");
-    if (edited != found->second.pixels) {
+    if (edited != sheet.pixels) {
       const auto& reserved = project.graphics_sheets.reserved_sheets;
       // Manifest sheet reservations protect compressed ROM storage, including
       // every source-owned ID emitted by the canonical producer. This route
@@ -996,12 +1022,11 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
           const int ox = (block % 8) * 16, oy = (block / 8) * 16;
           for (int y = oy; y < oy + 16; ++y)
             for (int x = ox; x < ox + 16; ++x)
-              if (edited[y * 128 + x] != found->second.pixels[y * 128 + x])
+              if (edited[y * 128 + x] != sheet.pixels[y * 128 + x])
                 return Bad("source edit changes a reserved block");
         }
       }
     }
-    auto& sheet = found->second;
     if (sheet.pixels != edited) {
       if (sheet.is_png) {
         ASSIGN_OR_RETURN(sheet.bytes, EncodePng(edited, sheet.png_palette));
@@ -1052,6 +1077,16 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
       }
     }
   }
+  // A source row can supply multiple world planes (and the default row).
+  // Keep every alias of the edited file equal when committing the plan.
+  for (const auto& edit : edits) {
+    for (auto& [id, row] : plan.sheets)
+      if (row.path == edit.sheet->path)
+        row = *edit.sheet;
+    for (auto& [key, row] : plan.world_sheets)
+      if (row.path == edit.sheet->path)
+        row = *edit.sheet;
+  }
   plan.spec = spec_changed ? spec.dump(2) + "\n" : spec_;
   plan.sha1 = SpecSha1(plan.spec);
   plan.updates.push_back({spec_path_, spec_, plan.spec});
@@ -1062,6 +1097,9 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
   for (const auto& [path, before] : inputs_) {
     std::string after = before;
     for (const auto& [id, sheet] : plan.sheets)
+      if (sheet.path == path)
+        after = sheet.bytes;
+    for (const auto& [key, sheet] : plan.world_sheets)
       if (sheet.path == path)
         after = sheet.bytes;
     plan.updates.push_back({path, before, std::move(after)});

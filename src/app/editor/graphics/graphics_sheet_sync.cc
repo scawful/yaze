@@ -99,11 +99,31 @@ absl::Status ApplySheetPixelDiff(GraphicsEditorState& state,
     return absl::FailedPreconditionError(absl::StrFormat(
         "Sheet 0x%02X is not in this ROM's loaded graphics", diff.sheet));
   }
-  const auto current = store->Sheet(diff.sheet);
+  const auto current =
+      diff.world.has_value()
+          ? state.game_data->GraphicsSheetPixels(diff.sheet, diff.world)
+          : store->Sheet(diff.sheet);
   std::vector<uint8_t> pixels(current.begin(), current.end());
   const auto& values = redo ? diff.after : diff.before;
   for (size_t i = 0; i < diff.offsets.size(); ++i) {
     pixels[diff.offsets[i]] = values[i];
+  }
+  if (diff.world.has_value()) {
+    auto& data = *state.game_data;
+    if (data.gfx_sheet_window &&
+        data.gfx_sheet_window->ContainsSheet(diff.sheet)) {
+      data.SetWindowSheetPixels(*diff.world, diff.sheet, pixels);
+    } else {
+      data.source_world_sheet_pixels[static_cast<size_t>(*diff.world)]
+                                    [diff.sheet] = pixels;
+    }
+    if (state.oosg_edit_world == *diff.world) {
+      RETURN_IF_ERROR(store->WriteSheet(diff.sheet, pixels));
+      RefreshArenaSheet(state, diff.sheet);
+    }
+    state.modified_sheets.insert(diff.sheet);
+    state.oosg_modified_worlds[diff.sheet].insert(*diff.world);
+    return absl::OkStatus();
   }
   RETURN_IF_ERROR(CommitSheetPixels(state, diff.sheet, pixels));
   // Undo and redo leave the sheet different from the ROM either way.
@@ -207,16 +227,20 @@ void SyncEditorSheetToOosgWindow(GraphicsEditorState& state, uint16_t sheet,
                                  zelda3::GfxSheetWindowWorld world) {
   auto* store = ActiveSheetStore(state);
   if (store == nullptr || !store->HasSheet(sheet) ||
-      state.game_data == nullptr ||
-      !state.game_data->gfx_sheet_window.has_value() ||
-      !state.game_data->gfx_sheet_window->ContainsSheet(sheet)) {
+      state.game_data == nullptr) {
     return;
   }
   const auto pixels = store->Sheet(sheet);
   if (pixels.size() != kSheetBytes) {
     return;
   }
-  state.game_data->SetWindowSheetPixels(world, sheet, pixels);
+  auto& data = *state.game_data;
+  if (data.gfx_sheet_window && data.gfx_sheet_window->ContainsSheet(sheet)) {
+    data.SetWindowSheetPixels(world, sheet, pixels);
+  } else if (data.HasSourceWorldSheetForWorld(sheet, world)) {
+    data.source_world_sheet_pixels[static_cast<size_t>(world)][sheet] =
+        std::vector<uint8_t>(pixels.begin(), pixels.end());
+  }
 }
 
 }  // namespace yaze::editor

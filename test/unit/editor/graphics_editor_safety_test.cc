@@ -30,10 +30,12 @@
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style.h"
 #include "core/custom_gfx_manifest.h"
+#include "core/gfx_sheet_source.h"
 #include "core/palette_preset_library.h"
 #include "core/project.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "zelda3/game_data.h"
@@ -434,6 +436,177 @@ TEST_F(GraphicsEditorSafetyTest,
   const auto decoded = gfx::SnesTo8bppSheet(*rom_sheet, /*bpp=*/3);
   ASSERT_FALSE(decoded.empty());
   EXPECT_EQ(decoded[0], 0x05);
+}
+
+TEST_F(GraphicsEditorSafetyTest, WorldPaintSwitchAndSavePreservesBothPlanes) {
+  using World = zelda3::GfxSheetWindowWorld;
+  constexpr uint16_t sheet = 0xDF;
+  BackupArenaSheet(sheet);
+  for (const bool paint_second_world : {false, true}) {
+    SCOPED_TRACE(paint_second_world);
+    auto fixture = test::BuildWindowGfxSheetTestRom();
+    const std::vector<uint8_t> lw(4096, 2), dg(4096, 3);
+    auto cursor = test::StoreWindowCompressedSheet(
+        fixture.bytes, World::kLightWorld, sheet, 0x2F0000,
+        gfx::IndexedToSnesSheet(lw, 3));
+    test::StoreWindowCompressedSheet(fixture.bytes, World::kDungeon, sheet,
+                                     cursor, gfx::IndexedToSnesSheet(dg, 3));
+    Rom rom;
+    ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+    auto data = MakeGameDataWithSheets(&rom, 0);
+    data->graphics_buffer.resize(zelda3::kNumGfxSheets * 4096u);
+    data->sheet_store.MarkAllSheetsChanged();
+    const auto window = zelda3::ResolveGfxSheetWindowLayout(rom);
+    ASSERT_TRUE(window.ok());
+    data->gfx_sheet_window = *window;
+    data->SetWindowSheetPixels(World::kLightWorld, sheet, lw);
+    data->SetWindowSheetPixels(World::kDungeon, sheet, dg);
+    const auto tables = test::OracleGfxSheetTables();
+    data->gfx_sheet_table = {tables.bank,           tables.high, tables.low,
+                             zelda3::kNumGfxSheets, false,       true};
+    gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+    WorkspaceWindowManager windows;
+    EditorDependencies deps;
+    deps.rom = &rom;
+    deps.game_data = data.get();
+    deps.window_manager = &windows;
+    GraphicsEditor editor(&rom);
+    editor.SetDependencies(deps);
+    editor.SetGameData(data.get());
+    editor.Initialize();
+    editor.SelectSheet(sheet);
+    const std::vector<uint8_t> dg_edit(4096, 5), lw_edit(4096, 6);
+    ASSERT_TRUE(CommitSheetPixels(editor.mutable_state(), sheet, dg_edit).ok());
+    editor.SetOosgEditWorld(World::kLightWorld);
+    editor.SelectSheet(sheet);
+    if (paint_second_world)
+      ASSERT_TRUE(
+          CommitSheetPixels(editor.mutable_state(), sheet, lw_edit).ok());
+    const auto plan = editor.PlanGraphicsSave();
+    ASSERT_TRUE(plan.ok()) << plan.status();
+    ASSERT_EQ(plan->size(), 1u);
+    ASSERT_TRUE(plan->front().refusal.empty()) << plan->front().refusal;
+    EXPECT_TRUE(editor.state().HasUnsavedChanges());
+    ASSERT_TRUE(editor.BeginSaveTransaction().ok());
+    const auto saved = GraphicsEditorUnitTestPeer::SaveRomData(editor);
+    ASSERT_TRUE(saved.ok()) << saved;
+    EXPECT_TRUE(editor.state().oosg_modified_worlds.empty());
+    // A later participant failing normal Save must retain the world destinations.
+    editor.RollbackSaveTransaction();
+    EXPECT_EQ(editor.state().oosg_modified_worlds.at(sheet).size(),
+              paint_second_world ? 2u : 1u);
+    ASSERT_TRUE(GraphicsEditorUnitTestPeer::SaveRomData(editor).ok());
+    for (const auto world : {World::kDungeon, World::kLightWorld}) {
+      auto reopened = zelda3::ReadGfxSheetDataForWorld(rom, sheet, world);
+      ASSERT_TRUE(reopened.ok()) << reopened.status();
+      EXPECT_EQ(gfx::SnesTo8bppSheet(*reopened, 3),
+                world == World::kDungeon ? dg_edit
+                                         : (paint_second_world ? lw_edit : lw));
+    }
+    editor.SetOosgEditWorld(World::kDungeon);
+    editor.SelectSheet(sheet);
+    EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 5);
+  }
+}
+
+TEST_F(GraphicsEditorSafetyTest,
+       SourceWorldPaintSwitchPrepareAndCommitPreservesBothFiles) {
+  using World = zelda3::GfxSheetWindowWorld;
+  constexpr uint16_t sheet = 0xDF;
+  BackupArenaSheet(sheet);
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("yaze-world-save-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(root / "Data/graphics");
+  const auto write = [](const std::filesystem::path& path,
+                        const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+  };
+  const std::vector<uint8_t> lw(4096, 2), dg(4096, 3);
+  write(root / "Data/graphics/lw.txt", core::GfxSheetSource::EncodeText(lw));
+  write(root / "Data/graphics/dg.txt", core::GfxSheetSource::EncodeText(dg));
+  const nlohmann::json spec = {
+      {"schema_version", 2},
+      {"start", "0x40D000"},
+      {"capacity", "0x3000"},
+      {"encoding", "lz2"},
+      {"sheets",
+       {{{"global_sheet", sheet},
+         {"worlds", {0}},
+         {"source", "lw.txt"},
+         {"decoded_sha256", core::GfxSheetSource::DecodedSha256(lw)},
+         {"why", "LW"}},
+        {{"global_sheet", sheet},
+         {"worlds", {3}},
+         {"source", "dg.txt"},
+         {"decoded_sha256", core::GfxSheetSource::DecodedSha256(dg)},
+         {"why", "Dungeon"}}}}};
+  const auto spec_text = spec.dump(2) + "\n";
+  write(root / "Data/graphics/source_sprite_sheets.json", spec_text);
+  project::YazeProject project;
+  project.filepath = (root / "source.yaze").string();
+  project.code_folder = root.string();
+  project.name = "World save regression";
+  project.graphics_sheets.source_spec =
+      "Data/graphics/source_sprite_sheets.json";
+  project.graphics_sheets.source_spec_sha1 =
+      core::GfxSheetSource::SpecSha1(spec_text);
+  ASSERT_TRUE(project.Save().ok());
+  auto source = core::GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  auto fixture = test::BuildGfxSheetTestRom();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  auto data = MakeGameDataWithSheets(&rom, 0);
+  data->graphics_buffer.resize(zelda3::kNumGfxSheets * 4096u);
+  data->gfx_sheet_source = std::move(*source);
+  data->source_world_sheet_pixels[0][sheet] = lw;
+  data->source_world_sheet_pixels[3][sheet] = dg;
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+  WorkspaceWindowManager windows;
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.game_data = data.get();
+  deps.project = &project;
+  deps.window_manager = &windows;
+  GraphicsEditor editor(&rom);
+  editor.SetDependencies(deps);
+  editor.SetGameData(data.get());
+  editor.Initialize();
+  editor.SelectSheet(sheet);
+  const std::vector<uint8_t> dg_edit(4096, 5), lw_edit(4096, 6);
+  ASSERT_TRUE(CommitSheetPixels(editor.mutable_state(), sheet, dg_edit).ok());
+  editor.SetOosgEditWorld(World::kLightWorld);
+  editor.SelectSheet(sheet);
+  ASSERT_TRUE(CommitSheetPixels(editor.mutable_state(), sheet, lw_edit).ok());
+  editor.SetOosgEditWorld(World::kDungeon);
+  editor.SelectSheet(sheet);
+  EXPECT_EQ(data->sheet_store.Sheet(sheet)[0], 5);
+  write(root / "Data/graphics/lw.txt", "changed by another source editor");
+  EXPECT_FALSE(editor.PrepareSourceProjectSave().ok());
+  EXPECT_EQ(editor.state().oosg_modified_worlds.at(sheet).size(), 2u);
+  write(root / "Data/graphics/lw.txt", core::GfxSheetSource::EncodeText(lw));
+  auto plan = editor.PrepareSourceProjectSave();
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->world_sheets.at({0, sheet}).pixels, lw_edit);
+  EXPECT_EQ(plan->world_sheets.at({3, sheet}).pixels, dg_edit);
+  EXPECT_EQ(editor.state().oosg_modified_worlds.at(sheet).size(), 2u);
+  for (const auto& update : plan->updates)
+    write(update.target, update.after);
+  project.graphics_sheets.source_spec_sha1 = plan->sha1;
+  ASSERT_TRUE(project.Save().ok());
+  auto reopened = core::GfxSheetSource::Load(project);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(reopened->FindSheet(sheet, 0)->pixels, lw_edit);
+  EXPECT_EQ(reopened->FindSheet(sheet, 3)->pixels, dg_edit);
+  editor.ProjectSourceSaveCommitted(std::move(*plan),
+                                    "committed test descriptor");
+  EXPECT_FALSE(editor.state().HasUnsavedChanges());
+  EXPECT_TRUE(editor.state().oosg_modified_worlds.empty());
+  std::filesystem::remove_all(root);
 }
 
 TEST_F(GraphicsEditorSafetyTest,

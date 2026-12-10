@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -32,6 +33,7 @@ class GraphicsEditorState;
 /// The pixels one undo step changes in one sheet.
 struct SheetPixelDiff {
   uint16_t sheet = 0;
+  std::optional<zelda3::GfxSheetWindowWorld> world;
   std::vector<uint16_t> offsets;  // y * 128 + x
   std::vector<uint8_t> before;
   std::vector<uint8_t> after;

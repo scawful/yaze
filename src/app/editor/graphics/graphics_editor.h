@@ -427,6 +427,9 @@ class GraphicsEditor : public Editor {
   };
   // Checks shared by Save and PlanGraphicsSave.
   absl::StatusOr<PreparedGraphicsSave> PrepareGraphicsSave();
+  absl::StatusOr<zelda3::GfxSheetWriteResult> WriteEditedSheet(
+      Rom& target, uint16_t sheet_id, const PreparedGraphicsSave& prepared);
+  absl::Status VerifyEditedWorlds(const Rom& target, uint16_t sheet_id);
   absl::StatusOr<std::pair<core::CustomGfxManifest, core::CustomGfxAsset>>
   ResolveCustomAssetById(const std::string& asset_id) const;
   // Read-back check run on every written sheet. Tests replace it to force a
@@ -464,6 +467,8 @@ class GraphicsEditor : public Editor {
   // --- Panel-Based Architecture ---
   GraphicsEditorState state_;
   std::optional<std::set<uint16_t>> save_transaction_modified_sheets_;
+  std::optional<std::map<uint16_t, std::set<zelda3::GfxSheetWindowWorld>>>
+      save_transaction_modified_worlds_;
   std::optional<std::set<uint16_t>> save_transaction_unclaimed_sheets_;
   bool save_transaction_link_dirty_ = false;
   bool save_transaction_polyhedral_dirty_ = false;

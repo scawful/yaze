@@ -103,7 +103,9 @@ class GfxSheetSource {
                                    const std::string& output);
   absl::StatusOr<Plan> Prepare(
       const project::YazeProject& project,
-      const std::map<uint16_t, std::vector<uint8_t>>& pixels) const;
+      const std::map<uint16_t, std::vector<uint8_t>>& pixels,
+      const std::map<std::pair<uint8_t, uint16_t>, std::vector<uint8_t>>&
+          world_pixels = {}) const;
   void Commit(Plan plan, std::string descriptor);
   void RebaseDescriptorBaseline(std::string descriptor) {
     descriptor_ = std::move(descriptor);

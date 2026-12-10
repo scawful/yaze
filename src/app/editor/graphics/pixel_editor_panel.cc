@@ -5516,8 +5516,9 @@ void PixelEditorPanel::EndStroke() {
     return;
   }
   if (CanEditOosgWorldSheet(*state_, sheet)) {
+    diff.world = state_->oosg_edit_world;
     SyncEditorSheetToOosgWindow(*state_, sheet, state_->oosg_edit_world);
-    state_->oosg_modified_worlds[sheet] = state_->oosg_edit_world;
+    state_->oosg_modified_worlds[sheet].insert(state_->oosg_edit_world);
   }
   if (live_preview_enabled_) {
     state_->MarkSheetModified(sheet);
