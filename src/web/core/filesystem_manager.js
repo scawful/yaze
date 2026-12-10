@@ -1138,12 +1138,22 @@ var FilesystemManager = {
    * Renames/moves a file in the virtual filesystem.
    * @param {string} oldPath - Current file path
    * @param {string} newPath - New file path
-   * @returns {boolean} - True if successful
+   * @returns {boolean} - True on success; never replaces an existing file.
    */
   renameFile: function(oldPath, newPath) {
     if (!this.ensureReady()) return false;
+    if (oldPath === newPath) return true;
+
+    var fs = this._getFS();
+    if (!fs) return false;
+    var lastSlash = newPath.lastIndexOf('/');
+    var parent = lastSlash < 0 ? '.' : (newPath.slice(0, lastSlash) || '/');
+    var basename = newPath.slice(lastSlash + 1);
     try {
-      FS.rename(oldPath, newPath);
+      // Emscripten rename replaces an existing destination. Refuse that,
+      // including when a directory entry cannot be resolved by stat().
+      if (fs.readdir(parent).includes(basename)) return false;
+      fs.rename(oldPath, newPath);
       this.syncAll();
       console.log('[FilesystemManager] Renamed file:', oldPath, '->', newPath);
       return true;
