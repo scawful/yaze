@@ -283,6 +283,37 @@ TEST_F(SpcSerializerTest, SerializeCommand) {
   EXPECT_EQ(bytes[2], 0x00);
 }
 
+TEST_F(SpcSerializerTest, ZeroCommandOperandDoesNotTerminateTrack) {
+  MusicSong song;
+  auto& segment = song.segments.emplace_back();
+  segment.tracks[0].is_empty = false;
+  segment.tracks[0].events.push_back(
+      TrackEvent::MakeCommand(0, 0xED, 0x00));  // SetChannelVolume(0).
+  segment.tracks[1].is_empty = false;
+  segment.tracks[1].events.push_back(
+      TrackEvent::MakeCommand(0, 0xE0, 0x00));  // SetInstrument(0).
+  segment.tracks[1].events.push_back(TrackEvent::MakeEnd(0));
+
+  auto result = SpcSerializer::SerializeSong(song, kSerializerBaseAddress);
+  ASSERT_TRUE(result.ok()) << result.status();
+  const auto& data = result->data;
+  const auto read_pointer = [&data](size_t offset) {
+    return data[offset] | (data[offset + 1] << 8);
+  };
+  // Four-byte song header; two channel pointers at the start of the segment.
+  const auto first_track = read_pointer(4) - kSerializerBaseAddress;
+  const auto second_track = read_pointer(6) - kSerializerBaseAddress;
+  ASSERT_EQ(first_track, 20);
+  ASSERT_EQ(second_track, first_track + 3);
+  EXPECT_THAT(std::vector<uint8_t>(data.begin() + first_track,
+                                  data.begin() + second_track),
+              ::testing::ElementsAre(0xED, 0x00, kTrackEnd));
+  EXPECT_THAT(std::vector<uint8_t>(data.begin() + second_track, data.end()),
+              ::testing::ElementsAre(0xE0, 0x00, kTrackEnd));
+  EXPECT_EQ(SpcSerializer::CalculateRequiredSpace(song),
+            static_cast<int>(data.size()));
+}
+
 TEST_F(SpcSerializerTest, SerializeTrack) {
   MusicTrack track;
 
