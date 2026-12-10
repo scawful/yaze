@@ -14,8 +14,10 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_split.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "util/hex.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/sprite/sprite.h"
 #include "zelda3/sprite/sprite_directory.h"
@@ -1040,6 +1042,101 @@ DungeonFunRollup ComputeDungeonFunRollup(
   }
   rollup.rooms = std::move(room_metrics);
   return rollup;
+}
+
+absl::StatusOr<std::vector<int>> ParseDungeonRouteVisits(
+    std::string_view sequence, int room_count) {
+  std::vector<int> visits;
+  for (absl::string_view token : absl::StrSplit(sequence, ',')) {
+    int room_id;
+    if (!yaze::util::ParseHexString(token, &room_id) || room_id < 0 ||
+        room_id >= room_count) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Invalid room '%s' at visit %d (expected hex 0..%03X)", token,
+          visits.size() + 1, room_count - 1));
+    }
+    visits.push_back(room_id);
+  }
+  return visits;
+}
+
+absl::StatusOr<DungeonRouteLegs> LoadDungeonRouteLegs(
+    const std::filesystem::path& path, int room_count) {
+  std::ifstream input(path);
+  if (!input)
+    return absl::NotFoundError("Cannot open route plan " + path.string());
+  try {
+    const auto plan = nlohmann::json::parse(input);
+    if (plan.at("schema_version") != 1 || !plan.at("legs").is_array())
+      return absl::InvalidArgumentError(
+          "Expected a v1 dungeon route plan with legs");
+    const auto defaults =
+        plan.value("default_capabilities", std::vector<std::string>{"foot"});
+    DungeonRouteLegs legs;
+    std::set<std::string> ids;
+    for (const auto& row : plan.at("legs")) {
+      DungeonRouteLeg leg;
+      leg.id = row.at("id").get<std::string>();
+      leg.from = row.at("from").get<std::string>();
+      leg.to = row.at("to").get<std::string>();
+      auto room = row.value("room", leg.from.substr(0, leg.from.find(':')));
+      int id;
+      if (!yaze::util::ParseHexString(room, &id) || id < 0 ||
+          id >= room_count || leg.from.empty() || leg.to.empty() ||
+          leg.id.empty() || !ids.insert(leg.id).second)
+        return absl::InvalidArgumentError("Invalid or duplicate route leg " +
+                                          leg.id);
+      leg.capabilities = row.value("capabilities", defaults);
+      leg.mechanic = row.value("mechanic", "");
+      leg.note = row.value("note", "");
+      leg.evidence = row.value("evidence", "");
+      leg.known_issue = row.value("known_issue", "");
+      leg.advisory = row.value("advisory", false);
+      if (row.contains("design_references")) {
+        const auto& refs = row.at("design_references");
+        if (!refs.is_array()) {
+          return absl::InvalidArgumentError(
+              "Expected design_references array in " + leg.id);
+        }
+        for (const auto& ref : refs) {
+          DungeonRouteLeg::Reference r{
+              ref.at("work"), ref.at("example"), ref.at("player_action"),
+              ref.at("review_question"), ref.at("source")};
+          if (r.work.empty() || r.example.empty() || r.player_action.empty() ||
+              r.review_question.empty() || r.source.empty()) {
+            return absl::InvalidArgumentError(
+                "Incomplete design reference in " + leg.id);
+          }
+          leg.references.push_back(std::move(r));
+        }
+      }
+      legs[id].push_back(std::move(leg));
+    }
+    return legs;
+  } catch (const nlohmann::json::exception& e) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid route plan %s: %s", path.string(), e.what()));
+  }
+}
+
+DungeonRoutePacing DescribeDungeonRoutePacing(
+    const std::vector<RoomFunMetrics>& visits) {
+  DungeonRoutePacing result;
+  std::map<int, int> last_visit;
+  int stretch = 0;
+  for (const auto& room : visits) {
+    auto [last, first] = last_visit.try_emplace(room.room_id, -1);
+    result.visits.push_back({room.room_id, last->second, room.enemy_count,
+                             room.max_hit_hearts,
+                             static_cast<int>(room.doorway_hazards.size())});
+    last->second = static_cast<int>(result.visits.size()) - 1;
+    if (!first)
+      ++result.revisits;
+    stretch = room.enemy_count > 0 ? stretch + 1 : 0;
+    result.longest_encounter_stretch =
+        std::max(result.longest_encounter_stretch, stretch);
+  }
+  return result;
 }
 
 const std::array<VanillaDungeonReference, 12>& GetVanillaDungeonReferences() {

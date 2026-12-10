@@ -1657,6 +1657,23 @@ TEST(DungeonEditCommandsTest,
             .ok())
         << output;
 
+    output.clear();
+    ASSERT_TRUE(handler
+                    .Run({"--room=0x0147", "--dir=south", "--type=0x00",
+                          "--list-positions", "--format=json"},
+                         &rom, &output)
+                    .ok())
+        << output;
+    const auto placement =
+        nlohmann::json::parse(output).at("Door Placement Candidates");
+    const auto& slots = placement.at("candidates");
+    ASSERT_EQ(slots.size(), 12u);
+    EXPECT_EQ(slots.at(1).at("slot_available"), false);
+    EXPECT_EQ(slots.at(0).at("slot_available"), true);
+    EXPECT_EQ(slots.at(0).at("pre_edit_foot_route"), "unverified");
+    EXPECT_EQ(slots.at(0).at("receiving_fixed_ceiling"), "interior_slot");
+    EXPECT_EQ(placement.at("receiving_landing"), "unverified");
+
     // Duplicate 0x00 or conflicting 0x18 on the stacked slot must fail closed.
     for (const char* bad_type : {"--type=0x00", "--type=0x12", "--type=0x18"}) {
       output.clear();

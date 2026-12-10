@@ -421,6 +421,8 @@ DungeonWallProfileCommandHandler::Describe() const {
        "Optional .yaze project or .yazeproj bundle path for ROM and wall-kit "
        "resolution",
        ""},
+      {"--contact-library",
+       "Measured stair contact library JSON for the selected cell", ""},
       {"--no-usage-scan",
        "Skip cross-room character usage scan in joint-inspector mode", ""},
       {"--crop-out",
@@ -435,6 +437,10 @@ absl::Status DungeonWallProfileCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   const bool joint_mode =
       parser.GetString("tile").has_value() || parser.HasFlag("tile");
+  if (parser.HasFlag("contact-library") &&
+      (!joint_mode || parser.GetString("contact-library").value_or("").empty()))
+    return absl::InvalidArgumentError(
+        "--contact-library requires a path and --tile=x,y");
   if (joint_mode) {
     RETURN_IF_ERROR(parser.RequireArgs({"room", "tile"}));
   } else {
@@ -649,6 +655,10 @@ absl::Status DungeonWallProfileCommandHandler::ExecuteWithContext(
     inspect_req.entrance_id = context.entrance;
     inspect_req.graphics_entrance_id = graphics_entrance;
     inspect_req.code_folder = code_folder;
+    if (auto library = parser.GetString("contact-library")) {
+      inspect_req.contact_library = *library;
+      protected_inputs.emplace_back(*library);
+    }
     inspect_req.legacy_patterns = legacy_ptr;
     inspect_req.ignore_legacy_tile_patterns = ignore_legacy;
     inspect_req.neighborhood_radius = radius;
@@ -807,6 +817,28 @@ absl::Status DungeonWallProfileCommandHandler::ExecuteWithContext(
     formatter.EndObject();
     formatter.EndObject();
 
+    if (!res.contact_library.empty()) {
+      formatter.AddField("contact_library", res.contact_library);
+      formatter.BeginArray("stair_contact_cells");
+      for (const auto& f : res.stair_contacts) {
+        formatter.BeginObject();
+        formatter.AddField("family", f.family);
+        formatter.AddField("donor_room", f.source_room);
+        formatter.AddField("reference_contact_sha256", f.digest);
+        formatter.AddField("stair_index", f.stair_index);
+        if (f.background >= 0)
+          formatter.AddField("background", f.background == 0 ? "bg1" : "bg2");
+        formatter.AddField("verdict", f.verdict);
+        formatter.AddField("reason", f.reason);
+        if (f.expected_index >= 0)
+          formatter.AddField("expected_object_index", f.expected_index);
+        if (f.final_index >= 0)
+          formatter.AddField("final_object_index", f.final_index);
+        formatter.AddField("ends_certified", false);
+        formatter.EndObject();
+      }
+      formatter.EndArray();
+    }
     formatter.BeginArray("writers");
     for (const auto& w : res.writers) {
       formatter.BeginObject();

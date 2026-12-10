@@ -248,6 +248,44 @@ struct DungeonFunRollup {
   std::vector<RoomFunMetrics> rooms;
 };
 
+// An author-specified sequence may pass through the same room several times.
+// Encounter estimates describe the room's authored roster on each visit.
+struct DungeonRouteVisit {
+  int room_id;
+  int previous_visit;  // Zero-based visit index, or -1 on first arrival.
+  int enemy_count;
+  double peak_hit_hearts;
+  int doorway_hazards;
+};
+
+struct DungeonRoutePacing {
+  std::vector<DungeonRouteVisit> visits;
+  int revisits = 0;
+  int longest_encounter_stretch = 0;
+};
+
+// Both the Workbench and z3ed accept comma-separated hex room IDs.
+absl::StatusOr<std::vector<int>> ParseDungeonRouteVisits(
+    std::string_view sequence, int room_count);
+DungeonRoutePacing DescribeDungeonRoutePacing(
+    const std::vector<RoomFunMetrics>& visits);
+
+// Authored alternatives for a room, as recorded by a v1 dungeon route plan.
+// Referenced evidence is a citation supplied by the author.
+struct DungeonRouteLeg {
+  std::string id, from, to, mechanic, note, evidence, known_issue;
+  std::vector<std::string> capabilities;
+  bool advisory = false;
+  // A cited design comparison supplied by the plan author.
+  struct Reference {
+    std::string work, example, player_action, review_question, source;
+  };
+  std::vector<Reference> references;
+};
+using DungeonRouteLegs = std::map<int, std::vector<DungeonRouteLeg>>;
+absl::StatusOr<DungeonRouteLegs> LoadDungeonRouteLegs(
+    const std::filesystem::path& path, int room_count);
+
 // Static reference snapshot for each of the 12 main vanilla ALTTP dungeons.
 struct VanillaDungeonReference {
   std::string_view id;

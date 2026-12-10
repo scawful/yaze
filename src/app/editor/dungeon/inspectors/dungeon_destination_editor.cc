@@ -13,6 +13,7 @@
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room_collision.h"
+#include "zelda3/dungeon/room_links.h"
 
 namespace yaze::editor {
 
@@ -171,8 +172,8 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
     ImGui::TextWrapped(
         "Stair lookup is unavailable with active custom object overrides.");
   } else if (storage->GetInt(inspect_key, 0) == 1) {
-    ImGui::TextWrapped("Selected stair: header slot %d (vanilla preview).",
-                       route);
+    ImGui::TextWrapped("Selected stair: header slot %d (zero-based index %d).",
+                       route, route - 1);
   } else if (storage->GetInt(inspect_key, 0) == 2) {
     ImGui::TextWrapped(
         "No unambiguous staircase trigger was found. The selected "
@@ -191,10 +192,11 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
   int navigate_to = -1;
   constexpr const char* planes[] = {"Upper BG1", "Lower BG1", "Lower BG2"};
   if (ImGui::BeginTable(
-          "##DestinationRows", 4,
+          "##DestinationRows", 5,
           ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupColumn("Route", ImGuiTableColumnFlags_WidthFixed, 49.0f);
-    ImGui::TableSetupColumn("Room", ImGuiTableColumnFlags_WidthFixed, 38.0f);
+    ImGui::TableSetupColumn("Header", ImGuiTableColumnFlags_WidthFixed, 48.0f);
+    ImGui::TableSetupColumn("Target", ImGuiTableColumnFlags_WidthFixed, 52.0f);
     ImGui::TableSetupColumn("Arrival", ImGuiTableColumnFlags_WidthStretch,
                             1.0f);
     ImGui::TableSetupColumn("##Open", ImGuiTableColumnFlags_WidthFixed, 22.0f);
@@ -243,9 +245,34 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
         gui::AutoRegisterLastItem("input_hex", absl::StrFormat("Room/%d", row));
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
           ImGui::SetTooltip(
-              "Destination room byte (hex 00-FF); stays on page %s.",
-              room_id >= 0x100 ? "1xx" : "0xx");
+              "Raw destination byte (00-FF). An active transition override can "
+              "select a different destination.");
         }
+      }
+      zelda3::DungeonTransitionResolution target;
+      if (room->rom()) {
+        target = zelda3::ResolveDungeonTransition(
+            *room->rom(), room_id, row, static_cast<uint8_t>(destination),
+            pit ? zelda3::DungeonTransitionTrigger::kPit
+                : zelda3::DungeonTransitionTrigger::kStair);
+      } else {
+        // Detached room documents can still navigate their authored header.
+        target.destination =
+            zelda3::ResolveHeaderDestinationRoom(room_id, destination);
+      }
+      ImGui::TableNextColumn();
+      if (target.destination >= 0)
+        ImGui::Text("$%03X", target.destination);
+      else
+        ImGui::TextDisabled("Unknown");
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Engine slot %d, header $%02X, resolution %s", row, destination,
+            room->rom() ? zelda3::DungeonTransitionMethodName(target.method)
+                        : "header only");
+      }
+      {
+        gui::DisabledScope disabled_edit(!editable);
         ImGui::TableNextColumn();
         const auto plane_label = plane >= 0 && plane < 3
                                      ? std::string(planes[plane])
@@ -265,16 +292,16 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
         }
       }
       ImGui::TableNextColumn();
-      // $01C31F/$01C322: the header stores one byte and retains this room's page.
-      const int destination_room =
-          zelda3::ResolveHeaderDestinationRoom(room_id, destination);
+      const int destination_room = target.destination;
       {
-        gui::DisabledScope disabled_nav(!viewer.CanNavigateRooms());
+        gui::DisabledScope disabled_nav(!viewer.CanNavigateRooms() ||
+                                        destination_room < 0);
         if (ImGui::Button(">", ImVec2(-1, 0)))
           navigate_to = destination_room;
         gui::AutoRegisterLastItem("button", absl::StrFormat("Open/%d", row));
       }
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (destination_room >= 0 &&
+          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("Open %03X · %s", destination_room,
                           dungeon_project_labels::GetRoomLabel(viewer.project(),
                                                                destination_room)

@@ -1427,7 +1427,9 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
   //    (f) Inter-room staircases and chests.
   int stair_index = 0;
   int chest_index = 0;
-  for (const auto& obj : input.objects) {
+  for (size_t object_index = 0; object_index < input.objects.size();
+       ++object_index) {
+    const auto& obj = input.objects[object_index];
     if (!UsesRoomObjectStream(obj)) {
       continue;
     }
@@ -1440,8 +1442,14 @@ PreparedRoom PrepareRoom(const DungeonPathRoomInput& input,
       p.y = obj.y_ + 1;
       p.layer = layer;
       p.approach_layer = layer;
-      if (stair_index < 4) {
-        p.target_room_id = room.stair_targets[stair_index];
+      int slot = stair_index;
+      if (!input.stair_slots_by_object.empty()) {
+        slot = object_index < input.stair_slots_by_object.size()
+                   ? input.stair_slots_by_object[object_index]
+                   : -1;
+      }
+      if (slot >= 0 && slot < 4) {
+        p.target_room_id = room.stair_targets[slot];
       }
       if (auto app = FindNearestWalkableFootprint(room, layer, p.x, p.y, 4)) {
         p.approach_x = app->first;
@@ -2891,6 +2899,7 @@ DungeonPathAuditReport AuditDungeonPathsFromRom(
     room.LoadObjects();
     input.objects = room.GetTileObjects();
     input.doors = room.GetDoors();
+    input.stair_slots_by_object.assign(input.objects.size(), -1);
 
     auto cmap = LoadCustomCollisionMap(rom, room_id);
     if (cmap.ok() && cmap.value().has_data) {
@@ -2927,17 +2936,20 @@ DungeonPathAuditReport AuditDungeonPathsFromRom(
                               layout_objs.end());
         const size_t prefix = layout_objs.size();
         const auto resolutions = ResolveVanillaStaircaseSlots(*rom, col_in);
-        int stair_idx = 0;
         for (const auto& res : resolutions) {
-          if (res.object_index < prefix || stair_idx >= 4) {
+          if (res.object_index < prefix ||
+              res.object_index - prefix >= input.objects.size()) {
             continue;
           }
-          const int slot = res.slot.value_or(stair_idx);
-          if (slot >= 0 && slot < 4) {
-            input.stair_targets[stair_idx] = CheckedHeaderDestinationRoom(
-                room_id, room.staircase_room(slot), resolved.room_count);
+          if (res.slot && !input.custom_collision.has_data) {
+            const int slot = *res.slot;
+            input.stair_slots_by_object[res.object_index - prefix] = slot;
+            const auto transition = ResolveDungeonTransition(
+                *rom, room_id, slot + 1, room.staircase_room(slot));
+            if (IsDungeonRoomId(transition.destination, resolved.room_count)) {
+              input.stair_targets[slot] = transition.destination;
+            }
           }
-          ++stair_idx;
         }
       }
     }

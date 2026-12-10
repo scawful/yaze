@@ -431,6 +431,20 @@ TEST(DungeonEditCommandsTest, StaircaseReportIsOptInAndReadOnly) {
   rom.mutable_data()[kObjectDataPc + 2] = encoded.b1;
   rom.mutable_data()[kObjectDataPc + 3] = encoded.b2;
   rom.mutable_data()[kObjectDataPc + 4] = encoded.b3;
+  // Give the stair an installed OOSS v1 dispatcher. The legacy header byte
+  // stays zero, while the one override row sends room zero to staged $12F.
+  auto& bytes = rom.mutable_vector();
+  bytes.resize(0x400000);
+  auto put = [&](size_t offset, std::initializer_list<uint8_t> data) {
+    std::copy(data.begin(), data.end(), bytes.begin() + offset);
+  };
+  put(0xC3D0, {0x22, 0x0c, 0x9e, 0x6c, 0xea, 0xea});
+  put(0x361E00, {'O', 'O', 'S', 'S', 1, 0, 1, 0, 0xca, 0x9e, 0x6c, 0});
+  put(0x361E56, {0xbf, 0xca, 0x9e, 0x6c});
+  put(0x361E66, {0xdf, 0xcc, 0x9e, 0x6c});
+  put(0x361E6E, {0xbf, 0xcd, 0x9e, 0x6c});
+  put(0x361ECA, {0, 0, 1, 0x2f, 1, 0xff, 0xff});
+  put(0x110000 + 2 * 0x12f, {0, 0x80});
   rom.set_dirty(false);
   const auto before = rom.vector();
   handlers::DungeonDescribeRoomCommandHandler handler;
@@ -440,12 +454,23 @@ TEST(DungeonEditCommandsTest, StaircaseReportIsOptInAndReadOnly) {
                         "--format=json"},
                        &rom, &output)
                   .ok());
-  const auto report = nlohmann::json::parse(output).at("staircase_resolution");
+  const auto detailed = nlohmann::json::parse(output);
+  const auto& stair = detailed.at("staircases").at(0);
+  EXPECT_EQ(stair.at("label"), "To 0x12F");
+  EXPECT_EQ(stair.at("destination_room"), "0x12F");
+  EXPECT_EQ(stair.at("vanilla_destination_room"), "0x000");
+  EXPECT_EQ(stair.at("destination_source"), "ooss_override");
+  const auto& report = detailed.at("staircase_resolution");
   EXPECT_EQ(report.at("model"), "vanilla_collision_preview");
   EXPECT_FALSE(report.at("runtime_qualified").get<bool>());
   ASSERT_EQ(report.at("objects").size(), 1u);
   EXPECT_EQ(report.at("objects")[0].at("vanilla_slot"), 0);
   EXPECT_EQ(report.at("objects")[0].at("status"), "resolved");
+  ASSERT_TRUE(
+      handler.Run({"--room=0x00", "--format=json"}, &rom, &output).ok());
+  const auto basic = nlohmann::json::parse(output);
+  EXPECT_FALSE(basic.contains("staircase_resolution"));
+  EXPECT_EQ(basic.at("staircases"), detailed.at("staircases"));
   EXPECT_EQ(rom.vector(), before);
   EXPECT_FALSE(rom.dirty());
 }

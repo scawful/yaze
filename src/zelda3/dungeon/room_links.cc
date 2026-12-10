@@ -46,14 +46,6 @@ bool IsKeyStairDoor(DoorType type) {
          type == DoorType::SmallKeyStairsDownLower;
 }
 
-// Outer-wall door slots (USDASM RoomDraw_DoorPartner*): N/W 0..5, S/E 6..11.
-bool IsOuterDoorPosition(int direction, int position) {
-  if (position >= 12) {
-    return false;
-  }
-  return (direction == 0 || direction == 2) ? position < 6 : position >= 6;
-}
-
 int OppositeDirection(int direction) {
   return direction ^ 1;
 }
@@ -302,6 +294,169 @@ int CheckedHeaderDestinationRoom(int source_room_id, uint8_t header_byte,
   return IsDungeonRoomId(room, room_count) ? room : -1;
 }
 
+const char* DungeonTransitionMethodName(DungeonTransitionMethod method) {
+  switch (method) {
+    case DungeonTransitionMethod::kVanillaHeader:
+      return "vanilla_header";
+    case DungeonTransitionMethod::kOossOverride:
+      return "ooss_override";
+    case DungeonTransitionMethod::kOossFallback:
+      return "ooss_fallback";
+    case DungeonTransitionMethod::kOossUnstagedFallback:
+      return "ooss_unstaged_fallback";
+    case DungeonTransitionMethod::kUnsupported:
+      return "unsupported_dispatch";
+  }
+  return "unsupported_dispatch";
+}
+
+// Outer-wall door slots (USDASM RoomDraw_DoorPartner*): N/W 0..5, S/E 6..11.
+bool IsOuterDoorPosition(int direction, int position) {
+  if (position < 0 || position >= 12 || direction < 0 || direction > 3) {
+    return false;
+  }
+  return (direction == 0 || direction == 2) ? position < 6 : position >= 6;
+}
+
+DungeonTransitionResolution ResolveDungeonTransition(
+    const Rom& rom, int source_room, int engine_slot, uint8_t header_byte,
+    DungeonTransitionTrigger trigger) {
+  DungeonTransitionResolution result;
+  if (engine_slot < 0 || engine_slot > 4 || source_room < 0 ||
+      source_room >= kMaxDungeonRoomCount || !rom.is_loaded()) {
+    return result;
+  }
+  result.vanilla_destination =
+      ResolveHeaderDestinationRoom(source_room, header_byte);
+  const auto& bytes = rom.vector();
+  // Check the load site for this particular transition. A partially patched
+  // ROM can use the vanilla pit loader and the OOSS staircase dispatcher.
+  struct Hook {
+    size_t pc;
+    uint32_t target;
+    uint32_t vanilla_load;
+  };
+  Hook hook;
+  switch (trigger) {
+    case DungeonTransitionTrigger::kStair:
+      if (engine_slot == 0)
+        return result;
+      hook = {0xC3D0, 0x6C9E0C, 0x7EC001BF};
+      break;
+    case DungeonTransitionTrigger::kEastDoor:
+      if (engine_slot != 4)
+        return result;
+      hook = {0x13670, 0x6C9E1F, 0x7EC004AF};
+      break;
+    case DungeonTransitionTrigger::kWestDoor:
+      if (engine_slot != 3)
+        return result;
+      hook = {0x13711, 0x6C9E30, 0x7EC003AF};
+      break;
+    case DungeonTransitionTrigger::kPit:
+      if (engine_slot != 0)
+        return result;
+      hook = {0x394BA, 0x6C9E41, 0x7EC000AF};
+      break;
+    case DungeonTransitionTrigger::kWarpTile:
+      if (engine_slot != 0)
+        return result;
+      hook = {0x3D146, 0x6C9E41, 0x7EC000AF};
+      break;
+    default:
+      return result;
+  }
+  constexpr size_t header = 0x361E00;  // $6C:9E00
+  constexpr std::array<uint8_t, 4> magic = {'O', 'O', 'S', 'S'};
+  const bool has_header =
+      bytes.size() >= header + magic.size() &&
+      std::equal(magic.begin(), magic.end(), bytes.begin() + header);
+  if (bytes.size() < hook.pc + 6)
+    return result;
+  const uint32_t instruction = internal::ReadRoomLayoutLe32(bytes, hook.pc);
+  if ((instruction == hook.vanilla_load &&
+       internal::ReadRoomLayoutLe16(bytes, hook.pc + 4) == 0xa085) ||
+      (!has_header && (instruction == 0 || instruction == 0xffffffff))) {
+    result.method = DungeonTransitionMethod::kVanillaHeader;
+    result.destination = result.vanilla_destination;
+    return result;
+  }
+  if (instruction != ((hook.target << 8) | 0x22) ||
+      internal::ReadRoomLayoutLe16(bytes, hook.pc + 4) != 0xeaea ||
+      !has_header || bytes.size() < header + 12 ||
+      internal::ReadRoomLayoutLe16(bytes, header + 4) != 1) {
+    return result;
+  }
+  const int capacity = bytes[header + 6];
+  const uint32_t table = internal::ReadRoomLayoutLe32(bytes, header + 8);
+  uint32_t pc = 0;
+  if (capacity == 0 || !internal::TryResolveRoomLayoutLoRomSpan(
+                           bytes, table, capacity * 5 + 2, &pc)) {
+    return result;
+  }
+  // The compiled resolver uses long-indexed loads, not the metadata pointer
+  // itself. A stale descriptor must never supply a traversable edge.
+  if (bytes.size() < header + 0x72 ||
+      internal::ReadRoomLayoutLe32(bytes, header + 0x56) !=
+          ((table << 8) | 0xbf) ||
+      internal::ReadRoomLayoutLe32(bytes, header + 0x66) !=
+          (((table + 2) << 8) | 0xdf) ||
+      internal::ReadRoomLayoutLe32(bytes, header + 0x6e) !=
+          (((table + 3) << 8) | 0xbf)) {
+    return result;
+  }
+  int match = -1;
+  bool terminated = false;
+  for (int i = 0; i <= capacity; ++i) {
+    const size_t row = pc + i * 5;
+    const int source = internal::ReadRoomLayoutLe16(bytes, row);
+    if (source == 0xffff) {
+      terminated = true;
+      break;
+    }
+    if (i == capacity || bytes[row + 2] > 4) {
+      return result;
+    }
+    const int target = internal::ReadRoomLayoutLe16(bytes, row + 3);
+    // The engine skips an out-of-range target and keeps scanning.
+    if (source == source_room && bytes[row + 2] == engine_slot &&
+        target < kMaxDungeonRoomCount && match < 0) {
+      match = target;
+    }
+  }
+  if (!terminated)
+    return result;
+  result.override_destination = match;
+  result.method = DungeonTransitionMethod::kOossFallback;
+  result.destination = source_room >= kLegacyDungeonRoomCount
+                           ? header_byte
+                           : result.vanilla_destination;
+  if (match < 0)
+    return result;
+  if (match >= kLegacyDungeonRoomCount) {
+    // OOSR_ResolveStairSlot reads the actual Bank-$22 pointer, including the
+    // split v2 range. A pointer below $8000 takes the unmatched path.
+    const uint32_t slot_snes =
+        match >= kOosrV2RoomBase
+            ? kOosrV2HeaderPointersSnes + (match - kOosrV2RoomBase) * 2
+            : 0x228000 + match * 2;
+    uint32_t slot_pc = 0;
+    if (!internal::TryResolveRoomLayoutLoRomSpan(bytes, slot_snes, 2,
+                                                 &slot_pc)) {
+      result.destination = -1;
+      result.method = DungeonTransitionMethod::kUnsupported;
+      return result;
+    }
+    if (internal::ReadRoomLayoutLe16(bytes, slot_pc) < 0x8000) {
+      result.method = DungeonTransitionMethod::kOossUnstagedFallback;
+      return result;
+    }
+  }
+  result.method = DungeonTransitionMethod::kOossOverride;
+  result.destination = match;
+  return result;
+}
+
 bool UsesExpandedEntranceTables(const Rom& rom) {
   const auto layout =
       ResolveEntranceLayout(rom.vector(), EntranceLayoutAccess::kInspect);
@@ -383,6 +538,24 @@ RoomLinkFacts CollectLoadedRoomLinkFacts(const Room& room,
   facts.holewarp_byte = room.holewarp();
   for (int slot = 0; slot < 4; ++slot) {
     facts.stair_bytes[slot] = room.staircase_room(slot);
+  }
+  if (const auto* rom = room.rom(); rom != nullptr && rom->is_loaded()) {
+    auto& t = facts.transitions.emplace();
+    for (int slot = 0; slot < 4; ++slot) {
+      t.stairs[slot] = ResolveDungeonTransition(*rom, room.id(), slot + 1,
+                                                facts.stair_bytes[slot]);
+    }
+    t.pit = ResolveDungeonTransition(*rom, room.id(), 0, facts.holewarp_byte,
+                                     DungeonTransitionTrigger::kPit);
+    t.warp_tile =
+        ResolveDungeonTransition(*rom, room.id(), 0, facts.holewarp_byte,
+                                 DungeonTransitionTrigger::kWarpTile);
+    t.east_door =
+        ResolveDungeonTransition(*rom, room.id(), 4, facts.stair_bytes[3],
+                                 DungeonTransitionTrigger::kEastDoor);
+    t.west_door =
+        ResolveDungeonTransition(*rom, room.id(), 3, facts.stair_bytes[2],
+                                 DungeonTransitionTrigger::kWestDoor);
   }
   facts.in_pit_damage_table =
       pit_table != nullptr &&
@@ -487,8 +660,8 @@ absl::StatusOr<RoomLinkFacts> CollectRoomLinkFacts(
       if (resolution.object_index < prefix_size) {
         continue;
       }
-      if (resolution.slot.has_value() && *resolution.slot >= 0 &&
-          *resolution.slot < 4) {
+      if (!room.has_custom_collision() && resolution.slot.has_value() &&
+          *resolution.slot >= 0 && *resolution.slot < 4) {
         facts.stair_slot_used[*resolution.slot] = true;
         facts.stair_slot_estimated[*resolution.slot] = false;
       } else if (placement_index < 4 &&
@@ -535,6 +708,16 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
     const RoomLinkFacts* other = facts_of(room);
     return other != nullptr && other->blockset == f.blockset;
   };
+  auto effective = [&](RoomLink& link,
+                       const DungeonTransitionResolution& transition) {
+    link.transition = transition;
+    link.raw_to = link.transition->destination;
+    link.to = IsDungeonRoomId(link.raw_to, room_count) ? link.raw_to : -1;
+    if (link.raw_to < 0) {
+      link.strong = false;
+      link.detail += " (unsupported transition dispatcher)";
+    }
+  };
   // Header slots that stair objects in `room` use.
   auto stair_targets = [&](int room) {
     std::vector<int> targets;
@@ -545,7 +728,9 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
     for (int slot = 0; slot < 4; ++slot) {
       if (other->stair_slot_used[slot]) {
         targets.push_back(
-            ResolveHeaderDestinationRoom(room, other->stair_bytes[slot]));
+            other->transitions
+                ? other->transitions->stairs[slot].destination
+                : ResolveHeaderDestinationRoom(room, other->stair_bytes[slot]));
       }
     }
     return targets;
@@ -568,11 +753,15 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
       link.direction = door.direction;
       link.door = static_cast<int>(index);
       link.strong = true;
-      link.owner_ok = same_blockset(link.to);
       link.detail = absl::StrFormat(
           "teleport door from %s (%s wall, stair "
           "slot %d)",
           RoomHex(room_id), DirectionName(door.direction), slot + 1);
+      if (f.transitions)
+        effective(link, door.direction == kDirectionEast
+                            ? f.transitions->east_door
+                            : f.transitions->west_door);
+      link.owner_ok = same_blockset(link.to);
       teleport_slot[slot] = true;
       links.push_back(std::move(link));
       continue;
@@ -619,13 +808,19 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
     link.slot = slot;
     if (f.stair_slot_used[slot]) {
       link.strong = true;
+      link.detail = absl::StrFormat(
+          "stair (slot %d) in %s%s", slot + 1, RoomHex(room_id),
+          f.stair_slot_estimated[slot] ? ", slot by placement order" : "");
+      if (f.transitions)
+        effective(link, f.transitions->stairs[slot]);
+      if (f.stair_slot_estimated[slot] && link.transition &&
+          link.transition->method != DungeonTransitionMethod::kVanillaHeader) {
+        link.strong = false;
+      }
       const auto back = stair_targets(link.to);
       link.owner_ok =
           same_blockset(link.to) ||
           std::find(back.begin(), back.end(), room_id) != back.end();
-      link.detail = absl::StrFormat(
-          "stair (slot %d) in %s%s", slot + 1, RoomHex(room_id),
-          f.stair_slot_estimated[slot] ? ", slot by placement order" : "");
     } else if (warp_tag) {
       link.kind = RoomReferenceKind::kWarpTag;
       link.strong = true;
@@ -663,7 +858,6 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
   }
   RoomLink hole = make(RoomReferenceKind::kHolewarp,
                        ResolveHeaderDestinationRoom(room_id, f.holewarp_byte));
-  hole.owner_ok = same_blockset(hole.to);
   const int hole_tag = LiveHoleTag(f, warp_tag_ids);
   std::string hole_source;
   if (f.has_pits) {
@@ -683,6 +877,18 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
     hole_source = f.hole_sprite;
   }
   if (f.has_warp_tiles) {
+    // An independently installed warp hook can diverge from the pit loader.
+    // Preserve both traversals when this room actually offers both triggers.
+    if (!hole_source.empty() && !f.in_pit_damage_table && f.transitions &&
+        f.transitions->pit.destination !=
+            f.transitions->warp_tile.destination) {
+      RoomLink pit = hole;
+      pit.strong = true;
+      pit.detail = absl::StrFormat("%s in %s", hole_source, RoomHex(room_id));
+      effective(pit, f.transitions->pit);
+      pit.owner_ok = same_blockset(pit.to);
+      links.push_back(std::move(pit));
+    }
     hole.holewarp_cause = RoomHolewarpCause::kWarpTiles;
     hole.strong = true;
     hole.detail = absl::StrFormat("warp tiles in %s", RoomHex(room_id));
@@ -701,6 +907,10 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
   } else {
     return links;  // Byte 0 with no user: not a reference.
   }
+  if (hole.strong && f.transitions)
+    effective(hole,
+              f.has_warp_tiles ? f.transitions->warp_tile : f.transitions->pit);
+  hole.owner_ok = same_blockset(hole.to);
   if (hole.strong && !hole.owner_ok) {
     hole.detail += " (other blockset)";
   }

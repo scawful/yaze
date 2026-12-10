@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -17,6 +18,50 @@ namespace {
 Room MakeSyntheticRoom(int room_id) {
   Room room(room_id, /*rom=*/nullptr);
   return room;
+}
+
+TEST(DungeonRoutePacingTest, KeepsRepeatedVisitsAndEncounterBreaks) {
+  auto sequence = ParseDungeonRouteVisits("CC, 0x12F, $CC,DC", 0x150);
+  ASSERT_TRUE(sequence.ok());
+  EXPECT_EQ(*sequence, (std::vector<int>{0xCC, 0x12F, 0xCC, 0xDC}));
+  EXPECT_FALSE(ParseDungeonRouteVisits("CC,,DC", 0x150).ok());
+  EXPECT_FALSE(ParseDungeonRouteVisits("CC,150", 0x150).ok());
+  RoomFunMetrics busy, quiet;
+  busy.room_id = 0xCC;
+  busy.enemy_count = 2;
+  quiet.room_id = 0x12F;
+  auto report = DescribeDungeonRoutePacing({busy, quiet, busy, busy});
+  ASSERT_EQ(report.visits.size(), 4u);
+  EXPECT_EQ(report.revisits, 2);
+  EXPECT_EQ(report.longest_encounter_stretch, 2);
+  EXPECT_EQ(report.visits[2].previous_visit, 0);
+  EXPECT_EQ(report.visits[3].previous_visit, 2);
+}
+
+TEST(DungeonRoutePacingTest, ReadsAuthoredReferencesAndRejectsIncompletePlans) {
+  const auto stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  auto path = std::filesystem::temp_directory_path() /
+              ("yaze-route-legs-" + std::to_string(stamp) + ".json");
+  const std::string leg = R"({"id":"switch","from":"CC:door","to":"CC:stair",
+    "design_references":[{"work":"Oracle of Secrets","example":"firing square",
+    "player_action":"Face north","review_question":"Is the mark visible?",
+    "source":"design review"}]})";
+  auto load = [&](const std::string& rows) {
+    std::ofstream(path) << R"({"schema_version":1,"legs":[)" << rows << "]}";
+    return LoadDungeonRouteLegs(path, 0x150);
+  };
+  const auto result = load(leg);
+  ASSERT_TRUE(result.ok()) << result.status();
+  const auto& entry = result->at(0xCC).front();
+  EXPECT_EQ(entry.capabilities, (std::vector<std::string>{"foot"}));
+  ASSERT_EQ(entry.references.size(), 1);
+  EXPECT_EQ(entry.references.front().example, "firing square");
+  EXPECT_FALSE(load(leg + "," + leg).ok());
+  EXPECT_FALSE(
+      load(R"({"id":"x","from":"CC:a","to":"CC:b","design_references":[{}]})")
+          .ok());
+  std::filesystem::remove(path);
 }
 
 const char* kSampleCustomRegistryJson = R"json({

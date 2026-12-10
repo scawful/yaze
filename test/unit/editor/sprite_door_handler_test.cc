@@ -528,6 +528,46 @@ TEST_F(DoorInteractionHandlerTest, PlacementBlocksAtDoorLimit) {
   EXPECT_EQ(rooms_[0].GetDoors().size(), static_cast<size_t>(kMaxDoors));
 }
 
+TEST_F(DoorInteractionHandlerTest,
+       ExitMarkerSharesFrameSlotButThirdDoorIsRejected) {
+  AddLoadedDoor(0, 0, zelda3::DoorType::NormalDoor,
+                zelda3::DoorDirection::North);
+  const auto [x, y] = zelda3::DoorPositionManager::PositionToPixelCoords(
+      0, zelda3::DoorDirection::North);
+  handler_.SetDoorType(zelda3::DoorType::ExitMarker);
+  handler_.BeginPlacement();
+  ASSERT_TRUE(handler_.HandleClick(x, y));
+  ASSERT_EQ(rooms_[0].GetDoors().size(), 2u);
+  handler_.SetDoorType(zelda3::DoorType::SmallKeyDoor);
+  handler_.BeginPlacement();
+  const auto before = mutation_count_;
+  EXPECT_TRUE(handler_.HandleClick(x, y));
+  EXPECT_EQ(handler_.placement_block_reason(),
+            DoorInteractionHandler::PlacementBlockReason::kSlotOccupied);
+  EXPECT_EQ(rooms_[0].GetDoors().size(), 2u);
+  EXPECT_EQ(mutation_count_, before);
+}
+
+TEST_F(DoorInteractionHandlerTest,
+       OccupiedNudgeRetainsUndoAndLegacyConflictsCanBeReduced) {
+  using Dir = zelda3::DoorDirection;
+  using Type = zelda3::DoorType;
+  AddLoadedDoor(0, 0, Type::NormalDoor, Dir::North);
+  AddLoadedDoor(0, 1, Type::SmallKeyDoor, Dir::North);
+  AddLoadedDoor(0, 1, Type::SmallKeyDoor, Dir::North);
+  rooms_[0].ClearSaveDirtyState();
+  handler_.SelectDoor(0);
+  EXPECT_FALSE(handler_.NudgeSelected(1, 0));
+  EXPECT_EQ(rooms_[0].GetDoors()[0].position, 0);
+  EXPECT_FALSE(rooms_[0].object_stream_dirty());
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_TRUE(handler_.UpdateDoor(0, Type::NormalDoor, Dir::North, 2));
+  handler_.SelectDoor(2);
+  handler_.DeleteSelected();
+  EXPECT_EQ(rooms_[0].GetDoors().size(), 2u);
+  EXPECT_EQ(mutation_count_, 2);
+}
+
 TEST_F(DoorInteractionHandlerTest, ClearPlacementBlocked) {
   AddDoors(16);
   handler_.SetDoorType(zelda3::DoorType::NormalDoor);

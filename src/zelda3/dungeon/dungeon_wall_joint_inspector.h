@@ -13,6 +13,7 @@
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/stair_contact.h"
 
 namespace yaze {
 class Rom;
@@ -120,6 +121,8 @@ struct WallJointInspectRequest {
   std::optional<int> entrance_id;
   std::optional<int> graphics_entrance_id;
   std::filesystem::path code_folder;
+  std::filesystem::path
+      contact_library;  // optional explicit project contact measurements
   const DungeonTilePatterns* legacy_patterns = nullptr;
   bool ignore_legacy_tile_patterns = false;
   const WallKitRoomProfile* profile_override = nullptr;
@@ -207,6 +210,8 @@ struct WallJointInspectResult {
 
   // All writers that wrote to (tile_x, tile_y) in exact draw order.
   std::vector<WallJointWriterEntry> writers;
+  std::string contact_library;
+  std::vector<StairContactFinding> stair_contacts;
 
   // Cross-room usage scan for effective_tile.tile_id on source_sheet_id.
   bool usage_scan_performed = false;

@@ -839,6 +839,34 @@ TEST_F(DungeonRoomMetadataUiTest, DestinationRejectsOverflowWithoutTruncation) {
   EXPECT_NE(logged_text_.find("Destination edit rejected"), std::string::npos);
 }
 
+TEST_F(DungeonRoomMetadataUiTest,
+       OpenStairUsesCompiledTargetAndPreservesHeader) {
+  Rom rom;
+  std::vector<uint8_t> bytes(0x400000, 0);
+  auto put = [&](size_t offset, std::initializer_list<uint8_t> data) {
+    std::copy(data.begin(), data.end(), bytes.begin() + offset);
+  };
+  put(0xC3D0, {0x22, 0x0c, 0x9e, 0x6c, 0xea, 0xea});
+  put(0x361E00, {'O', 'O', 'S', 'S', 1, 0, 1, 0, 0xca, 0x9e, 0x6c, 0});
+  put(0x361E56, {0xbf, 0xca, 0x9e, 0x6c});
+  put(0x361E66, {0xdf, 0xcc, 0x9e, 0x6c});
+  put(0x361E6E, {0xbf, 0xcd, 0x9e, 0x6c});
+  put(0x361ECA, {0, 0, 2, 1, 0, 0xff, 0xff});
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  rooms_[0].SetRom(&rom);
+  rooms_[1].SetRom(&rom);
+  viewer_.RefreshRomBackedState(&rom, nullptr, &rooms_, room_id_);
+  show_destinations_ = true;
+  int navigated = -1;
+  viewer_.SetRoomSwapCallback([&](int, int target) { navigated = target; });
+  DrawFrame();
+  DrawFrame();
+  Click("Open/2");
+  EXPECT_EQ(navigated, 1);
+  EXPECT_EQ(rooms_[0].staircase_room(1), 0);
+  EXPECT_TRUE(edits_.empty());
+}
+
 TEST_F(DungeonRoomMetadataUiTest, StairPlaneEditTargetsOnlySelectedHeaderSlot) {
   show_destinations_ = true;
   DrawFrame();

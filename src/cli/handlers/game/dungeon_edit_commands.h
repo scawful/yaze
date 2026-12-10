@@ -507,13 +507,63 @@ class DungeonPlaceDoorCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-place-door --room <hex> --dir <north|south|west|east> "
-           "--pos <0..11> --type <hex|expanded_slug> --manifest <path> "
+           "(--list-positions --type <hex|expanded_slug> "
+           "[--access-entrance <hex>|--access-door <index>] "
+           "[--oracle-collision] | "
+           "--pos <0..11> --type <hex|expanded_slug> --manifest <path>) "
            "[--project-root <dir>] [--doors-json <path>] [--write] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--layout-intent <reason>] [--format <json|text>]";
   }
 
+  Descriptor Describe() const override {
+    auto d = resources::CommandHandler::Describe();
+    d.summary = GetDescription();
+    d.entries.push_back(
+        {"--list-positions",
+         "Inspect all twelve slots for a room, direction and type. "
+         "Reports slot occupancy and fixed-layout preflight. Read only.",
+         ""});
+    d.entries.push_back({"--access-door",
+                         "Measure a same-plane walk from an existing ordinary "
+                         "door to each candidate's approach before placement.",
+                         "index"});
+    d.entries.push_back({"--access-entrance",
+                         "Measure the same walk from this room's direct "
+                         "entrance, using its graphics and plane.",
+                         "hex"});
+    d.entries.push_back({"--oracle-collision",
+                         "Include the room's Oracle custom collision overrides "
+                         "in the approach measurement.",
+                         ""});
+    return d;
+  }
+
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    const bool entrance = parser.HasFlag("access-entrance") ||
+                          parser.HasExplicitValue("access-entrance");
+    const bool door =
+        parser.HasFlag("access-door") || parser.HasExplicitValue("access-door");
+    const bool collision = parser.HasFlag("oracle-collision");
+    if (parser.HasExplicitValue("oracle-collision") ||
+        parser.HasExplicitValue("list-positions"))
+      return absl::InvalidArgumentError(
+          "--oracle-collision and --list-positions take no value");
+    if (entrance && door)
+      return absl::InvalidArgumentError("Choose one approach origin");
+    if (collision && !entrance && !door)
+      return absl::InvalidArgumentError(
+          "--oracle-collision needs an approach origin and takes no value");
+    if (!parser.HasFlag("list-positions") && (entrance || door))
+      return absl::InvalidArgumentError(
+          "--access-door and --access-entrance require --list-positions");
+    if (parser.HasFlag("list-positions")) {
+      if (parser.HasFlag("write") || parser.HasExplicitValue("write") ||
+          parser.HasFlag("pos") || parser.HasExplicitValue("pos"))
+        return absl::InvalidArgumentError(
+            "--list-positions is a read-only query across all 12 slots");
+      return parser.RequireArgs({"room", "dir", "type"});
+    }
     return parser.RequireArgs({"room", "dir", "pos", "type", "manifest"});
   }
 

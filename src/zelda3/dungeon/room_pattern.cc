@@ -20,6 +20,7 @@
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layout.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::zelda3 {
@@ -191,45 +192,77 @@ absl::Status CheckFloorLayout(Rom& rom, int room, int layout,
   return shape.Check(room, floor.bounds, false);
 }
 
+absl::Status CheckDoorSlotOccupancy(const Room& room, DoorDirection direction,
+                                    uint8_t position, DoorType type,
+                                    std::optional<size_t> moving) {
+  const auto& doors = room.GetDoors();
+  bool paired = false;
+  for (size_t i = 0; i < doors.size(); ++i) {
+    const auto& door = doors[i];
+    if (moving == i || door.position != position || door.direction != direction)
+      continue;
+    if (!paired && IsExitMarkerPair(door.type, type)) {
+      paired = true;
+      continue;
+    }
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Door slot already used: %s pos=%d holds type 0x%02X at index %zu",
+        GetDoorDirectionName(direction), position, static_cast<int>(door.type),
+        i));
+  }
+  return absl::OkStatus();
+}
+
 absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
                              int slot, DoorType type) {
+  return CheckDoorLayout(rom, room, layout, dir, slot, type, nullptr);
+}
+
+absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
+                             int slot, DoorType type,
+                             DoorLayoutEvidence* evidence) {
+  DoorLayoutEvidence unused;
+  if (!evidence)
+    evidence = &unused;
+  *evidence = {};
   if (type == DoorType::ExitMarker || type == DoorType::DungeonSwapMarker ||
-      type == DoorType::LayerSwapMarker)
+      type == DoorType::LayerSwapMarker) {
+    evidence->local = evidence->receiving = "marker_not_checked";
     return absl::OkStatus();
-  auto [x, y] = DoorPositionManager::PositionToTileCoords(slot, dir);
+  }
   auto footprint = [type](int position, DoorDirection side) {
     auto [px, py, width, height] =
         DoorPositionManager::GetDoorEditorBounds(position, side, type);
     return WallBounds{px / 8, py / 8, width / 8, height / 8};
   };
   ASSIGN_OR_RETURN(auto shape, ReadFixedLayoutShape(rom, layout));
-  RETURN_IF_ERROR(shape.Check(room, footprint(slot, dir), true));
+  auto local = shape.Check(room, footprint(slot, dir), true);
+  evidence->local =
+      local.ok() ? "clear_fixed_ceiling" : "fixed_ceiling_conflict";
+  if (!local.ok())
+    return local;
   // These outer doors use the neighboring grid room. Exit/stair/expanded
   // destinations require their own routing evidence.
   if (type != DoorType::NormalDoor && type != DoorType::NormalDoorLower &&
       type != DoorType::SmallKeyDoor && type != DoorType::BigKeyDoor &&
       type != DoorType::BombableDoor && type != DoorType::DoubleSidedShutter &&
-      type != DoorType::BottomSidedShutter && type != DoorType::TopSidedShutter)
-    return absl::OkStatus();
-  int peer = room;
-  DoorDirection opposite;
-  if (dir == DoorDirection::West && x == 2 && room % 16 != 0) {
-    --peer;
-    opposite = DoorDirection::East;
-  } else if (dir == DoorDirection::East && x == 58 && room % 16 != 15) {
-    ++peer;
-    opposite = DoorDirection::West;
-  } else if (dir == DoorDirection::North && y == 4) {
-    peer -= 16;
-    opposite = DoorDirection::South;
-  } else if (dir == DoorDirection::South && y == 58) {
-    peer += 16;
-    opposite = DoorDirection::North;
-  } else {
+      type != DoorType::BottomSidedShutter &&
+      type != DoorType::TopSidedShutter) {
+    evidence->receiving = "special_transition_unexamined";
     return absl::OkStatus();
   }
-  if (peer < 0 || peer >= ResolveRoomCount(rom))
+  if (!IsOuterDoorPosition(static_cast<int>(dir), slot)) {
+    evidence->receiving = "interior_slot";
     return absl::OkStatus();
+  }
+  const int peer =
+      DungeonNeighborRoom(room, static_cast<int>(dir), ResolveRoomCount(rom));
+  if (peer < 0) {
+    evidence->receiving = "no_grid_neighbor";
+    return absl::OkStatus();
+  }
+  evidence->receiving_room = peer;
+  const auto opposite = DoorDirectionFromRaw(static_cast<uint8_t>(dir) ^ 1);
   auto neighbor = InspectDungeonObjectStream(rom, peer);
   if (!neighbor.ok()) {
     // Compiled runtime dispatchers select streams from live game state, so
@@ -238,6 +271,7 @@ absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
         HasCompiledRoomObjectHook(rom.vector()) &&
         absl::StrContains(neighbor.status().message(),
                           "explicit runtime water state")) {
+      evidence->receiving = "requires_runtime_water_state";
       return absl::OkStatus();
     }
     return neighbor.status();
@@ -245,6 +279,8 @@ absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
   const int peer_layout = (neighbor->encoded_stream.at(1) >> 2) & 7;
   ASSIGN_OR_RETURN(auto other, ReadFixedLayoutShape(rom, peer_layout));
   auto status = other.Check(peer, footprint((slot + 6) % 12, opposite), true);
+  evidence->receiving =
+      status.ok() ? "clear_fixed_ceiling" : "fixed_ceiling_conflict";
   if (!status.ok())
     return absl::FailedPreconditionError(
         absl::StrFormat("Receiving side of room $%03X door slot %d: %s", room,
@@ -270,9 +306,33 @@ absl::StatusOr<std::vector<WallObstacle>> CollisionRailBounds(Rom* rom,
   return result;
 }
 
+WallPoint DoorApproachAnchor(int slot, DoorDirection dir, DoorType type) {
+  auto [px, py, pw, ph] =
+      DoorPositionManager::GetDoorEditorBounds(slot, dir, type);
+  int x = px / 8, y = py / 8, w = pw / 8, h = ph / 8;
+  switch (dir) {
+    case DoorDirection::North:
+      return {x + (w - 2) / 2, y + h};
+    case DoorDirection::South:
+      return {x + (w - 2) / 2, y - 2};
+    case DoorDirection::West:
+      return {x + w, y + (h - 2) / 2};
+    case DoorDirection::East:
+      return {x - 2, y + (h - 2) / 2};
+  }
+  return {-1, -1};
+}
+
 absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
     Rom& rom, Room& room, int room_id, std::optional<int> entrance_id,
     std::optional<int> door_index, bool oracle) {
+  return ReadFurnishingAccess(rom, room, room_id, entrance_id, door_index,
+                              oracle, nullptr);
+}
+
+absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
+    Rom& rom, Room& room, int room_id, std::optional<int> entrance_id,
+    std::optional<int> door_index, bool oracle, int* origin_plane) {
   auto data = std::make_unique<GameData>();
   RETURN_IF_ERROR(LoadGameData(rom, *data));
   FurnishingAccess access;
@@ -290,22 +350,7 @@ absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
           "Choose an ordinary open entry door; gated door states require their "
           "own approach");
     layer = door.type == DoorType::NormalDoorLower;
-    auto [px, py, pw, ph] = door.GetEditorBounds();
-    int x = px / 8, y = py / 8, w = pw / 8, h = ph / 8;
-    switch (door.direction) {
-      case DoorDirection::North:
-        access.start = {x + (w - 2) / 2, y + h};
-        break;
-      case DoorDirection::South:
-        access.start = {x + (w - 2) / 2, y - 2};
-        break;
-      case DoorDirection::West:
-        access.start = {x + w, y + (h - 2) / 2};
-        break;
-      case DoorDirection::East:
-        access.start = {x - 2, y + (h - 2) / 2};
-        break;
-    }
+    access.start = DoorApproachAnchor(door.position, door.direction, door.type);
     access.origin =
         absl::StrFormat("%s door index %d slot %d", door.GetDirectionName(),
                         *door_index, door.position);
@@ -332,6 +377,8 @@ absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
     blockset = e.blockset_;
     access.origin = absl::StrFormat("entrance $%02X", *entrance_id);
   }
+  if (origin_plane)
+    *origin_plane = layer;
   room.SetGameData(data.get());
   room.LoadRoomGraphics(blockset);
   room.RenderRoomGraphics();
@@ -356,9 +403,8 @@ absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
   return access;
 }
 
-bool CanApproachFurnishings(const FurnishingAccess& access,
-                            const std::vector<WallBounds>& solids,
-                            const std::vector<WallBounds>& goals) {
+std::array<bool, 4096> ReachableFurnishingAnchors(
+    const FurnishingAccess& access, const std::vector<WallBounds>& solids) {
   auto floor = access.walkable;
   for (auto b : solids)
     for (int y = std::max(0, b.y); y < std::min(64, b.y + b.height); ++y)
@@ -370,7 +416,7 @@ bool CanApproachFurnishings(const FurnishingAccess& access,
            floor[(y + 1) * 64 + x + 1];
   };
   if (!stand(access.start.x, access.start.y))
-    return false;
+    return {};
   std::array<bool, 4096> reached{};
   std::deque<WallPoint> queue{access.start};
   reached[access.start.y * 64 + access.start.x] = true;
@@ -386,6 +432,15 @@ bool CanApproachFurnishings(const FurnishingAccess& access,
       }
     }
   }
+  return reached;
+}
+bool CanApproachFurnishings(const FurnishingAccess& access,
+                            const std::vector<WallBounds>& solids,
+                            const std::vector<WallBounds>& goals) {
+  const auto reached = ReachableFurnishingAnchors(access, solids);
+  if (goals.empty())
+    return std::any_of(reached.begin(), reached.end(),
+                       [](bool r) { return r; });
   auto reachable = [&](int x, int y) {
     return x >= 0 && x < 63 && y >= 0 && y < 63 && reached[y * 64 + x];
   };

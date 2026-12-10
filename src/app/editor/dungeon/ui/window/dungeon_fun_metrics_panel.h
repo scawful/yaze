@@ -71,6 +71,7 @@ class DungeonFunMetricsPanel : public WindowContent {
   void DrawHeaderAndRegistryBadge(const core::DungeonEntry* active_dungeon);
   void DrawWhatIfControls(const core::DungeonEntry* active_dungeon);
   void DrawRoomScorecard(const zelda3::RoomFunMetrics& metrics);
+  void DrawRoutePacing(const zelda3::FunMetricsOptions& options);
   void DrawDoorwayHazards(const zelda3::RoomFunMetrics& metrics);
   void DrawTagWarnings(const zelda3::RoomFunMetrics& metrics);
   void DrawPerSpriteTable(const zelda3::RoomFunMetrics& metrics);
@@ -101,6 +102,13 @@ class DungeonFunMetricsPanel : public WindowContent {
   // Read-only snapshots for dungeon rollup rooms not currently loaded in
   // `rooms_`. Cleared whenever `rom_` changes.
   std::unordered_map<int, zelda3::Room> rom_snapshot_cache_;
+  char route_sequence_[1024]{};
+  std::string route_error_;
+  std::string route_plan_error_;
+  std::string route_plan_name_;
+  zelda3::DungeonRouteLegs route_legs_;
+  std::optional<zelda3::DungeonRoutePacing> measured_route_;
+  std::optional<zelda3::DungeonRoutePacing> baseline_route_;
 };
 
 }  // namespace editor

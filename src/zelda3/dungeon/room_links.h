@@ -9,7 +9,8 @@
 //   hooked (ReadDungeonEntranceTarget).
 // - Header destinations: a stair or holewarp byte keeps the source room's
 //   high byte ($A1). Byte 0 is room $x00 when a stair, hole or warp uses it;
-//   an unused byte 0 is no reference. Results past 0x127 are not rooms.
+//   an unused byte 0 is no reference. OOSS v1 hooks can replace the target
+//   with a 16-bit room or clear the high byte when returning from expanded rooms.
 // - Grid neighbors: edge doors lead to +-1 / +-16 on the same $A1 page, with
 //   no wrap across a row or page edge (DungeonNeighborRoom).
 // - Teleport doors (door type 0x46 on an east or west wall): the edge
@@ -82,6 +83,38 @@ enum class RoomDoorRole : uint8_t {
   kKeyStairs,  // Locks a stair object; the stair object is the link.
 };
 const char* RoomDoorRoleName(RoomDoorRole role);
+bool IsOuterDoorPosition(int direction, int position);
+
+enum class DungeonTransitionTrigger {
+  kStair,
+  kPit,
+  kWarpTile,
+  kEastDoor,
+  kWestDoor
+};
+
+enum class DungeonTransitionMethod {
+  kVanillaHeader,
+  kOossOverride,
+  kOossFallback,
+  kOossUnstagedFallback,
+  kUnsupported,
+};
+
+struct DungeonTransitionResolution {
+  int vanilla_destination = -1;
+  int destination = -1;  // Unknown if the installed dispatcher cannot be read.
+  int override_destination = -1;
+  DungeonTransitionMethod method = DungeonTransitionMethod::kUnsupported;
+};
+
+const char* DungeonTransitionMethodName(DungeonTransitionMethod method);
+
+// Read the effective compiled target of an active header trigger. Engine slot
+// zero is the hole/warp, slots 1..4 are collision replay indices 0..3.
+DungeonTransitionResolution ResolveDungeonTransition(
+    const Rom& rom, int source_room, int engine_slot, uint8_t header_byte,
+    DungeonTransitionTrigger trigger = DungeonTransitionTrigger::kStair);
 
 // Per-room facts that decide the room's outgoing links. Plain data so tests
 // can build them.
@@ -107,6 +140,12 @@ struct RoomLinkFacts {
   bool in_pit_damage_table = false;
   uint8_t holewarp_byte = 0;
   std::array<uint8_t, 4> stair_bytes{};
+  // Filled by the ROM-backed collector. Hand-built facts use vanilla bytes.
+  struct Transitions {
+    std::array<DungeonTransitionResolution, 4> stairs;
+    DungeonTransitionResolution pit, warp_tile, east_door, west_door;
+  };
+  std::optional<Transitions> transitions;
   // Header slots used by stair objects in this room.
   std::array<bool, 4> stair_slot_used{};
   std::array<bool, 4> stair_slot_estimated{};  // Placement order, not replay.
@@ -144,6 +183,7 @@ struct RoomLink {
   bool owner_ok = false;  // Same area: may carry dungeon ownership.
   std::string detail;
   RoomHolewarpCause holewarp_cause = RoomHolewarpCause::kNone;
+  std::optional<DungeonTransitionResolution> transition;
 };
 
 // Facts of a room, or nullptr when `room_id` is not a room or not known.
@@ -197,8 +237,8 @@ bool IsPitTileAttribute(uint8_t attribute);
 bool IsWarpTileAttribute(uint8_t attribute);
 
 // Facts available directly from the current editable room: header, placed
-// objects, sprites, custom collision and door roles. Does not read the ROM or
-// resolve staircase slots. Useful for immediate editor feedback; use the full
+// objects, sprites, custom collision and door roles. Resolves destinations
+// using the room's ROM without replaying staircase slots. Use the full
 // collector below to include layout/drawn tiles and staircase replay.
 RoomLinkFacts CollectLoadedRoomLinkFacts(const Room& room,
                                          const PitDamageTable* pit_table);

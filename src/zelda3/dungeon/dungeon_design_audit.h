@@ -122,6 +122,8 @@ struct DungeonDesignRoomInput {
   std::vector<DungeonDesignPotItem> pot_items;
   // Destination rooms of header staircase slots 0..3, or -1 when unused.
   std::array<int, 4> stair_targets = {-1, -1, -1, -1};
+  // Oracle's expanded dispatcher can route to a separately authored landing.
+  std::array<bool, 4> stair_uses_expanded_dispatch{};
 };
 
 struct DungeonDesignFinding {

@@ -230,7 +230,12 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
     // Room 000 is a valid destination. The runtime writes the header byte to
     // $A0 and keeps $A1, so $119 slot $1D leads to $11D; zero is not a
     // sentinel for a consumed slot.
-    const int stair_room = room.staircase_destination_room(slot);
+    const int stair_room =
+        slot_consumed[slot] && room.rom()
+            ? zelda3::ResolveDungeonTransition(*room.rom(), room_id, slot + 1,
+                                               room.staircase_room(slot))
+                  .destination
+            : room.staircase_destination_room(slot);
     const bool header_valid = stair_room >= 0 && stair_room < active_room_count;
     if (slot_consumed[slot]) {
       if (header_valid) {
@@ -270,7 +275,7 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
   const auto& facts = link_facts ? *link_facts : loaded_facts;
   const auto shared_links = zelda3::CollectRoomLinks(
       room_id, [&](int id) { return id == room_id ? &facts : nullptr; },
-      warp_tag_ids);
+      warp_tag_ids, active_room_count);
   for (const auto& shared : shared_links) {
     if (!shared.strong || shared.to < 0 ||
         (shared.kind != zelda3::RoomReferenceKind::kHolewarp &&

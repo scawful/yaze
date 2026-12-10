@@ -14,6 +14,7 @@
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "unit/zelda3/dungeon/room_census_test_rom.h"
+#include "zelda3/dungeon/dungeon_key_order.h"
 
 namespace yaze::cli {
 namespace {
@@ -239,6 +240,48 @@ TEST(ProgressionAuditTest, RulesPassAndFail) {
   EXPECT_EQ(audit.items.at("Boomerang").given_by, std::vector<int>{0x02A});
 }
 
+TEST(DungeonKeyOrderTest, GivesBothGoodAndIrreversiblyBadSpend) {
+  // One loose key. One door gives immediate access to the goal. The other
+  // has no key. Counting two locks and one key would miss the winning order.
+  auto result = zelda3::AnalyzeDungeonKeyOrders(
+      {{0, 1}, {1, 0}, {2, 0}}, {{0, 1, "optional"}, {0, 2, "required"}}, 0, 2,
+      0);
+  ASSERT_TRUE(result.ok()) << result.status();
+  ASSERT_TRUE(result->goal_order && result->stranded_order);
+  EXPECT_EQ(*result->goal_order, std::vector<std::string>{"required"});
+  EXPECT_EQ(*result->stranded_order, std::vector<std::string>{"optional"});
+  EXPECT_TRUE(result->exhausted);
+}
+
+TEST(DungeonKeyOrderTest, AlternateLockOrderCanRecoverWithOneTimeSource) {
+  auto result = zelda3::AnalyzeDungeonKeyOrders(
+      {{0, 0}, {1, 1}, {2, 0}, {3, 0}},
+      {{0, 1, "side"}, {0, 2, "goal"}, {1, 3, ""}}, 0, 2, 1);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_TRUE(result->goal_order.has_value());
+  EXPECT_FALSE(result->stranded_order.has_value());
+  EXPECT_TRUE(result->exhausted);
+}
+
+TEST(DungeonKeyOrderTest, BoundedSearchDoesNotClaimNoWitness) {
+  auto result = zelda3::AnalyzeDungeonKeyOrders({{0, 1}, {1, 0}},
+                                                {{0, 1, "door"}}, 0, 1, 0, 1);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->goal_order.has_value());
+  EXPECT_FALSE(result->stranded_order.has_value());
+  EXPECT_FALSE(result->exhausted);
+}
+
+TEST(DungeonKeyOrderTest, FreeCycleCannotFarmOneSource) {
+  auto result = zelda3::AnalyzeDungeonKeyOrders(
+      {{0, 1}, {1, 0}, {2, 0}, {3, 0}},
+      {{0, 1, ""}, {1, 2, "first"}, {2, 3, "second"}}, 0, 3, 0);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->goal_order.has_value());
+  ASSERT_TRUE(result->stranded_order.has_value());
+  EXPECT_EQ(*result->stranded_order, std::vector<std::string>{"first"});
+}
+
 // --- Handlers on the synthetic census ROM ---------------------------------
 
 constexpr int kDarkRoom = 0x055;
@@ -279,6 +322,51 @@ TEST_F(ProgressionHandlerTest, KeyBalanceRunsWithoutLocks) {
   for (const auto& dungeon : json.at("dungeons")) {
     EXPECT_EQ(dungeon.at("small_key_doors").get<int>(), 0);
   }
+}
+
+TEST_F(ProgressionHandlerTest, KeyOrderReadsReciprocalDoorFacesFromCartridge) {
+  auto bytes = BuildProgressionTestRom();
+  using zelda3::test::SetTestRoom;
+  using zelda3::test::TestRoomStream;
+  // One key at entry. Room 00 has an east lock to 01 and a south lock to 10.
+  // Both far rooms are dead ends, so a player spending south misses the goal.
+  SetTestRoom(bytes, 0, 0x60400,
+              TestRoomStream({}, {{0x63, 0x1C}, {0x61, 0x1C}}), 0x9100, {});
+  SetTestRoom(bytes, 1, 0x60500, TestRoomStream({}, {{0x02, 0x1C}}), 0x9120,
+              {});
+  SetTestRoom(bytes, 0x10, 0x60600, TestRoomStream({}, {{0x00, 0x1C}}), 0x9140,
+              {});
+  ASSERT_TRUE(rom_.LoadFromData(std::move(bytes)).ok());
+  handlers::DungeonKeyBalanceCommandHandler handler;
+  std::string output;
+  auto status =
+      handler.Run({"--dungeon=ID00", "--start-room=0", "--goal-room=1",
+                   "--starting-keys=1", "--format=json"},
+                  &rom_, &output);
+  ASSERT_TRUE(status.ok()) << status << output;
+  const auto report = nlohmann::json::parse(output).at("Dungeon Key Order");
+  EXPECT_EQ(report.at("modeled_seams"), 2);
+  EXPECT_EQ(report.at("goal").at("spend_order").at(0),
+            "0x000/door/0<->0x001/door/0");
+  EXPECT_EQ(report.at("stranded").at("spend_order").at(0),
+            "0x000/door/1<->0x010/door/0");
+  EXPECT_EQ(report.at("gameplay_verdict"), "unknown");
+}
+
+TEST_F(ProgressionHandlerTest, KeyOrderDoesNotFollowUnmodeledWarp) {
+  handlers::DungeonKeyBalanceCommandHandler handler;
+  std::string output;
+  ASSERT_TRUE(handler
+                  .Run({"--dungeon=ID00", "--start-room=0", "--goal-room=4",
+                        "--format=json"},
+                       &rom_, &output)
+                  .ok())
+      << output;
+  const auto report = nlohmann::json::parse(output).at("Dungeon Key Order");
+  EXPECT_EQ(report.at("start_room"), "0x000");
+  EXPECT_EQ(report.at("goal").at("status"), "absent_in_model");
+  EXPECT_EQ(report.at("stranded").at("status"), "witness_found");
+  EXPECT_EQ(report.at("gameplay_verdict"), "unknown");
 }
 
 TEST_F(ProgressionHandlerTest, AuditFailsOnDarkRoomAndExitsNonZero) {

@@ -46,6 +46,7 @@
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layout.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/dungeon/track_collision_generator.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
@@ -641,46 +642,33 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
   }
   formatter.EndArray();
 
-  // Export Staircases
-  formatter.BeginArray("staircases");
-  for (const auto& stair : room.GetStairs()) {
-    formatter.BeginObject();
-    formatter.AddField("tile_x",
-                       stair.id);  // 'id' field stores X in struct staircase
-    formatter.AddField(
-        "tile_y", stair.room);  // 'room' field stores Y in struct staircase
-    formatter.AddField("label", stair.label);
-    formatter.EndObject();
-  }
-  formatter.EndArray();
-
-  if (relationships || parser.HasFlag("include-staircase-resolution")) {
-    zelda3::RoomLayout layout(rom);
-    const auto layout_status = layout.LoadLayout(room.layout_id());
-    auto input = zelda3::MakeRoomCollisionInput(room);
-    const auto& prefix = layout.GetObjects();
-    input.objects.insert(input.objects.begin(), prefix.begin(), prefix.end());
-    const auto resolutions = zelda3::ResolveVanillaStaircaseSlots(*rom, input);
-    formatter.BeginObject("staircase_resolution");
-    formatter.AddField("model", "vanilla_collision_preview");
-    formatter.AddField("runtime_qualified", false);
-    formatter.AddField("layout_loaded", layout_status.ok());
-    formatter.AddField("custom_collision", room.has_custom_collision());
-    formatter.BeginArray("objects");
+  // The engine assigns destination slots by collision replay, including the
+  // room layout prefix. Placement order alone can name a different room.
+  zelda3::RoomLayout layout(rom);
+  const auto layout_status = layout.LoadLayout(room.layout_id());
+  auto input = zelda3::MakeRoomCollisionInput(room);
+  const auto& prefix = layout.GetObjects();
+  input.objects.insert(input.objects.begin(), prefix.begin(), prefix.end());
+  const auto resolutions = zelda3::ResolveVanillaStaircaseSlots(*rom, input);
+  auto write_staircases = [&](bool detailed) {
     for (const auto& resolution : resolutions) {
       if (resolution.object_index < prefix.size())
         continue;
       const auto index = resolution.object_index - prefix.size();
       const auto& object = tile_objects[index];
       formatter.BeginObject();
-      formatter.AddField("object_index", static_cast<int>(index));
-      formatter.AddHexField("object_id", object.id_, 3);
-      formatter.AddField("x", object.x());
-      formatter.AddField("y", object.y());
-      formatter.AddField("stream_index", object.GetLayerValue());
-      if (relationships) {
-        // stream_index in the legacy staircase report means the list number.
-        formatter.AddField("object_list", object.GetLayerValue());
+      if (detailed) {
+        formatter.AddField("object_index", static_cast<int>(index));
+        formatter.AddHexField("object_id", object.id_, 3);
+        formatter.AddField("x", object.x());
+        formatter.AddField("y", object.y());
+        formatter.AddField("stream_index", object.GetLayerValue());
+        if (relationships) {
+          formatter.AddField("object_list", object.GetLayerValue());
+        }
+      } else {
+        formatter.AddField("tile_x", object.x());
+        formatter.AddField("tile_y", object.y());
       }
       const char* status = "trigger_unavailable";
       switch (resolution.status) {
@@ -699,7 +687,8 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
           status = "too_many_stairs";
           break;
       }
-      formatter.AddField("vanilla_status", status);
+      if (detailed)
+        formatter.AddField("vanilla_status", status);
       if (resolution.slot && layout_status.ok()) {
         formatter.AddField("vanilla_slot", *resolution.slot);
         formatter.AddHexField("vanilla_destination_room",
@@ -708,22 +697,60 @@ absl::Status WriteSavedRoom(Rom* rom, const resources::ArgumentParser& parser,
         formatter.AddField("vanilla_arrival_plane",
                            room.staircase_plane(*resolution.slot));
       }
+      int destination = -1;
       if (!layout_status.ok())
         status = "layout_unavailable";
       if (room.has_custom_collision())
         status = "custom_collision";
+      if (resolution.slot && layout_status.ok() &&
+          !room.has_custom_collision()) {
+        const int engine_slot = *resolution.slot + 1;
+        const auto transition = zelda3::ResolveDungeonTransition(
+            *rom, room.id(), engine_slot,
+            room.staircase_room(*resolution.slot));
+        formatter.AddField("engine_slot", engine_slot);
+        formatter.AddField(
+            "destination_source",
+            zelda3::DungeonTransitionMethodName(transition.method));
+        if (transition.override_destination >= 0) {
+          formatter.AddHexField("override_destination_room",
+                                transition.override_destination, 3);
+        }
+        destination = transition.destination;
+        if (destination >= 0) {
+          formatter.AddHexField("destination_room", transition.destination, 3);
+        } else {
+          status = "unsupported_dispatch";
+        }
+      }
+      if (!detailed) {
+        formatter.AddField("label",
+                           destination >= 0
+                               ? absl::StrFormat("To 0x%03X", destination)
+                               : std::string("Unresolved stair"));
+      }
       formatter.AddField("status", status);
       if (resolution.slot && layout_status.ok() &&
           !room.has_custom_collision()) {
         formatter.AddField("slot", *resolution.slot);
-        formatter.AddHexField("destination_room",
-                              room.staircase_destination_room(*resolution.slot),
-                              3);
         formatter.AddField("arrival_plane",
                            room.staircase_plane(*resolution.slot));
       }
       formatter.EndObject();
     }
+  };
+  formatter.BeginArray("staircases");
+  write_staircases(false);
+  formatter.EndArray();
+  if (relationships || parser.HasFlag("include-staircase-resolution")) {
+    formatter.BeginObject("staircase_resolution");
+    formatter.AddField("model", "vanilla_collision_preview");
+    formatter.AddField("destination_model", "compiled_transition_dispatch");
+    formatter.AddField("runtime_qualified", false);
+    formatter.AddField("layout_loaded", layout_status.ok());
+    formatter.AddField("custom_collision", room.has_custom_collision());
+    formatter.BeginArray("objects");
+    write_staircases(true);
     formatter.EndArray();
     formatter.EndObject();
   }

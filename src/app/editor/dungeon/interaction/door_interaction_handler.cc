@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 
 // Project headers
@@ -30,6 +31,37 @@ ImVec2 EstimateBadgeTextSize(const std::string& label) {
   // Overlay hit-testing can run from headless interaction tests before ImGui has
   // baked a font atlas. Keep the clickable region independent of font state.
   return ImVec2(std::max(1.0f, static_cast<float>(label.size()) * 7.0f), 14.0f);
+}
+
+// A legacy conflict can be removed or left alone while editing another door.
+// Reject only changes that introduce a conflicting occupant at a slot.
+absl::Status CheckChangedSlots(const std::vector<zelda3::Room::Door>& before,
+                               const std::vector<zelda3::Room::Door>& after) {
+  auto by_slot = [](const std::vector<zelda3::Room::Door>& doors) {
+    std::map<std::pair<zelda3::DoorDirection, int>,
+             std::vector<zelda3::DoorType>>
+        groups;
+    for (const auto& door : doors)
+      groups[{door.direction, door.position}].push_back(door.type);
+    for (auto& [slot, types] : groups)
+      std::sort(types.begin(), types.end());
+    return groups;
+  };
+  const auto previous = by_slot(before);
+  for (const auto& [slot, types] : by_slot(after)) {
+    if (types.size() == 1 ||
+        (types.size() == 2 && zelda3::IsExitMarkerPair(types[0], types[1])))
+      continue;
+    const auto old = previous.find(slot);
+    if (old != previous.end() &&
+        std::includes(old->second.begin(), old->second.end(), types.begin(),
+                      types.end()))
+      continue;
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Door slot already used: %s pos=%d",
+                        zelda3::GetDoorDirectionName(slot.first), slot.second));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -169,6 +201,7 @@ absl::Status DoorInteractionHandler::ValidateDoorTypeForFace(
 }
 
 void DoorInteractionHandler::BeginPlacement() {
+  placement_layout_.reset();
   door_placement_mode_ = true;
   ClearSelection();
 }
@@ -401,10 +434,41 @@ void DoorInteractionHandler::DrawGhostPreview() {
   const bool face_supported =
       ValidateDoorTypeForFace(preview_door_type_, detected_door_direction_)
           .ok();
-  const ImVec4 base_color =
-      face_supported ? GetPlacementAccentColor(theme, placement_state,
-                                               theme.dungeon.selection_primary)
-                     : static_cast<ImVec4>(theme.agent.status_error);
+  absl::Status slot_status;
+  absl::Status layout_status;
+  if (room) {
+    slot_status = zelda3::CheckDoorSlotOccupancy(
+        *room, detected_door_direction_, snapped_door_position_,
+        preview_door_type_);
+    if (auto* rom = room->rom(); rom != nullptr && rom->is_loaded()) {
+      if (!placement_layout_ || layout_rom_ != rom ||
+          preview_layout_id_ != room->layout_id() ||
+          layout_revision_ != rom->object_tile_revision()) {
+        placement_layout_ =
+            zelda3::ReadFixedLayoutShape(*rom, room->layout_id());
+        layout_rom_ = rom;
+        layout_revision_ = rom->object_tile_revision();
+        preview_layout_id_ = room->layout_id();
+      }
+      layout_status = placement_layout_->status();
+      const bool marker =
+          preview_door_type_ == zelda3::DoorType::ExitMarker ||
+          preview_door_type_ == zelda3::DoorType::DungeonSwapMarker ||
+          preview_door_type_ == zelda3::DoorType::LayerSwapMarker;
+      if (layout_status.ok() && !marker)
+        layout_status = (**placement_layout_)
+                            .Check(room->id(),
+                                   {footprint.x / 8, footprint.y / 8,
+                                    footprint.width / 8, footprint.height / 8},
+                                   true);
+    }
+  }
+  ImVec4 base_color = GetPlacementAccentColor(theme, placement_state,
+                                              theme.dungeon.selection_primary);
+  if (!face_supported || !slot_status.ok())
+    base_color = static_cast<ImVec4>(theme.agent.status_error);
+  else if (!layout_status.ok())
+    base_color = static_cast<ImVec4>(theme.agent.status_warning);
 
   // Draw semi-transparent filled rectangle
   ImVec4 fill_vec(base_color.x, base_color.y, base_color.z, 0.31f);
@@ -437,6 +501,12 @@ void DoorInteractionHandler::DrawGhostPreview() {
   std::string label = type_name + " (" + dir_name + ")";
   if (!face_supported) {
     label += " - unsupported face";
+  } else if (!slot_status.ok()) {
+    label += " - occupied slot";
+  } else if (!layout_status.ok()) {
+    label += absl::IsFailedPrecondition(layout_status)
+                 ? " - fixed layout conflict"
+                 : " - layout unverified";
   }
 
   ImVec2 text_pos(preview_start.x, preview_start.y - 16 * scale);
@@ -476,6 +546,12 @@ void DoorInteractionHandler::DrawGhostPreview() {
   DrawPlacementCapacityBadge(draw_list, badge_min, theme, placement_state,
                              badge_text);
 
+  if ((!slot_status.ok() || !layout_status.ok()) &&
+      ImGui::IsMouseHoveringRect(preview_start, preview_end)) {
+    const auto& status = !slot_status.ok() ? slot_status : layout_status;
+    ImGui::SetTooltip("%s", std::string(status.message()).c_str());
+    return;
+  }
   // Capacity tooltip when at/near limit
   if (capacity_state != GhostCapacityState::kNormal &&
       ImGui::IsMouseHoveringRect(preview_start, preview_end)) {
@@ -764,13 +840,12 @@ void DoorInteractionHandler::ClearSelection() {
 bool DoorInteractionHandler::PreflightDoors(
     const std::vector<zelda3::Room::Door>& candidate) {
   mutation_status_ = absl::OkStatus();
-  if (!door_mutation_preflight_) {
-    return true;
-  }
   const auto* source_context = ctx_;
   const int room_id = ctx_->current_room_id;
   const auto* source_room = GetCurrentRoom();
-  mutation_status_ = door_mutation_preflight_(room_id, candidate);
+  mutation_status_ = CheckChangedSlots(source_room->GetDoors(), candidate);
+  if (mutation_status_.ok() && door_mutation_preflight_)
+    mutation_status_ = door_mutation_preflight_(room_id, candidate);
   if (mutation_status_.ok() &&
       (ctx_ != source_context || !HasValidContext() ||
        ctx_->current_room_id != room_id || GetCurrentRoom() != source_room)) {
@@ -1072,6 +1147,13 @@ void DoorInteractionHandler::PlaceDoorAtSnappedPosition(int canvas_x,
       !face_status.ok()) {
     placement_block_reason_ = PlacementBlockReason::kUnsupportedFace;
     mutation_status_ = face_status;
+    return;
+  }
+
+  mutation_status_ = zelda3::CheckDoorSlotOccupancy(*room, direction, position,
+                                                    preview_door_type_);
+  if (!mutation_status_.ok()) {
+    placement_block_reason_ = PlacementBlockReason::kSlotOccupied;
     return;
   }
 

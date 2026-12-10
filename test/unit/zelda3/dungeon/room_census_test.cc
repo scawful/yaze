@@ -37,6 +37,102 @@ namespace {
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 
+class DungeonTransitionResolverTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    auto& bytes = rom.mutable_vector();
+    bytes.resize(0x400000);
+    Put(0xC3D0, {0x22, 0x0c, 0x9e, 0x6c, 0xea, 0xea});   // Indexed stair.
+    Put(0x394BA, {0xaf, 0x00, 0xc0, 0x7e, 0x85, 0xa0});  // Vanilla pit.
+    Put(0x3D146, {0x22, 0x41, 0x9e, 0x6c, 0xea, 0xea});  // Oracle warp.
+    Put(0x361E00, {'O', 'O', 'S', 'S', 1, 0, 3, 0, 0xca, 0x9e, 0x6c, 0});
+    Put(0x361E56, {0xbf, 0xca, 0x9e, 0x6c});
+    Put(0x361E66, {0xdf, 0xcc, 0x9e, 0x6c});
+    Put(0x361E6E, {0xbf, 0xcd, 0x9e, 0x6c});
+    Put(0x361ECA, {0xcc, 0, 2, 0x2f, 1, 0x2a, 1, 0, 0x2b, 1, 0x20, 0, 1, 0x41,
+                   1, 0xff, 0xff});
+    Put(0x110000 + 2 * 0x12f, {0x00, 0x80});
+  }
+  void Put(size_t offset, std::initializer_list<uint8_t> data) {
+    std::copy(data.begin(), data.end(), rom.mutable_vector().begin() + offset);
+  }
+  Rom rom;
+};
+
+TEST_F(DungeonTransitionResolverTest, DistinguishesOverrideReturnAndRawHeader) {
+  auto se = ResolveDungeonTransition(rom, 0xcc, 2, 0xce);
+  EXPECT_EQ(se.method, DungeonTransitionMethod::kOossOverride);
+  EXPECT_EQ(se.override_destination, 0x12f);
+  EXPECT_EQ(se.vanilla_destination, 0xce);
+  EXPECT_EQ(se.destination, 0x12f);
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 1, 0xdc).destination, 0xdc);
+  auto back = ResolveDungeonTransition(rom, 0x12f, 1, 0xcc);
+  EXPECT_EQ(back.method, DungeonTransitionMethod::kOossFallback);
+  EXPECT_EQ(back.vanilla_destination, 0x1cc);
+  EXPECT_EQ(back.destination, 0xcc);
+}
+
+TEST_F(DungeonTransitionResolverTest, ChecksStagedHeaderForBothExpandedRanges) {
+  Put(0x110000 + 2 * 0x12f, {0xff, 0x7f});
+  auto se = ResolveDungeonTransition(rom, 0xcc, 2, 0xce);
+  EXPECT_EQ(se.method, DungeonTransitionMethod::kOossUnstagedFallback);
+  EXPECT_EQ(se.destination, 0xce);
+  EXPECT_EQ(se.override_destination, 0x12f);
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0x20, 1, 0).destination, 0);
+  Put(0x117e00 + 2, {0x01, 0x80});  // $22:FE00 + 2*(0x141-0x140)
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0x20, 1, 0).destination, 0x141);
+}
+
+TEST_F(DungeonTransitionResolverTest,
+       ResolvesOnlyTheInstalledHookForEachTrigger) {
+  Put(0x110000 + 2 * 0x12b, {0x00, 0x80});
+  auto warp = ResolveDungeonTransition(rom, 0x12a, 0, 0,
+                                       DungeonTransitionTrigger::kWarpTile);
+  auto pit = ResolveDungeonTransition(rom, 0x12a, 0, 0,
+                                      DungeonTransitionTrigger::kPit);
+  EXPECT_EQ(warp.destination, 0x12b);
+  EXPECT_EQ(pit.destination, 0x100);
+  EXPECT_EQ(pit.method, DungeonTransitionMethod::kVanillaHeader);
+  Put(0xc3d0, {0xbf, 1, 0xc0, 0x7e, 0x85, 0xa0});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 2, 0).destination, 0);
+}
+
+TEST_F(DungeonTransitionResolverTest,
+       RejectsStaleDescriptorAndUnterminatedTable) {
+  Put(0x361E08, {0x00, 0x9f, 0x6c, 0});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 2, 0xce).destination, -1);
+  Put(0x361E08, {0xca, 0x9e, 0x6c, 0});
+  Put(0x361ECA + 15, {0x00, 0x00});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 2, 0xce).destination, -1);
+  Put(0x361E00, {0});
+  EXPECT_EQ(ResolveDungeonTransition(rom, 0xcc, 2, 0xce).method,
+            DungeonTransitionMethod::kUnsupported);
+}
+
+TEST_F(DungeonTransitionResolverTest,
+       DistinctPitAndWarpDestinationsSurviveGraphCollection) {
+  RoomLinkFacts room;
+  room.room_id = 0x12a;
+  room.has_pits = true;
+  room.has_warp_tiles = true;
+  Put(0x110000 + 2 * 0x12b, {0x00, 0x80});
+  auto& targets = room.transitions.emplace();
+  targets.pit = ResolveDungeonTransition(rom, room.room_id, 0, 0,
+                                         DungeonTransitionTrigger::kPit);
+  targets.warp_tile = ResolveDungeonTransition(
+      rom, room.room_id, 0, 0, DungeonTransitionTrigger::kWarpTile);
+  const auto links = CollectRoomLinks(
+      room.room_id,
+      [&](int id) { return id == room.room_id ? &room : nullptr; }, {}, 0x150);
+  ASSERT_EQ(links.size(), 2u);
+  EXPECT_TRUE(links[0].strong);
+  EXPECT_EQ(links[0].holewarp_cause, RoomHolewarpCause::kPits);
+  EXPECT_EQ(links[0].to, 0x100);
+  EXPECT_TRUE(links[1].strong);
+  EXPECT_EQ(links[1].holewarp_cause, RoomHolewarpCause::kWarpTiles);
+  EXPECT_EQ(links[1].to, 0x12b);
+}
+
 TEST(StopTokenTest, EmptyTokenAndUnstoppableSourceIgnoreStopRequests) {
   EXPECT_FALSE(util::StopToken{}.stop_requested());
   util::StopSource source(util::kNoStopState);

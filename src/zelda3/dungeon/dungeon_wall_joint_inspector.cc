@@ -753,6 +753,21 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
   std::vector<ObjectDrawer::TileTrace> obj_trace;
   drawer.SetTraceCollector(&obj_trace, /*trace_only=*/true);
 
+  // Projects can supply their measured assemblies alongside other native
+  // resources. Only collect complete object traces when measurements exist.
+  auto contact_path = request.contact_library;
+  if (contact_path.empty() && !request.code_folder.empty()) {
+    auto candidate =
+        request.code_folder / "Scripts/Rooms/data/dungeon_contact_library.json";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec))
+      contact_path = std::move(candidate);
+  }
+  std::vector<StairContactFamily> contacts;
+  if (!contact_path.empty()) {
+    ASSIGN_OR_RETURN(contacts, ReadStairContactLibrary(contact_path));
+  }
+  std::vector<StairContactTrace> contact_traces;
   int next_draw_order = 0;
 
   auto append_object_traces = [&](const RoomObject& obj,
@@ -855,6 +870,11 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
         reset_events = false;
         append_object_traces(render_obj, "room_object", list,
                              static_cast<int>(i));
+        if (!contacts.empty() && !objs[i].is_expanded_) {
+          contact_traces.push_back({static_cast<int>(i), objs[i].id_,
+                                    objs[i].size(), list, objs[i].x(),
+                                    objs[i].y(), obj_trace});
+        }
       }
     }
   }
@@ -1151,6 +1171,20 @@ absl::StatusOr<WallJointInspectResult> InspectWallJoint(
                  &result.effective_layer, &result.composition_mode,
                  &result.same_layer_overwritten_count, &result.bg_composited);
 
+  if (!contact_path.empty()) {
+    result.contact_library = contact_path.string();
+    auto owner = [](const std::optional<WallJointWriterEntry>& writer) {
+      if (!writer || writer->source_kind == "unmodeled" ||
+          writer->source_kind == "layout_background")
+        return StairContactFinalOwner{};
+      return StairContactFinalOwner{true, writer->source_kind == "room_object"
+                                              ? writer->object_index
+                                              : -1};
+    };
+    result.stair_contacts = InspectStairContactCell(
+        contacts, contact_traces, request.tile_x, request.tile_y,
+        {owner(result.final_bg1_writer), owner(result.final_bg2_writer)});
+  }
   result.bg1_tile = DecodeWallJointWord(result.bg1_word);
   result.bg2_tile = DecodeWallJointWord(result.bg2_word);
   if (result.effective_layer == "bg1") {

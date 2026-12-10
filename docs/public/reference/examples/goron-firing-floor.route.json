@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "legs": [
+    {
+      "id": "d7_firing_square_to_switch",
+      "room": "0xD7",
+      "from": "0xD7:pale firing square",
+      "to": "0xD7:north switch",
+      "mechanic": "bombchu_turn",
+      "capabilities": ["foot", "Bombchus"],
+      "note": "Compare the unmarked floor with the marked revision. Follow one miss and one successful shot from the same approach.",
+      "advisory": true,
+      "evidence": "Oracle AFS scratchpad/handoffs/goron_mines_design_pass_2026-12-03/REVIEW.md",
+      "design_references": [
+        {
+          "work": "Oracle of Secrets",
+          "example": "Goron Mines firing square",
+          "player_action": "Step between the two boulders, face north and send a Bombchu around the bend.",
+          "review_question": "On arrival, can a new player pick out the firing position, see the switch and afford a second shot?",
+          "source": "Oracle AFS scratchpad/handoffs/goron_mines_design_pass_2026-12-03/REVIEW.md"
+        },
+        {
+          "work": "Oracle of Ages",
+          "example": "Moonlit Grotto reflector and bridge",
+          "player_action": "Rotate a reflector and bank a seed into a lever to change the bridge.",
+          "review_question": "From the firing square, which part of the Bombchu's path can the player predict before firing?",
+          "source": "https://www.zeldadungeon.net/oracle-of-ages-walkthrough/moonlit-grotto/"
+        },
+        {
+          "work": "Oracle of Seasons",
+          "example": "Explorer's Crypt magnetic ball",
+          "player_action": "Guide the ball off a ledge, then bring it onto a switch on the lower floor.",
+          "review_question": "Can the player follow the moving object to its destination and see what changed when it arrived?",
+          "source": "https://www.zeldadungeon.net/oracle-of-seasons-walkthrough/explorers-crypt/"
+        },
+        {
+          "work": "A Link to the Past",
+          "example": "Tower of Hera crystal switch",
+          "player_action": "Throw the boomerang at a crystal to lower the barrier on the way to the map chest.",
+          "review_question": "Can the player see the route opened by a successful ranged hit?",
+          "source": "https://www.zeldadungeon.net/a-link-to-the-past-walkthrough/tower-of-hera/"
+        }
+      ]
+    }
+  ]
+}

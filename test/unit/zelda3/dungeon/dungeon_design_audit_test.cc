@@ -306,6 +306,18 @@ TEST(DungeonDesignAuditTest, DuplicateDoorSlotIsAnError) {
   EXPECT_EQ(duplicates, 1u);
 }
 
+TEST(DungeonDesignAuditTest, ExitMarkerAndNormalDoorUseOneSlot) {
+  auto room = Room(0x147);
+  room.doors = {{1, 1, 0}, {1, 1, 0x12}};
+  EXPECT_EQ(
+      CountRule(Audit({room}, {room.room_id}), kRuleDoorSeamAndDuplicateSlot),
+      0u);
+  room.doors.push_back({1, 1, 0x12});
+  EXPECT_EQ(
+      CountRule(Audit({room}, {room.room_id}), kRuleDoorSeamAndDuplicateSlot),
+      1u);
+}
+
 TEST(DungeonDesignAuditTest, DoorSeamPartnerPositionAndShutterSymmetry) {
   // Room 0x31's south wall meets room 0x41's north wall.
   auto upper = Room(0x31);

@@ -34,11 +34,12 @@ class DungeonPathAuditCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "dungeon-path-audit"; }
   std::string GetDescription() const {
     return "Audit foot, Roc's Feather, and minecart reachability and detect "
-           "cart bypasses across dungeon rooms";
+           "cart bypasses, or evaluate an Oracle D4 replay assertion";
   }
   std::string GetUsage() const override {
     return "dungeon-path-audit [--room <hex> | --rooms <hex,hex,...> | "
-           "--entrance <hex> | --all] [--feather-span <tiles>] "
+           "--entrance <hex> | --all | --assert <check> --receipt <file> "
+           "--oracle-root <trusted_checkout>] [--feather-span <tiles>] "
            "[--only-issues] [--format <json|text>]";
   }
 

@@ -17,6 +17,7 @@ class DungeonWallProfileCommandHandler : public resources::CommandHandler {
            "[--output=<fresh-preview.asm>] [--tile=<x,y>] "
            "[--layer=<auto|bg1|bg2>] [--radius=<0..8>] "
            "[--project=<project.yaze>] [--no-usage-scan] "
+           "[--contact-library=<dungeon_contact_library.json>] "
            "[--crop-out=<fresh-crop.png>]";
   }
   bool RequiresRomForArgs(

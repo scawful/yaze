@@ -140,6 +140,10 @@ struct DungeonPathRoomInput {
   bool has_collision_maps = false;
   // Resolved destination room IDs for staircase slots 0..3 (-1 if unused).
   std::array<int, 4> stair_targets = {-1, -1, -1, -1};
+  // Collision replay's header slot for each entry in objects, excluding the
+  // layout prefix. -1 means unresolved. Empty preserves the legacy ordinal
+  // convention for callers supplying a precomputed synthetic input.
+  std::vector<int> stair_slots_by_object;
 };
 
 struct RoomPathAudit {

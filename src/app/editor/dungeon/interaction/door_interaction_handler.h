@@ -14,6 +14,7 @@
 #include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/expanded_entity_catalog.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_pattern.h"
 
 namespace yaze {
 namespace editor {
@@ -69,6 +70,7 @@ class DoorInteractionHandler : public BaseEntityHandler {
     kInvalidPosition,
     kStorageValidation,
     kUnsupportedFace,
+    kSlotOccupied,
   };
   enum class GhostCapacityState {
     kNormal = 0,
@@ -247,6 +249,10 @@ class DoorInteractionHandler : public BaseEntityHandler {
   bool door_placement_mode_ = false;
   PlacementBlockReason placement_block_reason_ = PlacementBlockReason::kNone;
   zelda3::DoorType preview_door_type_ = zelda3::DoorType::NormalDoor;
+  Rom* layout_rom_ = nullptr;
+  int preview_layout_id_ = -1;
+  uint64_t layout_revision_ = 0;
+  std::optional<absl::StatusOr<zelda3::FixedLayoutShape>> placement_layout_;
   const zelda3::ExpandedEntityCatalog* expanded_catalog_ = nullptr;
   std::shared_ptr<const zelda3::ExpandedEntityCatalog> expanded_catalog_shared_;
   zelda3::DoorDirection detected_door_direction_ = zelda3::DoorDirection::North;

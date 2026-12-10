@@ -19,6 +19,7 @@ struct ProgressionDoor {
   int type = 0;       // zelda3::DoorType value
   int direction = 0;  // 0 north, 1 south, 2 west, 3 east
   int along = 0;      // tile coordinate along the wall
+  bool outer = false;
 };
 
 // Everything the key balance and the progression audit read from one room.
@@ -34,6 +35,7 @@ struct ProgressionRoom {
   std::vector<ProgressionDoor> doors;
   std::vector<int> object_ids;        // unique, sorted
   std::vector<int> collision_values;  // custom collision overrides, unique
+  std::string object_stream_error;    // empty when the room loaded cleanly
 };
 
 // ---------------------------------------------------------------------------
@@ -197,7 +199,8 @@ class DungeonKeyBalanceCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-key-balance [--dungeon <owner id|hex dungeon id>] "
-           "[--project <folder|.yaze>] [--format <json|table>]";
+           "[--project <folder|.yaze>] [--start-room <hex> --goal-room <hex> "
+           "[--starting-keys <N>]] [--format <json|table>]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;

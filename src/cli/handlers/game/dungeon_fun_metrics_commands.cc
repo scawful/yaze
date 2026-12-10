@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -15,6 +16,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "cli/util/hex_util.h"
+#include "core/source_artifact_publisher.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_fun_metrics.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -62,6 +64,57 @@ void AddDoubleField(resources::OutputFormatter& formatter,
   } else {
     formatter.AddField(key, formatted);
   }
+}
+
+absl::StatusOr<zelda3::DungeonRoutePacing> LoadRoutePacing(
+    Rom* rom, const std::vector<int>& visits,
+    zelda3::FunMetricsOptions options) {
+  const auto tables = zelda3::SpritePropertyTable::FromRom(rom);
+  options.property_table = &tables;
+  std::map<int, zelda3::RoomFunMetrics> metrics;
+  std::vector<zelda3::RoomFunMetrics> ordered;
+  for (int id : visits) {
+    if (id >= zelda3::ResolveRoomCount(rom->vector())) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("Room $%03X outside ROM", id));
+    }
+    if (!metrics.contains(id)) {
+      auto room = zelda3::LoadRoomFromRom(rom, id);
+      if (!room.object_load_status().ok())
+        return room.object_load_status();
+      room.LoadSprites(/*resolve_names=*/false);
+      if (!room.AreSpritesLoaded()) {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("Sprite roster unavailable for $%03X", id));
+      }
+      metrics.emplace(id, zelda3::EvaluateRoomFunMetrics(room, options));
+    }
+    ordered.push_back(metrics.at(id));
+  }
+  return zelda3::DescribeDungeonRoutePacing(ordered);
+}
+
+void EmitRoutePacing(resources::OutputFormatter& out, const char* field,
+                     const Rom& rom, const zelda3::DungeonRoutePacing& route) {
+  const auto& bytes = rom.vector();
+  out.BeginObject(field);
+  out.AddField("rom_payload_sha256",
+               core::ComputeSourceArtifactSha256(std::string_view(
+                   reinterpret_cast<const char*>(bytes.data()), bytes.size())));
+  out.AddField("revisits", route.revisits);
+  out.AddField("longest_encounter_stretch", route.longest_encounter_stretch);
+  out.BeginArray("visits");
+  for (const auto& v : route.visits) {
+    out.BeginObject();
+    out.AddHexField("room", v.room_id, 3);
+    out.AddField("previous_visit_index", v.previous_visit);
+    out.AddField("authored_enemies", v.enemy_count);
+    AddDoubleField(out, "peak_hit_hearts", v.peak_hit_hearts);
+    out.AddField("doorway_hazards", v.doorway_hazards);
+    out.EndObject();
+  }
+  out.EndArray();
+  out.EndObject();
 }
 
 bool MatchesDungeonFilter(const zelda3::RoomCensusOwner& owner,
@@ -205,12 +258,32 @@ void EmitVanillaReference(resources::OutputFormatter& formatter,
 
 absl::Status DungeonFunScoreCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  const bool route = parser.GetString("route").has_value();
+  for (const char* name : {"route", "baseline-rom", "route-plan"}) {
+    if ((parser.HasFlag(name) || parser.HasExplicitValue(name)) &&
+        parser.GetString(name).value_or("").empty()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--%s requires a value", name));
+    }
+  }
+  if (route && (parser.GetString("room") || parser.GetString("rooms") ||
+                parser.GetString("dungeon"))) {
+    return absl::InvalidArgumentError(
+        "--route requires an exclusive visit sequence");
+  }
+  if ((parser.HasFlag("baseline-rom") || parser.GetString("baseline-rom")) &&
+      !route) {
+    return absl::InvalidArgumentError("--baseline-rom requires --route");
+  }
+  if ((parser.HasFlag("route-plan") || parser.GetString("route-plan")) &&
+      !route)
+    return absl::InvalidArgumentError("--route-plan requires --route");
   if (!parser.GetString("room").has_value() &&
       !parser.GetString("rooms").has_value() &&
-      !parser.GetString("dungeon").has_value()) {
+      !parser.GetString("dungeon").has_value() && !route) {
     return absl::InvalidArgumentError(
         "Missing required args. Use --room <hex>, --rooms <hex,...>, or "
-        "--dungeon <id>.");
+        "--dungeon <id>, or --route <hex,hex,...>.");
   }
   if (const auto mail = parser.GetString("mail"); mail.has_value()) {
     if (!zelda3::ParseMailTier(*mail).has_value()) {
@@ -336,6 +409,107 @@ absl::Status DungeonFunScoreCommandHandler::Execute(
   }
   if (loaded_registry.has_value()) {
     options.registry = &(*loaded_registry);
+  }
+
+  if (const auto sequence = parser.GetString("route"); sequence.has_value()) {
+    auto visits = zelda3::ParseDungeonRouteVisits(*sequence, room_count);
+    if (!visits.ok())
+      return visits.status();
+    auto route = LoadRoutePacing(rom, *visits, options);
+    if (!route.ok())
+      return route.status();
+    std::optional<zelda3::DungeonRouteLegs> notes;
+    const auto plan = parser.GetString("route-plan");
+    if (plan) {
+      auto legs = zelda3::LoadDungeonRouteLegs(*plan, room_count);
+      if (!legs.ok())
+        return legs.status();
+      notes = std::move(*legs);
+    }
+    Rom baseline;
+    std::optional<zelda3::DungeonRoutePacing> before;
+    if (const auto path = parser.GetString("baseline-rom"); path.has_value()) {
+      auto status =
+          baseline.LoadFromFile(*path, {.load_resource_labels = false});
+      if (!status.ok())
+        return status;
+      auto pacing = LoadRoutePacing(&baseline, *visits, options);
+      if (!pacing.ok())
+        return pacing.status();
+      before = std::move(*pacing);
+    }
+    formatter.BeginObject("Dungeon Route Pacing");
+    formatter.AddField("schema_version", 1);
+    formatter.AddField("scope",
+                       std::string("authored_rosters_in_supplied_visit_order"));
+    formatter.AddField("expected_hearts", options.expected_hearts);
+    formatter.AddField("mail", zelda3::MailTierName(options.mail_tier));
+    formatter.AddField("registry_source", loaded_registry
+                                              ? loaded_registry->source_path()
+                                              : std::string("vanilla"));
+    EmitRoutePacing(formatter, "candidate", *rom, *route);
+    if (before) {
+      EmitRoutePacing(formatter, "baseline", baseline, *before);
+      formatter.BeginArray("changed_visits");
+      for (size_t i = 0; i < route->visits.size(); ++i) {
+        const auto& v = route->visits[i];
+        const auto& b = before->visits[i];
+        if (v.enemy_count == b.enemy_count &&
+            v.peak_hit_hearts == b.peak_hit_hearts &&
+            v.doorway_hazards == b.doorway_hazards)
+          continue;
+        formatter.BeginObject();
+        formatter.AddField("visit_index", static_cast<int>(i));
+        formatter.AddHexField("room", v.room_id, 3);
+        formatter.AddField("enemy_count_delta", v.enemy_count - b.enemy_count);
+        AddDoubleField(formatter, "peak_hit_hearts_delta",
+                       v.peak_hit_hearts - b.peak_hit_hearts);
+        formatter.AddField("doorway_hazards_delta",
+                           v.doorway_hazards - b.doorway_hazards);
+        formatter.EndObject();
+      }
+      formatter.EndArray();
+    }
+    if (notes) {
+      formatter.AddField("route_plan", *plan);
+      formatter.BeginArray("declared_legs_in_visited_rooms");
+      std::set<int> emitted;
+      for (int id : *visits) {
+        if (!emitted.insert(id).second || !notes->contains(id))
+          continue;
+        for (const auto& leg : notes->at(id)) {
+          formatter.BeginObject();
+          formatter.AddHexField("room", id, 3);
+          formatter.AddField("id", leg.id);
+          formatter.AddField("from", leg.from);
+          formatter.AddField("to", leg.to);
+          formatter.AddField("advisory", leg.advisory);
+          formatter.AddField("mechanic", leg.mechanic);
+          formatter.AddField("note", leg.note);
+          formatter.AddField("known_issue", leg.known_issue);
+          formatter.AddField("author_evidence", leg.evidence);
+          formatter.BeginArray("capabilities");
+          for (const auto& cap : leg.capabilities)
+            formatter.AddArrayItem(cap);
+          formatter.EndArray();
+          formatter.BeginArray("design_references");
+          for (const auto& ref : leg.references) {
+            formatter.BeginObject();
+            formatter.AddField("work", ref.work);
+            formatter.AddField("example", ref.example);
+            formatter.AddField("player_action", ref.player_action);
+            formatter.AddField("review_question", ref.review_question);
+            formatter.AddField("source", ref.source);
+            formatter.EndObject();
+          }
+          formatter.EndArray();
+          formatter.EndObject();
+        }
+      }
+      formatter.EndArray();
+    }
+    formatter.EndObject();
+    return absl::OkStatus();
   }
 
   const zelda3::SpritePropertyTable prop_table =

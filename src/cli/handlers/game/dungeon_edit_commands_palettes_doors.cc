@@ -1344,9 +1344,11 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
   ASSIGN_OR_RETURN(direction, ParseDoorDirectionArg(dir_text));
 
   int position = 0;
-  ASSIGN_OR_RETURN(position, GetRequiredInt(parser, "pos"));
-  if (position < 0 || position > 11) {
-    return absl::InvalidArgumentError("--pos must be in range 0-11");
+  const bool list_positions = parser.HasFlag("list-positions");
+  if (!list_positions) {
+    ASSIGN_OR_RETURN(position, GetRequiredInt(parser, "pos"));
+    if (position < 0 || position > 11)
+      return absl::InvalidArgumentError("--pos must be in range 0-11");
   }
 
   std::string type_text;
@@ -1356,7 +1358,7 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
   ASSIGN_OR_RETURN(
       manifest_context,
       LoadStreamSaveManifestContext(parser, core::DungeonStreamType::kObjects));
-  if (!manifest_context.has_value()) {
+  if (!list_positions && !manifest_context.has_value()) {
     return absl::FailedPreconditionError(
         "--manifest is required for dungeon-place-door");
   }
@@ -1372,10 +1374,14 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
   std::optional<ExpandedCliCatalog> expanded_catalog;
   const zelda3::ExpandedDoorDef* expanded_def = nullptr;
   if (expanded) {
-    ASSIGN_OR_RETURN(
-        expanded_catalog,
-        LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
-                               *parser.GetString("manifest")));
+    if (manifest_context) {
+      ASSIGN_OR_RETURN(
+          expanded_catalog,
+          LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
+                                 *parser.GetString("manifest")));
+    } else {
+      ASSIGN_OR_RETURN(expanded_catalog, LoadExpandedCliCatalog(*rom, parser));
+    }
     uint8_t resolved = 0;
     ASSIGN_OR_RETURN(resolved, ResolveExpandedDoorType(
                                    expanded_catalog->catalog, type_text));
@@ -1389,20 +1395,97 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
 
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
   const int doors_before = static_cast<int>(room.GetDoors().size());
-  for (const auto& existing : room.GetDoors()) {
-    if (existing.direction == direction &&
-        existing.position == static_cast<uint8_t>(position)) {
-      const uint8_t existing_raw = static_cast<uint8_t>(existing.type);
-      const bool valid_exit_marker_pair =
-          (existing_raw == 0x00 && type == 0x12) ||
-          (existing_raw == 0x12 && type == 0x00);
-      if (!valid_exit_marker_pair) {
-        return absl::FailedPreconditionError(absl::StrFormat(
-            "Door slot already used: %s pos=%d holds type 0x%02X",
-            zelda3::GetDoorDirectionName(direction), position, existing_raw));
-      }
+  RETURN_IF_ERROR(room.object_load_status());
+  const auto door_type = zelda3::DoorTypeFromRaw(static_cast<uint8_t>(type));
+  if (list_positions) {
+    std::optional<int> entrance, door;
+    if (parser.HasFlag("access-entrance") ||
+        parser.HasExplicitValue("access-entrance")) {
+      ASSIGN_OR_RETURN(entrance, GetRequiredHex(parser, "access-entrance"));
     }
+    if (parser.HasFlag("access-door") ||
+        parser.HasExplicitValue("access-door")) {
+      ASSIGN_OR_RETURN(door, GetRequiredInt(parser, "access-door"));
+    }
+    std::optional<zelda3::FurnishingAccess> access;
+    int origin_plane = 0;
+    std::array<bool, 4096> reachable{};
+    if (entrance || door) {
+      ASSIGN_OR_RETURN(access,
+                       zelda3::ReadFurnishingAccess(
+                           *rom, room, room_id, entrance, door,
+                           parser.HasFlag("oracle-collision"), &origin_plane));
+      reachable = zelda3::ReachableFurnishingAnchors(*access, {});
+    }
+    formatter.BeginObject("Door Placement Candidates");
+    formatter.AddHexField("room_id", room_id, 3);
+    formatter.AddField("direction",
+                       zelda3::GetDoorDirectionName(direction).data());
+    formatter.AddField(
+        "scope",
+        "slot occupancy, fixed ceilings and optional pre-placement 2x2 walk");
+    formatter.AddField("receiving_landing", "unverified");
+    if (access) {
+      formatter.AddField("approach_origin", access->origin);
+      formatter.AddField("origin_tile8_x", access->start.x);
+      formatter.AddField("origin_tile8_y", access->start.y);
+      formatter.AddField("origin_collision_plane", origin_plane);
+      formatter.AddField("oracle_collision",
+                         parser.HasFlag("oracle-collision"));
+    }
+    formatter.BeginArray("candidates");
+    for (int slot = 0; slot < 12; ++slot) {
+      const auto occupancy =
+          zelda3::CheckDoorSlotOccupancy(room, direction, slot, door_type);
+      zelda3::DoorLayoutEvidence layout;
+      const auto layout_result = zelda3::CheckDoorLayout(
+          *rom, room_id, room.layout_id(), direction, slot, door_type, &layout);
+      const auto [x, y] =
+          zelda3::DoorPositionManager::PositionToRenderTileCoords(slot,
+                                                                  direction);
+      formatter.BeginObject();
+      formatter.AddField("position", slot);
+      formatter.AddField("render_tile8_x", x);
+      formatter.AddField("render_tile8_y", y);
+      formatter.AddField("slot_available", occupancy.ok());
+      if (!occupancy.ok())
+        formatter.AddField("occupancy_reason",
+                           std::string(occupancy.message()));
+      formatter.AddField("local_fixed_ceiling", layout.local);
+      formatter.AddField("receiving_fixed_ceiling", layout.receiving);
+      if (layout.receiving_room >= 0)
+        formatter.AddHexField("receiving_room", layout.receiving_room, 3);
+      if (!layout_result.ok())
+        formatter.AddField("layout_reason",
+                           std::string(layout_result.message()));
+      std::string approach = "unverified";
+      if (door_type == zelda3::DoorType::NormalDoor ||
+          door_type == zelda3::DoorType::NormalDoorLower) {
+        const auto anchor =
+            zelda3::DoorApproachAnchor(slot, direction, door_type);
+        const int plane = door_type == zelda3::DoorType::NormalDoorLower;
+        formatter.AddField("approach_tile8_x", anchor.x);
+        formatter.AddField("approach_tile8_y", anchor.y);
+        formatter.AddField("approach_collision_plane", plane);
+        if (access && origin_plane != plane) {
+          approach = "different_origin_plane";
+        } else if (access) {
+          const bool reached = anchor.x >= 0 && anchor.y >= 0 &&
+                               anchor.x < 63 && anchor.y < 63 &&
+                               reachable[anchor.y * 64 + anchor.x];
+          approach = reached ? "reachable_in_static_model"
+                             : "unreached_in_static_model";
+        }
+      }
+      formatter.AddField("pre_edit_foot_route", approach);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+    return absl::OkStatus();
   }
+  RETURN_IF_ERROR(
+      zelda3::CheckDoorSlotOccupancy(room, direction, position, door_type));
 
   const auto [byte1, byte2] = zelda3::DoorPositionManager::EncodeDoorBytes(
       static_cast<uint8_t>(position),

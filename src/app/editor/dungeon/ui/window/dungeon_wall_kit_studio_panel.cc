@@ -4774,6 +4774,16 @@ void DungeonWallKitStudioPanel::DrawJointInspectorTab(zelda3::Room& room) {
     }
   }
 
+  for (const auto& contact : res.stair_contacts) {
+    ImGui::TextWrapped("Stair contact from room %s: %s (%s)",
+                       contact.source_room.c_str(), contact.verdict.c_str(),
+                       contact.reason.c_str());
+    if (contact.background >= 0)
+      ImGui::TextDisabled("BG%d at (%d,%d), expected room object #%d",
+                          contact.background + 1, res.tile_x, res.tile_y,
+                          contact.expected_index);
+  }
+
   // Draw-order writers table
   ImGui::Spacing();
   ImGui::TextUnformatted("Writers at Cell (Draw Order):");

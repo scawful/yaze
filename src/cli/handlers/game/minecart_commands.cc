@@ -1,6 +1,7 @@
 #include "cli/handlers/game/minecart_commands.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <set>
 #include <string>
@@ -11,9 +12,12 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
+#include "cli/service/ai/subprocess_runner.h"
 #include "cli/util/hex_util.h"
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
+#include "core/source_artifact_publisher.h"
+#include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "rom/transaction.h"
 #include "util/macro.h"
@@ -590,10 +594,104 @@ void EmitPortalPair(resources::OutputFormatter& formatter,
   formatter.EndObject();
 }
 
+// This mode uses the same project-owned replay evaluator as the Oracle Review
+// Board. The project path is executable input chosen explicitly by the caller.
+// Do not discover it via the ROM, project metadata, or receipt contents.
+absl::Status EvaluateD4Replay(const Rom& rom,
+                              const resources::ArgumentParser& parser,
+                              resources::OutputFormatter& formatter) {
+  namespace fs = std::filesystem;
+  const auto check = *parser.GetString("assert");
+  const fs::path root = *parser.GetString("oracle-root");
+  const fs::path receipt = *parser.GetString("receipt");
+  const fs::path evaluator = root / "Scripts/QA/d4_route_regression.py";
+  const fs::path intent = root / "Tests/progression/d4_key_intent.json";
+
+  ASSIGN_OR_RETURN(auto receipt_sha,
+                   core::ComputeSourceArtifactFileSha256(receipt));
+  ASSIGN_OR_RETURN(auto evaluator_sha,
+                   core::ComputeSourceArtifactFileSha256(evaluator));
+  ASSIGN_OR_RETURN(auto intent_sha,
+                   core::ComputeSourceArtifactFileSha256(intent));
+  const auto rom_sha = core::ComputeSourceArtifactSha256(
+      {reinterpret_cast<const char*>(rom.data()), rom.size()});
+
+  std::string verdict = "unknown";
+  std::string reason;
+  auto python = ResolveCliBinary("python3");
+  if (!python.ok()) {
+    reason = std::string(python.status().message());
+  } else {
+    SubprocessOptions process;
+    process.executable = *python;
+    process.args = {
+        "-E",           "-s",    "-B",        evaluator.string(), check,
+        "--rom-sha256", rom_sha, "--receipt", receipt.string()};
+    process.timeout = std::chrono::seconds(60);
+    process.max_output_bytes = 64 * 1024;
+    // Direct argv on POSIX and Windows; the browser cannot launch an evaluator.
+    auto result = RunSubprocess(process);
+    if (!result.ok()) {
+      reason = std::string(result.status().message());
+    } else {
+      const auto report =
+          nlohmann::json::parse(result->stdout_output, nullptr, false);
+      if (result->output_truncated || !report.is_object() ||
+          !report.contains("status") || !report["status"].is_string() ||
+          !report.contains("reason") || !report["reason"].is_string()) {
+        return absl::FailedPreconditionError("Invalid D4 evaluator output: " +
+                                             result->stderr_output);
+      }
+      const auto& status = report["status"];
+      if (status == "passed" && result->exit_code == 0)
+        verdict = "satisfied";
+      else if (status == "failed" && result->exit_code == 1)
+        verdict = "violated";
+      else if (status != "unverified" || result->exit_code != 2)
+        return absl::DataLossError(
+            "D4 evaluator status and exit code disagree");
+      reason = report["reason"].get<std::string>();
+    }
+  }
+  for (const auto& [path, before] : std::array{
+           std::pair{receipt, receipt_sha}, std::pair{intent, intent_sha},
+           std::pair{evaluator, evaluator_sha}}) {
+    ASSIGN_OR_RETURN(auto after, core::ComputeSourceArtifactFileSha256(path));
+    if (before != after)
+      return absl::AbortedError(path.string() + " changed during evaluation");
+  }
+
+  formatter.BeginObject("Dungeon Route Assertion");
+  formatter.AddField("schema", "yaze.dungeon.route_assertion.v1");
+  formatter.AddField("contract", "d4_key_origin");
+  formatter.AddField("check", check);
+  formatter.AddField("scope", "recorded_interaction");
+  formatter.AddField("verdict", verdict);
+  formatter.AddField("reason", reason);
+  formatter.AddField("rom_sha256", rom_sha);
+  formatter.AddField("receipt", receipt.string());
+  formatter.AddField("receipt_sha256", receipt_sha);
+  formatter.AddField("evaluator_sha256", evaluator_sha);
+  formatter.AddField("intent_sha256", intent_sha);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::Status DungeonPathAuditCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  if (parser.GetString("assert") || parser.GetString("receipt") ||
+      parser.GetString("oracle-root") || parser.HasFlag("assert") ||
+      parser.HasFlag("receipt") || parser.HasFlag("oracle-root")) {
+    RETURN_IF_ERROR(parser.RequireArgs({"assert", "receipt", "oracle-root"}));
+    if (parser.GetString("room") || parser.GetString("rooms") ||
+        parser.GetString("entrance") || parser.HasFlag("all") ||
+        parser.GetString("feather-span") || parser.HasFlag("only-issues"))
+      return absl::InvalidArgumentError(
+          "Choose a replay assertion or a static path audit");
+    return absl::OkStatus();
+  }
   if (auto span = parser.GetInt("feather-span"); span.ok()) {
     if (span.value() < 0 || span.value() > 16) {
       return absl::InvalidArgumentError(
@@ -616,6 +714,8 @@ absl::Status DungeonPathAuditCommandHandler::ValidateArgs(
 absl::Status DungeonPathAuditCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  if (parser.GetString("assert"))
+    return EvaluateD4Replay(*rom, parser, formatter);
   zelda3::DungeonPathAuditOptions options;
   if (auto span = parser.GetInt("feather-span"); span.ok()) {
     options.feather_span_tiles = span.value();

@@ -11,7 +11,9 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
+#include "util/file_util.h"
 #include "util/i18n/tr.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze::editor {
 
@@ -58,17 +60,31 @@ void DungeonFunMetricsPanel::SetRom(Rom* rom) {
     tables_loaded_ = false;
     registry_checked_ = false;
     rom_snapshot_cache_.clear();
+    measured_route_.reset();
+    baseline_route_.reset();
+    route_error_.clear();
+    route_plan_name_.clear();
+    route_plan_error_.clear();
+    route_legs_.clear();
+    route_sequence_[0] = '\0';
   }
 }
 
 void DungeonFunMetricsPanel::SetProject(project::YazeProject* project) {
   if (project_ != project) {
     project_ = project;
+    route_plan_name_.clear();
+    route_plan_error_.clear();
+    route_legs_.clear();
     registry_checked_ = false;
+    measured_route_.reset();
+    baseline_route_.reset();
   }
 }
 
 void DungeonFunMetricsPanel::ReloadSpriteRegistry() {
+  measured_route_.reset();
+  baseline_route_.reset();
   registry_checked_ = false;
   sprite_registry_.reset();
   registry_status_error_.clear();
@@ -199,7 +215,15 @@ void DungeonFunMetricsPanel::Draw(bool* /*p_open*/) {
 
   DrawHeaderAndRegistryBadge(active_dungeon);
   ImGui::Separator();
+  const auto old_mail = mail_tier_;
+  const int old_hearts = expected_hearts_;
+  const bool old_vanilla = vanilla_mode_;
   DrawWhatIfControls(active_dungeon);
+  if (old_mail != mail_tier_ || old_hearts != expected_hearts_ ||
+      old_vanilla != vanilla_mode_) {
+    measured_route_.reset();
+    baseline_route_.reset();
+  }
   ImGui::Separator();
 
   const zelda3::Room* active_room =
@@ -215,6 +239,7 @@ void DungeonFunMetricsPanel::Draw(bool* /*p_open*/) {
       zelda3::EvaluateRoomFunMetrics(*active_room, options);
 
   DrawRoomScorecard(room_metrics);
+  DrawRoutePacing(options);
   ImGui::Spacing();
   DrawDoorwayHazards(room_metrics);
   DrawTagWarnings(room_metrics);
@@ -406,6 +431,125 @@ void DungeonFunMetricsPanel::DrawRoomScorecard(
     ImGui::SetTooltip("SNES sprite slot cap is %d (warn >= %d)",
                       zelda3::kSpriteSlotErrorThreshold,
                       zelda3::kSpriteSlotWarnThreshold);
+  }
+}
+
+void DungeonFunMetricsPanel::DrawRoutePacing(
+    const zelda3::FunMetricsOptions& options) {
+  if (!ImGui::CollapsingHeader("Route pacing") || !rom_)
+    return;
+  if (ImGui::Button("Open route plan...")) {
+    util::FileDialogOptions dialog;
+    dialog.filters.push_back({"Dungeon route plans", "json"});
+    auto path = util::FileDialogWrapper::ShowOpenFileDialog(dialog);
+    if (!path.empty()) {
+      auto legs = zelda3::LoadDungeonRouteLegs(
+          path, zelda3::ResolveRoomCount(rom_->vector()));
+      route_plan_error_.clear();
+      if (legs.ok()) {
+        route_plan_name_ = std::filesystem::path(path).filename().string();
+        route_legs_ = std::move(*legs);
+      } else {
+        route_plan_error_ = std::string(legs.status().message());
+      }
+    }
+  }
+  if (!route_plan_name_.empty()) {
+    ImGui::SameLine();
+    ImGui::TextUnformatted(route_plan_name_.c_str());
+  }
+  if (!route_plan_error_.empty())
+    ImGui::TextWrapped("%s", route_plan_error_.c_str());
+  if (ImGui::InputTextWithHint("Visit order", "CC,12F,CC,DC", route_sequence_,
+                               sizeof(route_sequence_))) {
+    measured_route_.reset();
+    baseline_route_.reset();
+    route_error_.clear();
+  }
+  if (ImGui::Button("Measure route")) {
+    measured_route_.reset();
+    route_error_.clear();
+    auto visits = zelda3::ParseDungeonRouteVisits(
+        route_sequence_, zelda3::ResolveRoomCount(rom_->vector()));
+    if (!visits.ok()) {
+      route_error_ = std::string(visits.status().message());
+    } else {
+      std::vector<zelda3::RoomFunMetrics> metrics;
+      for (int id : *visits) {
+        const auto* room = GetOrLoadRoomSnapshot(id);
+        if (!room || !room->object_load_status().ok() ||
+            !room->AreSpritesLoaded()) {
+          route_error_ = absl::StrFormat("Room $%03X roster unavailable", id);
+          break;
+        }
+        metrics.push_back(zelda3::EvaluateRoomFunMetrics(*room, options));
+      }
+      if (route_error_.empty())
+        measured_route_ = zelda3::DescribeDungeonRoutePacing(metrics);
+    }
+  }
+  if (!route_error_.empty())
+    ImGui::TextWrapped("%s", route_error_.c_str());
+  if (!measured_route_)
+    return;
+  ImGui::SameLine();
+  if (ImGui::Button("Keep as baseline"))
+    baseline_route_ = measured_route_;
+  ImGui::Text(
+      "Last measurement: %zu visits, %d revisits, up to %d consecutive "
+      "visits with enemies",
+      measured_route_->visits.size(), measured_route_->revisits,
+      measured_route_->longest_encounter_stretch);
+  if (baseline_route_)
+    ImGui::TextDisabled("Baseline: up to %d consecutive visits with enemies",
+                        baseline_route_->longest_encounter_stretch);
+  for (size_t i = 0; i < measured_route_->visits.size(); ++i) {
+    const auto& v = measured_route_->visits[i];
+    ImGui::PushID(static_cast<int>(i));
+    if (ImGui::SmallButton(absl::StrFormat("$%03X", v.room_id).c_str()) &&
+        on_jump_to_room_)
+      on_jump_to_room_(v.room_id);
+    ImGui::SameLine();
+    ImGui::Text("%zu. %d enemies, peak %.2f hearts, %d doorway hazards", i + 1,
+                v.enemy_count, v.peak_hit_hearts, v.doorway_hazards);
+    if (v.previous_visit >= 0) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("(previously visit %d)", v.previous_visit + 1);
+    }
+    if (baseline_route_) {
+      const auto& b = baseline_route_->visits[i];
+      if (b.enemy_count != v.enemy_count ||
+          b.peak_hit_hearts != v.peak_hit_hearts ||
+          b.doorway_hazards != v.doorway_hazards)
+        ImGui::TextDisabled(
+            "Previously %d enemies, %.2f hearts, %d doorway hazards",
+            b.enemy_count, b.peak_hit_hearts, b.doorway_hazards);
+    }
+    const auto declared = route_legs_.find(v.room_id);
+    if (declared != route_legs_.end() &&
+        ImGui::TreeNode("Authored route legs")) {
+      for (const auto& leg : declared->second) {
+        ImGui::TextWrapped("%s%s", leg.id.c_str(),
+                           leg.advisory ? " (advisory)" : "");
+        ImGui::TextWrapped("%s to %s", leg.from.c_str(), leg.to.c_str());
+        if (!leg.mechanic.empty())
+          ImGui::TextWrapped("Mechanic: %s", leg.mechanic.c_str());
+        if (!leg.note.empty())
+          ImGui::TextWrapped("%s", leg.note.c_str());
+        if (!leg.known_issue.empty())
+          ImGui::TextWrapped("%s", leg.known_issue.c_str());
+        if (!leg.evidence.empty())
+          ImGui::TextWrapped("Source: %s", leg.evidence.c_str());
+        for (const auto& ref : leg.references) {
+          ImGui::TextWrapped("%s / %s", ref.work.c_str(), ref.example.c_str());
+          ImGui::TextWrapped("%s", ref.player_action.c_str());
+          ImGui::TextWrapped("%s", ref.review_question.c_str());
+          ImGui::TextWrapped("Source: %s", ref.source.c_str());
+        }
+      }
+      ImGui::TreePop();
+    }
+    ImGui::PopID();
   }
 }
 

@@ -98,7 +98,14 @@ void AddLinkObject(resources::OutputFormatter& formatter,
                    const zelda3::RoomLink& link) {
   formatter.BeginObject();
   formatter.AddField("from", RoomHex(link.from));
-  formatter.AddField("to", RoomHex(link.to >= 0 ? link.to : link.raw_to));
+  formatter.AddField("to", link.raw_to >= 0 ? RoomHex(link.raw_to) : "unknown");
+  if (link.transition) {
+    formatter.AddField(
+        "destination_source",
+        zelda3::DungeonTransitionMethodName(link.transition->method));
+    formatter.AddField("vanilla_destination_room",
+                       RoomHex(link.transition->vanilla_destination));
+  }
   formatter.AddField("type", HeaderLinkType(link));
   formatter.AddField("kind", zelda3::RoomReferenceKindName(link.kind));
   formatter.AddField("strong", link.strong);
@@ -280,6 +287,7 @@ absl::Status DungeonGraphCommandHandler::Execute(
       formatter.BeginObject();
       formatter.AddField("room_id", RoomHex(node.room_id));
       formatter.AddField("name", RoomName(node.room_id));
+      formatter.AddField("header_destinations_model", "vanilla_header");
       formatter.BeginArray("stairs");
       for (int stair : node.stairs) {
         formatter.AddArrayItem(RoomHex(stair));
@@ -636,7 +644,8 @@ absl::Status DungeonRoomGraphCommandHandler::Execute(
     if (facts == nullptr) {
       continue;
     }
-    const auto links = zelda3::CollectRoomLinks(room_id, lookup, *warp_tags);
+    const auto links = zelda3::CollectRoomLinks(room_id, lookup, *warp_tags,
+                                                cache.room_count());
     auto visit = [&, depth = depth](int target) {
       if (visited.insert(target).second) {
         to_visit.push({target, depth + 1});

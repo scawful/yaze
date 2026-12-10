@@ -286,6 +286,26 @@ TEST(DungeonPathAuditTest, DetectsBoxedOffUnreachableStairPortal) {
   EXPECT_TRUE(stair_unreachable);
 }
 
+TEST(DungeonPathAuditTest, PortalTargetsFollowReplayedObjectSlotsAcrossLayers) {
+  auto room = MakeWalledFloorRoom(0xcc);
+  // The collision replay assigns the primary-list stair slot 0 before the
+  // BG2 stair slot 1, regardless of their position in this live document.
+  room.objects.emplace_back(0x138, 10, 10, 0, 1);
+  room.objects.emplace_back(0x001, 8, 30, 0, 0);
+  room.objects.emplace_back(0x138, 20, 20, 0, 0);
+  room.objects.emplace_back(0x139, 30, 30, 0, 0);
+  room.stair_targets = {0xdc, 0x12f, 0xab, -1};
+  room.stair_slots_by_object = {1, -1, 0, -1};
+  const auto report = AuditDungeonPaths({room});
+  ASSERT_EQ(report.rooms.size(), 1u);
+  std::vector<int> targets;
+  for (const auto& portal : report.rooms.front().portals) {
+    if (portal.kind == "stair")
+      targets.push_back(portal.target_room_id);
+  }
+  EXPECT_THAT(targets, ::testing::ElementsAre(0x12f, 0xdc, -1));
+}
+
 // ---------------------------------------------------------------------------
 // 4. OOSD 0x80 (minecart.portal_open) & 0x81 (minecart.portal_shutter)
 // ---------------------------------------------------------------------------
@@ -666,6 +686,26 @@ TEST(DungeonPathAuditTest,
 // ---------------------------------------------------------------------------
 // 6. CLI DungeonPathAuditCommandHandler end-to-end JSON & text tests
 // ---------------------------------------------------------------------------
+
+TEST(DungeonPathAuditCliTest,
+     ReplayAssertionRequiresExplicitInputsAndOwnScope) {
+  cli::handlers::DungeonPathAuditCommandHandler handler;
+  using Args = cli::resources::ArgumentParser;
+  EXPECT_TRUE(
+      handler
+          .ValidateArgs(Args({"--assert=earned_mask_dive",
+                              "--oracle-root=/trusted", "--receipt=file.json"}))
+          .ok());
+  EXPECT_FALSE(handler
+                   .ValidateArgs(Args(
+                       {"--assert=earned_mask_dive", "--receipt=file.json"}))
+                   .ok());
+  EXPECT_FALSE(
+      handler
+          .ValidateArgs(Args({"--assert=pre_mask_w0", "--oracle-root=/trusted",
+                              "--receipt=file.json", "--all"}))
+          .ok());
+}
 
 TEST(DungeonPathAuditCliTest, ValidateArgsAndRunOnSyntheticRom) {
   cli::handlers::DungeonPathAuditCommandHandler handler;

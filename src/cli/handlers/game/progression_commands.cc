@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
@@ -15,12 +16,15 @@
 #include "absl/strings/str_join.h"
 #include "cli/handlers/game/dungeon_census_commands.h"
 #include "core/hack_manifest.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/hex.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/dungeon_key_order.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_links.h"
@@ -172,13 +176,15 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
     options.manifest = &manifest;
   }
 
-  std::vector<ProgressionRoom> rooms(zelda3::kRoomCensusRoomCount);
+  std::vector<ProgressionRoom> rooms(zelda3::ResolveRoomCount(rom->vector()));
   options.room_visitor = [&rooms, rom](int room_id, const zelda3::Room& room) {
     if (room_id < 0 || room_id >= static_cast<int>(rooms.size()))
       return;
     ProgressionRoom& out = rooms[room_id];
     out.room_id = room_id;
     out.content = MakeDungeonFindRoom(room, room_id);
+    if (!room.object_load_status().ok())
+      out.object_stream_error = room.object_load_status().ToString();
 
     const auto& doors = room.GetDoors();
     for (size_t i = 0; i < doors.size(); ++i) {
@@ -187,10 +193,12 @@ absl::StatusOr<std::vector<ProgressionRoom>> ReadProgressionRooms(
         continue;
       const int direction = static_cast<int>(doors[i].direction);
       const auto [tile_x, tile_y] = doors[i].GetTileCoords();
-      out.doors.push_back({.index = static_cast<int>(i),
-                           .type = type,
-                           .direction = direction,
-                           .along = direction <= 1 ? tile_x : tile_y});
+      out.doors.push_back(
+          {.index = static_cast<int>(i),
+           .type = type,
+           .direction = direction,
+           .along = direction <= 1 ? tile_x : tile_y,
+           .outer = zelda3::IsOuterDoorPosition(direction, doors[i].position)});
     }
 
     std::set<int> object_ids;
@@ -439,6 +447,16 @@ std::vector<DungeonKeyBalance> ComputeDungeonKeyBalances(
 
 absl::Status DungeonKeyBalanceCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
+  if (parser.HasFlag("start-room") || parser.GetString("start-room") ||
+      parser.HasFlag("goal-room") || parser.GetString("goal-room") ||
+      parser.HasFlag("starting-keys") || parser.GetString("starting-keys")) {
+    RETURN_IF_ERROR(parser.RequireArgs({"dungeon", "start-room", "goal-room"}));
+    if (parser.GetString("starting-keys") || parser.HasFlag("starting-keys")) {
+      ASSIGN_OR_RETURN(auto initial, parser.GetInt("starting-keys"));
+      if (initial < 0 || initial > 255)
+        return absl::InvalidArgumentError("--starting-keys requires 0..255");
+    }
+  }
   if (auto format = parser.GetString("format"); format.has_value()) {
     const std::string lowered = Lower(*format);
     if (lowered != "json" && lowered != "table" && lowered != "text") {
@@ -483,6 +501,142 @@ std::string FormatKeyBalanceTable(
   return out;
 }
 
+// Reduce the selected owner to a deliberately coarse planning model. Each room
+// is one region. Only bilateral ordinary and Small Key edge doors are joined.
+// Seeing a key listed in a room establishes the optimistic source assumption,
+// not the floor, form, switch or combat prerequisites of the actual pickup.
+absl::Status EmitKeyOrder(const Rom& rom,
+                          const std::vector<ProgressionRoom>& rooms,
+                          const DungeonKeyBalance& owner,
+                          const resources::ArgumentParser& parser,
+                          resources::OutputFormatter& out) {
+  ASSIGN_OR_RETURN(int start, ParseIdText(*parser.GetString("start-room"),
+                                          rooms.size() - 1));
+  ASSIGN_OR_RETURN(
+      int goal, ParseIdText(*parser.GetString("goal-room"), rooms.size() - 1));
+  const int starting_keys = parser.GetInt("starting-keys").value_or(0);
+
+  std::map<int, int> key_counts;
+  for (int id : owner.rooms)
+    key_counts[id] = 0;
+  for (const auto& key : owner.sources)
+    if (!key.big)
+      ++key_counts.at(key.room_id);
+
+  // Exact wall offsets and directions must identify a unique door on each
+  // side. Duplicate slots, mismatched door types and inner doors stay outside
+  // the model, even when the aggregate balance pairs them for its own purpose.
+  using Face =
+      std::tuple<int, int, int>;  // room, wall direction, along-wall Tile8
+  std::map<Face, std::vector<const ProgressionDoor*>> faces;
+  std::map<std::pair<int, int>, std::string> excluded;
+  for (int id : owner.rooms) {
+    for (const auto& door : rooms[id].doors) {
+      excluded[{id, door.index}] =
+          door.outer ? "no_matching_outer_face" : "inner_door";
+      if (door.outer)
+        faces[{id, door.direction, door.along}].push_back(&door);
+    }
+  }
+  std::vector<zelda3::KeyOrderSeam> seams;
+  for (const auto& [face, values] : faces) {
+    const auto [id, direction, along] = face;
+    if (values.size() != 1) {
+      for (const auto* door : values)
+        excluded[{id, door->index}] = "duplicate_face";
+      continue;
+    }
+    const auto& door = *values.front();
+    if (door.type != static_cast<int>(zelda3::DoorType::NormalDoor) &&
+        door.type != kSmallKeyDoor) {
+      excluded[{id, door.index}] = "unsupported_door_type";
+      continue;
+    }
+    int neighbor = zelda3::DungeonNeighborRoom(id, direction, rooms.size());
+    if (neighbor <= id)
+      continue;
+    auto partner = faces.find({neighbor, direction ^ 1, along});
+    if (partner == faces.end() || partner->second.size() != 1 ||
+        partner->second.front()->type != door.type)
+      continue;
+    std::string lock;
+    if (door.type == kSmallKeyDoor)
+      lock = absl::StrFormat("0x%03X/door/%d<->0x%03X/door/%d", id, door.index,
+                             neighbor, partner->second.front()->index);
+    seams.push_back({id, neighbor, std::move(lock)});
+    excluded.erase({id, door.index});
+    excluded.erase({neighbor, partner->second.front()->index});
+  }
+  ASSIGN_OR_RETURN(auto result,
+                   zelda3::AnalyzeDungeonKeyOrders(key_counts, seams, start,
+                                                   goal, starting_keys));
+  out.BeginObject("Dungeon Key Order");
+  out.AddField("schema", "yaze.dungeon.key_order.v1");
+  out.AddField("owner", owner.owner_id);
+  out.AddField("rom_sha256",
+               core::ComputeSourceArtifactSha256(
+                   {reinterpret_cast<const char*>(rom.data()), rom.size()}));
+  out.AddHexField("start_room", start, 3);
+  out.AddHexField("goal_room", goal, 3);
+  out.AddField("starting_keys", starting_keys);
+  out.AddField("scope", "room_level_spending_model");
+  out.AddField("gameplay_verdict", "unknown");
+  out.AddField("assumptions",
+               "Free travel within a room and immediate collection of every "
+               "listed Small Key. Only reciprocal ordinary and Small Key outer "
+               "doors at matching offsets are modeled.");
+  out.AddField("unmodeled",
+               "Interior obstacles, item and combat prerequisites, other "
+               "doors, stairs, warps, falls, scripts, death and reload.");
+  out.BeginArray("unreadable_room_objects");
+  bool complete_input = true;
+  for (int id : owner.rooms) {
+    if (rooms[id].object_stream_error.empty())
+      continue;
+    complete_input = false;
+    out.BeginObject();
+    out.AddHexField("room", id, 3);
+    out.AddField("error", rooms[id].object_stream_error);
+    out.EndObject();
+  }
+  out.EndArray();
+  out.AddField("modeled_seams", static_cast<int>(seams.size()));
+  out.AddField("unmodeled_door_sides", static_cast<int>(excluded.size()));
+  out.BeginArray("excluded_faces");
+  for (int id : owner.rooms) {
+    for (const auto& door : rooms[id].doors) {
+      auto reason = excluded.find({id, door.index});
+      if (reason == excluded.end())
+        continue;
+      out.BeginObject();
+      out.AddHexField("room", id, 3);
+      out.AddField("door_index", door.index);
+      out.AddField("direction", door.direction);
+      out.AddField("along_wall_tile8", door.along);
+      out.AddHexField("type", door.type, 2);
+      out.AddField("reason", reason->second);
+      out.EndObject();
+    }
+  }
+  out.EndArray();
+  out.AddField("states_examined", static_cast<int>(result.states_examined));
+  out.AddField("search_exhausted", result.exhausted);
+  auto report_order = [&](const char* field, const auto& witness) {
+    out.BeginObject(field);
+    out.AddField("status", !complete_input    ? "unknown"
+                           : witness          ? "witness_found"
+                           : result.exhausted ? "absent_in_model"
+                                              : "unknown");
+    if (complete_input && witness)
+      out.AddRawJsonField("spend_order", StringListJson(*witness));
+    out.EndObject();
+  };
+  report_order("goal", result.goal_order);
+  report_order("stranded", result.stranded_order);
+  out.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::Status DungeonKeyBalanceCommandHandler::Execute(
@@ -501,6 +655,13 @@ absl::Status DungeonKeyBalanceCommandHandler::Execute(
   if (dungeon_arg.has_value() && selected.empty()) {
     return absl::NotFoundError(
         absl::StrFormat("no dungeon owner matches '%s'", *dungeon_arg));
+  }
+
+  if (parser.GetString("start-room")) {
+    if (selected.size() != 1)
+      return absl::InvalidArgumentError(
+          "Key order requires exactly one dungeon owner");
+    return EmitKeyOrder(*rom, rooms, *selected.front(), parser, formatter);
   }
 
   std::vector<std::string> failing;

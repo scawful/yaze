@@ -129,7 +129,7 @@ void RuleSpiralStairs(const DungeonDesignRoomInput& room, const Lookup& lookup,
     if (target < 0) {
       Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kWarning,
           room.room_id, stair.x, stair.y, -1,
-          absl::StrFormat("Spiral stair slot %d has no header destination; "
+          absl::StrFormat("Spiral stair slot %d has no resolved destination; "
                           "check the runtime route.",
                           stair.stair_slot));
       continue;
@@ -141,6 +141,17 @@ void RuleSpiralStairs(const DungeonDesignRoomInput& room, const Lookup& lookup,
       continue;
     }
     const DungeonDesignRoomInput& other = *it->second;
+    if (room.stair_uses_expanded_dispatch[stair.stair_slot]) {
+      // The OOSS contract supplies only a destination. Even a working round
+      // trip may have different anchors (Glacia CC <-> 12F). Native arrival
+      // and reverse traversal are independent checks.
+      Add(out, kRuleSpiralStairAnchorMismatch, DungeonDesignSeverity::kInfo,
+          room.room_id, stair.x, stair.y, target,
+          absl::StrFormat("Oracle transition resolves to room 0x%03X; "
+                          "inspect the landing and return independently.",
+                          target));
+      continue;
+    }
     const bool links_back =
         std::find(other.stair_targets.begin(), other.stair_targets.end(),
                   room.room_id) != other.stair_targets.end();
@@ -422,12 +433,14 @@ bool IsOuterSeamPartnerPosition(int dir_a, int pos_a, int pos_b) {
 void RuleDoorSeams(const DungeonDesignRoomInput& room, const Lookup& lookup,
                    const std::set<int>& report_rooms, int room_count,
                    std::vector<DungeonDesignFinding>& out) {
-  std::map<std::pair<int, int>, int> slot_counts;
+  std::map<std::pair<int, int>, std::vector<DoorType>> slot_types;
   for (const auto& door : room.doors) {
-    ++slot_counts[{door.direction, door.position}];
+    slot_types[{door.direction, door.position}].push_back(
+        static_cast<DoorType>(door.type));
   }
-  for (const auto& [slot, count] : slot_counts) {
-    if (count > 1) {
+  for (const auto& [slot, types] : slot_types) {
+    const int count = static_cast<int>(types.size());
+    if (count > 1 && !(count == 2 && IsExitMarkerPair(types[0], types[1]))) {
       Add(out, kRuleDoorSeamAndDuplicateSlot, DungeonDesignSeverity::kError,
           room.room_id, -1, -1, -1,
           absl::StrFormat("%d doors share the %s wall slot pos=%d.", count,
@@ -819,11 +832,21 @@ absl::StatusOr<DungeonDesignRoomInput> LoadDungeonDesignRoomInput(Rom* rom,
     input.pot_items.push_back(out);
   }
   for (int slot = 0; slot < 4; ++slot) {
-    if (room.staircase_room(slot) == 0) {
+    const bool used = std::any_of(
+        input.objects.begin(), input.objects.end(),
+        [slot](const auto& object) { return object.stair_slot == slot; });
+    if (room.staircase_room(slot) == 0 && !used) {
       continue;
     }
-    input.stair_targets[slot] = CheckedHeaderDestinationRoom(
-        room_id, room.staircase_room(slot), room_count);
+    const auto transition = ResolveDungeonTransition(*rom, room_id, slot + 1,
+                                                     room.staircase_room(slot));
+    if (IsDungeonRoomId(transition.destination, room_count)) {
+      input.stair_targets[slot] = transition.destination;
+    }
+    input.stair_uses_expanded_dispatch[slot] =
+        transition.method == DungeonTransitionMethod::kOossOverride ||
+        (transition.destination >= 0 &&
+         transition.destination != transition.vanilla_destination);
   }
   return input;
 }

@@ -34,10 +34,23 @@ absl::StatusOr<FixedLayoutShape> ReadFixedLayoutShape(Rom& rom, int layout_id);
 bool IsLayoutFloor(const RoomObject& object);
 absl::Status CheckFloorLayout(Rom& rom, int room, int layout,
                               const RoomObject& object);
+struct DoorLayoutEvidence {
+  std::string local = "unexamined";
+  std::string receiving = "unexamined";
+  int receiving_room = -1;
+};
 absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
                              int slot, DoorType type);
+absl::Status CheckDoorLayout(Rom& rom, int room, int layout, DoorDirection dir,
+                             int slot, DoorType type,
+                             DoorLayoutEvidence* evidence);
 
 class Room;
+// Inspect the live door list so unsaved editor moves use the same slot rules
+// as CLI placement. The optional index excludes the door being moved.
+absl::Status CheckDoorSlotOccupancy(
+    const Room& room, DoorDirection direction, uint8_t position, DoorType type,
+    std::optional<size_t> moving = std::nullopt);
 struct FurnishingAccess {
   std::array<bool, 4096> walkable{};
   WallPoint start;
@@ -46,6 +59,14 @@ struct FurnishingAccess {
 absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
     Rom& rom, Room& room, int room_id, std::optional<int> entrance_id,
     std::optional<int> door_index, bool oracle);
+absl::StatusOr<FurnishingAccess> ReadFurnishingAccess(
+    Rom& rom, Room& room, int room_id, std::optional<int> entrance_id,
+    std::optional<int> door_index, bool oracle, int* origin_plane);
+// Top-left Tile8 of a 2x2 stand immediately inside the door frame.
+WallPoint DoorApproachAnchor(int slot, DoorDirection dir, DoorType type);
+// Reachability from the selected origin for each 2x2 stand on its plane.
+std::array<bool, 4096> ReachableFurnishingAnchors(
+    const FurnishingAccess& access, const std::vector<WallBounds>& solids);
 // One reversible, same-plane walk to a 2x2 standing space beside every prop.
 bool CanApproachFurnishings(const FurnishingAccess& access,
                             const std::vector<WallBounds>& solids,

@@ -25,6 +25,7 @@ set(
   zelda3/dungeon/dungeon_wall_profile.cc
   zelda3/dungeon/wall_composer.cc
   zelda3/dungeon/room_pattern.cc
+  zelda3/dungeon/stair_contact.cc
   zelda3/dungeon/graphics_kit_index.cc
   zelda3/dungeon/project_wall_kit_resolver.cc
   zelda3/dungeon/dimension_service.cc
@@ -69,6 +70,7 @@ set(
   zelda3/dungeon/room_object.cc
   zelda3/dungeon/dungeon_design_audit.cc
   zelda3/dungeon/dungeon_fun_metrics.cc
+  zelda3/dungeon/dungeon_key_order.cc
   zelda3/dungeon/dungeon_path_audit.cc
   zelda3/dungeon/minecart_audit.cc
   zelda3/dungeon/minecart_route_model.cc

@@ -104,6 +104,13 @@ enum class DoorType : uint8_t {
       0x66  ///< Unusable glitchy/stairs down (lower layer)
 };
 
+// The normal door paints the frame and the exit marker gives it exit behavior.
+// The two records deliberately occupy one encoded slot.
+constexpr bool IsExitMarkerPair(DoorType a, DoorType b) {
+  return (a == DoorType::NormalDoor && b == DoorType::ExitMarker) ||
+         (b == DoorType::NormalDoor && a == DoorType::ExitMarker);
+}
+
 /**
  * @brief Get human-readable name for door type
  */
