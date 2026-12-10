@@ -279,6 +279,97 @@ function testFileManagerUiOfflineAndDeleteGuard() {
   assert.strictEqual(fm.pendingDeletePath, null);
 }
 
+function testFileManagerRenamePreservesExistingFiles() {
+  const directory = '/.yaze/projects';
+  const original = directory + '/first.yproj';
+  const existing = directory + '/second.yproj';
+  const renamed = directory + '/renamed.yproj';
+  const blocked = directory + '/blocked.yproj';
+  const files = new Map([[original, 'first project'], [existing, 'second project']]);
+  const dialog = makeMockElement('rename-dialog');
+  const input = makeMockElement('rename-input', 'input');
+  input.select = () => {};
+  const error = makeMockElement('rename-error', 'p');
+  const elements = new Map([dialog, input, error].map(el => [el.id, el]));
+  let writes = 0;
+  let syncs = 0;
+  const ctx = {
+    console,
+    document: { getElementById(id) { return elements.get(id) || null; }, addEventListener() {} },
+    window: {},
+    Module: {},
+    FS: {
+      stat(name) {
+        if (!files.has(name)) throw new Error('not found');
+        return { size: files.get(name).length };
+      },
+      readdir(dir) {
+        assert.strictEqual(dir, directory);
+        return ['.', '..', ...Array.from(files.keys(), name => name.split('/').pop())];
+      },
+      rename(from, to) {
+        if (to === blocked) throw new Error('rename unavailable');
+        files.set(to, files.get(from));
+        files.delete(from);
+        writes++;
+      }
+    }
+  };
+  ctx.window.yaze = { core: { ready: () => new Promise(() => {}) } };
+  vm.createContext(ctx);
+  vm.runInContext(loadWebFile('core/filesystem_manager.js'), ctx);
+  vm.runInContext(loadWebFile('components/file_manager_ui.js'), ctx);
+  const disk = ctx.FilesystemManager;
+  disk.ensureReady = () => true;
+  disk.syncAll = () => { syncs++; };
+  const fm = ctx.window.fileManager;
+
+  assert.strictEqual(disk.renameFile(original, existing), false,
+    'A direct storage-layer rename must not silently replace a cached project');
+  assert.strictEqual(files.get(original), 'first project');
+  assert.strictEqual(files.get(existing), 'second project');
+
+  fm.renameFile(original);
+  input.value = 'second.yproj';
+  fm.confirmRename();
+  assert.strictEqual(dialog.style.display, 'flex');
+  assert.strictEqual(fm.pendingRenamePath, original);
+  assert.match(error.textContent, /already exists/);
+  assert.strictEqual(input.getAttribute('aria-invalid'), 'true');
+
+  input.value = 'nested/renamed.yproj';
+  fm.confirmRename();
+  assert.match(error.textContent, /filename, not a path/);
+  input.value = 'blocked.yproj';
+  fm.confirmRename();
+  assert.match(error.textContent, /Could not rename/);
+  assert.strictEqual(dialog.style.display, 'flex');
+  assert.strictEqual(writes, 0);
+  assert.strictEqual(syncs, 0);
+
+  input.value = 'renamed.yproj';
+  fm.confirmRename();
+  assert.strictEqual(fm.pendingRenamePath, null);
+  assert.strictEqual(dialog.style.display, 'none');
+  assert.strictEqual(error.textContent, '');
+  assert.strictEqual(files.has(original), false);
+  assert.strictEqual(files.get(renamed), 'first project');
+  assert.strictEqual(files.get(existing), 'second project');
+  assert.strictEqual(writes, 1);
+  assert.strictEqual(syncs, 1);
+
+  fm.renameFile(renamed);
+  fm.confirmRename();
+  assert.strictEqual(dialog.style.display, 'none');
+  assert.strictEqual(files.get(renamed), 'first project');
+  assert.strictEqual(writes, 1, 'An unchanged filename is a no-op');
+  assert.strictEqual(syncs, 1);
+
+  const shell = loadWebFile('shell.html');
+  assert.match(shell, /id="rename-input"[^>]+aria-describedby="rename-error"/);
+  assert.match(shell, /id="rename-error"[^>]+role="alert"/);
+}
+
 function testCollaborationUiSyncBadgeAndFocusSafety() {
   const canvasEl = makeMockElement('canvas', 'canvas');
   const elements = new Map();
@@ -695,6 +786,7 @@ async function main() {
   await testServiceWorkerOfflineAndCacheStatus();
   testOfflineHtmlMarkup();
   testFileManagerUiOfflineAndDeleteGuard();
+  testFileManagerRenamePreservesExistingFiles();
   testCollaborationUiSyncBadgeAndFocusSafety();
   testAiManagerAutonomyAndTrustUnit();
   testWebZoomLadderInterceptorsAndReset();
