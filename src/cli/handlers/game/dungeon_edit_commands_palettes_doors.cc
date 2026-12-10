@@ -1,5 +1,10 @@
 #include "cli/handlers/game/dungeon_edit_commands_internal.h"
 
+#include <fstream>
+#include <iterator>
+
+#include "nlohmann/json.hpp"
+
 namespace yaze {
 namespace cli {
 namespace handlers {
@@ -1490,6 +1495,220 @@ absl::Status DungeonPlaceDoorCommandHandler::Execute(
   } else {
     formatter.AddField("write_status", "not_requested");
     formatter.AddField("save_status", "not_requested");
+    formatter.AddField("readback_status", "not_requested");
+  }
+
+  formatter.AddField("status", "success");
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
+// ---------------------------------------------------------------------------
+// dungeon-write-compiled-room-doors
+// ---------------------------------------------------------------------------
+
+namespace {
+
+absl::StatusOr<nlohmann::json> LoadRoomDoorsJson(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    return absl::NotFoundError(
+        absl::StrFormat("Cannot read --room-doors-json: %s", path));
+  }
+  const std::string text((std::istreambuf_iterator<char>(file)),
+                         std::istreambuf_iterator<char>());
+  nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
+  if (doc.is_discarded()) {
+    return absl::InvalidArgumentError("--room-doors-json is not valid JSON");
+  }
+  if (doc.is_object() && doc.contains("doors")) {
+    doc = doc["doors"];
+  }
+  if (!doc.is_array()) {
+    return absl::InvalidArgumentError(
+        "--room-doors-json must be an array or {\"doors\":[...]}");
+  }
+  return doc;
+}
+
+}  // namespace
+
+absl::Status DungeonWriteCompiledRoomDoorsCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+
+  std::string doors_path;
+  ASSIGN_OR_RETURN(doors_path, GetRequiredString(parser, "room-doors-json"));
+
+  std::optional<StreamSaveManifestContext> manifest_context;
+  ASSIGN_OR_RETURN(
+      manifest_context,
+      LoadStreamSaveManifestContext(parser, core::DungeonStreamType::kObjects));
+  if (!manifest_context.has_value()) {
+    return absl::FailedPreconditionError(
+        "--manifest is required for dungeon-write-compiled-room-doors");
+  }
+
+  ASSIGN_OR_RETURN(const nlohmann::json doors_doc,
+                   LoadRoomDoorsJson(doors_path));
+
+  // Load expanded catalog once if any entry needs it.
+  std::optional<ExpandedCliCatalog> expanded_catalog;
+  const auto ensure_expanded = [&]() -> absl::Status {
+    if (expanded_catalog.has_value()) {
+      return absl::OkStatus();
+    }
+    ASSIGN_OR_RETURN(
+        expanded_catalog,
+        LoadExpandedCliCatalog(*rom, parser, &manifest_context->manifest,
+                               *parser.GetString("manifest")));
+    return absl::OkStatus();
+  };
+
+  zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
+  const int doors_before = static_cast<int>(room.GetDoors().size());
+  while (!room.GetDoors().empty()) {
+    room.RemoveDoor(0);
+  }
+
+  formatter.BeginObject("Write Compiled Room Doors");
+  formatter.AddHexField("room_id", room_id, 3);
+  formatter.AddField("room_doors_json", doors_path);
+  formatter.AddField("doors_before", doors_before);
+  formatter.BeginArray("doors");
+
+  ASSIGN_OR_RETURN(auto layout_intent, LayoutIntent(parser));
+  for (size_t i = 0; i < doors_doc.size(); ++i) {
+    const auto& entry = doors_doc[i];
+    if (!entry.is_object()) {
+      formatter.EndArray();
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return absl::InvalidArgumentError(
+          absl::StrFormat("doors[%zu] must be an object", i));
+    }
+    if (!entry.contains("dir") || !entry.contains("pos") ||
+        !entry.contains("type")) {
+      formatter.EndArray();
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return absl::InvalidArgumentError(
+          absl::StrFormat("doors[%zu] requires dir, pos, type", i));
+    }
+    const std::string dir_text = entry.at("dir").get<std::string>();
+    zelda3::DoorDirection direction = zelda3::DoorDirection::North;
+    ASSIGN_OR_RETURN(direction, ParseDoorDirectionArg(dir_text));
+    int position = 0;
+    if (entry.at("pos").is_number_integer()) {
+      position = entry.at("pos").get<int>();
+    } else {
+      position = std::stoi(entry.at("pos").get<std::string>());
+    }
+    if (position < 0 || position > 11) {
+      formatter.EndArray();
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return absl::InvalidArgumentError("--pos must be in range 0-11");
+    }
+    std::string type_text;
+    if (entry.at("type").is_string()) {
+      type_text = entry.at("type").get<std::string>();
+    } else if (entry.at("type").is_number_integer()) {
+      type_text = absl::StrFormat("0x%02X", entry.at("type").get<int>());
+    } else {
+      formatter.EndArray();
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return absl::InvalidArgumentError(
+          absl::StrFormat("doors[%zu].type must be hex string or int", i));
+    }
+
+    int type = 0;
+    const bool type_is_hex = ParseHexString(type_text, &type);
+    const bool expanded =
+        !type_is_hex || (type >= zelda3::kMinExpandedDoorType &&
+                         type <= zelda3::kMaxExpandedDoorType);
+    const zelda3::ExpandedDoorDef* expanded_def = nullptr;
+    if (expanded) {
+      RETURN_IF_ERROR(ensure_expanded());
+      uint8_t resolved = 0;
+      ASSIGN_OR_RETURN(resolved, ResolveExpandedDoorType(
+                                     expanded_catalog->catalog, type_text));
+      type = resolved;
+      expanded_def = expanded_catalog->catalog.FindDoor(resolved);
+      RETURN_IF_ERROR(
+          expanded_catalog->catalog.ValidateDoorFace(resolved, direction));
+    } else {
+      RETURN_IF_ERROR(ValidateDoorType(type, "type"));
+    }
+
+    const auto [byte1, byte2] = zelda3::DoorPositionManager::EncodeDoorBytes(
+        static_cast<uint8_t>(position),
+        zelda3::DoorTypeFromRaw(static_cast<uint8_t>(type)), direction);
+    const zelda3::Room::Door door =
+        zelda3::Room::Door::FromRomBytes(byte1, byte2);
+    if (!layout_intent) {
+      RETURN_IF_ERROR(zelda3::CheckDoorLayout(*rom, room_id, room.layout_id(),
+                                              direction, position, door.type));
+    }
+    room.AddDoor(door);
+
+    formatter.BeginObject("door");
+    formatter.AddField("index", static_cast<int>(i));
+    formatter.AddField("direction", std::string(door.GetDirectionName()));
+    formatter.AddField("position", position);
+    formatter.AddHexField("type", type, 2);
+    formatter.AddField("is_expanded_door", expanded);
+    if (expanded_def != nullptr) {
+      formatter.AddField("expanded_door_slug", expanded_def->slug);
+    }
+    formatter.AddHexField("door_byte1", byte1, 2);
+    formatter.AddHexField("door_byte2", byte2, 2);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+
+  const int doors_after = static_cast<int>(room.GetDoors().size());
+  const bool do_write = parser.HasFlag("write");
+  if (layout_intent)
+    formatter.AddField("layout_intent", *layout_intent);
+  formatter.AddField("doors_after", doors_after);
+  formatter.AddField("manifest", *parser.GetString("manifest"));
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+
+  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
+  if (IsNativeDungeonLayout(*rom)) {
+    const auto status = SaveNativeRoomObjects(
+        rom, room_id, room, &*manifest_context, do_write, formatter);
+    formatter.AddField("status", status.ok() ? "success" : "error");
+    formatter.EndObject();
+    return status;
+  }
+
+  if (do_write) {
+    const zelda3::DungeonStreamLayout* layout =
+        &manifest_context->allocator_layout;
+    const absl::Status save_status = MutateAndSaveRomWithBackup(
+        rom, formatter, [&room, layout]() { return room.SaveObjects(layout); });
+    if (!save_status.ok()) {
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return save_status;
+    }
+    const absl::Status verify =
+        CheckReopenedRoomObjects(rom->vector(), room_id, room);
+    if (!verify.ok()) {
+      formatter.AddField("readback_error", std::string(verify.message()));
+      formatter.AddField("status", "error");
+      formatter.EndObject();
+      return verify;
+    }
+    formatter.AddField("readback_status", "verified");
+  } else {
+    formatter.AddField("write_status", "not_requested");
     formatter.AddField("readback_status", "not_requested");
   }
 

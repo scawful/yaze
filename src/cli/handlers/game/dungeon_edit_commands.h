@@ -522,6 +522,39 @@ class DungeonPlaceDoorCommandHandler : public resources::CommandHandler {
 };
 
 /**
+ * @brief Replace a room's door list from a doors JSON (compiled OOSD-aware).
+ *
+ * Reads `--room-doors-json` as either a bare array of
+ * `{dir,pos,type}` objects or `{"doors":[...]}`. Clears existing doors, places
+ * the requested set (vanilla or compiled expanded types), dry-run by default,
+ * `--write` commits with readback. Stops agents inventing ASM door sync.
+ */
+class DungeonWriteCompiledRoomDoorsCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "dungeon-write-compiled-room-doors";
+  }
+  std::string GetDescription() const {
+    return "Replace dungeon room doors from JSON (compiled OOSD-aware)";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-write-compiled-room-doors --room <hex> "
+           "--room-doors-json <path> --manifest <path> "
+           "[--project-root <dir>] [--doors-json <path>] [--write] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--layout-intent <reason>] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"room", "room-doors-json", "manifest"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+/**
  * @brief List existing pot-item entries and their exact ROM addresses.
  *
  * --pair-liftables also lists the room's replayed pots, pegs, rocks and
