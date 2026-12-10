@@ -964,6 +964,38 @@ TEST_F(GfxSheetSourceTest,
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 }
 
+TEST_F(GfxSheetSourceTest, WorldSavePreservesSharedFileBindingMetadata) {
+  spec["sheets"] =
+      Json::array({{{"global_sheet", "0xDF"},
+                    {"worlds", {0}},
+                    {"source", "223.txt"},
+                    {"decoded_sha256", GfxSheetSource::DecodedSha256(pixels)},
+                    {"why", "LW"}},
+                   {{"global_sheet", "0xDF"},
+                    {"worlds", {3}},
+                    {"source", "223.txt"},
+                    {"decoded_sha256", GfxSheetSource::DecodedSha256(pixels)},
+                    {"why", "Dungeon"}}});
+  Bind();
+  auto source = GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  auto changed = pixels;
+  changed[0] = 6;
+  auto plan = source->Prepare(project, {}, {{{3, 0xDF}, changed}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->world_sheets.at({0, 0xDF}).worlds, std::vector<uint8_t>({0}));
+  EXPECT_EQ(plan->world_sheets.at({3, 0xDF}).worlds, std::vector<uint8_t>({3}));
+  EXPECT_EQ(plan->world_sheets.at({0, 0xDF}).pixels, changed);
+  for (const auto& update : plan->updates)
+    Write(update.target, update.after);
+  project.graphics_sheets.source_spec_sha1 = plan->sha1;
+  ASSERT_TRUE(project.Save().ok());
+  auto reopened = GfxSheetSource::Load(project);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(reopened->FindSheet(0xDF, 0)->pixels, changed);
+  EXPECT_EQ(reopened->FindSheet(0xDF, 3)->pixels, changed);
+}
+
 TEST_F(GfxSheetSourceTest, WindowWorldsAssignMapsAndRoomsUnderTheirFlags) {
   fs::create_directories(root / "Config");
   Write(root / "Config/feature_flags.asm",

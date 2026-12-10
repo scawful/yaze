@@ -1080,12 +1080,32 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
   // A source row can supply multiple world planes (and the default row).
   // Keep every alias of the edited file equal when committing the plan.
   for (const auto& edit : edits) {
+    const auto sync = [&](uint16_t id, Sheet& row) {
+      if (row.path != edit.sheet->path)
+        return;
+      row.bytes = edit.sheet->bytes;
+      row.pixels = edit.sheet->pixels;
+      if (!row.is_global)
+        return;
+      const auto digest = DecodedSha256(row.pixels);
+      for (auto& entry : spec["sheets"])
+        if (MatchesSheet(Json(entry), id, row.flag, row.worlds) &&
+            entry["decoded_sha256"] != digest) {
+          entry["decoded_sha256"] = digest;
+          spec_changed = true;
+        }
+      if (alternate_spec_)
+        for (auto& entry : alternate["sheets"])
+          if (MatchesSheet(Json(entry), id, row.flag, row.worlds) &&
+              entry["decoded_sha256"] != digest) {
+            entry["decoded_sha256"] = digest;
+            alternate_changed = true;
+          }
+    };
     for (auto& [id, row] : plan.sheets)
-      if (row.path == edit.sheet->path)
-        row = *edit.sheet;
+      sync(id, row);
     for (auto& [key, row] : plan.world_sheets)
-      if (row.path == edit.sheet->path)
-        row = *edit.sheet;
+      sync(key.second, row);
   }
   plan.spec = spec_changed ? spec.dump(2) + "\n" : spec_;
   plan.sha1 = SpecSha1(plan.spec);

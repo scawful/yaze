@@ -1299,6 +1299,17 @@ absl::Status GraphicsEditor::VerifyEditedWorlds(const Rom& target,
           absl::StrFormat("Sheet 0x%02X world %d reopens with different pixels",
                           sheet_id, static_cast<int>(world)));
     }
+    ASSIGN_OR_RETURN(const auto pc,
+                     zelda3::ReadGfxSheetPcForWorld(target, sheet_id, world));
+    ASSIGN_OR_RETURN(auto loaded, gfx::lc_lz2::DecompressV2(
+                                      target.data(), static_cast<int>(pc),
+                                      0x800, 1, target.size()));
+    if (loaded.size() < zelda3::kGfxSheet3bppBytes)
+      return absl::DataLossError(
+          "World sheet is truncated in the editor loader");
+    loaded.resize(zelda3::kGfxSheet3bppBytes);
+    if (gfx::SnesTo8bppSheet(loaded, 3) != actual)
+      return absl::DataLossError("World sheet differs in the editor loader");
   }
   return absl::OkStatus();
 }
@@ -1317,6 +1328,10 @@ absl::StatusOr<zelda3::GfxSheetWriteResult> GraphicsEditor::WriteEditedSheet(
   zelda3::GfxSheetWriteResult result;
   for (const auto world : found->second) {
     const auto pixels = game_data()->GraphicsSheetPixels(sheet_id, world);
+    if (pixels.size() != zelda3::GraphicsSheetStore::kSheetBytes ||
+        std::any_of(pixels.begin(), pixels.end(),
+                    [](uint8_t index) { return index > 7; }))
+      return absl::InvalidArgumentError("World sheet has invalid 3bpp pixels");
     ASSIGN_OR_RETURN(
         result, zelda3::WriteGfxSheetForWorld(
                     target, sheet_id, world,
@@ -1655,6 +1670,18 @@ void GraphicsEditor::ProjectSourceSaveCommitted(core::GfxSheetSource::Plan plan,
   std::set<uint16_t> saved;
   for (const auto& [id, sheet] : plan.sheets)
     saved.insert(id);
+  for (const auto& [key, row] : plan.world_sheets) {
+    const auto world = static_cast<zelda3::GfxSheetWindowWorld>(key.first);
+    game_data()->source_world_sheet_pixels[key.first][key.second] = row.pixels;
+    game_data()->SetWindowSheetPixels(world, key.second, row.pixels);
+    if (world == state_.oosg_edit_world &&
+        game_data()->sheet_store.HasSheet(key.second)) {
+      game_data()
+          ->sheet_store.WriteSheet(key.second, row.pixels, 7)
+          .IgnoreError();
+      RefreshArenaSheet(state_, key.second);
+    }
+  }
   game_data()->gfx_sheet_source->Commit(std::move(plan), std::move(descriptor));
   state_.ClearModifiedSheets(saved);
 }
