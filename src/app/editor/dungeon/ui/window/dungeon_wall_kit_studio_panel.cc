@@ -3965,10 +3965,25 @@ absl::Status DungeonWallKitStudioPanel::SaveKitPaletteEdit() {
     }
     return value;
   };
+#ifdef _WIN32
+  // cmd.exe does not interpret POSIX single quotes. Palette identifiers are
+  // tokens, so reject characters that cmd.exe could interpret as shell syntax.
+  constexpr std::string_view kIdentifierChars =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+  if (edit.asset_id.empty() || edit.key.empty() ||
+      edit.asset_id.find_first_not_of(kIdentifierChars) != std::string::npos ||
+      edit.key.find_first_not_of(kIdentifierChars) != std::string::npos) {
+    return absl::InvalidArgumentError("Invalid kit palette identifier");
+  }
+  const auto& asset_arg = edit.asset_id;
+  const auto& key_arg = edit.key;
+#else
+  const auto asset_arg = ShellQuoteSingle(edit.asset_id);
+  const auto key_arg = ShellQuoteSingle(edit.key);
+#endif
   const std::string cmd = absl::StrCat(
-      "python3 Scripts/Generate/sync_yaze_editable_art.py --import ",
-      ShellQuoteSingle(edit.asset_id), " --palette-key ",
-      ShellQuoteSingle(edit.key), " --palette-words ", encode(edit.colors),
+      "python3 Scripts/Generate/sync_yaze_editable_art.py --import ", asset_arg,
+      " --palette-key ", key_arg, " --palette-words ", encode(edit.colors),
       " --expected-palette-words ", encode(edit.original));
   absl::Status status =
       cli_task_.Start(cmd, bound_code_folder_, {},

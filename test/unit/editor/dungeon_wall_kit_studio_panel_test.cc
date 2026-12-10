@@ -252,7 +252,8 @@ p.write_bytes(words('--palette-words'))
   EXPECT_FALSE(Peer::OpenPalette(current, manifest, "primary").ok());
   ASSERT_TRUE(Peer::OpenPalette(current, manifest, "doors").ok());
   ASSERT_TRUE(Peer::OpenPalette(stale, manifest, "doors").ok());
-  ASSERT_TRUE(Peer::PublishColor(current, 0x1234).ok());
+  const auto published = Peer::PublishColor(current, 0x1234);
+  ASSERT_TRUE(published.ok()) << published;
   EXPECT_FALSE(Peer::PublishColor(stale, 0x3333).ok());
   EXPECT_EQ(Peer::PaletteColor(stale), 0x3333);
   ASSERT_TRUE(Peer::OpenPalette(reopened, manifest, "doors").ok());
